@@ -1,0 +1,13 @@
+name = "EcoMate checkout validation"
+handle = "ecomate-checkout-validation"
+type = "function"
+uid = "PLACEHOLDER_GENERATED_BY_SHOPIFY_CLI"
+
+[[extensions.targeting]]
+target = "cart.validations.generate.run"
+input_query = "src/run.graphql"
+export = "run"
+
+[extensions.build]
+command = "npm run build:function"
+path = "dist/function.wasm"

@@ -1,0 +1,238 @@
+import { Injectable } from '@nestjs/common';
+import { PrismaService } from '../prisma/prisma.service';
+import { getTenantContext } from './tenant-context';
+import {
+  TenantRegistryRecord,
+  TenantRegistryService,
+} from './tenant-registry.service';
+
+export type TenantAccessState =
+  | 'full'
+  | 'grace'
+  | 'read_only'
+  | 'suspended';
+
+/**
+ * C2b prepaid quota state (2C): live order count against the platform
+ * quota, plus the POS grace remaining. `included: null` = no metering,
+ * no quota; `postpaid: true` = a postpaid exception — never paused.
+ */
+export interface QuotaState {
+  included: number | null;
+  used: number;
+  graceOrders: number;
+  graceRemaining: number;
+  exhausted: boolean;
+  postpaid: boolean;
+  periodStart: string | null;
+  periodEnd: string | null;
+}
+
+/** Quota counts are cached per tenant briefly — the guard runs on every write. */
+const QUOTA_CACHE_TTL_MS = 30_000;
+
+/** Tenant statuses that may operate (subject to the subscription state). */
+const OPERATING_TENANT_STATUSES = new Set(['ACTIVE', 'TRIAL', 'PAST_DUE']);
+
+/**
+ * Tenant entitlement view backed by the platform registry snapshot.
+ *
+ * The registry refresh already carries the tenant's plan features/limits, so
+ * feature checks do not make a per-request control-plane call. Missing
+ * entitlements fail closed in production; dev/test keep the wildcard bridge.
+ */
+@Injectable()
+export class TenantEntitlementsService {
+  private quotaCache = new Map<string, { at: number; state: QuotaState }>();
+
+  constructor(
+    private readonly registry: TenantRegistryService,
+    private readonly prisma: PrismaService,
+  ) {}
+
+  canUse(featureKey: string): boolean {
+    const features = this.currentRecord()?.features;
+    if (features) {
+      return features.includes('*') || features.includes(featureKey);
+    }
+    return this.devWildcard();
+  }
+
+  getActiveFeatures(): string[] {
+    const features = this.currentRecord()?.features;
+    if (features) return [...features];
+    return this.devWildcard() ? ['*'] : [];
+  }
+
+  getLimits(): Record<string, unknown> {
+    return this.currentRecord()?.limits ?? {};
+  }
+
+  getPlanName(): string | null {
+    return this.currentRecord()?.planName ?? null;
+  }
+
+  getSubscriptionStatus(): string | null {
+    return this.currentRecord()?.subscriptionStatus ?? null;
+  }
+
+  /** Areas blocked for this tenant right now (platform-computed, §9). */
+  getBlockedAreas(): string[] {
+    return [...(this.currentRecord()?.blockedAreas ?? [])];
+  }
+
+  /** Effective pricing for display (the backend never computes money). */
+  getEffectivePricing(): TenantRegistryRecord['effectivePricing'] {
+    return this.currentRecord()?.effectivePricing;
+  }
+
+  /** Drops the quota cache — called on registry refresh (e.g. right after a payment lands) so an unblock takes effect at once. */
+  clearQuotaCache(): void {
+    this.quotaCache.clear();
+  }
+
+  /**
+   * Terminally closed tenants (CANCELLED/DELETED) are the ONLY ones
+   * whose revenue writes may be blocked (R-14): a closed workspace
+   * takes no more orders, full stop. Every other state keeps revenue
+   * writes open for usage/overage/unpaid.
+   */
+  isTerminallyClosed(): boolean {
+    const status = this.currentRecord()?.status?.toUpperCase();
+    return status === 'CANCELLED' || status === 'DELETED';
+  }
+
+  /**
+   * C2b quota state (2C): the platform registry carries the quota
+   * (included, period, POS grace, postpaid); the backend counts live
+   * orders against it — the same definition as
+   * TenantLimitsService.getUsage('orders_per_month', window):
+   * non-trashed orders created inside the current billing period.
+   * `exhausted` = used >= included (quota end); `graceRemaining` =
+   * the configurable POS grace orders left after the limit. Returns
+   * null when there is no registry record (dev wildcard / no quota
+   * data) — callers treat that as "no quota, no pause".
+   */
+  async getQuotaState(): Promise<QuotaState | null> {
+    const record = this.currentRecord();
+    const platform = record?.quotaState;
+    if (!record || !platform) return null;
+    if (platform.included === null || platform.postpaid) {
+      return {
+        included: platform.included,
+        used: 0,
+        graceOrders: platform.posGraceOrders,
+        graceRemaining: platform.posGraceOrders,
+        exhausted: false,
+        postpaid: platform.postpaid,
+        periodStart: platform.periodStart,
+        periodEnd: platform.periodEnd,
+      };
+    }
+    const cached = this.quotaCache.get(record.id);
+    if (cached && Date.now() - cached.at < QUOTA_CACHE_TTL_MS) {
+      return cached.state;
+    }
+    const from = platform.periodStart ? new Date(platform.periodStart) : null;
+    const to = platform.periodEnd ? new Date(platform.periodEnd) : null;
+    const used = await this.prisma.order.count({
+      where: {
+        trashedAt: null,
+        ...(from || to
+          ? {
+              createdAt: {
+                ...(from ? { gte: from } : {}),
+                ...(to ? { lt: to } : {}),
+              },
+            }
+          : {}),
+      },
+    });
+    const over = Math.max(0, used - platform.included);
+    const state: QuotaState = {
+      included: platform.included,
+      used,
+      graceOrders: platform.posGraceOrders,
+      graceRemaining: Math.max(0, platform.posGraceOrders - over),
+      exhausted: used >= platform.included,
+      postpaid: false,
+      periodStart: platform.periodStart,
+      periodEnd: platform.periodEnd,
+    };
+    this.quotaCache.set(record.id, { at: Date.now(), state });
+    return state;
+  }
+
+  getAccessState(now = new Date()): TenantAccessState {
+    const record = this.currentRecord();
+    if (!record) return this.devWildcard() ? 'full' : 'read_only';
+    // TRIAL tenants operate fully, and PAST_DUE tenants get their grace
+    // window from the subscription logic below. Anything else (SUSPENDED,
+    // CANCELLED, DELETED, PENDING_VERIFICATION, PROVISIONING) is suspended.
+    // (Before Phase 7 this checked status !== 'ACTIVE', which suspended
+    // every trial tenant and skipped the grace window entirely.)
+    if (
+      record.status &&
+      !OPERATING_TENANT_STATUSES.has(record.status.toUpperCase())
+    ) {
+      return 'suspended';
+    }
+
+    const status = (record.subscriptionStatus || '').toUpperCase();
+    if (
+      status === 'SUSPENDED' ||
+      status === 'CANCELED' ||
+      status === 'CANCELLED'
+    ) {
+      return 'suspended';
+    }
+    if (status === 'READ_ONLY' || status === 'EXPIRED') return 'read_only';
+    if (status === 'PAST_DUE') {
+      const until = this.parseDate(record.graceEndsAt ?? record.validUntil);
+      return until && now <= until ? 'grace' : 'read_only';
+    }
+    return 'full';
+  }
+
+  isReadOnly(now = new Date()): boolean {
+    const state = this.getAccessState(now);
+    return state === 'read_only' || state === 'suspended';
+  }
+
+  getSnapshot() {
+    const context = getTenantContext();
+    const record = this.currentRecord();
+    return {
+      tenantId: context?.tenantId ?? null,
+      planName: record?.planName ?? null,
+      subscriptionStatus: record?.subscriptionStatus ?? null,
+      accessState: this.getAccessState(),
+      features: this.getActiveFeatures(),
+      limits: this.getLimits(),
+      validUntil: record?.validUntil ?? null,
+      // The trial-ended banner in the tenant hub shows the grace
+      // deadline (trial-end design 2026-11-22); null when the tenant
+      // is not in grace.
+      graceEndsAt: record?.graceEndsAt ?? null,
+    };
+  }
+
+  private currentRecord(): TenantRegistryRecord | undefined {
+    const context = getTenantContext();
+    if (!context) return undefined;
+    return (
+      this.registry.resolveById(context.tenantId) ??
+      this.registry.resolveBySlug(context.slug)
+    );
+  }
+
+  private devWildcard(): boolean {
+    return process.env.NODE_ENV !== 'production';
+  }
+
+  private parseDate(value?: string | null): Date | null {
+    if (!value) return null;
+    const date = new Date(value);
+    return Number.isNaN(date.getTime()) ? null : date;
+  }
+}

@@ -10,7 +10,13 @@ import { PrismaPg } from '@prisma/adapter-pg';
 import { Pool } from 'pg';
 
 const connectionString = process.env.DATABASE_URL || 'postgresql://postgres:postgres@localhost:5432/ecomate_web';
-const pool = new Pool({ connectionString, max: 5 });
+const tenantId =
+  process.env.DEFAULT_TENANT_ID || '00000000-0000-4000-8000-000000000000';
+const pool = new Pool({
+  connectionString,
+  max: 5,
+  options: `-c app.tenant_id=${tenantId}`,
+});
 const adapter = new PrismaPg(pool);
 const prisma = new PrismaClient({ adapter });
 
@@ -23,9 +29,14 @@ describe('Campaign Deletion Preservation (Integration)', () => {
   let statusId: string;
 
   beforeAll(async () => {
-    // Get a valid order status
-    const anyStatus = await prisma.orderStatus.findFirst();
-    statusId = anyStatus?.id ?? '';
+    // Get a valid order status; a freshly migrated tenant DB has no rows yet.
+    let anyStatus = await prisma.orderStatus.findFirst();
+    if (!anyStatus) {
+      anyStatus = await prisma.orderStatus.create({
+        data: { id: `seed-status-${Date.now()}`, name: 'Delivered' },
+      });
+    }
+    statusId = anyStatus.id;
 
     // Create test platform + connection + ad account (using unique suffixes)
     const ts = Date.now();
@@ -145,7 +156,7 @@ describe('Campaign Deletion Preservation (Integration)', () => {
     });
 
     // ── Step 5: Verify all local data exists pre-deletion ──────────
-    const preCampaign = await prisma.marketingCampaign.findUnique({ where: { id: campaign.id } });
+    const preCampaign = await prisma.marketingCampaign.findFirst({ where: { id: campaign.id } });
     expect(preCampaign).not.toBeNull();
     expect(preCampaign!.deletedFromProvider).toBe(false);
 
@@ -167,7 +178,7 @@ describe('Campaign Deletion Preservation (Integration)', () => {
     });
 
     // ── Step 7: Verify campaign still exists (soft deleted) ────────
-    const postCampaign = await prisma.marketingCampaign.findUnique({ where: { id: campaign.id } });
+    const postCampaign = await prisma.marketingCampaign.findFirst({ where: { id: campaign.id } });
     expect(postCampaign).not.toBeNull();
     expect(postCampaign!.deletedFromProvider).toBe(true);
     expect(postCampaign!.isArchived).toBe(true);
@@ -192,7 +203,7 @@ describe('Campaign Deletion Preservation (Integration)', () => {
     expect(Number(postAllocations[0].allocatedCost)).toBe(200);
 
     // ── Step 11: Verify the order itself is intact ─────────────────
-    const postOrder = await prisma.order.findUnique({ where: { id: order.id } });
+    const postOrder = await prisma.order.findFirst({ where: { id: order.id } });
     expect(postOrder).not.toBeNull();
     expect(Number(postOrder!.total)).toBe(1500);
   });

@@ -339,6 +339,8 @@ function deterministicEventId(
  */
 let _metaIds: string[] = [];
 let _tiktokCode = '';
+/** GA4 measurement id when the tenant's GA4 feature is entitled + configured. */
+let _ga4MeasurementId = '';
 let _metaPurchaseMode = 'instant';
 let _tiktokPurchaseMode = 'instant';
 let _eventQueue: { event: EventName; data?: Record<string, any>; eventId: string }[] = [];
@@ -367,6 +369,27 @@ let _metaInited = false;
 let _consentRequired = false;
 /** Whether the shopper has granted tracking consent (default granted when not required). */
 let _consentGranted = true;
+/**
+ * False until /tracking/config has resolved (TrackingScripts mount fetch).
+ * Beacons that must not fire before the tenant's consent requirement is
+ * known (page-view, context sync) wait for this instead of assuming the
+ * default-off state — otherwise a consent-enabled tenant leaks one
+ * pre-consent beacon per first load.
+ */
+let _consentResolved = false;
+
+/** Fired whenever consent state resolves or the shopper decides. */
+export const CONSENT_CHANGE_EVENT = 'ecomate:consent-change';
+
+function emitConsentChange() {
+  if (typeof window !== 'undefined') {
+    window.dispatchEvent(new Event(CONSENT_CHANGE_EVENT));
+  }
+}
+
+export function isConsentResolved(): boolean {
+  return _consentResolved;
+}
 /** Hard opt-out from the ecomate_tracking_optout cookie; suppresses all tracking. */
 let _optOut = typeof window !== 'undefined' && getCookie('ecomate_tracking_optout') !== '';
 
@@ -374,17 +397,21 @@ let _optOut = typeof window !== 'undefined' && getCookie('ecomate_tracking_optou
 export function setConsent(required: boolean, granted: boolean) {
   _consentRequired = required;
   _consentGranted = granted;
+  _consentResolved = true;
   debug('Consent state set:', { required: _consentRequired, granted: _consentGranted });
+  emitConsentChange();
 }
 
 /** Persist a consent decision to localStorage and flip the in-memory grant state (consent banner). */
 export function setTrackingConsent(granted: boolean) {
   _consentGranted = granted;
+  _consentResolved = true;
   try {
     localStorage.setItem('ecomate_tracking_consent', granted ? 'granted' : 'revoked');
   } catch {
     // storage unavailable — state still flips in memory
   }
+  emitConsentChange();
 }
 
 /** Master gate: opt-out always wins; consent grants only matter when consent is required. */
@@ -407,6 +434,64 @@ export function setPixelIds(metaIds: string[] | string, tiktokCode: string) {
     .filter(Boolean);
   _tiktokCode = tiktokCode;
   flushQueue();
+}
+
+/**
+ * Arm GA4 browser tracking (TrackingScripts, from /tracking/config).
+ * Empty = GA4 hidden: no gtag events, no GA4-only mirror. Flushes events
+ * queued while the config was still resolving.
+ */
+export function setGa4MeasurementId(measurementId: string) {
+  _ga4MeasurementId = (measurementId || '').trim();
+  flushQueue();
+}
+
+export function getGa4MeasurementId(): string {
+  return _ga4MeasurementId;
+}
+
+/**
+ * GA4 session id from the `_ga_<measurementId>` cookie, for the server-side
+ * Measurement Protocol session join. Cookie formats: `GS1.1.<sessionId>.…`
+ * and `GS2.1.s<sessionId>$…`. Returns '' when absent/unparseable — never
+ * fabricate a session id.
+ */
+export function getGaSessionId(measurementId: string): string {
+  if (!measurementId) return '';
+  const raw = getCookie(`_ga_${measurementId.replace(/^G-/, '')}`);
+  if (!raw) return '';
+  const decoded = decodeURIComponent(raw);
+  const gs2 = decoded.match(/\.s(\d+)\$/);
+  if (gs2) return gs2[1];
+  const parts = decoded.split('.');
+  const candidate = parts[2] ?? '';
+  return /^\d+$/.test(candidate) ? candidate : '';
+}
+
+/**
+ * Canonical (Meta-shaped) event data → GA4 gtag params. Adds the shared
+ * dedup keys: `event_id` (same canonical id the server mirror carries) and,
+ * for purchases, `transaction_id` (GA4 deduplicates purchase on it, which
+ * is what makes the optional server-side GA4 purchase safe to send too).
+ */
+export function toGa4Data(
+  data: Record<string, any> | undefined,
+  eventId: string,
+): Record<string, any> {
+  const out: Record<string, any> = { ...(data ?? {}), event_id: eventId };
+  if (typeof data?.order_id === 'string' && data.order_id) {
+    out.transaction_id = data.order_id;
+  }
+  if (Array.isArray(data?.contents) && data.contents.length) {
+    out.items = data.contents.map((item: any) => ({
+      item_id: item.id,
+      quantity: item.quantity,
+      ...(item.item_price !== undefined ? { price: item.item_price } : {}),
+    }));
+  } else if (Array.isArray(data?.content_ids) && data.content_ids.length) {
+    out.items = data.content_ids.map((id: any) => ({ item_id: id }));
+  }
+  return out;
 }
 
 export function setTrackingConfig(metaPurchaseMode: string, tiktokPurchaseMode: string) {
@@ -582,6 +667,17 @@ export function toTikTokData(data?: Record<string, any>): Record<string, any> | 
   return out;
 }
 
+function ga4EventName(event: EventName): string | undefined {
+  return event === 'Purchase' ? 'purchase'
+    : event === 'ViewContent' ? 'view_item'
+    : event === 'AddToCart' ? 'add_to_cart'
+    : event === 'InitiateCheckout' ? 'begin_checkout'
+    : event === 'Search' ? 'search'
+    : event === 'CompleteRegistration' ? 'sign_up'
+    : event === 'AddToWishlist' ? 'add_to_wishlist'
+    : undefined;
+}
+
 export function flushQueue() {
   if (typeof window === 'undefined') return;
 
@@ -590,7 +686,7 @@ export function flushQueue() {
 
   debug('flushQueue called. Status:', { metaIds: _metaIds, _tiktokCode, hasFbq: !!fbq, hasTtq: !!ttq, metaInited: _metaInited, queueLength: _eventQueue.length });
 
-  if (!_metaIds.length && !_tiktokCode) return;
+  if (!_metaIds.length && !_tiktokCode && !_ga4MeasurementId) return;
   // Hold the whole queue until EVERY enabled provider is ready to fire. The old
   // guard used `&&` between the provider conditions, so a SINGLE-provider setup
   // (the common case) never returned here and drained/cleared the queue while
@@ -609,6 +705,10 @@ export function flushQueue() {
       if (fbq && _metaIds.length && _metaInited && flushMeta) {
         debug('Flushing queued Meta event:', event, data);
         fbq('track', event, data, { eventID: eventId });
+      }
+      if (_ga4MeasurementId && window.gtag) {
+        const ga4Event = ga4EventName(event);
+        if (ga4Event) window.gtag('event', ga4Event, toGa4Data(data, eventId));
       }
       if (ttq && _tiktokCode && flushTiktok) {
         // Canonical event names ARE TikTok standard names (Apr 2026 reference:
@@ -801,7 +901,7 @@ export function trackEvent(event: EventName, data?: Record<string, any>, userDat
   if (event === 'Purchase') {
     const shouldFireMeta = _metaPurchaseMode === 'instant';
     const shouldFireTiktok = _tiktokPurchaseMode === 'instant';
-    if (!shouldFireMeta && !shouldFireTiktok) {
+    if (!shouldFireMeta && !shouldFireTiktok && !_ga4MeasurementId) {
       debug('Skipping Purchase event — mode is validated:', { meta: _metaPurchaseMode, tiktok: _tiktokPurchaseMode });
       return;
     }
@@ -833,7 +933,7 @@ export function trackEvent(event: EventName, data?: Record<string, any>, userDat
 
   debug('Pixel IDs and script status:', { metaIds: _metaIds, _tiktokCode, hasFbq: !!fbq, hasTtq: !!ttq });
 
-  if (!_metaIds.length && !_tiktokCode) {
+  if (!_metaIds.length && !_tiktokCode && !_ga4MeasurementId) {
     debug('Queuing event (no IDs yet):', event);
     _eventQueue.push({ event, data, eventId: resolvedEventId });
   } else if ((_metaIds.length && (!fbq || !_metaInited)) || (_tiktokCode && !ttq)) {
@@ -854,17 +954,10 @@ export function trackEvent(event: EventName, data?: Record<string, any>, userDat
       debug('Firing TikTok Pixel event:', event, data, { event_id: resolvedEventId });
       ttq.track(event, toTikTokData(data), { event_id: resolvedEventId });
     }
-    if (window.gtag) {
-      const ga4Event = event === 'Purchase' ? 'purchase'
-        : event === 'ViewContent' ? 'view_item'
-        : event === 'AddToCart' ? 'add_to_cart'
-        : event === 'InitiateCheckout' ? 'begin_checkout'
-        : event === 'Search' ? 'search'
-        : event === 'CompleteRegistration' ? 'sign_up'
-        : event === 'AddToWishlist' ? 'add_to_wishlist'
-        : undefined;
-      if (ga4Event && data) {
-        window.gtag('event', ga4Event, data);
+    if (window.gtag && _ga4MeasurementId) {
+      const ga4Event = ga4EventName(event);
+      if (ga4Event) {
+        window.gtag('event', ga4Event, toGa4Data(data, resolvedEventId));
       }
     }
   }
@@ -884,7 +977,7 @@ export function trackEvent(event: EventName, data?: Record<string, any>, userDat
     typeof document !== 'undefined' ? document.referrer : undefined,
   );
 
-  if (_metaIds.length || _tiktokCode) {
+  if (_metaIds.length || _tiktokCode || _ga4MeasurementId) {
     sendMirror(resolvedEventId, {
       ctxId: getOrCreateCtxId(),
       eventId: resolvedEventId,

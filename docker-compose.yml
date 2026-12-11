@@ -1,23 +1,91 @@
+# NOTE (Swarm): this stack deploys with `docker stack deploy` via Portainer
+# on a Swarm endpoint, which validates against the Compose v3 schema:
+# - `depends_on` MUST stay in LIST form (long form fails: "must be a list").
+# - NO `platform:` (rejected: "Additional property platform is not allowed").
+# - NO `pull_policy:` (not in the v3 schema either — Portainer re-pulls
+#   images on redeploy instead; see the deploy-saas workflow).
+# - Networks MUST use `driver: overlay` (bridge is node-local and breaks
+#   multi-node scaling).
+# - NO NESTED ${...:-...${...}...} expressions: Portainer's git-stack
+#   substitution mangles them (proven live 2026-11-20: the backend got
+#   the literal username "${POSTGRES_USER" and crash-looped). Build values
+#   directly from simple ${VAR:-default} parts; wholesale URL overrides
+#   are gone — override the parts (POSTGRES_*, CLIENT_DOMAIN) instead.
+# Swarm ignores depends_on ordering entirely, so every service must
+# tolerate briefly-unavailable dependencies (retries + restarts).
+# (All proven live against the KVM4 Swarm endpoint, 2026-11-20.)
+# Immutable per-service image tags (root fix 2026-12-07): each app
+# service pins its OWN tag variable (BACKEND_IMAGE_TAG,
+# STOREFRONT_IMAGE_TAG, ...; worker shares BACKEND_IMAGE_TAG). CI
+# pushes an immutable commit-SHA tag next to :latest for every built
+# service. Deploy = set the CHANGED services' variables to that SHA
+# and redeploy (scripts/portainer-deploy.mjs): the spec string
+# changes, so Swarm must roll exactly those services. The old
+# whole-stack IMAGE_TAG/latest + webhook redeploy left unchanged
+# :latest specs serving the old image (proven 2026-12-02 and
+# 2026-12-07 Build #189/Deploy #54: green everywhere, old widget
+# live). Defaults stay :latest only so a fresh stack boots before
+# the first pinned deploy; never deploy :latest on purpose.
+# Rollback = set the variable(s) back to the previous SHA and
+# redeploy (the deploy script prints the previous values).
+# DEPLOYMENT_ENV (batch2): defaults to staging; the PRODUCTION stack
+# MUST set DEPLOYMENT_ENV=production or strict prod env validation
+# (required secrets, no localhost/staging hosts) stays off with a
+# loud boot warning. Staging runs NODE_ENV=production too, hence the
+# separate marker.
 networks:
   ecomate-network:
-    driver: bridge
+    # Overlay (not bridge): Swarm stacks need overlay networking, and
+    # bridge is node-local — it would break multi-node scaling.
+    driver: overlay
 
 volumes:
   postgres-data:
   uploads-data:
   backup-data:
   redis-data:
-  mobile-builds-data:
+  # App downloads mirrored from the public EcoMate-Downloads repo by
+  # downloads-sync; served publicly at /downloads/* (media-static +
+  # Caddy landing-host route). Boss rule 2026-12-03: people download
+  # from OUR server domain, never directly from GitHub.
+  downloads-data:
   # Holds the generated encryption key for the license, attendance device
-  # credentials and marketing OAuth tokens. Separate from uploads, backups and
-  # mobile builds so nothing else in the container can read it. Losing this
+  # credentials and marketing OAuth tokens. Separate from uploads and backups
+  # so nothing else in the container can read it. Losing this
   # volume makes that data permanently unreadable.
   license-data:
+  # Per-tenant JSON exports (platform-api TENANT_EXPORT_DIR). Exports are
+  # the only copy of a tenant's data after purge — this volume must persist
+  # and be backed up like the databases.
+  platform-exports-data:
+  # Platform media library files (platform-api MEDIA_LOCAL_PATH). Landing
+  # + branding assets only — tenant store media lives on uploads-data
+  # and is served by media-static. This volume must persist and be
+  # backed up: deleting it orphans the MediaAsset rows in the platform
+  # DB (their bytes 404). Migration to R2 is per-row (see
+  # docs/saas/media-storage.md) — the volume stays until every row has
+  # moved.
+  platform-media-data:
+  # Caddy ACME certificates, OCSP staples and on-demand TLS state. MUST
+  # persist: losing it forces re-issuance for every tenant host at once
+  # (Let's Encrypt rate limits) and drops all cached certificates.
+  caddy-data:
+  caddy-config:
 
 services:
   postgres:
     image: postgres:16-alpine
     restart: unless-stopped
+    # Pool headroom (Phase 8 decision D6): per-tenant backend pools can
+    # reach 200 connections (2 per tenant x 100 cached clients) against
+    # Postgres's 100 default — saturation begins at ~45 warm tenants.
+    # 300 leaves room for the platform pool (10) + admin connections;
+    # measure the real ceiling with k6 before canary.
+    # Slow-query monitoring (Phase 8 Stage 2 item 21, compose part):
+    # pg_stat_statements preload + 500ms slow-query logging + 30s
+    # statement timeout. pg_stat_statements needs the extension created
+    # in-DB to query the views; the preload here only enables the library.
+    command: ["postgres", "-c", "max_connections=300", "-c", "shared_preload_libraries=pg_stat_statements", "-c", "log_min_duration_statement=500", "-c", "statement_timeout=30000"]
     networks:
       - ecomate-network
     volumes:
@@ -25,7 +93,11 @@ services:
     environment:
       POSTGRES_USER: ${POSTGRES_USER:-postgres}
       POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-postgres}
-      POSTGRES_DB: ${POSTGRES_DB:-ecomate_web}
+      # Tenant database name, standardised on `ecomate` (Phase 8 decision
+      # D9 — docs/plan name; the old per-client default was ecomate_web).
+      # The platform database (ecomate_platform) is created by the
+      # platform-api startup script, not by this service.
+      POSTGRES_DB: ${POSTGRES_DB:-ecomate}
     healthcheck:
       test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-postgres}"]
       interval: 10s
@@ -42,7 +114,25 @@ services:
   redis:
     image: redis:7-alpine
     restart: unless-stopped
-    command: ["redis-server", "--appendonly", "yes", "--appendfsync", "everysec"]
+    # Phase 9 P2: noeviction is load-bearing — BullMQ job data, the
+    # extstore resolver cache and the per-store locks must NEVER be
+    # evicted (an evicted job vanishes; an evicted lock breaks
+    # serialization). With noeviction, writes fail when memory is full
+    # instead of silently dropping queue state — that failure is loud
+    # and monitorable, eviction is silent. NOTE: this covers fresh
+    # deploys from this compose file; a LIVE Redis needs
+    # `CONFIG SET maxmemory-policy noeviction` (+ persist to config)
+    # applied at deploy — see docs/central-commerce/PORT-RECORD.md.
+    # maxmemory (launch gaps slice B): explicit cap BELOW the 256M
+    # container limit so Redis OOMs its own writes (noeviction error,
+    # queue-watcher unreadable-queue alert) instead of the kernel
+    # OOM-killing the process and losing AOF-buffered state. 192mb
+    # leaves ~64M for fragmentation/AOF fork. ALERT: page ops when
+    # used_memory/maxmemory > 80% sustained or evicted_keys/
+    # rejected_connections rise — with noeviction the next stage is
+    # enqueue failures, not graceful degradation. Raise
+    # REDIS_MAXMEMORY and the deploy memory limit together.
+    command: ["redis-server", "--appendonly", "yes", "--appendfsync", "everysec", "--maxmemory", "${REDIS_MAXMEMORY:-192mb}", "--maxmemory-policy", "noeviction"]
     networks:
       - ecomate-network
     volumes:
@@ -60,30 +150,118 @@ services:
         reservations:
           memory: 64M
 
-  backend:
-    image: ghcr.io/${DOCKER_REGISTRY_OWNER:-mahmudulhasanriaz}/ecomate-backend:latest
-    pull_policy: always
-    platform: linux/amd64
+  tenant-api:
+    image: ghcr.io/${DOCKER_REGISTRY_OWNER:-mahmudulhasanriaz}/ecomate-saas-backend:${BACKEND_IMAGE_TAG:-latest}
     restart: unless-stopped
     networks:
       - ecomate-network
     ports:
-      - "${BACKEND_PORT:-4000}:4000"
+      # Loopback only (F1): public traffic enters via Caddy (service DNS
+      # tenant-api:4000); a 0.0.0.0 publish bypassed Caddy and exposed
+      # unauthenticated metrics / internal-adjacent routes directly.
+      - "127.0.0.1:${BACKEND_PORT:-4000}:4000"
     volumes:
       - uploads-data:/app/uploads
       - backup-data:/app/backup-storage
-      - mobile-builds-data:/app/mobile-builds
-      - license-data:/app/license-data
-    environment:
+      - license-data:/app/app-data
+    # &tenant-api-env: the `tenant-worker` service merges this whole env block
+    # (WORKER_MODE overridden to `tenant-worker`). One source of truth — a flag
+    # added here reaches both processes, so the worker can never run with
+    # a kill switch the API considers off (or vice versa).
+    environment: &tenant-api-env
       NODE_ENV: production
+      DEPLOYMENT_ENV: ${DEPLOYMENT_ENV:-staging}
+      # Worker split (WORKER_MODE): this service is the HTTP API — it runs
+      # schedulers but NO queue processors (see the `tenant-worker` service below).
+      WORKER_MODE: api
+      # Trusted reverse-proxy ranges beyond Caddy-on-docker-network
+      # (loopback/link-local/unique-local are always trusted). Set to
+      # the upstream proxy's egress CIDRs when one fronts Caddy
+      # (Cloudflare ranges for faah.net) so req.ip resolves the real
+      # client instead of the proxy egress. Empty = Caddy only; a
+      # forged X-Forwarded-For can never spoof req.ip either way.
+      TRUSTED_PROXIES: ${TRUSTED_PROXIES:-}
       CLIENT_DOMAIN: ${CLIENT_DOMAIN}
-      DATABASE_URL: ${DATABASE_URL:-postgresql://${POSTGRES_USER:-postgres}:${POSTGRES_PASSWORD:-postgres}@postgres:5432/${POSTGRES_DB:-ecomate_web}}
+      # SaaS domain config: tenant subdomains on every base domain, canonical
+      # host preference and fallback. The storefront proxy uses the same values
+      # to 301 alias hosts to the primary-domain canonical host.
+      SAAS_PRIMARY_DOMAIN: ${SAAS_PRIMARY_DOMAIN:-}
+      SAAS_BASE_DOMAINS: ${SAAS_BASE_DOMAINS:-}
+      SAAS_FALLBACK_DOMAIN: ${SAAS_FALLBACK_DOMAIN:-}
+      SAAS_PRIMARY_UNHEALTHY: ${SAAS_PRIMARY_UNHEALTHY:-false}
+      SAAS_CUSTOM_DOMAIN_CNAME: ${SAAS_CUSTOM_DOMAIN_CNAME:-}
+      SAAS_ALLOW_EXTERNAL_FALLBACK: ${SAAS_ALLOW_EXTERNAL_FALLBACK:-false}
+      DATABASE_URL: postgresql://${POSTGRES_USER:-postgres}:${POSTGRES_PASSWORD:-postgres}@postgres:5432/${POSTGRES_DB:-ecomate}
+      # Preferred tenant DSN (the tenancy layer reads this first, falling
+      # back to DATABASE_URL). Set explicitly so the tenant database name
+      # is one value everywhere (D9), not an accident of the fallback.
+      # Runtime connects as `ecomate_app` (LOGIN, NOSUPERUSER, NOBYPASSRLS)
+      # — NEVER the superuser: superusers bypass RLS entirely and the
+      # boot-time RLS coverage gate refuses to start (proven live,
+      # 2026-11-17). The password comes from TENANT_APP_DB_PASSWORD (no
+      # default — the stack fails closed without it); startup.sh provisions
+      # the role (LOGIN + password) on every boot, and migration 0002
+      # grants it DML. Migrations keep running as the owner via
+      # DATABASE_URL. The password must be URL-safe (letters, digits,
+      # hyphen, underscore) — it is embedded in this DSN.
+      TENANT_DATABASE_URL: postgresql://ecomate_app:${TENANT_APP_DB_PASSWORD}@postgres:5432/${POSTGRES_DB:-ecomate}
+      TENANT_APP_DB_PASSWORD: ${TENANT_APP_DB_PASSWORD:-}
       REDIS_URL: redis://redis:6379
+      # Round 2 send canary: comma-separated tenant UUIDs whose staff
+      # sends enqueue to the Go sender (go-api) instead of
+      # BullMQ; '*' = all tenants. Empty (default) = BullMQ for all,
+      # no behaviour change. Flip per runbook Stage 4; exactly one
+      # enqueue target per tenant, never both.
+      INBOX_GO_SEND_TENANT_IDS: ${INBOX_GO_SEND_TENANT_IDS:-}
+      # Courier webhook Go intake (dark): Node consumer draining the
+      # CourierWebhookEvent ledger written by go-api. Default OFF —
+      # courier webhooks stay synchronous in this service until the
+      # canary (apps/inbox-intake/COURIER.md). Enable the consumer
+      # BEFORE flipping any Caddy courier handle to go-api, and keep
+      # it on during rollback until PENDING/PROCESSING = 0.
+      COURIER_WEBHOOK_CONSUMER_ENABLED: ${COURIER_WEBHOOK_CONSUMER_ENABLED:-false}
+      COURIER_WEBHOOK_POLL_MS: ${COURIER_WEBHOOK_POLL_MS:-1000}
+      COURIER_WEBHOOK_MAX_ATTEMPTS: ${COURIER_WEBHOOK_MAX_ATTEMPTS:-8}
+      # Platform control-plane link (registry sync, billing proxy,
+      # impersonation bootstrap, plan-change refresh). Without BOTH vars
+      # the backend runs with the control-plane link disabled by
+      # configuration — no tenant registry feed at all.
+      PLATFORM_API_URL: ${PLATFORM_API_URL:-http://saas-api:4100/api}
+      INTERNAL_SERVICE_SECRET: ${INTERNAL_SERVICE_SECRET:-}
+      # Realtime fanout (DARK): empty = in-process tenant-filtered SSE
+      # only, token mint 503s, nothing publishes. Flip = set URL to
+      # http://realtime-fanout:4100 + the SAME secret on both services
+      # (openssl rand -hex 32, >=32 chars) + REALTIME_FANOUT_REPLICAS=1.
+      REALTIME_FANOUT_URL: ${REALTIME_FANOUT_URL:-}
+      REALTIME_FANOUT_SECRET: ${REALTIME_FANOUT_SECRET:-}
+      # Tenant registry poll interval (how often the backend re-reads the
+      # tenant registry from the platform API).
+      TENANT_REGISTRY_REFRESH_MS: ${TENANT_REGISTRY_REFRESH_MS:-60000}
+      # Per-tenant Prisma client cache cap (Phase 8 decision D6, measured
+      # with k6 in Stage 2): each cached client costs ~25-40 MB of heap, so
+      # 60 clients (1.5-2.4 GB) cannot fit the heap budget below. 30 cached
+      # clients x pool max 2 = 60 max tenant connections, inside the 300
+      # Postgres max_connections above, and 30 is also the measured hard
+      # ceiling (first pg-pool connection timeout). Code default is also
+      # 30 (Round 7). Re-tune after the staging k6 run on real hardware.
+      TENANT_PRISMA_MAX_CLIENTS: ${TENANT_PRISMA_MAX_CLIENTS:-30}
+      # Default tenant for context-less paths (boot-time providers, health,
+      # queued jobs until the tenant fan-out lands). REQUIRED: without it
+      # the backend cannot boot — a provider touches Prisma during DI and
+      # the request has no tenant context (proven live, 2026-11-17:
+      # "Tenant context is required"). The default is the documented
+      # fallback UUID, which targets an empty tenant scope (no tenant rows
+      # exist under it); request paths always resolve a real tenant via
+      # middleware, so this value is never used for tenant traffic. Set it
+      # explicitly to a real tenant UUID only if a maintenance tenant is
+      # ever created for that purpose.
+      DEFAULT_TENANT_ID: ${DEFAULT_TENANT_ID:-00000000-0000-4000-8000-000000000000}
+      DEFAULT_TENANT_SLUG: ${DEFAULT_TENANT_SLUG:-default}
       JWT_SECRET: ${JWT_SECRET}
       JWT_REFRESH_SECRET: ${JWT_REFRESH_SECRET}
       JWT_EXPIRES_IN: ${JWT_EXPIRES_IN:-15m}
       JWT_REFRESH_EXPIRES_IN: ${JWT_REFRESH_EXPIRES_IN:-7d}
-      LICENSE_ENCRYPTION_KEY: ${LICENSE_ENCRYPTION_KEY:-}
+      APP_ENCRYPTION_KEY: ${APP_ENCRYPTION_KEY:-}
       INTERNAL_SHARED_SECRET: ${INTERNAL_SHARED_SECRET:-}
       # Shared secret for storefront on-demand revalidation (P4). The backend
       # will present it to POST /api/revalidate after product/config mutations
@@ -96,11 +274,39 @@ services:
       CLOUDFLARE_API_TOKEN: ${CLOUDFLARE_API_TOKEN:-}
       CLOUDFLARE_ZONE_ID: ${CLOUDFLARE_ZONE_ID:-}
       BETTER_AUTH_SECRET: ${BETTER_AUTH_SECRET}
-      BETTER_AUTH_URL: ${BETTER_AUTH_URL:-https://${CLIENT_DOMAIN:-mac.riaz.com.bd}}
+      BETTER_AUTH_URL: https://${CLIENT_DOMAIN:-mac.riaz.com.bd}
+      # Central auth (Phase 3 tenant cutover): the backend guard calls the
+      # auth service at AUTH_INTERNAL_URL. The TENANT_AUTH_MODE flag and
+      # the legacy DualModeAuthGuard are deleted — central-ba is the only
+      # mode; there is no legacy-jwt rollback. AUTH_INTERNAL_URL must be
+      # present — without it the guard has no auth service to call.
+      AUTH_INTERNAL_URL: ${AUTH_INTERNAL_URL:-http://auth:4200}
+      # Social providers (login round 3): the backend reports which of
+      # Google / GitHub / Facebook are actually configured, from the
+      # SAME stack env vars the auth service reads (empty = disabled —
+      # the login then shows no social row). The values are only READ
+      # here (branding endpoint); the backend never initiates OAuth.
+      # Pass-through only — never hardcode a value here.
+      AUTH_GOOGLE_ID: ${AUTH_GOOGLE_ID:-}
+      AUTH_GOOGLE_SECRET: ${AUTH_GOOGLE_SECRET:-}
+      AUTH_GITHUB_ID: ${AUTH_GITHUB_ID:-}
+      AUTH_GITHUB_SECRET: ${AUTH_GITHUB_SECRET:-}
+      AUTH_FACEBOOK_ID: ${AUTH_FACEBOOK_ID:-}
+      AUTH_FACEBOOK_SECRET: ${AUTH_FACEBOOK_SECRET:-}
+      # Central-redirect OAuth: the public central auth host the login's
+      # social buttons navigate to (served by GET /system-settings/
+      # branding as centralAuthHost). Same var the auth service uses
+      # as its own public URL; staging overrides it to
+      # https://auth.staging.em.commercians.com in the stack env.
+      AUTH_PUBLIC_URL: ${AUTH_PUBLIC_URL:-https://auth.em.commercians.com}
       PORT: 4000
-      CORS_ORIGIN: ${CORS_ORIGIN:-http://localhost:3000,https://${CLIENT_DOMAIN:-mac.riaz.com.bd}}
-      APP_URL: ${APP_URL:-https://${CLIENT_DOMAIN:-mac.riaz.com.bd}}
-      STOREFRONT_URL: ${STOREFRONT_URL:-https://${CLIENT_DOMAIN:-mac.riaz.com.bd}}
+      CORS_ORIGIN: http://localhost:3000,https://${CLIENT_DOMAIN:-mac.riaz.com.bd}
+      APP_URL: https://${CLIENT_DOMAIN:-mac.riaz.com.bd}
+      STOREFRONT_URL: https://${CLIENT_DOMAIN:-mac.riaz.com.bd}
+      # Server-to-server origin for POST /api/revalidate (Purge Cache).
+      # The public tenant host routes /api/* to the backend at the edge,
+      # so the backend must not call its own public URL for this.
+      STOREFRONT_INTERNAL_URL: ${STOREFRONT_INTERNAL_URL:-http://tenant-storefront:3000}
       BACKUP_MAX_UPLOAD_BYTES: ${BACKUP_MAX_UPLOAD_BYTES:-107374182400}
       BACKUP_MAX_RESTORE_BYTES: ${BACKUP_MAX_RESTORE_BYTES:-107374182400}
       BACKUP_STORAGE_DIR: ${BACKUP_STORAGE_DIR:-/app/backup-storage}
@@ -116,6 +322,17 @@ services:
       BACKUP_QUEUE_DRAIN_TIMEOUT: ${BACKUP_QUEUE_DRAIN_TIMEOUT:-7200000}
       BACKUP_DOWNLOAD_TTL_MS: ${BACKUP_DOWNLOAD_TTL_MS:-3600000}
       BACKUP_RESTORE_DATABASE_URL: ${BACKUP_RESTORE_DATABASE_URL:-}
+      # Legacy-media migration window (signed-URLs Slice 2): when
+      # 'true', tenant-api serves legacy /uploads keys (t/<tenant>/...,
+      # flat) and /api/files serves legacy keys unsigned. Default
+      # empty = OFF (fail closed). Boss sequence: set 'true' in the
+      # Portainer stack env BEFORE the re-key backfill, flip back to
+      # empty only after the proof bar in the runbook passes. This
+      # passthrough MUST exist or the stack env value never reaches
+      # the container. NOTE: the storefront /uploads rewrite targets
+      # the media nginx service (UPLOADS_URL), which does not read
+      # this flag — see the media service deny rules + runbook.
+      STORAGE_LEGACY_PUBLIC_UPLOADS: ${STORAGE_LEGACY_PUBLIC_UPLOADS:-}
       CSP_CONNECT_SRC: ${CSP_CONNECT_SRC:-}
       META_PIXEL_ID: ${META_PIXEL_ID:-}
       META_ACCESS_TOKEN: ${META_ACCESS_TOKEN:-}
@@ -129,6 +346,44 @@ services:
       ADMIN_PASSWORD: ${ADMIN_PASSWORD:-}
       SEED_DUMMY_DATA: ${SEED_DUMMY_DATA:-false}
       RUN_SEED: ${RUN_SEED:-false}
+      # Public API base URL (REQUIRED, https) — the webhook callback base
+      # for provider webhook registration (G-04). Delivery URLs are
+      # {PUBLIC_API_BASE_URL}/api/webhooks/stores/<provider>/<storeId>.
+      # Registration fails loudly when unset; the VALUE is set per
+      # environment at deploy (staging uses its own API host).
+      PUBLIC_API_BASE_URL: ${PUBLIC_API_BASE_URL:-}
+      # One-click store connect (Boss D5/D18): the EcoMate Shopify OAuth
+      # app (Partner Dashboard) credentials. Unset = one-click Shopify
+      # connect answers 400 (manual Client ID/Secret connect still
+      # works). The redirect URI registered in the Shopify app is
+      # {PUBLIC_API_BASE_URL}/api/stores/oauth/shopify/callback.
+      # OAUTH_STATE_SECRET signs the OAuth round-trip state; unset =
+      # APP_ENCRYPTION_KEY fallback (same chain as EncryptionService).
+      SHOPIFY_OAUTH_CLIENT_ID: ${SHOPIFY_OAUTH_CLIENT_ID:-}
+      SHOPIFY_OAUTH_CLIENT_SECRET: ${SHOPIFY_OAUTH_CLIENT_SECRET:-}
+      OAUTH_STATE_SECRET: ${OAUTH_STATE_SECRET:-}
+      # Phase 9 (central-commerce) kill switches (§3.8, rulings D5/D6):
+      # ALL OFF by default at launch. The enablement flags default ON in
+      # code (only an explicit 'false' disables), so the launch-off state
+      # lives HERE as explicit 'false' values — do not delete these lines
+      # or the flags silently turn on. Effective gate = kill switch AND
+      # tenant entitlement. tracking_send_external_store_orders is
+      # fail-closed in code (explicit 'true' required). The webhook body
+      # cap defaults to 256KB (262144); NEW_SALES_CHANNEL_MODEL_ENABLED
+      # ships OFF with P8 dual-write on.
+      THIRD_PARTY_STORES_ENABLED: ${THIRD_PARTY_STORES_ENABLED:-false}
+      store_sync_enabled: ${store_sync_enabled:-false}
+      store_product_sync_enabled: ${store_product_sync_enabled:-false}
+      store_product_import_enabled: ${store_product_import_enabled:-false}
+      store_order_sync_enabled: ${store_order_sync_enabled:-false}
+      store_stock_sync_enabled: ${store_stock_sync_enabled:-false}
+      store_order_push_enabled: ${store_order_push_enabled:-false}
+      store_reconcile_enabled: ${store_reconcile_enabled:-false}
+      store_reconcile_widening_enabled: ${store_reconcile_widening_enabled:-false}
+      store_stock_audit_enabled: ${store_stock_audit_enabled:-false}
+      tracking_send_external_store_orders: ${tracking_send_external_store_orders:-false}
+      store_webhook_max_body_bytes: ${store_webhook_max_body_bytes:-262144}
+      NEW_SALES_CHANNEL_MODEL_ENABLED: ${NEW_SALES_CHANNEL_MODEL_ENABLED:-false}
       # Scale-test seeder opt-in (staging only — never set on a client
       # stack). Empty default = off. startup.sh + the script itself both
       # gate on ALLOW_SCALE_SEED=1, and the script also refuses known
@@ -140,24 +395,52 @@ services:
       # Node heap ceiling, consumed by startup.sh. Must stay below the container
       # memory limit set in the deploy block below, or the kernel OOM-kills the
       # process before Node reaches its own ceiling.
-      NODE_MAX_OLD_SPACE_SIZE: ${NODE_MAX_OLD_SPACE_SIZE:-1280}
+      NODE_MAX_OLD_SPACE_SIZE: ${NODE_MAX_OLD_SPACE_SIZE:-2048}
       # Where the generated encryption key is persisted when
-      # LICENSE_ENCRYPTION_KEY is not supplied by the environment.
-      LICENSE_DATA_DIR: /app/license-data
+      # APP_ENCRYPTION_KEY is not supplied by the environment. The volume keeps
+      # its historic `license-data` name so an already-provisioned key survives
+      # the rename; the mount point is the new app-data path.
+      APP_DATA_DIR: /app/app-data
       # Tracking-store retention sweep (90d PII anonymisation / 30d terminal
       # outbox purge / 2y archive). Only the literal 'false' disables it.
       RETENTION_ENABLED: ${RETENTION_ENABLED:-true}
-      # Mobile Build (optional — only if client has mobile license)
-      MOBILE_BUILDER_GITHUB_TOKEN: ${MOBILE_BUILDER_GITHUB_TOKEN:-}
-      MOBILE_BUILDER_CALLBACK_TOKEN: ${MOBILE_BUILDER_CALLBACK_TOKEN:-}
-      MOBILE_BUILDER_REPO: ${MOBILE_BUILDER_REPO:-EcoMate-Mobile-Builder}
-      GITHUB_REPOSITORY_OWNER: ${GITHUB_REPOSITORY_OWNER:-mahmudulhasanriaz}
-      MOBILE_BUILD_DIR: ${MOBILE_BUILD_DIR:-./mobile-builds}
+      # Observability (Phase 8): structured JSON logging level.
+      LOG_LEVEL: ${LOG_LEVEL:-info}
+      # Sentry DSN (Phase 8). Empty = disabled (no account, no spend).
+      SENTRY_DSN: ${SENTRY_DSN:-}
+      # Ops alert recipients, comma-separated (Phase 8). Empty = alerts skipped.
+      OPS_ALERT_EMAIL: ${OPS_ALERT_EMAIL:-}
+      OPS_ALERT_MIN_INTERVAL_MS: ${OPS_ALERT_MIN_INTERVAL_MS:-900000}
+      # Direct SMTP for ops alerts (bypasses the email queue — an alert
+      # about a broken queue must not depend on the queue).
+      ALERT_SMTP_HOST: ${ALERT_SMTP_HOST:-}
+      ALERT_SMTP_PORT: ${ALERT_SMTP_PORT:-587}
+      ALERT_SMTP_SECURE: ${ALERT_SMTP_SECURE:-false}
+      ALERT_SMTP_USER: ${ALERT_SMTP_USER:-}
+      ALERT_SMTP_PASS: ${ALERT_SMTP_PASS:-}
+      ALERT_SMTP_FROM: ${ALERT_SMTP_FROM:-}
+      # BullMQ queue watcher (Phase 8): alerts on depth/failed jobs.
+      QUEUE_WATCHER_ENABLED: ${QUEUE_WATCHER_ENABLED:-true}
+      QUEUE_WATCHER_INTERVAL_MS: ${QUEUE_WATCHER_INTERVAL_MS:-60000}
+      QUEUE_DEPTH_ALERT_THRESHOLD: ${QUEUE_DEPTH_ALERT_THRESHOLD:-1000}
+      # Bull Board dashboard at /api/admin/queues (tenant superadmin only).
+      BULL_BOARD_ENABLED: ${BULL_BOARD_ENABLED:-true}
+      # Platform database URL (Phase 8): db_files backups dump it into
+      # platform.sql. Same value as the platform-api service.
+      PLATFORM_DATABASE_URL: postgresql://${POSTGRES_USER:-postgres}:${POSTGRES_PASSWORD:-postgres}@postgres:5432/ecomate_platform
+      # Central auth database URL (batch2): db_files backups dump it
+      # into auth.sql alongside platform.sql. Same DSN the auth-service
+      # gets as AUTH_DB_URL.
+      AUTH_DATABASE_URL: postgresql://${POSTGRES_USER:-postgres}:${POSTGRES_PASSWORD:-postgres}@postgres:5432/ecomate_auth
     depends_on:
-      postgres:
-        condition: service_healthy
-      redis:
-        condition: service_healthy
+      - postgres
+      - redis
+      # Ordering only (service_started, NOT service_healthy): the backend
+      # must keep serving tenants if the platform API is briefly down
+      # (registry sync keeps last-known-good). Hard-gating tenant boot on
+      # the control plane would couple tenant availability to platform
+      # availability.
+      - saas-api
     healthcheck:
       test: ["CMD", "wget", "--no-verbose", "--tries=1", "--spider", "http://127.0.0.1:4000/api/health"]
       interval: 30s
@@ -172,55 +455,251 @@ services:
         limits:
           cpus: '1.0'
           # Raised from 512M: startup died with "JavaScript heap out of memory"
-          # while Prisma loaded the 186-table schema. Node's heap has to fit
-          # inside this limit, otherwise the kernel OOM-kills the process before
-          # Node's own ceiling is reached. startup.sh sets --max-old-space-size
-          # to 1280, leaving ~256M for the container's non-heap allocations
-          # (Prisma engine, buffers, native).
-          memory: 1536M
+          # while Prisma loaded the 186-table schema. Raised again to 2560M in
+          # Phase 8 (decision D6, measured with k6 in Stage 2): each cached
+          # per-tenant Prisma client costs ~25-40 MB of heap, so the 30-client
+          # cache needs ~0.75-1.2 GB on top of the ~0.7 GB base heap. Node's
+          # heap has to fit inside this limit, otherwise the kernel OOM-kills
+          # the process before Node's own ceiling is reached. startup.sh sets
+          # --max-old-space-size to 2048, leaving ~512M for the container's
+          # non-heap allocations (Prisma engine, buffers, native).
+          memory: 2560M
         reservations:
           memory: 512M
 
+  tenant-worker:
+    # Queue worker (Phase 9 P1 "separate worker service(s)") — same backend
+    # image as `tenant-api`, no HTTP port. Runs the BullMQ processors only
+    # (WORKER_MODE=worker); schedulers and HTTP stay on `tenant-api`. Takes
+    # effect at the next deploy (no live topology change until then).
+    # Never runs startup.sh: migrations/seeds/role provisioning belong to
+    # `tenant-api` alone — two processes running `prisma migrate deploy`
+    # concurrently would fight over the migration lock.
+    image: ghcr.io/${DOCKER_REGISTRY_OWNER:-mahmudulhasanriaz}/ecomate-saas-backend:${BACKEND_IMAGE_TAG:-latest}
+    restart: unless-stopped
+    # Self-provision the app-data dir (a fresh license-data volume is
+    # root-owned; the encryption-key provisioner needs a 1001-writable dir),
+    # then drop to the nestjs user exactly like startup.sh does. Heap via
+    # --max-old-space-size on the node command line (no NODE_OPTIONS env:
+    # the $ would need $$ escaping in compose and the value is tunable
+    # through WORKER_MAX_OLD_SPACE_SIZE instead).
+    command: ["sh", "-c", "mkdir -p /app/app-data && chown -R 1001:1001 /app/app-data && exec su -s /bin/sh nestjs -c \"node --max-old-space-size=${WORKER_MAX_OLD_SPACE_SIZE:-1536} dist/src/worker.main\""]
+    networks:
+      - ecomate-network
+    volumes:
+      - uploads-data:/app/uploads
+      - backup-data:/app/backup-storage
+      - license-data:/app/app-data
+    environment:
+      <<: *tenant-api-env
+      # The worker IS the queue consumer: processors only, no HTTP, no
+      # schedulers. (Overrides the backend-env WORKER_MODE=api above.)
+      WORKER_MODE: worker
+    depends_on:
+      - postgres
+      - redis
+      # Ordering only (service_started, NOT service_healthy): same
+      # reasoning as backend — the worker keeps consuming with its
+      # last-known-good registry if the platform API is briefly down.
+      - saas-api
+    healthcheck:
+      # No HTTP here — the image HEALTHCHECK (wget /api/health) would fail
+      # forever, so override it with a process-liveness probe (PID 1 is the
+      # su/node chain; if node dies the container exits and restarts).
+      test: ["CMD-SHELL", "kill -0 1"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      # Same slow boot as backend (Nest bootstrap + Prisma schema load).
+      start_period: 600s
+    deploy:
+      resources:
+        limits:
+          cpus: '1.0'
+          # Same D6 basis as backend (30 cached tenant Prisma clients need
+          # ~0.75-1.2 GB on top of the ~0.7 GB base heap), minus HTTP
+          # overhead. Node heap 1536M (command line above) leaves ~512M
+          # for non-heap allocations.
+          memory: 2048M
+        reservations:
+          memory: 512M
+
+  # Unified Inbox Go front door (Round 2): provider webhook intake,
+  # Socket.IO-compatible realtime gateway and (dark by default) outbound
+  # sender. Lands DARK — no Caddy route points here until the staged
+  # canary flips providers/tenants one at a time (see
+  # round2-cutover-runbook.md in the review workspace; plan §3 Step 6).
+  # Single replica: Redis presence/viewer locks + subscriber make more
+  # replicas safe, but replica count is a scaling decision with load
+  # numbers, not a default. NO published host port — Caddy routes to it
+  # over ecomate-network at cutover; /internal/* and /metrics (loopback
+  # 127.0.0.1:4301 by default) must never get a public route.
+  go-api:
+    image: ghcr.io/${DOCKER_REGISTRY_OWNER:-mahmudulhasanriaz}/ecomate-saas-go-api:${INBOX_INTAKE_IMAGE_TAG:-latest}
+    restart: unless-stopped
+    networks:
+      - ecomate-network
+    environment:
+      PORT: 4300
+      # Same construction as tenant-api: runtime connects as ecomate_app
+      # (LOGIN, NOSUPERUSER, NOBYPASSRLS) so FORCE RLS binds every query;
+      # the service refuses to boot on an owner/superuser DSN. No default
+      # password — the stack fails closed without TENANT_APP_DB_PASSWORD.
+      TENANT_DATABASE_URL: postgresql://ecomate_app:${TENANT_APP_DB_PASSWORD}@postgres:5432/${POSTGRES_DB:-ecomate}
+      REDIS_URL: redis://redis:6379
+      # Channel-app secrets + account bindings come from saas-api (console
+      # DB is the source of truth — never env). The /api suffix is
+      # load-bearing; the service also appends it to a bare origin.
+      PLATFORM_API_URL: ${PLATFORM_API_URL:-http://saas-api:4100/api}
+      INTERNAL_SERVICE_SECRET: ${INTERNAL_SERVICE_SECRET:-}
+      # Ticket signing chain, identical to tenant-api: OAUTH_STATE_SECRET
+      # first, APP_ENCRYPTION_KEY fallback (also the token-decrypt key for
+      # the sender). Both empty = fail closed at boot.
+      OAUTH_STATE_SECRET: ${OAUTH_STATE_SECRET:-}
+      APP_ENCRYPTION_KEY: ${APP_ENCRYPTION_KEY:-}
+      # Absolutizes same-origin media/product URLs for provider fetches
+      # (sender). Same stack value tenant-api advertises to providers.
+      PUBLIC_API_BASE_URL: ${PUBLIC_API_BASE_URL:-}
+      # Outbound sender stays DARK until the send canary (plan §3 Step
+      # 6.4): Node's BullMQ inbox-send remains the only live send path.
+      # Enabling requires the encryption key + Redis (fail-closed boot).
+      INBOX_SENDER_ENABLED: ${INBOX_SENDER_ENABLED:-false}
+      # X-Forwarded-For-appending proxies in front (1 = Caddy only,
+      # 2 = Cloudflare + Caddy). Wrong value = spoofable or shared
+      # rate-limit buckets; verify against the live edge before the
+      # webhook canary (runbook trusted-proxy check).
+      INBOX_TRUSTED_PROXY_COUNT: ${INBOX_TRUSTED_PROXY_COUNT:-1}
+      # Courier webhook intake stays DARK until the canary
+      # (apps/inbox-intake/COURIER.md): false = no courier routes in
+      # Go, Caddy courier handles keep tenant-api. Enabling requires
+      # APP_ENCRYPTION_KEY + Redis + INTERNAL_SERVICE_SECRET +
+      # TENANT_DATABASE_URL (fail-closed boot). Allowlist empty =
+      # every tenant forwarded verbatim to tenant-api; '*' = all.
+      COURIER_WEBHOOK_GO_ENABLED: ${COURIER_WEBHOOK_GO_ENABLED:-false}
+      COURIER_WEBHOOK_GO_TENANT_IDS: ${COURIER_WEBHOOK_GO_TENANT_IDS:-}
+      COURIER_WEBHOOK_FALLBACK_URL: ${COURIER_WEBHOOK_FALLBACK_URL:-http://tenant-api:4000}
+      COURIER_WEBHOOK_MAX_BODY_BYTES: ${COURIER_WEBHOOK_MAX_BODY_BYTES:-1048576}
+      COURIER_WEBHOOK_RATE_BURST: ${COURIER_WEBHOOK_RATE_BURST:-20}
+      COURIER_WEBHOOK_RATE_LIMIT_PER_MIN: ${COURIER_WEBHOOK_RATE_LIMIT_PER_MIN:-60}
+      # Global ingest semaphore across ALL webhook POSTs (per-POST
+      # bound is INBOX_WEBHOOK_CONCURRENCY=12): caps total in-flight
+      # ingest jobs so a provider burst cannot spawn unbounded
+      # goroutines/DB work. Default 32 in code.
+      INBOX_WEBHOOK_GLOBAL_CONCURRENCY: ${INBOX_WEBHOOK_GLOBAL_CONCURRENCY:-32}
+      # RedX env-secret fallback (same stack value tenant-api reads;
+      # a stored per-tenant secret wins).
+      REDX_WEBHOOK_SECRET: ${REDX_WEBHOOK_SECRET:-}
+    depends_on:
+      # List form only (Swarm schema, see header). Ordering is advisory —
+      # the service retries/fails closed on briefly-unavailable deps:
+      # readiness (/api/readyz) reports DB/Redis, liveness never flaps.
+      - postgres
+      - redis
+      - saas-api
+    healthcheck:
+      # Runner image is alpine + wget (apps/inbox-intake/Dockerfile).
+      test: ["CMD", "wget", "--no-verbose", "--tries=1", "--spider", "http://127.0.0.1:4300/api/health"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      # Static Go binary, no migrations/seeds: healthy in seconds.
+      start_period: 15s
+    deploy:
+      # Single replica until the canary proves out (see service comment).
+      replicas: 1
+      resources:
+        limits:
+          # Deliberately far below tenant-api (1.0 CPU / 2560M): no
+          # per-tenant Prisma clients, pgxpool capped at 16 conns,
+          # webhook concurrency 12. 512M is headroom for WS fan-out;
+          # re-tune from the connection load smoke, not by guess.
+          cpus: '0.5'
+          memory: 512M
+        reservations:
+          memory: 128M
+
   # backend-migrate is removed — migrations run automatically in backend service startup.sh
 
-  storefront:
-    image: ghcr.io/${DOCKER_REGISTRY_OWNER:-mahmudulhasanriaz}/ecomate-storefront:latest
-    pull_policy: always
-    platform: linux/amd64
+  # realtime-fanout: Go SSE sidecar (apps/realtime-fanout) holding idle
+  # staff order-stream connections off tenant-api, tenant-isolated by
+  # signed stream tokens (GET /orders/stream/token). DARK BY DEFAULT:
+  # replicas 0 = defined in the stack, no task runs, no image pulled,
+  # Caddy's exact /api/realtime/stream handle has no live client (mint
+  # 503s until configured). NO published host port — Caddy (stream) and
+  # tenant-api/tenant-worker (publish) reach it over ecomate-network.
+  # Flip: REALTIME_FANOUT_SECRET (>=32 chars, same value on tenant-api)
+  # + REALTIME_FANOUT_REPLICAS=1 + REALTIME_FANOUT_URL on tenant-api.
+  # Single replica until load numbers say otherwise: the hub is
+  # in-memory, so >1 replica would split subscribers from publishers
+  # (needs Redis pub/sub first — do not scale blindly).
+  realtime-fanout:
+    image: ghcr.io/${DOCKER_REGISTRY_OWNER:-mahmudulhasanriaz}/ecomate-saas-realtime-fanout:${REALTIME_FANOUT_IMAGE_TAG:-latest}
+    restart: unless-stopped
+    networks:
+      - ecomate-network
+    environment:
+      PORT: 4100
+      # Refuses to boot below 32 chars (fail closed, never open).
+      REALTIME_FANOUT_SECRET: ${REALTIME_FANOUT_SECRET:-}
+      FANOUT_MAX_CONNECTIONS: ${FANOUT_MAX_CONNECTIONS:-20000}
+      FANOUT_MAX_PER_TENANT: ${FANOUT_MAX_PER_TENANT:-200}
+    healthcheck:
+      # Runner image is alpine + wget (apps/realtime-fanout/Dockerfile).
+      test: ["CMD", "wget", "--no-verbose", "--tries=1", "--spider", "http://127.0.0.1:4100/healthz"]
+      interval: 30s
+      timeout: 3s
+      retries: 3
+      start_period: 10s
+    deploy:
+      replicas: ${REALTIME_FANOUT_REPLICAS:-0}
+      resources:
+        limits:
+          cpus: '0.5'
+          memory: 256M
+        reservations:
+          memory: 64M
+
+  tenant-storefront:
+    image: ghcr.io/${DOCKER_REGISTRY_OWNER:-mahmudulhasanriaz}/ecomate-saas-storefront:${STOREFRONT_IMAGE_TAG:-latest}
     restart: unless-stopped
     networks:
       - ecomate-network
     ports:
-      - "${STOREFRONT_PORT:-3000}:3000"
+      # Loopback only (F1): Caddy proxies tenant-storefront:3000 via
+      # service DNS; direct 0.0.0.0 access let callers forge swu-ingest
+      # through the storefront proxy, bypassing Caddy.
+      - "127.0.0.1:${STOREFRONT_PORT:-3000}:3000"
     environment:
       NODE_ENV: production
-      API_URL: ${API_URL:-http://backend:4000/api}
+      SAAS_PRIMARY_DOMAIN: ${SAAS_PRIMARY_DOMAIN:-}
+      SAAS_BASE_DOMAINS: ${SAAS_BASE_DOMAINS:-}
+      SAAS_FALLBACK_DOMAIN: ${SAAS_FALLBACK_DOMAIN:-}
+      SAAS_PRIMARY_UNHEALTHY: ${SAAS_PRIMARY_UNHEALTHY:-false}
+      API_URL: ${API_URL:-http://tenant-api:4000/api}
       INTERNAL_SHARED_SECRET: ${INTERNAL_SHARED_SECRET:-}
       # Guards POST /api/revalidate (on-demand cache invalidation, P4).
       # Leave empty to keep the endpoint disabled (401 for every call).
       REVALIDATION_SECRET: ${REVALIDATION_SECRET:-}
-      NEXT_PUBLIC_API_URL: ${STORE_NEXT_PUBLIC_API_URL:-https://${CLIENT_DOMAIN:-mac.riaz.com.bd}/api}
-      NEXT_PUBLIC_STOREFRONT_URL: ${STORE_NEXT_PUBLIC_STOREFRONT_URL:-https://${CLIENT_DOMAIN:-mac.riaz.com.bd}}
+      NEXT_PUBLIC_API_URL: https://${CLIENT_DOMAIN:-mac.riaz.com.bd}/api
+      NEXT_PUBLIC_STOREFRONT_URL: https://${CLIENT_DOMAIN:-mac.riaz.com.bd}
       # Same value as a plain runtime env (no NEXT_PUBLIC_ prefix, so
       # Next.js does NOT inline it at build time): the storefront reads
       # it at runtime as the env fallback for canonicals (lib/site-url.ts
       # envSiteUrl — the Settings domain wins over it when set).
-      STORE_NEXT_PUBLIC_STOREFRONT_URL: ${STORE_NEXT_PUBLIC_STOREFRONT_URL:-https://${CLIENT_DOMAIN:-mac.riaz.com.bd}}
+      STORE_NEXT_PUBLIC_STOREFRONT_URL: https://${CLIENT_DOMAIN:-mac.riaz.com.bd}
       NEXT_PUBLIC_GA_MEASUREMENT_ID: ${NEXT_PUBLIC_GA_MEASUREMENT_ID:-}
       NEXT_PUBLIC_GA_ADS_CONVERSION_ID: ${NEXT_PUBLIC_GA_ADS_CONVERSION_ID:-}
-      POS_URL: ${POS_URL:-http://pos:80}
+      POS_URL: ${POS_URL:-http://tenant-pos:80}
       # Round-3 perf: /uploads bytes are served by the media-static nginx
       # container (sendfile), not proxied through the backend Node process.
-      # Rollback knob: set UPLOADS_URL=http://backend:4000 in the stack env
+      # Rollback knob: set UPLOADS_URL=http://tenant-api:4000 in the stack env
       # to restore the previous behaviour (backend serves the bytes).
-      UPLOADS_URL: ${UPLOADS_URL:-http://media-static:80}
+      UPLOADS_URL: ${UPLOADS_URL:-http://media:80}
     depends_on:
-      backend:
-        # Wait until the backend has finished its boot migrations and
-        # /api/health passes — starting earlier leaves the storefront
-        # serving pages whose API is still down (post-redeploy PDP
-        # errors, 2026-11-03).
-        condition: service_healthy
+      - tenant-api
+        # NOTE: no health gating — Swarm ignores depends_on entirely.
+        # This only orders startup under plain compose; dependants must
+        # tolerate a briefly-unavailable backend (retries + restarts).
     healthcheck:
       test: ["CMD", "wget", "--no-verbose", "--tries=1", "--spider", "http://127.0.0.1:3000/api/health"]
       interval: 30s
@@ -235,15 +714,14 @@ services:
         reservations:
           memory: 256M
 
-  admin:
-    image: ghcr.io/${DOCKER_REGISTRY_OWNER:-mahmudulhasanriaz}/ecomate-admin:latest
-    pull_policy: always
-    platform: linux/amd64
+  tenant-admin:
+    image: ghcr.io/${DOCKER_REGISTRY_OWNER:-mahmudulhasanriaz}/ecomate-saas-admin:${ADMIN_IMAGE_TAG:-latest}
     restart: unless-stopped
     networks:
       - ecomate-network
     ports:
-      - "${ADMIN_PORT:-8080}:80"
+      # Loopback only (F1): Caddy proxies tenant-admin:80 via service DNS.
+      - "127.0.0.1:${ADMIN_PORT:-8080}:80"
     environment:
       VITE_API_URL: ${ADMIN_VITE_API_URL:-/api}
       VITE_BASE: ${ADMIN_VITE_BASE:-/admin/}
@@ -251,12 +729,10 @@ services:
       # auto-detect (admin.* host -> pos.* host, localhost -> :5174).
       VITE_POS_URL: ${ADMIN_VITE_POS_URL:-}
     depends_on:
-      backend:
-        # Wait until the backend has finished its boot migrations and
-        # /api/health passes — starting earlier leaves the storefront
-        # serving pages whose API is still down (post-redeploy PDP
-        # errors, 2026-11-03).
-        condition: service_healthy
+      - tenant-api
+        # NOTE: no health gating — Swarm ignores depends_on entirely.
+        # This only orders startup under plain compose; dependants must
+        # tolerate a briefly-unavailable backend (retries + restarts).
     healthcheck:
       test: ["CMD", "wget", "--no-verbose", "--tries=1", "--spider", "http://127.0.0.1:80${ADMIN_VITE_BASE:-/admin/}"]
       interval: 30s
@@ -271,24 +747,423 @@ services:
         reservations:
           memory: 64M
 
-  pos:
-    image: ghcr.io/${DOCKER_REGISTRY_OWNER:-mahmudulhasanriaz}/ecomate-pos:latest
-    pull_policy: always
-    platform: linux/amd64
+  tenant-pos:
+    image: ghcr.io/${DOCKER_REGISTRY_OWNER:-mahmudulhasanriaz}/ecomate-saas-pos:${POS_IMAGE_TAG:-latest}
     restart: unless-stopped
     networks:
       - ecomate-network
     ports:
-      - "${POS_PORT:-8081}:80"
+      # Loopback only (F1): Caddy proxies tenant-pos:80 via service DNS.
+      - "127.0.0.1:${POS_PORT:-8081}:80"
     depends_on:
-      backend:
-        # Wait until the backend has finished its boot migrations and
-        # /api/health passes — starting earlier leaves the storefront
-        # serving pages whose API is still down (post-redeploy PDP
-        # errors, 2026-11-03).
-        condition: service_healthy
+      - tenant-api
+        # NOTE: no health gating — Swarm ignores depends_on entirely.
+        # This only orders startup under plain compose; dependants must
+        # tolerate a briefly-unavailable backend (retries + restarts).
     healthcheck:
       test: ["CMD", "wget", "--no-verbose", "--tries=1", "--spider", "http://127.0.0.1:80/pos/"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 10s
+    deploy:
+      resources:
+        limits:
+          cpus: '0.5'
+          memory: 256M
+        reservations:
+          memory: 64M
+
+  # SaaS control plane: signup, provisioning, tenants, plans, billing,
+  # domains, platform users, audit. Internal-only: no published port in
+  # production — Caddy + landing + backend reach it on the internal
+  # network. For staging debugging, a temporary
+  # "${PLATFORM_PORT:-4100}:4100" mapping can be enabled.
+  saas-api:
+    image: ghcr.io/${DOCKER_REGISTRY_OWNER:-mahmudulhasanriaz}/ecomate-saas-platform-api:${PLATFORM_API_IMAGE_TAG:-latest}
+    restart: unless-stopped
+    networks:
+      - ecomate-network
+    volumes:
+      - platform-exports-data:/app/data/tenant-exports
+      - platform-media-data:/app/data/media
+    environment:
+      NODE_ENV: production
+      DEPLOYMENT_ENV: ${DEPLOYMENT_ENV:-staging}
+      PLATFORM_PORT: ${PLATFORM_PORT:-4100}
+      # Same trusted-proxy model as tenant-api (see there).
+      TRUSTED_PROXIES: ${TRUSTED_PROXIES:-}
+      # Same public API base the backend uses, so the console can show
+      # exact Unified Inbox OAuth callback / webhook URLs.
+      PUBLIC_API_BASE_URL: ${PUBLIC_API_BASE_URL:-}
+      PLATFORM_DATABASE_URL: postgresql://${POSTGRES_USER:-postgres}:${POSTGRES_PASSWORD:-postgres}@postgres:5432/ecomate_platform
+      PLATFORM_JWT_SECRET: ${PLATFORM_JWT_SECRET}
+      PLATFORM_JWT_REFRESH_SECRET: ${PLATFORM_JWT_REFRESH_SECRET}
+      # Real defaults (not empty): the auth service reads these with ??
+      # and Number("") is 0 — an empty value would make every token
+      # expire immediately.
+      PLATFORM_JWT_EXPIRES_IN_SECONDS: ${PLATFORM_JWT_EXPIRES_IN_SECONDS:-900}
+      PLATFORM_JWT_REFRESH_EXPIRES_IN_SECONDS: ${PLATFORM_JWT_REFRESH_EXPIRES_IN_SECONDS:-604800}
+      # Short-lived token for the MFA second step / mid-login enrollment.
+      PLATFORM_MFA_TOKEN_TTL_SECONDS: ${PLATFORM_MFA_TOKEN_TTL_SECONDS:-300}
+      # Grace window in which replaying a just-rotated refresh token is a
+      # plain 401 (console concurrent-refresh race) instead of a family
+      # revoke.
+      PLATFORM_REFRESH_REUSE_GRACE_MS: ${PLATFORM_REFRESH_REUSE_GRACE_MS:-30000}
+      # Redis backing for the platform rate limiter (login/refresh/MFA/
+      # verify/status/invite-accept + signup). Falls back to in-memory
+      # counters when unreachable — the depends_on below is ordering, not
+      # a boot requirement.
+      REDIS_URL: ${REDIS_URL:-redis://redis:6379}
+      INTERNAL_SERVICE_SECRET: ${INTERNAL_SERVICE_SECRET:-}
+      TLS_ASK_TOKEN: ${TLS_ASK_TOKEN:-}
+      # AES-256-GCM key for stored SMTP passwords + TOTP MFA secrets at
+      # rest. REQUIRED (64 hex chars) — encryption fails closed without
+      # it. Same key material as the backend's APP_ENCRYPTION_KEY.
+      APP_ENCRYPTION_KEY: ${APP_ENCRYPTION_KEY:-}
+      SMTP_HOST: ${SMTP_HOST:-}
+      SMTP_PORT: ${SMTP_PORT:-587}
+      SMTP_SECURE: ${SMTP_SECURE:-false}
+      SMTP_USER: ${SMTP_USER:-}
+      SMTP_PASS: ${SMTP_PASS:-}
+      # Platform-shared SMS gateway env override (normally empty — the
+      # console setting wins when these are unset). See .env.example.
+      SMS_PROVIDER: ${SMS_PROVIDER:-}
+      SMS_API_KEY: ${SMS_API_KEY:-}
+      SMS_USERNAME: ${SMS_USERNAME:-}
+      SMS_SENDER_ID: ${SMS_SENDER_ID:-}
+      SMS_ENDPOINT: ${SMS_ENDPOINT:-}
+      # OAuth env-override presence for the console badge (the
+      # auth-service loader prefers a complete AUTH_<provider> pair
+      # over console-saved credentials). Platform-api reads presence
+      # only — values are never returned by any API.
+      AUTH_GOOGLE_ID: ${AUTH_GOOGLE_ID:-}
+      AUTH_GOOGLE_SECRET: ${AUTH_GOOGLE_SECRET:-}
+      AUTH_GITHUB_ID: ${AUTH_GITHUB_ID:-}
+      AUTH_GITHUB_SECRET: ${AUTH_GITHUB_SECRET:-}
+      AUTH_FACEBOOK_ID: ${AUTH_FACEBOOK_ID:-}
+      AUTH_FACEBOOK_SECRET: ${AUTH_FACEBOOK_SECRET:-}
+      PLATFORM_MAIL_FROM: ${PLATFORM_MAIL_FROM:-EcoMate <no-reply@ecomate.bd>}
+      # SMTP_FROM falls back to PLATFORM_MAIL_FROM in code (?? chain) —
+      # an empty value here would BREAK that fallback, so the default
+      # chains through PLATFORM_MAIL_FROM explicitly.
+      SMTP_FROM: ${PLATFORM_MAIL_FROM:-EcoMate <no-reply@ecomate.bd>}
+      TURNSTILE_SECRET_KEY: ${TURNSTILE_SECRET_KEY:-}
+      TURNSTILE_VERIFY_URL: ${TURNSTILE_VERIFY_URL:-}
+      # No nested defaults here (git deploys): each origin is set explicitly
+      # per environment; the literal ecomate.bd default is production only.
+      PLATFORM_LANDING_URL: ${PLATFORM_LANDING_URL:-https://www.ecomate.bd}
+      PLATFORM_ADMIN_URL: ${PLATFORM_ADMIN_URL:-https://console.em.commercians.com}
+      TENANT_BACKEND_URL: ${TENANT_BACKEND_URL:-http://tenant-api:4000/api}
+      # Landing cache purge (Batch 1): the internal landing URL the
+      # platform API calls to revalidate the landing cache. The shared
+      # INTERNAL_SERVICE_SECRET above authenticates the call.
+      LANDING_INTERNAL_URL: ${LANDING_INTERNAL_URL:-http://saas-landing:3002}
+      # Search-engine indexing kill-switch (Batch 1): 'false' hides the
+      # landing from search engines (noindex + robots disallow-all +
+      # empty sitemap) and wins over the console toggle. Set 'false' on
+      # staging; leave unset (or 'true') on production.
+      SEO_INDEXING_ENABLED: ${SEO_INDEXING_ENABLED:-true}
+      DEFAULT_PLAN_VERSION_ID: ${DEFAULT_PLAN_VERSION_ID:-}
+      PROVISIONING_STALE_MS: ${PROVISIONING_STALE_MS:-600000}
+      TENANT_RETENTION_DAYS: ${TENANT_RETENTION_DAYS:-30}
+      TENANT_PURGE_INTERVAL_MS: ${TENANT_PURGE_INTERVAL_MS:-21600000}
+      TENANT_PURGE_ENABLED: ${TENANT_PURGE_ENABLED:-true}
+      TENANT_EXPORT_DIR: /app/data/tenant-exports
+      TENANT_EXPORT_MAX_ROWS: ${TENANT_EXPORT_MAX_ROWS:-250000}
+      # Media library (platform assets — landing + branding). Files live
+      # on the platform-media-data volume; the API serves the bytes at
+      # GET /api/public/media/:id (public, immutable). MEDIA_STORAGE_DRIVER
+      # is LEFT UNSET here so the console setting (Settings → Media
+      # storage) controls the driver; set it to 'local' or 'r2' to lock
+      # the driver from the environment (env wins, like the SEO flag).
+      # MEDIA_PUBLIC_BASE_URL is the origin the API writes into content
+      # URLs — the public API host, so other origins (the landing) can
+      # load the files. Leave MEDIA_STORAGE_DRIVER empty to keep the
+      # console switch effective.
+      MEDIA_LOCAL_PATH: ${MEDIA_LOCAL_PATH:-/app/data/media}
+      MEDIA_PUBLIC_BASE_URL: ${MEDIA_PUBLIC_BASE_URL:-https://api.em.commercians.com}
+      MEDIA_MAX_BYTES: ${MEDIA_MAX_BYTES:-104857600}
+      MEDIA_STORAGE_DRIVER: ${MEDIA_STORAGE_DRIVER:-}
+      IMPERSONATION_TTL_SECONDS: ${IMPERSONATION_TTL_SECONDS:-900}
+      SIGNUP_DISPOSABLE_DOMAINS: ${SIGNUP_DISPOSABLE_DOMAINS:-}
+      CUSTOM_DOMAIN_POLL_MS: ${CUSTOM_DOMAIN_POLL_MS:-60000}
+      CUSTOM_DOMAIN_POLL_ENABLED: ${CUSTOM_DOMAIN_POLL_ENABLED:-true}
+      # Cache-busting DNS lookups for custom-domain verification (comma-
+      # separated resolver IPs). Empty = 1.1.1.1 + 8.8.8.8; the checker
+      # escalates to the zone's authoritative nameservers on negative
+      # answers, so a fresh record verifies without waiting out a
+      # resolver's negative-cache TTL.
+      CUSTOM_DOMAIN_DNS_SERVERS: ${CUSTOM_DOMAIN_DNS_SERVERS:-}
+      # Billing lifecycle jobs (Phase 7). In-process runner, single
+      # instance only — never scale platform-api past 1 replica with
+      # jobs enabled, or jobs double-run.
+      BILLING_JOBS_ENABLED: ${BILLING_JOBS_ENABLED:-true}
+      BILLING_JOBS_INTERVAL_MS: ${BILLING_JOBS_INTERVAL_MS:-3600000}
+      BILLING_CANCEL_AFTER_DAYS: ${BILLING_CANCEL_AFTER_DAYS:-30}
+      PLATFORM_ADMIN_EMAIL: ${PLATFORM_ADMIN_EMAIL:-}
+      PLATFORM_ADMIN_PASSWORD: ${PLATFORM_ADMIN_PASSWORD:-}
+      PLATFORM_ADMIN_NAME: ${PLATFORM_ADMIN_NAME:-Platform Admin}
+      # Console auth mode (Phase 4 central Better Auth cutover):
+      # custom-jwt (default) = legacy platform JWT login; central-ba =
+      # verify console sessions against the central auth service.
+      # AUTH_INTERNAL_URL is the auth service internal URL (same value
+      # the backend uses). The flag flip takes effect without a restart.
+      CONSOLE_AUTH_MODE: ${CONSOLE_AUTH_MODE:-custom-jwt}
+      AUTH_INTERNAL_URL: ${AUTH_INTERNAL_URL:-http://auth:4200}
+      # First deploy only: seeds the superadmin + feature catalog + free
+      # trial plan. The seed is idempotent (upserts), but leave it false
+      # after the first deploy.
+      RUN_PLATFORM_SEED: ${RUN_PLATFORM_SEED:-false}
+      SAAS_PRIMARY_DOMAIN: ${SAAS_PRIMARY_DOMAIN:-}
+      SAAS_BASE_DOMAINS: ${SAAS_BASE_DOMAINS:-}
+      SAAS_FALLBACK_DOMAIN: ${SAAS_FALLBACK_DOMAIN:-}
+      SAAS_PRIMARY_UNHEALTHY: ${SAAS_PRIMARY_UNHEALTHY:-false}
+      SAAS_CUSTOM_DOMAIN_CNAME: ${SAAS_CUSTOM_DOMAIN_CNAME:-}
+      SAAS_ALLOW_EXTERNAL_FALLBACK: ${SAAS_ALLOW_EXTERNAL_FALLBACK:-false}
+      # App domain (parent of the console/API hosts). Empty = legacy
+      # single-domain mode (hosts derive from SAAS_PRIMARY_DOMAIN). When
+      # set it must be fully separate from the tenant domain.
+      SAAS_APP_DOMAIN: ${SAAS_APP_DOMAIN:-}
+      # Edge hosts, shared with Caddy: the platform API derives its own
+      # platformHosts from the same values so links and routing agree.
+      # Empty = derive from SAAS_APP_DOMAIN / SAAS_PRIMARY_DOMAIN.
+      PLATFORM_LANDING_HOST: ${PLATFORM_LANDING_HOST:-}
+      PLATFORM_ADMIN_HOST: ${PLATFORM_ADMIN_HOST:-}
+      PLATFORM_API_HOST: ${PLATFORM_API_HOST:-}
+      # Observability (Phase 8): structured JSON logging level.
+      LOG_LEVEL: ${LOG_LEVEL:-info}
+      # Sentry DSN (Phase 8). Empty = disabled (no account, no spend).
+      SENTRY_DSN: ${SENTRY_DSN:-}
+      # Ops alert recipients, comma-separated (Phase 8). Empty = alerts skipped.
+      OPS_ALERT_EMAIL: ${OPS_ALERT_EMAIL:-}
+      OPS_ALERT_MIN_INTERVAL_MS: ${OPS_ALERT_MIN_INTERVAL_MS:-900000}
+      # Scheduled daily usage refresh (batch2): UsageDaily SWU/meter
+      # snapshots without an operator click. 'false' disables.
+      USAGE_REFRESH_ENABLED: ${USAGE_REFRESH_ENABLED:-true}
+      USAGE_REFRESH_INTERVAL_MS: ${USAGE_REFRESH_INTERVAL_MS:-86400000}
+      # Billing-job failure watcher (Phase 8): polls job status, alerts on failure.
+      JOB_WATCHER_ENABLED: ${JOB_WATCHER_ENABLED:-true}
+      JOB_WATCHER_INTERVAL_MS: ${JOB_WATCHER_INTERVAL_MS:-300000}
+      # TLS/domain health job (Phase 8): probes verified custom domains.
+      TLS_PROBE_ENABLED: ${TLS_PROBE_ENABLED:-true}
+      TLS_PROBE_INTERVAL_MS: ${TLS_PROBE_INTERVAL_MS:-3600000}
+      TLS_EXPIRY_ALERT_DAYS: ${TLS_EXPIRY_ALERT_DAYS:-14}
+      TLS_PROBE_PORT: ${TLS_PROBE_PORT:-443}
+      TLS_PROBE_TIMEOUT_MS: ${TLS_PROBE_TIMEOUT_MS:-10000}
+      TLS_PRIMARY_PROBE_ENABLED: ${TLS_PRIMARY_PROBE_ENABLED:-}
+    depends_on:
+      - postgres
+      - redis
+    healthcheck:
+      # Degraded domain health answers 503 (batch2) for external
+      # monitors; the container itself is alive then, so the
+      # healthcheck accepts 200 or 503 and only fails when the
+      # process/DB is actually unreachable.
+      test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:4100/api/health').then(r=>process.exit(r.status===200||r.status===503?0:1)).catch(()=>process.exit(1))"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 60s
+    deploy:
+      resources:
+        limits:
+          cpus: '0.5'
+          memory: 512M
+        reservations:
+          memory: 128M
+
+  # Central Better Auth service (Phase 1 built, Phase 3 wired in).
+  # Image built by build-service-image.yml with `service: auth-service`.
+  # No published port: only Caddy (same-origin /api/better-auth/* proxy)
+  # and the backends (server-to-server getSession) reach it, on the
+  # private network. The database `ecomate_auth` must exist BEFORE the
+  # first start — `migrate deploy` does not create it (see the deploy
+  # checklist: createdb ecomate_auth first).
+  # CORRECTIONS vs the Phase 1 README snippet (verified against this
+  # file, 2026-11-26): AUTH_PLATFORM_API_URL is
+  # http://saas-api:4100/api — the README's :4000 without /api is
+  # wrong (platform-api listens on 4100 with the /api global prefix;
+  # see PLATFORM_API_URL at the backend/worker env, same value).
+  auth:
+    image: ghcr.io/${DOCKER_REGISTRY_OWNER:-mahmudulhasanriaz}/ecomate-saas-auth-service:${AUTH_SERVICE_IMAGE_TAG:-latest}
+    restart: unless-stopped
+    networks:
+      - ecomate-network
+    environment:
+      NODE_ENV: production
+      DEPLOYMENT_ENV: ${DEPLOYMENT_ENV:-staging}
+      AUTH_PORT: ${AUTH_PORT:-4200}
+      # Secrets come from the Portainer stack env — NEVER hardcode a value
+      # here: a literal overrides the stack env and the service silently
+      # runs with the wrong secret (staging 2026-11-26: 10-char literals).
+      BETTER_AUTH_SECRET: ${BETTER_AUTH_SECRET}
+      AUTH_DB_URL: postgresql://${POSTGRES_USER:-postgres}:${POSTGRES_PASSWORD:-postgres}@postgres:5432/ecomate_auth
+      AUTH_PUBLIC_URL: ${AUTH_PUBLIC_URL:-https://auth.em.commercians.com}
+      AUTH_INTERNAL_URL: ${AUTH_INTERNAL_URL:-http://auth:4200}
+      # Central-redirect OAuth (plan §1/§2): the central auth host
+      # itself must resolve a baseURL and be a trusted origin —
+      # *.em.commercians.com covers auth.em.commercians.com and
+      # auth.staging.em.commercians.com for baseURL; the two exact
+      # central hosts are listed for trustedOrigins (exact match only).
+      AUTH_ALLOWED_HOSTS: ${AUTH_ALLOWED_HOSTS:-faah.net,*.faah.net,em.commercians.com,*.em.commercians.com,ecomate.bd,*.ecomate.bd}
+      AUTH_BASE_PROTOCOL: https
+      AUTH_TRUSTED_HOSTS: ${AUTH_TRUSTED_HOSTS:-faah.net,em.commercians.com,auth.em.commercians.com,auth.staging.em.commercians.com,console.em.commercians.com,saas.em.commercians.com,saas.staging.em.commercians.com,ecomate.bd}
+      # Trusted reverse-proxy IPs/CIDR ranges for advanced.ipAddress
+      # (BA walks the X-Forwarded-For chain right-to-left past these).
+      # Empty = trust single-value X-Forwarded-For only (Caddy as direct
+      # edge). Set to the upstream proxy's egress ranges when one fronts
+      # Caddy (Cloudflare's published ranges for faah.net) — see the
+      # deploy checklist. Comma-separated.
+      AUTH_TRUSTED_PROXIES: ${AUTH_TRUSTED_PROXIES:-}
+      AUTH_ORG_LIMIT: ${AUTH_ORG_LIMIT:-5}
+      AUTH_PLATFORM_API_URL: ${AUTH_PLATFORM_API_URL:-http://saas-api:4100/api}
+      AUTH_SMS_MODE: ${AUTH_SMS_MODE:-test}
+      INTERNAL_SERVICE_SECRET: ${INTERNAL_SERVICE_SECRET}
+      IMPERSONATION_TTL_SECONDS: ${IMPERSONATION_TTL_SECONDS:-900}
+      # Central-redirect OAuth: one-time social-handoff code TTL
+      # (seconds) — the bridge-to-consume hop is an immediate redirect
+      # chain, so 300 s is plenty (code default, clamp 60–900).
+      SOCIAL_HANDOFF_TTL_SECONDS: ${SOCIAL_HANDOFF_TTL_SECONDS:-300}
+      # Tenant base domain for impersonation + social handoff URLs
+      # (`https://<slug>.<domain>`). The platform's LIVE domain config
+      # (registry `domains.primaryDomain`) wins; this is only the
+      # fallback — staging must set `staging.faah.net` (production
+      # `faah.net`) via stack env. Default EMPTY: an unset fallback
+      # yields the safe `503 tenant_primary_domain_unconfigured`,
+      # never a wrong hardcoded host.
+      AUTH_TENANT_PRIMARY_DOMAIN: ${AUTH_TENANT_PRIMARY_DOMAIN:-}
+      AUTH_SOCIAL_TOTP_STRICT: ${AUTH_SOCIAL_TOTP_STRICT:-false}
+      # Ops alerting / error tracking passthrough (batch2): boot warns
+      # loudly in production when unset.
+      OPS_ALERT_EMAIL: ${OPS_ALERT_EMAIL:-}
+      SENTRY_DSN: ${SENTRY_DSN:-}
+      AUTH_GOOGLE_ID: ${AUTH_GOOGLE_ID:-}
+      AUTH_GOOGLE_SECRET: ${AUTH_GOOGLE_SECRET:-}
+      AUTH_GITHUB_ID: ${AUTH_GITHUB_ID:-}
+      AUTH_GITHUB_SECRET: ${AUTH_GITHUB_SECRET:-}
+      AUTH_FACEBOOK_ID: ${AUTH_FACEBOOK_ID:-}
+      AUTH_FACEBOOK_SECRET: ${AUTH_FACEBOOK_SECRET:-}
+    depends_on:
+      - postgres
+      - saas-api
+    healthcheck:
+      test: ["CMD", "wget", "--no-verbose", "--tries=1", "--spider", "http://127.0.0.1:4200/health"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 30s
+    deploy:
+      resources:
+        limits:
+          cpus: '0.5'
+          memory: 512M
+        reservations:
+          memory: 128M
+
+  # SaaS platform console (Vite SPA). Served at the root of its own host
+  # (console.em.commercians.com) by Caddy; no published port, no runtime env (the
+  # VITE_* vars are build-time, baked in by CI).
+  saas-console-admin:
+    image: ghcr.io/${DOCKER_REGISTRY_OWNER:-mahmudulhasanriaz}/ecomate-saas-platform-admin:${PLATFORM_ADMIN_IMAGE_TAG:-latest}
+    restart: unless-stopped
+    networks:
+      - ecomate-network
+    depends_on:
+      - saas-api
+    healthcheck:
+      test: ["CMD", "wget", "--no-verbose", "--tries=1", "--spider", "http://127.0.0.1:80/"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 10s
+    deploy:
+      resources:
+        limits:
+          cpus: '0.25'
+          memory: 128M
+        reservations:
+          memory: 32M
+
+  # Public SaaS front door (Next.js): landing + signup + email verify.
+  # Browser /api/* calls are rewritten server-side to the platform API.
+  saas-landing:
+    image: ghcr.io/${DOCKER_REGISTRY_OWNER:-mahmudulhasanriaz}/ecomate-saas-landing:${LANDING_IMAGE_TAG:-latest}
+    restart: unless-stopped
+    networks:
+      - ecomate-network
+    environment:
+      NODE_ENV: production
+      PLATFORM_API_URL: ${PLATFORM_API_URL:-http://saas-api:4100/api}
+      # Cache purge guard (Batch 1): the landing's POST /api/revalidate
+      # accepts only requests carrying this shared secret (same value
+      # as platform-api's INTERNAL_SERVICE_SECRET).
+      INTERNAL_SERVICE_SECRET: ${INTERNAL_SERVICE_SECRET:-}
+      # NEXT_PUBLIC_TURNSTILE_SITE_KEY is build-time (baked into the JS
+      # bundle by CI) — NOT a runtime var, do not put it here.
+    depends_on:
+      - saas-api
+    healthcheck:
+      test: ["CMD", "wget", "--no-verbose", "--tries=1", "--spider", "http://127.0.0.1:3002/api/health"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+      start_period: 60s
+    deploy:
+      resources:
+        limits:
+          cpus: '0.5'
+          memory: 512M
+        reservations:
+          memory: 128M
+
+  # Public edge: TLS termination + host routing (portainer/Caddyfile,
+  # baked into the image). The ONLY service on host 80/443 — if a
+  # per-client stack already binds those ports on the VPS, this service
+  # fails to start (confirm before staging deploy).
+  caddy:
+    image: ghcr.io/${DOCKER_REGISTRY_OWNER:-mahmudulhasanriaz}/ecomate-saas-caddy:${CADDY_IMAGE_TAG:-latest}
+    restart: unless-stopped
+    networks:
+      - ecomate-network
+    ports:
+      # Same-VPS second stack must override these (only one edge can
+      # own 80/443); see docs/production-setup.md.
+      - "${CADDY_HTTP_PORT:-80}:80"
+      - "${CADDY_HTTPS_PORT:-443}:443"
+    volumes:
+      - caddy-data:/data
+      - caddy-config:/config
+    environment:
+      # Ask token for on-demand TLS. Falls back to the internal service
+      # secret (same fallback the platform API uses) — the value must
+      # never be empty, or every ask 401s and no tenant cert issues.
+      TLS_ASK_TOKEN: ${TLS_ASK_TOKEN:-}
+      # Let's Encrypt account email (expiry notices). Caddy rejects an empty
+      # email at config load, so the default is baked in here and in the
+      # Caddyfile placeholder itself.
+      ACME_EMAIL: ${ACME_EMAIL:-support@ecomate.bd}
+      # Platform hosts + primary domain (Caddyfile {$VAR:default}s).
+      SAAS_PRIMARY_DOMAIN: ${SAAS_PRIMARY_DOMAIN:-ecomate.bd}
+      # No nested defaults here (git deploys): each host is set explicitly
+      # per environment; the literal ecomate.bd defaults are production only.
+      PLATFORM_LANDING_HOST: ${PLATFORM_LANDING_HOST:-www.ecomate.bd}
+      PLATFORM_ADMIN_HOST: ${PLATFORM_ADMIN_HOST:-console.em.commercians.com}
+      PLATFORM_ADMIN_LEGACY_HOST: ${PLATFORM_ADMIN_LEGACY_HOST:-saas.em.commercians.com}
+      PLATFORM_API_HOST: ${PLATFORM_API_HOST:-api.em.commercians.com}
+      # Central auth service host (Phase 3; Caddyfile {$AUTH_HOST} block).
+      # Staging: auth.staging.em.commercians.com.
+      AUTH_HOST: ${AUTH_HOST:-auth.em.commercians.com}
+    depends_on:
+      - tenant-api
+      - tenant-storefront
+      - saas-api
+      - auth
+    healthcheck:
+      # Admin API on localhost only — port 2019 is NOT published.
+      # Probe /config/, NOT /: the admin API root is a 404 in Caddy 2
+      # (proven live 2026-11-17 — the / probe could never go healthy).
+      test: ["CMD", "wget", "--no-verbose", "--tries=1", "--spider", "http://127.0.0.1:2019/config/"]
       interval: 30s
       timeout: 5s
       retries: 3
@@ -322,14 +1197,14 @@ services:
   #   * other originals: max-age=3600 (a restore can replace an original's
   #     bytes at the same URL — never pin those)
   # In the config below, $$ is compose escaping for a literal $.
-  media-static:
+  media:
     image: nginx:stable-alpine
-    platform: linux/amd64
     restart: unless-stopped
     networks:
       - ecomate-network
     volumes:
       - uploads-data:/srv/uploads:ro
+      - downloads-data:/srv/downloads:ro
     environment:
       MEDIA_STATIC_CONF: |
         server {
@@ -339,6 +1214,18 @@ services:
             sendfile on;
             tcp_nopush on;
             access_log off;
+            # Signed-URLs Slice 2: the static tree must never serve
+            # the new hierarchy or sensitive namespaces, on any host,
+            # whatever the legacy flag says. Legacy t/<tenant>/... and
+            # flat keys stay served here ONLY for the migration
+            # window; closing the window = point UPLOADS_URL at
+            # tenant-api (flag-governed) or 404 /uploads/ here too.
+            location ~ ^/uploads/(tenants|platform|backups|private-local|private-r2|courier-settlement)/ {
+                return 404;
+            }
+            location ~ ^/uploads/t/[^/]+/courier-settlement/ {
+                return 404;
+            }
             location /uploads/derivatives/ {
                 try_files $$uri =404;
                 add_header Content-Security-Policy "sandbox" always;
@@ -351,6 +1238,12 @@ services:
                 add_header X-Content-Type-Options "nosniff" always;
                 add_header Cache-Control "public, max-age=3600" always;
             }
+            location /downloads/ {
+                try_files $$uri =404;
+                add_header Content-Security-Policy "sandbox" always;
+                add_header X-Content-Type-Options "nosniff" always;
+                add_header Cache-Control "public, max-age=300" always;
+            }
             location / {
                 return 404;
             }
@@ -360,6 +1253,78 @@ services:
       resources:
         limits:
           cpus: '0.5'
+          memory: 128M
+        reservations:
+          memory: 32M
+
+  # App-download mirror (Boss rule 2026-12-03): CI publishes builds to
+  # the PUBLIC EcoMate-Downloads repo; this service pulls the manifest
+  # + assets into downloads-data so people download from OUR domain
+  # (/downloads/*), never from GitHub. No secrets: the source repo is
+  # public. Each file is sha256-verified against the manifest before
+  # an atomic rename; the manifest is written last, so /download never
+  # lists a file that is not fully on disk. Inline script (same
+  # no-bind-mount rule as media-static).
+  downloads-sync:
+    image: python:3.12-alpine
+    restart: unless-stopped
+    networks:
+      - ecomate-network
+    volumes:
+      - downloads-data:/srv/downloads
+    environment:
+      DOWNLOADS_MANIFEST_SOURCE: ${DOWNLOADS_MANIFEST_SOURCE:-https://raw.githubusercontent.com/MahmudulHasanRiaz/EcoMate-Downloads/main/downloads.json}
+      DOWNLOADS_SYNC_INTERVAL_SECONDS: ${DOWNLOADS_SYNC_INTERVAL_SECONDS:-300}
+      DOWNLOADS_SYNC_SCRIPT: |
+        import hashlib, json, os, time, urllib.request
+        SRC = os.environ["DOWNLOADS_MANIFEST_SOURCE"]
+        INTERVAL = int(os.environ.get("DOWNLOADS_SYNC_INTERVAL_SECONDS", "300"))
+        DEST = "/srv/downloads"
+        def sha256(path):
+            h = hashlib.sha256()
+            with open(path, "rb") as f:
+                for chunk in iter(lambda: f.read(1 << 20), b""):
+                    h.update(chunk)
+            return h.hexdigest()
+        def sync():
+            with urllib.request.urlopen(SRC, timeout=30) as r:
+                manifest = json.loads(r.read().decode())
+            os.makedirs(DEST, exist_ok=True)
+            for b in manifest.get("builds", []):
+                name, url, want = b["file"], b.get("url", ""), b.get("sha256", "")
+                if not url or "/" in name:
+                    continue
+                target = os.path.join(DEST, name)
+                if os.path.exists(target) and want and sha256(target) == want:
+                    continue
+                tmp = target + ".tmp"
+                with urllib.request.urlopen(url, timeout=300) as r, open(tmp, "wb") as f:
+                    while True:
+                        chunk = r.read(1 << 20)
+                        if not chunk:
+                            break
+                        f.write(chunk)
+                if want and sha256(tmp) != want:
+                    os.remove(tmp)
+                    print(f"sha256 mismatch, skipped {name}", flush=True)
+                    continue
+                os.replace(tmp, target)
+                print(f"synced {name}", flush=True)
+            tmp = os.path.join(DEST, "downloads.json.tmp")
+            with open(tmp, "w") as f:
+                json.dump(manifest, f, indent=2)
+            os.replace(tmp, os.path.join(DEST, "downloads.json"))
+        while True:
+            try:
+                sync()
+            except Exception as e:
+                print(f"downloads sync failed: {e}", flush=True)
+            time.sleep(INTERVAL)
+    entrypoint: ["sh", "-c", "printf '%s' \"$$DOWNLOADS_SYNC_SCRIPT\" > /tmp/sync.py && exec python3 /tmp/sync.py"]
+    deploy:
+      resources:
+        limits:
+          cpus: '0.25'
           memory: 128M
         reservations:
           memory: 32M

@@ -38,13 +38,34 @@ import {
   VIP_MIN_LIFETIME_RECOGNISED_ORDERS,
   customerKeyOf,
   deriveCustomerSegments,
+  recognisedCohortWhere,
   resolveMarketingSource,
+  undatedConsumptionRows,
 } from './analytics-filter.service';
 import { MARKETING_UNATTRIBUTED } from './analytics-filter.dto';
 import type { MarketingQueryDto } from './analytics-marketing.dto';
 import { marketingPagination } from './analytics-marketing.dto';
 import type { AnalyticsFilterDto } from './analytics-filter.dto';
 import type { ResolvedAnalyticsContext } from './analytics-filter.service';
+import { newSalesChannelModelEnabled } from '../orders/channels/channel-flags';
+import {
+  createMarketingComputeEngine,
+  type MarketingComputeEngine,
+  type MarketingComputeInput,
+  type MarketingComputeResult,
+} from './analytics-compute-rs.adapter';
+
+/** JS composition of the three summary aggregations — the fallback the
+ * Rust marketing engine must match field-for-field (parity spec). */
+export function computeMarketingSummaryJs(
+  input: MarketingComputeInput,
+): MarketingComputeResult {
+  return {
+    grouped: aggregateSourceRevenue(input.attributed),
+    segments: computeSegmentRevenue(input.segmentEvents, input.range),
+    unrecognised: computeUnrecognisedSpend(input.allocations),
+  };
+}
 import {
   buildMeta,
   analyticsCacheKey,
@@ -131,6 +152,10 @@ export interface AttributedRevenueInput {
   source: string;
   channel: string;
   revenue: number;
+  // P8 additive (§9.3 dual-read): canonical dimensions, populated by the
+  // service mapping only with the new-channel model flag on.
+  salesChannelType?: string;
+  marketingChannel?: string;
 }
 
 export interface SourceRevenueRow {
@@ -145,6 +170,9 @@ export interface SourceRevenueResult {
   channels: SourceRevenueRow[];
   unattributed: { orders: number; revenue: number };
   total: { orders: number; revenue: number };
+  // P8 additive (§9.3 dual-read): present only with the flag on.
+  salesChannelTypes?: SourceRevenueRow[];
+  marketingChannels?: SourceRevenueRow[];
 }
 
 /** Recognised revenue grouped by Marketing Source and by sales channel. */
@@ -153,6 +181,10 @@ export function aggregateSourceRevenue(
 ): SourceRevenueResult {
   const bySource = new Map<string, { orders: number; revenue: number }>();
   const byChannel = new Map<string, { orders: number; revenue: number }>();
+  // P8 additive: canonical groupings accumulate always but are only exposed
+  // with the flag on — flag-off results stay identical.
+  const bySalesChannelType = new Map<string, { orders: number; revenue: number }>();
+  const byMarketingChannel = new Map<string, { orders: number; revenue: number }>();
   let unattributedOrders = 0;
   let unattributedRevenue = 0;
   for (const o of orders) {
@@ -164,6 +196,18 @@ export function aggregateSourceRevenue(
     c.orders += 1;
     c.revenue += o.revenue;
     byChannel.set(o.channel, c);
+    if (o.salesChannelType) {
+      const t = bySalesChannelType.get(o.salesChannelType) ?? { orders: 0, revenue: 0 };
+      t.orders += 1;
+      t.revenue += o.revenue;
+      bySalesChannelType.set(o.salesChannelType, t);
+    }
+    if (o.marketingChannel) {
+      const m = byMarketingChannel.get(o.marketingChannel) ?? { orders: 0, revenue: 0 };
+      m.orders += 1;
+      m.revenue += o.revenue;
+      byMarketingChannel.set(o.marketingChannel, m);
+    }
     if (o.source === MARKETING_UNATTRIBUTED) {
       unattributedOrders += 1;
       unattributedRevenue += o.revenue;
@@ -175,11 +219,22 @@ export function aggregateSourceRevenue(
   const channels = [...byChannel.entries()]
     .map(([key, v]) => ({ key, label: key, ...v }))
     .sort((a, b) => b.revenue - a.revenue);
+  const toRows = (m: Map<string, { orders: number; revenue: number }>) =>
+    [...m.entries()]
+      .map(([key, v]) => ({ key, label: key, ...v }))
+      .sort((a, b) => b.revenue - a.revenue);
   return {
     sources,
     channels,
     unattributed: { orders: unattributedOrders, revenue: unattributedRevenue },
     total: { orders: orders.length, revenue: orders.reduce((s, o) => s + o.revenue, 0) },
+    // P8 dual-read: canonical rows are additive and flag-gated.
+    ...(newSalesChannelModelEnabled()
+      ? {
+          salesChannelTypes: toRows(bySalesChannelType),
+          marketingChannels: toRows(byMarketingChannel),
+        }
+      : {}),
   };
 }
 
@@ -589,6 +644,10 @@ const DATE_BASIS_ALLOCATION = 'calculatedAt — attribution basis, not a P&L dat
 
 @Injectable()
 export class AnalyticsMarketingService {
+  // Rust marketing core behind ANALYTICS_RS_MARKETING (dark default).
+  private readonly marketingEngine: MarketingComputeEngine =
+    createMarketingComputeEngine(computeMarketingSummaryJs);
+
   constructor(
     private readonly prisma: PrismaService,
     private readonly filters: AnalyticsFilterService,
@@ -653,7 +712,12 @@ export class AnalyticsMarketingService {
       : undefined;
     const where = this.filters.buildOrderWhere(filters, marketingOrderIds);
     const rows: any[] = await this.prisma.order.findMany({
-      where: { ...where, createdAt: { lte: range.end } },
+      // Shared recognised cohort (Piece B) with lifetime history: the
+      // segment split derives firstAt/lifetime from every recognised
+      // order (see fetchRevenueCandidates' history use below), so the
+      // cohort is all recognised orders up to range.end — same deliberate
+      // delta as customers (backdated-created orders now included).
+      where: recognisedCohortWhere(where, range, { includeLifetime: true }),
       select: {
         id: true,
         subtotal: true,
@@ -665,6 +729,8 @@ export class AnalyticsMarketingService {
         customerPhone: true,
         guestPhone: true,
         salesChannel: true,
+        salesChannelType: true,
+        marketingChannel: true,
         trackingSessionId: true,
         items: { select: { price: true, quantity: true } },
         dispatches: {
@@ -738,6 +804,14 @@ export class AnalyticsMarketingService {
         key: customerKeyOf(o),
         source: resolveMarketingSource(o.orderAttribution ?? null, session),
         channel: o.salesChannel ?? 'unspecified',
+        // P8 dual-read: canonical dimensions ride along only with the flag
+        // on; flag off ⇒ absent ⇒ aggregateSourceRevenue output identical.
+        ...(newSalesChannelModelEnabled()
+          ? {
+              salesChannelType: (o.salesChannelType as string) ?? 'unspecified',
+              marketingChannel: (o.marketingChannel as string) ?? 'unspecified',
+            }
+          : {}),
       };
     });
 
@@ -772,18 +846,29 @@ export class AnalyticsMarketingService {
     const ctx = this.filters.resolveContext(query);
     const { range } = ctx;
 
-    const [consumptions, revenue] = await Promise.all([
+    // Dated consumptions in range + ONE aggregate for the undated rows
+    // (count + sum) — the old `spendDate IS NULL` branch loaded every
+    // undated row ever. The aggregate reproduces marketingPeriodCost's
+    // (undatedRows, undatedAmount) exactly via synthetic rows.
+    const [datedConsumptions, undatedAgg, revenue] = await Promise.all([
       this.prisma.marketingConsumption.findMany({
-        where: {
-          OR: [
-            { spendDate: { gte: range.start, lte: range.end } },
-            { spendDate: null },
-          ],
-        },
+        where: { spendDate: { gte: range.start, lte: range.end } },
         select: { calculatedCost: true, spendDate: true },
+      }),
+      this.prisma.marketingConsumption.aggregate({
+        where: { spendDate: null },
+        _count: true,
+        _sum: { calculatedCost: true },
       }),
       this.fetchRevenueCandidates(ctx),
     ]);
+    const consumptions = [
+      ...datedConsumptions,
+      ...undatedConsumptionRows(
+        Number((undatedAgg as any)._count ?? 0),
+        Number((undatedAgg as any)._sum?.calculatedCost ?? 0),
+      ),
+    ];
     const allocations: any[] = await this.prisma.marketingCostAllocation.findMany({
       where: {
         calculatedAt: { gte: range.start, lte: range.end },
@@ -816,47 +901,51 @@ export class AnalyticsMarketingService {
       })),
       range,
     );
-    const grouped = aggregateSourceRevenue(
-      revenue.inCohort.map((c) => ({
-        source: c.source,
-        channel: c.channel,
-        revenue: c.revenue,
-      })),
-    );
-    const segments = computeSegmentRevenue(
-      revenue.candidates
-        .filter((c) => c.revenueDate !== null)
-        .map((c) => ({
-          key: c.key,
-          at: c.revenueDate as Date,
+    // One coarse compute call (Rust behind ANALYTICS_RS_MARKETING, dark
+    // default; JS composition otherwise) instead of three JS passes.
+    const { grouped, segments, unrecognised } =
+      await this.marketingEngine.computeMarketing({
+        attributed: revenue.inCohort.map((c: any) => ({
+          source: c.source,
+          channel: c.channel,
           revenue: c.revenue,
+          // P8 pass-through (present on candidates only with the flag on).
+          ...(c.salesChannelType !== undefined ? { salesChannelType: c.salesChannelType } : {}),
+          ...(c.marketingChannel !== undefined ? { marketingChannel: c.marketingChannel } : {}),
         })),
-      range,
-    );
-    const unrecognised = computeUnrecognisedSpend(
-      allocations.map((a: any) => {
-        const deliveredAts = (a.order.dispatches ?? [])
-          .map((d: any) => d.deliveredAt)
-          .filter(Boolean)
-          .map((d: any) => new Date(d));
-        return {
-          orderId: a.order.id,
-          displayId: a.order.displayId,
-          status: a.order.status?.name ?? '',
-          timeline: Array.isArray(a.order.timeline) ? a.order.timeline : [],
-          dispatchDeliveredAt:
-            deliveredAts.length > 0
-              ? new Date(
-                  Math.max(...deliveredAts.map((d: Date) => d.getTime())),
-                )
-              : null,
-          allocatedCost: Number(a.allocatedCost),
-          calculatedAt: new Date(a.calculatedAt),
-          campaignId: a.campaignId,
-          campaignName: a.campaign?.name ?? a.campaignId,
-        };
-      }),
-    );
+        includeCanonical: newSalesChannelModelEnabled(),
+        segmentEvents: revenue.candidates
+          .filter((c) => c.revenueDate !== null)
+          .map((c) => ({
+            key: c.key,
+            at: c.revenueDate as Date,
+            revenue: c.revenue,
+          })),
+        range,
+        vipMinLifetimeRecognisedOrders: VIP_MIN_LIFETIME_RECOGNISED_ORDERS,
+        allocations: allocations.map((a: any) => {
+          const deliveredAts = (a.order.dispatches ?? [])
+            .map((d: any) => d.deliveredAt)
+            .filter(Boolean)
+            .map((d: any) => new Date(d));
+          return {
+            orderId: a.order.id,
+            displayId: a.order.displayId,
+            status: a.order.status?.name ?? '',
+            timeline: Array.isArray(a.order.timeline) ? a.order.timeline : [],
+            dispatchDeliveredAt:
+              deliveredAts.length > 0
+                ? new Date(
+                    Math.max(...deliveredAts.map((d: Date) => d.getTime())),
+                  )
+                : null,
+            allocatedCost: Number(a.allocatedCost),
+            calculatedAt: new Date(a.calculatedAt),
+            campaignId: a.campaignId,
+            campaignName: a.campaign?.name ?? a.campaignId,
+          };
+        }),
+      });
 
     const empty = consumptions.length === 0;
     const response = this.respond(
@@ -877,6 +966,13 @@ export class AnalyticsMarketingService {
           dateBasis: DATE_BASIS_RECOGNISED,
         },
         channels: { rows: grouped.channels, dateBasis: DATE_BASIS_RECOGNISED },
+        // P8 additive (§9.3 dual-read): present only with the flag on.
+        ...(grouped.salesChannelTypes !== undefined
+          ? {
+              salesChannelTypes: { rows: grouped.salesChannelTypes, dateBasis: DATE_BASIS_RECOGNISED },
+              marketingChannels: { rows: grouped.marketingChannels ?? [], dateBasis: DATE_BASIS_RECOGNISED },
+            }
+          : {}),
         segments: { ...segments, dateBasis: DATE_BASIS_RECOGNISED },
         unrecognisedSpend: {
           amount: unrecognised.amount,
@@ -908,7 +1004,7 @@ export class AnalyticsMarketingService {
     const ctx = this.filters.resolveContext(query);
     const { range } = ctx;
 
-    const [campaignInsights, adSetInsights, adInsights, attributions, consumptions] =
+    const [campaignInsights, adSetInsights, adInsights, attributions, datedConsumptions, undatedByCampaignAgg] =
       await Promise.all([
         this.prisma.marketingCampaignInsight.findMany({
           where: { date: { gte: range.start, lte: range.end } },
@@ -955,15 +1051,33 @@ export class AnalyticsMarketingService {
           },
         }),
         this.prisma.marketingConsumption.findMany({
-          where: {
-            OR: [
-              { spendDate: { gte: range.start, lte: range.end } },
-              { spendDate: null },
-            ],
-          },
+          // Dated rows only; undated rows arrive as one groupBy below.
+          where: { spendDate: { gte: range.start, lte: range.end } },
           select: { campaignId: true, calculatedCost: true, spendDate: true },
         }),
+        // Undated rows per campaign (count + sum) — one groupBy instead
+        // of every undated row ever; the synthetic rows below reproduce
+        // the per-campaign (rows, amount) exactly.
+        this.prisma.marketingConsumption.groupBy({
+          by: ['campaignId'],
+          where: { spendDate: null },
+          _count: true,
+          _sum: { calculatedCost: true },
+        }),
       ]);
+    // Dated rows + synthetic undated rows per campaign (one row carrying
+    // the campaign's undated sum, count-1 zero rows keeping the row count
+    // exact — see undatedConsumptionRows). Downstream per-campaign
+    // undated totals and the overall cost total are identical.
+    const consumptions = [
+      ...datedConsumptions,
+      ...undatedByCampaignAgg.flatMap((g: any) =>
+        undatedConsumptionRows(
+          Number(g._count ?? 0),
+          Number(g._sum?.calculatedCost ?? 0),
+        ).map((r) => ({ ...r, campaignId: g.campaignId })),
+      ),
+    ];
 
     const campaignIds = new Set<string>();
     for (const r of campaignInsights) campaignIds.add(r.campaignId);

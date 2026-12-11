@@ -26,7 +26,7 @@ export function ThermalReceiptModal({ open, onOpenChange, receipt }: Props) {
       <Dialog.Root open={open} onOpenChange={onOpenChange}>
         <Dialog.Portal>
           <Dialog.Overlay className="fixed inset-0 z-50 bg-slate-900/60 backdrop-blur-xs animate-in fade-in duration-200" />
-          <Dialog.Content className="fixed left-1/2 top-1/2 z-50 w-full max-w-sm -translate-x-1/2 -translate-y-1/2 rounded-2xl bg-white p-5 shadow-2xl border border-slate-100 outline-none animate-in fade-in zoom-in-95 duration-200">
+          <Dialog.Content className="fixed left-1/2 top-1/2 z-50 w-[calc(100vw-24px)] max-w-sm max-h-[calc(100dvh-24px)] overflow-y-auto -translate-x-1/2 -translate-y-1/2 rounded-2xl bg-white p-4 sm:p-5 shadow-2xl border border-slate-100 outline-none animate-in fade-in zoom-in-95 duration-200">
             {/* Thank-you confirmation — this single modal replaces a separate
                 "thank you" popup. It surfaces the order id and the print
                 action together so checkout lands on exactly one screen. */}

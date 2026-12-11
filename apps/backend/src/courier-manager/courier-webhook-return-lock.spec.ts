@@ -43,14 +43,22 @@ describe('CourierWebhookService — return lock on Delivered (2026-10-23)', () =
         update: jest.fn().mockResolvedValue({}),
       },
       orderStatus: {
-        findUnique: jest.fn().mockResolvedValue(deliveredStatus),
+        findFirst: jest.fn().mockResolvedValue(deliveredStatus),
       },
       dispatch: {
         upsert: jest.fn().mockResolvedValue({}),
         findFirst: jest.fn().mockResolvedValue(null),
         findUnique: jest.fn().mockResolvedValue(null),
         updateMany: jest.fn().mockResolvedValue({ count: 1 }),
+        // Chunk 1, Piece A: refreshOrderRecognition reads MAX(deliveredAt).
+        aggregate: jest.fn().mockResolvedValue({ _max: { deliveredAt: null } }),
       },
+      // Chunk 1, Piece A: upsertDispatch re-derives the order's recognition
+      // columns in a short transaction after stamping deliveredAt. The
+      // callback receives the prisma mock itself (same pattern as
+      // courier-webhook-task5.spec); the order fixture carries timeline: []
+      // and no stored dates, so the refresh is a no-op skip here.
+      $transaction: jest.fn((cb: any) => cb(prisma)),
       return: {
         findFirst: jest.fn().mockResolvedValue(null),
       },
@@ -112,9 +120,9 @@ describe('CourierWebhookService — return lock on Delivered (2026-10-23)', () =
 
   it('dispatch sticky: a RETURN_PENDING dispatch is NOT rewritten to DELIVERED and gets no deliveredAt stamp', async () => {
     prisma.order.findFirst.mockResolvedValue(returnedOrder);
-    prisma.order.findUnique.mockResolvedValue(returnedOrder);
+    prisma.order.findFirst.mockResolvedValue(returnedOrder);
     prisma.return.findFirst.mockResolvedValue({ id: 'ret-1' });
-    prisma.dispatch.findUnique.mockResolvedValue({ status: 'RETURN_PENDING' });
+    prisma.dispatch.findFirst.mockResolvedValue({ status: 'RETURN_PENDING' });
 
     const result = await service.handleSteadfast(deliveredBody);
     expect(result.status).toBe('success');

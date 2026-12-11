@@ -42,22 +42,22 @@ export function SecurityDashboardPage() {
 
         <div className="space-y-6">
           <div className="animate-rise" style={riseStyle(0)}>
-            <SummaryCards data={summary.data} isLoading={summary.isLoading} />
+            <SummaryCards data={summary.data} isLoading={summary.isLoading} error={summary.error} onRetry={() => summary.refetch()} />
           </div>
 
           <Separator />
 
           <div className="grid gap-6 lg:grid-cols-2 animate-rise" style={riseStyle(1)}>
-            <TrendsChart data={trends.data?.data} isLoading={trends.isLoading} interval={trends.data?.interval ?? 'hourly'} />
-            <BlockActivity data={blockActivity.data?.data} isLoading={blockActivity.isLoading} />
+            <TrendsChart data={trends.data?.data} isLoading={trends.isLoading} interval={trends.data?.interval ?? 'hourly'} error={trends.error} onRetry={() => trends.refetch()} />
+            <BlockActivity data={blockActivity.data?.data} isLoading={blockActivity.isLoading} error={blockActivity.error} onRetry={() => blockActivity.refetch()} />
           </div>
 
           <div className="animate-rise" style={riseStyle(2)}>
-            <TopOffenders data={topOffenders.data?.items} isLoading={topOffenders.isLoading} window={topOffenders.data?.window ?? '24h'} />
+            <TopOffenders data={topOffenders.data?.items} isLoading={topOffenders.isLoading} window={topOffenders.data?.window ?? '24h'} error={topOffenders.error} onRetry={() => topOffenders.refetch()} />
           </div>
 
           <div className="animate-rise" style={riseStyle(3)}>
-            <EventTimeline data={timeline.data?.items} isLoading={timeline.isLoading} />
+            <EventTimeline data={timeline.data?.items} isLoading={timeline.isLoading} error={timeline.error} onRetry={() => timeline.refetch()} />
           </div>
         </div>
       </Main>

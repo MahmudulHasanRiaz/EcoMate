@@ -17,8 +17,9 @@ import { ThemeSwitch } from '@/components/theme-switch'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card'
-import { Loader2, ArrowLeft } from 'lucide-react'
-import { stockLabel } from './index'
+import { ArrowLeft } from 'lucide-react'
+import { EcoMateLoader } from '@/assets/ecomate-loader'
+import { stockLabel, returnStatusLabel, returnTypeLabel, returnSourceLabel } from './index'
 import { CustomerContactActions } from '@/components/customer-contact-actions'
 import { SafeImage } from '@/components/safe-image'
 import { getCustomerDisplayName, getCustomerPhone } from '@/lib/order-display'
@@ -163,7 +164,7 @@ function buildReceiveLines(
         key,
         productId: row.productId,
         variantId: row.variantId,
-        name: ol?.product?.name ?? `Product ${row.productId.slice(0, 8)}`,
+        name: ol?.product?.name ?? 'Unknown product',
         sku: ol?.variant?.sku || ol?.product?.sku || '',
         variant: ol?.variant ?? null,
         image: ol ? resolveOrderItemImages(ol.product, ol.variant).image : null,
@@ -287,7 +288,7 @@ export function ReturnDetail() {
       <>
         <Header fixed><GlobalSearchBar className='me-auto' /><ThemeSwitch /><ProfileDropdown /></Header>
         <Main className='flex flex-1 flex-col gap-4'>
-          <Loader2 className='animate-spin h-6 w-6 mx-auto mt-16' />
+          <EcoMateLoader size='md' className='mx-auto mt-16' />
         </Main>
       </>
     )
@@ -359,9 +360,9 @@ export function ReturnDetail() {
 
         <div className='flex flex-wrap items-center gap-2'>
           <h2 className='text-2xl font-bold tracking-tight font-mono'>{ret.displayId}</h2>
-          <Badge variant='outline' className={TYPE_BADGE_CLASS[ret.type as string] ?? undefined}>{ret.type}</Badge>
-          <Badge variant='outline'>{ret.status}</Badge>
-          <Badge variant='outline'>{ret.source}</Badge>
+          <Badge variant='outline' className={TYPE_BADGE_CLASS[ret.type as string] ?? undefined}>{returnTypeLabel(ret.type as string)}</Badge>
+          <Badge variant='outline'>{returnStatusLabel(ret.status)}</Badge>
+          <Badge variant='outline'>{returnSourceLabel(ret.source)}</Badge>
           <Badge variant={ret.stockReconciled ? 'default' : 'secondary'}>
             {stockLabel(ret)}
           </Badge>
@@ -443,7 +444,7 @@ export function ReturnDetail() {
               <div className='flex justify-between gap-2'><span className='text-muted-foreground shrink-0'>Original order</span>
                 {ret.order ? (
                   <Link to='/op/orders/$id' params={{ id: ret.order.id }} className='font-mono text-xs text-primary hover:underline'>{ret.order.displayId}</Link>
-                ) : <span className='font-mono text-xs truncate'>{ret.orderId.slice(0, 8)}</span>}
+                ) : <span className='text-xs text-muted-foreground truncate' title={`Order ${ret.orderId}`}>—</span>}
               </div>
               <div className='flex justify-between gap-2'><span className='text-muted-foreground shrink-0'>Exchange order</span>
                 {ret.exchangeOrder ? (
@@ -452,7 +453,7 @@ export function ReturnDetail() {
               </div>
               <div className='flex justify-between gap-2'><span className='text-muted-foreground shrink-0'>Refund</span>
                 {ret.refundId ? (
-                  <a href={paymentDeepLink} className='font-mono text-xs text-primary hover:underline truncate'>{ret.refundId.slice(0, 8)} · payment list</a>
+                  <a href={paymentDeepLink} className='text-xs text-primary hover:underline truncate' title={`Refund ${ret.refundId}`}>Refund · payment list</a>
                 ) : (
                   <a href={paymentDeepLink} className='text-xs text-primary hover:underline'>Refund from payment list</a>
                 )}
@@ -602,7 +603,7 @@ export function ReturnDetail() {
                   .filter((l) => !receiveLines.some((r) => r.key === lineKey(l.productId, l.variantId)))
                   .map((l, i) => (
                     <div key={`orphan-${i}`} className='flex items-center justify-between py-1.5'>
-                      <span className='font-mono text-xs truncate'>{String(l.productId).slice(0, 8)}</span>
+                      <span className='text-xs text-muted-foreground truncate' title={`Product ${l.productId}`}>Unknown product</span>
                       <span className='text-xs'>× {Number(l.quantity ?? 0)}</span>
                     </div>
                   ))}
@@ -651,11 +652,11 @@ export function ReturnDetail() {
 
         <div className='flex flex-wrap gap-2'>
           <Button size='sm' variant='outline' onClick={checkStatus} disabled={checking || !order?.courierConsignmentId}>
-            {checking ? <Loader2 className='h-3.5 w-3.5 animate-spin mr-1' /> : null}
+            {checking ? <EcoMateLoader size='sm' className='mr-1' /> : null}
             Check return status
           </Button>
           <Button size='sm' onClick={() => markMut.mutate()} disabled={markMut.isPending || restocked || ret.status === 'CLOSED'}>
-            {markMut.isPending ? <Loader2 className='h-3.5 w-3.5 animate-spin mr-1' /> : null}
+            {markMut.isPending ? <EcoMateLoader size='sm' className='mr-1 text-white dark:text-white' /> : null}
             Mark received
           </Button>
         </div>

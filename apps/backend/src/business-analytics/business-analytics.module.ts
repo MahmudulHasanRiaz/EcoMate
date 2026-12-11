@@ -13,10 +13,14 @@ import { AnalyticsMarketingService } from './analytics-marketing.service';
 import { AnalyticsInventoryService } from './analytics-inventory.service';
 import { AnalyticsExpensesService } from './analytics-expenses.service';
 import { AnalyticsReconciliationService } from './analytics-reconciliation.service';
+import { AnalyticsDailyRollupRefreshService } from './rollups/rollup-refresh.service';
+import { AnalyticsDailyRollupReadService } from './rollups/rollup-read.service';
+import { InternalRollupController } from './rollups/internal-rollup.controller';
+import { PlatformServiceTokenGuard } from '../entitlements/platform-service-token.guard';
 
 @Module({
   imports: [PrismaModule, InventoryModule],
-  controllers: [BusinessAnalyticsController],
+  controllers: [BusinessAnalyticsController, InternalRollupController],
   providers: [
     AnalyticsFilterService,
     AnalyticsPnlService,
@@ -29,6 +33,11 @@ import { AnalyticsReconciliationService } from './analytics-reconciliation.servi
     AnalyticsInventoryService,
     AnalyticsExpensesService,
     AnalyticsReconciliationService,
+    AnalyticsDailyRollupRefreshService,
+    AnalyticsDailyRollupReadService,
+    // Operator-only rollup backfill/coverage trigger guard (registered
+    // like ProvisioningModule/StoresModule do for their internal routes).
+    PlatformServiceTokenGuard,
   ],
   exports: [
     AnalyticsFilterService,
@@ -42,6 +51,8 @@ import { AnalyticsReconciliationService } from './analytics-reconciliation.servi
     AnalyticsInventoryService,
     AnalyticsExpensesService,
     AnalyticsReconciliationService,
+    AnalyticsDailyRollupRefreshService,
+    AnalyticsDailyRollupReadService,
   ],
 })
 export class BusinessAnalyticsModule {}

@@ -2,6 +2,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { render } from 'vitest-browser-react'
 import { userEvent } from 'vitest/browser'
 import { SearchProvider } from '@/context/search-provider'
+import { useEntitlementsStore } from '@/stores/entitlements-store'
 
 const COMMAND_PALETTE_PLACEHOLDER = 'Type a command or search...'
 
@@ -60,6 +61,7 @@ describe('SearchProvider and CommandPalette', () => {
   beforeEach(() => {
     vi.clearAllMocks()
     localStorage.clear()
+    useEntitlementsStore.getState().setFeatures(['admin_global_search'])
   })
 
   it('renders the command palette when opened via shortcut', async () => {

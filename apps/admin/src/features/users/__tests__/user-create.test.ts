@@ -1,4 +1,5 @@
-import { describe, expect, it, vi } from 'vitest'
+import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { useAuthStore } from '@/stores/auth-store'
 
 vi.mock('@/features/users/api', () => ({
   usersApi: { create: vi.fn() },
@@ -18,37 +19,64 @@ async function load() {
 }
 
 describe('/mon/users/create route guard', () => {
+  beforeEach(() => {
+    useAuthStore.getState().auth.reset()
+    localStorage.clear()
+  })
+
   it('is gated on the create_users permission, with superadmin always allowed', async () => {
     const { Route } = await load()
     const beforeLoad = (Route.options as { beforeLoad?: () => void }).beforeLoad
     expect(beforeLoad).toBeTypeOf('function')
 
-    const setup = (user: unknown) => {
-      if (user) localStorage.setItem('eco_mate_user', JSON.stringify(user))
-      else localStorage.removeItem('eco_mate_user')
+    // The gate reads the auth store, not localStorage: Phase 3 stores no
+    // user JSON in localStorage (`eco_mate_user` is never written).
+    const setup = (user: {
+      id: string
+      email: string
+      role: string
+      permissions: string[]
+    } | null) => {
+      useAuthStore.getState().auth.setUser(user)
     }
 
-    try {
-      // No cached user → redirect.
-      setup(null)
-      expect(() => beforeLoad!()).toThrow()
+    // No signed-in user → redirect.
+    setup(null)
+    expect(() => beforeLoad!()).toThrow()
 
-      // Permissions without create_users → redirect. This page previously had
-      // no guard at all, so any authenticated user could render the create form.
-      // (It was gated on view_hr before the preset-supremacy change 2026-10-24.)
-      setup({ role: 'employee', permissions: ['view_orders'] })
-      expect(() => beforeLoad!()).toThrow()
+    // Permissions without create_users → redirect. This page previously had
+    // no guard at all, so any authenticated user could render the create form.
+    // (It was gated on view_hr before the preset-supremacy change 2026-10-24.)
+    setup({ id: '1', email: 'e@example.com', role: 'employee', permissions: ['view_orders'] })
+    expect(() => beforeLoad!()).toThrow()
 
-      // create_users → allowed.
-      setup({ role: 'employee', permissions: ['create_users'] })
-      expect(() => beforeLoad!()).not.toThrow()
+    // create_users → allowed.
+    setup({ id: '1', email: 'e@example.com', role: 'employee', permissions: ['create_users'] })
+    expect(() => beforeLoad!()).not.toThrow()
 
-      // superadmin → allowed regardless of permissions.
-      setup({ role: 'superadmin', permissions: [] })
-      expect(() => beforeLoad!()).not.toThrow()
-    } finally {
-      setup(null)
-    }
+    // superadmin → allowed regardless of permissions.
+    setup({ id: '1', email: 'sa@example.com', role: 'superadmin', permissions: [] })
+    expect(() => beforeLoad!()).not.toThrow()
+  })
+
+  it('loads for a superadmin with no eco_mate_user key in localStorage', async () => {
+    // Regression: the old gate read localStorage `eco_mate_user`, a key
+    // nothing writes, so every superadmin was bounced to /mon/users even
+    // though the store held a superadmin user.
+    const { Route } = await load()
+    const beforeLoad = (Route.options as { beforeLoad?: () => void }).beforeLoad
+    expect(beforeLoad).toBeTypeOf('function')
+
+    expect(localStorage.getItem('eco_mate_user')).toBeNull()
+    useAuthStore.getState().auth.setUser({
+      id: '1',
+      email: 'sa@example.com',
+      role: 'superadmin',
+      permissions: [],
+    })
+
+    expect(() => beforeLoad!()).not.toThrow()
+    expect(localStorage.getItem('eco_mate_user')).toBeNull()
   })
 })
 

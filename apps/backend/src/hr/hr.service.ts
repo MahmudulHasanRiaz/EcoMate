@@ -2,6 +2,7 @@ import { Injectable } from '@nestjs/common';
 import { PrismaService } from '../prisma/prisma.service';
 import { dhakaToday, dhakaStartOfDay } from '../hr-attendance/attendance-date';
 import { OrderStaffPerformanceService } from '../orders/order-staff-performance.service';
+import { loadProfileDisplays } from '../common/identity/profile-display';
 
 const toNumber = (value: { toString(): string } | null | undefined): number =>
   value ? Number(value) : 0;
@@ -82,7 +83,7 @@ export class HrService {
           employee: {
             select: {
               employeeId: true,
-              betterAuthUser: { select: { name: true } },
+              betterAuthUserId: true,
             },
           },
         },
@@ -202,6 +203,15 @@ export class HrService {
       cancellationRate: pct(orderOpsTotals.totalCancelled, orderOpsTotals.totalOrdersHandled),
     };
 
+    // Names live on UserProfile now (tenant BA row deleted) — one
+    // batch lookup for the recent-payments rows below.
+    const paymentDisplays = includePayroll
+      ? await loadProfileDisplays(
+          this.prisma,
+          recentPayments.map((p) => p.employee.betterAuthUserId),
+        )
+      : new Map();
+
     return {
       employees: {
         total,
@@ -224,7 +234,9 @@ export class HrService {
             recentPayments: recentPayments.map((p) => ({
               id: p.id,
               employeeId: p.employee.employeeId,
-              employeeName: p.employee.betterAuthUser?.name ?? 'Unknown',
+              employeeName:
+                paymentDisplays.get(p.employee.betterAuthUserId)?.name ??
+                'Unknown',
               netPay: toNumber(p.netPay),
               paidAt: p.paidAt,
               periodKey: p.periodKey,

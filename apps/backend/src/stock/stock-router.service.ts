@@ -1,5 +1,6 @@
 import { Injectable } from '@nestjs/common';
 import { PrismaService } from '../prisma/prisma.service';
+import type { Prisma } from '@prisma/client';
 
 export type StockAction = 'reserve' | 'release' | 'deduct' | 'add' | 'scrap' | 'fulfill' | 'allocate' | 'check' | 'skip';
 
@@ -20,8 +21,12 @@ export interface StockEngineDecision {
 export class StockRouterService {
   constructor(private readonly prisma: PrismaService) {}
 
-  async isInventoryManagementEnabled(): Promise<boolean> {
-    const setting = await this.prisma.systemSetting.findUnique({
+  async isInventoryManagementEnabled(
+    tx?: Prisma.TransactionClient,
+  ): Promise<boolean> {
+    // tx: order-transaction callers read the flag on their own
+    // connection instead of taking a second pool connection mid-tx.
+    const setting = await (tx ?? this.prisma).systemSetting.findFirst({
       where: { key: 'inventory_enabled' },
     });
     return setting?.value === 'true';

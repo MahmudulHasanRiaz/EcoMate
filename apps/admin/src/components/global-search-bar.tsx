@@ -2,12 +2,19 @@ import { SearchIcon } from 'lucide-react'
 import { cn } from '@/lib/utils'
 import { useSearch } from '@/context/search-provider'
 import { Button } from './ui/button'
+import { useEntitlementsStore } from '@/stores/entitlements-store'
 
 export function GlobalSearchBar({
   className,
   ...props
 }: React.ComponentProps<'button'>) {
   const { openSearch, open } = useSearch()
+  const features = useEntitlementsStore((s) => s.features)
+  // Global search is its own licence feature (admin_global_search):
+  // no feature, no search box (Cmd+K navigation commands still work).
+  const canGlobalSearch =
+    features.includes('*') || features.includes('admin_global_search')
+  if (!canGlobalSearch) return null
 
   return (
     <Button
@@ -16,7 +23,9 @@ export function GlobalSearchBar({
       aria-expanded={open}
       aria-keyshortcuts='Meta+K Control+K'
       className={cn(
-        'group relative h-8 w-full min-w-0 flex-1 justify-start rounded-md bg-muted/25 text-sm font-normal text-muted-foreground shadow-none hover:bg-accent sm:w-48 sm:pe-12 md:flex-none lg:w-64 xl:w-80',
+        // Shrinkable (max-width, never fixed flex-none): the search
+        // truncates before the store/org name or user name does.
+        'group relative h-8 w-full min-w-0 flex-1 justify-start rounded-md bg-muted/25 text-sm font-normal text-muted-foreground shadow-none hover:bg-accent sm:max-w-40 sm:pe-12 md:max-w-44 lg:max-w-56 xl:max-w-72',
         className,
       )}
       onClick={openSearch}

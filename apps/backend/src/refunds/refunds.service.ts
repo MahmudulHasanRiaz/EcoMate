@@ -106,7 +106,7 @@ export class RefundsService {
   }
 
   async findOne(id: string) {
-    const refund = await this.prisma.refund.findUnique({
+    const refund = await this.prisma.refund.findFirst({
       where: { id },
       include: {
         order: { select: { displayId: true } },
@@ -118,7 +118,7 @@ export class RefundsService {
   }
 
   async create(dto: CreateRefundDto, recordedBy?: string, actorEmail?: string) {
-    const order = await this.prisma.order.findUnique({
+    const order = await this.prisma.order.findFirst({
       where: { id: dto.orderId },
       select: { id: true, total: true, kind: true, timeline: true },
     });
@@ -277,7 +277,7 @@ export class RefundsService {
       !allocations &&
       sourcePaymentId &&
       typeof this.prisma.payment.findUnique === 'function'
-        ? await this.prisma.payment.findUnique({
+        ? await this.prisma.payment.findFirst({
             where: { id: sourcePaymentId },
             select: { gatewayCode: true, accountId: true, account: true },
           })
@@ -297,6 +297,45 @@ export class RefundsService {
       sourcePaymentId: string | null;
     }[] = [];
     const refund = await this.prisma.$transaction(async (tx) => {
+      // Race guard (audit 2026-12-09): the outstanding check above ran
+      // OUTSIDE this transaction with no lock, so two concurrent refunds
+      // (or a refund racing a payment verify) could both pass it and
+      // over-refund past what was collected. Lock the order row — the
+      // same lock payments.create/verify take — then re-read the ledger
+      // and re-apply the cap under the lock before any write.
+      if (typeof tx.$queryRawUnsafe === 'function') {
+        await tx.$queryRawUnsafe(
+          'SELECT id FROM "Order" WHERE id = $1 FOR UPDATE',
+          dto.orderId,
+        );
+        const [paidNow, legacyNow] = await Promise.all([
+          tx.payment.aggregate({
+            where: { orderId: dto.orderId, status: 'PAID' },
+            _sum: { amount: true },
+          }),
+          tx.refund.aggregate({
+            where: {
+              orderId: dto.orderId,
+              status: { in: ['approved', 'completed'] },
+              method: null,
+            },
+            _sum: { amount: true },
+          }),
+        ]);
+        const outstandingNow =
+          Number(paidNow._sum.amount || 0) -
+          Number(legacyNow._sum.amount || 0);
+        if (dto.amount > outstandingNow) {
+          throw new BadRequestException(
+            `Refund amount (${dto.amount}) exceeds the amount actually paid less prior refunds (outstanding refundable: ${outstandingNow})`,
+          );
+        }
+        if (dto.cancelToo && dto.amount < outstandingNow) {
+          throw new BadRequestException(
+            `Refund with cancel requires a FULL refund: ${outstandingNow - dto.amount} would still be outstanding after this partial refund of ${dto.amount}. Refund the full outstanding balance to cancel atomically.`,
+          );
+        }
+      }
       const createdRefunds: any[] = [];
       const refundEntries: any[] = [];
       const at = new Date().toISOString();
@@ -441,7 +480,7 @@ export class RefundsService {
     });
 
     if (dto.targetStatusId && !dto.cancelToo) {
-      const targetStatus = await this.prisma.orderStatus.findUnique({
+      const targetStatus = await this.prisma.orderStatus.findFirst({
         where: { id: dto.targetStatusId },
       });
       if (!targetStatus) throw new BadRequestException('Invalid target status');
@@ -616,7 +655,7 @@ export class RefundsService {
     processedBy: string,
     performedBy?: string,
   ) {
-    const refund = await this.prisma.refund.findUnique({ where: { id } });
+    const refund = await this.prisma.refund.findFirst({ where: { id } });
     if (!refund) throw new NotFoundException('Refund not found');
 
     if (dto.status === 'completed') {
@@ -647,7 +686,7 @@ export class RefundsService {
 
       if (dto.status === 'completed') {
         const [orderData, refundSum] = await Promise.all([
-          tx.order.findUnique({
+          tx.order.findFirst({
             where: { id: updated.order.id },
             select: { total: true },
           }),

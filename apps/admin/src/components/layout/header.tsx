@@ -2,7 +2,8 @@ import { useEffect, useState } from 'react'
 import { cn } from '@/lib/utils'
 import { Separator } from '@/components/ui/separator'
 import { SidebarTrigger } from '@/components/ui/sidebar'
-import { ThemeSwitch } from '@/components/theme-switch'
+import { OrgSwitcher } from '@/components/layout/org-switcher'
+import { HeaderUserMenu } from '@/components/layout/header-user-menu'
 import { HeaderChromeContext } from '@/context/header-chrome-provider'
 
 type HeaderProps = React.HTMLAttributes<HTMLElement> & {
@@ -21,14 +22,16 @@ export function Header({ className, fixed, children, ...props }: HeaderProps) {
     return () => document.removeEventListener('scroll', onScroll)
   }, [])
 
-  // Canvas top bar: 56px, 1px hairline + 2px panel accent line under it.
-  // --panel-accent is inherited from the [data-panel] ancestor (set in the layout).
+  // Canvas top bar: 48px — the console reference height (platform-admin
+  // --em-topbar-height) — with a 1px hairline + 2px panel accent line
+  // under it. --panel-accent is inherited from the [data-panel] ancestor
+  // (set in the layout).
   const scrolling = offset > 10 && fixed
 
   return (
     <header
       className={cn(
-        'z-50 h-14 border-b border-border bg-background/80 backdrop-blur-md supports-[backdrop-filter]:bg-background/70',
+        'z-50 h-12 border-b border-border bg-background/80 backdrop-blur-md supports-[backdrop-filter]:bg-background/70',
         fixed && 'header-fixed peer/header sticky top-0 w-[inherit]',
         className
       )}
@@ -39,25 +42,30 @@ export function Header({ className, fixed, children, ...props }: HeaderProps) {
       }}
       {...props}
     >
-      <div className='relative flex h-full flex-wrap items-center gap-2.5 px-3 sm:gap-3 sm:px-4'>
-        <SidebarTrigger className='size-8' />
-        <Separator orientation='vertical' className='h-5' />
+      {/* One non-wrapping row at every width: page content (search, titles,
+          actions) shrinks/truncates in the flexible middle, while the
+          attendance + user cluster on the right never wraps or conflicts. */}
+      <div className='relative flex h-full min-w-0 flex-nowrap items-center gap-2 px-2.5 sm:gap-3 sm:px-4'>
+        <SidebarTrigger className='size-8 shrink-0' />
+        <Separator orientation='vertical' className='hidden h-5 shrink-0 min-[420px]:block' />
         {/* Page-supplied header content is marked "chrome already provided" so
             a screen that still renders its own ThemeSwitch/ProfileDropdown
             collapses to nothing instead of duplicating them. The header's own
             cluster below sits OUTSIDE this provider, so it is unaffected. */}
-        <HeaderChromeContext value={true}>
-          {children}
-        </HeaderChromeContext>
-        {/* Right-hand cluster: theme toggle first, then the attendance clock
-            immediately beside it, sharing one container so the pair reads as
-            a single control. The avatar/profile menu intentionally lives only
-            in the sidebar footer — duplicating it here left the bar crowded
-            and gave two competing account entry points. The clock portals into
-            this slot so it can never float over anything. */}
-        <div className='ms-auto flex shrink-0 items-center gap-0.5 rounded-lg border border-border/60 bg-surface-raised/60 p-0.5'>
-          <ThemeSwitch />
-          <div data-attendance-clock-slot className='flex shrink-0 items-center' />
+        <div className='flex min-w-0 flex-1 items-center gap-2 sm:gap-3 [&>*]:min-w-0'>
+          <HeaderChromeContext value={true}>
+            {children}
+          </HeaderChromeContext>
+          {/* Org (store) switcher — only renders for multi-org users. */}
+          <OrgSwitcher />
+        </div>
+        {/* Right-hand cluster, outermost right: attendance (employees only,
+            portalled into the slot) immediately left of the single account
+            entry point. No standalone theme toggle — theme lives inside
+            the user menu. */}
+        <div className='ms-auto flex shrink-0 items-center gap-1 sm:gap-1.5'>
+          <div data-attendance-clock-slot className='flex shrink-0 items-center empty:hidden' />
+          <HeaderUserMenu />
         </div>
       </div>
     </header>

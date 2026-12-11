@@ -1,5 +1,6 @@
 import { createFileRoute } from '@tanstack/react-router'
+import { HelpCenterPage } from '@/features/help-center'
 
 export const Route = createFileRoute('/_authenticated/mon/help-center/')({
-  component: () => <div className="p-6 text-muted-foreground">help-center page</div>,
+  component: HelpCenterPage,
 })

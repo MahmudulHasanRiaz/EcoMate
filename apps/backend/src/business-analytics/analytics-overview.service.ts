@@ -15,7 +15,6 @@
  * processedAt ?? createdAt. Undated deliveries never enter any bucket.
  */
 import { Injectable } from '@nestjs/common';
-import { PaymentStatus } from '@prisma/client';
 import { PrismaService } from '../prisma/prisma.service';
 import { CacheService } from '../cache/cache.service';
 import {
@@ -29,6 +28,8 @@ import {
   AnalyticsFilterService,
   customerKeyOf,
   deriveCustomerSegments,
+  recognisedCohortWhere,
+  revenueWhere,
 } from './analytics-filter.service';
 import type { AnalyticsFilterDto } from './analytics-filter.dto';
 import {
@@ -51,6 +52,11 @@ import {
 } from './analytics-envelope.util';
 import type { Granularity } from './analytics-range.util';
 import { autoGranularity } from './analytics-range.util';
+import { newSalesChannelModelEnabled } from '../orders/channels/channel-flags';
+import {
+  createPnlBucketsComputeEngine,
+  type PnlBucketsComputeEngine,
+} from './analytics-compute-rs.adapter';
 
 const DAY_MS = 24 * 60 * 60 * 1000;
 const HOUR_MS = 60 * 60 * 1000;
@@ -134,6 +140,10 @@ export interface OverviewResponse {
       /** Canonical AcquisitionType. */
       byAcquisitionType: BreakdownRow[];
       byCategory: BreakdownRow[];
+      // P8 additive (§9.3 dual-read): present only with the new-channel
+      // model flag on; legacy bySalesChannel is untouched in both modes.
+      bySalesChannelType?: BreakdownRow[];
+      byMarketingChannel?: BreakdownRow[];
     };
   };
   meta: AnalyticsMeta;
@@ -224,6 +234,14 @@ export function fittingGranularity(
 
 @Injectable()
 export class AnalyticsOverviewService {
+  // Batched trend/comparison P&L: one coarse Rust call behind
+  // ANALYTICS_RS_PNL_BUCKETS (dark default); the JS fallback is the
+  // exact per-range computePnl loop this replaces.
+  private readonly pnlBucketsEngine: PnlBucketsComputeEngine =
+    createPnlBucketsComputeEngine((input, ranges) =>
+      ranges.map((r) => computePnl({ ...input, range: r })),
+    );
+
   constructor(
     private readonly prisma: PrismaService,
     private readonly filters: AnalyticsFilterService,
@@ -247,12 +265,22 @@ export class AnalyticsOverviewService {
     const { payments: _strippedPaymentsFilter, ...orderPart } = where;
     void _strippedPaymentsFilter;
 
-    // One round-trip per logical group (§6 performance).
-    const [pnl, fulfillment, orders, booked, cash] = await Promise.all([
-      this.pnlService.getPnl(query),
-      this.fulfillmentService.getFulfillment(query),
+    // ONE shared cohort load (Piece B): a single order fetch with the
+    // union select serves the P&L, the fulfillment card, the trend, the
+    // comparison and the breakdowns. Previously this Promise.all fetched
+    // the same orders three times — once here, once inside getPnl and
+    // once inside getFulfillment. The cohort window is widened to the
+    // comparison start (prev-window trend/comparison need recognised
+    // orders from prevStart), while the strip counts the current range
+    // only (stripRange). Booked + cash still span the comparison window,
+    // mapped once and sliced to the current range for the P&L share.
+    const [orders, booked, cash] = await Promise.all([
       this.prisma.order.findMany({
-        where: { ...where, createdAt: { lte: range.end } },
+        where: recognisedCohortWhere(
+          where,
+          { start: range.comparison.prevStart, end: range.end },
+          { includeStripInputs: true, stripRange: range },
+        ),
         select: {
           id: true,
           total: true,
@@ -262,6 +290,8 @@ export class AnalyticsOverviewService {
           discountType: true,
           source: true,
           salesChannel: true,
+          salesChannelType: true,
+          marketingChannel: true,
           // Canonical attribution dimensions, read alongside the legacy ones.
           channel: true,
           channelEntity: true,
@@ -271,13 +301,23 @@ export class AnalyticsOverviewService {
           timeline: true,
           createdAt: true,
           paymentOptionType: true,
+          shippingCost: true,
+          shippingCostSource: true,
           customerId: true,
           customerPhone: true,
           guestPhone: true,
           items: {
             select: {
+              productId: true,
+              variantId: true,
               price: true,
               quantity: true,
+              costSnapshot: true,
+              costType: true,
+              isManual: true,
+              manualName: true,
+              addonAmount: true,
+              addonCostAmount: true,
               product: {
                 select: {
                   category: { select: { id: true, name: true } },
@@ -301,10 +341,20 @@ export class AnalyticsOverviewService {
             },
           },
           payments: {
-            select: { amount: true, status: true, gatewayCode: true, createdAt: true },
+            select: { amount: true, status: true, gatewayCode: true, feeAmount: true, createdAt: true },
           },
           refunds: {
             select: { amount: true, status: true, processedAt: true, createdAt: true },
+          },
+          returns: {
+            where: { status: { in: ['RECEIVED', 'RESTOCKED', 'CLOSED'] as any } },
+            select: {
+              id: true,
+              status: true,
+              receivedAt: true,
+              stockReconciledAt: true,
+              items: true,
+            },
           },
           dispatches: {
             select: { deliveredAt: true },
@@ -323,13 +373,45 @@ export class AnalyticsOverviewService {
       }),
       this.prisma.payment.findMany({
         where: {
-          status: PaymentStatus.PAID,
-          createdAt: { gte: range.comparison.prevStart, lte: range.end },
+          ...revenueWhere({ start: range.comparison.prevStart, end: range.end }),
           ...(filters.paymentMethod ? { gatewayCode: filters.paymentMethod } : {}),
           order: orderPart,
         },
         select: { amount: true, status: true, gatewayCode: true, createdAt: true },
       }),
+    ]);
+
+    // Mapped once, reused for the overview's own comparison figures and
+    // for the P&L share (sliced to the current range — computePnl's strip
+    // counts bookedOrders.length, so the P&L must never see the wider
+    // comparison span).
+    const bookedInputs = booked.map((b: any) => ({
+      createdAt: new Date(b.createdAt),
+      total: Number(b.total),
+    }));
+    const cashInputs = cash.map((p: any) => ({
+      amount: Number(p.amount),
+      status: p.status,
+      gatewayCode: p.gatewayCode,
+      createdAt: new Date(p.createdAt),
+    }));
+    const bookedInRange = bookedInputs.filter(
+      (b) => b.createdAt >= range.start && b.createdAt <= range.end,
+    );
+    const cashInRange = cashInputs.filter(
+      (p) => p.createdAt >= range.start && p.createdAt <= range.end,
+    );
+
+    // P&L + fulfillment compute from the SAME rows fetched above — no
+    // second cohort fetch inside either service.
+    const [pnl, fulfillment] = await Promise.all([
+      this.pnlService.getPnl(query, {
+        ctx,
+        rows: orders,
+        booked: bookedInRange,
+        cash: cashInRange,
+      }),
+      this.fulfillmentService.getFulfillment(query, { ctx, rows: orders }),
     ]);
 
     let candidates: PnlOrderInput[] = orders.map((o: any): PnlOrderInput => {
@@ -403,13 +485,22 @@ export class AnalyticsOverviewService {
 
     // Trend: each bucket foots independently with the period's own events
     // (delivered-then-returned recognises in P1, reverses in P2 — §2.1).
+    // Trend buckets + previous window + current window are ONE batched
+    // compute over the same cohort (ranges differ, inputs identical) —
+    // previously up to 368 separate JS computePnl passes over every
+    // candidate on the event loop.
     const edges = bucketEdges(range.start, range.end, effectiveGranularity);
-    const points: TrendPoint[] = edges.map((edge) => {
-      const r = computePnl({
-        range: { start: edge.start, end: edge.end },
-        orders: candidates,
-        ...emptyRest,
-      });
+    const bucketResults = await this.pnlBucketsEngine.computePnlBuckets(
+      { range, orders: candidates, ...emptyRest },
+      [
+        ...edges.map((edge) => ({ start: edge.start, end: edge.end })),
+        // Comparison: previous window of identical length (prevEnd = start − 1ms).
+        { start: range.comparison.prevStart, end: range.comparison.prevEnd },
+        { start: range.start, end: range.end },
+      ],
+    );
+    const points: TrendPoint[] = edges.map((edge, i) => {
+      const r = bucketResults[i];
       return {
         bucketStart: edge.start.toISOString(),
         label: edge.label,
@@ -418,34 +509,27 @@ export class AnalyticsOverviewService {
         recognisedOrders: r.recognisedOrders,
       };
     });
-
-    // Comparison: previous window of identical length (prevEnd = start − 1ms).
-    const prev = computePnl({
-      range: { start: range.comparison.prevStart, end: range.comparison.prevEnd },
-      orders: candidates,
-      ...emptyRest,
-    });
-    const prevBooked = booked
+    const prev = bucketResults[edges.length];
+    const prevBooked = bookedInputs
       .filter(
-        (b: any) =>
-          new Date(b.createdAt) >= range.comparison.prevStart &&
-          new Date(b.createdAt) <= range.comparison.prevEnd,
+        (b) =>
+          b.createdAt >= range.comparison.prevStart &&
+          b.createdAt <= range.comparison.prevEnd,
       )
-      .reduce((s: number, b: any) => s + Number(b.total), 0);
-    const curCash = cash
+      .reduce((s: number, b) => s + b.total, 0);
+    const curCash = cashInputs
       .filter(
-        (p: any) =>
-          new Date(p.createdAt) >= range.start && new Date(p.createdAt) <= range.end,
+        (p) => p.createdAt >= range.start && p.createdAt <= range.end,
       )
-      .reduce((s: number, p: any) => s + Number(p.amount), 0);
-    const prevCash = cash
+      .reduce((s: number, p) => s + p.amount, 0);
+    const prevCash = cashInputs
       .filter(
-        (p: any) =>
-          new Date(p.createdAt) >= range.comparison.prevStart &&
-          new Date(p.createdAt) <= range.comparison.prevEnd,
+        (p) =>
+          p.createdAt >= range.comparison.prevStart &&
+          p.createdAt <= range.comparison.prevEnd,
       )
-      .reduce((s: number, p: any) => s + Number(p.amount), 0);
-    const curNet = computePnl({ range, orders: candidates, ...emptyRest });
+      .reduce((s: number, p) => s + p.amount, 0);
+    const curNet = bucketResults[edges.length + 1];
     const comparison: OverviewComparison = {
       prevNetSales: prev.netSales.amount,
       prevGrossProfit: prev.grossProfit.amount,
@@ -521,6 +605,10 @@ export class AnalyticsOverviewService {
     const bySourcePlatform = new Map<string, { netSales: number; orders: number }>();
     const byAcquisitionType = new Map<string, { netSales: number; orders: number }>();
     const byCategory = new Map<string, { label: string; netSales: number; orders: number }>();
+    // P8 additive: canonical breakdowns accumulate always (cheap) but are
+    // only EXPOSED with the flag on — flag-off responses stay identical.
+    const bySalesChannelType = new Map<string, { netSales: number; orders: number }>();
+    const byMarketingChannel = new Map<string, { netSales: number; orders: number }>();
     const rawById = new Map<string, any>(rawOrders.map((o: any) => [o.id, o]));
 
     for (const order of candidates) {
@@ -586,6 +674,16 @@ export class AnalyticsOverviewService {
       bump(byChannelEntity, raw.channelEntity);
       bump(bySourcePlatform, raw.sourceSlug);
       bump(byAcquisitionType, raw.acquisitionType);
+      const typeKey = (raw.salesChannelType as string) ?? 'unspecified';
+      const tc = bySalesChannelType.get(typeKey) ?? { netSales: 0, orders: 0 };
+      tc.netSales += orderNet;
+      tc.orders += 1;
+      bySalesChannelType.set(typeKey, tc);
+      const mcKey = (raw.marketingChannel as string) ?? 'unspecified';
+      const mc = byMarketingChannel.get(mcKey) ?? { netSales: 0, orders: 0 };
+      mc.netSales += orderNet;
+      mc.orders += 1;
+      byMarketingChannel.set(mcKey, mc);
 
       const rawItems: any[] = raw.items ?? [];
       order.items.forEach((item, idx) => {
@@ -641,6 +739,14 @@ export class AnalyticsOverviewService {
       bySourcePlatform: top([...bySourcePlatform.entries()].map(([k, v]) => [k, v] as [string, { netSales: number; orders: number }])),
       byAcquisitionType: top([...byAcquisitionType.entries()].map(([k, v]) => [k, v] as [string, { netSales: number; orders: number }])),
       byCategory: top([...byCategory.entries()]),
+      // P8 dual-read: canonical breakdowns are additive and flag-gated.
+      // Flag off ⇒ keys absent ⇒ response identical to pre-P8.
+      ...(newSalesChannelModelEnabled()
+        ? {
+            bySalesChannelType: top([...bySalesChannelType.entries()].map(([k, v]) => [k, v] as [string, { netSales: number; orders: number }])),
+            byMarketingChannel: top([...byMarketingChannel.entries()].map(([k, v]) => [k, v] as [string, { netSales: number; orders: number }])),
+          }
+        : {}),
     };
   }
 }

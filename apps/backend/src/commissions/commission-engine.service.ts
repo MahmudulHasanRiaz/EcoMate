@@ -22,6 +22,12 @@ export interface RecordTransitionInput {
   occurredAt?: Date;
   /** Supply to make a retried submit a no-op instead of a second transition. */
   idempotencyKey?: string | null;
+  /**
+   * Id of the transition row already written transactionally by the DB
+   * trigger (order_status_transition_writer). When supplied, this method
+   * qualifies that row instead of inserting a second one.
+   */
+  transitionId?: string | null;
 }
 
 export interface QualificationOutcome {
@@ -92,7 +98,7 @@ export class CommissionEngineService {
     // Read via raw SQL because the uniqueness is a PARTIAL unique index
     // (WHERE idempotencyKey IS NOT NULL), which Prisma cannot express in a
     // WhereUniqueInput.
-    if (input.idempotencyKey) {
+    if (input.idempotencyKey && !input.transitionId) {
       const existing = await client.$queryRaw<Array<{ id: string; isFirstForStatus: boolean }>>`
         SELECT "id", "isFirstForStatus"
         FROM "OrderStatusTransition"
@@ -109,48 +115,100 @@ export class CommissionEngineService {
       }
     }
 
-    // Claim "first for this status" atomically. The partial unique index means
-    // only one concurrent inserter can win this flag for (orderId, toStatus).
-    let isFirstForStatus = false;
-    try {
-      await client.$executeRaw`
-        INSERT INTO "OrderStatusTransition"
-          ("id", "orderId", "fromStatus", "toStatus", "actorUserId", "actorEmployeeId",
-           "actorType", "isFirstForStatus", "idempotencyKey", "note", "metadata",
-           "occurredAt", "createdAt")
-        VALUES (
-          gen_random_uuid()::text, ${input.orderId}, ${input.fromStatus}, ${input.toStatus},
-          ${actorUserId}, ${actorEmployeeId}, ${actorIsSystem ? 'system' : 'staff'},
-          ${true}, ${input.idempotencyKey ?? null}, ${input.note ?? null},
-          ${(input.metadata ?? {}) as Prisma.InputJsonValue}::jsonb,
-          ${occurredAt}, NOW()
-        )
-        ON CONFLICT ("orderId", "toStatus") WHERE "isFirstForStatus" = true DO NOTHING
-      `;
-    } catch (err) {
-      // The partial-unique conflict is handled below by re-reading; anything
-      // else is a real error and must propagate.
-      this.logger.warn(`first-status claim failed for order ${input.orderId}: ${(err as Error).message}`);
+    // The transition row itself is written by the DB trigger in the same
+    // transaction as the status change (single choke point for every
+    // status path). Prefer that row: by explicit id, else the latest row
+    // for this order/status/actor. Only when no such row exists (caller
+    // recorded a transition without a status write, or a pre-trigger
+    // database) does this method insert — and then it ALWAYS inserts a
+    // history row, first or not. (The previous insert used ON CONFLICT
+    // DO NOTHING against a partial unique index that did not exist, so
+    // it errored on every call and non-first transitions were dropped.)
+    let transition: {
+      id: string;
+      isFirstForStatus: boolean;
+      actorUserId?: string | null;
+      actorEmployeeId?: string | null;
+    } | null = null;
+
+    if (input.transitionId) {
+      transition = await client.orderStatusTransition.findFirst({
+        where: { id: input.transitionId, orderId: input.orderId },
+        select: {
+          id: true,
+          isFirstForStatus: true,
+          actorUserId: true,
+          actorEmployeeId: true,
+        },
+      });
+    }
+    if (!transition && input.transitionId) {
+      // Caller supplied the trigger row id but it is not visible: the
+      // status-change transaction has not committed (caller-supplied tx)
+      // or rolled back. Never insert an orphan transition/credit for a
+      // status change that may not exist.
+      return {
+        transitionId: input.transitionId,
+        isFirstForStatus: false,
+        earned: [],
+        skipped: [],
+      };
+    }
+    if (!transition) {
+      transition = await this.insertTransitionRow(client, {
+        orderId: input.orderId,
+        fromStatus: input.fromStatus,
+        toStatus: input.toStatus,
+        actorUserId,
+        actorEmployeeId,
+        actorType: actorIsSystem ? 'system' : 'staff',
+        idempotencyKey: input.idempotencyKey ?? null,
+        note: input.note ?? null,
+        metadata: input.metadata,
+        occurredAt,
+      });
     }
 
-    const transition = await client.orderStatusTransition.findFirstOrThrow({
-      where: { orderId: input.orderId, toStatus: input.toStatus, isFirstForStatus: true },
-      select: { id: true, isFirstForStatus: true },
-    });
-    isFirstForStatus = transition.id !== undefined;
-
-    // If this insertion did not win the flag, it is not the first actor and
-    // earns nothing. The transition row still exists as history.
-    if (!isFirstForStatus) {
-      return { transitionId: '', isFirstForStatus: false, earned: [], skipped: [] };
+    // Enrich the trigger-written row with the resolved employee (the
+    // trigger cannot resolve UserProfile -> Employee).
+    if (
+      actorEmployeeId &&
+      !transition.actorEmployeeId &&
+      typeof client.orderStatusTransition.update === 'function'
+    ) {
+      try {
+        await client.orderStatusTransition.update({
+          where: { id: transition.id },
+          data: { actorEmployeeId },
+        });
+      } catch (err) {
+        this.logger.warn(
+          `actorEmployeeId enrichment failed for transition ${transition.id}: ${(err as Error).message}`,
+        );
+      }
     }
 
     const outcome: QualificationOutcome = {
       transitionId: transition.id,
-      isFirstForStatus: true,
+      isFirstForStatus: transition.isFirstForStatus,
       earned: [],
       skipped: [],
     };
+
+    // Only the first actor into a status can earn for it. A later entry
+    // is history, not a second chance.
+    if (!transition.isFirstForStatus) {
+      return outcome;
+    }
+    // The first row belongs to a different actor: this caller did not
+    // make the first transition, so nothing is credited to them.
+    if (
+      transition.actorUserId &&
+      actorUserId &&
+      transition.actorUserId !== actorUserId
+    ) {
+      return outcome;
+    }
 
     // Automation cannot be credited to a person, and a transition with no human
     // actor has no commission owner.
@@ -176,6 +234,83 @@ export class CommissionEngineService {
     outcome.earned = earned;
     outcome.skipped = skipped;
     return outcome;
+  }
+
+  /**
+   * Insert a transition history row (fallback path — normally the DB
+   * trigger has already written it). Always inserts, first or not;
+   * isFirstForStatus is claimed under a per-(order,status) advisory xact
+   * lock when inside a transaction, with the partial unique index as
+   * backstop: a P2002 on the first-claim retries once as non-first.
+   */
+  private async insertTransitionRow(
+    client: Prisma.TransactionClient | PrismaService,
+    row: {
+      orderId: string;
+      fromStatus: string | null;
+      toStatus: string;
+      actorUserId: string | null;
+      actorEmployeeId: string | null;
+      actorType: string;
+      idempotencyKey: string | null;
+      note: string | null;
+      metadata?: Prisma.InputJsonValue;
+      occurredAt: Date;
+    },
+  ): Promise<{ id: string; isFirstForStatus: boolean; actorUserId: string | null; actorEmployeeId: string | null }> {
+    if (typeof client.$executeRaw === 'function') {
+      await client.$executeRaw`
+        SELECT pg_advisory_xact_lock(
+          hashtextextended(${row.orderId + ':' + row.toStatus}, 0)
+        )
+      `;
+    }
+    const existingFirst =
+      typeof client.orderStatusTransition.findFirst === 'function'
+        ? await client.orderStatusTransition.findFirst({
+            where: {
+              orderId: row.orderId,
+              toStatus: row.toStatus,
+              isFirstForStatus: true,
+            },
+            select: { id: true },
+          })
+        : null;
+    const create = (isFirstForStatus: boolean) =>
+      client.orderStatusTransition.create({
+        data: {
+          orderId: row.orderId,
+          fromStatus: row.fromStatus,
+          toStatus: row.toStatus,
+          actorUserId: row.actorUserId,
+          actorEmployeeId: row.actorEmployeeId,
+          actorType: row.actorType,
+          isFirstForStatus,
+          idempotencyKey: row.idempotencyKey,
+          note: row.note,
+          metadata: (row.metadata ?? {}) as Prisma.InputJsonValue,
+          occurredAt: row.occurredAt,
+        },
+        select: { id: true, isFirstForStatus: true },
+      });
+    try {
+      const created = await create(!existingFirst);
+      return {
+        ...created,
+        actorUserId: row.actorUserId,
+        actorEmployeeId: row.actorEmployeeId,
+      };
+    } catch (err: any) {
+      if (err?.code === 'P2002' && !existingFirst) {
+        const created = await create(false);
+        return {
+          ...created,
+          actorUserId: row.actorUserId,
+          actorEmployeeId: row.actorEmployeeId,
+        };
+      }
+      throw err;
+    }
   }
 
   /**
@@ -205,7 +340,7 @@ export class CommissionEngineService {
 
     if (rules.length === 0) return { earned: [], skipped: [] };
 
-    const order = await client.order.findUnique({
+    const order = await client.order.findFirst({
       where: { id: orderId },
       select: { id: true, total: true, subtotal: true, trashedAt: true },
     });
@@ -362,13 +497,13 @@ export class CommissionEngineService {
   ): Promise<string | null> {
     // The actor is a UserProfile.id (payload.sub). Resolve it to the linked
     // Employee, which is the canonical staff identity.
-    const profile = await client.userProfile.findUnique({
+    const profile = await client.userProfile.findFirst({
       where: { id: actorUserId },
       select: { betterAuthUserId: true },
     });
     const baId = profile?.betterAuthUserId ?? actorUserId;
 
-    const employee = await client.employee.findUnique({
+    const employee = await client.employee.findFirst({
       where: { betterAuthUserId: baId },
       select: { id: true },
     });

@@ -5,6 +5,7 @@ import { Orders } from '../index'
 
 vi.mock('@tanstack/react-router', () => ({
   useNavigate: () => vi.fn(),
+  useLocation: () => ({ href: '/admin/op/overview', pathname: '/op/overview' }),
   Link: ({ children, to, ...rest }: { children?: React.ReactNode; to: string }) => (
     <a href={to} {...rest}>{children}</a>
   ),

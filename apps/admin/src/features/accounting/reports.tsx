@@ -1,7 +1,8 @@
 import { useState } from 'react'
 import { useQuery } from '@tanstack/react-query'
-import { Loader2, FileSpreadsheet, FileText } from 'lucide-react'
-import { accountingApi, type AccountResponse } from './api'
+import { FileSpreadsheet, FileText } from 'lucide-react'
+import { EcoMateLoader } from '@/assets/ecomate-loader'
+import { accountingApi } from './api'
 import { Header } from '@/components/layout/header'
 import { Main } from '@/components/layout/main'
 import { ProfileDropdown } from '@/components/profile-dropdown'
@@ -10,6 +11,7 @@ import { ThemeSwitch } from '@/components/theme-switch'
 import { Badge } from '@/components/ui/badge'
 import { Card, CardContent, CardHeader, CardTitle, CardDescription } from '@/components/ui/card'
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select'
+import { SearchableSelect } from '@/components/ui/searchable-select'
 import { Table, TableHeader, TableRow, TableHead, TableBody, TableCell } from '@/components/ui/table'
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs'
 import { PageInfo } from '@/components/page-info'
@@ -20,17 +22,6 @@ function formatCurrency(amount: number) {
 
 function formatDate(dateStr: string) {
   return new Date(dateStr).toLocaleDateString('en-US', { year: 'numeric', month: 'short', day: 'numeric' })
-}
-
-function groupAccountsByType(accounts: AccountResponse[]) {
-  const groups: Record<string, AccountResponse[]> = {}
-  for (const a of accounts) {
-    if (!a.isGroup) {
-      if (!groups[a.type]) groups[a.type] = []
-      groups[a.type].push(a)
-    }
-  }
-  return groups
 }
 
 function TrialBalanceTab({ periodId }: { periodId: string }) {
@@ -50,7 +41,7 @@ function TrialBalanceTab({ periodId }: { periodId: string }) {
   }
 
   if (isLoading) {
-    return <div className='flex justify-center py-12'><Loader2 className='animate-spin h-6 w-6 text-muted-foreground' /></div>
+    return <div className='flex justify-center py-12'><EcoMateLoader size='md' /></div>
   }
 
   if (error) {
@@ -128,7 +119,7 @@ function ProfitLossTab({ periodId }: { periodId: string }) {
   }
 
   if (isLoading) {
-    return <div className='flex justify-center py-12'><Loader2 className='animate-spin h-6 w-6 text-muted-foreground' /></div>
+    return <div className='flex justify-center py-12'><EcoMateLoader size='md' /></div>
   }
 
   const income = data?.incomeAccounts || []
@@ -230,7 +221,7 @@ function BalanceSheetTab({ periodId }: { periodId: string }) {
   }
 
   if (isLoading) {
-    return <div className='flex justify-center py-12'><Loader2 className='animate-spin h-6 w-6 text-muted-foreground' /></div>
+    return <div className='flex justify-center py-12'><EcoMateLoader size='md' /></div>
   }
 
   const assets = data?.assetAccounts || []
@@ -367,7 +358,7 @@ function AccountLedgerTab({ periodId, accountId: selectedAccountId }: { periodId
   }
 
   if (isLoading) {
-    return <div className='flex justify-center py-12'><Loader2 className='animate-spin h-6 w-6 text-muted-foreground' /></div>
+    return <div className='flex justify-center py-12'><EcoMateLoader size='md' /></div>
   }
 
   const entries = data?.entries || []
@@ -439,14 +430,13 @@ export function Reports() {
     queryFn: () => accountingApi.listFinancialPeriods({ perPage: 50 }).then(r => r.data),
   })
 
-  const { data: accountsData } = useQuery({
+  const { data: accountsData, isLoading: accountsLoading } = useQuery({
     queryKey: ['accounts-flat'],
     queryFn: () => accountingApi.listAccounts({ perPage: 200 }).then(r => r.data),
   })
 
   const periods = Array.isArray(periodsData?.data) ? periodsData.data : []
   const accountsList = Array.isArray(accountsData?.data) ? accountsData.data : []
-  const accountsByType = groupAccountsByType(accountsList)
 
   return (
     <>
@@ -494,21 +484,18 @@ export function Reports() {
           </TabsContent>
           <TabsContent value='ledger' className='mt-4'>
             <div className='mb-4'>
-              <Select value={selectedLedgerAccountId} onValueChange={setSelectedLedgerAccountId}>
-                <SelectTrigger className='w-[350px]'>
-                  <SelectValue placeholder='Select account' />
-                </SelectTrigger>
-                <SelectContent>
-                  {Object.entries(accountsByType).map(([type, accts]) => (
-                    <div key={type}>
-                      <div className='px-2 py-1 text-xs font-medium text-muted-foreground uppercase'>{type}</div>
-                      {accts.map(a => (
-                        <SelectItem key={a.id} value={a.id}>{a.code} - {a.name}</SelectItem>
-                      ))}
-                    </div>
-                  ))}
-                </SelectContent>
-              </Select>
+              <SearchableSelect
+                triggerClassName='w-[350px]'
+                value={selectedLedgerAccountId || undefined}
+                onChange={v => setSelectedLedgerAccountId(v || '')}
+                options={accountsList
+                  .filter(a => !a.isGroup)
+                  .map(a => ({ id: a.id, label: `${a.code} - ${a.name}`, subLabel: a.type }))}
+                placeholder='Select account'
+                searchPlaceholder='Search accounts…'
+                emptyMessage='No accounts found'
+                loading={accountsLoading}
+              />
             </div>
             <AccountLedgerTab periodId={selectedPeriodId} accountId={selectedLedgerAccountId} />
           </TabsContent>

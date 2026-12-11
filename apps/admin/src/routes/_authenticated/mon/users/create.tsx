@@ -1,8 +1,11 @@
 import { useState } from 'react'
-import { UserPlus, Loader2 } from 'lucide-react'
+import { UserPlus } from 'lucide-react'
+import { EcoMateLoader } from '@/assets/ecomate-loader'
 import { useMutation, useQueryClient } from '@tanstack/react-query'
 import { toast } from 'sonner'
 import { createFileRoute, redirect } from '@tanstack/react-router'
+import { hasPermission } from '@/lib/permissions'
+import { useAuthStore } from '@/stores/auth-store'
 import { Header } from '@/components/layout/header'
 import { Main } from '@/components/layout/main'
 import { Button } from '@/components/ui/button'
@@ -31,25 +34,15 @@ export const Route = createFileRoute('/_authenticated/mon/users/create')({
   // WITHOUT the HR module, so it must never require view_hr. Matches the nav
   // gate in sidebar-data.ts: `view_users`, with superadmin always allowed.
   // The backend still rejects the write for anyone without create_users.
+  // Gate on the auth store (as hr/presets.tsx does): Phase 3 stores no
+  // user JSON in localStorage — `eco_mate_user` is never written, so a
+  // localStorage gate denied every superadmin/admin here.
   beforeLoad: () => {
-    // Mirrors the gate the nav item uses (sidebar-data.ts): `view_users`,
-    // with superadmin always allowed.
-    const isAllowed = () => {
-      try {
-        const raw = localStorage.getItem('eco_mate_user')
-        if (!raw) return false
-        const user = JSON.parse(raw) as {
-          role?: string
-          permissions?: string[]
-        }
-        if (user.role === 'superadmin') return true
-        return (user.permissions ?? []).includes('create_users')
-      } catch {
-        return false
-      }
+    const user = useAuthStore.getState().auth.user
+    if (user?.role === 'superadmin') return
+    if (!hasPermission(user?.permissions, 'create_users')) {
+      throw redirect({ to: '/mon/users' })
     }
-    if (isAllowed()) return
-    throw redirect({ to: '/mon/users' })
   },
   component: UserCreationPage,
 })
@@ -213,7 +206,7 @@ function UserCreationPage() {
               <div className='flex justify-end sm:col-span-2'>
                 <Button type='submit' disabled={!valid || create.isPending}>
                   {create.isPending ? (
-                    <Loader2 className='mr-1 h-4 w-4 animate-spin' />
+                    <EcoMateLoader size='sm' className='mr-1 text-white dark:text-white' />
                   ) : (
                     <UserPlus className='mr-1 h-4 w-4' />
                   )}

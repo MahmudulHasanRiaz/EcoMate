@@ -1,135 +1,25 @@
 /**
- * Single shared source for the custom-code security contract.
+ * Single shared source for the custom-code contract.
  *
  * The Prompt Reference modal, the "Copy AI instructions" action, and the
- * copy in the custom-code tab ALL read from this file — so the modal, the
- * copied text, and (by design) the backend validator / storefront DOMPurify
- * allowlist can never drift apart.
+ * copy in the custom-code tab ALL read from this file — so the modal and
+ * the copied text can never drift apart.
  *
- * Contract (audit §4.5/§4.6, 2026-11-14): custom code is HTML structure +
- * plain CSS only. NO JavaScript of any kind. Tracking and checkout are
- * platform-provided and fire automatically.
- *
- * NOTE FOR THE BACKEND/STOREFRONT IMPLEMENTERS: the allowlists below
- * (ALLOWED_HTML_TAGS / ALLOWED_HTML_ATTRIBUTES / FORBIDDEN_CSS) are the
- * exact lists the save-time validator and the render-time DOMPurify pass
- * must enforce. If either side needs a change, change it HERE first and
- * mirror it in the validator/sanitizer in the same commit.
+ * Contract (full-freedom custom code): the operator gets three fields —
+ * HTML, CSS and JavaScript — with NO tag/attribute/construct allowlist:
+ * nothing is stripped or rewritten. The safety boundary is not a
+ * sanitizer, it is the sandboxed iframe the page runs in (opaque
+ * origin in the admin preview; the storefront renders custom pages
+ * the same way, with the same document CSP) — custom code can never
+ * reach the admin session, the storefront app, cookies or storage of
+ * either origin. That sandbox has hard edges the copy below states
+ * honestly (no network egress, no external scripts, YouTube-only
+ * frames): promising fetch()/CDNs here would produce pages that work
+ * in a plain browser and silently break live. Commerce goes through
+ * the EcoMate bridge + checkout mount, never direct API calls.
  */
 
-/** Tags the sanitizer keeps. Everything else (script, iframe, form, input,
- *  object, embed, link, meta, base, style, button, select, textarea, …)
- *  is stripped/rejected. */
-export const ALLOWED_HTML_TAGS = [
-  'a',
-  'b',
-  'strong',
-  'i',
-  'em',
-  'u',
-  's',
-  'small',
-  'mark',
-  'span',
-  'div',
-  'p',
-  'h1',
-  'h2',
-  'h3',
-  'h4',
-  'h5',
-  'h6',
-  'ul',
-  'ol',
-  'li',
-  'dl',
-  'dt',
-  'dd',
-  'br',
-  'hr',
-  'img',
-  'video',
-  'source',
-  'picture',
-  'figure',
-  'figcaption',
-  'blockquote',
-  'pre',
-  'code',
-  'section',
-  'article',
-  'header',
-  'footer',
-  'main',
-  'nav',
-  'details',
-  'summary',
-  'table',
-  'thead',
-  'tbody',
-  'tfoot',
-  'tr',
-  'th',
-  'td',
-] as const
-
-/** Attributes the sanitizer keeps. No `on*` event handlers, no `style`
- *  attribute (all styling goes in the separate Custom CSS field), and
- *  `href`/`src` values may only use http(s): (plus mailto:/tel: for links) —
- *  never `javascript:` or `vbscript:`. */
-export const ALLOWED_HTML_ATTRIBUTES = [
-  'class',
-  'id',
-  'href',
-  'src',
-  'alt',
-  'title',
-  'width',
-  'height',
-  'loading',
-  'target',
-  'rel',
-  'controls',
-  'loop',
-  'muted',
-  'playsinline',
-  'poster',
-  'preload',
-  'type',
-  'colspan',
-  'rowspan',
-  'start',
-  'value',
-  'open',
-] as const
-
-/** Constructs the save-time validator rejects (400, naming the construct)
- *  and the render-time sanitizer strips. */
-export const FORBIDDEN_HTML_CONSTRUCTS = [
-  '<script> tags',
-  'event-handler attributes (onclick, onerror, onload, …)',
-  'javascript: URLs',
-  '<iframe>, <object> and <embed>',
-  '<form>, <input>, <select>, <textarea> and <button>',
-  '<link>, <meta> and <base>',
-  '<style> tags (CSS goes in the separate Custom CSS field)',
-  'fetch() / XMLHttpRequest / EcoMate.* calls',
-] as const
-
-/** CSS rules the save-time validator rejects and the sanitizer drops. */
-export const FORBIDDEN_CSS_CONSTRUCTS = [
-  '@import',
-  '@font-face',
-  'javascript: URLs',
-  'vbscript: URLs',
-  'expression(',
-  'behavior:',
-  '-moz-binding',
-] as const
-
 export const CHECKOUT_MOUNT_HTML = '<div id="ecomate-checkout-mount"></div>'
-
-export const CSS_SCOPE_SELECTOR = '#landing-root'
 
 export interface AiInstructionSection {
   title: string
@@ -143,83 +33,92 @@ export interface AiInstructionSection {
  */
 export const AI_INSTRUCTION_SECTIONS: AiInstructionSection[] = [
   {
-    title: 'Output format — HTML fragment only',
+    title: 'Three fields — HTML, CSS, JavaScript, full freedom',
     content:
-      'Output an HTML FRAGMENT only — the content that goes inside the page body. ' +
-      'Never output a full document: no <!DOCTYPE html>, no <html>, no <head>, no <body>. ' +
-      'Never output a <script> tag and never output a <style> tag. ' +
-      'All styling goes in the separate Custom CSS field as plain CSS (see "Custom CSS" below). ' +
-      'The platform wraps your fragment in the page; anything outside the fragment is discarded.',
+      'Custom code has three fields: HTML, CSS and JavaScript. There is NO allowlist and ' +
+      'nothing is stripped: any tags, attributes, inline <style>/<script>, event handlers ' +
+      'and forms are all allowed. Put markup in the HTML field, styles in the CSS field and ' +
+      'behaviour in the JavaScript field — or inline them in the HTML field if you prefer; ' +
+      'both work. Size caps: HTML 384 KB, CSS 128 KB, JavaScript 128 KB.',
   },
   {
-    title: 'No JavaScript — ever',
+    title: 'HTML — fragment or full document',
     content:
-      'There is NO JavaScript in custom code. No <script> tags, no event-handler attributes ' +
-      '(no onclick, onerror, onload, ontoggle, …), no javascript: URLs, no fetch() or ' +
-      'XMLHttpRequest, no EcoMate.* calls, no window.EcoMate, no localStorage / sessionStorage / ' +
-      'cookies / eval. Code that needs JavaScript cannot run on this page by design — ' +
-      'do not write it, do not work around it, and do not ask the user to enable it. ' +
-      'If an interaction needs script (countdown, variant picker, quantity stepper, form ' +
-      'validation), leave a plain HTML placeholder with a comment and say so in your reply; ' +
-      'the platform provides the interactive parts.',
+      'The HTML field accepts either an HTML fragment (the content inside the page body) ' +
+      'or a complete document (<!DOCTYPE html><html><head>…</head><body>…</body></html>). ' +
+      'With a fragment, the platform adds the document shell (charset, viewport, title) ' +
+      'around it. With a full document, your document is used as-is and the CSS/JS fields ' +
+      'are injected into it (CSS into <head>, JS at the end of <body>).',
   },
   {
-    title: 'Checkout — platform-rendered, never build your own form',
+    title: 'CSS — plain CSS, unscoped',
     content:
-      'Checkout lives at exactly this element, which you must include ONCE where the order ' +
-      'form should appear:\n\n<div id="ecomate-checkout-mount"></div>\n\n' +
-      'The platform renders the real checkout form (name, phone, address, delivery zone, ' +
-      'payment, Cash on Delivery) into that mount point and submits orders itself. ' +
-      'Never build your own order form, never write a submit button that posts an order, ' +
-      'never call any order API. Do not duplicate the form, do not wrap the mount point in ' +
-      'another <form>, and do not add inputs that collect order details.',
+      'Write plain CSS in the CSS field. It is NOT scoped or rewritten: any selector works, ' +
+      'including body, :root, @media, @keyframes and CSS variables. @font-face with an https ' +
+      'font file works, and Google Fonts / cdnfonts stylesheets load; other external ' +
+      'stylesheets (@import to any other host) are blocked by the sandbox CSP. Tailwind ' +
+      'utility classes only work if you paste the compiled CSS yourself — the Tailwind CDN ' +
+      'script cannot load (external scripts are blocked, see JavaScript).',
   },
   {
-    title: 'Products — assigned in the Products tab, rendered by the platform',
+    title: 'JavaScript — runs in a sandboxed iframe',
     content:
-      'Products are assigned in the admin Products tab and rendered by the platform. ' +
-      'Do NOT render product cards, prices, compare-at prices, stock counts, variant ' +
-      'selectors, or quantity steppers yourself — the platform renders the assigned ' +
-      'products (with their real prices and stock) next to your content. ' +
-      'Write only the marketing sections: hero, benefits, features, testimonials, FAQ, ' +
-      'trust badges, footer. Refer to products by name in text only, never with a price.',
+      'JavaScript in the JS field (and any inline <script>) runs as a classic script after ' +
+      'the HTML, inside a sandboxed iframe with an opaque origin. That means: no access to ' +
+      'the parent page, the admin panel, storefront cookies/storage, or window.parent — ' +
+      'localStorage/sessionStorage and document.cookie are unavailable and may throw, so ' +
+      'guard them. Network egress is blocked: fetch()/XHR/WebSocket to ANY origin ' +
+      '(including public APIs and your own store API) will fail, and external ' +
+      '<script src> libraries (jQuery, Tailwind CDN, sliders) cannot load — paste any ' +
+      'library code inline into the JavaScript field instead. Everything self-contained ' +
+      'works: DOM manipulation, countdowns, sliders, variant pickers. DOMContentLoaded ' +
+      'is not needed; the script runs last.',
   },
   {
-    title: 'Allowed HTML tags & attributes',
+    title: 'Checkout — platform mount point',
     content:
-      'Only these tags are kept; everything else is stripped or rejected on save:\n' +
-      `Tags: ${ALLOWED_HTML_TAGS.join(', ')}.\n` +
-      `Attributes: ${ALLOWED_HTML_ATTRIBUTES.join(', ')}.\n` +
-      'Forbidden, always:\n' +
-      FORBIDDEN_HTML_CONSTRUCTS.map((c) => `• ${c}`).join('\n') +
-      '\nLinks may use https:, http:, mailto: and tel: only. Images may use https: URLs only.',
+      'To sell the assigned products with the platform checkout (name, phone, address, ' +
+      'delivery zone, Cash on Delivery), include this element ONCE where the order form ' +
+      'should appear:\n\n<div id="ecomate-checkout-mount"></div>\n\n' +
+      'The platform renders the real checkout there and submits orders itself. In the ' +
+      'admin preview it shows as a dashed placeholder. Form submission itself is blocked ' +
+      'in the sandbox, so handle any other form (lead capture, newsletter) with JavaScript ' +
+      'and preventDefault — it cannot POST anywhere (no network egress); orders for ' +
+      'assigned products go through the mount point or EcoMate.checkout.submit, not a ' +
+      'home-made order form.',
   },
   {
-    title: 'Custom CSS — plain CSS only, scoped, no Tailwind',
+    title: 'Products & the EcoMate bridge — assigned in the Products tab',
     content:
-      'Write PLAIN CSS only — never Tailwind classes (Tailwind is not loaded for custom ' +
-      `code, so class="text-red-500" etc. does nothing). All custom CSS is scoped under ${CSS_SCOPE_SELECTOR} ` +
-      '— write selectors as if they are already inside it (e.g. `.hero { … }`, not ' +
-      `'#landing-root .hero { … })'. ` +
-      'Forbidden in CSS:\n' +
-      FORBIDDEN_CSS_CONSTRUCTS.map((c) => `• ${c}`).join('\n') +
-      '\nNo external fonts: the platform font stack is the only font source. ' +
-      'Use the brand colour from the page settings; do not hardcode a different brand colour.',
+      'Products are assigned in the admin Products tab. Inside the page, window.EcoMate ' +
+      'exposes them: EcoMate.products is an array of {id, name, slug, price, salePrice, ' +
+      'basePrice, stock, images, variants:[{id, label, price, stock, isActive}]} with real ' +
+      'prices/stock — render from it instead of hardcoding prices, which go stale. ' +
+      'EcoMate.loadProducts() returns a Promise of the same refreshed list. ' +
+      'EcoMate.checkout.submit({name, phone, address, deliveryZone: "inside_dhaka" | ' +
+      '"outside_dhaka", items:[{productId, variantId, quantity}]}) places a Cash on Delivery ' +
+      'order for assigned products only (prices/shipping are computed by the platform; ' +
+      'online payment needs the platform checkout form). EcoMate.track(event, data) fires ' +
+      'ViewContent/AddToCart/Lead/InitiateCheckout. EcoMate.scrollToCheckout() scrolls to ' +
+      'the checkout mount. In the admin preview EcoMate exists as an inert stub ' +
+      '(products: [], checkout disabled), so guard for empty products.',
   },
   {
-    title: 'Images & links',
+    title: 'Images, links & embeds',
     content:
-      'Images: https: URLs only (upload images to the Media Library and use the URL it ' +
-      'gives you). Always set alt text on <img>. Links that open a new tab must use ' +
-      'target="_blank" rel="noopener". No tracking pixels, no external scripts, no iframes ' +
-      '(including YouTube embeds — link to the video instead).',
+      'Images and media: use https: URLs (upload to the Media Library and use the URL it ' +
+      'gives you) and always set alt text; http: subresources are blocked. External links ' +
+      '(https:, mailto:, tel:) open in a new tab. The only embeddable iframe is YouTube — ' +
+      'maps and social widgets will not load; use a linked image instead. In the admin ' +
+      'preview, navigation and form submission are blocked by the sandbox — that is ' +
+      'preview-only; check links on the published page.',
   },
   {
-    title: 'Tracking — automatic, do not fire events',
+    title: 'Tracking — automatic, do not duplicate',
     content:
-      'Tracking (PageView, ViewContent) is fired automatically by the platform. ' +
-      'Do NOT call any tracking function, do NOT add tracking pixels, and do NOT fire ' +
-      'events on click, scroll, or form input. There is nothing to wire up.',
+      'Platform tracking (PageView, ViewContent) fires automatically for the page. Do not ' +
+      'add your own copy of the platform pixels. If you add extra analytics of your own, ' +
+      'keep it inside your code and be aware it runs in the sandboxed iframe.',
   },
 ]
 
@@ -235,15 +134,15 @@ export function buildAiInstructions(requirements = ''): string {
   ).join('\n\n')
   return [
     'You are building a custom landing page for EcoMate (an e-commerce storefront in Bangladesh).',
-    'Follow the security contract below EXACTLY. If a requirement conflicts with the contract, the contract wins — say so and offer the closest safe alternative.',
+    'You have full HTML, CSS and JavaScript freedom — follow the contract below for how the three fields and the platform pieces fit together.',
     '',
-    '# Security contract (must follow exactly)',
+    '# Custom code contract',
     '',
     sections,
     '',
     '# Your requirements',
     req || '[Describe your page here: audience, sections, headline, offer, language (Bengali/English), colours, images.]',
     '',
-    'Return TWO blocks: (1) the HTML fragment, (2) the plain CSS for the Custom CSS field. Nothing else.',
+    'Return THREE blocks: (1) the HTML, (2) the CSS for the CSS field, (3) the JavaScript for the JavaScript field. Nothing else.',
   ].join('\n')
 }

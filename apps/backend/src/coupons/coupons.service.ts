@@ -3,7 +3,10 @@ import {
   NotFoundException,
   BadRequestException,
   ConflictException,
+  Optional,
 } from '@nestjs/common';
+import { ModuleRef } from '@nestjs/core';
+import { notifyBridgeConfigChanged } from '../stores/bridge-notify';
 import { PrismaService } from '../prisma/prisma.service';
 import { CreateCouponDto } from './dto/create-coupon.dto';
 import { UpdateCouponDto } from './dto/update-coupon.dto';
@@ -11,7 +14,10 @@ import { normalizePhone } from '../common/utils/phone-utils';
 
 @Injectable()
 export class CouponsService {
-  constructor(private prisma: PrismaService) {}
+  constructor(
+    private prisma: PrismaService,
+    @Optional() private readonly moduleRef?: ModuleRef,
+  ) {}
 
   /**
    * SECURITY (2026-10-25, F27): the per-customer coupon key. Logged-in
@@ -39,7 +45,7 @@ export class CouponsService {
   }
 
   async findOne(id: string) {
-    const coupon = await this.prisma.coupon.findUnique({
+    const coupon = await this.prisma.coupon.findFirst({
       where: { id },
       include: { _count: { select: { usages: true } } },
     });
@@ -48,7 +54,7 @@ export class CouponsService {
   }
 
   async validate(code: string, userId?: string, phone?: string) {
-    const coupon = await this.prisma.coupon.findUnique({ where: { code } });
+    const coupon = await this.prisma.coupon.findFirst({ where: { code } });
     if (!coupon) return { valid: false, message: 'Coupon not found' };
     if (!coupon.isActive)
       return { valid: false, message: 'Coupon is no longer active' };
@@ -137,13 +143,27 @@ export class CouponsService {
     });
   }
 
+  /** Percentage coupons are bounded 0-100 (mirrors discounts.service);
+   *  an unbounded value discounted more than the order subtotal. */
+  private assertValidValue(type: string, value: number) {
+    if (type === 'percentage' && (value < 0 || value > 100)) {
+      throw new BadRequestException(
+        'A percentage coupon must be between 0 and 100',
+      );
+    }
+    if (type !== 'percentage' && type !== 'flat') {
+      throw new BadRequestException('Coupon type must be flat or percentage');
+    }
+  }
+
   async create(dto: CreateCouponDto) {
-    const existing = await this.prisma.coupon.findUnique({
+    this.assertValidValue(dto.type || 'flat', dto.value);
+    const existing = await this.prisma.coupon.findFirst({
       where: { code: dto.code },
     });
     if (existing) throw new ConflictException('Coupon code already exists');
 
-    return this.prisma.coupon.create({
+    const created = await this.prisma.coupon.create({
       data: {
         code: dto.code,
         type: dto.type || 'flat',
@@ -156,30 +176,43 @@ export class CouponsService {
         expiresAt: dto.expiresAt ? new Date(dto.expiresAt) : null,
       },
     });
+    notifyBridgeConfigChanged(this.moduleRef);
+    return created;
   }
 
   async update(id: string, dto: UpdateCouponDto) {
-    await this.findOne(id);
+    const current = await this.findOne(id);
+    // Validate the EFFECTIVE type+value pair: switching a flat 500 coupon
+    // to percentage (or raising a percentage past 100) must not slip past
+    // by only sending one of the two fields.
+    this.assertValidValue(
+      dto.type ?? current.type,
+      dto.value ?? Number(current.value),
+    );
     if (dto.code) {
-      const existing = await this.prisma.coupon.findUnique({
+      const existing = await this.prisma.coupon.findFirst({
         where: { code: dto.code },
       });
       if (existing && existing.id !== id)
         throw new ConflictException('Coupon code already exists');
     }
-    return this.prisma.coupon.update({
+    const updated = await this.prisma.coupon.update({
       where: { id },
       data: dto,
     });
+    notifyBridgeConfigChanged(this.moduleRef);
+    return updated;
   }
 
   async remove(id: string) {
     await this.findOne(id);
     await this.prisma.coupon.delete({ where: { id } });
+    notifyBridgeConfigChanged(this.moduleRef);
     return { message: 'Deleted' };
   }
 
   async getUsage(id: string, page = 1, perPage = 20) {
+    perPage = Math.min(100, Math.max(1, Math.floor(perPage) || 20));
     const where = { couponId: id };
     const [data, total] = await Promise.all([
       this.prisma.couponUsage.findMany({

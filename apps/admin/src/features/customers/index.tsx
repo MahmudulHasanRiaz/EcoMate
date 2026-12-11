@@ -2,12 +2,12 @@ import { useState } from 'react'
 import type { PaginationState } from '@tanstack/react-table'
 import {
   flexRender,
-  getCoreRowModel,
-  useReactTable,
+  useTable,
   type ColumnDef,
   type SortingState,
 } from '@tanstack/react-table'
-import { ChevronDown, ChevronUp, Package, Loader2, ExternalLink } from 'lucide-react'
+import { ChevronDown, ChevronUp, Package, ExternalLink } from 'lucide-react'
+import { EcoMateLoader } from '@/assets/ecomate-loader'
 import { format } from 'date-fns'
 import { useNavigate } from '@tanstack/react-router'
 import { cn } from '@/lib/utils'
@@ -23,7 +23,7 @@ import { Input } from '@/components/ui/input'
 import { Button } from '@/components/ui/button'
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card'
 import { Badge } from '@/components/ui/badge'
-import { DataTableColumnHeader } from '@/components/data-table'
+import { DataTableColumnHeader, adminTableFeatures, type AdminTableFeatures} from '@/components/data-table'
 import { CopyButton } from '@/components/copy-button'
 import { DataTablePagination } from '@/components/data-table'
 import { Header } from '@/components/layout/header'
@@ -34,7 +34,7 @@ import { useCustomersQuery, useCustomerOrderSummary } from './hooks'
 import { type CustomerResponse } from './api'
 import { PageInfo } from '@/components/page-info'
 
-function makeColumns(navigate: ReturnType<typeof useNavigate>): ColumnDef<CustomerResponse>[] {
+function makeColumns(navigate: ReturnType<typeof useNavigate>): ColumnDef<AdminTableFeatures, CustomerResponse>[] {
   return [
     {
       id: 'fullName',
@@ -132,7 +132,7 @@ function CustomerDetail({ customer }: { customer: CustomerResponse }) {
   if (isLoading) {
     return (
       <div className='flex items-center gap-2 px-4 py-8'>
-        <Loader2 className='h-4 w-4 animate-spin' />
+        <EcoMateLoader size='sm' />
         <span className='text-sm text-muted-foreground'>
           Loading order summary...
         </span>
@@ -271,7 +271,8 @@ export function Customers() {
 
   const columns = makeColumns(navigate)
 
-  const table = useReactTable({
+  const table = useTable({
+    features: adminTableFeatures,
     data: data?.data || [],
     columns,
     pageCount: data?.meta?.totalPages || 0,
@@ -289,7 +290,6 @@ export function Customers() {
       }
     },
     onSortingChange: setSorting,
-    getCoreRowModel: getCoreRowModel(),
   })
 
   return (

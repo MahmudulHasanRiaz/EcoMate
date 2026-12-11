@@ -1,50 +1,153 @@
-import { Link, useSearch } from '@tanstack/react-router'
-import {
-  Card,
-  CardContent,
-  CardDescription,
-  CardFooter,
-  CardHeader,
-  CardTitle,
-} from '@/components/ui/card'
+import { useEffect, useRef, useState } from 'react'
+import { useNavigate, useSearch } from '@tanstack/react-router'
+import { authClient } from '@/lib/better-auth-client'
+import { Card, CardContent } from '@/components/ui/card'
 import { CircleAlert } from 'lucide-react'
 import { AuthLayout } from '../auth-layout'
+import { AuthBrandHeader } from '../auth-brand-header'
+import { AuthCardFooter } from '../auth-card-footer'
 import { UserAuthForm } from './components/user-auth-form'
 
+/**
+ * Tenant admin sign-in (login redesign Step 1, polished to
+ * Clerk-clean): ONE compact 400px card, and nothing else on the
+ * page. The brand header (AuthBrandHeader — the store's own mark,
+ * exactly as the storefront header renders it) is the FIRST thing
+ * inside the card, like Clerk's logo + "Sign in to Clerk"; there is
+ * no "Sign in" heading block and no sign-up line in the header.
+ * "Don't have an account? Sign up" lives ONLY in the footer strip
+ * above "Secured by EcoMate". The Terms / Privacy links live in the
+ * PAGE footer (AuthLayout), never in this card.
+ *
+ * All banners from the old card are kept (?error= social failure,
+ * ?expired=1 session expiry, ?customer=1 customer bounce,
+ * ?registered=1 new customer account). Social sign-in now goes
+ * through the central redirect, so it works on custom domains too —
+ * there is no custom-domain hint anymore.
+ */
 export function SignIn() {
-  const { redirect, expired, customer, registered } = useSearch({ from: '/(auth)/sign-in' })
+  const { redirect, expired, customer, registered, error } = useSearch({
+    from: '/(auth)/sign-in',
+  })
+  // Single-banner priority: the form's no-access banner outranks every
+  // page banner; among page banners, social error > customer bounce >
+  // registered > session-expired. Never stack warnings (Boss
+  // screenshot 2026-12-06).
+  const [blocked, setBlocked] = useState(false)
+  const navigate = useNavigate()
+  // Boot session check before render (same reload-flash pattern as the
+  // console, Boss 2026-12-10): a signed-in operator reloading
+  // /sign-in sees the branded splash, then lands in the admin — never
+  // a flash of the sign-in form. Only the FIRST settled reading
+  // decides: a session appearing later belongs to the form's own
+  // sign-in flow (MFA / membership / customer checks), which must not
+  // be raced by an auto-redirect here. ?customer=1 / ?expired=1 keep
+  // the form (the bounce/expiry explanation owns the page).
+  const { data: bootSession, isPending: bootPending, refetch: refetchBoot } =
+    authClient.useSession()
+  const [bootPhase, setBootPhase] = useState<'checking' | 'form'>('checking')
+  const bootRefetchedRef = useRef(false)
+  const [bootRefetchDone, setBootRefetchDone] = useState(false)
+  useEffect(() => {
+    if (bootPhase !== 'checking' || bootPending) return
+    if (bootSession?.session) {
+      if (customer === '1' || expired === '1') {
+        setBootPhase('form')
+        return
+      }
+      navigate({ to: redirect || '/', replace: true })
+      return
+    }
+    if (!bootRefetchedRef.current) {
+      // A settled null can be a stale cached reading (see the
+      // authenticated layout's bridge) — confirm once against the
+      // server before showing the form to a signed-in operator.
+      bootRefetchedRef.current = true
+      refetchBoot({ query: { disableCookieCache: true } })
+        .catch(() => {})
+        .finally(() => setBootRefetchDone(true))
+      return
+    }
+    if (bootRefetchDone) setBootPhase('form')
+  }, [
+    bootPhase,
+    bootPending,
+    bootSession,
+    bootRefetchDone,
+    customer,
+    expired,
+    redirect,
+    navigate,
+    refetchBoot,
+  ])
+  if (bootPhase === 'checking') {
+    return (
+      <AuthLayout>
+        <Card className='w-full max-w-[400px] gap-4 rounded-[3px]'>
+          <CardContent className='px-5'>
+            <div className='mb-4'>
+              <AuthBrandHeader />
+            </div>
+            <div
+              role='status'
+              aria-label='Loading'
+              className='flex justify-center pb-5 pt-3'
+            >
+              <span
+                aria-hidden
+                className='h-7 w-7 animate-spin rounded-full border-[3px] border-primary/25 border-t-primary motion-reduce:animate-none'
+              />
+            </div>
+          </CardContent>
+        </Card>
+      </AuthLayout>
+    )
+  }
+  const banner = blocked
+    ? null
+    : error
+      ? 'error'
+      : customer === '1'
+        ? 'customer'
+        : registered === '1'
+          ? 'registered'
+          : expired === '1'
+            ? 'expired'
+            : null
 
   return (
     <AuthLayout>
-      <Card className='max-w-sm gap-4'>
-        <CardHeader>
-          <CardTitle className='text-lg tracking-tight'>Sign in</CardTitle>
-          <CardDescription>
-            Enter your email and password below to log into{' '}
-            <br className='max-sm:hidden' /> your account. Don't have an
-            account?{' '}
-            <Link
-              to='/sign-up'
-              className='text-nowrap underline underline-offset-4 hover:text-primary'
+      <Card className='w-full max-w-[400px] gap-4 rounded-[3px]'>
+        <CardContent className='px-5'>
+          <div className='mb-4'>
+            <AuthBrandHeader />
+          </div>
+          {banner === 'error' && (
+            <div
+              role='alert'
+              className='mb-4 flex items-start gap-2 rounded-[3px] border border-amber-300 bg-amber-50 p-3 text-sm text-amber-800 dark:border-amber-800 dark:bg-amber-950/40 dark:text-amber-300'
             >
-              Sign Up
-            </Link>
-          </CardDescription>
-        </CardHeader>
-        <CardContent>
-          {expired === '1' && (
+              <CircleAlert className='h-4 w-4 mt-0.5 shrink-0' />
+              <span>
+                {error === 'access_denied'
+                  ? 'Social sign-in was cancelled. Please try again or sign in with email.'
+                  : 'Social sign-in failed. Please try again or sign in with email.'}
+              </span>
+            </div>
+          )}
+          {banner === 'expired' && (
             <div
               role='status'
-              className='mb-4 flex items-start gap-2 rounded-md border border-amber-300 bg-amber-50 p-3 text-sm text-amber-800 dark:border-amber-800 dark:bg-amber-950/40 dark:text-amber-300'
+              className='mb-4 flex items-start gap-2 rounded-[3px] border border-amber-300 bg-amber-50 p-3 text-sm text-amber-800 dark:border-amber-800 dark:bg-amber-950/40 dark:text-amber-300'
             >
               <CircleAlert className='h-4 w-4 mt-0.5 shrink-0' />
               <span>Your session has expired. Please sign in again.</span>
             </div>
           )}
-          {customer === '1' && (
+          {banner === 'customer' && (
             <div
               role='alert'
-              className='mb-4 flex items-start gap-2 rounded-md border border-amber-300 bg-amber-50 p-3 text-sm text-amber-800 dark:border-amber-800 dark:bg-amber-950/40 dark:text-amber-300'
+              className='mb-4 flex items-start gap-2 rounded-[3px] border border-amber-300 bg-amber-50 p-3 text-sm text-amber-800 dark:border-amber-800 dark:bg-amber-950/40 dark:text-amber-300'
             >
               <CircleAlert className='h-4 w-4 mt-0.5 shrink-0' />
               <span>
@@ -53,10 +156,10 @@ export function SignIn() {
               </span>
             </div>
           )}
-          {registered === '1' && (
+          {banner === 'registered' && (
             <div
               role='status'
-              className='mb-4 flex items-start gap-2 rounded-md border border-green-300 bg-green-50 p-3 text-sm text-green-800 dark:border-green-800 dark:bg-green-950/40 dark:text-green-300'
+              className='mb-4 flex items-start gap-2 rounded-[3px] border border-green-300 bg-green-50 p-3 text-sm text-green-800 dark:border-green-800 dark:bg-green-950/40 dark:text-green-300'
             >
               <CircleAlert className='h-4 w-4 mt-0.5 shrink-0' />
               <span>
@@ -66,27 +169,9 @@ export function SignIn() {
               </span>
             </div>
           )}
-          <UserAuthForm redirectTo={redirect} />
+          <UserAuthForm redirectTo={redirect} onBlockedChange={setBlocked} />
         </CardContent>
-        <CardFooter>
-          <p className='px-8 text-center text-sm text-muted-foreground'>
-            By clicking sign in, you agree to our{' '}
-            <a
-              href='/terms'
-              className='underline underline-offset-4 hover:text-primary'
-            >
-              Terms of Service
-            </a>{' '}
-            and{' '}
-            <a
-              href='/privacy'
-              className='underline underline-offset-4 hover:text-primary'
-            >
-              Privacy Policy
-            </a>
-            .
-          </p>
-        </CardFooter>
+        <AuthCardFooter showSignUp />
       </Card>
     </AuthLayout>
   )

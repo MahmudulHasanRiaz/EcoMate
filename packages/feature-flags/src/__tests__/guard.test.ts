@@ -52,15 +52,31 @@ describe('FeatureGuard', () => {
   it('denies when feature is not in active set', () => {
     const reflector = createMockReflector({ feature: 'premium_feature', dependencies: [] });
     const flags = new FeatureFlagsService();
-    flags.setLicense(['admin_products']);
+    flags.setFeatures(['admin_products']);
     const guard = new FeatureGuard(reflector as any, createMockModuleRef(flags) as any);
     expect(() => guard.canActivate(createMockContext())).toThrow(ForbiddenException);
+  });
+
+  it('denies when a dependency is missing even if the feature is present', () => {
+    const reflector = createMockReflector({ feature: 'admin_inventory_valuation', dependencies: ['admin_inventory'] });
+    const flags = new FeatureFlagsService();
+    flags.setFeatures(['admin_inventory_valuation']);
+    const guard = new FeatureGuard(reflector as any, createMockModuleRef(flags) as any);
+    expect(() => guard.canActivate(createMockContext())).toThrow(ForbiddenException);
+  });
+
+  it('allows when feature and dependencies are in active set', () => {
+    const reflector = createMockReflector({ feature: 'admin_inventory_valuation', dependencies: ['admin_inventory'] });
+    const flags = new FeatureFlagsService();
+    flags.setFeatures(['admin_inventory_valuation', 'admin_inventory']);
+    const guard = new FeatureGuard(reflector as any, createMockModuleRef(flags) as any);
+    expect(guard.canActivate(createMockContext())).toBe(true);
   });
 
   it('allows when feature is in active set', () => {
     const reflector = createMockReflector({ feature: 'admin_products', dependencies: [] });
     const flags = new FeatureFlagsService();
-    flags.setLicense(['admin_products']);
+    flags.setFeatures(['admin_products']);
     const guard = new FeatureGuard(reflector as any, createMockModuleRef(flags) as any);
     expect(guard.canActivate(createMockContext())).toBe(true);
   });

@@ -26,17 +26,17 @@ else
   echo "[Startup] Custom backup directories must be writable by UID 1001"
 fi
 
-# The encryption key for the license, attendance device credentials and
-# marketing OAuth tokens is generated on first boot when it is not supplied by
-# the environment, and then lives here. Without these permissions the
-# provisioner cannot write it and startup fails.
-echo "[Startup] Ensuring license data directory permissions..."
-LICENSE_DIR="${LICENSE_DATA_DIR:-/app/license-data}"
-mkdir -p "$LICENSE_DIR"
-chown -R 1001:1001 "$LICENSE_DIR"
-chmod 700 "$LICENSE_DIR"
-if [ -f "$LICENSE_DIR/encryption.key" ]; then
-  chmod 600 "$LICENSE_DIR/encryption.key"
+# The encryption key for attendance device credentials and marketing OAuth
+# tokens is generated on first boot when it is not supplied by the environment,
+# and then lives here. Without these permissions the provisioner cannot write it
+# and startup fails.
+echo "[Startup] Ensuring app data directory permissions..."
+APP_KEYS_DIR="${APP_DATA_DIR:-${LICENSE_DATA_DIR:-/app/app-data}}"
+mkdir -p "$APP_KEYS_DIR"
+chown -R 1001:1001 "$APP_KEYS_DIR"
+chmod 700 "$APP_KEYS_DIR"
+if [ -f "$APP_KEYS_DIR/encryption.key" ]; then
+  chmod 600 "$APP_KEYS_DIR/encryption.key"
 fi
 
 echo "[Startup] Resolving failed migrations (self-heal before migrate deploy)..."
@@ -46,6 +46,28 @@ echo "[Startup] Resolving failed migrations (self-heal before migrate deploy)...
 ./resolve-failed-migrations.sh
 npx prisma migrate deploy 2>&1
 echo "[Startup] Migrations applied successfully"
+
+# Tenant runtime role (SaaS): the app must NOT run as the superuser —
+# superusers bypass RLS entirely, and the boot-time RLS coverage gate
+# refuses to start when connected as one (proven live, 2026-11-17).
+# The runtime connects as `ecomate_app` (LOGIN, NOSUPERUSER, NOBYPASSRLS)
+# via TENANT_DATABASE_URL; migrations keep running as the owner via
+# DATABASE_URL. The 0002 migration creates the role (NOLOGIN) and grants
+# it DML + default privileges; this step gives it LOGIN + the password
+# from TENANT_APP_DB_PASSWORD (idempotent — safe on every boot, and it
+# rotates the password when the env value changes). Fail closed when the
+# password is unset: a missing app-role password must never silently fall
+# back to the superuser DSN.
+if [ -z "$TENANT_APP_DB_PASSWORD" ]; then
+  echo "[Startup] ERROR: TENANT_APP_DB_PASSWORD is not set (the tenant runtime role ecomate_app needs a password; refusing to run as the superuser)"
+  exit 1
+fi
+echo "[Startup] Ensuring tenant runtime role ecomate_app (LOGIN, NOSUPERUSER, NOBYPASSRLS)..."
+ESCAPED_APP_PW=$(printf '%s' "$TENANT_APP_DB_PASSWORD" | sed "s/'/''/g")
+psql "$DATABASE_URL" -v ON_ERROR_STOP=1 \
+  -c "DO \$\$ BEGIN IF NOT EXISTS (SELECT FROM pg_roles WHERE rolname = 'ecomate_app') THEN CREATE ROLE ecomate_app LOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOINHERIT NOREPLICATION NOBYPASSRLS; END IF; END \$\$;" \
+  -c "ALTER ROLE ecomate_app WITH LOGIN NOSUPERUSER NOBYPASSRLS PASSWORD '$ESCAPED_APP_PW';"
+echo "[Startup] Tenant runtime role ready."
 
 if [ "$RUN_SEED" = "true" ]; then
   echo "[Startup] Running database seeding..."

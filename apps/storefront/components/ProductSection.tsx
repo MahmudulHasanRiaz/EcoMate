@@ -21,6 +21,9 @@ export default function ProductSection({
   href = "/products",
   prioritizeFirstCards = false,
 }: ProductSectionProps) {
+  // An empty section (e.g. Featured Gadgets with no featured products)
+  // renders nothing — never a bare heading over an empty grid.
+  if (!products?.length) return null;
   return (
     <section className="py-10 md:py-14 bg-white border-b border-gray-50">
       <div className="max-w-7xl mx-auto px-4">

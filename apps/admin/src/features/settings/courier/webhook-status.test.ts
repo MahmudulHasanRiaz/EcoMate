@@ -44,10 +44,11 @@ describe('webhookBannerCopy', () => {
     expect(webhookBannerCopy([])).toBeNull()
   })
 
-  it('names the unverified couriers and the unsigned-acceptance risk', () => {
+  it('names the unverified couriers and the fail-closed rejection', () => {
     const copy = webhookBannerCopy(['pathao', 'redx'])
     expect(copy).toContain('Pathao')
     expect(copy).toContain('RedX')
-    expect(copy).toContain('accepted without signature verification')
+    expect(copy).toContain('rejected until the webhook token below is set (fail closed)')
+    expect(copy).not.toContain('accepted without signature verification')
   })
 })

@@ -24,6 +24,43 @@ import type { CommissionEmployeeTotal } from '../api'
 import { money } from './money'
 
 /**
+ * Order-status codes are stored uppercase; the UI shows Title-Case words.
+ * Unknown codes fall back to capitalizing each word of the raw code.
+ */
+const ORDER_STATUS_LABELS: Record<string, string> = {
+  PENDING: 'Pending',
+  HOLD: 'Hold',
+  ON_HOLD: 'On Hold',
+  CONFIRMED: 'Confirmed',
+  PACKED: 'Packed',
+  SHIPPING: 'Shipping',
+  SHIPPED: 'Shipped',
+  IN_TRANSIT: 'In Transit',
+  IN_COURIER: 'In Courier',
+  DELIVERED: 'Delivered',
+  COMPLETED: 'Completed',
+  CANCELLED: 'Cancelled',
+  RETURNED: 'Returned',
+  RETURN_PENDING: 'Return Pending',
+  PARTIAL_RETURN: 'Partial Return',
+  DAMAGED: 'Damaged',
+  NO_RESPONSE: 'No Response',
+  RECALL: 'Recall',
+}
+
+function humanizeOrderStatus(code?: string | null) {
+  if (!code) return '—'
+  const mapped = ORDER_STATUS_LABELS[code]
+  if (mapped) return mapped
+  return code
+    .toLowerCase()
+    .split(/[\s_]+/)
+    .filter(Boolean)
+    .map((w) => w.charAt(0).toUpperCase() + w.slice(1))
+    .join(' ')
+}
+
+/**
  * Employee-wise commission report.
  *
  * Every percentage is shown with its numerator and denominator, because a rate
@@ -285,7 +322,7 @@ export function CommissionDrilldownDialog({
                     </TableCell>
                     <TableCell>
                       <Badge variant='outline' className='text-[10px]'>
-                        {r.orderStatus ?? '—'}
+                        {humanizeOrderStatus(r.orderStatus)}
                       </Badge>
                     </TableCell>
                     <TableCell className='text-right font-semibold tabular-nums'>
@@ -392,8 +429,8 @@ export function EarningAuditDialog({ id, onClose }: { id: string; onClose: () =>
                 <dt className='text-muted-foreground'>Action</dt>
                 <dd>
                   {data.qualification.transitionFrom
-                    ? `${data.qualification.transitionFrom} → ${data.qualification.transitionTo}`
-                    : data.qualification.transitionTo}
+                    ? `${humanizeOrderStatus(data.qualification.transitionFrom)} → ${humanizeOrderStatus(data.qualification.transitionTo)}`
+                    : humanizeOrderStatus(data.qualification.transitionTo)}
                 </dd>
                 <dt className='text-muted-foreground'>First actor for this action</dt>
                 <dd>

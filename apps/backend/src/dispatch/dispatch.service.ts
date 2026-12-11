@@ -21,6 +21,14 @@ import {
 } from '../courier-manager/courier-status-mapper';
 import { Prisma } from '@prisma/client';
 import { appendOrderTimeline } from '../orders/order-timeline.util';
+import {
+  setTransitionActorContext,
+  transitionActorTypeFor,
+} from '../orders/order-status-transition.writer';
+import {
+  recognitionPatchFromTimeline,
+  refreshOrderRecognition,
+} from '../orders/recognition-dates';
 import { CreateDispatchDto } from './dto/create-dispatch.dto';
 import { DispatchQueryDto } from './dto/dispatch-query.dto';
 import { impliesPickup } from './dispatch-timestamps';
@@ -98,8 +106,11 @@ const SYNC_ORDER_TRANSITIONS: Record<string, string[]> = {
   'Payment Pending': ['Payment Verifying', 'Hold', 'Confirmed', 'Cancelled'],
   'Payment Verifying': ['Confirmed', 'Hold', 'Cancelled'],
   Hold: ['Pending', 'Confirmed', 'Cancelled'],
-  Confirmed: ['Packed', 'Packing Hold', 'Cancelled'],
-  Packed: ['Shipping', 'Packing Hold'],
+  // Boss directive (2026-11-23): Confirmed → Delivered is a legal edge, and
+  // Confirmed → Hold exists in the authoritative map — the SYNC copy must
+  // offer both so courier-sync BFS can use the shorter path.
+  Confirmed: ['Hold', 'Packed', 'Packing Hold', 'Cancelled', 'Delivered'],
+  Packed: ['Shipping', 'Packing Hold', 'Cancelled'],
   'Packing Hold': ['Packed', 'Cancelled'],
   // Task A (F11): Shipping → Return Pending is DIRECT (mirrors the webhook
   // pipeline) — the fallback path must never walk through Delivered.
@@ -186,7 +197,7 @@ export class DispatchService {
     orderId: string,
   ): Promise<number | undefined> {
     if (!this.courierManager) return undefined;
-    const order = await this.prisma.order.findUnique({
+    const order = await this.prisma.order.findFirst({
       where: { id: orderId },
       include: { payments: true },
     });
@@ -251,9 +262,10 @@ export class DispatchService {
     const where = this.buildWhere(query);
 
     const page = (query as any).page ? Number((query as any).page) : 1;
-    const perPage = (query as any).perPage
-      ? Number((query as any).perPage)
-      : 10;
+    const perPage = Math.min(
+      100,
+      Math.max(1, Math.floor(Number((query as any).perPage)) || 10),
+    );
 
     const total = await this.prisma.dispatch.count({ where });
     const rows = await this.prisma.dispatch.findMany({
@@ -314,7 +326,7 @@ export class DispatchService {
   }
 
   async findOne(id: string) {
-    const dispatch = await this.prisma.dispatch.findUnique({
+    const dispatch = await this.prisma.dispatch.findFirst({
       where: { id },
       include: {
         order: {
@@ -353,7 +365,7 @@ export class DispatchService {
     dto: CreateDispatchDto,
   ): Promise<void> {
     if (dto.shippingCost === undefined || dto.shippingCost === null) return;
-    const order = await this.prisma.order.findUnique({
+    const order = await this.prisma.order.findFirst({
       where: { id: orderId },
       select: { shippingCost: true, shippingCostSource: true },
     });
@@ -386,13 +398,8 @@ export class DispatchService {
     // check: there is no consignment to dedupe on, and the unique lookup
     // would throw on undefined. The courier webhook backfills identifiers.
     if (dto.consignmentId) {
-      const existing = await this.prisma.dispatch.findUnique({
-        where: {
-          courier_consignmentId: {
-            courier: dto.courier as any,
-            consignmentId: dto.consignmentId,
-          },
-        },
+      const existing = await this.prisma.dispatch.findFirst({
+        where: { courier: dto.courier as any, consignmentId: dto.consignmentId },
       });
 
       if (existing && existing.status !== 'CANCELLED') {
@@ -529,7 +536,7 @@ export class DispatchService {
 
   async updateStatus(id: string, status: string, performedBy?: string) {
     // Validate transition BEFORE transaction
-    const current = await this.prisma.dispatch.findUnique({
+    const current = await this.prisma.dispatch.findFirst({
       where: { id },
       select: {
         status: true,
@@ -590,7 +597,7 @@ export class DispatchService {
 
       // Read the row INSIDE the transaction: a client outside it would not see
       // the update above and would hand a stale status to the order sync.
-      const dispatch = await tx.dispatch.findUnique({ where: { id } });
+      const dispatch = await tx.dispatch.findFirst({ where: { id } });
       if (!dispatch) return { claimed: false, dispatch: null };
       // Unreachable (updateStatus rejects unmatched rows up front) — an
       // unmatched dispatch has no order to deduct/sync against.
@@ -645,6 +652,17 @@ export class DispatchService {
         result.dispatch.courier,
         performedBy,
       );
+      // Chunk 1, Piece A: DELIVERED stamps Dispatch.deliveredAt and
+      // RETURNED retracts it — re-derive the order's recognition columns.
+      // The sync above already stamps the timeline path; this refresh
+      // covers the dispatch-fallback path (incl. orders the sync could not
+      // advance: open-Return guard, Partial lock, flow-index guard) and
+      // the retraction case, where the MAX over remaining dispatches drops.
+      if (status === 'DELIVERED' || status === 'RETURNED') {
+        await this.prisma.$transaction((tx) =>
+          refreshOrderRecognition(tx, claimedOrderId),
+        );
+      }
       // deliveredAt (Delivered-date fallback) and the synced order status are
       // recognition inputs — drop cached analytics like create() does.
       await this.invalidateAnalytics();
@@ -682,7 +700,7 @@ export class DispatchService {
     const targetName = map[dispatchStatus];
     if (!targetName) return;
 
-    const order = await this.prisma.order.findUnique({
+    const order = await this.prisma.order.findFirst({
       where: { id: orderId },
       include: { status: true },
     });
@@ -733,7 +751,7 @@ export class DispatchService {
       if (openReturn) return;
     }
 
-    const targetStatus = await this.prisma.orderStatus.findUnique({
+    const targetStatus = await this.prisma.orderStatus.findFirst({
       where: { name: targetName },
     });
     if (!targetStatus) return;
@@ -753,11 +771,20 @@ export class DispatchService {
       // A dispatch-driven cancel is an order-cancel entry point: the status
       // write and the shared managed+physical release commit atomically.
       await this.prisma.$transaction(async (tx) => {
+        await setTransitionActorContext(tx, {
+          actorUserId: performedBy ?? null,
+          actorType: transitionActorTypeFor(performedBy),
+          note: `Sync from dispatch (${dispatchStatus})`,
+          source: 'dispatch.syncOrderStatus',
+        });
         await tx.order.update({
           where: { id: orderId },
           data: {
             statusId: targetStatus.id,
             timeline: timeline as any,
+            // Chunk 1, Piece A: same-transaction recognition stamp ({} for
+            // every target except Delivered).
+            ...recognitionPatchFromTimeline(timeline),
           },
         });
         await this.cancelReturnStock.releaseForCancellation({
@@ -767,12 +794,26 @@ export class DispatchService {
         });
       });
     } else {
-      await this.prisma.order.update({
-        where: { id: orderId },
-        data: {
-          statusId: targetStatus.id,
-          timeline: timeline as any,
-        },
+      // Wrapped in a transaction so the actor-context GUCs and the status
+      // write (and its trigger-written transition row) share one tx.
+      await this.prisma.$transaction(async (tx) => {
+        await setTransitionActorContext(tx, {
+          actorUserId: performedBy ?? null,
+          actorType: transitionActorTypeFor(performedBy),
+          note: `Sync from dispatch (${dispatchStatus})`,
+          source: 'dispatch.syncOrderStatus',
+        });
+        await tx.order.update({
+          where: { id: orderId },
+          data: {
+            statusId: targetStatus.id,
+            timeline: timeline as any,
+            // Chunk 1, Piece A: same-statement recognition stamp — this is
+            // the direct order.write path (not updateStatus), so the stamp
+            // must ride here. {} for every target except Delivered.
+            ...recognitionPatchFromTimeline(timeline),
+          },
+        });
       });
     }
 
@@ -782,7 +823,7 @@ export class DispatchService {
     // the sync. This path bypasses OrdersService.updateStatus by design, so it
     // calls the public fire method directly with a server-resolved re-read.
     try {
-      const withItems = await this.prisma.order.findUnique({
+      const withItems = await this.prisma.order.findFirst({
         where: { id: orderId },
         include: {
           items: {
@@ -816,6 +857,13 @@ export class DispatchService {
       );
     }
 
+    // Referral reward on delivery: this direct-write sync bypasses
+    // OrdersService.updateStatus, so it must fire the same post-commit
+    // hook (flag/settings/trigger-conditional + idempotent inside).
+    if (targetName === 'Delivered') {
+      await this.ordersService.maybeConvertReferralForOrder(orderId, 'delivered');
+    }
+
     // Business rule: 'Return Pending' holds the reservation/deduction. The
     // deduction consumed the reservation counter at HANDED_OVER, so re-establish
     // the hold here (idempotent, RETURN_HOLD-ledged).
@@ -846,7 +894,7 @@ export class DispatchService {
 
     for (const oi of orderItems) {
       if (oi.comboId) {
-        const combo = await this.prisma.combo.findUnique({
+        const combo = await this.prisma.combo.findFirst({
           where: { id: oi.comboId },
           include: { items: true },
         });
@@ -1173,6 +1221,22 @@ export class DispatchService {
           );
         }
 
+        // Chunk 1, Piece A: this branch just stamped Dispatch.deliveredAt
+        // (first-write-wins above) — re-derive the order's recognition
+        // columns so the dispatch fallback lands even when the order
+        // advancement above could not move (guards). Runs in its own short
+        // transaction: the sync loop itself is not transactional (pre-existing).
+        if (
+          effectiveStatus === 'DELIVERED' &&
+          !dispatch.deliveredAt &&
+          dispatch.orderId
+        ) {
+          const syncOrderId: string = dispatch.orderId;
+          await this.prisma.$transaction((tx) =>
+            refreshOrderRecognition(tx, syncOrderId),
+          );
+        }
+
         // Sheet Rule 27: link/create the ONE Return for a return-indicating
         // courier status — the sync path mirrors the webhook exactly.
         await this.recordSyncReturnSignal(
@@ -1241,7 +1305,7 @@ export class DispatchService {
    * This endpoint never cancels anything — it only refreshes and reports.
    */
   async getCancelPreview(orderId: string) {
-    const order = await this.prisma.order.findUnique({
+    const order = await this.prisma.order.findFirst({
       where: { id: orderId },
       select: { id: true },
     });
@@ -1543,7 +1607,7 @@ export class DispatchService {
     targetName: string,
     courier: string,
   ) {
-    const order = await this.prisma.order.findUnique({
+    const order = await this.prisma.order.findFirst({
       where: { id: orderId },
       include: { status: true },
     });
@@ -1553,7 +1617,7 @@ export class DispatchService {
     const targetIdx = ORDER_STATUS_FLOW.indexOf(targetName);
     if (currentIdx < 0 || targetIdx < 0 || currentIdx >= targetIdx) return;
 
-    const targetStatus = await this.prisma.orderStatus.findUnique({
+    const targetStatus = await this.prisma.orderStatus.findFirst({
       where: { name: targetName },
     });
     if (!targetStatus) return;
@@ -1610,12 +1674,12 @@ export class DispatchService {
 
     const path = this.findOrderTransitionPath(order.status.name, targetName);
     for (const step of path) {
-      const current = await this.prisma.order.findUnique({
+      const current = await this.prisma.order.findFirst({
         where: { id: orderId },
         include: { status: true },
       });
       if (!current || current.status.name === targetName) break;
-      const stepStatus = await this.prisma.orderStatus.findUnique({
+      const stepStatus = await this.prisma.orderStatus.findFirst({
         where: { name: step },
       });
       if (!stepStatus) continue;
@@ -1757,7 +1821,7 @@ export class DispatchService {
    * a timeline entry on the order.
    */
   async assignToOrder(id: string, orderId: string, performedBy?: string) {
-    const dispatch = await this.prisma.dispatch.findUnique({
+    const dispatch = await this.prisma.dispatch.findFirst({
       where: { id },
     });
     if (!dispatch) throw new NotFoundException('Dispatch not found');
@@ -1766,7 +1830,7 @@ export class DispatchService {
         'Dispatch is already assigned to an order.',
       );
     }
-    const order = await this.prisma.order.findUnique({
+    const order = await this.prisma.order.findFirst({
       where: { id: orderId },
       select: {
         id: true,
@@ -1804,6 +1868,12 @@ export class DispatchService {
           performedBy: performedBy || 'system',
         },
       ]);
+      // Chunk 1, Piece A: the linked dispatch may already carry
+      // deliveredAt (webhook-stamped while unmatched) — re-derive in the
+      // same transaction so the order gains the dispatch-fallback date.
+      // (The append above also re-derives when the entry status is
+      // 'Delivered'; this covers the fallback side.)
+      await refreshOrderRecognition(tx, orderId);
       return row;
     });
     return updated;
@@ -1814,6 +1884,15 @@ export class DispatchService {
     // Dispatch rows feed the Delivered-date fallback — dropping one changes
     // recognition inputs, so drop cached analytics too.
     await this.invalidateAnalytics();
+    if (deleted.orderId) {
+      // Chunk 1, Piece A: dropping the dispatch can lower the MAX
+      // deliveredAt (or clear it entirely) — re-derive the order's
+      // recognition columns.
+      const removedOrderId: string = deleted.orderId;
+      await this.prisma.$transaction((tx) =>
+        refreshOrderRecognition(tx, removedOrderId),
+      );
+    }
     return deleted;
   }
 

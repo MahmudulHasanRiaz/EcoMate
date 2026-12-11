@@ -13,6 +13,7 @@ import {
   ProviderError,
   ProviderErrorCategory,
 } from '../ad-provider.adapter';
+import { TenantEntitlementsService } from '../../tenancy/tenant-entitlements.service';
 import { MetaProviderAdapter } from '../meta-provider.adapter';
 import { MetaGraphService, MetaApiError, InsightRow } from '../meta-graph.service';
 
@@ -62,20 +63,20 @@ function createFakeProviderAdapter(): AdProviderAdapter & {
 }
 
 const mockPrisma = () => ({
-  adAccount: { findMany: jest.fn(), findUnique: jest.fn(), update: jest.fn() },
+  adAccount: { findMany: jest.fn(), findFirst: jest.fn(), update: jest.fn() },
   marketingCampaign: {
-    findUnique: jest.fn().mockResolvedValue(null),
+    findFirst: jest.fn().mockResolvedValue(null),
     create: jest.fn().mockImplementation((d) => Promise.resolve({ id: `camp-${Date.now()}`, ...d })),
     update: jest.fn().mockResolvedValue({}),
     findMany: jest.fn().mockResolvedValue([]),
   },
   marketingAdSet: {
-    findUnique: jest.fn().mockResolvedValue(null),
+    findFirst: jest.fn().mockResolvedValue(null),
     create: jest.fn().mockImplementation((d) => Promise.resolve({ id: `adset-${Date.now()}`, ...d })),
     update: jest.fn().mockResolvedValue({}),
   },
   marketingAd: {
-    findUnique: jest.fn().mockResolvedValue(null),
+    findFirst: jest.fn().mockResolvedValue(null),
     create: jest.fn().mockImplementation((d) => Promise.resolve({ id: `ad-${Date.now()}`, ...d })),
     update: jest.fn().mockResolvedValue({}),
   },
@@ -122,7 +123,7 @@ describe('Provider Abstraction (Tests A-D)', () => {
 
       const service = module.get(MarketingSyncService);
       const prisma = module.get(PrismaService);
-      (prisma.adAccount.findUnique as jest.Mock).mockResolvedValue(mockAdAccount);
+      (prisma.adAccount.findFirst as jest.Mock).mockResolvedValue(mockAdAccount);
 
       const res = await service.syncAdAccount('acct-1');
       expect(res).toMatchObject({ adAccountId: 'acct-1', skipped: false });
@@ -329,12 +330,19 @@ describe('Provider Abstraction (Tests A-D)', () => {
           { provide: AD_PROVIDER_ADAPTER, useValue: fakeProvider },
           { provide: MarketingConsumptionService, useValue: { consumeInsightSpend: jest.fn().mockResolvedValue(undefined) } },
           { provide: MarketingAllocationService, useValue: { runCampaignSpendAllocations: jest.fn().mockResolvedValue([]) } },
+          // Per-provider attribution micro (packaging): a tiktok account
+          // syncs only when the plan holds attribution_tiktok — the gate
+          // fails closed without entitlements, so grant exactly that key.
+          {
+            provide: TenantEntitlementsService,
+            useValue: { canUse: (key: string) => key === 'attribution_tiktok' },
+          },
         ],
       }).compile();
 
       const service = module.get(MarketingSyncService);
       const prisma = module.get(PrismaService);
-      (prisma.adAccount.findUnique as jest.Mock).mockResolvedValue({
+      (prisma.adAccount.findFirst as jest.Mock).mockResolvedValue({
         ...mockAdAccount,
         connection: { ...mockAdAccount.connection, platform: { slug: 'tiktok' } },
       });

@@ -63,7 +63,7 @@ export class ManagedStockLedgerService {
     perPage?: number;
   }) {
     const page = params.page || 1;
-    const perPage = params.perPage || 50;
+    const perPage = Math.min(100, Math.max(1, Math.floor(params.perPage ?? 50) || 50));
     const where: Prisma.ManagedStockLedgerWhereInput = {};
     if (params.productId) where.productId = params.productId;
     if (params.variantId) where.variantId = params.variantId;

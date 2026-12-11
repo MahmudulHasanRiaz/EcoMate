@@ -28,23 +28,24 @@ function makeSummary(): ImportSummary {
 function makeService() {
   const prisma = {
     product: {
-      findUnique: jest.fn().mockResolvedValue(null),
       findFirst: jest.fn().mockResolvedValue(null),
+      findUnique: jest.fn().mockResolvedValue(null),
       create: jest
         .fn()
         .mockResolvedValue({ id: 'prod-created', slug: 'created', sku: 'SKU' }),
       update: jest.fn().mockResolvedValue({}),
+      delete: jest.fn().mockResolvedValue({}),
     },
     productVariant: {
       create: jest.fn().mockResolvedValue({ id: 'variant-created' }),
       update: jest.fn().mockResolvedValue({}),
-      findUnique: jest.fn().mockResolvedValue(null),
+      findFirst: jest.fn().mockResolvedValue(null),
     },
     physicalInventory: {
       findFirst: jest.fn().mockResolvedValue(null),
     },
     systemSetting: {
-      findUnique: jest.fn().mockResolvedValue({ value: 'true' }),
+      findFirst: jest.fn().mockResolvedValue({ value: 'true' }),
     },
     warehouse: {
       findFirst: jest.fn().mockResolvedValue({ id: 'wh-1' }),
@@ -149,7 +150,7 @@ describe('ImportService parent price fallback for variable products', () => {
     const { svc, prisma } = makeService();
     jest.spyOn(svc, 'createProductCached').mockResolvedValue('prod-1');
     jest.spyOn(svc, 'processVariationCached').mockResolvedValue(undefined);
-    prisma.product.findUnique.mockResolvedValue({ basePrice: 0 });
+    prisma.product.findFirst.mockResolvedValue({ basePrice: 0 });
 
     await runGroup(svc, [
       row(1, { SKU: 'VAR-1', Type: 'variable', Name: 'Var Parent', 'Regular price': '', 'Price': '' }),
@@ -158,7 +159,7 @@ describe('ImportService parent price fallback for variable products', () => {
     ]);
 
     expect(svc.createProductCached).toHaveBeenCalled();
-    expect(prisma.product.findUnique).toHaveBeenCalledWith({
+    expect(prisma.product.findFirst).toHaveBeenCalledWith({
       where: { id: 'prod-1' },
       select: { basePrice: true },
     });
@@ -172,7 +173,7 @@ describe('ImportService parent price fallback for variable products', () => {
     const { svc, prisma } = makeService();
     jest.spyOn(svc, 'createProductCached').mockResolvedValue('prod-1');
     jest.spyOn(svc, 'processVariationCached').mockResolvedValue(undefined);
-    prisma.product.findUnique.mockResolvedValue({ basePrice: 4999 });
+    prisma.product.findFirst.mockResolvedValue({ basePrice: 4999 });
 
     await runGroup(svc, [
       row(1, { SKU: 'VAR-1', Type: 'variable', 'Regular price': '' }),
@@ -192,7 +193,7 @@ describe('ImportService parent price fallback for variable products', () => {
       row(2, { SKU: 'VAR-1-RED', Type: 'variation', 'Regular price': '300' }),
     ]);
 
-    expect(prisma.product.findUnique).not.toHaveBeenCalled();
+    expect(prisma.product.findFirst).not.toHaveBeenCalled();
     expect(prisma.product.update).not.toHaveBeenCalled();
   });
 
@@ -226,7 +227,7 @@ describe('ImportService parent price fallback for variable products', () => {
     const { svc, prisma } = makeService();
     jest.spyOn(svc, 'createProductCached').mockResolvedValue('prod-1');
     jest.spyOn(svc, 'processVariationCached').mockResolvedValue(undefined);
-    prisma.product.findUnique.mockResolvedValue(null);
+    prisma.product.findFirst.mockResolvedValue(null);
 
     await runGroup(svc, [
       row(1, { SKU: 'VAR-1', Type: 'variable', 'Regular price': '' }),
@@ -309,7 +310,7 @@ describe('ImportService.updateProductCached parent price handling', () => {
 
   it('repairs manageStock=true for a MANAGED_STOCK variable on re-import (CSV-import state)', async () => {
     const { svc, prisma } = makeService();
-    (prisma.product.findUnique as jest.Mock).mockResolvedValue({
+    (prisma.product.findFirst as jest.Mock).mockResolvedValue({
       availabilityMode: 'MANAGED_STOCK',
     });
     await runUpdate(svc, prisma, {
@@ -324,7 +325,7 @@ describe('ImportService.updateProductCached parent price handling', () => {
 
   it('does not flip manageStock for an INVENTORY_CONTROLLED product on re-import', async () => {
     const { svc, prisma } = makeService();
-    (prisma.product.findUnique as jest.Mock).mockResolvedValue({
+    (prisma.product.findFirst as jest.Mock).mockResolvedValue({
       availabilityMode: 'INVENTORY_CONTROLLED',
     });
     await runUpdate(svc, prisma, {
@@ -392,7 +393,7 @@ describe('ImportService MANAGED_STOCK import — no physical mirroring', () => {
     jest.spyOn(svc, 'createProductCached').mockResolvedValue('prod-1');
     prisma.productVariant.create.mockResolvedValue({ id: 'variant-a' });
     // Non-zero stored price keeps the parent-price fallback out of the way.
-    prisma.product.findUnique.mockResolvedValue({ basePrice: 500 });
+    prisma.product.findFirst.mockResolvedValue({ basePrice: 500, orderItems: [] });
 
     await runGroup(
       svc,
@@ -579,7 +580,7 @@ describe('ImportService.resolveImportWarehouse (IC-only)', () => {
         new Map([['SIM-1', 'MANAGED_STOCK']]),
       ),
     ).resolves.toBeNull();
-    expect(prisma.systemSetting.findUnique).not.toHaveBeenCalled();
+    expect(prisma.systemSetting.findFirst).not.toHaveBeenCalled();
     expect(prisma.warehouse.findFirst).not.toHaveBeenCalled();
   });
 
@@ -613,7 +614,7 @@ describe('ImportService.resolveImportWarehouse (IC-only)', () => {
 
   it('returns null for an IC group when Inventory Management is off', async () => {
     const { svc, prisma } = makeService();
-    prisma.systemSetting.findUnique.mockResolvedValue({ value: 'false' });
+    prisma.systemSetting.findFirst.mockResolvedValue({ value: 'false' });
 
     await expect(
       svc.resolveImportWarehouse(
@@ -640,5 +641,59 @@ describe('ImportService.resolveImportWarehouse (IC-only)', () => {
         new Map([['IC-1', 'INVENTORY_CONTROLLED']]),
       ),
     ).rejects.toThrow(/no active warehouse/i);
+  });
+});
+
+describe('ImportService.resolveAttributesCached — AttributeValue unique races', () => {
+  it('P2002 on value create adopts the winner row; repeated CSV values resolve once', async () => {
+    const { svc, prisma } = makeService();
+    (prisma as any).attribute = {
+      create: jest.fn(async () => ({ id: 'attr-1', values: [] })),
+      findFirst: jest.fn(async () => null),
+    };
+    (prisma as any).attributeValue = {
+      create: jest.fn(async () => {
+        throw { code: 'P2002' };
+      }),
+      findFirst: jest.fn(async () => ({ id: 'winner-1' })),
+    };
+    const summary = makeSummary();
+    const out = await svc.resolveAttributesCached(
+      [{ name: 'pa_color', values: ['Red', 'Red', 'red'], visible: true, global: true }],
+      summary,
+      new Map(),
+    );
+    expect(out).toEqual([
+      { name: 'Color', values: [{ id: 'winner-1', value: 'Red' }] },
+    ]);
+    expect((prisma as any).attributeValue.create).toHaveBeenCalledTimes(1);
+  });
+
+  it('P2002 on attribute create adopts the winner attribute and its values', async () => {
+    const { svc, prisma } = makeService();
+    (prisma as any).attribute = {
+      create: jest.fn(async () => {
+        throw { code: 'P2002' };
+      }),
+      findFirst: jest.fn(async () => ({
+        id: 'attr-winner',
+        values: [{ value: 'Red', id: 'val-red' }],
+      })),
+    };
+    (prisma as any).attributeValue = {
+      create: jest.fn(async () => ({ id: 'should-not-create' })),
+      findFirst: jest.fn(async () => null),
+    };
+    const summary = makeSummary();
+    const out = await svc.resolveAttributesCached(
+      [{ name: 'Color', values: ['Red'], visible: true, global: true }],
+      summary,
+      new Map(),
+    );
+    expect(out).toEqual([
+      { name: 'Color', values: [{ id: 'val-red', value: 'Red' }] },
+    ]);
+    expect(summary.attributesImported).toBe(0);
+    expect((prisma as any).attributeValue.create).not.toHaveBeenCalled();
   });
 });

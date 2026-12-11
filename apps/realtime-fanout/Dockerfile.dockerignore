@@ -1,0 +1,10 @@
+# Build context is the repo root (shared CI: context "." +
+# file "apps/realtime-fanout/Dockerfile"), and the repo has no root
+# .dockerignore — without this file the whole monorepo (including
+# node_modules) would be sent as context. BuildKit reads
+# <Dockerfile>.dockerignore next to the Dockerfile, so this limits
+# the context to this app only. Patterns are context-root-relative.
+*
+!apps
+!apps/realtime-fanout
+!apps/realtime-fanout/**

@@ -3,9 +3,13 @@ import {
   BadRequestException,
   ConflictException,
   NotFoundException,
+  Optional,
 } from '@nestjs/common';
 import { PrismaService } from '../prisma/prisma.service';
 import { StockService } from '../stock/stock.service';
+// Value import: Nest needs the runtime token for DI. Acyclic: the
+// stock-status module never imports the inventory module.
+import { StockStatusSyncService } from '../stores/sync/stock-status-sync.service';
 import { StockRouterService } from '../stock/stock-router.service';
 import { CostingLotService, CostingLotShortfallError } from '../stock/costing-lot.service';
 import { CacheService } from '../cache/cache.service';
@@ -64,7 +68,23 @@ export class InventoryService {
     private readonly costingLotService: CostingLotService,
     private readonly managedStockLedgerService: ManagedStockLedgerService,
     private readonly cache: CacheService,
+    // P5 §8.4: post-commit stock-change notification. @Optional so unit
+    // specs constructing InventoryService manually keep working; every call
+    // is guarded and non-propagating (R-2).
+    @Optional() private readonly stockStatus?: StockStatusSyncService,
   ) {}
+
+  /**
+   * P5 §8.4 change notification — post-commit, never propagates, never
+   * blocks. No provider call happens here (R-2): only a debounced enqueue.
+   */
+  private notifyStockChanged(productId: string, variantId?: string | null, reason?: string): void {
+    try {
+      void this.stockStatus?.notifyStockChanged(productId, variantId ?? null, reason).catch(() => undefined);
+    } catch {
+      // never propagate into the mutation path
+    }
+  }
 
   async lowStock() {
     const parseImages = (imgVal: any): string | null => {
@@ -201,6 +221,7 @@ export class InventoryService {
   }
 
   async logs(page = 1, perPage = 20, type?: string, warehouseId?: string, productId?: string, search?: string) {
+    perPage = Math.min(100, Math.max(1, Math.floor(perPage) || 20));
     const where: any = {};
     if (search?.trim()) {
       // Free-text over the fields staff actually search by on the
@@ -327,6 +348,7 @@ export class InventoryService {
     search?: string,
     status?: string,
   ) {
+    perPage = Math.min(100, Math.max(1, Math.floor(perPage) || 20));
     // A 'requested' filter additionally surfaces pending requests (stored
     // status REQUESTED), which the default History representation
     // deliberately leaves to the Requests tab — so REQUESTED joins both
@@ -692,10 +714,10 @@ export class InventoryService {
   ) {
     {
       const guardProduct: any = productId
-        ? await this.prisma.product.findUnique({ where: { id: productId } })
+        ? await this.prisma.product.findFirst({ where: { id: productId } })
         : variantId
           ? (
-              await this.prisma.productVariant.findUnique({
+              await this.prisma.productVariant.findFirst({
                 where: { id: variantId },
                 include: { product: true },
               })
@@ -727,7 +749,7 @@ export class InventoryService {
     }
 
     if (comboId) {
-      const combo = await this.prisma.combo.findUnique({
+      const combo = await this.prisma.combo.findFirst({
         where: { id: comboId },
         include: {
           items: {
@@ -808,6 +830,9 @@ export class InventoryService {
             productName: item.product.name,
             quantity: qty,
           });
+          // P5 §8.4: direct managed-stock write committed above (bypasses
+          // StockService.operate — notify explicitly).
+          this.notifyStockChanged(item.productId, item.variantId ?? null, 'inventory-combo-adjust');
         } else if (item.product.manageStock) {
           const avail = item.product.managedStockQuantity;
           if (qty < 0 && avail + qty < 0) {
@@ -847,6 +872,9 @@ export class InventoryService {
             productName: item.product.name,
             quantity: qty,
           });
+          // P5 §8.4: direct managed-stock write committed above (bypasses
+          // StockService.operate — notify explicitly).
+          this.notifyStockChanged(item.productId, null, 'inventory-combo-adjust');
         } else {
           skipped.push(
             `${item.product.name} (stock tracking not enabled — no change needed)`,
@@ -869,7 +897,7 @@ export class InventoryService {
     }
 
     if (variantId) {
-      const variant = await this.prisma.productVariant.findUnique({
+      const variant = await this.prisma.productVariant.findFirst({
         where: { id: variantId },
         include: {
           product: {
@@ -913,6 +941,10 @@ export class InventoryService {
         performedBy,
         ledgerType: ManagedStockMovementType.ADJUSTMENT,
       });
+      void targets;
+      // P5 §8.4: variant stock committed above (StockService.operate also
+      // notifies at the choke point — coalesced by jobId).
+      this.notifyStockChanged(variant.productId, variantId, 'inventory-variant-adjust');
       return {
         id: variant.id,
         sku: variant.sku,
@@ -928,7 +960,7 @@ export class InventoryService {
       );
     const q = quantity ?? 0;
 
-    const product = await this.prisma.product.findUnique({
+    const product = await this.prisma.product.findFirst({
       where: { id: productId },
     });
     if (!product) throw new NotFoundException('Product not found');
@@ -958,12 +990,15 @@ export class InventoryService {
       confirmed: confirmDestructive,
     });
 
-    return this.adjustProductWithRetry(
+    const adjustedProduct = await this.adjustProductWithRetry(
       productId,
       q,
       reason || 'Manual stock adjustment',
       performedBy,
     );
+    // P5 §8.4: product stock committed above.
+    this.notifyStockChanged(productId, null, 'inventory-product-adjust');
+    return adjustedProduct;
   }
 
   private async adjustProductWithRetry(
@@ -977,7 +1012,7 @@ export class InventoryService {
       try {
         return await this.prisma.$transaction(
           async (tx) => {
-            const product = await tx.product.findUnique({
+            const product = await tx.product.findFirst({
               where: { id: productId },
             });
             if (!product) throw new NotFoundException('Product not found');
@@ -994,7 +1029,7 @@ export class InventoryService {
               tx,
               ledgerType: ManagedStockMovementType.ADJUSTMENT,
             });
-            return tx.product.findUnique({
+            return tx.product.findFirst({
               where: { id: productId },
               select: {
                 id: true,
@@ -1042,7 +1077,7 @@ export class InventoryService {
     availabilityMode?: string;
   }) {
     const page = params.page || 1;
-    const perPage = params.perPage || 20;
+    const perPage = Math.min(100, Math.max(1, Math.floor(params.perPage ?? 20) || 20));
     const where: any = { isActive: true };
     const scopedMode =
       params.availabilityMode ??
@@ -2011,12 +2046,12 @@ export class InventoryService {
     const prisma = tx ?? this.prisma;
 
     const [product, sourceWarehouse, destWarehouse] = await Promise.all([
-      prisma.product.findUnique({
+      prisma.product.findFirst({
         where: { id: dto.productId },
         select: { id: true, name: true, managedStockQuantity: true, type: true },
       }),
-      prisma.warehouse.findUnique({ where: { id: dto.sourceLocation } }),
-      prisma.warehouse.findUnique({
+      prisma.warehouse.findFirst({ where: { id: dto.sourceLocation } }),
+      prisma.warehouse.findFirst({
         where: { id: dto.destinationLocation },
       }),
     ]);
@@ -2056,7 +2091,7 @@ export class InventoryService {
     // transfer as product B — corrupt ledger + costing lineage. The picker only
     // ever emits matched pairs, but the API must not trust it.
     if (dto.variantId) {
-      const variant = await prisma.productVariant.findUnique({
+      const variant = await prisma.productVariant.findFirst({
         where: { id: dto.variantId },
         select: { id: true, productId: true, sku: true },
       });
@@ -2085,7 +2120,7 @@ export class InventoryService {
     // Idempotency check — INSIDE the transaction, so two concurrent requests
     // carrying the same key cannot both pass it. The unique index on
     // idempotencyKey is the real arbiter; P2002 is handled below.
-    const existing = await prisma.stockTransfer.findUnique({
+    const existing = await prisma.stockTransfer.findFirst({
       where: { idempotencyKey },
     });
     if (existing) return existing;
@@ -2101,7 +2136,7 @@ export class InventoryService {
         err.code === 'P2002' &&
         this.isStockTransferIdempotencyConflict(err)
       ) {
-        const winner = await this.prisma.stockTransfer.findUnique({
+        const winner = await this.prisma.stockTransfer.findFirst({
           where: { idempotencyKey },
         });
         if (winner) return winner;
@@ -2314,6 +2349,7 @@ export class InventoryService {
    * endpoint here.
    */
   async listTransferRequests(page = 1, perPage = 20) {
+    perPage = Math.min(100, Math.max(1, Math.floor(perPage) || 20));
     const where = { status: { in: InventoryService.REQUEST_STATUSES } };
     const [rows, total] = await Promise.all([
       this.prisma.stockTransfer.findMany({
@@ -2342,7 +2378,7 @@ export class InventoryService {
   }
 
   private async getTransferRequest(id: string) {
-    const row = await this.prisma.stockTransfer.findUnique({
+    const row = await this.prisma.stockTransfer.findFirst({
       where: { id },
       include: {
         sourceWarehouse: { select: { id: true, name: true, type: true } },
@@ -2380,7 +2416,7 @@ export class InventoryService {
     let requestItems: any[] = [];
     try {
       await this.prisma.$transaction(async (tx) => {
-        const request = await tx.stockTransfer.findUnique({
+        const request = await tx.stockTransfer.findFirst({
           where: { id },
           include: { items: true },
         });
@@ -2449,7 +2485,7 @@ export class InventoryService {
   }
 
   async rejectTransferRequest(id: string, performedBy: string, reason?: string) {
-    const request = await this.prisma.stockTransfer.findUnique({
+    const request = await this.prisma.stockTransfer.findFirst({
       where: { id },
       select: { id: true, status: true, notes: true },
     });

@@ -1,32 +1,93 @@
-import { describe, expect, it, vi, beforeEach } from 'vitest'
-import { render, waitFor } from '@testing-library/react'
+import { afterEach, describe, expect, it, vi, beforeEach } from 'vitest'
+import { cleanup, fireEvent, render, waitFor } from '@testing-library/react'
+
+// No global RTL auto-cleanup is configured for this suite, so unmount
+// explicitly: a layout left mounted by an earlier test re-reads the
+// shared session mock on its next state update and can refetch/bounce
+// inside a later test, corrupting its redirect/refetch counts.
+afterEach(() => cleanup())
 
 const authState = vi.hoisted(() => ({
-  accessToken: 'tok' as string,
+  isSignedIn: true as boolean,
+  impersonatedBy: null as string | null,
   user: null as null | { id: string; email: string; role: string; permissions?: string[] },
 }))
 
 const setUser = vi.hoisted(() => vi.fn())
+const setSignedIn = vi.hoisted(() => vi.fn())
+const setImpersonatedBy = vi.hoisted(() => vi.fn())
 const reset = vi.hoisted(() => vi.fn())
 const getMe = vi.hoisted(() => vi.fn())
-const getLicenseStatus = vi.hoisted(() => vi.fn())
+const getEntitlements = vi.hoisted(() => vi.fn())
+const setActive = vi.hoisted(() => vi.fn())
+const refetchSession = vi.hoisted(() => vi.fn())
+
+/** Phase 3: the BA session is the source of truth — mock it, not tokens. */
+const sessionState = vi.hoisted(() => ({
+  session: {
+    user: { id: 'u1', email: 'a@b.c', name: 'Admin' },
+    session: { id: 's1', impersonatedBy: undefined as string | undefined, activeOrganizationId: null },
+  } as any,
+  pending: false,
+  organizations: [] as any[],
+  activeOrganization: null as any,
+}))
 
 vi.mock('@/stores/auth-store', () => ({
   useAuthStore: Object.assign(
     (selector: (s: any) => unknown) =>
       selector({
-        auth: { accessToken: authState.accessToken, user: authState.user, setUser, reset },
+        auth: {
+          isSignedIn: authState.isSignedIn,
+          impersonatedBy: authState.impersonatedBy,
+          user: authState.user,
+          setUser,
+          setSignedIn,
+          setImpersonatedBy,
+          reset,
+        },
       }),
-    { getState: () => ({ auth: { accessToken: authState.accessToken, user: authState.user, setUser, reset } }) }
+    {
+      getState: () => ({
+        auth: {
+          isSignedIn: authState.isSignedIn,
+          impersonatedBy: authState.impersonatedBy,
+          user: authState.user,
+          setUser,
+          setSignedIn,
+          setImpersonatedBy,
+          reset,
+        },
+      }),
+    }
   ),
 }))
 
-vi.mock('@/lib/api-client', () => ({
-  apiClient: { get: (url: string) => (url === '/auth/me' ? getMe() : getLicenseStatus()) },
+vi.mock('@/lib/better-auth-client', () => ({
+  authClient: {
+    useSession: () => ({ data: sessionState.session, isPending: sessionState.pending, refetch: refetchSession }),
+    useListOrganizations: () => ({ data: sessionState.organizations }),
+    useActiveOrganization: () => ({ data: sessionState.activeOrganization }),
+    // The layout fetches organizations imperatively after access is
+    // allowed (no useListOrganizations hook), so list() must serve the
+    // same fixture the hook mock used to — a hardcoded [] stranded the
+    // default-org test waiting for a setActive that could never fire.
+    organization: {
+      setActive,
+      list: vi.fn(async () => ({ data: sessionState.organizations })),
+    },
+    signOut: vi.fn().mockResolvedValue({}),
+    admin: { stopImpersonating: vi.fn() },
+  },
 }))
 
-vi.mock('@/stores/license-store', () => ({
-  useLicenseStore: Object.assign(
+vi.mock('@/lib/api-client', () => ({
+  apiClient: { get: (url: string) => (url === '/auth/me' ? getMe() : getEntitlements()) },
+  sessionRedirect: { assign: vi.fn(), reload: vi.fn() },
+}))
+
+vi.mock('@/stores/entitlements-store', () => ({
+  useEntitlementsStore: Object.assign(
     (selector: (s: any) => unknown) => selector({ features: ['*'], setFeatures: vi.fn(), getState: () => ({ setFeatures: vi.fn() }) }),
     { getState: () => ({ setFeatures: vi.fn() }) }
   ),
@@ -34,12 +95,14 @@ vi.mock('@/stores/license-store', () => ({
 
 // Layout chrome is irrelevant to these assertions and pulls in the whole shell.
 vi.mock('@/components/layout/app-sidebar', () => ({ AppSidebar: () => null }))
+// Brand accent reads public branding via react-query; not under test here.
+vi.mock('@/components/layout/brand-accent', () => ({ useBrandAccent: () => null }))
 // The real widget portals into the <Header>; stub it so the layout test stays
-// focused on permission + license bootstrapping.
+// focused on permission + entitlement bootstrapping.
 vi.mock('@/features/hr-attendance/components/attendance-clock', () => ({ AttendanceClock: () => null }))
 // Same for the purge button: its mutation needs a QueryClient the layout
 // test does not provide; the button itself is covered by its own tests.
-vi.mock('@/features/cache-purge/components/purge-all-cache-button', () => ({ PurgeAllCacheButton: () => null }))
+vi.mock('@/features/cache-purge/components/purge-all-cache-button', () => ({ PurgeAllCacheButton: () => null, PurgeCacheDialogs: () => null }))
 vi.mock('@/components/skip-to-main', () => ({ SkipToMain: () => null }))
 vi.mock('@/components/layout/header', () => ({ Header: () => null }))
 vi.mock('@/components/layout/main', () => ({ Main: ({ children }: any) => children }))
@@ -72,10 +135,20 @@ import { AuthenticatedLayout } from './authenticated-layout'
 describe('AuthenticatedLayout permission bootstrap', () => {
   beforeEach(() => {
     vi.clearAllMocks()
-    authState.accessToken = 'tok'
+    authState.isSignedIn = true
+    authState.impersonatedBy = null
     authState.user = null
+    sessionState.session = {
+      user: { id: 'u1', email: 'a@b.c', name: 'Admin' },
+      session: { id: 's1', impersonatedBy: undefined, activeOrganizationId: null },
+    }
+    sessionState.pending = false
+    sessionState.organizations = []
+    sessionState.activeOrganization = null
     sessionStorage.clear()
-    getLicenseStatus.mockResolvedValue({ data: { active: true, features: ['*'] } })
+    setActive.mockResolvedValue({})
+    refetchSession.mockResolvedValue(undefined)
+    getEntitlements.mockResolvedValue({ data: { active: true, features: ['*'] } })
   })
 
   it('fetches /auth/me when no user is cached', async () => {
@@ -105,7 +178,7 @@ describe('AuthenticatedLayout permission bootstrap', () => {
   it('skips /auth/me once permissions are already present', async () => {
     authState.user = { id: 'u1', email: 'a@b.c', role: 'superadmin', permissions: ['view_hr'] }
     render(<AuthenticatedLayout />)
-    await waitFor(() => expect(getLicenseStatus).toHaveBeenCalled())
+    await waitFor(() => expect(getEntitlements).toHaveBeenCalled())
     expect(getMe).not.toHaveBeenCalled()
     expect(setUser).not.toHaveBeenCalled()
   })
@@ -114,23 +187,346 @@ describe('AuthenticatedLayout permission bootstrap', () => {
 describe("AuthenticatedLayout '*' wildcard handling", () => {
   beforeEach(() => {
     vi.clearAllMocks()
-    authState.accessToken = 'tok'
+    authState.isSignedIn = true
+    authState.impersonatedBy = null
     authState.user = null
+    sessionState.session = {
+      user: { id: 'u1', email: 'a@b.c', name: 'Admin' },
+      session: { id: 's1', impersonatedBy: undefined, activeOrganizationId: null },
+    }
+    sessionState.pending = false
+    sessionState.organizations = []
+    sessionState.activeOrganization = null
     sessionStorage.clear()
+    setActive.mockResolvedValue({})
+    refetchSession.mockResolvedValue(undefined)
     getMe.mockResolvedValue({ data: { id: 'u1', email: 'a@b.c', role: 'superadmin', permissions: ['*'] } })
   })
 
-  it('reads features from the TOP level of /license/status', async () => {
-    // Backend returns the effective list at the top level — that is where the
-    // dev-mode '*' lives. Reading `license.features` alone yielded [] and hid
+  it('reads the effective feature list from /entitlements/me', async () => {
+    // The backend returns the effective list at the top level — that is where
+    // the '*' wildcard lives. Reading a nested field alone yielded [] and hid
     // every sidebar section.
-    getLicenseStatus.mockResolvedValue({ data: { active: true, features: ['*'], license: null } })
+    getEntitlements.mockResolvedValue({ data: { features: ['*'], planName: 'All Access' } })
     render(<AuthenticatedLayout />)
-    await waitFor(() => expect(getLicenseStatus).toHaveBeenCalled())
-    // No crash, and no redirect to /license/activate.
+    await waitFor(() => expect(getEntitlements).toHaveBeenCalled())
+    // No crash, and no redirect away from the requested page.
     expect(navigate).not.toHaveBeenCalledWith(
-      expect.objectContaining({ to: '/license/activate' }),
+      expect.objectContaining({ to: '/mon/settings/plan' }),
       undefined
+    )
+  })
+})
+
+describe('AuthenticatedLayout session bridge (Phase 3)', () => {
+  beforeEach(() => {
+    vi.clearAllMocks()
+    authState.isSignedIn = true
+    authState.impersonatedBy = null
+    authState.user = null
+    sessionState.session = {
+      user: { id: 'u1', email: 'a@b.c', name: 'Admin' },
+      session: { id: 's1', impersonatedBy: undefined, activeOrganizationId: null },
+    }
+    sessionState.pending = false
+    sessionState.organizations = []
+    sessionState.activeOrganization = null
+    sessionStorage.clear()
+    setActive.mockResolvedValue({})
+    refetchSession.mockResolvedValue(undefined)
+    getMe.mockResolvedValue({ data: { id: 'u1', email: 'a@b.c', role: 'admin', permissions: ['view_hr'] } })
+    getEntitlements.mockResolvedValue({ data: { active: true, features: ['*'] } })
+  })
+
+  it('syncs the store to signed-in when a BA session exists', async () => {
+    render(<AuthenticatedLayout />)
+    await waitFor(() => expect(setSignedIn).toHaveBeenCalledWith(true))
+    expect(setImpersonatedBy).toHaveBeenCalledWith(null)
+    expect(navigate).not.toHaveBeenCalledWith(
+      expect.objectContaining({ to: '/sign-in' }),
+    )
+  })
+
+  it('syncs impersonatedBy from the session', async () => {
+    sessionState.session = {
+      user: { id: 'u1', email: 'a@b.c', name: 'Admin' },
+      session: { id: 's1', impersonatedBy: 'operator-9', activeOrganizationId: null },
+    }
+    render(<AuthenticatedLayout />)
+    await waitFor(() => expect(setImpersonatedBy).toHaveBeenCalledWith('operator-9'))
+  })
+
+  it('bounces to sign-in and resets when there is no session', async () => {
+    sessionState.session = null
+    render(<AuthenticatedLayout />)
+    await waitFor(() => expect(reset).toHaveBeenCalled())
+    expect(navigate).toHaveBeenCalledWith(
+      expect.objectContaining({ to: '/sign-in', replace: true }),
+    )
+  })
+
+  it('does NOT bounce on a stale null — refetches once, then signs in when the session appears', async () => {
+    // Live 2026-11-27: after a successful login the layout saw a stale
+    // cached null and bounced straight back to sign-in; only a manual
+    // reload (a fresh server fetch) reached the dashboard. The bridge
+    // must confirm a null reading with one fresh server check before
+    // bouncing — here the check finds the session, so there is no
+    // bounce and the store signs in.
+    sessionState.session = null
+    refetchSession.mockImplementation(async () => {
+      sessionState.session = {
+        user: { id: 'u1', email: 'a@b.c', name: 'Admin' },
+        session: { id: 's1', impersonatedBy: undefined, activeOrganizationId: null },
+      }
+    })
+    render(<AuthenticatedLayout />)
+    await waitFor(() => expect(setSignedIn).toHaveBeenCalledWith(true))
+    expect(refetchSession).toHaveBeenCalledTimes(1)
+    expect(refetchSession).toHaveBeenCalledWith(
+      expect.objectContaining({ query: { disableCookieCache: true } }),
+    )
+    expect(reset).not.toHaveBeenCalled()
+    expect(navigate).not.toHaveBeenCalledWith(
+      expect.objectContaining({ to: '/sign-in' }),
+    )
+  })
+
+  it('refetches exactly once before bouncing when the session is really gone', async () => {
+    sessionState.session = null
+    render(<AuthenticatedLayout />)
+    await waitFor(() => expect(reset).toHaveBeenCalled())
+    expect(refetchSession).toHaveBeenCalledTimes(1)
+    expect(refetchSession).toHaveBeenCalledWith(
+      expect.objectContaining({ query: { disableCookieCache: true } }),
+    )
+    expect(navigate).toHaveBeenCalledWith(
+      expect.objectContaining({ to: '/sign-in', replace: true }),
+    )
+  })
+
+  it('bounces a customer account to sign-in with ?customer=1', async () => {
+    authState.user = { id: 'u9', email: 'shopper@example.com', role: 'customer', permissions: [] }
+    render(<AuthenticatedLayout />)
+    await waitFor(() => expect(reset).toHaveBeenCalled())
+    expect(navigate).toHaveBeenCalledWith(
+      expect.objectContaining({ to: '/sign-in', search: { customer: '1' } }),
+    )
+  })
+
+  it('renders the shell when access is granted', async () => {
+    const { container } = render(
+      <AuthenticatedLayout><div>secret dashboard</div></AuthenticatedLayout>,
+    )
+    await waitFor(() =>
+      expect(container.textContent).toContain('secret dashboard'),
+    )
+    expect(container.textContent).not.toContain('No access to this store')
+    expect(container.textContent).not.toContain('Access check unavailable')
+    await waitFor(() => expect(getEntitlements).toHaveBeenCalled())
+  })
+
+  it('account switch re-verifies: previous grant never carries over', async () => {
+    getMe
+      .mockResolvedValueOnce({
+        data: { id: 'u1', email: 'a@b.c', role: 'admin', permissions: ['view_hr'] },
+      })
+      .mockRejectedValueOnce({
+        response: { status: 403, data: { code: 'ORG_NOT_MEMBER' } },
+      })
+    const { container, rerender } = render(
+      <AuthenticatedLayout><div>secret dashboard</div></AuthenticatedLayout>,
+    )
+    await waitFor(() =>
+      expect(container.textContent).toContain('secret dashboard'),
+    )
+
+    sessionState.session = {
+      user: { id: 'u2', email: 'other@example.com', name: 'Other' },
+      session: { id: 's2', impersonatedBy: undefined, activeOrganizationId: null },
+    }
+    rerender(
+      <AuthenticatedLayout><div>secret dashboard</div></AuthenticatedLayout>,
+    )
+    // The stale grant is dropped immediately, before the new check settles.
+    expect(container.textContent).not.toContain('secret dashboard')
+    await waitFor(() =>
+      expect(container.textContent).toContain('No access to this store'),
+    )
+    expect(getMe).toHaveBeenCalledTimes(2)
+  })
+
+  it('P0: non-member session (403 ORG_NOT_MEMBER) gets no-access, never the shell', async () => {
+    getMe.mockRejectedValue({ response: { status: 403, data: { code: 'ORG_NOT_MEMBER' } } })
+    const { container } = render(
+      <AuthenticatedLayout><div>secret dashboard</div></AuthenticatedLayout>,
+    )
+    await waitFor(() => expect(container.textContent).toContain('No access to this store'))
+    expect(container.textContent).not.toContain('secret dashboard')
+    expect(getEntitlements).not.toHaveBeenCalled()
+  })
+
+  it('transient /auth/me failure shows unavailable + Retry, never the shell; retry can allow', async () => {
+    getMe
+      .mockRejectedValueOnce({
+        response: { status: 503, data: { code: 'AUTH_UPSTREAM_UNAVAILABLE' } },
+      })
+      .mockResolvedValueOnce({
+        data: { id: 'u1', email: 'a@b.c', role: 'admin', permissions: ['view_hr'] },
+      })
+    const { container, getByRole } = render(
+      <AuthenticatedLayout><div>secret dashboard</div></AuthenticatedLayout>,
+    )
+    await waitFor(() =>
+      expect(container.textContent).toContain('Access check unavailable'),
+    )
+    expect(container.textContent).not.toContain('secret dashboard')
+    expect(container.textContent).not.toContain('No access to this store')
+    expect(getEntitlements).not.toHaveBeenCalled()
+
+    fireEvent.click(getByRole('button', { name: 'Retry' }))
+
+    await waitFor(() =>
+      expect(container.textContent).toContain('secret dashboard'),
+    )
+    expect(getMe).toHaveBeenCalledTimes(2)
+  })
+
+  it('force-routes a packing_assistant to /op/packing', async () => {
+    sessionState.session = {
+      user: { id: 'u2', email: 'packer@example.com', name: 'Packer' },
+      session: { id: 's2', impersonatedBy: undefined, activeOrganizationId: null },
+    }
+    getMe.mockResolvedValue({
+      data: { id: 'u2', email: 'packer@example.com', role: 'packing_assistant', permissions: [] },
+    })
+    render(<AuthenticatedLayout />)
+    await waitFor(() =>
+      expect(navigate).toHaveBeenCalledWith(
+        expect.objectContaining({ to: '/op/packing' }),
+      ),
+    )
+  })
+
+  it('sets the default active org matching the current host', async () => {
+    // window.location.hostname is `localhost` in the test browser.
+    sessionState.organizations = [
+      { id: 'org-other', slug: 'other-store', name: 'Other' },
+      { id: 'org-local', slug: 'localhost', name: 'Local' },
+    ]
+    render(<AuthenticatedLayout />)
+    await waitFor(() =>
+      expect(setActive).toHaveBeenCalledWith({ organizationId: 'org-local' }),
+    )
+  })
+
+  it('does not set a default org when one is already active', async () => {
+    sessionState.organizations = [{ id: 'org-local', slug: 'localhost', name: 'Local' }]
+    sessionState.activeOrganization = { id: 'org-local', slug: 'localhost', name: 'Local' }
+    // Production reads the active org off the session, not the
+    // useActiveOrganization hook fixture.
+    sessionState.session.session.activeOrganizationId = 'org-local'
+    render(<AuthenticatedLayout />)
+    await new Promise((r) => setTimeout(r, 100))
+    expect(setActive).not.toHaveBeenCalled()
+  })
+
+  it('rejected pre-session /auth/me is not adopted by the session that then appears', async () => {
+    // Parallel start: /auth/me fires before useSession() resolves and
+    // 401s against the stale-null reading. When the real session then
+    // appears, the gate must re-verify fresh — replaying the settled
+    // rejection would strand a valid member on no-access.
+    sessionState.session = null
+    sessionState.pending = true
+    getMe
+      .mockRejectedValueOnce({ response: { status: 401, data: {} } })
+      .mockResolvedValueOnce({
+        data: { id: 'u1', email: 'a@b.c', role: 'admin', permissions: ['view_hr'] },
+      })
+    const { container, rerender } = render(
+      <AuthenticatedLayout><div>secret dashboard</div></AuthenticatedLayout>,
+    )
+    await waitFor(() => expect(getMe).toHaveBeenCalledTimes(1))
+    // Let the rejection settle while the identity is still pending.
+    await new Promise((r) => setTimeout(r, 50))
+
+    sessionState.session = {
+      user: { id: 'u1', email: 'a@b.c', name: 'Admin' },
+      session: { id: 's1', impersonatedBy: undefined, activeOrganizationId: null },
+    }
+    sessionState.pending = false
+    rerender(
+      <AuthenticatedLayout><div>secret dashboard</div></AuthenticatedLayout>,
+    )
+    await waitFor(() =>
+      expect(container.textContent).toContain('secret dashboard'),
+    )
+    expect(getMe).toHaveBeenCalledTimes(2)
+    expect(container.textContent).not.toContain('No access to this store')
+  })
+
+  it('profile verified for a different account never opens the shell; re-verifies', async () => {
+    // The parallel /auth/me verifies account A; the session that then
+    // appears is account B. A's grant must not open B's shell — the
+    // gate re-verifies and only B's own profile allows.
+    sessionState.session = null
+    sessionState.pending = true
+    getMe
+      .mockResolvedValueOnce({
+        data: { id: 'u1', email: 'a@b.c', role: 'admin', permissions: ['view_hr'] },
+      })
+      .mockResolvedValueOnce({
+        data: { id: 'u2', email: 'other@example.com', role: 'admin', permissions: ['view_hr'] },
+      })
+    const { container, rerender } = render(
+      <AuthenticatedLayout><div>secret dashboard</div></AuthenticatedLayout>,
+    )
+    await waitFor(() => expect(getMe).toHaveBeenCalledTimes(1))
+    await new Promise((r) => setTimeout(r, 50))
+    expect(container.textContent).not.toContain('secret dashboard')
+
+    sessionState.session = {
+      user: { id: 'u2', email: 'other@example.com', name: 'Other' },
+      session: { id: 's2', impersonatedBy: undefined, activeOrganizationId: null },
+    }
+    sessionState.pending = false
+    rerender(
+      <AuthenticatedLayout><div>secret dashboard</div></AuthenticatedLayout>,
+    )
+    await waitFor(() =>
+      expect(container.textContent).toContain('secret dashboard'),
+    )
+    expect(getMe).toHaveBeenCalledTimes(2)
+    expect(setUser).toHaveBeenCalledWith(
+      expect.objectContaining({ email: 'other@example.com' }),
+    )
+    expect(setUser).not.toHaveBeenCalledWith(
+      expect.objectContaining({ email: 'a@b.c' }),
+    )
+  })
+
+  it('each null-session episode gets its own fresh check before bouncing', async () => {
+    sessionState.session = null
+    refetchSession.mockImplementation(async () => {
+      sessionState.session = {
+        user: { id: 'u1', email: 'a@b.c', name: 'Admin' },
+        session: { id: 's1', impersonatedBy: undefined, activeOrganizationId: null },
+      }
+    })
+    const { rerender } = render(<AuthenticatedLayout />)
+    await waitFor(() => expect(setSignedIn).toHaveBeenCalledWith(true))
+    expect(refetchSession).toHaveBeenCalledTimes(1)
+    expect(reset).not.toHaveBeenCalled()
+
+    // Session reads null again later: one more fresh check (which now
+    // finds nothing), then the bounce — not an instant bounce on the
+    // first episode's flag.
+    refetchSession.mockResolvedValue(undefined)
+    sessionState.session = null
+    rerender(<AuthenticatedLayout />)
+    await waitFor(() => expect(reset).toHaveBeenCalled())
+    expect(refetchSession).toHaveBeenCalledTimes(2)
+    expect(navigate).toHaveBeenCalledWith(
+      expect.objectContaining({ to: '/sign-in', replace: true }),
     )
   })
 })

@@ -19,6 +19,7 @@ import { assertGatewayUsableOnSurface } from '../payments/payment-account';
 import { Public } from '../common/decorators/public.decorator';
 import { CurrentUser } from '../common/decorators/current-user.decorator';
 import { RateLimitPolicy } from '../common/rate-limit/rate-limit-policy.decorator';
+import { RequiresFeature } from '@ecomate/feature-flags';
 import type { FastifyReply } from 'fastify';
 
 /**
@@ -53,6 +54,7 @@ export class BkashPgwController {
    * the outstanding balance permanently.
    */
   @Public()
+  @RequiresFeature('gateway_bkash')
   @RateLimitPolicy('checkout')
   @Post('create')
   async create(
@@ -70,7 +72,7 @@ export class BkashPgwController {
         dto.orderId,
       );
 
-      const order = await tx.order.findUnique({
+      const order = await tx.order.findFirst({
         where: { id: dto.orderId },
         select: {
           id: true, total: true, displayId: true, viewToken: true, customerId: true,
@@ -274,7 +276,7 @@ export class BkashPgwController {
           _sum: { amount: true },
         });
         const totalPaid = Number(paidAgg._sum.amount || 0);
-        const orderData = await tx.order.findUnique({
+        const orderData = await tx.order.findFirst({
           where: { id: pendingPayment.orderId },
           select: { total: true, viewToken: true },
         });

@@ -11,15 +11,6 @@ vi.mock('../EcoMateAttribution', () => ({
   default: () => <span>attribution</span>,
 }));
 
-// The footer renders CMS "Show in Footer" pages through an async server
-// component (CmsFooterLinks), which client-side jsdom rendering cannot
-// resolve — it would suspend the whole tree and the client island's effects
-// would never run. Stub it to nothing here; its own suite
-// (CmsFooterLinks.test.tsx) covers the link rendering via prerender.
-vi.mock('../CmsFooterLinks', () => ({
-  default: () => null,
-}));
-
 const CONFIG = {
   store: { name: 'Test Store', phone: '01700000000' },
   social: {},
@@ -35,13 +26,9 @@ const setUserAgent = (ua: string) => {
 };
 
 /**
- * The mobile-download row used to resolve navigator.userAgent while rendering.
- * The server has no navigator, so it emitted the "open on your phone" hint
- * while an Android phone emitted a Google Play anchor on its first render.
- * React discarded the server tree and Next.js surfaced the mismatch as a
- * hydration overlay. These tests pin the fix: the very first client render must
- * match the server's HTML exactly, and the platform-specific link may only
- * appear afterwards.
+ * App-store links render only from tenant-configured store URLs (the
+ * Capacitor mobile-download fallback was removed 2026-12-04). Nothing
+ * reads navigator, so server and client HTML always match.
  */
 describe('Footer hydration safety', () => {
   const ANDROID_UA =
@@ -61,10 +48,8 @@ describe('Footer hydration safety', () => {
   it('server renders no platform-specific store link', () => {
     const html = renderToString(<Footer config={CONFIG} />);
 
-    expect(html).not.toContain('/mobile-download/storefront/android');
-    expect(html).not.toContain('/mobile-download/storefront/ios');
-    // The placeholder both sides render identically before mount.
-    expect(html).toContain('Open on your phone to install the app');
+    expect(html).not.toContain('mobile-download');
+    expect(html).not.toContain('Download App on Mobile');
   });
 
   it('never reads the user agent during render', () => {
@@ -96,33 +81,12 @@ describe('Footer hydration safety', () => {
     }
   });
 
-  it('renders the Android store link, not the desktop hint, after mount', async () => {
+  it('renders no app links when no store URL is configured', async () => {
     renderFooter();
     await act(async () => {});
 
-    expect(screen.getByText('Get it on')).toBeTruthy();
-    const link = screen.getByText('Get it on').closest('a');
-    expect(link?.getAttribute('href')).toContain('/mobile-download/storefront/android');
-    // The placeholder is replaced, so it cannot be left behind as a duplicate.
-    expect(screen.queryByText('Open on your phone to install the app')).toBeNull();
-  });
-
-  it('keeps the generic hint on desktop', async () => {
-    setUserAgent('Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) Chrome/120 Safari/537.36');
-    renderFooter();
-
-    await act(async () => {});
-    expect(screen.getByText('Open on your phone to install the app')).toBeTruthy();
     expect(screen.queryByText('Get it on')).toBeNull();
-  });
-
-  it('links the iOS store after mount on an iPhone', async () => {
-    setUserAgent('Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X) Safari/604.1');
-    renderFooter();
-
-    await act(async () => {});
-    const link = screen.getByText('Get it on').closest('a');
-    expect(link?.getAttribute('href')).toContain('/mobile-download/storefront/ios');
+    expect(screen.queryByText('Download App on Mobile :')).toBeNull();
   });
 
   it('prefers an admin-configured store URL over the platform fallback', async () => {
@@ -139,5 +103,163 @@ describe('Footer hydration safety', () => {
     await act(async () => {});
     expect(screen.getByText('Download on')).toBeTruthy();
     expect(screen.queryByText('Get it on')).toBeNull();
+  });
+});
+
+/**
+ * Footer brand fallback — the brand block renders the same mark the
+ * storefront header renders for this tenant, from the same display
+ * mode. Tenant logo when one is set up, else the V2 EcoMate mark
+ * (never the bare name alone when the tenant has no logo at all, and
+ * never the old two-petal `/icons/ecomate.svg` — EcoMateAttribution
+ * is mocked here, so any EcoMate svg in this HTML comes from the
+ * brand block itself).
+ */
+describe('Footer brand fallback', () => {
+  const ECOMATE_MARK = '<title>EcoMate</title>';
+  const V2_VIEWBOX = 'viewBox="0 0 192 192"';
+
+  const configWith = (overrides: Record<string, unknown>) =>
+    ({
+      ...CONFIG,
+      systems: [{ display: 'name' }],
+      branding: {},
+      ...overrides,
+    }) as unknown as StorefrontConfig;
+
+  it("renders the tenant logo when one is configured ('logo' mode)", () => {
+    const html = renderToString(
+      <Footer
+        config={configWith({
+          systems: [{ display: 'logo' }],
+          branding: { storeLogo: 'https://cdn.example/logo.png' },
+        })}
+      />,
+    );
+    expect(html).toContain('https://cdn.example/logo.png');
+    expect(html).not.toContain(ECOMATE_MARK);
+  });
+
+  it("renders the V2 EcoMate mark when no logo is configured ('logo' mode)", () => {
+    const html = renderToString(
+      <Footer
+        config={configWith({
+          systems: [{ display: 'logo' }],
+          branding: {},
+        })}
+      />,
+    );
+    expect(html).toContain(ECOMATE_MARK);
+    expect(html).toContain(V2_VIEWBOX);
+    expect(html).not.toContain('/icons/ecomate.svg');
+    expect(html).not.toContain('https://cdn.example/logo.png');
+  });
+
+  it("renders the V2 EcoMate mark + name when no favicon is configured ('name+logo' mode)", () => {
+    const html = renderToString(
+      <Footer
+        config={configWith({
+          systems: [{ display: 'name+logo' }],
+          branding: {},
+        })}
+      />,
+    );
+    expect(html).toContain(ECOMATE_MARK);
+    expect(html).toContain(V2_VIEWBOX);
+    expect(html).not.toContain('/icons/ecomate.svg');
+  });
+
+  it("renders the tenant favicon + name when one is configured ('name+logo' mode)", () => {
+    const html = renderToString(
+      <Footer
+        config={configWith({
+          systems: [{ display: 'name+logo' }],
+          branding: { storefrontFavicon: 'https://cdn.example/favicon.png' },
+        })}
+      />,
+    );
+    expect(html).toContain('https://cdn.example/favicon.png');
+    expect(html).not.toContain(ECOMATE_MARK);
+  });
+
+  it("keeps the bare name when the tenant has a logo but chose 'name' display", () => {
+    const html = renderToString(
+      <Footer
+        config={configWith({
+          systems: [{ display: 'name' }],
+          branding: { storeLogo: 'https://cdn.example/logo.png' },
+        })}
+      />,
+    );
+    expect(html).not.toContain(ECOMATE_MARK);
+  });
+
+  it("renders the V2 EcoMate mark + name when the tenant has NO logo at all ('name' mode)", () => {
+    const html = renderToString(
+      <Footer
+        config={configWith({
+          systems: [{ display: 'name' }],
+          branding: {},
+        })}
+      />,
+    );
+    expect(html).toContain(ECOMATE_MARK);
+    expect(html).toContain(V2_VIEWBOX);
+    expect(html).not.toContain('/icons/ecomate.svg');
+  });
+});
+describe('Tenant-configured footer groups', () => {
+  const withFooter = (footer: unknown) =>
+    ({ ...CONFIG, menu: { footer } }) as unknown as StorefrontConfig;
+
+  it('renders only configured groups/items with resolved URLs', () => {
+    const html = renderToString(
+      <Footer
+        config={withFooter({
+          version: 1,
+          configured: true,
+          groups: [
+            {
+              id: 'g1',
+              title: 'Our Shop',
+              items: [
+                { id: 'i1', type: 'category', label: 'Clothing', url: '/category/clothing' },
+                { id: 'i2', type: 'brand', label: 'Acme', url: '/brand/acme' },
+              ],
+            },
+          ],
+          columns: [],
+        })}
+      />,
+    );
+    expect(html).toContain('Our Shop');
+    expect(html).toContain('/category/clothing');
+    expect(html).toContain('/brand/acme');
+    expect(html).not.toContain('Shop By');
+    expect(html).not.toContain('iPhone');
+  });
+
+  it('configured-empty footer stays empty — no default merge', () => {
+    const html = renderToString(
+      <Footer config={withFooter({ version: 1, configured: true, groups: [], columns: [] })} />,
+    );
+    expect(html).not.toContain('Information');
+    expect(html).not.toContain('Shop By');
+    expect(html).not.toContain('Consumer Policy');
+    expect(html).not.toContain('Samsung');
+  });
+
+  it('hides empty groups', () => {
+    const html = renderToString(
+      <Footer
+        config={withFooter({
+          version: 1,
+          configured: true,
+          groups: [{ id: 'g1', title: 'Empty Group', items: [] }],
+          columns: [],
+        })}
+      />,
+    );
+    expect(html).not.toContain('Empty Group');
   });
 });

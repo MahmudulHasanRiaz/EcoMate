@@ -1,3 +1,4 @@
+import { tenantCompound } from '../tenancy/tenant-context';
 import {
   Injectable,
   Logger,
@@ -8,8 +9,13 @@ import { PrismaService } from '../prisma/prisma.service';
 import { MediaService } from '../media/media.service';
 import { CacheService } from '../cache/cache.service';
 import { StockService } from '../stock/stock.service';
+// Value import: Nest needs the runtime token for DI. Acyclic: the
+// stock-status module never imports the import module.
+import { StockStatusSyncService } from '../stores/sync/stock-status-sync.service';
 import { ProductsService } from '../products/products.service';
+import { TenantLimitsService } from '../entitlements/tenant-limits.service';
 import * as Papa from 'papaparse';
+import { parseImportCsvRust } from '../common/file-compute/file-compute-rs.adapter';
 import slugify from './utils/slugify';
 import {
   WooCommerceCsvRow,
@@ -53,7 +59,28 @@ export class ImportService {
     // imports ProductsModule in the real app.
     @Optional()
     private readonly products?: ProductsService,
+    // P5 §8.4: post-commit stock-change notification. @Optional so unit
+    // specs constructing ImportService manually keep working; every call is
+    // guarded and non-propagating (R-2).
+    @Optional() private readonly stockStatus?: StockStatusSyncService,
+    // Products plan limit: CSV import creates products outside the
+    // @RequiresLimit('products') route guard, so creation is checked
+    // here per new product. Optional for unit constructions; wired via
+    // EntitlementsModule in ImportModule.
+    @Optional() private readonly limits?: TenantLimitsService,
   ) {}
+
+  /**
+   * P5 §8.4 change notification — post-commit, never propagates, never
+   * blocks. No provider call happens here (R-2): only a debounced enqueue.
+   */
+  private notifyStockChanged(productId: string, variantId?: string | null, reason?: string): void {
+    try {
+      void this.stockStatus?.notifyStockChanged(productId, variantId ?? null, reason).catch(() => undefined);
+    } catch {
+      // never propagate into the import path
+    }
+  }
 
   async importFromCsv(
     csvContent: string,
@@ -69,11 +96,16 @@ export class ImportService {
     const mode = opts.mode || 'create';
     const dryRun = opts.dryRun || false;
 
-    const parsed = Papa.parse<WooCommerceCsvRow>(csvContent, {
-      header: true,
-      skipEmptyLines: true,
-      transformHeader: (h) => h.trim(),
-    });
+    // Rust parse behind FILE_COMPUTE_RUST=1 (off-loop, sliced
+    // delivery); null = flag off / no binding / native failure, and
+    // PapaParse runs exactly as before. Semantics are Papa-parity.
+    const parsed =
+      (await parseImportCsvRust<WooCommerceCsvRow>(csvContent)) ??
+      Papa.parse<WooCommerceCsvRow>(csvContent, {
+        header: true,
+        skipEmptyLines: true,
+        transformHeader: (h) => h.trim(),
+      });
 
     const criticalErrors = parsed.errors.filter(
       (e) => e.code !== 'TooFewFields' && e.code !== 'TooManyFields',
@@ -433,7 +465,7 @@ export class ImportService {
     );
     if (!hasIcUnits) return null;
 
-    const setting = await this.prisma.systemSetting.findUnique({
+    const setting = await this.prisma.systemSetting.findFirst({
       where: { key: 'inventory_enabled' },
     });
     if (setting?.value !== 'true') return null;
@@ -524,6 +556,23 @@ export class ImportService {
       }
       productId = existingProductId;
     } else {
+      // Plan products limit: refuse NEW products past the cap (existing
+      // SKUs updating above never consume a slot). The row is reported
+      // as skipped with the limit reason; the rest of the import runs.
+      if (this.limits) {
+        try {
+          await this.limits.assertWithinLimit('products', 1);
+        } catch (err) {
+          summary.productsSkipped++;
+          errors.push({
+            rowNumber: parentRow.rowNumber,
+            sku: parentSku,
+            errorType: 'plan_limit',
+            message: (err as Error).message,
+          });
+          return;
+        }
+      }
       productId = await this.createProductCached(
         parentRow,
         summary,
@@ -550,7 +599,7 @@ export class ImportService {
     // Variation-only groups never ran updateProductCached, so resolve the
     // stored mode directly — variant updates need it for the same IC rule.
     if (existingProductId && existingMode === undefined) {
-      const modeRow = await this.prisma.product.findUnique({
+      const modeRow = await this.prisma.product.findFirst({
         where: { id: existingProductId },
         select: { availabilityMode: true },
       });
@@ -617,7 +666,7 @@ export class ImportService {
       if (isVariableParent && explicitParentPrice === undefined) {
         const lowestVariantPrice = this.lowestVariationPrice(variationRows);
         if (lowestVariantPrice !== undefined) {
-          const current = await this.prisma.product.findUnique({
+          const current = await this.prisma.product.findFirst({
             where: { id: productId },
             select: { basePrice: true },
           });
@@ -796,6 +845,9 @@ export class ImportService {
 
     summary.productsCreated++;
 
+    // P5 §8.4: imported product row (with stock) committed above.
+    this.notifyStockChanged(product.id, null, 'import-product-create');
+
     if (
       isVariable &&
       resolvedAttrs.length > 0 &&
@@ -905,7 +957,7 @@ export class ImportService {
     // MANAGED_STOCK row, and must NOT flip an INVENTORY_CONTROLLED row's
     // flag (combo availability checks read manageStock independently of
     // mode). Unknown rows default to MANAGED_STOCK, matching the schema.
-    const existingModeRow = await this.prisma.product.findUnique({
+    const existingModeRow = await this.prisma.product.findFirst({
       where: { id: productId },
       select: { availabilityMode: true },
     });
@@ -1007,6 +1059,8 @@ export class ImportService {
     }
 
     this.logger.log(`Product ${productId}: updated (type=${type})`);
+    // P5 §8.4: imported stock value committed above.
+    this.notifyStockChanged(productId, null, 'import-product-update');
     summary.productsUpdated++;
     return existingMode;
   }
@@ -1151,6 +1205,8 @@ export class ImportService {
 
       await applyIcPhysical();
 
+      // P5 §8.4: imported variant stock committed above.
+      this.notifyStockChanged(productId, existingId, 'import-variant-update');
       summary.productsUpdated++;
       return;
     }
@@ -1200,6 +1256,9 @@ export class ImportService {
         quantity: stock,
       });
     }
+
+    // P5 §8.4: imported variant row (with stock) committed above.
+    this.notifyStockChanged(productId, variant.id, 'import-variant-create');
 
     if (mainImage) {
       const ingested = await this.ingestImageCached(
@@ -1292,7 +1351,7 @@ export class ImportService {
     productId: string,
     intended: Record<string, unknown>,
   ): Promise<boolean> {
-    const current = await this.prisma.product.findUnique({
+    const current = await this.prisma.product.findFirst({
       where: { id: productId },
       select: {
         name: true,
@@ -1402,7 +1461,7 @@ export class ImportService {
     intended: Record<string, unknown>,
     productId: string,
   ): Promise<boolean> {
-    const current = await this.prisma.productVariant.findUnique({
+    const current = await this.prisma.productVariant.findFirst({
       where: { id: variantId },
       select: {
         price: true,
@@ -1555,7 +1614,7 @@ export class ImportService {
     if (cachedId) return cachedId;
 
     const upserted = await this.prisma.brand.upsert({
-      where: { slug },
+      where: { tenantId_slug: tenantCompound({  slug  }) },
       create: {
         name: brandName.trim(),
         slug,
@@ -1696,11 +1755,22 @@ export class ImportService {
       let cachedAttr = attributeCache.get(normalizedKey);
 
       if (!cachedAttr) {
-        const attribute = await this.prisma.attribute.create({
-          data: { name: normalizedName },
-          include: { values: true },
-        });
-        summary.attributesImported++;
+        let attribute;
+        try {
+          attribute = await this.prisma.attribute.create({
+            data: { name: normalizedName },
+            include: { values: true },
+          });
+          summary.attributesImported++;
+        } catch (err) {
+          // Concurrent import created it first ((tenantId, name) unique).
+          if ((err as { code?: string })?.code !== 'P2002') throw err;
+          attribute = await this.prisma.attribute.findFirst({
+            where: { name: normalizedName },
+            include: { values: true },
+          });
+          if (!attribute) throw err;
+        }
 
         cachedAttr = {
           id: attribute.id,
@@ -1721,18 +1791,34 @@ export class ImportService {
         let valId = cachedAttr.values.get(valueKey);
 
         if (!valId) {
-          const av = await this.prisma.attributeValue.create({
-            data: {
-              value: v,
-              sortOrder: cachedAttr.values.size,
-              attributeId: cachedAttr.id,
-            },
-          });
-          valId = av.id;
+          try {
+            const av = await this.prisma.attributeValue.create({
+              data: {
+                value: v,
+                sortOrder: cachedAttr.values.size,
+                attributeId: cachedAttr.id,
+              },
+            });
+            valId = av.id;
+          } catch (err) {
+            // Concurrent import won the (tenantId, attributeId, value)
+            // unique — adopt the winner's row, never fail the import.
+            if ((err as { code?: string })?.code !== 'P2002') throw err;
+            const winner = await this.prisma.attributeValue.findFirst({
+              where: { attributeId: cachedAttr.id, value: v },
+              select: { id: true },
+            });
+            if (!winner) throw err;
+            valId = winner.id;
+          }
           cachedAttr.values.set(valueKey, valId);
         }
 
-        resolvedValues.push({ id: valId, value: v });
+        // A repeated value in the CSV resolves to the same row — push
+        // it once, else the variant join create hits its own unique.
+        if (!resolvedValues.some((r) => r.id === valId)) {
+          resolvedValues.push({ id: valId, value: v });
+        }
       }
 
       if (resolvedValues.length > 0) {

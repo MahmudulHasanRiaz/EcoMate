@@ -16,7 +16,8 @@ import { Switch } from '@/components/ui/switch'
 import { Card, CardContent } from '@/components/ui/card'
 import { Table, TableHeader, TableRow, TableHead, TableBody, TableCell } from '@/components/ui/table'
 import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogFooter } from '@/components/ui/dialog'
-import { Loader2, Plus, Pencil, Trash2, Ruler, X, Image as ImageIcon, Columns } from 'lucide-react'
+import { Plus, Pencil, Trash2, Ruler, X, Image as ImageIcon, Columns } from 'lucide-react'
+import { EcoMateLoader } from '@/assets/ecomate-loader'
 import { MediaPicker } from '@/components/media-picker'
 import { mediaUrl } from '@/lib/utils'
 import { SafeImage } from '@/components/safe-image'
@@ -51,6 +52,7 @@ export function SizeCharts() {
   const deleteMut = useMutation({
     mutationFn: (id: string) => sizeChartsApi.delete(id),
     onSuccess: () => { queryClient.invalidateQueries({ queryKey: ['size-charts'] }); toast.success('Deleted') },
+    onError: (e: any) => toast.error(e.response?.data?.message || 'Failed to delete size chart'),
   })
 
   const resetForm = () => {
@@ -151,7 +153,7 @@ export function SizeCharts() {
           <Table>
             <TableHeader><TableRow><TableHead>Name</TableHead><TableHead>Description</TableHead><TableHead>Columns</TableHead><TableHead>Active</TableHead><TableHead></TableHead></TableRow></TableHeader>
             <TableBody>
-              {isLoading ? <TableRow><TableCell colSpan={5} className='text-center py-8'><Loader2 className='animate-spin h-6 w-6 mx-auto' /></TableCell></TableRow> :
+              {isLoading ? <TableRow><TableCell colSpan={5} className='text-center py-8'><EcoMateLoader size='md' className='mx-auto' /></TableCell></TableRow> :
                list.length ? list.map((c: Record<string, unknown>) => (
                 <TableRow key={c['id'] as string}>
                   <TableCell className='font-medium'><div className='flex items-center gap-2'><Ruler className='h-4 w-4 text-muted-foreground' />{c['name'] as string}</div></TableCell>
@@ -218,40 +220,40 @@ export function SizeCharts() {
                   <thead>
                     <tr>
                       {columns.map((col, i) => (
-                        <th key={i} className='p-1 border border-gray-200 bg-gray-50 min-w-[100px]'>
+                        <th key={i} className='p-1 border border-border bg-muted/40 min-w-[100px]'>
                           <div className='flex items-center gap-1'>
                             <Input
                               value={col}
                               onChange={e => renameColumn(i, e.target.value)}
-                              className='h-7 text-xs font-medium px-2 border-0 bg-transparent focus:bg-white'
+                              className='h-7 text-xs font-medium px-2 border-0 bg-transparent focus:bg-background'
                               placeholder={`Col ${i + 1}`}
                             />
                             {columns.length > 1 && (
-                              <button onClick={() => removeColumn(i)} className='shrink-0 p-0.5 rounded hover:bg-red-100 text-muted-foreground hover:text-red-500'>
+                              <button onClick={() => removeColumn(i)} className='shrink-0 p-0.5 rounded hover:bg-destructive/10 text-muted-foreground hover:text-destructive'>
                                 <X className='h-3 w-3' />
                               </button>
                             )}
                           </div>
                         </th>
                       ))}
-                      <th className='w-10 p-1 border border-gray-200 bg-gray-50' />
+                      <th className='w-10 p-1 border border-border bg-muted/40' />
                     </tr>
                   </thead>
                   <tbody>
                     {rows.map((row, rowIdx) => (
                       <tr key={rowIdx}>
                         {columns.map((col, colIdx) => (
-                          <td key={colIdx} className='p-1 border border-gray-200'>
+                          <td key={colIdx} className='p-1 border border-border'>
                             <Input
                               value={row[col] || ''}
                               onChange={e => updateCell(rowIdx, col, e.target.value)}
-                              className='h-8 text-xs px-2 border-0 focus:bg-white'
+                              className='h-8 text-xs px-2 border-0 focus:bg-background'
                               placeholder='—'
                             />
                           </td>
                         ))}
-                        <td className='p-1 border border-gray-200 text-center'>
-                          <button onClick={() => removeRow(rowIdx)} className='p-1 rounded hover:bg-red-100 text-muted-foreground hover:text-red-500'>
+                        <td className='p-1 border border-border text-center'>
+                          <button onClick={() => removeRow(rowIdx)} className='p-1 rounded hover:bg-destructive/10 text-muted-foreground hover:text-destructive'>
                             <Trash2 className='h-3 w-3' />
                           </button>
                         </td>

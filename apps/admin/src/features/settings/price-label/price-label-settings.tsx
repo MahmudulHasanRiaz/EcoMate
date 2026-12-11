@@ -7,7 +7,8 @@ import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card'
 import { Separator } from '@/components/ui/separator'
-import { Loader2, Printer, Save } from 'lucide-react'
+import { Printer, Save } from 'lucide-react'
+import { EcoMateLoader } from '@/assets/ecomate-loader'
 import { PageInfo } from '@/components/page-info'
 
 const DEFAULT_WIDTH = 50
@@ -49,7 +50,7 @@ export function PriceLabelSettings() {
       .catch(() => toast.error('Failed to save settings'))
   }
 
-  if (isLoading) return <div className='flex items-center justify-center min-h-[400px]'><Loader2 className='animate-spin h-8 w-8 text-primary' /></div>
+  if (isLoading) return <div className='flex items-center justify-center min-h-[400px]'><EcoMateLoader size='lg' /></div>
 
   return (
     <div className='space-y-6 w-full pb-8'>
@@ -97,7 +98,7 @@ export function PriceLabelSettings() {
       <div className='flex items-center justify-between p-4 bg-muted/40 rounded-xl border border-dashed border-muted-foreground/20'>
         <div className='text-sm text-muted-foreground'>Default: {DEFAULT_WIDTH}mm x {DEFAULT_HEIGHT}mm</div>
         <Button onClick={handleSave} size='lg' className='px-8' disabled={setMut.isPending}>
-          {setMut.isPending ? <Loader2 className='animate-spin h-4 w-4 mr-2' /> : <Save className='h-4 w-4 mr-2' />}
+          {setMut.isPending ? <EcoMateLoader size='sm' className='mr-2 text-white dark:text-white' /> : <Save className='h-4 w-4 mr-2' />}
           Save Changes
         </Button>
       </div>

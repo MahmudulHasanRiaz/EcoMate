@@ -11,48 +11,54 @@
   ],
   "scripts": {
     "admin:dev": "npm run dev --workspace=admin",
+    "landing:dev": "npm run dev --workspace=landing",
+    "landing:build": "npm run build --workspace=landing",
     "storefront:dev": "npm run dev --workspace=storefront",
     "backend:dev": "npm run start:dev --workspace=backend",
     "pos:dev": "npm run dev --workspace=pos",
     "dev": "concurrently -n backend,storefront,admin,pos -c blue,green,yellow,magenta \"npm run backend:dev\" \"node scripts/wait-for-backend.js && npm run storefront:dev\" \"node scripts/wait-for-backend.js && npm run admin:dev\" \"node scripts/wait-for-backend.js && npm run pos:dev\"",
+    "test:e2e:phase4": "node scripts/saas/phase4-host-e2e.mjs",
+    "test:e2e:phase8": "node scripts/saas/phase8-e2e/run.mjs",
     "storefront:build": "npm run build --workspace=storefront",
     "storefront:start": "npm run start --workspace=storefront",
     "build": "concurrently \"npm run build:skip-tsc --workspace=admin\" \"npm run build --workspace=storefront\" \"npm run build --workspace=backend\" \"npm run build --workspace=pos\"",
     "start": "concurrently -n backend,storefront,admin,pos -c blue,green,yellow,magenta \"npm run start:prod --workspace=backend\" \"node scripts/wait-for-backend.js && npm run start --workspace=storefront\" \"node scripts/wait-for-backend.js && npm run preview --workspace=admin\" \"node scripts/wait-for-backend.js && npm run preview --workspace=pos\"",
     "prod": "npm run build && npm run start",
-    "install:all": "npm install"
+    "install:all": "npm install",
+    "platform:dev": "npm run start:dev --workspace=platform-api",
+    "platform:build": "npm run build --workspace=platform-api",
+    "platform-admin:dev": "npm run dev --workspace=platform-admin",
+    "platform-admin:build": "npm run build --workspace=platform-admin",
+    "platform-admin:test": "npm run test --workspace=platform-admin",
+    "platform:migrate": "npm run prisma:deploy --workspace=platform-api",
+    "platform:generate": "npm run prisma:generate --workspace=platform-api",
+    "platform:seed": "npm run prisma:seed --workspace=platform-api",
+    "guard:tenancy": "node scripts/saas/ci-guards.mjs"
   },
   "overrides": {
-    "exceljs": {
-      "uuid": "$uuid"
-    },
-    "react": "19.2.5",
-    "react-dom": "19.2.5",
-    "@nestjs/platform-express": {
-      "multer": "2.5.0"
-    },
+    "react": "19.3.1",
+    "react-dom": "19.3.1",
     "@fastify/static": {
       ".": "^10.1.2",
-      "glob": "^14.0.3"
+      "glob": "14.0.6"
     },
     "postcss": "8.5.25",
-    "vitest": "4.1.12",
     "vite": "^8.3.3",
-    "esbuild": "0.25.0",
+    "esbuild": "0.28.2",
     "follow-redirects": "1.16.2",
     "valibot": ">=1.4.2",
     "sharp": ">=0.35.4",
     "find-my-way": ">=9.7.0",
     "brace-expansion": ">=5.0.8",
     "js-yaml": "5.4.2",
-    "dompurify": "3.4.17",
+    "dompurify": "3.5.1",
+    "effect": "^3.22.1",
     "deepmerge-ts": "^8.0.0",
-    "multer": "2.5.0",
-    "minimatch": "^11.0.4",
-    "fastify": "5.12.6",
-    "@nestjs/common": "11.2.5",
-    "@nestjs/core": "11.2.5",
-    "@nestjs/platform-fastify": "11.2.7",
+    "minimatch": "11.0.10",
+    "fastify": "5.12.8",
+    "@nestjs/common": "^12.6.3",
+    "@nestjs/core": "^12.6.3",
+    "@nestjs/platform-fastify": "^12.6.3",
     "qs": "6.17.1",
     "nodemailer": "10.1.4",
     "smol-toml": "1.9.0",
@@ -61,47 +67,37 @@
     "baseline-browser-mapping": "2.11.23",
     "@xmldom/xmldom": "0.9.12",
     "mysql2": "3.24.4",
-    "jest-config": {
-      "glob": "^14.0.3"
-    },
-    "jest-runtime": {
-      "glob": "^14.0.3"
-    },
-    "@jest/reporters": {
-      "glob": "^14.0.3"
-    },
-    "@nestjs/cli": {
-      "glob": "^14.0.3"
-    },
-    "rimraf": {
-      "glob": "^14.0.3"
-    },
-    "test-exclude": {
-      "glob": "^14.0.3"
-    },
-    "workbox-build": {
-      "glob": "^14.0.3"
-    },
     "eslint": {
-      "minimatch": "^11.0.4"
+      "minimatch": "11.0.10"
     },
     "@eslint/config-array": {
-      "minimatch": "^11.0.4"
+      "minimatch": "11.0.10"
+    },
+    "terser": "5.51.4",
+    "ws": "8.23.1",
+    "tar": "^8.1.5",
+    "happy-dom": "^21.0.4",
+    "glob": "14.0.6",
+    "admin": {
+      "vitest": "5.1.2"
+    },
+    "platform-admin": {
+      "vitest": "5.1.2"
+    },
+    "pos": {
+      "vitest": "5.1.2"
+    },
+    "@ecomate/shared-types": {
+      "vitest": "5.1.2"
+    },
+    "@ecomate/feature-flags": {
+      "vitest": "5.1.2"
     }
   },
   "devDependencies": {
     "concurrently": "^9.2.1",
     "fast-uri": "3.1.9",
-    "js-yaml": "5.4.2",
-    "typescript": "^5",
-    "vite": "^8.3.3",
-    "vite-plugin-compression": "^0.5.1"
-  },
-  "dependencies": {
-    "@fastify/static": "^10.1.2",
-    "@tanstack/react-virtual": "^3.14.6",
-    "deepmerge-ts": "^8.0.0",
-    "uuid": "^11.1.1"
+    "js-yaml": "5.4.2"
   },
   "optionalDependencies": {
     "@img/sharp-darwin-arm64": "0.35.5",
@@ -123,5 +119,8 @@
     "@rollup/rollup-linux-x64-musl": "^4.0.0",
     "@tailwindcss/oxide-linux-x64-gnu": "^4.0.0",
     "@tailwindcss/oxide-linux-x64-musl": "^4.0.0"
+  },
+  "dependencies": {
+    "exceljs-hardened": "5.1.1"
   }
 }

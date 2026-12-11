@@ -65,6 +65,11 @@ function renderButton() {
   )
 }
 
+async function openConfirm() {
+  await userEvent.click(page.getByRole('button', { name: 'Purge cache', exact: true }))
+  await userEvent.click(page.getByRole('menuitem', { name: /Purge all cache/i }))
+}
+
 describe('PurgeAllCacheButton', () => {
   beforeEach(() => {
     authState.role = 'superadmin'
@@ -76,16 +81,16 @@ describe('PurgeAllCacheButton', () => {
     authState.role = 'admin'
     renderButton()
     await expect
-      .element(page.getByRole('button', { name: /Purge all cache/i }))
+      .element(page.getByRole('button', { name: 'Purge cache', exact: true }))
       .not.toBeInTheDocument()
   })
 
   it('renders for superadmin and asks for confirmation before purging', async () => {
     renderButton()
     await expect
-      .element(page.getByRole('button', { name: /Purge all cache/i }))
+      .element(page.getByRole('button', { name: 'Purge cache', exact: true }))
       .toBeInTheDocument()
-    await userEvent.click(page.getByRole('button', { name: /Purge all cache/i }))
+    await openConfirm()
     await expect
       .element(page.getByText('Purge all cache?'))
       .toBeInTheDocument()
@@ -100,9 +105,25 @@ describe('PurgeAllCacheButton', () => {
     expect(mockPost).not.toHaveBeenCalled()
   })
 
+  it('stays a mini D tab — narrow and compact, never a wide tab (Boss, 2026-12-07)', async () => {
+    renderButton()
+    const tab = page.getByRole('button', { name: 'Purge cache', exact: true })
+    await expect.element(tab).toBeInTheDocument()
+    // Browser tests render without the app stylesheet, so geometry is
+    // meaningless here — lock the size via the classes themselves.
+    const cls = tab.element().className
+    expect(cls).toContain('w-5')
+    expect(cls).toContain('h-9')
+    expect(cls).toContain('rounded-l-full')
+    expect(cls).not.toContain('w-7')
+    expect(cls).not.toContain('h-12')
+    const icon = tab.element().querySelector('svg')
+    expect(icon?.getAttribute('class')).toContain('h-3 w-3')
+  })
+
   it('does not purge when the confirmation is cancelled', async () => {
     renderButton()
-    await userEvent.click(page.getByRole('button', { name: /Purge all cache/i }))
+    await openConfirm()
     await userEvent.click(page.getByRole('button', { name: 'Cancel' }))
     expect(mockPost).not.toHaveBeenCalled()
   })
@@ -110,7 +131,7 @@ describe('PurgeAllCacheButton', () => {
   it('purges on confirm and reports every layer, including Cloudflare not configured', async () => {
     mockPost.mockResolvedValueOnce({ data: RESULT })
     renderButton()
-    await userEvent.click(page.getByRole('button', { name: /Purge all cache/i }))
+    await openConfirm()
     await userEvent.click(
       page
         .getByRole('button', { name: 'Purge all cache', exact: true })
@@ -159,7 +180,7 @@ describe('PurgeAllCacheButton', () => {
       },
     })
     renderButton()
-    await userEvent.click(page.getByRole('button', { name: /Purge all cache/i }))
+    await openConfirm()
     await userEvent.click(
       page
         .getByRole('button', { name: 'Purge all cache', exact: true })
@@ -176,7 +197,7 @@ describe('PurgeAllCacheButton', () => {
   it('shows an error toast and no result when the purge request itself fails', async () => {
     mockPost.mockRejectedValueOnce(new Error('network down'))
     renderButton()
-    await userEvent.click(page.getByRole('button', { name: /Purge all cache/i }))
+    await openConfirm()
     await userEvent.click(
       page
         .getByRole('button', { name: 'Purge all cache', exact: true })

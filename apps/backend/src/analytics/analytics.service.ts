@@ -63,16 +63,21 @@ export class AnalyticsService {
 
     const { start, end } = this.getDateRange(startDate, endDate);
     type Row = { date: string; revenue: string };
+    // Payment.createdAt is `timestamp without time zone` storing UTC wall
+    // time (Prisma convention), so pin it to UTC before reading the Dhaka
+    // day: a bare `createdAt AT TIME ZONE 'Asia/Dhaka'` treats the UTC
+    // wall time AS Dhaka wall time and shifts the bucket by -6h. Range
+    // comparisons pin the same way instead of relying on session TimeZone.
     const rows = await this.prisma.$queryRawUnsafe<Row[]>(
-      `SELECT DATE(p."createdAt" AT TIME ZONE 'Asia/Dhaka')::text AS date,
+      `SELECT ((p."createdAt" AT TIME ZONE 'UTC') AT TIME ZONE 'Asia/Dhaka')::date::text AS date,
               SUM(p.amount)::text AS revenue
        FROM "Payment" p
        JOIN "Order" o ON o.id = p."orderId"
        WHERE p.status = 'PAID'
          AND ${SALE_ORDER_SQL_FILTER}
-         AND ($1::timestamptz IS NULL OR p."createdAt" >= $1)
-         AND ($2::timestamptz IS NULL OR p."createdAt" <= $2)
-       GROUP BY DATE(p."createdAt" AT TIME ZONE 'Asia/Dhaka')
+         AND ($1::timestamptz IS NULL OR (p."createdAt" AT TIME ZONE 'UTC') >= $1)
+         AND ($2::timestamptz IS NULL OR (p."createdAt" AT TIME ZONE 'UTC') <= $2)
+       GROUP BY ((p."createdAt" AT TIME ZONE 'UTC') AT TIME ZONE 'Asia/Dhaka')::date
        ORDER BY date ASC`,
       start,
       end,
@@ -91,42 +96,59 @@ export class AnalyticsService {
     if (cached) return cached;
 
     const { start, end } = this.getDateRange(startDate, endDate);
-    type CountRow = { count: string };
-    type SessionsRow = { sessionId: string; cnt: string };
+    type KpiRow = {
+      pageViews: string;
+      uniqueVisitors: string;
+      sessions: string;
+      bounceSessions: string;
+    };
 
-    const [pageViews, visitors, sessionsRaw] = await Promise.all([
-      this.prisma.$queryRawUnsafe<CountRow[]>(
-        `SELECT COUNT(*)::text AS count FROM "PageView"
-         WHERE ($1::timestamptz IS NULL OR "timestamp" >= $1)
-           AND ($2::timestamptz IS NULL OR "timestamp" <= $2)`,
-        start,
-        end,
-      ),
-      this.prisma.$queryRawUnsafe<CountRow[]>(
-        `SELECT COUNT(DISTINCT "sessionId")::text AS count FROM "PageView"
-         WHERE "sessionId" IS NOT NULL
-           AND ($1::timestamptz IS NULL OR "timestamp" >= $1)
-           AND ($2::timestamptz IS NULL OR "timestamp" <= $2)`,
-        start,
-        end,
-      ),
-      this.prisma.$queryRawUnsafe<SessionsRow[]>(
-        `SELECT "sessionId", COUNT(*)::text AS cnt FROM "PageView"
-         WHERE "sessionId" IS NOT NULL
-           AND ($1::timestamptz IS NULL OR "timestamp" >= $1)
-           AND ($2::timestamptz IS NULL OR "timestamp" <= $2)
-         GROUP BY "sessionId"`,
-        start,
-        end,
-      ),
-    ]);
+    // One query instead of three (the third used to ship every
+    // (sessionId, count) group to JS just to count single-view sessions).
+    // Semantics are identical to the three-query version, proven old-vs-new
+    // on fixture data across null/start-only/end-only/empty/inverted ranges:
+    //   pageViews      = SUM(cnt) over all groups, NULL-session group
+    //                    included (COALESCE covers the empty range);
+    //   uniqueVisitors = sessions = number of non-NULL session groups
+    //                    (COUNT(DISTINCT "sessionId") counts exactly those);
+    //   bounceSessions = non-NULL groups with cnt = 1.
+    // "timestamp" is `timestamp without time zone` storing UTC wall time
+    // (Prisma convention). The old predicate pinned each row to UTC —
+    // ("timestamp" AT TIME ZONE 'UTC') >= $1 — which is the same comparison
+    // as "timestamp" >= ($1 AT TIME ZONE 'UTC') (the bound's UTC wall time),
+    // but the row-side expression cannot use the
+    // (tenant_id, "timestamp", "sessionId") index, so every call seq-scanned
+    // PageView. Converting the bound instead keeps the identical instant
+    // comparison and lets the planner range-scan that index (EXPLAIN-proven:
+    // parallel seq scan -> index-only scan). Tenant scoping is unchanged:
+    // no tenant predicate in SQL, RLS via app.tenant_id is the boundary,
+    // exactly as before.
+    const rows = await this.prisma.$queryRawUnsafe<KpiRow[]>(
+      `SELECT COALESCE(SUM(cnt), 0)::text AS "pageViews",
+              COUNT(*) FILTER (WHERE "sessionId" IS NOT NULL)::text
+                AS "uniqueVisitors",
+              COUNT(*) FILTER (WHERE "sessionId" IS NOT NULL)::text
+                AS sessions,
+              COUNT(*) FILTER (
+                WHERE "sessionId" IS NOT NULL AND cnt = 1
+              )::text AS "bounceSessions"
+       FROM (
+         SELECT "sessionId", COUNT(*) AS cnt
+         FROM "PageView"
+         WHERE ($1::timestamptz IS NULL
+                OR "timestamp" >= ($1::timestamptz AT TIME ZONE 'UTC'))
+           AND ($2::timestamptz IS NULL
+                OR "timestamp" <= ($2::timestamptz AT TIME ZONE 'UTC'))
+         GROUP BY "sessionId"
+       ) per_session`,
+      start,
+      end,
+    );
 
-    const pv = Number(pageViews[0]?.count || 0);
-    const uv = Number(visitors[0]?.count || 0);
-    const sessions = sessionsRaw.length;
-    const bounceSessions = sessionsRaw.filter(
-      (s) => Number(s.cnt) === 1,
-    ).length;
+    const pv = Number(rows[0]?.pageViews || 0);
+    const uv = Number(rows[0]?.uniqueVisitors || 0);
+    const sessions = Number(rows[0]?.sessions || 0);
+    const bounceSessions = Number(rows[0]?.bounceSessions || 0);
     const bounceRate =
       sessions > 0 ? Math.round((bounceSessions / sessions) * 10000) / 100 : 0;
     const pagesPerSession =
@@ -152,8 +174,8 @@ export class AnalyticsService {
     const rows = await this.prisma.$queryRawUnsafe<Row[]>(
       `SELECT COALESCE("source", 'direct') AS source, COUNT(*)::text AS visits
        FROM "PageView"
-       WHERE ($1::timestamptz IS NULL OR "timestamp" >= $1)
-         AND ($2::timestamptz IS NULL OR "timestamp" <= $2)
+       WHERE ($1::timestamptz IS NULL OR ("timestamp" AT TIME ZONE 'UTC') >= $1)
+         AND ($2::timestamptz IS NULL OR ("timestamp" AT TIME ZONE 'UTC') <= $2)
        GROUP BY "source"
        ORDER BY visits DESC`,
       start,
@@ -191,11 +213,23 @@ export class AnalyticsService {
     return filter;
   }
 
+  /**
+   * Resolve the [start, end] instants for the raw-SQL range predicates
+   * ($1/$2, NULL = unbounded on that side). Each bound comes from its OWN
+   * argument's Dhaka day: start = start of startDate's day, end = end of
+   * endDate's day — same semantics as DashboardService.getDateRange and
+   * dateFilter above.
+   *
+   * Before (bug, fixed 2026-12-08): both bounds were taken from
+   * dhakaDayRange(startDate), so a multi-day range was truncated to the
+   * start day only, and an end-only range got end = null (no upper bound
+   * at all). Reported numbers for multi-day/end-only ranges therefore
+   * change with this fix — intended. Same-day and start-only ranges are
+   * unchanged.
+   */
   private getDateRange(startDate?: string, endDate?: string) {
-    const { start, end } = dhakaDayRange(startDate || '');
-    return {
-      start: startDate ? start : null,
-      end: endDate ? end : null,
-    };
+    const start = startDate ? dhakaDayRange(startDate).start : null;
+    const end = endDate ? dhakaDayRange(endDate).end : null;
+    return { start, end };
   }
 }

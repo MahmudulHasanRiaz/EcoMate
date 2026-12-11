@@ -1,5 +1,8 @@
-import { Injectable, Logger, OnModuleInit, OnModuleDestroy } from '@nestjs/common';
+import { runPerTenant } from '../tenancy/tenant-job';
+import { TenantRegistryService } from '../tenancy/tenant-registry.service';
+import { Injectable, Optional, Logger, OnModuleInit, OnModuleDestroy } from '@nestjs/common';
 import { PrismaService } from '../prisma/prisma.service';
+import { schedulersEnabled } from '../common/worker-mode';
 import { WebhookAttemptOutcome, WebhookAttemptStage } from '@prisma/client';
 
 const RETENTION_DAYS = 30;
@@ -39,9 +42,23 @@ export class WebhookAttemptService implements OnModuleInit, OnModuleDestroy {
   private readonly CLEANUP_INTERVAL_MS = 24 * 60 * 60 * 1000; // every 24 hours
   private cleanupTimer: ReturnType<typeof setInterval> | null = null;
 
-  constructor(private readonly prisma: PrismaService) {}
+  constructor(
+    private readonly prisma: PrismaService,
+    @Optional()
+    private readonly tenantRegistry?: TenantRegistryService,
+  ) {}
 
   onModuleInit() {
+    // Worker split (WORKER_MODE): the retention cleanup sweep is scheduler
+    // work — the api process owns it. In `worker` mode this process only
+    // consumes jobs. (The sweep is idempotent, so this is about single
+    // ownership, not correctness.)
+    if (!schedulersEnabled()) {
+      this.logger.log(
+        'Webhook attempt cleanup skipped (WORKER_MODE=worker — api owns scheduling)',
+      );
+      return;
+    }
     // First cleanup after 1 hour (gives system time to start)
     setTimeout(() => this.runCleanup(), 3600_000);
     this.cleanupTimer = setInterval(() => this.runCleanup(), this.CLEANUP_INTERVAL_MS);
@@ -215,7 +232,7 @@ export class WebhookAttemptService implements OnModuleInit, OnModuleDestroy {
   }
 
   async getAttemptDetail(id: string): Promise<unknown> {
-    return this.prisma.webhookAttempt.findUnique({
+    return this.prisma.webhookAttempt.findFirst({
       where: { id },
       select: {
         id: true,
@@ -245,14 +262,18 @@ export class WebhookAttemptService implements OnModuleInit, OnModuleDestroy {
   async cleanupOldAttempts(): Promise<number> {
     const cutoff = new Date();
     cutoff.setDate(cutoff.getDate() - RETENTION_DAYS);
+    let total = 0;
 
-    const result = await this.prisma.webhookAttempt.deleteMany({
-      where: { receivedAt: { lt: cutoff } },
+    await runPerTenant(this.tenantRegistry, async () => {
+      const result = await this.prisma.webhookAttempt.deleteMany({
+        where: { receivedAt: { lt: cutoff } },
+      });
+      total += result.count;
     });
 
-    if (result.count > 0) {
-      this.logger.log(`Cleaned up ${result.count} webhook attempts older than ${RETENTION_DAYS} days`);
+    if (total > 0) {
+      this.logger.log(`Cleaned up ${total} webhook attempts older than ${RETENTION_DAYS} days`);
     }
-    return result.count;
+    return total;
   }
 }

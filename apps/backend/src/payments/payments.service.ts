@@ -23,6 +23,10 @@ import {
   resolvePaymentAccountId,
 } from './payment-account';
 import { PaymentJournalService } from '../accounting/payment-journal.service';
+import { FeatureFlagsService } from '@ecomate/feature-flags';
+import { gatewayFeatureFor } from '../gateways/gateway-feature';
+import { ModuleRef } from '@nestjs/core';
+import { notifyBridgePaymentVerdict } from '../stores/bridge-notify';
 
 @Injectable()
 export class PaymentsService {
@@ -38,6 +42,10 @@ export class PaymentsService {
     // Phase 2 — auto-journal for recorded receipts. Optional for the same
     // reason: unwired (unit tests) simply posts nothing.
     @Optional() private readonly paymentJournal?: PaymentJournalService,
+    // Packaging entitlement (gateway_manual/_cod/per-provider API).
+    // Global in production; optional for unit constructions.
+    @Optional() private readonly featureFlags?: FeatureFlagsService,
+    @Optional() private readonly moduleRef?: ModuleRef,
   ) {}
 
   /**
@@ -79,7 +87,7 @@ export class PaymentsService {
     orderNumber?: string;
   }) {
     const page = query.page || 1;
-    const perPage = query.perPage || 10;
+    const perPage = Math.min(100, Math.max(1, Math.floor(query.perPage ?? 10) || 10));
     const where: any = {};
     if (query.gatewayCode) where.gatewayCode = query.gatewayCode;
     // D-C actuals-only ledger: legacy cash/UNPAID placeholders are
@@ -88,7 +96,7 @@ export class PaymentsService {
     if (query.status) where.status = query.status;
     else where.status = { not: PaymentStatus.VOID };
     if (query.orderNumber) {
-      const order = await this.prisma.order.findUnique({
+      const order = await this.prisma.order.findFirst({
         where: { displayId: query.orderNumber },
         select: { id: true },
       });
@@ -197,7 +205,7 @@ export class PaymentsService {
         orderId,
       );
 
-      const order = await tx.order.findUniqueOrThrow({
+      const order = await tx.order.findFirstOrThrow({
         where: { id: orderId },
         include: { payments: true },
       });
@@ -262,6 +270,23 @@ export class PaymentsService {
         gateway = null;
       }
       const isManual = !gateway || gateway.type === 'manual';
+      // Packaging gate: recording a NEW payment on a gateway the tenant
+      // is not entitled to fails closed. Corrections/refunds (negative
+      // amounts) stay allowed so history can always be settled.
+      if (this.featureFlags && paymentAmount > 0) {
+        const feature = gatewayFeatureFor({
+          code: (gateway as any)?.code ?? dto.gatewayCode,
+          type: gateway?.type,
+        });
+        if (!this.featureFlags.canUse(feature)) {
+          throw new ForbiddenException({
+            statusCode: 403,
+            code: 'FEATURE_NOT_INCLUDED',
+            feature,
+            message: `Feature "${feature}" is not included in your plan`,
+          });
+        }
+      }
 
       // Part 3: stamp the gateway's mapped settlement account unless the
       // client supplied an eligible one. A supplied-but-ineligible id 400s.
@@ -366,7 +391,7 @@ export class PaymentsService {
 
   async verify(id: string, dto: VerifyPaymentDto, userId: string) {
     const updated = await this.prisma.$transaction(async (tx) => {
-      const payment = await tx.payment.findUnique({ where: { id } });
+      const payment = await tx.payment.findFirst({ where: { id } });
       if (!payment) throw new NotFoundException('Payment not found');
 
       // VOID rows are terminal (D-C actuals-only ledger placeholders) — they
@@ -423,7 +448,7 @@ export class PaymentsService {
         _sum: { amount: true },
       });
       const totalPaid = Number(paidAgg._sum.amount || 0);
-      const orderData = await tx.order.findUnique({
+      const orderData = await tx.order.findFirst({
         where: { id: payment.orderId },
         select: { total: true, customerId: true },
       });
@@ -478,6 +503,13 @@ export class PaymentsService {
     // Phase 2: a payment becoming RECORDED (PENDING→PAID) posts its journal
     // here; a posted payment that stops being PAID gets a compensating entry on
     // its own accounts (append-only — the original entry is never deleted).
+    // Bridge extension §3: manual-payment verdict sync-back to the
+    // origin custom store (no-op for non-bridge orders).
+    notifyBridgePaymentVerdict(
+      this.moduleRef,
+      updated.orderId,
+      dto.status === PaymentStatus.PAID ? 'paid' : 'rejected',
+    );
     if (updated.status === PaymentStatus.PAID) {
       await this.paymentJournal?.tryPostOrderPayment(updated.id);
     } else {

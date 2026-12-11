@@ -1,5 +1,6 @@
 import { useEffect, useState } from 'react'
 import { Download, FileText, Trash2 } from 'lucide-react'
+import { toast } from 'sonner'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { Label } from '@/components/ui/label'
@@ -8,7 +9,12 @@ import {
   Dialog, DialogContent, DialogHeader, DialogTitle,
 } from '@/components/ui/dialog'
 import { ConfirmDialog } from '@/components/confirm-dialog'
-import { careersApi, NEXT_APPLICATION_STATUSES, type JobApplicationResponse } from '../api'
+import {
+  applicationStatusLabel,
+  careersApi,
+  NEXT_APPLICATION_STATUSES,
+  type JobApplicationResponse,
+} from '../api'
 import { useDeleteCvMutation, useUpdateApplicationMutation } from '../hooks'
 
 const STATUS_BADGE: Record<JobApplicationResponse['status'], string> = {
@@ -67,6 +73,8 @@ export function ApplicationDetailDialog({ application, onOpenChange }: Props) {
       a.click()
       a.remove()
       URL.revokeObjectURL(url)
+    } catch {
+      toast.error('Could not download CV. Please try again.')
     } finally {
       setDownloading(false)
     }
@@ -92,7 +100,7 @@ export function ApplicationDetailDialog({ application, onOpenChange }: Props) {
                         : 'bg-muted text-muted-foreground'
                     }`}
                   >
-                    {step}
+                    {applicationStatusLabel(step)}
                   </div>
                   {i < WORKFLOW_STEPS.length - 1 && <div className="h-px w-2 bg-border" />}
                 </div>
@@ -100,7 +108,7 @@ export function ApplicationDetailDialog({ application, onOpenChange }: Props) {
             </div>
             <div className="mt-2 flex items-center gap-2">
               <span className="text-sm text-muted-foreground">Current status:</span>
-              <Badge className={STATUS_BADGE[application.status]}>{application.status}</Badge>
+              <Badge className={STATUS_BADGE[application.status]}>{applicationStatusLabel(application.status)}</Badge>
               {application.reviewedAt && (
                 <span className="text-xs text-muted-foreground">
                   Last updated {formatDateTime(application.reviewedAt)}
@@ -197,7 +205,7 @@ export function ApplicationDetailDialog({ application, onOpenChange }: Props) {
                   disabled={updateMut.isPending}
                   onClick={() => updateMut.mutate({ id: application.id, dto: { status } })}
                 >
-                  {status === 'REJECTED' ? 'Reject' : `Move to ${status}`}
+                  {status === 'REJECTED' ? 'Reject' : `Move to ${applicationStatusLabel(status)}`}
                 </Button>
               ))}
             </div>

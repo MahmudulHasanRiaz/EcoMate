@@ -27,6 +27,7 @@ import apiClient from '@/lib/api-client';
 import { useRouter } from 'next/navigation';
 import { formatPrice } from '@/lib/utils';
 import { useStorefrontConfig } from '@/context/StorefrontConfigContext';
+import { hasPlanFeature } from '@/lib/api/storefront-config';
 
 interface OrderItem {
   id: string;
@@ -312,7 +313,11 @@ export default function OrdersPage() {
     setExpandedNotes(prev => ({ ...prev, [idx]: !prev[idx] }));
   };
 
+  // Public order tracking is a licence add-on (storefront_order_tracking).
+  const canTrackOrders = hasPlanFeature(config, 'storefront_order_tracking');
+
   const performSearch = async (num: string) => {
+    if (!canTrackOrders) return;
     let trimmed = num.trim();
     if (trimmed.startsWith('#')) {
       trimmed = trimmed.substring(1).trim();
@@ -386,6 +391,20 @@ export default function OrdersPage() {
   const courierMeta = courierKey ? COURIER_INFO[courierKey] : null;
   const courierDisplayName = courierMeta?.name || order?.shipment?.courier || 'Courier Assigned';
   const hasCourier = Boolean(order?.shipment?.courier || order?.shipment?.trackingCode);
+
+  if (!canTrackOrders) {
+    return (
+      <div className="bg-[#f8f9fa] min-h-screen pb-12 font-sans text-gray-800">
+        <div className="max-w-3xl mx-auto px-4 py-16 text-center">
+          <h1 className="text-xl md:text-2xl font-bold text-gray-900 tracking-tight">Track Your Order</h1>
+          <p className="text-sm text-gray-500 mt-2">
+            Online order tracking is not available for this store.
+            {supportPhone ? ` Please call ${supportPhone} for delivery updates.` : ''}
+          </p>
+        </div>
+      </div>
+    );
+  }
 
   return (
     <div className="bg-[#f8f9fa] min-h-screen pb-12 font-sans text-gray-800">

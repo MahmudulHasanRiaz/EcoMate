@@ -1,5 +1,6 @@
 import { Test, TestingModule } from '@nestjs/testing';
-import { INestApplication, ValidationPipe, BadRequestException } from '@nestjs/common';
+import { ValidationPipe, BadRequestException } from '@nestjs/common';
+import { FastifyAdapter, NestFastifyApplication } from '@nestjs/platform-fastify';
 import request from 'supertest';
 import { HrPaymentsController } from '../hr-payments.controller';
 import { HrPaymentsService } from '../hr-payments.service';
@@ -14,7 +15,7 @@ import { HrPaymentsService } from '../hr-payments.service';
  * service unit tests bypass), with the same pipe configuration as app.module.ts.
  */
 describe('HrPaymentsController — payslip id comes from the path, not the body', () => {
-  let app: INestApplication;
+  let app: NestFastifyApplication;
   const createPayment = jest.fn();
 
   beforeEach(async () => {
@@ -33,11 +34,16 @@ describe('HrPaymentsController — payslip id comes from the path, not the body'
       ],
     }).compile();
 
-    app = moduleRef.createNestApplication();
+    // Fastify explicitly: the default adapter is Express, which is no
+    // longer a dependency (runtime is NestJS-on-Fastify everywhere).
+    app = moduleRef.createNestApplication<NestFastifyApplication>(
+      new FastifyAdapter(),
+    );
     app.useGlobalPipes(
       new ValidationPipe({ transform: true, whitelist: true }),
     );
     await app.init();
+    await app.getHttpAdapter().getInstance().ready();
   });
 
   afterEach(async () => {

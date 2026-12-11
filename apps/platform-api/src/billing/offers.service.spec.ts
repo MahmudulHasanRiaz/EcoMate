@@ -1,0 +1,185 @@
+import { OffersService } from './offers.service';
+
+function makeService() {
+  const coupons: any[] = [];
+  const redemptions: any[] = [];
+  const invoices: any = {
+    'inv-1': {
+      id: 'inv-1',
+      tenantId: 'tenant-1',
+      status: 'OPEN',
+      subtotal: 2000,
+      discount: 0,
+      total: 2000,
+      subscription: { planVersion: { planId: 'plan-growth' } },
+    },
+  };
+  const prisma: any = {
+    coupon: {
+      findUnique: jest.fn(async ({ where }: any) =>
+        coupons.find((c) => c.code === where.code) ?? null,
+      ),
+      findMany: jest.fn(async () => coupons),
+      create: jest.fn(async ({ data }: any) => {
+        const row = { id: `cp-${coupons.length + 1}`, redeemedCount: 0, ...data };
+        coupons.push(row);
+        return row;
+      }),
+      update: jest.fn(async ({ where, data }: any) => {
+        const row = coupons.find((c) => c.id === where.id);
+        if (data.redeemedCount?.increment) row.redeemedCount += data.redeemedCount.increment;
+        return row;
+      }),
+    },
+    couponRedemption: {
+      findUnique: jest.fn(async ({ where }: any) =>
+        redemptions.find(
+          (r) =>
+            r.couponId === where.couponId_tenantId.couponId &&
+            r.tenantId === where.couponId_tenantId.tenantId,
+        ) ?? null,
+      ),
+      create: jest.fn(async ({ data }: any) => {
+        const row = { id: `red-${redemptions.length + 1}`, ...data };
+        redemptions.push(row);
+        return row;
+      }),
+    },
+    invoice: {
+      findUnique: jest.fn(async ({ where }: any) => invoices[where.id] ?? null),
+    },
+    $transaction: jest.fn(async (fn: any) => fn(prisma)),
+  };
+  const audit: any = { record: jest.fn().mockResolvedValue(undefined) };
+  const invoiceService: any = {
+    applyDiscount: jest.fn(async (invoiceId: string, discount: number) => {
+      const invoice = invoices[invoiceId];
+      invoice.discount = discount;
+      invoice.total = Number(invoice.subtotal) - discount;
+      return invoice;
+    }),
+  };
+  return {
+    prisma,
+    audit,
+    invoiceService,
+    coupons,
+    redemptions,
+    service: new OffersService(prisma, audit, invoiceService),
+  };
+}
+
+describe('OffersService (F3)', () => {
+  it('creates a coupon code offer', async () => {
+    const { service, coupons } = makeService();
+    const offer = await service.createOffer(
+      { kind: 'coupon', code: 'welcome10', type: 'PERCENT', value: 10 },
+      'op-1',
+    );
+    expect(offer.code).toBe('WELCOME10');
+    expect(offer.duration).toBe('ONCE');
+    expect(coupons).toHaveLength(1);
+  });
+
+  it('creates a flat discount campaign (FIXED, time-limited)', async () => {
+    const { service } = makeService();
+    const offer = await service.createOffer({
+      kind: 'flat_campaign',
+      code: 'FLAT500',
+      type: 'FIXED',
+      value: 500,
+      expiresAt: new Date(Date.now() + 7 * 86_400_000),
+      planIds: ['plan-growth'],
+    });
+    expect(offer.type).toBe('FIXED');
+    expect(offer.value).toBe(500);
+    expect(offer.expiresAt).not.toBeNull();
+  });
+
+  it('a flat campaign without an expiry is rejected', async () => {
+    const { service } = makeService();
+    await expect(
+      service.createOffer({ kind: 'flat_campaign', code: 'FLAT500', type: 'FIXED', value: 500 }),
+    ).rejects.toThrow('needs an expiry date');
+  });
+
+  it('creates a free-months offer as a 100% MONTHS coupon', async () => {
+    const { service } = makeService();
+    const offer = await service.createOffer({
+      kind: 'free_months',
+      code: 'FREEMONTH',
+      type: 'PERCENT',
+      value: 100,
+      durationMonths: 2,
+    });
+    expect(offer.duration).toBe('MONTHS');
+    expect(offer.durationMonths).toBe(2);
+  });
+
+  it('a free-months offer must be 100% with a month count', async () => {
+    const { service } = makeService();
+    await expect(
+      service.createOffer({ kind: 'free_months', code: 'X', type: 'PERCENT', value: 50, durationMonths: 1 }),
+    ).rejects.toThrow('100% PERCENT coupon');
+    await expect(
+      service.createOffer({ kind: 'free_months', code: 'X', type: 'PERCENT', value: 100 }),
+    ).rejects.toThrow('durationMonths between 1 and 120');
+  });
+
+  it('duplicate codes are a 409', async () => {
+    const { service } = makeService();
+    await service.createOffer({ kind: 'coupon', code: 'DUP', type: 'FIXED', value: 100 });
+    await expect(
+      service.createOffer({ kind: 'coupon', code: 'dup', type: 'FIXED', value: 100 }),
+    ).rejects.toThrow('already exists');
+  });
+
+  it('redeems a percent offer against an open invoice', async () => {
+    const { service, redemptions } = makeService();
+    await service.createOffer({ kind: 'coupon', code: 'SAVE10', type: 'PERCENT', value: 10 });
+    const result = await service.applyToInvoice('inv-1', 'save10', 'op-1');
+    expect(result.discount).toBe(200);
+    expect(result.invoice.total).toBe(1800);
+    expect(redemptions).toHaveLength(1);
+  });
+
+  it('a fixed offer caps at the subtotal, and a second redemption is a 409', async () => {
+    const { service } = makeService();
+    await service.createOffer({ kind: 'coupon', code: 'BIG', type: 'FIXED', value: 99999 });
+    const result = await service.applyToInvoice('inv-1', 'BIG');
+    expect(result.discount).toBe(2000);
+    await expect(service.applyToInvoice('inv-1', 'BIG')).rejects.toThrow(
+      'already redeemed',
+    );
+  });
+
+  it('expired, inactive and plan-mismatched offers are rejected', async () => {
+    const { service, coupons } = makeService();
+    await service.createOffer({
+      kind: 'promo',
+      code: 'PLANONLY',
+      type: 'FIXED',
+      value: 100,
+      expiresAt: new Date(Date.now() + 86_400_000),
+      planIds: ['plan-scale'],
+    });
+    await expect(service.applyToInvoice('inv-1', 'PLANONLY')).rejects.toThrow(
+      'does not apply to this plan',
+    );
+    await expect(service.applyToInvoice('inv-1', 'NOPE')).rejects.toThrow(
+      'Offer code not found',
+    );
+    // Expired: move the stored row's expiry into the past.
+    coupons[0].expiresAt = new Date(Date.now() - 1000);
+    coupons[0].planIds = [];
+    await expect(service.applyToInvoice('inv-1', 'PLANONLY')).rejects.toThrow(
+      'has expired',
+    );
+    // Inactive.
+    coupons[0].expiresAt = new Date(Date.now() + 86_400_000);
+    coupons[0].isActive = false;
+    await expect(service.applyToInvoice('inv-1', 'PLANONLY')).rejects.toThrow(
+      'not active',
+    );
+  });
+});

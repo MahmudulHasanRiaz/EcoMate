@@ -25,7 +25,7 @@ export async function assertEligibleAssetAccount(
   accountId: string,
   label = 'Account',
 ): Promise<EligibleAccount> {
-  const account = await db.account.findUnique({
+  const account = await db.account.findFirst({
     where: { id: accountId },
     select: {
       id: true,
@@ -181,8 +181,8 @@ export async function findConfiguredGateway(
   db: any,
   gatewayCode: string,
 ): Promise<ConfiguredGateway | null> {
-  if (!db?.paymentGateway?.findUnique) return null;
-  return db.paymentGateway.findUnique({
+  if (!db?.paymentGateway?.findFirst) return null;
+  return db.paymentGateway.findFirst({
     where: { code: gatewayCode },
     select: CONFIGURED_GATEWAY_SELECT,
   });
@@ -201,7 +201,7 @@ export async function requireConfiguredGateway(
   if (!gatewayCode || !String(gatewayCode).trim()) {
     throw new BadRequestException('Payment gateway is required');
   }
-  if (!db?.paymentGateway?.findUnique) return null;
+  if (!db?.paymentGateway?.findFirst) return null;
   const gateway = await findConfiguredGateway(db, gatewayCode);
   if (!gateway) {
     throw new BadRequestException(
@@ -236,7 +236,7 @@ export async function resolveGatewayAccountId(
   db: any,
   gatewayCode: string,
 ): Promise<string | null> {
-  if (!db?.paymentGateway?.findUnique) return null;
+  if (!db?.paymentGateway?.findFirst) return null;
   const exact = await findConfiguredGateway(db, gatewayCode);
   if (exact) return exact.accountId;
   if (!gatewayCode) return null;
@@ -326,11 +326,11 @@ export async function ensureGatewaySettlementAccount(
   gateway: { id: string; code: string; name: string; accountId?: string | null },
 ): Promise<{ accountId: string | null; created: boolean; mapped: boolean }> {
   const current = gateway.accountId ?? null;
-  if (!db?.account?.findUnique || !db?.paymentGateway?.update) {
+  if (!db?.account?.findFirst || !db?.paymentGateway?.update) {
     return { accountId: current, created: false, mapped: false };
   }
   const spec = gatewaySettlementAccountSpec(gateway);
-  let account = await db.account.findUnique({ where: { code: spec.code } });
+  let account = await db.account.findFirst({ where: { code: spec.code } });
   let created = false;
   if (!account) {
     try {
@@ -349,7 +349,7 @@ export async function ensureGatewaySettlementAccount(
     } catch (e: any) {
       // Unique-code race (concurrent bootstrap): re-read and continue.
       if (e?.code !== 'P2002') throw e;
-      account = await db.account.findUnique({ where: { code: spec.code } });
+      account = await db.account.findFirst({ where: { code: spec.code } });
       if (!account) throw e;
     }
   }

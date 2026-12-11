@@ -1,50 +1,169 @@
+import { Link, useLocation } from '@tanstack/react-router'
+import { Bookmark, Plug, Settings, TrendingUp, Zap } from 'lucide-react'
 import { useLayout } from '@/context/layout-provider'
 import { usePanel } from '@/context/panel-provider'
-import { Sidebar, SidebarContent, SidebarFooter, SidebarHeader, SidebarRail } from '@/components/ui/sidebar'
+import {
+  Sidebar,
+  SidebarContent,
+  SidebarFooter,
+  SidebarHeader,
+  SidebarMenu,
+  SidebarMenuButton,
+  SidebarMenuItem,
+  useSidebar,
+} from '@/components/ui/sidebar'
+import {
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuItem,
+  DropdownMenuLabel,
+  DropdownMenuSeparator,
+  DropdownMenuTrigger,
+} from '@/components/ui/dropdown-menu'
 import { sidebarData } from './data/sidebar-data'
 import { NavGroup } from './nav-group'
-import { NavUser } from './nav-user'
 import { TeamSwitcher } from './team-switcher'
-import { useLicenseStore } from '@/stores/license-store'
+import { useEntitlementsStore } from '@/stores/entitlements-store'
 import { useAuthStore } from '@/stores/auth-store'
 import { filterNavItems } from './data/sidebar-filter'
 
 const EMPTY_PERMISSIONS: string[] = []
 
+const INBOX_SETTINGS_LINKS = [
+  { title: 'Channels', url: '/inbox/channels', icon: Plug },
+  { title: 'Saved Replies', url: '/inbox/saved-replies', icon: Bookmark },
+  { title: 'Auto Replies', url: '/inbox/auto-replies', icon: Zap },
+  {
+    title: 'Analytics & Performance',
+    url: '/inbox/performance',
+    icon: TrendingUp,
+  },
+] as const
+
+function InboxSettingsGear() {
+  const { setOpenMobile } = useSidebar()
+  const href = useLocation({ select: (location) => location.href })
+  const isActive = INBOX_SETTINGS_LINKS.some((link) =>
+    href.startsWith(link.url),
+  )
+  return (
+    <SidebarMenu>
+      <SidebarMenuItem>
+        <DropdownMenu>
+          <DropdownMenuTrigger asChild>
+            <SidebarMenuButton
+              tooltip='Inbox settings'
+              isActive={isActive}
+              aria-haspopup='menu'
+              aria-label='Inbox settings'
+              className='nav-item group h-[30px] px-2 text-[12.5px] font-medium rounded-md gap-2'
+            >
+              <span className='nav-chip' aria-hidden>
+                <Settings className='size-3.5' />
+              </span>
+              <span className='min-w-0 flex-1 truncate font-medium leading-tight'>
+                Settings
+              </span>
+            </SidebarMenuButton>
+          </DropdownMenuTrigger>
+          <DropdownMenuContent
+            side='right'
+            align='end'
+            sideOffset={6}
+            className='rounded-[6px] border border-border/80 shadow-xl bg-popover/95 backdrop-blur-md min-w-[220px] p-1'
+          >
+            <DropdownMenuLabel className='px-2.5 py-1.5 text-[11px] font-semibold text-muted-foreground uppercase tracking-wider'>
+              Inbox settings
+            </DropdownMenuLabel>
+            <DropdownMenuSeparator className='bg-border/60 my-1' />
+            <div className='space-y-0.5'>
+              {INBOX_SETTINGS_LINKS.map((link) => (
+                <DropdownMenuItem
+                  key={link.url}
+                  asChild
+                  className='focus:bg-surface-raised rounded-md'
+                >
+                  <Link
+                    to={link.url}
+                    onClick={() => setOpenMobile(false)}
+                    className='flex items-center gap-2 px-2.5 py-1.5 text-xs font-medium rounded-md transition-colors text-muted-foreground hover:text-foreground hover:bg-surface-raised'
+                  >
+                    <span className='nav-chip' aria-hidden>
+                      <link.icon className='size-3' />
+                    </span>
+                    <span className='min-w-0 flex-1 truncate'>
+                      {link.title}
+                    </span>
+                  </Link>
+                </DropdownMenuItem>
+              ))}
+            </div>
+          </DropdownMenuContent>
+        </DropdownMenu>
+      </SidebarMenuItem>
+    </SidebarMenu>
+  )
+}
+
 export function AppSidebar() {
   const { collapsible, variant } = useLayout()
   const { activePanel } = usePanel()
-  const features = useLicenseStore((s) => s.features)
-  const permissions = useAuthStore((s) => s.auth.user?.permissions) ?? EMPTY_PERMISSIONS
+  const features = useEntitlementsStore((s) => s.features)
+  const permissions =
+    useAuthStore((s) => s.auth.user?.permissions) ?? EMPTY_PERMISSIONS
 
   const mainGroups = sidebarData.navGroups
-    .filter((g) => g.title !== 'Secondary' && (!g.panel || g.panel === activePanel))
+    .filter(
+      (g) => g.title !== 'Secondary' && (!g.panel || g.panel === activePanel),
+    )
     .map((g) => ({ ...g, items: filterNavItems(g.items, features, permissions) }))
     .filter((g) => g.items.length > 0)
 
-  const secondaryGroup = sidebarData.navGroups.find((g) => g.title === 'Secondary')
-  const footerItems = secondaryGroup?.items.filter(
-    (item) => !item.panel || item.panel === activePanel
+  const secondaryGroup = sidebarData.navGroups.find(
+    (g) => g.title === 'Secondary',
   )
-  const filteredFooter = footerItems ? filterNavItems(footerItems, features, permissions) : []
+  const footerItems = secondaryGroup?.items.filter(
+    (item) => !item.panel || item.panel === activePanel,
+  )
+  const filteredFooter = footerItems
+    ? filterNavItems(footerItems, features, permissions)
+    : []
+  const role = useAuthStore((s) => s.auth.user?.role)
+  // '*' (Special Custom Plan) opens every feature — a direct includes()
+  // here hid the inbox gear from wildcard tenants. Admin/superadmin
+  // align with the team switcher (role or view_inbox permission).
+  const showInboxGear =
+    activePanel === 'inbox' &&
+    (features.includes('*') || features.includes('admin_unified_inbox')) &&
+    (role === 'superadmin' || role === 'admin' || permissions.includes('view_inbox'))
 
   return (
     <Sidebar collapsible={collapsible} variant={variant}>
       <SidebarHeader>
         <TeamSwitcher />
       </SidebarHeader>
-      <SidebarContent className="sidebar-fade">
-        {mainGroups.map((props, idx) => (
-          <NavGroup key={props.title || props.panel || idx} {...props} />
-        ))}
+      <SidebarContent>
+        {/* No scroll-fade mask here: the old `sidebar-fade` sticky
+            gradient pseudo-elements permanently overlaid the top and
+            bottom 1.25rem of the nav, making the first/last items look
+            clipped. The content scrolls (overflow-y-auto) between the
+            pinned header/footer instead. */}
+        <nav aria-label='Primary' className='min-h-0 pb-3'>
+          {mainGroups.map((props, idx) => (
+            <NavGroup key={props.title || props.panel || idx} {...props} />
+          ))}
+        </nav>
       </SidebarContent>
-      <SidebarFooter>
-        {filteredFooter.length > 0 && (
-          <NavGroup title='' items={filteredFooter} />
-        )}
-        <NavUser user={sidebarData.user} />
-      </SidebarFooter>
-      <SidebarRail />
+      {(filteredFooter.length > 0 || showInboxGear) && (
+        <SidebarFooter>
+          {filteredFooter.length > 0 && (
+            <NavGroup title='' items={filteredFooter} />
+          )}
+          {showInboxGear && <InboxSettingsGear />}
+        </SidebarFooter>
+      )}
+      {/* No SidebarRail: it rendered a second "Toggle Sidebar" button
+          alongside the header trigger (live audit duplicate-toggle). */}
     </Sidebar>
   )
 }

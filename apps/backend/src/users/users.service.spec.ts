@@ -1,35 +1,24 @@
+// Identity collapse (2026-12-07): the tenant DB stores no password and
+// no role. Role comes from central org membership (read back via the
+// bulk/single internal calls) and is an INPUT to create/update. Passwords
+// live on the central user only — no bcrypt, no tenant BA rows, no
+// refresh-token purge anywhere in this service.
 import { Test, TestingModule } from '@nestjs/testing';
-import { NotFoundException, ConflictException } from '@nestjs/common';
+import {
+  BadRequestException,
+  ConflictException,
+  ForbiddenException,
+  NotFoundException,
+} from '@nestjs/common';
 import { UsersService } from './users.service';
 import { PrismaService } from '../prisma/prisma.service';
-import { UserRole } from '@prisma/client';
+import { CentralAuthClient } from '../auth/central-auth.client';
+import { FeatureFlagsService } from '@ecomate/feature-flags';
 
-jest.mock('bcryptjs', () => ({
-  hash: jest.fn().mockResolvedValue('$2a$12$hashedpassword'),
-  compare: jest.fn().mockResolvedValue(true),
-}));
-
-jest.mock('../better-auth/prisma', () => ({
-  baPrisma: {
-    betterAuthUser: {
-      create: jest.fn(),
-      update: jest.fn(),
-      delete: jest.fn(),
-    },
-    betterAuthAccount: {
-      create: jest.fn(),
-      updateMany: jest.fn(),
-      delete: jest.fn(),
-    },
-  },
-}));
-
-import * as bcrypt from 'bcryptjs';
-import { baPrisma } from '../better-auth/prisma';
-
-describe('UsersService', () => {
+describe('UsersService (identity collapse)', () => {
   let service: UsersService;
-  let prisma: PrismaService;
+  let prisma: any;
+  let centralAuth: any;
 
   const mockUser = {
     id: 'user-id-1',
@@ -38,27 +27,29 @@ describe('UsersService', () => {
     username: 'johndoe',
     email: 'john@example.com',
     phoneNumber: '+8801712345678',
-    password: '$2a$12$hashedpassword',
     status: 'active',
-    role: 'customer',
+    betterAuthUserId: 'central-1',
+    moduleAccess: [],
     createdAt: new Date('2025-01-01'),
     updatedAt: new Date('2025-01-01'),
   };
 
-  const mockUserResponse = {
-    id: 'user-id-1',
-    firstName: 'John',
-    lastName: 'Doe',
-    username: 'johndoe',
-    email: 'john@example.com',
-    phoneNumber: '+8801712345678',
-    status: 'active',
-    role: 'customer',
-    createdAt: new Date('2025-01-01'),
-    updatedAt: new Date('2025-01-01'),
-  };
+  const memberList = (
+    members: Array<{ userId: string; role: string }>,
+  ) => members;
 
   beforeEach(async () => {
+    centralAuth = {
+      createCentralUser: jest.fn().mockResolvedValue({ id: 'central-1' }),
+      updateCentralUser: jest.fn().mockResolvedValue(undefined),
+      deleteCentralUser: jest.fn().mockResolvedValue(undefined),
+      getCentralUserById: jest.fn(),
+      getCentralUserByEmail: jest.fn(),
+      searchCentralUsers: jest.fn(),
+      getMemberRoleInternal: jest.fn().mockResolvedValue(null),
+      listOrganizationMembersInternal: jest.fn().mockResolvedValue([]),
+      resolveTenantIdForOrg: jest.fn(() => 'tenant-1'),
+    };
     const module: TestingModule = await Test.createTestingModule({
       providers: [
         UsersService,
@@ -67,14 +58,12 @@ describe('UsersService', () => {
           useValue: {
             $transaction: jest
               .fn()
-              .mockImplementation(async (cb) => cb(prisma)),
+              .mockImplementation(async (cb: any) => cb(prisma)),
             userProfile: {
               findMany: jest.fn(),
-              findUnique: jest.fn(),
               findFirst: jest.fn(),
               create: jest.fn(),
               update: jest.fn(),
-              updateMany: jest.fn(),
               delete: jest.fn(),
               deleteMany: jest.fn(),
               count: jest.fn(),
@@ -82,9 +71,24 @@ describe('UsersService', () => {
             userSettings: {
               create: jest.fn(),
               upsert: jest.fn(),
-              findUnique: jest.fn(),
+              findFirst: jest.fn(),
+            },
+            posSession: { count: jest.fn().mockResolvedValue(0) },
+            packingLock: {
+              deleteMany: jest.fn().mockResolvedValue({ count: 0 }),
+            },
+            orderEditLock: {
+              deleteMany: jest.fn().mockResolvedValue({ count: 0 }),
+            },
+            order: {
+              updateMany: jest.fn().mockResolvedValue({ count: 0 }),
             },
           },
+        },
+        { provide: CentralAuthClient, useValue: centralAuth },
+        {
+          provide: FeatureFlagsService,
+          useValue: { canUse: jest.fn(() => false) },
         },
       ],
     }).compile();
@@ -98,19 +102,18 @@ describe('UsersService', () => {
   });
 
   describe('findAll', () => {
-    it('should return paginated users', async () => {
-      (prisma.userProfile.findMany as jest.Mock).mockResolvedValue([
-        mockUserResponse,
-      ]);
-      (prisma.userProfile.count as jest.Mock).mockResolvedValue(1);
+    it('returns paginated users with roles from the bulk membership call', async () => {
+      centralAuth.listOrganizationMembersInternal.mockResolvedValue(
+        memberList([{ userId: 'central-1', role: 'admin' }]),
+      );
+      prisma.userProfile.findMany.mockResolvedValue([mockUser]);
+      prisma.userProfile.count.mockResolvedValue(1);
 
       const result = await service.findAll({ page: 1, perPage: 10 });
 
-      expect(prisma.userProfile.findMany).toHaveBeenCalledWith(
-        expect.objectContaining({ skip: 0, take: 10 }),
-      );
-      expect(prisma.userProfile.count).toHaveBeenCalled();
       expect(result.data).toHaveLength(1);
+      expect(result.data[0]).not.toHaveProperty('betterAuthUserId');
+      expect(result.data[0].role).toBe('admin');
       expect(result.meta).toEqual({
         total: 1,
         page: 1,
@@ -119,9 +122,17 @@ describe('UsersService', () => {
       });
     });
 
-    it('should filter by search term across name, username, and email', async () => {
-      (prisma.userProfile.findMany as jest.Mock).mockResolvedValue([]);
-      (prisma.userProfile.count as jest.Mock).mockResolvedValue(0);
+    it('non-members read as customer', async () => {
+      prisma.userProfile.findMany.mockResolvedValue([mockUser]);
+      prisma.userProfile.count.mockResolvedValue(1);
+
+      const result = await service.findAll({ page: 1, perPage: 10 });
+      expect(result.data[0].role).toBe('customer');
+    });
+
+    it('filters by search term across name, username, and email', async () => {
+      prisma.userProfile.findMany.mockResolvedValue([]);
+      prisma.userProfile.count.mockResolvedValue(0);
 
       await service.findAll({ search: 'john', page: 1, perPage: 10 });
 
@@ -139,390 +150,508 @@ describe('UsersService', () => {
       );
     });
 
-    it('should filter by status and role', async () => {
-      (prisma.userProfile.findMany as jest.Mock).mockResolvedValue([]);
-      (prisma.userProfile.count as jest.Mock).mockResolvedValue(0);
+    it('role=customer filters by membership exclusion (notIn member ids)', async () => {
+      centralAuth.listOrganizationMembersInternal.mockResolvedValue(
+        memberList([{ userId: 'central-9', role: 'admin' }]),
+      );
+      prisma.userProfile.findMany.mockResolvedValue([]);
+      prisma.userProfile.count.mockResolvedValue(0);
 
       await service.findAll({ status: 'active', role: 'customer' });
 
       expect(prisma.userProfile.findMany).toHaveBeenCalledWith(
         expect.objectContaining({
-          where: { status: 'active', role: 'customer' },
+          where: expect.objectContaining({
+            status: 'active',
+            betterAuthUserId: { notIn: ['central-9'] },
+          }),
         }),
       );
     });
 
-    it('should use default sort by createdAt desc', async () => {
-      (prisma.userProfile.findMany as jest.Mock).mockResolvedValue([]);
-      (prisma.userProfile.count as jest.Mock).mockResolvedValue(0);
+    it('role=admin filters by the admin member ids', async () => {
+      centralAuth.listOrganizationMembersInternal.mockResolvedValue(
+        memberList([
+          { userId: 'central-1', role: 'admin' },
+          { userId: 'central-2', role: 'employee' },
+        ]),
+      );
+      prisma.userProfile.findMany.mockResolvedValue([]);
+      prisma.userProfile.count.mockResolvedValue(0);
 
-      await service.findAll({});
+      await service.findAll({ role: 'admin' });
 
       expect(prisma.userProfile.findMany).toHaveBeenCalledWith(
-        expect.objectContaining({ orderBy: { createdAt: 'desc' } }),
+        expect.objectContaining({
+          where: expect.objectContaining({
+            betterAuthUserId: { in: ['central-1'] },
+          }),
+        }),
       );
     });
 
-    it('should handle custom sorting', async () => {
-      (prisma.userProfile.findMany as jest.Mock).mockResolvedValue([
-        mockUserResponse,
-      ]);
-      (prisma.userProfile.count as jest.Mock).mockResolvedValue(1);
+    it('role=all_except_customer filters by all member ids', async () => {
+      centralAuth.listOrganizationMembersInternal.mockResolvedValue(
+        memberList([
+          { userId: 'central-1', role: 'admin' },
+          { userId: 'central-2', role: 'employee' },
+        ]),
+      );
+      prisma.userProfile.findMany.mockResolvedValue([]);
+      prisma.userProfile.count.mockResolvedValue(0);
 
-      await service.findAll({ sort: 'email', order: 'asc' });
+      await service.findAll({ role: 'all_except_customer' });
 
       expect(prisma.userProfile.findMany).toHaveBeenCalledWith(
-        expect.objectContaining({ orderBy: { email: 'asc' } }),
+        expect.objectContaining({
+          where: expect.objectContaining({
+            betterAuthUserId: { in: ['central-1', 'central-2'] },
+          }),
+        }),
       );
     });
 
-    it('should handle second page correctly', async () => {
-      (prisma.userProfile.findMany as jest.Mock).mockResolvedValue([
-        mockUserResponse,
-      ]);
-      (prisma.userProfile.count as jest.Mock).mockResolvedValue(11);
+    it('sort=role falls back to createdAt (role is no longer a column)', async () => {
+      prisma.userProfile.findMany.mockResolvedValue([]);
+      prisma.userProfile.count.mockResolvedValue(0);
 
-      await service.findAll({ page: 2, perPage: 10 });
+      await service.findAll({ sort: 'role', order: 'asc' });
 
       expect(prisma.userProfile.findMany).toHaveBeenCalledWith(
-        expect.objectContaining({ skip: 10, take: 10 }),
+        expect.objectContaining({ orderBy: { createdAt: 'asc' } }),
       );
     });
   });
 
-  describe('findOne', () => {
-    it('should return a user by id', async () => {
-      (prisma.userProfile.findUnique as jest.Mock).mockResolvedValue(
-        mockUserResponse,
-      );
+  describe('findByEmail / findOne', () => {
+    it('findOne resolves the role from membership', async () => {
+      prisma.userProfile.findFirst.mockResolvedValue(mockUser);
+      centralAuth.getMemberRoleInternal.mockResolvedValue('owner');
 
       const result = await service.findOne('user-id-1');
-
-      expect(prisma.userProfile.findUnique).toHaveBeenCalledWith(
-        expect.objectContaining({ where: { id: 'user-id-1' } }),
+      expect(result.role).toBe('superadmin');
+      expect(result).not.toHaveProperty('betterAuthUserId');
+      expect(centralAuth.getMemberRoleInternal).toHaveBeenCalledWith(
+        'tenant-1',
+        'central-1',
       );
-      expect(result).not.toHaveProperty('password');
-      expect(result.id).toBe('user-id-1');
     });
 
-    it('should throw NotFoundException if user not found', async () => {
-      (prisma.userProfile.findUnique as jest.Mock).mockResolvedValue(null);
+    it('findOne reads a non-member as customer', async () => {
+      prisma.userProfile.findFirst.mockResolvedValue(mockUser);
+      centralAuth.getMemberRoleInternal.mockResolvedValue(null);
 
-      await expect(service.findOne('nonexistent-id')).rejects.toThrow(
+      const result = await service.findOne('user-id-1');
+      expect(result.role).toBe('customer');
+    });
+
+    it('findOne throws 404 when missing', async () => {
+      prisma.userProfile.findFirst.mockResolvedValue(null);
+      await expect(service.findOne('nope')).rejects.toThrow(NotFoundException);
+    });
+
+    it('findByEmail throws 404 when missing', async () => {
+      prisma.userProfile.findFirst.mockResolvedValue(null);
+      await expect(service.findByEmail('nobody@example.com')).rejects.toThrow(
         NotFoundException,
       );
     });
   });
 
   describe('create', () => {
-    const createDto = {
-      firstName: 'Jane',
-      lastName: 'Smith',
-      username: 'janesmith',
-      email: 'jane@example.com',
-      phoneNumber: '01798765432',
+    const createDto: any = {
+      firstName: 'John',
+      lastName: 'Doe',
+      username: 'johndoe',
+      email: 'john@example.com',
+      phoneNumber: '+8801712345678',
       password: 'securepassword',
-      role: UserRole.admin,
+      role: 'admin',
     };
 
-    it('should create a user successfully', async () => {
-      (prisma.userProfile.findFirst as jest.Mock).mockResolvedValue(null);
-      (prisma.userProfile.create as jest.Mock).mockResolvedValue({
-        id: 'user-id-2',
-        firstName: 'Jane',
-        lastName: 'Smith',
-        username: 'janesmith',
-        email: 'jane@example.com',
-        phoneNumber: '+8801798765432',
-        status: 'active',
-        role: UserRole.admin,
-        createdAt: new Date(),
-        updatedAt: new Date(),
-      });
-      (prisma.userSettings.create as jest.Mock).mockResolvedValue({
-        id: 'settings-2',
-        userId: 'user-id-2',
-      });
+    it('creates the central user first, then the linked profile (no password stored)', async () => {
+      prisma.userProfile.findFirst.mockResolvedValue(null);
+      prisma.userProfile.create.mockResolvedValue({ ...mockUser, id: 'user-id-1' });
+      prisma.userSettings.create.mockResolvedValue({});
 
       const result = await service.create(createDto);
 
-      expect(prisma.userProfile.findFirst).toHaveBeenCalledWith({
-        where: {
-          OR: [{ email: createDto.email }, { username: createDto.username }],
-        },
-      });
-      expect(bcrypt.hash).toHaveBeenCalledWith(createDto.password, 12);
-      expect(prisma.userProfile.create).toHaveBeenCalled();
-      expect(prisma.userSettings.create).toHaveBeenCalledWith({
-        data: { userId: 'user-id-2' },
-      });
-      expect(result).not.toHaveProperty('password');
-    });
-
-    it('should throw ConflictException if email or username exists', async () => {
-      (prisma.userProfile.findFirst as jest.Mock).mockResolvedValue(mockUser);
-
-      await expect(service.create(createDto)).rejects.toThrow(
-        ConflictException,
+      expect(centralAuth.createCentralUser).toHaveBeenCalledWith(
+        expect.objectContaining({
+          email: 'john@example.com',
+          name: 'John Doe',
+          password: 'securepassword',
+          organizationId: 'tenant-1',
+          orgRole: 'admin',
+        }),
       );
-      expect(prisma.userProfile.create).not.toHaveBeenCalled();
+      const createData = prisma.userProfile.create.mock.calls[0][0].data;
+      expect(createData).not.toHaveProperty('password');
+      expect(createData).not.toHaveProperty('role');
+      expect(createData.betterAuthUserId).toBe('central-1');
+      expect(result.role).toBe('admin');
     });
 
-    it('ignores override_permissions on create (custom access is HR-only now, via Employee Management)', async () => {
-      (prisma.userProfile.findFirst as jest.Mock).mockResolvedValue(null);
-      (prisma.userProfile.create as jest.Mock).mockResolvedValue({
-        ...mockUserResponse,
-        id: 'user-id-3',
-      });
-      (prisma.userSettings.create as jest.Mock).mockResolvedValue({
-        id: 'settings-3',
-        userId: 'user-id-3',
-      });
-      (baPrisma.betterAuthUser.create as jest.Mock).mockResolvedValue({
-        id: 'ba-3',
-      });
-      (prisma.userProfile.update as jest.Mock).mockResolvedValue(
-        mockUserResponse,
+    it('a customer create grants no membership (orgRole null)', async () => {
+      prisma.userProfile.findFirst.mockResolvedValue(null);
+      prisma.userProfile.create.mockResolvedValue({ ...mockUser });
+      prisma.userSettings.create.mockResolvedValue({});
+
+      await service.create({ ...createDto, role: 'customer' });
+
+      expect(centralAuth.createCentralUser).toHaveBeenCalledWith(
+        expect.not.objectContaining({ organizationId: expect.anything() }),
       );
-
-      await service.create({
-        ...createDto,
-        username: 'janesmith3',
-        email: 'jane3@example.com',
-        override_permissions: ['view_orders'],
-      } as any);
-
-      const createData = (baPrisma.betterAuthUser.create as jest.Mock).mock
-        .calls[0][0].data;
-      expect(createData).not.toHaveProperty('override_permissions');
     });
 
-    it('should omit override_permissions from BA create when not provided', async () => {
-      (prisma.userProfile.findFirst as jest.Mock).mockResolvedValue(null);
-      (prisma.userProfile.create as jest.Mock).mockResolvedValue({
-        ...mockUserResponse,
-        id: 'user-id-4',
-      });
-      (prisma.userSettings.create as jest.Mock).mockResolvedValue({
-        id: 'settings-4',
-        userId: 'user-id-4',
-      });
-      (baPrisma.betterAuthUser.create as jest.Mock).mockResolvedValue({
-        id: 'ba-4',
-      });
+    it('throws ConflictException when email/username exists', async () => {
+      prisma.userProfile.findFirst.mockResolvedValue(mockUser);
+      await expect(service.create(createDto)).rejects.toThrow(ConflictException);
+      expect(centralAuth.createCentralUser).not.toHaveBeenCalled();
+    });
 
-      await service.create({
-        ...createDto,
-        username: 'janesmith4',
-        email: 'jane4@example.com',
-      });
+    it('throws BadRequestException for an invalid phone', async () => {
+      prisma.userProfile.findFirst.mockResolvedValue(null);
+      await expect(
+        service.create({ ...createDto, phoneNumber: 'abc' }),
+      ).rejects.toThrow(BadRequestException);
+    });
 
-      const createData = (baPrisma.betterAuthUser.create as jest.Mock).mock
-        .calls[0][0].data;
-      expect(createData).not.toHaveProperty('override_permissions');
+    it('a central email_exists surfaces as 409', async () => {
+      prisma.userProfile.findFirst.mockResolvedValue(null);
+      centralAuth.createCentralUser.mockRejectedValue(
+        new Error('email_exists: already registered'),
+      );
+      await expect(service.create(createDto)).rejects.toThrow(ConflictException);
+    });
+
+    it('rolls the central user back (saga) when the profile tx fails', async () => {
+      prisma.userProfile.findFirst.mockResolvedValue(null);
+      prisma.userProfile.create.mockRejectedValue(new Error('db down'));
+
+      await expect(service.create(createDto)).rejects.toThrow('db down');
+      expect(centralAuth.deleteCentralUser).toHaveBeenCalledWith('central-1');
     });
   });
 
   describe('update', () => {
-    const updateDto = {
-      firstName: 'Johnny',
-      email: 'johnny@example.com',
-    };
-
-    it('should update a user successfully', async () => {
-      (prisma.userProfile.findUnique as jest.Mock)
-        .mockResolvedValueOnce(mockUserResponse)
-        .mockResolvedValueOnce(null)
-        .mockResolvedValueOnce(null);
-      (prisma.userProfile.update as jest.Mock).mockResolvedValue({
-        ...mockUserResponse,
-        firstName: 'Johnny',
-        email: 'johnny@example.com',
+    it('syncs name/email/password/role to central and returns the new role', async () => {
+      prisma.userProfile.findFirst
+        .mockResolvedValueOnce(mockUser) // the user being updated
+        .mockResolvedValueOnce(null); // email not taken by anyone else
+      prisma.userProfile.update.mockResolvedValue({
+        ...mockUser,
+        firstName: 'Jane',
+        email: 'jane@example.com',
       });
 
-      const result = await service.update('user-id-1', updateDto);
-
-      expect(prisma.userProfile.update).toHaveBeenCalledWith(
-        expect.objectContaining({ where: { id: 'user-id-1' } }),
-      );
-      expect(result.firstName).toBe('Johnny');
-      expect(result.email).toBe('johnny@example.com');
-    });
-
-    it('should throw NotFoundException if user not found', async () => {
-      (prisma.userProfile.findUnique as jest.Mock).mockResolvedValue(null);
-
-      await expect(service.update('nonexistent-id', updateDto)).rejects.toThrow(
-        NotFoundException,
-      );
-    });
-
-    it('should throw ConflictException if new email is already taken', async () => {
-      (prisma.userProfile.findUnique as jest.Mock)
-        .mockResolvedValueOnce(mockUserResponse)
-        .mockResolvedValueOnce({
-          id: 'other-user',
-          email: 'johnny@example.com',
-        });
-
-      await expect(
-        service.update('user-id-1', { email: 'johnny@example.com' }),
-      ).rejects.toThrow(ConflictException);
-    });
-
-    it('should throw ConflictException if new username is already taken', async () => {
-      (prisma.userProfile.findUnique as jest.Mock)
-        .mockResolvedValueOnce(mockUserResponse)
-        .mockResolvedValueOnce({ id: 'other-user', username: 'takenuser' });
-
-      await expect(
-        service.update('user-id-1', { username: 'takenuser' }),
-      ).rejects.toThrow(ConflictException);
-    });
-
-    it('should hash password when updating password', async () => {
-      (prisma.userProfile.findUnique as jest.Mock)
-        .mockResolvedValueOnce(mockUserResponse)
-        .mockResolvedValueOnce(null)
-        .mockResolvedValueOnce(null);
-      (bcrypt.hash as jest.Mock).mockResolvedValueOnce('$2a$12$newhashed');
-      (prisma.userProfile.update as jest.Mock).mockResolvedValue(
-        mockUserResponse,
-      );
-
-      await service.update('user-id-1', { password: 'newpassword123' });
-
-      expect(bcrypt.hash).toHaveBeenCalledWith('newpassword123', 12);
-    });
-
-    it('should omit status, role, password from the data if not provided', async () => {
-      (prisma.userProfile.findUnique as jest.Mock)
-        .mockResolvedValueOnce(mockUserResponse)
-        .mockResolvedValueOnce(null)
-        .mockResolvedValueOnce(null);
-      (prisma.userProfile.update as jest.Mock).mockResolvedValue(
-        mockUserResponse,
-      );
-
-      await service.update('user-id-1', { firstName: 'Johnny' });
-
-      const updateCall = (prisma.userProfile.update as jest.Mock).mock
-        .calls[0][0];
-      expect(updateCall.data).not.toHaveProperty('password');
-      expect(updateCall.data).not.toHaveProperty('status');
-      expect(updateCall.data).not.toHaveProperty('role');
-    });
-
-    it('ignores override_permissions on update (custom access is HR-only now, via Employee Management)', async () => {
-      (prisma.userProfile.findUnique as jest.Mock)
-        .mockResolvedValueOnce({
-          ...mockUserResponse,
-          betterAuthUserId: 'ba-1',
-        })
-        .mockResolvedValueOnce(null)
-        .mockResolvedValueOnce(null);
-      (prisma.userProfile.update as jest.Mock).mockResolvedValue(
-        mockUserResponse,
-      );
-
-      await service.update('user-id-1', {
-        override_permissions: ['view_orders', 'view_products'],
+      const result = await service.update('user-id-1', {
+        firstName: 'Jane',
+        email: 'jane@example.com',
+        password: 'newpassword123',
+        role: 'admin',
       } as any);
 
-      // The DTO carries only override_permissions, which user update now
-      // ignores entirely — so no BA write happens at all.
-      expect(baPrisma.betterAuthUser.update).not.toHaveBeenCalled();
+      expect(centralAuth.updateCentralUser).toHaveBeenCalledWith(
+        'central-1',
+        expect.objectContaining({
+          name: 'Jane Doe',
+          email: 'jane@example.com',
+          password: 'newpassword123',
+          organizationId: 'tenant-1',
+          orgRole: 'admin',
+        }),
+      );
+      expect(prisma.userProfile.update).toHaveBeenCalledWith(
+        expect.objectContaining({
+          where: { id: 'user-id-1' },
+          data: expect.not.objectContaining({ password: expect.anything() }),
+        }),
+      );
+      expect(result.role).toBe('admin');
     });
 
-    it('update with undefined override_permissions leaves BA user unchanged (no BA write)', async () => {
-      (prisma.userProfile.findUnique as jest.Mock)
-        .mockResolvedValueOnce({
-          ...mockUserResponse,
-          betterAuthUserId: 'ba-1',
-        });
-      (prisma.userProfile.update as jest.Mock).mockResolvedValue(
-        mockUserResponse,
+    it('a role change to customer removes the membership (orgRole null)', async () => {
+      prisma.userProfile.findFirst.mockResolvedValue(mockUser);
+      centralAuth.getMemberRoleInternal.mockResolvedValue('admin');
+      prisma.userProfile.update.mockResolvedValue({ ...mockUser });
+
+      await service.update('user-id-1', { role: 'customer' } as any);
+
+      expect(centralAuth.updateCentralUser).toHaveBeenCalledWith(
+        'central-1',
+        expect.objectContaining({ organizationId: 'tenant-1', orgRole: null }),
+      );
+    });
+
+    it('throws 404 when missing, 409 on email/username clash', async () => {
+      prisma.userProfile.findFirst.mockResolvedValue(null);
+      await expect(service.update('nope', {} as any)).rejects.toThrow(
+        NotFoundException,
       );
 
-      await service.update('user-id-1', { status: 'inactive' });
+      prisma.userProfile.findFirst
+        .mockResolvedValueOnce(mockUser)
+        .mockResolvedValueOnce({ id: 'other' });
+      await expect(
+        service.update('user-id-1', { email: 'taken@example.com' } as any),
+      ).rejects.toThrow(ConflictException);
+    });
 
-      expect(baPrisma.betterAuthUser.update).not.toHaveBeenCalled();
+    it('a staff status flip must go through deactivate/reactivate', async () => {
+      prisma.userProfile.findFirst.mockResolvedValue(mockUser);
+      centralAuth.getMemberRoleInternal.mockResolvedValue('admin');
+
+      await expect(
+        service.update('user-id-1', { status: 'inactive' } as any),
+      ).rejects.toThrow('Use the deactivate/reactivate actions');
+    });
+
+    it('a central sync failure never fails the update (warn-and-swallow)', async () => {
+      prisma.userProfile.findFirst.mockResolvedValue(mockUser);
+      prisma.userProfile.update.mockResolvedValue({
+        ...mockUser,
+        firstName: 'Jane',
+      });
+      centralAuth.updateCentralUser.mockRejectedValue(new Error('central down'));
+
+      const result = await service.update('user-id-1', {
+        firstName: 'Jane',
+      } as any);
+      expect(result.firstName).toBe('Jane');
     });
   });
 
-  describe('remove', () => {
-    it('should delete a user successfully', async () => {
-      (prisma.userProfile.findUnique as jest.Mock).mockResolvedValue(
-        mockUserResponse,
+  describe('deactivate', () => {
+    const staff = { ...mockUser, status: 'active' };
+
+    it('deactivates staff: handover + status inactive + membership removed', async () => {
+      prisma.userProfile.findFirst
+        .mockResolvedValueOnce(staff)
+        .mockResolvedValueOnce({ ...staff, status: 'inactive' });
+      centralAuth.getMemberRoleInternal.mockResolvedValue('employee');
+      prisma.packingLock.deleteMany.mockResolvedValue({ count: 2 });
+      prisma.orderEditLock.deleteMany.mockResolvedValue({ count: 1 });
+      prisma.order.updateMany.mockResolvedValue({ count: 3 });
+
+      const result = await service.deactivate('user-id-1', {
+        userId: 'admin-1',
+        role: 'admin',
+      });
+
+      expect(result.status).toBe('inactive');
+      expect(result.role).toBe('employee');
+      expect(result.handover).toEqual({
+        packingLocksReleased: 2,
+        editLocksReleased: 1,
+        ordersUnassigned: 3,
+      });
+      expect(centralAuth.updateCentralUser).toHaveBeenCalledWith(
+        'central-1',
+        { organizationId: 'tenant-1', orgRole: null },
       );
-      (prisma.userProfile.delete as jest.Mock).mockResolvedValue(
-        mockUserResponse,
+    });
+
+    it('refuses customers, self-deactivation, and non-owner deactivating an owner', async () => {
+      prisma.userProfile.findFirst.mockResolvedValue(staff);
+      centralAuth.getMemberRoleInternal.mockResolvedValue(null);
+      await expect(service.deactivate('user-id-1')).rejects.toThrow(
+        'Customers are not staff',
       );
+
+      centralAuth.getMemberRoleInternal.mockResolvedValue('employee');
+      await expect(
+        service.deactivate('user-id-1', { userId: 'user-id-1' }),
+      ).rejects.toThrow('You cannot deactivate yourself');
+
+      centralAuth.getMemberRoleInternal.mockResolvedValue('owner');
+      await expect(
+        service.deactivate('user-id-1', { userId: 'admin-1', role: 'admin' }),
+      ).rejects.toThrow(ForbiddenException);
+    });
+
+    it('refuses the last active owner', async () => {
+      prisma.userProfile.findFirst.mockResolvedValue(staff);
+      centralAuth.getMemberRoleInternal.mockResolvedValue('owner');
+      centralAuth.listOrganizationMembersInternal.mockResolvedValue(
+        memberList([{ userId: 'central-1', role: 'owner' }]),
+      );
+      prisma.userProfile.count.mockResolvedValue(1);
+
+      await expect(
+        service.deactivate('user-id-1', { userId: 'admin-1', role: 'superadmin' }),
+      ).rejects.toThrow('The last active owner cannot be deactivated');
+    });
+
+    it('blocks deactivation with an open POS session', async () => {
+      prisma.userProfile.findFirst.mockResolvedValue(staff);
+      centralAuth.getMemberRoleInternal.mockResolvedValue('employee');
+      prisma.posSession.count.mockResolvedValue(1);
+
+      await expect(service.deactivate('user-id-1')).rejects.toThrow(
+        'open POS session',
+      );
+    });
+
+    it('already-inactive staff returns an empty handover without touching central', async () => {
+      prisma.userProfile.findFirst.mockResolvedValue({
+        ...staff,
+        status: 'inactive',
+      });
+      centralAuth.getMemberRoleInternal.mockResolvedValue('employee');
+
+      const result = await service.deactivate('user-id-1');
+      expect(result.handover).toEqual({
+        packingLocksReleased: 0,
+        editLocksReleased: 0,
+        ordersUnassigned: 0,
+      });
+      expect(centralAuth.updateCentralUser).not.toHaveBeenCalled();
+    });
+  });
+
+  describe('reactivate', () => {
+    it('restores the membership with the caller-supplied role and flips status active', async () => {
+      prisma.userProfile.findFirst.mockResolvedValue({
+        ...mockUser,
+        status: 'inactive',
+      });
+      prisma.userProfile.update.mockResolvedValue({
+        ...mockUser,
+        status: 'active',
+      });
+
+      const result = await service.reactivate('user-id-1', 'admin');
+
+      expect(centralAuth.updateCentralUser).toHaveBeenCalledWith(
+        'central-1',
+        { organizationId: 'tenant-1', orgRole: 'admin' },
+      );
+      expect(result.status).toBe('active');
+      expect(result.role).toBe('admin');
+    });
+
+    it('fails closed without a role when no membership is left', async () => {
+      // Identity collapse: the profile stores no role, so with no
+      // central link at all there is nothing to fall back to.
+      prisma.userProfile.findFirst.mockResolvedValue({
+        ...mockUser,
+        betterAuthUserId: null,
+        status: 'inactive',
+      });
+
+      await expect(service.reactivate('user-id-1')).rejects.toThrow(
+        'A role is required to reactivate',
+      );
+      expect(prisma.userProfile.update).not.toHaveBeenCalled();
+    });
+
+    it('falls back to a still-present membership when no role is passed', async () => {
+      prisma.userProfile.findFirst.mockResolvedValue({
+        ...mockUser,
+        status: 'inactive',
+      });
+      centralAuth.getMemberRoleInternal.mockResolvedValue('employee');
+      prisma.userProfile.update.mockResolvedValue({
+        ...mockUser,
+        status: 'active',
+      });
+
+      const result = await service.reactivate('user-id-1');
+      expect(result.role).toBe('employee');
+      expect(centralAuth.updateCentralUser).toHaveBeenCalledWith(
+        'central-1',
+        { organizationId: 'tenant-1', orgRole: 'employee' },
+      );
+    });
+
+    it('refuses customers and non-inactive statuses', async () => {
+      prisma.userProfile.findFirst.mockResolvedValue({
+        ...mockUser,
+        status: 'inactive',
+      });
+      centralAuth.getMemberRoleInternal.mockResolvedValue(null);
+      await expect(service.reactivate('user-id-1', 'customer')).rejects.toThrow(
+        'Customers are not staff',
+      );
+
+      prisma.userProfile.findFirst.mockResolvedValue({
+        ...mockUser,
+        status: 'suspended',
+      });
+      await expect(service.reactivate('user-id-1', 'admin')).rejects.toThrow(
+        'Only deactivated users can be reactivated',
+      );
+    });
+  });
+
+  describe('remove / bulkDelete / bulkUpdateStatus', () => {
+    it('remove deletes a customer centrally + locally; staff cannot be deleted', async () => {
+      prisma.userProfile.findFirst.mockResolvedValue(mockUser);
+      centralAuth.getMemberRoleInternal.mockResolvedValue(null);
+      prisma.userProfile.delete.mockResolvedValue(mockUser);
 
       const result = await service.remove('user-id-1');
-
+      expect(result).toEqual({ message: 'User deleted successfully' });
+      expect(centralAuth.deleteCentralUser).toHaveBeenCalledWith('central-1');
       expect(prisma.userProfile.delete).toHaveBeenCalledWith({
         where: { id: 'user-id-1' },
       });
-      expect(result).toEqual({ message: 'User deleted successfully' });
-    });
 
-    it('should throw NotFoundException if user not found', async () => {
-      (prisma.userProfile.findUnique as jest.Mock).mockResolvedValue(null);
-
-      await expect(service.remove('nonexistent-id')).rejects.toThrow(
-        NotFoundException,
+      centralAuth.getMemberRoleInternal.mockResolvedValue('admin');
+      await expect(service.remove('user-id-1')).rejects.toThrow(
+        'Staff users cannot be deleted',
       );
-      expect(prisma.userProfile.delete).not.toHaveBeenCalled();
     });
-  });
 
-  describe('bulkDelete', () => {
-    it('should delete multiple users', async () => {
-      const ids = ['user-id-1', 'user-id-2', 'user-id-3'];
-      (prisma.userProfile.findMany as jest.Mock).mockResolvedValue([
-        { id: 'user-id-1', betterAuthUserId: 'ba-1' },
-        { id: 'user-id-2', betterAuthUserId: 'ba-2' },
-        { id: 'user-id-3', betterAuthUserId: null },
+    it('bulkDelete refuses when any selected user is staff', async () => {
+      prisma.userProfile.findMany.mockResolvedValue([
+        { id: 'user-id-1', betterAuthUserId: 'central-1' },
+        { id: 'user-id-2', betterAuthUserId: null },
       ]);
-      (prisma.userProfile.deleteMany as jest.Mock).mockResolvedValue({
-        count: 3,
-      });
+      centralAuth.listOrganizationMembersInternal.mockResolvedValue(
+        memberList([{ userId: 'central-1', role: 'admin' }]),
+      );
 
-      const result = await service.bulkDelete(ids);
-
-      expect(prisma.userProfile.deleteMany).toHaveBeenCalledWith({
-        where: { id: { in: ids } },
-      });
-      expect(result).toEqual({ message: '3 users deleted successfully' });
+      await expect(
+        service.bulkDelete(['user-id-1', 'user-id-2']),
+      ).rejects.toThrow('Staff users cannot be deleted');
+      expect(prisma.userProfile.deleteMany).not.toHaveBeenCalled();
     });
 
-    it('should handle empty array without error', async () => {
-      (prisma.userProfile.findMany as jest.Mock).mockResolvedValue([]);
-      (prisma.userProfile.deleteMany as jest.Mock).mockResolvedValue({
-        count: 0,
-      });
+    it('bulkDelete deletes customers and reports the count', async () => {
+      prisma.userProfile.findMany.mockResolvedValue([
+        { id: 'user-id-2', betterAuthUserId: null },
+      ]);
+      prisma.userProfile.deleteMany.mockResolvedValue({ count: 1 });
 
-      const result = await service.bulkDelete([]);
-
-      expect(result).toEqual({ message: '0 users deleted successfully' });
+      const result = await service.bulkDelete(['user-id-2']);
+      expect(result.message).toBe('1 users deleted successfully');
     });
-  });
 
-  describe('bulkUpdateStatus', () => {
-    it('should update status for multiple users', async () => {
-      const ids = ['user-id-1', 'user-id-2'];
-      (prisma.userProfile.updateMany as jest.Mock).mockResolvedValue({
-        count: 2,
+    it('bulkUpdateStatus validates the status and reports per-user failures', async () => {
+      await expect(
+        service.bulkUpdateStatus(['user-id-1'], 'suspended'),
+      ).rejects.toThrow(BadRequestException);
+
+      prisma.userProfile.findFirst
+        .mockResolvedValueOnce({ ...mockUser, status: 'inactive' })
+        .mockResolvedValueOnce(null);
+      centralAuth.getMemberRoleInternal.mockResolvedValue('employee');
+      prisma.userProfile.update.mockResolvedValue({
+        ...mockUser,
+        status: 'active',
       });
 
-      const result = await service.bulkUpdateStatus(ids, 'inactive');
-
-      expect(prisma.userProfile.updateMany).toHaveBeenCalledWith({
-        where: { id: { in: ids } },
-        data: { status: 'inactive' },
-      });
-      expect(result).toEqual({ message: '2 users updated successfully' });
+      const result = await service.bulkUpdateStatus(
+        ['user-id-1', 'missing'],
+        'active',
+        undefined,
+        { 'user-id-1': 'employee' },
+      );
+      expect(result.updated).toBe(1);
+      expect(result.failures).toHaveLength(1);
+      expect(result.failures[0].id).toBe('missing');
     });
   });
 });

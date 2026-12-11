@@ -1,6 +1,8 @@
 import { useEffect, useMemo } from 'react'
 import { useQuery } from '@tanstack/react-query'
-import { AlertTriangle, Loader2 } from 'lucide-react'
+import { AlertTriangle } from 'lucide-react'
+
+import { EcoMateLoader } from '@/assets/ecomate-loader'
 import { Label } from '@/components/ui/label'
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select'
 import { gatewayApi } from '@/features/gateways/api'
@@ -109,7 +111,7 @@ export function PaymentGatewayAccountSelect({
   if (isLoading) {
     return (
       <div className='flex items-center gap-2 text-xs text-muted-foreground py-2'>
-        <Loader2 className='h-3.5 w-3.5 animate-spin' /> Loading payment configuration…
+        <EcoMateLoader size="sm" /> Loading payment configuration…
       </div>
     )
   }

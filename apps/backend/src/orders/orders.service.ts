@@ -1,3 +1,4 @@
+import { tenantCompound } from '../tenancy/tenant-context';
 import {
   Injectable,
   NotFoundException,
@@ -6,6 +7,7 @@ import {
   ConflictException,
   Logger,
   Optional,
+  ServiceUnavailableException,
 } from '@nestjs/common';
 import { randomUUID } from 'node:crypto';
 import { PrismaService } from '../prisma/prisma.service';
@@ -13,12 +15,18 @@ import { dhakaDateParts } from '../common/utils/dhaka-time';
 import { TrackingCaptureService } from '../tracking/tracking-capture.service';
 import { TrackingSettingsService } from '../tracking/tracking-settings.service';
 import { TrackingContextService } from '../tracking/tracking-context.service';
-import { StoredIdentifiers } from '../tracking/context-merge';
+import { StoredIdentifiers, synthesizeFbc } from '../tracking/context-merge';
 import { CustomersService } from '../customers/customers.service';
 import { CustomerAddressService } from '../customers/customer-address.service';
 import { SalesChannelService } from '../sales-channel/sales-channel.service';
 import { OrdersEventService } from './orders-event.service';
 import { withTimelineSources } from './timeline-source';
+import {
+  latestTransitionId,
+  setTransitionActorContext,
+  transitionActorTypeFor,
+} from './order-status-transition.writer';
+import { recognitionPatchFromTimeline } from './recognition-dates';
 import { resolveEffectivePaymentSettings } from '../payments/payment-settings';
 import {
   findConfiguredGateway,
@@ -36,6 +44,10 @@ import {
   RECEIVED_RETURN_STATUSES,
 } from '../common/finance/return-impact';
 import { buildOrderAttributionSnapshot } from './order-attribution-snapshot';
+import {
+  guestCheckoutFieldError,
+  guestPaymentError,
+} from './guest-checkout-validation';
 import { StockService } from '../stock/stock.service';
 import { StockRouterService } from '../stock/stock-router.service';
 import { CostingLotService } from '../stock/costing-lot.service';
@@ -70,9 +82,16 @@ import { normalizePhone } from '../common/utils/phone-utils';
 import { resolveDivision } from '../delivery-areas/data/district-division';
 import { resolveActionSource } from '../tracking/meta-action-source';
 import { resolveWebAttribution } from './web-attribution';
+import { resolveChannels } from './channels/channel-resolver';
+import { newSalesChannelModelEnabled } from './channels/channel-flags';
 import { BlockedEntriesService } from '../blocked-entries/blocked-entries.service';
 import { SecurityService } from '../security/security.service';
+import {
+  CentralAuthClient,
+  mapOrgRoleToUserRole,
+} from '../auth/central-auth.client';
 import { OrderEditLockService } from './order-edit-lock.service';
+import { ReferralsService } from '../referrals/referrals.service';
 import { MarketingAttributionService } from '../marketing/marketing-attribution.service';
 import { CommissionsService } from '../commissions/commissions.service';
 import { TrackingEligibilityGate } from '../tracking/tracking-eligibility-gate';
@@ -99,6 +118,13 @@ import {
   orderItemsSnapshotForClient,
   restoreStockForReturnTx,
 } from '../returns/return-guard';
+// Value import: Nest needs the runtime token for DI. Acyclic: StoresModule
+// imports only PrismaModule + Cache/Entitlements/ExternalStores +
+// BlockedEntries/Customers — it never imports the orders module (ingest
+// resolves OrdersService lazily via ModuleRef).
+import { StoreOrderPushService } from '../stores/orders/store-order-push.service';
+import { OrderSmsService } from '../order-sms/order-sms.service';
+import { FeatureFlagsService } from '@ecomate/feature-flags';
 
 // Order-status transition rules live in one place — the runtime gate and the
 // seed share the same map (see order-transitions.ts for the Partial rule).
@@ -188,6 +214,73 @@ export function resolveShippingCostFields(dto: {
     shippingCostSource: dto.shippingCostSource ?? 'manual',
   };
 }
+
+/**
+ * P6 order-ingestion internal options (§8.5.2, BR-13/BR-16).
+ *
+ * ONE optional fifth parameter on `create()`. Inert by default: when absent
+ * (every controller passes only dto/ip/user/userAgent — NO controller may pass
+ * `internal`), behaviour is byte-identical to before. Only five behaviours
+ * diverge, all gated on `internal.ingest === 'external_store'`:
+ *  - initial-status lookup replaced by `initialStatusName` when provided;
+ *  - `idempotencyKey` pass-through ('store:{storeId}:order:{externalId}');
+ *  - `allowStockShortfall`: a stock-availability failure becomes a warning +
+ *    STOCK_SHORTFALL flag + issue instead of a throw (BR-16);
+ *  - blocked-check bypass: the three storefront blocking checks are skipped
+ *    entirely and evaluated read-only for flagging only (BR-13/§8.5.1).
+ *    There is no blockedPolicy/reject switch anywhere (BR-13 absolute).
+ *  - `externalPaymentStatus`: the store-reported payment state
+ *    (Shopify `financial_status` via normalizeOrder) sets the order's
+ *    `paymentStatus` (Shopify fix bundle, 2026-11-25 — Boss decision: a
+ *    store-reported Paid flips it to PAID). Null/absent keeps the default.
+ */
+export interface OrderCreateInternal {
+  ingest?: 'external_store';
+  /** Staff-initiated internal creates (e.g. Unified Inbox catalog
+   *  order) skip guest checkout field/payment config validation. */
+  skipGuestCheckoutValidation?: boolean;
+  storeId?: string;
+  externalOrderId?: string;
+  initialStatusName?: string;
+  idempotencyKey?: string;
+  allowStockShortfall?: boolean;
+  skipPurchaseTracking?: boolean;
+  storeMetadata?: Record<string, unknown>;
+  /**
+   * P6 §8.5: unresolved SKUs are created product-less (productId/variantId
+   * null, dto price kept) and raised as UNMATCHED_SKU issues with a one-click
+   * map action — the order is never lost. Only the ingest worker sets this.
+   */
+  allowProductlessItems?: boolean;
+  /**
+   * The external store's own shipping charge, set ONLY by the ingest
+   * worker (Woo `shipping_lines[]` totals, summed). Null = the payload
+   * carried no shipping information at all — the tenant-derived charge is
+   * kept. 0 is a real value: the store charged no shipping (Boss decision
+   * 2026-11-25: Woo's shipping wins when present; no Woo shipping line
+   * means ৳0 — never invent a charge the store's customer didn't agree
+   * to). This rides the internal contract, NOT `dto.shippingCharge` —
+   * the 2026-10-25 security rule ignores that for non-staff creates.
+   */
+  externalShipping?: number | null;
+  /**
+   * The store-reported payment state, set ONLY by the ingest worker
+   * (Shopify `financial_status` mapped by normalizeOrder). Null = the
+   * payload carried no financial-status signal (WooCommerce has no such
+   * field) — create() then keeps the default PAYMENT_PENDING, so the Woo
+   * COD behaviour is unchanged. A COD order is Unpaid in Shopify by
+   * design and maps to PAYMENT_PENDING, never to UNPAID here (UNPAID is
+   * the EcoMate-side COD marker, set from `dto.paymentOptionType` only).
+   */
+  externalPaymentStatus?: PaymentStatus | null;
+}
+
+/** Ingest flags with operational meaning only — never blocking (BR-15). */
+export const INGEST_FLAG_BLOCKED_PHONE = 'BLOCKED_PHONE';
+export const INGEST_FLAG_BLOCKED_IP = 'BLOCKED_IP';
+export const INGEST_FLAG_SUSPENDED_CUSTOMER = 'SUSPENDED_CUSTOMER';
+export const INGEST_FLAG_STOCK_SHORTFALL = 'STOCK_SHORTFALL';
+export const INGEST_FLAG_UNMATCHED_SKU = 'UNMATCHED_SKU';
 
 /** Public display-only tracking item — exported for controller type inference. */
 export interface PublicDisplayItem {
@@ -360,7 +453,56 @@ export class OrdersService {
     // skips there. Unwired callers simply apply no automatic discount.
     @Optional()
     private readonly discountsService?: DiscountsService,
+    // P7 §8.6: post-commit status-push notification for mapped store orders.
+    // @Optional so unit specs constructing OrdersService manually keep
+    // working; every call is guarded and non-propagating (R-2).
+    @Optional()
+    private readonly storeOrderPush?: StoreOrderPushService,
+    // Identity collapse (2026-12-07): staff roles live in central org
+    // membership, so getStaff() resolves them here. @Optional so unit
+    // specs that build OrdersService without it keep working — the
+    // staff list fails closed without the client.
+    @Optional()
+    private readonly centralAuth?: CentralAuthClient,
+    // Referral auto-issuance hook. @Optional so unit specs constructing
+    // OrdersService manually keep working; production always wires it
+    // (OrdersModule imports ReferralsModule). The hook no-ops unless the
+    // tenant holds storefront_referral, the program is enabled, and the
+    // event matches the tenant's rewardTrigger setting.
+    @Optional()
+    private readonly referralsService?: ReferralsService,
+    // Transactional order SMS (confirm/status). @Optional so unit specs
+    // constructing OrdersService manually keep working; production always
+    // wires it (OrdersModule imports OrderSmsModule). The hook itself is
+    // opt-in per tenant, feature-gated, and never throws into this path.
+    @Optional()
+    private readonly orderSms?: OrderSmsService,
+    // Packaging entitlement for guest checkout payment selection
+    // (gateway_manual / gateway_cod / per-provider API). Global module
+    // in production; optional for unit constructions.
+    @Optional()
+    private readonly featureFlags?: FeatureFlagsService,
   ) {}
+
+  /**
+   * Fire-and-forget transactional order SMS for one status transition.
+   * Callers invoke this only for genuine transitions (updateStatus,
+   * bulkStatusChange, cancelByCustomer); OrderSmsService decides from
+   * the tenant's template settings whether anything is sent.
+   */
+  private notifyOrderSms(input: {
+    orderId: string;
+    fromStatus: string | null;
+    toStatus: string;
+    transitionId?: string | null;
+  }): void {
+    if (!this.orderSms) return;
+    void this.orderSms.enqueueForTransition(input).catch((err) => {
+      this.logger.warn(
+        `Order SMS hook failed for order ${input.orderId}: ${err?.message ?? err}`,
+      );
+    });
+  }
 
   /**
    * Phase 2 — the single journal hook for every order-payment write path in
@@ -419,6 +561,62 @@ export class OrdersService {
   }
 
   /**
+   * P7 §8.6 status-push notification — post-commit, never propagates, never
+   * blocks. No provider call happens here (R-2): the push service only
+   * enqueues (and only for orders with a StoreOrderMapping in a pushable
+   * status). Correctness comes from the worker's re-reads, not from here.
+   */
+  private notifyStoreOrderPush(orderId: string): void {
+    try {
+      void this.storeOrderPush?.notifyOrderStatusChanged(orderId).catch(() => undefined);
+    } catch {
+      // never propagate into the mutation path
+    }
+  }
+
+  /**
+   * Referral auto-issuance — post-commit, resilient, never breaks the
+   * order mutation. Called with 'placed' from create() and 'delivered'
+   * from every Delivered path (updateStatus, bulkStatusChange, and the
+   * dispatch sync direct-write via this public entry). ReferralsService
+   * decides: feature flag, program enabled, configured rewardTrigger
+   * (default delivered — COD-safe), pending lead by ordering phone,
+   * minimum order; issuance itself is transactional + idempotent, so
+   * status re-entry or duplicate signals mint no second coupon.
+   */
+  async maybeConvertReferralForOrder(
+    orderId: string,
+    event: 'placed' | 'delivered',
+  ): Promise<void> {
+    if (!this.referralsService) return;
+    try {
+      const order = await this.prisma.order.findFirst({
+        where: { id: orderId },
+        select: {
+          guestPhone: true,
+          customerPhone: true,
+          total: true,
+          customer: { select: { phone: true } },
+        },
+      });
+      const phone =
+        order?.guestPhone || order?.customerPhone || order?.customer?.phone;
+      if (!order || !phone) return;
+      await this.referralsService.convertForOrder(
+        phone,
+        orderId,
+        Math.round(Number(order.total) * 100),
+        event,
+      );
+    } catch (err) {
+      this.logger.error(
+        `Referral conversion hook failed for order ${orderId} (${event}):`,
+        err,
+      );
+    }
+  }
+
+  /**
    * Apply a stock operation for ONE line, routing through the same
    * StockRouterService the order lifecycle uses.
    *
@@ -466,21 +664,31 @@ export class OrdersService {
     totalAvailable: number;
     byWarehouse: Map<string, number>;
   }> {
-    const rows = await tx.physicalInventory.findMany({
+    // One grouped aggregate instead of loading every bin row of the
+    // product across all warehouses to sum in JS (Round 4). Same sums,
+    // same rowCount (via _count), same first-seen warehouse order is
+    // not guaranteed by GROUP BY — choosePhysicalWarehouse only relies
+    // on preferred-first, then any warehouse that covers the quantity;
+    // ties between covering warehouses were previously bin-row order,
+    // which was never a documented preference.
+    const groups = await tx.physicalInventory.groupBy({
+      by: ['warehouseId'],
       where: { productId, variantId: variantId || null },
-      select: { warehouseId: true, quantity: true, reservedQuantity: true },
+      _sum: { quantity: true, reservedQuantity: true },
+      _count: { _all: true },
     });
     const byWarehouse = new Map<string, number>();
-    for (const r of rows) {
+    let rowCount = 0;
+    for (const g of groups) {
       byWarehouse.set(
-        r.warehouseId,
-        (byWarehouse.get(r.warehouseId) ?? 0) +
-          (r.quantity - r.reservedQuantity),
+        g.warehouseId,
+        (g._sum.quantity ?? 0) - (g._sum.reservedQuantity ?? 0),
       );
+      rowCount += g._count._all;
     }
     return {
-      rowCount: rows.length,
-      totalAvailable: [...byWarehouse.values()].reduce((s, n) => s + n, 0),
+      rowCount,
+      totalAvailable: [...byWarehouse.values()].reduce((sum, n) => sum + n, 0),
       byWarehouse,
     };
   }
@@ -522,7 +730,7 @@ export class OrdersService {
     },
   ) {
     if (!productId) return;
-    const product = await tx.product.findUnique({
+    const product = await tx.product.findFirst({
       where: { id: productId },
       select: {
         availabilityMode: true,
@@ -530,7 +738,7 @@ export class OrdersService {
         syncManagedStock: true,
       },
     });
-    const imEnabled = await this.stockRouter.isInventoryManagementEnabled();
+    const imEnabled = await this.stockRouter.isInventoryManagementEnabled(tx);
     const decision = this.stockRouter.resolve(
       product?.availabilityMode,
       opType,
@@ -626,6 +834,7 @@ export class OrdersService {
           options.orderItemId,
           undefined,
           cycle.id,
+          tx,
         );
       if (!alreadyReserved) {
         // Candidate warehouses, most-preferred first: the caller's/product's
@@ -849,6 +1058,7 @@ export class OrdersService {
           : []) as DuePayment[],
         receivedReturnValue: returnsValue,
         cancelled: order.status?.name === 'Cancelled',
+        paymentStatus: (order as any).paymentStatus ?? null,
       }).due;
     }
     return transformed;
@@ -875,7 +1085,7 @@ export class OrdersService {
     const prefix = `ORD-${dateStr}`;
 
     const counter = await tx.orderCounter.upsert({
-      where: { date_family: { date: dateStr, family: 'ORD' } },
+      where: { tenantId_date_family: tenantCompound({   date: dateStr, family: 'ORD'   }) },
       create: { date: dateStr, family: 'ORD', seq: 1 },
       update: { seq: { increment: 1 } },
     });
@@ -966,6 +1176,15 @@ export class OrdersService {
     kind?: 'SALE' | 'RETURN' | 'EXCHANGE';
     /** Exchange scope filter — only honored with kind=EXCHANGE. */
     type?: string;
+    // P6 additive channel filters (§10) + P8 canonical columns (§9).
+    // storeId filters the P6 provenance column (real). salesChannelType /
+    // showroomId / marketingChannel predicate the REAL canonical columns
+    // when newSalesChannelModelEnabled() is on, else the P6 preview
+    // approximations (identical reads with the flag off).
+    storeId?: string;
+    salesChannelType?: string;
+    showroomId?: string;
+    marketingChannel?: string;
   }) {
     // 1000-row pages are a first-class use case (daily volume in the
     // thousands) — but an unbounded `take` with the full list include
@@ -1015,6 +1234,32 @@ export class OrdersService {
     if (query.statusId) where.statusId = query.statusId;
     if (query.paymentStatus) where.paymentStatus = query.paymentStatus;
     if (query.courier) where.courierService = query.courier;
+    // P6 provenance filter: exact match on the ingesting store (null =
+    // native-only via storeId=null? No — absent means all; pass the string
+    // 'native' to select storeId IS NULL).
+    if (query.storeId === 'native') where.storeId = null;
+    else if (query.storeId) where.storeId = query.storeId;
+    // P8 §9.3 dual-read: with the canonical model enabled the channel
+    // filters predicate the REAL canonical columns (backfilled + dual-
+    // written). With the flag off the P6 preview approximations apply
+    // unchanged, so reads are identical to before P8. (SaaS: no backfill
+    // exists — the no-backfill contract means pre-P8 rows have NULL
+    // canonical columns and never match a canonical filter; the flag
+    // ships OFF, so the approximations are the live behaviour.)
+    if (newSalesChannelModelEnabled()) {
+      if (query.salesChannelType === 'ONLINE' || query.salesChannelType === 'OFFLINE') {
+        where.salesChannelType = query.salesChannelType;
+      }
+      if (query.showroomId) where.showroomId = query.showroomId;
+      if (query.marketingChannel) where.marketingChannel = query.marketingChannel;
+    } else {
+      // P8-preview approximations (documented; canonical columns land in P8):
+      // ONLINE ≡ legacy WEBSITE today (§9.2); platform attribution lives in
+      // sourcePlatform today. showroomId has no predicate yet (P8).
+      if (query.salesChannelType === 'ONLINE') where.salesChannel = 'WEBSITE';
+      else if (query.salesChannelType === 'OFFLINE') where.salesChannel = { not: 'WEBSITE' };
+      if (query.marketingChannel) where.sourcePlatform = query.marketingChannel;
+    }
     if (query.assignedToId === 'unassigned') where.assignedToId = null;
     else if (query.assignedToId) where.assignedToId = query.assignedToId;
     if (query.dateFrom || query.dateTo) {
@@ -1048,6 +1293,8 @@ export class OrdersService {
           },
           payments: true,
           shipment: true,
+          // P8: canonical showroom (additive; null when no showroom sale).
+          showroom: { select: { id: true, name: true } },
           assignee: { select: { id: true, firstName: true, lastName: true } },
           // Task 7: Exchanges list needs the original-order link without a
           // second query; RTN rows keep their returnOf link for the badge.
@@ -1097,8 +1344,13 @@ export class OrdersService {
     };
   }
 
+  // Identity collapse: scoped on the explicit CustomerProfile link
+  // (guard-stamped `request.user.customerProfileId`), NOT on userId —
+  // the central id is not a tenant profile id, and the profile id is
+  // not the customer id. No profile → empty list (never leak another
+  // tenant's orders, and never match on the wrong id).
   async findMyOrders(
-    userId: string,
+    customerProfileId: string | undefined,
     query: { page?: number; perPage?: number; status?: string },
   ) {
     const rawPage = query.page || 1;
@@ -1107,7 +1359,13 @@ export class OrdersService {
     const perPage = Number.isFinite(rawPerPage) && rawPerPage > 0
       ? Math.min(Math.floor(rawPerPage), 1000)
       : 10;
-    const where: any = { customerId: userId, trashedAt: null, kind: 'SALE' };
+    if (!customerProfileId) {
+      return {
+        data: [],
+        meta: { total: 0, page, perPage, totalPages: 0 },
+      };
+    }
+    const where: any = { customerId: customerProfileId, trashedAt: null, kind: 'SALE' };
     if (query.status) {
       where.status = { name: { equals: query.status, mode: 'insensitive' } };
     }
@@ -1138,9 +1396,12 @@ export class OrdersService {
     };
   }
 
-  async findMyOrderById(userId: string, id: string) {
+  async findMyOrderById(customerProfileId: string | undefined, id: string) {
+    if (!customerProfileId) {
+      throw new NotFoundException('Order not found');
+    }
     const order = await this.prisma.order.findFirst({
-      where: { id, customerId: userId, kind: 'SALE' },
+      where: { id, customerId: customerProfileId, kind: 'SALE' },
       include: {
         status: true,
         shipment: true,
@@ -1183,6 +1444,8 @@ export class OrdersService {
       },
       status: true,
       shipment: true,
+      // P8: canonical showroom (additive; null when no showroom sale).
+      showroom: { select: { id: true, name: true } },
       assignee: { select: { id: true, firstName: true, lastName: true } },
       items: {
         include: {
@@ -1534,7 +1797,7 @@ export class OrdersService {
    * query makes that deterministic: ordered − Σ(dispatched, non-cancelled).
    */
   async getRemainingFulfillment(orderId: string) {
-    const order = await this.prisma.order.findUnique({
+    const order = await this.prisma.order.findFirst({
       where: { id: orderId },
       include: { items: true, dispatches: true },
     });
@@ -1572,7 +1835,7 @@ export class OrdersService {
 
   private async getDefaultOfficeNote(): Promise<string | null> {
     try {
-      const s = await this.prisma.systemSetting.findUnique({
+      const s = await this.prisma.systemSetting.findFirst({
         where: { key: 'default_office_note' },
       });
       return s?.value || null;
@@ -1586,9 +1849,15 @@ export class OrdersService {
     clientIp?: string,
     user?: any,
     userAgent?: string,
+    internal?: OrderCreateInternal,
   ) {
     const userId = user?.userId;
     const isCustomer = Boolean(user && user.role === 'customer');
+    // P6 §8.5.2: the ONLY internal entry point. No controller passes this.
+    // `internal` is the FIFTH positional arg (after userAgent) so the
+    // native create signature is untouched; the ingest worker passes
+    // `undefined` for userAgent.
+    const isExternalIngest = internal?.ingest === 'external_store';
 
     // NOTE: no displayId is minted here. It is minted inside the create
     // transaction below (generateDisplayIdInTx), AFTER every validation
@@ -1596,9 +1865,15 @@ export class OrdersService {
     // burns a number (dashboard-counts audit §1c/§6 P1.5; POS already
     // idempotency-checks before minting, web/admin now matches by
     // mint-after-validation).
-    const initialStatus = await this.prisma.orderStatus.findFirst({
-      where: { isInitial: true },
-    });
+    // P6 §8.5.2: initial-status override for external ingest; the default
+    // path (initial flag lookup) is untouched.
+    const initialStatus = isExternalIngest && internal?.initialStatusName
+      ? await this.prisma.orderStatus.findFirst({
+          where: { name: internal.initialStatusName },
+        })
+      : await this.prisma.orderStatus.findFirst({
+          where: { isInitial: true },
+        });
     if (!initialStatus)
       throw new BadRequestException('No initial order status configured');
 
@@ -1635,6 +1910,66 @@ export class OrdersService {
     const warnings: string[] = [];
     const isStaffCreate = !!userId && !isCustomer;
 
+    // Checkout parity (landing bridge / custom website / storefront):
+    // non-staff, non-ingest creates must satisfy the tenant's checkout
+    // configuration server-side — required fields and enabled payment
+    // option/gateway — not only in whichever form rendered them.
+    if (!isStaffCreate && !isExternalIngest && !internal?.skipGuestCheckoutValidation) {
+      const settingRows = await this.prisma.systemSetting.findMany({
+        where: {
+          key: {
+            in: [
+              'checkout_district_required',
+              'checkout_thana_required',
+              'checkout_email_required',
+            ],
+          },
+        },
+        select: { key: true, value: true },
+      });
+      const settingMap = new Map(settingRows.map((r) => [r.key, r.value]));
+      const fieldError = guestCheckoutFieldError(
+        {
+          guestName: dto.guestName,
+          guestPhone: dto.guestPhone,
+          guestEmail: dto.guestEmail,
+          district: dto.district,
+          thana: dto.thana,
+          shippingAddress:
+            dto.shippingAddress && typeof dto.shippingAddress === 'object'
+              ? (dto.shippingAddress as Record<string, unknown>)
+              : null,
+          isCustomer,
+        },
+        {
+          districtRequired: settingMap.get('checkout_district_required') === 'true',
+          thanaRequired: settingMap.get('checkout_thana_required') === 'true',
+          emailRequired: settingMap.get('checkout_email_required') === 'true',
+        },
+      );
+      if (fieldError) throw new BadRequestException(fieldError);
+
+      const [paymentOptions, paymentGateways] = await Promise.all([
+        this.prisma.paymentOption.findMany({
+          select: { type: true, enabled: true },
+        }),
+        this.prisma.paymentGateway.findMany({
+          select: { code: true, enabled: true, paymentOptionType: true, type: true, credentials: true },
+        }),
+      ]);
+      const paymentError = guestPaymentError({
+        paymentOptionType: dto.paymentOptionType,
+        gatewayCode: dto.gatewayCode,
+        options: paymentOptions,
+        gateways: paymentGateways,
+        canUseFeature: this.featureFlags
+          ? (feature) => this.featureFlags!.canUse(feature)
+          : undefined,
+      });
+      if (paymentError) throw new BadRequestException(paymentError);
+      if (!dto.paymentOptionType) dto.paymentOptionType = 'CASH_ON_DELIVERY';
+    }
+
     // Manual order items are Admin-only (owner decision 7, 2026-11-11):
     // a storefront/guest/customer payload carrying one is refused outright
     // — the storefront never sends them, so this can only be a forged or
@@ -1669,7 +2004,53 @@ export class OrdersService {
       }
     }
 
-    if (clientIp) {
+    // P6 §8.5.1 (BR-13/BR-15): an external order that already exists on the
+    // store is ALWAYS ingested. The three storefront blocking checks below
+    // are skipped entirely for external ingest — evaluated read-only for
+    // flagging only. Flags never block ingestion or any later transition.
+    // There is no blockedPolicy / reject mode / configurable override (BR-13).
+    // SaaS note: ingest passes no user, so isStaffCreate is false — without
+    // the isExternalIngest gates below, the throwing checks would reject
+    // the ingest outright. The blocked-number sweep further down is gated
+    // the same way (the read-only evaluation here covers the primary
+    // number; secondary/linked numbers are a native-storefront concern).
+    const ingestFlags: string[] = [];
+    const ingestNotes: string[] = [];
+
+    if (isExternalIngest) {
+      if (clientIp) {
+        const orderBlockIp =
+          await this.blockedEntries.findOrderBlockedIp(clientIp);
+        if (orderBlockIp) {
+          ingestFlags.push(INGEST_FLAG_BLOCKED_IP);
+          ingestNotes.push(
+            'Ingested with blocked IP (storefront-ordering block is informational for external orders).',
+          );
+        }
+      }
+      const ingestBlockedPhone = dto.guestPhone
+        ? await this.blockedEntries.findBlockedPhone(dto.guestPhone)
+        : null;
+      if (ingestBlockedPhone) {
+        ingestFlags.push(INGEST_FLAG_BLOCKED_PHONE);
+        ingestNotes.push(
+          'Ingested with blocked phone number (storefront-ordering block is informational for external orders).',
+        );
+      }
+      if (dto.guestPhone && !dto.customerId) {
+        const ingestSuspended = await this.customersService.isPhoneBlocked(
+          dto.guestPhone,
+        );
+        if (ingestSuspended) {
+          ingestFlags.push(INGEST_FLAG_SUSPENDED_CUSTOMER);
+          ingestNotes.push(
+            'Ingested for a suspended customer account (informational for external orders).',
+          );
+        }
+      }
+    }
+
+    if (!isExternalIngest && clientIp) {
       const orderBlockIp =
         await this.blockedEntries.findOrderBlockedIp(clientIp);
       if (orderBlockIp) {
@@ -1682,7 +2063,7 @@ export class OrdersService {
       }
     }
 
-    const blockedPhone = dto.guestPhone
+    const blockedPhone = dto.guestPhone && !isExternalIngest
       ? await this.blockedEntries.findBlockedPhone(dto.guestPhone)
       : null;
     if (blockedPhone) {
@@ -1694,7 +2075,9 @@ export class OrdersService {
       warnings.push('This phone number is blocked for storefront ordering.');
     }
 
-    if (dto.guestPhone && !dto.customerId) {
+    // Native storefront path only — external ingest evaluated these
+    // read-only above (§8.5.1) and must never throw here (BR-13).
+    if (dto.guestPhone && !dto.customerId && !isExternalIngest) {
       const isBlocked = await this.customersService.isPhoneBlocked(
         dto.guestPhone,
       );
@@ -1735,7 +2118,7 @@ export class OrdersService {
     } | null = null;
 
     if (dto.customerId) {
-      linkedCustomer = await this.prisma.userProfile.findUnique({
+      linkedCustomer = await this.prisma.userProfile.findFirst({
         where: { id: dto.customerId },
         select: {
           status: true,
@@ -1746,9 +2129,17 @@ export class OrdersService {
         },
       });
       if (linkedCustomer?.status === 'suspended') {
-        throw new BadRequestException(
-          'This account has been blocked. Please contact support.',
-        );
+        // P6 §8.5.1: external ingest never rejects on suspension — flag only.
+        if (isExternalIngest) {
+          ingestFlags.push(INGEST_FLAG_SUSPENDED_CUSTOMER);
+          ingestNotes.push(
+            'Ingested for a suspended customer account (informational for external orders).',
+          );
+        } else {
+          throw new BadRequestException(
+            'This account has been blocked. Please contact support.',
+          );
+        }
       }
       // Ensure CustomerProfile exists (order FK now references CustomerProfile).
       //
@@ -1778,7 +2169,7 @@ export class OrdersService {
           });
           if (phoneOwner) phone = undefined; // conflict → keep existing profile phone
         }
-        const existingProfile = await this.prisma.customerProfile.findUnique({
+        const existingProfile = await this.prisma.customerProfile.findFirst({
           where: { id: dto.customerId },
           select: { id: true },
         });
@@ -1828,7 +2219,10 @@ export class OrdersService {
     // Blocked-number sweep across EVERY number tied to this order/customer —
     // primary, secondary and previously linked — with the identical
     // throw-for-guests / warn-for-staff outcome as the primary checks above.
-    {
+    // Skipped entirely for external ingest (BR-13): ingest passes no user,
+    // so isStaffCreate is false and the sweep would throw; the primary
+    // number was already evaluated read-only above.
+    if (!isExternalIngest) {
       const sweep = new Set(
         [dto.guestPhone, dto.secondaryPhone, linkedCustomer?.phoneNumber].filter(Boolean) as string[],
       );
@@ -1862,7 +2256,40 @@ export class OrdersService {
       }
     }
 
-    // ALWAYS_OUT_OF_STOCK guard: block order creation for these products
+    // ALWAYS_OUT_OF_STOCK guard: block order creation for these products.
+    // P6 BR-16: external ingest with allowStockShortfall never discards the
+    // order on a stock-state mismatch — the shortfall is flagged instead.
+    const allowStockShortfall =
+      isExternalIngest && internal?.allowStockShortfall === true;
+    const stockShortfalls: string[] = [];
+    const shortfallItems = new Set<object>();
+    const noteShortfall = (item: object | null, msg: string) => {
+      stockShortfalls.push(msg);
+      if (item) shortfallItems.add(item);
+    };
+    const guardAvailability = (
+      item: object,
+      opts: {
+        name: string;
+        availabilityMode?: string | null;
+        managedStockQuantity: number | null;
+        reservedStock: number | null;
+        quantity: number;
+      },
+    ) => {
+      if (!allowStockShortfall) {
+        this.assertManagedAvailability(opts);
+        return;
+      }
+      try {
+        this.assertManagedAvailability(opts);
+      } catch (err) {
+        noteShortfall(
+          item,
+          err instanceof Error ? err.message : String(err),
+        );
+      }
+    };
     const itemProductIds = dto.items
       .filter((i) => i.productId)
       .map((i) => i.productId!);
@@ -1876,9 +2303,23 @@ export class OrdersService {
       });
       if (blockedProducts.length > 0) {
         const names = blockedProducts.map((p) => p.name).join(', ');
-        throw new BadRequestException(
-          `Cannot order "${names}" — this product is currently unavailable.`,
-        );
+        if (allowStockShortfall) {
+          for (const item of dto.items) {
+            if (
+              item.productId &&
+              blockedProducts.some((p) => p.id === item.productId)
+            ) {
+              noteShortfall(
+                item,
+                `Product "${blockedProducts.find((p) => p.id === item.productId)?.name}" is marked always-out-of-stock; order kept with shortfall flag.`,
+              );
+            }
+          }
+        } else {
+          throw new BadRequestException(
+            `Cannot order "${names}" — this product is currently unavailable.`,
+          );
+        }
       }
     }
 
@@ -1899,7 +2340,7 @@ export class OrdersService {
     // Pre-fetch tracking purchase-mode settings OUTSIDE the transaction so a
     // settings-table failure never rolls back the order. Passed to
     // firePurchaseInstant to avoid a non-transactional read inside the tx.
-    // Absent keys default to 'instant' on BOTH consumers below
+    // Absent keys default to 'validated' (Confirmed trigger) on BOTH consumers below
     // (firePurchaseInstant and the OrderPlaced gate), so they always agree.
     let preloadedPurchaseSettings: Record<string, string> = {};
     try {
@@ -1918,7 +2359,7 @@ export class OrdersService {
       );
     } catch {
       // Best-effort: unreachable settings table → preloaded stays {} → both
-      // consumers fall back to 'instant' (Purchase fires, OrderPlaced silent).
+      // consumers fall back to 'validated' (Purchase waits for Confirmed).
     }
 
     // Canonical sales-attribution dimensions, resolved once before the write.
@@ -1938,6 +2379,16 @@ export class OrdersService {
     if (canonical.warnings.length > 0) warnings.push(...canonical.warnings);
 
     const order = await this.prisma.$transaction(async (tx) => {
+      // Initial-status transition row is written by the DB trigger on
+      // order INSERT; stamp who created it (staff / customer / system).
+      await setTransitionActorContext(tx, {
+        actorUserId: userId ?? null,
+        actorType: isCustomer
+          ? 'customer'
+          : transitionActorTypeFor(userId),
+        note: isExternalIngest ? 'Order ingested from external store' : 'Order created',
+        source: 'orders.create',
+      });
       // Fetch and validate database prices and active statuses
       const productIds = Array.from(
         new Set(dto.items.filter((i) => i.productId).map((i) => i.productId!)),
@@ -2102,7 +2553,7 @@ export class OrdersService {
             const compQty = (sub.quantity ?? 1) * item.quantity;
             if (sub.product?.type === 'variable') {
               if (!compVariantId) continue;
-              const compVariant = await tx.productVariant.findUnique({
+              const compVariant = await tx.productVariant.findFirst({
                 where: { id: compVariantId },
                 select: {
                   id: true,
@@ -2110,7 +2561,7 @@ export class OrdersService {
                   reservedStock: true,
                 },
               });
-              this.assertManagedAvailability({
+              guardAvailability(item, {
                 name: sub.product.name ?? sub.productId,
                 availabilityMode: sub.product.availabilityMode,
                 managedStockQuantity: compVariant?.managedStockQuantity ?? 0,
@@ -2118,7 +2569,7 @@ export class OrdersService {
                 quantity: cumulativeManagedQty(`v:${compVariantId}`, compQty),
               });
             } else {
-              this.assertManagedAvailability({
+              guardAvailability(item, {
                 name: sub.product?.name ?? sub.productId,
                 availabilityMode: sub.product?.availabilityMode,
                 managedStockQuantity: sub.product?.managedStockQuantity ?? 0,
@@ -2153,11 +2604,18 @@ export class OrdersService {
             throw new BadRequestException(`Product is no longer active`);
           }
           if (parentProduct.availabilityMode === 'ALWAYS_OUT_OF_STOCK') {
-            throw new BadRequestException(
-              `Product "${parentProduct.name}" is out of stock and cannot be ordered`,
-            );
+            if (allowStockShortfall) {
+              noteShortfall(
+                item,
+                `Product "${parentProduct.name}" is out of stock; order kept with shortfall flag.`,
+              );
+            } else {
+              throw new BadRequestException(
+                `Product "${parentProduct.name}" is out of stock and cannot be ordered`,
+              );
+            }
           }
-          this.assertManagedAvailability({
+          guardAvailability(item, {
             name: parentProduct.name,
             availabilityMode: parentProduct.availabilityMode,
             managedStockQuantity: variant.managedStockQuantity ?? 0,
@@ -2182,11 +2640,18 @@ export class OrdersService {
             throw new BadRequestException(`Product is no longer active`);
           }
           if (product.availabilityMode === 'ALWAYS_OUT_OF_STOCK') {
-            throw new BadRequestException(
-              `Product "${product.name}" is out of stock and cannot be ordered`,
-            );
+            if (allowStockShortfall) {
+              noteShortfall(
+                item,
+                `Product "${product.name}" is out of stock; order kept with shortfall flag.`,
+              );
+            } else {
+              throw new BadRequestException(
+                `Product "${product.name}" is out of stock and cannot be ordered`,
+              );
+            }
           }
-          this.assertManagedAvailability({
+          guardAvailability(item, {
             name: product.name,
             availabilityMode: product.availabilityMode,
             managedStockQuantity: product.managedStockQuantity ?? 0,
@@ -2194,6 +2659,12 @@ export class OrdersService {
             quantity: cumulativeManagedQty(`p:${item.productId}`, item.quantity),
           });
           item.price = Number(product.salePrice ?? product.basePrice);
+        } else if (isExternalIngest && internal?.allowProductlessItems && !item.productId && !item.variantId && !item.comboId) {
+          // P6 §8.5: unmatched-SKU item — created product-less with the
+          // external unit price kept verbatim (BR-17: external prices are
+          // never re-derived). The worker raises UNMATCHED_SKU with a
+          // one-click map action. Price stays exactly as supplied.
+          item.price = Number(item.price ?? 0);
         } else {
           throw new BadRequestException(
             'Each item must have a productId, variantId, or comboId',
@@ -2253,11 +2724,11 @@ export class OrdersService {
         districtChargesSetting,
       ] = await Promise.all([
         tx.systemSetting
-          .findUnique({ where: { key: 'shipping_mode' } })
+          .findFirst({ where: { key: 'shipping_mode' } })
           .catch(() => null),
-        tx.systemSetting.findUnique({ where: { key: 'delivery_charge' } }),
-        tx.systemSetting.findUnique({ where: { key: 'free_delivery_min' } }),
-        tx.systemSetting.findUnique({ where: { key: 'district_charges' } }),
+        tx.systemSetting.findFirst({ where: { key: 'delivery_charge' } }),
+        tx.systemSetting.findFirst({ where: { key: 'free_delivery_min' } }),
+        tx.systemSetting.findFirst({ where: { key: 'district_charges' } }),
       ]);
 
       const shippingMode = shippingModeSetting?.value || 'auto_district';
@@ -2283,7 +2754,7 @@ export class OrdersService {
           if (!optionId) {
             throw new BadRequestException('A shipping option is required');
           }
-          const shippingOption = await tx.shippingOption.findUnique({
+          const shippingOption = await tx.shippingOption.findFirst({
             where: { id: optionId },
           });
           if (!shippingOption || !shippingOption.isActive) {
@@ -2396,6 +2867,23 @@ export class OrdersService {
           finalShippingCharge = explicitShipping;
           isShippingOverridden = Math.abs(finalShippingCharge - derivedShippingCharge) > 0.01;
         }
+      }
+
+      // P6 external-ingest shipping (Boss decision 2026-11-25): the
+      // store's own shipping charge wins when the payload carried one
+      // (`internal.externalShipping`); no shipping line on the store
+      // order means ৳0 — never invent a charge the store's customer
+      // didn't agree to. The native derivation above still runs (and
+      // still throws for a misconfigured tenant), but its result is
+      // discarded here. A null `externalShipping` means "no shipping
+      // information in the payload" (e.g. Shopify, whose fetch does not
+      // request shipping lines) — those orders keep the derived charge,
+      // exactly as before. The native order path never sets
+      // `internal.externalShipping`, so it is untouched.
+      if (isExternalIngest && internal?.externalShipping != null) {
+        const externalCharge = Math.max(0, Number(internal.externalShipping) || 0);
+        isShippingOverridden = Math.abs(externalCharge - derivedShippingCharge) > 0.01;
+        finalShippingCharge = externalCharge;
       }
 
       const itemsForTotals = dto.items.map((i) => ({
@@ -2534,7 +3022,10 @@ export class OrdersService {
         const rawValue = Number(couponRow.value);
 
         if (couponRow.type === 'percentage') {
-          let cappedPercent = rawValue;
+          // Clamp to 100 like the manual-discount branch below (audit
+          // 2026-12-09): a legacy coupon over 100% discounted more than
+          // the subtotal (total floored at 0, stored discount inflated).
+          let cappedPercent = Math.min(100, Math.max(0, rawValue));
           if (couponRow.percentageCap) {
             const maxPctOfSubtotal =
               (Number(couponRow.percentageCap) / Number(discountBase)) * 100;
@@ -2631,12 +3122,12 @@ export class OrdersService {
       const orderTimeLastName = dto.guestName?.split(' ').slice(1).join(' ') || linkedCustomer?.lastName || orderActor?.lastName || null;
       const orderTimeCity = (shippingAddrObj.city as string) || (shippingAddrObj.district as string) || null;
       const orderTimeState = (shippingAddrObj.state as string) || (shippingAddrObj.division as string) || resolveDivision(dto.district) || null;
-      const orderTimeZip = (shippingAddrObj.zip as string) || (shippingAddrObj.zipCode as string) || (shippingAddrObj.postalCode as string) || null;
+      const orderTimeZip = (shippingAddrObj.zip as string) || (shippingAddrObj.zipCode as string) || (shippingAddrObj.postalCode as string) || (shippingAddrObj.postcode as string) || null;
       const orderTimeCountry = (shippingAddrObj.country as string) || 'BD';
 
       // Journey session for this ctxId, used ONLY as a fallback for signals the
       // order request did not carry itself (one indexed lookup, no join).
-      const sessionFallback = dto.trackingSessionId        ? await tx.marketingSession.findUnique({
+      const sessionFallback = dto.trackingSessionId        ? await tx.marketingSession.findFirst({
             where: { sessionToken: dto.trackingSessionId },
             select: {
               utmSource: true,
@@ -2657,7 +3148,7 @@ export class OrdersService {
 
       // Configured attribution window (days). Read once per order — a single
       // indexed settings lookup — and only ever recorded on the snapshot.
-      const windowSetting = await tx.systemSetting.findUnique({
+      const windowSetting = await tx.systemSetting.findFirst({
         where: { key: 'attribution_window_days' },
       });
       const attributionWindowDays = Number(windowSetting?.value) || null;
@@ -2678,11 +3169,98 @@ export class OrdersService {
         attributionWindowDays: attributionWindowDays,
       });
 
+      // P8 §9.1 (BR-18): canonical channel dual-write. Legacy
+      // salesChannel/source* above are still written verbatim (untouched);
+      // the canonical dimensions are derived by the single ChannelResolver
+      // and written in the SAME transaction. Best-effort showroom reads
+      // never break ordering (null on any failure). The utmSource comes
+      // from sessionFallback (already fetched above) — no second session
+      // query. NOTE: this P8 channel-resolver is a DIFFERENT canonical
+      // system from the SaaS salesChannelService.resolve (`channel` /
+      // `channelEntity` / `sourceSlug` / `acquisitionType` above) — both
+      // coexist on the row until the canonical model is adopted.
+      const resolvedSalesChannel = dto.salesChannel || 'WEBSITE';
+      const resolvedChannels = resolveChannels({
+        salesChannel: resolvedSalesChannel,
+        source: null,
+        sourcePlatform: resolvedSourcePlatform,
+        sourceType: resolvedSourceType,
+        sourceEntity: dto.sourceEntity || null,
+        utmSource: sessionFallback?.utmSource ?? null,
+      });
+      let resolvedShowroomId: string | null = null;
+      // Explicit showroomId (admin POS picker) wins when it names a real
+      // showroom row; otherwise fall back to sourceEntity name resolution.
+      if (dto.showroomId) {
+        try {
+          const explicit = await tx.warehouse.findFirst({
+            where: { id: dto.showroomId, type: 'showroom' },
+            select: { id: true },
+          });
+          resolvedShowroomId = explicit?.id ?? null;
+        } catch {
+          resolvedShowroomId = null;
+        }
+      }
+      if (!resolvedShowroomId && resolvedChannels.showroomName) {
+        try {
+          const warehouse = await tx.warehouse.findFirst({
+            where: {
+              type: 'showroom',
+              name: { equals: resolvedChannels.showroomName, mode: 'insensitive' },
+            },
+            select: { id: true },
+          });
+          resolvedShowroomId = warehouse?.id ?? null;
+        } catch {
+          resolvedShowroomId = null;
+        }
+      }
+
+      // P6 §8.5.2: stock shortfalls collected during validation become a
+      // flag + warning + issue instead of a throw (BR-16). Folded into the
+      // ingest flag set before the order row is written.
+      if (allowStockShortfall && stockShortfalls.length > 0) {
+        ingestFlags.push(INGEST_FLAG_STOCK_SHORTFALL);
+        for (const msg of stockShortfalls) {
+          ingestNotes.push(`Stock shortfall (order kept): ${msg}`);
+        }
+      }
+      // Index boundary: shortfalls recorded from here on are reservation-time
+      // (late) and are appended post-create without rewriting the row.
+      const validatedShortfallCount = stockShortfalls.length;
+
       // Mint LAST, inside this transaction, immediately before the order
       // row is written: every validation above (prices, stock gates,
       // coupon, attribution) has already passed, and if anything below
       // still fails the rollback undoes the mint too — no burned numbers.
       const displayId = await this.generateDisplayIdInTx(tx);
+
+      // Chunk 1, Piece A: the initial timeline is built once here so the
+      // recognition columns can be stamped from the exact same entries in
+      // the create below. A store-ingested order CAN land already Delivered
+      // (STATUS_MAP completed -> Delivered via initialStatusName), so this
+      // is a live path, not defensive.
+      const initialTimeline = [
+        {
+          status: initialStatus.name,
+          timestamp: new Date().toISOString(),
+          note: isExternalIngest
+            ? `Order ingested from external store${internal?.externalOrderId ? ` (external id ${internal.externalOrderId})` : ''}`
+            : 'Order created',
+          // Record WHO created the order — staff email for admin creates,
+          // 'Customer' for guest storefront orders. The admin timeline UI
+          // reads performedBy to render the actor badge.
+          performedBy: user?.email || 'Customer',
+        },
+        // P6 §8.5.1/BR-16: every flag is recorded as a timeline note for
+        // operational visibility. Flags never block anything (BR-15).
+        ...ingestNotes.map((note) => ({
+          status: initialStatus.name,
+          timestamp: new Date().toISOString(),
+          note,
+        })),
+      ];
 
       const created = await tx.order.create({
         data: {
@@ -2738,6 +3316,23 @@ export class OrdersService {
           // as mapped. That marker is what stops the historical backfill from
           // ever reprocessing it.
           channelMappedAt: new Date(),
+          // P6 §8.5.2: idempotency + provenance pass-through. Present ONLY
+          // on the external-ingest path so the default payload is
+          // byte-identical to before (R-1).
+          ...(isExternalIngest
+            ? {
+                idempotencyKey: internal?.idempotencyKey ?? undefined,
+                storeId: internal?.storeId ?? undefined,
+                externalOrderId: internal?.externalOrderId ?? undefined,
+                ingestFlags,
+                storeMetadata: (internal?.storeMetadata ?? undefined) as any,
+              }
+            : {}),
+          // P8 §9.1 dual-write: canonical dimensions beside the legacy
+          // columns, same row, same transaction (BR-18).
+          salesChannelType: resolvedChannels.salesChannelType,
+          showroomId: resolvedShowroomId,
+          marketingChannel: resolvedChannels.marketingChannel,
           trackingSessionId: dto.trackingSessionId ?? null,
           // Frozen technical + attribution context (never updated afterwards).
           ipAddress: clientIp || null,
@@ -2762,9 +3357,19 @@ export class OrdersService {
           paymentStatus:
             dto.paymentOptionType === 'CASH_ON_DELIVERY'
               ? PaymentStatus.UNPAID
-              : dto.paymentOptionType === 'PARTIAL_PAYMENT' && isStaffCreate && dto.partialAmount && Number(dto.partialAmount) > 0
-                ? (Number(dto.partialAmount) >= Number(finalTotal) ? PaymentStatus.PAID : PaymentStatus.PARTIAL_PAID)
-                : PaymentStatus.PAYMENT_PENDING,
+              : // Shopify fix bundle (2026-11-25): on the external-ingest
+                // path the store-reported payment state wins (a Shopify
+                // Paid order lands PAID, a pending/COD one stays
+                // PAYMENT_PENDING). The ingest DTO never carries a
+                // paymentOptionType, so the COD branch above cannot fire
+                // here — but it stays first so a future caller that sets
+                // both can never have a store status override the COD
+                // UNPAID marker. A null/absent signal keeps the default.
+                isExternalIngest && internal?.externalPaymentStatus
+                ? internal.externalPaymentStatus
+                : dto.paymentOptionType === 'PARTIAL_PAYMENT' && isStaffCreate && dto.partialAmount && Number(dto.partialAmount) > 0
+                  ? (Number(dto.partialAmount) >= Number(finalTotal) ? PaymentStatus.PAID : PaymentStatus.PARTIAL_PAID)
+                  : PaymentStatus.PAYMENT_PENDING,
           // Analytics cost capture (P2 §3.2): staff-entered fulfillment cost.
           ...resolveShippingCostFields(dto),
           partialAmount:
@@ -2801,23 +3406,19 @@ export class OrdersService {
                 comboSelection: i.comboSelection || undefined,
                 quantity: i.quantity,
                 price: i.price,
+                // External ingest passes the site SKU verbatim; native
+                // creates are backfilled from variant/product below.
+                skuSnapshot: (i as any).skuSnapshot || undefined,
                 customization: (resolved?.snapshot ?? undefined) as Prisma.InputJsonValue | undefined,
                 addonAmount: resolved?.addonAmount ?? undefined,
                 addonCostAmount: resolved?.addonCostAmount ?? undefined,
               };
             }),
           },
-          timeline: [
-            {
-              status: initialStatus.name,
-              timestamp: new Date().toISOString(),
-              note: 'Order created',
-              // Record WHO created the order — staff email for admin creates,
-              // 'Customer' for guest storefront orders. The admin timeline UI
-              // reads performedBy to render the actor badge.
-              performedBy: user?.email || 'Customer',
-            },
-          ] as any,
+          timeline: initialTimeline as any,
+          // Chunk 1, Piece A: stamp from the exact initial entries ({} for
+          // every non-Delivered initial status).
+          ...recognitionPatchFromTimeline(initialTimeline),
         },
         include: {
           customer: {
@@ -2868,7 +3469,7 @@ export class OrdersService {
         const phones: string[] = [];
         if (created.guestPhone) phones.push(created.guestPhone);
         if (created.customerId) {
-          const profile = await tx.customerProfile.findUnique({
+          const profile = await tx.customerProfile.findFirst({
             where: { id: created.customerId },
             select: { phone: true },
           });
@@ -2877,7 +3478,7 @@ export class OrdersService {
         const uniquePhones = Array.from(new Set(phones));
 
         // DECISION #2 — phone-fallback window (configurable, default 7 days).
-        const windowSetting = await tx.systemSetting.findUnique({
+        const windowSetting = await tx.systemSetting.findFirst({
           where: { key: 'checkout_lead_supersede_phone_window_days' },
         });
         const phoneWindowDays = Number(windowSetting?.value || 7);
@@ -3002,6 +3603,9 @@ export class OrdersService {
         // Manual lines SKIP every stock path (Workstream C): no reserve,
         // no allocation, no ledger — they must never create stock work.
         if (item.isManual) continue;
+        // P6 BR-16: items already flagged short during validation keep their
+        // rows but receive no reservation — the order is kept, never dropped.
+        if (allowStockShortfall && shortfallItems.has(item)) continue;
         const createdItem = created.items.find((ci) => {
           if (item.comboId) {
             return ci.comboId === item.comboId;
@@ -3013,7 +3617,7 @@ export class OrdersService {
         });
 
         if (item.comboId && createdItem) {
-          const combo = await tx.combo.findUnique({
+          const combo = await tx.combo.findFirst({
             where: { id: item.comboId },
             include: { items: true },
           });
@@ -3046,14 +3650,26 @@ export class OrdersService {
                 snapshot.product.availabilityMode === 'MANAGED_STOCK' &&
                 snapshot.product.manageStock
               ) {
-                await this.stockService.operate('reserve', {
-                  productId: snapshot.productId,
-                  variantId: snapshot.variantId ?? undefined,
-                  quantity: snapshot.totalQuantity,
-                  reference: `Order create: ${displayId}`,
-                  performedBy: 'system',
-                  tx,
-                });
+                // P6 BR-16: a reservation failure on external ingest keeps
+                // the component row and flags the shortfall instead of
+                // rolling back the whole order.
+                try {
+                  await this.stockService.operate('reserve', {
+                    productId: snapshot.productId,
+                    variantId: snapshot.variantId ?? undefined,
+                    quantity: snapshot.totalQuantity,
+                    reference: `Order create: ${displayId}`,
+                    performedBy: 'system',
+                    tx,
+                  });
+                } catch (err) {
+                  if (!allowStockShortfall) throw err;
+                  noteShortfall(
+                    item,
+                    err instanceof Error ? err.message : String(err),
+                  );
+                  continue;
+                }
                 await tx.orderItemComboComponent.update({
                   where: { id: snapshot.id },
                   data: { managedStockReserved: true },
@@ -3101,6 +3717,14 @@ export class OrdersService {
                       snapshot.totalQuantity,
                     );
                     if (!chosenWh) {
+                      // P6 BR-16: physical shortfall keeps the order.
+                      if (allowStockShortfall) {
+                        noteShortfall(
+                          item,
+                          `Insufficient physical stock for "${snapshot.product.name}" in combo. Available: ${availability.totalAvailable}, needed: ${snapshot.totalQuantity}.`,
+                        );
+                        continue;
+                      }
                       throw new BadRequestException(
                         `Insufficient physical stock for "${snapshot.product.name}" in combo. Available: ${availability.totalAvailable}, needed: ${snapshot.totalQuantity}.`,
                       );
@@ -3121,18 +3745,63 @@ export class OrdersService {
             }
           }
         } else if (createdItem) {
-          await this.resolveAndApplyStock(
-            'reserve',
-            item.productId,
-            item.variantId,
-            item.quantity,
-            displayId,
-            tx,
-            {
-              orderId: created.id,
-              orderItemId: createdItem.id,
+          // P6 BR-16: reservation failure on external ingest keeps the order.
+          try {
+            await this.resolveAndApplyStock(
+              'reserve',
+              item.productId,
+              item.variantId,
+              item.quantity,
+              displayId,
+              tx,
+              {
+                orderId: created.id,
+                orderItemId: createdItem.id,
+              },
+            );
+          } catch (err) {
+            if (!allowStockShortfall) throw err;
+            noteShortfall(
+              item,
+              err instanceof Error ? err.message : String(err),
+            );
+          }
+        }
+      }
+
+      // P6 BR-16 (late shortfalls): a reservation-time failure appends the
+      // flag post-create via a targeted update — the row is never rewritten.
+      if (allowStockShortfall && stockShortfalls.length > validatedShortfallCount) {
+        const lateFlags = ingestFlags.includes(INGEST_FLAG_STOCK_SHORTFALL)
+          ? ingestFlags
+          : [...ingestFlags, INGEST_FLAG_STOCK_SHORTFALL];
+        const extraNotes = stockShortfalls
+          .slice(validatedShortfallCount)
+          .map((note) => ({
+            status: initialStatus.name,
+            timestamp: new Date().toISOString(),
+            note: `Stock shortfall (order kept): ${note}`,
+          }));
+        if (
+          lateFlags.length !== ingestFlags.length ||
+          extraNotes.length > 0
+        ) {
+          const currentTimeline = Array.isArray((created as any).timeline)
+            ? [...(created as any).timeline]
+            : this.parseTimeline((created as any).timeline);
+          await tx.order.update({
+            where: { id: created.id },
+            data: {
+              ingestFlags: lateFlags,
+              timeline: [...currentTimeline, ...extraNotes] as any,
+              // Chunk 1, Piece A: late shortfall notes carry
+              // status=initialStatus.name — stamp when that is Delivered.
+              ...recognitionPatchFromTimeline([
+                ...currentTimeline,
+                ...extraNotes,
+              ]),
             },
-          );
+          });
         }
       }
 
@@ -3168,7 +3837,7 @@ export class OrdersService {
       // Capture the purchase snapshot inside the same transaction as the order
       // insert (idempotent). DB errors propagate and roll back the entire
       // transaction — a committed order MUST have a durable Purchase intent.
-      const orderWithItems = await tx.order.findUnique({
+      const orderWithItems = await tx.order.findFirst({
         where: { id: created.id },
         include: {
           items: {
@@ -3189,11 +3858,35 @@ export class OrdersService {
         },
       });
       if (orderWithItems) {
-        await this.firePurchaseInstant(
-          orderWithItems as any,
-          tx,
-          preloadedPurchaseSettings,
-        );
+        // Freeze SKU per item (tracking model §4) when the caller did not
+        // supply one: variant SKU first, parent SKU next.
+        for (const item of orderWithItems.items as any[]) {
+          const sku = item.skuSnapshot || item.variant?.sku || item.product?.sku;
+          if (sku && !item.skuSnapshot) {
+            item.skuSnapshot = sku;
+            await tx.orderItem.updateMany({
+              where: { id: item.id, skuSnapshot: null },
+              data: { skuSnapshot: sku },
+            });
+          }
+        }
+        // P6 §8.5.3 (BR-24): external-store orders never dispatch tracking
+        // from the create path. Defense in depth: the explicit skip flag AND
+        // the EXTERNAL_STORE source-policy gate inside each fire* method
+        // (fail-closed, default off) must both agree — zero CAPI by default.
+        const skipExternalTracking =
+          isExternalIngest && internal?.skipPurchaseTracking === true;
+        if (skipExternalTracking) {
+          this.logger.log(
+            `Skipping purchase tracking capture for external-store order ${created.id} (BR-24)`,
+          );
+        } else {
+          await this.firePurchaseInstant(
+            orderWithItems as any,
+            tx,
+            preloadedPurchaseSettings,
+          );
+        }
         // OrderPlaced fires at receipt ONLY when no instant Purchase fired —
         // an instant Purchase already signals receipt (same modes gate as
         // firePurchaseInstant). Validated-mode orders get OrderPlaced now and
@@ -3201,10 +3894,10 @@ export class OrdersService {
         // can never roll back the created order.
         const instantFired =
           (preloadedPurchaseSettings['tracking_meta_purchase_mode'] ||
-            'instant') === 'instant' ||
+            'validated') === 'instant' ||
           (preloadedPurchaseSettings['tracking_tiktok_purchase_mode'] ||
-            'instant') === 'instant';
-        if (!instantFired) {
+            'validated') === 'instant';
+        if (!instantFired && !skipExternalTracking) {
           try {
             await this.fireOrderPlacedEvent(orderWithItems as any, tx);
           } catch (err) {
@@ -3260,6 +3953,9 @@ export class OrdersService {
     // Phase 2: any receipt recorded with this order (staff-collected advance)
     // gets its journal entry. COD receipts post nothing here by design.
     await this.postJournalForOrderPayments(order.id);
+    // Referral reward at placement — only for tenants who configured
+    // rewardTrigger='placed' (default is delivered); no-op otherwise.
+    await this.maybeConvertReferralForOrder(order.id, 'placed');
     return order;
   }
 
@@ -3360,7 +4056,7 @@ export class OrdersService {
     dto: UpdateOrderDto,
     opts?: { userId?: string; performedBy?: string },
   ) {
-    const order = await this.prisma.order.findUnique({
+    const order = await this.prisma.order.findFirst({
       where: { id },
       include: {
         status: { select: { name: true } },
@@ -3929,7 +4625,7 @@ export class OrdersService {
           const newItem = newItemQueues.get(key)?.shift();
 
           if (item.comboId && newItem) {
-            const combo = await tx.combo.findUnique({
+            const combo = await tx.combo.findFirst({
               where: { id: item.comboId },
               include: { items: true },
             });
@@ -3961,7 +4657,7 @@ export class OrdersService {
                 // variantId on combo components is a plain string (not an FK),
                 // so fetch the resolved variant for the managed-stock gate.
                 const compVariant = snapshot.variantId
-                  ? await tx.productVariant.findUnique({
+                  ? await tx.productVariant.findFirst({
                       where: { id: snapshot.variantId },
                       select: {
                         managedStockQuantity: true,
@@ -4184,7 +4880,7 @@ export class OrdersService {
             data.secondaryPhone = normalizedSecondary;
           }
           if (normalizedSecondary && order.customerId) {
-            const owner = await tx.customerPhone.findUnique({
+            const owner = await tx.customerPhone.findFirst({
               where: { phone: normalizedSecondary },
               select: { customerProfileId: true },
             });
@@ -4494,7 +5190,7 @@ export class OrdersService {
     userId: string,
     performedBy?: string,
   ) {
-    const order = await this.prisma.order.findUnique({
+    const order = await this.prisma.order.findFirst({
       where: { id: orderId },
     });
     if (!order || order.trashedAt)
@@ -4592,14 +5288,14 @@ export class OrdersService {
     tx?: Prisma.TransactionClient,
     internalOpts?: { allowStaffPartialToDelivered?: boolean; courier?: string },
   ) {
-    const order = await this.prisma.order.findUnique({
+    const order = await this.prisma.order.findFirst({
       where: { id },
       include: { status: true },
     });
     if (!order || order.trashedAt)
       throw new NotFoundException('Order not found');
 
-    const newStatus = await this.prisma.orderStatus.findUnique({
+    const newStatus = await this.prisma.orderStatus.findFirst({
       where: { id: dto.statusId },
     });
     if (!newStatus) throw new NotFoundException('Status not found');
@@ -4741,12 +5437,27 @@ export class OrdersService {
     ];
 
     // Runs inside either this method's own transaction or a caller-supplied one.
+    let capturedTransitionId: string | null = null;
     const statusChange = async (client: Prisma.TransactionClient) => {
+      // The DB trigger writes the OrderStatusTransition row in this same
+      // transaction; stamp the actor first so it is attributed, then read
+      // back its id for the commission engine (post-commit qualification).
+      await setTransitionActorContext(client, {
+        actorUserId: userId ?? null,
+        actorType: transitionActorTypeFor(userId, internalOpts?.courier),
+        note: dto.note || null,
+        source: 'orders.updateStatus',
+      });
       const u = await client.order.update({
         where: { id },
         data: {
           statusId: dto.statusId,
           timeline: timeline as any,
+          // Chunk 1, Piece A: stamp the recognition columns in the SAME
+          // transaction as the timeline write. The patch is {} when the new
+          // timeline has no Delivered entry, so a dispatch-fallback value
+          // is never clobbered by a non-delivery status change.
+          ...recognitionPatchFromTimeline(timeline),
           // First manual mutation takes ownership; an existing assignment is preserved.
           ...(shouldAutoAssign(userId, order.assignedToId)
             ? { assignedToId: userId, assignedAt: new Date() }
@@ -4758,6 +5469,12 @@ export class OrdersService {
           payments: true,
         },
       });
+
+      capturedTransitionId = await latestTransitionId(
+        client,
+        id,
+        newStatus.name,
+      );
 
       if (this.staffPerformance && (performedBy || userId)) {
         const actor = performedBy || userId;
@@ -4833,7 +5550,7 @@ export class OrdersService {
       // settings; the block is wrapped so a capture-side failure can never roll
       // back the status change.
       try {
-        const withItems = await client.order.findUnique({
+        const withItems = await client.order.findFirst({
           where: { id },
           include: {
             items: {
@@ -4899,6 +5616,16 @@ export class OrdersService {
       },
     });
 
+    // Transactional order SMS. capturedTransitionId anchors dedupe and
+    // lets the processor prove the transition committed (this method can
+    // run inside a caller transaction, e.g. packing).
+    this.notifyOrderSms({
+      orderId: updated.id,
+      fromStatus: order.status.name,
+      toStatus: newStatus.name,
+      transitionId: capturedTransitionId,
+    });
+
     // Commission Engine v2.
     //
     // Recorded for EVERY status transition, not just Confirmed: "first actor
@@ -4916,6 +5643,9 @@ export class OrdersService {
           toStatus: newStatus.name,
           actorUserId: userId ?? null,
           note: dto.note || null,
+          // Row already written transactionally by the DB trigger; the
+          // engine only qualifies it (and inserts only as a fallback).
+          transitionId: capturedTransitionId,
         });
       } catch (err) {
         this.logger.error(
@@ -4958,6 +5688,23 @@ export class OrdersService {
       }
     }
 
+    // P7 §8.6: post-commit status-push enqueue for mapped store orders
+    // (confirm/cancel/return/Delivered hooks — Boss 2026-11-24: a confirm
+    // holds the remote order). Non-propagating; the worker re-reads
+    // live state and no-ops for non-mapped orders.
+    if (['Cancelled', 'Confirmed', 'Delivered', 'Returned'].includes(updated.status.name)) {
+      this.notifyStoreOrderPush(updated.id);
+    }
+
+    // Referral reward on delivery (default trigger). Skipped when the
+    // caller supplied the transaction: that transaction has not committed
+    // yet, and a coupon must never mint for a status change that may
+    // still roll back. (The only tx caller is packing -> Packed/Hold,
+    // never Delivered, so no delivery path loses the hook.)
+    if (updated.status.name === 'Delivered' && !tx) {
+      await this.maybeConvertReferralForOrder(updated.id, 'delivered');
+    }
+
     await this.invalidateAnalytics();
     return updated;
   }
@@ -4987,7 +5734,7 @@ export class OrdersService {
     dto: { items: unknown; reason?: string; instantDelivery?: boolean },
     actor: { userId: string; email?: string },
   ) {
-    const order = await this.prisma.order.findUnique({
+    const order = await this.prisma.order.findFirst({
       where: { id: orderId },
       include: {
         status: true,
@@ -5076,7 +5823,7 @@ export class OrdersService {
     const performedBy = actor.email ?? actor.userId;
     if (dto.instantDelivery) {
       if (statusName === 'Shipping') {
-        const delivered = await this.prisma.orderStatus.findUnique({
+        const delivered = await this.prisma.orderStatus.findFirst({
           where: { name: 'Delivered' },
         });
         if (!delivered) {
@@ -5106,7 +5853,7 @@ export class OrdersService {
     }
 
     if (statusName === 'Shipping') {
-      const partial = await this.prisma.orderStatus.findUnique({
+      const partial = await this.prisma.orderStatus.findFirst({
         where: { name: 'Partial' },
       });
       if (!partial) {
@@ -5167,7 +5914,7 @@ export class OrdersService {
     performedByEmail?: string,
     internalOpts?: { courier?: string },
   ) {
-    const order = await this.prisma.order.findUnique({
+    const order = await this.prisma.order.findFirst({
       where: { id: orderId },
       include: { status: true },
     });
@@ -5196,7 +5943,7 @@ export class OrdersService {
         'Partial → Delivered requires an open staff-created partial return.',
       );
     }
-    const delivered = await this.prisma.orderStatus.findUnique({
+    const delivered = await this.prisma.orderStatus.findFirst({
       where: { name: 'Delivered' },
     });
     if (!delivered) {
@@ -5292,7 +6039,7 @@ export class OrdersService {
 
     return this.prisma.$transaction(async (tx) => {
       const counter = await tx.returnCounter.upsert({
-        where: { date: dateStr },
+        where: { tenantId_date: tenantCompound({  date: dateStr  }) },
         create: { date: dateStr, seq: 1 },
         update: { seq: { increment: 1 } },
       });
@@ -5305,7 +6052,7 @@ export class OrdersService {
     proofData: { transactionId?: string; screenshot?: string },
     opts?: { userId?: string; token?: string },
   ) {
-    const order = await this.prisma.order.findUnique({
+    const order = await this.prisma.order.findFirst({
       where: { id: orderId },
       include: { status: true },
     });
@@ -5328,21 +6075,28 @@ export class OrdersService {
       );
     }
 
-    const paymentVerifyingStatus = await this.prisma.orderStatus.findUnique({
+    const paymentVerifyingStatus = await this.prisma.orderStatus.findFirst({
       where: { name: 'Payment Verifying' },
     });
 
-    const updated = await this.prisma.order.update({
-      where: { id: orderId },
-      data: {
-        statusId: paymentVerifyingStatus!.id,
-        paymentStatus: 'PAYMENT_VERIFYING',
-        paymentProof: proofData,
-      },
-      include: {
-        status: true,
-        payments: true,
-      },
+    const updated = await this.prisma.$transaction(async (tx) => {
+      await setTransitionActorContext(tx, {
+        actorUserId: opts?.userId ?? null,
+        actorType: 'customer',
+        source: 'orders.submitPaymentProof',
+      });
+      return tx.order.update({
+        where: { id: orderId },
+        data: {
+          statusId: paymentVerifyingStatus!.id,
+          paymentStatus: 'PAYMENT_VERIFYING',
+          paymentProof: proofData,
+        },
+        include: {
+          status: true,
+          payments: true,
+        },
+      });
     });
     await this.invalidateAnalytics();
     return updated;
@@ -5372,7 +6126,7 @@ export class OrdersService {
 
   async verifyPayment(orderId: string, verified: boolean, note?: string, feeAmount?: number, userId?: string) {
     const updated = await this.prisma.$transaction(async (tx) => {
-      const order = await tx.order.findUnique({
+      const order = await tx.order.findFirst({
         where: { id: orderId },
         include: { status: true },
       });
@@ -5402,10 +6156,16 @@ export class OrdersService {
       }
 
       const targetStatusName = verified ? 'Confirmed' : 'Payment Pending';
-      const targetStatus = await tx.orderStatus.findUnique({
+      const targetStatus = await tx.orderStatus.findFirst({
         where: { name: targetStatusName },
       });
 
+      await setTransitionActorContext(tx, {
+        actorUserId: userId ?? null,
+        actorType: transitionActorTypeFor(userId),
+        note: note || null,
+        source: 'orders.verifyPayment',
+      });
       const updated = await tx.order.update({
         where: { id: orderId },
         data: {
@@ -5443,7 +6203,7 @@ export class OrdersService {
         // `tracking_meta_validated_status`), so the event fires only when the
         // configured validated status matches the status actually reached.
         try {
-          const withItems = await tx.order.findUnique({
+          const withItems = await tx.order.findFirst({
             where: { id: orderId },
             include: {
               items: {
@@ -5504,7 +6264,7 @@ export class OrdersService {
             verificationSource: 'manual',
           },
         });
-        return tx.order.findUnique({
+        return tx.order.findFirst({
           where: { id: orderId },
           include: { status: true, payments: true },
         });
@@ -5543,7 +6303,7 @@ export class OrdersService {
     userId?: string,
     performedBy?: string,
   ) {
-    const order = await this.prisma.order.findUnique({
+    const order = await this.prisma.order.findFirst({
       where: { id: orderId },
       include: { items: true, status: { select: { name: true } } },
     });
@@ -5635,7 +6395,7 @@ export class OrdersService {
       reservedStock?: number | null;
     } | null = null;
     if (dto.productId) {
-      addedProduct = await this.prisma.product.findUnique({
+      addedProduct = await this.prisma.product.findFirst({
         where: { id: dto.productId },
         select: {
           availabilityMode: true,
@@ -5656,7 +6416,7 @@ export class OrdersService {
       // engine itself does not refuse an over-reservation. Variant lines
       // check the variant's counters, mirroring create.
       if (dto.variantId) {
-        const variant = await this.prisma.productVariant.findUnique({
+        const variant = await this.prisma.productVariant.findFirst({
           where: { id: dto.variantId },
           select: { managedStockQuantity: true, reservedStock: true },
         });
@@ -5679,7 +6439,7 @@ export class OrdersService {
     }
 
     // A newly added CUSTOMIZED line is a customization change (Q19):
-    // same Packed lock + license gate + server-side resolution as create.
+    // same Packed lock + plan feature gate + server-side resolution as create.
     let addedCustomization: {
       snapshot: CustomizationSnapshot | null;
       addonAmount: number;
@@ -5791,7 +6551,7 @@ export class OrdersService {
     userId?: string,
     performedBy?: string,
   ) {
-    const order = await this.prisma.order.findUnique({
+    const order = await this.prisma.order.findFirst({
       where: { id: orderId },
       include: { items: true, status: { select: { name: true } } },
     });
@@ -5919,7 +6679,7 @@ export class OrdersService {
   }
 
   async bulkStatusChange(ids: string[], statusId: string, userId = 'system') {
-    const targetStatus = await this.prisma.orderStatus.findUnique({
+    const targetStatus = await this.prisma.orderStatus.findFirst({
       where: { id: statusId },
     });
     if (!targetStatus) throw new BadRequestException('Status not found');
@@ -5988,9 +6748,35 @@ export class OrdersService {
     // throwing the whole batch — an order with money still out lands in the
     // failed list with the gate message; the rest still cancel.
     if (targetStatus.name === 'Cancelled') {
+      // Same gate math as outstandingRefundableBalance, batched: two
+      // grouped aggregates for the whole batch instead of two aggregate
+      // queries per order (500-order bulk = 1,000 queries -> 2).
+      const [paidGroups, legacyGroups] = await Promise.all([
+        this.prisma.payment.groupBy({
+          by: ['orderId'],
+          where: { orderId: { in: validIds }, status: 'PAID' },
+          _sum: { amount: true },
+        }),
+        this.prisma.refund.groupBy({
+          by: ['orderId'],
+          where: {
+            orderId: { in: validIds },
+            status: { in: ['approved', 'completed'] },
+            method: null,
+          },
+          _sum: { amount: true },
+        }),
+      ]);
+      const paidByOrder = new Map(
+        paidGroups.map((g) => [g.orderId, Number(g._sum.amount || 0)]),
+      );
+      const legacyByOrder = new Map(
+        legacyGroups.map((g) => [g.orderId, Number(g._sum.amount || 0)]),
+      );
       const stillValid: string[] = [];
       for (const orderId of validIds) {
-        const outstanding = await this.outstandingRefundableBalance(orderId);
+        const outstanding =
+          (paidByOrder.get(orderId) ?? 0) - (legacyByOrder.get(orderId) ?? 0);
         if (outstanding > 0) {
           failedDetails.push({
             id: orderId,
@@ -6033,6 +6819,13 @@ export class OrdersService {
 
     if (validIds.length > 0) {
       await this.prisma.$transaction(async (tx) => {
+        // Trigger writes one transition row per order actually changed
+        // (same-status rows are skipped by its distinct-status guard).
+        await setTransitionActorContext(tx, {
+          actorUserId: userId ?? null,
+          actorType: transitionActorTypeFor(userId),
+          source: 'orders.bulkStatusChange',
+        });
         await tx.order.updateMany({
           where: { id: { in: validIds } },
           data: { statusId },
@@ -6086,6 +6879,7 @@ export class OrdersService {
           }
         }
 
+        const staffEventGroups = new Map<string, string[]>();
         for (const order of orders) {
           if (!validIds.includes(order.id)) continue;
           const tl = [
@@ -6099,26 +6893,43 @@ export class OrdersService {
           ];
           await tx.order.update({
             where: { id: order.id },
-            data: { timeline: tl as any },
+            data: {
+              timeline: tl as any,
+              // Chunk 1, Piece A: same-transaction recognition stamp (see
+              // updateStatus). {} when the bulk target is not Delivered.
+              ...recognitionPatchFromTimeline(tl),
+            },
           });
 
           if (this.staffPerformance && userId) {
-            const action =
-              targetStatus.name === 'Confirmed'
-                ? 'confirmed'
-                : targetStatus.name === 'Delivered'
-                  ? 'delivered'
-                  : targetStatus.name === 'Returned'
-                    ? 'returned'
-                    : targetStatus.name === 'Cancelled'
-                      ? 'cancelled'
-                      : 'status_change';
-            await this.staffPerformance.recordStaffEvent(
+            // Collected and written below with the batched writer:
+            // per-order recordStaffEvent resolves the actor's employee
+            // (up to 4 lookups) for every order in the batch.
+            const fromStatus = order.status?.name ?? '';
+            const group = staffEventGroups.get(fromStatus) ?? [];
+            group.push(order.id);
+            staffEventGroups.set(fromStatus, group);
+          }
+        }
+
+        if (this.staffPerformance && userId) {
+          const action =
+            targetStatus.name === 'Confirmed'
+              ? 'confirmed'
+              : targetStatus.name === 'Delivered'
+                ? 'delivered'
+                : targetStatus.name === 'Returned'
+                  ? 'returned'
+                  : targetStatus.name === 'Cancelled'
+                    ? 'cancelled'
+                    : 'status_change';
+          for (const [fromStatus, orderIds] of staffEventGroups) {
+            await this.staffPerformance.recordStaffEventsBulk(
               {
-                orderId: order.id,
                 userId,
+                orderIds,
                 action,
-                fromStatus: order.status?.name,
+                fromStatus: fromStatus || null,
                 toStatus: targetStatus.name,
                 note: `Bulk status changed to ${targetStatus.name}`,
               },
@@ -6134,7 +6945,7 @@ export class OrdersService {
         for (const order of orders) {
           if (!validIds.includes(order.id)) continue;
           try {
-            const withItems = await tx.order.findUnique({
+            const withItems = await tx.order.findFirst({
               where: { id: order.id },
               include: {
                 items: {
@@ -6206,6 +7017,33 @@ export class OrdersService {
       }
     }
 
+    // P7 §8.6: bulk confirm/cancel/return/Delivered hook — post-commit
+    // enqueue per transitioned order, non-propagating.
+    if (['Cancelled', 'Confirmed', 'Delivered', 'Returned'].includes(targetStatus.name)) {
+      for (const bulkPushedId of validIds) this.notifyStoreOrderPush(bulkPushedId);
+    }
+
+    // Transactional order SMS per bulk-transitioned order (post-commit;
+    // from-status from the pre-loaded rows, transition row resolved by
+    // the SMS service for dedupe).
+    {
+      const fromById = new Map(orders.map((o) => [o.id, o.status.name]));
+      for (const smsOrderId of validIds) {
+        this.notifyOrderSms({
+          orderId: smsOrderId,
+          fromStatus: fromById.get(smsOrderId) ?? null,
+          toStatus: targetStatus.name,
+        });
+      }
+    }
+
+    // Referral reward on bulk delivery — same idempotent hook per order.
+    if (targetStatus.name === 'Delivered') {
+      for (const deliveredId of validIds) {
+        await this.maybeConvertReferralForOrder(deliveredId, 'delivered');
+      }
+    }
+
     await this.invalidateAnalytics();
     return {
       updated: validIds.length,
@@ -6230,6 +7068,14 @@ export class OrdersService {
   }
 
   async bulkAssign(ids: string[], assignedToId: string | null) {
+    // Slice C (2026-12-07): defence in depth for the DTO cap — an unbounded
+    // id list here used to mean an unbounded findMany plus up to 5 queries
+    // per order for the staff-event ledger (see recordStaffEventsBulk).
+    if (ids.length > 500) {
+      throw new BadRequestException(
+        'At most 500 orders can be assigned at once.',
+      );
+    }
     const orders = await this.prisma.order.findMany({
       where: { id: { in: ids }, trashedAt: null },
       select: { id: true },
@@ -6247,13 +7093,26 @@ export class OrdersService {
         : { count: 0 };
 
     if (this.staffPerformance && assignedToId && foundIds.length > 0) {
-      for (const orderId of foundIds) {
-        await this.staffPerformance.recordStaffEvent({
-          orderId,
+      // Slice C: one batched ledger write (actor resolved once) instead of
+      // up to 5 queries per order. Falls back to the per-order path only if
+      // the injected service predates the bulk method (stale test doubles).
+      const bulk = (this.staffPerformance as any).recordStaffEventsBulk;
+      if (typeof bulk === 'function') {
+        await bulk.call(this.staffPerformance, {
           userId: assignedToId,
+          orderIds: foundIds,
           action: 'assigned',
           note: 'Assigned to staff',
         });
+      } else {
+        for (const orderId of foundIds) {
+          await this.staffPerformance.recordStaffEvent({
+            orderId,
+            userId: assignedToId,
+            action: 'assigned',
+            note: 'Assigned to staff',
+          });
+        }
       }
     }
 
@@ -6261,13 +7120,38 @@ export class OrdersService {
   }
 
   async getStaff() {
-    return this.prisma.userProfile.findMany({
-      where: {
-        role: { in: ['admin', 'employee', 'cashier', 'superadmin'] },
-        status: 'active',
-      },
-      select: { id: true, firstName: true, lastName: true, role: true },
-      orderBy: { firstName: 'asc' },
+    // Identity collapse (2026-12-07): the profile stores no role — staff
+    // are the active profiles that hold a staff org membership (one bulk
+    // internal call). Customers (non-members) never appear here.
+    if (!this.centralAuth) {
+      throw new ServiceUnavailableException(
+        'Central auth client is not configured',
+      );
+    }
+    const client = this.centralAuth;
+    const [profiles, members] = await Promise.all([
+      this.prisma.userProfile.findMany({
+        where: { status: 'active' },
+        select: {
+          id: true,
+          firstName: true,
+          lastName: true,
+          betterAuthUserId: true,
+        },
+        orderBy: { firstName: 'asc' },
+      }),
+      client.listOrganizationMembersInternal(client.resolveTenantIdForOrg()),
+    ]);
+    const roleByCentralId = new Map(
+      members.map((m) => [m.userId, mapOrgRoleToUserRole(m.role)] as const),
+    );
+    return profiles.flatMap((p) => {
+      const role = p.betterAuthUserId
+        ? roleByCentralId.get(p.betterAuthUserId)
+        : undefined;
+      // Unknown org roles map to null — never surface them as staff.
+      if (!role) return [];
+      return [{ id: p.id, firstName: p.firstName, lastName: p.lastName, role }];
     });
   }
 
@@ -6464,7 +7348,7 @@ export class OrdersService {
   }
 
   async rotateViewToken(orderId: string) {
-    const order = await this.prisma.order.findUnique({
+    const order = await this.prisma.order.findFirst({
       where: { id: orderId },
     });
     if (!order || order.trashedAt)
@@ -6480,7 +7364,7 @@ export class OrdersService {
 
   async cancelByCustomer(orderId: string, token: string) {
     if (!token) throw new ForbiddenException('View token is required');
-    const order = await this.prisma.order.findUnique({
+    const order = await this.prisma.order.findFirst({
       where: { id: orderId },
       include: { status: true },
     });
@@ -6511,6 +7395,12 @@ export class OrdersService {
       },
     ];
     const updated = await this.prisma.$transaction(async (tx) => {
+      await setTransitionActorContext(tx, {
+        actorUserId: null,
+        actorType: 'customer',
+        note: 'Cancelled by customer',
+        source: 'orders.cancelByCustomer',
+      });
       const u = await tx.order.update({
         where: { id: orderId },
         data: { statusId: cancelled.id, timeline: timeline as any },
@@ -6523,7 +7413,7 @@ export class OrdersService {
       // fireRefundEvent self-gates on settings; the block is wrapped so a
       // capture-side failure can never roll back the cancellation.
       try {
-        const refundOrder = await tx.order.findUnique({
+        const refundOrder = await tx.order.findFirst({
           where: { id: orderId },
           include: {
             items: {
@@ -6573,6 +7463,12 @@ export class OrdersService {
       },
     });
 
+    this.notifyOrderSms({
+      orderId: updated.id,
+      fromStatus: order.status?.name ?? null,
+      toStatus: cancelled.name,
+    });
+
     // Commission reversal hook (G-01): customer cancellation reverses approved
     // earnings on the order. Resilient — never breaks the cancel flow.
     try {
@@ -6588,12 +7484,15 @@ export class OrdersService {
       );
     }
 
+    // P7 §8.6: customer-cancel hook — post-commit enqueue, non-propagating.
+    this.notifyStoreOrderPush(orderId);
+
     await this.invalidateAnalytics();
     return updated;
   }
 
   async trash(orderId: string, performedBy?: string) {
-    const order = await this.prisma.order.findUnique({
+    const order = await this.prisma.order.findFirst({
       where: { id: orderId },
       include: { status: true },
     });
@@ -6626,6 +7525,10 @@ export class OrdersService {
         data: {
           trashedAt: new Date(),
           timeline: timeline as any,
+          // Chunk 1, Piece A: the trash entry carries status=current status
+          // — on a Delivered order that entry IS a Delivered transition
+          // under the contract (latest wins), so re-derive in the same tx.
+          ...recognitionPatchFromTimeline(timeline),
         },
       });
 
@@ -6644,7 +7547,7 @@ export class OrdersService {
   }
 
   async restore(orderId: string, performedBy?: string) {
-    const order = await this.prisma.order.findUnique({
+    const order = await this.prisma.order.findFirst({
       where: { id: orderId },
       include: { status: true },
     });
@@ -6698,19 +7601,39 @@ export class OrdersService {
   }
 
   async backfillViewTokens() {
-    const orders = await this.prisma.order.findMany({
-      where: { viewToken: null },
-      select: { id: true },
-    });
+    // Slice C (2026-12-07): the old code loaded EVERY token-less order into
+    // memory and updated it with one query per row — an unbounded read plus
+    // N+1 writes on a table that grows daily. The backfill now walks the set
+    // in bounded id-ordered batches of 500 (the `viewToken IS NULL` leg can
+    // use the existing unique btree on viewToken). Each row still needs its
+    // own update — every row mints a distinct random token, so a single
+    // updateMany cannot do this — but memory is O(batch) and the endpoint
+    // can no longer snapshot the whole table. Same { updated, total } shape.
+    const BATCH = 500;
     let updated = 0;
-    for (const o of orders) {
-      await this.prisma.order.update({
-        where: { id: o.id },
-        data: { viewToken: randomUUID() },
+    let cursor: string | undefined;
+    for (;;) {
+      const batch = await this.prisma.order.findMany({
+        where: {
+          viewToken: null,
+          ...(cursor ? { id: { gt: cursor } } : {}),
+        },
+        select: { id: true },
+        orderBy: { id: 'asc' },
+        take: BATCH,
       });
-      updated += 1;
+      if (batch.length === 0) break;
+      for (const o of batch) {
+        await this.prisma.order.update({
+          where: { id: o.id },
+          data: { viewToken: randomUUID() },
+        });
+        updated += 1;
+      }
+      if (batch.length < BATCH) break;
+      cursor = batch[batch.length - 1].id;
     }
-    return { updated, total: orders.length };
+    return { updated, total: updated };
   }
 
   async transitionOrderStatus(
@@ -6719,7 +7642,7 @@ export class OrdersService {
     performedBy?: string,
   ) {
     const result = await this.prisma.$transaction(async (tx) => {
-      const order = await tx.order.findUnique({
+      const order = await tx.order.findFirst({
         where: { id: orderId },
         include: {
           status: true,
@@ -6752,12 +7675,17 @@ export class OrdersService {
         );
       }
 
-      const targetStatus = await tx.orderStatus.findUnique({
+      const targetStatus = await tx.orderStatus.findFirst({
         where: { name: newStatus },
       });
       if (!targetStatus)
         throw new NotFoundException(`Status "${newStatus}" not found`);
 
+      await setTransitionActorContext(tx, {
+        actorUserId: performedBy ?? null,
+        actorType: transitionActorTypeFor(performedBy),
+        source: 'orders.transitionOrderStatus',
+      });
       await tx.order.update({
         where: { id: orderId },
         data: { statusId: targetStatus.id },
@@ -6799,6 +7727,12 @@ export class OrdersService {
           err,
         );
       }
+    }
+
+    // P7 §8.6: transition hook — post-commit enqueue, non-propagating
+    // (confirm included: a confirm holds the remote order, Boss 2026-11-24).
+    if (['Cancelled', 'Confirmed', 'Delivered', 'Returned'].includes(newStatus)) {
+      this.notifyStoreOrderPush(orderId);
     }
 
     // Recognition input changed (statusId drives delivered-only revenue) —
@@ -7127,7 +8061,7 @@ export class OrdersService {
   ): Promise<string | null> {
     if (!actor || isAutomatedActor(actor)) return null;
     if (actor.includes('@')) {
-      const user = await tx.userProfile.findUnique({
+      const user = await tx.userProfile.findFirst({
         where: { email: actor },
         select: { id: true },
       });
@@ -7140,7 +8074,7 @@ export class OrdersService {
     orderId: string,
     tx?: Prisma.TransactionClient,
   ) {
-    const order = await (tx || this.prisma).order.findUnique({
+    const order = await (tx || this.prisma).order.findFirst({
       where: { id: orderId },
       include: {
         items: {
@@ -7183,7 +8117,7 @@ export class OrdersService {
     orderId: string,
     tx: Prisma.TransactionClient,
   ) {
-    const order = await tx.order.findUnique({
+    const order = await tx.order.findFirst({
       where: { id: orderId },
       include: {
         items: {
@@ -7218,7 +8152,7 @@ export class OrdersService {
     }
     const cycleId = cycle.id;
 
-    const imEnabled = await this.stockRouter.isInventoryManagementEnabled();
+    const imEnabled = await this.stockRouter.isInventoryManagementEnabled(tx);
 
     for (const item of order.items) {
       // ── 1. Combo Items ───────────────────────────────────────────────────────
@@ -7245,6 +8179,7 @@ export class OrdersService {
               const avail = await this.stockService.getAvailableStock(
                 comp.productId,
                 comp.variantId ?? undefined,
+                tx,
               );
               if (avail.available < comp.totalQuantity) {
                 throw new BadRequestException(
@@ -7298,6 +8233,7 @@ export class OrdersService {
                 undefined,
                 comp.id,
                 cycleId,
+                tx,
               );
 
             if (!alreadyReserved) {
@@ -7346,6 +8282,7 @@ export class OrdersService {
             const avail = await this.stockService.getAvailableStock(
               item.productId!,
               item.variantId ?? undefined,
+              tx,
             );
             if (avail.available < item.quantity) {
               throw new BadRequestException(
@@ -7399,6 +8336,7 @@ export class OrdersService {
                 item.id,
                 undefined,
                 cycleId,
+                tx,
               );
             if (!alreadyReserved) {
               const chosenWh = this.choosePhysicalWarehouse(
@@ -7436,6 +8374,7 @@ export class OrdersService {
               item.id,
               undefined,
               cycleId,
+              tx,
             );
           if (!alreadyReserved) {
             // Availability SUMMED across bin rows per warehouse, candidates
@@ -7524,14 +8463,14 @@ export class OrdersService {
    */
   private async firePurchaseInstant(
     order: any,
-    tx: Prisma.TransactionClient,
+    tx?: Prisma.TransactionClient,
     preloadedSettings: Record<string, string> = {},
   ) {
     const settingMap = preloadedSettings;
     const metaInstant =
-      (settingMap['tracking_meta_purchase_mode'] || 'instant') === 'instant';
+      (settingMap['tracking_meta_purchase_mode'] || 'validated') === 'instant';
     const tiktokInstant =
-      (settingMap['tracking_tiktok_purchase_mode'] || 'instant') === 'instant';
+      (settingMap['tracking_tiktok_purchase_mode'] || 'validated') === 'instant';
 
     if (!metaInstant && !tiktokInstant) return;
 
@@ -7543,6 +8482,56 @@ export class OrdersService {
     }
 
     await this.buildAndSendPurchaseEvent(order, 'instant', tx);
+  }
+
+  /**
+   * External-store Purchase (tracking model §2): EcoMate is the only
+   * Purchase sender. Called by ingest AFTER the order commits (the
+   * eligibility gate must see the committed row to apply the BR-24
+   * external-store policy — inside create()'s tx it cannot). Instant
+   * mode captures now; validated mode captures at the configured status
+   * transition via firePurchaseValidated. Exactly-once is the canonical
+   * purchase_{orderId} snapshot ledger. Never throws into ingest.
+   */
+  async fireExternalStorePurchase(orderId: string): Promise<void> {
+    try {
+      const settings = await this.prisma.systemSetting.findMany({
+        where: {
+          key: {
+            in: [
+              'tracking_meta_purchase_mode',
+              'tracking_tiktok_purchase_mode',
+            ],
+          },
+        },
+      });
+      const map = Object.fromEntries(settings.map((s: any) => [s.key, s.value]));
+      const order = await this.prisma.order.findFirst({
+        where: { id: orderId },
+        include: {
+          items: {
+            include: {
+              product: {
+                select: {
+                  id: true, name: true, sku: true,
+                  category: { select: { name: true } },
+                },
+              },
+              combo: { select: { id: true, name: true } },
+              variant: { select: { id: true, sku: true } },
+            },
+          },
+          payments: true,
+        },
+      });
+      if (!order) return;
+      await this.firePurchaseInstant(order as any, undefined, map);
+    } catch (err) {
+      this.logger.error(
+        `Failed to fire external-store Purchase for order ${orderId}:`,
+        err,
+      );
+    }
   }
 
   private async firePurchaseValidated(
@@ -7566,10 +8555,10 @@ export class OrdersService {
       const settingMap = Object.fromEntries(
         settings.map((s: any) => [s.key, s.value]),
       );
-      const metaMode = settingMap['tracking_meta_purchase_mode'] || 'instant';
-      const tiktokMode = settingMap['tracking_tiktok_purchase_mode'] || 'instant';
-      const metaStatus = settingMap['tracking_meta_validated_status'] || '';
-      const tiktokStatus = settingMap['tracking_tiktok_validated_status'] || '';
+      const metaMode = settingMap['tracking_meta_purchase_mode'] || 'validated';
+      const tiktokMode = settingMap['tracking_tiktok_purchase_mode'] || 'validated';
+      const metaStatus = settingMap['tracking_meta_validated_status'] || 'Confirmed';
+      const tiktokStatus = settingMap['tracking_tiktok_validated_status'] || 'Confirmed';
 
       // Canonical trigger: a validated Purchase fires only when the order
       // reaches the configured validated status AND the provider is in
@@ -7686,7 +8675,7 @@ export class OrdersService {
       // content row survives on every provider.
       const price = Number(i.price);
       return {
-        id: i.variant?.sku || i.product?.sku || i.productId || i.comboId || '',
+        id: i.skuSnapshot || i.variant?.sku || i.product?.sku || i.productId || i.comboId || '',
         quantity: i.quantity,
         ...(Number.isFinite(price) ? { item_price: price } : {}),
       };
@@ -7724,21 +8713,43 @@ export class OrdersService {
     // The dispatcher reads this snapshot field instead of dereferencing ctxId
     // against the mutable TrackingContext table.
     let trackingIdentity: import('../tracking/tracking-snapshot.types').FrozenTrackingIdentity | undefined;
+    // External-site orders carry checkout attribution on the order itself
+    // (no EcoMate journey context exists) — seed identity from it; a live
+    // context below still wins field-by-field via the merge after.
+    const storedClickIds =
+      (order.attribution as any)?.clickIds ?? {};
+    if (Object.keys(storedClickIds).length) {
+      trackingIdentity = {
+        ip: (order.attribution as any)?.ip || undefined,
+        userAgent: (order.attribution as any)?.userAgent || undefined,
+        referrer: (order.attribution as any)?.referrer || undefined,
+        url: (order.attribution as any)?.landingUrl || undefined,
+        fbp: storedClickIds.fbp,
+        fbc:
+          storedClickIds.fbc ||
+          (storedClickIds.fbclid
+            ? synthesizeFbc(storedClickIds.fbclid)
+            : undefined),
+        gclid: storedClickIds.gclid,
+        ttclid: storedClickIds.ttclid,
+      };
+    }
     if (order.trackingSessionId) {
       try {
         const ctx = await this.trackingContext.getByCtxId(order.trackingSessionId);
         if (ctx) {
           const identifiers = (ctx.identifiers ?? {}) as unknown as StoredIdentifiers;
           trackingIdentity = {
-            ip: ctx.ip || undefined,
-            userAgent: ctx.userAgent || undefined,
-            url: ctx.url || undefined,
-            referrer: ctx.referrer || undefined,
+            ...trackingIdentity,
+            ip: ctx.ip || trackingIdentity?.ip,
+            userAgent: ctx.userAgent || (trackingIdentity as any)?.userAgent,
+            url: ctx.url || (trackingIdentity as any)?.url,
+            referrer: ctx.referrer || (trackingIdentity as any)?.referrer,
             externalId: ctx.externalId || undefined,
-            fbp: identifiers.meta?.fbp?.value,
-            fbc: identifiers.meta?.fbc?.value,
-            gclid: identifiers.google?.gclid?.value,
-            ttclid: identifiers.tiktok?.ttclid?.value,
+            fbp: identifiers.meta?.fbp?.value || trackingIdentity?.fbp,
+            fbc: identifiers.meta?.fbc?.value || trackingIdentity?.fbc,
+            gclid: identifiers.google?.gclid?.value || trackingIdentity?.gclid,
+            ttclid: identifiers.tiktok?.ttclid?.value || trackingIdentity?.ttclid,
           };
         }
       } catch {
@@ -7757,7 +8768,7 @@ export class OrdersService {
           value: totalValue,
           currency: (configSnapshot as any).currency || 'BDT',
           content_ids: itemsList
-            .map((i: any) => i.variant?.sku || i.product?.sku || i.productId || i.comboId || '')
+            .map((i: any) => i.skuSnapshot || i.variant?.sku || i.product?.sku || i.productId || i.comboId || '')
             .filter(Boolean),
           content_type: 'product',
           content_name: contentName,
@@ -7938,7 +8949,7 @@ export class OrdersService {
         return;
       }
 
-      const setting = await this.prisma.systemSetting.findUnique({
+      const setting = await this.prisma.systemSetting.findFirst({
         where: { key: 'tracking_refund_enabled' },
       });
       if (setting?.value === 'false') return;
@@ -7960,7 +8971,7 @@ export class OrdersService {
       // (`purchase_{order.id}` in orders/POS/checkout-leads), so one lookup
       // covers instant, validated, and offline captures.
       const client = (tx ?? this.prisma) as Prisma.TransactionClient;
-      const purchaseSnapshot = await client.trackingSnapshot.findUnique({
+      const purchaseSnapshot = await client.trackingSnapshot.findFirst({
         where: { eventId: `purchase_${order.id}` },
         select: { id: true },
       });
@@ -7970,7 +8981,7 @@ export class OrdersService {
         );
         return;
       }
-      const purchaseOutbox = await client.trackingOutbox.findUnique({
+      const purchaseOutbox = await client.trackingOutbox.findFirst({
         where: { snapshotId: purchaseSnapshot.id },
         select: { status: true },
       });
@@ -8009,13 +9020,13 @@ export class OrdersService {
             value: -totalValue,
             currency: (configSnapshot as any).currency || 'BDT',
             content_ids: itemsList
-              .map((i: any) => i.variant?.sku || i.product?.sku || i.productId || i.comboId || '')
+              .map((i: any) => i.skuSnapshot || i.variant?.sku || i.product?.sku || i.productId || i.comboId || '')
               .filter(Boolean),
             content_type: 'product',
             contents: itemsList.map((i: any) => {
               const price = Number(i.price);
               return {
-                id: i.variant?.sku || i.product?.sku || i.productId || i.comboId || '',
+                id: i.skuSnapshot || i.variant?.sku || i.product?.sku || i.productId || i.comboId || '',
                 quantity: i.quantity,
                 ...(Number.isFinite(price) ? { item_price: price } : {}),
               };

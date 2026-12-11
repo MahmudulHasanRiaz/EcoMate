@@ -111,7 +111,13 @@ export interface StorefrontConfig {
   menu: {
     header: { mode: string; showAllCategories: boolean; excludedCategories: string[]; items: any[] };
     mobile: { mode: string; showAllCategories: boolean; excludedCategories: string[]; items: any[] };
-    footer: { columns: any[] };
+    footer: {
+      version?: number;
+      configured?: boolean;
+      groups: { id: string; title: string; items: { id: string; type: string; label: string; url: string }[] }[];
+      /** @deprecated back-compat alias of groups */
+      columns: any[];
+    };
   };
   faq: {
     items: { question: string; answer: string }[];
@@ -161,8 +167,21 @@ export interface StorefrontConfig {
     maintenanceMode: boolean;
     defaultVariantSelected: boolean;
     showReviews: boolean;
+    /** Website live chat contact-widget toggle; absent = ON (default). */
+    liveChat?: boolean;
+    websiteChat?: boolean;
   };
-  licenseFeatures: string[];
+  /**
+   * Contact-widget settings. Website live chat (Unified Inbox) shows
+   * in the widget by default; only an explicit `false` turns it off.
+   * Absent on backends that predate the setting — treated as ON.
+   */
+  contactWidget?: {
+    enabled?: boolean;
+    liveChatEnabled?: boolean;
+    websiteChatEnabled?: boolean;
+  };
+  planFeatures: string[];
   playStoreUrl: string;
   appStoreUrl: string;
   /**
@@ -186,12 +205,37 @@ export interface StorefrontConfig {
   canonicalDomain?: string;
 }
 
-export function hasLicenseFeature(config: { licenseFeatures?: string[] } | null | undefined, key: string): boolean {
-  const features = config?.licenseFeatures;
+export function hasPlanFeature(config: { planFeatures?: string[] } | null | undefined, key: string): boolean {
+  const features = config?.planFeatures;
   if (!features) return false;
   // '*' opens every feature (Special Custom Plan) — every consumer must go
   // through this helper instead of a bare .includes(key).
   return features.includes('*') || features.includes(key);
+}
+
+/**
+ * Website live chat contact-widget setting: default ON. Only an
+ * explicit `false` in the tenant's contact-widget settings turns it
+ * off; a missing setting (older backend / not configured) stays ON.
+ * The public website-chat status endpoint remains the authority for
+ * whether chat is actually available (feature + Storefront gating).
+ */
+export function isWebsiteLiveChatSettingOn(
+  config: Pick<StorefrontConfig, "contactWidget" | "features"> | null | undefined,
+): boolean {
+  if (!config) return true;
+  const widget = config.contactWidget;
+  if (
+    widget?.enabled === false ||
+    widget?.liveChatEnabled === false ||
+    widget?.websiteChatEnabled === false
+  ) {
+    return false;
+  }
+  if (config.features?.liveChat === false || config.features?.websiteChat === false) {
+    return false;
+  }
+  return true;
 }
 
 let cachedConfig: StorefrontConfig | null = null;

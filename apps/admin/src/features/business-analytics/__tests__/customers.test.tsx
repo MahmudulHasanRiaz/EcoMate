@@ -80,7 +80,7 @@ describe('UnattributedBanner', () => {
     expect(container.querySelector('[data-testid="unattributed-banner"]')).not.toBeNull()
     // Statement lives in disclosure — tap to read it.
     await userEvent.click(getByRole('button', { name: 'About unattributed orders' }))
-    await expect.element(getByTestId('unattributed-statement')).toHaveTextContent(/never merged/)
+    await expect.element(getByTestId('unattributed-statement')).toMatchTextContent(/never merged/)
   })
 
   it('renders nothing when there are no unattributed orders', async () => {
@@ -273,7 +273,7 @@ describe('ClrSection (W2 flatten)', () => {
     expect(section?.querySelector('.chart-card')).toBeNull()
     expect(container.querySelector('[data-testid="clr-card"]')).toBeNull()
     await userEvent.click(getByRole('button', { name: 'About CLR' }))
-    await expect.element(getByTestId('clr-statement')).toHaveTextContent(/Not a forecast/)
+    await expect.element(getByTestId('clr-statement')).toMatchTextContent(/Not a forecast/)
   })
 })
 

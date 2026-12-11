@@ -2,6 +2,7 @@ import { URL } from 'node:url';
 import * as http from 'node:http';
 import * as https from 'node:https';
 import { Socket, isIP } from 'node:net';
+import type { LookupAddress, LookupOptions } from 'node:dns';
 import * as ipaddr from 'ipaddr.js';
 import { validateImageUrl, resolveAndPin, isBlockedIP, DnsResolver } from './ip-classifier';
 
@@ -42,12 +43,32 @@ export interface SecureFetchResult {
   mimeType: string;
 }
 
+/** Raw pinned fetch: no content validation, for callers (media ingest) that
+ * accept non-image content (video) and validate it themselves. */
+export interface SecureFetchRawResult {
+  buffer: Buffer;
+  contentType: string;
+  statusCode: number;
+  /** URL actually fetched, after following redirects. */
+  finalUrl: string;
+}
+
 export interface SecureFetchOptions {
   totalTimeoutMs?: number;
   maxRedirects?: number;
   maxBytes?: number;
   limitInputPixels?: number;
 }
+
+export interface SecureFetchRawOptions extends SecureFetchOptions {
+  /** Defaults to the image-service UA; media ingest passes a browser UA. */
+  userAgent?: string;
+  /** Defaults to the image accept list; media ingest adds video/*. */
+  accept?: string;
+}
+
+const DEFAULT_USER_AGENT = 'EcoMateImageService/1.0';
+const DEFAULT_ACCEPT = 'image/webp,image/avif,image/*,*/*';
 
 // Image magic bytes for format identification
 const IMAGE_MAGIC: Array<{ offset: number; bytes: number[]; mime: string }> = [
@@ -103,43 +124,96 @@ export async function validateImageBuffer(
 }
 
 /**
+ * Pinned-lookup builder for the DNS-pinned connect: the returned function
+ * answers every lookup with ONLY the validated pinned address (TOCTOU
+ * proof — no second resolution ever happens).
+ *
+ * Node 20+ defaults `autoSelectFamily: true`, so `net.connect` calls a
+ * custom lookup with `{ all: true }` and expects the ARRAY form —
+ * `cb(null, [{ address, family }])`. The old single-address form
+ * (`cb(null, ip, family)`) made Node treat the IP string as an array of
+ * characters, find no valid address, and fail EVERY fetch with
+ * `ERR_INVALID_IP_ADDRESS: Invalid IP address: undefined` (live staging
+ * 2026-11-23 — DNS was fine; the connect step was broken). Honor both
+ * forms: array when `all` is set, single otherwise.
+ *
+ * Exported for the regression tests (the lookup contract is only
+ * observable through real `net.connect`, which the mocked transports in
+ * the fetchRaw tests never touch).
+ */
+// The returned function matches Node's LookupFunction shape exactly
+// (net.d.ts declares it module-local, so it can't be imported — the
+// signature below mirrors it: hostname, LookupOptions, callback taking
+// string | LookupAddress[]). A looser callback type (addr: unknown) fails
+// `nest build` with TS2322 at the RequestOptions.lookup assignment.
+export function buildPinnedLookup(
+  pinnedAddr: string,
+): (
+  hostname: string,
+  options: LookupOptions,
+  callback: (
+    err: NodeJS.ErrnoException | null,
+    address: string | LookupAddress[],
+    family?: number,
+  ) => void,
+) => void {
+  const ipVer = isIP(pinnedAddr); // returns 4 or 6, or 0 for invalid
+  if (ipVer !== 4 && ipVer !== 6) {
+    throw new Error(`Pinned address is not a valid IP: ${String(pinnedAddr)}`);
+  }
+  return (
+    _hostname: string,
+    options: LookupOptions,
+    callback: (
+      err: NodeJS.ErrnoException | null,
+      address: string | LookupAddress[],
+      family?: number,
+    ) => void,
+  ) => {
+    if (options && options.all === true) {
+      callback(null, [{ address: pinnedAddr, family: ipVer }], ipVer);
+      return;
+    }
+    callback(null, pinnedAddr, ipVer);
+  };
+}
+
+/**
  * Connect to the resolved pinned address while preserving Host header.
  * Sends the original hostname for TLS SNI and Host, but uses the
  * custom lookup that returns only the validated pinned IP.
+ *
+ * Exported for the regression tests: the lookup contract + transport
+ * wiring is only observable through a real `net.connect` (the mocked
+ * transports in the fetchRaw tests never touch it).
  */
-function buildRequestOptions(
+export function buildRequestOptions(
   hostname: string,
   pinnedAddr: string,
   parsed: URL,
   deadline: AbortController,
+  userAgent: string,
+  accept: string,
+  method: 'GET' | 'HEAD' = 'GET',
 ): [http.RequestOptions, 'http:' | 'https:'] {
   const isHttps = parsed.protocol === 'https:';
   const port = parsed.port ? parseInt(parsed.port, 10) : isHttps ? 443 : 80;
 
-  // Family from the pinned address
-  const ipVer = isIP(pinnedAddr); // returns 4 or 6, or 0 for invalid
-
-  const lookupFn = (
-    _host: string,
-    _opts: any,
-    cb: (err: Error | null, addr: string, family?: number) => void,
-  ) => {
-    cb(null, pinnedAddr, ipVer);
-  };
+  const lookupFn = buildPinnedLookup(pinnedAddr);
 
   const options: http.RequestOptions & { servername?: string; rejectUnauthorized?: boolean } = {
     hostname,
     port,
     path: parsed.pathname + parsed.search,
-    method: 'GET',
+    method,
     lookup: lookupFn,
     rejectUnauthorized: isHttps,
     servername: isHttps ? hostname : undefined,
     signal: deadline.signal,
     timeout: 10_000,
     headers: {
-      Accept: 'image/webp,image/avif,image/*,*/*',
-      'User-Agent': 'EcoMateImageService/1.0',
+      Accept: accept,
+      'User-Agent': userAgent,
     },
     agent: false,
   };
@@ -187,35 +261,105 @@ export class SecureFetcher {
     url: string,
     opts: SecureFetchOptions = {},
   ): Promise<SecureFetchResult> {
+    const raw = await this.fetchRaw(url, opts);
+    // Validate image: magic bytes + sharp metadata
+    return validateImageBuffer(raw.buffer, opts.limitInputPixels);
+  }
+
+  /**
+   * DNS-pinned fetch without image validation. Same TOCTOU-proof core as
+   * fetch(): every hop resolves + pins its IP, the socket's connected
+   * address must match the pinned address, redirects re-pin per hop and
+   * never downgrade https → http. Callers validate the bytes themselves.
+   */
+  async fetchRaw(
+    url: string,
+    opts: SecureFetchRawOptions = {},
+  ): Promise<SecureFetchRawResult> {
     const totalTimeoutMs = opts.totalTimeoutMs ?? 15_000;
     const maxRedirects = opts.maxRedirects ?? 5;
     const maxBytes = opts.maxBytes ?? 20 * 1024 * 1024;
-    const limitInputPixels = opts.limitInputPixels ?? 16_777_216;
 
     const deadline = new AbortController();
     const deadlineTimer = setTimeout(
-      () => deadline.abort(new Error('Image fetch deadline exceeded')),
+      () => deadline.abort(new Error('Fetch deadline exceeded')),
       totalTimeoutMs,
     );
 
     try {
-      return await this.fetchWithRedirects(url, 0, maxRedirects, maxBytes, limitInputPixels, deadline);
+      return await this.fetchRawWithRedirects(
+        url,
+        0,
+        maxRedirects,
+        maxBytes,
+        opts.userAgent ?? DEFAULT_USER_AGENT,
+        opts.accept ?? DEFAULT_ACCEPT,
+        deadline,
+      );
     } finally {
       clearTimeout(deadlineTimer);
       try { deadline.abort(); } catch { /* ignore */ }
     }
   }
 
-  private async fetchWithRedirects(
+  /**
+   * DNS-pinned HEAD request — same TOCTOU-proof core as fetchRaw()
+   * (resolve + pin per hop, connected-address match, redirects re-pin
+   * and never downgrade https → http), but no body is read: the
+   * response is destroyed as soon as the 2xx status lands. Used by the
+   * outbound product push (PushMediaService) to prove an image URL is
+   * reachable before sending it to Woo/Shopify as a src.
+   *
+   * Throws on any failure (DNS/transport error, timeout, non-2xx) —
+   * callers treat every throw as "unreachable".
+   */
+  async head(
+    url: string,
+    opts: SecureFetchRawOptions = {},
+  ): Promise<{ statusCode: number; contentType: string; finalUrl: string }> {
+    const totalTimeoutMs = opts.totalTimeoutMs ?? 15_000;
+    const maxRedirects = opts.maxRedirects ?? 5;
+
+    const deadline = new AbortController();
+    const deadlineTimer = setTimeout(
+      () => deadline.abort(new Error('Fetch deadline exceeded')),
+      totalTimeoutMs,
+    );
+
+    try {
+      const raw = await this.fetchRawWithRedirects(
+        url,
+        0,
+        maxRedirects,
+        0, // maxBytes is meaningless for HEAD — no body is ever read.
+        opts.userAgent ?? DEFAULT_USER_AGENT,
+        opts.accept ?? DEFAULT_ACCEPT,
+        deadline,
+        'HEAD',
+      );
+      return {
+        statusCode: raw.statusCode,
+        contentType: raw.contentType,
+        finalUrl: raw.finalUrl,
+      };
+    } finally {
+      clearTimeout(deadlineTimer);
+      try { deadline.abort(); } catch { /* ignore */ }
+    }
+  }
+
+  private async fetchRawWithRedirects(
     url: string,
     depth: number,
     maxRedirects: number,
     maxBytes: number,
-    limitInputPixels: number,
+    userAgent: string,
+    accept: string,
     deadline: AbortController,
-  ): Promise<SecureFetchResult> {
+    method: 'GET' | 'HEAD' = 'GET',
+  ): Promise<SecureFetchRawResult> {
     if (depth > maxRedirects) throw new Error('Too many redirects');
-    if (deadline.signal.aborted) throw new Error('Image fetch deadline exceeded');
+    if (deadline.signal.aborted) throw new Error('Fetch deadline exceeded');
 
     const parsed = validateImageUrl(url);
     const hostname = parsed.hostname;
@@ -226,10 +370,18 @@ export class SecureFetcher {
       deadline.signal,
     );
 
-    if (deadline.signal.aborted) throw new Error('Image fetch deadline exceeded');
+    if (deadline.signal.aborted) throw new Error('Fetch deadline exceeded');
 
     // Build request options with pinned connection
-    const [options, protocol] = buildRequestOptions(hostname, pinnedAddr, parsed, deadline);
+    const [options, protocol] = buildRequestOptions(
+      hostname,
+      pinnedAddr,
+      parsed,
+      deadline,
+      userAgent,
+      accept,
+      method,
+    );
 
     const { response, connectedAddress } = await raceSignal(
       this.httpTransport.request(options, protocol),
@@ -276,13 +428,15 @@ export class SecureFetcher {
         throw new Error('Protocol downgrade on redirect rejected');
       }
 
-      return this.fetchWithRedirects(
+      return this.fetchRawWithRedirects(
         redirectUrl.toString(),
         depth + 1,
         maxRedirects,
         maxBytes,
-        limitInputPixels,
+        userAgent,
+        accept,
         deadline,
+        method,
       );
     }
 
@@ -290,6 +444,19 @@ export class SecureFetcher {
     if (statusCode < 200 || statusCode >= 300) {
       response.destroy();
       throw new Error(`Remote server responded ${statusCode}`);
+    }
+
+    // HEAD: the 2xx status IS the answer — no body exists to read.
+    // Destroy the response and return before the Content-Length/body
+    // handling (a HEAD Content-Length describes the GET body, so the
+    // maxBytes cap must never apply here).
+    if (method === 'HEAD') {
+      response.destroy();
+      const contentType =
+        typeof response.headers['content-type'] === 'string'
+          ? response.headers['content-type']
+          : 'application/octet-stream';
+      return { buffer: Buffer.alloc(0), contentType, statusCode, finalUrl: url };
     }
 
     // Check Content-Length before streaming if present
@@ -309,7 +476,7 @@ export class SecureFetcher {
     for await (const chunk of response) {
       if (deadline.signal.aborted) {
         response.destroy();
-        throw new Error('Image fetch deadline exceeded');
+        throw new Error('Fetch deadline exceeded');
       }
       const buf = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
       total += buf.length;
@@ -321,9 +488,10 @@ export class SecureFetcher {
     }
 
     const raw = Buffer.concat(chunks);
-
-    // Validate image: magic bytes + sharp metadata
-    const validated = await validateImageBuffer(raw, limitInputPixels);
-    return validated;
+    const contentType =
+      typeof response.headers['content-type'] === 'string'
+        ? response.headers['content-type']
+        : 'application/octet-stream';
+    return { buffer: raw, contentType, statusCode, finalUrl: url };
   }
 }

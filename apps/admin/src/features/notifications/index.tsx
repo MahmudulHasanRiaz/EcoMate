@@ -2,7 +2,10 @@ import { useState } from 'react'
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query'
 import { toast } from 'sonner'
 import { format } from 'date-fns'
-import { Plus, Pencil, Trash2, Loader2, Send, Bell } from 'lucide-react'
+import { Plus, Pencil, Trash2, Send, Bell } from 'lucide-react'
+
+import { EcoMateLoader } from '@/assets/ecomate-loader'
+import { ConfirmDialog } from '@/components/confirm-dialog'
 import { notifApi, type NotificationSettingResponse, type NotificationLogResponse } from './api'
 import { Header } from '@/components/layout/header'
 import { Main } from '@/components/layout/main'
@@ -20,14 +23,19 @@ import { Label } from '@/components/ui/label'
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select'
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table'
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs'
-import { DataTablePagination } from '@/components/data-table'
-import { type PaginationState, getCoreRowModel, useReactTable } from '@tanstack/react-table'
+import { DataTablePagination, adminTableFeatures} from '@/components/data-table'
+import { type PaginationState, useTable } from '@tanstack/react-table'
 import { PageInfo } from '@/components/page-info'
 
 const channelOptions = [
   { value: 'email', label: 'Email' },
   { value: 'sms', label: 'SMS' },
 ]
+
+// The send endpoint only accepts email (SendNotificationDto
+// @IsIn(['email'])); offering SMS in the send form was a dead action
+// that always 400'd. Settings/log filters keep both channels.
+const sendChannelOptions = [{ value: 'email', label: 'Email' }]
 
 const typeOptions = [
   { value: 'order_confirmation', label: 'Order Confirmation' },
@@ -57,13 +65,16 @@ export function Notifications() {
 
   const [showCreate, setShowCreate] = useState(false)
   const [editing, setEditing] = useState<NotificationSettingResponse | null>(null)
+  const [deleteTarget, setDeleteTarget] = useState<NotificationSettingResponse | null>(null)
   const [settingForm, setSettingForm] = useState({ channel: 'email', type: 'order_confirmation', enabled: true })
 
   const [sendForm, setSendForm] = useState({ channel: 'email', eventType: '', recipient: '', subject: '', content: '' })
 
   const [logPagination, setLogPagination] = useState<PaginationState>({ pageIndex: 0, pageSize: 10 })
-  const [logChannel, setLogChannel] = useState('')
-  const [logStatus, setLogStatus] = useState('')
+  // 'all' sentinel, not '': Radix Select throws on an empty-string
+  // SelectItem value when the dropdown opens.
+  const [logChannel, setLogChannel] = useState('all')
+  const [logStatus, setLogStatus] = useState('all')
 
   const logQueryKey = ['notif-logs', logPagination.pageIndex + 1, logPagination.pageSize, logChannel, logStatus]
 
@@ -72,8 +83,8 @@ export function Notifications() {
     queryFn: () => notifApi.logs({
       page: logPagination.pageIndex + 1,
       perPage: logPagination.pageSize,
-      channel: logChannel || undefined,
-      status: logStatus || undefined,
+      channel: logChannel === 'all' ? undefined : logChannel,
+      status: logStatus === 'all' ? undefined : logStatus,
     }).then((r: any) => r.data),
   })
 
@@ -103,12 +114,22 @@ export function Notifications() {
 
   const deleteMut = useMutation({
     mutationFn: notifApi.deleteSetting,
-    onSuccess: () => { queryClient.invalidateQueries({ queryKey: ['notif-settings'] }); toast.success('Deleted') },
+    onSuccess: () => { queryClient.invalidateQueries({ queryKey: ['notif-settings'] }); setDeleteTarget(null); toast.success('Deleted') },
+    onError: (e: any) => toast.error(e.response?.data?.message || 'Error'),
   })
 
   const sendMut = useMutation({
     mutationFn: notifApi.send,
-    onSuccess: () => {
+    onSuccess: (res: any) => {
+      // The endpoint returns the log row: a missing/disabled setting is
+      // HTTP 200 with status 'failed', not an error — never toast
+      // success for a notification that did not go out.
+      const log = res?.data
+      queryClient.invalidateQueries({ queryKey: ['notif-logs'] })
+      if (log?.status === 'failed') {
+        toast.error(log.error || 'Notification was not sent')
+        return
+      }
       toast.success('Notification sent')
       setSendForm({ channel: 'email', eventType: '', recipient: '', subject: '', content: '' })
     },
@@ -126,7 +147,8 @@ export function Notifications() {
 
   const allSettings = Array.isArray(settings) ? settings : []
 
-  const logsTable = useReactTable({
+  const logsTable = useTable({
+    features: adminTableFeatures,
     data: logsList,
     columns: [
       { id: 'channel', header: 'Channel', accessorKey: 'channel', cell: ({ row }: any) => (
@@ -145,7 +167,6 @@ export function Notifications() {
     state: { pagination: logPagination },
     manualPagination: true,
     onPaginationChange: setLogPagination,
-    getCoreRowModel: getCoreRowModel(),
   })
 
   return (
@@ -179,7 +200,7 @@ export function Notifications() {
               </CardHeader>
               <CardContent>
                 {settingsLoading ? (
-                  <div className='flex justify-center py-12'><Loader2 className='animate-spin h-8 w-8 text-muted-foreground' /></div>
+                  <div className='flex justify-center py-12'><EcoMateLoader size="lg" /></div>
                 ) : (
                   <Table>
                     <TableHeader>
@@ -203,7 +224,7 @@ export function Notifications() {
                               <Button variant='ghost' size='icon' className='h-7 w-7' onClick={() => openEdit(s)}>
                                 <Pencil className='h-3.5 w-3.5' />
                               </Button>
-                              <Button variant='ghost' size='icon' className='h-7 w-7' onClick={() => deleteMut.mutate(s.id)}>
+                              <Button variant='ghost' size='icon' className='h-7 w-7' aria-label={`Delete ${s.type.replace(/_/g, ' ')} ${s.channel} setting`} onClick={() => setDeleteTarget(s)}>
                                 <Trash2 className='h-3.5 w-3.5 text-destructive' />
                               </Button>
                             </div>
@@ -233,7 +254,7 @@ export function Notifications() {
                       <Select value={sendForm.channel} onValueChange={v => setSendForm(f => ({ ...f, channel: v }))}>
                         <SelectTrigger><SelectValue /></SelectTrigger>
                         <SelectContent>
-                          {channelOptions.map(o => <SelectItem key={o.value} value={o.value}>{o.label}</SelectItem>)}
+                          {sendChannelOptions.map(o => <SelectItem key={o.value} value={o.value}>{o.label}</SelectItem>)}
                         </SelectContent>
                       </Select>
                     </div>
@@ -276,7 +297,7 @@ export function Notifications() {
                     <Select value={logChannel} onValueChange={v => { setLogChannel(v); setLogPagination(p => ({ ...p, pageIndex: 0 })) }}>
                       <SelectTrigger className='h-8 w-32'><SelectValue placeholder='All' /></SelectTrigger>
                       <SelectContent>
-                        <SelectItem value=''>All</SelectItem>
+                        <SelectItem value='all'>All</SelectItem>
                         {channelOptions.map(o => <SelectItem key={o.value} value={o.value}>{o.label}</SelectItem>)}
                       </SelectContent>
                     </Select>
@@ -286,7 +307,7 @@ export function Notifications() {
                     <Select value={logStatus} onValueChange={v => { setLogStatus(v); setLogPagination(p => ({ ...p, pageIndex: 0 })) }}>
                       <SelectTrigger className='h-8 w-32'><SelectValue placeholder='All' /></SelectTrigger>
                       <SelectContent>
-                        <SelectItem value=''>All</SelectItem>
+                        <SelectItem value='all'>All</SelectItem>
                         <SelectItem value='sent'>Sent</SelectItem>
                         <SelectItem value='failed'>Failed</SelectItem>
                         <SelectItem value='pending'>Pending</SelectItem>
@@ -296,7 +317,7 @@ export function Notifications() {
                 </div>
 
                 {logsLoading ? (
-                  <div className='flex justify-center py-12'><Loader2 className='animate-spin h-8 w-8 text-muted-foreground' /></div>
+                  <div className='flex justify-center py-12'><EcoMateLoader size="lg" /></div>
                 ) : (
                   <div className='space-y-4'>
                     <Table>
@@ -375,6 +396,17 @@ export function Notifications() {
           </DialogFooter>
         </DialogContent>
       </Dialog>
+
+      <ConfirmDialog
+        open={deleteTarget !== null}
+        onOpenChange={(open) => { if (!open) setDeleteTarget(null) }}
+        title='Delete notification setting'
+        desc={deleteTarget ? `Delete the ${deleteTarget.type.replace(/_/g, ' ')} ${deleteTarget.channel} setting? Notifications using it will stop.` : ''}
+        confirmText='Delete'
+        destructive
+        isLoading={deleteMut.isPending}
+        handleConfirm={() => deleteTarget && deleteMut.mutate(deleteTarget.id)}
+      />
     </>
   )
 }

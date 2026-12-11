@@ -36,9 +36,9 @@ function makePrisma() {
   const tx: any = {
     orderCounter: {
       upsert: async ({ where }: any) => ({
-        date: where.date_family.date,
-        seq: (counters[where.date_family.date] =
-          (counters[where.date_family.date] ?? 0) + 1),
+        date: (where.tenantId_date_family ?? where.date_family).date,
+        seq: (counters[(where.tenantId_date_family ?? where.date_family).date] =
+          (counters[(where.tenantId_date_family ?? where.date_family).date] ?? 0) + 1),
       }),
     },
     courierSettlementRow: {
@@ -84,6 +84,10 @@ function makePrisma() {
     $transaction: async (fn: (t: any) => Promise<any>) => fn(tx),
     courierSettlementInvoice: {
       findFirst: async ({ where }: any) => {
+        if (where?.id) {
+          const inv = invoices.find((i) => i.id === where.id);
+          return inv ? { ...inv } : null;
+        }
         if (!where?.fileSha256) return null;
         const sha = where.fileSha256;
         if (where.state?.in) {

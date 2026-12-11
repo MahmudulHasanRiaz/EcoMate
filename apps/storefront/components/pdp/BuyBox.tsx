@@ -3,7 +3,7 @@
 import { Heart, Minus, Plus, ShoppingBag, Check, X, Truck, RefreshCw, ShieldCheck, Wallet, Copy } from 'lucide-react';
 import Link from 'next/link';
 import type { Product, Variant } from '@/lib/types';
-import type { StorefrontConfig } from '@/lib/api/storefront-config';
+import { hasPlanFeature, type StorefrontConfig } from '@/lib/api/storefront-config';
 import type { SizeChartData } from '../SizeChartModal';
 import { VariantSelector } from '../VariantSelector';
 import { CustomizationSection } from './CustomizationSection';
@@ -100,6 +100,11 @@ export function BuyBox(props: BuyBoxProps) {
     onAddToCart, onBuyNow, onWishlist, onCopyLink, onSizeGuide,
   } = props;
 
+  // Licence gates: wishlist heart and size guide only on entitled plans.
+  const showWishlist = hasPlanFeature(config, 'storefront_wishlist');
+  const canSizeChart = hasPlanFeature(config, 'admin_size_charts');
+  const effectiveSizeGuideAvailable = sizeGuideAvailable && canSizeChart;
+
   const sections = product.descriptionSections;
   const line = stockLine(displayStock);
   const deliveryInfo = config.deliveryInfo;
@@ -112,6 +117,7 @@ export function BuyBox(props: BuyBoxProps) {
         <span className="text-[12px] text-gray-500">
           {product.sku ? `Code: ${product.sku}` : ''}
         </span>
+        {showWishlist && (
         <button
           onClick={onWishlist}
           aria-label={wishlisted ? `Remove ${product.name} from wishlist` : `Add ${product.name} to wishlist`}
@@ -121,6 +127,7 @@ export function BuyBox(props: BuyBoxProps) {
         >
           <Heart size={20} className={`${wishlisted ? 'fill-red-500' : ''} ${heartPop ? 'animate-[heartPop_300ms_ease]' : ''}`} />
         </button>
+        )}
       </div>
 
       {/* 2. Title + tagline */}
@@ -190,8 +197,8 @@ export function BuyBox(props: BuyBoxProps) {
               onSelect={onSelectVariant}
               onSelectAttr={onSelectAttr}
               hiddenAttributes={[colorAttrName]}
-              sizeGuideLabel={sizeGuideAvailable ? 'Size Guide' : undefined}
-              onSizeGuideClick={sizeGuideAvailable ? onSizeGuide : undefined}
+              sizeGuideLabel={effectiveSizeGuideAvailable ? 'Size Guide' : undefined}
+              onSizeGuideClick={effectiveSizeGuideAvailable ? onSizeGuide : undefined}
             />
           </div>
         ) : (
@@ -201,13 +208,13 @@ export function BuyBox(props: BuyBoxProps) {
             selectedAttrs={selectedAttrs}
             onSelect={onSelectVariant}
             onSelectAttr={onSelectAttr}
-            sizeGuideLabel={sizeGuideAvailable ? 'Size Guide' : undefined}
-            onSizeGuideClick={sizeGuideAvailable ? onSizeGuide : undefined}
+            sizeGuideLabel={effectiveSizeGuideAvailable ? 'Size Guide' : undefined}
+            onSizeGuideClick={effectiveSizeGuideAvailable ? onSizeGuide : undefined}
           />
         )
       )}
 
-      {!isVariable && (sizeGuideAvailable || sizeChartLoading || sizeChartData) && (
+      {!isVariable && canSizeChart && (sizeGuideAvailable || sizeChartLoading || sizeChartData) && (
         <div className="flex items-center gap-2 mb-4">
           {sizeChartLoading && <span className="text-[13px] text-gray-400 italic">Loading size chart...</span>}
           {(sizeGuideAvailable || sizeChartData) && (

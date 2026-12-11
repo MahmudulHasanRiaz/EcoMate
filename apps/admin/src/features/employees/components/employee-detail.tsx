@@ -5,7 +5,6 @@ import {
   ArrowLeft,
   CalendarDays,
   CreditCard,
-  Loader2,
   Pencil,
   Percent,
   RotateCcw,
@@ -15,6 +14,7 @@ import {
   CheckCircle2,
   Building,
 } from 'lucide-react'
+import { EcoMateLoader } from '@/assets/ecomate-loader'
 import { Header } from '@/components/layout/header'
 import { Main } from '@/components/layout/main'
 import { ProfileDropdown } from '@/components/profile-dropdown'
@@ -222,7 +222,7 @@ function CompensationTab({ employeeId, mirrorSalary }: { employeeId: string; mir
           <div>
             <CardTitle>Current Salary Structure</CardTitle>
             <CardDescription>
-              Employee.salary (mirror): {mirrorSalary == null ? '—' : `${mirrorSalary.toLocaleString()} ৳`}
+              Recorded base salary: {mirrorSalary == null ? '—' : `${mirrorSalary.toLocaleString()} ৳`}
             </CardDescription>
           </div>
           <Button variant='outline' size='sm' onClick={openDialog}>
@@ -315,7 +315,7 @@ function CompensationTab({ employeeId, mirrorSalary }: { employeeId: string; mir
           <DialogFooter>
             <Button variant='outline' onClick={() => setOpen(false)}>Cancel</Button>
             <Button onClick={handleSubmit} disabled={setMut.isPending}>
-              {setMut.isPending && <Loader2 className='h-4 w-4 animate-spin mr-1' />}
+              {setMut.isPending && <EcoMateLoader size='sm' className='mr-1 text-white dark:text-white' />}
               Save Structure
             </Button>
           </DialogFooter>
@@ -345,7 +345,7 @@ function PayrollTab({ employeeId }: { employeeId: string }) {
       <CardContent>
         {isLoading ? (
           <div className='flex justify-center py-8'>
-            <Loader2 className='animate-spin h-6 w-6 text-muted-foreground' />
+            <EcoMateLoader size='md' />
           </div>
         ) : isError ? (
           <div className='flex flex-col items-center gap-3 py-10 text-center'>
@@ -541,7 +541,7 @@ function PersonalInfoCard({ employee }: { employee: EmployeeResponse }) {
           <DialogFooter>
             <Button variant='outline' onClick={() => setOpen(false)}>Cancel</Button>
             <Button onClick={savePersonal} disabled={updateMut.isPending}>
-              {updateMut.isPending && <Loader2 className='h-4 w-4 animate-spin mr-1' />}
+              {updateMut.isPending && <EcoMateLoader size='sm' className='mr-1 text-white dark:text-white' />}
               Save Personal Info
             </Button>
           </DialogFooter>
@@ -1166,7 +1166,7 @@ export function EmployeeDetailPage({ employeeId }: { employeeId: string }) {
                 <DialogFooter>
                   <Button variant='outline' onClick={() => setEmpEditOpen(false)}>Cancel</Button>
                   <Button onClick={handleSaveEmployment} disabled={updateEmpMut.isPending}>
-                    {updateEmpMut.isPending && <Loader2 className='h-4 w-4 animate-spin mr-1' />}
+                    {updateEmpMut.isPending && <EcoMateLoader size='sm' className='mr-1 text-white dark:text-white' />}
                     Save Changes
                   </Button>
                 </DialogFooter>

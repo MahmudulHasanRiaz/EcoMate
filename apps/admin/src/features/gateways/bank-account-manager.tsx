@@ -9,7 +9,8 @@ import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
 import { Switch } from '@/components/ui/switch'
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select'
-import { Loader2, Pencil, Plus, Trash2, Landmark } from 'lucide-react'
+import { Pencil, Plus, Trash2, Landmark } from 'lucide-react'
+import { EcoMateLoader } from '@/assets/ecomate-loader'
 
 const EMPTY_FORM: BankAccountInput = {
   bankName: '',
@@ -97,7 +98,7 @@ function AccountForm({
         <div className='flex gap-2'>
           <Button size='sm' variant='outline' onClick={onCancel} disabled={busy}>Cancel</Button>
           <Button size='sm' onClick={() => onSubmit(form)} disabled={!valid || busy}>
-            {busy && <Loader2 className='animate-spin h-3.5 w-3.5 mr-2' />}
+            {busy && <EcoMateLoader size='sm' className='mr-2 text-white dark:text-white' />}
             {initial ? 'Save Changes' : 'Save Account'}
           </Button>
         </div>

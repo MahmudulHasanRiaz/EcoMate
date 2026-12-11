@@ -5,6 +5,7 @@ import { ReturnDetail } from './detail'
 
 vi.mock('@tanstack/react-router', () => ({
   useNavigate: () => vi.fn(),
+  useLocation: () => ({ href: '/admin/op/overview', pathname: '/op/overview' }),
   useParams: () => ({ id: 'ret-1' }),
   Link: ({ children, to, ...rest }: { children?: React.ReactNode; to: string }) => (
     <a href={to} {...rest}>{children}</a>

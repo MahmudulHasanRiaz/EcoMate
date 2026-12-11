@@ -1,5 +1,5 @@
 import { useState } from 'react'
-import { Loader2 } from 'lucide-react'
+import { EcoMateLoader } from '@/assets/ecomate-loader'
 import { Button } from '@/components/ui/button'
 import {
   Dialog,
@@ -78,7 +78,7 @@ export function PayslipDialog({ employeeId }: { employeeId: string }) {
             onClick={handleSubmit}
             disabled={generateMut.isPending || !periodStart || !periodEnd}
           >
-            {generateMut.isPending && <Loader2 className='h-4 w-4 animate-spin mr-1' />}
+            {generateMut.isPending && <EcoMateLoader size="sm" className="text-white dark:text-white mr-1" />}
             Generate
           </Button>
         </DialogFooter>

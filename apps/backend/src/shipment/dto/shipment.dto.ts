@@ -24,6 +24,19 @@ export function isValidTransition(
   return next?.includes(to as ShipmentStatus) ?? false;
 }
 
+// Single source of truth for the API's `allowedTransitions` field —
+// derived from the same table the service enforces in
+// isValidTransition(), so the admin dialog can never drift from the
+// backend rules. Unknown/empty statuses (legacy or corrupt rows) yield
+// an empty list: the UI then offers only the current status and any
+// change attempt is rejected by the service anyway.
+export function getAllowedTransitions(
+  status: string | undefined | null,
+): ShipmentStatus[] {
+  const next = ALLOWED_TRANSITIONS[status as ShipmentStatus];
+  return next ? [...next] : [];
+}
+
 export class CreateOrUpdateShipmentDto {
   @IsOptional()
   @IsString()

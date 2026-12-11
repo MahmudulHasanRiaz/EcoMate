@@ -58,7 +58,9 @@ import { Textarea } from '@/components/ui/textarea'
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card'
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table'
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from '@/components/ui/dialog'
-import { Loader2, ArrowLeft, Package, Barcode, Plus, Trash2, X, User, Phone, Mail, MapPin, CreditCard, ShoppingCart, Tag, Minus, Search, FileText, Receipt, Layers, Save, AlertTriangle } from 'lucide-react'
+import { ArrowLeft, Package, Barcode, Plus, Trash2, X, User, Phone, Mail, MapPin, CreditCard, ShoppingCart, Tag, Minus, Search, FileText, Receipt, Layers, Save, AlertTriangle } from 'lucide-react'
+
+import { EcoMateLoader } from '@/assets/ecomate-loader'
 const nn = (v: number | string) => Number(v)
 
 const fmt = (v: number | string) => nn(v).toFixed(2)
@@ -213,6 +215,18 @@ export function OrderFormPage({ mode = 'create', orderId }: OrderFormPageProps) 
   // so a new platform appears without a client change.
   const [channel, setChannel] = useState<ChannelV2>('MESSAGING')
   const [channelEntity, setChannelEntity] = useState('')
+
+  // Channel entities from Sales Channels lists (optional stays optional).
+  const { data: channelEntities } = useQuery({
+    queryKey: ['sales-channel', 'entities', channel],
+    queryFn: () => channel === 'MESSAGING' || channel === 'PHONE_CALL'
+      ? apiClient.get<{ name: string }[]>('/sales-channel/entities', { params: { channel } }).then(r => r.data)
+      : channel === 'WEBSITE'
+        ? apiClient.get<{ name: string }[]>('/stores').then(r => r.data)
+        : Promise.resolve([] as { name: string }[]),
+    staleTime: 5 * 60_000,
+  })
+
   const [sourceSlug, setSourceSlug] = useState('facebook')
   const [acquisitionType, setAcquisitionType] = useState<AcquisitionType | ''>('')
 
@@ -1159,7 +1173,7 @@ export function OrderFormPage({ mode = 'create', orderId }: OrderFormPageProps) 
   if (isPrefilled && (editLoading || !hydrated)) {
     return (
       <div className='flex items-center justify-center min-h-[60vh] gap-2 text-sm text-muted-foreground'>
-        <Loader2 className='h-4 w-4 animate-spin' />
+        <EcoMateLoader size="sm" />
         {isExchange ? 'Loading order for exchange…' : 'Loading order for editing…'}
       </div>
     )
@@ -1212,7 +1226,7 @@ export function OrderFormPage({ mode = 'create', orderId }: OrderFormPageProps) 
               disabled={submitMut.isPending || !paidValid}
             >
               {submitMut.isPending
-                ? <Loader2 className='h-3.5 w-3.5 animate-spin mr-1.5' />
+                ? <EcoMateLoader size="sm" className="text-white dark:text-white mr-1.5" />
                 : isEdit ? <Save className='h-3.5 w-3.5 mr-1.5' /> : <Plus className='h-3.5 w-3.5 mr-1.5' />}
               {submitLabel}
             </Button>
@@ -1282,7 +1296,7 @@ export function OrderFormPage({ mode = 'create', orderId }: OrderFormPageProps) 
                       placeholder='Phone number (e.g. 01712345678)'
                       className='pl-9 h-10 text-sm'
                     />
-                    {searchingCustomer && <Loader2 className='absolute right-3 top-1/2 -translate-y-1/2 h-4 w-4 animate-spin text-muted-foreground' />}
+                    {searchingCustomer && <EcoMateLoader size="sm" className="absolute right-3 top-1/2 -translate-y-1/2" />}
                   </div>
                   {customerDropdownOpen && customerResults.length > 0 && (
                     <div className='absolute z-30 mt-1.5 w-full bg-background border rounded-xl shadow-xl overflow-hidden'>
@@ -1558,7 +1572,7 @@ export function OrderFormPage({ mode = 'create', orderId }: OrderFormPageProps) 
                       autoComplete='off'
                     />
                     {productSearching ? (
-                      <Loader2 className='absolute right-3.5 top-1/2 -translate-y-1/2 h-4 w-4 animate-spin text-muted-foreground' />
+                      <EcoMateLoader size="sm" className="absolute right-3.5 top-1/2 -translate-y-1/2" />
                     ) : productSearch ? (
                       <button
                         type='button'
@@ -2364,15 +2378,12 @@ export function OrderFormPage({ mode = 'create', orderId }: OrderFormPageProps) 
                     <Label className='text-xs font-medium text-muted-foreground mb-1 block'>
                       Channel Entity <span className='text-muted-foreground/70 font-normal'>(optional)</span>
                     </Label>
-                    <Input
+                    <SearchableSelect
+                      options={(channelEntities ?? []).map((e: { name: string }) => ({ id: e.name, label: e.name }))}
                       value={channelEntity}
-                      onChange={e => setChannelEntity(e.target.value)}
-                      className='h-9.5 text-sm'
-                      placeholder={
-                        channel === 'WEBSITE' ? 'Auto-filled from connected store'
-                        : channel === 'MESSAGING' ? 'Page or account'
-                        : 'Office'
-                      }
+                      onChange={setChannelEntity}
+                      placeholder={channel === 'WEBSITE' ? 'Select store (optional)' : channel === 'MESSAGING' ? 'Select page or account (optional)' : 'Select call center (optional)'}
+                      searchPlaceholder='Search…'
                     />
                   </div>
                 )}
@@ -2422,7 +2433,7 @@ export function OrderFormPage({ mode = 'create', orderId }: OrderFormPageProps) 
                 disabled={submitMut.isPending || itemsBlocked || !paidValid}
               >
                 {submitMut.isPending
-                  ? <Loader2 className='h-4 w-4 animate-spin mr-2' />
+                  ? <EcoMateLoader size="sm" className="text-white dark:text-white mr-2" />
                   : isEdit ? <Save className='h-4 w-4 mr-2' /> : <Plus className='h-4 w-4 mr-2' />}
                 {submitLabel}
               </Button>
@@ -2456,7 +2467,7 @@ export function OrderFormPage({ mode = 'create', orderId }: OrderFormPageProps) 
           disabled={submitMut.isPending || itemsBlocked || !paidValid}
         >
           {submitMut.isPending
-            ? <Loader2 className='h-4 w-4 animate-spin mr-1.5' />
+            ? <EcoMateLoader size="sm" className="text-white dark:text-white mr-1.5" />
             : isEdit ? <Save className='h-4 w-4 mr-1.5' /> : <Plus className='h-4 w-4 mr-1.5' />}
           {submitLabel}
         </Button>

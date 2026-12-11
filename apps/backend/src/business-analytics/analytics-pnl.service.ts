@@ -50,8 +50,15 @@ import {
   AnalyticsFilterService,
   customerKeyOf,
   deriveCustomerSegments,
+  recognisedCohortWhere,
+  revenueWhere,
+  undatedConsumptionRows,
   type ResolvedAnalyticsContext,
 } from './analytics-filter.service';
+import {
+  createPnlComputeEngine,
+  type PnlComputeEngine,
+} from './analytics-compute-rs.adapter';
 import type { AnalyticsFilterDto } from './analytics-filter.dto';
 import {
   kpiOk,
@@ -738,6 +745,81 @@ export function computePnl(input: PnlInput): PnlResult {
   };
 }
 
+
+/**
+ * Map one Prisma order row (P&L select shape, or a superset — extra fields
+ * are ignored) to a PnlOrderInput. Single home for the mapping so the
+ * overview's shared-cohort path (getPnl(query, shared)) maps the same
+ * rows the standalone buildReport maps, never a second copy.
+ */
+export function mapPnlOrderRow(o: any): PnlOrderInput {
+  const deliveredAts = (o.dispatches ?? [])
+    .map((d: any) => d.deliveredAt)
+    .filter(Boolean)
+    .map((d: any) => new Date(d));
+  return {
+    id: o.id,
+    total: Number(o.total),
+    subtotal: Number(o.subtotal),
+    shippingCharge: Number(o.shippingCharge),
+    discount: Number(o.discount),
+    discountType: o.discountType === 'percentage' ? 'percentage' : 'flat',
+    status: o.status?.name ?? '',
+    timeline: Array.isArray(o.timeline) ? (o.timeline as any) : [],
+    dispatchDeliveredAt:
+      deliveredAts.length > 0
+        ? new Date(Math.max(...deliveredAts.map((d: Date) => d.getTime())))
+        : null,
+    createdAt: o.createdAt ? new Date(o.createdAt) : undefined,
+    paymentOptionType: o.paymentOptionType,
+    customerId: o.customerId,
+    customerPhone: o.customerPhone,
+    guestPhone: o.guestPhone,
+    shippingCost: o.shippingCost === null ? null : Number(o.shippingCost),
+    shippingCostSource: o.shippingCostSource,
+    items: (o.items ?? []).map((i: any) => ({
+      productId: i.productId ?? null,
+      variantId: i.variantId ?? null,
+      price: Number(i.price),
+      quantity: i.quantity,
+      costSnapshot: i.costSnapshot === null ? null : Number(i.costSnapshot),
+      costType:
+        i.costType === 'actual' ||
+        i.costType === 'estimated' ||
+        i.costType === 'not_set'
+          ? i.costType
+          : null,
+      isManual: !!i.isManual,
+      manualName: i.manualName ?? null,
+      addonAmount: i.addonAmount == null ? 0 : Number(i.addonAmount),
+      addonCostAmount: i.addonCostAmount == null ? 0 : Number(i.addonCostAmount),
+    })),
+    receivedReturns: (o.returns ?? []).map((r: any): ReceivedReturnEvent => ({
+      id: r.id,
+      status: r.status,
+      receivedAt: r.receivedAt
+        ? new Date(r.receivedAt)
+        : r.stockReconciledAt
+          ? new Date(r.stockReconciledAt)
+          : null,
+      items: r.items,
+    })),
+    payments: (o.payments ?? []).map((p: any) => ({
+      amount: Number(p.amount),
+      status: p.status,
+      gatewayCode: p.gatewayCode,
+      feeAmount: p.feeAmount === null ? null : Number(p.feeAmount),
+      createdAt: new Date(p.createdAt),
+    })),
+    refunds: (o.refunds ?? []).map((r: any) => ({
+      amount: Number(r.amount),
+      status: r.status,
+      processedAt: r.processedAt ? new Date(r.processedAt) : null,
+      createdAt: new Date(r.createdAt),
+    })),
+  };
+}
+
 // ---------------------------------------------------------------------------
 // Expense summary (P9-owned domain; P2 exposes the company-level rollup for
 // the expenses endpoint + R4/W8 wiring).
@@ -906,14 +988,39 @@ export function ladderGapReason(result: PnlResult, ladder: CostState): string {
   return gaps.join('; ');
 }
 
+/**
+ * Pre-fetched cohort a composing caller (overview) hands to getPnl so the
+ * P&L does not re-fetch the orders the caller already loaded. `booked` /
+ * `cash` are already mapped inputs spanning the CURRENT range only —
+ * computePnl's strip counts bookedOrders.length, so a wider (comparison)
+ * span here would inflate the strip; the caller slices to the range.
+ */
+export interface PnlSharedInputs {
+  ctx: ResolvedAnalyticsContext;
+  /** Raw Prisma order rows in the P&L select shape (or a superset). */
+  rows: any[];
+  booked: { createdAt: Date; total: number }[];
+  cash: PnlPaymentInput[];
+}
+
 @Injectable()
 export class AnalyticsPnlService {
+  /**
+   * Rust compute engine (Piece D adapter) with the JS computePnl as the
+   * injected fallback: native when a binding is present, JS otherwise.
+   * Created once here — the adapter loads the binding lazily and never
+   * throws at boot, so P&L serves correctly with or without it.
+   */
+  private readonly pnlEngine: PnlComputeEngine;
+
   constructor(
     private readonly prisma: PrismaService,
     private readonly filters: AnalyticsFilterService,
     private readonly cache: CacheService,
     private readonly fulfillment: AnalyticsFulfillmentService,
-  ) {}
+  ) {
+    this.pnlEngine = createPnlComputeEngine(computePnl);
+  }
 
   // Non-ok states require a reason at the type level (overloads): a future
   // caller cannot add an unavailable/estimated line without labelling it.
@@ -965,15 +1072,16 @@ export class AnalyticsPnlService {
     const { payments: _strippedPaymentsFilter, ...orderPart } = where;
     void _strippedPaymentsFilter;
 
-    const [orders, booked, cash, consumptions, expenses] = await Promise.all([
+    const [orders, booked, cash] = await Promise.all([
       this.prisma.order.findMany({
-        // Wider-window bound only: recognition dates live in timeline JSONB
-        // and cannot be SQL predicates. createdAt <= range.end is safe (an
-        // order created after the range cannot deliver inside it, short of
-        // backdated timelines); no lower bound is safe (old orders deliver
-        // in range), so precise recognition filtering stays in JS
-        // (computePnl inCohort).
-        where: { ...where, createdAt: { lte: range.end } },
+        // Shared recognised cohort (Piece B): revenueDate BETWEEN the range
+        // (materialised, index-served) plus the SQL-visible fallbacks for
+        // partial / return / refund / received-return events on earlier
+        // deliveries — see recognisedCohortWhere. Precise recognition
+        // filtering stays in JS (computePnl inCohort); SQL only bounds
+        // which rows are shipped, so no lower createdAt bound is ever used
+        // (old orders delivering in range must stay visible).
+        where: recognisedCohortWhere(where, range, { includeStripInputs: true }),
         select: {
           id: true,
           total: true,
@@ -1037,28 +1145,61 @@ export class AnalyticsPnlService {
         select: { createdAt: true, total: true },
       }),
       this.prisma.payment.findMany({
+        // Shared revenue predicate (revenueWhere): PAID + live SALE order,
+        // plus this endpoint's column filters via orderPart. The cash lens
+        // is PAID-by-createdAt (L3) — a separate fetch from the nested
+        // per-order payments, which feed fees, not the lens.
         where: {
-          status: PaymentStatus.PAID,
-          createdAt: { gte: range.start, lte: range.end },
+          ...revenueWhere(range),
           ...(filters.paymentMethod ? { gatewayCode: filters.paymentMethod } : {}),
           order: orderPart,
         },
         select: { amount: true, status: true, gatewayCode: true, createdAt: true },
       }),
+    ]);
+    return this.buildReportFromInputs({
+      ctx,
+      rows: orders,
+      booked: booked.map((b: any) => ({
+        createdAt: new Date(b.createdAt),
+        total: Number(b.total),
+      })),
+      cash: cash.map((p: any) => ({
+        amount: Number(p.amount),
+        status: p.status,
+        gatewayCode: p.gatewayCode,
+        createdAt: new Date(p.createdAt),
+      })),
+    });
+  }
+
+  /**
+   * Shared P&L core: mapped candidates → segment filter → COD settlement
+   * → cost inputs → compute engine. The standalone path (buildReport)
+   * and the composing path (overview's getPnl(query, shared)) both land
+   * here, so one cohort load serves both. Cost inputs (consumptions +
+   * expenses) are always fetched here — they are range-bounded and small,
+   * and the caller never carries them.
+   */
+  private async buildReportFromInputs(
+    shared: PnlSharedInputs,
+  ): Promise<{ result: PnlResult; ctx: ResolvedAnalyticsContext }> {
+    const { ctx, rows } = shared;
+    const { range, filters } = ctx;
+    // Cost inputs start loading now (range-bounded); the settlement load
+    // below awaits separately, so the two overlap instead of serialising.
+    const costInputs = Promise.all([
       this.prisma.marketingConsumption.findMany({
-        // Range pushed into SQL without losing the undated fix-list: dated
-        // rows outside the range never enter any P&L sum
-        // (marketingPeriodCost ignores them), while NULL-spendDate rows must
-        // stay visible to quantify W10 and the unavailable state. The
-        // all-time R17 identity reads the reconciliation service's own
-        // unfiltered fetch, not this one.
-        where: {
-          OR: [
-            { spendDate: { gte: range.start, lte: range.end } },
-            { spendDate: null },
-          ],
-        },
+        // Dated rows only, in range. The undated rows are NOT fetched:
+        // their count + sum come from one aggregate below (the old
+        // `spendDate IS NULL` branch loaded every undated row ever).
+        where: { spendDate: { gte: range.start, lte: range.end } },
         select: { calculatedCost: true, spendDate: true },
+      }),
+      this.prisma.marketingConsumption.aggregate({
+        where: { spendDate: null },
+        _count: true,
+        _sum: { calculatedCost: true },
       }),
       this.prisma.expense.findMany({
         where: { expenseDate: { gte: range.start, lte: range.end } },
@@ -1066,73 +1207,8 @@ export class AnalyticsPnlService {
       }),
     ]);
 
-    let candidates = orders.map((o: any): PnlOrderInput => {
-      const deliveredAts = (o.dispatches ?? [])
-        .map((d: any) => d.deliveredAt)
-        .filter(Boolean)
-        .map((d: any) => new Date(d));
-      return {
-        id: o.id,
-        total: Number(o.total),
-        subtotal: Number(o.subtotal),
-        shippingCharge: Number(o.shippingCharge),
-        discount: Number(o.discount),
-        discountType: o.discountType === 'percentage' ? 'percentage' : 'flat',
-        status: o.status?.name ?? '',
-        timeline: Array.isArray(o.timeline) ? (o.timeline as any) : [],
-        dispatchDeliveredAt:
-          deliveredAts.length > 0
-            ? new Date(Math.max(...deliveredAts.map((d: Date) => d.getTime())))
-            : null,
-        createdAt: o.createdAt ? new Date(o.createdAt) : undefined,
-        paymentOptionType: o.paymentOptionType,
-        customerId: o.customerId,
-        customerPhone: o.customerPhone,
-        guestPhone: o.guestPhone,
-        shippingCost: o.shippingCost === null ? null : Number(o.shippingCost),
-        shippingCostSource: o.shippingCostSource,
-        items: (o.items ?? []).map((i: any) => ({
-          productId: i.productId ?? null,
-          variantId: i.variantId ?? null,
-          price: Number(i.price),
-          quantity: i.quantity,
-          costSnapshot: i.costSnapshot === null ? null : Number(i.costSnapshot),
-          costType:
-            i.costType === 'actual' ||
-            i.costType === 'estimated' ||
-            i.costType === 'not_set'
-              ? i.costType
-              : null,
-          isManual: !!i.isManual,
-          manualName: i.manualName ?? null,
-          addonAmount: i.addonAmount == null ? 0 : Number(i.addonAmount),
-          addonCostAmount: i.addonCostAmount == null ? 0 : Number(i.addonCostAmount),
-        })),
-        receivedReturns: (o.returns ?? []).map((r: any): ReceivedReturnEvent => ({
-          id: r.id,
-          status: r.status,
-          receivedAt: r.receivedAt
-            ? new Date(r.receivedAt)
-            : r.stockReconciledAt
-              ? new Date(r.stockReconciledAt)
-              : null,
-          items: r.items,
-        })),
-        payments: (o.payments ?? []).map((p: any) => ({
-          amount: Number(p.amount),
-          status: p.status,
-          gatewayCode: p.gatewayCode,
-          feeAmount: p.feeAmount === null ? null : Number(p.feeAmount),
-          createdAt: new Date(p.createdAt),
-        })),
-        refunds: (o.refunds ?? []).map((r: any) => ({
-          amount: Number(r.amount),
-          status: r.status,
-          processedAt: r.processedAt ? new Date(r.processedAt) : null,
-          createdAt: new Date(r.createdAt),
-        })),
-      };
-    });
+
+    let candidates = rows.map(mapPnlOrderRow);
 
     if (filters.customerSegment) {
       // Derived segment: lifetime recognised history over the candidate set.
@@ -1167,23 +1243,26 @@ export class AnalyticsPnlService {
       order.codCollection = settlementSource.getCodCollection({ id: order.id });
     }
 
-    const result = computePnl({
+    const [datedConsumptions, undatedAgg, expenses] = await costInputs;
+    const result = await this.pnlEngine.computePnl({
       range,
       orders: candidates,
-      bookedOrders: booked.map((b: any) => ({
-        createdAt: new Date(b.createdAt),
-        total: Number(b.total),
-      })),
-      cashPayments: cash.map((p: any) => ({
-        amount: Number(p.amount),
-        status: p.status,
-        gatewayCode: p.gatewayCode,
-        createdAt: new Date(p.createdAt),
-      })),
-      consumptions: consumptions.map((c: any) => ({
-        calculatedCost: Number(c.calculatedCost),
-        spendDate: c.spendDate ? new Date(c.spendDate) : null,
-      })),
+      bookedOrders: shared.booked,
+      cashPayments: shared.cash,
+      consumptions: [
+        ...datedConsumptions.map((c: any) => ({
+          calculatedCost: Number(c.calculatedCost),
+          spendDate: c.spendDate ? new Date(c.spendDate) : null,
+        })),
+        // Aggregate-derived undated rows: same (count, sum) the old
+        // unbounded NULL-spendDate fetch produced — see
+        // undatedConsumptionRows. marketingPeriodCost counts rows and
+        // sums, so the totals are identical with no row transfer.
+        ...undatedConsumptionRows(
+          Number((undatedAgg as any)._count ?? 0),
+          Number((undatedAgg as any)._sum?.calculatedCost ?? 0),
+        ),
+      ],
       expenses: expenses.map((e: any) => ({
         amount: Number(e.amount),
         taxAmount: Number(e.taxAmount),
@@ -1311,11 +1390,22 @@ export class AnalyticsPnlService {
     };
   }
 
-  async getPnl(query: AnalyticsFilterDto): Promise<PnlResponse> {
+  /**
+   * P&L endpoint. `shared` is the composing caller's already-loaded
+   * cohort (overview): the P&L then skips its own order/booked/cash
+   * fetches and maps the same rows, so one overview load costs one
+   * cohort fetch instead of three. Standalone callers omit it.
+   */
+  async getPnl(
+    query: AnalyticsFilterDto,
+    shared?: PnlSharedInputs,
+  ): Promise<PnlResponse> {
     const key = analyticsCacheKey('pnl', query);
     const cached = await this.cache.get<PnlResponse>(key);
     if (cached) return cached;
-    const { result, ctx } = await this.buildReport(query);
+    const { result, ctx } = shared
+      ? await this.buildReportFromInputs(shared)
+      : await this.buildReport(query);
     const response = this.envelop(result, ctx);
     await this.cacheSet(key, response, analyticsCacheTtlMs(ctx.range));
     return response;

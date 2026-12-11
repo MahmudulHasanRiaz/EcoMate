@@ -1,0 +1,73 @@
+name: ecomate_packing
+description: "EcoMate apps — one Flutter codebase: EcoMate, EcoMate Packing, EcoMate Order Management, EcoMate POS."
+# The following line prevents the package from being accidentally published to
+# pub.dev using `flutter pub publish`. This is preferred for private packages.
+publish_to: 'none'
+
+version: 1.0.1+7
+
+environment:
+  sdk: ^3.14.0
+
+dependencies:
+  flutter:
+    sdk: flutter
+  material_ui: ^1.1.0
+
+  # The following adds the Cupertino Icons font to your application.
+  # Use with the CupertinoIcons class for iOS style icons.
+  cupertino_icons: ^1.0.8
+
+  # State + DI
+  flutter_bloc: ^9.0.0
+  get_it: ^8.0.0
+  equatable: ^2.0.0
+
+  # Networking / storage
+  http: ^1.2.0
+  flutter_secure_storage: ^10.0.0
+  path_provider: ^2.1.0
+
+  # Brand mark (SVG master from brand/01_Main-Icon)
+  flutter_svg: ^2.2.0
+
+  # Scanning / hardware
+  mobile_scanner: ^7.0.0
+  flutter_blue_plus: ^1.0.0
+  vibration: ^3.0.0
+  connectivity_plus: ^6.0.0
+
+  # Offline (Drift/SQLite — the maintained 2026 default; NOT Hive/Isar/Realm)
+  drift: ^2.20.0
+  sqlite3_flutter_libs: ^0.5.0
+  flutter_web_auth_2: ^6.1.0
+
+dev_dependencies:
+  flutter_test:
+    sdk: flutter
+  flutter_lints: ^6.0.0
+  drift_dev: ^2.20.0
+  build_runner: ^2.4.0
+  mocktail: ^1.0.0
+  bloc_test: ^10.0.0
+
+# permission_handler_android <14 sets its Android namespace only
+# conditionally, which AGP 9 does not pick up (CI: "namespace not
+# specified"). v14 declares the namespace unconditionally.
+dependency_overrides:
+  permission_handler_android: ^14.0.0
+
+flutter:
+  uses-material-design: true
+
+  assets:
+    # EcoMate brand mark (V2 Polished three-leaf "E") — SVG masters copied
+    # from brand/01_Main-Icon. Blue on light surfaces, white on dark.
+    - assets/brand/ecomate_mark.svg
+    - assets/brand/ecomate_mark_white.svg
+    # Social provider marks (same SVGs as the console login). GitHub
+    # ships in two inks: near-black for light surfaces, white for dark.
+    - assets/social/provider_google.svg
+    - assets/social/provider_github.svg
+    - assets/social/provider_github_white.svg
+    - assets/social/provider_facebook.svg

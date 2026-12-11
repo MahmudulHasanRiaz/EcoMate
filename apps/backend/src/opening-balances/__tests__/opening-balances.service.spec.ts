@@ -24,16 +24,16 @@ describe('OpeningBalancesService', () => {
           useValue: {
             openingBalance: {
               findMany: jest.fn().mockResolvedValue([mockBalance]),
-              findUnique: jest.fn().mockResolvedValue(mockBalance),
+              findFirst: jest.fn().mockResolvedValue(mockBalance),
               upsert: jest.fn().mockResolvedValue(mockBalance),
             },
             account: {
-              findUnique: jest
+              findFirst: jest
                 .fn()
                 .mockResolvedValue({ id: 'acc-1', name: 'Cash' }),
             },
             financialPeriod: {
-              findUnique: jest
+              findFirst: jest
                 .fn()
                 .mockResolvedValue({ id: 'fp-1', isClosed: false }),
             },
@@ -62,7 +62,7 @@ describe('OpeningBalancesService', () => {
     });
 
     it('should throw if account not found', async () => {
-      jest.spyOn(prisma.account, 'findUnique').mockResolvedValue(null);
+      jest.spyOn(prisma.account, 'findFirst').mockResolvedValue(null);
       await expect(
         service.setBalance({
           accountId: 'invalid',
@@ -97,7 +97,7 @@ describe('OpeningBalancesService', () => {
 
     it('should throw if period is closed', async () => {
       jest
-        .spyOn(prisma.financialPeriod, 'findUnique')
+        .spyOn(prisma.financialPeriod, 'findFirst')
         .mockResolvedValue({ id: 'fp-1', isClosed: true } as any);
       await expect(
         service.setBalance({

@@ -37,7 +37,10 @@ import { Public } from '../common/decorators/public.decorator';
 import { Observable } from 'rxjs';
 import { Roles } from '../common/decorators/roles.decorator';
 import { Permissions } from '../common/decorators/permissions.decorator';
+import { OwnScoped } from '../common/decorators/own-scoped.decorator';
 import { RequiresFeature } from '@ecomate/feature-flags';
+import { requireTenantId } from '../tenancy/tenant-context';
+import { RevenueWrite } from '../tenancy/revenue-write.decorator';
 
 @Controller('orders')
 export class OrdersController {
@@ -66,6 +69,14 @@ export class OrdersController {
     @Query('trashedOnly') trashedOnly?: string,
     @Query('kind') kind?: 'SALE' | 'RETURN' | 'EXCHANGE',
     @Query('type') type?: string,
+    // P6 additive channel filters (§10) + P8 canonical columns (§9).
+    // storeId is real (provenance); salesChannelType/showroomId/
+    // marketingChannel predicate the real canonical columns when the
+    // new-channel model flag is on, else the P6 preview approximations.
+    @Query('storeId') storeId?: string,
+    @Query('salesChannelType') salesChannelType?: string,
+    @Query('showroomId') showroomId?: string,
+    @Query('marketingChannel') marketingChannel?: string,
   ) {
     return this.svc.findAll({
       page: page ? parseInt(page) : undefined,
@@ -83,33 +94,46 @@ export class OrdersController {
       trashedOnly: trashedOnly === 'true',
       kind: kind === 'SALE' || kind === 'RETURN' || kind === 'EXCHANGE' ? kind : undefined,
       type,
+      storeId,
+      salesChannelType,
+      showroomId,
+      marketingChannel,
     });
   }
 
+  @OwnScoped()
   @Get('my')
   findMyOrders(
-    @CurrentUser() user: { userId: string },
+    @CurrentUser() user: { userId: string; customerProfileId?: string },
     @Query('page') page?: string,
     @Query('perPage') perPage?: string,
     @Query('status') status?: string,
   ) {
-    return this.svc.findMyOrders(user.userId, {
+    return this.svc.findMyOrders(user.customerProfileId, {
       page: page ? parseInt(page) : undefined,
       perPage: perPage ? parseInt(perPage) : undefined,
       status,
     });
   }
 
+  @OwnScoped()
   @Get('my/:id')
   findMyOrderById(
-    @CurrentUser() user: { userId: string },
+    @CurrentUser() user: { userId: string; customerProfileId?: string },
     @Param('id') id: string,
   ) {
-    return this.svc.findMyOrderById(user.userId, id);
+    return this.svc.findMyOrderById(user.customerProfileId, id);
   }
 
+  // R-14 / C2c: storefront checkout is a revenue write — it is NEVER
+  // area-blocked (no @BillingArea('orders', 'storefront_checkout'))
+  // and NEVER hard-blocked by the orders quota (no
+  // @RequiresLimit('orders_per_month')). Orders past quota accrue as
+  // due balance, settled when the tenant pays to unblock the back
+  // office; the storefront is never taken down.
   @Public()
   @RateLimitPolicy('checkout')
+  @RevenueWrite()
   @Post()
   create(@Body() dto: CreateOrderDto, @Req() req: any, @CurrentUser() user?: any) {
     return this.svc.create(
@@ -129,6 +153,7 @@ export class OrdersController {
   }
 
   @Public()
+  @RequiresFeature('storefront_order_tracking')
   @RateLimitPolicy('strict_public')
   @Get('public/phone/:phone')
   findByPhone(@Param('phone') phone: string) {
@@ -140,6 +165,7 @@ export class OrdersController {
    * Never accepts or searches by viewToken.
    */
   @Public()
+  @RequiresFeature('storefront_order_tracking')
   @RateLimitPolicy('strict_public')
   @Get('public/display/:displayId')
   findByDisplayId(@Param('displayId') displayId: string) {
@@ -152,6 +178,7 @@ export class OrdersController {
    * Never treats the input as a displayId.
    */
   @Public()
+  @RequiresFeature('storefront_order_tracking')
   @RateLimitPolicy('strict_public')
   @Get('public/token/:viewToken')
   findByViewToken(@Param('viewToken') viewToken: string) {
@@ -163,6 +190,7 @@ export class OrdersController {
    * Never guesses or treats it as a viewToken.
    */
   @Public()
+  @RequiresFeature('storefront_order_tracking')
   @RateLimitPolicy('strict_public')
   @Get('public/:reference')
   findByReference(@Param('reference') reference: string) {
@@ -191,6 +219,7 @@ export class OrdersController {
   /** Public, but requires valid viewToken (for guests) OR authenticated ownership (for logged-in customers). */
   @Public()
   @RateLimitPolicy('checkout')
+  @RevenueWrite()
   @Post(':id/submit-payment-proof')
   async submitPaymentProof(
     @Param('id') id: string,
@@ -235,6 +264,7 @@ export class OrdersController {
   @Roles('superadmin', 'admin', 'employee')
   @RequiresFeature('admin_orders')
   @Permissions('approve_payments')
+  @RevenueWrite()
   @Post(':id/verify-payment')
   async verifyPayment(
     @Param('id') id: string,
@@ -251,6 +281,7 @@ export class OrdersController {
   }
 
   @Public()
+  @RevenueWrite()
   @Post(':id/cancel')
   cancelByCustomer(@Param('id') id: string, @Body() dto: CancelOrderDto) {
     return this.svc.cancelByCustomer(id, dto.token);
@@ -293,6 +324,7 @@ export class OrdersController {
 
   @Roles('superadmin', 'admin', 'employee')
   @RequiresFeature('admin_orders')
+  @RevenueWrite()
   @Put(':id/status')
   updateStatus(
     @Param('id') id: string,
@@ -348,6 +380,7 @@ export class OrdersController {
   }
   @Roles('superadmin', 'admin', 'employee')
   @RequiresFeature('admin_orders')
+  @RevenueWrite()
   @Post('bulk/status')
   async bulkStatus(@Body() dto: BulkStatusDto, @CurrentUser() user: any) {
     return this.svc.bulkStatusChange(
@@ -411,6 +444,7 @@ export class OrdersController {
 
   @Roles('superadmin', 'admin', 'employee')
   @RequiresFeature('admin_orders')
+  @RevenueWrite()
   @Post('bulk/dispatch')
   async bulkDispatch(
     @Body() dto: BulkDispatchDto,
@@ -451,6 +485,25 @@ export class OrdersController {
     return this.svc.getStaff();
   }
 
+  // Staff-only, TENANT-SCOPED: streams only the caller's tenant order
+  // events (order.created / status_changed / trashed / restored).
+  // Previously this broadcast every tenant's events to every staff
+  // subscriber (gorust-audit-c P0).
+  // Dark realtime-fanout token mint: same staff/tenant gate as the
+  // SSE stream below. 503 (fail closed) until REALTIME_FANOUT_URL +
+  // REALTIME_FANOUT_SECRET are configured — the admin client then
+  // stays on stream/updates. Tenant is requireTenantId() (request
+  // context), user is the authenticated principal; neither is ever
+  // taken from client input.
+  @Roles('superadmin', 'admin', 'employee')
+  @RequiresFeature('admin_orders')
+  @RateLimitPolicy('api')
+  @Get('stream/token')
+  streamToken(@CurrentUser() user: { userId: string }) {
+    return this.events.mintStreamToken(requireTenantId(), user.userId);
+  }
+
+  @Roles('superadmin', 'admin', 'employee')
   @RateLimitPolicy('api')
   @Get('stream/updates')
   @Sse()
@@ -465,7 +518,7 @@ export class OrdersController {
         } as MessageEvent);
       }, 10000);
 
-      const sub = this.events.subscribe().subscribe((event) => {
+      const sub = this.events.subscribe(requireTenantId()).subscribe((event) => {
         observer.next({ data: JSON.stringify(event) } as MessageEvent);
       });
 

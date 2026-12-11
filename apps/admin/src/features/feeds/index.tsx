@@ -23,8 +23,9 @@ import {
 } from '@/components/ui/command';
 import { toast } from 'sonner';
 import {
-  Copy, RefreshCw, Clock, Activity, Loader2, Plus, Eye, EyeOff, ExternalLink, FileText, Check, ChevronsUpDown,
+  Copy, RefreshCw, Clock, Activity, Plus, Eye, EyeOff, ExternalLink, FileText, Check, ChevronsUpDown,
 } from 'lucide-react';
+import { EcoMateLoader } from '@/assets/ecomate-loader';
 import { ScrollArea } from '@/components/ui/scroll-area';
 import { cn } from '@/lib/utils';
 import { feedsApi } from './api';
@@ -34,6 +35,8 @@ import { GlobalSearchBar } from '@/components/global-search-bar';
 import { ThemeSwitch } from '@/components/theme-switch';
 import { ProfileDropdown } from '@/components/profile-dropdown';
 import { PageInfo } from '@/components/page-info';
+import { classifyApiError } from '@/lib/api-error';
+import { useEntitlementsStore } from '@/stores/entitlements-store';
 
 const PLATFORM_LABELS: Record<string, string> = {
   meta: 'Meta (Facebook)',
@@ -49,6 +52,13 @@ const PLATFORM_COLORS: Record<string, string> = {
 
 const PLATFORM_ORDER = ['meta', 'google', 'tiktok'];
 
+/** Per-platform product-feed micro add-on keys (packaging slice C). */
+const FEED_PLATFORM_FEATURES: Record<string, string> = {
+  meta: 'feed_meta',
+  google: 'feed_google',
+  tiktok: 'feed_tiktok',
+};
+
 function getFeedUrl(token: string, platform: string): string {
   const api = import.meta.env.VITE_API_URL || 'http://localhost:4000/api';
 
@@ -61,6 +71,13 @@ function getFeedUrl(token: string, platform: string): string {
 
 export function FeedsPage() {
   const qc = useQueryClient();
+  const hasFeature = useEntitlementsStore((s) => s.hasFeature);
+  const entitlementsLoaded = useEntitlementsStore((s) => s.loaded);
+  // Per-platform micro: hide a platform with no feed when not in the
+  // plan; an existing feed stays visible with generation controls
+  // disabled (turning it off stays allowed). Loading = render normally.
+  const platformIncluded = (platform: string) =>
+    !entitlementsLoaded || hasFeature(FEED_PLATFORM_FEATURES[platform]);
   const [expandedPlatform, setExpandedPlatform] = useState<string | null>(null);
   const [showTokens, setShowTokens] = useState<Record<string, boolean>>({});
   const [creating, setCreating] = useState<string | null>(null);
@@ -68,10 +85,11 @@ export function FeedsPage() {
   const [copyLabel, setCopyLabel] = useState<string | null>(null);
   const [previewFeedId, setPreviewFeedId] = useState<string | null>(null);
 
-  const { data: feeds = [], isLoading } = useQuery({
+  const { data: feedsData, isLoading, isError: feedsError, error: feedsErrorObj, refetch: refetchFeeds } = useQuery({
     queryKey: ['feeds'],
     queryFn: feedsApi.list,
   });
+  const feeds = feedsData ?? [];
 
   const createMut = useMutation({
     mutationFn: (platform: string) => feedsApi.create({ platform }),
@@ -80,7 +98,7 @@ export function FeedsPage() {
       qc.invalidateQueries({ queryKey: ['feeds'] });
     },
     onError: (err: any) => {
-      toast.error(err?.response?.data?.message || 'Failed to create feed');
+      toast.error(err?.response?.data?.message || classifyApiError(err).message);
     },
   });
 
@@ -113,7 +131,7 @@ export function FeedsPage() {
     onError: () => toast.error('Failed to regenerate token'),
   });
 
-  const { data: logs, isLoading: logsLoading } = useQuery({
+  const { data: logs, isLoading: logsLoading, isError: logsError, error: logsErrorObj, refetch: refetchLogs } = useQuery({
     queryKey: ['feed-logs', expandedPlatform],
     queryFn: () => feedsApi.logs(expandedPlatform ?? undefined),
     enabled: !!expandedPlatform,
@@ -163,8 +181,34 @@ export function FeedsPage() {
   if (isLoading) {
     return (
       <div className="flex items-center justify-center h-64">
-        <Loader2 className="h-8 w-8 animate-spin text-muted-foreground" />
+        <EcoMateLoader size="lg" />
       </div>
+    );
+  }
+
+  // A failed feeds query must not read as "not configured" — every platform
+  // card would otherwise offer a false Create Feed action (gap-log row A4).
+  if (feedsError && !feedsData) {
+    return (
+      <>
+        <Header fixed>
+          <GlobalSearchBar className="me-auto" />
+          <ThemeSwitch />
+          <ProfileDropdown />
+        </Header>
+        <Main className="flex flex-col gap-4 sm:gap-6">
+          <div className="flex items-center gap-1.5">
+            <h2 className="text-2xl font-semibold tracking-tight">Product Catalogs</h2>
+            <PageInfo text="Auto-generated product feeds for Meta, Google Merchant, and TikTok" />
+          </div>
+          <div className="flex flex-col items-center gap-2 py-16">
+            <p className="text-sm text-destructive">{classifyApiError(feedsErrorObj).message}</p>
+            <Button variant="outline" size="sm" onClick={() => refetchFeeds()}>
+              Retry
+            </Button>
+          </div>
+        </Main>
+      </>
     );
   }
 
@@ -183,10 +227,22 @@ export function FeedsPage() {
         <PageInfo text="Auto-generated product feeds for Meta, Google Merchant, and TikTok" />
       </div>
 
+      {feedsError && !!feedsData && (
+        <div className="flex items-center justify-between gap-3 rounded-md border border-destructive/40 bg-destructive/5 px-3 py-2">
+          <p className="text-sm text-destructive">{classifyApiError(feedsErrorObj).message} Showing stale data.</p>
+          <Button variant="outline" size="sm" onClick={() => refetchFeeds()}>
+            Retry
+          </Button>
+        </div>
+      )}
+
       <div className="grid gap-4 md:grid-cols-2 lg:grid-cols-3">
         {PLATFORM_ORDER.map((platform) => {
           const feed = feeds.find((f) => f.platform === platform);
           const feedUrl = feed ? getFeedUrl(feed.secureToken, feed.platform) : null;
+          const included = platformIncluded(platform);
+
+          if (!feed && !included) return null;
 
           if (!feed) {
             return (
@@ -200,7 +256,7 @@ export function FeedsPage() {
                     disabled={creating === platform}
                   >
                     {creating === platform ? (
-                      <Loader2 className="h-4 w-4 animate-spin mr-1" />
+                      <EcoMateLoader size="sm" className="mr-1 text-white dark:text-white" />
                     ) : (
                       <Plus className="h-4 w-4 mr-1" />
                     )}
@@ -222,10 +278,13 @@ export function FeedsPage() {
                     <Badge variant={feed.isActive ? 'default' : 'secondary'}>
                       {feed.isActive ? 'Active' : 'Disabled'}
                     </Badge>
+                    {!included && (
+                      <Badge variant="secondary">Not included in your plan</Badge>
+                    )}
                   </div>
                   <Switch
                     checked={feed.isActive}
-                    disabled={toggleMut.isPending}
+                    disabled={toggleMut.isPending || (!included && !feed.isActive)}
                     onCheckedChange={(checked) =>
                       toggleMut.mutate({ id: feed.id, isActive: checked })
                     }
@@ -373,6 +432,7 @@ export function FeedsPage() {
                     <Button
                       size="sm"
                       variant="outline"
+                      disabled={!included}
                       onClick={() => setPreviewFeedId(feed.id)}
                     >
                       <FileText className="h-3 w-3 mr-1" />
@@ -381,6 +441,7 @@ export function FeedsPage() {
                     <Button
                       size="sm"
                       variant="destructive"
+                      disabled={!included}
                       onClick={() => setConfirmRegen(feed.id)}
                     >
                       <RefreshCw className="h-3 w-3 mr-1" />
@@ -397,8 +458,15 @@ export function FeedsPage() {
                     </h4>
                     {logsLoading ? (
                       <div className="flex items-center gap-2 text-xs text-muted-foreground py-2">
-                        <Loader2 className="h-3 w-3 animate-spin" />
+                        <EcoMateLoader size="sm" />
                         Loading logs...
+                      </div>
+                    ) : logsError && !logs ? (
+                      <div className="flex flex-col items-start gap-2 py-2">
+                        <p className="text-xs text-destructive">{classifyApiError(logsErrorObj).message}</p>
+                        <Button variant="outline" size="sm" className="text-xs" onClick={() => refetchLogs()}>
+                          Retry
+                        </Button>
                       </div>
                     ) : logs && logs.length > 0 ? (
                       <Table>
@@ -460,7 +528,7 @@ export function FeedsPage() {
               disabled={regenerateMut.isPending}
             >
               {regenerateMut.isPending ? (
-                <Loader2 className="h-4 w-4 animate-spin mr-1" />
+                <EcoMateLoader size="sm" className="mr-1 text-white dark:text-white" />
               ) : null}
               Regenerate
             </Button>
@@ -475,7 +543,7 @@ export function FeedsPage() {
           </DialogHeader>
           {previewLoading ? (
             <div className="flex items-center justify-center h-32">
-              <Loader2 className="h-6 w-6 animate-spin text-muted-foreground" />
+              <EcoMateLoader size="md" />
             </div>
           ) : previewXml ? (
             <div className="space-y-3">

@@ -11,6 +11,10 @@ import {
 } from '@nestjs/common';
 import { RequiresFeature } from '@ecomate/feature-flags';
 import { Roles } from '../common/decorators/roles.decorator';
+import {
+  Permissions,
+  PermissionsAny,
+} from '../common/decorators/permissions.decorator';
 import { CurrentUser } from '../common/decorators/current-user.decorator';
 import { MarketingFundingService } from './marketing-funding.service';
 import { MarketingConsumptionService } from './marketing-consumption.service';
@@ -30,6 +34,7 @@ export class MarketingFundingController {
   ) {}
 
   @Post()
+  @Permissions('manage_marketing')
   addFunding(
     @Body() dto: CreateFundingDto,
     @CurrentUser() user?: any,
@@ -38,6 +43,7 @@ export class MarketingFundingController {
   }
 
   @Get()
+  @PermissionsAny('view_marketing', 'manage_marketing')
   listFunding(
     @Query('page') page?: string,
     @Query('perPage') perPage?: string,
@@ -48,31 +54,37 @@ export class MarketingFundingController {
   }
 
   @Get('summary')
+  @PermissionsAny('view_marketing', 'manage_marketing')
   fundingSummary() {
     return this.funding.summary();
   }
 
   @Post(':id/confirm')
+  @Permissions('manage_marketing')
   confirm(@Param('id', ParseUUIDPipe) id: string, @CurrentUser() user?: any) {
     return this.funding.confirm(id, user?.sub);
   }
 
   @Post(':id/post')
+  @Permissions('manage_marketing')
   post(@Param('id', ParseUUIDPipe) id: string, @Body() dto: PostFundingDto, @CurrentUser() user?: any) {
     return this.funding.post(id, dto, user?.sub);
   }
 
   @Post(':id/archive')
+  @Permissions('manage_marketing')
   archive(@Param('id', ParseUUIDPipe) id: string, @CurrentUser() user?: any) {
     return this.funding.archive(id, user?.sub);
   }
 
   @Delete(':id')
+  @Permissions('manage_marketing')
   remove(@Param('id', ParseUUIDPipe) id: string, @CurrentUser() user?: any) {
     return this.funding.remove(id, user?.sub);
   }
 
   @Post('consume')
+  @Permissions('manage_marketing')
   consume(@Body() dto: ConsumeFundingDto) {
     return this.consumption.consume(dto.campaignId, dto.amount, dto.source ?? 'allocation');
   }

@@ -4,7 +4,6 @@ import {
   ArrowRight,
   ChevronRight,
   Laptop,
-  Loader2,
   Moon,
   Sun,
   SearchX,
@@ -12,6 +11,7 @@ import {
   RotateCcw,
   Clock,
 } from 'lucide-react'
+import { EcoMateLoader } from '@/assets/ecomate-loader'
 import { useSearch } from '@/context/search-provider'
 import { useTheme } from '@/context/theme-provider'
 import {
@@ -25,7 +25,7 @@ import {
 } from '@/components/ui/command'
 import { sidebarData } from './layout/data/sidebar-data'
 import { filterNavItems } from './layout/data/sidebar-filter'
-import { useLicenseStore } from '@/stores/license-store'
+import { useEntitlementsStore } from '@/stores/entitlements-store'
 import { ScrollArea } from './ui/scroll-area'
 
 function formatCurrency(n: number) {
@@ -41,7 +41,7 @@ function formatCurrency(n: number) {
 export function CommandPalette() {
   const navigate = useNavigate()
   const { setTheme } = useTheme()
-  const features = useLicenseStore((s) => s.features)
+  const features = useEntitlementsStore((s) => s.features)
   const {
     open,
     setOpen,
@@ -92,7 +92,10 @@ export function CommandPalette() {
     results.products.length > 0 ||
     results.customers.length > 0
 
-  const showApiSection = query.length >= 2 && !isLoading && !error
+  const canGlobalSearch =
+    features.includes('*') || features.includes('admin_global_search')
+  const showApiSection =
+    canGlobalSearch && query.length >= 2 && !isLoading && !error
 
   return (
     <CommandDialog modal shouldFilter={false} open={open} onOpenChange={setOpen}>
@@ -106,7 +109,7 @@ export function CommandPalette() {
           {/* Loading state */}
           {isLoading && (
             <div className='flex items-center justify-center gap-2 py-8 text-sm text-muted-foreground'>
-              <Loader2 className='h-4 w-4 animate-spin' />
+              <EcoMateLoader size='sm' />
               Searching...
             </div>
           )}
@@ -127,7 +130,7 @@ export function CommandPalette() {
           )}
 
           {/* No results */}
-          {!isLoading && !error && query.length >= 2 && !hasApiResults && (
+          {canGlobalSearch && !isLoading && !error && query.length >= 2 && !hasApiResults && (
             <div className='flex flex-col items-center gap-2 py-8 text-sm text-muted-foreground'>
               <SearchX className='h-8 w-8' />
               <span>
@@ -256,7 +259,7 @@ export function CommandPalette() {
           )}
 
           {/* Recent Searches (only when input is empty) */}
-          {query.length === 0 && recentSearches.length > 0 && (
+          {canGlobalSearch && query.length === 0 && recentSearches.length > 0 && (
             <CommandGroup heading='Recent Searches'>
               {recentSearches.map((s, i) => (
                 <CommandItem

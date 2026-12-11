@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { toast } from 'sonner'
-import { Loader2 } from 'lucide-react'
+import { EcoMateLoader } from '@/assets/ecomate-loader'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
@@ -283,7 +283,7 @@ export function RecordRefundModal({
             Cancel
           </Button>
           <Button onClick={handleSubmit} disabled={refundMut.isPending || !!unavailableReason}>
-            {refundMut.isPending && <Loader2 className="h-4 w-4 animate-spin mr-1.5" />}
+            {refundMut.isPending && <EcoMateLoader size="sm" className="text-white dark:text-white mr-1.5" />}
             Record refund
           </Button>
         </DialogFooter>

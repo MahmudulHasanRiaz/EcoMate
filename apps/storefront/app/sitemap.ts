@@ -10,9 +10,10 @@ import {
   hasRealShippingConfig,
 } from '@/lib/template-content';
 
-// Crawler hits must not regenerate on every request: cache for an hour.
-// Product/stock freshness lives on the PDP (short TTL), not here.
-export const revalidate = 3600;
+// Tenant-scoped: the same /sitemap.xml path exists on every host, so a
+// route-level cache would leak one tenant's URLs to another. The per-fetch
+// Data Cache inside serverFetch remains tenant-tagged.
+export const dynamic = 'force-dynamic';
 
 export default async function sitemap(): Promise<MetadataRoute.Sitemap> {
   const baseUrl = await canonicalSiteUrl();
@@ -25,7 +26,7 @@ export default async function sitemap(): Promise<MetadataRoute.Sitemap> {
 
   // Product images are served from the backend (/uploads/…) — resolve them
   // through the ONE public-media helper, never against the API origin:
-  // in production API_URL is the internal http://backend:4000, which
+  // in production API_URL is the internal http://tenant-api:4000, which
   // leaked into every sitemap image URL (unfetchable by any crawler).
   // publicMediaUrl rebases internal hosts and relative /uploads paths
   // onto the public site origin (the PDP og:image path already uses it).
@@ -192,26 +193,25 @@ export default async function sitemap(): Promise<MetadataRoute.Sitemap> {
     );
   } catch {}
 
-  // Fetch CMS content pages. The old code fetched the role-guarded list
-  // endpoint (`GET /cms-pages`) without auth and always got `[]` — no
-  // `/pages/*` URL ever entered the sitemap. The public footer endpoint
-  // (`GET /cms-pages/footer`, active + showInFooter) is the correct
-  // source and needs no auth. Template-type rows live at /<slug> and
-  // content rows at /pages/<slug> — the same split the footer renders
-  // (CmsFooterLinks); mapping every row to /pages/<slug> 404s the
-  // template ones.
+  // Fetch CMS content pages from the public active-pages endpoint.
+  // Decoupled from the footer: footer membership is owned by the
+  // tenant footer builder config, while the sitemap lists every active
+  // content page. Template pages are handled above, so only content
+  // rows (/pages/<slug>) are mapped here to avoid duplicates.
   let cmsPages: MetadataRoute.Sitemap = [];
   try {
-    const data = await serverFetch<any>('/cms-pages/footer');
+    const data = await serverFetch<any>('/cms-pages/public');
     dynamicOk = true;
     const pages = Array.isArray(data) ? data : data.data || [];
     if (Array.isArray(pages)) {
-      cmsPages = pages.map((p: any) => ({
-        url: p.type === 'template' ? `${baseUrl}/${p.slug}` : `${baseUrl}/pages/${p.slug}`,
-        lastModified: new Date(p.updatedAt),
-        changeFrequency: 'monthly' as const,
-        priority: 0.5,
-      }));
+      cmsPages = pages
+        .filter((p: any) => p.type !== 'template')
+        .map((p: any) => ({
+          url: `${baseUrl}/pages/${p.slug}`,
+          lastModified: new Date(p.updatedAt),
+          changeFrequency: 'monthly' as const,
+          priority: 0.5,
+        }));
     }
   } catch {}
 

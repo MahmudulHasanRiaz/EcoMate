@@ -10,8 +10,9 @@ import { RouterProvider, createRouter } from '@tanstack/react-router'
 import { toast } from 'sonner'
 import { handleServerError } from '@/lib/handle-server-error'
 import { handleQueryError } from '@/lib/query-error-handler'
+import { queryRetryDelay, shouldRetryQuery } from '@/lib/api-error'
 import { APP_BASEPATH } from '@/lib/app-href'
-import { initSwUpdate } from '@/lib/sw-update'
+import { initPwaInstallCapture, registerAdminPwa } from '@/lib/pwa'
 import { initCacheVersionCheck } from '@/lib/cache-version'
 import { DirectionProvider } from './context/direction-provider'
 import { FontProvider } from './context/font-provider'
@@ -21,10 +22,23 @@ import { routeTree } from './routeTree.gen'
 import { GeneralError } from '@/features/errors/general-error'
 // Styles
 import './styles/index.css'
+// Low-radius tokens + sidebar finishing; after index.css so they win.
+import './styles/admin-theme.css'
+import { applyCachedBrandPaint, applyInitialThemeClass } from '@/lib/brand-paint'
 
-// D18: keep long-lived admin tabs on the latest deploy — periodic SW
-// update checks + one reload when a new SW takes control (see lib/sw-update).
-initSwUpdate()
+// First paint = final paint (no branding/theme flash on reload): the tenant
+// accent and the stored theme are applied to :root from the previous visit's
+// cache BEFORE React renders, so nothing swaps colour after the first frame.
+// Both read the same sources the providers read (brand-accent.ts vars, the
+// vite-ui-theme cookie) and are idempotent when React takes over.
+applyCachedBrandPaint()
+applyInitialThemeClass()
+
+// Minimal tenant-admin PWA: installable standalone feel only. Capture
+// the browser prompt early; register the /admin/ worker in production
+// after legacy-worker migration. No offline business data is cached.
+initPwaInstallCapture()
+void registerAdminPwa()
 
 // "Purge all cache" version check (P0 stale-bundle round): reload once
 // when the backend's cache_version changes (see lib/cache-version).
@@ -35,7 +49,9 @@ const queryClient = new QueryClient({  defaultOptions: {
     queries: {
       staleTime: 30_000,
       gcTime: 5 * 60_000,
-      retry: import.meta.env.PROD ? 3 : 0,
+      retry: import.meta.env.PROD ? shouldRetryQuery : 0,
+      retryDelay: queryRetryDelay,
+      networkMode: 'online',
       refetchOnWindowFocus: import.meta.env.PROD,
     },
     mutations: {
@@ -106,6 +122,12 @@ const router = createRouter({
 declare module '@tanstack/react-router' {
   interface Register {
     router: typeof router
+  }
+
+  // Router history state carried between auth pages: the password-reset
+  // JWT from OTP verification to /reset-password (never in the URL).
+  interface HistoryState {
+    resetToken?: string
   }
 }
 

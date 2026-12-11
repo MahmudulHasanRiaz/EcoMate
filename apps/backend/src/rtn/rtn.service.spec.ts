@@ -66,12 +66,23 @@ function makePrismaFake(state: {
 
   const tx = {
     order: {
-      findUnique: async ({ where }: any) => {
+      findFirst: async ({ where }: any) => {
+        if (where.returnOfOrderId !== undefined) {
+          const matchesOpen =
+            where.returnedAt === undefined
+              ? () => true
+              : (o: any) =>
+                  where.returnedAt === null ? o.returnedAt == null : o.returnedAt === where.returnedAt;
+          const found = orders.find(
+            (o) => o.returnOfOrderId === where.returnOfOrderId && matchesOpen(o),
+          );
+          return found ? withItems(found) : null;
+        }
         const found =
           where.id === original.id ? original : orders.find((o) => o.id === where.id) ?? null;
         return found ? withItems(found) : null;
       },
-      findFirst: async ({ where }: any) => {
+      findUnique: async ({ where }: any) => {
         // `returnedAt: null` is the "still open" filter — honour it, otherwise
         // the fake reports a closed RTN as blocking a new split.
         const matchesOpen =
@@ -154,7 +165,7 @@ function makePrismaFake(state: {
       },
     },
     orderStatus: {
-      findUnique: async ({ where }: any) => {
+      findFirst: async ({ where }: any) => {
         if (where.name === 'Return Pending')
           return { id: 'status-return-pending', name: 'Return Pending' };
         if (where.name === 'Delivered')
@@ -168,7 +179,20 @@ function makePrismaFake(state: {
       findFirst: async () => ({ id: 'cycle-1', orderId: original.id, status: 'ACTIVE' }),
     },
     dispatch: {
-      findUnique: async ({ where }: any) => dispatches.find((d) => d.id === where.id) ?? null,
+      findFirst: async ({ where }: any) => dispatches.find((d) => d.id === where.id) ?? null,
+      // Round 1 (Piece A): refreshOrderRecognition (called by every
+      // timeline append via order-timeline.util) reads MAX(deliveredAt)
+      // over the order's dispatches. Mirror the real aggregate shape so
+      // the derivation's dispatch fallback works against this fake.
+      aggregate: async ({ where }: any) => {
+        const rows = dispatches.filter((d) => !where?.orderId || d.orderId === where.orderId);
+        const max = rows.reduce<Date | null>((acc, d) => {
+          const v = d.deliveredAt ? new Date(d.deliveredAt) : null;
+          if (!v || Number.isNaN(v.getTime())) return acc;
+          return acc === null || v > acc ? v : acc;
+        }, null);
+        return { _max: { deliveredAt: max } };
+      },
       updateMany: async ({ where, data }: any) => {
         const target = dispatches.find((d) => d.id === where.id);
         if (!target || target.status !== where.status) return { count: 0 };

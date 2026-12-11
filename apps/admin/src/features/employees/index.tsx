@@ -2,7 +2,8 @@ import { useState, useEffect } from 'react'
 import { useNavigate } from '@tanstack/react-router'
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query'
 import { toast } from 'sonner'
-import { Plus, Pencil, Trash2, Loader2, ChevronLeft, ChevronRight, Eye, RotateCcw, ArrowDownAZ, ArrowUpAZ, Search } from 'lucide-react'
+import { Plus, Pencil, Trash2, ChevronLeft, ChevronRight, Eye, RotateCcw, ArrowDownAZ, ArrowUpAZ, Search } from 'lucide-react'
+import { EcoMateLoader } from '@/assets/ecomate-loader'
 import { employeesApi, type EmployeeResponse, type EmploymentType, type EmployeeStatus, type AttendanceMethod, type EmployeesQuery, ATTENDANCE_METHOD_LABELS } from './api'
 import { Header } from '@/components/layout/header'
 import { Main } from '@/components/layout/main'
@@ -229,7 +230,7 @@ export function Employees() {
                 {isLoading ? (
                   <TableRow>
                     <TableCell colSpan={9} className='text-center py-8'>
-                      <Loader2 className='animate-spin h-6 w-6 mx-auto text-muted-foreground' />
+                      <EcoMateLoader size='md' className='mx-auto' />
                     </TableCell>
                   </TableRow>
                 ) : isError ? (

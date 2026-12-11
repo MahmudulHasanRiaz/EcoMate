@@ -1,16 +1,18 @@
-import { Controller, Get, Post, Put, Patch, Delete, Body, Param, Query, Optional, NotFoundException } from '@nestjs/common';
+import { tenantCompound } from '../tenancy/tenant-context';
+import { Controller, Get, Post, Put, Patch, Delete, Body, Param, Query, Optional, NotFoundException, ForbiddenException } from '@nestjs/common';
 import { CourierManagerService } from './courier-manager.service';
 import { CourierTrackingService } from './courier-tracking.service';
 import { CourierWebhookService } from './courier-webhook.service';
 import { WebhookAttemptService } from './webhook-attempt.service';
 import { PrismaService } from '../prisma/prisma.service';
 import { randomBytes } from 'node:crypto';
-import { RequiresFeature } from '@ecomate/feature-flags';
+import { FeatureFlagsService, RequiresFeature } from '@ecomate/feature-flags';
 import { Roles } from '../common/decorators/roles.decorator';
 import { WebhookAttemptOutcome } from '@prisma/client';
 import { CancelCarrybeeOrderDto } from './dto/cancel-carrybee-order.dto';
 import { UpdateCourierEnabledDto } from './dto/update-courier-enabled.dto';
 import { SteadfastCredentialSetsService } from './steadfast-credential-sets.service';
+import { CourierAccountsService } from './courier-accounts.service';
 
 @Roles('superadmin', 'admin', 'employee')
 @Controller('couriers')
@@ -23,7 +25,42 @@ export class CourierManagerController {
     private readonly webhookAttempts: WebhookAttemptService,
     private readonly webhooks: CourierWebhookService,
     @Optional() private readonly sets?: SteadfastCredentialSetsService,
+    @Optional() private readonly accounts?: CourierAccountsService,
+    // Per-provider courier entitlement (courier_steadfast / _pathao /
+    // _redx / _carrybee micro features). Global module in the app;
+    // optional so unit constructions keep working.
+    @Optional() private readonly featureFlags?: FeatureFlagsService,
   ) {}
+
+  /** Feature key per courier provider; unknown couriers stay under admin_courier only. */
+  private courierFeature(courier: string): string | null {
+    const key = `courier_${courier.toLowerCase()}`;
+    return ['courier_steadfast', 'courier_pathao', 'courier_redx', 'courier_carrybee'].includes(key)
+      ? key
+      : null;
+  }
+
+  private assertCourierEntitled(courier: string): void {
+    const feature = this.courierFeature(courier);
+    if (feature && this.featureFlags && !this.featureFlags.canUse(feature)) {
+      throw new ForbiddenException({
+        statusCode: 403,
+        code: 'FEATURE_NOT_INCLUDED',
+        feature,
+        message: `Feature "${feature}" is not included in your plan`,
+      });
+    }
+  }
+
+  private courierEntitled(courier: string): boolean {
+    const feature = this.courierFeature(courier);
+    return !feature || !this.featureFlags || this.featureFlags.canUse(feature);
+  }
+
+  private requireAccounts(): CourierAccountsService {
+    if (!this.accounts) throw new Error('Courier accounts not available');
+    return this.accounts;
+  }
 
   private requireSets(): SteadfastCredentialSetsService {
     if (!this.sets) throw new Error('Credential sets not available');
@@ -80,7 +117,9 @@ export class CourierManagerController {
       orderBy: { courier: 'asc' },
     });
 
-    const defaults = ['steadfast', 'pathao', 'redx', 'carrybee'];
+    const defaults = ['steadfast', 'pathao', 'redx', 'carrybee'].filter(
+      (c) => this.courierEntitled(c),
+    );
     const missing = defaults.filter(
       (d) => !existing.some((e) => e.courier === d),
     );
@@ -99,10 +138,14 @@ export class CourierManagerController {
       const rows = await this.prisma.courierCredentials.findMany({
         orderBy: { courier: 'asc' },
       });
-      return rows.map((r) => this.maskCredentials(r));
+      return rows
+        .filter((r) => this.courierEntitled(r.courier))
+        .map((r) => this.maskCredentials(r));
     }
 
-    return existing.map((r) => this.maskCredentials(r));
+    return existing
+      .filter((r) => this.courierEntitled(r.courier))
+      .map((r) => this.maskCredentials(r));
   }
 
   /**
@@ -114,7 +157,8 @@ export class CourierManagerController {
    */
   @Get('credentials/:courier/reveal')
   async revealCredentials(@Param('courier') courier: string) {
-    const row = await this.prisma.courierCredentials.findUnique({
+    this.assertCourierEntitled(courier);
+    const row = await this.prisma.courierCredentials.findFirst({
       where: { courier },
     });
     if (!row) {
@@ -140,7 +184,7 @@ export class CourierManagerController {
 
   @Get('default-note')
   async getDefaultNote() {
-    const setting = await this.prisma.systemSetting.findUnique({
+    const setting = await this.prisma.systemSetting.findFirst({
       where: { key: 'default_office_note' },
     });
     return { note: setting?.value || '' };
@@ -149,7 +193,7 @@ export class CourierManagerController {
   @Put('default-note')
   async setDefaultNote(@Body() dto: { note: string }) {
     await this.prisma.systemSetting.upsert({
-      where: { key: 'default_office_note' },
+      where: { tenantId_key: tenantCompound({  key: 'default_office_note'  }) },
       create: { key: 'default_office_note', value: dto.note || '' },
       update: { value: dto.note || '' },
     });
@@ -171,12 +215,13 @@ export class CourierManagerController {
     @Param('courier') courier: string,
     @Body() dto: Record<string, unknown>,
   ) {
+    this.assertCourierEntitled(courier);
     // Empty = keep (2026-10-25): since GET no longer returns values, the
     // admin form sends blank for unchanged secrets. A blank must never
     // wipe a stored secret — only a non-empty value overwrites it. (There
     // is deliberately no way to clear a single secret through this route;
     // use a direct DB edit for that rare case.)
-    const existing = await this.prisma.courierCredentials.findUnique({
+    const existing = await this.prisma.courierCredentials.findFirst({
       where: { courier },
     });
     const secret = (field: string): string | undefined => {
@@ -211,7 +256,7 @@ export class CourierManagerController {
       credentials: credsValue,
     };
     const saved = await this.prisma.courierCredentials.upsert({
-      where: { courier },
+      where: { tenantId_courier: tenantCompound({  courier  }) },
       create: { courier, ...data },
       update: data,
     });
@@ -232,9 +277,10 @@ export class CourierManagerController {
     @Param('courier') courier: string,
     @Body() dto: UpdateCourierEnabledDto,
   ): Promise<{ courier: string; enabled: boolean }> {
+    this.assertCourierEntitled(courier);
     // Missing row (P2025) is mapped to 404 by GlobalExceptionFilter.
     return this.prisma.courierCredentials.update({
-      where: { courier },
+      where: { tenantId_courier: tenantCompound({  courier  }) },
       data: { enabled: dto.enabled },
       select: { courier: true, enabled: true },
     });
@@ -242,9 +288,10 @@ export class CourierManagerController {
 
   @Post('credentials/:courier/generate-webhook-secret')
   async generateWebhookSecret(@Param('courier') courier: string) {
+    this.assertCourierEntitled(courier);
     const secret = randomBytes(32).toString('hex');
     await this.prisma.courierCredentials.update({
-      where: { courier },
+      where: { tenantId_courier: tenantCompound({  courier  }) },
       data: { webhookSecret: secret },
     });
     return { webhookSecret: secret };
@@ -255,10 +302,116 @@ export class CourierManagerController {
     @Param('courier') courier: string,
     @Body() dto: { orderIds: string[]; credentialSetId?: string },
   ) {
-    // Task 8: steadfast order-level override (picker shows iff >1 set).
-    return this.svc.dispatch(courier, dto.orderIds, {
-      credentialSetId: dto.credentialSetId ?? null,
+    this.assertCourierEntitled(courier);
+    // Multiple Courier Accounts (Boss, 2026-12-09): NO manual account
+    // override at send — dto.credentialSetId is ignored; the account
+    // resolves from each order's sales-channel assignment, else default.
+    return this.svc.dispatch(courier, dto.orderIds);
+  }
+
+  // ── Multiple Courier Accounts: accounts for ALL couriers + channel
+  // assignments. List meta never carries secret values (fieldsPresent
+  // only). Class-level @Roles + @RequiresFeature('admin_courier') apply;
+  // the multiple-accounts add-on gate + package cap are enforced in
+  // CourierAccountsService.createAccount. ──
+  @Get('accounts')
+  async listAccounts(@Query('courier') courier?: string) {
+    if (!this.accounts) return [];
+    return this.requireAccounts().listAccounts(courier);
+  }
+
+  @Post('accounts/:courier')
+  async createAccount(
+    @Param('courier') courier: string,
+    @Body()
+    dto: {
+      label?: string;
+      name?: string;
+      credentials?: Record<string, unknown>;
+      mode?: string;
+      enabled?: boolean;
+      isDefault?: boolean;
+    },
+  ) {
+    this.assertCourierEntitled(courier);
+    return this.requireAccounts().createAccount(courier, dto);
+  }
+
+  @Put('accounts/:id')
+  async updateAccount(
+    @Param('id') id: string,
+    @Body()
+    dto: {
+      label?: string;
+      name?: string;
+      credentials?: Record<string, unknown>;
+      mode?: string;
+      enabled?: boolean;
+    },
+  ) {
+    return this.requireAccounts().updateAccount(id, dto);
+  }
+
+  @Delete('accounts/:id')
+  async deleteAccount(@Param('id') id: string) {
+    return this.requireAccounts().deleteAccount(id);
+  }
+
+  @Post('accounts/:id/make-default')
+  async makeAccountDefault(@Param('id') id: string) {
+    return this.requireAccounts().setDefault(id);
+  }
+
+  @Get('channel-assignments')
+  async listChannelAssignments(@Query('courier') courier?: string) {
+    if (!this.accounts) return [];
+    return this.requireAccounts().listAssignments(courier);
+  }
+
+  @Post('channel-assignments')
+  async createChannelAssignment(
+    @Body()
+    dto: {
+      courier: string;
+      accountId: string;
+      channelKind: string;
+      channelRefId: string;
+      channelName?: string | null;
+      separateStoreShopId?: string | null;
+      replace?: boolean;
+    },
+  ) {
+    this.assertCourierEntitled(dto.courier);
+    return this.requireAccounts().createAssignment(dto, {
+      replace: dto.replace === true,
     });
+  }
+
+  @Put('channel-assignments/:id')
+  async updateChannelAssignment(
+    @Param('id') id: string,
+    @Body()
+    dto: {
+      accountId?: string;
+      channelName?: string | null;
+      separateStoreShopId?: string | null;
+    },
+  ) {
+    return this.requireAccounts().updateAssignment(id, dto);
+  }
+
+  @Delete('channel-assignments/:id')
+  async deleteChannelAssignment(@Param('id') id: string) {
+    return this.requireAccounts().deleteAssignment(id);
+  }
+
+  // Assignable channels for the assignment picker (websites incl. the
+  // native storefront, showrooms, messaging / call-center entities).
+  // ?courier= adds that courier's current assignment per channel.
+  @Get('channel-options')
+  async listChannelOptions(@Query('courier') courier?: string) {
+    if (!this.accounts) return [];
+    return this.requireAccounts().listChannelOptions(courier);
   }
 
   @Get('dispatch-logs')
@@ -324,12 +477,14 @@ export class CourierManagerController {
   // shown; list meta carries hasApiKey/hasSecret/hasWebhook flags only). ──
   // Hardening (5a): an unwired sets provider degrades to [] (settings UI
   // renders "no accounts"), never an unhandled 500.
+  @RequiresFeature('courier_steadfast', 'admin_courier')
   @Get('credential-sets')
   async listCredentialSets() {
     if (!this.sets) return [];
     return this.requireSets().listSets();
   }
 
+  @RequiresFeature('courier_steadfast', 'admin_courier')
   @Post('credential-sets')
   async createCredentialSet(
     @Body()
@@ -344,6 +499,7 @@ export class CourierManagerController {
     return this.requireSets().createSet(dto);
   }
 
+  @RequiresFeature('courier_steadfast', 'admin_courier')
   @Put('credential-sets/:id')
   async updateCredentialSet(
     @Param('id') id: string,
@@ -353,22 +509,26 @@ export class CourierManagerController {
     return this.requireSets().updateSet(id, dto);
   }
 
+  @RequiresFeature('courier_steadfast', 'admin_courier')
   @Delete('credential-sets/:id')
   async deleteCredentialSet(@Param('id') id: string) {
     return this.requireSets().deleteSet(id);
   }
 
+  @RequiresFeature('courier_steadfast', 'admin_courier')
   @Post('credential-sets/:id/make-default')
   async makeCredentialSetDefault(@Param('id') id: string) {
     return this.requireSets().setDefault(id);
   }
 
   /** Reveal one Steadfast set's decrypted keys (eye toggle, 2026-10-31). */
+  @RequiresFeature('courier_steadfast', 'admin_courier')
   @Get('credential-sets/:id/reveal')
   async revealCredentialSet(@Param('id') id: string) {
     return this.requireSets().revealSet(id);
   }
 
+  @RequiresFeature('courier_steadfast', 'admin_courier')
   @Get('steadfast/balance')
   async getSteadfastBalance(@Query('setId') setId?: string) {
     return this.svc.getSteadfastBalance({ credentialSetId: setId ?? null });
@@ -380,6 +540,7 @@ export class CourierManagerController {
    * applies the owner-approved return mapping (RETURNED/PARTIAL + return
    * state, stock reconcile on *_received, never COD-owed).
    */
+  @RequiresFeature('courier_steadfast', 'admin_courier')
   @Post('steadfast/reconcile-return')
   async reconcileSteadfastReturn(@Body() dto: { consignmentId?: string }) {
     return this.webhooks.reconcileSteadfastReturn({
@@ -387,6 +548,7 @@ export class CourierManagerController {
     });
   }
 
+  @RequiresFeature('courier_steadfast', 'admin_courier')
   @Post('steadfast/return')
   async createSteadfastReturn(
     @Body()
@@ -401,11 +563,13 @@ export class CourierManagerController {
     return this.svc.createSteadfastReturnRequest(dto);
   }
 
+  @RequiresFeature('courier_steadfast', 'admin_courier')
   @Get('steadfast/return/:id')
   async getSteadfastReturn(@Param('id') id: string, @Query('setId') setId?: string) {
     return this.svc.getSteadfastReturnRequest(id, { credentialSetId: setId ?? null });
   }
 
+  @RequiresFeature('courier_steadfast', 'admin_courier')
   @Get('steadfast/returns')
   async getSteadfastReturns(
     @Query('setId') setId?: string,
@@ -419,6 +583,7 @@ export class CourierManagerController {
     });
   }
 
+  @RequiresFeature('courier_steadfast', 'admin_courier')
   @Get('steadfast/payments')
   async getSteadfastPayments(
     @Query('setId') setId?: string,
@@ -432,16 +597,19 @@ export class CourierManagerController {
     });
   }
 
+  @RequiresFeature('courier_steadfast', 'admin_courier')
   @Get('steadfast/payment/:id')
   async getSteadfastPayment(@Param('id') id: string, @Query('setId') setId?: string) {
     return this.svc.getSteadfastPaymentWithConsignments(id, { credentialSetId: setId ?? null });
   }
 
+  @RequiresFeature('courier_steadfast', 'admin_courier')
   @Get('steadfast/police-stations')
   async getSteadfastPoliceStations(@Query('setId') setId?: string) {
     return this.svc.getSteadfastPoliceStations({ credentialSetId: setId ?? null });
   }
 
+  @RequiresFeature('courier_steadfast', 'admin_courier')
   @Post('steadfast/bulk')
   async bulkCreateSteadfastOrders(
     @Body() dto: { orderIds: string[]; credentialSetId?: string },
@@ -460,11 +628,12 @@ export class CourierManagerController {
         payments: true,
       },
     });
-    return this.svc.bulkCreateSteadfastOrders(orders, {
-      credentialSetId: dto.credentialSetId ?? null,
-    });
+    // No manual override at send — dto.credentialSetId ignored; orders
+    // group by their channel-resolved account inside the service.
+    return this.svc.bulkCreateSteadfastOrders(orders);
   }
 
+  @RequiresFeature('courier_redx', 'admin_courier')
   @Get('redx/parcel/:trackingId')
   async getRedxParcelDetails(@Param('trackingId') trackingId: string) {
     return this.svc.getRedxParcelDetails(trackingId);
@@ -475,6 +644,7 @@ export class CourierManagerController {
    * GET /couriers/redx/charge?delivery_area_id=&cash_collection_amount=&
    * weight=[&pickup_area_id=] → {deliveryCharge, codCharge}.
    */
+  @RequiresFeature('courier_redx', 'admin_courier')
   @Get('redx/charge')
   async getRedxCharge(
     @Query('delivery_area_id') deliveryAreaId?: string,
@@ -490,12 +660,14 @@ export class CourierManagerController {
     });
   }
 
+  @RequiresFeature('courier_redx', 'admin_courier')
   @Get('redx/track/:trackingId')
   async trackRedxParcel(@Param('trackingId') trackingId: string) {
     return this.svc.trackRedxParcel(trackingId);
   }
 
   // Task 6: RedX update is PATCH /parcels per doc — the old PUT route is deleted.
+  @RequiresFeature('courier_redx', 'admin_courier')
   @Patch('redx/cancel/:trackingId')
   async cancelRedxParcel(
     @Param('trackingId') trackingId: string,
@@ -506,6 +678,7 @@ export class CourierManagerController {
 
   // Task 7: Carrybee v2 details + cancel (doc: GET .../details,
   // POST .../cancel + cancellation_reason → 202).
+  @RequiresFeature('courier_carrybee', 'admin_courier')
   @Get('carrybee/details/:consignmentId')
   async getCarrybeeOrderDetails(@Param('consignmentId') consignmentId: string) {
     return this.svc.getCarrybeeOrderDetails(consignmentId);
@@ -516,6 +689,7 @@ export class CourierManagerController {
    * 202 = accepted/async (NOT created). Each entry reports
    * "accepted, processing"; verify later via GET /couriers/pathao/info/:id.
    */
+  @RequiresFeature('courier_pathao', 'admin_courier')
   @Post('pathao/bulk')
   async bulkCreatePathaoOrders(@Body() dto: { orderIds: string[] }) {
     const orders = await this.prisma.order.findMany({
@@ -534,11 +708,13 @@ export class CourierManagerController {
     return (this.svc as any).bulkCreatePathaoOrders(orders);
   }
 
+  @RequiresFeature('courier_pathao', 'admin_courier')
   @Get('pathao/info/:consignmentId')
   async getPathaoOrderInfo(@Param('consignmentId') consignmentId: string) {
     return (this.svc as any).getPathaoOrderInfo(consignmentId);
   }
 
+  @RequiresFeature('courier_carrybee', 'admin_courier')
   @Post('carrybee/cancel/:consignmentId')
   async cancelCarrybeeOrder(
     @Param('consignmentId') consignmentId: string,

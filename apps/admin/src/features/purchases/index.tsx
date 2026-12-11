@@ -22,8 +22,10 @@ import { Card, CardContent } from '@/components/ui/card'
 import { Table, TableHeader, TableRow, TableHead, TableBody, TableCell } from '@/components/ui/table'
 import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogFooter } from '@/components/ui/dialog'
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select'
-import { Loader2, Plus, Pencil, Trash2, Package, X, SearchIcon, Receipt, ChevronDown, Eye, Ban, Scissors } from 'lucide-react'
+import { Plus, Pencil, Trash2, Package, X, SearchIcon, Receipt, ChevronDown, Eye, Ban, Scissors } from 'lucide-react'
 
+
+import { EcoMateLoader } from '@/assets/ecomate-loader'
 const statusConfig: Record<string, { variant: 'default' | 'secondary' | 'destructive' | 'outline'; label: string; className: string }> = {
   draft: { variant: 'outline', label: 'Draft', className: 'text-gray-500 border-gray-300 dark:border-gray-600 bg-gray-100/50 dark:bg-gray-800/50' },
   ordered: { variant: 'default', label: 'Ordered', className: 'text-blue-600 dark:text-blue-400 border-blue-200 dark:border-blue-800 bg-blue-100/50 dark:bg-blue-900/30' },
@@ -139,7 +141,7 @@ function PurchaseForm({
       </div>
 
       <div className='space-y-1.5'>
-        <Label>Vendor Invoice Ref <span className='text-xs text-muted-foreground'>(optional — আপনার সরবরাহকারীর দেয়া ইনভয়েস নম্বর)</span></Label>
+        <Label>Vendor Invoice Ref <span className='text-xs text-muted-foreground'>(optional — the invoice number provided by your supplier)</span></Label>
         <Input
           value={form.referenceNo}
           onChange={e => setForm((prev: typeof form) => ({ ...prev, referenceNo: e.target.value }))}
@@ -289,7 +291,7 @@ function ShortCloseDialog({
         <DialogHeader>
           <DialogTitle>Short Close — {purchase.referenceNo}</DialogTitle>
           <p className='text-xs text-muted-foreground'>
-            Supplier আর দেবে না এমন বাকি quantity এখানে close করুন। Short-closed value final purchase value থেকে বাদ যাবে।
+            Close any remaining quantity the supplier will not deliver. The short-closed value is excluded from the final purchase value.
           </p>
         </DialogHeader>
         <div className='space-y-3 py-2 max-h-[60vh] overflow-y-auto pr-2'>
@@ -337,7 +339,7 @@ function ShortCloseDialog({
         <DialogFooter>
           <Button variant='outline' onClick={() => onOpenChange(false)}>Cancel</Button>
           <Button onClick={handleSubmit} disabled={saving}>
-            {saving && <Loader2 className='animate-spin h-4 w-4 mr-1' />}
+            {saving && <EcoMateLoader size="sm" className="text-white dark:text-white mr-1" />}
             <Scissors className='h-4 w-4 mr-1' /> Short Close
           </Button>
         </DialogFooter>
@@ -393,7 +395,7 @@ function CancelPurchaseDialog({
               onSubmit(reason.trim())
             }}
           >
-            {saving && <Loader2 className='animate-spin h-4 w-4 mr-1' />}
+            {saving && <EcoMateLoader size="sm" className="text-white dark:text-white mr-1" />}
             Cancel Purchase
           </Button>
         </DialogFooter>
@@ -431,7 +433,7 @@ function PurchaseDetailDialog({
           </p>
         </DialogHeader>
         {isLoading || !p ? (
-          <div className='flex justify-center py-10'><Loader2 className='animate-spin h-6 w-6' /></div>
+          <div className='flex justify-center py-10'><EcoMateLoader size="md" /></div>
         ) : (
           <div className='space-y-4 py-1 max-h-[65vh] overflow-y-auto pr-1'>
             <div className='flex items-center gap-2'>
@@ -685,7 +687,7 @@ function ReceiveGrnDialog({
             </Select>
           </div>
           <p className='text-xs text-muted-foreground'>
-            প্রতিটি আইটেমের জন্য কতটা রিসিভ করছেন তা দিন। Accepted = ভালো কন্ডিশনে পাওয়া, Rejected = খারাপ/ড্যামেজড।
+            Enter how much of each item you are receiving. Accepted = received in good condition, Rejected = bad/damaged.
           </p>
           {purchase.items.map((item: PurchaseItem) => {
             const r = received[item.id] || { receivedQty: '', acceptedQty: '', rejectedQty: '0', responsibility: 'supplier' as const, freeOfCharge: false, lineWarehouseId: '', acceptedTouched: false }
@@ -1213,7 +1215,7 @@ export function Purchases() {
                 {isLoading ? (
                   <TableRow>
                     <TableCell colSpan={7} className='text-center py-8'>
-                      <Loader2 className='animate-spin h-6 w-6 mx-auto' />
+                      <EcoMateLoader size="md" className="mx-auto" />
                     </TableCell>
                   </TableRow>
                 ) : list.length ? (
@@ -1445,7 +1447,7 @@ export function Purchases() {
           <DialogHeader>
             <DialogTitle className='text-lg'>{editing ? 'Edit Purchase Order' : 'New Purchase Order'}</DialogTitle>
             <p className='text-xs text-muted-foreground'>
-              সাপ্লায়ার সিলেক্ট করুন, প্রোডাক্ট ও কোয়ান্টিটি দিন, মোট বিল দিন। সিস্টেম অটো কস্টিং প্রাইস ক্যালকুলেট করবে।
+              Select a supplier, add products and quantities, then enter the total bill. The system will calculate auto-costing prices.
             </p>
           </DialogHeader>
           <div className='max-h-[65vh] overflow-y-auto pr-1'>
@@ -1465,7 +1467,7 @@ export function Purchases() {
               disabled={createMut.isPending || updateMut.isPending}
             >
               {(createMut.isPending || updateMut.isPending) && (
-                <Loader2 className='animate-spin h-4 w-4 mr-1' />
+                <EcoMateLoader size="sm" className="text-white dark:text-white mr-1" />
               )}
               {editing ? 'Update' : 'Create Purchase Order'}
             </Button>
@@ -1486,7 +1488,7 @@ export function Purchases() {
               onClick={() => deleteConfirm && deleteMut.mutate(deleteConfirm)}
               disabled={deleteMut.isPending}
             >
-              {deleteMut.isPending && <Loader2 className='animate-spin h-4 w-4 mr-1' />}
+              {deleteMut.isPending && <EcoMateLoader size="sm" className="text-white dark:text-white mr-1" />}
               Delete
             </Button>
           </DialogFooter>

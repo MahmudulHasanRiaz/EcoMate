@@ -1,7 +1,8 @@
 import { useState } from 'react'
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query'
 import { toast } from 'sonner'
-import { Plus, Pencil, Trash2, Send, Loader2, ChevronLeft, ChevronRight, Mail, FileText } from 'lucide-react'
+import { Plus, Pencil, Trash2, Send, ChevronLeft, ChevronRight, Mail, FileText } from 'lucide-react'
+import { EcoMateLoader } from '@/assets/ecomate-loader'
 import { campaignsApi, type EmailTemplate, type EmailCampaign } from './api'
 import { Header } from '@/components/layout/header'
 import { Main } from '@/components/layout/main'
@@ -132,7 +133,7 @@ function TemplatesTab() {
           <TableHeader><TableRow><TableHead>Name</TableHead><TableHead>Subject</TableHead><TableHead>Status</TableHead><TableHead className='w-[80px]'></TableHead></TableRow></TableHeader>
           <TableBody>
             {isLoading ? (
-              <TableRow><TableCell colSpan={4} className='text-center py-8'><Loader2 className='animate-spin h-6 w-6 mx-auto' /></TableCell></TableRow>
+              <TableRow><TableCell colSpan={4} className='text-center py-8'><EcoMateLoader size='md' className='mx-auto' /></TableCell></TableRow>
             ) : list.length === 0 ? (
               <TableRow><TableCell colSpan={4} className='text-center py-8 text-muted-foreground'>No templates yet</TableCell></TableRow>
             ) : list.map(t => (
@@ -216,6 +217,7 @@ function CampaignsTab() {
   const [testCampaignId, setTestCampaignId] = useState<string | null>(null)
   const [testEmailInput, setTestEmailInput] = useState('')
   const [deleteTarget, setDeleteTarget] = useState<EmailCampaign | null>(null)
+  const [sendTarget, setSendTarget] = useState<EmailCampaign | null>(null)
 
   const [form, setForm] = useState({
     name: '',
@@ -273,6 +275,7 @@ function CampaignsTab() {
     mutationFn: (id: string) => campaignsApi.send(id),
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: ['campaigns'] })
+      setSendTarget(null)
       toast.success('Campaign sending started')
     },
     onError: (e: any) => toast.error(e.response?.data?.message || 'Error sending campaign'),
@@ -345,10 +348,8 @@ function CampaignsTab() {
     setExpanded(prev => ({ ...prev, [id]: !prev[id] }))
   }
 
-  const handleSendNow = (id: string) => {
-    if (window.confirm('Send this campaign now?')) {
-      sendMut.mutate(id)
-    }
+  const handleSendNow = (campaign: EmailCampaign) => {
+    setSendTarget(campaign)
   }
 
   const templateList = Array.isArray(templates) ? templates : []
@@ -382,7 +383,7 @@ function CampaignsTab() {
           <TableHeader><TableRow><TableHead></TableHead><TableHead>Name</TableHead><TableHead>Status</TableHead><TableHead>Scheduled</TableHead><TableHead>Sent</TableHead><TableHead>Failed</TableHead><TableHead className='w-[140px]'></TableHead></TableRow></TableHeader>
           <TableBody>
             {isLoading ? (
-              <TableRow><TableCell colSpan={7} className='text-center py-8'><Loader2 className='animate-spin h-6 w-6 mx-auto' /></TableCell></TableRow>
+              <TableRow><TableCell colSpan={7} className='text-center py-8'><EcoMateLoader size='md' className='mx-auto' /></TableCell></TableRow>
             ) : listData.length === 0 ? (
               <TableRow><TableCell colSpan={7} className='text-center py-8 text-muted-foreground'>No campaigns found</TableCell></TableRow>
             ) : listData.map(c => (
@@ -398,7 +399,7 @@ function CampaignsTab() {
                     <div className='flex gap-1' onClick={e => e.stopPropagation()}>
                       {c.status === 'draft' && (
                         <>
-                          <Button variant='outline' size='icon' className='h-7 w-7' title='Send' onClick={() => handleSendNow(c.id)}>
+                          <Button variant='outline' size='icon' className='h-7 w-7' title='Send' onClick={() => handleSendNow(c)}>
                             <Send className='h-3.5 w-3.5' />
                           </Button>
                           <Button variant='ghost' size='icon' className='h-7 w-7' onClick={() => openEdit(c)}>
@@ -523,6 +524,19 @@ function CampaignsTab() {
           <DialogFooter>
             <Button variant='outline' onClick={() => setDeleteTarget(null)}>Cancel</Button>
             <Button variant='destructive' onClick={() => deleteTarget && deleteMut.mutate(deleteTarget.id)} disabled={deleteMut.isPending}>Delete</Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
+
+      <Dialog open={!!sendTarget} onOpenChange={o => { if (!o) setSendTarget(null) }}>
+        <DialogContent className='sm:max-w-[400px]'>
+          <DialogHeader><DialogTitle>Send campaign now?</DialogTitle></DialogHeader>
+          <p className='text-sm text-muted-foreground'>
+            “{sendTarget?.name}” will start sending to its recipients immediately. This cannot be undone.
+          </p>
+          <DialogFooter>
+            <Button variant='outline' onClick={() => setSendTarget(null)}>Cancel</Button>
+            <Button onClick={() => sendTarget && sendMut.mutate(sendTarget.id)} disabled={sendMut.isPending}>Send now</Button>
           </DialogFooter>
         </DialogContent>
       </Dialog>

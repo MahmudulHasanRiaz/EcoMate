@@ -1,0 +1,23 @@
+# golangci-lint v2 configuration for inbox-intake.
+# Run: golangci-lint run ./...  (v2.15.0, 0 issues at authoring time)
+version: "2"
+linters:
+  default: standard
+  enable:
+    - errcheck
+    - govet
+    - ineffassign
+    - staticcheck
+    - unused
+    - misspell
+    - unconvert
+    - bodyclose
+  settings:
+    staticcheck:
+      checks:
+        - all
+        - "-ST1005" # error strings that mirror Node's BadRequestException
+                   # texts verbatim are annotated with //nolint instead
+issues:
+  max-issues-per-linter: 0
+  max-same-issues: 0

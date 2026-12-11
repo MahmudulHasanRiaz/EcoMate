@@ -35,18 +35,37 @@ export class CourierSettlementReconciliationService {
   ) {}
 
   async manualMatch(rowId: string, orderId: string, reason: string | undefined, actor?: string | null) {
-    const row = await this.prisma.courierSettlementRow.findUnique({ where: { id: rowId } });
+    const row = await this.prisma.courierSettlementRow.findFirst({ where: { id: rowId } });
     if (!row) throw new NotFoundException('Row not found');
-    const order = await this.prisma.order.findUnique({
+    const order = await this.prisma.order.findFirst({
       where: { id: orderId },
       select: { id: true, displayId: true },
     });
     if (!order) throw new NotFoundException('Order not found');
 
+    // Account tag: only when the order's dispatches agree on one
+    // booking account (or the row's consignment pins one dispatch).
+    // Ambiguous/legacy stays null — never guessed.
+    const orderDispatches = await this.prisma.dispatch.findMany({
+      where: { orderId },
+      select: { id: true, consignmentId: true, credentialSetId: true },
+    });
+    const pinned = row.consignmentId
+      ? orderDispatches.filter((d) => d.consignmentId === row.consignmentId)
+      : orderDispatches;
+    const accountIds = new Set(
+      pinned.map((d) => d.credentialSetId).filter((v): v is string => !!v),
+    );
+    const credentialSetId =
+      accountIds.size === 1 ? [...accountIds][0] : null;
+    const dispatchId = pinned.length === 1 ? pinned[0].id : row.dispatchId;
+
     await this.prisma.courierSettlementRow.update({
       where: { id: rowId },
       data: {
         orderId,
+        dispatchId,
+        credentialSetId,
         matchMethod: 'MANUAL',
         matchedAt: new Date(),
         matchContext: { manualBy: actor ?? null, reason: reason ?? null, orderDisplayId: order.displayId } as never,
@@ -64,7 +83,7 @@ export class CourierSettlementReconciliationService {
       detail: { rowNumber: row.rowNumber, orderId, manual: true, reason: reason ?? null },
     });
     await this.exceptions.refreshInvoiceState(row.invoiceId, actor);
-    return this.prisma.courierSettlementRow.findUnique({ where: { id: rowId } });
+    return this.prisma.courierSettlementRow.findFirst({ where: { id: rowId } });
   }
 
   /**
@@ -75,7 +94,7 @@ export class CourierSettlementReconciliationService {
    * derived, never assumed.
    */
   async rematchRow(rowId: string) {
-    const row = await this.prisma.courierSettlementRow.findUnique({
+    const row = await this.prisma.courierSettlementRow.findFirst({
       where: { id: rowId },
       include: { invoice: { select: { provider: true } } },
     });
@@ -102,6 +121,7 @@ export class CourierSettlementReconciliationService {
         matchContext: match.matchContext as never,
         orderId: match.orderId ?? null,
         dispatchId: match.dispatchId ?? null,
+        credentialSetId: match.credentialSetId ?? null,
         matchedAt: match.matchMethod !== 'NONE' ? new Date() : null,
       },
     });
@@ -141,11 +161,13 @@ export class CourierSettlementReconciliationService {
           trackings.length ? { trackingCode: { in: trackings } } : undefined,
         ].filter(Boolean) as never,
       },
-      select: { id: true, orderId: true, consignmentId: true, trackingCode: true },
+      select: { id: true, orderId: true, consignmentId: true, trackingCode: true, credentialSetId: true },
     });
     for (const d of dispatches) {
-      if (d.consignmentId && d.orderId) indexes.dispatchByConsignment.set(norm(d.consignmentId), { id: d.id, orderId: d.orderId });
-      if (d.trackingCode && d.orderId) indexes.dispatchByTracking.set(norm(d.trackingCode), { id: d.id, orderId: d.orderId });
+      if (!d.orderId) continue;
+      const ref = { id: d.id, orderId: d.orderId, credentialSetId: d.credentialSetId ?? null };
+      if (d.consignmentId) indexes.dispatchByConsignment.set(norm(d.consignmentId), ref);
+      if (d.trackingCode) indexes.dispatchByTracking.set(norm(d.trackingCode), ref);
     }
 
     const orders = await this.prisma.order.findMany({
@@ -173,7 +195,7 @@ export class CourierSettlementReconciliationService {
 
   /** Re-run the rule evaluation for a row against its current persisted state. */
   async revalidateRow(rowId: string) {
-    const row = await this.prisma.courierSettlementRow.findUnique({
+    const row = await this.prisma.courierSettlementRow.findFirst({
       where: { id: rowId },
       include: { invoice: { select: { provider: true } } },
     });

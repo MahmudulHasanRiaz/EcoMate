@@ -1,4 +1,4 @@
-import { REQUIRES_FEATURE_KEY } from '@ecomate/feature-flags';
+import { FEATURE_KEY, REQUIRES_FEATURE_KEY } from '@ecomate/feature-flags';
 import { InventoryController } from '../inventory.controller';
 
 describe('InventoryController', () => {
@@ -9,6 +9,20 @@ describe('InventoryController', () => {
     );
     expect(featureKey).toBe('admin_inventory');
   });
+
+  it.each(['valuation', 'managedStockValue'])(
+    '%s requires admin_inventory_valuation (with admin_inventory dependency)',
+    (method) => {
+      const handler = (InventoryController.prototype as any)[method];
+      expect(Reflect.getMetadata(REQUIRES_FEATURE_KEY, handler)).toBe(
+        'admin_inventory_valuation',
+      );
+      expect(Reflect.getMetadata(FEATURE_KEY, handler)).toEqual({
+        feature: 'admin_inventory_valuation',
+        dependencies: ['admin_inventory'],
+      });
+    },
+  );
 
   describe('list pagination guard (unbounded perPage)', () => {
     const service = {
@@ -72,4 +86,24 @@ describe('InventoryController', () => {
       );
     });
   });
+});
+
+describe('Advanced Inventory gating', () => {
+  const { PhysicalInventoryController } = require('../physical-inventory.controller');
+  it('physical controller requires admin_advanced_inventory (+admin_inventory)', () => {
+    expect(Reflect.getMetadata(REQUIRES_FEATURE_KEY, PhysicalInventoryController)).toBe('admin_advanced_inventory');
+    expect(Reflect.getMetadata(FEATURE_KEY, PhysicalInventoryController)).toEqual({
+      feature: 'admin_advanced_inventory', dependencies: ['admin_inventory'],
+    });
+  });
+  it.each(['physicalReplenishment','transfers','productLookup','transfer','transferRequests','approveTransferRequest','rejectTransferRequest','reconcile','reconcileApply','reconcileFixAll','q8Settle'])(
+    '%s requires admin_advanced_inventory', (method) => {
+      const handler = (InventoryController.prototype as any)[method];
+      expect(Reflect.getMetadata(REQUIRES_FEATURE_KEY, handler)).toBe('admin_advanced_inventory');
+    });
+  it.each(['lowStock','logs','stockOverview','adjust','bulkAdjust','getLedger'])(
+    '%s stays managed-stock base (no handler feature override)', (method) => {
+      const handler = (InventoryController.prototype as any)[method];
+      expect(Reflect.getMetadata(REQUIRES_FEATURE_KEY, handler)).toBeUndefined();
+    });
 });

@@ -5,7 +5,8 @@ import { Card, CardHeader, CardTitle, CardContent } from '@/components/ui/card';
 import { Button } from '@/components/ui/button';
 import { Badge } from '@/components/ui/badge';
 import { Alert, AlertDescription } from '@/components/ui/alert';
-import { Loader2, AlertTriangle, Check, X, Package } from 'lucide-react';
+import { AlertTriangle, Check, X, Package } from 'lucide-react';
+import { EcoMateLoader } from '@/assets/ecomate-loader';
 import { toast } from 'sonner';
 import { DispatchResponse } from './api';
 
@@ -30,7 +31,7 @@ export function DuplicationReviewPage() {
   });
 
   if (isLoading) {
-    return <div className="flex justify-center py-12"><Loader2 className="h-6 w-6 animate-spin" /></div>;
+    return <div className="flex justify-center py-12"><EcoMateLoader size="md" /></div>;
   }
 
   return (
@@ -46,7 +47,7 @@ export function DuplicationReviewPage() {
       )}
 
       {flagged?.map((d: any) => (
-        <Card key={d.id} className="chart-card rounded-2xl border-warning/30">
+        <Card key={d.id} className="chart-card rounded-xl border-warning/30">
           <CardHeader className="pb-3">
             <div className="flex items-center justify-between">
               <CardTitle className="text-base flex items-center gap-2">

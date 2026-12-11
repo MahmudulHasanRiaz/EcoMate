@@ -32,6 +32,19 @@ export interface BlockSettings {
     autoOrderBlockIp: boolean
     autoOrderBlockPhone: boolean
   }
+  wordpressCompanion?: {
+    orderRestriction: {
+      enabled: boolean
+      mode: 'global' | 'site_only'
+      maxOrders: number
+      timeWindowMinutes: number
+      message: string
+      supportPhone: string
+    }
+    incompleteCapture: { enabled: boolean }
+    phoneValidation: { enabled: boolean }
+    codCeiling: { enabled: boolean; maxAmount: number }
+  }
   blockMessages: Record<string, {
     title: string
     message: string

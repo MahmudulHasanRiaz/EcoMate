@@ -2,8 +2,12 @@ import {
   BadRequestException,
   Injectable,
   NotFoundException,
+  Optional,
 } from '@nestjs/common';
 import { PrismaService } from '../prisma/prisma.service';
+import { TenantEntitlementsService } from '../tenancy/tenant-entitlements.service';
+
+export const DISCOUNT_CAMPAIGNS_FEATURE = 'admin_discount_campaigns';
 import {
   evaluateDiscounts,
   isOnSalePrice,
@@ -36,7 +40,19 @@ import {
  */
 @Injectable()
 export class DiscountsService {
-  constructor(private prisma: PrismaService) {}
+  constructor(
+    private prisma: PrismaService,
+    @Optional()
+    private readonly entitlements?: TenantEntitlementsService,
+  ) {}
+
+  // Discount Campaigns micro add-on: without the flag campaigns never
+  // apply (downgrade stops serving, like custom landing pages) — the
+  // controller gate covers the API, this covers order creation, which
+  // calls evaluateForCart() directly. Coupons are unaffected.
+  private canUseCampaigns(): boolean {
+    return this.entitlements?.canUse(DISCOUNT_CAMPAIGNS_FEATURE) ?? false;
+  }
 
   async findAll() {
     const discounts = await this.prisma.discount.findMany({
@@ -74,7 +90,7 @@ export class DiscountsService {
   }
 
   async findOne(id: string) {
-    const discount = await this.prisma.discount.findUnique({
+    const discount = await this.prisma.discount.findFirst({
       where: { id },
       include: { _count: { select: { applications: true } } },
     });
@@ -100,12 +116,23 @@ export class DiscountsService {
         AND: [{ OR: [{ endsAt: null }, { endsAt: { gte: now } }] }],
       },
       orderBy: { createdAt: 'asc' },
+      // Only the columns toRule reads — this runs on every cart
+      // evaluation and every order creation.
+      select: {
+        id: true, title: true, scope: true, categoryIds: true,
+        productIds: true, variantIds: true, type: true, value: true,
+        minOrderAmount: true, minQuantity: true, excludeSaleItems: true,
+        maxDiscountAmount: true, combineWithCoupon: true, maxUses: true,
+        maxUsesPerCustomer: true, firstOrderOnly: true, priority: true,
+        startsAt: true, endsAt: true, isActive: true,
+      },
     });
     return rows.map(toRule);
   }
 
   /** Active rules as a public summary (no internals, safe for storefront). */
   async findActiveSummaries(now = new Date()) {
+    if (!this.canUseCampaigns()) return [];
     const rows = await this.findActiveRules(now);
     return rows.map((r) => ({
       id: r.id,
@@ -135,8 +162,9 @@ export class DiscountsService {
   }
 
   async update(id: string, dto: UpdateDiscountDto) {
-    await this.findOne(id);
-    const current = await this.prisma.discount.findUnique({ where: { id } });
+    // One read: findOne already returns every field the merge below
+    // needs (the previous code re-fetched the same row immediately).
+    const current = await this.findOne(id);
     const merged = {
       scope: dto.scope ?? current!.scope,
       categoryIds: dto.categoryIds ?? current!.categoryIds,
@@ -269,33 +297,39 @@ export class DiscountsService {
     if (input.type === 'flat' && input.value < 0) {
       throw new BadRequestException('A flat discount cannot be negative');
     }
-    if (categoryIds.length > 0) {
-      const found = await this.prisma.category.findMany({
-        where: { id: { in: categoryIds } },
-        select: { id: true },
-      });
-      if (found.length !== new Set(categoryIds).size) {
-        throw new BadRequestException('One or more categories do not exist');
-      }
+    // Existence checks are independent — run them concurrently instead
+    // of three sequential round trips.
+    const [foundCategories, foundProducts, foundVariants] = await Promise.all([
+      categoryIds.length > 0
+        ? this.prisma.category.findMany({
+            where: { id: { in: categoryIds } },
+            select: { id: true },
+          })
+        : Promise.resolve([]),
+      productIds.length > 0
+        ? this.prisma.product.findMany({
+            where: { id: { in: productIds } },
+            select: { id: true },
+          })
+        : Promise.resolve([]),
+      variantIds.length > 0
+        ? this.prisma.productVariant.findMany({
+            where: { id: { in: variantIds } },
+            select: { id: true, productId: true },
+          })
+        : Promise.resolve([]),
+    ]);
+    if (foundCategories.length !== new Set(categoryIds).size) {
+      throw new BadRequestException('One or more categories do not exist');
     }
-    if (productIds.length > 0) {
-      const found = await this.prisma.product.findMany({
-        where: { id: { in: productIds } },
-        select: { id: true },
-      });
-      if (found.length !== new Set(productIds).size) {
-        throw new BadRequestException('One or more products do not exist');
-      }
+    if (foundProducts.length !== new Set(productIds).size) {
+      throw new BadRequestException('One or more products do not exist');
     }
     if (variantIds.length > 0) {
-      const found = await this.prisma.productVariant.findMany({
-        where: { id: { in: variantIds } },
-        select: { id: true, productId: true },
-      });
       const productSet = new Set(productIds);
       if (
-        found.length !== new Set(variantIds).size ||
-        found.some((v) => !productSet.has(v.productId))
+        foundVariants.length !== new Set(variantIds).size ||
+        foundVariants.some((v) => !productSet.has(v.productId))
       ) {
         throw new BadRequestException(
           'One or more variants do not exist or belong to another product',
@@ -342,6 +376,13 @@ export class DiscountsService {
       customerKey?: { userId?: string; phone?: string };
     } = {},
   ) {
+    if (!this.canUseCampaigns()) {
+      const subtotal = dto.items.reduce(
+        (sum, i) => sum + i.unitPrice * i.quantity + (i.addonAmount ?? 0),
+        0,
+      );
+      return { subtotal, autoDiscount: 0, lines: [], byDiscount: [], skipped: [] };
+    }
     let rules = await this.findActiveRules(now);
     if (rules.length === 0 || dto.items.length === 0) {
       const subtotal = dto.items.reduce(
@@ -382,34 +423,65 @@ export class DiscountsService {
       reason: string;
     }[] = [];
     if (gated.length > 0) {
+      // Batched gate counts: previously up to THREE sequential count
+      // queries PER gated rule on the cart/order hot path (the
+      // first-order count was even re-run identically for every
+      // firstOrderOnly rule). Now at most three queries total:
+      // one groupBy for total caps, one groupBy for per-customer caps,
+      // one order count for first-order — all concurrent, still inside
+      // the caller's transaction/lock when on the order path.
+      const totalCapIds = gated.filter((r) => r.maxUses !== null).map((r) => r.id);
+      const perCustomerIds = gated
+        .filter((r) => r.maxUsesPerCustomer !== null)
+        .map((r) => r.id);
+      const needsFirstOrder =
+        keyConditions.length > 0 && gated.some((r) => r.firstOrderOnly);
+      const [totalRows, perCustomerRows, priorOrders] = await Promise.all([
+        totalCapIds.length > 0
+          ? client.discountApplication.groupBy({
+              by: ['discountId'],
+              where: { discountId: { in: totalCapIds } },
+              _count: true,
+            })
+          : Promise.resolve([]),
+        perCustomerIds.length > 0 && keyConditions.length > 0
+          ? client.discountApplication.groupBy({
+              by: ['discountId'],
+              where: {
+                discountId: { in: perCustomerIds },
+                order: { OR: keyConditions } as any,
+              },
+              _count: true,
+            })
+          : Promise.resolve([]),
+        needsFirstOrder
+          ? client.order.count({
+              where: { trashedAt: null, OR: keyConditions },
+            })
+          : Promise.resolve(0),
+      ]);
+      const totalById = new Map<string, number>(
+        totalRows.map((r: any) => [r.discountId, r._count]),
+      );
+      const perCustomerById = new Map<string, number>(
+        perCustomerRows.map((r: any) => [r.discountId, r._count]),
+      );
       const kept: DiscountRule[] = [];
       for (const rule of rules) {
         let dropReason: string | null = null;
-        if (rule.maxUses !== null) {
-          const used = await client.discountApplication.count({
-            where: { discountId: rule.id },
-          });
-          if (used >= rule.maxUses) dropReason = 'usage-cap-reached';
+        if (rule.maxUses !== null && (totalById.get(rule.id) ?? 0) >= rule.maxUses) {
+          dropReason = 'usage-cap-reached';
         }
-        if (!dropReason && rule.maxUsesPerCustomer !== null && keyConditions.length > 0) {
-          const used = await client.discountApplication.count({
-            where: {
-              discountId: rule.id,
-              order: { OR: keyConditions } as any,
-            },
-          });
-          if (used >= rule.maxUsesPerCustomer) {
-            dropReason = 'per-customer-cap-reached';
-          }
+        if (
+          !dropReason &&
+          rule.maxUsesPerCustomer !== null &&
+          keyConditions.length > 0 &&
+          (perCustomerById.get(rule.id) ?? 0) >= rule.maxUsesPerCustomer
+        ) {
+          dropReason = 'per-customer-cap-reached';
         }
         if (!dropReason && rule.firstOrderOnly && keyConditions.length > 0) {
-          const prior = await client.order.count({
-            where: {
-              trashedAt: null,
-              OR: keyConditions,
-            },
-          });
-          if (prior > 0) dropReason = 'not-first-order';
+          if (priorOrders > 0) dropReason = 'not-first-order';
         }
         if (dropReason) {
           serviceSkipped.push({
@@ -432,21 +504,44 @@ export class DiscountsService {
     ];
     // `client` is untyped (PrismaService or a tx client); pin the tuple
     // to any[] so the empty-`in` variant query cannot poison inference.
+    // Load only what the surviving rules can actually read:
+    //  - the full category tree + product-category links are used ONLY
+    //    by CATEGORY-scope rules (subtree expansion);
+    //  - product/variant prices are used ONLY for sale detection, which
+    //    matters ONLY when a rule excludes sale items.
+    // A sitewide/product campaign previously paid all four queries —
+    // including an unbounded whole-tree category load — on every cart
+    // evaluation and order creation.
+    const needsCategories = rules.some((r) => r.scope === 'CATEGORY');
+    const needsSaleDetection = rules.some((r) => r.excludeSaleItems);
+    // Variant rows also validate that a line's variant belongs to its
+    // product for PRODUCT-scope variant narrowing.
+    const needsVariants =
+      needsSaleDetection ||
+      rules.some((r) => r.scope === 'PRODUCT' && r.variantIds.length > 0);
     const [categories, productCategories, products, variants]: any[] =
       await Promise.all([
-        client.category.findMany({ select: { id: true, parentId: true } }),
-        client.productCategory.findMany({
-          where: { productId: { in: productIds } },
-          select: { productId: true, categoryId: true },
-        }),
-        client.product.findMany({
-          where: { id: { in: productIds } },
-          select: { id: true, categoryId: true, salePrice: true, basePrice: true },
-        }),
-        client.productVariant.findMany({
-          where: { id: { in: variantIds } },
-          select: { id: true, productId: true, salePrice: true, price: true },
-        }),
+        needsCategories
+          ? client.category.findMany({ select: { id: true, parentId: true } })
+          : Promise.resolve([]),
+        needsCategories
+          ? client.productCategory.findMany({
+              where: { productId: { in: productIds } },
+              select: { productId: true, categoryId: true },
+            })
+          : Promise.resolve([]),
+        needsCategories || needsSaleDetection
+          ? client.product.findMany({
+              where: { id: { in: productIds } },
+              select: { id: true, categoryId: true, salePrice: true, basePrice: true },
+            })
+          : Promise.resolve([]),
+        needsVariants
+          ? client.productVariant.findMany({
+              where: { id: { in: variantIds } },
+              select: { id: true, productId: true, salePrice: true, price: true },
+            })
+          : Promise.resolve([]),
       ]);
     const catsByProduct = new Map<string, string[]>();
     for (const pc of productCategories) {

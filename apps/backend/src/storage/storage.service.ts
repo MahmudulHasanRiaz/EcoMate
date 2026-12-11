@@ -2,16 +2,51 @@ import {
   Injectable,
   Logger,
   InternalServerErrorException,
+  BadRequestException,
+  NotFoundException,
+  Optional,
 } from '@nestjs/common';
+import { FeatureFlagsService } from '@ecomate/feature-flags';
 import { PrismaService } from '../prisma/prisma.service';
+import { signLocalMediaBatch } from '../media/media-compute-rs.adapter';
+import { getTenantContext } from '../tenancy/tenant-context';
 import {
   S3Client,
   PutObjectCommand,
   GetObjectCommand,
+  CopyObjectCommand,
+  HeadObjectCommand,
   DeleteObjectCommand,
+  DeleteObjectsCommand,
+  ListObjectsV2Command,
 } from '@aws-sdk/client-s3';
+import { getSignedUrl } from '@aws-sdk/s3-request-presigner';
 import { Upload } from '@aws-sdk/lib-storage';
-import { readFile, writeFile, unlink, mkdir, rename } from 'fs/promises';
+import {
+  categorizeStorageKey,
+  storageKeyFromUrl as parseStorageKeyFromUrl,
+  buildFileUrl,
+  signLocalMediaUrl,
+  verifyLocalMediaSignature,
+  canServeMediaFile,
+  legacyPublicUploadsEnabled,
+  tenantStoragePrefixes,
+  mimeTypeForKey,
+  SIGNED_URL_TTL_SECONDS,
+  type StorageCategory,
+  type StorageScope,
+} from './storage-keys';
+import {
+  readFile,
+  writeFile,
+  unlink,
+  mkdir,
+  rename,
+  copyFile,
+  rm,
+  stat,
+  opendir,
+} from 'fs/promises';
 import { createReadStream, createWriteStream } from 'fs';
 import {
   join,
@@ -32,6 +67,31 @@ const R2_MULTIPART_PART_SIZE = 16 * 1024 * 1024;
 const R2_MULTIPART_QUEUE_SIZE = 4;
 const PRIVATE_LOCAL_BACKUP_PREFIX = 'private-local/';
 const PRIVATE_R2_BACKUP_PREFIX = 'private-r2/';
+/**
+ * Categorized storage key scheme (Slice 2 — signed URLs only).
+ *
+ * New uploads are stored under `tenants/<tenantId>/<category>/…`
+ * (platform uploads under `platform/<category>/…`) — see
+ * storage-keys.ts for the category list and the legacy-key table.
+ * The tenant id comes from the ALS context; uploads without a tenant
+ * (system jobs, seeds) keep the legacy flat key. Legacy keys
+ * (`t/<tenantId>/…`, flat files) stay readable forever; the purge
+ * enumerates them from the tenant's Media rows and deletes BOTH the
+ * legacy `t/<tenantId>/` and the new `tenants/<tenantId>/` prefixes.
+ *
+ * No URL minted by this service is ever public: R2/MinIO objects live
+ * in a PRIVATE bucket and are served via SigV4 presigned URLs, local
+ * files via HMAC-signed `/api/files` URLs (or the stable
+ * `/api/files?key=…` delivery URL, enforced by the files endpoint).
+ * The legacy R2 public base URL is parsed for old media only — it is
+ * never required and never used to mint a URL.
+ */
+const UUID_PATTERN =
+  /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+/** Rows fetched per page when enumerating a tenant's media for purge. */
+const MEDIA_PURGE_PAGE_SIZE = 500;
+/** S3 DeleteObjects accepts at most 1000 keys per call. */
+const R2_DELETE_BATCH_SIZE = 1000;
 
 const MIME_EXT_MAP: Record<string, string> = {
   'image/jpeg': '.jpg',
@@ -63,12 +123,38 @@ const MIME_EXT_MAP: Record<string, string> = {
 };
 
 export interface StorageConfig {
-  provider: 'local' | 'r2';
+  /**
+   * 'local' — server disk (`uploads/`), served only via /api/files.
+   * 'r2'    — Cloudflare R2 (S3-compatible, private bucket).
+   * 's3'    — generic S3-compatible object storage (e.g. local MinIO).
+   * 'r2' and 's3' share one code path; the name only records which
+   * provider the operator configured.
+   */
+  provider: 'local' | 'r2' | 's3';
   r2Endpoint?: string;
   r2AccessKey?: string;
   r2SecretKey?: string;
   r2Bucket?: string;
+  /** LEGACY ONLY — base URL of media uploaded before Slice 2. Never
+   *  required, never used to mint a URL. */
   r2PublicUrl?: string;
+}
+
+/**
+ * Options for placing a new upload / caller-supplied key in the
+ * categorized hierarchy (`tenants/<tenantId>/<category>/…`,
+ * `platform/<category>/…`). `category` defaults to the key's first
+ * segment when it is a known category, else `media`.
+ */
+export interface StorageStoreOptions {
+  category?: StorageCategory;
+  scope?: StorageScope;
+}
+
+function isS3Provider(
+  config: Pick<StorageConfig, 'provider'>,
+): config is StorageConfig & { provider: 'r2' | 's3' } {
+  return config.provider === 'r2' || config.provider === 's3';
 }
 
 export interface UploadFile {
@@ -109,7 +195,12 @@ export class StorageService {
   private backupS3ConfigKey = '';
   private config: StorageConfig = { provider: 'local' };
 
-  constructor(private readonly prisma: PrismaService) {}
+  constructor(
+    private readonly prisma: PrismaService,
+    // Global FeatureFlagsModule in the app; optional so unit
+    // constructions keep working (absent = no entitlement gate).
+    @Optional() private readonly featureFlags?: FeatureFlagsService,
+  ) {}
 
   async getConfig(): Promise<StorageConfig> {
     const rows = await this.prisma.systemSetting.findMany({
@@ -117,8 +208,21 @@ export class StorageService {
     });
     const map = new Map(rows.map((r) => [r.key, r.value]));
 
+    const rawProvider = map.get('storage_provider');
+    // Own R2/S3 storage is the s3_storage add-on: a tenant without the
+    // entitlement falls back to platform/local storage even when own-
+    // bucket settings are stored (kept intact for re-upgrade). New
+    // uploads land on local; the stored config surface is gated in
+    // system-settings (GET /storage + storage_* generic keys).
+    const ownStorageEntitled =
+      !this.featureFlags || this.featureFlags.canUse('s3_storage');
     const cfg: StorageConfig = {
-      provider: (map.get('storage_provider') as 'local' | 'r2') || 'local',
+      // Unknown values fail closed to local (never to an S3 provider
+      // whose credentials were never verified).
+      provider:
+        ownStorageEntitled && (rawProvider === 'r2' || rawProvider === 's3')
+          ? rawProvider
+          : 'local',
       r2Endpoint: map.get('storage_r2_endpoint'),
       r2AccessKey: map.get('storage_r2_access_key'),
       r2SecretKey: map.get('storage_r2_secret_key'),
@@ -127,29 +231,28 @@ export class StorageService {
     };
 
     if (
-      cfg.provider === 'r2' &&
-      (!cfg.r2Endpoint ||
-        !cfg.r2AccessKey ||
-        !cfg.r2SecretKey ||
-        !cfg.r2Bucket ||
-        !cfg.r2PublicUrl)
+      isS3Provider(cfg) &&
+      (!cfg.r2Endpoint || !cfg.r2AccessKey || !cfg.r2SecretKey || !cfg.r2Bucket)
     ) {
       throw new InternalServerErrorException(
-        'R2 storage provider selected but endpoint, credentials, bucket, or public URL is missing',
+        'S3-compatible storage provider selected but endpoint, credentials, or bucket is missing',
       );
     }
+    // NOTE (Slice 2): storage_r2_public_url is LEGACY ONLY — it is
+    // parsed when reading media uploaded before signed-only delivery,
+    // but it is never required and never used to mint a URL again.
 
     return cfg;
   }
 
   private getS3Client(config: StorageConfig): S3Client {
     if (
-      config.provider !== 'r2' ||
+      !isS3Provider(config) ||
       !config.r2Endpoint ||
       !config.r2AccessKey ||
       !config.r2SecretKey
     ) {
-      throw new InternalServerErrorException('R2 not configured');
+      throw new InternalServerErrorException('S3-compatible storage not configured');
     }
 
     const key = `${config.r2Endpoint}|${config.r2AccessKey}|${config.r2SecretKey}`;
@@ -236,6 +339,211 @@ export class StorageService {
     return target;
   }
 
+  /**
+   * Places a caller-supplied key in the new categorized hierarchy
+   * (`tenants/<tenantId>/<category>/…`, `platform/<category>/…`).
+   * Already-new keys, private namespaces and backup keys pass through;
+   * legacy keys are rewritten (see storage-keys.ts). Idempotent.
+   */
+  private categorizeKey(
+    key: string,
+    opts?: StorageStoreOptions,
+  ): string {
+    return categorizeStorageKey(key, {
+      tenantId: getTenantContext()?.tenantId,
+      category: opts?.category,
+      scope: opts?.scope,
+    });
+  }
+
+  /** HMAC secret for local signed URLs (same chain as backup tickets). */
+  private signingSecret(): string {
+    return (
+      process.env.STORAGE_SIGNING_SECRET ||
+      process.env.BACKUP_DOWNLOAD_SECRET ||
+      process.env.JWT_SECRET ||
+      ''
+    );
+  }
+
+  /**
+   * Mint a signed URL for a storage key — the ONLY way this service
+   * hands out a directly fetchable URL.
+   *
+   * - S3-compatible (R2/MinIO): SigV4 presigned GetObject URL against
+   *   the PRIVATE bucket. The presigned URL's host is the S3 endpoint.
+   * - local: HMAC-signed `/api/files?key=…&exp=…&sig=…` URL, verified
+   *   by the files delivery endpoint. Fails closed without a secret.
+   */
+  async createSignedUrl(
+    key: string,
+    expiresInSeconds: number = SIGNED_URL_TTL_SECONDS,
+  ): Promise<string> {
+    this.assertSafeStorageKey(key);
+    const config = await this.getConfig();
+    if (isS3Provider(config)) {
+      const client = this.getS3Client(config);
+      return getSignedUrl(
+        client,
+        new GetObjectCommand({ Bucket: config.r2Bucket!, Key: key }),
+        { expiresIn: expiresInSeconds },
+      );
+    }
+    const secret = this.signingSecret();
+    if (!secret) {
+      throw new InternalServerErrorException(
+        'Storage signing secret is not configured (STORAGE_SIGNING_SECRET, BACKUP_DOWNLOAD_SECRET or JWT_SECRET)',
+      );
+    }
+    return signLocalMediaUrl(key, expiresInSeconds, secret);
+  }
+
+  /**
+   * Mint a fresh signed URL for any persisted media URL (stable
+   * `/api/files?key=…`, legacy `/uploads/…`, legacy R2 public URL,
+   * presigned URL). Returns null for foreign URLs that were never
+   * stored. Used by the Woo/Shopify push path and any future API-time
+   * minting — callers must never persist the result long-term.
+   */
+  async signStoredUrl(
+    url: string,
+    expiresInSeconds: number = SIGNED_URL_TTL_SECONDS,
+  ): Promise<string | null> {
+    const config = await this.getConfig();
+    const found = parseStorageKeyFromUrl(url, {
+      r2PublicUrl: config.r2PublicUrl,
+      r2Endpoint: config.r2Endpoint,
+      r2Bucket: config.r2Bucket,
+    });
+    if (!found) return null;
+    return this.createSignedUrl(found.key, expiresInSeconds);
+  }
+
+  /**
+   * Batch form of signStoredUrl for push-media: one config read for
+   * the whole set (instead of one per image — audit C3/D2), local
+   * HMAC minting as a single batch call (Rust behind
+   * MEDIA_COMPUTE_RUST=1, JS otherwise), S3 presigning in parallel.
+   * Per-entry results preserve signStoredUrl semantics exactly:
+   * `signed: null` with no error = foreign URL (never stored);
+   * `error` set = minting failed for that entry only (the caller
+   * drops it and keeps the rest, as the per-entry try/catch did).
+   */
+  async signStoredUrls(
+    urls: string[],
+    expiresInSeconds: number = SIGNED_URL_TTL_SECONDS,
+  ): Promise<Array<{ signed: string | null; error?: string }>> {
+    const config = await this.getConfig();
+    const keys = urls.map(
+      (url) =>
+        parseStorageKeyFromUrl(url, {
+          r2PublicUrl: config.r2PublicUrl,
+          r2Endpoint: config.r2Endpoint,
+          r2Bucket: config.r2Bucket,
+        })?.key ?? null,
+    );
+    if (isS3Provider(config)) {
+      const client = this.getS3Client(config);
+      return Promise.all(
+        keys.map(async (key) => {
+          if (!key) return { signed: null };
+          try {
+            return {
+              signed: await getSignedUrl(
+                client,
+                new GetObjectCommand({ Bucket: config.r2Bucket!, Key: key }),
+                { expiresIn: expiresInSeconds },
+              ),
+            };
+          } catch (err) {
+            return {
+              signed: null,
+              error: err instanceof Error ? err.message : String(err),
+            };
+          }
+        }),
+      );
+    }
+    const secret = this.signingSecret();
+    if (!secret) {
+      const error =
+        'Storage signing secret is not configured (STORAGE_SIGNING_SECRET, BACKUP_DOWNLOAD_SECRET or JWT_SECRET)';
+      return keys.map((key) => (key ? { signed: null, error } : { signed: null }));
+    }
+    const present = keys.filter((key): key is string => key !== null);
+    const minted = await signLocalMediaBatch(present, expiresInSeconds, secret);
+    let cursor = 0;
+    return keys.map((key) => {
+      if (!key) return { signed: null };
+      const entry = minted[cursor++];
+      return entry.ok
+        ? { signed: entry.url ?? null }
+        : { signed: null, error: entry.error ?? 'signing failed' };
+    });
+  }
+
+  /**
+   * Delivery decision + bytes for GET /api/files. Enforces
+   * canServeMediaFile(): a valid HMAC signature serves any key;
+   * platform keys are public by design; tenant media is served by its
+   * unguessable capability URL; sensitive categories (courier
+   * settlement, CVs, backups) need a signature or authenticated staff
+   * of the owning tenant; legacy keys need the migration window.
+   * S3 objects are served as a 302 to a fresh presigned URL (the
+   * endpoint host must be browser-reachable); local files stream
+   * through the backend. Missing files are 404, denied files are 404
+   * (no oracle for key enumeration).
+   */
+  async resolveFileDelivery(query: {
+    key?: string;
+    exp?: string;
+    sig?: string;
+  }): Promise<
+    | { kind: 'stream'; stream: Readable; contentType: string; key: string }
+    | { kind: 'redirect'; redirectUrl: string; key: string }
+  > {
+    const key = query.key;
+    if (!key || typeof key !== 'string') {
+      throw new BadRequestException('key is required');
+    }
+    this.assertSafeStorageKey(key);
+    const signatureValid =
+      !!query.exp &&
+      !!query.sig &&
+      verifyLocalMediaSignature(
+        key,
+        query.exp,
+        query.sig,
+        this.signingSecret(),
+      );
+    const requestTenantId = getTenantContext()?.tenantId ?? null;
+    if (
+      !canServeMediaFile({
+        key,
+        signatureValid,
+        requestTenantId,
+        legacyPublicUploadsEnabled: legacyPublicUploadsEnabled(),
+      })
+    ) {
+      throw new NotFoundException('File not found');
+    }
+    const config = await this.getConfig();
+    if (isS3Provider(config)) {
+      return {
+        kind: 'redirect',
+        redirectUrl: await this.createSignedUrl(key),
+        key,
+      };
+    }
+    let stream: Readable;
+    try {
+      stream = await this.readStream(key);
+    } catch {
+      throw new NotFoundException('File not found');
+    }
+    return { kind: 'stream', stream, contentType: mimeTypeForKey(key), key };
+  }
+
   private localMediaPath(key: string): string {
     this.assertSafeStorageKey(key);
     const root = resolve(process.cwd(), 'uploads');
@@ -269,7 +577,7 @@ export class StorageService {
 
   async legacyBackupProviders(): Promise<LegacyBackupProvider[]> {
     const currentProvider = (
-      await this.prisma.systemSetting.findUnique({
+      await this.prisma.systemSetting.findFirst({
         where: { key: 'storage_provider' },
         select: { value: true },
       })
@@ -395,9 +703,18 @@ export class StorageService {
     }
   }
 
+  /**
+   * Unique display name for a storage key. The directory part of the
+   * key (tenant prefix + folder, e.g. `t/<tenantId>/products/`) is
+   * preserved untouched — only the basename is sanitised and, on
+   * collision, suffixed (`photo-1.jpg`). Scoped to the current tenant
+   * when one is present, so two tenants may hold the same file name.
+   */
   async resolveFilename(desired: string): Promise<string> {
-    const ext = extname(desired);
-    let base = desired
+    const dir = desired.includes('/') ? desired.slice(0, desired.lastIndexOf('/') + 1) : '';
+    const leaf = desired.slice(dir.length);
+    const ext = extname(leaf);
+    let base = leaf
       .replace(ext, '')
       .replace(/[^a-zA-Z0-9_. -]/g, '')
       .trim()
@@ -405,12 +722,18 @@ export class StorageService {
       .replace(/\s+/g, '-')
       .replace(/-+/g, '-');
     if (!base) base = 'file';
-    let candidate = base + ext;
+    const tenantId = getTenantContext()?.tenantId;
+    let candidate = `${dir}${base}${ext}`;
     let counter = 1;
     while (
-      await this.prisma.media.findFirst({ where: { filename: candidate } })
+      await this.prisma.media.findFirst({
+        where: {
+          filename: candidate,
+          ...(tenantId ? { tenantId } : {}),
+        },
+      })
     ) {
-      candidate = `${base}-${counter}${ext}`;
+      candidate = `${dir}${base}-${counter}${ext}`;
       counter++;
     }
     return candidate;
@@ -432,8 +755,9 @@ export class StorageService {
         ContentType: contentType,
       }),
     );
-    const baseUrl = config.r2PublicUrl!;
-    return `${baseUrl.replace(/\/$/, '')}/${name}`;
+    // Signed-only (Slice 2): the object lives in a PRIVATE bucket — the
+    // caller gets the stable delivery URL, never a public R2 URL.
+    return buildFileUrl(name);
   }
 
   private async uploadToLocal(name: string, body: Buffer): Promise<string> {
@@ -455,13 +779,15 @@ export class StorageService {
       await unlink(tmpPath).catch(() => {});
       throw err;
     }
-    return `/uploads/${name}`;
+    // Signed-only (Slice 2): local files are NOT served from /uploads/
+    // for new keys — only the delivery endpoint serves them.
+    return buildFileUrl(name);
   }
 
   async read(key: string): Promise<Buffer> {
     this.assertSafeStorageKey(key);
     const config = await this.getConfig();
-    if (config.provider === 'r2') {
+    if (isS3Provider(config)) {
       const client = this.getS3Client(config);
       const resp = await client.send(
         new GetObjectCommand({ Bucket: config.r2Bucket!, Key: key }),
@@ -482,74 +808,94 @@ export class StorageService {
 
   /**
    * Read the authoritative media object using its persisted URL, rather than
-   * assuming the currently selected provider. This keeps legacy local media
-   * processable after switching to R2 (and retained R2 media processable after
-   * switching back to local).
+   * assuming the currently selected provider. Understands every URL form
+   * this codebase has minted (stable `/api/files?key=…`, legacy
+   * `/uploads/…`, legacy R2 public-base, R2/MinIO presigned/direct) and
+   * reads the key from the provider that actually holds it — so legacy
+   * local media stays processable after switching to R2 (and retained
+   * R2 media after switching back to local).
    */
   async readMediaOriginal(filename: string, url: string): Promise<Buffer> {
     const config = await this.getConfig();
-    if (
-      config.r2Endpoint &&
-      config.r2AccessKey &&
-      config.r2SecretKey &&
-      config.r2Bucket &&
-      config.r2PublicUrl
-    ) {
-      try {
-        const mediaUrl = new URL(url);
-        const publicBase = new URL(config.r2PublicUrl);
-        const basePath = publicBase.pathname.replace(/\/+$/, '');
-        if (
-          mediaUrl.origin === publicBase.origin &&
-          (mediaUrl.pathname === basePath ||
-            mediaUrl.pathname.startsWith(`${basePath}/`))
-        ) {
-          const key = decodeURIComponent(
-            mediaUrl.pathname.slice(basePath.length).replace(/^\/+/, ''),
-          );
-          this.assertSafeStorageKey(key);
-          const response = await this.getS3Client({
-            ...config,
-            provider: 'r2',
-          }).send(
-            new GetObjectCommand({
-              Bucket: config.r2Bucket,
-              Key: key,
-            }),
-          );
-          const body = await response.Body?.transformToByteArray();
-          return Buffer.from(body ?? new Uint8Array(0));
+    const found = parseStorageKeyFromUrl(url, {
+      r2PublicUrl: config.r2PublicUrl,
+      r2Endpoint: config.r2Endpoint,
+      r2Bucket: config.r2Bucket,
+    });
+    if (found) {
+      if (found.provider === 'r2') {
+        const r2cfg = (await this.legacyR2Config()) ?? config;
+        if (r2cfg?.r2Bucket) {
+          try {
+            const response = await this.getS3Client({
+              ...r2cfg,
+              provider: 'r2',
+            }).send(
+              new GetObjectCommand({
+                Bucket: r2cfg.r2Bucket,
+                Key: found.key,
+              }),
+            );
+            const body = await response.Body?.transformToByteArray();
+            return Buffer.from(body ?? new Uint8Array(0));
+          } catch {
+            // Retained R2 read failed — fall through to local/filename.
+          }
         }
-      } catch (error) {
-        if (error instanceof InternalServerErrorException) throw error;
-        // Not a URL under the retained R2 public base; try local/fallback.
+      } else {
+        // 'local' (legacy /uploads/) or 'unknown' (/api/files?key=… —
+        // driver-agnostic, current config decides).
+        try {
+          if (found.provider === 'local') {
+            return await readFile(this.localMediaPath(found.key));
+          }
+          return await this.read(found.key);
+        } catch {
+          // Unknown-provider key missed under the current provider —
+          // try retained R2 before giving up.
+          if (found.provider === 'unknown') {
+            const r2cfg = await this.legacyR2Config();
+            if (r2cfg?.r2Bucket) {
+              try {
+                const response = await this.getS3Client({
+                  ...r2cfg,
+                  provider: 'r2',
+                }).send(
+                  new GetObjectCommand({
+                    Bucket: r2cfg.r2Bucket,
+                    Key: found.key,
+                  }),
+                );
+                const body = await response.Body?.transformToByteArray();
+                return Buffer.from(body ?? new Uint8Array(0));
+              } catch {
+                /* fall through to the filename fallback below */
+              }
+            }
+          }
+        }
       }
-    }
-
-    let localPath: string | null = null;
-    if (url.startsWith('/uploads/')) {
-      localPath = url.slice('/uploads/'.length);
-    } else {
-      try {
-        const parsed = new URL(url);
-        if (parsed.pathname.startsWith('/uploads/')) {
-          localPath = decodeURIComponent(
-            parsed.pathname.slice('/uploads/'.length),
-          );
-        }
-      } catch {}
-    }
-    if (localPath) {
-      this.assertSafeStorageKey(localPath);
-      return readFile(this.localMediaPath(localPath));
     }
 
     return this.read(filename);
   }
 
+  /**
+   * Live-chat attachments arrive with folder `inbox` (inbox-channels
+   * visitorUpload). Split them by kind at write time so the key
+   * hierarchy is `inbox/images/…` (image/video) vs `inbox/voice/…`
+   * (audio) — the Media.folder column still records `inbox`.
+   */
+  private refineInboxFolder(folder: string | undefined, mimetype: string): string | undefined {
+    if (folder !== 'inbox') return folder;
+    return mimetype.startsWith('audio/') ? 'inbox/voice' : 'inbox/images';
+  }
+
   async upload(
     file: UploadFile,
     filename?: string,
+    folder?: string,
+    opts?: StorageStoreOptions,
   ): Promise<{ url: string; filename: string; size: number }> {
     const config = await this.getConfig();
     // SECURITY (2026-10-25): the stored extension ALWAYS comes from the
@@ -557,55 +903,70 @@ export class StorageService {
     // originalname — a file named "photo.html" with image content used to
     // be stored as .html. Unknown MIME → no extension (never a guess).
     const ext = MIME_EXT_MAP[file.mimetype] || '';
-    const name = filename
-      ? await this.resolveFilename(filename + ext)
-      : `${uuid()}${ext}`;
+    const effectiveFolder = this.refineInboxFolder(folder, file.mimetype);
+    const folderPrefix = effectiveFolder ? `${effectiveFolder}/` : '';
+    // The folder param is the only directory input; a client-supplied
+    // filename must stay a bare name (any directory part is dropped).
+    const safeName = filename ? basename(filename) : undefined;
+    const name = this.categorizeKey(
+      safeName
+        ? await this.resolveFilename(`${folderPrefix}${safeName}${ext}`)
+        : `${folderPrefix}${uuid()}${ext}`,
+      opts,
+    );
 
     const url =
-      config.provider === 'r2'
+      isS3Provider(config)
         ? await this.uploadToR2(name, file.buffer, file.mimetype, config)
         : await this.uploadToLocal(name, file.buffer);
 
     return { url, filename: name, size: file.size };
   }
 
-  async store(key: string, buffer: Buffer, mimeType: string): Promise<string> {
-    this.assertSafeStorageKey(key);
+  async store(
+    key: string,
+    buffer: Buffer,
+    mimeType: string,
+    opts?: StorageStoreOptions,
+  ): Promise<string> {
+    const storageKey = this.categorizeKey(key, opts);
+    this.assertSafeStorageKey(storageKey);
     const config = await this.getConfig();
     const url =
-      config.provider === 'r2'
-        ? await this.uploadToR2(key, buffer, mimeType, config)
-        : await this.uploadToLocal(key, buffer);
+      isS3Provider(config)
+        ? await this.uploadToR2(storageKey, buffer, mimeType, config)
+        : await this.uploadToLocal(storageKey, buffer);
     return url;
   }
 
   /** Stream a file to storage without loading entire file into memory.
    *  For local: atomically publishes a streamed temp file.
    *  For R2: uses managed multipart upload for bounded memory and retries.
-   *  Returns the public URL. */
+   *  Returns the stable delivery URL (never a public URL). */
   async storeStream(
     key: string,
     stream: Readable,
     mimeType: string,
+    opts?: StorageStoreOptions,
   ): Promise<string> {
-    this.assertSafeStorageKey(key);
+    const storageKey = this.categorizeKey(key, opts);
+    this.assertSafeStorageKey(storageKey);
     const config = await this.getConfig();
-    if (config.provider === 'r2') {
+    if (isS3Provider(config)) {
       const client = this.getS3Client(config);
       await this.multipartUpload(
         client,
         config.r2Bucket!,
-        key,
+        storageKey,
         stream,
         mimeType,
       );
-      const baseUrl = config.r2PublicUrl!;
-      return `${baseUrl.replace(/\/$/, '')}/${key}`;
+      return buildFileUrl(storageKey);
     }
     // Local: write beside the destination, then atomically publish it.
-    const filepath = this.localMediaPath(key);
+    const filepath = this.localMediaPath(storageKey);
     await this.atomicLocalStream(filepath, stream);
-    return `/uploads/${key}`;
+    return buildFileUrl(storageKey);
   }
 
   /**
@@ -729,7 +1090,7 @@ export class StorageService {
   async readStream(key: string, range?: StorageByteRange): Promise<Readable> {
     this.assertSafeStorageKey(key);
     const config = await this.getConfig();
-    if (config.provider === 'r2') {
+    if (isS3Provider(config)) {
       const client = this.getS3Client(config);
       const resp = await client.send(
         new GetObjectCommand({
@@ -751,21 +1112,129 @@ export class StorageService {
     return createReadStream(filepath, range);
   }
 
+  /**
+   * Stream every object key under a prefix (tenant backup file scope).
+   * S3: ListObjectsV2 pagination, one page in memory at a time. Local:
+   * recursive directory walk via opendir, yielding as it goes — neither
+   * path materialises the full key list. Private/backup namespaces are
+   * refused: this enumerates tenant media, never backup artifacts.
+   */
+  async *listKeys(
+    prefix: string,
+  ): AsyncGenerator<{ key: string; size: number }> {
+    const clean = prefix.replace(/\/+$/, '');
+    this.assertSafeStorageKey(clean);
+    if (
+      clean.startsWith(PRIVATE_LOCAL_BACKUP_PREFIX.replace(/\/$/, '')) ||
+      clean.startsWith(PRIVATE_R2_BACKUP_PREFIX.replace(/\/$/, '')) ||
+      clean === 'backups' ||
+      clean.startsWith('backups/')
+    ) {
+      throw new InternalServerErrorException(
+        'listKeys must not enumerate private/backup namespaces',
+      );
+    }
+    const config = await this.getConfig();
+    if (isS3Provider(config)) {
+      const client = this.getS3Client(config);
+      let continuationToken: string | undefined;
+      do {
+        const listed = await client.send(
+          new ListObjectsV2Command({
+            Bucket: config.r2Bucket!,
+            Prefix: `${clean}/`,
+            ContinuationToken: continuationToken,
+          }),
+        );
+        for (const object of listed.Contents ?? []) {
+          if (object.Key && !object.Key.endsWith('/')) {
+            yield { key: object.Key, size: object.Size ?? 0 };
+          }
+        }
+        continuationToken = listed.IsTruncated
+          ? listed.NextContinuationToken
+          : undefined;
+      } while (continuationToken);
+      return;
+    }
+    const root = this.localMediaPath(clean);
+    if (!existsSync(root)) return;
+    const walk = async function* (
+      dir: string,
+      keyPrefix: string,
+    ): AsyncGenerator<{ key: string; size: number }> {
+      const handle = await opendir(dir);
+      for await (const entry of handle) {
+        const key = `${keyPrefix}/${entry.name}`;
+        if (entry.isDirectory()) {
+          yield* walk(join(dir, entry.name), key);
+        } else if (entry.isFile()) {
+          const info = await stat(join(dir, entry.name));
+          yield { key, size: info.size };
+        }
+      }
+    };
+    yield* walk(root, clean);
+  }
+
+  /**
+   * Stream to an EXACT storage key without categorizeKey rewriting
+   * (tenant backup file restore must reproduce archived keys byte for
+   * byte, including legacy `t/<tenantId>/…` keys storeStream would
+   * re-home). Private/backup namespaces are refused, as in copyObject.
+   */
+  async storeRawStream(
+    key: string,
+    stream: Readable,
+    mimeType: string,
+  ): Promise<void> {
+    this.assertSafeStorageKey(key);
+    if (
+      key.startsWith(PRIVATE_LOCAL_BACKUP_PREFIX) ||
+      key.startsWith(PRIVATE_R2_BACKUP_PREFIX) ||
+      key.startsWith('backups/')
+    ) {
+      throw new InternalServerErrorException(
+        'Raw store must not touch private/backup namespaces',
+      );
+    }
+    const config = await this.getConfig();
+    if (isS3Provider(config)) {
+      await this.multipartUpload(
+        this.getS3Client(config),
+        config.r2Bucket!,
+        key,
+        stream,
+        mimeType,
+      );
+      return;
+    }
+    await this.atomicLocalStream(this.localMediaPath(key), stream);
+  }
+
   async uploadFromBuffer(
     buffer: Buffer,
     originalname: string,
     mimeType: string,
     filename?: string,
+    folder?: string,
+    opts?: StorageStoreOptions,
   ): Promise<{ url: string; filename: string; size: number }> {
     const config = await this.getConfig();
     // SECURITY (2026-10-25): see upload() — extension from MIME only.
     const ext = MIME_EXT_MAP[mimeType] || '';
-    const name = filename
-      ? await this.resolveFilename(filename + ext)
-      : `${uuid()}${ext}`;
+    const effectiveFolder = this.refineInboxFolder(folder, mimeType);
+    const folderPrefix = effectiveFolder ? `${effectiveFolder}/` : '';
+    const safeName = filename ? basename(filename) : undefined;
+    const name = this.categorizeKey(
+      safeName
+        ? await this.resolveFilename(`${folderPrefix}${safeName}${ext}`)
+        : `${folderPrefix}${uuid()}${ext}`,
+      opts,
+    );
 
     const url =
-      config.provider === 'r2'
+      isS3Provider(config)
         ? await this.uploadToR2(name, buffer, mimeType, config)
         : await this.uploadToLocal(name, buffer);
 
@@ -775,7 +1244,7 @@ export class StorageService {
   async delete(filename: string): Promise<void> {
     this.assertSafeStorageKey(filename);
     const config = await this.getConfig();
-    if (config.provider === 'r2') {
+    if (isS3Provider(config)) {
       const client = this.getS3Client(config);
       await client.send(
         new DeleteObjectCommand({ Bucket: config.r2Bucket!, Key: filename }),
@@ -792,5 +1261,327 @@ export class StorageService {
       );
       throw err;
     }
+  }
+
+  /**
+   * Rename a stored object within the same tenant scope (media-library
+   * file rename). Both keys must share the same directory — which also
+   * keeps the rename inside one tenant's prefix (`tenants/<tenantId>/…`
+   * or legacy `t/<tenantId>/…`, or both legacy flat keys); a rename
+   * across tenants — or out of the tenant prefix into a sensitive
+   * prefix — is refused. Local is a filesystem rename; R2 has no
+   * rename, so it is copy + delete.
+   */
+  async renameObject(oldKey: string, newKey: string): Promise<void> {
+    this.assertSafeStorageKey(oldKey);
+    this.assertSafeStorageKey(newKey);
+    if (oldKey === newKey) return;
+    // A rename never changes folder (folder changes are the logical
+    // moveMedia): both keys must share the same directory, which also
+    // keeps the rename inside one tenant's prefix — a rename across
+    // tenants, or out of the tenant prefix, is refused.
+    if (dirname(oldKey) !== dirname(newKey)) {
+      throw new InternalServerErrorException(
+        'Rename must stay in the same folder',
+      );
+    }
+    const config = await this.getConfig();
+    if (isS3Provider(config)) {
+      const client = this.getS3Client(config);
+      await client.send(
+        new CopyObjectCommand({
+          Bucket: config.r2Bucket!,
+          CopySource: `${config.r2Bucket}/${encodeURIComponent(oldKey).replace(/%2F/g, '/')}`,
+          Key: newKey,
+        }),
+      );
+      await client.send(
+        new DeleteObjectCommand({ Bucket: config.r2Bucket!, Key: oldKey }),
+      );
+      return;
+    }
+    const parentDir = dirname(this.localMediaPath(newKey));
+    if (!existsSync(parentDir)) {
+      await mkdir(parentDir, { recursive: true });
+    }
+    await rename(this.localMediaPath(oldKey), this.localMediaPath(newKey));
+  }
+
+  /**
+   * Copy a stored object to a new key, possibly in a different
+   * directory (legacy-media re-key: `t/<tenantId>/…` / flat keys ->
+   * `tenants/<tenantId>/<category>/…`). Unlike renameObject the source
+   * is NOT deleted — the legacy object stays until a separate,
+   * proof-gated cleanup pass, so rollback is just pointing back at it.
+   * Private/backup namespaces are refused on both sides: they are not
+   * tenant media and must never be copied into (or out of) the media
+   * tree through this path. Server-side callers only (backfill scripts);
+   * key safety is enforced exactly as in renameObject/delete.
+   */
+  async copyObject(oldKey: string, newKey: string): Promise<void> {
+    this.assertSafeStorageKey(oldKey);
+    this.assertSafeStorageKey(newKey);
+    if (oldKey === newKey) return;
+    for (const key of [oldKey, newKey]) {
+      if (
+        key.startsWith(PRIVATE_LOCAL_BACKUP_PREFIX) ||
+        key.startsWith(PRIVATE_R2_BACKUP_PREFIX) ||
+        key.startsWith('backups/')
+      ) {
+        throw new InternalServerErrorException(
+          'Copy must not touch private/backup namespaces',
+        );
+      }
+    }
+    const config = await this.getConfig();
+    if (isS3Provider(config)) {
+      const client = this.getS3Client(config);
+      await client.send(
+        new CopyObjectCommand({
+          Bucket: config.r2Bucket!,
+          CopySource: `${config.r2Bucket}/${encodeURIComponent(oldKey).replace(/%2F/g, '/')}`,
+          Key: newKey,
+        }),
+      );
+      return;
+    }
+    const parentDir = dirname(this.localMediaPath(newKey));
+    if (!existsSync(parentDir)) {
+      await mkdir(parentDir, { recursive: true });
+    }
+    await copyFile(this.localMediaPath(oldKey), this.localMediaPath(newKey));
+  }
+
+  /**
+   * Size of a stored object, or null when it does not exist.
+   * Server-side callers only (backfill verification): the legacy-media
+   * re-key script stats source + destination so a copy is verified
+   * byte-size-equal before the Media row is rewritten, a pre-existing
+   * destination with a different size is never overwritten, and a
+   * missing source fails the row instead of rewriting it to a 404.
+   * Private/backup namespaces are refused, exactly as in copyObject.
+   */
+  async statObject(key: string): Promise<{ size: number } | null> {
+    this.assertSafeStorageKey(key);
+    if (
+      key.startsWith(PRIVATE_LOCAL_BACKUP_PREFIX) ||
+      key.startsWith(PRIVATE_R2_BACKUP_PREFIX) ||
+      key.startsWith('backups/')
+    ) {
+      throw new InternalServerErrorException(
+        'Stat must not touch private/backup namespaces',
+      );
+    }
+    const config = await this.getConfig();
+    if (isS3Provider(config)) {
+      const client = this.getS3Client(config);
+      try {
+        const head = await client.send(
+          new HeadObjectCommand({ Bucket: config.r2Bucket!, Key: key }),
+        );
+        return { size: head.ContentLength ?? 0 };
+      } catch (err: any) {
+        const status = err?.$metadata?.httpStatusCode;
+        if (status === 404 || err?.name === 'NotFound') return null;
+        throw err;
+      }
+    }
+    try {
+      const info = await stat(this.localMediaPath(key));
+      return { size: info.size };
+    } catch (err: any) {
+      if (err?.code === 'ENOENT') return null;
+      throw err;
+    }
+  }
+
+  /**
+   * Deletes every stored file owned by one tenant. Two passes:
+   *
+   * 1. Legacy files: keys enumerated from the tenant's Media rows (url,
+   *    blurUrl, derivativeManifest) and courier-settlement invoice files
+   *    (fileStorageId). These predate the `t/<tenantId>/` scheme (or were
+   *    written while the tenant had no ALS context) and cannot be found by
+   *    prefix. Each URL is resolved to a key + provider from its shape, so
+   *    a provider switch mid-life does not strand files.
+   * 2. Prefix: everything under `tenants/<tenantId>/` AND legacy
+   *    `t/<tenantId>/` — local directories removed in one call each,
+   *    R2 objects listed + batch-deleted per prefix.
+   *
+   * Best-effort per file: a failure is recorded and the purge continues
+   * (an orphaned file is recoverable; a blocked tenant purge is not).
+   * Callers must run this BEFORE the tenant's database rows are deleted —
+   * the enumeration reads them. Returns counts for the purge audit record.
+   */
+  async deleteTenantMedia(
+    tenantId: string,
+  ): Promise<{ deletedFiles: number; failedFiles: string[] }> {
+    if (!UUID_PATTERN.test(tenantId)) {
+      throw new InternalServerErrorException('Invalid tenant id for media purge');
+    }
+    const failedFiles: string[] = [];
+    let deletedFiles = 0;
+
+    const r2 = await this.legacyR2Config();
+    const r2Keys = new Set<string>();
+    const localKeys = new Set<string>();
+    const classify = (url: string | null | undefined) => {
+      if (!url) return;
+      const found = this.storageKeyFromUrl(url, {
+        r2PublicUrl: r2?.r2PublicUrl,
+        r2Endpoint: r2?.r2Endpoint,
+        r2Bucket: r2?.r2Bucket,
+      });
+      // Unresolvable URLs were never stored (inline `data:` blur
+      // placeholders, foreign remote originals) — there is nothing to
+      // delete, so they are not failures.
+      if (!found) return;
+      if (found.provider === 'unknown') {
+        // /api/files?key=… is driver-agnostic: try both stores
+        // (delete is idempotent on a missing object either way).
+        localKeys.add(found.key);
+        r2Keys.add(found.key);
+        return;
+      }
+      (found.provider === 'r2' ? r2Keys : localKeys).add(found.key);
+    };
+
+    // Media rows, paginated — a tenant can own thousands of files.
+    let cursor: string | undefined;
+    for (;;) {
+      const page = await this.prisma.media.findMany({
+        where: { tenantId },
+        select: { id: true, url: true, blurUrl: true, derivativeManifest: true },
+        orderBy: { id: 'asc' },
+        take: MEDIA_PURGE_PAGE_SIZE,
+        ...(cursor ? { cursor: { id: cursor }, skip: 1 } : {}),
+      });
+      for (const row of page) {
+        classify(row.url);
+        classify(row.blurUrl);
+        const manifest = row.derivativeManifest as
+          | Record<string, unknown>
+          | null
+          | undefined;
+        if (manifest && typeof manifest === 'object') {
+          for (const value of Object.values(manifest)) {
+            if (typeof value === 'string') classify(value);
+          }
+        }
+      }
+      if (page.length < MEDIA_PURGE_PAGE_SIZE) break;
+      cursor = page[page.length - 1].id;
+    }
+
+    // Courier-settlement source files (stored via StorageService.store).
+    const invoices = await this.prisma.courierSettlementInvoice.findMany({
+      where: { tenantId, fileStorageId: { not: null } },
+      select: { fileStorageId: true },
+    });
+    for (const invoice of invoices) classify(invoice.fileStorageId);
+
+    // Local legacy files: unlink each (missing files are already gone).
+    for (const key of localKeys) {
+      try {
+        await unlink(this.localMediaPath(key));
+        deletedFiles += 1;
+      } catch (err: any) {
+        if (err?.code === 'ENOENT') continue;
+        failedFiles.push(key);
+        this.logger.warn(
+          `Tenant media purge: failed to delete local ${key}: ${(err as Error).message}`,
+        );
+      }
+    }
+
+    // Local prefixes: one recursive remove per prefix (new
+    // `tenants/<tenantId>/` + legacy `t/<tenantId>/`).
+    // (No trailing slash: localMediaPath rejects empty path segments.)
+    for (const prefix of tenantStoragePrefixes(tenantId)) {
+      try {
+        const dir = this.localMediaPath(prefix.replace(/\/$/, ''));
+        await rm(dir, { recursive: true, force: true });
+      } catch (err) {
+        failedFiles.push(prefix);
+        this.logger.warn(
+          `Tenant media purge: failed to remove local prefix ${prefix} for ${tenantId}: ${(err as Error).message}`,
+        );
+      }
+    }
+
+    // R2: enumerate both prefixes, then batch-delete enumerated keys.
+    if (r2) {
+      try {
+        const client = this.getS3Client({ ...r2, provider: 'r2' });
+        for (const prefix of tenantStoragePrefixes(tenantId)) {
+          let continuationToken: string | undefined;
+          do {
+            const listed = await client.send(
+              new ListObjectsV2Command({
+                Bucket: r2.r2Bucket!,
+                Prefix: prefix,
+                ContinuationToken: continuationToken,
+              }),
+            );
+            for (const object of listed.Contents ?? []) {
+              if (object.Key) r2Keys.add(object.Key);
+            }
+            continuationToken = listed.IsTruncated
+              ? listed.NextContinuationToken
+              : undefined;
+          } while (continuationToken);
+        }
+        const keys = [...r2Keys];
+        for (let i = 0; i < keys.length; i += R2_DELETE_BATCH_SIZE) {
+          const batch = keys.slice(i, i + R2_DELETE_BATCH_SIZE);
+          const result = await client.send(
+            new DeleteObjectsCommand({
+              Bucket: r2.r2Bucket!,
+              Delete: { Objects: batch.map((Key) => ({ Key })), Quiet: true },
+            }),
+          );
+          deletedFiles += batch.length - (result.Errors?.length ?? 0);
+          for (const error of result.Errors ?? []) {
+            if (error.Key) failedFiles.push(error.Key);
+          }
+        }
+      } catch (err) {
+        failedFiles.push(...tenantStoragePrefixes(tenantId));
+        this.logger.warn(
+          `Tenant media purge: R2 prefix delete failed for ${tenantId}: ${(err as Error).message}`,
+        );
+      }
+    } else if (r2Keys.size > 0) {
+      // R2 URLs exist but no R2 credentials are configured any more — the
+      // files cannot be deleted from here; record them so ops can see it.
+      for (const key of r2Keys) failedFiles.push(key);
+      this.logger.warn(
+        `Tenant media purge: ${r2Keys.size} R2 file(s) for ${tenantId} could not be deleted (R2 not configured)`,
+      );
+    }
+
+    this.logger.log(
+      `Tenant media purge for ${tenantId}: deleted ${deletedFiles} file(s), ${failedFiles.length} failure(s)`,
+    );
+    return { deletedFiles, failedFiles };
+  }
+
+  /**
+   * Resolves a persisted media URL to its storage key + provider.
+   * Delegates to the shared parser (storage-keys.ts): `/api/files?key=…`
+   * (provider `unknown` — the current config decides), `/uploads/…`
+   * (local), legacy R2 public-base / presigned endpoint URLs (r2).
+   * Returns null for foreign URLs (remote originals that were never
+   * stored, e.g. a sourceUrl copied into `url`).
+   */
+  private storageKeyFromUrl(
+    url: string,
+    opts: {
+      r2PublicUrl?: string | null;
+      r2Endpoint?: string | null;
+      r2Bucket?: string | null;
+    } = {},
+  ): { key: string; provider: 'local' | 'r2' | 'unknown' } | null {
+    return parseStorageKeyFromUrl(url, opts);
   }
 }

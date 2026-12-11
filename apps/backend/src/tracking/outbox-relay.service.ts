@@ -3,12 +3,16 @@ import {
   Logger,
   OnModuleDestroy,
   OnModuleInit,
+  Optional,
 } from '@nestjs/common';
 import { InjectQueue } from '@nestjs/bullmq';
 import { Queue } from 'bullmq';
 import { Prisma } from '@prisma/client';
 import { PrismaService } from '../prisma/prisma.service';
+import { schedulersEnabled } from '../common/worker-mode';
 import { TrackingSettingsService } from './tracking-settings.service';
+import { runPerTenant, tenantJobPayload } from '../tenancy/tenant-job';
+import { TenantRegistryService } from '../tenancy/tenant-registry.service';
 
 /** A row claimed by the raw SQL UPDATE ... RETURNING. */
 export interface ClaimedOutboxRow {
@@ -64,11 +68,14 @@ export function getRetryBackoffMs(attempt: number): number {
 export class OutboxRelayService implements OnModuleInit, OnModuleDestroy {
   private readonly logger = new Logger(OutboxRelayService.name);
   private timer: NodeJS.Timeout | null = null;
+  private polling = false;
 
   constructor(
     private readonly prisma: PrismaService,
     @InjectQueue('tracking') private readonly trackingQueue: Queue,
     private readonly settings: TrackingSettingsService,
+    @Optional()
+    private readonly tenantRegistry?: TenantRegistryService,
   ) {}
 
   /**
@@ -81,47 +88,63 @@ export class OutboxRelayService implements OnModuleInit, OnModuleDestroy {
    * never double-claim a row, and no raw strings are interpolated into SQL.
    */
   async poll(batchSize = 50, instanceId = 'relay-1'): Promise<number> {
-    if (!(await this.isRelayEnabled())) return 0;
-
-    let claimed: ClaimedOutboxRow[];
-    try {
-      claimed = await this.prisma.$queryRaw<ClaimedOutboxRow[]>(Prisma.sql`
-        UPDATE "TrackingOutbox" SET status='CLAIMED', "lockedAt"=now(), "lockedBy"=${instanceId}
-        WHERE id IN (
-          SELECT id FROM "TrackingOutbox"
-          WHERE status='PENDING' AND "nextAttemptAt"<=now() AND "lockedAt" IS NULL
-          ORDER BY priority DESC, "nextAttemptAt" ASC
-          LIMIT ${batchSize} FOR UPDATE SKIP LOCKED
-        )
-        RETURNING id, "snapshotId", "attemptCount"
-      `);
-    } catch (err) {
-      this.logger.error(`Outbox claim failed: ${err}`);
-      return 0;
-    }
-
     let enqueued = 0;
-    for (const row of claimed ?? []) {
+
+    // Audit A: check the relay flag ONCE per sweep, not once per
+    // tenant (runPerTenant is sequential; at thousands of tenants a
+    // per-tenant settings read + claim query makes one sweep take
+    // minutes and starves tenants at the end of the list).
+    if (!(await this.isRelayEnabled())) return enqueued;
+    await runPerTenant(this.tenantRegistry, async () => {
+
+      let claimed: ClaimedOutboxRow[];
       try {
-        await this.trackingQueue.add(
-          'send',
-          { snapshotId: row.snapshotId, outboxId: row.id, attemptCount: row.attemptCount },
-          {
-            jobId: `${row.id}-${row.attemptCount}`,
-            removeOnComplete: 100,
-            removeOnFail: 50,
-            attempts: 3,
-            backoff: { type: 'exponential', delay: 2000 },
-          },
-        );
-        enqueued++;
+        claimed = await this.prisma.$queryRaw<ClaimedOutboxRow[]>(Prisma.sql`
+          UPDATE "TrackingOutbox" SET status='CLAIMED', "lockedAt"=now(), "lockedBy"=${instanceId}
+          WHERE id IN (
+            SELECT id FROM "TrackingOutbox"
+            WHERE status='PENDING' AND "nextAttemptAt"<=now() AND "lockedAt" IS NULL
+            ORDER BY priority DESC, "nextAttemptAt" ASC
+            LIMIT ${batchSize} FOR UPDATE SKIP LOCKED
+          )
+          RETURNING id, "snapshotId", "attemptCount"
+        `);
       } catch (err) {
-        this.logger.error(
-          `Failed to enqueue outbox ${row.id}; releasing lock: ${err}`,
-        );
-        await this.releaseLock(row.id);
+        this.logger.error(`Outbox claim failed: ${err}`);
+        return;
       }
-    }
+
+      // Audit A: enqueue claimed rows concurrently (bounded by the
+      // claim batch size) instead of one awaited Redis add per row.
+      await Promise.all(
+        (claimed ?? []).map(async (row) => {
+        try {
+          await this.trackingQueue.add(
+            'send',
+            tenantJobPayload({
+              snapshotId: row.snapshotId,
+              outboxId: row.id,
+              attemptCount: row.attemptCount,
+            }),
+            {
+              jobId: `${row.id}-${row.attemptCount}`,
+              removeOnComplete: 100,
+              removeOnFail: 1000,
+              attempts: 3,
+              backoff: { type: 'exponential', delay: 2000 },
+            },
+          );
+          enqueued++;
+        } catch (err) {
+          this.logger.error(
+            `Failed to enqueue outbox ${row.id}; releasing lock: ${err}`,
+          );
+          await this.releaseLock(row.id);
+        }
+        }),
+      );
+    });
+
     return enqueued;
   }
 
@@ -136,9 +159,19 @@ export class OutboxRelayService implements OnModuleInit, OnModuleDestroy {
     }
     if (this.timer) return;
     this.timer = setInterval(() => {
-      void this.poll().catch((err) =>
-        this.logger.error(`Relay poll iteration failed: ${err}`),
-      );
+      // Audit A: never overlap sweeps — a sweep slower than the 1s
+      // interval (thousands of tenants) otherwise stacks concurrent
+      // full-tenant sweeps. SKIP LOCKED kept claims safe, but the
+      // stacked sweeps multiply DB/Redis load exactly when behind.
+      if (this.polling) return;
+      this.polling = true;
+      void this.poll()
+        .catch((err) =>
+          this.logger.error(`Relay poll iteration failed: ${err}`),
+        )
+        .finally(() => {
+          this.polling = false;
+        });
     }, POLL_INTERVAL_MS);
     this.logger.log(`Outbox relay started (poll every ${POLL_INTERVAL_MS}ms)`);
   }
@@ -157,6 +190,16 @@ export class OutboxRelayService implements OnModuleInit, OnModuleDestroy {
    * means exactly one relay timer per app.
    */
   async onModuleInit(): Promise<void> {
+    // Worker split (WORKER_MODE): the relay poll loop is scheduler work —
+    // the api process owns it. In `worker` mode this process only consumes
+    // jobs. (The loop itself is claim-safe, so this is about single
+    // ownership, not correctness; start() stays directly callable.)
+    if (!schedulersEnabled()) {
+      this.logger.log(
+        'Outbox relay not started (WORKER_MODE=worker — api owns scheduling)',
+      );
+      return;
+    }
     await this.start();
   }
 
@@ -182,7 +225,7 @@ export class OutboxRelayService implements OnModuleInit, OnModuleDestroy {
    */
   private async releaseLock(id: string): Promise<void> {
     try {
-      const row = await this.prisma.trackingOutbox.findUnique({
+      const row = await this.prisma.trackingOutbox.findFirst({
         where: { id },
         select: { attemptCount: true },
       });

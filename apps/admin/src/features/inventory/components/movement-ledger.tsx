@@ -4,7 +4,8 @@ import { apiClient } from '@/lib/api-client'
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table'
 import { Badge } from '@/components/ui/badge'
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select'
-import { Filter, Download, ExternalLink, Loader2, ChevronLeft, ChevronRight } from 'lucide-react'
+import { Filter, Download, ExternalLink, ChevronLeft, ChevronRight } from 'lucide-react'
+import { EcoMateLoader } from '@/assets/ecomate-loader'
 import { Button } from '@/components/ui/button'
 import { MOVEMENT_TYPE_LABELS, getMovementTypeBadgeVariant } from '../utils/movement-type-labels'
 import { UserBadge } from '@/components/user-badge'
@@ -179,7 +180,7 @@ export function MovementLedger({ productId, variantId }: MovementLedgerProps) {
             {isLoading ? (
               <TableRow>
                 <TableCell colSpan={columnCount} className="text-center py-8">
-                  <Loader2 className="animate-spin h-6 w-6 mx-auto" />
+                  <EcoMateLoader size="md" className="mx-auto" />
                 </TableCell>
               </TableRow>
             ) : isError ? (

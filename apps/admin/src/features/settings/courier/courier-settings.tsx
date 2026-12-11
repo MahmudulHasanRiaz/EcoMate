@@ -2,9 +2,10 @@ import { useState, useEffect, useMemo } from 'react'
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query'
 import { toast } from 'sonner'
 import { apiClient } from '@/lib/api-client'
-import { useLicenseStore } from '@/stores/license-store'
+import { useEntitlementsStore } from '@/stores/entitlements-store'
 import { courierLogos } from './courier-logos'
-import { SteadfastSetsManager } from './steadfast-sets-manager'
+import { CourierAccountsManager } from './courier-accounts-manager'
+import { MULTIPLE_COURIER_ACCOUNTS_FEATURE } from './courier-accounts-api'
 import { unconfiguredCouriers, webhookBannerCopy, type WebhookStatusPayload } from './webhook-status'
 import {
   COURIER_CREDENTIAL_FIELD_LABELS,
@@ -20,7 +21,8 @@ import { Switch } from '@/components/ui/switch'
 import { Badge } from '@/components/ui/badge'
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card'
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from '@/components/ui/dialog'
-import { Loader2, Save, CheckCircle2, XCircle, ExternalLink, Webhook, Copy, RefreshCw, Eye, EyeOff, AlertCircle, AlertTriangle, FileText, ChevronDown, ChevronUp } from 'lucide-react'
+import { Save, CheckCircle2, XCircle, ExternalLink, Webhook, Copy, RefreshCw, Eye, EyeOff, AlertCircle, AlertTriangle, FileText, ChevronDown, ChevronUp } from 'lucide-react'
+import { EcoMateLoader } from '@/assets/ecomate-loader'
 import { PageInfo } from '@/components/page-info'
 
 const webhookBase = (() => {
@@ -127,7 +129,7 @@ export function CourierSettings() {
   })
 
   const [forms, setForms] = useState<Record<string, CourierFormState>>({})
-  const hasFeature = useLicenseStore((s) => s.hasFeature)
+  const hasFeature = useEntitlementsStore((s) => s.hasFeature)
   // Steadfast may authenticate through a default credential set even when the
   // legacy single row below has no keys — the label must not warn in that case.
   const { data: steadfastSets } = useSteadfastSets()
@@ -293,7 +295,7 @@ export function CourierSettings() {
     onError: (e: unknown) => { toast.error((e as Error).message || 'Failed to generate secret') },
   })
 
-  if (isLoading) return <div className='flex justify-center py-12'><Loader2 className='animate-spin h-8 w-8' /></div>
+  if (isLoading) return <div className='flex justify-center py-12'><EcoMateLoader size='lg' /></div>
 
   if (isError) {
     return (
@@ -390,7 +392,7 @@ export function CourierSettings() {
             disabled={saveDefaultNoteMut.isPending || noteLoading}
             className='gap-2'
           >
-            {saveDefaultNoteMut.isPending ? <Loader2 className='h-3.5 w-3.5 animate-spin' /> : <Save className='h-3.5 w-3.5' />}
+            {saveDefaultNoteMut.isPending ? <EcoMateLoader size='sm' className='text-white dark:text-white' /> : <Save className='h-3.5 w-3.5' />}
             Save Default Note
           </Button>
         </CardContent>
@@ -590,7 +592,7 @@ export function CourierSettings() {
                         onClick={() => generateWebhookMut.mutate(courier)}
                         disabled={generateWebhookMut.isPending}
                       >
-                        {generateWebhookMut.isPending ? <Loader2 className='h-3 w-3 animate-spin mr-1' /> : <RefreshCw className='h-3 w-3 mr-1' />}
+                        {generateWebhookMut.isPending ? <EcoMateLoader size='sm' className='mr-1' /> : <RefreshCw className='h-3 w-3 mr-1' />}
                         Generate Webhook Secret
                       </Button>
                     )}
@@ -616,7 +618,13 @@ export function CourierSettings() {
 
                 <WebhookDiagnosticsSection courier={courier} />
 
-                {courier === 'steadfast' && <SteadfastSetsManager />}
+                {/* Multiple Courier Accounts: with the feature, every courier
+                    gets accounts + channel assignments; without it the card
+                    stays single-account only (hidden, no upsell — same
+                    gating pattern as courier_<name> / smtp_server). */}
+                {hasFeature(MULTIPLE_COURIER_ACCOUNTS_FEATURE) && (
+                  <CourierAccountsManager courier={courier} courierName={info.name} />
+                )}
 
                 <Button size='sm' onClick={() => handleSave(courier)} disabled={updateMut.isPending} className='w-full'>
                   <Save className='h-3.5 w-3.5 mr-1' /> Save Credentials
@@ -646,7 +654,7 @@ export function CourierSettings() {
               onClick={() => generateWebhookMut.mutate(regenDialog.courier)}
               disabled={generateWebhookMut.isPending}
             >
-              {generateWebhookMut.isPending ? <Loader2 className='h-3.5 w-3.5 animate-spin mr-1' /> : <RefreshCw className='h-3.5 w-3.5 mr-1' />}
+              {generateWebhookMut.isPending ? <EcoMateLoader size='sm' className='mr-1 text-white dark:text-white' /> : <RefreshCw className='h-3.5 w-3.5 mr-1' />}
               Regenerate
             </Button>
           </DialogFooter>
@@ -715,7 +723,7 @@ function WebhookDiagnosticsSection({ courier }: { courier: string }) {
           )}
 
           {attemptsLoading ? (
-            <div className='flex justify-center py-2'><Loader2 className='animate-spin h-4 w-4' /></div>
+            <div className='flex justify-center py-2'><EcoMateLoader size='sm' /></div>
           ) : attempts && attempts.length > 0 ? (
             <div className='max-h-64 overflow-y-auto'>
               <table className='w-full text-[10px]'>

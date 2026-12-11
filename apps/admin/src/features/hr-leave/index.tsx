@@ -19,6 +19,7 @@ import {
 import {
   Select, SelectContent, SelectItem, SelectTrigger, SelectValue,
 } from '@/components/ui/select'
+import { SearchableSelect } from '@/components/ui/searchable-select'
 import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
 import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogFooter } from '@/components/ui/dialog'
@@ -136,7 +137,7 @@ function RequestsTab() {
   const [status, setStatus] = useState<LeaveStatus | 'all'>('all')
   const [page, setPage] = useState(1)
 
-  const { data: employees } = useQuery({
+  const { data: employees, isLoading: employeesLoading } = useQuery({
     queryKey: ['employees', 'leave-filter-picker'],
     queryFn: () => employeesApi.list({ page: 1, perPage: 100 }).then((r) => r.data.data),
   })
@@ -171,17 +172,21 @@ function RequestsTab() {
           <div className='mb-4 grid gap-3 sm:grid-cols-2'>
             <div className='grid gap-2'>
               <Label>Employee (optional)</Label>
-              <Select value={employeeId || 'all'} onValueChange={(v) => { setEmployeeId(v === 'all' ? '' : v); setPage(1) }}>
-                <SelectTrigger><SelectValue placeholder='All employees' /></SelectTrigger>
-                <SelectContent>
-                  <SelectItem value='all'>All employees</SelectItem>
-                  {(employees || []).map((e: EmployeeResponse) => (
-                    <SelectItem key={e.id} value={e.id}>
-                      {e.employeeId} · {e.betterAuthUser?.name || '—'}
-                    </SelectItem>
-                  ))}
-                </SelectContent>
-              </Select>
+              <SearchableSelect
+                value={employeeId || 'all'}
+                onChange={(v) => { setEmployeeId(v === 'all' || v === '' ? '' : v); setPage(1) }}
+                options={[
+                  { id: 'all', label: 'All employees' },
+                  ...(employees || []).map((e: EmployeeResponse) => ({
+                    id: e.id,
+                    label: `${e.employeeId} · ${e.betterAuthUser?.name || '—'}`,
+                  })),
+                ]}
+                placeholder='All employees'
+                searchPlaceholder='Search employees…'
+                emptyMessage='No employees found'
+                loading={employeesLoading}
+              />
             </div>
             <div className='grid gap-2'>
               <Label>Status</Label>
@@ -255,7 +260,7 @@ function RequestsTab() {
 
 function BalancesTab() {
   const [employeeId, setEmployeeId] = useState('')
-  const { data: employees } = useQuery({
+  const { data: employees, isLoading: employeesLoading } = useQuery({
     queryKey: ['employees', 'leave-balance-picker'],
     queryFn: () => employeesApi.list({ page: 1, perPage: 100 }).then((r) => r.data.data),
   })
@@ -269,16 +274,18 @@ function BalancesTab() {
             <CardDescription>Remaining entitlement per leave type.</CardDescription>
           </div>
           <div className='w-72'>
-            <Select value={employeeId || ''} onValueChange={setEmployeeId}>
-              <SelectTrigger><SelectValue placeholder='Select employee' /></SelectTrigger>
-              <SelectContent>
-                {(employees || []).map((e: EmployeeResponse) => (
-                  <SelectItem key={e.id} value={e.id}>
-                    {e.employeeId} · {e.betterAuthUser?.name || '—'}
-                  </SelectItem>
-                ))}
-              </SelectContent>
-            </Select>
+            <SearchableSelect
+              value={employeeId || undefined}
+              onChange={(v) => setEmployeeId(v || '')}
+              options={(employees || []).map((e: EmployeeResponse) => ({
+                id: e.id,
+                label: `${e.employeeId} · ${e.betterAuthUser?.name || '—'}`,
+              }))}
+              placeholder='Select employee'
+              searchPlaceholder='Search employees…'
+              emptyMessage='No employees found'
+              loading={employeesLoading}
+            />
           </div>
         </div>
       </CardHeader>

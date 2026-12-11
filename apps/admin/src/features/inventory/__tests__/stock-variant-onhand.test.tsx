@@ -2,6 +2,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { render } from 'vitest-browser-react'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { Inventory } from '../index'
+import { useEntitlementsStore } from '@/stores/entitlements-store'
 
 vi.mock('@tanstack/react-router', () => ({
   Link: ({ children }: { children?: React.ReactNode }) => <a href="#">{children}</a>,
@@ -188,6 +189,7 @@ function rowCells(row: HTMLTableRowElement): string[] {
 describe('Stock menu — variant-level on-hand rows', () => {
   beforeEach(() => {
     vi.clearAllMocks()
+    useEntitlementsStore.getState().setFeatures(['admin_advanced_inventory'])
     mockGet.mockImplementation((url: string) => {
       if (String(url).includes('/inventory/stock-overview'))
         return Promise.resolve({ data: STOCK_OVERVIEW })

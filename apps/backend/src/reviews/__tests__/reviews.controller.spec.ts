@@ -8,24 +8,24 @@ describe('ReviewsController', () => {
 
   describe('admin methods', () => {
     it.each(adminMethods)(
-      'adds RequiresFeature(admin_reviews) on %s',
+      'adds RequiresFeature(storefront_reviews) on %s',
       (method) => {
         const meta = Reflect.getMetadata(
           REQUIRES_FEATURE_KEY,
           ReviewsController.prototype[method],
         );
-        expect(meta).toBe('admin_reviews');
+        expect(meta).toBe('storefront_reviews');
       },
     );
   });
 
   describe('public methods', () => {
-    it.each(publicMethods)('does not add RequiresFeature on %s', (method) => {
+    it.each(publicMethods)('adds RequiresFeature(storefront_reviews) on %s', (method) => {
       const meta = Reflect.getMetadata(
         REQUIRES_FEATURE_KEY,
         ReviewsController.prototype[method],
       );
-      expect(meta).toBeUndefined();
+      expect(meta).toBe('storefront_reviews');
     });
   });
 

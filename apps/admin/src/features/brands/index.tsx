@@ -1,7 +1,8 @@
 import { useState } from 'react'
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query'
 import { toast } from 'sonner'
-import { Plus, Pencil, Trash2, Loader2, Image as ImageIcon } from 'lucide-react'
+import { Plus, Pencil, Trash2, Image as ImageIcon } from 'lucide-react'
+import { EcoMateLoader } from '@/assets/ecomate-loader'
 import { brandsApi, type BrandResponse } from './api'
 import { Header } from '@/components/layout/header'
 import { Main } from '@/components/layout/main'
@@ -17,11 +18,13 @@ import { Label } from '@/components/ui/label'
 import { MediaPicker } from '@/components/media-picker'
 import { mediaUrl } from '@/lib/utils'
 import { SafeImage } from '@/components/safe-image'
+import { ConfirmDialog } from '@/components/confirm-dialog'
+import { classifyApiError } from '@/lib/api-error'
 import { PageInfo } from '@/components/page-info'
 
 export function Brands() {
   const queryClient = useQueryClient()
-  const { data: brands, isLoading } = useQuery({
+  const { data: brands, isLoading, isError, error, refetch } = useQuery({
     queryKey: ['brands'],
     queryFn: () => brandsApi.list().then((r: any) => Array.isArray(r.data) ? r.data : r.data?.data || []),
   })
@@ -30,6 +33,7 @@ export function Brands() {
   const [editing, setEditing] = useState<BrandResponse | null>(null)
   const [form, setForm] = useState({ name: '', slug: '', logo: '' })
   const [pickerOpen, setPickerOpen] = useState(false)
+  const [deleteTarget, setDeleteTarget] = useState<BrandResponse | null>(null)
 
   const createMut = useMutation({
     mutationFn: brandsApi.create,
@@ -45,7 +49,8 @@ export function Brands() {
 
   const deleteMut = useMutation({
     mutationFn: brandsApi.delete,
-    onSuccess: () => { queryClient.invalidateQueries({ queryKey: ['brands'] }); toast.success('Deleted') },
+    onSuccess: () => { queryClient.invalidateQueries({ queryKey: ['brands'] }); setDeleteTarget(null); toast.success('Deleted') },
+    onError: (e: any) => toast.error(e.response?.data?.message || 'Failed to delete brand'),
   })
 
   const openEdit = (brand: BrandResponse) => {
@@ -67,7 +72,7 @@ export function Brands() {
         {brand.isActive ? <Badge variant='default' className='text-xs bg-green-500'>Active</Badge> : <Badge variant='secondary' className='text-xs'>Inactive</Badge>}
         <div className='flex gap-1 opacity-0 group-hover:opacity-100 transition-opacity'>
           <Button variant='ghost' size='icon' className='h-7 w-7' onClick={() => openEdit(brand)}><Pencil className='h-3.5 w-3.5' /></Button>
-          <Button variant='ghost' size='icon' className='h-7 w-7' onClick={() => deleteMut.mutate(brand.id)}><Trash2 className='h-3.5 w-3.5 text-destructive' /></Button>
+          <Button variant='ghost' size='icon' className='h-7 w-7' onClick={() => setDeleteTarget(brand)}><Trash2 className='h-3.5 w-3.5 text-destructive' /></Button>
         </div>
       </div>
     </div>
@@ -90,7 +95,19 @@ export function Brands() {
           <Button size='sm' onClick={() => setShowCreate(true)}><Plus className='h-4 w-4' /> Add Brand</Button>
         </div>
 
-        {isLoading ? <div className='flex justify-center py-12'><Loader2 className='animate-spin h-8 w-8 text-muted-foreground' /></div> : (
+        {isError && !!brands && (
+          <div className='flex items-center justify-between gap-3 rounded-md border border-destructive/40 bg-destructive/5 px-3 py-2'>
+            <p className='text-sm text-destructive'>{classifyApiError(error).message} Showing stale data.</p>
+            <Button variant='outline' size='sm' onClick={() => refetch()}>Retry</Button>
+          </div>
+        )}
+
+        {isLoading ? <div className='flex justify-center py-12'><EcoMateLoader size='lg' /></div> : isError && !brands ? (
+          <div className='flex flex-col items-center gap-2 py-12'>
+            <p className='text-sm text-destructive'>{classifyApiError(error).message}</p>
+            <Button variant='outline' size='sm' onClick={() => refetch()}>Retry</Button>
+          </div>
+        ) : (
           <Card>
             <CardContent className='pt-4'>
               <div className='flex flex-col gap-1'>
@@ -140,6 +157,17 @@ export function Brands() {
         </DialogContent>
       </Dialog>
       <MediaPicker selected={form.logo ? [form.logo] : []} open={pickerOpen} onOpenChange={setPickerOpen} onSelect={m => { setForm(f => ({ ...f, logo: m[0] || '' })); setPickerOpen(false) }} />
+
+      <ConfirmDialog
+        open={!!deleteTarget}
+        onOpenChange={() => setDeleteTarget(null)}
+        title='Delete Brand'
+        desc={`Are you sure you want to delete "${deleteTarget?.name || ''}"? This action cannot be undone.`}
+        confirmText='Delete'
+        destructive
+        isLoading={deleteMut.isPending}
+        handleConfirm={() => deleteTarget && deleteMut.mutate(deleteTarget.id)}
+      />
     </>
   )
 }

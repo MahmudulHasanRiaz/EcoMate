@@ -1,0 +1,35 @@
+# EcoMate Shopify app — CUSTOM APP first (Boss decision path: fast install
+# for connected tenants, public App Store later with the same codebase).
+# Replace PLACEHOLDER values from the Shopify Partner/custom-app creation
+# step; never commit real secrets here (api secret lives in env only).
+name = "EcoMate"
+handle = "ecomate"
+client_id = "PLACEHOLDER_CLIENT_ID"
+application_url = "https://PLACEHOLDER_APP_HOST"
+embedded = true
+
+[access_scopes]
+# read_orders: site_only restriction count + attribution read-back
+# read_checkouts: incomplete-checkout capture (protected customer data
+#   approval required before Shopify releases email/phone)
+# write_pixels + read_customer_events: web pixel extension activation
+scopes = "read_orders,read_checkouts,write_pixels,read_customer_events"
+
+[auth]
+redirect_urls = ["https://PLACEHOLDER_APP_HOST/auth/callback"]
+
+[webhooks]
+api_version = "2025-10"
+
+# App-level webhooks only. Order SYNC webhooks (orders/create|updated|delete,
+# products/update) are registered by EcoMate backend's Shopify provider —
+# do not duplicate them here. orders/create below is attribution/lead-close
+# only; checkouts/* feeds incomplete capture.
+[[webhooks.subscriptions]]
+topics = ["orders/create", "checkouts/create", "checkouts/update", "app/uninstalled"]
+uri = "https://PLACEHOLDER_APP_HOST/webhooks"
+
+[[webhooks.subscriptions]]
+topics = ["customers/data_request", "customers/redact", "shop/redact"]
+uri = "https://PLACEHOLDER_APP_HOST/webhooks"
+compliance_topics = ["customers/data_request", "customers/redact", "shop/redact"]

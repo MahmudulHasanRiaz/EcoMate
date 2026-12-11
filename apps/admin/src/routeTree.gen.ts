@@ -11,7 +11,7 @@
 import { Route as rootRouteImport } from './routes/__root'
 import { Route as AuthenticatedRouteRouteImport } from './routes/_authenticated/route'
 import { Route as authForgotPasswordRouteImport } from './routes/(auth)/forgot-password'
-import { Route as authOtpRouteImport } from './routes/(auth)/otp'
+import { Route as authResetPasswordRouteImport } from './routes/(auth)/reset-password'
 import { Route as authSignInRouteImport } from './routes/(auth)/sign-in'
 import { Route as authSignIn2RouteImport } from './routes/(auth)/sign-in-2'
 import { Route as authSignUpRouteImport } from './routes/(auth)/sign-up'
@@ -20,9 +20,8 @@ import { Route as errors403RouteImport } from './routes/(errors)/403'
 import { Route as errors404RouteImport } from './routes/(errors)/404'
 import { Route as errors500RouteImport } from './routes/(errors)/500'
 import { Route as errors503RouteImport } from './routes/(errors)/503'
-import { Route as errorsLicenseDeniedRouteImport } from './routes/(errors)/license-denied'
+import { Route as errorsFeatureUnavailableRouteImport } from './routes/(errors)/feature-unavailable'
 import { Route as AuthenticatedIndexRouteImport } from './routes/_authenticated/index'
-import { Route as LicenseActivateRouteImport } from './routes/license/activate'
 import { Route as AuthenticatedErrorsErrorRouteImport } from './routes/_authenticated/errors/$error'
 import { Route as AuthenticatedHrAttendanceRouteImport } from './routes/_authenticated/hr/attendance'
 import { Route as AuthenticatedHrCommissionsRouteImport } from './routes/_authenticated/hr/commissions'
@@ -33,10 +32,16 @@ import { Route as AuthenticatedHrPerformanceRouteImport } from './routes/_authen
 import { Route as AuthenticatedHrPresetsRouteImport } from './routes/_authenticated/hr/presets'
 import { Route as AuthenticatedHrSettingsRouteImport } from './routes/_authenticated/hr/settings'
 import { Route as AuthenticatedHrShiftsRouteImport } from './routes/_authenticated/hr/shifts'
+import { Route as AuthenticatedInboxIndexRouteImport } from './routes/_authenticated/inbox/index'
+import { Route as AuthenticatedInboxAutoRepliesRouteImport } from './routes/_authenticated/inbox/auto-replies'
+import { Route as AuthenticatedInboxChannelsRouteImport } from './routes/_authenticated/inbox/channels'
+import { Route as AuthenticatedInboxPerformanceRouteImport } from './routes/_authenticated/inbox/performance'
+import { Route as AuthenticatedInboxSavedRepliesRouteImport } from './routes/_authenticated/inbox/saved-replies'
 import { Route as AuthenticatedMonIndexRouteImport } from './routes/_authenticated/mon/index'
 import { Route as AuthenticatedMonBlockingSettingsRouteImport } from './routes/_authenticated/mon/blocking-settings'
 import { Route as AuthenticatedMonOverviewRouteImport } from './routes/_authenticated/mon/overview'
 import { Route as AuthenticatedMonSettingsRouteRouteImport } from './routes/_authenticated/mon/settings/route'
+import { Route as AuthenticatedMonSubscriptionRouteImport } from './routes/_authenticated/mon/subscription'
 import { Route as AuthenticatedOpIndexRouteImport } from './routes/_authenticated/op/index'
 import { Route as AuthenticatedOpMyProfileRouteImport } from './routes/_authenticated/op/my-profile'
 import { Route as AuthenticatedOpOverviewRouteImport } from './routes/_authenticated/op/overview'
@@ -60,8 +65,6 @@ import { Route as AuthenticatedMonAnalyticsHelpRouteImport } from './routes/_aut
 import { Route as AuthenticatedMonAnalyticsInventoryRouteImport } from './routes/_authenticated/mon/analytics/inventory'
 import { Route as AuthenticatedMonAnalyticsMarketingRouteImport } from './routes/_authenticated/mon/analytics/marketing'
 import { Route as AuthenticatedMonAnalyticsSalesRouteImport } from './routes/_authenticated/mon/analytics/sales'
-import { Route as AuthenticatedMonBackupIndexRouteImport } from './routes/_authenticated/mon/backup/index'
-import { Route as AuthenticatedMonBackupSettingsRouteImport } from './routes/_authenticated/mon/backup/settings'
 import { Route as AuthenticatedMonHelpCenterIndexRouteImport } from './routes/_authenticated/mon/help-center/index'
 import { Route as AuthenticatedMonNotificationsIndexRouteImport } from './routes/_authenticated/mon/notifications/index'
 import { Route as AuthenticatedMonPagesIndexRouteImport } from './routes/_authenticated/mon/pages/index'
@@ -86,6 +89,8 @@ import { Route as AuthenticatedOpBlockedIndexRouteImport } from './routes/_authe
 import { Route as AuthenticatedOpBrandsIndexRouteImport } from './routes/_authenticated/op/brands/index'
 import { Route as AuthenticatedOpCampaignsIndexRouteImport } from './routes/_authenticated/op/campaigns/index'
 import { Route as AuthenticatedOpCategoriesIndexRouteImport } from './routes/_authenticated/op/categories/index'
+import { Route as AuthenticatedOpChannelsIndexRouteImport } from './routes/_authenticated/op/channels/index'
+import { Route as AuthenticatedOpChannelsSyncCenterRouteImport } from './routes/_authenticated/op/channels/sync-center'
 import { Route as AuthenticatedOpChatsIndexRouteImport } from './routes/_authenticated/op/chats/index'
 import { Route as AuthenticatedOpCombosIndexRouteImport } from './routes/_authenticated/op/combos/index'
 import { Route as AuthenticatedOpCouponsIndexRouteImport } from './routes/_authenticated/op/coupons/index'
@@ -129,6 +134,7 @@ import { Route as AuthenticatedOpPaymentsIndexRouteImport } from './routes/_auth
 import { Route as AuthenticatedOpPayrollIndexRouteImport } from './routes/_authenticated/op/payroll/index'
 import { Route as AuthenticatedOpProductsIndexRouteImport } from './routes/_authenticated/op/products/index'
 import { Route as AuthenticatedOpProductsIdRouteImport } from './routes/_authenticated/op/products/$id'
+import { Route as AuthenticatedOpProductsStoreAvailabilityRouteImport } from './routes/_authenticated/op/products/store-availability'
 import { Route as AuthenticatedOpPurchasesIndexRouteImport } from './routes/_authenticated/op/purchases/index'
 import { Route as AuthenticatedOpReferralsIndexRouteImport } from './routes/_authenticated/op/referrals/index'
 import { Route as AuthenticatedOpRefundsIndexRouteImport } from './routes/_authenticated/op/refunds/index'
@@ -148,26 +154,37 @@ import { Route as AuthenticatedMonAnalyticsProductsIndexRouteImport } from './ro
 import { Route as AuthenticatedMonAnalyticsProductsIdRouteImport } from './routes/_authenticated/mon/analytics/products/$id'
 import { Route as AuthenticatedMonMarketingCatalogIndexRouteImport } from './routes/_authenticated/mon/marketing/catalog/index'
 import { Route as AuthenticatedMonSettingsAuthIndexRouteImport } from './routes/_authenticated/mon/settings/auth/index'
+import { Route as AuthenticatedMonSettingsBackupIndexRouteImport } from './routes/_authenticated/mon/settings/backup/index'
+import { Route as AuthenticatedMonSettingsBillingIndexRouteImport } from './routes/_authenticated/mon/settings/billing/index'
 import { Route as AuthenticatedMonSettingsBrandingIndexRouteImport } from './routes/_authenticated/mon/settings/branding/index'
 import { Route as AuthenticatedMonSettingsCourierIndexRouteImport } from './routes/_authenticated/mon/settings/courier/index'
+import { Route as AuthenticatedMonSettingsDomainsIndexRouteImport } from './routes/_authenticated/mon/settings/domains/index'
 import { Route as AuthenticatedMonSettingsGatewaysIndexRouteImport } from './routes/_authenticated/mon/settings/gateways/index'
 import { Route as AuthenticatedMonSettingsGeneralIndexRouteImport } from './routes/_authenticated/mon/settings/general/index'
 import { Route as AuthenticatedMonSettingsHomepageIndexRouteImport } from './routes/_authenticated/mon/settings/homepage/index'
 import { Route as AuthenticatedMonSettingsInventoryIndexRouteImport } from './routes/_authenticated/mon/settings/inventory/index'
-import { Route as AuthenticatedMonSettingsLicenseIndexRouteImport } from './routes/_authenticated/mon/settings/license/index'
 import { Route as AuthenticatedMonSettingsMenuIndexRouteImport } from './routes/_authenticated/mon/settings/menu/index'
-import { Route as AuthenticatedMonSettingsMobileIndexRouteImport } from './routes/_authenticated/mon/settings/mobile/index'
 import { Route as AuthenticatedMonSettingsOrderStatusesIndexRouteImport } from './routes/_authenticated/mon/settings/order-statuses/index'
+import { Route as AuthenticatedMonSettingsPlanIndexRouteImport } from './routes/_authenticated/mon/settings/plan/index'
 import { Route as AuthenticatedMonSettingsPriceLabelIndexRouteImport } from './routes/_authenticated/mon/settings/price-label/index'
 import { Route as AuthenticatedMonSettingsShippingIndexRouteImport } from './routes/_authenticated/mon/settings/shipping/index'
+import { Route as AuthenticatedMonSettingsSmsIndexRouteImport } from './routes/_authenticated/mon/settings/sms/index'
 import { Route as AuthenticatedMonSettingsSmtpIndexRouteImport } from './routes/_authenticated/mon/settings/smtp/index'
 import { Route as AuthenticatedMonSettingsStorageIndexRouteImport } from './routes/_authenticated/mon/settings/storage/index'
+import { Route as AuthenticatedMonSettingsStoreAvailabilityIndexRouteImport } from './routes/_authenticated/mon/settings/store-availability/index'
 import { Route as AuthenticatedMonSettingsStoreLocationsIndexRouteImport } from './routes/_authenticated/mon/settings/store-locations/index'
 import { Route as AuthenticatedMonSettingsStorefrontIndexRouteImport } from './routes/_authenticated/mon/settings/storefront/index'
+import { Route as AuthenticatedMonSettingsSubscriptionIndexRouteImport } from './routes/_authenticated/mon/settings/subscription/index'
 import { Route as AuthenticatedMonSettingsSystemIndexRouteImport } from './routes/_authenticated/mon/settings/system/index'
 import { Route as AuthenticatedMonSettingsTrackingIndexRouteImport } from './routes/_authenticated/mon/settings/tracking/index'
 import { Route as AuthenticatedMonSettingsTrackingMonitoringRouteImport } from './routes/_authenticated/mon/settings/tracking/monitoring'
 import { Route as AuthenticatedOpAnalyticsProductsIdRouteImport } from './routes/_authenticated/op/analytics/products.$id'
+import { Route as AuthenticatedOpChannelsMessagingIndexRouteImport } from './routes/_authenticated/op/channels/messaging/index'
+import { Route as AuthenticatedOpChannelsPhoneIndexRouteImport } from './routes/_authenticated/op/channels/phone/index'
+import { Route as AuthenticatedOpChannelsPosIndexRouteImport } from './routes/_authenticated/op/channels/pos/index'
+import { Route as AuthenticatedOpChannelsStoresIndexRouteImport } from './routes/_authenticated/op/channels/stores/index'
+import { Route as AuthenticatedOpChannelsStoresIdRouteRouteImport } from './routes/_authenticated/op/channels/stores/$id/route'
+import { Route as AuthenticatedOpChannelsWebsiteIndexRouteImport } from './routes/_authenticated/op/channels/website/index'
 import { Route as AuthenticatedOpDispatchDuplicateReviewIndexRouteImport } from './routes/_authenticated/op/dispatch/duplicate-review/index'
 import { Route as AuthenticatedOpInventoryPhysicalIndexRouteImport } from './routes/_authenticated/op/inventory/physical/index'
 import { Route as AuthenticatedOpInventoryPhysicalReservationsRouteImport } from './routes/_authenticated/op/inventory/physical/reservations'
@@ -189,6 +206,9 @@ import { Route as AuthenticatedOpPrintInvoiceIdRouteImport } from './routes/_aut
 import { Route as AuthenticatedOpPrintPriceLabelsIndexRouteImport } from './routes/_authenticated/op/print/price-labels/index'
 import { Route as AuthenticatedOpPrintStickerIdRouteImport } from './routes/_authenticated/op/print/sticker/$id'
 import { Route as AuthenticatedOpSettingsPersonalIndexRouteImport } from './routes/_authenticated/op/settings/personal/index'
+import { Route as AuthenticatedOpChannelsStoresIdIndexRouteImport } from './routes/_authenticated/op/channels/stores/$id/index'
+import { Route as AuthenticatedOpChannelsStoresIdImportRouteImport } from './routes/_authenticated/op/channels/stores/$id/import'
+import { Route as AuthenticatedOpChannelsStoresNewIndexRouteImport } from './routes/_authenticated/op/channels/stores/new/index'
 import { Route as AuthenticatedOpMarketingAdAccountsManageIndexRouteImport } from './routes/_authenticated/op/marketing/ad-accounts/manage/index'
 import { Route as AuthenticatedOpOrdersIncompleteLeadsIdConvertRouteImport } from './routes/_authenticated/op/orders/incomplete-leads/$id/convert'
 
@@ -201,9 +221,9 @@ const authForgotPasswordRoute = authForgotPasswordRouteImport.update({
   path: '/forgot-password',
   getParentRoute: () => rootRouteImport,
 } as any)
-const authOtpRoute = authOtpRouteImport.update({
-  id: '/(auth)/otp',
-  path: '/otp',
+const authResetPasswordRoute = authResetPasswordRouteImport.update({
+  id: '/(auth)/reset-password',
+  path: '/reset-password',
   getParentRoute: () => rootRouteImport,
 } as any)
 const authSignInRoute = authSignInRouteImport.update({
@@ -246,20 +266,16 @@ const errors503Route = errors503RouteImport.update({
   path: '/503',
   getParentRoute: () => rootRouteImport,
 } as any)
-const errorsLicenseDeniedRoute = errorsLicenseDeniedRouteImport.update({
-  id: '/(errors)/license-denied',
-  path: '/license-denied',
-  getParentRoute: () => rootRouteImport,
-} as any)
+const errorsFeatureUnavailableRoute =
+  errorsFeatureUnavailableRouteImport.update({
+    id: '/(errors)/feature-unavailable',
+    path: '/feature-unavailable',
+    getParentRoute: () => rootRouteImport,
+  } as any)
 const AuthenticatedIndexRoute = AuthenticatedIndexRouteImport.update({
   id: '/',
   path: '/',
   getParentRoute: () => AuthenticatedRouteRoute,
-} as any)
-const LicenseActivateRoute = LicenseActivateRouteImport.update({
-  id: '/license/activate',
-  path: '/license/activate',
-  getParentRoute: () => rootRouteImport,
 } as any)
 const AuthenticatedErrorsErrorRoute =
   AuthenticatedErrorsErrorRouteImport.update({
@@ -315,6 +331,31 @@ const AuthenticatedHrShiftsRoute = AuthenticatedHrShiftsRouteImport.update({
   path: '/hr/shifts',
   getParentRoute: () => AuthenticatedRouteRoute,
 } as any)
+const AuthenticatedInboxIndexRoute = AuthenticatedInboxIndexRouteImport.update({
+  id: '/inbox/',
+  path: '/inbox/',
+  getParentRoute: () => AuthenticatedRouteRoute,
+} as any)
+const AuthenticatedInboxAutoRepliesRoute = AuthenticatedInboxAutoRepliesRouteImport.update({
+  id: '/inbox/auto-replies',
+  path: '/inbox/auto-replies',
+  getParentRoute: () => AuthenticatedRouteRoute,
+} as any)
+const AuthenticatedInboxChannelsRoute = AuthenticatedInboxChannelsRouteImport.update({
+  id: '/inbox/channels',
+  path: '/inbox/channels',
+  getParentRoute: () => AuthenticatedRouteRoute,
+} as any)
+const AuthenticatedInboxPerformanceRoute = AuthenticatedInboxPerformanceRouteImport.update({
+  id: '/inbox/performance',
+  path: '/inbox/performance',
+  getParentRoute: () => AuthenticatedRouteRoute,
+} as any)
+const AuthenticatedInboxSavedRepliesRoute = AuthenticatedInboxSavedRepliesRouteImport.update({
+  id: '/inbox/saved-replies',
+  path: '/inbox/saved-replies',
+  getParentRoute: () => AuthenticatedRouteRoute,
+} as any)
 const AuthenticatedMonIndexRoute = AuthenticatedMonIndexRouteImport.update({
   id: '/mon/',
   path: '/mon/',
@@ -336,6 +377,12 @@ const AuthenticatedMonSettingsRouteRoute =
   AuthenticatedMonSettingsRouteRouteImport.update({
     id: '/mon/settings',
     path: '/mon/settings',
+    getParentRoute: () => AuthenticatedRouteRoute,
+  } as any)
+const AuthenticatedMonSubscriptionRoute =
+  AuthenticatedMonSubscriptionRouteImport.update({
+    id: '/mon/subscription',
+    path: '/mon/subscription',
     getParentRoute: () => AuthenticatedRouteRoute,
   } as any)
 const AuthenticatedOpIndexRoute = AuthenticatedOpIndexRouteImport.update({
@@ -471,18 +518,6 @@ const AuthenticatedMonAnalyticsSalesRoute =
   AuthenticatedMonAnalyticsSalesRouteImport.update({
     id: '/mon/analytics/sales',
     path: '/mon/analytics/sales',
-    getParentRoute: () => AuthenticatedRouteRoute,
-  } as any)
-const AuthenticatedMonBackupIndexRoute =
-  AuthenticatedMonBackupIndexRouteImport.update({
-    id: '/mon/backup/',
-    path: '/mon/backup/',
-    getParentRoute: () => AuthenticatedRouteRoute,
-  } as any)
-const AuthenticatedMonBackupSettingsRoute =
-  AuthenticatedMonBackupSettingsRouteImport.update({
-    id: '/mon/backup/settings',
-    path: '/mon/backup/settings',
     getParentRoute: () => AuthenticatedRouteRoute,
   } as any)
 const AuthenticatedMonHelpCenterIndexRoute =
@@ -626,6 +661,18 @@ const AuthenticatedOpCategoriesIndexRoute =
   AuthenticatedOpCategoriesIndexRouteImport.update({
     id: '/op/categories/',
     path: '/op/categories/',
+    getParentRoute: () => AuthenticatedRouteRoute,
+  } as any)
+const AuthenticatedOpChannelsIndexRoute =
+  AuthenticatedOpChannelsIndexRouteImport.update({
+    id: '/op/channels/',
+    path: '/op/channels/',
+    getParentRoute: () => AuthenticatedRouteRoute,
+  } as any)
+const AuthenticatedOpChannelsSyncCenterRoute =
+  AuthenticatedOpChannelsSyncCenterRouteImport.update({
+    id: '/op/channels/sync-center',
+    path: '/op/channels/sync-center',
     getParentRoute: () => AuthenticatedRouteRoute,
   } as any)
 const AuthenticatedOpChatsIndexRoute =
@@ -885,6 +932,12 @@ const AuthenticatedOpProductsIdRoute =
     path: '/op/products/$id',
     getParentRoute: () => AuthenticatedRouteRoute,
   } as any)
+const AuthenticatedOpProductsStoreAvailabilityRoute =
+  AuthenticatedOpProductsStoreAvailabilityRouteImport.update({
+    id: '/op/products/store-availability',
+    path: '/op/products/store-availability',
+    getParentRoute: () => AuthenticatedRouteRoute,
+  } as any)
 const AuthenticatedOpPurchasesIndexRoute =
   AuthenticatedOpPurchasesIndexRouteImport.update({
     id: '/op/purchases/',
@@ -999,6 +1052,18 @@ const AuthenticatedMonSettingsAuthIndexRoute =
     path: '/auth/',
     getParentRoute: () => AuthenticatedMonSettingsRouteRoute,
   } as any)
+const AuthenticatedMonSettingsBackupIndexRoute =
+  AuthenticatedMonSettingsBackupIndexRouteImport.update({
+    id: '/backup/',
+    path: '/backup/',
+    getParentRoute: () => AuthenticatedMonSettingsRouteRoute,
+  } as any)
+const AuthenticatedMonSettingsBillingIndexRoute =
+  AuthenticatedMonSettingsBillingIndexRouteImport.update({
+    id: '/billing/',
+    path: '/billing/',
+    getParentRoute: () => AuthenticatedMonSettingsRouteRoute,
+  } as any)
 const AuthenticatedMonSettingsBrandingIndexRoute =
   AuthenticatedMonSettingsBrandingIndexRouteImport.update({
     id: '/branding/',
@@ -1009,6 +1074,12 @@ const AuthenticatedMonSettingsCourierIndexRoute =
   AuthenticatedMonSettingsCourierIndexRouteImport.update({
     id: '/courier/',
     path: '/courier/',
+    getParentRoute: () => AuthenticatedMonSettingsRouteRoute,
+  } as any)
+const AuthenticatedMonSettingsDomainsIndexRoute =
+  AuthenticatedMonSettingsDomainsIndexRouteImport.update({
+    id: '/domains/',
+    path: '/domains/',
     getParentRoute: () => AuthenticatedMonSettingsRouteRoute,
   } as any)
 const AuthenticatedMonSettingsGatewaysIndexRoute =
@@ -1035,28 +1106,22 @@ const AuthenticatedMonSettingsInventoryIndexRoute =
     path: '/inventory/',
     getParentRoute: () => AuthenticatedMonSettingsRouteRoute,
   } as any)
-const AuthenticatedMonSettingsLicenseIndexRoute =
-  AuthenticatedMonSettingsLicenseIndexRouteImport.update({
-    id: '/license/',
-    path: '/license/',
-    getParentRoute: () => AuthenticatedMonSettingsRouteRoute,
-  } as any)
 const AuthenticatedMonSettingsMenuIndexRoute =
   AuthenticatedMonSettingsMenuIndexRouteImport.update({
     id: '/menu/',
     path: '/menu/',
     getParentRoute: () => AuthenticatedMonSettingsRouteRoute,
   } as any)
-const AuthenticatedMonSettingsMobileIndexRoute =
-  AuthenticatedMonSettingsMobileIndexRouteImport.update({
-    id: '/mobile/',
-    path: '/mobile/',
-    getParentRoute: () => AuthenticatedMonSettingsRouteRoute,
-  } as any)
 const AuthenticatedMonSettingsOrderStatusesIndexRoute =
   AuthenticatedMonSettingsOrderStatusesIndexRouteImport.update({
     id: '/order-statuses/',
     path: '/order-statuses/',
+    getParentRoute: () => AuthenticatedMonSettingsRouteRoute,
+  } as any)
+const AuthenticatedMonSettingsPlanIndexRoute =
+  AuthenticatedMonSettingsPlanIndexRouteImport.update({
+    id: '/plan/',
+    path: '/plan/',
     getParentRoute: () => AuthenticatedMonSettingsRouteRoute,
   } as any)
 const AuthenticatedMonSettingsPriceLabelIndexRoute =
@@ -1071,6 +1136,12 @@ const AuthenticatedMonSettingsShippingIndexRoute =
     path: '/shipping/',
     getParentRoute: () => AuthenticatedMonSettingsRouteRoute,
   } as any)
+const AuthenticatedMonSettingsSmsIndexRoute =
+  AuthenticatedMonSettingsSmsIndexRouteImport.update({
+    id: '/sms/',
+    path: '/sms/',
+    getParentRoute: () => AuthenticatedMonSettingsRouteRoute,
+  } as any)
 const AuthenticatedMonSettingsSmtpIndexRoute =
   AuthenticatedMonSettingsSmtpIndexRouteImport.update({
     id: '/smtp/',
@@ -1083,6 +1154,12 @@ const AuthenticatedMonSettingsStorageIndexRoute =
     path: '/storage/',
     getParentRoute: () => AuthenticatedMonSettingsRouteRoute,
   } as any)
+const AuthenticatedMonSettingsStoreAvailabilityIndexRoute =
+  AuthenticatedMonSettingsStoreAvailabilityIndexRouteImport.update({
+    id: '/store-availability/',
+    path: '/store-availability/',
+    getParentRoute: () => AuthenticatedMonSettingsRouteRoute,
+  } as any)
 const AuthenticatedMonSettingsStoreLocationsIndexRoute =
   AuthenticatedMonSettingsStoreLocationsIndexRouteImport.update({
     id: '/store-locations/',
@@ -1093,6 +1170,12 @@ const AuthenticatedMonSettingsStorefrontIndexRoute =
   AuthenticatedMonSettingsStorefrontIndexRouteImport.update({
     id: '/storefront/',
     path: '/storefront/',
+    getParentRoute: () => AuthenticatedMonSettingsRouteRoute,
+  } as any)
+const AuthenticatedMonSettingsSubscriptionIndexRoute =
+  AuthenticatedMonSettingsSubscriptionIndexRouteImport.update({
+    id: '/subscription/',
+    path: '/subscription/',
     getParentRoute: () => AuthenticatedMonSettingsRouteRoute,
   } as any)
 const AuthenticatedMonSettingsSystemIndexRoute =
@@ -1118,6 +1201,42 @@ const AuthenticatedOpAnalyticsProductsIdRoute =
     id: '/$id',
     path: '/$id',
     getParentRoute: () => AuthenticatedOpAnalyticsProductsRoute,
+  } as any)
+const AuthenticatedOpChannelsMessagingIndexRoute =
+  AuthenticatedOpChannelsMessagingIndexRouteImport.update({
+    id: '/op/channels/messaging/',
+    path: '/op/channels/messaging/',
+    getParentRoute: () => AuthenticatedRouteRoute,
+  } as any)
+const AuthenticatedOpChannelsPhoneIndexRoute =
+  AuthenticatedOpChannelsPhoneIndexRouteImport.update({
+    id: '/op/channels/phone/',
+    path: '/op/channels/phone/',
+    getParentRoute: () => AuthenticatedRouteRoute,
+  } as any)
+const AuthenticatedOpChannelsPosIndexRoute =
+  AuthenticatedOpChannelsPosIndexRouteImport.update({
+    id: '/op/channels/pos/',
+    path: '/op/channels/pos/',
+    getParentRoute: () => AuthenticatedRouteRoute,
+  } as any)
+const AuthenticatedOpChannelsStoresIndexRoute =
+  AuthenticatedOpChannelsStoresIndexRouteImport.update({
+    id: '/op/channels/stores/',
+    path: '/op/channels/stores/',
+    getParentRoute: () => AuthenticatedRouteRoute,
+  } as any)
+const AuthenticatedOpChannelsStoresIdRouteRoute =
+  AuthenticatedOpChannelsStoresIdRouteRouteImport.update({
+    id: '/op/channels/stores/$id',
+    path: '/op/channels/stores/$id',
+    getParentRoute: () => AuthenticatedRouteRoute,
+  } as any)
+const AuthenticatedOpChannelsWebsiteIndexRoute =
+  AuthenticatedOpChannelsWebsiteIndexRouteImport.update({
+    id: '/op/channels/website/',
+    path: '/op/channels/website/',
+    getParentRoute: () => AuthenticatedRouteRoute,
   } as any)
 const AuthenticatedOpDispatchDuplicateReviewIndexRoute =
   AuthenticatedOpDispatchDuplicateReviewIndexRouteImport.update({
@@ -1245,6 +1364,24 @@ const AuthenticatedOpSettingsPersonalIndexRoute =
     path: '/personal/',
     getParentRoute: () => AuthenticatedOpSettingsRouteRoute,
   } as any)
+const AuthenticatedOpChannelsStoresIdIndexRoute =
+  AuthenticatedOpChannelsStoresIdIndexRouteImport.update({
+    id: '/',
+    path: '/',
+    getParentRoute: () => AuthenticatedOpChannelsStoresIdRouteRoute,
+  } as any)
+const AuthenticatedOpChannelsStoresIdImportRoute =
+  AuthenticatedOpChannelsStoresIdImportRouteImport.update({
+    id: '/import',
+    path: '/import',
+    getParentRoute: () => AuthenticatedOpChannelsStoresIdRouteRoute,
+  } as any)
+const AuthenticatedOpChannelsStoresNewIndexRoute =
+  AuthenticatedOpChannelsStoresNewIndexRouteImport.update({
+    id: '/op/channels/stores/new/',
+    path: '/op/channels/stores/new/',
+    getParentRoute: () => AuthenticatedRouteRoute,
+  } as any)
 const AuthenticatedOpMarketingAdAccountsManageIndexRoute =
   AuthenticatedOpMarketingAdAccountsManageIndexRouteImport.update({
     id: '/op/marketing/ad-accounts/manage/',
@@ -1261,7 +1398,7 @@ const AuthenticatedOpOrdersIncompleteLeadsIdConvertRoute =
 export interface FileRoutesByFullPath {
   '/': typeof AuthenticatedIndexRoute
   '/forgot-password': typeof authForgotPasswordRoute
-  '/otp': typeof authOtpRoute
+  '/reset-password': typeof authResetPasswordRoute
   '/sign-in': typeof authSignInRoute
   '/sign-in-2': typeof authSignIn2Route
   '/sign-up': typeof authSignUpRoute
@@ -1270,8 +1407,7 @@ export interface FileRoutesByFullPath {
   '/404': typeof errors404Route
   '/500': typeof errors500Route
   '/503': typeof errors503Route
-  '/license-denied': typeof errorsLicenseDeniedRoute
-  '/license/activate': typeof LicenseActivateRoute
+  '/feature-unavailable': typeof errorsFeatureUnavailableRoute
   '/mon/settings': typeof AuthenticatedMonSettingsRouteRouteWithChildren
   '/op/print': typeof AuthenticatedOpPrintRouteRouteWithChildren
   '/op/settings': typeof AuthenticatedOpSettingsRouteRouteWithChildren
@@ -1285,8 +1421,14 @@ export interface FileRoutesByFullPath {
   '/hr/presets': typeof AuthenticatedHrPresetsRoute
   '/hr/settings': typeof AuthenticatedHrSettingsRoute
   '/hr/shifts': typeof AuthenticatedHrShiftsRoute
+  '/inbox/': typeof AuthenticatedInboxIndexRoute
+  '/inbox/auto-replies': typeof AuthenticatedInboxAutoRepliesRoute
+  '/inbox/channels': typeof AuthenticatedInboxChannelsRoute
+  '/inbox/performance': typeof AuthenticatedInboxPerformanceRoute
+  '/inbox/saved-replies': typeof AuthenticatedInboxSavedRepliesRoute
   '/mon/blocking-settings': typeof AuthenticatedMonBlockingSettingsRoute
   '/mon/overview': typeof AuthenticatedMonOverviewRoute
+  '/mon/subscription': typeof AuthenticatedMonSubscriptionRoute
   '/op/my-profile': typeof AuthenticatedOpMyProfileRoute
   '/op/overview': typeof AuthenticatedOpOverviewRoute
   '/mon/': typeof AuthenticatedMonIndexRoute
@@ -1303,7 +1445,6 @@ export interface FileRoutesByFullPath {
   '/mon/analytics/inventory': typeof AuthenticatedMonAnalyticsInventoryRoute
   '/mon/analytics/marketing': typeof AuthenticatedMonAnalyticsMarketingRoute
   '/mon/analytics/sales': typeof AuthenticatedMonAnalyticsSalesRoute
-  '/mon/backup/settings': typeof AuthenticatedMonBackupSettingsRoute
   '/mon/users/$id': typeof AuthenticatedMonUsersIdRoute
   '/mon/users/create': typeof AuthenticatedMonUsersCreateRoute
   '/mon/users/presets': typeof AuthenticatedMonUsersPresetsRoute
@@ -1316,6 +1457,7 @@ export interface FileRoutesByFullPath {
   '/op/analytics/overview': typeof AuthenticatedOpAnalyticsOverviewRoute
   '/op/analytics/products': typeof AuthenticatedOpAnalyticsProductsRouteWithChildren
   '/op/analytics/sales': typeof AuthenticatedOpAnalyticsSalesRoute
+  '/op/channels/sync-center': typeof AuthenticatedOpChannelsSyncCenterRoute
   '/op/courier-settlement/$id': typeof AuthenticatedOpCourierSettlementIdRoute
   '/op/customers/$id': typeof AuthenticatedOpCustomersIdRoute
   '/op/employees/create': typeof AuthenticatedOpEmployeesCreateRoute
@@ -1337,6 +1479,7 @@ export interface FileRoutesByFullPath {
   '/op/orders/$id': typeof AuthenticatedOpOrdersIdRoute
   '/op/orders/create': typeof AuthenticatedOpOrdersCreateRoute
   '/op/products/$id': typeof AuthenticatedOpProductsIdRoute
+  '/op/products/store-availability': typeof AuthenticatedOpProductsStoreAvailabilityRoute
   '/op/returns/$id': typeof AuthenticatedOpReturnsIdRoute
   '/op/support-enquiries/$id': typeof AuthenticatedOpSupportEnquiriesIdRoute
   '/hr/careers/': typeof AuthenticatedHrCareersIndexRoute
@@ -1345,7 +1488,6 @@ export interface FileRoutesByFullPath {
   '/hr/users/': typeof AuthenticatedHrUsersIndexRoute
   '/mon/activity-logs/': typeof AuthenticatedMonActivityLogsIndexRoute
   '/mon/analytics/': typeof AuthenticatedMonAnalyticsIndexRoute
-  '/mon/backup/': typeof AuthenticatedMonBackupIndexRoute
   '/mon/help-center/': typeof AuthenticatedMonHelpCenterIndexRoute
   '/mon/notifications/': typeof AuthenticatedMonNotificationsIndexRoute
   '/mon/pages/': typeof AuthenticatedMonPagesIndexRoute
@@ -1358,6 +1500,7 @@ export interface FileRoutesByFullPath {
   '/op/brands/': typeof AuthenticatedOpBrandsIndexRoute
   '/op/campaigns/': typeof AuthenticatedOpCampaignsIndexRoute
   '/op/categories/': typeof AuthenticatedOpCategoriesIndexRoute
+  '/op/channels/': typeof AuthenticatedOpChannelsIndexRoute
   '/op/chats/': typeof AuthenticatedOpChatsIndexRoute
   '/op/combos/': typeof AuthenticatedOpCombosIndexRoute
   '/op/coupons/': typeof AuthenticatedOpCouponsIndexRoute
@@ -1393,6 +1536,7 @@ export interface FileRoutesByFullPath {
   '/op/tags/': typeof AuthenticatedOpTagsIndexRoute
   '/op/tasks/': typeof AuthenticatedOpTasksIndexRoute
   '/op/transactions/': typeof AuthenticatedOpTransactionsIndexRoute
+  '/op/channels/stores/$id': typeof AuthenticatedOpChannelsStoresIdRouteRouteWithChildren
   '/mon/analytics/products/$id': typeof AuthenticatedMonAnalyticsProductsIdRoute
   '/mon/settings/tracking/monitoring': typeof AuthenticatedMonSettingsTrackingMonitoringRoute
   '/op/analytics/products/$id': typeof AuthenticatedOpAnalyticsProductsIdRoute
@@ -1405,24 +1549,34 @@ export interface FileRoutesByFullPath {
   '/mon/analytics/products/': typeof AuthenticatedMonAnalyticsProductsIndexRoute
   '/mon/marketing/catalog/': typeof AuthenticatedMonMarketingCatalogIndexRoute
   '/mon/settings/auth/': typeof AuthenticatedMonSettingsAuthIndexRoute
+  '/mon/settings/backup/': typeof AuthenticatedMonSettingsBackupIndexRoute
+  '/mon/settings/billing/': typeof AuthenticatedMonSettingsBillingIndexRoute
   '/mon/settings/branding/': typeof AuthenticatedMonSettingsBrandingIndexRoute
   '/mon/settings/courier/': typeof AuthenticatedMonSettingsCourierIndexRoute
+  '/mon/settings/domains/': typeof AuthenticatedMonSettingsDomainsIndexRoute
   '/mon/settings/gateways/': typeof AuthenticatedMonSettingsGatewaysIndexRoute
   '/mon/settings/general/': typeof AuthenticatedMonSettingsGeneralIndexRoute
   '/mon/settings/homepage/': typeof AuthenticatedMonSettingsHomepageIndexRoute
   '/mon/settings/inventory/': typeof AuthenticatedMonSettingsInventoryIndexRoute
-  '/mon/settings/license/': typeof AuthenticatedMonSettingsLicenseIndexRoute
   '/mon/settings/menu/': typeof AuthenticatedMonSettingsMenuIndexRoute
-  '/mon/settings/mobile/': typeof AuthenticatedMonSettingsMobileIndexRoute
   '/mon/settings/order-statuses/': typeof AuthenticatedMonSettingsOrderStatusesIndexRoute
+  '/mon/settings/plan/': typeof AuthenticatedMonSettingsPlanIndexRoute
   '/mon/settings/price-label/': typeof AuthenticatedMonSettingsPriceLabelIndexRoute
   '/mon/settings/shipping/': typeof AuthenticatedMonSettingsShippingIndexRoute
+  '/mon/settings/sms/': typeof AuthenticatedMonSettingsSmsIndexRoute
   '/mon/settings/smtp/': typeof AuthenticatedMonSettingsSmtpIndexRoute
   '/mon/settings/storage/': typeof AuthenticatedMonSettingsStorageIndexRoute
+  '/mon/settings/store-availability/': typeof AuthenticatedMonSettingsStoreAvailabilityIndexRoute
   '/mon/settings/store-locations/': typeof AuthenticatedMonSettingsStoreLocationsIndexRoute
   '/mon/settings/storefront/': typeof AuthenticatedMonSettingsStorefrontIndexRoute
+  '/mon/settings/subscription/': typeof AuthenticatedMonSettingsSubscriptionIndexRoute
   '/mon/settings/system/': typeof AuthenticatedMonSettingsSystemIndexRoute
   '/mon/settings/tracking/': typeof AuthenticatedMonSettingsTrackingIndexRoute
+  '/op/channels/messaging/': typeof AuthenticatedOpChannelsMessagingIndexRoute
+  '/op/channels/phone/': typeof AuthenticatedOpChannelsPhoneIndexRoute
+  '/op/channels/pos/': typeof AuthenticatedOpChannelsPosIndexRoute
+  '/op/channels/stores/': typeof AuthenticatedOpChannelsStoresIndexRoute
+  '/op/channels/website/': typeof AuthenticatedOpChannelsWebsiteIndexRoute
   '/op/dispatch/duplicate-review/': typeof AuthenticatedOpDispatchDuplicateReviewIndexRoute
   '/op/inventory/physical/': typeof AuthenticatedOpInventoryPhysicalIndexRoute
   '/op/marketing/ad-accounts/': typeof AuthenticatedOpMarketingAdAccountsIndexRoute
@@ -1438,12 +1592,15 @@ export interface FileRoutesByFullPath {
   '/op/print/bulk/': typeof AuthenticatedOpPrintBulkIndexRoute
   '/op/print/price-labels/': typeof AuthenticatedOpPrintPriceLabelsIndexRoute
   '/op/settings/personal/': typeof AuthenticatedOpSettingsPersonalIndexRoute
+  '/op/channels/stores/$id/import': typeof AuthenticatedOpChannelsStoresIdImportRoute
   '/op/orders/incomplete-leads/$id/convert': typeof AuthenticatedOpOrdersIncompleteLeadsIdConvertRoute
+  '/op/channels/stores/$id/': typeof AuthenticatedOpChannelsStoresIdIndexRoute
+  '/op/channels/stores/new/': typeof AuthenticatedOpChannelsStoresNewIndexRoute
   '/op/marketing/ad-accounts/manage/': typeof AuthenticatedOpMarketingAdAccountsManageIndexRoute
 }
 export interface FileRoutesByTo {
   '/forgot-password': typeof authForgotPasswordRoute
-  '/otp': typeof authOtpRoute
+  '/reset-password': typeof authResetPasswordRoute
   '/sign-in': typeof authSignInRoute
   '/sign-in-2': typeof authSignIn2Route
   '/sign-up': typeof authSignUpRoute
@@ -1452,8 +1609,7 @@ export interface FileRoutesByTo {
   '/404': typeof errors404Route
   '/500': typeof errors500Route
   '/503': typeof errors503Route
-  '/license-denied': typeof errorsLicenseDeniedRoute
-  '/license/activate': typeof LicenseActivateRoute
+  '/feature-unavailable': typeof errorsFeatureUnavailableRoute
   '/': typeof AuthenticatedIndexRoute
   '/mon/settings': typeof AuthenticatedMonSettingsRouteRouteWithChildren
   '/op/print': typeof AuthenticatedOpPrintRouteRouteWithChildren
@@ -1468,8 +1624,14 @@ export interface FileRoutesByTo {
   '/hr/presets': typeof AuthenticatedHrPresetsRoute
   '/hr/settings': typeof AuthenticatedHrSettingsRoute
   '/hr/shifts': typeof AuthenticatedHrShiftsRoute
+  '/inbox': typeof AuthenticatedInboxIndexRoute
+  '/inbox/auto-replies': typeof AuthenticatedInboxAutoRepliesRoute
+  '/inbox/channels': typeof AuthenticatedInboxChannelsRoute
+  '/inbox/performance': typeof AuthenticatedInboxPerformanceRoute
+  '/inbox/saved-replies': typeof AuthenticatedInboxSavedRepliesRoute
   '/mon/blocking-settings': typeof AuthenticatedMonBlockingSettingsRoute
   '/mon/overview': typeof AuthenticatedMonOverviewRoute
+  '/mon/subscription': typeof AuthenticatedMonSubscriptionRoute
   '/op/my-profile': typeof AuthenticatedOpMyProfileRoute
   '/op/overview': typeof AuthenticatedOpOverviewRoute
   '/mon': typeof AuthenticatedMonIndexRoute
@@ -1486,7 +1648,6 @@ export interface FileRoutesByTo {
   '/mon/analytics/inventory': typeof AuthenticatedMonAnalyticsInventoryRoute
   '/mon/analytics/marketing': typeof AuthenticatedMonAnalyticsMarketingRoute
   '/mon/analytics/sales': typeof AuthenticatedMonAnalyticsSalesRoute
-  '/mon/backup/settings': typeof AuthenticatedMonBackupSettingsRoute
   '/mon/users/$id': typeof AuthenticatedMonUsersIdRoute
   '/mon/users/create': typeof AuthenticatedMonUsersCreateRoute
   '/mon/users/presets': typeof AuthenticatedMonUsersPresetsRoute
@@ -1499,6 +1660,7 @@ export interface FileRoutesByTo {
   '/op/analytics/overview': typeof AuthenticatedOpAnalyticsOverviewRoute
   '/op/analytics/products': typeof AuthenticatedOpAnalyticsProductsRouteWithChildren
   '/op/analytics/sales': typeof AuthenticatedOpAnalyticsSalesRoute
+  '/op/channels/sync-center': typeof AuthenticatedOpChannelsSyncCenterRoute
   '/op/courier-settlement/$id': typeof AuthenticatedOpCourierSettlementIdRoute
   '/op/customers/$id': typeof AuthenticatedOpCustomersIdRoute
   '/op/employees/create': typeof AuthenticatedOpEmployeesCreateRoute
@@ -1520,6 +1682,7 @@ export interface FileRoutesByTo {
   '/op/orders/$id': typeof AuthenticatedOpOrdersIdRoute
   '/op/orders/create': typeof AuthenticatedOpOrdersCreateRoute
   '/op/products/$id': typeof AuthenticatedOpProductsIdRoute
+  '/op/products/store-availability': typeof AuthenticatedOpProductsStoreAvailabilityRoute
   '/op/returns/$id': typeof AuthenticatedOpReturnsIdRoute
   '/op/support-enquiries/$id': typeof AuthenticatedOpSupportEnquiriesIdRoute
   '/hr/careers': typeof AuthenticatedHrCareersIndexRoute
@@ -1528,7 +1691,6 @@ export interface FileRoutesByTo {
   '/hr/users': typeof AuthenticatedHrUsersIndexRoute
   '/mon/activity-logs': typeof AuthenticatedMonActivityLogsIndexRoute
   '/mon/analytics': typeof AuthenticatedMonAnalyticsIndexRoute
-  '/mon/backup': typeof AuthenticatedMonBackupIndexRoute
   '/mon/help-center': typeof AuthenticatedMonHelpCenterIndexRoute
   '/mon/notifications': typeof AuthenticatedMonNotificationsIndexRoute
   '/mon/pages': typeof AuthenticatedMonPagesIndexRoute
@@ -1541,6 +1703,7 @@ export interface FileRoutesByTo {
   '/op/brands': typeof AuthenticatedOpBrandsIndexRoute
   '/op/campaigns': typeof AuthenticatedOpCampaignsIndexRoute
   '/op/categories': typeof AuthenticatedOpCategoriesIndexRoute
+  '/op/channels': typeof AuthenticatedOpChannelsIndexRoute
   '/op/chats': typeof AuthenticatedOpChatsIndexRoute
   '/op/combos': typeof AuthenticatedOpCombosIndexRoute
   '/op/coupons': typeof AuthenticatedOpCouponsIndexRoute
@@ -1588,24 +1751,34 @@ export interface FileRoutesByTo {
   '/mon/analytics/products': typeof AuthenticatedMonAnalyticsProductsIndexRoute
   '/mon/marketing/catalog': typeof AuthenticatedMonMarketingCatalogIndexRoute
   '/mon/settings/auth': typeof AuthenticatedMonSettingsAuthIndexRoute
+  '/mon/settings/backup': typeof AuthenticatedMonSettingsBackupIndexRoute
+  '/mon/settings/billing': typeof AuthenticatedMonSettingsBillingIndexRoute
   '/mon/settings/branding': typeof AuthenticatedMonSettingsBrandingIndexRoute
   '/mon/settings/courier': typeof AuthenticatedMonSettingsCourierIndexRoute
+  '/mon/settings/domains': typeof AuthenticatedMonSettingsDomainsIndexRoute
   '/mon/settings/gateways': typeof AuthenticatedMonSettingsGatewaysIndexRoute
   '/mon/settings/general': typeof AuthenticatedMonSettingsGeneralIndexRoute
   '/mon/settings/homepage': typeof AuthenticatedMonSettingsHomepageIndexRoute
   '/mon/settings/inventory': typeof AuthenticatedMonSettingsInventoryIndexRoute
-  '/mon/settings/license': typeof AuthenticatedMonSettingsLicenseIndexRoute
   '/mon/settings/menu': typeof AuthenticatedMonSettingsMenuIndexRoute
-  '/mon/settings/mobile': typeof AuthenticatedMonSettingsMobileIndexRoute
   '/mon/settings/order-statuses': typeof AuthenticatedMonSettingsOrderStatusesIndexRoute
+  '/mon/settings/plan': typeof AuthenticatedMonSettingsPlanIndexRoute
   '/mon/settings/price-label': typeof AuthenticatedMonSettingsPriceLabelIndexRoute
   '/mon/settings/shipping': typeof AuthenticatedMonSettingsShippingIndexRoute
+  '/mon/settings/sms': typeof AuthenticatedMonSettingsSmsIndexRoute
   '/mon/settings/smtp': typeof AuthenticatedMonSettingsSmtpIndexRoute
   '/mon/settings/storage': typeof AuthenticatedMonSettingsStorageIndexRoute
+  '/mon/settings/store-availability': typeof AuthenticatedMonSettingsStoreAvailabilityIndexRoute
   '/mon/settings/store-locations': typeof AuthenticatedMonSettingsStoreLocationsIndexRoute
   '/mon/settings/storefront': typeof AuthenticatedMonSettingsStorefrontIndexRoute
+  '/mon/settings/subscription': typeof AuthenticatedMonSettingsSubscriptionIndexRoute
   '/mon/settings/system': typeof AuthenticatedMonSettingsSystemIndexRoute
   '/mon/settings/tracking': typeof AuthenticatedMonSettingsTrackingIndexRoute
+  '/op/channels/messaging': typeof AuthenticatedOpChannelsMessagingIndexRoute
+  '/op/channels/phone': typeof AuthenticatedOpChannelsPhoneIndexRoute
+  '/op/channels/pos': typeof AuthenticatedOpChannelsPosIndexRoute
+  '/op/channels/stores': typeof AuthenticatedOpChannelsStoresIndexRoute
+  '/op/channels/website': typeof AuthenticatedOpChannelsWebsiteIndexRoute
   '/op/dispatch/duplicate-review': typeof AuthenticatedOpDispatchDuplicateReviewIndexRoute
   '/op/inventory/physical': typeof AuthenticatedOpInventoryPhysicalIndexRoute
   '/op/marketing/ad-accounts': typeof AuthenticatedOpMarketingAdAccountsIndexRoute
@@ -1621,14 +1794,17 @@ export interface FileRoutesByTo {
   '/op/print/bulk': typeof AuthenticatedOpPrintBulkIndexRoute
   '/op/print/price-labels': typeof AuthenticatedOpPrintPriceLabelsIndexRoute
   '/op/settings/personal': typeof AuthenticatedOpSettingsPersonalIndexRoute
+  '/op/channels/stores/$id/import': typeof AuthenticatedOpChannelsStoresIdImportRoute
   '/op/orders/incomplete-leads/$id/convert': typeof AuthenticatedOpOrdersIncompleteLeadsIdConvertRoute
+  '/op/channels/stores/$id': typeof AuthenticatedOpChannelsStoresIdIndexRoute
+  '/op/channels/stores/new': typeof AuthenticatedOpChannelsStoresNewIndexRoute
   '/op/marketing/ad-accounts/manage': typeof AuthenticatedOpMarketingAdAccountsManageIndexRoute
 }
 export interface FileRoutesById {
   __root__: typeof rootRouteImport
   '/_authenticated': typeof AuthenticatedRouteRouteWithChildren
   '/(auth)/forgot-password': typeof authForgotPasswordRoute
-  '/(auth)/otp': typeof authOtpRoute
+  '/(auth)/reset-password': typeof authResetPasswordRoute
   '/(auth)/sign-in': typeof authSignInRoute
   '/(auth)/sign-in-2': typeof authSignIn2Route
   '/(auth)/sign-up': typeof authSignUpRoute
@@ -1637,8 +1813,7 @@ export interface FileRoutesById {
   '/(errors)/404': typeof errors404Route
   '/(errors)/500': typeof errors500Route
   '/(errors)/503': typeof errors503Route
-  '/(errors)/license-denied': typeof errorsLicenseDeniedRoute
-  '/license/activate': typeof LicenseActivateRoute
+  '/(errors)/feature-unavailable': typeof errorsFeatureUnavailableRoute
   '/_authenticated/': typeof AuthenticatedIndexRoute
   '/_authenticated/mon/settings': typeof AuthenticatedMonSettingsRouteRouteWithChildren
   '/_authenticated/op/print': typeof AuthenticatedOpPrintRouteRouteWithChildren
@@ -1653,8 +1828,14 @@ export interface FileRoutesById {
   '/_authenticated/hr/presets': typeof AuthenticatedHrPresetsRoute
   '/_authenticated/hr/settings': typeof AuthenticatedHrSettingsRoute
   '/_authenticated/hr/shifts': typeof AuthenticatedHrShiftsRoute
+  '/_authenticated/inbox/': typeof AuthenticatedInboxIndexRoute
+  '/_authenticated/inbox/auto-replies': typeof AuthenticatedInboxAutoRepliesRoute
+  '/_authenticated/inbox/channels': typeof AuthenticatedInboxChannelsRoute
+  '/_authenticated/inbox/performance': typeof AuthenticatedInboxPerformanceRoute
+  '/_authenticated/inbox/saved-replies': typeof AuthenticatedInboxSavedRepliesRoute
   '/_authenticated/mon/blocking-settings': typeof AuthenticatedMonBlockingSettingsRoute
   '/_authenticated/mon/overview': typeof AuthenticatedMonOverviewRoute
+  '/_authenticated/mon/subscription': typeof AuthenticatedMonSubscriptionRoute
   '/_authenticated/op/my-profile': typeof AuthenticatedOpMyProfileRoute
   '/_authenticated/op/overview': typeof AuthenticatedOpOverviewRoute
   '/_authenticated/mon/': typeof AuthenticatedMonIndexRoute
@@ -1671,7 +1852,6 @@ export interface FileRoutesById {
   '/_authenticated/mon/analytics/inventory': typeof AuthenticatedMonAnalyticsInventoryRoute
   '/_authenticated/mon/analytics/marketing': typeof AuthenticatedMonAnalyticsMarketingRoute
   '/_authenticated/mon/analytics/sales': typeof AuthenticatedMonAnalyticsSalesRoute
-  '/_authenticated/mon/backup/settings': typeof AuthenticatedMonBackupSettingsRoute
   '/_authenticated/mon/users/$id': typeof AuthenticatedMonUsersIdRoute
   '/_authenticated/mon/users/create': typeof AuthenticatedMonUsersCreateRoute
   '/_authenticated/mon/users/presets': typeof AuthenticatedMonUsersPresetsRoute
@@ -1684,6 +1864,7 @@ export interface FileRoutesById {
   '/_authenticated/op/analytics/overview': typeof AuthenticatedOpAnalyticsOverviewRoute
   '/_authenticated/op/analytics/products': typeof AuthenticatedOpAnalyticsProductsRouteWithChildren
   '/_authenticated/op/analytics/sales': typeof AuthenticatedOpAnalyticsSalesRoute
+  '/_authenticated/op/channels/sync-center': typeof AuthenticatedOpChannelsSyncCenterRoute
   '/_authenticated/op/courier-settlement/$id': typeof AuthenticatedOpCourierSettlementIdRoute
   '/_authenticated/op/customers/$id': typeof AuthenticatedOpCustomersIdRoute
   '/_authenticated/op/employees/create': typeof AuthenticatedOpEmployeesCreateRoute
@@ -1705,6 +1886,7 @@ export interface FileRoutesById {
   '/_authenticated/op/orders/$id': typeof AuthenticatedOpOrdersIdRoute
   '/_authenticated/op/orders/create': typeof AuthenticatedOpOrdersCreateRoute
   '/_authenticated/op/products/$id': typeof AuthenticatedOpProductsIdRoute
+  '/_authenticated/op/products/store-availability': typeof AuthenticatedOpProductsStoreAvailabilityRoute
   '/_authenticated/op/returns/$id': typeof AuthenticatedOpReturnsIdRoute
   '/_authenticated/op/support-enquiries/$id': typeof AuthenticatedOpSupportEnquiriesIdRoute
   '/_authenticated/hr/careers/': typeof AuthenticatedHrCareersIndexRoute
@@ -1713,7 +1895,6 @@ export interface FileRoutesById {
   '/_authenticated/hr/users/': typeof AuthenticatedHrUsersIndexRoute
   '/_authenticated/mon/activity-logs/': typeof AuthenticatedMonActivityLogsIndexRoute
   '/_authenticated/mon/analytics/': typeof AuthenticatedMonAnalyticsIndexRoute
-  '/_authenticated/mon/backup/': typeof AuthenticatedMonBackupIndexRoute
   '/_authenticated/mon/help-center/': typeof AuthenticatedMonHelpCenterIndexRoute
   '/_authenticated/mon/notifications/': typeof AuthenticatedMonNotificationsIndexRoute
   '/_authenticated/mon/pages/': typeof AuthenticatedMonPagesIndexRoute
@@ -1726,6 +1907,7 @@ export interface FileRoutesById {
   '/_authenticated/op/brands/': typeof AuthenticatedOpBrandsIndexRoute
   '/_authenticated/op/campaigns/': typeof AuthenticatedOpCampaignsIndexRoute
   '/_authenticated/op/categories/': typeof AuthenticatedOpCategoriesIndexRoute
+  '/_authenticated/op/channels/': typeof AuthenticatedOpChannelsIndexRoute
   '/_authenticated/op/chats/': typeof AuthenticatedOpChatsIndexRoute
   '/_authenticated/op/combos/': typeof AuthenticatedOpCombosIndexRoute
   '/_authenticated/op/coupons/': typeof AuthenticatedOpCouponsIndexRoute
@@ -1761,6 +1943,7 @@ export interface FileRoutesById {
   '/_authenticated/op/tags/': typeof AuthenticatedOpTagsIndexRoute
   '/_authenticated/op/tasks/': typeof AuthenticatedOpTasksIndexRoute
   '/_authenticated/op/transactions/': typeof AuthenticatedOpTransactionsIndexRoute
+  '/_authenticated/op/channels/stores/$id': typeof AuthenticatedOpChannelsStoresIdRouteRouteWithChildren
   '/_authenticated/mon/analytics/products/$id': typeof AuthenticatedMonAnalyticsProductsIdRoute
   '/_authenticated/mon/settings/tracking/monitoring': typeof AuthenticatedMonSettingsTrackingMonitoringRoute
   '/_authenticated/op/analytics/products/$id': typeof AuthenticatedOpAnalyticsProductsIdRoute
@@ -1773,24 +1956,34 @@ export interface FileRoutesById {
   '/_authenticated/mon/analytics/products/': typeof AuthenticatedMonAnalyticsProductsIndexRoute
   '/_authenticated/mon/marketing/catalog/': typeof AuthenticatedMonMarketingCatalogIndexRoute
   '/_authenticated/mon/settings/auth/': typeof AuthenticatedMonSettingsAuthIndexRoute
+  '/_authenticated/mon/settings/backup/': typeof AuthenticatedMonSettingsBackupIndexRoute
+  '/_authenticated/mon/settings/billing/': typeof AuthenticatedMonSettingsBillingIndexRoute
   '/_authenticated/mon/settings/branding/': typeof AuthenticatedMonSettingsBrandingIndexRoute
   '/_authenticated/mon/settings/courier/': typeof AuthenticatedMonSettingsCourierIndexRoute
+  '/_authenticated/mon/settings/domains/': typeof AuthenticatedMonSettingsDomainsIndexRoute
   '/_authenticated/mon/settings/gateways/': typeof AuthenticatedMonSettingsGatewaysIndexRoute
   '/_authenticated/mon/settings/general/': typeof AuthenticatedMonSettingsGeneralIndexRoute
   '/_authenticated/mon/settings/homepage/': typeof AuthenticatedMonSettingsHomepageIndexRoute
   '/_authenticated/mon/settings/inventory/': typeof AuthenticatedMonSettingsInventoryIndexRoute
-  '/_authenticated/mon/settings/license/': typeof AuthenticatedMonSettingsLicenseIndexRoute
   '/_authenticated/mon/settings/menu/': typeof AuthenticatedMonSettingsMenuIndexRoute
-  '/_authenticated/mon/settings/mobile/': typeof AuthenticatedMonSettingsMobileIndexRoute
   '/_authenticated/mon/settings/order-statuses/': typeof AuthenticatedMonSettingsOrderStatusesIndexRoute
+  '/_authenticated/mon/settings/plan/': typeof AuthenticatedMonSettingsPlanIndexRoute
   '/_authenticated/mon/settings/price-label/': typeof AuthenticatedMonSettingsPriceLabelIndexRoute
   '/_authenticated/mon/settings/shipping/': typeof AuthenticatedMonSettingsShippingIndexRoute
+  '/_authenticated/mon/settings/sms/': typeof AuthenticatedMonSettingsSmsIndexRoute
   '/_authenticated/mon/settings/smtp/': typeof AuthenticatedMonSettingsSmtpIndexRoute
   '/_authenticated/mon/settings/storage/': typeof AuthenticatedMonSettingsStorageIndexRoute
+  '/_authenticated/mon/settings/store-availability/': typeof AuthenticatedMonSettingsStoreAvailabilityIndexRoute
   '/_authenticated/mon/settings/store-locations/': typeof AuthenticatedMonSettingsStoreLocationsIndexRoute
   '/_authenticated/mon/settings/storefront/': typeof AuthenticatedMonSettingsStorefrontIndexRoute
+  '/_authenticated/mon/settings/subscription/': typeof AuthenticatedMonSettingsSubscriptionIndexRoute
   '/_authenticated/mon/settings/system/': typeof AuthenticatedMonSettingsSystemIndexRoute
   '/_authenticated/mon/settings/tracking/': typeof AuthenticatedMonSettingsTrackingIndexRoute
+  '/_authenticated/op/channels/messaging/': typeof AuthenticatedOpChannelsMessagingIndexRoute
+  '/_authenticated/op/channels/phone/': typeof AuthenticatedOpChannelsPhoneIndexRoute
+  '/_authenticated/op/channels/pos/': typeof AuthenticatedOpChannelsPosIndexRoute
+  '/_authenticated/op/channels/stores/': typeof AuthenticatedOpChannelsStoresIndexRoute
+  '/_authenticated/op/channels/website/': typeof AuthenticatedOpChannelsWebsiteIndexRoute
   '/_authenticated/op/dispatch/duplicate-review/': typeof AuthenticatedOpDispatchDuplicateReviewIndexRoute
   '/_authenticated/op/inventory/physical/': typeof AuthenticatedOpInventoryPhysicalIndexRoute
   '/_authenticated/op/marketing/ad-accounts/': typeof AuthenticatedOpMarketingAdAccountsIndexRoute
@@ -1806,7 +1999,10 @@ export interface FileRoutesById {
   '/_authenticated/op/print/bulk/': typeof AuthenticatedOpPrintBulkIndexRoute
   '/_authenticated/op/print/price-labels/': typeof AuthenticatedOpPrintPriceLabelsIndexRoute
   '/_authenticated/op/settings/personal/': typeof AuthenticatedOpSettingsPersonalIndexRoute
+  '/_authenticated/op/channels/stores/$id/import': typeof AuthenticatedOpChannelsStoresIdImportRoute
   '/_authenticated/op/orders/incomplete-leads/$id/convert': typeof AuthenticatedOpOrdersIncompleteLeadsIdConvertRoute
+  '/_authenticated/op/channels/stores/$id/': typeof AuthenticatedOpChannelsStoresIdIndexRoute
+  '/_authenticated/op/channels/stores/new/': typeof AuthenticatedOpChannelsStoresNewIndexRoute
   '/_authenticated/op/marketing/ad-accounts/manage/': typeof AuthenticatedOpMarketingAdAccountsManageIndexRoute
 }
 export interface FileRouteTypes {
@@ -1814,7 +2010,7 @@ export interface FileRouteTypes {
   fullPaths:
     | '/'
     | '/forgot-password'
-    | '/otp'
+    | '/reset-password'
     | '/sign-in'
     | '/sign-in-2'
     | '/sign-up'
@@ -1823,8 +2019,7 @@ export interface FileRouteTypes {
     | '/404'
     | '/500'
     | '/503'
-    | '/license-denied'
-    | '/license/activate'
+    | '/feature-unavailable'
     | '/mon/settings'
     | '/op/print'
     | '/op/settings'
@@ -1838,8 +2033,14 @@ export interface FileRouteTypes {
     | '/hr/presets'
     | '/hr/settings'
     | '/hr/shifts'
+    | '/inbox/'
+    | '/inbox/auto-replies'
+    | '/inbox/channels'
+    | '/inbox/performance'
+    | '/inbox/saved-replies'
     | '/mon/blocking-settings'
     | '/mon/overview'
+    | '/mon/subscription'
     | '/op/my-profile'
     | '/op/overview'
     | '/mon/'
@@ -1856,7 +2057,6 @@ export interface FileRouteTypes {
     | '/mon/analytics/inventory'
     | '/mon/analytics/marketing'
     | '/mon/analytics/sales'
-    | '/mon/backup/settings'
     | '/mon/users/$id'
     | '/mon/users/create'
     | '/mon/users/presets'
@@ -1869,6 +2069,7 @@ export interface FileRouteTypes {
     | '/op/analytics/overview'
     | '/op/analytics/products'
     | '/op/analytics/sales'
+    | '/op/channels/sync-center'
     | '/op/courier-settlement/$id'
     | '/op/customers/$id'
     | '/op/employees/create'
@@ -1890,6 +2091,7 @@ export interface FileRouteTypes {
     | '/op/orders/$id'
     | '/op/orders/create'
     | '/op/products/$id'
+    | '/op/products/store-availability'
     | '/op/returns/$id'
     | '/op/support-enquiries/$id'
     | '/hr/careers/'
@@ -1898,7 +2100,6 @@ export interface FileRouteTypes {
     | '/hr/users/'
     | '/mon/activity-logs/'
     | '/mon/analytics/'
-    | '/mon/backup/'
     | '/mon/help-center/'
     | '/mon/notifications/'
     | '/mon/pages/'
@@ -1911,6 +2112,7 @@ export interface FileRouteTypes {
     | '/op/brands/'
     | '/op/campaigns/'
     | '/op/categories/'
+    | '/op/channels/'
     | '/op/chats/'
     | '/op/combos/'
     | '/op/coupons/'
@@ -1946,6 +2148,7 @@ export interface FileRouteTypes {
     | '/op/tags/'
     | '/op/tasks/'
     | '/op/transactions/'
+    | '/op/channels/stores/$id'
     | '/mon/analytics/products/$id'
     | '/mon/settings/tracking/monitoring'
     | '/op/analytics/products/$id'
@@ -1958,24 +2161,34 @@ export interface FileRouteTypes {
     | '/mon/analytics/products/'
     | '/mon/marketing/catalog/'
     | '/mon/settings/auth/'
+    | '/mon/settings/backup/'
+    | '/mon/settings/billing/'
     | '/mon/settings/branding/'
     | '/mon/settings/courier/'
+    | '/mon/settings/domains/'
     | '/mon/settings/gateways/'
     | '/mon/settings/general/'
     | '/mon/settings/homepage/'
     | '/mon/settings/inventory/'
-    | '/mon/settings/license/'
     | '/mon/settings/menu/'
-    | '/mon/settings/mobile/'
     | '/mon/settings/order-statuses/'
+    | '/mon/settings/plan/'
     | '/mon/settings/price-label/'
     | '/mon/settings/shipping/'
+    | '/mon/settings/sms/'
     | '/mon/settings/smtp/'
     | '/mon/settings/storage/'
+    | '/mon/settings/store-availability/'
     | '/mon/settings/store-locations/'
     | '/mon/settings/storefront/'
+    | '/mon/settings/subscription/'
     | '/mon/settings/system/'
     | '/mon/settings/tracking/'
+    | '/op/channels/messaging/'
+    | '/op/channels/phone/'
+    | '/op/channels/pos/'
+    | '/op/channels/stores/'
+    | '/op/channels/website/'
     | '/op/dispatch/duplicate-review/'
     | '/op/inventory/physical/'
     | '/op/marketing/ad-accounts/'
@@ -1991,12 +2204,15 @@ export interface FileRouteTypes {
     | '/op/print/bulk/'
     | '/op/print/price-labels/'
     | '/op/settings/personal/'
+    | '/op/channels/stores/$id/import'
     | '/op/orders/incomplete-leads/$id/convert'
+    | '/op/channels/stores/$id/'
+    | '/op/channels/stores/new/'
     | '/op/marketing/ad-accounts/manage/'
   fileRoutesByTo: FileRoutesByTo
   to:
     | '/forgot-password'
-    | '/otp'
+    | '/reset-password'
     | '/sign-in'
     | '/sign-in-2'
     | '/sign-up'
@@ -2005,8 +2221,7 @@ export interface FileRouteTypes {
     | '/404'
     | '/500'
     | '/503'
-    | '/license-denied'
-    | '/license/activate'
+    | '/feature-unavailable'
     | '/'
     | '/mon/settings'
     | '/op/print'
@@ -2021,8 +2236,14 @@ export interface FileRouteTypes {
     | '/hr/presets'
     | '/hr/settings'
     | '/hr/shifts'
+    | '/inbox'
+    | '/inbox/auto-replies'
+    | '/inbox/channels'
+    | '/inbox/performance'
+    | '/inbox/saved-replies'
     | '/mon/blocking-settings'
     | '/mon/overview'
+    | '/mon/subscription'
     | '/op/my-profile'
     | '/op/overview'
     | '/mon'
@@ -2039,7 +2260,6 @@ export interface FileRouteTypes {
     | '/mon/analytics/inventory'
     | '/mon/analytics/marketing'
     | '/mon/analytics/sales'
-    | '/mon/backup/settings'
     | '/mon/users/$id'
     | '/mon/users/create'
     | '/mon/users/presets'
@@ -2052,6 +2272,7 @@ export interface FileRouteTypes {
     | '/op/analytics/overview'
     | '/op/analytics/products'
     | '/op/analytics/sales'
+    | '/op/channels/sync-center'
     | '/op/courier-settlement/$id'
     | '/op/customers/$id'
     | '/op/employees/create'
@@ -2073,6 +2294,7 @@ export interface FileRouteTypes {
     | '/op/orders/$id'
     | '/op/orders/create'
     | '/op/products/$id'
+    | '/op/products/store-availability'
     | '/op/returns/$id'
     | '/op/support-enquiries/$id'
     | '/hr/careers'
@@ -2081,7 +2303,6 @@ export interface FileRouteTypes {
     | '/hr/users'
     | '/mon/activity-logs'
     | '/mon/analytics'
-    | '/mon/backup'
     | '/mon/help-center'
     | '/mon/notifications'
     | '/mon/pages'
@@ -2094,6 +2315,7 @@ export interface FileRouteTypes {
     | '/op/brands'
     | '/op/campaigns'
     | '/op/categories'
+    | '/op/channels'
     | '/op/chats'
     | '/op/combos'
     | '/op/coupons'
@@ -2141,24 +2363,34 @@ export interface FileRouteTypes {
     | '/mon/analytics/products'
     | '/mon/marketing/catalog'
     | '/mon/settings/auth'
+    | '/mon/settings/backup'
+    | '/mon/settings/billing'
     | '/mon/settings/branding'
     | '/mon/settings/courier'
+    | '/mon/settings/domains'
     | '/mon/settings/gateways'
     | '/mon/settings/general'
     | '/mon/settings/homepage'
     | '/mon/settings/inventory'
-    | '/mon/settings/license'
     | '/mon/settings/menu'
-    | '/mon/settings/mobile'
     | '/mon/settings/order-statuses'
+    | '/mon/settings/plan'
     | '/mon/settings/price-label'
     | '/mon/settings/shipping'
+    | '/mon/settings/sms'
     | '/mon/settings/smtp'
     | '/mon/settings/storage'
+    | '/mon/settings/store-availability'
     | '/mon/settings/store-locations'
     | '/mon/settings/storefront'
+    | '/mon/settings/subscription'
     | '/mon/settings/system'
     | '/mon/settings/tracking'
+    | '/op/channels/messaging'
+    | '/op/channels/phone'
+    | '/op/channels/pos'
+    | '/op/channels/stores'
+    | '/op/channels/website'
     | '/op/dispatch/duplicate-review'
     | '/op/inventory/physical'
     | '/op/marketing/ad-accounts'
@@ -2174,13 +2406,16 @@ export interface FileRouteTypes {
     | '/op/print/bulk'
     | '/op/print/price-labels'
     | '/op/settings/personal'
+    | '/op/channels/stores/$id/import'
     | '/op/orders/incomplete-leads/$id/convert'
+    | '/op/channels/stores/$id'
+    | '/op/channels/stores/new'
     | '/op/marketing/ad-accounts/manage'
   id:
     | '__root__'
     | '/_authenticated'
     | '/(auth)/forgot-password'
-    | '/(auth)/otp'
+    | '/(auth)/reset-password'
     | '/(auth)/sign-in'
     | '/(auth)/sign-in-2'
     | '/(auth)/sign-up'
@@ -2189,8 +2424,7 @@ export interface FileRouteTypes {
     | '/(errors)/404'
     | '/(errors)/500'
     | '/(errors)/503'
-    | '/(errors)/license-denied'
-    | '/license/activate'
+    | '/(errors)/feature-unavailable'
     | '/_authenticated/'
     | '/_authenticated/mon/settings'
     | '/_authenticated/op/print'
@@ -2205,8 +2439,14 @@ export interface FileRouteTypes {
     | '/_authenticated/hr/presets'
     | '/_authenticated/hr/settings'
     | '/_authenticated/hr/shifts'
+    | '/_authenticated/inbox/'
+    | '/_authenticated/inbox/auto-replies'
+    | '/_authenticated/inbox/channels'
+    | '/_authenticated/inbox/performance'
+    | '/_authenticated/inbox/saved-replies'
     | '/_authenticated/mon/blocking-settings'
     | '/_authenticated/mon/overview'
+    | '/_authenticated/mon/subscription'
     | '/_authenticated/op/my-profile'
     | '/_authenticated/op/overview'
     | '/_authenticated/mon/'
@@ -2223,7 +2463,6 @@ export interface FileRouteTypes {
     | '/_authenticated/mon/analytics/inventory'
     | '/_authenticated/mon/analytics/marketing'
     | '/_authenticated/mon/analytics/sales'
-    | '/_authenticated/mon/backup/settings'
     | '/_authenticated/mon/users/$id'
     | '/_authenticated/mon/users/create'
     | '/_authenticated/mon/users/presets'
@@ -2236,6 +2475,7 @@ export interface FileRouteTypes {
     | '/_authenticated/op/analytics/overview'
     | '/_authenticated/op/analytics/products'
     | '/_authenticated/op/analytics/sales'
+    | '/_authenticated/op/channels/sync-center'
     | '/_authenticated/op/courier-settlement/$id'
     | '/_authenticated/op/customers/$id'
     | '/_authenticated/op/employees/create'
@@ -2257,6 +2497,7 @@ export interface FileRouteTypes {
     | '/_authenticated/op/orders/$id'
     | '/_authenticated/op/orders/create'
     | '/_authenticated/op/products/$id'
+    | '/_authenticated/op/products/store-availability'
     | '/_authenticated/op/returns/$id'
     | '/_authenticated/op/support-enquiries/$id'
     | '/_authenticated/hr/careers/'
@@ -2265,7 +2506,6 @@ export interface FileRouteTypes {
     | '/_authenticated/hr/users/'
     | '/_authenticated/mon/activity-logs/'
     | '/_authenticated/mon/analytics/'
-    | '/_authenticated/mon/backup/'
     | '/_authenticated/mon/help-center/'
     | '/_authenticated/mon/notifications/'
     | '/_authenticated/mon/pages/'
@@ -2278,6 +2518,7 @@ export interface FileRouteTypes {
     | '/_authenticated/op/brands/'
     | '/_authenticated/op/campaigns/'
     | '/_authenticated/op/categories/'
+    | '/_authenticated/op/channels/'
     | '/_authenticated/op/chats/'
     | '/_authenticated/op/combos/'
     | '/_authenticated/op/coupons/'
@@ -2313,6 +2554,7 @@ export interface FileRouteTypes {
     | '/_authenticated/op/tags/'
     | '/_authenticated/op/tasks/'
     | '/_authenticated/op/transactions/'
+    | '/_authenticated/op/channels/stores/$id'
     | '/_authenticated/mon/analytics/products/$id'
     | '/_authenticated/mon/settings/tracking/monitoring'
     | '/_authenticated/op/analytics/products/$id'
@@ -2325,24 +2567,34 @@ export interface FileRouteTypes {
     | '/_authenticated/mon/analytics/products/'
     | '/_authenticated/mon/marketing/catalog/'
     | '/_authenticated/mon/settings/auth/'
+    | '/_authenticated/mon/settings/backup/'
+    | '/_authenticated/mon/settings/billing/'
     | '/_authenticated/mon/settings/branding/'
     | '/_authenticated/mon/settings/courier/'
+    | '/_authenticated/mon/settings/domains/'
     | '/_authenticated/mon/settings/gateways/'
     | '/_authenticated/mon/settings/general/'
     | '/_authenticated/mon/settings/homepage/'
     | '/_authenticated/mon/settings/inventory/'
-    | '/_authenticated/mon/settings/license/'
     | '/_authenticated/mon/settings/menu/'
-    | '/_authenticated/mon/settings/mobile/'
     | '/_authenticated/mon/settings/order-statuses/'
+    | '/_authenticated/mon/settings/plan/'
     | '/_authenticated/mon/settings/price-label/'
     | '/_authenticated/mon/settings/shipping/'
+    | '/_authenticated/mon/settings/sms/'
     | '/_authenticated/mon/settings/smtp/'
     | '/_authenticated/mon/settings/storage/'
+    | '/_authenticated/mon/settings/store-availability/'
     | '/_authenticated/mon/settings/store-locations/'
     | '/_authenticated/mon/settings/storefront/'
+    | '/_authenticated/mon/settings/subscription/'
     | '/_authenticated/mon/settings/system/'
     | '/_authenticated/mon/settings/tracking/'
+    | '/_authenticated/op/channels/messaging/'
+    | '/_authenticated/op/channels/phone/'
+    | '/_authenticated/op/channels/pos/'
+    | '/_authenticated/op/channels/stores/'
+    | '/_authenticated/op/channels/website/'
     | '/_authenticated/op/dispatch/duplicate-review/'
     | '/_authenticated/op/inventory/physical/'
     | '/_authenticated/op/marketing/ad-accounts/'
@@ -2358,14 +2610,17 @@ export interface FileRouteTypes {
     | '/_authenticated/op/print/bulk/'
     | '/_authenticated/op/print/price-labels/'
     | '/_authenticated/op/settings/personal/'
+    | '/_authenticated/op/channels/stores/$id/import'
     | '/_authenticated/op/orders/incomplete-leads/$id/convert'
+    | '/_authenticated/op/channels/stores/$id/'
+    | '/_authenticated/op/channels/stores/new/'
     | '/_authenticated/op/marketing/ad-accounts/manage/'
   fileRoutesById: FileRoutesById
 }
 export interface RootRouteChildren {
   AuthenticatedRouteRoute: typeof AuthenticatedRouteRouteWithChildren
   authForgotPasswordRoute: typeof authForgotPasswordRoute
-  authOtpRoute: typeof authOtpRoute
+  authResetPasswordRoute: typeof authResetPasswordRoute
   authSignInRoute: typeof authSignInRoute
   authSignIn2Route: typeof authSignIn2Route
   authSignUpRoute: typeof authSignUpRoute
@@ -2374,8 +2629,7 @@ export interface RootRouteChildren {
   errors404Route: typeof errors404Route
   errors500Route: typeof errors500Route
   errors503Route: typeof errors503Route
-  errorsLicenseDeniedRoute: typeof errorsLicenseDeniedRoute
-  LicenseActivateRoute: typeof LicenseActivateRoute
+  errorsFeatureUnavailableRoute: typeof errorsFeatureUnavailableRoute
 }
 
 declare module '@tanstack/react-router' {
@@ -2394,11 +2648,11 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof authForgotPasswordRouteImport
       parentRoute: typeof rootRouteImport
     }
-    '/(auth)/otp': {
-      id: '/(auth)/otp'
-      path: '/otp'
-      fullPath: '/otp'
-      preLoaderRoute: typeof authOtpRouteImport
+    '/(auth)/reset-password': {
+      id: '/(auth)/reset-password'
+      path: '/reset-password'
+      fullPath: '/reset-password'
+      preLoaderRoute: typeof authResetPasswordRouteImport
       parentRoute: typeof rootRouteImport
     }
     '/(auth)/sign-in': {
@@ -2457,11 +2711,11 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof errors503RouteImport
       parentRoute: typeof rootRouteImport
     }
-    '/(errors)/license-denied': {
-      id: '/(errors)/license-denied'
-      path: '/license-denied'
-      fullPath: '/license-denied'
-      preLoaderRoute: typeof errorsLicenseDeniedRouteImport
+    '/(errors)/feature-unavailable': {
+      id: '/(errors)/feature-unavailable'
+      path: '/feature-unavailable'
+      fullPath: '/feature-unavailable'
+      preLoaderRoute: typeof errorsFeatureUnavailableRouteImport
       parentRoute: typeof rootRouteImport
     }
     '/_authenticated/': {
@@ -2470,13 +2724,6 @@ declare module '@tanstack/react-router' {
       fullPath: '/'
       preLoaderRoute: typeof AuthenticatedIndexRouteImport
       parentRoute: typeof AuthenticatedRouteRoute
-    }
-    '/license/activate': {
-      id: '/license/activate'
-      path: '/license/activate'
-      fullPath: '/license/activate'
-      preLoaderRoute: typeof LicenseActivateRouteImport
-      parentRoute: typeof rootRouteImport
     }
     '/_authenticated/errors/$error': {
       id: '/_authenticated/errors/$error'
@@ -2548,6 +2795,41 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof AuthenticatedHrShiftsRouteImport
       parentRoute: typeof AuthenticatedRouteRoute
     }
+    '/_authenticated/inbox/': {
+      id: '/_authenticated/inbox/'
+      path: '/inbox'
+      fullPath: '/inbox/'
+      preLoaderRoute: typeof AuthenticatedInboxIndexRouteImport
+      parentRoute: typeof AuthenticatedRouteRoute
+    }
+    '/_authenticated/inbox/auto-replies': {
+      id: '/_authenticated/inbox/auto-replies'
+      path: '/inbox/auto-replies'
+      fullPath: '/inbox/auto-replies'
+      preLoaderRoute: typeof AuthenticatedInboxAutoRepliesRouteImport
+      parentRoute: typeof AuthenticatedRouteRoute
+    }
+    '/_authenticated/inbox/channels': {
+      id: '/_authenticated/inbox/channels'
+      path: '/inbox/channels'
+      fullPath: '/inbox/channels'
+      preLoaderRoute: typeof AuthenticatedInboxChannelsRouteImport
+      parentRoute: typeof AuthenticatedRouteRoute
+    }
+    '/_authenticated/inbox/performance': {
+      id: '/_authenticated/inbox/performance'
+      path: '/inbox/performance'
+      fullPath: '/inbox/performance'
+      preLoaderRoute: typeof AuthenticatedInboxPerformanceRouteImport
+      parentRoute: typeof AuthenticatedRouteRoute
+    }
+    '/_authenticated/inbox/saved-replies': {
+      id: '/_authenticated/inbox/saved-replies'
+      path: '/inbox/saved-replies'
+      fullPath: '/inbox/saved-replies'
+      preLoaderRoute: typeof AuthenticatedInboxSavedRepliesRouteImport
+      parentRoute: typeof AuthenticatedRouteRoute
+    }
     '/_authenticated/mon/': {
       id: '/_authenticated/mon/'
       path: '/mon'
@@ -2574,6 +2856,13 @@ declare module '@tanstack/react-router' {
       path: '/mon/settings'
       fullPath: '/mon/settings'
       preLoaderRoute: typeof AuthenticatedMonSettingsRouteRouteImport
+      parentRoute: typeof AuthenticatedRouteRoute
+    }
+    '/_authenticated/mon/subscription': {
+      id: '/_authenticated/mon/subscription'
+      path: '/mon/subscription'
+      fullPath: '/mon/subscription'
+      preLoaderRoute: typeof AuthenticatedMonSubscriptionRouteImport
       parentRoute: typeof AuthenticatedRouteRoute
     }
     '/_authenticated/op/': {
@@ -2735,20 +3024,6 @@ declare module '@tanstack/react-router' {
       path: '/mon/analytics/sales'
       fullPath: '/mon/analytics/sales'
       preLoaderRoute: typeof AuthenticatedMonAnalyticsSalesRouteImport
-      parentRoute: typeof AuthenticatedRouteRoute
-    }
-    '/_authenticated/mon/backup/': {
-      id: '/_authenticated/mon/backup/'
-      path: '/mon/backup'
-      fullPath: '/mon/backup/'
-      preLoaderRoute: typeof AuthenticatedMonBackupIndexRouteImport
-      parentRoute: typeof AuthenticatedRouteRoute
-    }
-    '/_authenticated/mon/backup/settings': {
-      id: '/_authenticated/mon/backup/settings'
-      path: '/mon/backup/settings'
-      fullPath: '/mon/backup/settings'
-      preLoaderRoute: typeof AuthenticatedMonBackupSettingsRouteImport
       parentRoute: typeof AuthenticatedRouteRoute
     }
     '/_authenticated/mon/help-center/': {
@@ -2917,6 +3192,20 @@ declare module '@tanstack/react-router' {
       path: '/op/categories'
       fullPath: '/op/categories/'
       preLoaderRoute: typeof AuthenticatedOpCategoriesIndexRouteImport
+      parentRoute: typeof AuthenticatedRouteRoute
+    }
+    '/_authenticated/op/channels/': {
+      id: '/_authenticated/op/channels/'
+      path: '/op/channels'
+      fullPath: '/op/channels/'
+      preLoaderRoute: typeof AuthenticatedOpChannelsIndexRouteImport
+      parentRoute: typeof AuthenticatedRouteRoute
+    }
+    '/_authenticated/op/channels/sync-center': {
+      id: '/_authenticated/op/channels/sync-center'
+      path: '/op/channels/sync-center'
+      fullPath: '/op/channels/sync-center'
+      preLoaderRoute: typeof AuthenticatedOpChannelsSyncCenterRouteImport
       parentRoute: typeof AuthenticatedRouteRoute
     }
     '/_authenticated/op/chats/': {
@@ -3220,6 +3509,13 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof AuthenticatedOpProductsIdRouteImport
       parentRoute: typeof AuthenticatedRouteRoute
     }
+    '/_authenticated/op/products/store-availability': {
+      id: '/_authenticated/op/products/store-availability'
+      path: '/op/products/store-availability'
+      fullPath: '/op/products/store-availability'
+      preLoaderRoute: typeof AuthenticatedOpProductsStoreAvailabilityRouteImport
+      parentRoute: typeof AuthenticatedRouteRoute
+    }
     '/_authenticated/op/purchases/': {
       id: '/_authenticated/op/purchases/'
       path: '/op/purchases'
@@ -3353,6 +3649,20 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof AuthenticatedMonSettingsAuthIndexRouteImport
       parentRoute: typeof AuthenticatedMonSettingsRouteRoute
     }
+    '/_authenticated/mon/settings/backup/': {
+      id: '/_authenticated/mon/settings/backup/'
+      path: '/backup'
+      fullPath: '/mon/settings/backup/'
+      preLoaderRoute: typeof AuthenticatedMonSettingsBackupIndexRouteImport
+      parentRoute: typeof AuthenticatedMonSettingsRouteRoute
+    }
+    '/_authenticated/mon/settings/billing/': {
+      id: '/_authenticated/mon/settings/billing/'
+      path: '/billing'
+      fullPath: '/mon/settings/billing/'
+      preLoaderRoute: typeof AuthenticatedMonSettingsBillingIndexRouteImport
+      parentRoute: typeof AuthenticatedMonSettingsRouteRoute
+    }
     '/_authenticated/mon/settings/branding/': {
       id: '/_authenticated/mon/settings/branding/'
       path: '/branding'
@@ -3365,6 +3675,13 @@ declare module '@tanstack/react-router' {
       path: '/courier'
       fullPath: '/mon/settings/courier/'
       preLoaderRoute: typeof AuthenticatedMonSettingsCourierIndexRouteImport
+      parentRoute: typeof AuthenticatedMonSettingsRouteRoute
+    }
+    '/_authenticated/mon/settings/domains/': {
+      id: '/_authenticated/mon/settings/domains/'
+      path: '/domains'
+      fullPath: '/mon/settings/domains/'
+      preLoaderRoute: typeof AuthenticatedMonSettingsDomainsIndexRouteImport
       parentRoute: typeof AuthenticatedMonSettingsRouteRoute
     }
     '/_authenticated/mon/settings/gateways/': {
@@ -3395,13 +3712,6 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof AuthenticatedMonSettingsInventoryIndexRouteImport
       parentRoute: typeof AuthenticatedMonSettingsRouteRoute
     }
-    '/_authenticated/mon/settings/license/': {
-      id: '/_authenticated/mon/settings/license/'
-      path: '/license'
-      fullPath: '/mon/settings/license/'
-      preLoaderRoute: typeof AuthenticatedMonSettingsLicenseIndexRouteImport
-      parentRoute: typeof AuthenticatedMonSettingsRouteRoute
-    }
     '/_authenticated/mon/settings/menu/': {
       id: '/_authenticated/mon/settings/menu/'
       path: '/menu'
@@ -3409,18 +3719,18 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof AuthenticatedMonSettingsMenuIndexRouteImport
       parentRoute: typeof AuthenticatedMonSettingsRouteRoute
     }
-    '/_authenticated/mon/settings/mobile/': {
-      id: '/_authenticated/mon/settings/mobile/'
-      path: '/mobile'
-      fullPath: '/mon/settings/mobile/'
-      preLoaderRoute: typeof AuthenticatedMonSettingsMobileIndexRouteImport
-      parentRoute: typeof AuthenticatedMonSettingsRouteRoute
-    }
     '/_authenticated/mon/settings/order-statuses/': {
       id: '/_authenticated/mon/settings/order-statuses/'
       path: '/order-statuses'
       fullPath: '/mon/settings/order-statuses/'
       preLoaderRoute: typeof AuthenticatedMonSettingsOrderStatusesIndexRouteImport
+      parentRoute: typeof AuthenticatedMonSettingsRouteRoute
+    }
+    '/_authenticated/mon/settings/plan/': {
+      id: '/_authenticated/mon/settings/plan/'
+      path: '/plan'
+      fullPath: '/mon/settings/plan/'
+      preLoaderRoute: typeof AuthenticatedMonSettingsPlanIndexRouteImport
       parentRoute: typeof AuthenticatedMonSettingsRouteRoute
     }
     '/_authenticated/mon/settings/price-label/': {
@@ -3437,6 +3747,13 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof AuthenticatedMonSettingsShippingIndexRouteImport
       parentRoute: typeof AuthenticatedMonSettingsRouteRoute
     }
+    '/_authenticated/mon/settings/sms/': {
+      id: '/_authenticated/mon/settings/sms/'
+      path: '/sms'
+      fullPath: '/mon/settings/sms/'
+      preLoaderRoute: typeof AuthenticatedMonSettingsSmsIndexRouteImport
+      parentRoute: typeof AuthenticatedMonSettingsRouteRoute
+    }
     '/_authenticated/mon/settings/smtp/': {
       id: '/_authenticated/mon/settings/smtp/'
       path: '/smtp'
@@ -3451,6 +3768,13 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof AuthenticatedMonSettingsStorageIndexRouteImport
       parentRoute: typeof AuthenticatedMonSettingsRouteRoute
     }
+    '/_authenticated/mon/settings/store-availability/': {
+      id: '/_authenticated/mon/settings/store-availability/'
+      path: '/store-availability'
+      fullPath: '/mon/settings/store-availability/'
+      preLoaderRoute: typeof AuthenticatedMonSettingsStoreAvailabilityIndexRouteImport
+      parentRoute: typeof AuthenticatedMonSettingsRouteRoute
+    }
     '/_authenticated/mon/settings/store-locations/': {
       id: '/_authenticated/mon/settings/store-locations/'
       path: '/store-locations'
@@ -3463,6 +3787,13 @@ declare module '@tanstack/react-router' {
       path: '/storefront'
       fullPath: '/mon/settings/storefront/'
       preLoaderRoute: typeof AuthenticatedMonSettingsStorefrontIndexRouteImport
+      parentRoute: typeof AuthenticatedMonSettingsRouteRoute
+    }
+    '/_authenticated/mon/settings/subscription/': {
+      id: '/_authenticated/mon/settings/subscription/'
+      path: '/subscription'
+      fullPath: '/mon/settings/subscription/'
+      preLoaderRoute: typeof AuthenticatedMonSettingsSubscriptionIndexRouteImport
       parentRoute: typeof AuthenticatedMonSettingsRouteRoute
     }
     '/_authenticated/mon/settings/system/': {
@@ -3492,6 +3823,48 @@ declare module '@tanstack/react-router' {
       fullPath: '/op/analytics/products/$id'
       preLoaderRoute: typeof AuthenticatedOpAnalyticsProductsIdRouteImport
       parentRoute: typeof AuthenticatedOpAnalyticsProductsRoute
+    }
+    '/_authenticated/op/channels/messaging/': {
+      id: '/_authenticated/op/channels/messaging/'
+      path: '/op/channels/messaging'
+      fullPath: '/op/channels/messaging/'
+      preLoaderRoute: typeof AuthenticatedOpChannelsMessagingIndexRouteImport
+      parentRoute: typeof AuthenticatedRouteRoute
+    }
+    '/_authenticated/op/channels/phone/': {
+      id: '/_authenticated/op/channels/phone/'
+      path: '/op/channels/phone'
+      fullPath: '/op/channels/phone/'
+      preLoaderRoute: typeof AuthenticatedOpChannelsPhoneIndexRouteImport
+      parentRoute: typeof AuthenticatedRouteRoute
+    }
+    '/_authenticated/op/channels/pos/': {
+      id: '/_authenticated/op/channels/pos/'
+      path: '/op/channels/pos'
+      fullPath: '/op/channels/pos/'
+      preLoaderRoute: typeof AuthenticatedOpChannelsPosIndexRouteImport
+      parentRoute: typeof AuthenticatedRouteRoute
+    }
+    '/_authenticated/op/channels/stores/': {
+      id: '/_authenticated/op/channels/stores/'
+      path: '/op/channels/stores'
+      fullPath: '/op/channels/stores/'
+      preLoaderRoute: typeof AuthenticatedOpChannelsStoresIndexRouteImport
+      parentRoute: typeof AuthenticatedRouteRoute
+    }
+    '/_authenticated/op/channels/stores/$id': {
+      id: '/_authenticated/op/channels/stores/$id'
+      path: '/op/channels/stores/$id'
+      fullPath: '/op/channels/stores/$id'
+      preLoaderRoute: typeof AuthenticatedOpChannelsStoresIdRouteRouteImport
+      parentRoute: typeof AuthenticatedRouteRoute
+    }
+    '/_authenticated/op/channels/website/': {
+      id: '/_authenticated/op/channels/website/'
+      path: '/op/channels/website'
+      fullPath: '/op/channels/website/'
+      preLoaderRoute: typeof AuthenticatedOpChannelsWebsiteIndexRouteImport
+      parentRoute: typeof AuthenticatedRouteRoute
     }
     '/_authenticated/op/dispatch/duplicate-review/': {
       id: '/_authenticated/op/dispatch/duplicate-review/'
@@ -3640,6 +4013,27 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof AuthenticatedOpSettingsPersonalIndexRouteImport
       parentRoute: typeof AuthenticatedOpSettingsRouteRoute
     }
+    '/_authenticated/op/channels/stores/$id/': {
+      id: '/_authenticated/op/channels/stores/$id/'
+      path: '/'
+      fullPath: '/op/channels/stores/$id/'
+      preLoaderRoute: typeof AuthenticatedOpChannelsStoresIdIndexRouteImport
+      parentRoute: typeof AuthenticatedOpChannelsStoresIdRouteRoute
+    }
+    '/_authenticated/op/channels/stores/$id/import': {
+      id: '/_authenticated/op/channels/stores/$id/import'
+      path: '/import'
+      fullPath: '/op/channels/stores/$id/import'
+      preLoaderRoute: typeof AuthenticatedOpChannelsStoresIdImportRouteImport
+      parentRoute: typeof AuthenticatedOpChannelsStoresIdRouteRoute
+    }
+    '/_authenticated/op/channels/stores/new/': {
+      id: '/_authenticated/op/channels/stores/new/'
+      path: '/op/channels/stores/new'
+      fullPath: '/op/channels/stores/new/'
+      preLoaderRoute: typeof AuthenticatedOpChannelsStoresNewIndexRouteImport
+      parentRoute: typeof AuthenticatedRouteRoute
+    }
     '/_authenticated/op/marketing/ad-accounts/manage/': {
       id: '/_authenticated/op/marketing/ad-accounts/manage/'
       path: '/op/marketing/ad-accounts/manage'
@@ -3660,22 +4054,27 @@ declare module '@tanstack/react-router' {
 interface AuthenticatedMonSettingsRouteRouteChildren {
   AuthenticatedMonSettingsTrackingMonitoringRoute: typeof AuthenticatedMonSettingsTrackingMonitoringRoute
   AuthenticatedMonSettingsAuthIndexRoute: typeof AuthenticatedMonSettingsAuthIndexRoute
+  AuthenticatedMonSettingsBackupIndexRoute: typeof AuthenticatedMonSettingsBackupIndexRoute
+  AuthenticatedMonSettingsBillingIndexRoute: typeof AuthenticatedMonSettingsBillingIndexRoute
   AuthenticatedMonSettingsBrandingIndexRoute: typeof AuthenticatedMonSettingsBrandingIndexRoute
   AuthenticatedMonSettingsCourierIndexRoute: typeof AuthenticatedMonSettingsCourierIndexRoute
+  AuthenticatedMonSettingsDomainsIndexRoute: typeof AuthenticatedMonSettingsDomainsIndexRoute
   AuthenticatedMonSettingsGatewaysIndexRoute: typeof AuthenticatedMonSettingsGatewaysIndexRoute
   AuthenticatedMonSettingsGeneralIndexRoute: typeof AuthenticatedMonSettingsGeneralIndexRoute
   AuthenticatedMonSettingsHomepageIndexRoute: typeof AuthenticatedMonSettingsHomepageIndexRoute
   AuthenticatedMonSettingsInventoryIndexRoute: typeof AuthenticatedMonSettingsInventoryIndexRoute
-  AuthenticatedMonSettingsLicenseIndexRoute: typeof AuthenticatedMonSettingsLicenseIndexRoute
   AuthenticatedMonSettingsMenuIndexRoute: typeof AuthenticatedMonSettingsMenuIndexRoute
-  AuthenticatedMonSettingsMobileIndexRoute: typeof AuthenticatedMonSettingsMobileIndexRoute
   AuthenticatedMonSettingsOrderStatusesIndexRoute: typeof AuthenticatedMonSettingsOrderStatusesIndexRoute
+  AuthenticatedMonSettingsPlanIndexRoute: typeof AuthenticatedMonSettingsPlanIndexRoute
   AuthenticatedMonSettingsPriceLabelIndexRoute: typeof AuthenticatedMonSettingsPriceLabelIndexRoute
   AuthenticatedMonSettingsShippingIndexRoute: typeof AuthenticatedMonSettingsShippingIndexRoute
+  AuthenticatedMonSettingsSmsIndexRoute: typeof AuthenticatedMonSettingsSmsIndexRoute
   AuthenticatedMonSettingsSmtpIndexRoute: typeof AuthenticatedMonSettingsSmtpIndexRoute
   AuthenticatedMonSettingsStorageIndexRoute: typeof AuthenticatedMonSettingsStorageIndexRoute
+  AuthenticatedMonSettingsStoreAvailabilityIndexRoute: typeof AuthenticatedMonSettingsStoreAvailabilityIndexRoute
   AuthenticatedMonSettingsStoreLocationsIndexRoute: typeof AuthenticatedMonSettingsStoreLocationsIndexRoute
   AuthenticatedMonSettingsStorefrontIndexRoute: typeof AuthenticatedMonSettingsStorefrontIndexRoute
+  AuthenticatedMonSettingsSubscriptionIndexRoute: typeof AuthenticatedMonSettingsSubscriptionIndexRoute
   AuthenticatedMonSettingsSystemIndexRoute: typeof AuthenticatedMonSettingsSystemIndexRoute
   AuthenticatedMonSettingsTrackingIndexRoute: typeof AuthenticatedMonSettingsTrackingIndexRoute
 }
@@ -3686,10 +4085,16 @@ const AuthenticatedMonSettingsRouteRouteChildren: AuthenticatedMonSettingsRouteR
       AuthenticatedMonSettingsTrackingMonitoringRoute,
     AuthenticatedMonSettingsAuthIndexRoute:
       AuthenticatedMonSettingsAuthIndexRoute,
+    AuthenticatedMonSettingsBackupIndexRoute:
+      AuthenticatedMonSettingsBackupIndexRoute,
+    AuthenticatedMonSettingsBillingIndexRoute:
+      AuthenticatedMonSettingsBillingIndexRoute,
     AuthenticatedMonSettingsBrandingIndexRoute:
       AuthenticatedMonSettingsBrandingIndexRoute,
     AuthenticatedMonSettingsCourierIndexRoute:
       AuthenticatedMonSettingsCourierIndexRoute,
+    AuthenticatedMonSettingsDomainsIndexRoute:
+      AuthenticatedMonSettingsDomainsIndexRoute,
     AuthenticatedMonSettingsGatewaysIndexRoute:
       AuthenticatedMonSettingsGatewaysIndexRoute,
     AuthenticatedMonSettingsGeneralIndexRoute:
@@ -3698,26 +4103,30 @@ const AuthenticatedMonSettingsRouteRouteChildren: AuthenticatedMonSettingsRouteR
       AuthenticatedMonSettingsHomepageIndexRoute,
     AuthenticatedMonSettingsInventoryIndexRoute:
       AuthenticatedMonSettingsInventoryIndexRoute,
-    AuthenticatedMonSettingsLicenseIndexRoute:
-      AuthenticatedMonSettingsLicenseIndexRoute,
     AuthenticatedMonSettingsMenuIndexRoute:
       AuthenticatedMonSettingsMenuIndexRoute,
-    AuthenticatedMonSettingsMobileIndexRoute:
-      AuthenticatedMonSettingsMobileIndexRoute,
     AuthenticatedMonSettingsOrderStatusesIndexRoute:
       AuthenticatedMonSettingsOrderStatusesIndexRoute,
+    AuthenticatedMonSettingsPlanIndexRoute:
+      AuthenticatedMonSettingsPlanIndexRoute,
     AuthenticatedMonSettingsPriceLabelIndexRoute:
       AuthenticatedMonSettingsPriceLabelIndexRoute,
     AuthenticatedMonSettingsShippingIndexRoute:
       AuthenticatedMonSettingsShippingIndexRoute,
+    AuthenticatedMonSettingsSmsIndexRoute:
+      AuthenticatedMonSettingsSmsIndexRoute,
     AuthenticatedMonSettingsSmtpIndexRoute:
       AuthenticatedMonSettingsSmtpIndexRoute,
     AuthenticatedMonSettingsStorageIndexRoute:
       AuthenticatedMonSettingsStorageIndexRoute,
+    AuthenticatedMonSettingsStoreAvailabilityIndexRoute:
+      AuthenticatedMonSettingsStoreAvailabilityIndexRoute,
     AuthenticatedMonSettingsStoreLocationsIndexRoute:
       AuthenticatedMonSettingsStoreLocationsIndexRoute,
     AuthenticatedMonSettingsStorefrontIndexRoute:
       AuthenticatedMonSettingsStorefrontIndexRoute,
+    AuthenticatedMonSettingsSubscriptionIndexRoute:
+      AuthenticatedMonSettingsSubscriptionIndexRoute,
     AuthenticatedMonSettingsSystemIndexRoute:
       AuthenticatedMonSettingsSystemIndexRoute,
     AuthenticatedMonSettingsTrackingIndexRoute:
@@ -3780,6 +4189,24 @@ const AuthenticatedOpAnalyticsProductsRouteWithChildren =
     AuthenticatedOpAnalyticsProductsRouteChildren,
   )
 
+interface AuthenticatedOpChannelsStoresIdRouteRouteChildren {
+  AuthenticatedOpChannelsStoresIdImportRoute: typeof AuthenticatedOpChannelsStoresIdImportRoute
+  AuthenticatedOpChannelsStoresIdIndexRoute: typeof AuthenticatedOpChannelsStoresIdIndexRoute
+}
+
+const AuthenticatedOpChannelsStoresIdRouteRouteChildren: AuthenticatedOpChannelsStoresIdRouteRouteChildren =
+  {
+    AuthenticatedOpChannelsStoresIdImportRoute:
+      AuthenticatedOpChannelsStoresIdImportRoute,
+    AuthenticatedOpChannelsStoresIdIndexRoute:
+      AuthenticatedOpChannelsStoresIdIndexRoute,
+  }
+
+const AuthenticatedOpChannelsStoresIdRouteRouteWithChildren =
+  AuthenticatedOpChannelsStoresIdRouteRoute._addFileChildren(
+    AuthenticatedOpChannelsStoresIdRouteRouteChildren,
+  )
+
 interface AuthenticatedRouteRouteChildren {
   AuthenticatedIndexRoute: typeof AuthenticatedIndexRoute
   AuthenticatedMonSettingsRouteRoute: typeof AuthenticatedMonSettingsRouteRouteWithChildren
@@ -3795,8 +4222,14 @@ interface AuthenticatedRouteRouteChildren {
   AuthenticatedHrPresetsRoute: typeof AuthenticatedHrPresetsRoute
   AuthenticatedHrSettingsRoute: typeof AuthenticatedHrSettingsRoute
   AuthenticatedHrShiftsRoute: typeof AuthenticatedHrShiftsRoute
+  AuthenticatedInboxIndexRoute: typeof AuthenticatedInboxIndexRoute
+  AuthenticatedInboxAutoRepliesRoute: typeof AuthenticatedInboxAutoRepliesRoute
+  AuthenticatedInboxChannelsRoute: typeof AuthenticatedInboxChannelsRoute
+  AuthenticatedInboxPerformanceRoute: typeof AuthenticatedInboxPerformanceRoute
+  AuthenticatedInboxSavedRepliesRoute: typeof AuthenticatedInboxSavedRepliesRoute
   AuthenticatedMonBlockingSettingsRoute: typeof AuthenticatedMonBlockingSettingsRoute
   AuthenticatedMonOverviewRoute: typeof AuthenticatedMonOverviewRoute
+  AuthenticatedMonSubscriptionRoute: typeof AuthenticatedMonSubscriptionRoute
   AuthenticatedOpMyProfileRoute: typeof AuthenticatedOpMyProfileRoute
   AuthenticatedOpOverviewRoute: typeof AuthenticatedOpOverviewRoute
   AuthenticatedMonIndexRoute: typeof AuthenticatedMonIndexRoute
@@ -3813,7 +4246,6 @@ interface AuthenticatedRouteRouteChildren {
   AuthenticatedMonAnalyticsInventoryRoute: typeof AuthenticatedMonAnalyticsInventoryRoute
   AuthenticatedMonAnalyticsMarketingRoute: typeof AuthenticatedMonAnalyticsMarketingRoute
   AuthenticatedMonAnalyticsSalesRoute: typeof AuthenticatedMonAnalyticsSalesRoute
-  AuthenticatedMonBackupSettingsRoute: typeof AuthenticatedMonBackupSettingsRoute
   AuthenticatedMonUsersIdRoute: typeof AuthenticatedMonUsersIdRoute
   AuthenticatedMonUsersCreateRoute: typeof AuthenticatedMonUsersCreateRoute
   AuthenticatedMonUsersPresetsRoute: typeof AuthenticatedMonUsersPresetsRoute
@@ -3826,6 +4258,7 @@ interface AuthenticatedRouteRouteChildren {
   AuthenticatedOpAnalyticsOverviewRoute: typeof AuthenticatedOpAnalyticsOverviewRoute
   AuthenticatedOpAnalyticsProductsRoute: typeof AuthenticatedOpAnalyticsProductsRouteWithChildren
   AuthenticatedOpAnalyticsSalesRoute: typeof AuthenticatedOpAnalyticsSalesRoute
+  AuthenticatedOpChannelsSyncCenterRoute: typeof AuthenticatedOpChannelsSyncCenterRoute
   AuthenticatedOpCourierSettlementIdRoute: typeof AuthenticatedOpCourierSettlementIdRoute
   AuthenticatedOpCustomersIdRoute: typeof AuthenticatedOpCustomersIdRoute
   AuthenticatedOpEmployeesCreateRoute: typeof AuthenticatedOpEmployeesCreateRoute
@@ -3847,6 +4280,7 @@ interface AuthenticatedRouteRouteChildren {
   AuthenticatedOpOrdersIdRoute: typeof AuthenticatedOpOrdersIdRoute
   AuthenticatedOpOrdersCreateRoute: typeof AuthenticatedOpOrdersCreateRoute
   AuthenticatedOpProductsIdRoute: typeof AuthenticatedOpProductsIdRoute
+  AuthenticatedOpProductsStoreAvailabilityRoute: typeof AuthenticatedOpProductsStoreAvailabilityRoute
   AuthenticatedOpReturnsIdRoute: typeof AuthenticatedOpReturnsIdRoute
   AuthenticatedOpSupportEnquiriesIdRoute: typeof AuthenticatedOpSupportEnquiriesIdRoute
   AuthenticatedHrCareersIndexRoute: typeof AuthenticatedHrCareersIndexRoute
@@ -3855,7 +4289,6 @@ interface AuthenticatedRouteRouteChildren {
   AuthenticatedHrUsersIndexRoute: typeof AuthenticatedHrUsersIndexRoute
   AuthenticatedMonActivityLogsIndexRoute: typeof AuthenticatedMonActivityLogsIndexRoute
   AuthenticatedMonAnalyticsIndexRoute: typeof AuthenticatedMonAnalyticsIndexRoute
-  AuthenticatedMonBackupIndexRoute: typeof AuthenticatedMonBackupIndexRoute
   AuthenticatedMonHelpCenterIndexRoute: typeof AuthenticatedMonHelpCenterIndexRoute
   AuthenticatedMonNotificationsIndexRoute: typeof AuthenticatedMonNotificationsIndexRoute
   AuthenticatedMonPagesIndexRoute: typeof AuthenticatedMonPagesIndexRoute
@@ -3868,6 +4301,7 @@ interface AuthenticatedRouteRouteChildren {
   AuthenticatedOpBrandsIndexRoute: typeof AuthenticatedOpBrandsIndexRoute
   AuthenticatedOpCampaignsIndexRoute: typeof AuthenticatedOpCampaignsIndexRoute
   AuthenticatedOpCategoriesIndexRoute: typeof AuthenticatedOpCategoriesIndexRoute
+  AuthenticatedOpChannelsIndexRoute: typeof AuthenticatedOpChannelsIndexRoute
   AuthenticatedOpChatsIndexRoute: typeof AuthenticatedOpChatsIndexRoute
   AuthenticatedOpCombosIndexRoute: typeof AuthenticatedOpCombosIndexRoute
   AuthenticatedOpCouponsIndexRoute: typeof AuthenticatedOpCouponsIndexRoute
@@ -3903,6 +4337,7 @@ interface AuthenticatedRouteRouteChildren {
   AuthenticatedOpTagsIndexRoute: typeof AuthenticatedOpTagsIndexRoute
   AuthenticatedOpTasksIndexRoute: typeof AuthenticatedOpTasksIndexRoute
   AuthenticatedOpTransactionsIndexRoute: typeof AuthenticatedOpTransactionsIndexRoute
+  AuthenticatedOpChannelsStoresIdRouteRoute: typeof AuthenticatedOpChannelsStoresIdRouteRouteWithChildren
   AuthenticatedMonAnalyticsProductsIdRoute: typeof AuthenticatedMonAnalyticsProductsIdRoute
   AuthenticatedOpInventoryPhysicalReservationsRoute: typeof AuthenticatedOpInventoryPhysicalReservationsRoute
   AuthenticatedOpMarketingCampaignsIdRoute: typeof AuthenticatedOpMarketingCampaignsIdRoute
@@ -3910,6 +4345,11 @@ interface AuthenticatedRouteRouteChildren {
   AuthenticatedOpOrdersIdExchangeRoute: typeof AuthenticatedOpOrdersIdExchangeRoute
   AuthenticatedMonAnalyticsProductsIndexRoute: typeof AuthenticatedMonAnalyticsProductsIndexRoute
   AuthenticatedMonMarketingCatalogIndexRoute: typeof AuthenticatedMonMarketingCatalogIndexRoute
+  AuthenticatedOpChannelsMessagingIndexRoute: typeof AuthenticatedOpChannelsMessagingIndexRoute
+  AuthenticatedOpChannelsPhoneIndexRoute: typeof AuthenticatedOpChannelsPhoneIndexRoute
+  AuthenticatedOpChannelsPosIndexRoute: typeof AuthenticatedOpChannelsPosIndexRoute
+  AuthenticatedOpChannelsStoresIndexRoute: typeof AuthenticatedOpChannelsStoresIndexRoute
+  AuthenticatedOpChannelsWebsiteIndexRoute: typeof AuthenticatedOpChannelsWebsiteIndexRoute
   AuthenticatedOpDispatchDuplicateReviewIndexRoute: typeof AuthenticatedOpDispatchDuplicateReviewIndexRoute
   AuthenticatedOpInventoryPhysicalIndexRoute: typeof AuthenticatedOpInventoryPhysicalIndexRoute
   AuthenticatedOpMarketingAdAccountsIndexRoute: typeof AuthenticatedOpMarketingAdAccountsIndexRoute
@@ -3923,6 +4363,7 @@ interface AuthenticatedRouteRouteChildren {
   AuthenticatedOpMarketingSpendSnapshotsIndexRoute: typeof AuthenticatedOpMarketingSpendSnapshotsIndexRoute
   AuthenticatedOpOrdersIncompleteLeadsIndexRoute: typeof AuthenticatedOpOrdersIncompleteLeadsIndexRoute
   AuthenticatedOpOrdersIncompleteLeadsIdConvertRoute: typeof AuthenticatedOpOrdersIncompleteLeadsIdConvertRoute
+  AuthenticatedOpChannelsStoresNewIndexRoute: typeof AuthenticatedOpChannelsStoresNewIndexRoute
   AuthenticatedOpMarketingAdAccountsManageIndexRoute: typeof AuthenticatedOpMarketingAdAccountsManageIndexRoute
 }
 
@@ -3943,8 +4384,14 @@ const AuthenticatedRouteRouteChildren: AuthenticatedRouteRouteChildren = {
   AuthenticatedHrPresetsRoute: AuthenticatedHrPresetsRoute,
   AuthenticatedHrSettingsRoute: AuthenticatedHrSettingsRoute,
   AuthenticatedHrShiftsRoute: AuthenticatedHrShiftsRoute,
+  AuthenticatedInboxIndexRoute: AuthenticatedInboxIndexRoute,
+  AuthenticatedInboxAutoRepliesRoute: AuthenticatedInboxAutoRepliesRoute,
+  AuthenticatedInboxChannelsRoute: AuthenticatedInboxChannelsRoute,
+  AuthenticatedInboxPerformanceRoute: AuthenticatedInboxPerformanceRoute,
+  AuthenticatedInboxSavedRepliesRoute: AuthenticatedInboxSavedRepliesRoute,
   AuthenticatedMonBlockingSettingsRoute: AuthenticatedMonBlockingSettingsRoute,
   AuthenticatedMonOverviewRoute: AuthenticatedMonOverviewRoute,
+  AuthenticatedMonSubscriptionRoute: AuthenticatedMonSubscriptionRoute,
   AuthenticatedOpMyProfileRoute: AuthenticatedOpMyProfileRoute,
   AuthenticatedOpOverviewRoute: AuthenticatedOpOverviewRoute,
   AuthenticatedMonIndexRoute: AuthenticatedMonIndexRoute,
@@ -3968,7 +4415,6 @@ const AuthenticatedRouteRouteChildren: AuthenticatedRouteRouteChildren = {
   AuthenticatedMonAnalyticsMarketingRoute:
     AuthenticatedMonAnalyticsMarketingRoute,
   AuthenticatedMonAnalyticsSalesRoute: AuthenticatedMonAnalyticsSalesRoute,
-  AuthenticatedMonBackupSettingsRoute: AuthenticatedMonBackupSettingsRoute,
   AuthenticatedMonUsersIdRoute: AuthenticatedMonUsersIdRoute,
   AuthenticatedMonUsersCreateRoute: AuthenticatedMonUsersCreateRoute,
   AuthenticatedMonUsersPresetsRoute: AuthenticatedMonUsersPresetsRoute,
@@ -3986,6 +4432,8 @@ const AuthenticatedRouteRouteChildren: AuthenticatedRouteRouteChildren = {
   AuthenticatedOpAnalyticsProductsRoute:
     AuthenticatedOpAnalyticsProductsRouteWithChildren,
   AuthenticatedOpAnalyticsSalesRoute: AuthenticatedOpAnalyticsSalesRoute,
+  AuthenticatedOpChannelsSyncCenterRoute:
+    AuthenticatedOpChannelsSyncCenterRoute,
   AuthenticatedOpCourierSettlementIdRoute:
     AuthenticatedOpCourierSettlementIdRoute,
   AuthenticatedOpCustomersIdRoute: AuthenticatedOpCustomersIdRoute,
@@ -4017,6 +4465,8 @@ const AuthenticatedRouteRouteChildren: AuthenticatedRouteRouteChildren = {
   AuthenticatedOpOrdersIdRoute: AuthenticatedOpOrdersIdRoute,
   AuthenticatedOpOrdersCreateRoute: AuthenticatedOpOrdersCreateRoute,
   AuthenticatedOpProductsIdRoute: AuthenticatedOpProductsIdRoute,
+  AuthenticatedOpProductsStoreAvailabilityRoute:
+    AuthenticatedOpProductsStoreAvailabilityRoute,
   AuthenticatedOpReturnsIdRoute: AuthenticatedOpReturnsIdRoute,
   AuthenticatedOpSupportEnquiriesIdRoute:
     AuthenticatedOpSupportEnquiriesIdRoute,
@@ -4027,7 +4477,6 @@ const AuthenticatedRouteRouteChildren: AuthenticatedRouteRouteChildren = {
   AuthenticatedMonActivityLogsIndexRoute:
     AuthenticatedMonActivityLogsIndexRoute,
   AuthenticatedMonAnalyticsIndexRoute: AuthenticatedMonAnalyticsIndexRoute,
-  AuthenticatedMonBackupIndexRoute: AuthenticatedMonBackupIndexRoute,
   AuthenticatedMonHelpCenterIndexRoute: AuthenticatedMonHelpCenterIndexRoute,
   AuthenticatedMonNotificationsIndexRoute:
     AuthenticatedMonNotificationsIndexRoute,
@@ -4041,6 +4490,7 @@ const AuthenticatedRouteRouteChildren: AuthenticatedRouteRouteChildren = {
   AuthenticatedOpBrandsIndexRoute: AuthenticatedOpBrandsIndexRoute,
   AuthenticatedOpCampaignsIndexRoute: AuthenticatedOpCampaignsIndexRoute,
   AuthenticatedOpCategoriesIndexRoute: AuthenticatedOpCategoriesIndexRoute,
+  AuthenticatedOpChannelsIndexRoute: AuthenticatedOpChannelsIndexRoute,
   AuthenticatedOpChatsIndexRoute: AuthenticatedOpChatsIndexRoute,
   AuthenticatedOpCombosIndexRoute: AuthenticatedOpCombosIndexRoute,
   AuthenticatedOpCouponsIndexRoute: AuthenticatedOpCouponsIndexRoute,
@@ -4080,6 +4530,8 @@ const AuthenticatedRouteRouteChildren: AuthenticatedRouteRouteChildren = {
   AuthenticatedOpTagsIndexRoute: AuthenticatedOpTagsIndexRoute,
   AuthenticatedOpTasksIndexRoute: AuthenticatedOpTasksIndexRoute,
   AuthenticatedOpTransactionsIndexRoute: AuthenticatedOpTransactionsIndexRoute,
+  AuthenticatedOpChannelsStoresIdRouteRoute:
+    AuthenticatedOpChannelsStoresIdRouteRouteWithChildren,
   AuthenticatedMonAnalyticsProductsIdRoute:
     AuthenticatedMonAnalyticsProductsIdRoute,
   AuthenticatedOpInventoryPhysicalReservationsRoute:
@@ -4092,6 +4544,15 @@ const AuthenticatedRouteRouteChildren: AuthenticatedRouteRouteChildren = {
     AuthenticatedMonAnalyticsProductsIndexRoute,
   AuthenticatedMonMarketingCatalogIndexRoute:
     AuthenticatedMonMarketingCatalogIndexRoute,
+  AuthenticatedOpChannelsMessagingIndexRoute:
+    AuthenticatedOpChannelsMessagingIndexRoute,
+  AuthenticatedOpChannelsPhoneIndexRoute:
+    AuthenticatedOpChannelsPhoneIndexRoute,
+  AuthenticatedOpChannelsPosIndexRoute: AuthenticatedOpChannelsPosIndexRoute,
+  AuthenticatedOpChannelsStoresIndexRoute:
+    AuthenticatedOpChannelsStoresIndexRoute,
+  AuthenticatedOpChannelsWebsiteIndexRoute:
+    AuthenticatedOpChannelsWebsiteIndexRoute,
   AuthenticatedOpDispatchDuplicateReviewIndexRoute:
     AuthenticatedOpDispatchDuplicateReviewIndexRoute,
   AuthenticatedOpInventoryPhysicalIndexRoute:
@@ -4118,6 +4579,8 @@ const AuthenticatedRouteRouteChildren: AuthenticatedRouteRouteChildren = {
     AuthenticatedOpOrdersIncompleteLeadsIndexRoute,
   AuthenticatedOpOrdersIncompleteLeadsIdConvertRoute:
     AuthenticatedOpOrdersIncompleteLeadsIdConvertRoute,
+  AuthenticatedOpChannelsStoresNewIndexRoute:
+    AuthenticatedOpChannelsStoresNewIndexRoute,
   AuthenticatedOpMarketingAdAccountsManageIndexRoute:
     AuthenticatedOpMarketingAdAccountsManageIndexRoute,
 }
@@ -4128,7 +4591,7 @@ const AuthenticatedRouteRouteWithChildren =
 const rootRouteChildren: RootRouteChildren = {
   AuthenticatedRouteRoute: AuthenticatedRouteRouteWithChildren,
   authForgotPasswordRoute: authForgotPasswordRoute,
-  authOtpRoute: authOtpRoute,
+  authResetPasswordRoute: authResetPasswordRoute,
   authSignInRoute: authSignInRoute,
   authSignIn2Route: authSignIn2Route,
   authSignUpRoute: authSignUpRoute,
@@ -4137,8 +4600,7 @@ const rootRouteChildren: RootRouteChildren = {
   errors404Route: errors404Route,
   errors500Route: errors500Route,
   errors503Route: errors503Route,
-  errorsLicenseDeniedRoute: errorsLicenseDeniedRoute,
-  LicenseActivateRoute: LicenseActivateRoute,
+  errorsFeatureUnavailableRoute: errorsFeatureUnavailableRoute,
 }
 export const routeTree = rootRouteImport
   ._addFileChildren(rootRouteChildren)

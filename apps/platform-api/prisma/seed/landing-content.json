@@ -1,0 +1,1769 @@
+[
+  {
+    "section": "capabilities",
+    "key": "fragmented",
+    "locale": "bn",
+    "value": {
+      "heading": "আপনার ব্যবসা বাড়ছে। টুলগুলো তাল মেলাতে পারছে না।",
+      "subheading": "",
+      "beforeItems": [
+        "শোরুমে বিক্রি, ওয়েবসাইটে স্টক একই",
+        "প্যাকিংয়ে ভুল সাইজ, রিটার্ন চার্জের ক্ষতি",
+        "৪টি কুরিয়ার প্যানেল, ৪টি পাসওয়ার্ড",
+        "ভুয়া অর্ডারে পিক্সেল ফায়ার, অ্যাড খরচ দ্বিগুণ"
+      ],
+      "afterItems": [
+        "প্রতিটি স্ক্যান ভেরিফাইড",
+        "কাস্টমারের অতীত রেকর্ড স্ক্রিনে",
+        "এক ক্লিকে সব কুরিয়ারে বুকিং",
+        "টিমের প্রতিটি ক্লিকের অডিট ট্রেইল"
+      ]
+    },
+    "sortOrder": 0,
+    "isActive": true
+  },
+  {
+    "section": "capabilities",
+    "key": "packing",
+    "locale": "bn",
+    "value": {
+      "heading": "প্যাকিং টেবিলেই ভুল আটকান।",
+      "subheading": "নিচের বাটনে স্ক্যান করে দেখুন।",
+      "features": [
+        "বারকোড গান বা ফোন ক্যামেরা — দুটোতেই",
+        "ইনভয়েস, স্টিকার, লেবেল — ১ ক্লিকে প্রিন্ট",
+        "প্যাকার কমিশন অটো: ৳১৫",
+        "আইটেম না পেলে এক ক্লিকে হোল্ড"
+      ]
+    },
+    "sortOrder": 1,
+    "isActive": true
+  },
+  {
+    "section": "capabilities",
+    "key": "revenue",
+    "locale": "bn",
+    "value": {
+      "heading": "পার্সেল পাঠানোর আগেই জানুন কাস্টমারের আসল কুরিয়ার অতীত।",
+      "subheading": ""
+    },
+    "sortOrder": 2,
+    "isActive": true
+  },
+  {
+    "section": "capabilities",
+    "key": "logistics",
+    "locale": "bn",
+    "value": {
+      "heading": "এক ক্লিকে সব কুরিয়ারে বুকিং, অটো-ট্র্যাকিং।",
+      "subheading": "Carrybee · Steadfast · Pathao · RedX · Custom API"
+    },
+    "sortOrder": 3,
+    "isActive": true
+  },
+  {
+    "section": "capabilities",
+    "key": "adDefense",
+    "locale": "bn",
+    "value": {
+      "heading": "ফেক অর্ডারে আর পিক্সেল ফায়ার হবে না।",
+      "subheading": "Meta / TikTok CAPI"
+    },
+    "sortOrder": 4,
+    "isActive": true
+  },
+  {
+    "section": "capabilities",
+    "key": "stores",
+    "locale": "bn",
+    "value": {
+      "heading": "একটি প্রোডাক্ট। কোন স্টোরে যাবে, আপনি ঠিক করুন।",
+      "subheading": "সুইচ চেপে দেখুন।",
+      "whyItems": [
+        "একটি সেন্ট্রাল ক্যাটালগ",
+        "চ্যানেলভিত্তিক দাম ও প্রকাশ",
+        "অনলাইনে বিক্রি, শোরুম স্টক আপডেট"
+      ]
+    },
+    "sortOrder": 5,
+    "isActive": true
+  },
+  {
+    "section": "capabilities",
+    "key": "omnichannel",
+    "locale": "bn",
+    "value": {
+      "heading": "র‍্যাক-বিন থেকে শোরুমের এনবিআর ভ্যাট চালান।",
+      "subheading": ""
+    },
+    "sortOrder": 6,
+    "isActive": true
+  },
+  {
+    "section": "capabilities",
+    "key": "finance",
+    "locale": "bn",
+    "value": {
+      "heading": "দিনশেষে পকেটে আসল লাভ কত?",
+      "subheading": "",
+      "paymentsRows": [
+        "bKash / Nagad ম্যানুয়াল TrxID অ্যাপ্রুভাল",
+        "লাইভ bKash API; SSLCommerz আসছে",
+        "ক্যাটাগরি অনুযায়ী খরচ"
+      ]
+    },
+    "sortOrder": 7,
+    "isActive": true
+  },
+  {
+    "section": "capabilities",
+    "key": "team",
+    "locale": "bn",
+    "value": {
+      "heading": "শুধু ব্যবসা নয়, পুরো টিম এক প্ল্যাটফর্মে।",
+      "subheading": "",
+      "features": [
+        "সেলফি/বায়োমেট্রিক হাজিরা",
+        "টেলিসেলস কনফার্ম রেট",
+        "প্যাকিং স্পিড ও এরর রেট",
+        "অটো কমিশন রুল"
+      ]
+    },
+    "sortOrder": 8,
+    "isActive": true
+  },
+  {
+    "section": "capabilities",
+    "key": "infra",
+    "locale": "bn",
+    "value": {
+      "heading": "আপনার ডেটা শুধু আপনার নিয়ন্ত্রণে।",
+      "subheading": "",
+      "features": [
+        "বিল্ট-ইন ল্যান্ডিং পেজ ও ওপেন API",
+        "১–৫ মিনিটে Cloudflare R2 ব্যাকআপ",
+        "Android, iOS ও PWA",
+        "পাবলিক ট্র্যাকিং"
+      ]
+    },
+    "sortOrder": 9,
+    "isActive": true
+  },
+  {
+    "section": "contact",
+    "key": "phone",
+    "locale": "bn",
+    "value": "+880 1894-828290",
+    "sortOrder": 0,
+    "isActive": true
+  },
+  {
+    "section": "contact",
+    "key": "email",
+    "locale": "bn",
+    "value": "sales@ecomate.bd",
+    "sortOrder": 1,
+    "isActive": true
+  },
+  {
+    "section": "contact",
+    "key": "address",
+    "locale": "bn",
+    "value": "লেভেল ৭, এন্টারপ্রাইজ টাওয়ার, গুলশান-২, ঢাকা ১২১২",
+    "sortOrder": 2,
+    "isActive": true
+  },
+  {
+    "section": "contact",
+    "key": "whatsapp",
+    "locale": "bn",
+    "value": "8801894828290",
+    "sortOrder": 3,
+    "isActive": true
+  },
+  {
+    "section": "contact",
+    "key": "messengerUrl",
+    "locale": "bn",
+    "value": "https://m.me/ecomate.bd",
+    "sortOrder": 4,
+    "isActive": true
+  },
+  {
+    "section": "contact",
+    "key": "callNumber",
+    "locale": "bn",
+    "value": "+8801894828290",
+    "sortOrder": 5,
+    "isActive": true
+  },
+  {
+    "section": "faq",
+    "key": "faq-1",
+    "locale": "bn",
+    "value": {
+      "question": "পুরোনো সফটওয়্যার থেকে ডেটা আনতে কত দিন?",
+      "answer": "Free trial শুরু করুন — আপনার বর্তমান system থেকে প্রোডাক্ট, কাস্টমার ও অর্ডার import করতে guided onboarding সাহায্য করে। সময় ডেটার পরিমাণের ওপর নির্ভর করে।"
+    },
+    "sortOrder": 0,
+    "isActive": true
+  },
+  {
+    "section": "faq",
+    "key": "faq-2",
+    "locale": "bn",
+    "value": {
+      "question": "ইন্টারনেট না থাকলে POS-এ বিল কাটা যাবে?",
+      "answer": "সংযোগ না থাকলে POS কীভাবে কাজ করবে তা আপনার setup-এর ওপর নির্ভর করে। Trial-এ নিজের device দিয়ে test করুন, অথবা demo বুক করুন — আমরা আপনার setup confirm করে দেবো।"
+    },
+    "sortOrder": 1,
+    "isActive": true
+  },
+  {
+    "section": "faq",
+    "key": "faq-3",
+    "locale": "bn",
+    "value": {
+      "question": "স্টাফদের কি প্রশিক্ষণ লাগবে?",
+      "answer": "প্যাকার, ক্যাশিয়ার ও অ্যাকাউন্টস — প্রতিটি role-এর জন্য আলাদা screen, তাই যার যা দরকার সে তাই দেখে। Trial workspace-এ আপনার team-এর জন্য guided setup আছে।"
+    },
+    "sortOrder": 2,
+    "isActive": true
+  },
+  {
+    "section": "faq",
+    "key": "faq-4",
+    "locale": "bn",
+    "value": {
+      "question": "নিজস্ব ওয়েবসাইটে কানেক্ট হবে?",
+      "answer": "WooCommerce ও custom store ওপেন API-র মাধ্যমে কানেক্ট করা যায়। Trial শুরু করে নিজের store কানেক্ট করুন, অথবা demo বুক করুন — আমরা আপনার stack confirm করে দেবো।"
+    },
+    "sortOrder": 3,
+    "isActive": true
+  },
+  {
+    "section": "hero",
+    "key": "badge",
+    "locale": "bn",
+    "value": "আধুনিক কমার্স অপারেটিং সিস্টেম",
+    "sortOrder": 0,
+    "isActive": true
+  },
+  {
+    "section": "hero",
+    "key": "headlinePart1",
+    "locale": "bn",
+    "value": "১০টি বিচ্ছিন্ন টুলের ঝামেলা শেষ। ",
+    "sortOrder": 1,
+    "isActive": true
+  },
+  {
+    "section": "hero",
+    "key": "headlineHighlight",
+    "locale": "bn",
+    "value": "একটি সেন্ট্রাল সিস্টেম থেকে চালান।",
+    "sortOrder": 2,
+    "isActive": true
+  },
+  {
+    "section": "hero",
+    "key": "headlinePart2",
+    "locale": "bn",
+    "value": "",
+    "sortOrder": 3,
+    "isActive": true
+  },
+  {
+    "section": "hero",
+    "key": "subtitle",
+    "locale": "bn",
+    "value": "অনলাইন, শোরুম, প্যাকিং, কুরিয়ার, অ্যাড ট্র্যাকিং ও এইচআর — সব এক জায়গায়।",
+    "sortOrder": 4,
+    "isActive": true
+  },
+  {
+    "section": "hero",
+    "key": "primaryCta",
+    "locale": "bn",
+    "value": "Trial শুরু করুন",
+    "sortOrder": 5,
+    "isActive": true
+  },
+  {
+    "section": "hero",
+    "key": "secondaryCta",
+    "locale": "bn",
+    "value": "ওয়ার্কস্পেস দেখুন ↓",
+    "sortOrder": 6,
+    "isActive": true
+  },
+  {
+    "section": "partners",
+    "key": "partner-aranya",
+    "locale": "bn",
+    "value": {
+      "name": "ARANYA"
+    },
+    "sortOrder": 0,
+    "isActive": true
+  },
+  {
+    "section": "partners",
+    "key": "partner-meghna-co",
+    "locale": "bn",
+    "value": {
+      "name": "Meghna&Co"
+    },
+    "sortOrder": 1,
+    "isActive": true
+  },
+  {
+    "section": "partners",
+    "key": "partner-tarango",
+    "locale": "bn",
+    "value": {
+      "name": "TARANGO"
+    },
+    "sortOrder": 2,
+    "isActive": true
+  },
+  {
+    "section": "partners",
+    "key": "partner-shonali",
+    "locale": "bn",
+    "value": {
+      "name": "Shonali"
+    },
+    "sortOrder": 3,
+    "isActive": true
+  },
+  {
+    "section": "partners",
+    "key": "partner-pathik-goods",
+    "locale": "bn",
+    "value": {
+      "name": "Pathik Goods"
+    },
+    "sortOrder": 4,
+    "isActive": true
+  },
+  {
+    "section": "testimonials",
+    "key": "story-aranya-apparel",
+    "locale": "bn",
+    "value": {
+      "businessName": "Aranya Apparel",
+      "category": "Fashion",
+      "founderName": "Founder",
+      "role": "Founder · Fashion",
+      "location": "ঢাকা",
+      "website": "aranya-apparel.example",
+      "quote": "আমাদের প্যাকিং টেবিলে এখন আর কোন সাইজ গেল তা নিয়ে তর্ক হয় না।",
+      "challenge": "প্যাকিং টেবিলে সাইজ নিয়ে তর্ক।",
+      "solution": "স্ক্যান-ভেরিফাইড প্যাকিং।",
+      "format": "text",
+      "metrics": [],
+      "videoDuration": "02:41",
+      "videoTitle": "Customer story"
+    },
+    "sortOrder": 0,
+    "isActive": true
+  },
+  {
+    "section": "testimonials",
+    "key": "story-meghna-living",
+    "locale": "bn",
+    "value": {
+      "businessName": "Meghna Home & Living",
+      "category": "Home",
+      "founderName": "Operations Manager",
+      "role": "Operations Manager · Home",
+      "location": "ঢাকা",
+      "website": "meghna-living.example",
+      "quote": "অনলাইন আর শোরুমের স্টক এক জায়গায় দেখতে পাওয়াটাই আমাদের সবচেয়ে বড় স্বস্তি।",
+      "challenge": "অনলাইন ও শোরুম স্টক আলাদা জায়গায়।",
+      "solution": "একটি সেন্ট্রাল ইনভেন্টরি।",
+      "format": "text",
+      "metrics": [],
+      "videoDuration": "02:41",
+      "videoTitle": "Customer story"
+    },
+    "sortOrder": 1,
+    "isActive": true
+  },
+  {
+    "section": "testimonials",
+    "key": "story-tarango-electronics",
+    "locale": "bn",
+    "value": {
+      "businessName": "Tarango Electronics",
+      "category": "Electronics",
+      "founderName": "Head of E-commerce",
+      "role": "Head of E-commerce · Electronics",
+      "location": "সারা দেশ",
+      "website": "tarango.example",
+      "quote": "কুরিয়ারের হিসাব মেলানো এখন আর মাসের শেষের দুশ্চিন্তা না।",
+      "challenge": "মাসের শেষে কুরিয়ার হিসাব মেলানো।",
+      "solution": "অটোমেটেড সিওডি ম্যাচিং।",
+      "format": "text",
+      "metrics": [],
+      "videoDuration": "02:41",
+      "videoTitle": "Customer story"
+    },
+    "sortOrder": 2,
+    "isActive": true
+  },
+  {
+    "section": "capabilities",
+    "key": "fragmented",
+    "locale": "en",
+    "value": {
+      "heading": "Your business is growing. Your tools can’t keep up.",
+      "subheading": "",
+      "beforeItems": [
+        "Showroom sells, website stock lags",
+        "Wrong size packed, return charges",
+        "4 courier panels, 4 logins",
+        "Fake orders fire pixels, ad spend doubles"
+      ],
+      "afterItems": [
+        "Every scan verified",
+        "Customer history on screen",
+        "One click, every courier",
+        "Audit trail for every click"
+      ]
+    },
+    "sortOrder": 0,
+    "isActive": true
+  },
+  {
+    "section": "capabilities",
+    "key": "packing",
+    "locale": "en",
+    "value": {
+      "heading": "Stop wrong parcels at the packing table.",
+      "subheading": "Try the scan buttons below.",
+      "features": [
+        "Barcode gun or phone camera",
+        "1-click invoice, sticker, label print",
+        "Packer commission auto: ৳15",
+        "One-click hold if an item is missing"
+      ]
+    },
+    "sortOrder": 1,
+    "isActive": true
+  },
+  {
+    "section": "capabilities",
+    "key": "revenue",
+    "locale": "en",
+    "value": {
+      "heading": "Know a customer’s real courier history before you ship.",
+      "subheading": ""
+    },
+    "sortOrder": 2,
+    "isActive": true
+  },
+  {
+    "section": "capabilities",
+    "key": "logistics",
+    "locale": "en",
+    "value": {
+      "heading": "Book every courier in one click, with auto-tracking.",
+      "subheading": "Carrybee · Steadfast · Pathao · RedX · Custom API"
+    },
+    "sortOrder": 3,
+    "isActive": true
+  },
+  {
+    "section": "capabilities",
+    "key": "adDefense",
+    "locale": "en",
+    "value": {
+      "heading": "Fake orders no longer fire your pixel.",
+      "subheading": "Meta / TikTok CAPI"
+    },
+    "sortOrder": 4,
+    "isActive": true
+  },
+  {
+    "section": "capabilities",
+    "key": "stores",
+    "locale": "en",
+    "value": {
+      "heading": "One product. You decide which store gets it.",
+      "subheading": "Flip the switches.",
+      "whyItems": [
+        "One central catalog",
+        "Per-channel price and publishing",
+        "Online sale updates showroom stock"
+      ]
+    },
+    "sortOrder": 5,
+    "isActive": true
+  },
+  {
+    "section": "capabilities",
+    "key": "omnichannel",
+    "locale": "en",
+    "value": {
+      "heading": "From warehouse rack and bin to NBR VAT at the showroom counter.",
+      "subheading": ""
+    },
+    "sortOrder": 6,
+    "isActive": true
+  },
+  {
+    "section": "capabilities",
+    "key": "finance",
+    "locale": "en",
+    "value": {
+      "heading": "What is your real profit at the end of the day?",
+      "subheading": "",
+      "paymentsRows": [
+        "bKash / Nagad manual TrxID approval",
+        "Live bKash API; SSLCommerz coming",
+        "Category-wise expenses"
+      ]
+    },
+    "sortOrder": 7,
+    "isActive": true
+  },
+  {
+    "section": "capabilities",
+    "key": "team",
+    "locale": "en",
+    "value": {
+      "heading": "Run your whole team on one platform.",
+      "subheading": "",
+      "features": [
+        "Selfie or biometric attendance",
+        "Tele-sales confirmation rate",
+        "Packing speed and error rate",
+        "Auto commission rules"
+      ]
+    },
+    "sortOrder": 8,
+    "isActive": true
+  },
+  {
+    "section": "capabilities",
+    "key": "infra",
+    "locale": "en",
+    "value": {
+      "heading": "Your data stays under your control.",
+      "subheading": "",
+      "features": [
+        "Built-in landing pages and open API",
+        "Cloudflare R2 backup every 1–5 min",
+        "Android, iOS and PWA",
+        "Public tracking"
+      ]
+    },
+    "sortOrder": 9,
+    "isActive": true
+  },
+  {
+    "section": "contact",
+    "key": "phone",
+    "locale": "en",
+    "value": "+880 1894-828290",
+    "sortOrder": 0,
+    "isActive": true
+  },
+  {
+    "section": "contact",
+    "key": "email",
+    "locale": "en",
+    "value": "sales@ecomate.bd",
+    "sortOrder": 1,
+    "isActive": true
+  },
+  {
+    "section": "contact",
+    "key": "address",
+    "locale": "en",
+    "value": "Level 7, Enterprise Tower, Gulshan-2, Dhaka 1212",
+    "sortOrder": 2,
+    "isActive": true
+  },
+  {
+    "section": "contact",
+    "key": "whatsapp",
+    "locale": "en",
+    "value": "8801894828290",
+    "sortOrder": 3,
+    "isActive": true
+  },
+  {
+    "section": "contact",
+    "key": "messengerUrl",
+    "locale": "en",
+    "value": "https://m.me/ecomate.bd",
+    "sortOrder": 4,
+    "isActive": true
+  },
+  {
+    "section": "contact",
+    "key": "callNumber",
+    "locale": "en",
+    "value": "+8801894828290",
+    "sortOrder": 5,
+    "isActive": true
+  },
+  {
+    "section": "faq",
+    "key": "faq-1",
+    "locale": "en",
+    "value": {
+      "question": "How long to migrate old data?",
+      "answer": "Start a free trial and import products, customers and orders from your current system with the guided onboarding. Timing depends on your data size."
+    },
+    "sortOrder": 0,
+    "isActive": true
+  },
+  {
+    "section": "faq",
+    "key": "faq-2",
+    "locale": "en",
+    "value": {
+      "question": "Can POS bill offline?",
+      "answer": "How POS behaves without connectivity depends on your setup. Start a trial to test it with your own devices, or book a walkthrough and we will confirm your exact setup."
+    },
+    "sortOrder": 1,
+    "isActive": true
+  },
+  {
+    "section": "faq",
+    "key": "faq-3",
+    "locale": "en",
+    "value": {
+      "question": "Does staff need training?",
+      "answer": "Each role (packer, cashier, accounts) gets its own screens, so people see only what they need. The trial workspace includes guided setup for your team."
+    },
+    "sortOrder": 2,
+    "isActive": true
+  },
+  {
+    "section": "faq",
+    "key": "faq-4",
+    "locale": "en",
+    "value": {
+      "question": "Can it connect to my own website?",
+      "answer": "WooCommerce and custom stores connect through the open API. Start a trial to connect your store, or book a walkthrough and we will confirm your stack."
+    },
+    "sortOrder": 3,
+    "isActive": true
+  },
+  {
+    "section": "hero",
+    "key": "badge",
+    "locale": "en",
+    "value": "The modern commerce operating system",
+    "sortOrder": 0,
+    "isActive": true
+  },
+  {
+    "section": "hero",
+    "key": "headlinePart1",
+    "locale": "en",
+    "value": "Ten disconnected tools, done. ",
+    "sortOrder": 1,
+    "isActive": true
+  },
+  {
+    "section": "hero",
+    "key": "headlineHighlight",
+    "locale": "en",
+    "value": "Run it all from one central OS.",
+    "sortOrder": 2,
+    "isActive": true
+  },
+  {
+    "section": "hero",
+    "key": "headlinePart2",
+    "locale": "en",
+    "value": "",
+    "sortOrder": 3,
+    "isActive": true
+  },
+  {
+    "section": "hero",
+    "key": "subtitle",
+    "locale": "en",
+    "value": "Online, showroom, packing, couriers, ad tracking and HR — in one place.",
+    "sortOrder": 4,
+    "isActive": true
+  },
+  {
+    "section": "hero",
+    "key": "primaryCta",
+    "locale": "en",
+    "value": "Start a trial",
+    "sortOrder": 5,
+    "isActive": true
+  },
+  {
+    "section": "hero",
+    "key": "secondaryCta",
+    "locale": "en",
+    "value": "Explore workspaces ↓",
+    "sortOrder": 6,
+    "isActive": true
+  },
+  {
+    "section": "partners",
+    "key": "partner-aranya",
+    "locale": "en",
+    "value": {
+      "name": "ARANYA"
+    },
+    "sortOrder": 0,
+    "isActive": true
+  },
+  {
+    "section": "partners",
+    "key": "partner-meghna-co",
+    "locale": "en",
+    "value": {
+      "name": "Meghna&Co"
+    },
+    "sortOrder": 1,
+    "isActive": true
+  },
+  {
+    "section": "partners",
+    "key": "partner-tarango",
+    "locale": "en",
+    "value": {
+      "name": "TARANGO"
+    },
+    "sortOrder": 2,
+    "isActive": true
+  },
+  {
+    "section": "partners",
+    "key": "partner-shonali",
+    "locale": "en",
+    "value": {
+      "name": "Shonali"
+    },
+    "sortOrder": 3,
+    "isActive": true
+  },
+  {
+    "section": "partners",
+    "key": "partner-pathik-goods",
+    "locale": "en",
+    "value": {
+      "name": "Pathik Goods"
+    },
+    "sortOrder": 4,
+    "isActive": true
+  },
+  {
+    "section": "testimonials",
+    "key": "story-aranya-apparel",
+    "locale": "en",
+    "value": {
+      "businessName": "Aranya Apparel",
+      "category": "Fashion",
+      "founderName": "Founder",
+      "role": "Founder · Fashion",
+      "location": "Dhaka",
+      "website": "aranya-apparel.example",
+      "quote": "Our packing table no longer argues about which size went out.",
+      "challenge": "Packing-desk size disputes.",
+      "solution": "Scan-verified packing.",
+      "format": "text",
+      "metrics": [],
+      "videoDuration": "02:41",
+      "videoTitle": "Customer story"
+    },
+    "sortOrder": 0,
+    "isActive": true
+  },
+  {
+    "section": "testimonials",
+    "key": "story-meghna-living",
+    "locale": "en",
+    "value": {
+      "businessName": "Meghna Home & Living",
+      "category": "Home",
+      "founderName": "Operations Manager",
+      "role": "Operations Manager · Home",
+      "location": "Dhaka",
+      "website": "meghna-living.example",
+      "quote": "Seeing online and showroom stock in one place is our biggest relief.",
+      "challenge": "Online and showroom stock lived in different places.",
+      "solution": "One central inventory.",
+      "format": "text",
+      "metrics": [],
+      "videoDuration": "02:41",
+      "videoTitle": "Customer story"
+    },
+    "sortOrder": 1,
+    "isActive": true
+  },
+  {
+    "section": "testimonials",
+    "key": "story-tarango-electronics",
+    "locale": "en",
+    "value": {
+      "businessName": "Tarango Electronics",
+      "category": "Electronics",
+      "founderName": "Head of E-commerce",
+      "role": "Head of E-commerce · Electronics",
+      "location": "Nationwide",
+      "website": "tarango.example",
+      "quote": "Courier reconciliation is no longer a month-end worry.",
+      "challenge": "Month-end courier reconciliation.",
+      "solution": "Automated COD matching.",
+      "format": "text",
+      "metrics": [],
+      "videoDuration": "02:41",
+      "videoTitle": "Customer story"
+    },
+    "sortOrder": 2,
+    "isActive": true
+  },
+  {
+    "section": "seo",
+    "key": "title",
+    "locale": "en",
+    "value": "EcoMate — a commerce workspace you own",
+    "sortOrder": 0,
+    "isActive": true
+  },
+  {
+    "section": "seo",
+    "key": "description",
+    "locale": "en",
+    "value": "Launch your storefront, run orders and inventory, and keep your data.",
+    "sortOrder": 1,
+    "isActive": true
+  },
+  {
+    "section": "leadForm",
+    "key": "main",
+    "locale": "en",
+    "value": {
+      "eyebrow": "Demo",
+      "heading": "Book a 1-on-1 walkthrough",
+      "subheading": "Three fields. Takes under a minute.",
+      "nameLabel": "Full name",
+      "namePlaceholder": "Full name",
+      "phoneLabel": "Phone / WhatsApp",
+      "phonePlaceholder": "Phone / WhatsApp",
+      "volumeLabel": "Monthly orders",
+      "volumeOptions": [
+        "< 1k",
+        "1k – 5k",
+        "5k – 20k",
+        "20k+"
+      ],
+      "noteLabel": "Key Operational Challenges (Optional)",
+      "notePlaceholder": "Tell us about your outlets, packing challenges, or courier reconciliation needs...",
+      "submitCta": "Request a walkthrough",
+      "submittingText": "Sending…",
+      "successHeading": "Walkthrough requested",
+      "successMessage": "Thank you! An EcoMate operations specialist will reach out within 2 hours to confirm your personalized walkthrough.",
+      "privacyNote": "Strictly confidential. We never share your phone number or business data.",
+      "consentLabel": "I consent to EcoMate storing this request and contacting me about it. I can ask for deletion at any time.",
+      "volumeFallback": "150-500 orders / day"
+    },
+    "sortOrder": 0,
+    "isActive": true
+  },
+  {
+    "section": "proof",
+    "key": "main",
+    "locale": "en",
+    "value": {
+      "eyebrow": "Trust",
+      "heading": "Who is using EcoMate",
+      "subheading": "Sample content — to be replaced with real stories.",
+      "chromeFeaturedBadge": "Customer story",
+      "chromeWatchInterview": "Watch",
+      "chromeWatchCaseStudy": "Read case study →"
+    },
+    "sortOrder": 0,
+    "isActive": true
+  },
+  {
+    "section": "faqMeta",
+    "key": "main",
+    "locale": "en",
+    "value": {
+      "eyebrow": "FAQ",
+      "heading": "Common questions",
+      "subheading": ""
+    },
+    "sortOrder": 0,
+    "isActive": true
+  },
+  {
+    "section": "pricingCopy",
+    "key": "main",
+    "locale": "en",
+    "value": {
+      "eyebrow": "Pricing",
+      "heading": "Every plan starts with a trial — no card required.",
+      "subheading": "Pick the plan that fits your store. Upgrade, downgrade, or cancel anytime.",
+      "labelPerMonth": "/ mo",
+      "labelTrialNote": "{days}-day free trial",
+      "labelCtaLabel": "Start a trial"
+    },
+    "sortOrder": 0,
+    "isActive": true
+  },
+  {
+    "section": "gettingStarted",
+    "key": "main",
+    "locale": "en",
+    "value": {
+      "eyebrow": "Getting started",
+      "heading": "Get live in three steps.",
+      "subheading": "",
+      "ctaLabel": "Start a trial",
+      "step1Title": "Tell us about the store",
+      "step1Detail": "Pick a name and a store address. Nothing is provisioned until your email is verified.",
+      "step2Title": "Verify your email",
+      "step2Detail": "A single link proves the address is yours. Links expire after 24 hours and can be re-sent.",
+      "step3Title": "Open the workspace",
+      "step3Detail": "Your admin and storefront come up on the same tenant, with a trial subscription and your own data boundary."
+    },
+    "sortOrder": 0,
+    "isActive": true
+  },
+  {
+    "section": "walkthrough",
+    "key": "main",
+    "locale": "en",
+    "value": {
+      "bullets": [
+        "See your own order volume running on EcoMate",
+        "Packing, courier and COD setup mapped live",
+        "Pricing for your monthly volume, on the call"
+      ],
+      "trustNote": "Strictly confidential. We never share your business data."
+    },
+    "sortOrder": 0,
+    "isActive": true
+  },
+  {
+    "section": "videoSection",
+    "key": "main",
+    "locale": "en",
+    "value": {
+      "youtubeUrl": ""
+    },
+    "sortOrder": 0,
+    "isActive": true
+  },
+  {
+    "section": "heroTabs",
+    "key": "main",
+    "locale": "en",
+    "value": {
+      "tabLabelAdmin": "Admin",
+      "tabLabelOperations": "Operations",
+      "tabLabelPacking": "Packing",
+      "tabLabelHr": "HR & Team",
+      "trustedTitle": "Trusted by",
+      "platformNote": "Android · iOS · PWA · Cloudflare R2 backup",
+      "sampleNote": "Sample data"
+    },
+    "sortOrder": 0,
+    "isActive": true
+  },
+  {
+    "section": "dock",
+    "key": "main",
+    "locale": "en",
+    "value": {
+      "helpLabel": "Need help?",
+      "demoLabel": "Book demo",
+      "demoUrl": "#demo",
+      "callLabel": "Call",
+      "whatsappLabel": "WhatsApp",
+      "messengerLabel": "Messenger",
+      "fabLabel": "Contact"
+    },
+    "sortOrder": 0,
+    "isActive": true
+  },
+  {
+    "section": "header",
+    "key": "main",
+    "locale": "en",
+    "value": {
+      "ctaStartTrial": "Start a trial",
+      "signInLabel": "Sign in"
+    },
+    "sortOrder": 0,
+    "isActive": true
+  },
+  {
+    "section": "nav",
+    "key": "nav-1",
+    "locale": "en",
+    "value": {
+      "label": "Packing",
+      "href": "#packing"
+    },
+    "sortOrder": 0,
+    "isActive": true
+  },
+  {
+    "section": "nav",
+    "key": "nav-2",
+    "locale": "en",
+    "value": {
+      "label": "Courier",
+      "href": "#courier"
+    },
+    "sortOrder": 1,
+    "isActive": true
+  },
+  {
+    "section": "nav",
+    "key": "nav-3",
+    "locale": "en",
+    "value": {
+      "label": "Warehouse & POS",
+      "href": "#warehouse"
+    },
+    "sortOrder": 2,
+    "isActive": true
+  },
+  {
+    "section": "nav",
+    "key": "nav-4",
+    "locale": "en",
+    "value": {
+      "label": "Pricing",
+      "href": "#pricing"
+    },
+    "sortOrder": 3,
+    "isActive": true
+  },
+  {
+    "section": "footer",
+    "key": "main",
+    "locale": "en",
+    "value": {
+      "tagline": "Commerce OS built for Bangladesh",
+      "linksTitle": "Platform",
+      "contactTitle": "Contact",
+      "copyright": "© 2026 EcoMate · Android · iOS · PWA · Privacy · Terms",
+      "privacyLabel": "Privacy Policy",
+      "termsLabel": "Terms of Service"
+    },
+    "sortOrder": 0,
+    "isActive": true
+  },
+  {
+    "section": "footerLinks",
+    "key": "footer-1",
+    "locale": "en",
+    "value": {
+      "label": "Packing",
+      "href": "#packing"
+    },
+    "sortOrder": 0,
+    "isActive": true
+  },
+  {
+    "section": "footerLinks",
+    "key": "footer-2",
+    "locale": "en",
+    "value": {
+      "label": "Courier",
+      "href": "#courier"
+    },
+    "sortOrder": 1,
+    "isActive": true
+  },
+  {
+    "section": "footerLinks",
+    "key": "footer-3",
+    "locale": "en",
+    "value": {
+      "label": "Warehouse & POS",
+      "href": "#warehouse"
+    },
+    "sortOrder": 2,
+    "isActive": true
+  },
+  {
+    "section": "footerLinks",
+    "key": "footer-4",
+    "locale": "en",
+    "value": {
+      "label": "Pricing",
+      "href": "#pricing"
+    },
+    "sortOrder": 3,
+    "isActive": true
+  },
+  {
+    "section": "seo",
+    "key": "title",
+    "locale": "bn",
+    "value": "EcoMate — আপনার নিজের commerce workspace",
+    "sortOrder": 0,
+    "isActive": true
+  },
+  {
+    "section": "seo",
+    "key": "description",
+    "locale": "bn",
+    "value": "আপনার storefront চালু করুন, order আর inventory এক জায়গা থেকে চালান, আর data রাখুন নিজের কাছে।",
+    "sortOrder": 1,
+    "isActive": true
+  },
+  {
+    "section": "leadForm",
+    "key": "main",
+    "locale": "bn",
+    "value": {
+      "eyebrow": "ডেমো",
+      "heading": "১-অন-১ ওয়াকথ্রু বুক করুন",
+      "subheading": "তিনটি ফিল্ড, এক মিনিটেরও কম।",
+      "nameLabel": "আপনার নাম",
+      "namePlaceholder": "আপনার নাম",
+      "phoneLabel": "ফোন / হোয়াটসঅ্যাপ",
+      "phonePlaceholder": "ফোন / হোয়াটসঅ্যাপ",
+      "volumeLabel": "মাসিক গড় অর্ডার",
+      "volumeOptions": [
+        "< 1k",
+        "1k – 5k",
+        "5k – 20k",
+        "20k+"
+      ],
+      "noteLabel": "প্রধান অপারেশনাল চ্যালেঞ্জ (ঐচ্ছিক)",
+      "notePlaceholder": "আপনার শোরুম সংখ্যা, প্যাকিংয়ের সমস্যা বা কুরিয়ার রিকনসিলিয়েশন সম্পর্কে লিখুন...",
+      "submitCta": "ওয়াকথ্রুর অনুরোধ করুন",
+      "submittingText": "পাঠানো হচ্ছে...",
+      "successHeading": "ওয়াকথ্রু অনুরোধ গৃহীত হয়েছে",
+      "successMessage": "ধন্যবাদ! ইকোমেটের একজন অপারেশন স্পেশালিস্ট আগামী ২ ঘণ্টার মধ্যে কল করে ডেমোর সময়সূচি নির্ধারণ করবেন।",
+      "privacyNote": "সম্পূর্ণ গোপনীয়। আমরা কখনোই আপনার ফোন নম্বর বা ব্যবসায়িক তথ্য অন্য কোথাও শেয়ার করি না।",
+      "consentLabel": "আমি সম্মত যে ইকোমেট এই তথ্য সংরক্ষণ করবে এবং আমার সাথে যোগাযোগ করবে। আমি যেকোনো সময় তথ্য মুছতে বলতে পারি।",
+      "volumeFallback": "১৫০-৫০০ অর্ডার / দিন"
+    },
+    "sortOrder": 0,
+    "isActive": true
+  },
+  {
+    "section": "proof",
+    "key": "main",
+    "locale": "bn",
+    "value": {
+      "eyebrow": "আস্থা",
+      "heading": "যারা ব্যবহার করছেন EcoMate",
+      "subheading": "নমুনা কনটেন্ট — আসল গল্প দিয়ে বদলানো হবে।",
+      "chromeFeaturedBadge": "Customer story",
+      "chromeWatchInterview": "দেখুন",
+      "chromeWatchCaseStudy": "কেস স্টাডি পড়ুন →"
+    },
+    "sortOrder": 0,
+    "isActive": true
+  },
+  {
+    "section": "faqMeta",
+    "key": "main",
+    "locale": "bn",
+    "value": {
+      "eyebrow": "প্রশ্নোত্তর",
+      "heading": "সাধারণ প্রশ্ন",
+      "subheading": ""
+    },
+    "sortOrder": 0,
+    "isActive": true
+  },
+  {
+    "section": "pricingCopy",
+    "key": "main",
+    "locale": "bn",
+    "value": {
+      "eyebrow": "প্রাইসিং",
+      "heading": "প্রতিটি plan শুরু হয় trial দিয়ে — কোনো card লাগে না।",
+      "subheading": "আপনার store-এর জন্য সঠিক plan বেছে নিন। যেকোনো সময় upgrade, downgrade বা cancel করতে পারবেন।",
+      "labelPerMonth": "/ মাস",
+      "labelTrialNote": "{days} দিনের free trial",
+      "labelCtaLabel": "Trial শুরু করুন"
+    },
+    "sortOrder": 0,
+    "isActive": true
+  },
+  {
+    "section": "gettingStarted",
+    "key": "main",
+    "locale": "bn",
+    "value": {
+      "eyebrow": "শুরু করা",
+      "heading": "তিন ধাপে চালু করুন",
+      "subheading": "",
+      "ctaLabel": "Trial শুরু করুন",
+      "step1Title": "আপনার store সম্পর্কে জানান",
+      "step1Detail": "নাম ও store address বেছে নিন। Email verify না হওয়া পর্যন্ত কিছুই provision হবে না।",
+      "step2Title": "আপনার email verify করুন",
+      "step2Detail": "একটি link-ই প্রমাণ করে address-টি আপনার। Link ২৪ ঘণ্টা পর expire হয়, আবার পাঠানো যায়।",
+      "step3Title": "Workspace খুলুন",
+      "step3Detail": "আপনার admin ও storefront একই tenant-এ চালু হবে — trial subscription ও নিজের data boundary সহ।"
+    },
+    "sortOrder": 0,
+    "isActive": true
+  },
+  {
+    "section": "walkthrough",
+    "key": "main",
+    "locale": "bn",
+    "value": {
+      "bullets": [
+        "আপনার নিজের অর্ডার ভলিউম ইকোমেটে চালিয়ে দেখুন",
+        "প্যাকিং, কুরিয়ার ও সিওডি সেটআপ লাইভে ম্যাপ করা হয়",
+        "আপনার মাসিক ভলিউম অনুযায়ী প্রাইসিং, কলেই"
+      ],
+      "trustNote": "সম্পূর্ণ গোপনীয়। আপনার ব্যবসার তথ্য কখনো শেয়ার করা হয় না।"
+    },
+    "sortOrder": 0,
+    "isActive": true
+  },
+  {
+    "section": "videoSection",
+    "key": "main",
+    "locale": "bn",
+    "value": {
+      "youtubeUrl": ""
+    },
+    "sortOrder": 0,
+    "isActive": true
+  },
+  {
+    "section": "heroTabs",
+    "key": "main",
+    "locale": "bn",
+    "value": {
+      "tabLabelAdmin": "অ্যাডমিন",
+      "tabLabelOperations": "অপারেশন",
+      "tabLabelPacking": "প্যাকিং",
+      "tabLabelHr": "এইচআর ও টিম",
+      "trustedTitle": "যারা ব্যবহার করছেন",
+      "platformNote": "Android · iOS · PWA · Cloudflare R2 backup",
+      "sampleNote": "উদাহরণ ডেটা"
+    },
+    "sortOrder": 0,
+    "isActive": true
+  },
+  {
+    "section": "dock",
+    "key": "main",
+    "locale": "bn",
+    "value": {
+      "helpLabel": "সাহায্য লাগবে?",
+      "demoLabel": "ডেমো বুক করুন",
+      "demoUrl": "#demo",
+      "callLabel": "কল করুন",
+      "whatsappLabel": "হোয়াটসঅ্যাপ",
+      "messengerLabel": "মেসেঞ্জার",
+      "fabLabel": "যোগাযোগ"
+    },
+    "sortOrder": 0,
+    "isActive": true
+  },
+  {
+    "section": "header",
+    "key": "main",
+    "locale": "bn",
+    "value": {
+      "ctaStartTrial": "Trial শুরু করুন",
+      "signInLabel": "সাইন ইন"
+    },
+    "sortOrder": 0,
+    "isActive": true
+  },
+  {
+    "section": "nav",
+    "key": "nav-1",
+    "locale": "bn",
+    "value": {
+      "label": "প্যাকিং",
+      "href": "#packing"
+    },
+    "sortOrder": 0,
+    "isActive": true
+  },
+  {
+    "section": "nav",
+    "key": "nav-2",
+    "locale": "bn",
+    "value": {
+      "label": "কুরিয়ার",
+      "href": "#courier"
+    },
+    "sortOrder": 1,
+    "isActive": true
+  },
+  {
+    "section": "nav",
+    "key": "nav-3",
+    "locale": "bn",
+    "value": {
+      "label": "ওয়্যারহাউস ও POS",
+      "href": "#warehouse"
+    },
+    "sortOrder": 2,
+    "isActive": true
+  },
+  {
+    "section": "nav",
+    "key": "nav-4",
+    "locale": "bn",
+    "value": {
+      "label": "প্রাইসিং",
+      "href": "#pricing"
+    },
+    "sortOrder": 3,
+    "isActive": true
+  },
+  {
+    "section": "footer",
+    "key": "main",
+    "locale": "bn",
+    "value": {
+      "tagline": "বাংলাদেশের জন্য কমার্স অপারেটিং সিস্টেম",
+      "linksTitle": "প্ল্যাটফর্ম",
+      "contactTitle": "যোগাযোগ",
+      "copyright": "© ২০২৬ EcoMate · Android · iOS · PWA · Privacy · Terms",
+      "privacyLabel": "গোপনীয়তা নীতি",
+      "termsLabel": "সেবার শর্তাবলি"
+    },
+    "sortOrder": 0,
+    "isActive": true
+  },
+  {
+    "section": "footerLinks",
+    "key": "footer-1",
+    "locale": "bn",
+    "value": {
+      "label": "প্যাকিং",
+      "href": "#packing"
+    },
+    "sortOrder": 0,
+    "isActive": true
+  },
+  {
+    "section": "footerLinks",
+    "key": "footer-2",
+    "locale": "bn",
+    "value": {
+      "label": "কুরিয়ার",
+      "href": "#courier"
+    },
+    "sortOrder": 1,
+    "isActive": true
+  },
+  {
+    "section": "footerLinks",
+    "key": "footer-3",
+    "locale": "bn",
+    "value": {
+      "label": "ওয়্যারহাউস ও POS",
+      "href": "#warehouse"
+    },
+    "sortOrder": 2,
+    "isActive": true
+  },
+  {
+    "section": "footerLinks",
+    "key": "footer-4",
+    "locale": "bn",
+    "value": {
+      "label": "প্রাইসিং",
+      "href": "#pricing"
+    },
+    "sortOrder": 3,
+    "isActive": true
+  },
+  {
+    "section": "visibility",
+    "key": "fragmented",
+    "locale": "en",
+    "value": {
+      "visible": true
+    },
+    "sortOrder": 0,
+    "isActive": true
+  },
+  {
+    "section": "visibility",
+    "key": "packing",
+    "locale": "en",
+    "value": {
+      "visible": true
+    },
+    "sortOrder": 1,
+    "isActive": true
+  },
+  {
+    "section": "visibility",
+    "key": "revenue",
+    "locale": "en",
+    "value": {
+      "visible": true
+    },
+    "sortOrder": 2,
+    "isActive": true
+  },
+  {
+    "section": "visibility",
+    "key": "logistics",
+    "locale": "en",
+    "value": {
+      "visible": true
+    },
+    "sortOrder": 3,
+    "isActive": true
+  },
+  {
+    "section": "visibility",
+    "key": "adDefense",
+    "locale": "en",
+    "value": {
+      "visible": true
+    },
+    "sortOrder": 4,
+    "isActive": true
+  },
+  {
+    "section": "visibility",
+    "key": "stores",
+    "locale": "en",
+    "value": {
+      "visible": true
+    },
+    "sortOrder": 5,
+    "isActive": true
+  },
+  {
+    "section": "visibility",
+    "key": "omnichannel",
+    "locale": "en",
+    "value": {
+      "visible": true
+    },
+    "sortOrder": 6,
+    "isActive": true
+  },
+  {
+    "section": "visibility",
+    "key": "finance",
+    "locale": "en",
+    "value": {
+      "visible": true
+    },
+    "sortOrder": 7,
+    "isActive": true
+  },
+  {
+    "section": "visibility",
+    "key": "team",
+    "locale": "en",
+    "value": {
+      "visible": true
+    },
+    "sortOrder": 8,
+    "isActive": true
+  },
+  {
+    "section": "visibility",
+    "key": "infra",
+    "locale": "en",
+    "value": {
+      "visible": true
+    },
+    "sortOrder": 9,
+    "isActive": true
+  },
+  {
+    "section": "visibility",
+    "key": "gettingStarted",
+    "locale": "en",
+    "value": {
+      "visible": true
+    },
+    "sortOrder": 10,
+    "isActive": true
+  },
+  {
+    "section": "visibility",
+    "key": "proof",
+    "locale": "en",
+    "value": {
+      "visible": true
+    },
+    "sortOrder": 11,
+    "isActive": true
+  },
+  {
+    "section": "visibility",
+    "key": "pricing",
+    "locale": "en",
+    "value": {
+      "visible": true
+    },
+    "sortOrder": 12,
+    "isActive": true
+  },
+  {
+    "section": "visibility",
+    "key": "faq",
+    "locale": "en",
+    "value": {
+      "visible": true
+    },
+    "sortOrder": 13,
+    "isActive": true
+  },
+  {
+    "section": "visibility",
+    "key": "leadForm",
+    "locale": "en",
+    "value": {
+      "visible": true
+    },
+    "sortOrder": 14,
+    "isActive": true
+  },
+  {
+    "section": "visibility",
+    "key": "walkthrough",
+    "locale": "en",
+    "value": {
+      "visible": true
+    },
+    "sortOrder": 15,
+    "isActive": true
+  },
+  {
+    "section": "visibility",
+    "key": "videoSection",
+    "locale": "en",
+    "value": {
+      "visible": true
+    },
+    "sortOrder": 16,
+    "isActive": true
+  },
+  {
+    "section": "legal.privacy",
+    "key": "privacy-1",
+    "locale": "en",
+    "value": {
+      "heading": "1. What we collect",
+      "body": "We collect only what the service needs to run:\n\n- **Account data:** store name, store address (subdomain), owner email and phone, and a hashed password. Passwords are never stored in plain text.\n- **Workspace data:** the products, orders, customers, media, and settings you create inside your workspace.\n- **Billing data:** plan, subscription, invoices, payment proofs (including transaction references), and payment records.\n- **Operational data:** audit logs of operator and billing actions, security events (such as failed logins), and service logs needed to run and debug the platform."
+    },
+    "sortOrder": 0,
+    "isActive": true
+  },
+  {
+    "section": "legal.privacy",
+    "key": "privacy-2",
+    "locale": "en",
+    "value": {
+      "heading": "2. How your data is isolated",
+      "body": "EcoMate is multi-tenant: many workspaces share the same infrastructure, but your data is isolated at the database level (row-level security keyed to your workspace id). No other tenant can read or write your data. Platform operators can access workspace data only for support, billing, and safety — every such access is recorded in the audit log."
+    },
+    "sortOrder": 1,
+    "isActive": true
+  },
+  {
+    "section": "legal.privacy",
+    "key": "privacy-3",
+    "locale": "en",
+    "value": {
+      "heading": "3. How we use your data",
+      "body": "- To provide the service: hosting your storefront, admin, and data.\n- To bill you: invoices, payment proofs, and subscription management.\n- To communicate with you: verification email, welcome and invoice email, trial and payment reminders, and support replies.\n- To keep the platform safe: abuse prevention, rate limiting, and auditing.\n\nWe do not sell your data. We do not use your store data to train models or to advertise to your customers."
+    },
+    "sortOrder": 2,
+    "isActive": true
+  },
+  {
+    "section": "legal.privacy",
+    "key": "privacy-4",
+    "locale": "en",
+    "value": {
+      "heading": "4. Cookies and tracking",
+      "body": "The service uses strictly necessary cookies for authentication (session and refresh tokens). The signup page may use a Cloudflare Turnstile challenge to block bots; Turnstile is governed by Cloudflare’s privacy policy. Your own storefront may load analytics or tracking pixels you configure (for example Meta Pixel or Google Analytics) — those are under your control and your responsibility to disclose to your shoppers."
+    },
+    "sortOrder": 3,
+    "isActive": true
+  },
+  {
+    "section": "legal.privacy",
+    "key": "privacy-5",
+    "locale": "en",
+    "value": {
+      "heading": "5. Data retention and deletion",
+      "body": "While your workspace is active, your data is retained for as long as you use the service. When a workspace is deleted, its data is kept for 30 days (the restore window) and then permanently purged — including uploaded media. A full export is taken before the purge and retained for 90 days, after which it is deleted too. Backups rotate on a daily/weekly/monthly/yearly schedule; a deleted workspace disappears from backups as the rotation passes. You can ask for a copy of your data (export) at any time from the platform support team."
+    },
+    "sortOrder": 4,
+    "isActive": true
+  },
+  {
+    "section": "legal.privacy",
+    "key": "privacy-6",
+    "locale": "en",
+    "value": {
+      "heading": "6. Your shoppers’ data",
+      "body": "Customer data collected through your storefront (names, phones, addresses, order history) is processed on your behalf as the store owner. You are responsible for telling your shoppers how you use their data and for handling their requests; we provide the tools (export, deletion) to honour them."
+    },
+    "sortOrder": 5,
+    "isActive": true
+  },
+  {
+    "section": "legal.privacy",
+    "key": "privacy-7",
+    "locale": "en",
+    "value": {
+      "heading": "7. Security",
+      "body": "Data is encrypted in transit (TLS) and sensitive platform secrets are encrypted at rest. Platform operator access requires multi-factor authentication. No system is perfectly secure — if you suspect a breach affecting your workspace, contact support immediately."
+    },
+    "sortOrder": 6,
+    "isActive": true
+  },
+  {
+    "section": "legal.privacy",
+    "key": "privacy-8",
+    "locale": "en",
+    "value": {
+      "heading": "8. Changes to this policy",
+      "body": "We may update this policy; material changes are announced by email to workspace owners at least 14 days before they take effect."
+    },
+    "sortOrder": 7,
+    "isActive": true
+  },
+  {
+    "section": "legal.privacy",
+    "key": "privacy-9",
+    "locale": "en",
+    "value": {
+      "heading": "9. Contact",
+      "body": "Privacy questions or requests (access, export, deletion): contact support from your workspace admin or by email to the support address shown in your workspace."
+    },
+    "sortOrder": 8,
+    "isActive": true
+  },
+  {
+    "section": "legal.terms",
+    "key": "terms-1",
+    "locale": "en",
+    "value": {
+      "heading": "1. The service",
+      "body": "EcoMate provides a multi-tenant commerce workspace: a storefront, product and order management, inventory, couriers, and accounting, hosted as a service. Each workspace (a “tenant”) is isolated from every other tenant at the database level — your products, orders, customers, and settings are visible only inside your workspace."
+    },
+    "sortOrder": 0,
+    "isActive": true
+  },
+  {
+    "section": "legal.terms",
+    "key": "terms-2",
+    "locale": "en",
+    "value": {
+      "heading": "2. Accounts",
+      "body": "You sign up with a store name, a store address (subdomain), an owner email address, and a password. Your email must be verified before your workspace is created; verification links expire after 24 hours and can be re-sent. You are responsible for keeping your owner credentials safe and for everything done with them. Passwords must be at least 12 characters."
+    },
+    "sortOrder": 1,
+    "isActive": true
+  },
+  {
+    "section": "legal.terms",
+    "key": "terms-3",
+    "locale": "en",
+    "value": {
+      "heading": "3. Trials, plans, and billing",
+      "body": "New workspaces start on a trial of the plan shown on the pricing page. No payment card is required to start a trial. When the trial ends, the workspace moves to a grace period; if the renewal invoice stays unpaid past the grace period, the workspace is suspended (reads keep working, writes are blocked) and later cancelled. Invoices are issued per billing period; payment is confirmed by submitting a payment proof, which our team reviews. Prices shown on the pricing page are the current prices; plan changes take effect immediately or at the next period, as chosen."
+    },
+    "sortOrder": 2,
+    "isActive": true
+  },
+  {
+    "section": "legal.terms",
+    "key": "terms-4",
+    "locale": "en",
+    "value": {
+      "heading": "4. Your content and data",
+      "body": "Your store content — products, orders, customers, media, and settings — remains yours. You grant us only the rights needed to operate the service (hosting, backups, and support). You are responsible for the legality of what you sell and publish through your workspace, including compliance with applicable law in Bangladesh and any market you sell into."
+    },
+    "sortOrder": 3,
+    "isActive": true
+  },
+  {
+    "section": "legal.terms",
+    "key": "terms-5",
+    "locale": "en",
+    "value": {
+      "heading": "5. Acceptable use",
+      "body": "You must not use the service to break the law, to infringe others’ rights, to send spam or phishing, to attack the platform or other tenants, or to probe other tenants’ data. We may suspend a workspace that violates this section, with notice where practical."
+    },
+    "sortOrder": 4,
+    "isActive": true
+  },
+  {
+    "section": "legal.terms",
+    "key": "terms-6",
+    "locale": "en",
+    "value": {
+      "heading": "6. Availability and support",
+      "body": "We aim to keep the service available, but we do not guarantee uninterrupted availability. Scheduled maintenance is announced in advance where possible. Support is provided by email; response times depend on your plan."
+    },
+    "sortOrder": 5,
+    "isActive": true
+  },
+  {
+    "section": "legal.terms",
+    "key": "terms-7",
+    "locale": "en",
+    "value": {
+      "heading": "7. Suspension, cancellation, and deletion",
+      "body": "We may suspend a workspace for unpaid invoices (after the grace period), for a violation of these terms, or to protect the platform. You may request deletion of your workspace at any time. After deletion, your data is kept for 30 days (the restore window) and then permanently purged, including your uploaded media; a full export is taken before the purge and retained for 90 days. After the purge, the data cannot be recovered."
+    },
+    "sortOrder": 6,
+    "isActive": true
+  },
+  {
+    "section": "legal.terms",
+    "key": "terms-8",
+    "locale": "en",
+    "value": {
+      "heading": "8. Liability",
+      "body": "The service is provided “as is”, without warranties of any kind. To the maximum extent permitted by law, our liability for any claim arising from the service is limited to the fees you paid in the 12 months before the claim. Nothing in this section limits liability that cannot be limited by law."
+    },
+    "sortOrder": 7,
+    "isActive": true
+  },
+  {
+    "section": "legal.terms",
+    "key": "terms-9",
+    "locale": "en",
+    "value": {
+      "heading": "9. Changes to these terms",
+      "body": "We may update these terms; material changes are announced by email to workspace owners at least 14 days before they take effect. Continued use after the effective date means you accept the new terms."
+    },
+    "sortOrder": 8,
+    "isActive": true
+  },
+  {
+    "section": "legal.terms",
+    "key": "terms-10",
+    "locale": "en",
+    "value": {
+      "heading": "10. Contact",
+      "body": "Questions about these terms: contact support from your workspace admin or by email to the support address shown in your workspace."
+    },
+    "sortOrder": 9,
+    "isActive": true
+  }
+]

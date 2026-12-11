@@ -115,7 +115,7 @@ export function CashierDashboard({ open, onOpenChange }: Props) {
       />
 
       {/* Slide-in Panel */}
-      <aside className="fixed right-0 top-0 z-50 flex h-full w-full max-w-sm flex-col bg-white shadow-2xl border-l border-slate-200 animate-in slide-in-from-right duration-300">
+      <aside className="fixed right-0 top-0 z-50 flex h-dvh w-[min(24rem,100vw)] flex-col bg-white shadow-2xl border-l border-slate-200 animate-in slide-in-from-right duration-300">
         {/* Panel Header */}
         <div className="flex items-center justify-between px-5 py-4 border-b border-slate-100">
           <div className="flex items-center gap-2.5">

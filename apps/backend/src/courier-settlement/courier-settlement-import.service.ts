@@ -1,3 +1,5 @@
+import { tenantJobPayload } from '../tenancy/tenant-job';
+import { tenantCompound } from '../tenancy/tenant-context';
 // ── Ingestion pipeline (PRD §9, §13): analyze → preview → confirm → import.
 //
 // The financial document is NEVER committed by the upload click. `analyze()`
@@ -32,7 +34,7 @@ import { CustomerCreditService } from '../customer-credit/customer-credit.servic
 import { parseInvoiceFile, type ParseAlias } from './parsing/invoice-parser.service';
 import { getDescriptor } from './parsing/descriptors';
 import type { ParsedInvoice, ParsedRow, Provider, RawRow } from './parsing/types';
-import { matchRow, emptyIndexes, norm, type MatchIndexes } from './reconciliation/matcher';
+import { matchRow, emptyIndexes, norm, deriveInvoiceCredentialSetId, type MatchIndexes } from './reconciliation/matcher';
 import { evaluateRules, type RuleContext } from './reconciliation/rules';
 import { expectedCod } from './economics';
 import { FINALIZED_INVOICE_STATES } from './cost-projection';
@@ -235,7 +237,7 @@ export class CourierSettlementImportService {
       select: { id: true, displayId: true, state: true },
     });
     if (draft && !input.revisionOfId) {
-      const full = (await this.prisma.courierSettlementInvoice.findUnique({
+      const full = (await this.prisma.courierSettlementInvoice.findFirst({
         where: { id: draft.id },
       })) as CourierSettlementInvoice;
       const preview = await this.previewFrom(input, draft.id, full);
@@ -266,6 +268,9 @@ export class CourierSettlementImportService {
         displayId,
         courier: prepared.courier,
         provider: prepared.provider,
+        credentialSetId: deriveInvoiceCredentialSetId(
+          prepared.rowRecords.map((r) => r.match),
+        ),
         invoiceNo: prepared.parsed.meta.invoiceNo ?? null,
         invoiceDate: prepared.parsed.meta.invoiceDate ?? new Date(),
         rowCount: prepared.parsed.rows.length,
@@ -299,7 +304,7 @@ export class CourierSettlementImportService {
 
   // ── Step 2: preview for a stored draft (reopen / resume). ──
   async previewFor(invoiceId: string): Promise<InvoicePreview> {
-    const invoice = await this.prisma.courierSettlementInvoice.findUnique({ where: { id: invoiceId } });
+    const invoice = await this.prisma.courierSettlementInvoice.findFirst({ where: { id: invoiceId } });
     if (!invoice) throw new BadRequestException('Invoice not found');
     if (!DRAFT_STATES.includes(invoice.state)) {
       throw new ConflictException(
@@ -352,7 +357,7 @@ export class CourierSettlementImportService {
     invoiceId: string,
     actor?: string | null,
   ): Promise<UploadResult & { importProgress?: number }> {
-    const invoice = await this.prisma.courierSettlementInvoice.findUnique({
+    const invoice = await this.prisma.courierSettlementInvoice.findFirst({
       where: { id: invoiceId },
       select: { id: true, displayId: true, provider: true, state: true, rowCount: true },
     });
@@ -374,11 +379,15 @@ export class CourierSettlementImportService {
     try {
       await this.importQueue.add(
         'commit',
-        { invoiceId, actor: actor ?? null, previousState: invoice.state },
+        tenantJobPayload({
+          invoiceId,
+          actor: actor ?? null,
+          previousState: invoice.state,
+        }),
         {
           jobId: `cs-commit-${invoiceId}`,
           removeOnComplete: { age: 60 * 60 },
-          removeOnFail: true,
+          removeOnFail: 1000,
         },
       );
     } catch (e) {
@@ -405,7 +414,7 @@ export class CourierSettlementImportService {
     /** supplied by the one-shot path so tests need no file storage */
     knownBuffer?: Buffer,
   ): Promise<UploadResult> {
-    const invoice = await this.prisma.courierSettlementInvoice.findUnique({ where: { id: invoiceId } });
+    const invoice = await this.prisma.courierSettlementInvoice.findFirst({ where: { id: invoiceId } });
     if (!invoice) throw new BadRequestException('Invoice not found');
     // IMPORTING is accepted: the background job re-enters commit() there; every
     // other non-draft state is a replay and must 409.
@@ -441,6 +450,9 @@ export class CourierSettlementImportService {
           rowCount: prepared.parsed.rows.length,
           provider: prepared.provider,
           courier: prepared.courier,
+          credentialSetId: deriveInvoiceCredentialSetId(
+            prepared.rowRecords.map((r) => r.match),
+          ),
           invoiceNo: prepared.parsed.meta.invoiceNo ?? invoice.invoiceNo ?? null,
           invoiceDate: prepared.parsed.meta.invoiceDate ?? invoice.invoiceDate,
           // §3/§18: freeze the source column order — jsonb key order in
@@ -618,6 +630,7 @@ export class CourierSettlementImportService {
           consignmentId: row.consignmentId ?? null,
           orderId: match.orderId ?? null,
           dispatchId: match.dispatchId ?? null,
+          credentialSetId: match.credentialSetId ?? null,
           identifier: row.consignmentId ?? row.displayId ?? row.trackingCode ?? null,
           declaredCollected: row.collected,
           declaredCharges: row.charges,
@@ -1102,6 +1115,7 @@ export class CourierSettlementImportService {
       select: {
         id: true,
         paymentOptionType: true,
+        paymentStatus: true,
         trashedAt: true,
         total: true,
         status: { select: { name: true } },
@@ -1111,6 +1125,7 @@ export class CourierSettlementImportService {
     for (const order of orders) {
       const res = expectedCod({
         paymentOptionType: order.paymentOptionType,
+        paymentStatus: (order as { paymentStatus?: string | null }).paymentStatus ?? null,
         trashedAt: order.trashedAt,
         statusName: order.status?.name ?? null,
         total: num(order.total),
@@ -1139,11 +1154,13 @@ export class CourierSettlementImportService {
           trackings.length ? { trackingCode: { in: trackings } } : undefined,
         ].filter(Boolean) as never,
       },
-      select: { id: true, orderId: true, consignmentId: true, trackingCode: true },
+      select: { id: true, orderId: true, consignmentId: true, trackingCode: true, credentialSetId: true },
     });
     for (const d of dispatches) {
-      if (d.consignmentId && d.orderId) indexes.dispatchByConsignment.set(norm(d.consignmentId), { id: d.id, orderId: d.orderId });
-      if (d.trackingCode && d.orderId) indexes.dispatchByTracking.set(norm(d.trackingCode), { id: d.id, orderId: d.orderId });
+      if (!d.orderId) continue;
+      const ref = { id: d.id, orderId: d.orderId, credentialSetId: d.credentialSetId ?? null };
+      if (d.consignmentId) indexes.dispatchByConsignment.set(norm(d.consignmentId), ref);
+      if (d.trackingCode) indexes.dispatchByTracking.set(norm(d.trackingCode), ref);
     }
 
     const orders = await this.prisma.order.findMany({
@@ -1177,7 +1194,7 @@ export class CourierSettlementImportService {
         // CSYYMMDD is already a namespaced date key (never the shared order
         // row); family 'ORD' is the default — the compound PK (date, family)
         // requires the full key in `where`.
-        where: { date_family: { date: `CS${dateStr}`, family: 'ORD' } },
+        where: { tenantId_date_family: tenantCompound({   date: `CS${dateStr}`, family: 'ORD'   }) },
         create: { date: `CS${dateStr}`, family: 'ORD', seq: 1 },
         update: { seq: { increment: 1 } },
       });

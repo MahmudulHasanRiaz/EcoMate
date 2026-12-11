@@ -11,7 +11,8 @@ import { Label } from '@/components/ui/label'
 import { Badge } from '@/components/ui/badge'
 import { SafeImage } from '@/components/safe-image'
 import { cn, mediaUrl } from '@/lib/utils'
-import { AlertCircle, Loader2, Package, ScanLine, Search, X } from 'lucide-react'
+import { AlertCircle, Package, ScanLine, Search, X } from 'lucide-react'
+import { EcoMateLoader } from '@/assets/ecomate-loader'
 
 /**
  * One selectable stock unit, straight off `GET /inventory/product-lookup`.
@@ -416,7 +417,7 @@ export function ProductSkuCombobox({
               className='w-full h-11 pl-10 pr-10 rounded-xl border border-input bg-background text-sm focus:outline-none focus:ring-2 focus:ring-ring shadow-2xs'
             />
             {isFetching ? (
-              <Loader2 className='absolute right-3.5 top-1/2 -translate-y-1/2 h-4 w-4 animate-spin text-muted-foreground' />
+              <EcoMateLoader size='sm' className='absolute right-3.5 top-1/2 -translate-y-1/2' />
             ) : input ? (
               <button
                 type='button'
@@ -539,7 +540,7 @@ export function ProductSkuCombobox({
           />
           {isFetching && (
             <p className='mt-1 flex items-center justify-center gap-1.5 text-xs text-muted-foreground'>
-              <Loader2 className='h-3 w-3 animate-spin' /> Looking up scanned code…
+              <EcoMateLoader size='sm' /> Looking up scanned code…
             </p>
           )}
           {(scanError ?? cameraSession.error) && (

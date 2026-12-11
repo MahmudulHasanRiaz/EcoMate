@@ -159,7 +159,7 @@ export async function canonicalSiteUrl(): Promise<string> {
 }
 
 // Backend / Docker-internal hostnames that must never leak into public
-// metadata — crawlers can't resolve them (prod API_URL=http://backend:4000).
+// metadata — crawlers can't resolve them (prod API_URL=http://tenant-api:4000).
 function isInternalHost(host: string): boolean {
   const h = host.toLowerCase().replace(/^\[|\]$/g, '');
   if (h === 'backend' || h === 'localhost' || h === '127.0.0.1' || h === '::1') return true;

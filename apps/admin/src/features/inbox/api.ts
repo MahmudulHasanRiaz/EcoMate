@@ -1,0 +1,1717 @@
+import { io, type Socket } from 'socket.io-client'
+import { apiClient } from '@/lib/api-client'
+
+/**
+ * Unified Inbox V1 API client.
+ *
+ * Channels are Messenger, Instagram, WhatsApp, TikTok and Website chat.
+ * There is deliberately no email channel. Every call hits the real
+ * backend; the UI renders honest empty / not-configured states instead
+ * of mock conversations.
+ *
+ * Response shapes are normalised defensively (bare array, `{ items }`,
+ * `{ data }` envelopes and a few field aliases) so a minor backend
+ * naming difference does not blank the workspace. Writes use one
+ * canonical key set, documented per call below.
+ */
+
+export const INBOX_FEATURE = 'admin_unified_inbox'
+export const INBOX_PERMISSION = 'view_inbox'
+
+export const INBOX_CHANNELS = [
+  'MESSENGER',
+  'INSTAGRAM',
+  'WHATSAPP',
+  'TIKTOK',
+  'WEBSITE',
+] as const
+
+export type InboxChannel = (typeof INBOX_CHANNELS)[number]
+
+/** Per-channel micro add-on keys (packaging slice C). */
+export const INBOX_CHANNEL_FEATURES: Record<InboxChannel, string> = {
+  MESSENGER: 'inbox_facebook',
+  INSTAGRAM: 'inbox_instagram',
+  WHATSAPP: 'inbox_whatsapp',
+  TIKTOK: 'inbox_tiktok',
+  WEBSITE: 'inbox_website_chat',
+}
+
+export const CHANNEL_LABELS: Record<InboxChannel, string> = {
+  MESSENGER: 'Messenger',
+  INSTAGRAM: 'Instagram',
+  WHATSAPP: 'WhatsApp',
+  TIKTOK: 'TikTok',
+  WEBSITE: 'Website',
+}
+
+export const CONVERSATION_STATUSES = [
+  'OPEN',
+  'PENDING',
+  'RESOLVED',
+] as const
+
+export type ConversationStatus = (typeof CONVERSATION_STATUSES)[number]
+
+export interface InboxOverview {
+  totalConversations?: number
+  openCount?: number
+  unreadCount?: number
+  queues?: {
+    all: number; unread: number; unassigned: number; mine: number
+    waiting: number; open: number; pending: number; resolved: number
+  }
+  byChannel?: Record<string, number>
+  byConnection?: { connectionId: string; total: number; unreadTotal: number }[]
+  [key: string]: unknown
+}
+
+export interface SalesChannelEntityOption {
+  id: string
+  channel: string
+  platform?: string | null
+  inboxChannel?: InboxChannel | null
+  name: string
+  username?: string | null
+  phone?: string | null
+  link?: string | null
+  isActive: boolean
+  linkedConnectionId?: string | null
+  connections?: {
+    id: string; channel: string; status: string
+    displayName?: string | null; externalAccountId?: string | null
+  }[]
+}
+
+export interface ChannelState {
+  channel: InboxChannel
+  /** Raw backend status, e.g. connected / not_connected / not_configured. */
+  status: string
+  connected: boolean
+  enabled: boolean
+  configured?: boolean
+  accountName?: string
+  message?: string
+  /** One row per connected account; absent on a not-set-up placeholder. */
+  connectionId?: string
+  externalAccountId?: string
+  displayName?: string
+  lastError?: string
+  connectedAt?: string
+  oauthConfigured?: boolean
+  /** Website live chat needs the Storefront feature (Boss 2026-12-06). */
+  requiresStorefront?: boolean
+  storefrontEnabled?: boolean
+  salesChannelEntityId?: string
+  salesChannelEntity?: {
+    id: string; name: string; platform?: string | null
+    username?: string | null; phone?: string | null
+  } | null
+}
+
+export interface ConnectIntentResult {
+  status?: string
+  message?: string
+  url?: string
+  connectUrl?: string
+  configured?: boolean
+  oauthConfigured?: boolean
+  connectedCount?: number
+  salesChannelEntityId?: string | null
+}
+
+export interface MessagePage {
+  /** Newest-first, as returned by the cursor endpoint. */
+  items: InboxMessage[]
+  nextCursor: string | null
+  /** Customer read watermark (ISO) restoring Seen on reload. */
+  readThrough?: string | null
+  customerReadThroughAt?: string | null
+  staffReadThroughAt?: string | null
+}
+
+export interface InboxRealtimeEvent {
+  id?: string
+  type?: string
+  conversationId?: string
+  channel?: string
+  message?: InboxMessage
+  /** Patch-style events (reaction / message-updated) may carry only these. */
+  messageId?: string
+  reactions?: MessageReaction[]
+  body?: string
+  editedAt?: string | null
+  deletedAt?: string | null
+  status?: string
+  actor?: 'admin' | 'visitor'
+  typing?: boolean
+  presence?: { admins: number; visitors: number }
+  readThrough?: string
+  viewer?: { userId: string; name: string; since?: string } | null
+  from?: { userId: string; name: string }
+  by?: { userId: string; name: string }
+  at?: string
+}
+
+export interface ConversationSummary {
+  id: string
+  channel: InboxChannel | string
+  status: string
+  customerName: string
+  customerPhone?: string
+  lastMessagePreview?: string
+  lastMessageAt?: string
+  unreadCount: number
+  assigneeId?: string | null
+  assigneeName?: string
+  /** Staff member currently viewing this conversation (presence lock). */
+  viewer?: { userId: string; name: string; since?: string } | null
+  tags: string[]
+  connectionId?: string
+  accountName?: string
+  salesChannelEntityId?: string
+  salesChannelEntityName?: string
+  salesChannelEntityUsername?: string | null
+  salesChannelEntityPhone?: string | null
+  /** Customer read watermark (message id or ISO time), when reported. */
+  readThrough?: string | null
+  waitingMinutes?: number | null
+  priority?: 'urgent' | 'high' | 'normal' | string
+  /** Response-time insight: customer message → first staff reply. */
+  responseTime?: ResponseTimeStats | null
+}
+
+export interface ResponseTimeStats {
+  /** Answered customer messages counted. */
+  count: number
+  averageMs: number
+  /** Shortest reply (fastest). */
+  fastestMs: number
+  /** Longest reply (slowest / max delay). */
+  slowestMs: number
+  /** Ms the latest unanswered customer message has been waiting, else null. */
+  pendingMs: number | null
+}
+
+export interface MessageQuote {
+  messageId: string
+  body: string
+  direction: string
+  senderLabel: string
+}
+
+export interface MessageAttachment {
+  kind:
+    | 'image'
+    | 'video'
+    | 'voice'
+    | 'file'
+    | 'document'
+    | 'location'
+    | 'contact'
+    | 'sticker'
+    | string
+  url: string
+  /** Location attachments (url may be empty). */
+  latitude?: number | null
+  longitude?: number | null
+  address?: string | null
+  label?: string | null
+  /** Contact-card attachments (url may be empty). */
+  contactName?: string | null
+  contactPhone?: string | null
+  contactEmail?: string | null
+  mimeType?: string | null
+  sizeBytes?: number | null
+  durationSeconds?: number | null
+  name?: string | null
+  /** Media library row the bytes came from. */
+  mediaId?: string | null
+  /** 'expired' (file deleted) / 'blocked' (removed by staff):
+   * render the placeholder, never the raw URL. Absent = available. */
+  status?: 'ok' | 'expired' | 'blocked' | null
+}
+
+export interface CatalogItem {
+  productId: string
+  variantId?: string | null
+  variantName?: string | null
+  name: string
+  price: number
+  imageUrl?: string | null
+  url?: string | null
+  variants?: Array<{ variantId: string; variantName: string; price: number }> | null
+}
+
+export interface MessageReaction {
+  emoji: string
+  /** e.g. 'staff' / 'customer' — who reacted, by side. */
+  actorType?: string | null
+  /** Staff user id when a staff member reacted; null for the customer. */
+  actorUserId?: string | null
+}
+
+/** The fixed reaction set offered in the picker. */
+export const REACTION_EMOJIS = ['❤️', '👍', '😂', '😮', '😢', '🙏'] as const
+
+export interface InboxMessage {
+  id: string
+  body: string
+  /** reply = sent to the customer, note = internal only, inbound = from customer. */
+  kind: 'reply' | 'note' | 'inbound' | string
+  senderName?: string
+  /** Staff user id of the author (outbound/note), when known. */
+  senderUserId?: string | null
+  /** Staff role (owner/admin/employee) or 'customer' for inbound. */
+  senderRole?: string | null
+  createdAt?: string
+  status?: string
+  /** Staff-visible failure reason when status is FAILED (e.g. 24h window). */
+  lastError?: string | null
+  clientMessageId?: string
+  replyToMessageId?: string | null
+  quoted?: MessageQuote | null
+  attachment?: MessageAttachment | null
+  catalog?: { products: CatalogItem[] } | null
+  catalogOrder?: { orderId: string; displayId?: string | null; total: number } | null
+  reactions?: MessageReaction[]
+  editedAt?: string | null
+  deletedAt?: string | null
+  /** Optimistic local row awaiting the server ack. */
+  pending?: boolean
+  failed?: boolean
+}
+
+export interface RecentOrder {
+  id: string
+  label: string
+  status?: string
+  total?: number
+  createdAt?: string
+}
+
+export interface CustomerPanelData {
+  name: string
+  phone?: string
+  email?: string | null
+  address?: string | null
+  dateOfBirth?: string | null
+  company?: string | null
+  channel?: string
+  totalOrders?: number
+  deliveredOrders?: number
+  returnedOrders?: number
+  totalSpent?: number
+  firstOrderAt?: string | null
+  lastOrderAt?: string | null
+  firstSeenAt?: string | null
+  lastSeenAt?: string | null
+  totalConversations?: number
+  recentOrders: RecentOrder[]
+}
+
+export interface ConversationDetail extends ConversationSummary {
+  messages: InboxMessage[]
+  customer: CustomerPanelData
+}
+
+export interface StaffCandidate {
+  id: string
+  name: string
+  email?: string
+}
+
+export interface SavedReply {
+  id: string
+  title: string
+  body: string
+  shortcut?: string
+}
+
+export interface AutoReplyRule {
+  id: string
+  name: string
+  keyword?: string
+  channel?: string
+  body: string
+  enabled: boolean
+}
+
+export interface StaffPerformanceRow {
+  id: string
+  name: string
+  assigned?: number
+  replies?: number
+  resolved?: number
+  avgResponseMinutes?: number
+}
+
+// ---------------------------------------------------------------------------
+// Normalisation helpers
+// ---------------------------------------------------------------------------
+
+type Raw = Record<string, unknown>
+
+function asRecord(value: unknown): Raw {
+  return value && typeof value === 'object' ? (value as Raw) : {}
+}
+
+function pick(raw: Raw, keys: string[]): unknown {
+  for (const key of keys) {
+    if (raw[key] !== undefined && raw[key] !== null) return raw[key]
+  }
+  return undefined
+}
+
+function asString(value: unknown): string | undefined {
+  return typeof value === 'string' && value.length > 0 ? value : undefined
+}
+
+function asNumber(value: unknown): number | undefined {
+  return typeof value === 'number' && Number.isFinite(value) ? value : undefined
+}
+
+/** Unwrap a list payload: bare array, or { items | data | <named key> }. */
+export function unwrapList(payload: unknown, namedKeys: string[] = []): Raw[] {
+  if (Array.isArray(payload)) return payload.map(asRecord)
+  const raw = asRecord(payload)
+  for (const key of [...namedKeys, 'items', 'data', 'results']) {
+    if (Array.isArray(raw[key])) return (raw[key] as unknown[]).map(asRecord)
+  }
+  return []
+}
+
+function unwrapObject(payload: unknown, namedKeys: string[] = []): Raw {
+  const raw = asRecord(payload)
+  for (const key of [...namedKeys, 'data']) {
+    const nested = raw[key]
+    if (nested && typeof nested === 'object' && !Array.isArray(nested)) {
+      // Only unwrap when the outer object is a thin envelope.
+      if (Object.keys(raw).length <= 3) return asRecord(nested)
+    }
+  }
+  return raw
+}
+
+function normalizeTags(value: unknown): string[] {
+  if (!Array.isArray(value)) return []
+  return value
+    .map((tag) =>
+      typeof tag === 'string' ? tag : asString(asRecord(tag).name),
+    )
+    .filter((tag): tag is string => Boolean(tag))
+}
+
+export function normalizeConversation(rawInput: unknown): ConversationSummary {
+  const raw = asRecord(rawInput)
+  const customer = asRecord(raw.customer)
+  const assignee = asRecord(pick(raw, ['assignee', 'assignedTo']))
+  const lastMessage = asRecord(raw.lastMessage)
+  return {
+    id: String(pick(raw, ['id', 'conversationId']) ?? ''),
+    channel: asString(raw.channel) ?? 'WEBSITE',
+    status: asString(raw.status) ?? 'OPEN',
+    customerName:
+      asString(pick(raw, ['customerName', 'name', 'contactName'])) ??
+      asString(pick(customer, ['name', 'customerName'])) ??
+      'Unknown customer',
+    customerPhone:
+      asString(pick(raw, ['customerPhone', 'phone'])) ??
+      asString(customer.phone),
+    lastMessagePreview:
+      asString(pick(raw, ['lastMessagePreview', 'lastMessageBody', 'preview'])) ??
+      asString(lastMessage.body),
+    lastMessageAt:
+      asString(pick(raw, ['lastMessageAt', 'updatedAt', 'createdAt'])) ??
+      asString(lastMessage.createdAt),
+    unreadCount: asNumber(pick(raw, ['unreadCount', 'unread'])) ?? 0,
+    assigneeId:
+      asString(pick(raw, ['assignedToUserId', 'assigneeId', 'assignedToId'])) ??
+      asString(assignee.id) ??
+      null,
+    assigneeName:
+      asString(pick(raw, ['assigneeName', 'assignedToName'])) ??
+      asString(assignee.name),
+    viewer: (() => {
+      const viewer = asRecord(raw.viewer)
+      return Object.keys(viewer).length
+        ? {
+            userId: asString(viewer.userId) ?? '',
+            name: asString(viewer.name) ?? '',
+            since: asString(viewer.since),
+          }
+        : null
+    })(),
+    tags: normalizeTags(raw.tags),
+    connectionId: asString(pick(raw, ['connectionId'])),
+    accountName:
+      asString(raw.accountName) ??
+      asString(asRecord(raw.connection).displayName),
+    salesChannelEntityId:
+      asString(raw.salesChannelEntityId) ??
+      asString(asRecord(asRecord(raw.connection).salesChannelEntity).id),
+    salesChannelEntityName:
+      asString(raw.salesChannelEntityName) ??
+      asString(asRecord(asRecord(raw.connection).salesChannelEntity).name),
+    salesChannelEntityUsername:
+      asString(raw.salesChannelEntityUsername) ??
+      asString(asRecord(asRecord(raw.connection).salesChannelEntity).username),
+    salesChannelEntityPhone:
+      asString(raw.salesChannelEntityPhone) ??
+      asString(asRecord(asRecord(raw.connection).salesChannelEntity).phone),
+    readThrough:
+      asString(pick(raw, ['readThrough', 'customerReadThrough', 'customerReadThroughAt', 'readThroughMessageId'])) ?? null,
+    waitingMinutes:
+      typeof raw.waitingMinutes === 'number' ? raw.waitingMinutes : null,
+    priority: asString(raw.priority),
+    responseTime: (() => {
+      const stats = asRecord(raw.responseTime)
+      if (!Object.keys(stats).length) return null
+      const count = asNumber(stats.count)
+      const averageMs = asNumber(stats.averageMs)
+      const fastestMs = asNumber(stats.fastestMs)
+      const slowestMs = asNumber(stats.slowestMs)
+      if (count === undefined || averageMs === undefined || fastestMs === undefined || slowestMs === undefined) return null
+      return {
+        count,
+        averageMs,
+        fastestMs,
+        slowestMs,
+        pendingMs:
+          typeof stats.pendingMs === 'number' ? stats.pendingMs : null,
+      }
+    })(),
+  }
+}
+
+function normalizeMessage(rawInput: unknown): InboxMessage {
+  const raw = asRecord(rawInput)
+  const direction = asString(pick(raw, ['direction', 'kind', 'type']))
+  const dir = direction?.toUpperCase()
+  const kind =
+    dir === 'INTERNAL_NOTE' || dir === 'NOTE' || raw.isNote === true
+      ? 'note'
+      : dir === 'INBOUND' || dir === 'INCOMING' || dir === 'CUSTOMER'
+        ? 'inbound'
+        : 'reply'
+  const sender = asRecord(raw.sender)
+  const quotedRaw = asRecord(raw.quoted)
+  // Rich content arrives top-level on realtime payloads and inside
+  // metadata on REST list payloads — accept both shapes.
+  const metadataRaw = asRecord(raw.metadata)
+  const attachmentRaw = asRecord(raw.attachment ?? metadataRaw.attachment)
+  const locationRaw = asRecord(attachmentRaw.location)
+  // Legacy WhatsApp rows: kind 'contacts' + raw provider list.
+  // Normalise to the one internal kind, 'contact', with card fields
+  // lifted from contacts[0] when no contact card is present.
+  const waContact = asRecord(
+    Array.isArray(attachmentRaw.contacts) ? attachmentRaw.contacts[0] : null,
+  )
+  const waName = asRecord(waContact.name)
+  const waPhone = asRecord(
+    Array.isArray(waContact.phones) ? waContact.phones[0] : null,
+  )
+  const waEmail = asRecord(
+    Array.isArray(waContact.emails) ? waContact.emails[0] : null,
+  )
+  const contactRaw = asRecord(attachmentRaw.contact)
+  const reactionsRaw = raw.reactions ?? metadataRaw.reactions
+  const catalogRaw = asRecord(raw.catalog ?? metadataRaw.catalog)
+  const catalogOrderRaw = asRecord(raw.catalogOrder ?? metadataRaw.catalogOrder)
+  return {
+    id: String(pick(raw, ['id', 'messageId']) ?? ''),
+    body: asString(pick(raw, ['body', 'text', 'content'])) ?? '',
+    kind,
+    senderName:
+      asString(pick(raw, ['senderName', 'authorName'])) ?? asString(sender.name),
+    senderUserId:
+      asString(pick(raw, ['senderUserId', 'authorId'])) ?? asString(sender.id) ?? null,
+    senderRole:
+      asString(pick(raw, ['senderRole', 'authorRole'])) ?? asString(sender.role) ?? null,
+    createdAt: asString(pick(raw, ['createdAt', 'sentAt'])),
+    status: asString(raw.status),
+    // Server-side FAILED (e.g. 24h window) must render as failed in
+    // the thread, not only optimistic-send failures.
+    failed: asString(raw.status) === 'FAILED' ? true : undefined,
+    lastError: asString(raw.lastError) ?? null,
+    clientMessageId:
+      asString(raw.clientMessageId) ??
+      asString(asRecord(raw.metadata).clientMessageId),
+    replyToMessageId:
+      asString(raw.replyToMessageId) ?? asString(quotedRaw.messageId),
+    quoted:
+      asString(raw.replyToMessageId) || Object.keys(quotedRaw).length
+        ? {
+            messageId:
+              asString(raw.replyToMessageId) ?? asString(quotedRaw.messageId) ?? '',
+            body: asString(quotedRaw.body) ?? '',
+            direction: asString(quotedRaw.direction) ?? '',
+            senderLabel: asString(quotedRaw.senderLabel) ?? '',
+          }
+        : null,
+    reactions: Array.isArray(reactionsRaw)
+      ? (reactionsRaw as unknown[])
+          .map((entry) => {
+            const reaction = asRecord(entry)
+            return {
+              emoji: asString(reaction.emoji) ?? '',
+              actorType:
+                asString(pick(reaction, ['actorType', 'type'])) ?? null,
+              actorUserId:
+                asString(pick(reaction, ['actorUserId', 'userId'])) ?? null,
+            }
+          })
+          .filter((reaction) => reaction.emoji)
+      : [],
+    editedAt: asString(pick(raw, ['editedAt'])) ?? asString(metadataRaw.editedAt) ?? null,
+    deletedAt: asString(pick(raw, ['deletedAt'])) ?? asString(metadataRaw.deletedAt) ?? null,
+    attachment: Object.keys(attachmentRaw).length
+      ? {
+          kind:
+            asString(attachmentRaw.kind) === 'contacts'
+              ? 'contact'
+              : (asString(attachmentRaw.kind) ?? ''),
+          url: asString(attachmentRaw.url) ?? '',
+          latitude:
+            asNumber(pick(attachmentRaw, ['latitude', 'lat'])) ??
+            asNumber(pick(locationRaw, ['latitude', 'lat'])) ??
+            null,
+          longitude:
+            asNumber(pick(attachmentRaw, ['longitude', 'lng', 'lon'])) ??
+            asNumber(pick(locationRaw, ['longitude', 'lng', 'lon'])) ??
+            null,
+          address:
+            asString(attachmentRaw.address) ?? asString(locationRaw.address) ?? null,
+          label:
+            asString(pick(attachmentRaw, ['label', 'title'])) ??
+            asString(pick(locationRaw, ['label', 'name', 'title'])) ??
+            null,
+          contactName:
+            asString(pick(attachmentRaw, ['contactName'])) ??
+            asString(pick(contactRaw, ['name', 'contactName'])) ??
+            asString(waName.formatted_name) ??
+            null,
+          contactPhone:
+            asString(pick(attachmentRaw, ['contactPhone'])) ??
+            asString(pick(contactRaw, ['phone', 'contactPhone'])) ??
+            asString(pick(waPhone, ['phone', 'wa_id'])) ??
+            null,
+          contactEmail:
+            asString(pick(attachmentRaw, ['contactEmail'])) ??
+            asString(pick(contactRaw, ['email', 'contactEmail'])) ??
+            asString(waEmail.email) ??
+            null,
+          mimeType: asString(attachmentRaw.mimeType),
+          sizeBytes: asNumber(attachmentRaw.sizeBytes),
+          durationSeconds: asNumber(attachmentRaw.durationSeconds),
+          name: asString(attachmentRaw.name),
+          mediaId: asString(attachmentRaw.mediaId),
+          status:
+            attachmentRaw.status === 'expired' ||
+            attachmentRaw.status === 'blocked' ||
+            attachmentRaw.status === 'ok'
+              ? attachmentRaw.status
+              : null,
+        }
+      : null,
+    catalog: Array.isArray(catalogRaw.products)
+      ? {
+          products: (catalogRaw.products as unknown[]).map((p) => {
+            const item = asRecord(p)
+            return {
+              productId: asString(item.productId) ?? '',
+              variantId: asString(item.variantId),
+              variantName: asString(item.variantName),
+              name: asString(item.name) ?? 'Product',
+              price: asNumber(item.price) ?? 0,
+              imageUrl: asString(item.imageUrl),
+              url: asString(item.url),
+              variants: Array.isArray(item.variants)
+                ? (item.variants as unknown[]).map((v) => {
+                    const variant = asRecord(v)
+                    return {
+                      variantId: asString(variant.variantId) ?? '',
+                      variantName: asString(variant.variantName) ?? '',
+                      price: asNumber(variant.price) ?? 0,
+                    }
+                  })
+                : null,
+            }
+          }),
+        }
+      : null,
+    catalogOrder: Object.keys(catalogOrderRaw).length
+      ? {
+          orderId: asString(catalogOrderRaw.orderId) ?? '',
+          displayId: asString(catalogOrderRaw.displayId),
+          total: asNumber(catalogOrderRaw.total) ?? 0,
+        }
+      : null,
+  }
+}
+
+function normalizeCustomer(raw: Raw, fallback: ConversationSummary): CustomerPanelData {
+  const customerSummary = asRecord(raw.customerSummary)
+  const customer = asRecord(
+    pick(customerSummary, ['customer']) ?? pick(raw, ['customer', 'contact']),
+  )
+  const summary = Object.keys(customerSummary).length
+    ? customerSummary
+    : asRecord(pick(customer, ['orderSummary', 'ordersSummary', 'summary']))
+  const ordersRaw =
+    pick(summary, ['recentOrders', 'orders']) ??
+    pick(customer, ['recentOrders', 'orders']) ??
+    raw.recentOrders
+  const recentOrders = unwrapList(ordersRaw).map((order) => ({
+    id: String(pick(order, ['id', 'orderId']) ?? ''),
+    label:
+      asString(pick(order, ['displayId', 'orderNumber', 'number', 'label'])) ??
+      `#${String(pick(order, ['id', 'orderId']) ?? '')}`,
+    status: asString(order.status),
+    total: asNumber(pick(order, ['total', 'grandTotal', 'amount'])),
+    createdAt: asString(order.createdAt),
+  }))
+  return {
+    name:
+      asString(pick(customer, ['name', 'customerName'])) ?? fallback.customerName,
+    phone: asString(customer.phone) ?? fallback.customerPhone,
+    email: asString(pick(summary, ['email'])) ?? asString(customer.email),
+    dateOfBirth:
+      asString(pick(summary, ['dateOfBirth'])) ?? asString(customer.dateOfBirth),
+    company: asString(pick(summary, ['company'])) ?? asString(customer.company),
+    address: asString(pick(summary, ['address'])) ?? asString(customer.address),
+    channel: asString(pick(summary, ['channel'])),
+    totalOrders:
+      asNumber(pick(summary, ['totalOrders', 'total'])) ??
+      asNumber(customer.totalOrders),
+    deliveredOrders:
+      asNumber(pick(summary, ['deliveredOrders', 'delivered'])) ??
+      asNumber(customer.deliveredOrders),
+    returnedOrders:
+      asNumber(
+        pick(summary, [
+          'returnedCancelledFailed',
+          'returnedOrders',
+          'returned',
+        ]),
+      ) ?? asNumber(customer.returnedOrders),
+    totalSpent:
+      asNumber(pick(summary, ['totalSpent', 'totalSpend', 'lifetimeValue'])) ??
+      asNumber(customer.totalSpent),
+    firstOrderAt:
+      asString(pick(summary, ['firstOrderAt'])) ?? asString(customer.firstOrderAt),
+    lastOrderAt:
+      asString(pick(summary, ['lastOrderAt'])) ?? asString(customer.lastOrderAt),
+    firstSeenAt:
+      asString(pick(summary, ['firstSeenAt'])) ?? asString(customer.firstSeenAt),
+    lastSeenAt:
+      asString(pick(summary, ['lastSeenAt'])) ?? asString(customer.lastSeenAt),
+    totalConversations:
+      asNumber(pick(summary, ['totalConversations'])) ??
+      asNumber(customer.totalConversations),
+    recentOrders,
+  }
+}
+
+function normalizeChannel(rawInput: unknown): ChannelState | null {
+  const raw = asRecord(rawInput)
+  const channel = asString(pick(raw, ['channel', 'type', 'key']))?.toUpperCase()
+  if (!channel || !(INBOX_CHANNELS as readonly string[]).includes(channel)) {
+    return null
+  }
+  const status = (asString(raw.status) ?? '').toLowerCase()
+  const connected =
+    raw.connected === true || raw.isConnected === true || status === 'connected' || status === 'active'
+  const displayName = asString(pick(raw, ['displayName', 'accountName', 'name']))
+  const oauthConfigured =
+    typeof raw.oauthConfigured === 'boolean' ? raw.oauthConfigured : undefined
+  return {
+    channel: channel as InboxChannel,
+    status: status || (connected ? 'connected' : 'not_connected'),
+    connected,
+    enabled: raw.enabled === true || connected,
+    configured:
+      typeof raw.configured === 'boolean' ? raw.configured : oauthConfigured,
+    accountName: displayName,
+    displayName,
+    message: asString(raw.message),
+    connectionId: asString(pick(raw, ['connectionId', 'id'])),
+    externalAccountId: asString(raw.externalAccountId),
+    lastError: asString(pick(raw, ['lastError', 'error'])),
+    connectedAt: asString(raw.connectedAt),
+    oauthConfigured,
+    requiresStorefront:
+      typeof raw.requiresStorefront === 'boolean'
+        ? raw.requiresStorefront
+        : undefined,
+    storefrontEnabled:
+      typeof raw.storefrontEnabled === 'boolean'
+        ? raw.storefrontEnabled
+        : undefined,
+    salesChannelEntityId: asString(raw.salesChannelEntityId),
+    salesChannelEntity: (() => {
+      const entity = asRecord(raw.salesChannelEntity)
+      const id = asString(entity.id)
+      const name = asString(entity.name)
+      return id && name
+        ? {
+            id,
+            name,
+            platform: asString(entity.platform) ?? null,
+            username: asString(entity.username) ?? null,
+            phone: asString(entity.phone) ?? null,
+          }
+        : null
+    })(),
+  }
+}
+
+/** Group connection rows by channel, in canonical channel order. */
+export function groupChannels(
+  states: ChannelState[],
+): { channel: InboxChannel; connections: ChannelState[] }[] {
+  return INBOX_CHANNELS.map((channel) => ({
+    channel,
+    connections: states.filter((s) => s.channel === channel),
+  }))
+}
+
+/**
+ * Socket.IO realtime (WebSocket only — Boss decision, Round 2 Step 3:
+ * polling was never attempted by these clients and the Go
+ * go-api gateway serves WebSocket only; polling is a
+ * fast-follow).
+ * A fresh 60s ticket is minted over the guarded HTTP API on every
+ * connect/reconnect through the auth callback — no long-lived
+ * credential ever sits in a URL. One shared socket per workspace.
+ */
+export function inboxSocketTarget(): { url: string; path: string } {
+  const base = String(import.meta.env.VITE_API_URL || '/api').replace(/\/+$/, '')
+  if (/^https?:\/\//.test(base)) {
+    const parsed = new URL(base)
+    return { url: `${parsed.origin}/inbox`, path: `${parsed.pathname}/socket.io` }
+  }
+  return { url: '/inbox', path: `${base}/socket.io` }
+}
+
+let inboxSocket: Socket | null = null
+let inboxSocketUsers = 0
+const seenEventIds = new Set<string>()
+
+export function getInboxSocket(): Socket {
+  if (inboxSocket) return inboxSocket
+  const { url, path } = inboxSocketTarget()
+  inboxSocket = io(url, {
+    path,
+    transports: ['websocket'],
+    withCredentials: true,
+    reconnectionDelay: 500,
+    reconnectionDelayMax: 5000,
+    randomizationFactor: 0.5,
+    timeout: 10000,
+    auth: (callback) => {
+      apiClient
+        .post('/inbox/realtime-ticket')
+        .then((res) => callback({ ticket: asString(asRecord(res.data).ticket) ?? '' }))
+        .catch(() => callback({ ticket: '' }))
+    },
+  })
+  return inboxSocket
+}
+
+function releaseInboxSocket() {
+  inboxSocketUsers = Math.max(0, inboxSocketUsers - 1)
+  if (inboxSocketUsers === 0 && inboxSocket) {
+    inboxSocket.disconnect()
+    inboxSocket = null
+  }
+}
+
+const REALTIME_EVENTS = [
+  'inbox.message',
+  'inbox.updated',
+  'inbox.typing',
+  'inbox.presence',
+  'inbox.read',
+  'inbox.reaction',
+  'inbox.message-updated',
+  'inbox.viewer-request',
+  'inbox.viewer-evicted',
+] as const
+
+function normalizeActor(value: unknown): { userId: string; name: string } | undefined {
+  const raw = asRecord(value)
+  if (!Object.keys(raw).length) return undefined
+  return {
+    userId: asString(pick(raw, ['userId', 'id'])) ?? '',
+    name: asString(raw.name) ?? '',
+  }
+}
+
+export function subscribeInboxEvents(
+  onEvent: (event: InboxRealtimeEvent) => void,
+): () => void {
+  const socket = getInboxSocket()
+  inboxSocketUsers += 1
+  const handler = (raw: unknown) => {
+    const data = asRecord(raw)
+    const id = asString(data.id)
+    if (id) {
+      if (seenEventIds.has(id)) return
+      seenEventIds.add(id)
+      if (seenEventIds.size > 500) {
+        const first = seenEventIds.values().next().value
+        if (first) seenEventIds.delete(first)
+      }
+    }
+    onEvent({
+      id,
+      type: asString(data.type),
+      conversationId: asString(data.conversationId),
+      channel: asString(data.channel),
+      message: data.message ? normalizeMessage(data.message) : undefined,
+      actor:
+        data.actor === 'admin' || data.actor === 'visitor'
+          ? data.actor
+          : undefined,
+      typing: typeof data.typing === 'boolean' ? data.typing : undefined,
+      presence:
+        data.presence && typeof data.presence === 'object'
+          ? (data.presence as { admins: number; visitors: number })
+          : undefined,
+      readThrough: asString(data.readThrough),
+      messageId:
+        asString(data.messageId) ??
+        asString(asRecord(data.message).id),
+      // Patch fields stay undefined when absent so a thin event never
+      // wipes reactions / edited / deleted state already on screen.
+      reactions: Array.isArray(data.reactions)
+        ? normalizeMessage({ reactions: data.reactions }).reactions
+        : Array.isArray(asRecord(data.message).reactions)
+          ? normalizeMessage(data.message).reactions
+          : undefined,
+      body:
+        typeof data.body === 'string'
+          ? data.body
+          : typeof asRecord(data.message).body === 'string'
+            ? (asRecord(data.message).body as string)
+            : undefined,
+      editedAt:
+        'editedAt' in data || 'editedAt' in asRecord(data.message)
+          ? (asString(data.editedAt ?? asRecord(data.message).editedAt) ?? null)
+          : undefined,
+      deletedAt:
+        'deletedAt' in data || 'deletedAt' in asRecord(data.message)
+          ? (asString(data.deletedAt ?? asRecord(data.message).deletedAt) ?? null)
+          : undefined,
+      status: asString(data.status) ?? asString(asRecord(data.message).status),
+      viewer: (() => {
+        const viewer = normalizeActor(data.viewer)
+        return viewer
+          ? { ...viewer, since: asString(asRecord(data.viewer).since) }
+          : data.viewer === null
+            ? null
+            : undefined
+      })(),
+      from: normalizeActor(data.from),
+      by: normalizeActor(data.by),
+      at: asString(data.at),
+    })
+  }
+  for (const name of REALTIME_EVENTS) socket.on(name, handler)
+  return () => {
+    for (const name of REALTIME_EVENTS) socket.off(name, handler)
+    releaseInboxSocket()
+  }
+}
+
+/** Join a thread room (presence/typing/message fan-out) + durable resume. */
+export interface JoinResult {
+  messages: InboxMessage[]
+  /** Set when another staff member is viewing this conversation. */
+  locked?: boolean
+  viewer?: { userId: string; name: string; since?: string } | null
+}
+
+export async function joinInboxConversation(
+  conversationId: string,
+  cursor?: string,
+  opts?: { force?: boolean },
+): Promise<JoinResult> {
+  const socket = getInboxSocket()
+  inboxSocketUsers += 1
+  try {
+    const ack = asRecord(
+      await socket
+        .timeout(8000)
+        .emitWithAck('conversation:join', {
+          conversationId,
+          ...(opts?.force ? { force: true } : {}),
+        }),
+    )
+    if (ack.ok !== true) {
+      const viewerRaw = asRecord(ack.viewer)
+      return {
+        messages: [],
+        locked: ack.error === 'locked',
+        viewer: Object.keys(viewerRaw).length
+          ? {
+              userId: asString(viewerRaw.userId) ?? '',
+              name: asString(viewerRaw.name) ?? '',
+              since: asString(viewerRaw.since),
+            }
+          : null,
+      }
+    }
+    if (!cursor) return { messages: [] }
+    const resumed = asRecord(
+      await socket
+        .timeout(8000)
+        .emitWithAck('resume', { conversationId, cursor }),
+    )
+    return { messages: unwrapList(resumed.messages).map(normalizeMessage) }
+  } catch {
+    return { messages: [] }
+  } finally {
+    releaseInboxSocket()
+  }
+}
+
+export function leaveInboxConversation() {
+  inboxSocket?.emit('conversation:leave')
+}
+
+/** Keep the presence lock alive while a thread stays open. */
+export function emitInboxHeartbeat() {
+  inboxSocket?.emit('presence:heartbeat')
+}
+
+/** Ask the staff member viewing a locked conversation to hand it over. */
+export function requestInboxViewer(conversationId: string) {
+  inboxSocket?.emit('presence:request', { conversationId })
+}
+
+export function emitInboxTyping(typing: boolean) {
+  inboxSocket?.emit('typing', { typing })
+}
+
+/**
+ * Typing indicator over HTTP (contract endpoint). Works for every
+ * channel — the backend forwards it to the platform / visitor widget.
+ * Fire-and-forget: a failed typing ping must never surface as an error.
+ */
+export function postInboxTyping(
+  conversationId: string,
+  typing: boolean,
+): Promise<void> {
+  return apiClient
+    .post(`/inbox/conversations/${encodeURIComponent(conversationId)}/typing`, {
+      typing,
+    })
+    .then(() => undefined)
+    .catch(() => undefined)
+}
+
+/**
+ * A reaction/edit/delete call may answer with the full message or a
+ * thin patch ({ reactions } / { body, editedAt } / { deletedAt }).
+ * Normalise both to a message patch the thread can merge by id.
+ */
+export function normalizeMessagePatch(payload: unknown): Partial<InboxMessage> {
+  const raw = asRecord(unwrapObject(payload, ['message']))
+  if (asString(pick(raw, ['id', 'messageId']))) {
+    const message = normalizeMessage(raw)
+    // Drop normalised defaults for fields the server did not send, so
+    // merging the patch cannot wipe optimistic reactions/body state.
+    if (!Array.isArray(raw.reactions)) delete message.reactions
+    if (typeof pick(raw, ['body', 'text', 'content']) !== 'string') {
+      delete (message as Partial<InboxMessage>).body
+    }
+    if (!('editedAt' in raw)) delete message.editedAt
+    if (!('deletedAt' in raw)) delete message.deletedAt
+    return message
+  }
+  const patch: Partial<InboxMessage> = {}
+  if (Array.isArray(raw.reactions)) {
+    patch.reactions = normalizeMessage({ reactions: raw.reactions }).reactions
+  }
+  if (typeof raw.body === 'string') patch.body = raw.body
+  if ('editedAt' in raw) patch.editedAt = asString(raw.editedAt) ?? null
+  if ('deletedAt' in raw) patch.deletedAt = asString(raw.deletedAt) ?? null
+  if (asString(raw.status)) patch.status = asString(raw.status)
+  return patch
+}
+
+/**
+ * Per-message delivery label for an outbound reply. `seenThrough` is
+ * the readThrough watermark resolved by the caller (this message is
+ * at or before it) — status wins when the server already marked the
+ * message seen/read, the watermark covers the rest, so Seen survives
+ * a reload instead of living in a session boolean.
+ */
+export function messageStatusLabel(
+  message: InboxMessage,
+  seenThrough = false,
+): string | null {
+  if (message.kind !== 'reply') return null
+  if (message.failed) return 'Failed'
+  if (message.pending) return 'Sending…'
+  const status = (message.status ?? '').toUpperCase()
+  if (status === 'SEEN' || status === 'READ' || seenThrough) return 'Seen'
+  if (status === 'DELIVERED') return 'Delivered'
+  if (status === 'SENT' || status === 'QUEUED' || status === '') return 'Sent'
+  return status.charAt(0) + status.slice(1).toLowerCase()
+}
+
+export function emitInboxRead(conversationId: string) {
+  inboxSocket?.emit('read', { conversationId })
+}
+
+/**
+ * Send over the socket and await the server ack. Falls back to the
+ * HTTP endpoint (same idempotency key) when the socket is down, so a
+ * reply is never lost to a transient disconnect.
+ */
+export async function sendInboxMessageRealtime(input: {
+  conversationId: string
+  body: string
+  kind: 'reply' | 'note'
+  clientMessageId: string
+  replyToMessageId?: string
+  attachment?: MessageAttachment | null
+  catalogProductIds?: string[]
+}): Promise<InboxMessage> {
+  const socket = inboxSocket
+  if (socket?.connected) {
+    try {
+      const ack = asRecord(
+        await socket.timeout(10000).emitWithAck('message:send', {
+          conversationId: input.conversationId,
+          body: input.body,
+          kind: input.kind,
+          clientMessageId: input.clientMessageId,
+          ...(input.replyToMessageId ? { replyToMessageId: input.replyToMessageId } : {}),
+          ...(input.attachment ? { attachment: input.attachment } : {}),
+          ...(input.catalogProductIds?.length
+            ? { catalogProductIds: input.catalogProductIds }
+            : {}),
+        }),
+      )
+      if (ack.ok === true && ack.message) return normalizeMessage(ack.message)
+      throw new Error(asString(ack.error) ?? 'send_failed')
+    } catch (error) {
+      if (error instanceof Error && error.message !== 'send_failed' && !/timeout/i.test(error.message)) {
+        throw error
+      }
+      // Timeout/disconnect: HTTP retry with the same clientMessageId is
+      // idempotent on the server, so this cannot double-send.
+    }
+  }
+  const res = await apiClient.post(
+    `/inbox/conversations/${input.conversationId}/messages`,
+    {
+      body: input.body,
+      direction: input.kind === 'note' ? 'INTERNAL_NOTE' : 'OUTBOUND',
+      clientMessageId: input.clientMessageId,
+      ...(input.replyToMessageId ? { replyToMessageId: input.replyToMessageId } : {}),
+      ...(input.attachment ? { attachment: input.attachment } : {}),
+      ...(input.catalogProductIds?.length
+        ? { catalogProductIds: input.catalogProductIds }
+        : {}),
+    },
+  )
+  return normalizeMessage(res.data)
+}
+
+/**
+ * Upload one chat media file through the staff inbox endpoint, which
+ * enforces the same guardrails as the visitor upload (allow-list,
+ * size/duration caps, magic bytes, re-encode, rate limits). Voice
+ * recordings go through here too — the generic media-library upload
+ * rejects audio. Returns the attachment to send with the message.
+ */
+export async function uploadInboxMedia(
+  conversationId: string,
+  file: File,
+  durationSeconds?: number | null,
+): Promise<MessageAttachment> {
+  const fd = new FormData()
+  // durationSeconds BEFORE the file: @fastify/multipart yields the file
+  // part as soon as its header is seen, so fields appended after a
+  // multi-MB file are not parsed yet when the server first looks at them.
+  if (durationSeconds != null) fd.append('durationSeconds', String(Math.round(durationSeconds)))
+  fd.append('file', file)
+  const res = await apiClient.post<{
+    kind: string
+    url: string
+    filename: string
+    size: number
+    mimeType: string
+    mediaId?: string
+    durationSeconds?: number
+  }>(
+    `/inbox/conversations/${encodeURIComponent(conversationId)}/upload`,
+    fd,
+    { headers: { 'Content-Type': 'multipart/form-data' }, timeout: 120_000 },
+  )
+  const data = (res.data ?? {}) as {
+    kind?: string
+    url: string
+    filename: string
+    size: number
+    mimeType: string
+    mediaId?: string
+    durationSeconds?: number
+  }
+  const mimeType = data.mimeType ?? file.type
+  return {
+    kind:
+      data.kind === 'document'
+        ? 'file'
+        : (data.kind ??
+          (mimeType.startsWith('video/')
+            ? 'video'
+            : mimeType.startsWith('audio/')
+              ? 'voice'
+              : mimeType === 'application/pdf'
+                ? 'file'
+                : 'image')),
+    url: data.url,
+    mimeType,
+    sizeBytes: data.size ?? file.size,
+    durationSeconds: data.durationSeconds ?? durationSeconds ?? null,
+    name: data.filename ?? file.name,
+    mediaId: data.mediaId ?? null,
+    status: 'ok',
+  }
+}
+
+/** Moderation: block or restore the media on one chat message. */
+export async function setMessageMediaStatus(
+  conversationId: string,
+  messageId: string,
+  status: 'blocked' | 'ok',
+) {
+  const res = await apiClient.post(
+    `/inbox/conversations/${encodeURIComponent(conversationId)}/messages/${encodeURIComponent(messageId)}/media`,
+    { status },
+  )
+  return normalizeMessage(res.data)
+}
+
+// ---------------------------------------------------------------------------
+// API calls
+// ---------------------------------------------------------------------------
+
+export interface ConversationFilters {
+  search?: string
+  channel?: string
+  connectionId?: string
+  salesChannelEntityId?: string
+  status?: string
+  assigned?: string
+  queue?: string
+  unread?: boolean
+  tag?: string
+  activityFrom?: string
+  activityTo?: string
+  customerState?: string
+  orderState?: string
+  sort?: string
+}
+
+export const inboxApi = {
+  overview: () =>
+    apiClient.get('/inbox/overview').then((res) => {
+      const raw = unwrapObject(res.data, ['overview'])
+      return {
+        ...raw,
+        totalConversations: asNumber(
+          pick(raw, ['totalConversations', 'total', 'conversations']),
+        ),
+        openCount:
+          asNumber(pick(raw, ['openCount', 'open'])) ??
+          asNumber(asRecord(raw.byStatus).OPEN),
+        unreadCount:
+          asNumber(pick(raw, ['unreadCount', 'unread', 'unreadTotal'])),
+      } as InboxOverview
+    }),
+
+  /**
+   * One row per connection (multi-account: several rows per channel,
+   * website single), plus an honest "not set up" placeholder for any
+   * channel the backend did not report at all.
+   */
+  channels: () =>
+    apiClient.get('/inbox/channels').then((res) => {
+      const reported = unwrapList(res.data, ['channels'])
+        .map(normalizeChannel)
+        .filter((c): c is ChannelState => c !== null)
+      return INBOX_CHANNELS.flatMap((channel) => {
+        const rows = reported.filter((c) => c.channel === channel)
+        return rows.length > 0
+          ? rows
+          : [
+              {
+                channel,
+                status: 'not_set_up',
+                connected: false,
+                enabled: false,
+              } as ChannelState,
+            ]
+      })
+    }),
+
+  disconnect: (connectionId: string) =>
+    apiClient
+      .delete(
+        `/inbox/channels/connections/${encodeURIComponent(connectionId)}`,
+      )
+      .then((res) => res.data),
+
+  enableWebsite: () =>
+    apiClient.post('/inbox/channels/website/enable').then((res) => res.data),
+
+  disableWebsite: () =>
+    apiClient.post('/inbox/channels/website/disable').then((res) => res.data),
+
+  channelEntities: (channel?: InboxChannel) =>
+    apiClient
+      .get('/inbox/channels/entities', {
+        params: channel ? { channel } : {},
+      })
+      .then((res) => unwrapList(res.data, ['entities']) as unknown as SalesChannelEntityOption[]),
+
+  createChannelEntity: (input: {
+    channel: InboxChannel
+    name: string
+    username?: string
+    link?: string
+    phone?: string
+  }) =>
+    apiClient
+      .post('/inbox/channels/entities', input)
+      .then((res) => res.data as SalesChannelEntityOption),
+
+  linkConnectionEntity: (
+    connectionId: string,
+    salesChannelEntityId: string | null,
+  ) =>
+    apiClient
+      .patch(
+        `/inbox/channels/connections/${encodeURIComponent(connectionId)}/entity`,
+        { salesChannelEntityId },
+      )
+      .then((res) => res.data),
+
+  connectIntent: (channel: InboxChannel, salesChannelEntityId?: string) =>
+    apiClient
+      .post(
+        `/inbox/channels/${channel.toLowerCase()}/connect-intent`,
+        salesChannelEntityId ? { salesChannelEntityId } : undefined,
+      )
+      .then((res) => {
+        const raw = unwrapObject(res.data)
+        const connectUrl = asString(
+          pick(raw, ['connectUrl', 'url', 'redirectUrl']),
+        )
+        const oauthConfigured =
+          typeof raw.oauthConfigured === 'boolean'
+            ? raw.oauthConfigured
+            : typeof raw.configured === 'boolean'
+              ? raw.configured
+              : undefined
+        return {
+          status: asString(raw.status),
+          message: asString(pick(raw, ['message', 'detail'])),
+          url: connectUrl,
+          connectUrl,
+          configured: oauthConfigured,
+          oauthConfigured,
+          connectedCount: asNumber(raw.connectedCount),
+          salesChannelEntityId:
+            asString(raw.salesChannelEntityId) ?? null,
+        } as ConnectIntentResult
+      }),
+
+  conversations: (filters: ConversationFilters = {}) =>
+    inboxApi.conversationsPage(filters).then((page) => page.data),
+
+  conversationsPage: (filters: ConversationFilters = {}) =>
+    apiClient
+      .get('/inbox/conversations', {
+        params: {
+          ...(filters.search ? { search: filters.search } : {}),
+          ...(filters.channel ? { channel: filters.channel } : {}),
+          ...(filters.connectionId
+            ? { connectionId: filters.connectionId }
+            : {}),
+          ...(filters.salesChannelEntityId
+            ? { salesChannelEntityId: filters.salesChannelEntityId }
+            : {}),
+          ...(filters.status ? { status: filters.status } : {}),
+          ...(filters.assigned ? { assigned: filters.assigned } : {}),
+          ...(filters.queue && filters.queue !== 'all'
+            ? { queue: filters.queue }
+            : {}),
+          ...(filters.unread ? { unread: 'true' } : {}),
+          ...(filters.tag ? { tag: filters.tag } : {}),
+          ...(filters.activityFrom
+            ? { activityFrom: filters.activityFrom }
+            : {}),
+          ...(filters.activityTo ? { activityTo: filters.activityTo } : {}),
+          ...(filters.customerState
+            ? { customerState: filters.customerState }
+            : {}),
+          ...(filters.orderState ? { orderState: filters.orderState } : {}),
+          ...(filters.sort && filters.sort !== 'newest'
+            ? { sort: filters.sort }
+            : {}),
+        },
+      })
+      .then((res) => ({
+        data: unwrapList(res.data, ['conversations']).map(
+          normalizeConversation,
+        ),
+        total:
+          asNumber(asRecord(res.data).total) ??
+          unwrapList(res.data, ['conversations']).length,
+      })),
+
+  bulkConversations: (input: {
+    ids: string[]
+    action: 'assign' | 'status' | 'markRead'
+    assignedToUserId?: string | null
+    status?: string
+  }) =>
+    apiClient
+      .post('/inbox/conversations/bulk', input)
+      .then((res) => res.data as { updated: number; requested: number }),
+
+  tags: () =>
+    apiClient
+      .get('/inbox/tags')
+      .then((res) =>
+        unwrapList(res.data, ['tags'])
+          .map((t) => asString(t.name))
+          .filter((t): t is string => Boolean(t)),
+      ),
+
+  conversation: (id: string) =>
+    apiClient.get(`/inbox/conversations/${id}`).then((res) => {
+      const raw = unwrapObject(res.data, ['conversation'])
+      const summary = normalizeConversation(raw)
+      return {
+        ...summary,
+        messages: unwrapList(raw.messages).map(normalizeMessage),
+        customer: normalizeCustomer(raw, summary),
+      } as ConversationDetail
+    }),
+
+  /** Cursor page of messages, newest-first (for load-older). */
+  messages: (
+    id: string,
+    options: { cursor?: string; limit?: number } = {},
+  ): Promise<MessagePage> =>
+    apiClient
+      .get(`/inbox/conversations/${id}/messages`, {
+        params: {
+          ...(options.cursor ? { cursor: options.cursor } : {}),
+          ...(options.limit ? { limit: options.limit } : {}),
+        },
+      })
+      .then((res) => {
+        const raw = asRecord(res.data)
+        return {
+          items: unwrapList(res.data, ['messages']).map(normalizeMessage),
+          nextCursor: asString(raw.nextCursor) ?? null,
+          readThrough:
+            asString(pick(raw, ['readThrough', 'customerReadThrough', 'customerReadThroughAt'])) ?? null,
+          customerReadThroughAt:
+            asString(pick(raw, ['customerReadThroughAt', 'customerReadThrough'])) ?? null,
+          staffReadThroughAt:
+            asString(pick(raw, ['staffReadThroughAt', 'staffReadThrough'])) ?? null,
+        }
+      }),
+
+  /** UI patch keys map to backend: assigneeId -> assignedToUserId. */
+  updateConversation: (
+    id: string,
+    patch: { status?: string; assigneeId?: string | null },
+  ) =>
+    apiClient
+      .patch(`/inbox/conversations/${id}`, {
+        ...(patch.status ? { status: patch.status } : {}),
+        ...('assigneeId' in patch
+          ? { assignedToUserId: patch.assigneeId ?? null }
+          : {}),
+      })
+      .then((res) => res.data),
+
+  markRead: (id: string) =>
+    apiClient
+      .patch(`/inbox/conversations/${id}`, { markRead: true })
+      .then((res) => res.data),
+
+  startConversation: (input: { phone: string; connectionId?: string; templateName?: string; templateLanguage?: string }) =>
+    apiClient.post('/inbox/conversations/start', input).then((res) => res.data as { conversationId: string }),
+
+  sendMessage: (
+    id: string,
+    body: string,
+    kind: 'reply' | 'note',
+    clientMessageId?: string,
+  ) =>
+    apiClient
+      .post(`/inbox/conversations/${id}/messages`, {
+        body,
+        direction: kind === 'note' ? 'INTERNAL_NOTE' : 'OUTBOUND',
+        ...(clientMessageId ? { clientMessageId } : {}),
+      })
+      .then((res) => res.data),
+
+  /**
+   * One-click collect: save / look up a value the customer wrote in a
+   * message. Write kinds return {duplicate}; verify kinds return
+   * {match} (or match: null — never a guess).
+   */
+  collectFromMessage: (
+    id: string,
+    input: {
+      kind:
+        | 'email'
+        | 'phone'
+        | 'address'
+        | 'birthday'
+        | 'company'
+        | 'order'
+        | 'payment'
+        | 'product'
+      value: string
+      messageId?: string
+      sourceText?: string
+    },
+  ) =>
+    apiClient
+      .post(`/inbox/conversations/${id}/collect`, input)
+      .then((res) => res.data as {
+        ok: boolean
+        kind: string
+        value: string
+        duplicate?: boolean
+        match?: {
+          orderId?: string
+          displayId?: string | null
+          total?: number
+          paymentStatus?: string | null
+          status?: string | null
+          paymentId?: string
+          amount?: number
+          gatewayCode?: string
+          productId?: string
+          name?: string
+          price?: number
+          imageUrl?: string | null
+          url?: string | null
+        } | null
+        customer?: CustomerPanelData
+      }),
+
+  addTag: (id: string, tag: string) =>
+    apiClient
+      .post(`/inbox/conversations/${id}/tags`, { name: tag })
+      .then((res) => res.data),
+
+  /** Moderation: block or restore the media on one chat message. */
+  setMessageMediaStatus: (
+    conversationId: string,
+    messageId: string,
+    status: 'blocked' | 'ok',
+  ): Promise<InboxMessage> => setMessageMediaStatus(conversationId, messageId, status),
+
+  /** Typing indicator (all channels; backend forwards it). */
+  typing: (conversationId: string, typing: boolean) =>
+    postInboxTyping(conversationId, typing),
+
+  /**
+   * React to a message. An empty emoji removes the caller's own
+   * reaction (toggle-off); a different emoji replaces it.
+   */
+  reactToMessage: (
+    conversationId: string,
+    messageId: string,
+    emoji: string,
+  ): Promise<Partial<InboxMessage>> =>
+    apiClient
+      .post(
+        `/inbox/conversations/${encodeURIComponent(conversationId)}/messages/${encodeURIComponent(messageId)}/reactions`,
+        { emoji },
+      )
+      .then((res) => normalizeMessagePatch(res.data)),
+
+  /** Edit a sent message — website channel only (platforms forbid it). */
+  editMessage: (
+    conversationId: string,
+    messageId: string,
+    body: string,
+  ): Promise<Partial<InboxMessage>> =>
+    apiClient
+      .patch(
+        `/inbox/conversations/${encodeURIComponent(conversationId)}/messages/${encodeURIComponent(messageId)}`,
+        { body },
+      )
+      .then((res) => normalizeMessagePatch(res.data)),
+
+  /** Delete a sent message — website channel only. */
+  deleteMessage: (
+    conversationId: string,
+    messageId: string,
+  ): Promise<Partial<InboxMessage>> =>
+    apiClient
+      .delete(
+        `/inbox/conversations/${encodeURIComponent(conversationId)}/messages/${encodeURIComponent(messageId)}`,
+      )
+      .then((res) => normalizeMessagePatch(res.data)),
+
+  /** Backend deletes by tag id; resolve the name via the tag list. */
+  removeTag: async (id: string, tag: string) => {
+    const res = await apiClient.get('/inbox/tags')
+    const found = unwrapList(res.data, ['tags']).find(
+      (t) => asString(t.name) === tag,
+    )
+    if (!found?.id) return null
+    const del = await apiClient.delete(
+      `/inbox/conversations/${id}/tags/${String(found.id)}`,
+    )
+    return del.data
+  },
+
+  savedReplies: () =>
+    apiClient.get('/inbox/saved-replies').then((res) =>
+      unwrapList(res.data, ['savedReplies']).map((raw) => ({
+        id: String(raw.id ?? ''),
+        title: asString(raw.title) ?? 'Untitled',
+        body: asString(raw.body) ?? '',
+        shortcut: asString(raw.shortcut),
+      })),
+    ),
+
+  createSavedReply: (input: { title: string; body: string; shortcut?: string }) =>
+    apiClient
+      .post('/inbox/saved-replies', {
+        title: input.title,
+        body: input.body,
+        // Shortcut must persist — it powers the composer's /shortcut
+        // quick-replies input. (Previously dropped here, so it never saved.)
+        ...(input.shortcut !== undefined ? { shortcut: input.shortcut } : {}),
+      })
+      .then((res) => res.data),
+
+  updateSavedReply: (
+    id: string,
+    input: { title: string; body: string; shortcut?: string },
+  ) =>
+    apiClient
+      .patch(`/inbox/saved-replies/${id}`, {
+        title: input.title,
+        body: input.body,
+        // Sent even when empty so clearing a shortcut actually clears it.
+        ...(input.shortcut !== undefined ? { shortcut: input.shortcut } : {}),
+      })
+      .then((res) => res.data),
+
+  deleteSavedReply: (id: string) =>
+    apiClient.delete(`/inbox/saved-replies/${id}`).then((res) => res.data),
+
+  autoReplyRules: () =>
+    apiClient.get('/inbox/auto-reply-rules').then((res) =>
+      unwrapList(res.data, ['rules', 'autoReplyRules']).map((raw) => ({
+        id: String(raw.id ?? ''),
+        name: asString(raw.name) ?? 'Untitled rule',
+        keyword:
+          asString(pick(raw, ['keyword', 'triggerKeyword', 'trigger'])) ??
+          (Array.isArray(raw.triggerKeywords)
+            ? asString(raw.triggerKeywords[0])
+            : undefined),
+        channel: asString(raw.channel),
+        body: asString(pick(raw, ['replyBody', 'body', 'reply'])) ?? '',
+        enabled: raw.isEnabled === true || raw.enabled === true,
+      })),
+    ),
+
+  createAutoReplyRule: (input: {
+    name: string
+    keyword?: string
+    channel?: string
+    body: string
+    enabled: boolean
+  }) =>
+    apiClient
+      .post('/inbox/auto-reply-rules', {
+        name: input.name,
+        ...(input.keyword ? { triggerKeywords: [input.keyword] } : {}),
+        ...(input.channel ? { channel: input.channel } : {}),
+        replyBody: input.body,
+        isEnabled: input.enabled,
+      })
+      .then((res) => res.data),
+
+  updateAutoReplyRule: (
+    id: string,
+    input: Partial<{
+      name: string
+      keyword?: string
+      channel?: string
+      body: string
+      enabled: boolean
+    }>,
+  ) =>
+    apiClient
+      .patch(`/inbox/auto-reply-rules/${id}`, {
+        ...(input.name !== undefined ? { name: input.name } : {}),
+        ...(input.keyword !== undefined
+          ? { triggerKeywords: input.keyword ? [input.keyword] : [] }
+          : {}),
+        ...(input.channel !== undefined
+          ? { channel: input.channel || null }
+          : {}),
+        ...(input.body !== undefined ? { replyBody: input.body } : {}),
+        ...(input.enabled !== undefined ? { isEnabled: input.enabled } : {}),
+      })
+      .then((res) => res.data),
+
+  deleteAutoReplyRule: (id: string) =>
+    apiClient.delete(`/inbox/auto-reply-rules/${id}`).then((res) => res.data),
+
+  staffPerformance: () =>
+    apiClient.get('/inbox/staff-performance').then((res) =>
+      unwrapList(res.data, ['staff', 'performance', 'rows']).map((raw) => ({
+        id: String(pick(raw, ['id', 'staffId', 'userId']) ?? ''),
+        name:
+          asString(pick(raw, ['name', 'staffName', 'userName'])) ?? 'Unknown',
+        assigned: asNumber(
+          pick(raw, ['assigned', 'assignedCount', 'conversations']),
+        ),
+        replies: asNumber(
+          pick(raw, ['replies', 'replyCount', 'messagesSent', 'sent']),
+        ),
+        resolved: asNumber(pick(raw, ['resolved', 'resolvedCount'])),
+        avgResponseMinutes: asNumber(
+          pick(raw, [
+            'avgResponseMinutes',
+            'averageResponseMinutes',
+            'avgFirstResponseMinutes',
+          ]),
+        ),
+      })),
+    ),
+
+  staffCandidates: () =>
+    apiClient.get('/inbox/staff-candidates').then((res) =>
+      unwrapList(res.data, ['staff', 'candidates', 'users']).map((raw) => ({
+        id: String(pick(raw, ['id', 'userId', 'staffId']) ?? ''),
+        name: asString(pick(raw, ['name', 'fullName'])) ?? 'Unknown',
+        email: asString(raw.email),
+      })),
+    ),
+}

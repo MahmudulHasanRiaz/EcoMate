@@ -1,0 +1,235 @@
+// Run: node --test scripts/portainer-deploy.test.mjs
+import assert from 'node:assert/strict';
+import { test } from 'node:test';
+
+import {
+  buildRedeployPayload,
+  deploy,
+  describeFetchError,
+  mergeStackEnv,
+  parseArgs,
+  preflight,
+  validateTag,
+} from './portainer-deploy.mjs';
+
+test('mutable latest is refused without the emergency flag', () => {
+  assert.throws(() => validateTag('latest'), /Refusing mutable tag/);
+  assert.equal(validateTag('latest', { allowLatest: true }), 'latest');
+  assert.equal(validateTag('2774e17'), '2774e17');
+  assert.throws(() => validateTag('main'), /Invalid image tag/);
+});
+
+test('parseArgs maps --tag/--services and --set, rejects unknowns', () => {
+  const { updates } = parseArgs([
+    '--tag',
+    '2774e17',
+    '--services',
+    'tenant-api,tenant-storefront',
+    '--set',
+    'caddy=957e35c',
+  ]);
+  assert.deepEqual(
+    [...updates.entries()],
+    [
+      ['caddy', '957e35c'],
+      ['tenant-api', '2774e17'],
+      ['tenant-storefront', '2774e17'],
+    ],
+  );
+  // tenant-worker shares the tenant-api image/tag var (BACKEND_IMAGE_TAG).
+  const worker = parseArgs([
+    '--tag',
+    '2774e17',
+    '--services',
+    'tenant-api,tenant-worker',
+  ]);
+  assert.deepEqual(
+    [...worker.updates.entries()],
+    [
+      ['tenant-api', '2774e17'],
+      ['tenant-worker', '2774e17'],
+    ],
+  );
+  // go-api (Round 2 Go front door) has its own image/tag var.
+  const intake = parseArgs(['--set', 'go-api=2774e17']);
+  assert.deepEqual(
+    [...intake.updates.entries()],
+    [['go-api', '2774e17']],
+  );
+  const intakeEnv = mergeStackEnv([], intake.updates);
+  assert.equal(
+    intakeEnv.env.find((i) => i.name === 'INBOX_INTAKE_IMAGE_TAG').value,
+    '2774e17',
+  );
+  assert.throws(
+    () => parseArgs(['--tag', '2774e17', '--services', 'nope']),
+    /Unknown service/,
+  );
+  assert.throws(() => parseArgs([]), /Nothing to deploy/);
+});
+
+test('merge preserves unrelated env and records previous tags', () => {
+  const { env, changes, seeded } = mergeStackEnv(
+    [
+      { name: 'JWT_SECRET', value: 'keep-me' },
+      { name: 'STOREFRONT_IMAGE_TAG', value: '39221f1' },
+    ],
+    new Map([['tenant-storefront', '2774e17']]),
+  );
+  assert.deepEqual(seeded, []);
+  assert.equal(env.find((i) => i.name === 'JWT_SECRET').value, 'keep-me');
+  assert.equal(
+    env.find((i) => i.name === 'STOREFRONT_IMAGE_TAG').value,
+    '2774e17',
+  );
+  assert.deepEqual(changes, [
+    {
+      service: 'tenant-storefront',
+      varName: 'STOREFRONT_IMAGE_TAG',
+      previous: '39221f1',
+      next: '2774e17',
+    },
+  ]);
+});
+
+test('legacy IMAGE_TAG seeds missing per-service vars (no silent :latest)', () => {
+  const { env, seeded } = mergeStackEnv(
+    [{ name: 'IMAGE_TAG', value: 'abc1234' }],
+    new Map([['tenant-api', '2774e17']]),
+  );
+  assert.ok(seeded.includes('STOREFRONT_IMAGE_TAG'));
+  assert.equal(
+    env.find((i) => i.name === 'STOREFRONT_IMAGE_TAG').value,
+    'abc1234',
+  );
+  assert.equal(env.find((i) => i.name === 'BACKEND_IMAGE_TAG').value, '2774e17');
+});
+
+test('describeFetchError flattens the Node fetch cause chain', () => {
+  const tls = new Error('self-signed certificate');
+  tls.code = 'DEPTH_ZERO_SELF_SIGNED_CERT';
+  const fetchFailed = new TypeError('fetch failed');
+  fetchFailed.cause = tls;
+  const message = describeFetchError(fetchFailed);
+  assert.match(message, /fetch failed/);
+  assert.match(message, /self-signed certificate/);
+  assert.match(message, /DEPTH_ZERO_SELF_SIGNED_CERT/);
+});
+
+test('preflight never throws on an unresolvable host', async () => {
+  const logged = [];
+  // Not a parseable URL at all, so the lookup path throws inside preflight.
+  // (The sandbox DNS answers even for .invalid names, so an unresolvable
+  // hostname cannot be used to exercise this path here.)
+  const result = await preflight('::bad-url::', (m) => logged.push(m));
+  assert.equal(result, null);
+  assert.match(logged.join('\n'), /DNS preflight warning/);
+});
+
+test('deploy retries network failures and does not retry HTTP errors', async () => {
+  const okStack = {
+    ok: true,
+    json: async () => ({
+      Name: 'ecomate-staging',
+      EndpointId: 6,
+      Env: [],
+    }),
+  };
+  const okPut = { ok: true, text: async () => '' };
+
+  // Transient network failure on the first GET, then success.
+  let calls = 0;
+  const flaky = async () => {
+    calls += 1;
+    if (calls === 1) {
+      const err = new TypeError('fetch failed');
+      err.cause = Object.assign(new Error('connect ECONNREFUSED 127.0.0.1:9443'), {
+        code: 'ECONNREFUSED',
+      });
+      throw err;
+    }
+    return (calls <= 2 ? okStack : okPut);
+  };
+  await deploy({
+    baseUrl: 'https://portainer.invalid.test',
+    apiKey: 'test-key',
+    stackId: '51',
+    endpointId: '6',
+    updates: new Map([['tenant-api', '2774e17']]),
+    fetchImpl: flaky,
+    log: () => {},
+    sleep: () => Promise.resolve(),
+  });
+  assert.equal(calls, 3); // GET retry + PUT
+
+  // HTTP 401 is not retried: exactly one fetch call, error names the status.
+  let httpCalls = 0;
+  const unauthorised = async () => {
+    httpCalls += 1;
+    return { ok: false, status: 401, text: async () => 'Unauthorized' };
+  };
+  await assert.rejects(
+    deploy({
+      baseUrl: 'https://portainer.invalid.test',
+      apiKey: 'bad-key',
+      stackId: '51',
+      endpointId: '6',
+      updates: new Map([['tenant-api', '2774e17']]),
+      fetchImpl: unauthorised,
+      log: () => {},
+      sleep: () => Promise.resolve(),
+    }),
+    /HTTP 401/,
+  );
+  assert.equal(httpCalls, 1);
+});
+
+test('redeploy payload re-pulls and never prunes', () => {
+  const payload = buildRedeployPayload([{ name: 'A', value: '1' }]);
+  assert.equal(payload.RepullImageAndRedeploy, true);
+  assert.equal(payload.Prune, false);
+});
+
+test('deploy refuses the wrong stack and sends merged env on the right one', async () => {
+  const calls = [];
+  const fetchImpl = async (url, init = {}) => {
+    calls.push({ url, init });
+    if ((init.method ?? 'GET') === 'GET') {
+      return {
+        ok: true,
+        json: async () => ({
+          Name: 'ecomate-staging',
+          EndpointId: 6,
+          Env: [{ name: 'CLIENT_DOMAIN', value: 'example.test' }],
+        }),
+      };
+    }
+    return { ok: true, text: async () => '' };
+  };
+  const base = {
+    baseUrl: 'https://portainer.example.test',
+    apiKey: 'test-key',
+    stackId: '51',
+    endpointId: '6',
+    updates: new Map([['tenant-storefront', '2774e17']]),
+    fetchImpl,
+    log: () => {},
+  };
+  await assert.rejects(
+    deploy({ ...base, expectedStackName: 'ecomate-web' }),
+    /Refusing to deploy/,
+  );
+  await deploy({ ...base, expectedStackName: 'ecomate-staging' });
+  const put = calls.at(-1);
+  assert.match(put.url, /\/api\/stacks\/51\/git\/redeploy\?endpointId=6$/);
+  const body = JSON.parse(put.init.body);
+  assert.equal(body.RepullImageAndRedeploy, true);
+  assert.equal(
+    body.Env.find((i) => i.name === 'CLIENT_DOMAIN').value,
+    'example.test',
+  );
+  assert.equal(
+    body.Env.find((i) => i.name === 'STOREFRONT_IMAGE_TAG').value,
+    '2774e17',
+  );
+});

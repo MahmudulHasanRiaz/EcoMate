@@ -1,7 +1,9 @@
 import { useState, useMemo, useEffect, useRef } from 'react'
 import type { PaginationState } from '@tanstack/react-table'
-import { Link } from '@tanstack/react-router'
-import { Plus, Upload, Trash2, CheckCircle, XCircle, Loader2, Package, Printer, Rocket, FileEdit, Search as SearchIcon, X } from 'lucide-react'
+import { Link, useSearch } from '@tanstack/react-router'
+import { Plus, Upload, Trash2, CheckCircle, XCircle, Package, Printer, Rocket, FileEdit, Search as SearchIcon, X } from 'lucide-react'
+
+import { EcoMateLoader } from '@/assets/ecomate-loader'
 import { Header } from '@/components/layout/header'
 import { Main } from '@/components/layout/main'
 import { ProfileDropdown } from '@/components/profile-dropdown'
@@ -21,11 +23,14 @@ import { type ProductResponse } from './api'
 import { categoriesApi } from '@/features/categories/api'
 import { MultiSearchableSelect, type MultiSearchableOption } from '@/components/ui/multi-searchable-select'
 import { ManagedStockAdjustmentModal } from './components/managed-stock-adjustment-modal'
+import { PushToStoreDialog } from '@/features/channels/push-to-store-dialog'
 import { isManagedAdjustableProduct } from './lib/managed-stock'
 import { PriceLabelOptionsModal } from '@/features/print/components/price-label-options-modal'
+import { useEntitlementsStore } from '@/stores/entitlements-store'
 
 export function Products() {
   const queryClient = useQueryClient()
+  const canImport = useEntitlementsStore((s) => s.hasFeature('admin_import'))
   // Persisted page size: with thousands of products operators pick 50/100
   // once and expect it to stick across visits — a reset-to-10 on every mount
   // reads as "rows-per-page doesn't work".
@@ -41,6 +46,7 @@ export function Products() {
   const [formMode, setFormMode] = useState<'add' | 'edit' | 'duplicate'>('add')
   const [editRow, setEditRow] = useState<ProductResponse | undefined>()
   const [deleteTarget, setDeleteTarget] = useState<ProductResponse | null>(null)
+  const [pushRow, setPushRow] = useState<ProductResponse | null>(null)
   const [selectedIds, setSelectedIds] = useState<string[]>([])
   const [bulkAction, setBulkAction] = useState<'delete' | 'activate' | 'deactivate' | null>(null)
   const [filterCategoryId, setFilterCategoryId] = useState<string[]>([])
@@ -48,8 +54,21 @@ export function Products() {
   const [adjustmentProductId, setAdjustmentProductId] = useState<string | undefined>()
   const [priceLabelModalOpen, setPriceLabelModalOpen] = useState(false)
   const [duplicateSourceRow, setDuplicateSourceRow] = useState<ProductResponse | undefined>()
-  const [listStatus, setListStatus] = useState<'active' | 'draft'>('active')
+  // ?status=draft deep-link (import result screen, R6): open the Drafts tab
+  // directly. Absent = Active tab (unchanged default).
+  const { status: statusParam } = useSearch({ from: '/_authenticated/op/products/' })
+  const [listStatus, setListStatus] = useState<'active' | 'draft'>(statusParam ?? 'active')
   const [search, setSearch] = useState('')
+
+  useEffect(() => {
+    if (statusParam && statusParam !== listStatus) {
+      setListStatus(statusParam)
+      setPagination((p) => ({ ...p, pageIndex: 0 }))
+    }
+    // Only the URL param drives this sync — a manual tab switch must not
+    // bounce back. (listStatus intentionally excluded from deps.)
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [statusParam])
   const [debouncedSearch, setDebouncedSearch] = useState('')
   const searchInputRef = useRef<HTMLInputElement>(null)
 
@@ -255,7 +274,7 @@ export function Products() {
               <h2 className='text-2xl font-bold tracking-tight'>Products</h2>
               {isFetching ? (
                 <div className='inline-flex items-center gap-1.5 rounded-full bg-primary/10 px-2 py-0.5 text-[11px] font-medium text-primary'>
-                  <Loader2 className='h-3 w-3 animate-spin' />
+                  <EcoMateLoader size="sm" />
                   <span>Refreshing</span>
                 </div>
               ) : (
@@ -279,14 +298,16 @@ export function Products() {
             >
               <Package className='h-3.5 w-3.5' /> Adjust Stock
             </Button>
-            <Button
-              variant='outline'
-              size='sm'
-              className='h-8.5 gap-1.5 rounded-lg border-border/70 hover:bg-surface-raised font-medium shadow-2xs'
-              asChild
-            >
-              <Link to='/op/import-products'><Upload className='h-3.5 w-3.5' /> Import</Link>
-            </Button>
+            {canImport && (
+              <Button
+                variant='outline'
+                size='sm'
+                className='h-8.5 gap-1.5 rounded-lg border-border/70 hover:bg-surface-raised font-medium shadow-2xs'
+                asChild
+              >
+                <Link to='/op/import-products'><Upload className='h-3.5 w-3.5' /> Import</Link>
+              </Button>
+            )}
             <Button
               size='sm'
               className='h-8.5 gap-1.5 rounded-lg bg-primary hover:bg-primary/90 text-primary-foreground font-semibold shadow-xs'
@@ -401,7 +422,7 @@ export function Products() {
 
         {/* Floating Bulk Action Bar */}
         {selectedIds.length > 0 && (
-          <div className='fixed bottom-5 left-1/2 -translate-x-1/2 bg-popover/95 dark:bg-card/95 backdrop-blur-md border border-border/80 dark:border-border shadow-2xl rounded-2xl px-3.5 py-2 flex items-center gap-2.5 z-50 animate-in fade-in slide-in-from-bottom-3 duration-200'>
+          <div className='fixed bottom-5 left-1/2 -translate-x-1/2 bg-popover/95 dark:bg-card/95 backdrop-blur-md border border-border/80 dark:border-border shadow-2xl rounded-xl px-3.5 py-2 flex items-center gap-2.5 z-50 animate-in fade-in slide-in-from-bottom-3 duration-200'>
             <Button variant='ghost' size='icon' className='h-7 w-7 rounded-lg text-muted-foreground hover:text-foreground' onClick={() => setSelectedIds([])} disabled={isBulkPending}>
               <X className='h-3.5 w-3.5' />
             </Button>
@@ -484,6 +505,7 @@ export function Products() {
           onToggleActive={(row, active) => toggleActiveMut.mutate({ id: row.id, isActive: active })}
           onDuplicate={handleDuplicate}
           onPublish={(row) => publishMut.mutate(row)}
+          onPush={(row) => setPushRow(row)}
           selectedIds={selectedIds}
           onSelectionChange={setSelectedIds}
         />
@@ -526,6 +548,13 @@ export function Products() {
         open={adjustmentModalOpen}
         onOpenChange={setAdjustmentModalOpen}
         initialProductId={adjustmentProductId}
+      />
+
+      <PushToStoreDialog
+        product={pushRow}
+        open={pushRow !== null}
+        onOpenChange={(v) => { if (!v) setPushRow(null) }}
+        onEditProduct={(row) => { setPushRow(null); setEditRow(row); setFormMode('edit'); setFormOpen(true); }}
       />
 
       <PriceLabelOptionsModal

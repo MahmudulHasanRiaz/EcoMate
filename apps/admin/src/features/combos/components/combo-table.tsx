@@ -1,8 +1,8 @@
 import { useState } from 'react'
-import { type SortingState, type VisibilityState, type PaginationState, flexRender, getCoreRowModel, getSortedRowModel, useReactTable } from '@tanstack/react-table'
+import { type SortingState, type ColumnVisibilityState, type PaginationState, flexRender, useTable } from '@tanstack/react-table'
 import { cn } from '@/lib/utils'
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table'
-import { DataTablePagination } from '@/components/data-table'
+import { DataTablePagination, adminTableFeatures } from '@/components/data-table'
 import { type ComboResponse } from '../api'
 import { combosColumns } from './combo-columns'
 
@@ -14,17 +14,18 @@ type Props = {
 
 export function CombosTable({ data, pageCount, pagination, onPaginationChange, isLoading, onEdit, onDelete }: Props) {
   const [sorting, setSorting] = useState<SortingState>([])
-  const [columnVisibility] = useState<VisibilityState>({})
+  const [columnVisibility] = useState<ColumnVisibilityState>({})
 
   const columns = combosColumns(onEdit, onDelete)
 
-  const table = useReactTable({
+  const table = useTable({
+    features: adminTableFeatures,
     data, columns, pageCount, state: { sorting, pagination, columnVisibility },
     manualPagination: true, onPaginationChange: (updater) => {
       const newState = typeof updater === 'function' ? updater(pagination) : updater;
       onPaginationChange(newState);
     },
-    onSortingChange: setSorting, getCoreRowModel: getCoreRowModel(), getSortedRowModel: getSortedRowModel(),
+    onSortingChange: setSorting,
   })
 
   return (

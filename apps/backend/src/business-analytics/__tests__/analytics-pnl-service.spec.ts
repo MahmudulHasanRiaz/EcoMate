@@ -19,7 +19,12 @@ describe('AnalyticsPnlService fetch wiring', () => {
   const mockPrisma: any = {
     order: { findMany: jest.fn() },
     payment: { findMany: jest.fn() },
-    marketingConsumption: { findMany: jest.fn() },
+    marketingConsumption: {
+      findMany: jest.fn(),
+      aggregate: jest
+        .fn()
+        .mockResolvedValue({ _count: 0, _sum: { calculatedCost: 0 } }),
+    },
     expense: { findMany: jest.fn() },
   };
   const mockFilter: any = {
@@ -82,30 +87,34 @@ describe('AnalyticsPnlService fetch wiring', () => {
     );
   });
 
-  it('fetches consumptions with an exact shape: spendDate range OR NULL (undated rows stay quantifiable)', async () => {
+  it('fetches dated consumptions in range; undated rows come from ONE aggregate (no unbounded NULL-spendDate fetch)', async () => {
     await service.getPnl({} as any);
     expect(
       mockPrisma.marketingConsumption.findMany,
     ).toHaveBeenCalledWith({
-      where: {
-        OR: [
-          { spendDate: { gte: range.start, lte: range.end } },
-          { spendDate: null },
-        ],
-      },
+      where: { spendDate: { gte: range.start, lte: range.end } },
       select: { calculatedCost: true, spendDate: true },
     });
+    // The undated fix-list is quantified by count + sum, never by
+    // fetching every undated row ever (Piece B).
+    expect(mockPrisma.marketingConsumption.aggregate).toHaveBeenCalledWith(
+      expect.objectContaining({
+        where: { spendDate: null },
+        _count: true,
+        _sum: { calculatedCost: true },
+      }),
+    );
   });
 
-  it('bounds the candidate fetch with a wider-window createdAt predicate (precise recognition stays in JS)', async () => {
+  it('bounds the candidate fetch with the shared recognised cohort on revenueDate (precise recognition stays in JS)', async () => {
     await service.getPnl({} as any);
     const candidatesCall = mockPrisma.order.findMany.mock.calls[0][0];
-    expect(candidatesCall.where).toMatchObject({
-      trashedAt: null,
-      createdAt: { lte: range.end },
-    });
-    // No lower bound: old orders deliver in range (cross-period cohort).
-    expect(candidatesCall.where.createdAt.gte).toBeUndefined();
+    expect(candidatesCall.where).toMatchObject({ trashedAt: null });
+    // Materialised revenueDate BETWEEN the range — the index-served
+    // bound. No createdAt bound at all: old orders deliver in range
+    // (cross-period cohort) and backdated timelines stay visible.
+    expect(candidatesCall.where.createdAt).toBeUndefined();
+    expect(JSON.stringify(candidatesCall.where)).toMatch(/revenueDate/);
   });
 
   it('resolves marketing source ids DB-side before constraining', async () => {

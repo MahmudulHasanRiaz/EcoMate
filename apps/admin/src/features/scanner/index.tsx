@@ -14,8 +14,9 @@ import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, D
 import {
   CheckCircle2, XCircle, AlertTriangle, Info, Camera, CameraOff, ScanLine,
   Truck, Package, Printer, RotateCcw, Play, Trash2,
-  Activity, X, Loader2, ChevronDown, CircleHelp, ArrowRight, Hourglass,
+  Activity, X, ChevronDown, CircleHelp, ArrowRight, Hourglass,
 } from 'lucide-react'
+import { EcoMateLoader } from '@/assets/ecomate-loader'
 import { StatusBadge, riseStyle } from '@/components/ui/dashboard'
 import {
   StagedList, displayCustomer, orderMeta, fmtBDT,
@@ -1082,7 +1083,7 @@ export default function ScannerPage() {
                   }`}
                 >
                   <span className="shrink-0 text-muted-foreground" aria-hidden>
-                    {busy ? <Loader2 className="h-5 w-5 animate-spin" /> : <ScanLine className="h-5 w-5" />}
+                    {busy ? <EcoMateLoader size="md" /> : <ScanLine className="h-5 w-5" />}
                   </span>
                   <label htmlFor="scanner-input" className="sr-only">Scan or enter identifier</label>
                   <input
@@ -1274,7 +1275,7 @@ export default function ScannerPage() {
                           disabled={!canApplyStaged}
                           onClick={() => (staged.length > 1 ? setConfirmApply({ kind: 'staged' }) : void applyStaged())}
                         >
-                          {busy ? <Loader2 className="h-3.5 w-3.5 mr-1 animate-spin" /> : <Play className="h-3.5 w-3.5 mr-1" />}
+                          {busy ? <EcoMateLoader size="sm" className="mr-1 text-white dark:text-white" /> : <Play className="h-3.5 w-3.5 mr-1" />}
                           {busy ? 'Applying…' : `Apply to ${staged.length} order${staged.length === 1 ? '' : 's'}`}
                         </Button>
                         {!targetStatusId && (
@@ -1303,7 +1304,7 @@ export default function ScannerPage() {
                           setConfirmApply({ kind: 'queue' })
                         }}
                       >
-                        {busy ? <Loader2 className="h-3.5 w-3.5 mr-1 animate-spin" /> : <Play className="h-3.5 w-3.5 mr-1" />}
+                        {busy ? <EcoMateLoader size="sm" className="mr-1 text-white dark:text-white" /> : <Play className="h-3.5 w-3.5 mr-1" />}
                         {busy
                           ? 'Applying…'
                           : isSticker
@@ -1332,7 +1333,7 @@ export default function ScannerPage() {
                         disabled={!canProcessReturns}
                         onClick={() => void processReturns()}
                       >
-                        {busy ? <Loader2 className="h-3.5 w-3.5 mr-1 animate-spin" /> : <Play className="h-3.5 w-3.5 mr-1" />}
+                        {busy ? <EcoMateLoader size="sm" className="mr-1 text-white dark:text-white" /> : <Play className="h-3.5 w-3.5 mr-1" />}
                         {busy
                           ? 'Processing…'
                           : `Process returns (${readyReturns} ready${attentionReturns > 0 ? ` · ${attentionReturns} need attention` : ''})`}

@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest'
-import { getCustomerDisplayName, getCustomerPhone, getCustomerEmail, getOrderPaidAmount, getOrderDueAmount, getOrderPaymentMode, getPaymentModeForAmounts, hasOpenCodAlert } from './order-display'
+import { getCustomerDisplayName, getCustomerPhone, getUnverifiedCustomerPhone, getCustomerEmail, getOrderPaidAmount, getOrderDueAmount, getOrderPaymentMode, getPaymentModeForAmounts, hasOpenCodAlert } from './order-display'
 
 describe('customer snapshot authority (D-A)', () => {
   it('display name prefers snapshot over profile', () => {
@@ -128,6 +128,19 @@ describe('getOrderDueAmount', () => {
 
   it('returns 0 for a fully paid order', () => {
     expect(getOrderDueAmount({ total: 1500, paymentStatus: 'PAID' })).toBe(0)
+  })
+
+  it('returns 0 for a row-less PAID order whose server due still equals the total (paid outside EcoMate, e.g. Shopify #1003 → ORD-261126-0001)', () => {
+    const order = { total: 230, paymentStatus: 'PAID', due: 230, payments: [] }
+    expect(getOrderPaidAmount(order)).toBe(230)
+    expect(getOrderDueAmount(order)).toBe(0)
+    expect(getOrderPaidAmount(order) + getOrderDueAmount(order)).toBe(order.total)
+  })
+
+  it('leaves a PAYMENT_PENDING order due untouched (server due still preferred)', () => {
+    const order = { total: 420, paymentStatus: 'PAYMENT_PENDING', due: 420 }
+    expect(getOrderPaidAmount(order)).toBe(0)
+    expect(getOrderDueAmount(order)).toBe(420)
   })
 
   it('returns the full total for a FULL_PAYMENT order with no recorded payments (Pay Later)', () => {
@@ -398,5 +411,50 @@ describe('hasOpenCodAlert (derived list badge)', () => {
   it('is quiet without dispatches', () => {
     expect(hasOpenCodAlert({ total: 1500 })).toBe(false)
     expect(hasOpenCodAlert(null)).toBe(false)
+  })
+})
+
+describe('getUnverifiedCustomerPhone (Woo order-ingest fix, Boss 2026-11-25)', () => {
+  it('returns the raw shipping-address phone when no verified phone resolves (live #221: 12-digit number)', () => {
+    expect(
+      getUnverifiedCustomerPhone({
+        guestPhone: null,
+        customerPhone: null,
+        customer: null,
+        shippingAddress: { phone: '016013015876', city: 'Dhaka' },
+      }),
+    ).toBe('016013015876')
+  })
+
+  it('returns empty when a verified phone exists (the verified surface owns the number)', () => {
+    expect(
+      getUnverifiedCustomerPhone({
+        guestPhone: '+8801700000001',
+        shippingAddress: { phone: '016013015876' },
+      }),
+    ).toBe('')
+    expect(
+      getUnverifiedCustomerPhone({
+        customerPhone: '+8801700000001',
+        shippingAddress: { phone: '016013015876' },
+      }),
+    ).toBe('')
+  })
+
+  it('returns empty when there is no phone anywhere', () => {
+    expect(getUnverifiedCustomerPhone({})).toBe('')
+    expect(getUnverifiedCustomerPhone({ shippingAddress: null })).toBe('')
+    expect(getUnverifiedCustomerPhone({ shippingAddress: { city: 'Dhaka' } })).toBe('')
+  })
+
+  it('does not leak the raw number through getCustomerPhone (verified-only)', () => {
+    expect(
+      getCustomerPhone({
+        guestPhone: null,
+        customerPhone: null,
+        customer: null,
+        shippingAddress: { phone: '016013015876' },
+      }),
+    ).toBe('')
   })
 })

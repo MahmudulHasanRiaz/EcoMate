@@ -84,14 +84,14 @@ describe('Pathao bulk accepted-rows + webhook completion', () => {
   function bulkPrisma(orders: any[]) {
     return {
       courierCredentials: {
-        findUnique: jest.fn().mockImplementation(({ where }: any) =>
+        findFirst: jest.fn().mockImplementation(({ where }: any) =>
           Promise.resolve(credsFor(where.courier)),
         ),
       },
       order: {
         findMany: jest.fn().mockResolvedValue(orders),
-        findUnique: jest.fn().mockResolvedValue({ timeline: [] }),
-        findFirst: jest.fn().mockResolvedValue({ id: orders[0]?.id }),
+        findFirst: jest.fn().mockResolvedValue({ timeline: [] }),
+        findUnique: jest.fn().mockResolvedValue({ id: orders[0]?.id }),
         update: jest.fn().mockResolvedValue({}),
         updateMany: jest.fn().mockResolvedValue({ count: orders.length }),
       },
@@ -108,7 +108,7 @@ describe('Pathao bulk accepted-rows + webhook completion', () => {
         updateMany: jest.fn().mockResolvedValue({ count: 0 }),
       },
       courierDispatchLog: { create: jest.fn().mockResolvedValue({}) },
-      systemSetting: { findUnique: jest.fn().mockResolvedValue(null) },
+      systemSetting: { findFirst: jest.fn().mockResolvedValue(null) },
     };
   }
 
@@ -232,16 +232,28 @@ describe('Pathao bulk accepted-rows + webhook completion', () => {
     };
     const prisma: any = {
       courierCredentials: {
-        findUnique: jest.fn().mockImplementation(({ where }: any) =>
+        findFirst: jest.fn().mockImplementation(({ where }: any) =>
           Promise.resolve(credsFor(where.courier)),
         ),
       },
       order: {
         findMany: jest.fn().mockImplementation(() => Promise.resolve([mkOrder('order-1', 'ORD-1')])),
-        findUnique: jest.fn().mockImplementation(({ where }: any) =>
-          Promise.resolve(db.orders.find((o) => o.id === where.id) ?? null),
-        ),
         findFirst: jest.fn().mockImplementation(({ where }: any) => {
+          if (where?.courierConsignmentId) {
+            return Promise.resolve(
+              db.orders.find((o) => o.courierConsignmentId === where.courierConsignmentId) ?? null,
+            );
+          }
+          if (where?.displayId) {
+            return Promise.resolve(
+              db.orders.find(
+                (o) => o.displayId === where.displayId && o.courierService === where.courierService,
+              ) ?? null,
+            );
+          }
+          return Promise.resolve(db.orders.find((o) => o.id === where.id) ?? null);
+        }),
+        findUnique: jest.fn().mockImplementation(({ where }: any) => {
           if (where?.courierConsignmentId) {
             return Promise.resolve(
               db.orders.find((o) => o.courierConsignmentId === where.courierConsignmentId) ?? null,
@@ -281,7 +293,7 @@ describe('Pathao bulk accepted-rows + webhook completion', () => {
         }),
       },
       orderStatus: {
-        findUnique: jest.fn().mockImplementation(({ where }: any) =>
+        findFirst: jest.fn().mockImplementation(({ where }: any) =>
           Promise.resolve({ id: `status-${where.name}`, name: where.name }),
         ),
       },
@@ -330,7 +342,8 @@ describe('Pathao bulk accepted-rows + webhook completion', () => {
         }),
         updateMany: jest.fn().mockResolvedValue({ count: 0 }),
         upsert: jest.fn().mockImplementation(({ where, update, create }: any) => {
-          const key = where?.courier_consignmentId;
+          const key =
+            where?.tenantId_courier_consignmentId ?? where?.courier_consignmentId;
           const owned = db.dispatches.find(
             (d) => d.courier === key?.courier && d.consignmentId === key?.consignmentId,
           );
@@ -344,7 +357,7 @@ describe('Pathao bulk accepted-rows + webhook completion', () => {
         }),
       },
       courierDispatchLog: { create: jest.fn().mockResolvedValue({}) },
-      systemSetting: { findUnique: jest.fn().mockResolvedValue(null) },
+      systemSetting: { findFirst: jest.fn().mockResolvedValue(null) },
     };
     const ordersService: any = { updateStatus: jest.fn().mockResolvedValue({}) };
     const manager = new CourierManagerService(prisma as any, tokenStore as any);

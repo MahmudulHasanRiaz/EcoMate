@@ -1,6 +1,7 @@
 import { Injectable } from '@nestjs/common';
 import { PrismaService } from '../prisma/prisma.service';
 import { BlockSettingsDto } from './dto/block-settings.dto';
+import { tenantCompound } from '../tenancy/tenant-context';
 
 const DEFAULT_SETTINGS = {
   phoneOrderRestriction: {
@@ -19,6 +20,24 @@ const DEFAULT_SETTINGS = {
     autoFullBlockIp: true,
     autoOrderBlockIp: true,
     autoOrderBlockPhone: true,
+  },
+  // WordPress companion plugin (Boss 2026-12-09): features that must run
+  // inside WordPress after SaaS connection. Order restriction mode is
+  // tenant-selectable: 'global' judges against the tenant's full EcoMate
+  // order list via the signed bridge; 'site_only' lets the plugin judge
+  // against that WordPress site's local orders only (Jannat Fashion pattern).
+  wordpressCompanion: {
+    orderRestriction: {
+      enabled: false,
+      mode: 'global',
+      maxOrders: 1,
+      timeWindowMinutes: 1440,
+      message: '',
+      supportPhone: '',
+    },
+    incompleteCapture: { enabled: true },
+    phoneValidation: { enabled: true },
+    codCeiling: { enabled: false, maxAmount: 0 },
   },
   blockMessages: {
     orderBlockPhone: {
@@ -48,7 +67,7 @@ export class BlockSettingsService {
   constructor(private readonly prisma: PrismaService) {}
 
   async getSettings() {
-    let settings = await this.prisma.blockSettings.findUnique({
+    let settings = await this.prisma.blockSettings.findFirst({
       where: { id: 'singleton' },
     });
     if (!settings) {
@@ -56,7 +75,12 @@ export class BlockSettingsService {
         data: { id: 'singleton', data: DEFAULT_SETTINGS },
       });
     }
-    return settings.data as typeof DEFAULT_SETTINGS;
+    // Merge defaults under stored data so settings added after a tenant's
+    // row was created (e.g. wordpressCompanion) appear without a migration.
+    return this.deepMerge(
+      JSON.parse(JSON.stringify(DEFAULT_SETTINGS)),
+      settings.data,
+    ) as typeof DEFAULT_SETTINGS;
   }
 
   async updateSettings(data: BlockSettingsDto) {
@@ -64,7 +88,7 @@ export class BlockSettingsService {
     const merged = this.deepMerge(current, data);
 
     const settings = await this.prisma.blockSettings.upsert({
-      where: { id: 'singleton' },
+      where: { tenantId_id: tenantCompound({ id: 'singleton' }) },
       create: { id: 'singleton', data: merged },
       update: { data: merged },
     });

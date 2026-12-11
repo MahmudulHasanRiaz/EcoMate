@@ -2,6 +2,10 @@ node_modules
 .DS_Store
 dist
 .env
+# Every env file is local-only (dev/staging/prod secrets live outside the
+# repo) — except the committed templates that document the variables.
+.env.*
+!.env.example
 .next
 .vite
 *.log
@@ -48,5 +52,16 @@ query_*.js
 # Local E2E scratch: throwaway probe scripts, screenshots (never committed)
 .tmp-e2e/
 
-# Generated license encryption key (never committed — see EncryptionKeyProvisioner)
+# Generated app encryption key (never committed — see EncryptionKeyProvisioner)
+.app-data/
+# Legacy directory name, still read when it already exists
 .license-data/
+apps/platform-api/src/generated/
+apps/auth-service/src/generated/
+apps/auth-service/dist/
+apps/platform-api/dist/
+__pycache__/
+*.pyc
+
+# Runtime tenant lifecycle exports
+**/tenant-exports/

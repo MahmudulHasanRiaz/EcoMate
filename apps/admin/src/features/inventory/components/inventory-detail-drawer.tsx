@@ -10,7 +10,8 @@ import { Badge } from '@/components/ui/badge'
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select'
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs'
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table'
-import { ArrowLeftRight, Edit3, FileText, Package, Filter, Building2, ShieldCheck, DollarSign, Clock, Loader2 } from 'lucide-react'
+import { ArrowLeftRight, Edit3, FileText, Package, Filter, Building2, ShieldCheck, DollarSign, Clock } from 'lucide-react'
+import { EcoMateLoader } from '@/assets/ecomate-loader'
 import { useQuery } from '@tanstack/react-query'
 import { apiClient } from '@/lib/api-client'
 import { Link } from '@tanstack/react-router'
@@ -234,7 +235,7 @@ export function InventoryDetailDrawer({ open, onOpenChange, productDetails, onAd
                       {physicalLoading ? (
                         <TableRow>
                           <TableCell colSpan={5} className="text-center py-6">
-                            <Loader2 className="animate-spin h-4 w-4 mx-auto" />
+                            <EcoMateLoader size="sm" className="mx-auto" />
                           </TableCell>
                         </TableRow>
                       ) : physicalError ? (
@@ -301,7 +302,7 @@ export function InventoryDetailDrawer({ open, onOpenChange, productDetails, onAd
                       {ledgerLoading ? (
                         <TableRow>
                           <TableCell colSpan={4} className="text-center py-8">
-                            <Loader2 className="animate-spin h-5 w-5 mx-auto" />
+                            <EcoMateLoader size="md" className="mx-auto" />
                           </TableCell>
                         </TableRow>
                       ) : ledgerError ? (
@@ -370,7 +371,7 @@ export function InventoryDetailDrawer({ open, onOpenChange, productDetails, onAd
               <TabsContent value="pending" className="space-y-4 pt-4">
                 {reservationsLoading ? (
                   <div className="flex items-center justify-center py-8">
-                    <Loader2 className="animate-spin h-5 w-5" />
+                    <EcoMateLoader size="md" />
                   </div>
                 ) : reservationsError ? (
                   <div className="rounded-md border bg-card p-8 text-center">

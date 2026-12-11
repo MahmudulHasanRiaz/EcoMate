@@ -39,6 +39,7 @@ import {
   AnalyticsFilterService,
   customerKeyOf,
   deriveCustomerSegments,
+  recognisedCohortWhere,
   type ResolvedAnalyticsContext,
 } from './analytics-filter.service';
 import {
@@ -59,6 +60,10 @@ import {
   type KpiValue,
   type AnalyticsMeta,
 } from './analytics-envelope.util';
+import {
+  createProductPnlEngine,
+  type ProductPnlEngine,
+} from './analytics-product-pnl-rs.adapter';
 
 /** Low-margin policy — not a universal truth; surfaced in meta.thresholds. */
 export const LOW_CONTRIBUTION_MARGIN = 0.1;
@@ -561,6 +566,14 @@ const DATE_BASIS_COHORT = 'recognised order cohort';
 
 @Injectable()
 export class AnalyticsProductsService {
+  // Rust product P&L behind ANALYTICS_PRODUCT_PNL_RUST (dark default),
+  // shadow parity behind ANALYTICS_PRODUCT_PNL_RUST_PARITY (serves JS,
+  // logs diff summary only); JS computeProductPnl is the injected
+  // fallback either way — same pattern as fulfillment/overview engines.
+  // The adapter imports this file type-only, so no runtime cycle.
+  private readonly productPnlEngine: ProductPnlEngine =
+    createProductPnlEngine(computeProductPnl);
+
   constructor(
     private readonly prisma: PrismaService,
     private readonly filters: AnalyticsFilterService,
@@ -604,9 +617,12 @@ export class AnalyticsProductsService {
     const { range, filters } = ctx;
     const where = this.filters.buildOrderWhere(filters, marketingOrderIds);
     const orders = await this.prisma.order.findMany({
-      // Same wider-window rule as the ladder: recognition dates live in
-      // timeline JSONB; createdAt <= range.end is the only safe SQL bound.
-      where: { ...where, createdAt: { lte: range.end } },
+      // Shared recognised cohort (Piece B): revenueDate in range plus
+      // the return-event fallback for earlier deliveries (computeProductPnl
+      // reverses a delivered-then-returned order in the return period).
+      // Precise recognition stays in JS (resolveRevenueEvent /
+      // resolveReturn); SQL only bounds which rows are shipped.
+      where: recognisedCohortWhere(where, range),
       select: {
         id: true,
         subtotal: true,
@@ -950,7 +966,11 @@ export class AnalyticsProductsService {
       warehouseId: filters.warehouseId,
       productIds: searchIds,
     };
-    const result = computeProductPnl({ range: ctx.range, orders: candidates, scope });
+    const result = await this.productPnlEngine.computeProductPnl({
+      range: ctx.range,
+      orders: candidates,
+      scope,
+    });
     const byProduct = new Map<string, ProductVariantAcc[]>();
     for (const v of result.variants) {
       const list = byProduct.get(v.productId) ?? [];
@@ -1118,22 +1138,28 @@ export class AnalyticsProductsService {
       granularity,
     );
     const edges = bucketEdges(ctx.range.start, ctx.range.end, effectiveGranularity);
-    const points = edges.map((edge) => {
-      const r = computeProductPnl({
-        range: { start: edge.start, end: edge.end },
-        orders: candidates,
-        scope: { productId },
-      });
-      const row = r.variants.filter((v) => v.productId === productId);
-      const net = row.reduce((s, v) => s + (v.gross - v.discount - v.returns), 0);
-      return {
-        bucketStart: edge.start.toISOString(),
-        label: edge.label,
-        netSales: net,
-        grossSales: row.reduce((s, v) => s + v.gross, 0),
-        recognisedOrders: new Set(row.flatMap((v) => v.recognisedOrders)).size,
-      };
-    });
+    const points = await Promise.all(
+      edges.map(async (edge) => {
+        const r = await this.productPnlEngine.computeProductPnl({
+          range: { start: edge.start, end: edge.end },
+          orders: candidates,
+          scope: { productId },
+        });
+        const row = r.variants.filter((v) => v.productId === productId);
+        const net = row.reduce(
+          (s, v) => s + (v.gross - v.discount - v.returns),
+          0,
+        );
+        return {
+          bucketStart: edge.start.toISOString(),
+          label: edge.label,
+          netSales: net,
+          grossSales: row.reduce((s, v) => s + v.gross, 0),
+          recognisedOrders: new Set(row.flatMap((v) => v.recognisedOrders))
+            .size,
+        };
+      }),
+    );
 
     const response = this.respond(
       {
@@ -1211,7 +1237,7 @@ export class AnalyticsProductsService {
       this.resolveSearchIds(query),
     ]);
     const candidates = await this.fetchScopedCandidates(ctx, marketingOrderIds);
-    const result = computeProductPnl({
+    const result = await this.productPnlEngine.computeProductPnl({
       range: ctx.range,
       orders: candidates,
       scope: {

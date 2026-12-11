@@ -1,0 +1,815 @@
+import { beforeEach, describe, expect, it, vi } from 'vitest'
+
+const mockApi = vi.hoisted(() => ({
+  get: vi.fn(),
+  post: vi.fn(),
+  patch: vi.fn(),
+  delete: vi.fn(),
+}))
+
+vi.mock('@/lib/api-client', () => ({ apiClient: mockApi }))
+
+const mockSocket = vi.hoisted(() => {
+  const listeners = new Map<string, (event: unknown) => void>()
+  return {
+    listeners,
+    connected: true,
+    on: vi.fn((name: string, handler: (event: unknown) => void) => listeners.set(name, handler)),
+    off: vi.fn((name: string) => listeners.delete(name)),
+    emit: vi.fn(),
+    disconnect: vi.fn(),
+    timeout: vi.fn(() => ({ emitWithAck: vi.fn().mockResolvedValue({ ok: true }) })),
+  }
+})
+const mockIo = vi.hoisted(() => vi.fn(() => mockSocket))
+vi.mock('socket.io-client', () => ({ io: mockIo }))
+
+import {
+  INBOX_CHANNELS,
+  REACTION_EMOJIS,
+  getInboxSocket,
+  groupChannels,
+  inboxApi,
+  inboxSocketTarget,
+  messageStatusLabel,
+  sendInboxMessageRealtime,
+  subscribeInboxEvents,
+} from './api'
+
+describe('inboxApi paths', () => {
+  beforeEach(() => {
+    vi.clearAllMocks()
+    mockApi.get.mockResolvedValue({ data: [] })
+    mockApi.post.mockResolvedValue({ data: {} })
+    mockApi.patch.mockResolvedValue({ data: {} })
+    mockApi.delete.mockResolvedValue({ data: {} })
+  })
+
+  it('reads overview, channels, performance and staff candidates', async () => {
+    await inboxApi.overview()
+    await inboxApi.channels()
+    await inboxApi.staffPerformance()
+    await inboxApi.staffCandidates()
+    expect(mockApi.get).toHaveBeenCalledWith('/inbox/overview')
+    expect(mockApi.get).toHaveBeenCalledWith('/inbox/channels')
+    expect(mockApi.get).toHaveBeenCalledWith('/inbox/staff-performance')
+    expect(mockApi.get).toHaveBeenCalledWith('/inbox/staff-candidates')
+  })
+
+  it('always reports exactly the five channels, never email', async () => {
+    mockApi.get.mockResolvedValue({
+      data: [{ channel: 'WHATSAPP', status: 'connected', accountName: 'Shop' }],
+    })
+    const channels = await inboxApi.channels()
+    expect(channels.map((c) => c.channel)).toEqual([...INBOX_CHANNELS])
+    expect(channels.find((c) => c.channel === 'WHATSAPP')?.connected).toBe(true)
+    expect(channels.find((c) => c.channel === 'MESSENGER')?.status).toBe(
+      'not_set_up',
+    )
+  })
+
+  it('keeps multiple accounts per channel and website storefront flags', async () => {
+    mockApi.get.mockResolvedValue({
+      data: [
+        {
+          channel: 'MESSENGER',
+          status: 'connected',
+          isConnected: true,
+          connectionId: 'conn-1',
+          externalAccountId: 'page-1',
+          displayName: 'Page One',
+          connectedAt: '2026-12-01T00:00:00Z',
+          oauthConfigured: true,
+        },
+        {
+          channel: 'MESSENGER',
+          status: 'error',
+          isConnected: false,
+          connectionId: 'conn-2',
+          externalAccountId: 'page-2',
+          displayName: 'Page Two',
+          lastError: 'Token expired',
+          oauthConfigured: true,
+        },
+        {
+          channel: 'WEBSITE',
+          status: 'disabled',
+          isConnected: false,
+          requiresStorefront: true,
+          storefrontEnabled: false,
+        },
+      ],
+    })
+    const channels = await inboxApi.channels()
+    const messenger = channels.filter((c) => c.channel === 'MESSENGER')
+    expect(messenger).toHaveLength(2)
+    expect(messenger[0]).toMatchObject({
+      connectionId: 'conn-1',
+      displayName: 'Page One',
+      connected: true,
+      oauthConfigured: true,
+    })
+    expect(messenger[1].lastError).toBe('Token expired')
+    expect(channels.find((c) => c.channel === 'WEBSITE')).toMatchObject({
+      requiresStorefront: true,
+      storefrontEnabled: false,
+    })
+    // Unreported channels still get one honest placeholder each.
+    expect(channels.filter((c) => c.channel === 'TIKTOK')).toHaveLength(1)
+    const grouped = groupChannels(channels)
+    expect(grouped.map((g) => g.channel)).toEqual([...INBOX_CHANNELS])
+    expect(
+      grouped.find((g) => g.channel === 'MESSENGER')?.connections,
+    ).toHaveLength(2)
+  })
+
+  it('disconnects a connection and surfaces connect-intent OAuth state', async () => {
+    await inboxApi.disconnect('conn-1')
+    expect(mockApi.delete).toHaveBeenCalledWith(
+      '/inbox/channels/connections/conn-1',
+    )
+    mockApi.post.mockResolvedValue({
+      data: {
+        oauthConfigured: true,
+        connectUrl: 'https://example.test/oauth',
+        message: 'Continue',
+      },
+    })
+    const intent = await inboxApi.connectIntent('WHATSAPP')
+    expect(intent.oauthConfigured).toBe(true)
+    expect(intent.connectUrl).toBe('https://example.test/oauth')
+    mockApi.post.mockResolvedValue({
+      data: { oauthConfigured: false, message: 'Not configured yet' },
+    })
+    const blocked = await inboxApi.connectIntent('TIKTOK')
+    expect(blocked.oauthConfigured).toBe(false)
+    expect(blocked.connectUrl).toBeUndefined()
+    expect(blocked.message).toBe('Not configured yet')
+  })
+
+  it('fetches a cursor page of messages, newest-first', async () => {
+    mockApi.get.mockResolvedValue({
+      data: {
+        items: [
+          { id: 'm2', body: 'newer', direction: 'INBOUND' },
+          { id: 'm1', body: 'older', direction: 'OUTBOUND' },
+        ],
+        nextCursor: 'cursor-1',
+      },
+    })
+    const page = await inboxApi.messages('c1', { cursor: 'cursor-0', limit: 50 })
+    expect(mockApi.get).toHaveBeenCalledWith(
+      '/inbox/conversations/c1/messages',
+      { params: { cursor: 'cursor-0', limit: 50 } },
+    )
+    expect(page.items.map((m) => m.id)).toEqual(['m2', 'm1'])
+    expect(page.items[0].kind).toBe('inbound')
+    expect(page.nextCursor).toBe('cursor-1')
+  })
+
+  it('subscribes over Socket.IO with a fresh ticket auth callback', async () => {
+    mockApi.post.mockResolvedValue({ data: { ticket: 'ticket-1' } })
+    const onEvent = vi.fn()
+    const unsubscribe = subscribeInboxEvents(onEvent)
+    expect(inboxSocketTarget()).toEqual({ url: '/inbox', path: '/api/socket.io' })
+    expect(mockIo).toHaveBeenCalledWith(
+      '/inbox',
+      expect.objectContaining({
+        path: '/api/socket.io',
+        transports: ['websocket'],
+        withCredentials: true,
+      }),
+    )
+    const options = (mockIo.mock.calls as any[])[0][1]
+    const callback = vi.fn()
+    options.auth(callback)
+    await vi.waitFor(() => expect(callback).toHaveBeenCalledWith({ ticket: 'ticket-1' }))
+    expect(mockApi.post).toHaveBeenCalledWith('/inbox/realtime-ticket')
+    mockSocket.listeners.get('inbox.updated')?.({
+      id: 'evt-1',
+      type: 'inbox.updated',
+      conversationId: 'c1',
+      channel: 'WEBSITE',
+    })
+    expect(onEvent).toHaveBeenCalledWith(
+      expect.objectContaining({ conversationId: 'c1', channel: 'WEBSITE' }),
+    )
+    // Duplicate delivery ids are deduped.
+    mockSocket.listeners.get('inbox.updated')?.({
+      id: 'evt-1',
+      type: 'inbox.updated',
+      conversationId: 'c1',
+      channel: 'WEBSITE',
+    })
+    expect(onEvent).toHaveBeenCalledTimes(1)
+    unsubscribe()
+    expect(mockSocket.disconnect).toHaveBeenCalled()
+  })
+
+  it('toggles website chat and starts connect intents', async () => {
+    await inboxApi.enableWebsite()
+    await inboxApi.disableWebsite()
+    await inboxApi.connectIntent('MESSENGER')
+    expect(mockApi.post).toHaveBeenCalledWith('/inbox/channels/website/enable')
+    expect(mockApi.post).toHaveBeenCalledWith('/inbox/channels/website/disable')
+    expect(mockApi.post).toHaveBeenCalledWith(
+      '/inbox/channels/messenger/connect-intent',
+      undefined,
+    )
+  })
+
+  it('lists conversations with search, channel and status filters', async () => {
+    await inboxApi.conversations({
+      search: 'rahim',
+      channel: 'WHATSAPP',
+      status: 'OPEN',
+    })
+    expect(mockApi.get).toHaveBeenCalledWith('/inbox/conversations', {
+      params: { search: 'rahim', channel: 'WHATSAPP', status: 'OPEN' },
+    })
+  })
+
+  it('links entities, connects a selected entity, filters and bulks', async () => {
+    mockApi.get.mockResolvedValue({ data: [{ id: 'e1', name: 'Page One' }] })
+    await inboxApi.channelEntities('MESSENGER')
+    expect(mockApi.get).toHaveBeenCalledWith('/inbox/channels/entities', {
+      params: { channel: 'MESSENGER' },
+    })
+    await inboxApi.createChannelEntity({
+      channel: 'WHATSAPP',
+      name: 'Shop WA',
+      phone: '+8801000000000',
+    })
+    expect(mockApi.post).toHaveBeenCalledWith('/inbox/channels/entities', {
+      channel: 'WHATSAPP',
+      name: 'Shop WA',
+      phone: '+8801000000000',
+    })
+    await inboxApi.linkConnectionEntity('conn-1', 'e1')
+    expect(mockApi.patch).toHaveBeenCalledWith(
+      '/inbox/channels/connections/conn-1/entity',
+      { salesChannelEntityId: 'e1' },
+    )
+    await inboxApi.connectIntent('MESSENGER', 'e1')
+    expect(mockApi.post).toHaveBeenCalledWith(
+      '/inbox/channels/messenger/connect-intent',
+      { salesChannelEntityId: 'e1' },
+    )
+    mockApi.get.mockResolvedValue({ data: { items: [], total: 7 } })
+    const page = await inboxApi.conversationsPage({
+      salesChannelEntityId: 'e1',
+      queue: 'waiting',
+      assigned: 'me',
+      tag: 'vip',
+      sort: 'waiting',
+    })
+    expect(page.total).toBe(7)
+    expect(mockApi.get).toHaveBeenCalledWith('/inbox/conversations', {
+      params: {
+        salesChannelEntityId: 'e1',
+        queue: 'waiting',
+        assigned: 'me',
+        tag: 'vip',
+        sort: 'waiting',
+      },
+    })
+    await inboxApi.bulkConversations({
+      ids: ['c1', 'c2'],
+      action: 'markRead',
+    })
+    expect(mockApi.post).toHaveBeenCalledWith('/inbox/conversations/bulk', {
+      ids: ['c1', 'c2'],
+      action: 'markRead',
+    })
+  })
+
+  it('normalises conversation summaries from an items envelope', async () => {
+    mockApi.get.mockResolvedValue({
+      data: {
+        items: [
+          {
+            id: 'c1',
+            channel: 'INSTAGRAM',
+            status: 'OPEN',
+            customerName: 'Ayesha',
+            unreadCount: 2,
+            tags: [{ name: 'vip' }],
+          },
+        ],
+      },
+    })
+    const [conversation] = await inboxApi.conversations()
+    expect(conversation.customerName).toBe('Ayesha')
+    expect(conversation.unreadCount).toBe(2)
+    expect(conversation.tags).toEqual(['vip'])
+  })
+
+  it('uploads chat media through the guarded staff endpoint and blocks media', async () => {
+    mockApi.post.mockResolvedValue({
+      data: {
+        kind: 'voice',
+        url: 'https://cdn.example.com/m/v.webm',
+        filename: 'v.webm',
+        size: 1200,
+        mimeType: 'audio/webm',
+        mediaId: 'media-9',
+        durationSeconds: 45,
+      },
+    })
+    const { uploadInboxMedia } = await import('./api')
+    const attachment = await uploadInboxMedia('c1', new File(['x'], 'v.webm', { type: 'audio/webm' }), 45)
+    expect(mockApi.post).toHaveBeenCalledWith(
+      '/inbox/conversations/c1/upload',
+      expect.any(FormData),
+      expect.objectContaining({ timeout: 120_000 }),
+    )
+    expect(attachment).toEqual(
+      expect.objectContaining({
+        kind: 'voice',
+        mediaId: 'media-9',
+        durationSeconds: 45,
+        status: 'ok',
+      }),
+    )
+    mockApi.post.mockResolvedValue({
+      data: {
+        id: 'm1',
+        body: '',
+        direction: 'INBOUND',
+        metadata: { attachment: { kind: 'voice', url: 'https://cdn.example.com/m/v.webm', status: 'blocked' } },
+      },
+    })
+    await inboxApi.setMessageMediaStatus('c1', 'm1', 'blocked')
+    expect(mockApi.post).toHaveBeenCalledWith(
+      '/inbox/conversations/c1/messages/m1/media',
+      { status: 'blocked' },
+    )
+  })
+
+  it('patches status/assignee, sends messages and manages tags', async () => {
+    await inboxApi.updateConversation('c1', { status: 'RESOLVED' })
+    await inboxApi.updateConversation('c1', { assigneeId: null })
+    await inboxApi.sendMessage('c1', 'Hello', 'reply')
+    await inboxApi.sendMessage('c1', 'Check stock', 'note')
+    await inboxApi.addTag('c1', 'vip')
+    mockApi.get.mockResolvedValue({ data: [{ id: 't1', name: 'vip' }] })
+    await inboxApi.removeTag('c1', 'vip')
+    expect(mockApi.patch).toHaveBeenCalledWith('/inbox/conversations/c1', {
+      status: 'RESOLVED',
+    })
+    expect(mockApi.patch).toHaveBeenCalledWith('/inbox/conversations/c1', {
+      assignedToUserId: null,
+    })
+    expect(mockApi.post).toHaveBeenCalledWith(
+      '/inbox/conversations/c1/messages',
+      { body: 'Hello', direction: 'OUTBOUND' },
+    )
+    expect(mockApi.post).toHaveBeenCalledWith(
+      '/inbox/conversations/c1/messages',
+      { body: 'Check stock', direction: 'INTERNAL_NOTE' },
+    )
+    expect(mockApi.post).toHaveBeenCalledWith('/inbox/conversations/c1/tags', {
+      name: 'vip',
+    })
+    expect(mockApi.delete).toHaveBeenCalledWith(
+      '/inbox/conversations/c1/tags/t1',
+    )
+  })
+
+  it('runs saved-reply and auto-reply CRUD', async () => {
+    await inboxApi.savedReplies()
+    await inboxApi.createSavedReply({ title: 'Hi', body: 'Hello' })
+    await inboxApi.updateSavedReply('s1', { title: 'Hi', body: 'Hello!' })
+    await inboxApi.deleteSavedReply('s1')
+    await inboxApi.autoReplyRules()
+    await inboxApi.createAutoReplyRule({
+      name: 'Hours',
+      body: 'Open 9-9',
+      enabled: false,
+    })
+    await inboxApi.updateAutoReplyRule('r1', { enabled: true })
+    await inboxApi.deleteAutoReplyRule('r1')
+    expect(mockApi.get).toHaveBeenCalledWith('/inbox/saved-replies')
+    expect(mockApi.post).toHaveBeenCalledWith('/inbox/saved-replies', {
+      title: 'Hi',
+      body: 'Hello',
+    })
+    expect(mockApi.patch).toHaveBeenCalledWith('/inbox/saved-replies/s1', {
+      title: 'Hi',
+      body: 'Hello!',
+    })
+    expect(mockApi.delete).toHaveBeenCalledWith('/inbox/saved-replies/s1')
+    expect(mockApi.get).toHaveBeenCalledWith('/inbox/auto-reply-rules')
+    expect(mockApi.post).toHaveBeenCalledWith('/inbox/auto-reply-rules', {
+      name: 'Hours',
+      replyBody: 'Open 9-9',
+      isEnabled: false,
+    })
+    expect(mockApi.patch).toHaveBeenCalledWith('/inbox/auto-reply-rules/r1', {
+      isEnabled: true,
+    })
+    expect(mockApi.delete).toHaveBeenCalledWith('/inbox/auto-reply-rules/r1')
+  })
+})
+
+describe('rich message normalisation', () => {
+  it('keeps quote, attachment, catalog and catalog-order on messages', async () => {
+    mockApi.get.mockResolvedValue({
+      data: {
+        items: [
+          {
+            id: 'm2',
+            body: 'See these',
+            direction: 'OUTBOUND',
+            replyToMessageId: 'm1',
+            quoted: {
+              messageId: 'm1',
+              body: 'Do you have this?',
+              direction: 'INBOUND',
+              senderLabel: 'Customer',
+            },
+            metadata: {
+              clientMessageId: 'c-1',
+              attachment: { kind: 'image', url: 'https://cdn.example.com/p.jpg' },
+              catalog: {
+                products: [
+                  {
+                    productId: 'p1',
+                    name: 'Panjabi',
+                    price: 1200,
+                    url: '/product/panjabi',
+                    variants: [{ variantId: 'v1', variantName: 'Red / L', price: 1100 }],
+                  },
+                ],
+              },
+              catalogOrder: { orderId: 'o1', total: 2400, status: 'PLACED' },
+            },
+          },
+          { id: 'm1', body: '', direction: 'INBOUND', metadata: { attachment: { kind: 'voice', url: 'https://cdn.example.com/v.webm' } } },
+        ],
+        nextCursor: null,
+      },
+    })
+    const page = await inboxApi.messages('c1', {})
+    const [catalogMsg, voiceMsg] = page.items
+    expect(catalogMsg.quoted?.body).toBe('Do you have this?')
+    expect(catalogMsg.attachment?.kind).toBe('image')
+    expect(catalogMsg.catalog?.products[0].variants[0].variantName).toBe('Red / L')
+    expect(catalogMsg.catalogOrder?.orderId).toBe('o1')
+    expect(voiceMsg.body).toBe('')
+    expect(voiceMsg.attachment?.kind).toBe('voice')
+  })
+
+  it('marks server FAILED messages failed and keeps lastError', async () => {
+    mockApi.get.mockResolvedValue({
+      data: {
+        items: [
+          {
+            id: 'm9',
+            body: 'Hello',
+            direction: 'OUTBOUND',
+            status: 'FAILED',
+            lastError: 'Outside the 24-hour messaging window',
+          },
+          { id: 'm10', body: 'Hi', direction: 'OUTBOUND', status: 'SENT' },
+        ],
+        nextCursor: null,
+      },
+    })
+    const page = await inboxApi.messages('c1', {})
+    expect(page.items[0].failed).toBe(true)
+    expect(page.items[0].lastError).toBe(
+      'Outside the 24-hour messaging window',
+    )
+    expect(page.items[1].failed).toBeUndefined()
+    expect(page.items[1].lastError).toBeNull()
+  })
+
+  it('keeps sender name/role on messages and response time on conversations', async () => {
+    mockApi.get.mockResolvedValue({
+      data: {
+        items: [
+          {
+            id: 'c1',
+            channel: 'WEBSITE',
+            status: 'OPEN',
+            customerName: 'Riaz',
+            unreadCount: 0,
+            responseTime: {
+              count: 2,
+              averageMs: 180_000,
+              fastestMs: 60_000,
+              slowestMs: 300_000,
+              pendingMs: null,
+            },
+          },
+        ],
+      },
+    })
+    const [conversation] = await inboxApi.conversations()
+    expect(conversation.responseTime).toEqual({
+      count: 2,
+      averageMs: 180_000,
+      fastestMs: 60_000,
+      slowestMs: 300_000,
+      pendingMs: null,
+    })
+    mockApi.get.mockResolvedValue({
+      data: {
+        items: [
+          {
+            id: 'm9',
+            body: 'On it',
+            direction: 'OUTBOUND',
+            senderUserId: 'u1',
+            senderName: 'Ayesha Khan',
+            senderRole: 'admin',
+            replyToMessageId: 'm8',
+            quoted: {
+              messageId: 'm8',
+              body: 'Where is my order?',
+              direction: 'INBOUND',
+              senderLabel: 'Riaz',
+            },
+          },
+        ],
+        nextCursor: null,
+      },
+    })
+    const [message] = (await inboxApi.messages('c1', {})).items
+    expect(message.senderName).toBe('Ayesha Khan')
+    expect(message.senderRole).toBe('admin')
+    expect(message.senderUserId).toBe('u1')
+    expect(message.quoted?.senderLabel).toBe('Riaz')
+  })
+
+  it('normalises the glanceable customer panel from a conversation', async () => {
+    mockApi.get.mockResolvedValue({
+      data: {
+        id: 'c1',
+        channel: 'WEBSITE',
+        status: 'OPEN',
+        customerName: 'Riaz',
+        customerPhone: '+8801601701567',
+        customer: {
+          name: 'Riaz',
+          phone: '+8801601701567',
+          email: 'riaz@example.com',
+          address: 'Dhaka',
+          totalOrders: 2,
+          totalSpent: 2400,
+          deliveredOrders: 1,
+          returnedOrders: 0,
+          totalConversations: 3,
+          lastOrderAt: '2026-12-01T00:00:00Z',
+          firstOrderAt: '2026-11-01T00:00:00Z',
+        },
+        messages: [],
+      },
+    })
+    const detail = await inboxApi.conversation('c1')
+    expect(detail.customer.totalOrders).toBe(2)
+    expect(detail.customer.totalSpent).toBe(2400)
+    expect(detail.customer.address).toBe('Dhaka')
+    expect(detail.customer.totalConversations).toBe(3)
+    expect(detail.customer.email).toBe('riaz@example.com')
+  })
+
+  it('carries the source entity identity on conversation summaries', async () => {
+    mockApi.get.mockResolvedValue({
+      data: {
+        items: [
+          {
+            id: 'c1',
+            channel: 'INSTAGRAM',
+            status: 'OPEN',
+            customerName: 'Ayesha',
+            accountName: 'Instagram',
+            salesChannelEntityName: 'Panjabi Club',
+            salesChannelEntityUsername: 'panjabiclub',
+          },
+        ],
+      },
+    })
+    const [conversation] = await inboxApi.conversations()
+    expect(conversation.salesChannelEntityName).toBe('Panjabi Club')
+    expect(conversation.salesChannelEntityUsername).toBe('panjabiclub')
+  })
+})
+
+describe('one-click collect', () => {
+  it('posts the collected value with its source message', async () => {
+    mockApi.post.mockResolvedValue({ data: { ok: true, kind: 'email', value: 'a@b.com', duplicate: false } })
+    const res = await inboxApi.collectFromMessage('c1', {
+      kind: 'email',
+      value: 'a@b.com',
+      messageId: 'm1',
+      sourceText: 'a@b.com',
+    })
+    expect(mockApi.post).toHaveBeenCalledWith('/inbox/conversations/c1/collect', {
+      kind: 'email',
+      value: 'a@b.com',
+      messageId: 'm1',
+      sourceText: 'a@b.com',
+    })
+    expect(res.duplicate).toBe(false)
+  })
+})
+
+describe('reactions, edit/delete, typing', () => {
+  beforeEach(() => {
+    vi.clearAllMocks()
+    mockApi.get.mockResolvedValue({ data: [] })
+    mockApi.post.mockResolvedValue({ data: {} })
+    mockApi.patch.mockResolvedValue({ data: {} })
+    mockApi.delete.mockResolvedValue({ data: {} })
+  })
+
+  it('posts a reaction, empty emoji removes, patches and deletes (website)', async () => {
+    mockApi.post.mockResolvedValue({
+      data: { reactions: [{ emoji: '❤️', actorType: 'staff', actorUserId: 'me' }] },
+    })
+    const reacted = await inboxApi.reactToMessage('c1', 'm1', '❤️')
+    expect(mockApi.post).toHaveBeenCalledWith(
+      '/inbox/conversations/c1/messages/m1/reactions',
+      { emoji: '❤️' },
+    )
+    expect(reacted.reactions).toEqual([
+      { emoji: '❤️', actorType: 'staff', actorUserId: 'me' },
+    ])
+    await inboxApi.reactToMessage('c1', 'm1', '')
+    expect(mockApi.post).toHaveBeenCalledWith(
+      '/inbox/conversations/c1/messages/m1/reactions',
+      { emoji: '' },
+    )
+    expect(REACTION_EMOJIS).toEqual(['❤️', '👍', '😂', '😮', '😢', '🙏'])
+
+    mockApi.patch.mockResolvedValue({
+      data: { id: 'm1', body: 'Fixed', direction: 'OUTBOUND', editedAt: '2026-12-10T00:00:00Z' },
+    })
+    const edited = await inboxApi.editMessage('c1', 'm1', 'Fixed')
+    expect(mockApi.patch).toHaveBeenCalledWith(
+      '/inbox/conversations/c1/messages/m1',
+      { body: 'Fixed' },
+    )
+    expect(edited.body).toBe('Fixed')
+    expect(edited.editedAt).toBe('2026-12-10T00:00:00Z')
+
+    mockApi.delete.mockResolvedValue({
+      data: { id: 'm1', body: '', direction: 'OUTBOUND', deletedAt: '2026-12-10T01:00:00Z' },
+    })
+    const deleted = await inboxApi.deleteMessage('c1', 'm1')
+    expect(mockApi.delete).toHaveBeenCalledWith(
+      '/inbox/conversations/c1/messages/m1',
+    )
+    expect(deleted.deletedAt).toBe('2026-12-10T01:00:00Z')
+  })
+
+  it('posts typing and never rejects on failure', async () => {
+    await inboxApi.typing('c1', true)
+    expect(mockApi.post).toHaveBeenCalledWith(
+      '/inbox/conversations/c1/typing',
+      { typing: true },
+    )
+    mockApi.post.mockRejectedValue(new Error('down'))
+    await expect(inboxApi.typing('c1', false)).resolves.toBeUndefined()
+  })
+
+  it('persists the saved-reply shortcut, including clearing it', async () => {
+    await inboxApi.createSavedReply({ title: 'Delivery', body: '2 days', shortcut: 'delivery' })
+    expect(mockApi.post).toHaveBeenCalledWith('/inbox/saved-replies', {
+      title: 'Delivery',
+      body: '2 days',
+      shortcut: 'delivery',
+    })
+    await inboxApi.updateSavedReply('s1', { title: 'Delivery', body: '3 days', shortcut: '' })
+    expect(mockApi.patch).toHaveBeenCalledWith('/inbox/saved-replies/s1', {
+      title: 'Delivery',
+      body: '3 days',
+      shortcut: '',
+    })
+  })
+
+  it('normalises reactions, edited/deleted, status and rich attachments', async () => {
+    mockApi.get.mockResolvedValue({
+      data: {
+        items: [
+          {
+            id: 'm1', body: 'Hi', direction: 'OUTBOUND', status: 'DELIVERED',
+            editedAt: '2026-12-10T00:00:00Z',
+            reactions: [
+              { emoji: '👍', actorType: 'customer', actorUserId: null },
+              { emoji: '❤️', actorType: 'staff', actorUserId: 'me' },
+            ],
+            metadata: { attachment: { kind: 'file', url: '/uploads/a.pdf', name: 'a.pdf', mimeType: 'application/pdf', sizeBytes: 2048 } },
+          },
+          { id: 'm2', body: '', direction: 'INBOUND', metadata: { attachment: { kind: 'location', location: { latitude: 23.81, longitude: 90.41, address: 'Dhaka' } } } },
+          { id: 'm3', body: '', direction: 'INBOUND', metadata: { attachment: { kind: 'contact', contact: { name: 'Rahim', phone: '+8801000000000' } } } },
+          { id: 'm4', body: '', direction: 'INBOUND', deletedAt: '2026-12-10T02:00:00Z', metadata: { attachment: { kind: 'sticker', url: '/uploads/s.webp' } } },
+          { id: 'm5', body: '', direction: 'INBOUND', metadata: { attachment: { kind: 'contacts', contacts: [{ name: { formatted_name: 'Karim' }, phones: [{ wa_id: '8801000000001' }] }] } } },
+        ],
+        nextCursor: null,
+        readThrough: '2026-12-10T03:00:00Z',
+        customerReadThroughAt: '2026-12-10T03:00:00Z',
+        staffReadThroughAt: '2026-12-10T04:00:00Z',
+      },
+    })
+    const page = await inboxApi.messages('c1', {})
+    expect(page.items[0].reactions).toHaveLength(2)
+    expect(page.items[0].editedAt).toBe('2026-12-10T00:00:00Z')
+    expect(page.items[0].status).toBe('DELIVERED')
+    expect(page.items[0].attachment).toMatchObject({ kind: 'file', name: 'a.pdf' })
+    expect(page.items[1].attachment).toMatchObject({ kind: 'location', latitude: 23.81, longitude: 90.41, address: 'Dhaka' })
+    expect(page.items[2].attachment).toMatchObject({ kind: 'contact', contactName: 'Rahim', contactPhone: '+8801000000000' })
+    expect(page.items[3].attachment?.kind).toBe('sticker')
+    expect(page.items[3].deletedAt).toBe('2026-12-10T02:00:00Z')
+    // Legacy WA 'contacts' rows normalise to 'contact' with card fields.
+    expect(page.items[4].attachment).toMatchObject({ kind: 'contact', contactName: 'Karim', contactPhone: '8801000000001' })
+    expect(page.readThrough).toBe('2026-12-10T03:00:00Z')
+    expect(page.staffReadThroughAt).toBe('2026-12-10T04:00:00Z')
+  })
+
+  it('restores readThrough on conversations and labels delivery per message', async () => {
+    mockApi.get.mockResolvedValue({
+      data: { items: [{ id: 'c1', channel: 'WEBSITE', status: 'OPEN', customerName: 'V', unreadCount: 0, readThrough: 'm2' }] },
+    })
+    const [conversation] = await inboxApi.conversations()
+    expect(conversation.readThrough).toBe('m2')
+    const base = { id: 'm', body: 'x', kind: 'reply' }
+    expect(messageStatusLabel({ ...base, status: 'SENT' })).toBe('Sent')
+    expect(messageStatusLabel({ ...base, status: 'DELIVERED' })).toBe('Delivered')
+    expect(messageStatusLabel({ ...base, status: 'DELIVERED' }, true)).toBe('Seen')
+    expect(messageStatusLabel({ ...base, status: 'SEEN' })).toBe('Seen')
+    expect(messageStatusLabel({ ...base, status: 'READ' })).toBe('Seen')
+    expect(messageStatusLabel({ ...base, pending: true })).toBe('Sending…')
+    expect(messageStatusLabel({ ...base, kind: 'inbound', status: 'SEEN' })).toBeNull()
+  })
+
+  it('subscribes reaction/message-updated/viewer events and passes from/by/readThrough', () => {
+    const onEvent = vi.fn()
+    const unsubscribe = subscribeInboxEvents(onEvent)
+    for (const name of [
+      'inbox.reaction',
+      'inbox.message-updated',
+      'inbox.viewer-request',
+      'inbox.viewer-evicted',
+      'inbox.read',
+    ]) {
+      expect(mockSocket.listeners.has(name)).toBe(true)
+    }
+    mockSocket.listeners.get('inbox.viewer-request')?.({
+      id: 'evt-viewer-req', type: 'inbox.viewer-request', conversationId: 'c1',
+      from: { userId: 'u2', name: 'Ben' },
+    })
+    mockSocket.listeners.get('inbox.viewer-evicted')?.({
+      id: 'evt-viewer-evict', type: 'inbox.viewer-evicted', conversationId: 'c1',
+      by: { userId: 'u2', name: 'Ben' },
+    })
+    mockSocket.listeners.get('inbox.reaction')?.({
+      id: 'evt-reaction', type: 'inbox.reaction', conversationId: 'c1', messageId: 'm1',
+      reactions: [{ emoji: '😂', actorType: 'customer', actorUserId: null }],
+    })
+    mockSocket.listeners.get('inbox.message-updated')?.({
+      id: 'evt-updated', type: 'inbox.message-updated', conversationId: 'c1', messageId: 'm1',
+      body: 'Fixed', editedAt: '2026-12-10T00:00:00Z',
+    })
+    mockSocket.listeners.get('inbox.read')?.({
+      id: 'evt-read', type: 'inbox.read', conversationId: 'c1', actor: 'visitor', readThrough: 'm9',
+    })
+    expect(onEvent).toHaveBeenCalledWith(expect.objectContaining({ from: { userId: 'u2', name: 'Ben' } }))
+    expect(onEvent).toHaveBeenCalledWith(expect.objectContaining({ by: { userId: 'u2', name: 'Ben' } }))
+    expect(onEvent).toHaveBeenCalledWith(expect.objectContaining({
+      messageId: 'm1',
+      reactions: [{ emoji: '😂', actorType: 'customer', actorUserId: null }],
+    }))
+    expect(onEvent).toHaveBeenCalledWith(expect.objectContaining({ messageId: 'm1', body: 'Fixed' }))
+    expect(onEvent).toHaveBeenCalledWith(expect.objectContaining({ readThrough: 'm9' }))
+    unsubscribe()
+  })
+
+  it('keeps the quote on attachment and catalog sends', async () => {
+    getInboxSocket()
+    const emitWithAck = vi.fn().mockResolvedValue({
+      ok: true,
+      message: { id: 'm9', body: '', direction: 'OUTBOUND', replyToMessageId: 'm1' },
+    })
+    mockSocket.timeout.mockReturnValue({ emitWithAck } as never)
+    await sendInboxMessageRealtime({
+      conversationId: 'c1', body: '', kind: 'reply', clientMessageId: 'cm1',
+      replyToMessageId: 'm1',
+      attachment: { kind: 'file', url: '/uploads/a.pdf', name: 'a.pdf' },
+    })
+    expect(emitWithAck).toHaveBeenCalledWith('message:send', expect.objectContaining({
+      replyToMessageId: 'm1',
+      attachment: expect.objectContaining({ kind: 'file' }),
+    }))
+    await sendInboxMessageRealtime({
+      conversationId: 'c1', body: '', kind: 'reply', clientMessageId: 'cm2',
+      replyToMessageId: 'm1', catalogProductIds: ['p1'],
+    })
+    expect(emitWithAck).toHaveBeenCalledWith('message:send', expect.objectContaining({
+      replyToMessageId: 'm1',
+      catalogProductIds: ['p1'],
+    }))
+  })
+})

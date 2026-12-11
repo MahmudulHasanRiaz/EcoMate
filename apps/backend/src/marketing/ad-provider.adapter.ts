@@ -56,6 +56,26 @@ export interface ProviderAdSet {
 }
 
 /** Normalized ad shape returned by any provider adapter. */
+export type MarketingEntityLevel = 'campaign' | 'adset' | 'ad';
+
+/** Daily insight row at ad-set / ad level (campaign level uses InsightRow). */
+export interface LevelInsightRow {
+  /** Provider id of the ad set / ad the row belongs to. */
+  entityId: string;
+  date: string;
+  impressions: number;
+  reach: number;
+  clicks: number;
+  ctr: number;
+  cpc: number;
+  cpm: number;
+  spend: number;
+  frequency: number;
+  purchases: number;
+  purchaseValue: number;
+  roas: number;
+}
+
 export interface ProviderAd {
   providerAdId: string;
   providerAdSetId: string;
@@ -125,6 +145,35 @@ export interface AdProviderAdapter {
 
   /** Resume a paused campaign. Idempotent if already active. */
   resumeCampaign(accessToken: string, providerCampaignId: string): Promise<void>;
+
+  /**
+   * Turn an entity on/off at any level (campaign / ad set / ad).
+   * Google: ad set = ad group, ad = ad group ad (needs parent ad-group
+   * id + customer id in ctx). TikTok: ad set = ad group.
+   * Re-enabling an old/off entity works only while the provider still
+   * holds it (not deleted/removed/archived beyond recovery).
+   */
+  setEntityStatus?(
+    accessToken: string,
+    level: MarketingEntityLevel,
+    providerEntityId: string,
+    status: 'ACTIVE' | 'PAUSED',
+    ctx: { providerAccountId: string; providerParentId?: string },
+  ): Promise<void>;
+
+  /** Daily ad-set-level insights (spend per ad set by date). */
+  fetchAdSetInsights?(
+    accessToken: string,
+    providerAccountId: string,
+    dateRange: { since: string; until: string },
+  ): Promise<LevelInsightRow[]>;
+
+  /** Daily ad-level insights (spend per ad by date). */
+  fetchAdInsights?(
+    accessToken: string,
+    providerAccountId: string,
+    dateRange: { since: string; until: string },
+  ): Promise<LevelInsightRow[]>;
 
   // ── Token refresh with retry ────────────────────────────────────────
 

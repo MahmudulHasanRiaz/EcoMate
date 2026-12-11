@@ -1,5 +1,6 @@
 import { AxiosError } from 'axios'
 import { toast } from 'sonner'
+import { classifyApiError } from './api-error'
 
 export function handleServerError(error: unknown) {
   if (import.meta.env.DEV) {
@@ -26,8 +27,8 @@ export function handleServerError(error: unknown) {
       errMsg = title
     } else if (typeof message === 'string' && message.length > 0) {
       errMsg = message
-    } else if (typeof error.message === 'string' && error.message.length > 0) {
-      errMsg = error.message
+    } else {
+      errMsg = classifyApiError(error).message
     }
   }
 

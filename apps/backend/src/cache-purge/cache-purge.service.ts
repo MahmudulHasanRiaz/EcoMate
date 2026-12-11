@@ -1,3 +1,4 @@
+import { getTenantContext, tenantCompound } from '../tenancy/tenant-context';
 import { Injectable, Logger } from '@nestjs/common';
 import { CacheService } from '../cache/cache.service';
 import { PrismaService } from '../prisma/prisma.service';
@@ -24,7 +25,11 @@ import { PrismaService } from '../prisma/prisma.service';
  *     server-side env, never in the client bundle, never logged. When
  *     unset the layer reports `not_configured` with the owner-side step.
  *  3. storefront — POST the storefront's /api/revalidate (tags products,
- *     config) with the shared REVALIDATION_SECRET. When unset the layer
+ *     config) with the shared REVALIDATION_SECRET, tenantId-scoped.
+ *     Server-to-server via STOREFRONT_INTERNAL_URL when set (compose
+ *     defaults it to the storefront service), so the call never depends
+ *     on public DNS / the edge /api/* -> backend routing; otherwise the
+ *     tenant's public storefront URL. When the secret is unset the layer
  *     reports `not_configured`.
  *  4. versionBump — upserts SystemSetting `cache_version` to a strictly
  *     increasing value. Runs LAST and always: a failure in another layer
@@ -37,6 +42,58 @@ import { PrismaService } from '../prisma/prisma.service';
  * CLIENT_DOMAIN. Nothing is hardcoded, no wildcard/all-zones purge.
  */
 export const CACHE_VERSION_KEY = 'cache_version';
+
+/**
+ * SECURITY (2026-12-09 audit): the revalidation call carries the shared
+ * REVALIDATION_SECRET header. Its destination falls back to the tenant's
+ * own `storefront_url` SystemSetting, which any staff role on the
+ * settings endpoint can write — without a destination check, a tenant
+ * could point it at an attacker host (secret disclosure, reusable
+ * against every tenant's storefront) or at an internal service (SSRF
+ * POST from the backend's network position). Compose normally sets
+ * STOREFRONT_INTERNAL_URL (operator config, always trusted); the public
+ * fallback is trusted only over https to this tenant's canonical host
+ * or an operator-configured env host.
+ */
+export function isTrustedRevalidateBase(
+  base: string,
+  opts: {
+    internalUrlConfigured: boolean;
+    canonicalHost?: string | null;
+    envHosts?: Array<string | undefined>;
+  },
+): boolean {
+  if (opts.internalUrlConfigured) return true;
+  let parsed: URL;
+  try {
+    parsed = new URL(base);
+  } catch {
+    return false;
+  }
+  if (parsed.username || parsed.password) return false;
+  const host = parsed.hostname.toLowerCase();
+  if (parsed.protocol === 'http:') {
+    // Local development only — never send the secret over plaintext to
+    // a non-loopback host.
+    return (
+      process.env.NODE_ENV !== 'production' &&
+      (host === 'localhost' || host === '127.0.0.1' || host === '::1')
+    );
+  }
+  if (parsed.protocol !== 'https:') return false;
+  const trusted = new Set<string>();
+  if (opts.canonicalHost) trusted.add(opts.canonicalHost.toLowerCase());
+  for (const envHost of opts.envHosts ?? []) {
+    if (!envHost) continue;
+    try {
+      trusted.add(new URL(envHost).hostname.toLowerCase());
+    } catch {
+      trusted.add(envHost.trim().toLowerCase());
+    }
+  }
+  return trusted.has(host);
+}
+
 
 export type PurgeLayerStatus =
   | 'purged'
@@ -79,7 +136,7 @@ export class CachePurgeService {
 
   /** Current cache version, or null when no purge has ever run. */
   async getCacheVersion(): Promise<{ version: string | null }> {
-    const row = await this.prisma.systemSetting.findUnique({
+    const row = await this.prisma.systemSetting.findFirst({
       where: { key: CACHE_VERSION_KEY },
     });
     return { version: row?.value ?? null };
@@ -239,8 +296,45 @@ export class CachePurgeService {
           'storefront). The storefront page cache was NOT revalidated.',
       };
     }
+    const tenantId = this.currentTenantId();
+    if (!tenantId) {
+      return {
+        status: 'failed',
+        detail:
+          'No tenant context is available, so the storefront cache was NOT ' +
+          'revalidated (tenant-scoped tags cannot be built).',
+      };
+    }
     try {
-      const revalidateUrl = `${url.replace(/\/$/, '')}/api/revalidate?tags=products,config`;
+      // Prefer the internal storefront origin: the public tenant host
+      // routes /api/* to THIS backend at the edge, so a public-URL call
+      // only reaches the storefront route via the exact-path Caddy
+      // exception. Internal keeps Purge Cache working regardless.
+      const internalUrl = process.env['STOREFRONT_INTERNAL_URL']?.trim();
+      const base = (internalUrl || url).replace(/\/+$/, '');
+      if (
+        !isTrustedRevalidateBase(base, {
+          internalUrlConfigured: Boolean(internalUrl),
+          canonicalHost: getTenantContext()?.canonicalHost,
+          envHosts: [
+            process.env['STOREFRONT_URL'],
+            process.env['CLIENT_DOMAIN']
+              ? `https://${process.env['CLIENT_DOMAIN']}`
+              : undefined,
+          ],
+        })
+      ) {
+        return {
+          status: 'failed',
+          detail:
+            'Storefront revalidation was NOT sent: the configured ' +
+            'storefront URL is not this tenant\'s canonical host (the ' +
+            'revalidation secret is never sent to an unverified host).',
+        };
+      }
+      const revalidateUrl =
+        `${base}/api/revalidate` +
+        `?tags=products,config&tenantId=${encodeURIComponent(tenantId)}`;
       const res = await fetch(revalidateUrl, {
         method: 'POST',
         headers: { 'x-revalidation-secret': secret },
@@ -255,7 +349,9 @@ export class CachePurgeService {
             (text ? `: ${text.slice(0, 200)}` : '.'),
         };
       }
-      this.logger.log('Storefront revalidated (tags products,config).');
+      this.logger.log(
+        `Storefront revalidated (tenant ${tenantId}, tags products,config).`,
+      );
       return {
         status: 'purged',
         detail:
@@ -281,7 +377,7 @@ export class CachePurgeService {
     // rememberCacheVersion stores what the server actually has.
     let previous: string | null = null;
     try {
-      const current = await this.prisma.systemSetting.findUnique({
+      const current = await this.prisma.systemSetting.findFirst({
         where: { key: CACHE_VERSION_KEY },
       });
       previous = current?.value ?? null;
@@ -290,7 +386,7 @@ export class CachePurgeService {
         Math.max(Date.now(), Number.isFinite(prev) ? prev + 1 : 0),
       );
       await this.prisma.systemSetting.upsert({
-        where: { key: CACHE_VERSION_KEY },
+        where: { tenantId_key: tenantCompound({  key: CACHE_VERSION_KEY  }) },
         update: { value: next },
         create: { key: CACHE_VERSION_KEY, value: next },
       });
@@ -318,15 +414,43 @@ export class CachePurgeService {
   }
 
   /**
+   * Tenant for cache invalidation. Production must have a request tenant
+   * context; the default-tenant bridge is dev/test only (same rule as the
+   * tenant middleware), so a background/global call cannot purge a guessed
+   * tenant's cache in production.
+   */
+  private currentTenantId(): string | undefined {
+    const context = getTenantContext()?.tenantId;
+    if (context) return context;
+    if (process.env.NODE_ENV !== 'production') {
+      return process.env.DEFAULT_TENANT_ID;
+    }
+    return undefined;
+  }
+
+  /**
    * This tenant's storefront URL, same resolution chain as
    * SystemSettingsController.getStorefrontConfig: stored
    * `storefront_url` setting first, then STOREFRONT_URL, then
    * https://CLIENT_DOMAIN. Never hardcoded.
    */
   private async resolveStorefrontUrl(): Promise<string> {
-    const stored = await this.prisma.systemSetting.findUnique({
-      where: { key: 'storefront_url' },
-    });
+    // A failed settings read must not abort the whole purge: this runs
+    // before every layer, so a DB hiccup here previously 500'd the
+    // endpoint and NO layer (including the version bump) ever ran —
+    // contradicting the per-layer isolation contract above. Fall back
+    // to the env chain; the storefront layer then reports its own
+    // outcome honestly.
+    let stored: { value: string } | null = null;
+    try {
+      stored = await this.prisma.systemSetting.findFirst({
+        where: { key: 'storefront_url' },
+      });
+    } catch (error) {
+      this.logger.warn(
+        `Could not read storefront_url setting, falling back to env: ${safeMessage(error)}`,
+      );
+    }
     return (
       stored?.value ||
       process.env['STOREFRONT_URL'] ||

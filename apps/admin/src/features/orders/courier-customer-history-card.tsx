@@ -7,8 +7,10 @@ import { Button } from '@/components/ui/button'
 import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover'
 import { courierLogos } from '@/features/settings/courier/courier-logos'
 import { toast } from 'sonner'
-import { Loader2, Shield, ShieldAlert, ShieldCheck, RefreshCw, ChevronDown, ChevronUp } from 'lucide-react'
+import { Shield, ShieldAlert, ShieldCheck, RefreshCw, ChevronDown, ChevronUp } from 'lucide-react'
 
+
+import { EcoMateLoader } from '@/assets/ecomate-loader'
 const courierMeta: Record<string, { name: string }> = {
   steadfast: { name: 'Steadfast' },
   pathao: { name: 'Pathao' },
@@ -81,7 +83,7 @@ function RefreshRow({ label, onRefresh, pending }: { label: string; onRefresh: (
         disabled={pending}
         aria-label={`Refresh ${label}`}
       >
-        {pending ? <Loader2 className='h-3 w-3 animate-spin' /> : <RefreshCw className='h-3 w-3' />}
+        {pending ? <EcoMateLoader size="sm" /> : <RefreshCw className='h-3 w-3' />}
         {pending ? 'Refreshing…' : 'Refresh'}
       </Button>
     </div>
@@ -175,7 +177,7 @@ export function CourierCustomerHistoryCard({
       {open && (
       <CardContent className='px-4 pb-3.5 pt-0'>
         {isLoading ? (
-          <div className='flex justify-center py-5'><Loader2 className='animate-spin h-4 w-4 text-muted-foreground' /></div>
+          <div className='flex justify-center py-5'><EcoMateLoader size="sm" /></div>
         ) : (
           <div className='space-y-0.5'>
             <div className={`${GRID} border-b border-border/60 pb-1.5 mb-1 text-[10px] font-medium text-muted-foreground`}>

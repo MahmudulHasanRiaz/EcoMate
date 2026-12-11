@@ -12,7 +12,8 @@ import { Card, CardContent } from '@/components/ui/card'
 import { Table, TableHeader, TableRow, TableHead, TableBody, TableCell } from '@/components/ui/table'
 import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogFooter } from '@/components/ui/dialog'
 import { SafeImage } from '@/components/safe-image'
-import { Loader2, Star, Trash2, Check, MessageSquareText, EyeOff } from 'lucide-react'
+import { Star, Trash2, Check, MessageSquareText, EyeOff } from 'lucide-react'
+import { EcoMateLoader } from '@/assets/ecomate-loader'
 import { PageInfo } from '@/components/page-info'
 
 const reviewsApi = {
@@ -147,7 +148,7 @@ export function Reviews() {
             </TableHeader>
             <TableBody>
               {isLoading ? (
-                <TableRow><TableCell colSpan={8} className='text-center py-12'><Loader2 className='animate-spin h-6 w-6 mx-auto' /></TableCell></TableRow>
+                <TableRow><TableCell colSpan={8} className='text-center py-12'><EcoMateLoader size='md' className='mx-auto' /></TableCell></TableRow>
               ) : list.length ? list.map((r: ReviewItem) => (
                 <TableRow key={r.id}>
                   <TableCell>
@@ -159,7 +160,7 @@ export function Reviews() {
                   <TableCell className='text-sm'>{r.customerName}</TableCell>
                   <TableCell className='text-sm text-muted-foreground whitespace-nowrap'>{r.mobile || <span className='italic'>—</span>}</TableCell>
                   <TableCell><StarRating rating={r.rating} /></TableCell>
-                  <TableCell className='max-w-[250px]'>
+                  <TableCell className='max-w-[250px]' title={r.text || undefined}>
                     <p className='text-sm text-muted-foreground truncate'>{r.text || <span className='italic'>No text</span>}</p>
                   </TableCell>
                   <TableCell className='text-sm text-muted-foreground whitespace-nowrap'>
@@ -191,7 +192,7 @@ export function Reviews() {
                   </TableCell>
                 </TableRow>
               )) : (
-                <TableRow><TableCell colSpan={7} className='text-center py-12 text-muted-foreground'>
+                <TableRow><TableCell colSpan={8} className='text-center py-12 text-muted-foreground'>
                   <MessageSquareText className='h-8 w-8 mx-auto mb-2 opacity-40' />
                   <p>No {tab !== 'all' ? tab : ''} reviews found</p>
                 </TableCell></TableRow>
@@ -208,7 +209,7 @@ export function Reviews() {
           <DialogFooter>
             <Button variant='outline' onClick={() => setDeleteConfirm(null)}>Cancel</Button>
             <Button variant='destructive' onClick={() => deleteConfirm && deleteMut.mutate(deleteConfirm)}>
-              {deleteMut.isPending ? <Loader2 className='animate-spin h-4 w-4 mr-1' /> : null}
+              {deleteMut.isPending ? <EcoMateLoader size='sm' className='mr-1 text-white dark:text-white' /> : null}
               Delete
             </Button>
           </DialogFooter>

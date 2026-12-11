@@ -1,0 +1,43 @@
+{
+  "dependencies": {
+    "@better-auth/core": "1.7.30",
+    "@better-auth/prisma-adapter": "1.7.30",
+    "@better-auth/utils": "0.5.2",
+    "@prisma/adapter-pg": "^7.10.1",
+    "@prisma/client": "^7.10.1",
+    "@prisma/client-runtime-utils": "^7.10.1",
+    "@prisma/debug": "^7.10.1",
+    "bcryptjs": "^3.0.3",
+    "better-auth": "1.7.30",
+    "dotenv": "^18.0.10",
+    "pg": "^8.23.1",
+    "prisma": "^7.10.1"
+  },
+  "description": "Central Better Auth service for EcoMate (one Better Auth + organization plugin for all tenants and the SaaS console).",
+  "devDependencies": {
+    "@types/bcryptjs": "^3.0.0",
+    "@types/node": "^26.6.11",
+    "tsx": "^4.23.15",
+    "typescript": "^6.0.3"
+  },
+  "engines": {
+    "node": ">=24.22.1"
+  },
+  "name": "auth-service",
+  "private": true,
+  "scripts": {
+    "build": "tsc -p tsconfig.json",
+    "dev": "tsx watch src/index.ts",
+    "prebuild": "prisma generate",
+    "prisma:deploy": "prisma migrate deploy",
+    "prisma:generate": "prisma generate",
+    "prisma:migrate": "prisma migrate dev",
+    "prisma:status": "prisma migrate status",
+    "start": "node dist/index.js",
+    "test": "node --import tsx --test \"tests/*.test.ts\"",
+    "typecheck": "tsc --noEmit -p tsconfig.json",
+    "postbuild": "rm -rf dist/generated && cp -r src/generated dist/generated"
+  },
+  "type": "module",
+  "version": "0.1.0"
+}

@@ -12,10 +12,17 @@ describe('MarketingAnalysisService', () => {
     marketingCampaignInsight: { aggregate: jest.fn(), groupBy: jest.fn(), findMany: jest.fn() },
     orderAttribution: { findMany: jest.fn() },
     marketingCostAllocation: { aggregate: jest.fn(), findMany: jest.fn() },
-    marketingCampaign: { findUnique: jest.fn(), findMany: jest.fn() },
+    marketingCampaign: { findFirst: jest.fn(), findMany: jest.fn() },
     marketingConsumption: { aggregate: jest.fn() },
-    marketingDailySummary: { deleteMany: jest.fn(), upsert: jest.fn(), findMany: jest.fn(), aggregate: jest.fn() },
+    marketingDailySummary: { deleteMany: jest.fn(), upsert: jest.fn(), createMany: jest.fn(), findMany: jest.fn(), aggregate: jest.fn() },
     journalEntry: { findMany: jest.fn() },
+    order: { aggregate: jest.fn() },
+    $transaction: jest.fn(async (fn: any) => fn({
+      marketingDailySummary: {
+        deleteMany: jest.fn().mockResolvedValue({ count: 5 }),
+        createMany: jest.fn().mockResolvedValue({ count: 3 }),
+      },
+    })),
   });
 
   const mockInsightAggregate = (over: Partial<any> = {}) => ({
@@ -40,10 +47,7 @@ describe('MarketingAnalysisService', () => {
   describe('kpis', () => {
     it('aggregates platform spend and store revenue from recorded rows only', async () => {
       (prisma.marketingCampaignInsight.aggregate as jest.Mock).mockResolvedValue(mockInsightAggregate());
-      (prisma.orderAttribution.findMany as jest.Mock).mockResolvedValue([
-        { order: { total: 8000 } },
-        { order: { total: 2000 } },
-      ]);
+      ((prisma as any).order.aggregate as jest.Mock).mockResolvedValue({ _count: 2, _sum: { total: 10000 } });
       (prisma.marketingCostAllocation.aggregate as jest.Mock).mockResolvedValue({ _sum: { allocatedCost: 500 } });
 
       const res = await service.kpis('2026-08-01', '2026-08-19');
@@ -61,7 +65,7 @@ describe('MarketingAnalysisService', () => {
 
     it('returns null ratios when base is zero (zeros, not crashes)', async () => {
       (prisma.marketingCampaignInsight.aggregate as jest.Mock).mockResolvedValue(mockInsightAggregate({ _sum: { spend: 0, purchases: 0, purchaseValue: 0 } }));
-      (prisma.orderAttribution.findMany as jest.Mock).mockResolvedValue([]);
+      ((prisma as any).order.aggregate as jest.Mock).mockResolvedValue({ _count: 0, _sum: { total: null } });
       (prisma.marketingCostAllocation.aggregate as jest.Mock).mockResolvedValue({ _sum: { allocatedCost: 0 } });
       const res = await service.kpis();
       expect(res.platform.roas).toBeNull();
@@ -72,12 +76,12 @@ describe('MarketingAnalysisService', () => {
 
   describe('campaignPerformance', () => {
     it('throws NotFound for unknown campaign', async () => {
-      (prisma.marketingCampaign.findUnique as jest.Mock).mockResolvedValue(null);
+      (prisma.marketingCampaign.findFirst as jest.Mock).mockResolvedValue(null);
       await expect(service.campaignPerformance('nope')).rejects.toBeInstanceOf(NotFoundException);
     });
 
     it('computes store-side ROAS from consumed (BDT) cost, not raw spend', async () => {
-      (prisma.marketingCampaign.findUnique as jest.Mock).mockResolvedValue({
+      (prisma.marketingCampaign.findFirst as jest.Mock).mockResolvedValue({
         id: 'camp-1',
         name: 'Launch',
         status: 'ACTIVE',
@@ -88,10 +92,7 @@ describe('MarketingAnalysisService', () => {
       (prisma.marketingConsumption.aggregate as jest.Mock).mockResolvedValue({
         _sum: { calculatedCost: 12500, consumedAmount: 100 },
       });
-      (prisma.orderAttribution.findMany as jest.Mock).mockResolvedValue([
-        { order: { total: 6000, createdAt: new Date() } },
-        { order: { total: 4000, createdAt: new Date() } },
-      ]);
+      ((prisma as any).order.aggregate as jest.Mock).mockResolvedValue({ _count: 2, _sum: { total: 10000 } });
 
       const res = await service.campaignPerformance('camp-1');
       expect(res.store.orders).toBe(2);
@@ -266,9 +267,7 @@ describe('MarketingAnalysisService', () => {
 
   describe('profitability', () => {
     it('reports gross margin and platform figures', async () => {
-      (prisma.orderAttribution.findMany as jest.Mock).mockResolvedValue([
-        { order: { total: 20000 } },
-      ]);
+      ((prisma as any).order.aggregate as jest.Mock).mockResolvedValue({ _count: 1, _sum: { total: 20000 } });
       (prisma.marketingCostAllocation.aggregate as jest.Mock).mockResolvedValue({ _sum: { allocatedCost: 5000 } });
       (prisma.marketingCampaignInsight.aggregate as jest.Mock).mockResolvedValue(
         mockInsightAggregate({ _sum: { spend: 1000, purchases: 10, purchaseValue: 15000 } }),
@@ -299,27 +298,42 @@ describe('MarketingAnalysisService', () => {
   });
 
   describe('recalculateSummaries', () => {
-    it('rebuilds daily summaries day-by-day from recorded rows (deterministic replace)', async () => {
-      (prisma.marketingDailySummary.deleteMany as jest.Mock).mockResolvedValue({ count: 5 });
+    it('rebuilds daily summaries batched from recorded rows (deterministic replace)', async () => {
       (prisma.marketingCampaign.findMany as jest.Mock).mockResolvedValue([
         { id: 'camp-1', adAccountId: 'acct-1' },
       ]);
       (prisma.marketingCampaignInsight.groupBy as jest.Mock).mockResolvedValue([
-        { campaignId: 'camp-1', _sum: { spend: 100, purchases: 2, purchaseValue: 400 } },
+        { campaignId: 'camp-1', date: new Date('2026-08-01T00:00:00Z'), _sum: { spend: 100, purchases: 2, purchaseValue: 400 } },
+        { campaignId: 'camp-1', date: new Date('2026-08-02T00:00:00Z'), _sum: { spend: 100, purchases: 2, purchaseValue: 400 } },
+        { campaignId: 'camp-1', date: new Date('2026-08-03T00:00:00Z'), _sum: { spend: 100, purchases: 2, purchaseValue: 400 } },
       ]);
       (prisma.orderAttribution.findMany as jest.Mock).mockResolvedValue([
-        { order: { total: 800 } },
+        { order: { total: 800, createdAt: new Date('2026-08-01T10:00:00Z') } },
+        { order: { total: 800, createdAt: new Date('2026-08-02T10:00:00Z') } },
+        { order: { total: 800, createdAt: new Date('2026-08-03T10:00:00Z') } },
       ]);
       (prisma.marketingCostAllocation.findMany as jest.Mock).mockResolvedValue([
-        { campaignId: 'camp-1', allocatedCost: 400 },
+        { campaignId: 'camp-1', allocatedCost: 400, calculatedAt: new Date('2026-08-01T10:00:00Z') },
+        { campaignId: 'camp-1', allocatedCost: 400, calculatedAt: new Date('2026-08-02T10:00:00Z') },
+        { campaignId: 'camp-1', allocatedCost: 400, calculatedAt: new Date('2026-08-03T10:00:00Z') },
       ]);
-      (prisma.marketingDailySummary.upsert as jest.Mock).mockImplementation(async (args: any) => ({ id: 'sum-1', ...args.create }));
+      const txCreateMany = jest.fn().mockResolvedValue({ count: 3 });
+      const txDeleteMany = jest.fn().mockResolvedValue({ count: 5 });
+      ((prisma as any).$transaction as jest.Mock).mockImplementation(async (fn: any) =>
+        fn({ marketingDailySummary: { deleteMany: txDeleteMany, createMany: txCreateMany } }),
+      );
 
       const res = await service.recalculateSummaries('2026-08-01', '2026-08-03');
       expect(res.rebuilt).toBe(3);
-      const upsertArgs = (prisma.marketingDailySummary.upsert as jest.Mock).mock.calls[0][0];
-      expect(upsertArgs.where).toEqual({ adAccountId_date: { adAccountId: 'acct-1', date: expect.any(Date) } });
-      expect(upsertArgs.create).toMatchObject({
+      // One batched read per source for the whole window, not per day.
+      expect(prisma.marketingCampaignInsight.groupBy).toHaveBeenCalledTimes(1);
+      expect(prisma.orderAttribution.findMany).toHaveBeenCalledTimes(1);
+      expect(prisma.marketingCostAllocation.findMany).toHaveBeenCalledTimes(1);
+      expect(txDeleteMany).toHaveBeenCalledTimes(1);
+      const rows = txCreateMany.mock.calls[0][0].data;
+      expect(rows).toHaveLength(3);
+      expect(rows[0]).toMatchObject({
+        adAccountId: 'acct-1',
         spend: 100,
         orders: 1,
         revenue: 800,

@@ -7,7 +7,7 @@ describe('TrackingCaptureService', () => {
   const outboxCreateMany = jest.fn();
   const dispatchEventCreate = jest.fn();
   const tx = {
-    trackingSnapshot: { createMany: snapshotCreateMany, findUnique: snapshotFindUnique },
+    trackingSnapshot: { createMany: snapshotCreateMany, findFirst: snapshotFindUnique },
     trackingOutbox: { createMany: outboxCreateMany },
     trackingDispatchEvent: { create: dispatchEventCreate },
   };
@@ -131,9 +131,9 @@ describe('TrackingCaptureService', () => {
     const svc = new TrackingCaptureService({} as any);
     // ensureValidatedDispatch reads this.prisma directly (not via $transaction)
     svc.prisma = {
-      trackingSnapshot: { findUnique: snapshotFind },
-      trackingOutbox: { findUnique: outboxFind, update: outboxUpdate },
-      trackingDispatch: { findUnique: dispatchFind, update: dispatchUpdate, create: dispatchCreate },
+      trackingSnapshot: { findFirst: snapshotFind },
+      trackingOutbox: { findFirst: outboxFind, update: outboxUpdate },
+      trackingDispatch: { findFirst: dispatchFind, update: dispatchUpdate, create: dispatchCreate },
       trackingDispatchEvent: { create: dispatchEventCreate2 },
     } as any;
 
@@ -228,20 +228,16 @@ describe('TrackingCaptureService', () => {
       // One revive per destination, keyed by the destination-aware composite.
       expect(dispatchFind).toHaveBeenCalledWith({
         where: {
-          snapshotId_provider_destinationId: {
-            snapshotId: 'snap-multi',
-            provider: 'meta',
-            destinationId: 'primary',
-          },
+          snapshotId: 'snap-multi',
+          provider: 'meta',
+          destinationId: 'primary',
         },
       });
       expect(dispatchFind).toHaveBeenCalledWith({
         where: {
-          snapshotId_provider_destinationId: {
-            snapshotId: 'snap-multi',
-            provider: 'meta',
-            destinationId: 'secondary',
-          },
+          snapshotId: 'snap-multi',
+          provider: 'meta',
+          destinationId: 'secondary',
         },
       });
     });
@@ -271,7 +267,7 @@ describe('TrackingCaptureService', () => {
       expect(result.destinations).toEqual(['meta:primary']);
       // Only the meta destination was looked up.
       const lookedUp = dispatchFind.mock.calls.map(
-        (c) => c[0].where.snapshotId_provider_destinationId.destinationId,
+        (c) => c[0].where.destinationId,
       );
       expect(lookedUp).toEqual(['primary']);
     });

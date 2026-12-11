@@ -44,7 +44,7 @@ export function OrderStatusChart({ dateRange, userRole }: WidgetProps) {
         title="Order Status"
         description="Orders created in the selected period, grouped by current status — funnel analysis lives in Analytics → Sales"
         isLoading={isLoading}
-        error={error ?? undefined}
+        error={error ?? undefined} hasData={data != null}
         onRetry={() => refetch()}
         icon={<PieIcon className="h-4 w-4" />}
         iconTone="info"

@@ -18,7 +18,7 @@ export class CodMismatchService {
    * from every collectable-affecting mutation (Task 4). Returns alerts
    * raised/refreshed in this run. */
   async recompute(orderId: string) {
-    const order = await this.prisma.order.findUnique({
+    const order = await this.prisma.order.findFirst({
       where: { id: orderId },
       include: {
         payments: true,
@@ -52,6 +52,7 @@ export class CodMismatchService {
         orderItems: (order as any).items ?? [],
       }),
       cancelled: (order as any).status?.name === 'Cancelled',
+      paymentStatus: (order as any).paymentStatus ?? null,
     }).due;
     // Task 10 (owner-locked): approval_pending NEVER settles — only
     // delivered/partial_delivered/cancelled count in the COD-alert. Unsettled
@@ -155,7 +156,7 @@ export class CodMismatchService {
 
   private async writeTimeline(orderId: string, text: string) {
     // Timeline is Order.timeline Json (schema.prisma) — append, never a separate model.
-    const order = await this.prisma.order.findUnique({
+    const order = await this.prisma.order.findFirst({
       where: { id: orderId },
       select: { timeline: true },
     });

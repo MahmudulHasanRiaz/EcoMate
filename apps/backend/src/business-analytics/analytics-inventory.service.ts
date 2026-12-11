@@ -41,7 +41,10 @@ import {
   type MovementClass,
 } from './metric-contract';
 import { dhakaDayKey } from '../common/utils/dhaka-time';
-import { AnalyticsFilterService } from './analytics-filter.service';
+import {
+  AnalyticsFilterService,
+  recognisedCohortWhere,
+} from './analytics-filter.service';
 import type { InventoryQueryDto } from './analytics-inventory.dto';
 import { inventoryPagination } from './analytics-inventory.dto';
 import type { ResolvedAnalyticsContext } from './analytics-filter.service';
@@ -434,6 +437,16 @@ export class AnalyticsInventoryService {
    * match, search over name/sku case-insensitive) so a filtered page
    * reconstructs the same cohort the closing value is delegated for.
    * Agreement — never a forced closing_only.
+   *
+   * NOTE (Piece B, investigated): the category/search predicate cannot be
+   * pushed INTO the lot query as a Prisma join — CostingLot carries no
+   * product relation, so there is no `product: {...}` filter to write.
+   * The Prisma-expressible form of the subquery is exactly what this
+   * method already does: the predicate runs on Product (one indexed
+   * query, ids only) and the lot query narrows with productId IN ids.
+   * A raw-SQL `IN (SELECT ...)` would bypass the RLS-scoped Prisma
+   * client and break the mocked parity surface, for no gain: the id list
+   * is the cohort, and it is already bounded by the filter.
    */
   private async resolveValuationProductIds(filters: {
     categoryId?: string;
@@ -457,13 +470,25 @@ export class AnalyticsInventoryService {
   }
 
   // ── scoped lot history (active products; FIFO consumptions + restorations)
+  //
+  // NOTE (Piece B): lots are NOT narrowed to the recognised sales cohort.
+  // The valuation/movement/aging reads genuinely need every stocked
+  // product's lots — a product with stock but no sale in range still
+  // holds closing value, still moves (or doesn't) and still ages, and
+  // narrowing lots to sold products would understate the closing value
+  // and drop stocked-but-unsold products from movement. The safe bound
+  // is time: a lot received after range.end contributes nothing to any
+  // value at or before range.end (reconstructValueAt / consumedByAt /
+  // computeAging all date-filter), so receivedAt <= end is exact. When
+  // a category/search filter is set, resolveValuationProductIds already
+  // narrows lots to that cohort via productId IN ids.
   private async fetchLots(ctx: ResolvedAnalyticsContext): Promise<{
     lots: (LotHistoryInput & { productId: string; variantId: string | null; warehouseId: string })[];
     inactiveExcluded: number;
   }> {
     const { filters } = ctx;
     const search = (filters as InventoryQueryDto).search;
-    const where: any = {};
+    const where: any = { receivedAt: { lte: ctx.range.end } };
     if (filters.warehouseId) where.warehouseId = filters.warehouseId;
     if (filters.productId) where.productId = filters.productId;
     if (filters.variantId !== undefined) where.variantId = filters.variantId ?? null;
@@ -557,7 +582,11 @@ export class AnalyticsInventoryService {
       : undefined;
     const where = this.filters.buildOrderWhere(filters, marketingOrderIds);
     const orders: any[] = await this.prisma.order.findMany({
-      where: { ...where, createdAt: { lte: range.end } },
+      // Shared recognised cohort (Piece B): revenueDate in range plus
+      // the return-event fallback for earlier deliveries (this method
+      // reverses COGS on a return event in range even when the delivery
+      // was earlier). Precise recognition stays in JS.
+      where: recognisedCohortWhere(where, range),
       select: {
         id: true,
         status: { select: { name: true } },

@@ -14,8 +14,11 @@ import { Badge } from '@/components/ui/badge'
 import { Card, CardContent } from '@/components/ui/card'
 import { Table, TableHeader, TableRow, TableHead, TableBody, TableCell } from '@/components/ui/table'
 import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogFooter } from '@/components/ui/dialog'
-import { Loader2, Plus, Pencil, Trash2, Tags as TagsIcon, Merge, Copy, Check } from 'lucide-react'
+import { Plus, Pencil, Trash2, Tags as TagsIcon, Merge, Copy, Check } from 'lucide-react'
+import { EcoMateLoader } from '@/assets/ecomate-loader'
 import { Checkbox } from '@/components/ui/checkbox'
+import { ConfirmDialog } from '@/components/confirm-dialog'
+import { classifyApiError } from '@/lib/api-error'
 
 const tagsApi = {
   list: () => apiClient.get('/tags'),
@@ -56,10 +59,11 @@ export function Tags() {
   const [mergeOpen, setMergeOpen] = useState(false)
   const [mergeKeep, setMergeKeep] = useState('')
   const [mergeRemove, setMergeRemove] = useState('')
-  const [deleteConfirm, setDeleteConfirm] = useState<string | null>(null)
+  const [deleteConfirm, setDeleteConfirm] = useState<TagItem | null>(null)
+  const [bulkDeleteOpen, setBulkDeleteOpen] = useState(false)
   const [copiedId, setCopiedId] = useState<string | null>(null)
 
-  const { data: tags, isLoading } = useQuery({
+  const { data: tags, isLoading, isError, error, refetch } = useQuery({
     queryKey: ['tags'],
     queryFn: () => tagsApi.list().then(r => r.data),
   })
@@ -86,9 +90,9 @@ export function Tags() {
 
   const deleteMut = useMutation({
     mutationFn: (id: string) => tagsApi.delete(id),
-    onSuccess: () => {
+    onSuccess: (_, id) => {
       queryClient.invalidateQueries({ queryKey: ['tags'] })
-      setSelectedIds(prev => prev.filter(i => i !== deleteConfirm))
+      setSelectedIds(prev => prev.filter(i => i !== id))
       setDeleteConfirm(null)
       toast.success('Tag deleted')
     },
@@ -100,6 +104,7 @@ export function Tags() {
     onSuccess: (_, ids) => {
       queryClient.invalidateQueries({ queryKey: ['tags'] })
       setSelectedIds([])
+      setBulkDeleteOpen(false)
       toast.success(`${ids.length} tags deleted`)
     },
     onError: (e: any) => toast.error(e.response?.data?.message || 'Error'),
@@ -191,7 +196,7 @@ export function Tags() {
               </Button>
             )}
             {selectedIds.length > 0 && (
-              <Button variant='destructive' size='sm' onClick={() => bulkDeleteMut.mutate(selectedIds)}>
+              <Button variant='destructive' size='sm' onClick={() => setBulkDeleteOpen(true)}>
                 <Trash2 className='h-4 w-4 mr-1' /> Delete ({selectedIds.length})
               </Button>
             )}
@@ -201,6 +206,12 @@ export function Tags() {
           </div>
         </div>
 
+        {isError && !!tags && (
+          <div className='mb-2 flex items-center justify-between gap-3 rounded-md border border-destructive/40 bg-destructive/5 px-3 py-2'>
+            <p className='text-sm text-destructive'>{classifyApiError(error).message} Showing stale data.</p>
+            <Button variant='outline' size='sm' onClick={() => refetch()}>Retry</Button>
+          </div>
+        )}
         <Card><CardContent className='p-0'>
           <Table>
             <TableHeader>
@@ -220,7 +231,12 @@ export function Tags() {
             </TableHeader>
             <TableBody>
               {isLoading ? (
-                <TableRow><TableCell colSpan={6} className='text-center py-8'><Loader2 className='animate-spin h-6 w-6 mx-auto' /></TableCell></TableRow>
+                <TableRow><TableCell colSpan={6} className='text-center py-8'><EcoMateLoader size='md' className='mx-auto' /></TableCell></TableRow>
+              ) : isError && !tags ? (
+                <TableRow><TableCell colSpan={6} className='text-center py-8'>
+                  <p className='text-sm text-destructive mb-2'>{classifyApiError(error).message}</p>
+                  <Button variant='outline' size='sm' onClick={() => refetch()}>Retry</Button>
+                </TableCell></TableRow>
               ) : filtered.length ? filtered.map((t: TagItem) => (
                 <TableRow key={t.id}>
                   <TableCell>
@@ -247,7 +263,7 @@ export function Tags() {
                       <Button variant='ghost' size='icon' className='h-7 w-7' onClick={() => openEdit(t)}>
                         <Pencil className='h-3.5 w-3.5' />
                       </Button>
-                      <Button variant='ghost' size='icon' className='h-7 w-7' onClick={() => setDeleteConfirm(t.id)}>
+                      <Button variant='ghost' size='icon' className='h-7 w-7' onClick={() => setDeleteConfirm(t)}>
                         <Trash2 className='h-3.5 w-3.5 text-destructive' />
                       </Button>
                     </div>
@@ -290,19 +306,27 @@ export function Tags() {
         </DialogContent>
       </Dialog>
 
-      <Dialog open={!!deleteConfirm} onOpenChange={v => { if (!v) setDeleteConfirm(null) }}>
-        <DialogContent>
-          <DialogHeader><DialogTitle>Delete Tag</DialogTitle></DialogHeader>
-          <p className='text-sm text-muted-foreground'>Are you sure you want to delete this tag? This action cannot be undone.</p>
-          <DialogFooter>
-            <Button variant='outline' onClick={() => setDeleteConfirm(null)}>Cancel</Button>
-            <Button variant='destructive' onClick={() => deleteConfirm && deleteMut.mutate(deleteConfirm)} disabled={deleteMut.isPending}>
-              {deleteMut.isPending ? <Loader2 className='animate-spin h-4 w-4 mr-1' /> : null}
-              Delete
-            </Button>
-          </DialogFooter>
-        </DialogContent>
-      </Dialog>
+      <ConfirmDialog
+        open={!!deleteConfirm}
+        onOpenChange={() => setDeleteConfirm(null)}
+        title='Delete Tag'
+        desc={`Are you sure you want to delete the "${deleteConfirm?.name || ''}" tag? This action cannot be undone.`}
+        confirmText='Delete'
+        destructive
+        isLoading={deleteMut.isPending}
+        handleConfirm={() => deleteConfirm && deleteMut.mutate(deleteConfirm.id)}
+      />
+
+      <ConfirmDialog
+        open={bulkDeleteOpen}
+        onOpenChange={() => setBulkDeleteOpen(false)}
+        title='Delete Selected Tags'
+        desc={`Are you sure you want to delete ${selectedIds.length} selected tag${selectedIds.length === 1 ? '' : 's'}? This action cannot be undone.`}
+        confirmText='Delete'
+        destructive
+        isLoading={bulkDeleteMut.isPending}
+        handleConfirm={() => bulkDeleteMut.mutate(selectedIds)}
+      />
 
       <Dialog open={mergeOpen} onOpenChange={setMergeOpen}>
         <DialogContent>

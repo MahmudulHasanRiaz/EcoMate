@@ -37,11 +37,21 @@ export class SearchService {
     if (sanitized.length < 2) {
       return { orders: [], products: [], customers: [] };
     }
+    // Service-level cap (DTO allows 100): global search is a typeahead,
+    // 20 per entity is the product need; larger limits just widen the
+    // trigram scan + payload for every keystroke (gorust-audit-c).
+    const cappedLimit = Math.min(Math.max(1, limit), 20);
     const pattern = `%${sanitized}%`;
+    const prefix = `${sanitized}%`;
 
-    const orders = await this.safeFetch(() => this.searchOrders(pattern, limit), 'orders');
-    const products = await this.safeFetch(() => this.searchProducts(pattern, limit), 'products');
-    const customers = await this.safeFetch(() => this.searchCustomers(pattern, limit), 'customers');
+    // The three searches are independent; run them concurrently instead of
+    // serially. safeFetch still isolates failures per entity type, so a
+    // failing branch resolves to [] without rejecting the others.
+    const [orders, products, customers] = await Promise.all([
+      this.safeFetch(() => this.searchOrders(pattern, prefix, cappedLimit), 'orders'),
+      this.safeFetch(() => this.searchProducts(pattern, prefix, cappedLimit), 'products'),
+      this.safeFetch(() => this.searchCustomers(pattern, prefix, cappedLimit), 'customers'),
+    ]);
 
     return { orders, products, customers };
   }
@@ -60,7 +70,7 @@ export class SearchService {
     }
   }
 
-  private async searchOrders(pattern: string, limit: number) {
+  private async searchOrders(pattern: string, prefix: string, limit: number) {
     type OrderRow = {
       id: string;
       displayId: string;
@@ -69,28 +79,40 @@ export class SearchService {
       customerName: string | null;
       phone: string | null;
     };
+    // Tenant scoping: this service receives no tenant id; isolation is RLS.
+    // PrismaService resolves the request tenant and its pool sets
+    // app.tenant_id, so the tenant_isolation policy filters every table
+    // below (Order, CustomerProfile, Product) — same mechanism the
+    // products branch already relies on. ci-guards raw-sql-tenant-column
+    // only forbids the wrong column name in raw SQL; it does not require
+    // an explicit tenant_id predicate here.
+    // Identity collapse: Order.customerId references CustomerProfile
+    // (name/phone/email), not the dropped staff "User" identity.
     const rows = await this.prisma.$queryRawUnsafe<OrderRow[]>(
       `SELECT o.id, o."displayId" AS "displayId", o.total::text AS total,
               os.name AS status,
-              COALESCE(u."firstName" || ' ' || u."lastName", o."guestName") AS "customerName",
-              COALESCE(u."phoneNumber", o."guestPhone") AS phone
+              COALESCE(cp.name, o."guestName") AS "customerName",
+              COALESCE(cp.phone, o."guestPhone") AS phone
        FROM "Order" o
        LEFT JOIN "OrderStatus" os ON os.id = o."statusId"
-       LEFT JOIN "User" u ON u.id = o."customerId"
+       LEFT JOIN "CustomerProfile" cp ON cp.id = o."customerId"
        WHERE o."displayId" ILIKE $1
           OR o."guestName" ILIKE $1
           OR o."guestPhone" ILIKE $1
-          OR u."phoneNumber" ILIKE $1
-          OR (u."firstName" || ' ' || u."lastName") ILIKE $1
-       ORDER BY o."createdAt" DESC
+          OR cp.phone ILIKE $1
+          OR cp.name ILIKE $1
+       ORDER BY (o."displayId" ILIKE $3 OR o."guestPhone" ILIKE $3
+                 OR cp.phone ILIKE $3) DESC,
+                o."createdAt" DESC
        LIMIT $2::int`,
       pattern,
       limit,
+      prefix,
     );
     return rows.map((r) => ({ ...r, total: Number(r.total) }));
   }
 
-  private async searchProducts(pattern: string, limit: number) {
+  private async searchProducts(pattern: string, prefix: string, limit: number) {
     type ProductRow = {
       id: string;
       name: string;
@@ -104,38 +126,42 @@ export class SearchService {
           ELSE COALESCE("salePrice", "basePrice")
         END::text AS price
        FROM "Product"
-       WHERE "isActive" = true AND (name ILIKE $1 OR sku ILIKE $1)
-       ORDER BY name ASC
+       WHERE "isActive" = true AND (name ILIKE $1 OR sku ILIKE $1
+          OR EXISTS (SELECT 1 FROM "ProductVariant" pv
+                     WHERE pv."productId" = "Product".id AND pv.sku ILIKE $1))
+       ORDER BY (sku ILIKE $3 OR name ILIKE $3) DESC, name ASC
        LIMIT $2::int`,
       pattern,
       limit,
+      prefix,
     );
     return rows.map((r) => ({ ...r, price: Number(r.price) }));
   }
 
-  private async searchCustomers(pattern: string, limit: number) {
+  private async searchCustomers(pattern: string, prefix: string, limit: number) {
     type CustomerRow = {
       id: string;
       name: string;
       phone: string;
       email: string;
     };
+    // CustomerProfile is the canonical customer identity (name/phone are
+    // NOT NULL, email is nullable — COALESCE keeps the string shape).
+    // Tenant isolation via RLS, as documented in searchOrders.
     const rows = await this.prisma.$queryRawUnsafe<CustomerRow[]>(
       `SELECT id,
-              "firstName" || ' ' || "lastName" AS name,
-              "phoneNumber" AS phone,
-              email
-       FROM "User"
-       WHERE role = 'customer'
-         AND ("firstName" ILIKE $1
-          OR "lastName" ILIKE $1
-          OR ("firstName" || ' ' || "lastName") ILIKE $1
+              name,
+              phone,
+              COALESCE(email, '') AS email
+       FROM "CustomerProfile"
+       WHERE (name ILIKE $1
           OR email ILIKE $1
-          OR "phoneNumber" ILIKE $1)
-       ORDER BY "firstName" ASC
+          OR phone ILIKE $1)
+       ORDER BY (phone ILIKE $3 OR name ILIKE $3) DESC, name ASC
        LIMIT $2::int`,
       pattern,
       limit,
+      prefix,
     );
     return rows;
   }

@@ -1,6 +1,6 @@
 import { useState } from 'react'
 import { Outlet, useLocation } from '@tanstack/react-router'
-import { Monitor, Palette, UserCog, HardDrive, CreditCard, Settings as SettingsIcon, Truck, RefreshCw, Store, Package, FileText, Radio, List, Mail, Key, Shield, Printer, Smartphone } from 'lucide-react'
+import { Monitor, Palette, HardDrive, CreditCard, Settings as SettingsIcon, Truck, RefreshCw, Store, Package, FileText, Radio, List, Mail, MessageSquare, Globe, Shield, Printer, DatabaseBackup } from 'lucide-react'
 import { Separator } from '@/components/ui/separator'
 import { Header } from '@/components/layout/header'
 import { Main } from '@/components/layout/main'
@@ -8,21 +8,41 @@ import { ProfileDropdown } from '@/components/profile-dropdown'
 import { GlobalSearchBar } from '@/components/global-search-bar'
 import { ThemeSwitch } from '@/components/theme-switch'
 import { Skeleton } from '@/components/ui/skeleton'
+import { useFeatures } from '@/context/features-provider'
 import { SidebarNav } from './components/sidebar-nav'
 
 export function Settings() {
   const { pathname } = useLocation()
   const isMon = pathname.includes('/mon/')
   const [isLoading] = useState(false)
-
-  const opNavGroups = [
-    {
-      groupLabel: 'Profile',
-      items: [
-        { title: 'Profile', href: '/op/settings/personal', icon: <UserCog size={18} /> },
-      ],
-    },
-  ]
+  // Every gated entry FAILS CLOSED while entitlements load (hasFeature
+  // is false until verified) — the old fail-open showed add-on entries
+  // (SMTP, Backup, Store Availability) to tenants without them.
+  const { hasFeature } = useFeatures()
+  const showSmtp = hasFeature('smtp_server')
+  const showStoreAvailability = hasFeature('admin_stores')
+  const showBackup = hasFeature('db_backup')
+  const showStorefront = hasFeature('storefront')
+  const showDomains = hasFeature('custom_domain')
+  const showGateways = [
+    'gateway_bkash', 'gateway_nagad', 'gateway_rocket',
+    'gateway_sslcommerz', 'gateway_surjopay', 'gateway_aamarpay',
+  ].some((key) => hasFeature(key))
+  const showInventorySettings = hasFeature('admin_inventory')
+  // Courier settings route requires any courier provider feature.
+  const showCourier = [
+    'courier_steadfast', 'courier_pathao', 'courier_redx', 'courier_carrybee',
+  ].some((key) => hasFeature(key))
+  const showShipping = hasFeature('admin_shipments')
+  const showTracking = [
+    'integration_meta', 'integration_tiktok', 'integration_ga4',
+    'integration_google_ads', 'integration_clarity', 'admin_tracking',
+  ].some((key) => hasFeature(key))
+  const showMenu = hasFeature('admin_cms')
+  const showStorage = hasFeature('s3_storage')
+  const showPriceLabel = hasFeature('admin_price_tags')
+  const gate = (show: boolean, item: { title: string; href: string; icon: React.ReactElement }) =>
+    show ? [item] : []
 
   const monNavGroups = [
     {
@@ -34,42 +54,57 @@ export function Settings() {
     {
       groupLabel: 'Storefront',
       items: [
-      { title: 'Storefront', href: '/mon/settings/storefront', icon: <Store size={18} /> },
-      { title: 'Homepage Sections', href: '/mon/settings/homepage', icon: <Monitor size={18} /> },
-      { title: 'Branding & Identity', href: '/mon/settings/branding', icon: <Palette size={18} /> },
+      ...gate(showStorefront, { title: 'Storefront', href: '/mon/settings/storefront', icon: <Store size={18} /> }),
+      ...gate(showStorefront, { title: 'Homepage Sections', href: '/mon/settings/homepage', icon: <Monitor size={18} /> }),
+      ...gate(showStorefront, { title: 'Branding & Identity', href: '/mon/settings/branding', icon: <Palette size={18} /> }),
+      ...gate(showDomains, { title: 'Custom Domains', href: '/mon/settings/domains', icon: <Globe size={18} /> }),
       ],
     },
     {
       groupLabel: 'Integrations',
       items: [
-        { title: 'Payment Gateways', href: '/mon/settings/gateways', icon: <CreditCard size={18} /> },
-        { title: 'Inventory', href: '/mon/settings/inventory', icon: <Package size={18} /> },
-        { title: 'Courier', href: '/mon/settings/courier', icon: <Truck size={18} /> },
-        { title: 'Shipping', href: '/mon/settings/shipping', icon: <Package size={18} /> },
-        { title: 'Tracking & Analytics', href: '/mon/settings/tracking', icon: <Radio size={18} /> },
-        { title: 'SMTP / Email', href: '/mon/settings/smtp', icon: <Mail size={18} /> },
+        ...gate(showGateways, { title: 'Payment Gateways', href: '/mon/settings/gateways', icon: <CreditCard size={18} /> }),
+        ...gate(showInventorySettings, { title: 'Inventory', href: '/mon/settings/inventory', icon: <Package size={18} /> }),
+        ...gate(showCourier, { title: 'Courier', href: '/mon/settings/courier', icon: <Truck size={18} /> }),
+        ...gate(showShipping, { title: 'Shipping', href: '/mon/settings/shipping', icon: <Package size={18} /> }),
+        ...gate(showTracking, { title: 'Tracking & Analytics', href: '/mon/settings/tracking', icon: <Radio size={18} /> }),
+        ...(showSmtp
+          ? [{ title: 'SMTP / Email', href: '/mon/settings/smtp', icon: <Mail size={18} /> }]
+          : []),
+        { title: 'SMS Notifications', href: '/mon/settings/sms', icon: <MessageSquare size={18} /> },
         { title: 'Auth & Integrations', href: '/mon/settings/auth', icon: <Shield size={18} /> },
       ],
     },
+    ...(showStoreAvailability
+      ? [
+          {
+            groupLabel: 'Catalog',
+            items: [
+              { title: 'Store Availability Rules', href: '/mon/settings/store-availability', icon: <Package size={18} /> },
+            ],
+          },
+        ]
+      : []),
     {
       groupLabel: 'Content',
       items: [
-        { title: 'Menu', href: '/mon/settings/menu', icon: <List size={18} /> },
-        { title: 'Storage', href: '/mon/settings/storage', icon: <HardDrive size={18} /> },
+        ...gate(showMenu, { title: 'Menu', href: '/mon/settings/menu', icon: <List size={18} /> }),
+        ...gate(showStorage, { title: 'Storage', href: '/mon/settings/storage', icon: <HardDrive size={18} /> }),
       ],
     },
     {
       groupLabel: 'System',
       items: [
         { title: 'Order Statuses', href: '/mon/settings/order-statuses', icon: <RefreshCw size={18} /> },
-        { title: 'License Settings', href: '/mon/settings/license', icon: <Key size={18} /> },
-        { title: 'Mobile App', href: '/mon/settings/mobile', icon: <Smartphone size={18} /> },
-        { title: 'Price Label', href: '/mon/settings/price-label', icon: <Printer size={18} /> },
+        ...gate(showPriceLabel, { title: 'Price Label', href: '/mon/settings/price-label', icon: <Printer size={18} /> }),
+        ...(showBackup
+          ? [{ title: 'Backup', href: '/mon/settings/backup', icon: <DatabaseBackup size={18} /> }]
+          : []),
       ],
     },
   ]
 
-  const navGroups = isMon ? monNavGroups : opNavGroups
+  const navGroups = monNavGroups.filter((group) => group.items.length > 0)
 
   if (isLoading) {
     return (
@@ -79,6 +114,24 @@ export function Settings() {
           <Skeleton className='h-96 w-full rounded-lg' />
         </div>
       </Main>
+    )
+  }
+
+  // Profile settings are the signed-in user's own page, independent of
+  // the generic store/panel Settings shell: no Settings heading, nav
+  // dropdown, or store/system settings anywhere in its hierarchy.
+  if (!isMon) {
+    return (
+      <>
+        <Header>
+          <GlobalSearchBar className='me-auto' />
+          <ThemeSwitch />
+          <ProfileDropdown />
+        </Header>
+        <Main>
+          <Outlet />
+        </Main>
+      </>
     )
   }
 
@@ -94,9 +147,7 @@ export function Settings() {
         <div className='space-y-0.5'>
           <h1 className='text-2xl font-bold tracking-tight md:text-3xl'>Settings</h1>
           <p className='text-muted-foreground'>
-            {isMon
-              ? 'Configure system-level settings, storefront appearance, and third-party integrations.'
-              : 'Manage your account settings and preferences.'}
+            Configure system-level settings, storefront appearance, and third-party integrations.
           </p>
         </div>
         <Separator className='my-4 lg:my-6' />

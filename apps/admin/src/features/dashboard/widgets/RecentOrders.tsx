@@ -52,7 +52,7 @@ export function RecentOrders({ dateRange, preset, view = 'activity' }: WidgetPro
           : `Latest orders created · ${periodLabel}`
       }
       isLoading={isLoading}
-      error={error ?? undefined}
+      error={error ?? undefined} hasData={data != null}
       onRetry={() => refetch()}
       icon={<ShoppingBag className="h-4 w-4" />}
       iconTone="info"

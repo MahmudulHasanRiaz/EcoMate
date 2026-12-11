@@ -1,8 +1,9 @@
 import { useState } from 'react'
 import { useQuery, useQueries } from '@tanstack/react-query'
-import { Megaphone, TrendingUp, TrendingDown, Wallet, ShoppingCart, BadgeDollarSign, PiggyBank, RefreshCw } from 'lucide-react'
+import { Megaphone, TrendingUp, TrendingDown, Wallet, ShoppingCart, BadgeDollarSign, PiggyBank, RefreshCw, AlertCircle } from 'lucide-react'
 import { marketingApi, money, fmtDate } from './api'
 import { apiClient } from '@/lib/api-client'
+import { classifyApiError } from '@/lib/api-error'
 import { Header } from '@/components/layout/header'
 import { Main } from '@/components/layout/main'
 import { ProfileDropdown } from '@/components/profile-dropdown'
@@ -10,6 +11,7 @@ import { ThemeSwitch } from '@/components/theme-switch'
 import { Button } from '@/components/ui/button'
 import { Badge } from '@/components/ui/badge'
 import { Card, CardContent, CardHeader, CardTitle, CardDescription } from '@/components/ui/card'
+import { Skeleton } from '@/components/ui/skeleton'
 import {
   Table, TableHeader, TableRow, TableHead, TableBody, TableCell,
 } from '@/components/ui/table'
@@ -39,6 +41,44 @@ function verdictBadge(verdict: string | undefined) {
   return <Badge variant="danger">Loss-making</Badge>
 }
 
+const CAMPAIGN_STATUS_LABELS: Record<string, string> = {
+  ACTIVE: 'Active',
+  PAUSED: 'Paused',
+  ARCHIVED: 'Archived',
+  DELETED: 'Deleted',
+  SCHEDULED: 'Scheduled',
+}
+
+const SYNC_STATUS_LABELS: Record<string, string> = {
+  running: 'Running',
+  error: 'Last sync failed',
+  success: 'Synced',
+  idle: 'Idle',
+}
+
+/** 'ACTIVE' → 'Active'; 'IN_REVIEW' → 'In review'. Unknown enums stay readable. */
+export function humanizeEnumCode(code: string | null | undefined, fallback = '—'): string {
+  if (!code) return fallback
+  const words = code
+    .replace(/([a-z0-9])([A-Z])/g, '$1 $2')
+    .split(/[_\s]+/)
+    .filter(Boolean)
+  if (words.length === 0) return code
+  return words
+    .map((w) => (w === w.toUpperCase() && w.length > 1 ? w.charAt(0) + w.slice(1).toLowerCase() : w.charAt(0).toUpperCase() + w.slice(1)))
+    .join(' ')
+}
+
+export function campaignStatusLabel(status?: string | null): string {
+  if (!status) return '—'
+  return CAMPAIGN_STATUS_LABELS[status] ?? humanizeEnumCode(status)
+}
+
+export function syncStatusLabel(status?: string | null): string {
+  if (!status) return 'Never synced'
+  return SYNC_STATUS_LABELS[status] ?? humanizeEnumCode(status)
+}
+
 function StatCard({ title, value, sub, icon: Icon, delta }: {
   title: string
   value: string
@@ -63,13 +103,49 @@ function StatCard({ title, value, sub, icon: Icon, delta }: {
   )
 }
 
+function StatCardSkeleton() {
+  return (
+    <Card>
+      <CardContent className="p-5">
+        <div className="flex items-start justify-between">
+          <div className="flex-1 space-y-2">
+            <Skeleton className="h-4 w-24" />
+            <Skeleton className="h-8 w-32" />
+            <Skeleton className="h-3 w-40" />
+          </div>
+          <Skeleton className="h-5 w-5 rounded" />
+        </div>
+      </CardContent>
+    </Card>
+  )
+}
+
+function StatCardError({ error, onRetry }: { error: unknown; onRetry?: () => void }) {
+  return (
+    <Card>
+      <CardContent className="flex flex-col items-start gap-2 p-5">
+        <div className="flex items-center gap-2 text-destructive">
+          <AlertCircle className="h-5 w-5" />
+          <span className="text-sm font-medium">Could not load KPIs</span>
+        </div>
+        <p className="text-sm text-muted-foreground">{classifyApiError(error).message}</p>
+        {onRetry && (
+          <Button variant="outline" size="sm" className="tap-h" onClick={onRetry}>
+            <RefreshCw className="h-3 w-3 mr-1" /> Retry
+          </Button>
+        )}
+      </CardContent>
+    </Card>
+  )
+}
+
 export function MarketingDashboard() {
   const [days, setDays] = useState(1)
 
   const toDate = new Date().toISOString().slice(0, 10)
   const from = new Date(Date.now() - days * 86400_000).toISOString().slice(0, 10)
 
-  const { data: kpis } = useQuery({
+  const { data: kpis, isLoading: kpisLoading, isError: kpisIsError, error: kpisError, refetch: kpisRefetch } = useQuery({
     queryKey: ['marketing-kpis', from, toDate],
     queryFn: () => marketingApi.analysis.kpis({ fromDate: from, toDate }).then(r => r.data),
   })
@@ -137,35 +213,59 @@ export function MarketingDashboard() {
         </div>
       </Header>
       <Main>
-        <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
-          <StatCard
-            title="Platform Spend"
-            value={money(kpis?.platform.spend, kpis?.platform.purchaseValue ? 'USD' : 'BDT')}
-            sub={`${kpis?.platform.impressions ?? 0} impressions · ${kpis?.platform.clicks ?? 0} clicks`}
-            icon={Wallet}
-            delta={overview?.deltas.spend}
-          />
-          <StatCard
-            title="Platform ROAS"
-            value={kpis?.platform.roas ? `${kpis.platform.roas.toFixed(2)}x` : '—'}
-            sub={`${kpis?.platform.purchases ?? 0} purchases`}
-            icon={TrendingUp}
-          />
-          <StatCard
-            title="Attributed Revenue"
-            value={money(kpis?.store.revenue)}
-            sub={`${kpis?.store.orders ?? 0} orders attributed`}
-            icon={ShoppingCart}
-            delta={overview?.deltas.revenue}
-          />
-          <StatCard
-            title="Gross Profit"
-            value={money(kpis?.store.grossProfit)}
-            sub={`Marketing cost ${money(kpis?.store.marketingCost)} · Store ROAS ${kpis?.store.roas ? `${kpis.store.roas.toFixed(2)}x` : '—'}`}
-            icon={PiggyBank}
-            delta={overview?.deltas.profit}
-          />
-        </div>
+        {kpisIsError && !kpis ? (
+          <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
+            {[0, 1, 2, 3].map((i) => (
+              <StatCardError key={i} error={kpisError} onRetry={() => kpisRefetch()} />
+            ))}
+          </div>
+        ) : kpisLoading && !kpis ? (
+          <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
+            {[0, 1, 2, 3].map((i) => (
+              <StatCardSkeleton key={i} />
+            ))}
+          </div>
+        ) : (
+          <>
+            {kpisIsError && (
+              <div className="mb-3 flex items-center justify-between gap-2 rounded border border-amber-500/40 bg-amber-500/10 px-2.5 py-1.5 text-xs">
+                <span>{classifyApiError(kpisError).message} Showing last loaded data.</span>
+                <Button variant="outline" size="sm" className="tap-h shrink-0" onClick={() => kpisRefetch()}>
+                  <RefreshCw className="h-3 w-3 mr-1" /> Retry
+                </Button>
+              </div>
+            )}
+            <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
+              <StatCard
+                title="Platform Spend"
+                value={money(kpis?.platform.spend, kpis?.platform.purchaseValue ? 'USD' : 'BDT')}
+                sub={`${kpis?.platform.impressions ?? 0} impressions · ${kpis?.platform.clicks ?? 0} clicks`}
+                icon={Wallet}
+                delta={overview?.deltas.spend}
+              />
+              <StatCard
+                title="Platform ROAS"
+                value={kpis?.platform.roas ? `${kpis.platform.roas.toFixed(2)}x` : '—'}
+                sub={`${kpis?.platform.purchases ?? 0} purchases`}
+                icon={TrendingUp}
+              />
+              <StatCard
+                title="Attributed Revenue"
+                value={money(kpis?.store.revenue)}
+                sub={`${kpis?.store.orders ?? 0} orders attributed`}
+                icon={ShoppingCart}
+                delta={overview?.deltas.revenue}
+              />
+              <StatCard
+                title="Gross Profit"
+                value={money(kpis?.store.grossProfit)}
+                sub={`Marketing cost ${money(kpis?.store.marketingCost)} · Store ROAS ${kpis?.store.roas ? `${kpis.store.roas.toFixed(2)}x` : '—'}`}
+                icon={PiggyBank}
+                delta={overview?.deltas.profit}
+              />
+            </div>
+          </>
+        )}
 
         <Card className="mt-4">
           <CardHeader>
@@ -342,7 +442,7 @@ export function MarketingDashboard() {
                           <TableCell className="text-muted-foreground text-sm">{c.adAccount?.name}</TableCell>
                           <TableCell>
                             <Badge variant={c.isArchived ? 'secondary' : c.status === 'ACTIVE' ? 'default' : 'outline'}>
-                              {c.effectiveStatus ?? c.status}
+                              {campaignStatusLabel(c.effectiveStatus ?? c.status)}
                             </Badge>
                           </TableCell>
                           <TableCell className="text-right tabular-nums">{perf?.store?.orders ?? c._count?.orderAttributions ?? 0}</TableCell>
@@ -379,7 +479,7 @@ export function MarketingDashboard() {
                     </p>
                   </div>
                   <Badge variant={a.syncStatus?.status === 'running' ? 'default' : a.syncStatus?.status === 'error' ? 'destructive' : 'secondary'}>
-                    {a.syncStatus?.status ?? 'never'}
+                    {syncStatusLabel(a.syncStatus?.status)}
                   </Badge>
                 </div>
               ))}

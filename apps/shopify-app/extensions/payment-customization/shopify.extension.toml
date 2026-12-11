@@ -1,0 +1,13 @@
+name = "EcoMate COD ceiling"
+handle = "ecomate-cod-ceiling"
+type = "function"
+uid = "PLACEHOLDER_GENERATED_BY_SHOPIFY_CLI"
+
+[[extensions.targeting]]
+target = "purchase.payment-customization.run"
+input_query = "src/run.graphql"
+export = "run"
+
+[extensions.build]
+command = "npm run build:function"
+path = "dist/function.wasm"

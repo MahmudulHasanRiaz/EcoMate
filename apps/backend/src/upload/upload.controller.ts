@@ -14,6 +14,7 @@ import { RateLimitPolicy } from '../common/rate-limit/rate-limit-policy.decorato
 import { RequiresFeature } from '@ecomate/feature-flags';
 import { Roles } from '../common/decorators/roles.decorator';
 import { validateMagicBytes } from '../common/utils/file-validation';
+import { RequiresLimit } from '../entitlements/requires-limit.decorator';
 
 const MAX_BYTES = 15 * 1024 * 1024; // 15MB per file
 const MAX_BULK = 20;
@@ -25,6 +26,7 @@ export class UploadController {
 
   @Post('image')
   @RateLimitPolicy('api')
+  @RequiresLimit('storage_mb', 0)
   @Roles('superadmin', 'admin', 'employee', 'cashier')
   async uploadImage(
     @Req() req: fastify.FastifyRequest,
@@ -37,6 +39,11 @@ export class UploadController {
       ? (file.fields.filename as any).value
       : undefined;
     const alt = file.fields.alt ? (file.fields.alt as any).value : undefined;
+    // Folder the file is uploaded into (tenants/<tenantId>/<folder>/…);
+    // validated server-side by normalizeFolder — never trusted as a path.
+    const folder = file.fields.folder
+      ? (file.fields.folder as any).value
+      : undefined;
 
     if (
       !file.mimetype?.startsWith('image/') &&
@@ -62,10 +69,12 @@ export class UploadController {
       filename,
       alt,
       uploadedBy: user?.userId,
+      folder: typeof folder === 'string' ? folder : undefined,
     });
   }
 
   @Post('images')
+  @RequiresLimit('storage_mb', 0)
   @RateLimitPolicy('api')
   @Roles('superadmin', 'admin', 'employee', 'cashier')
   async uploadImages(
@@ -84,9 +93,21 @@ export class UploadController {
       originalname: string;
     }> = [];
 
+    // Folder the files are uploaded into. Multipart fields arrive in
+    // order, so the client appends `folder` before the files.
+    let folder: string | undefined;
     let count = 0;
     for await (const part of parts) {
-      if (part.file) {
+      if (!part.file) {
+        if (
+          part.fieldname === 'folder' &&
+          typeof (part as any).value === 'string'
+        ) {
+          folder = (part as any).value;
+        }
+        continue;
+      }
+      {
         count++;
         if (count > MAX_BULK) {
           results.push({
@@ -120,6 +141,7 @@ export class UploadController {
 
           const out = await this.media.ingestFromMulter(uploadFile, {
             uploadedBy: user?.userId,
+            folder,
           });
           results.push({ ok: true, originalname: part.filename, ...out });
         } catch (err) {
@@ -137,12 +159,14 @@ export class UploadController {
   }
 
   @Post('from-url')
+  @RequiresLimit('storage_mb', 0)
   @RateLimitPolicy('api')
   @Roles('superadmin', 'admin', 'employee', 'cashier')
   async uploadFromUrl(
     @Body('url') url: string,
     @Body('filename') filename: string | undefined,
     @Body('alt') alt: string | undefined,
+    @Body('folder') folder: string | undefined,
     @CurrentUser() user: { id: string } | null,
   ) {
     if (!url) throw new BadRequestException('url is required');
@@ -150,6 +174,7 @@ export class UploadController {
       filename,
       alt,
       uploadedBy: user?.id,
+      folder: typeof folder === 'string' ? folder : undefined,
     });
   }
 }

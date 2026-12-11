@@ -8,6 +8,7 @@ import type { Product, ProductCardData } from "@/lib/types";
 import { useCart } from "@/context/CartContext";
 import { useWishlist } from "@/context/WishlistContext";
 import { useStorefrontConfig } from "@/context/StorefrontConfigContext";
+import { hasPlanFeature } from "@/lib/api/storefront-config";
 import { PLACEHOLDER_IMAGE, PRODUCT_BLUR_DATA_URL } from "@/lib/constants";
 import { trackAddToCart } from "@/lib/tracking";
 import { getAspectStyle } from "@/lib/utils/image-ratio";
@@ -248,6 +249,7 @@ const isVar = product.type === 'variable' && (
             onError={handleImageError}
           />
         )}
+        {hasPlanFeature(config, 'storefront_wishlist') && (
         <button
           onClick={(e) => { e.stopPropagation(); toggle(product.id); }}
           aria-label={isWishlisted(product.id) ? `Remove ${product.name} from wishlist` : `Add ${product.name} to wishlist`}
@@ -258,6 +260,7 @@ const isVar = product.type === 'variable' && (
           }`}>
           <Heart size={16} className={isWishlisted(product.id) ? 'fill-white' : ''} />
         </button>
+        )}
       </Link>
 
       <div className="p-2 md:p-3 flex flex-col flex-1 bg-white">

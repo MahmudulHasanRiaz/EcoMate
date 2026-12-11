@@ -1,92 +1,327 @@
 "use client";
 
-import { useEffect, useMemo, useState } from "react";
-import { createPortal } from "react-dom";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { LandingOrderProvider, type OrderLineItem } from "./LandingOrderContext";
 import { CheckoutFormSection } from "./TemplateRenderer";
-import { stringifyForScript } from "@/lib/safe-json";
-import { sanitizeLandingCss, sanitizeLandingHtml } from "@/lib/landing-sanitize";
+import {
+  LANDING_MSG,
+  LANDING_SANDBOX_ATTR,
+  TRACK_EVENTS,
+  buildSandboxDocument,
+  clampSandboxHeight,
+  slimLandingProducts,
+  validateCheckoutPayload,
+  validateLeadPayload,
+  validateNavigateUrl,
+} from "@/lib/landing-sandbox";
+import { useStorefrontConfig } from "@/context/StorefrontConfigContext";
+import {
+  captureIncompleteLead,
+  collectCheckoutSignals,
+} from "@/lib/landing-checkout";
 
 /**
- * EcoMate SDK — injected as inline script BEFORE user HTML.
- * Provides controlled API surface: EcoMate.products, EcoMate.track(), EcoMate.checkout.submit().
- * Blocks dangerous APIs: eval, localStorage, sessionStorage, cookies.
+ * Custom-code landing renderer — sandboxed iframe isolation.
+ *
+ * Tenant HTML/CSS/JS never touches this document: it runs in an
+ * opaque-origin srcDoc iframe (sandbox="allow-scripts", deliberately
+ * NO allow-same-origin / allow-forms / allow-popups /
+ * allow-top-navigation), so it cannot read cookies or storage, call
+ * /api with the visitor's credentials, or restyle/overlay the platform
+ * checkout. Commerce goes through the postMessage bridge in
+ * lib/landing-sandbox.ts; this parent is the control point and
+ * re-validates everything (assigned products only, parent-built order
+ * payload, COD-only, rate caps) before calling the tenant-scoped
+ * same-origin endpoints (/api/products, /api/orders — tenant resolved
+ * from the host by proxy/backend as for every storefront call).
+ *
+ * The platform checkout form stays parent-rendered. When the custom
+ * HTML contains #ecomate-checkout-mount, the bridge reports its
+ * geometry and the form is positioned over that reserved space
+ * (bridge sets the mount's min-height to the form's height); without
+ * a mount — or before the bridge reports — it renders below the
+ * iframe. Template ("ready-made") mode is untouched.
  */
-export function EcoMateSDK({ products, currency }: {
-  products: any[];
-  currency: string;
-}) {
-  const code = `
-(function(){
-  window.EcoMate = window.EcoMate || {};
-  window.EcoMate.version = '1.0';
-  window.EcoMate.config = ${stringifyForScript({ currency })};
-  window.EcoMate.products = ${stringifyForScript(products || [])};
-  window.EcoMate.theme = { primary: '#4f46e5', primaryDark: '#3730a3', currency: '৳' };
 
-  /* Tracking handled by TrackingScripts in root layout — no inline tracking here */
-
-  /* Checkout SDK — AI code calls this instead of raw fetch to /api/orders */
-  window.EcoMate.checkout = { submit: function(d) {
-    var sc = (typeof d.shippingCharge === 'number' && d.shippingCharge >= 0) ? d.shippingCharge
-      : ((typeof d.deliveryCharge === 'number' && d.deliveryCharge >= 0) ? d.deliveryCharge : undefined);
-    return fetch('/api/orders',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({
-      items:d.items||[],guestName:d.name||'',guestPhone:d.phone||'',
-      shippingAddress:{fullAddress:d.address||'',deliveryZone:d.deliveryZone||''},
-      shippingCharge:sc,
-      paymentOptionType:d.payment||'CASH_ON_DELIVERY',gatewayCode:d.gatewayCode||'cod'
-    })}).then(function(r){return r.json().then(function(b){if(!r.ok)throw new Error(b.message||'Order failed');return b;});});
-  }};
-
-  /* Security: block dangerous APIs */
-  try{Object.defineProperty(window,'eval',{get:function(){return undefined;},set:function(){}});
-  Object.defineProperty(window,'localStorage',{get:function(){return undefined;},set:function(){}});
-  Object.defineProperty(window,'sessionStorage',{get:function(){return undefined;},set:function(){}});
-  document.__defineGetter__('cookie',function(){return '';});
-  document.__defineSetter__('cookie',function(){});}catch(e){}
-})();`;
-  return <script dangerouslySetInnerHTML={{ __html: code }} />;
+interface MountRect {
+  top: number;
+  left: number;
+  width: number;
 }
 
-function CustomContentWithPortal({ html, css }: { html: string; css?: string | null }) {
-  const [mountNode, setMountNode] = useState<HTMLElement | null>(null);
-
-  useEffect(() => {
-    const el = document.getElementById("ecomate-checkout-mount");
-    if (el) setMountNode(el);
-  }, [html]);
-
-  // Render-time sanitization (defense in depth — the backend also rejects
-  // forbidden constructs at save time): customHtml is DOMPurify-sanitized
-  // against a strict allowlist and customCss is scoped under
-  // #landing-root, on EVERY render. Even a row written by direct API call
-  // or an older unsafe row renders safe.
-  const safeHtml = useMemo(() => sanitizeLandingHtml(html), [html]);
-  const safeCss = useMemo(() => sanitizeLandingCss(css || ""), [css]);
-
-  return (
-    <>
-      {safeCss && <style dangerouslySetInnerHTML={{ __html: safeCss }} />}
-      <div id="landing-root" className="landing-custom-content" dangerouslySetInnerHTML={{ __html: safeHtml }} />
-      {mountNode && createPortal(
-        <CheckoutFormSection section={{ title: "Complete Your Order", type: "checkout-form" }} index={0} />,
-        mountNode
-      )}
-    </>
-  );
-}
+const MAX_CHECKOUT_ATTEMPTS = 5;
+const MAX_TRACK_EVENTS = 20;
+const MAX_LEAD_CAPTURES = 20;
+const PRODUCTS_CACHE_MS = 30_000;
 
 export default function LandingCustomRenderer({
   html,
   css,
+  js,
   products = [],
-  currency = 'BDT',
+  productIds,
+  currency = "BDT",
+  title,
 }: {
   html: string;
   css?: string | null;
+  /** Custom JS from the builder (separate field; inline <script> in html also runs, sandboxed). */
+  js?: string | null;
   products?: any[];
+  /** Assigned product ids — the bridge allowlist. Defaults to products' ids. */
+  productIds?: string[];
   currency?: string;
+  title?: string;
 }) {
+  const { config } = useStorefrontConfig();
+  const configRef = useRef(config);
+  configRef.current = config;
+  const iframeRef = useRef<HTMLIFrameElement | null>(null);
+  const checkoutRef = useRef<HTMLDivElement | null>(null);
+  const [height, setHeight] = useState<number | null>(null);
+  const [mount, setMount] = useState<MountRect | null>(null);
+  const [checkoutHeight, setCheckoutHeight] = useState(0);
+
+  const allowedIds = useMemo(
+    () =>
+      new Set(
+        (productIds && productIds.length > 0
+          ? productIds
+          : (products || []).map((p: any) => p?.id)
+        ).filter((id: unknown): id is string => typeof id === "string" && !!id),
+      ),
+    [productIds, products],
+  );
+
+  const srcDoc = useMemo(
+    () => buildSandboxDocument({ html, css, js, products, currency, title }),
+    [html, css, js, products, currency, title],
+  );
+
+  const reply = useCallback((id: unknown, data?: unknown, error?: string) => {
+    iframeRef.current?.contentWindow?.postMessage(
+      { ns: LANDING_MSG, id, ...(error ? { error } : { data }) },
+      "*",
+    );
+  }, []);
+
+  // Parent-side product registry for platform tracking (tracking.ts
+  // reads window.EcoMate.products) — slim products only, set by the
+  // parent, never writable from the sandbox.
+  useEffect(() => {
+    const w = window as any;
+    w.EcoMate = w.EcoMate || {};
+    w.EcoMate.products = slimLandingProducts(products);
+  }, [products]);
+
+  useEffect(() => {
+    let checkoutInFlight = false;
+    let checkoutAttempts = 0;
+    let trackCount = 0;
+    let leadCount = 0;
+    let productsCache: { at: number; data: unknown } | null = null;
+    let productsInFlight: Promise<unknown> | null = null;
+
+    async function loadProducts(): Promise<unknown> {
+      if (productsCache && Date.now() - productsCache.at < PRODUCTS_CACHE_MS) {
+        return productsCache.data;
+      }
+      if (!productsInFlight) {
+        productsInFlight = (async () => {
+          const ids = [...allowedIds].slice(0, 12);
+          if (ids.length === 0) return [];
+          const res = await fetch(
+            `/api/products?ids=${ids.map(encodeURIComponent).join(",")}&isActive=true&perPage=12`,
+            { credentials: "same-origin" },
+          );
+          if (!res.ok) throw new Error(`Product load failed (${res.status})`);
+          const body = await res.json().catch(() => null);
+          // Re-check assignment: never hand back a product the page
+          // was not assigned, whatever the API returned.
+          const data = slimLandingProducts(body?.data || body).filter((p) =>
+            allowedIds.has(p.id),
+          );
+          productsCache = { at: Date.now(), data };
+          return data;
+        })().finally(() => {
+          productsInFlight = null;
+        });
+      }
+      return productsInFlight;
+    }
+
+    async function submitCheckout(raw: unknown): Promise<unknown> {
+      if (checkoutInFlight) throw new Error("Order already in progress");
+      if (checkoutAttempts >= MAX_CHECKOUT_ATTEMPTS) {
+        throw new Error("Too many order attempts; please reload the page");
+      }
+      const cfg = configRef.current;
+      const validated = validateCheckoutPayload(raw, allowedIds, {
+        shippingMode: cfg?.shippingMode,
+        shippingOptions: cfg?.shippingOptions,
+        districtRequired: cfg?.checkout?.districtRequired,
+        thanaRequired: cfg?.checkout?.thanaRequired,
+        emailRequired: cfg?.checkout?.emailRequired,
+        codEnabled: cfg?.checkout?.paymentOptions?.CASH_ON_DELIVERY !== false,
+      });
+      if (!validated.ok) throw new Error(validated.error);
+      checkoutInFlight = true;
+      checkoutAttempts += 1;
+      try {
+        // Parent first-party signals — the sandbox never supplies
+        // attribution/session/device; the parent collects its own.
+        const signals = collectCheckoutSignals();
+        const res = await fetch("/api/orders", {
+          method: "POST",
+          credentials: "same-origin",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            ...validated.payload,
+            ...(signals.attribution ? { attribution: signals.attribution } : {}),
+            device: signals.device,
+            ...(signals.trackingSessionId
+              ? { trackingSessionId: signals.trackingSessionId }
+              : {}),
+          }),
+        });
+        const body = await res.json().catch(() => ({}));
+        if (!res.ok) throw new Error(body?.message || `Order failed (${res.status})`);
+        (window as any).EcoMate?.track?.("InitiateCheckout", { orderId: body?.id });
+        // Slim receipt only — the full order row never enters the sandbox.
+        return { id: body?.id, orderNumber: body?.orderNumber, total: body?.total };
+      } finally {
+        checkoutInFlight = false;
+      }
+    }
+
+    function onMessage(event: MessageEvent) {
+      // Opaque-origin iframe: event.origin is "null", so identity is
+      // the source window itself. Anything else is ignored.
+      if (!iframeRef.current || event.source !== iframeRef.current.contentWindow) return;
+      const msg = event.data;
+      if (!msg || msg.ns !== LANDING_MSG || typeof msg.type !== "string") return;
+      const data = msg.data || {};
+      switch (msg.type) {
+        case "resize": {
+          const h = clampSandboxHeight(data.height);
+          if (h) setHeight((prev) => (prev === h ? prev : h));
+          break;
+        }
+        case "mount": {
+          const top = Number(data.top);
+          const left = Number(data.left);
+          const width = Number(data.width);
+          if ([top, left, width].every(Number.isFinite) && width > 0) {
+            setMount((prev) =>
+              prev &&
+              Math.abs(prev.top - top) <= 2 &&
+              Math.abs(prev.left - left) <= 2 &&
+              Math.abs(prev.width - width) <= 2
+                ? prev
+                : { top, left, width },
+            );
+          }
+          break;
+        }
+        case "navigate": {
+          const url = validateNavigateUrl(data.url);
+          if (url) window.open(url, "_blank", "noopener,noreferrer");
+          break;
+        }
+        case "scroll-checkout":
+          checkoutRef.current?.scrollIntoView({ behavior: "smooth", block: "start" });
+          break;
+        case "track": {
+          if (trackCount >= MAX_TRACK_EVENTS) break;
+          const name = typeof data.event === "string" ? data.event : "";
+          if (!TRACK_EVENTS.has(name)) break;
+          trackCount += 1;
+          const payload =
+            data.data && typeof data.data === "object" ? data.data : {};
+          (window as any).EcoMate?.track?.(name, {
+            contentId:
+              typeof payload.contentId === "string"
+                ? payload.contentId.slice(0, 64)
+                : undefined,
+            value:
+              typeof payload.value === "number" && Number.isFinite(payload.value)
+                ? payload.value
+                : undefined,
+          });
+          break;
+        }
+        case "products.load":
+          loadProducts().then(
+            (data) => reply(msg.id, data),
+            (err) => reply(msg.id, undefined, err?.message || "Product load failed"),
+          );
+          break;
+        case "checkout.lead": {
+          // Incomplete-order capture, parent-side: sandbox proposes
+          // fields, parent validates + POSTs /api/checkout-leads with
+          // parent attribution/session (real visitor IP, same-origin).
+          if (leadCount >= MAX_LEAD_CAPTURES) {
+            reply(msg.id, { accepted: false });
+            break;
+          }
+          const validated = validateLeadPayload(data, allowedIds);
+          if (!validated.ok) {
+            reply(msg.id, undefined, validated.error);
+            break;
+          }
+          leadCount += 1;
+          const lead = validated.payload as Record<string, any>;
+          captureIncompleteLead({
+            name: lead.name,
+            phone: lead.phone,
+            email: lead.email,
+            address: lead.address,
+            district: lead.district,
+            thana: lead.thana,
+            items: (lead.items || []).map((i: any) => ({
+              id: i.id,
+              quantity: i.quantity,
+            })),
+            source: "custom_landing",
+          });
+          reply(msg.id, { accepted: true });
+          break;
+        }
+        case "checkout.submit":
+          submitCheckout(data).then(
+            (data) => reply(msg.id, data),
+            (err) => reply(msg.id, undefined, err?.message || "Order failed"),
+          );
+          break;
+        default:
+          break; // ready + unknown types: no-op
+      }
+    }
+
+    window.addEventListener("message", onMessage);
+    return () => window.removeEventListener("message", onMessage);
+  }, [allowedIds, reply]);
+
+  // Keep the reserved mount space exactly the platform form's height.
+  useEffect(() => {
+    const el = checkoutRef.current;
+    if (!el || typeof ResizeObserver === "undefined") return;
+    const ro = new ResizeObserver(() => {
+      const h = Math.ceil(el.getBoundingClientRect().height);
+      setCheckoutHeight((prev) => (Math.abs(prev - h) <= 2 ? prev : h));
+    });
+    ro.observe(el);
+    return () => ro.disconnect();
+  }, []);
+
+  useEffect(() => {
+    if (!mount || checkoutHeight <= 0) return;
+    iframeRef.current?.contentWindow?.postMessage(
+      { ns: LANDING_MSG, type: "set-mount-height", data: { height: checkoutHeight } },
+      "*",
+    );
+  }, [mount, checkoutHeight]);
+
   const initialItems: OrderLineItem[] = (products || []).map((p: any) => {
     const firstVariant = p.variants?.find((v: any) => v.isActive);
     return {
@@ -94,17 +329,57 @@ export default function LandingCustomRenderer({
       productName: p.name,
       productImage: p.images?.[0],
       variantId: firstVariant?.id,
-      variantLabel: firstVariant?.attributeValues?.map((av: any) => av.attributeValue?.value).join(' / '),
+      variantLabel: firstVariant?.attributeValues
+        ?.map((av: any) => av.attributeValue?.value)
+        .join(" / "),
       quantity: products?.length === 1 ? 1 : 0,
-      price: parseFloat(String(firstVariant?.price || p.salePrice || p.basePrice || p.price || 0)),
+      price: parseFloat(
+        String(firstVariant?.price || p.salePrice || p.basePrice || p.price || 0),
+      ),
       maxStock: firstVariant?.stock ?? p.stock ?? 999,
     };
   });
 
   return (
     <LandingOrderProvider initialItems={initialItems}>
-      <EcoMateSDK products={products} currency={currency} />
-      <CustomContentWithPortal html={html} css={css} />
+      <div style={{ position: "relative" }}>
+        <iframe
+          ref={iframeRef}
+          title={title || "Landing page"}
+          sandbox={LANDING_SANDBOX_ATTR}
+          srcDoc={srcDoc}
+          referrerPolicy="no-referrer"
+          loading="eager"
+          style={{
+            display: "block",
+            width: "100%",
+            border: 0,
+            // Reserve a full viewport until the bridge reports the real
+            // height — no layout shift for above-the-fold content.
+            height: height ? `${height}px` : "100dvh",
+          }}
+        />
+        <div
+          ref={checkoutRef}
+          style={
+            mount
+              ? {
+                  position: "absolute",
+                  top: mount.top,
+                  left: Math.max(0, mount.left),
+                  width: mount.width,
+                  maxWidth: "100%",
+                  zIndex: 1,
+                }
+              : undefined
+          }
+        >
+          <CheckoutFormSection
+            section={{ title: "Complete Your Order", type: "checkout-form" }}
+            index={0}
+          />
+        </div>
+      </div>
     </LandingOrderProvider>
   );
 }

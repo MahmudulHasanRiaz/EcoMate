@@ -1,15 +1,18 @@
-import { useEffect } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { Outlet, useNavigate, useLocation } from '@tanstack/react-router'
 import { getCookie } from '@/lib/cookies'
 import { cn } from '@/lib/utils'
 import { useAuthStore } from '@/stores/auth-store'
+import { authClient } from '@/lib/better-auth-client'
 import { apiClient } from '@/lib/api-client'
-import { useLicenseStore } from '@/stores/license-store'
+import { useEntitlementsStore, entitlementsCacheKey } from '@/stores/entitlements-store'
 import { LayoutProvider } from '@/context/layout-provider'
 import { SearchProvider } from '@/context/search-provider'
 import { PanelProvider } from '@/context/panel-provider'
 import { SidebarInset, SidebarProvider } from '@/components/ui/sidebar'
 import { AppSidebar } from '@/components/layout/app-sidebar'
+import { useBrandAccent } from '@/components/layout/brand-accent'
+import { ImpersonationBanner } from '@/components/layout/impersonation-banner'
 import { AttendanceClock } from '@/features/hr-attendance/components/attendance-clock'
 import { PurgeAllCacheButton } from '@/features/cache-purge/components/purge-all-cache-button'
 import { SkipToMain } from '@/components/skip-to-main'
@@ -19,27 +22,137 @@ type AuthenticatedLayoutProps = {
   children?: React.ReactNode
 }
 
+/**
+ * Authenticated layout — Phase 3 central Better Auth cutover.
+ *
+ * The BA session (`authClient.useSession()`) is the source of truth for
+ * "signed in". The tenant profile (role, permissions, names) is enriched
+ * once per session from the backend `GET /auth/me` — the central session
+ * user carries no tenant role/permissions (the service has no
+ * `customSession` enrichment), so that one call stays. What is gone:
+ * the access-token cookie, the localStorage user cache, the `/auth/me`
+ * prefetch entry, and the 5-minute keepalive poll (the BA session
+ * refreshes server-side via `updateAge`).
+ *
+ * KEPT VERBATIM (survey §9): the customer bounce out of admin and the
+ * packing_assistant force-route.
+ */
 export function AuthenticatedLayout({ children }: AuthenticatedLayoutProps) {
+  // Tenant brand_primary as the one admin accent (primary / ring / sidebar).
+  useBrandAccent()
   const defaultOpen = getCookie('sidebar_state') !== 'false'
   const navigate = useNavigate()
   const location = useLocation()
-  const accessToken = useAuthStore((s) => s.auth.accessToken)
   const user = useAuthStore((s) => s.auth.user)
+  const isSignedIn = useAuthStore((s) => s.auth.isSignedIn)
+  const { data: session, isPending: sessionPending, refetch: refetchSession } = authClient.useSession()
+  const defaultOrgAppliedRef = useRef<{ identity: string; applied: boolean }>({
+    identity: '',
+    applied: false,
+  })
+  // One fresh server check per mount (see the session bridge below).
+  const [sessionCheckDone, setSessionCheckDone] = useState(false)
+  // P0 cross-tenant gate: a BA session proves identity only, NOT membership
+  // of THIS tenant. The shell (sidebar/dashboard/data) must not render until
+  // GET /auth/me — which the backend guard membership-checks — succeeds for
+  // this host. OAuth returns and direct /admin/op/* URLs land here without
+  // completeSignIn(), so this layout is the gate for every entry path.
+  const [accessState, setAccessState] = useState<{
+    identity: string
+    status: 'checking' | 'allowed' | 'denied' | 'unavailable'
+    verifiedEmail?: string
+  }>({ identity: 'pending-session', status: 'checking' })
+  const [accessAttempt, setAccessAttempt] = useState(0)
+  const sessionUserId = session?.user.id
+  const sessionEmail = session?.user.email
+  const accessIdentity = sessionUserId ?? sessionEmail ?? 'pending-session'
+  // A result is only usable for the identity it was verified for. If the
+  // session account changes while this layout stays mounted, the previous
+  // account's allowed/denied/unavailable state must not carry over — the
+  // gate falls back to checking until the new identity is verified. The
+  // verified-email arm covers /auth/me resolving before useSession(): that
+  // result was keyed 'pending-session', and it may open the shell only when
+  // it verified the same account the session then reports.
+  const access =
+    accessState.identity === accessIdentity ||
+    (accessState.status === 'allowed' &&
+      accessState.verifiedEmail !== undefined &&
+      accessState.verifiedEmail === sessionEmail)
+      ? accessState.status
+      : 'checking'
 
+  // Session bridge: a live BA session signs the store in; no session signs
+  // it out and bounces to sign-in. The bounce marker preserves the
+  // customer explanation across the redirect.
+  //
+  // A null reading is NOT proof of no session: the BA client's session
+  // atom can report a stale cached null right after sign-in (mount
+  // dedupe, or a failed first fetch — the atom keeps `data: null` with
+  // `isPending: false` and only an `error` field) while the server
+  // session is alive. Bouncing on that strands the user on the sign-in
+  // page after a successful login (reported live 2026-11-27: "success"
+  // shown, no navigation, a manual reload needed). So a null session is
+  // confirmed with ONE fresh server check (disableCookieCache) before
+  // any bounce. The flag is set when the check is *started*, so the
+  // effect never re-checks in a loop; it re-runs when the check settles
+  // (state update) or the hook updates, and only then bounces.
   useEffect(() => {
-    if (!accessToken) {
-      // A customer session bounce sets this marker so the plain sign-in
-      // redirect (which fires when the token is cleared) carries the
-      // explanatory message instead of silently dropping it.
-      const bounce = sessionStorage.getItem('admin_customer_bounce')
-      sessionStorage.removeItem('admin_customer_bounce')
-      navigate({
-        to: '/sign-in',
-        ...(bounce ? { search: { customer: '1' } as const } : {}),
-        replace: true,
-      })
+    if (sessionPending) return
+    if (session) {
+      // A confirmed session ends this null episode: if the session later
+      // reads null again (expiry, account switch), that reading gets its
+      // own one fresh server check instead of bouncing on a stale flag
+      // left over from an earlier episode.
+      if (sessionCheckDone) setSessionCheckDone(false)
+      const { setSignedIn, setImpersonatedBy } = useAuthStore.getState().auth
+      setSignedIn(true)
+      setImpersonatedBy(session.session.impersonatedBy ?? null)
+      return
     }
-  }, [accessToken, navigate])
+    if (!sessionCheckDone) {
+      setSessionCheckDone(true)
+      refetchSession({ query: { disableCookieCache: true } }).catch(() => {})
+      return
+    }
+    const { reset } = useAuthStore.getState().auth
+    reset()
+    const bounce = sessionStorage.getItem('admin_customer_bounce')
+    sessionStorage.removeItem('admin_customer_bounce')
+    navigate({
+      to: '/sign-in',
+      ...(bounce ? { search: { customer: '1' } as const } : {}),
+      replace: true,
+    })
+  }, [session, sessionPending, sessionCheckDone, navigate, refetchSession])
+
+  // Default active org = the org matching the current host on sign-in.
+  // Deferred until access is allowed and fetched imperatively: the
+  // useListOrganizations/useActiveOrganization hooks fired two extra BA
+  // round-trips on every admin load, competing with the access gate.
+  useEffect(() => {
+    if (!session || access !== 'allowed') return
+    // Scoped to the account: a previous account's applied default must
+    // not suppress the default-org pick for a switched-in account.
+    if (defaultOrgAppliedRef.current.identity !== accessIdentity) {
+      defaultOrgAppliedRef.current = { identity: accessIdentity, applied: false }
+    }
+    if (defaultOrgAppliedRef.current.applied) return
+    if (session.session.activeOrganizationId) return
+    defaultOrgAppliedRef.current.applied = true
+    authClient.organization
+      .list()
+      .then(async ({ data: organizations }) => {
+        if (!organizations?.length) return
+        const hostSlug = window.location.hostname.split('.')[0]
+        const match =
+          organizations.find((o) => o.slug === hostSlug) ??
+          (organizations.length === 1 ? organizations[0] : undefined)
+        if (match) {
+          await authClient.organization.setActive({ organizationId: match.id })
+        }
+      })
+      .catch(() => { defaultOrgAppliedRef.current.applied = false })
+  }, [session, access, accessIdentity])
 
   // A customer account must never use the admin app. Any customer session —
   // however it got here — is cleared and bounced to sign-in with an
@@ -52,23 +165,113 @@ export function AuthenticatedLayout({ children }: AuthenticatedLayoutProps) {
     navigate({ to: '/sign-in', search: { customer: '1' }, replace: true })
   }, [user?.role, navigate])
 
+  // Enrich the tenant profile once per session identity: role +
+  // permissions + names come from the backend, which reads them off the
+  // central session. Share one in-flight /auth/me across effect re-runs
+  // for the same identity + attempt. Keying on the session OBJECT stranded
+  // the gate in 'checking' (a new object cancelled the first handler while
+  // a started-ref blocked re-runs); keying on nothing let a settled result
+  // leak across an account switch. Primitive identity deps avoid both:
+  // object churn does not re-run, an account change always re-verifies.
+  const accessPromiseRef = useRef<{
+    identity: string
+    startedIdentity: string
+    attempt: number
+    settled: 'pending' | 'resolved' | 'rejected'
+    promise: Promise<{ data: any }>
+  } | null>(null)
   useEffect(() => {
-    if (!accessToken) return
-    const { user, setUser, reset } = useAuthStore.getState().auth
-    // The login response carries no `permissions` key, so a cached user can exist
-    // while every permission-gated surface reads `undefined`. Only skip the
-    // /auth/me round-trip once permissions are actually present.
-    if (user?.permissions?.length) return
+    const { user: cachedUser, setUser } = useAuthStore.getState().auth
+    // Cached profile from completeSignIn() on THIS host: already verified,
+    // but only for the same account as the live session. A stale cache from
+    // another account must never reopen the shell.
+    if (cachedUser?.permissions?.length && cachedUser.email === sessionEmail) {
+      setAccessState({
+        identity: accessIdentity,
+        status: 'allowed',
+        verifiedEmail: cachedUser.email,
+      })
+      return
+    }
+    // Start /auth/me immediately, in parallel with useSession(), instead
+    // of waterfalling session -> membership. The cookie rides along;
+    // a failure only becomes 'denied' once a session is confirmed
+    // (no-session still bounces to sign-in via the bridge above). A
+    // request started before the session resolved is adopted by that
+    // session identity instead of duplicated; a request verified for a
+    // different known identity is never reused.
+    let accessRequest = accessPromiseRef.current
+    if (
+      !accessRequest ||
+      accessRequest.attempt !== accessAttempt ||
+      (accessRequest.identity !== 'pending-session' &&
+        accessRequest.identity !== accessIdentity) ||
+      // A request that already REJECTED while the session was still
+      // unconfirmed must not be adopted by the identity that then
+      // appears: the 401 may have raced the stale-null session reading,
+      // and replaying it would strand a valid member on no-access.
+      // Re-verify fresh now that the identity is known. (A resolved
+      // request is adopted — that is the parallel-start win.)
+      (accessRequest.identity === 'pending-session' &&
+        accessIdentity !== 'pending-session' &&
+        accessRequest.settled === 'rejected')
+    ) {
+      const promise: Promise<{ data: any }> = apiClient.get('/auth/me')
+      accessRequest = {
+        identity: accessIdentity,
+        startedIdentity: accessIdentity,
+        attempt: accessAttempt,
+        settled: 'pending',
+        promise,
+      }
+      const entry = accessRequest
+      promise.then(
+        () => { entry.settled = 'resolved' },
+        () => { entry.settled = 'rejected' },
+      )
+      accessPromiseRef.current = accessRequest
+    } else if (accessRequest.identity === 'pending-session') {
+      accessRequest.identity = accessIdentity
+    }
+    const request = accessRequest
 
-    const applyUser = (u: {
-      id: string
-      email: string
-      role: string
-      permissions?: string[]
-      firstName?: string
-      lastName?: string
-      username?: string
-    }) => {
+    let cancelled = false
+    request.promise.then(r => {
+      if (cancelled) return
+      const u = r.data?.user || r.data
+      if (!u || !u.email || u.role === 'customer') {
+        setAccessState({ identity: accessIdentity, status: 'denied' })
+        return
+      }
+      // The profile must belong to the session account. A request
+      // started before the session resolved can verify a DIFFERENT
+      // account than the one that then appears (account switch racing
+      // the parallel start) — that grant must never open this shell.
+      // Re-verify once for the known identity; a mismatch on a request
+      // already started for that identity fails closed instead of
+      // looping.
+      if (sessionEmail && u.email && u.email !== sessionEmail) {
+        if (request.startedIdentity === 'pending-session') {
+          if (accessPromiseRef.current === request) {
+            accessPromiseRef.current = null
+          }
+          setAccessState({ identity: accessIdentity, status: 'checking' })
+          setAccessAttempt((a) => a + 1)
+        } else {
+          setAccessState({ identity: accessIdentity, status: 'denied' })
+        }
+        return
+      }
+      setAccessState({
+        identity: accessIdentity,
+        status: 'allowed',
+        verifiedEmail: u.email,
+      })
+      // Profile lands in the store only once the session confirms it is
+      // the same account. While the session is still pending the grant
+      // above is recorded, and the handler replay on session arrival
+      // (adopted promise) performs the store write then.
+      if (sessionEmail !== u.email) return
       setUser({
         id: u.id,
         email: u.email,
@@ -82,70 +285,31 @@ export function AuthenticatedLayout({ children }: AuthenticatedLayoutProps) {
         const isOnPacking = window.location.pathname.startsWith('/op/packing')
         if (!isOnPacking) navigate({ to: '/op/packing', replace: true })
       }
-    }
-
-    // Prefetched by the inline script during bundle download — apply instantly.
-    try {
-      const raw = sessionStorage.getItem('admin_prefetch')
-      if (raw) {
-        const parsed = JSON.parse(raw)
-        if (parsed.authMe) {
-          const u = parsed.authMe.user || parsed.authMe
-          if (u && u.id) {
-            applyUser(u)
-            return
-          }
-        }
-      }
-    } catch { /* fall through to API call */ }
-
-    apiClient.get('/auth/me').then(r => {
-      const u = r.data?.user || r.data
-      if (u) applyUser(u)
-    }).catch(() => {
-      // Check if access token still exists — if yes, the interceptor is likely
-      // retrying refresh. Don't reset immediately; let the interceptor handle it.
-      const stillHasToken = !!(useAuthStore.getState().auth.accessToken)
-      if (!stillHasToken) {
-        reset()
-        navigate({ to: '/sign-in', replace: true })
-      }
+    }).catch((error: any) => {
+      if (cancelled) return
+      // Definitive refusal (401 dead session / 403 non-member): fail
+      // closed with a clear no-access screen. Never render the shell on
+      // identity alone (live P0, 2026-12-05: another tenant's owner
+      // opened this dashboard shell via Google OAuth).
+      // Transient failure (network, 429, 5xx / AUTH_UPSTREAM_UNAVAILABLE)
+      // is NOT proof of non-membership: show a retryable unavailable
+      // state — still never the shell — instead of a false denial.
+      const status = error?.response?.status
+      const code = error?.response?.data?.code
+      const definitive = status === 401 || status === 403
+      setAccessState({
+        identity: accessIdentity,
+        status:
+          definitive && code !== 'AUTH_UPSTREAM_UNAVAILABLE'
+            ? 'denied'
+            : 'unavailable',
+      })
     })
-  }, [accessToken, navigate])
-
-  // Proactive token keepalive: call /auth/me every 5 minutes.
-  // When the access token expires during active use, this triggers the 401
-  // interceptor → exponential backoff refresh → token rotates before the
-  // user hits a real request (like Save on a form they've been editing).
-  // The catch is silent: transient failures are handled by the interceptor
-  // with exponential backoff, and we don't want to disrupt the user here.
-  useEffect(() => {
-    if (!accessToken) return
-
-    const interval = setInterval(async () => {
-      try {
-        const res = await apiClient.get('/auth/me')
-        const u = res.data?.user || res.data
-        if (u) {
-          const { setUser } = useAuthStore.getState().auth
-          setUser({
-            id: u.id,
-            email: u.email,
-            role: u.role,
-            permissions: u.permissions || [],
-            firstName: u.firstName,
-            lastName: u.lastName,
-            username: u.username,
-          })
-        }
-      } catch {
-        // Silent — the interceptor handles 401 with exponential backoff.
-        // A momentary failure here won't redirect or clear auth.
-      }
-    }, 5 * 60 * 1000)
-
-    return () => clearInterval(interval)
-  }, [accessToken])
+    return () => { cancelled = true }
+    // navigate is stable; including it would only re-attach handlers to
+    // the shared promise. Identity primitives + attempt are the real keys.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [accessAttempt, accessIdentity, sessionEmail])
 
   // Enforce redirection for packing_assistant role on path changes
   useEffect(() => {
@@ -158,32 +322,14 @@ export function AuthenticatedLayout({ children }: AuthenticatedLayoutProps) {
   }, [user, location.pathname, navigate])
 
   useEffect(() => {
-    if (!accessToken) return
-    if (window.location.pathname.includes('/license/activate')) return
+    if (!isSignedIn || access !== 'allowed') return
 
-    const applyLicenseStatus = (data: {
-      active?: boolean
-      features?: string[]
-      license?: { features?: string[] }
-    }) => {
-      const isActive = data?.active
-      if (!isActive) {
-        // License genuinely needed: send the user straight to the standalone
-        // activation page (no sidebar shell, no half-hidden menus) and return
-        // them to the page they were on once the license is active again.
-        const currentPath = window.location.pathname + window.location.search
-        navigate({
-          to: '/license/activate',
-          search: { redirect: currentPath },
-          replace: true,
-        })
-        return
-      }
-      // /license/status returns the effective feature list at the TOP level
-      // (this is where the dev-mode '*' wildcard lives). `license.features` is
-      // the raw engine payload and is absent in dev mode.
-      const newFeatures: string[] = data?.features || data?.license?.features || []
-      const { added, removed } = useLicenseStore.getState().setFeatures(newFeatures)
+    const applyEntitlements = (data: { features?: string[]; tenantId?: string | null }) => {
+      // /entitlements/me returns the effective feature list (`*` opens all).
+      const newFeatures: string[] = data?.features || []
+      const { added, removed } = useEntitlementsStore
+        .getState()
+        .setFeatures(newFeatures, data?.tenantId ?? null)
 
       if (added.length > 0 && removed.length > 0) {
         toast.info(
@@ -211,55 +357,35 @@ export function AuthenticatedLayout({ children }: AuthenticatedLayoutProps) {
     try {
       const raw = sessionStorage.getItem('admin_prefetch')
       if (raw) {
+        // Single-use: the prefetch was fetched for whoever held the
+        // cookie at page load; never replay it for a switched account.
+        sessionStorage.removeItem('admin_prefetch')
         const parsed = JSON.parse(raw)
-        if (parsed.licenseStatus) {
-          applyLicenseStatus(parsed.licenseStatus)
+        if (parsed.entitlements) {
+          applyEntitlements(parsed.entitlements)
           return
         }
       }
     } catch { /* fall through to API call */ }
 
-    apiClient.get('/license/status').then(r => applyLicenseStatus(r.data)).catch(() => {
-      // A transient network failure must NOT look like "no license": clearing
+    apiClient.get('/entitlements/me').then(r => applyEntitlements(r.data)).catch(() => {
+      // A transient network failure must NOT look like "no plan": clearing
       // features here used to collapse the whole sidebar on a momentary blip.
-      // Only an authoritative `active: false` response redirects/clears.
     })
-  }, [accessToken, navigate])
-
-  useEffect(() => {
-    if (!accessToken) return
-
-    const interval = setInterval(async () => {
-      try {
-        const res = await apiClient.get('/license/status')
-        if (res.data?.state === 'expired' || res.data?.state === 'invalid') {
-          useLicenseStore.getState().setFeatures([])
-          toast.error('Your license has expired. Redirecting to license page...')
-          const currentPath = window.location.pathname + window.location.search
-          setTimeout(
-            () =>
-              navigate({
-                to: '/license/activate',
-                search: { redirect: currentPath },
-                replace: true,
-              }),
-            3000
-          )
-        }
-      } catch {
-        // Silently fail — network issues shouldn't interrupt work
-      }
-    }, 5 * 60 * 1000)
-
-    return () => clearInterval(interval)
-  }, [accessToken, navigate])
+  }, [isSignedIn, access])
 
   useEffect(() => {
     const handleStorage = (e: StorageEvent) => {
-      if (e.key === 'eco_mate_features' && e.newValue) {
+      // Tenant-scoped cache key only — the legacy unscoped key is gone
+      // and must never rehydrate another tenant's feature list.
+      if (e.key === entitlementsCacheKey() && e.newValue) {
         try {
-          const features = JSON.parse(e.newValue)
-          useLicenseStore.getState().setFeatures(features)
+          const parsed = JSON.parse(e.newValue)
+          if (parsed && Array.isArray(parsed.features)) {
+            useEntitlementsStore
+              .getState()
+              .setFeatures(parsed.features, parsed.tenantId ?? null)
+          }
         } catch { /* ignore malformed feature payload */ }
       }
     }
@@ -267,7 +393,7 @@ export function AuthenticatedLayout({ children }: AuthenticatedLayoutProps) {
     return () => window.removeEventListener('storage', handleStorage)
   }, [])
 
-  if (!accessToken) {
+  if (sessionPending || !session) {
     return (
       <div
         style={{
@@ -294,6 +420,54 @@ export function AuthenticatedLayout({ children }: AuthenticatedLayoutProps) {
     )
   }
 
+  if (access !== 'allowed') {
+    return (
+      <div className='flex min-h-dvh items-center justify-center bg-background p-4'>
+        {access === 'checking' ? (
+          <p className='text-sm text-muted-foreground'>Checking access…</p>
+        ) : access === 'unavailable' ? (
+          <div className='w-full max-w-sm rounded-[6px] border bg-card p-5 text-center'>
+            <h1 className='text-base font-semibold'>Access check unavailable</h1>
+            <p className='mt-2 text-sm text-muted-foreground'>
+              We could not verify your access to this store right now. This
+              does not mean you have no access — please try again.
+            </p>
+            <button
+              type='button'
+              className='mt-4 h-9 w-full rounded-[4px] bg-primary px-3 text-sm font-medium text-primary-foreground'
+              onClick={() => {
+                accessPromiseRef.current = null
+                setAccessState({ identity: accessIdentity, status: 'checking' })
+                setAccessAttempt((a) => a + 1)
+              }}
+            >
+              Retry
+            </button>
+          </div>
+        ) : (
+          <div className='w-full max-w-sm rounded-[6px] border bg-card p-5 text-center'>
+            <h1 className='text-base font-semibold'>No access to this store</h1>
+            <p className='mt-2 text-sm text-muted-foreground'>
+              This account is not a member of this store&apos;s admin. Sign in
+              with an account that has access, or ask the store owner to invite you.
+            </p>
+            <button
+              type='button'
+              className='mt-4 h-9 w-full rounded-[4px] bg-primary px-3 text-sm font-medium text-primary-foreground'
+              onClick={async () => {
+                await authClient.signOut().catch(() => {})
+                useAuthStore.getState().auth.reset()
+                navigate({ to: '/sign-in', replace: true })
+              }}
+            >
+              Sign in with another account
+            </button>
+          </div>
+        )}
+      </div>
+    )
+  }
+
   const isPackingWorkspace = location.pathname.startsWith('/op/packing')
 
   // Panel identity for the 2px accent line under the top bar (presentational only).
@@ -301,9 +475,11 @@ export function AuthenticatedLayout({ children }: AuthenticatedLayoutProps) {
     ? 'monitoring'
     : location.pathname.startsWith('/hr')
       ? 'hr'
-      : location.pathname.startsWith('/op/packing')
-        ? 'packing'
-        : 'operational'
+      : location.pathname.startsWith('/inbox')
+        ? 'inbox'
+        : location.pathname.startsWith('/op/packing')
+          ? 'packing'
+          : 'operational'
 
   if (isPackingWorkspace) {
     return (
@@ -313,9 +489,12 @@ export function AuthenticatedLayout({ children }: AuthenticatedLayoutProps) {
             <div className="no-print"><SkipToMain /></div>
             <main
               data-panel="packing"
-              className="flex flex-col h-screen w-screen overflow-hidden bg-zinc-50 dark:bg-zinc-950"
+              className="flex h-dvh w-full flex-col overflow-hidden bg-zinc-50 dark:bg-zinc-950"
             >
               <div className="panel-accent-line" aria-hidden />
+              <div className="px-3 pt-2 empty:hidden">
+                <ImpersonationBanner />
+              </div>
               {children ?? <Outlet />}
             </main>
           </LayoutProvider>
@@ -335,18 +514,22 @@ export function AuthenticatedLayout({ children }: AuthenticatedLayoutProps) {
               page renders. Keeping it mounted here (not per-page) is what makes
               the clock available across the whole app. */}
           <AttendanceClock />
-          {/* "Purge all cache" escape hatch (P0 stale-bundle round): small
-              sticky desktop-corner button, superadmin-only (the component
-              itself returns null for every other role). */}
+          {/* "Purge all cache" escape hatch: tiny desktop right-edge tab
+              in every workspace, superadmin-only (the component itself
+              returns null for every other role). Mobile uses the
+              account-widget utility entry instead. */}
           <PurgeAllCacheButton />
           <SidebarInset
             data-panel={panel}
             className={cn(
               '@container/content',
-              'has-data-[layout=fixed]:h-svh',
-              'peer-data-[variant=inset]:has-data-[layout=fixed]:h-[calc(100svh-(var(--spacing)*4))]'
+              'has-data-[layout=fixed]:h-dvh',
+              'peer-data-[variant=inset]:has-data-[layout=fixed]:h-[calc(100dvh-(var(--spacing)*4))]'
             )}
           >
+            <div className="px-3 pt-2 empty:hidden">
+              <ImpersonationBanner />
+            </div>
             {children ?? <Outlet />}
           </SidebarInset>
         </SidebarProvider>

@@ -2,7 +2,10 @@ import {
   Injectable,
   NotFoundException,
   BadRequestException,
+  Optional,
 } from '@nestjs/common';
+import { ModuleRef } from '@nestjs/core';
+import { notifyBridgeReview } from '../stores/bridge-notify';
 import { PrismaService } from '../prisma/prisma.service';
 import { normalizePhone } from '../common/utils/phone-utils';
 
@@ -20,12 +23,15 @@ const PUBLIC_REVIEW_SELECT = {
 
 @Injectable()
 export class ReviewsService {
-  constructor(private readonly prisma: PrismaService) {}
+  constructor(
+    private readonly prisma: PrismaService,
+    @Optional() private readonly moduleRef?: ModuleRef,
+  ) {}
 
   async findByProductSlug(slug: string, page: number = 1, limit: number = 10) {
     page = Math.max(1, page);
     limit = Math.max(1, Math.min(100, limit));
-    const product = await this.prisma.product.findUnique({
+    const product = await this.prisma.product.findFirst({
       where: { slug },
       select: { id: true },
     });
@@ -54,7 +60,7 @@ export class ReviewsService {
     perPage?: number;
   }) {
     const page = query.page || 1;
-    const perPage = query.perPage || 10;
+    const perPage = Math.min(100, Math.max(1, Math.floor(query.perPage ?? 10) || 10));
     const where: Record<string, unknown> = {};
     if (query.status === 'pending') where.approved = false;
     if (query.status === 'approved') where.approved = true;
@@ -98,7 +104,7 @@ export class ReviewsService {
         'Please enter a valid Bangladeshi mobile number.',
       );
     }
-    const product = await this.prisma.product.findUnique({
+    const product = await this.prisma.product.findFirst({
       where: { id: dto.productId },
     });
     if (!product) throw new NotFoundException('Product not found');
@@ -127,15 +133,18 @@ export class ReviewsService {
   }
 
   async approve(id: string) {
-    const review = await this.prisma.review.findUnique({ where: { id } });
+    const review = await this.prisma.review.findFirst({ where: { id } });
     if (!review) throw new NotFoundException('Review not found');
-    return this.prisma.review.update({
+    const updated = await this.prisma.review.update({
       where: { id },
       data: { approved: true },
     });
+    notifyBridgeReview(this.moduleRef, id);
+    return updated;
   }
 
   async findLatest(limit: number = 6) {
+    limit = Math.min(100, Math.max(1, Math.floor(limit) || 6));
     return this.prisma.review.findMany({
       where: { approved: true },
       select: {
@@ -148,8 +157,10 @@ export class ReviewsService {
   }
 
   async remove(id: string) {
-    const review = await this.prisma.review.findUnique({ where: { id } });
+    const review = await this.prisma.review.findFirst({ where: { id } });
     if (!review) throw new NotFoundException('Review not found');
+    // Bridge stores get the rejected verdict before the row disappears.
+    notifyBridgeReview(this.moduleRef, id, 'rejected');
     return this.prisma.review.delete({ where: { id } });
   }
 }

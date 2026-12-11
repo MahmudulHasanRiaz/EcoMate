@@ -1,0 +1,522 @@
+# EcoMate SaaS edge configuration (Caddy 2). Single source of truth:
+# this file, baked into the apps/caddy image (never bind-mounted).
+#
+# ROUTING SHAPE — hosts, not paths, separate the platform from tenants:
+#   www.ecomate.bd   -> landing (public signup front door)
+#   console.em.commercians.com -> platform-admin console; /api/* -> platform-api
+#   saas.em.commercians.com  -> legacy alias, permanent redirect to console host
+#   api.em.commercians.com -> platform-api (control plane + webhooks)
+#   auth.em.commercians.com -> auth-service (central Better Auth, Phase 1)
+#   ecomate.bd       -> 301 to www.ecomate.bd (canonical marketing host)
+#   anything else    -> tenant block (:443): /api/* -> backend,
+#                       /admin, /admin/* -> admin, /pos, /pos/* -> pos,
+#                       else storefront
+#
+# Central auth (Phase 3): every host that serves a tenant frontend also
+# proxies /api/better-auth/* SAME-ORIGIN to auth:4200, BEFORE its
+# catch-all /api/* handler (handle blocks are first-match-wins — the
+# override must come first or the catch-all swallows it). The auth
+# service resolves its baseURL from the forwarded Host, so the proxy
+# must forward the original Host unchanged (Caddy's default: no host
+# rewriting) — a rewritten Host makes every proxied call fail closed.
+#
+# Trusted client IP (Phase 1 §5 finding 3): Caddy's reverse_proxy
+# APPENDS the peer IP to X-Forwarded-For by default — do NOT overwrite
+# it with {http.request.remote.host}: an upstream proxy (Cloudflare
+# fronts faah.net for caching) would then mask the real client IP.
+# The auth service reads X-Forwarded-For via advanced.ipAddress; when
+# an upstream proxy fronts Caddy, deploy MUST set the service's
+# AUTH_TRUSTED_PROXIES to that proxy's egress ranges (Cloudflare's
+# published ranges) so the chain walk resolves the client IP instead
+# of falling back to one shared per-path rate-limit bucket.
+#
+# The host split is load-bearing: platform-admin's default same-origin /api
+# would hit the TENANT backend under path-only routing. On the console host,
+# /api goes to platform-api; on tenant hosts, /api goes to the backend.
+#
+# TLS is ON-DEMAND for tenant hosts only: Caddy asks the platform before
+# issuing a certificate. The ask endpoint allows SUBDOMAIN hosts of
+# non-deleted tenants and CUSTOM domains only after DNS verification;
+# anything else is a 404 and no certificate is issued. Keep platform-api
+# on a private network.
+#
+# Platform hosts use PLAIN automatic TLS (no on_demand): the ask endpoint
+# only knows TenantDomain rows, so it would 404 www/console/api hosts
+# and no platform certificate would ever issue. Known hosts don't need
+# the ask gate; unknown tenant hosts do.
+#
+#   TLS_ASK_TOKEN must match platform-api's TLS_ASK_TOKEN
+#   (fallback: INTERNAL_SERVICE_SECRET). Compose guarantees the caddy
+#   container always carries a non-empty value (TLS_ASK_TOKEN, else
+#   INTERNAL_SERVICE_SECRET) — an empty token would 401 every ask.
+#
+# Hosts come from env vars (parse-time {$VAR:default} substitution, so
+# they work in site addresses). ACME_EMAIL is the same kind of placeholder:
+# a runtime {env.} placeholder would FAIL config load when empty (Caddy
+# rejects an empty email value), so the default lives in the placeholder
+# itself. support@ecomate.bd is the repo's established support address
+# (also the billing supportEmail default); override via ACME_EMAIL.
+# NOTE: {$VAR:default} only applies when the var is UNSET — an explicitly
+# empty value still expands to empty and breaks parsing. Compose guards
+# this with ${ACME_EMAIL:-support@ecomate.bd} (and :- defaults for the
+# hosts), so the caddy container never sees an empty value. Do not run
+# this Caddyfile with ACME_EMAIL (or a host var) set-but-empty.
+
+{
+	# Caddy's built-in automatic HTTP->HTTPS redirect (308) runs BEFORE
+	# the explicit :80 site routes and would shadow them — including
+	# redirecting /.well-known/acme-challenge/*, which breaks HTTP-01
+	# issuance. Our :80 site owns the redirect (301, ACME passthrough),
+	# so the automatic one must be off. (Proven live 2026-11-17: without
+	# this, every :80 request returned 308, ACME path included.)
+	auto_https disable_redirects
+	on_demand_tls {
+		ask http://saas-api:4100/api/internal/tls/allow?token={env.TLS_ASK_TOKEN}
+	}
+	email {$ACME_EMAIL:support@ecomate.bd}
+}
+
+
+# Prometheus /metrics on tenant-api/saas-api is private-network only
+# (scraper has no auth; controllers rely on the edge never proxying
+# it). Stage 0 proof found the api host catch-all serving saas-api's
+# /metrics publicly — block it on every public host.
+(internal_metrics_block) {
+	@internal_metrics path /metrics /metrics/*
+	handle @internal_metrics {
+		respond 404
+	}
+}
+
+# Service-to-service /api/internal/* (platform-api + tenant-api) is
+# private-network only: legitimate callers address the overlay service
+# names directly (saas-api:4100 / tenant-api:4000), never a public host.
+# Block it at the edge on every public host that proxies /api/* —
+# token guards are the second layer, not the only one (launch-gap
+# audit 2026-12-10: landing/console/api/tenant hosts all proxied it).
+# The domain-probe rewrite (/.well-known/ecomate-domain-probe ->
+# /api/internal/domain-probe) is unaffected: its public path does not
+# match this matcher, and Caddy's own ask/forward_auth calls go
+# directly to saas-api:4100, not through a public host.
+(internal_api_block) {
+	@internal_api path /api/internal /api/internal/*
+	handle @internal_api {
+		respond 404
+	}
+}
+
+# --- Platform hosts (exact matches; plain automatic TLS) ---
+
+{$PLATFORM_LANDING_HOST:www.ecomate.bd} {
+	import internal_metrics_block
+	import internal_api_block
+	# App downloads served from OUR domain (downloads-data volume via
+	# media-static); GitHub is only the CI publish target, never the
+	# public download source (Boss rule 2026-12-03).
+	handle /downloads/* {
+		reverse_proxy media:80
+	}
+	handle /api/* {
+		# Landing also rewrites /api itself, but routing here keeps the
+		# landing container's rewrite as a fallback, not the only path.
+		reverse_proxy saas-api:4100
+	}
+	handle {
+		reverse_proxy saas-landing:3002
+	}
+}
+
+{$SAAS_PRIMARY_DOMAIN:ecomate.bd} {
+	# Bare domain is not a tenant host; canonical marketing host is www.
+	handle {
+		redir https://{$PLATFORM_LANDING_HOST:www.ecomate.bd}{uri} permanent
+	}
+}
+
+{$PLATFORM_ADMIN_HOST:console.em.commercians.com} {
+	import internal_metrics_block
+	import internal_api_block
+	# Central auth (Phase 3): same-origin /api/better-auth/* goes to the
+	# auth service, BEFORE the catch-all /api/* below (first-match-wins).
+	# Host is forwarded unchanged; X-Forwarded-For is Caddy's default
+	# append (see the routing-shape comment at the top of this file).
+	@better_auth path /api/better-auth /api/better-auth/*
+	handle @better_auth {
+		reverse_proxy auth:4200
+	}
+
+	handle /api/* {
+		reverse_proxy saas-api:4100
+	}
+	handle {
+		reverse_proxy saas-console-admin:80
+	}
+}
+
+# Legacy production console alias. DNS for this host is created only at
+# production setup; it never serves the console itself.
+{$PLATFORM_ADMIN_LEGACY_HOST:saas.em.commercians.com} {
+	handle {
+		redir https://{$PLATFORM_ADMIN_HOST:console.em.commercians.com}{uri} permanent
+	}
+}
+
+{$PLATFORM_API_HOST:api.em.commercians.com} {
+	import internal_metrics_block
+	import internal_api_block
+	# TikTok for Developers site verification for the API host root.
+	# Exact path only; answered at the edge, never proxied to an API.
+	handle /tiktokOO5fAx8WJiOKdXCCGfeoAyvCEYvgKR6R.txt {
+		header Content-Type "text/plain; charset=utf-8"
+		respond "tiktok-developers-site-verification=OO5fAx8WJiOKdXCCGfeoAyvCEYvgKR6R" 200
+	}
+	# Platform API + webhooks (master plan §13 item 2: webhooks use api.
+	# unless a dedicated webhooks. host is decided later).
+	#
+	# Phase 9 (central-commerce, ruling D1): the tenant backend owns the
+	# external-store surface, so these paths route to tenant-api:4000 instead
+	# of saas-api:4100. Handle blocks are first-match-wins — these
+	# MUST stay above the catch-all handle.
+	@store_webhooks path /api/webhooks/stores /api/webhooks/stores/*
+	handle @store_webhooks {
+		reverse_proxy tenant-api:4000
+	}
+
+	# Public install URL is api.<base>/store-install (no /api prefix) but
+	# the Nest route is /api/store-install (global prefix) — rewrite in
+	# the edge, keep main.ts untouched. {uri} carries the query string
+	# (shop/hmac/timestamp) through the rewrite.
+	@store_install path /store-install /store-install/*
+	handle @store_install {
+		rewrite * /api{uri}
+		reverse_proxy tenant-api:4000
+	}
+
+	@store_bridge path /api/store-bridge /api/store-bridge/*
+	handle @store_bridge {
+		reverse_proxy tenant-api:4000
+	}
+
+	# One-click store-connect OAuth callbacks (Boss D5/D18): Shopify
+	# redirects the merchant browser to .../shopify/callback, Woo POSTs
+	# the generated consumer keys to .../woocommerce/callback and sends
+	# the browser to .../woocommerce/return — all on the api host
+	# (PUBLIC_API_BASE_URL), all owned by the tenant backend, all
+	# public + signed-state authenticated. Without this handle they
+	# fall through to platform-api and 404 (Woo: "unable to send the
+	# consumer data"). Only the public callback/return paths route
+	# here; the authenticated authorize endpoints stay tenant-host only.
+	@store_oauth_callbacks path /api/stores/oauth/shopify/callback /api/stores/oauth/woocommerce/callback /api/stores/oauth/woocommerce/return
+	handle @store_oauth_callbacks {
+		reverse_proxy tenant-api:4000
+	}
+
+	# Unified Inbox provider webhooks + channel OAuth callbacks (Round 2
+	# baseline fix): the console advertises these exact paths on THIS api
+	# host ({PUBLIC_API_BASE_URL}/api/webhooks/inbox/{meta,whatsapp,
+	# tiktok} and /api/inbox/oauth/{messenger,instagram,whatsapp,
+	# tiktok}/callback — inbox-channel-apps.ts), but no handle existed,
+	# so they fell through to the saas-api catch-all below and never
+	# reached the tenant backend that owns them. Baseline routes them to
+	# tenant-api:4000 (today's Node intake — behaviour unchanged, just
+	# reachable). One handle PER PROVIDER on purpose: the staged canary
+	# (plan §3 Step 6) flips each webhook handle's upstream to
+	# go-api:4300 independently (Meta -> WhatsApp -> TikTok) and
+	# flips it back for rollback; every flip is a Caddy image rebuild +
+	# caddy service redeploy (this file is baked into the image).
+	# The OAuth callbacks STAY on tenant-api permanently (Node owns
+	# channel connection management; Go never serves them).
+	@inbox_webhook_meta path /api/webhooks/inbox/meta
+	handle @inbox_webhook_meta {
+		reverse_proxy tenant-api:4000
+	}
+	@inbox_webhook_whatsapp path /api/webhooks/inbox/whatsapp
+	handle @inbox_webhook_whatsapp {
+		reverse_proxy tenant-api:4000
+	}
+	@inbox_webhook_tiktok path /api/webhooks/inbox/tiktok
+	handle @inbox_webhook_tiktok {
+		reverse_proxy tenant-api:4000
+	}
+	@inbox_oauth_callbacks path /api/inbox/oauth/messenger/callback /api/inbox/oauth/instagram/callback /api/inbox/oauth/whatsapp/callback /api/inbox/oauth/tiktok/callback
+	handle @inbox_oauth_callbacks {
+		reverse_proxy tenant-api:4000
+	}
+
+	# Central auth (Phase 3): same-origin /api/better-auth/* goes to the
+	# auth service. Placed AFTER the store handlers above (they keep their
+	# precedence — none of them overlap /api/better-auth/*) and BEFORE the
+	# catch-all handle below (first-match-wins).
+	@better_auth path /api/better-auth /api/better-auth/*
+	handle @better_auth {
+		reverse_proxy auth:4200
+	}
+
+	handle {
+		reverse_proxy saas-api:4100
+	}
+}
+
+# Central auth service host (Phase 3): plain automatic TLS, like the
+# other platform hosts. No /api/better-auth override needed here — the
+# whole host IS the auth service. AUTH_HOST comes from the caddy service
+# env in compose (staging: auth.staging.em.commercians.com).
+{$AUTH_HOST:auth.em.commercians.com} {
+	import internal_metrics_block
+	# Auth /internal/* (user CRUD, membership, impersonation issue) is
+	# service-to-service only — platform-api/tenant-api call auth:4200
+	# directly. The catch-all below would otherwise proxy it publicly
+	# (launch-gap audit 2026-12-10). /health stays public for checks.
+	@auth_internal path /internal /internal/*
+	handle @auth_internal {
+		respond 404
+	}
+	handle {
+		reverse_proxy auth:4200
+	}
+}
+
+# --- Tenant hosts: {slug}.faah.net (prod), alias bases, custom domains ---
+# On-demand TLS: cert issued only if the ask endpoint allows the host
+# (SUBDOMAIN always; CUSTOM only VERIFIED/ACTIVE; DELETED tenant denied).
+#
+# Custom-domain main/redirect: a verified REDIRECT alias (explicitly
+# added by the tenant — root, www, or any subdomain) 308-redirects
+# PAGE paths to the tenant's main host, path+query preserved, /admin
+# and /pos included. /api/* is never redirected, so integrations and
+# webhooks on an alias keep working. The lookup is a forward_auth call
+# to platform-api (cached there); the target host comes only from the
+# stored main-domain row. A STANDARD custom host and the main host
+# itself serve normally — no forced root/www pairing.
+
+:443 {
+	tls {
+		on_demand
+	}
+
+	route {
+		import internal_metrics_block
+		import internal_api_block
+		# Domain-verification probe (proxied Cloudflare): must answer on
+		# the tenant host itself, before redirect/auth handling.
+		@domain_probe path /.well-known/ecomate-domain-probe
+		handle @domain_probe {
+			rewrite * /api/internal/domain-probe
+			reverse_proxy saas-api:4100
+		}
+
+		# Central auth (Phase 3): same-origin /api/better-auth/* goes to
+		# the auth service, BEFORE the catch-all /api/* below
+		# (first-match-wins). Host is forwarded unchanged;
+		# X-Forwarded-For is Caddy's default append.
+		@better_auth path /api/better-auth /api/better-auth/*
+		handle @better_auth {
+			reverse_proxy auth:4200
+		}
+
+		# Storefront-owned revalidation route. This exact path MUST stay
+		# above the backend /api/* catch-all below (first-match-wins):
+		# the Next route handler lives in the storefront, so routing it
+		# to the backend 404s the Purge Cache storefront layer. The
+		# handler itself fails closed without REVALIDATION_SECRET and
+		# only invalidates tags scoped to the tenantId in the request.
+		@storefront_revalidate path /api/revalidate
+		handle @storefront_revalidate {
+			reverse_proxy tenant-storefront:3000
+		}
+
+		# Unified Inbox Socket.IO: WebSocket upgrade + Engine.IO polling.
+		# flush_interval -1 disables proxy buffering so realtime frames
+		# are never held back; long-lived connections stay open.
+		# Round 2: this handle flips to go-api:4300 ONLY at the
+		# realtime canary stage (plan §3 Step 6.3, WS-only per Boss
+		# decision) — never mixed per tenant, rollback = flip back here.
+		# Do not flip it as part of the webhook stages.
+		@inbox_socket path /api/socket.io /api/socket.io/*
+		handle @inbox_socket {
+			reverse_proxy tenant-api:4000 {
+				flush_interval -1
+			}
+		}
+
+		# Courier webhooks: one handle PER COURIER on purpose, so the
+		# Go-intake canary flips each courier's upstream independently
+		# (apps/inbox-intake/COURIER.md). DARK: all four still point at
+		# tenant-api (synchronous Node path, behaviour unchanged).
+		# Flip ONE handle to go-api:4300 per canary stage only after
+		# COURIER_WEBHOOK_GO_ENABLED + allowlist + the Node consumer
+		# are on; rollback = flip back here. Exact paths only; tenant
+		# resolution is Host-based, so these must stay in this tenant
+		# block above the /api/* catch-all (first-match-wins), and
+		# /api/* is never redirect-aliased, so alias/custom hosts work.
+		@courier_webhook_steadfast path /api/webhooks/courier/steadfast
+		handle @courier_webhook_steadfast {
+			reverse_proxy tenant-api:4000
+		}
+		@courier_webhook_pathao path /api/webhooks/courier/pathao
+		handle @courier_webhook_pathao {
+			reverse_proxy tenant-api:4000
+		}
+		@courier_webhook_redx path /api/webhooks/courier/redx
+		handle @courier_webhook_redx {
+			reverse_proxy tenant-api:4000
+		}
+		@courier_webhook_carrybee path /api/webhooks/courier/carrybee
+		handle @courier_webhook_carrybee {
+			reverse_proxy tenant-api:4000
+		}
+
+		# Realtime fanout SSE (DARK): exact path only, no live client
+		# until the admin switches EventSource and the backend mint
+		# (GET /api/orders/stream/token) is configured — it 503s while
+		# REALTIME_FANOUT_* are unset and the service runs 0 replicas,
+		# so this handle carries no traffic and flipping is env-only.
+		# flush_interval -1: never buffer SSE frames. The signed
+		# tenant+user token is verified by the fanout service itself;
+		# /internal/publish and /healthz get NO public route.
+		@realtime_stream path /api/realtime/stream
+		handle @realtime_stream {
+			uri strip_prefix /api/realtime
+			reverse_proxy realtime-fanout:4100 {
+				flush_interval -1
+			}
+		}
+
+		# /api answers on main AND alias hosts (never redirected).
+		@api path /api/*
+		handle @api {
+			reverse_proxy tenant-api:4000
+		}
+
+		# Page paths only from here: verified redirect aliases 308 to
+		# the main host (Location copied from the auth response);
+		# everything else continues to admin/POS/storefront routing.
+		forward_auth saas-api:4100 {
+			uri /api/internal/domain-redirect
+			copy_headers Location
+			header_up X-Edge-Token {env.TLS_ASK_TOKEN}
+		}
+
+		# Tenant-admin PWA identity: dynamic per-tenant manifest/icons.
+		# These exact page paths stay AFTER forward_auth, so a redirect
+		# alias sends installation to the canonical main host first.
+		@admin_pwa_manifest path /admin/manifest.webmanifest
+		handle @admin_pwa_manifest {
+			rewrite * /api/system-settings/admin-pwa-manifest
+			reverse_proxy tenant-api:4000
+		}
+		@admin_pwa_icon_192 path /admin/pwa-icon-192.png
+		handle @admin_pwa_icon_192 {
+			rewrite * /api/system-settings/admin-pwa-icon/192
+			reverse_proxy tenant-api:4000
+		}
+		@admin_pwa_icon_512 path /admin/pwa-icon-512.png
+		handle @admin_pwa_icon_512 {
+			rewrite * /api/system-settings/admin-pwa-icon/512
+			reverse_proxy tenant-api:4000
+		}
+		@admin_pwa_maskable path /admin/pwa-maskable-icon-512.png
+		handle @admin_pwa_maskable {
+			rewrite * /api/system-settings/admin-pwa-icon/maskable-512
+			reverse_proxy tenant-api:4000
+		}
+		@admin_pwa_apple path /admin/apple-touch-icon.png
+		handle @admin_pwa_apple {
+			rewrite * /api/system-settings/admin-pwa-icon/apple-180
+			reverse_proxy tenant-api:4000
+		}
+
+		# Storefront PWA identity (root scope; worker excludes admin/POS/API).
+		@storefront_pwa_manifest path /manifest.webmanifest
+		handle @storefront_pwa_manifest {
+			rewrite * /api/system-settings/storefront-pwa-manifest
+			reverse_proxy tenant-api:4000
+		}
+		@storefront_pwa_icon_192 path /pwa-icon-192.png
+		handle @storefront_pwa_icon_192 {
+			rewrite * /api/system-settings/storefront-pwa-icon/192
+			reverse_proxy tenant-api:4000
+		}
+		@storefront_pwa_icon_512 path /pwa-icon-512.png
+		handle @storefront_pwa_icon_512 {
+			rewrite * /api/system-settings/storefront-pwa-icon/512
+			reverse_proxy tenant-api:4000
+		}
+		@storefront_pwa_maskable path /pwa-maskable-icon-512.png
+		handle @storefront_pwa_maskable {
+			rewrite * /api/system-settings/storefront-pwa-icon/maskable-512
+			reverse_proxy tenant-api:4000
+		}
+		@storefront_pwa_apple path /apple-touch-icon.png
+		handle @storefront_pwa_apple {
+			rewrite * /api/system-settings/storefront-pwa-icon/apple-180
+			reverse_proxy tenant-api:4000
+		}
+
+		# Caddy's path matcher does NOT match the bare path (/admin/*
+		# misses /admin) — list both, or bare /admin falls through to
+		# the storefront.
+		# POS PWA identity: separate installable app under /pos/ scope.
+		@pos_pwa_manifest path /pos/manifest.webmanifest
+		handle @pos_pwa_manifest {
+			rewrite * /api/system-settings/pos-pwa-manifest
+			reverse_proxy tenant-api:4000
+		}
+		@pos_pwa_icon_192 path /pos/pwa-icon-192.png
+		handle @pos_pwa_icon_192 {
+			rewrite * /api/system-settings/pos-pwa-icon/192
+			reverse_proxy tenant-api:4000
+		}
+		@pos_pwa_icon_512 path /pos/pwa-icon-512.png
+		handle @pos_pwa_icon_512 {
+			rewrite * /api/system-settings/pos-pwa-icon/512
+			reverse_proxy tenant-api:4000
+		}
+		@pos_pwa_maskable path /pos/pwa-maskable-icon-512.png
+		handle @pos_pwa_maskable {
+			rewrite * /api/system-settings/pos-pwa-icon/maskable-512
+			reverse_proxy tenant-api:4000
+		}
+		@pos_pwa_apple path /pos/apple-touch-icon.png
+		handle @pos_pwa_apple {
+			rewrite * /api/system-settings/pos-pwa-icon/apple-180
+			reverse_proxy tenant-api:4000
+		}
+
+		@admin path /admin /admin/*
+		handle @admin {
+			reverse_proxy tenant-admin:80
+		}
+
+		@pos path /pos /pos/*
+		handle @pos {
+			reverse_proxy tenant-pos:80
+		}
+
+		handle {
+			reverse_proxy tenant-storefront:3000
+		}
+	}
+}
+
+# --- HTTP: ACME + domain probe passthrough, redirect everything else ---
+:80 {
+	# Cloudflare Flexible reaches the origin over HTTP: the
+	# verification probe must answer here, not redirect to HTTPS.
+	@domain_probe path /.well-known/ecomate-domain-probe
+	handle @domain_probe {
+		rewrite * /api/internal/domain-probe
+		reverse_proxy saas-api:4100
+	}
+
+	# ACME HTTP-01 challenges MUST NOT be redirected: Caddy's
+	# built-in solver serves /.well-known/acme-challenge/* itself
+	# for any request no handler matches — so the redirect below
+	# matches everything EXCEPT that path (and the probe above), and
+	# challenge requests fall through to the solver.
+	@not_acme {
+		not path /.well-known/acme-challenge/*
+		not path /.well-known/ecomate-domain-probe
+	}
+	redir @not_acme https://{host}{uri} permanent
+}

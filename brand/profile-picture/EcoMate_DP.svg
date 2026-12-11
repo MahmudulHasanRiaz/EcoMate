@@ -1,0 +1,52 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024" viewBox="0 0 1024 1024">
+  <title>EcoMate - Profile Picture</title>
+  <defs>
+    <radialGradient id="glowTR" cx="82%" cy="2%" r="65%">
+      <stop offset="0%" stop-color="#0555FF" stop-opacity="0.18"/>
+      <stop offset="30%" stop-color="#0A3DCC" stop-opacity="0.08"/>
+      <stop offset="60%" stop-color="#0A2C8F" stop-opacity="0.02"/>
+      <stop offset="100%" stop-color="#0555FF" stop-opacity="0"/>
+    </radialGradient>
+    <radialGradient id="glowBL" cx="12%" cy="92%" r="55%">
+      <stop offset="0%" stop-color="#0A2C8F" stop-opacity="0.14"/>
+      <stop offset="100%" stop-color="#0A2C8F" stop-opacity="0"/>
+    </radialGradient>
+    <radialGradient id="circle" cx="68%" cy="22%" r="82%">
+      <stop offset="0%" stop-color="#2E6BFF"/>
+      <stop offset="22%" stop-color="#1446CB"/>
+      <stop offset="50%" stop-color="#0D2D82"/>
+      <stop offset="78%" stop-color="#04122F"/>
+      <stop offset="100%" stop-color="#0B2159"/>
+    </radialGradient>
+    <radialGradient id="halo" cx="50%" cy="50%" r="50%">
+      <stop offset="0%" stop-color="#0555FF" stop-opacity="0"/>
+      <stop offset="74%" stop-color="#0555FF" stop-opacity="0"/>
+      <stop offset="80%" stop-color="#2E6BFF" stop-opacity="0.28"/>
+      <stop offset="88%" stop-color="#1446CB" stop-opacity="0.16"/>
+      <stop offset="100%" stop-color="#0555FF" stop-opacity="0"/>
+    </radialGradient>
+    <clipPath id="circleClip"><circle cx="512" cy="512" r="430"/></clipPath>
+    <filter id="soft" x="-40%" y="-40%" width="180%" height="180%">
+      <feGaussianBlur stdDeviation="45"/>
+    </filter>
+    <filter id="softTR" x="-40%" y="-40%" width="180%" height="180%">
+      <feGaussianBlur stdDeviation="85"/>
+    </filter>
+  </defs>
+  <rect x="0" y="0" width="1024" height="1024" fill="#020923"/>
+  <rect x="0" y="0" width="1024" height="1024" fill="url(#glowBL)"/>
+  <rect x="0" y="0" width="1024" height="1024" fill="url(#glowTR)"/>
+  <!-- outer aura: blurred bright circle behind the ring -->
+  <circle cx="512" cy="512" r="430" fill="#1B5CFF" filter="url(#soft)" opacity="0.38"/>
+  <!-- directional glow, stronger top-right like the reference -->
+  <ellipse cx="680" cy="280" rx="430" ry="350" fill="#0555FF" filter="url(#softTR)" opacity="0.12"/>
+  <!-- crisp halo ring hugging the circle edge -->
+  <circle cx="512" cy="512" r="560" fill="url(#halo)"/>
+  <circle cx="512" cy="512" r="430" fill="url(#circle)"/>
+  <circle cx="512" cy="512" r="430" fill="none" stroke="#FFFFFF" stroke-width="7"/>
+  <g transform="translate(131.96,125.72) scale(4)" fill="#FFFFFF">
+    <path d="M 98.33 26.71 C 75.42 43.69 34.42 82.87 66.20 107.43 C 59.44 98.66 60.88 81.85 86.90 61.92 C 102.94 49.73 105.11 36.19 98.33 26.71 Z"/>
+    <path d="M 115.08 56.21 C 92.17 73.19 51.17 112.37 82.95 136.93 C 76.19 128.16 77.63 111.35 103.65 91.42 C 119.69 79.23 121.86 65.69 115.08 56.21 Z"/>
+    <path d="M 131.83 85.71 C 108.92 102.69 67.92 141.87 99.70 166.43 C 92.94 157.66 94.38 140.85 120.40 120.92 C 136.44 108.73 138.61 95.19 131.83 85.71 Z"/>
+  </g>
+</svg>

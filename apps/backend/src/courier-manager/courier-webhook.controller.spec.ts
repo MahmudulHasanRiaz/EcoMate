@@ -29,7 +29,7 @@ describe('CourierWebhookController — Diagnostics', () => {
 
     prisma = {
       courierCredentials: {
-        findUnique: jest.fn(),
+        findFirst: jest.fn(),
       },
     };
 
@@ -82,7 +82,7 @@ describe('CourierWebhookController — Diagnostics', () => {
 
   describe('Steadfast — HMAC auth diagnostics (Task 4)', () => {
     it('records AUTH_FAILED when no X-Signature header (Bearer alone is not a fallback)', async () => {
-      prisma.courierCredentials.findUnique.mockResolvedValue({ webhookSecret: STEADFAST_TOKEN });
+      prisma.courierCredentials.findFirst.mockResolvedValue({ webhookSecret: STEADFAST_TOKEN });
 
       await expect(
         controller.steadfast(
@@ -101,7 +101,7 @@ describe('CourierWebhookController — Diagnostics', () => {
     });
 
     it('records AUTH_FAILED when HMAC does not match', async () => {
-      prisma.courierCredentials.findUnique.mockResolvedValue({ webhookSecret: STEADFAST_TOKEN });
+      prisma.courierCredentials.findFirst.mockResolvedValue({ webhookSecret: STEADFAST_TOKEN });
 
       await expect(
         controller.steadfast(
@@ -121,7 +121,7 @@ describe('CourierWebhookController — Diagnostics', () => {
     });
 
     it('records SUCCESS with correlation ID on valid HMAC webhook', async () => {
-      prisma.courierCredentials.findUnique.mockResolvedValue({ webhookSecret: STEADFAST_TOKEN });
+      prisma.courierCredentials.findFirst.mockResolvedValue({ webhookSecret: STEADFAST_TOKEN });
       const rawBody = '{"status":"delivered","consignment_id":12345}';
 
       await controller.steadfast(
@@ -142,7 +142,7 @@ describe('CourierWebhookController — Diagnostics', () => {
     });
 
     it('records PROCESSING_ERROR when handler throws a transient error', async () => {
-      prisma.courierCredentials.findUnique.mockResolvedValue({ webhookSecret: STEADFAST_TOKEN });
+      prisma.courierCredentials.findFirst.mockResolvedValue({ webhookSecret: STEADFAST_TOKEN });
       webhookSvc.handleSteadfast.mockRejectedValue(new Error('DB connection lost'));
       const rawBody = '{"consignment_id":"CG-1"}';
 
@@ -164,7 +164,7 @@ describe('CourierWebhookController — Diagnostics', () => {
     });
 
     it('never stores raw token in authResult', async () => {
-      prisma.courierCredentials.findUnique.mockResolvedValue({ webhookSecret: 'super-secret-token-123' });
+      prisma.courierCredentials.findFirst.mockResolvedValue({ webhookSecret: 'super-secret-token-123' });
       const rawBody = '{"consignment_id":"CG-1"}';
 
       await controller.steadfast(
@@ -187,21 +187,21 @@ describe('CourierWebhookController — Diagnostics', () => {
       }
     });
 
-    it('accepts with a recorded warning when no token is configured', async () => {
-      prisma.courierCredentials.findUnique.mockResolvedValue(null);
+    it('FAIL CLOSED: rejects 401 when no token is configured', async () => {
+      prisma.courierCredentials.findFirst.mockResolvedValue(null);
 
-      const result = await controller.steadfast(
-        { consignment_id: 'CG-1' },
-        steadfastReq({}),
-      );
+      await expect(
+        controller.steadfast({ consignment_id: 'CG-1' }, steadfastReq({})),
+      ).rejects.toThrow(UnauthorizedException);
 
-      expect(result).toEqual({ status: 'success', message: 'ok' });
-      expect(webhookSvc.handleSteadfast).toHaveBeenCalled();
+      expect(webhookSvc.handleSteadfast).not.toHaveBeenCalled();
       expect(attemptSvc.completeAttempt).toHaveBeenCalledWith(
         'att-1',
         expect.objectContaining({
-          outcome: 'SUCCESS',
-          authResult: expect.stringMatching(/not configured/i),
+          outcome: 'AUTH_FAILED',
+          failureStage: 'AUTH',
+          responseStatus: 401,
+          authResult: expect.stringMatching(/not configured.*fail closed/i),
         }),
       );
     });
@@ -230,7 +230,7 @@ describe('CourierWebhookController — Diagnostics', () => {
 
   describe('Pathao — signature + integration-secret response header', () => {
     it('accepts the merchant-registered webhook secret as the inbound signature', async () => {
-      prisma.courierCredentials.findUnique.mockResolvedValue({
+      prisma.courierCredentials.findFirst.mockResolvedValue({
         webhookSecret: 'registered-secret-V',
         pathaoIntegrationSecret: 'f3992ecc-59da-4cbe-a049-a13da2018d51',
       });
@@ -249,7 +249,7 @@ describe('CourierWebhookController — Diagnostics', () => {
     });
 
     it('does NOT accept the public integration constant as the inbound signature (anti-forgery)', async () => {
-      prisma.courierCredentials.findUnique.mockResolvedValue({
+      prisma.courierCredentials.findFirst.mockResolvedValue({
         webhookSecret: 'registered-secret-V',
         pathaoIntegrationSecret: 'f3992ecc-59da-4cbe-a049-a13da2018d51',
       });
@@ -272,31 +272,34 @@ describe('CourierWebhookController — Diagnostics', () => {
       );
     });
 
-    it('accepts with a recorded warning when the registered secret is missing (Task 4: never silent)', async () => {
-      prisma.courierCredentials.findUnique.mockResolvedValue({
+    it('FAIL CLOSED: rejects 401, no echo, when the registered secret is missing', async () => {
+      prisma.courierCredentials.findFirst.mockResolvedValue({
         webhookSecret: null,
         pathaoIntegrationSecret: 'f3992ecc-59da-4cbe-a049-a13da2018d51',
       });
 
-      const result = await controller.pathao(
-        { event: 'order.delivered' },
-        makeReq({ 'x-pathao-signature': 'anything' }),
-        makeRes(),
-      );
+      const res = makeRes();
+      await expect(
+        controller.pathao(
+          { event: 'order.delivered' },
+          makeReq({ 'x-pathao-signature': 'anything' }),
+          res,
+        ),
+      ).rejects.toThrow(UnauthorizedException);
 
-      expect(result).toEqual({ status: 'success', message: 'ok' });
-      expect(webhookSvc.handlePathao).toHaveBeenCalled();
+      expect(webhookSvc.handlePathao).not.toHaveBeenCalled();
+      expect(res.header).not.toHaveBeenCalled();
       expect(attemptSvc.completeAttempt).toHaveBeenCalledWith(
         'att-1',
         expect.objectContaining({
-          outcome: 'SUCCESS',
-          authResult: expect.stringMatching(/not configured/i),
+          outcome: 'AUTH_FAILED',
+          authResult: expect.stringMatching(/not configured.*fail closed/i),
         }),
       );
     });
 
     it('echoes the stored integration secret in the required response header', async () => {
-      prisma.courierCredentials.findUnique.mockResolvedValue({
+      prisma.courierCredentials.findFirst.mockResolvedValue({
         webhookSecret: 'wh-secret',
         pathaoIntegrationSecret: 'f3992ecc-59da-4cbe-a049-a13da2018d51',
       });
@@ -316,7 +319,7 @@ describe('CourierWebhookController — Diagnostics', () => {
     });
 
     it('echoes the built-in constant when no integration secret is stored', async () => {
-      prisma.courierCredentials.findUnique.mockResolvedValue({
+      prisma.courierCredentials.findFirst.mockResolvedValue({
         webhookSecret: 'wh-secret',
         pathaoIntegrationSecret: null,
       });
@@ -334,32 +337,60 @@ describe('CourierWebhookController — Diagnostics', () => {
       );
     });
 
-    it('accepts with a recorded warning when neither secret is configured', async () => {
-      prisma.courierCredentials.findUnique.mockResolvedValue({
+    it('FAIL CLOSED: rejects 401 when neither secret is configured', async () => {
+      prisma.courierCredentials.findFirst.mockResolvedValue({
         webhookSecret: null,
         pathaoIntegrationSecret: null,
       });
 
-      const result = await controller.pathao(
-        { event: 'order.delivered' },
-        makeReq({ 'x-pathao-signature': 'anything' }),
-        makeRes(),
-      );
+      const res = makeRes();
+      await expect(
+        controller.pathao(
+          { event: 'order.delivered' },
+          makeReq({ 'x-pathao-signature': 'anything' }),
+          res,
+        ),
+      ).rejects.toThrow(UnauthorizedException);
 
-      expect(result).toEqual({ status: 'success', message: 'ok' });
+      expect(webhookSvc.handlePathao).not.toHaveBeenCalled();
+      expect(res.header).not.toHaveBeenCalled();
       expect(attemptSvc.completeAttempt).toHaveBeenCalledWith(
         'att-1',
         expect.objectContaining({
-          outcome: 'SUCCESS',
-          authResult: expect.stringMatching(/not configured/i),
+          outcome: 'AUTH_FAILED',
+          authResult: expect.stringMatching(/not configured.*fail closed/i),
         }),
       );
+    });
+
+    it('FAIL CLOSED: RedX and Carrybee reject 401 when unconfigured', async () => {
+      prisma.courierCredentials.findFirst.mockResolvedValue(null);
+      delete process.env.REDX_WEBHOOK_SECRET;
+
+      await expect(
+        controller.redx(
+          { tracking_number: 'TN-1', status: 'delivered' },
+          makeReq({}),
+        ),
+      ).rejects.toThrow(UnauthorizedException);
+      expect(webhookSvc.handleRedx).not.toHaveBeenCalled();
+
+      const res = makeRes();
+      await expect(
+        controller.carrybee(
+          { event: 'order.delivered', consignment_id: 'CB-1' },
+          makeReq({ 'x-carrybee-webhook-signature': 'anything' }),
+          res,
+        ),
+      ).rejects.toThrow(UnauthorizedException);
+      expect(webhookSvc.handleCarrybee).not.toHaveBeenCalled();
+      expect(res.header).not.toHaveBeenCalled();
     });
   });
 
   describe('Correlation ID', () => {
     it('generates unique correlation ID per request', async () => {
-      prisma.courierCredentials.findUnique.mockResolvedValue({ webhookSecret: STEADFAST_TOKEN });
+      prisma.courierCredentials.findFirst.mockResolvedValue({ webhookSecret: STEADFAST_TOKEN });
       const rawBody = '{"consignment_id":"CG-1"}';
 
       await controller.steadfast(
@@ -372,11 +403,30 @@ describe('CourierWebhookController — Diagnostics', () => {
       expect(typeof startCall[2]).toBe('string');
       expect(startCall[2].length).toBeGreaterThan(0);
     });
+
+    it('preserves the inbound x-correlation-id (Go courier forward)', async () => {
+      prisma.courierCredentials.findFirst.mockResolvedValue({ webhookSecret: STEADFAST_TOKEN });
+      const rawBody = '{"consignment_id":"CG-2"}';
+
+      await controller.steadfast(
+        { consignment_id: 'CG-2' },
+        steadfastReq(
+          {
+            'x-signature': signSteadfast(rawBody),
+            'x-correlation-id': 'go-corr-123',
+          },
+          rawBody,
+        ),
+      );
+
+      const startCall = attemptSvc.startAttempt.mock.calls[0];
+      expect(startCall[2]).toBe('go-corr-123');
+    });
   });
 
   describe('Best-effort diagnostics', () => {
     it('diagnostic DB failure does not break webhook processing', async () => {
-      prisma.courierCredentials.findUnique.mockResolvedValue({ webhookSecret: STEADFAST_TOKEN });
+      prisma.courierCredentials.findFirst.mockResolvedValue({ webhookSecret: STEADFAST_TOKEN });
       attemptSvc.startAttempt.mockRejectedValue(new Error('DB down'));
       webhookSvc.handleSteadfast.mockResolvedValue({ status: 'success', message: 'ok' });
       const rawBody = '{"consignment_id":"CG-1"}';
@@ -392,7 +442,7 @@ describe('CourierWebhookController — Diagnostics', () => {
     });
 
     it('completeAttempt failure does not cause 500 when handler succeeds', async () => {
-      prisma.courierCredentials.findUnique.mockResolvedValue({ webhookSecret: STEADFAST_TOKEN });
+      prisma.courierCredentials.findFirst.mockResolvedValue({ webhookSecret: STEADFAST_TOKEN });
       attemptSvc.completeAttempt.mockRejectedValue(new Error('DB write failed'));
       const rawBody = '{"consignment_id":"CG-1"}';
 

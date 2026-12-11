@@ -107,9 +107,9 @@ describe('DevicesTab', () => {
     const { getByText } = await wrap(<DevicesTab />)
 
     await expect.element(getByText('Front Scanner')).toBeInTheDocument()
-    await expect.element(getByText('CONNECTED', { exact: true })).toBeInTheDocument()
+    await expect.element(getByText('Connected', { exact: true })).toBeInTheDocument()
     await expect.element(getByText('Back Door')).toBeInTheDocument()
-    await expect.element(getByText('DISCONNECTED', { exact: true })).toBeInTheDocument()
+    await expect.element(getByText('Disconnected', { exact: true })).toBeInTheDocument()
     await expect.element(getByText('192.168.1.50:4370')).toBeInTheDocument()
     await expect.element(getByText('Connection timed out')).toBeInTheDocument()
   })
@@ -160,7 +160,7 @@ describe('DevicesTab', () => {
     await expect.element(getByText('EMP-001 · John Doe')).toBeInTheDocument()
 
     await getByRole('combobox').click()
-    await getByRole('option', { name: /EMP-001 · John Doe/i }).click()
+    await getByRole('button', { name: /EMP-001 · John Doe/i }).click()
     await userEvent.fill(getByPlaceholder('Fingerprint enrolment ID'), 'ENROLL-99')
     await getByRole('button', { name: 'Add', exact: true }).click()
 

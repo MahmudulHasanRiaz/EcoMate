@@ -1,0 +1,75 @@
+{
+  "description": "Node @socket.io/redis-emitter msgpack frames (notepack.io). Go must decode these and produce a structurally identical frame for the same event (map key order may differ; decoded structure must not). The internal-note frame must target the admin room only.",
+  "frames": [
+    {
+      "name": "inbox.message",
+      "channel": "socket.io#/inbox#tenant:tenant-fixture-1:conversation:conv-fixture-1#",
+      "rooms": [
+        "tenant:tenant-fixture-1:conversation:conv-fixture-1"
+      ],
+      "event": {
+        "id": "evt-fixture-1",
+        "type": "inbox.message",
+        "tenantId": "tenant-fixture-1",
+        "conversationId": "conv-fixture-1",
+        "channel": "MESSENGER",
+        "message": {
+          "id": "msg-fixture-1",
+          "conversationId": "conv-fixture-1",
+          "direction": "INBOUND",
+          "body": "Synthetic fixture message",
+          "status": "RECEIVED",
+          "mediaStatus": "ACTIVE",
+          "mediaExpiredAt": null,
+          "senderUserId": null,
+          "senderName": "Synthetic Customer",
+          "senderRole": "customer",
+          "clientMessageId": null,
+          "replyToMessageId": null,
+          "quoted": null,
+          "attachment": null,
+          "catalog": null,
+          "catalogOrder": null,
+          "createdAt": "2026-12-08T00:00:00.000Z"
+        },
+        "at": "2026-12-08T00:00:01.000Z"
+      },
+      "frameBase64": "k6dlbWl0dGVyg6R0eXBlAqRkYXRhkq1pbmJveC5tZXNzYWdlh6JpZK1ldnQtZml4dHVyZS0xpHR5cGWtaW5ib3gubWVzc2FnZah0ZW5hbnRJZLB0ZW5hbnQtZml4dHVyZS0xrmNvbnZlcnNhdGlvbklkrmNvbnYtZml4dHVyZS0xp2NoYW5uZWypTUVTU0VOR0VSp21lc3NhZ2XeABGiaWStbXNnLWZpeHR1cmUtMa5jb252ZXJzYXRpb25JZK5jb252LWZpeHR1cmUtMalkaXJlY3Rpb26nSU5CT1VORKRib2R5uVN5bnRoZXRpYyBmaXh0dXJlIG1lc3NhZ2Wmc3RhdHVzqFJFQ0VJVkVEq21lZGlhU3RhdHVzpkFDVElWRa5tZWRpYUV4cGlyZWRBdMCsc2VuZGVyVXNlcklkwKpzZW5kZXJOYW1lslN5bnRoZXRpYyBDdXN0b21lcqpzZW5kZXJSb2xlqGN1c3RvbWVyr2NsaWVudE1lc3NhZ2VJZMCwcmVwbHlUb01lc3NhZ2VJZMCmcXVvdGVkwKphdHRhY2htZW50wKdjYXRhbG9nwKxjYXRhbG9nT3JkZXLAqWNyZWF0ZWRBdLgyMDI2LTEyLTA4VDAwOjAwOjAwLjAwMFqiYXS4MjAyNi0xMi0wOFQwMDowMDowMS4wMDBao25zcKYvaW5ib3iDpXJvb21zkdkzdGVuYW50OnRlbmFudC1maXh0dXJlLTE6Y29udmVyc2F0aW9uOmNvbnYtZml4dHVyZS0xpWZsYWdzgKZleGNlcHSQ"
+    },
+    {
+      "name": "inbox.message",
+      "channel": "socket.io#/inbox#tenant:tenant-fixture-1:admin#",
+      "rooms": [
+        "tenant:tenant-fixture-1:admin"
+      ],
+      "event": {
+        "id": "evt-fixture-2",
+        "type": "inbox.message",
+        "tenantId": "tenant-fixture-1",
+        "conversationId": "conv-fixture-1",
+        "channel": "MESSENGER",
+        "message": {
+          "id": "msg-fixture-2",
+          "conversationId": "conv-fixture-1",
+          "direction": "INTERNAL_NOTE",
+          "body": "Synthetic internal note",
+          "status": "RECORDED",
+          "mediaStatus": "ACTIVE",
+          "mediaExpiredAt": null,
+          "senderUserId": "user-fixture-1",
+          "senderName": "Synthetic Staff",
+          "senderRole": "staff",
+          "clientMessageId": null,
+          "replyToMessageId": null,
+          "quoted": null,
+          "attachment": null,
+          "catalog": null,
+          "catalogOrder": null,
+          "createdAt": "2026-12-08T00:00:00.000Z"
+        },
+        "at": "2026-12-08T00:00:02.000Z"
+      },
+      "frameBase64": "k6dlbWl0dGVyg6R0eXBlAqRkYXRhkq1pbmJveC5tZXNzYWdlh6JpZK1ldnQtZml4dHVyZS0ypHR5cGWtaW5ib3gubWVzc2FnZah0ZW5hbnRJZLB0ZW5hbnQtZml4dHVyZS0xrmNvbnZlcnNhdGlvbklkrmNvbnYtZml4dHVyZS0xp2NoYW5uZWypTUVTU0VOR0VSp21lc3NhZ2XeABGiaWStbXNnLWZpeHR1cmUtMq5jb252ZXJzYXRpb25JZK5jb252LWZpeHR1cmUtMalkaXJlY3Rpb26tSU5URVJOQUxfTk9URaRib2R5t1N5bnRoZXRpYyBpbnRlcm5hbCBub3RlpnN0YXR1c6hSRUNPUkRFRKttZWRpYVN0YXR1c6ZBQ1RJVkWubWVkaWFFeHBpcmVkQXTArHNlbmRlclVzZXJJZK51c2VyLWZpeHR1cmUtMapzZW5kZXJOYW1lr1N5bnRoZXRpYyBTdGFmZqpzZW5kZXJSb2xlpXN0YWZmr2NsaWVudE1lc3NhZ2VJZMCwcmVwbHlUb01lc3NhZ2VJZMCmcXVvdGVkwKphdHRhY2htZW50wKdjYXRhbG9nwKxjYXRhbG9nT3JkZXLAqWNyZWF0ZWRBdLgyMDI2LTEyLTA4VDAwOjAwOjAwLjAwMFqiYXS4MjAyNi0xMi0wOFQwMDowMDowMi4wMDBao25zcKYvaW5ib3iDpXJvb21zkb10ZW5hbnQ6dGVuYW50LWZpeHR1cmUtMTphZG1pbqVmbGFnc4CmZXhjZXB0kA=="
+    }
+  ]
+}

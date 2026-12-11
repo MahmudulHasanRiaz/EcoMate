@@ -1,5 +1,6 @@
 import { useState, useEffect } from 'react'
-import { Loader2, RotateCcw, Plus, AlertCircle } from 'lucide-react'
+import { RotateCcw, Plus, AlertCircle } from 'lucide-react'
+import { EcoMateLoader } from '@/assets/ecomate-loader'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card'
@@ -15,6 +16,7 @@ import { Label } from '@/components/ui/label'
 import { Textarea } from '@/components/ui/textarea'
 import { Table, TableHeader, TableRow, TableHead, TableBody, TableCell } from '@/components/ui/table'
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select'
+import { SearchableSelect } from '@/components/ui/searchable-select'
 import { DatePicker } from '@/components/date-picker'
 import { useQuery } from '@tanstack/react-query'
 import { employeesApi, type EmployeeResponse } from '@/features/employees/api'
@@ -46,7 +48,7 @@ function AdjustmentsDialog({ open, onOpenChange }: { open: boolean; onOpenChange
   const [dayMissing, setDayMissing] = useState(false)
 
   const dateKey = date ? toDateKey(date) : undefined
-  const { data: employees } = useQuery({
+  const { data: employees, isLoading: employeesLoading } = useQuery({
     queryKey: ['employees', 'attendance-adjustment-picker'],
     queryFn: () => employeesApi.list({ page: 1, perPage: 100 }).then((r) => r.data.data),
   })
@@ -120,16 +122,18 @@ function AdjustmentsDialog({ open, onOpenChange }: { open: boolean; onOpenChange
           <div className='grid grid-cols-2 gap-3'>
             <div className='grid gap-2'>
               <Label>Employee</Label>
-              <Select value={employeeId} onValueChange={setEmployeeId}>
-                <SelectTrigger><SelectValue placeholder='Select employee' /></SelectTrigger>
-                <SelectContent>
-                  {(employees || []).map((e: EmployeeResponse) => (
-                    <SelectItem key={e.id} value={e.id}>
-                      {e.employeeId} · {e.betterAuthUser?.name || '—'}
-                    </SelectItem>
-                  ))}
-                </SelectContent>
-              </Select>
+              <SearchableSelect
+                value={employeeId || undefined}
+                onChange={(v) => setEmployeeId(v || '')}
+                options={(employees || []).map((e: EmployeeResponse) => ({
+                  id: e.id,
+                  label: `${e.employeeId} · ${e.betterAuthUser?.name || '—'}`,
+                }))}
+                placeholder='Select employee'
+                searchPlaceholder='Search employees…'
+                emptyMessage='No employees found'
+                loading={employeesLoading}
+              />
             </div>
             <div className='grid gap-2'>
               <Label>Date</Label>
@@ -218,7 +222,7 @@ function AdjustmentsDialog({ open, onOpenChange }: { open: boolean; onOpenChange
         <DialogFooter>
           <Button variant='outline' onClick={() => onOpenChange(false)}>Cancel</Button>
           <Button onClick={handleSubmit} disabled={pending}>
-            {pending && <Loader2 className='h-4 w-4 animate-spin mr-1' />}
+            {pending && <EcoMateLoader size='sm' className='mr-1 text-white dark:text-white' />}
             Save Adjustment
           </Button>
         </DialogFooter>
@@ -234,7 +238,7 @@ export function AdjustmentsTab() {
 
   const { data, isLoading, isError, refetch } = useAdjustmentsQuery(employeeId, page)
 
-  const { data: employees } = useQuery({
+  const { data: employees, isLoading: employeesLoading } = useQuery({
     queryKey: ['employees', 'attendance-adjustments-filter'],
     queryFn: () => employeesApi.list({ page: 1, perPage: 100 }).then((r) => r.data.data),
   })
@@ -260,22 +264,26 @@ export function AdjustmentsTab() {
       <CardContent className='grid gap-4'>
         <div className='grid gap-3 sm:max-w-xs'>
           <Label>Employee (optional)</Label>
-          <Select value={employeeId || 'all'} onValueChange={(v) => { setEmployeeId(v === 'all' ? '' : v); setPage(1) }}>
-            <SelectTrigger><SelectValue placeholder='All employees' /></SelectTrigger>
-            <SelectContent>
-              <SelectItem value='all'>All employees</SelectItem>
-              {(employees || []).map((e: EmployeeResponse) => (
-                <SelectItem key={e.id} value={e.id}>
-                  {e.employeeId} · {e.betterAuthUser?.name || '—'}
-                </SelectItem>
-              ))}
-            </SelectContent>
-          </Select>
+          <SearchableSelect
+            value={employeeId || 'all'}
+            onChange={(v) => { setEmployeeId(v === 'all' || v === '' ? '' : v); setPage(1) }}
+            options={[
+              { id: 'all', label: 'All employees' },
+              ...(employees || []).map((e: EmployeeResponse) => ({
+                id: e.id,
+                label: `${e.employeeId} · ${e.betterAuthUser?.name || '—'}`,
+              })),
+            ]}
+            placeholder='All employees'
+            searchPlaceholder='Search employees…'
+            emptyMessage='No employees found'
+            loading={employeesLoading}
+          />
         </div>
 
         {isLoading ? (
           <div className='flex justify-center py-8'>
-            <Loader2 className='animate-spin h-6 w-6 text-muted-foreground' />
+            <EcoMateLoader size='md' />
           </div>
         ) : isError ? (
           <div className='flex flex-col items-center gap-3 py-10 text-center'>

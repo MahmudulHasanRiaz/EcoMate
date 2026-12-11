@@ -133,7 +133,8 @@ describe('AttendancePage', () => {
     await userEvent.click(getByRole('tab', { name: 'Devices' }))
 
     await expect.element(getByText('Main Scanner')).toBeInTheDocument()
-    await expect.element(getByText('IDLE')).toBeInTheDocument()
+    // Sync status renders the human label, not the raw code.
+    await expect.element(getByText('Idle')).toBeInTheDocument()
   })
 
   it('shows the permission gate instead of devices when permission is missing', async () => {

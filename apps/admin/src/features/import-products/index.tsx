@@ -1,7 +1,8 @@
 import { useState, useRef, useEffect } from 'react'
 import { useMutation } from '@tanstack/react-query'
 import { toast } from 'sonner'
-import { Upload, FileText, Loader2, CheckCircle, XCircle, AlertTriangle, Download, ChevronDown, ChevronUp } from 'lucide-react'
+import { Upload, FileText, CheckCircle, XCircle, AlertTriangle, Download, ChevronDown, ChevronUp } from 'lucide-react'
+import { EcoMateLoader } from '@/assets/ecomate-loader'
 import { importApi, type ImportResult, type ImportError, type ImportJobStatus } from './api'
 import { Header } from '@/components/layout/header'
 import { Main } from '@/components/layout/main'
@@ -121,9 +122,9 @@ export function ImportProducts() {
   }
 
   const StatCard = ({ label, value, icon, variant }: { label: string; value: number; icon: React.ReactNode; variant?: 'success' | 'danger' | 'warning' | 'info' }) => (
-    <Card className={variant === 'success' ? 'border-emerald-200 bg-emerald-50/50' : variant === 'danger' ? 'border-red-200 bg-red-50/50' : variant === 'warning' ? 'border-amber-200 bg-amber-50/50' : ''}>
+    <Card className={variant === 'success' ? 'border-success-border bg-success-soft' : variant === 'danger' ? 'border-danger-border bg-danger-soft' : variant === 'warning' ? 'border-warning-border bg-warning-soft' : ''}>
       <CardContent className='p-4 flex items-center gap-3'>
-        <div className={`shrink-0 ${variant === 'success' ? 'text-emerald-600' : variant === 'danger' ? 'text-red-600' : variant === 'warning' ? 'text-amber-600' : 'text-blue-600'}`}>
+        <div className={`shrink-0 ${variant === 'success' ? 'text-success' : variant === 'danger' ? 'text-danger' : variant === 'warning' ? 'text-warning' : 'text-blue-600'}`}>
           {icon}
         </div>
         <div>
@@ -240,7 +241,7 @@ export function ImportProducts() {
                 size='lg'
               >
                 {isImportRunning ? (
-                  <Loader2 className='h-4 w-4 mr-2 animate-spin' />
+                  <EcoMateLoader size="sm" className="mr-2 text-white dark:text-white" />
                 ) : (
                   <Upload className='h-4 w-4 mr-2' />
                 )}
@@ -253,7 +254,7 @@ export function ImportProducts() {
         {isImportRunning && (
           <Card className="border-blue-200 bg-blue-50/20">
             <CardContent className='p-8 flex flex-col items-center gap-4'>
-              <Loader2 className='h-8 w-8 animate-spin text-primary' />
+              <EcoMateLoader size="lg" />
               <div className="w-full text-center">
                 <p className='font-semibold text-blue-900'>
                   {uploadMut.isPending
@@ -261,7 +262,7 @@ export function ImportProducts() {
                     : `Importing products... (${activeJob?.progress.processed ?? 0} / ${activeJob?.progress.total ?? 0})`}
                 </p>
                 {activeJob && activeJob.progress.total > 0 && (
-                  <div className="mt-3 w-full bg-slate-200 rounded-full h-2.5 overflow-hidden max-w-md mx-auto">
+                  <div className="mt-3 w-full bg-muted rounded-full h-2.5 overflow-hidden max-w-md mx-auto">
                     <div
                       className="bg-blue-600 h-2.5 rounded-full transition-all duration-300"
                       style={{
@@ -289,7 +290,7 @@ export function ImportProducts() {
             <Card>
               <CardHeader>
                 <CardTitle className='flex items-center gap-2'>
-                  <CheckCircle className='h-5 w-5 text-emerald-600' />
+                  <CheckCircle className='h-5 w-5 text-success' />
                   Import Summary
                 </CardTitle>
               </CardHeader>
@@ -321,7 +322,7 @@ export function ImportProducts() {
               <Card>
                 <CardHeader className='cursor-pointer' onClick={() => setShowErrors(!showErrors)}>
                   <CardTitle className='flex items-center gap-2 text-base'>
-                    <AlertTriangle className='h-5 w-5 text-amber-600' />
+                    <AlertTriangle className='h-5 w-5 text-warning' />
                     Error Log ({result.errors.length})
                     <span className='ml-auto'>
                       {showErrors ? <ChevronUp className='h-4 w-4' /> : <ChevronDown className='h-4 w-4' />}

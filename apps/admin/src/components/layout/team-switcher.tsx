@@ -1,6 +1,6 @@
 'use client'
 
-import { ChevronsUpDown, Check, Package, ShieldCheck, Users, Boxes, type LucideIcon } from 'lucide-react'
+import { Check, ChevronsUpDown, Package, ShieldCheck, Users, Boxes, MessagesSquare, type LucideIcon } from 'lucide-react'
 import { useNavigate } from '@tanstack/react-router'
 import {
   DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuLabel,
@@ -10,7 +10,7 @@ import { SidebarMenu, SidebarMenuButton, SidebarMenuItem, useSidebar } from '@/c
 import { usePanel, type PanelType } from '@/context/panel-provider'
 import { usePermission } from '@/lib/permissions'
 import { useAuthStore } from '@/stores/auth-store'
-import { useLicenseStore } from '@/stores/license-store'
+import { useEntitlementsStore } from '@/stores/entitlements-store'
 
 type Team = {
   name: string
@@ -22,23 +22,41 @@ type Team = {
 }
 
 export function TeamSwitcher() {
-  const { isMobile } = useSidebar()
+  const { isMobile, setOpenMobile } = useSidebar()
   const { activePanel, setActivePanel } = usePanel()
   const role = useAuthStore(s => s.auth.user?.role || 'admin')
   const canViewHr = usePermission('view_hr')
-  const hasFeature = useLicenseStore(s => s.hasFeature)
+  const canViewInbox = usePermission('view_inbox')
+  // Select the feature LIST (not the stable hasFeature fn) so the
+  // switcher re-renders when entitlements land / change tenant.
+  const hasFeature = useEntitlementsStore(s => s.hasFeature)
   const navigate = useNavigate()
 
-  // Both halves are required: the licence gates the HR panel, the permission
-  // gates the data inside it.
+  // Both halves are required for EVERYONE (admins included): the
+  // licence gates the HR panel, the role/permission gates the data
+  // inside it. Admin role alone used to bypass the admin_hr licence.
   const canAccessHr =
-    role === 'superadmin' || role === 'admin' || (hasFeature('admin_hr') && canViewHr)
+    hasFeature('admin_hr') &&
+    (role === 'superadmin' || role === 'admin' || canViewHr)
+
+  // Unified Inbox is an add-on: the licence is required for everyone
+  // (admins included), plus admin/superadmin role or view_inbox.
+  const canAccessInbox =
+    hasFeature('admin_unified_inbox') &&
+    (role === 'superadmin' || role === 'admin' || canViewInbox)
+
+  // Packing is licence-gated too (admin_packing) — role alone used to
+  // show the workspace to admins on plans without it.
+  const canAccessPacking =
+    hasFeature('admin_packing') &&
+    (role === 'superadmin' || role === 'admin' || role === 'packing_assistant')
 
   const allTeams: Team[] = [
     { name: 'Operational', key: 'operational', plan: 'Orders & Catalog', route: '/op', visible: true, logo: Package },
     { name: 'Admin', key: 'monitoring', plan: 'Settings & Overview', route: '/mon', visible: role === 'superadmin' || role === 'admin', logo: ShieldCheck },
     { name: 'HR Management', key: 'hr', plan: 'People & Payroll', route: '/hr/overview', visible: canAccessHr, logo: Users },
-    { name: 'Packing Workspace', key: 'packing', plan: 'Order Packing Workspace', route: '/op/packing', visible: role === 'superadmin' || role === 'admin', logo: Boxes },
+    { name: 'Unified Inbox', key: 'inbox', plan: 'Messenger · WhatsApp · More', route: '/inbox', visible: canAccessInbox, logo: MessagesSquare },
+    { name: 'Packing Workspace', key: 'packing', plan: 'Order Packing Workspace', route: '/op/packing', visible: canAccessPacking, logo: Boxes },
   ]
   const teams = allTeams.filter(t => t.visible)
 
@@ -51,26 +69,31 @@ export function TeamSwitcher() {
           <DropdownMenuTrigger asChild>
             <SidebarMenuButton
               size="default"
-              className="w-full h-9 gap-2 rounded-md border border-border/60 bg-background/80 hover:bg-surface-raised px-2 py-1 text-left transition-all duration-150 data-[state=open]:bg-surface-raised shadow-2xs"
+              aria-label="Switch workspace"
+              title="Switch workspace"
+              className="group h-auto min-h-9 w-full gap-2 rounded-md border border-border/60 bg-background/80 hover:bg-surface-raised px-2 py-1 text-left transition-all duration-150 data-[state=open]:bg-surface-raised shadow-2xs group-data-[collapsible=icon]:justify-center group-data-[collapsible=icon]:px-1"
             >
               <span className="flex size-6 shrink-0 items-center justify-center rounded-md bg-primary-soft text-primary-ink">
                 <active.logo className="size-3.5" />
               </span>
-              <span className="grid min-w-0 flex-1 text-start leading-tight">
-                <span className="truncate text-[12px] font-semibold text-ink">{active.name}</span>
-                <span className="truncate text-[10px] font-medium text-ink-muted">{active.plan}</span>
+              {/* No truncation on the top switcher (spec §4): long panel
+                  names wrap instead of clipping behind an ellipsis. */}
+              <span className="grid min-w-0 flex-1 text-start leading-tight group-data-[collapsible=icon]:hidden">
+                <span className="whitespace-normal break-words text-[12px] font-semibold text-ink">{active.name}</span>
+                <span className="whitespace-normal break-words text-[10px] font-medium text-ink-muted">{active.plan}</span>
               </span>
-              <ChevronsUpDown className="size-3 shrink-0 text-ink-muted/70" />
+              <ChevronsUpDown className="size-3.5 shrink-0 text-ink-muted/70 group-data-[collapsible=icon]:hidden" aria-hidden />
             </SidebarMenuButton>
           </DropdownMenuTrigger>
           <DropdownMenuContent
-            className="w-(--radix-dropdown-menu-trigger-width) min-w-[220px] rounded-lg border-border/60 p-1 shadow-pop"
+            className="w-[min(260px,calc(100vw-16px))] rounded-[6px] border-border/60 p-1 shadow-pop"
             align="start"
             side={isMobile ? 'bottom' : 'right'}
             sideOffset={4}
+            collisionPadding={8}
           >
             <DropdownMenuLabel className="px-2.5 py-1.5 text-[10px] font-semibold uppercase tracking-wider text-ink-muted">
-              Switch Panel
+              Switch workspace
             </DropdownMenuLabel>
             <div className="space-y-0.5">
               {teams.map((team) => {
@@ -80,6 +103,7 @@ export function TeamSwitcher() {
                     key={team.key}
                     onClick={() => {
                       setActivePanel(team.key as PanelType)
+                      setOpenMobile(false)
                       navigate({ to: team.route })
                     }}
                     className={`flex items-center gap-2.5 rounded-md px-2 py-1.5 text-xs font-medium transition-colors ${

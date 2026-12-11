@@ -68,6 +68,16 @@ describe('expectedCod — derived due (D-C actuals-only ledger)', () => {
     expect(r.value).toBe(300);
   });
 
+  it('is 0 for a row-less PAID COD order (paymentStatus PAID, no rows)', () => {
+    const r = expectedCod({
+      ...base,
+      paymentOptionType: 'CASH_ON_DELIVERY',
+      paymentStatus: 'PAID',
+    });
+    expect(r.value).toBe(0);
+    expect(r.source).not.toBe('order_total_fallback');
+  });
+
   it('is Order.total when no payment row exists yet', () => {
     const r = expectedCod({ ...base, paymentOptionType: 'CASH_ON_DELIVERY' });
     expect(r.value).toBe(1000);
@@ -121,6 +131,11 @@ describe('derivedDue (shared helper)', () => {
       derivedDue(1000, [{ amount: 800, status: 'PAID', appliedCreditAmount: 200 }]),
     ).toBe(0);
     expect(derivedDue(1000, [{ amount: 1500, status: 'PAID' }])).toBe(0);
+  });
+
+  it('row-less PAID derivedDue is 0; partial row keeps the formula', () => {
+    expect(derivedDue(1000, [], 'PAID')).toBe(0);
+    expect(derivedDue(1000, [{ amount: 400, status: 'PAID' }], 'PAID')).toBe(600);
   });
 });
 
@@ -228,6 +243,25 @@ describe('matcher (§9) — index-driven, no per-row query', () => {
     expect(r.matchMethod).toBe('NONE');
     expect(r.orderId).toBeUndefined();
     expect(r.matchContext.attemptedOrder).toEqual(['consignmentId', 'displayId']);
+  });
+
+  it('carries the booking account from the matched dispatch (multi-account)', () => {
+    const withAccount = emptyIndexes();
+    withAccount.dispatchByConsignment.set(norm('DF-ACC'), {
+      id: 'd9',
+      orderId: 'o9',
+      credentialSetId: 'set-2',
+    });
+    const r = matchRow({ rowNumber: 8, consignmentId: 'DF-ACC' }, ['consignmentId'], withAccount);
+    expect(r.credentialSetId).toBe('set-2');
+    expect(r.matchContext.credentialSetId).toBe('set-2');
+  });
+
+  it('legacy dispatch / order fallback stays untagged (null = default account)', () => {
+    const legacy = matchRow({ rowNumber: 9, consignmentId: 'DF2409ABC' }, ['consignmentId'], idx);
+    expect(legacy.credentialSetId).toBeNull();
+    const byOrder = matchRow({ rowNumber: 10, displayId: 'ORD-1' }, ['displayId'], idx);
+    expect(byOrder.credentialSetId).toBeUndefined();
   });
 
   it('is case-insensitive and trims identifiers', () => {

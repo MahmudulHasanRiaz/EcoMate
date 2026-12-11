@@ -20,6 +20,7 @@ function makeFake(opts: {
   const orders: any[] = [];
   const orderItems: any[] = [];
   const refunds: any[] = [];
+  const locks: string[] = [];
   let counter = 0;
 
   const statuses = [
@@ -28,6 +29,11 @@ function makeFake(opts: {
   ];
 
   const tx = {
+    // Row lock on the original order (double-credit guard) — recorded.
+    $queryRawUnsafe: async (_sql: string, id: string) => {
+      locks.push(id);
+      return [{ id }];
+    },
     // appendOrderTimeline writes via $executeRaw; the fake records the append
     // so tests can assert the timeline without a real JSONB column.
     $executeRaw: async (parts: TemplateStringsArray | any, ...vals: any[]) => {
@@ -52,7 +58,7 @@ function makeFake(opts: {
         orders.push(created);
         return created;
       },
-      findUnique: async ({ where }: any) => orders.find((o) => o.id === where.id) ?? null,
+      findFirst: async ({ where }: any) => orders.find((o) => o.id === where.id) ?? null,
       update: async ({ where, data }: any) => {
         // The ORIGINAL lives outside the created-exchange array, so look in
         // both — the service updates the exchange AND the original in one tx.
@@ -74,7 +80,7 @@ function makeFake(opts: {
           .reduce((s, o) => s + Number(o.exchangedCreditAmount), 0);
         return { _sum: { exchangedCreditAmount: sum } };
       },
-      findFirst: async ({ where }: any) =>
+      findUnique: async ({ where }: any) =>
         orderItems.find((i) => i.orderId === where.orderId) ?? null,
     },
     orderItem: {
@@ -87,7 +93,7 @@ function makeFake(opts: {
         orderItems.find((i) => i.orderId === where.orderId) ?? null,
     },
     orderStatus: {
-      findUnique: async ({ where }: any) =>
+      findFirst: async ({ where }: any) =>
         statuses.find((s) => s.name === where.name) ?? null,
     },
     payment: {
@@ -103,6 +109,18 @@ function makeFake(opts: {
         return created;
       },
       findMany: async () => [],
+      aggregate: async ({ where }: any) => ({
+        _sum: {
+          amount: refunds
+            .filter(
+              (r) =>
+                r.orderId === where.orderId &&
+                r.exchangeOrderId != null &&
+                where.status.in.includes(r.status),
+            )
+            .reduce((sum, r) => sum + Number(r.amount), 0),
+        },
+      }),
     },
     orderCounter: {
       upsert: async ({ create }: any) => ({ date: create.date, seq: create.seq }),
@@ -114,17 +132,15 @@ function makeFake(opts: {
     $transaction: async (cb: any) => cb(tx),
     order: {
       ...tx.order,
-      findUnique: async ({ where, select }: any) => {
+      findFirst: async ({ where, select }: any) => {
         if (where.id === opts.order.id) return opts.order;
-        return tx.order.findUnique({ where, select });
+        return tx.order.findFirst({ where, select });
       },
     },
-    refund: {
-      findMany: async () => [],
-    },
+    refund: tx.refund,
   };
 
-  return { prisma, store: { orders, orderItems, refunds } };
+  return { prisma, store: { orders, orderItems, refunds, locks } };
 }
 
 function makeOrder(over: any = {}) {
@@ -264,9 +280,12 @@ describe('ExchangeService — settlement (§4)', () => {
     expect(Number(store.refunds[0].amount)).toBe(400);
   });
 
-  it('refunds only what the SECOND exchange left unused when siblings exist', async () => {
-    // Original paid 1000. Exchange #1 (600) consumes 600, leaving 400.
-    // Exchange #2 (100) consumes 100 of that 400 and refunds the remaining 300.
+  it('never re-credits money a sibling exchange already refunded', async () => {
+    // Original paid 1000. Exchange #1 (600) consumes 600 credit and
+    // refunds the unused 400 — the full 1000 is now accounted for.
+    // Exchange #2 (100) therefore has NO credit left: it is fully due,
+    // and no second refund is raised. (The old arithmetic read
+    // available = 1000 - 600 = 400 again and paid the 400 out twice.)
     const { service, store } = await setup({ paidAmount: 1000 });
     await service.createFromOrder(
       'order-1',
@@ -279,18 +298,15 @@ describe('ExchangeService — settlement (§4)', () => {
       actor,
     );
 
-    expect(second.settlement.availableCredit).toBe(400);
-    expect(second.settlement.creditApplied).toBe(100);
-    expect(second.settlement.status).toBe('SETTLED_REFUND');
-    expect(second.settlement.delta).toBe(300);
-    // BOTH exchanges refund their own unused credit, and the amounts are
-    // distinct — 400 from the first, 300 from the second, each carrying its
-    // own exchangeOrderId so neither can be mistaken for the other.
-    expect(store.refunds).toHaveLength(2);
+    expect(second.settlement.availableCredit).toBe(0);
+    expect(second.settlement.creditApplied).toBe(0);
+    expect(second.settlement.status).toBe('SETTLED_DUE');
+    expect(second.settlement.delta).toBe(100);
+    expect(store.refunds).toHaveLength(1);
     expect(Number(store.refunds[0].amount)).toBe(400);
-    expect(Number(store.refunds[1].amount)).toBe(300);
-    expect(store.refunds[0].exchangeOrderId).toBe(store.orders[0].id);
-    expect(store.refunds[1].exchangeOrderId).toBe(store.orders[1].id);
+    // Both creations took the original-order row lock (atomic guard
+    // serialising concurrent exchanges on the same original).
+    expect(store.locks).toEqual(['order-1', 'order-1']);
   });
 
   it('refunds the WHOLE paid amount for an unpaid original with no credit', async () => {
@@ -314,7 +330,7 @@ describe('ExchangeService — settlement (§4)', () => {
       { items: [{ productId: 'prod-1', quantity: 1, price: 600 }] },
       actor,
     );
-    // First exchange consumed 600 of the 1000 paid.
+    // First exchange consumed 600 of the 1000 paid and refunded 400.
     expect(store.orders[0].exchangedCreditAmount).toBe(600);
 
     const res2 = await service.createFromOrder(
@@ -322,12 +338,12 @@ describe('ExchangeService — settlement (§4)', () => {
       { items: [{ productId: 'prod-1', quantity: 1, price: 300 }] },
       actor,
     );
-    // Only 400 credit remained, so the 300 bill is covered and the leftover
-    // 100 goes back — the second exchange cannot touch the first's 600.
-    expect(res2.settlement.availableCredit).toBe(400);
-    expect(res2.settlement.creditApplied).toBe(300);
-    expect(res2.settlement.status).toBe('SETTLED_REFUND');
-    expect(res2.settlement.delta).toBe(100);
+    // Nothing remains: credit 600 + refund 400 already returned the
+    // whole paid amount, so the 300 bill is fully due.
+    expect(res2.settlement.availableCredit).toBe(0);
+    expect(res2.settlement.creditApplied).toBe(0);
+    expect(res2.settlement.status).toBe('SETTLED_DUE');
+    expect(res2.settlement.delta).toBe(300);
   });
 });
 
@@ -516,7 +532,7 @@ describe('ExchangeService — displayId minting (counter split P1.4)', () => {
     const { year, month, day } = dhakaDateParts();
     const dateStr = `${String(year).slice(2)}${String(month).padStart(2, '0')}${String(day).padStart(2, '0')}`;
     expect(upsert).toHaveBeenCalledWith({
-      where: { date_family: { date: dateStr, family: 'Ex' } },
+      where: { tenantId_date_family: expect.objectContaining({ date: dateStr, family: 'Ex' }) },
       create: { date: dateStr, family: 'Ex', seq: 1 },
       update: { seq: { increment: 1 } },
     });

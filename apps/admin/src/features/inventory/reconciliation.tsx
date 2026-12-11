@@ -24,11 +24,11 @@ import {
   ChevronDown,
   ChevronUp,
   Info,
-  Loader2,
   ShieldAlert,
   Wrench,
   XCircle,
 } from 'lucide-react'
+import { EcoMateLoader } from '@/assets/ecomate-loader'
 import { useAuthStore } from '@/stores/auth-store'
 import { ReconVerdictBanner } from './components/recon-verdict-banner'
 import { ReconDetailsSheet } from './components/recon-details-sheet'
@@ -341,7 +341,7 @@ export function Reconciliation() {
                 disabled={oneClickBusy || flowStep === 'preview'}
               >
                 {flowStep === 'checking' ? (
-                  <Loader2 className='mr-2 h-4 w-4 animate-spin' />
+                  <EcoMateLoader size='sm' className='mr-2 text-white dark:text-white' />
                 ) : (
                   <Wrench className='mr-2 h-4 w-4' />
                 )}

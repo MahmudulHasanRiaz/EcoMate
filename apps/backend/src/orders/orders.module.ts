@@ -19,6 +19,9 @@ import { CommissionsModule } from '../commissions/commissions.module';
 import { CodMismatchModule } from '../cod-mismatch/cod-mismatch.module';
 import { DispatchCancelModule } from '../dispatch-cancel/dispatch-cancel.module';
 import { AccountingModule } from '../accounting/accounting.module';
+import { StoresModule } from '../stores/stores.module';
+import { ReferralsModule } from '../referrals/referrals.module';
+import { OrderSmsModule } from '../order-sms/order-sms.module';
 
 @Module({
   controllers: [OrdersController, OrderStatusController],
@@ -50,6 +53,19 @@ import { AccountingModule } from '../accounting/accounting.module';
     CodMismatchModule,
     DispatchCancelModule,
     AccountingModule,
+    // P7 §8.6: order hooks notify StoreOrderPushService post-commit
+    // (acyclic: StoresModule never imports the orders module — ingest
+    // resolves OrdersService lazily via ModuleRef). NO ChannelBackfillService
+    // — the no-backfill contract (§3.12) forbids the upstream backfill.
+    StoresModule,
+    // Referral auto-issuance order hook (acyclic: ReferralsModule imports
+    // nothing from orders). OrdersService injects ReferralsService
+    // @Optional; the hook itself is flag/settings/trigger-conditional.
+    ReferralsModule,
+    // Transactional order SMS hook (acyclic: OrderSmsModule imports only
+    // Prisma + its own BullMQ queue). OrdersService injects OrderSmsService
+    // @Optional; the hook is opt-in per tenant template setting.
+    OrderSmsModule,
   ],
 })
 export class OrdersModule {}

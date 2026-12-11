@@ -1,3 +1,4 @@
+import { tenantJobPayload } from '../tenancy/tenant-job';
 import { Injectable, Logger } from '@nestjs/common';
 import { InjectQueue } from '@nestjs/bullmq';
 import { Queue } from 'bullmq';
@@ -20,7 +21,7 @@ export interface DlqStats {
  * Retention is bounded: each mirror uses a deterministic jobId
  * (`<outboxId>-<attemptCount>-dlq`) so re-mirrors of the same terminal attempt
  * never accumulate, and the job is registered with capped retention
- * (`removeOnComplete: 0`, `removeOnFail: 100` — the queue trims to a bounded
+ * (`removeOnComplete: 0`, `removeOnFail: 1000` — the queue trims to a bounded
  * set instead of growing unboundedly).
  */
 @Injectable()
@@ -53,7 +54,12 @@ export class DlqService {
     try {
       await this.dlqQueue.add(
         'dlq',
-        { outboxId, snapshotId, provider: provider ?? null, errorMsg: errorMsg ?? null },
+        tenantJobPayload({
+          outboxId,
+          snapshotId,
+          provider: provider ?? null,
+          errorMsg: errorMsg ?? null,
+        }),
         { jobId: `${outboxId}-${attemptCount}-dlq`, removeOnComplete: 0 },
       );
     } catch (err) {

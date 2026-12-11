@@ -18,10 +18,12 @@ import {
   UpdateDiscountDto,
 } from './dto/discount.dto';
 
-// Same feature flag as coupons: the admin menu is one "Coupons &
-// Discounts" entry, and discounts ride the coupons license surface.
+// Discount Campaigns are a separate paid micro add-on on top of base
+// Coupons (admin_coupons unlock): without admin_discount_campaigns the
+// whole discounts API — management and public evaluate/active — is
+// blocked, while coupons keep working.
 @Controller('discounts')
-@RequiresFeature('admin_coupons')
+@RequiresFeature('admin_discount_campaigns')
 export class DiscountsController {
   constructor(private readonly discountsService: DiscountsService) {}
 

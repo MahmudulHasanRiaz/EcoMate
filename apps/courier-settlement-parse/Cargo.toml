@@ -1,0 +1,58 @@
+[package]
+name = "courier-settlement-parse"
+version = "0.1.0"
+edition = "2021"
+description = "Streaming courier settlement invoice parser (CSV + XLSX) — Rust port of the TypeScript parsing layer in apps/backend/src/courier-settlement/parsing. Pure parse: no DB, no Nest wiring; Node fallback stays authoritative until the flag flips."
+license = "MIT OR Apache-2.0"
+
+[lib]
+name = "courier_settlement_parse"
+path = "src/lib.rs"
+# cdylib: Node.js loads the resulting shared library as a `.node`
+# addon (napi-rs requirement). rlib stays so `cargo test` and any
+# future Rust consumer keep linking the pure core normally.
+crate-type = ["cdylib", "rlib"]
+
+# The `napi` feature adds the Node.js binding (`src/napi.rs`). It is off
+# by default so `cargo test` exercises the pure core with no Node-API
+# dependency; CI builds the `.node` artifact with `--features napi`.
+[features]
+default = []
+napi = ["dep:napi", "dep:napi-derive", "dep:napi-build"]
+
+[dependencies]
+# calamine 0.40 (2026-12-07): pure-Rust spreadsheet reader. We use ONLY
+# the XLSX streaming cell reader (`worksheet_cells_reader`, added for
+# row-order cell streaming without loading the sheet) — never the
+# whole-range `worksheet_range` load, and never XLS/XLSB/ODS (the Node
+# path only accepts .xlsx; macro workbooks are refused in prescan
+# before calamine sees a byte).
+calamine = "0.40"
+# csv 1.4: streaming record reader; `Reader::read_record` reuses one
+# StringRecord buffer, so parse memory is O(record), not O(file).
+csv = "1.4"
+serde = { version = "1", features = ["derive"] }
+# preserve_order: raw/declared row objects keep source column order,
+# exactly like the JS objects the Node parser builds.
+serde_json = { version = "1", features = ["preserve_order"] }
+# flate2: ONLY to inflate the single bounded `xl/workbook.xml` entry
+# (<=1 MB declared, read through `Read::take`) for the sheet-count
+# prescan, mirroring Node's zlib.inflateRawSync there. Sheet data
+# itself is streamed by calamine, never inflated by us.
+flate2 = "1.1.11"
+# Optional Node-API binding (feature `napi` only), same shape as
+# apps/analytics-compute.
+napi = { version = "3", optional = true }
+napi-derive = { version = "3", optional = true }
+
+[build-dependencies]
+napi-build = { version = "2", optional = true }
+
+# Release profile for the shipped `.node`: stripped only, no
+# LTO/codegen-units=1 (same measured reasoning as analytics-compute:
+# multi-minute builds on small/emulated builders for negligible
+# gain). panic MUST stay "unwind" (the default) — src/napi.rs relies
+# on catch_unwind so a panic rejects the Promise instead of
+# aborting the Node process. Never set panic = "abort" here.
+[profile.release]
+strip = true

@@ -2,7 +2,8 @@ import { createFileRoute } from '@tanstack/react-router'
 import { usePriceLabelProducts, usePriceLabelSettings, getVariantAttributes } from '@/features/print/hooks'
 import { PriceLabelTemplate } from '@/features/print/price-label-template'
 import { Button } from '@/components/ui/button'
-import { Printer, Loader2 } from 'lucide-react'
+import { Printer } from 'lucide-react'
+import { EcoMateLoader } from '@/assets/ecomate-loader'
 import type { PrintScope, PriceMode } from '@/features/print/components/price-label-options-modal'
 
 type SearchParams = {
@@ -32,7 +33,7 @@ function PriceLabelsPrint() {
   if (isLoading) {
     return (
       <div className='flex items-center justify-center h-screen'>
-        <Loader2 className='animate-spin h-8 w-8' />
+        <EcoMateLoader size='lg' />
       </div>
     )
   }

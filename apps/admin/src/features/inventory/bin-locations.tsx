@@ -16,7 +16,8 @@ import { Table, TableHeader, TableRow, TableHead, TableBody, TableCell } from '@
 import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogFooter } from '@/components/ui/dialog'
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select'
 import { Switch } from '@/components/ui/switch'
-import { Loader2, Plus, Pencil, Trash2, MapPin, Search, X, Warehouse } from 'lucide-react'
+import { Plus, Pencil, Trash2, MapPin, Search, X, Warehouse } from 'lucide-react'
+import { EcoMateLoader } from '@/assets/ecomate-loader'
 import { PageInfo } from '@/components/page-info'
 
 interface BinLocation {
@@ -312,7 +313,7 @@ export function BinLocations() {
               </TableHeader>
               <TableBody>
                 {isLoading ? (
-                  <TableRow><TableCell colSpan={5} className="text-center py-8"><Loader2 className="animate-spin h-5 w-5 mx-auto" /></TableCell></TableRow>
+                  <TableRow><TableCell colSpan={5} className="text-center py-8"><EcoMateLoader size="md" className="mx-auto" /></TableCell></TableRow>
                 ) : isError ? (
                   <TableRow>
                     <TableCell colSpan={5} className="text-center py-8">
@@ -448,7 +449,7 @@ export function BinLocations() {
           <DialogFooter>
             <Button variant="outline" onClick={() => { setOpen(false); setEditing(null); setForm(emptyForm) }}>Cancel</Button>
             <Button onClick={handleSubmit} disabled={createMut.isPending || updateMut.isPending}>
-              {(createMut.isPending || updateMut.isPending) && <Loader2 className="animate-spin h-4 w-4 mr-2" />}
+              {(createMut.isPending || updateMut.isPending) && <EcoMateLoader size="sm" className="mr-2 text-white dark:text-white" />}
               {editing ? 'Update' : 'Create'}
             </Button>
           </DialogFooter>
@@ -471,7 +472,7 @@ export function BinLocations() {
               onClick={() => deleteConfirm && deleteMut.mutate({ id: deleteConfirm.id, warehouseId: deleteConfirm.warehouseId })}
               disabled={deleteMut.isPending}
             >
-              {deleteMut.isPending && <Loader2 className="animate-spin h-4 w-4 mr-2" />}
+              {deleteMut.isPending && <EcoMateLoader size="sm" className="mr-2 text-white dark:text-white" />}
               Delete
             </Button>
           </DialogFooter>

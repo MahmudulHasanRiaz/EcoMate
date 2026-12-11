@@ -9,11 +9,14 @@ import {
   ResponsiveContainer,
 } from 'recharts'
 import type { TrendDataPoint } from '../types'
+import { WidgetError, StaleDataBanner } from './widget-error'
 
 interface TrendsChartProps {
   data: TrendDataPoint[] | undefined
   isLoading: boolean
   interval: string
+  error?: unknown
+  onRetry?: () => void
 }
 
 /** Severity → semantic chart fill (shared token palette). */
@@ -25,14 +28,19 @@ export const severityColors: Record<string, string> = {
   INFO: 'var(--info)',
 }
 
-export function TrendsChart({ data, isLoading, interval }: TrendsChartProps) {
+export function TrendsChart({ data, isLoading, interval, error, onRetry }: TrendsChartProps) {
   return (
     <Card className="chart-card rounded-2xl">
       <CardHeader>
         <CardTitle className="text-lg">Event Trends ({interval})</CardTitle>
       </CardHeader>
       <CardContent>
-        {isLoading ? (
+        {error && !data ? (
+          <WidgetError error={error} onRetry={onRetry} />
+        ) : (
+          <>
+            {error && data && <StaleDataBanner error={error} onRetry={onRetry} />}
+            {isLoading ? (
           <div className="h-64 skeleton-shimmer rounded bg-muted" />
         ) : !data || data.length === 0 ? (
           <p className="text-sm text-muted-foreground">No trend data available.</p>
@@ -71,6 +79,8 @@ export function TrendsChart({ data, isLoading, interval }: TrendsChartProps) {
               </AreaChart>
             </ResponsiveContainer>
           </div>
+        )}
+          </>
         )}
       </CardContent>
     </Card>

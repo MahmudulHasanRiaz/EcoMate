@@ -3,6 +3,7 @@ import { ConfigService } from '@nestjs/config';
 import * as crypto from 'crypto';
 import type { FastifyRequest } from 'fastify';
 import { TrustTier } from './trust-tier.enum';
+import { clientIpFromRequest } from '../client-ip';
 
 export interface TrustResult {
   tier: TrustTier;
@@ -63,12 +64,10 @@ export class TrustTierService {
   }
 
   extractIp(request: FastifyRequest): string {
-    const forwarded = request.headers['x-forwarded-for'];
-    if (typeof forwarded === 'string') {
-      const first = forwarded.split(',')[0].trim();
-      if (first && first !== 'unknown') return first;
-    }
-    return request.ip || request.socket.remoteAddress || '0.0.0.0';
+    // Fastify-resolved req.ip under trusted proxy ranges; never the
+    // client-forgeable leftmost X-Forwarded-For entry (that let an
+    // unknown-tier client rotate rate-limit buckets per request).
+    return clientIpFromRequest(request);
   }
 
   private extractUserId(request: FastifyRequest): string | null {

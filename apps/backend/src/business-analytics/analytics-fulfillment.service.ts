@@ -34,6 +34,7 @@ import {
 } from './settlement-source';
 import {
   AnalyticsFilterService,
+  recognisedCohortWhere,
   type ResolvedAnalyticsContext,
 } from './analytics-filter.service';
 import type { AnalyticsFilterDto } from './analytics-filter.dto';
@@ -44,6 +45,10 @@ import {
   type AnalyticsMeta,
 } from './analytics-envelope.util';
 import { FINALIZED_INVOICE_STATES } from '../courier-settlement/cost-projection';
+import {
+  createFulfillmentComputeEngine,
+  type FulfillmentComputeEngine,
+} from './analytics-compute-rs.adapter';
 
 export interface FulfillmentOrderInput {
   id: string;
@@ -375,28 +380,58 @@ export function computeFulfillment(
   };
 }
 
+/**
+ * Pre-fetched cohort a composing caller (overview, sales) hands to
+ * getFulfillment so it does not re-fetch the orders the caller already
+ * loaded. Rows are in the fulfillment select shape, or a superset —
+ * extra fields are ignored by the mapping below.
+ */
+export interface FulfillmentSharedInputs {
+  ctx: ResolvedAnalyticsContext;
+  rows: any[];
+}
+
 @Injectable()
 export class AnalyticsFulfillmentService {
+  // Rust fulfillment core behind ANALYTICS_RS_FULFILLMENT (dark default);
+  // JS computeFulfillment is the injected fallback either way.
+  private readonly fulfillmentEngine: FulfillmentComputeEngine =
+    createFulfillmentComputeEngine(computeFulfillment);
+
   constructor(
     private readonly prisma: PrismaService,
     private readonly filters: AnalyticsFilterService,
     private readonly cache: CacheService,
   ) {}
 
-  async getFulfillment(query: AnalyticsFilterDto): Promise<{
+  /**
+   * Fulfillment endpoint. `shared` is the composing caller's
+   * already-loaded cohort: the fulfillment then skips its own order
+   * fetch (previously a second full-history fetch on every sales
+   * summary / settlement / overview load) and filters the same rows.
+   */
+  async getFulfillment(
+    query: AnalyticsFilterDto,
+    shared?: FulfillmentSharedInputs,
+  ): Promise<{
     data: FulfillmentResult;
     meta: AnalyticsMeta;
   }> {
     const key = analyticsCacheKey('fulfillment', query);
     const cached = await this.cache.get<{ data: FulfillmentResult; meta: AnalyticsMeta }>(key);
     if (cached) return cached;
-    const ctx: ResolvedAnalyticsContext = this.filters.resolveContext(query);
-    const marketingOrderIds = ctx.filters.marketingSource
+    const ctx: ResolvedAnalyticsContext = shared?.ctx ?? this.filters.resolveContext(query);
+    const marketingOrderIds = !shared && ctx.filters.marketingSource
       ? await this.filters.resolveMarketingOrderIds(ctx.filters.marketingSource)
       : undefined;
-    const where = this.filters.buildOrderWhere(ctx.filters, marketingOrderIds);
-    const orders = await this.prisma.order.findMany({
-      where,
+    const where = !shared
+      ? this.filters.buildOrderWhere(ctx.filters, marketingOrderIds)
+      : undefined;
+    const orders = shared?.rows ?? (await this.prisma.order.findMany({
+      // Shared recognised cohort (Piece B): the fulfillment cohort is
+      // recognised-in-range only, so the revenueDate predicate is exact
+      // here — the JS filter below re-gates it, as before.
+      where: recognisedCohortWhere(where ?? {}, ctx.range),
       select: {
         id: true,
         paymentOptionType: true,
@@ -414,17 +449,18 @@ export class AnalyticsFulfillmentService {
           orderBy: { deliveredAt: 'desc' },
         },
       },
-    });
+    }));
     // Range scoping (chosen over dropping the range from the cache key):
     // settlement follows the RECOGNISED revenue cohort — the same
     // Delivered-date basis (timeline, Dispatch.deliveredAt fallback) the P&L
     // uses, so the range-keyed cache matches a range-scoped query. The
-    // recognition date lives in timeline JSONB and cannot be a SQL
-    // predicate, hence in-JS cohort filtering after the column-filter fetch.
-    // Residual: per-row payment/refund sums are per-order lifetime sums for
-    // cohort orders (consistent with the bridge DCR cohort semantics), not
-    // event-dated sums. Undated deliveries stay out of the cohort until
-    // dated — they remain visible via the P&L strip + W4.
+    // cohort fetch above already bounds by the materialised revenueDate
+    // column; the JS filter below re-gates exactly (it is the contract,
+    // SQL is only the bound). Residual: per-row payment/refund sums are
+    // per-order lifetime sums for cohort orders (consistent with the
+    // bridge DCR cohort semantics), not event-dated sums. Undated
+    // deliveries stay out of the cohort until dated — they remain visible
+    // via the P&L strip + W4.
     const { start, end } = ctx.range;
     const cohort = orders.filter((o: any) => {
       const timeline: TimelineEntry[] = Array.isArray(o.timeline)
@@ -452,7 +488,7 @@ export class AnalyticsFulfillmentService {
     const settlementLoad = await this.loadSettlements(
       cohort.filter((o: any) => o.paymentOptionType === 'CASH_ON_DELIVERY').map((o: any) => o.id),
     );
-    const result = computeFulfillment(
+    const result = await this.fulfillmentEngine.computeFulfillment(
       cohort.map((o: any): FulfillmentOrderInput => ({
         id: o.id,
         paymentOptionType: o.paymentOptionType,
@@ -548,6 +584,7 @@ export class AnalyticsFulfillmentService {
       select: {
         id: true,
         total: true,
+        paymentStatus: true,
         payments: { select: { amount: true, status: true, appliedCreditAmount: true, gatewayCode: true } },
         items: {
           select: {
@@ -577,6 +614,7 @@ export class AnalyticsFulfillmentService {
           returns: (o as any).returns ?? [],
           orderItems: (o as any).items ?? [],
         }),
+        (o as any).paymentStatus ?? null,
       );
       acc.codPosition =
         Math.round((expected - acc.charges - acc.net + Number.EPSILON) * 100) / 100;
@@ -602,9 +640,11 @@ function expectedCodFromOrder(
   total: unknown,
   payments: { amount: unknown; status: string; appliedCreditAmount?: unknown; gatewayCode?: unknown }[],
   receivedReturns = 0,
+  paymentStatus: string | null = null,
 ): number {
   return round2(
     deriveOrderDue({
+      paymentStatus,
       receivedReturnValue: receivedReturns,
       total: Number(total) || 0,
       payments: (payments ?? []).map((p) => ({

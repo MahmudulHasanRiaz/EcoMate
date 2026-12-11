@@ -1,4 +1,5 @@
 import { type ColumnDef } from '@tanstack/react-table'
+import { type AdminTableFeatures } from '@/components/data-table'
 import { cn } from '@/lib/utils'
 import { Badge } from '@/components/ui/badge'
 import { Checkbox } from '@/components/ui/checkbox'
@@ -8,7 +9,7 @@ import { callTypes, roles } from '../data/data'
 import { type UserResponse } from '../api'
 import { DataTableRowActions } from './data-table-row-actions'
 
-export const usersColumns: ColumnDef<UserResponse>[] = [
+export const usersColumns: ColumnDef<AdminTableFeatures, UserResponse>[] = [
   {
     id: 'select',
     header: ({ table }) => (

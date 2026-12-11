@@ -9,14 +9,20 @@ import { StorefrontConfigProvider } from "@/context/StorefrontConfigContext";
 import TrackingScripts from "@/components/TrackingScripts";
 import { PageViewTracker } from "@/components/PageViewTracker";
 import OfflineBanner from "@/components/OfflineBanner";
+import WebsiteChatWidget from "@/components/WebsiteChatWidget";
 import { Toaster } from "sonner";
 import { getStorefrontConfigServer, StorefrontConfigError } from "@/lib/api/storefront-config-server";
 import { pickCriticalConfig } from "@/lib/api/storefront-config-split";
 import { BUILD_ORIGIN_PLACEHOLDER, canonicalDomainFromConfig, envSiteUrl } from "@/lib/site-url";
-import { hasLicenseFeature } from "@/lib/api/storefront-config";
 import type { CSSProperties } from "react";
 import type { StorefrontConfig } from "@/lib/api/storefront-config";
 import { stringifyForScript } from "@/lib/safe-json";
+
+// Tenant hosts share one storefront process. The Full Route Cache is keyed by
+// path only and would serve one host's HTML to another, so every route renders
+// per request. Per-fetch Data Cache entries remain (and are tenant-tagged), and
+// checkout/stock are re-validated server-side.
+export const dynamic = "force-dynamic";
 
 
 const geistSans = Geist({
@@ -114,12 +120,9 @@ export default async function RootLayout({
     }
   }
 
-  // License status comes from getStorefrontConfigServer() — no duplicate fetch needed
-  const licenseActive = (initialConfig as any)?._licenseActive ?? true;
-  const licenseMessage = (initialConfig as any)?._licenseMessage ?? '';
-  const licenseFeatures: string[] = (initialConfig as any)?.licenseFeatures ?? [];
-  const hasMobileDistro = hasLicenseFeature({ licenseFeatures }, 'mobile_distribution');
-
+  // Storefront PWA stays for every tenant (Boss 2026-12-04) — the old
+  // `mobile_distribution` plan gate was removed with the Capacitor
+  // distribution and could never be true again.
   const BASE_URL =
     canonicalDomainFromConfig(initialConfig) ||
     envSiteUrl() ||
@@ -165,15 +168,11 @@ export default async function RootLayout({
     >
       <head>
         <link rel="manifest" href="/manifest.webmanifest" />
-        {hasMobileDistro && (
-          <>
-            <meta name="theme-color" content={initialConfig?.branding?.colors?.primary || '#0089CD'} />
-            <meta name="apple-mobile-web-app-capable" content="yes" />
-            <meta name="apple-mobile-web-app-status-bar-style" content="default" />
-            <meta name="apple-mobile-web-app-title" content={initialConfig?.store?.name || 'EcoMate'} />
-            <link rel="apple-touch-icon" href={initialConfig?.branding?.storefrontFavicon || '/favicon.svg'} />
-          </>
-        )}
+        <meta name="theme-color" content={initialConfig?.branding?.colors?.primary || '#1446CB'} />
+        <meta name="apple-mobile-web-app-capable" content="yes" />
+        <meta name="apple-mobile-web-app-status-bar-style" content="default" />
+        <meta name="apple-mobile-web-app-title" content={initialConfig?.store?.name || 'EcoMate'} />
+        <link rel="apple-touch-icon" href="/apple-touch-icon.png" />
 
         {/* Preconnect to critical third-party origins */}
         <link rel="preconnect" href="https://static.cloudflareinsights.com" />
@@ -183,18 +182,16 @@ export default async function RootLayout({
         {/* DNS prefetch for faster connection setup */}
         <link rel="dns-prefetch" href="//static.cloudflareinsights.com" />
 
-        {hasMobileDistro && (
-          <script
-            dangerouslySetInnerHTML={{
-              __html: `
-                window.addEventListener('beforeinstallprompt', function(e) {
-                  e.preventDefault();
-                  window.__deferredPWAInstall = e;
-                });
-              `,
-            }}
-          />
-        )}
+        <script
+          dangerouslySetInnerHTML={{
+            __html: `
+              window.addEventListener('beforeinstallprompt', function(e) {
+                e.preventDefault();
+                window.__deferredPWAInstall = e;
+              });
+            `,
+          }}
+        />
 
         {/* P2: the full StorefrontConfig used to be serialized here as
             __INITIAL_CONFIG__ AND again as the provider prop below —
@@ -226,14 +223,14 @@ export default async function RootLayout({
           }}
         />
       </head>
-      <body className="min-h-screen flex flex-col bg-brand-bg text-gray-900 antialiased" suppressHydrationWarning>
+      <body className="min-h-dvh flex flex-col bg-brand-bg text-gray-900 antialiased" suppressHydrationWarning>
         <AuthProvider>
           <CartProvider>
             <WishlistProvider>
             <StorefrontConfigProvider initialConfig={initialConfig ? pickCriticalConfig(initialConfig) : undefined} needsDeferredConfig={!!initialConfig}>
             <TrackingScripts />
             {configError ? (
-              <div className="min-h-screen flex flex-col items-center justify-center bg-[#f8f9fa] text-center p-6 w-full">
+              <div className="min-h-dvh flex flex-col items-center justify-center bg-[#f8f9fa] text-center p-6 w-full">
                 <div className="max-w-md bg-white rounded-[32px] p-10 border border-gray-100/80 shadow-[0_8px_30px_rgb(0,0,0,0.03)]">
                   <div className="w-16 h-16 bg-amber-50 text-amber-500 rounded-2xl flex items-center justify-center mx-auto mb-6">
                     <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" className="w-8 h-8">
@@ -254,23 +251,8 @@ export default async function RootLayout({
                   </a>
                 </div>
               </div>
-            ) : !licenseActive ? (
-              <div className="min-h-screen flex flex-col items-center justify-center bg-[#f8f9fa] text-center p-6 w-full">
-                <div className="max-w-md bg-white rounded-[32px] p-10 border border-gray-100/80 shadow-[0_8px_30px_rgb(0,0,0,0.03)]">
-                  <div className="w-16 h-16 bg-red-50 text-red-500 rounded-2xl flex items-center justify-center mx-auto mb-6">
-                    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" className="w-8 h-8">
-                      <rect x="3" y="11" width="18" height="11" rx="2" ry="2" />
-                      <path d="M7 11V7a5 5 0 0 1 10 0v4" />
-                    </svg>
-                  </div>
-                  <h1 className="text-2xl font-black text-gray-900 uppercase tracking-tight mb-3">License Required</h1>
-                  <p className="text-gray-600 text-sm mb-6 leading-relaxed">
-                    {licenseMessage || 'This EcoMate installation requires a valid license. Please contact your administrator or service provider to activate your license.'}
-                  </p>
-                </div>
-              </div>
             ) : initialConfig?.features?.maintenanceMode ? (
-              <div className="min-h-screen flex flex-col items-center justify-center bg-[#f8f9fa] text-center p-6 w-full">
+              <div className="min-h-dvh flex flex-col items-center justify-center bg-[#f8f9fa] text-center p-6 w-full">
                 <div className="max-w-md bg-white rounded-[32px] p-10 border border-gray-100/80 shadow-[0_8px_30px_rgb(0,0,0,0.03)] transition-all hover:shadow-[0_12px_40px_rgb(0,0,0,0.05)]">
                   <div className="w-16 h-16 bg-brand-blue/10 text-brand-blue rounded-2xl flex items-center justify-center mx-auto mb-6 animate-pulse">
                     <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5" strokeLinecap="round" strokeLinejoin="round" className="w-8 h-8">
@@ -296,17 +278,23 @@ export default async function RootLayout({
               duration={4000}
             />
             <OfflineBanner />
+            {/* Website live chat: renders only when the public status
+                endpoint reports it enabled and the contact-widget
+                setting is not off; no dead widget otherwise. */}
+            {!configError && !initialConfig?.features?.maintenanceMode && (
+              <WebsiteChatWidget />
+            )}
             </StorefrontConfigProvider>
             <PageViewTracker />
             </WishlistProvider>
           </CartProvider>
         </AuthProvider>
-        {hasMobileDistro && process.env.NODE_ENV === 'production' && (
+        {process.env.NODE_ENV === 'production' && (
           <Script id="sw-register" strategy="afterInteractive">
             {`
               if ('serviceWorker' in navigator) {
                 window.addEventListener('load', () => {
-                  navigator.serviceWorker.register('/sw.js').catch(() => {});
+                  navigator.serviceWorker.register('/sw.js', { scope: '/', updateViaCache: 'none' }).catch(() => {});
                 });
               }
             `}

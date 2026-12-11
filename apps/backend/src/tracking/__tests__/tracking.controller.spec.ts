@@ -11,11 +11,13 @@ describe('TrackingController', () => {
   let trackingSettings: {
     buildConfigSnapshot: jest.Mock;
     isEnabledOrDefault: jest.Mock;
+    getPublicPlatforms: jest.Mock;
   };
   let identityResolution: {
     resolveForShopper: jest.Mock;
     resolveAdvancedMatching: jest.Mock;
     resolveFbLoginIdForShopper: jest.Mock;
+    resolveRawCustomerProfile: jest.Mock;
     isEnabled: jest.Mock;
   };
   let controller: TrackingController;
@@ -30,6 +32,9 @@ describe('TrackingController', () => {
         normalizerVersion: 1,
       }),
       isEnabledOrDefault: jest.fn().mockResolvedValue(false),
+      getPublicPlatforms: jest
+        .fn()
+        .mockResolvedValue({ ga4: null, clarity: null }),
     };
     identityResolution = {
       resolveForShopper: jest.fn(),
@@ -422,10 +427,16 @@ describe('TrackingController', () => {
         .mockResolvedValueOnce(true) // tracking_consent_required
         .mockResolvedValueOnce(true); // tracking_advanced_matching
       identityResolution.isEnabled.mockResolvedValue(true);
+      trackingSettings.getPublicPlatforms.mockResolvedValue({
+        ga4: { measurementId: 'G-ABC1234567' },
+        clarity: { projectId: 'abc123xyz9' },
+      });
       await expect(controller.trackingConfig()).resolves.toEqual({
         consentRequired: true,
         advancedMatching: true,
         externalIdEnabled: true,
+        ga4: { measurementId: 'G-ABC1234567' },
+        clarity: { projectId: 'abc123xyz9' },
       });
     });
 
@@ -434,6 +445,8 @@ describe('TrackingController', () => {
         consentRequired: false,
         advancedMatching: false,
         externalIdEnabled: false,
+        ga4: null,
+        clarity: null,
       });
     });
   });
@@ -612,7 +625,7 @@ describe('TrackingController', () => {
       trackingContext.upsertContext.mockClear();
       await controller.trackEvent(
         { eventId: 'e-optout', eventName: 'purchase', ctxId: 'ctx-out' },
-        { ...req, cookies: { ecomate_tracking_optout: '1' } } as never,
+        { ...(req as object), cookies: { ecomate_tracking_optout: '1' } } as never,
       );
       expect(trackingCapture.capture).not.toHaveBeenCalled();
       expect(trackingContext.upsertContext).not.toHaveBeenCalled();

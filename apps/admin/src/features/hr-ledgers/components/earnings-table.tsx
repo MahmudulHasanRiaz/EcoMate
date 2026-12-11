@@ -1,5 +1,6 @@
 import { useState } from 'react'
-import { Loader2, RotateCcw } from 'lucide-react'
+import { RotateCcw } from 'lucide-react'
+import { EcoMateLoader } from '@/assets/ecomate-loader'
 import { Button } from '@/components/ui/button'
 import { Badge } from '@/components/ui/badge'
 import { Card, CardContent, CardHeader, CardTitle, CardDescription } from '@/components/ui/card'
@@ -59,7 +60,7 @@ export function EarningsTable({ employeeId, page: initialPage }: { employeeId: s
       </CardHeader>
       <CardContent>
         {isLoading ? (
-          <div className='flex justify-center py-8'><Loader2 className='animate-spin h-6 w-6 text-muted-foreground' /></div>
+          <div className='flex justify-center py-8'><EcoMateLoader size="md" /></div>
         ) : isError ? (
           <div className='flex flex-col items-center gap-3 py-10 text-center'>
             <p className='text-sm text-muted-foreground'>Could not load earnings.</p>
@@ -101,7 +102,7 @@ export function EarningsTable({ employeeId, page: initialPage }: { employeeId: s
                       disabled={row.status !== 'draft' || approveMut.isPending}
                       onClick={() => approveMut.mutate(row.id)}
                     >
-                      {approveMut.isPending && approveMut.variables === row.id ? <Loader2 className='h-3.5 w-3.5 animate-spin mr-1' /> : null}
+                      {approveMut.isPending && approveMut.variables === row.id ? <EcoMateLoader size="sm" className="mr-1" /> : null}
                       Approve
                     </Button>
                   </TableCell>

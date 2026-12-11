@@ -31,7 +31,18 @@ export interface CategorySummary {
 }
 
 export const expensesApi = {
-  list: (query?: { page?: number; perPage?: number; sort?: string; order?: string }) =>
+  // The backend already validates category + Dhaka-day date-range filters
+  // (tenant-scoped by the request context) — the console passes them
+  // through instead of only paging.
+  list: (query?: {
+    page?: number
+    perPage?: number
+    sort?: string
+    order?: string
+    categoryId?: string
+    fromDate?: string
+    toDate?: string
+  }) =>
     apiClient.get<PaginatedResponse<ExpenseResponse>>('/expenses', { params: query }),
 
   create: (data: {

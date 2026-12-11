@@ -16,6 +16,7 @@ export class DepartmentsService {
   }
 
   async findAll(page = 1, perPage = 20, isActive?: boolean) {
+    perPage = Math.min(100, Math.max(1, Math.floor(perPage) || 20));
     const where: any = {};
     if (isActive !== undefined) where.isActive = isActive;
 
@@ -36,7 +37,7 @@ export class DepartmentsService {
   }
 
   async findOne(id: string) {
-    const department = await this.prisma.department.findUnique({
+    const department = await this.prisma.department.findFirst({
       where: { id },
     });
     if (!department) throw new NotFoundException('Department not found');
@@ -44,7 +45,7 @@ export class DepartmentsService {
   }
 
   async create(dto: CreateDepartmentDto) {
-    const existing = await this.prisma.department.findUnique({
+    const existing = await this.prisma.department.findFirst({
       where: { name: dto.name },
     });
     if (existing)
@@ -74,7 +75,7 @@ export class DepartmentsService {
     await this.findOne(id);
 
     if (dto.name) {
-      const existing = await this.prisma.department.findUnique({
+      const existing = await this.prisma.department.findFirst({
         where: { name: dto.name },
       });
       if (existing && existing.id !== id)

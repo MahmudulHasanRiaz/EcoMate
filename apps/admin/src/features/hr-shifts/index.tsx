@@ -1,5 +1,6 @@
 import { useState } from 'react'
-import { Loader2, Moon, Plus, RotateCcw, Trash2 } from 'lucide-react'
+import { Moon, Plus, RotateCcw, Trash2 } from 'lucide-react'
+import { EcoMateLoader } from '@/assets/ecomate-loader'
 import { Header } from '@/components/layout/header'
 import { Main } from '@/components/layout/main'
 import { Button } from '@/components/ui/button'
@@ -69,7 +70,7 @@ export function ShiftsPage() {
 
         {isLoading ? (
           <div className='flex justify-center py-12'>
-            <Loader2 className='h-6 w-6 animate-spin text-muted-foreground' />
+            <EcoMateLoader size='md' />
           </div>
         ) : isError ? (
           <div className='flex flex-col items-center gap-3 py-10 text-center'>

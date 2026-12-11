@@ -783,8 +783,8 @@ export function PackingWorkspace() {
               onChange={(e) => handleSetVerificationMode(e.target.value as any)}
               className="bg-transparent font-extrabold text-[var(--ink-muted)] outline-none cursor-pointer focus:text-white border-none p-0 pr-0.5 text-[10px] md:text-xs"
             >
-              <option value="strict_scan" className="bg-[var(--canvas)] text-zinc-200">Strict</option>
-              <option value="manual_allowed" className="bg-[var(--canvas)] text-zinc-200">Manual</option>
+              <option value="strict_scan" className="bg-[var(--canvas)] text-foreground">Strict</option>
+              <option value="manual_allowed" className="bg-[var(--canvas)] text-foreground">Manual</option>
             </select>
           </div>
 
@@ -842,14 +842,14 @@ export function PackingWorkspace() {
                 ></div>
 
                 {!cameraSession.isLive && (
-                  <div className="absolute inset-0 p-4 text-center space-y-1 text-zinc-550 select-none bg-[var(--surface)]">
+                  <div className="absolute inset-0 p-4 text-center space-y-1 text-muted-foreground select-none bg-[var(--surface)]">
                     <Camera className={`${selectedOrderId ? 'h-4 w-4' : 'h-10 w-10'} mx-auto text-[var(--ink-muted)]`} />
                     {!selectedOrderId && (
                       <>
                         <p className="text-[var(--ink-muted)] text-sm font-semibold">
                           {cameraSession.status === 'starting' ? 'Starting camera…' : 'Camera is paused'}
                         </p>
-                        <p className="text-zinc-600 text-xs">Tap start below to enable scanning</p>
+                        <p className="text-muted-foreground text-xs">Tap start below to enable scanning</p>
                       </>
                     )}
                   </div>
@@ -944,7 +944,7 @@ export function PackingWorkspace() {
                       <select
                         value={selectedCameraId}
                         onChange={(e) => setSelectedCameraId(e.target.value)}
-                        className="w-full py-3.5 px-4 bg-[var(--surface)] border border-[var(--border)] rounded-xl text-sm font-semibold text-zinc-200 outline-none cursor-pointer focus:border-[var(--border)] select-none appearance-none"
+                        className="w-full py-3.5 px-4 bg-[var(--surface)] border border-[var(--border)] rounded-xl text-sm font-semibold text-foreground outline-none cursor-pointer focus:border-[var(--border)] select-none appearance-none"
                       >
                         {cameras.map((c, i) => (
                           <option key={c.id} value={c.id}>
@@ -987,7 +987,7 @@ export function PackingWorkspace() {
 
                 {/* Personal Packer Dashboard Statistics */}
                 <div className="border border-[var(--border)] bg-zinc-900/10 rounded-2xl p-4 mt-4">
-                  <span className="text-[10px] font-extrabold uppercase tracking-wider text-zinc-550 block text-center mb-3">
+                  <span className="text-[10px] font-extrabold uppercase tracking-wider text-muted-foreground block text-center mb-3">
                     Desk Packing stats today
                   </span>
                   <div className="grid grid-cols-3 gap-2">
@@ -1020,7 +1020,7 @@ export function PackingWorkspace() {
               <div className="text-center py-12 border border-dashed border-[var(--border)] rounded-2xl p-6 text-[var(--ink-muted)] space-y-2">
                 <CheckCircle2 className="h-8 w-8 text-[var(--ink-muted)] mx-auto" />
                 <p className="font-semibold text-sm">No packed logs found today</p>
-                <p className="text-xs text-zinc-600">Scan and complete packing to see them here.</p>
+                <p className="text-xs text-muted-foreground">Scan and complete packing to see them here.</p>
               </div>
             ) : (
               <div className="space-y-2.5">
@@ -1059,7 +1059,7 @@ export function PackingWorkspace() {
               <div className="text-center py-12 border border-dashed border-[var(--border)] rounded-2xl p-6 text-[var(--ink-muted)] space-y-2">
                 <AlertTriangle className="h-8 w-8 text-[var(--ink-muted)] mx-auto" />
                 <p className="font-semibold text-sm">No orders currently on hold</p>
-                <p className="text-xs text-zinc-600">Held orders will show up here for easy resumption.</p>
+                <p className="text-xs text-muted-foreground">Held orders will show up here for easy resumption.</p>
               </div>
             ) : (
               <div className="space-y-2.5">
@@ -1096,7 +1096,7 @@ export function PackingWorkspace() {
             <div className="h-14 shrink-0 px-4 border-b border-[var(--border)] bg-zinc-900/60 flex items-center justify-between">
               <button
                 onClick={handleBackAndRelease}
-                className="p-2 hover:bg-[var(--surface-raised)] rounded-xl text-zinc-450 hover:text-white transition-colors cursor-pointer border border-[var(--border)] flex items-center justify-center shrink-0"
+                className="p-2 hover:bg-[var(--surface-raised)] rounded-xl text-muted-foreground hover:text-white transition-colors cursor-pointer border border-[var(--border)] flex items-center justify-center shrink-0"
               >
                 <ChevronLeft className="h-4 w-4" />
                 <span className="text-xs font-semibold pr-1">Back</span>
@@ -1113,7 +1113,7 @@ export function PackingWorkspace() {
 
               {/* Progress counter */}
               <div className="flex items-center gap-1 select-none">
-                <span className="text-[10px] px-2.5 py-1 rounded-full text-xs font-black bg-[var(--surface)] border border-[var(--border)] text-zinc-350">
+                <span className="text-[10px] px-2.5 py-1 rounded-full text-xs font-black bg-[var(--surface)] border border-[var(--border)] text-muted-foreground">
                   {verifiedCount}/{totalItemCount} packed
                 </span>
               </div>
@@ -1231,7 +1231,7 @@ export function PackingWorkspace() {
 
                       {/* Giant Qty Status Widget */}
                       <div className="flex items-center justify-between p-4 rounded-2xl bg-[var(--surface)] border border-[var(--border)]">
-                        <span className="text-xs font-black text-zinc-450 uppercase tracking-wider select-none">
+                        <span className="text-xs font-black text-muted-foreground uppercase tracking-wider select-none">
                           Items to Pack
                         </span>
                         <div className="flex items-center gap-1.5">
@@ -1255,8 +1255,8 @@ export function PackingWorkspace() {
                             isVerified
                               ? 'bg-green-600 hover:bg-green-700 text-white cursor-pointer'
                               : verificationMode === 'strict_scan'
-                                ? 'bg-[var(--canvas)] border border-[var(--border)] text-zinc-550 cursor-not-allowed opacity-70'
-                                : 'bg-[var(--surface)] border border-[var(--border)] text-zinc-250 hover:bg-[var(--surface-raised)] cursor-pointer'
+                                ? 'bg-[var(--canvas)] border border-[var(--border)] text-muted-foreground cursor-not-allowed opacity-70'
+                                : 'bg-[var(--surface)] border border-[var(--border)] text-foreground hover:bg-[var(--surface-raised)] cursor-pointer'
                           }`}
                         >
                           {isVerified ? (
@@ -1281,7 +1281,7 @@ export function PackingWorkspace() {
                   )
                 })()
               ) : (
-                <div className="text-zinc-550 text-sm">No items in this order.</div>
+                <div className="text-muted-foreground text-sm">No items in this order.</div>
               )}
 
               {/* Slider Navigation arrows */}
@@ -1311,7 +1311,7 @@ export function PackingWorkspace() {
               <div className="border border-[var(--border)] rounded-2xl overflow-hidden bg-zinc-900/20 shrink-0">
                 <button
                   onClick={() => setShowCustomerDetails(!showCustomerDetails)}
-                  className="w-full px-4 py-3 flex items-center justify-between text-zinc-450 hover:text-white transition-all text-[11px] font-extrabold uppercase tracking-wider cursor-pointer"
+                  className="w-full px-4 py-3 flex items-center justify-between text-muted-foreground hover:text-white transition-all text-[11px] font-extrabold uppercase tracking-wider cursor-pointer"
                 >
                   <span className="flex items-center gap-1.5">
                     <Info className="h-3.5 w-3.5 text-[var(--ink-muted)]" />
@@ -1340,7 +1340,7 @@ export function PackingWorkspace() {
                 {/* Print */}
                 <button
                   onClick={() => window.open(`/admin/op/print/sticker/${activeOrder.id}`, '_blank')}
-                  className="p-4 rounded-xl border border-[var(--border)] bg-[var(--canvas)] text-zinc-350 hover:text-white cursor-pointer"
+                  className="p-4 rounded-xl border border-[var(--border)] bg-[var(--canvas)] text-muted-foreground hover:text-white cursor-pointer"
                   title="Print sticker label"
                 >
                   <Printer className="h-4 w-4" />
@@ -1385,7 +1385,7 @@ export function PackingWorkspace() {
           <button
             onClick={() => setActiveTab('scan')}
             className={`flex flex-col items-center justify-center w-20 h-full gap-1 cursor-pointer transition-colors ${
-              activeTab === 'scan' ? 'text-blue-500 font-bold' : 'text-[var(--ink-muted)] hover:text-zinc-350'
+              activeTab === 'scan' ? 'text-blue-500 font-bold' : 'text-[var(--ink-muted)] hover:text-muted-foreground'
             }`}
           >
             <Camera className="h-5 w-5" />
@@ -1396,7 +1396,7 @@ export function PackingWorkspace() {
           <button
             onClick={() => setActiveTab('packed')}
             className={`flex flex-col items-center justify-center w-20 h-full gap-1 cursor-pointer transition-colors ${
-              activeTab === 'packed' ? 'text-blue-500 font-bold' : 'text-[var(--ink-muted)] hover:text-zinc-350'
+              activeTab === 'packed' ? 'text-blue-500 font-bold' : 'text-[var(--ink-muted)] hover:text-muted-foreground'
             }`}
           >
             <CheckCircle2 className="h-5 w-5" />
@@ -1407,7 +1407,7 @@ export function PackingWorkspace() {
           <button
             onClick={() => setActiveTab('held')}
             className={`flex flex-col items-center justify-center w-20 h-full gap-1 cursor-pointer transition-colors ${
-              activeTab === 'held' ? 'text-blue-500 font-bold' : 'text-[var(--ink-muted)] hover:text-zinc-350'
+              activeTab === 'held' ? 'text-blue-500 font-bold' : 'text-[var(--ink-muted)] hover:text-muted-foreground'
             }`}
           >
             <AlertTriangle className="h-5 w-5" />
@@ -1449,7 +1449,7 @@ export function PackingWorkspace() {
           <div className="w-full max-w-md rounded-2xl border border-[var(--border)] bg-[var(--surface)] p-5 shadow-2xl space-y-4" onClick={(e) => e.stopPropagation()}>
             <div className="flex justify-between items-center border-b border-[var(--border)] pb-2.5">
               <span className="font-mono font-bold text-white">Held Details {viewedHeldOrder.displayId}</span>
-              <button onClick={() => setViewedHeldOrder(null)} className="p-1 rounded-full hover:bg-[var(--surface-raised)] text-zinc-450 select-none cursor-pointer">
+              <button onClick={() => setViewedHeldOrder(null)} className="p-1 rounded-full hover:bg-[var(--surface-raised)] text-muted-foreground select-none cursor-pointer">
                 <X className="h-4.5 w-4.5" />
               </button>
             </div>

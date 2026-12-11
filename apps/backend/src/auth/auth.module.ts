@@ -1,16 +1,15 @@
 import { Module } from '@nestjs/common';
-import { JwtModule } from '@nestjs/jwt';
-import { PassportModule } from '@nestjs/passport';
 import { EmailModule } from '../email/email.module';
 import { AuthController } from './auth.controller';
 import { AuthService } from './auth.service';
-import { JwtStrategy } from './jwt.strategy';
-import { RefreshJwtStrategy } from './refresh-jwt.strategy';
 
+// Identity collapse (2026-12-07): no JwtModule/PassportModule — legacy
+// JWT login is deleted with the UserProfile password column; sessions
+// are verified against the central auth service by CentralSessionAuthGuard.
 @Module({
-  imports: [PassportModule, JwtModule.register({}), EmailModule],
+  imports: [EmailModule],
   controllers: [AuthController],
-  providers: [AuthService, JwtStrategy, RefreshJwtStrategy],
+  providers: [AuthService],
   exports: [AuthService],
 })
 export class AuthModule {}

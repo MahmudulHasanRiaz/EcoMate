@@ -3,9 +3,16 @@ import {
   NotFoundException,
   ConflictException,
   BadRequestException,
+  Optional,
 } from '@nestjs/common';
 import { randomUUID } from 'crypto';
 import { PrismaService } from '../prisma/prisma.service';
+// Value import: Nest needs the runtime token for DI. Acyclic: the
+// stock-status module never imports the products module.
+import { StockStatusSyncService } from '../stores/sync/stock-status-sync.service';
+// Value import (runtime token for DI). Acyclic: SyncQueuesService imports
+// only Prisma + run/queue services, never the products module.
+import { SyncQueuesService } from '../stores/sync/sync-queues.service';
 import {
   CreateProductDto,
   UpdateProductDto,
@@ -22,6 +29,7 @@ import {
 import { CacheService } from '../cache/cache.service';
 import { StockRouterService } from '../stock/stock-router.service';
 import { StockService } from '../stock/stock.service';
+import { computeEffectivePrice } from './product-pricing';
 
 function slugify(text: string): string {
   return text
@@ -30,34 +38,10 @@ function slugify(text: string): string {
     .replace(/^-|-$/g, '');
 }
 
-/**
- * The price a product card sorts/displays by (PLP scale round) — the
- * EXACT semantics the retired in-memory sort in findAll computed per
- * request, now persisted on Product.effectivePrice and maintained on
- * every price-affecting write:
- *   - variable product with at least one priced variant: the minimum
- *     over ALL variants (no isActive filter — the old read had none) of
- *     (salePrice ?? price), counting only variants whose coalesced
- *     price is a number > 0;
- *   - otherwise (simple product, or no priced variant exists):
- *     salePrice ?? basePrice, with a non-numeric result collapsing to 0.
- * The migration backfill (20261105120000_product_effective_price)
- * mirrors this in SQL; the two must never drift apart.
- */
-export function computeEffectivePrice(
-  product: { type?: string | null; basePrice?: unknown; salePrice?: unknown },
-  variants?: Array<{ price?: unknown; salePrice?: unknown }> | null,
-): number {
-  if (product.type === 'variable' && variants && variants.length > 0) {
-    const prices = variants
-      .map((v) => Number(v.salePrice ?? v.price))
-      .filter((price) => !isNaN(price) && price > 0);
-    if (prices.length > 0) {
-      return Math.min(...prices);
-    }
-  }
-  return Number(product.salePrice ?? product.basePrice) || 0;
-}
+// computeEffectivePrice lives in ./product-pricing (pure, shared with the
+// WooCommerce product import); re-exported here so existing importers
+// (incl. products.service.spec.ts) keep working unchanged.
+export { computeEffectivePrice } from './product-pricing';
 
 @Injectable()
 export class ProductsService {
@@ -69,13 +53,33 @@ export class ProductsService {
     private readonly mediaResolver: MediaResolverService,
     private readonly stockService: StockService,
     private readonly customization: CustomizationService,
+    // P5 §8.4: post-commit stock-change notification. @Optional so unit
+    // specs constructing ProductsService manually keep working; every call
+    // is guarded and non-propagating (R-2).
+    @Optional() private readonly stockStatus?: StockStatusSyncService,
+    // P4/BR-09: hard deletes propagate to mapped stores via queue (never
+    // inline provider calls). @Optional for the same manual-construction
+    // reason; absent queue simply means no propagation.
+    @Optional() private readonly syncQueues?: SyncQueuesService,
   ) {}
+
+  /**
+   * P5 §8.4 change notification — post-commit, never propagates, never
+   * blocks. No provider call happens here (R-2): only a debounced enqueue.
+   */
+  private notifyStockChanged(productId: string, variantId?: string | null, reason?: string): void {
+    try {
+      void this.stockStatus?.notifyStockChanged(productId, variantId ?? null, reason).catch(() => undefined);
+    } catch {
+      // never propagate into the mutation path
+    }
+  }
 
   /**
    * Customization definition gate + normalization (owner Q15/Q20):
    * malformed definitions are rejected; the NORMALIZED parse (defaults
    * materialized) is what's stored. Setting a non-empty definition
-   * requires the 'product-customization' license feature; clearing
+   * requires the 'product-customization' plan feature; clearing
    * (null/[]) is always allowed.
    */
   private normalizeCustomizations(raw: unknown): any {
@@ -193,7 +197,7 @@ export class ProductsService {
     if (!tagNames?.length) return;
     for (const name of tagNames) {
       const slug = slugify(name);
-      let tag = await this.prisma.tag.findUnique({ where: { slug } });
+      let tag = await this.prisma.tag.findFirst({ where: { slug } });
       if (tag) {
         await this.prisma.tag.update({
           where: { id: tag.id },
@@ -223,7 +227,7 @@ export class ProductsService {
    * Returns the computed value, or null when the product is gone.
    */
   async syncEffectivePrice(productId: string): Promise<number | null> {
-    const product = await this.prisma.product.findUnique({
+    const product = await this.prisma.product.findFirst({
       where: { id: productId },
       select: {
         type: true,
@@ -290,7 +294,7 @@ export class ProductsService {
     performedBy?: string;
   }): Promise<void> {
     const { productId, fromMode, toMode, performedBy } = params;
-    const product = await this.prisma.product.findUnique({
+    const product = await this.prisma.product.findFirst({
       where: { id: productId },
       select: { type: true, managedStockQuantity: true, reservedStock: true },
     });
@@ -646,6 +650,25 @@ export class ProductsService {
     const rawSearch = query.search?.trim();
     if (rawSearch) {
       const cleanSearch = rawSearch.startsWith('#') ? rawSearch.slice(1).trim() : rawSearch;
+      // Variant display names are derived from attribute values (e.g.
+      // "Black", "L") — there is no stored variant-name column — so a
+      // search for a variant name must match the attribute value, not
+      // just the variant SKU. Without this, searching "Black T-Shirt"
+      // misses a product whose Black variant is only visible as an
+      // attribute value.
+      const variantNameMatch = (term: string) => ({
+        variants: {
+          some: {
+            attributeValues: {
+              some: {
+                attributeValue: {
+                  value: { contains: term, mode: 'insensitive' },
+                },
+              },
+            },
+          },
+        },
+      });
       where.OR = [
         { name: { contains: rawSearch, mode: 'insensitive' } },
         { slug: { contains: rawSearch, mode: 'insensitive' } },
@@ -657,6 +680,7 @@ export class ProductsService {
             some: { sku: { contains: rawSearch, mode: 'insensitive' } },
           },
         },
+        variantNameMatch(rawSearch),
       ];
       if (cleanSearch && cleanSearch !== rawSearch) {
         where.OR.push(
@@ -668,6 +692,7 @@ export class ProductsService {
               some: { sku: { contains: cleanSearch, mode: 'insensitive' } },
             },
           },
+          variantNameMatch(cleanSearch),
         );
       }
     }
@@ -701,7 +726,7 @@ export class ProductsService {
 
   async resolveCategorySlug(slug: string): Promise<string | undefined> {
     if (!slug) return undefined;
-    const cat = await this.prisma.category.findUnique({
+    const cat = await this.prisma.category.findFirst({
       where: { slug },
       select: { id: true },
     });
@@ -1303,7 +1328,7 @@ export class ProductsService {
     const cacheKey = `product:slug:${slug}:${opts?.isStaff ? 'staff' : 'public'}`;
     const cached = await this.cache.get<any>(cacheKey);
     if (cached) return cached;
-    const product = await this.prisma.product.findUnique({
+    const product = await this.prisma.product.findFirst({
       where: { slug, isActive: true, status: { not: 'draft' } },
       include: {
         brand: true,
@@ -1337,7 +1362,7 @@ export class ProductsService {
   }
 
   async findOne(id: string) {
-    const p = await this.prisma.product.findUnique({
+    const p = await this.prisma.product.findFirst({
       where: { id },
       include: {
         brand: { select: { id: true, name: true, slug: true } },
@@ -1371,7 +1396,7 @@ export class ProductsService {
   }
 
   async create(dto: CreateProductDto) {
-    const existing = await this.prisma.product.findUnique({
+    const existing = await this.prisma.product.findFirst({
       where: { slug: dto.slug },
       select: { id: true, status: true },
     });
@@ -1624,11 +1649,16 @@ export class ProductsService {
     // ONLY its managed counter; physical stock enters exclusively
     // through physical entry points, so creation also succeeds with no
     // warehouse anywhere.
+    // P5 §8.4: initial stock (product + variant rows) committed above.
+    this.notifyStockChanged(product.id, null, 'product-create');
+    for (const v of product.variants ?? []) {
+      this.notifyStockChanged(product.id, v.id, 'product-create');
+    }
     return product;
   }
 
   async update(id: string, dto: UpdateProductDto, performedBy?: string) {
-    const p = await this.prisma.product.findUnique({ where: { id } });
+    const p = await this.prisma.product.findFirst({ where: { id } });
     if (!p) throw new NotFoundException('Product not found');
     // Same rule as updateDraft: a usable provided slug wins (with the
     // usual conflict check); an invalid stored slug regenerates on save
@@ -1803,12 +1833,14 @@ export class ProductsService {
       }
     }
 
+    // P5 §8.4: availability-mode transitions zero managed rows above.
+    this.notifyStockChanged(id, null, 'product-update');
     await this.cache.invalidateByPrefix('product:');
     return product;
   }
 
   async remove(id: string) {
-    await this.prisma.product.findUniqueOrThrow({ where: { id } });
+    await this.prisma.product.findFirstOrThrow({ where: { id } });
     await this.prisma.comboItem.deleteMany({ where: { productId: id } });
     const variants = await this.prisma.productVariant.findMany({
       where: { productId: id },
@@ -1828,6 +1860,25 @@ export class ProductsService {
         );
       }
       throw e;
+    }
+    // BR-09: external deletion happens ONLY here (permanent EcoMate
+    // deletion), capability-gated in deleteRemote. Post-commit enqueue per
+    // mapped store — never an inline provider call (R-2), never throwing.
+    try {
+      const mappings = await this.prisma.storeProductMapping.findMany({
+        where: { productId: id },
+        select: { storeId: true },
+      });
+      for (const m of mappings) {
+        await this.syncQueues?.enqueue(
+          'store-product-sync',
+          'product-delete',
+          { storeId: m.storeId, productId: id },
+          `delete-${m.storeId}-${id}`,
+        ).catch(() => undefined);
+      }
+    } catch {
+      // Propagation must never fail the already-committed local delete.
     }
     return { message: 'Product deleted' };
   }
@@ -1882,7 +1933,7 @@ export class ProductsService {
     const provided = this.usableSlug(dto.slug);
     if (provided) {
       if (provided !== p.slug) {
-        const exists = await this.prisma.product.findUnique({
+        const exists = await this.prisma.product.findFirst({
           where: { slug: provided },
         });
         if (exists) throw new ConflictException('Slug already exists');
@@ -1917,13 +1968,13 @@ export class ProductsService {
   }
 
   private async ensureUniqueSlug(base: string): Promise<string> {
-    const exists = await this.prisma.product.findUnique({
+    const exists = await this.prisma.product.findFirst({
       where: { slug: base },
     });
     if (!exists) return base;
     let i = 2;
     while (
-      await this.prisma.product.findUnique({
+      await this.prisma.product.findFirst({
         where: { slug: `${base}-${i}` },
       })
     ) {
@@ -2081,13 +2132,15 @@ export class ProductsService {
     }
 
     await this.syncTags(dto.tags || [], product.id);
+    // P5 §8.4: draft carries initial variant/product stock rows.
+    this.notifyStockChanged(product.id, null, 'product-draft-create');
     await this.cache.invalidateByPrefix('product:');
     return product;
   }
 
   /** Autosave: update the SAME draft record. Scalars only; stays a draft. */
   async updateDraft(id: string, dto: UpdateProductDto) {
-    const p = await this.prisma.product.findUnique({ where: { id } });
+    const p = await this.prisma.product.findFirst({ where: { id } });
     if (!p) throw new NotFoundException('Product not found');
     if (p.status !== 'draft') {
       throw new BadRequestException(
@@ -2287,12 +2340,17 @@ export class ProductsService {
     } catch (e) {
       this.mapProductWriteError(e);
     }
+    // P5 §8.4: draft autosave replaces the variant set wholesale (stock rows).
+    this.notifyStockChanged(id, null, 'product-draft-update');
+    for (const v of (product as any).variants ?? []) {
+      this.notifyStockChanged(id, v.id, 'product-draft-update');
+    }
     return product;
   }
 
   /** Publish: validate completeness, then activate the draft. */
   async publishDraft(id: string, dto: UpdateProductDto) {
-    const p = await this.prisma.product.findUnique({ where: { id } });
+    const p = await this.prisma.product.findFirst({ where: { id } });
     if (!p) throw new NotFoundException('Product not found');
     if (p.status !== 'draft') {
       throw new BadRequestException('Product is not a draft');
@@ -2540,6 +2598,11 @@ export class ProductsService {
     } catch (e) {
       this.mapProductWriteError(e);
     }
+    // P5 §8.4: publishing activates stock rows (incl. the variant set).
+    this.notifyStockChanged(id, null, 'product-draft-publish');
+    for (const v of (product as any).variants ?? []) {
+      this.notifyStockChanged(id, v.id, 'product-draft-publish');
+    }
     return product;
   }
 
@@ -2573,7 +2636,7 @@ export class ProductsService {
   }
 
   async generateVariants(productId: string, dto: GenerateVariantsDto) {
-    const product = await this.prisma.product.findUniqueOrThrow({
+    const product = await this.prisma.product.findFirstOrThrow({
       where: { id: productId },
     });
 
@@ -2648,6 +2711,8 @@ export class ProductsService {
     // PLP scale round: the regenerated set carries fresh prices.
     await this.syncEffectivePrice(productId);
 
+    // P5 §8.4: regenerated variant set (with initial stock rows) committed.
+    this.notifyStockChanged(productId, null, 'product-variants-generate');
     return this.findOne(productId);
   }
 
@@ -2663,7 +2728,7 @@ export class ProductsService {
     variantId: string,
     dto: UpdateVariantDto,
   ) {
-    const variant = await this.prisma.productVariant.findUnique({
+    const variant = await this.prisma.productVariant.findFirst({
       where: { id: variantId },
     });
     if (!variant || variant.productId !== productId) {
@@ -2681,6 +2746,14 @@ export class ProductsService {
     if (dto.standardCost !== undefined) data.standardCost = dto.standardCost;
     if (dto.image !== undefined) data.image = dto.image;
     if (dto.images !== undefined) data.images = dto.images as any;
+    // Defence in depth: the push path reads the variant primary with
+    // `image` winning over `images[0]` (variantPrimaryImage), so an
+    // images-only write must keep the two columns in agreement — else a
+    // replaced variant image goes stale on every later push (live:
+    // VAR-TEST-001 S re-uploaded the first-picked file on re-push).
+    if (dto.images !== undefined && dto.image === undefined) {
+      data.image = dto.images[0] ?? null;
+    }
     const updated = await this.prisma.productVariant.update({
       where: { id: variantId },
       data,
@@ -2877,7 +2950,7 @@ export class ProductsService {
   }
 
   async checkSlugAvailability(slug: string) {
-    const existing = await this.prisma.product.findUnique({ where: { slug }, select: { id: true } });
+    const existing = await this.prisma.product.findFirst({ where: { slug }, select: { id: true } });
     return { available: !existing };
   }
 
@@ -2921,12 +2994,15 @@ export class ProductsService {
     // PLP scale round: back to a simple product — the sort price is the
     // product rule again, not the deleted variants' minimum.
     await this.syncEffectivePrice(productId);
+    // P5 §8.4 (SaaS-only method — same class of event as removeVariant):
+    // the variant set and its stock rows are gone; re-evaluate the parent.
+    this.notifyStockChanged(productId, null, 'product-variants-remove-all');
     await this.cache.invalidateByPrefix('product:');
     return { message: 'All variants removed. Product reset to simple type.' };
   }
 
   async removeVariant(productId: string, variantId: string) {
-    const variant = await this.prisma.productVariant.findUnique({
+    const variant = await this.prisma.productVariant.findFirst({
       where: { id: variantId },
     });
     if (!variant || variant.productId !== productId) {
@@ -2946,6 +3022,9 @@ export class ProductsService {
     // PLP scale round: removing the cheapest variant raises the
     // parent's sort price.
     await this.syncEffectivePrice(productId);
+    // P5 §8.4: variant row (and its stock) deleted — re-evaluate the parent.
+    this.notifyStockChanged(productId, variantId, 'product-variant-remove');
+    this.notifyStockChanged(productId, null, 'product-variant-remove');
     await this.cache.invalidateByPrefix('product:');
     return { message: 'Variant deleted' };
   }

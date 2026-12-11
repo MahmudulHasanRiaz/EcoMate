@@ -1,17 +1,23 @@
 name: Build service image
 
-# Shared build logic for one service image (called by ci.yml with per-service
-# path filtering, so a push rebuilds ONLY the images whose inputs changed).
-# Behaviour is identical to the old matrix job: Buildx (docker-container
-# driver for amd64 emulation on the arm64 runner) → push to GHCR with
-# `latest` + short-sha tags → GHA layer cache scoped per service.
+# Shared build logic for one service image (called by ci.yml; the dispatch
+# form's per-service toggles select which images build).
+# Buildx (docker-container driver for amd64 emulation on the arm64 runner)
+# → push to GHCR with `latest` + short-sha tags → GHA layer cache scoped
+# per service, so an image whose inputs did not change rebuilds from cache
+# in seconds instead of from scratch.
 on:
   workflow_call:
     inputs:
       service:
-        description: Service directory under apps/ and GHCR image suffix
+        description: GHCR image suffix (and apps/ directory unless dockerfile overrides)
         required: true
         type: string
+      dockerfile:
+        description: Dockerfile path override (default apps/<service>/Dockerfile)
+        required: false
+        type: string
+        default: ''
       timeout-minutes:
         description: Job timeout; backend pushes ~230MB over a slow uplink
         required: false
@@ -22,6 +28,11 @@ on:
         required: false
         type: string
         default: '["self-hosted", "macos", "arm64"]'
+      build-args:
+        description: Docker build args, one per line (KEY=VALUE)
+        required: false
+        type: string
+        default: ''
 
 jobs:
   build:
@@ -52,7 +63,7 @@ jobs:
         id: meta
         uses: docker/metadata-action@v6
         with:
-          images: ghcr.io/${{ github.repository_owner }}/ecomate-${{ inputs.service }}
+          images: ghcr.io/${{ github.repository_owner }}/ecomate-saas-${{ inputs.service }}
           tags: |
             type=raw,value=latest
             type=sha,prefix=
@@ -61,7 +72,7 @@ jobs:
         uses: docker/build-push-action@v7
         with:
           context: .
-          file: apps/${{ inputs.service }}/Dockerfile
+          file: ${{ inputs.dockerfile != '' && inputs.dockerfile || format('apps/{0}/Dockerfile', inputs.service) }}
           push: true
           # Production runs on an amd64 VPS. This runner is arm64, so buildx
           # emulates the target architecture instead of producing a native
@@ -70,3 +81,4 @@ jobs:
           tags: ${{ steps.meta.outputs.tags }}
           cache-from: type=gha,scope=${{ inputs.service }}
           cache-to: type=gha,mode=max,scope=${{ inputs.service }}
+          build-args: ${{ inputs.build-args }}

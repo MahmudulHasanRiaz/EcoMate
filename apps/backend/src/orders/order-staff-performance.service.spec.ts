@@ -17,13 +17,13 @@ describe('OrderStaffPerformanceService', () => {
   beforeEach(async () => {
     prisma = {
       employee: {
-        findUnique: jest.fn().mockResolvedValue(null),
         findFirst: jest.fn().mockResolvedValue(null),
+        findUnique: jest.fn().mockResolvedValue(null),
         findMany: jest.fn().mockResolvedValue([]),
         count: jest.fn().mockResolvedValue(0),
       },
       userProfile: {
-        findUnique: jest.fn().mockResolvedValue(null),
+        findFirst: jest.fn().mockResolvedValue(null),
         findMany: jest.fn().mockResolvedValue([]),
       },
       orderStaffEvent: {
@@ -53,15 +53,15 @@ describe('OrderStaffPerformanceService', () => {
 
   describe('resolveEmployeeByUserId', () => {
     it('returns the id directly when it is already an Employee.id', async () => {
-      prisma.employee.findUnique.mockResolvedValueOnce({ id: 'emp-1' });
+      prisma.employee.findFirst.mockResolvedValueOnce({ id: 'emp-1' });
       await expect(service.resolveEmployeeByUserId('emp-1')).resolves.toBe('emp-1');
     });
 
     it('resolves via userProfile.betterAuthUserId', async () => {
-      prisma.employee.findUnique
+      prisma.employee.findFirst
         .mockResolvedValueOnce(null)
         .mockResolvedValueOnce({ id: 'emp-1' });
-      prisma.userProfile.findUnique.mockResolvedValueOnce({ betterAuthUserId: 'auth-u1' });
+      prisma.userProfile.findFirst.mockResolvedValueOnce({ betterAuthUserId: 'auth-u1' });
       await expect(service.resolveEmployeeByUserId('profile-1')).resolves.toBe('emp-1');
     });
 
@@ -70,14 +70,20 @@ describe('OrderStaffPerformanceService', () => {
     // employeeId came out NULL — making the whole feature attribute zero
     // orders. This is the exact input that broke it.
     it('resolves an EMAIL actor, which is what the order controller actually passes', async () => {
-      prisma.employee.findUnique.mockResolvedValue(null);
-      prisma.userProfile.findUnique.mockResolvedValue(null);
-      prisma.employee.findFirst.mockResolvedValueOnce({ id: 'emp-1' });
+      // Identity collapse: the email resolves through UserProfile (the
+      // tenant BA row is deleted), then the employee by the central id.
+      prisma.userProfile.findFirst
+        .mockResolvedValueOnce(null) // by profile id
+        .mockResolvedValueOnce({ betterAuthUserId: 'auth-u1' }); // by email
+      prisma.employee.findFirst
+        .mockResolvedValueOnce(null) // direct id
+        .mockResolvedValueOnce(null) // betterAuthUserId = the raw email string
+        .mockResolvedValueOnce({ id: 'emp-1' }); // by central id
 
       await expect(service.resolveEmployeeByUserId('staff@ecomate.com')).resolves.toBe('emp-1');
-      expect(prisma.employee.findFirst).toHaveBeenCalledWith(
+      expect(prisma.userProfile.findFirst).toHaveBeenCalledWith(
         expect.objectContaining({
-          where: { betterAuthUser: { email: 'staff@ecomate.com' } },
+          where: { email: 'staff@ecomate.com' },
         }),
       );
     });
@@ -90,7 +96,7 @@ describe('OrderStaffPerformanceService', () => {
   describe('recordStaffEvent', () => {
     // The real vocabulary written by orders.service.ts: lowercase.
     it('records a real lowercase "confirmed" event with the resolved employee', async () => {
-      prisma.employee.findUnique.mockResolvedValue({ id: 'emp-1' });
+      prisma.employee.findFirst.mockResolvedValue({ id: 'emp-1' });
 
       await service.recordStaffEvent({
         orderId: 'order-1',
@@ -115,7 +121,7 @@ describe('OrderStaffPerformanceService', () => {
       // The removed guard keyed on (orderId, action, toStatus) with no actor,
       // so a second employee moving the same order to the same status would
       // have been silently dropped. Every reader already de-dupes per order.
-      prisma.employee.findUnique.mockResolvedValue({ id: 'emp-1' });
+      prisma.employee.findFirst.mockResolvedValue({ id: 'emp-1' });
 
       await service.recordStaffEvent({
         orderId: 'order-1',
@@ -134,7 +140,7 @@ describe('OrderStaffPerformanceService', () => {
     });
 
     it('never lets a write failure escape as a false success', async () => {
-      prisma.employee.findUnique.mockResolvedValue({ id: 'emp-1' });
+      prisma.employee.findFirst.mockResolvedValue({ id: 'emp-1' });
       prisma.orderStaffEvent.create.mockRejectedValue(new Error('db down'));
 
       await expect(
@@ -144,6 +150,50 @@ describe('OrderStaffPerformanceService', () => {
           action: 'confirmed',
         }),
       ).resolves.toBeNull();
+    });
+  });
+
+  describe('recordStaffEventsBulk (Slice C)', () => {
+    it('resolves the actor once and writes all rows in one createMany', async () => {
+      prisma.employee.findFirst.mockResolvedValue({ id: 'emp-1' });
+      prisma.orderStaffEvent.createMany.mockResolvedValue({ count: 3 });
+
+      const count = await service.recordStaffEventsBulk({
+        userId: 'profile-1',
+        orderIds: ['o1', 'o2', 'o3'],
+        action: 'assigned',
+        note: 'Assigned to staff',
+      });
+
+      expect(count).toBe(3);
+      expect(prisma.employee.findFirst).toHaveBeenCalledTimes(1);
+      expect(prisma.orderStaffEvent.createMany).toHaveBeenCalledTimes(1);
+      expect(prisma.orderStaffEvent.createMany).toHaveBeenCalledWith(
+        expect.objectContaining({
+          data: [
+            expect.objectContaining({ orderId: 'o1', employeeId: 'emp-1', action: 'assigned' }),
+            expect.objectContaining({ orderId: 'o2', employeeId: 'emp-1', action: 'assigned' }),
+            expect.objectContaining({ orderId: 'o3', employeeId: 'emp-1', action: 'assigned' }),
+          ],
+        }),
+      );
+      expect(prisma.orderStaffEvent.create).not.toHaveBeenCalled();
+    });
+
+    it('does nothing for an empty order list', async () => {
+      await expect(
+        service.recordStaffEventsBulk({ userId: 'u1', orderIds: [], action: 'assigned' }),
+      ).resolves.toBe(0);
+      expect(prisma.orderStaffEvent.createMany).not.toHaveBeenCalled();
+    });
+
+    it('swallows a write failure like the single-row path', async () => {
+      prisma.employee.findFirst.mockResolvedValue({ id: 'emp-1' });
+      prisma.orderStaffEvent.createMany.mockRejectedValue(new Error('db down'));
+
+      await expect(
+        service.recordStaffEventsBulk({ userId: 'u1', orderIds: ['o1'], action: 'assigned' }),
+      ).resolves.toBe(0);
     });
   });
 
@@ -159,13 +209,12 @@ describe('OrderStaffPerformanceService', () => {
           id: 'emp-1',
           employeeId: 'EMP-001',
           betterAuthUserId: 'auth-1',
-          betterAuthUser: { name: 'Rahim', email: 'r@e.com', image: null },
           department: { id: 'd1', name: 'Ops' },
           designation: null,
           profilePictureUrl: null,
         },
       ]);
-      prisma.userProfile.findMany.mockResolvedValue([{ id: 'profile-1', betterAuthUserId: 'auth-1' }]);
+      prisma.userProfile.findMany.mockResolvedValue([{ id: 'profile-1', betterAuthUserId: 'auth-1', firstName: 'Rahim', lastName: '', email: 'r@e.com' }]);
 
       const mk = (
         id: string,
@@ -240,10 +289,9 @@ describe('OrderStaffPerformanceService', () => {
       prisma.employee.count.mockResolvedValue(1);
       prisma.employee.findMany.mockResolvedValue([
         { id: 'emp-1', employeeId: 'EMP-001', betterAuthUserId: 'auth-1',
-          betterAuthUser: { name: 'R', email: 'r@e.com', image: null },
           department: null, designation: null, profilePictureUrl: null },
       ]);
-      prisma.userProfile.findMany.mockResolvedValue([{ id: 'profile-1', betterAuthUserId: 'auth-1' }]);
+      prisma.userProfile.findMany.mockResolvedValue([{ id: 'profile-1', betterAuthUserId: 'auth-1', firstName: 'Rahim', lastName: '', email: 'r@e.com' }]);
       prisma.orderStaffEvent.findMany.mockResolvedValue([
         { orderId: 'o0', employeeId: 'emp-1', userId: 'profile-1', action: 'status_change', toStatus: 'Pending', createdAt: new Date() },
       ]);
@@ -280,7 +328,6 @@ describe('OrderStaffPerformanceService', () => {
       prisma.employee.count.mockResolvedValue(1);
       prisma.employee.findMany.mockResolvedValue([
         { id: 'emp-1', employeeId: 'EMP-001', betterAuthUserId: 'auth-1',
-          betterAuthUser: { name: 'R', email: 'r@e.com', image: null },
           department: null, designation: null, profilePictureUrl: null },
       ]);
       prisma.userProfile.findMany.mockResolvedValue([]);
@@ -306,8 +353,15 @@ describe('OrderStaffPerformanceService', () => {
         },
       ]);
       prisma.orderStaffEvent.findMany.mockResolvedValue([]);
+      // Identity collapse: actors resolve through UserProfile (email) and
+      // Employee.betterAuthUserId (central id) — no betterAuthUser relation.
+      prisma.userProfile.findMany.mockResolvedValue([
+        { email: 'a@e.com', betterAuthUserId: 'auth-1' },
+      ]);
       prisma.employee.findMany.mockImplementation((args: any) => {
-        if (args?.where?.betterAuthUser) return Promise.resolve([]);
+        if (args?.where?.betterAuthUserId) {
+          return Promise.resolve([{ id: 'emp-1', betterAuthUserId: 'auth-1' }]);
+        }
         return Promise.resolve([]);
       });
 
@@ -316,6 +370,14 @@ describe('OrderStaffPerformanceService', () => {
       expect(res.scanned).toBe(1);
       expect(res.inserted).toBe(2);
       expect(prisma.orderStaffEvent.createMany).toHaveBeenCalledTimes(1);
+      // Regression (identity collapse): the email branch used to store the
+      // CENTRAL user id as the event's employeeId; it must store the
+      // Employee row id like the other branches.
+      const rows = prisma.orderStaffEvent.createMany.mock.calls[0][0].data;
+      expect(rows).toHaveLength(2);
+      expect(rows[0]).toEqual(
+        expect.objectContaining({ employeeId: 'emp-1', userId: 'a@e.com' }),
+      );
       // Not one findFirst per timeline entry — that was up to ~80k round trips.
       expect(prisma.orderStaffEvent.findFirst).not.toHaveBeenCalled();
     });

@@ -5,8 +5,11 @@ name: Build Images
 #   runner:  self-hosted (default — warm caches, no Hub rate-limit risk) or
 #            github (ubuntu-latest, native amd64 = no emulation, but cold
 #            cache on first run and shared-IP Docker Hub limits can bite)
-#   all + backend/storefront/admin/pos: which images to build.
-# Deployment stays manual too (Deploy Client workflow pulls these images).
+#   all + backend/storefront/admin/pos/platform-api/platform-admin/landing/
+#   caddy/auth-service/migration-runner/go-api/realtime-fanout: images.
+#   go-api is the Go service (folder apps/inbox-intake): its gate is the
+#   standalone go-quality job, NOT guards/unit (see that job's comment).
+# Deployment stays manual too (Deploy SaaS workflow pulls these images).
 on:
   workflow_dispatch:
     inputs:
@@ -43,6 +46,46 @@ on:
         required: false
         default: false
         type: boolean
+      platform-api:
+        description: 'Build platform-api image?'
+        required: false
+        default: false
+        type: boolean
+      platform-admin:
+        description: 'Build platform-admin image?'
+        required: false
+        default: false
+        type: boolean
+      landing:
+        description: 'Build landing image?'
+        required: false
+        default: false
+        type: boolean
+      caddy:
+        description: 'Build caddy (edge) image?'
+        required: false
+        default: false
+        type: boolean
+      auth-service:
+        description: 'Build auth-service image?'
+        required: false
+        default: false
+        type: boolean
+      migration-runner:
+        description: 'Build migration-runner image?'
+        required: false
+        default: false
+        type: boolean
+      go-api:
+        description: 'Build go-api (Go) image?'
+        required: false
+        default: false
+        type: boolean
+      realtime-fanout:
+        description: 'Build realtime-fanout (Go SSE sidecar, dark) image?'
+        required: false
+        default: false
+        type: boolean
 
 permissions:
   contents: read
@@ -55,14 +98,19 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
-  # Static data-safety gates. These run BEFORE the backend image is built, so a
-  # destructive migration (DROP COLUMN / DELETE FROM / TRUNCATE on a post-P0
-  # migration) can never reach the published image (deployment itself is manual,
-  # so the gate only needs to protect the image).
-  # Only needed when the backend image will actually rebuild.
+  # Static data-safety gates. These run BEFORE the backend/platform-api/
+  # auth-service images are built, so a destructive migration (DROP COLUMN /
+  # DELETE FROM / TRUNCATE on a post-P0 migration) can never reach the
+  # published image (deployment itself is manual, so the gate only needs to
+  # protect the image).
+  # Only needed when the backend, platform-api, or auth-service image will
+  # actually rebuild. migration-runner is listed in the job condition only
+  # so build-migration-runner (needs: [guards, unit]) is satisfiable on a
+  # runner-only dispatch — it adds NO gate step here, because the runner
+  # ships no migrations of its own.
   guards:
     name: static guards
-    if: inputs.all == true || inputs.backend == true
+    if: inputs.all == true || inputs.backend == true || inputs.platform-api == true || inputs.auth-service == true || inputs.migration-runner == true
     # fromJSON array literal: runs-on accepts an expression evaluating to labels.
     runs-on: ${{ fromJSON(inputs.runner == 'github' && '["ubuntu-24.04"]' || '["self-hosted", "macos", "arm64"]') }}
     timeout-minutes: 30
@@ -76,24 +124,62 @@ jobs:
           cache: npm
 
       - name: Install dependencies
+        if: inputs.all == true || inputs.backend == true
         run: npm ci --ignore-scripts
 
       - name: Migration-safety gate (no destructive post-P0 migrations)
+        if: inputs.all == true || inputs.backend == true
         working-directory: apps/backend
         # Both suites are fs-only reads (no DB): migration-safety locks the
         # additive-migration rule, deploy-safety locks seed/boot repair gates.
         run: npx jest "(migration-safety|deploy-safety)"
 
-  # Unit quality gate. Each suite runs only when its service was ticked.
-  # Backend jest excludes the two `.integration.spec.ts` files, which need a
-  # live database (verified: with a dead DATABASE_URL exactly those 2 suites
-  # fail, the other 3964 pass) — so this job never touches any database and
-  # cannot pollute dev data.
-  unit:
-    name: unit tests
-    if: ${{ inputs.all == true || inputs.backend == true || inputs.storefront == true || inputs.admin == true || inputs.pos == true }}
+      - name: Platform migration-safety gate (no destructive platform migrations)
+        if: inputs.all == true || inputs.platform-api == true
+        # fs-only grep (no DB, no node_modules needed): migration.sql files
+        # must stay additive. rollback.sql files are EXCLUDED — they undo
+        # by design, so DROP/TRUNCATE there is correct, not a violation.
+        run: |
+          if grep -rniE 'DROP[[:space:]]+(TABLE|COLUMN)|TRUNCATE[[:space:]]+(TABLE[[:space:]]+)?|DELETE[[:space:]]+FROM' apps/platform-api/prisma/migrations/*/migration.sql; then
+            echo "::error::Destructive statement in a platform migration.sql — migrations must stay additive (put the undo in rollback.sql)."
+            exit 1
+          fi
+          echo "Platform migrations additive: OK"
+
+      - name: Auth migration-safety gate (no destructive auth migrations)
+        if: inputs.all == true || inputs.auth-service == true
+        # fs-only grep (no DB, no node_modules needed): migration.sql files
+        # must stay additive. rollback.sql files are EXCLUDED — they undo
+        # by design, so DROP/TRUNCATE there is correct, not a violation.
+        run: |
+          if grep -rniE 'DROP[[:space:]]+(TABLE|COLUMN)|TRUNCATE[[:space:]]+(TABLE[[:space:]]+)?|DELETE[[:space:]]+FROM' apps/auth-service/prisma/migrations/*/migration.sql; then
+            echo "::error::Destructive statement in an auth-service migration.sql — migrations must stay additive (put the undo in rollback.sql)."
+            exit 1
+          fi
+          echo "Auth-service migrations additive: OK"
+
+      - name: Plan §8 tenancy guards (PrismaClient / raw SQL / schema)
+        if: inputs.all == true || inputs.backend == true
+        # fs-only node script (no DB, no node_modules needed): fails on a
+        # new PrismaClient outside the tenancy layer, on $queryRawUnsafe
+        # outside the tenant-scoped client, and on a Prisma model without
+        # tenantId. Allowlists live in the script with reasons.
+        run: node scripts/saas/ci-guards.mjs
+
+  # RLS gates. Spins up a DISPOSABLE Postgres 16 (docker, so it works on
+  # both runners), applies the tenant migrations, creates the runtime app
+  # role with its grants, then runs the two SQL gates: check_rls.sql must
+  # return zero rows (every tenant-scoped table has RLS + force + policy +
+  # trigger) and rls_smoke_test.sql must pass (two-tenant isolation as
+  # ecomate_tenant_app). The container is removed afterwards, always.
+  # Port 55433 avoids the dev cluster on 55432 (self-hosted runner).
+  rls-gates:
+    name: RLS gates
+    if: inputs.all == true || inputs.backend == true
     runs-on: ${{ fromJSON(inputs.runner == 'github' && '["ubuntu-24.04"]' || '["self-hosted", "macos", "arm64"]') }}
     timeout-minutes: 30
+    env:
+      CI_RLS_URL: postgresql://postgres:ci-rls-only@127.0.0.1:55433/ecomate_rls_ci
     steps:
       - uses: actions/checkout@v5
 
@@ -106,6 +192,211 @@ jobs:
       - name: Install dependencies
         run: npm ci --ignore-scripts
 
+      - name: Start disposable Postgres 16
+        run: |
+          docker rm -f ci-rls-pg 2>/dev/null || true
+          # Throwaway password for a disposable container (removed below).
+          docker run -d --name ci-rls-pg -e POSTGRES_PASSWORD=ci-rls-only -e POSTGRES_DB=ecomate_rls_ci -p 55433:5432 postgres:16-alpine
+          # The postgres entrypoint runs a TEMPORARY server during init, then
+          # shuts it down and starts the real one — pg_isready alone can pass
+          # against the temp server, and the next step then hits
+          # "FATAL: the database system is shutting down" (run #1). Wait for
+          # the init process to finish before checking readiness.
+          for i in $(seq 1 90); do
+            docker logs ci-rls-pg 2>&1 | grep -q "init process complete" && break
+            sleep 1
+          done
+          for i in $(seq 1 60); do
+            docker exec ci-rls-pg pg_isready -U postgres && break
+            sleep 1
+          done
+          docker exec ci-rls-pg pg_isready -U postgres
+
+      - name: Create app role
+        run: |
+          # Retry loop: belt-and-braces against the entrypoint restart window
+          # (run #1 failed here on the first connection attempt).
+          cat > /tmp/create-app-role.sql <<'SQL'
+          DO $$ BEGIN
+            IF NOT EXISTS (SELECT FROM pg_roles WHERE rolname = 'ecomate_tenant_app') THEN
+              CREATE ROLE ecomate_tenant_app LOGIN;
+            END IF;
+          END $$;
+          SQL
+          for i in $(seq 1 30); do
+            docker cp /tmp/create-app-role.sql ci-rls-pg:/tmp/create-app-role.sql
+            if docker exec ci-rls-pg psql -U postgres -d ecomate_rls_ci -v ON_ERROR_STOP=1 -f /tmp/create-app-role.sql; then
+              break
+            fi
+            echo "Create app role attempt $i failed — retrying in 2s"
+            sleep 2
+            if [ "$i" = "30" ]; then echo "::error::Could not connect to disposable Postgres after 30 attempts"; exit 1; fi
+          done
+
+      - name: Migrate disposable DB
+        working-directory: apps/backend
+        run: DATABASE_URL="${{ env.CI_RLS_URL }}" npx prisma migrate deploy
+
+      - name: Grant app role (after migrate — tables must exist)
+        run: |
+          docker exec -i ci-rls-pg psql -U postgres -d ecomate_rls_ci -v ON_ERROR_STOP=1 <<'SQL'
+          GRANT USAGE ON SCHEMA public TO ecomate_tenant_app;
+          GRANT SELECT, INSERT, UPDATE, DELETE ON ALL TABLES IN SCHEMA public TO ecomate_tenant_app;
+          GRANT USAGE, SELECT ON ALL SEQUENCES IN SCHEMA public TO ecomate_tenant_app;
+          GRANT EXECUTE ON ALL FUNCTIONS IN SCHEMA public TO ecomate_tenant_app;
+          SQL
+
+      - name: RLS coverage gate (check_rls.sql must return zero rows)
+        run: |
+          docker cp scripts/saas/check_rls.sql ci-rls-pg:/tmp/check_rls.sql
+          rows=$(docker exec ci-rls-pg psql -U postgres -d ecomate_rls_ci -t -A -v ON_ERROR_STOP=1 -f /tmp/check_rls.sql)
+          if [ -n "$rows" ]; then
+            echo "::error::Tables missing RLS coverage (rls_coverage view):"
+            echo "$rows"
+            exit 1
+          fi
+          echo "RLS coverage: every tenant-scoped table has RLS + force + policy + trigger"
+
+      - name: RLS smoke test (two-tenant isolation as ecomate_tenant_app)
+        run: |
+          docker cp scripts/saas/rls_smoke_test.sql ci-rls-pg:/tmp/rls_smoke_test.sql
+          docker exec ci-rls-pg psql -U postgres -d ecomate_rls_ci -v ON_ERROR_STOP=1 -f /tmp/rls_smoke_test.sql
+
+      - name: Stop disposable Postgres
+        if: always()
+        run: docker rm -f ci-rls-pg 2>/dev/null || true
+
+  # Dependency + secret scans. Runs on every dispatch (repo-wide, no
+  # service tick needed). Deliberately NOT in any build's `needs`: a new
+  # advisory in an unrelated package must not block an image build — the
+  # job is a visible red/green signal, and the coordinator tightens it
+  # to a gate once the baseline is clean.
+  security-scan:
+    name: security scan
+    runs-on: ${{ fromJSON(inputs.runner == 'github' && '["ubuntu-24.04"]' || '["self-hosted", "macos", "arm64"]') }}
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          # gitleaks scans git history — a shallow checkout would hide it.
+          fetch-depth: 0
+
+      - name: Set up Node
+        uses: actions/setup-node@v5
+        with:
+          node-version: 24.22.1
+          cache: npm
+
+      - name: npm audit (high and above)
+        # Reads package-lock.json; no install needed.
+        # Filter script: fails on any high+ finding EXCEPT the reviewed
+        # picomatch GHSA-fc5q-39xc-vjpf (no fixed release exists).
+        run: node scripts/npm-audit-filter.mjs
+
+      - name: OSV scan (all lockfiles)
+        # Pinned: google/osv-scanner-action has NO floating `v2` tag
+        # (latest is v2.7.1) — @v2 fails resolution and kills the job.
+        # Subdirectory path: since the v2 restructure the repo is a monorepo
+        # and the ROOT action.yml has no `runs:` section — the runnable
+        # action lives in osv-scanner-action/ (run #2 failed on the root).
+        uses: google/osv-scanner-action/osv-scanner-action@v2.7.1
+        with:
+          scan-args: |-
+            --recursive
+            --config .osv-scanner.toml
+            .
+
+      - name: Secret scan (gitleaks CLI)
+        # gitleaks-action v2 requires a paid GITLEAKS_LICENSE secret since
+        # the licensing change (run #4 failed on it — no leak, the action
+        # refuses to run without a license). The CLI is the same free
+        # open-source engine, so run it directly. Pinned to v8.30.1
+        # (latest, 2026-03-21). OS/arch detected: this job runs on either
+        # ubuntu-24.04 (github runner) or macos arm64 (self-hosted).
+        run: |
+          set -euo pipefail
+          OS="$(uname -s | tr '[:upper:]' '[:lower:]')"
+          ARCH="$(uname -m)"
+          case "$ARCH" in
+            x86_64) ARCH="x64" ;;
+            aarch64|arm64) ARCH="arm64" ;;
+          esac
+          curl -sSL "https://github.com/gitleaks/gitleaks/releases/download/v8.30.1/gitleaks_8.30.1_${OS}_${ARCH}.tar.gz" -o /tmp/gitleaks.tar.gz
+          tar -xzf /tmp/gitleaks.tar.gz -C /tmp gitleaks
+          /tmp/gitleaks git . --verbose --redact
+
+  # Edge config gate. Catches Caddyfile syntax errors before they reach the
+  # VPS (a bad Caddyfile takes the whole stack's public edge down).
+  caddy-validate:
+    name: caddy validate
+    if: inputs.all == true || inputs.caddy == true
+    runs-on: ${{ fromJSON(inputs.runner == 'github' && '["ubuntu-24.04"]' || '["self-hosted", "macos", "arm64"]') }}
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v5
+
+      - name: Validate Caddyfile
+        # caddy:2-alpine runs on both runners (amd64 natively on github,
+        # emulated on the arm64 Mac — validate is fast either way).
+        # The Caddyfile's {$VAR:default} env vars all carry production
+        # defaults, so no env file is needed to validate the shape.
+        run: docker run --rm -v "$PWD/portainer/Caddyfile:/etc/caddy/Caddyfile:ro" caddy:2-alpine caddy validate --config /etc/caddy/Caddyfile --adapter caddyfile
+
+  # Unit quality gate. Each suite runs only when its service was ticked.
+  # Backend jest excludes the `.integration.spec.ts` files plus
+  # `tenant-runtime-isolation.spec.ts`, which need a live migrated database
+  # (the isolation spec says so in its own header; run #1 failed on it) —
+  # so this job never touches any database and cannot pollute dev data.
+  # Isolation is still covered live by the RLS gates job
+  # (rls_smoke_test.sql), and the excluded specs run in the full local
+  # suite with a live DB.
+  unit:
+    name: unit tests
+    # migration-runner is in this condition only so build-migration-runner
+    # (needs: [guards, unit]) can run on a runner-only dispatch — it adds
+    # NO test step here; the scripts it runs are covered by the
+    # auth-service unit tests (tests/migration-scripts.test.ts).
+    if: ${{ inputs.all == true || inputs.backend == true || inputs.storefront == true || inputs.admin == true || inputs.pos == true || inputs.platform-api == true || inputs.platform-admin == true || inputs.landing == true || inputs.auth-service == true || inputs.migration-runner == true }}
+    runs-on: ${{ fromJSON(inputs.runner == 'github' && '["ubuntu-24.04"]' || '["self-hosted", "macos", "arm64"]') }}
+    timeout-minutes: 30
+    # Auth-service tests are DB-backed (46 in Phase 1) — they need a live
+    # Postgres. Port 55434: 55432 is the dev cluster and 55433 is the
+    # rls-gates disposable DB, and both can run in the same dispatch.
+    # (Per the Phase 1 README 'CI story' snippet, with the port moved
+    # from 55432 to 55434 for that reason.)
+    services:
+      postgres:
+        image: postgres:16-alpine
+        env:
+          POSTGRES_PASSWORD: ci-auth-only
+          POSTGRES_DB: ecomate_auth
+        ports:
+          - 55434:5432
+        options: >-
+          --health-cmd="pg_isready -U postgres"
+          --health-interval=2s --health-timeout=2s --health-retries=15
+    steps:
+      - uses: actions/checkout@v5
+
+      - name: Set up Node
+        uses: actions/setup-node@v5
+        with:
+          node-version: 24.22.1
+          cache: npm
+
+      - name: Install dependencies
+        run: npm ci --ignore-scripts
+
+      - name: Auth service unit tests
+        if: inputs.all == true || inputs.auth-service == true
+        working-directory: apps/auth-service
+        env:
+          AUTH_DB_URL: postgresql://postgres:ci-auth-only@127.0.0.1:55434/ecomate_auth
+        run: |
+          npx prisma generate
+          npx prisma migrate deploy
+          npm test
+
       - name: Backend unit tests
         if: inputs.all == true || inputs.backend == true
         working-directory: apps/backend
@@ -115,10 +406,42 @@ jobs:
           # (npm ci --ignore-scripts skips their builds); the Dockerfiles build
           # them the same way before compiling the app.
           npx tsc -p ../../packages/shared-types/tsconfig.json
-          npx tsc -p ../../packages/license-engine/tsconfig.json
           npx tsc -p ../../packages/feature-flags/tsconfig.json
           npx nest build
-          npx jest --no-coverage --testPathIgnorePatterns "integration"
+          # Nest 12 ships ESM-only, so Jest needs --experimental-vm-modules
+          NODE_OPTIONS=--experimental-vm-modules npx jest --no-coverage --testPathIgnorePatterns "integration" "tenant-runtime-isolation"
+
+      - name: Platform API unit tests
+        if: inputs.all == true || inputs.platform-api == true
+        working-directory: apps/platform-api
+        # Mirrors the backend step. The suite is unit-only with mocked
+        # Prisma (no live DB) — if a spec ever needs Postgres, add a
+        # postgres:16-alpine service container to this job first.
+        run: |
+          npx prisma generate
+          npx tsc -p ../../packages/shared-types/tsconfig.json
+          npx nest build
+          # Nest 12 ships ESM-only, so Jest needs --experimental-vm-modules
+          NODE_OPTIONS=--experimental-vm-modules npx jest --no-coverage
+
+      - name: Platform admin unit tests
+        if: inputs.all == true || inputs.platform-admin == true
+        working-directory: apps/platform-admin
+        # Node-environment vitest, no browser needed (unlike tenant admin,
+        # no Playwright step).
+        run: |
+          npx tsc -b
+          npx vitest run
+
+      - name: Landing unit tests
+        if: inputs.all == true || inputs.landing == true
+        working-directory: apps/landing
+        # The build step catches next.config.ts rewrite errors the
+        # typecheck cannot (mirrors the pos step's build check).
+        run: |
+          npx tsc --noEmit
+          npm test
+          npm run build
 
       - name: Storefront unit tests
         if: inputs.all == true || inputs.storefront == true
@@ -159,11 +482,245 @@ jobs:
           npx tsc -b
           npx vite build
 
+  # Rust quality gate for the four Rust compute cores
+  # (apps/analytics-compute, apps/courier-settlement-parse,
+  # apps/media-compute, apps/file-compute — all baked into the
+  # backend image as napi-rs .node addons, see
+  # apps/backend/Dockerfile *-native stages).
+  # Courier/media/file flags stay OFF in the image; this gate proves the
+  # artifacts build/load so a later flip cannot ship a broken .node.
+  # STANDALONE like go-quality; build-backend needs it. Its `if` matches
+  # build-backend's exactly (all/backend) so the skipped-need trap
+  # cannot silently skip the backend build. The .node smoke here proves
+  # the cdylib loads + computes on the runner's Node; the shipped musl
+  # artifact is proven again by the Dockerfile native-load gate, and
+  # Rust-vs-JS parity lives in the backend Jest spec
+  # analytics-compute-rs-parity.spec.ts (runs when
+  # ANALYTICS_COMPUTE_NATIVE_PATH points at a built .node).
+  rust-quality:
+    name: rust quality (analytics+courier+media+file)
+    if: inputs.all == true || inputs.backend == true
+    runs-on: ${{ fromJSON(inputs.runner == 'github' && '["ubuntu-24.04"]' || '["self-hosted", "macos", "arm64"]') }}
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v5
+
+      - name: Set up Node (for the .node load smoke)
+        uses: actions/setup-node@v5
+        with:
+          node-version: 24.22.1
+
+      - name: Set up Rust (pinned, with clippy + rustfmt)
+        uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: 1.100.1
+          components: clippy, rustfmt
+
+      - name: Cache cargo registry + target
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            apps/analytics-compute/target
+            apps/courier-settlement-parse/target
+            apps/media-compute/target
+            apps/file-compute/target
+          key: rust-cores-${{ runner.os }}-${{ hashFiles('apps/analytics-compute/Cargo.lock', 'apps/courier-settlement-parse/Cargo.lock', 'apps/media-compute/Cargo.lock', 'apps/file-compute/Cargo.lock') }}
+
+      - name: cargo fmt check
+        working-directory: apps/analytics-compute
+        run: cargo fmt --check
+
+      - name: cargo clippy (pure core + napi binding)
+        working-directory: apps/analytics-compute
+        run: |
+          cargo clippy --locked --all-targets -- -D warnings
+          cargo clippy --locked --all-targets --features napi -- -D warnings
+
+      - name: cargo test (pure core + napi binding)
+        working-directory: apps/analytics-compute
+        run: |
+          cargo test --locked
+          cargo test --locked --features napi
+
+      - name: Build .node and smoke-load it in Node
+        working-directory: apps/analytics-compute
+        run: |
+          cargo build --release --locked --features napi
+          # cdylib name differs per OS (.so Linux, .dylib macOS runner).
+          lib=$(ls target/release/libanalytics_compute.so target/release/libanalytics_compute.dylib 2>/dev/null | head -1)
+          test -n "$lib"
+          cp "$lib" analytics-compute.node
+          node -e "const m=require('./analytics-compute.node'); const input=JSON.stringify({range:['2026-09-01T00:00:00.000Z','2026-09-30T17:59:59.999Z'],orders:[{id:'o1',total:'1000',subtotal:'1000',shippingCharge:'80',discount:'0',discountType:'flat',status:'Delivered',timeline:[{status:'Delivered',timestamp:'2026-09-10T04:00:00.000Z'}],dispatchDeliveredAt:null,createdAt:null,paymentOptionType:'FULL_PAYMENT',shippingCost:null,shippingCostSource:null,items:[{productId:'p1',variantId:null,price:'500',quantity:'2',costSnapshot:'60',costType:'actual',isManual:false,manualName:null,addonAmount:'0',addonCostAmount:'0'}],payments:[],refunds:[],receivedReturns:[],codCollection:null}],bookedOrders:[],cashPayments:[],consumptions:[],expenses:[]}); const r=JSON.parse(m.computePnlSync(input)); if(Number(r.grossSales.amount)!==1000) throw new Error('grossSales mismatch'); m.computePnlAsync(input).then(o=>{if(Number(JSON.parse(o).netSales.amount)!==1000) throw new Error('netSales mismatch'); console.log('analytics-compute .node smoke ok');}).catch(e=>{console.error(e);process.exit(1)});"
+
+      - name: courier-settlement-parse fmt + clippy + test
+        working-directory: apps/courier-settlement-parse
+        run: |
+          cargo fmt --check
+          cargo clippy --locked --all-targets -- -D warnings
+          cargo clippy --locked --all-targets --features napi -- -D warnings
+          cargo test --locked
+          cargo test --locked --features napi
+
+      - name: Build courier .node and smoke-load it in Node
+        working-directory: apps/courier-settlement-parse
+        run: |
+          cargo build --release --locked --features napi
+          lib=$(ls target/release/libcourier_settlement_parse.so target/release/libcourier_settlement_parse.dylib 2>/dev/null | head -1)
+          test -n "$lib"
+          cp "$lib" courier-settlement-parse.node
+          node -e "const m=require('./courier-settlement-parse.node'); if(typeof m.parseInvoiceAsync!=='function'||typeof m.parseInvoiceSync!=='function') throw new Error('courier-parse exports missing'); let threw=false; try{m.parseInvoiceSync(Buffer.from('not an invoice'),JSON.stringify({filename:'gate.txt',mimeType:'text/plain',tzOffsetMinutes:0}));}catch(e){threw=true;} if(!threw) throw new Error('courier-parse gate: garbage input must reject'); console.log('courier-settlement-parse .node smoke ok');"
+
+      - name: media-compute fmt + clippy + test
+        working-directory: apps/media-compute
+        run: |
+          cargo fmt --check
+          cargo clippy --locked --all-targets -- -D warnings
+          cargo clippy --locked --all-targets --features napi -- -D warnings
+          cargo test --locked
+          cargo test --locked --features napi
+
+      - name: Build media .node and smoke-load it in Node
+        working-directory: apps/media-compute
+        run: |
+          cargo build --release --locked --features napi
+          lib=$(ls target/release/libmedia_compute.so target/release/libmedia_compute.dylib 2>/dev/null | head -1)
+          test -n "$lib"
+          cp "$lib" media-compute.node
+          node -e "const m=require('./media-compute.node'); const r=JSON.parse(m.fingerprintBatchSync([Buffer.from([255,216,255,224,0,16])],['image/jpeg'])); if(!r[0].magicValid||r[0].size!==6) throw new Error('media-compute fingerprint mismatch'); m.classifyManifestsAsync([null]).then(out=>{if(JSON.parse(out)[0].hasUsableDerivative!==false) throw new Error('media-compute classify mismatch'); console.log('media-compute .node smoke ok');}).catch(e=>{console.error(e);process.exit(1)});"
+
+      - name: file-compute fmt + clippy + test
+        working-directory: apps/file-compute
+        run: |
+          cargo fmt --check
+          cargo clippy --locked --all-targets -- -D warnings
+          cargo clippy --locked --all-targets --features napi -- -D warnings
+          cargo test --locked
+          cargo test --locked --features napi
+
+      - name: Build file .node and smoke-load it in Node
+        working-directory: apps/file-compute
+        run: |
+          cargo build --release --locked --features napi
+          lib=$(ls target/release/libfile_compute.so target/release/libfile_compute.dylib 2>/dev/null | head -1)
+          test -n "$lib"
+          cp "$lib" file-compute.node
+          node -e "const m=require('./file-compute.node'); for(const f of ['parseCsvStartAsync','parseCsvChunkAsync','parseCsvRelease','renderFeedBatchAsync','parseCsvSync','renderFeedBatchSync']) if(typeof m[f]!=='function') throw new Error('file-compute export missing: '+f); const csv=Buffer.from('ID,SKU\n1,A\n2,B\n'); const r=JSON.parse(m.parseCsvSync(csv)); if(r.delimiter!==','||r.fields[1]!=='SKU'||r.data.length!==2||r.data[0].SKU!=='A'||r.data[1].ID!=='2') throw new Error('file-compute csv mismatch: '+JSON.stringify(r)); const feed=JSON.stringify({descriptions:['<p>Desc & more</p>'],items:[{id:'SKU-1',titleRaw:'Widget',descIdx:0,link:'https://shop.example/p',imageLink:'https://cdn.example/1.jpg',additionalImageLinks:[],availability:'in stock',price:'1200',salePrice:null,googleProductCategory:null,productType:null,brand:'Acme',color:null,size:null,gender:null,material:null,pattern:null,customLabels:[],itemGroupId:null}]}); const xml=m.renderFeedBatchSync(feed); if(!xml.includes('<g:id>SKU-1</g:id>')||!xml.includes('Desc &amp; more')||!xml.includes('<g:price>1200 BDT</g:price>')) throw new Error('file-compute feed mismatch: '+xml); m.parseCsvStartAsync(csv).then(async out=>{const meta=JSON.parse(out); if(meta.totalRows!==2||meta.fields[0]!=='ID') throw new Error('file-compute async meta mismatch: '+out); const rows=JSON.parse(await m.parseCsvChunkAsync(meta.handle,0,2000)); if(rows.length!==2||rows[1].SKU!=='B') throw new Error('file-compute async rows mismatch'); if(m.parseCsvRelease(meta.handle)!==true) throw new Error('file-compute release mismatch'); const axml=await m.renderFeedBatchAsync(feed); if(!axml.includes('<g:id>SKU-1</g:id>')) throw new Error('file-compute async feed mismatch'); console.log('file-compute .node smoke ok');}).catch(e=>{console.error(e);process.exit(1)});"
+
+  # Go quality gate for go-api (Round 2). STANDALONE job on
+  # purpose: it is NOT folded into guards/unit, and build-go-api
+  # needs ONLY this job. The skipped-need trap: a build whose `needs`
+  # include a job skipped by its `if` is itself skipped — guards/unit
+  # skip on a go-api-only dispatch (their conditions don't list
+  # it), so needing them would silently never build the Go image.
+  # Integration tests run against a real disposable Postgres 16 (docker
+  # run, like rls-gates, so it works on both runners — service
+  # containers are Linux-only and the self-hosted runner is macOS).
+  # pgtest's DSN mode creates a scratch database per test and connects
+  # as the passwordless ecomate_app role, so the container runs with
+  # POSTGRES_HOST_AUTH_METHOD=trust (disposable, loopback port only).
+  # The ecomate_app role is pre-created here: parallel test packages
+  # racing pgtest's CREATE ROLE IF NOT EXISTS could otherwise collide.
+  # Port 55435: 55432 dev cluster, 55433 rls-gates, 55434 auth unit.
+  go-quality:
+    name: go quality (go-api)
+    if: inputs.all == true || inputs.go-api == true
+    runs-on: ${{ fromJSON(inputs.runner == 'github' && '["ubuntu-24.04"]' || '["self-hosted", "macos", "arm64"]') }}
+    timeout-minutes: 30
+    env:
+      INBOX_TEST_PG_ADMIN_DSN: postgres://postgres@127.0.0.1:55435/postgres?sslmode=disable
+    steps:
+      - uses: actions/checkout@v5
+
+      - name: Set up Go
+        uses: actions/setup-go@v5
+        with:
+          go-version: 1.27.5
+          cache-dependency-path: apps/inbox-intake/go.sum
+
+      - name: gofmt check
+        working-directory: apps/inbox-intake
+        run: |
+          unformatted="$(gofmt -l cmd internal)"
+          if [ -n "$unformatted" ]; then
+            echo "::error::gofmt needed on:"
+            echo "$unformatted"
+            exit 1
+          fi
+          echo "gofmt: clean"
+
+      - name: go vet
+        working-directory: apps/inbox-intake
+        run: go vet ./...
+
+      - name: Start disposable Postgres 16 (trust auth for pgtest)
+        run: |
+          docker rm -f ci-inbox-pg 2>/dev/null || true
+          docker run -d --name ci-inbox-pg -e POSTGRES_HOST_AUTH_METHOD=trust -p 55435:5432 postgres:16-alpine
+          # Same init-race guard as rls-gates: wait for the entrypoint's
+          # temporary init server to finish before probing readiness.
+          for i in $(seq 1 90); do
+            docker logs ci-inbox-pg 2>&1 | grep -q "init process complete" && break
+            sleep 1
+          done
+          for i in $(seq 1 60); do
+            docker exec ci-inbox-pg pg_isready -U postgres && break
+            sleep 1
+          done
+          docker exec ci-inbox-pg pg_isready -U postgres
+          # Pre-create the app role (see job comment: parallel-package
+          # CREATE ROLE race). pgtest grants it per scratch database.
+          docker exec ci-inbox-pg psql -U postgres -v ON_ERROR_STOP=1 -c "CREATE ROLE ecomate_app LOGIN NOSUPERUSER NOBYPASSRLS"
+
+      - name: Integration tests actually run (no silent skip)
+        working-directory: apps/inbox-intake
+        # pgtest skips when no Postgres is reachable — a green suite that
+        # skipped the RLS/isolation tests would be fake coverage. Run two
+        # named Postgres tests verbosely and require PASS, forbid SKIP,
+        # before the full race suite.
+        run: |
+          go test -count=1 -v -run 'TestPostgresTenantIsolation' ./internal/store/ | tee /tmp/inbox-pg-guard.log
+          go test -count=1 -v -run 'TestWebhookCorpusReplayPostgres' ./internal/ingest/ | tee -a /tmp/inbox-pg-guard.log
+          if grep -q -- '--- SKIP' /tmp/inbox-pg-guard.log; then
+            echo "::error::Postgres integration tests SKIPPED — INBOX_TEST_PG_ADMIN_DSN wiring is broken"
+            exit 1
+          fi
+          grep -q -- '--- PASS: TestPostgresTenantIsolation' /tmp/inbox-pg-guard.log
+          grep -q -- '--- PASS: TestWebhookCorpusReplayPostgres' /tmp/inbox-pg-guard.log
+          echo "Postgres integration tests: running for real"
+
+      - name: go test -race (full suite incl. Postgres integration)
+        working-directory: apps/inbox-intake
+        run: go test -race -count=1 ./...
+
+      - name: Stop disposable Postgres
+        if: always()
+        run: docker rm -f ci-inbox-pg 2>/dev/null || true
+
+      - name: golangci-lint
+        working-directory: apps/inbox-intake
+        # Pinned to the version .golangci.yml was authored against
+        # (v2.15.0, 0 issues). Installed via go install so the same
+        # pinned binary runs on both runners (no action-version drift).
+        run: |
+          go install github.com/golangci/golangci-lint/v2/cmd/golangci-lint@v2.15.0
+          "$(go env GOPATH)/bin/golangci-lint" run ./...
+
+      - name: govulncheck
+        working-directory: apps/inbox-intake
+        # Reachability-aware vuln scan of the Go module (the OSV job
+        # covers go.mod advisories repo-wide; this proves whether any
+        # vulnerable symbol is actually called, tests included).
+        run: |
+          go install golang.org/x/vuln/cmd/govulncheck@v1.10.0
+          "$(go env GOPATH)/bin/govulncheck" ./...
+          "$(go env GOPATH)/bin/govulncheck" -test ./...
+
   # One caller per image. Each runs only when ticked; the backend keeps the
   # raised 360min timeout (slow ghcr.io uplink from the Mac), frontends 120.
   # All builds wait for the gates, so broken tests can no longer ship.
   build-backend:
-    needs: [guards, unit]
+    needs: [guards, unit, rls-gates, rust-quality]
     if: inputs.all == true || inputs.backend == true
     uses: ./.github/workflows/build-service-image.yml
     with:
@@ -193,4 +750,142 @@ jobs:
     uses: ./.github/workflows/build-service-image.yml
     with:
       service: pos
+      runners: ${{ inputs.runner == 'github' && '["ubuntu-latest"]' || '["self-hosted", "macos", "arm64"]' }}
+
+  build-platform-api:
+    needs: [guards, unit]
+    if: inputs.all == true || inputs.platform-api == true
+    uses: ./.github/workflows/build-service-image.yml
+    with:
+      service: platform-api
+      timeout-minutes: 120
+      runners: ${{ inputs.runner == 'github' && '["ubuntu-latest"]' || '["self-hosted", "macos", "arm64"]' }}
+
+  build-platform-admin:
+    needs: [unit]
+    if: inputs.all == true || inputs.platform-admin == true
+    uses: ./.github/workflows/build-service-image.yml
+    with:
+      service: platform-admin
+      runners: ${{ inputs.runner == 'github' && '["ubuntu-latest"]' || '["self-hosted", "macos", "arm64"]' }}
+
+  build-landing:
+    needs: [unit]
+    if: inputs.all == true || inputs.landing == true
+    uses: ./.github/workflows/build-service-image.yml
+    with:
+      service: landing
+      runners: ${{ inputs.runner == 'github' && '["ubuntu-latest"]' || '["self-hosted", "macos", "arm64"]' }}
+      # Turnstile site key is PUBLIC (rendered in page HTML) — safe to inline.
+      # 'EcoMate SaaS Signup' widget, commerciansbd@gmail.com Cloudflare account;
+      # hostnames ecomate.bd, www.ecomate.bd, www.staging.ecomate.bd. Without this
+      # build arg the landing bundle has no key and public signup shows
+      # "temporarily unavailable" in production (verified 2026-11-27).
+      build-args: |
+        NEXT_PUBLIC_TURNSTILE_SITE_KEY=0x4AAAAAAGG3TLtrKBQQsf7m
+
+  build-caddy:
+    # The edge image has no tests of its own — the caddy-validate job is
+    # its gate (a bad Caddyfile must never reach GHCR).
+    needs: [caddy-validate]
+    if: inputs.all == true || inputs.caddy == true
+    uses: ./.github/workflows/build-service-image.yml
+    with:
+      service: caddy
+      runners: ${{ inputs.runner == 'github' && '["ubuntu-latest"]' || '["self-hosted", "macos", "arm64"]' }}
+
+  build-auth-service:
+    # DB-backed service like backend/platform-api: the guards job (auth
+    # migration-safety step) and the unit job (auth-service tests) gate it.
+    needs: [guards, unit]
+    if: inputs.all == true || inputs.auth-service == true
+    uses: ./.github/workflows/build-service-image.yml
+    with:
+      service: auth-service
+      runners: ${{ inputs.runner == 'github' && '["ubuntu-latest"]' || '["self-hosted", "macos", "arm64"]' }}
+
+  build-migration-runner:
+    # Thin wrapper around the Phase 2 scripts (apps/auth-service/scripts/
+    # 01-03) — it ships NO migrations and NO tests of its own. Its gate is
+    # the auth-service one: guards (auth migration-safety) + unit
+    # (auth-service tests, incl. tests/migration-scripts.test.ts) — hence
+    # needs: [guards, unit] like build-auth-service, and the
+    # migration-runner toggle in both jobs' `if` conditions so a
+    # runner-only dispatch actually runs instead of skipping on a skipped
+    # need. No timeout-minutes passed (default 120, same as the
+    # frontend jobs).
+    needs: [guards, unit]
+    if: inputs.all == true || inputs.migration-runner == true
+    uses: ./.github/workflows/build-service-image.yml
+    with:
+      service: migration-runner
+      runners: ${{ inputs.runner == 'github' && '["ubuntu-latest"]' || '["self-hosted", "macos", "arm64"]' }}
+
+  build-go-api:
+    # Go front door (Round 2). Gated ONLY by go-quality — deliberately
+    # not guards/unit: those skip on a go-api-only dispatch and a
+    # skipped need would skip this build silently (see go-quality).
+    # Shared pipeline: repo-root context, file
+    # apps/inbox-intake/Dockerfile (folder kept), image ecomate-saas-go-api.
+    needs: [go-quality]
+    if: inputs.all == true || inputs.go-api == true
+    uses: ./.github/workflows/build-service-image.yml
+    with:
+      service: go-api
+      dockerfile: apps/inbox-intake/Dockerfile
+      runners: ${{ inputs.runner == 'github' && '["ubuntu-latest"]' || '["self-hosted", "macos", "arm64"]' }}
+
+  # Go quality gate for realtime-fanout. STANDALONE like go-quality
+  # (same skipped-need trap): build-realtime-fanout needs ONLY this.
+  # Stdlib-only module, no Postgres: gofmt + vet + race tests
+  # (tenant-isolation / token-binding proofs) + govulncheck.
+  go-quality-fanout:
+    name: go quality (realtime-fanout)
+    if: inputs.all == true || inputs.realtime-fanout == true
+    runs-on: ${{ fromJSON(inputs.runner == 'github' && '["ubuntu-24.04"]' || '["self-hosted", "macos", "arm64"]') }}
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v5
+
+      - name: Set up Go
+        uses: actions/setup-go@v5
+        with:
+          go-version: 1.27.5
+          cache: false
+
+      - name: gofmt check
+        working-directory: apps/realtime-fanout
+        run: |
+          unformatted="$(gofmt -l .)"
+          if [ -n "$unformatted" ]; then
+            echo "::error::gofmt needed on:"
+            echo "$unformatted"
+            exit 1
+          fi
+          echo "gofmt: clean"
+
+      - name: go vet
+        working-directory: apps/realtime-fanout
+        run: go vet ./...
+
+      - name: go test -race
+        working-directory: apps/realtime-fanout
+        run: go test -race -count=1 ./...
+
+      - name: govulncheck
+        working-directory: apps/realtime-fanout
+        run: |
+          go install golang.org/x/vuln/cmd/govulncheck@v1.10.0
+          "$(go env GOPATH)/bin/govulncheck" ./...
+          "$(go env GOPATH)/bin/govulncheck" -test ./...
+
+  build-realtime-fanout:
+    # Dark SSE sidecar: image builds/pushes like go-api, but the stack
+    # runs it at 0 replicas until the flip (docker-compose.yml).
+    needs: [go-quality-fanout]
+    if: inputs.all == true || inputs.realtime-fanout == true
+    uses: ./.github/workflows/build-service-image.yml
+    with:
+      service: realtime-fanout
+      dockerfile: apps/realtime-fanout/Dockerfile
       runners: ${{ inputs.runner == 'github' && '["ubuntu-latest"]' || '["self-hosted", "macos", "arm64"]' }}

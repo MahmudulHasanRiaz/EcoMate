@@ -51,7 +51,7 @@ describe('DispatchService.syncStatusFromCourier — return-status trigger (Task 
         update: jest.fn().mockResolvedValue({}),
         updateMany: jest.fn().mockResolvedValue({ count: 1 }),
       },
-      orderStatus: { findUnique: jest.fn().mockResolvedValue(null) },
+      orderStatus: { findFirst: jest.fn().mockResolvedValue(null) },
       courierDispatchLog: { create: jest.fn().mockResolvedValue({}) },
     };
     tracking = { getDispatchTracking: jest.fn().mockResolvedValue(null) };
@@ -62,7 +62,7 @@ describe('DispatchService.syncStatusFromCourier — return-status trigger (Task 
         DispatchService,
         { provide: PrismaService, useValue: prisma },
         { provide: CourierTrackingService, useValue: tracking },
-        { provide: OrdersService, useValue: { updateStatus: jest.fn() } },
+        { provide: OrdersService, useValue: { updateStatus: jest.fn(), fireOrderStatusLifecycleEvent: jest.fn().mockResolvedValue(undefined), maybeConvertReferralForOrder: jest.fn().mockResolvedValue(undefined) } },
         { provide: OrderStockDeductService, useValue: {} },
         { provide: CancelReturnStockService, useValue: {} },
         { provide: CourierManagerService, useValue: {} },

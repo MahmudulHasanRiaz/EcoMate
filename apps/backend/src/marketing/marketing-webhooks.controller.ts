@@ -5,10 +5,12 @@ import {
   Query,
   Headers,
   Body,
+  Req,
   ConflictException,
-  BadRequestException,
+  UnauthorizedException,
 } from '@nestjs/common';
 import { Logger } from '@nestjs/common';
+import { createHmac, timingSafeEqual } from 'crypto';
 import { Public } from '../common/decorators/public.decorator';
 import { RateLimitPolicy } from '../common/rate-limit/rate-limit-policy.decorator';
 import { PrismaService } from '../prisma/prisma.service';
@@ -21,10 +23,28 @@ import {
   MARKETING_QUEUE,
 } from './marketing.constants';
 
+function timingSafeEqualText(a: string, b: string): boolean {
+  const left = Buffer.from(a, 'utf8');
+  const right = Buffer.from(b, 'utf8');
+  if (left.length !== right.length) return false;
+  return timingSafeEqual(left, right);
+}
+
 /**
  * Meta Graph webhook: `hub.mode=subscribe` verification (echo) + purchase
  * event delivery. Events are stored raw (MarketingRawPayload) and enqueue an
  * insights refresh so ROAS data stays current.
+ *
+ * SECURITY (2026-12-09 audit): delivery verification FAILS CLOSED. The
+ * previous shape verified only `if (appSecret?.value)` — and nothing in
+ * the codebase ever writes that setting, so in practice every delivery
+ * was accepted unauthenticated (anyone could write raw payload rows and
+ * enqueue a forced insights sync per tenant host). The HMAC also ran
+ * over `JSON.stringify(parsedBody)`, which is not the byte string Meta
+ * signed, so a configured secret would have rejected genuine deliveries
+ * whose key order/whitespace differed. Verification now runs over the
+ * captured raw body (stores/raw-body-capture.ts covers this exact route)
+ * with a constant-time compare, exactly like the inbox Meta webhook.
  */
 @Controller('marketing/webhooks')
 export class MarketingWebhooksController {
@@ -42,10 +62,15 @@ export class MarketingWebhooksController {
     @Query('hub.verify_token') token?: string,
     @Query('hub.challenge') challenge?: string,
   ) {
-    const setting = await this.prisma.systemSetting.findUnique({
+    const setting = await this.prisma.systemSetting.findFirst({
       where: { key: WEBHOOK_VERIFY_TOKEN_SETTING },
     });
-    if (mode === 'subscribe' && setting?.value && token === setting.value) {
+    if (
+      mode === 'subscribe' &&
+      setting?.value &&
+      token &&
+      timingSafeEqualText(token, setting.value)
+    ) {
       return challenge;
     }
     throw new ConflictException('Verification failed');
@@ -54,22 +79,34 @@ export class MarketingWebhooksController {
   @Public()
   @RateLimitPolicy('api')
   @Post('meta')
-  async event(@Body() payload: any, @Headers('x-hub-signature-256') signature?: string) {
-    const appSecret = await this.prisma.systemSetting.findUnique({
+  async event(
+    @Body() payload: any,
+    @Headers('x-hub-signature-256') signature?: string,
+    @Req() req?: any,
+  ) {
+    const appSecret = await this.prisma.systemSetting.findFirst({
       where: { key: WEBHOOK_APP_SECRET_SETTING },
     });
 
-    if (appSecret?.value) {
-      const crypto = await import('crypto');
-      const expected =
-        'sha256=' +
-        crypto
-          .createHmac('sha256', appSecret.value)
-          .update(typeof payload === 'string' ? payload : JSON.stringify(payload))
-          .digest('hex');
-      if (!signature || expected !== signature) {
-        throw new BadRequestException('Invalid signature');
-      }
+    const raw: Buffer | undefined = Buffer.isBuffer(req?.rawBody)
+      ? req.rawBody
+      : undefined;
+    const provided =
+      typeof signature === 'string' && signature.startsWith('sha256=')
+        ? signature.slice('sha256='.length)
+        : '';
+    const expected = appSecret?.value
+      ? createHmac('sha256', appSecret.value)
+          .update(raw ?? Buffer.alloc(0))
+          .digest('hex')
+      : '';
+    if (
+      !appSecret?.value ||
+      !raw ||
+      !provided ||
+      !timingSafeEqualText(provided.toLowerCase(), expected)
+    ) {
+      throw new UnauthorizedException('Invalid signature');
     }
 
     await this.prisma.marketingRawPayload.create({

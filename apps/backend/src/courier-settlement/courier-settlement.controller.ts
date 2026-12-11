@@ -100,7 +100,7 @@ export class CourierSettlementController {
     @Query('limit') limit?: string,
   ) {
     // No invoiceId ⇒ cross-invoice work queue (matches the overview KPI).
-    const take = Number(limit) > 0 ? Number(limit) : 500;
+    const take = Math.min(500, Number(limit) > 0 ? Math.floor(Number(limit)) : 500);
     return this.exceptions.list(invoiceId || undefined, status || undefined, take, severity || undefined);
   }
 
@@ -117,7 +117,7 @@ export class CourierSettlementController {
     const page = Math.max(1, Number(rowsPage) || 1);
     const limit = Math.min(500, Math.max(1, Number(rowsLimit) || 250));
     const exceptionLimit = Math.min(1000, Math.max(1, Number(exceptionsLimit) || 200));
-    const invoice = await this.prisma.courierSettlementInvoice.findUnique({
+    const invoice = await this.prisma.courierSettlementInvoice.findFirst({
       where: { id },
       include: {
         rows: {
@@ -189,7 +189,7 @@ export class CourierSettlementController {
     @Param('id') id: string,
     @Res({ passthrough: true }) res: fastify.FastifyReply,
   ) {
-    const invoice = await this.prisma.courierSettlementInvoice.findUnique({
+    const invoice = await this.prisma.courierSettlementInvoice.findFirst({
       where: { id },
       select: { fileStorageId: true, fileOriginalName: true, fileMime: true },
     });
@@ -238,7 +238,7 @@ export class CourierSettlementController {
   @Get('rows/:rowId')
   @Permissions('view_courier_settlement')
   async getRow(@Param('rowId') rowId: string) {
-    const row = await this.prisma.courierSettlementRow.findUnique({
+    const row = await this.prisma.courierSettlementRow.findFirst({
       where: { id: rowId },
       include: { exceptions: true, adjustments: true },
     });
@@ -346,6 +346,10 @@ export class CourierSettlementController {
       state: { notIn: ['DISCARDED', 'UPLOADED', 'ANALYZED'] },
     };
     if (query.courier) where.courier = query.courier;
+    if (query.credentialSetId) {
+      where.credentialSetId =
+        query.credentialSetId === 'legacy' ? null : query.credentialSetId;
+    }
     const [total, invoices] = await Promise.all([
       this.prisma.courierSettlementInvoice.count({ where }),
       this.prisma.courierSettlementInvoice.findMany({
@@ -358,6 +362,7 @@ export class CourierSettlementController {
           displayId: true,
           courier: true,
           provider: true,
+          credentialSetId: true,
           state: true,
           rowCount: true,
           createdAt: true,
@@ -392,6 +397,7 @@ export class CourierSettlementController {
         displayId: i.displayId,
         courier: i.courier,
         provider: i.provider,
+        credentialSetId: i.credentialSetId ?? null,
         state: i.state,
         rows: i._count.rows,
         createdAt: i.createdAt,

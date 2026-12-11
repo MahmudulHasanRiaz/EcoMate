@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
-import { Link2, Loader2 } from 'lucide-react'
+import { Link2 } from 'lucide-react'
+import { EcoMateLoader } from '@/assets/ecomate-loader'
 import { toast } from 'sonner'
 import { Button } from '@/components/ui/button'
 import { Badge } from '@/components/ui/badge'
@@ -82,7 +83,7 @@ export function AssignDispatchDialog({
         <div className='max-h-80 overflow-auto rounded-md border'>
           {isFetching ? (
             <div className='flex h-24 items-center justify-center text-sm text-muted-foreground'>
-              <Loader2 className='mr-2 h-4 w-4 animate-spin' /> Searching…
+              <EcoMateLoader size='sm' className='mr-2' /> Searching…
             </div>
           ) : orders.length === 0 ? (
             <div className='flex h-24 items-center justify-center text-sm text-muted-foreground'>

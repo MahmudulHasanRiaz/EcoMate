@@ -12,6 +12,7 @@ import {
   toDhakaDateOnly,
 } from '../common/utils/dhaka-time';
 import { LedgerStatus, PayslipStatus } from '@prisma/client';
+import { loadProfileDisplays } from '../common/identity/profile-display';
 
 @Injectable()
 export class PayrollService {
@@ -51,7 +52,7 @@ export class PayrollService {
   }
 
   async setSalaryStructure(dto: SetSalaryStructureDto, actorId?: string) {
-    const employee = await this.prisma.employee.findUnique({
+    const employee = await this.prisma.employee.findFirst({
       where: { id: dto.employeeId },
     });
     if (!employee)
@@ -165,7 +166,7 @@ export class PayrollService {
     if (Number.isNaN(periodStart.getTime()) || Number.isNaN(periodEnd.getTime()))
       throw new BadRequestException('A payslip period is required');
 
-    const employee = await this.prisma.employee.findUnique({
+    const employee = await this.prisma.employee.findFirst({
       where: { id: employeeId },
     });
     if (!employee)
@@ -430,7 +431,7 @@ export class PayrollService {
         });
       }
 
-      return tx.payslip.findUnique({
+      return tx.payslip.findFirst({
         where: { id: payslip.id },
         include: { items: true, employee: true },
       });
@@ -459,7 +460,7 @@ export class PayrollService {
             select: {
               id: true,
               employeeId: true,
-              betterAuthUser: { select: { name: true, email: true } },
+              betterAuthUserId: true,
             },
           },
         },
@@ -468,8 +469,28 @@ export class PayrollService {
       this.buildPayslipSummary(where),
     ]);
 
+    // Names/emails live on UserProfile now — re-attach the
+    // `employee.betterAuthUser.{name,email}` shape the admin payslip
+    // list reads (tenant BA row deleted).
+    const displays = await loadProfileDisplays(
+      this.prisma,
+      data.map((r: any) => r.employee?.betterAuthUserId).filter(Boolean) as string[],
+    );
+    const rows = data.map((r: any) => ({
+      ...r,
+      employee: r.employee
+        ? {
+            ...r.employee,
+            betterAuthUser: {
+              name: displays.get(r.employee.betterAuthUserId)?.name ?? '',
+              email: displays.get(r.employee.betterAuthUserId)?.email ?? '',
+            },
+          }
+        : r.employee,
+    }));
+
     return {
-      data,
+      data: rows,
       meta: {
         total,
         page,
@@ -531,7 +552,7 @@ export class PayrollService {
   }
 
   async findPayslip(id: string) {
-    const payslip = await this.prisma.payslip.findUnique({
+    const payslip = await this.prisma.payslip.findFirst({
       where: { id },
       include: { items: true, employee: true },
     });
@@ -541,7 +562,7 @@ export class PayrollService {
   }
 
   async approvePayslip(id: string) {
-    const payslip = await this.prisma.payslip.findUnique({ where: { id } });
+    const payslip = await this.prisma.payslip.findFirst({ where: { id } });
     if (!payslip)
       throw new NotFoundException(`Payslip with ID ${id} not found`);
 
@@ -597,7 +618,7 @@ export class PayrollService {
     status: 'reviewed' | 'approved' | 'cancelled',
     actorId?: string,
   ) {
-    const payslip = await this.prisma.payslip.findUnique({ where: { id } });
+    const payslip = await this.prisma.payslip.findFirst({ where: { id } });
     if (!payslip)
       throw new NotFoundException(`Payslip with ID ${id} not found`);
 
@@ -684,7 +705,7 @@ export class PayrollService {
   }
 
   async getSalaryStructureHistory(employeeId: string) {
-    const employee = await this.prisma.employee.findUnique({
+    const employee = await this.prisma.employee.findFirst({
       where: { id: employeeId },
       select: { id: true },
     });
@@ -698,7 +719,7 @@ export class PayrollService {
   }
 
   async getSummary(employeeId: string) {
-    const employee = await this.prisma.employee.findUnique({
+    const employee = await this.prisma.employee.findFirst({
       where: { id: employeeId },
     });
     if (!employee)

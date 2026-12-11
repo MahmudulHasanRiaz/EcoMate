@@ -14,9 +14,11 @@ import { MarketingSnapshotService } from './marketing-snapshot.service';
 import { MarketingPaymentService } from './marketing-payment.service';
 import { MetaGraphService } from './meta-graph.service';
 import { MetaProviderAdapter } from './meta-provider.adapter';
+import { GoogleProviderAdapter } from './google-provider.adapter';
+import { TikTokProviderAdapter } from './tiktok-provider.adapter';
 import { ProviderAdapterFactory } from './provider-factory';
 import { AdProviderAdapter, AD_PROVIDER_ADAPTER } from './ad-provider.adapter';
-import { MarketingSyncProcessor, enqueueMarketingSync } from './marketing-sync.processor';
+import { MarketingSyncProcessor } from './marketing-sync.processor';
 import { MarketingController } from './marketing.controller';
 import { MarketingFundingController } from './marketing-funding.controller';
 import { MarketingAnalysisController } from './marketing-analysis.controller';
@@ -24,12 +26,21 @@ import { MarketingSnapshotController } from './marketing-snapshot.controller';
 import { MarketingCaptureController } from './marketing-capture.controller';
 import { MarketingWebhooksController } from './marketing-webhooks.controller';
 import { MarketingPaymentController } from './marketing-payment.controller';
+import {
+  MarketingOAuthAdminController,
+  MarketingOAuthController,
+} from './oauth/marketing-oauth.controller';
+import { MarketingOAuthService } from './oauth/marketing-oauth.service';
+import { MarketingOAuthAppsClient } from './oauth/marketing-oauth-apps.client';
+import { MarketingEntitiesController } from './marketing-entities.controller';
+import { MarketingEntitiesService } from './marketing-entities.service';
 import { MARKETING_QUEUE, DEFAULT_SYNC_INTERVAL_HOURS, SYNC_INTERVAL_SETTING } from './marketing.constants';
 import { PrismaService } from '../prisma/prisma.service';
 import { EncryptionService } from '../common/utils/encryption';
 import { Logger } from '@nestjs/common';
 import { InjectQueue } from '@nestjs/bullmq';
 import { Queue } from 'bullmq';
+import { processorsEnabled, schedulersEnabled } from '../common/worker-mode';
 
 @Module({
   imports: [
@@ -45,6 +56,9 @@ import { Queue } from 'bullmq';
     MarketingCaptureController,
     MarketingWebhooksController,
     MarketingPaymentController,
+    MarketingOAuthController,
+    MarketingOAuthAdminController,
+    MarketingEntitiesController,
   ],
   providers: [
     MarketingPlatformsService,
@@ -59,10 +73,18 @@ import { Queue } from 'bullmq';
     MarketingPaymentService,
     MetaGraphService,
     MetaProviderAdapter,
+    GoogleProviderAdapter,
+    TikTokProviderAdapter,
     { provide: AD_PROVIDER_ADAPTER, useClass: MetaProviderAdapter },
     ProviderAdapterFactory,
+    MarketingOAuthService,
+    MarketingOAuthAppsClient,
+    MarketingEntitiesService,
     EncryptionService,
-    MarketingSyncProcessor,
+    // Worker split (WORKER_MODE): the processor runs only in `worker`/`all`
+    // modes. In `api` mode the queue itself (registerQueue above) stays —
+    // HTTP paths must still enqueue — but no BullMQ Worker is created.
+    ...(processorsEnabled() ? [MarketingSyncProcessor] : []),
   ],
   exports: [
     MarketingAttributionService,
@@ -85,25 +107,42 @@ export class MarketingModule implements OnApplicationBootstrap {
     try {
       await this.platforms.ensureDefaults();
 
-      const setting = await this.prisma.systemSetting.findUnique({
+      // Worker split (WORKER_MODE): the sync-all enqueue + scheduler are
+      // scheduler work — the api process owns them. In `worker` mode this
+      // process only consumes jobs. (ensureDefaults above stays: idempotent
+      // seeding, harmless in both processes.)
+      if (!schedulersEnabled()) {
+        this.logger.log(
+          'Marketing sync scheduling skipped (WORKER_MODE=worker — api owns scheduling)',
+        );
+        return;
+      }
+
+      const setting = await this.prisma.systemSetting.findFirst({
         where: { key: SYNC_INTERVAL_SETTING },
       });
       const hours = setting?.value ? parseInt(setting.value, 10) : DEFAULT_SYNC_INTERVAL_HOURS;
       const intervalMs = Math.max(1, isNaN(hours) ? DEFAULT_SYNC_INTERVAL_HOURS : hours) * 3600 * 1000;
 
-      await enqueueMarketingSync(
-        this.marketingQueue as any,
-        { type: 'sync-all' },
-        'marketing-sync-repeat',
-      );
       await this.marketingQueue.add(
         'sync-all',
         { type: 'sync-all' } as any,
         {
-          jobId: 'marketing-sync-repeat',
-          repeat: { every: intervalMs },
+          jobId: 'marketing-sync-immediate',
           removeOnComplete: 1,
-          removeOnFail: 200,
+          removeOnFail: 1000,
+        },
+      );
+      // BullMQ 6 Job Scheduler (repeat removed in v6): the scheduler id
+      // is the stable identity — upserting is idempotent, replacing the old
+      // jobId-based dedup. Schedulers cannot set a custom jobId.
+      await this.marketingQueue.upsertJobScheduler(
+        'marketing-sync-repeat',
+        { every: intervalMs },
+        {
+          name: 'sync-all',
+          data: { type: 'sync-all' } as any,
+          opts: { removeOnComplete: 1, removeOnFail: 1000 },
         },
       );
       this.logger.log(`Marketing sync repeat job scheduled every ${intervalMs / 3600 / 1000}h`);

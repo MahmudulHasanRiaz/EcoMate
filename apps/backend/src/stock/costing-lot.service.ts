@@ -80,82 +80,30 @@ export class CostingLotService {
     tx?: Prisma.TransactionClient;
     allowShortfall?: boolean;
   }): Promise<{ lotId: string; quantity: number; unitCost: Prisma.Decimal }[]> {
-    const client = params.tx ?? this.prisma;
-    let remaining = params.quantity;
-    const consumed: { lotId: string; quantity: number; unitCost: Prisma.Decimal }[] = [];
-    const skippedLotIds: string[] = [];
-
-    while (remaining > 0) {
-      const lot = await client.costingLot.findFirst({
-        where: {
+    const { consumed, remaining } = await this.claimFIFO(params, false);
+    if (remaining > 0) {
+      this.logShortfall(params, remaining, 0);
+      if (!params.allowShortfall) {
+        throw new CostingLotShortfallError({
           productId: params.productId,
           variantId: params.variantId ?? null,
           warehouseId: params.warehouseId,
-          remainingQty: { gt: 0 },
-          ...(skippedLotIds.length ? { id: { notIn: skippedLotIds } } : {}),
-        },
-        // FIFO: oldest receipt first; createdAt breaks ties between lots
-        // received in the same instant so consumption order is deterministic.
-        orderBy: [{ receivedAt: 'asc' }, { createdAt: 'asc' }],
-      });
-
-      if (!lot) {
-        this.logShortfall(params, remaining, skippedLotIds.length);
-        if (!params.allowShortfall) {
-          throw new CostingLotShortfallError({
-            productId: params.productId,
-            variantId: params.variantId ?? null,
-            warehouseId: params.warehouseId,
-            requested: params.quantity,
-            consumed: params.quantity - remaining,
-            shortfall: remaining,
-            referenceType: params.referenceType,
-            referenceId: params.referenceId,
-            type: params.type,
-          });
-        }
-        break;
-      }
-
-      const deductQty = Math.min(remaining, lot.remainingQty);
-
-      // Guarded decrement: a concurrent consumer that drained this lot between
-      // the read above and this write can never drive remainingQty negative.
-      const claim = await client.costingLot.updateMany({
-        where: { id: lot.id, remainingQty: { gte: deductQty } },
-        data: { remainingQty: { decrement: deductQty } },
-      });
-      if (claim.count === 0) {
-        skippedLotIds.push(lot.id);
-        continue;
-      }
-
-      await client.costingLotConsumption.create({
-        data: {
-          costingLotId: lot.id,
-          type: params.type,
-          quantity: deductQty,
-          unitCost: lot.unitCost,
+          requested: params.quantity,
+          consumed: params.quantity - remaining,
+          shortfall: remaining,
           referenceType: params.referenceType,
           referenceId: params.referenceId,
-        },
-      });
-
-      consumed.push({
-        lotId: lot.id,
-        quantity: deductQty,
-        unitCost: lot.unitCost,
-      });
-
-      remaining -= deductQty;
+          type: params.type,
+        });
+      }
     }
-
     return consumed;
   }
 
   /**
    * Aggregate consume: multiple allocations from same lot are aggregated
-   * into a single CostingLotConsumption record.
+   * into a single CostingLotConsumption record. Shortfall is logged at
+   * ERROR and tolerated (partial consumption returned), as before.
    */
   async consumeFIFOAggregated(params: {
     productId: string;
@@ -167,80 +115,181 @@ export class CostingLotService {
     referenceId: string;
     tx?: Prisma.TransactionClient;
   }): Promise<{ lotId: string; quantity: number; unitCost: Prisma.Decimal }[]> {
+    const { consumed, remaining } = await this.claimFIFO(params, true);
+    if (remaining > 0) {
+      this.logShortfall(params, remaining, 0);
+    }
+    return consumed;
+  }
+
+  /**
+   * Single-statement FIFO claim (Round 4, 2026-12-09).
+   *
+   * Replaces the old 3-queries-per-lot loop (findFirst + guarded updateMany
+   * + consumption create) with ONE statement per pass of up to 128 lots:
+   *
+   *   candidates: oldest open lots for product+variant+warehouse
+   *               (receivedAt, createdAt, id — id only breaks exact ties,
+   *               which were previously unspecified), window-summed so only
+   *               the lots needed to cover the quantity are locked;
+   *   locked:     those rows FOR UPDATE in FIFO order. Deliberately NOT
+   *               SKIP LOCKED: skipping a locked oldest lot would consume
+   *               a newer lot and change COGS — strict FIFO must wait.
+   *               Locking in the same FIFO order for every consumer is
+   *               what prevents deadlocks between concurrent deductions;
+   *   claims:     quantities recomputed from the FRESH remainingQty seen
+   *               after the lock wait (a concurrent consumer may have
+   *               drained a candidate between snapshot and lock), so the
+   *               claim never goes negative and never false-shortfalls
+   *               while later lots still hold stock;
+   *   updated + inserted: decrement and consumption rows in the same
+   *               statement (atomic even without a caller transaction).
+   *               Aggregated mode upserts on the
+   *               (referenceType, referenceId, costingLotId, type) unique
+   *               key; plain mode inserts, preserving the old unique-
+   *               violation behaviour for a repeated reference+lot.
+   *
+   * A pass that claims less than requested repeats for the remainder
+   * (needed lots were drained concurrently, or >128 lots span the
+   * deduction). Every pass either fulfils, drains at least one lot, or
+   * finds no candidates, so it terminates; the pass cap only guards
+   * against pathological drain/refill livelock, after which the caller
+   * sees the same shortfall path as a genuine lack of lots. A retry can
+   * never re-claim a lot from an earlier pass of the same call: a
+   * partially claimed lot means the request was fulfilled.
+   *
+   * Tenant isolation is the existing RLS policy on the tenant-scoped
+   * client (same as the Prisma queries this replaces, which also carried
+   * no explicit tenantId); consumption tenant_id comes from the column
+   * default, exactly as the old create() relied on.
+   */
+  private async claimFIFO(
+    params: {
+      productId: string;
+      variantId: string | null;
+      warehouseId: string;
+      quantity: number;
+      type: CostingLotConsumptionType;
+      referenceType: string;
+      referenceId: string;
+      tx?: Prisma.TransactionClient;
+    },
+    aggregated: boolean,
+  ): Promise<{
+    consumed: { lotId: string; quantity: number; unitCost: Prisma.Decimal }[];
+    remaining: number;
+  }> {
     const client = params.tx ?? this.prisma;
-    let remaining = params.quantity;
     const consumed: { lotId: string; quantity: number; unitCost: Prisma.Decimal }[] = [];
-    const skippedLotIds: string[] = [];
+    let remaining = params.quantity;
+    if (remaining <= 0) return { consumed, remaining: 0 };
 
-    while (remaining > 0) {
-      const lot = await client.costingLot.findFirst({
-        where: {
-          productId: params.productId,
-          variantId: params.variantId ?? null,
-          warehouseId: params.warehouseId,
-          remainingQty: { gt: 0 },
-          ...(skippedLotIds.length ? { id: { notIn: skippedLotIds } } : {}),
-        },
-        // FIFO: oldest receipt first; createdAt breaks ties between lots
-        // received in the same instant so consumption order is deterministic.
-        orderBy: [{ receivedAt: 'asc' }, { createdAt: 'asc' }],
-      });
+    const variantId = params.variantId || null;
+    // Placeholder numbers shift with the variant predicate: an unused
+    // bind parameter is a protocol error, and IS NOT DISTINCT FROM $n
+    // cannot use the FIFO index the way IS NULL / = can.
+    const variantPredicate = variantId ? '"variantId" = $2' : '"variantId" IS NULL';
+    const pWarehouse = variantId ? 3 : 2;
+    const pQuantity = variantId ? 4 : 3;
+    const pType = variantId ? 5 : 4;
+    const pRefType = variantId ? 6 : 5;
+    const pRefId = variantId ? 7 : 6;
+    const sql = `
+      WITH candidates AS (
+        SELECT id, "remainingQty", "unitCost", "receivedAt", "createdAt",
+               (SUM("remainingQty") OVER (
+                  ORDER BY "receivedAt", "createdAt", id
+                ) - "remainingQty") AS before_qty
+        FROM (
+          SELECT id, "remainingQty", "unitCost", "receivedAt", "createdAt"
+          FROM "CostingLot"
+          WHERE "productId" = $1 AND ${variantPredicate}
+            AND "warehouseId" = $${pWarehouse} AND "remainingQty" > 0
+          ORDER BY "receivedAt", "createdAt", id
+          LIMIT 128
+        ) oldest
+      ),
+      needed AS (SELECT * FROM candidates WHERE before_qty < $${pQuantity}),
+      locked AS (
+        SELECT n.id, l."remainingQty" AS fresh_qty, n."unitCost",
+               n."receivedAt", n."createdAt"
+        FROM needed n
+        JOIN "CostingLot" l ON l.id = n.id
+        ORDER BY n."receivedAt", n."createdAt", n.id
+        FOR UPDATE OF l
+      ),
+      claims AS (
+        SELECT id, "unitCost", "receivedAt", "createdAt",
+               LEAST(
+                 fresh_qty,
+                 $${pQuantity} - (SUM(fresh_qty) OVER (
+                         ORDER BY "receivedAt", "createdAt", id
+                       ) - fresh_qty)
+               )::int AS qty
+        FROM locked
+      ),
+      live AS (SELECT * FROM claims WHERE qty > 0),
+      updated AS (
+        UPDATE "CostingLot" l
+        SET "remainingQty" = l."remainingQty" - c.qty
+        FROM live c
+        WHERE l.id = c.id AND l."remainingQty" >= c.qty
+        RETURNING l.id
+      ),
+      inserted AS (
+        INSERT INTO "CostingLotConsumption"
+          (id, "costingLotId", type, quantity, "unitCost",
+           "referenceType", "referenceId")
+        SELECT gen_random_uuid()::text, c.id, $${pType}::"CostingLotConsumptionType",
+               c.qty, c."unitCost", $${pRefType}, $${pRefId}
+        FROM live c JOIN updated u ON u.id = c.id
+        ${aggregated ? 'ON CONFLICT ("referenceType", "referenceId", "costingLotId", type) DO UPDATE SET quantity = "CostingLotConsumption".quantity + EXCLUDED.quantity' : ''}
+        RETURNING "costingLotId"
+      )
+      SELECT c.id AS "lotId", c.qty AS quantity,
+             c."unitCost"::text AS "unitCost", n.needed_count
+      FROM (SELECT count(*)::int AS needed_count FROM needed) n
+      LEFT JOIN live c ON true
+      LEFT JOIN updated u ON u.id = c.id
+      WHERE c.id IS NULL OR u.id IS NOT NULL
+      ORDER BY c."receivedAt", c."createdAt", c.id`;
 
-      if (!lot) {
-        this.logShortfall(params, remaining, skippedLotIds.length);
-        break;
-      }
-
-      const deductQty = Math.min(remaining, lot.remainingQty);
-
-      // Guarded decrement (see consumeFIFO): never negative under a race.
-      const claim = await client.costingLot.updateMany({
-        where: { id: lot.id, remainingQty: { gte: deductQty } },
-        data: { remainingQty: { decrement: deductQty } },
-      });
-      if (claim.count === 0) {
-        skippedLotIds.push(lot.id);
+    for (let pass = 0; pass < 1000 && remaining > 0; pass++) {
+      const rows = await client.$queryRawUnsafe<
+        {
+          lotId: string | null;
+          quantity: number | null;
+          unitCost: string | null;
+          needed_count: number;
+        }[]
+      >(
+        sql,
+        params.productId,
+        ...(variantId ? [variantId] : []),
+        params.warehouseId,
+        remaining,
+        params.type,
+        params.referenceType,
+        params.referenceId,
+      );
+      const claimed = rows.filter((r) => r.lotId !== null);
+      if (claimed.length === 0) {
+        // No candidates at all = genuine shortfall. Candidates existed
+        // but were drained while we waited on their locks = retry; the
+        // next pass sees the following lots.
+        if (!rows[0] || rows[0].needed_count === 0) break;
         continue;
       }
-
-      // Check for existing consumption with same reference to aggregate
-      const existing = await client.costingLotConsumption.findFirst({
-        where: {
-          costingLotId: lot.id,
-          type: params.type,
-          referenceType: params.referenceType,
-          referenceId: params.referenceId,
-        },
-      });
-
-      if (existing) {
-        await client.costingLotConsumption.update({
-          where: { id: existing.id },
-          data: { quantity: { increment: deductQty } },
+      for (const row of claimed) {
+        consumed.push({
+          lotId: row.lotId!,
+          quantity: row.quantity!,
+          unitCost: new Prisma.Decimal(row.unitCost!),
         });
-      } else {
-        await client.costingLotConsumption.create({
-          data: {
-            costingLotId: lot.id,
-            type: params.type,
-            quantity: deductQty,
-            unitCost: lot.unitCost,
-            referenceType: params.referenceType,
-            referenceId: params.referenceId,
-          },
-        });
+        remaining -= row.quantity!;
       }
-
-      consumed.push({
-        lotId: lot.id,
-        quantity: deductQty,
-        unitCost: lot.unitCost,
-      });
-
-      remaining -= deductQty;
     }
-
-    return consumed;
+    return { consumed, remaining };
   }
 
   /**
@@ -282,7 +331,7 @@ export class CostingLotService {
     tx?: Prisma.TransactionClient,
   ): Promise<number> {
     const client = tx ?? this.prisma;
-    const consumption = await client.costingLotConsumption.findUnique({
+    const consumption = await client.costingLotConsumption.findFirst({
       where: { id: consumptionId },
       include: { restorations: { select: { quantity: true } } },
     });

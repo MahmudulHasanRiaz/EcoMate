@@ -58,7 +58,7 @@ describe('RefundsService — cancel a dispatched order with the refund', () => {
       $transaction: jest.fn(async (cb: any) => cb(prisma)),
       $executeRaw: jest.fn().mockResolvedValue(1),
       order: {
-        findUnique: jest.fn().mockResolvedValue({ ...order }),
+        findFirst: jest.fn().mockResolvedValue({ ...order }),
         update: jest.fn().mockResolvedValue({ ...order }),
       },
       orderStatus: {

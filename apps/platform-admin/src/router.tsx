@@ -1,0 +1,372 @@
+import {
+  createRootRoute,
+  createRoute,
+  createRouter,
+  Navigate,
+  Outlet,
+} from '@tanstack/react-router';
+import { AppShell } from './components/app-shell';
+import { AcceptInvitePage } from './pages/accept-invite';
+import { AddOnsPage } from './pages/add-ons';
+import { AccountPage } from './pages/account';
+import { AuditPage } from './pages/audit';
+import { BillingPage } from './pages/billing';
+import { BlogPage } from './pages/blog';
+import { CaseStudiesPage } from './pages/case-studies';
+import { ClientReviewsPage } from './pages/client-reviews';
+import { DomainsPage } from './pages/domains';
+import { LandingPage } from './pages/landing';
+import { LeadsPage } from './pages/leads';
+import { LoginPage } from './pages/login';
+import { MediaPage } from './pages/media';
+import { MetricsPage } from './pages/metrics';
+import { MarginDashboardPage } from './pages/margin-dashboard';
+import { OverviewPage } from './pages/overview';
+import { PlansPage } from './pages/plans';
+import { PublishApprovalsPage } from './pages/publish-approvals';
+import { RateCardsPage } from './pages/rate-cards';
+import { TenantCostPage } from './pages/tenant-cost';
+import { WhatIfPage } from './pages/what-if';
+import { FeaturesPage } from './pages/features';
+import { SettingsPage } from './pages/settings';
+import { DEFAULT_SETTINGS_SECTION } from './pages/settings/sections';
+import { TenantCreatePage } from './pages/tenant-create';
+import { TenantDetailPage } from './pages/tenant-detail';
+import { TenantsPage } from './pages/tenants';
+import { UsagePage } from './pages/usage';
+import { UsersPage } from './pages/users';
+
+const rootRoute = createRootRoute({ component: () => <Outlet /> });
+
+const loginRoute = createRoute({
+  getParentRoute: () => rootRoute,
+  path: '/login',
+  component: LoginPage,
+});
+
+const overviewRoute = createRoute({
+  getParentRoute: () => rootRoute,
+  path: '/',
+  component: () => (
+    <AppShell>
+      <OverviewPage />
+    </AppShell>
+  ),
+});
+
+const tenantsRoute = createRoute({
+  getParentRoute: () => rootRoute,
+  path: '/tenants',
+  component: () => (
+    <AppShell>
+      <TenantsPage />
+    </AppShell>
+  ),
+});
+
+const tenantRoute = createRoute({
+  getParentRoute: () => rootRoute,
+  path: '/tenants/$tenantId',
+  component: () => (
+    <AppShell>
+      <TenantDetailPage />
+    </AppShell>
+  ),
+});
+
+// Static segment wins over the $tenantId param, so /tenants/new never
+// reaches the detail page (previously it did — "uuid is expected", F1).
+// ?leadId= pre-fills the form from a lead (Batch 1, C1 convert flow).
+const tenantCreateRoute = createRoute({
+  getParentRoute: () => rootRoute,
+  path: '/tenants/new',
+  validateSearch: (search: Record<string, unknown>): { leadId?: string } => ({
+    leadId:
+      typeof search.leadId === 'string' && search.leadId.length > 0
+        ? search.leadId
+        : undefined,
+  }),
+  component: () => (
+    <AppShell>
+      <TenantCreatePage />
+    </AppShell>
+  ),
+});
+
+const plansRoute = createRoute({
+  getParentRoute: () => rootRoute,
+  path: '/plans',
+  component: () => (
+    <AppShell>
+      <PlansPage />
+    </AppShell>
+  ),
+});
+
+const featuresRoute = createRoute({
+  getParentRoute: () => rootRoute,
+  path: '/features',
+  component: () => (
+    <AppShell>
+      <FeaturesPage />
+    </AppShell>
+  ),
+});
+
+const addOnsRoute = createRoute({
+  getParentRoute: () => rootRoute,
+  path: '/add-ons',
+  component: () => (
+    <AppShell>
+      <AddOnsPage />
+    </AppShell>
+  ),
+});
+
+const leadsRoute = createRoute({
+  getParentRoute: () => rootRoute,
+  path: '/leads',
+  component: () => (
+    <AppShell>
+      <LeadsPage />
+    </AppShell>
+  ),
+});
+
+const blogRoute = createRoute({
+  getParentRoute: () => rootRoute,
+  path: '/blog',
+  component: () => (
+    <AppShell>
+      <BlogPage />
+    </AppShell>
+  ),
+});
+
+const landingRoute = createRoute({
+  getParentRoute: () => rootRoute,
+  path: '/landing',
+  component: () => (
+    <AppShell>
+      <LandingPage />
+    </AppShell>
+  ),
+});
+
+const mediaRoute = createRoute({
+  getParentRoute: () => rootRoute,
+  path: '/media',
+  component: () => (
+    <AppShell>
+      <MediaPage />
+    </AppShell>
+  ),
+});
+
+const caseStudiesRoute = createRoute({
+  getParentRoute: () => rootRoute,
+  path: '/case-studies',
+  component: () => (
+    <AppShell>
+      <CaseStudiesPage />
+    </AppShell>
+  ),
+});
+
+const clientReviewsRoute = createRoute({
+  getParentRoute: () => rootRoute,
+  path: '/client-reviews',
+  component: () => (
+    <AppShell>
+      <ClientReviewsPage />
+    </AppShell>
+  ),
+});
+
+const billingRoute = createRoute({
+  getParentRoute: () => rootRoute,
+  path: '/billing',
+  component: () => (
+    <AppShell>
+      <BillingPage />
+    </AppShell>
+  ),
+});
+
+const domainsRoute = createRoute({
+  getParentRoute: () => rootRoute,
+  path: '/domains',
+  component: () => (
+    <AppShell>
+      <DomainsPage />
+    </AppShell>
+  ),
+});
+
+const usageRoute = createRoute({
+  getParentRoute: () => rootRoute,
+  path: '/usage',
+  component: () => (
+    <AppShell>
+      <UsagePage />
+    </AppShell>
+  ),
+});
+
+const metricsRoute = createRoute({
+  getParentRoute: () => rootRoute,
+  path: '/metrics',
+  component: () => (
+    <AppShell>
+      <MetricsPage />
+    </AppShell>
+  ),
+});
+
+// Pricing console (2B): rate cards, margin dashboard, per-tenant cost,
+// what-if simulation, publish approvals.
+const rateCardsRoute = createRoute({
+  getParentRoute: () => rootRoute,
+  path: '/pricing/rate-cards',
+  component: () => (
+    <AppShell>
+      <RateCardsPage />
+    </AppShell>
+  ),
+});
+
+const marginDashboardRoute = createRoute({
+  getParentRoute: () => rootRoute,
+  path: '/pricing/margin',
+  component: () => (
+    <AppShell>
+      <MarginDashboardPage />
+    </AppShell>
+  ),
+});
+
+const tenantCostRoute = createRoute({
+  getParentRoute: () => rootRoute,
+  path: '/pricing/margin/tenants/$tenantId',
+  component: () => (
+    <AppShell>
+      <TenantCostPage />
+    </AppShell>
+  ),
+});
+
+const whatIfRoute = createRoute({
+  getParentRoute: () => rootRoute,
+  path: '/pricing/what-if',
+  component: () => (
+    <AppShell>
+      <WhatIfPage />
+    </AppShell>
+  ),
+});
+
+const publishApprovalsRoute = createRoute({
+  getParentRoute: () => rootRoute,
+  path: '/pricing/approvals',
+  component: () => (
+    <AppShell>
+      <PublishApprovalsPage />
+    </AppShell>
+  ),
+});
+
+// /settings redirects to the first registry section; /settings/$sectionId
+// renders the section (SettingsPage renders its own AppShell so it can
+// pass the settings nav column as secondaryNav).
+const settingsRoute = createRoute({
+  getParentRoute: () => rootRoute,
+  path: '/settings',
+  component: () => (
+    <Navigate
+      to="/settings/$sectionId"
+      params={{ sectionId: DEFAULT_SETTINGS_SECTION.id }}
+    />
+  ),
+});
+
+const settingsSectionRoute = createRoute({
+  getParentRoute: () => rootRoute,
+  path: '/settings/$sectionId',
+  component: SettingsPage,
+});
+
+const usersRoute = createRoute({
+  getParentRoute: () => rootRoute,
+  path: '/users',
+  component: () => (
+    <AppShell>
+      <UsersPage />
+    </AppShell>
+  ),
+});
+
+const auditRoute = createRoute({
+  getParentRoute: () => rootRoute,
+  path: '/audit',
+  component: () => (
+    <AppShell>
+      <AuditPage />
+    </AppShell>
+  ),
+});
+
+const accountRoute = createRoute({
+  getParentRoute: () => rootRoute,
+  path: '/account',
+  component: () => (
+    <AppShell>
+      <AccountPage />
+    </AppShell>
+  ),
+});
+
+const acceptInviteRoute = createRoute({
+  getParentRoute: () => rootRoute,
+  path: '/accept-invite',
+  component: AcceptInvitePage,
+});
+
+const routeTree = rootRoute.addChildren([
+  loginRoute,
+  acceptInviteRoute,
+  overviewRoute,
+  tenantsRoute,
+  tenantRoute,
+  tenantCreateRoute,
+  leadsRoute,
+  blogRoute,
+  billingRoute,
+  domainsRoute,
+  usageRoute,
+  metricsRoute,
+  plansRoute,
+  featuresRoute,
+  addOnsRoute,
+  rateCardsRoute,
+  marginDashboardRoute,
+  tenantCostRoute,
+  whatIfRoute,
+  publishApprovalsRoute,
+  landingRoute,
+  mediaRoute,
+  caseStudiesRoute,
+  clientReviewsRoute,
+  settingsRoute,
+  settingsSectionRoute,
+  usersRoute,
+  auditRoute,
+  accountRoute,
+]);
+
+export const router = createRouter({ routeTree });
+
+declare module '@tanstack/react-router' {
+  interface Register {
+    router: typeof router;
+  }
+}

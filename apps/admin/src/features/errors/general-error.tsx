@@ -16,13 +16,11 @@ export function GeneralError({
   const navigate = useNavigate()
   const { history } = useRouter()
 
-  if (import.meta.env.DEV && error) {
-    console.error('[GeneralError]', error)
+  // Raw axios/network internals are never shown to users — details go to the
+  // console only (compact styling, no stack dump in the UI).
+  if (error) {
+    console.error(error)
   }
-
-  const errorMessage = error
-    ? error instanceof Error ? error.message : String(error)
-    : null
 
   return (
     <div className={cn('h-svh w-full', className)}>
@@ -34,11 +32,9 @@ export function GeneralError({
         <p className='text-center text-muted-foreground'>
           We apologize for the inconvenience. <br /> Please try again later.
         </p>
-        {errorMessage && (
-          <pre className='mt-2 max-w-lg text-xs text-muted-foreground bg-muted p-3 rounded overflow-auto'>
-            {errorMessage}
-          </pre>
-        )}
+        <p className='text-sm text-muted-foreground'>
+          Something went wrong on our side. Please try again.
+        </p>
         {!minimal && (
           <div className='mt-6 flex gap-4'>
             <Button variant='outline' onClick={() => history.go(-1)}>

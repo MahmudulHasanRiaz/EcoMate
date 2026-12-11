@@ -173,7 +173,7 @@ describe('SettlementTable', () => {
         onPageChange={() => {}}
       />,
     )
-    await expect.element(getByRole('alert')).toHaveTextContent(/COD settlement data is not captured/)
+    await expect.element(getByRole('alert')).toMatchTextContent(/COD settlement data is not captured/)
     const codRow = container.querySelector('[data-testid="settlement-row-cod1"]')?.textContent ?? ''
     expect(codRow).toMatch(/Unavailable/)
     expect(codRow).toMatch(/no courier settlement yet/)
@@ -549,7 +549,7 @@ describe('sales page (W2)', () => {
     await expect.element(getByText('Cash by Payment Method (PAID only)', { exact: true })).toBeInTheDocument()
     expect(container.textContent ?? '').not.toMatch(/No paid payment yet: 1 order/)
     await userEvent.click(getByRole('button', { name: 'About unpaid intake' }))
-    await expect.element(getByTestId('unpaid-notes')).toHaveTextContent(/No paid payment yet: 1 order/)
+    await expect.element(getByTestId('unpaid-notes')).toMatchTextContent(/No paid payment yet: 1 order/)
     await userEvent.click(getByRole('tab', { name: 'Returns' }))
     await expect.element(getByText('Return Events', { exact: true })).toBeInTheDocument()
   })

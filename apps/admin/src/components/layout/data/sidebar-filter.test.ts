@@ -292,8 +292,8 @@ describe('filterNavItems', () => {
     expect(urls.filter(u => u.startsWith('/op/analytics'))).toEqual([])
   })
 
-  it('monitoring panel is the Dashboard & Analytics group', () => {
-    expect(monitoringGroup.title).toBe('Dashboard & Analytics')
+  it('monitoring panel has no duplicate group title above Dashboard', () => {
+    expect(monitoringGroup.title).toBe('')
   })
 
   it('monitoring panel keeps Dashboard entry first', () => {
@@ -384,5 +384,140 @@ describe('permission gating (journal, preset supremacy 2026-10-24)', () => {
       : undefined
     expect(journal?.permissions).toEqual(['view_accounting'])
     expect('roles' in (journal ?? {})).toBe(false)
+  })
+
+  /* ── Phase 9 central-commerce: Sales Channels + Store Availability ── */
+
+  const opGroup = sidebarData.navGroups.find(g => g.panel === 'operational')!
+  const salesChannels = opGroup.items.find(
+    (i): i is NavItem & { items: NavItem[] } =>
+      'items' in i && i.items !== undefined && i.title === 'Sales Channels',
+  )!
+  const productsGroup = opGroup.items.find(
+    (i): i is NavItem & { items: NavItem[] } =>
+      'items' in i && i.items !== undefined && i.title === 'Products',
+  )!
+
+  it('sidebarData has Sales Channels gated on admin_stores with Overview/Website/POS/Messaging/Phone', () => {
+    expect(salesChannels).toBeDefined()
+    expect(salesChannels.feature).toBeUndefined()
+    const urls = salesChannels.items.map(i => i.url)
+    expect(urls).toEqual(['/op/channels', '/op/channels/website', '/op/channels/pos', '/op/channels/messaging', '/op/channels/phone'])
+    const titles = salesChannels.items.map(i => i.title)
+    expect(titles).toEqual(['Overview', 'Website', 'Point of Sale', 'Messaging', 'Phone Call'])
+  })
+
+  it('sidebarData has Landing Pages as its own item outside Sales Channels', () => {
+    const landing = opGroup.items.find(i => i.title === 'Landing Pages')
+    expect(landing).toBeDefined()
+    expect(landing?.url).toBe('/op/landing-pages')
+    expect(landing?.feature).toBe('admin_landing_pages')
+    expect(salesChannels.items.map(i => i.title)).not.toContain('Landing Pages')
+  })
+
+  it('sidebarData hides Sales Channels entirely without admin_stores', () => {
+    const result = filterNavItems([salesChannels], ['admin_products', 'admin_orders'], [])
+    expect(result).toHaveLength(0)
+  })
+
+  it('sidebarData shows Sales Channels with admin_stores', () => {
+    const result = filterNavItems([salesChannels], ['admin_stores','admin_landing_pages'], [])
+    expect(result).toHaveLength(1)
+    expect('items' in result[0] && result[0].items).toHaveLength(3)
+  })
+
+  it('sidebarData Products hides Store Availability without admin_stores', () => {
+    const result = filterNavItems([productsGroup], ['admin_products'], [])
+    const titles = ('items' in result[0] && result[0].items ? result[0].items : []).map(i => i.title)
+    expect(titles).not.toContain('Store Availability')
+  })
+
+  it('sidebarData Products shows Store Availability with admin_stores', () => {
+    const result = filterNavItems([productsGroup], ['admin_products', 'admin_stores'], [])
+    const titles = ('items' in result[0] && result[0].items ? result[0].items : []).map(i => i.title)
+    expect(titles).toContain('Store Availability')
+    const item = ('items' in result[0] && result[0].items
+      ? result[0].items.find(i => i.title === 'Store Availability')
+      : undefined)
+    expect(item?.url).toBe('/op/products/store-availability')
+  })
+})
+
+describe('sidebar restructure (sections, nothing lost)', () => {
+  const sectionsOf = (panel: string) => {
+    const group = sidebarData.navGroups.find(g => g.panel === panel)!
+    return [...new Set(group.items.map(i => i.section).filter(Boolean))]
+  }
+  const sectionOf = (panel: string, title: string) =>
+    sidebarData.navGroups
+      .find(g => g.panel === panel)!
+      .items.find(i => i.title === title)?.section
+
+  it('operational sections are Sell/Money/Catalog/Stock & Purchasing/Channels/Growth/Tools', () => {
+    expect(sectionsOf('operational')).toEqual([
+      'Sell', 'Money', 'Catalog', 'Stock & Purchasing', 'Channels', 'Growth', 'Tools',
+    ])
+  })
+
+  it('hr sections are People/Payroll/Time/System with Dashboard unsectioned', () => {
+    expect(sectionsOf('hr')).toEqual(['People', 'Payroll', 'Time', 'System'])
+    expect(sectionOf('hr', 'Dashboard')).toBeUndefined()
+  })
+
+  it('monitoring sections are Insights/Access & Security/Content/System', () => {
+    expect(sectionsOf('monitoring')).toEqual([
+      'Insights', 'Access & Security', 'Content', 'System',
+    ])
+  })
+
+  it('order money and finance share Money; channels and landing are separate', () => {
+    for (const title of ['Payments', 'Refunds', 'Courier Settlement', 'Expenses', 'Accounting']) {
+      expect(sectionOf('operational', title)).toBe('Money')
+    }
+    expect(sectionOf('operational', 'Sales Channels')).toBe('Channels')
+    expect(sectionOf('operational', 'Landing Pages')).toBe('Growth')
+    expect(sectionOf('operational', 'Products')).toBe('Catalog')
+    expect(sectionOf('operational', 'Inventory')).toBe('Stock & Purchasing')
+    expect(sectionOf('operational', 'Suppliers')).toBe('Stock & Purchasing')
+    expect(sectionOf('operational', 'Purchase Orders')).toBe('Stock & Purchasing')
+  })
+
+  it('every leaf route survives exactly once (100 internal + POS Terminal external)', () => {
+    const urls: string[] = []
+    for (const g of sidebarData.navGroups) {
+      for (const item of g.items) {
+        if ('url' in item && item.url) urls.push(item.url as string)
+        if ('items' in item && item.items) {
+          for (const sub of item.items) if (sub.url) urls.push(sub.url as string)
+        }
+      }
+    }
+    const internal = urls.filter(u => u.startsWith('/'))
+    // 98 pre-Inbox leaves + the single Unified Inbox sidebar route
+    // + the Activity Logs leaf (monitoring, Access & Security).
+    // Channels/saved/auto/analytics moved under the settings gear;
+    // their routes stay deep-linkable but are not sidebar leaves.
+    expect(internal).toHaveLength(100)
+    expect(new Set(internal).size).toBe(100)
+    expect(internal.filter(u => u === '/inbox')).toHaveLength(1)
+    expect(internal.filter(u => u === '/mon/activity-logs')).toHaveLength(1)
+    for (const url of [
+      '/inbox/channels',
+      '/inbox/saved-replies',
+      '/inbox/auto-replies',
+      '/inbox/performance',
+    ]) {
+      expect(internal).not.toContain(url)
+    }
+    expect(urls.filter(u => !u.startsWith('/'))).toHaveLength(1)
+  })
+
+  it('footer keeps Settings + both Help Centers, panel-scoped', () => {
+    const footer = sidebarData.navGroups.find(g => g.title === 'Secondary')!
+    expect(footer.items.map(i => [i.title, i.url, i.panel])).toEqual([
+      ['Settings', '/mon/settings/general', 'monitoring'],
+      ['Help Center', '/op/help-center', 'operational'],
+      ['Help Center', '/mon/help-center', 'monitoring'],
+    ])
   })
 })

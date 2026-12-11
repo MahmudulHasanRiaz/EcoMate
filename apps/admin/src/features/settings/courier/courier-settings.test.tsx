@@ -20,15 +20,15 @@ vi.mock('sonner', () => ({
   toast: { success: vi.fn(), error: vi.fn(), warning: vi.fn() },
 }))
 
-vi.mock('@/stores/license-store', () => ({
-  useLicenseStore: (sel: (s: { hasFeature: (key: string) => boolean }) => unknown) =>
+vi.mock('@/stores/entitlements-store', () => ({
+  useEntitlementsStore: (sel: (s: { hasFeature: (key: string) => boolean }) => unknown) =>
     sel({ hasFeature: () => true }),
 }))
 
-// The sets manager runs its own CRUD queries; the parent label only needs the
-// list query (mocked through apiClient).
-vi.mock('@/features/settings/courier/steadfast-sets-manager', () => ({
-  SteadfastSetsManager: () => null,
+// The accounts manager runs its own CRUD queries; the parent label only
+// needs the steadfast sets list query (mocked through apiClient).
+vi.mock('@/features/settings/courier/courier-accounts-manager', () => ({
+  CourierAccountsManager: () => null,
 }))
 
 const getMock = vi.mocked(apiClient.get)

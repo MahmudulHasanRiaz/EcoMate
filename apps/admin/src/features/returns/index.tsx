@@ -2,6 +2,7 @@ import { useState, useEffect } from 'react'
 import { useQuery } from '@tanstack/react-query'
 import { Link } from '@tanstack/react-router'
 import { returnsApi, type ReturnListItem } from './api'
+import { classifyApiError } from '@/lib/api-error'
 import { Header } from '@/components/layout/header'
 import { Main } from '@/components/layout/main'
 import { ProfileDropdown } from '@/components/profile-dropdown'
@@ -13,7 +14,8 @@ import { Input } from '@/components/ui/input'
 import { Card, CardContent } from '@/components/ui/card'
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table'
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select'
-import { Loader2, RotateCcw } from 'lucide-react'
+import { RotateCcw } from 'lucide-react'
+import { EcoMateLoader } from '@/assets/ecomate-loader'
 
 // DELIVERED = courier delivered the return to us; NOT received — stock stays
 // untouched until a staff member marks the Return received (sheet Rule 2).
@@ -21,6 +23,31 @@ const RETURN_STATUSES = ['REQUESTED', 'IN_TRANSIT', 'DELIVERED', 'RECEIVED', 'RE
 const RETURN_TYPES = ['FULL', 'PARTIAL', 'EXCHANGE']
 const RETURN_SOURCES = ['STAFF', 'COURIER', 'EXCHANGE']
 const COURIERS = ['steadfast', 'pathao', 'redx', 'carrybee']
+
+// Human labels for the raw lifecycle enums — filters and badges must never
+// show bare SCREAMING_CASE values. Unknown values fall back to the raw enum.
+const RETURN_STATUS_LABELS: Record<string, string> = {
+  REQUESTED: 'Requested',
+  IN_TRANSIT: 'In Transit',
+  DELIVERED: 'Delivered',
+  RECEIVED: 'Received',
+  RESTOCKED: 'Restocked',
+  CLOSED: 'Closed',
+}
+const RETURN_TYPE_LABELS: Record<string, string> = {
+  FULL: 'Full',
+  PARTIAL: 'Partial',
+  EXCHANGE: 'Exchange',
+}
+const RETURN_SOURCE_LABELS: Record<string, string> = {
+  STAFF: 'Staff',
+  COURIER: 'Courier',
+  EXCHANGE: 'Exchange',
+}
+
+export const returnStatusLabel = (s: string) => RETURN_STATUS_LABELS[s] ?? s
+export const returnTypeLabel = (t: string) => RETURN_TYPE_LABELS[t] ?? t
+export const returnSourceLabel = (s: string) => RETURN_SOURCE_LABELS[s] ?? s
 
 export function stockLabel(r: Pick<ReturnListItem, 'status' | 'stockReconciled'>): string {
   if (r.stockReconciled) return 'Restocked'
@@ -77,7 +104,9 @@ export function ReturnsList() {
     return () => clearTimeout(t)
   }, [search])
 
-  const { data, isLoading } = useQuery({
+  // isError/error/refetch: query failures must surface an explicit error
+  // state — never collapse into the "No returns found" empty state.
+  const { data, isLoading, isError, error, refetch } = useQuery({
     queryKey: ['returns', debounced, status, type, source, courier, dateFrom, dateTo, page],
     queryFn: () =>
       returnsApi.list({
@@ -122,21 +151,21 @@ export function ReturnsList() {
               <SelectTrigger className={selectCls}><SelectValue placeholder='Status' /></SelectTrigger>
               <SelectContent>
                 <SelectItem value='all' className='text-xs'>All statuses</SelectItem>
-                {RETURN_STATUSES.map((s) => <SelectItem key={s} value={s} className='text-xs'>{s}</SelectItem>)}
+                {RETURN_STATUSES.map((s) => <SelectItem key={s} value={s} className='text-xs'>{returnStatusLabel(s)}</SelectItem>)}
               </SelectContent>
             </Select>
             <Select value={type} onValueChange={(v) => { setType(v); setPage(1) }}>
               <SelectTrigger className={selectCls}><SelectValue placeholder='Type' /></SelectTrigger>
               <SelectContent>
                 <SelectItem value='all' className='text-xs'>All types</SelectItem>
-                {RETURN_TYPES.map((s) => <SelectItem key={s} value={s} className='text-xs'>{s}</SelectItem>)}
+                {RETURN_TYPES.map((s) => <SelectItem key={s} value={s} className='text-xs'>{returnTypeLabel(s)}</SelectItem>)}
               </SelectContent>
             </Select>
             <Select value={source} onValueChange={(v) => { setSource(v); setPage(1) }}>
               <SelectTrigger className={selectCls}><SelectValue placeholder='Source' /></SelectTrigger>
               <SelectContent>
                 <SelectItem value='all' className='text-xs'>All sources</SelectItem>
-                {RETURN_SOURCES.map((s) => <SelectItem key={s} value={s} className='text-xs'>{s}</SelectItem>)}
+                {RETURN_SOURCES.map((s) => <SelectItem key={s} value={s} className='text-xs'>{returnSourceLabel(s)}</SelectItem>)}
               </SelectContent>
             </Select>
             <Select value={courier} onValueChange={(v) => { setCourier(v); setPage(1) }}>
@@ -163,6 +192,15 @@ export function ReturnsList() {
           </div>
         </div>
 
+        {/* Stale-data guard: a failed refetch must never read as fresh — keep
+            the last loaded rows but flag them under a retryable banner. */}
+        {isError && data ? (
+          <div className='flex items-center justify-between gap-2 rounded-[6px] border border-amber-500/40 bg-amber-500/10 px-2.5 py-1.5 text-xs'>
+            <span>{classifyApiError(error).message} Showing last loaded data.</span>
+            <Button variant='outline' size='sm' className='shrink-0' onClick={() => refetch()}>Retry</Button>
+          </div>
+        ) : null}
+
         <Card className='rounded-xl border border-border/70 bg-card shadow-2xs overflow-hidden'>
           <CardContent className='p-0'>
             <div className='overflow-x-auto'>
@@ -182,7 +220,14 @@ export function ReturnsList() {
                 </TableHeader>
                 <TableBody>
                   {isLoading ? (
-                    <TableRow><TableCell colSpan={9} className='text-center py-8'><Loader2 className='animate-spin h-6 w-6 mx-auto' /></TableCell></TableRow>
+                    <TableRow><TableCell colSpan={9} className='text-center py-8'><EcoMateLoader size='md' className='mx-auto' /></TableCell></TableRow>
+                  ) : isError && !data ? (
+                    <TableRow>
+                      <TableCell colSpan={9} className='text-center py-8'>
+                        <p className='mb-2 text-sm font-semibold'>{classifyApiError(error).message}</p>
+                        <Button variant='outline' size='sm' onClick={() => refetch()}>Retry</Button>
+                      </TableCell>
+                    </TableRow>
                   ) : rows.length ? rows.map((r) => (
                     <TableRow key={r.id}>
                       <TableCell>
@@ -195,18 +240,18 @@ export function ReturnsList() {
                           <Link to='/op/orders/$id' params={{ id: r.order.id }} className='font-mono text-xs text-primary hover:underline'>
                             {r.order.displayId}
                           </Link>
-                        ) : <span className='font-mono text-xs text-muted-foreground'>{r.orderId.slice(0, 8)}</span>}
+                        ) : <span className='text-xs text-muted-foreground' title={`Order ${r.orderId}`}>—</span>}
                       </TableCell>
-                      <TableCell><Badge variant='outline' className='text-[11px]'>{r.type}</Badge></TableCell>
-                      <TableCell><Badge variant='outline' className='text-[11px]'>{r.status}</Badge></TableCell>
+                      <TableCell><Badge variant='outline' className='text-[11px]'>{returnTypeLabel(r.type)}</Badge></TableCell>
+                      <TableCell><Badge variant='outline' className='text-[11px]'>{returnStatusLabel(r.status)}</Badge></TableCell>
                       <TableCell>
                         <div className='text-xs capitalize'>{r.courier ?? '—'}</div>
                         <div className='font-mono text-[11px] text-muted-foreground'>{r.courierReturnId ?? ''}</div>
                       </TableCell>
                       <TableCell className='text-xs'>{itemsLabel(r)}</TableCell>
                       <TableCell className='text-xs'>{stockLabel(r)}</TableCell>
-                      <TableCell className='font-mono text-[11px] text-muted-foreground'>
-                        {r.refundId ? r.refundId.slice(0, 8) : '—'}
+                      <TableCell className='text-[11px] text-muted-foreground'>
+                        {r.refundId ? <span title={`Refund ${r.refundId}`}>—</span> : '—'}
                       </TableCell>
                       <TableCell className='text-[11px] text-muted-foreground'>
                         {new Date(r.createdAt).toLocaleDateString('en-US', { day: 'numeric', month: 'short' })}

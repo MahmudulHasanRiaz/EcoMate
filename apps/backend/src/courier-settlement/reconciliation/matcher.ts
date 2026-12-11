@@ -5,12 +5,12 @@
 // explanation so the Reconciliation UI can show *how* a row was matched.
 // An unresolved row is `NONE` → the RED `NO_MATCH` rule blocks finalization.
 //
-// LIMITATION (settlement-blind, Steadfast multi-account): this matcher is
-// consignment-only and carries NO credential context — multi-business payout
-// files share one ledger. A payout row matches by consignment/tracking/
-// displayId only; it never records which Steadfast credential set booked the
-// parcel (see SteadfastCredentialSetsService header). Do NOT add per-set
-// filtering here without a credential-aware payout key.
+// Multiple Courier Accounts: matching itself stays consignment/tracking/
+// displayId only (the payout file carries no account key), but when the
+// matched dispatch knows its booking account (Dispatch.credentialSetId)
+// the match CARRIES it, so the settlement row is tagged by account.
+// Order-level fallbacks and legacy dispatches yield credentialSetId
+// null = legacy/default account. Never guess an account.
 
 import type { MatchMethod } from '../parsing/types';
 
@@ -27,6 +27,8 @@ export interface OrderRef {
 export interface DispatchRef {
   id: string;
   orderId: string;
+  /** Booking courier account (Dispatch.credentialSetId); null/absent = legacy. */
+  credentialSetId?: string | null;
 }
 
 export interface MatchIndexes {
@@ -41,6 +43,8 @@ export interface MatchIndexes {
 export interface MatchResult {
   orderId?: string;
   dispatchId?: string;
+  /** Booking account of the matched dispatch; absent/null = legacy/default. */
+  credentialSetId?: string | null;
   matchMethod: MatchMethod;
   matchContext: Record<string, unknown>;
 }
@@ -79,8 +83,9 @@ export function matchRow(
         return {
           orderId: dispatch.orderId,
           dispatchId: dispatch.id,
+          credentialSetId: dispatch.credentialSetId ?? null,
           matchMethod: 'BY_CONSIGNMENT',
-          matchContext: { field: 'consignmentId', value: row.consignmentId, via: 'dispatch' },
+          matchContext: { field: 'consignmentId', value: row.consignmentId, via: 'dispatch', credentialSetId: dispatch.credentialSetId ?? null },
         };
       }
       const byOrder = indexes.orderByConsignment.get(key);
@@ -120,8 +125,9 @@ export function matchRow(
         return {
           orderId: dispatch.orderId,
           dispatchId: dispatch.id,
+          credentialSetId: dispatch.credentialSetId ?? null,
           matchMethod: 'BY_TRACKING',
-          matchContext: { field: 'trackingCode', value: row.trackingCode, via: 'dispatch' },
+          matchContext: { field: 'trackingCode', value: row.trackingCode, via: 'dispatch', credentialSetId: dispatch.credentialSetId ?? null },
         };
       }
       const byOrder = indexes.orderByTracking.get(key);
@@ -145,4 +151,18 @@ export function matchRow(
  * cap is harmless for them. */
 export function norm(value: string, max = 100): string {
   return String(value).trim().slice(0, max).toLowerCase();
+}
+/**
+ * Multiple Courier Accounts: the invoice-level account is derived only
+ * when every account-tagged matched row agrees on ONE credential set.
+ * Mixed-account files, legacy-only files, and unmatched files stay
+ * null (legacy/default/unknown) — row-level tags remain precise.
+ */
+export function deriveInvoiceCredentialSetId(
+  matches: { credentialSetId?: string | null }[],
+): string | null {
+  const ids = new Set(
+    matches.map((m) => m.credentialSetId).filter((v): v is string => !!v),
+  );
+  return ids.size === 1 ? [...ids][0] : null;
 }

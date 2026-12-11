@@ -32,6 +32,49 @@
 #     it (or every dependent table is empty), then the probe re-runs and the
 #     migration resolves as rolled back so deploy retries it. Anything unsafe or
 #     unlisted still aborts (fail safe, never guess).
+# v5: Probe for 20261204040000_external_order_channel_backfill (data-only,
+#     idempotent). Leftover rows -> rolled back so the corrected migration
+#     (tenant-guard-safe) re-applies; none left -> applied.
+# v6: Probe for 20261208180000_trigram_like_leakproof + ensure_trgm_leakproof
+#     boot re-assert (pg_dump/restore drops proleakproof on built-ins).
+# v7: Probe for 20261209090000_sync_round3_indexes (six new indexes +
+#     two prefix-superseded drops, one transaction).
+# v8: Probe for 20261209100000_order_stock_write_indexes (5 write-path
+#     indexes; all-or-none classification).
+# v9: Probe for 20261209110000_drop_exact_duplicate_indexes (11 exact-
+#     duplicate non-unique indexes dropped; all-or-none classification).
+# v10: Probe for 20261209120000_marketing_product_assignment (one new
+#     table + RLS; table presence classifies applied/not-applied).
+# v11: Probe for 20261209230000_order_status_transition_writer (writer
+#     function + 2 triggers + 2 partial uniques; all-or-none).
+# v12: Probe for 20261210010000_tenant_scoped_identity_uniques (3 global
+#     betterAuthUserId uniques -> tenant-scoped; BlockSettings +
+#     AttendanceSettings PKs -> (tenant_id, id); all-or-none).
+# v13: Probe for 20261210020000_multiple_courier_accounts (new
+#     CourierChannelAssignment table + account columns; table presence
+#     classifies applied/not-applied, one transaction).
+# v15: Probe for 20261210120000_admin_activity_logs (new
+#     AdminActivityLog table + RLS + backfill; table+indexes classify).
+# v14: Probe for 20261210040000_courier_webhook_event (new
+#     CourierWebhookEvent ledger table + RLS + 4 indexes; table +
+#     index presence classifies applied/not-applied, one transaction).
+# v16: Probe for 20261210130000_tenant_backup_fields (5 additive
+#     BackupJob columns, idempotent ADD COLUMN IF NOT EXISTS; all 5
+#     -> applied, fewer -> rolled back so re-apply fills the rest).
+# v17: Probes for 20261210140000_order_sms_log (OrderSmsLog table +
+#     4 indexes; all-or-none) and 20261210150000_landing_page_custom_js
+#     (one additive LandingPage.customJs column, IF NOT EXISTS;
+#     present -> applied, absent -> rolled back so re-apply fills it).
+# v18: Probe for 20261210160000_inbox_messaging_features (4 additive
+#     columns + InboxMessageReaction table/indexes, all IF NOT EXISTS;
+#     everything present -> applied, anything missing -> rolled back
+#     so re-apply fills only the missing pieces).
+# v19: Probe for 20261211210000_payment_option_tenant_scope
+#     (PaymentOption tenant_id + per-tenant backfill + composite FKs +
+#     RLS; all DDL idempotent, backfill guarded by NOT EXISTS and
+#     global rows deleted only after copies exist. Tenant column +
+#     unique index + 3 composite FKs + RLS policy -> applied;
+#     anything missing -> rolled back so re-apply completes it).
 
 set -e
 
@@ -49,6 +92,38 @@ ensure_pgcrypto() {
   else
     echo "[Startup] FATAL: could not ensure pgcrypto extension."
     exit 1
+  fi
+}
+
+# --- Step 0b: trigram LIKE/ILIKE leakproof (idempotent; re-asserted per boot) ---
+# Migration 20261208180000_trigram_like_leakproof marks
+# pg_catalog.textlike/texticlike LEAKPROOF so the planner can use the
+# gin_trgm_ops indexes under FORCE RLS for the ecomate_app runtime role.
+# pg_dump/restore does NOT carry proleakproof for built-in functions, so a
+# restored database silently loses the marking and search falls back to
+# seq scans. Re-asserting on every boot (same pattern as ensure_pgcrypto)
+# heals that. ALTER FUNCTION ... LEAKPROOF needs superuser: DATABASE_URL
+# is the postgres bootstrap superuser, so this normally applies. If a
+# deployment ever migrates as a non-superuser, warn loudly and continue —
+# search still works (seq scan, as before this change); never brick boot
+# over a performance marking.
+ensure_trgm_leakproof() {
+  echo "[Startup] Ensuring textlike/texticlike LEAKPROOF (trigram indexes under RLS)..."
+  if psql "$DATABASE_URL" -v ON_ERROR_STOP=1 -q <<'SQL'
+DO $$
+BEGIN
+  IF EXISTS (SELECT 1 FROM pg_roles WHERE rolname = current_user AND rolsuper) THEN
+    ALTER FUNCTION pg_catalog.textlike(text, text) LEAKPROOF;
+    ALTER FUNCTION pg_catalog.texticlike(text, text) LEAKPROOF;
+  ELSE
+    RAISE WARNING 'not superuser: textlike/texticlike left NOT LEAKPROOF; trigram indexes unused under RLS (seq scan)';
+  END IF;
+END $$;
+SQL
+  then
+    echo "[Startup] Trigram leakproof marking ensured."
+  else
+    echo "[Startup] WARN: could not ensure trigram leakproof marking (non-fatal; search uses seq scan under RLS)."
   fi
 }
 
@@ -84,7 +159,17 @@ apply_reconcile() {
 
 # --- Failed migration detection -------------------------------------------------
 # Returns unique migration names (deduplicates if same name appears multiple times).
+# Fresh database: `_prisma_migrations` does not exist yet (migrate deploy
+# creates it on its first run). No failed migration can exist, so return
+# empty instead of failing — otherwise the backend cannot boot on a fresh
+# database at all (the query errors, `set -e` aborts startup before migrate
+# deploy ever runs). Proven live on the SaaS first-deploy path, 2026-11-17.
 failed_migrations() {
+  if ! psql "$DATABASE_URL" -tAc \
+    "SELECT 1 FROM information_schema.tables WHERE table_schema = 'public' AND table_name = '_prisma_migrations';" \
+    | grep -q 1; then
+    return 0
+  fi
   psql "$DATABASE_URL" -tAc \
     'SELECT DISTINCT migration_name FROM "_prisma_migrations"
      WHERE "started_at" IS NOT NULL AND "finished_at" IS NULL
@@ -709,6 +794,498 @@ probe_ddl() {
       fi
       ;;
 
+    20261122150000_central_commerce_enums)
+      # DDL-only (central-commerce Phase 9, SaaS): 14 enums, no tables.
+      enum_count="$(
+        psql "$DATABASE_URL" -tAc \
+          "SELECT count(*) FROM pg_type t WHERE t.typname IN ('StoreKind','StoreStatus','StoreHealthState','StoreAssignmentSource','FieldOwnership','OwnershipEvidence','SyncRunScope','SyncRunStatus','SyncTriggerType','SyncItemStatus','SyncObjectType','SyncIssueStatus','SalesChannelType','MarketingChannel');"
+      )"
+      if [ "$enum_count" = "14" ]; then
+        echo "APPLIED"
+      elif [ "$enum_count" = "0" ]; then
+        echo "NOT_APPLIED"
+      else
+        echo "UNKNOWN"
+      fi
+      ;;
+
+    20261122150100_central_commerce_stores)
+      # DDL (central-commerce Phase 9, SaaS): Store + StoreCredential +
+      # StoreHealthCheck tables (+ RLS policies/triggers).
+      tbl_count="$(
+        psql "$DATABASE_URL" -tAc \
+          "SELECT count(*) FROM pg_tables WHERE schemaname='public'
+           AND tablename IN ('Store','StoreCredential','StoreHealthCheck');"
+      )"
+      if [ "$tbl_count" = "3" ]; then
+        echo "APPLIED"
+      elif [ "$tbl_count" = "0" ]; then
+        echo "NOT_APPLIED"
+      else
+        echo "UNKNOWN"
+      fi
+      ;;
+
+    20261122150200_central_commerce_assignments)
+      # DDL (central-commerce Phase 9, SaaS): ProductStoreAssignment +
+      # StoreAvailabilityRule + ProductStoreFieldState tables.
+      tbl_count="$(
+        psql "$DATABASE_URL" -tAc \
+          "SELECT count(*) FROM pg_tables WHERE schemaname='public'
+           AND tablename IN ('ProductStoreAssignment','StoreAvailabilityRule','ProductStoreFieldState');"
+      )"
+      if [ "$tbl_count" = "3" ]; then
+        echo "APPLIED"
+      elif [ "$tbl_count" = "0" ]; then
+        echo "NOT_APPLIED"
+      else
+        echo "UNKNOWN"
+      fi
+      ;;
+
+    20261122150300_central_commerce_sync)
+      # DDL (central-commerce Phase 9, SaaS): SyncRun + SyncRunItem +
+      # SyncAttempt + StoreSyncIssue + StoreWebhookDelivery tables.
+      tbl_count="$(
+        psql "$DATABASE_URL" -tAc \
+          "SELECT count(*) FROM pg_tables WHERE schemaname='public'
+           AND tablename IN ('SyncRun','SyncRunItem','SyncAttempt','StoreSyncIssue','StoreWebhookDelivery');"
+      )"
+      if [ "$tbl_count" = "5" ]; then
+        echo "APPLIED"
+      elif [ "$tbl_count" = "0" ]; then
+        echo "NOT_APPLIED"
+      else
+        echo "UNKNOWN"
+      fi
+      ;;
+
+    20261122150400_central_commerce_mappings)
+      # DDL (central-commerce Phase 9, SaaS): 7 mapping tables.
+      tbl_count="$(
+        psql "$DATABASE_URL" -tAc \
+          "SELECT count(*) FROM pg_tables WHERE schemaname='public'
+           AND tablename IN ('StoreProductMapping','StoreVariantMapping','StoreCategoryMapping','StoreSkuMapping','StoreMediaMapping','StoreOrderMapping','StoreOrderStatusMap');"
+      )"
+      if [ "$tbl_count" = "7" ]; then
+        echo "APPLIED"
+      elif [ "$tbl_count" = "0" ]; then
+        echo "NOT_APPLIED"
+      else
+        echo "UNKNOWN"
+      fi
+      ;;
+
+    20261122150500_central_commerce_order_fields)
+      # DDL (central-commerce Phase 9, SaaS): 7 Order columns (P6
+      # provenance + P8 canonical) + FKs + tenant-first indexes.
+      col_count="$(
+        psql "$DATABASE_URL" -tAc \
+          "SELECT count(*) FROM information_schema.columns
+           WHERE table_name = 'Order'
+             AND column_name IN ('storeId','externalOrderId','ingestFlags','storeMetadata','salesChannelType','showroomId','marketingChannel');"
+      )"
+      if [ "$col_count" = "7" ]; then
+        echo "APPLIED"
+      elif [ "$col_count" = "0" ]; then
+        echo "NOT_APPLIED"
+      else
+        echo "UNKNOWN"
+      fi
+      ;;
+
+    20261204040000_external_order_channel_backfill)
+      # Data-only, idempotent backfill (no DDL). Its end state is exactly
+      # "no external-store order still has a NULL canonical channel".
+      # Leftover rows mean the update did not land (the original version
+      # tripped the tenant_id_guard trigger: a cross-tenant migrator update
+      # has no app.tenant_id) -> NOT_APPLIED, so the corrected migration
+      # re-applies on this boot. No leftovers -> APPLIED. Re-running is
+      # harmless either way: the WHERE clause only touches NULL rows.
+      # Order has FORCE RLS: only a superuser/BYPASSRLS migrator can see
+      # every tenant's rows. Without that, a 0 count would prove nothing,
+      # so refuse to classify instead of guessing APPLIED.
+      can_see_all="$(
+        psql "$DATABASE_URL" -tAc \
+          "SELECT CASE WHEN rolsuper OR rolbypassrls THEN 1 ELSE 0 END
+           FROM pg_roles WHERE rolname = current_user;"
+      )"
+      leftover_count="$(
+        psql "$DATABASE_URL" -tAc \
+          "SELECT count(*) FROM \"Order\"
+           WHERE \"channel\" IS NULL
+             AND \"sourcePlatform\" = 'EXTERNAL_STORE';"
+      )"
+      if [ "$can_see_all" != "1" ]; then
+        echo "UNKNOWN"
+      elif [ "$leftover_count" = "0" ]; then
+        echo "APPLIED"
+      elif [ -n "$leftover_count" ]; then
+        echo "NOT_APPLIED"
+      else
+        echo "UNKNOWN"
+      fi
+      ;;
+
+    20261207150000_media_folders)
+      # DDL: Media.folder column + tenant-first index; MediaFolder table
+      # (tenant_id/id/path/createdAt/updatedAt) + unique (tenant_id, path)
+      # + tenant index. RLS/policy/trigger are part of the same migration
+      # but are not probed: they only exist once the table does, and the
+      # column+table+index triple already separates applied from absent.
+      # NOTE: the backfill UPDATEs (products/branding folders) are data,
+      # not DDL — if the DDL landed but the backfill did not run, this
+      # still probes APPLIED and rows stay at the library root ('');
+      # re-run the backfill by hand in that case, it is cosmetic only.
+      col="$(
+        psql "$DATABASE_URL" -tAc \
+          "SELECT count(*) FROM information_schema.columns
+           WHERE table_name = 'Media' AND column_name = 'folder';"
+      )"
+      tbl="$(
+        psql "$DATABASE_URL" -tAc \
+          "SELECT count(*) FROM pg_tables WHERE schemaname='public' AND tablename='MediaFolder';"
+      )"
+      idx="$(
+        psql "$DATABASE_URL" -tAc \
+          "SELECT count(*) FROM pg_indexes WHERE indexname IN ('Media_tenant_id_folder_idx','MediaFolder_tenant_id_path_key','MediaFolder_tenant_id_idx');"
+      )"
+      if [ "$col" = "1" ] && [ "$tbl" = "1" ] && [ "$idx" = "3" ]; then
+        echo "APPLIED"
+      elif [ "$col" = "0" ] && [ "$tbl" = "0" ] && [ "$idx" = "0" ]; then
+        echo "NOT_APPLIED"
+      else
+        echo "UNKNOWN"
+      fi
+      ;;
+
+    20261208180000_trigram_like_leakproof)
+      # No DDL: flips proleakproof on pg_catalog.textlike/texticlike so
+      # gin_trgm_ops indexes are usable under FORCE RLS. The migration is
+      # a single transactional DO block, so partial state (exactly one
+      # marked) cannot come from it -> UNKNOWN (manual). Both marked ->
+      # APPLIED. Neither -> NOT_APPLIED (re-applies; if the migration
+      # role lacks superuser it warns and succeeds without marking, and
+      # ensure_trgm_leakproof re-asserts on boot — never a boot FATAL).
+      leakproof_count="$(
+        psql "$DATABASE_URL" -tAc \
+          "SELECT count(*) FROM pg_proc p
+           JOIN pg_namespace n ON n.oid = p.pronamespace
+           WHERE n.nspname = 'pg_catalog'
+             AND p.proname IN ('textlike', 'texticlike')
+             AND p.proargtypes = '25 25'::oidvector
+             AND p.proleakproof;"
+      )"
+      if [ "$leakproof_count" = "2" ]; then
+        echo "APPLIED"
+      elif [ "$leakproof_count" = "0" ]; then
+        echo "NOT_APPLIED"
+      else
+        echo "UNKNOWN"
+      fi
+      ;;
+
+    20261209090000_sync_round3_indexes)
+      # Six CREATE INDEX + two DROP INDEX in one transaction: all six
+      # new present and both old absent -> APPLIED; no new present and
+      # both old present -> NOT_APPLIED (re-applies). Anything else is
+      # partial state this migration cannot produce -> UNKNOWN.
+      new_idx="$(
+        psql "$DATABASE_URL" -tAc \
+          "SELECT count(*) FROM pg_indexes WHERE indexname IN ('SyncRunItem_tenant_id_runId_createdAt_idx','SyncRunItem_tenant_id_storeId_productId_createdAt_idx','SyncRunItem_tenant_id_storeId_createdAt_idx','StoreWebhookDelivery_tenant_id_lastSeenAt_idx','Media_tenant_id_sourceUrl_idx','Media_tenant_id_createdAt_idx');"
+      )"
+      old_idx="$(
+        psql "$DATABASE_URL" -tAc \
+          "SELECT count(*) FROM pg_indexes WHERE indexname IN ('SyncRunItem_tenant_id_runId_idx','SyncRunItem_tenant_id_storeId_productId_idx');"
+      )"
+      if [ "$new_idx" = "6" ] && [ "$old_idx" = "0" ]; then
+        echo "APPLIED"
+      elif [ "$new_idx" = "0" ] && [ "$old_idx" = "2" ]; then
+        echo "NOT_APPLIED"
+      else
+        echo "UNKNOWN"
+      fi
+      ;;
+
+    20261209100000_order_stock_write_indexes)
+      # DDL: 5 indexes only (FIFO partial, physical-availability,
+      # payment/refund outstanding-balance, order-stock-cycle). The
+      # migration is transactional, so partial index sets cannot come
+      # from it -> UNKNOWN (manual) rather than guessing.
+      idx="$(
+        psql "$DATABASE_URL" -tAc \
+          "SELECT count(*) FROM pg_indexes WHERE indexname IN ('CostingLot_fifo_idx','PhysicalInventory_availability_idx','Payment_tenant_order_status_amount_idx','Refund_tenant_order_status_amount_idx','OrderStockCycle_tenant_order_status_idx');"
+      )"
+      if [ "$idx" = "5" ]; then
+        echo "APPLIED"
+      elif [ "$idx" = "0" ]; then
+        echo "NOT_APPLIED"
+      else
+        echo "UNKNOWN"
+      fi
+      ;;
+
+    20261209110000_drop_exact_duplicate_indexes)
+      # DDL: DROP INDEX x11 only (each an exact duplicate of a unique
+      # index on the same columns, same order). Transactional, so a
+      # partial drop set cannot come from this migration -> UNKNOWN.
+      # All 11 absent -> APPLIED; all 11 present -> NOT_APPLIED.
+      idx="$(
+        psql "$DATABASE_URL" -tAc \
+          "SELECT count(*) FROM pg_indexes WHERE indexname IN ('BlockedPhone_tenant_id_phone_idx','Referral_tenant_id_code_idx','MarketingPlatform_slug_idx','MarketingCampaign_tenant_id_providerCampaignId_idx','MarketingAdSet_tenant_id_providerAdSetId_idx','MarketingAd_tenant_id_providerAdId_idx','MarketingPayment_tenant_id_providerPaymentId_idx','CourierSettlementInvoice_tenant_id_displayId_idx','UsageCounter_tenant_id_metric_periodStart_idx','StorageDailyGauge_tenant_id_date_idx','SwuDailyCounter_tenant_id_date_idx');"
+      )"
+      if [ "$idx" = "0" ]; then
+        echo "APPLIED"
+      elif [ "$idx" = "11" ]; then
+        echo "NOT_APPLIED"
+      else
+        echo "UNKNOWN"
+      fi
+      ;;
+
+    20261209120000_marketing_product_assignment)
+      # DDL: single CREATE TABLE (transactional with its indexes, FKs,
+      # RLS policy + tenant guard trigger). Table present -> applied;
+      # absent -> not applied. No partial state is possible from this
+      # migration alone.
+      tbl="$(
+        psql "$DATABASE_URL" -tAc \
+          "SELECT count(*) FROM pg_tables WHERE tablename = 'MarketingProductAssignment';"
+      )"
+      if [ "$tbl" = "1" ]; then
+        echo "APPLIED"
+      elif [ "$tbl" = "0" ]; then
+        echo "NOT_APPLIED"
+      else
+        echo "UNKNOWN"
+      fi
+      ;;
+
+    20261209230000_order_status_transition_writer)
+      # DDL: writer function + 2 triggers on "Order" + 2 partial unique
+      # indexes on "OrderStatusTransition" (one transaction; dedupe
+      # UPDATEs are data-only and idempotent). All 5 objects -> applied;
+      # none -> not applied; anything partial -> UNKNOWN (fail safe).
+      obj_count="$(
+        psql "$DATABASE_URL" -tAc \
+          "SELECT (SELECT count(*) FROM pg_proc WHERE proname = 'order_status_transition_writer')
+                + (SELECT count(*) FROM pg_trigger WHERE tgname IN ('order_status_transition_writer_insert','order_status_transition_writer_update') AND NOT tgisinternal)
+                + (SELECT count(*) FROM pg_indexes WHERE indexname IN ('OrderStatusTransition_first_for_status_key','OrderStatusTransition_idempotency_key'));"
+      )"
+      if [ "$obj_count" = "5" ]; then
+        echo "APPLIED"
+      elif [ "$obj_count" = "0" ]; then
+        echo "NOT_APPLIED"
+      else
+        echo "UNKNOWN"
+      fi
+      ;;
+
+    20261210010000_tenant_scoped_identity_uniques)
+      # DDL (one transaction): 3 new tenant-scoped unique indexes, 3 old
+      # global unique indexes dropped, 2 singleton PKs rebuilt as
+      # (tenant_id, id). All markers -> applied; the exact inverse ->
+      # not applied; anything partial -> UNKNOWN (fail safe).
+      new_idx="$(
+        psql "$DATABASE_URL" -tAc \
+          "SELECT count(*) FROM pg_indexes WHERE indexname IN ('User_tenant_id_betterAuthUserId_key','CustomerProfile_tenant_id_betterAuthUserId_key','Employee_tenant_id_betterAuthUserId_key');"
+      )"
+      old_idx="$(
+        psql "$DATABASE_URL" -tAc \
+          "SELECT count(*) FROM pg_indexes WHERE indexname IN ('User_betterAuthUserId_key','CustomerProfile_betterAuthUserId_key','Employee_betterAuthUserId_key');"
+      )"
+      pk_count="$(
+        psql "$DATABASE_URL" -tAc \
+          "SELECT count(*) FROM pg_indexes WHERE indexname IN ('BlockSettings_pkey','AttendanceSettings_pkey') AND indexdef LIKE '%(tenant_id, id)%';"
+      )"
+      if [ "$new_idx" = "3" ] && [ "$old_idx" = "0" ] && [ "$pk_count" = "2" ]; then
+        echo "APPLIED"
+      elif [ "$new_idx" = "0" ] && [ "$old_idx" = "3" ] && [ "$pk_count" = "0" ]; then
+        echo "NOT_APPLIED"
+      else
+        echo "UNKNOWN"
+      fi
+      ;;
+
+    20261210020000_multiple_courier_accounts)
+      # DDL (one transaction): CourierChannelAssignment table + RLS, account
+      # columns on CourierCredentialSet/Dispatch/CourierAuthToken. Table
+      # presence classifies applied/not-applied (v10 pattern).
+      tbl="$(
+        psql "$DATABASE_URL" -tAc \
+          "SELECT count(*) FROM information_schema.tables WHERE table_name = 'CourierChannelAssignment';"
+      )"
+      cols="$(
+        psql "$DATABASE_URL" -tAc \
+          "SELECT count(*) FROM information_schema.columns WHERE (table_name = 'CourierCredentialSet' AND column_name = 'credentialsEnc') OR (table_name = 'Dispatch' AND column_name = 'courierStoreShopId') OR (table_name = 'CourierAuthToken' AND column_name = 'accountId');"
+      )"
+      if [ "$tbl" = "1" ] && [ "$cols" = "3" ]; then
+        echo "APPLIED"
+      elif [ "$tbl" = "0" ] && [ "$cols" = "0" ]; then
+        echo "NOT_APPLIED"
+      else
+        echo "UNKNOWN"
+      fi
+      ;;
+
+    20261210040000_courier_webhook_event)
+      # DDL (one transaction): CourierWebhookEvent ledger table + RLS +
+      # dedupe/claim/ordering/retention indexes. Table + all 4 indexes
+      # -> applied; neither -> not applied; anything partial -> UNKNOWN.
+      tbl="$(
+        psql "$DATABASE_URL" -tAc \
+          "SELECT count(*) FROM information_schema.tables WHERE table_name = 'CourierWebhookEvent';"
+      )"
+      idx="$(
+        psql "$DATABASE_URL" -tAc \
+          "SELECT count(*) FROM pg_indexes WHERE indexname IN ('CourierWebhookEvent_tenant_id_courier_dedupeKey_key','CourierWebhookEvent_tenant_id_status_nextAttemptAt_idx','CourierWebhookEvent_tenant_id_courier_consignmentId_receivedAt_idx','CourierWebhookEvent_tenant_id_receivedAt_idx');"
+      )"
+      if [ "$tbl" = "1" ] && [ "$idx" = "4" ]; then
+        echo "APPLIED"
+      elif [ "$tbl" = "0" ] && [ "$idx" = "0" ]; then
+        echo "NOT_APPLIED"
+      else
+        echo "UNKNOWN"
+      fi
+      ;;
+
+
+    20261210120000_admin_activity_logs)
+      tbl="$(
+        psql "$DATABASE_URL" -tAc \
+          "SELECT count(*) FROM information_schema.tables WHERE table_name = 'AdminActivityLog';"
+      )"
+      idx="$(
+        psql "$DATABASE_URL" -tAc \
+          "SELECT count(*) FROM pg_indexes WHERE indexname IN ('AdminActivityLog_tenant_id_createdAt_idx','AdminActivityLog_tenant_id_actorUserId_createdAt_idx','AdminActivityLog_tenant_id_category_createdAt_idx','AdminActivityLog_tenant_id_entityType_entityId_idx','AdminActivityLog_summary_trgm_idx','AdminActivityLog_actorName_trgm_idx');"
+      )"
+      if [ "$tbl" = "1" ] && [ "$idx" = "6" ]; then
+        echo "APPLIED"
+      elif [ "$tbl" = "0" ] && [ "$idx" = "0" ]; then
+        echo "NOT_APPLIED"
+      else
+        echo "UNKNOWN"
+      fi
+      ;;
+
+    20261210140000_order_sms_log)
+      # DDL (one transaction): OrderSmsLog table + RLS + dedupe/claim/
+      # ordering/retention indexes. Table + all 4 indexes -> applied;
+      # neither -> not applied; anything partial -> UNKNOWN.
+      tbl="$(
+        psql "$DATABASE_URL" -tAc \
+          "SELECT count(*) FROM information_schema.tables WHERE table_name = 'OrderSmsLog';"
+      )"
+      idx="$(
+        psql "$DATABASE_URL" -tAc \
+          "SELECT count(*) FROM pg_indexes WHERE indexname IN ('OrderSmsLog_tenant_id_dedupeKey_key','OrderSmsLog_tenant_id_orderId_createdAt_idx','OrderSmsLog_tenant_id_status_createdAt_idx','OrderSmsLog_tenant_id_createdAt_idx');"
+      )"
+      if [ "$tbl" = "1" ] && [ "$idx" = "4" ]; then
+        echo "APPLIED"
+      elif [ "$tbl" = "0" ] && [ "$idx" = "0" ]; then
+        echo "NOT_APPLIED"
+      else
+        echo "UNKNOWN"
+      fi
+      ;;
+
+    20261210150000_landing_page_custom_js)
+      # DDL: LandingPage.customJs, added with IF NOT EXISTS. Present
+      # -> applied; absent -> NOT_APPLIED (resolve --rolled-back, then
+      # migrate deploy re-applies and adds it).
+      col_count="$(
+        psql "$DATABASE_URL" -tAc \
+          "SELECT count(*) FROM information_schema.columns
+           WHERE table_name = 'LandingPage'
+             AND column_name = 'customJs';"
+      )"
+      if [ "$col_count" = "1" ]; then
+        echo "APPLIED"
+      else
+        echo "NOT_APPLIED"
+      fi
+      ;;
+
+    20261210130000_tenant_backup_fields)
+      # DDL: BackupJob progress/stage/manifest/createdBy/expiresAt,
+      # added with IF NOT EXISTS. All 5 present -> applied; any
+      # missing -> NOT_APPLIED (resolve --rolled-back, then
+      # migrate deploy re-applies and fills only the missing ones).
+      col_count="$(
+        psql "$DATABASE_URL" -tAc \
+          "SELECT count(*) FROM information_schema.columns
+           WHERE table_name = 'BackupJob'
+             AND column_name IN ('progress','stage','manifest','createdBy','expiresAt');"
+      )"
+      if [ "$col_count" = "5" ]; then
+        echo "APPLIED"
+      else
+        echo "NOT_APPLIED"
+      fi
+      ;;
+
+
+    20261210160000_inbox_messaging_features)
+      # DDL, all idempotent: InboxMessage.editedAt/deletedAt,
+      # InboxConversation.customerReadThroughAt/staffReadThroughAt,
+      # InboxMessageReaction table + unique + index. All present ->
+      # applied; anything missing -> NOT_APPLIED (resolve
+      # --rolled-back, then migrate deploy re-applies and fills only
+      # the missing pieces).
+      col_count="$(
+        psql "$DATABASE_URL" -tAc \
+          "SELECT count(*) FROM information_schema.columns
+           WHERE (table_name = 'InboxMessage'
+                    AND column_name IN ('editedAt','deletedAt'))
+              OR (table_name = 'InboxConversation'
+                    AND column_name IN ('customerReadThroughAt','staffReadThroughAt'));"
+      )"
+      tbl="$(
+        psql "$DATABASE_URL" -tAc \
+          "SELECT count(*) FROM information_schema.tables WHERE table_name = 'InboxMessageReaction';"
+      )"
+      idx="$(
+        psql "$DATABASE_URL" -tAc \
+          "SELECT count(*) FROM pg_indexes WHERE indexname IN ('InboxMessageReaction_tenant_id_messageId_actorKey_key','InboxMessageReaction_tenant_id_messageId_idx');"
+      )"
+      if [ "$col_count" = "4" ] && [ "$tbl" = "1" ] && [ "$idx" = "2" ]; then
+        echo "APPLIED"
+      else
+        echo "NOT_APPLIED"
+      fi
+      ;;
+
+    20261211210000_payment_option_tenant_scope)
+      # DDL, all idempotent: PaymentOption.tenant_id (NOT NULL),
+      # UNIQUE(tenant_id,type), 3 composite FKs, RLS policy+trigger.
+      # All markers -> applied; anything missing -> NOT_APPLIED
+      # (resolve --rolled-back, re-apply fills only missing pieces;
+      # backfill NOT EXISTS guard prevents duplicate copies).
+      col_count="$(
+        psql "$DATABASE_URL" -tAc \
+          "SELECT count(*) FROM information_schema.columns
+           WHERE table_name = 'PaymentOption' AND column_name = 'tenant_id'
+             AND is_nullable = 'NO';"
+      )"
+      idx="$(
+        psql "$DATABASE_URL" -tAc \
+          "SELECT count(*) FROM pg_indexes WHERE indexname = 'PaymentOption_tenant_id_type_key';"
+      )"
+      fk_count="$(
+        psql "$DATABASE_URL" -tAc \
+          "SELECT count(*) FROM pg_constraint WHERE conname IN ('Order_tenantId_paymentOptionType_fkey','PaymentGateway_tenantId_paymentOptionType_fkey','ProductPaymentOption_tenantId_paymentOptionType_fkey');"
+      )"
+      rls="$(
+        psql "$DATABASE_URL" -tAc \
+          "SELECT count(*) FROM pg_policies WHERE tablename = 'PaymentOption' AND policyname = 'tenant_isolation';"
+      )"
+      if [ "$col_count" = "1" ] && [ "$idx" = "1" ] && [ "$fk_count" = "3" ] && [ "$rls" = "1" ]; then
+        echo "APPLIED"
+      else
+        echo "NOT_APPLIED"
+      fi
+      ;;
+
     *)
       echo "UNKNOWN"
       ;;
@@ -841,6 +1418,22 @@ recover_type_conflict() {
 resolve_failed() {
   # Step 0a: pgcrypto must exist before any migration DDL runs.
   ensure_pgcrypto
+
+  # Step 0b: re-assert trigram leakproof marking (lost on pg_dump/restore).
+  ensure_trgm_leakproof
+
+  # Fresh database (no migration history yet): there is nothing to heal —
+  # `migrate deploy` builds the schema from the baseline migration. The
+  # reconcile step CREATEs base tables, which would make the schema
+  # non-empty and make migrate deploy refuse with P3005 ("database schema
+  # is not empty"). Skip the self-heal entirely on a fresh DB.
+  # Proven live on the SaaS first-deploy path, 2026-11-17.
+  if ! psql "$DATABASE_URL" -tAc \
+    "SELECT 1 FROM information_schema.tables WHERE table_schema = 'public' AND table_name = '_prisma_migrations';" \
+    | grep -q 1; then
+    echo "[Startup] Fresh database (no migration history) — skipping self-heal; migrate deploy will build the schema."
+    return 0
+  fi
 
   # Step 0: Fix P2039 FK constraint (must happen before reconciliation)
   fix_p2039

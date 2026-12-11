@@ -1,3 +1,4 @@
+import { tenantCompound } from '../tenancy/tenant-context';
 import {
   BadRequestException,
   ConflictException,
@@ -97,7 +98,7 @@ export class ExchangeService {
 
   /** Preview for the creation screen: what the customer already paid. */
   async getSettlementPreview(orderId: string) {
-    const order = await this.prisma.order.findUnique({
+    const order = await this.prisma.order.findFirst({
       where: { id: orderId },
       select: { id: true, displayId: true, kind: true, total: true, trashedAt: true },
     });
@@ -250,7 +251,7 @@ export class ExchangeService {
   }
 
   async findById(id: string) {
-    const exchange = await this.prisma.order.findUnique({
+    const exchange = await this.prisma.order.findFirst({
       where: { id },
       include: {
         status: true,
@@ -291,7 +292,7 @@ export class ExchangeService {
     if (mode !== 'FULL' && mode !== 'PARTIAL') {
       throw new BadRequestException(`Invalid exchange mode: ${dto.mode}`);
     }
-    const original = await this.prisma.order.findUnique({
+    const original = await this.prisma.order.findFirst({
       where: { id: originalOrderId },
       include: {
         status: true,
@@ -485,7 +486,6 @@ export class ExchangeService {
         );
       }
     }
-    const effectivePaid = paidConfirmed ?? recordedPaid;
     const paidAdjustmentReason =
       paidConfirmed !== null && Math.abs(paidConfirmed - recordedPaid) > 0.005
         ? ((dto.paidAdjustmentReason ?? '').trim() || null)
@@ -493,10 +493,44 @@ export class ExchangeService {
 
     try {
       const result = await this.prisma.$transaction(async (tx) => {
-        const confirmed = await tx.orderStatus.findUnique({
+        // Money-integrity atomic guard: lock the ORIGINAL order row for
+        // the whole transaction. Concurrent exchanges against the same
+        // original (double-submit, two staff) serialise here — the second
+        // only reads sibling credit / refunds AFTER the first commits, so
+        // the same paid taka can never be credited twice. Payment writes
+        // take the same row lock (payments.service), so the recorded-paid
+        // re-read below is stable too.
+        if (typeof tx.$queryRawUnsafe === 'function') {
+          await tx.$queryRawUnsafe(
+            'SELECT id FROM "Order" WHERE id = $1 FOR UPDATE',
+            original.id,
+          );
+        }
+        const freshAgg = await tx.payment.aggregate({
+          where: { orderId: original.id, status: 'PAID' },
+          _sum: { amount: true },
+        });
+        const freshRecordedPaid = Number(freshAgg._sum.amount || 0);
+        if (
+          paidConfirmed !== null &&
+          Math.abs(paidConfirmed - freshRecordedPaid) > 0.005 &&
+          !paidAdjustmentReason
+        ) {
+          throw new BadRequestException(
+            `paidConfirmed (${paidConfirmed}) differs from recorded payments (${freshRecordedPaid}) — ` +
+              `provide paidAdjustmentReason explaining the difference.`,
+          );
+        }
+        const freshPaid = {
+          effectivePaid: paidConfirmed ?? freshRecordedPaid,
+          recordedPaid: freshRecordedPaid,
+          paidConfirmed,
+          paidAdjustmentReason,
+        };
+        const confirmed = await tx.orderStatus.findFirst({
           where: { name: 'Confirmed' },
         });
-        const returnPending = await tx.orderStatus.findUnique({
+        const returnPending = await tx.orderStatus.findFirst({
           where: { name: 'Return Pending' },
         });
         if (!confirmed || !returnPending) {
@@ -606,7 +640,7 @@ export class ExchangeService {
           created.id,
           actor,
           now,
-          { effectivePaid, recordedPaid, paidConfirmed, paidAdjustmentReason },
+          freshPaid,
         );
 
         // ---- Transfer-linked payment rows (hardening 4) --------------------
@@ -646,7 +680,7 @@ export class ExchangeService {
               recordedAt: new Date(now),
               notes:
                 `Credit transferred from ${original.displayId} ` +
-                `(recorded paid ${recordedPaid}` +
+                `(recorded paid ${settlement.recordedPaid}` +
                 (paidConfirmed !== null ? `, confirmed ${paidConfirmed}` : '') +
                 `, applied ${settlement.creditApplied})` +
                 (paidAdjustmentReason ? ` — ${paidAdjustmentReason}` : ''),
@@ -792,13 +826,31 @@ export class ExchangeService {
     });
     const priorCredit = Number(priorAgg._sum.exchangedCreditAmount || 0);
 
-    const available = Math.max(0, originalPaid - priorCredit);
+    // Money conservation: unused credit already REFUNDED by a sibling
+    // exchange is consumed too. Counting only exchangedCreditAmount let
+    // a second exchange re-spend money the first had already refunded
+    // (paid 1000 -> credit 600 + refund 400, then available read 400
+    // again). Rejected refunds never paid out, so they do not consume.
+    let priorRefunded = 0;
+    if (typeof (tx as any)?.refund?.aggregate === 'function') {
+      const refundAgg = await tx.refund.aggregate({
+        where: {
+          orderId: original.id,
+          exchangeOrderId: { not: null },
+          status: { in: ['pending', 'approved', 'completed'] },
+        },
+        _sum: { amount: true },
+      });
+      priorRefunded = Number(refundAgg._sum.amount || 0);
+    }
+
+    const available = Math.max(0, originalPaid - priorCredit - priorRefunded);
     const creditApplied = Math.min(available, exchangeTotal);
 
     // MED transfer-leg cap: creditApplied must never exceed the RECORDED Σ
     // PAID unless an adjustment reason justifies the inflated effectivePaid
     // (fail-closed — silent money creation is never allowed).
-    if (!paid.paidAdjustmentReason && priorCredit + creditApplied > paid.recordedPaid + 0.005) {
+    if (!paid.paidAdjustmentReason && priorCredit + priorRefunded + creditApplied > paid.recordedPaid + 0.005) {
       throw new BadRequestException(
         `Exchange credit (${creditApplied}) exceeds recorded payments (${paid.recordedPaid}) — ` +
           `provide paidAdjustmentReason explaining the difference.`,
@@ -915,7 +967,7 @@ export class ExchangeService {
    * exchanges have already consumed.
    */
   private async availableCredit(orderId: string): Promise<number> {
-    const [paid, prior] = await Promise.all([
+    const [paid, prior, refunded] = await Promise.all([
       this.prisma.payment.aggregate({
         where: { orderId, status: 'PAID' },
         _sum: { amount: true },
@@ -924,10 +976,24 @@ export class ExchangeService {
         where: { exchangeOfOrderId: orderId, exchangedCreditAmount: { not: null } },
         _sum: { exchangedCreditAmount: true },
       }),
+      // Sibling-exchange refunds already returned the unused credit —
+      // it is not available a second time (see settle()).
+      typeof (this.prisma as any)?.refund?.aggregate === 'function'
+        ? this.prisma.refund.aggregate({
+            where: {
+              orderId,
+              exchangeOrderId: { not: null },
+              status: { in: ['pending', 'approved', 'completed'] },
+            },
+            _sum: { amount: true },
+          })
+        : Promise.resolve({ _sum: { amount: 0 } }),
     ]);
     return Math.max(
       0,
-      Number(paid._sum.amount || 0) - Number(prior._sum.exchangedCreditAmount || 0),
+      Number(paid._sum.amount || 0) -
+        Number(prior._sum.exchangedCreditAmount || 0) -
+        Number((refunded as any)._sum.amount || 0),
     );
   }
 
@@ -948,7 +1014,7 @@ export class ExchangeService {
 
     return this.prisma.$transaction(async (tx) => {
       const counter = await tx.orderCounter.upsert({
-        where: { date_family: { date: dateStr, family: 'Ex' } },
+        where: { tenantId_date_family: tenantCompound({   date: dateStr, family: 'Ex'   }) },
         create: { date: dateStr, family: 'Ex', seq: 1 },
         update: { seq: { increment: 1 } },
       });

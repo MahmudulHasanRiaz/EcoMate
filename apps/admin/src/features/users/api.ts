@@ -9,6 +9,7 @@ export interface UserResponse {
   phoneNumber: string
   status: string
   role: string
+  moduleAccess?: string[]
   createdAt: string
   updatedAt: string
 }
@@ -48,6 +49,7 @@ export const usersApi = {
     phoneNumber: string
     password: string
     role: string
+    moduleAccess?: string[]
     }) => apiClient.post<UserResponse>('/users', data),
 
   update: (id: string, data: Partial<{
@@ -58,8 +60,21 @@ export const usersApi = {
     phoneNumber: string
     status: string
     role: string
+    moduleAccess?: string[]
     password: string
     }>) => apiClient.put<UserResponse>(`/users/${id}`, data),
+
+  deactivate: (id: string) =>
+    apiClient.post<UserResponse>(`/users/${id}/deactivate`),
+
+  // Identity collapse: reactivate restores the org membership, and the
+  // role is unrecoverable from the tenant DB after deactivation deleted
+  // it — the admin passes the role it displays for the row.
+  reactivate: (id: string, role?: string) =>
+    apiClient.post<UserResponse>(
+      `/users/${id}/reactivate`,
+      role ? { role } : {},
+    ),
 
   delete: (id: string) =>
     apiClient.delete(`/users/${id}`),
@@ -67,8 +82,12 @@ export const usersApi = {
   bulkDelete: (ids: string[]) =>
     apiClient.post('/users/bulk-delete', { ids }),
 
-  bulkUpdate: (ids: string[], status: string) =>
-    apiClient.post('/users/bulk-update', { ids, status }),
+  bulkUpdate: (ids: string[], status: string, roles?: Record<string, string>) =>
+    apiClient.post('/users/bulk-update', {
+      ids,
+      status,
+      ...(roles ? { roles } : {}),
+    }),
 
   invite: (email: string, role: string, desc?: string) =>
     apiClient.post('/users/invite', { email, role, desc }),

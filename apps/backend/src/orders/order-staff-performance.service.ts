@@ -108,28 +108,35 @@ export class OrderStaffPerformanceService {
     if (!userId) return null;
 
     // Check if userId is direct employee id
-    const directEmp = await this.prisma.employee.findUnique({
+    const directEmp = await this.prisma.employee.findFirst({
       where: { id: userId },
       select: { id: true },
     });
     if (directEmp) return directEmp.id;
 
     // Check via UserProfile
-    const userProfile = await this.prisma.userProfile.findUnique({
+    const userProfile = await this.prisma.userProfile.findFirst({
       where: { id: userId },
       select: { betterAuthUserId: true },
     });
 
     const baId = userProfile?.betterAuthUserId ?? userId;
-    const emp = await this.prisma.employee.findUnique({
+    const emp = await this.prisma.employee.findFirst({
       where: { betterAuthUserId: baId },
       select: { id: true },
     });
     if (emp) return emp.id;
 
     // Last resort: the actor was recorded as an email address.
+    // Emails live on UserProfile now — resolve the central id there,
+    // then the employee by that id.
+    const profileByEmail = await this.prisma.userProfile.findFirst({
+      where: { email: userId },
+      select: { betterAuthUserId: true },
+    });
+    if (!profileByEmail?.betterAuthUserId) return null;
     const byEmail = await this.prisma.employee.findFirst({
-      where: { betterAuthUser: { email: userId } },
+      where: { betterAuthUserId: profileByEmail.betterAuthUserId },
       select: { id: true },
     });
     return byEmail?.id ?? null;
@@ -140,13 +147,13 @@ export class OrderStaffPerformanceService {
    */
   async resolveUserIdByEmployeeId(employeeId: string): Promise<string | null> {
     if (!employeeId) return null;
-    const emp = await this.prisma.employee.findUnique({
+    const emp = await this.prisma.employee.findFirst({
       where: { id: employeeId },
       select: { betterAuthUserId: true },
     });
     if (!emp?.betterAuthUserId) return null;
 
-    const profile = await this.prisma.userProfile.findUnique({
+    const profile = await this.prisma.userProfile.findFirst({
       where: { betterAuthUserId: emp.betterAuthUserId },
       select: { id: true },
     });
@@ -208,6 +215,54 @@ export class OrderStaffPerformanceService {
   }
 
   /**
+   * Slice C (2026-12-07): batched version of recordStaffEvent for bulk
+   * operations (OrdersService.bulkAssign). The per-order path resolves the
+   * actor's employee once per call (up to 4 lookups) and then creates one
+   * row — N orders cost up to 5N queries. The bulk path resolves the actor
+   * once and writes all rows with a single createMany: 2 queries total.
+   * Same swallow-and-warn failure behaviour as the single-row path, so a
+   * ledger write failure never fails the bulk operation it annotates.
+   */
+  async recordStaffEventsBulk(
+    data: {
+      userId: string;
+      orderIds: string[];
+      action: string;
+      fromStatus?: string | null;
+      toStatus?: string | null;
+      note?: string | null;
+      metadata?: any;
+    },
+    tx?: Prisma.TransactionClient,
+  ): Promise<number> {
+    if (data.orderIds.length === 0) return 0;
+    const client = tx || this.prisma;
+    try {
+      const employeeId = await this.resolveEmployeeByUserId(data.userId);
+      const now = new Date();
+      const res = await client.orderStaffEvent.createMany({
+        data: data.orderIds.map((orderId) => ({
+          orderId,
+          userId: data.userId,
+          employeeId: employeeId ?? null,
+          action: data.action,
+          fromStatus: data.fromStatus ?? null,
+          toStatus: data.toStatus ?? null,
+          note: data.note ?? null,
+          metadata: data.metadata ?? {},
+          createdAt: now,
+        })),
+      });
+      return res.count;
+    } catch (err: any) {
+      this.logger.warn(
+        `Failed to record bulk OrderStaffEvents: ${err.message}`,
+      );
+      return 0;
+    }
+  }
+
+  /**
    * Aggregates staff performance metrics for a specified date range.
    * Enforces strict cohort semantics:
    * - Orders Handled: distinct orders where staff took operational action in date range.
@@ -263,7 +318,6 @@ export class OrderStaffPerformanceService {
         include: {
           department: { select: { id: true, name: true } },
           designation: { select: { id: true, name: true } },
-          betterAuthUser: { select: { name: true, email: true, image: true } },
         },
         orderBy: { createdAt: 'asc' },
         skip: (page - 1) * perPage,
@@ -276,8 +330,27 @@ export class OrderStaffPerformanceService {
     const baUserIds = employees.map((e) => e.betterAuthUserId).filter(Boolean);
     const profiles = await this.prisma.userProfile.findMany({
       where: { betterAuthUserId: { in: baUserIds } },
-      select: { id: true, betterAuthUserId: true },
+      select: {
+        id: true,
+        betterAuthUserId: true,
+        firstName: true,
+        lastName: true,
+        email: true,
+      },
     });
+    // Display names/emails live on UserProfile now (the tenant BA row
+    // is deleted) — one map feeds the rows below.
+    const displayByCentralId = new Map(
+      profiles
+        .filter((p) => p.betterAuthUserId)
+        .map((p) => [
+          p.betterAuthUserId!,
+          {
+            name: `${p.firstName} ${p.lastName}`.trim(),
+            email: p.email,
+          },
+        ] as const),
+    );
     const profileMap = new Map<string, string>(); // baUserId -> userProfileId
     const reverseProfileMap = new Map<string, string>(); // userProfileId -> employeeId
     for (const p of profiles) {
@@ -459,11 +532,13 @@ export class OrderStaffPerformanceService {
       rows.push({
         employeeId: emp.id,
         employeeCode: emp.employeeId,
-        name: emp.betterAuthUser?.name || 'Unknown',
-        email: emp.betterAuthUser?.email || '',
+        name: displayByCentralId.get(emp.betterAuthUserId)?.name || 'Unknown',
+        email: displayByCentralId.get(emp.betterAuthUserId)?.email || '',
         department: emp.department?.name ?? null,
         designation: emp.designation?.name ?? null,
-        avatar: emp.betterAuthUser?.image ?? emp.profilePictureUrl ?? null,
+        // No tenant-local avatar any more — profilePictureUrl is the
+        // employee's own photo.
+        avatar: emp.profilePictureUrl ?? null,
         ordersHandled,
         confirmed,
         confirmationRate,
@@ -760,10 +835,12 @@ export class OrderStaffPerformanceService {
     const result = new Map<string, string>();
     if (actors.length === 0) return result;
 
-    const [byEmail, byProfile, byEmployeeId] = await Promise.all([
-      this.prisma.employee.findMany({
-        where: { betterAuthUser: { email: { in: actors } } },
-        select: { betterAuthUserId: true, betterAuthUser: { select: { email: true } } },
+    const [profilesByEmail, byProfile, byEmployeeId] = await Promise.all([
+      // Email actors resolve through UserProfile (emails live there
+      // now) to the central id, then to the employee row.
+      this.prisma.userProfile.findMany({
+        where: { email: { in: actors } },
+        select: { email: true, betterAuthUserId: true },
       }),
       this.prisma.employee.findMany({
         where: { betterAuthUserId: { in: actors } },
@@ -775,9 +852,16 @@ export class OrderStaffPerformanceService {
       }),
     ]);
 
-    for (const emp of byEmail) {
-      const email = emp.betterAuthUser?.email;
-      if (email) result.set(email, emp.betterAuthUserId!);
+    // NOTE: the old email branch stored the CENTRAL user id as the
+    // event's employeeId — a latent mismatch (the other branches store
+    // the Employee row id). Email actors now resolve to the row id too.
+    const employeeIdByCentralId = new Map(
+      byProfile.map((e) => [e.betterAuthUserId, e.id] as const),
+    );
+    for (const p of profilesByEmail) {
+      if (!p.betterAuthUserId) continue;
+      const empId = employeeIdByCentralId.get(p.betterAuthUserId);
+      if (empId) result.set(p.email, empId);
     }
     for (const emp of byProfile) {
       result.set(emp.betterAuthUserId, emp.id);

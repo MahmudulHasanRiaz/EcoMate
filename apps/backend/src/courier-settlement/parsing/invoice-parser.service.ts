@@ -1,7 +1,14 @@
 // ── Invoice parser service: detect → read → normalize → attach provenance.
 // Pure function (no side effects, no DB). §9 ① raw is preserved verbatim on each row.
+//
+// Round 5: `parseInvoiceFile` delegates to the Rust streaming parser
+// (apps/courier-settlement-parse) only when COURIER_PARSE_RUST=1 and
+// a native binding loads; COURIER_PARSE_RUST_PARITY=1 shadow-compares
+// both engines and returns Node's result. Default (both unset) is
+// exactly the Node path below — see courier-parse-rs.adapter.ts.
 
 import { parseCsv, csvRowFirstCell } from './csv.reader';
+import { createCourierParseEngine } from './courier-parse-rs.adapter';
 import { parseXlsx } from './xlsx.reader';
 import { detectProvider } from './file-detector';
 import { normalize } from './normalizer';
@@ -30,7 +37,19 @@ export interface ParseAlias {
   active?: boolean;
 }
 
+const courierParseEngine = createCourierParseEngine(parseInvoiceFileNode);
+
+/**
+ * Public entry point (unchanged signature/contract for every
+ * caller). Engine selection + fallback live in the adapter; with
+ * no env flags set this is the Node parser, byte-for-byte as before.
+ */
 export async function parseInvoiceFile(input: ParseInput): Promise<ParsedInvoice> {
+  return courierParseEngine.parse(input);
+}
+
+/** The Node parser — authoritative implementation and fallback. */
+export async function parseInvoiceFileNode(input: ParseInput): Promise<ParsedInvoice> {
   const { buffer, filename } = input;
   const isXlsx = /\.xlsx?$/i.test(filename) || (input.mimeType ?? '').includes('spreadsheet');
 
@@ -135,7 +154,10 @@ function deriveInvoiceNo(filename: string, provider: Provider, rawRows: RawRow[]
       const v = r[invoiceHeader.header];
       if (v != null && String(v).trim() !== '') values.add(String(v).trim());
     }
-    if (values.size === 1) return values.values().next().value;
+    if (values.size === 1) {
+      const only = values.values().next();
+      if (!only.done) return only.value;
+    }
   }
   // Fallback: filename stem.
   const stem = filename.replace(/\.[^.]+$/, '');

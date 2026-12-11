@@ -72,7 +72,7 @@ describe('ExchangeService — paidConfirmed + transfer rows (hardening 4)', () =
           orders.push(created);
           return created;
         },
-        findUnique: async ({ where }: any) => orders.find((o) => o.id === where.id) ?? null,
+        findFirst: async ({ where }: any) => orders.find((o) => o.id === where.id) ?? null,
         update: async ({ where, data }: any) => {
           const t = orders.find((o) => o.id === where.id) ?? (order.id === where.id ? order : undefined);
           if (!t) throw new Error(`order ${where.id} not found`);
@@ -85,7 +85,7 @@ describe('ExchangeService — paidConfirmed + transfer rows (hardening 4)', () =
             .reduce((s, o) => s + Number(o.exchangedCreditAmount), 0);
           return { _sum: { exchangedCreditAmount: sum } };
         },
-        findFirst: async () => null,
+        findUnique: async () => null,
       },
       orderItem: {
         create: async ({ data }: any) => {
@@ -96,7 +96,7 @@ describe('ExchangeService — paidConfirmed + transfer rows (hardening 4)', () =
         findFirst: async ({ where }: any) => orderItems.find((i) => i.orderId === where.orderId) ?? null,
       },
       orderStatus: {
-        findUnique: async ({ where }: any) => statuses.find((s) => s.name === where.name) ?? null,
+        findFirst: async ({ where }: any) => statuses.find((s) => s.name === where.name) ?? null,
       },
       payment: {
         aggregate: async () => ({ _sum: { amount: paidAmount } }),
@@ -114,6 +114,18 @@ describe('ExchangeService — paidConfirmed + transfer rows (hardening 4)', () =
           return created;
         },
         findMany: async () => [],
+        aggregate: async ({ where }: any) => ({
+          _sum: {
+            amount: refunds
+              .filter(
+                (r) =>
+                  r.orderId === where.orderId &&
+                  r.exchangeOrderId != null &&
+                  where.status.in.includes(r.status),
+              )
+              .reduce((sum, r) => sum + Number(r.amount), 0),
+          },
+        }),
       },
       orderCounter: {
         upsert: async ({ create }: any) => ({ date: create.date, seq: create.seq }),
@@ -124,7 +136,7 @@ describe('ExchangeService — paidConfirmed + transfer rows (hardening 4)', () =
       $transaction: async (cb: any) => cb(tx),
       order: {
         ...tx.order,
-        findUnique: async ({ where }: any) => (where.id === order.id ? order : tx.order.findUnique({ where })),
+        findFirst: async ({ where }: any) => (where.id === order.id ? order : tx.order.findFirst({ where })),
       },
       payment: { aggregate: async () => ({ _sum: { amount: paidAmount } }) },
       product: { findMany: async () => [product()] },
@@ -211,7 +223,7 @@ describe('ExchangeService — paidConfirmed + transfer rows (hardening 4)', () =
     expect(store.payments.filter((p) => p.orderId === 'order-1')).toHaveLength(0);
   });
 
-  it('original available credit is reduced by the transferred amount', async () => {
+  it('original available credit is reduced by transferred + refunded amounts', async () => {
     const { service, store } = await setup(1000);
     await service.createFromOrder(
       'order-1',
@@ -225,8 +237,10 @@ describe('ExchangeService — paidConfirmed + transfer rows (hardening 4)', () =
       { items: [{ productId: 'prod-1', quantity: 1, price: 100 }] } as any,
       actor,
     );
-    expect(second.settlement.availableCredit).toBe(400);
-    expect(second.settlement.creditApplied).toBe(100);
+    // First exchange: 600 credit + 400 refund = the whole 1000 paid, so
+    // the second exchange has no credit left to spend.
+    expect(second.settlement.availableCredit).toBe(0);
+    expect(second.settlement.creditApplied).toBe(0);
   });
 
   it('paidConfirmed differing from recorded payments requires an adjustment reason', async () => {

@@ -1,3 +1,4 @@
+import { ForbiddenException } from '@nestjs/common';
 import { Q8SettleService, Q8_SETTLEMENT_NOTE_PREFIX } from './q8-settle.service';
 import { InventoryController } from '../inventory/inventory.controller';
 import { ROLES_KEY } from '../common/decorators/roles.decorator';
@@ -476,13 +477,24 @@ describe('InventoryController q8-settle endpoint', () => {
     ).toEqual(['run_stock_reconciliation']);
   });
 
-  it('RolesGuard denies a non-superadmin (Nest maps the denial to 403) and admits superadmin', () => {
+  it('RolesGuard denies a non-superadmin with a coded ForbiddenException and admits superadmin', () => {
     const guard = new RolesGuard({
       getAllAndOverride: jest.fn(() => ['superadmin']),
     } as any);
-    expect(guard.canActivate(fakeCtx('admin'))).toBe(false);
-    expect(guard.canActivate(fakeCtx('employee'))).toBe(false);
-    expect(guard.canActivate(fakeCtx(undefined))).toBe(false);
+    for (const role of ['admin', 'employee', undefined]) {
+      let err: unknown;
+      try {
+        guard.canActivate(fakeCtx(role));
+      } catch (e) {
+        err = e;
+      }
+      expect(err).toBeInstanceOf(ForbiddenException);
+      expect((err as ForbiddenException).getResponse()).toEqual({
+        statusCode: 403,
+        code: 'ROLE_DENIED',
+        message: 'Your role cannot access this area',
+      });
+    }
     expect(guard.canActivate(fakeCtx('superadmin'))).toBe(true);
   });
 

@@ -1,0 +1,938 @@
+import {
+  BadRequestException,
+  ConflictException,
+  Injectable,
+  Logger,
+  NotFoundException,
+} from '@nestjs/common';
+import { AuditService } from '../common/audit.service';
+import { TenantRefreshService } from '../common/tenant-refresh.service';
+import { wholeDaysBetween } from '../billing/billing-dates';
+import { InvoiceService } from '../billing/invoice.service';
+import { assertKnownFeatureKeys } from '../features/feature-keys';
+import { assertAttachDependencies } from '../features/feature-dependencies';
+import { unlockFeaturesOf } from '../features/effective-features';
+import { assertValidLimits } from '../usage/usage.limits';
+import { PlatformPrismaService } from '../prisma/prisma.service';
+import { PlansService } from '../plans/plans.service';
+import { parsePricingDocument } from './pricing-document';
+import { round2 } from './pricing-engine';
+import {
+  AttachAddOnDto,
+  ConvertFeatureDto,
+  CreateAddOnDto,
+  DetachAddOnDto,
+  UpdateAddOnDto,
+} from './dto/add-on.dto';
+
+/**
+ * Add-ons (design §10). AddOn + SubscriptionAddOn existed but had no
+ * billing or lifecycle: nothing invoiced an add-on and nothing
+ * attached/detached one outside raw DB access. New: admin CRUD,
+ * attach/detach with proration, renewal inclusion, public visibility,
+ * and the feature→add-on conversion flow (§10.3).
+ *
+ * Add-on prices live on the AddOn row (no versioning in v1 — a price
+ * change applies to all attached tenants at their next renewal; the
+ * console warns the operator and shows the affected count first).
+ */
+@Injectable()
+export class AddOnsService {
+  private readonly logger = new Logger(AddOnsService.name);
+
+  constructor(
+    private readonly prisma: PlatformPrismaService,
+    private readonly audit: AuditService,
+    private readonly invoices: InvoiceService,
+    private readonly refresh: TenantRefreshService,
+    private readonly plans: PlansService,
+  ) {}
+
+  // ── Admin CRUD ───────────────────────────────────────────────────────
+
+  async list(includeInactive = false) {
+    const addOns = await this.prisma.addOn.findMany({
+      where: includeInactive ? {} : { isActive: true },
+      orderBy: [{ sortOrder: 'asc' }, { createdAt: 'asc' }],
+      include: { _count: { select: { subscriptions: true } } },
+    });
+    return addOns.map((addOn) => ({
+      ...addOn,
+      price: Number(addOn.price),
+      attachedCount: addOn._count.subscriptions,
+    }));
+  }
+
+  async create(dto: CreateAddOnDto, actorId?: string) {
+    const existing = await this.prisma.addOn.findUnique({
+      where: { slug: dto.slug },
+    });
+    if (existing) throw new ConflictException('Add-on slug already exists');
+
+    // Gap 11 (same as plans): add-on features must be catalogue keys
+    // (or the '*' wildcard), never arbitrary strings.
+    assertKnownFeatureKeys(dto.features);
+    // Limit grants must be known keys, non-negative (unknown/negative
+    // values were silently ignored/coerced to unlimited at read time).
+    // Dependency closure is NOT required inside the add-on definition —
+    // a micro add-on's parent normally lives in the plan — it is
+    // enforced at attach time against the tenant's held features.
+    assertValidLimits(dto.limits);
+
+    const metering = dto.metering
+      ? parsePricingDocument({ metering: dto.metering }).metering
+      : undefined;
+    const addOn = await this.prisma.addOn.create({
+      data: {
+        slug: dto.slug,
+        name: dto.name,
+        description: dto.description,
+        price: dto.price,
+        currency: dto.currency ?? 'BDT',
+        interval: dto.interval ?? 'MONTHLY',
+        intervalDays: dto.interval === 'CUSTOM' ? (dto.intervalDays ?? 30) : null,
+        features: dto.features ?? [],
+        limits: (dto.limits ?? {}) as any,
+        isPublic: dto.isPublic ?? true,
+        sortOrder: dto.sortOrder ?? 0,
+        metering: metering as any,
+      },
+    });
+    await this.audit.record({
+      actorId,
+      action: 'addon.create',
+      entity: 'AddOn',
+      entityId: addOn.id,
+      after: { slug: addOn.slug, name: addOn.name, price: dto.price },
+    });
+    return { ...addOn, price: Number(addOn.price) };
+  }
+
+  async update(id: string, dto: UpdateAddOnDto, actorId?: string) {
+    const before = await this.prisma.addOn.findUnique({ where: { id } });
+    if (!before) throw new NotFoundException('Add-on not found');
+    assertKnownFeatureKeys(dto.features);
+    assertValidLimits(dto.limits);
+    const data: Record<string, unknown> = {};
+    if (dto.name !== undefined) data.name = dto.name;
+    if (dto.description !== undefined) data.description = dto.description;
+    if (dto.price !== undefined) data.price = dto.price;
+    if (dto.currency !== undefined) data.currency = dto.currency;
+    if (dto.interval !== undefined) data.interval = dto.interval;
+    if (dto.intervalDays !== undefined) data.intervalDays = dto.intervalDays;
+    if (dto.features !== undefined) data.features = dto.features;
+    if (dto.limits !== undefined) data.limits = dto.limits;
+    if (dto.isPublic !== undefined) data.isPublic = dto.isPublic;
+    if (dto.isActive !== undefined) data.isActive = dto.isActive;
+    if (dto.sortOrder !== undefined) data.sortOrder = dto.sortOrder;
+    if (dto.metering !== undefined) {
+      data.metering = dto.metering
+        ? parsePricingDocument({ metering: dto.metering }).metering
+        : null;
+    }
+    const updated = await this.prisma.addOn.update({
+      where: { id },
+      data: data as any,
+    });
+    await this.audit.record({
+      actorId,
+      action: 'addon.update',
+      entity: 'AddOn',
+      entityId: id,
+      before: { price: String(before.price), isActive: before.isActive },
+      after: data,
+    });
+    return { ...updated, price: Number(updated.price) };
+  }
+
+  async archive(id: string, actorId?: string) {
+    const before = await this.prisma.addOn.findUnique({ where: { id } });
+    if (!before) throw new NotFoundException('Add-on not found');
+    const updated = await this.prisma.addOn.update({
+      where: { id },
+      data: { isActive: false },
+    });
+    await this.audit.record({
+      actorId,
+      action: 'addon.archive',
+      entity: 'AddOn',
+      entityId: id,
+      before: { isActive: before.isActive },
+      after: { isActive: false },
+    });
+    return updated;
+  }
+
+  /** Tenants currently attached — shown before a price change (§10.2). */
+  async attachedTenants(id: string) {
+    const addOn = await this.prisma.addOn.findUnique({ where: { id } });
+    if (!addOn) throw new NotFoundException('Add-on not found');
+    const now = new Date();
+    const rows = await this.prisma.subscriptionAddOn.findMany({
+      where: {
+        addOnId: id,
+        startedAt: { lte: now },
+        OR: [{ endedAt: null }, { endedAt: { gt: now } }],
+      },
+      include: {
+        subscription: {
+          select: {
+            tenant: { select: { id: true, name: true, slug: true } },
+          },
+        },
+      },
+    });
+    return {
+      addOnId: id,
+      count: rows.length,
+      tenants: rows.map((row) => row.subscription.tenant),
+    };
+  }
+
+  // ── Attach / detach ──────────────────────────────────────────────────
+
+  async listAttached(tenantId: string) {
+    const tenant = await this.prisma.tenant.findUnique({
+      where: { id: tenantId },
+      select: { id: true },
+    });
+    if (!tenant) throw new NotFoundException('Tenant not found');
+    const subscription = await this.prisma.subscription.findUnique({
+      where: { tenantId },
+      select: { id: true },
+    });
+    if (!subscription) return [];
+    const rows = await this.prisma.subscriptionAddOn.findMany({
+      where: { subscriptionId: subscription.id },
+      orderBy: { startedAt: 'desc' },
+      include: { addOn: true },
+    });
+    const now = new Date();
+    return rows.map((row) => {
+      const active =
+        row.startedAt <= now && (row.endedAt === null || row.endedAt > now);
+      // A next-period attach is a real row whose start is in the future.
+      // The list must say so (scheduled, starts <date>) so the operator
+      // never reads it as active — and detach works for it (cancel).
+      const state: 'ACTIVE' | 'SCHEDULED' | 'ENDED' = active
+        ? 'ACTIVE'
+        : row.startedAt > now && row.endedAt === null
+          ? 'SCHEDULED'
+          : 'ENDED';
+      return {
+        ...row,
+        addOn: { ...row.addOn, price: Number(row.addOn.price) },
+        active,
+        state,
+      };
+    });
+  }
+
+  /**
+   * Attach with effectiveAt immediate | next_period (same semantics as
+   * plan change). Immediate attaches + prorates the add-on fee into a
+   * one-line invoice for the rest of the period. Next-period attach
+   * records the row with startedAt = next period start; the renewal job
+   * picks up rows whose startedAt has been reached.
+   *
+   * The proration invoice is kind MANUAL with NO subscriptionId: paying
+   * it must not extend the subscription (a prorated add-on fee is not a
+   * renewal), and approveProof extends any paid invoice that carries a
+   * subscriptionId.
+   */
+  async attach(
+    tenantId: string,
+    addOnId: string,
+    dto: AttachAddOnDto,
+    actorId?: string,
+  ) {
+    const tenant = await this.prisma.tenant.findUnique({
+      where: { id: tenantId },
+      select: {
+        id: true,
+        slug: true,
+        // Held features for the dependency-closure check below.
+        planVersion: { select: { features: true } },
+        purchases: {
+          where: { status: 'APPLIED', type: 'FEATURE_UNLOCK' },
+          select: { type: true, effect: true },
+        },
+      },
+    });
+    if (!tenant) throw new NotFoundException('Tenant not found');
+    const addOn = await this.prisma.addOn.findUnique({
+      where: { id: addOnId },
+    });
+    if (!addOn) throw new NotFoundException('Add-on not found');
+    if (!addOn.isActive) {
+      throw new BadRequestException('This add-on is archived');
+    }
+    const subscription = await this.prisma.subscription.findUnique({
+      where: { tenantId },
+      include: {
+        addOns: {
+          select: {
+            addOnId: true,
+            startedAt: true,
+            endedAt: true,
+            addOn: { select: { features: true } },
+          },
+        },
+      },
+    });
+    if (!subscription) {
+      throw new BadRequestException('This tenant has no subscription');
+    }
+    const existing = await this.prisma.subscriptionAddOn.findUnique({
+      where: {
+        subscriptionId_addOnId: {
+          subscriptionId: subscription.id,
+          addOnId,
+        },
+      },
+    });
+    const now = new Date();
+    // Double-charge guard: ANY live commitment blocks a second attach —
+    // active now, scheduled for next period (future startedAt, no end),
+    // or detach-scheduled (still attached until endedAt). The old gate
+    // only rejected ACTIVE rows, so re-attaching a scheduled add-on
+    // immediately created a second prorated invoice for the same add-on.
+    // A cancelled scheduled row (endedAt = startedAt, zero-length) and an
+    // ended row are re-attachable.
+    const isLiveCommitment =
+      existing &&
+      (existing.endedAt === null ||
+        (existing.endedAt > now && existing.startedAt < existing.endedAt));
+    if (isLiveCommitment) {
+      throw new ConflictException('This add-on is already attached');
+    }
+
+    const effectiveAt = dto.effectiveAt ?? 'immediate';
+    // Dependency closure at attach: the add-on's features may depend on
+    // features from the plan, another active/scheduled add-on, or an
+    // applied unlock. Reject before any row/invoice side effect so the
+    // operator attaches the prerequisite first (the registry would prune
+    // the child anyway — charging for a pruned feature is the bug).
+    const effectiveStart =
+      effectiveAt === 'next_period' ? subscription.currentPeriodEnd : now;
+    const heldFeatures: string[] = [
+      ...((tenant.planVersion?.features as string[] | undefined) ?? []),
+      ...unlockFeaturesOf(tenant.purchases ?? []),
+    ];
+    for (const row of subscription.addOns ?? []) {
+      if (row.addOnId === addOnId) continue;
+      const live =
+        row.startedAt <= effectiveStart &&
+        (row.endedAt === null || row.endedAt > effectiveStart);
+      if (live) heldFeatures.push(...((row.addOn?.features as string[]) ?? []));
+    }
+    assertAttachDependencies(
+      (addOn.features as string[] | undefined) ?? [],
+      heldFeatures,
+    );
+    let invoice: { id: string; number: string } | null = null;
+
+    if (effectiveAt === 'next_period') {
+      const startedAt = subscription.currentPeriodEnd;
+      const row = await this.claimAttachRow(
+        existing,
+        subscription.id,
+        addOnId,
+        startedAt,
+        now,
+      );
+      await this.audit.record({
+        actorId,
+        tenantId,
+        action: 'tenant.addon.attach.scheduled',
+        entity: 'SubscriptionAddOn',
+        entityId: row.id,
+        after: { addOnId, effectiveAt: startedAt.toISOString() },
+      });
+      return {
+        ...row,
+        invoice: null,
+        // Honest effective date: the row starts at the next period. The
+        // console states this date instead of calling it "attached now".
+        effectiveFrom: startedAt.toISOString(),
+        effectiveAt: 'next_period' as const,
+        noInvoiceReason: 'next_period' as const,
+      };
+    }
+
+    // Immediate: claim the attach row BEFORE creating the prorated
+    // invoice. The old order (invoice, then row) double-charged on any
+    // retry/race: a second attach passed the not-yet-attached check and
+    // invoiced again, and a row-write failure left an orphan invoice
+    // that a retry duplicated. Claiming first makes the unique
+    // (subscriptionId, addOnId) row the guard; if invoicing fails the
+    // claim is rolled back so a retry starts clean.
+    const row = await this.claimAttachRow(
+      existing,
+      subscription.id,
+      addOnId,
+      now,
+      now,
+    );
+    let noInvoiceReason:
+      | 'trial'
+      | 'zero_price'
+      | 'no_remaining_period'
+      | undefined;
+    try {
+    const price = Number(addOn.price);
+    const oneTime = addOn.interval === 'ONE_TIME';
+    if (
+      price > 0 &&
+      subscription.status !== 'TRIAL' &&
+      (oneTime || subscription.currentPeriodEnd > now)
+    ) {
+      const totalDays = Math.max(
+        1,
+        wholeDaysBetween(
+          subscription.currentPeriodStart,
+          subscription.currentPeriodEnd,
+        ),
+      );
+      const remainingDays = wholeDaysBetween(now, subscription.currentPeriodEnd);
+      // Per-feature period: ONE_TIME charges the full price once;
+      // YEARLY/CUSTOM prorate over the add-on's own period, not the
+      // plan period. MONTHLY keeps the plan-period proration.
+      const ownPeriodDays =
+        addOn.interval === 'YEARLY'
+          ? 365
+          : addOn.interval === 'CUSTOM'
+            ? Math.max(1, addOn.intervalDays ?? 30)
+            : totalDays;
+      const prorated = oneTime
+        ? round2(price)
+        : round2(price * Math.min(1, remainingDays / ownPeriodDays));
+      if (prorated > 0) {
+        invoice = await this.invoices.createInvoice(
+          {
+            tenantId,
+            lines: [
+              {
+                description: oneTime
+                  ? `${addOn.name} add-on — one-time`
+                  : `${addOn.name} add-on — prorated (${remainingDays} of ${totalDays} days remaining)`,
+                quantity: 1,
+                unitPrice: prorated,
+              },
+            ],
+            kind: oneTime ? 'ONE_TIME' : 'MANUAL',
+            metadata: { addOnId, attachProration: !oneTime, oneTime },
+            notes: `Add-on ${addOn.name} attached mid-period`,
+          },
+          actorId,
+        );
+      }
+    } else if (price <= 0) {
+      // A priced-at-zero add-on is deliberate: nothing to prorate.
+      noInvoiceReason = 'zero_price';
+    } else if (subscription.status === 'TRIAL') {
+      // Trials are not billed — the add-on still activates immediately.
+      noInvoiceReason = 'trial';
+    } else {
+      // The current period has already ended (renewal pending): nothing
+      // left to prorate. The row still starts now.
+      noInvoiceReason = 'no_remaining_period';
+    }
+
+    } catch (err) {
+      await this.rollbackAttachClaim(existing, row.id);
+      throw err;
+    }
+
+    await this.audit.record({
+      actorId,
+      tenantId,
+      action: 'tenant.addon.attach',
+      entity: 'SubscriptionAddOn',
+      entityId: row.id,
+      after: { addOnId, invoiceId: invoice?.id ?? null },
+    });
+    const pushed = await this.refresh.pushRefresh(tenant.slug);
+    if (!pushed.ok) {
+      this.logger.warn(
+        `Entitlement refresh push failed for ${tenant.slug}: ${pushed.error}`,
+      );
+    }
+    return {
+      ...row,
+      invoice,
+      // The row really is effective NOW; say so explicitly and explain a
+      // missing invoice by reason — never let "no invoice" read as
+      // "takes effect next period" (live bug 2026-12-04).
+      effectiveFrom: row.startedAt.toISOString(),
+      effectiveAt: 'immediate' as const,
+      ...(invoice ? {} : { noInvoiceReason }),
+    };
+  }
+
+  /**
+   * Atomically claim the (subscription, add-on) row for an attach.
+   * No existing row: create — the unique constraint makes a concurrent
+   * attach lose with P2002, converted to the same 409 as the pre-check,
+   * before any invoice exists. Ended/cancelled row: compare-and-swap on
+   * its exact startedAt/endedAt so only one concurrent re-attach wins.
+   */
+  private async claimAttachRow(
+    existing: {
+      id: string;
+      startedAt: Date;
+      endedAt: Date | null;
+      trialGranted?: boolean | null;
+      confirmedAt?: Date | null;
+    } | null,
+    subscriptionId: string,
+    addOnId: string,
+    startedAt: Date,
+    now: Date,
+  ) {
+    const data = {
+      startedAt,
+      endedAt: null,
+      // Re-attaching a trial-granted row is a deliberate operator
+      // choice: confirm it so it bills (trial-end design 2026-11-22).
+      ...(existing?.trialGranted && !existing.confirmedAt
+        ? { confirmedAt: now }
+        : {}),
+    };
+    if (!existing) {
+      try {
+        return await this.prisma.subscriptionAddOn.create({
+          data: { subscriptionId, addOnId, startedAt },
+        });
+      } catch (err) {
+        if ((err as { code?: string })?.code === 'P2002') {
+          throw new ConflictException('This add-on is already attached');
+        }
+        throw err;
+      }
+    }
+    const { count } = await this.prisma.subscriptionAddOn.updateMany({
+      where: {
+        id: existing.id,
+        startedAt: existing.startedAt,
+        endedAt: existing.endedAt,
+      },
+      data,
+    });
+    if (count === 0) {
+      throw new ConflictException('This add-on is already attached');
+    }
+    return { ...existing, ...data };
+  }
+
+  /** Undo a claim when the prorated invoice could not be created. */
+  private async rollbackAttachClaim(
+    existing: {
+      id: string;
+      startedAt: Date;
+      endedAt: Date | null;
+      confirmedAt?: Date | null;
+    } | null,
+    rowId: string,
+  ): Promise<void> {
+    try {
+      if (!existing) {
+        await this.prisma.subscriptionAddOn.delete({ where: { id: rowId } });
+      } else {
+        await this.prisma.subscriptionAddOn.update({
+          where: { id: existing.id },
+          data: {
+            startedAt: existing.startedAt,
+            endedAt: existing.endedAt,
+            confirmedAt: existing.confirmedAt ?? null,
+          },
+        });
+      }
+    } catch (rollbackErr) {
+      this.logger.error(
+        `Attach claim rollback failed for row ${rowId}: ${String(rollbackErr)}`,
+      );
+    }
+  }
+
+  /**
+   * Confirm a trial-granted add-on (trial-end design 2026-11-22): the
+   * operator deliberately keeps it, so it becomes billable from the
+   * next renewal (resolveForSubscription includes confirmed rows).
+   * Only trial-granted, unconfirmed, active rows can be confirmed;
+   * anything else is a 400 (an operator-attached row needs no
+   * confirmation, and a dropped row is re-attached via attach()).
+   * Idempotent-ish: confirming an already-confirmed row is a 400, not
+   * a silent no-op — the console only offers the button when it applies.
+   */
+  async confirm(tenantId: string, addOnId: string, actorId?: string) {
+    const tenant = await this.prisma.tenant.findUnique({
+      where: { id: tenantId },
+      select: { id: true, slug: true },
+    });
+    if (!tenant) throw new NotFoundException('Tenant not found');
+    const subscription = await this.prisma.subscription.findUnique({
+      where: { tenantId },
+      select: { id: true },
+    });
+    if (!subscription) {
+      throw new BadRequestException('This tenant has no subscription');
+    }
+    const existing = await this.prisma.subscriptionAddOn.findUnique({
+      where: {
+        subscriptionId_addOnId: {
+          subscriptionId: subscription.id,
+          addOnId,
+        },
+      },
+    });
+    const now = new Date();
+    const isActive =
+      existing &&
+      existing.startedAt <= now &&
+      (existing.endedAt === null || existing.endedAt > now);
+    if (!isActive || !existing) {
+      throw new NotFoundException('This add-on is not attached');
+    }
+    if (!existing.trialGranted) {
+      throw new BadRequestException(
+        'This add-on was not granted by a trial and needs no confirmation',
+      );
+    }
+    if (existing.confirmedAt) {
+      throw new BadRequestException('This add-on is already confirmed');
+    }
+    const row = await this.prisma.subscriptionAddOn.update({
+      where: { id: existing.id },
+      data: { confirmedAt: now },
+    });
+    await this.audit.record({
+      actorId,
+      tenantId,
+      action: 'tenant.addon.confirm',
+      entity: 'SubscriptionAddOn',
+      entityId: row.id,
+      after: { addOnId, confirmedAt: now.toISOString() },
+    });
+    return row;
+  }
+
+  /**
+   * Detach: immediate ends billing at once (no refund of the current
+   * period — stated in the console confirm); next-period sets endedAt =
+   * period end and the renewal job skips it.
+   *
+   * A SCHEDULED row (next-period attach whose startedAt is still in the
+   * future) is detachable too — cancelling a future attach must work.
+   * It never became effective, so it is ended at its own start
+   * (`endedAt = startedAt`, a zero-length window) instead of 404-ing
+   * while the list keeps showing "Attached" (live bug 2026-12-04: the
+   * old isActive gate required startedAt <= now).
+   */
+  async detach(
+    tenantId: string,
+    addOnId: string,
+    dto: DetachAddOnDto,
+    actorId?: string,
+  ) {
+    const tenant = await this.prisma.tenant.findUnique({
+      where: { id: tenantId },
+      select: { id: true, slug: true },
+    });
+    if (!tenant) throw new NotFoundException('Tenant not found');
+    const subscription = await this.prisma.subscription.findUnique({
+      where: { tenantId },
+      select: { id: true, currentPeriodEnd: true },
+    });
+    if (!subscription) {
+      throw new BadRequestException('This tenant has no subscription');
+    }
+    const existing = await this.prisma.subscriptionAddOn.findUnique({
+      where: {
+        subscriptionId_addOnId: {
+          subscriptionId: subscription.id,
+          addOnId,
+        },
+      },
+    });
+    const now = new Date();
+    // "Not attached" = no row, or a row that already ended. A scheduled
+    // row (future startedAt) IS attached — it is a commit to pay later.
+    const alreadyEnded =
+      !existing ||
+      (existing.endedAt !== null && existing.endedAt <= now);
+    if (alreadyEnded || !existing) {
+      throw new NotFoundException('This add-on is not attached');
+    }
+
+    if (existing.startedAt > now) {
+      // Cancel a scheduled attach: zero-length window, never effective.
+      const row = await this.prisma.subscriptionAddOn.update({
+        where: { id: existing.id },
+        data: { endedAt: existing.startedAt },
+      });
+      await this.audit.record({
+        actorId,
+        tenantId,
+        action: 'tenant.addon.detach.scheduled',
+        entity: 'SubscriptionAddOn',
+        entityId: row.id,
+        after: {
+          addOnId,
+          scheduledStart: existing.startedAt.toISOString(),
+          cancelledAt: now.toISOString(),
+        },
+      });
+      const pushed = await this.refresh.pushRefresh(tenant.slug);
+      if (!pushed.ok) {
+        this.logger.warn(
+          `Entitlement refresh push failed for ${tenant.slug}: ${pushed.error}`,
+        );
+      }
+      return { ...row, cancelledScheduled: true as const };
+    }
+
+    const effectiveAt = dto.effectiveAt ?? 'immediate';
+    const endedAt =
+      effectiveAt === 'next_period' ? subscription.currentPeriodEnd : now;
+    const row = await this.prisma.subscriptionAddOn.update({
+      where: { id: existing.id },
+      data: { endedAt },
+    });
+    await this.audit.record({
+      actorId,
+      tenantId,
+      action: 'tenant.addon.detach',
+      entity: 'SubscriptionAddOn',
+      entityId: row.id,
+      after: { addOnId, endedAt: endedAt.toISOString(), effectiveAt },
+    });
+    const pushed = await this.refresh.pushRefresh(tenant.slug);
+    if (!pushed.ok) {
+      this.logger.warn(
+        `Entitlement refresh push failed for ${tenant.slug}: ${pushed.error}`,
+      );
+    }
+    return row;
+  }
+
+  // ── Feature → add-on conversion (§10.3) ──────────────────────────────
+  //
+  // The CONVERSION FLOW (dry-run + apply) is built here. The conversion
+  // BATCH — which features convert, at what prices — is Boss's call
+  // (design §14 open question 1) and is not run here.
+
+  /**
+   * Convert an existing plan feature into a paid add-on.
+   *
+   * 1. Dry-run: list plans whose latest version includes the key +
+   *    tenants on those plans.
+   * 2. Apply: create the AddOn; attach it to every subscription on those
+   *    plans (grandfathered — no invoice for the first period; billing
+   *    starts at the next renewal); remove the key from the plans'
+   *    features (new version per plan, applied to existing subscriptions
+   *    via the existing apply-version flow — the tenant keeps the feature
+   *    via the add-on, so nothing breaks).
+   *
+   * Attach-first ordering: the registry unions plan features + add-on
+   * features, so attaching before the plan versions change means the
+   * feature never drops from any tenant.
+   */
+  async convertFromFeature(dto: ConvertFeatureDto, actorId?: string) {
+    const feature = await this.prisma.feature.findUnique({
+      where: { key: dto.featureKey },
+    });
+    if (!feature) {
+      throw new NotFoundException(`Feature "${dto.featureKey}" not found`);
+    }
+    const slug = dto.featureKey.replace(/_/g, '-');
+
+    // Plans whose LATEST version includes the feature.
+    const plans = await this.prisma.plan.findMany({
+      where: { isActive: true },
+      include: {
+        versions: {
+          orderBy: { version: 'desc' },
+          take: 1,
+        },
+      },
+    });
+    const affectedPlans = plans.filter((plan) =>
+      (plan.versions[0]?.features ?? []).includes(dto.featureKey),
+    );
+
+    const tenantRows = await this.prisma.subscription.findMany({
+      where: {
+        planVersion: {
+          planId: { in: affectedPlans.map((plan) => plan.id) },
+        },
+        status: { in: ['TRIAL', 'ACTIVE', 'PAST_DUE'] },
+      },
+      include: {
+        tenant: { select: { id: true, name: true, slug: true } },
+        planVersion: { select: { id: true, planId: true } },
+      },
+    });
+    const tenants = tenantRows.map((row) => ({
+      tenantId: row.tenantId,
+      tenantName: row.tenant.name,
+      tenantSlug: row.tenant.slug,
+      planId: row.planVersion.planId,
+      subscriptionId: row.id,
+    }));
+
+    if (dto.dryRun !== false) {
+      return {
+        dryRun: true,
+        featureKey: dto.featureKey,
+        slug,
+        price: dto.price,
+        affectedPlans: affectedPlans.map((plan) => ({
+          planId: plan.id,
+          planName: plan.name,
+          latestVersionId: plan.versions[0]?.id ?? null,
+        })),
+        affectedTenants: tenants.length,
+        tenants,
+      };
+    }
+
+    // Pre-validate the re-versioned plan features BEFORE creating the
+    // add-on: addVersion rejects unknown (legacy) keys, and a 400
+    // mid-convert would strand an orphan add-on + grandfathered
+    // attachments — and a retry would then 409 on the slug. Fail fast
+    // with no side effects instead.
+    for (const plan of affectedPlans) {
+      const latest = plan.versions[0];
+      if (!latest) continue;
+      assertKnownFeatureKeys(
+        (latest.features ?? []).filter((key) => key !== dto.featureKey),
+      );
+    }
+
+    const existingAddOn = await this.prisma.addOn.findUnique({
+      where: { slug },
+    });
+    if (existingAddOn) {
+      throw new ConflictException(
+        `An add-on with slug "${slug}" already exists`,
+      );
+    }
+
+    const addOn = await this.prisma.addOn.create({
+      data: {
+        slug,
+        name: dto.name ?? feature.name,
+        description:
+          dto.description ?? `Converted from the ${feature.name} plan feature`,
+        price: dto.price,
+        currency: 'BDT',
+        interval: dto.interval ?? 'MONTHLY',
+        intervalDays:
+          dto.interval === 'CUSTOM' ? (dto.intervalDays ?? 30) : null,
+        features: [dto.featureKey],
+        limits: {},
+        isPublic: true,
+        sortOrder: 0,
+      },
+    });
+
+    // Attach first (grandfathered: no invoice for the first period).
+    let attached = 0;
+    const now = new Date();
+    for (const row of tenantRows) {
+      await this.prisma.subscriptionAddOn.upsert({
+        where: {
+          subscriptionId_addOnId: {
+            subscriptionId: row.id,
+            addOnId: addOn.id,
+          },
+        },
+        create: {
+          subscriptionId: row.id,
+          addOnId: addOn.id,
+          startedAt: now,
+        },
+        update: { startedAt: now, endedAt: null },
+      });
+      attached += 1;
+    }
+
+    // Then remove the key from each affected plan (new version, applied).
+    const versionsCreated: Array<{
+      planId: string;
+      versionId: string;
+      version: number;
+    }> = [];
+    for (const plan of affectedPlans) {
+      const latest = plan.versions[0];
+      if (!latest) continue;
+      const features = (latest.features ?? []).filter(
+        (key) => key !== dto.featureKey,
+      );
+      const created = await this.plans.addVersion(
+        plan.id,
+        {
+          price: Number(latest.price),
+          currency: latest.currency,
+          // Plan versions never carry ONE_TIME (add-on-only interval).
+          interval:
+            latest.interval === 'ONE_TIME' ? 'MONTHLY' : latest.interval,
+          intervalDays: latest.intervalDays ?? undefined,
+          trialDays: latest.trialDays,
+          features,
+          limits: (latest.limits ?? {}) as Record<string, number>,
+          graceDays: latest.graceDays,
+        },
+        actorId,
+      );
+      await this.plans.applyVersion(
+        plan.id,
+        created.id,
+        { dryRun: false },
+        actorId,
+      );
+      versionsCreated.push({
+        planId: plan.id,
+        versionId: created.id,
+        version: created.version,
+      });
+    }
+
+    await this.audit.record({
+      actorId,
+      action: 'addon.convert-from-feature',
+      entity: 'AddOn',
+      entityId: addOn.id,
+      after: {
+        featureKey: dto.featureKey,
+        price: dto.price,
+        attached,
+        plans: versionsCreated.length,
+      },
+    });
+    // The Features page reads kind/addOnId from the Feature row: the
+    // conversion is not complete until the row says so. (The row was
+    // verified to exist at the top of this method.)
+    await this.prisma.feature.update({
+      where: { key: dto.featureKey },
+      data: { kind: 'ADD_ON', addOnId: addOn.id },
+    });
+    const pushed = await this.refresh.pushRefresh('*');
+    if (!pushed.ok) {
+      this.logger.warn(
+        `Entitlement refresh push failed after feature conversion: ${pushed.error}`,
+      );
+    }
+    return {
+      dryRun: false,
+      featureKey: dto.featureKey,
+      addOnId: addOn.id,
+      slug,
+      price: dto.price,
+      attached,
+      plans: versionsCreated,
+      tenants,
+    };
+  }
+}

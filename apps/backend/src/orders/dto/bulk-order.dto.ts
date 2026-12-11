@@ -1,4 +1,4 @@
-import { IsArray, IsString, ValidateIf } from 'class-validator';
+import { ArrayMaxSize, IsArray, IsString, ValidateIf } from 'class-validator';
 
 export class BulkOrdersDto {
   @IsArray()
@@ -25,8 +25,11 @@ export class BulkDispatchDto {
 }
 
 export class BulkAssignDto {
+  // Slice C (2026-12-07): uncapped ids meant an unbounded findMany plus up
+  // to 5 staff-ledger queries per order. 500 matches bulkOrders' cap.
   @IsArray()
   @IsString({ each: true })
+  @ArrayMaxSize(500)
   ids: string[];
 
   @ValidateIf((o) => o.assignedToId !== null)

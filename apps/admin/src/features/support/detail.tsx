@@ -8,7 +8,8 @@ import { ThemeSwitch } from '@/components/theme-switch'
 import { Button } from '@/components/ui/button'
 import { Badge } from '@/components/ui/badge'
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card'
-import { Loader2, ArrowLeft } from 'lucide-react'
+import { ArrowLeft } from 'lucide-react'
+import { EcoMateLoader } from '@/assets/ecomate-loader'
 import { supportEnquiriesApi } from './api'
 
 function formatDateTime(value: string | null) {
@@ -49,7 +50,7 @@ export function SupportEnquiryDetail({ id }: { id: string }) {
 
         {isLoading ? (
           <div className='flex items-center justify-center min-h-[200px]'>
-            <Loader2 className='animate-spin h-6 w-6' />
+            <EcoMateLoader size='md' />
           </div>
         ) : isError || !data ? (
           <p className='text-muted-foreground'>Enquiry not found.</p>

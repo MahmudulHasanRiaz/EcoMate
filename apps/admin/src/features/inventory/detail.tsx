@@ -8,7 +8,8 @@ import { ProfileDropdown } from '@/components/profile-dropdown'
 import { GlobalSearchBar } from '@/components/global-search-bar'
 import { ThemeSwitch } from '@/components/theme-switch'
 import { Button } from '@/components/ui/button'
-import { ArrowLeft, Package, Edit3, ArrowLeftRight, Loader2 } from 'lucide-react'
+import { ArrowLeft, Package, Edit3, ArrowLeftRight } from 'lucide-react'
+import { EcoMateLoader } from '@/assets/ecomate-loader'
 import { Link } from '@tanstack/react-router'
 import { Route } from '@/routes/_authenticated/op/inventory/detail'
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs'
@@ -131,7 +132,7 @@ export function InventoryDetail() {
         </Header>
         <Main className='flex flex-col gap-6'>
           <div className="flex items-center justify-center py-20">
-            <Loader2 className="animate-spin h-8 w-8" />
+            <EcoMateLoader size="lg" />
           </div>
         </Main>
       </>
@@ -291,7 +292,7 @@ export function InventoryDetail() {
                     {physicalLoading ? (
                       <TableRow>
                         <TableCell colSpan={6} className="text-center py-8">
-                          <Loader2 className="animate-spin h-5 w-5 mx-auto" />
+                          <EcoMateLoader size="md" className="mx-auto" />
                         </TableCell>
                       </TableRow>
                     ) : Array.isArray(physicalRows) && physicalRows.length > 0 ? (
@@ -349,7 +350,7 @@ export function InventoryDetail() {
               <CardContent>
                 {reservationsLoading ? (
                   <div className="flex items-center justify-center py-8">
-                    <Loader2 className="animate-spin h-5 w-5" />
+                    <EcoMateLoader size="md" />
                   </div>
                 ) : Array.isArray(reservations) && reservations.length > 0 ? (
                   <Table>

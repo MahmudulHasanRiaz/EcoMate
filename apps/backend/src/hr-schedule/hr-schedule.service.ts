@@ -11,7 +11,7 @@ export class HrScheduleService {
   constructor(private prisma: PrismaService) {}
 
   private async ensureEmployee(employeeId: string) {
-    const employee = await this.prisma.employee.findUnique({
+    const employee = await this.prisma.employee.findFirst({
       where: { id: employeeId },
     });
     if (!employee) throw new NotFoundException('Employee not found');
@@ -91,6 +91,7 @@ export class HrScheduleService {
   }
 
   async getHistory(employeeId: string, page = 1, perPage = 20) {
+    perPage = Math.min(100, Math.max(1, Math.floor(perPage) || 20));
     await this.ensureEmployee(employeeId);
     const [data, total] = await Promise.all([
       this.prisma.employmentHistory.findMany({

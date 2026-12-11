@@ -10,7 +10,9 @@ import { Button } from '@/components/ui/button'
 import { Card, CardContent, CardHeader, CardTitle, CardDescription } from '@/components/ui/card'
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table'
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs'
-import { ArrowLeft, Package, HelpCircle, Loader2, AlertCircle, CheckCircle, AlertTriangle } from 'lucide-react'
+import { ArrowLeft, Package, HelpCircle, AlertCircle, CheckCircle, AlertTriangle } from 'lucide-react'
+
+import { EcoMateLoader } from '@/assets/ecomate-loader'
 import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from '@/components/ui/tooltip'
 import { Input } from '@/components/ui/input'
 import { Link } from '@tanstack/react-router'
@@ -205,7 +207,7 @@ export function InventoryValuation() {
                     {physLoading ? (
                       <TableRow>
                         <TableCell colSpan={6} className="text-center py-10">
-                          <Loader2 className="h-4 w-4 animate-spin mx-auto text-muted-foreground" />
+                          <EcoMateLoader size="sm" className="mx-auto" />
                         </TableCell>
                       </TableRow>
                     ) : physItems.length === 0 ? (
@@ -299,7 +301,7 @@ export function InventoryValuation() {
                     {managedLoading ? (
                       <TableRow>
                         <TableCell colSpan={4} className="text-center py-10">
-                          <Loader2 className="h-4 w-4 animate-spin mx-auto text-muted-foreground" />
+                          <EcoMateLoader size="sm" className="mx-auto" />
                         </TableCell>
                       </TableRow>
                     ) : managedItems.length === 0 ? (

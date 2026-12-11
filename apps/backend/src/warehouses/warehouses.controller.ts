@@ -10,6 +10,8 @@ import {
 } from '@nestjs/common';
 import { WarehousesService } from './warehouses.service';
 import { Permissions } from '../common/decorators/permissions.decorator';
+import { RequiresFeature } from '@ecomate/feature-flags';
+import { RequiresLimit } from '../entitlements/requires-limit.decorator';
 import { Roles } from '../common/decorators/roles.decorator';
 import { CreateWarehouseDto } from './dto/create-warehouse.dto';
 import { UpdateWarehouseDto } from './dto/update-warehouse.dto';
@@ -24,6 +26,27 @@ import {
   UpdateShelfDto,
 } from './dto/hierarchy.dto';
 
+/**
+ * Warehouse management is the admin_warehouses plan feature. Every
+ * WRITE below (warehouse, bin, zone, rack and shelf create/update/
+ * delete) is feature-gated; previously only the admin sidebar hid the
+ * screens and any tenant could manage warehouses through the API.
+ *
+ * Reads deliberately stay role-gated only: GET /warehouses (and the
+ * bin/hierarchy lists) are operational dependencies of POS showroom
+ * selection, packing, purchases, transfers and order flows, and a
+ * single-location tenant without the feature still has its default
+ * warehouse row to read. Gating reads would break those flows for
+ * tenants who never bought multi-warehouse management.
+ *
+ * The dependency re-states admin_inventory (the catalogue parent of
+ * admin_warehouses) because the FeatureGuard enforces dependencies.
+ *
+ * POST /warehouses additionally carries the plan's `warehouses` count
+ * limit (console-configurable, absent = unlimited). Only creation is
+ * refused at/over the cap — existing warehouses keep working, so a
+ * tenant already over a newly set limit is grandfathered.
+ */
 @Controller('warehouses')
 export class WarehousesController {
   constructor(private readonly svc: WarehousesService) {}
@@ -53,18 +76,22 @@ export class WarehousesController {
     return this.svc.findOne(id);
   }
 
+  @RequiresFeature('admin_warehouses', 'admin_inventory')
+  @RequiresLimit('warehouses')
   @Post()
   @Permissions('create_warehouses')
   create(@Body() dto: CreateWarehouseDto) {
     return this.svc.create(dto);
   }
 
+  @RequiresFeature('admin_warehouses', 'admin_inventory')
   @Put(':id')
   @Permissions('edit_warehouses')
   update(@Param('id') id: string, @Body() dto: UpdateWarehouseDto) {
     return this.svc.update(id, dto);
   }
 
+  @RequiresFeature('admin_warehouses', 'admin_inventory')
   @Delete(':id')
   @Permissions('delete_warehouses')
   remove(@Param('id') id: string) {
@@ -79,6 +106,7 @@ export class WarehousesController {
     return this.svc.listBinLocations(warehouseId);
   }
 
+  @RequiresFeature('admin_warehouses', 'admin_inventory')
   @Post(':id/bin-locations')
   @Roles('superadmin', 'admin', 'employee')
   createBinLocation(
@@ -88,6 +116,7 @@ export class WarehousesController {
     return this.svc.createBinLocation(warehouseId, dto);
   }
 
+  @RequiresFeature('admin_warehouses', 'admin_inventory')
   @Put(':id/bin-locations/:binId')
   @Roles('superadmin', 'admin', 'employee')
   updateBinLocation(
@@ -97,6 +126,7 @@ export class WarehousesController {
     return this.svc.updateBinLocation(binId, dto);
   }
 
+  @RequiresFeature('admin_warehouses', 'admin_inventory')
   @Delete(':id/bin-locations/:binId')
   @Roles('superadmin', 'admin', 'employee')
   deleteBinLocation(@Param('binId') binId: string) {
@@ -111,6 +141,7 @@ export class WarehousesController {
     return this.svc.listZones(warehouseId);
   }
 
+  @RequiresFeature('admin_warehouses', 'admin_inventory')
   @Post(':id/zones')
   @Roles('superadmin', 'admin', 'employee')
   createZone(
@@ -120,6 +151,7 @@ export class WarehousesController {
     return this.svc.createZone(warehouseId, dto);
   }
 
+  @RequiresFeature('admin_warehouses', 'admin_inventory')
   @Put(':id/zones/:zoneId')
   @Roles('superadmin', 'admin', 'employee')
   updateZone(
@@ -129,6 +161,7 @@ export class WarehousesController {
     return this.svc.updateZone(zoneId, dto);
   }
 
+  @RequiresFeature('admin_warehouses', 'admin_inventory')
   @Delete(':id/zones/:zoneId')
   @Roles('superadmin', 'admin', 'employee')
   deleteZone(@Param('zoneId') zoneId: string) {
@@ -143,6 +176,7 @@ export class WarehousesController {
     return this.svc.listRacks(zoneId);
   }
 
+  @RequiresFeature('admin_warehouses', 'admin_inventory')
   @Post(':id/zones/:zoneId/racks')
   @Roles('superadmin', 'admin', 'employee')
   createRack(
@@ -152,6 +186,7 @@ export class WarehousesController {
     return this.svc.createRack({ ...dto, zoneId });
   }
 
+  @RequiresFeature('admin_warehouses', 'admin_inventory')
   @Put(':id/zones/:zoneId/racks/:rackId')
   @Roles('superadmin', 'admin', 'employee')
   updateRack(
@@ -161,6 +196,7 @@ export class WarehousesController {
     return this.svc.updateRack(rackId, dto);
   }
 
+  @RequiresFeature('admin_warehouses', 'admin_inventory')
   @Delete(':id/zones/:zoneId/racks/:rackId')
   @Roles('superadmin', 'admin', 'employee')
   deleteRack(@Param('rackId') rackId: string) {
@@ -175,6 +211,7 @@ export class WarehousesController {
     return this.svc.listShelves(rackId);
   }
 
+  @RequiresFeature('admin_warehouses', 'admin_inventory')
   @Post(':id/zones/:zoneId/racks/:rackId/shelves')
   @Roles('superadmin', 'admin', 'employee')
   createShelf(
@@ -184,6 +221,7 @@ export class WarehousesController {
     return this.svc.createShelf({ ...dto, rackId });
   }
 
+  @RequiresFeature('admin_warehouses', 'admin_inventory')
   @Put(':id/zones/:zoneId/racks/:rackId/shelves/:shelfId')
   @Roles('superadmin', 'admin', 'employee')
   updateShelf(
@@ -193,6 +231,7 @@ export class WarehousesController {
     return this.svc.updateShelf(shelfId, dto);
   }
 
+  @RequiresFeature('admin_warehouses', 'admin_inventory')
   @Delete(':id/zones/:zoneId/racks/:rackId/shelves/:shelfId')
   @Roles('superadmin', 'admin', 'employee')
   deleteShelf(@Param('shelfId') shelfId: string) {

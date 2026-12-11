@@ -1,7 +1,8 @@
 import { useState, useEffect, useRef, useMemo } from 'react'
 import { useMutation, useQueryClient, useQuery } from '@tanstack/react-query'
 import { toast } from 'sonner'
-import { X, Plus, Search, Gift, Loader2, Image as ImageIcon } from 'lucide-react'
+import { X, Plus, Search, Gift, Image as ImageIcon } from 'lucide-react'
+import { EcoMateLoader } from '@/assets/ecomate-loader'
 import { SearchableSelect } from '@/components/ui/searchable-select'
 import { mediaUrl } from '@/lib/utils'
 import { SafeImage } from '@/components/safe-image'
@@ -565,7 +566,7 @@ export function ComboForm({ open, onOpenChange, currentRow, mode }: Props) {
         <div className='flex justify-end gap-2 px-6 py-4 border-t shrink-0'>
           <Button variant='outline' onClick={() => onOpenChange(false)}>Cancel</Button>
           <Button onClick={handleSubmit} disabled={!name || !basePrice || items.length === 0 || saving}>
-            {saving && <Loader2 className='h-4 w-4 mr-1 animate-spin' />}
+            {saving && <EcoMateLoader size='sm' className='mr-1 text-white dark:text-white' />}
             {isEdit ? 'Update Combo' : 'Create Combo'}
           </Button>
         </div>

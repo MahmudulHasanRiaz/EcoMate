@@ -1,13 +1,16 @@
 import React, { useState, useEffect, useRef, useMemo } from 'react'
 import { useMutation, useQueryClient, useQuery } from '@tanstack/react-query'
 import { toast } from 'sonner'
-import { X, Plus, Loader2, Package, Image as ImageIcon, Pencil, Check, GripVertical, Star, Trash2 } from 'lucide-react'
+import { X, Plus, Package, Image as ImageIcon, Pencil, Check, GripVertical, Star, Trash2, TriangleAlert } from 'lucide-react'
+
+import { EcoMateLoader } from '@/assets/ecomate-loader'
 import { appUrl } from '@/lib/utils'
 import { appHref } from '@/lib/app-href'
 import { SafeImage } from '@/components/safe-image'
 import { productsApi, type ProductResponse } from '../api'
 import { CustomizationEditor } from './customization-editor'
-import { useLicenseStore } from '@/stores/license-store'
+import { PublishToStoresStep } from '@/features/channels/publish-to-stores-step'
+import { useEntitlementsStore } from '@/stores/entitlements-store'
 import { productOverrideApi } from '@/features/gateways/api'
 import { MediaPicker } from '@/components/media-picker'
 import { MultiSearchableSelect, type MultiSearchableOption } from '@/components/ui/multi-searchable-select'
@@ -53,6 +56,10 @@ export function ProductForm({ open, onOpenChange, currentRow, mode }: Props) {
   const [tab, setTab] = useState('general')
   const [createdProductId, setCreatedProductId] = useState<string | null>(null)
   const [serverDraftId, setServerDraftId] = useState<string | null>(null)
+  // P2 "Publish to stores" step: set (instead of closing) after a successful
+  // create / update / draft-publish. Never set after draft saves, and never
+  // on the variable-with-attrs create path (that stays on the variants tab).
+  const [pushStepProduct, setPushStepProduct] = useState<ProductResponse | null>(null)
 
   const { data: fullProduct, isError: fullProductError } = useQuery({
     queryKey: ['product', currentRow?.id || createdProductId],
@@ -129,7 +136,7 @@ export function ProductForm({ open, onOpenChange, currentRow, mode }: Props) {
   const [lowStockQty, setLowStockQty] = useState('')
   const [weightGram, setWeightGram] = useState('')
   const [customizationGroups, setCustomizationGroups] = useState<any[]>([])
-  const hasCustomizationFeature = useLicenseStore((s) => s.hasFeature)('product-customization')
+  const hasCustomizationFeature = useEntitlementsStore((s) => s.hasFeature)('product-customization')
   const [categoryIds, setCategoryIds] = useState<string[]>([])
   const [brandId, setBrandId] = useState<string>('')
   const [isActive, setIsActive] = useState(true)
@@ -651,6 +658,40 @@ setSelectedAttrs([]); setSelectedValues({}); setNewValueInput({});
     toast.error(msg)
   }
 
+  // P2: offer the push step instead of closing after a successful save.
+  // The form is marked clean (the save succeeded) so the step never trips
+  // the unsaved-changes guard or the beforeunload warning. The saved
+  // product is rebuilt from form state — the save payload just persisted
+  // exactly these values.
+  const enterPublishStep = (id: string) => {
+    openStateRef.current = snapshotOf()
+    setPushStepProduct({
+      id,
+      name,
+      slug,
+      type,
+      sku: sku || null,
+      basePrice: parseFloat(basePrice) || 0,
+      salePrice: salePrice ? parseFloat(salePrice) : null,
+      images,
+      isActive: true,
+      isFeatured,
+      manageStock: true,
+      managedStockQuantity: 0,
+      tags: [],
+      seoMeta: null,
+      status: 'active',
+      createdAt: '',
+      updatedAt: '',
+      variants: [],
+    } as ProductResponse)
+  }
+  const finishPublishStep = () => {
+    setPushStepProduct(null)
+    onOpenChange(false)
+    reset()
+  }
+
   const createMut = useMutation({
     mutationFn: productsApi.create,
     onSuccess: (res: any) => {
@@ -668,6 +709,9 @@ setSelectedAttrs([]); setSelectedValues({}); setNewValueInput({});
         setCreatedProductId(createdId);
         setTab('variants');
         toast.success('Product created. Now configure variants.');
+      } else if (createdId) {
+        enterPublishStep(createdId);
+        toast.success('Product created');
       } else {
         onOpenChange(false);
         reset();
@@ -682,7 +726,7 @@ setSelectedAttrs([]); setSelectedValues({}); setNewValueInput({});
     onSuccess: (_, variables) => {
       queryClient.invalidateQueries({ queryKey: ['products'] })
       queryClient.invalidateQueries({ queryKey: ['product', variables.id] })
-      onOpenChange(false)
+      enterPublishStep(variables.id)
       toast.success('Product updated')
     },
     onError: handleBackendError,
@@ -693,7 +737,7 @@ setSelectedAttrs([]); setSelectedValues({}); setNewValueInput({});
     onSuccess: (_, variables) => {
       queryClient.invalidateQueries({ queryKey: ['products'] })
       queryClient.invalidateQueries({ queryKey: ['product', variables.id] })
-      onOpenChange(false)
+      enterPublishStep(variables.id)
       toast.success('Draft published')
     },
     onError: handleBackendError,
@@ -845,7 +889,7 @@ setSelectedAttrs([]); setSelectedValues({}); setNewValueInput({});
       // Owner Q12: optional parcel weight; empty clears to courier fallback
       // on edit (null), and simply omits on create.
       weightGram: weightGram ? parseInt(weightGram) : (isEdit ? null : undefined),
-      // Customization definition (Q15/Q20): only sent when the license
+      // Customization definition (Q15/Q20): only sent when the plan
       // feature is on — when it's off the field is omitted entirely so an
       // unrelated edit never wipes a stored definition.
       customizations: hasCustomizationFeature
@@ -1028,7 +1072,7 @@ setSelectedAttrs([]); setSelectedValues({}); setNewValueInput({});
       updateVariantMut.mutate({
         id: currentRow?.id || createdProductId!,
         variantId,
-        data: { images: mgrImages },
+        data: { images: mgrImages, image: mgrImages[0] || null },
       }, {
         onSuccess: () => setVariantImgMgr(null),
       })
@@ -1262,7 +1306,7 @@ setSelectedAttrs([]); setSelectedValues({}); setNewValueInput({});
 
   return (
     <>
-    <Dialog open={open} onOpenChange={(v) => { if (!v) { if (hasSubOverlay) return; requestClose() } }}>
+    <Dialog open={open} onOpenChange={(v) => { if (!v) { if (hasSubOverlay) return; if (pushStepProduct) { finishPublishStep(); return } requestClose() } }}>
       <DialogContent
         className='!max-w-[92vw] max-w-[1400px] max-h-[95vh] overflow-hidden flex flex-col p-0'
         onInteractOutside={(e) => { if (hasSubOverlay) e.preventDefault(); }}
@@ -1270,12 +1314,16 @@ setSelectedAttrs([]); setSelectedValues({}); setNewValueInput({});
         onEscapeKeyDown={(e) => { if (hasSubOverlay) e.preventDefault(); }}
       >
         <DialogHeader className='px-6 pt-6 pb-2'>
-          <DialogTitle>{isDraftEdit ? `Edit Draft: ${currentRow?.name || 'Untitled Draft'}` : isEdit ? `Edit: ${currentRow?.name}` : isDuplicate ? `Duplicate: ${currentRow?.name}` : 'Add New Product'}</DialogTitle>
+          <DialogTitle>{pushStepProduct ? 'Publish to stores' : isDraftEdit ? `Edit Draft: ${currentRow?.name || 'Untitled Draft'}` : isEdit ? `Edit: ${currentRow?.name}` : isDuplicate ? `Duplicate: ${currentRow?.name}` : 'Add New Product'}</DialogTitle>
         </DialogHeader>
 
+        {pushStepProduct ? (
+          <PublishToStoresStep product={pushStepProduct} onClose={finishPublishStep} />
+        ) : (
+        <>
         {isEdit && !fullProductReady && (
           <div className='px-6 py-2 text-xs text-muted-foreground flex items-center gap-2 border-b bg-muted/30' data-testid='product-loading-banner'>
-            <Loader2 className='h-3.5 w-3.5 animate-spin' />
+            <EcoMateLoader size="sm" />
             Loading full product data — the form fills in as soon as it arrives…
           </div>
         )}
@@ -1363,7 +1411,7 @@ setSelectedAttrs([]); setSelectedValues({}); setNewValueInput({});
                     <div className='relative'>
                       <Input value={slug} onChange={e => { slugTouchedRef.current = true; setSlug(e.target.value); setSlugError(''); setSlugAvailable(null) }} placeholder='product-slug' className={slugError ? 'border-destructive' : ''} />
                       <div className='absolute right-2 top-1/2 -translate-y-1/2'>
-                        {slugChecking && <Loader2 className='h-3.5 w-3.5 animate-spin text-muted-foreground' />}
+                        {slugChecking && <EcoMateLoader size="sm" />}
                         {!slugChecking && slugAvailable === false && !slugError && <X className='h-3.5 w-3.5 text-destructive' />}
                         {!slugChecking && slugAvailable === true && <Check className='h-3.5 w-3.5 text-green-500' />}
                       </div>
@@ -1399,7 +1447,7 @@ setSelectedAttrs([]); setSelectedValues({}); setNewValueInput({});
                     <div className='relative'>
                       <Input value={sku} onChange={e => setSku(e.target.value)} placeholder='PRD-001' />
                       <div className='absolute right-2 top-1/2 -translate-y-1/2'>
-                        {skuChecking && <Loader2 className='h-3.5 w-3.5 animate-spin text-muted-foreground' />}
+                        {skuChecking && <EcoMateLoader size="sm" />}
                         {!skuChecking && skuAvailable === false && <X className='h-3.5 w-3.5 text-destructive' />}
                         {!skuChecking && skuAvailable === true && <Check className='h-3.5 w-3.5 text-green-500' />}
                       </div>
@@ -1770,7 +1818,7 @@ setSelectedAttrs([]); setSelectedValues({}); setNewValueInput({});
                                       if (val) addAttrValueMut.mutate({ attributeId: attr.id, value: val })
                                     }}
                                   >
-                                    {addAttrValueMut.isPending ? <Loader2 className='h-3 w-3 animate-spin' /> : <Plus className='h-3 w-3' />}
+                                    {addAttrValueMut.isPending ? <EcoMateLoader size="sm" /> : <Plus className='h-3 w-3' />}
                                     Add
                                   </Button>
                                 </div>
@@ -1816,14 +1864,14 @@ setSelectedAttrs([]); setSelectedValues({}); setNewValueInput({});
                               </div>
                             ))}
                             {total > 50 && (
-                              <p className='text-xs text-amber-600 font-medium'>⚠ Large combination set ({total} variants). Consider narrowing your attribute selection.</p>
+                              <p className='text-xs text-amber-600 font-medium flex items-center gap-1.5'><TriangleAlert className='h-3.5 w-3.5 flex-none' /> Large combination set ({total} variants). Consider narrowing your attribute selection.</p>
                             )}
                           </div>
                         )
                       })()}
                       <div className='flex items-center gap-4 mt-3'>
                         <Button onClick={handleGenerateVariants} disabled={selectedAttrs.length === 0 || genVariantMut.isPending} size='default'>
-                          {genVariantMut.isPending ? <Loader2 className='animate-spin h-4 w-4 mr-2' /> : <Plus className='h-4 w-4 mr-2' />}
+                          {genVariantMut.isPending ? <EcoMateLoader size="sm" className="text-white dark:text-white mr-2" /> : <Plus className='h-4 w-4 mr-2' />}
                           Generate Variants
                         </Button>
                         <span className='text-xs text-muted-foreground'>
@@ -1837,7 +1885,7 @@ setSelectedAttrs([]); setSelectedValues({}); setNewValueInput({});
 
                   {isEdit && !fullProductReady && (
                     <div className='border-2 border-dashed rounded-lg p-6 text-center text-sm text-muted-foreground flex items-center justify-center gap-2'>
-                      <Loader2 className='h-4 w-4 animate-spin' /> Loading variants…
+                      <EcoMateLoader size="sm" /> Loading variants…
                     </div>
                   )}
                   {fullProductReady && variantList.length === 0 && (
@@ -1940,7 +1988,7 @@ setSelectedAttrs([]); setSelectedValues({}); setNewValueInput({});
                         updateVariantMut.mutate({
                           id: currentRow.id,
                           variantId: activeVariantId,
-                          data: { images: urls },
+                          data: { images: urls, image: urls[0] || null },
                         })
                       }
                       setVariantPickerOpen(false)
@@ -2060,7 +2108,7 @@ setSelectedAttrs([]); setSelectedValues({}); setNewValueInput({});
               disabled={saveDraftMut.isPending}
               onClick={() => saveDraftMut.mutate({ id: currentRow.id, data: buildPayload() })}
             >
-              {saveDraftMut.isPending && <Loader2 className='mr-2 h-4 w-4 animate-spin' />}
+              {saveDraftMut.isPending && <EcoMateLoader size="sm" className="mr-2" />}
               Save Draft
             </Button>
           )}
@@ -2073,15 +2121,17 @@ setSelectedAttrs([]); setSelectedValues({}); setNewValueInput({});
                 try { manualDraftMut.mutate() } catch (err: any) { toast.error(`Could not prepare the product data: ${err?.message || err}`) }
               }}
             >
-              {manualDraftMut.isPending && <Loader2 className='mr-2 h-4 w-4 animate-spin' />}
+              {manualDraftMut.isPending && <EcoMateLoader size="sm" className="mr-2" />}
               Save Draft
             </Button>
           )}
           <Button onClick={() => handleSaveClick()} disabled={createMut.isPending || updateMut.isPending || publishDraftMut.isPending || !fullProductReady}>
-            {(createMut.isPending || updateMut.isPending || publishDraftMut.isPending) && <Loader2 className='mr-2 h-4 w-4 animate-spin' />}
+            {(createMut.isPending || updateMut.isPending || publishDraftMut.isPending) && <EcoMateLoader size="sm" className="text-white dark:text-white mr-2" />}
             {isDraftEdit ? 'Publish' : isEdit ? 'Update Product' : createdProductId ? 'Update Product' : 'Create Product'}
           </Button>
         </div>
+        </>
+        )}
       </DialogContent>
     </Dialog>
 
@@ -2100,7 +2150,7 @@ setSelectedAttrs([]); setSelectedValues({}); setNewValueInput({});
         <div className='space-y-2'>
           {reviewGuardItems.map((item, i) => (
             <div key={i} className='flex items-center gap-2 text-sm border rounded-lg p-3'>
-              <span className='text-amber-500 font-bold'>⚠</span>
+              <TriangleAlert className='h-4 w-4 flex-none text-amber-500' />
               <span>{item}</span>
             </div>
           ))}
@@ -2108,7 +2158,7 @@ setSelectedAttrs([]); setSelectedValues({}); setNewValueInput({});
         <div className='flex justify-end gap-3 pt-2'>
           <Button variant='outline' onClick={() => setTimeout(() => setShowReviewGuard(false), 0)}>Continue Editing</Button>
           <Button onClick={() => { handleSaveClick(true); setTimeout(() => setShowReviewGuard(false), 0); }} disabled={createMut.isPending || updateMut.isPending}>
-            {(createMut.isPending || updateMut.isPending) && <Loader2 className='mr-2 h-4 w-4 animate-spin' />}
+            {(createMut.isPending || updateMut.isPending) && <EcoMateLoader size="sm" className="text-white dark:text-white mr-2" />}
             Create Anyway
           </Button>
         </div>
@@ -2171,7 +2221,7 @@ setSelectedAttrs([]); setSelectedValues({}); setNewValueInput({});
         <div className='flex justify-end gap-3 pt-2 border-t'>
           <Button variant='outline' onClick={() => setTimeout(() => setVariantImgMgr(null), 0)} disabled={updateVariantMut.isPending}>Cancel</Button>
           <Button onClick={saveVariantImgMgr} disabled={updateVariantMut.isPending}>
-            {updateVariantMut.isPending && <Loader2 className='mr-2 h-4 w-4 animate-spin' />}
+            {updateVariantMut.isPending && <EcoMateLoader size="sm" className="text-white dark:text-white mr-2" />}
             Save Images
           </Button>
         </div>
@@ -2260,7 +2310,7 @@ setSelectedAttrs([]); setSelectedValues({}); setNewValueInput({});
           <div className='flex justify-end gap-3 pt-2'>
             <Button variant='outline' onClick={() => setTimeout(() => setBulkUpdateOpen(false), 0)} disabled={isBulkUpdating}>Cancel</Button>
             <Button onClick={handleBulkUpdate} disabled={isBulkUpdating}>
-              {isBulkUpdating && <Loader2 className='mr-2 h-4 w-4 animate-spin' />}
+              {isBulkUpdating && <EcoMateLoader size="sm" className="text-white dark:text-white mr-2" />}
               Apply to All
             </Button>
           </div>

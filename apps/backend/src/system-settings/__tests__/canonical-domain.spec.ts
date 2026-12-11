@@ -1,4 +1,5 @@
 import { SystemSettingsController } from '../system-settings.controller';
+import { runWithTenant } from '../../tenancy/tenant-context';
 
 const PURGE_OK = { status: 'purged', detail: '' };
 
@@ -77,6 +78,33 @@ describe('getStorefrontConfig canonicalDomain', () => {
     expect('canonicalDomain' in (cfg as any)).toBe(false);
   });
 
+  it('main host wins over a stale saved canonical domain', async () => {
+    const prisma = {
+      systemSetting: {
+        findMany: jest.fn().mockResolvedValue([
+          { key: 'canonical_domain', value: 'https://example.com' },
+        ]),
+      },
+      shippingOption: { findMany: jest.fn().mockResolvedValue([]) },
+      shippingZoneGroup: { findMany: jest.fn().mockResolvedValue([]) },
+      paymentOption: { findMany: jest.fn().mockResolvedValue([]) },
+    };
+    const cache = { get: jest.fn().mockResolvedValue(null), set: jest.fn() };
+    const registry = {
+      resolveById: jest.fn().mockReturnValue({ mainHost: 'www.example.com' }),
+    };
+    const ctrl = new SystemSettingsController(
+      prisma as any, {} as any, {} as any, {} as any, cache as any,
+      {} as any, mockCachePurge() as any, undefined, undefined, undefined,
+      registry as any,
+    );
+    const cfg = await runWithTenant(
+      { tenantId: 'tenant-1', slug: 'acme' },
+      () => ctrl.getStorefrontConfig(),
+    );
+    expect((cfg as any).canonicalDomain).toBe('https://www.example.com');
+  });
+
   it('defensively omits a stored value that no longer validates', async () => {
     delete process.env.CLIENT_DOMAIN;
     const cfg = await mockController([
@@ -90,7 +118,7 @@ describe('POST /system-settings/canonical_domain', () => {
   function mockSetController() {
     const prisma = {
       systemSetting: {
-        findUnique: jest.fn().mockResolvedValue(null),
+        findFirst: jest.fn().mockResolvedValue(null),
         upsert: jest
           .fn()
           .mockImplementation(async ({ create }: any) => create),
@@ -121,7 +149,7 @@ describe('POST /system-settings/canonical_domain', () => {
     );
     expect(res.value).toBe('https://shop.example.com');
     expect(prisma.systemSetting.upsert).toHaveBeenCalledWith({
-      where: { key: 'canonical_domain' },
+      where: { tenantId_key: expect.objectContaining({ key: 'canonical_domain' }) },
       create: { key: 'canonical_domain', value: 'https://shop.example.com' },
       update: { value: 'https://shop.example.com' },
     });
@@ -149,7 +177,7 @@ describe('POST /system-settings/canonical_domain', () => {
     const res = await ctrl.set('canonical_domain', { value: '' }, superadmin);
     expect(res.value).toBe('');
     expect(prisma.systemSetting.upsert).toHaveBeenCalledWith({
-      where: { key: 'canonical_domain' },
+      where: { tenantId_key: expect.objectContaining({ key: 'canonical_domain' }) },
       create: { key: 'canonical_domain', value: '' },
       update: { value: '' },
     });

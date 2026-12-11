@@ -1,36 +1,41 @@
+import { tenantCompound, requireTenantId } from '../tenancy/tenant-context';
+import {
+  normalizeFolder,
+  categoryOfMedia,
+  BUILTIN_CATEGORY_IDS,
+  type MediaCategoryId,
+} from './media-folders';
+import { buildFileUrl, storageKeyFromUrl } from '../storage/storage-keys';
 import {
   Injectable,
   Logger,
   NotFoundException,
   BadRequestException,
   ConflictException,
+  Inject,
+  Optional,
 } from '@nestjs/common';
 import { Prisma } from '@prisma/client';
 import { PrismaService } from '../prisma/prisma.service';
 import { StorageService, type UploadFile } from '../storage/storage.service';
-import { createHash } from 'crypto';
 import { extname } from 'path';
 import { readFile, unlink } from 'fs/promises';
-import { lookup } from 'dns/promises';
-import { isIP } from 'net';
-import { validateMagicBytes } from '../common/utils/file-validation';
+import { fingerprintIngest } from './media-compute-rs.adapter';
 import { MediaQueueService } from './media-queue/media-queue.service';
+import {
+  SecureFetcher,
+  defaultHttpTransport,
+} from '../images/secure-fetcher';
+import { defaultDns } from '../images/ip-classifier';
 
-const PRIVATE_CIDRS: Array<(ip: string) => boolean> = [
-  (ip) => ip.startsWith('10.'),
-  (ip) => ip.startsWith('127.'),
-  (ip) => ip.startsWith('169.254.'),
-  (ip) => ip.startsWith('192.168.'),
-  (ip) => /^172\.(1[6-9]|2\d|3[01])\./.test(ip),
-  (ip) => ip === '0.0.0.0',
-  (ip) => ip === '::1',
-  (ip) => ip.startsWith('fc') || ip.startsWith('fd'),
-  (ip) => ip.startsWith('fe80:'),
-];
+const REMOTE_INGEST_MAX_BYTES = 25 * 1024 * 1024;
+const REMOTE_INGEST_TIMEOUT_MS = 20_000;
+/** Some CDNs refuse non-browser user agents; media ingest uses a browser UA. */
+const REMOTE_INGEST_USER_AGENT =
+  'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/122.0.0.0 Safari/537.36';
+const REMOTE_INGEST_ACCEPT =
+  'image/avif,image/webp,image/apng,image/svg+xml,image/*,video/*;q=0.8,*/*;q=0.5';
 
-function sha256(buffer: Buffer): string {
-  return createHash('sha256').update(buffer).digest('hex');
-}
 
 function isLocalUrl(url: string): boolean {
   return /^\/(uploads|api)\//.test(url) || url.startsWith('/uploads/');
@@ -39,31 +44,124 @@ function isLocalUrl(url: string): boolean {
 @Injectable()
 export class MediaService {
   private readonly logger = new Logger(MediaService.name);
+  private readonly secureFetcher: SecureFetcher;
 
   constructor(
     private readonly prisma: PrismaService,
     private readonly storage: StorageService,
     private readonly mediaQueue: MediaQueueService,
-  ) {}
+    @Optional()
+    @Inject(SecureFetcher)
+    secureFetcher?: SecureFetcher,
+  ) {
+    // Default: the shared DNS-pinned fetcher. Tests inject a mock; the
+    // module does not register SecureFetcher as a provider, so @Optional
+    // resolves to undefined in production and this default applies.
+    this.secureFetcher =
+      secureFetcher ?? new SecureFetcher(defaultDns, defaultHttpTransport);
+  }
 
+  /**
+   * Tenant-scoped list. Tenancy is enforced twice: PostgreSQL RLS (the
+   * `tenant_isolation` policy on Media, final boundary) AND an explicit
+   * `tenantId` predicate here, so a query is never one missing RLS
+   * setting — or one owner-role connection — away from leaking another
+   * tenant's files. Every other method below scopes the same way.
+   *
+   * `folder` browses one folder (exact match); combined with `search`
+   * it searches that folder's subtree. `category` filters by built-in
+   * root (`products` / `branding` / `inbox` incl. subfolders);
+   * `general` is everything outside the built-in roots (root files +
+   * custom top-level folders).
+   */
   async findAll(query: {
     page?: number;
     perPage?: number;
     search?: string;
     type?: string;
     attached?: string;
+    folder?: string;
+    category?: string;
   }) {
-    const page = query.page || 1;
-    const perPage = query.perPage || 24;
-    const where: any = {};
+    const tenantId = requireTenantId();
+    // Clamp like listForOperator: a negative page made Prisma throw
+    // (500) and an unbounded perPage could pull the whole library in
+    // one response.
+    const page = Math.max(1, Math.floor(query.page ?? 1) || 1);
+    const perPage = Math.min(
+      100,
+      Math.max(1, Math.floor(query.perPage ?? 24) || 24),
+    );
+    const where: any = { tenantId };
     if (query.search)
       where.filename = { contains: query.search, mode: 'insensitive' };
     if (query.type === 'image') where.mimeType = { startsWith: 'image/' };
     if (query.type === 'video') where.mimeType = { startsWith: 'video/' };
+    if (query.type === 'audio') where.mimeType = { startsWith: 'audio/' };
+    if (query.type === 'other') {
+      where.NOT = [
+        { mimeType: { startsWith: 'image/' } },
+        { mimeType: { startsWith: 'video/' } },
+        { mimeType: { startsWith: 'audio/' } },
+      ];
+    }
     if (query.attached === 'yes') where.attachments = { some: {} };
     if (query.attached === 'no') where.attachments = { none: {} };
+    if (query.folder !== undefined) {
+      const folder = normalizeFolder(query.folder);
+      if (query.search && folder !== '') {
+        // Search scopes to the folder subtree (the folder itself plus
+        // everything under it); browsing without a search shows the
+        // folder's direct contents only.
+        where.AND = [
+          {
+            OR: [
+              { folder },
+              { folder: { startsWith: `${folder}/` } },
+            ],
+          },
+        ];
+      } else if (!query.search) {
+        where.folder = folder;
+      }
+      // Root + search needs no folder constraint (root subtree is all).
+    }
+    if (query.category !== undefined && query.category !== '') {
+      const category = query.category as MediaCategoryId;
+      if (
+        category !== 'products' &&
+        category !== 'branding' &&
+        category !== 'inbox' &&
+        category !== 'general'
+      ) {
+        throw new BadRequestException(
+          'category must be products, branding, inbox or general',
+        );
+      }
+      if (category === 'general') {
+        const builtin = [...BUILTIN_CATEGORY_IDS];
+        where.AND = [
+          ...(where.AND ?? []),
+          {
+            NOT: {
+              OR: [
+                ...builtin.map((c) => ({ folder: c })),
+                ...builtin.map((c) => ({
+                  folder: { startsWith: `${c}/` },
+                })),
+              ],
+            },
+          },
+        ];
+      } else {
+        where.OR = [
+          { folder: category },
+          { folder: { startsWith: `${category}/` } },
+        ];
+      }
+    }
 
-    const [data, total] = await Promise.all([
+    const [rows, total] = await Promise.all([
       this.prisma.media.findMany({
         where,
         skip: (page - 1) * perPage,
@@ -76,6 +174,10 @@ export class MediaService {
       }),
       this.prisma.media.count({ where }),
     ]);
+    const data = rows.map((row: any) => ({
+      ...row,
+      category: categoryOfMedia(row.folder, row.attachments),
+    }));
     return {
       data,
       meta: { total, page, perPage, totalPages: Math.ceil(total / perPage) },
@@ -83,16 +185,26 @@ export class MediaService {
   }
 
   async findOne(id: string) {
-    const media = await this.prisma.media.findUnique({
-      where: { id },
+    const tenantId = requireTenantId();
+    const media = await this.prisma.media.findFirst({
+      where: { id, tenantId },
       include: { attachments: true, _count: { select: { attachments: true } } },
     });
     if (!media) throw new NotFoundException('Media not found');
-    return media;
+    return {
+      ...media,
+      category: categoryOfMedia(
+        (media as any).folder,
+        (media as any).attachments,
+      ),
+    };
   }
 
   async updateMeta(id: string, dto: { alt?: string }) {
-    const media = await this.prisma.media.findUnique({ where: { id } });
+    const tenantId = requireTenantId();
+    const media = await this.prisma.media.findFirst({
+      where: { id, tenantId },
+    });
     if (!media) throw new NotFoundException('Media not found');
     return this.prisma.media.update({
       where: { id },
@@ -101,8 +213,9 @@ export class MediaService {
   }
 
   async getAttachments(id: string) {
-    const media = await this.prisma.media.findUnique({
-      where: { id },
+    const tenantId = requireTenantId();
+    const media = await this.prisma.media.findFirst({
+      where: { id, tenantId },
       include: { attachments: true },
     });
     if (!media) throw new NotFoundException('Media not found');
@@ -197,8 +310,9 @@ export class MediaService {
   }
 
   async remove(id: string, force = false) {
-    const media = await this.prisma.media.findUnique({
-      where: { id },
+    const tenantId = requireTenantId();
+    const media = await this.prisma.media.findFirst({
+      where: { id, tenantId },
       include: { _count: { select: { attachments: true } } },
     });
     if (!media) throw new NotFoundException('Media not found');
@@ -211,13 +325,21 @@ export class MediaService {
 
     await this.mediaQueue.deleteDerivatives(id);
 
-    const urlParts = media.url.split('/');
-    const filename = urlParts[urlParts.length - 1];
+    // The stored key is the `filename` column (e.g. `t/<tenantId>/…`).
+    // Never derive it from the URL basename: a tenant-prefixed key's
+    // basename is not its key, and deleting by basename could remove a
+    // different (legacy flat) file of the same name. A key naming
+    // another tenant is refused outright.
+    const key = (media as any).filename as string;
+    const keyTenant = /^t\/([0-9a-f-]{36})\//i.exec(key)?.[1];
+    if (keyTenant && keyTenant.toLowerCase() !== tenantId.toLowerCase()) {
+      throw new BadRequestException('Media storage key belongs to another tenant');
+    }
     try {
-      await this.storage.delete(filename);
+      await this.storage.delete(key);
     } catch (err) {
       this.logger.warn(
-        `Storage delete failed for ${filename}: ${(err as Error).message}`,
+        `Storage delete failed for ${key}: ${(err as Error).message}`,
       );
     }
     try {
@@ -232,8 +354,18 @@ export class MediaService {
   }
 
   async bulkRemove(ids: string[], force = false) {
+    // The controller body is unvalidated plain JSON: a missing/non-array
+    // `ids` previously threw a TypeError (500), and an unbounded array
+    // ran unbounded sequential deletes. The admin UI selects at most
+    // one page (48); 500 leaves generous API headroom.
+    if (!Array.isArray(ids) || ids.some((id) => typeof id !== 'string')) {
+      throw new BadRequestException('ids must be an array of media ids');
+    }
+    if (ids.length > 500) {
+      throw new BadRequestException('ids must contain at most 500 media ids');
+    }
     const results: { id: string; success: boolean; error?: string }[] = [];
-    for (const id of ids) {
+    for (const id of [...new Set(ids)]) {
       try {
         await this.remove(id, force);
         results.push({ id, success: true });
@@ -250,9 +382,179 @@ export class MediaService {
     return { succeeded, failed, results };
   }
 
+  // ── Platform-operator access (console tenant media) ───────────────
+  //
+  // Served only through the internal service-token endpoint
+  // (entitlements/internal-media.controller.ts), inside runWithTenant.
+  // These methods DELEGATE to the tenant library's own operations
+  // (findAll / listFolders / findOne / renameMedia / moveMedia) — the
+  // folder model is the tenant one (media-folders.ts): `Media.folder`
+  // is the path below `tenants/<tenantId>/`, '' is the library root,
+  // built-in roots are products / branding / inbox, everything else
+  // is `general`. `tenantId` below is used ONLY to build the
+  // presentation scope path `tenants/<tenantId>/<folder>`; tenancy
+  // itself comes from the runWithTenant context (requireTenantId +
+  // RLS), exactly as in findAll.
+  //
+  // Move is a LOGICAL move (folder column only — the URL never
+  // changes, so attached files keep working). Rename is PHYSICAL
+  // (storage object + URL change with the name, extension kept), so
+  // renameMedia refuses attached files (409). Upload stays in the
+  // tenant's own admin (no tenant user to attribute an operator
+  // upload to, and storage limits are enforced there).
+
+  async listForOperator(
+    tenantId: string,
+    query: {
+      search?: string;
+      type?: string;
+      category?: string;
+      folder?: string;
+      page?: number;
+      perPage?: number;
+    },
+  ) {
+    const page = Math.max(1, Math.floor(query.page ?? 1) || 1);
+    const perPage = Math.min(
+      100,
+      Math.max(1, Math.floor(query.perPage ?? 48) || 48),
+    );
+    const result = await this.findAll({
+      search: query.search,
+      type: query.type,
+      category: query.category,
+      folder: query.folder,
+      page,
+      perPage,
+    });
+    return {
+      data: result.data.map((row) => this.operatorViewOf(row, tenantId)),
+      meta: { ...result.meta, page, perPage },
+    };
+  }
+
+  async foldersForOperator(tenantId: string) {
+    const [tree, rows] = await Promise.all([
+      this.listFolders(),
+      this.prisma.media.findMany({
+        where: { tenantId },
+        select: { mimeType: true, size: true },
+      }),
+    ]);
+    const byKind = { image: 0, video: 0, audio: 0, other: 0 };
+    let totalBytes = 0;
+    for (const row of rows) {
+      totalBytes += row.size;
+      if (row.mimeType.startsWith('image/')) byKind.image += 1;
+      else if (row.mimeType.startsWith('video/')) byKind.video += 1;
+      else if (row.mimeType.startsWith('audio/')) byKind.audio += 1;
+      else byKind.other += 1;
+    }
+    return {
+      folders: tree.folders,
+      rootFileCount: tree.rootFileCount,
+      totalFiles: rows.length,
+      totalBytes,
+      byKind,
+    };
+  }
+
+  async detailForOperator(tenantId: string, id: string) {
+    const row = await this.findOne(id);
+    return this.operatorViewOf(row, tenantId);
+  }
+
+  /** Operator rename — delegates to renameMedia (physical, 409 while attached). */
+  async renameForOperator(tenantId: string, id: string, filename: string) {
+    await this.renameMedia(id, filename);
+    return this.detailForOperator(tenantId, id);
+  }
+
+  /** Operator move — delegates to moveMedia (logical: folder column only, URL unchanged). */
+  async moveForOperator(tenantId: string, id: string, folder: string) {
+    await this.moveMedia(id, folder);
+    return this.detailForOperator(tenantId, id);
+  }
+
+  /** Raw bytes for the operator content proxy (never a public URL). */
+  async contentForOperator(id: string) {
+    const media = await this.findOne(id);
+    const key = storageKeyFromUrl(media.url)?.key;
+    if (!key) {
+      throw new NotFoundException('Media file has no readable storage key.');
+    }
+    let bytes: Buffer;
+    try {
+      bytes = await this.storage.read(key);
+    } catch {
+      throw new NotFoundException('Media file not found in storage.');
+    }
+    return { bytes, mimeType: media.mimeType, filename: media.filename };
+  }
+
+  private operatorViewOf(
+    row: {
+      id: string;
+      filename: string;
+      url: string;
+      mimeType: string;
+      size: number;
+      alt?: string | null;
+      width?: number | null;
+      height?: number | null;
+      createdAt: Date | string;
+      folder?: string;
+      category?: MediaCategoryId;
+      attachments: { entityType: string; entityId: string }[];
+      _count?: { attachments: number };
+    },
+    tenantId: string,
+  ) {
+    const folder = (row as { folder?: string }).folder ?? '';
+    const category =
+      (row as { category?: MediaCategoryId }).category ??
+      categoryOfMedia(folder, row.attachments);
+    const kind = row.mimeType.startsWith('image/')
+      ? 'image'
+      : row.mimeType.startsWith('video/')
+        ? 'video'
+        : row.mimeType.startsWith('audio/')
+          ? 'audio'
+          : 'other';
+    return {
+      id: row.id,
+      filename: row.filename,
+      url: row.url,
+      mimeType: row.mimeType,
+      kind,
+      size: row.size,
+      alt: row.alt ?? null,
+      width: row.width ?? null,
+      height: row.height ?? null,
+      createdAt:
+        row.createdAt instanceof Date
+          ? row.createdAt.toISOString()
+          : row.createdAt,
+      attachments: row.attachments.map((a) => ({
+        entityType: a.entityType,
+        entityId: a.entityId,
+      })),
+      attachedCount:
+        row._count?.attachments ?? row.attachments.length,
+      category,
+      folder,
+      scopePath: folder ? `tenants/${tenantId}/${folder}` : `tenants/${tenantId}`,
+    };
+  }
+
   async attach(mediaId: string, entityType: string, entityId: string) {
-    const media = await this.prisma.media.findUnique({
-      where: { id: mediaId },
+    // Unvalidated body: missing entity fields reached Prisma and 500'd.
+    if (!entityType?.trim() || !entityId?.trim()) {
+      throw new BadRequestException('entityType and entityId are required');
+    }
+    const tenantId = requireTenantId();
+    const media = await this.prisma.media.findFirst({
+      where: { id: mediaId, tenantId },
       select: { id: true },
     });
     if (!media) throw new NotFoundException('Media not found');
@@ -264,6 +566,15 @@ export class MediaService {
   }
 
   async detach(mediaId: string, entityType: string, entityId: string) {
+    if (!entityType?.trim() || !entityId?.trim()) {
+      throw new BadRequestException('entityType and entityId are required');
+    }
+    const tenantId = requireTenantId();
+    const media = await this.prisma.media.findFirst({
+      where: { id: mediaId, tenantId },
+      select: { id: true },
+    });
+    if (!media) throw new NotFoundException('Media not found');
     await this.prisma.mediaAttachment.deleteMany({
       where: { mediaId, entityType, entityId },
     });
@@ -277,51 +588,41 @@ export class MediaService {
   }
 
   /**
-   * SSRF & protocol validation for arbitrary remote URLs.
-   * Blocks loopback, private ranges, link-local, and non-http(s) schemes.
-   */
-  private async assertSafeRemoteUrl(rawUrl: string): Promise<URL> {
-    let url: URL;
-    try {
-      url = new URL(rawUrl);
-    } catch {
-      throw new BadRequestException('Invalid URL');
-    }
-    if (url.protocol !== 'http:' && url.protocol !== 'https:') {
-      throw new BadRequestException('Only http(s) URLs are allowed');
-    }
-
-    const host = url.hostname;
-    if (!host) throw new BadRequestException('Invalid host');
-
-    const candidates: string[] = [];
-    if (isIP(host)) {
-      candidates.push(host);
-    } else {
-      try {
-        const records = await lookup(host, { all: true });
-        for (const r of records) candidates.push(r.address);
-      } catch {
-        throw new BadRequestException('Failed to resolve URL host');
-      }
-    }
-    for (const ip of candidates) {
-      if (PRIVATE_CIDRS.some((p) => p(ip))) {
-        throw new BadRequestException(
-          'Refusing to fetch URL pointing to a private or loopback address',
-        );
-      }
-    }
-    return url;
-  }
-
-  /**
    * Public — used by UploadController.uploadFromUrl AND internal auto-migration.
    * Downloads remote content, deduplicates by sha256 hash, persists to Media library.
+   *
+   * The download goes through SecureFetcher.fetchRaw (DNS-pinned): the old
+   * code resolved the host, checked the IPs, then fetched with a fresh
+   * unpinned lookup — a DNS TOCTOU that let a rebinding host answer the
+   * check with a public IP and the fetch with a private one. The pinned
+   * fetcher resolves once, connects only to the pinned address, and
+   * verifies the socket's connected address matches.
    */
+  /**
+   * MIME gate for URL ingest. Images and videos are always allowed; audio
+   * is allowed only into the `inbox` folder (live-chat voice notes).
+   * `ingestFromMulter` keeps its own pre-existing gate (image / video /
+   * audio), because the inbox visitor upload already classifies audio as
+   * `voice` and stores it through there.
+   */
+  private assertIngestMime(mimeType: string, folder: string): void {
+    if (mimeType.startsWith('image/') || mimeType.startsWith('video/')) return;
+    if (mimeType.startsWith('audio/') && folder === 'inbox') return;
+    throw new BadRequestException(
+      folder === 'inbox'
+        ? 'Only images, videos & voice notes allowed'
+        : 'Only images & videos allowed',
+    );
+  }
+
   async ingestFromUrl(
     rawUrl: string,
-    opts: { filename?: string; alt?: string; uploadedBy?: string } = {},
+    opts: {
+      filename?: string;
+      alt?: string;
+      uploadedBy?: string;
+      folder?: string;
+    } = {},
   ): Promise<{
     id: string;
     url: string;
@@ -329,8 +630,10 @@ export class MediaService {
     size: number;
     mimeType: string;
   }> {
+    const tenantId = requireTenantId();
+    const folder = normalizeFolder(opts.folder);
     const known = await this.prisma.media.findFirst({
-      where: { sourceUrl: rawUrl },
+      where: { sourceUrl: rawUrl, tenantId },
       select: {
         id: true,
         url: true,
@@ -341,80 +644,44 @@ export class MediaService {
     });
     if (known) return known;
 
-    let currentUrlStr = rawUrl;
-    let redirectCount = 0;
-    const maxRedirects = 5;
-    let resp: Response;
-    let url: URL;
-
-    while (true) {
-      url = await this.assertSafeRemoteUrl(currentUrlStr);
-      const controller = new AbortController();
-      const timeout = setTimeout(() => controller.abort(), 20_000);
-      try {
-        resp = await fetch(url.toString(), {
-          signal: controller.signal,
-          redirect: 'manual',
-          headers: {
-            'User-Agent':
-              'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/122.0.0.0 Safari/537.36',
-            Accept:
-              'image/avif,image/webp,image/apng,image/svg+xml,image/*,video/*;q=0.8,*/*;q=0.5',
-          },
-        });
-      } catch (err) {
-        throw new BadRequestException(
-          `Failed to fetch URL: ${(err as Error).message}`,
-        );
-      } finally {
-        clearTimeout(timeout);
+    let fetched: {
+      buffer: Buffer;
+      contentType: string;
+      statusCode: number;
+      finalUrl: string;
+    };
+    try {
+      fetched = await this.secureFetcher.fetchRaw(rawUrl, {
+        maxBytes: REMOTE_INGEST_MAX_BYTES,
+        totalTimeoutMs: REMOTE_INGEST_TIMEOUT_MS,
+        userAgent: REMOTE_INGEST_USER_AGENT,
+        accept: REMOTE_INGEST_ACCEPT,
+      });
+    } catch (err) {
+      const message = err instanceof Error ? err.message : String(err);
+      if (message.includes('exceeds maximum size')) {
+        throw new BadRequestException('Remote file too large (>25MB)');
       }
-
-      if (resp.status >= 300 && resp.status < 400) {
-        if (redirectCount >= maxRedirects) {
-          throw new BadRequestException('Too many redirects');
-        }
-        const location = resp.headers.get('location');
-        if (!location) {
-          throw new BadRequestException(
-            `Redirect response missing Location header (status ${resp.status})`,
-          );
-        }
-        // Resolve relative redirects against current URL
-        const nextUrl = new URL(location, url.toString());
-        currentUrlStr = nextUrl.toString();
-        redirectCount++;
-        continue;
-      }
-      break;
+      throw new BadRequestException(`Failed to fetch URL: ${message}`);
     }
 
-    if (!resp.ok) {
-      throw new BadRequestException(`Failed to fetch URL: ${resp.status}`);
-    }
     const contentType =
-      resp.headers.get('content-type')?.split(';')[0].trim().toLowerCase() ||
+      fetched.contentType.split(';')[0].trim().toLowerCase() ||
       'application/octet-stream';
-    if (
-      !contentType.startsWith('image/') &&
-      !contentType.startsWith('video/')
-    ) {
-      throw new BadRequestException('URL must point to an image or video');
-    }
-    const lenHeader = resp.headers.get('content-length');
-    const declaredSize = lenHeader ? parseInt(lenHeader, 10) : 0;
-    if (declaredSize > 25 * 1024 * 1024) {
+    this.assertIngestMime(contentType, folder);
+    // Size is enforced by the fetcher (Content-Length pre-check + streaming
+    // cap); this is a defense-in-depth re-check on the received bytes.
+    const buffer = fetched.buffer;
+    if (buffer.length > REMOTE_INGEST_MAX_BYTES) {
       throw new BadRequestException('Remote file too large (>25MB)');
     }
+    // Magic-bytes gate + dedup hash (Rust behind MEDIA_COMPUTE_RUST=1,
+    // JS otherwise — identical verdict, hash and throw either way).
+    const { sha256: hash } = await fingerprintIngest(buffer, contentType);
 
-    const buffer = Buffer.from(await resp.arrayBuffer());
-    if (buffer.length > 25 * 1024 * 1024) {
-      throw new BadRequestException('Remote file too large (>25MB)');
-    }
-    validateMagicBytes(buffer, contentType);
-    const hash = sha256(buffer);
-
-    const existing = await this.prisma.media.findFirst({ where: { hash } });
+    const existing = await this.prisma.media.findFirst({
+      where: { hash, tenantId },
+    });
     if (existing) {
       if (existing.sourceUrl !== rawUrl) {
         const created = await this.prisma.media.create({
@@ -425,6 +692,7 @@ export class MediaService {
             size: existing.size,
             hash,
             sourceUrl: rawUrl,
+            folder: (existing as any).folder ?? '',
             // The file is byte-identical to `existing` (same hash), so its
             // derivative set on disk is the same too. The clone must inherit
             // the processing state + manifest + dimensions, otherwise it is
@@ -456,16 +724,21 @@ export class MediaService {
       };
     }
 
+    // The filename comes from the final URL (after redirects), not the
+    // requested one — a redirect to a different filename must not keep
+    // the old name.
+    const finalPath = new URL(fetched.finalUrl).pathname;
     const inferredName =
       opts.filename?.trim() ||
-      url.pathname.split('/').pop()?.split('?')[0] ||
-      `download${extname(url.pathname) || '.jpg'}`;
+      finalPath.split('/').pop()?.split('?')[0] ||
+      `download${extname(finalPath) || '.jpg'}`;
 
     const result = await this.storage.uploadFromBuffer(
       buffer,
       inferredName,
       contentType,
       opts.filename?.trim() || undefined,
+      folder,
     );
 
     if (!result.filename)
@@ -491,6 +764,7 @@ export class MediaService {
         alt: opts.alt,
         sourceUrl: rawUrl,
         uploadedBy: opts.uploadedBy,
+        folder,
         processingStatus: 'UPLOADED',
       },
     });
@@ -516,7 +790,12 @@ export class MediaService {
    */
   async ingestFromMulter(
     file: UploadFile & { path?: string },
-    opts: { filename?: string; alt?: string; uploadedBy?: string } = {},
+    opts: {
+      filename?: string;
+      alt?: string;
+      uploadedBy?: string;
+      folder?: string;
+    } = {},
   ): Promise<{
     id: string;
     url: string;
@@ -524,6 +803,8 @@ export class MediaService {
     size: number;
     mimeType: string;
   }> {
+    const tenantId = requireTenantId();
+    const folder = normalizeFolder(opts.folder);
     if (!file?.buffer && !file?.path)
       throw new BadRequestException('No file uploaded');
     if (!file.buffer && file.path) {
@@ -531,13 +812,18 @@ export class MediaService {
     }
     if (
       !file.mimetype?.startsWith('image/') &&
-      !file.mimetype?.startsWith('video/')
+      !file.mimetype?.startsWith('video/') &&
+      !file.mimetype?.startsWith('audio/')
     ) {
-      throw new BadRequestException('Only images & videos allowed');
+      throw new BadRequestException('Only images, videos & voice messages allowed');
     }
-    validateMagicBytes(file.buffer, file.mimetype);
-    const hash = sha256(file.buffer);
-    const existing = await this.prisma.media.findFirst({ where: { hash } });
+    const { sha256: hash } = await fingerprintIngest(
+      file.buffer,
+      file.mimetype,
+    );
+    const existing = await this.prisma.media.findFirst({
+      where: { hash, tenantId },
+    });
     if (existing) {
       if (file.path) await unlink(file.path).catch(() => {});
       return {
@@ -552,6 +838,7 @@ export class MediaService {
     const result = await this.storage.upload(
       file,
       opts.filename?.trim() || undefined,
+      folder,
     );
     if (file.path) await unlink(file.path).catch(() => {});
 
@@ -577,6 +864,7 @@ export class MediaService {
         hash,
         alt: opts.alt,
         uploadedBy: opts.uploadedBy,
+        folder,
         processingStatus: 'UPLOADED',
       },
     });
@@ -612,9 +900,11 @@ export class MediaService {
     trimmed: string,
     opts: { uploadedBy?: string },
   ): Promise<{ url: string; mediaId: string | null }> {
+    const tenantId = requireTenantId();
     const fname = trimmed.split('/').pop()?.split('?')[0] || '';
     const known = await this.prisma.media.findFirst({
       where: {
+        tenantId,
         OR: [
           { url: trimmed },
           { sourceUrl: trimmed },
@@ -851,7 +1141,7 @@ export class MediaService {
     );
 
     // Storefront hero slides & secondary banner
-    const heroRow = await this.prisma.systemSetting.findUnique({
+    const heroRow = await this.prisma.systemSetting.findFirst({
       where: { key: 'hero_slides' },
     });
     if (heroRow?.value) {
@@ -871,7 +1161,7 @@ export class MediaService {
         });
         if (changed) {
           await this.prisma.systemSetting.update({
-            where: { key: 'hero_slides' },
+            where: { tenantId_key: tenantCompound({  key: 'hero_slides'  }) },
             data: { value: JSON.stringify(nextSlides) },
           });
         }
@@ -883,7 +1173,7 @@ export class MediaService {
         /* ignore malformed */
       }
     }
-    const sec = await this.prisma.systemSetting.findUnique({
+    const sec = await this.prisma.systemSetting.findFirst({
       where: { key: 'hero_secondary_banner' },
     });
     if (sec?.value) {
@@ -892,7 +1182,7 @@ export class MediaService {
       if (r && r.url !== sec.value) {
         migrated++;
         await this.prisma.systemSetting.update({
-          where: { key: 'hero_secondary_banner' },
+          where: { tenantId_key: tenantCompound({  key: 'hero_secondary_banner'  }) },
           data: { value: r.url },
         });
       }
@@ -904,7 +1194,7 @@ export class MediaService {
     }
 
     // Storefront store systems (logo images)
-    const sysRow = await this.prisma.systemSetting.findUnique({
+    const sysRow = await this.prisma.systemSetting.findFirst({
       where: { key: 'store_systems' },
     });
     if (sysRow?.value) {
@@ -923,7 +1213,7 @@ export class MediaService {
         });
         if (changed) {
           await this.prisma.systemSetting.update({
-            where: { key: 'store_systems' },
+            where: { tenantId_key: tenantCompound({  key: 'store_systems'  }) },
             data: { value: JSON.stringify(nextSystems) },
           });
         }
@@ -942,7 +1232,7 @@ export class MediaService {
       'storefront_favicon',
       'admin_favicon',
     ] as const) {
-      const row = await this.prisma.systemSetting.findUnique({
+      const row = await this.prisma.systemSetting.findFirst({
         where: { key },
       });
       if (row?.value) {
@@ -951,7 +1241,7 @@ export class MediaService {
         if (r && r.url !== row.value) {
           migrated++;
           await this.prisma.systemSetting.update({
-            where: { key },
+            where: { tenantId_key: tenantCompound({  key  }) },
             data: { value: r.url },
           });
         }
@@ -997,8 +1287,9 @@ export class MediaService {
   }
 
   async reprocess(mediaId: string): Promise<void> {
-    const media = await this.prisma.media.findUnique({
-      where: { id: mediaId },
+    const tenantId = requireTenantId();
+    const media = await this.prisma.media.findFirst({
+      where: { id: mediaId, tenantId },
       select: { id: true, derivativeManifest: true },
     });
     if (!media) throw new NotFoundException('Media not found');
@@ -1018,8 +1309,9 @@ export class MediaService {
   }
 
   async reprocessFailed(batchSize = 50): Promise<{ queued: number }> {
+    const tenantId = requireTenantId();
     const failed = await this.prisma.media.findMany({
-      where: { processingStatus: 'FAILED' },
+      where: { processingStatus: 'FAILED', tenantId },
       take: batchSize,
       select: { id: true, derivativeManifest: true },
     });
@@ -1042,5 +1334,293 @@ export class MediaService {
     }
     this.logger.log(`Queued reprocess for ${failed.length} failed media`);
     return { queued: failed.length };
+  }
+
+  // ── Folders ──────────────────────────────────────────────────────────
+  // The folder tree is the union of: built-in category roots (always
+  // listed, even empty), tenant-created MediaFolder rows (so empty
+  // custom folders survive), and distinct Media.folder values (legacy
+  // rows and folders whose row was removed). Counts come from Media
+  // rows only. Moving a file between folders is logical (folder column
+  // only — see media-folders.ts): its URL never changes, so attached
+  // files keep working. Renaming a file is physical (storage object +
+  // URL), so it is refused while the file is attached.
+
+  async listFolders(): Promise<{
+    folders: {
+      path: string;
+      name: string;
+      parent: string;
+      depth: number;
+      builtin: boolean;
+      fileCount: number;
+      totalCount: number;
+    }[];
+    rootFileCount: number;
+  }> {
+    const tenantId = requireTenantId();
+    const [folderRows, mediaRows] = await Promise.all([
+      this.prisma.mediaFolder.findMany({
+        where: { tenantId },
+        select: { path: true },
+      }),
+      this.prisma.media.findMany({
+        where: { tenantId },
+        select: { folder: true },
+      }),
+    ]);
+    const paths = new Set<string>([
+      ...BUILTIN_CATEGORY_IDS,
+      ...folderRows.map((r: any) => r.path as string),
+      ...mediaRows.map((r: any) => r.folder as string),
+    ]);
+    // A nested folder implies its ancestors (a row for `a/b` without a
+    // row for `a` still shows `a` in the tree).
+    for (const path of [...paths]) {
+      const parts = path.split('/');
+      for (let i = 1; i < parts.length; i++) {
+        paths.add(parts.slice(0, i).join('/'));
+      }
+    }
+    paths.delete('');
+    const folders = [...paths]
+      .sort()
+      .map((path) => {
+        const parts = path.split('/');
+        const direct = mediaRows.filter((r: any) => r.folder === path).length;
+        const total = mediaRows.filter(
+          (r: any) => r.folder === path || r.folder.startsWith(`${path}/`),
+        ).length;
+        return {
+          path,
+          name: parts[parts.length - 1],
+          parent: parts.length > 1 ? parts.slice(0, -1).join('/') : '',
+          depth: parts.length,
+          builtin:
+            parts.length === 1 && BUILTIN_CATEGORY_IDS.has(path),
+          fileCount: direct,
+          totalCount: total,
+        };
+      });
+    return {
+      folders,
+      rootFileCount: mediaRows.filter((r: any) => r.folder === '').length,
+    };
+  }
+
+  async createFolder(rawPath: string): Promise<{ path: string }> {
+    const tenantId = requireTenantId();
+    const path = normalizeFolder(rawPath);
+    if (path === '') throw new BadRequestException('Folder name is required');
+    const existing = await this.prisma.mediaFolder.findFirst({
+      where: { tenantId, path },
+      select: { id: true },
+    });
+    const mediaInFolder = await this.prisma.media.findFirst({
+      where: { tenantId, folder: path },
+      select: { id: true },
+    });
+    if (existing || mediaInFolder || BUILTIN_CATEGORY_IDS.has(path)) {
+      throw new ConflictException(`Folder "${path}" already exists`);
+    }
+    // Create missing ancestors too, so the tree never shows a folder
+    // whose parent is missing.
+    const parts = path.split('/');
+    for (let i = 1; i <= parts.length; i++) {
+      const ancestor = parts.slice(0, i).join('/');
+      if (BUILTIN_CATEGORY_IDS.has(ancestor)) continue;
+      await this.prisma.mediaFolder.upsert({
+        where: { tenantId_path: { tenantId, path: ancestor } },
+        create: { path: ancestor },
+        update: {},
+      });
+    }
+    return { path };
+  }
+
+  async renameFolder(fromRaw: string, toRaw: string): Promise<{ path: string }> {
+    const tenantId = requireTenantId();
+    const from = normalizeFolder(fromRaw);
+    const to = normalizeFolder(toRaw);
+    if (from === '') throw new BadRequestException('Cannot rename the library root');
+    if (to === '') throw new BadRequestException('Folder name is required');
+    if (from === to) return { path: to };
+    if (BUILTIN_CATEGORY_IDS.has(from)) {
+      throw new BadRequestException(`Cannot rename the "${from}" category`);
+    }
+    if (to === from || to.startsWith(`${from}/`)) {
+      throw new BadRequestException('A folder cannot be moved inside itself');
+    }
+    const sourceRow = await this.prisma.mediaFolder.findFirst({
+      where: { tenantId, path: from },
+      select: { id: true },
+    });
+    const sourceMedia = await this.prisma.media.findFirst({
+      where: {
+        tenantId,
+        OR: [{ folder: from }, { folder: { startsWith: `${from}/` } }],
+      },
+      select: { id: true },
+    });
+    if (!sourceRow && !sourceMedia) {
+      throw new NotFoundException('Folder not found');
+    }
+    const targetRow = await this.prisma.mediaFolder.findFirst({
+      where: { tenantId, path: to },
+      select: { id: true },
+    });
+    const targetMedia = await this.prisma.media.findFirst({
+      where: { tenantId, folder: to },
+      select: { id: true },
+    });
+    if (targetRow || targetMedia) {
+      throw new ConflictException(`Folder "${to}" already exists`);
+    }
+    // Re-point every distinct folder value under `from`, then the folder
+    // rows themselves. Sequential (not one transaction): a failure
+    // mid-way leaves the old path partly renamed, which the next rename
+    // can repair — and no file URL ever changes, so nothing breaks.
+    const affected = await this.prisma.media.findMany({
+      where: {
+        tenantId,
+        OR: [{ folder: from }, { folder: { startsWith: `${from}/` } }],
+      },
+      select: { folder: true },
+      distinct: ['folder'],
+    });
+    for (const row of affected) {
+      const next = `${to}${(row.folder as string).slice(from.length)}`;
+      await this.prisma.media.updateMany({
+        where: { tenantId, folder: row.folder },
+        data: { folder: next },
+      });
+    }
+    const folderRows = await this.prisma.mediaFolder.findMany({
+      where: {
+        tenantId,
+        OR: [{ path: from }, { path: { startsWith: `${from}/` } }],
+      },
+      select: { id: true, path: true },
+    });
+    for (const row of folderRows) {
+      const next = `${to}${(row.path as string).slice(from.length)}`;
+      await this.prisma.mediaFolder.upsert({
+        where: { tenantId_path: { tenantId, path: next } },
+        create: { path: next },
+        update: {},
+      });
+      await this.prisma.mediaFolder.delete({ where: { id: row.id } });
+    }
+    return { path: to };
+  }
+
+  async deleteFolder(rawPath: string): Promise<{ message: string }> {
+    const tenantId = requireTenantId();
+    const path = normalizeFolder(rawPath);
+    if (path === '') throw new BadRequestException('Cannot delete the library root');
+    if (BUILTIN_CATEGORY_IDS.has(path)) {
+      throw new BadRequestException(`Cannot delete the "${path}" category`);
+    }
+    const mediaInSubtree = await this.prisma.media.findFirst({
+      where: {
+        tenantId,
+        OR: [{ folder: path }, { folder: { startsWith: `${path}/` } }],
+      },
+      select: { id: true },
+    });
+    const subfolders = await this.prisma.mediaFolder.findFirst({
+      where: {
+        tenantId,
+        path: { startsWith: `${path}/` },
+      },
+      select: { id: true },
+    });
+    if (mediaInSubtree || subfolders) {
+      throw new ConflictException(
+        'Folder is not empty — move or delete its contents first',
+      );
+    }
+    const row = await this.prisma.mediaFolder.findFirst({
+      where: { tenantId, path },
+      select: { id: true },
+    });
+    if (!row) throw new NotFoundException('Folder not found');
+    await this.prisma.mediaFolder.delete({ where: { id: row.id } });
+    return { message: 'Folder deleted' };
+  }
+
+  async moveMedia(id: string, rawFolder: string) {
+    const tenantId = requireTenantId();
+    const folder = normalizeFolder(rawFolder);
+    const media = await this.prisma.media.findFirst({
+      where: { id, tenantId },
+      select: { id: true },
+    });
+    if (!media) throw new NotFoundException('Media not found');
+    return this.prisma.media.update({
+      where: { id },
+      data: { folder },
+    });
+  }
+
+  /**
+   * Rename a file's display name. The stored key and URL change with it
+   * (same folder, same extension — the extension always comes from the
+   * stored MIME type, never from the new name), so attached files are
+   * refused: products / storefront settings reference the old URL.
+   * Rename the display label via `updateMeta` (`alt`) instead, or
+   * detach first.
+   */
+  async renameMedia(id: string, rawName: string) {
+    const tenantId = requireTenantId();
+    const media = await this.prisma.media.findFirst({
+      where: { id, tenantId },
+      include: { _count: { select: { attachments: true } } },
+    });
+    if (!media) throw new NotFoundException('Media not found');
+    if (media._count.attachments > 0) {
+      throw new ConflictException(
+        'Media is attached — detach it before renaming, or change its display label instead',
+      );
+    }
+    const oldKey = (media as any).filename as string;
+    const oldBase = oldKey.split('/').pop() ?? '';
+    const ext = oldBase.includes('.')
+      ? oldBase.slice(oldBase.lastIndexOf('.'))
+      : '';
+    const name = (rawName ?? '').trim();
+    if (!name || name.includes('/') || name.includes('\\')) {
+      throw new BadRequestException('A file name cannot contain a path');
+    }
+    if (ext && !name.toLowerCase().endsWith(ext.toLowerCase())) {
+      throw new BadRequestException(`File name must keep its "${ext}" extension`);
+    }
+    const cleanBase = name
+      .replace(/[^a-zA-Z0-9_. -]/g, '')
+      .trim()
+      .slice(0, 100);
+    if (!cleanBase || cleanBase === oldBase) {
+      throw new BadRequestException('Enter a different file name');
+    }
+    const prefix = oldKey.includes('/')
+      ? oldKey.slice(0, oldKey.lastIndexOf('/') + 1)
+      : '';
+    const newKey = `${prefix}${cleanBase}`;
+    const newFilename = await this.storage.resolveFilename(newKey);
+    // New-form URLs (`/api/files?key=<url-encoded key>`) carry the key
+    // encoded, so a plain string replace of the raw key never matches —
+    // rebuild the delivery URL from the new key. Legacy URLs
+    // (`/uploads/<key>` or an R2 public URL) embed the raw key.
+    const newUrl = media.url.includes('/api/files?')
+      ? buildFileUrl(newFilename)
+      : media.url.replace(oldKey, newFilename);
+    if (!media.url.includes('/api/files?') && !media.url.includes(oldKey)) {
+      throw new BadRequestException('Could not rename this file');
+    }
+    await this.storage.renameObject(oldKey, newFilename);
+    return this.prisma.media.update({
+      where: { id },
+      data: { filename: newFilename, url: newUrl },
+    });
   }
 }

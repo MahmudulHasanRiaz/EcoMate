@@ -3,9 +3,10 @@
 import { useEffect, useState } from "react";
 import Script from "next/script";
 import { useStorefrontConfig } from "@/context/StorefrontConfigContext";
+import { hasPlanFeature } from "@/lib/api/storefront-config";
 import { useAuth } from "@/context/AuthContext";
-import { setPixelIds, setPixelIdentity, setTrackingConfig, setConsent, setTrackingConsent, isTrackingAllowed, trackingAuthHeaders } from "@/lib/tracking";
-import { getTrackingApiUrl, syncContext, captureMarketingSession } from "@/lib/tracking-client";
+import { setPixelIds, setPixelIdentity, setTrackingConfig, setConsent, setTrackingConsent, isTrackingAllowed, trackingAuthHeaders, setGa4MeasurementId, getGaSessionId } from "@/lib/tracking";
+import { getTrackingApiUrl, syncContext, captureMarketingSession, collectIdentifiers } from "@/lib/tracking-client";
 import { captureLandingAttribution } from "@/lib/attribution";
 import { stringifyForScript } from "@/lib/safe-json";
 
@@ -13,6 +14,7 @@ declare global {
   interface Window {
     gtag?: (...args: any[]) => void;
     dataLayer?: any[];
+    clarity?: (...args: any[]) => void;
   }
 }
 
@@ -23,7 +25,14 @@ export default function TrackingScripts() {
   // access token never leaves the server). `pixelId` is the pre-Step-3 singular
   // field, kept as a fallback so a storefront running against an older backend
   // response still initializes its one pixel.
-  const metaIds: string[] = config.meta.pixelEnabled
+  // Licence gates per integration: a configured pixel/script must not
+  // load when the tenant's plan does not include that platform.
+  const canMeta = hasPlanFeature(config, 'integration_meta');
+  const canTiktok = hasPlanFeature(config, 'integration_tiktok');
+  const canGa4 = hasPlanFeature(config, 'integration_ga4');
+  const canGoogleAds = hasPlanFeature(config, 'integration_google_ads');
+  const canClarity = hasPlanFeature(config, 'integration_clarity');
+  const metaIds: string[] = canMeta && config.meta.pixelEnabled
     ? config.meta.pixelIds?.length
       ? config.meta.pixelIds
       : config.meta.pixelId
@@ -32,10 +41,28 @@ export default function TrackingScripts() {
     : [];
   // Stable dependency key — the array identity changes on every render.
   const metaIdsKey = metaIds.join(',');
-  const tiktokCode = config.tiktok.pixelEnabled ? config.tiktok.pixelCode : "";
-  const gaMeasurementId = process.env.NEXT_PUBLIC_GA_MEASUREMENT_ID || '';
-  const gaAdsConversionId = process.env.NEXT_PUBLIC_GA_ADS_CONVERSION_ID || '';
-  const hasAny = !!(metaIds.length || tiktokCode || gaMeasurementId);
+  const tiktokCode = canTiktok && config.tiktok.pixelEnabled ? config.tiktok.pixelCode : "";
+  // GA4 + Microsoft Clarity are tenant-configured, entitlement-gated
+  // platforms resolved by the backend (/tracking/config): null there means
+  // hidden on this storefront. The NEXT_PUBLIC env id is only a fallback
+  // when that config request itself fails (legacy env installs).
+  const [platforms, setPlatforms] = useState<{
+    ga4: { measurementId: string } | null;
+    clarity: { projectId: string } | null;
+  } | null>(null);
+  const [platformsFailed, setPlatformsFailed] = useState(false);
+  const gaMeasurementId = !canGa4
+    ? ''
+    : platforms
+      ? platforms.ga4?.measurementId || ''
+      : platformsFailed
+        ? process.env.NEXT_PUBLIC_GA_MEASUREMENT_ID || ''
+        : '';
+  const clarityProjectId = canClarity ? platforms?.clarity?.projectId || '' : '';
+  const gaAdsConversionId = canGoogleAds
+    ? process.env.NEXT_PUBLIC_GA_ADS_CONVERSION_ID || ''
+    : '';
+  const hasAny = !!(metaIds.length || tiktokCode || gaMeasurementId || gaAdsConversionId || clarityProjectId);
   // Wave-2.1 — shopper external_id resolution state; gates the Meta pixel init
   // so the external_id is present at fbq('init') (no re-init, no next-load dep).
   // Wave-3 — fbLoginId rides along (CAPI mirror key, never in the pixel init).
@@ -47,6 +74,11 @@ export default function TrackingScripts() {
   // Wave-2.3 — whether /tracking/config has been resolved; all scripts stay
   // suppressed until we know tracking is allowed.
   const [consentChecked, setConsentChecked] = useState(false);
+  // Consent banner (Boss 2026-12-09): shown only when the tenant enabled
+  // it in Tracking settings (consentRequired) and the shopper has not
+  // decided yet. Default OFF tenant-side = never rendered.
+  const [consentRequired, setConsentRequired] = useState(false);
+  const [consentDecision, setConsentDecision] = useState<'granted' | 'revoked' | null>(null);
   // Bumped by window.__ecomateSetConsent so a later grant/revoke re-renders and
   // (un)mounts the scripts against the fresh module consent state.
   const [consentVersion, setConsentVersion] = useState(0);
@@ -65,10 +97,14 @@ export default function TrackingScripts() {
       signal: controller.signal,
     })
       .then((r) => r.json())
-      .then((d: { consentRequired?: boolean; advancedMatching?: boolean; externalIdEnabled?: boolean }) => {
+      .then((d: { consentRequired?: boolean; advancedMatching?: boolean; externalIdEnabled?: boolean; ga4?: { measurementId: string } | null; clarity?: { projectId: string } | null }) => {
+        if (!cancelled) {
+          setPlatforms({ ga4: d.ga4 ?? null, clarity: d.clarity ?? null });
+        }
         if (cancelled) return;
         const required = !!d.consentRequired;
         let granted = true;
+        let decision: 'granted' | 'revoked' | null = null;
         if (required) {
           let stored: string | null = null;
           try {
@@ -76,14 +112,18 @@ export default function TrackingScripts() {
           } catch {
             /* storage unavailable — treat as not granted */
           }
+          decision = stored === 'granted' || stored === 'revoked' ? stored : null;
           granted = stored === 'granted';
         }
+        setConsentRequired(required);
+        setConsentDecision(decision);
         setConsent(required, granted);
         setConsentChecked(true);
       })
       .catch(() => {
         // timeout / network / abort → no consent requirement, tracking allowed (safe default).
         if (!cancelled) {
+          setPlatformsFailed(true);
           setConsent(false, true);
           setConsentChecked(true);
         }
@@ -100,6 +140,7 @@ export default function TrackingScripts() {
   useEffect(() => {
     (window as any).__ecomateSetConsent = (granted: boolean) => {
       setTrackingConsent(granted);
+      setConsentDecision(granted ? 'granted' : 'revoked');
       setConsentVersion((v) => v + 1);
     };
     return () => {
@@ -107,24 +148,47 @@ export default function TrackingScripts() {
     };
   }, []);
 
+  // Arm GA4 in the tracking module once resolved (empty = hidden), and
+  // capture the GA4 session id into the tracking context so optional
+  // server-side GA4 events can join the browser session. Delayed so the
+  // gtag script has had a chance to set the session cookie.
+  useEffect(() => {
+    setGa4MeasurementId(gaMeasurementId);
+    if (!gaMeasurementId) return;
+    const timer = setTimeout(() => {
+      if (!isTrackingAllowed()) return;
+      const gaSessionId = getGaSessionId(gaMeasurementId);
+      if (!gaSessionId) return;
+      const identifiers = collectIdentifiers();
+      identifiers.google = { ...(identifiers.google ?? {}), gaSessionId };
+      syncContext({ identifiers });
+    }, 3000);
+    return () => clearTimeout(timer);
+  }, [gaMeasurementId]);
+
   useEffect(() => {
     setPixelIds(metaIds, tiktokCode);
     // Capture the session landing attribution on first app boot (first write
     // wins) so the landing page's utm/click-id/referrer survive to checkout.
     captureLandingAttribution();
     setTrackingConfig(config.meta.purchaseMode || 'instant', config.tiktok.purchaseMode || 'instant');
-    syncContext(); // begin tracking-context capture on mount (ctxId + identifiers + url + referrer)
-    captureMarketingSession(); // landing-session capture for marketing attribution (best-effort)
+    // No context/marketing send until the consent requirement is known
+    // and tracking is allowed; this effect re-runs when consent resolves
+    // or the shopper accepts (consentChecked/consentVersion deps below).
+    if (consentChecked && isTrackingAllowed()) {
+      syncContext(); // begin tracking-context capture (ctxId + identifiers + url + referrer)
+      captureMarketingSession(); // landing-session capture for marketing attribution (best-effort)
+    }
     // P1 fix: re-sync shortly after load so _fbp/_fbc created by fbevents.js
     // (lazyOnload) reach the context row — the mount-time sync races the pixel
     // script and would otherwise miss the cookies (empty fbp/fbc coverage).
     const resync = setTimeout(() => {
-      syncContext();
+      if (isTrackingAllowed()) syncContext();
     }, 3000);
     return () => clearTimeout(resync);
     // metaIdsKey is the stable identity of the pixel-id set (see above).
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [metaIdsKey, tiktokCode, config.meta.purchaseMode, config.tiktok.purchaseMode]);
+  }, [metaIdsKey, tiktokCode, config.meta.purchaseMode, config.tiktok.purchaseMode, consentChecked, consentVersion]);
 
   // Wave-2.1 — resolve the shopper's stable external_id for the Pixel. Endpoint
   // returns null when the flag is off or there is no linked CustomerProfile, so
@@ -134,6 +198,9 @@ export default function TrackingScripts() {
       setIdentity({ ready: true, externalId: null });
       return;
     }
+    // Identity resolution is tracking: wait until consent is known and
+    // allowed. Declined shoppers never trigger it (no scripts either).
+    if (!consentChecked || !isTrackingAllowed()) return;
     let cancelled = false;
     const controller = new AbortController();
     const timeout = setTimeout(() => controller.abort(), 2500);
@@ -159,7 +226,7 @@ export default function TrackingScripts() {
       clearTimeout(timeout);
       controller.abort();
     };
-  }, [user]);
+  }, [user, consentChecked, consentVersion]);
 
   // Wave-2.1 — once the pixel id and identity are both known, arm the data-driven
   // Meta init. Meta events buffer in initMetaPixel until this runs (init-first).
@@ -178,7 +245,13 @@ export default function TrackingScripts() {
   // Wave-2.3 — consent/opt-out: until /tracking/config resolves (or on revoke /
   // opt-out) suppress ALL tracking tags; nothing must load for a non-consenting
   // shopper. `consentVersion` re-evaluates this on later global consent flips.
-  if (!consentChecked || !isTrackingAllowed()) return null;
+  // While undecided, the banner is the only thing rendered.
+  if (!consentChecked || !isTrackingAllowed()) {
+    if (consentChecked && consentRequired && consentDecision === null) {
+      return <ConsentBanner onDecision={(granted) => (window as any).__ecomateSetConsent?.(granted)} />;
+    }
+    return null;
+  }
 
   return (
     <>
@@ -188,9 +261,10 @@ export default function TrackingScripts() {
           (function() {
             const metaIds = ${stringifyForScript(metaIds)};
             const tiktokCode = ${stringifyForScript(tiktokCode)};
-            const gaId = ${stringifyForScript(gaMeasurementId)};
+            const gaId = ${stringifyForScript(gaMeasurementId || gaAdsConversionId)};
+            const clarityId = ${stringifyForScript(clarityProjectId)};
 
-            // মেটা পিক্সেল — one fbq install serves every enabled pixel; each id is
+            // Meta Pixel — one fbq install serves every enabled pixel; each id is
             // registered by initMetaPixel() once identity is resolved.
             if (metaIds.length && !window.fbq) {
               !function(f,b,e,v,n,t,s)
@@ -205,7 +279,7 @@ export default function TrackingScripts() {
               // identity is resolved so the external_id is present at init.
             }
 
-            // টিকটক পিক্সেল
+            // TikTok Pixel
             if (tiktokCode && !window.ttq) {
               !function(w,d,t){
                 w.TiktokAnalyticsObject=t;
@@ -231,8 +305,17 @@ export default function TrackingScripts() {
               window.dataLayer = window.dataLayer || [];
               window.gtag = function(){window.dataLayer.push(arguments);};
               window.gtag('js', new Date());
+              // Consent Mode: this script only renders when tracking is
+              // allowed (consent granted or not required), so the default
+              // state declared to Google is granted.
+              window.gtag('consent', 'default', {
+                ad_storage: 'granted',
+                analytics_storage: 'granted',
+                ad_user_data: 'granted',
+                ad_personalization: 'granted',
+              });
               window.gtag('config', gaId, { send_page_view: true });
-              ${gaAdsConversionId ? `window.gtag('config', ${stringifyForScript(gaAdsConversionId)});` : ''}
+              ${gaMeasurementId && gaAdsConversionId ? `window.gtag('config', ${stringifyForScript(gaAdsConversionId)});` : ''}
 
               var s = document.createElement('script');
               s.async = true;
@@ -241,11 +324,26 @@ export default function TrackingScripts() {
               a.parentNode.insertBefore(s, a);
             }
 
+            // Microsoft Clarity (browser-only heatmaps/session replay).
+            // Official async snippet; consentv2 granted because this script
+            // only renders when tracking is allowed (see gtag consent above).
+            if (clarityId && !window.clarity) {
+              (function(c,l,a,r,i,t,y){
+                c[a]=c[a]||function(){(c[a].q=c[a].q||[]).push(arguments)};
+                t=l.createElement(r);t.async=1;t.src="https://www.clarity.ms/tag/"+i;
+                y=l.getElementsByTagName(r)[0];y.parentNode.insertBefore(t,y);
+              })(window, document, "clarity", "script", clarityId);
+              window.clarity('consentv2', {
+                ad_Storage: 'granted',
+                analytics_Storage: 'granted',
+              });
+            }
+
             // Wave-2.1 — data-driven Meta init (external_id resolved by TrackingScripts)
             if (window.__TRACKING_INIT_READY && window.__initMetaPixel) {
               window.__initMetaPixel();
             }
-            // আমাদের তৈরি কিউ ফ্লাশ করো
+            // Flush our queued events
             if (window.__flushTrackingQueue) {
               window.__flushTrackingQueue();
             }
@@ -253,5 +351,49 @@ export default function TrackingScripts() {
         `}}
       />
     </>
+  );
+}
+
+/**
+ * Minimal consent banner. English only (one language per surface),
+ * tenant-theme-aware via the storefront brand CSS variables, compact
+ * bottom card. Accept loads the tracking scripts; Decline keeps every
+ * script and beacon blocked. The decision persists in localStorage
+ * (`ecomate_tracking_consent`) so it is asked once.
+ */
+function ConsentBanner({ onDecision }: { onDecision: (granted: boolean) => void }) {
+  return (
+    <div
+      role="region"
+      aria-label="Cookie consent"
+      className="fixed inset-x-3 bottom-3 z-[99998] mx-auto max-w-md rounded-lg border p-3 shadow-lg sm:inset-x-auto sm:right-4 sm:mx-0"
+      style={{
+        backgroundColor: 'var(--color-brand-bg, #ffffff)',
+        color: 'var(--color-brand-dark, #0a0a0a)',
+        borderColor: 'var(--color-brand-border, #e5e7eb)',
+      }}
+    >
+      <p className="text-sm">
+        We use cookies to measure visits and improve your shopping experience.
+      </p>
+      <div className="mt-2 flex gap-2">
+        <button
+          type="button"
+          onClick={() => onDecision(true)}
+          className="rounded-md px-3 py-1.5 text-sm font-medium text-white"
+          style={{ backgroundColor: 'var(--color-brand-blue, #1446cb)' }}
+        >
+          Accept
+        </button>
+        <button
+          type="button"
+          onClick={() => onDecision(false)}
+          className="rounded-md border px-3 py-1.5 text-sm font-medium"
+          style={{ borderColor: 'var(--color-brand-border, #e5e7eb)' }}
+        >
+          Decline
+        </button>
+      </div>
+    </div>
   );
 }

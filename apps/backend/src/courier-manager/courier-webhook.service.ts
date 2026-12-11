@@ -1,7 +1,12 @@
+import { tenantCompound } from '../tenancy/tenant-context';
 import { Injectable, Logger, Inject, forwardRef, BadRequestException, NotFoundException, Optional } from '@nestjs/common';
 import { PrismaService } from '../prisma/prisma.service';
 import { Prisma } from '@prisma/client';
 import { OrdersService } from '../orders/orders.service';
+import {
+  recognitionPatchFromTimeline,
+  refreshOrderRecognition,
+} from '../orders/recognition-dates';
 import { CourierManagerService } from './courier-manager.service';
 import { CancelReturnStockService } from '../stock/cancel-return-stock.service';
 import { CodMismatchService } from '../cod-mismatch/cod-mismatch.service';
@@ -16,7 +21,7 @@ const ORDER_TRANSITIONS: Record<string, string[]> = {
   'Payment Verifying': ['Confirmed', 'Hold', 'Cancelled'],
   'Hold': ['Pending', 'Confirmed', 'Cancelled'],
   'Confirmed': ['Packed', 'Packing Hold', 'Cancelled'],
-  'Packed': ['Shipping', 'Packing Hold'],
+  'Packed': ['Shipping', 'Packing Hold', 'Cancelled'],
   'Packing Hold': ['Packed', 'Cancelled'],
   // Task A (owner-locked): Shipping → Return Pending is DIRECT (a parcel can
   // turn back without ever delivering). The previous map forced the fallback
@@ -576,7 +581,7 @@ export class CourierWebhookService {
     // Address change → merge into the order-owned shippingAddress snapshot.
     const addressKey = changed.find((k) => ['cus_address', 'recipient_address', 'address'].includes(k));
     if (addressKey && values[addressKey] != null) {
-      const full = await this.prisma.order.findUnique({ where: { id: (order as any).id } });
+      const full = await this.prisma.order.findFirst({ where: { id: (order as any).id } });
       const existingAddr = (full as any)?.shippingAddress;
       const base =
         typeof existingAddr === 'object' && existingAddr !== null ? existingAddr : {};
@@ -1023,7 +1028,7 @@ export class CourierWebhookService {
       select: { orderId: true },
     });
     if (dispatch?.orderId) {
-      const viaDispatch = await this.prisma.order.findUnique({
+      const viaDispatch = await this.prisma.order.findFirst({
         where: { id: dispatch.orderId },
       });
       if (viaDispatch && !viaDispatch.trashedAt) return viaDispatch;
@@ -1219,9 +1224,9 @@ export class CourierWebhookService {
     // asymmetry is deliberate and deterministic.
     const existing =
       typeof this.prisma.dispatch.findUnique === 'function'
-        ? await this.prisma.dispatch.findUnique({
+        ? await this.prisma.dispatch.findFirst({
             where: {
-              courier_consignmentId: { courier: courier as any, consignmentId },
+               courier: courier as any, consignmentId ,
             },
             select: { status: true },
           })
@@ -1232,9 +1237,9 @@ export class CourierWebhookService {
       (status === 'DELIVERED' || status === 'PARTIAL');
     const effectiveStatus = returnSticky ? (existing!.status as string) : status;
     await this.prisma.dispatch.upsert({
-      where: {
-        courier_consignmentId: { courier: courier as any, consignmentId },
-      },
+      where: { tenantId_courier_consignmentId: tenantCompound({
+         courier: courier as any, consignmentId ,
+       }) },
       update: {
         status: effectiveStatus as any,
         trackingCode,
@@ -1269,10 +1274,24 @@ export class CourierWebhookService {
       });
     }
     if (effectiveStatus === 'DELIVERED') {
-      await this.prisma.dispatch.updateMany({
+      const stamped = await this.prisma.dispatch.updateMany({
         where: { courier: courier as any, consignmentId, deliveredAt: null },
         data: { deliveredAt: new Date() },
       });
+      // Chunk 1, Piece A: a fresh deliveredAt stamp creates/updates the
+      // dispatch fallback — re-derive the order's recognition columns.
+      // The order advancement itself runs through updateStatus
+      // (tryAdvanceOrderStatus) in the callers and stamps the timeline
+      // path; this covers orders the advancement could not move
+      // (open-Return guard, Partial lock, flow-index guard). Not in the
+      // callers' transaction: upsertDispatch is itself a sequence of
+      // standalone statements (pre-existing).
+      if (stamped.count > 0 && orderId) {
+        const webhookOrderId: string = orderId;
+        await this.prisma.$transaction((tx) =>
+          refreshOrderRecognition(tx, webhookOrderId),
+        );
+      }
     }
   }
 
@@ -1281,7 +1300,7 @@ export class CourierWebhookService {
     targetName: string,
     opts?: { confirmedPartial?: boolean; courier?: string },
   ) {
-    const order = await this.prisma.order.findUnique({
+    const order = await this.prisma.order.findFirst({
       where: { id: orderId },
       include: { status: true },
     });
@@ -1364,7 +1383,7 @@ export class CourierWebhookService {
     if (currentIdx < 0 || targetIdx < 0) return;
     if (currentIdx >= targetIdx) return;
 
-    const targetStatus = await this.prisma.orderStatus.findUnique({
+    const targetStatus = await this.prisma.orderStatus.findFirst({
       where: { name: targetName },
     });
     if (!targetStatus) return;
@@ -1405,12 +1424,12 @@ export class CourierWebhookService {
 
     const path = this.findTransitionPath(order.status.name, targetName);
     for (const step of path) {
-      const current = await this.prisma.order.findUnique({
+      const current = await this.prisma.order.findFirst({
         where: { id: orderId },
         include: { status: true },
       });
       if (!current || current.status.name === targetName) break;
-      const stepStatus = await this.prisma.orderStatus.findUnique({
+      const stepStatus = await this.prisma.orderStatus.findFirst({
         where: { name: step },
       });
       if (!stepStatus) continue;
@@ -1505,7 +1524,19 @@ export class CourierWebhookService {
     ];
     await this.prisma.order.update({
       where: { id: orderId },
-      data: { timeline: timeline as Prisma.InputJsonValue },
+      data: {
+        timeline: timeline as Prisma.InputJsonValue,
+        // Chunk 1, Piece A: most entries here carry courier-code statuses
+        // ('DELIVERED', 'PICKED_UP', ...) that the contract does NOT match
+        // (it matches canonical 'Delivered' only) — the patch is {} for
+        // them. The exceptions are the canonical-name notes: the
+        // ignored-Delivered-signal note (status = current status name,
+        // which CAN be 'Delivered') and 'Return Pending'/'Partial'. The
+        // patch stamps from the full array in the same statement, so an
+        // ignored signal on an already-Delivered order moves revenueDate
+        // exactly as the JS contract reads it.
+        ...recognitionPatchFromTimeline(timeline),
+      },
     });
   }
 
@@ -1714,7 +1745,7 @@ export class CourierWebhookService {
       select: { orderId: true },
     });
     if (dispatch?.orderId) {
-      const viaDispatch = await this.prisma.order.findUnique({
+      const viaDispatch = await this.prisma.order.findFirst({
         where: { id: dispatch.orderId },
       });
       if (viaDispatch && !viaDispatch.trashedAt) return viaDispatch;
@@ -2204,7 +2235,7 @@ export class CourierWebhookService {
       select: { orderId: true },
     });
     if (dispatch?.orderId) {
-      const viaDispatch = await this.prisma.order.findUnique({
+      const viaDispatch = await this.prisma.order.findFirst({
         where: { id: dispatch.orderId },
       });
       if (viaDispatch && !viaDispatch.trashedAt) return viaDispatch;

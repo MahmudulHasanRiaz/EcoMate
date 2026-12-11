@@ -38,9 +38,10 @@ export class CmsPagesService implements OnModuleInit {
    * behind the demo-import path (prisma/seed.ts, SEED_DUMMY_DATA=true),
    * which never creates CmsPage rows.
    */
-  async ensureTemplatePages() {
+  async ensureTemplatePages(): Promise<number> {
+    let created = 0;
     for (const def of templatePages) {
-      const existing = await this.prisma.cmsPage.findUnique({
+      const existing = await this.prisma.cmsPage.findFirst({
         where: { slug: def.slug },
       });
       if (existing) continue;
@@ -57,11 +58,13 @@ export class CmsPagesService implements OnModuleInit {
             config,
           },
         });
+        created++;
         this.logger.log(`Created system page "${def.slug}"`);
       } catch (e) {
         this.logger.warn(`Failed to create system page "${def.slug}": ${e}`);
       }
     }
+    return created;
   }
 
   private async migrateTemplateConfig(def: {
@@ -106,6 +109,19 @@ export class CmsPagesService implements OnModuleInit {
     });
   }
 
+  /**
+   * Public active pages for the sitemap. Decoupled from the footer:
+   * footer membership is owned by the footer builder config, while the
+   * sitemap lists every active content page regardless of footer use.
+   */
+  async findActivePublic() {
+    return this.prisma.cmsPage.findMany({
+      where: { isActive: true },
+      orderBy: [{ sortOrder: 'asc' }, { title: 'asc' }],
+      select: { id: true, slug: true, title: true, type: true, updatedAt: true },
+    });
+  }
+
   async findActiveForFooter() {
     return this.prisma.cmsPage.findMany({
       where: { isActive: true, showInFooter: true },
@@ -117,13 +133,13 @@ export class CmsPagesService implements OnModuleInit {
   }
 
   async findOne(id: string) {
-    const page = await this.prisma.cmsPage.findUnique({ where: { id } });
+    const page = await this.prisma.cmsPage.findFirst({ where: { id } });
     if (!page) throw new NotFoundException('Page not found');
     return page;
   }
 
   async findBySlug(slug: string) {
-    const page = await this.prisma.cmsPage.findUnique({ where: { slug } });
+    const page = await this.prisma.cmsPage.findFirst({ where: { slug } });
     if (!page) throw new NotFoundException('Page not found');
     if (!page.isActive) throw new NotFoundException('Page is not active');
     // Public read path ONLY: embedded <img> tags pointing at original
@@ -187,7 +203,7 @@ export class CmsPagesService implements OnModuleInit {
   }
 
   async create(dto: CreateCmsPageDto) {
-    const existing = await this.prisma.cmsPage.findUnique({
+    const existing = await this.prisma.cmsPage.findFirst({
       where: { slug: dto.slug },
     });
     if (existing) throw new ConflictException('Slug already exists');
@@ -195,11 +211,11 @@ export class CmsPagesService implements OnModuleInit {
   }
 
   async update(id: string, dto: UpdateCmsPageDto) {
-    const page = await this.prisma.cmsPage.findUnique({ where: { id } });
+    const page = await this.prisma.cmsPage.findFirst({ where: { id } });
     if (!page) throw new NotFoundException('Page not found');
 
     if (dto.slug && dto.slug !== page.slug) {
-      const exist = await this.prisma.cmsPage.findUnique({
+      const exist = await this.prisma.cmsPage.findFirst({
         where: { slug: dto.slug },
       });
       if (exist) throw new ConflictException('Slug already exists');
@@ -212,7 +228,7 @@ export class CmsPagesService implements OnModuleInit {
   }
 
   async remove(id: string) {
-    const page = await this.prisma.cmsPage.findUnique({ where: { id } });
+    const page = await this.prisma.cmsPage.findFirst({ where: { id } });
     if (!page) throw new NotFoundException('Page not found');
     await this.prisma.cmsPage.delete({ where: { id } });
     return { message: 'Page deleted' };

@@ -76,7 +76,7 @@ function StatefulTodayState() {
 
 async function selectEmployee(screen: any) {
   await screen.getByRole('combobox').click()
-  await screen.getByRole('option', { name: /EMP-001 · John Doe/i }).click()
+  await screen.getByRole('button', { name: /EMP-001 · John Doe/i }).click()
 }
 
 describe('TodayState', () => {
@@ -177,7 +177,7 @@ describe('TodayState', () => {
     const { getByRole, getByText } = await wrap(<StatefulTodayState />)
 
     await getByRole('combobox').click()
-    await getByRole('option', { name: /EMP-002 · Jane Roe/i }).click()
+    await getByRole('button', { name: /EMP-002 · Jane Roe/i }).click()
 
     await expect.element(getByText('Machine attendance')).toBeInTheDocument()
   })

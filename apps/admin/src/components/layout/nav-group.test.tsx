@@ -17,7 +17,6 @@ vi.mock('@tanstack/react-router', () => ({
 
 vi.mock('@/components/ui/sidebar', () => ({
   SidebarGroup: ({ children, ...props }: any) => <div {...props}>{children}</div>,
-  SidebarGroupLabel: ({ children, ...props }: any) => <div {...props}>{children}</div>,
   SidebarMenu: ({ children, ...props }: any) => <ul {...props}>{children}</ul>,
   SidebarMenuButton: ({ children, isActive, tooltip, asChild, ...props }: any) => (
     <button {...props}>{children}</button>
@@ -31,7 +30,7 @@ vi.mock('@/components/ui/sidebar', () => ({
   useSidebar: () => ({ state: 'expanded', isMobile: false, setOpenMobile }),
 }))
 
-import { NavGroup } from './nav-group'
+import { NavGroup, sidebarRevealDelta } from './nav-group'
 
 const ITEMS: NavItem[] = [
   { title: 'Dashboard', url: '/op/overview' },
@@ -88,7 +87,7 @@ describe('NavGroup smart accordion', () => {
     await expect.element(trigger(screen, 'Settings')).toHaveAttribute('aria-expanded', 'false')
   })
 
-  it('opening one group closes the previously open one (accordion)', async () => {
+  it('opening one group never closes the group holding the current route (spec §4)', async () => {
     hrefState.href = '/op/orders'
     const screen = await render(<NavGroup title="" items={ITEMS} />)
 
@@ -96,10 +95,26 @@ describe('NavGroup smart accordion', () => {
 
     await userEvent.click(trigger(screen, 'Products'))
 
+    // Products opens AND Orders — the page the user is on — stays open.
     await expect.element(trigger(screen, 'Products')).toHaveAttribute('aria-expanded', 'true')
-    await expect.element(trigger(screen, 'Orders')).toHaveAttribute('aria-expanded', 'false')
-    await expect.element(trigger(screen, 'Settings')).toHaveAttribute('aria-expanded', 'false')
+    await expect.element(trigger(screen, 'Orders')).toHaveAttribute('aria-expanded', 'true')
     await expect.element(screen.getByRole('link', { name: 'All Products' })).toBeVisible()
+    await expect.element(screen.getByRole('link', { name: 'All Orders' })).toBeVisible()
+  })
+
+  it('accordion still applies among manually opened groups, never the active one', async () => {
+    hrefState.href = '/op/orders'
+    const screen = await render(<NavGroup title="" items={ITEMS} />)
+    await expect.element(trigger(screen, 'Orders')).toHaveAttribute('aria-expanded', 'true')
+
+    await userEvent.click(trigger(screen, 'Products'))
+    await expect.element(trigger(screen, 'Products')).toHaveAttribute('aria-expanded', 'true')
+
+    await userEvent.click(trigger(screen, 'Settings'))
+    // Hand-opened Products collapses; the active Orders group stays open.
+    await expect.element(trigger(screen, 'Settings')).toHaveAttribute('aria-expanded', 'true')
+    await expect.element(trigger(screen, 'Products')).toHaveAttribute('aria-expanded', 'false')
+    await expect.element(trigger(screen, 'Orders')).toHaveAttribute('aria-expanded', 'true')
   })
 
   it('clicking the open group closes it manually', async () => {
@@ -108,6 +123,19 @@ describe('NavGroup smart accordion', () => {
 
     await userEvent.click(trigger(screen, 'Orders'))
 
+    await expect.element(trigger(screen, 'Orders')).toHaveAttribute('aria-expanded', 'false')
+  })
+
+  it('a manually closed active group stays closed when another group opens', async () => {
+    hrefState.href = '/op/orders'
+    const screen = await render(<NavGroup title="" items={ITEMS} />)
+
+    await userEvent.click(trigger(screen, 'Orders'))
+    await expect.element(trigger(screen, 'Orders')).toHaveAttribute('aria-expanded', 'false')
+
+    await userEvent.click(trigger(screen, 'Products'))
+    await expect.element(trigger(screen, 'Products')).toHaveAttribute('aria-expanded', 'true')
+    // The manual close of the active group is respected — not re-opened.
     await expect.element(trigger(screen, 'Orders')).toHaveAttribute('aria-expanded', 'false')
   })
 
@@ -151,5 +179,113 @@ describe('NavGroup smart accordion', () => {
 
     await expect.element(trigger(screen, 'Orders')).toHaveAttribute('aria-expanded', 'true')
     await expect.element(trigger(screen, 'Products')).toHaveAttribute('aria-expanded', 'false')
+  })
+})
+
+describe('NavGroup expand indicator (+/- only)', () => {
+  beforeEach(() => {
+    vi.clearAllMocks()
+    hrefState.href = '/op/overview'
+  })
+
+  it('shows plus on closed groups and minus on the open group, never a chevron', async () => {
+    hrefState.href = '/op/orders'
+    const screen = await render(<NavGroup title="" items={ITEMS} />)
+
+    const toggles = screen.container.querySelectorAll('[data-expand-toggle]')
+    expect(toggles).toHaveLength(3)
+    expect(screen.container.querySelectorAll('[data-expand-toggle="minus"]')).toHaveLength(1)
+    expect(screen.container.querySelectorAll('[data-expand-toggle="plus"]')).toHaveLength(2)
+    // The open (Orders) trigger carries the minus.
+    expect(
+      trigger(screen, 'Orders').element().querySelector('[data-expand-toggle="minus"]'),
+    ).not.toBeNull()
+  })
+
+  it('flips plus to minus when a group is opened', async () => {
+    const screen = await render(<NavGroup title="" items={ITEMS} />)
+    expect(screen.container.querySelectorAll('[data-expand-toggle="minus"]')).toHaveLength(0)
+
+    await userEvent.click(trigger(screen, 'Products'))
+
+    await expect.element(trigger(screen, 'Products')).toHaveAttribute('aria-expanded', 'true')
+    expect(
+      trigger(screen, 'Products').element().querySelector('[data-expand-toggle="minus"]'),
+    ).not.toBeNull()
+  })
+
+  it('separates sections with dividers only — names are aria-labels, never visual labels', async () => {
+    const items: NavItem[] = [
+      { title: 'Dashboard', url: '/op/overview' },
+      { title: 'Orders', url: '/op/orders', section: 'Sell' },
+      { title: 'Payments', url: '/op/payments', section: 'Money' },
+    ]
+    const screen = await render(<NavGroup title="" items={items} />)
+    // No visual group-name text anywhere.
+    expect(screen.container.textContent).not.toContain('Sell')
+    expect(screen.container.textContent).not.toContain('Money')
+    // One divider per section boundary after the first block.
+    expect(
+      screen.container.querySelectorAll('[data-sidebar-group-divider]'),
+    ).toHaveLength(2)
+    // Screen readers still get the group names.
+    expect(
+      screen.container.querySelector('ul[aria-label="Sell"]'),
+    ).not.toBeNull()
+    expect(
+      screen.container.querySelector('ul[aria-label="Money"]'),
+    ).not.toBeNull()
+  })
+})
+
+describe('NavGroup link routing (basepath)', () => {
+  beforeEach(() => {
+    vi.clearAllMocks()
+    hrefState.href = '/inbox'
+  })
+
+  it('renders every Unified Inbox sidebar route as an internal router link, never a raw external anchor', async () => {
+    const items: NavItem[] = [
+      { title: 'Inbox', url: '/inbox' },
+      { title: 'Channels', url: '/inbox/channels', section: 'Setup' },
+      { title: 'Saved Replies', url: '/inbox/saved-replies', section: 'Setup' },
+      { title: 'Auto Replies', url: '/inbox/auto-replies', section: 'Setup' },
+      { title: 'Performance', url: '/inbox/performance', section: 'Insights' },
+    ]
+    const screen = await render(<NavGroup title="" items={items} />)
+
+    for (const item of items) {
+      const link = screen.getByRole('link', { name: item.title, exact: true }).element()
+      expect(link.getAttribute('href')).toBe(item.url)
+      // External rendering opens a new tab and bypasses the router
+      // basepath (/admin) — that is what 404'd /inbox/channels live.
+      expect(link.getAttribute('target')).toBeNull()
+      expect(link.getAttribute('rel')).toBeNull()
+    }
+  })
+
+  it('keeps absolute URLs (POS Terminal) external in a new tab', async () => {
+    const items: NavItem[] = [
+      { title: 'POS Terminal', url: 'https://pos.example.com/pos' },
+    ]
+    const screen = await render(<NavGroup title="" items={items} />)
+
+    const link = screen.getByRole('link', { name: 'POS Terminal', exact: true }).element()
+    expect(link.getAttribute('href')).toBe('https://pos.example.com/pos')
+    expect(link.getAttribute('target')).toBe('_blank')
+    expect(link.getAttribute('rel')).toContain('noopener')
+  })
+})
+
+describe('sidebarRevealDelta', () => {
+  const scroller = { top: 100, bottom: 600 }
+  it('is 0 when the expanded group already fits', () => {
+    expect(sidebarRevealDelta(scroller, { top: 200, bottom: 500 })).toBe(0)
+  })
+  it('scrolls exactly the below-fold overflow', () => {
+    expect(sidebarRevealDelta(scroller, { top: 400, bottom: 720 })).toBe(120)
+  })
+  it('caps at the trigger offset for a group taller than the container', () => {
+    expect(sidebarRevealDelta(scroller, { top: 300, bottom: 1200 })).toBe(200)
   })
 })

@@ -4,14 +4,12 @@ import {
   type ColumnDef,
   type PaginationState,
   type SortingState,
-  type VisibilityState,
+  type ColumnVisibilityState,
   flexRender,
-  getCoreRowModel,
-  getFilteredRowModel,
-  getSortedRowModel,
-  useReactTable,
+  useTable,
 } from '@tanstack/react-table'
-import { Trash2, Eye, ExternalLink, RefreshCw, ChevronDown, Loader2, CheckCircle2, Link2 } from 'lucide-react'
+import { Trash2, Eye, ExternalLink, RefreshCw, ChevronDown, CheckCircle2, Link2 } from 'lucide-react'
+import { EcoMateLoader } from '@/assets/ecomate-loader'
 import { cn } from '@/lib/utils'
 import { extractOrderScanCode } from '@/lib/order-display'
 import { useAuthStore } from '@/stores/auth-store'
@@ -41,7 +39,7 @@ import {
   DropdownMenuShortcut,
   DropdownMenuTrigger,
 } from '@/components/ui/dropdown-menu'
-import { DataTablePagination } from '@/components/data-table'
+import { DataTablePagination, adminTableFeatures, type AdminTableFeatures } from '@/components/data-table'
 import { DataTableBulkActions } from '@/components/data-table/bulk-actions'
 import { DataTableViewOptions } from '@/components/data-table/view-options'
 import { type DispatchResponse } from './api'
@@ -180,9 +178,9 @@ export function DispatchTable({
 }: DispatchTableProps) {
   const [rowSelection, setRowSelection] = useState({})
   const [sorting, setSorting] = useState<SortingState>([])
-  const [columnVisibility, setColumnVisibility] = useState<VisibilityState>({})
+  const [columnVisibility, setColumnVisibility] = useState<ColumnVisibilityState>({})
 
-  const columns: ColumnDef<DispatchResponse>[] = [
+  const columns: ColumnDef<AdminTableFeatures, DispatchResponse>[] = [
     {
       id: 'select',
       header: ({ table }) => (
@@ -342,7 +340,7 @@ export function DispatchTable({
                   onClick={() => onConfirmPanelCancel(dispatch.id)}
                 >
                   {confirmingId === dispatch.id ? (
-                    <Loader2 className='mr-1 h-3 w-3 animate-spin' />
+                    <EcoMateLoader size='sm' className='mr-1' />
                   ) : (
                     <CheckCircle2 className='mr-1 h-3 w-3' />
                   )}
@@ -458,7 +456,8 @@ export function DispatchTable({
 
   const pageCount = Math.ceil(total / pagination.pageSize)
 
-  const table = useReactTable({
+  const table = useTable({
+    features: adminTableFeatures,
     data,
     columns,
     pageCount,
@@ -476,9 +475,6 @@ export function DispatchTable({
         onPaginationChange(updater)
       }
     },
-    getCoreRowModel: getCoreRowModel(),
-    getFilteredRowModel: getFilteredRowModel(),
-    getSortedRowModel: getSortedRowModel(),
   })
 
   return (

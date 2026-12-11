@@ -25,7 +25,6 @@ function estimateCsvRows(content: string): number {
 }
 
 @Controller('import')
-@RequiresFeature('admin_import')
 export class ImportController {
   constructor(
     private readonly importService: ImportService,
@@ -44,6 +43,7 @@ export class ImportController {
   }
 
   @Post('products')
+  @RequiresFeature('admin_import_products')
   @Permissions('run_import')
   async importProducts(
     @Req() req: fastify.FastifyRequest,
@@ -113,6 +113,7 @@ export class ImportController {
   }
 
   @Post('orders')
+  @RequiresFeature('admin_order_import')
   @Permissions('run_import')
   async importOrders(@Req() req: fastify.FastifyRequest) {
     const file = await req.file();

@@ -5,17 +5,18 @@ import {
   CheckCircle2,
   Clock,
   Coffee,
-  Loader2,
   LogIn,
   LogOut,
   Sparkles,
   Timer,
 } from 'lucide-react'
+import { EcoMateLoader } from '@/assets/ecomate-loader'
 import { createPortal } from 'react-dom'
 import { useAuthStore } from '@/stores/auth-store'
 import { Button } from '@/components/ui/button'
 import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover'
 import { cn } from '@/lib/utils'
+import { useHeaderSlot } from '@/components/layout/use-header-slot'
 import {
   formatDuration,
   formatTime,
@@ -102,30 +103,12 @@ function useDhakaClock() {
   }).format(now)
 }
 
-function useHeaderSlot(): HTMLElement | null {
-  const [slot, setSlot] = useState<HTMLElement | null>(null)
-  useEffect(() => {
-    // The <Header> that owns the placeholder mounts with the current route, so
-    // the lookup has to re-run after every navigation — not just on mount.
-    const id = setInterval(() => {
-      setSlot((prev) => {
-        if (prev?.isConnected) return prev
-        return document.querySelector<HTMLElement>('[data-attendance-clock-slot]')
-      })
-    }, 250)
-    return () => clearInterval(id)
-  }, [])
-  return slot
-}
-
 function ClockBody() {
-  const accessToken = useAuthStore((s) => s.auth.accessToken)
-
   // Gate on the employee link alone, NOT on `permissions`: a staff member with
   // no access preset legitimately has an empty permission list, yet is exactly
   // who this widget exists for. The /hr/my endpoints are role-guarded
   // server-side, and a 404 from the profile probe means "not an employee".
-  const signedIn = !!accessToken
+  const signedIn = useAuthStore((s) => s.auth.isSignedIn)
   const profile = useMyHrProfileQuery(signedIn)
   const isEmployee = profile.data !== null && profile.isSuccess
 
@@ -152,23 +135,24 @@ function ClockBody() {
       <PopoverTrigger asChild>
         <button
           type='button'
-          aria-label='Attendance clock'
+          aria-label={`Attendance: ${STATE_LABEL[state]}`}
+          title={`Attendance: ${STATE_LABEL[state]}`}
           className={cn(
-            'group inline-flex h-8 shrink-0 items-center gap-1.5 sm:gap-2 rounded-md px-2 text-xs',
+            'group inline-flex h-8 shrink-0 items-center gap-1.5 rounded-md px-1.5 text-xs min-[420px]:gap-2 min-[420px]:px-2',
             'border border-transparent transition-all duration-150',
             'hover:bg-accent/80 active:scale-[0.98] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/50'
           )}
         >
-          <div className='flex items-center gap-1 text-[11px] font-medium tabular-nums text-muted-foreground group-hover:text-foreground transition-colors'>
+          <div className='hidden items-center gap-1 text-[11px] font-medium tabular-nums text-muted-foreground transition-colors group-hover:text-foreground min-[420px]:flex'>
             <Clock className='size-3 shrink-0 text-muted-foreground/70' />
             <span>{clock}</span>
           </div>
 
-          <span className='h-3 w-px bg-border/60' />
+          <span className='hidden h-3 w-px bg-border/60 min-[420px]:block' />
 
           <span
             className={cn(
-              'inline-flex items-center gap-1.5 rounded-full px-2 py-0.5 text-[11px] font-semibold border transition-colors shadow-2xs',
+              'inline-flex items-center gap-1.5 rounded-full px-1.5 py-0.5 text-[11px] font-semibold border transition-colors shadow-2xs min-[360px]:px-2',
               STATE_TONE[state]
             )}
           >
@@ -185,7 +169,7 @@ function ClockBody() {
             ) : (
               <span className={cn('size-1.5 rounded-full', STATE_DOT[state])} />
             )}
-            {STATE_LABEL[state]}
+            <span className='hidden min-[360px]:inline'>{STATE_LABEL[state]}</span>
           </span>
         </button>
       </PopoverTrigger>
@@ -193,7 +177,8 @@ function ClockBody() {
       <PopoverContent
         align='end'
         sideOffset={6}
-        className='w-80 sm:w-[360px] p-0 overflow-hidden rounded-2xl border border-border/80 shadow-2xl backdrop-blur-xl bg-popover/95'
+        collisionPadding={8}
+        className='w-[min(360px,calc(100vw-16px))] p-0 overflow-hidden rounded-md border border-border/80 shadow-xl backdrop-blur-xl bg-popover/95'
       >
         {/* Dynamic State Header */}
         <div
@@ -343,7 +328,7 @@ function ClockBody() {
                     )}
                   >
                     {busy && mutate.variables === action ? (
-                      <Loader2 className='h-4 w-4 animate-spin mr-1.5' />
+                      <EcoMateLoader size='sm' className='mr-1.5' />
                     ) : (
                       <Icon className='h-4 w-4 mr-1.5' />
                     )}
@@ -382,15 +367,15 @@ function ClockBody() {
 /**
  * Global attendance clock. Mounted once in the app shell, then portalled into
  * every page's <Header> via a placeholder the header renders itself — that
- * keeps the widget in the bar's flex row (so it sits beside the theme switch
- * and profile menu instead of floating over them) without every page having to
+ * keeps the widget in the bar's flex row (immediately left of the
+ * header user menu instead of floating over it) without every page having to
  * render it by hand.
  *
  * Renders nothing unless the account is an employee whose app attendance is
  * currently permitted — no dead buttons, and no wasted header space.
  */
 export function AttendanceClock() {
-  const slot = useHeaderSlot()
+  const slot = useHeaderSlot('[data-attendance-clock-slot]')
   if (!slot) return null
   return createPortal(<ClockBody />, slot)
 }

@@ -91,19 +91,19 @@ describe('Task 10 — payload truncation/strip', () => {
   beforeEach(() => {
     prisma = {
       courierCredentials: {
-        findUnique: jest.fn().mockImplementation(({ where }: any) =>
+        findFirst: jest.fn().mockImplementation(({ where }: any) =>
           Promise.resolve(credsFor(where.courier)),
         ),
       },
       order: {
         findMany: jest.fn().mockResolvedValue([]),
-        findUnique: jest.fn().mockResolvedValue({ timeline: [] }),
-        findFirst: jest.fn().mockResolvedValue(null),
+        findFirst: jest.fn().mockResolvedValue({ timeline: [] }),
+        findUnique: jest.fn().mockResolvedValue(null),
         update: jest.fn().mockResolvedValue({}),
       },
       dispatch: { findMany: jest.fn().mockResolvedValue([]), upsert: jest.fn().mockResolvedValue({}) },
       courierDispatchLog: { create: jest.fn().mockResolvedValue({}) },
-      systemSetting: { findUnique: jest.fn().mockResolvedValue(null) },
+      systemSetting: { findFirst: jest.fn().mockResolvedValue(null) },
     };
     service = new CourierManagerService(prisma as any, tokenStore as any);
   });
@@ -227,14 +227,14 @@ describe('Task 10 — 401-no-loop + invoice uniqueness on all couriers', () => {
   beforeEach(() => {
     prisma = {
       courierCredentials: {
-        findUnique: jest.fn().mockImplementation(({ where }: any) =>
+        findFirst: jest.fn().mockImplementation(({ where }: any) =>
           Promise.resolve(credsFor(where.courier)),
         ),
       },
       order: {
         findMany: jest.fn().mockResolvedValue([order]),
-        findUnique: jest.fn().mockResolvedValue({ timeline: [] }),
-        findFirst: jest.fn().mockResolvedValue({ id: 'order-1' }),
+        findFirst: jest.fn().mockResolvedValue({ timeline: [] }),
+        findUnique: jest.fn().mockResolvedValue({ id: 'order-1' }),
         update: jest.fn().mockResolvedValue(order),
       },
       dispatch: {
@@ -243,7 +243,7 @@ describe('Task 10 — 401-no-loop + invoice uniqueness on all couriers', () => {
         create: jest.fn().mockResolvedValue({}),
       },
       courierDispatchLog: { create: jest.fn().mockResolvedValue({}) },
-      systemSetting: { findUnique: jest.fn().mockResolvedValue(null) },
+      systemSetting: { findFirst: jest.fn().mockResolvedValue(null) },
     };
     service = new CourierManagerService(prisma as any, tokenStore as any);
     tokenStore.getAccessToken.mockClear();

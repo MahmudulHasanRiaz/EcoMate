@@ -4,11 +4,15 @@ import {
   ConflictException,
   NotFoundException,
   Logger,
+  Optional,
 } from '@nestjs/common';
 import { PrismaService } from '../prisma/prisma.service';
 import { Prisma, ReferenceEntity } from '@prisma/client';
 import { CacheService } from '../cache/cache.service';
 import { CostingLotService } from './costing-lot.service';
+// Value import (not `import type`): Nest needs the runtime token for DI.
+// Acyclic: the stock-status module never imports the stock module.
+import { StockStatusSyncService } from '../stores/sync/stock-status-sync.service';
 
 export interface StockOperationParams {
   productId?: string;
@@ -88,7 +92,23 @@ export class StockService {
     private readonly prisma: PrismaService,
     private readonly cache: CacheService,
     private readonly costingLotService: CostingLotService,
+    // P5 §8.4: post-commit stock-change notification. @Optional so unit
+    // specs constructing StockService manually keep working; every call is
+    // guarded and non-propagating (R-2).
+    @Optional() private readonly stockStatus?: StockStatusSyncService,
   ) {}
+
+  /**
+   * P5 §8.4 change notification — post-commit, never propagates, never
+   * blocks. No provider call happens here (R-2): only a debounced enqueue.
+   */
+  private notifyStockChanged(productId: string, variantId?: string | null, reason?: string): void {
+    try {
+      void this.stockStatus?.notifyStockChanged(productId, variantId ?? null, reason).catch(() => undefined);
+    } catch {
+      // never propagate into the hot mutation path
+    }
+  }
 
   private client(tx?: Prisma.TransactionClient) {
     if (tx) return tx;
@@ -101,7 +121,7 @@ export class StockService {
     comboSelection: Record<string, string> | undefined,
     tx: Prisma.TransactionClient,
   ): Promise<StockTarget[]> {
-    const combo = await tx.combo.findUnique({
+    const combo = await tx.combo.findFirst({
       where: { id: comboId },
       include: { items: true },
     });
@@ -118,6 +138,11 @@ export class StockService {
   }
 
   private async lockRows(targets: StockTarget[], tx: Prisma.TransactionClient) {
+    // ORDER BY id: an IN (...) list does not determine lock-acquisition
+    // order, so two orders touching the same products could lock them in
+    // opposite orders and deadlock. Sorted ids + ORDER BY make every
+    // transaction take product locks, then variant locks, in the same
+    // global order (Round 4).
     const productIds = [...new Set(targets.map((t) => t.productId))].sort();
     const variantIds = [
       ...new Set(targets.filter((t) => t.variantId).map((t) => t.variantId!)),
@@ -125,14 +150,14 @@ export class StockService {
     if (productIds.length > 0) {
       const ph = productIds.map((_, i) => `$${i + 1}`).join(', ');
       await tx.$queryRawUnsafe(
-        `SELECT id FROM "Product" WHERE id::text IN (${ph}) FOR UPDATE`,
+        `SELECT id FROM "Product" WHERE id::text IN (${ph}) ORDER BY id FOR UPDATE`,
         ...productIds,
       );
     }
     if (variantIds.length > 0) {
       const vh = variantIds.map((_, i) => `$${i + 1}`).join(', ');
       await tx.$queryRawUnsafe(
-        `SELECT id FROM "ProductVariant" WHERE id::text IN (${vh}) FOR UPDATE`,
+        `SELECT id FROM "ProductVariant" WHERE id::text IN (${vh}) ORDER BY id FOR UPDATE`,
         ...variantIds,
       );
     }
@@ -151,7 +176,7 @@ export class StockService {
       );
     }
     if (params.variantId) {
-      const v = await tx.productVariant.findUnique({
+      const v = await tx.productVariant.findFirst({
         where: { id: params.variantId },
         select: { productId: true },
       });
@@ -398,7 +423,7 @@ export class StockService {
     for (const t of targets) {
       let warehouseId = params.warehouseId ?? null;
       if (!warehouseId) {
-        const product = await tx.product.findUnique({
+        const product = await tx.product.findFirst({
           where: { id: t.productId },
           select: { warehouseId: true },
         });
@@ -545,14 +570,14 @@ export class StockService {
       let currentStock = 0;
       let currentReserved = 0;
       if (t.variantId) {
-        const v = await tx.productVariant.findUnique({
+        const v = await tx.productVariant.findFirst({
           where: { id: t.variantId },
           select: { managedStockQuantity: true, reservedStock: true },
         });
         currentStock = v?.managedStockQuantity ?? 0;
         currentReserved = v?.reservedStock ?? 0;
       } else {
-        const p = await tx.product.findUnique({
+        const p = await tx.product.findFirst({
           where: { id: t.productId },
           select: { managedStockQuantity: true, reservedStock: true },
         });
@@ -807,7 +832,7 @@ export class StockService {
       }
 
       for (const t of targets) {
-        const product = await tx.product.findUnique({
+        const product = await tx.product.findFirst({
           where: { id: t.productId },
           select: { availabilityMode: true },
         });
@@ -942,6 +967,10 @@ export class StockService {
     if (params.tx) {
       const res = await exec(params.tx);
       await this.cache.invalidateByPrefix('product:');
+      // Post-commit notify (tx path: the outer transaction commits after us;
+      // the job re-reads live state + the version guard absorbs skew, and the
+      // daily audit is the correctness backstop per R-2).
+      for (const t of res) this.notifyStockChanged(t.productId, t.variantId, `managed:${operation}`);
       return res;
     }
     const MAX_RETRIES = 3;
@@ -951,6 +980,7 @@ export class StockService {
           isolationLevel: Prisma.TransactionIsolationLevel.Serializable,
         });
         await this.cache.invalidateByPrefix('product:');
+        for (const t of res) this.notifyStockChanged(t.productId, t.variantId, `managed:${operation}`);
         return res;
       } catch (error) {
         if (
@@ -1017,7 +1047,7 @@ export class StockService {
           tx,
         );
         for (const t of movedTargets) {
-          const p = await tx.product.findUnique({
+          const p = await tx.product.findFirst({
             where: { id: t.productId },
             select: { availabilityMode: true, managedStockQuantity: true, reservedStock: true },
           });
@@ -1025,7 +1055,7 @@ export class StockService {
             let currentStock = 0;
             let currentReserved = 0;
             if (t.variantId) {
-              const v = await tx.productVariant.findUnique({
+              const v = await tx.productVariant.findFirst({
                 where: { id: t.variantId },
                 select: { managedStockQuantity: true, reservedStock: true },
               });
@@ -1075,7 +1105,7 @@ export class StockService {
           tx,
         );
         for (const t of movedTargets) {
-          const p = await tx.product.findUnique({
+          const p = await tx.product.findFirst({
             where: { id: t.productId },
             select: { availabilityMode: true, managedStockQuantity: true, reservedStock: true },
           });
@@ -1083,7 +1113,7 @@ export class StockService {
             let currentStock = 0;
             let currentReserved = 0;
             if (t.variantId) {
-              const v = await tx.productVariant.findUnique({
+              const v = await tx.productVariant.findFirst({
                 where: { id: t.variantId },
                 select: { managedStockQuantity: true, reservedStock: true },
               });
@@ -1219,10 +1249,12 @@ export class StockService {
     if (params.tx) {
       const res = await exec(params.tx);
       await this.cache.invalidateByPrefix('product:');
+      for (const t of res) this.notifyStockChanged(t.productId, t.variantId, `managed:${operation}`);
       return res;
     }
     const res = await this.prisma.$transaction(exec);
     await this.cache.invalidateByPrefix('product:');
+    for (const t of res) this.notifyStockChanged(t.productId, t.variantId, `managed:${operation}`);
     return res;
   }
 
@@ -1246,9 +1278,13 @@ export class StockService {
     return this.operate('scrap', params);
   }
 
-  async getAvailableStock(productId: string, variantId?: string) {
+  async getAvailableStock(productId: string, variantId?: string, tx?: Prisma.TransactionClient) {
+    // tx: callers inside an order transaction must read on the same
+    // connection — a second pool connection per line both sees stale
+    // state and can starve the tenant pool while the tx holds one.
+    const client = tx ?? this.prisma;
     if (variantId) {
-      const v = await this.prisma.productVariant.findUnique({
+      const v = await client.productVariant.findFirst({
         where: { id: variantId },
         select: { managedStockQuantity: true, reservedStock: true },
       });
@@ -1259,7 +1295,7 @@ export class StockService {
         available: v.managedStockQuantity - v.reservedStock,
       };
     }
-    const p = await this.prisma.product.findUnique({
+    const p = await client.product.findFirst({
       where: { id: productId },
       select: { managedStockQuantity: true, reservedStock: true },
     });
@@ -1276,11 +1312,13 @@ export class StockService {
     if (variantId) {
       where.variantId = variantId;
     }
-    const records = await this.prisma.physicalInventory.findMany({
+    // One aggregate instead of loading every bin row to sum in JS.
+    const agg = await this.prisma.physicalInventory.aggregate({
       where,
-      select: { quantity: true, reservedQuantity: true },
+      _sum: { quantity: true, reservedQuantity: true },
+      _count: { _all: true },
     });
-    if (records.length === 0) {
+    if (agg._count._all === 0) {
       return {
         available: false,
         currentStock: 0,
@@ -1288,8 +1326,8 @@ export class StockService {
         availableStock: 0,
       };
     }
-    const totalQty = records.reduce((sum, r) => sum + r.quantity, 0);
-    const totalReserved = records.reduce((sum, r) => sum + r.reservedQuantity, 0);
+    const totalQty = agg._sum.quantity ?? 0;
+    const totalReserved = agg._sum.reservedQuantity ?? 0;
     const availableStock = totalQty - totalReserved;
     return {
       // Available means something can actually be taken: stock that is
@@ -1320,7 +1358,9 @@ export class StockService {
 
   /**
    * Claim + allocate physical reservation for an order item or combo component.
-   * Strategy: parent upsert (atomic) + Serializable transaction with check-before-create.
+   * Strategy: parent upsert (atomic) + bin rows locked FOR UPDATE in id order,
+   * allocation planned from fresh values, then batched writes. Serializable
+   * transaction with check-before-create when no caller tx is supplied.
    * No P2002 possible: parent uses upsert, allocations check existing before create.
    * Retry on serialization conflict.
    */
@@ -1393,60 +1433,95 @@ export class StockService {
         return existingAllocations;
       }
 
-      const whereClause: any = {
-        productId: params.productId,
-        warehouseId: params.warehouseId,
-        variantId: params.variantId || null,
-      };
-
-      const eligible = await tx.physicalInventory.findMany({
-        where: whereClause,
-        orderBy: { updatedAt: 'asc' },
-      });
+      // Lock the eligible bin rows before reading availability. The old
+      // read-then-increment relied on Serializable when no caller tx was
+      // supplied, but inside a caller's ReadCommitted order transaction
+      // two orders could both read the same available quantity and both
+      // reserve it. FOR UPDATE serialises on the bin rows; ORDER BY id
+      // gives every reserver the same lock order (no deadlock), while
+      // allocation below still walks bins in the established
+      // updatedAt order. Values returned are the fresh post-lock values.
+      const variantPredicate = params.variantId
+        ? '"variantId" = $3'
+        : '"variantId" IS NULL';
+      const eligible = await tx.$queryRawUnsafe<
+        {
+          id: string;
+          binLocationId: string | null;
+          quantity: number;
+          reservedQuantity: number;
+          updatedAt: Date;
+        }[]
+      >(
+        `SELECT id, "binLocationId", quantity, "reservedQuantity", "updatedAt"
+         FROM "PhysicalInventory"
+         WHERE "productId" = $1 AND "warehouseId" = $2 AND ${variantPredicate}
+         ORDER BY id
+         FOR UPDATE`,
+        params.productId,
+        params.warehouseId,
+        ...(params.variantId ? [params.variantId] : []),
+      );
+      eligible.sort(
+        (a, b) =>
+          new Date(a.updatedAt).getTime() - new Date(b.updatedAt).getTime() ||
+          (a.id < b.id ? -1 : a.id > b.id ? 1 : 0),
+      );
 
       let remaining = params.quantity;
-      const newAllocations: any[] = [];
+      const planned: { physicalInventoryId: string; binLocationId: string | null; quantity: number }[] = [];
 
       for (const pi of eligible) {
         if (remaining <= 0) break;
         const available = pi.quantity - pi.reservedQuantity;
         if (available <= 0) continue;
-
         const allocQty = Math.min(remaining, available);
-
-        if (params.comboComponentId) {
-          const allocation = await tx.comboComponentPhysicalReservationAllocation.create({
-            data: {
-              reservationId: parent.id,
-              physicalInventoryId: pi.id,
-              binLocationId: pi.binLocationId,
-              quantity: allocQty,
-            },
-          });
-          newAllocations.push(allocation);
-        } else {
-          const allocation = await tx.physicalReservationAllocation.create({
-            data: {
-              reservationId: parent.id,
-              physicalInventoryId: pi.id,
-              binLocationId: pi.binLocationId,
-              quantity: allocQty,
-            },
-          });
-          newAllocations.push(allocation);
-        }
-
-        await tx.physicalInventory.update({
-          where: { id: pi.id },
-          data: { reservedQuantity: { increment: allocQty } },
+        planned.push({
+          physicalInventoryId: pi.id,
+          binLocationId: pi.binLocationId,
+          quantity: allocQty,
         });
-
         remaining -= allocQty;
       }
 
+      // Shortfall is decided before any write, so a failed reservation
+      // leaves no partial allocations behind even when the caller runs
+      // without a transaction (previously allocations were written as
+      // the loop went and only a caller rollback undid them).
       if (remaining > 0) {
         throw new BadRequestException(
           `Insufficient physical stock for product ${params.productId}. Requested: ${params.quantity}, allocated: ${params.quantity - remaining}`,
+        );
+      }
+
+      // One createMany + one UPDATE for all bins instead of two queries
+      // per bin. The UPDATE joins a VALUES list; ids are already locked
+      // above, so the increments cannot race.
+      const allocationData = planned.map((a) => ({
+        reservationId: parent.id,
+        physicalInventoryId: a.physicalInventoryId,
+        binLocationId: a.binLocationId,
+        quantity: a.quantity,
+      }));
+      const newAllocations = params.comboComponentId
+        ? await tx.comboComponentPhysicalReservationAllocation.createManyAndReturn({
+            data: allocationData,
+          })
+        : await tx.physicalReservationAllocation.createManyAndReturn({
+            data: allocationData,
+          });
+
+      if (planned.length > 0) {
+        const values = planned
+          .map((_, i) => `($${i * 2 + 1}, $${i * 2 + 2}::int)`)
+          .join(', ');
+        await tx.$executeRawUnsafe(
+          `UPDATE "PhysicalInventory" pi
+           SET "reservedQuantity" = pi."reservedQuantity" + v.qty,
+               "updatedAt" = now()
+           FROM (VALUES ${values}) AS v(id, qty)
+           WHERE pi.id = v.id`,
+          ...planned.flatMap((a) => [a.physicalInventoryId, a.quantity]),
         );
       }
 
@@ -1590,6 +1665,21 @@ export class StockService {
     if (updateResult.count === 0) return; // Already consumed
 
     let remaining = params.quantity;
+    const referenceType = params.comboComponentId ? 'COMBO_COMPONENT' : 'ORDER_ITEM';
+    const referenceId = params.comboComponentId || params.orderItemId!;
+    // FIFO is consumed ONCE for the total deducted quantity instead of
+    // once per bin allocation: same lots, same aggregated consumption
+    // rows (the aggregated writer keys on reference+lot), fewer
+    // statements and one cycleId stamp instead of one per bin.
+    const totalDeduct = parent.allocations.reduce(
+      (sum: number, alloc: any) => {
+        const take = Math.max(0, Math.min(remaining, alloc.quantity));
+        remaining -= take;
+        return sum + take;
+      },
+      0,
+    );
+    remaining = params.quantity;
 
     for (const alloc of parent.allocations) {
       if (remaining <= 0) break;
@@ -1605,34 +1695,8 @@ export class StockService {
         },
       });
 
-      // Consume FIFO CostingLots via CostingLotService
-      const referenceType = params.comboComponentId ? 'COMBO_COMPONENT' : 'ORDER_ITEM';
-      const referenceId = params.comboComponentId || params.orderItemId!;
-
-      await this.costingLotService.consumeFIFOAggregated({
-        productId: parent.productId,
-        variantId: parent.variantId,
-        warehouseId: parent.warehouseId,
-        quantity: deductQty,
-        type: 'FULFILLMENT',
-        referenceType,
-        referenceId,
-        tx: client,
-      });
-
-      // Associate cycleId with new CostingLotConsumption records
-      await client.costingLotConsumption.updateMany({
-        where: {
-          referenceType,
-          referenceId,
-          type: 'FULFILLMENT',
-          cycleId: null,
-        },
-        data: { cycleId: params.cycleId },
-      });
-
       // Write ledger entry
-      const pi = await client.physicalInventory.findUnique({
+      const pi = await client.physicalInventory.findFirst({
         where: { id: alloc.physicalInventoryId },
         select: { quantity: true, reservedQuantity: true },
       });
@@ -1657,6 +1721,30 @@ export class StockService {
       remaining -= deductQty;
     }
 
+    if (totalDeduct > 0) {
+      await this.costingLotService.consumeFIFOAggregated({
+        productId: parent.productId,
+        variantId: parent.variantId,
+        warehouseId: parent.warehouseId,
+        quantity: totalDeduct,
+        type: 'FULFILLMENT',
+        referenceType,
+        referenceId,
+        tx: client,
+      });
+
+      // Associate cycleId with new CostingLotConsumption records
+      await client.costingLotConsumption.updateMany({
+        where: {
+          referenceType,
+          referenceId,
+          type: 'FULFILLMENT',
+          cycleId: null,
+        },
+        data: { cycleId: params.cycleId },
+      });
+    }
+
     // Physical quantities were written directly (not via operatePhysical) —
     // the storefront product cache must be cleared so stock reflects the
     // consumed reservation immediately.
@@ -1668,18 +1756,23 @@ export class StockService {
     orderItemId?: string,
     comboComponentId?: string,
     cycleId?: string,
+    tx?: Prisma.TransactionClient,
   ): Promise<boolean> {
+    // tx: inside an order transaction this must read on the tx
+    // connection — the pool client cannot see the tx's own uncommitted
+    // reservation and burns a second pool connection per line.
+    const client = tx ?? this.prisma;
     if (comboComponentId) {
       const where: any = { orderId, status: { in: ['ACTIVE', 'CONSUMED'] } };
       where.componentId = comboComponentId;
       if (cycleId) where.cycleId = cycleId;
-      const existing = await this.prisma.comboComponentPhysicalReservation.findFirst({ where });
+      const existing = await client.comboComponentPhysicalReservation.findFirst({ where });
       return !!existing;
     } else {
       const where: any = { orderId, status: { in: ['ACTIVE', 'CONSUMED'] } };
       if (orderItemId) where.orderItemId = orderItemId;
       if (cycleId) where.cycleId = cycleId;
-      const existing = await this.prisma.physicalReservation.findFirst({ where });
+      const existing = await client.physicalReservation.findFirst({ where });
       return !!existing;
     }
   }
@@ -1778,7 +1871,7 @@ export class StockService {
         }
 
         for (const t of finalTargets) {
-          const product = await tx.product.findUnique({
+          const product = await tx.product.findFirst({
             where: { id: t.productId },
             select: { availabilityMode: true },
           });
@@ -1880,6 +1973,12 @@ export class StockService {
           isolationLevel: Prisma.TransactionIsolationLevel.Serializable,
         });
         await this.cache.invalidateByPrefix('product:');
+        // P5 §8.4 (SaaS-only method — no upstream site): bulk physical
+        // adjustments change stock too; the exec returns void, so notify
+        // from the request items.
+        for (const item of params.items) {
+          this.notifyStockChanged(item.productId, item.variantId ?? null, 'physical:bulk-adjust');
+        }
         return res;
       } catch (error) {
         if (
@@ -2140,7 +2239,7 @@ export class StockService {
   }
 
   async getPhysicalRecord(id: string) {
-    return this.prisma.physicalInventory.findUnique({
+    return this.prisma.physicalInventory.findFirst({
       where: { id },
       include: { product: { select: { id: true, name: true, sku: true, images: true } }, warehouse: true },
     });

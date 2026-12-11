@@ -43,11 +43,16 @@ import { MediaQueueModule } from '../media/media-queue/media-queue.module';
             db,
             tls,
           },
+          // removeOnFail retention is 1000 everywhere (launch gaps
+          // slice B): true/20/50 trimmed failed jobs before ops (or
+          // the queue watcher's failed-increase alert) could see
+          // them at launch volume. Bounded count, not age, so Redis
+          // memory stays predictable under noeviction.
           defaultJobOptions: {
             attempts: 3,
             backoff: { type: 'exponential', delay: 2000 },
             removeOnComplete: 100,
-            removeOnFail: 50,
+            removeOnFail: 1000,
           },
         };
       },

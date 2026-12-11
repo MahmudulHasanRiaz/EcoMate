@@ -1,4 +1,5 @@
-import { Injectable, Logger } from '@nestjs/common';
+import { Injectable, Logger, Optional } from '@nestjs/common';
+import { FeatureFlagsService } from '@ecomate/feature-flags';
 import { ConfigService } from '@nestjs/config';
 import { PrismaService } from '../prisma/prisma.service';
 import { TrackingNormalizer } from './tracking.normalizer';
@@ -23,6 +24,43 @@ import {
 export const DEFAULT_SUCCESS_POLICY = 'ALL_SENT';
 export const SUCCESS_POLICY_SETTING_KEY = 'tracking_success_policy';
 
+/**
+ * GA4 + Microsoft Clarity tenant settings (Boss 2026-12-09: Tracking is one
+ * feature group, each platform a separate paid feature; GA4 server-side
+ * events are a settings toggle inside the GA4 feature, not a separate flag).
+ * Browser ids are public; the GA4 API secret is server-only and must never
+ * reach a public config response or a config snapshot.
+ */
+export const GA4_ENABLED_KEY = 'tracking_ga4_enabled';
+export const GA4_MEASUREMENT_ID_KEY = 'tracking_ga4_measurement_id';
+export const GA4_API_SECRET_KEY = 'tracking_ga4_api_secret';
+export const GA4_SERVER_EVENTS_KEY = 'tracking_ga4_server_events_enabled';
+export const CLARITY_ENABLED_KEY = 'tracking_clarity_enabled';
+export const CLARITY_PROJECT_ID_KEY = 'tracking_clarity_project_id';
+/**
+ * Consent banner switch (Boss 2026-12-09): default OFF. When the tenant
+ * turns it on in Tracking settings, the storefront shows a consent
+ * banner and blocks every tracking script/beacon until the shopper
+ * accepts. Absent/'false' = no banner, tracking as configured.
+ */
+export const CONSENT_REQUIRED_KEY = 'tracking_consent_required';
+
+/** GA4 measurement ids look like `G-XXXXXXXXXX` (alphanumeric suffix). */
+export function isValidGa4MeasurementId(value: string | null | undefined): boolean {
+  return !!value && /^G-[A-Za-z0-9]{4,20}$/.test(value.trim());
+}
+
+/** Clarity project ids are short alphanumeric tokens (Settings → Overview). */
+export function isValidClarityProjectId(value: string | null | undefined): boolean {
+  return !!value && /^[A-Za-z0-9]{6,20}$/.test(value.trim());
+}
+
+/** Public (browser-safe) GA4/Clarity config. Null = hidden/unconfigured. */
+export interface PublicTrackingPlatforms {
+  ga4: { measurementId: string } | null;
+  clarity: { projectId: string } | null;
+}
+
 @Injectable()
 export class TrackingSettingsService {
   private readonly logger = new Logger(TrackingSettingsService.name);
@@ -30,12 +68,112 @@ export class TrackingSettingsService {
   constructor(
     private readonly prisma: PrismaService,
     private readonly config: ConfigService,
+    // Global FeatureFlagsModule provides this in the app; optional so unit
+    // tests / standalone construction keep working (absent = no entitlement
+    // gate, matching the pre-gating behaviour of the other providers).
+    @Optional() private readonly featureFlags?: FeatureFlagsService,
   ) {}
+
+  /** Paid-feature gate; absent service (tests) never blocks. */
+  private hasFeature(key: string): boolean {
+    return !this.featureFlags || this.featureFlags.canUse(key);
+  }
+
+  /**
+   * Effective GA4 browser config. Tenant settings win; the legacy env pair
+   * (`GA_MEASUREMENT_ID`) keeps working only while the tenant has not made
+   * an explicit choice (`tracking_ga4_enabled` absent). An explicit
+   * 'false' disables GA4 even when env is set. Returns null when the
+   * `integration_ga4` feature is not entitled, disabled, or unconfigured —
+   * the storefront then loads no gtag for GA4 (never fake-connected).
+   */
+  async getGa4BrowserConfig(): Promise<{ measurementId: string } | null> {
+    if (!this.hasFeature('integration_ga4')) return null;
+    const [enabled, measurementId] = await Promise.all([
+      this.get(GA4_ENABLED_KEY, null),
+      this.get(GA4_MEASUREMENT_ID_KEY, null),
+    ]);
+    if (enabled === 'true' && isValidGa4MeasurementId(measurementId)) {
+      return { measurementId: measurementId!.trim() };
+    }
+    if (enabled === null) {
+      const envId = this.config.get<string>('GA_MEASUREMENT_ID');
+      if (isValidGa4MeasurementId(envId)) return { measurementId: envId!.trim() };
+    }
+    return null;
+  }
+
+  /**
+   * GA4 server-side (Measurement Protocol) state: the settings toggle plus
+   * credentials. Server events are metered like Meta/TikTok (one
+   * TrackingDispatch row per sent event), so the toggle defaults OFF —
+   * including for legacy env installs, which previously dispatched
+   * offline/refund events whenever env credentials existed. Turning the
+   * toggle on is the tenant's explicit opt-in to metered server events.
+   */
+  async getGa4ServerConfig(): Promise<{
+    enabled: boolean;
+    measurementId?: string;
+    apiSecret?: string;
+  }> {
+    const [browser, toggle, secretSetting, measurementSetting] =
+      await Promise.all([
+        this.getGa4BrowserConfig(),
+        this.get(GA4_SERVER_EVENTS_KEY, null),
+        this.get(GA4_API_SECRET_KEY, null),
+        this.get(GA4_MEASUREMENT_ID_KEY, null),
+      ]);
+    const apiSecret =
+      secretSetting?.trim() || this.config.get<string>('GA_API_SECRET') || undefined;
+    // Credential resolution is deliberately independent of the enabled /
+    // entitlement state: an event captured while GA4 server events were on
+    // must still deliver if the tenant disables GA4 before dispatch
+    // (disabling is forward-looking, same rule as Meta destinations).
+    // `enabled` alone governs whether NEW captures join the work set.
+    const measurementId =
+      browser?.measurementId ??
+      (isValidGa4MeasurementId(measurementSetting)
+        ? measurementSetting!.trim()
+        : isValidGa4MeasurementId(this.config.get<string>('GA_MEASUREMENT_ID'))
+          ? this.config.get<string>('GA_MEASUREMENT_ID')!.trim()
+          : undefined);
+    return {
+      enabled: !!browser && toggle === 'true' && !!apiSecret,
+      measurementId,
+      apiSecret,
+    };
+  }
+
+  /**
+   * Effective Microsoft Clarity config: entitled (`integration_clarity`) +
+   * enabled + a valid project id, otherwise null (script never loads).
+   * Clarity is browser-only; there is no server event path.
+   */
+  async getClarityConfig(): Promise<{ projectId: string } | null> {
+    if (!this.hasFeature('integration_clarity')) return null;
+    const [enabled, projectId] = await Promise.all([
+      this.get(CLARITY_ENABLED_KEY, null),
+      this.get(CLARITY_PROJECT_ID_KEY, null),
+    ]);
+    if (enabled === 'true' && isValidClarityProjectId(projectId)) {
+      return { projectId: projectId!.trim() };
+    }
+    return null;
+  }
+
+  /** Browser-safe platform config for the public /tracking/config endpoint. */
+  async getPublicPlatforms(): Promise<PublicTrackingPlatforms> {
+    const [ga4, clarity] = await Promise.all([
+      this.getGa4BrowserConfig(),
+      this.getClarityConfig(),
+    ]);
+    return { ga4, clarity };
+  }
 
   /** Read a system setting, falling back to an env var when the setting is absent or unreadable. */
   async get(systemKey: string, envKey: string | null): Promise<string | null> {
     try {
-      const setting = await this.prisma.systemSetting.findUnique({
+      const setting = await this.prisma.systemSetting.findFirst({
         where: { key: systemKey },
       });
       if (setting?.value) return setting.value;
@@ -127,7 +265,9 @@ export class TrackingSettingsService {
    * The dispatcher still re-checks provider capability (`supports()`) at dispatch
    * time — this is an audit/replay record, not a lock.
    */
-  async buildConfigSnapshot(): Promise<Record<string, unknown>> {
+  async buildConfigSnapshot(
+    triggerMode?: 'instant' | 'validated' | 'offline' | 'browser',
+  ): Promise<Record<string, unknown>> {
     const keys = [
       'tracking_meta_enabled',
       'tracking_tiktok_enabled',
@@ -137,14 +277,16 @@ export class TrackingSettingsService {
       'tracking_tiktok_validated_status',
       'currency',
     ];
-    const [values, metaDestinations, successPolicy] = await Promise.all([
-      Promise.all(keys.map((key) => this.get(key, null))),
-      this.getMetaDestinations(),
-      this.getSuccessPolicy(),
-    ]);
+    const [values, metaDestinations, successPolicy, ga4Server] =
+      await Promise.all([
+        Promise.all(keys.map((key) => this.get(key, null))),
+        this.getMetaDestinations(),
+        this.getSuccessPolicy(),
+        this.getGa4ServerConfig(),
+      ]);
     const map = Object.fromEntries(keys.map((key, i) => [key, values[i]]));
 
-    const metaPurchaseMode = map['tracking_meta_purchase_mode'] || 'instant';
+    const metaPurchaseMode = map['tracking_meta_purchase_mode'] || 'validated';
     const metaDestinationsAtCapture = capturedDestinationRefs(
       metaDestinations,
       metaPurchaseMode,
@@ -154,22 +296,49 @@ export class TrackingSettingsService {
     // work set must not contain a provider that has nowhere to deliver. This
     // preserves the old behaviour for a legacy install (which always resolves to
     // exactly one destination when a pixel id is set).
+    // Per-platform entitlement (Boss 2026-12-09: each tracking platform
+    // is a separate paid feature). A configured-but-unentitled platform
+    // never joins the capture work set — same rule GA4/Clarity already
+    // applied to their browser config. Offline conversions (POS/manual
+    // trigger) additionally require the offline_conversion feature on
+    // top of the platform feature; without it an offline capture
+    // dispatches nowhere (the snapshot is still recorded).
+    const offlineBlocked =
+      triggerMode === 'offline' && !this.hasFeature('offline_conversion');
     const enabledProviders: string[] = [];
-    if (map['tracking_meta_enabled'] === 'true' && metaDestinationsAtCapture.length > 0)
-      enabledProviders.push('meta');
-    if (map['tracking_tiktok_enabled'] === 'true')
-      enabledProviders.push('tiktok');
-    if (this.config.get('GA_MEASUREMENT_ID') && this.config.get('GA_API_SECRET'))
-      enabledProviders.push('ga4');
-    if (this.config.get('GA_ADS_CONVERSION_ID'))
-      enabledProviders.push('google_ads');
+    if (!offlineBlocked) {
+      if (
+        map['tracking_meta_enabled'] === 'true' &&
+        metaDestinationsAtCapture.length > 0 &&
+        this.hasFeature('integration_meta')
+      )
+        enabledProviders.push('meta');
+      if (
+        map['tracking_tiktok_enabled'] === 'true' &&
+        this.hasFeature('integration_tiktok')
+      )
+        enabledProviders.push('tiktok');
+      // GA4 joins the server work set only when the tenant opted in to
+      // metered server-side events (settings toggle) with usable credentials.
+      // Browser GA4 is flat/unmetered and never appears here. (Its
+      // integration_ga4 entitlement is already inside ga4Server.enabled
+      // via getGa4BrowserConfig.)
+      if (ga4Server.enabled) enabledProviders.push('ga4');
+      if (
+        this.config.get('GA_ADS_CONVERSION_ID') &&
+        this.hasFeature('integration_google_ads')
+      )
+        enabledProviders.push('google_ads');
+    }
 
     return {
       enabledProviders,
       // Capture-time destination eligibility (token-free). The dispatcher
       // materializes exactly these dispatch rows — never a destination that was
       // added later.
-      destinations: metaDestinationsAtCapture,
+      destinations: enabledProviders.includes('meta')
+        ? metaDestinationsAtCapture
+        : [],
       successPolicy,
       normalizerVersion: new TrackingNormalizer().version,
       capturedAt: new Date().toISOString(),
@@ -178,12 +347,16 @@ export class TrackingSettingsService {
       currency: map['currency'] || 'BDT',
       purchaseModes: {
         meta: metaPurchaseMode,
-        tiktok: map['tracking_tiktok_purchase_mode'] || 'instant',
+        tiktok: map['tracking_tiktok_purchase_mode'] || 'validated',
       },
       validatedStatuses: {
-        meta: map['tracking_meta_validated_status'] || '',
-        tiktok: map['tracking_tiktok_validated_status'] || '',
+        meta: map['tracking_meta_validated_status'] || 'Confirmed',
+        tiktok: map['tracking_tiktok_validated_status'] || 'Confirmed',
       },
+      // Capture-time GA4 server-events opt-in (no credentials): the
+      // dispatcher uses it to allow server Purchase/Refund dispatch with
+      // transaction_id dedup against the browser gtag event.
+      ga4ServerEvents: ga4Server.enabled,
     };
   }
 }

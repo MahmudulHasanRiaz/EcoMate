@@ -1,0 +1,3330 @@
+/**
+ * Unified Inbox real channel layer: platform-OAuth connect flows,
+ * encrypted provider tokens, outbound sending, webhook ingestion and
+ * website live chat. Honesty rules from the foundation still hold:
+ * unconfigured provider app = honest not-configured state, never a
+ * fabricated URL or connected status; disconnected channel reply =
+ * 409, never fake-sent.
+ *
+ * Website live chat dependency (Boss 2026-12-06): it is a Unified
+ * Inbox feature that additionally requires the Storefront feature.
+ * Default ON when both features exist (no connection row yet =
+ * enabled); tenant can turn it off/on only with Storefront. Acquiring
+ * Storefront later auto-enables it because enablement is computed
+ * from current entitlements, not a one-time grant.
+ */
+import {
+  BadRequestException,
+  ConflictException,
+  ForbiddenException,
+  Inject,
+  Injectable,
+  Logger,
+  NotFoundException,
+  Optional,
+  UnauthorizedException,
+} from '@nestjs/common';
+import { randomUUID } from 'crypto';
+import { InboxSendEnqueueService } from './inbox-send-enqueue';
+import { PrismaService } from '../prisma/prisma.service';
+import { requireTenantId, runWithTenant } from '../tenancy/tenant-context';
+import { TenantEntitlementsService } from '../tenancy/tenant-entitlements.service';
+import { EncryptionService } from '../common/utils/encryption';
+import { normalizePhone, phoneVariants } from '../common/utils/phone-utils';
+import { MediaService } from '../media/media.service';
+import { OrdersService } from '../orders/orders.service';
+import { RateLimitCounterService } from '../common/rate-limit/rate-limit-counter.service';
+import {
+  checkChatMediaUploadRate,
+  sanitizeChatImage,
+  validateChatMediaFile,
+} from './chat-media';
+import {
+  asRecord,
+  contentMetadata,
+  parseAttachment,
+  resolveQuote,
+  richPreview,
+  withAttachmentStatus,
+  type InboxAttachment,
+} from './inbox-message-content';
+import {
+  ChannelAppsClient,
+  InboxChannelApps,
+  metaConfigured,
+  tiktokConfigured,
+  whatsappConfigured,
+} from './channel-apps.client';
+import {
+  INSTAGRAM_WEBHOOK_FIELDS,
+  MESSENGER_WEBHOOK_FIELDS,
+  metaAuthorizeUrl,
+  metaExchangeCode,
+  metaHandover,
+  metaListPages,
+  metaSendMessage,
+  metaSendReaction,
+  metaSenderAction,
+  metaSubscribe,
+  ProviderAccount,
+  ProviderError,
+  tiktokAuthorizeUrl,
+  tiktokExchangeCode,
+  tiktokRefreshToken,
+  tiktokSendMessage,
+  tiktokSenderAction,
+  whatsappListNumbers,
+  whatsappMarkRead,
+  whatsappSendMessage,
+  whatsappSubscribe,
+  whatsappThreadControl,
+} from './providers';
+import { signInboxSocketTicket, signInboxState, verifyInboxState, verifyVisitorToken, signVisitorToken } from './inbox-state';
+import { InboxEventsService } from './inbox-events.service';
+import { attachSenderNames, realtimeMessage } from './inbox-events.service';
+import {
+  CreateInboxEntityDto,
+  INBOX_CHANNELS,
+  INBOX_CHANNEL_ENTITY_PLATFORM,
+  InboxChannel,
+} from './dto/inbox.dto';
+
+/** Per-channel micro add-on keys (packaging slice C). MESSENGER is the
+ * Facebook channel; WEBSITE is website live chat. Each key gates
+ * connect + use of that channel only — history/conversations of a
+ * channel the tenant no longer holds stay readable, disconnect stays
+ * allowed, and inbound webhook ingestion is never dropped. */
+export const INBOX_CHANNEL_FEATURES: Record<InboxChannel, string> = {
+  MESSENGER: 'inbox_facebook',
+  INSTAGRAM: 'inbox_instagram',
+  WHATSAPP: 'inbox_whatsapp',
+  TIKTOK: 'inbox_tiktok',
+  WEBSITE: 'inbox_website_chat',
+};
+
+export function callbackUri(channel: string): string {
+  const base = (process.env.PUBLIC_API_BASE_URL || '').replace(/\/+$/, '');
+  return `${base}/api/inbox/oauth/${channel.toLowerCase()}/callback`;
+}
+
+@Injectable()
+export class InboxChannelsService {
+  private readonly logger = new Logger(InboxChannelsService.name);
+
+  constructor(
+    private readonly prisma: PrismaService,
+    private readonly apps: ChannelAppsClient,
+    private readonly encryption: EncryptionService,
+    private readonly events: InboxEventsService,
+    @Optional() private readonly entitlements?: TenantEntitlementsService,
+    @Optional() private readonly media?: MediaService,
+    @Optional() private readonly orders?: OrdersService,
+    @Optional() private readonly rateCounter?: RateLimitCounterService,
+    // Auto-reply enqueue (existing send path). Optional so unit
+    // harnesses construct without BullMQ; InboxModule registers the
+    // queue + Go enqueue service, so production always has both.
+    // Token string = @nestjs/bullmq getQueueToken('inbox-send');
+    // spelled out so this file does not import the queue package.
+    @Optional()
+    @Inject('BullQueue_inbox-send')
+    private readonly sendQueue?: {
+      add: (name: string, data: unknown, opts?: unknown) => Promise<unknown>;
+    },
+    @Optional() private readonly sendEnqueue?: InboxSendEnqueueService,
+  ) {}
+
+  /** Resolve the author name/role onto a message row before it goes on
+   * the wire (realtime event or REST page), so no reply is anonymous. */
+  private async named<T extends { conversationId: string; direction: string; senderUserId?: string | null }>(
+    tenantId: string,
+    message: T,
+  ): Promise<T & { senderName: string | null; senderRole: string | null }> {
+    const [named] = await attachSenderNames(this.prisma as never, tenantId, [message]);
+    return named;
+  }
+
+  // ── Feature dependency ─────────────────────────────────────────────
+
+  hasStorefront(): boolean {
+    return this.entitlements ? this.entitlements.canUse('storefront') : false;
+  }
+  hasInbox(): boolean {
+    return this.entitlements
+      ? this.entitlements.canUse('admin_unified_inbox')
+      : false;
+  }
+
+  /** Per-channel micro add-on. Fail-closed like hasInbox/hasStorefront:
+   * no entitlements service (unit harness) = not granted. In the app
+   * TenancyModule is global, so the service is always present. */
+  hasChannelFeature(channel: InboxChannel): boolean {
+    return this.entitlements
+      ? this.entitlements.canUse(INBOX_CHANNEL_FEATURES[channel])
+      : false;
+  }
+
+  assertChannelFeature(channel: InboxChannel): void {
+    const feature = INBOX_CHANNEL_FEATURES[channel];
+    if (!this.hasChannelFeature(channel)) {
+      throw new ForbiddenException({
+        statusCode: 403,
+        code: 'FEATURE_NOT_INCLUDED',
+        feature,
+        message: `Feature "${feature}" is not included in your plan`,
+      });
+    }
+  }
+
+  /** Website live chat: Inbox + Storefront, default ON, tenant toggle. */
+  async websiteChatEnabled(tenantId: string): Promise<boolean> {
+    if (
+      !this.hasInbox() ||
+      !this.hasStorefront() ||
+      !this.hasChannelFeature('WEBSITE')
+    )
+      return false;
+    const connection = await this.prisma.inboxChannelConnection.findFirst({
+      where: { tenantId, channel: 'WEBSITE' },
+    });
+    // No row yet = default ON. Explicit DISCONNECTED = tenant turned off.
+    return connection?.status !== 'DISCONNECTED';
+  }
+
+  // ── Channel listing / connect intent ───────────────────────────────
+
+  channelView(
+    channel: InboxChannel,
+    connection: Record<string, unknown> | null,
+    oauthConfigured: boolean,
+    extra: Record<string, unknown> = {},
+  ) {
+    return {
+      channel,
+      feature: INBOX_CHANNEL_FEATURES[channel],
+      featureIncluded: this.hasChannelFeature(channel),
+      status: (connection?.['status'] as string) ?? 'NOT_CONFIGURED',
+      isConnected: connection?.['status'] === 'CONNECTED',
+      connectionId: (connection?.['id'] as string) ?? null,
+      externalAccountId:
+        (connection?.['externalAccountId'] as string) ?? null,
+      displayName: (connection?.['displayName'] as string) ?? null,
+      lastError: (connection?.['lastError'] as string) ?? null,
+      connectedAt: (connection?.['connectedAt'] as Date) ?? null,
+      salesChannelEntityId:
+        (connection?.['salesChannelEntityId'] as string) ?? null,
+      salesChannelEntity:
+        (connection?.['salesChannelEntity'] as Record<string, unknown>) ??
+        null,
+      oauthConfigured,
+      ...extra,
+      // Tokens/credentialRef are deliberately never exposed.
+    };
+  }
+
+  private oauthConfiguredFor(
+    channel: InboxChannel,
+    apps: InboxChannelApps,
+  ): boolean {
+    switch (channel) {
+      case 'MESSENGER':
+      case 'INSTAGRAM':
+        return metaConfigured(apps) && Boolean(apps.meta.configId);
+      case 'WHATSAPP':
+        return whatsappConfigured(apps);
+      case 'TIKTOK':
+        return tiktokConfigured(apps);
+      default:
+        return false;
+    }
+  }
+
+  async listChannels() {
+    const tenantId = requireTenantId();
+    const [connections, apps] = await Promise.all([
+      this.prisma.inboxChannelConnection.findMany({
+        where: { tenantId },
+        orderBy: [{ channel: 'asc' }, { createdAt: 'asc' }],
+        include: {
+          salesChannelEntity: {
+            select: {
+              id: true, name: true, platform: true, username: true,
+              phone: true, link: true, isActive: true,
+            },
+          },
+        },
+      }),
+      this.apps.getApps(),
+    ]);
+    const views: ReturnType<typeof this.channelView>[] = [];
+    for (const channel of INBOX_CHANNELS) {
+      const rows = connections.filter((c) => c.channel === channel);
+      const configured = this.oauthConfiguredFor(channel, apps);
+      if (channel === 'WEBSITE') {
+        const storefront = this.hasStorefront();
+        const enabled = await this.websiteChatEnabled(tenantId);
+        views.push(
+          this.channelView(channel, (rows[0] as never) ?? null, false, {
+            status: enabled
+              ? 'CONNECTED'
+              : storefront
+                ? 'DISCONNECTED'
+                : 'NOT_CONFIGURED',
+            isConnected: enabled,
+            requiresStorefront: true,
+            storefrontEnabled: storefront,
+          }),
+        );
+      } else if (rows.length === 0) {
+        views.push(this.channelView(channel, null, configured));
+      } else {
+        for (const row of rows) {
+          views.push(this.channelView(channel, row as never, configured));
+        }
+      }
+    }
+    return views;
+  }
+
+  async setWebsite(status: 'CONNECTED' | 'DISCONNECTED') {
+    const tenantId = requireTenantId();
+    if (status === 'CONNECTED') this.assertChannelFeature('WEBSITE');
+    if (status === 'CONNECTED' && !this.hasStorefront()) {
+      throw new ForbiddenException(
+        'Website live chat requires the Storefront feature. Add Storefront to activate it.',
+      );
+    }
+    const connection = await this.prisma.inboxChannelConnection.upsert({
+      where: {
+        tenantId_channel_externalAccountId: {
+          tenantId,
+          channel: 'WEBSITE',
+          externalAccountId: 'website',
+        },
+      },
+      create: {
+        tenantId,
+        channel: 'WEBSITE',
+        externalAccountId: 'website',
+        status,
+        displayName: 'Website chat',
+        connectedAt: status === 'CONNECTED' ? new Date() : null,
+      },
+      update: {
+        status,
+        displayName: 'Website chat',
+        lastError: null,
+        connectedAt: status === 'CONNECTED' ? new Date() : null,
+      },
+    });
+    await this.audit(tenantId, `website.${status.toLowerCase()}`, 'WEBSITE', connection.id);
+    const enabled = await this.websiteChatEnabled(tenantId);
+    return this.channelView('WEBSITE', connection as never, false, {
+      status: enabled ? 'CONNECTED' : 'DISCONNECTED',
+      isConnected: enabled,
+      requiresStorefront: true,
+      storefrontEnabled: this.hasStorefront(),
+    });
+  }
+
+  async connectIntent(
+    channelParam: string,
+    salesChannelEntityId?: string,
+  ) {
+    const tenantId = requireTenantId();
+    const channel = this.assertChannel(channelParam);
+    this.assertChannelFeature(channel);
+    const selectedEntity = salesChannelEntityId
+      ? await this.assertEntityForChannel(tenantId, channel, salesChannelEntityId)
+      : null;
+    if (channel === 'WEBSITE') {
+      throw new BadRequestException(
+        'Website chat does not use OAuth; use POST inbox/channels/website/enable',
+      );
+    }
+    const apps = await this.apps.getApps();
+    const configured = this.oauthConfiguredFor(channel, apps);
+    const existingRows = await this.prisma.inboxChannelConnection.findMany({
+      where: { tenantId, channel },
+      orderBy: { createdAt: 'asc' },
+      include: {
+        salesChannelEntity: {
+          select: {
+            id: true, name: true, platform: true, username: true,
+            phone: true, link: true, isActive: true,
+          },
+        },
+      },
+    });
+    const existing = existingRows[0] ?? null;
+    const accounts = existingRows.map((row) =>
+      this.channelView(channel, row as never, configured),
+    );
+    if (!configured) {
+      return {
+        ...this.channelView(channel, existing as never, false),
+        accounts,
+        connectedCount: accounts.filter((a) => a.isConnected).length,
+        salesChannelEntityId: selectedEntity?.id ?? null,
+        connectUrl: null,
+        message: `Platform app for ${channel} is not configured yet; EcoMate must configure it in the console (Settings → Inbox Channels) and complete provider review before this channel can be connected.`,
+      };
+    }
+    const state = signInboxState(tenantId, channel, selectedEntity?.id);
+    const redirectUri = callbackUri(channel);
+    let connectUrl: string;
+    if (channel === 'TIKTOK') {
+      connectUrl = tiktokAuthorizeUrl(apps, redirectUri, state);
+    } else {
+      const configId =
+        channel === 'WHATSAPP'
+          ? (apps.whatsapp.configId as string)
+          : (apps.meta.configId as string);
+      connectUrl = metaAuthorizeUrl(apps, configId, redirectUri, state);
+    }
+    return {
+      ...this.channelView(channel, existing as never, true),
+      accounts,
+      connectedCount: accounts.filter((a) => a.isConnected).length,
+      salesChannelEntityId: selectedEntity?.id ?? null,
+      connectUrl,
+      message: null,
+    };
+  }
+
+  // ── Sales Channels entity link ─────────────────────────────────────
+  // Every external account is its own connection row linked to one
+  // listed messaging entity; several accounts per channel coexist and
+  // a connected account never blocks connecting another.
+
+  async assertEntityForChannel(
+    tenantId: string,
+    channel: InboxChannel,
+    entityId: string,
+  ) {
+    const platform = INBOX_CHANNEL_ENTITY_PLATFORM[channel];
+    if (!platform) {
+      throw new BadRequestException(
+        'Website chat has no Sales Channels messaging entity',
+      );
+    }
+    const entity = await this.prisma.salesChannelEntity.findFirst({
+      where: { tenantId, id: entityId },
+    });
+    if (!entity) throw new NotFoundException('Sales channel entity not found');
+    if (entity.channel !== 'MESSAGING' || entity.platform !== platform) {
+      throw new BadRequestException(
+        `Selected entity is not a ${platform} messaging entity`,
+      );
+    }
+    return entity;
+  }
+
+  /** Listed messaging entities (optionally one channel) + link state. */
+  async listEntities(channelParam?: string) {
+    const tenantId = requireTenantId();
+    const channel = channelParam ? this.assertChannel(channelParam) : null;
+    const platform = channel ? INBOX_CHANNEL_ENTITY_PLATFORM[channel] : null;
+    if (channel && !platform) return [];
+    const [entities, connections] = await Promise.all([
+      this.prisma.salesChannelEntity.findMany({
+        where: {
+          tenantId,
+          channel: 'MESSAGING',
+          ...(platform ? { platform } : {}),
+        },
+        orderBy: [{ platform: 'asc' }, { sortOrder: 'asc' }, { name: 'asc' }],
+      }),
+      this.prisma.inboxChannelConnection.findMany({
+        where: { tenantId, salesChannelEntityId: { not: null } },
+        select: {
+          id: true, channel: true, status: true, displayName: true,
+          externalAccountId: true, salesChannelEntityId: true,
+        },
+      }),
+    ]);
+    const byEntity = new Map<string, typeof connections>();
+    for (const c of connections) {
+      const key = c.salesChannelEntityId as string;
+      byEntity.set(key, [...(byEntity.get(key) ?? []), c]);
+    }
+    return entities.map((e) => ({
+      ...e,
+      inboxChannel:
+        Object.entries(INBOX_CHANNEL_ENTITY_PLATFORM).find(
+          ([, p]) => p === e.platform,
+        )?.[0] ?? null,
+      connections: byEntity.get(e.id) ?? [],
+      linkedConnectionId: (byEntity.get(e.id) ?? []).find(
+        (c) => c.status === 'CONNECTED',
+      )?.id ?? null,
+    }));
+  }
+
+  async createEntity(dto: CreateInboxEntityDto) {
+    const tenantId = requireTenantId();
+    const channel = this.assertChannel(dto.channel);
+    this.assertChannelFeature(channel);
+    const platform = INBOX_CHANNEL_ENTITY_PLATFORM[channel];
+    if (!platform) {
+      throw new BadRequestException(
+        'Website chat has no Sales Channels messaging entity',
+      );
+    }
+    const name = dto.name?.trim();
+    if (!name) throw new BadRequestException('Name is required');
+    if (channel === 'WHATSAPP' && !dto.phone?.trim()) {
+      throw new BadRequestException('WhatsApp number is required');
+    }
+    return this.prisma.salesChannelEntity.create({
+      data: {
+        tenantId,
+        channel: 'MESSAGING',
+        platform,
+        name,
+        username: dto.username?.trim() || null,
+        link: dto.link?.trim() || null,
+        phone: dto.phone?.trim() || null,
+        isActive: true,
+      },
+    });
+  }
+
+  /** Link/unlink one existing account (per-account, tenant-scoped). */
+  async linkConnectionEntity(
+    connectionId: string,
+    salesChannelEntityId: string | null | undefined,
+    actorUserId?: string,
+  ) {
+    const tenantId = requireTenantId();
+    if (salesChannelEntityId === undefined) {
+      throw new BadRequestException('salesChannelEntityId is required');
+    }
+    const connection = await this.prisma.inboxChannelConnection.findFirst({
+      where: { tenantId, id: connectionId },
+    });
+    if (!connection) throw new NotFoundException('Connection not found');
+    const channel = this.assertChannel(connection.channel);
+    if (salesChannelEntityId) this.assertChannelFeature(channel);
+    if (salesChannelEntityId) {
+      await this.assertEntityForChannel(tenantId, channel, salesChannelEntityId);
+      const clash = await this.prisma.inboxChannelConnection.findFirst({
+        where: {
+          tenantId,
+          salesChannelEntityId,
+          status: 'CONNECTED',
+          id: { not: connection.id },
+        },
+        select: { id: true, displayName: true },
+      });
+      if (clash && connection.status === 'CONNECTED') {
+        throw new ConflictException(
+          `That entity is already linked to connected account ${clash.displayName ?? clash.id}. Pick or create another entity for this account.`,
+        );
+      }
+    }
+    const updated = await this.prisma.inboxChannelConnection.update({
+      where: { id: connection.id },
+      data: { salesChannelEntityId },
+      include: {
+        salesChannelEntity: {
+          select: {
+            id: true, name: true, platform: true, username: true,
+            phone: true, link: true, isActive: true,
+          },
+        },
+      },
+    });
+    await this.audit(
+      tenantId,
+      salesChannelEntityId ? 'channel.entity_link' : 'channel.entity_unlink',
+      connection.channel,
+      connection.id,
+      actorUserId,
+    );
+    return this.channelView(channel, updated as never, false);
+  }
+
+  private entityMatchesAccount(
+    entity: { name: string; username?: string | null; phone?: string | null },
+    account: ProviderAccount,
+  ): boolean {
+    const norm = (v?: string | null) => (v ?? '').trim().toLowerCase();
+    const digits = (v?: string | null) => (v ?? '').replace(/\D/g, '');
+    return (
+      norm(entity.name) === norm(account.displayName) ||
+      (!!entity.username && norm(entity.username) === norm(account.displayName)) ||
+      (!!entity.username && entity.username === account.externalAccountId) ||
+      (!!entity.phone &&
+        digits(entity.phone).length >= 7 &&
+        digits(entity.phone) === digits(account.displayName))
+    );
+  }
+
+  /**
+   * Resolve the entity for one freshly-connected account: the entity
+   * selected before OAuth when it is this account, else an unambiguous
+   * existing listed entity, else a newly created listed entity named
+   * for the account. Each account gets its own entity; nothing blocks
+   * connecting another account on the same channel.
+   */
+  private async resolveEntityForAccount(
+    tenantId: string,
+    channel: InboxChannel,
+    account: ProviderAccount,
+    selectedEntityId: string | undefined,
+    accountCount: number,
+  ): Promise<string | null> {
+    const platform = INBOX_CHANNEL_ENTITY_PLATFORM[channel];
+    if (!platform) return null;
+    if (selectedEntityId) {
+      const selected = await this.assertEntityForChannel(
+        tenantId, channel, selectedEntityId,
+      );
+      if (accountCount === 1 || this.entityMatchesAccount(selected, account)) {
+        return selected.id;
+      }
+    }
+    const candidates = await this.prisma.salesChannelEntity.findMany({
+      where: { tenantId, channel: 'MESSAGING', platform, isActive: true },
+    });
+    const matches = candidates.filter((e) =>
+      this.entityMatchesAccount(e, account),
+    );
+    if (matches.length === 1) {
+      const clash = await this.prisma.inboxChannelConnection.findFirst({
+        where: {
+          tenantId,
+          salesChannelEntityId: matches[0].id,
+          status: 'CONNECTED',
+          NOT: { channel, externalAccountId: account.externalAccountId },
+        },
+        select: { id: true },
+      });
+      if (!clash) return matches[0].id;
+    }
+    const igUsername = account.metadata?.['instagramUsername'];
+    const created = await this.prisma.salesChannelEntity.create({
+      data: {
+        tenantId,
+        channel: 'MESSAGING',
+        platform,
+        name: account.displayName || account.externalAccountId,
+        username:
+          channel === 'INSTAGRAM'
+            ? String(igUsername || account.displayName || '') || null
+            : null,
+        phone:
+          channel === 'WHATSAPP' &&
+          account.displayName.replace(/\D/g, '').length >= 7
+            ? account.displayName
+            : null,
+        isActive: true,
+      },
+    });
+    return created.id;
+  }
+
+  async disconnect(connectionId: string, actorUserId?: string) {
+    const tenantId = requireTenantId();
+    const connection = await this.prisma.inboxChannelConnection.findFirst({
+      where: { tenantId, id: connectionId },
+    });
+    if (!connection) throw new NotFoundException('Connection not found');
+    if (connection.channel === 'WEBSITE') return this.setWebsite('DISCONNECTED');
+    await this.prisma.inboxChannelConnection.update({
+      where: { id: connection.id },
+      data: {
+        status: 'DISCONNECTED',
+        accessTokenEnc: null,
+        refreshTokenEnc: null,
+        tokenExpiresAt: null,
+        connectedAt: null,
+      },
+    });
+    if (connection.externalAccountId) {
+      await this.apps.releaseBinding({
+        channel: connection.channel,
+        externalAccountId: connection.externalAccountId,
+        tenantId,
+      });
+    }
+    await this.audit(tenantId, 'channel.disconnect', connection.channel, connection.id, actorUserId);
+    return { disconnected: true, connectionId: connection.id };
+  }
+
+  // ── OAuth callback ─────────────────────────────────────────────────
+
+  async handleCallback(
+    channelParam: string,
+    query: Record<string, string | undefined>,
+  ): Promise<{ connected: number; channel: string }> {
+    const channel = this.assertChannel(channelParam);
+    const state = verifyInboxState(query['state'] ?? '');
+    if (!state || state.channel !== channel) {
+      throw new UnauthorizedException('Invalid or expired connect state');
+    }
+    const code = query['code'] ?? query['auth_code'];
+    if (!code) throw new BadRequestException('Missing authorization code');
+    const apps = await this.apps.getApps();
+    if (!this.oauthConfiguredFor(channel, apps)) {
+      throw new ConflictException(`Platform app for ${channel} is not configured`);
+    }
+    const redirectUri = callbackUri(channel);
+    let accounts: ProviderAccount[] = [];
+    if (channel === 'TIKTOK') {
+      accounts = [await tiktokExchangeCode(apps, code, redirectUri)];
+    } else {
+      const { accessToken, expiresAt } = await metaExchangeCode(
+        apps,
+        code,
+        redirectUri,
+      );
+      if (channel === 'WHATSAPP') {
+        accounts = await whatsappListNumbers(apps, accessToken);
+        for (const account of accounts) account.tokenExpiresAt = expiresAt;
+      } else {
+        const pages = await metaListPages(apps, accessToken);
+        if (channel === 'MESSENGER') {
+          accounts = pages;
+        } else {
+          // Instagram: one connection per linked IG account; send via
+          // the Page token (Facebook Login) / IG account id pair.
+          accounts = pages
+            .filter((p) => p.metadata?.['instagramAccountId'])
+            .map((p) => ({
+              ...p,
+              externalAccountId: String(p.metadata?.['instagramAccountId']),
+              displayName: String(
+                p.metadata?.['instagramUsername'] || p.displayName,
+              ),
+              metadata: { ...p.metadata, pageId: p.externalAccountId },
+            }));
+        }
+      }
+    }
+    if (accounts.length === 0) {
+      throw new BadRequestException(
+        `No ${channel} account was granted. Check the account has the required access and try again.`,
+      );
+    }
+    return runWithTenant(
+      { tenantId: state.tenantId, slug: 'inbox-oauth', status: 'ACTIVE' },
+      async () => {
+        // Re-check inside the tenant context: the signed state was
+        // minted at connect-intent, but the micro may have been
+        // removed before the provider callback landed.
+        this.assertChannelFeature(channel);
+        let connected = 0;
+        for (const account of accounts) {
+          const entityId = await this.resolveEntityForAccount(
+            state.tenantId,
+            channel,
+            account,
+            state.salesChannelEntityId,
+            accounts.length,
+          );
+          await this.saveConnection(
+            state.tenantId, channel, account, apps, entityId,
+          );
+          connected += 1;
+        }
+        await this.audit(state.tenantId, 'channel.connect', channel, null);
+        this.events.publish({
+          type: 'inbox.updated',
+          tenantId: state.tenantId,
+          channel,
+        });
+        return { connected, channel };
+      },
+    );
+  }
+
+  private async saveConnection(
+    tenantId: string,
+    channel: InboxChannel,
+    account: ProviderAccount,
+    apps: InboxChannelApps,
+    salesChannelEntityId?: string | null,
+  ) {
+    const connection = await this.prisma.inboxChannelConnection.upsert({
+      where: {
+        tenantId_channel_externalAccountId: {
+          tenantId,
+          channel,
+          externalAccountId: account.externalAccountId,
+        },
+      },
+      create: {
+        tenantId,
+        channel,
+        externalAccountId: account.externalAccountId,
+        displayName: account.displayName,
+        status: 'CONNECTED',
+        accessTokenEnc: this.encryption.encrypt(account.accessToken),
+        refreshTokenEnc: account.refreshToken
+          ? this.encryption.encrypt(account.refreshToken)
+          : null,
+        tokenExpiresAt: account.tokenExpiresAt ?? null,
+        scopes: account.scopes,
+        metadata: (account.metadata ?? {}) as never,
+        salesChannelEntityId: salesChannelEntityId ?? null,
+        connectedAt: new Date(),
+      },
+      update: {
+        displayName: account.displayName,
+        status: 'CONNECTED',
+        accessTokenEnc: this.encryption.encrypt(account.accessToken),
+        refreshTokenEnc: account.refreshToken
+          ? this.encryption.encrypt(account.refreshToken)
+          : null,
+        tokenExpiresAt: account.tokenExpiresAt ?? null,
+        scopes: account.scopes,
+        metadata: (account.metadata ?? {}) as never,
+        ...(salesChannelEntityId !== undefined
+          ? { salesChannelEntityId }
+          : {}),
+        lastError: null,
+        connectedAt: new Date(),
+      },
+    });
+    const claimed = await this.apps.claimBinding({
+      channel,
+      externalAccountId: account.externalAccountId,
+      tenantId,
+      connectionId: connection.id,
+    });
+    if (!claimed) {
+      await this.prisma.inboxChannelConnection.update({
+        where: { id: connection.id },
+        data: {
+          status: 'ERROR',
+          lastError:
+            'This account is already connected to another EcoMate workspace.',
+          accessTokenEnc: null,
+          refreshTokenEnc: null,
+        },
+      });
+      throw new ConflictException(
+        'This account is already connected to another EcoMate workspace.',
+      );
+    }
+    // Webhook subscription (best-effort: connect still succeeds, the
+    // error is recorded honestly on the connection).
+    try {
+      if (channel === 'MESSENGER') {
+        await metaSubscribe(apps, account.externalAccountId, account.accessToken, MESSENGER_WEBHOOK_FIELDS);
+      } else if (channel === 'INSTAGRAM') {
+        await metaSubscribe(apps, account.externalAccountId, account.accessToken, INSTAGRAM_WEBHOOK_FIELDS);
+      } else if (channel === 'WHATSAPP' && account.metadata?.['wabaId']) {
+        await whatsappSubscribe(apps, String(account.metadata['wabaId']), account.accessToken);
+      }
+    } catch (error) {
+      const message = error instanceof Error ? error.message : String(error);
+      this.logger.warn(`Inbox webhook subscribe failed (${channel}): ${message}`);
+      await this.prisma.inboxChannelConnection.update({
+        where: { id: connection.id },
+        data: { lastError: `Webhook subscription failed: ${message}` },
+      });
+    }
+    return connection;
+  }
+
+  // ── Outbound sending ───────────────────────────────────────────────
+
+  /**
+   * Attempt provider send for a QUEUED outbound message (Node parity
+   * with the Go sender, SENDS.md): text (split to channel limits),
+   * attachment media, catalog cards, quote transmission, quick
+   * replies and WhatsApp templates all deliver — nothing accepted by
+   * postMessage is silently dropped. Multi-part progress persists in
+   * metadata.send.parts so a BullMQ retry resumes after the last
+   * delivered part. Returns true when sent/terminally failed; throws
+   * ProviderError (retryable flag drives BullMQ) otherwise.
+   */
+  async attemptSend(messageId: string): Promise<boolean> {
+    const tenantId = requireTenantId();
+    const message = await this.prisma.inboxMessage.findFirst({
+      where: { tenantId, id: messageId },
+      include: { conversation: true },
+    });
+    if (!message || message.status !== 'QUEUED') return true;
+    const conversation = message.conversation;
+    const channel = conversation.channel as InboxChannel;
+    if (
+      (INBOX_CHANNELS as readonly string[]).includes(channel) &&
+      !this.hasChannelFeature(channel)
+    ) {
+      await this.markFailed(
+        message.id,
+        `Feature "${INBOX_CHANNEL_FEATURES[channel]}" is not included in your plan`,
+      );
+      return true;
+    }
+    if (channel === 'WEBSITE') {
+      // Website chat delivers through the database; a QUEUED website
+      // row (auto-reply heal path) is simply SENT.
+      const sent = await this.prisma.inboxMessage.update({
+        where: { id: message.id },
+        data: { status: 'SENT', attempts: { increment: 1 }, lastError: null },
+      });
+      this.events.publishMessage({ tenantId, channel, message: await this.named(tenantId, sent) });
+      return true;
+    }
+    const connection = await this.prisma.inboxChannelConnection.findFirst({
+      where: { tenantId, id: conversation.connectionId },
+    });
+    if (!connection || connection.status !== 'CONNECTED' || !connection.accessTokenEnc) {
+      await this.markFailed(message.id, 'Channel is not connected');
+      return true;
+    }
+    const metadata = asRecord(message.metadata);
+    const template = asRecord(metadata.template ?? metadata.whatsappTemplate);
+    const hasTemplate = Boolean(template.name);
+    if (hasTemplate && channel !== 'WHATSAPP') {
+      await this.markFailed(message.id, 'Template messages are only supported on WhatsApp');
+      return true;
+    }
+    // Messaging-window gate (fail-clear, no provider call, no attempt
+    // counted): Messenger/Instagram/WhatsApp 24h from the customer's
+    // last inbound; TikTok 48h + max 10 replies since last inbound.
+    // An approved WhatsApp template is the sanctioned way to message
+    // outside the window, so template sends skip the gate.
+    if (!hasTemplate) {
+      const windowError = await this.messagingWindowError(tenantId, conversation.id, channel);
+      if (windowError) {
+        await this.markFailed(message.id, windowError);
+        return true;
+      }
+    }
+    const apps = await this.apps.getApps();
+    let token: string;
+    try {
+      token = this.encryption.decrypt(connection.accessTokenEnc);
+    } catch {
+      await this.markFailed(message.id, 'Channel token cannot be decrypted; reconnect the channel');
+      return true;
+    }
+    try {
+      token = await this.freshToken(apps, connection, channel, token);
+      const parts = await this.buildSendParts(tenantId, channel, message, metadata);
+      if (!parts.length) {
+        await this.markFailed(message.id, 'Message has no deliverable content');
+        return true;
+      }
+      const done = new Set<string>(
+        Array.isArray(asRecord(metadata.send).parts)
+          ? (asRecord(metadata.send).parts as unknown[]).map(String)
+          : [],
+      );
+      let externalId = message.externalMessageId ?? '';
+      for (const part of parts) {
+        if (done.has(part.key)) continue;
+        externalId = (await part.send(apps, connection, token, conversation)) || externalId;
+        done.add(part.key);
+        // Persist progress per part: a retry never re-sends a
+        // delivered part (at most the in-flight part can duplicate).
+        await this.prisma.inboxMessage.update({
+          where: { id: message.id },
+          data: {
+            externalMessageId: externalId || message.externalMessageId,
+            metadata: { ...metadata, send: { parts: [...done] } } as never,
+          },
+        });
+      }
+      const sent = await this.prisma.inboxMessage.update({
+        where: { id: message.id },
+        data: {
+          status: 'SENT',
+          externalMessageId: externalId || message.externalMessageId,
+          attempts: { increment: 1 },
+          lastError: null,
+        },
+      });
+      this.events.publishMessage({ tenantId, channel, message: await this.named(tenantId, sent) });
+      return true;
+    } catch (error) {
+      const providerError =
+        error instanceof ProviderError
+          ? error
+          : new ProviderError(error instanceof Error ? error.message : String(error), 0, true);
+      await this.prisma.inboxMessage.update({
+        where: { id: message.id },
+        data: { attempts: { increment: 1 }, lastError: providerError.message },
+      });
+      if (!providerError.retryable) {
+        await this.markFailed(message.id, providerError.message);
+        return true;
+      }
+      throw providerError;
+    }
+  }
+
+  /** Clear FAILED reason when outside the provider messaging window. */
+  private async messagingWindowError(
+    tenantId: string,
+    conversationId: string,
+    channel: InboxChannel,
+  ): Promise<string | null> {
+    const hours = channel === 'TIKTOK' ? 48 : 24;
+    const lastInbound = await this.prisma.inboxMessage.findFirst({
+      where: { tenantId, conversationId, direction: 'INBOUND' },
+      orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
+      select: { createdAt: true },
+    });
+    const label =
+      channel === 'WHATSAPP'
+        ? 'WhatsApp'
+        : channel === 'TIKTOK'
+          ? 'TikTok'
+          : channel === 'INSTAGRAM'
+            ? 'Instagram'
+            : 'Messenger';
+    if (!lastInbound || Date.now() - lastInbound.createdAt.getTime() > hours * 3600_000) {
+      return `Outside the ${hours}-hour messaging window: the customer last messaged more than ${hours} hours ago (or never), so ${label} does not allow this reply. Ask the customer to message again first${channel === 'WHATSAPP' ? ', or send an approved template message' : ''}.`;
+    }
+    if (channel === 'TIKTOK') {
+      const replies = await this.prisma.inboxMessage.count({
+        where: {
+          tenantId,
+          conversationId,
+          direction: 'OUTBOUND',
+          status: { in: ['SENT', 'DELIVERED', 'READ'] },
+          createdAt: { gt: lastInbound.createdAt },
+        },
+      });
+      if (replies >= 10) {
+        return 'TikTok allows at most 10 replies per customer message; ask the customer to message again first.';
+      }
+    }
+    return null;
+  }
+
+  /** TikTok tokens live 24h — refresh when near expiry (shared path). */
+  private async freshToken(
+    apps: InboxChannelApps,
+    connection: { id: string; refreshTokenEnc?: string | null; tokenExpiresAt?: Date | null },
+    channel: string,
+    token: string,
+  ): Promise<string> {
+    if (
+      channel !== 'TIKTOK' ||
+      !connection.refreshTokenEnc ||
+      !connection.tokenExpiresAt ||
+      connection.tokenExpiresAt.getTime() >= Date.now() + 5 * 60_000
+    ) {
+      return token;
+    }
+    const refreshed = await tiktokRefreshToken(
+      apps,
+      this.encryption.decrypt(connection.refreshTokenEnc),
+    );
+    if (!refreshed.accessToken) return token;
+    await this.prisma.inboxChannelConnection.update({
+      where: { id: connection.id },
+      data: {
+        accessTokenEnc: this.encryption.encrypt(refreshed.accessToken),
+        refreshTokenEnc: refreshed.refreshToken
+          ? this.encryption.encrypt(refreshed.refreshToken)
+          : connection.refreshTokenEnc,
+        tokenExpiresAt: refreshed.expiresAt,
+      },
+    });
+    return refreshed.accessToken;
+  }
+
+  /** Absolute https URL for provider media fetches, or a clear failure. */
+  private providerUrl(raw: unknown, what: string): string {
+    const url = typeof raw === 'string' ? raw.trim() : '';
+    const base = (process.env.PUBLIC_API_BASE_URL || '').replace(/\/+$/, '');
+    const absolute = url.startsWith('/') && base ? `${base}${url}` : url;
+    if (!/^https:\/\//i.test(absolute)) {
+      throw new ProviderError(
+        `${what} cannot be delivered: media link must be a public https URL (got "${url.slice(0, 80) || 'empty'}")`,
+        400,
+        false,
+      );
+    }
+    return absolute;
+  }
+
+  private splitText(text: string, limit: number): string[] {
+    const chunks: string[] = [];
+    let rest = text;
+    while (rest.length > limit) {
+      let cut = rest.lastIndexOf('\n', limit);
+      if (cut < limit * 0.5) cut = rest.lastIndexOf(' ', limit);
+      if (cut < limit * 0.5) cut = limit;
+      chunks.push(rest.slice(0, cut).trimEnd());
+      rest = rest.slice(cut).trimStart();
+    }
+    if (rest) chunks.push(rest);
+    return chunks;
+  }
+
+  private quickReplies(metadata: Record<string, unknown>): Array<{ title: string; payload: string }> {
+    const raw = metadata.quickReplies ?? metadata.quick_replies;
+    if (!Array.isArray(raw)) return [];
+    return raw
+      .map((item) => {
+        if (typeof item === 'string') return { title: item, payload: item };
+        const r = asRecord(item);
+        const title = String(r.title ?? r.label ?? r.text ?? '').trim();
+        return { title, payload: String(r.payload ?? r.id ?? title) };
+      })
+      .filter((q) => q.title)
+      .slice(0, 13);
+  }
+
+  /**
+   * Compose the ordered provider parts for one outbound message:
+   * template / attachment / catalog cards / text(+quick replies).
+   * Quote transmission: Instagram reply_to, WhatsApp context, TikTok
+   * referenced_message_info; Messenger has no quote parameter (the
+   * local snapshot still renders in admin — documented, not faked).
+   */
+  private async buildSendParts(
+    tenantId: string,
+    channel: InboxChannel,
+    message: { id: string; body: string; replyToMessageId?: string | null },
+    metadata: Record<string, unknown>,
+  ): Promise<Array<{
+    key: string;
+    send: (
+      apps: InboxChannelApps,
+      connection: { externalAccountId?: string | null },
+      token: string,
+      conversation: { externalThreadId: string },
+    ) => Promise<string>;
+  }>> {
+    const body = (message.body ?? '').trim();
+    const attachment = asRecord(metadata.attachment);
+    const hasAttachment = Boolean(
+      attachment.kind || attachment.type || attachment.url || attachment.link ||
+        attachment.latitude !== undefined || attachment.contacts,
+    );
+    const catalog = asRecord(metadata.catalog);
+    const products = Array.isArray(catalog.products)
+      ? (catalog.products as Array<Record<string, unknown>>)
+      : [];
+    const quick = this.quickReplies(metadata);
+    const template = asRecord(metadata.template ?? metadata.whatsappTemplate);
+    let quoteExternalId: string | null = null;
+    if (message.replyToMessageId) {
+      const quoted = await this.prisma.inboxMessage.findFirst({
+        where: { tenantId, id: message.replyToMessageId },
+        select: { externalMessageId: true },
+      });
+      quoteExternalId = quoted?.externalMessageId ?? null;
+    }
+    type Part = {
+      key: string;
+      send: (
+        apps: InboxChannelApps,
+        connection: { externalAccountId?: string | null },
+        token: string,
+        conversation: { externalThreadId: string },
+      ) => Promise<string>;
+    };
+    const parts: Part[] = [];
+    const accountId = (c: { externalAccountId?: string | null }) =>
+      c.externalAccountId as string;
+
+    if (template.name) {
+      // WhatsApp approved template (window-exempt). Metadata shape:
+      // {name, languageCode|language:{code}, components:[...]} or
+      // {name, parameters:[...]} shorthand for body parameters.
+      const language =
+        typeof template.language === 'string'
+          ? template.language
+          : String(asRecord(template.language).code ?? template.languageCode ?? 'en_US');
+      const components = Array.isArray(template.components)
+        ? template.components
+        : Array.isArray(template.parameters) && template.parameters.length
+          ? [{
+              type: 'body',
+              parameters: (template.parameters as unknown[]).map((p) =>
+                typeof p === 'object' && p !== null
+                  ? p
+                  : { type: 'text', text: String(p) },
+              ),
+            }]
+          : undefined;
+      parts.push({
+        key: 'template',
+        send: (apps, conn, token, conv) =>
+          whatsappSendMessage(apps, accountId(conn), token, conv.externalThreadId, {
+            type: 'template',
+            template: {
+              name: String(template.name),
+              language: { code: language },
+              ...(components ? { components } : {}),
+            },
+            ...(quoteExternalId ? { context: { message_id: quoteExternalId } } : {}),
+          }),
+      });
+      return parts;
+    }
+
+    // WhatsApp carries body as the media caption (image/video/document);
+    // every other channel sends body as its own text part.
+    const waCaptionKind = ['image', 'video', 'document', 'file'].includes(
+      String(attachment.kind ?? attachment.type ?? ''),
+    );
+    const bodyAsCaption =
+      channel === 'WHATSAPP' && hasAttachment && waCaptionKind && body.length <= 1024;
+    let textBody = bodyAsCaption ? '' : body;
+
+    if (hasAttachment) {
+      const kind = String(attachment.kind ?? attachment.type ?? 'file');
+      const rawUrl = attachment.url ?? attachment.link;
+      // Structured kinds: WhatsApp sends them natively; Meta/TikTok
+      // get an honest text rendering instead of a failed file send.
+      if ((kind === 'location' || kind === 'contact' || kind === 'contacts') && channel !== 'WHATSAPP') {
+        const contact = asRecord(attachment.contact);
+        const rendered =
+          kind === 'location'
+            ? `Location: ${attachment.name ?? attachment.address ?? ''} https://maps.google.com/?q=${attachment.latitude},${attachment.longitude}`.trim()
+            : `Contact: ${contact.name ?? ''} ${contact.phone ?? ''}`.trim();
+        textBody = [textBody, rendered].filter(Boolean).join('\n');
+      } else if (channel === 'MESSENGER' || channel === 'INSTAGRAM') {
+        const type =
+          kind === 'image' || kind === 'sticker'
+            ? 'image'
+            : kind === 'video'
+              ? 'video'
+              : kind === 'voice' || kind === 'audio'
+                ? 'audio'
+                : 'file';
+        const url = this.providerUrl(rawUrl, 'Attachment');
+        parts.push({
+          key: 'attachment',
+          send: (apps, conn, token, conv) =>
+            metaSendMessage(apps, accountId(conn), token, conv.externalThreadId, {
+              attachment: { type, payload: { url, is_reusable: true } },
+              ...(channel === 'INSTAGRAM' && quoteExternalId
+                ? { reply_to: { mid: quoteExternalId } }
+                : {}),
+            }),
+        });
+      } else if (channel === 'WHATSAPP') {
+        parts.push({
+          key: 'attachment',
+          send: (apps, conn, token, conv) => {
+            const payload: Record<string, unknown> = quoteExternalId
+              ? { context: { message_id: quoteExternalId } }
+              : {};
+            if (kind === 'location') {
+              payload.type = 'location';
+              payload.location = {
+                latitude: Number(attachment.latitude),
+                longitude: Number(attachment.longitude),
+                ...(attachment.name ? { name: String(attachment.name) } : {}),
+                ...(attachment.address ? { address: String(attachment.address) } : {}),
+              };
+            } else if (kind === 'contacts' || kind === 'contact') {
+              payload.type = 'contacts';
+              if (Array.isArray(attachment.contacts)) {
+                payload.contacts = attachment.contacts;
+              } else {
+                const c = asRecord(attachment.contact);
+                payload.contacts = [{
+                  name: {
+                    formatted_name: String(c.name ?? 'Contact'),
+                    first_name: String(c.name ?? 'Contact').split(' ')[0],
+                  },
+                  phones: [{ phone: String(c.phone ?? ''), type: 'CELL' }],
+                  ...(c.email ? { emails: [{ email: String(c.email) }] } : {}),
+                  ...(c.organization ? { org: { company: String(c.organization) } } : {}),
+                }];
+              }
+            } else {
+              const type =
+                kind === 'voice'
+                  ? 'audio'
+                  : kind === 'file'
+                    ? 'document'
+                    : ['image', 'video', 'audio', 'document', 'sticker'].includes(kind)
+                      ? kind
+                      : 'document';
+              payload.type = type;
+              payload[type] = {
+                link: this.providerUrl(rawUrl, 'Attachment'),
+                ...(bodyAsCaption && type !== 'sticker' ? { caption: body } : {}),
+                ...(type === 'document' && (attachment.name ?? attachment.filename)
+                  ? { filename: String(attachment.name ?? attachment.filename) }
+                  : {}),
+              };
+            }
+            return whatsappSendMessage(apps, accountId(conn), token, conv.externalThreadId, payload);
+          },
+        });
+      } else if (channel === 'TIKTOK') {
+        // TikTok media send needs a media upload; Node sends the link
+        // as text instead of dropping it (never a silent drop).
+        const url = this.providerUrl(rawUrl, 'Attachment');
+        const label = kind === 'image' ? 'Photo' : kind === 'video' ? 'Video' : 'File';
+        textBody = [textBody, `${label}: ${url}`].filter(Boolean).join('\n');
+      }
+    }
+
+    if (products.length) {
+      const price = (p: Record<string, unknown>) =>
+        `Price: ${Number(p.price ?? 0).toLocaleString('en-US')}`;
+      const line = (p: Record<string, unknown>) =>
+        [String(p.name ?? 'Product'), p.variantName ? String(p.variantName) : '', price(p)]
+          .filter(Boolean)
+          .join(' · ');
+      if (channel === 'MESSENGER' || channel === 'INSTAGRAM') {
+        for (let i = 0; i < products.length; i += 10) {
+          const slice = products.slice(i, i + 10);
+          parts.push({
+            key: `catalog:${i / 10}`,
+            send: (apps, conn, token, conv) =>
+              metaSendMessage(apps, accountId(conn), token, conv.externalThreadId, {
+                attachment: {
+                  type: 'template',
+                  payload: {
+                    template_type: 'generic',
+                    elements: slice.map((p) => {
+                      const url = typeof p.url === 'string' && /^https:\/\//i.test(p.url)
+                        ? p.url
+                        : typeof p.url === 'string' && p.url.startsWith('/')
+                          ? `${(process.env.PUBLIC_API_BASE_URL || '').replace(/\/+$/, '')}${p.url}`
+                          : null;
+                      return {
+                        title: String(p.name ?? 'Product').slice(0, 80),
+                        subtitle: [p.variantName ? String(p.variantName) : '', price(p)]
+                          .filter(Boolean)
+                          .join(' · ')
+                          .slice(0, 80),
+                        ...(typeof p.imageUrl === 'string' && /^https:\/\//i.test(p.imageUrl)
+                          ? { image_url: p.imageUrl }
+                          : {}),
+                        ...(url && /^https:\/\//i.test(url)
+                          ? {
+                              default_action: { type: 'web_url', url },
+                              buttons: [{ type: 'web_url', url, title: 'View product' }],
+                            }
+                          : {}),
+                      };
+                    }),
+                  },
+                },
+              }),
+          });
+        }
+      } else if (channel === 'WHATSAPP') {
+        products.forEach((p, i) => {
+          parts.push({
+            key: `catalog:${i}`,
+            send: (apps, conn, token, conv) => {
+              const caption = [line(p), typeof p.url === 'string' ? p.url : '']
+                .filter(Boolean)
+                .join('\n')
+                .slice(0, 1024);
+              if (typeof p.imageUrl === 'string' && /^https:\/\//i.test(p.imageUrl)) {
+                return whatsappSendMessage(apps, accountId(conn), token, conv.externalThreadId, {
+                  type: 'image',
+                  image: { link: p.imageUrl, caption },
+                });
+              }
+              return whatsappSendMessage(apps, accountId(conn), token, conv.externalThreadId, {
+                type: 'text',
+                text: { body: caption },
+              });
+            },
+          });
+        });
+      } else if (channel === 'TIKTOK') {
+        const cards = products
+          .map((p) => [line(p), typeof p.url === 'string' ? p.url : ''].filter(Boolean).join('\n'))
+          .join('\n\n');
+        textBody = [textBody, cards].filter(Boolean).join('\n\n');
+      }
+    }
+
+    if (quick.length && !textBody) textBody = 'Please choose an option:';
+    if (textBody) {
+      const limit =
+        channel === 'INSTAGRAM' ? 1000 : channel === 'MESSENGER' ? 2000 : channel === 'WHATSAPP' ? 4096 : 6000;
+      const chunks = this.splitText(textBody, limit);
+      chunks.forEach((chunk, i) => {
+        const isLast = i === chunks.length - 1;
+        const withQuick = isLast && quick.length > 0;
+        parts.push({
+          key: `text:${i}`,
+          send: async (apps, conn, token, conv) => {
+            if (channel === 'MESSENGER' || channel === 'INSTAGRAM') {
+              return metaSendMessage(apps, accountId(conn), token, conv.externalThreadId, {
+                text: chunk,
+                ...(withQuick
+                  ? {
+                      quick_replies: quick.map((q) => ({
+                        content_type: 'text',
+                        title: q.title.slice(0, 20),
+                        payload: q.payload.slice(0, 1000),
+                      })),
+                    }
+                  : {}),
+                ...(channel === 'INSTAGRAM' && quoteExternalId && i === 0
+                  ? { reply_to: { mid: quoteExternalId } }
+                  : {}),
+              });
+            }
+            if (channel === 'WHATSAPP') {
+              if (withQuick) {
+                // Interactive reply buttons cap at 3; extras stay
+                // visible as a numbered list in the body text.
+                const buttons = quick.slice(0, 3);
+                const extra = quick.slice(3);
+                const text = extra.length
+                  ? `${chunk}\n${extra.map((q, n) => `${n + 4}. ${q.title}`).join('\n')}`
+                  : chunk;
+                return whatsappSendMessage(apps, accountId(conn), token, conv.externalThreadId, {
+                  type: 'interactive',
+                  interactive: {
+                    type: 'button',
+                    body: { text: text.slice(0, 1024) },
+                    action: {
+                      buttons: buttons.map((q) => ({
+                        type: 'reply',
+                        reply: { id: q.payload.slice(0, 256), title: q.title.slice(0, 20) },
+                      })),
+                    },
+                  },
+                  ...(quoteExternalId ? { context: { message_id: quoteExternalId } } : {}),
+                });
+              }
+              return whatsappSendMessage(apps, accountId(conn), token, conv.externalThreadId, {
+                type: 'text',
+                text: { body: chunk },
+                ...(quoteExternalId && i === 0
+                  ? { context: { message_id: quoteExternalId } }
+                  : {}),
+              });
+            }
+            // TikTok: quick replies ride the official TEMPLATE
+            // QA_BUTTON_CARD (same shape as Go inbox-intake;
+            // QUESTION_ANSWER_CARD is not in TikTok's docs). Max 3
+            // buttons, title <= 20, id <= 40; extras stay visible as
+            // a numbered list. A short single text part becomes the
+            // card title; otherwise the text goes first and a prompt
+            // card follows. Quote via referenced_message_info on the
+            // text part only, never on the card.
+            if (!withQuick) {
+              return tiktokSendMessage(accountId(conn), token, conv.externalThreadId, {
+                message_type: 'TEXT',
+                text: { body: chunk },
+                ...(quoteExternalId && i === 0
+                  ? { referenced_message_info: { referenced_message_id: quoteExternalId } }
+                  : {}),
+              });
+            }
+            const buttons = quick.slice(0, 3).map((q) => ({
+              type: 'REPLY',
+              title: q.title.slice(0, 20),
+              id: q.payload.slice(0, 40),
+            }));
+            const extra = quick.slice(3);
+            const extraText = extra
+              .map((q, n) => `\n${n + 4}. ${q.title}`)
+              .join('');
+            const card = (title: string) =>
+              tiktokSendMessage(accountId(conn), token, conv.externalThreadId, {
+                message_type: 'TEMPLATE',
+                template: {
+                  type: 'QA_BUTTON_CARD',
+                  title: title.slice(0, 40),
+                  buttons,
+                },
+              });
+            if (chunks.length === 1 && !extraText && chunk.length <= 40) {
+              return card(chunk);
+            }
+            const text = `${chunk}${extraText}`;
+            await tiktokSendMessage(accountId(conn), token, conv.externalThreadId, {
+              message_type: 'TEXT',
+              text: { body: text },
+              ...(quoteExternalId && i === 0
+                ? { referenced_message_info: { referenced_message_id: quoteExternalId } }
+                : {}),
+            });
+            return card('Please choose an option:');
+          },
+        });
+      });
+    }
+    // Quote-only / attachment-only sends on quote-capable channels
+    // already carry the quote on their first part above.
+    return parts;
+  }
+
+  // ── Provider actions: reaction / seen / typing / handover ────────
+  // (Messenger custom-label sync on tag is intentionally skipped:
+  // tags live in InboxService, this slice owns channels only.)
+
+  private async resolveConversation(ref: string | { id: string }) {
+    const tenantId = requireTenantId();
+    const id = typeof ref === 'string' ? ref : ref.id;
+    const conversation = await this.prisma.inboxConversation.findFirst({
+      where: { tenantId, id },
+    });
+    if (!conversation) throw new NotFoundException('Conversation not found');
+    return { tenantId, conversation };
+  }
+
+  private async providerContext(conversation: {
+    channel: string;
+    connectionId: string;
+  }) {
+    const tenantId = requireTenantId();
+    const connection = await this.prisma.inboxChannelConnection.findFirst({
+      where: { tenantId, id: conversation.connectionId },
+    });
+    if (!connection || connection.status !== 'CONNECTED' || !connection.accessTokenEnc) {
+      throw new ConflictException(`${conversation.channel} is not connected for this tenant`);
+    }
+    const apps = await this.apps.getApps();
+    const token = await this.freshToken(
+      apps,
+      connection,
+      conversation.channel,
+      this.encryption.decrypt(connection.accessTokenEnc),
+    );
+    return { apps, connection, token };
+  }
+
+  /** Upsert/delete one reaction row (contract model, cast until the
+   * schema slice lands in this tree). */
+  async recordReaction(input: {
+    messageId: string;
+    actorType: string;
+    actorKey: string;
+    actorUserId?: string | null;
+    emoji: string;
+  }): Promise<void> {
+    const tenantId = requireTenantId();
+    const reactions = (this.prisma as any).inboxMessageReaction;
+    if (!reactions) return;
+    if (!input.emoji) {
+      await reactions.deleteMany({
+        where: {
+          tenantId,
+          messageId: input.messageId,
+          actorType: input.actorType,
+          actorKey: input.actorKey,
+        },
+      });
+      return;
+    }
+    const existing = await reactions.findFirst({
+      where: {
+        tenantId,
+        messageId: input.messageId,
+        actorType: input.actorType,
+        actorKey: input.actorKey,
+      },
+      select: { id: true },
+    });
+    if (existing) {
+      await reactions.update({
+        where: { id: existing.id },
+        data: { emoji: input.emoji, actorUserId: input.actorUserId ?? null },
+      });
+    } else {
+      await reactions.create({
+        data: {
+          tenantId,
+          messageId: input.messageId,
+          actorType: input.actorType,
+          actorKey: input.actorKey,
+          actorUserId: input.actorUserId ?? null,
+          emoji: input.emoji,
+        },
+      });
+    }
+  }
+
+  /**
+   * Staff reaction: provider first (honest failure, no local row for
+   * an undelivered reaction), then the reaction row. Website is
+   * DB-only; TikTok has no reaction-send API and throws honestly.
+   * Empty emoji removes the reaction.
+   */
+  async sendReaction(
+    conversationRef: string | { id: string },
+    messageRef: string | { id: string },
+    emoji: string,
+    actorUserId?: string,
+  ) {
+    const { tenantId, conversation } = await this.resolveConversation(conversationRef);
+    const messageId = typeof messageRef === 'string' ? messageRef : messageRef.id;
+    const message = await this.prisma.inboxMessage.findFirst({
+      where: { tenantId, id: messageId, conversationId: conversation.id },
+    });
+    if (!message) throw new NotFoundException('Message not found');
+    const channel = conversation.channel as InboxChannel;
+    if (channel !== 'WEBSITE') this.assertChannelFeature(channel);
+    if (channel === 'TIKTOK') {
+      throw new BadRequestException('TikTok does not support sending reactions');
+    }
+    if (channel !== 'WEBSITE') {
+      if (!message.externalMessageId) {
+        throw new ConflictException('Message has no provider id to react to yet');
+      }
+      const { apps, connection, token } = await this.providerContext(conversation);
+      if (channel === 'MESSENGER' || channel === 'INSTAGRAM') {
+        await metaSendReaction(
+          apps,
+          connection.externalAccountId as string,
+          token,
+          conversation.externalThreadId,
+          message.externalMessageId,
+          emoji ?? '',
+          channel,
+        );
+      } else if (channel === 'WHATSAPP') {
+        await whatsappSendMessage(
+          apps,
+          connection.externalAccountId as string,
+          token,
+          conversation.externalThreadId,
+          {
+            type: 'reaction',
+            reaction: { message_id: message.externalMessageId, emoji: emoji ?? '' },
+          },
+        );
+      }
+    }
+    await this.recordReaction({
+      messageId: message.id,
+      actorType: 'STAFF',
+      actorKey: actorUserId ?? 'staff',
+      actorUserId: actorUserId ?? null,
+      emoji: emoji ?? '',
+    });
+    this.events.publish({
+      type: 'inbox.updated',
+      tenantId,
+      conversationId: conversation.id,
+      channel,
+    });
+    return { ok: true, channel, messageId: message.id, emoji: emoji ?? '', providerDelivered: true };
+  }
+
+  /**
+   * Staff opened the thread: staffReadThroughAt + unread cleared,
+   * provider seen best-effort (Meta mark_seen, WhatsApp read on the
+   * latest inbound wamid, TikTok MARK_READ). Provider failure is
+   * reported, never faked, and does not lose the local read state.
+   */
+  async markSeen(conversationRef: string | { id: string }) {
+    const { tenantId, conversation } = await this.resolveConversation(conversationRef);
+    const channel = conversation.channel as InboxChannel;
+    const now = new Date();
+    await (this.prisma.inboxConversation.update as any)({
+      where: { id: conversation.id },
+      data: { unreadCount: 0, staffReadThroughAt: now },
+    });
+    let providerDelivered = channel === 'WEBSITE';
+    let providerError: string | null = null;
+    if (channel !== 'WEBSITE') {
+      try {
+        const { apps, connection, token } = await this.providerContext(conversation);
+        if (channel === 'MESSENGER' || channel === 'INSTAGRAM') {
+          await metaSenderAction(
+            apps, connection.externalAccountId as string, token,
+            conversation.externalThreadId, 'mark_seen',
+          );
+          providerDelivered = true;
+        } else if (channel === 'WHATSAPP') {
+          const latest = await this.latestInboundExternalId(tenantId, conversation.id);
+          if (latest) {
+            await whatsappMarkRead(apps, connection.externalAccountId as string, token, latest);
+            providerDelivered = true;
+          }
+        } else if (channel === 'TIKTOK') {
+          await tiktokSenderAction(
+            connection.externalAccountId as string, token,
+            conversation.externalThreadId, 'MARK_READ',
+          );
+          providerDelivered = true;
+        }
+      } catch (error) {
+        providerError = error instanceof Error ? error.message : String(error);
+        this.logger.warn(`markSeen provider call failed (${channel}): ${providerError}`);
+      }
+    }
+    this.events.publish({
+      type: 'inbox.read',
+      tenantId,
+      conversationId: conversation.id,
+      channel,
+      actor: 'admin',
+      readThrough: now.toISOString(),
+    });
+    return { ok: true, channel, providerDelivered, providerError };
+  }
+
+  private async latestInboundExternalId(
+    tenantId: string,
+    conversationId: string,
+  ): Promise<string | null> {
+    const latest = await this.prisma.inboxMessage.findFirst({
+      where: {
+        tenantId,
+        conversationId,
+        direction: 'INBOUND',
+        externalMessageId: { not: null },
+      },
+      orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
+      select: { externalMessageId: true },
+    });
+    return latest?.externalMessageId ?? null;
+  }
+
+  /** Staff typing indicator. WhatsApp/TikTok have no typing-off. */
+  async sendTyping(conversationRef: string | { id: string }, typing: boolean) {
+    const { tenantId, conversation } = await this.resolveConversation(conversationRef);
+    const channel = conversation.channel as InboxChannel;
+    if (channel === 'WEBSITE') {
+      this.events.publish({
+        type: 'inbox.typing',
+        tenantId,
+        conversationId: conversation.id,
+        channel,
+        actor: 'admin',
+        typing,
+      });
+      return { ok: true, channel, providerDelivered: true };
+    }
+    if (!typing && (channel === 'WHATSAPP' || channel === 'TIKTOK')) {
+      return { ok: true, channel, providerDelivered: false, note: 'No typing-off action; indicator expires' };
+    }
+    const { apps, connection, token } = await this.providerContext(conversation);
+    if (channel === 'MESSENGER' || channel === 'INSTAGRAM') {
+      await metaSenderAction(
+        apps, connection.externalAccountId as string, token,
+        conversation.externalThreadId, typing ? 'typing_on' : 'typing_off',
+      );
+    } else if (channel === 'WHATSAPP') {
+      const latest = await this.latestInboundExternalId(tenantId, conversation.id);
+      if (!latest) {
+        return { ok: true, channel, providerDelivered: false, note: 'No inbound message to attach typing indicator to' };
+      }
+      await whatsappMarkRead(apps, connection.externalAccountId as string, token, latest, true);
+    } else if (channel === 'TIKTOK') {
+      await tiktokSenderAction(
+        connection.externalAccountId as string, token,
+        conversation.externalThreadId, 'TYPING',
+      );
+    }
+    return { ok: true, channel, providerDelivered: true };
+  }
+
+  /**
+   * Thread handover: Meta pass/take/release; WhatsApp thread_control
+   * only when the connection is explicitly config-gated on
+   * (metadata.whatsappThreadControl === true, coexistence numbers);
+   * other channels throw honestly. Every handover is audit-logged.
+   */
+  async handover(
+    conversationRef: string | { id: string },
+    action: 'pass' | 'take' | 'release',
+    targetAppId?: string | null,
+    actorUserId?: string,
+  ) {
+    const { tenantId, conversation } = await this.resolveConversation(conversationRef);
+    const channel = conversation.channel as InboxChannel;
+    if (!['pass', 'take', 'release'].includes(action)) {
+      throw new BadRequestException('action must be pass, take or release');
+    }
+    const { apps, connection, token } = await this.providerContext(conversation);
+    if (channel === 'MESSENGER' || channel === 'INSTAGRAM') {
+      await metaHandover(
+        apps, connection.externalAccountId as string, token,
+        conversation.externalThreadId, action, targetAppId,
+      );
+    } else if (channel === 'WHATSAPP') {
+      const gated = asRecord(connection.metadata).whatsappThreadControl === true;
+      if (!gated) {
+        throw new ConflictException(
+          'WhatsApp thread control is not enabled for this number (coexistence config required)',
+        );
+      }
+      await whatsappThreadControl(
+        apps, connection.externalAccountId as string, token,
+        conversation.externalThreadId, action, targetAppId,
+      );
+    } else {
+      throw new BadRequestException(`${channel} does not support thread handover`);
+    }
+    await this.audit(tenantId, `handover.${action}`, channel, conversation.id, actorUserId, {
+      targetAppId: targetAppId ?? null,
+      externalThreadId: conversation.externalThreadId,
+    });
+    this.events.publish({
+      type: 'inbox.updated',
+      tenantId,
+      conversationId: conversation.id,
+      channel,
+    });
+    return { ok: true, channel, action, targetAppId: targetAppId ?? null, providerDelivered: true };
+  }
+
+  async markFailed(messageId: string, reason: string) {
+    await this.prisma.inboxMessage.updateMany({
+      where: { id: messageId, status: 'QUEUED' },
+      data: { status: 'FAILED', lastError: reason },
+    });
+  }
+
+  // ── Webhook ingestion ──────────────────────────────────────────────
+
+  /**
+   * Ingest one normalized inbound (or echoed outbound) event inside
+   * the resolved tenant. Idempotent on provider message id (unique
+   * index + webhook event ledger) — an echo of our own send dedupes
+   * against the stored externalMessageId, an echo sent from the
+   * provider's own inbox app is recorded as OUTBOUND. Rich metadata
+   * (attachment/location/contacts/interactive/postback/…) and a
+   * provider quote id ride through; the quote resolves to the local
+   * message by externalMessageId when we have it. Returns false for
+   * duplicates. A stored inbound then runs tenant auto-reply rules.
+   */
+  async ingestInbound(input: {
+    channel: InboxChannel;
+    connectionId: string;
+    externalThreadId: string;
+    externalMessageId: string;
+    body: string;
+    customerName?: string | null;
+    customerPhone?: string | null;
+    providerEventId: string;
+    metadata?: Record<string, unknown> | null;
+    replyToExternalMessageId?: string | null;
+    direction?: 'INBOUND' | 'OUTBOUND';
+    /** Provider timestamp; message rows keep server createdAt, the
+     * provider time is preserved in metadata.providerTimestamp. */
+    providerTimestamp?: Date | null;
+    skipAutoReply?: boolean;
+  }): Promise<boolean> {
+    const tenantId = requireTenantId();
+    // Id-less events cannot be deduped or threaded; storing them
+    // would poison the (tenant, externalMessageId) unique key with
+    // '' and dedupe-drop every later id-less message.
+    if (!input.externalMessageId || !input.externalThreadId) return false;
+    const direction = input.direction ?? 'INBOUND';
+    const metadata: Record<string, unknown> = { ...(input.metadata ?? {}) };
+    if (input.providerTimestamp) {
+      metadata.providerTimestamp = input.providerTimestamp.toISOString();
+    }
+    if (input.replyToExternalMessageId) {
+      metadata.quoteExternalMessageId = input.replyToExternalMessageId;
+    }
+    // Ledger + conversation + message in ONE transaction. The old
+    // sequence (ledger create, then upsert, then message create with
+    // a catch-all "duplicate" return) lost messages three ways: a
+    // crash after the ledger made every provider retry a "seen"
+    // duplicate; ANY message-create error (not just unique) was
+    // acked as a duplicate; and a duplicate externalMessageId still
+    // incremented unread/preview before failing. Now only a unique
+    // violation (P2002) is a duplicate, everything else throws so
+    // the webhook answers 5xx and the provider retries, and a
+    // pre-existing ledger row with no message (the old crash
+    // window) is healed by storing the message now.
+    let inbound: { id: string; conversationId: string; direction: string; senderUserId?: string | null } | null;
+    try {
+      inbound = await this.prisma.$transaction(async (tx) => {
+        const seen = await tx.inboxWebhookEvent.findFirst({
+          where: { tenantId, provider: input.channel, eventId: input.providerEventId },
+        });
+        if (seen) {
+          const existing = await tx.inboxMessage.findFirst({
+            where: { tenantId, externalMessageId: input.externalMessageId },
+            select: { id: true },
+          });
+          if (existing) return null; // true duplicate delivery
+          // Ledger without message: heal (fall through, no new ledger row).
+        } else {
+          await tx.inboxWebhookEvent.create({
+            data: {
+              tenantId,
+              provider: input.channel,
+              eventId: input.providerEventId,
+              payload: { externalMessageId: input.externalMessageId } as never,
+              processedAt: new Date(),
+            },
+          });
+        }
+        const preview = richPreview({
+          body: input.body,
+          attachment: (metadata.attachment as InboxAttachment | undefined) ?? null,
+        }) || input.body.slice(0, 200);
+        const conversation = await tx.inboxConversation.upsert({
+          where: {
+            tenantId_connectionId_externalThreadId: {
+              tenantId,
+              connectionId: input.connectionId,
+              externalThreadId: input.externalThreadId,
+            },
+          },
+          create: {
+            tenantId,
+            connectionId: input.connectionId,
+            channel: input.channel,
+            externalThreadId: input.externalThreadId,
+            customerName: input.customerName ?? null,
+            customerPhone: input.customerPhone ?? null,
+            status: 'OPEN',
+            unreadCount: direction === 'INBOUND' ? 1 : 0,
+            lastMessageAt: new Date(),
+            lastMessagePreview: preview.slice(0, 200),
+          },
+          update: {
+            // An echoed outbound never reopens or unreads the thread.
+            ...(direction === 'INBOUND'
+              ? { status: 'OPEN', unreadCount: { increment: 1 } }
+              : {}),
+            lastMessageAt: new Date(),
+            lastMessagePreview: preview.slice(0, 200),
+            ...(input.customerName ? { customerName: input.customerName } : {}),
+            ...(input.customerPhone ? { customerPhone: input.customerPhone } : {}),
+          },
+        });
+        // Quote resolve by provider id (same tenant; snapshot copied
+        // so the thread renders even if the target later expires).
+        let quote: Record<string, unknown> = {};
+        if (input.replyToExternalMessageId) {
+          const target = await tx.inboxMessage.findFirst({
+            where: {
+              tenantId,
+              conversationId: conversation.id,
+              externalMessageId: input.replyToExternalMessageId,
+            },
+          });
+          if (target) {
+            quote = {
+              replyToMessageId: target.id,
+              quotedBody: target.body.slice(0, 2000),
+              quotedDirection: target.direction,
+              quotedSenderLabel:
+                target.direction === 'INBOUND'
+                  ? (conversation.customerName ?? input.customerName ?? 'Customer')
+                  : 'Store',
+            };
+          }
+        }
+        return tx.inboxMessage.create({
+          data: {
+            tenantId,
+            conversationId: conversation.id,
+            direction,
+            body: input.body,
+            externalMessageId: input.externalMessageId,
+            status: direction === 'INBOUND' ? 'RECEIVED' : 'SENT',
+            ...quote,
+            ...(Object.keys(metadata).length
+              ? { metadata: metadata as never }
+              : {}),
+          },
+        });
+      });
+    } catch (error) {
+      if ((error as { code?: string })?.code === 'P2002') return false;
+      throw error;
+    }
+    if (!inbound) return false;
+    this.events.publishMessage({ tenantId, channel: input.channel, message: await this.named(tenantId, inbound as never) });
+    if (direction === 'INBOUND' && !input.skipAutoReply) {
+      // Auto-reply failure must never fail the webhook: the inbound
+      // is stored, a 5xx would only make the provider redeliver it.
+      try {
+        await this.maybeAutoReply({
+          conversationId: inbound.conversationId,
+          channel: input.channel,
+          body: input.body,
+          inboundMessageId: inbound.id,
+        });
+      } catch (error) {
+        this.logger.warn(
+          `Auto-reply failed for conversation ${inbound.conversationId}: ${error instanceof Error ? error.message : String(error)}`,
+        );
+      }
+    }
+    return true;
+  }
+
+  /**
+   * Tenant auto-reply rules, executed inside ingest (no circular
+   * InboxService dependency): enabled rule + channel match (null =
+   * all) + keyword contains (case-insensitive; empty keyword list
+   * never matches). One reply per inbound per rule (clientMessageId
+   * dedupe) and a 1h per-rule-per-conversation cooldown read from
+   * outbound metadata. The reply is a normal QUEUED outbound
+   * (SENT on website) enqueued through the existing send path, so
+   * window/feature gates in attemptSend apply unchanged.
+   */
+  async maybeAutoReply(input: {
+    conversationId: string;
+    channel: InboxChannel;
+    body: string;
+    inboundMessageId: string;
+  }): Promise<boolean> {
+    const tenantId = requireTenantId();
+    const rules = await (this.prisma as any).inboxAutoReplyRule?.findMany({
+      where: {
+        tenantId,
+        isEnabled: true,
+        OR: [{ channel: null }, { channel: input.channel }],
+      },
+      orderBy: { createdAt: 'asc' },
+    });
+    if (!rules?.length) return false;
+    const haystack = ` ${input.body.toLowerCase()} `;
+    const rule = rules.find((r: any) =>
+      (r.triggerKeywords ?? []).some(
+        (k: string) => k.trim() && haystack.includes(k.trim().toLowerCase()),
+      ),
+    );
+    if (!rule || !String(rule.replyBody ?? '').trim()) return false;
+    const clientMessageId = `auto:${input.inboundMessageId}:${rule.id}`.slice(0, 100);
+    const existing = await this.findByClientMessageId(input.conversationId, clientMessageId).catch(() => null);
+    if (existing) return false;
+    // Cooldown: same rule already replied in this conversation <1h ago.
+    const recent = await this.prisma.inboxMessage.findFirst({
+      where: {
+        tenantId,
+        conversationId: input.conversationId,
+        direction: 'OUTBOUND',
+        createdAt: { gt: new Date(Date.now() - 3600_000) },
+        metadata: { path: ['autoReplyRuleId'], equals: rule.id },
+      } as never,
+      select: { id: true },
+    }).catch(() => null);
+    if (recent) return false;
+    const status = input.channel === 'WEBSITE' ? 'SENT' : 'QUEUED';
+    const message = await this.prisma.inboxMessage.create({
+      data: {
+        tenantId,
+        conversationId: input.conversationId,
+        direction: 'OUTBOUND',
+        body: String(rule.replyBody),
+        status,
+        metadata: { clientMessageId, autoReplyRuleId: rule.id, autoReply: true } as never,
+      },
+    });
+    await this.prisma.inboxConversation.update({
+      where: { id: input.conversationId },
+      data: {
+        lastMessageAt: message.createdAt,
+        lastMessagePreview: String(rule.replyBody).slice(0, 200),
+      },
+    });
+    this.events.publishMessage({
+      tenantId,
+      channel: input.channel,
+      message: await this.named(tenantId, message),
+    });
+    if (status === 'QUEUED') await this.enqueueOutbound(tenantId, message.id);
+    return true;
+  }
+
+  /** Existing send path: Go queue for canary tenants, else BullMQ. */
+  private async enqueueOutbound(tenantId: string, messageId: string): Promise<void> {
+    if (this.sendEnqueue?.usesGoSender(tenantId)) {
+      await this.sendEnqueue.enqueueGoSend({ tenantId, messageId });
+    } else if (this.sendQueue) {
+      await this.sendQueue.add(
+        'send',
+        { tenantId, messageId },
+        {
+          jobId: `inbox-send-${messageId}`,
+          attempts: 5,
+          backoff: { type: 'exponential', delay: 5000 },
+          removeOnComplete: 100,
+          removeOnFail: 1000,
+        },
+      );
+    } else {
+      this.logger.warn(
+        `Auto-reply ${messageId} left QUEUED: no send queue injected in this process`,
+      );
+    }
+  }
+
+  private async conversationByThread(connectionId: string, externalThreadId: string) {
+    const tenantId = requireTenantId();
+    if (!externalThreadId) return null;
+    return this.prisma.inboxConversation.findFirst({
+      where: { tenantId, connectionId, externalThreadId },
+    });
+  }
+
+  /** Customer reaction webhook (Meta/IG/WA/TikTok). Empty emoji or
+   * unreact action removes the customer's reaction row. */
+  async ingestReaction(input: {
+    channel: InboxChannel;
+    connectionId: string;
+    externalThreadId: string;
+    targetExternalMessageId: string;
+    emoji: string;
+    actorKey: string;
+  }): Promise<boolean> {
+    const tenantId = requireTenantId();
+    if (!input.targetExternalMessageId) return false;
+    const message = await this.prisma.inboxMessage.findFirst({
+      where: { tenantId, externalMessageId: input.targetExternalMessageId },
+    });
+    if (!message) return false;
+    await this.recordReaction({
+      messageId: message.id,
+      actorType: 'CUSTOMER',
+      actorKey: input.actorKey || input.externalThreadId,
+      emoji: input.emoji ?? '',
+    });
+    this.events.publish({
+      type: 'inbox.updated',
+      tenantId,
+      conversationId: message.conversationId,
+      channel: input.channel,
+    });
+    return true;
+  }
+
+  /**
+   * Customer read watermark / seen-mid: outbound messages up to the
+   * watermark become READ and conversation.customerReadThroughAt
+   * advances (monotonic). IG messaging_seen carries a mid instead of
+   * a watermark — resolved through that message's createdAt.
+   */
+  async ingestReadWatermark(input: {
+    channel: InboxChannel;
+    connectionId: string;
+    externalThreadId: string;
+    watermark?: Date | null;
+    seenExternalMessageId?: string | null;
+  }): Promise<boolean> {
+    const tenantId = requireTenantId();
+    const conversation = await this.conversationByThread(
+      input.connectionId,
+      input.externalThreadId,
+    );
+    if (!conversation) return false;
+    let through = input.watermark ?? null;
+    if (!through && input.seenExternalMessageId) {
+      const seen = await this.prisma.inboxMessage.findFirst({
+        where: { tenantId, externalMessageId: input.seenExternalMessageId },
+        select: { createdAt: true },
+      });
+      through = seen?.createdAt ?? null;
+    }
+    if (!through) through = new Date();
+    const current = (conversation as any).customerReadThroughAt as Date | null;
+    if (!current || through > current) {
+      await (this.prisma.inboxConversation.update as any)({
+        where: { id: conversation.id },
+        data: { customerReadThroughAt: through },
+      });
+    }
+    await this.prisma.inboxMessage.updateMany({
+      where: {
+        tenantId,
+        conversationId: conversation.id,
+        direction: 'OUTBOUND',
+        status: { in: ['SENT', 'DELIVERED'] },
+        createdAt: { lte: through },
+      },
+      data: { status: 'READ' },
+    });
+    this.events.publish({
+      type: 'inbox.read',
+      tenantId,
+      conversationId: conversation.id,
+      channel: input.channel,
+      actor: 'visitor',
+      readThrough: through.toISOString(),
+    });
+    return true;
+  }
+
+  /** Delivery watermark (Meta message_deliveries without mids). */
+  async ingestDeliveryWatermark(input: {
+    channel: InboxChannel;
+    connectionId: string;
+    externalThreadId: string;
+    watermark: Date;
+  }): Promise<boolean> {
+    const tenantId = requireTenantId();
+    const conversation = await this.conversationByThread(
+      input.connectionId,
+      input.externalThreadId,
+    );
+    if (!conversation) return false;
+    await this.prisma.inboxMessage.updateMany({
+      where: {
+        tenantId,
+        conversationId: conversation.id,
+        direction: 'OUTBOUND',
+        status: 'SENT',
+        createdAt: { lte: input.watermark },
+      },
+      data: { status: 'DELIVERED' },
+    });
+    this.events.publish({
+      type: 'inbox.updated',
+      tenantId,
+      conversationId: conversation.id,
+      channel: input.channel,
+    });
+    return true;
+  }
+
+  /** Provider message edit / delete (Meta message_edits, WA edit/revoke). */
+  async ingestMessageEdit(input: {
+    channel: InboxChannel;
+    externalMessageId: string;
+    body?: string | null;
+    deleted?: boolean;
+  }): Promise<boolean> {
+    const tenantId = requireTenantId();
+    if (!input.externalMessageId) return false;
+    const message = await this.prisma.inboxMessage.findFirst({
+      where: { tenantId, externalMessageId: input.externalMessageId },
+    });
+    if (!message) return false;
+    const now = new Date();
+    const metadata = {
+      ...asRecord(message.metadata),
+      ...(input.deleted ? { deleted: true } : { edited: true }),
+    };
+    const updated = await (this.prisma.inboxMessage.update as any)({
+      where: { id: message.id },
+      data: input.deleted
+        ? { deletedAt: now, body: '', metadata }
+        : {
+            ...(input.body != null ? { body: input.body } : {}),
+            editedAt: now,
+            metadata,
+          },
+    });
+    this.events.publishMessage({
+      tenantId,
+      channel: input.channel,
+      message: await this.named(tenantId, updated),
+    });
+    return true;
+  }
+
+  /**
+   * Handover / standby / opt-in style provider events: no schema of
+   * their own, recorded in the audit log with detail metadata so the
+   * thread's history shows control changed hands.
+   */
+  async recordProviderEvent(input: {
+    channel: InboxChannel;
+    connectionId: string;
+    externalThreadId: string;
+    kind: string;
+    detail?: Record<string, unknown>;
+  }): Promise<void> {
+    const tenantId = requireTenantId();
+    const conversation = await this.conversationByThread(
+      input.connectionId,
+      input.externalThreadId,
+    );
+    await this.audit(
+      tenantId,
+      input.kind,
+      input.channel,
+      conversation?.id ?? null,
+      undefined,
+      { externalThreadId: input.externalThreadId, ...(input.detail ?? {}) },
+    );
+    if (conversation) {
+      this.events.publish({
+        type: 'inbox.updated',
+        tenantId,
+        conversationId: conversation.id,
+        channel: input.channel,
+      });
+    }
+  }
+
+  /** Monotonic delivery/read status update by provider message id.
+   * WhatsApp `played` (voice listened) maps to READ. */
+  async ingestStatus(
+    externalMessageId: string,
+    status: 'SENT' | 'DELIVERED' | 'READ' | 'FAILED' | 'PLAYED',
+    error?: string,
+  ): Promise<void> {
+    const tenantId = requireTenantId();
+    if (!externalMessageId) return;
+    const mapped = status === 'PLAYED' ? 'READ' : status;
+    const rank: Record<string, number> = {
+      QUEUED: 0, SENT: 1, DELIVERED: 2, READ: 3, FAILED: 4, RECEIVED: 0, RECORDED: 0,
+    };
+    // Atomic rank guard in the UPDATE itself: the old
+    // read-check-update let a concurrent DELIVERED overwrite a READ
+    // that landed between the read and the write. Current statuses
+    // that may move to `status` are those ranked <= it, plus FAILED
+    // (a failed row may still be superseded, as before).
+    const allowedFrom = Object.keys(rank).filter(
+      (s) => rank[s] <= rank[mapped] || s === 'FAILED',
+    );
+    const { count } = await this.prisma.inboxMessage.updateMany({
+      where: { tenantId, externalMessageId, status: { in: allowedFrom } },
+      data: { status: mapped, ...(error ? { lastError: error } : {}) },
+    });
+    if (count === 0) return; // unknown id or stale status
+    const updated = await this.prisma.inboxMessage.findFirst({
+      where: { tenantId, externalMessageId },
+    });
+    if (updated) {
+      this.events.publishMessage({ tenantId, message: await this.named(tenantId, updated) });
+    }
+  }
+
+  // ── Website live chat (public visitor) ─────────────────────────────
+
+  async websiteStatus() {
+    const tenantId = requireTenantId();
+    return { enabled: await this.websiteChatEnabled(tenantId) };
+  }
+
+  private async ensureWebsiteConnection(tenantId: string) {
+    if (!(await this.websiteChatEnabled(tenantId))) {
+      throw new ForbiddenException('Website live chat is not available for this store');
+    }
+    return this.prisma.inboxChannelConnection.upsert({
+      where: {
+        tenantId_channel_externalAccountId: {
+          tenantId,
+          channel: 'WEBSITE',
+          externalAccountId: 'website',
+        },
+      },
+      create: {
+        tenantId,
+        channel: 'WEBSITE',
+        externalAccountId: 'website',
+        status: 'CONNECTED',
+        displayName: 'Website chat',
+        connectedAt: new Date(),
+      },
+      update: {},
+    });
+  }
+
+  async startVisitorConversation(input: { name?: string; phone?: string }) {
+    const tenantId = requireTenantId();
+    // Conversational start: phone is the only mandatory identity step.
+    // Normalize to the same +880 form orders/customers use so identity
+    // and order-history matching stay exact; name remains optional.
+    const customerPhone = normalizePhone(input.phone ?? '');
+    if (!customerPhone || !/^\+8801[3-9]\d{8}$/.test(customerPhone)) {
+      throw new BadRequestException(
+        'A valid Bangladeshi mobile number is required',
+      );
+    }
+    const connection = await this.ensureWebsiteConnection(tenantId);
+    // Boss 2026-12-07: if this phone is already known to the tenant,
+    // never ask for the name again — greet with the known name and go
+    // straight to chat. Privacy: a phone number alone is not proof of
+    // identity, so the lookup returns ONLY a greeting name (first
+    // name); no address, email, or order details ever leave here.
+    const known = await this.lookupKnownVisitor(tenantId, customerPhone);
+    const customerName =
+      input.name?.trim().slice(0, 120) || known?.name || null;
+    const visitorId = randomUUID();
+    const conversation = await this.prisma.inboxConversation.create({
+      data: {
+        tenantId,
+        connectionId: connection.id,
+        channel: 'WEBSITE',
+        externalThreadId: visitorId,
+        customerId: known?.customerId ?? null,
+        customerName,
+        customerPhone,
+        status: 'OPEN',
+      },
+    });
+    return {
+      conversationId: conversation.id,
+      visitorToken: signVisitorToken(tenantId, conversation.id, visitorId),
+      // First name only — enough for a welcome-back greeting, nothing more.
+      knownName: known ? known.name.split(/\s+/)[0] : null,
+    };
+  }
+
+  /**
+   * Tenant-scoped identity lookup by normalized phone across customer
+   * profiles (primary + linked phones), prior inbox conversations,
+   * and order identity snapshots. Selects name/id only — sensitive
+   * fields (address, email, order contents) are never read here.
+   */
+  private async lookupKnownVisitor(
+    tenantId: string,
+    customerPhone: string,
+  ): Promise<{ name: string; customerId: string | null } | null> {
+    // Match legacy stored forms too; all are the same BD mobile.
+    const variants = phoneVariants(customerPhone);
+    const clean = (value?: string | null) =>
+      value?.trim().replace(/\s+/g, ' ').slice(0, 120) || null;
+
+    const linked = await this.prisma.customerPhone.findFirst({
+      where: { tenantId, phone: { in: variants } },
+      select: { customerProfile: { select: { id: true, name: true } } },
+    });
+    const linkedName = clean(linked?.customerProfile?.name);
+    if (linkedName) {
+      return { name: linkedName, customerId: linked!.customerProfile.id };
+    }
+
+    const profile = await this.prisma.customerProfile.findFirst({
+      where: { tenantId, phone: { in: variants } },
+      select: { id: true, name: true },
+    });
+    const profileName = clean(profile?.name);
+    if (profileName) return { name: profileName, customerId: profile!.id };
+
+    const prior = await this.prisma.inboxConversation.findFirst({
+      where: {
+        tenantId,
+        customerPhone: { in: variants },
+        customerName: { not: null },
+      },
+      orderBy: { updatedAt: 'desc' },
+      select: { customerName: true, customerId: true },
+    });
+    const priorName = clean(prior?.customerName);
+    if (priorName) {
+      return { name: priorName, customerId: prior?.customerId ?? null };
+    }
+
+    const order = await this.prisma.order.findFirst({
+      where: {
+        tenantId,
+        OR: [
+          { customerPhone: { in: variants } },
+          { guestPhone: { in: variants } },
+          { secondaryPhone: { in: variants } },
+        ],
+      },
+      orderBy: { createdAt: 'desc' },
+      select: {
+        customerId: true,
+        customerFirstName: true,
+        customerLastName: true,
+        guestName: true,
+      },
+    });
+    const orderName = clean(
+      [order?.customerFirstName, order?.customerLastName]
+        .filter(Boolean)
+        .join(' ') || order?.guestName,
+    );
+    if (orderName) {
+      return { name: orderName, customerId: order?.customerId ?? null };
+    }
+    return null;
+  }
+
+  /** Optional conversational name step; never blocks chatting. */
+  async updateVisitorProfile(
+    conversationId: string,
+    token: string,
+    input: { name?: string },
+  ) {
+    const conversation = await this.visitorConversation(conversationId, token);
+    const customerName = input.name?.trim().slice(0, 120) || null;
+    if (!customerName) return { ok: true, customerName: conversation.customerName ?? null };
+    const updated = await this.prisma.inboxConversation.update({
+      where: { id: conversation.id },
+      data: { customerName },
+    });
+    return { ok: true, customerName: updated.customerName ?? customerName };
+  }
+
+  private async visitorConversation(conversationId: string, token: string) {
+    const tenantId = requireTenantId();
+    const payload = verifyVisitorToken(token ?? '');
+    if (
+      !payload ||
+      payload.tenantId !== tenantId ||
+      payload.conversationId !== conversationId
+    ) {
+      throw new UnauthorizedException('Invalid visitor token');
+    }
+    const conversation = await this.prisma.inboxConversation.findFirst({
+      where: { tenantId, id: conversationId, channel: 'WEBSITE' },
+    });
+    if (!conversation) throw new NotFoundException('Conversation not found');
+    return conversation;
+  }
+
+  async visitorSend(
+    conversationId: string,
+    token: string,
+    bodyRaw: string,
+    clientMessageIdRaw?: string,
+    opts?: { replyToMessageId?: string; attachment?: unknown },
+  ) {
+    const tenantId = requireTenantId();
+    const body = bodyRaw?.trim() ?? '';
+    const attachment = parseAttachment(opts?.attachment);
+    if (!body && !attachment) throw new BadRequestException('body must not be empty');
+    if (body.length > 4000) throw new BadRequestException('Message too long');
+    const conversation = await this.visitorConversation(conversationId, token);
+    return this.createVisitorMessage(conversation, body, clientMessageIdRaw, {
+      replyToMessageId: opts?.replyToMessageId,
+      attachment,
+    });
+  }
+
+  /** Socket path: ticket already proved tenant+conversation ownership. */
+  async visitorSendByTicket(
+    conversationId: string,
+    bodyRaw: string,
+    clientMessageIdRaw?: string,
+    opts?: { replyToMessageId?: string; attachment?: unknown },
+  ) {
+    const tenantId = requireTenantId();
+    const body = bodyRaw?.trim() ?? '';
+    const attachment = parseAttachment(opts?.attachment);
+    if (!body && !attachment) throw new BadRequestException('body must not be empty');
+    if (body.length > 4000) throw new BadRequestException('Message too long');
+    const conversation = await this.prisma.inboxConversation.findFirst({
+      where: { tenantId, id: conversationId, channel: 'WEBSITE' },
+    });
+    if (!conversation) throw new NotFoundException('Conversation not found');
+    return this.createVisitorMessage(conversation, body, clientMessageIdRaw, {
+      replyToMessageId: opts?.replyToMessageId,
+      attachment,
+    });
+  }
+
+  /** Visitor reaction on any visible message in their own thread.
+   * Empty emoji removes it. One reaction per visitor per message
+   * (actorKey 'customer:visitor'); reacting again replaces it. */
+  async visitorReact(
+    conversationId: string,
+    token: string,
+    messageId: string,
+    emojiRaw: string,
+  ) {
+    const tenantId = requireTenantId();
+    const emoji = (emojiRaw ?? '').trim();
+    if (emoji && (emoji.length > 32 || /\s/.test(emoji))) {
+      throw new BadRequestException('emoji must be a single emoji');
+    }
+    const conversation = await this.visitorConversation(conversationId, token);
+    const message = await this.prisma.inboxMessage.findFirst({
+      where: {
+        tenantId,
+        conversationId: conversation.id,
+        id: messageId,
+        direction: { in: ['INBOUND', 'OUTBOUND'] },
+      },
+    });
+    if (!message) throw new NotFoundException('Message not found');
+    if ((message as { deletedAt?: Date | null }).deletedAt) {
+      throw new BadRequestException('Cannot react to a deleted message');
+    }
+    const actorKey = 'customer:visitor';
+    await this.recordReaction({
+      messageId: message.id,
+      actorType: 'CUSTOMER',
+      actorKey,
+      emoji,
+    });
+    const reactions = await this.messageReactions(tenantId, message.id);
+    this.events.publish({
+      type: 'inbox.reaction',
+      tenantId,
+      conversationId: conversation.id,
+      channel: 'WEBSITE',
+      actor: 'visitor',
+      messageId: message.id,
+      reaction: {
+        emoji,
+        actorType: 'CUSTOMER',
+        actorKey,
+        actorUserId: null,
+        removed: !emoji,
+      },
+      reactions,
+    });
+    return { messageId: message.id, emoji: emoji || null, reactions };
+  }
+
+  /** Visitor edits their own (INBOUND) message. Website only — this
+   * path is website by construction (visitor token + WEBSITE row). */
+  async visitorEdit(
+    conversationId: string,
+    token: string,
+    messageId: string,
+    bodyRaw: string,
+  ) {
+    const tenantId = requireTenantId();
+    const body = bodyRaw?.trim() ?? '';
+    if (!body) throw new BadRequestException('body must not be empty');
+    if (body.length > 4000) throw new BadRequestException('Message too long');
+    const conversation = await this.visitorConversation(conversationId, token);
+    const message = await this.visitorOwnMessage(
+      tenantId,
+      conversation.id,
+      messageId,
+    );
+    if ((message as { deletedAt?: Date | null }).deletedAt) {
+      throw new BadRequestException('Deleted messages cannot be edited');
+    }
+    const updated = await (this.prisma.inboxMessage.update as any)({
+      where: { id: message.id },
+      data: { body, editedAt: new Date() },
+    });
+    await this.refreshVisitorPreviewIfLatest(
+      tenantId,
+      conversation.id,
+      message.id,
+      body,
+    );
+    return this.publishVisitorMessageUpdated(tenantId, updated);
+  }
+
+  /** Visitor soft-deletes their own message: body cleared, row kept
+   * as a tombstone so quotes/reactions keep their anchor. */
+  async visitorDelete(conversationId: string, token: string, messageId: string) {
+    const tenantId = requireTenantId();
+    const conversation = await this.visitorConversation(conversationId, token);
+    const message = await this.visitorOwnMessage(
+      tenantId,
+      conversation.id,
+      messageId,
+    );
+    if ((message as { deletedAt?: Date | null }).deletedAt) {
+      return {
+        messageId: message.id,
+        body: '',
+        deletedAt: (message as { deletedAt: Date }).deletedAt.toISOString(),
+      };
+    }
+    const updated = await (this.prisma.inboxMessage.update as any)({
+      where: { id: message.id },
+      data: { body: '', deletedAt: new Date() },
+    });
+    await this.refreshVisitorPreviewIfLatest(
+      tenantId,
+      conversation.id,
+      message.id,
+      'Message deleted',
+    );
+    return this.publishVisitorMessageUpdated(tenantId, updated);
+  }
+
+  private async visitorOwnMessage(
+    tenantId: string,
+    conversationId: string,
+    messageId: string,
+  ) {
+    const message = await this.prisma.inboxMessage.findFirst({
+      where: { tenantId, conversationId, id: messageId },
+    });
+    if (!message || message.direction === 'INTERNAL_NOTE') {
+      throw new NotFoundException('Message not found');
+    }
+    if (message.direction !== 'INBOUND') {
+      throw new ForbiddenException('Only your own messages can be changed');
+    }
+    return message;
+  }
+
+  private async messageReactions(tenantId: string, messageId: string) {
+    const model = (this.prisma as any).inboxMessageReaction;
+    if (!model?.findMany) return [];
+    return model.findMany({
+      where: { tenantId, messageId },
+      orderBy: { createdAt: 'asc' },
+      select: {
+        messageId: true,
+        emoji: true,
+        actorType: true,
+        actorKey: true,
+        actorUserId: true,
+      },
+    });
+  }
+
+  private async refreshVisitorPreviewIfLatest(
+    tenantId: string,
+    conversationId: string,
+    messageId: string,
+    preview: string,
+  ): Promise<void> {
+    const latest = await this.prisma.inboxMessage.findFirst({
+      where: { tenantId, conversationId, direction: { not: 'INTERNAL_NOTE' } },
+      orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
+      select: { id: true },
+    } as never);
+    if (latest?.id === messageId) {
+      await this.prisma.inboxConversation.update({
+        where: { id: conversationId },
+        data: { lastMessagePreview: preview.slice(0, 200) },
+      });
+    }
+  }
+
+  private async publishVisitorMessageUpdated(
+    tenantId: string,
+    row: { id: string; conversationId: string; direction: string },
+  ) {
+    const named = await this.named(tenantId, row);
+    const reactions = await this.messageReactions(tenantId, row.id);
+    const wire = realtimeMessage({ ...named, reactions } as never);
+    this.events.publish({
+      type: 'inbox.message-updated',
+      tenantId,
+      conversationId: row.conversationId,
+      channel: 'WEBSITE',
+      actor: 'visitor',
+      messageId: row.id,
+      message: wire,
+    });
+    this.events.publish({
+      type: 'inbox.updated',
+      tenantId,
+      conversationId: row.conversationId,
+      channel: 'WEBSITE',
+    });
+    return wire;
+  }
+
+  private async createVisitorMessage(
+    conversation: { id: string },
+    body: string,
+    clientMessageIdRaw?: string,
+    opts?: { replyToMessageId?: string; attachment?: InboxAttachment | null },
+  ) {
+    const tenantId = requireTenantId();
+    if (!(await this.websiteChatEnabled(tenantId))) {
+      throw new ForbiddenException('Website live chat is not available for this store');
+    }
+    const clientMessageId = this.cleanClientMessageId(clientMessageIdRaw);
+    if (clientMessageId) {
+      const existing = await this.findByClientMessageId(conversation.id, clientMessageId);
+      if (existing) return existing;
+    }
+    const quote = await resolveQuote(this.prisma as never, {
+      tenantId,
+      conversationId: conversation.id,
+      replyToMessageId: opts?.replyToMessageId,
+      publicMessage: true,
+    });
+    const metadata = contentMetadata({
+      clientMessageId,
+      attachment: opts?.attachment ?? null,
+    });
+    const message = await this.prisma.inboxMessage.create({
+      data: {
+        tenantId,
+        conversationId: conversation.id,
+        direction: 'INBOUND',
+        body,
+        status: 'RECEIVED',
+        ...quote,
+        ...(metadata ? { metadata: metadata as never } : {}),
+      },
+    });
+    await this.prisma.inboxConversation.update({
+      where: { id: conversation.id },
+      data: {
+        status: 'OPEN',
+        unreadCount: { increment: 1 },
+        lastMessageAt: message.createdAt,
+        lastMessagePreview: richPreview({ body, attachment: opts?.attachment ?? null }),
+      },
+    });
+    this.events.publishMessage({ tenantId, channel: 'WEBSITE', message: await this.named(tenantId, message) });
+    try {
+      await this.maybeAutoReply({
+        conversationId: conversation.id,
+        channel: 'WEBSITE',
+        body,
+        inboundMessageId: message.id,
+      });
+    } catch (error) {
+      this.logger.warn(
+        `Website auto-reply failed: ${error instanceof Error ? error.message : String(error)}`,
+      );
+    }
+    return message;
+  }
+
+  /**
+   * Visitor media upload (image / short video / voice) for website chat.
+   * Token-bound to one conversation; strict allow-list + MIME +
+   * magic-bytes + per-kind size/duration caps (see chat-media.ts);
+   * images are re-encoded with metadata stripped; uploads are rate
+   * limited per conversation and per tenant. The returned attachment
+   * carries the Media row id so readers can render an expired
+   * placeholder if the file is later deleted.
+   */
+  async visitorUpload(
+    conversationId: string,
+    token: string,
+    file: {
+      buffer: Buffer;
+      mimetype: string;
+      filename: string;
+      size: number;
+      durationSeconds?: number | null;
+    },
+  ): Promise<InboxAttachment> {
+    const tenantId = requireTenantId();
+    await this.visitorConversation(conversationId, token);
+    if (!(await this.websiteChatEnabled(tenantId))) {
+      throw new ForbiddenException('Website live chat is not available for this store');
+    }
+    return this.storeChatMedia(tenantId, conversationId, file, `visitor:${conversationId}`);
+  }
+
+  /**
+   * Staff media upload from the admin inbox composer. Same guardrails
+   * as the visitor path — one policy for both sides of the thread.
+   */
+  async staffUpload(
+    conversationId: string,
+    file: {
+      buffer: Buffer;
+      mimetype: string;
+      filename: string;
+      size: number;
+      durationSeconds?: number | null;
+    },
+    uploadedBy?: string,
+  ): Promise<InboxAttachment> {
+    const tenantId = requireTenantId();
+    const conversation = await this.prisma.inboxConversation.findFirst({
+      where: { tenantId, id: conversationId },
+      select: { id: true, channel: true },
+    });
+    if (!conversation) throw new NotFoundException('Conversation not found');
+    if (conversation.channel === 'WEBSITE' && !(await this.websiteChatEnabled(tenantId))) {
+      throw new ForbiddenException('Website live chat is not available for this store');
+    }
+    return this.storeChatMedia(
+      tenantId,
+      conversationId,
+      file,
+      uploadedBy ? `staff:${uploadedBy}` : 'staff',
+    );
+  }
+
+  private async storeChatMedia(
+    tenantId: string,
+    conversationId: string,
+    file: {
+      buffer: Buffer;
+      mimetype: string;
+      filename: string;
+      size: number;
+      durationSeconds?: number | null;
+    },
+    uploadedBy: string,
+  ): Promise<InboxAttachment> {
+    if (!this.media) throw new BadRequestException('Media upload is unavailable');
+    const kind = validateChatMediaFile({
+      buffer: file.buffer,
+      mimetype: file.mimetype,
+      size: file.size,
+      durationSeconds: file.durationSeconds ?? null,
+    });
+    await checkChatMediaUploadRate({
+      counter: (this.rateCounter as never) ?? null,
+      tenantId,
+      conversationId,
+    });
+    let buffer = file.buffer;
+    let size = file.size;
+    if (kind === 'image') {
+      const sanitized = await sanitizeChatImage(file.buffer, file.mimetype);
+      if (sanitized.sanitized) {
+        buffer = sanitized.buffer;
+        size = buffer.length;
+      } else {
+        this.logger.warn(
+          `Chat image for conversation ${conversationId} stored without re-encode (sharp unavailable/failed); bytes were still allow-list + magic-byte validated`,
+        );
+      }
+    }
+    const stored = await this.media.ingestFromMulter(
+      { buffer, mimetype: file.mimetype, size, originalname: file.filename },
+      // Chat attachments live under the tenant's `inbox` category folder
+      // (tenants/<tenantId>/inbox/…) so the Media Library can browse them.
+      { uploadedBy, folder: 'inbox' },
+    );
+    return {
+      kind,
+      url: stored.url,
+      mimeType: stored.mimeType,
+      sizeBytes: stored.size,
+      durationSeconds:
+        file.durationSeconds != null && Number.isFinite(file.durationSeconds)
+          ? Math.floor(file.durationSeconds)
+          : null,
+      name: stored.filename,
+      mediaId: stored.id,
+      status: 'ok',
+    };
+  }
+
+  /**
+   * Stamp expired/deleted state onto wire attachments. A message whose
+   * Media row is gone renders the 'expired' placeholder in admin +
+   * widget instead of a broken image/audio link. Batch: one Media
+   * lookup per page, never one per message.
+   */
+  async stampAttachmentStatus<T extends { metadata?: unknown }>(
+    tenantId: string,
+    rows: T[],
+  ): Promise<T[]> {
+    const withAttachment = rows.filter((row) => {
+      const meta =
+        row.metadata && typeof row.metadata === 'object'
+          ? (row.metadata as Record<string, unknown>)
+          : {};
+      const att = meta.attachment as { mediaId?: unknown; status?: unknown } | undefined;
+      return typeof att?.mediaId === 'string' && !!att.mediaId && att.status !== 'blocked';
+    });
+    if (!withAttachment.length) return rows;
+    const ids = [...new Set(withAttachment.map((row) => {
+      const meta = row.metadata as Record<string, unknown>;
+      return String((meta.attachment as { mediaId: string }).mediaId);
+    }))];
+    let existing: { id: string }[] = [];
+    try {
+      existing = await (this.prisma as any).media.findMany({
+        where: { tenantId, id: { in: ids } },
+        select: { id: true },
+      });
+    } catch (err) {
+      // Availability is best-effort: a lookup failure must never hide
+      // the thread. Log and leave attachments as-is.
+      this.logger.warn(
+        `Attachment availability lookup failed: ${err instanceof Error ? err.message : String(err)}`,
+      );
+      return rows;
+    }
+    const existingIds = new Set(existing.map((m) => m.id));
+    return rows.map((row) => {
+      const meta =
+        row.metadata && typeof row.metadata === 'object'
+          ? (row.metadata as Record<string, unknown>)
+          : null;
+      if (!meta || typeof meta.attachment !== 'object' || !meta.attachment) return row;
+      const stamped = withAttachmentStatus(
+        meta.attachment as InboxAttachment,
+        existingIds,
+      );
+      if (stamped === meta.attachment) return row;
+      return { ...row, metadata: { ...meta, attachment: stamped } };
+    });
+  }
+
+  /**
+   * Order right from a catalog message in chat. Items are validated
+   * against the catalog snapshot on the quoted message and re-priced
+   * from the server catalog — client prices are never trusted. The
+   * order flows into EcoMate orders (COD, website channel) with the
+   * conversation + customer linked, and an order message is posted
+   * back into the thread so both sides see it instantly.
+   */
+  async visitorCatalogOrder(
+    conversationId: string,
+    token: string,
+    input: {
+      messageId?: string;
+      items?: Array<{ productId?: string; variantId?: string | null; quantity?: number }>;
+      address?: string;
+      clientOrderId?: string;
+    },
+  ) {
+    const tenantId = requireTenantId();
+    const conversation = await this.visitorConversation(conversationId, token);
+    if (!(await this.websiteChatEnabled(tenantId))) {
+      throw new ForbiddenException('Website live chat is not available for this store');
+    }
+    if (!this.orders) throw new BadRequestException('Ordering is unavailable');
+    const messageId = input.messageId?.trim();
+    if (!messageId) throw new BadRequestException('messageId is required');
+    const catalogMessage = await this.prisma.inboxMessage.findFirst({
+      where: { tenantId, conversationId, id: messageId },
+    });
+    if (!catalogMessage) throw new NotFoundException('Catalog message not found');
+    const catalog = asRecord(catalogMessage.metadata).catalog as
+      | { products?: Array<Record<string, unknown>> }
+      | undefined;
+    const snapshot = Array.isArray(catalog?.products) ? catalog!.products : [];
+    if (!snapshot.length) throw new BadRequestException('That message has no catalog');
+    const rawItems = Array.isArray(input.items) ? input.items : [];
+    if (!rawItems.length || rawItems.length > 20) {
+      throw new BadRequestException('Pick 1–20 items to order');
+    }
+    // Idempotency: same clientOrderId on the same conversation returns
+    // the original order instead of creating a duplicate.
+    const clientOrderId = input.clientOrderId?.trim().slice(0, 100);
+    if (clientOrderId) {
+      const prior = await this.prisma.order.findFirst({
+        where: {
+          tenantId,
+          officeNotes: { contains: `catalog-order:${clientOrderId}` },
+        } as never,
+        select: { id: true, displayId: true, total: true },
+      });
+      if (prior) {
+        return {
+          orderId: prior.id,
+          displayId: prior.displayId,
+          total: Number(prior.total),
+          duplicate: true,
+        };
+      }
+    }
+    const byProduct = new Map(snapshot.map((p) => [String(p.productId), p]));
+    const items: Array<{ productId: string; variantId?: string; quantity: number; price: number }> = [];
+    for (const raw of rawItems) {
+      const productId = String(raw.productId ?? '').trim();
+      const snap = byProduct.get(productId);
+      if (!snap) throw new BadRequestException('A selected product is not in this catalog');
+      const quantity = Math.floor(Number(raw.quantity) || 0);
+      if (quantity < 1 || quantity > 999) throw new BadRequestException('Quantity must be 1–999');
+      const variantId = raw.variantId ? String(raw.variantId).trim() : null;
+      let price = Number(snap.price);
+      let variantName: string | null = null;
+      if (variantId) {
+        const variants = Array.isArray(snap.variants) ? snap.variants : [];
+        const match = variants.find((v) => String(asRecord(v).variantId) === variantId);
+        if (!match) throw new BadRequestException('A selected variant is not in this catalog');
+        price = Number(asRecord(match).price);
+        variantName = typeof asRecord(match).variantName === 'string'
+          ? String(asRecord(match).variantName)
+          : null;
+      }
+      if (!Number.isFinite(price) || price < 0) throw new BadRequestException('Invalid product price');
+      items.push({
+        productId,
+        ...(variantId ? { variantId } : {}),
+        quantity,
+        price,
+      });
+      void variantName;
+    }
+    // Server-side stock/price truth: re-check the live catalog rows.
+    const live = await this.prisma.product.findMany({
+      where: { tenantId, id: { in: items.map((i) => i.productId) }, isActive: true },
+      select: { id: true, salePrice: true, basePrice: true, effectivePrice: true },
+    });
+    const liveById = new Map(live.map((p) => [p.id, p]));
+    for (const item of items) {
+      const row = liveById.get(item.productId);
+      if (!row) throw new BadRequestException('A selected product is no longer available');
+      if (item.variantId) {
+        const v = await this.prisma.productVariant.findFirst({
+          where: { tenantId, id: item.variantId, productId: item.productId, isActive: true },
+          select: { salePrice: true, price: true },
+        });
+        if (!v) throw new BadRequestException('A selected variant is no longer available');
+        item.price = Number(v.salePrice ?? v.price ?? item.price);
+      } else {
+        item.price = Number(row.salePrice ?? row.effectivePrice ?? row.basePrice ?? item.price);
+      }
+    }
+    const total = items.reduce((sum, i) => sum + i.price * i.quantity, 0);
+    const address = input.address?.trim().slice(0, 500) || undefined;
+    const order = await this.orders.create(
+      {
+        items,
+        shippingCharge: 0,
+        discount: 0,
+        discountType: 'flat',
+        channel: 'WEBSITE',
+        guestName: conversation.customerName ?? undefined,
+        guestPhone: conversation.customerPhone ?? undefined,
+        ...(conversation.customerId ? { customerId: conversation.customerId } : {}),
+        ...(address ? { shippingAddress: { address } } : {}),
+        paymentOptionType: 'CASH_ON_DELIVERY',
+        officeNotes: [
+          `Created from catalog in Unified Inbox chat (conversation ${conversationId})`,
+          ...(clientOrderId ? [`catalog-order:${clientOrderId}`] : []),
+        ].join(' · '),
+      } as never,
+      undefined,
+      undefined,
+      undefined,
+      { skipGuestCheckoutValidation: true },
+    );
+    const orderTotal = Number((order as { total?: unknown }).total ?? total);
+    const displayId = (order as { displayId?: string | null }).displayId ?? null;
+    const orderMessage = await this.prisma.inboxMessage.create({
+      data: {
+        tenantId,
+        conversationId,
+        direction: 'INBOUND',
+        body: `Order ${displayId ?? ''} placed · ৳${orderTotal.toLocaleString()}`,
+        status: 'RECEIVED',
+        metadata: {
+          catalogOrder: { orderId: order.id, displayId, total: orderTotal },
+        } as never,
+      },
+    });
+    await this.prisma.inboxConversation.update({
+      where: { id: conversationId },
+      data: {
+        status: 'OPEN',
+        unreadCount: { increment: 1 },
+        lastMessageAt: orderMessage.createdAt,
+        lastMessagePreview: `Order ${displayId ?? ''} placed`,
+      },
+    });
+    this.events.publishMessage({ tenantId, channel: 'WEBSITE', message: await this.named(tenantId, orderMessage) });
+    return { orderId: order.id, displayId, total: orderTotal, duplicate: false };
+  }
+
+  cleanClientMessageId(raw?: string): string | undefined {
+    const value = raw?.trim();
+    if (!value) return undefined;
+    if (!/^[A-Za-z0-9._:-]{8,100}$/.test(value)) {
+      throw new BadRequestException('Invalid clientMessageId');
+    }
+    return value;
+  }
+
+  async findByClientMessageId(conversationId: string, clientMessageId: string) {
+    const tenantId = requireTenantId();
+    return this.prisma.inboxMessage.findFirst({
+      where: {
+        tenantId,
+        conversationId,
+        metadata: { path: ['clientMessageId'], equals: clientMessageId },
+      } as never,
+    });
+  }
+
+  /** Mint a 60s socket ticket after full visitor-token verification. */
+  async visitorRealtimeTicket(conversationId: string, token: string) {
+    const tenantId = requireTenantId();
+    await this.visitorConversation(conversationId, token);
+    if (!(await this.websiteChatEnabled(tenantId))) {
+      throw new ForbiddenException('Website live chat is not available for this store');
+    }
+    return {
+      ticket: signInboxSocketTicket({ tenantId, actor: 'visitor', conversationId }),
+      expiresInSeconds: 60,
+    };
+  }
+
+  /** Visitor saw the thread: outbound website replies become READ. */
+  async visitorMarkRead(conversationId: string) {
+    const tenantId = requireTenantId();
+    const conversation = await this.prisma.inboxConversation.findFirst({
+      where: { tenantId, id: conversationId, channel: 'WEBSITE' },
+      select: { id: true },
+    });
+    if (!conversation) throw new NotFoundException('Conversation not found');
+    const latest = await this.prisma.inboxMessage.findFirst({
+      where: { tenantId, conversationId, direction: 'OUTBOUND' },
+      orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
+      select: { id: true, createdAt: true },
+    });
+    await this.prisma.inboxMessage.updateMany({
+      where: { tenantId, conversationId, direction: 'OUTBOUND', status: { in: ['SENT', 'DELIVERED'] } },
+      data: { status: 'READ' },
+    });
+    await (this.prisma.inboxConversation.update as any)({
+      where: { id: conversationId },
+      data: { customerReadThroughAt: latest?.createdAt ?? new Date() },
+    });
+    this.events.publish({
+      type: 'inbox.read',
+      tenantId,
+      conversationId,
+      channel: 'WEBSITE',
+      actor: 'visitor',
+      readThrough: latest ? `${latest.createdAt.toISOString()}|${latest.id}` : undefined,
+    });
+    this.events.publish({ type: 'inbox.updated', tenantId, conversationId, channel: 'WEBSITE' });
+    return { ok: true };
+  }
+
+  /**
+   * Durable resume page: messages strictly after `cursor`
+   * (`<createdAt ISO>|<id>`), oldest first. Visitor scope is one
+   * conversation and public directions only; admin scope may be the
+   * whole tenant or one conversation.
+   */
+  async messagesAfter(input: {
+    cursor?: string;
+    conversationId?: string;
+    publicOnly?: boolean;
+    limit?: number;
+  }) {
+    const tenantId = requireTenantId();
+    const limit = Math.min(200, Math.max(1, input.limit || 100));
+    const where: Record<string, unknown> = { tenantId };
+    if (input.conversationId) where['conversationId'] = input.conversationId;
+    if (input.publicOnly) where['direction'] = { in: ['INBOUND', 'OUTBOUND'] };
+    if (input.cursor) {
+      const [createdAt, id] = input.cursor.split('|');
+      const at = new Date(createdAt);
+      if (!id || Number.isNaN(at.getTime())) {
+        throw new BadRequestException('Invalid resume cursor');
+      }
+      where['OR'] = [
+        { createdAt: { gt: at } },
+        { createdAt: at, id: { gt: id } },
+      ];
+    }
+    const rows = await this.prisma.inboxMessage.findMany({
+      where: where as never,
+      orderBy: [{ createdAt: 'asc' }, { id: 'asc' }],
+      take: limit + 1,
+      include: {
+        reactions: {
+          select: { emoji: true, actorType: true, actorKey: true, actorUserId: true },
+          orderBy: [{ createdAt: 'asc' }, { id: 'asc' }],
+        },
+      },
+    });
+    const items = rows.slice(0, limit);
+    const last = items[items.length - 1];
+    const stamped = await this.stampAttachmentStatus(tenantId, items as never);
+    const named = await attachSenderNames(this.prisma as never, tenantId, stamped as never);
+    return {
+      items: named.map((row) => realtimeMessage(row as never)),
+      nextCursor:
+        rows.length > limit && last
+          ? `${last.createdAt.toISOString()}|${last.id}`
+          : null,
+    };
+  }
+
+  async visitorMessages(
+    conversationId: string,
+    token: string,
+    cursor?: string,
+    limitRaw?: number,
+  ) {
+    const tenantId = requireTenantId();
+    await this.visitorConversation(conversationId, token);
+    return this.messagePage(tenantId, conversationId, cursor, limitRaw, true);
+  }
+
+  /** Cursor page of messages, newest first. Public view hides notes. */
+  async messagePage(
+    tenantId: string,
+    conversationId: string,
+    cursor?: string,
+    limitRaw?: number,
+    publicOnly = false,
+  ) {
+    const limit = Math.min(100, Math.max(1, limitRaw || 50));
+    const where: Record<string, unknown> = { tenantId, conversationId };
+    if (publicOnly) where['direction'] = { in: ['INBOUND', 'OUTBOUND'] };
+    if (cursor) {
+      const [createdAt, id] = Buffer.from(cursor, 'base64url')
+        .toString('utf8')
+        .split('|');
+      where['AND'] = [
+        {
+          OR: [
+            { createdAt: { lt: new Date(createdAt) } },
+            { createdAt: new Date(createdAt), id: { lt: id } },
+          ],
+        },
+      ];
+    }
+    const [rows, conversation] = await Promise.all([
+      this.prisma.inboxMessage.findMany({
+        where: where as never,
+        orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
+        take: limit + 1,
+        // Reactions ride the page (one relation include, no N+1) so a
+        // reload / load-older restores chips, not only realtime events.
+        include: {
+          reactions: {
+            select: { emoji: true, actorType: true, actorKey: true, actorUserId: true },
+            orderBy: [{ createdAt: 'asc' }, { id: 'asc' }],
+          },
+        },
+      }),
+      this.prisma.inboxConversation.findFirst({
+        where: { tenantId, id: conversationId },
+        select: { customerReadThroughAt: true, staffReadThroughAt: true },
+      }),
+    ]);
+    const page = rows.slice(0, limit);
+    const last = page[page.length - 1];
+    const iso = (value: Date | string | null | undefined) =>
+      value ? new Date(value).toISOString() : null;
+    const customerReadThroughAt = iso(
+      (conversation as { customerReadThroughAt?: Date | string | null } | null)
+        ?.customerReadThroughAt,
+    );
+    const staffReadThroughAt = iso(
+      (conversation as { staffReadThroughAt?: Date | string | null } | null)
+        ?.staffReadThroughAt,
+    );
+    return {
+      // One wire shape everywhere: REST pages carry the same top-level
+      // quoted/attachment/catalog/catalogOrder/reactions as realtime
+      // events, so admin + widget never have to re-assemble metadata.
+      // (This is the Go/Rust extraction contract: plain JSON, not Prisma.)
+      items: (await attachSenderNames(this.prisma as never, tenantId, (await this.stampAttachmentStatus(tenantId, page as never)) as never)).map((row) => realtimeMessage(row as never)),
+      nextCursor:
+        rows.length > limit && last
+          ? Buffer.from(`${last.createdAt.toISOString()}|${last.id}`).toString('base64url')
+          : null,
+      // Read watermarks restore Seen on reload for both sides.
+      // `readThrough` is the counterpart's watermark for the caller:
+      // admin pages get the customer's, visitor pages get staff's
+      // (the widget also reads staffReadThroughAt directly). The
+      // explicit fields are always present (null = never read).
+      readThrough: publicOnly ? staffReadThroughAt : customerReadThroughAt,
+      customerReadThrough: customerReadThroughAt,
+      staffReadThrough: staffReadThroughAt,
+      customerReadThroughAt,
+      staffReadThroughAt,
+    };
+  }
+
+  async audit(
+    tenantId: string,
+    action: string,
+    channel: string | null,
+    entityId: string | null,
+    actorUserId?: string,
+    metadata?: Record<string, unknown>,
+  ) {
+    try {
+      await this.prisma.inboxAuditLog.create({
+        data: {
+          tenantId, action, channel, entityId,
+          actorUserId: actorUserId ?? null,
+          ...(metadata ? { metadata: metadata as never } : {}),
+        },
+      });
+    } catch (error) {
+      this.logger.warn(`Inbox audit write failed: ${error instanceof Error ? error.message : String(error)}`);
+    }
+  }
+
+  assertChannel(param: string): InboxChannel {
+    const channel = String(param ?? '').toUpperCase() as InboxChannel;
+    if (!(INBOX_CHANNELS as readonly string[]).includes(channel)) {
+      throw new BadRequestException(
+        `channel must be one of ${INBOX_CHANNELS.join(', ')}`,
+      );
+    }
+    return channel;
+  }
+}

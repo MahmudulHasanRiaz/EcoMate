@@ -1,0 +1,54 @@
+[package]
+name = "media-compute"
+version = "0.1.0"
+edition = "2021"
+description = "Pure compute core for the EcoMate media pipeline (Round 6): ingest fingerprinting (magic-bytes + SHA-256 dedup), signed-URL HMAC batch, derivative-manifest scanning, storage-key parsing. No image codecs — sharp/libvips stays the encoder."
+license = "MIT OR Apache-2.0"
+
+[lib]
+name = "media_compute"
+path = "src/lib.rs"
+# cdylib is what napi-rs loads as a .node addon; rlib keeps `cargo test`
+# and any future Rust service able to link the pure core.
+crate-type = ["cdylib", "rlib"]
+
+# The `napi` feature adds the Node.js binding (`src/napi.rs`). It is off
+# by default so `cargo test` exercises the pure core with no Node-API
+# dependency; CI / packaging builds the `.node` artifact with
+# `--features napi` (same model as apps/analytics-compute).
+[features]
+default = []
+napi = ["dep:napi", "dep:napi-derive", "dep:napi-build"]
+
+[dependencies]
+# RustCrypto current stable line (verified 2026-12-09 via crates.io):
+# sha2 0.11.x pairs with hmac 0.13.x (digest 0.11). Do not mix with the
+# older sha2 0.10 / hmac 0.12 pair — the digest trait versions differ.
+sha2 = "0.11"
+hmac = "0.13"
+# Constant-time tag comparison (verify path). hmac's own verify_slice is
+# already constant-time; subtle is used for the explicit tag compare so
+# the property does not depend on a single call site.
+subtle = "2"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+rayon = "1"
+# Optional Node-API binding (feature `napi` only).
+napi = { version = "3", optional = true }
+napi-derive = { version = "3", optional = true }
+
+# napi-build is a build-dependency only for the Node-API binding; it is
+# optional and tied to the `napi` feature (see build.rs). This crate
+# shipped without build.rs/napi-build (unlike analytics/courier): the
+# cdylib happened to link on Linux, but napi-rs requires the setup for
+# correct platform linker flags (macOS CI runner included).
+[build-dependencies]
+napi-build = { version = "2", optional = true }
+
+# Release profile for the shipped `.node`: stripped only, no
+# LTO/codegen-units=1 (same measured reasoning as analytics-compute).
+# panic MUST stay "unwind" (the default) — src/napi.rs relies on
+# catch_unwind so a panic rejects the Promise instead of aborting the
+# Node process. Never set panic = "abort" here.
+[profile.release]
+strip = true

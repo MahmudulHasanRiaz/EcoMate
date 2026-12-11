@@ -150,8 +150,8 @@ describe('ExpensesOverviewCards', () => {
     expect(container.querySelector('[data-testid="kind-note"]')).toBeNull()
     expect(container.querySelector('[data-testid="revenue-scope"]')).toBeNull()
     await userEvent.click(getByRole('button', { name: 'About expense kinds and revenue scope' }))
-    await expect.element(getByTestId('expenses-scope-notes')).toHaveTextContent(/stays Unclassified/)
-    await expect.element(getByTestId('expenses-scope-notes')).toHaveTextContent(/Delivered sales/)
+    await expect.element(getByTestId('expenses-scope-notes')).toMatchTextContent(/stays Unclassified/)
+    await expect.element(getByTestId('expenses-scope-notes')).toMatchTextContent(/Delivered sales/)
   })
 
   it('renders expense/revenue, per-order and growth with N/A-safe pct', async () => {
@@ -230,12 +230,12 @@ describe('expense date basis (single source)', () => {
     const cats = await renderWithClient(<ExpenseCategoryTable data={categoriesData()} />)
     expect(cats.container.textContent).not.toMatch(/expenseDate/)
     await userEvent.click(cats.getByRole('button', { name: 'About category basis' }))
-    await expect.element(cats.getByTestId('category-basis')).toHaveTextContent(/expense date/)
+    await expect.element(cats.getByTestId('category-basis')).toMatchTextContent(/expense date/)
     const list = await renderWithClient(<ExpenseListTable data={listData()} />)
     expect(list.container.textContent).not.toMatch(/expenseDate/)
     expect(list.container.textContent).toMatch(/incl\. tax/)
     await userEvent.click(list.getByRole('button', { name: 'About expense date basis' }))
-    await expect.element(list.getByTestId('expense-list-basis')).toHaveTextContent(/expense date/)
+    await expect.element(list.getByTestId('expense-list-basis')).toMatchTextContent(/expense date/)
   })
 })
 

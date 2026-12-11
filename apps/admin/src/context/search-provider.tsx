@@ -2,6 +2,7 @@ import { createContext, useCallback, useContext, useEffect, useRef, useState } f
 import { apiClient } from '@/lib/api-client'
 import { CommandPalette } from '@/components/command-palette'
 import { extractOrderScanCode } from '@/lib/order-display'
+import { useEntitlementsStore } from '@/stores/entitlements-store'
 
 interface SearchResultItem {
   id: string
@@ -118,6 +119,15 @@ export function SearchProvider({ children }: SearchProviderProps) {
   }, [open])
 
   const search = (q: string) => {
+    // Licence gate: without admin_global_search the palette is
+    // navigation-only — never call the global search API.
+    if (!useEntitlementsStore.getState().hasFeature('admin_global_search')) {
+      setQuery(q)
+      setResults({ orders: [], products: [], customers: [] })
+      setError(null)
+      setIsLoading(false)
+      return
+    }
     const cleanQ = extractOrderScanCode(q)
     setQuery(cleanQ)
     if (debounceRef.current) clearTimeout(debounceRef.current)

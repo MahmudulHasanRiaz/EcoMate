@@ -10,18 +10,19 @@ import { CreateLeaveTypeDto } from './dto/create-leave-type.dto';
 import { UpdateLeaveTypeDto } from './dto/update-leave-type.dto';
 import { CreateLeaveRequestDto } from './dto/create-leave-request.dto';
 import { DecideLeaveRequestDto } from './dto/decide-leave-request.dto';
+import { loadProfileDisplays } from '../common/identity/profile-display';
 
 @Injectable()
 export class HrLeaveService {
   constructor(private prisma: PrismaService) {}
 
   async createType(dto: CreateLeaveTypeDto) {
-    const byName = await this.prisma.leaveType.findUnique({
+    const byName = await this.prisma.leaveType.findFirst({
       where: { name: dto.name },
     });
     if (byName)
       throw new ConflictException('Leave type with this name already exists');
-    const byCode = await this.prisma.leaveType.findUnique({
+    const byCode = await this.prisma.leaveType.findFirst({
       where: { code: dto.code },
     });
     if (byCode)
@@ -59,11 +60,11 @@ export class HrLeaveService {
   }
 
   async updateType(id: string, dto: UpdateLeaveTypeDto) {
-    const existing = await this.prisma.leaveType.findUnique({ where: { id } });
+    const existing = await this.prisma.leaveType.findFirst({ where: { id } });
     if (!existing) throw new NotFoundException('Leave type not found');
 
     if (dto.name !== undefined && dto.name !== existing.name) {
-      const byName = await this.prisma.leaveType.findUnique({
+      const byName = await this.prisma.leaveType.findFirst({
         where: { name: dto.name },
       });
       if (byName)
@@ -72,7 +73,7 @@ export class HrLeaveService {
         );
     }
     if (dto.code !== undefined && dto.code !== existing.code) {
-      const byCode = await this.prisma.leaveType.findUnique({
+      const byCode = await this.prisma.leaveType.findFirst({
         where: { code: dto.code },
       });
       if (byCode)
@@ -103,7 +104,7 @@ export class HrLeaveService {
   }
 
   async deleteType(id: string) {
-    const existing = await this.prisma.leaveType.findUnique({ where: { id } });
+    const existing = await this.prisma.leaveType.findFirst({ where: { id } });
     if (!existing) throw new NotFoundException('Leave type not found');
 
     // LeaveType → LeaveRequest is onDelete: Restrict; deleting a type that
@@ -165,12 +166,12 @@ export class HrLeaveService {
   }
 
   async createRequest(dto: CreateLeaveRequestDto, actorId?: string) {
-    const employee = await this.prisma.employee.findUnique({
+    const employee = await this.prisma.employee.findFirst({
       where: { id: dto.employeeId },
     });
     if (!employee) throw new NotFoundException('Employee not found');
 
-    const type = await this.prisma.leaveType.findUnique({
+    const type = await this.prisma.leaveType.findFirst({
       where: { id: dto.typeId },
     });
     if (!type) throw new NotFoundException('Leave type not found');
@@ -220,21 +221,38 @@ export class HrLeaveService {
             select: {
               id: true,
               employeeId: true,
-              betterAuthUser: { select: { name: true } },
+              betterAuthUserId: true,
             },
           },
         },
       }),
       this.prisma.leaveRequest.count({ where }),
     ]);
+    // Names live on UserProfile now — re-attach the
+    // `employee.betterAuthUser.name` shape the admin leave list reads
+    // (tenant BA row deleted).
+    const displays = await loadProfileDisplays(
+      this.prisma,
+      data.map((r: any) => r.employee?.betterAuthUserId).filter(Boolean) as string[],
+    );
     return {
-      data,
+      data: data.map((r: any) => ({
+        ...r,
+        employee: r.employee
+          ? {
+              ...r.employee,
+              betterAuthUser: {
+                name: displays.get(r.employee.betterAuthUserId)?.name ?? '',
+              },
+            }
+          : r.employee,
+      })),
       meta: { total, page, perPage, totalPages: Math.ceil(total / perPage) },
     };
   }
 
   private async loadPending(id: string) {
-    const req = await this.prisma.leaveRequest.findUnique({ where: { id } });
+    const req = await this.prisma.leaveRequest.findFirst({ where: { id } });
     if (!req) throw new NotFoundException('Leave request not found');
     if (req.status !== 'pending') {
       throw new BadRequestException(
@@ -277,7 +295,7 @@ export class HrLeaveService {
   }
 
   async cancelRequest(id: string, actorId?: string) {
-    const req = await this.prisma.leaveRequest.findUnique({ where: { id } });
+    const req = await this.prisma.leaveRequest.findFirst({ where: { id } });
     if (!req) throw new NotFoundException('Leave request not found');
     if (req.status !== 'pending' && req.status !== 'approved') {
       throw new BadRequestException(
@@ -296,7 +314,7 @@ export class HrLeaveService {
   }
 
   async leaveBalances(employeeId: string) {
-    const employee = await this.prisma.employee.findUnique({
+    const employee = await this.prisma.employee.findFirst({
       where: { id: employeeId },
     });
     if (!employee) throw new NotFoundException('Employee not found');

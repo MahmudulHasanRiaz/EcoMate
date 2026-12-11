@@ -87,6 +87,8 @@ export const DEFAULT_ATTRIBUTION_WINDOW_DAYS = 30;
 export const SNAPSHOT_CLICK_ID_KEYS = [
   'clickId',
   'click_id',
+  'fbp',
+  'fbc',
   'fbclid',
   'fb_click_id',
   'gclid',

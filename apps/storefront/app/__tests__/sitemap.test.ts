@@ -1,5 +1,5 @@
 import { describe, it, expect, vi, afterEach } from 'vitest';
-import sitemap, { revalidate } from '@/app/sitemap';
+import sitemap, { dynamic } from '@/app/sitemap';
 import { serverFetch } from '@/lib/api-server';
 
 vi.mock('@/lib/api-server', () => ({ serverFetch: vi.fn() }));
@@ -40,8 +40,8 @@ describe('sitemap (P0-5)', () => {
     delete process.env.NEXT_PHASE;
   });
 
-  it('caches for an hour, follows cursor pagination, and emits clean category URLs + product images', async () => {
-    expect(revalidate).toBe(3600);
+  it('renders dynamically, follows cursor pagination, and emits clean category URLs + product images', async () => {
+    expect(dynamic).toBe('force-dynamic');
 
     const fetchMock = mockServerFetchRouter({
       '/system-settings/storefront': configOn,
@@ -176,18 +176,23 @@ describe('sitemap (P0-5)', () => {
     expect(entries.some((e) => e.url === 'https://example.com')).toBe(true);
   });
 
-  it('fetches CMS content pages from the public footer endpoint, never the role-guarded list', async () => {
+  it('fetches CMS content pages from the public endpoint, never the footer or role-guarded list', async () => {
     const fetchMock = mockServerFetchRouter({
       '/system-settings/storefront': configOn,
-      '/cms-pages/footer': [
-        { id: 'p1', slug: 'track-order', title: 'Track Order', updatedAt: '2026-10-01T00:00:00.000Z' },
+      '/cms-pages/public': [
+        { id: 'p1', slug: 'track-order', title: 'Track Order', type: 'content', updatedAt: '2026-10-01T00:00:00.000Z' },
+        { id: 'p2', slug: 'about', title: 'About', type: 'template', updatedAt: '2026-10-01T00:00:00.000Z' },
       ],
     });
     const entries = await sitemap();
     const urls = entries.map((e) => e.url);
     expect(urls).toContain('https://example.com/pages/track-order');
     const calls = fetchMock.mock.calls.map(([p]) => String(p));
-    expect(calls.some((p) => p.includes('/cms-pages/footer'))).toBe(true);
+    expect(calls.some((p) => p.includes('/cms-pages/public'))).toBe(true);
+    // Sitemap is decoupled from footer membership.
+    expect(calls.some((p) => p.includes('/cms-pages/footer'))).toBe(false);
+    // Template rows from the public list are not duplicated as /pages/<slug>.
+    expect(urls).not.toContain('https://example.com/pages/about');
     // The old role-guarded list endpoint (exact path, no /slug/ or /footer).
     expect(
       calls.some((p) => /\/cms-pages\/?(\?|$)/.test(p)),
@@ -201,7 +206,7 @@ describe('sitemap (P0-5)', () => {
       '/products': { __status: 500 },
       '/combos': { __status: 500 },
       '/cms-pages/slug/': { __status: 500 },
-      '/cms-pages/footer': { __status: 500 },
+      '/cms-pages/public': { __status: 500 },
     });
     // Every dynamic fetch fails → the outage guard throws instead of
     // caching a static-only sitemap.

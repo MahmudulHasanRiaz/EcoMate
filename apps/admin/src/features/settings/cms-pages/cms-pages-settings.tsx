@@ -30,7 +30,8 @@ import {
   AlertDialogHeader,
   AlertDialogTitle,
 } from '@/components/ui/alert-dialog'
-import { Loader2, Save, Plus, Pencil, Trash2, FileText, LayoutTemplate, ExternalLink, ToggleRight } from 'lucide-react'
+import { Save, Plus, Pencil, Trash2, FileText, LayoutTemplate, ExternalLink, ToggleRight } from 'lucide-react'
+import { EcoMateLoader } from '@/assets/ecomate-loader'
 import { Separator } from '@/components/ui/separator'
 import { PageInfo } from '@/components/page-info'
 
@@ -206,7 +207,7 @@ export function CmsPagesSettings() {
         </CardHeader>
         <CardContent>
           {isLoading ? (
-            <div className='flex items-center justify-center min-h-[120px]'><Loader2 className='animate-spin h-6 w-6 text-primary' /></div>
+            <div className='flex items-center justify-center min-h-[120px]'><EcoMateLoader size='md' /></div>
           ) : systemPages.length === 0 ? (
             <div className='text-center py-10 text-muted-foreground border border-dashed rounded-lg'>
               <LayoutTemplate className='h-10 w-10 mx-auto mb-2 opacity-50' />
@@ -282,7 +283,7 @@ export function CmsPagesSettings() {
         </CardHeader>
         <CardContent>
           {isLoading ? (
-            <div className='flex items-center justify-center min-h-[200px]'><Loader2 className='animate-spin h-6 w-6 text-primary' /></div>
+            <div className='flex items-center justify-center min-h-[200px]'><EcoMateLoader size='md' /></div>
           ) : contentPages.length === 0 ? (
             <div className='text-center py-10 text-muted-foreground border border-dashed rounded-lg'>
               <FileText className='h-10 w-10 mx-auto mb-2 opacity-50' />
@@ -295,7 +296,6 @@ export function CmsPagesSettings() {
                   <TableRow>
                     <TableHead>Title</TableHead>
                     <TableHead>Slug</TableHead>
-                    <TableHead className='w-[80px] text-center'>Footer</TableHead>
                     <TableHead className='w-[80px] text-center'>Active</TableHead>
                     <TableHead className='w-[120px] text-right'>Actions</TableHead>
                   </TableRow>
@@ -306,9 +306,6 @@ export function CmsPagesSettings() {
                       <TableCell className='font-medium'>{p.title}</TableCell>
                       <TableCell>
                         <code className='text-xs bg-muted px-1.5 py-0.5 rounded'>{p.slug}</code>
-                      </TableCell>
-                      <TableCell className='text-center'>
-                        {p.showInFooter ? <span className='text-green-600 text-xs font-medium'>Yes</span> : <span className='text-muted-foreground text-xs'>—</span>}
                       </TableCell>
                       <TableCell className='text-center'>
                         {p.isActive ? <span className='text-green-600 text-xs font-medium'>Yes</span> : <span className='text-muted-foreground text-xs'>No</span>}
@@ -446,15 +443,11 @@ export function CmsPagesSettings() {
                   onCheckedChange={v => setForm(f => ({ ...f, isActive: v }))}
                 />
               </div>
-              <div className='flex items-center justify-between p-3 border rounded-lg'>
-                <div>
-                  <Label className='text-sm font-medium'>Show in Footer</Label>
-                  <p className='text-xs text-muted-foreground'>Display a link</p>
-                </div>
-                <Switch
-                  checked={form.showInFooter ?? false}
-                  onCheckedChange={v => setForm(f => ({ ...f, showInFooter: v }))}
-                />
+              <div className='flex items-center p-3 border rounded-lg'>
+                <p className='text-xs text-muted-foreground'>
+                  Footer links are managed in Settings → Menu → Footer Menu,
+                  where you choose the groups and which pages appear.
+                </p>
               </div>
               <div className='space-y-2'>
                 <Label htmlFor='page-sort'>Sort Order</Label>
@@ -470,7 +463,7 @@ export function CmsPagesSettings() {
           <DialogFooter>
             <Button variant='outline' onClick={() => setDrawerOpen(false)}>Cancel</Button>
             <Button onClick={handleSave} disabled={isSaving}>
-              {isSaving ? <Loader2 className='animate-spin h-4 w-4 mr-2' /> : <Save className='h-4 w-4 mr-2' />}
+              {isSaving ? <EcoMateLoader size='sm' className='mr-2 text-white dark:text-white' /> : <Save className='h-4 w-4 mr-2' />}
               {editingId ? 'Update Page' : 'Create Page'}
             </Button>
           </DialogFooter>
@@ -539,7 +532,7 @@ export function CmsPagesSettings() {
           <DialogFooter>
             <Button variant='outline' onClick={() => setTemplateOpen(false)}>Cancel</Button>
             <Button onClick={saveTemplate} disabled={isSaving}>
-              {isSaving ? <Loader2 className='animate-spin h-4 w-4 mr-2' /> : <Save className='h-4 w-4 mr-2' />}
+              {isSaving ? <EcoMateLoader size='sm' className='mr-2 text-white dark:text-white' /> : <Save className='h-4 w-4 mr-2' />}
               Save Settings
             </Button>
           </DialogFooter>
@@ -560,7 +553,7 @@ export function CmsPagesSettings() {
               onClick={() => deleteId && deleteMut.mutate(deleteId)}
               className='bg-destructive text-destructive-foreground hover:bg-destructive/90'
             >
-              {deleteMut.isPending ? <Loader2 className='animate-spin h-4 w-4 mr-2' /> : null}
+              {deleteMut.isPending ? <EcoMateLoader size='sm' className='mr-2 text-white dark:text-white' /> : null}
               Delete
             </AlertDialogAction>
           </AlertDialogFooter>

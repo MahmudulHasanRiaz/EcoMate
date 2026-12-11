@@ -1,5 +1,5 @@
 import { BadRequestException, Injectable } from '@nestjs/common';
-import * as ExcelJS from 'exceljs';
+import * as ExcelJS from 'exceljs-hardened';
 import { PrismaService } from '../prisma/prisma.service';
 import { SALE_ORDER_KIND, saleOrderOnlyWhere } from '../orders/order-scope';
 import {
@@ -98,7 +98,7 @@ export class PosAnalyticsService {
         'POS session required (x-pos-session-id header)',
       );
     }
-    const session = await this.prisma.posSession.findUnique({
+    const session = await this.prisma.posSession.findFirst({
       where: { id: req.sessionId },
       include: { showroom: true, cashier: true },
     });
@@ -435,6 +435,9 @@ export class PosAnalyticsService {
 
   async buildExport(req: AnalyticsRequest): Promise<{ buffer: Buffer; filename: string }> {
     const ctx = await this.resolveContext(req);
+    if (process.env.POS_EXPORT_STREAMING === '1') {
+      return this.buildExportStreaming(req, ctx);
+    }
     const wb = new ExcelJS.Workbook();
     wb.creator = 'EcoMate POS';
     const ws = wb.addWorksheet('POS Sales');
@@ -595,5 +598,197 @@ export class PosAnalyticsService {
       filename: `POS-Sales-${safeSlug}-${ctx.range.from}_${ctx.range.to}.xlsx`,
     };
   }
-}
 
+  /**
+   * Streaming XLSX export behind POS_EXPORT_STREAMING=1 (Go/Rust
+   * audit slice B). The default path collects every detail row and
+   * builds the workbook in memory: measured 50k rows = ~11 s and
+   * ~770 MB heap in ExcelJS writeBuffer. The streaming
+   * WorkbookWriter commits rows to a temp file as they are produced
+   * (measured ~2.9 s, ~25 MB heap, same content/styles) — this is
+   * why XLSX writing was NOT moved to Rust: the perfect fix already
+   * ships in the existing dependency, and a Rust writer would still
+   * pay napi row-crossing plus formatting-parity risk.
+   *
+   * Layout parity: identical cells, fonts, fills, number formats,
+   * autoFilter, frozen pane and column widths. The summary block
+   * precedes the detail, so KPIs need a first pass; detail rows are
+   * produced by a second streamReportRows pass instead of being
+   * collected (one extra chunked DB scan, bounded memory). The
+   * finished file is read back into a Buffer for the existing
+   * controller contract — the XLSX itself is ~2.4 MB at 50k rows;
+   * streaming it to the response is a follow-up if exports grow.
+   */
+  private async buildExportStreaming(
+    req: AnalyticsRequest,
+    ctx: ScopeContext,
+  ): Promise<{ buffer: Buffer; filename: string }> {
+    const { mkdtemp, readFile, rm } = await import('fs/promises');
+    const { tmpdir } = await import('os');
+    const { join } = await import('path');
+    const dir = await mkdtemp(join(tmpdir(), 'pos-export-'));
+    const filePath = join(dir, 'export.xlsx');
+    try {
+      // Pass 1: KPIs only, nothing collected.
+      let gross = 0;
+      let refunds = 0;
+      let net = 0;
+      let discountSum = 0;
+      let orders = 0;
+      let units = 0;
+      for await (const row of this.streamReportRows(ctx)) {
+        if (!row.fullyRefunded) {
+          gross += row.grossTotal;
+          refunds += row.refundsTotal;
+          net += row.netTotal;
+          discountSum += row.discount;
+          orders += 1;
+          units += row.quantity;
+        }
+      }
+      const kpi = {
+        gross: round2(gross),
+        refunds: round2(refunds),
+        net: round2(net),
+        discount: round2(discountSum),
+        orders,
+        units,
+      };
+
+      const wb = new ExcelJS.stream.xlsx.WorkbookWriter({
+        filename: filePath,
+        useStyles: true,
+      });
+      wb.creator = 'EcoMate POS';
+      // Streaming writer takes views via worksheet options only
+      // (no setter — verified against exceljs-hardened 5.1.1).
+      const ws = wb.addWorksheet('POS Sales', {
+        views: [{ state: 'frozen', ySplit: 14 }],
+      });
+      ws.columns = [
+        { width: 18 }, { width: 12 }, { width: 8 }, { width: 18 },
+        { width: 16 }, { width: 30 }, { width: 6 }, { width: 16 },
+        { width: 14 }, { width: 16 }, { width: 14 }, { width: 12 },
+      ];
+
+      const BDT = '৳#,##0.00';
+      const titleFont = { bold: true, size: 14 };
+      const labelFont = { bold: true };
+      const summaryFill = {
+        type: 'pattern' as const,
+        pattern: 'solid' as const,
+        fgColor: { argb: 'FFF2F2F2' },
+      };
+      const headers = [
+        'Order No', 'Date', 'Time', 'Customer', 'Staff', 'Product',
+        'Qty', 'Unit Price (BDT)', 'Discount (BDT)', 'Line Total (BDT)',
+        'Payment Method', 'Status',
+      ];
+      // Deterministic layout: 4 title rows + blank + 7 summary rows
+      // + blank = header at row 14 (same arithmetic as buildExport).
+      const headerRowIdx = 14;
+      ws.autoFilter = {
+        from: { row: headerRowIdx, column: 1 },
+        to: { row: headerRowIdx, column: headers.length },
+      };
+
+      const gen = dhakaWall(new Date());
+      const summaryRows: Array<[string, number | string]> = [
+        ['Gross sales (BDT)', kpi.gross],
+        ['Refunds (BDT)', kpi.refunds],
+        ['Net sales (BDT)', kpi.net],
+        ['Discount (BDT)', kpi.discount],
+        ['Orders counted', kpi.orders],
+        ['Units sold', kpi.units],
+        ['Avg order value (BDT)', kpi.orders > 0 ? round2(kpi.net / kpi.orders) : 0],
+      ];
+      const headRows: Array<Array<string | number>> = [
+        ['POS Sales Report'],
+        [`Showroom: ${ctx.showroomName}`],
+        [`Period: ${ctx.range.from} to ${ctx.range.to} (${ctx.range.periodDays} days)`],
+        [`Generated: ${gen.date} ${gen.time} (Asia/Dhaka) by ${req.userId}`],
+        [],
+        ...summaryRows.map(([label, value]) => [label, value]),
+        [],
+        headers,
+      ];
+      headRows.forEach((values, idx) => {
+        const row = ws.addRow(values);
+        const r = idx + 1;
+        if (r === 1) row.getCell(1).font = titleFont;
+        if (r >= 6 && r <= 12) {
+          row.getCell(1).font = labelFont;
+          row.getCell(1).fill = summaryFill;
+          row.getCell(2).fill = summaryFill;
+          if (typeof values[1] === 'number') row.getCell(2).numFmt = BDT;
+        }
+        if (r === headerRowIdx) {
+          headers.forEach((_, i) => {
+            row.getCell(i + 1).font = labelFont;
+            row.getCell(i + 1).fill = summaryFill;
+          });
+        }
+        row.commit();
+      });
+
+      // Pass 2: detail rows, committed as produced. Allocation
+      // semantics identical to buildExport (cent-exact residual).
+      const money = (cell: ExcelJS.Cell, v: number) => {
+        cell.value = v;
+        cell.numFmt = BDT;
+      };
+      for await (const row of this.streamReportRows(ctx)) {
+        const wall = dhakaWall(row.reportingAt);
+        const lineGross = row.lines.map((l) => round2(l.qty * l.unitPrice));
+        const lineNet = this.allocateAcrossLines(
+          lineGross,
+          row.fullyRefunded ? 0 : row.netTotal,
+        );
+        const lineDiscount = this.allocateAcrossLines(
+          lineGross,
+          row.fullyRefunded ? 0 : row.discount,
+        );
+        row.lines.forEach((it, idx) => {
+          const excelRow = ws.addRow([
+            row.displayId,
+            wall.date,
+            wall.time,
+            row.customerName,
+            row.staffName,
+            it.name,
+            it.qty,
+            it.unitPrice,
+            lineDiscount[idx],
+            lineNet[idx],
+            row.paymentMethods.join('/'),
+            row.status,
+          ]);
+          money(excelRow.getCell(8), it.unitPrice);
+          money(excelRow.getCell(9), lineDiscount[idx]);
+          money(excelRow.getCell(10), lineNet[idx]);
+          excelRow.commit();
+        });
+      }
+
+      const totalRow = ws.addRow([
+        `TOTAL (Net Sales, ${kpi.orders} orders)`,
+        '', '', '', '', '', '', '', '', kpi.net, '', '',
+      ]);
+      totalRow.font = labelFont;
+      totalRow.fill = summaryFill;
+      money(totalRow.getCell(10), kpi.net);
+      totalRow.commit();
+
+      ws.commit();
+      await wb.commit();
+      const buffer = await readFile(filePath);
+      const safeSlug = ctx.showroomSlug.replace(/[^A-Za-z0-9-_]+/g, '-');
+      return {
+        buffer,
+        filename: `POS-Sales-${safeSlug}-${ctx.range.from}_${ctx.range.to}.xlsx`,
+      };
+    } finally {
+      await rm(dir, { recursive: true, force: true }).catch(() => undefined);
+    }
+  }
+}

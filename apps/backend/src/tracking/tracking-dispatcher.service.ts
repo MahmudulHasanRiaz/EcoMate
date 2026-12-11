@@ -1,3 +1,4 @@
+import type { TenantJobData } from '../tenancy/tenant-job';
 import { Injectable, Logger } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import { TrackingContext } from '@prisma/client';
@@ -33,7 +34,7 @@ import {
 } from './destinations';
 
 /** BullMQ `tracking` job payload produced by the outbox relay (Task 2). */
-export interface DispatchJob {
+export interface DispatchJob extends TenantJobData {
   snapshotId: string;
   outboxId: string;
   attemptCount: number;
@@ -52,6 +53,8 @@ interface ConfigSnapshot {
    * legacy-identity target per provider.
    */
   destinations?: CapturedDestinationRef[];
+  /** Capture-time GA4 server-events opt-in (settings toggle). */
+  ga4ServerEvents?: boolean;
 }
 
 /**
@@ -156,7 +159,7 @@ export class TrackingDispatcherService {
 
   /** The actual dispatch pipeline (see class docstring); process() wraps it with crash-safety. */
   private async run(job: DispatchJob, queueJobId?: string): Promise<void> {
-    const snapshot = await this.prisma.trackingSnapshot.findUnique({
+    const snapshot = await this.prisma.trackingSnapshot.findFirst({
       where: { id: job.snapshotId },
     });
 
@@ -185,7 +188,7 @@ export class TrackingDispatcherService {
       actionSource = snapshot.actionSource ?? undefined;
       basePayload = (snapshot.payload ?? {}) as unknown as TrackingSnapshotPayload;
     } else {
-      const archive = await this.prisma.trackingReplayArchive.findUnique({
+      const archive = await this.prisma.trackingReplayArchive.findFirst({
         where: { snapshotId: job.snapshotId },
       });
       if (!archive) {
@@ -206,7 +209,7 @@ export class TrackingDispatcherService {
       basePayload = (archive.archivedPayload ?? {}) as unknown as TrackingSnapshotPayload;
     }
 
-    const outbox = await this.prisma.trackingOutbox.findUnique({
+    const outbox = await this.prisma.trackingOutbox.findFirst({
       where: { id: job.outboxId },
     });
     if (!outbox) throw new Error(`Tracking outbox ${job.outboxId} not found`);
@@ -301,6 +304,16 @@ export class TrackingDispatcherService {
     // so server Measurement Protocol dispatch is allowed even in instant mode. The
     // offline signal is `actionSource = physical_store` at capture time.
     const serverOnly = actionSource === 'physical_store';
+    // GA4 server-events toggle (capture-time): server Purchase/Refund may
+    // dispatch alongside the browser gtag event — GA4 deduplicates
+    // `purchase` on transaction_id, and the snapshot eventId UNIQUE +
+    // dispatch-row unique key prevent EcoMate-side duplicates. Other
+    // browser-fired funnel events stay browser-only (GA4 MP has no
+    // event-level dedup, so a server copy would double-count).
+    const ga4ServerOnly =
+      serverOnly ||
+      (!!config.ga4ServerEvents &&
+        (eventType === 'Purchase' || eventType === 'Refund'));
 
     // Live destination list, read once per dispatch. Used ONLY to detect a
     // destination REMOVED after capture — never to add one (a destination added
@@ -313,9 +326,9 @@ export class TrackingDispatcherService {
       : [];
     const providerPurchaseMode = (provider: string): string =>
       provider === 'meta'
-        ? config.purchaseModes?.meta || 'instant'
+        ? config.purchaseModes?.meta || 'validated'
         : provider === 'tiktok'
-          ? config.purchaseModes?.tiktok || 'instant'
+          ? config.purchaseModes?.tiktok || 'validated'
           : 'instant';
 
     // Build the work set as (provider, destination) TARGETS. Provider isolation is
@@ -383,7 +396,11 @@ export class TrackingDispatcherService {
         continue;
       }
 
-      if (!adapter.supports(eventType, { serverOnly })) {
+      if (
+        !adapter.supports(eventType, {
+          serverOnly: target.provider === 'ga4' ? ga4ServerOnly : serverOnly,
+        })
+      ) {
         await this.recordSkipped(source, target.provider, target.destinationId, qj);
         continue;
       }
@@ -494,7 +511,7 @@ export class TrackingDispatcherService {
    */
   private async releaseStuckOutbox(job: DispatchJob): Promise<void> {
     try {
-      const outbox = await this.prisma.trackingOutbox.findUnique({
+      const outbox = await this.prisma.trackingOutbox.findFirst({
         where: { id: job.outboxId },
       });
       if (!outbox || outbox.status !== 'CLAIMED') return;
@@ -670,13 +687,11 @@ export class TrackingDispatcherService {
       this.logger.error(`Dispatch to ${provider} failed: ${message}`);
       // Best-effort: record the unexpected failure on the row so a retry/replay can see it.
       try {
-        const row = await this.prisma.trackingDispatch.findUnique({
+        const row = await this.prisma.trackingDispatch.findFirst({
           where: {
-            snapshotId_provider_destinationId: {
-              snapshotId: source.snapshotId,
-              provider,
-              destinationId,
-            },
+            snapshotId: source.snapshotId,
+            provider,
+            destinationId,
           },
         });
         if (row) {
@@ -718,13 +733,11 @@ export class TrackingDispatcherService {
     },
   ): Promise<{ row: any; created: boolean }> {
     const where = {
-      snapshotId_provider_destinationId: {
-        snapshotId: source.snapshotId,
-        provider,
-        destinationId,
-      },
+      snapshotId: source.snapshotId,
+      provider,
+      destinationId,
     };
-    const existing = await this.prisma.trackingDispatch.findUnique({ where });
+    const existing = await this.prisma.trackingDispatch.findFirst({ where });
     if (existing) return { row: existing, created: false };
 
     try {
@@ -757,7 +770,7 @@ export class TrackingDispatcherService {
       return { row, created: true };
     } catch (err) {
       if ((err as { code?: string })?.code === 'P2002') {
-        const winner = await this.prisma.trackingDispatch.findUnique({ where });
+        const winner = await this.prisma.trackingDispatch.findFirst({ where });
         if (winner) return { row: winner, created: false };
       }
       throw err;
@@ -791,7 +804,7 @@ export class TrackingDispatcherService {
     if (payload.eventType !== 'Purchase') return true;
     const trigger = payload.triggerMode;
     if (!trigger || trigger === 'offline') return true;
-    const mode = target.purchaseMode || 'instant';
+    const mode = target.purchaseMode || 'validated';
     if (mode === 'validated') return trigger === 'validated';
     return trigger === 'instant' || trigger === 'browser';
   }
@@ -1194,12 +1207,15 @@ export class TrackingDispatcherService {
           testEventCode:
             (await this.settings.getTestEventCode('tiktok')) ?? undefined,
         };
-      case 'ga4':
-        // env-only: GA4 has no DB flag (configSnapshot.enabledProviders used env presence).
+      case 'ga4': {
+        // Tenant settings first, legacy env fallback (resolved in one place
+        // so browser + server can never point at different GA4 properties).
+        const ga4 = await this.settings.getGa4ServerConfig();
         return {
-          measurementId: this.config.get('GA_MEASUREMENT_ID') || undefined,
-          apiSecret: this.config.get('GA_API_SECRET') || undefined,
+          measurementId: ga4.measurementId,
+          apiSecret: ga4.apiSecret,
         };
+      }
       case 'google_ads':
         return {
           conversionId: this.config.get('GA_ADS_CONVERSION_ID') || undefined,
@@ -1223,6 +1239,7 @@ export class TrackingDispatcherService {
       fbp: identifiers.meta?.fbp?.value,
       fbc: identifiers.meta?.fbc?.value,
       gaClientId: identifiers.google?.gaClientId?.value,
+      gaSessionId: identifiers.google?.gaSessionId?.value,
       gclid: identifiers.google?.gclid?.value,
       ttclid: identifiers.tiktok?.ttclid?.value,
     };

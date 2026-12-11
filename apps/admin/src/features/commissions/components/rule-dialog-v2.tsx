@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useState } from 'react'
 import { useQuery } from '@tanstack/react-query'
-import { Loader2, Plus, User } from 'lucide-react'
+import { Plus, User } from 'lucide-react'
+import { EcoMateLoader } from '@/assets/ecomate-loader'
 import { Button } from '@/components/ui/button'
 import {
   Dialog,
@@ -325,7 +326,7 @@ export function RuleDialogV2({ employee, trigger, open: controlledOpen, onOpenCh
           <div className='grid gap-3'>
             {rulesLoading && drafts.length === 0 ? (
               <div className='flex items-center justify-center gap-2 py-8 text-sm text-muted-foreground'>
-                <Loader2 className='h-4 w-4 animate-spin' />
+                <EcoMateLoader size='md' />
                 Loading rules…
               </div>
             ) : !hasDrafts ? (
@@ -385,7 +386,7 @@ export function RuleDialogV2({ employee, trigger, open: controlledOpen, onOpenCh
             Close
           </Button>
           <Button onClick={saveAll} disabled={!hasDrafts || !allValid || isSavingAny}>
-            {isSavingAny && <Loader2 className='me-2 h-4 w-4 animate-spin' />}
+            {isSavingAny && <EcoMateLoader size='sm' className='me-2 text-white dark:text-white' />}
             Save all
           </Button>
         </DialogFooter>

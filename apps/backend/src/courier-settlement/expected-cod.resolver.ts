@@ -20,10 +20,11 @@ export class ExpectedCodResolver {
   constructor(private readonly prisma: PrismaService) {}
 
   async resolveForOrder(orderId: string): Promise<ExpectedCodResult | null> {
-    const order = await this.prisma.order.findUnique({
+    const order = await this.prisma.order.findFirst({
       where: { id: orderId },
       select: {
         paymentOptionType: true,
+        paymentStatus: true,
         trashedAt: true,
         total: true,
         courierStatus: true,
@@ -34,6 +35,7 @@ export class ExpectedCodResolver {
     if (!order) return null;
     return this.resolveFromLoaded({
       paymentOptionType: order.paymentOptionType,
+      paymentStatus: (order as { paymentStatus?: string | null }).paymentStatus ?? null,
       trashedAt: order.trashedAt,
       statusName: order.status?.name ?? null,
       // Task 10: approval_pending never settles — the raw courier status rides

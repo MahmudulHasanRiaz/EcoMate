@@ -213,7 +213,7 @@ export function AlternativeSourcesModal({
     <Dialog.Root open={open} onOpenChange={onOpenChange}>
       <Dialog.Portal>
         <Dialog.Overlay className="fixed inset-0 z-50 bg-slate-900/60 backdrop-blur-sm animate-in fade-in duration-200" />
-        <Dialog.Content className="fixed left-1/2 top-1/2 z-50 w-full max-w-lg -translate-x-1/2 -translate-y-1/2 rounded-2xl bg-white p-6 shadow-2xl border border-slate-200 outline-none animate-in fade-in zoom-in-95 duration-200 max-h-[85vh] flex flex-col">
+        <Dialog.Content className="fixed left-1/2 top-1/2 z-50 w-[calc(100vw-24px)] max-w-lg -translate-x-1/2 -translate-y-1/2 rounded-2xl bg-white p-6 shadow-2xl border border-slate-200 outline-none animate-in fade-in zoom-in-95 duration-200 max-h-[calc(100dvh-24px)] flex flex-col">
           {/* Header */}
           <div className="flex items-start justify-between border-b border-slate-100 pb-3 mb-4 shrink-0">
             <div>

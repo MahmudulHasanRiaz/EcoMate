@@ -89,14 +89,17 @@ export class Ga4Adapter implements TrackingProviderAdapter {
     // Business event time (design §4.2) — snapshot.eventTime when captured;
     // fall back to dispatch time only when the snapshot carries none.
     const eventTime = snapshot.eventTime ?? Math.floor(Date.now() / 1000);
-    const params = this.buildParams(snapshot, eventTime);
+    const params = this.buildParams(snapshot, ctx, eventId);
 
     return {
       eventName,
       eventId,
       eventTime,
       eventType,
-      client_id: ctx.gaClientId || ctx.externalId,
+      client_id: normalizeGaClientId(ctx.gaClientId) || ctx.externalId,
+      // Measurement Protocol takes timestamp_micros at request level
+      // (microseconds since epoch), not inside event params.
+      timestamp_micros: eventTime * 1_000_000,
       events: [{ name: eventName, params }],
     };
   }
@@ -117,6 +120,9 @@ export class Ga4Adapter implements TrackingProviderAdapter {
       `&api_secret=${encodeURIComponent(apiSecret)}`;
     const body = {
       client_id: payload.client_id,
+      ...(payload.timestamp_micros
+        ? { timestamp_micros: payload.timestamp_micros }
+        : {}),
       events: payload.events,
     };
 
@@ -162,13 +168,25 @@ export class Ga4Adapter implements TrackingProviderAdapter {
 
   private buildParams(
     snapshot: TrackingSnapshotPayload,
-    eventTime: number,
+    ctx: TrackingContextView,
+    eventId: string,
   ): Record<string, unknown> {
     const params: Record<string, unknown> = {
-      // GA4 Measurement Protocol expects event timestamps in microseconds
-      // (eventTime is epoch seconds; *1_000_000, not *1000).
-      timestamp_micros: eventTime * 1_000_000,
+      // Canonical EcoMate event id, sent as a custom param so browser and
+      // server copies of one logical event can be reconciled in GA4
+      // (MP itself has no event-level dedup key; purchase dedup is
+      // transaction_id below, EcoMate-side dedup is the snapshot UNIQUE).
+      event_id: eventId,
     };
+    // Session join: session_id + engagement_time_msec attach the server
+    // event to the browser session that produced it (attribution,
+    // geography, device). Only sent when a real browser session id was
+    // captured — a fabricated one would spawn a phantom session.
+    const sessionId = normalizeGaSessionId(ctx.gaSessionId);
+    if (sessionId !== undefined) {
+      params.session_id = sessionId;
+      params.engagement_time_msec = 1;
+    }
     if (snapshot.value !== undefined) params.value = snapshot.value;
     if (snapshot.currency) params.currency = snapshot.currency;
 
@@ -210,4 +228,31 @@ export class Ga4Adapter implements TrackingProviderAdapter {
   ): string | undefined {
     return snapshot.eventId;
   }
+}
+
+/**
+ * The `_ga` cookie value is `GA1.<n>.<clientId1>.<clientId2>`; the
+ * Measurement Protocol `client_id` is only the trailing
+ * `<clientId1>.<clientId2>` pair. Sending the raw cookie would register a
+ * different GA4 user than the browser tag. Already-normalized values pass
+ * through unchanged.
+ */
+export function normalizeGaClientId(
+  value: string | undefined,
+): string | undefined {
+  if (!value) return undefined;
+  const parts = value.trim().split('.');
+  if (parts.length >= 4 && /^GA\d+$/.test(parts[0])) {
+    return parts.slice(-2).join('.');
+  }
+  return value.trim() || undefined;
+}
+
+/** GA4 session ids are positive integers; anything else is not a session. */
+export function normalizeGaSessionId(
+  value: string | undefined,
+): number | undefined {
+  if (!value) return undefined;
+  const n = Number(value.trim());
+  return Number.isSafeInteger(n) && n > 0 ? n : undefined;
 }

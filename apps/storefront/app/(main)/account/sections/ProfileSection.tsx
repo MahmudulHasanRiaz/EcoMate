@@ -1,7 +1,7 @@
 "use client";
 
 import { useState } from 'react';
-import { Loader2 } from 'lucide-react';
+import { EcoMateLoader } from '@/components/EcoMateLoader';
 import { useAuth } from '@/context/AuthContext';
 import { updateProfile } from '@/lib/api/auth';
 import { normalizePhone } from '@/lib/phone-utils';
@@ -60,7 +60,7 @@ export function ProfileSection() {
         disabled={saving}
         className="bg-brand-blue hover:bg-brand-blue/90 text-white px-8 h-11 rounded-xl text-sm font-bold transition-all shadow-sm active:scale-95 disabled:opacity-60 disabled:cursor-not-allowed"
       >
-        {saving ? <Loader2 className="animate-spin inline-block" size={18} /> : 'Save Changes'}
+        {saving ? <EcoMateLoader size="sm" tone="current" /> : 'Save Changes'}
       </button>
     </div>
   );

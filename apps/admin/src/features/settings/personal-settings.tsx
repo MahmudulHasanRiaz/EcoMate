@@ -1,217 +1,404 @@
-import { useState } from 'react'
-import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query'
+import { useEffect, useState } from 'react'
+import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
+import { useNavigate } from '@tanstack/react-router'
 import { toast } from 'sonner'
-import { settingsApi } from './api'
+import { AlertTriangle, Check, Download, Monitor, Moon, Palette, Save, ShieldCheck, Sun, User } from 'lucide-react'
 import { apiClient } from '@/lib/api-client'
+import { useAuthStore } from '@/stores/auth-store'
+import { useTheme } from '@/context/theme-provider'
+import { usePwaInstall } from '@/lib/pwa'
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
-import { Textarea } from '@/components/ui/textarea'
-import { Switch } from '@/components/ui/switch'
-import { Card, CardContent, CardHeader, CardTitle, CardDescription } from '@/components/ui/card'
-import { Loader2, Save, User, Settings, Palette, Bell, Monitor, KeyRound, AlertTriangle } from 'lucide-react'
+import { Card, CardContent } from '@/components/ui/card'
+import { EcoMateLoader } from '@/assets/ecomate-loader'
 import { PasswordInput } from '@/components/password-input'
+import { cn } from '@/lib/utils'
+import { TwoFactorCard } from '@/components/two-factor-card'
 
-export function PersonalSettings() {
-  const queryClient = useQueryClient()
-  const { data, isLoading } = useQuery({ queryKey: ['settings'], queryFn: () => settingsApi.get().then((r: { data: any }) => r.data) })
+export type PersonalSettingsSection = 'profile' | 'security' | 'preferences'
 
-  const profileMut = useMutation({ mutationFn: settingsApi.updateProfile, onSuccess: () => { queryClient.invalidateQueries({ queryKey: ['settings'] }); toast.success('Profile updated') } })
-  const accountMut = useMutation({ mutationFn: settingsApi.updateAccount, onSuccess: () => { queryClient.invalidateQueries({ queryKey: ['settings'] }); toast.success('Account updated') } })
-  const appearanceMut = useMutation({ mutationFn: settingsApi.updateAppearance, onSuccess: () => { queryClient.invalidateQueries({ queryKey: ['settings'] }); toast.success('Appearance updated') } })
-  const notifMut = useMutation({ mutationFn: settingsApi.updateNotifications, onSuccess: () => { queryClient.invalidateQueries({ queryKey: ['settings'] }); toast.success('Notifications updated') } })
-  const displayMut = useMutation({ mutationFn: settingsApi.updateDisplay, onSuccess: () => { queryClient.invalidateQueries({ queryKey: ['settings'] }); toast.success('Display updated') } })
+export function isPersonalSettingsSection(
+  value: unknown
+): value is PersonalSettingsSection {
+  return value === 'profile' || value === 'security' || value === 'preferences'
+}
 
-  if (isLoading) return <div className='flex justify-center py-12'><Loader2 className='animate-spin h-8 w-8' /></div>
+interface MyProfile {
+  id: string
+  firstName?: string | null
+  lastName?: string | null
+  username?: string | null
+  email: string
+  phoneNumber?: string | null
+  role: string
+  isEmployee?: boolean
+}
 
-  const s = data || {} as any
+/**
+ * User-profile settings only — never panel/store/app settings.
+ *
+ * Hierarchy: Profile (real identity via GET/PUT /auth/me), Security
+ * (password), Preferences (the real app theme). The old generic tabs
+ * (username/bio/DOB/language/font/display/notification toggles) only
+ * wrote a UserSettings row that nothing ever applied, so they were
+ * removed rather than kept as fake controls. Employee attendance,
+ * leave and compensation live in My Profile, not here.
+ */
+export function PersonalSettings({
+  initialSection = 'profile',
+}: {
+  initialSection?: PersonalSettingsSection
+}) {
+  const navigate = useNavigate()
+  const [section, setSection] = useState<PersonalSettingsSection>(initialSection)
+
+  useEffect(() => {
+    setSection(initialSection)
+  }, [initialSection])
+
+  const { data, isLoading, isError } = useQuery({
+    queryKey: ['auth', 'me', 'personal-settings'],
+    queryFn: () => apiClient.get<MyProfile>('/auth/me').then((r) => r.data),
+  })
+
+  const changeSection = (value: string) => {
+    if (!isPersonalSettingsSection(value)) return
+    setSection(value)
+    navigate({
+      to: '/op/settings/personal',
+      search: { section: value },
+      replace: true,
+    })
+  }
+
+  if (isLoading) {
+    return (
+      <div className='flex justify-center py-12'>
+        <EcoMateLoader size='lg' />
+      </div>
+    )
+  }
+
+  const identityName =
+    [data?.firstName, data?.lastName].filter(Boolean).join(' ') ||
+    data?.username ||
+    data?.email
 
   return (
-    <div>
-      <h2 className='text-2xl font-bold tracking-tight mb-6'>Personal Settings</h2>
-      <Tabs defaultValue='profile'>
-        <TabsList className='mb-6'>
-          <TabsTrigger value='profile'><User className='h-4 w-4 mr-1' /> Profile</TabsTrigger>
-          <TabsTrigger value='account'><Settings className='h-4 w-4 mr-1' /> Account</TabsTrigger>
-          <TabsTrigger value='appearance'><Palette className='h-4 w-4 mr-1' /> Appearance</TabsTrigger>
-          <TabsTrigger value='notifications'><Bell className='h-4 w-4 mr-1' /> Notifications</TabsTrigger>
-          <TabsTrigger value='display'><Monitor className='h-4 w-4 mr-1' /> Display</TabsTrigger>
+    <div className='mx-auto w-full min-w-0 max-w-2xl'>
+      <div className='mb-5 min-w-0'>
+        <h1 className='text-xl font-bold tracking-tight'>Profile Settings</h1>
+        {data && (
+          <p className='mt-1 truncate text-[13px] text-muted-foreground' title={data.email}>
+            {identityName}
+            {identityName !== data.email ? ` · ${data.email}` : ''}
+            {data.role ? ` · ${String(data.role).replace(/_/g, ' ')}` : ''}
+          </p>
+        )}
+      </div>
+      <Tabs value={section} onValueChange={changeSection}>
+        <TabsList className='mb-4 grid w-full grid-cols-3 sm:inline-flex sm:w-auto'>
+          <TabsTrigger value='profile'>
+            <User className='me-1 size-4' /> Profile
+          </TabsTrigger>
+          <TabsTrigger value='security'>
+            <ShieldCheck className='me-1 size-4' /> Security
+          </TabsTrigger>
+          <TabsTrigger value='preferences'>
+            <Palette className='me-1 size-4' /> Preferences
+          </TabsTrigger>
         </TabsList>
 
         <TabsContent value='profile'>
-          <ProfileForm data={s.profile || {}} onSave={(d: any) => profileMut.mutate(d)} saving={profileMut.isPending} />
+          {isError || !data ? (
+            <Card className='rounded-md'>
+              <CardContent className='py-6 text-sm text-muted-foreground'>
+                Could not load your profile. Please reload and try again.
+              </CardContent>
+            </Card>
+          ) : (
+            <ProfileForm key={data.id} data={data} />
+          )}
         </TabsContent>
-        <TabsContent value='account'>
-          <AccountForm data={s.account || {}} onSave={(d: any) => accountMut.mutate(d)} saving={accountMut.isPending} />
+        <TabsContent value='security'>
+          <SecurityForm />
         </TabsContent>
-        <TabsContent value='appearance'>
-          <AppearanceForm data={s.appearance || {}} onSave={(d: any) => appearanceMut.mutate(d)} saving={appearanceMut.isPending} />
-        </TabsContent>
-        <TabsContent value='notifications'>
-          <NotificationsForm data={s.notifications || {}} onSave={(d: any) => notifMut.mutate(d)} saving={notifMut.isPending} />
-        </TabsContent>
-        <TabsContent value='display'>
-          <DisplayForm data={s.display || {}} onSave={(d: any) => displayMut.mutate(d)} saving={displayMut.isPending} />
+        <TabsContent value='preferences'>
+          <PreferencesForm />
         </TabsContent>
       </Tabs>
     </div>
   )
 }
 
-function ProfileForm({ data, onSave, saving }: { data: any; onSave: (d: any) => void; saving: boolean }) {
-  const [u, setU] = useState(data.username || '')
-  const [e, setE] = useState(data.email || '')
-  const [b, setB] = useState(data.bio || '')
+function ProfileForm({ data }: { data: MyProfile }) {
+  const queryClient = useQueryClient()
+  const setUser = useAuthStore((s) => s.auth.setUser)
+  const currentUser = useAuthStore((s) => s.auth.user)
+  const [firstName, setFirstName] = useState(data.firstName || '')
+  const [lastName, setLastName] = useState(data.lastName || '')
+  const [email, setEmail] = useState(data.email || '')
+  const [phoneNumber, setPhoneNumber] = useState(data.phoneNumber || '')
+
+  const saveMut = useMutation({
+    mutationFn: (payload: {
+      firstName: string
+      lastName: string
+      email: string
+      phoneNumber?: string
+    }) => apiClient.put<MyProfile>('/auth/me', payload),
+    onSuccess: (response) => {
+      const updated = response.data
+      queryClient.invalidateQueries({ queryKey: ['auth', 'me', 'personal-settings'] })
+      if (currentUser) {
+        setUser({
+          ...currentUser,
+          email: updated.email,
+          firstName: updated.firstName || undefined,
+          lastName: updated.lastName || undefined,
+          username: updated.username || undefined,
+        })
+      }
+      toast.success('Profile updated')
+    },
+    onError: (err: any) =>
+      toast.error(err?.response?.data?.message || 'Failed to update profile'),
+  })
+
+  const dirty =
+    firstName !== (data.firstName || '') ||
+    lastName !== (data.lastName || '') ||
+    email !== (data.email || '') ||
+    phoneNumber !== (data.phoneNumber || '')
+
   return (
-    <Card>
-      <CardHeader><CardTitle className='text-base'>Profile</CardTitle></CardHeader>
-      <CardContent className='space-y-3'>
-        <div><Label>Username</Label><Input value={u} onChange={e => setU(e.target.value)} /></div>
-        <div><Label>Email</Label><Input value={e} onChange={e => setE(e.target.value)} /></div>
-        <div><Label>Bio</Label><Textarea value={b} onChange={e => setB(e.target.value)} rows={3} /></div>
-        <Button size='sm' onClick={() => onSave({ username: u, email: e, bio: b })} disabled={saving}><Save className='h-4 w-4 mr-1' /> Save</Button>
+    <Card className='rounded-md'>
+      <CardContent className='space-y-3 pt-4'>
+        <div className='grid gap-3 sm:grid-cols-2'>
+          <div className='space-y-1.5'>
+            <Label htmlFor='profile-first-name'>First name</Label>
+            <Input
+              id='profile-first-name'
+              value={firstName}
+              onChange={(e) => setFirstName(e.target.value)}
+              autoComplete='given-name'
+            />
+          </div>
+          <div className='space-y-1.5'>
+            <Label htmlFor='profile-last-name'>Last name</Label>
+            <Input
+              id='profile-last-name'
+              value={lastName}
+              onChange={(e) => setLastName(e.target.value)}
+              autoComplete='family-name'
+            />
+          </div>
+        </div>
+        <div className='space-y-1.5'>
+          <Label htmlFor='profile-email'>Email</Label>
+          <Input
+            id='profile-email'
+            type='email'
+            value={email}
+            onChange={(e) => setEmail(e.target.value)}
+            autoComplete='email'
+          />
+        </div>
+        <div className='space-y-1.5'>
+          <Label htmlFor='profile-phone'>Phone</Label>
+          <Input
+            id='profile-phone'
+            type='tel'
+            value={phoneNumber}
+            onChange={(e) => setPhoneNumber(e.target.value)}
+            autoComplete='tel'
+          />
+        </div>
+        <div className='grid gap-3 sm:grid-cols-2'>
+          {data.username && (
+            <div className='space-y-1.5'>
+              <Label>Username</Label>
+              <Input value={data.username} disabled readOnly />
+            </div>
+          )}
+          <div className='space-y-1.5'>
+            <Label>Role</Label>
+            <Input value={String(data.role).replace(/_/g, ' ')} disabled readOnly className='capitalize' />
+          </div>
+        </div>
+        <Button
+          size='sm'
+          disabled={!dirty || saveMut.isPending || !email.trim()}
+          onClick={() =>
+            saveMut.mutate({
+              firstName: firstName.trim(),
+              lastName: lastName.trim(),
+              email: email.trim(),
+              ...(phoneNumber.trim() ? { phoneNumber: phoneNumber.trim() } : {}),
+            })
+          }
+        >
+          {saveMut.isPending ? (
+            <EcoMateLoader size='sm' className='me-1 text-white dark:text-white' />
+          ) : (
+            <Save className='me-1 size-4' />
+          )}
+          Save profile
+        </Button>
       </CardContent>
     </Card>
   )
 }
 
-function AccountForm({ data, onSave, saving }: { data: any; onSave: (d: any) => void; saving: boolean }) {
-  const [name, setName] = useState(data.name || '')
-  const [dob, setDob] = useState(data.dob || '')
-  const [lang, setLang] = useState(data.language || 'en')
-
+function SecurityForm() {
   const [cpw, setCpw] = useState({ current: '', newPass: '', confirm: '' })
-  const [cpwOpen, setCpwOpen] = useState(false)
   const pwMut = useMutation({
     mutationFn: (d: { currentPassword: string; newPassword: string }) =>
       apiClient.post('/auth/change-password', d),
     onSuccess: () => {
       toast.success('Password changed successfully')
       setCpw({ current: '', newPass: '', confirm: '' })
-      setCpwOpen(false)
     },
-    onError: (err: any) => toast.error(err?.response?.data?.message || 'Failed to change password'),
+    onError: (err: any) =>
+      toast.error(err?.response?.data?.message || 'Failed to change password'),
   })
 
-  const canSubmitPw = cpw.current && cpw.newPass && cpw.newPass === cpw.confirm && cpw.newPass.length >= 6
+  const canSubmit =
+    cpw.current &&
+    cpw.newPass &&
+    cpw.newPass === cpw.confirm &&
+    cpw.newPass.length >= 6
 
   return (
-    <div className='space-y-4'>
-      <Card>
-        <CardHeader><CardTitle className='text-base'>Account</CardTitle></CardHeader>
-        <CardContent className='space-y-3'>
-          <div><Label>Name</Label><Input value={name} onChange={e => setName(e.target.value)} /></div>
-          <div><Label>Date of Birth</Label><Input type='date' value={dob} onChange={e => setDob(e.target.value)} /></div>
-          <div><Label>Language</Label><select className='w-full rounded-md border px-3 py-2 text-sm bg-background' value={lang} onChange={e => setLang(e.target.value)}><option value='en'>English</option><option value='bn'>Bangla</option></select></div>
-          <Button size='sm' onClick={() => onSave({ name, dob, language: lang })} disabled={saving}><Save className='h-4 w-4 mr-1' /> Save</Button>
-        </CardContent>
-      </Card>
-
-      <Card>
-        <CardHeader>
-          <div className='flex items-center justify-between'>
-            <div>
-              <CardTitle className='text-base flex items-center gap-2'><KeyRound className='h-4 w-4' /> Password</CardTitle>
-              <CardDescription>Change your account password</CardDescription>
+    <div className='grid gap-4'>
+      <Card className='rounded-md'>
+        <CardContent className='space-y-3 pt-4'>
+          {pwMut.isSuccess && (
+            <div className='flex items-start gap-2 rounded-md bg-amber-50 p-3 text-sm text-amber-700 dark:bg-amber-950 dark:text-amber-300'>
+              <AlertTriangle className='mt-0.5 size-4 shrink-0' />
+              <span>You have been logged out from all other devices for security.</span>
             </div>
-            <Button variant='outline' size='sm' onClick={() => setCpwOpen(!cpwOpen)}>
-              {cpwOpen ? 'Cancel' : 'Change Password'}
-            </Button>
-          </div>
-        </CardHeader>
-        {cpwOpen && (
-          <CardContent className='space-y-3 border-t pt-4'>
-            {pwMut.isSuccess && (
-              <div className='flex items-start gap-2 rounded-md bg-amber-50 dark:bg-amber-950 p-3 text-sm text-amber-700 dark:text-amber-300'>
-                <AlertTriangle className='h-4 w-4 mt-0.5 shrink-0' />
-                <span>You have been logged out from all other devices for security.</span>
-              </div>
-            )}
-            <div>
-              <Label>Current Password</Label>
-              <PasswordInput value={cpw.current} onChange={e => setCpw(p => ({ ...p, current: e.target.value }))} />
-            </div>
-            <div>
-              <Label>New Password</Label>
-              <PasswordInput value={cpw.newPass} onChange={e => setCpw(p => ({ ...p, newPass: e.target.value }))} />
-            </div>
-            <div>
-              <Label>Confirm New Password</Label>
-              <PasswordInput value={cpw.confirm} onChange={e => setCpw(p => ({ ...p, confirm: e.target.value }))} />
-              {cpw.confirm && cpw.newPass !== cpw.confirm && (
-                <p className='text-xs text-red-500 mt-1'>Passwords do not match</p>
-              )}
-            </div>
-            <Button
-              size='sm'
-              onClick={() => pwMut.mutate({ currentPassword: cpw.current, newPassword: cpw.newPass })}
-              disabled={!canSubmitPw || pwMut.isPending}
-            >
-              {pwMut.isPending ? <Loader2 className='h-4 w-4 mr-1 animate-spin' /> : <Save className='h-4 w-4 mr-1' />}
-              Update Password
-            </Button>
-          </CardContent>
-        )}
-      </Card>
+          )}
+        <div className='space-y-1.5'>
+          <Label htmlFor='security-current-password'>Current password</Label>
+          <PasswordInput
+            id='security-current-password'
+            autoComplete='current-password'
+            value={cpw.current}
+            onChange={(e) => setCpw((p) => ({ ...p, current: e.target.value }))}
+          />
+        </div>
+        <div className='space-y-1.5'>
+          <Label htmlFor='security-new-password'>New password</Label>
+          <PasswordInput
+            id='security-new-password'
+            autoComplete='new-password'
+            value={cpw.newPass}
+            onChange={(e) => setCpw((p) => ({ ...p, newPass: e.target.value }))}
+          />
+        </div>
+        <div className='space-y-1.5'>
+          <Label htmlFor='security-confirm-password'>Confirm new password</Label>
+          <PasswordInput
+            id='security-confirm-password'
+            autoComplete='new-password'
+            value={cpw.confirm}
+            onChange={(e) => setCpw((p) => ({ ...p, confirm: e.target.value }))}
+          />
+          {cpw.confirm && cpw.newPass !== cpw.confirm && (
+            <p className='text-xs text-destructive'>Passwords do not match</p>
+          )}
+        </div>
+        <Button
+          size='sm'
+          disabled={!canSubmit || pwMut.isPending}
+          onClick={() =>
+            pwMut.mutate({
+              currentPassword: cpw.current,
+              newPassword: cpw.newPass,
+            })
+          }
+        >
+          {pwMut.isPending ? (
+            <EcoMateLoader size='sm' className='me-1 text-white dark:text-white' />
+          ) : (
+            <Save className='me-1 size-4' />
+          )}
+          Update password
+        </Button>
+      </CardContent>
+    </Card>
+      {/* Two-factor authentication (TOTP) — user scope only, never the
+          employee profile (Boss 2026-12-07). Plan-gated inside the card:
+          hidden at runtime when the tenant's plan lacks
+          `two_factor_auth`. */}
+      <TwoFactorCard />
     </div>
   )
 }
 
-function AppearanceForm({ data, onSave, saving }: { data: any; onSave: (d: any) => void; saving: boolean }) {
-  const [theme, setTheme] = useState(data.theme || 'light')
-  const [font, setFont] = useState(data.font || 'inter')
-  return (
-    <Card>
-      <CardHeader><CardTitle className='text-base'>Appearance</CardTitle></CardHeader>
-      <CardContent className='space-y-3'>
-        <div><Label>Theme</Label><select className='w-full rounded-md border px-3 py-2 text-sm bg-background' value={theme} onChange={e => setTheme(e.target.value)}><option value='light'>Light</option><option value='dark'>Dark</option></select></div>
-        <div><Label>Font</Label><select className='w-full rounded-md border px-3 py-2 text-sm bg-background' value={font} onChange={e => setFont(e.target.value)}><option value='inter'>Inter</option><option value='manrope'>Manrope</option><option value='system'>System</option></select></div>
-        <Button size='sm' onClick={() => onSave({ theme, font })} disabled={saving}><Save className='h-4 w-4 mr-1' /> Save</Button>
-      </CardContent>
-    </Card>
-  )
-}
+const THEME_OPTIONS = [
+  { value: 'system', label: 'System', icon: Monitor },
+  { value: 'dark', label: 'Dark', icon: Moon },
+  { value: 'light', label: 'Light', icon: Sun },
+] as const
 
-function NotificationsForm({ data, onSave, saving }: { data: any; onSave: (d: any) => void; saving: boolean }) {
-  const [type, setType] = useState(data.type || 'all')
-  const [mobile, setMobile] = useState(data.mobile ?? false)
-  const [comm, setComm] = useState(data.communication_emails ?? false)
-  const [soc, setSoc] = useState(data.social_emails ?? false)
-  const [mkt, setMkt] = useState(data.marketing_emails ?? false)
-  const [sec, setSec] = useState(data.security_emails ?? true)
+function PreferencesForm() {
+  const { theme, setTheme } = useTheme()
+  const pwaInstall = usePwaInstall()
   return (
-    <Card>
-      <CardHeader><CardTitle className='text-base'>Notifications</CardTitle></CardHeader>
-      <CardContent className='space-y-3'>
-        <div><Label>Notification Type</Label><select className='w-full rounded-md border px-3 py-2 text-sm bg-background' value={type} onChange={e => setType(e.target.value)}><option value='all'>All</option><option value='mentions'>Mentions Only</option><option value='none'>None</option></select></div>
-        <div className='flex items-center gap-2'><Switch checked={mobile} onCheckedChange={setMobile} /><Label>Push notifications</Label></div>
-        <div className='flex items-center gap-2'><Switch checked={comm} onCheckedChange={setComm} /><Label>Communication emails</Label></div>
-        <div className='flex items-center gap-2'><Switch checked={soc} onCheckedChange={setSoc} /><Label>Social emails</Label></div>
-        <div className='flex items-center gap-2'><Switch checked={mkt} onCheckedChange={setMkt} /><Label>Marketing emails</Label></div>
-        <div className='flex items-center gap-2'><Switch checked={sec} onCheckedChange={setSec} /><Label>Security emails</Label></div>
-        <Button size='sm' onClick={() => onSave({ type, mobile, communication_emails: comm, social_emails: soc, marketing_emails: mkt, security_emails: sec })} disabled={saving}><Save className='h-4 w-4 mr-1' /> Save</Button>
-      </CardContent>
-    </Card>
-  )
-}
-
-function DisplayForm({ data, onSave, saving }: { data: any; onSave: (d: any) => void; saving: boolean }) {
-  const [items, setItems] = useState<string[]>(data.items || ['recents', 'home'])
-  const allItems = ['recents', 'home', 'applications', 'desktop', 'downloads', 'documents']
-  return (
-    <Card>
-      <CardHeader><CardTitle className='text-base'>Display</CardTitle></CardHeader>
-      <CardContent className='space-y-3'>
-        <div className='space-y-2'>
-          {allItems.map(id => (
-            <div key={id} className='flex items-center gap-2'>
-              <Switch checked={items.includes(id)} onCheckedChange={(v) => setItems(v ? [...items, id] : items.filter(i => i !== id))} />
-              <Label className='capitalize'>{id}</Label>
-            </div>
-          ))}
+    <Card className='rounded-md'>
+      <CardContent className='space-y-3 pt-4'>
+        <div className='space-y-1.5'>
+          <Label>Theme</Label>
+          <div className='grid grid-cols-3 gap-2' role='radiogroup' aria-label='Theme'>
+            {THEME_OPTIONS.map(({ value, label, icon: Icon }) => {
+              const active = theme === value
+              return (
+                <button
+                  key={value}
+                  type='button'
+                  role='radio'
+                  aria-checked={active}
+                  onClick={() => setTheme(value)}
+                  className={cn(
+                    'flex h-9 items-center justify-center gap-1.5 rounded-md border px-2 text-[13px] font-medium transition-colors',
+                    active
+                      ? 'border-primary/50 bg-primary-soft text-primary-ink'
+                      : 'border-border text-muted-foreground hover:bg-accent hover:text-foreground'
+                  )}
+                >
+                  <Icon className='size-4' />
+                  {label}
+                  {active && <Check className='size-3.5' />}
+                </button>
+              )
+            })}
+          </div>
         </div>
-        <Button size='sm' onClick={() => onSave({ items })} disabled={saving}><Save className='h-4 w-4 mr-1' /> Save</Button>
+        {(pwaInstall.canPrompt || pwaInstall.showIosGuidance) && (
+          <div className='flex items-center justify-between gap-3 border-t pt-3'>
+            <div>
+              <p className='text-sm font-medium'>Install app</p>
+              <p className='text-xs text-muted-foreground'>
+                {pwaInstall.canPrompt
+                  ? 'Open this admin panel like an app, without the browser bar.'
+                  : 'Tap Share, then Add to Home Screen.'}
+              </p>
+            </div>
+            {pwaInstall.canPrompt && (
+              <Button
+                type='button'
+                size='sm'
+                onClick={() => void pwaInstall.promptInstall()}
+              >
+                <Download className='me-1 size-4' /> Install
+              </Button>
+            )}
+          </div>
+        )}
       </CardContent>
     </Card>
   )

@@ -1,7 +1,6 @@
 import { defineConfig, loadEnv } from "vite";
 import react from "@vitejs/plugin-react";
 import tailwindcss from "@tailwindcss/vite";
-import { VitePWA } from "vite-plugin-pwa";
 import path from "path";
 
 export default defineConfig(({ mode }) => {
@@ -16,7 +15,7 @@ export default defineConfig(({ mode }) => {
   return {
     // The production nginx image serves this application exclusively at
     // /pos/. Keeping one supported base prevents builds whose asset and
-    // service-worker URLs cannot be served by that nginx configuration.
+    // asset URLs cannot be served by that nginx configuration.
     base: "/pos/",
     server: {
       host: "0.0.0.0",
@@ -49,53 +48,6 @@ export default defineConfig(({ mode }) => {
       },
       react(),
       tailwindcss(),
-      VitePWA({
-        registerType: "autoUpdate",
-        // Registration is performed in main.tsx only after the public license
-        // status has explicitly granted mobile distribution.
-        injectRegister: false,
-        // Branding/license-aware manifest is served by the backend through the
-        // same-origin /api proxy. Do not inject a second static manifest.
-        manifest: false,
-        workbox: {
-          globPatterns: ["**/*.{js,css,html,ico,png,svg,woff2}"],
-          // Workbox's 2 MiB precache default is a HARD build error, not a
-          // warning: the first asset over the limit fails generateSW and the
-          // whole image build. The POS entry is far below it today, but a
-          // future feature can cross it silently — keep headroom (same guard
-          // as apps/admin).
-          maximumFileSizeToCacheInBytes: 6 * 1024 * 1024,
-          runtimeCaching: [
-            {
-              urlPattern: ({ request, url }) =>
-                request.destination === "image" ||
-                url.pathname.endsWith("/images/resize"),
-              handler: "NetworkFirst",
-              options: {
-                cacheName: "pos-image-cache-v1",
-                cacheableResponse: { statuses: [0, 200] },
-                expiration: {
-                  maxEntries: 500,
-                  maxAgeSeconds: 60 * 60 * 24 * 30,
-                },
-                networkTimeoutSeconds: 5,
-              },
-            },
-            {
-              urlPattern: /^https?:\/\/.*\/api\/.*/i,
-              handler: "NetworkFirst",
-              options: {
-                cacheName: "pos-api-cache-v1",
-                expiration: {
-                  maxEntries: 100,
-                  maxAgeSeconds: 60 * 60 * 24,
-                },
-                networkTimeoutSeconds: 5,
-              },
-            },
-          ],
-        },
-      }),
     ],
     resolve: {
       alias: {

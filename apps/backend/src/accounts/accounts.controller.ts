@@ -45,7 +45,7 @@ export class AccountsController {
     @Query('perPage') perPage?: string,
   ) {
     const pageNum = page ? parseInt(page, 10) : 1;
-    const perPageNum = perPage ? parseInt(perPage, 10) : 10;
+    const perPageNum = Math.min(200, perPage ? parseInt(perPage, 10) : 10);
     if (isNaN(pageNum) || pageNum < 1 || isNaN(perPageNum) || perPageNum < 1) {
       throw new BadRequestException('Page and perPage must be positive numbers');
     }
@@ -60,6 +60,7 @@ export class AccountsController {
   }
 
   @Get('tree')
+  @Permissions('view_accounts')
   getChartOfAccounts() {
     return this.accountsService.getChartOfAccounts();
   }

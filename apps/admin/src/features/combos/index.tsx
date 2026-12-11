@@ -29,6 +29,7 @@ export function Combos() {
   const deleteMut = useMutation({
     mutationFn: (id: string) => combosApi.delete(id),
     onSuccess: () => { queryClient.invalidateQueries({ queryKey: ['combos'] }); setDeleteTarget(null); toast.success('Combo deleted'); },
+    onError: (e: any) => toast.error(e.response?.data?.message || 'Failed to delete combo'),
   })
 
   return (

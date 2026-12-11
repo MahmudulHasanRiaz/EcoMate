@@ -8,11 +8,11 @@ import {
   Clock,
   Building,
   Shield,
-  Loader2,
   Calendar,
   AlertCircle,
   Save,
 } from 'lucide-react'
+import { EcoMateLoader } from '@/assets/ecomate-loader'
 import {
   Dialog,
   DialogContent,
@@ -32,6 +32,7 @@ import {
   SelectTrigger,
   SelectValue,
 } from '@/components/ui/select'
+import { SearchableSelect } from '@/components/ui/searchable-select'
 import { DatePicker } from '@/components/date-picker'
 import { Checkbox } from '@/components/ui/checkbox'
 import { PermissionCheckboxMatrix } from '@/components/permissions/PermissionCheckboxMatrix'
@@ -95,9 +96,9 @@ export function EditEmployeeDialog({
   const [saving, setSaving] = useState(false)
 
   // Options queries
-  const { data: departments } = useDepartmentsQuery()
-  const { data: designations } = useDesignationsQuery()
-  const { data: presets } = useAccessPresetsQuery(1, '')
+  const { data: departments, isLoading: departmentsLoading } = useDepartmentsQuery()
+  const { data: designations, isLoading: designationsLoading } = useDesignationsQuery()
+  const { data: presets, isLoading: presetsLoading } = useAccessPresetsQuery(1, '')
   const { data: managers } = useQuery({
     queryKey: ['employees', 'manager-picker'],
     queryFn: () => employeesApi.list({ page: 1, perPage: 100, status: 'active' }).then((r) => r.data.data),
@@ -448,59 +449,53 @@ export function EditEmployeeDialog({
 
                 <div className='space-y-1.5'>
                   <Label className='text-xs'>Department</Label>
-                  <Select
-                    value={form.departmentId}
-                    onValueChange={(val) => setForm((f) => ({ ...f, departmentId: val }))}
-                  >
-                    <SelectTrigger className='h-9 text-xs'>
-                      <SelectValue placeholder='No department' />
-                    </SelectTrigger>
-                    <SelectContent>
-                      {(departments?.data || []).map((d: any) => (
-                        <SelectItem key={d.id} value={d.id}>
-                          {d.name}
-                        </SelectItem>
-                      ))}
-                    </SelectContent>
-                  </Select>
+                  <SearchableSelect
+                    value={form.departmentId || undefined}
+                    onChange={(val) => setForm((f) => ({ ...f, departmentId: val || '' }))}
+                    options={(departments?.data || []).map((d: any) => ({
+                      id: d.id,
+                      label: d.name,
+                    }))}
+                    placeholder='No department'
+                    searchPlaceholder='Search departments…'
+                    emptyMessage='No departments found'
+                    loading={departmentsLoading}
+                    triggerClassName='h-9 text-xs'
+                  />
                 </div>
 
                 <div className='space-y-1.5'>
                   <Label className='text-xs'>Designation</Label>
-                  <Select
-                    value={form.designationId}
-                    onValueChange={(val) => setForm((f) => ({ ...f, designationId: val }))}
-                  >
-                    <SelectTrigger className='h-9 text-xs'>
-                      <SelectValue placeholder='No designation' />
-                    </SelectTrigger>
-                    <SelectContent>
-                      {(designations || []).map((d: any) => (
-                        <SelectItem key={d.id} value={d.id}>
-                          {d.name}
-                        </SelectItem>
-                      ))}
-                    </SelectContent>
-                  </Select>
+                  <SearchableSelect
+                    value={form.designationId || undefined}
+                    onChange={(val) => setForm((f) => ({ ...f, designationId: val || '' }))}
+                    options={(designations || []).map((d: any) => ({
+                      id: d.id,
+                      label: d.name,
+                    }))}
+                    placeholder='No designation'
+                    searchPlaceholder='Search designations…'
+                    emptyMessage='No designations found'
+                    loading={designationsLoading}
+                    triggerClassName='h-9 text-xs'
+                  />
                 </div>
 
                 <div className='space-y-1.5'>
                   <Label className='text-xs'>Access Preset</Label>
-                  <Select
-                    value={form.accessPresetId}
-                    onValueChange={handlePresetChange}
-                  >
-                    <SelectTrigger className='h-9 text-xs'>
-                      <SelectValue placeholder='No preset' />
-                    </SelectTrigger>
-                    <SelectContent>
-                      {(presets?.data || []).map((p: any) => (
-                        <SelectItem key={p.id} value={p.id}>
-                          {p.name}
-                        </SelectItem>
-                      ))}
-                    </SelectContent>
-                  </Select>
+                  <SearchableSelect
+                    value={form.accessPresetId || undefined}
+                    onChange={(val) => handlePresetChange(val || '')}
+                    options={(presets?.data || []).map((p: any) => ({
+                      id: p.id,
+                      label: p.name,
+                    }))}
+                    placeholder='No preset'
+                    searchPlaceholder='Search presets…'
+                    emptyMessage='No presets found'
+                    loading={presetsLoading}
+                    triggerClassName='h-9 text-xs'
+                  />
                 </div>
 
                 <div className='space-y-3 border rounded-lg p-4'>
@@ -823,7 +818,7 @@ export function EditEmployeeDialog({
               Cancel
             </Button>
             <Button size='sm' disabled={saving} onClick={handleSave} className='gap-1.5'>
-              {saving ? <Loader2 className='size-3.5 animate-spin' /> : <Save className='size-3.5' />}
+              {saving ? <EcoMateLoader size='sm' className='text-white dark:text-white' /> : <Save className='size-3.5' />}
               <span>Save Changes</span>
             </Button>
           </div>

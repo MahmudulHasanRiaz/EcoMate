@@ -27,6 +27,7 @@ import {
   MARKETING_UNATTRIBUTED,
   type CustomerSegment,
 } from './analytics-filter.dto';
+import { newSalesChannelModelEnabled } from '../orders/channels/channel-flags';
 
 export { MARKETING_UNATTRIBUTED };
 
@@ -102,6 +103,194 @@ export function customerKeyOf(order: {
   return 'unattributed';
 }
 
+// ---------------------------------------------------------------------------
+// Chunk 1, Piece B — shared revenue / recognised-cohort predicates.
+//
+// One home for the two predicates every analytics service used to
+// re-derive (and diverge on). They are PURE functions (not service
+// methods) so services import them directly and the existing specs —
+// which mock AnalyticsFilterService with only resolveContext /
+// buildOrderWhere / resolveMarketingOrderIds — keep working untouched.
+// ---------------------------------------------------------------------------
+
+/**
+ * The single revenue predicate (Chunk 2 §2B fix, shared with the
+ * dashboard piece): PAID payments in range whose order is a live sale.
+ * The three dashboard methods used to disagree here — getStats filtered
+ * kind=SALE only (trashed SALE orders' payments still counted),
+ * getAnalytics / getOperationalKpis filtered nothing at all. All four
+ * now use this; the analytics cash queries build on it too (plus their
+ * column filters via `order`).
+ *
+ * Refunded/reversed PAID rows are NOT excluded: that is the existing
+ * ladder semantic (refunds reverse via the refund treatment, never by
+ * dropping the payment) — do not narrow this silently.
+ *
+ * Single home since the Round 1 cleanup: the dashboard's former local
+ * copy was merged into this export, so the predicate lives in exactly
+ * one place. The range is optional and each bound is optional — the
+ * dashboard passes possibly-open periods (no start / no end / neither).
+ * A missing bound is simply omitted (Prisma ignores an absent bound
+ * exactly as it ignored the local copy's `undefined` gte/lte), and with
+ * no range at all the `createdAt` clause is omitted entirely. A full
+ * range produces the identical predicate as before the merge.
+ */
+export function revenueWhere(range?: {
+  start?: Date;
+  end?: Date;
+}): Prisma.PaymentWhereInput {
+  const createdAt =
+    range?.start || range?.end
+      ? {
+          ...(range.start ? { gte: range.start } : {}),
+          ...(range.end ? { lte: range.end } : {}),
+        }
+      : undefined;
+  return {
+    status: PaymentStatus.PAID,
+    ...(createdAt ? { createdAt } : {}),
+    order: { trashedAt: null, ...saleOrderOnlyWhere() },
+  };
+}
+
+export interface RecognisedCohortOptions {
+  /**
+   * Strip inputs (P&L strip, sales funnel): orders created in the range
+   * (notYetRecognised / booked intake) plus currently-open orders
+   * (inFulfilment snapshot). The open-order clause is a SUPERSET of the
+   * JS gate (status not in the delivered/cancelled set); computePnl
+   * re-filters exactly, so over-inclusion costs rows, never correctness.
+   */
+  includeStripInputs?: boolean;
+  /**
+   * Lifetime history (customers, marketing segments): every recognised
+   * order up to range.end, for firstAt/lifetime derivation. This is the
+   * only clause that is not range-bounded below — the segment definition
+   * (first recognised order ever) admits no lower bound.
+   */
+  includeLifetime?: boolean;
+  /**
+   * Range for the strip createdAt clause; defaults to `range`. Overview
+   * passes the current range here while its cohort window is widened to
+   * the comparison start (prev-window trend/comparison need recognised
+   * orders from prevStart, but the strip counts the current range only).
+   */
+  stripRange?: { start: Date; end: Date };
+}
+
+/**
+ * Shared recognised-cohort predicate: `baseWhere` (column filters from
+ * buildOrderWhere) ANDed with a UNION of SQL-visible approximations of
+ * the JS recognition contract. Every clause is a SUPERSET of the JS gate
+ * it approximates — the materialised `revenueDate` column (Piece A)
+ * makes the main clause exact, and the fallback clauses cover the cases
+ * the column deliberately does NOT materialise (Piece A scope), so the
+ * JS contract (computePnl / computeProductPnl / fetchCohort) still
+ * decides every number; SQL only decides which rows are shipped:
+ *
+ * 1. revenueDate in range — the recognised cohort (exact, index-served
+ *    via [tenantId, revenueDate]).
+ * 2. revenueDate NULL + current status 'Partial' — partial recognition
+ *    (resolvePartialRecognition: status Partial + dated Partial
+ *    transition). The transition date lives in timeline JSONB, so SQL
+ *    can only name the status; JS dates it. Bounded by the active
+ *    Partial population, not by history.
+ * 3. revenueDate before the range + current status Returned/Damaged —
+ *    whole-order return reversals (resolveReturn: the return transition
+ *    is JSONB; current status is the SQL-visible proxy, JS re-dates
+ *    the transition exactly).
+ * 4. revenueDate before the range + a completed refund processed
+ *    (or created, when processedAt is NULL) in range — refund
+ *    reversals / informational refunds on earlier deliveries.
+ * 5. revenueDate before the range + a received return (receivedAt, else
+ *    stockReconciledAt) in range — item-level received-return impact.
+ *
+ * NEVER `createdAt >= range.start` as the cohort bound: orders created
+ * before the range that deliver inside it must be included (the audit's
+ * excluded-as-wrong fix). The cohort is deliberately NOT `revenueDate
+ * BETWEEN` alone — that would silently drop (2)–(5) and rewrite prior
+ * periods' reversals out of the current P&L.
+ */
+export function recognisedCohortWhere(
+  baseWhere: Prisma.OrderWhereInput,
+  range: { start: Date; end: Date },
+  opts: RecognisedCohortOptions = {},
+): Prisma.OrderWhereInput {
+  const clauses: Prisma.OrderWhereInput[] = [];
+  if (opts.includeLifetime) {
+    clauses.push({ revenueDate: { lte: range.end } });
+  } else {
+    clauses.push({ revenueDate: { gte: range.start, lte: range.end } });
+  }
+  clauses.push({ revenueDate: null, status: { name: 'Partial' } });
+  clauses.push({
+    revenueDate: { lt: range.start },
+    status: { name: { in: ['Returned', 'Damaged'] } },
+  });
+  clauses.push({
+    revenueDate: { lt: range.start },
+    refunds: {
+      some: {
+        status: 'completed',
+        OR: [
+          { processedAt: { gte: range.start, lte: range.end } },
+          {
+            processedAt: null,
+            createdAt: { gte: range.start, lte: range.end },
+          },
+        ],
+      },
+    },
+  });
+  clauses.push({
+    revenueDate: { lt: range.start },
+    returns: {
+      some: {
+        OR: [
+          { receivedAt: { gte: range.start, lte: range.end } },
+          { stockReconciledAt: { gte: range.start, lte: range.end } },
+        ],
+      },
+    },
+  });
+  if (opts.includeStripInputs) {
+    const strip = opts.stripRange ?? range;
+    clauses.push({ createdAt: { gte: strip.start, lte: strip.end } });
+    clauses.push({
+      revenueDate: null,
+      status: { name: { notIn: ['Cancelled', 'Delivered', 'Returned', 'Damaged'] } },
+    });
+  }
+  const and: Prisma.OrderWhereInput[] = [];
+  if (Array.isArray(baseWhere.AND)) and.push(...baseWhere.AND);
+  else if (baseWhere.AND) and.push(baseWhere.AND as Prisma.OrderWhereInput);
+  and.push({ OR: clauses });
+  return { ...baseWhere, AND: and };
+}
+
+/**
+ * Aggregate-derived undated-consumption rows for computePnl /
+ * marketingPeriodCost. The undated branch of the old consumptions fetch
+ * (`spendDate IS NULL`, unbounded — every undated row ever, on every
+ * load) is replaced by one `aggregate({_count, _sum})` plus the dated
+ * rows only. marketingPeriodCost counts ROWS (undatedRows) and sums
+ * calculatedCost (undatedAmount), so the aggregate (count, sum) is
+ * reproduced exactly with one row carrying the whole sum and count-1
+ * zero rows — no per-row transfer, identical totals. The rows are
+ * placeholders, never persisted; the undated fix-list itself stays
+ * paginated in marketing.getUndated.
+ */
+export function undatedConsumptionRows(
+  count: number,
+  totalAmount: number,
+): { calculatedCost: number; spendDate: null }[] {
+  if (!(count > 0)) return [];
+  return Array.from({ length: count }, (_, i) => ({
+    calculatedCost: i === 0 ? totalAmount : 0,
+    spendDate: null,
+  }));
+}
+
 @Injectable()
 export class AnalyticsFilterService {
   constructor(private readonly prisma: PrismaService) {}
@@ -174,6 +363,19 @@ export class AnalyticsFilterService {
     if (filters.channelEntity) where.channelEntity = filters.channelEntity;
     if (filters.sourceSlug) where.sourceSlug = filters.sourceSlug;
     if (filters.acquisitionType) where.acquisitionType = filters.acquisitionType as any;
+    // P8 §9.3 dual-read: canonical predicates apply ONLY with the new-channel
+    // model flag on. Flag off ⇒ new filters are ignored ⇒ the where clause
+    // is identical to pre-P8 (asserted by the analytics-parity suite).
+    if (newSalesChannelModelEnabled()) {
+      if (filters.salesChannelType === 'ONLINE' || filters.salesChannelType === 'OFFLINE') {
+        where.salesChannelType = filters.salesChannelType as any;
+      }
+      if (filters.storeId) where.storeId = filters.storeId;
+      if (filters.showroomId) where.showroomId = filters.showroomId;
+      if (filters.marketingChannel) {
+        where.marketingChannel = filters.marketingChannel as any;
+      }
+    }
 
     if (filters.paymentMethod) {
       where.payments = {

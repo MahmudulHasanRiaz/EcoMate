@@ -29,7 +29,7 @@ export interface CatalogueModule {
   label: string;
   /** Grouping bucket used by the preset editor's sections. */
   group: string;
-  /** License feature that gates this module, when one applies. */
+  /** Plan feature that gates this module, when one applies. */
   feature?: string;
   /** Emit `view_/create_/edit_/delete_<key>`. False for action-only modules. */
   crud?: boolean;
@@ -56,7 +56,7 @@ export const CATALOGUE_MODULES: CatalogueModule[] = [
   { key: 'analytics', label: 'Analytics', group: 'DASHBOARD', feature: 'admin_analytics', crud: true },
 
   // ── Users & access ─────────────────────────────────────────────────────
-  { key: 'users', label: 'Users', group: 'USER_MGMT', feature: 'admin_staff_users', crud: true },
+  { key: 'users', label: 'Users', group: 'USER_MGMT', feature: 'admin_users', crud: true },
   { key: 'access_presets', label: 'Access Presets', group: 'USER_MGMT', feature: 'admin_access_presets', crud: true },
   { key: 'permissions', label: 'Permission Catalogue', group: 'USER_MGMT', crud: false,
     extras: [{ verb: 'view', label: 'View Permission Catalogue' }] },
@@ -64,7 +64,7 @@ export const CATALOGUE_MODULES: CatalogueModule[] = [
   // ── Customers ──────────────────────────────────────────────────────────
   { key: 'customers', label: 'Customers', group: 'CUSTOMER', feature: 'admin_customers', crud: true },
   { key: 'customer_addresses', label: 'Customer Addresses', group: 'CUSTOMER', crud: true },
-  { key: 'customer_reviews', label: 'Reviews', group: 'CUSTOMER', feature: 'admin_reviews', crud: true,
+  { key: 'customer_reviews', label: 'Reviews', group: 'CUSTOMER', feature: 'storefront_reviews', crud: true,
     extras: [{ verb: 'approve', label: 'Approve Reviews' }] },
 
   // ── Employees & org ────────────────────────────────────────────────────
@@ -81,6 +81,9 @@ export const CATALOGUE_MODULES: CatalogueModule[] = [
       { verb: 'apply_discount', label: 'Apply Discounts' },
       { verb: 'refund', label: 'Refund Orders' },
       { verb: 'trash', label: 'Trash Orders' },
+      // Courier booking by the Order Management team (multi-app plan §2).
+      // Generated key: book_courier_orders.
+      { verb: 'book_courier', label: 'Book Courier' },
     ] },
   { key: 'pos', label: 'POS', group: 'SALES', feature: 'admin_pos', crud: false,
     extras: [
@@ -101,6 +104,13 @@ export const CATALOGUE_MODULES: CatalogueModule[] = [
       { verb: 'post_journal', label: 'Post Journal Entries' },
     ] },
   { key: 'commissions', label: 'Commissions', group: 'SALES', feature: 'admin_commissions', crud: true },
+  // External stores (central-commerce P9 + WooCommerce product import):
+  // action-only module — the store CRUD surface is governed by role +
+  // the admin_stores feature gate, while import is a named grantable
+  // capability (R8/D13: superadmin+admin by default, grantable to other
+  // roles via HR presets). Generated key: import_products_external_stores.
+  { key: 'external_stores', label: 'External Stores', group: 'SALES', feature: 'admin_stores', crud: false,
+    extras: [{ verb: 'import_products', label: 'Import Products from External Stores' }] },
 
   // ── HR ─────────────────────────────────────────────────────────────────
   { key: 'hr', label: 'HR Dashboard', group: 'HR', feature: 'admin_hr', crud: false,
@@ -170,13 +180,32 @@ export const CATALOGUE_MODULES: CatalogueModule[] = [
   // ── Marketing & content ────────────────────────────────────────────────
   { key: 'campaigns', label: 'Campaigns', group: 'MARKETING', crud: true },
   { key: 'coupons', label: 'Coupons', group: 'MARKETING', crud: true },
-  // Same license surface as coupons: the admin menu is one "Coupons &
-  // Discounts" entry (discounts.controller.ts @RequiresFeature admin_coupons).
-  { key: 'discounts', label: 'Discounts', group: 'MARKETING', feature: 'admin_coupons', crud: true },
+  // Discount Campaigns micro add-on (discounts.controller.ts
+  // @RequiresFeature admin_discount_campaigns); coupons stay base.
+  { key: 'discounts', label: 'Discounts', group: 'MARKETING', feature: 'admin_discount_campaigns', crud: true },
   { key: 'landing_pages', label: 'Landing Pages', group: 'MARKETING', crud: true },
   { key: 'cms_pages', label: 'CMS Pages', group: 'MARKETING', crud: true },
-  { key: 'referrals', label: 'Referrals', group: 'MARKETING', crud: true },
+  { key: 'referrals', label: 'Referrals', group: 'MARKETING', feature: 'storefront_referral', crud: true },
   { key: 'sales_channel', label: 'Sales Channels', group: 'MARKETING', crud: true },
+  // Unified Inbox V1 (roadmap §7): CRUD view/create/edit/delete_inbox,
+  // plus assign_inbox (assign conversations) and manage_channels_inbox
+  // (connect/enable channels) as extras.
+  { key: 'inbox', label: 'Unified Inbox', group: 'MARKETING', feature: 'admin_unified_inbox', crud: true,
+    extras: [
+      { verb: 'assign', label: 'Assign Inbox Conversations' },
+      { verb: 'manage_channels', label: 'Manage Inbox Channels' },
+    ] },
+  // Marketing Attribution ad-account access (Boss 2026-12-09): admin by
+  // default, grantable to employees via access preset. manage_marketing
+  // gates connect/disconnect/remove, entity on-off, product assignment
+  // and mutations; view_marketing (or manage) gates ALL marketing
+  // reads incl. the older list/analysis/funding/payment endpoints
+  // (Boss 2026-12-09).
+  { key: 'marketing', label: 'Marketing Attribution', group: 'MARKETING', feature: 'marketing_attribution', crud: false,
+    extras: [
+      { verb: 'view', label: 'View Marketing Attribution' },
+      { verb: 'manage', label: 'Manage Ad Accounts & Campaigns' },
+    ] },
   { key: 'expenses', label: 'Expenses', group: 'MARKETING', crud: true },
   { key: 'expense_categories', label: 'Expense Categories', group: 'MARKETING', crud: true },
   { key: 'financial_periods', label: 'Financial Periods', group: 'MARKETING', crud: true },
@@ -205,9 +234,6 @@ export const CATALOGUE_MODULES: CatalogueModule[] = [
     extras: [{ verb: 'run_import', label: 'Run Imports' }] },
   { key: 'security', label: 'Security', group: 'SETTINGS', crud: false,
     extras: [{ verb: 'view_security_dashboard', label: 'View Security Dashboard' }] },
-  { key: 'mobile_builder', label: 'Mobile Builder', group: 'SETTINGS', crud: true },
-  { key: 'license', label: 'License', group: 'SETTINGS', crud: false,
-    extras: [{ verb: 'manage', label: 'Manage License Activation' }] },
 ];
 
 export interface CatalogueEntry {
@@ -266,6 +292,15 @@ export const LEGACY_PERMISSION_KEYS: readonly string[] = [
   // admin Inventory → Reconciliation page. Must stay grantable through
   // getAllPermissions() + the preset editor (the maintain_media miss).
   'run_stock_reconciliation',
+  // Module-access keys (multi-app plan §4): the verb alone is the key.
+  // The packing/pos module extras generate the doubled keys
+  // manage_packing_packing / manage_pos_sessions_pos /
+  // view_pos_analytics_pos, which stay grantable untouched; these
+  // verbatim keys are the ones module controllers and the
+  // module-toggle resolution actually check.
+  'manage_packing',
+  'manage_pos_sessions',
+  'view_pos_analytics',
 ] as const;
 
 const LEGACY_DETAILS: Record<string, { label: string; module: string; group: string }> = {
@@ -291,6 +326,9 @@ const LEGACY_DETAILS: Record<string, { label: string; module: string; group: str
   run_import: { label: 'Run Imports', module: 'import', group: 'SETTINGS' },
   run_stock_reconciliation: { label: 'Run Stock Reconciliation', module: 'inventory', group: 'INVENTORY' },
   view_security_dashboard: { label: 'View Security Dashboard', module: 'security', group: 'SETTINGS' },
+  manage_packing: { label: 'Manage Packing', module: 'packing', group: 'SALES' },
+  manage_pos_sessions: { label: 'Manage POS Sessions', module: 'pos', group: 'SALES' },
+  view_pos_analytics: { label: 'View POS Analytics', module: 'pos', group: 'SALES' },
 };
 
 /** Catalogue entries for the legacy keys, folded into their module. */

@@ -370,6 +370,8 @@ describe('DashboardService', () => {
       await service.getOperationalKpis(start.toISOString(), end.toISOString());
 
       // ISO datetimes expand to their containing Dhaka days (see above).
+      // Round 1 Piece C: the shared revenueWhere also excludes PAID
+      // payments of trashed / non-SALE orders from revenue.
       expect(prisma.payment.aggregate).toHaveBeenCalledWith({
         _sum: { amount: true },
         where: {
@@ -378,6 +380,7 @@ describe('DashboardService', () => {
             gte: new Date('2025-05-31T18:00:00.000Z'),
             lte: new Date('2025-06-16T17:59:59.999Z'),
           },
+          order: { trashedAt: null, kind: 'SALE' },
         },
       });
     });
@@ -636,9 +639,15 @@ describe('DashboardService', () => {
       expect(prisma.refund.count).toHaveBeenCalledWith({
         where: { status: 'pending' },
       });
+      // Round 1 Piece C: revenue uses the shared revenueWhere — PAID
+      // payments of trashed / non-SALE orders are excluded.
       expect(prisma.payment.aggregate).toHaveBeenCalledWith({
         _sum: { amount: true },
-        where: { status: 'PAID', createdAt: { gte: start, lte: end } },
+        where: {
+          status: 'PAID',
+          createdAt: { gte: start, lte: end },
+          order: { trashedAt: null, kind: 'SALE' },
+        },
       });
     });
 

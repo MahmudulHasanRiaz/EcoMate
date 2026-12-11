@@ -1,7 +1,8 @@
 'use client';
 
 import * as React from 'react'
-import { Check, ChevronsUpDown, Loader2, Search, X } from 'lucide-react'
+import { Check, ChevronsUpDown, Search, X } from 'lucide-react'
+import { EcoMateLoader } from '@/assets/ecomate-loader'
 import { cn } from '@/lib/utils'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
@@ -111,7 +112,7 @@ export function SearchableSelect({
             )}
             <ChevronsUpDown className='h-3.5 w-3.5 shrink-0 text-muted-foreground' />
             {loading && (
-              <Loader2 className='h-3.5 w-3.5 shrink-0 animate-spin text-muted-foreground' />
+              <EcoMateLoader size='sm' />
             )}
           </div>
         </Button>
@@ -133,7 +134,7 @@ export function SearchableSelect({
         <div className='max-h-[250px] overflow-y-auto p-1'>
           {loading && filteredOptions.length === 0 ? (
             <div className='py-4 text-center text-xs text-muted-foreground flex items-center justify-center gap-2'>
-              <Loader2 className='h-3.5 w-3.5 animate-spin' />
+              <EcoMateLoader size='sm' />
               Loading…
             </div>
           ) : filteredOptions.length === 0 ? (

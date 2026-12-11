@@ -1,12 +1,14 @@
 import { useState, useCallback, useEffect, useRef } from 'react'
 import { useInfiniteQuery, useQueryClient } from '@tanstack/react-query'
 import { toast } from 'sonner'
-import { Upload, Check, Loader2, ImageIcon, Film, Search, Link2, X } from 'lucide-react'
+import { Upload, Check, ImageIcon, Film, Search, Link2, X } from 'lucide-react'
+import { EcoMateLoader } from '@/assets/ecomate-loader'
 import { SafeImage } from '@/components/safe-image'
 import {
   mediaApi,
   uploadApi,
   mediaUrl,
+  mediaDisplayName,
   type MediaResponse,
   type UploadResult,
 } from '@/features/media/api'
@@ -32,6 +34,30 @@ type PendingUpload = {
   error?: string
 }
 
+/**
+ * Derivative manifest values are normally path strings, but legacy rows can
+ * carry objects ({ url } / { path } / { src } / { key }). Passing an object
+ * to mediaUrl throws (`url.startsWith is not a function`) and takes the tile
+ * down, so extract the string first and drop anything unusable.
+ */
+const manifestUrl = (value: unknown): string | undefined => {
+  const raw =
+    typeof value === 'string'
+      ? value
+      : value && typeof value === 'object'
+        ? ((value as any).url ?? (value as any).path ?? (value as any).src ?? (value as any).key)
+        : undefined
+  if (typeof raw !== 'string' || !raw) return undefined
+  return raw.startsWith('data:') ? raw : mediaUrl(raw)
+}
+
+const normalizeManifest = (manifest: unknown): Record<string, string> | undefined => {
+  if (!manifest || typeof manifest !== 'object') return undefined
+  const entries = Object.entries(manifest as Record<string, unknown>)
+    .map(([k, v]) => [k, manifestUrl(v)] as const)
+    .filter((e): e is [string, string] => !!e[1])
+  return entries.length ? Object.fromEntries(entries) : undefined
+}
 export function MediaPicker({
   open,
   onOpenChange,
@@ -246,7 +272,12 @@ export function MediaPicker({
   }
 
   const handleConfirm = () => {
-    onSelect(localSelected)
+    const unusable = new Set(
+      allMedia
+        .filter((m: MediaResponse) => m.processingStatus === 'FAILED' || m.processingStatus === 'PROCESSING')
+        .map((m: MediaResponse) => m.url),
+    )
+    onSelect(localSelected.filter((url) => !unusable.has(url)))
     onOpenChange(false)
   }
 
@@ -257,17 +288,13 @@ export function MediaPicker({
       <DialogContent className='max-w-5xl max-h-[90vh] flex flex-col'>
         <DialogHeader>
           <DialogTitle>Media Library</DialogTitle>
-          <p className='text-sm text-muted-foreground'>
-            Drag &amp; drop files, paste from clipboard, or import from a URL — everything lands in your
-            library first.
-          </p>
         </DialogHeader>
 
         <div className='flex flex-wrap items-center gap-2 mb-3'>
           <div className='relative flex-1 min-w-[220px]'>
             <Search className='absolute left-2.5 top-1/2 -translate-y-1/2 h-4 w-4 text-muted-foreground' />
             <Input
-              placeholder='Search files...'
+              type='search' name='media-search' autoComplete='off' placeholder='Search files…'
               value={search}
               onChange={(e) => setSearch(e.target.value)}
               className='pl-8'
@@ -277,7 +304,7 @@ export function MediaPicker({
             <div className='relative flex-1'>
               <Link2 className='absolute left-2.5 top-1/2 -translate-y-1/2 h-4 w-4 text-muted-foreground' />
               <Input
-                placeholder='Import from URL (https://...)'
+                type='url' inputMode='url' name='media-import-url' autoComplete='off' placeholder='Paste image URL…'
                 value={urlInput}
                 onChange={(e) => setUrlInput(e.target.value)}
                 onKeyDown={(e) => {
@@ -296,7 +323,7 @@ export function MediaPicker({
               onClick={handleUrlImport}
               disabled={!urlInput.trim() || urlBusy}
             >
-              {urlBusy ? <Loader2 className='h-4 w-4 animate-spin' /> : 'Fetch'}
+              {urlBusy ? <EcoMateLoader size='sm' /> : 'Fetch'}
             </Button>
           </div>
           <label htmlFor={fileInputId.current} className='cursor-pointer'>
@@ -335,7 +362,7 @@ export function MediaPicker({
 
           {isLoading ? (
             <div className='flex justify-center py-10'>
-              <Loader2 className='animate-spin h-6 w-6 text-muted-foreground' />
+              <EcoMateLoader size='md' />
             </div>
           ) : allMedia.length === 0 && !pending.length ? (
             <div className='flex flex-col items-center py-12 text-muted-foreground'>
@@ -350,7 +377,7 @@ export function MediaPicker({
                   className='relative aspect-square rounded-lg border bg-muted/30 flex flex-col items-center justify-center text-xs gap-1 p-2 text-center'
                 >
                   {p.status === 'uploading' ? (
-                    <Loader2 className='animate-spin h-5 w-5 text-primary' />
+                    <EcoMateLoader size='sm' />
                   ) : p.status === 'error' ? (
                     <X className='h-5 w-5 text-destructive' />
                   ) : (
@@ -365,34 +392,46 @@ export function MediaPicker({
               ))}
               {allMedia.map((m: MediaResponse) => {
                 const isSel = localSelected.includes(m.url)
+                const broken = (m as any).processingStatus === 'FAILED'
+                const processing = (m as any).processingStatus === 'PROCESSING'
+                const unusable = broken || processing
+                const label = mediaDisplayName(m)
                 return (
                   <div
                     key={m.id}
-                    className={`group relative aspect-square rounded-lg border-2 overflow-hidden bg-muted/30 cursor-pointer transition-all ${
-                      isSel
-                        ? 'border-primary ring-2 ring-primary/30'
-                        : 'border-transparent hover:border-primary/50'
+                    aria-disabled={unusable || undefined}
+                    title={unusable ? `${label} — ${broken ? 'broken, cannot be selected' : 'still processing'}` : label}
+                    className={`group relative aspect-square rounded-lg border-2 overflow-hidden bg-muted/30 transition-all ${
+                      unusable
+                        ? 'cursor-not-allowed border-transparent'
+                        : isSel
+                          ? 'cursor-pointer border-primary ring-2 ring-primary/30'
+                          : 'cursor-pointer border-transparent hover:border-primary/50'
                     }`}
-                    onClick={() => toggle(m.url)}
+                    onClick={() => !unusable && toggle(m.url)}
                   >
                     {m.mimeType.startsWith('image/') ? (
                       <SafeImage
                         src={mediaUrl(m.url)}
-                        alt={m.alt || m.filename}
+                        alt={label}
                         className='w-full h-full object-cover'
+                        variant='thumbnail'
+                        derivativeManifest={normalizeManifest((m as any).derivativeManifest)}
+                        blurUrl={manifestUrl((m as any).blurUrl)}
                       />
                     ) : (
                       <div className='w-full h-full flex items-center justify-center'>
                         <Film className='h-6 w-6 text-muted-foreground' />
                       </div>
                     )}
-                    {isSel && (
+                    {unusable && <div className={`absolute top-1 left-1 rounded-[2px] px-1.5 py-0.5 text-[10px] font-bold text-white ${broken ? 'bg-destructive' : 'bg-amber-600'}`}>{broken ? 'Broken' : 'Processing'}</div>}
+                    {isSel && !unusable && (
                       <div className='absolute top-1 right-1 bg-primary rounded-full p-0.5'>
                         <Check className='h-3 w-3 text-primary-foreground' />
                       </div>
                     )}
-                    <div className='absolute bottom-0 inset-x-0 bg-gradient-to-t from-black/70 to-transparent px-1.5 py-1 text-[10px] text-white truncate opacity-0 group-hover:opacity-100 transition-opacity'>
-                      {m.filename}
+                    <div className='absolute bottom-0 inset-x-0 bg-gradient-to-t from-black/70 to-transparent px-1.5 py-1 text-[10px] text-white truncate opacity-100'>
+                      {label}
                     </div>
                   </div>
                 )
@@ -408,7 +447,7 @@ export function MediaPicker({
                 disabled={isFetchingNextPage}
               >
                 {isFetchingNextPage ? (
-                  <Loader2 className='h-4 w-4 animate-spin mr-1' />
+                  <EcoMateLoader size='sm' className='mr-1' />
                 ) : (
                   <ImageIcon className='h-4 w-4 mr-1' />
                 )}
@@ -429,7 +468,7 @@ export function MediaPicker({
             <Button variant='outline' onClick={() => onOpenChange(false)}>
               Cancel
             </Button>
-            <Button onClick={handleConfirm}>Use {multiple ? `(${localSelected.length})` : ''}</Button>
+            <Button disabled={!localSelected.length} onClick={handleConfirm}>Use selected{multiple ? ` (${localSelected.length})` : ''}</Button>
           </div>
         </div>
       </DialogContent>

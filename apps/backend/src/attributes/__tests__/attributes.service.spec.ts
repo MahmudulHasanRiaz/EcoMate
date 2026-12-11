@@ -5,10 +5,10 @@ import { PrismaService } from '../../prisma/prisma.service';
 describe('AttributesService (swatch image)', () => {
   let svc: AttributesService;
   let prisma: {
-    attribute: { findUnique: jest.Mock; update: jest.Mock };
+    attribute: { findFirst: jest.Mock; update: jest.Mock; create: jest.Mock };
     attributeValue: {
       findFirst: jest.Mock;
-      findUnique: jest.Mock;
+      findFirst: jest.Mock;
       create: jest.Mock;
       update: jest.Mock;
     };
@@ -16,7 +16,7 @@ describe('AttributesService (swatch image)', () => {
 
   beforeEach(async () => {
     prisma = {
-      attribute: { findUnique: jest.fn(), update: jest.fn() },
+      attribute: { findFirst: jest.fn(), update: jest.fn(), create: jest.fn() },
       attributeValue: {
         findFirst: jest.fn(),
         findUnique: jest.fn(),
@@ -34,7 +34,7 @@ describe('AttributesService (swatch image)', () => {
   });
 
   it('persists image on addValue', async () => {
-    prisma.attribute.findUnique.mockResolvedValue({ id: 'a1' });
+    prisma.attribute.findFirst.mockResolvedValue({ id: 'a1' });
     prisma.attributeValue.findFirst.mockResolvedValue(null);
     prisma.attributeValue.create.mockResolvedValue({ id: 'v1' });
 
@@ -45,8 +45,39 @@ describe('AttributesService (swatch image)', () => {
     });
   });
 
+  it('addValue P2002 race surfaces as the same conflict, never raw Prisma', async () => {
+    prisma.attribute.findFirst.mockResolvedValue({ id: 'a1' });
+    prisma.attributeValue.findFirst.mockResolvedValue(null);
+    prisma.attributeValue.create.mockRejectedValue({ code: 'P2002' });
+
+    await expect(svc.addValue('a1', { value: 'Black' })).rejects.toThrow(
+      'Value already exists for this attribute',
+    );
+  });
+
+  it('create dedupes repeated DTO values (first wins) before createMany', async () => {
+    prisma.attribute.findFirst.mockResolvedValue(null);
+    prisma.attribute.create.mockResolvedValue({ id: 'a1', values: [] });
+
+    await svc.create({
+      name: 'Color',
+      values: [
+        { value: 'Red', hexCode: '#FF0000' },
+        { value: 'Blue' },
+        { value: 'Red', hexCode: '#00FF00' },
+      ],
+    } as any);
+
+    const data = prisma.attribute.create.mock.calls[0][0].data;
+    expect(data.values.createMany.data.map((v: any) => v.value)).toEqual([
+      'Red',
+      'Blue',
+    ]);
+    expect(data.values.createMany.data[0].hexCode).toBe('#FF0000');
+  });
+
   it('updates hex + image on updateValue, 404 on unknown id', async () => {
-    prisma.attributeValue.findUnique.mockResolvedValue({ id: 'v1' });
+    prisma.attributeValue.findFirst.mockResolvedValue({ id: 'v1' });
     prisma.attributeValue.update.mockResolvedValue({ id: 'v1' });
 
     await svc.updateValue('v1', { image: '/sw/b.jpg' });
@@ -55,14 +86,14 @@ describe('AttributesService (swatch image)', () => {
       data: { image: '/sw/b.jpg' },
     });
 
-    prisma.attributeValue.findUnique.mockResolvedValue(null);
+    prisma.attributeValue.findFirst.mockResolvedValue(null);
     await expect(svc.updateValue('nope', {})).rejects.toThrow(
       'Attribute value not found',
     );
   });
 
   it('rejects invalid swatchFit on attribute update', async () => {
-    prisma.attribute.findUnique.mockResolvedValue({ id: 'a1' });
+    prisma.attribute.findFirst.mockResolvedValue({ id: 'a1' });
     await expect(svc.update('a1', { swatchFit: 'stretch' } as any)).rejects.toThrow(
       'swatchFit must be cover or contain',
     );
@@ -70,7 +101,7 @@ describe('AttributesService (swatch image)', () => {
   });
 
   it('persists valid swatchFit', async () => {
-    prisma.attribute.findUnique.mockResolvedValue({ id: 'a1' });
+    prisma.attribute.findFirst.mockResolvedValue({ id: 'a1' });
     prisma.attribute.update.mockResolvedValue({ id: 'a1' });
     await svc.update('a1', { swatchFit: 'contain' });
     expect(prisma.attribute.update).toHaveBeenCalledWith({

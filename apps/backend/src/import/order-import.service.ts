@@ -1,9 +1,12 @@
-import { Injectable, Logger, BadRequestException } from '@nestjs/common';
+import { Injectable, Logger, BadRequestException, Optional } from '@nestjs/common';
+import { CentralAuthClient } from '../auth/central-auth.client';
 import { PrismaService } from '../prisma/prisma.service';
 import { CustomersService } from '../customers/customers.service';
 import { normalizePhone } from '../common/utils/phone-utils';
 import { randomUUID } from 'node:crypto';
+import { recognitionPatchFromTimeline } from '../orders/recognition-dates';
 import * as Papa from 'papaparse';
+import { parseImportCsvRust } from '../common/file-compute/file-compute-rs.adapter';
 import type {
   OrderImportRow,
   ParsedOrderItem,
@@ -11,7 +14,7 @@ import type {
   OrderImportError,
 } from './types/order-import.types';
 
-const STATUS_MAP: Record<string, string> = {
+export const STATUS_MAP: Record<string, string> = {
   completed: 'Delivered',
   cancelled: 'Cancelled',
   refunded: 'Returned',
@@ -37,6 +40,10 @@ export class OrderImportService {
   constructor(
     private readonly prisma: PrismaService,
     private readonly customersService: CustomersService,
+    // Identity collapse (2026-12-07): customers are profiles with NO
+    // org membership — the phone lookup excludes members.
+    @Optional()
+    private readonly centralAuth?: CentralAuthClient,
   ) {}
 
   async importFromCsv(
@@ -46,11 +53,15 @@ export class OrderImportService {
     summary: OrderImportSummary;
     errors: OrderImportError[];
   }> {
-    const parsed = Papa.parse<RawOrderRow>(csvContent, {
-      header: true,
-      skipEmptyLines: true,
-      transformHeader: (h) => h.trim(),
-    });
+    // Rust parse behind FILE_COMPUTE_RUST=1; null falls back to
+    // PapaParse exactly as before (see import.service.ts).
+    const parsed =
+      (await parseImportCsvRust<RawOrderRow>(csvContent)) ??
+      Papa.parse<RawOrderRow>(csvContent, {
+        header: true,
+        skipEmptyLines: true,
+        transformHeader: (h) => h.trim(),
+      });
 
     const criticalErrors = parsed.errors.filter(
       (e) => e.code !== 'TooFewFields' && e.code !== 'TooManyFields',
@@ -196,13 +207,10 @@ export class OrderImportService {
         : [],
       phoneList.length > 0
         ? this.prisma.userProfile.findMany({
-            where: {
-              role: 'customer',
-              phoneNumber: { in: phoneList },
-            },
-            select: { id: true, phoneNumber: true },
+            where: { phoneNumber: { in: phoneList } },
+            select: { id: true, phoneNumber: true, betterAuthUserId: true },
           })
-        : [],
+        : [] as { id: string; phoneNumber: string | null; betterAuthUserId: string | null }[],
     ]);
 
     const variantSkuMap = new Map<string, { id: string; productId: string }>();
@@ -224,8 +232,22 @@ export class OrderImportService {
       productNameMap.set(p.name.trim().toLowerCase(), p.id);
     }
 
+    // Identity collapse (2026-12-07): a "customer" is a profile with NO
+    // org membership — a staff member sharing the phone must not be
+    // matched as the order's customer.
+    let dbCustomersForMap = dbCustomers;
+    if (this.centralAuth && dbCustomers.length > 0) {
+      const members = await this.centralAuth.listOrganizationMembersInternal(
+        this.centralAuth.resolveTenantIdForOrg(),
+      );
+      const memberIds = new Set(members.map((m) => m.userId));
+      dbCustomersForMap = dbCustomers.filter(
+        (c) => !c.betterAuthUserId || !memberIds.has(c.betterAuthUserId),
+      );
+    }
+
     const customerPhoneMap = new Map<string, string>();
-    for (const c of dbCustomers) {
+    for (const c of dbCustomersForMap) {
       if (c.phoneNumber) {
         customerPhoneMap.set(c.phoneNumber, c.id);
       }
@@ -283,7 +305,7 @@ export class OrderImportService {
   ): Promise<void> {
     // 1. Idempotency Check & Deterministic Display ID
     const displayId = `WC-${row.orderNumber || row.orderId}`;
-    const existingOrder = await this.prisma.order.findUnique({
+    const existingOrder = await this.prisma.order.findFirst({
       where: { displayId },
       select: { id: true },
     });
@@ -433,6 +455,14 @@ export class OrderImportService {
           paymentStatus: paymentStatus as any,
           viewToken: randomUUID(),
           timeline: timeline as any,
+          // Chunk 1, Piece A: stamp from the imported timeline. NOTE the
+          // imported first entry carries status=row.status.toUpperCase()
+          // ('COMPLETED', not 'Delivered') and notes carry status 'Note',
+          // so an imported Delivered order normally yields {} here — it
+          // stays unrecognised unless a dispatch delivers, exactly as the
+          // JS contract reads it. The patch is applied anyway so any
+          // 'Delivered' entry in the timeline is never missed.
+          ...recognitionPatchFromTimeline(timeline),
           createdAt: orderDate,
         },
       });

@@ -7,6 +7,7 @@ import { PrismaService } from '../prisma/prisma.service';
 import { Prisma } from '@prisma/client';
 import {
   CreateOrUpdateShipmentDto,
+  getAllowedTransitions,
   isValidTransition,
 } from './dto/shipment.dto';
 
@@ -38,7 +39,7 @@ export class ShipmentService {
 
   async findAll(query: ShipmentQuery) {
     const page = query.page || 1;
-    const perPage = query.perPage || 10;
+    const perPage = Math.min(100, Math.max(1, Math.floor(query.perPage ?? 10) || 10));
     const where: Prisma.ShipmentWhereInput = {};
 
     if (query.search) {
@@ -63,19 +64,22 @@ export class ShipmentService {
     ]);
 
     return {
-      data,
+      data: data.map((shipment) => ({
+        ...shipment,
+        allowedTransitions: getAllowedTransitions(shipment.status),
+      })),
       meta: { total, page, perPage, totalPages: Math.ceil(total / perPage) },
     };
   }
 
   async findByOrderId(orderId: string) {
-    const shipment = await this.prisma.shipment.findUnique({
+    const shipment = await this.prisma.shipment.findFirst({
       where: { orderId },
       include: { order: { include: orderInclude } },
     });
     if (!shipment)
       throw new NotFoundException('Shipment not found for this order');
-    return shipment;
+    return { ...shipment, allowedTransitions: getAllowedTransitions(shipment.status) };
   }
 
   async createOrUpdate(orderId: string, dto: CreateOrUpdateShipmentDto) {
@@ -84,7 +88,7 @@ export class ShipmentService {
     });
     if (!order) throw new NotFoundException('Order not found');
 
-    const existing = await this.prisma.shipment.findUnique({
+    const existing = await this.prisma.shipment.findFirst({
       where: { orderId },
     });
 
@@ -100,11 +104,12 @@ export class ShipmentService {
       Object.entries(dto).filter(([, v]) => v !== undefined),
     );
 
-    return this.prisma.shipment.upsert({
+    const saved = await this.prisma.shipment.upsert({
       where: { orderId },
       update: cleanDto,
       create: { orderId, ...cleanDto },
       include: { order: { include: orderInclude } },
     });
+    return { ...saved, allowedTransitions: getAllowedTransitions(saved.status) };
   }
 }

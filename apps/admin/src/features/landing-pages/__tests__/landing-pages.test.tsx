@@ -1,19 +1,25 @@
 import { describe, it, expect } from 'vitest'
 import { render } from 'vitest-browser-react'
 import { userEvent } from 'vitest/browser'
-import { PromptReferenceModal } from '../index'
+import { CustomPreviewFrame, PromptReferenceModal } from '../index'
 import {
   AI_INSTRUCTION_SECTIONS,
-  ALLOWED_HTML_ATTRIBUTES,
-  ALLOWED_HTML_TAGS,
   CHECKOUT_MOUNT_HTML,
   buildAiInstructions,
 } from '../ai-instructions'
 import {
+  buildClonePayload,
+  buildCustomPreviewDocument,
   buildPreviewUrl,
   buildSavePayload,
   buildStorefrontPageUrl,
+  CUSTOM_PREVIEW_CSP,
+  computeCustomPreviewScale,
+  CUSTOM_PREVIEW_SANDBOX,
+  CUSTOM_PREVIEW_VIEWPORTS,
+  extractApiErrorMessage,
   getLandingPageStatus,
+  isCustomCodeEmpty,
   mergeTrackingJson,
 } from '../helpers'
 
@@ -64,27 +70,33 @@ describe('buildSavePayload (handleSave)', () => {
     sections: [{ type: 'hero', title: 'Hi' }],
     customHtml: '<div>hi</div>',
     customCss: '.hero { color: red; }',
+    customJs: 'console.log(1)',
     productIds: ['p1'],
     primaryColor: '#3730a3',
     existingTrackingJson: { ogImage: 'https://cdn.example.com/og.jpg' },
   }
 
-  it('includes customCss and merges trackingJson for a custom page', () => {
+  it('includes customCss + customJs and merges trackingJson for a custom page', () => {
     const payload = buildSavePayload({ ...base, pageType: 'custom' })
     expect(payload.customCss).toBe('.hero { color: red; }')
+    expect(payload.customJs).toBe('console.log(1)')
     expect(payload.customHtml).toBe('<div>hi</div>')
-    expect(payload.sections).toBeNull()
+    // Sections/templateId survive a custom-mode save too — switching
+    // mode and saving must never wipe the other mode's work.
+    expect(payload.sections).toEqual([{ type: 'hero', title: 'Hi' }])
+    expect(payload.templateId).toBe('clothing')
     expect(payload.trackingJson).toEqual({
       ogImage: 'https://cdn.example.com/og.jpg',
       primaryColor: '#3730a3',
     })
   })
 
-  it('nulls customHtml for a template page but keeps customCss and merged trackingJson', () => {
+  it('preserves all custom code on a template page (switching mode never wipes code)', () => {
     const payload = buildSavePayload({ ...base, pageType: 'template' })
-    expect(payload.customHtml).toBeNull()
-    expect(payload.sections).toEqual([{ type: 'hero', title: 'Hi' }])
+    expect(payload.customHtml).toBe('<div>hi</div>')
     expect(payload.customCss).toBe('.hero { color: red; }')
+    expect(payload.customJs).toBe('console.log(1)')
+    expect(payload.sections).toEqual([{ type: 'hero', title: 'Hi' }])
     expect(payload.trackingJson.ogImage).toBe('https://cdn.example.com/og.jpg')
   })
 
@@ -115,29 +127,34 @@ describe('preview / view URLs', () => {
 })
 
 describe('AI instructions (single shared source)', () => {
-  it('copied text contains the security contract: no-JS rule, allowlist, mount point', () => {
+  it('copied text grants full HTML/CSS/JS freedom with the sandbox contract', () => {
     const text = buildAiInstructions()
-    // No-JS rule
-    expect(text).toContain('NO JavaScript')
-    expect(text).toContain('javascript:')
-    expect(text).toContain('EcoMate.*')
-    // HTML fragment, not a document
-    expect(text).toContain('HTML FRAGMENT')
-    expect(text).not.toContain('cdn.tailwindcss.com')
-    expect(text).toContain('never Tailwind classes')
-    // Checkout mount point (platform-rendered, never a home-made form)
+    // Full freedom — no allowlist, no no-JS rule
+    expect(text).toContain('full HTML, CSS and JavaScript freedom')
+    expect(text).toContain('NO allowlist')
+    expect(text).not.toContain('NO JavaScript')
+    expect(text).not.toContain('never Tailwind classes')
+    expect(text).toContain('@font-face')
+    // Sandbox hard edges stated honestly (live CSP blocks these):
+    expect(text).toContain('Network egress is blocked')
+    expect(text).toContain('external')
+    expect(text).toContain('384 KB')
+    // EcoMate bridge documented, not denied:
+    expect(text).toContain('EcoMate.products')
+    expect(text).toContain('EcoMate.checkout.submit')
+    expect(text).not.toContain('not assume any EcoMate global')
+    // Fragment or full document; CSS unscoped
+    expect(text).toContain('complete document')
+    expect(text).toContain('NOT scoped')
+    // Sandboxed iframe limits are stated honestly
+    expect(text).toContain('sandboxed iframe with an opaque origin')
+    expect(text).toContain('localStorage/sessionStorage')
+    // Checkout mount point + products/tracking platform pieces
     expect(text).toContain(CHECKOUT_MOUNT_HTML)
-    expect(text).toContain('Never build your own order form')
-    // Allowlist (same list the validator + DOMPurify enforce)
-    expect(text).toContain(`Tags: ${ALLOWED_HTML_TAGS.join(', ')}`)
-    expect(text).toContain(`Attributes: ${ALLOWED_HTML_ATTRIBUTES.join(', ')}`)
-    // CSS scoping
-    expect(text).toContain('#landing-root')
-    expect(text).toContain('@import')
-    // Products + tracking are platform-provided
     expect(text).toContain('Products tab')
-    expect(text).toContain('Tracking (PageView, ViewContent) is fired automatically')
-    // Requirements slot for the user's own brief
+    expect(text).toContain('fires automatically')
+    // Three return blocks + requirements slot
+    expect(text).toContain('Return THREE blocks')
     expect(text).toContain('[Describe your page here')
   })
 
@@ -156,13 +173,144 @@ describe('AI instructions (single shared source)', () => {
   })
 })
 
+describe('buildCustomPreviewDocument (sandboxed preview)', () => {
+  it('wraps a fragment with CSS in head and JS last in body, unscoped', () => {
+    const doc = buildCustomPreviewDocument({
+      customHtml: '<section class="hero">Hi</section><div id="ecomate-checkout-mount"></div>',
+      customCss: 'body { margin: 0 } .hero { color: red }',
+      customJs: 'document.querySelector(".hero").textContent = "Yo"',
+      title: 'Sale <b>now</b>',
+    })
+    expect(doc).toContain('<!DOCTYPE html>')
+    expect(doc).toContain('<title>Sale &lt;b&gt;now&lt;/b&gt;</title>')
+    expect(doc.indexOf('body { margin: 0 }')).toBeLessThan(doc.indexOf('</head>'))
+    expect(doc.indexOf('textContent = "Yo"')).toBeGreaterThan(doc.indexOf('class="hero"'))
+    // Preview carries the live sandbox CSP + inert EcoMate stub, so
+    // preview fails exactly where the published page fails.
+    expect(doc).toContain(CUSTOM_PREVIEW_CSP)
+    expect(CUSTOM_PREVIEW_CSP).toContain("connect-src 'none'")
+    expect(doc).toContain('window.EcoMate=')
+    expect(doc.indexOf('Content-Security-Policy')).toBeLessThan(doc.indexOf('class="hero"'))
+    // Checkout mount placeholder styling is preview-only sugar
+    expect(doc).toContain('#ecomate-checkout-mount:empty')
+  })
+
+  it('uses a full document as-is and injects CSS/JS fields into it', () => {
+    const doc = buildCustomPreviewDocument({
+      customHtml: '<!DOCTYPE html><html><head><title>X</title></head><body><h1>Hi</h1><script>inline()</script></body></html>',
+      customCss: 'h1 { color: blue }',
+      customJs: 'fieldJs()',
+    })
+    expect(doc.match(/<!DOCTYPE html>/gi)).toHaveLength(1)
+    expect(doc.indexOf('Content-Security-Policy')).toBeLessThan(doc.indexOf('<title>X</title>'))
+    expect(doc.indexOf('h1 { color: blue }')).toBeLessThan(doc.indexOf('</head>'))
+    expect(doc.indexOf('fieldJs()')).toBeGreaterThan(doc.indexOf('inline()'))
+    expect(doc.indexOf('fieldJs()')).toBeLessThan(doc.indexOf('</body>'))
+  })
+
+  it('a literal closing tag inside JS/CSS strings cannot break out of its element', () => {
+    const doc = buildCustomPreviewDocument({
+      customHtml: '<p>x</p>',
+      customCss: '.a::after { content: "</style>" }',
+      customJs: 'const s = "</script><script>alert(1)"',
+    })
+    expect(doc).toContain('<\\/style>')
+    expect(doc).toContain('<\\/script>')
+    // Only the real injected elements close: the EcoMate stub script
+    // plus the user JS script — the escaped string adds none.
+    expect(doc.match(/<\/script>/g)).toHaveLength(2)
+  })
+
+  it('empty CSS/JS fields inject no empty elements (stub script only)', () => {
+    const doc = buildCustomPreviewDocument({ customHtml: '<p>x</p>', customCss: '  ', customJs: '' })
+    expect(doc.match(/<script>/g)).toHaveLength(1)
+    expect(doc).toContain('window.EcoMate=')
+    expect(doc).toContain('<p>x</p>')
+  })
+
+  it('sandbox is allow-scripts ONLY (never allow-same-origin)', () => {
+    expect(CUSTOM_PREVIEW_SANDBOX).toBe('allow-scripts')
+    expect(CUSTOM_PREVIEW_SANDBOX).not.toContain('allow-same-origin')
+    expect(CUSTOM_PREVIEW_SANDBOX).not.toContain('allow-top-navigation')
+    expect(CUSTOM_PREVIEW_SANDBOX).not.toContain('allow-popups')
+    expect(CUSTOM_PREVIEW_SANDBOX).not.toContain('allow-forms')
+  })
+})
+
+describe('CustomPreviewFrame', () => {
+  it('renders an iframe with the exact sandbox and srcDoc', async () => {
+    const doc = buildCustomPreviewDocument({ customHtml: '<h1>Hi</h1>', customCss: '', customJs: 'x()' })
+    const { container } = await render(<CustomPreviewFrame doc={doc} device='mobile' nonce={0} />)
+    const iframe = container.querySelector('iframe')
+    expect(iframe).not.toBeNull()
+    expect(iframe!.getAttribute('sandbox')).toBe('allow-scripts')
+    expect(iframe!.getAttribute('srcdoc')).toContain('<h1>Hi</h1>')
+    expect(iframe!.style.width).toBe('390px')
+  })
+
+  it('desktop renders at a true 1280px layout width, scaled to fit', async () => {
+    const doc = buildCustomPreviewDocument({ customHtml: '<h1>Hi</h1>', customCss: '', customJs: '' })
+    const { container } = await render(<CustomPreviewFrame doc={doc} device='desktop' nonce={0} />)
+    const iframe = container.querySelector('iframe')
+    expect(iframe!.style.width).toBe('1280px')
+    expect(iframe!.style.height).toBe('800px')
+    expect(container.textContent).toContain('Desktop · 1280px')
+  })
+
+  it('scale fits the section and never upscales', () => {
+    expect(CUSTOM_PREVIEW_VIEWPORTS.desktop.width).toBe(1280)
+    expect(CUSTOM_PREVIEW_VIEWPORTS.mobile.width).toBe(390)
+    expect(computeCustomPreviewScale(640, 'desktop')).toBe(0.5)
+    expect(computeCustomPreviewScale(2000, 'desktop')).toBe(1)
+    expect(computeCustomPreviewScale(195, 'mobile')).toBe(0.5)
+    expect(computeCustomPreviewScale(0, 'mobile')).toBe(1)
+  })
+})
+
+describe('clone / empty / error helpers', () => {
+  it('clone copies HTML+CSS+JS and trackingJson, never comboIds', () => {
+    const payload = buildClonePayload({
+      id: '1', title: 'Sale', slug: 'sale', pageType: 'custom', templateId: null,
+      sections: [], customHtml: '<p>a</p>', customCss: '.a{}', customJs: 'go()',
+      productIds: ['p1'], comboIds: ['c1'], trackingJson: { primaryColor: '#111111' },
+      isActive: true, isDraft: false, publishedAt: null, createdAt: '', updatedAt: '',
+    } as any, 123)
+    expect(payload.slug).toBe('sale-copy-123')
+    expect(payload.customJs).toBe('go()')
+    expect(payload.customHtml).toBe('<p>a</p>')
+    expect(payload.trackingJson).toEqual({ primaryColor: '#111111' })
+    expect('comboIds' in payload).toBe(false)
+  })
+
+  it('clone of a max-length title still fits the 200-char backend cap', () => {
+    const payload = buildClonePayload({
+      title: 't'.repeat(200), slug: 'sale', pageType: 'custom', templateId: null,
+      sections: [], customHtml: '', customCss: '', customJs: '',
+      productIds: [], comboIds: [], trackingJson: {},
+    } as any, 123)
+    expect(payload.title.length).toBeLessThanOrEqual(200)
+  })
+
+  it('custom code is empty only when all three fields are blank', () => {
+    expect(isCustomCodeEmpty('', ' ', '\n')).toBe(true)
+    expect(isCustomCodeEmpty('', '', 'go()')).toBe(false)
+    expect(isCustomCodeEmpty('<p>x</p>', '', '')).toBe(false)
+  })
+
+  it('array validation messages are joined, strings pass through, fallback applies', () => {
+    expect(extractApiErrorMessage({ response: { data: { message: ['a', 'b'] } } })).toBe('a\nb')
+    expect(extractApiErrorMessage({ response: { data: { message: 'Nope' } } })).toBe('Nope')
+    expect(extractApiErrorMessage({}, 'Publish failed')).toBe('Publish failed')
+  })
+})
+
 describe('PromptReferenceModal', () => {
-  it('renders the new secure contract (no Tailwind CDN / EcoMate SDK / window.products)', async () => {
+  it('renders the full-freedom contract', async () => {
     const { getByText, getByRole } = await render(<PromptReferenceModal />)
     await userEvent.click(getByRole('button', { name: 'Prompt Reference' }))
-    await expect.element(getByText('No JavaScript — ever')).toBeInTheDocument()
-    await expect.element(getByText('Checkout — platform-rendered, never build your own form')).toBeInTheDocument()
-    await expect.element(getByText('Allowed HTML tags & attributes')).toBeInTheDocument()
+    await expect.element(getByText('Three fields — HTML, CSS, JavaScript, full freedom')).toBeInTheDocument()
+    await expect.element(getByText('JavaScript — runs in a sandboxed iframe')).toBeInTheDocument()
+    await expect.element(getByText('Checkout — platform mount point')).toBeInTheDocument()
     await expect.element(getByRole('button', { name: 'Copy AI instructions' })).toBeInTheDocument()
   })
 })

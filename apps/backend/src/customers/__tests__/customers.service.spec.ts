@@ -9,15 +9,15 @@ describe('CustomersService.findOrCreateCustomer — email identity rules (spec �
   let service: CustomersService;
   const prisma = {
     customerProfile: {
-      findUnique: jest.fn(),
       findFirst: jest.fn(),
+      findUnique: jest.fn(),
       update: jest.fn(),
       upsert: jest.fn(),
       create: jest.fn(),
     },
     customerPhone: {
       findMany: jest.fn().mockResolvedValue([]),
-      findUnique: jest.fn().mockResolvedValue(null),
+      findFirst: jest.fn().mockResolvedValue(null),
       create: jest.fn(),
     },
     order: {
@@ -50,7 +50,7 @@ describe('CustomersService.findOrCreateCustomer — email identity rules (spec �
   });
 
   it('stores a real guest email on an existing phone-based profile (replacing a temporary one)', async () => {
-    prisma.customerProfile.findUnique.mockResolvedValue({
+    prisma.customerProfile.findFirst.mockResolvedValue({
       id: 'cust-1',
       phone: '+8801812345678',
       // Exactly what the generator emits: digits of the NORMALISED (E.164)
@@ -76,7 +76,7 @@ describe('CustomersService.findOrCreateCustomer — email identity rules (spec �
     // The customer already gave us a real address. A later order supplying a
     // different one is not permission to rewrite their identity — that stays an
     // explicit profile-edit decision (Part 19 / Rule 5).
-    prisma.customerProfile.findUnique.mockResolvedValue({
+    prisma.customerProfile.findFirst.mockResolvedValue({
       id: 'cust-1',
       phone: '+8801812345678',
       email: 'real-before@example.com',
@@ -96,7 +96,7 @@ describe('CustomersService.findOrCreateCustomer — email identity rules (spec �
   });
 
   it('keeps a real profile email when no email is supplied (no synthetic overwrite)', async () => {
-    prisma.customerProfile.findUnique.mockResolvedValue({
+    prisma.customerProfile.findFirst.mockResolvedValue({
       id: 'cust-1',
       phone: '+8801812345678',
       email: 'real@example.com',
@@ -109,7 +109,7 @@ describe('CustomersService.findOrCreateCustomer — email identity rules (spec �
   });
 
   it('creates a synthetic cust_ email only when the guest provides none', async () => {
-    prisma.customerProfile.findUnique.mockResolvedValue(null);
+    prisma.customerProfile.findFirst.mockResolvedValue(null);
     prisma.userProfile.findFirst.mockResolvedValue(null);
     prisma.userProfile.create.mockResolvedValue({ id: 'new-user' });
     prisma.userSettings.create.mockResolvedValue({});
@@ -119,12 +119,15 @@ describe('CustomersService.findOrCreateCustomer — email identity rules (spec �
 
     const createdUser = prisma.userProfile.create.mock.calls[0][0].data;
     expect(createdUser.email).toMatch(/^cust_\d+@myeco\.store$/);
-    // Real guest email is preferred over the synthetic one.
-    expect(createdUser.role).toBe('customer');
+    // Identity collapse (2026-12-07): the profile stores no role and
+    // no password — customer-ness is the absence of an org membership,
+    // not a `role: 'customer'` write.
+    expect(createdUser.role).toBeUndefined();
+    expect(createdUser.password).toBeUndefined();
   });
 
   it('uses the provided real email for brand-new customers (no synthetic)', async () => {
-    prisma.customerProfile.findUnique.mockResolvedValue(null);
+    prisma.customerProfile.findFirst.mockResolvedValue(null);
     prisma.userProfile.findFirst.mockResolvedValue(null);
     prisma.userProfile.create.mockResolvedValue({ id: 'new-user' });
     prisma.userSettings.create.mockResolvedValue({});
@@ -142,7 +145,7 @@ describe('CustomersService.findOrCreateCustomer — email identity rules (spec �
   });
 
   it('replaces a synthetic profile email with the real email a later order supplies (spec §15)', async () => {
-    prisma.customerProfile.findUnique.mockResolvedValue({
+    prisma.customerProfile.findFirst.mockResolvedValue({
       id: 'cust-1',
       phone: '+8801712345678',
       email: 'cust_8801712345678@myeco.store',
@@ -163,7 +166,7 @@ describe('CustomersService.findOrCreateCustomer — email identity rules (spec �
   });
 
   it('never replaces a synthetic-shaped email belonging to a DIFFERENT phone', async () => {
-    prisma.customerProfile.findUnique.mockResolvedValue({
+    prisma.customerProfile.findFirst.mockResolvedValue({
       id: 'cust-1',
       phone: '+8801712345678',
       email: 'cust_8809999999999@myeco.store', // another customer's placeholder
@@ -181,7 +184,7 @@ describe('CustomersService.findOrCreateCustomer — email identity rules (spec �
   });
 
   it('does not rename an existing customer on a repeat checkout', async () => {
-    prisma.customerProfile.findUnique.mockResolvedValue({
+    prisma.customerProfile.findFirst.mockResolvedValue({
       id: 'cust-1',
       phone: '+8801712345678',
       email: 'real@example.com',
@@ -197,13 +200,13 @@ describe('CustomersService.findOrCreateCustomer — email identity rules (spec �
 describe('CustomersService — linked phone numbers (CustomerPhone)', () => {
   let service: CustomersService;
   const prisma: any = {
-    customerProfile: { findUnique: jest.fn() },
+    customerProfile: { findFirst: jest.fn() },
     customerPhone: {
       findMany: jest.fn(),
-      findUnique: jest.fn(),
+      findFirst: jest.fn(),
       create: jest.fn(),
     },
-    userProfile: { findUnique: jest.fn(), findFirst: jest.fn() },
+    userProfile: { findFirst: jest.fn(), findUnique: jest.fn() },
     order: {
       aggregate: jest.fn(),
       findMany: jest.fn().mockResolvedValue([]),
@@ -218,7 +221,7 @@ describe('CustomersService — linked phone numbers (CustomerPhone)', () => {
   beforeEach(async () => {
     jest.clearAllMocks();
     prisma.customerPhone.findMany.mockResolvedValue([]);
-    prisma.customerPhone.findUnique.mockResolvedValue(null);    const moduleRef = await Test.createTestingModule({
+    prisma.customerPhone.findFirst.mockResolvedValue(null);    const moduleRef = await Test.createTestingModule({
       providers: [
         CustomersService,
         { provide: PrismaServiceToken, useValue: prisma },
@@ -238,7 +241,7 @@ describe('CustomersService — linked phone numbers (CustomerPhone)', () => {
   });
 
   it('is idempotent for an already-linked number', async () => {
-    prisma.customerPhone.findUnique.mockResolvedValue({ customerProfileId: 'cust-1' });
+    prisma.customerPhone.findFirst.mockResolvedValue({ customerProfileId: 'cust-1' });
 
     const linked = await service.linkPhones('cust-1', ['01800000002'], 'secondary');
 
@@ -247,7 +250,7 @@ describe('CustomersService — linked phone numbers (CustomerPhone)', () => {
   });
 
   it('refuses a number owned by another customer (never merges)', async () => {
-    prisma.customerPhone.findUnique.mockResolvedValue({ customerProfileId: 'cust-OTHER' });
+    prisma.customerPhone.findFirst.mockResolvedValue({ customerProfileId: 'cust-OTHER' });
 
     await expect(service.linkPhones('cust-1', ['01800000002'], 'secondary')).rejects.toThrow(
       'already linked to another customer',
@@ -278,7 +281,7 @@ describe('CustomersService — linked phone numbers (CustomerPhone)', () => {
   });
 
   it('findOne returns only the customer IPs with block state (never global)', async () => {
-    prisma.userProfile.findUnique.mockResolvedValue({
+    prisma.userProfile.findFirst.mockResolvedValue({
       id: 'cust-1', firstName: 'Jane', lastName: 'Doe', username: 'cust_x',
       email: null, phoneNumber: '+8801812345678', lastIp: '9.9.9.9',
       status: 'active', role: 'customer', createdAt: new Date(), updatedAt: new Date(),
@@ -293,12 +296,15 @@ describe('CustomersService — linked phone numbers (CustomerPhone)', () => {
         { ipAddress: '1.1.1.1', createdAt: new Date('2026-01-01'), displayId: 'ORD-2' },
         { ipAddress: '2.2.2.2', createdAt: new Date('2026-01-03'), displayId: 'ORD-3' },
       ]);
-    prisma.customerProfile.findUnique.mockResolvedValue({ lastOrderIp: null });
+    prisma.customerProfile.findFirst.mockResolvedValue({ lastOrderIp: null });
     prisma.blockedIp.findMany.mockResolvedValue([{ id: 'b1', ip: '2.2.2.2', reason: 'fraud' }]);
 
     const result = await service.findOne('cust-1');
 
-    expect(result?.ips).toHaveLength(3); // 2 order IPs + lastIp telemetry
+    expect(result?.ips).toHaveLength(2); // order IPs only — the old
+    // third `lastIp` telemetry source was deleted with the UserProfile
+    // lastIp column (identity collapse 2026-12-07); lastOrderIp is null
+    // in this fixture, so no third entry exists.
     const blocked = result?.ips.find((i: any) => i.ip === '2.2.2.2');
     expect(blocked).toMatchObject({ blocked: true, blockId: 'b1', orderCount: 1 });
     const own = result?.ips.find((i: any) => i.ip === '1.1.1.1');
@@ -312,13 +318,13 @@ describe('CustomersService — linked phone numbers (CustomerPhone)', () => {
   });
 
   it('findOne reads phone/IP block state with the LIVE predicate (active, not whitelisted, not expired) — 2026-10-31', async () => {
-    prisma.userProfile.findUnique.mockResolvedValue({
+    prisma.userProfile.findFirst.mockResolvedValue({
       id: 'cust-1', firstName: 'Jane', lastName: 'Doe', username: 'cust_x',
       email: null, phoneNumber: '+8801812345678', lastIp: null,
       status: 'active', role: 'customer', createdAt: new Date(), updatedAt: new Date(),
     });
     prisma.order.aggregate.mockResolvedValue({ _count: 0, _sum: { total: 0 } });
-    prisma.customerProfile.findUnique.mockResolvedValue({
+    prisma.customerProfile.findFirst.mockResolvedValue({
       phone: '+8801812345678',
       lastOrderIp: null,
     });
@@ -344,6 +350,89 @@ describe('CustomersService — linked phone numbers (CustomerPhone)', () => {
       phone: '+8801812345678',
       blocked: false,
       blockId: null,
+    });
+  });
+});
+
+describe('CustomersService search — phone forms (live-surface audit 2026-12-09)', () => {
+  function makeService() {
+    const prisma: any = {
+      userProfile: {
+        findMany: jest.fn().mockResolvedValue([]),
+        count: jest.fn().mockResolvedValue(0),
+        findFirst: jest.fn(),
+      },
+      customerPhone: {
+        findMany: jest.fn().mockResolvedValue([]),
+        findFirst: jest.fn().mockResolvedValue(null),
+      },
+      order: {
+        aggregate: jest.fn().mockResolvedValue({ _count: 2, _sum: { total: 500 } }),
+        findMany: jest.fn().mockResolvedValue([]),
+        count: jest.fn().mockResolvedValue(0),
+      },
+      orderStatus: { findMany: jest.fn().mockResolvedValue([]) },
+    };
+    const config: any = { get: jest.fn().mockReturnValue('https://myeco.store') };
+    return { prisma, service: new CustomersService(prisma, config) };
+  }
+
+  it('findAll exact phone search matches every stored form and linked numbers', async () => {
+    const { prisma, service } = makeService();
+    prisma.customerPhone.findMany.mockResolvedValueOnce([
+      { customerProfileId: 'cust-9' },
+    ]);
+
+    await service.findAll({ search: '01812345678' });
+
+    const where = prisma.userProfile.findMany.mock.calls[0][0].where;
+    const searchOr = where.AND[1].OR;
+    expect(searchOr).toContainEqual({
+      phoneNumber: { in: ['+8801812345678', '8801812345678', '01812345678'] },
+    });
+    expect(searchOr).toContainEqual({ id: { in: ['cust-9'] } });
+    expect(prisma.customerPhone.findMany).toHaveBeenCalledWith(
+      expect.objectContaining({
+        where: { phone: { in: ['+8801812345678', '8801812345678', '01812345678'] } },
+      }),
+    );
+  });
+
+  it('findAll partial phone fragment searches by substring', async () => {
+    const { prisma, service } = makeService();
+
+    await service.findAll({ search: '01712' });
+
+    const where = prisma.userProfile.findMany.mock.calls[0][0].where;
+    expect(where.AND[1].OR).toContainEqual({
+      phoneNumber: { contains: '01712' },
+    });
+    expect(prisma.customerPhone.findMany).toHaveBeenCalledWith(
+      expect.objectContaining({ where: { phone: { contains: '01712' } } }),
+    );
+  });
+
+  it('getOrderSummary resolves a linked secondary number', async () => {
+    const { prisma, service } = makeService();
+    prisma.userProfile.findFirst
+      .mockResolvedValueOnce(null)
+      .mockResolvedValueOnce({
+        id: 'cust-1',
+        firstName: 'Jane',
+        lastName: 'Doe',
+        phoneNumber: '+8801812345678',
+        betterAuthUserId: null,
+      });
+    prisma.customerPhone.findFirst.mockResolvedValue({
+      customerProfileId: 'cust-1',
+    });
+
+    const result = await service.getOrderSummary('01912345678');
+
+    expect(result?.customer.id).toBe('cust-1');
+    expect(result?.summary.totalOrders).toBe(2);
+    expect(prisma.userProfile.findFirst.mock.calls[0][0].where).toEqual({
+      phoneNumber: { in: ['+8801912345678', '8801912345678', '01912345678'] },
     });
   });
 });

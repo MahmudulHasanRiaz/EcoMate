@@ -6,7 +6,8 @@ import { Badge } from '@/components/ui/badge'
 import { systemSettingsApi } from '@/features/settings/storage-api'
 import { useAuthStore } from '@/stores/auth-store'
 import { toast } from 'sonner'
-import { Globe, Loader2 } from 'lucide-react'
+import { Globe } from 'lucide-react'
+import { EcoMateLoader } from '@/assets/ecomate-loader'
 
 /**
  * Search-engine indexing toggle (D7). One flag drives robots.txt +
@@ -86,7 +87,7 @@ export function SearchIndexingCard() {
             </div>
           </div>
           {isLoading ? (
-            <Loader2 className='animate-spin h-5 w-5 text-muted-foreground' />
+            <EcoMateLoader size='md' />
           ) : (
             <Badge variant={enabled ? 'default' : 'secondary'}>
               {enabled ? 'Indexed' : 'Not indexed'}

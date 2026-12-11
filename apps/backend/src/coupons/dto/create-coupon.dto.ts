@@ -38,7 +38,10 @@ export class CreateCouponDto {
   @IsOptional()
   @IsNumber()
   @Min(0)
-  @Max(100)
+  // Taka cap on a percentage coupon (admin placeholder 500) — the old
+  // @Max(100) rejected every intended cap above ৳100. Ceiling matches
+  // the DB column Decimal(5,2); widening past 999.99 needs a migration.
+  @Max(999.99)
   percentageCap?: number;
 
   @IsOptional()

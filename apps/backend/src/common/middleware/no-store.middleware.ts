@@ -1,5 +1,5 @@
 import { Injectable, NestMiddleware } from '@nestjs/common';
-import { Request, Response, NextFunction } from 'express';
+import type { IncomingMessage, ServerResponse } from 'node:http';
 
 /**
  * Marks every API response as non-cacheable.
@@ -12,7 +12,7 @@ import { Request, Response, NextFunction } from 'express';
  */
 @Injectable()
 export class NoStoreMiddleware implements NestMiddleware {
-  use(req: Request, res: Response, next: NextFunction) {
+  use(_req: IncomingMessage, res: ServerResponse, next: () => void) {
     res.setHeader(
       'Cache-Control',
       'no-store, no-cache, must-revalidate, proxy-revalidate',

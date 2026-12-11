@@ -1,17 +1,22 @@
-import { Injectable, Logger, OnModuleInit } from '@nestjs/common';
+import { Injectable, Logger, OnModuleInit, Optional } from '@nestjs/common';
 import { InjectQueue } from '@nestjs/bullmq';
 import { Queue } from 'bullmq';
 import { CacheService } from '../../cache/cache.service';
+import { schedulersEnabled } from '../../common/worker-mode';
 import { PrismaService } from '../../prisma/prisma.service';
 import { StorageService } from '../../storage/storage.service';
+import { storageKeyFromUrl } from '../../storage/storage-keys';
+import { classifyManifests } from '../media-compute-rs.adapter';
 import {
-  manifestHasUsableDerivative,
-  manifestMissingAvif,
-} from './derivatives';
+  runPerTenant,
+  tenantJobPayload,
+  TenantJobData,
+} from '../../tenancy/tenant-job';
+import { TenantRegistryService } from '../../tenancy/tenant-registry.service';
 
 const BACKUP_MAINTENANCE_CACHE_KEY = 'system:backup-maintenance';
 
-export interface MediaJob {
+export interface MediaJob extends TenantJobData {
   mediaId: string;
 }
 
@@ -24,9 +29,22 @@ export class MediaQueueService implements OnModuleInit {
     private readonly prisma: PrismaService,
     private readonly storage: StorageService,
     private readonly cache: CacheService,
+    @Optional()
+    private readonly tenantRegistry?: TenantRegistryService,
   ) {}
 
   async onModuleInit(): Promise<void> {
+    // Worker split (WORKER_MODE): pause/resume + the recover scheduler +
+    // the boot backfill are scheduler work — the api process owns them.
+    // In `worker` mode this process only consumes jobs. (This also avoids
+    // the multi-replica pause/resume race the comment below warns about:
+    // with two processes, only one may decide pause vs resume.)
+    if (!schedulersEnabled()) {
+      this.logger.log(
+        'Media queue scheduling skipped (WORKER_MODE=worker — api owns scheduling)',
+      );
+      return;
+    }
     // Bull's queue pause is global. A second backend replica must not resume it
     // while another replica is taking a full snapshot or restoring one.
     const maintenance = await this.cache.get(BACKUP_MAINTENANCE_CACHE_KEY);
@@ -78,14 +96,13 @@ export class MediaQueueService implements OnModuleInit {
       await this.mediaQueue.pause();
       this.logger.log('Media queue remains paused for backup maintenance');
     }
-    await this.mediaQueue.removeRepeatable('recover', { every: 300_000 });
-    await this.mediaQueue.add(
+    // BullMQ 6 Job Scheduler (repeat removed in v6): upsert by the job
+    // name as scheduler id — idempotent, replaces the old
+    // removeRepeatable + add pair.
+    await this.mediaQueue.upsertJobScheduler(
       'recover',
-      {},
-      {
-        repeat: { every: 300_000 },
-        attempts: 1,
-      },
+      { every: 300_000 },
+      { name: 'recover', data: {}, opts: { attempts: 1 } },
     );
     this.logger.log('Registered periodic recovery job (every 5 minutes)');
     if (!maintenance && !durableOwner) {
@@ -106,10 +123,20 @@ export class MediaQueueService implements OnModuleInit {
     const timer = setTimeout(() => {
       void (async () => {
         try {
-          const missing = await this.backfillMissingDerivatives();
-          const avif = await this.backfillAvif();
+          let missingQueued = 0;
+          let missingTotal = 0;
+          let avifQueued = 0;
+          let avifTotal = 0;
+          await runPerTenant(this.tenantRegistry, async () => {
+            const missing = await this.backfillMissingDerivatives();
+            const avif = await this.backfillAvif();
+            missingQueued += missing.queued;
+            missingTotal += missing.missing;
+            avifQueued += avif.queued;
+            avifTotal += avif.missing;
+          });
           this.logger.log(
-            `Boot media backfill: missingDerivatives queued=${missing.queued}/${missing.missing}, avif queued=${avif.queued}/${avif.missing}`,
+            `Boot media backfill: missingDerivatives queued=${missingQueued}/${missingTotal}, avif queued=${avifQueued}/${avifTotal}`,
           );
         } catch (err) {
           this.logger.warn(
@@ -142,14 +169,18 @@ export class MediaQueueService implements OnModuleInit {
     mediaId: string,
     options: { priority?: number } = {},
   ): Promise<void> {
-    await this.mediaQueue.add('process', { mediaId } satisfies MediaJob, {
-      jobId: `media-${mediaId}`,
-      attempts: 3,
-      backoff: { type: 'exponential', delay: 5000 },
-      removeOnComplete: true,
-      removeOnFail: true,
-      ...options,
-    });
+    await this.mediaQueue.add(
+      'process',
+      tenantJobPayload({ mediaId }) satisfies MediaJob,
+      {
+        jobId: `media-${mediaId}`,
+        attempts: 3,
+        backoff: { type: 'exponential', delay: 5000 },
+        removeOnComplete: true,
+        removeOnFail: 1000,
+        ...options,
+      },
+    );
   }
 
   async deleteDerivatives(
@@ -159,7 +190,7 @@ export class MediaQueueService implements OnModuleInit {
     const manifestValue =
       manifestSnapshot === undefined
         ? (
-            await this.prisma.media.findUnique({
+            await this.prisma.media.findFirst({
               where: { id: mediaId },
               select: { derivativeManifest: true },
             })
@@ -178,22 +209,19 @@ export class MediaQueueService implements OnModuleInit {
 
     for (const url of Object.values(manifest)) {
       if (typeof url !== 'string') continue;
-      let key: string;
-      if (url.startsWith('/uploads/')) {
-        key = url.replace('/uploads/', '');
-      } else if (r2Base && url.startsWith(r2Base)) {
-        key = url.replace(r2Base, '');
-      } else {
-        continue;
-      }
-      await this.storage.delete(key).catch(() => {});
+      // Manifest values are now stable /api/files?key=… URLs; legacy
+      // rows still hold /uploads/… or R2 public-base URLs. The shared
+      // parser resolves all of them to the storage key.
+      const found = storageKeyFromUrl(url, { r2PublicUrl: r2Base });
+      if (!found) continue;
+      await this.storage.delete(found.key).catch(() => {});
     }
     this.logger.log(`Cleaned up derivatives for media ${mediaId}`);
   }
 
   private async getR2PublicBase(): Promise<string | null> {
     try {
-      const row = await this.prisma.systemSetting.findUnique({
+      const row = await this.prisma.systemSetting.findFirst({
         where: { key: 'storage_r2_public_url' },
       });
       if (row?.value) return row.value.replace(/\/$/, '') + '/';
@@ -286,11 +314,13 @@ export class MediaQueueService implements OnModuleInit {
       scanned += batch.length;
       cursor = batch[batch.length - 1].id;
 
-      for (const media of batch) {
-        const manifest = media.derivativeManifest as
-          | Record<string, unknown>
-          | null;
-        if (!manifestMissingAvif(manifest)) continue;
+      // Whole-page manifest classification (Rust behind
+      // MEDIA_COMPUTE_RUST=1, JS predicates otherwise — same verdicts).
+      const classes = await classifyManifests(
+        batch.map((media) => media.derivativeManifest),
+      );
+      for (const [index, media] of batch.entries()) {
+        if (!classes[index].missingAvif) continue;
         missing++;
         if (!opts.dryRun && queued < maxEnqueue) {
           await this.schedule(media.id, { priority: 100 });
@@ -340,11 +370,11 @@ export class MediaQueueService implements OnModuleInit {
       scanned += batch.length;
       cursor = batch[batch.length - 1].id;
 
-      for (const media of batch) {
-        const manifest = media.derivativeManifest as
-          | Record<string, unknown>
-          | null;
-        if (manifestHasUsableDerivative(manifest)) continue;
+      const classes = await classifyManifests(
+        batch.map((media) => media.derivativeManifest),
+      );
+      for (const [index, media] of batch.entries()) {
+        if (classes[index].hasUsableDerivative) continue;
         missing++;
         if (!opts.dryRun && queued < maxEnqueue) {
           await this.schedule(media.id, { priority: 100 });

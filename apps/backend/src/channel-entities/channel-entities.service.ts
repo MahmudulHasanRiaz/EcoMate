@@ -1,0 +1,455 @@
+import { BadRequestException, Injectable, NotFoundException, Optional } from '@nestjs/common';
+import { Prisma } from '@prisma/client';
+import { CentralAuthClient, mapOrgRoleToUserRole } from '../auth/central-auth.client';
+import type { UserRole } from '@prisma/client';
+import { PrismaService } from '../prisma/prisma.service';
+import type { AssignStaffDto, CreateEntityDto, CreateShowroomDto, DayCloseDto, TerminalDto, TerminalHeartbeatDto, UpdateEntityDto, UpdateShowroomDto, UpdateTerminalDto } from './channel-entities.dto';
+import { MESSAGING_PLATFORMS } from './channel-entities.dto';
+import { dedupedIssueCountsByStore } from '../stores/sync/issue-message';
+import { dhakaDateString, dhakaDayRange, startOfDhakaDay } from '../common/utils/dhaka-time';
+
+const blank = (v: unknown) => (v === undefined ? undefined : v === '' || v === null ? null : v);
+function clean<T extends object>(dto: T, keys: string[]) {
+  const out: Record<string, unknown> = {};
+  for (const k of keys) { const v = (dto as any)[k]; if (v !== undefined) out[k] = blank(v); }
+  return out as any;
+}
+export function slugify(name: string) {
+  return name.toLowerCase().trim().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '') || 'showroom';
+}
+
+/**
+ * Is a showroom inside its stated hours right now (Asia/Dhaka)?
+ * Single source for listShowrooms().isOpenNow and overview().pos.openNow
+ * — the two must never diverge. Absent/unparseable hours = open (no
+ * stated restriction). Handles 12h ("9 AM - 9 PM", "9-5 PM") and 24h
+ * ("09:00-21:00") ranges and overnight ranges ("8 PM - 2 AM").
+ * `now` is injectable for tests.
+ */
+export function isOpenNowHours(hours?: string | null, now: Date = new Date()): boolean {
+  if (!hours) return true;
+  const m = hours.match(/(\d{1,2})(?::(\d{2}))?\s*(AM|PM)?\s*[-\u2013\u2014]\s*(\d{1,2})(?::(\d{2}))?\s*(AM|PM)?/i);
+  if (!m) return true;
+  const toMin = (h: string, mm: string | undefined, ap: string | undefined): number | null => {
+    const hour = Number(h); const minute = Number(mm ?? 0);
+    if (minute > 59) return null;
+    if (ap) {
+      if (hour < 1 || hour > 12) return null;
+      return ((hour % 12) + (ap.toUpperCase() === 'PM' ? 12 : 0)) * 60 + minute;
+    }
+    if (hour > 24 || (hour === 24 && minute > 0)) return null;
+    return (hour % 24) * 60 + minute;
+  };
+  // One-sided meridiem ("9-5 PM", "1-5 PM", "9 AM-5", "8 PM-2"): the
+  // bare side shares the stated meridiem when its hour is on the same
+  // side of the range, otherwise it flips (9 AM-5 PM, 8 PM-2 AM).
+  const flip = (ap: string) => (ap.toUpperCase() === 'PM' ? 'AM' : 'PM');
+  const startAp = m[3] ?? (m[6] && Number(m[1]) <= 12
+    ? (Number(m[1]) % 12 < Number(m[4]) % 12 ? m[6] : flip(m[6])) : undefined);
+  const endAp = m[6] ?? (m[3] && Number(m[4]) <= 12
+    ? (Number(m[4]) % 12 > Number(m[1]) % 12 ? m[3] : flip(m[3])) : undefined);
+  const from = toMin(m[1], m[2], startAp);
+  const to = toMin(m[4], m[5], endAp);
+  if (from === null || to === null) return true;
+  if (from === to) return true; // e.g. "12 AM - 12 AM" = 24h
+  const parts = new Intl.DateTimeFormat('en-GB', { timeZone: 'Asia/Dhaka', hour: '2-digit', minute: '2-digit', hourCycle: 'h23' }).formatToParts(now);
+  const nowMin = Number(parts.find((x) => x.type === 'hour')?.value ?? 0) * 60
+    + Number(parts.find((x) => x.type === 'minute')?.value ?? 0);
+  return to > from ? nowMin >= from && nowMin < to : nowMin >= from || nowMin < to;
+}
+@Injectable()
+export class ChannelEntitiesService {
+  constructor(
+    private readonly prisma: PrismaService,
+    // Identity collapse (2026-12-07): UserProfile stores no role —
+    // display roles come from one bulk org-membership call.
+    @Optional()
+    private readonly centralAuth?: CentralAuthClient,
+  ) {}
+
+  /**
+   * Central-id → display role for the current org, from one bulk
+   * membership call. Fail-soft: without the client (unit specs) the
+   * map is empty and callers fall back to 'employee'/'customer'.
+   */
+  private async memberRoles(): Promise<Map<string, UserRole>> {
+    const roles = new Map<string, UserRole>();
+    if (!this.centralAuth) return roles;
+    const members = await this.centralAuth.listOrganizationMembersInternal(
+      this.centralAuth.resolveTenantIdForOrg(),
+    );
+    for (const m of members) {
+      const role = mapOrgRoleToUserRole(m.role);
+      if (role) roles.set(m.userId, role);
+    }
+    return roles;
+  }
+
+  // ── Messaging / Phone entities ──
+  listEntities(channel?: string) {
+    return this.prisma.salesChannelEntity.findMany({
+      where: channel ? { channel } : {},
+      orderBy: [{ sortOrder: 'asc' }, { createdAt: 'asc' }],
+    });
+  }
+  async createEntity(dto: CreateEntityDto) {
+    if (!dto.name?.trim()) throw new BadRequestException('Name is required');
+    if (dto.channel === 'MESSAGING') {
+      if (!dto.platform || !(MESSAGING_PLATFORMS as readonly string[]).includes(dto.platform))
+        throw new BadRequestException('Select a messaging platform');
+      if (dto.platform === 'whatsapp' ? !dto.phone?.trim() : !dto.username?.trim() && !dto.link?.trim())
+        throw new BadRequestException(dto.platform === 'whatsapp' ? 'WhatsApp number is required' : 'Username or profile link is required');
+    }
+    if (dto.channel === 'PHONE_CALL' && !dto.phone?.trim()) throw new BadRequestException('Phone number is required');
+    return this.prisma.salesChannelEntity.create({ data: { ...clean(dto, ['channel','platform','name','username','link','phone','address','note','logoUrl','icon','isActive']), ...(dto.channel==='PHONE_CALL' ? { platform: null } : {}) } });
+  }
+  async updateEntity(id: string, dto: UpdateEntityDto) {
+    const current = await this.mustEntity(id);
+    const merged = { ...current, ...dto };
+    if (!merged.name?.trim()) throw new BadRequestException('Name is required');
+    if (merged.channel === 'PHONE_CALL' && !merged.phone?.trim()) throw new BadRequestException('Phone number is required');
+    if (merged.channel === 'MESSAGING' && merged.platform === 'whatsapp' && !merged.phone?.trim())
+      throw new BadRequestException('WhatsApp number is required');
+    return this.prisma.salesChannelEntity.update({ where: { id }, data: { ...clean(dto, ['platform','name','username','link','phone','address','note','logoUrl','icon','isActive']), ...(merged.channel==='PHONE_CALL' ? { platform: null } : {}) } });
+  }
+  async removeEntity(id: string) {
+    await this.mustEntity(id);
+    await this.prisma.salesChannelEntity.delete({ where: { id } });
+    return { message: 'Entity deleted' };
+  }
+  private async mustEntity(id: string) {
+    const e = await this.prisma.salesChannelEntity.findFirst({ where: { id } });
+    if (!e) throw new NotFoundException('Channel entity not found');
+    return e;
+  }
+
+  // ── POS showrooms (= Warehouse type showroom) ──
+  async listShowrooms() {
+    const rows = await this.prisma.warehouse.findMany({
+      where: { type: 'showroom' },
+      orderBy: { createdAt: 'asc' },
+      include: {
+        posStaff: { include: { user: { select: { id: true, firstName: true, lastName: true, email: true, betterAuthUserId: true } } } },
+        posTerminals: { orderBy: { createdAt: 'asc' } },
+        posSessions: { where: { status: 'open' }, select: { id: true, cashierId: true, openedAt: true, terminalId: true } },
+      },
+    });
+    const roles = await this.memberRoles();
+    const start = startOfDhakaDay();
+    return Promise.all(rows.map(async (w) => {
+      const agg = await this.prisma.order.aggregate({
+        where: { showroomId: w.id, createdAt: { gte: start } },
+        _count: true, _sum: { total: true },
+      });
+      return {
+        ...w,
+        // Identity collapse: role comes from org membership, not the
+        // profile row. Assigned POS staff fall back to 'employee'.
+        posStaff: w.posStaff.map((s) => ({
+          ...s,
+          user: s.user
+            ? {
+                ...s.user,
+                role: s.user.betterAuthUserId
+                  ? (roles.get(s.user.betterAuthUserId) ?? 'employee')
+                  : 'employee',
+              }
+            : s.user,
+        })),
+        isOpenNow: w.isActive && isOpenNowHours(w.hours), ordersToday: agg._count, salesToday: Number(agg._sum.total ?? 0),
+      };
+    }));
+  }
+  listWarehouses() {
+    return this.prisma.warehouse.findMany({ where: { isActive: true }, orderBy: { name: 'asc' }, select: { id: true, name: true, type: true, city: true } });
+  }
+  async createShowroom(dto: CreateShowroomDto) {
+    const data = clean(dto, ['name','address','city','phone','hours','logoUrl']);
+    if (dto.warehouseId) {
+      const wh = await this.prisma.warehouse.findFirst({ where: { id: dto.warehouseId } });
+      if (!wh) throw new NotFoundException('Warehouse not found');
+      return this.prisma.warehouse.update({ where: { id: wh.id }, data: { ...data, type: 'showroom', isActive: true } });
+    }
+    let slug = slugify(dto.name); let n = 2;
+    while (await this.prisma.warehouse.findFirst({ where: { slug } })) slug = `${slugify(dto.name)}-${n++}`;
+    return this.prisma.warehouse.create({ data: { ...data, slug, type: 'showroom' } });
+  }
+  async updateShowroom(id: string, dto: UpdateShowroomDto) {
+    await this.mustShowroom(id);
+    return this.prisma.warehouse.update({ where: { id }, data: clean(dto, ['name','address','city','phone','hours','logoUrl','isActive']) });
+  }
+  async removeShowroom(id: string) {
+    const w = await this.mustShowroom(id);
+    const [staff, terminals, sessions] = await Promise.all([
+      this.prisma.posShowroomStaff.count({ where: { showroomId: id } }),
+      this.prisma.posTerminal.count({ where: { showroomId: id } }),
+      this.prisma.posSession.count({ where: { showroomId: id, status: 'open' } }),
+    ]);
+    if (sessions > 0) throw new BadRequestException('Close open POS sessions before deleting this showroom');
+    if (staff || terminals) {
+      await this.prisma.warehouse.update({ where: { id }, data: { isActive: false } });
+      return { message: 'Showroom closed', closed: true, name: w.name };
+    }
+    await this.prisma.warehouse.update({ where: { id }, data: { type: 'storage', isActive: false } });
+    return { message: 'Showroom deleted', closed: false, name: w.name };
+  }
+  private async mustShowroom(id: string) {
+    const w = await this.prisma.warehouse.findFirst({ where: { id, type: 'showroom' } });
+    if (!w) throw new NotFoundException('Showroom not found');
+    return w;
+  }
+
+  // ── Staff multi-role ──
+  async staffCandidates() {
+    const users = await this.prisma.userProfile.findMany({
+      where: { status: 'active' },
+      orderBy: [{ firstName: 'asc' }],
+      select: { id: true, firstName: true, lastName: true, email: true, betterAuthUserId: true },
+    });
+    const roles = await this.memberRoles();
+    // Identity collapse: role comes from org membership; a profile
+    // with no membership is a customer.
+    return users.map((u) => ({
+      ...u,
+      role: u.betterAuthUserId
+        ? (roles.get(u.betterAuthUserId) ?? 'customer')
+        : 'customer',
+    }));
+  }
+  async assignStaff(showroomId: string, dto: AssignStaffDto) {
+    await this.mustShowroom(showroomId);
+    const user = await this.prisma.userProfile.findFirst({ where: { id: dto.userId } });
+    if (!user) throw new NotFoundException('User not found');
+    const roles = [...new Set(dto.roles)];
+    const assigned = await this.prisma.posShowroomStaff.upsert({
+      where: { showroomId_userId: { showroomId, userId: dto.userId } },
+      create: { showroomId, userId: dto.userId, roles },
+      update: { roles },
+      include: { user: { select: { id: true, firstName: true, lastName: true, email: true, betterAuthUserId: true } } },
+    });
+    const memberRoles = await this.memberRoles();
+    return {
+      ...assigned,
+      user: assigned.user
+        ? {
+            ...assigned.user,
+            role: assigned.user.betterAuthUserId
+              ? (memberRoles.get(assigned.user.betterAuthUserId) ?? 'employee')
+              : 'employee',
+          }
+        : assigned.user,
+    };
+  }
+  async removeStaff(showroomId: string, userId: string) {
+    await this.mustShowroom(showroomId);
+    await this.prisma.posShowroomStaff.deleteMany({ where: { showroomId, userId } });
+    return { message: 'Staff removed' };
+  }
+
+  // ── Terminals ──
+  async createTerminal(showroomId: string, dto: TerminalDto) {
+    await this.mustShowroom(showroomId);
+    return this.prisma.posTerminal.create({ data: { showroomId, ...clean(dto, ['name','device','printer','cashDrawer','barcodeScanner','cardMachine','offlineSelling','shift','isActive']) } });
+  }
+  async updateTerminal(showroomId: string, id: string, dto: UpdateTerminalDto) {
+    const t = await this.prisma.posTerminal.findFirst({ where: { id, showroomId } });
+    if (!t) throw new NotFoundException('Terminal not found');
+    return this.prisma.posTerminal.update({ where: { id }, data: clean(dto, ['name','device','printer','cashDrawer','barcodeScanner','cardMachine','offlineSelling','shift','isActive']) });
+  }
+  async removeTerminal(showroomId: string, id: string) {
+    const t = await this.prisma.posTerminal.findFirst({ where: { id, showroomId } });
+    if (!t) throw new NotFoundException('Terminal not found');
+    await this.prisma.posTerminal.delete({ where: { id } });
+    return { message: 'Terminal deleted' };
+  }
+
+  // ── Report + overview ──
+  async showroomReport(showroomId: string, from?: string, to?: string, staffId?: string, payment?: string) {
+    await this.mustShowroom(showroomId);
+    const createdAt: any = {};
+    if (from) createdAt.gte = new Date(from);
+    if (to) createdAt.lte = new Date(to);
+    const where: any = { showroomId, ...(Object.keys(createdAt).length ? { createdAt } : {}) };
+    if (staffId) where.posSession = { cashierId: staffId };
+    if (payment) where.payments = { some: { gatewayCode: payment, status: 'PAID' } };
+    // Slice C (2026-12-07): sales / byStaff / byDay used to be reduced from
+    // a take:500 row window, so any showroom with >500 orders in range
+    // reported WRONG totals. Totals now come from exact aggregates over the
+    // full `where` (aggregate + groupBy + one date-bucketed raw query, all
+    // RLS-scoped on the same tenant connection as the analytics raw SQL);
+    // only the display rows stay capped, with a `truncated` flag so the UI
+    // can say the row list — not the KPIs — is a window.
+    const [totals, bySession, byDayRows, refundAgg, orders] = await Promise.all([
+      this.prisma.order.aggregate({ where, _count: true, _sum: { total: true } }),
+      this.prisma.order.groupBy({ by: ['posSessionId'], where, _count: true, _sum: { total: true } }),
+      // Order.createdAt is `timestamp without time zone` storing UTC wall
+      // time; pin to UTC, then bucket by the Asia/Dhaka business day
+      // (same pattern as analytics revenue-trend). Bare UTC bucketing put
+      // 00:00-05:59 Dhaka sales on the previous day.
+      this.prisma.$queryRaw<{ date: string; orders: string; sales: string }[]>(Prisma.sql`
+        SELECT ((o."createdAt" AT TIME ZONE 'UTC') AT TIME ZONE 'Asia/Dhaka')::date::text AS date,
+               COUNT(*)::text AS orders, SUM(o.total)::text AS sales
+        FROM "Order" o
+        WHERE o."showroomId" = ${showroomId}
+          ${from ? Prisma.sql`AND o."createdAt" >= ${new Date(from)}` : Prisma.empty}
+          ${to ? Prisma.sql`AND o."createdAt" <= ${new Date(to)}` : Prisma.empty}
+          ${staffId ? Prisma.sql`AND EXISTS (SELECT 1 FROM "PosSession" ps WHERE ps.id = o."posSessionId" AND ps."cashierId" = ${staffId})` : Prisma.empty}
+          ${payment ? Prisma.sql`AND EXISTS (SELECT 1 FROM "Payment" p WHERE p."orderId" = o.id AND p."gatewayCode" = ${payment} AND p.status = 'PAID')` : Prisma.empty}
+        GROUP BY ((o."createdAt" AT TIME ZONE 'UTC') AT TIME ZONE 'Asia/Dhaka')::date
+        ORDER BY date ASC`),
+      this.prisma.refund.aggregate({
+        where: { status: 'completed', order: { showroomId, ...(staffId ? { posSession: { cashierId: staffId } } : {}) },
+          ...(Object.keys(createdAt).length ? { createdAt } : {}) },
+        _count: true, _sum: { amount: true },
+      }),
+      this.prisma.order.findMany({
+        where, orderBy: { createdAt: 'desc' }, take: 500,
+        select: { id: true, displayId: true, total: true, createdAt: true, posSession: { select: { cashierId: true } }, payments: { where: { status: 'PAID' }, select: { gatewayCode: true, amount: true } } },
+      }),
+    ]);
+    const sales = Number(totals._sum.total ?? 0);
+    const orderCount = totals._count;
+    // groupBy is on the session id; one batched lookup maps sessions to the
+    // cashier who ran them (null session = counter sale, 'unknown' as before).
+    const sessionIds = bySession.map((g) => g.posSessionId).filter(Boolean) as string[];
+    const sessions = sessionIds.length > 0
+      ? await this.prisma.posSession.findMany({ where: { id: { in: sessionIds } }, select: { id: true, cashierId: true } })
+      : [];
+    const cashierBySession = new Map(sessions.map((s) => [s.id, s.cashierId]));
+    const byStaff = bySession.map((g) => ({
+      staffId: g.posSessionId ? (cashierBySession.get(g.posSessionId) ?? 'unknown') : 'unknown',
+      orders: g._count,
+      sales: Number(g._sum.total ?? 0),
+    }));
+    const byDay = byDayRows.map((r) => ({ date: r.date, orders: Number(r.orders), sales: Number(r.sales ?? 0) }));
+    return { orders: orderCount, sales, avgOrder: orderCount ? sales / orderCount : 0,
+      refunds: Number(refundAgg._sum.amount ?? 0), refundCount: refundAgg._count,
+      truncated: orders.length === 500,
+      rows: orders.map(o => ({ id: o.id, displayId: o.displayId, total: Number(o.total), createdAt: o.createdAt,
+        staffId: o.posSession?.cashierId ?? null,
+        paymentMethods: [...new Set(o.payments.map(pay => pay.gatewayCode))] })),
+      byStaff, byDay };
+  }
+  async terminalHeartbeat(showroomId: string, id: string, dto: TerminalHeartbeatDto) {
+    const t = await this.prisma.posTerminal.findFirst({ where: { id, showroomId } });
+    if (!t) throw new NotFoundException('Terminal not found');
+    return this.prisma.posTerminal.update({ where: { id },
+      data: { lastSeenAt: new Date(), offlineQueueCount: dto.offlineQueueCount ?? t.offlineQueueCount } });
+  }
+  /** Z report for one day: sessions, sales by payment, refunds, cash expected. */
+  async dayCloseReport(showroomId: string, date?: string) {
+    await this.mustShowroom(showroomId);
+    // Asia/Dhaka business day (audit 2026-12-09): server-local midnight
+    // is UTC midnight in production, which bucketed 00:00-05:59 Dhaka
+    // sales/refunds into the previous day's Z report.
+    const day = date ? dhakaDayRange(date).start! : startOfDhakaDay();
+    const next = new Date(day.getTime() + 86400000);
+    const range = { gte: day, lt: next };
+    const [sessions, orders, refundAgg] = await Promise.all([
+      this.prisma.posSession.findMany({ where: { showroomId, openedAt: range },
+        select: { id: true, cashierId: true, terminalId: true, status: true, openingBalance: true,
+          closingBalance: true, expectedBalance: true, openedAt: true, closedAt: true } }),
+      this.prisma.order.findMany({ where: { showroomId, createdAt: range },
+        select: { total: true, payments: { where: { status: 'PAID' }, select: { gatewayCode: true, amount: true } } } }),
+      this.prisma.refund.aggregate({ where: { status: 'completed', order: { showroomId }, createdAt: range },
+        _count: true, _sum: { amount: true } }),
+    ]);
+    const byPayment = new Map<string, number>();
+    for (const o of orders) for (const pay of o.payments)
+      byPayment.set(pay.gatewayCode, (byPayment.get(pay.gatewayCode) ?? 0) + Number(pay.amount));
+    const opening = sessions.reduce((a, s) => a + Number(s.openingBalance), 0);
+    const cash = byPayment.get('cash') ?? 0;
+    const refunds = Number(refundAgg._sum.amount ?? 0);
+    return { date: dhakaDateString(day), orders: orders.length,
+      sales: orders.reduce((a, o) => a + Number(o.total), 0),
+      byPayment: [...byPayment].map(([method, amount]) => ({ method, amount })),
+      refunds, refundCount: refundAgg._count, openingBalance: opening,
+      expectedCash: opening + cash - refunds,
+      openSessions: sessions.filter(s => s.status === 'open').length,
+      sessions: sessions.map(s => ({ ...s, openingBalance: Number(s.openingBalance),
+        closingBalance: s.closingBalance === null ? null : Number(s.closingBalance),
+        expectedBalance: s.expectedBalance === null ? null : Number(s.expectedBalance) })) };
+  }
+  /** Close every still-open session opened that day; returns the Z report. */
+  async dayClose(showroomId: string, dto: DayCloseDto) {
+    const z = await this.dayCloseReport(showroomId, dto.date);
+    const open = z.sessions.filter(s => s.status === 'open');
+    for (const s of open) {
+      const agg = await this.prisma.order.aggregate({
+        where: { posSessionId: s.id, paymentStatus: 'PAID' }, _sum: { total: true } });
+      await this.prisma.posSession.update({ where: { id: s.id }, data: {
+        status: 'closed', closedAt: new Date(),
+        expectedBalance: s.openingBalance + Number(agg._sum.total ?? 0),
+        ...(dto.closingBalance !== undefined ? { closingBalance: dto.closingBalance } : {}),
+        ...(dto.notes ? { notes: dto.notes } : {}) } });
+    }
+    return { closedSessions: open.length, z: await this.dayCloseReport(showroomId, dto.date) };
+  }
+  async overview() {
+    const start = startOfDhakaDay();
+    const [stores, showroomRows, messagingRows, phoneRows, ordersToday, terminals, openIssues] = await Promise.all([
+      this.prisma.store.findMany({ where: { kind: { not: 'NATIVE' } },
+        select: { id: true, name: true, status: true, healthState: true, autoSyncEnabled: true, lastError: true, lastSyncAt: true, createdAt: true } }),
+      // ALL showrooms, matching listShowrooms() — inactive ones count in
+      // the total (shown closed there) but never in openNow.
+      this.prisma.warehouse.findMany({ where: { type: 'showroom' },
+        select: { id: true, hours: true, isActive: true } }),
+      this.prisma.salesChannelEntity.findMany({ where: { channel: 'MESSAGING' }, select: { isActive: true } }),
+      this.prisma.salesChannelEntity.findMany({ where: { channel: 'PHONE_CALL' }, select: { isActive: true } }),
+      this.prisma.order.groupBy({ by: ['channel'], where: { createdAt: { gte: start } }, _count: true, _sum: { total: true } }),
+      this.prisma.posTerminal.findMany({ where: { isActive: true },
+        select: { id: true, name: true, showroomId: true, lastSeenAt: true, offlineQueueCount: true,
+          showroom: { select: { name: true } } } }),
+      // Deduped count — same identity as the issues list/badge. No row
+      // cap: a 500-row window silently truncated the rollup at scale
+      // (and disagreed with any uncapped surface). Only the dedupe
+      // identity columns are selected, so the full open set is cheap.
+      this.prisma.storeSyncIssue.findMany({ where: { status: 'OPEN' },
+        select: { storeId: true, code: true, message: true, productId: true, field: true, status: true },
+        orderBy: { lastSeenAt: 'desc' },
+      }).catch(() => []),
+    ]);
+    const issueMap = dedupedIssueCountsByStore(openIssues as any[]);
+    const latestRuns = stores.length && this.prisma.syncRun?.findMany
+      ? await this.prisma.syncRun.findMany({ where: { storeId: { in: stores.map((x: any) => x.id) } },
+          orderBy: { startedAt: 'desc' }, select: { storeId: true, startedAt: true, finishedAt: true },
+          take: stores.length * 14 }).catch(() => [])
+      : [];
+    const lastRunAt = new Map<string, any>();
+    for (const r of latestRuns as any[]) if (!lastRunAt.has(r.storeId)) lastRunAt.set(r.storeId, r.finishedAt ?? r.startedAt);
+    const isStaleSync = (x: any) => {
+      const last = [x.lastSyncAt, lastRunAt.get(x.id)].filter(Boolean)
+        .sort((a: any, b: any) => new Date(b).getTime() - new Date(a).getTime())[0] ?? null;
+      const cutoff = Date.now() - 24 * 60 * 60 * 1000;
+      return x.status === 'CONNECTED' && x.autoSyncEnabled !== false
+        && (last ? new Date(last).getTime() < cutoff
+          : !!x.createdAt && new Date(x.createdAt).getTime() < cutoff);
+    };
+    const onlineCutoff = Date.now() - 5 * 60000;
+    const isOnline = (x: { lastSeenAt: Date | null }) => !!x.lastSeenAt && x.lastSeenAt.getTime() >= onlineCutoff;
+    const showrooms = showroomRows.length;
+    const messaging = messagingRows.filter((e: any) => e.isActive).length;
+    const phone = phoneRows.filter((e: any) => e.isActive).length;
+    // Open now: same isOpenNowHours as listShowrooms, inactive never open.
+    const openNow = showroomRows.filter((w:any)=>w.isActive && isOpenNowHours(w.hours)).length;
+    return {
+      website: { total: stores.length, connected: stores.filter(s => s.status === 'CONNECTED').length,
+        openIssues: [...issueMap.values()].reduce((a, b) => a + b, 0),
+        problems: stores.filter(s => s.status !== 'CONNECTED' || !s.autoSyncEnabled || s.healthState === 'ERROR' || s.healthState === 'ATTENTION_REQUIRED' || (issueMap.get(s.id) ?? 0) > 0 || isStaleSync(s)).length },
+      pos: { showrooms, openNow, terminalsOnline: terminals.filter(isOnline).length, terminalsTotal: terminals.length,
+        offlineQueue: terminals.reduce((a, x) => a + x.offlineQueueCount, 0) },
+      messaging: { entities: messagingRows.length, active: messaging, paused: messagingRows.length - messaging },
+      phone: { entities: phoneRows.length, active: phone, paused: phoneRows.length - phone },
+      attention: [
+        ...stores.filter(s => s.status !== 'CONNECTED' || s.healthState === 'ERROR' || s.healthState === 'ATTENTION_REQUIRED' || !s.autoSyncEnabled || (issueMap.get(s.id) ?? 0) > 0 || isStaleSync(s))
+          .map(s => ({ kind: 'store', id: s.id, title: `${s.name} — ${(issueMap.get(s.id) ?? 0) > 0 ? `${issueMap.get(s.id)} open issue${issueMap.get(s.id) === 1 ? '' : 's'}` : s.status === 'PENDING' ? 'Pending connection' : s.status !== 'CONNECTED' ? 'Disconnected' : !s.autoSyncEnabled ? 'Sync off' : isStaleSync(s) ? 'Stale sync — needs attention' : s.healthState === 'ATTENTION_REQUIRED' ? 'Needs attention' : 'Sync error'}`,
+            detail: s.lastError ?? '', href: '/op/channels/website?view=issues' })),
+        ...terminals.filter(x => x.lastSeenAt && !isOnline(x))
+          .map(x => ({ kind: 'terminal', id: x.id, title: `${x.name} offline — ${x.showroom.name}`,
+            detail: `Last heartbeat ${x.lastSeenAt!.toLocaleString('en-GB',{timeZone:'Asia/Dhaka'})}${x.offlineQueueCount ? ` · ${x.offlineQueueCount} in offline queue` : ''}`,
+            href: '/op/channels/pos' })),
+      ],
+      ordersToday: ordersToday.map(o => ({ channel: o.channel, orders: o._count, sales: Number(o._sum.total ?? 0) })),
+    };
+  }
+}

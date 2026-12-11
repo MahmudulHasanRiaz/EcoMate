@@ -10,6 +10,7 @@ describe('PackingController', () => {
     svc = {
       getQueue: jest.fn().mockResolvedValue({ orders: [], photoCatalog: {} }),
       openOrder: jest.fn().mockResolvedValue({ orderId: 'order-1' }),
+      scanOrder: jest.fn().mockResolvedValue({ matched: false }),
       markDone: jest.fn().mockResolvedValue({ success: true }),
       markHold: jest.fn().mockResolvedValue({ success: true }),
       releaseLock: jest.fn().mockResolvedValue({ success: true }),
@@ -52,9 +53,24 @@ describe('PackingController', () => {
     });
   });
 
+  describe('scanOrder', () => {
+    it('passes the order id, code and caller userId', async () => {
+      await controller.scanOrder('order-1', { code: 'SKU-001' } as any, assistant);
+      expect(svc.scanOrder).toHaveBeenCalledWith(
+        'order-1',
+        'packer-1',
+        'SKU-001',
+      );
+    });
+  });
+
   describe('markDone', () => {
     it('passes the verification mode and caller userId', async () => {
-      await controller.markDone('order-1', 'strict_scan', assistant);
+      await controller.markDone(
+        'order-1',
+        { verificationMode: 'strict_scan' } as any,
+        assistant,
+      );
       expect(svc.markDone).toHaveBeenCalledWith(
         'order-1',
         'packer-1',
@@ -111,9 +127,29 @@ describe('PackingController', () => {
   });
 
   describe('getHistory', () => {
-    it('passes the optional packerId through', async () => {
-      await controller.getHistory('packer-1');
+    it('passes the optional packerId through for an admin', async () => {
+      await controller.getHistory('packer-1', admin);
       expect(svc.getHistory).toHaveBeenCalledWith('packer-1');
+    });
+
+    it('forces packerId to the caller for a packing assistant, ignoring the query', async () => {
+      await controller.getHistory('packer-2', assistant);
+      expect(svc.getHistory).toHaveBeenCalledWith('packer-1');
+    });
+
+    it('accepts packerId=me as self for an admin', async () => {
+      await controller.getHistory('me', admin);
+      expect(svc.getHistory).toHaveBeenCalledWith('admin-1');
+    });
+
+    it('accepts packerId=me as self for a packing assistant', async () => {
+      await controller.getHistory('me', assistant);
+      expect(svc.getHistory).toHaveBeenCalledWith('packer-1');
+    });
+
+    it('passes undefined through when no packerId is given', async () => {
+      await controller.getHistory(undefined, admin);
+      expect(svc.getHistory).toHaveBeenCalledWith(undefined);
     });
   });
 });

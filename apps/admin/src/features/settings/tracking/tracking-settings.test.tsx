@@ -4,6 +4,7 @@ import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { userEvent } from 'vitest/browser'
 import { TrackingSettings } from '@/features/settings/tracking/tracking-settings'
 import { systemSettingsApi } from '@/features/settings/storage-api'
+import { useEntitlementsStore } from '@/stores/entitlements-store'
 
 vi.mock('@/features/settings/storage-api', () => ({
   systemSettingsApi: {
@@ -61,6 +62,8 @@ async function renderSettings(settings: Record<string, string> = {}) {
 describe('TrackingSettings provider navigation', () => {
   beforeEach(() => {
     vi.clearAllMocks()
+    // Every provider tab is licence-gated now — seed an entitled tenant.
+    useEntitlementsStore.setState({ features: ['*'], loaded: true })
   })
 
   it('renders Meta, TikTok, and GA4 provider tabs with Meta selected by default', async () => {
@@ -101,6 +104,7 @@ describe('TrackingSettings provider navigation', () => {
 describe('TrackingSettings legacy fallback section', () => {
   beforeEach(() => {
     vi.clearAllMocks()
+    useEntitlementsStore.setState({ features: ['*'], loaded: true })
   })
 
   it('keeps legacy fields accessible when no destinations exist', async () => {
@@ -129,6 +133,7 @@ describe('TrackingSettings legacy fallback section', () => {
 describe('TrackingSettings Meta destination rows', () => {
   beforeEach(() => {
     vi.clearAllMocks()
+    useEntitlementsStore.setState({ features: ['*'], loaded: true })
   })
 
   it('renders a compact row per destination and expands details on Edit', async () => {
@@ -164,5 +169,47 @@ describe('TrackingSettings Meta destination rows', () => {
     const tokenInput = screen.getByPlaceholder('•••••••• (stored)')
     await expect.element(tokenInput).toBeVisible()
     await expect.element(tokenInput).toHaveValue('')
+  })
+})
+
+describe('TrackingSettings GA4 + Clarity (Boss 2026-12-09)', () => {
+  beforeEach(() => {
+    vi.clearAllMocks()
+    useEntitlementsStore.setState({ features: [], loaded: false })
+  })
+
+  it('shows Clarity tab and project id field when entitled', async () => {
+    useEntitlementsStore.setState({ features: ['*'], loaded: true })
+    const screen = await renderSettings({
+      tracking_clarity_enabled: 'true',
+      tracking_clarity_project_id: 'abc123xyz9',
+    })
+    await userEvent.click(screen.getByRole('tab', { name: /clarity/i }))
+    await expect.element(screen.getByRole('heading', { name: 'Microsoft Clarity' })).toBeVisible()
+    await expect.element(screen.getByLabelText('Project ID')).toHaveValue('abc123xyz9')
+  })
+
+  it('GA4 tab has measurement id, write-only secret, and server-events toggle', async () => {
+    useEntitlementsStore.setState({ features: ['*'], loaded: true })
+    const screen = await renderSettings({
+      tracking_ga4_enabled: 'true',
+      tracking_ga4_measurement_id: 'G-TENANT123',
+      tracking_ga4_api_secret_set: 'true',
+      tracking_ga4_server_events_enabled: 'true',
+    })
+    await userEvent.click(screen.getByRole('tab', { name: /ga4/i }))
+    await expect.element(screen.getByLabelText('Measurement ID')).toHaveValue('G-TENANT123')
+    const secret = screen.getByLabelText(/api secret/i)
+    await expect.element(secret).toHaveValue('')
+    await expect.element(screen.getByLabelText(/server-side events/i)).toBeVisible()
+  })
+
+  it('hides GA4 and Clarity tabs when the plan does not include them', async () => {
+    useEntitlementsStore.setState({ features: ['integration_meta'], loaded: true })
+    const screen = await renderSettings()
+    await expect.element(screen.getByRole('tab', { name: /meta/i })).toBeVisible()
+    await expect.element(screen.getByRole('tab', { name: /ga4/i })).not.toBeInTheDocument()
+    await expect.element(screen.getByRole('tab', { name: /clarity/i })).not.toBeInTheDocument()
+    await expect.element(screen.getByRole('tab', { name: /tiktok/i })).not.toBeInTheDocument()
   })
 })

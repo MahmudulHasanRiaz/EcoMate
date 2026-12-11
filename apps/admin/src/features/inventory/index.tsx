@@ -13,7 +13,8 @@ import { Input } from '@/components/ui/input'
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select'
 import { Card, CardContent } from '@/components/ui/card'
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table'
-import { Package, MoreHorizontal, ArrowLeftRight, Edit3, Filter, HelpCircle, AlertTriangle, Loader2, ChevronLeft, ChevronRight, ChevronDown, ChevronUp, Layers } from 'lucide-react'
+import { Package, MoreHorizontal, ArrowLeftRight, Edit3, Filter, HelpCircle, AlertTriangle, ChevronLeft, ChevronRight, ChevronDown, ChevronUp, Layers } from 'lucide-react'
+import { EcoMateLoader } from '@/assets/ecomate-loader'
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuLabel, DropdownMenuSeparator, DropdownMenuTrigger } from '@/components/ui/dropdown-menu'
 import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from '@/components/ui/tooltip'
 import { InventoryDetailDrawer } from './components/inventory-detail-drawer'
@@ -27,6 +28,7 @@ import { sanitizeSearchState } from './utils/search-param'
 import { useInventoryManagement } from './hooks/use-inventory-management'
 import { dedupePhysicalVariants } from './utils/dedupe-physical-variants'
 import { Link, useSearch, getRouteApi } from '@tanstack/react-router'
+import { useEntitlementsStore } from '@/stores/entitlements-store'
 
 // Route-scoped API (no import of the route file itself — that would cycle,
 // the route file imports this component). Gives useNavigate() this route's
@@ -94,6 +96,10 @@ export function Inventory() {
   const [page, setPage] = useState(1)
   const [perPage] = useState(20)
   const { data: imEnabled = true } = useInventoryManagement()
+  // Physical inventory is Advanced Inventory (add-on); without it the
+  // Stock page is managed-stock only (toggle + physical query hidden).
+  const hasAdvancedInventory = useEntitlementsStore((s) => s.hasFeature('admin_advanced_inventory'))
+  const physicalEnabled = imEnabled && hasAdvancedInventory
   const [viewMode, setViewMode] = useState<'MANAGED' | 'PHYSICAL'>(() =>
     routeSearch?.view === 'physical'
       ? 'PHYSICAL'
@@ -106,11 +112,11 @@ export function Inventory() {
   const [expandedRows, setExpandedRows] = useState<Record<string, boolean>>({})
 
   useEffect(() => {
-    if (!imEnabled && viewMode === 'PHYSICAL') {
+    if (!physicalEnabled && viewMode === 'PHYSICAL') {
       setViewMode('MANAGED')
       setPage(1)
     }
-  }, [imEnabled, viewMode])
+  }, [physicalEnabled, viewMode])
 
   const toggleRow = (id: string, e: React.MouseEvent) => {
     e.stopPropagation()
@@ -463,7 +469,7 @@ export function Inventory() {
               >
                 Managed Stock
               </Button>
-              {imEnabled && (
+              {physicalEnabled && (
                 <Button
                   variant={viewMode === 'PHYSICAL' ? 'secondary' : 'ghost'}
                   size='sm'
@@ -574,7 +580,7 @@ export function Inventory() {
                 {isLoading ? (
                   <TableRow>
                     <TableCell colSpan={viewMode === 'PHYSICAL' ? 8 : 7} className="text-center py-12">
-                      <Loader2 className="animate-spin h-6 w-6 mx-auto text-muted-foreground" />
+                      <EcoMateLoader size="md" className="mx-auto" />
                     </TableCell>
                   </TableRow>
                 ) : isError ? (
@@ -685,7 +691,7 @@ export function Inventory() {
                                   </Link>
                                 </DropdownMenuItem>
                                 <DropdownMenuSeparator />
-                                <DropdownMenuItem asChild><Link to="/op/inventory/transfers"><ArrowLeftRight className="mr-2 h-4 w-4" /> Transfer</Link></DropdownMenuItem>
+                                {hasAdvancedInventory && (<DropdownMenuItem asChild><Link to="/op/inventory/transfers"><ArrowLeftRight className="mr-2 h-4 w-4" /> Transfer</Link></DropdownMenuItem>)}
                               </DropdownMenuContent>
                             </DropdownMenu>
                           </div>

@@ -1,6 +1,8 @@
+import { tenantCompound } from '../tenancy/tenant-context';
 import {
   BadRequestException,
   ConflictException,
+  Inject,
   Injectable,
   HttpException,
   HttpStatus,
@@ -8,12 +10,13 @@ import {
   Logger,
   NotFoundException,
   OnModuleInit,
+  Optional,
 } from '@nestjs/common';
 import { InjectQueue } from '@nestjs/bullmq';
 import { Prisma } from '@prisma/client';
-import { Queue } from 'bullmq';
+import { Queue, type JobType } from 'bullmq';
 import { Client } from 'pg';
-import { parseExpression } from 'cron-parser';
+import { CronExpressionParser } from 'cron-parser';
 import { execFile } from 'child_process';
 import { createHash, createHmac, randomUUID, timingSafeEqual } from 'crypto';
 import { createReadStream, createWriteStream } from 'fs';
@@ -36,7 +39,9 @@ import { pipeline } from 'stream/promises';
 import { promisify } from 'util';
 import { createGzip, createGunzip } from 'zlib';
 import { CacheService } from '../cache/cache.service';
+import { schedulersEnabled } from '../common/worker-mode';
 import { MediaQueueService } from '../media/media-queue/media-queue.service';
+import { OpsAlertsService } from '../observability/ops-alerts.service';
 import { PrismaService } from '../prisma/prisma.service';
 import { StorageService } from '../storage/storage.service';
 import {
@@ -44,6 +49,8 @@ import {
   BACKUP_FORMAT_VERSION,
   BACKUP_MANIFEST_FILENAME,
   BACKUP_SQL_FILENAME,
+  AUTH_BACKUP_SQL_FILENAME,
+  PLATFORM_BACKUP_SQL_FILENAME,
   type ArchiveValidation,
   type BackupManifest,
   extractValidatedTarBackup,
@@ -176,6 +183,17 @@ function quotePgLiteral(value: string): string {
   return `'${value.replace(/'/g, "''")}'`;
 }
 
+// BullMQ 6 dropped 'paused' from JobType, but Queue.getJobs still serves
+// the paused set at runtime (bullmq 6.7.13 getJobs-1.lua handles
+// stateType "paused"; sanitizeJobTypes passes types through). Keep
+// 'paused' so lifecycle recovery still sees jobs on a paused queue.
+const QUEUED_JOB_TYPES: JobType[] = [
+  'active',
+  'waiting',
+  'delayed',
+  'paused' as JobType,
+];
+
 function safeErrorMessage(error: unknown): string {
   const message = error instanceof Error ? error.message : String(error);
   return message.slice(0, 10_000);
@@ -222,6 +240,12 @@ export class BackupService implements OnModuleInit {
     private readonly securityEventsQueue: Queue,
     @InjectQueue('security-aggregate')
     private readonly securityAggregateQueue: Queue,
+    // @Optional: older specs construct BackupService positionally with the
+    // 10 original args; alerts are a best-effort channel, never a
+    // constructor hard dependency.
+    @Optional()
+    @Inject(OpsAlertsService)
+    private readonly alerts?: OpsAlertsService,
   ) {}
 
   private maintenanceQueues(): Queue[] {
@@ -351,6 +375,15 @@ export class BackupService implements OnModuleInit {
   private async getActiveRestoreControl(
     client: Prisma.TransactionClient | PrismaService = this.prisma,
   ): Promise<{ operationId: string; phase: RestoreControlPhase } | null> {
+    // The journal table is created by migration 0003. On a database where
+    // that migration has not run yet there cannot be an active restore
+    // (restores INSERT into this table first), so a missing table means
+    // "no active restore" — not a backup failure. Same to_regclass guard
+    // as main.ts and media-queue.service.ts use for this table.
+    const exists = await client.$queryRaw<Array<{ exists: boolean }>>(
+      Prisma.sql`SELECT to_regclass('ecomate_control.backup_restore_operation') IS NOT NULL AS "exists"`,
+    );
+    if (!exists[0]?.exists) return null;
     const rows = await client.$queryRaw<
       Array<{ operationId: string; phase: RestoreControlPhase }>
     >(
@@ -697,7 +730,7 @@ export class BackupService implements OnModuleInit {
       jobId: `restore-${data.backupId}-${randomUUID()}`,
       attempts: 1,
       removeOnComplete: 100,
-      removeOnFail: 100,
+      removeOnFail: 1000,
     });
   }
 
@@ -708,7 +741,7 @@ export class BackupService implements OnModuleInit {
   }
 
   private async runQueuedRestoreOwned(data: QueuedRestoreData): Promise<void> {
-    const current = await this.prisma.backupJob.findUnique({
+    const current = await this.prisma.backupJob.findFirst({
       where: { id: data.backupId },
       select: { status: true, errorMessage: true },
     });
@@ -745,7 +778,7 @@ export class BackupService implements OnModuleInit {
   private async migrateLegacyBackupOwned(
     data: LegacyBackupMigrationData,
   ): Promise<void> {
-    const record = await this.prisma.backupJob.findUnique({
+    const record = await this.prisma.backupJob.findFirst({
       where: { id: data.backupId },
     });
     if (!record) return;
@@ -850,7 +883,7 @@ export class BackupService implements OnModuleInit {
       await this.deleteLegacyArtifactEverywhere(data.legacyKey);
     } catch (error) {
       const current = await this.prisma.backupJob
-        .findUnique({ where: { id: record.id } })
+        .findFirst({ where: { id: record.id } })
         .catch(() => null);
       await this.prisma.backupJob
         .update({
@@ -903,14 +936,14 @@ export class BackupService implements OnModuleInit {
     backupId: string,
     options: { allowDuringRestore?: boolean } = {},
   ): Promise<void> {
-    const record = await this.prisma.backupJob.findUnique({
+    const record = await this.prisma.backupJob.findFirst({
       where: { id: backupId },
     });
     if (!record) throw new Error(`BackupJob ${backupId} not found`);
     if (record.status === 'completed' && record.fileKey) return;
 
     const admission = await this.withLifecycleLock(async (tx) => {
-      const current = await tx.backupJob.findUnique({
+      const current = await tx.backupJob.findFirst({
         where: { id: backupId },
         select: { status: true, fileKey: true },
       });
@@ -993,6 +1026,21 @@ export class BackupService implements OnModuleInit {
       await rm(workDir, { recursive: true, force: true });
       await mkdir(workDir, { recursive: true });
       const { dumpPath, dumpSize } = await this.createDbDump(workDir);
+      // Phase 8 Stage 2 item 22: db_files backups also carry the platform
+      // database (tenants, plans, subscriptions, invoices). db_only stays
+      // tenant-only — a bare .sql.gz has no manifest and no room for a
+      // second dump, and its consumers expect exactly one database.
+      const platformDump =
+        record.scope === 'db_files'
+          ? await this.createPlatformDbDump(workDir)
+          : null;
+      // Batch2: db_files backups also carry the central auth database
+      // (ecomate_auth) as auth.sql — tenants without their logins /
+      // organizations / MFA rows are not a usable restore.
+      const authDump =
+        record.scope === 'db_files'
+          ? await this.createAuthDbDump(workDir)
+          : null;
       let finalPath: string;
       let finalName: string;
       let filesSize: bigint | null = null;
@@ -1012,7 +1060,10 @@ export class BackupService implements OnModuleInit {
         const storageConfig = await this.storage.getConfig();
         await this.assertWorkingSpace(
           workDir,
-          content.filesSize * 2n + dumpSize * 3n,
+          content.filesSize * 2n +
+            dumpSize * 3n +
+            (platformDump?.dumpSize ?? 0n) * 3n +
+            (authDump?.dumpSize ?? 0n) * 3n,
           'Full backup',
         );
 
@@ -1028,6 +1079,12 @@ export class BackupService implements OnModuleInit {
             path ? `uploads/${path}` : 'uploads',
           ),
           excludedPaths: ['uploads/backups'],
+          platformDumpIncluded: platformDump !== null,
+          platformDbDumpSize: platformDump
+            ? Number(platformDump.dumpSize)
+            : null,
+          authDumpIncluded: authDump !== null,
+          authDbDumpSize: authDump ? Number(authDump.dumpSize) : null,
         };
         await writeFile(
           join(workDir, BACKUP_MANIFEST_FILENAME),
@@ -1087,7 +1144,7 @@ export class BackupService implements OnModuleInit {
       this.logger.error(`Backup ${backupId} failed: ${message}`);
       if (publishedStorageKey) {
         const current = await this.prisma.backupJob
-          .findUnique({
+          .findFirst({
             where: { id: backupId },
             select: { fileKey: true },
           })
@@ -1139,6 +1196,17 @@ export class BackupService implements OnModuleInit {
           },
         })
         .catch(() => {});
+      // Phase 8 Stage 2 item 20: a failed backup used to be a lone log
+      // line. Alert ops (throttled per kind); sendAlert never throws.
+      await this.alerts?.sendAlert({
+        kind: 'backup-failure',
+        subject: `Backup ${backupId} failed (${record.scope})`,
+        text:
+          `Backup ${backupId} (scope ${record.scope}, type ${record.type}) ` +
+          `failed: ${safeErrorMessage(pipelineFailure)}\n\n` +
+          `The next scheduled backup will retry on its normal schedule; ` +
+          `check the backend logs and the backup queue before then.`,
+      });
       // BullMQ retries only when the worker receives a rejection.
       throw pipelineFailure;
     }
@@ -1163,10 +1231,134 @@ export class BackupService implements OnModuleInit {
     }
   }
 
+  /**
+   * Phase 8 Stage 2 item 22: dump the platform database (tenants, plans,
+   * subscriptions, invoices) into platform.sql. Returns null — with a
+   * warning, not a failure — when PLATFORM_DATABASE_URL is unset (e.g. a
+   * legacy single-tenant deployment that has no platform DB yet); the
+   * manifest records the absence so a restore never guesses.
+   */
+  private async createPlatformDbDump(
+    workDir: string,
+  ): Promise<{ dumpPath: string; dumpSize: bigint } | null> {
+    const platformUrl = process.env.PLATFORM_DATABASE_URL;
+    if (!platformUrl) {
+      this.logger.warn(
+        'PLATFORM_DATABASE_URL is not configured; this backup will not contain the platform database',
+      );
+      return null;
+    }
+    // No Prisma client for the platform DB exists in the backend, so there
+    // is no row-size estimate to scale from — the 256MB minimum floor from
+    // the tenant path applies, plus the pipeline's dumpSize*3 check.
+    await this.assertWorkingSpace(
+      workDir,
+      positiveBigInt(process.env.BACKUP_MIN_DUMP_FREE_BYTES, 256n * 1024n * 1024n),
+      'Platform database dump',
+    );
+    return this.dumpDatabase(
+      platformUrl,
+      workDir,
+      PLATFORM_BACKUP_SQL_FILENAME,
+      'platform',
+    );
+  }
+
+  /**
+   * Batch2: dump the central auth database (ecomate_auth) into
+   * auth.sql via AUTH_DATABASE_URL. Returns null — with a warning,
+   * not a failure — when AUTH_DATABASE_URL is unset (legacy
+   * single-tenant deployment); the manifest records the absence.
+   */
+  private async createAuthDbDump(
+    workDir: string,
+  ): Promise<{ dumpPath: string; dumpSize: bigint } | null> {
+    const authUrl = process.env.AUTH_DATABASE_URL;
+    if (!authUrl) {
+      this.logger.warn(
+        'AUTH_DATABASE_URL is not configured; this backup will not contain the central auth database (ecomate_auth)',
+      );
+      return null;
+    }
+    await this.assertWorkingSpace(
+      workDir,
+      positiveBigInt(process.env.BACKUP_MIN_DUMP_FREE_BYTES, 256n * 1024n * 1024n),
+      'Auth database dump',
+    );
+    return this.dumpDatabase(
+      authUrl,
+      workDir,
+      AUTH_BACKUP_SQL_FILENAME,
+      'auth',
+    );
+  }
+
+  /**
+   * Shared pg_dump driver for both databases: plain format, --clean
+   * --if-exists, public schema only, no owners/ACLs (same flags the tenant
+   * dump has always used). The platform DB has no ecomate_control schema,
+   * so --exclude-schema is harmless there.
+   */
+  private async dumpDatabase(
+    dbUrl: string,
+    workDir: string,
+    filename: string,
+    label: string,
+  ): Promise<{ dumpPath: string; dumpSize: bigint }> {
+    const dumpPath = join(workDir, filename);
+    const parsed = parseDbUrl(dbUrl);
+    // NOTE: no --schema=public here, deliberately. pg_dump SKIPS the
+    // CREATE EXTENSION statements when --schema is given (verified live
+    // 2026-11-17: with --schema=public the dump has zero CREATE EXTENSION
+    // lines; without it, pg_trgm is emitted). The restore drops the public
+    // schema CASCADE — which drops pg_trgm — then replays this dump, so a
+    // dump without CREATE EXTENSION fails at the first trigram index with
+    // 'operator class "public.gin_trgm_ops" does not exist'. Dumping every
+    // schema except ecomate_control keeps the dump self-contained: the
+    // restore control journal must never be resurrected from a backup.
+    const args = [
+      '--format=plain',
+      '--no-owner',
+      '--no-acl',
+      '--clean',
+      '--if-exists',
+      '--exclude-schema=ecomate_control',
+      '--host',
+      parsed.host,
+      '--port',
+      parsed.port,
+      '--username',
+      parsed.user,
+      '--dbname',
+      parsed.database,
+      '--file',
+      dumpPath,
+    ];
+
+    const { stderr } = await execFileAsync('pg_dump', args, {
+      env: postgresEnv(parsed),
+      timeout: this.dbDumpTimeout,
+      maxBuffer: 8 * 1024 * 1024,
+    });
+    if (stderr && !stderr.includes('deprecated')) {
+      this.logger.warn(`pg_dump (${label}) warning: ${stderr.slice(0, 4000)}`);
+    }
+
+    const dumpStat = await stat(dumpPath);
+    if (dumpStat.size === 0) {
+      throw new Error(`pg_dump (${label}) produced an empty file`);
+    }
+    if (BigInt(dumpStat.size) > this.maxRestoreBytes) {
+      throw new Error(
+        `Database dump (${label}) exceeds the configured restore limit of ${this.maxRestoreBytes.toString()} bytes`,
+      );
+    }
+    return { dumpPath, dumpSize: BigInt(dumpStat.size) };
+  }
+
   private async createDbDump(
     workDir: string,
   ): Promise<{ dumpPath: string; dumpSize: bigint }> {
-    const dumpPath = join(workDir, BACKUP_SQL_FILENAME);
     const dbUrl = process.env.DATABASE_URL;
     if (!dbUrl) {
       throw new InternalServerErrorException('DATABASE_URL not configured');
@@ -1201,44 +1393,7 @@ export class BackupService implements OnModuleInit {
       'Database dump',
     );
 
-    const parsed = parseDbUrl(dbUrl);
-    const args = [
-      '--format=plain',
-      '--no-owner',
-      '--no-acl',
-      '--clean',
-      '--if-exists',
-      '--schema=public',
-      '--exclude-schema=ecomate_control',
-      '--host',
-      parsed.host,
-      '--port',
-      parsed.port,
-      '--username',
-      parsed.user,
-      '--dbname',
-      parsed.database,
-      '--file',
-      dumpPath,
-    ];
-
-    const { stderr } = await execFileAsync('pg_dump', args, {
-      env: postgresEnv(parsed),
-      timeout: this.dbDumpTimeout,
-      maxBuffer: 8 * 1024 * 1024,
-    });
-    if (stderr && !stderr.includes('deprecated')) {
-      this.logger.warn(`pg_dump warning: ${stderr.slice(0, 4000)}`);
-    }
-
-    const dumpStat = await stat(dumpPath);
-    if (dumpStat.size === 0) throw new Error('pg_dump produced an empty file');
-    if (BigInt(dumpStat.size) > this.maxRestoreBytes) {
-      throw new Error(
-        `Database dump exceeds the configured restore limit of ${this.maxRestoreBytes.toString()} bytes`,
-      );
-    }
-    return { dumpPath, dumpSize: BigInt(dumpStat.size) };
+    return this.dumpDatabase(dbUrl, workDir, BACKUP_SQL_FILENAME, 'tenant');
   }
 
   private async createTarArchive(
@@ -1273,6 +1428,21 @@ export class BackupService implements OnModuleInit {
       BACKUP_SQL_FILENAME,
       BACKUP_MANIFEST_FILENAME,
     ];
+    // Phase 8 item 22: platform.sql rides in the same archive when the
+    // pipeline produced it (db_files with PLATFORM_DATABASE_URL set).
+    try {
+      await stat(join(workDir, PLATFORM_BACKUP_SQL_FILENAME));
+      args.push(PLATFORM_BACKUP_SQL_FILENAME);
+    } catch (error: any) {
+      if (error?.code !== 'ENOENT') throw error;
+    }
+    // Batch2: auth.sql rides in the same archive when produced.
+    try {
+      await stat(join(workDir, AUTH_BACKUP_SQL_FILENAME));
+      args.push(AUTH_BACKUP_SQL_FILENAME);
+    } catch (error: any) {
+      if (error?.code !== 'ENOENT') throw error;
+    }
     if (contentPaths.length > 0) {
       const uploadRoot = join(process.cwd(), 'uploads');
       await symlink(await realpath(uploadRoot), join(workDir, 'uploads'));
@@ -1419,7 +1589,7 @@ export class BackupService implements OnModuleInit {
     manual = false,
   ): Promise<boolean> {
     const reservation = await this.withLifecycleLock(async (tx) => {
-      const job = await tx.backupJob.findUnique({ where: { id } });
+      const job = await tx.backupJob.findFirst({ where: { id } });
       if (!job) return null;
       if (job.locked) {
         if (manual) {
@@ -1511,7 +1681,7 @@ export class BackupService implements OnModuleInit {
   }
 
   async getBackup(id: string) {
-    const job = await this.prisma.backupJob.findUnique({ where: { id } });
+    const job = await this.prisma.backupJob.findFirst({ where: { id } });
     if (!job) throw new NotFoundException('Backup not found');
     return job;
   }
@@ -2240,7 +2410,7 @@ export class BackupService implements OnModuleInit {
 
     const safety = await this.createBackupJob('db_files', 'safety');
     await this.runBackupPipeline(safety.id, { allowDuringRestore: true });
-    return this.prisma.backupJob.findUnique({ where: { id: safety.id } });
+    return this.prisma.backupJob.findFirst({ where: { id: safety.id } });
   }
 
   private async runRestorePipeline(
@@ -2263,7 +2433,7 @@ export class BackupService implements OnModuleInit {
     let postRestoreReady = false;
     const sourceSnapshot =
       options.sourceSnapshot ||
-      (await this.prisma.backupJob.findUnique({ where: { id: backupId } }));
+      (await this.prisma.backupJob.findFirst({ where: { id: backupId } }));
     if (!sourceSnapshot) throw new Error('Restore source record not found');
 
     try {
@@ -2400,6 +2570,63 @@ export class BackupService implements OnModuleInit {
       }
 
       try {
+        // Phase 8 Stage 2 item 22: platform FIRST. If the platform replay
+        // fails, the tenant database is still untouched and the prepared
+        // content rolls back with it (the catch below). A platform dump
+        // with no PLATFORM_DATABASE_URL is a configuration error and fails
+        // loudly here rather than silently restoring half a system.
+        // Uploaded archives are SKIPPED deliberately: platform.sql there is
+        // untrusted SQL and the platform DB has no sandbox-role story (the
+        // tenant path's sandbox relies on a superuser tenant URL). An
+        // operator restoring an uploaded archive replays platform.sql
+        // manually — see the DB-restore runbook.
+        if (extractRoot && sourceSnapshot.type !== 'uploaded') {
+          // Secondary databases first (platform, then central auth):
+          // a failure aborts before the tenant database is touched.
+          // A dump present with its URL unset is a configuration error
+          // and fails loudly rather than restoring half a system.
+          for (const secondary of [
+            {
+              filename: PLATFORM_BACKUP_SQL_FILENAME,
+              label: 'Platform',
+              restore: (path: string) =>
+                this.restorePlatformDatabase(path, backupId),
+            },
+            {
+              filename: AUTH_BACKUP_SQL_FILENAME,
+              label: 'Auth',
+              restore: (path: string) =>
+                this.restoreAuthDatabase(path, backupId),
+            },
+          ]) {
+            const sqlPath = join(extractRoot, secondary.filename);
+            try {
+              const sqlStat = await stat(sqlPath);
+              if (sqlStat.size === 0) {
+                throw new Error(`${secondary.label} SQL dump is empty`);
+              }
+              await secondary.restore(sqlPath);
+            } catch (error: any) {
+              if (error?.code !== 'ENOENT') throw error;
+              // No such dump in this archive (older or db_only
+              // lineage): restore without it, as before.
+            }
+          }
+        } else if (extractRoot && sourceSnapshot.type === 'uploaded') {
+          for (const filename of [
+            PLATFORM_BACKUP_SQL_FILENAME,
+            AUTH_BACKUP_SQL_FILENAME,
+          ]) {
+            try {
+              await stat(join(extractRoot, filename));
+              this.logger.warn(
+                `Uploaded archive contains ${filename}, but secondary-database restores from uploaded archives are skipped (untrusted SQL). Replay ${filename} manually if that database also needs restoring.`,
+              );
+            } catch (error: any) {
+              if (error?.code !== 'ENOENT') throw error;
+            }
+          }
+        }
         await this.restoreDatabase(
           sqlDumpPath,
           backupId,
@@ -2689,6 +2916,202 @@ export class BackupService implements OnModuleInit {
         );
       });
     }
+
+    // The replay above dropped the public schema CASCADE (destroying every
+    // grant) and the dump carries no GRANTs (--no-acl), so the tenant app
+    // role must be re-granted before any post-restore bookkeeping runs.
+    await this.regrantTenantAppRole();
+  }
+
+  /**
+   * Phase 8 Stage 2 item 23: re-apply the tenant app role's grants after a
+   * restore. Without this, the non-superuser tenant role (TENANT_DATABASE_URL)
+   * cannot read or write anything after a restore — the pipeline's own
+   * post-restore bookkeeping dies with 'permission denied for schema public'
+   * (42501), the failure cannot even be persisted (the upsert uses the same
+   * role), and the app stays broken until an operator re-grants by hand.
+   * Found live 2026-11-17 during the Phase 8 restore drill. Mirrors the
+   * grants in test-env-setup.sh (and the production deploy): schema USAGE,
+   * DML on all tables, USAGE/SELECT on all sequences, EXECUTE on all
+   * functions, plus the restore-control journal. No-op when
+   * TENANT_DATABASE_URL is unset, uses the same role as DATABASE_URL, or
+   * points at a different database. A failure here is fatal to the restore
+   * on purpose: a restored database the app cannot use is not a restore.
+   */
+  private async regrantTenantAppRole(): Promise<void> {
+    const tenantUrl = process.env.TENANT_DATABASE_URL;
+    const dbUrl = process.env.DATABASE_URL;
+    if (!tenantUrl || !dbUrl) return;
+    const tenant = parseDbUrl(tenantUrl);
+    const control = parseDbUrl(dbUrl);
+    if (!tenant.user || tenant.user === control.user) return;
+    if (
+      tenant.database !== control.database ||
+      tenant.host !== control.host ||
+      tenant.port !== control.port
+    ) {
+      return;
+    }
+    const role = quotePgIdentifier(tenant.user);
+    const grants = [
+      `GRANT USAGE ON SCHEMA public TO ${role}`,
+      `GRANT SELECT, INSERT, UPDATE, DELETE ON ALL TABLES IN SCHEMA public TO ${role}`,
+      `GRANT USAGE, SELECT ON ALL SEQUENCES IN SCHEMA public TO ${role}`,
+      `GRANT EXECUTE ON ALL FUNCTIONS IN SCHEMA public TO ${role}`,
+      `GRANT USAGE ON SCHEMA ${quotePgIdentifier(RESTORE_CONTROL_SCHEMA)} TO ${role}`,
+      `GRANT SELECT, INSERT, UPDATE, DELETE ON TABLE ${quotePgIdentifier(RESTORE_CONTROL_SCHEMA)}.${quotePgIdentifier(RESTORE_CONTROL_TABLE)} TO ${role}`,
+    ].join('; ');
+    const { stderr } = await execFileAsync(
+      'psql',
+      [
+        '--no-psqlrc',
+        '--quiet',
+        '--set=ON_ERROR_STOP=1',
+        '--host',
+        control.host,
+        '--port',
+        control.port,
+        '--username',
+        control.user,
+        '--dbname',
+        control.database,
+        '--command',
+        grants,
+      ],
+      {
+        env: postgresEnv(control),
+        timeout: 30_000,
+        maxBuffer: 8 * 1024 * 1024,
+      },
+    );
+    if (stderr && !stderr.includes('deprecated')) {
+      this.logger.warn(`psql re-grant warning: ${stderr.slice(0, 4000)}`);
+    }
+    this.logger.log(
+      `Re-applied tenant app role grants for ${tenant.user} after restore`,
+    );
+  }
+
+  /**
+   * Phase 8 Stage 2 item 22: replay the platform.sql dump into
+   * PLATFORM_DATABASE_URL. Mirrors restoreDatabase's shape (terminate other
+   * sessions, single psql transaction, DROP/CREATE public first) but has no
+   * ecomate_control journal — the platform DB carries no control schema, and
+   * the tenant restore's control row already gates re-entry for the whole
+   * restore operation. Runs BEFORE the tenant replay so a platform failure
+   * aborts before the tenant database is touched.
+   */
+  private async restorePlatformDatabase(
+    platformSqlPath: string,
+    operationId: string,
+  ): Promise<void> {
+    return this.restoreSecondaryDatabase(
+      platformSqlPath,
+      operationId,
+      'platform',
+      'PLATFORM_DATABASE_URL',
+    );
+  }
+
+  /** Batch2: replay auth.sql into AUTH_DATABASE_URL (ecomate_auth). */
+  private async restoreAuthDatabase(
+    authSqlPath: string,
+    operationId: string,
+  ): Promise<void> {
+    return this.restoreSecondaryDatabase(
+      authSqlPath,
+      operationId,
+      'auth',
+      'AUTH_DATABASE_URL',
+    );
+  }
+
+  private async restoreSecondaryDatabase(
+    platformSqlPath: string,
+    operationId: string,
+    label: string,
+    urlEnvName: string,
+  ): Promise<void> {
+    const platformUrl = process.env[urlEnvName];
+    if (!platformUrl) {
+      throw new Error(
+        `${urlEnvName} is not configured; cannot restore the ${label} database from this backup`,
+      );
+    }
+    const parsed = parseDbUrl(platformUrl);
+    const escapedDatabase = parsed.database.replace(/'/g, "''");
+
+    try {
+      const { stdout } = await execFileAsync(
+        'psql',
+        [
+          '--no-psqlrc',
+          '--quiet',
+          '--tuples-only',
+          '--no-align',
+          '--host',
+          parsed.host,
+          '--port',
+          parsed.port,
+          '--username',
+          parsed.user,
+          '--dbname',
+          parsed.database,
+          '--command',
+          `SELECT COALESCE(bool_and(pg_terminate_backend(pid)), true) FROM pg_stat_activity WHERE datname='${escapedDatabase}' AND pid <> pg_backend_pid() AND application_name NOT LIKE 'ecomate-backup-%'`,
+        ],
+        {
+          env: postgresEnv(parsed),
+          timeout: 30_000,
+          maxBuffer: 8 * 1024 * 1024,
+        },
+      );
+      if (stdout.trim() !== 't') {
+        throw new Error('PostgreSQL refused to terminate one or more sessions');
+      }
+    } catch (error) {
+      throw new Error(
+        `Could not establish an exclusive ${label} restore window: ${safeErrorMessage(error)}`,
+      );
+    }
+
+    const resetPublicSchema =
+      'DROP SCHEMA IF EXISTS public CASCADE; ' +
+      'CREATE SCHEMA public AUTHORIZATION CURRENT_USER;';
+    const { stderr } = await execFileAsync(
+      'psql',
+      [
+        '--no-psqlrc',
+        '--quiet',
+        '--set=ON_ERROR_STOP=1',
+        '--single-transaction',
+        '--host',
+        parsed.host,
+        '--port',
+        parsed.port,
+        '--username',
+        parsed.user,
+        '--dbname',
+        parsed.database,
+        '--command',
+        resetPublicSchema,
+        '--file',
+        platformSqlPath,
+      ],
+      {
+        env: postgresEnv(parsed),
+        timeout: this.restoreTimeout,
+        maxBuffer: 16 * 1024 * 1024,
+      },
+    );
+    if (stderr && !stderr.includes('deprecated')) {
+      this.logger.warn(
+        `psql ${label} restore warning: ${stderr.slice(0, 4000)}`,
+      );
+    }
+    this.logger.log(
+      `${label} database restored from backup ${operationId}`,
+    );
   }
 
   private pgClient(parsed: ParsedDbUrl, applicationName: string): Client {
@@ -2992,6 +3415,16 @@ export class BackupService implements OnModuleInit {
         `Could not persist restore failure: ${safeErrorMessage(persistError)}`,
       );
     });
+    // Phase 8 Stage 2 item 20: a failed restore is an operator emergency,
+    // not a log line. sendAlert never throws.
+    await this.alerts?.sendAlert({
+      kind: 'restore-failure',
+      subject: `Restore of backup ${snapshot.id} failed`,
+      text:
+        `${message}\n\n` +
+        `The backup source was ${preserveSource ? 'preserved' : 'marked failed'}. ` +
+        `Check the backend logs and the restore control row before retrying.`,
+    });
   }
 
   private localStorageKey(
@@ -3002,7 +3435,11 @@ export class BackupService implements OnModuleInit {
     let key = '';
     if (url) {
       if (this.isUrlUnderBase(url, r2PublicBase)) return null;
-      if (url.startsWith('/uploads/')) {
+      // New stable delivery URL: the storage key is the `key` param.
+      const deliveryKey = this.deliveryKey(url);
+      if (deliveryKey) {
+        key = deliveryKey;
+      } else if (url.startsWith('/uploads/')) {
         key = url.slice('/uploads/'.length);
       } else {
         try {
@@ -3032,6 +3469,8 @@ export class BackupService implements OnModuleInit {
     r2PublicBase?: string | null,
   ): string | null {
     if (this.isUrlUnderBase(url, r2PublicBase)) return null;
+    const deliveryKey = this.deliveryKey(url);
+    if (deliveryKey) return deliveryKey;
     if (url.startsWith('/uploads/')) return url.slice('/uploads/'.length);
     try {
       const pathname = new URL(url).pathname;
@@ -3041,6 +3480,25 @@ export class BackupService implements OnModuleInit {
     } catch {
       return null;
     }
+  }
+
+  /**
+   * Storage key carried by a stable delivery URL (`/api/files?key=…`,
+   * signed or not). Null for every other URL shape.
+   */
+  private deliveryKey(url: string): string | null {
+    try {
+      const parsed = new URL(url, 'http://localhost');
+      if (
+        parsed.pathname === '/api/files' ||
+        parsed.pathname.endsWith('/api/files')
+      ) {
+        return parsed.searchParams.get('key');
+      }
+    } catch {
+      /* not a URL */
+    }
+    return null;
   }
 
   private isUrlUnderBase(value: string, base?: string | null): boolean {
@@ -3280,7 +3738,7 @@ export class BackupService implements OnModuleInit {
 
   async toggleLock(id: string, locked: boolean): Promise<void> {
     await this.withLifecycleLock(async (tx) => {
-      const job = await tx.backupJob.findUnique({ where: { id } });
+      const job = await tx.backupJob.findFirst({ where: { id } });
       if (!job) throw new NotFoundException('Backup not found');
       if (
         ['pending', 'running', 'restoring', 'deleting'].includes(job.status)
@@ -3301,7 +3759,7 @@ export class BackupService implements OnModuleInit {
   }
 
   async getSetting(key: string, defaultValue?: string): Promise<string | null> {
-    const row = await this.prisma.systemSetting.findUnique({ where: { key } });
+    const row = await this.prisma.systemSetting.findFirst({ where: { key } });
     return row?.value ?? defaultValue ?? null;
   }
 
@@ -3364,7 +3822,7 @@ export class BackupService implements OnModuleInit {
     for (const [key, value] of Object.entries(normalizedBody)) {
       if (!key.startsWith('backup_')) continue;
       await this.prisma.systemSetting.upsert({
-        where: { key },
+        where: { tenantId_key: tenantCompound({  key  }) },
         create: { key, value: String(value) },
         update: { value: String(value) },
       });
@@ -3380,19 +3838,23 @@ export class BackupService implements OnModuleInit {
 
   private validateBackupScheduleCron(cron: string): void {
     try {
-      parseExpression(cron, { currentDate: new Date() });
+      CronExpressionParser.parse(cron, { currentDate: new Date() });
     } catch {
       throw new BadRequestException('Invalid backup schedule cron expression');
     }
   }
 
   private async reregisterRepeatableJob(): Promise<void> {
-    const enabled = await this.getSetting('backup_schedule_enabled', 'false');
+    // Phase 8 Stage 2 item 22: scheduled backups are ON by default with
+    // db_files scope (was OFF / db_only). Tenants that explicitly set
+    // backup_schedule_enabled=false or backup_default_scope=db_only keep
+    // their choice — these are only the defaults when no setting exists.
+    const enabled = await this.getSetting('backup_schedule_enabled', 'true');
     if (enabled !== 'true') {
-      const repeats = await this.backupQueue.getRepeatableJobs();
-      for (const repeat of repeats) {
-        if (repeat.name === 'scheduled-backup') {
-          await this.backupQueue.removeRepeatableByKey(repeat.key);
+      const schedulers = await this.backupQueue.getJobSchedulers();
+      for (const scheduler of schedulers) {
+        if (scheduler.name === 'scheduled-backup') {
+          await this.backupQueue.removeJobScheduler(scheduler.key);
         }
       }
       return;
@@ -3404,7 +3866,7 @@ export class BackupService implements OnModuleInit {
     this.validateBackupScheduleCron(cron);
     const configuredScope = await this.getSetting(
       'backup_default_scope',
-      'db_only',
+      'db_files',
     );
     const scope: 'db_only' | 'db_files' =
       configuredScope === 'db_files' ? 'db_files' : 'db_only';
@@ -3413,25 +3875,31 @@ export class BackupService implements OnModuleInit {
       .digest('hex')
       .slice(0, 20)}`;
 
-    // Publish the validated replacement first. If Redis rejects the add, the
-    // previous healthy schedule remains registered. Cron is interpreted in
-    // Asia/Dhaka — the backup schedule setting is expressed in business time.
-    const scheduled = await this.backupQueue.add(
-      'scheduled-backup',
-      { scope, type: 'scheduled' },
+    // Publish the validated replacement first. If Redis rejects the upsert,
+    // the previous healthy schedule remains registered. Cron is interpreted
+    // in Asia/Dhaka — the backup schedule setting is expressed in business
+    // time. BullMQ 6 Job Scheduler: the scheduler id is the scheduleKey
+    // (one scheduler per cron+scope), so upserting replaces the pending run
+    // for the current settings in place.
+    await this.backupQueue.upsertJobScheduler(
+      scheduleKey,
+      { pattern: cron, tz: 'Asia/Dhaka' },
       {
-        repeat: { pattern: cron, key: scheduleKey, tz: 'Asia/Dhaka' },
-        attempts: 3,
-        backoff: { type: 'exponential', delay: 2000 },
+        name: 'scheduled-backup',
+        data: { scope, type: 'scheduled' },
+        opts: {
+          attempts: 3,
+          backoff: { type: 'exponential', delay: 2000 },
+        },
       },
     );
-    const repeats = await this.backupQueue.getRepeatableJobs();
-    for (const repeat of repeats) {
+    const schedulers = await this.backupQueue.getJobSchedulers();
+    for (const scheduler of schedulers) {
       if (
-        repeat.name === 'scheduled-backup' &&
-        repeat.key !== scheduled.repeatJobKey
+        scheduler.name === 'scheduled-backup' &&
+        scheduler.key !== scheduleKey
       ) {
-        await this.backupQueue.removeRepeatableByKey(repeat.key);
+        await this.backupQueue.removeJobScheduler(scheduler.key);
       }
     }
   }
@@ -3439,12 +3907,7 @@ export class BackupService implements OnModuleInit {
   async reconcileLifecycleJobs(): Promise<void> {
     let queuedJobs;
     try {
-      queuedJobs = await this.backupQueue.getJobs([
-        'active',
-        'waiting',
-        'delayed',
-        'paused',
-      ]);
+      queuedJobs = await this.backupQueue.getJobs(QUEUED_JOB_TYPES);
     } catch (error) {
       this.logger.warn(
         `Could not inspect backup queue for lifecycle recovery: ${safeErrorMessage(error)}`,
@@ -3491,17 +3954,12 @@ export class BackupService implements OnModuleInit {
 
       await this.withLifecycleLock(async (tx) => {
         const freshQueueOwner = (
-          await this.backupQueue.getJobs([
-            'active',
-            'waiting',
-            'delayed',
-            'paused',
-          ])
+          await this.backupQueue.getJobs(QUEUED_JOB_TYPES)
         ).some(
           (job) => (job.data as { backupId?: string }).backupId === record.id,
         );
         if (freshQueueOwner) return;
-        const current = await tx.backupJob.findUnique({
+        const current = await tx.backupJob.findFirst({
           where: { id: record.id },
         });
         if (
@@ -3560,12 +4018,7 @@ export class BackupService implements OnModuleInit {
 
     for (const operationId of interruptedOperationIds) {
       await this.withOperationFence('restore', async () => {
-        const freshJobs = await this.backupQueue.getJobs([
-          'active',
-          'waiting',
-          'delayed',
-          'paused',
-        ]);
+        const freshJobs = await this.backupQueue.getJobs(QUEUED_JOB_TYPES);
         const queueOwner = freshJobs.some((job) => {
           const data = job.data as Partial<QueuedRestoreData>;
           return data.operation === 'restore' && data.backupId === operationId;
@@ -3616,12 +4069,7 @@ export class BackupService implements OnModuleInit {
 
     await this.withLifecycleLock(
       async (tx) => {
-        const freshJobs = await this.backupQueue.getJobs([
-          'active',
-          'waiting',
-          'delayed',
-          'paused',
-        ]);
+        const freshJobs = await this.backupQueue.getJobs(QUEUED_JOB_TYPES);
         const freshRestoreIds = new Set(
           freshJobs
             .map((job) => job.data as Partial<QueuedRestoreData>)
@@ -3685,7 +4133,7 @@ export class BackupService implements OnModuleInit {
           attempts: 100,
           backoff: { type: 'fixed', delay: 60_000 },
           removeOnComplete: true,
-          removeOnFail: true,
+          removeOnFail: 1000,
         },
       );
     }
@@ -3698,16 +4146,27 @@ export class BackupService implements OnModuleInit {
   }
 
   async onModuleInit(): Promise<void> {
+    // Worker split (WORKER_MODE): scheduler registration + boot-time
+    // enqueueing are scheduler work — the api process owns them. In
+    // `worker` mode this process only consumes jobs.
+    if (!schedulersEnabled()) {
+      this.logger.log(
+        'Backup schedulers skipped (WORKER_MODE=worker — api owns scheduling)',
+      );
+      return;
+    }
     await this.reconcileLifecycleJobs();
-    await this.backupQueue.add(
-      'lifecycle-recovery',
-      { operation: 'reconcile' },
+    // BullMQ 6 Job Scheduler (repeat removed in v6): the scheduler id is
+    // the stable identity — upserting is idempotent, replacing the old
+    // jobId-based dedup. Schedulers cannot set a custom jobId; each run
+    // gets `repeat:<scheduler id>:<timestamp>`.
+    await this.backupQueue.upsertJobScheduler(
+      'backup-lifecycle-recovery',
+      { every: 60_000 },
       {
-        repeat: { every: 60_000 },
-        jobId: 'backup-lifecycle-recovery',
-        attempts: 1,
-        removeOnComplete: true,
-        removeOnFail: true,
+        name: 'lifecycle-recovery',
+        data: { operation: 'reconcile' },
+        opts: { attempts: 1, removeOnComplete: true, removeOnFail: 1000 },
       },
     );
     await this.reregisterRepeatableJob().catch((error) => {

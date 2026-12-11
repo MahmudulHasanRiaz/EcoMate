@@ -8,8 +8,10 @@ import { ThemeSwitch } from '@/components/theme-switch'
 import { Button } from '@/components/ui/button'
 import { Badge } from '@/components/ui/badge'
 import { Table, TableHeader, TableRow, TableHead, TableBody, TableCell } from '@/components/ui/table'
-import { Loader2, MailOpen } from 'lucide-react'
+import { MailOpen } from 'lucide-react'
+import { EcoMateLoader } from '@/assets/ecomate-loader'
 import { supportEnquiriesApi, type SupportEnquiry } from './api'
+import { classifyApiError } from '@/lib/api-error'
 
 function statusBadge(status: SupportEnquiry['status']) {
   return status === 'NEW' ? (
@@ -26,7 +28,7 @@ function formatDate(value: string) {
 export function SupportEnquiries() {
   const [tab, setTab] = useState<'all' | 'NEW' | 'REPLIED'>('all')
 
-  const { data, isLoading } = useQuery({
+  const { data, isLoading, isError, error, refetch } = useQuery({
     queryKey: ['support-enquiries', tab],
     queryFn: () =>
       supportEnquiriesApi
@@ -81,7 +83,9 @@ export function SupportEnquiries() {
             </TableHeader>
             <TableBody>
               {isLoading ? (
-                <TableRow><TableCell colSpan={7} className='text-center py-12'><Loader2 className='animate-spin h-6 w-6 mx-auto' /></TableCell></TableRow>
+                <TableRow><TableCell colSpan={7} className='text-center py-12'><EcoMateLoader size='md' className='mx-auto' /></TableCell></TableRow>
+              ) : isError && !data ? (
+                <TableRow><TableCell colSpan={7} className='text-center py-12'><p className='text-sm text-destructive mb-2'>{classifyApiError(error).message}</p><Button variant='outline' size='sm' onClick={() => refetch()}>Retry</Button></TableCell></TableRow>
               ) : list.length === 0 ? (
                 <TableRow>
                   <TableCell colSpan={7} className='text-center py-12'>
@@ -93,7 +97,7 @@ export function SupportEnquiries() {
                 list.map((e) => (
                   <TableRow key={e.id}>
                     <TableCell className='font-medium'>{e.name}</TableCell>
-                    <TableCell className='max-w-[240px] truncate'>{e.subject || '—'}</TableCell>
+                    <TableCell className='max-w-[240px] truncate' title={e.subject || undefined}>{e.subject || '—'}</TableCell>
                     <TableCell className='text-sm text-muted-foreground'>
                       {e.email || e.phone || '—'}
                     </TableCell>

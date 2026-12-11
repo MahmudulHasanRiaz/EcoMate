@@ -42,8 +42,8 @@
 }
 
 :root {
-  --color-brand-blue: #0089CD;
-  --color-brand-blue-dark: #006da3;
+  --color-brand-blue: #1446CB;
+  --color-brand-blue-dark: #0F3497;
   --color-brand-blue-text: color-mix(in srgb, var(--color-brand-blue) 85%, black);
   --color-brand-coral: #E77250;
   --color-brand-dark: #0a0a0a;
@@ -71,6 +71,7 @@
   .bg-brand-blue\/\[0\.03\] { background-color: color-mix(in srgb, var(--color-brand-blue) 3%, transparent); }
   .bg-brand-blue\/\[0\.04\] { background-color: color-mix(in srgb, var(--color-brand-blue) 4%, transparent); }
   .bg-brand-coral { background-color: var(--color-brand-coral); }
+  .bg-brand-blue-dark\/90 { background-color: color-mix(in srgb, var(--color-brand-blue-dark) 90%, transparent); }
   .bg-brand-success { background-color: var(--color-brand-success); }
   .bg-brand-success-dark { background-color: var(--color-brand-success-dark); }
   .bg-brand-danger { background-color: var(--color-brand-danger); }
@@ -98,6 +99,7 @@
   .border-brand-danger { border-color: var(--color-brand-danger); }
   .border-brand-dark { border-color: var(--color-brand-dark); }
   .border-brand-bg { border-color: var(--color-brand-bg); }
+  .border-l-brand-bg { border-left-color: var(--color-brand-bg); }
 
   /* Ring */
   .ring-brand-blue { --tw-ring-color: var(--color-brand-blue); }
@@ -115,10 +117,13 @@
   /* Fill / Outline */
   .fill-brand-blue { fill: var(--color-brand-blue); }
   .outline-brand-coral { outline-color: var(--color-brand-coral); }
+  .outline-brand-blue\/20 { outline-color: color-mix(in srgb, var(--color-brand-blue) 20%, transparent); }
+  .outline-brand-dark\/20 { outline-color: color-mix(in srgb, var(--color-brand-dark) 20%, transparent); }
 
   /* Hover variants */
   .hover\:bg-brand-blue:hover { background-color: var(--color-brand-blue); }
   .hover\:bg-brand-blue-dark:hover { background-color: var(--color-brand-blue-dark); }
+  .hover\:bg-brand-blue-dark\/90:hover { background-color: color-mix(in srgb, var(--color-brand-blue-dark) 90%, transparent); }
   .hover\:text-brand-blue:hover { color: var(--color-brand-blue); }
   .hover\:border-brand-blue:hover { border-color: var(--color-brand-blue); }
   .hover\:ring-brand-blue:hover { --tw-ring-color: var(--color-brand-blue); }
@@ -287,3 +292,94 @@ body {
 }
 
 
+
+/* ── Auth widget: submit-error shake + step swap ────────────────────────
+   Port of the tenant admin login's auth-widget.css keyframes (login
+   redesign Step 1): a 300ms, 4px shake applied to the auth card on
+   submit error only (not on every keystroke), and a 150ms fade + 4px
+   rise when the widget swaps steps. Both are plain CSS animations, so
+   the P7 prefers-reduced-motion baseline above collapses them to
+   near-zero for users who ask for reduced motion. Auth-scoped class
+   names — nothing else in the storefront uses them. */
+@keyframes auth-shake {
+  0%, 100% { transform: translateX(0); }
+  20% { transform: translateX(-4px); }
+  40% { transform: translateX(4px); }
+  60% { transform: translateX(-3px); }
+  80% { transform: translateX(3px); }
+}
+.auth-shake {
+  animation: auth-shake 300ms ease-in-out 1;
+}
+@keyframes auth-step-in {
+  from { opacity: 0; transform: translateY(4px); }
+  to { opacity: 1; transform: translateY(0); }
+}
+.auth-step {
+  animation: auth-step-in 150ms ease;
+}
+
+/* EcoMate brand loader (final D): the three V2 leaves assemble
+   top-to-bottom, hold briefly as the complete solid logo, then
+   release sequentially — the whole mark never spins. Travel/glow
+   scale with size; tiny inline loaders stay crisp with no blur. */
+@keyframes ecomate-loader-leaf {
+  0% {
+    opacity: 0.14;
+    transform: translate3d(calc(var(--ecomate-loader-travel) * -0.45), var(--ecomate-loader-travel), 0) scale(0.92);
+    filter: drop-shadow(0 0 0 transparent);
+  }
+  18% {
+    opacity: 1;
+    transform: translate3d(0, 0, 0) scale(1.045);
+    filter: drop-shadow(0 0 var(--ecomate-loader-glow) color-mix(in srgb, currentColor 48%, transparent));
+  }
+  26%,
+  58% {
+    opacity: 1;
+    transform: translate3d(0, 0, 0) scale(1);
+    filter: drop-shadow(0 0 calc(var(--ecomate-loader-glow) * 0.35) color-mix(in srgb, currentColor 24%, transparent));
+  }
+  72% {
+    opacity: 0.22;
+    transform: translate3d(calc(var(--ecomate-loader-travel) * 0.3), calc(var(--ecomate-loader-travel) * -0.7), 0) scale(0.96);
+    filter: drop-shadow(0 0 0 transparent);
+  }
+  86%,
+  100% {
+    opacity: 0.14;
+    transform: translate3d(calc(var(--ecomate-loader-travel) * -0.45), var(--ecomate-loader-travel), 0) scale(0.92);
+    filter: drop-shadow(0 0 0 transparent);
+  }
+}
+.ecomate-loader {
+  --ecomate-loader-travel: 2px;
+  --ecomate-loader-glow: 1px;
+  overflow: visible;
+}
+.ecomate-loader--sm {
+  --ecomate-loader-travel: 1px;
+  --ecomate-loader-glow: 0px;
+}
+.ecomate-loader--md {
+  --ecomate-loader-travel: 2px;
+  --ecomate-loader-glow: 1px;
+}
+.ecomate-loader--lg {
+  --ecomate-loader-travel: 4.5px;
+  --ecomate-loader-glow: 5px;
+}
+.ecomate-loader__leaf {
+  transform-box: fill-box;
+  transform-origin: center;
+  animation: ecomate-loader-leaf 1700ms cubic-bezier(0.4, 0, 0.2, 1) infinite backwards;
+  will-change: transform, opacity, filter;
+}
+@media (prefers-reduced-motion: reduce) {
+  .ecomate-loader__leaf {
+    animation: none;
+    opacity: 1;
+    transform: none;
+    filter: none;
+  }
+}

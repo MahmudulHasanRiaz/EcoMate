@@ -1,10 +1,12 @@
-import { Processor, WorkerHost } from '@nestjs/bullmq';
-import { Logger } from '@nestjs/common';
+import { Processor } from '@nestjs/bullmq';
+import { Logger, Optional } from '@nestjs/common';
 import { Job } from 'bullmq';
 import { PrismaService } from '../../prisma/prisma.service';
 import { StorageService } from '../../storage/storage.service';
-import { MediaQueueService } from './media-queue.service';
+import { MediaJob, MediaQueueService } from './media-queue.service';
 import { generateDerivatives } from './derivatives';
+import { runPerTenant, TenantWorkerHost } from '../../tenancy/tenant-job';
+import { TenantRegistryService } from '../../tenancy/tenant-registry.service';
 
 const NON_NATIVE_FORMATS = new Set([
   'image/heic',
@@ -15,15 +17,19 @@ const NON_NATIVE_FORMATS = new Set([
 ]);
 
 @Processor('media')
-export class MediaQueueProcessor extends WorkerHost {
+export class MediaQueueProcessor extends TenantWorkerHost<MediaJob> {
   private readonly logger = new Logger(MediaQueueProcessor.name);
 
   constructor(
     private readonly prisma: PrismaService,
     private readonly storage: StorageService,
     private readonly mediaQueue: MediaQueueService,
+    // Plain parameter (not a property): the base class owns the
+    // `tenantRegistry` property; `this.tenantRegistry` below resolves to it.
+    @Optional()
+    tenantRegistry?: TenantRegistryService,
   ) {
-    super();
+    super(tenantRegistry);
   }
 
   private async loadSharp() {
@@ -31,15 +37,23 @@ export class MediaQueueProcessor extends WorkerHost {
     return mod.default;
   }
 
-  async process(job: Job): Promise<void> {
+  async process(job: Job): Promise<unknown> {
     if (job.name === 'recover') {
-      await this.mediaQueue.recoverStuck();
+      await runPerTenant(this.tenantRegistry, async () => {
+        await this.mediaQueue.recoverStuck();
+      });
       return;
     }
 
-    const { mediaId } = job.data as { mediaId: string };
+    // Return the base result: the skip marker ({ skipped: ... }) is the
+    // job's returnvalue, and BullMQ only records what process() returns.
+    return super.process(job);
+  }
 
-    const media = await this.prisma.media.findUnique({
+  protected async handle(job: Job<MediaJob>): Promise<void> {
+    const { mediaId } = job.data;
+
+    const media = await this.prisma.media.findFirst({
       where: { id: mediaId },
     });
 

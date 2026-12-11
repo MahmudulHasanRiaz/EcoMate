@@ -9,6 +9,7 @@ export interface LandingPage {
   sections: any[]
   customHtml: string | null
   customCss: string | null
+  customJs: string | null
   productIds: string[]
   comboIds: string[]
   trackingJson: Record<string, any>
@@ -20,7 +21,7 @@ export interface LandingPage {
 }
 
 export const landingPagesApi = {
-  list: (params?: { page?: number; perPage?: number }) =>
+  list: (params?: { page?: number; perPage?: number; search?: string; status?: string }) =>
     apiClient.get<{ data: LandingPage[]; meta: any }>('/landing-pages', { params }),
   get: (id: string) =>
     apiClient.get<LandingPage>(`/landing-pages/${id}`),

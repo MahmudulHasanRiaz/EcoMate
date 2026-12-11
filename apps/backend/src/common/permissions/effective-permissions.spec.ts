@@ -88,14 +88,17 @@ describe('computeEffectivePermissions', () => {
     ]);
   });
 
-  it('cashier without employeeLink → [] (lost nothing in the conversion)', () => {
-    expect(computeEffectivePermissions({ role: 'cashier' })).toEqual([]);
+  it('cashier without employeeLink → POS module keys (compatibility mapping)', () => {
+    expect(computeEffectivePermissions({ role: 'cashier' })).toEqual([
+      'manage_pos_sessions',
+      'view_pos_analytics',
+    ]);
   });
 
-  it('packing_assistant without employeeLink → [] (lost nothing in the conversion)', () => {
+  it('packing_assistant without employeeLink → packing module key (compatibility mapping)', () => {
     expect(
       computeEffectivePermissions({ role: 'packing_assistant' }),
-    ).toEqual([]);
+    ).toEqual(['manage_packing']);
   });
 
   it('superadmin effective set includes maintain_media (2026-10-28 client-compat fix)', () => {
@@ -215,20 +218,87 @@ describe('computeEffectivePermissions', () => {
     expect(permsA).toEqual(['view_orders', 'manage_stock']);
   });
 
-  it('undefined employeeLink.accessPreset (null preset id) + no override → employee role defaults (no preset in use)', () => {
-    // Distinct from the empty-LINKED-preset case above: accessPresetId is
-    // null here, so no preset is in use and the role defaults apply (the
-    // four restored keys, 2026-10-28 client-compat fix). Was [] before.
+  it('listed in employee management with NO preset → [] (Boss rule 2026-12-02: preset only, role grants no default)', () => {
     const perms = computeEffectivePermissions({
       role: 'employee',
       employeeLink: { accessPreset: null },
     });
-    expect(perms).toEqual([
-      'view_media',
-      'view_customer_reviews',
-      'approve_customer_reviews',
-      'view_cod_mismatch',
-    ]);
+    expect(perms).toEqual([]);
+  });
+
+  // Boss rule 2026-12-02 (multi-app plan §4): module marks from normal
+  // User Management restrict a non-listed employee to ONLY the marked
+  // module(s); no marks → normal employee access.
+  describe('module-access marks', () => {
+    it('employee + packing mark → only packing keys, no employee defaults', () => {
+      const perms = computeEffectivePermissions({
+        role: 'employee',
+        moduleAccess: ['packing'],
+      });
+      expect(perms).toEqual(['manage_packing']);
+    });
+
+    it('employee + pos and orders marks → only those modules', () => {
+      const perms = computeEffectivePermissions({
+        role: 'employee',
+        moduleAccess: ['orders', 'pos'],
+      });
+      expect(perms).toEqual([
+        'manage_pos_sessions',
+        'view_pos_analytics',
+        'view_orders',
+        'edit_orders',
+        'assign_orders',
+        'change_status_orders',
+        'book_courier_orders',
+      ]);
+    });
+
+    it('employee + no marks → normal employee access', () => {
+      const perms = computeEffectivePermissions({
+        role: 'employee',
+        moduleAccess: [],
+      });
+      expect(perms).toEqual([
+        'view_media',
+        'view_customer_reviews',
+        'approve_customer_reviews',
+        'view_cod_mismatch',
+      ]);
+    });
+
+    it('listed employee: preset wins over module marks', () => {
+      const perms = computeEffectivePermissions({
+        role: 'employee',
+        employeeLink: {
+          accessPresetId: 'preset-1',
+          accessPreset: { permissions: ['view_orders'] },
+        },
+        moduleAccess: ['packing'],
+      });
+      expect(perms).toEqual(['view_orders']);
+    });
+
+    it('admin/superadmin ignore module marks (see everything)', () => {
+      expect(
+        computeEffectivePermissions({ role: 'admin', moduleAccess: ['packing'] }),
+      ).toEqual(uniqueAll);
+      expect(
+        computeEffectivePermissions({
+          role: 'superadmin',
+          moduleAccess: ['packing'],
+        }),
+      ).toEqual(uniqueAll);
+    });
+
+    it('malformed module marks degrade to normal employee access, no throw', () => {
+      const perms = computeEffectivePermissions({
+        role: 'employee',
+        moduleAccess: 'packing' as unknown as string[],
+      });
+      expect(perms).toContain('view_media');
+      expect(perms).not.toContain('manage_packing');
+    });
   });
 
   it('all registered PERMISSIONS keys are covered by the all-keys list', () => {

@@ -1,7 +1,8 @@
 import { useState } from 'react'
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query'
 import { toast } from 'sonner'
-import { Plus, Pencil, Trash2, Loader2, Banknote, Receipt } from 'lucide-react'
+import { Plus, Pencil, Trash2, Banknote, Receipt } from 'lucide-react'
+import { EcoMateLoader } from '@/assets/ecomate-loader'
 import { suppliersApi, type SupplierResponse, type SupplierPaymentResponse } from './api'
 import { dhakaTodayString } from '@/lib/dhaka-time'
 import { Header } from '@/components/layout/header'
@@ -17,6 +18,8 @@ import { Table, TableHeader, TableRow, TableHead, TableBody, TableCell } from '@
 import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogFooter } from '@/components/ui/dialog'
 import { Label } from '@/components/ui/label'
 import { PaymentGatewayAccountSelect } from '@/features/payments/components/payment-gateway-account-select'
+import { ConfirmDialog } from '@/components/confirm-dialog'
+import { classifyApiError } from '@/lib/api-error'
 import { PageInfo } from '@/components/page-info'
 
 function fmt(v: number | string) {
@@ -25,7 +28,7 @@ function fmt(v: number | string) {
 
 export function Suppliers() {
   const queryClient = useQueryClient()
-  const { data: suppliers, isLoading } = useQuery({
+  const { data: suppliers, isLoading, isError, error, refetch } = useQuery({
     queryKey: ['suppliers'],
     queryFn: () => suppliersApi.list().then((r: any) => Array.isArray(r.data) ? r.data : r.data?.data || []),
   })
@@ -34,6 +37,7 @@ export function Suppliers() {
   const [editing, setEditing] = useState<SupplierResponse | null>(null)
   const [payingSupplier, setPayingSupplier] = useState<SupplierResponse | null>(null)
   const [viewingPayments, setViewingPayments] = useState<SupplierResponse | null>(null)
+  const [deleteTarget, setDeleteTarget] = useState<SupplierResponse | null>(null)
   const [paymentForm, setPaymentForm] = useState({
     amount: '',
     paymentMethod: '',
@@ -61,7 +65,8 @@ export function Suppliers() {
 
   const deleteMut = useMutation({
     mutationFn: suppliersApi.delete,
-    onSuccess: () => { queryClient.invalidateQueries({ queryKey: ['suppliers'] }); toast.success('Deleted') },
+    onSuccess: () => { queryClient.invalidateQueries({ queryKey: ['suppliers'] }); setDeleteTarget(null); toast.success('Deleted') },
+    onError: (e: any) => toast.error(e.response?.data?.message || 'Failed to delete supplier'),
   })
 
   const paymentMut = useMutation({
@@ -102,7 +107,19 @@ export function Suppliers() {
           <Button size='sm' onClick={() => setShowCreate(true)}><Plus className='h-4 w-4' /> Add Supplier</Button>
         </div>
 
-        {isLoading ? <div className='flex justify-center py-12'><Loader2 className='animate-spin h-8 w-8 text-muted-foreground' /></div> : (
+        {isError && !!suppliers && (
+          <div className='flex items-center justify-between gap-3 rounded-md border border-destructive/40 bg-destructive/5 px-3 py-2'>
+            <p className='text-sm text-destructive'>{classifyApiError(error).message} Showing stale data.</p>
+            <Button variant='outline' size='sm' onClick={() => refetch()}>Retry</Button>
+          </div>
+        )}
+
+        {isLoading ? <div className='flex justify-center py-12'><EcoMateLoader size='lg' /></div> : isError && !suppliers ? (
+          <div className='flex flex-col items-center gap-2 py-12'>
+            <p className='text-sm text-destructive'>{classifyApiError(error).message}</p>
+            <Button variant='outline' size='sm' onClick={() => refetch()}>Retry</Button>
+          </div>
+        ) : (
           <Card>
             <CardContent className='pt-0'>
               <Table>
@@ -161,7 +178,7 @@ export function Suppliers() {
                             <Button variant='ghost' size='icon' className='h-7 w-7' onClick={() => setViewingPayments(supplier)} title='View Payments'>
                               <Receipt className='h-3.5 w-3.5' />
                             </Button>
-                            <Button variant='ghost' size='icon' className='h-7 w-7' onClick={() => deleteMut.mutate(supplier.id)} title='Delete'>
+                            <Button variant='ghost' size='icon' className='h-7 w-7' onClick={() => setDeleteTarget(supplier)} title='Delete'>
                               <Trash2 className='h-3.5 w-3.5 text-destructive' />
                             </Button>
                           </div>
@@ -342,7 +359,7 @@ export function Suppliers() {
               }}
               disabled={paymentMut.isPending}
             >
-              {paymentMut.isPending && <Loader2 className='animate-spin h-4 w-4 mr-1' />}
+              {paymentMut.isPending && <EcoMateLoader size='sm' className='mr-1 text-white dark:text-white' />}
               Record Payment
             </Button>
           </DialogFooter>
@@ -385,6 +402,17 @@ export function Suppliers() {
           </DialogFooter>
         </DialogContent>
       </Dialog>
+
+      <ConfirmDialog
+        open={!!deleteTarget}
+        onOpenChange={() => setDeleteTarget(null)}
+        title='Delete Supplier'
+        desc={`Are you sure you want to delete "${deleteTarget?.name || ''}"? This action cannot be undone.`}
+        confirmText='Delete'
+        destructive
+        isLoading={deleteMut.isPending}
+        handleConfirm={() => deleteTarget && deleteMut.mutate(deleteTarget.id)}
+      />
     </>
   )
 }

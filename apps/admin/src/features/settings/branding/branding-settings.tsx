@@ -6,7 +6,8 @@ import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card'
-import { Loader2, Save, ImageIcon, Globe, Shield, X, Palette } from 'lucide-react'
+import { Save, ImageIcon, Globe, Shield, X, Palette } from 'lucide-react'
+import { EcoMateLoader } from '@/assets/ecomate-loader'
 import { Separator } from '@/components/ui/separator'
 import { MediaPicker } from '@/components/media-picker'
 import { mediaUrl } from '@/lib/utils'
@@ -41,8 +42,8 @@ export function BrandingSettings() {
       setStorefrontOgImage(settings.storefront_og_image || '')
       setStoreLogo(settings.store_logo || '')
       setBrandColors({
-        brand_primary: settings.brand_primary || '#0089CD',
-        brand_primary_dark: settings.brand_primary_dark || '#006da3',
+        brand_primary: settings.brand_primary || '#1446CB',
+        brand_primary_dark: settings.brand_primary_dark || '#0F3497',
         brand_accent: settings.brand_accent || '#E77250',
         brand_text: settings.brand_text || '#0a0a0a',
         brand_bg: settings.brand_bg || '#FFFFFF',
@@ -73,7 +74,7 @@ export function BrandingSettings() {
       .catch(() => toast.error('Failed to save branding settings'))
   }
 
-  if (isLoading) return <div className='flex items-center justify-center min-h-[400px]'><Loader2 className='animate-spin h-8 w-8 text-primary' /></div>
+  if (isLoading) return <div className='flex items-center justify-center min-h-[400px]'><EcoMateLoader size='lg' /></div>
 
   return (
     <div className='space-y-6 w-full pb-8'>
@@ -261,8 +262,8 @@ export function BrandingSettings() {
         <CardContent>
           <div className='grid gap-4 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4'>
             {[
-              { key: 'brand_primary', label: 'Primary', default: '#0089CD' },
-              { key: 'brand_primary_dark', label: 'Primary Dark', default: '#006da3' },
+              { key: 'brand_primary', label: 'Primary', default: '#1446CB' },
+              { key: 'brand_primary_dark', label: 'Primary Dark', default: '#0F3497' },
               { key: 'brand_accent', label: 'Accent', default: '#E77250' },
               { key: 'brand_text', label: 'Text', default: '#0a0a0a' },
               { key: 'brand_bg', label: 'Background', default: '#FFFFFF' },
@@ -299,7 +300,7 @@ export function BrandingSettings() {
           Branding changes take effect after refreshing the affected pages.
         </div>
         <Button onClick={handleSave} size='lg' className='px-8 shadow-lg shadow-primary/20 transition-all hover:scale-[1.02]' disabled={setMut.isPending}>
-          {setMut.isPending ? <Loader2 className='animate-spin h-4 w-4 mr-2' /> : <Save className='h-4 w-4 mr-2' />}
+          {setMut.isPending ? <EcoMateLoader size='sm' className='mr-2 text-white dark:text-white' /> : <Save className='h-4 w-4 mr-2' />}
           Save Branding
         </Button>
       </div>

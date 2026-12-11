@@ -13,6 +13,10 @@ import { createHash, randomUUID } from 'crypto';
 import { SecureFetcher, validateImageBuffer } from './secure-fetcher';
 import { defaultDns } from './ip-classifier';
 import { defaultHttpTransport } from './secure-fetcher';
+import {
+  parseStorageKey,
+  SENSITIVE_CATEGORIES,
+} from '../storage/storage-keys';
 
 const UNVERSIONED_CACHE_TTL_MS = 60 * 60 * 1000;
 
@@ -282,6 +286,30 @@ export class ImagesService {
     mime: string;
   } {
     const relativePath = path.replace(/^\/uploads\//, '');
+    // SECURITY (2026-12-09 audit): this public endpoint must not become a
+    // side door around the signed-only media rules (storage-keys.ts
+    // canServeMediaFile). Sensitive tenant categories (CVs, courier
+    // settlement, backups) and the private/backup legacy namespaces are
+    // signature-or-staff only there; serving them here to anyone who
+    // holds/guesses the key would void that. Public categories and
+    // legacy flat uploads keep their existing behaviour.
+    const parsedKey = parseStorageKey(relativePath);
+    if (
+      parsedKey &&
+      ((parsedKey.kind === 'new' &&
+        parsedKey.scope === 'tenant' &&
+        SENSITIVE_CATEGORIES.has(parsedKey.category)) ||
+        (parsedKey.kind === 'legacy' &&
+          (parsedKey.legacyKind === 'private' ||
+            parsedKey.legacyKind === 'backup' ||
+            // Legacy sensitive prefixes: t/<tenant>/courier-settlement/…
+            // and the unprefixed courier-settlement/… / cvs/… trees.
+            SENSITIVE_CATEGORIES.has(
+              parsedKey.rest.split('/')[0] ?? '',
+            ))))
+    ) {
+      throw new Error('Invalid path');
+    }
     const sourcePath = resolve(join(this.uploadRoot, relativePath));
 
     if (!sourcePath.startsWith(resolve(this.uploadRoot))) {

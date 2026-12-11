@@ -43,9 +43,10 @@ describe('FeedService', () => {
     },
     physicalInventory: {
       findMany: jest.fn(),
+      groupBy: jest.fn().mockResolvedValue([]),
     },
     systemSetting: {
-      findUnique: jest.fn().mockResolvedValue({ value: 'Test Store' }),
+      findFirst: jest.fn().mockResolvedValue({ value: 'Test Store' }),
     },
   };
 
@@ -55,6 +56,8 @@ describe('FeedService', () => {
 
   beforeEach(async () => {
     jest.clearAllMocks();
+    // Grant base + per-platform feed micros unless a test narrows it.
+    mockFeatureFlags.canUse.mockReturnValue(true);
     const module: TestingModule = await Test.createTestingModule({
       providers: [
         FeedService,
@@ -69,7 +72,7 @@ describe('FeedService', () => {
   });
 
   describe('validateToken', () => {
-    it('should return config when valid token + active config + licensed', async () => {
+    it('should return config when valid token + active config + plan-enabled', async () => {
       mockPrisma.productFeedConfig.findFirst.mockResolvedValue(mockConfig);
       mockFeatureFlags.canUse.mockReturnValue(true);
 
@@ -102,7 +105,7 @@ describe('FeedService', () => {
       ).rejects.toThrow(NotFoundException);
     });
 
-    it('should throw ForbiddenException when feature not licensed', async () => {
+    it('should throw ForbiddenException when feature not included in the current plan', async () => {
       mockPrisma.productFeedConfig.findFirst.mockResolvedValue(mockConfig);
       mockFeatureFlags.canUse.mockReturnValue(false);
 
@@ -111,7 +114,7 @@ describe('FeedService', () => {
       ).rejects.toThrow(ForbiddenException);
       await expect(
         service.validateToken('valid-token', 'meta'),
-      ).rejects.toThrow('Feature is not licensed');
+      ).rejects.toThrow('Feature is not included in the current plan');
     });
   });
 
@@ -224,7 +227,7 @@ describe('FeedService', () => {
 
   describe('enrichProductsWithStock', () => {
     it('should set _availableStock=null for ALWAYS_IN_STOCK products', async () => {
-      mockPrisma.physicalInventory.findMany.mockResolvedValue([]);
+      mockPrisma.physicalInventory.groupBy.mockResolvedValue([]);
       const products = [{
         id: 'p1',
         availabilityMode: 'ALWAYS_IN_STOCK',
@@ -240,7 +243,7 @@ describe('FeedService', () => {
     });
 
     it('should set _availableStock=0 for ALWAYS_OUT_OF_STOCK', async () => {
-      mockPrisma.physicalInventory.findMany.mockResolvedValue([]);
+      mockPrisma.physicalInventory.groupBy.mockResolvedValue([]);
       const products = [{
         id: 'p1',
         availabilityMode: 'ALWAYS_OUT_OF_STOCK',
@@ -256,7 +259,7 @@ describe('FeedService', () => {
     });
 
     it('should compute MANAGED_STOCK as qty minus reserved', async () => {
-      mockPrisma.physicalInventory.findMany.mockResolvedValue([]);
+      mockPrisma.physicalInventory.groupBy.mockResolvedValue([]);
       const products = [{
         id: 'p1',
         availabilityMode: 'MANAGED_STOCK',
@@ -269,10 +272,12 @@ describe('FeedService', () => {
       await (service as any).enrichProductsWithStock(products);
 
       expect(products[0]._availableStock).toBe(40);
+      // Managed mode must not pay a physical-inventory query at all.
+      expect(mockPrisma.physicalInventory.groupBy).not.toHaveBeenCalled();
     });
 
     it('should handle variable products by summing variant stock', async () => {
-      mockPrisma.physicalInventory.findMany.mockResolvedValue([]);
+      mockPrisma.physicalInventory.groupBy.mockResolvedValue([]);
       const products = [{
         id: 'p1',
         availabilityMode: 'MANAGED_STOCK',
@@ -293,8 +298,8 @@ describe('FeedService', () => {
     });
 
     it('should use PhysicalInventory for INVENTORY_CONTROLLED mode', async () => {
-      mockPrisma.physicalInventory.findMany.mockResolvedValue([
-        { productId: 'p1', variantId: null, quantity: 30, reservedQuantity: 5 },
+      mockPrisma.physicalInventory.groupBy.mockResolvedValue([
+        { productId: 'p1', variantId: null, _sum: { quantity: 30, reservedQuantity: 5 } },
       ]);
       const products = [{
         id: 'p1',
@@ -316,7 +321,7 @@ describe('FeedService', () => {
       mockPrisma.productFeedConfig.findFirst.mockResolvedValue(mockConfig);
       mockFeatureFlags.canUse.mockReturnValue(true);
       mockPrisma.product.findMany.mockResolvedValue([]);
-      mockPrisma.physicalInventory.findMany.mockResolvedValue([]);
+      mockPrisma.physicalInventory.groupBy.mockResolvedValue([]);
       mockPrisma.productFeedLog.create.mockResolvedValue({});
       mockPrisma.productFeedConfig.update.mockResolvedValue(mockConfig);
 
@@ -440,6 +445,50 @@ describe('FeedService', () => {
       const result = await service.getLogs();
 
       expect(result).toHaveLength(0);
+    });
+  });
+
+  describe('per-platform feed micros (packaging slice C)', () => {
+    const onlyMeta = (key: string) =>
+      key === 'admin_product_feeds' || key === 'feed_meta';
+
+    it('public generation is denied for a platform without its micro', async () => {
+      mockPrisma.productFeedConfig.findFirst.mockResolvedValue({
+        ...mockConfig,
+        platform: 'tiktok',
+      });
+      mockFeatureFlags.canUse.mockImplementation(onlyMeta);
+      await expect(service.validateToken('tok', 'tiktok')).rejects.toThrow(
+        /feed_tiktok/,
+      );
+      mockPrisma.productFeedConfig.findFirst.mockResolvedValue(mockConfig);
+      await expect(service.validateToken('tok', 'meta')).resolves.toBeDefined();
+    });
+
+    it('create/activate/regenerate/preview are denied per platform; deactivate stays allowed', async () => {
+      mockFeatureFlags.canUse.mockImplementation(onlyMeta);
+      await expect(service.createConfig({ platform: 'google' })).rejects.toThrow(
+        /feed_google/,
+      );
+      mockPrisma.productFeedConfig.findFirst.mockResolvedValue({
+        ...mockConfig,
+        platform: 'google',
+      });
+      await expect(
+        service.updateConfig('cfg-1', { isActive: true }),
+      ).rejects.toThrow(/feed_google/);
+      await expect(service.regenerateToken('cfg-1')).rejects.toThrow(
+        /feed_google/,
+      );
+      await expect(service.previewFeed('cfg-1')).rejects.toThrow(/feed_google/);
+      mockPrisma.productFeedConfig.update.mockResolvedValue({
+        ...mockConfig,
+        platform: 'google',
+        isActive: false,
+      });
+      await expect(
+        service.updateConfig('cfg-1', { isActive: false }),
+      ).resolves.toMatchObject({ isActive: false });
     });
   });
 });

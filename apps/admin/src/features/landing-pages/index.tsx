@@ -1,7 +1,10 @@
 import { useState, useRef, useEffect } from 'react'
+import { classifyApiError } from '@/lib/api-error'
 import { useMutation, useQueryClient, useQuery } from '@tanstack/react-query'
 import { toast } from 'sonner'
-import { Plus, Globe, GlobeOff, Trash2, Pencil, ExternalLink, Code, Layout, Loader2, Search, X, Copy, Eye, EyeOff, ChevronUp, ChevronDown, ImagePlus } from 'lucide-react'
+import { Plus, Globe, GlobeOff, Trash2, Pencil, ExternalLink, Code, Layout, Search, X, Copy, Eye, EyeOff, ChevronUp, ChevronDown, ImagePlus, LayoutPanelTop, Sparkles, FileText, LayoutGrid, ShoppingCart, ShieldCheck, Megaphone, Images, Video, Star, MessagesSquare, HelpCircle, Monitor, Smartphone, RefreshCw, type LucideIcon } from 'lucide-react'
+
+import { EcoMateLoader } from '@/assets/ecomate-loader'
 import { Header } from '@/components/layout/header'
 import { Main } from '@/components/layout/main'
 import { ProfileDropdown } from '@/components/profile-dropdown'
@@ -17,11 +20,27 @@ import {
 } from '@/components/ui/dialog'
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs'
 import { ConfirmDialog } from '@/components/confirm-dialog'
+import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from '@/components/ui/dropdown-menu'
 import { landingPagesApi, type LandingPage } from './api'
 import { AI_INSTRUCTION_SECTIONS, buildAiInstructions } from './ai-instructions'
-import { buildPreviewUrl, buildSavePayload, buildStorefrontPageUrl, getLandingPageStatus } from './helpers'
+import { buildClonePayload, buildCustomPreviewDocument, buildPreviewUrl, buildSavePayload, buildStorefrontPageUrl, computeCustomPreviewScale, CUSTOM_PREVIEW_SANDBOX, CUSTOM_PREVIEW_VIEWPORTS, extractApiErrorMessage, getLandingPageStatus, isCustomCodeEmpty, type CustomPreviewDevice } from './helpers'
 import { apiClient } from '@/lib/api-client'
+import { useEntitlementsStore } from '@/stores/entitlements-store'
+
+/** Custom Landing Page micro add-on flag (template mode is main feature). */
+export const LANDING_CUSTOM_CODE_FEATURE = 'admin_landing_custom_code'
 import { PageInfo } from '@/components/page-info'
+/** Asia/Dhaka, en-GB — same format as the rest of admin; kept local so this
+ *  feature does not depend on the channels feature files. */
+const fmtDateTime = (v?: string | Date | null) =>
+  v
+    ? new Intl.DateTimeFormat('en-GB', {
+        day: '2-digit', month: 'short', year: 'numeric',
+        hour: 'numeric', minute: '2-digit', hour12: true,
+        timeZone: 'Asia/Dhaka', timeZoneName: 'short',
+      }).format(new Date(v))
+    : '—'
+import { SearchableSelect } from '@/components/ui/searchable-select'
 
 /** Which section field the MediaPicker is currently choosing an image for. */
 type PickerTarget =
@@ -30,13 +49,174 @@ type PickerTarget =
   | { kind: 'poster'; sectionIndex: number }
   | { kind: 'review-image'; sectionIndex: number; itemIndex: number }
 
+/**
+ * Product-search picker for the Product Grid section — the same debounced
+ * /products search used by the Products tab, so operators pick real products
+ * by name instead of pasting raw product UUIDs.
+ */
+function SectionProductPicker({ onAdd }: { onAdd: (p: any) => void }) {
+  const [query, setQuery] = useState('')
+  const [results, setResults] = useState<any[]>([])
+  const [searching, setSearching] = useState(false)
+  const [open, setOpen] = useState(false)
+  const boxRef = useRef<HTMLDivElement>(null)
+  const searchRef = useRef<ReturnType<typeof setTimeout> | undefined>(undefined)
+
+  useEffect(() => {
+    if (!query || query.length < 2) { setResults([]); setOpen(false); return }
+    clearTimeout(searchRef.current)
+    searchRef.current = setTimeout(() => {
+      setSearching(true)
+      apiClient.get('/products', { params: { search: query, perPage: 50, isActive: true } })
+        .then(res => {
+          const items = (res.data as any)?.data || []
+          setResults(items)
+          setOpen(items.length > 0)
+        })
+        .catch(() => {})
+        .finally(() => setSearching(false))
+    }, 300)
+    return () => { clearTimeout(searchRef.current) }
+  }, [query])
+
+  // Close the result dropdown on outside click (same behaviour as the
+  // Products tab picker).
+  useEffect(() => {
+    const handler = (e: MouseEvent) => {
+      if (boxRef.current && !boxRef.current.contains(e.target as Node)) setOpen(false)
+    }
+    document.addEventListener('mousedown', handler)
+    return () => document.removeEventListener('mousedown', handler)
+  }, [])
+
+  return (
+    <div className='relative' ref={boxRef}>
+      <div className='flex items-center border rounded-md px-2 bg-background h-8'>
+        <Search className='h-3.5 w-3.5 text-muted-foreground mr-2 shrink-0' />
+        <input
+          type='search' autoComplete='off'
+          value={query}
+          onChange={e => setQuery(e.target.value)}
+          placeholder='Search products to add...'
+          className='flex-1 text-xs bg-transparent outline-none border-0 p-0'
+        />
+        {searching && <EcoMateLoader size='sm' />}
+      </div>
+      {open && (
+        <div className='absolute z-50 top-full mt-1 left-0 right-0 bg-background border rounded-md shadow-lg max-h-60 overflow-y-auto'>
+          {results.map((p: any) => (
+            <button
+              key={p.id}
+              type='button'
+              onClick={() => { onAdd(p); setQuery(''); setOpen(false) }}
+              className='w-full flex items-center gap-2 px-2.5 py-2 text-xs hover:bg-muted/50 text-left transition-colors'
+            >
+              <span className='min-w-0 flex-1 truncate font-medium'>{p.name}</span>
+              <span className='text-muted-foreground shrink-0'>{p.sku || 'No SKU'}</span>
+              <Plus className='h-3.5 w-3.5 shrink-0 text-muted-foreground' />
+            </button>
+          ))}
+        </div>
+      )}
+    </div>
+  )
+}
+
+export type CustomCodeTab = 'html' | 'css' | 'js' | 'preview'
+
+/**
+ * Sandboxed live preview of the custom code. sandbox="allow-scripts"
+ * ONLY (see CUSTOM_PREVIEW_SANDBOX): the srcDoc document runs with an
+ * opaque origin, so previewed HTML/CSS/JS has zero access to the admin
+ * session, cookies, storage or parent DOM, and cannot navigate the tab,
+ * open popups, submit forms or show modals.
+ */
+export function CustomPreviewFrame({ doc, device, nonce }: { doc: string; device: CustomPreviewDevice; nonce: number }) {
+  const wrapRef = useRef<HTMLDivElement>(null)
+  const [containerWidth, setContainerWidth] = useState(0)
+  useEffect(() => {
+    const el = wrapRef.current
+    if (!el) return
+    const measure = () => setContainerWidth(el.clientWidth)
+    measure()
+    const ro = new ResizeObserver(measure)
+    ro.observe(el)
+    return () => ro.disconnect()
+  }, [])
+  const viewport = CUSTOM_PREVIEW_VIEWPORTS[device]
+  const scale = computeCustomPreviewScale(containerWidth, device)
+  return (
+    <div ref={wrapRef} className='w-full'>
+      <div
+        className='mx-auto overflow-hidden rounded-[4px] border bg-white'
+        style={{ width: Math.floor(viewport.width * scale), height: Math.floor(viewport.height * scale) }}
+      >
+        <iframe
+          key={nonce}
+          title='Custom code preview'
+          sandbox={CUSTOM_PREVIEW_SANDBOX}
+          srcDoc={doc}
+          referrerPolicy='no-referrer'
+          style={{
+            width: viewport.width,
+            height: viewport.height,
+            border: 0,
+            transform: `scale(${scale})`,
+            transformOrigin: 'top left',
+          }}
+        />
+      </div>
+      <p className='pt-1 text-center text-[11px] text-muted-foreground'>
+        {device === 'desktop' ? 'Desktop' : 'Mobile'} · {viewport.width}px{scale < 1 ? ` · ${Math.round(scale * 100)}%` : ''}
+      </p>
+    </div>
+  )
+}
+
+/** Code textarea: Tab inserts two spaces instead of leaving the field. */
+export function CodeEditorTextarea({ value, onChange, placeholder, label }: {
+  value: string
+  onChange: (v: string) => void
+  placeholder: string
+  label: string
+}) {
+  return (
+    <Textarea
+      aria-label={label}
+      value={value}
+      onChange={e => onChange(e.target.value)}
+      onKeyDown={e => {
+        if (e.key !== 'Tab' || e.shiftKey) return
+        e.preventDefault()
+        const el = e.currentTarget
+        const { selectionStart, selectionEnd } = el
+        onChange(value.slice(0, selectionStart) + '  ' + value.slice(selectionEnd))
+        requestAnimationFrame(() => el.setSelectionRange(selectionStart + 2, selectionStart + 2))
+      }}
+      placeholder={placeholder}
+      spellCheck={false}
+      autoCapitalize='none'
+      autoCorrect='off'
+      wrap='off'
+      className='field-sizing-fixed h-[50dvh] resize-none overflow-auto whitespace-pre rounded-[4px] font-mono text-xs leading-relaxed'
+    />
+  )
+}
+
+const codeStats = (v: string) =>
+  `${v ? v.split('\n').length : 0} lines · ${(new TextEncoder().encode(v).length / 1024).toFixed(1)} KB`
+
 export function LandingPages() {
+  const hasFeature = useEntitlementsStore((s) => s.hasFeature)
+  const canUseCustomCode = hasFeature(LANDING_CUSTOM_CODE_FEATURE)
   const queryClient = useQueryClient()
   const [formOpen, setFormOpen] = useState(false)
   const [editRow, setEditRow] = useState<LandingPage | null>(null)
   const [deleteTarget, setDeleteTarget] = useState<LandingPage | null>(null)
   const [tab, setTab] = useState('general')
   const [page, setPage] = useState(1)
+  const [listSearch, setListSearch] = useState('')
+  const [listStatus, setListStatus] = useState('all')
   const [hasUnsaved, setHasUnsaved] = useState(false)
   const [closeConfirm, setCloseConfirm] = useState(false)
 
@@ -48,6 +228,11 @@ export function LandingPages() {
   const [sections, setSections] = useState<any[]>([])
   const [customHtml, setCustomHtml] = useState('')
   const [customCss, setCustomCss] = useState('')
+  const [customJs, setCustomJs] = useState('')
+  const [codeTab, setCodeTab] = useState<CustomCodeTab>('html')
+  const [previewDevice, setPreviewDevice] = useState<'desktop' | 'mobile'>('desktop')
+  const [previewDoc, setPreviewDoc] = useState('')
+  const [previewNonce, setPreviewNonce] = useState(0)
   const [selectedProducts, setSelectedProducts] = useState<{ id: string; name: string }[]>([])
   const [productSearch, setProductSearch] = useState('')
   const [productResults, setProductResults] = useState<any[]>([])
@@ -57,70 +242,75 @@ export function LandingPages() {
   const [pickerTarget, setPickerTarget] = useState<PickerTarget | null>(null)
   const searchRef = useRef<ReturnType<typeof setTimeout> | undefined>(undefined)
   const productSearchRef = useRef<HTMLDivElement>(null)
-  const sectionAddRef = useRef<HTMLDivElement>(null)
-  const [showSectionMenu, setShowSectionMenu] = useState(false)
+  // Add Section uses the Radix DropdownMenu below: it portals out of the
+  // editor's overflow-y-auto container (and the dialog's overflow-hidden),
+  // so collision handling flips/shifts it instead of the old absolutely
+  // positioned menu being clipped by the scroll box / modal footer. The
+  // previous flip-up + scrollIntoView fix could not work: an absolute
+  // child of a scroll container is clipped to that container no matter
+  // which side it opens on, and its 240px guess was smaller than the
+  // menu's real max-height (min(320px, 50dvh)).
 
-  const { data, isLoading } = useQuery({
-    queryKey: ['landing-pages', page],
-    queryFn: () => landingPagesApi.list({ page, perPage: 10 }).then(r => r.data),
+  const { data, isLoading, isError, error, refetch } = useQuery({
+    queryKey: ['landing-pages', page, listSearch, listStatus],
+    queryFn: () => landingPagesApi.list({ page, perPage: 20, search: listSearch || undefined, status: listStatus === 'all' ? undefined : listStatus }).then(r => r.data),
   })
 
   const pages = (data as any)?.data || []
   const totalPages = (data as any)?.meta?.totalPages || 1
 
+  // Refresh the open editor's row from a mutation response so the footer
+  // (Preview slug, Publish/Unpublish) never acts on stale state.
+  const syncEditRow = (res: any) => {
+    const row = res?.data
+    if (row?.id) setEditRow(prev => (prev && prev.id === row.id ? row : prev))
+  }
+
   const createMut = useMutation({
     mutationFn: landingPagesApi.create,
     onSuccess: () => { queryClient.invalidateQueries({ queryKey: ['landing-pages'] }); setFormOpen(false); reset(); toast.success('Landing page created'); setHasUnsaved(false); },
-    onError: (e: any) => toast.error(e.response?.data?.message || 'Error'),
+    onError: (e: any) => toast.error(extractApiErrorMessage(e)),
   })
 
   const updateMut = useMutation({
     mutationFn: ({ id, data }: { id: string; data: any }) => landingPagesApi.update(id, data),
-    onSuccess: () => { queryClient.invalidateQueries({ queryKey: ['landing-pages'] }); toast.success('Saved'); setHasUnsaved(false); },
-    onError: (e: any) => toast.error(e.response?.data?.message || 'Error'),
+    onSuccess: (res: any) => { queryClient.invalidateQueries({ queryKey: ['landing-pages'] }); syncEditRow(res); toast.success('Saved'); setHasUnsaved(false); },
+    onError: (e: any) => toast.error(extractApiErrorMessage(e)),
   })
 
   const deleteMut = useMutation({
     mutationFn: landingPagesApi.delete,
     onSuccess: () => { queryClient.invalidateQueries({ queryKey: ['landing-pages'] }); setDeleteTarget(null); toast.success('Deleted'); },
-    onError: (e: any) => toast.error(e.response?.data?.message || 'Error'),
+    onError: (e: any) => toast.error(extractApiErrorMessage(e)),
   })
 
   const publishMut = useMutation({
     mutationFn: landingPagesApi.publish,
-    onSuccess: () => { queryClient.invalidateQueries({ queryKey: ['landing-pages'] }); toast.success('Published'); },
+    onSuccess: (res: any) => { queryClient.invalidateQueries({ queryKey: ['landing-pages'] }); syncEditRow(res); toast.success('Published'); },
+    onError: (e: any) => toast.error(extractApiErrorMessage(e, 'Publish failed')),
   })
 
   const unpublishMut = useMutation({
     mutationFn: landingPagesApi.unpublish,
-    onSuccess: () => { queryClient.invalidateQueries({ queryKey: ['landing-pages'] }); toast.success('Unpublished'); },
+    onSuccess: (res: any) => { queryClient.invalidateQueries({ queryKey: ['landing-pages'] }); syncEditRow(res); toast.success('Unpublished'); },
+    onError: (e: any) => toast.error(extractApiErrorMessage(e, 'Unpublish failed')),
   })
 
   const cloneMut = useMutation({
-    mutationFn: (row: LandingPage) => landingPagesApi.create({
-      title: `Copy of ${row.title}`,
-      slug: `${row.slug}-copy-${Date.now()}`.slice(0, 60),
-      pageType: row.pageType,
-      templateId: row.templateId,
-      sections: row.sections,
-      customHtml: row.customHtml,
-      customCss: row.customCss,
-      productIds: Array.isArray(row.productIds) ? row.productIds : [],
-      // comboIds intentionally NOT cloned/sent: combos render nowhere
-      // (audit §3.3); existing rows keep their stored value untouched.
-    }),
+    mutationFn: (row: LandingPage) => landingPagesApi.create(buildClonePayload(row)),
     onSuccess: () => { queryClient.invalidateQueries({ queryKey: ['landing-pages'] }); toast.success('Duplicated'); },
-    onError: (e: any) => toast.error(e.response?.data?.message || 'Error'),
+    onError: (e: any) => toast.error(extractApiErrorMessage(e)),
   })
 
   const isPending = createMut.isPending || updateMut.isPending
+  const isPublishing = publishMut.isPending || unpublishMut.isPending
 
   // Mark form as dirty when any field changes
   const markDirty = () => { if (!hasUnsaved) setHasUnsaved(true) }
 
   const reset = () => {
     setTitle(''); setSlug(''); setPageType('template'); setTemplateId('clothing'); setSections([])
-    setCustomHtml(''); setCustomCss(''); setPrimaryColor('#3730a3'); setSelectedProducts([]); setTab('general'); setEditRow(null); setHasUnsaved(false)
+    setCustomHtml(''); setCustomCss(''); setCustomJs(''); setCodeTab('html'); setPrimaryColor('#3730a3'); setSelectedProducts([]); setTab('general'); setEditRow(null); setHasUnsaved(false)
   }
 
   const openEdit = (row: LandingPage) => {
@@ -130,6 +320,9 @@ export function LandingPages() {
     setSections(row.sections || [])
     setCustomHtml(row.customHtml || '')
     setCustomCss(row.customCss || '')
+    setCustomJs(row.customJs || '')
+    setCodeTab('html')
+    setHasUnsaved(false)
     setPrimaryColor(row.trackingJson?.primaryColor || '#3730a3')
     // Resolve product names from IDs
     const pIds = Array.isArray(row.productIds) ? row.productIds : []
@@ -139,10 +332,10 @@ export function LandingPages() {
           const items = (res.data as any)?.data || []
           setSelectedProducts(pIds.map((id: string) => {
             const found = items.find((p: any) => p.id === id)
-            return { id, name: found?.name || id.slice(0, 8) + '...' }
+            return { id, name: found?.name || 'Unknown product' }
           }))
         })
-        .catch(() => setSelectedProducts(pIds.map((id: string) => ({ id, name: id.slice(0, 8) + '...' }))))
+        .catch(() => setSelectedProducts(pIds.map((id: string) => ({ id, name: 'Unknown product' }))))
     } else {
       setSelectedProducts([])
     }
@@ -153,22 +346,66 @@ export function LandingPages() {
     setTab('general')
   }
 
-  const handleSave = () => {
-    if (!title || !slug) { toast.error('Title and slug are required'); return }
-    if (!/^[a-z0-9-]+$/.test(slug)) { toast.error('Slug must be lowercase alphanumeric with dashes only'); return }
-    if (pageType === 'custom' && !customHtml.trim()) { toast.error('Custom HTML is empty. Paste your code or switch to Template mode.'); return }
-    const payload = buildSavePayload({
-      title, slug, pageType, templateId, sections, customHtml, customCss,
+  const validatedPayload = (): Record<string, any> | null => {
+    if (!title || !slug) { toast.error('Title and slug are required'); return null }
+    if (!/^[a-z0-9-]+$/.test(slug)) { toast.error('Slug must be lowercase alphanumeric with dashes only'); return null }
+    if (pageType === 'custom' && !canUseCustomCode) {
+      toast.error('Custom Landing Page is not included in your plan. Switch to Template mode or upgrade to use custom code.')
+      return null
+    }
+    if (pageType === 'custom' && isCustomCodeEmpty(customHtml, customCss, customJs)) {
+      toast.error('Custom code is empty. Add HTML, CSS or JavaScript, or switch to Template mode.')
+      return null
+    }
+    return buildSavePayload({
+      title, slug, pageType, templateId, sections, customHtml, customCss, customJs,
       productIds: selectedProducts.map(p => p.id),
       primaryColor,
       existingTrackingJson: editRow?.trackingJson,
     })
+  }
+
+  const handleSave = () => {
+    const payload = validatedPayload()
+    if (!payload) return
     if (editRow) {
       updateMut.mutate({ id: editRow.id, data: payload })
     } else {
       createMut.mutate(payload)
     }
   }
+
+  // Publish must never silently publish the OLD saved version while the
+  // editor holds unsaved changes: save first, publish only on success.
+  const handlePublish = async () => {
+    if (!editRow) return
+    if (!hasUnsaved) { publishMut.mutate(editRow.id); return }
+    const payload = validatedPayload()
+    if (!payload) return
+    try {
+      await updateMut.mutateAsync({ id: editRow.id, data: payload })
+      await publishMut.mutateAsync(editRow.id)
+    } catch {
+      // The failing mutation's onError already toasted the reason;
+      // publish is not attempted when the save failed.
+    }
+  }
+
+  const requestClose = () => {
+    if (hasUnsaved) { setCloseConfirm(true); return }
+    setFormOpen(false); reset()
+  }
+
+  // Sandboxed preview: rebuild the srcDoc document 500ms after typing
+  // stops, so the iframe (and its JS) does not reload on every keystroke.
+  useEffect(() => {
+    if (!formOpen || pageType !== 'custom') return
+    const t = setTimeout(
+      () => setPreviewDoc(buildCustomPreviewDocument({ customHtml, customCss, customJs, title })),
+      500,
+    )
+    return () => clearTimeout(t)
+  }, [formOpen, pageType, customHtml, customCss, customJs, title])
 
   // Product search with debounce
   useEffect(() => {
@@ -191,12 +428,14 @@ export function LandingPages() {
   const addProduct = (p: any) => {
     if (!selectedProducts.find(sp => sp.id === p.id)) {
       setSelectedProducts(prev => [...prev, { id: p.id, name: p.name }])
+      markDirty()
     }
     setProductSearch(''); setShowProductDropdown(false)
   }
 
   const removeProduct = (id: string) => {
     setSelectedProducts(prev => prev.filter(p => p.id !== id))
+    markDirty()
   }
 
   // Media picker: the value(s) for the field the picker is choosing for.
@@ -236,9 +475,6 @@ export function LandingPages() {
       if (productSearchRef.current && !productSearchRef.current.contains(e.target as Node)) {
         setShowProductDropdown(false)
       }
-      if (sectionAddRef.current && !sectionAddRef.current.contains(e.target as Node)) {
-        setShowSectionMenu(false)
-      }
     }
     document.addEventListener('mousedown', handler)
     return () => document.removeEventListener('mousedown', handler)
@@ -246,6 +482,7 @@ export function LandingPages() {
 
   // Template section builder
   const updateSection = (index: number, field: string, value: any) => {
+    markDirty()
     setSections(prev => {
       const next = [...prev]
       next[index] = { ...next[index], [field]: value }
@@ -253,19 +490,19 @@ export function LandingPages() {
     })
   }
 
-  const SECTION_TYPES: Record<string, { label: string; icon: string; default: any }> = {
-    hero: { label: 'Hero Banner', icon: '🖼️', default: { type: 'hero', title: 'Premium Collection', subtitle: '', image: '', ctaText: 'Shop Now', badgeText: '', offerEndsAt: '', stockCount: 0 } },
-    features: { label: 'Features Grid', icon: '✨', default: { type: 'features', title: 'Why Choose Us', items: [{ text: 'Feature 1', icon: '✓' }, { text: 'Feature 2', icon: '✓' }, { text: 'Feature 3', icon: '✓' }] } },
-    'product-info': { label: 'Product Info', icon: '📋', default: { type: 'product-info', title: 'Product Details', items: [{ title: 'Feature', text: 'Description' }] } },
-    'featured-grid': { label: 'Product Grid', icon: '🏷️', default: { type: 'featured-grid', title: 'Our Products', productIds: [] } },
-    'checkout-form': { label: 'Checkout Form', icon: '📝', default: { type: 'checkout-form', title: 'Order Now', submitText: 'Place Order', productId: '' } },
-    'trust-badges': { label: 'Trust Badges', icon: '✅', default: { type: 'trust-badges', title: 'Why Shop With Us', items: [{ icon: '🚚', label: 'Free Delivery' }, { icon: '💳', label: 'Cash on Delivery' }, { icon: '🔄', label: 'Easy Returns' }, { icon: '🔒', label: 'Secure Payment' }] } },
-    'cta-footer': { label: 'CTA Footer', icon: '🎯', default: { type: 'cta-footer', title: 'Limited Time Offer', subtitle: 'Order now before stock runs out', ctaText: 'Order Now', badgeText: '', offerEndsAt: '', stockCount: 0 } },
-    'image-gallery': { label: 'Image Gallery', icon: '🖼️', default: { type: 'image-gallery', title: 'Gallery', images: [''] } },
-    'video-embed': { label: 'Video Embed', icon: '🎬', default: { type: 'video-embed', title: 'Watch', videoUrl: '', poster: '' } },
-    testimonials: { label: 'Testimonials', icon: '💬', default: { type: 'testimonials', title: 'What Our Customers Say', items: [{ name: 'Customer', text: 'Great product!', rating: 5 }] } },
-    'review-slider': { label: 'Review Slider', icon: '⭐', default: { type: 'review-slider', title: 'Reviews', items: [{ image: '', title: 'Review', text: 'Amazing!', rating: 5 }] } },
-    faq: { label: 'FAQ', icon: '❓', default: { type: 'faq', title: 'FAQs', items: [{ question: 'Question?', answer: 'Answer here.' }] } },
+  const SECTION_TYPES: Record<string, { label: string; icon: LucideIcon; default: any }> = {
+    hero: { label: 'Hero Banner', icon: LayoutPanelTop, default: { type: 'hero', title: 'Premium Collection', subtitle: '', image: '', ctaText: 'Shop Now', badgeText: '', offerEndsAt: '', stockCount: 0 } },
+    features: { label: 'Features Grid', icon: Sparkles, default: { type: 'features', title: 'Why Choose Us', items: [{ text: 'Feature 1', icon: '' }, { text: 'Feature 2', icon: '' }, { text: 'Feature 3', icon: '' }] } },
+    'product-info': { label: 'Product Info', icon: FileText, default: { type: 'product-info', title: 'Product Details', items: [{ title: 'Feature', text: 'Description' }] } },
+    'featured-grid': { label: 'Product Grid', icon: LayoutGrid, default: { type: 'featured-grid', title: 'Our Products', productIds: [] } },
+    'checkout-form': { label: 'Checkout Form', icon: ShoppingCart, default: { type: 'checkout-form', title: 'Order Now', submitText: 'Place Order', productId: '' } },
+    'trust-badges': { label: 'Trust Badges', icon: ShieldCheck, default: { type: 'trust-badges', title: 'Why Shop With Us', items: [{ icon: '', label: 'Free Delivery' }, { icon: '', label: 'Cash on Delivery' }, { icon: '', label: 'Easy Returns' }, { icon: '', label: 'Secure Payment' }] } },
+    'cta-footer': { label: 'CTA Footer', icon: Megaphone, default: { type: 'cta-footer', title: 'Limited Time Offer', subtitle: 'Order now before stock runs out', ctaText: 'Order Now', badgeText: '', offerEndsAt: '', stockCount: 0 } },
+    'image-gallery': { label: 'Image Gallery', icon: Images, default: { type: 'image-gallery', title: 'Gallery', images: [''] } },
+    'video-embed': { label: 'Video Embed', icon: Video, default: { type: 'video-embed', title: 'Watch', videoUrl: '', poster: '' } },
+    testimonials: { label: 'Testimonials', icon: Star, default: { type: 'testimonials', title: 'What Our Customers Say', items: [{ name: 'Customer', text: 'Great product!', rating: 5 }] } },
+    'review-slider': { label: 'Review Slider', icon: MessagesSquare, default: { type: 'review-slider', title: 'Reviews', items: [{ image: '', title: 'Review', text: 'Amazing!', rating: 5 }] } },
+    faq: { label: 'FAQ', icon: HelpCircle, default: { type: 'faq', title: 'FAQs', items: [{ question: 'Question?', answer: 'Answer here.' }] } },
   }
 
   const addSection = (type: string) => {
@@ -422,18 +659,27 @@ export function LandingPages() {
     }
 
     if (sec.productId !== undefined) {
+      const productOptions: { id: string; label: string }[] = [
+        { id: '', label: 'None (use page-level products)' },
+        ...selectedProducts.map(p => ({ id: p.id, label: p.name })),
+      ]
+      // Keep a stored productId visible even when it is no longer in the
+      // assigned list (mirrors the old disabled option).
+      if (sec.productId && !selectedProducts.find(p => p.id === sec.productId)) {
+        productOptions.push({ id: sec.productId, label: 'Unavailable product' })
+      }
       fields.push(
         <div className='space-y-1' key='productId'>
           <Label className='text-xs'>Product</Label>
-          <select className='w-full rounded-md border px-2 py-1.5 text-xs bg-background h-8' value={sec.productId || ''} onChange={e => updateSection(i, 'productId', e.target.value)}>
-            <option value=''>None (use page-level products)</option>
-            {selectedProducts.map(p => (
-              <option key={p.id} value={p.id}>{p.name}</option>
-            ))}
-            {sec.productId && !selectedProducts.find(p => p.id === sec.productId) && (
-              <option value={sec.productId} disabled>Unavailable product</option>
-            )}
-          </select>
+          <SearchableSelect
+            triggerClassName='h-8 text-xs rounded-[4px] shadow-none'
+            value={sec.productId || ''}
+            onChange={v => updateSection(i, 'productId', v || '')}
+            options={productOptions}
+            placeholder='Select a product'
+            searchPlaceholder='Search products…'
+            emptyMessage='No products found'
+          />
         </div>,
       )
     }
@@ -441,13 +687,13 @@ export function LandingPages() {
     if (sec.productIds !== undefined && Array.isArray(sec.productIds)) {
       fields.push(
         <div className='space-y-1 col-span-2' key='productIds'>
-          <Label className='text-xs'>Product IDs</Label>
+          <Label className='text-xs'>Products</Label>
           <div className='flex flex-wrap gap-1.5'>
             {sec.productIds.map((pid: string, pi: number) => {
               const p = selectedProducts.find(sp => sp.id === pid)
               return (
                 <Badge key={pi} variant='secondary' className='gap-1 pr-1 text-xs'>
-                  <span className='truncate max-w-[120px]'>{p?.name || pid.slice(0, 8) + '...'}</span>
+                  <span className='truncate max-w-[120px]'>{p?.name || 'Unknown product'}</span>
                   <button type='button' onClick={() => updateSection(i, 'productIds', sec.productIds.filter((_: any, j: number) => j !== pi))} className='ml-0.5 hover:text-destructive'>
                     <X className='h-3 w-3' />
                   </button>
@@ -455,20 +701,14 @@ export function LandingPages() {
               )
             })}
           </div>
-          <div className='relative'>
-            <input type='text' placeholder='Type product ID and press Enter...'
-              className='w-full rounded-md border px-2 py-1.5 text-xs bg-background h-8'
-              onKeyDown={e => {
-                if (e.key === 'Enter') {
-                  const val = (e.target as HTMLInputElement).value.trim()
-                  if (val && !sec.productIds.includes(val)) {
-                    updateSection(i, 'productIds', [...sec.productIds, val])
-                  }
-                  ;(e.target as HTMLInputElement).value = ''
-                }
-              }}
-            />
-          </div>
+          <SectionProductPicker
+            onAdd={(p) => {
+              if (!sec.productIds.includes(p.id)) {
+                updateSection(i, 'productIds', [...sec.productIds, p.id])
+                markDirty()
+              }
+            }}
+          />
         </div>,
       )
     }
@@ -537,7 +777,7 @@ export function LandingPages() {
           ))}
           <Button variant='outline' size='sm' className='text-xs' onClick={() => {
             let newItem: any
-            if (isIconText) newItem = { icon: '✓', text: '' }
+            if (isIconText) newItem = { icon: '', text: '' }
             else if (isTitleText) newItem = { title: '', text: '' }
             else if (isNameText) newItem = { name: '', text: '', rating: 5 }
             else if (isImageTitleText) newItem = { image: '', title: '', text: '', rating: 5 }
@@ -557,70 +797,98 @@ export function LandingPages() {
   return (
     <>
       <Header fixed>
+        {/* The title renders once, in the page-body <h2> below (app
+            convention, cf. products/shipments). Rendering it here too
+            duplicated the heading on screen. */}
+        <div className='me-auto' />
         <div className='ms-auto flex items-center gap-2'>
           <ThemeSwitch /><ProfileDropdown />
         </div>
       </Header>
       <Main className='flex flex-1 flex-col gap-4 sm:gap-6'>
-        <div className='flex flex-wrap items-end justify-between gap-2'>
-          <div className='flex items-center gap-1.5'>
-            <h2 className='text-2xl font-bold tracking-tight'>Landing Pages</h2>
-            </div>
-          <Button onClick={() => { reset(); setFormOpen(true); }}>
-            <Plus className='h-4 w-4 mr-1' /> Add Landing Page
+        <div className='flex flex-wrap items-center gap-2'>
+          <Button size='sm' className='h-8' onClick={() => { reset(); setFormOpen(true); }}>
+            <Plus className='h-4 w-4 mr-1' /> Add New
           </Button>
+          <h2 className='text-xl font-bold tracking-tight'>Landing Pages</h2>
+          <span className='text-xs text-muted-foreground'>{isLoading ? 'Loading…' : isError ? 'Could not load' : `${pages.length} shown`}</span>
+          <div className='ms-auto flex flex-wrap items-center gap-2'>
+            <Input
+              type='search' name='landing-list-search' autoComplete='off'
+              value={listSearch}
+              onChange={e => { setListSearch(e.target.value); setPage(1) }}
+              placeholder='Search title or slug…'
+              className='h-8 w-48 text-xs'
+            />
+            <div className='flex rounded-[4px] border p-0.5' role='tablist' aria-label='Filter by status'>
+              {([['all', 'All'], ['published', 'Published'], ['draft', 'Draft'], ['unpublished', 'Unpublished']] as [string, string][]).map(([value, label]) => (
+                <button
+                  key={value} type='button' role='tab' aria-selected={listStatus === value}
+                  onClick={() => { setListStatus(value); setPage(1) }}
+                  className={`h-6 rounded-[3px] px-2 text-xs font-medium transition-colors ${listStatus === value ? 'bg-primary text-primary-foreground' : 'text-muted-foreground hover:text-foreground'}`}
+                >
+                  {label}
+                </button>
+              ))}
+            </div>
+          </div>
         </div>
 
         {/* List table */}
-        <div className='border rounded-lg overflow-hidden'>
+        <div className='overflow-x-auto rounded-[4px] border'>
           {isLoading ? (
             <div className='flex items-center justify-center py-16 text-muted-foreground'>
-              <Loader2 className='h-5 w-5 animate-spin mr-2' /> Loading...
+              <EcoMateLoader size="md" className="mr-2" /> Loading...
+            </div>
+          ) : isError ? (
+            <div className='text-center py-10 text-muted-foreground'>
+              <p className='mb-3 font-semibold'>{classifyApiError(error).message}</p>
+              <Button size='sm' variant='outline' onClick={() => refetch()}>Retry</Button>
             </div>
           ) : pages.length === 0 ? (
-            <div className='text-center py-16 text-muted-foreground'>
+            <div className='text-center py-10 text-muted-foreground'>
               <Layout className='h-10 w-10 mx-auto mb-3 opacity-40' />
-              <p className='text-sm'>No landing pages yet</p>
+              <p className='text-sm'>{listSearch || listStatus !== 'all' ? 'No pages match' : 'No landing pages yet'}</p>
               <Button variant='outline' size='sm' className='mt-3' onClick={() => { reset(); setFormOpen(true); }}>
-                Create your first page
+                Add New
               </Button>
             </div>
           ) : (
             <table className='w-full text-sm'>
               <thead className='bg-muted/50 border-b'>
                 <tr>
-                  <th className='text-left px-4 py-3 font-medium'>Title</th>
-                  <th className='text-left px-4 py-3 font-medium'>Slug</th>
-                  <th className='text-left px-4 py-3 font-medium'>Type</th>
-                  <th className='text-left px-4 py-3 font-medium'>Status</th>
-                  <th className='text-left px-4 py-3 font-medium'>Updated</th>
-                  <th className='text-right px-4 py-3 font-medium'>Actions</th>
+                  <th className='text-left px-3 py-2 font-medium'>Title</th>
+                  <th className='text-left px-3 py-2 font-medium'>Slug</th>
+                  <th className='text-left px-3 py-2 font-medium'>Type</th>
+                  <th className='text-left px-3 py-2 font-medium'>Status</th>
+                  <th className='text-left px-3 py-2 font-medium'>Updated</th>
+                  <th className='text-right px-3 py-2 font-medium'>Actions</th>
                 </tr>
               </thead>
               <tbody className='divide-y'>
                 {pages.map((p: LandingPage) => (
                   <tr key={p.id} className='hover:bg-muted/10 transition-colors'>
-                    <td className='px-4 py-3 font-medium'>{p.title}</td>
-                    <td className='px-4 py-3 text-muted-foreground'>/landing/{p.slug}</td>
-                    <td className='px-4 py-3'>
-                      <Badge variant='outline' className='text-xs'>{p.pageType}</Badge>
+                    <td className='px-3 py-2 font-medium'><button type='button' className='text-left hover:underline' onClick={() => openEdit(p)}>{p.title}</button></td>
+                    <td className='px-3 py-2 text-muted-foreground'>/landing/{p.slug}</td>
+                    <td className='px-3 py-2'>
+                      <Badge variant='outline' className='rounded-[2px] text-xs'>{p.pageType === 'custom' ? 'Custom code' : 'Template'}</Badge>
                     </td>
-                    <td className='px-4 py-3'>
+                    <td className='px-3 py-2'>
                       {(() => {
                         const status = getLandingPageStatus(p)
                         return status === 'Published' ? (
                           <Badge variant='default' className='bg-green-600 text-xs'>Published</Badge>
                         ) : status === 'Unpublished' ? (
-                          <Badge variant='outline' className='text-xs text-amber-600 border-amber-600'>Unpublished</Badge>
+                          <Badge variant='outline' className='text-xs text-warning border-amber-600'>Unpublished</Badge>
                         ) : (
                           <Badge variant='secondary' className='text-xs'>Draft</Badge>
                         )
                       })()}
                     </td>
-                    <td className='px-4 py-3 text-muted-foreground text-xs'>
-                      {new Date(p.updatedAt).toLocaleDateString()}
+                    <td className='px-3 py-2 text-muted-foreground text-xs'>
+                      {fmtDateTime(p.updatedAt)}
                     </td>
-                    <td className='px-4 py-3 text-right'>
+                    <td className='px-3 py-2 text-right'>
                       <div className='flex items-center justify-end gap-1'>
                         {p.isActive && !p.isDraft && (
                           <Button variant='ghost' size='sm' className='h-8 w-8 p-0' title='View'
@@ -628,18 +896,22 @@ export function LandingPages() {
                             <ExternalLink className='h-4 w-4' />
                           </Button>
                         )}
+                        <Button variant='ghost' size='sm' className='h-8 w-8 p-0' title='Copy link'
+                          onClick={() => { navigator.clipboard.writeText(buildStorefrontPageUrl(p.slug)); toast.success('Link copied') }}>
+                          <Copy className='h-4 w-4' />
+                        </Button>
                         <Button variant='ghost' size='sm' className='h-8 w-8 p-0' title='Edit' onClick={() => openEdit(p)}>
                           <Pencil className='h-4 w-4' />
                         </Button>
                         {p.isActive && !p.isDraft ? (
                           <Button variant='ghost' size='sm' className='h-8 w-8 p-0' title='Unpublish'
                             onClick={() => unpublishMut.mutate(p.id)}>
-                            <GlobeOff className='h-4 w-4 text-amber-600' />
+                            <GlobeOff className='h-4 w-4 text-warning' />
                           </Button>
                         ) : (
                           <Button variant='ghost' size='sm' className='h-8 w-8 p-0' title='Publish'
                             onClick={() => publishMut.mutate(p.id)}>
-                            <Globe className='h-4 w-4 text-green-600' />
+                            <Globe className='h-4 w-4 text-success' />
                           </Button>
                         )}
                         <Button variant='ghost' size='sm' className='h-8 w-8 p-0' title='Duplicate' onClick={() => cloneMut.mutate(p)}>
@@ -670,20 +942,16 @@ export function LandingPages() {
       </Main>
 
       {/* Create/Edit Dialog */}
-      <Dialog open={formOpen} onOpenChange={(v) => {
-        if (!v && hasUnsaved) { setCloseConfirm(true); return }
-        if (!v) { setFormOpen(false); reset(); }
-      }}>
-        <DialogContent className='!max-w-[800px] max-h-[90vh] overflow-hidden flex flex-col p-0'>
+      <Dialog open={formOpen} onOpenChange={(v) => { if (!v) requestClose() }}>
+        <DialogContent className={`flex max-h-[92dvh] flex-col overflow-hidden rounded-[6px] p-0 ${pageType === 'custom' ? '!max-w-[960px]' : '!max-w-[800px]'}`}>
           <DialogHeader className='px-6 pt-6 pb-0'>
             <DialogTitle>{editRow ? `Edit: ${editRow.title}` : 'New Landing Page'}</DialogTitle>
-            <DialogDescription>Configure your sales page content and tracking.</DialogDescription>
-          </DialogHeader>
+                      </DialogHeader>
 
           <Tabs value={tab} onValueChange={setTab} className='flex-1 flex flex-col overflow-hidden'>
-            <TabsList className='px-6 justify-start rounded-none border-b'>
+            <TabsList className='mx-6 h-auto max-w-[calc(100%-3rem)] flex-wrap justify-start overflow-x-auto rounded-[4px] border-b'>
               <TabsTrigger value='general'>General</TabsTrigger>
-              <TabsTrigger value='content'>Content</TabsTrigger>
+              <TabsTrigger value='content'>{pageType === 'custom' ? 'Code' : 'Content'}</TabsTrigger>
               <TabsTrigger value='products'>Products</TabsTrigger>
             </TabsList>
 
@@ -692,101 +960,113 @@ export function LandingPages() {
               <TabsContent value='general' className='mt-0 space-y-4'>
                 <div className='space-y-1.5'>
                   <Label>Page Title *</Label>
-                  <Input value={title} onChange={e => { setTitle(e.target.value); markDirty(); if (!editRow) setSlug(e.target.value.toLowerCase().replace(/\s+/g, '-').replace(/[^a-z0-9-]/g, '')) }} placeholder='Summer Sale 2026' />
+                  <Input name='landing-title' autoComplete='off' value={title} onChange={e => { setTitle(e.target.value); markDirty(); if (!editRow) setSlug(e.target.value.toLowerCase().replace(/\s+/g, '-').replace(/[^a-z0-9-]/g, '')) }} placeholder='Summer Sale 2026' />
                 </div>
                 <div className='space-y-1.5'>
                   <Label>Slug *</Label>
-                  <Input value={slug} onChange={e => { setSlug(e.target.value); markDirty(); }} placeholder='summer-sale-2026' />
+                  <Input name='landing-slug' autoComplete='off' autoCapitalize='none' spellCheck={false} value={slug} onChange={e => { setSlug(e.target.value); markDirty(); }} placeholder='summer-sale-2026' />
                   <p className='text-xs text-muted-foreground'>URL: /landing/{slug || 'slug'}</p>
                 </div>
                 <div className='space-y-1.5'>
                   <Label>Page Type</Label>
                   <div className='flex gap-3'>
                     <button
-                      onClick={() => setPageType('template')}
-                      className={`flex-1 flex items-center gap-2 rounded-lg border-2 p-3 text-sm transition-colors ${
+                      onClick={() => { setPageType('template'); markDirty() }}
+                      className={`flex-1 flex items-center gap-2 rounded-[4px] border p-2.5 text-sm transition-colors ${
                         pageType === 'template' ? 'border-primary bg-primary/5' : 'border-border hover:border-muted-foreground'
                       }`}
                     >
-                      <Layout className='h-5 w-5' />
+                      <Layout className='h-4 w-4 shrink-0' />
                       <div className='text-left'>
                         <p className='font-medium'>Template</p>
                         <p className='text-xs text-muted-foreground'>Pre-built sections, edit content</p>
                       </div>
                     </button>
+                    {(canUseCustomCode || pageType === 'custom') && (
                     <button
-                      onClick={() => setPageType('custom')}
-                      className={`flex-1 flex items-center gap-2 rounded-lg border-2 p-3 text-sm transition-colors ${
+                      disabled={!canUseCustomCode}
+                      onClick={() => { if (canUseCustomCode) { setPageType('custom'); markDirty() } }}
+                      className={`flex-1 flex items-center gap-2 rounded-[4px] border p-2.5 text-sm transition-colors ${
                         pageType === 'custom' ? 'border-primary bg-primary/5' : 'border-border hover:border-muted-foreground'
                       }`}
                     >
-                      <Code className='h-5 w-5' />
+                      <Code className='h-4 w-4 shrink-0' />
                       <div className='text-left'>
-                        <p className='font-medium'>Custom Code</p>
-                        <p className='text-xs text-muted-foreground'>Full HTML control</p>
+                        <p className='font-medium'>Custom Code{!canUseCustomCode ? ' (locked)' : ''}</p>
+                        <p className='text-xs text-muted-foreground'>Full HTML, CSS &amp; JavaScript</p>
                       </div>
                     </button>
+                    )}
                   </div>
+                  {!canUseCustomCode && (
+                    <p className='text-xs text-muted-foreground'>
+                      Custom code needs the Custom Landing Page add-on.{pageType === 'custom' ? ' Switch to Template to save; stored code is kept.' : ''}
+                    </p>
+                  )}
                 </div>
 
                 {pageType === 'template' && (
                   <div className='space-y-1.5'>
                     <Label>Template</Label>
-                    <select value={templateId} onChange={e => setTemplateId(e.target.value)}
-                      className='w-full rounded-md border px-3 py-2 text-sm bg-background'>
-                      <option value='clothing'>Clothing Sales Page</option>
-                    </select>
+                    <SearchableSelect triggerClassName='h-9 rounded-[4px] shadow-none' value={templateId} onChange={v => { setTemplateId(v); markDirty() }} options={[{id:'clothing',label:'Clothing Sales Page'}]} />
                   </div>
                 )}
+                {pageType === 'template' && (
                 <div className='space-y-1.5'>
                   <Label>Brand Primary Color</Label>
                   <div className='flex items-center gap-2'>
-                    <input type='color' value={primaryColor} onChange={e => setPrimaryColor(e.target.value)}
+                    <input type='color' value={primaryColor} onChange={e => { setPrimaryColor(e.target.value); markDirty() }}
                       className='w-10 h-10 rounded cursor-pointer border' />
                     <span className='text-xs text-muted-foreground'>{primaryColor}</span>
                   </div>
                 </div>
+                )}
               </TabsContent>
 
               {/* Content Tab */}
               <TabsContent value='content' className='mt-0 space-y-4'>
                 {pageType === 'template' ? (
                   <div className='space-y-4'>
-                    <div className='flex items-center justify-between'>
+                    <div className='flex flex-wrap items-center justify-between gap-2'>
                       <p className='text-sm font-medium'>Template Sections ({sections.length})</p>
-                      <div className='relative' ref={sectionAddRef}>
-                        <Button variant='outline' size='sm' onClick={() => setShowSectionMenu(!showSectionMenu)}>
-                          <Plus className='h-4 w-4 mr-1' /> Add Section
-                        </Button>
-                        {showSectionMenu && (
-                          <div className='absolute right-0 top-full mt-1 z-50 bg-background border rounded-lg shadow-lg min-w-[200px] max-h-60 overflow-y-auto'>
-                            {Object.entries(SECTION_TYPES).map(([type, config]) => (
-                              <button
-                                key={type}
-                                type='button'
-                                onClick={() => { addSection(type); setShowSectionMenu(false) }}
-                                className='w-full flex items-center gap-2 px-3 py-2 text-sm hover:bg-muted/50 text-left transition-colors'
-                              >
-                                <span>{config.icon}</span>
-                                <span>{config.label}</span>
-                              </button>
-                            ))}
-                          </div>
-                        )}
-                      </div>
+                      <DropdownMenu>
+                        <DropdownMenuTrigger asChild>
+                          <Button variant='outline' size='sm'>
+                            <Plus className='h-4 w-4 mr-1' /> Add Section
+                          </Button>
+                        </DropdownMenuTrigger>
+                        <DropdownMenuContent
+                          align='end'
+                          side='bottom'
+                          sideOffset={8}
+                          collisionPadding={8}
+                          className='grid w-[min(320px,calc(100vw-16px))] grid-cols-2 rounded-[4px] p-1'
+                        >
+                          {Object.entries(SECTION_TYPES).map(([type, config]) => (
+                            <DropdownMenuItem
+                              key={type}
+                              onSelect={() => addSection(type)}
+                              className='flex items-center gap-2 px-3 py-2 text-sm'
+                            >
+                              <config.icon className='h-4 w-4 shrink-0 text-muted-foreground' />
+                              <span>{config.label}</span>
+                            </DropdownMenuItem>
+                          ))}
+                        </DropdownMenuContent>
+                      </DropdownMenu>
                     </div>
                     {sections.length === 0 ? (
-                      <div className='text-center py-12 text-muted-foreground border-2 border-dashed rounded-lg'>
-                        <p className='text-sm'>No sections configured</p>
-                        <p className='text-xs mt-1'>Add sections to build your landing page.</p>
-                      </div>
+                      <div className='rounded-[4px] border border-dashed py-8 text-center text-sm text-muted-foreground'>No sections yet</div>
                     ) : (
                       <div className='space-y-3'>
                         {sections.map((sec, i) => (
-                          <div key={i} className='border rounded-lg p-4 space-y-3'>
+                          <div key={i} className='space-y-3 rounded-[4px] border p-3'>
                             <div className='flex items-center justify-between'>
                               <div className='flex items-center gap-2'>
-                                <Badge variant='outline' className='text-xs uppercase'>{SECTION_TYPES[sec.type]?.label || sec.type}</Badge>
+                                <Badge variant='outline' className='flex items-center gap-1 text-xs uppercase'>
+                                  {SECTION_TYPES[sec.type] && (() => { const SecIcon = SECTION_TYPES[sec.type].icon; return <SecIcon className='h-3 w-3' /> })()}
+                                  {SECTION_TYPES[sec.type]?.label || sec.type}
+                                </Badge>
                                 <span className='text-xs text-muted-foreground'>#{i + 1}</span>
                               </div>
                               <div className='flex items-center gap-1'>
@@ -817,40 +1097,92 @@ export function LandingPages() {
                       </div>
                     )}
                   </div>
+                ) : !canUseCustomCode ? (
+                  <div className='rounded-[4px] border border-dashed p-6 text-center space-y-1'>
+                    <p className='text-sm font-medium'>Custom code is locked</p>
+                    <p className='text-xs text-muted-foreground'>Custom HTML/CSS/JS needs the Custom Landing Page add-on. Switch to Template mode in General to edit and save this page; your stored code is kept.</p>
+                  </div>
                 ) : (
-                  <div className='space-y-4'>
-                    <div className='flex items-center justify-between'>
-                      <div>
-                        <p className='text-sm font-medium'>Custom HTML</p>
-                        <p className='text-xs text-muted-foreground'>HTML fragment only — no JavaScript. Checkout and tracking are provided by the platform.</p>
+                  <div className='space-y-2'>
+                    <div className='flex flex-wrap items-center gap-2'>
+                      <div className='flex rounded-[4px] border p-0.5' role='tablist' aria-label='Custom code editor'>
+                        {([
+                          ['html', 'HTML'],
+                          ['css', 'CSS'],
+                          ['js', 'JavaScript'],
+                          ['preview', 'Preview'],
+                        ] as [CustomCodeTab, string][]).map(([value, label]) => (
+                          <button
+                            key={value}
+                            type='button'
+                            role='tab'
+                            aria-selected={codeTab === value}
+                            onClick={() => setCodeTab(value)}
+                            className={`h-7 rounded-[3px] px-2.5 text-xs font-medium transition-colors ${codeTab === value ? 'bg-primary text-primary-foreground' : 'text-muted-foreground hover:text-foreground'}`}
+                          >
+                            {label}
+                          </button>
+                        ))}
                       </div>
-                      <div className='flex items-center gap-2'>
-                        <Button variant='outline' size='sm' onClick={() => {
+                      {codeTab === 'preview' && (
+                        <div className='flex items-center gap-1'>
+                          <Button variant={previewDevice === 'desktop' ? 'secondary' : 'ghost'} size='sm' className='h-7 w-7 p-0' title='Desktop preview (1280px)' aria-label='Desktop preview' onClick={() => setPreviewDevice('desktop')}>
+                            <Monitor className='h-3.5 w-3.5' />
+                          </Button>
+                          <Button variant={previewDevice === 'mobile' ? 'secondary' : 'ghost'} size='sm' className='h-7 w-7 p-0' title='Mobile preview (390px)' aria-label='Mobile preview' onClick={() => setPreviewDevice('mobile')}>
+                            <Smartphone className='h-3.5 w-3.5' />
+                          </Button>
+                          <Button variant='ghost' size='sm' className='h-7 w-7 p-0' title='Reload preview' onClick={() => setPreviewNonce(n => n + 1)}>
+                            <RefreshCw className='h-3.5 w-3.5' />
+                          </Button>
+                        </div>
+                      )}
+                      <div className='ms-auto flex items-center gap-2'>
+                        <Button variant='outline' size='sm' className='h-7 text-xs' onClick={() => {
                           navigator.clipboard.writeText(buildAiInstructions())
                           toast.success('AI instructions copied to clipboard')
                         }}>
-                          <Copy className='h-4 w-4 mr-1' /> Copy AI instructions
+                          <Copy className='h-3.5 w-3.5 mr-1' /> Copy AI instructions
                         </Button>
                         <PromptReferenceModal />
                       </div>
                     </div>
-                    <Textarea
-                      value={customHtml}
-                      onChange={e => setCustomHtml(e.target.value)}
-                      rows={24}
-                      placeholder='<div id="ecomate-checkout-mount"></div>'
-                      className='font-mono text-xs leading-relaxed'
-                    />
-                    <div className='space-y-1.5'>
-                      <Label>Custom CSS</Label>
-                      <p className='text-xs text-muted-foreground'>Plain CSS only — no Tailwind classes, no @import. Scoped to your page automatically.</p>
-                      <Textarea
-                        value={customCss}
-                        onChange={e => { setCustomCss(e.target.value); markDirty(); }}
-                        rows={10}
-                        placeholder={'.hero {\n  padding: 2rem;\n}'}
-                        className='font-mono text-xs leading-relaxed'
+
+                    {codeTab === 'html' && (
+                      <CodeEditorTextarea
+                        label='Custom HTML'
+                        value={customHtml}
+                        onChange={v => { setCustomHtml(v); markDirty() }}
+                        placeholder={'<section class="hero">\n  <h1>Your headline</h1>\n</section>\n<div id="ecomate-checkout-mount"></div>'}
                       />
+                    )}
+                    {codeTab === 'css' && (
+                      <CodeEditorTextarea
+                        label='Custom CSS'
+                        value={customCss}
+                        onChange={v => { setCustomCss(v); markDirty() }}
+                        placeholder={'.hero {\n  padding: 2rem;\n}'}
+                      />
+                    )}
+                    {codeTab === 'js' && (
+                      <CodeEditorTextarea
+                        label='Custom JavaScript'
+                        value={customJs}
+                        onChange={v => { setCustomJs(v); markDirty() }}
+                        placeholder={'// Runs after the HTML, inside the sandboxed page\nconsole.log("hello")'}
+                      />
+                    )}
+                    {codeTab === 'preview' && (
+                      <CustomPreviewFrame doc={previewDoc} device={previewDevice} nonce={previewNonce} />
+                    )}
+
+                    <div className='flex flex-wrap items-center justify-between gap-2 text-[11px] text-muted-foreground'>
+                      <span>
+                        {codeTab === 'preview'
+                          ? 'Sandboxed preview — isolated from the admin.'
+                          : `${codeTab === 'html' ? `HTML · ${codeStats(customHtml)}` : codeTab === 'css' ? `CSS · ${codeStats(customCss)}` : `JavaScript · ${codeStats(customJs)}`} · Full freedom: any HTML, CSS and JS.`}
+                      </span>
+                      {hasUnsaved && <span className='font-medium text-warning'>Unsaved changes</span>}
                     </div>
                   </div>
                 )}
@@ -864,13 +1196,13 @@ export function LandingPages() {
                     <div className='flex items-center border rounded-md px-3 py-2 bg-background'>
                       <Search className='h-4 w-4 text-muted-foreground mr-2 shrink-0' />
                       <input
-                        type='text'
+                        type='search' name='landing-product-search' autoComplete='off'
                         value={productSearch}
                         onChange={e => setProductSearch(e.target.value)}
                         placeholder='Search products by name...'
                         className='flex-1 text-sm bg-transparent outline-none border-0 p-0'
                       />
-                      {searching && <Loader2 className='h-4 w-4 animate-spin text-muted-foreground' />}
+                      {searching && <EcoMateLoader size="sm" />}
                     </div>
                     {showProductDropdown && (
                       <div className='absolute z-50 top-full mt-1 left-0 right-0 bg-background border rounded-md shadow-lg max-h-60 overflow-y-auto'>
@@ -888,7 +1220,7 @@ export function LandingPages() {
                             )}
                             <div className='min-w-0 flex-1'>
                               <p className='font-medium truncate'>{p.name}</p>
-                              <p className='text-xs text-muted-foreground'>৳{Number(p.basePrice || 0).toLocaleString()}</p>
+                              <p className='text-xs text-muted-foreground'>৳{Number(p.basePrice || 0).toLocaleString('en-GB')}</p>
                             </div>
                             <Plus className='h-4 w-4 shrink-0 text-muted-foreground' />
                           </button>
@@ -907,7 +1239,7 @@ export function LandingPages() {
                         </Badge>
                       ))}
                       {selectedProducts.length > 1 && (
-                        <button onClick={() => setSelectedProducts([])} className='text-[11px] text-muted-foreground hover:text-destructive ml-1'>
+                        <button onClick={() => { setSelectedProducts([]); markDirty() }} className='text-[11px] text-muted-foreground hover:text-destructive ml-1'>
                           Clear all
                         </button>
                       )}
@@ -918,11 +1250,6 @@ export function LandingPages() {
                   )}
                 </div>
 
-                <p className='text-xs text-muted-foreground border-t pt-4'>
-                  Assigned products are rendered by the platform. Combos are not shown here:
-                  combo assignment renders nothing on the published page, so it was removed.
-                  Pages that already have combos stored keep them, unchanged.
-                </p>
               </TabsContent>
             </div>
           </Tabs>
@@ -930,24 +1257,27 @@ export function LandingPages() {
           <div className='border-t px-6 py-3 flex justify-between items-center'>
             {editRow && (
               <div className='flex gap-2'>
-                <Button variant='outline' size='sm' onClick={() => window.open(buildPreviewUrl(editRow.slug), '_blank')}>
+                <Button variant='outline' size='sm' onClick={() => {
+                  if (hasUnsaved) toast('Storefront preview shows the last saved version — save to include your changes.')
+                  window.open(buildPreviewUrl(editRow.slug), '_blank')
+                }}>
                   <ExternalLink className='h-4 w-4 mr-1' /> Preview
                 </Button>
                 {editRow.isActive && !editRow.isDraft ? (
-                  <Button variant='outline' size='sm' onClick={() => unpublishMut.mutate(editRow.id)}>
+                  <Button variant='outline' size='sm' disabled={isPublishing} onClick={() => unpublishMut.mutate(editRow.id)}>
                     <GlobeOff className='h-4 w-4 mr-1' /> Unpublish
                   </Button>
                 ) : (
-                  <Button variant='outline' size='sm' className='text-green-600 border-green-600' onClick={() => publishMut.mutate(editRow.id)}>
-                    <Globe className='h-4 w-4 mr-1' /> Publish
+                  <Button variant='outline' size='sm' className='text-success border-green-600' disabled={isPending || isPublishing} onClick={handlePublish}>
+                    <Globe className='h-4 w-4 mr-1' /> {hasUnsaved ? 'Save & Publish' : 'Publish'}
                   </Button>
                 )}
               </div>
             )}
             <div className='flex gap-2 ms-auto'>
-              <Button variant='outline' onClick={() => { setFormOpen(false); reset(); }}>Cancel</Button>
+              <Button variant='outline' onClick={requestClose}>Cancel</Button>
               <Button onClick={handleSave} disabled={!title || !slug || isPending}>
-                {isPending ? <Loader2 className='h-4 w-4 animate-spin mr-1' /> : null}
+                {isPending ? <EcoMateLoader size="sm" className="text-current mr-1" /> : null}
                 {editRow ? 'Save' : 'Create'}
               </Button>
             </div>
@@ -996,16 +1326,16 @@ export function PromptReferenceModal() {
 
   return (
     <>
-      <Button variant='outline' size='sm' onClick={() => setOpen(true)}>
-        <Code className='h-4 w-4 mr-1' /> Prompt Reference
+      <Button variant='outline' size='sm' className='h-7 text-xs' onClick={() => setOpen(true)}>
+        <Code className='h-3.5 w-3.5 mr-1' /> Prompt Reference
       </Button>
       <Dialog open={open} onOpenChange={setOpen}>
         <DialogContent className='max-w-2xl max-h-[85vh] overflow-y-auto'>
           <DialogHeader>
             <DialogTitle>Custom Code — Full Integration Guide</DialogTitle>
             <DialogDescription>
-              Custom code is HTML + plain CSS only — no JavaScript of any kind. Tracking and
-              checkout are provided by the platform. Give this to any AI to generate a safe page.
+              Full HTML, CSS and JavaScript freedom in three fields, running in a sandboxed
+              page. Give this to any AI to generate a page for you.
             </DialogDescription>
           </DialogHeader>
           <div className='space-y-4 text-sm'>
@@ -1020,8 +1350,8 @@ export function PromptReferenceModal() {
               <h4 className='font-semibold text-sm mb-2'>Copy the instructions for any AI</h4>
               <p className='text-xs text-muted-foreground leading-relaxed mb-3'>
                 This copies the same contract shown above, plus a slot for your requirements.
-                Paste it into any AI, fill in your requirements, and paste the two blocks it
-                returns into the Custom HTML and Custom CSS fields.
+                Paste it into any AI, fill in your requirements, and paste the three blocks it
+                returns into the HTML, CSS and JavaScript fields.
               </p>
               <Button variant='default' size='sm' onClick={() => {
                 navigator.clipboard.writeText(buildAiInstructions())

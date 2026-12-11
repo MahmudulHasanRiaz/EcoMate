@@ -6,6 +6,7 @@ import Link from 'next/link';
 import { getCombos } from '@/lib/api/combos';
 import type { Combo } from '@/lib/types';
 import { useStorefrontConfig } from '@/context/StorefrontConfigContext';
+import { hasPlanFeature } from '@/lib/api/storefront-config';
 import { PLACEHOLDER_IMAGE, COMBO_BLUR_DATA_URL } from "@/lib/constants";
 import { useCatalogImageStyle } from '@/lib/utils/image-ratio';
 
@@ -15,11 +16,14 @@ export default function ComboDeals() {
   const [imgErrors, setImgErrors] = useState<Record<string, boolean>>({});
   const aspect = useCatalogImageStyle('combo');
 
-  useEffect(() => {
-    getCombos({ isActive: true, perPage: 5 }).then(res => setCombos(res.data)).catch(() => {});
-  }, []);
+  const canCombos = hasPlanFeature(config, 'admin_combos');
 
-  if (combos.length === 0) return null;
+  useEffect(() => {
+    if (!canCombos) return;
+    getCombos({ isActive: true, perPage: 5 }).then(res => setCombos(res.data)).catch(() => {});
+  }, [canCombos]);
+
+  if (!canCombos || combos.length === 0) return null;
 
   return (
     <section id="combo-deals" className="py-8 bg-[#fcfcfc]">

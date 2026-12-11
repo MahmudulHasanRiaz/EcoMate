@@ -1,5 +1,6 @@
 import { DotsHorizontalIcon } from '@radix-ui/react-icons'
 import { type Row } from '@tanstack/react-table'
+import { type AdminTableFeatures } from '@/components/data-table'
 import { Trash2 } from 'lucide-react'
 import { Button } from '@/components/ui/button'
 import {
@@ -20,7 +21,7 @@ import { type TaskResponse } from '../api'
 import { useTasks } from './tasks-provider'
 
 type DataTableRowActionsProps = {
-  row: Row<TaskResponse>
+  row: Row<AdminTableFeatures, TaskResponse>
 }
 
 export function DataTableRowActions({ row }: DataTableRowActionsProps) {

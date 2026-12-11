@@ -1,25 +1,17 @@
 import type { MetadataRoute } from 'next'
 import { getStorefrontConfigServer } from '@/lib/api/storefront-config-server'
-import { hasLicenseFeature } from '@/lib/api/storefront-config'
 
+// Per-host manifest: the same path returns a different tenant's branding.
+export const dynamic = 'force-dynamic'
+
+// The storefront PWA stays for every tenant (Boss 2026-12-04). The old
+// `mobile_distribution` plan gate is gone with the Capacitor
+// distribution (migration 20261204030000_drop_mobile_distribution) and
+// could never be true again — the installable web app is not gated on
+// any mobile-distribution feature.
 export default async function manifest(): Promise<MetadataRoute.Manifest> {
   try {
     const config = await getStorefrontConfigServer()
-    const licenseFeatures: string[] = (config as any)?.licenseFeatures ?? [];
-    const hasMobileDistro = hasLicenseFeature({ licenseFeatures }, 'mobile_distribution');
-
-    // Without mobile distribution: return non-installable manifest
-    if (!hasMobileDistro) {
-      return {
-        name: config.store.name || 'EcoMate',
-        short_name: config.store.name || 'EcoMate',
-        description: config.seo.description || '',
-        start_url: '/',
-        display: 'browser',
-        background_color: '#ffffff',
-        theme_color: config.branding?.colors?.primary || '#0089CD',
-      };
-    }
 
     let faviconUrl = config.branding?.storefrontFavicon || '/favicon.svg'
     const primaryColor = config.branding?.colors?.primary || '#0089CD'

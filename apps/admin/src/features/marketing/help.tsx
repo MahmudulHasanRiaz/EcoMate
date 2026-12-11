@@ -27,7 +27,7 @@ function ConfigRow({ label, desc, example }: { label: string; desc: string; exam
         <code className="text-xs font-mono bg-muted px-1.5 py-0.5 rounded">{label}</code>
       </div>
       <p className="mt-1 text-xs text-muted-foreground">{desc}</p>
-      {example && <p className="mt-1 text-xs text-muted-foreground">উদাহরণ: <code className="font-mono">{example}</code></p>}
+      {example && <p className="mt-1 text-xs text-muted-foreground">Example: <code className="font-mono">{example}</code></p>}
     </div>
   )
 }
@@ -40,43 +40,43 @@ function TokenGuide({ open, onToggle }: { open: boolean; onToggle: () => void })
         className="flex w-full items-center gap-2 px-3 py-2 text-left text-sm font-medium text-primary hover:bg-muted/60 transition-colors"
       >
         <ChevronRight className={`h-4 w-4 shrink-0 transition-transform duration-200 ${open ? 'rotate-90' : ''}`} />
-        <span>Access Token কীভাবে পাবেন? (Facebook for Developers)</span>
+        <span>How to get an Access Token (Facebook for Developers)</span>
       </button>
       {open && (
         <div className="space-y-3 border-t px-4 py-3 text-sm text-muted-foreground">
-          <Step n={1} title="developers.facebook.com এ যান">
-            <p>ব্রাউজারে <code className="font-mono text-xs bg-muted px-1 rounded">https://developers.facebook.com</code> খুঁজুন।</p>
-            <p>আপনার Facebook account দিয়ে login করুন।</p>
+          <Step n={1} title="Go to developers.facebook.com">
+            <p>Open <code className="font-mono text-xs bg-muted px-1 rounded">https://developers.facebook.com</code> in your browser.</p>
+            <p>Log in with your Facebook account.</p>
           </Step>
-          <Step n={2} title="App তৈরি করুন (থাকলে এড়িয়ে যান)">
-            <p>"My Apps" → "Create App" → "Business" type select করুন।</p>
-            <p>App name দিন (যেমন "EcoMate Marketing") → "Create App"।</p>
-            <p className="text-xs">ইতিমধ্যে app থাকলে এই স্টেপ এড়িয়ে যান।</p>
+          <Step n={2} title="Create an app (skip if you already have one)">
+            <p>"My Apps" → "Create App" → select the "Business" type.</p>
+            <p>Enter an app name (for example "EcoMate Marketing") → "Create App".</p>
+            <p className="text-xs">If you already have an app, skip this step.</p>
           </Step>
-          <Step n={3} title="App Settings এ যান">
-            <p>App Dashboard থেকে "Settings" → "Basic" এ যান।</p>
-            <p>নিচে "App ID" এবং "App Secret" copy করুন।</p>
-            <p className="text-xs">এগুলো EcoMate Settings-এ <code className="font-mono text-xs bg-muted px-1 rounded">marketing_app_id</code> এবং <code className="font-mono text-xs bg-muted px-1 rounded">marketing_app_secret</code> হিসেবে দিন।</p>
+          <Step n={3} title="Open App Settings">
+            <p>In the App Dashboard go to "Settings" → "Basic".</p>
+            <p>Scroll down and copy the "App ID" and "App Secret".</p>
+            <p className="text-xs">Enter these in EcoMate Settings as <code className="font-mono text-xs bg-muted px-1 rounded">marketing_app_id</code> and <code className="font-mono text-xs bg-muted px-1 rounded">marketing_app_secret</code>.</p>
           </Step>
-          <Step n={4} title="Access Token তৈরি করুন">
-            <p>"Tools" → "Graph API Explorer" এ যান।</p>
-            <p>ডানদিকের dropdown থেকে আপনার App select করুন।</p>
-            <p>"Generate Access Token" ক্লিক করুন।</p>
+          <Step n={4} title="Generate an Access Token">
+            <p>Go to "Tools" → "Graph API Explorer".</p>
+            <p>Select your app from the dropdown on the right.</p>
+            <p>Click "Generate Access Token".</p>
           </Step>
-          <Step n={5} title="Permission দিন">
-            <p>Popup-এ <code className="font-mono text-xs bg-muted px-1 rounded">ads_read</code> permission খুঁজে দিন।</p>
-            <p>শুধু <strong className="text-foreground">ads_read</strong> দিন — অন্য কোনো permission দরকার নেই।</p>
-            <p>"Generate Token" ক্লিক করুন।</p>
+          <Step n={5} title="Grant permissions">
+            <p>In the popup, find and add the <code className="font-mono text-xs bg-muted px-1 rounded">ads_read</code> permission.</p>
+            <p>Grant only <strong className="text-foreground">ads_read</strong> — no other permission is needed.</p>
+            <p>Click "Generate Token".</p>
           </Step>
-          <Step n={6} title="Token copy করে Connections পেজে দিন">
-            <p>তৈরি হওয়া token copy করুন (লম্বা string, যেমন <code className="font-mono text-xs bg-muted px-1 rounded">EAAGm0P...</code>)।</p>
-            <p>এখন EcoMate-এ <strong className="text-foreground">Connections</strong> পেজে গিয়ে "Add connection" এ এই token paste করুন।</p>
+          <Step n={6} title="Copy the token into the Connections page">
+            <p>Copy the generated token (a long string such as <code className="font-mono text-xs bg-muted px-1 rounded">EAAGm0P...</code>).</p>
+            <p>Now open the <strong className="text-foreground">Connections</strong> page in EcoMate and paste this token into "Add connection".</p>
             <div className="flex items-start gap-2 rounded-xl border border-warning/30 bg-warning-soft p-2 text-xs text-warning">
               <AlertTriangle className="h-3.5 w-3.5 mt-0.5 shrink-0" />
               <div>
-                <p><strong>গুরুত্বপূর্ণ:</strong> Token default ১-২ দিনে expire হয়। দীর্ঘমেয়াদী token পেতে:</p>
-                <p className="mt-1">Settings → "Token" সেকশনে "Extend Access Token" ক্লিক করুন। এতে ৬০ দিনের token পাবেন।</p>
-                <p className="mt-1">তারপর EcoMate Settings-এ <code className="font-mono">marketing_app_id</code> + <code className="font-mono">marketing_app_secret</code> দিন — তাহলে token auto-refresh হবে।</p>
+                <p><strong>Important:</strong> The token expires by default in 1–2 days. To get a long-lived token:</p>
+                <p className="mt-1">In Settings → "Token" click "Extend Access Token". That gives you a 60-day token.</p>
+                <p className="mt-1">Then set <code className="font-mono">marketing_app_id</code> + <code className="font-mono">marketing_app_secret</code> in EcoMate Settings — the token will then auto-refresh.</p>
               </div>
             </div>
           </Step>
@@ -93,11 +93,11 @@ export function MarketingHelp() {
       <Header fixed>
         <div className="flex items-center gap-2">
           <HelpCircle className="h-5 w-5" />
-          <h1 className="text-lg font-semibold">Marketing Attribution — সাহায্য</h1>
+          <h1 className="text-lg font-semibold">Marketing Attribution — Help</h1>
         </div>
         <div className="ml-auto flex items-center gap-2">
           <Link to="/op/marketing">
-            <Badge variant="outline" className="cursor-pointer hover:bg-muted">ড্যাশবোর্ডে ফিরুন</Badge>
+            <Badge variant="outline" className="cursor-pointer hover:bg-muted">Back to dashboard</Badge>
           </Link>
           <ThemeSwitch />
           <ProfileDropdown />
@@ -106,183 +106,183 @@ export function MarketingHelp() {
       <Main>
         <div className="mx-auto max-w-3xl space-y-6">
 
-          {/* কী এটা */}
+          {/* What it is */}
           <Card>
             <CardHeader className="pb-3">
-              <CardTitle className="text-base">Marketing Attribution কী?</CardTitle>
+              <CardTitle className="text-base">What is Marketing Attribution?</CardTitle>
             </CardHeader>
             <CardContent className="text-sm text-muted-foreground space-y-2">
-              <p>আপনার Meta, TikTok বা অন্য যেকোনো ad platform এ যখন campaign চালান, তখন EcoMate অটোমেটিকলি কোন order কোন campaign থেকে এসেছে তা track করে।</p>
-              <p><strong className="text-foreground">ফলাফল:</strong> প্রতিটি campaign-এ কত টাকা খরচ হয়েছে, কত টাকা revenue এসেছে, এবং কত profit হয়েছে — সব এক জায়গায় দেখবেন।</p>
-              <p className="text-xs">Dashboard-এ <strong>verdict badge</strong> (Profitable / Near break-even / Loss-making) এবং <strong>break-even CPA</strong> সরাসরি দেখতে পাবেন।</p>
+              <p>When you run campaigns on Meta, TikTok or any other ad platform, EcoMate automatically tracks which order came from which campaign.</p>
+              <p><strong className="text-foreground">Result:</strong> for each campaign you see how much was spent, how much revenue came in, and how much profit was made — all in one place.</p>
+              <p className="text-xs">On the Dashboard you can see the <strong>verdict badge</strong> (Profitable / Near break-even / Loss-making) and the <strong>break-even CPA</strong> directly.</p>
             </CardContent>
           </Card>
 
-          {/* সেটআপ */}
+          {/* Setup */}
           <Card>
             <CardHeader className="pb-3">
               <CardTitle className="text-base flex items-center gap-2">
-                <Settings className="h-4 w-4" /> সেটআপ (প্রথমবার)
+                <Settings className="h-4 w-4" /> Setup (first time)
               </CardTitle>
             </CardHeader>
             <CardContent className="space-y-4">
               <Step n={1} title="Connect an Ad Platform (Meta / TikTok / Google)">
-                <p>সাইডবার থেকে <strong>Connections</strong> এ যান। "Add connection" ক্লিক করুন।</p>
-                <p>আপনার ad platform-এর access token দিন। Token এর মাধ্যমে EcoMate আপনার ad data পড়বে।</p>
+                <p>Go to <strong>Connections</strong> in the sidebar. Click "Add connection".</p>
+                <p>Provide your ad platform&apos;s access token. EcoMate uses the token to read your ad data.</p>
                 <TokenGuide open={tokenOpen} onToggle={() => setTokenOpen(!tokenOpen)} />
-                <p className="text-xs"><strong>গুরুত্বপূর্ণ:</strong> Token শুধু <code>ads_read</code> permission দরকার। EcoMate কোনো post করবে না।</p>
+                <p className="text-xs"><strong>Important:</strong> the token only needs the <code>ads_read</code> permission. EcoMate never posts anything.</p>
               </Step>
               <Step n={2} title="Sync Ad Accounts">
-                <p><strong>Ad Accounts</strong> পেজে যান। "Sync an account" ক্লিক করুন।</p>
-                <p>আপনার Facebook Ad Account select করুন। Sync হলে সব campaign + daily insights automatically আসবে।</p>
+                <p>Go to the <strong>Ad Accounts</strong> page. Click "Sync an account".</p>
+                <p>Select your Facebook Ad Account. Once synced, all campaigns + daily insights arrive automatically.</p>
               </Step>
-              <Step n={3} title="Funding যোগ করুন (ঐচ্ছিক)">
-                <p><strong>Funding</strong> পেজে যান। প্রতিটি ad account-এ কত টাকা খরচ করেছেন তা লিখুন।</p>
-                <p>এটা হিসাব রাখার জন্য — আপনার বাস্তব ব্যাংক/বিকাশ থেকে কত টাকা ad account-এ দিয়েছেন।</p>
+              <Step n={3} title="Add funding (optional)">
+                <p>Go to the <strong>Funding</strong> page. Record how much money you put into each ad account.</p>
+                <p>This is for bookkeeping — how much money actually moved from your bank/bKash into the ad account.</p>
               </Step>
-              <Step n={4} title="Attribution check করুন">
-                <p><strong>Attribution</strong> পেজে যান। এখানে দেখবেন কোন order কোন campaign থেকে এসেছে।</p>
-                <p>Order confirm হলে EcoMate automatically order-কে campaign-এর সাথে match করবে।</p>
+              <Step n={4} title="Check attribution">
+                <p>Go to the <strong>Attribution</strong> page. There you will see which order came from which campaign.</p>
+                <p>When an order is confirmed, EcoMate automatically matches it to a campaign.</p>
               </Step>
             </CardContent>
           </Card>
 
-          {/* কীভাবে কাজ করে */}
+          {/* How it works */}
           <Card>
             <CardHeader className="pb-3">
               <CardTitle className="text-base flex items-center gap-2">
-                <Target className="h-4 w-4" /> কীভাবে কাজ করে
+                <Target className="h-4 w-4" /> How it works
               </CardTitle>
             </CardHeader>
             <CardContent className="text-sm text-muted-foreground space-y-2">
               <div className="flex items-start gap-2">
                 <CheckCircle2 className="h-4 w-4 mt-0.5 text-success shrink-0" />
-                <p><strong className="text-foreground">Step 1:</strong> Customer আপনার ad দেখে website-এ আসে। Click ID (fbclid/ttclid), UTM/tracking data EcoMate-তে store হয়।</p>
+                <p><strong className="text-foreground">Step 1:</strong> A customer sees your ad and comes to the website. The click ID (fbclid/ttclid) and UTM/tracking data are stored in EcoMate.</p>
               </div>
               <div className="flex items-start gap-2">
                 <CheckCircle2 className="h-4 w-4 mt-0.5 text-success shrink-0" />
-                <p><strong className="text-foreground">Step 2:</strong> Customer order দেখান। Order confirm হলে system automatically campaign match করে (session → click ID → UTM — প্রথম match জিতে)।</p>
+                <p><strong className="text-foreground">Step 2:</strong> The customer places an order. On confirmation the system automatically matches a campaign (session → click ID → UTM — the first match wins).</p>
               </div>
               <div className="flex items-start gap-2">
                 <CheckCircle2 className="h-4 w-4 mt-0.5 text-success shrink-0" />
-                <p><strong className="text-foreground">Step 3:</strong> Campaign spending + attributed revenue মিলিয়ে profit, gross margin এবং break-even CPA calculate হয়।</p>
+                <p><strong className="text-foreground">Step 3:</strong> Campaign spend + attributed revenue are combined to calculate profit, gross margin and break-even CPA.</p>
               </div>
               <div className="flex items-start gap-2">
                 <CheckCircle2 className="h-4 w-4 mt-0.5 text-success shrink-0" />
-                <p><strong className="text-foreground">Step 4:</strong> Dashboard-এ verdict badge (Profitable / Near break-even / Loss-making), ROI, CAC সহ সব analytics দেখুন।</p>
+                <p><strong className="text-foreground">Step 4:</strong> See all analytics on the Dashboard — verdict badge (Profitable / Near break-even / Loss-making), ROI, CAC and more.</p>
               </div>
             </CardContent>
           </Card>
 
-          {/* কনফিগারেশন */}
+          {/* Configuration */}
           <Card>
             <CardHeader className="pb-3">
               <CardTitle className="text-base flex items-center gap-2">
-                <Settings className="h-4 w-4" /> কনফিগারেশন রেফারেন্স
+                <Settings className="h-4 w-4" /> Configuration reference
               </CardTitle>
             </CardHeader>
             <CardContent className="space-y-3">
               <ConfigRow
                 label="Product cost allocation mode"
-                desc="প্রতিটি product-এ campaign cost কীভাবে ভাগ করবে।"
+                desc="How campaign cost is split across each product."
                 example="product_value | equal | quantity"
               />
               <ConfigRow
                 label="Sync interval"
-                desc="Ad platform থেকে কত ঘণ্টা পর পর data sync হবে।"
+                desc="How often (in hours) data syncs from the ad platform."
                 example="marketing_sync_interval_hours (default: 6)"
               />
               <ConfigRow
                 label="Meta App credentials"
-                desc="Token refresh-এর জন্য। না দিলেও চলবে, তবে token expire হলে নিজে refresh হবে না।"
-                example="marketing_app_id + marketing_app_secret (Settings থেকে)"
+                desc="Used for token refresh. Works without them, but the token will not refresh itself once it expires."
+                example="marketing_app_id + marketing_app_secret (from Settings)"
               />
               <ConfigRow
                 label="FIFO consumption"
-                desc="Prepaid credit কখন খরচ হবে — Promotional credit আগে খরচ হয়, তারপর Paid credit।"
+                desc="When prepaid credit is consumed — promotional credit is consumed first, then paid credit."
                 example="Promotional credit consumed first (platform standard)"
               />
               <ConfigRow
                 label="Prepaid account"
-                desc="Ad Account-এর জন্য auto-created asset account — funding এবং consumption এর মধ্যে bridge হিসেবে কাজ করে।"
-                example="Dr Marketing Prepaid / Cr Funding Account (funding confirm করলে)"
+                desc="Auto-created asset account for the ad account — acts as the bridge between funding and consumption."
+                example="Dr Marketing Prepaid / Cr Funding Account (when funding is confirmed)"
               />
               <ConfigRow
                 label="Campaign deletion"
-                desc="Provider থেকে campaign delete হলেও EcoMate-এ local data ও historical records সংরক্ষিত থাকবে।"
+                desc="If a campaign is deleted on the provider, EcoMate keeps the local data and historical records."
                 example="Soft delete only — local records preserved"
               />
             </CardContent>
           </Card>
 
-          {/* পেজ গাইড */}
+          {/* Page guide */}
           <Card>
             <CardHeader className="pb-3">
               <CardTitle className="text-base flex items-center gap-2">
-                <BarChart3 className="h-4 w-4" /> পেজ গাইড
+                <BarChart3 className="h-4 w-4" /> Page guide
               </CardTitle>
             </CardHeader>
             <CardContent className="space-y-2 text-sm">
               <div className="grid gap-2 sm:grid-cols-2">
                 <Link to="/op/marketing" className="rounded-md border px-3 py-2 hover:bg-muted transition-colors">
                   <p className="font-medium">Dashboard</p>
-                  <p className="text-xs text-muted-foreground">Verdict, break-even CPA, gross margin, financial position — সব কিছুর সারসংক্ষেপ</p>
+                  <p className="text-xs text-muted-foreground">Verdict, break-even CPA, gross margin, financial position — a summary of everything</p>
                 </Link>
                 <Link to="/op/marketing/connections" className="rounded-md border px-3 py-2 hover:bg-muted transition-colors">
                   <p className="font-medium">Connections</p>
-                  <p className="text-xs text-muted-foreground">Ad platform connect করুন (Meta token)</p>
+                  <p className="text-xs text-muted-foreground">Connect an ad platform (Meta token)</p>
                 </Link>
                 <Link to="/op/marketing/ad-accounts" className="rounded-md border px-3 py-2 hover:bg-muted transition-colors">
                   <p className="font-medium">Ad Accounts</p>
-                  <p className="text-xs text-muted-foreground">Sync করা ad accounts দেখুন ও নতুন যোগ করুন</p>
+                  <p className="text-xs text-muted-foreground">View synced ad accounts and add new ones</p>
                 </Link>
                 <Link to="/op/marketing/campaigns" className="rounded-md border px-3 py-2 hover:bg-muted transition-colors">
                   <p className="font-medium">Campaigns</p>
-                  <p className="text-xs text-muted-foreground">সব campaigns — status, spend, attributed orders</p>
+                  <p className="text-xs text-muted-foreground">All campaigns — status, spend, attributed orders</p>
                 </Link>
                 <Link to="/op/marketing/funding" className="rounded-md border px-3 py-2 hover:bg-muted transition-colors">
                   <p className="font-medium">Funding</p>
-                  <p className="text-xs text-muted-foreground">Ad account-এ কত টাকা দিয়েছেন তা রেকর্ড করুন</p>
+                  <p className="text-xs text-muted-foreground">Record how much money you put into each ad account</p>
                 </Link>
                 <Link to="/op/marketing/attribution" className="rounded-md border px-3 py-2 hover:bg-muted transition-colors">
                   <p className="font-medium">Attribution</p>
-                  <p className="text-xs text-muted-foreground">কোন order কোন campaign থেকে এসেছে</p>
+                  <p className="text-xs text-muted-foreground">Which order came from which campaign</p>
                 </Link>
                 <Link to="/op/marketing/reports" className="rounded-md border px-3 py-2 hover:bg-muted transition-colors">
                   <p className="font-medium">Reports</p>
-                  <p className="text-xs text-muted-foreground">ROI, CAC, CPP — analytics ও summaries</p>
+                  <p className="text-xs text-muted-foreground">ROI, CAC, CPP — analytics and summaries</p>
                 </Link>
                 <Link to="/op/marketing/spend-snapshots" className="rounded-md border px-3 py-2 hover:bg-muted transition-colors">
                   <p className="font-medium">Spend Snapshots</p>
-                  <p className="text-xs text-muted-foreground">দৈনিক product-level cost breakdown</p>
+                  <p className="text-xs text-muted-foreground">Daily product-level cost breakdown</p>
                 </Link>
               </div>
             </CardContent>
           </Card>
 
-          {/* সমস্যা */}
+          {/* Troubleshooting */}
           <Card>
             <CardHeader className="pb-3">
               <CardTitle className="text-base flex items-center gap-2">
-                <AlertTriangle className="h-4 w-4" /> সাধারণ সমস্যা
+                <AlertTriangle className="h-4 w-4" /> Common problems
               </CardTitle>
             </CardHeader>
             <CardContent className="text-sm text-muted-foreground space-y-3">
               <div>
-                <p className="font-medium text-foreground">Campaigns দেখাচ্ছে না</p>
-                <p>Connections পেজে Meta token আছে কিনা দেখুন। Token expire হলে নতুন token দিন। Ad Accounts পেজে sync status check করুন।</p>
+                <p className="font-medium text-foreground">Campaigns not showing</p>
+                <p>Check that a Meta token exists on the Connections page. If the token expired, add a new one. Check the sync status on the Ad Accounts page.</p>
               </div>
               <div>
-                <p className="font-medium text-foreground">Funding P&L-তে দেখাচ্ছে না</p>
-                <p>Funding confirm করুন — তাহলে journal entry auto-create হবে (Dr Marketing Prepaid / Cr Funding Account)। Promotional credit আলাদভাবে track হয়, P&L খরচে গণনা হয় না।</p>
+                <p className="font-medium text-foreground">Funding not showing in the P&amp;L</p>
+                <p>Confirm the funding — a journal entry is then auto-created (Dr Marketing Prepaid / Cr Funding Account). Promotional credit is tracked separately and is not counted as a P&amp;L expense.</p>
               </div>
               <div>
-                <p className="font-medium text-foreground">Token expire হয়ে গেছে</p>
-                <p>Meta token ৬০ দিনের বেশি স্থায়ী হয় না। Settings এ <code>marketing_app_id</code> + <code>marketing_app_secret</code> দিলে auto-refresh হবে। নাহলে Connections পেজে নতুন token দিন।</p>
+                <p className="font-medium text-foreground">Token expired</p>
+                <p>A Meta token never lasts more than 60 days. Setting <code>marketing_app_id</code> + <code>marketing_app_secret</code> in Settings enables auto-refresh. Otherwise add a new token on the Connections page.</p>
               </div>
               <div>
-                <p className="font-medium text-foreground">Attribution খালি / অসম্পূর্ণ</p>
-                <p>Order confirm হয়েছে কিনা দেখুন। শুধু Pending orders match হবে না। Click ID / UTM / session — প্রথম match জিতে, পরবর্তী overwrite হয় না। "Recalculate" চাপুন।</p>
+                <p className="font-medium text-foreground">Attribution empty / incomplete</p>
+                <p>Check whether the order was confirmed. Pending orders are never matched. Click ID / UTM / session — the first match wins and later ones do not overwrite it. Press "Recalculate".</p>
               </div>
             </CardContent>
           </Card>

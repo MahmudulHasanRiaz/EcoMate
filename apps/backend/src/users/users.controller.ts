@@ -13,6 +13,7 @@ import {
 import { RateLimitPolicy } from '../common/rate-limit/rate-limit-policy.decorator';
 import { RequiresFeature } from '@ecomate/feature-flags';
 import { Permissions } from '../common/decorators/permissions.decorator';
+import { OwnScoped } from '../common/decorators/own-scoped.decorator';
 import { CurrentUser } from '../common/decorators/current-user.decorator';
 import { assertCanAssignRole } from '../common/permissions/no-escalation';
 import { getAllPermissions } from '../common/permissions/registry';
@@ -20,11 +21,13 @@ import { UsersService } from './users.service';
 import { CreateUserDto } from './dto/create-user.dto';
 import { UpdateUserDto } from './dto/update-user.dto';
 import { InviteUserDto } from './dto/invite-user.dto';
+import { ReactivateUserDto } from './dto/reactivate-user.dto';
 import { BulkDeleteUsersDto, BulkUpdateUsersDto } from './dto/bulk-user.dto';
 import { UpdateSettingsDto } from './dto/update-settings.dto';
+import { RequiresLimit } from '../entitlements/requires-limit.decorator';
 
 @Controller('users')
-@RequiresFeature('admin_staff_users')
+@RequiresFeature('admin_users')
 export class UsersController {
   constructor(private readonly usersService: UsersService) {}
 
@@ -63,6 +66,7 @@ export class UsersController {
   }
 
   @Permissions('create_users')
+  @RequiresLimit('staff_users')
   @Post()
   async create(@Body() dto: CreateUserDto, @CurrentUser() user?: any) {
     // Preset supremacy: a restricted creator may not mint an admin or
@@ -79,6 +83,21 @@ export class UsersController {
     return this.usersService.update(id, dto);
   }
 
+  @Permissions('edit_users')
+  @Post(':id/deactivate')
+  async deactivate(@Param('id') id: string, @CurrentUser() user?: any) {
+    return this.usersService.deactivate(id, {
+      userId: user?.userId,
+      role: user?.role,
+    });
+  }
+
+  @Permissions('edit_users')
+  @Post(':id/reactivate')
+  async reactivate(@Param('id') id: string, @Body() dto?: ReactivateUserDto) {
+    return this.usersService.reactivate(id, dto?.role);
+  }
+
   @Permissions('delete_users')
   @Delete(':id')
   async remove(@Param('id') id: string) {
@@ -93,8 +112,16 @@ export class UsersController {
 
   @Permissions('edit_users')
   @Post('bulk-update')
-  async bulkUpdate(@Body() dto: BulkUpdateUsersDto) {
-    return this.usersService.bulkUpdateStatus(dto.ids, dto.status);
+  async bulkUpdate(@Body() dto: BulkUpdateUsersDto, @CurrentUser() user?: any) {
+    return this.usersService.bulkUpdateStatus(
+      dto.ids,
+      dto.status,
+      {
+        userId: user?.userId,
+        role: user?.role,
+      },
+      dto.roles,
+    );
   }
 
   @Permissions('create_users')
@@ -108,12 +135,14 @@ export class UsersController {
   }
 
   @RateLimitPolicy('api')
+  @OwnScoped()
   @Get('settings')
   async getSettings(@CurrentUser() user: { userId: string }) {
     return this.usersService.getSettings(user.userId);
   }
 
   @RateLimitPolicy('api')
+  @OwnScoped()
   @Put('settings')
   @HttpCode(HttpStatus.OK)
   async updateSettings(

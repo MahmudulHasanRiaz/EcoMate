@@ -1,4 +1,5 @@
 import { Test, TestingModule } from '@nestjs/testing';
+import { TenantEntitlementsService } from '../tenancy/tenant-entitlements.service';
 import { NotFoundException } from '@nestjs/common';
 import { MarketingSyncService } from './marketing-sync.service';
 import { PrismaService } from '../prisma/prisma.service';
@@ -33,15 +34,15 @@ describe('MarketingSyncService', () => {
   };
 
   const mockPrisma = () => ({
-    adAccount: { findMany: jest.fn(), findUnique: jest.fn(), update: jest.fn() },
+    adAccount: { findMany: jest.fn(), findFirst: jest.fn(), update: jest.fn() },
     marketingCampaign: {
-      findUnique: jest.fn(),
+      findFirst: jest.fn(),
       create: jest.fn(),
       update: jest.fn(),
       findMany: jest.fn(),
     },
-    marketingAdSet: { findUnique: jest.fn(), create: jest.fn(), update: jest.fn() },
-    marketingAd: { findUnique: jest.fn(), create: jest.fn(), update: jest.fn() },
+    marketingAdSet: { findFirst: jest.fn(), create: jest.fn(), update: jest.fn() },
+    marketingAd: { findFirst: jest.fn(), create: jest.fn(), update: jest.fn() },
     marketingCampaignInsight: { upsert: jest.fn() },
     marketingSyncStatus: { upsert: jest.fn() },
     marketingAuditLog: { create: jest.fn() },
@@ -66,6 +67,13 @@ describe('MarketingSyncService', () => {
           } },
         { provide: MarketingConsumptionService, useValue: { consumeInsightSpend: jest.fn() } },
         { provide: MarketingAllocationService, useValue: { runCampaignSpendAllocations: jest.fn() } },
+        {
+          provide: TenantEntitlementsService,
+          useValue: {
+            canUse: (key: string) =>
+              ['attribution_meta', 'attribution_google', 'attribution_tiktok'].includes(key),
+          },
+        },
       ],
     }).compile();
     service = module.get(MarketingSyncService);
@@ -79,11 +87,11 @@ describe('MarketingSyncService', () => {
   afterEach(() => jest.clearAllMocks());
 
   const setupHappyPath = () => {
-    (prisma.adAccount.findUnique as jest.Mock).mockResolvedValue(mockAdAccount);
+    (prisma.adAccount.findFirst as jest.Mock).mockResolvedValue(mockAdAccount);
     (provider.listCampaigns as jest.Mock).mockResolvedValue([
       { providerCampaignId: 'c-1', name: 'Launch', status: 'ACTIVE', objective: 'OUTCOME_SALES' },
     ]);
-    (prisma.marketingCampaign.findUnique as jest.Mock).mockResolvedValue(null);
+    (prisma.marketingCampaign.findFirst as jest.Mock).mockResolvedValue(null);
     (prisma.marketingCampaign.create as jest.Mock).mockResolvedValue({ id: 'camp-local-1', adAccountId: 'acct-1' });
     (prisma.marketingCampaign.findMany as jest.Mock).mockResolvedValue([
       { id: 'camp-old', providerCampaignId: 'c-999-deleted', deletedFromProvider: false },
@@ -139,7 +147,7 @@ describe('MarketingSyncService', () => {
   });
 
   it('refuses to sync a disconnected ad account', async () => {
-    (prisma.adAccount.findUnique as jest.Mock).mockResolvedValue({
+    (prisma.adAccount.findFirst as jest.Mock).mockResolvedValue({
       ...mockAdAccount,
       connection: { ...mockAdAccount.connection, status: 'disconnected' },
     });
@@ -147,7 +155,7 @@ describe('MarketingSyncService', () => {
   });
 
   it('throws NotFound for missing ad account', async () => {
-    (prisma.adAccount.findUnique as jest.Mock).mockResolvedValue(null);
+    (prisma.adAccount.findFirst as jest.Mock).mockResolvedValue(null);
     await expect(service.syncAdAccount('nope')).rejects.toBeInstanceOf(NotFoundException);
   });
 
@@ -158,7 +166,7 @@ describe('MarketingSyncService', () => {
     const [r1, r2] = await Promise.all([p1, p2]);
     const skipped = [r1, r2].find((r) => r.skipped === true);
     expect(skipped).toBeDefined();
-    expect(skipped.reason).toBe('already running');
+    expect(skipped?.reason).toBe('already running');
   });
 
   it('records error status and rethrows on ProviderError, still marking sync status', async () => {
@@ -211,6 +219,20 @@ describe('MarketingSyncService', () => {
 
     await expect(service.syncAdAccount('acct-1')).rejects.toBeInstanceOf(ProviderError);
     expect(connections.refreshLongLivedToken).not.toHaveBeenCalled();
+  });
+
+  it('pauses sync when the provider is disabled in the console, data kept', async () => {
+    (prisma.adAccount.findFirst as jest.Mock).mockResolvedValue(mockAdAccount);
+    (service as any).oauthApps = {
+      providerSyncPaused: jest.fn().mockResolvedValue(true),
+    };
+    const res = await service.syncAdAccount('acct-1');
+    expect(res).toMatchObject({
+      adAccountId: 'acct-1',
+      skipped: true,
+      reason: 'provider disabled in console — sync paused',
+    });
+    expect(provider.listCampaigns).not.toHaveBeenCalled();
   });
 
   it('syncAll iterates every active ad account', async () => {

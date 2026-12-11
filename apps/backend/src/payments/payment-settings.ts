@@ -11,6 +11,8 @@
  * performs its own `systemSetting.findMany` (inside its tx where relevant)
  * and parses via `parsePaymentSettings`.
  */
+import type { Prisma } from '@prisma/client';
+
 export const PAYMENT_SETTING_KEYS = [
   'payments.staffAutoVerified',
   'payments.editAllowed',
@@ -50,9 +52,16 @@ export function parsePaymentSettings(
   };
 }
 
+// The findMany arg is typed with Prisma's own args type (not `unknown`):
+// Prisma's generic delegate method is not assignable to
+// `(args: unknown) => ...` under strictFunctionTypes (TypeScript 6
+// strict-by-default), while this shape still accepts both the real
+// PrismaClient delegate and the structural fakes used in tests.
 export async function readPaymentSettings(db: {
   systemSetting: {
-    findMany: (args: unknown) => Promise<Array<{ key: string; value: string }>>;
+    findMany: (
+      args?: Prisma.SystemSettingFindManyArgs,
+    ) => Promise<Array<{ key: string; value: string }>>;
   };
 }): Promise<PaymentSettings> {
   const rows = await db.systemSetting.findMany({
@@ -87,7 +96,7 @@ export async function resolveEffectivePaymentSettings(
       findMany: (args: unknown) => Promise<Array<{ key: string; value: string }>>;
     };
     paymentGateway?: {
-      findUnique: (args: unknown) => Promise<{
+      findFirst: (args: unknown) => Promise<{
         staffAutoVerifiedOverride?: boolean | null;
         editAllowedOverride?: boolean | null;
       } | null>;
@@ -105,7 +114,7 @@ export async function resolveEffectivePaymentSettings(
   } | null = null;
   try {
     gw =
-      (await db.paymentGateway?.findUnique?.({
+      (await db.paymentGateway?.findFirst?.({
         where: { code: gatewayCode },
         select: {
           staffAutoVerifiedOverride: true,

@@ -1,5 +1,4 @@
 import { randomUUID } from 'crypto';
-import { createReadStream } from 'fs';
 import {
   copyFile,
   lstat,
@@ -15,10 +14,22 @@ import {
 } from 'fs/promises';
 import { dirname, isAbsolute, join, relative, resolve, sep } from 'path';
 import { posix } from 'path';
-import { extract, list, Parser } from 'tar';
+import { extract, list } from 'tar';
 
 export const BACKUP_MANIFEST_FILENAME = 'backup-manifest.json';
 export const BACKUP_SQL_FILENAME = 'dump.sql';
+/**
+ * Phase 8 Stage 2 item 22: the platform database dump rides INSIDE the
+ * existing db_files artifact (no new artifact type, no schema change).
+ * db_only backups stay tenant-only — see runBackupPipelineOwned.
+ */
+export const PLATFORM_BACKUP_SQL_FILENAME = 'platform.sql';
+/**
+ * Batch2: the central auth database (ecomate_auth — users, sessions,
+ * organizations, MFA) rides in the same db_files artifact as auth.sql.
+ * Without it a restore brings back tenants whose logins no longer exist.
+ */
+export const AUTH_BACKUP_SQL_FILENAME = 'auth.sql';
 export const BACKUP_FORMAT = 'ecomate-backup';
 export const BACKUP_FORMAT_VERSION = 2;
 
@@ -30,11 +41,27 @@ export interface BackupManifest {
   version: typeof BACKUP_FORMAT_VERSION;
   createdAt: string;
   scope: 'db_files';
-  storageProvider: 'local' | 'r2';
+  storageProvider: 'local' | 'r2' | 's3';
   contentLayout: 'uploads';
   localFilesIncluded: boolean;
   includePaths: string[];
   excludedPaths: string[];
+  /**
+   * Phase 8 Stage 2 item 22: whether platform.sql (the ecomate_platform
+   * dump) is in this archive. Optional — pre-Phase-8 archives omit it and
+   * restore treats a missing key as "no platform dump".
+   */
+  platformDumpIncluded?: boolean;
+  /** Uncompressed size of platform.sql in bytes (null when absent). */
+  platformDbDumpSize?: number | null;
+  /**
+   * Batch2: whether auth.sql (the ecomate_auth dump) is in this
+   * archive. Optional — older archives omit it and restore treats a
+   * missing key as "no auth dump".
+   */
+  authDumpIncluded?: boolean;
+  /** Uncompressed size of auth.sql in bytes (null when absent). */
+  authDbDumpSize?: number | null;
 }
 
 export interface ArchiveValidation {
@@ -42,6 +69,10 @@ export interface ArchiveValidation {
   expandedBytes: bigint;
   contentBytes: bigint;
   hasManifest: boolean;
+  /** Phase 8 item 22: the archive carries a platform.sql dump. */
+  hasPlatformDump: boolean;
+  /** Batch2: the archive carries an auth.sql dump. */
+  hasAuthDump: boolean;
   layout: 'uploads' | 'legacy' | 'none';
 }
 
@@ -249,20 +280,20 @@ export async function validateTarBackup(
   let contentBytes = 0n;
   let hasDump = false;
   let hasManifest = false;
+  let hasPlatformDump = false;
+  let hasAuthDump = false;
   let hasUploadsLayout = false;
   let hasLegacyContent = false;
   const seen = new Set<string>();
 
-  let parser: Parser;
-  parser = list({
-    gzip: true,
+  await list({
+    file: archivePath,
     strict: true,
     maxDecompressionRatio: options.maxDecompressionRatio,
     onReadEntry: (entry) => {
-      try {
         // PAX/GNU metadata records are interpreted by tar and are not extracted
         // as filesystem entries. The resulting real entry is validated below.
-        if (entry.meta) return;
+        if (entry.ignore) return;
 
         if (
           entry.invalid ||
@@ -304,6 +335,27 @@ export async function validateTarBackup(
           return;
         }
 
+        // Phase 8 item 22: platform.sql is a first-class archive member.
+        // Without this branch it would be classified as legacy content and
+        // a db_files archive would fail the mixed-layout check below.
+        if (path === PLATFORM_BACKUP_SQL_FILENAME) {
+          if (entry.type === 'Directory') {
+            throw new Error(`${PLATFORM_BACKUP_SQL_FILENAME} must be a file`);
+          }
+          hasPlatformDump = true;
+          return;
+        }
+
+        // Batch2: auth.sql is a first-class archive member, same as
+        // platform.sql (otherwise it trips the mixed-layout check).
+        if (path === AUTH_BACKUP_SQL_FILENAME) {
+          if (entry.type === 'Directory') {
+            throw new Error(`${AUTH_BACKUP_SQL_FILENAME} must be a file`);
+          }
+          hasAuthDump = true;
+          return;
+        }
+
         if (path === BACKUP_MANIFEST_FILENAME) {
           if (entry.type === 'Directory' || entrySize > MANIFEST_MAX_BYTES) {
             throw new Error('Invalid backup manifest');
@@ -337,30 +389,7 @@ export async function validateTarBackup(
           hasLegacyContent = true;
         }
         contentBytes += entrySize;
-      } catch (error) {
-        parser.abort(error instanceof Error ? error : new Error(String(error)));
-      }
     },
-  });
-  await new Promise<void>((resolvePromise, rejectPromise) => {
-    const source = createReadStream(archivePath);
-    let settled = false;
-    const settle = (error?: Error) => {
-      if (settled) return;
-      settled = true;
-      if (error) {
-        source.destroy();
-        rejectPromise(error);
-      } else {
-        resolvePromise();
-      }
-    };
-    source.on('error', (error) => settle(error));
-    parser.on('error', (error) =>
-      settle(error instanceof Error ? error : new Error(String(error))),
-    );
-    parser.on('end', () => settle());
-    source.pipe(parser);
   });
 
   if (!hasDump) {
@@ -375,6 +404,8 @@ export async function validateTarBackup(
     expandedBytes,
     contentBytes,
     hasManifest,
+    hasPlatformDump,
+    hasAuthDump,
     layout: hasUploadsLayout ? 'uploads' : hasLegacyContent ? 'legacy' : 'none',
   };
 }
@@ -388,7 +419,6 @@ export async function extractValidatedTarBackup(
   await extract({
     file: archivePath,
     cwd: destination,
-    gzip: true,
     strict: true,
     preservePaths: false,
     preserveOwner: false,
@@ -413,7 +443,7 @@ export async function readBackupManifest(
       !Array.isArray(parsed.includePaths) ||
       !Array.isArray(parsed.excludedPaths) ||
       typeof parsed.localFilesIncluded !== 'boolean' ||
-      (parsed.storageProvider !== 'local' && parsed.storageProvider !== 'r2')
+      (parsed.storageProvider !== 'local' && parsed.storageProvider !== 'r2' && parsed.storageProvider !== 's3')
     ) {
       throw new Error('Unsupported or invalid backup manifest');
     }
@@ -483,6 +513,8 @@ async function promoteTree(
       if (
         legacyRoot &&
         (relativePath === BACKUP_SQL_FILENAME ||
+          relativePath === PLATFORM_BACKUP_SQL_FILENAME ||
+          relativePath === AUTH_BACKUP_SQL_FILENAME ||
           relativePath === BACKUP_MANIFEST_FILENAME)
       ) {
         return;
@@ -910,6 +942,8 @@ export async function prepareBackupContentRestore(
       if (
         legacyRoot &&
         (relativePath === BACKUP_SQL_FILENAME ||
+          relativePath === PLATFORM_BACKUP_SQL_FILENAME ||
+          relativePath === AUTH_BACKUP_SQL_FILENAME ||
           relativePath === BACKUP_MANIFEST_FILENAME)
       ) {
         return;

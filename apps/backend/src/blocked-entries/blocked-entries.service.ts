@@ -1,3 +1,6 @@
+import { tenantCompound } from '../tenancy/tenant-context';
+import { runPerTenant } from '../tenancy/tenant-job';
+import { TenantRegistryService } from '../tenancy/tenant-registry.service';
 import {
   Injectable,
   OnModuleInit,
@@ -5,18 +8,34 @@ import {
   Logger,
   NotFoundException,
   BadRequestException,
+  Optional,
 } from '@nestjs/common';
 import { PrismaService } from '../prisma/prisma.service';
 import { normalizePhone } from '../common/utils/phone-utils';
+import { schedulersEnabled } from '../common/worker-mode';
 
 @Injectable()
 export class BlockedEntriesService implements OnModuleInit, OnModuleDestroy {
   private readonly logger = new Logger(BlockedEntriesService.name);
   private expireInterval: ReturnType<typeof setInterval>;
 
-  constructor(private readonly prisma: PrismaService) {}
+  constructor(
+    private readonly prisma: PrismaService,
+    @Optional()
+    private readonly tenantRegistry?: TenantRegistryService,
+  ) {}
 
   onModuleInit() {
+    // Worker split (WORKER_MODE): the lazy-expire sweep is scheduler work
+    // — the api process owns it. In `worker` mode this process only consumes
+    // jobs. (The sweep is idempotent, so this is about single ownership,
+    // not correctness.)
+    if (!schedulersEnabled()) {
+      this.logger.log(
+        'Blocked-entry expiry sweep skipped (WORKER_MODE=worker — api owns scheduling)',
+      );
+      return;
+    }
     this.expireInterval = setInterval(() => {
       this.lazyExpire().catch((err) => {
         this.logger.error(
@@ -106,12 +125,12 @@ export class BlockedEntriesService implements OnModuleInit, OnModuleDestroy {
     const blockType = dto.blockType || 'order';
 
     if (dto.type === 'ip') {
-      const existing = await this.prisma.blockedIp.findUnique({
+      const existing = await this.prisma.blockedIp.findFirst({
         where: { ip: dto.value },
       });
       if (existing && existing.isActive) {
         return this.prisma.blockedIp.update({
-          where: { ip: dto.value },
+          where: { tenantId_ip: tenantCompound({  ip: dto.value  }) },
           data: {
             blockType: blockType === 'full' ? 'full' : existing.blockType,
             reason: dto.reason ?? existing.reason,
@@ -123,7 +142,7 @@ export class BlockedEntriesService implements OnModuleInit, OnModuleDestroy {
         });
       }
       return this.prisma.blockedIp.upsert({
-        where: { ip: dto.value },
+        where: { tenantId_ip: tenantCompound({  ip: dto.value  }) },
         update: {
           blockType,
           reason: dto.reason,
@@ -141,12 +160,12 @@ export class BlockedEntriesService implements OnModuleInit, OnModuleDestroy {
       });
     } else {
       const phone = normalizePhone(dto.value) || dto.value;
-      const existing = await this.prisma.blockedPhone.findUnique({
+      const existing = await this.prisma.blockedPhone.findFirst({
         where: { phone },
       });
       if (existing && existing.isActive) {
         return this.prisma.blockedPhone.update({
-          where: { phone },
+          where: { tenantId_phone: tenantCompound({  phone  }) },
           data: {
             reason: dto.reason ?? existing.reason,
             blockedBy: dto.blockedBy ?? existing.blockedBy,
@@ -156,7 +175,7 @@ export class BlockedEntriesService implements OnModuleInit, OnModuleDestroy {
         });
       }
       return this.prisma.blockedPhone.upsert({
-        where: { phone },
+        where: { tenantId_phone: tenantCompound({  phone  }) },
         update: {
           reason: dto.reason,
           blockedBy: dto.blockedBy,
@@ -178,13 +197,13 @@ export class BlockedEntriesService implements OnModuleInit, OnModuleDestroy {
     const expiresAt = new Date(Date.now() + durationMinutes * 60_000);
 
     if (type === 'ip') {
-      const existing = await this.prisma.blockedIp.findUnique({
+      const existing = await this.prisma.blockedIp.findFirst({
         where: { ip: value },
       });
       if (existing?.whitelisted) return null;
       if (existing && existing.isActive) {
         return this.prisma.blockedIp.update({
-          where: { ip: value },
+          where: { tenantId_ip: tenantCompound({  ip: value  }) },
           data: {
             blockType: blockType === 'full' ? 'full' : existing.blockType,
             autoBlocked: true,
@@ -195,7 +214,7 @@ export class BlockedEntriesService implements OnModuleInit, OnModuleDestroy {
         });
       }
       return this.prisma.blockedIp.upsert({
-        where: { ip: value },
+        where: { tenantId_ip: tenantCompound({  ip: value  }) },
         update: {
           blockType,
           autoBlocked: true,
@@ -207,13 +226,13 @@ export class BlockedEntriesService implements OnModuleInit, OnModuleDestroy {
       });
     } else {
       const phone = normalizePhone(value) || value;
-      const existing = await this.prisma.blockedPhone.findUnique({
+      const existing = await this.prisma.blockedPhone.findFirst({
         where: { phone },
       });
       if (existing?.whitelisted) return null;
       if (existing && existing.isActive) {
         return this.prisma.blockedPhone.update({
-          where: { phone },
+          where: { tenantId_phone: tenantCompound({  phone  }) },
           data: {
             autoBlocked: true,
             expiresAt,
@@ -223,7 +242,7 @@ export class BlockedEntriesService implements OnModuleInit, OnModuleDestroy {
         });
       }
       return this.prisma.blockedPhone.upsert({
-        where: { phone },
+        where: { tenantId_phone: tenantCompound({  phone  }) },
         update: {
           autoBlocked: true,
           expiresAt,
@@ -237,14 +256,14 @@ export class BlockedEntriesService implements OnModuleInit, OnModuleDestroy {
 
   async unblock(type: string, id: string) {
     if (type === 'ip') {
-      const entry = await this.prisma.blockedIp.findUnique({ where: { id } });
+      const entry = await this.prisma.blockedIp.findFirst({ where: { id } });
       if (!entry) throw new NotFoundException(`Blocked IP ${id} not found`);
       await this.prisma.blockedIp.update({
         where: { id },
         data: { isActive: false },
       });
     } else if (type === 'phone') {
-      const entry = await this.prisma.blockedPhone.findUnique({
+      const entry = await this.prisma.blockedPhone.findFirst({
         where: { id },
       });
       if (!entry) throw new NotFoundException(`Blocked phone ${id} not found`);
@@ -261,14 +280,14 @@ export class BlockedEntriesService implements OnModuleInit, OnModuleDestroy {
 
   async toggleWhitelist(type: string, id: string) {
     if (type === 'ip') {
-      const entry = await this.prisma.blockedIp.findUnique({ where: { id } });
+      const entry = await this.prisma.blockedIp.findFirst({ where: { id } });
       if (!entry) throw new NotFoundException(`Blocked IP ${id} not found`);
       await this.prisma.blockedIp.update({
         where: { id },
         data: { whitelisted: !entry.whitelisted },
       });
     } else if (type === 'phone') {
-      const entry = await this.prisma.blockedPhone.findUnique({
+      const entry = await this.prisma.blockedPhone.findFirst({
         where: { id },
       });
       if (!entry) throw new NotFoundException(`Blocked phone ${id} not found`);
@@ -334,19 +353,21 @@ export class BlockedEntriesService implements OnModuleInit, OnModuleDestroy {
   }
 
   async lazyExpire() {
-    if (await this.prisma.isRestoreWriteBlocked()) return;
+    await runPerTenant(this.tenantRegistry, async () => {
+      if (await this.prisma.isRestoreWriteBlocked()) return;
 
-    const now = new Date();
-    await this.prisma.blockedIp.updateMany({
-      where: { isActive: true, expiresAt: { lte: now } },
-      data: { isActive: false },
-    });
+      const now = new Date();
+      await this.prisma.blockedIp.updateMany({
+        where: { isActive: true, expiresAt: { lte: now } },
+        data: { isActive: false },
+      });
 
-    if (await this.prisma.isRestoreWriteBlocked()) return;
+      if (await this.prisma.isRestoreWriteBlocked()) return;
 
-    await this.prisma.blockedPhone.updateMany({
-      where: { isActive: true, expiresAt: { lte: now } },
-      data: { isActive: false },
+      await this.prisma.blockedPhone.updateMany({
+        where: { isActive: true, expiresAt: { lte: now } },
+        data: { isActive: false },
+      });
     });
   }
 }

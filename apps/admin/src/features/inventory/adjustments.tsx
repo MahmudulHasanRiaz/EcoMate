@@ -11,7 +11,8 @@ import { Input } from '@/components/ui/input'
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table'
 import { Badge } from '@/components/ui/badge'
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select'
-import { Search, Loader2, ChevronLeft, ChevronRight } from 'lucide-react'
+import { Search, ChevronLeft, ChevronRight } from 'lucide-react'
+import { EcoMateLoader } from '@/assets/ecomate-loader'
 import { UserBadge } from '@/components/user-badge'
 import { PageInfo } from '@/components/page-info'
 
@@ -157,7 +158,7 @@ export function Adjustments() {
               {isLoading ? (
                 <TableRow>
                   <TableCell colSpan={9} className='text-center py-8'>
-                    <Loader2 className='animate-spin h-6 w-6 mx-auto' />
+                    <EcoMateLoader size='md' className='mx-auto' />
                   </TableCell>
                 </TableRow>
               ) : isError ? (

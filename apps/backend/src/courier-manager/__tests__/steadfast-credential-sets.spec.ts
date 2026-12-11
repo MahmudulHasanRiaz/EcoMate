@@ -18,10 +18,10 @@ function makePrisma() {
     _dispatchRows: dispatchRows,
     courierCredentialSet: {
       findMany: jest.fn(async () => [...sets]),
-      findUnique: jest.fn(async ({ where }: any) =>
+      findFirst: jest.fn(async ({ where }: any) =>
         sets.find((s) => s.id === where.id) ?? null,
       ),
-      findFirst: jest.fn(async ({ where }: any) => {
+      findUnique: jest.fn(async ({ where }: any) => {
         if (where?.isDefault === true)
           return sets.find((s) => s.isDefault) ?? null;
         return sets[0] ?? null;
@@ -53,7 +53,7 @@ function makePrisma() {
       }),
     },
     courierCredentials: {
-      findUnique: jest.fn(async () => ({
+      findFirst: jest.fn(async () => ({
         courier: 'steadfast',
         enabled: true,
         mode: 'sandbox',
@@ -201,18 +201,18 @@ describe('Task 8: Steadfast hybrid credential sets', () => {
           { id: 'a', courier: 'steadfast', label: 'A', apiKeyEnc: 'enc:key-a', secretKeyEnc: 'enc:sec-a', isDefault: true },
           { id: 'b', courier: 'steadfast', label: 'B', apiKeyEnc: 'enc:key-b', secretKeyEnc: 'enc:sec-b', isDefault: false },
         ]),
-        findUnique: jest.fn(async ({ where }: any) => (where.id === 'a'
+        findFirst: jest.fn(async ({ where }: any) => (where.id === 'a'
           ? { id: 'a', courier: 'steadfast', label: 'A', apiKeyEnc: 'enc:key-a', secretKeyEnc: 'enc:sec-a', isDefault: true }
           : null)),
-        findFirst: jest.fn(async () => ({ id: 'a', courier: 'steadfast', label: 'A', apiKeyEnc: 'enc:key-a', secretKeyEnc: 'enc:sec-a', isDefault: true })),
+        findUnique: jest.fn(async () => ({ id: 'a', courier: 'steadfast', label: 'A', apiKeyEnc: 'enc:key-a', secretKeyEnc: 'enc:sec-a', isDefault: true })),
       },
       courierCredentials: {
-        findUnique: jest.fn(async () => ({ courier: 'steadfast', enabled: true, mode: 'sandbox' })),
+        findFirst: jest.fn(async () => ({ courier: 'steadfast', enabled: true, mode: 'sandbox' })),
       },
       order: { findMany: jest.fn(async () => []) },
       dispatch: { findMany: jest.fn(async () => []), findFirst: jest.fn(async () => null), upsert: jest.fn() },
       courierDispatchLog: { create: jest.fn() },
-      systemSetting: { findUnique: jest.fn(async () => null) },
+      systemSetting: { findFirst: jest.fn(async () => null) },
     };
     const sets = new SteadfastCredentialSetsService(prisma, mockEncryption);
     const mgr = new CourierManagerService(prisma, {} as any, sets as any);
@@ -280,16 +280,21 @@ describe('Review blockers: single-default guard, blank-wipe, delete guard', () =
     expect(prisma._sets.filter((s: any) => s.isDefault)).toHaveLength(1);
   });
 
-  it('deleteSet runs inside $transaction and promotes the next set', async () => {
+  it('deleteSet of the default is blocked until another set is default (Boss 2026-12-09)', async () => {
     const prisma: any = makePrisma();
     const svc = new SteadfastCredentialSetsService(prisma, mockEncryption);
     const a = (await svc.createSet({ label: 'A', apiKey: 'k1', secretKey: 's1' })) as any;
-    await svc.createSet({ label: 'B', apiKey: 'k2', secretKey: 's2' });
+    const b = (await svc.createSet({ label: 'B', apiKey: 'k2', secretKey: 's2' })) as any;
+    // No silent auto-promotion: deleting the default is refused.
+    await expect(svc.deleteSet(a.id)).rejects.toThrow(/make another account default first/);
+    expect(prisma._sets).toHaveLength(2);
+    await svc.setDefault(b.id);
     jest.clearAllMocks();
     await svc.deleteSet(a.id);
     expect(prisma.$transaction).toHaveBeenCalledTimes(1);
     const rest = prisma._sets;
     expect(rest).toHaveLength(1);
+    expect(rest[0].id).toBe(b.id);
     expect(rest[0].isDefault).toBe(true);
   });
 

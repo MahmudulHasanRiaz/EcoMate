@@ -102,16 +102,16 @@ class FakeDb {
 
   get systemSetting() {
     return {
-      findUnique: async ({ where }: any) =>
+      findFirst: async ({ where }: any) =>
         this.settings.find((s) => s.key === where.key) ?? null,
     };
   }
 
   get account() {
     return {
-      findUnique: async ({ where }: any) =>
-        this.accounts.find(this.matchAccount(where)) ?? null,
       findFirst: async ({ where }: any) =>
+        this.accounts.find(this.matchAccount(where)) ?? null,
+      findUnique: async ({ where }: any) =>
         this.accounts.find(this.matchAccount(where)) ?? null,
       findMany: async ({ where }: any) => {
         const ids: string[] = where?.id?.in ?? [];
@@ -137,9 +137,17 @@ class FakeDb {
 
   get financialPeriod() {
     return {
+      findFirst: async ({ where }: any) => {
+        if (where?.id) return this.periods.find((p) => p.id === where.id) ?? null;
+        const afterStart = where?.startDate?.lte
+          ? (p: any) => p.startDate <= where.startDate.lte
+          : () => true;
+        const beforeEnd = where?.endDate?.gte
+          ? (p: any) => p.endDate >= where.endDate.gte
+          : () => true;
+        return this.periods.find((p) => afterStart(p) && beforeEnd(p)) ?? null;
+      },
       findUnique: async ({ where }: any) =>
-        this.periods.find((p) => p.id === where.id) ?? null,
-      findFirst: async ({ where }: any) =>
         this.periods.find((p) => {
           const afterStart = where?.startDate?.lte
             ? p.startDate <= where.startDate.lte
@@ -172,14 +180,14 @@ class FakeDb {
   get orderCounter() {
     return {
       upsert: async ({ where, update, create }: any) => {
-        const key = `${where.date_family.date}|${where.date_family.family}`;
+        const key = `${(where.tenantId_date_family ?? where.date_family).date}|${(where.tenantId_date_family ?? where.date_family).family}`;
         let row = this.counters.find((c: any) => c.key === key);
         if (row) row.seq += update.seq.increment;
         else {
           row = {
             key,
-            date: where.date_family.date,
-            family: where.date_family.family,
+            date: (where.tenantId_date_family ?? where.date_family).date,
+            family: (where.tenantId_date_family ?? where.date_family).family,
             seq: create.seq,
           };
           this.counters.push(row);
@@ -204,7 +212,7 @@ class FakeDb {
         }
         return this.hydrateEntry(row);
       },
-      findUnique: async ({ where }: any) => {
+      findFirst: async ({ where }: any) => {
         const row = this.entries.find((e) => e.id === where.id);
         return row ? this.hydrateEntry(row) : null;
       },
@@ -217,7 +225,7 @@ class FakeDb {
 
   get payment() {
     return {
-      findUnique: async ({ where }: any) => {
+      findFirst: async ({ where }: any) => {
         const row = this.payments.find((p) => p.id === where.id);
         return row ? this.hydratePayment(row) : null;
       },
@@ -259,7 +267,7 @@ class FakeDb {
 
   get payrollPayment() {
     return {
-      findUnique: async ({ where }: any) => {
+      findFirst: async ({ where }: any) => {
         const row = this.payrollPayments.find((p) => p.id === where.id);
         if (!row) return null;
         return {
@@ -281,7 +289,7 @@ class FakeDb {
 
   get supplierPayment() {
     return {
-      findUnique: async ({ where }: any) => {
+      findFirst: async ({ where }: any) => {
         const row = this.supplierPayments.find((p) => p.id === where.id);
         if (!row) return null;
         return {
@@ -303,7 +311,7 @@ class FakeDb {
 
   get courierSettlementInvoice() {
     return {
-      findUnique: async ({ where }: any) =>
+      findFirst: async ({ where }: any) =>
         this.invoices.find((i) => i.id === where.id) ?? null,
       update: async ({ where, data }: any) => {
         const row = this.invoices.find((i) => i.id === where.id)!;

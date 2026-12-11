@@ -15,9 +15,11 @@ import { CreateAddressDto } from './dto/create-address.dto';
 import { UpdateAddressDto } from './dto/update-address.dto';
 import { RequiresFeature } from '@ecomate/feature-flags';
 import { CurrentUser } from '../common/decorators/current-user.decorator';
+import { OwnScoped } from '../common/decorators/own-scoped.decorator';
 
 @Controller('addresses')
 @RequiresFeature('storefront')
+@OwnScoped()
 export class AddressesController {
   constructor(private readonly svc: AddressesService) {}
 

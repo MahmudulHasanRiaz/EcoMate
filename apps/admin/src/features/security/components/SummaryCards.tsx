@@ -1,9 +1,12 @@
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card'
 import type { DashboardSummary } from '../types'
+import { WidgetError, StaleDataBanner } from './widget-error'
 
 interface SummaryCardsProps {
   data: DashboardSummary | undefined
   isLoading: boolean
+  error?: unknown
+  onRetry?: () => void
 }
 
 const cards = [
@@ -57,7 +60,7 @@ const cards = [
   },
 ] as const
 
-export function SummaryCards({ data, isLoading }: SummaryCardsProps) {
+export function SummaryCards({ data, isLoading, error, onRetry }: SummaryCardsProps) {
   if (isLoading) {
     return (
       <div className="grid gap-4 md:grid-cols-3 lg:grid-cols-6">
@@ -75,10 +78,29 @@ export function SummaryCards({ data, isLoading }: SummaryCardsProps) {
     )
   }
 
+  if (error && !data) {
+    return (
+      <div className="grid gap-4 md:grid-cols-3 lg:grid-cols-6">
+        <Card className="chart-card rounded-2xl md:col-span-3 lg:col-span-6">
+          <CardContent>
+            <WidgetError error={error} onRetry={onRetry} />
+          </CardContent>
+        </Card>
+      </div>
+    )
+  }
+
   if (!data) return null
 
   return (
     <div className="grid gap-4 md:grid-cols-3 lg:grid-cols-6">
+      {error ? (
+        <Card className="chart-card rounded-2xl md:col-span-3 lg:col-span-6">
+          <CardContent>
+            <StaleDataBanner error={error} onRetry={onRetry} />
+          </CardContent>
+        </Card>
+      ) : null}
       {cards.map((c) => (
         <Card key={c.key} className={`chart-card rounded-2xl border ${c.border}`}>
           <CardHeader className="pb-2">

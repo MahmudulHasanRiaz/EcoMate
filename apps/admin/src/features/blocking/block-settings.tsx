@@ -1,5 +1,6 @@
 import { useState, useEffect } from 'react'
-import { Loader2, Save } from 'lucide-react'
+import { Save } from 'lucide-react'
+import { EcoMateLoader } from '@/assets/ecomate-loader'
 import { useBlockSettings, useUpdateBlockSettings } from './hooks'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
@@ -18,7 +19,16 @@ export function BlockSettingsPage() {
   const [form, setForm] = useState<any>(null)
 
   useEffect(() => {
-    if (settings && !form) setForm(JSON.parse(JSON.stringify(settings)))
+    if (settings && !form) {
+      const copy = JSON.parse(JSON.stringify(settings))
+      copy.wordpressCompanion = copy.wordpressCompanion || {
+        orderRestriction: { enabled: false, mode: 'global', maxOrders: 1, timeWindowMinutes: 1440, message: '', supportPhone: '' },
+        incompleteCapture: { enabled: true },
+        phoneValidation: { enabled: true },
+        codCeiling: { enabled: false, maxAmount: 0 },
+      }
+      setForm(copy)
+    }
   }, [settings])
 
   if (isLoading || !form) {
@@ -28,7 +38,7 @@ export function BlockSettingsPage() {
           <div className='me-auto' />
           <ThemeSwitch /><ProfileDropdown />
         </Header>
-        <Main><div className='flex justify-center py-12'><Loader2 className='animate-spin h-8 w-8' /></div></Main>
+        <Main><div className='flex justify-center py-12'><EcoMateLoader size='lg' /></div></Main>
       </>
     )
   }
@@ -56,7 +66,7 @@ export function BlockSettingsPage() {
       <Header fixed>
         <div className='me-auto'><h1 className='text-lg font-semibold'>Blocking Settings</h1></div>
         <Button size='sm' onClick={handleSave} disabled={updateMut.isPending}>
-          {updateMut.isPending ? <Loader2 className='h-4 w-4 animate-spin mr-1' /> : <Save className='h-4 w-4 mr-1' />}
+          {updateMut.isPending ? <EcoMateLoader size='sm' className='mr-1 text-white dark:text-white' /> : <Save className='h-4 w-4 mr-1' />}
           Save
         </Button>
         <ThemeSwitch /><ProfileDropdown />
@@ -121,6 +131,60 @@ export function BlockSettingsPage() {
             <div className='flex items-center gap-3'>
               <Switch checked={form.autoBlock.autoOrderBlockPhone} onCheckedChange={(v) => updateNested('autoBlock.autoOrderBlockPhone', v)} />
               <Label>Auto Order-Block Phone on order frequency</Label>
+            </div>
+          </CardContent>
+        </Card>
+
+
+        <Card>
+          <CardHeader><CardTitle className='text-sm font-medium'>WordPress Companion Plugin</CardTitle></CardHeader>
+          <CardContent className='grid grid-cols-2 gap-4'>
+            <div className='flex items-center gap-3'>
+              <Switch checked={form.wordpressCompanion.orderRestriction.enabled} onCheckedChange={(v) => updateNested('wordpressCompanion.orderRestriction.enabled', v)} />
+              <Label>Order restriction on connected WordPress site</Label>
+            </div>
+            <div>
+              <Label>Restriction mode</Label>
+              <select
+                className='flex h-9 w-full rounded-md border border-input bg-transparent px-3 py-1 text-sm shadow-sm'
+                value={form.wordpressCompanion.orderRestriction.mode}
+                onChange={(e) => updateNested('wordpressCompanion.orderRestriction.mode', e.target.value)}
+              >
+                <option value='global'>Global — judged against all EcoMate orders</option>
+                <option value='site_only'>Site-only — judged against that WordPress site's orders</option>
+              </select>
+            </div>
+            <div>
+              <Label>Max Orders in Window</Label>
+              <Input type='number' value={form.wordpressCompanion.orderRestriction.maxOrders} onChange={(e) => updateNested('wordpressCompanion.orderRestriction.maxOrders', parseInt(e.target.value) || 1)} />
+            </div>
+            <div>
+              <Label>Time Window (minutes)</Label>
+              <Input type='number' value={form.wordpressCompanion.orderRestriction.timeWindowMinutes} onChange={(e) => updateNested('wordpressCompanion.orderRestriction.timeWindowMinutes', parseInt(e.target.value) || 60)} />
+            </div>
+            <div>
+              <Label>Restriction Message (blank = default)</Label>
+              <Input value={form.wordpressCompanion.orderRestriction.message} onChange={(e) => updateNested('wordpressCompanion.orderRestriction.message', e.target.value)} />
+            </div>
+            <div>
+              <Label>Support Phone (shown with message)</Label>
+              <Input value={form.wordpressCompanion.orderRestriction.supportPhone} onChange={(e) => updateNested('wordpressCompanion.orderRestriction.supportPhone', e.target.value)} />
+            </div>
+            <div className='flex items-center gap-3'>
+              <Switch checked={form.wordpressCompanion.incompleteCapture.enabled} onCheckedChange={(v) => updateNested('wordpressCompanion.incompleteCapture.enabled', v)} />
+              <Label>Capture incomplete WordPress checkouts</Label>
+            </div>
+            <div className='flex items-center gap-3'>
+              <Switch checked={form.wordpressCompanion.phoneValidation.enabled} onCheckedChange={(v) => updateNested('wordpressCompanion.phoneValidation.enabled', v)} />
+              <Label>BD phone validation at WordPress checkout</Label>
+            </div>
+            <div className='flex items-center gap-3'>
+              <Switch checked={form.wordpressCompanion.codCeiling.enabled} onCheckedChange={(v) => updateNested('wordpressCompanion.codCeiling.enabled', v)} />
+              <Label>COD ceiling on WordPress site</Label>
+            </div>
+            <div>
+              <Label>COD Maximum Amount</Label>
+              <Input type='number' value={form.wordpressCompanion.codCeiling.maxAmount} onChange={(e) => updateNested('wordpressCompanion.codCeiling.maxAmount', parseFloat(e.target.value) || 0)} />
             </div>
           </CardContent>
         </Card>

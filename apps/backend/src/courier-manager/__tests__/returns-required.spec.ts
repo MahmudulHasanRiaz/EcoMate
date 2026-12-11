@@ -32,7 +32,7 @@ describe('CourierWebhookService — ReturnsService required (HIGH legacy restore
         update: jest.fn().mockResolvedValue({}),
       },
       orderStatus: {
-        findUnique: jest.fn().mockResolvedValue({ id: 'st-rp', name: 'Return Pending' }),
+        findFirst: jest.fn().mockResolvedValue({ id: 'st-rp', name: 'Return Pending' }),
       },
       dispatch: {
         upsert: jest.fn().mockResolvedValue({}),

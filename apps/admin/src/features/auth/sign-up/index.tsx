@@ -1,56 +1,46 @@
-import { Link } from '@tanstack/react-router'
-import {
-  Card,
-  CardContent,
-  CardDescription,
-  CardFooter,
-  CardHeader,
-  CardTitle,
-} from '@/components/ui/card'
+import { Card, CardContent } from '@/components/ui/card'
 import { AuthLayout } from '../auth-layout'
+import { AuthBrandHeader } from '../auth-brand-header'
+import { AuthCardFooter } from '../auth-card-footer'
+import { SocialSignIn } from '../sign-in/components/social-sign-in'
 import { SignUpForm } from './components/sign-up-form'
 
+/**
+ * Tenant admin sign-up (login round 3) — restructured to the SAME
+ * design language as the redesigned sign-in, which it never got:
+ * one compact 400px floating card, the brand header (with the
+ * EcoMate-logo fallback) first inside the card, the same
+ * configured-only social row (icon + name, sized by count), the
+ * same 34px / 3px fields and button, the same bottom strips
+ * ("Already have an account? Sign in" + the distinct "Secured by
+ * EcoMate" strip), Terms / Privacy in the PAGE footer only (never
+ * inside the card). One short title, no description paragraph.
+ *
+ * Behaviour is unchanged: the form still creates a CUSTOMER account
+ * via the central service and sends the user to sign-in with
+ * `?registered=1`. A social sign-up lands on the same sign-in page
+ * with the same flag — it never lands in the admin shell.
+ */
 export function SignUp() {
   return (
     <AuthLayout>
-      <Card className='max-w-sm gap-4'>
-        <CardHeader>
-          <CardTitle className='text-lg tracking-tight'>
-            Create an account
-          </CardTitle>
-          <CardDescription>
-            Enter your email and password to create an account. <br />
-            Already have an account?{' '}
-            <Link
-              to='/sign-in'
-              className='underline underline-offset-4 hover:text-primary'
-            >
-              Sign In
-            </Link>
-          </CardDescription>
-        </CardHeader>
-        <CardContent>
-          <SignUpForm />
+      <Card className='w-full max-w-[400px] gap-4 rounded-[3px]'>
+        <CardContent className='px-5'>
+          <div className='mb-4'>
+            <AuthBrandHeader />
+          </div>
+          <div className='grid gap-4'>
+            <SocialSignIn
+              mode='sign-up'
+              redirectTo='/sign-in?registered=1'
+            />
+            <h1 className='text-base font-medium tracking-tight'>
+              Create an account
+            </h1>
+            <SignUpForm />
+          </div>
         </CardContent>
-        <CardFooter>
-          <p className='px-8 text-center text-sm text-muted-foreground'>
-            By creating an account, you agree to our{' '}
-            <a
-              href='/terms'
-              className='underline underline-offset-4 hover:text-primary'
-            >
-              Terms of Service
-            </a>{' '}
-            and{' '}
-            <a
-              href='/privacy'
-              className='underline underline-offset-4 hover:text-primary'
-            >
-              Privacy Policy
-            </a>
-            .
-          </p>
-        </CardFooter>
+        <AuthCardFooter showSignIn />
       </Card>
     </AuthLayout>
   )

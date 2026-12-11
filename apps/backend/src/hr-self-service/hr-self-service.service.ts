@@ -15,6 +15,7 @@ import {
   dhakaToday,
 } from '../hr-attendance/attendance-date';
 import { CreateSelfLeaveRequestDto } from './dto/create-self-leave-request.dto';
+import { loadProfileDisplays } from '../common/identity/profile-display';
 
 interface SelfUser {
   betterAuthUserId?: string | null;
@@ -49,11 +50,10 @@ export class HrSelfServiceService {
       include: {
         department: true,
         designation: true,
-        betterAuthUser: { select: { name: true, email: true, image: true } },
         reportingTo: {
           select: {
             employeeId: true,
-            betterAuthUser: { select: { name: true } },
+            betterAuthUserId: true,
           },
         },
         salaryStructures: { where: { isActive: true }, take: 1 },
@@ -64,8 +64,8 @@ export class HrSelfServiceService {
             id: true,
             employeeId: true,
             status: true,
+            betterAuthUserId: true,
             designation: { select: { name: true } },
-            betterAuthUser: { select: { name: true, email: true } },
           },
         },
       },
@@ -73,7 +73,40 @@ export class HrSelfServiceService {
     if (!employee) {
       throw new NotFoundException('No employee record is linked to this account');
     }
-    return employee;
+    // Names/emails live on UserProfile now — re-attach the
+    // `betterAuthUser` shapes the self-service profile reads (tenant
+    // BA row deleted). `image` is null: the employee's own photo is
+    // `profilePictureUrl`.
+    const displays = await loadProfileDisplays(this.prisma, [
+      employee.betterAuthUserId,
+      employee.reportingTo?.betterAuthUserId,
+      ...((employee.reports ?? []).map((r) => r.betterAuthUserId)),
+    ].filter((v): v is string => !!v));
+    const me = displays.get(employee.betterAuthUserId);
+    return {
+      ...employee,
+      betterAuthUser: {
+        name: me?.name ?? '',
+        email: me?.email ?? '',
+        image: null,
+      },
+      reportingTo: employee.reportingTo
+        ? {
+            ...employee.reportingTo,
+            betterAuthUser: {
+              name:
+                displays.get(employee.reportingTo.betterAuthUserId)?.name ?? '',
+            },
+          }
+        : employee.reportingTo,
+      reports: (employee.reports ?? []).map((r: any) => ({
+        ...r,
+        betterAuthUser: {
+          name: displays.get(r.betterAuthUserId)?.name ?? '',
+          email: displays.get(r.betterAuthUserId)?.email ?? '',
+        },
+      })),
+    };
   }
 
   async getProfile(user: SelfUser) {
@@ -422,7 +455,7 @@ export class HrSelfServiceService {
 
   async cancelLeaveRequest(user: SelfUser, id: string) {
     const employee = await this.resolveEmployee(user);
-    const request = await this.prisma.leaveRequest.findUnique({ where: { id } });
+    const request = await this.prisma.leaveRequest.findFirst({ where: { id } });
     if (!request || request.employeeId !== employee.id) {
       throw new NotFoundException('Leave request not found');
     }

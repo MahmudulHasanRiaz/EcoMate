@@ -23,6 +23,8 @@ export class InvoiceListQueryDto {
   @IsBoolean()
   draft?: boolean;
   @IsOptional() @IsString() courier?: string;
+  /** Courier account id, or 'legacy' for the untagged default account. */
+  @IsOptional() @IsString() credentialSetId?: string;
   @IsOptional() @IsString() search?: string;
   @IsOptional() @IsString() from?: string;
   @IsOptional() @IsString() to?: string;
@@ -32,6 +34,8 @@ export class BalanceQueryDto {
   @IsOptional() @IsString() from?: string;
   @IsOptional() @IsString() to?: string;
   @IsOptional() @IsString() courier?: string;
+  /** Courier account id, or 'legacy' for the untagged default account. */
+  @IsOptional() @IsString() credentialSetId?: string;
 }
 
 export class UploadInvoiceDto {

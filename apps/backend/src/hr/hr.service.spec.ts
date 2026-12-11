@@ -22,7 +22,9 @@ describe('HrService', () => {
       periodKey: '2026-08',
       employee: {
         employeeId: 'EMP-260818-0001',
-        betterAuthUser: { name: 'John Doe' },
+        // Identity collapse: the name resolves from UserProfile by this
+        // central id (the tenant BA row is deleted).
+        betterAuthUserId: 'auth-1',
       },
     },
   ];
@@ -62,6 +64,16 @@ describe('HrService', () => {
       },
       orderStaffEvent: {
         count: jest.fn().mockResolvedValue(0),
+      },
+      userProfile: {
+        findMany: jest.fn().mockResolvedValue([
+          {
+            betterAuthUserId: 'auth-1',
+            firstName: 'John',
+            lastName: 'Doe',
+            email: 'john@example.com',
+          },
+        ]),
       },
     };
 
@@ -126,7 +138,7 @@ describe('HrService', () => {
 
   it('should compute paid this month', async () => {
     const result = await service.getOverview();
-    expect(result.payroll.paidThisMonth).toBe(150000);
+    expect(result.payroll?.paidThisMonth).toBe(150000);
     const aggregateCall = prisma.payslip.aggregate.mock.calls.find(
       (call: any[]) => call[0].where.status === 'paid',
     );
@@ -136,7 +148,7 @@ describe('HrService', () => {
 
   it('should resolve last period key and its net sum', async () => {
     const result = await service.getOverview();
-    expect(result.payroll.lastPeriodKey).toBe('2026-08');
+    expect(result.payroll?.lastPeriodKey).toBe('2026-08');
     expect(prisma.payslip.aggregate).toHaveBeenCalledWith(
       expect.objectContaining({
         where: {
@@ -149,7 +161,7 @@ describe('HrService', () => {
 
   it('should return payable (approved + partially_paid)', async () => {
     const result = await service.getOverview();
-    expect(result.payroll.payable).toBe(150000);
+    expect(result.payroll?.payable).toBe(150000);
   });
 
   it('should map recent payments with employee names', async () => {
@@ -178,8 +190,8 @@ describe('HrService', () => {
   it('should handle no last period payslip', async () => {
     prisma.payslip.findFirst.mockResolvedValue(null);
     const result = await service.getOverview();
-    expect(result.payroll.lastPeriodKey).toBeNull();
-    expect(result.payroll.lastPeriodNet).toBe(0);
+    expect(result.payroll?.lastPeriodKey).toBeNull();
+    expect(result.payroll?.lastPeriodNet).toBe(0);
   });
 
   it('should include live attendance metrics in overview', async () => {

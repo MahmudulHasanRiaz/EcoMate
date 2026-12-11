@@ -61,7 +61,7 @@ function makePrisma(opts?: { existingSettlementTxns?: string[] }) {
   const tx: any = {
     orderCounter: {
       upsert: async ({ where }: any) => ({
-        date: where.date_family.date,
+        date: (where.tenantId_date_family ?? where.date_family).date,
         seq: 1,
       }),
     },
@@ -111,7 +111,10 @@ function makePrisma(opts?: { existingSettlementTxns?: string[] }) {
   const prisma: any = {
     $transaction: async (fn: (t: any) => Promise<any>) => fn(tx),
     courierSettlementInvoice: {
-      findFirst: async () => null,
+      findFirst: async ({ where }: any) => {
+        const inv = invoices.find((i) => i.id === where.id);
+        return inv ? { ...inv } : null;
+      },
       findUnique: async ({ where }: any) => {
         const inv = invoices.find((i) => i.id === where.id);
         return inv ? { ...inv } : null;

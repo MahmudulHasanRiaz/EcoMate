@@ -1,7 +1,8 @@
 'use client'
 
 import * as React from 'react'
-import { Check, Plus, Search, X, Loader2 } from 'lucide-react'
+import { Check, Plus, Search, X } from 'lucide-react'
+import { EcoMateLoader } from '@/assets/ecomate-loader'
 import { cn } from '@/lib/utils'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
@@ -155,7 +156,7 @@ export function TagInput({
           <div className='max-h-[220px] overflow-y-auto p-1'>
             {loading ? (
               <div className='py-4 flex items-center justify-center gap-2 text-xs text-muted-foreground'>
-                <Loader2 className='h-3 w-3 animate-spin' />
+                <EcoMateLoader size='sm' />
                 Searching...
               </div>
             ) : noResults ? (
@@ -164,7 +165,7 @@ export function TagInput({
                   <button
                     type='button'
                     onClick={createAndAdd}
-                    className='flex items-center justify-center gap-2 w-full text-sm font-medium text-primary hover:text-primary/80 transition-colors'
+                    className='flex items-center justify-center gap-2 w-full text-sm font-medium text-primary-ink hover:text-primary-ink/80 transition-colors'
                   >
                     <Plus className='h-4 w-4' />
                     Create &quot;{query.trim()}&quot;
@@ -206,7 +207,7 @@ export function TagInput({
                     onClick={createAndAdd}
                     className='w-full text-left rounded-sm px-2 py-2 text-sm transition-colors hover:bg-accent hover:text-accent-foreground border-t border-border mt-1 pt-2'
                   >
-                    <span className='flex items-center gap-2 text-primary font-medium'>
+                    <span className='flex items-center gap-2 text-primary-ink font-medium'>
                       <Plus className='h-4 w-4' />
                       Create &quot;{query.trim()}&quot;
                     </span>

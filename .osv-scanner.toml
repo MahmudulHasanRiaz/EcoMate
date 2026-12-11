@@ -1,0 +1,18 @@
+# OSV scanner ignore list — reviewed findings with no available fix.
+# Each entry names the advisory, why it is safe to ignore, and when to
+# re-check. Never add an entry without that review (same rule as
+# .gitleaks.toml). The CI security-scan job runs `osv-scanner --recursive .`
+# from the repo root, so this file is picked up automatically.
+
+# NOTE (2026-12-08): the picomatch GHSA-fc5q-39xc-vjpf ignore was REMOVED.
+# That advisory was WITHDRAWN on 2026-11-18 ("not a security issue", see
+# https://github.com/micromatch/picomatch/pull/235#issuecomment-6315749381),
+# so osv-scanner no longer reports picomatch as vulnerable and the ignore
+# entry became UNUSED — osv-scanner flags unused ignores, which failed the
+# Build #203 security-scan job. Do not re-add it unless the advisory is
+# re-issued under a new ID.
+
+[[IgnoredVulns]]
+id = "RUSTSEC-2026-0543"
+reason = "chrono is unmaintained (all versions affected; no fixed release exists). In this repo chrono 0.4.45 is used only inside apps/analytics-compute for internal date parsing/formatting of analytics inputs (time.rs, metric.rs, pnl.rs, fulfillment.rs, marketing.rs) — no untrusted network input reaches it and the advisory names no exploitable defect, only unmaintained status with jiff/time as recommended alternatives. Re-check after the effectiveUntil date; the durable fix is migrating the crate to jiff or time."
+effectiveUntil = "2027-06-08T00:00:00Z"

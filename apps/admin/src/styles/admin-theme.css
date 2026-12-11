@@ -1,0 +1,77 @@
+/*
+ * Admin low-radius theme + sidebar finishing.
+ *
+ * Imported after styles/index.css (see main.tsx) so these tokens win over
+ * the base theme without editing every component: Tailwind's rounded-*
+ * utilities resolve through the --radius-* variables, so remapping the
+ * scale here caps the whole admin at the Boss radius rule —
+ *   4px controls / cards, 2px small tags & menu items, 6px dialogs.
+ * Pills, dots and switches use rounded-full and stay round.
+ *
+ * NOTE: this lives beside index.css (not inside it) so the radius rule is
+ * one reviewable block; fold it into index.css when that file is next
+ * touched.
+ */
+:root {
+  --radius: 4px;
+  --radius-xs: 2px;
+  --radius-sm: 2px;
+  --radius-md: 4px;
+  --radius-lg: 4px;
+  --radius-xl: 6px;
+  --radius-2xl: 6px;
+  --radius-3xl: 6px;
+  --radius-4xl: 6px;
+
+  /* Tenant brand accent fallback; useBrandAccent overwrites on :root. */
+  --brand-accent: #1446cb;
+}
+
+/*
+ * Sidebar icon chip: neutral at rest, tenant brand only on the active
+ * item. One accent for the whole sidebar — no per-section hues.
+ */
+.nav-chip {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  justify-content: center;
+  width: 20px;
+  height: 20px;
+  border: 1px solid var(--border);
+  border-radius: 4px;
+  background: var(--sunken, transparent);
+  color: var(--ink-muted, inherit);
+  transition:
+    background-color 120ms ease,
+    border-color 120ms ease,
+    color 120ms ease;
+}
+
+[data-sidebar='menu-button'][data-active='true'] .nav-chip,
+[data-sidebar='menu-sub-button'][data-active='true'] .nav-chip {
+  border-color: color-mix(in srgb, var(--brand-accent) 32%, transparent);
+  background: color-mix(in srgb, var(--brand-accent) 14%, transparent);
+  color: var(--primary-ink, var(--brand-accent));
+}
+
+/* Active sidebar item: brand-soft wash + brand ink, in both themes. */
+[data-sidebar='menu-button'][data-active='true'],
+[data-sidebar='menu-sub-button'][data-active='true'] {
+  background: color-mix(in srgb, var(--brand-accent) 10%, transparent);
+  color: var(--primary-ink, var(--brand-accent));
+  font-weight: 600;
+}
+
+/* Keyboard focus stays clearly visible on every sidebar control. */
+[data-sidebar='menu-button']:focus-visible,
+[data-sidebar='menu-sub-button']:focus-visible {
+  outline: 2px solid var(--ring, var(--brand-accent));
+  outline-offset: -2px;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .nav-chip {
+    transition: none;
+  }
+}

@@ -6,8 +6,9 @@ import { Label } from '@/components/ui/label'
 import { Badge } from '@/components/ui/badge'
 import { Switch } from '@/components/ui/switch'
 import { Card, CardContent } from '@/components/ui/card'
-import { Loader2, GripVertical } from 'lucide-react'
 
+
+import { EcoMateLoader } from '@/assets/ecomate-loader'
 export function OrderStatusSettings() {
   const queryClient = useQueryClient()
   const { data: statuses, isLoading } = useQuery({
@@ -18,20 +19,23 @@ export function OrderStatusSettings() {
   const updateMut = useMutation({
     mutationFn: ({ id, data }: { id: string; data: Record<string, unknown> }) => orderStatusApi.update(id, data),
     onSuccess: () => { queryClient.invalidateQueries({ queryKey: ['order-statuses'] }); toast.success('Saved') },
+    onError: (e: any) => toast.error(e?.response?.data?.message || 'Could not save. Please try again.'),
   })
 
-  if (isLoading) return <div className='flex justify-center py-12'><Loader2 className='animate-spin h-8 w-8' /></div>
+  if (isLoading) return <div className='flex justify-center py-12'><EcoMateLoader size="lg" /></div>
 
   const sorted = (statuses || []).sort((a, b) => a.sortOrder - b.sortOrder)
 
   return (
     <div className='space-y-4'>
       <p className='text-sm text-muted-foreground'>Click badges to toggle allowed transitions. Edit name or color inline.</p>
+      {!sorted.length && (
+        <div className='py-12 text-center text-sm text-muted-foreground'>No order statuses yet.</div>
+      )}
       {sorted.map((s: { id: string; name: string; color: string; isInitial: boolean; isFinal: boolean; nextStatuses: string[] | null; sortOrder: number }) => (
         <Card key={s.id}>
           <CardContent className='p-4 space-y-3'>
             <div className='flex items-center gap-3'>
-              <GripVertical className='h-4 w-4 text-muted-foreground shrink-0' />
               <div className='h-5 w-5 rounded-full shrink-0' style={{ backgroundColor: s.color }} />
               <input className='font-medium bg-transparent border-b border-transparent hover:border-muted-foreground/30 focus:border-primary outline-none flex-1' defaultValue={s.name} onBlur={(e) => { if (e.target.value.trim() && e.target.value !== s.name) updateMut.mutate({ id: s.id, data: { name: e.target.value } }) }} />
               <div className='flex items-center gap-3 shrink-0'>

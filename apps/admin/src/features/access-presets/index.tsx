@@ -1,5 +1,6 @@
 import { useState } from 'react'
-import { Plus, Pencil, Trash2, Loader2, Search, ChevronLeft, ChevronRight } from 'lucide-react'
+import { Plus, Pencil, Trash2, Search, ChevronLeft, ChevronRight } from 'lucide-react'
+import { EcoMateLoader } from '@/assets/ecomate-loader'
 import { useAccessPresetsQuery, useAccessPresetMutations } from './hooks'
 import { Header } from '@/components/layout/header'
 import { Main } from '@/components/layout/main'
@@ -108,7 +109,7 @@ export default function AccessPresetsPage() {
                 {isLoading ? (
                   <TableRow>
                     <TableCell colSpan={4} className='text-center py-8'>
-                      <Loader2 className='animate-spin h-6 w-6 mx-auto text-muted-foreground' />
+                      <EcoMateLoader size='md' className='mx-auto' />
                     </TableCell>
                   </TableRow>
                 ) : listData.length === 0 ? (

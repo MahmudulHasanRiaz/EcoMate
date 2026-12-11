@@ -1,59 +1,847 @@
 {
   "version": "2",
   "name": "ecomate",
-  "description": "EcoMate E-Commerce Platform - Full Stack Deployment",
-  "note": "Deploy via Portainer UI. Configure unique local ports if running multiple clients on the same server.",
+  "description": "EcoMate SaaS Platform — multi-tenant single deployment (platform API + console + landing + tenant backend/storefront/admin/POS + Caddy edge)",
+  "note": "SaaS stack — create from the EcoMate repo at ref feat/saas-multitenant (until the branch merges to main). First deploy in the Portainer UI until green; only then wire the deploy-saas.yml webhook. GHCR images are private: register a GHCR registry (PAT with read:packages) in Portainer first. Never delete the license-data volume (holds APP_ENCRYPTION_KEY). Staging and production are two stacks from this same template, differing only in env.",
   "repository": {
-    "url": "https://github.com/MahmudulHasanRiaz/EcoMate-Web",
-    "stackfile": "docker-compose.yml"
+    "stackfile": "docker-compose.yml",
+    "url": "https://github.com/MahmudulHasanRiaz/EcoMate"
   },
   "env": [
-    { "name": "CLIENT_DOMAIN", "label": "⭐ Client Domain — e.g. example.com (NO https://)", "default": "" },
-    { "name": "DOCKER_REGISTRY_OWNER", "label": "⭐ GitHub Username/Org (for Docker Registry images)", "default": "mahmudulhasanriaz" },
-
-    { "name": "JWT_SECRET", "label": "⭐ JWT Secret (strong random string)", "default": "" },
-    { "name": "JWT_REFRESH_SECRET", "label": "⭐ JWT Refresh Secret (different from JWT_SECRET)", "default": "" },
-    { "name": "BETTER_AUTH_SECRET", "label": "⭐ Better-Auth Secret", "default": "" },
-    { "name": "INTERNAL_SHARED_SECRET", "label": "Internal service secret (optional — same value on backend + storefront exempts internal calls from rate limiting)", "default": "" },
-    { "name": "REVALIDATION_SECRET", "label": "Storefront revalidation secret (optional — enables POST /api/revalidate on-demand cache invalidation; empty = endpoint disabled)", "default": "" },
-    { "name": "CLOUDFLARE_API_TOKEN", "label": "Cloudflare API token for the Purge all cache button (optional — Zone:Cache Purge on this tenant's zone only; empty = Cloudflare layer reports 'not configured')", "default": "" },
-    { "name": "CLOUDFLARE_ZONE_ID", "label": "Cloudflare Zone ID for this tenant's domain (optional — comma-separated if several zones; empty = Cloudflare layer reports 'not configured')", "default": "" },
-    { "name": "UPLOADS_URL", "label": "Media static server URL (optional — empty = default http://media-static:80 nginx; set http://backend:4000 to roll back to backend-served images)", "default": "" },
-    { "name": "ADMIN_EMAIL", "label": "First admin email (seed)", "default": "" },
-    { "name": "ADMIN_PASSWORD", "label": "First admin password (seed)", "default": "" },
-    { "name": "RUN_SEED", "label": "Run seeding on startup? (true/false)", "default": "false" },
-
-    { "name": "POSTGRES_PASSWORD", "label": "⭐ PostgreSQL Password (strong password)", "default": "" },
-    { "name": "POSTGRES_USER", "label": "PostgreSQL User", "default": "postgres" },
-    { "name": "POSTGRES_DB", "label": "PostgreSQL Database", "default": "ecomate_web" },
-
-    { "name": "STOREFRONT_PORT", "label": "Storefront Host Port (localhost)", "default": "3000" },
-    { "name": "BACKEND_PORT", "label": "Backend Host Port (localhost)", "default": "4000" },
-    { "name": "ADMIN_PORT", "label": "Admin Host Port (localhost)", "default": "8080" },
-    { "name": "POS_PORT", "label": "POS Host Port (localhost)", "default": "8081" },
-
-    { "name": "CORS_ORIGIN", "label": "CORS Origins (auto-set from CLIENT_DOMAIN if left empty)", "default": "" },
-    { "name": "APP_URL", "label": "App URL (auto-set from CLIENT_DOMAIN if left empty)", "default": "" },
-    { "name": "STOREFRONT_URL", "label": "Storefront URL (auto-set from CLIENT_DOMAIN if left empty)", "default": "" },
-    { "name": "STORE_NEXT_PUBLIC_API_URL", "label": "Storefront API URL (auto-set from CLIENT_DOMAIN if left empty)", "default": "" },
-    { "name": "STORE_NEXT_PUBLIC_STOREFRONT_URL", "label": "Storefront Public URL (auto-set from CLIENT_DOMAIN if left empty)", "default": "" },
-    { "name": "ADMIN_VITE_API_URL", "label": "Admin API URL", "default": "/api" },
-    { "name": "ADMIN_VITE_POS_URL", "label": "POS Terminal URL (e.g. https://pos.xyz.com/pos, empty = auto-detect)", "default": "" },
-
-    { "name": "SEED_DUMMY_DATA", "label": "Seed Dummy Data on first deploy? (true/false)", "default": "false" },
-    { "name": "RUN_SEED", "label": "Run Seeding on startup? (true/false)", "default": "false" },
-    { "name": "RETENTION_ENABLED", "label": "Tracking retention sweep enabled? (true/false — false keeps raw tracking data)", "default": "true" },
-    { "name": "NODE_MAX_OLD_SPACE_SIZE", "label": "Backend Node heap in MB (keep below the backend memory limit of 1536M)", "default": "1280" },
-
-    { "name": "META_PIXEL_ID", "label": "Meta Pixel ID (Optional)", "default": "" },
-    { "name": "META_ACCESS_TOKEN", "label": "Meta Access Token (Optional)", "default": "" },
-    { "name": "TIKTOK_PIXEL_CODE", "label": "TikTok Pixel Code (Optional)", "default": "" },
-    { "name": "TIKTOK_ACCESS_TOKEN", "label": "TikTok Access Token (Optional)", "default": "" },
-    { "name": "GA_MEASUREMENT_ID", "label": "GA4 Measurement ID (Optional)", "default": "" },
-    { "name": "GA_API_SECRET", "label": "GA4 API Secret (Optional)", "default": "" },
-    { "name": "GA_ADS_CONVERSION_ID", "label": "Google Ads Conversion ID (Optional)", "default": "" },
-    { "name": "GA_ADS_CONVERSION_LABEL", "label": "Google Ads Conversion Label (Optional)", "default": "" },
-    { "name": "NEXT_PUBLIC_GA_MEASUREMENT_ID", "label": "GA4 Measurement ID (storefront, Optional)", "default": "" },
-    { "name": "NEXT_PUBLIC_GA_ADS_CONVERSION_ID", "label": "Google Ads Conversion ID (storefront, Optional)", "default": "" }
+    {
+      "default": "",
+      "label": "Legacy client domain (single-tenant fallback for URL defaults — SaaS uses SAAS_PRIMARY_DOMAIN; keep set until compose stops deriving URLs from it)",
+      "name": "CLIENT_DOMAIN"
+    },
+    {
+      "default": "mahmudulhasanriaz",
+      "label": "⭐ GitHub Username/Org (for Docker Registry images)",
+      "name": "DOCKER_REGISTRY_OWNER"
+    },
+    {
+      "default": "ecomate.bd",
+      "label": "⭐ Primary SaaS domain (tenant canonical host: {slug}.<this>)",
+      "name": "SAAS_PRIMARY_DOMAIN"
+    },
+    {
+      "default": "ecomate.bd",
+      "label": "Ordered base domains for tenant subdomains (comma-separated; first must equal the primary)",
+      "name": "SAAS_BASE_DOMAINS"
+    },
+    {
+      "default": "",
+      "label": "Fallback domain for absolute URLs when the primary is unavailable (optional)",
+      "name": "SAAS_FALLBACK_DOMAIN"
+    },
+    {
+      "default": "cname.ecomate.bd",
+      "label": "CNAME target tenants point custom domains at",
+      "name": "SAAS_CUSTOM_DOMAIN_CNAME"
+    },
+    {
+      "default": "false",
+      "label": "Allow a fallback domain outside SAAS_BASE_DOMAINS? (true/false)",
+      "name": "SAAS_ALLOW_EXTERNAL_FALLBACK"
+    },
+    {
+      "default": "false",
+      "label": "Primary domain/TLS outage mode (true = new links + redirects use the fallback; canonical URLs unchanged)",
+      "name": "SAAS_PRIMARY_UNHEALTHY"
+    },
+    {
+      "default": "",
+      "label": "App domain, parent of the console/API hosts (empty = same as the tenant domain; when set it must be fully separate from it)",
+      "name": "SAAS_APP_DOMAIN"
+    },
+    {
+      "default": "",
+      "label": "Landing host (Caddy; empty = www.ecomate.bd — set explicitly for staging)",
+      "name": "PLATFORM_LANDING_HOST"
+    },
+    {
+      "default": "",
+      "label": "Platform console host (Caddy; empty = console.em.commercians.com — set explicitly for staging)",
+      "name": "PLATFORM_ADMIN_HOST"
+    },
+    {
+      "default": "",
+      "label": "Legacy production console alias (Caddy redirect; empty = saas.em.commercians.com)",
+      "name": "PLATFORM_ADMIN_LEGACY_HOST"
+    },
+    {
+      "default": "",
+      "label": "Platform API host (Caddy; empty = api.em.commercians.com — set explicitly for staging)",
+      "name": "PLATFORM_API_HOST"
+    },
+    {
+      "default": "",
+      "label": "Public API base URL (REQUIRED, https) — webhook callback base: provider webhooks register as {this}/api/webhooks/stores/<provider>/<storeId>. Registration fails loudly when unset. Set explicitly per environment (staging uses its own API host).",
+      "name": "PUBLIC_API_BASE_URL"
+    },
+    {
+      "default": "support@ecomate.bd",
+      "label": "Let's Encrypt account email for Caddy (expiry notices; Caddy rejects an empty email)",
+      "name": "ACME_EMAIL"
+    },
+    {
+      "default": "",
+      "label": "⭐ Platform JWT secret (strong random string; openssl rand -hex 64)",
+      "name": "PLATFORM_JWT_SECRET"
+    },
+    {
+      "default": "",
+      "label": "⭐ Platform JWT refresh secret (different from PLATFORM_JWT_SECRET)",
+      "name": "PLATFORM_JWT_REFRESH_SECRET"
+    },
+    {
+      "default": "900",
+      "label": "Platform access-token lifetime in seconds",
+      "name": "PLATFORM_JWT_EXPIRES_IN_SECONDS"
+    },
+    {
+      "default": "604800",
+      "label": "Platform refresh-token lifetime in seconds",
+      "name": "PLATFORM_JWT_REFRESH_EXPIRES_IN_SECONDS"
+    },
+    {
+      "name": "PLATFORM_MFA_TOKEN_TTL_SECONDS",
+      "label": "MFA second-step token lifetime (seconds)",
+      "default": "300"
+    },
+    {
+      "name": "PLATFORM_REFRESH_REUSE_GRACE_MS",
+      "label": "Refresh-token reuse grace window (ms; replay inside it is a plain 401, not a family revoke)",
+      "default": "30000"
+    },
+    {
+      "name": "REDIS_URL",
+      "label": "Redis for the platform rate limiter (empty = redis://redis:6379; falls back to in-memory counters when unreachable)",
+      "default": ""
+    },
+    {
+      "name": "REDIS_MAXMEMORY",
+      "label": "Redis maxmemory cap with noeviction (below the 256M container limit; alert at >80% used/maxmemory)",
+      "default": "192mb"
+    },
+    {
+      "name": "INBOX_WEBHOOK_GLOBAL_CONCURRENCY",
+      "label": "Go go-api global ingest semaphore across all webhook POSTs (per-POST bound stays 12)",
+      "default": "32"
+    },
+    {
+      "default": "",
+      "label": "⭐ Internal service secret — backend↔platform auth + TLS ask fallback (openssl rand -hex 64; same value everywhere)",
+      "name": "INTERNAL_SERVICE_SECRET"
+    },
+    {
+      "default": "",
+      "label": "Caddy on-demand TLS ask token (optional — falls back to INTERNAL_SERVICE_SECRET; set a distinct value for least privilege)",
+      "name": "TLS_ASK_TOKEN"
+    },
+    {
+      "default": "",
+      "label": "⭐ First platform superadmin email (seed, first deploy only)",
+      "name": "PLATFORM_ADMIN_EMAIL"
+    },
+    {
+      "default": "",
+      "label": "⭐ First platform superadmin password (seed, min 12 chars)",
+      "name": "PLATFORM_ADMIN_PASSWORD"
+    },
+    {
+      "default": "Platform Admin",
+      "label": "First platform superadmin name (seed)",
+      "name": "PLATFORM_ADMIN_NAME"
+    },
+    {
+      "default": "false",
+      "label": "Seed platform superadmin + plans on startup? (true ONLY on first deploy)",
+      "name": "RUN_PLATFORM_SEED"
+    },
+    {
+      "default": "",
+      "label": "Public landing origin for verification emails (empty = https://www.ecomate.bd — set explicitly for staging)",
+      "name": "PLATFORM_LANDING_URL"
+    },
+    {
+      "default": "",
+      "label": "Platform console origin for invite emails (empty = https://console.em.commercians.com — set explicitly for staging)",
+      "name": "PLATFORM_ADMIN_URL"
+    },
+    {
+      "default": "",
+      "label": "Platform API base for backend + landing (empty = http://saas-api:4100/api)",
+      "name": "PLATFORM_API_URL"
+    },
+    {
+      "name": "PLATFORM_PORT",
+      "label": "Platform API listen port (internal; Caddy + backend use this)",
+      "default": "4100"
+    },
+    {
+      "default": "",
+      "label": "Tenant backend for the provisioning job (empty = http://tenant-api:4000/api)",
+      "name": "TENANT_BACKEND_URL"
+    },
+    {
+      "default": "http://saas-landing:3002",
+      "label": "Internal landing URL for the cache purge",
+      "name": "LANDING_INTERNAL_URL"
+    },
+    {
+      "default": "true",
+      "label": "Search-engine indexing for the landing ('false' = noindex + robots disallow-all; wins over the console toggle; set false on staging)",
+      "name": "SEO_INDEXING_ENABLED"
+    },
+    {
+      "default": "",
+      "label": "Explicit plan version for self-serve trials (empty = newest active version; set explicitly before launch)",
+      "name": "DEFAULT_PLAN_VERSION_ID"
+    },
+    {
+      "default": "60000",
+      "label": "Backend tenant-registry poll interval (ms)",
+      "name": "TENANT_REGISTRY_REFRESH_MS"
+    },
+    {
+      "default": "",
+      "label": "⭐ SMTP host (signup verification fails closed in production without it)",
+      "name": "SMTP_HOST"
+    },
+    {
+      "default": "587",
+      "label": "SMTP port",
+      "name": "SMTP_PORT"
+    },
+    {
+      "default": "false",
+      "label": "SMTP TLS? (true/false)",
+      "name": "SMTP_SECURE"
+    },
+    {
+      "default": "",
+      "label": "SMTP username",
+      "name": "SMTP_USER"
+    },
+    {
+      "default": "",
+      "label": "SMTP password",
+      "name": "SMTP_PASS"
+    },
+    {
+      "default": "",
+      "label": "SMS gateway provider (mimsms / bulksmsbd / ummahhostbd / automas — empty = console setting)",
+      "name": "SMS_PROVIDER"
+    },
+    {
+      "default": "",
+      "label": "SMS gateway API key (empty = console setting)",
+      "name": "SMS_API_KEY"
+    },
+    {
+      "default": "",
+      "label": "SMS gateway username (MiMSMS panel login email)",
+      "name": "SMS_USERNAME"
+    },
+    {
+      "default": "",
+      "label": "SMS sender ID (non-masking sender name)",
+      "name": "SMS_SENDER_ID"
+    },
+    {
+      "default": "",
+      "label": "SMS API endpoint (Automas JSON API URL from the panel)",
+      "name": "SMS_ENDPOINT"
+    },
+    {
+      "default": "test",
+      "label": "Auth-service SMS mode (test = capture OTP SMS in-process, live = send via platform-api)",
+      "name": "AUTH_SMS_MODE"
+    },
+    {
+      "default": "EcoMate <no-reply@ecomate.bd>",
+      "label": "From header for platform mail",
+      "name": "PLATFORM_MAIL_FROM"
+    },
+    {
+      "name": "SMTP_FROM",
+      "label": "Explicit From header override (empty = PLATFORM_MAIL_FROM)",
+      "default": ""
+    },
+    {
+      "default": "",
+      "label": "⭐ Cloudflare Turnstile secret key (production signup fails closed without it)",
+      "name": "TURNSTILE_SECRET_KEY"
+    },
+    {
+      "name": "TURNSTILE_VERIFY_URL",
+      "label": "Turnstile verify-endpoint override (testing only; empty = Cloudflare default)",
+      "default": ""
+    },
+    {
+      "default": "",
+      "label": "Extra disposable email domains for trial signup (comma-separated)",
+      "name": "SIGNUP_DISPOSABLE_DOMAINS"
+    },
+    {
+      "default": "true",
+      "label": "Billing lifecycle jobs enabled? (trial expiry, renewal invoices, grace/suspend — single instance only)",
+      "name": "BILLING_JOBS_ENABLED"
+    },
+    {
+      "default": "3600000",
+      "label": "Billing jobs interval (ms)",
+      "name": "BILLING_JOBS_INTERVAL_MS"
+    },
+    {
+      "default": "30",
+      "label": "Days in SUSPENDED before auto-cancel",
+      "name": "BILLING_CANCEL_AFTER_DAYS"
+    },
+    {
+      "default": "30",
+      "label": "Deleted-tenant data retention before purge (days; purge always exports first)",
+      "name": "TENANT_RETENTION_DAYS"
+    },
+    {
+      "default": "true",
+      "label": "Tenant purge sweep enabled? (true/false)",
+      "name": "TENANT_PURGE_ENABLED"
+    },
+    {
+      "default": "21600000",
+      "label": "Tenant purge sweep interval (ms)",
+      "name": "TENANT_PURGE_INTERVAL_MS"
+    },
+    {
+      "default": "250000",
+      "label": "Tenant export safety cap per table (abort, never truncate silently)",
+      "name": "TENANT_EXPORT_MAX_ROWS"
+    },
+    {
+      "default": "/app/data/media",
+      "label": "Media library local volume path (platform-api; on the platform-media-data volume)",
+      "name": "MEDIA_LOCAL_PATH"
+    },
+    {
+      "default": "",
+      "label": "Media library public base URL (empty = compose default https://api.em.commercians.com; the origin written into content URLs — set explicitly for staging)",
+      "name": "MEDIA_PUBLIC_BASE_URL"
+    },
+    {
+      "default": "104857600",
+      "label": "Media library max upload size in bytes (default 100 MB)",
+      "name": "MEDIA_MAX_BYTES"
+    },
+    {
+      "default": "",
+      "label": "Media library storage driver lock ('local' or 'r2'; EMPTY = the console setting controls the driver; env wins when set)",
+      "name": "MEDIA_STORAGE_DRIVER"
+    },
+    {
+      "default": "600000",
+      "label": "A RUNNING provisioning job older than this is made retryable (ms)",
+      "name": "PROVISIONING_STALE_MS"
+    },
+    {
+      "default": "900",
+      "label": "One-time tenant impersonation link lifetime (60–3600 seconds)",
+      "name": "IMPERSONATION_TTL_SECONDS"
+    },
+    {
+      "default": "300",
+      "label": "Central-redirect OAuth: one-time social-handoff code lifetime (60–900 seconds)",
+      "name": "SOCIAL_HANDOFF_TTL_SECONDS"
+    },
+    {
+      "default": "60000",
+      "label": "Custom-domain DNS re-check interval (ms)",
+      "name": "CUSTOM_DOMAIN_POLL_MS"
+    },
+    {
+      "default": "true",
+      "label": "Custom-domain DNS polling enabled? (true/false)",
+      "name": "CUSTOM_DOMAIN_POLL_ENABLED"
+    },
+    {
+      "default": "",
+      "label": "Cache-busting DNS resolvers for custom-domain verification (comma-separated IPs; empty = 1.1.1.1 + 8.8.8.8; authoritative nameservers used on negative answers)",
+      "name": "CUSTOM_DOMAIN_DNS_SERVERS"
+    },
+    {
+      "default": "",
+      "label": "⭐ JWT Secret (strong random string)",
+      "name": "JWT_SECRET"
+    },
+    {
+      "default": "",
+      "label": "⭐ JWT Refresh Secret (different from JWT_SECRET)",
+      "name": "JWT_REFRESH_SECRET"
+    },
+    {
+      "name": "JWT_EXPIRES_IN",
+      "label": "Tenant access-token lifetime (e.g. 15m)",
+      "default": "15m"
+    },
+    {
+      "name": "JWT_REFRESH_EXPIRES_IN",
+      "label": "Tenant refresh-token lifetime (e.g. 7d)",
+      "default": "7d"
+    },
+    {
+      "default": "",
+      "label": "⭐ Better-Auth Secret",
+      "name": "BETTER_AUTH_SECRET"
+    },
+    {
+      "name": "BETTER_AUTH_URL",
+      "label": "Better-Auth URL (auto-set from CLIENT_DOMAIN if left empty)",
+      "default": ""
+    },
+    {
+      "default": "",
+      "label": "Internal service secret (optional — same value on backend + storefront exempts internal calls from rate limiting, and authenticates POST /api/entitlements/refresh)",
+      "name": "INTERNAL_SHARED_SECRET"
+    },
+    {
+      "default": "",
+      "label": "⭐ App encryption key — 64 hex chars (openssl rand -hex 32; empty = generated once on the license-data/app-data volume and reused on every boot; set explicitly so a volume loss doesn't brick encrypted data)",
+      "name": "APP_ENCRYPTION_KEY"
+    },
+    {
+      "default": "",
+      "label": "Storefront revalidation secret (optional — enables POST /api/revalidate on-demand cache invalidation; empty = endpoint disabled)",
+      "name": "REVALIDATION_SECRET"
+    },
+    {
+      "default": "",
+      "label": "Cloudflare API token for the Purge all cache button (optional — Zone:Cache Purge on this tenant's zone only; empty = Cloudflare layer reports 'not configured')",
+      "name": "CLOUDFLARE_API_TOKEN"
+    },
+    {
+      "default": "",
+      "label": "Cloudflare Zone ID for this tenant's domain (optional — comma-separated if several zones; empty = Cloudflare layer reports 'not configured')",
+      "name": "CLOUDFLARE_ZONE_ID"
+    },
+    {
+      "default": "",
+      "label": "Media static server URL (optional — empty = default http://media:80 nginx; set http://tenant-api:4000 to roll back to backend-served images)",
+      "name": "UPLOADS_URL"
+    },
+    {
+      "default": "",
+      "label": "First tenant admin email (backend seed)",
+      "name": "ADMIN_EMAIL"
+    },
+    {
+      "default": "",
+      "label": "First tenant admin password (backend seed)",
+      "name": "ADMIN_PASSWORD"
+    },
+    {
+      "default": "false",
+      "label": "Run tenant seeding on startup? (true ONLY on first deploy)",
+      "name": "RUN_SEED"
+    },
+    {
+      "default": "false",
+      "label": "Seed dummy data on first deploy? (true/false)",
+      "name": "SEED_DUMMY_DATA"
+    },
+    {
+      "default": "",
+      "label": "⭐ PostgreSQL Password (strong password)",
+      "name": "POSTGRES_PASSWORD"
+    },
+    {
+      "default": "postgres",
+      "label": "PostgreSQL User",
+      "name": "POSTGRES_USER"
+    },
+    {
+      "default": "ecomate",
+      "label": "Tenant PostgreSQL Database",
+      "name": "POSTGRES_DB"
+    },
+    {
+      "default": "",
+      "label": "Platform database DSN (empty = compose default postgresql://<user>:<pass>@postgres:5432/ecomate_platform)",
+      "name": "PLATFORM_DATABASE_URL"
+    },
+    {
+      "default": "",
+      "label": "Tenant runtime DSN override (empty = compose builds ecomate_app DSN from TENANT_APP_DB_PASSWORD + POSTGRES_DB)",
+      "name": "TENANT_DATABASE_URL"
+    },
+    {
+      "name": "TENANT_APP_DB_PASSWORD",
+      "label": "Password for the ecomate_app tenant runtime role (REQUIRED, no default; URL-safe only). The backend fails closed without it.",
+      "default": ""
+    },
+    {
+      "default": "30",
+      "label": "Per-tenant Prisma client cache cap (30 = 60 max tenant conns, inside the 300 max_connections; k6-measured: each client costs ~25-40 MB heap, 60 does not fit)",
+      "name": "TENANT_PRISMA_MAX_CLIENTS"
+    },
+    {
+      "name": "DEFAULT_TENANT_ID",
+      "label": "Default tenant UUID for context-less backend paths (boot, health, jobs). Required: the backend cannot boot without it. Default targets an empty tenant scope.",
+      "default": "00000000-0000-4000-8000-000000000000"
+    },
+    {
+      "name": "DEFAULT_TENANT_SLUG",
+      "label": "Slug for the default tenant (used in fallback URLs).",
+      "default": "default"
+    },
+    {
+      "default": "3000",
+      "label": "Storefront Host Port (localhost)",
+      "name": "STOREFRONT_PORT"
+    },
+    {
+      "default": "4000",
+      "label": "Backend Host Port (localhost)",
+      "name": "BACKEND_PORT"
+    },
+    {
+      "default": "8080",
+      "label": "Admin Host Port (localhost)",
+      "name": "ADMIN_PORT"
+    },
+    {
+      "default": "8081",
+      "label": "POS Host Port (localhost)",
+      "name": "POS_PORT"
+    },
+    {
+      "default": "",
+      "label": "CORS Origins (auto-set from CLIENT_DOMAIN if left empty)",
+      "name": "CORS_ORIGIN"
+    },
+    {
+      "default": "",
+      "label": "App URL (auto-set from CLIENT_DOMAIN if left empty)",
+      "name": "APP_URL"
+    },
+    {
+      "default": "",
+      "label": "Storefront URL (auto-set from CLIENT_DOMAIN if left empty)",
+      "name": "STOREFRONT_URL"
+    },
+    {
+      "default": "",
+      "label": "Storefront API URL (auto-set from CLIENT_DOMAIN if left empty)",
+      "name": "STORE_NEXT_PUBLIC_API_URL"
+    },
+    {
+      "default": "",
+      "label": "Storefront Public URL (auto-set from CLIENT_DOMAIN if left empty)",
+      "name": "STORE_NEXT_PUBLIC_STOREFRONT_URL"
+    },
+    {
+      "default": "/api",
+      "label": "Admin API URL",
+      "name": "ADMIN_VITE_API_URL"
+    },
+    {
+      "default": "",
+      "label": "POS Terminal URL (e.g. https://pos.xyz.com/pos, empty = auto-detect)",
+      "name": "ADMIN_VITE_POS_URL"
+    },
+    {
+      "default": "true",
+      "label": "Tracking retention sweep enabled? (true/false — false keeps raw tracking data)",
+      "name": "RETENTION_ENABLED"
+    },
+    {
+      "default": "2048",
+      "label": "Backend Node heap in MB (keep below the backend memory limit of 2560M)",
+      "name": "NODE_MAX_OLD_SPACE_SIZE"
+    },
+    {
+      "default": "1536",
+      "label": "Worker Node heap in MB (queue-worker service; keep below the worker memory limit of 2048M)",
+      "name": "WORKER_MAX_OLD_SPACE_SIZE"
+    },
+    {
+      "default": "",
+      "label": "Meta Pixel ID (Optional)",
+      "name": "META_PIXEL_ID"
+    },
+    {
+      "default": "",
+      "label": "Meta Access Token (Optional)",
+      "name": "META_ACCESS_TOKEN"
+    },
+    {
+      "default": "",
+      "label": "TikTok Pixel Code (Optional)",
+      "name": "TIKTOK_PIXEL_CODE"
+    },
+    {
+      "default": "",
+      "label": "TikTok Access Token (Optional)",
+      "name": "TIKTOK_ACCESS_TOKEN"
+    },
+    {
+      "default": "",
+      "label": "GA4 Measurement ID (Optional)",
+      "name": "GA_MEASUREMENT_ID"
+    },
+    {
+      "default": "",
+      "label": "GA4 API Secret (Optional)",
+      "name": "GA_API_SECRET"
+    },
+    {
+      "default": "",
+      "label": "Google Ads Conversion ID (Optional)",
+      "name": "GA_ADS_CONVERSION_ID"
+    },
+    {
+      "default": "",
+      "label": "Google Ads Conversion Label (Optional)",
+      "name": "GA_ADS_CONVERSION_LABEL"
+    },
+    {
+      "default": "",
+      "label": "GA4 Measurement ID (storefront, Optional)",
+      "name": "NEXT_PUBLIC_GA_MEASUREMENT_ID"
+    },
+    {
+      "default": "",
+      "label": "Google Ads Conversion ID (storefront, Optional)",
+      "name": "NEXT_PUBLIC_GA_ADS_CONVERSION_ID"
+    },
+    {
+      "default": "info",
+      "label": "Log level (Phase 8 observability; backend + platform-api)",
+      "name": "LOG_LEVEL"
+    },
+    {
+      "default": "",
+      "label": "Sentry DSN (Phase 8; empty = error tracking disabled)",
+      "name": "SENTRY_DSN"
+    },
+    {
+      "default": "",
+      "label": "Ops alert recipients, comma-separated (Phase 8; empty = alerts skipped)",
+      "name": "OPS_ALERT_EMAIL"
+    },
+    {
+      "default": "900000",
+      "label": "Minimum ms between alerts of the same kind (Phase 8)",
+      "name": "OPS_ALERT_MIN_INTERVAL_MS"
+    },
+    {
+      "default": "",
+      "label": "SMTP host for ops alerts, direct (Phase 8; bypasses the email queue)",
+      "name": "ALERT_SMTP_HOST"
+    },
+    {
+      "default": "587",
+      "label": "SMTP port for ops alerts (Phase 8)",
+      "name": "ALERT_SMTP_PORT"
+    },
+    {
+      "default": "false",
+      "label": "SMTP TLS for ops alerts (Phase 8)",
+      "name": "ALERT_SMTP_SECURE"
+    },
+    {
+      "default": "",
+      "label": "SMTP user for ops alerts (Phase 8)",
+      "name": "ALERT_SMTP_USER"
+    },
+    {
+      "default": "",
+      "label": "SMTP password for ops alerts (Phase 8)",
+      "name": "ALERT_SMTP_PASS"
+    },
+    {
+      "default": "",
+      "label": "From address for ops alerts (Phase 8)",
+      "name": "ALERT_SMTP_FROM"
+    },
+    {
+      "default": "true",
+      "label": "BullMQ queue watcher enabled (Phase 8; alerts on depth/failed jobs)",
+      "name": "QUEUE_WATCHER_ENABLED"
+    },
+    {
+      "default": "60000",
+      "label": "Queue watcher interval ms (Phase 8)",
+      "name": "QUEUE_WATCHER_INTERVAL_MS"
+    },
+    {
+      "default": "1000",
+      "label": "Queue depth alert threshold (Phase 8)",
+      "name": "QUEUE_DEPTH_ALERT_THRESHOLD"
+    },
+    {
+      "default": "true",
+      "label": "Bull Board dashboard at /api/admin/queues (Phase 8; superadmin only)",
+      "name": "BULL_BOARD_ENABLED"
+    },
+    {
+      "default": "true",
+      "label": "Billing-job failure watcher enabled (Phase 8)",
+      "name": "JOB_WATCHER_ENABLED"
+    },
+    {
+      "default": "300000",
+      "label": "Job watcher interval ms (Phase 8)",
+      "name": "JOB_WATCHER_INTERVAL_MS"
+    },
+    {
+      "default": "true",
+      "label": "TLS/domain health job enabled (Phase 8; probes verified custom domains)",
+      "name": "TLS_PROBE_ENABLED"
+    },
+    {
+      "default": "3600000",
+      "label": "TLS probe interval ms (Phase 8)",
+      "name": "TLS_PROBE_INTERVAL_MS"
+    },
+    {
+      "default": "14",
+      "label": "Alert when a cert expires within this many days (Phase 8)",
+      "name": "TLS_EXPIRY_ALERT_DAYS"
+    },
+    {
+      "default": "443",
+      "label": "Port the TLS probe connects to (Phase 8)",
+      "name": "TLS_PROBE_PORT"
+    },
+    {
+      "default": "10000",
+      "label": "Per-probe timeout ms (Phase 8)",
+      "name": "TLS_PROBE_TIMEOUT_MS"
+    },
+    {
+      "default": "",
+      "label": "Primary-domain probe enabled (Phase 8; empty = default)",
+      "name": "TLS_PRIMARY_PROBE_ENABLED"
+    },
+    {
+      "default": "false",
+      "label": "Phase 9 master kill-switch: third-party stores (all OFF at launch; explicit 'false' required — code defaults ON)",
+      "name": "THIRD_PARTY_STORES_ENABLED"
+    },
+    {
+      "default": "false",
+      "label": "Phase 9 kill-switch: store sync master (all OFF at launch)",
+      "name": "store_sync_enabled"
+    },
+    {
+      "default": "false",
+      "label": "Phase 9 kill-switch: product sync (all OFF at launch)",
+      "name": "store_product_sync_enabled"
+    },
+    {
+      "default": "false",
+      "label": "Phase 9 kill-switch: order sync / ingest (all OFF at launch)",
+      "name": "store_order_sync_enabled"
+    },
+    {
+      "default": "false",
+      "label": "Phase 9 kill-switch: stock sync (all OFF at launch)",
+      "name": "store_stock_sync_enabled"
+    },
+    {
+      "default": "false",
+      "label": "Phase 9 kill-switch: order-status push (all OFF at launch)",
+      "name": "store_order_push_enabled"
+    },
+    {
+      "default": "false",
+      "label": "Phase 9 kill-switch: order reconcile (all OFF at launch)",
+      "name": "store_reconcile_enabled"
+    },
+    {
+      "default": "false",
+      "label": "Phase 9 kill-switch: reconcile widening (all OFF at launch)",
+      "name": "store_reconcile_widening_enabled"
+    },
+    {
+      "default": "false",
+      "label": "Phase 9 kill-switch: stock audit (all OFF at launch)",
+      "name": "store_stock_audit_enabled"
+    },
+    {
+      "default": "false",
+      "label": "Phase 9: dispatch tracking for external-store orders (fail-closed; explicit 'true' required)",
+      "name": "tracking_send_external_store_orders"
+    },
+    {
+      "default": "262144",
+      "label": "Phase 9: store webhook max body bytes (256KB cap; overage -> 413)",
+      "name": "store_webhook_max_body_bytes"
+    },
+    {
+      "default": "false",
+      "label": "Phase 9: new sales-channel model (ships OFF; P8 dual-write stays on)",
+      "name": "NEW_SALES_CHANNEL_MODEL_ENABLED"
+    },
+    {
+      "default": "https://auth.em.commercians.com",
+      "label": "Central-redirect OAuth: public central auth host the login's social buttons navigate to (staging: https://auth.staging.em.commercians.com)",
+      "name": "AUTH_PUBLIC_URL"
+    },
+    {
+      "default": "",
+      "label": "Tenant base domain for impersonation/social handoff URLs (https://<slug>.<domain>). The platform's live domain config (registry domains.primaryDomain) wins; this is the fallback — staging must set staging.faah.net. Leave empty for the safe 503 tenant_primary_domain_unconfigured when neither is configured",
+      "name": "AUTH_TENANT_PRIMARY_DOMAIN"
+    },
+    {
+      "default": "",
+      "label": "Social login (login round 3): Google OAuth client id — empty = Google button never renders",
+      "name": "AUTH_GOOGLE_ID"
+    },
+    {
+      "default": "",
+      "label": "Social login (login round 3): Google OAuth client secret — both id + secret must be set",
+      "name": "AUTH_GOOGLE_SECRET"
+    },
+    {
+      "default": "",
+      "label": "Social login (login round 3): GitHub OAuth client id — empty = GitHub button never renders",
+      "name": "AUTH_GITHUB_ID"
+    },
+    {
+      "default": "",
+      "label": "Social login (login round 3): GitHub OAuth client secret — both id + secret must be set",
+      "name": "AUTH_GITHUB_SECRET"
+    },
+    {
+      "default": "",
+      "label": "Social login (login round 3): Facebook OAuth client id — empty = Facebook button never renders",
+      "name": "AUTH_FACEBOOK_ID"
+    },
+    {
+      "default": "",
+      "label": "Social login (login round 3): Facebook OAuth client secret — both id + secret must be set",
+      "name": "AUTH_FACEBOOK_SECRET"
+    },
+    {
+      "default": "",
+      "label": "Realtime fanout shared secret (openssl rand -hex 32; >=32 chars; same value tenant-api + realtime-fanout; empty = dark, mint 503s)",
+      "name": "REALTIME_FANOUT_SECRET"
+    },
+    {
+      "default": "",
+      "label": "Realtime fanout internal URL for tenant-api publish/mint (flip: http://realtime-fanout:4100; empty = dark)",
+      "name": "REALTIME_FANOUT_URL"
+    },
+    {
+      "default": "0",
+      "label": "Realtime fanout replicas (0 = dark, no task runs; flip to 1 only with secret+URL set; never >1, in-memory hub)",
+      "name": "REALTIME_FANOUT_REPLICAS"
+    },
+    {
+      "default": "",
+      "label": "Realtime fanout image tag pin (set by Deploy SaaS; empty = latest)",
+      "name": "REALTIME_FANOUT_IMAGE_TAG"
+    }
   ]
 }

@@ -390,7 +390,7 @@ export const hrMyAttendanceApi = {
       attendanceMethod?: AttendanceMethod
       department?: { name: string } | null
       designation?: { name: string } | null
-      betterAuthUser?: { name?: string; email?: string } | null
+      betterAuthUser?: { name?: string; email?: string; image?: string | null } | null
     }>('/hr/my/profile'),
   today: () => apiClient.get<MyDayState>('/hr/my/attendance/today'),
   checkIn: () => apiClient.post<{ id: string }>('/hr/my/attendance/check-in', {}),

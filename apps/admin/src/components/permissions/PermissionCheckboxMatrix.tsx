@@ -2,7 +2,8 @@
 
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { useQuery } from '@tanstack/react-query'
-import { AlertTriangle, ChevronDown, KeyRound, Loader2, RotateCcw, Search } from 'lucide-react'
+import { AlertTriangle, ChevronDown, KeyRound, RotateCcw, Search } from 'lucide-react'
+import { EcoMateLoader } from '@/assets/ecomate-loader'
 import { apiClient } from '@/lib/api-client'
 import { cn } from '@/lib/utils'
 import { Badge } from '@/components/ui/badge'
@@ -25,7 +26,7 @@ export type CatalogueGroup = {
   key: string
   label: string
   group: string
-  /** License feature gating the module, or null when the module is ungated. */
+  /** Plan feature gating the module, or null when the module is ungated. */
   feature: string | null
   permissions: CataloguePermission[]
 }
@@ -176,7 +177,7 @@ export function PermissionCheckboxMatrix({ selected, onChange }: PermissionCheck
   if (isPending) {
     return (
       <div className='flex items-center justify-center gap-2 rounded-lg border py-10 text-sm text-muted-foreground'>
-        <Loader2 className='size-4 animate-spin' />
+        <EcoMateLoader size='sm' />
         Loading permissions…
       </div>
     )

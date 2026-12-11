@@ -37,6 +37,75 @@ const TOTAL_LABEL: Record<string, string> = {
   cashDisbursed: 'Cash disbursed',
 }
 
+/* ── Human labels for raw enum/action codes (snake_case → words). ── */
+const ACTION_LABELS: Record<string, string> = {
+  import_committed: 'Import committed',
+  import_replayed: 'Import replayed',
+  accounting_posted: 'Accounting posted',
+  accounting_failed: 'Accounting failed',
+  accounting_repaired: 'Accounting repaired',
+  exception_acknowledged: 'Exception acknowledged',
+  adjustment_created: 'Adjustment created',
+  adjustment_reversed: 'Adjustment reversed',
+  manual_match: 'Manual match',
+  snapshot_taken: 'Snapshot taken',
+  invoice_finalized: 'Invoice finalized',
+  invoice_discarded: 'Invoice discarded',
+}
+
+const ACCOUNTING_STATUS_LABELS: Record<string, string> = {
+  ACCOUNTING_POSTED: 'Accounting posted',
+  ACCOUNTING_FAILED: 'Accounting failed',
+  ACCOUNTING_PENDING: 'Accounting pending',
+  ACCOUNTING_DISABLED: 'Accounting disabled',
+}
+
+function humanizeCode(code: string): string {
+  const words = code
+    .replace(/([a-z0-9])([A-Z])/g, '$1 $2')
+    .split(/[_\s]+/)
+    .filter(Boolean)
+  if (words.length === 0) return code
+  return words
+    .map((w) =>
+      w.length > 1 && w === w.toUpperCase()
+        ? w.charAt(0) + w.slice(1).toLowerCase()
+        : w.charAt(0).toUpperCase() + w.slice(1),
+    )
+    .join(' ')
+}
+
+function activityActionLabel(action: string): string {
+  return ACTION_LABELS[action] ?? humanizeCode(action)
+}
+
+function accountingStatusLabel(status?: string | null): string {
+  if (!status) return '—'
+  return ACCOUNTING_STATUS_LABELS[status] ?? humanizeCode(status)
+}
+
+function formatDetailValue(v: unknown): string {
+  if (v === null || v === undefined) return '—'
+  if (typeof v === 'object') return JSON.stringify(v)
+  return String(v)
+}
+
+/** Activity detail entries as key: value chips; raw JSON only on hover. */
+function ActivityDetailChips({ detail }: { detail: Record<string, unknown> }) {
+  return (
+    <span className="flex min-w-0 flex-1 flex-wrap gap-1" title={JSON.stringify(detail)}>
+      {Object.entries(detail).map(([k, v]) => (
+        <span
+          key={k}
+          className="rounded border bg-muted px-1.5 py-0.5 font-mono text-xs text-muted-foreground"
+        >
+          {humanizeCode(k)}: {formatDetailValue(v)}
+        </span>
+      ))}
+    </span>
+  )
+}
+
 function TotalsGrid({ totals }: { totals: Record<string, number> }) {
   return (
     <div className="grid grid-cols-2 gap-3 sm:grid-cols-3 lg:grid-cols-6">
@@ -508,12 +577,12 @@ function ActivityTab({ invoiceId }: { invoiceId: string }) {
           <span className="font-mono text-xs text-muted-foreground shrink-0">
             {new Date(a.timestamp).toLocaleString()}
           </span>
-          <Badge variant="outline" className="shrink-0">{a.action}</Badge>
+          <Badge variant="outline" className="shrink-0" title={a.action}>
+            {activityActionLabel(a.action)}
+          </Badge>
           <span className="text-sm">{a.actor ?? 'system'}</span>
-          {a.detail ? (
-            <span className="min-w-0 flex-1 truncate font-mono text-xs text-muted-foreground" title={JSON.stringify(a.detail)}>
-              {JSON.stringify(a.detail)}
-            </span>
+          {a.detail && Object.keys(a.detail).length > 0 ? (
+            <ActivityDetailChips detail={a.detail} />
           ) : null}
         </li>
       ))}
@@ -548,7 +617,7 @@ function OverviewTab({
         <Figure label="Matched on this page" value={`${matched} of ${rows.length}`} />
         <Figure label="Open RED" value={String(red)} />
         <Figure label="Open YELLOW" value={String(yellow)} />
-        <Figure label="Accounting" value={invoice.accountingStatus ?? '—'} />
+        <Figure label="Accounting" value={accountingStatusLabel(invoice.accountingStatus)} />
         <Figure
           label="Snapshot"
           value={historical ? `v${historical.version} · ${new Date(historical.takenAt).toLocaleString()}` : 'none yet'}
@@ -732,7 +801,7 @@ export function InvoiceDetailPage({ id }: { id: string }) {
             {invoice.courier}
             {invoice.invoiceNo ? ` · ${invoice.invoiceNo}` : ''} ·{' '}
             {new Date(invoice.invoiceDate).toLocaleDateString()} · {invoice.rowCount} rows
-            {invoice.accountingStatus ? ` · accounting: ${invoice.accountingStatus}` : ''}
+            {invoice.accountingStatus ? ` · accounting: ${accountingStatusLabel(invoice.accountingStatus)}` : ''}
           </p>
         </div>
         <div className="flex flex-wrap gap-2">

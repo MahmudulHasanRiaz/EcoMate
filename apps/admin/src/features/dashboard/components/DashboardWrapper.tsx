@@ -26,6 +26,7 @@ import { RecentOrders } from '../widgets/RecentOrders'
 import { SystemAlerts } from '../widgets/SystemAlerts'
 import { ActivityLog } from '../widgets/ActivityLog'
 import { LowStockAlert } from '../widgets/LowStockAlert'
+import { SubscriptionBanner } from '../widgets/SubscriptionBanner'
 
 interface DashboardWrapperProps {
   route: 'mon' | 'op'
@@ -65,6 +66,7 @@ export function DashboardWrapper({ route }: DashboardWrapperProps) {
             </div>
             <DateFilter />
           </div>
+          <SubscriptionBanner />
           <DashboardGrid
             configs={configs}
             widgetProps={{ dateRange, preset, userRole }}
@@ -77,7 +79,7 @@ export function DashboardWrapper({ route }: DashboardWrapperProps) {
             className="sticky top-0 z-20 border-b border-border bg-background"
             style={{ boxShadow: 'inset 0 -2px 0 0 var(--panel-accent, transparent)' }}
           >
-            <div className="flex flex-col gap-3 px-4 py-3 md:flex-row md:items-center md:justify-between md:px-6">
+            <div className="flex min-w-0 flex-col gap-3 py-3 md:flex-row md:items-center md:justify-between">
               <div className="page-header">
                 <span className="page-header-icon bg-info-soft text-info">
                   <LayoutGrid className="size-4" />
@@ -91,7 +93,7 @@ export function DashboardWrapper({ route }: DashboardWrapperProps) {
                   </p>
                 </div>
               </div>
-              <div className="flex flex-wrap items-center gap-2">
+              <div className="flex w-full min-w-0 flex-col gap-2 md:w-auto md:flex-row md:flex-wrap md:items-center">
                 <ViewSwitch view={view} onChange={setView} />
                 <DateFilter />
               </div>
@@ -108,9 +110,9 @@ export function DashboardWrapper({ route }: DashboardWrapperProps) {
           />
 
           {/* Level 2: Main Workspace */}
-          <div className="grid grid-cols-1 lg:grid-cols-10 gap-6">
-            {/* Left 70% Column */}
-            <div className="lg:col-span-7 space-y-6 animate-rise" style={riseStyle(1)}>
+          <div className="grid grid-cols-1 gap-6 lg:grid-cols-[minmax(0,7fr)_minmax(320px,3fr)]">
+            {/* Main column: flexible, but never squeezes the rail below 320px. */}
+            <div className="min-w-0 space-y-6 animate-rise" style={riseStyle(1)}>
               <PendingOrders
                 dateRange={dateRange}
                 preset={preset}
@@ -127,8 +129,8 @@ export function DashboardWrapper({ route }: DashboardWrapperProps) {
               />
             </div>
 
-            {/* Right 30% Column */}
-            <div className="lg:col-span-3 space-y-6 animate-rise" style={riseStyle(2)}>
+            {/* Rail: 320px minimum so panel headings do not wrap word-by-word. */}
+            <div className="min-w-0 space-y-6 animate-rise" style={riseStyle(2)}>
               <SystemAlerts
                 dateRange={dateRange}
                 preset={preset}

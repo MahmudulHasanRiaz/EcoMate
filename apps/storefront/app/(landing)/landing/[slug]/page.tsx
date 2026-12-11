@@ -6,7 +6,6 @@ import LandingCustomRenderer from "@/components/landing/CustomRenderer";
 import LandingPrimaryProductView from "@/components/landing/LandingPrimaryProductView";
 import type { Metadata } from "next";
 
-export const revalidate = 300;
 
 interface LandingData {
   id: string;
@@ -17,6 +16,8 @@ interface LandingData {
   sections: any[];
   customHtml: string | null;
   customCss: string | null;
+  /** Builder custom JS (runs only inside the sandboxed iframe). */
+  customJs?: string | null;
   productIds: string[];
   comboIds: string[];
   trackingJson: Record<string, any>;
@@ -136,7 +137,10 @@ export default async function LandingPage(props: {
         <LandingCustomRenderer
           html={page.customHtml || ""}
           css={page.customCss || ""}
+          js={page.customJs || ""}
           products={products}
+          productIds={page.productIds || []}
+          title={page.title}
           currency={storefrontConfig?.currency?.code || "BDT"}
         />
       )}

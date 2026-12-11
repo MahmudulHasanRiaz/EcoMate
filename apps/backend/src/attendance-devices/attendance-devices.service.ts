@@ -11,6 +11,7 @@ import { EncryptionService } from '../common/utils/encryption';
 import { HrAttendanceService } from '../hr-attendance/hr-attendance.service';
 import { CreateAttendanceDeviceDto } from './dto/create-attendance-device.dto';
 import { CreateDeviceMappingDto } from './dto/create-device-mapping.dto';
+import { loadProfileDisplays } from '../common/identity/profile-display';
 
 type DeviceWhereUniqueInput = Prisma.AttendanceDeviceWhereUniqueInput;
 
@@ -124,7 +125,7 @@ export class AttendanceDevicesService {
   }
 
   async updateDevice(id: string, dto: Record<string, any>) {
-    const existing = await this.prisma.attendanceDevice.findUnique({
+    const existing = await this.prisma.attendanceDevice.findFirst({
       where: { id },
     });
     if (!existing) {
@@ -141,7 +142,7 @@ export class AttendanceDevicesService {
   }
 
   async deleteDevice(id: string) {
-    const existing = await this.prisma.attendanceDevice.findUnique({
+    const existing = await this.prisma.attendanceDevice.findFirst({
       where: { id },
     });
     if (!existing) {
@@ -205,20 +206,38 @@ export class AttendanceDevicesService {
 
   async listMappings(deviceId: string) {
     await this.requireDevice(deviceId);
-    return this.prisma.deviceEmployeeMapping.findMany({
+    const mappings = await this.prisma.deviceEmployeeMapping.findMany({
       where: { deviceId },
       include: {
         employee: {
-          select: { employeeId: true, betterAuthUser: { select: { name: true } } },
+          select: { employeeId: true, betterAuthUserId: true },
         },
       },
       orderBy: { createdAt: 'desc' },
     });
+    // Names live on UserProfile now — re-attach the
+    // `employee.betterAuthUser.name` shape the admin device page reads
+    // (tenant BA row deleted).
+    const displays = await loadProfileDisplays(
+      this.prisma,
+      mappings.map((m) => m.employee?.betterAuthUserId).filter(Boolean) as string[],
+    );
+    return mappings.map((m: any) => ({
+      ...m,
+      employee: m.employee
+        ? {
+            ...m.employee,
+            betterAuthUser: {
+              name: displays.get(m.employee.betterAuthUserId)?.name ?? '',
+            },
+          }
+        : m.employee,
+    }));
   }
 
   async createMapping(deviceId: string, dto: CreateDeviceMappingDto) {
     await this.requireDevice(deviceId);
-    const employee = await this.prisma.employee.findUnique({
+    const employee = await this.prisma.employee.findFirst({
       where: { id: dto.employeeId },
       select: { id: true, attendanceMethod: true },
     });
@@ -230,12 +249,10 @@ export class AttendanceDevicesService {
         'NONE method employees cannot be mapped to devices.',
       );
     }
-    const byDeviceEmployee = await this.prisma.deviceEmployeeMapping.findUnique({
+    const byDeviceEmployee = await this.prisma.deviceEmployeeMapping.findFirst({
       where: {
-        deviceId_deviceEmployeeId: {
-          deviceId,
-          deviceEmployeeId: dto.deviceEmployeeId,
-        },
+        deviceId,
+        deviceEmployeeId: dto.deviceEmployeeId,
       },
     });
     if (byDeviceEmployee) {
@@ -243,10 +260,8 @@ export class AttendanceDevicesService {
         'This device employee ID is already mapped to an employee.',
       );
     }
-    const byEmployee = await this.prisma.deviceEmployeeMapping.findUnique({
-      where: {
-        deviceId_employeeId: { deviceId, employeeId: dto.employeeId },
-      },
+    const byEmployee = await this.prisma.deviceEmployeeMapping.findFirst({
+      where: { deviceId, employeeId: dto.employeeId },
     });
     if (byEmployee) {
       throw new ConflictException(
@@ -294,7 +309,7 @@ export class AttendanceDevicesService {
     };
     for (const event of events) {
       const idempotencyKey = this.idempotencyKey(deviceId, event);
-      const existing = await this.prisma.rawAttendanceEvent.findUnique({
+      const existing = await this.prisma.rawAttendanceEvent.findFirst({
         where: { idempotencyKey },
         select: { id: true },
       });
@@ -302,10 +317,8 @@ export class AttendanceDevicesService {
         counters.duplicates += 1;
         continue;
       }
-      const mapping = await this.prisma.deviceEmployeeMapping.findUnique({
-        where: {
-          deviceId_deviceEmployeeId: { deviceId, deviceEmployeeId: event.deviceEmployeeId },
-        },
+      const mapping = await this.prisma.deviceEmployeeMapping.findFirst({
+        where: { deviceId, deviceEmployeeId: event.deviceEmployeeId },
         select: { employeeId: true, employee: { select: { attendanceMethod: true } } },
       });
       if (!mapping) {
@@ -406,7 +419,7 @@ export class AttendanceDevicesService {
   // ------------------------------------------------------------------
 
   private async requireDevice(id: string) {
-    const device = await this.prisma.attendanceDevice.findUnique({
+    const device = await this.prisma.attendanceDevice.findFirst({
       where: { id },
     });
     if (!device) {

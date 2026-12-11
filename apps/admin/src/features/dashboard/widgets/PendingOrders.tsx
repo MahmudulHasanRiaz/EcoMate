@@ -86,7 +86,7 @@ export function PendingOrders({ dateRange, preset }: WidgetProps) {
       title="Pending Orders"
       description={`Created ${periodLabel} · Still awaiting processing · First 20 shown`}
       isLoading={isLoading}
-      error={error ?? undefined}
+      error={error ?? undefined} hasData={data != null}
       onRetry={() => refetch()}
       icon={<Hourglass className="h-4 w-4" />}
       iconTone="warning"

@@ -177,7 +177,10 @@ function discountForLine(
   const total = lineTotal(line);
   if (total <= 0) return null;
   if (rule.type === 'percentage') {
-    return round2((total * rule.value) / 100);
+    // Clamp to the line total like the flat branch (audit 2026-12-09):
+    // a legacy/imported rule over 100% must never discount more than
+    // the line is worth (negative net line, inflated autoDiscount).
+    return round2(Math.min((total * rule.value) / 100, total));
   }
   return round2(Math.min(rule.value * line.quantity, total));
 }

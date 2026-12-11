@@ -19,6 +19,10 @@ import {
   toDhakaDateString,
   validityWindowsOverlap,
 } from './commission-dates';
+import {
+  loadProfileDisplay,
+  loadProfileDisplays,
+} from '../common/identity/profile-display';
 
 const VALID_PERIODS: ThresholdPeriod[] = ['daily', 'weekly', 'monthly', 'yearly'];
 const VALID_BASES: ValueBasis[] = ['order_total', 'subtotal'];
@@ -107,36 +111,53 @@ export class CommissionRulesService {
           select: {
             id: true,
             employeeId: true,
+            betterAuthUserId: true,
+            profilePictureUrl: true,
             department: { select: { name: true } },
-            betterAuthUser: { select: { name: true, image: true } },
           },
         },
       },
       orderBy: [{ employeeId: 'asc' }, { purpose: 'asc' }, { createdAt: 'asc' }],
     });
 
-    return rules.map((r) => this.toResponse(r, r.employee));
+    // Names live on UserProfile now (tenant BA row deleted).
+    const displays = await loadProfileDisplays(
+      this.prisma,
+      rules.map((r) => r.employee?.betterAuthUserId).filter(Boolean) as string[],
+    );
+    return rules.map((r) =>
+      this.toResponse(
+        r,
+        r.employee,
+        displays.get(r.employee?.betterAuthUserId ?? '') ?? null,
+      ),
+    );
   }
 
   async get(id: string) {
-    const rule = await this.prisma.commissionRuleV2.findUnique({
+    const rule = await this.prisma.commissionRuleV2.findFirst({
       where: { id },
       include: {
         employee: {
           select: {
             id: true,
             employeeId: true,
-            betterAuthUser: { select: { name: true, image: true } },
+            betterAuthUserId: true,
+            profilePictureUrl: true,
           },
         },
       },
     });
     if (!rule) throw new NotFoundException('Commission rule not found');
-    return this.toResponse(rule, rule.employee);
+    const display = await loadProfileDisplay(
+      this.prisma,
+      rule.employee?.betterAuthUserId,
+    );
+    return this.toResponse(rule, rule.employee, display);
   }
 
   async update(id: string, dto: Partial<RuleInput>) {
-    const existing = await this.prisma.commissionRuleV2.findUnique({ where: { id } });
+    const existing = await this.prisma.commissionRuleV2.findFirst({ where: { id } });
     if (!existing) throw new NotFoundException('Commission rule not found');
 
     // Validate the merged shape so a partial update cannot produce an invalid
@@ -192,7 +213,7 @@ export class CommissionRulesService {
    * unaffected and the rule remains auditable.
    */
   async setActive(id: string, isActive: boolean) {
-    const rule = await this.prisma.commissionRuleV2.findUnique({ where: { id } });
+    const rule = await this.prisma.commissionRuleV2.findFirst({ where: { id } });
     if (!rule) throw new NotFoundException('Commission rule not found');
 
     if (!isActive) {
@@ -209,14 +230,18 @@ export class CommissionRulesService {
   /** Preview the human-readable effect of a rule without saving it. */
   async preview(dto: RuleInput) {
     await this.validate(dto);
-    const employee = await this.prisma.employee.findUnique({
+    const employee = await this.prisma.employee.findFirst({
       where: { id: dto.employeeId },
-      select: { betterAuthUser: { select: { name: true } } },
+      select: { betterAuthUserId: true },
     });
+    const display = await loadProfileDisplay(
+      this.prisma,
+      employee?.betterAuthUserId,
+    );
 
     return {
       summary: describeRule({
-        employeeName: employee?.betterAuthUser?.name ?? null,
+        employeeName: display?.name ?? null,
         purpose: dto.purpose,
         amountType: dto.amountType,
         amount: dto.amount,
@@ -231,7 +256,7 @@ export class CommissionRulesService {
   private async validate(dto: RuleInput) {
     if (!dto.employeeId) throw new BadRequestException('Employee is required');
 
-    const employee = await this.prisma.employee.findUnique({
+    const employee = await this.prisma.employee.findFirst({
       where: { id: dto.employeeId },
       select: { id: true },
     });
@@ -428,7 +453,7 @@ export class CommissionRulesService {
    * calculation inputs, so no historical amount can move.
    */
   async endNow(id: string) {
-    const rule = await this.prisma.commissionRuleV2.findUnique({
+    const rule = await this.prisma.commissionRuleV2.findFirst({
       where: { id },
       select: { id: true, effectiveTo: true, effectiveFrom: true },
     });
@@ -473,16 +498,20 @@ export class CommissionRulesService {
       id: string;
       employeeId: string;
       department?: { name: string } | null;
-      betterAuthUser?: { name: string; image: string | null } | null;
+      betterAuthUserId?: string | null;
+      profilePictureUrl?: string | null;
     } | null,
+    // Resolved UserProfile display (name lives there now). Passed in
+    // by list()/get() so one batch lookup serves the whole page.
+    display?: { name: string } | null,
   ) {
     const response = {
       id: rule.id,
       employeeId: rule.employeeId,
-      employeeName: employee?.betterAuthUser?.name ?? null,
+      employeeName: display?.name ?? null,
       employeeCode: employee?.employeeId ?? null,
       department: employee?.department?.name ?? null,
-      avatar: employee?.betterAuthUser?.image ?? null,
+      avatar: employee?.profilePictureUrl ?? null,
       name: rule.name,
       purpose: rule.purpose,
       amountType: rule.amountType,
@@ -500,7 +529,7 @@ export class CommissionRulesService {
       isActive: rule.isActive,
       createdAt: rule.createdAt,
       summary: describeRule({
-        employeeName: employee?.betterAuthUser?.name ?? null,
+        employeeName: display?.name ?? null,
         purpose: rule.purpose,
         amountType: rule.amountType,
         amount: rule.amount,

@@ -3,8 +3,11 @@ import { z } from 'zod'
 import { useForm } from 'react-hook-form'
 import { zodResolver } from '@hookform/resolvers/zod'
 import { useNavigate } from '@tanstack/react-router'
-import { Loader2, UserPlus } from 'lucide-react'
+import { UserPlus } from 'lucide-react'
+import { EcoMateLoader } from '@/assets/ecomate-loader'
 import { toast } from 'sonner'
+import { authClient } from '@/lib/better-auth-client'
+import { baErrorMessage } from '@/lib/ba-auth-errors'
 import { apiClient } from '@/lib/api-client'
 import { cn } from '@/lib/utils'
 import { Button } from '@/components/ui/button'
@@ -61,24 +64,39 @@ export function SignUpForm({
     setIsLoading(true)
 
     try {
-      await apiClient.post('/auth/register', {
-        firstName: data.firstName,
-        lastName: data.lastName,
-        username: data.username,
+      // Phase 3: registration goes through the central BA client. BA only
+      // stores name/email/password at sign-up — the tenant profile fields
+      // (first/last name, phone) are saved best-effort to the backend
+      // profile right after, while the fresh session is still alive.
+      // Username has no backend profile field yet; the customer sets it in
+      // the storefront account area.
+      const { error } = await authClient.signUp.email({
+        name: `${data.firstName} ${data.lastName}`.trim(),
         email: data.email,
-        phoneNumber: data.phoneNumber,
         password: data.password,
       })
+      if (error) throw error
 
-      // Registration always creates a CUSTOMER account. Do not store the
+      await apiClient
+        .put('/auth/me', {
+          firstName: data.firstName,
+          lastName: data.lastName,
+          phoneNumber: data.phoneNumber,
+        })
+        .catch(() => {
+          // Best-effort only: the account exists; the customer can fill
+          // in their profile from the storefront.
+        })
+
+      // Registration always creates a CUSTOMER account. Do not keep the
       // returned session — a customer must never land in the admin shell.
-      // Send them to sign-in with an explanatory banner instead.
+      // Sign straight back out and send them to sign-in with an
+      // explanatory banner instead.
+      await authClient.signOut().catch(() => {})
       navigate({ to: '/sign-in', search: { registered: '1' }, replace: true })
       toast.success('Account created successfully!')
     } catch (error: any) {
-      const message =
-        error.response?.data?.message || 'Registration failed'
-      toast.error(message)
+      toast.error(baErrorMessage(error, 'Registration failed'))
     } finally {
       setIsLoading(false)
     }
@@ -91,6 +109,9 @@ export function SignUpForm({
         className={cn('grid gap-3', className)}
         {...props}
       >
+        {/* R-BITWARDEN: explicit autocomplete tokens on every field so
+            password managers can identify the signup form (see the
+            sign-in form). Passwords use new-password, not current-password. */}
         <div className='grid grid-cols-2 gap-3'>
           <FormField
             control={form.control}
@@ -99,7 +120,12 @@ export function SignUpForm({
               <FormItem>
                 <FormLabel>First Name</FormLabel>
                 <FormControl>
-                  <Input placeholder='John' {...field} />
+                  <Input
+                    autoComplete='given-name'
+                    placeholder='John'
+                    className='auth-field'
+                    {...field}
+                  />
                 </FormControl>
                 <FormMessage />
               </FormItem>
@@ -112,7 +138,12 @@ export function SignUpForm({
               <FormItem>
                 <FormLabel>Last Name</FormLabel>
                 <FormControl>
-                  <Input placeholder='Doe' {...field} />
+                  <Input
+                    autoComplete='family-name'
+                    placeholder='Doe'
+                    className='auth-field'
+                    {...field}
+                  />
                 </FormControl>
                 <FormMessage />
               </FormItem>
@@ -126,7 +157,12 @@ export function SignUpForm({
             <FormItem>
               <FormLabel>Username</FormLabel>
               <FormControl>
-                <Input placeholder='john_doe' {...field} />
+                <Input
+                  autoComplete='username'
+                  placeholder='john_doe'
+                  className='auth-field'
+                  {...field}
+                />
               </FormControl>
               <FormMessage />
             </FormItem>
@@ -139,7 +175,13 @@ export function SignUpForm({
             <FormItem>
               <FormLabel>Email</FormLabel>
               <FormControl>
-                <Input placeholder='name@example.com' {...field} />
+                <Input
+                  type='email'
+                  autoComplete='email'
+                  placeholder='name@example.com'
+                  className='auth-field'
+                  {...field}
+                />
               </FormControl>
               <FormMessage />
             </FormItem>
@@ -152,7 +194,13 @@ export function SignUpForm({
             <FormItem>
               <FormLabel>Phone Number</FormLabel>
               <FormControl>
-                <Input placeholder='+1234567890' {...field} />
+                <Input
+                  type='tel'
+                  autoComplete='tel'
+                  placeholder='+1234567890'
+                  className='auth-field'
+                  {...field}
+                />
               </FormControl>
               <FormMessage />
             </FormItem>
@@ -165,7 +213,12 @@ export function SignUpForm({
             <FormItem>
               <FormLabel>Password</FormLabel>
               <FormControl>
-                <PasswordInput placeholder='********' {...field} />
+                <PasswordInput
+                  autoComplete='new-password'
+                  placeholder='********'
+                  className='auth-field'
+                  {...field}
+                />
               </FormControl>
               <FormMessage />
             </FormItem>
@@ -178,14 +231,22 @@ export function SignUpForm({
             <FormItem>
               <FormLabel>Confirm Password</FormLabel>
               <FormControl>
-                <PasswordInput placeholder='********' {...field} />
+                <PasswordInput
+                  autoComplete='new-password'
+                  placeholder='********'
+                  className='auth-field'
+                  {...field}
+                />
               </FormControl>
               <FormMessage />
             </FormItem>
           )}
         />
-        <Button className='mt-2' disabled={isLoading}>
-          {isLoading ? <Loader2 className='animate-spin' /> : <UserPlus />}
+        <Button
+          className='auth-btn auth-btn-primary mt-2'
+          disabled={isLoading}
+        >
+          {isLoading ? <span aria-hidden='true'><EcoMateLoader size='sm' className='text-white dark:text-white' /></span> : <UserPlus />}
           Create Account
         </Button>
       </form>

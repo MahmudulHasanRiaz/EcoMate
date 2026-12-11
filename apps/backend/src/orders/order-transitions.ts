@@ -26,8 +26,25 @@ export const ORDER_TRANSITIONS: Record<string, string[]> = {
   Recall: ['Pending', 'Payment Pending', 'Payment Verifying', 'Hold', 'No Response', 'Confirmed', 'Cancelled'],
   'No Response': ['Pending', 'Payment Pending', 'Payment Verifying', 'Hold', 'Recall', 'Confirmed', 'Cancelled'],
   Hold: ['Pending', 'Recall', 'No Response', 'Confirmed', 'Cancelled'],
-  Confirmed: ['Hold', 'Packed', 'Packing Hold', 'Cancelled'],
-  Packed: ['Shipping', 'Packing Hold'],
+  // Boss directive (2026-11-23): the Confirmed → Delivered transition MUST
+  // be allowed — staff must be able to mark a Confirmed order Delivered
+  // directly (e.g. channel-fulfilled orders, or orders fulfilled outside
+  // the packing flow). Direct jump is safe: updateStatus side effects key
+  // on the TARGET, not the path (no Packed-/Shipping-specific branches),
+  // so the jump runs the full Delivered side effects (COD verification +
+  // final stock deduction) and skips nothing a walked transition would
+  // have done. (The store-sync walk that once used this edge was removed
+  // 2026-11-24 — EcoMate is the source of truth for order status, and
+  // the store side never moves an order's status — but the edge stays
+  // for manual EcoMate transitions.)
+  Confirmed: ['Hold', 'Packed', 'Packing Hold', 'Cancelled', 'Delivered'],
+  // Packed → Cancelled: staff may cancel a packed-but-not-dispatched
+  // order directly (no Packing Hold detour). The Cancelled-target
+  // gates in updateStatus (refund-first money gate + dispatch-cancel
+  // preparation) still run. Automation checked: courier webhook/sync
+  // maps never target Cancelled (CANCELLED → null) and store ingest
+  // never calls updateStatus, so this edge is staff-reachable only.
+  Packed: ['Shipping', 'Packing Hold', 'Cancelled'],
   'Packing Hold': ['Packed', 'Cancelled'],
   // A DISPATCHED order can be cancelled (owner directive, 2026-10-21): the
   // dispatch is cancelled WITH THE COURIER first, then the order. The runtime

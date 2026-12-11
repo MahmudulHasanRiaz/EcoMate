@@ -1,3 +1,11 @@
+/**
+ * LEGACY — DO NOT USE. This was the shadcn `Command` icon used as a
+ * stand-in "EcoMate logo" on the auth pages (login round 4, Boss
+ * caught it live: "aslo shadcn er ta kno?"). The real EcoMate mark
+ * is `EcoMateLogo` (`./ecomate-logo`, the leaf from the storefront's
+ * ecomate.svg). Nothing imports this file anymore; it is kept only
+ * because the snapshot push cannot express a deletion.
+ */
 import { type SVGProps } from 'react'
 import { cn } from '@/lib/utils'
 

@@ -1,5 +1,6 @@
 import { useState } from 'react'
-import { Loader2, RotateCcw, LogIn, LogOut, Coffee } from 'lucide-react'
+import { RotateCcw, LogIn, LogOut, Coffee } from 'lucide-react'
+import { EcoMateLoader } from '@/assets/ecomate-loader'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card'
@@ -54,7 +55,7 @@ export function AttendanceTab({ employeeId }: { employeeId: string }) {
               <p className='text-sm font-semibold'>Today</p>
               {today.isLoading ? (
                 <div className='flex items-center gap-2 py-2 text-sm text-muted-foreground'>
-                  <Loader2 className='animate-spin h-4 w-4' /> Loading…
+                  <EcoMateLoader size='sm' /> Loading…
                 </div>
               ) : today.isError ? (
                 <div className='py-2 text-sm text-muted-foreground'>
@@ -79,14 +80,14 @@ export function AttendanceTab({ employeeId }: { employeeId: string }) {
                   disabled={checkInMut.isPending}
                   onClick={() => checkInMut.mutate({ employeeId })}
                 >
-                  {checkInMut.isPending && <Loader2 className='h-4 w-4 animate-spin mr-1' />}
+                  {checkInMut.isPending && <EcoMateLoader size='sm' className='mr-1 text-white dark:text-white' />}
                   <LogIn className='h-4 w-4 mr-1.5' /> Check In
                 </Button>
               )}
               {today.data?.state === 'working' && (
                 <>
                   <Button size='sm' disabled={breakStartMut.isPending} onClick={() => breakStartMut.mutate(employeeId)}>
-                    {breakStartMut.isPending && <Loader2 className='h-4 w-4 animate-spin mr-1' />}
+                    {breakStartMut.isPending && <EcoMateLoader size='sm' className='mr-1 text-white dark:text-white' />}
                     <Coffee className='h-4 w-4 mr-1.5' /> Start Break
                   </Button>
                   <Button
@@ -95,14 +96,14 @@ export function AttendanceTab({ employeeId }: { employeeId: string }) {
                     disabled={checkOutMut.isPending}
                     onClick={() => checkOutMut.mutate({ employeeId })}
                   >
-                    {checkOutMut.isPending && <Loader2 className='h-4 w-4 animate-spin mr-1' />}
+                    {checkOutMut.isPending && <EcoMateLoader size='sm' className='mr-1' />}
                     <LogOut className='h-4 w-4 mr-1.5' /> Check Out
                   </Button>
                 </>
               )}
               {today.data?.state === 'on_break' && (
                 <Button size='sm' disabled={breakEndMut.isPending} onClick={() => breakEndMut.mutate(employeeId)}>
-                  {breakEndMut.isPending && <Loader2 className='h-4 w-4 animate-spin mr-1' />}
+                  {breakEndMut.isPending && <EcoMateLoader size='sm' className='mr-1 text-white dark:text-white' />}
                   <Coffee className='h-4 w-4 mr-1.5' /> End Break
                 </Button>
               )}
@@ -112,7 +113,7 @@ export function AttendanceTab({ employeeId }: { employeeId: string }) {
 
         {history.isLoading ? (
           <div className='flex justify-center py-8'>
-            <Loader2 className='animate-spin h-6 w-6 text-muted-foreground' />
+            <EcoMateLoader size='md' />
           </div>
         ) : history.isError ? (
           <div className='flex flex-col items-center gap-3 py-10 text-center'>

@@ -99,3 +99,25 @@ describe('ORDER_TRANSITIONS — Recall / No Response (E)', () => {
     }
   });
 });
+
+describe('ORDER_TRANSITIONS — Confirmed → Delivered (Boss directive 2026-11-23)', () => {
+  it('Confirmed can step directly to Delivered (staff may mark a Confirmed order Delivered)', () => {
+    expect(ORDER_TRANSITIONS['Confirmed']).toContain('Delivered');
+  });
+
+  it('Confirmed keeps Hold', () => {
+    expect(ORDER_TRANSITIONS['Confirmed']).toContain('Hold');
+  });
+
+  it('Partial → Delivered stays removed (owner-locked 15.4)', () => {
+    expect(ORDER_TRANSITIONS['Partial']).not.toContain('Delivered');
+  });
+});
+
+describe('ORDER_TRANSITIONS — Packed → Cancelled', () => {
+  it('Packed can step directly to Cancelled (staff cancel before dispatch)', () => {
+    expect(ORDER_TRANSITIONS['Packed']).toContain('Cancelled');
+    expect(ORDER_TRANSITIONS['Packed']).toContain('Shipping');
+    expect(ORDER_TRANSITIONS['Packed']).toContain('Packing Hold');
+  });
+});

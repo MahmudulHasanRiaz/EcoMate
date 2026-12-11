@@ -1,0 +1,317 @@
+{
+  "description": "Synthetic webhook corpus. Each file is the raw provider POST body; expected is what the Go parsers must produce (reactions, read watermarks, edits, media captions included). ingestOnce means replaying the parsed messages through IngestInbound must store exactly one message.",
+  "corpus": [
+    {
+      "file": "meta-messenger-text.json",
+      "provider": "meta",
+      "description": "Messenger text message",
+      "expected": {
+        "events": [
+          {
+            "channel": "MESSENGER",
+            "accountId": "page-fixture-1",
+            "senderId": "psid-fixture-1",
+            "mid": "mid.fixture.1",
+            "text": "Synthetic hello",
+            "isEcho": false,
+            "deliveryMids": []
+          }
+        ]
+      }
+    },
+    {
+      "file": "meta-messenger-duplicate.json",
+      "provider": "meta",
+      "description": "Same Messenger message delivered twice in one batch (dedupe input)",
+      "expected": {
+        "events": [
+          {
+            "channel": "MESSENGER",
+            "accountId": "page-fixture-1",
+            "senderId": "psid-fixture-1",
+            "mid": "mid.fixture.dup",
+            "text": "Synthetic duplicate",
+            "isEcho": false,
+            "deliveryMids": []
+          },
+          {
+            "channel": "MESSENGER",
+            "accountId": "page-fixture-1",
+            "senderId": "psid-fixture-1",
+            "mid": "mid.fixture.dup",
+            "text": "Synthetic duplicate",
+            "isEcho": false,
+            "deliveryMids": []
+          }
+        ],
+        "ingestOnce": true
+      }
+    },
+    {
+      "file": "meta-messenger-attachment.json",
+      "provider": "meta",
+      "description": "Messenger image attachment, no text (body falls back to [attachment] at ingest)",
+      "expected": {
+        "events": [
+          {
+            "channel": "MESSENGER",
+            "accountId": "page-fixture-1",
+            "senderId": "psid-fixture-1",
+            "mid": "mid.fixture.media",
+            "text": "",
+            "isEcho": false,
+            "deliveryMids": []
+          }
+        ]
+      }
+    },
+    {
+      "file": "meta-messenger-echo.json",
+      "provider": "meta",
+      "description": "Messenger echo of a page-sent message (must be skipped at ingest)",
+      "expected": {
+        "events": [
+          {
+            "channel": "MESSENGER",
+            "accountId": "page-fixture-1",
+            "senderId": "page-fixture-1",
+            "mid": "mid.fixture.echo",
+            "text": "Synthetic echo",
+            "isEcho": true,
+            "deliveryMids": []
+          }
+        ]
+      }
+    },
+    {
+      "file": "meta-messenger-postback.json",
+      "provider": "meta",
+      "description": "Messenger postback (button tap). Current Node+Go: no message is ingested; corpus pins the drop.",
+      "expected": {
+        "events": [
+          {
+            "channel": "MESSENGER",
+            "accountId": "page-fixture-1",
+            "senderId": "psid-fixture-1",
+            "mid": "",
+            "text": "",
+            "isEcho": false,
+            "deliveryMids": []
+          }
+        ]
+      }
+    },
+    {
+      "file": "meta-messenger-delivery-read.json",
+      "provider": "meta",
+      "description": "Messenger delivery receipts (mids) + read watermark (watermark is not per-message; recorded nowhere today)",
+      "expected": {
+        "events": [
+          {
+            "channel": "MESSENGER",
+            "accountId": "page-fixture-1",
+            "senderId": "psid-fixture-1",
+            "mid": "",
+            "text": "",
+            "isEcho": false,
+            "deliveryMids": [
+              "mid.fixture.out.1",
+              "mid.fixture.out.2"
+            ]
+          },
+          {
+            "channel": "MESSENGER",
+            "accountId": "page-fixture-1",
+            "senderId": "psid-fixture-1",
+            "mid": "",
+            "text": "",
+            "isEcho": false,
+            "deliveryMids": []
+          }
+        ]
+      }
+    },
+    {
+      "file": "meta-instagram-text.json",
+      "provider": "meta",
+      "description": "Instagram DM text message",
+      "expected": {
+        "events": [
+          {
+            "channel": "INSTAGRAM",
+            "accountId": "ig-fixture-1",
+            "senderId": "igsid-fixture-1",
+            "mid": "mid.fixture.ig.1",
+            "text": "Synthetic IG hello",
+            "isEcho": false,
+            "deliveryMids": []
+          }
+        ]
+      }
+    },
+    {
+      "file": "whatsapp-text.json",
+      "provider": "whatsapp",
+      "description": "WhatsApp text message with contact profile name",
+      "expected": {
+        "changes": [
+          {
+            "phoneNumberId": "pn-fixture-1",
+            "messages": [
+              {
+                "from": "8801700000001",
+                "id": "wamid.fixture.1",
+                "type": "text",
+                "text": "Synthetic WhatsApp hello",
+                "profileName": "Synthetic Customer"
+              }
+            ],
+            "statuses": []
+          }
+        ]
+      }
+    },
+    {
+      "file": "whatsapp-media-image.json",
+      "provider": "whatsapp",
+      "description": "WhatsApp image message with caption (caption is the body, attachment carries providerMediaId)",
+      "expected": {
+        "changes": [
+          {
+            "phoneNumberId": "pn-fixture-1",
+            "messages": [
+              {
+                "from": "8801700000001",
+                "id": "wamid.fixture.media",
+                "type": "image",
+                "text": "Synthetic caption",
+                "profileName": "Synthetic Customer"
+              }
+            ],
+            "statuses": []
+          }
+        ]
+      }
+    },
+    {
+      "file": "whatsapp-statuses.json",
+      "provider": "whatsapp",
+      "description": "WhatsApp statuses: sent/delivered/read/failed (failed carries an error title)",
+      "expected": {
+        "changes": [
+          {
+            "phoneNumberId": "pn-fixture-1",
+            "messages": [],
+            "statuses": [
+              {
+                "id": "wamid.fixture.out.1",
+                "status": "sent",
+                "mapped": "SENT",
+                "error": ""
+              },
+              {
+                "id": "wamid.fixture.out.1",
+                "status": "delivered",
+                "mapped": "DELIVERED",
+                "error": ""
+              },
+              {
+                "id": "wamid.fixture.out.1",
+                "status": "read",
+                "mapped": "READ",
+                "error": ""
+              },
+              {
+                "id": "wamid.fixture.out.2",
+                "status": "failed",
+                "mapped": "FAILED",
+                "error": "Synthetic failure"
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "file": "whatsapp-duplicate.json",
+      "provider": "whatsapp",
+      "description": "Same WhatsApp message delivered twice in one change (dedupe input)",
+      "expected": {
+        "changes": [
+          {
+            "phoneNumberId": "pn-fixture-1",
+            "messages": [
+              {
+                "from": "8801700000001",
+                "id": "wamid.fixture.dup",
+                "type": "text",
+                "text": "Synthetic duplicate",
+                "profileName": "Synthetic Customer"
+              },
+              {
+                "from": "8801700000001",
+                "id": "wamid.fixture.dup",
+                "type": "text",
+                "text": "Synthetic duplicate",
+                "profileName": "Synthetic Customer"
+              }
+            ],
+            "statuses": []
+          }
+        ],
+        "ingestOnce": true
+      }
+    },
+    {
+      "file": "tiktok-text.json",
+      "provider": "tiktok",
+      "description": "TikTok im_receive_msg text message",
+      "expected": {
+        "ok": true,
+        "message": {
+          "businessId": "biz-fixture-1",
+          "conversationId": "tt-conv-fixture-1",
+          "messageId": "tt-msg-fixture-1",
+          "body": "Synthetic TikTok hello"
+        }
+      }
+    },
+    {
+      "file": "tiktok-duplicate.json",
+      "provider": "tiktok",
+      "description": "TikTok im_receive_msg replayed verbatim (same message_id; dedupe input \u2014 replay is a second POST of this body)",
+      "expected": {
+        "ok": true,
+        "message": {
+          "businessId": "biz-fixture-1",
+          "conversationId": "tt-conv-fixture-1",
+          "messageId": "tt-msg-fixture-dup",
+          "body": "Synthetic duplicate"
+        },
+        "ingestOnce": true
+      }
+    },
+    {
+      "file": "tiktok-no-text.json",
+      "provider": "tiktok",
+      "description": "TikTok im_receive_msg with no text body (media-shaped). Shape beyond the fields the parser reads is UNVERIFIED against real TikTok payloads; body falls back to [message] at ingest.",
+      "expected": {
+        "ok": true,
+        "message": {
+          "businessId": "biz-fixture-1",
+          "conversationId": "tt-conv-fixture-1",
+          "messageId": "tt-msg-fixture-media",
+          "body": ""
+        }
+      }
+    },
+    {
+      "file": "tiktok-non-message-event.json",
+      "provider": "tiktok",
+      "description": "TikTok non-message event (must not parse as a message)",
+      "expected": {
+        "ok": false
+      }
+    }
+  ]
+}

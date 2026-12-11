@@ -4,6 +4,7 @@ import { render } from 'vitest-browser-react'
 import { page, userEvent } from 'vitest/browser'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { GatewaySettings } from '../index'
+import { useEntitlementsStore } from '@/stores/entitlements-store'
 
 const mockGet = vi.hoisted(() => vi.fn())
 const mockPost = vi.hoisted(() => vi.fn())
@@ -134,6 +135,7 @@ function renderPage() {
 describe('Payment settings: global defaults + per-gateway tri-state (D)', () => {
   beforeEach(() => {
     vi.clearAllMocks()
+    useEntitlementsStore.getState().setFeatures(['gateway_manual', 'gateway_cod', 'gateway_bkash'])
     mockGet.mockImplementation(async (url: string) => {
       if (url === '/gateways/options') return { data: optionsData }
       if (url === '/payments/settings') return { data: effectiveSettings() }

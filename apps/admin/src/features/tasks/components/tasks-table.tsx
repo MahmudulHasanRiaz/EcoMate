@@ -1,15 +1,10 @@
 import { useState } from 'react'
 import {
   type SortingState,
-  type VisibilityState,
+  type ColumnVisibilityState,
   type PaginationState,
   flexRender,
-  getCoreRowModel,
-  getFacetedRowModel,
-  getFacetedUniqueValues,
-  getFilteredRowModel,
-  getSortedRowModel,
-  useReactTable,
+  useTable,
 } from '@tanstack/react-table'
 import { cn } from '@/lib/utils'
 import {
@@ -20,7 +15,7 @@ import {
   TableHeader,
   TableRow,
 } from '@/components/ui/table'
-import { DataTablePagination, DataTableToolbar } from '@/components/data-table'
+import { DataTablePagination, DataTableToolbar, adminTableFeatures } from '@/components/data-table'
 import { priorities, statuses } from '../data/data'
 import { type TaskResponse } from '../api'
 import { DataTableBulkActions } from './data-table-bulk-actions'
@@ -44,9 +39,10 @@ export function TasksTable({
   // Local UI-only states
   const [rowSelection, setRowSelection] = useState({})
   const [sorting, setSorting] = useState<SortingState>([])
-  const [columnVisibility, setColumnVisibility] = useState<VisibilityState>({})
+  const [columnVisibility, setColumnVisibility] = useState<ColumnVisibilityState>({})
 
-  const table = useReactTable({
+  const table = useTable({
+    features: adminTableFeatures,
     data,
     columns,
     pageCount,
@@ -69,11 +65,6 @@ export function TasksTable({
         onPaginationChange(updater)
       }
     },
-    getCoreRowModel: getCoreRowModel(),
-    getFilteredRowModel: getFilteredRowModel(),
-    getSortedRowModel: getSortedRowModel(),
-    getFacetedRowModel: getFacetedRowModel(),
-    getFacetedUniqueValues: getFacetedUniqueValues(),
   })
 
   return (

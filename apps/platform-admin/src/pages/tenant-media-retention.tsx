@@ -1,0 +1,137 @@
+import { useEffect, useState } from 'react';
+import { useAuth } from '../auth';
+import { errorMessage, readJson } from '../lib/api';
+import {
+  MEDIA_RETENTION_MAX_DAYS,
+  MEDIA_RETENTION_MIN_DAYS,
+  effectiveMediaRetentionDays,
+  parseMediaRetentionInput,
+} from '../lib/retention';
+import type { Tenant } from '../types';
+
+/**
+ * Media retention card for the tenant detail page (Slice 3): the
+ * per-tenant override for how long this tenant's inbox media/file
+ * content is kept. Empty = inherit (plan `limits.mediaRetentionDays`,
+ * else the 30-day default). A set value must extend retention
+ * (30–3650 days) — it can never shorten it below the default.
+ *
+ * Only the attachment is ever expired: the message row, its text, and
+ * its delivery status stay intact (the backend records expiry as
+ * `mediaStatus: EXPIRED`). The override takes effect on the backend's
+ * next cleanup run — no refresh push is needed.
+ */
+export function TenantMediaRetentionCard({
+  tenant,
+  onChanged,
+}: {
+  tenant: Tenant;
+  onChanged: () => void;
+}) {
+  const { api } = useAuth();
+  const [days, setDays] = useState('');
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const [notice, setNotice] = useState<string | null>(null);
+
+  const planVersion =
+    tenant.subscription?.planVersion ?? tenant.planVersion ?? null;
+  const planDays =
+    typeof planVersion?.limits?.mediaRetentionDays === 'number'
+      ? (planVersion.limits.mediaRetentionDays as number)
+      : null;
+  const effective = effectiveMediaRetentionDays({
+    tenantOverrideDays: tenant.mediaRetentionDays ?? null,
+    planDays,
+  });
+
+  useEffect(() => {
+    setDays(
+      tenant.mediaRetentionDays === null ||
+        tenant.mediaRetentionDays === undefined
+        ? ''
+        : String(tenant.mediaRetentionDays),
+    );
+  }, [tenant.mediaRetentionDays]);
+
+  async function save() {
+    const parsed = parseMediaRetentionInput(days);
+    if (!parsed.ok) {
+      setError(parsed.error);
+      return;
+    }
+    setBusy(true);
+    setError(null);
+    setNotice(null);
+    try {
+      await api(`/tenants/${tenant.id}/media-retention`, {
+        method: 'PATCH',
+        body: JSON.stringify({ mediaRetentionDays: parsed.days }),
+      }).then((r) => readJson(r));
+      setNotice(
+        parsed.days === null
+          ? 'Override cleared — the tenant now inherits the plan / 30-day default.'
+          : `Media retention override saved: ${parsed.days} days.`,
+      );
+      onChanged();
+    } catch (err) {
+      setError(errorMessage(err));
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  return (
+    <section className="card">
+      <div className="card-head">
+        <div>
+          <h2>Media retention</h2>
+          <p>
+            How long this tenant&apos;s inbox media (photos, videos, voice
+            messages) is kept. The message text is never deleted — only the
+            media file expires.
+          </p>
+        </div>
+      </div>
+      {error ? <p className="muted-note">{error}</p> : null}
+      {notice ? (
+        <div className="notice notice--success" role="status">
+          {notice}
+        </div>
+      ) : null}
+      <div className="domain-config-grid">
+        <label className="inline-field">
+          <span>Retention override (days)</span>
+          <input
+            type="number"
+            min={MEDIA_RETENTION_MIN_DAYS}
+            max={MEDIA_RETENTION_MAX_DAYS}
+            value={days}
+            placeholder="Inherit"
+            onChange={(event) => setDays(event.target.value)}
+            aria-label="Media retention override in days"
+          />
+        </label>
+      </div>
+      <p className="muted-note">
+        Effective retention: {effective.days} days (
+        {effective.source === 'tenant-override'
+          ? 'this override'
+          : effective.source === 'plan'
+            ? `plan allows ${planDays} days`
+            : '30-day platform default'}
+        ). Leave empty to inherit.
+      </p>
+      <div className="progress-actions">
+        <button
+          type="button"
+          className="button button--accent"
+          onClick={() => void save()}
+          disabled={busy}
+        >
+          {busy ? 'Saving…' : 'Save media retention'}
+        </button>
+      </div>
+    </section>
+  );
+}

@@ -23,9 +23,18 @@ vi.mock('@/lib/api-client', () => ({
   default: { get: apiClientGetMock },
 }));
 vi.mock('@/lib/api/auth', () => ({ getMe: vi.fn().mockResolvedValue(null) }));
+// The real better-auth client registers window listeners whose cleanup
+// nanostores defers by 1000ms — past jsdom teardown — which Vitest reports
+// as an unhandled error (Build #206). These tests never need a live session
+// (getMe is mocked to null above), so stub the client like
+// context/__tests__/AuthContext.test.tsx does.
+vi.mock('@/lib/better-auth-client', () => ({
+  authClient: { useSession: () => ({ data: null, isPending: false }) },
+}));
 vi.mock('sonner', () => ({ toast: { success: vi.fn(), error: vi.fn(), info: vi.fn() } }));
 
 const CONFIG = {
+  planFeatures: ['*'],
   currency: { code: 'BDT', symbol: '৳' },
   features: { sizeChart: false, showReviews: true },
   delivery: { freeDeliveryMin: 0 },

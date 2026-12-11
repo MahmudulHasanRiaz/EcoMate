@@ -1,5 +1,6 @@
 import { useState } from 'react'
-import { Loader2, RotateCcw } from 'lucide-react'
+import { RotateCcw } from 'lucide-react'
+import { EcoMateLoader } from '@/assets/ecomate-loader'
 import { useQuery } from '@tanstack/react-query'
 import { Button } from '@/components/ui/button'
 import { Badge } from '@/components/ui/badge'
@@ -22,6 +23,7 @@ import {
   SelectTrigger,
   SelectValue,
 } from '@/components/ui/select'
+import { SearchableSelect } from '@/components/ui/searchable-select'
 import { employeesApi } from '@/features/employees/api'
 import {
   useCommissionEarningsQuery,
@@ -56,25 +58,28 @@ function EmployeeFilter({
   value: string
   onChange: (v: string) => void
 }) {
-  const { data } = useQuery({
+  const { data, isLoading } = useQuery({
     queryKey: ['employees', 'earnings-filter'],
     queryFn: () => employeesApi.list({ perPage: 100 }).then((r) => r.data),
   })
   const employees = Array.isArray(data?.data) ? data.data : []
   return (
-    <Select value={value} onValueChange={onChange}>
-      <SelectTrigger className='w-56' aria-label='Filter by employee'>
-        <SelectValue placeholder='All employees' />
-      </SelectTrigger>
-      <SelectContent>
-        <SelectItem value='all'>All employees</SelectItem>
-        {employees.map((e) => (
-          <SelectItem key={e.id} value={e.id}>
-            {e.employeeId} · {e.betterAuthUser?.name || '—'}
-          </SelectItem>
-        ))}
-      </SelectContent>
-    </Select>
+    <SearchableSelect
+      triggerClassName='w-56'
+      value={value}
+      onChange={(v) => onChange(v || 'all')}
+      options={[
+        { id: 'all', label: 'All employees' },
+        ...employees.map((e) => ({
+          id: e.id,
+          label: `${e.employeeId} · ${e.betterAuthUser?.name || '—'}`,
+        })),
+      ]}
+      placeholder='All employees'
+      searchPlaceholder='Search employees…'
+      emptyMessage='No employees found'
+      loading={isLoading}
+    />
   )
 }
 
@@ -164,7 +169,7 @@ function ReverseDialog({
             disabled={reverseMut.isPending || !reason.trim()}
           >
             {reverseMut.isPending && (
-              <Loader2 className='h-4 w-4 animate-spin mr-1' />
+              <EcoMateLoader size='sm' className='mr-1 text-white dark:text-white' />
             )}
             Reverse
           </Button>
@@ -226,22 +231,22 @@ export function EarningsTable({
             {showEmployeeFilter && (
               <EmployeeFilter value={empFilter} onChange={setEmpFilter} />
             )}
-            <Select value={reversed} onValueChange={setReversed}>
+            <Select value={reversed || 'all'} onValueChange={v => setReversed(v === 'all' ? '' : v)}>
               <SelectTrigger className='w-40' aria-label='Filter by reversal status'>
                 <SelectValue placeholder='All reversal statuses' />
               </SelectTrigger>
               <SelectContent>
-                <SelectItem value=''>All reversal statuses</SelectItem>
+                <SelectItem value='all'>All reversal statuses</SelectItem>
                 <SelectItem value='true'>Reversed</SelectItem>
                 <SelectItem value='false'>Not reversed</SelectItem>
               </SelectContent>
             </Select>
-            <Select value={inPayroll} onValueChange={setInPayroll}>
+            <Select value={inPayroll || 'all'} onValueChange={v => setInPayroll(v === 'all' ? '' : v)}>
               <SelectTrigger className='w-40' aria-label='Filter by payroll status'>
                 <SelectValue placeholder='All payroll statuses' />
               </SelectTrigger>
               <SelectContent>
-                <SelectItem value=''>All payroll statuses</SelectItem>
+                <SelectItem value='all'>All payroll statuses</SelectItem>
                 <SelectItem value='true'>In payroll</SelectItem>
                 <SelectItem value='false'>Not in payroll</SelectItem>
               </SelectContent>
@@ -266,7 +271,7 @@ export function EarningsTable({
       <CardContent>
         {isLoading ? (
           <div className='flex justify-center py-8'>
-            <Loader2 className='animate-spin h-6 w-6 text-muted-foreground' />
+            <EcoMateLoader size='md' />
           </div>
         ) : isError ? (
           <div className='flex flex-col items-center gap-3 py-10 text-center'>
@@ -304,8 +309,12 @@ export function EarningsTable({
                     <TableCell className='text-sm text-muted-foreground'>
                       {formatDate(row.createdAt)}
                     </TableCell>
-                    <TableCell className='font-medium truncate'>
-                      {row.order?.displayId || row.orderId}
+                    <TableCell
+                      className='font-medium truncate'
+                      title={row.order?.displayId || row.orderId}
+                    >
+                      {/* Never a raw UUID in the cell — the id stays in the tooltip. */}
+                      {row.order?.displayId || '—'}
                     </TableCell>
                     <TableCell className='text-sm text-muted-foreground'>
                       {ruleLabel(row.rule)}

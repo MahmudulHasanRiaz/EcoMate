@@ -9,9 +9,13 @@ import {
 import { PosAnalyticsService } from './pos-analytics.service';
 import { PosAnalyticsQueryDto } from './dto/pos-analytics-query.dto';
 import { Roles } from '../common/decorators/roles.decorator';
+import { Permissions } from '../common/decorators/permissions.decorator';
 import { CurrentUser } from '../common/decorators/current-user.decorator';
+import { assertNotImpersonated } from '../common/utils/impersonation';
+import { RequiresFeature } from '@ecomate/feature-flags';
 
 @Controller('pos/analytics')
+@RequiresFeature('pos_system')
 export class PosAnalyticsController {
   constructor(private readonly svc: PosAnalyticsService) {}
 
@@ -34,7 +38,8 @@ export class PosAnalyticsController {
   }
 
   @Get('overview')
-  @Roles('cashier', 'admin')
+  @Roles('cashier', 'employee', 'admin', 'superadmin')
+  @Permissions('view_pos_analytics')
   overview(
     @Headers('x-pos-session-id') sessionId: string | undefined,
     @CurrentUser() user: { userId: string },
@@ -47,7 +52,8 @@ export class PosAnalyticsController {
   }
 
   @Get('transactions')
-  @Roles('cashier', 'admin')
+  @Roles('cashier', 'employee', 'admin', 'superadmin')
+  @Permissions('view_pos_analytics')
   transactions(
     @Headers('x-pos-session-id') sessionId: string | undefined,
     @CurrentUser() user: { userId: string },
@@ -60,13 +66,17 @@ export class PosAnalyticsController {
   }
 
   @Get('export.xlsx')
-  @Roles('cashier', 'admin')
+  @Roles('cashier', 'employee', 'admin', 'superadmin')
+  @Permissions('view_pos_analytics')
   async export(
     @Headers('x-pos-session-id') sessionId: string | undefined,
     @CurrentUser() user: { userId: string },
     @Query() query: PosAnalyticsQueryDto,
     @Query('showroomId') forgedShowroomId: string | undefined,
   ) {
+    // Bulk data export is blocked during impersonation: an impersonated
+    // session is for support, not for exfiltrating tenant data.
+    assertNotImpersonated(user, 'Data exports');
     const { buffer, filename } = await this.svc.buildExport(
       this.requestOf(sessionId, user, query, forgedShowroomId),
     );

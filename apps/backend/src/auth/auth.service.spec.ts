@@ -1,689 +1,370 @@
+// Identity collapse (2026-12-07): the tenant backend is no longer an
+// identity authority. register / login / adminLogin / refresh / logout /
+// forgotPassword are DELETED (they lived on the central auth service
+// since Phase 3) — this spec covers the remaining thin-profile surface:
+// me / updateProfile / changePassword (central) / sendVerificationEmail /
+// verifyEmail / computePermissionsForUser.
 import { Test, TestingModule } from '@nestjs/testing';
-import { JwtService } from '@nestjs/jwt';
 import {
-  ConflictException,
-  UnauthorizedException,
   BadRequestException,
+  ConflictException,
+  ServiceUnavailableException,
+  UnauthorizedException,
 } from '@nestjs/common';
 import { AuthService } from './auth.service';
 import { PrismaService } from '../prisma/prisma.service';
 import { EmailService } from '../email/email.service';
+import { CentralAuthClient } from './central-auth.client';
+import { runWithTenant } from '../tenancy/tenant-context';
 
-jest.mock('better-auth/crypto', () => ({
-  hashPassword: jest.fn().mockResolvedValue('$2a$12$hashedpassword'),
-}));
-
-jest.mock('bcryptjs', () => ({
-  hash: jest.fn().mockResolvedValue('$2a$12$hashedpassword'),
-  compare: jest.fn().mockResolvedValue(true),
-}));
-
-import * as bcrypt from 'bcryptjs';
-import { baPrisma } from '../better-auth/prisma';
-
-describe('AuthService', () => {
+describe('AuthService (identity collapse)', () => {
   let service: AuthService;
-  let prisma: PrismaService;
-  let jwtService: JwtService;
+  let prisma: any;
+  let centralAuth: any;
 
   const mockUser = {
     id: 'user-id-1',
     email: 'test@example.com',
-    role: 'customer',
     firstName: 'John',
     lastName: 'Doe',
     username: 'johndoe',
     phoneNumber: '+8801712345678',
-    password: '$2a$12$hashedpassword',
+    emailVerified: false,
     status: 'active',
     createdAt: new Date('2025-01-01'),
     updatedAt: new Date('2025-01-01'),
+    betterAuthUserId: 'central-1',
   };
 
-  const mockTokenRecord = {
-    id: 'token-id-1',
-    token: 'refresh-token-string',
-    userId: 'user-id-1',
-    expiresAt: new Date(Date.now() + 86400000),
-    createdAt: new Date(),
-  };
-
-  const mockExpiredToken = {
-    id: 'token-id-expired',
-    token: 'expired-token',
-    userId: 'user-id-1',
-    expiresAt: new Date(Date.now() - 86400000),
-    createdAt: new Date(),
-  };
-
-  beforeEach(async () => {
+  const buildModule = async (withCentral = true) => {
+    centralAuth = {
+      updateCentralUser: jest.fn().mockResolvedValue(undefined),
+      changeCentralPassword: jest.fn().mockResolvedValue(undefined),
+    };
     const module: TestingModule = await Test.createTestingModule({
       providers: [
         AuthService,
         {
           provide: PrismaService,
           useValue: {
-            isRestoreWriteBlocked: jest.fn().mockResolvedValue(false),
             userProfile: {
               findFirst: jest.fn(),
-              findUnique: jest.fn(),
-              create: jest.fn(),
               update: jest.fn(),
-              updateMany: jest.fn().mockResolvedValue({ count: 1 }),
             },
-            employee: {
-              findFirst: jest.fn(),
-            },
-            betterAuthUser: {
-              findUnique: jest.fn(),
-            },
-            userSettings: {
-              create: jest.fn(),
-            },
-            refreshToken: {
-              findUnique: jest.fn(),
-              create: jest.fn(),
-              delete: jest.fn(),
-              deleteMany: jest.fn(),
-            },
-            customerProfile: {
-              upsert: jest.fn(),
-              findUnique: jest.fn(),
-            },
+            employee: { findFirst: jest.fn() },
+            userPermissionOverride: { findFirst: jest.fn() },
             verificationToken: {
               create: jest.fn(),
               findFirst: jest.fn(),
-              findUnique: jest.fn(),
               update: jest.fn(),
             },
-          },
-        },
-        {
-          provide: JwtService,
-          useValue: {
-            sign: jest.fn(),
           },
         },
         {
           provide: EmailService,
           useValue: {
-            sendOtp: jest.fn().mockResolvedValue(undefined),
             sendVerificationEmail: jest.fn().mockResolvedValue(undefined),
           },
         },
+        ...(withCentral
+          ? [{ provide: CentralAuthClient, useValue: centralAuth }]
+          : []),
       ],
     }).compile();
 
     service = module.get<AuthService>(AuthService);
     prisma = module.get<PrismaService>(PrismaService);
-    jwtService = module.get<JwtService>(JwtService);
+  };
+
+  beforeEach(async () => {
+    await buildModule(true);
   });
 
   afterEach(() => {
     jest.clearAllMocks();
   });
 
-  describe('register', () => {
-    const registerDto = {
-      firstName: 'John',
-      lastName: 'Doe',
-      username: 'johndoe',
-      email: 'test@example.com',
-      password: 'password123',
-      phoneNumber: '01712345678',
-    };
-
-    it('should register a new user successfully', async () => {
-      (prisma.userProfile.findFirst as jest.Mock).mockResolvedValue(null);
-      const baUserCreate = baPrisma.betterAuthUser.create as jest.Mock;
-      baUserCreate.mockResolvedValue({ id: 'ba-user-id' });
-      (prisma.userProfile.create as jest.Mock).mockResolvedValue(mockUser);
-      (prisma.userSettings.create as jest.Mock).mockResolvedValue({
-        id: 'settings-id',
-        userId: mockUser.id,
-      });
-      (prisma.customerProfile.upsert as jest.Mock).mockResolvedValue({});
-      (jwtService.sign as jest.Mock)
-        .mockReturnValueOnce('access-token-mock')
-        .mockReturnValueOnce('refresh-token-mock');
-      (prisma.refreshToken.create as jest.Mock).mockResolvedValue(
-        mockTokenRecord,
-      );
-      (prisma.verificationToken.create as jest.Mock).mockResolvedValue({
-        id: 'verification-id',
-      });
-
-      const result = await service.register(registerDto);
-
-      expect(prisma.userProfile.findFirst).toHaveBeenCalledWith({
-        where: {
-          OR: [
-            { email: registerDto.email },
-            { username: registerDto.username },
-          ],
-        },
-      });
-      expect(bcrypt.hash).toHaveBeenCalledWith(registerDto.password, 12);
-      expect(baUserCreate).toHaveBeenCalledWith(
-        expect.objectContaining({
-          data: expect.objectContaining({ email: registerDto.email, role: 'customer' }),
-        }),
-      );
-      expect(baPrisma.betterAuthAccount.create).toHaveBeenCalled();
-      expect(prisma.userProfile.create).toHaveBeenCalledWith({
-        data: {
-          firstName: registerDto.firstName,
-          lastName: registerDto.lastName,
-          username: registerDto.username,
-          email: registerDto.email,
-          phoneNumber: '+8801712345678',
-          password: '$2a$12$hashedpassword',
-          role: 'customer',
-          betterAuthUserId: 'ba-user-id',
-        },
-      });
-      expect(prisma.userSettings.create).toHaveBeenCalledWith({
-        data: { userId: mockUser.id },
-      });
-      expect(prisma.customerProfile.upsert).toHaveBeenCalled();
-      expect(result).toEqual({
-        accessToken: 'access-token-mock',
-        refreshToken: 'refresh-token-mock',
-        user: {
-          id: mockUser.id,
-          email: mockUser.email,
-          role: mockUser.role,
-          isEmployee: false,
-        },
-      });
-    });
-
-    it('should throw ConflictException if user with email or username exists', async () => {
-      (prisma.userProfile.findFirst as jest.Mock).mockResolvedValue(mockUser);
-
-      await expect(service.register(registerDto)).rejects.toThrow(
-        ConflictException,
-      );
-      expect(prisma.userProfile.create).not.toHaveBeenCalled();
-    });
-  });
-
-  describe('login', () => {
-    const loginDto = { email: 'test@example.com', password: 'password123' };
-
-    it('should login successfully with valid credentials', async () => {
-      (prisma.userProfile.findUnique as jest.Mock).mockResolvedValue(mockUser);
-      (bcrypt.compare as jest.Mock).mockResolvedValueOnce(true);
-      (jwtService.sign as jest.Mock)
-        .mockReturnValueOnce('access-token-mock')
-        .mockReturnValueOnce('refresh-token-mock');
-      (prisma.refreshToken.create as jest.Mock).mockResolvedValue(
-        mockTokenRecord,
-      );
-
-      const result = await service.login(loginDto);
-
-      expect(prisma.userProfile.findUnique).toHaveBeenCalledWith({
-        where: { email: loginDto.email },
-      });
-      expect(bcrypt.compare).toHaveBeenCalledWith(
-        loginDto.password,
-        mockUser.password,
-      );
-      expect(result).toHaveProperty('accessToken');
-      expect(result).toHaveProperty('refreshToken');
-      expect(result.user).toEqual({
-        id: mockUser.id,
-        email: mockUser.email,
-        role: mockUser.role,
-        isEmployee: false,
-      });
-    });
-
-    it('login user payload reports isEmployee true for a manager with an Employee record', async () => {
-      const manager = { ...mockUser, role: 'employee', betterAuthUserId: 'ba-mgr' };
-      (prisma.userProfile.findUnique as jest.Mock).mockResolvedValue(manager);
-      (bcrypt.compare as jest.Mock).mockResolvedValue(true);
-      (jwtService.sign as jest.Mock)
-        .mockReturnValueOnce('access-token-mock')
-        .mockReturnValueOnce('refresh-token-mock');
-      (prisma.refreshToken.create as jest.Mock).mockResolvedValue(
-        mockTokenRecord,
-      );
-      (prisma.employee.findFirst as jest.Mock).mockResolvedValue({ id: 'emp-mgr' });
-
-      const result = await service.login(loginDto);
-
-      expect(prisma.employee.findFirst).toHaveBeenCalledWith({
-        where: { betterAuthUserId: 'ba-mgr' },
-        select: { id: true },
-      });
-      expect(result.user).toEqual({
-        id: mockUser.id,
-        email: mockUser.email,
-        role: 'employee',
-        isEmployee: true,
-      });
-    });
-
-    it('login user payload reports isEmployee false for staff with no Employee record', async () => {
-      const pureStaff = { ...mockUser, role: 'cashier' };
-      (prisma.userProfile.findUnique as jest.Mock).mockResolvedValue(pureStaff);
-      (bcrypt.compare as jest.Mock).mockResolvedValue(true);
-      (jwtService.sign as jest.Mock)
-        .mockReturnValueOnce('access-token-mock')
-        .mockReturnValueOnce('refresh-token-mock');
-      (prisma.refreshToken.create as jest.Mock).mockResolvedValue(
-        mockTokenRecord,
-      );
-      (prisma.employee.findFirst as jest.Mock).mockResolvedValue(null);
-
-      const result = await service.login(loginDto);
-
-      expect(result.user).toEqual({
-        id: mockUser.id,
-        email: mockUser.email,
-        role: 'cashier',
-        isEmployee: false,
-      });
-    });
-
-    it('should throw UnauthorizedException if user not found', async () => {
-      (prisma.userProfile.findUnique as jest.Mock).mockResolvedValue(null);
-
-      await expect(service.login(loginDto)).rejects.toThrow(
-        UnauthorizedException,
-      );
-      await expect(service.login(loginDto)).rejects.toThrow(
-        'Invalid email or password',
-      );
-    });
-
-    it('should throw UnauthorizedException if account is not active', async () => {
-      const inactiveUser = { ...mockUser, status: 'inactive' };
-      (prisma.userProfile.findUnique as jest.Mock).mockResolvedValue(
-        inactiveUser,
-      );
-
-      await expect(service.login(loginDto)).rejects.toThrow(
-        UnauthorizedException,
-      );
-      await expect(service.login(loginDto)).rejects.toThrow(
-        'Account is not active',
-      );
-    });
-
-    it('should throw UnauthorizedException if password is incorrect', async () => {
-      (prisma.userProfile.findUnique as jest.Mock).mockResolvedValue(mockUser);
-      (bcrypt.compare as jest.Mock).mockResolvedValue(false);
-
-      await expect(service.login(loginDto)).rejects.toThrow(
-        UnauthorizedException,
-      );
-      await expect(service.login(loginDto)).rejects.toThrow(
-        'Invalid email or password',
-      );
-    });
-  });
-
-  describe('adminLogin', () => {
-    const loginDto = { email: 'test@example.com', password: 'password123' };
-
-    it('issues a distinct refresh token per login so a second login in the same second does not collide', async () => {
-      // Regression guard for the duplicate-refresh-token 409: the refresh JWT
-      // must carry a per-session jti. Without it two logins inside one clock
-      // second sign identical payloads and the second insert violates
-      // RefreshToken.token's @unique.
-      (prisma.userProfile.findUnique as jest.Mock).mockResolvedValue({
-        ...mockUser,
-        role: 'admin',
-        betterAuthUserId: null,
-      });
-      (bcrypt.compare as jest.Mock).mockResolvedValue(true);
-      (prisma.refreshToken.create as jest.Mock).mockResolvedValue(
-        mockTokenRecord,
-      );
-
-      const jtis: unknown[] = [];
-      let n = 0;
-      (jwtService.sign as jest.Mock).mockImplementation((payload: any) => {
-        if (payload && payload.jti) jtis.push(payload.jti);
-        return `token-${++n}`;
-      });
-
-      await service.login(loginDto);
-      await service.login(loginDto);
-
-      expect(jtis).toHaveLength(2);
-      expect(jtis[0]).not.toEqual(jtis[1]);
-    });
-
-    function mockSuccessfulLogin(user: any) {
-      (prisma.userProfile.findUnique as jest.Mock).mockResolvedValue(user);
-      (bcrypt.compare as jest.Mock).mockResolvedValue(true);
-      (jwtService.sign as jest.Mock)
-        .mockReturnValueOnce('access-token-mock')
-        .mockReturnValueOnce('refresh-token-mock');
-      (prisma.refreshToken.create as jest.Mock).mockResolvedValue(
-        mockTokenRecord,
-      );
+  it('legacy identity methods are deleted (no register/login/refresh/logout/forgotPassword)', () => {
+    for (const m of [
+      'register',
+      'login',
+      'adminLogin',
+      'refresh',
+      'logout',
+      'forgotPassword',
+      'verifyOtp',
+      'resetPassword',
+      'generateTokens',
+    ]) {
+      expect((service as any)[m]).toBeUndefined();
     }
-
-    it('rejects a customer account with the exact message', async () => {
-      mockSuccessfulLogin(mockUser); // mockUser.role === 'customer'
-      (prisma.refreshToken.delete as jest.Mock).mockResolvedValue(
-        mockTokenRecord,
-      );
-
-      await expect(service.adminLogin(loginDto)).rejects.toThrow(
-        'You are signed in with a customer account. Customer accounts cannot access the admin application.',
-      );
-      // The session minted by login() is revoked so no usable credentials leak.
-      expect(prisma.refreshToken.delete).toHaveBeenCalledWith({
-        where: { token: 'refresh-token-mock' },
-      });
-    });
-
-    it('accepts a staff account and returns computed permissions', async () => {
-      const cashier = { ...mockUser, role: 'cashier', betterAuthUserId: 'ba-1' };
-      mockSuccessfulLogin(cashier);
-      (prisma.betterAuthUser.findUnique as jest.Mock).mockResolvedValue({
-        override_permissions: [],
-        denied_permissions: [],
-        employee: {
-          accessPresetId: 'preset-1',
-          accessPreset: { permissions: ['view_orders', 'create_orders'] },
-        },
-      });
-
-      const result = await service.adminLogin(loginDto);
-
-      expect(result.user.role).toBe('cashier');
-      expect(result.user.permissions).toEqual([
-        'view_orders',
-        'create_orders',
-      ]);
-    });
-
-    it('returns all permissions for an admin account', async () => {
-      const admin = { ...mockUser, role: 'admin', betterAuthUserId: null };
-      mockSuccessfulLogin(admin);
-
-      const result = await service.adminLogin(loginDto);
-
-      expect(result.user.role).toBe('admin');
-      expect(result.user.permissions).toEqual(
-        expect.arrayContaining(['view_orders', 'manage_payroll']),
-      );
-    });
-  });
-
-  describe('refresh', () => {
-    const userId = 'user-id-1';
-    const refreshToken = 'valid-refresh-token';
-
-    it('should refresh tokens successfully', async () => {
-      (prisma.refreshToken.delete as jest.Mock).mockResolvedValue(
-        mockTokenRecord,
-      );
-      (prisma.userProfile.findUnique as jest.Mock).mockResolvedValue(mockUser);
-      (jwtService.sign as jest.Mock)
-        .mockReturnValueOnce('new-access-token')
-        .mockReturnValueOnce('new-refresh-token');
-      (prisma.refreshToken.create as jest.Mock).mockResolvedValue({
-        ...mockTokenRecord,
-        token: 'new-refresh-token',
-      });
-
-      const result = await service.refresh(userId, refreshToken);
-
-      expect(prisma.refreshToken.delete).toHaveBeenCalledWith({
-        where: { token: refreshToken },
-      });
-      expect(result.accessToken).toBe('new-access-token');
-      expect(result.refreshToken).toBe('new-refresh-token');
-    });
-
-    it('should throw UnauthorizedException if refresh token not found', async () => {
-      (prisma.refreshToken.delete as jest.Mock).mockResolvedValue(null);
-
-      await expect(service.refresh(userId, 'invalid-token')).rejects.toThrow(
-        UnauthorizedException,
-      );
-      await expect(service.refresh(userId, 'invalid-token')).rejects.toThrow(
-        'Invalid or expired refresh token',
-      );
-    });
-
-    it('should throw UnauthorizedException if refresh token is expired', async () => {
-      (prisma.refreshToken.delete as jest.Mock).mockResolvedValue(
-        mockExpiredToken,
-      );
-
-      await expect(service.refresh(userId, 'expired-token')).rejects.toThrow(
-        UnauthorizedException,
-      );
-    });
-
-    it('should throw UnauthorizedException if user not found after token valid', async () => {
-      (prisma.refreshToken.delete as jest.Mock).mockResolvedValue(
-        mockTokenRecord,
-      );
-      (prisma.userProfile.findUnique as jest.Mock).mockResolvedValue(null);
-
-      await expect(service.refresh(userId, refreshToken)).rejects.toThrow(
-        UnauthorizedException,
-      );
-    });
-  });
-
-  describe('logout', () => {
-    it('should logout and clear all refresh tokens for device', async () => {
-      (prisma.refreshToken.deleteMany as jest.Mock).mockResolvedValue({
-        count: 2,
-      });
-
-      const result = await service.logout('user-id-1', 'some-token');
-
-      expect(prisma.refreshToken.deleteMany).toHaveBeenCalledWith({
-        where: { token: 'some-token', userId: 'user-id-1' },
-      });
-      expect(result).toEqual({ message: 'Logged out successfully' });
-    });
-
-    it('should logout from all devices', async () => {
-      (prisma.refreshToken.deleteMany as jest.Mock).mockResolvedValue({
-        count: 3,
-      });
-
-      const result = await service.logout(
-        'user-id-1',
-        undefined,
-        true,
-      );
-
-      expect(prisma.refreshToken.deleteMany).toHaveBeenCalledWith({
-        where: { userId: 'user-id-1' },
-      });
-      expect(result).toEqual({ message: 'Logged out successfully' });
-    });
   });
 
   describe('me', () => {
-    it('should return current user profile', async () => {
-      (prisma.userProfile.findUnique as jest.Mock).mockResolvedValue({
-        id: mockUser.id,
-        firstName: mockUser.firstName,
-        lastName: mockUser.lastName,
-        username: mockUser.username,
-        email: mockUser.email,
-        phoneNumber: mockUser.phoneNumber,
-        status: mockUser.status,
-        role: mockUser.role,
-        createdAt: mockUser.createdAt,
-        updatedAt: mockUser.updatedAt,
+    it('returns the profile with the guard-resolved role (no stored role)', async () => {
+      prisma.userProfile.findFirst.mockResolvedValue({
+        ...mockUser,
+        betterAuthUserId: 'central-1',
       });
+      prisma.employee.findFirst.mockResolvedValue(null);
 
-      const result = await service.me('user-id-1');
+      const result = await service.me('user-id-1', 'admin');
 
-      expect(prisma.userProfile.findUnique).toHaveBeenCalledWith({
+      expect(prisma.userProfile.findFirst).toHaveBeenCalledWith({
         where: { id: 'user-id-1' },
         select: expect.objectContaining({ id: true, email: true }),
       });
       expect(result).not.toHaveProperty('password');
+      expect(result).not.toHaveProperty('betterAuthUserId');
       expect(result.id).toBe('user-id-1');
-      expect(result.email).toBe('test@example.com');
+      expect(result.role).toBe('admin');
+      expect(result.isEmployee).toBe(false);
     });
 
-    it('should throw UnauthorizedException if user not found', async () => {
-      (prisma.userProfile.findUnique as jest.Mock).mockResolvedValue(null);
+    it('defaults the role to customer when the guard passes none', async () => {
+      prisma.userProfile.findFirst.mockResolvedValue(mockUser);
+      prisma.employee.findFirst.mockResolvedValue(null);
 
+      const result = await service.me('user-id-1');
+      expect(result.role).toBe('customer');
+    });
+
+    it('throws UnauthorizedException when the profile is missing', async () => {
+      prisma.userProfile.findFirst.mockResolvedValue(null);
       await expect(service.me('nonexistent-id')).rejects.toThrow(
         UnauthorizedException,
       );
     });
 
-    it('sets isEmployee true when an Employee record exists for betterAuthUserId (manager with Employee → true)', async () => {
-      (prisma.userProfile.findUnique as jest.Mock).mockResolvedValue({
-        ...mockUser,
-        role: 'employee',
-        betterAuthUserId: 'ba-1',
-      });
-      (prisma.employee.findFirst as jest.Mock).mockResolvedValue({ id: 'emp-1' });
+    it('sets isEmployee true when an Employee record exists for the central id', async () => {
+      prisma.userProfile.findFirst.mockResolvedValue(mockUser);
+      prisma.employee.findFirst.mockResolvedValue({ id: 'emp-1' });
 
-      const result = await service.me('user-id-1');
+      const result = await service.me('user-id-1', 'employee');
 
       expect(prisma.employee.findFirst).toHaveBeenCalledWith({
-        where: { betterAuthUserId: 'ba-1' },
+        where: { betterAuthUserId: 'central-1' },
         select: { id: true },
       });
       expect(result.isEmployee).toBe(true);
     });
 
-    it('sets isEmployee false when no Employee record is linked', async () => {
-      (prisma.userProfile.findUnique as jest.Mock).mockResolvedValue({
-        ...mockUser,
-        betterAuthUserId: 'ba-1',
-      });
-      (prisma.employee.findFirst as jest.Mock).mockResolvedValue(null);
-
-      const result = await service.me('user-id-1');
-
-      expect(result.isEmployee).toBe(false);
-    });
-
-    it('skips the employee lookup when the profile has no betterAuthUserId (isEmployee false)', async () => {
-      (prisma.userProfile.findUnique as jest.Mock).mockResolvedValue({
+    it('skips the employee lookup when the profile has no central id', async () => {
+      prisma.userProfile.findFirst.mockResolvedValue({
         ...mockUser,
         betterAuthUserId: null,
       });
 
       const result = await service.me('user-id-1');
-
       expect(result.isEmployee).toBe(false);
       expect(prisma.employee.findFirst).not.toHaveBeenCalled();
     });
   });
 
+  describe('updateProfile', () => {
+    it('updates fields and syncs name/email to central', async () => {
+      prisma.userProfile.findFirst
+        .mockResolvedValueOnce(null) // email uniqueness check
+        .mockResolvedValueOnce({ ...mockUser, betterAuthUserId: 'central-1' });
+      prisma.userProfile.update.mockResolvedValue({
+        ...mockUser,
+        firstName: 'Jane',
+        email: 'jane@example.com',
+      });
+
+      const result = await service.updateProfile('user-id-1', {
+        firstName: 'Jane',
+        email: 'jane@example.com',
+      } as any);
+
+      expect(result.firstName).toBe('Jane');
+      expect(centralAuth.updateCentralUser).toHaveBeenCalledWith(
+        'central-1',
+        expect.objectContaining({
+          name: 'Jane Doe',
+          email: 'jane@example.com',
+        }),
+      );
+    });
+
+    it('throws ConflictException when the email belongs to another profile', async () => {
+      prisma.userProfile.findFirst.mockResolvedValueOnce({ id: 'other-id' });
+
+      await expect(
+        service.updateProfile('user-id-1', { email: 'taken@example.com' } as any),
+      ).rejects.toThrow(ConflictException);
+    });
+
+    it('throws BadRequestException for an un-normalizable phone', async () => {
+      await expect(
+        service.updateProfile('user-id-1', { phoneNumber: 'abc' } as any),
+      ).rejects.toThrow(BadRequestException);
+    });
+
+    it('throws UnauthorizedException when the profile is missing', async () => {
+      // No email in the dto → the email-uniqueness check is skipped, so
+      // only the user lookup runs (one call, not two).
+      prisma.userProfile.findFirst.mockResolvedValueOnce(null);
+
+      await expect(
+        service.updateProfile('user-id-1', { firstName: 'Jane' } as any),
+      ).rejects.toThrow(UnauthorizedException);
+    });
+
+    it('a central sync failure never fails the response (warn-and-swallow)', async () => {
+      // No email in the dto → only the user lookup runs.
+      prisma.userProfile.findFirst.mockResolvedValueOnce({
+        ...mockUser,
+        betterAuthUserId: 'central-1',
+      });
+      prisma.userProfile.update.mockResolvedValue({
+        ...mockUser,
+        firstName: 'Jane',
+      });
+      centralAuth.updateCentralUser.mockRejectedValue(new Error('central down'));
+
+      const result = await service.updateProfile('user-id-1', {
+        firstName: 'Jane',
+      } as any);
+      expect(result.firstName).toBe('Jane');
+    });
+  });
+
   describe('changePassword', () => {
-    const changePasswordDto = {
+    const dto = {
       currentPassword: 'oldPassword123',
       newPassword: 'newPassword456',
     };
 
-    it('should change password successfully', async () => {
-      (prisma.userProfile.findUnique as jest.Mock).mockResolvedValue(mockUser);
-      (bcrypt.compare as jest.Mock).mockResolvedValueOnce(true);
-      (bcrypt.hash as jest.Mock).mockResolvedValueOnce(
-        '$2a$12$newhashedpassword',
-      );
-      (prisma.userProfile.update as jest.Mock).mockResolvedValue({
-        ...mockUser,
-        password: '$2a$12$newhashedpassword',
-      });
-      (prisma.refreshToken.deleteMany as jest.Mock).mockResolvedValue({
-        count: 1,
+    it('delegates to the central service and writes NOTHING locally (no bcrypt, no refresh-token purge)', async () => {
+      prisma.userProfile.findFirst.mockResolvedValue(mockUser);
+
+      const result = await service.changePassword('user-id-1', dto, {
+        cookie: 'cookie-1',
+        host: 'tenant1.faah.net',
       });
 
-      const result = await service.changePassword(
-        'user-id-1',
-        changePasswordDto,
-      );
-
-      expect(prisma.userProfile.findUnique).toHaveBeenCalledWith({
-        where: { id: 'user-id-1' },
-      });
-      expect(bcrypt.compare).toHaveBeenCalledWith(
-        changePasswordDto.currentPassword,
-        mockUser.password,
-      );
-      expect(bcrypt.hash).toHaveBeenCalledWith(
-        changePasswordDto.newPassword,
-        12,
-      );
-      expect(prisma.userProfile.update).toHaveBeenCalledWith({
-        where: { id: 'user-id-1' },
-        data: { password: '$2a$12$newhashedpassword' },
-      });
-      expect(prisma.refreshToken.deleteMany).toHaveBeenCalledWith({
-        where: { userId: 'user-id-1' },
-      });
       expect(result).toEqual({ message: 'Password changed successfully' });
+      expect(centralAuth.changeCentralPassword).toHaveBeenCalledWith(
+        'cookie-1',
+        'tenant1.faah.net',
+        'oldPassword123',
+        'newPassword456',
+      );
+      expect(prisma.userProfile.update).not.toHaveBeenCalled();
     });
 
-    it('should throw BadRequestException if new password equals current password', async () => {
-      const samePasswordDto = {
-        currentPassword: 'samepass',
-        newPassword: 'samepass',
-      };
-
+    it('throws BadRequestException when the new password equals the current one', async () => {
       await expect(
-        service.changePassword('user-id-1', samePasswordDto),
-      ).rejects.toThrow(BadRequestException);
-      await expect(
-        service.changePassword('user-id-1', samePasswordDto),
+        service.changePassword('user-id-1', {
+          currentPassword: 'samepass',
+          newPassword: 'samepass',
+        }),
       ).rejects.toThrow('New password must be different from current password');
     });
 
-    it('should throw UnauthorizedException if user not found', async () => {
-      (prisma.userProfile.findUnique as jest.Mock).mockResolvedValue(null);
-
-      await expect(
-        service.changePassword('nonexistent-id', changePasswordDto),
-      ).rejects.toThrow(UnauthorizedException);
+    it('throws UnauthorizedException when the profile is missing', async () => {
+      prisma.userProfile.findFirst.mockResolvedValue(null);
+      await expect(service.changePassword('nonexistent-id', dto)).rejects.toThrow(
+        UnauthorizedException,
+      );
     });
 
-    it('should throw BadRequestException if current password is incorrect', async () => {
-      (prisma.userProfile.findUnique as jest.Mock).mockResolvedValue(mockUser);
-      (bcrypt.compare as jest.Mock).mockResolvedValue(false);
-
-      await expect(
-        service.changePassword('user-id-1', changePasswordDto),
-      ).rejects.toThrow(BadRequestException);
-      await expect(
-        service.changePassword('user-id-1', changePasswordDto),
-      ).rejects.toThrow('Current password is incorrect');
+    it('fails closed with 503 when the central client is not configured', async () => {
+      await buildModule(false);
+      prisma.userProfile.findFirst.mockResolvedValue(mockUser);
+      await expect(service.changePassword('user-id-1', dto)).rejects.toThrow(
+        ServiceUnavailableException,
+      );
     });
   });
 
-  describe('forgotPassword', () => {
-    it('should return a generic message even if user not found', async () => {
-      (prisma.userProfile.findUnique as jest.Mock).mockResolvedValue(null);
-
-      const result = await service.forgotPassword('nonexistent@example.com');
-
-      expect(result).toEqual({
-        message: 'If the email exists, a reset code has been sent',
+  describe('sendVerificationEmail', () => {
+    it('skips when the email is already verified', async () => {
+      prisma.userProfile.findFirst.mockResolvedValue({
+        emailVerified: true,
+        email: 'test@example.com',
       });
+
+      await service.sendVerificationEmail('user-id-1');
+      expect(prisma.verificationToken.create).not.toHaveBeenCalled();
     });
 
-    it('should return a generic message if user exists', async () => {
-      (prisma.userProfile.findUnique as jest.Mock).mockResolvedValue(mockUser);
+    it('creates a hashed token and sends the email when unverified', async () => {
+      prisma.userProfile.findFirst.mockResolvedValue({
+        emailVerified: false,
+        email: 'test@example.com',
+      });
+      prisma.verificationToken.create.mockResolvedValue({});
 
-      const result = await service.forgotPassword('test@example.com');
+      await service.sendVerificationEmail('user-id-1');
+      expect(prisma.verificationToken.create).toHaveBeenCalledWith({
+        data: expect.objectContaining({
+          email: 'test@example.com',
+          type: 'EMAIL_VERIFICATION',
+        }),
+      });
+    });
+  });
 
-      expect(result).toEqual({
-        message: 'If the email exists, a reset code has been sent',
+  describe('verifyEmail', () => {
+    it('throws BadRequestException for an unknown token', async () => {
+      prisma.verificationToken.findFirst.mockResolvedValue(null);
+      await expect(service.verifyEmail('000000')).rejects.toThrow(
+        'Invalid or expired verification token',
+      );
+    });
+
+    it('marks the profile verified, syncs central, and consumes the token', async () => {
+      const matched = {
+        id: 'vt-1',
+        email: 'test@example.com',
+        token: 'hashed',
+      };
+      prisma.verificationToken.findFirst.mockResolvedValue(matched);
+      prisma.userProfile.update.mockResolvedValue({
+        ...mockUser,
+        emailVerified: true,
+      });
+      prisma.verificationToken.update.mockResolvedValue({});
+
+      const result = await runWithTenant(
+        { tenantId: 'tenant-1', slug: 'acme', canonicalHost: 't.faah.net' } as any,
+        () => service.verifyEmail('123456'),
+      );
+
+      expect(result).toEqual({ message: 'Email verified successfully' });
+      expect(prisma.userProfile.update).toHaveBeenCalledWith({
+        where: expect.objectContaining({}),
+        data: { emailVerified: true },
+      });
+      expect(centralAuth.updateCentralUser).toHaveBeenCalledWith('central-1', {
+        emailVerified: true,
+      });
+      expect(prisma.verificationToken.update).toHaveBeenCalledWith({
+        where: { id: 'vt-1' },
+        data: { usedAt: expect.any(Date) },
+      });
+    });
+  });
+
+  describe('computePermissionsForUser', () => {
+    it('delegates to the ONE loader with the guard-resolved role', async () => {
+      prisma.userPermissionOverride.findFirst.mockResolvedValue({
+        overridePermissions: ['view_orders'],
+        deniedPermissions: [],
+      });
+      prisma.employee.findFirst.mockResolvedValue(null);
+      prisma.userProfile.findFirst.mockResolvedValue(null);
+
+      const perms = await service.computePermissionsForUser({
+        role: 'employee',
+        betterAuthUserId: 'central-1',
+      });
+      expect(perms).toEqual(['view_orders']);
+      expect(prisma.userPermissionOverride.findFirst).toHaveBeenCalledWith({
+        where: { betterAuthUserId: 'central-1' },
+        select: { overridePermissions: true, deniedPermissions: true },
       });
     });
   });

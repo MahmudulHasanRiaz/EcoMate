@@ -2,30 +2,26 @@ import { REQUIRES_FEATURE_KEY } from '@ecomate/feature-flags';
 import { ReferralsController } from '../referrals.controller';
 
 describe('ReferralsController', () => {
-  const adminMethods = ['findAll', 'findOne', 'findLeads'];
+  // One feature = one flag: every referral route (admin, customer, public)
+  // is gated by the single storefront-group add-on flag.
+  const gatedMethods = [
+    'findAll',
+    'getSettings',
+    'updateSettings',
+    'getMyReferral',
+    'validateCode',
+    'claimReferral',
+    'findOne',
+    'setActive',
+    'findLeads',
+    'convertLead',
+  ];
 
-  const publicMethods = ['claimReferral'];
-
-  describe('admin methods', () => {
-    it.each(adminMethods)(
-      'adds RequiresFeature(admin_referrals) on %s',
-      (method) => {
-        const meta = Reflect.getMetadata(
-          REQUIRES_FEATURE_KEY,
-          ReferralsController.prototype[method],
-        );
-        expect(meta).toBe('admin_referrals');
-      },
+  it.each(gatedMethods)('adds RequiresFeature(storefront_referral) on %s', (method) => {
+    const meta = Reflect.getMetadata(
+      REQUIRES_FEATURE_KEY,
+      ReferralsController.prototype[method],
     );
-  });
-
-  describe('public methods', () => {
-    it.each(publicMethods)('does not add RequiresFeature on %s', (method) => {
-      const meta = Reflect.getMetadata(
-        REQUIRES_FEATURE_KEY,
-        ReferralsController.prototype[method],
-      );
-      expect(meta).toBeUndefined();
-    });
+    expect(meta).toBe('storefront_referral');
   });
 });

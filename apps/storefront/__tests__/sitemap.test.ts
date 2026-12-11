@@ -9,7 +9,7 @@ vi.mock('@/lib/api-server', () => ({ serverFetch: vi.fn() }));
 
 const mockServerFetch = serverFetch as unknown as ReturnType<typeof vi.fn>;
 
-const mockBackend = (overrides: { indexing?: boolean; footerPages?: any[] } = {}) => {
+const mockBackend = (overrides: { indexing?: boolean; publicPages?: any[] } = {}) => {
   mockServerFetch.mockImplementation(async (path: string) => {
     if (path === '/system-settings/storefront') {
       return { searchIndexingEnabled: overrides.indexing ?? true };
@@ -26,13 +26,18 @@ const mockBackend = (overrides: { indexing?: boolean; footerPages?: any[] } = {}
     if (path.startsWith('/combos')) return { data: [] };
     if (path.startsWith('/cms-pages/slug/')) {
       const slug = path.replace('/cms-pages/slug/', '');
-      // Only the FAQ row carries real configured content (D8); the rest
+      // Only FAQ + About rows carry real configured content (D8); the rest
       // are content-less and stay out of the sitemap.
-      const config = slug === 'faq' ? { items: [{ question: 'Q?', answer: 'A.' }] } : {};
+      const config =
+        slug === 'faq'
+          ? { items: [{ question: 'Q?', answer: 'A.' }] }
+          : slug === 'about'
+            ? { story: 'Our story' }
+            : {};
       return { isActive: true, config, updatedAt: '2026-11-14T00:00:00.000Z' };
     }
-    if (path === '/cms-pages/footer') {
-      return overrides.footerPages ?? [
+    if (path === '/cms-pages/public') {
+      return overrides.publicPages ?? [
         { slug: 'privacy', type: 'content', updatedAt: '2026-11-14T00:00:00.000Z' },
         { slug: 'about', type: 'template', updatedAt: '2026-11-14T00:00:00.000Z' },
       ];

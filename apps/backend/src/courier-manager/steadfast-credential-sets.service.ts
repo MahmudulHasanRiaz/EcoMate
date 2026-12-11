@@ -159,7 +159,7 @@ export class SteadfastCredentialSetsService {
     const delegate = (this.prisma as any)?.courierCredentialSet;
     const row =
       typeof delegate?.findUnique === 'function'
-        ? await delegate.findUnique({ where: { id } })
+        ? await delegate.findFirst({ where: { id } })
         : null;
     if (!row) throw new NotFoundException(`Credential set ${id} not found`);
     return {
@@ -219,7 +219,7 @@ export class SteadfastCredentialSetsService {
       webhookSecret?: string | null;
     },
   ): Promise<SteadfastSetMeta> {
-    const row = await this.sets.findUnique({ where: { id } });
+    const row = await this.sets.findFirst({ where: { id } });
     if (!row) throw new NotFoundException('Credential set not found');
     const data: Record<string, unknown> = {};
     if (input.label !== undefined) {
@@ -247,7 +247,7 @@ export class SteadfastCredentialSetsService {
     // and the default-promotion share one $transaction scope.
     return this.inTx(async (tx) => {
       const sets = this.txSets(tx);
-      const row = await sets.findUnique({ where: { id } });
+      const row = await sets.findFirst({ where: { id } });
       if (!row) throw new NotFoundException('Credential set not found');
       // LOW delete-guard: never orphan booking history — the FK is
       // ON DELETE SET NULL, so deleting a referenced set would silently
@@ -257,16 +257,18 @@ export class SteadfastCredentialSetsService {
         throw new BadRequestException(
           `Cannot delete this account: ${refCount} dispatch(es) were booked with it.`,
         );
-      await sets.delete({ where: { id } });
+      // Multiple Courier Accounts (Boss, 2026-12-09): the default cannot be
+      // deleted while other accounts exist — make another account default
+      // first (no silent auto-promotion). A sole account may be deleted.
       if (row.isDefault) {
         const rest =
-          (await sets.findMany({
-            where: { courier: STEADFAST },
-            orderBy: { createdAt: 'asc' },
-          })) ?? [];
-        if (rest.length > 0)
-          await sets.update({ where: { id: rest[0].id }, data: { isDefault: true } });
+          (await sets.findMany({ where: { courier: STEADFAST } })) ?? [];
+        if (rest.length > 1)
+          throw new BadRequestException(
+            `Cannot delete the default Steadfast account '${row.label}' — make another account default first.`,
+          );
       }
+      await sets.delete({ where: { id } });
       return { deleted: true };
     });
   }
@@ -277,7 +279,7 @@ export class SteadfastCredentialSetsService {
     // isDefault=true (single-default enforcement is tx-scoped).
     return this.inTx(async (tx) => {
       const sets = this.txSets(tx);
-      const row = await sets.findUnique({ where: { id } });
+      const row = await sets.findFirst({ where: { id } });
       if (!row) throw new NotFoundException('Credential set not found');
       await this.clearOtherDefaults(sets, id);
       const updated = await sets.update({ where: { id }, data: { isDefault: true } });
@@ -287,8 +289,10 @@ export class SteadfastCredentialSetsService {
 
   /**
    * Set-resolution helper (owner-locked order):
-   * order override → dispatch record set → consignment record set → default
-   * set → legacy single row. Resolves EXACTLY ONE profile; callers must not
+   * explicit record set → consignment record set → default set → legacy
+   * single row. (No manual override at dispatch send — CourierAccountsService
+   * resolves by channel assignment; overrideSetId remains for booking-record
+   * / account-level reads like balance.) Resolves EXACTLY ONE profile; callers must not
    * fall through to the next profile on 401 (fail fast instead).
    */
   async resolveAuth(opts?: {
@@ -303,7 +307,12 @@ export class SteadfastCredentialSetsService {
       if (setId) return this.resolveOne(setId, 'booking');
     }
     const all = (await this.sets.findMany({ where: { courier: STEADFAST } })) ?? [];
-    const def = all.find((r: any) => r.isDefault) ?? null;
+    const def =
+      all.find((r: any) => r.isDefault && r.enabled !== false) ?? null;
+    if (all.length > 0 && !def)
+      throw new BadRequestException(
+        'No enabled default Steadfast account — enable the default or make another account default.',
+      );
     if (def) {
       return {
         apiKey: this.encryption.decrypt(def.apiKeyEnc),
@@ -314,7 +323,7 @@ export class SteadfastCredentialSetsService {
       };
     }
     // Zero friction for single-business: no sets → legacy single row.
-    const creds = await (this.prisma as any).courierCredentials.findUnique({
+    const creds = await (this.prisma as any).courierCredentials.findFirst({
       where: { courier: STEADFAST },
     });
     if (!creds?.enabled)
@@ -327,7 +336,7 @@ export class SteadfastCredentialSetsService {
   }
 
   private async resolveOne(setId: string, kind: string): Promise<SteadfastResolvedAuth> {
-    const row = await this.sets.findUnique({ where: { id: setId } });
+    const row = await this.sets.findFirst({ where: { id: setId } });
     if (!row)
       throw new BadRequestException(
         `Steadfast credential set not found (${kind}) — wrong profile? Pick the set from settings.`,
@@ -394,7 +403,7 @@ export class SteadfastCredentialSetsService {
       }
     }
     const legacy = await (this.prisma as any).courierCredentials
-      .findUnique({ where: { courier: STEADFAST } })
+      .findFirst({ where: { courier: STEADFAST } })
       .catch(() => null);
     const legacySecret = (legacy as any)?.webhookSecret?.trim?.();
     if (legacySecret) candidates.push({ setId: null, secret: legacySecret });

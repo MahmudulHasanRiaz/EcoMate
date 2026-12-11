@@ -135,6 +135,14 @@ export function PurchaseTimingFields({
           </SelectContent>
         </Select>
       </div>
+      {mode === 'validated' && (
+        <p className='text-xs leading-relaxed text-muted-foreground sm:col-span-2'>
+          Recommended trigger: the confirmed status. A late trigger (e.g.
+          delivered on slow COD) can fall outside the platform attribution
+          window and lose the conversion entirely. Orders with no ad
+          attribution still send Purchase using phone/email matching only.
+        </p>
+      )}
     </div>
   )
 }

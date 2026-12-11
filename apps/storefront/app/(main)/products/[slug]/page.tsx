@@ -1,38 +1,18 @@
 import type { Metadata } from "next";
 import Link from "next/link";
 import type { Product } from "@/lib/types";
-import {
-  getBackendStatusServer,
-  getProductBySlugServer,
-  getRelatedProductsServer,
-  getReviewsServer,
-  getSizeChartPresenceServer,
-  getTopProductSlugsServer,
-} from "@/lib/api/products-server";
+import { getBackendStatusServer, getProductBySlugServer, getRelatedProductsServer, getReviewsServer, getSizeChartPresenceServer } from "@/lib/api/products-server";
 import { getStorefrontConfigServer } from "@/lib/api/storefront-config-server";
-import { hasLicenseFeature } from "@/lib/api/storefront-config";
+import { hasPlanFeature } from "@/lib/api/storefront-config";
 import { toMetaDescription } from "@/lib/strip-html";
 import { sanitizeProductHTML } from "@/lib/sanitize-product";
 import { stringifyForScript } from "@/lib/safe-json";
 import { publicMediaUrl, canonicalSiteUrl } from "@/lib/site-url";
 import ProductDetailClient from "@/components/ProductDetailClient";
 
-// Surge-ready caching: the PDP shell (product core, related, reviews,
-// sanitized HTML) is served from the render cache for 60s, so a traffic
-// spike costs ~1 backend product read per slug per minute instead of one per
-// view. Stock/price staleness is bounded by this same 60s window (plus the
-// backend's own 10s product-cache TTL); checkout re-validates stock
-// server-side, so an oversell can never slip through a stale shell.
-export const revalidate = 60;
-export const dynamicParams = true;
-
-// Prerender the best sellers at build time; everything else renders on
-// demand and joins the 60s cache. Build-safe: an unreachable backend yields
-// [] instead of failing `next build`.
-export async function generateStaticParams() {
-  const slugs = await getTopProductSlugsServer(200);
-  return slugs.map((slug) => ({ slug }));
-}
+// Tenant-scoped render: the root layout forces dynamic so one host's PDP can
+// never be served to another. Per-fetch Data Cache entries stay warm and are
+// namespaced as t:<tenantId>:products by serverFetch.
 
 // Absolute, crawler-safe product image URL shared by OG/Twitter meta and
 // JSON-LD. Internal backend origins (http://backend:4000, localhost) are
@@ -159,12 +139,18 @@ export default async function ProductPage(props: { params: Promise<{ slug: strin
     // truthiness), NOT the bare feature flag — otherwise every PDP shows a
     // guide button for charts that don't exist (Fix 2).
     let sizeChartFlag = false;
+    let reviewsEntitled = false;
     try {
-      sizeChartFlag = !!(await getStorefrontConfigServer()).features?.sizeChart;
+      const cfg = await getStorefrontConfigServer();
+      // Licence gates: size chart needs admin_size_charts on top of the
+      // tenant toggle; reviews need storefront_reviews.
+      sizeChartFlag =
+        !!cfg.features?.sizeChart && hasPlanFeature(cfg as any, 'admin_size_charts');
+      reviewsEntitled = hasPlanFeature(cfg as any, 'storefront_reviews');
     } catch {}
     const [relatedItems, initialReviews, hasSizeChart] = await Promise.all([
       getRelatedProductsServer(product),
-      getReviewsServer(slug),
+      reviewsEntitled ? getReviewsServer(slug) : Promise.resolve(undefined),
       sizeChartFlag ? getSizeChartPresenceServer(slug) : Promise.resolve(false),
     ]);
     // Sanitize on the server: the HTML arrives pre-cleaned as props, so
@@ -178,15 +164,17 @@ export default async function ProductPage(props: { params: Promise<{ slug: strin
     const pageUrl = `${canonicalBase}/products/${slug}`;
     // AggregateRating only when ratings actually exist AND the reviews UI is
     // visible — otherwise search engines flag it as invalid markup.
-    let reviewsVisible = true;
+    let reviewsVisible = reviewsEntitled;
     try {
-      reviewsVisible = (await getStorefrontConfigServer()).features?.showReviews !== false;
+      reviewsVisible =
+        reviewsEntitled &&
+        (await getStorefrontConfigServer()).features?.showReviews !== false;
     } catch {}
     // Customization section gate (license feature 'product-customization').
     let customizationEnabled = false;
     try {
       const cfg = await getStorefrontConfigServer();
-      customizationEnabled = hasLicenseFeature(cfg as any, 'product-customization');
+      customizationEnabled = hasPlanFeature(cfg as any, 'product-customization');
     } catch {}
     const ratingValue = product.averageRating || product.rating || 0;
     const reviewCount = product.reviewCount || 0;
