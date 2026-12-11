@@ -41,9 +41,50 @@ export class TlsAskController {
     if (!token || !safeEqual(String(token), expected)) {
       throw new UnauthorizedException('Unauthorized');
     }
-    if (!domain || !(await this.domains.isTlsHostAllowed(String(domain)))) {
+    const host = String(domain ?? '').trim().toLowerCase();
+    if (!host) {
       throw new NotFoundException('Host is not allowed');
     }
-    return { allow: true, domain: String(domain).trim().toLowerCase() };
+    if (await this.domains.isTlsHostAllowed(String(domain))) {
+      return { allow: true, domain: host };
+    }
+    // Production edge delegation (Boss 2026-12-12): production Caddy
+    // is the sole 80/443 edge and also serves staging tenant hosts,
+    // but only the staging database knows staging tenants. On
+    // production only, a locally-denied host under a delegated
+    // suffix is asked to the staging saas-api over the shared
+    // ecomate-edge overlay, authenticated with the staging edge
+    // token Boss set in the prod stack env. Fail closed on any
+    // error/timeout; staging itself never delegates (no loop).
+    // Never suffix-allow locally: anyone could burn the faah.net
+    // Let's Encrypt quota with invented staging slugs.
+    if (await this.delegateAsk(host)) {
+      return { allow: true, domain: host };
+    }
+    throw new NotFoundException('Host is not allowed');
+  }
+
+  private async delegateAsk(host: string): Promise<boolean> {
+    if (process.env.DEPLOYMENT_ENV !== 'production') return false;
+    const url = process.env.EDGE_TLS_ASK_DELEGATE_URL;
+    const token = process.env.EDGE_STAGING_TLS_ASK_TOKEN;
+    const suffixes = (process.env.EDGE_TLS_ASK_DELEGATE_SUFFIXES ?? '')
+      .split(',')
+      .map((suffix) => suffix.trim().toLowerCase())
+      .filter(Boolean);
+    if (!url || !token || !suffixes.some((suffix) => host.endsWith(suffix))) {
+      return false;
+    }
+    try {
+      const ask = new URL(url);
+      ask.searchParams.set('domain', host);
+      ask.searchParams.set('token', token);
+      const response = await fetch(ask, {
+        signal: AbortSignal.timeout(3000),
+      });
+      return response.ok;
+    } catch {
+      return false;
+    }
   }
 }

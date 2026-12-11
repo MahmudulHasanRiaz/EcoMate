@@ -8,6 +8,7 @@
 #   api.em.commercians.com -> platform-api (control plane + webhooks)
 #   auth.em.commercians.com -> auth-service (central Better Auth, Phase 1)
 #   ecomate.bd       -> 301 to www.ecomate.bd (canonical marketing host)
+#   staging hosts    -> staging blocks (production edge only, env-gated)
 #   anything else    -> tenant block (:443): /api/* -> backend,
 #                       /admin, /admin/* -> admin, /pos, /pos/* -> pos,
 #                       else storefront
@@ -499,10 +500,404 @@
 	}
 }
 
+
+# --- Staging hosts behind the production edge (Boss 2026-12-12) ---
+# Production Caddy is the sole owner of host 80/443 on the shared VPS.
+# These blocks serve the STAGING hosts from that same edge, reaching
+# staging services over the shared ecomate-edge overlay by their
+# staging-<service> aliases. They are ENV-GATED: only the production
+# stack sets EDGE_STAGING_* to the real staging hosts; everywhere
+# else the defaults are *.localhost (Caddy internal TLS, no ACME, no
+# duplicate site address with the staging stack's own env hosts).
+# Routing mirrors the production blocks above handle-for-handle;
+# keep them in sync when a handle is added/flipped (webhook canary
+# flips apply to BOTH api/tenant blocks). Staging tenant certs are
+# on-demand per host (wildcard site + on_demand): the ask goes to
+# production saas-api, which delegates *.staging.faah.net to the
+# staging saas-api (EDGE_STAGING_TLS_ASK_TOKEN) — never suffix-allow,
+# that would let anyone burn the faah.net Let's Encrypt quota.
+# Staging forward_auth uses the staging edge token for the same
+# reason; empty token = staging tenant page paths fail closed.
+
+{$EDGE_STAGING_LANDING_HOST:edge-staging-landing.localhost} {
+	import internal_metrics_block
+	import internal_api_block
+	# App downloads served from OUR domain (downloads-data volume via
+	# media-static); GitHub is only the CI publish target, never the
+	# public download source (Boss rule 2026-12-03).
+	handle /downloads/* {
+		reverse_proxy staging-media:80
+	}
+	handle /api/* {
+		# Landing also rewrites /api itself, but routing here keeps the
+		# landing container's rewrite as a fallback, not the only path.
+		reverse_proxy staging-saas-api:4100
+	}
+	handle {
+		reverse_proxy staging-saas-landing:3002
+	}
+}
+
+{$EDGE_STAGING_APEX_HOST:edge-staging-apex.localhost} {
+	handle {
+		redir https://{$EDGE_STAGING_LANDING_HOST:edge-staging-landing.localhost}{uri} permanent
+	}
+}
+
+{$EDGE_STAGING_ADMIN_HOST:edge-staging-admin.localhost} {
+	import internal_metrics_block
+	import internal_api_block
+	# Central auth (Phase 3): same-origin /api/better-auth/* goes to the
+	# auth service, BEFORE the catch-all /api/* below (first-match-wins).
+	# Host is forwarded unchanged; X-Forwarded-For is Caddy's default
+	# append (see the routing-shape comment at the top of this file).
+	@better_auth path /api/better-auth /api/better-auth/*
+	handle @better_auth {
+		reverse_proxy staging-auth:4200
+	}
+
+	handle /api/* {
+		reverse_proxy staging-saas-api:4100
+	}
+	handle {
+		reverse_proxy staging-saas-console-admin:80
+	}
+}
+
+{$EDGE_STAGING_API_HOST:edge-staging-api.localhost} {
+	import internal_metrics_block
+	import internal_api_block
+	# TikTok for Developers site verification for the API host root.
+	# Exact path only; answered at the edge, never proxied to an API.
+	handle /tiktokOO5fAx8WJiOKdXCCGfeoAyvCEYvgKR6R.txt {
+		header Content-Type "text/plain; charset=utf-8"
+		respond "tiktok-developers-site-verification=OO5fAx8WJiOKdXCCGfeoAyvCEYvgKR6R" 200
+	}
+	# Platform API + webhooks (master plan §13 item 2: webhooks use api.
+	# unless a dedicated webhooks. host is decided later).
+	#
+	# Phase 9 (central-commerce, ruling D1): the tenant backend owns the
+	# external-store surface, so these paths route to staging-tenant-api:4000 instead
+	# of staging-saas-api:4100. Handle blocks are first-match-wins — these
+	# MUST stay above the catch-all handle.
+	@store_webhooks path /api/webhooks/stores /api/webhooks/stores/*
+	handle @store_webhooks {
+		reverse_proxy staging-tenant-api:4000
+	}
+
+	# Public install URL is api.<base>/store-install (no /api prefix) but
+	# the Nest route is /api/store-install (global prefix) — rewrite in
+	# the edge, keep main.ts untouched. {uri} carries the query string
+	# (shop/hmac/timestamp) through the rewrite.
+	@store_install path /store-install /store-install/*
+	handle @store_install {
+		rewrite * /api{uri}
+		reverse_proxy staging-tenant-api:4000
+	}
+
+	@store_bridge path /api/store-bridge /api/store-bridge/*
+	handle @store_bridge {
+		reverse_proxy staging-tenant-api:4000
+	}
+
+	# One-click store-connect OAuth callbacks (Boss D5/D18): Shopify
+	# redirects the merchant browser to .../shopify/callback, Woo POSTs
+	# the generated consumer keys to .../woocommerce/callback and sends
+	# the browser to .../woocommerce/return — all on the api host
+	# (PUBLIC_API_BASE_URL), all owned by the tenant backend, all
+	# public + signed-state authenticated. Without this handle they
+	# fall through to platform-api and 404 (Woo: "unable to send the
+	# consumer data"). Only the public callback/return paths route
+	# here; the authenticated authorize endpoints stay tenant-host only.
+	@store_oauth_callbacks path /api/stores/oauth/shopify/callback /api/stores/oauth/woocommerce/callback /api/stores/oauth/woocommerce/return
+	handle @store_oauth_callbacks {
+		reverse_proxy staging-tenant-api:4000
+	}
+
+	# Unified Inbox provider webhooks + channel OAuth callbacks (Round 2
+	# baseline fix): the console advertises these exact paths on THIS api
+	# host ({PUBLIC_API_BASE_URL}/api/webhooks/inbox/{meta,whatsapp,
+	# tiktok} and /api/inbox/oauth/{messenger,instagram,whatsapp,
+	# tiktok}/callback — inbox-channel-apps.ts), but no handle existed,
+	# so they fell through to the saas-api catch-all below and never
+	# reached the tenant backend that owns them. Baseline routes them to
+	# staging-tenant-api:4000 (today's Node intake — behaviour unchanged, just
+	# reachable). One handle PER PROVIDER on purpose: the staged canary
+	# (plan §3 Step 6) flips each webhook handle's upstream to
+	# go-api:4300 independently (Meta -> WhatsApp -> TikTok) and
+	# flips it back for rollback; every flip is a Caddy image rebuild +
+	# caddy service redeploy (this file is baked into the image).
+	# The OAuth callbacks STAY on tenant-api permanently (Node owns
+	# channel connection management; Go never serves them).
+	@inbox_webhook_meta path /api/webhooks/inbox/meta
+	handle @inbox_webhook_meta {
+		reverse_proxy staging-tenant-api:4000
+	}
+	@inbox_webhook_whatsapp path /api/webhooks/inbox/whatsapp
+	handle @inbox_webhook_whatsapp {
+		reverse_proxy staging-tenant-api:4000
+	}
+	@inbox_webhook_tiktok path /api/webhooks/inbox/tiktok
+	handle @inbox_webhook_tiktok {
+		reverse_proxy staging-tenant-api:4000
+	}
+	@inbox_oauth_callbacks path /api/inbox/oauth/messenger/callback /api/inbox/oauth/instagram/callback /api/inbox/oauth/whatsapp/callback /api/inbox/oauth/tiktok/callback
+	handle @inbox_oauth_callbacks {
+		reverse_proxy staging-tenant-api:4000
+	}
+
+	# Central auth (Phase 3): same-origin /api/better-auth/* goes to the
+	# auth service. Placed AFTER the store handlers above (they keep their
+	# precedence — none of them overlap /api/better-auth/*) and BEFORE the
+	# catch-all handle below (first-match-wins).
+	@better_auth path /api/better-auth /api/better-auth/*
+	handle @better_auth {
+		reverse_proxy staging-auth:4200
+	}
+
+	handle {
+		reverse_proxy staging-saas-api:4100
+	}
+}
+
+{$EDGE_STAGING_AUTH_HOST:edge-staging-auth.localhost} {
+	import internal_metrics_block
+	# Auth /internal/* (user CRUD, membership, impersonation issue) is
+	# service-to-service only — platform-api/tenant-api call staging-auth:4200
+	# directly. The catch-all below would otherwise proxy it publicly
+	# (launch-gap audit 2026-12-10). /health stays public for checks.
+	@auth_internal path /internal /internal/*
+	handle @auth_internal {
+		respond 404
+	}
+	handle {
+		reverse_proxy staging-auth:4200
+	}
+}
+
+{$EDGE_STAGING_TENANT_HOST:*.edge-staging-tenant.localhost} {
+	tls {
+		on_demand
+	}
+
+	route {
+		import internal_metrics_block
+		import internal_api_block
+		# Domain-verification probe (proxied Cloudflare): must answer on
+		# the tenant host itself, before redirect/auth handling.
+		@domain_probe path /.well-known/ecomate-domain-probe
+		handle @domain_probe {
+			rewrite * /api/internal/domain-probe
+			reverse_proxy staging-saas-api:4100
+		}
+
+		# Central auth (Phase 3): same-origin /api/better-auth/* goes to
+		# the auth service, BEFORE the catch-all /api/* below
+		# (first-match-wins). Host is forwarded unchanged;
+		# X-Forwarded-For is Caddy's default append.
+		@better_auth path /api/better-auth /api/better-auth/*
+		handle @better_auth {
+			reverse_proxy staging-auth:4200
+		}
+
+		# Storefront-owned revalidation route. This exact path MUST stay
+		# above the backend /api/* catch-all below (first-match-wins):
+		# the Next route handler lives in the storefront, so routing it
+		# to the backend 404s the Purge Cache storefront layer. The
+		# handler itself fails closed without REVALIDATION_SECRET and
+		# only invalidates tags scoped to the tenantId in the request.
+		@storefront_revalidate path /api/revalidate
+		handle @storefront_revalidate {
+			reverse_proxy staging-tenant-storefront:3000
+		}
+
+		# Unified Inbox Socket.IO: WebSocket upgrade + Engine.IO polling.
+		# flush_interval -1 disables proxy buffering so realtime frames
+		# are never held back; long-lived connections stay open.
+		# Round 2: this handle flips to go-api:4300 ONLY at the
+		# realtime canary stage (plan §3 Step 6.3, WS-only per Boss
+		# decision) — never mixed per tenant, rollback = flip back here.
+		# Do not flip it as part of the webhook stages.
+		@inbox_socket path /api/socket.io /api/socket.io/*
+		handle @inbox_socket {
+			reverse_proxy staging-tenant-api:4000 {
+				flush_interval -1
+			}
+		}
+
+		# Courier webhooks: one handle PER COURIER on purpose, so the
+		# Go-intake canary flips each courier's upstream independently
+		# (apps/inbox-intake/COURIER.md). DARK: all four still point at
+		# tenant-api (synchronous Node path, behaviour unchanged).
+		# Flip ONE handle to go-api:4300 per canary stage only after
+		# COURIER_WEBHOOK_GO_ENABLED + allowlist + the Node consumer
+		# are on; rollback = flip back here. Exact paths only; tenant
+		# resolution is Host-based, so these must stay in this tenant
+		# block above the /api/* catch-all (first-match-wins), and
+		# /api/* is never redirect-aliased, so alias/custom hosts work.
+		@courier_webhook_steadfast path /api/webhooks/courier/steadfast
+		handle @courier_webhook_steadfast {
+			reverse_proxy staging-tenant-api:4000
+		}
+		@courier_webhook_pathao path /api/webhooks/courier/pathao
+		handle @courier_webhook_pathao {
+			reverse_proxy staging-tenant-api:4000
+		}
+		@courier_webhook_redx path /api/webhooks/courier/redx
+		handle @courier_webhook_redx {
+			reverse_proxy staging-tenant-api:4000
+		}
+		@courier_webhook_carrybee path /api/webhooks/courier/carrybee
+		handle @courier_webhook_carrybee {
+			reverse_proxy staging-tenant-api:4000
+		}
+
+		# Realtime fanout SSE (DARK): exact path only, no live client
+		# until the admin switches EventSource and the backend mint
+		# (GET /api/orders/stream/token) is configured — it 503s while
+		# REALTIME_FANOUT_* are unset and the service runs 0 replicas,
+		# so this handle carries no traffic and flipping is env-only.
+		# flush_interval -1: never buffer SSE frames. The signed
+		# tenant+user token is verified by the fanout service itself;
+		# /internal/publish and /healthz get NO public route.
+		@realtime_stream path /api/realtime/stream
+		handle @realtime_stream {
+			uri strip_prefix /api/realtime
+			reverse_proxy staging-realtime-fanout:4100 {
+				flush_interval -1
+			}
+		}
+
+		# /api answers on main AND alias hosts (never redirected).
+		@api path /api/*
+		handle @api {
+			reverse_proxy staging-tenant-api:4000
+		}
+
+		# Page paths only from here: verified redirect aliases 308 to
+		# the main host (Location copied from the auth response);
+		# everything else continues to admin/POS/storefront routing.
+		forward_auth staging-saas-api:4100 {
+			uri /api/internal/domain-redirect
+			copy_headers Location
+			header_up X-Edge-Token {env.EDGE_STAGING_TLS_ASK_TOKEN}
+		}
+
+		# Tenant-admin PWA identity: dynamic per-tenant manifest/icons.
+		# These exact page paths stay AFTER forward_auth, so a redirect
+		# alias sends installation to the canonical main host first.
+		@admin_pwa_manifest path /admin/manifest.webmanifest
+		handle @admin_pwa_manifest {
+			rewrite * /api/system-settings/admin-pwa-manifest
+			reverse_proxy staging-tenant-api:4000
+		}
+		@admin_pwa_icon_192 path /admin/pwa-icon-192.png
+		handle @admin_pwa_icon_192 {
+			rewrite * /api/system-settings/admin-pwa-icon/192
+			reverse_proxy staging-tenant-api:4000
+		}
+		@admin_pwa_icon_512 path /admin/pwa-icon-512.png
+		handle @admin_pwa_icon_512 {
+			rewrite * /api/system-settings/admin-pwa-icon/512
+			reverse_proxy staging-tenant-api:4000
+		}
+		@admin_pwa_maskable path /admin/pwa-maskable-icon-512.png
+		handle @admin_pwa_maskable {
+			rewrite * /api/system-settings/admin-pwa-icon/maskable-512
+			reverse_proxy staging-tenant-api:4000
+		}
+		@admin_pwa_apple path /admin/apple-touch-icon.png
+		handle @admin_pwa_apple {
+			rewrite * /api/system-settings/admin-pwa-icon/apple-180
+			reverse_proxy staging-tenant-api:4000
+		}
+
+		# Storefront PWA identity (root scope; worker excludes admin/POS/API).
+		@storefront_pwa_manifest path /manifest.webmanifest
+		handle @storefront_pwa_manifest {
+			rewrite * /api/system-settings/storefront-pwa-manifest
+			reverse_proxy staging-tenant-api:4000
+		}
+		@storefront_pwa_icon_192 path /pwa-icon-192.png
+		handle @storefront_pwa_icon_192 {
+			rewrite * /api/system-settings/storefront-pwa-icon/192
+			reverse_proxy staging-tenant-api:4000
+		}
+		@storefront_pwa_icon_512 path /pwa-icon-512.png
+		handle @storefront_pwa_icon_512 {
+			rewrite * /api/system-settings/storefront-pwa-icon/512
+			reverse_proxy staging-tenant-api:4000
+		}
+		@storefront_pwa_maskable path /pwa-maskable-icon-512.png
+		handle @storefront_pwa_maskable {
+			rewrite * /api/system-settings/storefront-pwa-icon/maskable-512
+			reverse_proxy staging-tenant-api:4000
+		}
+		@storefront_pwa_apple path /apple-touch-icon.png
+		handle @storefront_pwa_apple {
+			rewrite * /api/system-settings/storefront-pwa-icon/apple-180
+			reverse_proxy staging-tenant-api:4000
+		}
+
+		# Caddy's path matcher does NOT match the bare path (/admin/*
+		# misses /admin) — list both, or bare /admin falls through to
+		# the storefront.
+		# POS PWA identity: separate installable app under /pos/ scope.
+		@pos_pwa_manifest path /pos/manifest.webmanifest
+		handle @pos_pwa_manifest {
+			rewrite * /api/system-settings/pos-pwa-manifest
+			reverse_proxy staging-tenant-api:4000
+		}
+		@pos_pwa_icon_192 path /pos/pwa-icon-192.png
+		handle @pos_pwa_icon_192 {
+			rewrite * /api/system-settings/pos-pwa-icon/192
+			reverse_proxy staging-tenant-api:4000
+		}
+		@pos_pwa_icon_512 path /pos/pwa-icon-512.png
+		handle @pos_pwa_icon_512 {
+			rewrite * /api/system-settings/pos-pwa-icon/512
+			reverse_proxy staging-tenant-api:4000
+		}
+		@pos_pwa_maskable path /pos/pwa-maskable-icon-512.png
+		handle @pos_pwa_maskable {
+			rewrite * /api/system-settings/pos-pwa-icon/maskable-512
+			reverse_proxy staging-tenant-api:4000
+		}
+		@pos_pwa_apple path /pos/apple-touch-icon.png
+		handle @pos_pwa_apple {
+			rewrite * /api/system-settings/pos-pwa-icon/apple-180
+			reverse_proxy staging-tenant-api:4000
+		}
+
+		@admin path /admin /admin/*
+		handle @admin {
+			reverse_proxy staging-tenant-admin:80
+		}
+
+		@pos path /pos /pos/*
+		handle @pos {
+			reverse_proxy staging-tenant-pos:80
+		}
+
+		handle {
+			reverse_proxy staging-tenant-storefront:3000
+		}
+	}
+}
+
 # --- HTTP: ACME + domain probe passthrough, redirect everything else ---
 :80 {
 	# Cloudflare Flexible reaches the origin over HTTP: the
 	# verification probe must answer here, not redirect to HTTPS.
+	@staging_domain_probe {
+		host {$EDGE_STAGING_TENANT_HOST:*.edge-staging-tenant.localhost}
+		path /.well-known/ecomate-domain-probe
+	}
+	handle @staging_domain_probe {
+		rewrite * /api/internal/domain-probe
+		reverse_proxy staging-saas-api:4100
+	}
+
 	@domain_probe path /.well-known/ecomate-domain-probe
 	handle @domain_probe {
 		rewrite * /api/internal/domain-probe

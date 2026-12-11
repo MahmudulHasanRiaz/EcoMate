@@ -38,6 +38,19 @@ networks:
     # Overlay (not bridge): Swarm stacks need overlay networking, and
     # bridge is node-local — it would break multi-node scaling.
     driver: overlay
+  # Shared edge overlay (production edge, Boss 2026-12-12): production
+  # Caddy is the SOLE owner of host 80/443 and also serves the staging
+  # hosts, reaching staging services over this network by their
+  # `staging-<service>` aliases (alias prefix = DEPLOYMENT_ENV, so
+  # production services are `production-<service>`). Postgres/Redis
+  # deliberately do NOT join — only Caddy upstream app services do.
+  # ONE-TIME SETUP before either stack redeploys with this compose:
+  # create the network once on the Swarm (Portainer -> Networks, or
+  # `docker network create --driver overlay --attachable ecomate-edge`).
+  # Both stacks fail to deploy while it is missing (fail closed).
+  ecomate-edge:
+    external: true
+    name: ecomate-edge
 
 volumes:
   postgres-data:
@@ -154,7 +167,10 @@ services:
     image: ghcr.io/${DOCKER_REGISTRY_OWNER:-mahmudulhasanriaz}/ecomate-saas-backend:${BACKEND_IMAGE_TAG:-latest}
     restart: unless-stopped
     networks:
-      - ecomate-network
+      ecomate-network:
+      ecomate-edge:
+        aliases:
+          - ${DEPLOYMENT_ENV:-staging}-tenant-api
     ports:
       # Loopback only (F1): public traffic enters via Caddy (service DNS
       # tenant-api:4000); a 0.0.0.0 publish bypassed Caddy and exposed
@@ -538,7 +554,10 @@ services:
     image: ghcr.io/${DOCKER_REGISTRY_OWNER:-mahmudulhasanriaz}/ecomate-saas-go-api:${INBOX_INTAKE_IMAGE_TAG:-latest}
     restart: unless-stopped
     networks:
-      - ecomate-network
+      ecomate-network:
+      ecomate-edge:
+        aliases:
+          - ${DEPLOYMENT_ENV:-staging}-go-api
     environment:
       PORT: 4300
       # Same construction as tenant-api: runtime connects as ecomate_app
@@ -636,7 +655,10 @@ services:
     image: ghcr.io/${DOCKER_REGISTRY_OWNER:-mahmudulhasanriaz}/ecomate-saas-realtime-fanout:${REALTIME_FANOUT_IMAGE_TAG:-latest}
     restart: unless-stopped
     networks:
-      - ecomate-network
+      ecomate-network:
+      ecomate-edge:
+        aliases:
+          - ${DEPLOYMENT_ENV:-staging}-realtime-fanout
     environment:
       PORT: 4100
       # Refuses to boot below 32 chars (fail closed, never open).
@@ -663,7 +685,10 @@ services:
     image: ghcr.io/${DOCKER_REGISTRY_OWNER:-mahmudulhasanriaz}/ecomate-saas-storefront:${STOREFRONT_IMAGE_TAG:-latest}
     restart: unless-stopped
     networks:
-      - ecomate-network
+      ecomate-network:
+      ecomate-edge:
+        aliases:
+          - ${DEPLOYMENT_ENV:-staging}-tenant-storefront
     ports:
       # Loopback only (F1): Caddy proxies tenant-storefront:3000 via
       # service DNS; direct 0.0.0.0 access let callers forge swu-ingest
@@ -718,7 +743,10 @@ services:
     image: ghcr.io/${DOCKER_REGISTRY_OWNER:-mahmudulhasanriaz}/ecomate-saas-admin:${ADMIN_IMAGE_TAG:-latest}
     restart: unless-stopped
     networks:
-      - ecomate-network
+      ecomate-network:
+      ecomate-edge:
+        aliases:
+          - ${DEPLOYMENT_ENV:-staging}-tenant-admin
     ports:
       # Loopback only (F1): Caddy proxies tenant-admin:80 via service DNS.
       - "127.0.0.1:${ADMIN_PORT:-8080}:80"
@@ -751,7 +779,10 @@ services:
     image: ghcr.io/${DOCKER_REGISTRY_OWNER:-mahmudulhasanriaz}/ecomate-saas-pos:${POS_IMAGE_TAG:-latest}
     restart: unless-stopped
     networks:
-      - ecomate-network
+      ecomate-network:
+      ecomate-edge:
+        aliases:
+          - ${DEPLOYMENT_ENV:-staging}-tenant-pos
     ports:
       # Loopback only (F1): Caddy proxies tenant-pos:80 via service DNS.
       - "127.0.0.1:${POS_PORT:-8081}:80"
@@ -783,7 +814,10 @@ services:
     image: ghcr.io/${DOCKER_REGISTRY_OWNER:-mahmudulhasanriaz}/ecomate-saas-platform-api:${PLATFORM_API_IMAGE_TAG:-latest}
     restart: unless-stopped
     networks:
-      - ecomate-network
+      ecomate-network:
+      ecomate-edge:
+        aliases:
+          - ${DEPLOYMENT_ENV:-staging}-saas-api
     volumes:
       - platform-exports-data:/app/data/tenant-exports
       - platform-media-data:/app/data/media
@@ -817,6 +851,14 @@ services:
       REDIS_URL: ${REDIS_URL:-redis://redis:6379}
       INTERNAL_SERVICE_SECRET: ${INTERNAL_SERVICE_SECRET:-}
       TLS_ASK_TOKEN: ${TLS_ASK_TOKEN:-}
+      # Production-edge TLS ask delegation: on production only, a
+      # staging tenant host (*.staging.faah.net) denied locally is
+      # asked to the staging saas-api over ecomate-edge, with the
+      # staging edge token Boss sets in the prod stack env. Empty
+      # token = no delegation (fail closed). Staging never delegates.
+      EDGE_STAGING_TLS_ASK_TOKEN: ${EDGE_STAGING_TLS_ASK_TOKEN:-}
+      EDGE_TLS_ASK_DELEGATE_URL: ${EDGE_TLS_ASK_DELEGATE_URL:-http://staging-saas-api:4100/api/internal/tls/allow}
+      EDGE_TLS_ASK_DELEGATE_SUFFIXES: ${EDGE_TLS_ASK_DELEGATE_SUFFIXES:-.staging.faah.net}
       # AES-256-GCM key for stored SMTP passwords + TOTP MFA secrets at
       # rest. REQUIRED (64 hex chars) — encryption fails closed without
       # it. Same key material as the backend's APP_ENCRYPTION_KEY.
@@ -989,7 +1031,10 @@ services:
     image: ghcr.io/${DOCKER_REGISTRY_OWNER:-mahmudulhasanriaz}/ecomate-saas-auth-service:${AUTH_SERVICE_IMAGE_TAG:-latest}
     restart: unless-stopped
     networks:
-      - ecomate-network
+      ecomate-network:
+      ecomate-edge:
+        aliases:
+          - ${DEPLOYMENT_ENV:-staging}-auth
     environment:
       NODE_ENV: production
       DEPLOYMENT_ENV: ${DEPLOYMENT_ENV:-staging}
@@ -1068,7 +1113,10 @@ services:
     image: ghcr.io/${DOCKER_REGISTRY_OWNER:-mahmudulhasanriaz}/ecomate-saas-platform-admin:${PLATFORM_ADMIN_IMAGE_TAG:-latest}
     restart: unless-stopped
     networks:
-      - ecomate-network
+      ecomate-network:
+      ecomate-edge:
+        aliases:
+          - ${DEPLOYMENT_ENV:-staging}-saas-console-admin
     depends_on:
       - saas-api
     healthcheck:
@@ -1091,7 +1139,10 @@ services:
     image: ghcr.io/${DOCKER_REGISTRY_OWNER:-mahmudulhasanriaz}/ecomate-saas-landing:${LANDING_IMAGE_TAG:-latest}
     restart: unless-stopped
     networks:
-      - ecomate-network
+      ecomate-network:
+      ecomate-edge:
+        aliases:
+          - ${DEPLOYMENT_ENV:-staging}-saas-landing
     environment:
       NODE_ENV: production
       PLATFORM_API_URL: ${PLATFORM_API_URL:-http://saas-api:4100/api}
@@ -1125,7 +1176,10 @@ services:
     image: ghcr.io/${DOCKER_REGISTRY_OWNER:-mahmudulhasanriaz}/ecomate-saas-caddy:${CADDY_IMAGE_TAG:-latest}
     restart: unless-stopped
     networks:
-      - ecomate-network
+      ecomate-network:
+      ecomate-edge:
+        aliases:
+          - ${DEPLOYMENT_ENV:-staging}-caddy
     ports:
       # Same-VPS second stack must override these (only one edge can
       # own 80/443); see docs/production-setup.md.
@@ -1154,6 +1208,21 @@ services:
       # Central auth service host (Phase 3; Caddyfile {$AUTH_HOST} block).
       # Staging: auth.staging.em.commercians.com.
       AUTH_HOST: ${AUTH_HOST:-auth.em.commercians.com}
+      # Production-edge staging hosts (Caddyfile staging blocks).
+      # ONLY the production stack sets these to the real staging
+      # hosts; defaults are *.localhost so the staging stack's own
+      # Caddy never duplicates its env-host site addresses and never
+      # asks ACME for them (Caddy internal TLS for .localhost).
+      EDGE_STAGING_LANDING_HOST: ${EDGE_STAGING_LANDING_HOST:-edge-staging-landing.localhost}
+      EDGE_STAGING_APEX_HOST: ${EDGE_STAGING_APEX_HOST:-edge-staging-apex.localhost}
+      EDGE_STAGING_ADMIN_HOST: ${EDGE_STAGING_ADMIN_HOST:-edge-staging-admin.localhost}
+      EDGE_STAGING_API_HOST: ${EDGE_STAGING_API_HOST:-edge-staging-api.localhost}
+      EDGE_STAGING_AUTH_HOST: ${EDGE_STAGING_AUTH_HOST:-edge-staging-auth.localhost}
+      EDGE_STAGING_TENANT_HOST: ${EDGE_STAGING_TENANT_HOST:-*.edge-staging-tenant.localhost}
+      # Staging edge token (staging TLS_ASK_TOKEN value), set ONLY in
+      # the production stack env by Boss: forward_auth for staging
+      # tenant page paths. Empty = staging tenant pages fail closed.
+      EDGE_STAGING_TLS_ASK_TOKEN: ${EDGE_STAGING_TLS_ASK_TOKEN:-}
     depends_on:
       - tenant-api
       - tenant-storefront
@@ -1169,6 +1238,9 @@ services:
       retries: 3
       start_period: 10s
     deploy:
+      # Staging sets CADDY_REPLICAS=0 once the production edge serves
+      # the staging hosts (rollback = replicas 1 + host ports back).
+      replicas: ${CADDY_REPLICAS:-1}
       resources:
         limits:
           cpus: '0.5'
@@ -1201,7 +1273,10 @@ services:
     image: nginx:stable-alpine
     restart: unless-stopped
     networks:
-      - ecomate-network
+      ecomate-network:
+      ecomate-edge:
+        aliases:
+          - ${DEPLOYMENT_ENV:-staging}-media
     volumes:
       - uploads-data:/srv/uploads:ro
       - downloads-data:/srv/downloads:ro
