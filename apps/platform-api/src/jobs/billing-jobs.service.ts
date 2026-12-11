@@ -899,7 +899,20 @@ export class BillingJobsService implements OnModuleInit, OnModuleDestroy {
         // the period has ended and usage is final). The lead is 3 days
         // for month-or-longer cycles, 1 day for short cycles (7-day).
         const pricing = parsePricingDocument(planVersion.pricing);
-        const metered = !!pricing.metering || (pricing.meters?.length ?? 0) > 0;
+        let metered = !!pricing.metering || (pricing.meters?.length ?? 0) > 0;
+        if (!metered) {
+          // Add-on-only metering is postpaid too: a fixed plan with a
+          // metered add-on must not go down the prepaid branch with no
+          // usage reading (engine would throw every tick).
+          const meteredAddOns = await this.prisma.subscriptionAddOn.count({
+            where: {
+              subscriptionId: subscription.id,
+              endedAt: null,
+              addOn: { metering: { not: null as never } },
+            },
+          });
+          metered = meteredAddOns > 0;
+        }
         const leadDays = renewalLeadDays(
           planVersion.interval,
           planVersion.intervalDays,

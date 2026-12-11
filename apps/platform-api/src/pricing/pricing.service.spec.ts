@@ -27,6 +27,9 @@ function makeService() {
     tenantPurchase: {
       findMany: jest.fn().mockResolvedValue([]),
     },
+    emailBalanceLedger: {
+      count: jest.fn().mockResolvedValue(0),
+    },
     tenantBlockingOverride: {
       findUnique: jest.fn(),
       upsert: jest.fn(),
@@ -279,7 +282,7 @@ describe('PricingService.fetchPeriodUsage', () => {
       new Date('2026-12-01T00:00:00.000Z'),
     );
 
-    expect(usage).toEqual({ orders_per_month: 42, products: 10 });
+    expect(usage).toEqual({ emails_sent: 0, orders_per_month: 42, products: 10 });
     const url = String((global.fetch as jest.Mock).mock.calls[0][0]);
     expect(url).toContain('tenantId=tenant-1');
     expect(url).toContain('slug=acme');
@@ -309,6 +312,7 @@ describe('PricingService.fetchPeriodUsage', () => {
     );
 
     expect(usage).toEqual({
+      emails_sent: 0,
       orders_per_month: 42,
       swu: 123.5,
       storage_gb_months: 2.75,

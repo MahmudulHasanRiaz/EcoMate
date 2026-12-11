@@ -337,6 +337,16 @@ export class PricingService {
         captured[key] = used;
       }
     }
+    // emails_sent: the platform ledger IS the counter (backend payload
+    // carries no email count). Count SEND rows in the same window so
+    // calendar/billing email meters bill from truth, never a guess.
+    captured.emails_sent = await this.prisma.emailBalanceLedger.count({
+      where: {
+        tenantId,
+        kind: 'SEND',
+        createdAt: { gte: from, lt: to },
+      },
+    });
     if (Object.keys(captured).length === 0) {
       throw new BadGatewayException(
         'Tenant usage payload did not include any known limit counter',
