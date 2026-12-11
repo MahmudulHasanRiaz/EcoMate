@@ -116,7 +116,7 @@ describe('response-time parity fixtures (JS semantics the SQL reproduces)', () =
 
 describe('fetchResponseTimeStats (SQL aggregate helper)', () => {
   function mockPrisma(rows: unknown[] = []) {
-    return { $queryRawUnsafe: jest.fn().mockResolvedValue(rows) };
+    return { $queryRaw: jest.fn().mockResolvedValue(rows) };
   }
 
   it('returns an empty map without querying for no conversations', async () => {
@@ -128,18 +128,17 @@ describe('fetchResponseTimeStats (SQL aggregate helper)', () => {
       NOW,
     );
     expect(result).toEqual(new Map());
-    expect(prisma.$queryRawUnsafe).not.toHaveBeenCalled();
+    expect(prisma.$queryRaw).not.toHaveBeenCalled();
   });
 
   it('runs ONE tenant-scoped query with the 2000 window and segment logic', async () => {
     const prisma = mockPrisma([]);
     await fetchResponseTimeStats(prisma as never, TENANT, ['c1', 'c2'], NOW);
-    expect(prisma.$queryRawUnsafe).toHaveBeenCalledTimes(1);
-    const [sql, ids, now, tenant] = prisma.$queryRawUnsafe.mock.calls[0];
-    expect(ids).toEqual(['c1', 'c2']);
-    expect(now).toBe(NOW);
-    expect(tenant).toBe(TENANT);
-    expect(sql).toContain('tenant_id = $3::uuid');
+    expect(prisma.$queryRaw).toHaveBeenCalledTimes(1);
+    const [query] = prisma.$queryRaw.mock.calls[0];
+    const sql = query.sql;
+    expect(query.values).toEqual(['c1', 'c2', TENANT, NOW]);
+    expect(sql).toContain('tenant_id = ?::uuid');
     expect(sql).toContain('LIMIT 2000');
     expect(sql).toContain('ORDER BY "createdAt" DESC, id DESC');
     expect(sql).toContain("COUNT(*) FILTER (WHERE direction = 'OUTBOUND')");

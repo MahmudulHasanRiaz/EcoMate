@@ -1,3 +1,4 @@
+import { Prisma } from '@prisma/client';
 import type { PrismaService } from '../prisma/prisma.service';
 
 /**
@@ -95,12 +96,12 @@ export async function fetchResponseTimeStats(
     slowestMs: number;
     pendingMs: string | number | null;
   };
-  const rows = await prisma.$queryRawUnsafe<ResponseTimeRow[]>(
-    `WITH recent AS (
+  const rows = await prisma.$queryRaw<ResponseTimeRow[]>(Prisma.sql`
+    WITH recent AS (
        SELECT "conversationId", direction, "createdAt", id
        FROM "InboxMessage"
-       WHERE "conversationId" = ANY($1::text[])
-         AND tenant_id = $3::uuid
+       WHERE "conversationId" IN (${Prisma.join(conversationIds)})
+         AND tenant_id = ${tenantId}::uuid
        ORDER BY "createdAt" DESC, id DESC
        LIMIT 2000
      ),
@@ -128,7 +129,7 @@ export async function fetchResponseTimeStats(
      ),
      pending AS (
        SELECT "conversationId",
-              ROUND(GREATEST(0, EXTRACT(EPOCH FROM (($2::timestamp AT TIME ZONE 'UTC') - (first_inbound AT TIME ZONE 'UTC'))) * 1000))::bigint AS pending_ms
+              ROUND(GREATEST(0, EXTRACT(EPOCH FROM ((${now}::timestamp AT TIME ZONE 'UTC') - (first_inbound AT TIME ZONE 'UTC'))) * 1000))::bigint AS pending_ms
        FROM segments
        WHERE first_inbound IS NOT NULL AND reply_at IS NULL
      )
@@ -140,11 +141,7 @@ export async function fetchResponseTimeStats(
             p.pending_ms AS "pendingMs"
      FROM latencies l
      LEFT JOIN pending p ON p."conversationId" = l."conversationId"
-     GROUP BY l."conversationId", p.pending_ms`,
-    conversationIds,
-    now,
-    tenantId,
-  );
+     GROUP BY l."conversationId", p.pending_ms`);
   for (const row of rows ?? []) {
     result.set(row.conversationId, {
       count: row.count,
