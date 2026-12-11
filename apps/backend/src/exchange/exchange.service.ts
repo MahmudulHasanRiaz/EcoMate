@@ -500,8 +500,8 @@ export class ExchangeService {
         // the same paid taka can never be credited twice. Payment writes
         // take the same row lock (payments.service), so the recorded-paid
         // re-read below is stable too.
-        if (typeof (tx as any)?.$queryRawUnsafe === 'function') {
-          await (tx as any).$queryRawUnsafe(
+        if (typeof tx.$queryRawUnsafe === 'function') {
+          await tx.$queryRawUnsafe(
             'SELECT id FROM "Order" WHERE id = $1 FOR UPDATE',
             original.id,
           );

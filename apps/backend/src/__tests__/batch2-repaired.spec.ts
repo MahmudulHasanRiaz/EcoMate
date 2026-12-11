@@ -695,18 +695,20 @@ describe('CourierWebhookController redx (real instance)', () => {
     };
   }
 
-  it('missing REDX_WEBHOOK_SECRET — ACCEPTS with a recorded warning, never silently (Task 4)', async () => {
+  it('missing REDX_WEBHOOK_SECRET — 401 fail-closed, handler never runs (Task 4)', async () => {
     delete process.env['REDX_WEBHOOK_SECRET'];
-    const result = await controller.redx(
-      testBody,
-      mockReq({ 'x-redx-signature': computeSig(testBody, testSecret) }),
-    );
-    expect(result).toEqual({ success: true });
-    expect(handleRedxMock).toHaveBeenCalledTimes(1);
+    await expect(
+      controller.redx(
+        testBody,
+        mockReq({ 'x-redx-signature': computeSig(testBody, testSecret) }),
+      ),
+    ).rejects.toThrow(UnauthorizedException);
+    expect(handleRedxMock).not.toHaveBeenCalled();
     expect(mockAttemptSvc.completeAttempt).toHaveBeenCalledWith(
       expect.anything(),
       expect.objectContaining({
-        outcome: 'SUCCESS',
+        outcome: 'AUTH_FAILED',
+        responseStatus: 401,
         authResult: expect.stringMatching(/not configured/i),
       }),
     );
@@ -745,20 +747,20 @@ describe('CourierWebhookController redx (real instance)', () => {
     expect(result).toEqual({ success: true });
   });
 
-  it('invalid sig throws UnauthorizedException; missing secret ACCEPTS with warning (Task 4: never silent)', async () => {
+  it('invalid sig throws UnauthorizedException; missing secret also 401 fail-closed (Task 4)', async () => {
     process.env['REDX_WEBHOOK_SECRET'] = testSecret;
     const err1 = await controller
       .redx(testBody, mockReq({ 'x-redx-signature': 'aa'.repeat(32) }))
       .catch((e: any) => e);
     delete process.env['REDX_WEBHOOK_SECRET'];
-    const accepted = await controller.redx(
-      testBody,
-      mockReq({ 'x-redx-signature': computeSig(testBody, testSecret) }),
-    );
+    const err2 = await controller
+      .redx(testBody, mockReq({ 'x-redx-signature': computeSig(testBody, testSecret) }))
+      .catch((e: any) => e);
 
     expect(err1).toBeInstanceOf(UnauthorizedException);
     expect(err1.message).toBe('Invalid webhook signature');
-    expect(accepted).toEqual({ success: true });
+    expect(err2).toBeInstanceOf(UnauthorizedException);
+    expect(handleRedxMock).not.toHaveBeenCalled();
   });
 });
 

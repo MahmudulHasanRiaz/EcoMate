@@ -599,7 +599,7 @@ export class TenantsService {
     tenant: { id: string; planVersionId?: string | null },
     subscription: any,
   ): Promise<void> {
-    if (typeof tx?.$queryRawUnsafe === 'function') {
+    if (tx && typeof tx.$queryRawUnsafe === 'function') {
       if (subscription) {
         await tx.$queryRawUnsafe(
           'SELECT id FROM "Subscription" WHERE id = $1 FOR UPDATE',

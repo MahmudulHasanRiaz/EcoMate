@@ -16,7 +16,7 @@ import type { FastifyRequest } from 'fastify';
  * - bad sig → 401, handler never runs
  * - dup Idempotency-Key → 2xx, handler runs exactly once
  * - malformed → 4xx (400), unknown order → 404
- * - no token configured → ACCEPT + warning recorded (never silent)
+ * - no token configured → 401 fail-closed, handler never runs, AUTH_FAILED recorded
  * - token present + fail → 401, never fallback-accept
  */
 describe('CourierWebhookController — Task 4 discipline', () => {
@@ -196,14 +196,15 @@ describe('CourierWebhookController — Task 4 discipline', () => {
       );
     });
 
-    it('no token configured → ACCEPT + warning recorded (never silent)', async () => {
+    it('no token configured → 401 fail-closed, handler never runs', async () => {
       prisma.courierCredentials.findFirst.mockResolvedValue(null);
-      const result = await controller.steadfast(body, makeReq('steadfast', {}, { rawBody }));
-      expect(result).toEqual({ status: 'success', message: 'ok' });
-      expect(webhookSvc.handleSteadfast).toHaveBeenCalled();
+      await expect(
+        controller.steadfast(body, makeReq('steadfast', {}, { rawBody })),
+      ).rejects.toThrow(UnauthorizedException);
+      expect(webhookSvc.handleSteadfast).not.toHaveBeenCalled();
       expect(attemptSvc.completeAttempt).toHaveBeenCalledWith(
         expect.anything(),
-        expect.objectContaining({ outcome: 'SUCCESS', authResult: expect.stringMatching(/not configured/i) }),
+        expect.objectContaining({ outcome: 'AUTH_FAILED', responseStatus: 401, authResult: expect.stringMatching(/not configured/i) }),
       );
     });
   });
@@ -247,13 +248,15 @@ describe('CourierWebhookController — Task 4 discipline', () => {
       ).rejects.toMatchObject({ status: 404 });
     });
 
-    it('no secret configured → ACCEPT + warning recorded', async () => {
+    it('no secret configured → 401 fail-closed, handler never runs', async () => {
       prisma.courierCredentials.findFirst.mockResolvedValue({ webhookSecret: null });
-      const result = await controller.pathao(body, makeReq('pathao', {}), makeRes());
-      expect(result).toEqual({ status: 'success', message: 'ok' });
+      await expect(
+        controller.pathao(body, makeReq('pathao', {}), makeRes()),
+      ).rejects.toThrow(UnauthorizedException);
+      expect(webhookSvc.handlePathao).not.toHaveBeenCalled();
       expect(attemptSvc.completeAttempt).toHaveBeenCalledWith(
         expect.anything(),
-        expect.objectContaining({ outcome: 'SUCCESS', authResult: expect.stringMatching(/not configured/i) }),
+        expect.objectContaining({ outcome: 'AUTH_FAILED', responseStatus: 401, authResult: expect.stringMatching(/not configured/i) }),
       );
     });
   });
@@ -323,13 +326,15 @@ describe('CourierWebhookController — Task 4 discipline', () => {
       ).rejects.toMatchObject({ status: 404 });
     });
 
-    it('no secret anywhere → ACCEPT + warning recorded', async () => {
+    it('no secret anywhere → 401 fail-closed, handler never runs', async () => {
       prisma.courierCredentials.findFirst.mockResolvedValue(null);
-      const result = await controller.redx(body, makeReq('redx', {}, { rawBody }));
-      expect(result).toEqual({ status: 'success', message: 'ok' });
+      await expect(
+        controller.redx(body, makeReq('redx', {}, { rawBody })),
+      ).rejects.toThrow(UnauthorizedException);
+      expect(webhookSvc.handleRedx).not.toHaveBeenCalled();
       expect(attemptSvc.completeAttempt).toHaveBeenCalledWith(
         expect.anything(),
-        expect.objectContaining({ outcome: 'SUCCESS', authResult: expect.stringMatching(/not configured/i) }),
+        expect.objectContaining({ outcome: 'AUTH_FAILED', responseStatus: 401, authResult: expect.stringMatching(/not configured/i) }),
       );
     });
   });
@@ -402,13 +407,15 @@ describe('CourierWebhookController — Task 4 discipline', () => {
       ).rejects.toMatchObject({ status: 404 });
     });
 
-    it('no secret configured → ACCEPT + warning recorded', async () => {
+    it('no secret configured → 401 fail-closed, handler never runs', async () => {
       prisma.courierCredentials.findFirst.mockResolvedValue({ webhookSecret: null });
-      const result = await controller.carrybee(body, makeReq('carrybee', {}), makeRes());
-      expect(result).toEqual({ status: 'success', message: 'ok' });
+      await expect(
+        controller.carrybee(body, makeReq('carrybee', {}), makeRes()),
+      ).rejects.toThrow(UnauthorizedException);
+      expect(webhookSvc.handleCarrybee).not.toHaveBeenCalled();
       expect(attemptSvc.completeAttempt).toHaveBeenCalledWith(
         expect.anything(),
-        expect.objectContaining({ outcome: 'SUCCESS', authResult: expect.stringMatching(/not configured/i) }),
+        expect.objectContaining({ outcome: 'AUTH_FAILED', responseStatus: 401, authResult: expect.stringMatching(/not configured/i) }),
       );
     });
   });

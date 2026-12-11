@@ -223,8 +223,8 @@ export class BillingService {
       //   applied = min(proof, due)   -> the payment row
       //   excess  = proof - applied   -> open credit, exactly once
       // so applied + excess always equals the money actually received.
-      if (typeof (tx as any)?.$queryRawUnsafe === 'function') {
-        await (tx as any).$queryRawUnsafe(
+      if (typeof tx.$queryRawUnsafe === 'function') {
+        await tx.$queryRawUnsafe(
           'SELECT id FROM "Invoice" WHERE id = $1 FOR UPDATE',
           proof.invoiceId,
         );

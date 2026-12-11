@@ -21,7 +21,11 @@ function controllerWith(overrides: any = {}) {
       findFirst: jest.fn().mockResolvedValue({ id: 'gw-1' }),
       update: jest.fn().mockResolvedValue({}),
     },
-    paymentOption: { findMany: jest.fn().mockResolvedValue([]) },
+    paymentOption: {
+      findMany: jest.fn().mockResolvedValue([]),
+      // Tenant-scoped PaymentOption: upsertGateway ensures the tenant row.
+      upsert: jest.fn().mockResolvedValue({}),
+    },
     ...overrides,
   };
   return { controller: new GatewayConfigController(prisma), prisma };
