@@ -21,7 +21,7 @@ export class MarketingCaptureController {
     @Body() dto: CaptureSessionDto,
     @Req() req: any,
   ) {
-    const ip = clientIpFromRequest(req) || null;
+    const ip = clientIpFromRequest(req) || undefined;
     return this.attribution.captureSession(dto, ip);
   }
 }

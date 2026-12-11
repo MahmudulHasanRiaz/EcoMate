@@ -53,7 +53,7 @@ CROSS JOIN (
     UNION SELECT tenant_id FROM "Order"
     UNION SELECT tenant_id FROM "SystemSetting"
     UNION SELECT tenant_id FROM "Warehouse"
-    UNION SELECT tenant_id FROM "UserProfile"
+    UNION SELECT tenant_id FROM "User"
 ) t
 WHERE g."tenant_id" IS NULL
   AND NOT EXISTS (

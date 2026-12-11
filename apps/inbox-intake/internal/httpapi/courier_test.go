@@ -305,8 +305,10 @@ func TestCourierFailClosedOnStoreErrors(t *testing.T) {
 		t.Fatalf("secrets error = %d, want 503", rec.Code)
 	}
 	st.secretsErr = nil
+	st.secrets[courier.Pathao] = courier.Secrets{LegacyWebhookSecret: strPtr("pa-secret")}
 	st.insertErr = errors.New("db down")
-	if rec := courierReq(t, srv, "pathao", "", body, nil); rec.Code != 503 {
+	if rec := courierReq(t, srv, "pathao", "", body,
+		map[string]string{"X-PATHAO-Signature": "pa-secret"}); rec.Code != 503 {
 		t.Fatalf("insert error = %d, want 503 (no ack without ledger)", rec.Code)
 	}
 	if len(st.events) != 0 {
@@ -451,8 +453,10 @@ func TestCourierDuplicateStorm(t *testing.T) {
 }
 
 func TestCourierSuccessBodyShape(t *testing.T) {
-	srv, _, _ := courierTestServer(t)
-	rec := courierReq(t, srv, "pathao", "", []byte(`{"event":"webhook_integration"}`), nil)
+	srv, st, _ := courierTestServer(t)
+	st.secrets[courier.Pathao] = courier.Secrets{LegacyWebhookSecret: strPtr("pa-secret")}
+	rec := courierReq(t, srv, "pathao", "", []byte(`{"event":"webhook_integration"}`),
+		map[string]string{"X-PATHAO-Signature": "pa-secret"})
 	var decoded map[string]any
 	if err := json.Unmarshal(rec.Body.Bytes(), &decoded); err != nil {
 		t.Fatal(err)
