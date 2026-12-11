@@ -16,12 +16,29 @@ function makeController(allowed = true) {
 describe('TlsAskController', () => {
   const originalAsk = process.env.TLS_ASK_TOKEN;
   const originalSecret = process.env.INTERNAL_SERVICE_SECRET;
+  const originalEnv = process.env.DEPLOYMENT_ENV;
+  const originalDelegateUrl = process.env.EDGE_TLS_ASK_DELEGATE_URL;
+  const originalDelegateSuffixes = process.env.EDGE_TLS_ASK_DELEGATE_SUFFIXES;
+  const originalStagingToken = process.env.EDGE_STAGING_TLS_ASK_TOKEN;
 
   afterEach(() => {
     if (originalAsk === undefined) delete process.env.TLS_ASK_TOKEN;
     else process.env.TLS_ASK_TOKEN = originalAsk;
     if (originalSecret === undefined) delete process.env.INTERNAL_SERVICE_SECRET;
     else process.env.INTERNAL_SERVICE_SECRET = originalSecret;
+    if (originalEnv === undefined) delete process.env.DEPLOYMENT_ENV;
+    else process.env.DEPLOYMENT_ENV = originalEnv;
+    if (originalDelegateUrl === undefined)
+      delete process.env.EDGE_TLS_ASK_DELEGATE_URL;
+    else process.env.EDGE_TLS_ASK_DELEGATE_URL = originalDelegateUrl;
+    if (originalDelegateSuffixes === undefined)
+      delete process.env.EDGE_TLS_ASK_DELEGATE_SUFFIXES;
+    else
+      process.env.EDGE_TLS_ASK_DELEGATE_SUFFIXES = originalDelegateSuffixes;
+    if (originalStagingToken === undefined)
+      delete process.env.EDGE_STAGING_TLS_ASK_TOKEN;
+    else process.env.EDGE_STAGING_TLS_ASK_TOKEN = originalStagingToken;
+    jest.restoreAllMocks();
   });
 
   it('allows a known tenant host with the ask token', async () => {
@@ -64,6 +81,61 @@ describe('TlsAskController', () => {
     await expect(
       controller.allow('shop.example.com', 'anything'),
     ).rejects.toBeInstanceOf(ServiceUnavailableException);
+  });
+
+  it('delegates staging tenant hosts to staging on production only', async () => {
+    process.env.TLS_ASK_TOKEN = 'ask-secret';
+    process.env.DEPLOYMENT_ENV = 'production';
+    process.env.EDGE_TLS_ASK_DELEGATE_URL =
+      'http://staging-saas-api:4100/api/internal/tls/allow';
+    process.env.EDGE_TLS_ASK_DELEGATE_SUFFIXES = '.staging.faah.net';
+    process.env.EDGE_STAGING_TLS_ASK_TOKEN = 'staging-token';
+    const fetchMock = jest
+      .spyOn(global, 'fetch')
+      .mockResolvedValue({ ok: true } as Response);
+    const { controller } = makeController(false);
+
+    await expect(
+      controller.allow('Features-Test-Store.staging.faah.net', 'ask-secret'),
+    ).resolves.toEqual({
+      allow: true,
+      domain: 'features-test-store.staging.faah.net',
+    });
+    const asked = new URL(String(fetchMock.mock.calls[0][0]));
+    expect(asked.hostname).toBe('staging-saas-api');
+    expect(asked.searchParams.get('domain')).toBe(
+      'features-test-store.staging.faah.net',
+    );
+    expect(asked.searchParams.get('token')).toBe('staging-token');
+  });
+
+  it('never delegates on staging, for other suffixes, or on delegate error', async () => {
+    process.env.TLS_ASK_TOKEN = 'ask-secret';
+    process.env.EDGE_TLS_ASK_DELEGATE_URL =
+      'http://staging-saas-api:4100/api/internal/tls/allow';
+    process.env.EDGE_TLS_ASK_DELEGATE_SUFFIXES = '.staging.faah.net';
+    process.env.EDGE_STAGING_TLS_ASK_TOKEN = 'staging-token';
+    const fetchMock = jest
+      .spyOn(global, 'fetch')
+      .mockRejectedValue(new Error('down'));
+    const { controller } = makeController(false);
+
+    process.env.DEPLOYMENT_ENV = 'staging';
+    await expect(
+      controller.allow('shop.staging.faah.net', 'ask-secret'),
+    ).rejects.toBeInstanceOf(NotFoundException);
+    expect(fetchMock).not.toHaveBeenCalled();
+
+    process.env.DEPLOYMENT_ENV = 'production';
+    await expect(
+      controller.allow('shop.example.com', 'ask-secret'),
+    ).rejects.toBeInstanceOf(NotFoundException);
+    expect(fetchMock).not.toHaveBeenCalled();
+
+    await expect(
+      controller.allow('shop.staging.faah.net', 'ask-secret'),
+    ).rejects.toBeInstanceOf(NotFoundException);
+    expect(fetchMock).toHaveBeenCalledTimes(1);
   });
 
   it('denies unknown hosts with 404 (Caddy refuses the certificate)', async () => {
