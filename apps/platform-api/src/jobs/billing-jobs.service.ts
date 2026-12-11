@@ -255,9 +255,10 @@ export class BillingJobsService implements OnModuleInit, OnModuleDestroy {
   }
 
   private intervalLabel(
-    interval: 'MONTHLY' | 'YEARLY' | 'CUSTOM',
+    interval: 'MONTHLY' | 'YEARLY' | 'CUSTOM' | 'ONE_TIME',
     intervalDays?: number | null,
   ): string {
+    if (interval === 'ONE_TIME') return 'one-time';
     if (interval === 'YEARLY') return 'yearly';
     if (interval === 'CUSTOM') return `${intervalDays ?? 30}-day`;
     return 'monthly';

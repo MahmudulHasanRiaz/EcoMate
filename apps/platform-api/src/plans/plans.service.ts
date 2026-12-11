@@ -220,7 +220,8 @@ export class PlansService {
     previous?: {
       price: unknown;
       currency: string;
-      interval: 'MONTHLY' | 'YEARLY' | 'CUSTOM';
+      // BillingInterval incl. ONE_TIME (add-on-only; normalised below).
+      interval: 'MONTHLY' | 'YEARLY' | 'CUSTOM' | 'ONE_TIME';
       intervalDays: number | null;
       pricing: unknown;
     } | null;
@@ -233,8 +234,13 @@ export class PlansService {
   } {
     const currency =
       input.dtoCurrency ?? input.previous?.currency ?? 'BDT';
+    // Plan versions never carry ONE_TIME: inheriting it from a previous
+    // version (manual DB edit only) normalises to MONTHLY.
     const fallbackInterval =
-      input.dtoInterval ?? input.previous?.interval ?? 'MONTHLY';
+      input.dtoInterval ??
+      (input.previous && input.previous.interval !== 'ONE_TIME'
+        ? input.previous.interval
+        : 'MONTHLY');
     const fallbackIntervalDays =
       input.dtoIntervalDays ?? input.previous?.intervalDays ?? undefined;
 

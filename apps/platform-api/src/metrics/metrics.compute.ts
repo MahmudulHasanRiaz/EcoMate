@@ -81,7 +81,8 @@ function toCents(price: unknown): number {
 /**
  * Monthly equivalent of a plan price, in cents.
  *
- * MONTHLY keeps the price, YEARLY is divided by twelve and a custom interval
+ * MONTHLY keeps the price, YEARLY is divided by twelve, ONE_TIME is not
+ * recurring (0 monthly equivalent) and a custom interval
  * is normalised to 30 days. A custom interval without a day count falls back
  * to the monthly value rather than inventing a rate.
  */
@@ -94,6 +95,8 @@ export function monthlyEquivalentCents(
   if (cents === 0) return 0;
 
   switch (interval) {
+    case 'ONE_TIME':
+      return 0;
     case 'YEARLY':
       return Math.round(cents / 12);
     case 'CUSTOM': {

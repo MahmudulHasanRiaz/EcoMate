@@ -143,6 +143,9 @@ export function planLabel(version?: {
 } | null): string {
   if (!version) return 'No plan';
   const interval =
-    version.interval.charAt(0) + version.interval.slice(1).toLowerCase();
+    version.interval === 'ONE_TIME'
+      ? 'One-time'
+      : version.interval.charAt(0) +
+        version.interval.slice(1).toLowerCase();
   return `v${version.version} · ${interval}`;
 }

@@ -133,9 +133,13 @@ export class CeilingService {
       period: { start: periodStart, end: periodEnd },
       planName: subscription.planVersion.plan.name,
       intervalLabel:
-        subscription.planVersion.interval === 'YEARLY'
-          ? 'yearly'
-          : 'monthly',
+        subscription.planVersion.interval === 'ONE_TIME'
+          ? 'one-time'
+          : subscription.planVersion.interval === 'YEARLY'
+            ? 'yearly'
+            : subscription.planVersion.interval === 'CUSTOM'
+              ? `${subscription.planVersion.intervalDays ?? 30}-day`
+              : 'monthly',
       periodLabel: `${formatDhakaDate(periodStart)} to ${formatDhakaDate(periodEnd)}`,
     });
     const accrued = computed.total;

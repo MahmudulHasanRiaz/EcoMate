@@ -1,6 +1,11 @@
 import { addInterval, wholeDaysBetween } from './billing-dates';
 
 describe('addInterval', () => {
+  it('ONE_TIME has no recurring period (end = start)', () => {
+    const start = new Date('2026-11-16T10:00:00.000Z');
+    expect(addInterval(start, 'ONE_TIME', null)).toEqual(start);
+  });
+
   it('adds one calendar month', () => {
     expect(
       addInterval(new Date('2026-11-16T10:00:00.000Z'), 'MONTHLY', null),

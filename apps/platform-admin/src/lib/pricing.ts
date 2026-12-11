@@ -72,6 +72,7 @@ function cycleSuffix(
   interval?: string | null,
   intervalDays?: number | null,
 ): string {
+  if (interval === 'ONE_TIME') return ' one-time';
   if (billingCycle === 'YEARLY' || interval === 'YEARLY') return '/yr';
   if (billingCycle === 'WEEKLY_7D') return '/7d';
   if (interval === 'CUSTOM') return `/${intervalDays ?? 30}d`;

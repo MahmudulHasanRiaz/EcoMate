@@ -901,7 +901,9 @@ export function billingCycleToInterval(cycle: BillingCycle): {
 
 /** Map the PlanVersion interval columns back to a billing cycle. */
 export function intervalToBillingCycle(
-  interval: 'MONTHLY' | 'YEARLY' | 'CUSTOM',
+  // ONE_TIME is add-on-only; a plan version carrying it (manual DB edit)
+  // falls back to MONTHLY below rather than inventing a billing cycle.
+  interval: 'MONTHLY' | 'YEARLY' | 'CUSTOM' | 'ONE_TIME',
   intervalDays?: number | null,
 ): BillingCycle {
   if (interval === 'YEARLY') return 'YEARLY';
@@ -915,9 +917,10 @@ export function intervalToBillingCycle(
  * days by definition); CUSTOM derives from intervalDays.
  */
 export function renewalLeadDays(
-  interval: 'MONTHLY' | 'YEARLY' | 'CUSTOM',
+  interval: 'MONTHLY' | 'YEARLY' | 'CUSTOM' | 'ONE_TIME',
   intervalDays?: number | null,
 ): number {
+  if (interval === 'ONE_TIME') return 0; // never renews
   if (interval !== 'CUSTOM') return 3;
   return (intervalDays ?? 30) >= 28 ? 3 : 1;
 }
@@ -935,7 +938,7 @@ export function buildPricingDocument(
   fallback: {
     price: number;
     currency: string;
-    interval: 'MONTHLY' | 'YEARLY' | 'CUSTOM';
+    interval: 'MONTHLY' | 'YEARLY' | 'CUSTOM' | 'ONE_TIME';
     intervalDays?: number | null;
   },
 ): PricingDocument {

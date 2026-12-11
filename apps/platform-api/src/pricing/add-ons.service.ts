@@ -89,7 +89,7 @@ export class AddOnsService {
         description: dto.description,
         price: dto.price,
         currency: dto.currency ?? 'BDT',
-        interval: (dto.interval ?? 'MONTHLY') as never,
+        interval: dto.interval ?? 'MONTHLY',
         intervalDays: dto.interval === 'CUSTOM' ? (dto.intervalDays ?? 30) : null,
         features: dto.features ?? [],
         limits: (dto.limits ?? {}) as any,
@@ -381,7 +381,7 @@ export class AddOnsService {
       | undefined;
     try {
     const price = Number(addOn.price);
-    const oneTime = (addOn.interval as string) === 'ONE_TIME';
+    const oneTime = addOn.interval === 'ONE_TIME';
     if (
       price > 0 &&
       subscription.status !== 'TRIAL' &&
@@ -399,9 +399,9 @@ export class AddOnsService {
       // YEARLY/CUSTOM prorate over the add-on's own period, not the
       // plan period. MONTHLY keeps the plan-period proration.
       const ownPeriodDays =
-        (addOn.interval as string) === 'YEARLY'
+        addOn.interval === 'YEARLY'
           ? 365
-          : (addOn.interval as string) === 'CUSTOM'
+          : addOn.interval === 'CUSTOM'
             ? Math.max(1, addOn.intervalDays ?? 30)
             : totalDays;
       const prorated = oneTime
@@ -827,7 +827,7 @@ export class AddOnsService {
           dto.description ?? `Converted from the ${feature.name} plan feature`,
         price: dto.price,
         currency: 'BDT',
-        interval: (dto.interval ?? 'MONTHLY') as never,
+        interval: dto.interval ?? 'MONTHLY',
         intervalDays:
           dto.interval === 'CUSTOM' ? (dto.intervalDays ?? 30) : null,
         features: [dto.featureKey],
@@ -875,7 +875,9 @@ export class AddOnsService {
         {
           price: Number(latest.price),
           currency: latest.currency,
-          interval: latest.interval,
+          // Plan versions never carry ONE_TIME (add-on-only interval).
+          interval:
+            latest.interval === 'ONE_TIME' ? 'MONTHLY' : latest.interval,
           intervalDays: latest.intervalDays ?? undefined,
           trialDays: latest.trialDays,
           features,

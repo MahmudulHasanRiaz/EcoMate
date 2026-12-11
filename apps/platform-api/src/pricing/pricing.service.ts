@@ -160,12 +160,9 @@ export class PricingService {
           metering,
           features: row.addOn.features ?? [],
           period:
-            (row.addOn.interval as string) === 'CUSTOM'
+            row.addOn.interval === 'CUSTOM'
               ? ('CUSTOM_DAYS' as const)
-              : ((row.addOn.interval as string) as
-                  | 'MONTHLY'
-                  | 'YEARLY'
-                  | 'ONE_TIME'),
+              : row.addOn.interval,
           periodDays: row.addOn.intervalDays ?? undefined,
           // Package already includes every granted feature: the
           // engine charges 0 (no double charge for bundled features).
@@ -236,11 +233,13 @@ export class PricingService {
       period: { start: now, end: periodEnd },
       planName: version.plan.name,
       intervalLabel:
-        version.interval === 'YEARLY'
-          ? 'yearly'
-          : version.interval === 'CUSTOM'
-            ? `${version.intervalDays ?? 30}-day`
-            : 'monthly',
+        version.interval === 'ONE_TIME'
+          ? 'one-time'
+          : version.interval === 'YEARLY'
+            ? 'yearly'
+            : version.interval === 'CUSTOM'
+              ? `${version.intervalDays ?? 30}-day`
+              : 'monthly',
       periodLabel: `${formatDhakaDate(now)} to ${formatDhakaDate(periodEnd)}`,
     });
 

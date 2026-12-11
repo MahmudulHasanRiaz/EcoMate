@@ -304,12 +304,14 @@ export interface PricingTrace {
   includedUnitsRollover: false;
 }
 
+export type BillingInterval = 'MONTHLY' | 'YEARLY' | 'CUSTOM' | 'ONE_TIME';
+
 export interface PlanVersion {
   id: string;
   version: number;
   price: string | number;
   currency: string;
-  interval: string;
+  interval: BillingInterval;
   intervalDays?: number | null;
   effectiveFrom?: string;
   trialDays: number;
@@ -1443,7 +1445,7 @@ export interface AddOn {
   description?: string | null;
   price: string | number;
   currency: string;
-  interval: string;
+  interval: BillingInterval;
   intervalDays?: number | null;
   features: string[];
   limits: Record<string, unknown>;

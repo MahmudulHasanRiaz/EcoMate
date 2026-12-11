@@ -1,13 +1,22 @@
 /**
  * Pure billing-date helpers. MONTHLY/YEARLY use calendar months (Jan 31 +
- * 1 month = Feb 28, not Mar 3); CUSTOM uses intervalDays.
+ * 1 month = Feb 28, not Mar 3); CUSTOM uses intervalDays. ONE_TIME is an
+ * add-on interval (plan versions never use it): it has no recurring
+ * period, so the period end is the start itself.
  */
+
+export type BillingIntervalValue =
+  | 'MONTHLY'
+  | 'YEARLY'
+  | 'CUSTOM'
+  | 'ONE_TIME';
 
 export function addInterval(
   start: Date,
-  interval: 'MONTHLY' | 'YEARLY' | 'CUSTOM',
+  interval: BillingIntervalValue,
   intervalDays?: number | null,
 ): Date {
+  if (interval === 'ONE_TIME') return new Date(start.getTime());
   if (interval === 'CUSTOM') {
     const days = Math.max(1, intervalDays ?? 30);
     return new Date(start.getTime() + days * 86_400_000);
