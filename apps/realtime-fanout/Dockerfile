@@ -8,7 +8,7 @@
 #   docker build -f apps/realtime-fanout/Dockerfile .
 # apps/realtime-fanout/Dockerfile.dockerignore keeps the root context
 # limited to this app (there is no root .dockerignore).
-FROM golang:1.27.4-alpine AS builder
+FROM golang:1.27.5-alpine AS builder
 WORKDIR /src
 COPY apps/realtime-fanout/go.mod ./
 COPY apps/realtime-fanout/*.go ./

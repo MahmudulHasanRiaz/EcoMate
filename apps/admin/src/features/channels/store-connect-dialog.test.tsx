@@ -61,12 +61,12 @@ describe('StoreConnectDialog — per-provider auth step', () => {
     await expect.element(getByText(/Consumer key/)).not.toBeInTheDocument()
   })
 
-  it('switches to Custom bridge fields: endpoint + bridge key + optional webhook secret', async () => {
+  it('switches to Custom bridge fields: endpoint + bridge key + required webhook secret', async () => {
     const { getByRole, getByText } = await renderDialog()
     await userEvent.click(getByRole('button', { name: 'Custom (Bridge v1)' }))
     await expect.element(getByText(/Bridge endpoint URL/)).toBeInTheDocument()
     await expect.element(getByText(/Bridge key/)).toBeInTheDocument()
-    await expect.element(getByText('Webhook secret (optional)', { exact: true })).toBeInTheDocument()
+    await expect.element(getByText('Webhook secret', { exact: true })).toBeInTheDocument()
     await expect.element(getByText(/Store URL/)).not.toBeInTheDocument()
     await expect.element(getByText(/Client ID/)).not.toBeInTheDocument()
   })

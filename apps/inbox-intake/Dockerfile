@@ -10,7 +10,7 @@
 #   docker build -f apps/inbox-intake/Dockerfile .
 # apps/inbox-intake/Dockerfile.dockerignore keeps the root context
 # limited to this app (there is no root .dockerignore).
-FROM golang:1.27.4-alpine AS builder
+FROM golang:1.27.5-alpine AS builder
 WORKDIR /src
 # Toolchain + module cache first for layer reuse.
 COPY apps/inbox-intake/go.mod apps/inbox-intake/go.sum ./
