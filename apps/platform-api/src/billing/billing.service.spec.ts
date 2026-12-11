@@ -55,8 +55,17 @@ function makeService() {
       update: jest.fn().mockResolvedValue({}),
       count: jest.fn().mockResolvedValue(2),
       findMany: jest.fn().mockResolvedValue([]),
-      findUnique: jest.fn().mockResolvedValue(null),
+      // approveProof re-reads the invoice under its row lock to cap the
+      // payment at the due amount; other tests override this as needed.
+      findUnique: jest.fn().mockResolvedValue({
+        id: INVOICE_ID,
+        total: 1500,
+        status: 'OPEN',
+        payments: [],
+        creditNotes: [],
+      }),
     },
+    $queryRawUnsafe: jest.fn().mockResolvedValue([{ id: INVOICE_ID }]),
     paymentMethod: {
       findMany: jest.fn().mockResolvedValue([]),
       findUnique: jest
@@ -355,16 +364,22 @@ describe('BillingService', () => {
     expect(prisma.payment.create).not.toHaveBeenCalled();
   });
 
-  it('turns an overpayment into open credit', async () => {
-    const { service, prisma, invoices } = makeService();
+  it('turns an overpayment into open credit, capping the payment at the due amount', async () => {
+    const { service, prisma, invoices, proof } = makeService();
+    proof.amount = 2000;
     invoices.settleInvoice.mockResolvedValue({
       status: 'PAID',
-      paidAmount: 2000,
+      paidAmount: 1500,
       total: 1500,
     });
 
     const result = await service.approveProof(PROOF_ID);
 
+    // Payment row is capped at the 1500 due; only the 500 excess banks.
+    expect(prisma.payment.create).toHaveBeenCalledWith({
+      data: expect.objectContaining({ amount: 1500 }),
+    });
+    expect(result.appliedAmount).toBe(1500);
     expect(result.overpaymentCredit).toBe(500);
     expect(prisma.creditNote.create).toHaveBeenCalledWith({
       data: expect.objectContaining({
@@ -374,6 +389,58 @@ describe('BillingService', () => {
         appliedInvoiceId: null,
       }),
     });
+  });
+
+  it('a second proof on an already-PAID invoice banks only its own excess and never re-extends', async () => {
+    const { service, prisma, invoices, proof } = makeService();
+    proof.amount = 100;
+    (proof.invoice as any).subscriptionId = 'sub-1';
+    (proof.invoice as any).kind = 'METERED';
+    prisma.invoice.findUnique.mockResolvedValue({
+      id: INVOICE_ID,
+      total: 1500,
+      status: 'PAID',
+      payments: [{ amount: 1500 }],
+      creditNotes: [],
+    });
+    invoices.settleInvoice.mockResolvedValue({
+      status: 'PAID',
+      paidAmount: 1500,
+      total: 1500,
+    });
+
+    const result = await service.approveProof(PROOF_ID);
+
+    // Due was 0: nothing applies to the invoice, the whole 100 banks once
+    // (the old cumulative formula would have banked 100 + prior excess).
+    expect(prisma.payment.create).toHaveBeenCalledWith({
+      data: expect.objectContaining({ amount: 0 }),
+    });
+    expect(result.overpaymentCredit).toBe(100);
+    expect(prisma.creditNote.create).toHaveBeenCalledTimes(1);
+    expect(prisma.subscription.update).not.toHaveBeenCalled();
+  });
+
+  it('applied credit notes reduce the due amount before capping', async () => {
+    const { service, prisma, invoices } = makeService();
+    prisma.invoice.findUnique.mockResolvedValue({
+      id: INVOICE_ID,
+      total: 1500,
+      status: 'OPEN',
+      payments: [],
+      creditNotes: [{ amount: 1000 }],
+    });
+    invoices.settleInvoice.mockResolvedValue({
+      status: 'PAID',
+      paidAmount: 500,
+      total: 1500,
+    });
+
+    const result = await service.approveProof(PROOF_ID);
+
+    // Proof 1500, due 500 after applied credit: 500 applies, 1000 banks.
+    expect(result.appliedAmount).toBe(500);
+    expect(result.overpaymentCredit).toBe(1000);
   });
 
   it('does not reactivate a trial tenant paying a manual invoice', async () => {

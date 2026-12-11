@@ -212,13 +212,56 @@ export class BillingService {
         throw new ConflictException('This payment proof was already reviewed');
       }
 
+      // Money-integrity: cap this payment at the amount still DUE on the
+      // invoice, computed atomically under the invoice row lock. Two
+      // proofs approved concurrently for one invoice serialise here, so
+      // the second sees the first's payment in the due figure. The old
+      // code recorded the full proof amount and banked
+      // (cumulative paid - total) as credit on EVERY approval — a second
+      // proof re-banked the first proof's excess, and applied credit
+      // notes were ignored in the excess figure. Now, in integer poisha:
+      //   applied = min(proof, due)   -> the payment row
+      //   excess  = proof - applied   -> open credit, exactly once
+      // so applied + excess always equals the money actually received.
+      if (typeof (tx as any)?.$queryRawUnsafe === 'function') {
+        await (tx as any).$queryRawUnsafe(
+          'SELECT id FROM "Invoice" WHERE id = $1 FOR UPDATE',
+          proof.invoiceId,
+        );
+      }
+      const invoiceRow = await tx.invoice.findUnique({
+        where: { id: proof.invoiceId },
+        include: {
+          payments: { select: { amount: true } },
+          creditNotes: { select: { amount: true } },
+        },
+      });
+      if (!invoiceRow) throw new NotFoundException('Invoice not found');
+      const toPoisha = (v: unknown) => Math.round(Number(v) * 100);
+      const duePoisha = Math.max(
+        0,
+        toPoisha(invoiceRow.total) -
+          (invoiceRow.payments ?? []).reduce(
+            (sum: number, pay: any) => sum + toPoisha(pay.amount),
+            0,
+          ) -
+          (invoiceRow.creditNotes ?? []).reduce(
+            (sum: number, note: any) => sum + toPoisha(note.amount),
+            0,
+          ),
+      );
+      const proofPoisha = toPoisha(proof.amount);
+      const appliedPoisha = Math.min(proofPoisha, duePoisha);
+      const excessPoisha = proofPoisha - appliedPoisha;
+      const invoiceWasPaid = invoiceRow.status === 'PAID';
+
       const payment = await tx.payment.create({
         data: {
           invoiceId: proof.invoiceId,
           tenantId: proof.tenantId,
           methodId: proof.methodId,
           proofId: proof.id,
-          amount: proof.amount,
+          amount: appliedPoisha / 100,
           currency: proof.invoice.currency,
           reference: proof.transactionId,
           recordedBy: actorId ?? null,
@@ -259,13 +302,11 @@ export class BillingService {
         number: proof.invoice.number,
       });
 
-      // Overpayment: the excess is not refunded automatically — it becomes
-      // open credit for the tenant's next invoice.
-      let overpaymentCredit = 0;
-      if (settled.paidAmount > settled.total) {
-        overpaymentCredit = Math.round(
-          (settled.paidAmount - settled.total + Number.EPSILON) * 100,
-        ) / 100;
+      // Overpayment: only THIS proof's excess over the due amount (see
+      // the cap above) becomes open credit — never the cumulative excess,
+      // which a later proof would bank a second time.
+      const overpaymentCredit = excessPoisha / 100;
+      if (excessPoisha > 0) {
         await tx.creditNote.create({
           data: {
             tenantId: proof.tenantId,
@@ -284,6 +325,10 @@ export class BillingService {
       // (pricing §6 step 5). MANUAL invoices keep the Phase 7 behaviour.
       const extendsSubscription =
         settled.status === 'PAID' &&
+        // Only the approval that TRANSITIONS the invoice to PAID extends
+        // the subscription. Approving another pending proof against an
+        // already-PAID (e.g. METERED) invoice must not extend it again.
+        !invoiceWasPaid &&
         proof.invoice.subscriptionId &&
         proof.invoice.kind !== 'ONE_TIME' &&
         proof.invoice.kind !== 'TOPUP';
@@ -373,6 +418,7 @@ export class BillingService {
       return {
         payment,
         settled,
+        appliedAmount: appliedPoisha / 100,
         overpaymentCredit,
         extended,
         reactivated,
@@ -425,6 +471,7 @@ export class BillingService {
       invoiceId: proof.invoiceId,
       paymentId: result.payment.id,
       paidAmount: result.settled.paidAmount,
+      appliedAmount: result.appliedAmount,
       invoiceTotal: result.settled.total,
       invoiceStatus: result.settled.status,
       overpaymentCredit: result.overpaymentCredit,

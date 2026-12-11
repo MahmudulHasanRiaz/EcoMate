@@ -185,49 +185,84 @@ export class CeilingService {
       });
     }
     if (state === 'soft' && postpaid) {
-      const existing = await this.prisma.invoice.findFirst({
-        where: {
-          subscriptionId: subscription.id,
-          status: 'OPEN',
-          kind: 'METERED',
-          periodStart,
-          metadata: { path: ['midCycle'], equals: true },
-        },
-        select: { id: true },
+      // Idempotency (money-integrity): the mid-cycle invoice is ONCE per
+      // period. The old guard only skipped an OPEN invoice, so once the
+      // tenant PAID it the next ceiling tick re-billed the full
+      // period-to-date accrual a second time; and two concurrent ticks
+      // could both pass the existence check and both create. Now the
+      // check + create run in one transaction serialised by an advisory
+      // lock keyed on (subscription, period), and ANY non-VOID mid-cycle
+      // invoice for the period (OPEN, PAID, DRAFT, UNCOLLECTIBLE) counts
+      // as already billed — only a VOIDed one may be re-issued.
+      const graceDays = subscription.planVersion.graceDays ?? 7;
+      const created = await this.prisma.$transaction(async (tx) => {
+        if (typeof (tx as any)?.$executeRaw === 'function') {
+          const lockKey = `ceiling-mid-cycle:${subscription.id}:${periodStart.toISOString()}`;
+          await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext(${lockKey}))`;
+        }
+        const existing = await tx.invoice.findFirst({
+          where: {
+            subscriptionId: subscription.id,
+            status: { not: 'VOID' },
+            kind: 'METERED',
+            periodStart,
+            metadata: { path: ['midCycle'], equals: true },
+          },
+          select: { id: true },
+        });
+        if (existing) return null;
+        return this.invoices.createInvoice(
+          {
+            tenantId,
+            subscriptionId: subscription.id,
+            lines: computed.lines,
+            kind: 'METERED',
+            metadata: {
+              ...(computed.trace as unknown as Record<string, unknown>),
+              midCycle: true,
+              ceilingState: state,
+              idempotencyKey: `ceiling-mid-cycle:${subscription.id}:${periodStart.toISOString()}`,
+            },
+            periodStart,
+            periodEnd,
+            dueAt: new Date(now.getTime() + graceDays * 86_400_000),
+            notes: 'Mid-cycle invoice — soft financial ceiling reached (E4).',
+          },
+          undefined,
+          tx as any,
+        );
       });
-      if (existing) {
+      if (!created) {
         midCycleInvoiceSkipped = true;
       } else {
-        const graceDays = subscription.planVersion.graceDays ?? 7;
-        const invoice = await this.invoices.createInvoice({
+        midCycleInvoiceId = created.id;
+        // createInvoice-in-tx defers its audit to the caller (post-commit).
+        await this.audit.record({
           tenantId,
-          subscriptionId: subscription.id,
-          lines: computed.lines,
-          kind: 'METERED',
-          metadata: {
-            ...(computed.trace as unknown as Record<string, unknown>),
+          action: 'billing.invoice.create',
+          entity: 'Invoice',
+          entityId: created.id,
+          after: {
+            number: created.number,
+            total: Number(created.total),
+            status: created.status,
+            kind: created.kind,
             midCycle: true,
-            ceilingState: state,
           },
-          periodStart,
-          periodEnd,
-          dueAt: new Date(now.getTime() + graceDays * 86_400_000),
-          notes: 'Mid-cycle invoice — soft financial ceiling reached (E4).',
         });
-        midCycleInvoiceId = invoice.id;
         try {
           await this.mail.sendInvoice({
             to: subscription.tenant.ownerEmail,
             tenantName: subscription.tenant.name,
-            invoiceNumber: invoice.number,
-            total: Number(invoice.total),
-            currency: invoice.currency,
-            dueAt: invoice.dueAt,
+            invoiceNumber: created.number,
+            total: Number(created.total),
+            currency: created.currency,
+            dueAt: created.dueAt,
             periodLabel: `${formatDhakaDate(periodStart)} to ${formatDhakaDate(periodEnd)}`,
           });
         } catch (error) {
           this.logger.warn(
-            `Mid-cycle invoice email failed for ${invoice.number}: ${error instanceof Error ? error.message : String(error)}`,
+            `Mid-cycle invoice email failed for ${created.number}: ${error instanceof Error ? error.message : String(error)}`,
           );
         }
       }

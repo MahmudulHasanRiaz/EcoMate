@@ -284,11 +284,20 @@ export class InvoiceService {
     return updated;
   }
 
-  async createInvoice(input: CreateInvoiceInput, actorId?: string) {
+  /**
+   * Create an invoice. When `tx` is supplied the invoice, its lines,
+   * open-credit application and settlement all run inside the caller's
+   * transaction (money-integrity: plan-change / ceiling callers must not
+   * commit an invoice separately from the state change that caused it).
+   * The audit row is then the caller's responsibility AFTER commit — an
+   * audit written here would survive a caller rollback and claim an
+   * invoice exists that does not.
+   */
+  async createInvoice(input: CreateInvoiceInput, actorId?: string, tx?: Tx) {
     if (!input.lines?.length) {
       throw new BadRequestException('An invoice needs at least one line');
     }
-    const tenant = await this.prisma.tenant.findUnique({
+    const tenant = await (tx ?? this.prisma).tenant.findUnique({
       where: { id: input.tenantId },
       select: { id: true, name: true, slug: true },
     });
@@ -325,7 +334,7 @@ export class InvoiceService {
     const now = new Date();
     const dueAt = input.dueAt ?? new Date(now.getTime() + 7 * 86_400_000);
 
-    const invoice = await this.prisma.$transaction(async (tx) => {
+    const run = async (tx: Tx) => {
       const number = await this.nextInvoiceNumber(tx, now);
       const created = await tx.invoice.create({
         data: {
@@ -353,9 +362,10 @@ export class InvoiceService {
       }
       const settled = await this.settleInvoice(tx, created.id, now);
       return { ...created, ...settled };
-    });
+    };
+    const invoice = tx ? await run(tx) : await this.prisma.$transaction(run);
 
-    await this.audit.record({
+    if (!tx) await this.audit.record({
       actorId,
       tenantId: tenant.id,
       action: 'billing.invoice.create',

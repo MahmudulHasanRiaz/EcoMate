@@ -276,6 +276,24 @@ describe('InvoiceService', () => {
       ).rejects.toBeInstanceOf(BadRequestException);
     });
 
+    it('runs inside a caller transaction without opening its own or auditing early', async () => {
+      const { service, prisma, audit } = makeService();
+      mockCreatedInvoice(prisma);
+      const tx: any = { ...prisma };
+      const invoice = await service.createInvoice(
+        {
+          tenantId: TENANT_ID,
+          lines: [{ description: 'Plan', quantity: 1, unitPrice: 1000 }],
+        },
+        'admin-1',
+        tx,
+      );
+      expect(invoice.id).toBe('inv-1');
+      expect(prisma.$transaction).not.toHaveBeenCalled();
+      // Caller audits after its transaction commits.
+      expect(audit.record).not.toHaveBeenCalled();
+    });
+
     it('rejects an invoice with no lines', async () => {
       const { service } = makeService();
       await expect(

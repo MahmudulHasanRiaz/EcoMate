@@ -587,6 +587,60 @@ export class TenantsService {
   }
 
   /**
+   * Money-integrity guard for changePlan: lock the subscription (or
+   * tenant, when there is no subscription) row inside the caller's
+   * transaction and verify the snapshot the proration / close-out was
+   * computed from is still current. Concurrent plan changes serialise
+   * on the lock; the loser re-reads a changed snapshot and conflicts
+   * instead of issuing a second proration credit + invoice.
+   */
+  private async lockForPlanChange(
+    tx: any,
+    tenant: { id: string; planVersionId?: string | null },
+    subscription: any,
+  ): Promise<void> {
+    if (typeof tx?.$queryRawUnsafe === 'function') {
+      if (subscription) {
+        await tx.$queryRawUnsafe(
+          'SELECT id FROM "Subscription" WHERE id = $1 FOR UPDATE',
+          subscription.id,
+        );
+      } else {
+        await tx.$queryRawUnsafe(
+          'SELECT id FROM "Tenant" WHERE id = $1 FOR UPDATE',
+          tenant.id,
+        );
+      }
+    }
+    if (subscription) {
+      const fresh = await tx.subscription.findUnique({
+        where: { tenantId: tenant.id },
+      });
+      const sameDate = (a: any, b: any) =>
+        !a || !b || new Date(a).getTime() === new Date(b).getTime();
+      if (
+        !fresh ||
+        fresh.id !== subscription.id ||
+        (fresh.planVersionId ?? null) !== (subscription.planVersionId ?? null) ||
+        fresh.status !== subscription.status ||
+        !sameDate(fresh.currentPeriodStart, subscription.currentPeriodStart) ||
+        !sameDate(fresh.currentPeriodEnd, subscription.currentPeriodEnd)
+      ) {
+        throw new ConflictException(
+          'Subscription changed while the plan change was being prepared — please retry',
+        );
+      }
+    } else {
+      const fresh = await tx.tenant.findUnique({ where: { id: tenant.id } });
+      if (!fresh || (fresh.planVersionId ?? null) !== (tenant.planVersionId ?? null)) {
+        throw new ConflictException(
+          'Tenant changed while the plan change was being prepared — please retry',
+        );
+      }
+    }
+  }
+
+  /**
    * Plan change with effective dates and proration (manual credit first).
    *
    * immediate: the unused portion of the current paid period becomes a
@@ -627,7 +681,9 @@ export class TenantsService {
       if (subscription.status === 'CANCELLED') {
         throw new BadRequestException('This subscription is cancelled');
       }
-      await this.prisma.subscription.update({
+      const scheduledSelection = await this.prisma.$transaction(async (tx) => {
+      await this.lockForPlanChange(tx, tenant, subscription);
+      await tx.subscription.update({
         where: { id: subscription.id },
         data: {
           pendingPlanVersionId: planVersion.id,
@@ -639,15 +695,30 @@ export class TenantsService {
       // renewal, dropped ones end now (the tenant is still on the trial
       // plan version, whose features cover everything, so dropping
       // removes no features until the new plan starts).
-      const scheduledSelection =
+      const selection =
         dto.keepAddOnIds !== undefined
           ? await this.applyTrialAddOnSelection(
               id,
               subscription.id,
               dto.keepAddOnIds,
               now,
+              tx,
             )
           : null;
+      return selection;
+      });
+      if (scheduledSelection) {
+        await this.audit.record({
+          tenantId: id,
+          action: 'tenant.addon.trial-selection',
+          entity: 'Subscription',
+          entityId: subscription.id,
+          after: {
+            keptAddOnIds: scheduledSelection.kept.map((a) => a.id),
+            droppedAddOnIds: scheduledSelection.dropped,
+          },
+        });
+      }
       await this.audit.record({
         actorId,
         tenantId: id,
@@ -672,8 +743,10 @@ export class TenantsService {
 
     // Immediate change.
     let prorationCredit = 0;
-    let invoice: { id: string; number: string } | null = null;
-    let usageInvoice: { id: string; number: string } | null = null;
+    // Assigned inside the transaction closure below; `any` avoids TS
+    // narrowing them to null at the post-commit reads.
+    let invoice: any = null;
+    let usageInvoice: any = null;
 
     // Metered close-out (§4.5): an old metered plan closes out with a
     // metered invoice for usage-to-date (minimum pro-rata by days used).
@@ -752,13 +825,32 @@ export class TenantsService {
     // kept add-ons' fees join the conversion invoice below. Idempotent:
     // a retry re-applies the same selection (confirmed stays confirmed,
     // ended stays ended).
-    const trialSelection =
+    // Money-integrity: the whole immediate change is ONE transaction —
+    // trial add-on selection, proration credit, tenant + subscription
+    // switch, new-plan invoice and metered close-out invoice commit or
+    // roll back together. The old sequence committed each step
+    // separately, so a mid-sequence failure (or a retry after one) left
+    // a credit without a switch, a switch without an invoice, or
+    // duplicated both. Audit + refresh run after commit, below.
+    const { updated, trialSelection }: {
+      updated: any;
+      trialSelection: {
+        kept: Array<{ id: string; name: string; price: number; currency: string }>;
+        dropped: string[];
+      } | null;
+    } = await this.prisma.$transaction(async (tx) => {
+    await this.lockForPlanChange(tx, tenant, subscription);
+    const trialSelection: {
+      kept: Array<{ id: string; name: string; price: number; currency: string }>;
+      dropped: string[];
+    } | null =
       dto.keepAddOnIds !== undefined && subscription
         ? await this.applyTrialAddOnSelection(
             id,
             subscription.id,
             dto.keepAddOnIds,
             now,
+            tx,
           )
         : null;
 
@@ -779,7 +871,7 @@ export class TenantsService {
         Math.round((oldPrice * (unusedDays / totalDays) + Number.EPSILON) * 100) /
         100;
       if (prorationCredit > 0) {
-        await this.prisma.creditNote.create({
+        await tx.creditNote.create({
           data: {
             tenantId: id,
             amount: prorationCredit,
@@ -791,7 +883,7 @@ export class TenantsService {
       }
     }
 
-    const updated = await this.prisma.tenant.update({
+    const updated = await tx.tenant.update({
       where: { id },
       data: { planVersionId: planVersion.id },
     });
@@ -804,7 +896,7 @@ export class TenantsService {
       } as any;
       if (subscription.status === 'TRIAL') {
         // Trial: switch the version, keep the trial dates, no money moves.
-        await this.prisma.subscription.update({
+        await tx.subscription.update({
           where: { id: subscription.id },
           data: {
             planVersionId: planVersion.id,
@@ -820,7 +912,7 @@ export class TenantsService {
           planVersion.interval,
           planVersion.intervalDays,
         );
-        await this.prisma.subscription.update({
+        await tx.subscription.update({
           where: { id: subscription.id },
           data: {
             planVersionId: planVersion.id,
@@ -858,14 +950,18 @@ export class TenantsService {
           }
         }
         if (lines.length > 0) {
-          invoice = await this.invoices.createInvoice({
-            tenantId: id,
-            subscriptionId: subscription.id,
-            lines,
-            kind: 'SUBSCRIPTION',
-            periodStart,
-            periodEnd,
-          });
+          invoice = await this.invoices.createInvoice(
+            {
+              tenantId: id,
+              subscriptionId: subscription.id,
+              lines,
+              kind: 'SUBSCRIPTION',
+              periodStart,
+              periodEnd,
+            },
+            actorId,
+            tx,
+          );
         }
       }
     }
@@ -886,9 +982,24 @@ export class TenantsService {
           notes: `Metered close-out — plan change from ${subscription.planVersion.plan.name} to ${planVersion.plan.name}`,
         },
         actorId,
+        tx,
       );
     }
+    return { updated, trialSelection };
+    });
 
+    if (trialSelection && subscription) {
+      await this.audit.record({
+        tenantId: id,
+        action: 'tenant.addon.trial-selection',
+        entity: 'Subscription',
+        entityId: subscription.id,
+        after: {
+          keptAddOnIds: trialSelection.kept.map((a) => a.id),
+          droppedAddOnIds: trialSelection.dropped,
+        },
+      });
+    }
     await this.audit.record({
       actorId,
       tenantId: id,
@@ -939,11 +1050,13 @@ export class TenantsService {
     subscriptionId: string,
     keepAddOnIds: string[],
     now: Date,
+    tx?: any,
   ): Promise<{
     kept: Array<{ id: string; name: string; price: number; currency: string }>;
     dropped: string[];
   }> {
-    const rows = await this.prisma.subscriptionAddOn.findMany({
+    const client = tx ?? this.prisma;
+    const rows = await client.subscriptionAddOn.findMany({
       where: { subscriptionId, trialGranted: true, endedAt: null },
       include: {
         addOn: { select: { id: true, name: true, price: true, currency: true } },
@@ -954,7 +1067,7 @@ export class TenantsService {
     const droppedRows = rows.filter((row) => !keep.has(row.addOnId));
     const toConfirm = keptRows.filter((row) => !row.confirmedAt);
     if (toConfirm.length > 0) {
-      await this.prisma.subscriptionAddOn.updateMany({
+      await client.subscriptionAddOn.updateMany({
         where: {
           subscriptionId,
           addOnId: { in: toConfirm.map((row) => row.addOnId) },
@@ -964,7 +1077,7 @@ export class TenantsService {
       });
     }
     if (droppedRows.length > 0) {
-      await this.prisma.subscriptionAddOn.updateMany({
+      await client.subscriptionAddOn.updateMany({
         where: {
           subscriptionId,
           addOnId: { in: droppedRows.map((row) => row.addOnId) },
@@ -973,7 +1086,7 @@ export class TenantsService {
         data: { endedAt: now },
       });
     }
-    await this.audit.record({
+    if (!tx) await this.audit.record({
       tenantId,
       action: 'tenant.addon.trial-selection',
       entity: 'Subscription',

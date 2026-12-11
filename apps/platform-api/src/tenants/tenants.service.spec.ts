@@ -30,7 +30,12 @@ const prisma: any = {
   provisioningJob: {
     findFirst: jest.fn(),
   },
-  $transaction: jest.fn(async (ops: Promise<unknown>[]) => Promise.all(ops)),
+  $queryRawUnsafe: jest.fn(async () => [{ id: 'sub-1' }]),
+  // Array form (batch) and callback form (interactive tx; the callback
+  // receives this same fake as tx, so tx.* assertions hit these mocks).
+  $transaction: jest.fn(async (arg: any) =>
+    Array.isArray(arg) ? Promise.all(arg) : arg(prisma),
+  ),
 };
 
 const domainConfig = {
@@ -362,7 +367,89 @@ describe('TenantsService', () => {
     // Paid plan change: a new invoice is issued for the new plan price.
     expect(invoices.createInvoice).toHaveBeenCalledWith(
       expect.objectContaining({ tenantId: 'tenant-1' }),
+      'u1',
+      prisma,
     );
+  });
+
+  it('plan change is atomic: invoice failure propagates with no audit or refresh', async () => {
+    prisma.tenant.findUnique.mockResolvedValue({
+      id: 'tenant-1',
+      slug: 'acme',
+      planVersionId: 'old',
+    });
+    prisma.planVersion.findUnique.mockResolvedValue({
+      id: 'new-version',
+      features: [],
+      limits: {},
+      price: 2000,
+      currency: 'BDT',
+      interval: 'MONTHLY',
+      intervalDays: null,
+      plan: { name: 'Growth' },
+    });
+    prisma.subscription.findUnique.mockResolvedValue({
+      id: 'sub-1',
+      status: 'ACTIVE',
+      planVersionId: 'old',
+      currentPeriodStart: new Date('2026-11-01T00:00:00.000Z'),
+      currentPeriodEnd: new Date('2026-12-01T00:00:00.000Z'),
+      planVersion: { price: 1000, currency: 'BDT', plan: { name: 'Starter' } },
+    });
+    invoices.createInvoice.mockRejectedValueOnce(new Error('invoice boom'));
+
+    await expect(
+      service.changePlan('tenant-1', { planVersionId: 'new-version' } as any, 'u1'),
+    ).rejects.toThrow('invoice boom');
+    // Everything ran inside one interactive transaction (the DB rolls the
+    // credit + switch back with the failed invoice); post-commit effects
+    // never fired.
+    expect(prisma.$transaction).toHaveBeenCalledWith(expect.any(Function));
+    expect(prisma.$queryRawUnsafe).toHaveBeenCalledWith(
+      expect.stringContaining('FOR UPDATE'),
+      'sub-1',
+    );
+    expect(audit.record).not.toHaveBeenCalledWith(
+      expect.objectContaining({ action: 'tenant.plan.change' }),
+    );
+    expect(refresh.pushRefresh).not.toHaveBeenCalled();
+  });
+
+  it('plan change conflicts when the subscription changed under it (no double credit/invoice)', async () => {
+    prisma.tenant.findUnique.mockResolvedValue({
+      id: 'tenant-1',
+      slug: 'acme',
+      planVersionId: 'old',
+    });
+    prisma.planVersion.findUnique.mockResolvedValue({
+      id: 'new-version',
+      features: [],
+      limits: {},
+      price: 2000,
+      currency: 'BDT',
+      interval: 'MONTHLY',
+      intervalDays: null,
+      plan: { name: 'Growth' },
+    });
+    const snapshot = {
+      id: 'sub-1',
+      status: 'ACTIVE',
+      planVersionId: 'old',
+      currentPeriodStart: new Date('2026-11-01T00:00:00.000Z'),
+      currentPeriodEnd: new Date('2026-12-01T00:00:00.000Z'),
+      planVersion: { price: 1000, currency: 'BDT', plan: { name: 'Starter' } },
+    };
+    prisma.subscription.findUnique
+      .mockResolvedValueOnce(snapshot)
+      // Re-read under the row lock: a concurrent change already switched.
+      .mockResolvedValueOnce({ ...snapshot, planVersionId: 'new-version' });
+
+    await expect(
+      service.changePlan('tenant-1', { planVersionId: 'new-version' } as any, 'u1'),
+    ).rejects.toBeInstanceOf(ConflictException);
+    expect(prisma.creditNote.create).not.toHaveBeenCalled();
+    expect(prisma.tenant.update).not.toHaveBeenCalled();
+    expect(invoices.createInvoice).not.toHaveBeenCalled();
   });
 
   it('schedules a next-period plan change instead of applying it now', async () => {
@@ -540,6 +627,8 @@ describe('TenantsService', () => {
           },
         ],
       }),
+      'u1',
+      prisma,
     );
     expect((result as any).keptAddOns).toEqual([
       { id: 'addon-keep', name: 'Storefront', price: 999, currency: 'BDT' },
@@ -601,6 +690,8 @@ describe('TenantsService', () => {
           },
         ],
       }),
+      'u1',
+      prisma,
     );
   });
 

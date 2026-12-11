@@ -49,7 +49,11 @@ function makeService(overrides: Record<string, unknown> = {}) {
     platformUser: {
       findMany: jest.fn(async () => [{ email: 'ops@ecomate.test' }]),
     },
+    $executeRaw: jest.fn(async () => 0),
   };
+  // Interactive transaction: the callback receives the same fake, so
+  // tx.invoice / tx.$executeRaw are the mocks above.
+  prisma.$transaction = jest.fn(async (cb: any) => cb(prisma));
   const audit: any = { record: jest.fn().mockResolvedValue(undefined) };
   const mail: any = {
     sendInvoice: jest.fn().mockResolvedValue({ delivered: true }),
@@ -119,7 +123,7 @@ describe('CeilingService', () => {
   it('soft breach + postpaid: one mid-cycle invoice, no operator alert', async () => {
     // accrued = base fee 1000 + metered 300 x 10 = 4000; run rate 1000 (last invoice)
     // -> soft 2000, hard 10000.
-    const { service, invoices, mail } = makeService({
+    const { service, invoices, mail, prisma } = makeService({
       usage: { orders_per_month: 300 },
       postpaid: true,
     });
@@ -131,9 +135,15 @@ describe('CeilingService', () => {
         kind: 'METERED',
         notes: expect.stringContaining('Mid-cycle invoice'),
       }),
+      undefined,
+      prisma,
     );
     const metadata = invoices.createInvoice.mock.calls[0][0].metadata;
     expect(metadata.midCycle).toBe(true);
+    expect(metadata.idempotencyKey).toContain('ceiling-mid-cycle:sub-1:');
+    // Created inside the ceiling transaction (3rd arg), under the lock.
+    expect(invoices.createInvoice.mock.calls[0][2]).toBe(prisma);
+    expect(prisma.$executeRaw).toHaveBeenCalled();
     expect(mail.sendInvoice).toHaveBeenCalledTimes(1);
     expect(mail.sendOpsAlert).not.toHaveBeenCalled();
   });
@@ -159,6 +169,24 @@ describe('CeilingService', () => {
     expect(result.state).toBe('soft');
     expect(result.midCycleInvoiceSkipped).toBe(true);
     expect(invoices.createInvoice).not.toHaveBeenCalled();
+  });
+
+  it('soft breach with an already-PAID mid-cycle invoice does not re-bill the period', async () => {
+    // Regression: the old guard skipped only OPEN invoices, so paying the
+    // mid-cycle invoice made the next tick bill the full accrual again.
+    const { service, invoices, prisma } = makeService({
+      usage: { orders_per_month: 300 },
+      postpaid: true,
+      existingMidCycle: { id: 'inv-mid-paid', status: 'PAID' },
+    });
+    const result = await service.checkTenant('tenant-1');
+    expect(result.midCycleInvoiceSkipped).toBe(true);
+    expect(result.midCycleInvoiceId).toBeNull();
+    expect(invoices.createInvoice).not.toHaveBeenCalled();
+    const lookup = prisma.invoice.findFirst.mock.calls.find(
+      (c: any[]) => c[0]?.where?.metadata,
+    );
+    expect(lookup[0].where.status).toEqual({ not: 'VOID' });
   });
 
   it('hard breach: operator alert + audit row — and never a service pause', async () => {
