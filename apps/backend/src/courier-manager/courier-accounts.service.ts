@@ -353,7 +353,7 @@ export class CourierAccountsService {
    * back to the legacy CourierCredentials row — the Steadfast multi-set
    * pattern generalised to Pathao/RedX/Carrybee, whose auth previously read
    * ONLY the legacy row (a secret living only on an account meant
-   * UNCONFIGURED accept-without-verification, and a second account's secret
+   * UNCONFIGURED fail-closed rejection, and a second account's secret
    * never validated). Accounts whose bag fails to decrypt contribute no
    * candidate (decryptCredentials already logs + skips). Server-side only:
    * secrets in the return value must never be logged or serialised.

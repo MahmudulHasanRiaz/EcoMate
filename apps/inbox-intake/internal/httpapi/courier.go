@@ -155,13 +155,6 @@ func (s *Server) handleCourier(w http.ResponseWriter, r *http.Request, name cour
 			path, correlationID, sourceIP, startedAt)
 		return
 	}
-	if decision.Result == courier.Unconfigured {
-		// Owner-locked accept-with-warning: never silent.
-		s.log.Warn("courier webhook accepted WITHOUT verification (no secret configured)",
-			"courier", string(name), "tenantId", tenant.TenantID,
-			"correlationId", correlationID, "detail", decision.Detail)
-	}
-
 	meta, err := courier.ParseMeta(name, raw)
 	if err != nil {
 		attempt := completedAttempt(name, tenant.TenantID, path, correlationID, sourceIP,
@@ -240,11 +233,7 @@ func (s *Server) handleCourier(w http.ResponseWriter, r *http.Request, name cour
 		})
 		return
 	}
-	if decision.Result == courier.Unconfigured {
-		c.count(name, "unconfigured")
-	} else {
-		c.count(name, "accepted")
-	}
+	c.count(name, "accepted")
 	s.log.Info("courier webhook accepted for async processing",
 		"courier", string(name), "tenantId", tenant.TenantID,
 		"correlationId", correlationID, "consignmentId", meta.ConsignmentID,

@@ -23,6 +23,7 @@ import { READ_ROLES, Roles } from '../auth/roles.decorator';
 import { RolesGuard } from '../auth/roles.guard';
 import { AuditService } from '../common/audit.service';
 import { RedisRateLimitService } from '../common/rate-limit/redis-rate-limit.service';
+import { clientIpFromRequest } from '../common/client-ip';
 import {
   OWN_TRACKING_EVENTS,
   OWN_TRACKING_SETTING_KEY,
@@ -133,13 +134,7 @@ export class PublicOwnTrackingController {
       socket?: { remoteAddress?: string };
     },
   ) {
-    const ip =
-      req.ip ||
-      req.socket?.remoteAddress ||
-      (typeof req.headers?.['x-forwarded-for'] === 'string'
-        ? req.headers['x-forwarded-for'].split(',')[0]?.trim()
-        : undefined) ||
-      'unknown';
+    const ip = clientIpFromRequest(req);
     await this.rateLimit.assert(`own-tracking:ip:${ip}`, 30, 60_000);
     const userAgent = req.headers?.['user-agent'];
     return this.tracking.dispatch({

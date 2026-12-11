@@ -1,6 +1,7 @@
 import { Injectable, NestMiddleware, Logger } from '@nestjs/common';
 import { IncomingMessage, ServerResponse } from 'node:http';
 import { PrismaService } from '../../prisma/prisma.service';
+import { resolveClientIp } from '../client-ip';
 
 @Injectable()
 export class IpBlockMiddleware implements NestMiddleware {
@@ -11,10 +12,13 @@ export class IpBlockMiddleware implements NestMiddleware {
   constructor(private readonly prisma: PrismaService) {}
 
   async use(req: IncomingMessage, res: ServerResponse, next: () => void) {
-    const ip =
-      (req.headers['x-forwarded-for'] as string)?.split(',')[0]?.trim() ||
-      req.socket.remoteAddress ||
-      '';
+    // Raw middie request (no Fastify req.ip): resolve under the
+    // trusted-proxy model — never the spoofable leftmost XFF entry,
+    // or a blocked client could rotate identities at will.
+    const ip = resolveClientIp(
+      req.socket.remoteAddress,
+      req.headers['x-forwarded-for'],
+    );
     if (!ip) return next();
 
     const loopbacks = ['127.0.0.1', '::1', '::ffff:127.0.0.1', 'localhost'];

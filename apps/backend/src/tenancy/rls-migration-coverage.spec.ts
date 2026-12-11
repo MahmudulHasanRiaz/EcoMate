@@ -19,7 +19,9 @@ import * as path from 'path';
 
 const KNOWN_GLOBAL_TABLES = new Set([
   'MarketingPlatform',
-  'PaymentOption',
+  // PaymentOption was global until 2026-12-11; it is tenant-scoped
+  // now (20261211120000_payment_option_tenant_scope) and must stay
+  // RLS-covered like every other tenant table.
   'SourcePlatform',
 ]);
 

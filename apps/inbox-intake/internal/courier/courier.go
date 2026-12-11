@@ -14,13 +14,15 @@
 //   - apps/backend/src/courier-manager/steadfast-credential-sets.service.ts
 //     (verifyWebhook candidate order)
 //
-// Owner-locked behaviours preserved deliberately:
-//   - UNCONFIGURED (no secret configured) = accept-with-warning,
-//     never 401, never silent (loud log + warning on the attempt row).
+// Behaviours preserved deliberately:
+//   - UNCONFIGURED (no secret configured) = FAIL CLOSED (2026-12-11):
+//     rejected 401 like a mismatch, loud log + detail on the attempt
+//     row. Accepting unverified webhooks let anyone forge
+//     delivered/paid status for a known consignment.
 //   - Steadfast Bearer alone never authenticates; HMAC is the only
 //     proof when a token is configured.
 //   - Pathao/Carrybee echo headers are set ONLY after auth passes
-//     (MATCHED or UNCONFIGURED) — the Carrybee echo IS the secret.
+//     (MATCHED) — the Carrybee echo IS the secret.
 //   - Dedupe is the sender's Idempotency-Key only; keyless deliveries
 //     are never deduped (no body-hash dedupe).
 //   - Pathao/RedX/Carrybee verify against the legacy
@@ -88,9 +90,9 @@ const (
 	Mismatch     AuthResult = "MISMATCH"
 )
 
-// Passed reports whether the delivery may be accepted (MATCHED or
-// the owner-locked UNCONFIGURED accept-with-warning).
-func (r AuthResult) Passed() bool { return r == Matched || r == Unconfigured }
+// Passed reports whether the delivery may be accepted. Only a
+// verified MATCHED delivery passes; UNCONFIGURED fails closed.
+func (r AuthResult) Passed() bool { return r == Matched }
 
 // AuthDecision is one authenticate* outcome. EchoName/EchoValue are
 // set only when Result.Passed() — never on a 401/429 path.
@@ -105,7 +107,8 @@ type AuthDecision struct {
 }
 
 // AuthResultText is what lands on the event/attempt authResult
-// column: "MATCHED", or the UNCONFIGURED warning detail (Node parity).
+// column: "MATCHED" for accepted events; the failure detail on
+// rejected attempt rows (Node parity).
 func (d AuthDecision) AuthResultText() string {
 	if d.Result == Matched {
 		return "MATCHED"
@@ -163,7 +166,7 @@ type Decrypter interface {
 const PathaoIntegrationConstant = "f3992ecc-59da-4cbe-a049-a13da2018d51"
 
 func unconfiguredDetail(courierLabel, hint string) string {
-	return fmt.Sprintf("%s webhook token not configured — accepted WITHOUT verification. %s", courierLabel, hint)
+	return fmt.Sprintf("%s webhook token not configured — rejected (fail closed). %s", courierLabel, hint)
 }
 
 // VerifyHMACSHA256Hex ports webhook-verifier.ts
@@ -273,8 +276,7 @@ func authenticatePathao(h Headers, secrets Secrets) AuthDecision {
 			Result: Unconfigured,
 			Detail: unconfiguredDetail("Pathao",
 				"Put the exact Secret from Pathao Webhook Integration page into the Webhook Secret box to enable verification."),
-			EchoName:  "X-Pathao-Merchant-Webhook-Integration-Secret",
-			EchoValue: echo,
+			// No echo: auth did not pass (fail closed).
 		}
 	}
 	// Missing header with a secret configured is MISMATCH in Node
@@ -296,8 +298,7 @@ func authenticateCarrybee(h Headers, secrets Secrets) AuthDecision {
 			Result: Unconfigured,
 			Detail: unconfiguredDetail("Carrybee",
 				"Set the webhook secret from the Carrybee Webhook Integration page to enable verification."),
-			EchoName:  "X-CB-Webhook-Integration-Header",
-			EchoValue: rawOrEmpty(secrets.LegacyWebhookSecret),
+			// No echo: auth did not pass (fail closed).
 		}
 	}
 	var candidates []string
@@ -475,7 +476,7 @@ type Event struct {
 	Courier          Name
 	DedupeKey        *string // sender Idempotency-Key verbatim; nil = keyless
 	RawBody          []byte
-	AuthResult       string // MATCHED or UNCONFIGURED detail
+	AuthResult       string // MATCHED (only verified events are stored)
 	CredentialSetID  *string
 	CorrelationID    string
 	SourceIP         string

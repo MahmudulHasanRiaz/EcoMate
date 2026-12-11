@@ -34,6 +34,7 @@ import { randomUUID } from 'crypto';
 import { parseWorkerMode } from './common/worker-mode';
 import { assertProdEnv } from './common/prod-env';
 import { InboxRedisIoAdapter } from './inbox/inbox-redis-io.adapter';
+import { trustedProxyRanges } from './common/client-ip';
 
 async function bootstrap() {
   // Load .env — try project root, backend root, then cwd
@@ -88,7 +89,12 @@ async function bootstrap() {
     // req-N. Same rule as CorrelationIdMiddleware (x-correlation-id or a
     // fresh UUID) so req.id, req.log bindings, and the access log agree.
     new FastifyAdapter({
-      trustProxy: true,
+      // SECURITY: trust ONLY our own proxy hops (loopback/link-local/
+      // unique-local = Caddy on the docker network, plus explicit
+      // TRUSTED_PROXIES CIDRs for an upstream proxy). `true` trusted
+      // every X-Forwarded-For entry, so clients could spoof req.ip
+      // (rate-limit/audit/IP-block identity) with a forged header.
+      trustProxy: trustedProxyRanges(),
       // Round 8 runtime: explicit, behaviour-preserving bounds.
       // keepAliveTimeout 72s is Fastify's default and must stay above
       // Caddy's upstream idle timeout or pooled connections get reused

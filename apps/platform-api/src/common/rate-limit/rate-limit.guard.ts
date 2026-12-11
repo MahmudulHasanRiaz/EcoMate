@@ -7,6 +7,7 @@ import {
 } from '@nestjs/common';
 import { isCentralAuthMode } from '../../auth/console-auth-mode';
 import { RedisRateLimitService } from './redis-rate-limit.service';
+import { clientIpFromRequest } from '../client-ip';
 
 interface RoutePolicy {
   method: string;
@@ -71,12 +72,10 @@ export const RATE_LIMIT_POLICIES: RoutePolicy[] = [
 ];
 
 function clientIp(request: any): string {
-  return (
-    request?.ip ||
-    request?.socket?.remoteAddress ||
-    request?.headers?.['x-forwarded-for']?.split(',')[0]?.trim() ||
-    'unknown'
-  );
+  // Fastify-resolved req.ip under trusted proxy ranges; the raw
+  // X-Forwarded-For header is client-forgeable and never consulted
+  // directly (fallback walk applies the same trust model).
+  return clientIpFromRequest(request ?? {});
 }
 
 /**

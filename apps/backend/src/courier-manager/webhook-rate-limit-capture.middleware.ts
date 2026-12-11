@@ -4,6 +4,7 @@ import { randomUUID } from 'crypto';
 import { PrismaService } from '../prisma/prisma.service';
 import { inboundCorrelationId } from '../common/middleware/correlation-id.middleware';
 import { WebhookAttemptOutcome, WebhookAttemptStage } from '@prisma/client';
+import { resolveClientIp } from '../common/client-ip';
 
 // Middie may present the full original URL or the mount-stripped path.
 const COURIER_WEBHOOK_PATTERN = /^\/(?:api\/)?(?:webhooks\/)?courier\/(\w+)/;
@@ -92,11 +93,7 @@ export class WebhookRateLimitCaptureMiddleware implements NestMiddleware {
   }
 
   private extractSourceIp(req: IncomingMessage): string {
-    const forwarded = req.headers['x-forwarded-for'];
-    if (typeof forwarded === 'string') {
-      const first = forwarded.split(',')[0].trim();
-      if (first && first !== 'unknown') return first;
-    }
-    return req.socket?.remoteAddress || '0.0.0.0';
+    // Raw middie request: trusted-proxy walk, never leftmost XFF.
+    return resolveClientIp(req.socket?.remoteAddress, req.headers['x-forwarded-for']);
   }
 }

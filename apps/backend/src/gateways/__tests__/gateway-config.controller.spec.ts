@@ -186,7 +186,10 @@ describe('GatewayConfigController', () => {
 describe('GatewayConfigController — findAllOptions credential masking', () => {
   function controllerWithOptions(options: any[]) {
     const prisma: any = {
-      paymentOption: { findMany: jest.fn().mockResolvedValue(options) },
+      paymentOption: {
+        findMany: jest.fn().mockResolvedValue(options),
+        upsert: jest.fn().mockResolvedValue({}),
+      },
     };
     return { controller: new GatewayConfigController(prisma), prisma };
   }
@@ -275,7 +278,12 @@ describe('GatewayConfigController — packaging entitlement (manual/COD/piprapay
       { id: '1', type: 'FULL_PAYMENT', sortOrder: 1, gateways: [row('bkash', 'manual'), row('bkash_pgw', 'api')] },
       { id: '2', type: 'CASH_ON_DELIVERY', sortOrder: 3, gateways: [row('cash', 'cash', 'CASH_ON_DELIVERY')] },
     ];
-    const prisma: any = { paymentOption: { findMany: jest.fn().mockResolvedValue(options) } };
+    const prisma: any = {
+      paymentOption: {
+        findMany: jest.fn().mockResolvedValue(options),
+        upsert: jest.fn().mockResolvedValue({}),
+      },
+    };
     const c = new GatewayConfigController(prisma, flags(['gateway_bkash']));
     const rows: any[] = await c.findAllOptions();
     expect(rows.map((r) => r.type)).toEqual(['FULL_PAYMENT']);
@@ -289,5 +297,60 @@ describe('GatewayConfigController — packaging entitlement (manual/COD/piprapay
     await expect(c.createGateway({ code: 'bkash', type: 'manual' })).rejects.toMatchObject({ status: 403 });
     await expect(c.upsertGateway('piprapay', { type: 'api' })).rejects.toMatchObject({ status: 403 });
     expect(prisma.paymentOption.upsert).not.toHaveBeenCalled();
+  });
+});
+
+describe('GatewayConfigController — PaymentOption tenant scope', () => {
+  it('upsertOption targets the tenant compound key and allowlists fields', async () => {
+    const prisma: any = {
+      paymentOption: { upsert: jest.fn().mockResolvedValue({}) },
+    };
+    const c = new GatewayConfigController(prisma);
+    await c.upsertOption('CASH_ON_DELIVERY' as any, {
+      enabled: false,
+      // Mass-assignment attempts must never reach Prisma.
+      id: 'victim-row',
+      type: 'FULL_PAYMENT',
+      tenantId: '11111111-1111-4111-8111-111111111111',
+    });
+    const arg = prisma.paymentOption.upsert.mock.calls[0][0];
+    expect(arg.where).toEqual({
+      tenantId_type: {
+        tenantId: expect.any(String),
+        type: 'CASH_ON_DELIVERY',
+      },
+    });
+    expect(arg.where.tenantId_type.tenantId).not.toBe(
+      '11111111-1111-4111-8111-111111111111',
+    );
+    expect(arg.create).toEqual({
+      type: 'CASH_ON_DELIVERY',
+      name: 'Cash on Delivery',
+      enabled: false,
+    });
+    expect(arg.update).toEqual({ enabled: false });
+  });
+
+  it('findAllOptions self-heals this tenant\'s three option rows', async () => {
+    const prisma: any = {
+      paymentOption: {
+        findMany: jest.fn().mockResolvedValue([]),
+        upsert: jest.fn().mockResolvedValue({}),
+      },
+    };
+    const c = new GatewayConfigController(prisma);
+    await c.findAllOptions();
+    const types = prisma.paymentOption.upsert.mock.calls.map(
+      (call: any[]) => call[0].where.tenantId_type.type,
+    );
+    expect(types.sort()).toEqual([
+      'CASH_ON_DELIVERY',
+      'FULL_PAYMENT',
+      'PARTIAL_PAYMENT',
+    ]);
+    for (const call of prisma.paymentOption.upsert.mock.calls) {
+      expect(call[0].where.tenantId_type.tenantId).toEqual(expect.any(String));
+      expect(call[0].update).toEqual({});
+    }
   });
 });

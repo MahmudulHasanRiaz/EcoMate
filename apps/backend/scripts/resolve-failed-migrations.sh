@@ -69,6 +69,12 @@
 #     columns + InboxMessageReaction table/indexes, all IF NOT EXISTS;
 #     everything present -> applied, anything missing -> rolled back
 #     so re-apply fills only the missing pieces).
+# v19: Probe for 20261211210000_payment_option_tenant_scope
+#     (PaymentOption tenant_id + per-tenant backfill + composite FKs +
+#     RLS; all DDL idempotent, backfill guarded by NOT EXISTS and
+#     global rows deleted only after copies exist. Tenant column +
+#     unique index + 3 composite FKs + RLS policy -> applied;
+#     anything missing -> rolled back so re-apply completes it).
 
 set -e
 
@@ -1243,6 +1249,37 @@ probe_ddl() {
           "SELECT count(*) FROM pg_indexes WHERE indexname IN ('InboxMessageReaction_tenant_id_messageId_actorKey_key','InboxMessageReaction_tenant_id_messageId_idx');"
       )"
       if [ "$col_count" = "4" ] && [ "$tbl" = "1" ] && [ "$idx" = "2" ]; then
+        echo "APPLIED"
+      else
+        echo "NOT_APPLIED"
+      fi
+      ;;
+
+    20261211210000_payment_option_tenant_scope)
+      # DDL, all idempotent: PaymentOption.tenant_id (NOT NULL),
+      # UNIQUE(tenant_id,type), 3 composite FKs, RLS policy+trigger.
+      # All markers -> applied; anything missing -> NOT_APPLIED
+      # (resolve --rolled-back, re-apply fills only missing pieces;
+      # backfill NOT EXISTS guard prevents duplicate copies).
+      col_count="$(
+        psql "$DATABASE_URL" -tAc \
+          "SELECT count(*) FROM information_schema.columns
+           WHERE table_name = 'PaymentOption' AND column_name = 'tenant_id'
+             AND is_nullable = 'NO';"
+      )"
+      idx="$(
+        psql "$DATABASE_URL" -tAc \
+          "SELECT count(*) FROM pg_indexes WHERE indexname = 'PaymentOption_tenant_id_type_key';"
+      )"
+      fk_count="$(
+        psql "$DATABASE_URL" -tAc \
+          "SELECT count(*) FROM pg_constraint WHERE conname IN ('Order_tenantId_paymentOptionType_fkey','PaymentGateway_tenantId_paymentOptionType_fkey','ProductPaymentOption_tenantId_paymentOptionType_fkey');"
+      )"
+      rls="$(
+        psql "$DATABASE_URL" -tAc \
+          "SELECT count(*) FROM pg_policies WHERE tablename = 'PaymentOption' AND policyname = 'tenant_isolation';"
+      )"
+      if [ "$col_count" = "1" ] && [ "$idx" = "1" ] && [ "$fk_count" = "3" ] && [ "$rls" = "1" ]; then
         echo "APPLIED"
       else
         echo "NOT_APPLIED"

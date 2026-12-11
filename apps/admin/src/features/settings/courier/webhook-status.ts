@@ -18,7 +18,7 @@ export const WEBHOOK_COURIER_LABELS: Record<string, string> = {
   carrybee: 'Carrybee',
 }
 
-/** Couriers currently accepting webhooks WITHOUT signature verification. */
+/** Couriers with no webhook secret — their webhooks are REJECTED (fail closed). */
 export function unconfiguredCouriers(status: WebhookStatusPayload | null | undefined): string[] {
   if (!status) return []
   return WEBHOOK_COURIERS.filter((c) => !status[c]?.configured)
@@ -31,6 +31,6 @@ export function webhookBannerCopy(unconfigured: string[]): string | null {
   return (
     `Webhook verification is not configured for: ${names}. ` +
     `Incoming webhooks from ${unconfigured.length === 1 ? 'this courier is' : 'these couriers are'} ` +
-    `accepted without signature verification — set the webhook token below to enable it.`
+    `rejected until the webhook token below is set (fail closed).`
   )
 }

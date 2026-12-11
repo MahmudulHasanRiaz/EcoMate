@@ -227,18 +227,35 @@ func TestCourierEchoHeadersOnlyAfterAuth(t *testing.T) {
 	}
 }
 
-func TestCourierUnconfiguredAcceptedWithWarning(t *testing.T) {
+func TestCourierUnconfiguredFailsClosed(t *testing.T) {
 	srv, st, reg := courierTestServer(t)
-	body := []byte(`{"tracking_number":"R1","status":"delivered","invoice_number":"INV-9"}`)
-	rec := courierReq(t, srv, "redx", "", body, nil)
-	if rec.Code != 200 {
-		t.Fatalf("unconfigured = %d %s", rec.Code, rec.Body.String())
+	// All four couriers, no secret configured anywhere: 401, no
+	// event stored, auth-failed attempt with the setup hint.
+	for _, name := range []string{"steadfast", "pathao", "redx", "carrybee"} {
+		body := []byte(`{"tracking_number":"R1","status":"delivered","invoice_number":"INV-9","event":"order.delivered","consignment_id":"C1"}`)
+		rec := courierReq(t, srv, name, "", body, nil)
+		if rec.Code != 401 {
+			t.Fatalf("%s unconfigured = %d %s, want 401", name, rec.Code, rec.Body.String())
+		}
+		if rec.Header().Get("X-Pathao-Merchant-Webhook-Integration-Secret") != "" ||
+			rec.Header().Get("X-CB-Webhook-Integration-Header") != "" {
+			t.Fatalf("%s unconfigured leaked an echo header", name)
+		}
 	}
-	if len(st.events) != 1 || !strings.Contains(st.events[0].AuthResult, "WITHOUT verification") {
-		t.Fatalf("event authResult = %+v", st.events)
+	if len(st.events) != 0 {
+		t.Fatalf("unconfigured stored events: %+v", st.events)
 	}
-	if got := reg.Value("courier_webhook_total", map[string]string{"courier": "redx", "outcome": "unconfigured"}); got != 1 {
-		t.Errorf("unconfigured metric = %v", got)
+	authFails := 0
+	for _, a := range st.attempts {
+		if a.Outcome == courier.OutcomeAuthFailed && strings.Contains(a.AuthResult, "fail closed") {
+			authFails++
+		}
+	}
+	if authFails != 4 {
+		t.Errorf("auth-failed attempts = %d, want 4 (%+v)", authFails, st.attempts)
+	}
+	if got := reg.Value("courier_webhook_total", map[string]string{"courier": "redx", "outcome": "auth_failed"}); got != 1 {
+		t.Errorf("auth_failed metric = %v", got)
 	}
 }
 

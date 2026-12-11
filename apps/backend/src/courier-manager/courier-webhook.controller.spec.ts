@@ -187,21 +187,21 @@ describe('CourierWebhookController — Diagnostics', () => {
       }
     });
 
-    it('accepts with a recorded warning when no token is configured', async () => {
+    it('FAIL CLOSED: rejects 401 when no token is configured', async () => {
       prisma.courierCredentials.findFirst.mockResolvedValue(null);
 
-      const result = await controller.steadfast(
-        { consignment_id: 'CG-1' },
-        steadfastReq({}),
-      );
+      await expect(
+        controller.steadfast({ consignment_id: 'CG-1' }, steadfastReq({})),
+      ).rejects.toThrow(UnauthorizedException);
 
-      expect(result).toEqual({ status: 'success', message: 'ok' });
-      expect(webhookSvc.handleSteadfast).toHaveBeenCalled();
+      expect(webhookSvc.handleSteadfast).not.toHaveBeenCalled();
       expect(attemptSvc.completeAttempt).toHaveBeenCalledWith(
         'att-1',
         expect.objectContaining({
-          outcome: 'SUCCESS',
-          authResult: expect.stringMatching(/not configured/i),
+          outcome: 'AUTH_FAILED',
+          failureStage: 'AUTH',
+          responseStatus: 401,
+          authResult: expect.stringMatching(/not configured.*fail closed/i),
         }),
       );
     });
@@ -272,25 +272,28 @@ describe('CourierWebhookController — Diagnostics', () => {
       );
     });
 
-    it('accepts with a recorded warning when the registered secret is missing (Task 4: never silent)', async () => {
+    it('FAIL CLOSED: rejects 401, no echo, when the registered secret is missing', async () => {
       prisma.courierCredentials.findFirst.mockResolvedValue({
         webhookSecret: null,
         pathaoIntegrationSecret: 'f3992ecc-59da-4cbe-a049-a13da2018d51',
       });
 
-      const result = await controller.pathao(
-        { event: 'order.delivered' },
-        makeReq({ 'x-pathao-signature': 'anything' }),
-        makeRes(),
-      );
+      const res = makeRes();
+      await expect(
+        controller.pathao(
+          { event: 'order.delivered' },
+          makeReq({ 'x-pathao-signature': 'anything' }),
+          res,
+        ),
+      ).rejects.toThrow(UnauthorizedException);
 
-      expect(result).toEqual({ status: 'success', message: 'ok' });
-      expect(webhookSvc.handlePathao).toHaveBeenCalled();
+      expect(webhookSvc.handlePathao).not.toHaveBeenCalled();
+      expect(res.header).not.toHaveBeenCalled();
       expect(attemptSvc.completeAttempt).toHaveBeenCalledWith(
         'att-1',
         expect.objectContaining({
-          outcome: 'SUCCESS',
-          authResult: expect.stringMatching(/not configured/i),
+          outcome: 'AUTH_FAILED',
+          authResult: expect.stringMatching(/not configured.*fail closed/i),
         }),
       );
     });
@@ -334,26 +337,54 @@ describe('CourierWebhookController — Diagnostics', () => {
       );
     });
 
-    it('accepts with a recorded warning when neither secret is configured', async () => {
+    it('FAIL CLOSED: rejects 401 when neither secret is configured', async () => {
       prisma.courierCredentials.findFirst.mockResolvedValue({
         webhookSecret: null,
         pathaoIntegrationSecret: null,
       });
 
-      const result = await controller.pathao(
-        { event: 'order.delivered' },
-        makeReq({ 'x-pathao-signature': 'anything' }),
-        makeRes(),
-      );
+      const res = makeRes();
+      await expect(
+        controller.pathao(
+          { event: 'order.delivered' },
+          makeReq({ 'x-pathao-signature': 'anything' }),
+          res,
+        ),
+      ).rejects.toThrow(UnauthorizedException);
 
-      expect(result).toEqual({ status: 'success', message: 'ok' });
+      expect(webhookSvc.handlePathao).not.toHaveBeenCalled();
+      expect(res.header).not.toHaveBeenCalled();
       expect(attemptSvc.completeAttempt).toHaveBeenCalledWith(
         'att-1',
         expect.objectContaining({
-          outcome: 'SUCCESS',
-          authResult: expect.stringMatching(/not configured/i),
+          outcome: 'AUTH_FAILED',
+          authResult: expect.stringMatching(/not configured.*fail closed/i),
         }),
       );
+    });
+
+    it('FAIL CLOSED: RedX and Carrybee reject 401 when unconfigured', async () => {
+      prisma.courierCredentials.findFirst.mockResolvedValue(null);
+      delete process.env.REDX_WEBHOOK_SECRET;
+
+      await expect(
+        controller.redx(
+          { tracking_number: 'TN-1', status: 'delivered' },
+          makeReq({}),
+        ),
+      ).rejects.toThrow(UnauthorizedException);
+      expect(webhookSvc.handleRedx).not.toHaveBeenCalled();
+
+      const res = makeRes();
+      await expect(
+        controller.carrybee(
+          { event: 'order.delivered', consignment_id: 'CB-1' },
+          makeReq({ 'x-carrybee-webhook-signature': 'anything' }),
+          res,
+        ),
+      ).rejects.toThrow(UnauthorizedException);
+      expect(webhookSvc.handleCarrybee).not.toHaveBeenCalled();
+      expect(res.header).not.toHaveBeenCalled();
     });
   });
 

@@ -21,8 +21,8 @@ export function timingSafeEqualText(a: string, b: string): boolean {
  * Callers pass the stashed raw body captured by the preParsing hook
  * (WebhookRawBodyCapture); tests may pass the literal sent bytes.
  *
- * Throws '…not configured' when no secret is set (caller maps to
- * accept-with-warning, never 401) and 'Invalid webhook signature' for
+ * Throws '…not configured' when no secret is set (caller rejects,
+ * fail closed) and 'Invalid webhook signature' for
  * every other failure (caller maps to 401).
  */
 export function verifyRawHmacSha256Hex(

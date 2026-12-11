@@ -1,6 +1,7 @@
 import { Injectable, Logger } from '@nestjs/common';
 import type { FastifyRequest } from 'fastify';
 import { TrustTier } from './trust-tier.enum';
+import { clientIpFromRequest } from '../client-ip';
 
 export interface RiskContext {
   trustTier: TrustTier;
@@ -31,11 +32,8 @@ export class RiskContextService {
   }
 
   private extractIp(request: FastifyRequest): string {
-    const forwarded = request.headers['x-forwarded-for'];
-    if (typeof forwarded === 'string') {
-      const first = forwarded.split(',')[0].trim();
-      if (first && first !== 'unknown') return first;
-    }
-    return request.ip || request.socket.remoteAddress || '0.0.0.0';
+    // Fastify-resolved req.ip under trusted proxy ranges; never the
+    // client-forgeable leftmost X-Forwarded-For entry.
+    return clientIpFromRequest(request);
   }
 }

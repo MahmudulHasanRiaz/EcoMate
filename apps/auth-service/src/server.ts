@@ -55,6 +55,7 @@ import {
   handleUpdateInternalUser,
 } from './internal-routes.js';
 import type { TenantRegistry } from './tenant-registry.js';
+import { resolveClientIp, trustedProxyRanges } from './client-ip.js';
 
 export type AuthInstance = ReturnType<typeof betterAuth>;
 
@@ -94,12 +95,25 @@ const MFA_CHALLENGE_PATHS = new Set([
 const LOCKED_MESSAGE =
   'Account is temporarily locked due to too many failed login attempts. Please try again later.';
 
-function getClientIp(req: http.IncomingMessage): string {
-  const forwarded = req.headers['x-forwarded-for'];
-  if (typeof forwarded === 'string' && forwarded.length > 0) {
-    return forwarded.split(',')[0].trim();
-  }
-  return req.socket.remoteAddress || 'unknown';
+function getClientIp(
+  req: http.IncomingMessage,
+  trustedProxies: string[] = [],
+): string {
+  // Trusted-proxy walk (Caddy appends its peer to X-Forwarded-For;
+  // leftmost entries are client-forgeable). Taking the first entry
+  // let a client rotate the per-IP sign-in/MFA buckets and poison
+  // lockout/audit IPs at will. AUTH_TRUSTED_PROXIES adds an upstream
+  // proxy's ranges (same list Better Auth walks).
+  const ranges = trustedProxyRanges(
+    { AUTH_TRUSTED_PROXIES: trustedProxies.join(',') },
+    'AUTH_TRUSTED_PROXIES',
+  );
+  const ip = resolveClientIp(
+    req.socket.remoteAddress,
+    req.headers['x-forwarded-for'],
+    ranges,
+  );
+  return ip === '0.0.0.0' ? 'unknown' : ip;
 }
 
 function parseJsonBody(raw: Buffer): Record<string, unknown> | null {
@@ -341,7 +355,7 @@ export function createServer(deps: ServerDeps): http.Server {
           headers.set(name, value);
         }
       }
-      const ip = getClientIp(req);
+      const ip = getClientIp(req, config.trustedProxies);
 
       // --- Internal service routes (NOT Better Auth endpoints) -----------
       // Plain routes handled before BA dispatch. Caddy 404s /internal/*

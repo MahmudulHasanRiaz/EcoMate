@@ -9,7 +9,7 @@ import type { FastifyRequest } from 'fastify';
  * F-2 fix (2026-12-10): multi-account webhook secrets for Pathao / RedX /
  * Carrybee. Previously auth read ONLY the legacy CourierCredentials row:
  * a secret living only on a courier account meant UNCONFIGURED
- * accept-without-verification, and a second account's distinct secret
+ * (fail-closed rejection), and a second account's distinct secret
  * never validated (echo headers likewise legacy-only). Now every
  * account's encrypted webhookSecret is a candidate (booking account
  * first), then legacy, then (RedX only) the env fallback.
@@ -191,16 +191,19 @@ describe('Courier webhook multi-account auth (F-2)', () => {
       );
     });
 
-    it('no secret anywhere stays UNCONFIGURED accept-with-warning (parity)', async () => {
+    it('no secret anywhere FAILS CLOSED: 401, no handler, no echo', async () => {
       const { controller, webhookSvc } = makeController({ accounts: [], legacy: null });
       const res = makeRes();
-      await controller.pathao(
-        { event: 'order.delivered' },
-        makeReq('pathao', {}),
-        res,
-      );
-      expect(webhookSvc.handlePathao).toHaveBeenCalledTimes(1);
-      expect(res.status).toHaveBeenCalledWith(202);
+      await expect(
+        controller.pathao(
+          { event: 'order.delivered' },
+          makeReq('pathao', {}),
+          res,
+        ),
+      ).rejects.toThrow(UnauthorizedException);
+      expect(webhookSvc.handlePathao).not.toHaveBeenCalled();
+      expect(res.header).not.toHaveBeenCalled();
+      expect(res.status).not.toHaveBeenCalledWith(202);
     });
   });
 

@@ -12,6 +12,7 @@ import { Logger as PinoLoggerService, PinoLogger } from 'nestjs-pino';
 import { AppModule } from './app.module';
 import { initSentry } from './observability/sentry';
 import { assertProdEnv } from './common/prod-env';
+import { trustedProxyRanges } from './common/client-ip';
 
 async function bootstrap() {
   // Fail closed on missing/default secrets and (strict production)
@@ -30,7 +31,10 @@ async function bootstrap() {
     // x-correlation-id, then a fresh UUID) so req.id, req.log bindings,
     // and the access log agree on one id.
     new FastifyAdapter({
-      trustProxy: true,
+      // SECURITY: trust ONLY our own proxy hops (Caddy on the docker
+      // network + explicit TRUSTED_PROXIES CIDRs). `true` let clients
+      // spoof req.ip via a forged X-Forwarded-For header.
+      trustProxy: trustedProxyRanges(),
       // Round 8 runtime: same explicit bounds as tenant-api.
       // keepAliveTimeout 72s (Fastify default, above Caddy's upstream
       // idle timeout), bodyLimit 1 MiB (Fastify default JSON cap; multipart

@@ -27,6 +27,7 @@ import {
 } from './webhook-verifier';
 import { redactSecrets } from './courier-manager.service';
 import { inboundCorrelationId } from '../common/middleware/correlation-id.middleware';
+import { clientIpFromRequest } from '../common/client-ip';
 
 /**
  * Pathao's published, merchant-independent webhook integration token that every
@@ -67,12 +68,9 @@ export class CourierWebhookController {
   ) {}
 
   private extractSourceIp(req: FastifyRequest): string {
-    const forwarded = req.headers['x-forwarded-for'];
-    if (typeof forwarded === 'string') {
-      const first = forwarded.split(',')[0].trim();
-      if (first && first !== 'unknown') return first;
-    }
-    return req.ip || req.socket?.remoteAddress || '0.0.0.0';
+    // Fastify-resolved req.ip under trusted proxy ranges; never the
+    // client-forgeable leftmost X-Forwarded-For entry.
+    return clientIpFromRequest(req);
   }
 
   /**
@@ -175,7 +173,7 @@ export class CourierWebhookController {
   }
 
   private unconfiguredDetail(courier: string, hint: string): string {
-    return `${courier} webhook token not configured — accepted WITHOUT verification. ${hint}`;
+    return `${courier} webhook token not configured — rejected (fail closed). ${hint}`;
   }
 
   /**
@@ -183,7 +181,9 @@ export class CourierWebhookController {
    * AND `X-Signature: HMAC-SHA256(raw body, token)`. When a token is
    * configured the HMAC is the ONLY accepted proof — a Bearer match alone is
    * NOT a fallback (owner: Bearer fallback ONLY when no token configured).
-   * With no token configured the request is accepted with a loud warning.
+   * With no token configured the request is REJECTED (fail closed,
+   * 2026-12-11): an unconfigured courier must never be able to forge
+   * delivery/payment status updates.
    *
    * Task 8: ANY configured set verifies (the booking record's set is tried
    * first via consignment lookup, then every other set, then legacy).
@@ -203,7 +203,7 @@ export class CourierWebhookController {
         preferred,
       );
       if (verdict.matched) return { result: 'MATCHED' };
-      // Distinguish "nothing configured" (accept-with-warning) from a real
+      // Distinguish "nothing configured" (fail-closed reject) from a real
       // mismatch (401): any set secret OR the legacy secret counts.
       const sets = await this.steadfastSets.listSets().catch(() => []);
       const legacy = await this.storedSecret('steadfast');
@@ -417,6 +417,7 @@ export class CourierWebhookController {
       case 'MISSING': return WebhookAttemptOutcome.AUTH_HEADER_MISSING;
       case 'INVALID_FORMAT': return WebhookAttemptOutcome.AUTH_FORMAT_INVALID;
       case 'CREDENTIAL_MISSING':
+      case 'UNCONFIGURED':
       case 'MISMATCH': return WebhookAttemptOutcome.AUTH_FAILED;
       default: return WebhookAttemptOutcome.UNKNOWN_ERROR;
     }
@@ -482,7 +483,21 @@ export class CourierWebhookController {
   }): Promise<unknown> {
     const { courier, auth, idempotencyKey, path, correlationId, sourceIp, startedAt, successStatus, meta, run } = opts;
 
-    if (auth.result === 'MISSING' || auth.result === 'MISMATCH') {
+    // FAIL CLOSED (2026-12-11): UNCONFIGURED (no webhook secret set
+    // for this courier/account) rejects exactly like a mismatch.
+    // Accepting unverified webhooks let anyone who knows a tenant
+    // host + consignment id forge delivered/paid status. The detail
+    // (with the setup hint) is persisted on the attempt row and the
+    // settings banner flags the unconfigured courier; the response
+    // stays the generic 401 so callers learn nothing.
+    if (
+      auth.result === 'MISSING' ||
+      auth.result === 'MISMATCH' ||
+      auth.result === 'UNCONFIGURED'
+    ) {
+      if (auth.result === 'UNCONFIGURED') {
+        this.logger.warn(`[webhook] ${courier}: ${auth.detail}`);
+      }
       const outcome = this.authOutcomeFromResult(auth.result);
       const attempt = await this.safeStartAttempt(courier, path, correlationId, sourceIp);
       await this.safeCompleteAttempt(attempt?.id ?? null, {
@@ -496,14 +511,6 @@ export class CourierWebhookController {
       throw new UnauthorizedException('Invalid webhook signature');
     }
 
-    if (auth.result === 'UNCONFIGURED') {
-      // Owner-locked: accept, but NEVER silently — loud server warning +
-      // warning persisted on the attempt row + settings banner flag.
-      this.logger.warn(
-        `[webhook] ${courier}: ${auth.detail}`,
-      );
-    }
-
     if (idempotencyKey) {
       try {
         const attempt = await this.attempts.startAttempt(
@@ -511,7 +518,7 @@ export class CourierWebhookController {
         );
         return await this.runAndComplete({
           attemptId: attempt.id, courier, startedAt, successStatus, meta,
-          authResult: auth.result === 'MATCHED' ? 'MATCHED' : auth.detail,
+          authResult: 'MATCHED',
           run,
         });
       } catch (err) {
@@ -525,7 +532,7 @@ export class CourierWebhookController {
               path,
               responseStatus: successStatus,
               outcome: WebhookAttemptOutcome.SUCCESS,
-              authResult: auth.result === 'MATCHED' ? 'MATCHED' : auth.detail,
+              authResult: 'MATCHED',
               ...meta,
               message: 'Duplicate Idempotency-Key — replay ignored, original processing kept',
               isDuplicate: true,
@@ -545,7 +552,7 @@ export class CourierWebhookController {
     const attempt = await this.safeStartAttempt(courier, path, correlationId, sourceIp);
     return await this.runAndComplete({
       attemptId: attempt?.id ?? null, courier, startedAt, successStatus, meta,
-      authResult: auth.result === 'MATCHED' ? 'MATCHED' : auth.detail,
+      authResult: 'MATCHED',
       run,
     });
   }
@@ -678,12 +685,12 @@ export class CourierWebhookController {
     const auth = await this.authenticatePathao(req, consignmentId || undefined);
 
     // Security: echo the integration secret ONLY after auth passes
-    // (MATCHED or UNCONFIGURED). On MISSING/MISMATCH with a token
-    // configured the 401 path must carry NO secret headers — setting the
+    // (MATCHED). On MISSING/MISMATCH/UNCONFIGURED the 401 path must
+    // carry NO secret headers — setting the
     // echo before auth would disclose the custom secret to unauthenticated
     // callers who could then forge webhooks. The value comes from the
     // MATCHED account (F-2), resolved inside authenticatePathao.
-    if (auth.result === 'MATCHED' || auth.result === 'UNCONFIGURED') {
+    if (auth.result === 'MATCHED') {
       res.header(
         'X-Pathao-Merchant-Webhook-Integration-Secret',
         auth.echoSecret || PATHAO_WEBHOOK_INTEGRATION_SECRET,
@@ -767,13 +774,12 @@ export class CourierWebhookController {
     const auth = await this.authenticateCarrybee(req, consignmentId || undefined);
 
     // Security (HIGH): the X-CB echo value IS the webhook auth secret.
-    // Set it ONLY when auth.result is MATCHED or UNCONFIGURED — never on
-    // FAILED/MISMATCH/MISSING-with-token-configured. The 401 passthrough
+    // Set it ONLY when auth.result is MATCHED — never on
+    // FAILED/MISMATCH/MISSING/UNCONFIGURED. The 401 passthrough
     // keeps response headers, so a pre-auth echo would disclose the secret
     // to anonymous callers and enable webhook forgery. The value is the
-    // MATCHED account's secret (F-2), resolved inside authenticateCarrybee;
-    // '' when unconfigured (parity).
-    if (auth.result === 'MATCHED' || auth.result === 'UNCONFIGURED') {
+    // MATCHED account's secret (F-2), resolved inside authenticateCarrybee.
+    if (auth.result === 'MATCHED') {
       res.header('X-CB-Webhook-Integration-Header', auth.echoSecret || '');
       res.status(202);
     }

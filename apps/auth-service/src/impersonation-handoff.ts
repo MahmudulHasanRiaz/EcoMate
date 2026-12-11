@@ -22,6 +22,7 @@ import type { PrismaClient } from './generated/prisma/index.js';
 import type { AuthServiceConfig } from './config.js';
 import type { TenantRegistry } from './tenant-registry.js';
 import { logger } from './logger.js';
+import { forwardedClientIp, trustedProxyRanges } from './client-ip.js';
 
 /** Roles whose holders may never be impersonated (design §1.4/§4.3). */
 export const ADMIN_ROLES = ['operator'] as const;
@@ -139,9 +140,16 @@ export function createImpersonationHandoffPlugin(
       }
       const tokenHash = hashHandoffToken(token);
       const now = new Date();
+      // Audit IP: rightmost-trusted walk, never the client-forgeable
+      // leftmost X-Forwarded-For entry.
       const consumedIp =
-        ctx.headers?.get('x-forwarded-for')?.split(',')[0]?.trim() ??
-        'unknown';
+        forwardedClientIp(
+          ctx.headers?.get('x-forwarded-for'),
+          trustedProxyRanges(
+            { AUTH_TRUSTED_PROXIES: config.trustedProxies.join(',') },
+            'AUTH_TRUSTED_PROXIES',
+          ),
+        ) ?? 'unknown';
       const consumedUserAgent = ctx.headers?.get('user-agent') ?? null;
 
       // 2. Atomic single-use claim.

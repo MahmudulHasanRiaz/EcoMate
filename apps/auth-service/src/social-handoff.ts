@@ -43,6 +43,7 @@ import { getAuthoritativeSessionFromCtx } from 'better-auth/api';
 import { setSessionCookie } from 'better-auth/cookies';
 import type { PrismaClient } from './generated/prisma/index.js';
 import type { AuthServiceConfig } from './config.js';
+import { forwardedClientIp, trustedProxyRanges } from './client-ip.js';
 import type { TenantRegistry } from './tenant-registry.js';
 
 // Social providers configured in auth-options.ts. A provider NOT in
@@ -397,7 +398,15 @@ export function createSocialHandoffPlugin(deps: SocialHandoffPluginDeps) {
         where: { codeHash, usedAt: null, expiresAt: { gt: now } },
         data: {
           usedAt: now,
-          consumedIp: ctx.headers?.get('x-forwarded-for') ?? null,
+          // Audit IP: rightmost-trusted walk, never the raw
+          // client-forgeable X-Forwarded-For chain.
+          consumedIp: forwardedClientIp(
+            ctx.headers?.get('x-forwarded-for'),
+            trustedProxyRanges(
+              { AUTH_TRUSTED_PROXIES: config.trustedProxies.join(',') },
+              'AUTH_TRUSTED_PROXIES',
+            ),
+          ),
           consumedUserAgent: ctx.headers?.get('user-agent') ?? null,
         },
       });
@@ -489,7 +498,15 @@ export function createSocialHandoffPlugin(deps: SocialHandoffPluginDeps) {
         where: { codeHash, usedAt: null, expiresAt: { gt: now } },
         data: {
           usedAt: now,
-          consumedIp: ctx.headers?.get('x-forwarded-for') ?? null,
+          // Audit IP: rightmost-trusted walk, never the raw
+          // client-forgeable X-Forwarded-For chain.
+          consumedIp: forwardedClientIp(
+            ctx.headers?.get('x-forwarded-for'),
+            trustedProxyRanges(
+              { AUTH_TRUSTED_PROXIES: config.trustedProxies.join(',') },
+              'AUTH_TRUSTED_PROXIES',
+            ),
+          ),
           consumedUserAgent: ctx.headers?.get('user-agent') ?? null,
         },
       });

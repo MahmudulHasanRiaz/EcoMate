@@ -29,7 +29,24 @@ const ORDER_STATUSES = [
   { name: 'Cancelled', color: '#EF4444', isInitial: false, isFinal: true, sortOrder: 15 },
 ];
 
+// All three options are seeded per tenant: PaymentOption is
+// tenant-scoped (2026-12-11) and the composite FKs on
+// PaymentGateway/Order/ProductPaymentOption require the tenant's own
+// row to exist before any of them can reference a type. Seeding only
+// COD (the old list) relied on the former global FULL/PARTIAL rows.
 const PAYMENT_OPTIONS = [
+  {
+    type: 'FULL_PAYMENT' as const,
+    name: 'Full Payment',
+    description: 'Pay the full order amount online',
+    sortOrder: 1,
+  },
+  {
+    type: 'PARTIAL_PAYMENT' as const,
+    name: 'Partial Payment',
+    description: 'Pay a partial amount online, rest on delivery',
+    sortOrder: 2,
+  },
   {
     type: 'CASH_ON_DELIVERY' as const,
     name: 'Cash on Delivery',
@@ -394,7 +411,7 @@ export class TenantBootstrapService {
   private async ensurePayment(): Promise<void> {
     for (const option of PAYMENT_OPTIONS) {
       await this.prisma.paymentOption.upsert({
-        where: { type: option.type },
+        where: { tenantId_type: tenantCompound({ type: option.type }) },
         update: {},
         create: {
           type: option.type,

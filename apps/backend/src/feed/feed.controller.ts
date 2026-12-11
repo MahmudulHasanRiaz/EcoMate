@@ -15,6 +15,7 @@ import { CurrentUser } from '../common/decorators/current-user.decorator';
 import { RequiresFeature } from '@ecomate/feature-flags';
 import { CreateFeedConfigDto, UpdateFeedConfigDto } from './dto/feed.dto';
 import type { FastifyReply } from 'fastify';
+import { clientIpFromRequest } from '../common/client-ip';
 
 @Controller('v1/feeds')
 export class FeedController {
@@ -28,12 +29,7 @@ export class FeedController {
     @Res() reply: FastifyReply,
   ) {
     const req = reply.request;
-    const forwarded = req.headers['x-forwarded-for'];
-    const ip = req.ip
-      || (typeof forwarded === 'string'
-        ? forwarded.split(',')[0]?.trim()
-        : undefined)
-      || '0.0.0.0';
+    const ip = clientIpFromRequest(req);
     const ua = req.headers['user-agent'] || 'unknown';
     await this.svc.generateFeed(token, platform, reply, ip, ua);
   }

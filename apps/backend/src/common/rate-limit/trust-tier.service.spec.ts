@@ -176,9 +176,12 @@ describe('Session Cookie (_rm_sess)', () => {
 // ─── IP EXTRACTION ───────────────────────────────────────────────────────────
 
 describe('IP Extraction', () => {
-  it('prefers X-Forwarded-For', () => {
+  it('uses Fastify-resolved req.ip, never the raw X-Forwarded-For', () => {
+    // makeReq sets ip=192.168.1.1 (Fastify trustProxy resolution) and
+    // a client-supplied XFF; the header must not override req.ip or a
+    // client could rotate rate-limit buckets by forging XFF.
     const ip = service.extractIp(makeReq({}, '203.0.113.50'));
-    expect(ip).toBe('203.0.113.50');
+    expect(ip).toBe('192.168.1.1');
   });
 
   it('falls back to request.ip when no X-Forwarded-For', () => {
@@ -188,9 +191,10 @@ describe('IP Extraction', () => {
     expect(ip).toBe('192.168.1.1');
   });
 
-  it('uses first IP from X-Forwarded-For chain', () => {
+  it('ignores a forged X-Forwarded-For chain (spoof regression)', () => {
     const req = makeReq({}, '1.2.3.4, 5.6.7.8, 9.10.11.12');
     const ip = service.extractIp(req);
-    expect(ip).toBe('1.2.3.4');
+    expect(ip).toBe('192.168.1.1');
+    expect(ip).not.toBe('1.2.3.4');
   });
 });

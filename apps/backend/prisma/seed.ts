@@ -859,14 +859,21 @@ async function main() {
     { type: PaymentOptionType.PARTIAL_PAYMENT, name: 'Partial Payment', description: 'Pay a partial amount online, rest on delivery', enabled: true, sortOrder: 2 },
     { type: PaymentOptionType.CASH_ON_DELIVERY, name: 'Cash on Delivery', description: 'Pay in cash when order is delivered', enabled: true, sortOrder: 3 },
   ];
-  for (const opt of paymentOptions) {
-    await prisma.paymentOption.upsert({
-      where: { type: opt.type },
-      create: opt,
-      update: {},
-    });
+  // PaymentOption is tenant-scoped (2026-12-11): seed only into an
+  // explicitly named tenant, never a global row.
+  const seedTenantId = process.env.DEFAULT_TENANT_ID;
+  if (seedTenantId) {
+    for (const opt of paymentOptions) {
+      await prisma.paymentOption.upsert({
+        where: { tenantId_type: { tenantId: seedTenantId, type: opt.type } },
+        create: { tenantId: seedTenantId, ...opt },
+        update: {},
+      });
+    }
+    console.log(`  ✓ ${paymentOptions.length} payment options created`);
+  } else {
+    console.log('  ⚠ DEFAULT_TENANT_ID unset — payment options not seeded (tenant-scoped)');
   }
-  console.log(`  ✓ ${paymentOptions.length} payment options created`);
 
   // ── Payment Gateways ──
   const gateways = [

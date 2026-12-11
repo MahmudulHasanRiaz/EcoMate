@@ -106,9 +106,9 @@ func TestAuthenticateSteadfast(t *testing.T) {
 			t.Errorf("sig %q: result %s, want MISMATCH", sig, d.Result)
 		}
 	}
-	// Nothing configured anywhere: UNCONFIGURED accept-with-warning.
+	// Nothing configured anywhere: UNCONFIGURED, fail closed.
 	d := Authenticate(Steadfast, body, Headers{}, "", Secrets{}, cipher, "")
-	if d.Result != Unconfigured || !strings.Contains(d.Detail, "WITHOUT verification") {
+	if d.Result != Unconfigured || d.Result.Passed() || !strings.Contains(d.Detail, "fail closed") {
 		t.Errorf("unconfigured = %+v", d)
 	}
 	// A set secret that cannot decrypt still counts as configured:
@@ -147,9 +147,9 @@ func TestAuthenticatePathao(t *testing.T) {
 			t.Errorf("sig %q = %+v, want MISMATCH without echo", sig, d)
 		}
 	}
-	// Unconfigured: accepted with warning, echo still set.
+	// Unconfigured: fail closed, NO echo.
 	d = Authenticate(Pathao, body, Headers{}, "", Secrets{}, nil, "")
-	if d.Result != Unconfigured || d.EchoValue != PathaoIntegrationConstant {
+	if d.Result != Unconfigured || d.Result.Passed() || d.EchoName != "" || d.EchoValue != "" {
 		t.Errorf("unconfigured = %+v", d)
 	}
 }
@@ -184,7 +184,7 @@ func TestAuthenticateCarrybee(t *testing.T) {
 		t.Errorf("missing = %+v", d)
 	}
 	d = Authenticate(Carrybee, body, Headers{}, "", Secrets{}, nil, "")
-	if d.Result != Unconfigured || d.EchoName != "X-CB-Webhook-Integration-Header" || d.EchoValue != "" {
+	if d.Result != Unconfigured || d.Result.Passed() || d.EchoName != "" || d.EchoValue != "" {
 		t.Errorf("unconfigured = %+v", d)
 	}
 }
@@ -223,7 +223,7 @@ func TestAuthenticateRedX(t *testing.T) {
 		t.Errorf("stored must win over env = %s", d.Result)
 	}
 	d = Authenticate(RedX, body, Headers{}, "", Secrets{}, nil, "")
-	if d.Result != Unconfigured {
+	if d.Result != Unconfigured || d.Result.Passed() {
 		t.Errorf("unconfigured = %s", d.Result)
 	}
 }

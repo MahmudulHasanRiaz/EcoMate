@@ -1030,7 +1030,7 @@ model Order {
   customerZip String?
   customerCountry String?            @default("BD")
   paymentOptionType PaymentOptionType? // FULL_PAYMENT | PARTIAL_PAYMENT | CASH_ON_DELIVERY
-  paymentOption PaymentOption?     @relation(fields: [paymentOptionType], references: [type])
+  paymentOption PaymentOption?     @relation(fields: [tenantId, paymentOptionType], references: [tenantId, type], onDelete: Restrict)
   source    OrderSource?       @default(ECOMMERCE)
   salesChannel SalesChannel?
   sourcePlatform String?
@@ -1528,9 +1528,17 @@ model SystemSetting {
   @@id([tenantId, key])
 }
 
+/// Per-tenant checkout payment-option config (FULL/PARTIAL/COD
+/// enabled + naming). Was a single GLOBAL row per type until
+/// 2026-12-11: one tenant toggling `enabled` changed checkout for
+/// every tenant. Now tenant-scoped like PaymentGateway, with
+/// composite FKs so a gateway/order/override can only reference its
+/// own tenant's option row. RLS + tenant_id_guard in migration
+/// 20261211210000_payment_option_tenant_scope.
 model PaymentOption {
+  tenantId String @default(dbgenerated("(NULLIF(current_setting('app.tenant_id'::text, true), ''))::uuid")) @map("tenant_id") @db.Uuid
   id          String            @id @default(uuid())
-  type        PaymentOptionType @unique
+  type        PaymentOptionType
   name        String
   description String?
   enabled     Boolean           @default(true)
@@ -1541,6 +1549,9 @@ model PaymentOption {
   gateways         PaymentGateway[]
   productOverrides ProductPaymentOption[]
   orders           Order[]
+
+  @@unique([tenantId, type])
+  @@index([tenantId, sortOrder])
 }
 
 model PaymentGateway {
@@ -1550,7 +1561,7 @@ model PaymentGateway {
   name      String
   type      String // 'manual' | 'api' | 'cash'
   paymentOptionType PaymentOptionType
-  paymentOption PaymentOption     @relation(fields: [paymentOptionType], references: [type])
+  paymentOption PaymentOption     @relation(fields: [tenantId, paymentOptionType], references: [tenantId, type])
   enabled   Boolean           @default(false)
   mode      String            @default("personal") // 'personal' | 'agent' | 'merchant' | 'sandbox' | 'production'
   phoneNumber String?
@@ -1622,7 +1633,7 @@ model ProductPaymentOption {
   productId String?
   comboId   String?
   paymentOptionType PaymentOptionType
-  paymentOption PaymentOption     @relation(fields: [paymentOptionType], references: [type])
+  paymentOption PaymentOption     @relation(fields: [tenantId, paymentOptionType], references: [tenantId, type])
   enabled   Boolean           @default(true)
   partialFixedAmount Decimal?          @db.Decimal(10, 2) // Fixed amount for partial payment
   partialPercentage Decimal?          @db.Decimal(5, 2) // Percentage for partial payment (e.g., 30.00 for 30%)

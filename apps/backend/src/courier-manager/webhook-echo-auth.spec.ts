@@ -9,7 +9,7 @@ import type { FastifyRequest } from 'fastify';
 
 /**
  * Security blockers: echo headers must be set ONLY after auth passes
- * (MATCHED or UNCONFIGURED), never on FAILED/MISMATCH/MISSING.
+ * (MATCHED), never on FAILED/MISMATCH/MISSING/UNCONFIGURED.
  * Error paths (401) must carry NO secret headers.
  */
 describe('Webhook echo-auth security blockers (TDD RED)', () => {

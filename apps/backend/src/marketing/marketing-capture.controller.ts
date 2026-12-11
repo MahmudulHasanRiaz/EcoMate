@@ -3,6 +3,7 @@ import { Public } from '../common/decorators/public.decorator';
 import { RateLimitPolicy } from '../common/rate-limit/rate-limit-policy.decorator';
 import { MarketingAttributionService } from './marketing-attribution.service';
 import { CaptureSessionDto } from './dto/marketing.dto';
+import { clientIpFromRequest } from '../common/client-ip';
 
 /**
  * Storefront landing/journey capture. Kept public + rate-limited: the
@@ -20,10 +21,7 @@ export class MarketingCaptureController {
     @Body() dto: CaptureSessionDto,
     @Req() req: any,
   ) {
-    const ip =
-      (req.headers?.['x-forwarded-for'] as string)?.split(',')[0]?.trim() ||
-      req.ip ||
-      null;
+    const ip = clientIpFromRequest(req) || null;
     return this.attribution.captureSession(dto, ip);
   }
 }

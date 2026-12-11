@@ -171,9 +171,17 @@ describe('TenantBootstrapService', () => {
       data: expect.objectContaining({ name: 'Main Store', type: 'SHOWROOM' }),
     });
     expect(prisma.emailTemplate.create).toHaveBeenCalledTimes(2);
-    expect(prisma.paymentOption.upsert).toHaveBeenCalledWith(
-      expect.objectContaining({ where: { type: 'CASH_ON_DELIVERY' } }),
-    );
+    // Tenant-scoped options: all three types, tenant compound key.
+    expect(prisma.paymentOption.upsert).toHaveBeenCalledTimes(3);
+    for (const type of ['FULL_PAYMENT', 'PARTIAL_PAYMENT', 'CASH_ON_DELIVERY']) {
+      expect(prisma.paymentOption.upsert).toHaveBeenCalledWith(
+        expect.objectContaining({
+          where: {
+            tenantId_type: expect.objectContaining({ type }),
+          },
+        }),
+      );
+    }
     expect(prisma.paymentGateway.create).toHaveBeenCalledWith({
       data: expect.objectContaining({
         code: 'cash',

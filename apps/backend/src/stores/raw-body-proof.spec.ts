@@ -27,8 +27,10 @@ describe('P0 proof (1) — actual adapter behaviour documented', () => {
     const main = readSource('main.ts');
     expect(main).toMatch(/NestFactory\.create<NestFastifyApplication>/);
     // SaaS main.ts builds the adapter multi-line (trustProxy + request-id
-    // genReqId); the proof is trustProxy:true, not the line layout.
-    expect(main).toMatch(/new FastifyAdapter\(\{[^}]*trustProxy:\s*true/);
+    // genReqId); trustProxy must be the trusted-ranges list, never `true`
+    // (trust-all made req.ip spoofable via X-Forwarded-For).
+    expect(main).toMatch(/new FastifyAdapter\(\{[^}]*trustProxy:\s*trustedProxyRanges\(\)/);
+    expect(main).not.toMatch(/trustProxy:\s*true/);
     // No global rawBody opt-in and no global application/json parser swap.
     expect(main).not.toMatch(/rawBody\s*:\s*true/);
     expect(main).not.toMatch(/addContentTypeParser\(\s*['"]application\/json['"]/);

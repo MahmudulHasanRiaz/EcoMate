@@ -60,9 +60,10 @@ from the ledger.
 
 Owner-locked behaviours preserved:
 
-- **UNCONFIGURED = accept-with-warning.** No secret configured ⇒
-  accepted, loud log, warning persisted as `authResult`, metric
-  `outcome="unconfigured"`. Never silently, never 401.
+- **UNCONFIGURED = fail closed.** No secret configured ⇒ rejected
+  401 (generic body, no echo headers), loud log, detail persisted as
+  `authResult` on the attempt row. Unverified webhooks are never
+  accepted (2026-12-11 security fix, Node parity).
 - **Dedupe is the sender's `Idempotency-Key` only** (trimmed,
   stored as `dedupeKey`). Keyless deliveries are never deduped —
   no body-hash dedupe, no Redis marker before insert. Replay ⇒

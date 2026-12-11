@@ -86,6 +86,49 @@ export class GatewayConfigController implements OnApplicationBootstrap {
       && (gateway.code !== 'piprapay' || isPipraPayConfigured(gateway.credentials));
   }
 
+  /**
+   * PaymentOption is tenant-scoped (2026-12-11): every tenant owns
+   * its FULL/PARTIAL/COD rows, and the composite FKs require the
+   * tenant's row to exist before a gateway/override can reference
+   * the type. Idempotent create-only ensure (never overwrites a
+   * tenant's enabled/name choices).
+   */
+  private async ensurePaymentOption(type: PaymentOptionType): Promise<void> {
+    const defaults: Record<
+      PaymentOptionType,
+      { name: string; description: string; sortOrder: number }
+    > = {
+      [PaymentOptionType.FULL_PAYMENT]: {
+        name: 'Full Payment',
+        description: 'Pay the full order amount online',
+        sortOrder: 1,
+      },
+      [PaymentOptionType.PARTIAL_PAYMENT]: {
+        name: 'Partial Payment',
+        description: 'Pay a partial amount online, rest on delivery',
+        sortOrder: 2,
+      },
+      [PaymentOptionType.CASH_ON_DELIVERY]: {
+        name: 'Cash on Delivery',
+        description: 'Pay in cash when order is delivered',
+        sortOrder: 3,
+      },
+    };
+    const def = defaults[type];
+    if (!def) return;
+    await this.prisma.paymentOption.upsert({
+      where: { tenantId_type: tenantCompound({ type }) },
+      create: { type, enabled: true, ...def },
+      update: {},
+    });
+  }
+
+  private async ensureAllPaymentOptions(): Promise<void> {
+    for (const type of Object.values(PaymentOptionType)) {
+      await this.ensurePaymentOption(type);
+    }
+  }
+
   async onApplicationBootstrap() {
     try {
       await this.ensureStandardGateways();
@@ -121,7 +164,7 @@ export class GatewayConfigController implements OnApplicationBootstrap {
     ];
     for (const opt of paymentOptions) {
       await this.prisma.paymentOption.upsert({
-        where: { type: opt.type },
+        where: { tenantId_type: tenantCompound({ type: opt.type }) },
         create: opt,
         update: {},
       });
@@ -313,6 +356,9 @@ export class GatewayConfigController implements OnApplicationBootstrap {
   @RequiresFeature('admin_payments')
   @Get('options')
   async findAllOptions() {
+    // Self-heal tenants provisioned before all three options were
+    // seeded per tenant; RLS scopes the list to this tenant only.
+    await this.ensureAllPaymentOptions();
     const options = await this.prisma.paymentOption.findMany({
       orderBy: { sortOrder: 'asc' },
       include: {
@@ -371,10 +417,25 @@ export class GatewayConfigController implements OnApplicationBootstrap {
       PARTIAL_PAYMENT: 'Partial Payment',
       CASH_ON_DELIVERY: 'Cash on Delivery',
     };
+    // Allowlist writable fields: spreading the raw dto let a caller
+    // mass-assign id/type/tenantId. The row is this tenant's only
+    // (tenantCompound + RLS), so toggling `enabled` can no longer
+    // change checkout for every tenant.
+    const data: {
+      name?: string;
+      description?: string | null;
+      enabled?: boolean;
+      sortOrder?: number;
+    } = {};
+    if (typeof dto?.name === 'string') data.name = dto.name;
+    if (dto?.description === null || typeof dto?.description === 'string')
+      data.description = dto.description;
+    if (typeof dto?.enabled === 'boolean') data.enabled = dto.enabled;
+    if (typeof dto?.sortOrder === 'number') data.sortOrder = dto.sortOrder;
     return this.prisma.paymentOption.upsert({
-      where: { type },
-      create: { type, name: displayNames[type] || type, ...dto },
-      update: dto,
+      where: { tenantId_type: tenantCompound({ type }) },
+      create: { type, name: displayNames[type] || type, ...data },
+      update: data,
     });
   }
 
@@ -500,6 +561,7 @@ export class GatewayConfigController implements OnApplicationBootstrap {
       dto.accountId,
       'Settlement account',
     );
+    await this.ensurePaymentOption(dto.paymentOptionType);
     const created = await this.prisma.paymentGateway.create({
       data: {
         code: dto.code,
@@ -575,6 +637,7 @@ export class GatewayConfigController implements OnApplicationBootstrap {
       if (key in dto) surfaceUpdate[key] = dto[key] === true;
     }
     if ('logoUrl' in dto) surfaceUpdate.logoUrl = dto.logoUrl || null;
+    await this.ensurePaymentOption(dto.paymentOptionType);
     const existing = await this.prisma.paymentGateway.findFirst({
       where: { code },
       select: { id: true, credentials: true },
@@ -684,6 +747,7 @@ export class GatewayConfigController implements OnApplicationBootstrap {
     },
   ) {
     this.assertFeatureEntitled(paymentOptionFeatureFor(type));
+    await this.ensurePaymentOption(type);
     return this.prisma.productPaymentOption.upsert({
       where: {
         productId_comboId_paymentOptionType: {
@@ -757,6 +821,7 @@ export class GatewayConfigController implements OnApplicationBootstrap {
     },
   ) {
     this.assertFeatureEntitled(paymentOptionFeatureFor(type));
+    await this.ensurePaymentOption(type);
     return this.prisma.productPaymentOption.upsert({
       where: {
         productId_comboId_paymentOptionType: {
