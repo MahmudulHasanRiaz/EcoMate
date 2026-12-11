@@ -126,7 +126,7 @@ describe('PricingService.resolveForSubscription', () => {
     });
 
     expect(resolved.addOns).toEqual([
-      {
+      expect.objectContaining({
         name: 'Extra Orders',
         baseFee: 0,
         metering: {
@@ -135,8 +135,8 @@ describe('PricingService.resolveForSubscription', () => {
           ratePerUnit: 5,
           minimumMonthly: null,
         },
-      },
-      { name: 'Inbox', baseFee: 500, metering: undefined },
+      }),
+      expect.objectContaining({ name: 'Inbox', baseFee: 500 }),
     ]);
   });
 
@@ -185,8 +185,8 @@ describe('PricingService.resolveForSubscription', () => {
     });
 
     expect(resolved.addOns).toEqual([
-      { name: 'POS', baseFee: 499, metering: undefined },
-      { name: 'Inbox', baseFee: 500, metering: undefined },
+      expect.objectContaining({ name: 'POS', baseFee: 499 }),
+      expect.objectContaining({ name: 'Inbox', baseFee: 500 }),
     ]);
   });
 });
@@ -373,6 +373,7 @@ describe('PricingService overrides', () => {
     expect(result.planValues).toEqual({
       per_order_rate: 10,
       minimum_monthly: 500,
+      base_fee: 0,
     });
     expect(result.overrides[0]).toMatchObject({
       key: 'per_order_rate',

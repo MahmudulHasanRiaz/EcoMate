@@ -41,8 +41,13 @@ export class CreateAddOnDto {
   currency?: string;
 
   @IsOptional()
-  @IsIn(['MONTHLY', 'YEARLY', 'CUSTOM'])
-  interval?: 'MONTHLY' | 'YEARLY' | 'CUSTOM';
+  @IsIn(['MONTHLY', 'YEARLY', 'CUSTOM', 'ONE_TIME'])
+  interval?: 'MONTHLY' | 'YEARLY' | 'CUSTOM' | 'ONE_TIME';
+
+  @IsOptional()
+  @IsInt()
+  @Min(1)
+  intervalDays?: number;
 
   @IsOptional()
   @IsArray()
@@ -89,8 +94,13 @@ export class UpdateAddOnDto {
   currency?: string;
 
   @IsOptional()
-  @IsIn(['MONTHLY', 'YEARLY', 'CUSTOM'])
-  interval?: 'MONTHLY' | 'YEARLY' | 'CUSTOM';
+  @IsIn(['MONTHLY', 'YEARLY', 'CUSTOM', 'ONE_TIME'])
+  interval?: 'MONTHLY' | 'YEARLY' | 'CUSTOM' | 'ONE_TIME';
+
+  @IsOptional()
+  @IsInt()
+  @Min(1)
+  intervalDays?: number | null;
 
   @IsOptional()
   @IsArray()
@@ -153,4 +163,13 @@ export class ConvertFeatureDto {
   @IsOptional()
   @IsBoolean()
   dryRun?: boolean;
+
+  @IsOptional()
+  @IsIn(['MONTHLY', 'YEARLY', 'CUSTOM', 'ONE_TIME'])
+  interval?: 'MONTHLY' | 'YEARLY' | 'CUSTOM' | 'ONE_TIME';
+
+  @IsOptional()
+  @IsInt()
+  @Min(1)
+  intervalDays?: number;
 }

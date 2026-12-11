@@ -97,6 +97,21 @@ export interface MeteringConfig {
   included: number;
   ratePerUnit: number;
   minimumMonthly: number | null;
+  window?: 'BILLING_PERIOD' | 'CALENDAR_MONTH';
+}
+
+export type FeaturePricePeriod =
+  | 'MONTHLY'
+  | 'YEARLY'
+  | 'ONE_TIME'
+  | 'CUSTOM_DAYS';
+
+export interface FeaturePriceOverride {
+  featureKey: string;
+  amount: number;
+  period: FeaturePricePeriod;
+  periodDays?: number;
+  included?: boolean;
 }
 
 /** Structured pricing document (design §3) stored on PlanVersion.pricing. */
@@ -106,6 +121,8 @@ export interface PricingDocument {
   billingCycle?: BillingCycle;
   freeMonths?: number;
   metering?: MeteringConfig;
+  meters?: MeteringConfig[];
+  featurePrices?: FeaturePriceOverride[];
   oneTimeFees?: OneTimeFee[];
   overLimit?: Record<string, 'block' | 'charge'>;
   blocking?: { mode: BlockingMode; blockedAreas: BlockingArea[] };
@@ -1427,6 +1444,7 @@ export interface AddOn {
   price: string | number;
   currency: string;
   interval: string;
+  intervalDays?: number | null;
   features: string[];
   limits: Record<string, unknown>;
   isActive: boolean;

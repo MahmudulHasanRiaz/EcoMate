@@ -28,7 +28,8 @@ interface AddOnForm {
   description: string;
   price: string;
   currency: string;
-  interval: 'MONTHLY' | 'YEARLY';
+  interval: 'MONTHLY' | 'YEARLY' | 'CUSTOM' | 'ONE_TIME';
+  intervalDays: string;
   features: string[];
   /** Per-limit input strings; '' = unlimited. */
   limits: Record<string, string>;
@@ -49,6 +50,7 @@ const EMPTY_FORM: AddOnForm = {
   price: '',
   currency: 'BDT',
   interval: 'MONTHLY',
+  intervalDays: '30',
   features: [],
   limits: emptyLimitValues(),
   limitsExtra: {},
@@ -70,7 +72,13 @@ function formFrom(addOn: AddOn): AddOnForm {
     description: addOn.description ?? '',
     price: String(addOn.price),
     currency: addOn.currency,
-    interval: addOn.interval === 'YEARLY' ? 'YEARLY' : 'MONTHLY',
+    interval:
+      addOn.interval === 'YEARLY' ||
+      addOn.interval === 'CUSTOM' ||
+      addOn.interval === 'ONE_TIME'
+        ? addOn.interval
+        : 'MONTHLY',
+    intervalDays: String(addOn.intervalDays ?? 30),
     features: [...(addOn.features ?? [])],
     limits: values,
     limitsExtra: extra,
@@ -116,6 +124,13 @@ function parseForm(
   body.price = price;
   body.currency = form.currency.trim() || 'BDT';
   body.interval = form.interval;
+  if (form.interval === 'CUSTOM') {
+    const days = Number(form.intervalDays);
+    if (!Number.isInteger(days) || days < 1) {
+      return { error: 'Custom period needs days (1 or more).' };
+    }
+    body.intervalDays = days;
+  }
   body.features = [...form.features];
   // Structured limits: the form is fully explicit — the body always
   // carries the limits object, even when empty, so a save means
@@ -448,8 +463,25 @@ export function AddOnsPage() {
           >
             <option value="MONTHLY">Monthly</option>
             <option value="YEARLY">Yearly</option>
+            <option value="CUSTOM">Custom (days)</option>
+            <option value="ONE_TIME">One-time</option>
           </select>
         </label>
+        {form.interval === 'CUSTOM' ? (
+          <label>
+            Period days
+            <input
+              type="number"
+              min={1}
+              step={1}
+              value={form.intervalDays}
+              onChange={(event) =>
+                setForm({ ...form, intervalDays: event.target.value })
+              }
+              required
+            />
+          </label>
+        ) : null}
         <div className="feature-picker-field">
           <span className="field-label">Features</span>
           <FeaturePicker
@@ -617,8 +649,14 @@ export function AddOnsPage() {
               <div>
                 <dt>Price</dt>
                 <dd>
-                  {formatMoney(addOn.price, addOn.currency)}/
-                  {addOn.interval === 'YEARLY' ? 'yr' : 'mo'}
+                  {formatMoney(addOn.price, addOn.currency)}
+                  {addOn.interval === 'ONE_TIME'
+                    ? ' one-time'
+                    : addOn.interval === 'CUSTOM'
+                      ? `/${addOn.intervalDays ?? 30}d`
+                      : addOn.interval === 'YEARLY'
+                        ? '/yr'
+                        : '/mo'}
                   {addOn.metering
                     ? ` + ${formatMoney(addOn.metering.ratePerUnit, addOn.currency)}/order`
                     : ''}

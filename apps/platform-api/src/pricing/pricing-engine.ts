@@ -23,6 +23,7 @@
  * the lines. Unused `included` units do NOT roll over.
  */
 import {
+  FeaturePricePeriod,
   MeteringConfig,
   PricingDocument,
   isMeterKey,
@@ -43,6 +44,11 @@ export interface TraceValue {
 export interface AddOnTrace {
   name: string;
   baseFee: number;
+  /** Catalog price before package/tenant override + period conversion. */
+  catalogFee?: number;
+  /** 'catalog' | 'package' | 'tenant-override' | 'included-in-package' | 'one-time' */
+  priceSource?: string;
+  period?: string;
   usage?: number;
   ratePerUnit?: TraceValue;
   minimumMonthly?: TraceValue;
@@ -104,6 +110,51 @@ export interface ResolvedAddOn {
   name: string;
   baseFee: number;
   metering?: MeteringConfig;
+  /** Feature keys this add-on grants (package override matching). */
+  features?: string[];
+  /** The add-on's own price period. Absent = same as plan period. */
+  period?: FeaturePricePeriod;
+  periodDays?: number;
+  /** Plan already includes every feature this add-on grants: never charge. */
+  includedInPackage?: boolean;
+}
+
+/** Days in a price period (MONTHLY=30.4375 avg, YEARLY=365.25). */
+export function periodDaysOf(
+  period: FeaturePricePeriod,
+  periodDays?: number,
+): number | null {
+  if (period === 'ONE_TIME') return null;
+  if (period === 'YEARLY') return 365.25;
+  if (period === 'CUSTOM_DAYS') return Math.max(1, periodDays ?? 30);
+  return 30.4375;
+}
+
+/**
+ * Convert a per-feature price to the amount for one plan period.
+ * ONE_TIME converts to 0 recurring (charged once at attach/purchase).
+ */
+export function feeForPlanPeriod(
+  amount: number,
+  period: FeaturePricePeriod,
+  periodDays: number | undefined,
+  planPeriodDays: number,
+): number {
+  const days = periodDaysOf(period, periodDays);
+  if (days === null) return 0;
+  // Same-period exactness: a monthly price on a monthly plan (28-31d)
+  // is exactly the catalog amount, never day-prorated.
+  if (period === 'MONTHLY' && planPeriodDays >= 28 && planPeriodDays <= 31) {
+    return round2(amount);
+  }
+  if (period === 'YEARLY' && planPeriodDays >= 365 && planPeriodDays <= 366) {
+    return round2(amount);
+  }
+  if (period === 'CUSTOM_DAYS' && Math.round(planPeriodDays) === Math.round(days)) {
+    return round2(amount);
+  }
+  if (!Number.isFinite(planPeriodDays) || planPeriodDays <= 0) return round2(amount);
+  return round2((amount * planPeriodDays) / days);
 }
 
 export interface PricingEngineInput {
@@ -300,17 +351,66 @@ export class PricingEngine {
       trace.meteredCharge = component.meteredCharge;
     }
 
+    // Additional (calendar) meters: same component math, own allowance.
+    for (const meter of pricing.meters ?? []) {
+      const component = meteredComponent({
+        metering: meter,
+        usage: input.usage,
+        label: meter.metric.replace(/_/g, ' '),
+        rateSource: 'plan',
+        minimumSource: 'plan',
+        minimumProrationFactor: input.minimumProrationFactor,
+      });
+      lines.push(...component.lines);
+      trace.usage = {
+        ...(trace.usage ?? {}),
+        [meter.metric]: component.used,
+      };
+    }
+
+    const planPeriodDays =
+      (input.period.end.getTime() - input.period.start.getTime()) / 86_400_000;
     const addOnTraces: AddOnTrace[] = [];
     for (const addOn of input.addOns) {
+      // Resolution: included-in-package (0, no double charge) >
+      // package featurePrices override > catalog add-on price, each
+      // converted from its own period to this plan period. ONE_TIME
+      // prices never recur.
+      let amount = addOn.baseFee;
+      let period: FeaturePricePeriod = addOn.period ?? 'MONTHLY';
+      let periodDays = addOn.periodDays;
+      let priceSource = addOn.period ? 'catalog' : 'catalog-plan-period';
+      const override = (pricing.featurePrices ?? []).find((entry) =>
+        (addOn.features ?? []).includes(entry.featureKey),
+      );
+      if (addOn.includedInPackage || override?.included) {
+        amount = 0;
+        priceSource = 'included-in-package';
+      } else if (override) {
+        amount = override.amount;
+        period = override.period;
+        periodDays = override.periodDays;
+        priceSource = 'package';
+      }
+      const fee =
+        priceSource === 'catalog-plan-period'
+          ? round2(amount)
+          : feeForPlanPeriod(amount, period, periodDays, planPeriodDays);
+      if (period === 'ONE_TIME' && priceSource !== 'included-in-package') {
+        priceSource = 'one-time';
+      }
       const addOnTrace: AddOnTrace = {
         name: addOn.name,
-        baseFee: round2(addOn.baseFee),
+        baseFee: fee,
+        catalogFee: round2(addOn.baseFee),
+        priceSource,
+        period,
       };
-      if (addOn.baseFee > 0) {
+      if (fee > 0) {
         lines.push({
           description: `${addOn.name} — ${input.intervalLabel} (${input.periodLabel})`,
           quantity: 1,
-          unitPrice: round2(addOn.baseFee),
+          unitPrice: fee,
         });
       }
       if (addOn.metering) {
@@ -425,6 +525,35 @@ export function resolveEffectivePricing(input: {
   for (const override of input.overrides) {
     const value = Number(override.value);
     if (!Number.isFinite(value) || value < 0) continue;
+    if (override.key === 'base_fee') {
+      pricing.baseFee = {
+        amount: value,
+        currency: pricing.baseFee?.currency ?? 'BDT',
+      };
+      sources.baseFee = 'override';
+      continue;
+    }
+    if (override.key.startsWith('feature:')) {
+      // Tenant-negotiated feature price wins over the package entry;
+      // period follows the package entry when one exists, else monthly.
+      const featureKey = override.key.slice('feature:'.length);
+      const existing = (pricing.featurePrices ?? []).find(
+        (entry) => entry.featureKey === featureKey,
+      );
+      pricing.featurePrices = [
+        ...(pricing.featurePrices ?? []).filter(
+          (entry) => entry.featureKey !== featureKey,
+        ),
+        {
+          featureKey,
+          amount: value,
+          period: existing?.period ?? 'MONTHLY',
+          periodDays: existing?.periodDays,
+          included: value === 0 ? true : existing?.included,
+        },
+      ];
+      continue;
+    }
     if (override.key === 'per_order_rate' && pricing.metering) {
       pricing.metering = { ...pricing.metering, ratePerUnit: value };
       sources.ratePerUnit = 'override';

@@ -12,6 +12,8 @@ import { CeilingService } from '../pricing/ceiling.service';
 import { MarginService } from '../pricing/margin.service';
 import { MaxHeldService } from '../pricing/max-held.service';
 import {
+  calendarMeterWindow,
+  hasCalendarMeter,
   parsePricingDocument,
   renewalLeadDays,
 } from '../pricing/pricing-document';
@@ -897,7 +899,7 @@ export class BillingJobsService implements OnModuleInit, OnModuleDestroy {
         // the period has ended and usage is final). The lead is 3 days
         // for month-or-longer cycles, 1 day for short cycles (7-day).
         const pricing = parsePricingDocument(planVersion.pricing);
-        const metered = !!pricing.metering;
+        const metered = !!pricing.metering || (pricing.meters?.length ?? 0) > 0;
         const leadDays = renewalLeadDays(
           planVersion.interval,
           planVersion.intervalDays,
@@ -965,6 +967,34 @@ export class BillingJobsService implements OnModuleInit, OnModuleDestroy {
               subscription.currentPeriodStart,
               subscription.currentPeriodEnd,
             );
+            // Calendar meters bill the last complete Asia/Dhaka
+            // calendar month, independent of the subscription anchor.
+            // Their readings replace the billing-period readings for
+            // those keys only; other meters keep the period window.
+            if (hasCalendarMeter(resolved.pricing)) {
+              const window = calendarMeterWindow(
+                subscription.currentPeriodEnd,
+              );
+              const calendarUsage = await this.pricing.fetchPeriodUsage(
+                subscription.tenantId,
+                subscription.tenant.slug,
+                window.start,
+                window.end,
+              );
+              const calendarKeys = [
+                ...(resolved.pricing.metering?.window === 'CALENDAR_MONTH'
+                  ? [resolved.pricing.metering.metric]
+                  : []),
+                ...(resolved.pricing.meters ?? [])
+                  .filter((meter) => meter.window === 'CALENDAR_MONTH')
+                  .map((meter) => meter.metric),
+              ];
+              for (const key of calendarKeys) {
+                if (calendarUsage[key] !== undefined) {
+                  usage[key] = calendarUsage[key];
+                }
+              }
+            }
           } catch (error) {
             const message =
               error instanceof Error ? error.message : String(error);

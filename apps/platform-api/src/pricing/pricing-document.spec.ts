@@ -66,37 +66,18 @@ describe('validatePricingDocument', () => {
     );
   });
 
-  it('rejects pricing the sync meter: defined but not yet priced (D4, G5)', () => {
-    // sync_operations is a KNOWN registry key (isMeterKey passes), but no
-    // rate may be set on it until the phase-2 rate card lands — rates
-    // stay HELD. A config naming it with any rate is refused at write
-    // time, and the billing path never supplies its usage, so the engine
-    // would fail closed even if one slipped through.
-    const errors = validatePricingDocument({
-      metering: { metric: 'sync_operations', included: 0, ratePerUnit: 1 },
-    });
-    expect(errors).toContain(
-      'pricing.metering.metric "sync_operations" is defined but not yet priced — no rate may be set until the rate card lands',
-    );
-    // …including a zero rate: "free" is still a price decision, not a
-    // way around the hold.
-    expect(
-      validatePricingDocument({
-        metering: { metric: 'sync_operations', included: 0, ratePerUnit: 0 },
-      }),
-    ).toContain(
-      'pricing.metering.metric "sync_operations" is defined but not yet priced — no rate may be set until the rate card lands',
-    );
-  });
-
-  it('rejects pricing the phase-2 meters: defined but not yet priced (2A, G5)', () => {
-    for (const metric of ['swu', 'tracked_events', 'emails_sent', 'storage_gb_months']) {
-      const errors = validatePricingDocument({
-        metering: { metric, included: 0, ratePerUnit: 1 },
-      });
-      expect(errors).toContain(
-        `pricing.metering.metric "${metric}" is defined but not yet priced — no rate may be set until the rate card lands`,
-      );
+  it('accepts operator-priced calendar meters (all registered keys)', () => {
+    for (const metric of [
+      'sync_operations', 'swu', 'tracked_events', 'emails_sent',
+      'storage_gb_months',
+    ]) {
+      expect(
+        validatePricingDocument({
+          metering: {
+            metric, included: 0, ratePerUnit: 1, window: 'CALENDAR_MONTH',
+          },
+        }),
+      ).toEqual([]);
     }
   });
 
@@ -468,5 +449,43 @@ describe('buildPricingDocument', () => {
     expect(built.baseFee).toEqual({ amount: 500, currency: 'BDT' });
     expect(built.billingCycle).toBe('WEEKLY_7D');
     expect(built.freeMonths).toBe(2);
+  });
+});
+
+describe('pricing flexibility document', () => {
+  it('accepts featurePrices, calendar meters and meter window', () => {
+    expect(
+      validatePricingDocument({
+        pricingVersion: 1,
+        metering: {
+          metric: 'orders_per_month', included: 0, ratePerUnit: 10,
+          minimumMonthly: null, window: 'CALENDAR_MONTH',
+        },
+        meters: [{
+          metric: 'tracked_events', included: 100, ratePerUnit: 0.5,
+          window: 'CALENDAR_MONTH',
+        }],
+        featurePrices: [
+          { featureKey: 'storefront', amount: 99, period: 'MONTHLY' },
+          { featureKey: 'seo_suite', amount: 5000, period: 'ONE_TIME' },
+        ],
+      }),
+    ).toEqual([]);
+  });
+  it('rejects unknown feature and custom period without days', () => {
+    const errors = validatePricingDocument({
+      pricingVersion: 1,
+      featurePrices: [
+        { featureKey: 'nope_nope', amount: 1, period: 'CUSTOM_DAYS' },
+      ],
+    });
+    expect(errors.join(' ')).toContain('not a known feature');
+    expect(errors.join(' ')).toContain('periodDays');
+  });
+  it('calendarMeterWindow is last complete Dhaka month', async () => {
+    const { calendarMeterWindow } = await import('./pricing-document');
+    const w = calendarMeterWindow(new Date('2026-12-11T10:00:00.000Z'));
+    expect(w.start.toISOString()).toBe('2026-10-31T18:00:00.000Z');
+    expect(w.end.toISOString()).toBe('2026-11-30T18:00:00.000Z');
   });
 });

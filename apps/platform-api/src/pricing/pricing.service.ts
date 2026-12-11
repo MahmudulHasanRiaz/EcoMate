@@ -74,7 +74,13 @@ export class PricingService {
    */
   async resolveForSubscription(
     subscriptionId: string,
-    planVersion: { id: string; price?: unknown; currency?: string | null; pricing: unknown },
+    planVersion: {
+      id: string;
+      price?: unknown;
+      currency?: string | null;
+      pricing: unknown;
+      features?: string[];
+    },
     at = new Date(),
   ): Promise<ResolvedSubscriptionPricing> {
     const subscription = await this.prisma.subscription.findUnique({
@@ -147,10 +153,27 @@ export class PricingService {
         const metering = row.addOn.metering
           ? parsePricingDocument({ metering: row.addOn.metering }).metering
           : undefined;
+        const planFeatures = planVersion.features ?? [];
         return {
           name: row.addOn.name,
           baseFee: Number(row.addOn.price),
           metering,
+          features: row.addOn.features ?? [],
+          period:
+            (row.addOn.interval as string) === 'CUSTOM'
+              ? ('CUSTOM_DAYS' as const)
+              : ((row.addOn.interval as string) as
+                  | 'MONTHLY'
+                  | 'YEARLY'
+                  | 'ONE_TIME'),
+          periodDays: row.addOn.intervalDays ?? undefined,
+          // Package already includes every granted feature: the
+          // engine charges 0 (no double charge for bundled features).
+          includedInPackage:
+            (row.addOn.features ?? []).length > 0 &&
+            (row.addOn.features ?? []).every((key) =>
+              planFeatures.includes(key),
+            ),
         };
       });
 
@@ -347,6 +370,7 @@ export class PricingService {
     const planValues = {
       per_order_rate: planPricing.metering?.ratePerUnit ?? null,
       minimum_monthly: planPricing.metering?.minimumMonthly ?? null,
+      base_fee: planPricing.baseFee?.amount ?? null,
     };
     return {
       tenantId,
@@ -361,7 +385,14 @@ export class PricingService {
         planValue:
           row.key === 'per_order_rate'
             ? planValues.per_order_rate
-            : planValues.minimum_monthly,
+            : row.key === 'base_fee'
+              ? planValues.base_fee
+              : row.key.startsWith('feature:')
+                ? (planPricing.featurePrices?.find(
+                    (entry) =>
+                      entry.featureKey === row.key.slice('feature:'.length),
+                  )?.amount ?? null)
+                : planValues.minimum_monthly,
       })),
     };
   }

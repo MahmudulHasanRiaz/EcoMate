@@ -66,12 +66,58 @@ export function isMeterKey(value: unknown): value is MeterKey {
 }
 
 /** Per-client override keys (closed set, design §5). */
-export const OVERRIDE_KEYS = ['per_order_rate', 'minimum_monthly'] as const;
+export const OVERRIDE_KEYS = [
+  'per_order_rate',
+  'minimum_monthly',
+  'base_fee',
+] as const;
 export type OverrideKey = (typeof OVERRIDE_KEYS)[number];
 
-export function isOverrideKey(value: unknown): value is OverrideKey {
-  return value === 'per_order_rate' || value === 'minimum_monthly';
+/**
+ * Tenant override keys: the closed set above plus `feature:<featureKey>`
+ * (a tenant-negotiated price for one feature, winning over the package
+ * featurePrices entry and the catalog add-on price).
+ */
+export function isOverrideKey(value: unknown): value is string {
+  return (
+    value === 'per_order_rate' ||
+    value === 'minimum_monthly' ||
+    value === 'base_fee' ||
+    (typeof value === 'string' &&
+      value.startsWith('feature:') &&
+      value.length > 'feature:'.length &&
+      findUnknownFeatureKeys([value.slice('feature:'.length)]).length === 0)
+  );
 }
+
+/** Period a single feature price is charged over (per-feature period). */
+export const FEATURE_PRICE_PERIODS = [
+  'MONTHLY',
+  'YEARLY',
+  'ONE_TIME',
+  'CUSTOM_DAYS',
+] as const;
+export type FeaturePricePeriod = (typeof FEATURE_PRICE_PERIODS)[number];
+
+/**
+ * Package-level per-feature price override (bundle pricing): this
+ * package charges `amount` per `period` for the feature instead of the
+ * catalog add-on price. `included: true` = bundled in the package at
+ * no extra charge (amount ignored, never double-charged with an
+ * attached add-on). ONE_TIME = charged once at attach, never recurring.
+ */
+export interface FeaturePriceOverride {
+  featureKey: string;
+  amount: number;
+  period: FeaturePricePeriod;
+  /** Required when period = CUSTOM_DAYS (1..3660). */
+  periodDays?: number;
+  included?: boolean;
+}
+
+/** Meter usage window: subscription billing period or Dhaka calendar month. */
+export const METER_WINDOWS = ['BILLING_PERIOD', 'CALENDAR_MONTH'] as const;
+export type MeterWindow = (typeof METER_WINDOWS)[number];
 
 /** Strict-blocking area keys (closed set, design §9.1). */
 export const BLOCKING_AREAS = [
@@ -115,6 +161,8 @@ export interface MeteringConfig {
   ratePerUnit: number;
   /** BDT floor for the metered part; null/0 = no floor. */
   minimumMonthly: number | null;
+  /** Absent = BILLING_PERIOD. CALENDAR_MONTH = Asia/Dhaka calendar month. */
+  window?: MeterWindow;
 }
 
 export interface BlockingConfig {
@@ -159,6 +207,10 @@ export interface PricingDocument {
   blocking?: BlockingConfig;
   /** Priced limits (R-5): billed per excess unit held, never blocking. */
   pricedLimits?: PricedLimitConfig[];
+  /** Package per-feature price overrides (bundle pricing). */
+  featurePrices?: FeaturePriceOverride[];
+  /** Additional meters beyond the primary `metering` (calendar meters). */
+  meters?: MeteringConfig[];
 }
 
 /** The empty document: a legacy version before the backfill ran. */
@@ -174,6 +226,8 @@ const TOP_LEVEL_KEYS = new Set([
   'overLimit',
   'blocking',
   'pricedLimits',
+  'featurePrices',
+  'meters',
 ]);
 
 function isPlainObject(value: unknown): value is Record<string, unknown> {
@@ -264,7 +318,7 @@ export function validatePricingDocument(value: unknown): string[] {
       errors.push('pricing.metering must be an object');
     } else {
       for (const key of definedKeys(value.metering)) {
-        if (!['metric', 'included', 'ratePerUnit', 'minimumMonthly'].includes(key)) {
+        if (!['metric', 'included', 'ratePerUnit', 'minimumMonthly', 'window'].includes(key)) {
           errors.push(`pricing.metering: unknown key "${key}"`);
         }
       }
@@ -272,19 +326,11 @@ export function validatePricingDocument(value: unknown): string[] {
         errors.push(
           `pricing.metering.metric must be one of ${METER_KEYS.join(', ')}`,
         );
-      } else if (
-        (DEFINED_NOT_PRICED_METERS as readonly string[]).includes(
-          value.metering.metric,
-        )
-      ) {
-        // Defined-but-not-yet-priced (D4 for sync_operations, 2A for the
-        // four new meters). The key is known to the registry so it is
-        // never mistyped, but no rate may be set until the phase-2 rate
-        // card lands (G5 — HOLD THE PRICES).
-        errors.push(
-          `pricing.metering.metric "${value.metering.metric}" is defined but not yet priced — no rate may be set until the rate card lands`,
-        );
       }
+      // Calendar meters: every registered meter key may now be priced
+      // by the operator from the console (rate is operator-set, never
+      // hardcoded). Counters for all keys are reported by the backend
+      // /internal/usage meters array; an unconfigured meter bills 0.
       if (
         value.metering.included !== undefined &&
         (!Number.isInteger(value.metering.included) ||
@@ -302,6 +348,16 @@ export function validatePricingDocument(value: unknown): string[] {
       ) {
         errors.push(
           'pricing.metering.minimumMonthly must be a non-negative number or null',
+        );
+      }
+      if (
+        value.metering.window !== undefined &&
+        !(METER_WINDOWS as readonly string[]).includes(
+          String(value.metering.window),
+        )
+      ) {
+        errors.push(
+          `pricing.metering.window must be one of ${METER_WINDOWS.join(', ')}`,
         );
       }
     }
@@ -453,6 +509,112 @@ export function validatePricingDocument(value: unknown): string[] {
     }
   }
 
+  if (value.featurePrices !== undefined) {
+    if (!Array.isArray(value.featurePrices)) {
+      errors.push('pricing.featurePrices must be an array');
+    } else {
+      const seen = new Set<string>();
+      value.featurePrices.forEach((entry, index) => {
+        const at = `pricing.featurePrices[${index}]`;
+        if (!isPlainObject(entry)) {
+          errors.push(`${at} must be an object`);
+          return;
+        }
+        for (const key of definedKeys(entry)) {
+          if (
+            !['featureKey', 'amount', 'period', 'periodDays', 'included'].includes(key)
+          ) {
+            errors.push(`${at}: unknown key "${key}"`);
+          }
+        }
+        if (typeof entry.featureKey !== 'string' || entry.featureKey.length === 0) {
+          errors.push(`${at}.featureKey must be a non-empty string`);
+        } else if (findUnknownFeatureKeys([entry.featureKey]).length > 0) {
+          errors.push(`${at}.featureKey "${entry.featureKey}" is not a known feature`);
+        } else if (seen.has(entry.featureKey)) {
+          errors.push(`${at}.featureKey "${entry.featureKey}" is duplicated`);
+        } else {
+          seen.add(entry.featureKey);
+        }
+        if (!isNonNegativeNumber(entry.amount)) {
+          errors.push(`${at}.amount must be a non-negative number`);
+        }
+        if (
+          !(FEATURE_PRICE_PERIODS as readonly string[]).includes(
+            String(entry.period),
+          )
+        ) {
+          errors.push(
+            `${at}.period must be one of ${FEATURE_PRICE_PERIODS.join(', ')}`,
+          );
+        }
+        if (entry.period === 'CUSTOM_DAYS') {
+          if (
+            !Number.isInteger(entry.periodDays) ||
+            (entry.periodDays as number) < 1 ||
+            (entry.periodDays as number) > 3660
+          ) {
+            errors.push(`${at}.periodDays must be an integer between 1 and 3660`);
+          }
+        }
+        if (entry.included !== undefined && typeof entry.included !== 'boolean') {
+          errors.push(`${at}.included must be a boolean`);
+        }
+      });
+    }
+  }
+
+  if (value.meters !== undefined) {
+    if (!Array.isArray(value.meters)) {
+      errors.push('pricing.meters must be an array');
+    } else {
+      const seen = new Set<string>();
+      value.meters.forEach((entry, index) => {
+        const at = `pricing.meters[${index}]`;
+        if (!isPlainObject(entry)) {
+          errors.push(`${at} must be an object`);
+          return;
+        }
+        for (const key of definedKeys(entry)) {
+          if (
+            !['metric', 'included', 'ratePerUnit', 'minimumMonthly', 'window'].includes(key)
+          ) {
+            errors.push(`${at}: unknown key "${key}"`);
+          }
+        }
+        if (!isMeterKey(entry.metric)) {
+          errors.push(`${at}.metric must be one of ${METER_KEYS.join(', ')}`);
+        } else if (seen.has(entry.metric)) {
+          errors.push(`${at}.metric "${entry.metric}" is duplicated`);
+        } else {
+          seen.add(entry.metric);
+        }
+        if (
+          entry.included !== undefined &&
+          (!Number.isInteger(entry.included) || (entry.included as number) < 0)
+        ) {
+          errors.push(`${at}.included must be a non-negative integer`);
+        }
+        if (!isNonNegativeNumber(entry.ratePerUnit)) {
+          errors.push(`${at}.ratePerUnit must be a non-negative number`);
+        }
+        if (
+          entry.minimumMonthly !== undefined &&
+          entry.minimumMonthly !== null &&
+          !isNonNegativeNumber(entry.minimumMonthly)
+        ) {
+          errors.push(`${at}.minimumMonthly must be a non-negative number or null`);
+        }
+        if (
+          entry.window !== undefined &&
+          !(METER_WINDOWS as readonly string[]).includes(String(entry.window))
+        ) {
+          errors.push(`${at}.window must be one of ${METER_WINDOWS.join(', ')}`);
+        }
+      });
+    }
+  }
+
   return errors;
 }
 
@@ -594,7 +756,53 @@ export function parsePricingDocument(value: unknown): PricingDocument {
           : isNonNegativeNumber(metering.minimumMonthly)
             ? metering.minimumMonthly
             : null,
+      ...((METER_WINDOWS as readonly string[]).includes(
+        String(metering.window),
+      )
+        ? { window: metering.window as MeterWindow }
+        : {}),
     };
+  }
+  if (Array.isArray(value.featurePrices)) {
+    const featurePrices = value.featurePrices.filter(
+      (entry): entry is FeaturePriceOverride =>
+        isPlainObject(entry) &&
+        typeof entry.featureKey === 'string' &&
+        isNonNegativeNumber(entry.amount) &&
+        (FEATURE_PRICE_PERIODS as readonly string[]).includes(
+          String(entry.period),
+        ),
+    );
+    if (featurePrices.length > 0) doc.featurePrices = featurePrices;
+  }
+  if (Array.isArray(value.meters)) {
+    const meters = value.meters
+      .filter(
+        (entry) =>
+          isPlainObject(entry) &&
+          isMeterKey(entry.metric) &&
+          isNonNegativeNumber(entry.ratePerUnit),
+      )
+      .map((entry) => {
+        const row = entry as Record<string, unknown>;
+        return {
+          metric: row.metric as MeterKey,
+          included:
+            typeof row.included === 'number' &&
+            Number.isInteger(row.included) &&
+            row.included >= 0
+              ? row.included
+              : 0,
+          ratePerUnit: row.ratePerUnit as number,
+          minimumMonthly: isNonNegativeNumber(row.minimumMonthly)
+            ? row.minimumMonthly
+            : null,
+          ...((METER_WINDOWS as readonly string[]).includes(String(row.window))
+            ? { window: row.window as MeterWindow }
+            : {}),
+        } satisfies MeteringConfig;
+      });
+    if (meters.length > 0) doc.meters = meters;
   }
   if (Array.isArray(value.oneTimeFees)) {
     doc.oneTimeFees = value.oneTimeFees.filter(
@@ -747,5 +955,34 @@ export function buildPricingDocument(
   }
   if (input?.blocking) doc.blocking = input.blocking;
   if (input?.pricedLimits?.length) doc.pricedLimits = input.pricedLimits;
+  if (input?.featurePrices?.length) doc.featurePrices = input.featurePrices;
+  if (input?.meters?.length) doc.meters = input.meters;
   return doc;
+}
+
+/**
+ * The last COMPLETE Asia/Dhaka calendar month at or before `at`:
+ * [1st 00:00 Dhaka, 1st of next month 00:00 Dhaka) as UTC instants
+ * (Dhaka is UTC+6, no DST). Calendar meters bill this window at
+ * renewal, so allowance resets on the 1st regardless of the
+ * subscription anchor day, and a given month is billed exactly once
+ * (the metered-invoice period guard keys on the subscription period).
+ */
+export function calendarMeterWindow(at: Date): { start: Date; end: Date } {
+  const DHAKA_MS = 6 * 60 * 60 * 1000;
+  const dhaka = new Date(at.getTime() + DHAKA_MS);
+  const year = dhaka.getUTCFullYear();
+  const month = dhaka.getUTCMonth();
+  // Start of the current Dhaka month; the complete month ends there.
+  const end = new Date(Date.UTC(year, month, 1) - DHAKA_MS);
+  const start = new Date(Date.UTC(year, month - 1, 1) - DHAKA_MS);
+  return { start, end };
+}
+
+/** True when any configured meter (primary or additional) is calendar-windowed. */
+export function hasCalendarMeter(doc: PricingDocument): boolean {
+  return (
+    doc.metering?.window === 'CALENDAR_MONTH' ||
+    (doc.meters ?? []).some((meter) => meter.window === 'CALENDAR_MONTH')
+  );
 }

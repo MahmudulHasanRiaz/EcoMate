@@ -69,7 +69,14 @@ export function bulkKind(
 export function convertFeature(
   api: ApiFetch,
   key: string,
-  body: { price: number; name?: string; description?: string; dryRun: boolean },
+  body: {
+    price: number;
+    name?: string;
+    description?: string;
+    dryRun: boolean;
+    interval?: 'MONTHLY' | 'YEARLY' | 'CUSTOM' | 'ONE_TIME';
+    intervalDays?: number;
+  },
 ): Promise<ConvertFeatureResult> {
   return api(`/features/${encodeURIComponent(key)}/convert-to-addon`, {
     method: 'POST',

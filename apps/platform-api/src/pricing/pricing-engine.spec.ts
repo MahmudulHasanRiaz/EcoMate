@@ -241,7 +241,7 @@ describe('PricingEngine.compute — add-ons', () => {
       unitPrice: 500,
     });
     expect(result.trace.addOns).toEqual([
-      { name: 'Unified Inbox', baseFee: 500 },
+      expect.objectContaining({ name: 'Unified Inbox', baseFee: 500 }),
     ]);
   });
 
@@ -466,5 +466,77 @@ describe('resolveEffectivePricing — override > purchase > plan', () => {
       rateTierPurchases: [],
     });
     expect(pricing.metering?.ratePerUnit).toBe(10);
+  });
+});
+
+describe('pricing flexibility — per-feature period + package override', () => {
+  const base: PricingDocument = {
+    pricingVersion: 1,
+    baseFee: { amount: 1000, currency: 'BDT' },
+    billingCycle: 'MONTHLY',
+  };
+  it('monthly feature price on monthly plan is exact; yearly converts', () => {
+    const monthly = compute(base, {}, {
+      addOns: [{ name: 'POS', baseFee: 299, features: ['storefront'], period: 'MONTHLY' }],
+    });
+    expect(monthly.total).toBe(1299);
+    const yearly = compute(base, {}, {
+      addOns: [{ name: 'POS', baseFee: 1200, features: ['storefront'], period: 'YEARLY' }],
+    });
+    expect(yearly.total).toBeCloseTo(1000 + (1200 * 30) / 365.25, 2);
+  });
+  it('one-time feature price never recurs', () => {
+    const out = compute(base, {}, {
+      addOns: [{ name: 'Setup', baseFee: 5000, features: ['storefront'], period: 'ONE_TIME' }],
+    });
+    expect(out.total).toBe(1000);
+    expect(out.trace.addOns?.[0].priceSource).toBe('one-time');
+  });
+  it('package featurePrices overrides catalog; included charges 0', () => {
+    const doc: PricingDocument = {
+      ...base,
+      featurePrices: [
+        { featureKey: 'storefront', amount: 99, period: 'MONTHLY' },
+      ],
+    };
+    const out = compute(doc, {}, {
+      addOns: [{ name: 'Store', baseFee: 499, features: ['storefront'], period: 'MONTHLY' }],
+    });
+    expect(out.total).toBe(1099);
+    expect(out.trace.addOns?.[0].priceSource).toBe('package');
+    const bundled = compute(base, {}, {
+      addOns: [{
+        name: 'Store', baseFee: 499, features: ['storefront'],
+        period: 'MONTHLY', includedInPackage: true,
+      }],
+    });
+    expect(bundled.total).toBe(1000);
+  });
+  it('additional calendar meters bill with own allowance', () => {
+    const doc: PricingDocument = {
+      ...base,
+      meters: [{
+        metric: 'tracked_events', included: 100, ratePerUnit: 0.5,
+        minimumMonthly: null, window: 'CALENDAR_MONTH',
+      }],
+    };
+    const out = compute(doc, { tracked_events: 300 });
+    expect(out.total).toBe(1100);
+  });
+  it('tenant base_fee and feature overrides win', () => {
+    const { pricing, sources } = resolveEffectivePricing({
+      versionPricing: {
+        ...base,
+        featurePrices: [{ featureKey: 'storefront', amount: 99, period: 'MONTHLY' }],
+      },
+      overrides: [
+        { key: 'base_fee', value: 800 },
+        { key: 'feature:storefront', value: 49 },
+      ],
+      rateTierPurchases: [],
+    });
+    expect(pricing.baseFee?.amount).toBe(800);
+    expect(sources.baseFee).toBe('override');
+    expect(pricing.featurePrices?.[0].amount).toBe(49);
   });
 });

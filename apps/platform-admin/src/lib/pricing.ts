@@ -44,11 +44,12 @@ export const INVOICE_KIND_LABELS: Record<InvoiceKind, string> = {
   TOPUP: 'Top-up',
 };
 
-export const OVERRIDE_KEYS = ['per_order_rate', 'minimum_monthly'] as const;
+export const OVERRIDE_KEYS = ['per_order_rate', 'minimum_monthly', 'base_fee'] as const;
 
 export const OVERRIDE_LABELS: Record<string, string> = {
   per_order_rate: 'Per-order rate',
   minimum_monthly: 'Minimum monthly',
+  base_fee: 'Base fee',
 };
 
 /** Money with 2 decimals — rates like ৳1.50 need them (formatMoney rounds). */

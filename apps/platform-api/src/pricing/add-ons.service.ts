@@ -89,7 +89,8 @@ export class AddOnsService {
         description: dto.description,
         price: dto.price,
         currency: dto.currency ?? 'BDT',
-        interval: dto.interval ?? 'MONTHLY',
+        interval: (dto.interval ?? 'MONTHLY') as never,
+        intervalDays: dto.interval === 'CUSTOM' ? (dto.intervalDays ?? 30) : null,
         features: dto.features ?? [],
         limits: (dto.limits ?? {}) as any,
         isPublic: dto.isPublic ?? true,
@@ -118,6 +119,7 @@ export class AddOnsService {
     if (dto.price !== undefined) data.price = dto.price;
     if (dto.currency !== undefined) data.currency = dto.currency;
     if (dto.interval !== undefined) data.interval = dto.interval;
+    if (dto.intervalDays !== undefined) data.intervalDays = dto.intervalDays;
     if (dto.features !== undefined) data.features = dto.features;
     if (dto.limits !== undefined) data.limits = dto.limits;
     if (dto.isPublic !== undefined) data.isPublic = dto.isPublic;
@@ -379,10 +381,11 @@ export class AddOnsService {
       | undefined;
     try {
     const price = Number(addOn.price);
+    const oneTime = (addOn.interval as string) === 'ONE_TIME';
     if (
       price > 0 &&
       subscription.status !== 'TRIAL' &&
-      subscription.currentPeriodEnd > now
+      (oneTime || subscription.currentPeriodEnd > now)
     ) {
       const totalDays = Math.max(
         1,
@@ -392,20 +395,33 @@ export class AddOnsService {
         ),
       );
       const remainingDays = wholeDaysBetween(now, subscription.currentPeriodEnd);
-      const prorated = round2(price * (remainingDays / totalDays));
+      // Per-feature period: ONE_TIME charges the full price once;
+      // YEARLY/CUSTOM prorate over the add-on's own period, not the
+      // plan period. MONTHLY keeps the plan-period proration.
+      const ownPeriodDays =
+        (addOn.interval as string) === 'YEARLY'
+          ? 365
+          : (addOn.interval as string) === 'CUSTOM'
+            ? Math.max(1, addOn.intervalDays ?? 30)
+            : totalDays;
+      const prorated = oneTime
+        ? round2(price)
+        : round2(price * Math.min(1, remainingDays / ownPeriodDays));
       if (prorated > 0) {
         invoice = await this.invoices.createInvoice(
           {
             tenantId,
             lines: [
               {
-                description: `${addOn.name} add-on — prorated (${remainingDays} of ${totalDays} days remaining)`,
+                description: oneTime
+                  ? `${addOn.name} add-on — one-time`
+                  : `${addOn.name} add-on — prorated (${remainingDays} of ${totalDays} days remaining)`,
                 quantity: 1,
                 unitPrice: prorated,
               },
             ],
-            kind: 'MANUAL',
-            metadata: { addOnId, attachProration: true },
+            kind: oneTime ? 'ONE_TIME' : 'MANUAL',
+            metadata: { addOnId, attachProration: !oneTime, oneTime },
             notes: `Add-on ${addOn.name} attached mid-period`,
           },
           actorId,
@@ -811,7 +827,9 @@ export class AddOnsService {
           dto.description ?? `Converted from the ${feature.name} plan feature`,
         price: dto.price,
         currency: 'BDT',
-        interval: 'MONTHLY',
+        interval: (dto.interval ?? 'MONTHLY') as never,
+        intervalDays:
+          dto.interval === 'CUSTOM' ? (dto.intervalDays ?? 30) : null,
         features: [dto.featureKey],
         limits: {},
         isPublic: true,

@@ -1,4 +1,4 @@
-import { IsBoolean, IsNumber, IsOptional, IsString, Min, MinLength } from 'class-validator';
+import { IsBoolean, IsIn, IsInt, IsNumber, IsOptional, IsString, Min, MinLength } from 'class-validator';
 
 /**
  * POST /features/:key/convert-to-addon body. The feature key comes from
@@ -22,4 +22,13 @@ export class ConvertToAddOnDto {
   @IsOptional()
   @IsBoolean()
   dryRun?: boolean;
+
+  @IsOptional()
+  @IsIn(['MONTHLY', 'YEARLY', 'CUSTOM', 'ONE_TIME'])
+  interval?: 'MONTHLY' | 'YEARLY' | 'CUSTOM' | 'ONE_TIME';
+
+  @IsOptional()
+  @IsInt()
+  @Min(1)
+  intervalDays?: number;
 }

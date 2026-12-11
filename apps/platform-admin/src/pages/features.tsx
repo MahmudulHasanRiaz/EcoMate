@@ -371,6 +371,10 @@ function FeatureDetailDialog({
   const [withoutAccess, setWithoutAccess] = useState('');
   const [saving, setSaving] = useState(false);
   const [convertPrice, setConvertPrice] = useState('');
+  const [convertInterval, setConvertInterval] = useState<
+    'MONTHLY' | 'YEARLY' | 'CUSTOM' | 'ONE_TIME'
+  >('MONTHLY');
+  const [convertDays, setConvertDays] = useState('30');
   const [convertPreview, setConvertPreview] =
     useState<ConvertFeatureResult | null>(null);
   const [convertBusy, setConvertBusy] = useState(false);
@@ -434,6 +438,9 @@ function FeatureDetailDialog({
       const result = await convertFeature(api, featureKey, {
         price,
         dryRun: true,
+        interval: convertInterval,
+        intervalDays:
+          convertInterval === 'CUSTOM' ? Number(convertDays) || 30 : undefined,
       });
       setConvertPreview(result);
     } catch (err) {
@@ -452,6 +459,9 @@ function FeatureDetailDialog({
       const result = await convertFeature(api, featureKey, {
         price,
         dryRun: false,
+        interval: convertInterval,
+        intervalDays:
+          convertInterval === 'CUSTOM' ? Number(convertDays) || 30 : undefined,
       });
       pushToast(
         `"${result.featureKey}" converted to add-on "${result.slug}" — attached to ${result.attached ?? 0} tenant${result.attached === 1 ? '' : 's'}, ${(result.plans ?? []).length} plan version${(result.plans ?? []).length === 1 ? '' : 's'} re-versioned.`,
@@ -589,7 +599,7 @@ function FeatureDetailDialog({
               </p>
               <div className="inline-form">
                 <label>
-                  Monthly price (BDT)
+                  Price (BDT)
                   <input
                     type="number"
                     min={0}
@@ -599,6 +609,34 @@ function FeatureDetailDialog({
                     placeholder="299"
                   />
                 </label>
+                <label>
+                  Period
+                  <select
+                    value={convertInterval}
+                    onChange={(event) =>
+                      setConvertInterval(
+                        event.target.value as typeof convertInterval,
+                      )
+                    }
+                  >
+                    <option value="MONTHLY">Monthly</option>
+                    <option value="YEARLY">Yearly</option>
+                    <option value="CUSTOM">Custom (days)</option>
+                    <option value="ONE_TIME">One-time</option>
+                  </select>
+                </label>
+                {convertInterval === 'CUSTOM' ? (
+                  <label>
+                    Period days
+                    <input
+                      type="number"
+                      min={1}
+                      step={1}
+                      value={convertDays}
+                      onChange={(event) => setConvertDays(event.target.value)}
+                    />
+                  </label>
+                ) : null}
               </div>
               <div className="dialog-actions">
                 <button

@@ -31,8 +31,19 @@ export class PricingBaseFeeDto {
 
 export class PricingMeteringDto {
   @IsString()
-  @IsIn(['orders_per_month'])
+  @IsIn([
+    'orders_per_month',
+    'sync_operations',
+    'swu',
+    'tracked_events',
+    'emails_sent',
+    'storage_gb_months',
+  ])
   metric!: string;
+
+  @IsOptional()
+  @IsIn(['BILLING_PERIOD', 'CALENDAR_MONTH'])
+  window?: string;
 
   @IsOptional()
   @IsInt()
@@ -96,6 +107,26 @@ export class PricingBlockingDto {
   blockedAreas?: string[];
 }
 
+export class FeaturePriceDto {
+  @IsString()
+  featureKey!: string;
+
+  @IsNumber()
+  @Min(0)
+  amount!: number;
+
+  @IsIn(['MONTHLY', 'YEARLY', 'ONE_TIME', 'CUSTOM_DAYS'])
+  period!: string;
+
+  @IsOptional()
+  @IsInt()
+  @Min(1)
+  periodDays?: number;
+
+  @IsOptional()
+  included?: boolean;
+}
+
 export class PricingDocumentDto {
   @IsOptional()
   @IsInt()
@@ -135,4 +166,20 @@ export class PricingDocumentDto {
   @ValidateNested()
   @Type(() => PricingBlockingDto)
   blocking?: PricingBlockingDto;
+
+  @IsOptional()
+  @IsArray()
+  @ValidateNested({ each: true })
+  @Type(() => FeaturePriceDto)
+  featurePrices?: FeaturePriceDto[];
+
+  @IsOptional()
+  @IsArray()
+  @ValidateNested({ each: true })
+  @Type(() => PricingMeteringDto)
+  meters?: PricingMeteringDto[];
+
+  @IsOptional()
+  @IsArray()
+  pricedLimits?: Array<Record<string, unknown>>;
 }

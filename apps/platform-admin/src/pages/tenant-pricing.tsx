@@ -592,7 +592,7 @@ export function TenantPricingCard({ tenant }: { tenant: Tenant }) {
             A per-client rate or minimum replaces the plan value for this
             tenant only, even on the same public plan. Changes are audited.
           </p>
-          {(['per_order_rate', 'minimum_monthly'] as const).map((key) => {
+          {(['per_order_rate', 'minimum_monthly', 'base_fee'] as const).map((key) => {
             const input = overrideInputs[key] ?? { value: '', note: '' };
             const planValue = overrides?.planValues[key];
             const hasOverride = (overrides?.overrides ?? []).some(

@@ -40,6 +40,21 @@ export interface OneTimeFeeForm {
   features: string[];
 }
 
+export interface FeaturePriceForm {
+  featureKey: string;
+  amount: string;
+  period: 'MONTHLY' | 'YEARLY' | 'ONE_TIME' | 'CUSTOM_DAYS';
+  periodDays: string;
+  included: boolean;
+}
+
+export interface MeterForm {
+  metric: string;
+  included: string;
+  rate: string;
+  window: 'BILLING_PERIOD' | 'CALENDAR_MONTH';
+}
+
 export interface PricingForm {
   cycle: PricingCycle;
   intervalDays: string;
@@ -47,6 +62,9 @@ export interface PricingForm {
   meteringIncluded: string;
   meteringRate: string;
   meteringMinimum: string;
+  meteringWindow: 'BILLING_PERIOD' | 'CALENDAR_MONTH';
+  featurePrices: FeaturePriceForm[];
+  meters: MeterForm[];
   freeMonths: string;
   oneTimeFees: OneTimeFeeForm[];
   overLimit: Record<string, 'block' | 'charge'>;
@@ -72,6 +90,9 @@ export const EMPTY_PRICING_FORM: PricingForm = {
   meteringIncluded: '0',
   meteringRate: '',
   meteringMinimum: '',
+  meteringWindow: 'BILLING_PERIOD',
+  featurePrices: [],
+  meters: [],
   freeMonths: '',
   oneTimeFees: [],
   overLimit: {},
@@ -111,6 +132,20 @@ export function pricingFormFrom(
       metering.minimumMonthly !== null
         ? String(metering.minimumMonthly)
         : '',
+    meteringWindow: metering?.window ?? 'BILLING_PERIOD',
+    featurePrices: (pricing?.featurePrices ?? []).map((entry) => ({
+      featureKey: entry.featureKey,
+      amount: String(entry.amount),
+      period: entry.period,
+      periodDays: String(entry.periodDays ?? 30),
+      included: !!entry.included,
+    })),
+    meters: (pricing?.meters ?? []).map((meter) => ({
+      metric: meter.metric,
+      included: String(meter.included ?? 0),
+      rate: String(meter.ratePerUnit),
+      window: meter.window ?? 'CALENDAR_MONTH',
+    })),
     freeMonths:
       pricing?.freeMonths !== undefined && pricing.freeMonths > 0
         ? String(pricing.freeMonths)
@@ -220,7 +255,53 @@ export function buildPricingBody(
       included,
       ratePerUnit: rate,
       minimumMonthly: minimum,
+      window: form.meteringWindow,
     };
+  }
+
+  if (form.meters.length > 0) {
+    const meters = [];
+    for (const [index, meter] of form.meters.entries()) {
+      const included = Number(meter.included);
+      const rate = Number(meter.rate);
+      if (!Number.isInteger(included) || included < 0) {
+        return { error: `Meter ${index + 1}: included must be a whole number of 0 or more.` };
+      }
+      if (!Number.isFinite(rate) || rate < 0) {
+        return { error: `Meter ${index + 1}: rate must be a number of 0 or more.` };
+      }
+      meters.push({
+        metric: meter.metric,
+        included,
+        ratePerUnit: rate,
+        minimumMonthly: null,
+        window: meter.window,
+      });
+    }
+    pricing.meters = meters;
+  }
+
+  if (form.featurePrices.length > 0) {
+    const featurePrices = [];
+    for (const [index, entry] of form.featurePrices.entries()) {
+      if (!entry.featureKey) {
+        return { error: `Feature price ${index + 1}: pick a feature.` };
+      }
+      const amount = Number(entry.amount);
+      if (!Number.isFinite(amount) || amount < 0) {
+        return { error: `Feature price ${index + 1}: amount must be a number of 0 or more.` };
+      }
+      featurePrices.push({
+        featureKey: entry.featureKey,
+        amount,
+        period: entry.period,
+        ...(entry.period === 'CUSTOM_DAYS'
+          ? { periodDays: Number(entry.periodDays) || 30 }
+          : {}),
+        ...(entry.included ? { included: true } : {}),
+      });
+    }
+    pricing.featurePrices = featurePrices;
   }
 
   if (form.oneTimeFees.length > 0) {
@@ -504,6 +585,21 @@ export function PricingFields({
               />
             </label>
             <label>
+              Usage window
+              <select
+                value={form.meteringWindow}
+                onChange={(event) =>
+                  set({
+                    meteringWindow: event.target
+                      .value as PricingForm['meteringWindow'],
+                  })
+                }
+              >
+                <option value="BILLING_PERIOD">Billing period</option>
+                <option value="CALENDAR_MONTH">Calendar month (Dhaka)</option>
+              </select>
+            </label>
+            <label>
               Minimum monthly (BDT, empty = none)
               <input
                 type="number"
@@ -529,9 +625,8 @@ export function PricingFields({
             </p>
           ) : null}
           <p className="muted-note">
-            Only orders per month is priced. The other meters (storefront workload units, tracked
-            events, emails sent, storage, sync operations) are defined but not yet priced — no rate
-            can be set for them until the first measured rate card + Boss approval.
+            Calendar-month meters reset on the 1st (Asia/Dhaka), whatever
+            the subscription anchor day is.
           </p>
           <MarginPreview
             baseFee={baseFee}
@@ -540,6 +635,256 @@ export function PricingFields({
           />
         </>
       ) : null}
+
+      <h3 className="subhead">Calendar meters</h3>
+      {form.meters.map((meter, index) => (
+        <div className="inline-form" key={index}>
+          <label>
+            Meter
+            <select
+              value={meter.metric}
+              onChange={(event) =>
+                set({
+                  meters: form.meters.map((row, i) =>
+                    i === index ? { ...row, metric: event.target.value } : row,
+                  ),
+                })
+              }
+            >
+              {METER_DEFS.filter((def) => def.key !== 'orders_per_month').map(
+                (def) => (
+                  <option key={def.key} value={def.key}>
+                    {def.label}
+                  </option>
+                ),
+              )}
+            </select>
+          </label>
+          <label>
+            Included per month
+            <input
+              type="number"
+              min={0}
+              step={1}
+              value={meter.included}
+              onChange={(event) =>
+                set({
+                  meters: form.meters.map((row, i) =>
+                    i === index ? { ...row, included: event.target.value } : row,
+                  ),
+                })
+              }
+            />
+          </label>
+          <label>
+            Rate per unit (BDT)
+            <input
+              type="number"
+              min={0}
+              step="0.0001"
+              value={meter.rate}
+              onChange={(event) =>
+                set({
+                  meters: form.meters.map((row, i) =>
+                    i === index ? { ...row, rate: event.target.value } : row,
+                  ),
+                })
+              }
+              required
+            />
+          </label>
+          <label>
+            Window
+            <select
+              value={meter.window}
+              onChange={(event) =>
+                set({
+                  meters: form.meters.map((row, i) =>
+                    i === index
+                      ? {
+                          ...row,
+                          window: event.target.value as MeterForm['window'],
+                        }
+                      : row,
+                  ),
+                })
+              }
+            >
+              <option value="CALENDAR_MONTH">Calendar month (Dhaka)</option>
+              <option value="BILLING_PERIOD">Billing period</option>
+            </select>
+          </label>
+          <div className="button-row">
+            <button
+              type="button"
+              className="button button--ghost button--sm"
+              onClick={() =>
+                set({ meters: form.meters.filter((_, i) => i !== index) })
+              }
+            >
+              Remove meter
+            </button>
+          </div>
+        </div>
+      ))}
+      <div className="button-row">
+        <button
+          type="button"
+          className="button"
+          onClick={() =>
+            set({
+              meters: [
+                ...form.meters,
+                {
+                  metric: 'tracked_events',
+                  included: '0',
+                  rate: '',
+                  window: 'CALENDAR_MONTH',
+                },
+              ],
+            })
+          }
+        >
+          Add meter
+        </button>
+      </div>
+
+      <h3 className="subhead">Feature prices in this package</h3>
+      <p className="muted-note">
+        Overrides the catalog feature price for this package only.
+        Included = bundled at no extra charge.
+      </p>
+      {form.featurePrices.map((entry, index) => (
+        <div className="inline-form" key={index}>
+          <div className="feature-picker-field">
+            <span className="field-label">Feature</span>
+            <FeaturePicker
+              value={entry.featureKey ? [entry.featureKey] : []}
+              onChange={(features) =>
+                set({
+                  featurePrices: form.featurePrices.map((row, i) =>
+                    i === index
+                      ? { ...row, featureKey: features[features.length - 1] ?? '' }
+                      : row,
+                  ),
+                })
+              }
+            />
+          </div>
+          <label>
+            Amount (BDT)
+            <input
+              type="number"
+              min={0}
+              step="0.01"
+              value={entry.amount}
+              onChange={(event) =>
+                set({
+                  featurePrices: form.featurePrices.map((row, i) =>
+                    i === index ? { ...row, amount: event.target.value } : row,
+                  ),
+                })
+              }
+              required
+            />
+          </label>
+          <label>
+            Period
+            <select
+              value={entry.period}
+              onChange={(event) =>
+                set({
+                  featurePrices: form.featurePrices.map((row, i) =>
+                    i === index
+                      ? {
+                          ...row,
+                          period: event.target
+                            .value as FeaturePriceForm['period'],
+                        }
+                      : row,
+                  ),
+                })
+              }
+            >
+              <option value="MONTHLY">Monthly</option>
+              <option value="YEARLY">Yearly</option>
+              <option value="CUSTOM_DAYS">Custom (days)</option>
+              <option value="ONE_TIME">One-time</option>
+            </select>
+          </label>
+          {entry.period === 'CUSTOM_DAYS' ? (
+            <label>
+              Period days
+              <input
+                type="number"
+                min={1}
+                step={1}
+                value={entry.periodDays}
+                onChange={(event) =>
+                  set({
+                    featurePrices: form.featurePrices.map((row, i) =>
+                      i === index
+                        ? { ...row, periodDays: event.target.value }
+                        : row,
+                    ),
+                  })
+                }
+              />
+            </label>
+          ) : null}
+          <label>
+            <input
+              type="checkbox"
+              checked={entry.included}
+              onChange={(event) =>
+                set({
+                  featurePrices: form.featurePrices.map((row, i) =>
+                    i === index ? { ...row, included: event.target.checked } : row,
+                  ),
+                })
+              }
+            />{' '}
+            Included in package
+          </label>
+          <div className="button-row">
+            <button
+              type="button"
+              className="button button--ghost button--sm"
+              onClick={() =>
+                set({
+                  featurePrices: form.featurePrices.filter(
+                    (_, i) => i !== index,
+                  ),
+                })
+              }
+            >
+              Remove
+            </button>
+          </div>
+        </div>
+      ))}
+      <div className="button-row">
+        <button
+          type="button"
+          className="button"
+          onClick={() =>
+            set({
+              featurePrices: [
+                ...form.featurePrices,
+                {
+                  featureKey: '',
+                  amount: '',
+                  period: 'MONTHLY',
+                  periodDays: '30',
+                  included: false,
+                },
+              ],
+            })
+          }
+        >
+          Add feature price
+        </button>
+      </div>
 
       <h3 className="subhead">One-time fees</h3>
       {form.oneTimeFees.length === 0 ? (
