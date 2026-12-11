@@ -133,7 +133,10 @@ export function StoreConnectDialog({ open, onOpenChange, onCreated }: Props) {
   const domainValid = provider === 'SHOPIFY'
     ? /^[a-z0-9][a-z0-9-]*\.myshopify\.com$/i.test(domain.trim().replace(/^https?:\/\//,'').replace(/\/$/,''))
     : /^https?:\/\/[^\s/$.?#].[^\s]*$/i.test(domain.trim())
-  const manualValid = !!consumerKey.trim() && (provider === 'CUSTOM' || !!consumerSecret.trim())
+  // Bridge extensions §0: the webhook secret is mandatory for Custom —
+  // EcoMate rejects unsigned order webhooks (no-secret-configured), so
+  // an empty secret blocks Create exactly like Woo/Shopify secrets do.
+  const manualValid = !!consumerKey.trim() && !!consumerSecret.trim()
   const canCreate = allowedProviders.length > 0 && !!name.trim() && domainValid && manualValid
   const canOAuth = allowedProviders.length > 0 && !!name.trim() && domainValid
 
@@ -149,7 +152,7 @@ export function StoreConnectDialog({ open, onOpenChange, onCreated }: Props) {
       return {
         baseUrl: domain.trim(),
         bridgeKey: consumerKey,
-        ...(consumerSecret ? { webhookSecret: consumerSecret } : {}),
+        webhookSecret: consumerSecret,
       }
     }
     return { baseUrl: domain.trim(), consumerKey, consumerSecret }
@@ -164,6 +167,7 @@ export function StoreConnectDialog({ open, onOpenChange, onCreated }: Props) {
           keyPlaceholder: 'Paste client ID',
           secretLabel: 'Client Secret',
           secretPlaceholder: 'Paste client secret',
+          secretHelper: null as string | null,
           note: 'Manual Shopify connect needs an app in the same Dev Dashboard organization. Stock quantities are capped and verified after each push.',
         }
       : provider === 'CUSTOM'
@@ -172,8 +176,9 @@ export function StoreConnectDialog({ open, onOpenChange, onCreated }: Props) {
             domainPlaceholder: 'https://store.example.com',
             keyLabel: 'Bridge key',
             keyPlaceholder: 'Bearer key from the bridge manifest',
-            secretLabel: 'Webhook secret (optional)',
+            secretLabel: 'Webhook secret',
             secretPlaceholder: 'Shared HMAC secret',
+            secretHelper: "Required — order webhooks are rejected without it. Copy it from your store's EcoMate connection page.",
             note: 'The bridge reports what it supports when EcoMate tests the connection.',
           }
         : {
@@ -183,6 +188,7 @@ export function StoreConnectDialog({ open, onOpenChange, onCreated }: Props) {
             keyPlaceholder: 'ck_…',
             secretLabel: 'Consumer secret',
             secretPlaceholder: 'cs_…',
+            secretHelper: null as string | null,
             note: 'Credentials are encrypted at rest and write-only — they are never returned by any read.',
           }
 
@@ -293,7 +299,7 @@ export function StoreConnectDialog({ open, onOpenChange, onCreated }: Props) {
         />
       </div>
       <div className="grid gap-2">
-        <Label htmlFor="store-secret">{authCopy.secretLabel}{provider === 'CUSTOM' ? '' : ' *'}</Label>
+        <Label htmlFor="store-secret">{authCopy.secretLabel} *</Label>
         <Input
           type="password"
           autoComplete="new-password"
@@ -306,6 +312,9 @@ export function StoreConnectDialog({ open, onOpenChange, onCreated }: Props) {
           onChange={(e) => setConsumerSecret(e.target.value)}
           placeholder={authCopy.secretPlaceholder}
         />
+        {authCopy.secretHelper && (
+          <p className="text-xs text-muted-foreground">{authCopy.secretHelper}</p>
+        )}
       </div>
       <p className="text-xs text-muted-foreground">{authCopy.note}</p>
     </div>

@@ -22,6 +22,7 @@
  * placeholder value is ever written (BR-06); cost is never customer-facing
  * (BR-23); combos are never fabricated (BR-22).
  */
+import { randomUUID } from 'crypto';
 import { Injectable } from '@nestjs/common';
 import {
   ProviderError,
@@ -29,6 +30,9 @@ import {
 } from '../../marketing/ad-provider.adapter';
 import { BaseCommerceProvider } from './base-provider';
 import type {
+  BridgeOrderStatusExtra,
+  BridgePaymentStatus,
+  BridgeReviewPayload,
   CategoryInput,
   CategoryPath,
   EnsureWebhooksOptions,
@@ -57,6 +61,12 @@ import { snapshotField } from './field-snapshot';
 import { classifyHttpStatus } from './retry-classifier';
 import { isAllowedCustomField } from '../sync/field-matrix';
 
+export type {
+  BridgeOrderStatusExtra,
+  BridgePaymentStatus,
+  BridgeReviewPayload,
+} from './provider.contract';
+
 /** Bridge protocol version pinned for phase 1. */
 export const BRIDGE_API_VERSION = '1.0';
 
@@ -70,8 +80,33 @@ export const BRIDGE_WEBHOOK_TOPICS = [
   'product.updated',
 ];
 
-/** Canonical order-status vocabulary (protocol §7; manifest intersects). */
-export const BRIDGE_STATUS_TARGETS = ['cancelled', 'completed', 'on-hold'] as const;
+/**
+ * Bridge-extension webhook topics (extensions §4/§5). Registered by
+ * ensureWebhooks ONLY when the manifest's `webhookTopics` declares them —
+ * a base bridge must never receive topics it cannot emit.
+ */
+export const BRIDGE_EXTENSION_WEBHOOK_TOPICS = [
+  'checkout.lead',
+  'review.created',
+] as const;
+
+/**
+ * Canonical order-status vocabulary (protocol §7 + extensions §7;
+ * manifest intersects). Declared defaults stay ['cancelled','completed'] —
+ * the widened targets are opt-in per bridge via its manifest
+ * `orderStatusUpdateTargets`.
+ */
+export const BRIDGE_STATUS_TARGETS = [
+  'cancelled',
+  'completed',
+  'on-hold',
+  'confirmed',
+  'processing',
+  'shipped',
+  'delivered',
+  'returned',
+  'refunded',
+] as const;
 
 interface BridgeContext {
   baseUrl: string;
@@ -482,6 +517,33 @@ export class CustomBridgeProvider extends BaseCommerceProvider {
 
   // ── HTTP seam (bearer bridge key) ────────────────────────────────────
 
+  /**
+   * Inbound request signing (extensions: EcoMate -> bridge). When a
+   * webhook secret is configured, every bridge call carries the same
+   * HMAC scheme as outbound webhooks: hex HMAC-SHA256 over
+   * `{deliveryId}.{timestamp}.{rawBody}`. No secret -> no headers
+   * (bearer-only, backward compatible with base bridges).
+   */
+  private signedHeaders(
+    store: StoreWithSecrets,
+    rawBody: string,
+  ): Record<string, string> {
+    const secret = String(store.secrets?.webhookSecret ?? '');
+    if (!secret) return {};
+    const deliveryId = randomUUID();
+    const timestamp = String(Math.floor(Date.now() / 1000));
+    return {
+      'x-ecomate-signature': signCustomDelivery(
+        secret,
+        deliveryId,
+        timestamp,
+        Buffer.from(rawBody, 'utf8'),
+      ),
+      'x-ecomate-delivery-id': deliveryId,
+      'x-ecomate-timestamp': timestamp,
+    };
+  }
+
   private async bridge<T>(
     store: StoreWithSecrets,
     method: string,
@@ -489,13 +551,15 @@ export class CustomBridgeProvider extends BaseCommerceProvider {
     body?: unknown,
   ): Promise<T> {
     const ctx = ctxOf(store);
+    const rawBody = body === undefined ? '' : JSON.stringify(body);
     const res = await this.fetchFn(`${ctx.baseUrl}${path}`, {
       method,
       headers: {
         Authorization: `Bearer ${ctx.bridgeKey}`,
         'Content-Type': 'application/json',
+        ...this.signedHeaders(store, rawBody),
       },
-      body: body === undefined ? undefined : JSON.stringify(body),
+      body: body === undefined ? undefined : rawBody,
     });
     let parsed: unknown = null;
     try {
@@ -514,7 +578,10 @@ export class CustomBridgeProvider extends BaseCommerceProvider {
     try {
       res = await this.fetchFn(`${ctx.baseUrl}${BRIDGE_MANIFEST_PATH}`, {
         method: 'GET',
-        headers: { Authorization: `Bearer ${ctx.bridgeKey}` },
+        headers: {
+          Authorization: `Bearer ${ctx.bridgeKey}`,
+          ...this.signedHeaders(store, ''),
+        },
       });
     } catch (err) {
       throw new ProviderError(
@@ -1288,7 +1355,8 @@ export class CustomBridgeProvider extends BaseCommerceProvider {
   override async pushOrderStatus(
     store: StoreWithSecrets,
     ref: RemoteRef,
-    target: 'cancelled' | 'completed' | 'on-hold',
+    target: string,
+    extra?: BridgeOrderStatusExtra,
   ): Promise<PushResult> {
     const caps = await this.resolveCapabilities(store);
     if (!caps.orderStatusUpdate || !caps.orderStatusUpdateTargets.includes(target)) {
@@ -1302,9 +1370,48 @@ export class CustomBridgeProvider extends BaseCommerceProvider {
       store,
       'POST',
       `/bridge/v1/orders/${encodeURIComponent(ref.providerId)}/status`,
-      { target },
+      {
+        target,
+        ...(extra?.courier ? { courier: extra.courier } : {}),
+        ...(extra?.note ? { note: extra.note } : {}),
+      },
     );
     return { ok: true, ref };
+  }
+
+  // ── Bridge extensions (config / payment verdict / review push) ──────
+
+  /** Extensions §1/§2: coupons + delivery/currency config replace-push. */
+  async pushBridgeConfig(
+    store: StoreWithSecrets,
+    config: Record<string, unknown>,
+  ): Promise<PushResult> {
+    await this.bridge(store, 'POST', '/bridge/v1/config', config);
+    return { ok: true };
+  }
+
+  /** Extensions §3: manual-payment verification verdict sync-back. */
+  async pushOrderPayment(
+    store: StoreWithSecrets,
+    ref: RemoteRef,
+    status: BridgePaymentStatus,
+  ): Promise<PushResult> {
+    await this.bridge(
+      store,
+      'POST',
+      `/bridge/v1/orders/${encodeURIComponent(ref.providerId)}/payment`,
+      { status },
+    );
+    return { ok: true, ref };
+  }
+
+  /** Extensions §5: moderated review push (EcoMate -> starter). */
+  async pushReview(
+    store: StoreWithSecrets,
+    review: BridgeReviewPayload,
+  ): Promise<PushResult> {
+    await this.bridge(store, 'POST', '/bridge/v1/reviews', review);
+    return { ok: true };
   }
 
   /**
@@ -1343,8 +1450,10 @@ export class CustomBridgeProvider extends BaseCommerceProvider {
    *   stores — a generated secret the bridge was never told is
    *   unverifiable by design, so the operator-supplied value is the only
    *   agreement that works.
-   * - No `order.deleted` topic: the protocol's topic set is
-   *   order.created/order.updated/product.updated (manifest default).
+   * - No `order.deleted` topic: base topics are
+   *   order.created/order.updated/product.updated; extension topics
+   *   (checkout.lead/review.created) register only when the manifest's
+   *   `webhookTopics` declares them.
    * - `forceRecreate` is a no-op here (nothing to delete); the call still
    *   re-registers missing/mismatched topics.
    */
@@ -1354,7 +1463,26 @@ export class CustomBridgeProvider extends BaseCommerceProvider {
     opts?: EnsureWebhooksOptions,
   ): Promise<WebhookRegistrationResult> {
     void opts;
-    const caps = await this.resolveCapabilities(store);
+    // One manifest fetch drives both capabilities and extension topics.
+    // Manifest failure keeps the existing behaviour: declared defaults
+    // (resolveCapabilities' fallback) + base topics only.
+    let caps = this.declaredCapabilities;
+    let topics: string[] = [...BRIDGE_WEBHOOK_TOPICS];
+    try {
+      const manifest = await this.fetchManifest(store);
+      caps = bridgeManifestToCapabilities(manifest, this.declaredCapabilities);
+      const declaredTopics = Array.isArray(manifest.webhookTopics)
+        ? (manifest.webhookTopics as unknown[]).map((t) => String(t))
+        : [];
+      topics = [
+        ...BRIDGE_WEBHOOK_TOPICS,
+        ...BRIDGE_EXTENSION_WEBHOOK_TOPICS.filter((t) =>
+          declaredTopics.includes(t),
+        ),
+      ];
+    } catch {
+      // Declared defaults + base topics (see above).
+    }
     if (!caps.webhooks) {
       throw new ProviderError(
         '[custom] CAPABILITY_UNSUPPORTED: bridge manifest disables webhooks (reconcile remains the safety net, BR-11)',
@@ -1375,7 +1503,7 @@ export class CustomBridgeProvider extends BaseCommerceProvider {
     const mismatched: string[] = [];
     const duplicates: string[] = [];
     const toRegister: string[] = [];
-    for (const topic of BRIDGE_WEBHOOK_TOPICS) {
+    for (const topic of topics) {
       const ours = hooks.filter(
         (h: any) => String(h.topic) === topic && String(h.url ?? '').endsWith(storePath),
       );
@@ -1413,7 +1541,7 @@ export class CustomBridgeProvider extends BaseCommerceProvider {
     }
     return {
       ok: true,
-      topics: BRIDGE_WEBHOOK_TOPICS,
+      topics,
       ...(notes.length > 0 ? { reason: notes.join('; ') } : {}),
       created,
       recreated: [],

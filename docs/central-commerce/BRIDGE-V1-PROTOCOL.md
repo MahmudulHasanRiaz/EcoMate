@@ -35,9 +35,14 @@ Conventions: `{endpoint}` is the bridge base URL entered in the connect
 wizard (e.g. `https://store.example.com`, no trailing slash). JSON over
 HTTPS. Timestamps are epoch **seconds**. Auth for EcoMate→bridge calls is
 `Authorization: Bearer {bridgeKey}`. Auth for bridge→EcoMate webhooks is
-HMAC (§2) with the shared webhook secret (entered as the optional webhook
-secret in the same wizard step — the wizard flow is unchanged, P10 adds no
-new fields).
+HMAC (§2) with the shared webhook secret — **required** in the connect
+wizard: order webhooks are rejected (`no-secret-configured`) without it.
+EcoMate also signs its own EcoMate→bridge calls with the same secret and
+scheme (`x-ecomate-signature` / `x-ecomate-delivery-id` /
+`x-ecomate-timestamp`, §2) whenever a secret is configured; bridges SHOULD
+verify it when present and reject a present-but-invalid or stale signature
+even with a valid bearer key. Bearer-only remains accepted for peers that
+have not adopted signing yet.
 
 No secrets appear in this document. All examples use placeholders.
 
@@ -108,7 +113,12 @@ conformance):
    manifest claims `true`: combos are skipped with an explicit reason and
    never fabricated (BR-22).
 5. `orderStatusUpdateTargets` is intersected with the canonical
-   `["cancelled", "completed", "on-hold"]`; unknown targets are ignored.
+   `["cancelled", "completed", "on-hold", "confirmed", "processing",
+   "shipped", "delivered", "returned", "refunded"]`; unknown targets are
+   ignored. The widened journey targets (`confirmed`…`refunded`, §7) are
+   opt-in per manifest: when declared, EcoMate prefers the widened target
+   for that status; when not, the canonical mapping applies
+   (Confirmed→`on-hold`, Delivered→`completed`, Returned→`cancelled`).
    A push to an unlisted target fails loud
    (`ORDER_STATUS_TARGET_UNSUPPORTED`), never a silent no-op (§8.6).
    `on-hold` (ingest-time Hold push, Boss 2026-11-24) is opt-in: a peer
@@ -154,6 +164,7 @@ X-EcoMate-Signature:   hex HMAC-SHA256 over "{deliveryId}.{timestamp}.{rawBody}"
 X-EcoMate-Delivery-Id: unique per delivery (e.g. UUID)
 X-EcoMate-Timestamp:   epoch seconds
 X-EcoMate-Topic:       order.created | order.updated | product.updated
+                       | checkout.lead | review.created   (extension topics, §7A)
 ```
 
 The HMAC key is the shared webhook secret. The timestamp must be within
@@ -220,7 +231,9 @@ Bridge product shape (create/update accept partials on PUT):
 manifest declares `costPrice: true`, is never returned by GET (push-only,
 BR-23), and is never rendered into any customer-facing field.
 `custom_fields` keys SHOULD be allowlisted (`material, care, fit, origin,
-warranty, purchaseNote, visibility, taxClass, taxStatus`); keys matching
+warranty, purchaseNote, visibility, taxClass, taxStatus, size_chart`);
+`size_chart` carries the product/category size chart as JSON rows when one
+is set in EcoMate (§7A); keys matching
 `secret|token|password|api[_-]?key|private` are never sent by EcoMate.
 Idempotency is by SKU: a create whose SKU already exists updates in place
 (same id, no duplicate). EcoMate sends a combo product **never** — the
@@ -294,6 +307,11 @@ object):
 }
 ```
 
+Optional order fields EcoMate accepts on ingest: `payment`
+(`{method:"manual", status:"pending_verification|paid|rejected",
+gateway, transaction_id, sender_number}` — manual-payment proof verified
+in EcoMate, verdict pushed back per §7A), `coupon_code` + `discount`
+(decimal string), and checkout `attribution` (`fbp/fbc/ttclid/gclid`/UTM).
 `line_items[]` with `quantity` is canonical; `items[]` with `qty` is also
 accepted (EcoMate's `normalizeOrder` already handles both, plus
 `customer{}`/`billing{}` phone/name/email variants — no core change). Every
@@ -309,7 +327,9 @@ POST /bridge/v1/webhooks                 {"url": "…", "topics": ["order.create
 ```
 
 EcoMate registers the missing canonical topics only (idempotent):
-`order.created`, `order.updated`, `product.updated`, with
+`order.created`, `order.updated`, `product.updated`, plus the extension
+topics `checkout.lead` / `review.created` **only when the manifest's
+`webhookTopics` declares them**, with
 `url = {callbackBaseUrl}/api/webhooks/stores/custom/:storeKey`
 (`storeKey` = the `Store.id` UUID; SaaS tenant routing). Delivery failures
 on the bridge side SHOULD retry locally (durable relay); EcoMate's hourly
@@ -322,10 +342,63 @@ POST /bridge/v1/orders/{id}/status   {"target": "cancelled"}   → {"ok": true, 
 GET  /bridge/v1/orders/{id}          → the §5 order object (read-back verification, read-only)
 ```
 
-`target` ∈ `cancelled|completed|on-hold` intersected with the manifest's
-`orderStatusUpdateTargets` (`on-hold` requires the peer to declare it —
-see rule 5). Unsupported targets fail loud, idempotent via
+`target` ∈ `cancelled|completed|on-hold|confirmed|processing|shipped|
+delivered|returned|refunded` intersected with the manifest's
+`orderStatusUpdateTargets` (`on-hold` and the widened journey targets
+require the peer to declare them — see rule 5). The status body may carry
+`courier: {name, tracking_id, tracking_url}` and a customer-facing `note`
+when available. Unsupported targets fail loud, idempotent via
 `lastPushedStatus`, verified by read-back (§8.6).
+
+## 7A. Config, payment verdict, reviews, checkout leads (extensions)
+
+EcoMate pushes store config (on connect and when the underlying data
+changes). Money in config payloads is integer **poisha**; order payloads
+keep decimal strings.
+
+```
+POST /bridge/v1/config
+{ "coupons": [{ "code": "EID10", "type": "percent|fixed", "value": 10,
+    "min_subtotal": 0, "max_discount": null, "active": true,
+    "usage_limit": null }],
+  "currency": { "code": "BDT", "symbol": "৳" },
+  "shipping": { "mode": "options|auto_district", "options": [...],
+    "districtCharges": { "Dhaka": 6000 }, "freeDeliveryMin": 100000,
+    "districtEnabled": true, "districtRequired": true,
+    "thanaEnabled": true, "thanaRequired": false } }
+```
+
+Coupon semantics: full-list replace per code (upsert by `code`;
+`active:false` disables). The bridge validates coupons locally at
+checkout and reports `coupon_code` + `discount` on the order (§5).
+
+Manual-payment verdict (after verify/reject in EcoMate tenant admin):
+
+```
+POST /bridge/v1/orders/{id}/payment  {"status": "paid|rejected|pending_verification"}
+```
+
+Reviews sync both ways (moderated in EcoMate):
+
+```
+POST /bridge/v1/reviews   EcoMate → bridge (approved review push)
+{ "id": "...", "product_sku": "SKU-1", "author_name": "...", "rating": 5,
+  "title": "...", "body": "...", "status": "approved|pending|rejected" }
+topic: review.created     bridge → EcoMate webhook, same shape
+```
+
+Checkout leads (incomplete orders), bridge → EcoMate webhook, same HMAC
+signing as §2; EcoMate ingests as a checkout lead:
+
+```
+topic: checkout.lead
+{ "id": "...", "name": "...", "phone": "+8801...", "email": null,
+  "items": [{ "sku": "SKU-1", "quantity": 1, "price": "250.00" }],
+  "subtotal": "250.00", "attribution": { "fbp": "..." }, "created_at": "ISO" }
+```
+
+Size charts travel as `custom_fields.size_chart` (JSON rows) in the §3
+product payload when the product/category has a chart in EcoMate.
 
 ## 8. Contact-check (exposure, never enforcement — BR-14)
 

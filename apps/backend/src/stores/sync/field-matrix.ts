@@ -72,6 +72,9 @@ const CUSTOM_FIELD_ALLOWLIST = new Set([
   'visibility',
   'taxClass',
   'taxStatus',
+  // Bridge extensions §6: size chart rides custom_fields.size_chart
+  // (JSON rows) to bridge stores; starter allowlists the same key.
+  'size_chart',
 ]);
 
 const SECRET_KEY_PATTERN = /secret|token|password|api[_-]?key|private/i;
@@ -134,8 +137,28 @@ export function readEcoMateFields(product: any): Record<string, unknown> {
     seoDescription: SeoMetaAccessor.getSeoDescription(product.seoMeta) ?? null,
     slug: product.slug,
     publicationState: product.status === 'active' && product.isActive === true ? 'published' : 'draft',
-    customFields: Object.fromEntries(
-      Object.entries(seoBag).filter(([k]) => isAllowedCustomField(k)),
-    ),
+    customFields: {
+      ...Object.fromEntries(
+        Object.entries(seoBag).filter(([k]) => isAllowedCustomField(k)),
+      ),
+      // Bridge extension §6 (Option A): resolved size chart rows ride
+      // custom_fields.size_chart. Resolution mirrors SizeChartsService:
+      // product chart → legacy category chart → first multi-category
+      // chart; inactive charts count as unassigned. Absent chart leaves
+      // any seoBag value untouched. Woo/Shopify render customFields as
+      // meta/metafields, where the extra key is inert.
+      ...(() => {
+        const chart =
+          product.sizeChart ??
+          product.category?.sizeChart ??
+          (product.productCategories ?? [])
+            .map((pc: any) => pc?.category?.sizeChart)
+            .find((c: any) => c && c.isActive !== false) ??
+          null;
+        return chart && chart.isActive !== false && chart.tableData != null
+          ? { size_chart: chart.tableData }
+          : {};
+      })(),
+    },
   };
 }

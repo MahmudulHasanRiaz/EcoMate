@@ -13,6 +13,7 @@
  */
 import { ProviderError, ProviderErrorCategory } from '../../marketing/ad-provider.adapter';
 import type {
+  BridgeOrderStatusExtra,
   CategoryInput,
   CategoryPath,
   CommerceProvider,
@@ -416,13 +417,20 @@ export abstract class BaseCommerceProvider implements CommerceProvider {
   pushOrderStatus(
     store: StoreWithSecrets,
     ref: RemoteRef,
-    target: 'cancelled' | 'completed' | 'on-hold',
+    target: string,
+    extra?: BridgeOrderStatusExtra,
   ): Promise<PushResult> {
     void store;
     void ref;
     void target;
+    void extra;
     return this.stub('pushOrderStatus');
   }
+
+  // Bridge-extension methods (pushBridgeConfig/pushOrderPayment/pushReview)
+  // are deliberately ABSENT from the base, like the P13 quantity methods:
+  // optional on the contract, implemented only by CustomBridgeProvider, so
+  // a typeof probe never mistakes Woo/Shopify for bridge-capable.
 
   /**
    * P7 read-back default: loud throw (a missing implementation must surface

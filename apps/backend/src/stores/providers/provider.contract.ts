@@ -202,6 +202,30 @@ export interface EnsureWebhooksOptions {
    */
   forceRecreate?: boolean;
 }
+/**
+ * Bridge v1 extensions (docs/ecomate-bridge-extensions.md): payloads only
+ * the Custom bridge adapter implements. Optional on CommerceProvider so
+ * WooCommerce/Shopify are unaffected; callers probe
+ * `typeof provider.pushBridgeConfig === 'function'` before calling.
+ */
+export type BridgePaymentStatus = 'paid' | 'rejected' | 'pending_verification';
+
+export interface BridgeReviewPayload {
+  id: string;
+  product_sku: string;
+  author_name: string;
+  rating: number;
+  title?: string;
+  body?: string;
+  status: 'approved' | 'pending' | 'rejected';
+}
+
+/** Extra order-status context a bridge may render (courier tracking, note). */
+export interface BridgeOrderStatusExtra {
+  courier?: { name?: string; tracking_id?: string; tracking_url?: string };
+  note?: string;
+}
+
 export interface WebhookVerification {
   valid: boolean;
   deliveryId?: string;
@@ -444,11 +468,36 @@ export interface CommerceProvider {
    * render the canonical target remotely (Shopify P9:
    * CANCELLED/FULFILLED); an adapter with no equivalent for a target
    * must reject it loudly, never silently map it to another status.
+   * Bridge extensions widen `target` to string: a Custom bridge whose
+   * manifest declares confirmed/processing/shipped/delivered/returned/
+   * refunded accepts those (capability-gated on
+   * orderStatusUpdateTargets); Woo/Shopify keep the canonical three.
+   * `extra` (courier/note) is bridge-only context, ignored elsewhere.
    */
   pushOrderStatus(
     store: StoreWithSecrets,
     ref: RemoteRef,
-    target: 'cancelled' | 'completed' | 'on-hold',
+    target: string,
+    extra?: BridgeOrderStatusExtra,
+  ): Promise<PushResult>;
+  /**
+   * Bridge extensions — Custom bridge only (optional; Woo/Shopify omit).
+   * pushBridgeConfig: POST /bridge/v1/config (coupons, delivery, currency).
+   * pushOrderPayment: POST /bridge/v1/orders/{id}/payment {status}.
+   * pushReview: POST /bridge/v1/reviews.
+   */
+  pushBridgeConfig?(
+    store: StoreWithSecrets,
+    config: Record<string, unknown>,
+  ): Promise<PushResult>;
+  pushOrderPayment?(
+    store: StoreWithSecrets,
+    ref: RemoteRef,
+    status: BridgePaymentStatus,
+  ): Promise<PushResult>;
+  pushReview?(
+    store: StoreWithSecrets,
+    review: BridgeReviewPayload,
   ): Promise<PushResult>;
   /**
    * P7 (§8.6): read the remote order's current status for read-back

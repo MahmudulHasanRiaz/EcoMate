@@ -27,6 +27,15 @@ export interface NormalizedIngestItem {
   price: number;
 }
 
+/** Bridge-extension manual-payment detail (extensions §3), allowlisted. */
+export interface NormalizedExternalPayment {
+  method: string | null;
+  status: string | null;
+  gateway: string | null;
+  transactionId: string | null;
+  senderNumber: string | null;
+}
+
 export interface NormalizedIngestOrder {
   externalId: string;
   /** Raw external status string (mapped via StoreOrderStatusMap later). */
@@ -72,6 +81,12 @@ export interface NormalizedIngestOrder {
   /** Checkout attribution from the site (fbp/fbc/ttclid/gclid/UTM/session);
    * null when the payload carried none (then no intake unit is counted). */
   attribution: ExternalAttribution | null;
+  /** Bridge `payment` object (extensions §3); null when absent/empty. */
+  externalPayment: NormalizedExternalPayment | null;
+  /** Bridge `coupon_code` (extensions §1); null when absent. */
+  couponCode: string | null;
+  /** Bridge `discount` monetary amount; null = absent, 0 = real zero. */
+  discountTotal: number | null;
 }
 
 function asString(v: unknown): string {
@@ -288,6 +303,56 @@ export function mapExternalPaymentStatus(
   }
 }
 
+function cappedString(v: unknown, max: number): string | null {
+  if (typeof v !== 'string' && typeof v !== 'number') return null;
+  const s = String(v).trim().slice(0, max);
+  return s || null;
+}
+
+/**
+ * Bridge-extension `payment` object (extensions §3): manual-payment detail
+ * reported by the custom store. Allowlisted scalars only — unknown keys
+ * (and any secret-shaped extras) structurally cannot flow through.
+ * Returns null when the payload carries no payment object at all.
+ */
+export function extractExternalPayment(
+  raw: Record<string, unknown>,
+): NormalizedExternalPayment | null {
+  const p = (raw ?? {}).payment;
+  if (!p || typeof p !== 'object' || Array.isArray(p)) return null;
+  const o = p as Record<string, unknown>;
+  const out: NormalizedExternalPayment = {
+    method: cappedString(o.method, 50),
+    status: cappedString(o.status, 50),
+    gateway: cappedString(o.gateway, 100),
+    transactionId: cappedString(o.transaction_id ?? o.transactionId, 100),
+    senderNumber: cappedString(o.sender_number ?? o.senderNumber, 30),
+  };
+  return Object.values(out).some(Boolean) ? out : null;
+}
+
+/**
+ * Bridge payment.status → PaymentStatus vocabulary (extensions §3), used
+ * ONLY when the payload carries no financial_status/payment_status signal
+ * (that signal wins — it is the provider's canonical payment state).
+ * `pending_verification` and `rejected` both land PAYMENT_PENDING: a
+ * rejected manual payment is unpaid, never a guessed PAID/REFUNDED.
+ * Unknown values map to null (keep the create() default).
+ */
+export function mapBridgePaymentStatus(
+  status: unknown,
+): NormalizedIngestOrder['externalPaymentStatus'] {
+  switch (asString(status).trim().toLowerCase()) {
+    case 'paid':
+      return 'PAID';
+    case 'pending_verification':
+    case 'rejected':
+      return 'PAYMENT_PENDING';
+    default:
+      return null;
+  }
+}
+
 export function normalizeOrder(raw: Record<string, unknown>): NormalizedIngestOrder {
   const r = raw ?? {};
   const externalId = pickName(r.id, r.number, r.name, r.order_id) || 'unknown';
@@ -335,6 +400,7 @@ export function normalizeOrder(raw: Record<string, unknown>): NormalizedIngestOr
   const canonicalBilling = canonicalizeExternalAddress(billing);
   const customerNote =
     asString(r.customer_note) || asString(r.note) || null;
+  const externalPayment = extractExternalPayment(r);
 
   return {
     externalId,
@@ -346,9 +412,10 @@ export function normalizeOrder(raw: Record<string, unknown>): NormalizedIngestOr
     customerName,
     customerPhone,
     customerEmail,
-    externalPaymentStatus: mapExternalPaymentStatus(
-      (r as Record<string, unknown>).financial_status ?? (r as Record<string, unknown>).payment_status,
-    ),
+    externalPaymentStatus:
+      mapExternalPaymentStatus(
+        (r as Record<string, unknown>).financial_status ?? (r as Record<string, unknown>).payment_status,
+      ) ?? mapBridgePaymentStatus(externalPayment?.status),
     externalShipping: extractExternalShipping(r),
     customerNote,
     billingAddress: {
@@ -361,6 +428,14 @@ export function normalizeOrder(raw: Record<string, unknown>): NormalizedIngestOr
     },
     items,
     attribution: extractExternalAttribution(r),
+    externalPayment,
+    couponCode: cappedString(r.coupon_code, 100),
+    discountTotal:
+      r.discount === undefined || r.discount === null || r.discount === ''
+        ? null
+        : Number.isFinite(Number(r.discount)) && Number(r.discount) >= 0
+          ? Number(r.discount)
+          : null,
   };
 }
 

@@ -818,7 +818,13 @@ export class ProductSyncService {
         variants: { include: { attributeValues: true } },
         brand: true,
         productTags: true,
-        productCategories: true,
+        // Bridge extension §6: size chart resolution product → category →
+        // multi-categories (custom_fields.size_chart on bridge pushes).
+        sizeChart: true,
+        category: { select: { sizeChart: true } },
+        productCategories: {
+          include: { category: { select: { sizeChart: true } } },
+        },
       },
     });
   }
