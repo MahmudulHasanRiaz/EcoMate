@@ -65,6 +65,7 @@ describe('DashboardService — Round 1 Piece C', () => {
       customerProfile: { count: jest.fn(), findMany: jest.fn() },
       product: { count: jest.fn() },
       pageView: { count: jest.fn() },
+      $queryRaw: jest.fn(),
       $queryRawUnsafe: jest.fn(),
     };
     cache = {
@@ -448,23 +449,24 @@ describe('DashboardService — Round 1 Piece C', () => {
       const result = await service.getResponseTimeStats([]);
 
       expect(result).toEqual(new Map());
+      expect(prisma.$queryRaw).not.toHaveBeenCalled();
       expect(prisma.$queryRawUnsafe).not.toHaveBeenCalled();
     });
 
     it('runs ONE query with the conversation ids + now as bound params', async () => {
-      prisma.$queryRawUnsafe.mockResolvedValue([]);
+      prisma.$queryRaw.mockResolvedValue([]);
       const now = new Date('2025-06-15T10:00:00.000Z');
       const tenantId = '11111111-1111-4111-8111-111111111111';
 
       await service.getResponseTimeStats(['conv-1', 'conv-2'], now, tenantId);
 
-      expect(prisma.$queryRawUnsafe).toHaveBeenCalledTimes(1);
-      const [sql, ids, at, tenant] = prisma.$queryRawUnsafe.mock.calls[0];
-      expect(ids).toEqual(['conv-1', 'conv-2']);
-      expect(at).toBe(now);
+      expect(prisma.$queryRaw).toHaveBeenCalledTimes(1);
+      const [query] = prisma.$queryRaw.mock.calls[0];
+      const sql = query.sql;
+      // Prisma.join(ids), then tenant, then now as bound values.
+      expect(query.values).toEqual(['conv-1', 'conv-2', tenantId, now]);
       // Explicit tenant predicate on top of RLS (Round 2 Chunk 4).
-      expect(tenant).toBe(tenantId);
-      expect(sql).toContain('tenant_id = $3::uuid');
+      expect(sql).toContain('tenant_id = ?::uuid');
       // The 2000-newest window across the page, same ordering as the old fetch.
       expect(sql).toContain('LIMIT 2000');
       expect(sql).toContain('ORDER BY "createdAt" DESC, id DESC');
@@ -478,11 +480,11 @@ describe('DashboardService — Round 1 Piece C', () => {
       // Latencies clamped at 0; pending measured against the bound `now`,
       // pinned to UTC like the other timestamp comparisons in this file.
       expect(sql).toContain('GREATEST(0,');
-      expect(sql).toContain('($2::timestamp AT TIME ZONE \'UTC\')');
+      expect(sql).toContain('(?::timestamp AT TIME ZONE \'UTC\')');
     });
 
     it('maps rows to stats, preserving null pendingMs and numeric coercion', async () => {
-      prisma.$queryRawUnsafe.mockResolvedValue([
+      prisma.$queryRaw.mockResolvedValue([
         {
           conversationId: 'conv-1',
           count: 2,

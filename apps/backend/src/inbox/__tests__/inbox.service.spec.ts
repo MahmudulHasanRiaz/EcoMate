@@ -147,7 +147,9 @@ function mockPrisma() {
       findMany: jest.fn().mockResolvedValue([]),
       findFirst: jest.fn().mockResolvedValue({ id: 'user-1' }),
     },
-    // Response-time badge (list) + staff first-response aggregate.
+    // Response-time badge (list, Prisma.sql via $queryRaw) + staff
+    // first-response aggregate ($queryRawUnsafe).
+    $queryRaw: jest.fn().mockResolvedValue([]),
     $queryRawUnsafe: jest.fn().mockResolvedValue([]),
   };
 }
@@ -300,13 +302,13 @@ describe('InboxService conversations', () => {
     // message fetch grouped in JS), tenant-scoped, null when the
     // aggregate returns no row for a conversation.
     expect(prisma.inboxMessage.findMany).not.toHaveBeenCalled();
-    expect(prisma.$queryRawUnsafe).toHaveBeenCalledTimes(1);
-    const [statsSql, statsIds, , statsTenant] =
-      prisma.$queryRawUnsafe.mock.calls[0];
-    expect(statsIds).toEqual(['conv-1', 'conv-2']);
-    expect(statsTenant).toBe(TENANT);
-    expect(statsSql).toContain('tenant_id = $3::uuid');
-    expect(statsSql).toContain('LIMIT 2000');
+    expect(prisma.$queryRaw).toHaveBeenCalledTimes(1);
+    const [statsQuery] = prisma.$queryRaw.mock.calls[0];
+    // Prisma.join(ids), then tenant, then now as bound values.
+    expect(statsQuery.values.slice(0, 2)).toEqual(['conv-1', 'conv-2']);
+    expect(statsQuery.values[2]).toBe(TENANT);
+    expect(statsQuery.sql).toContain('tenant_id = ?::uuid');
+    expect(statsQuery.sql).toContain('LIMIT 2000');
     expect(result.data[0].responseTime).toBeNull();
     expect(result.data[1].responseTime).toBeNull();
 
@@ -333,7 +335,7 @@ describe('InboxService conversations', () => {
     // completed segment + still waiting (pendingMs). conv-3: no
     // completed segment -> aggregate returns no row -> null, even if
     // the customer is waiting (JS behaviour preserved).
-    prisma.$queryRawUnsafe.mockResolvedValue([
+    prisma.$queryRaw.mockResolvedValue([
       {
         conversationId: 'conv-1',
         count: 2,
