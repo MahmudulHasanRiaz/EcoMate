@@ -66,10 +66,66 @@ import type {
   RemoteRef,
 } from '../providers/provider.contract';
 
-export type OrderPushTarget = 'cancelled' | 'completed' | 'on-hold';
+export type OrderPushTarget =
+  | 'cancelled'
+  | 'completed'
+  | 'on-hold'
+  // Bridge extensions §7 widened journey targets — pushed ONLY when the
+  // provider's declared capability targets include them (custom bridge
+  // manifest); otherwise the canonical mapping below is unchanged.
+  | 'confirmed'
+  | 'processing'
+  | 'shipped'
+  | 'delivered'
+  | 'returned'
+  | 'refunded';
 
-/** EcoMate statuses that enqueue a push job (confirm/cancel/return/Delivered hooks). */
-export const PUSHABLE_ECO_STATUSES = ['Cancelled', 'Confirmed', 'Delivered', 'Returned'] as const;
+/**
+ * EcoMate statuses that enqueue a push job. The first four are the
+ * canonical set; the rest are widened-only journey statuses (no
+ * canonical fallback) — `notifyOrderStatusChanged` capability-gates
+ * those before enqueueing, so Woo/Shopify (which never declare the
+ * widened targets) see no new jobs. Actual EcoMate status names
+ * (orders/order-transitions.ts): Packed and Shipping are the real
+ * journey steps; Processing/Shipped/Dispatched/Refunded do not exist
+ * as EcoMate order statuses today (Refunded is a payment status) but
+ * are mapped anyway so a tenant-renamed/future status resolves.
+ */
+export const PUSHABLE_ECO_STATUSES = [
+  'Cancelled',
+  'Confirmed',
+  'Delivered',
+  'Returned',
+  'Processing',
+  'Packed',
+  'Shipping',
+  'Shipped',
+  'Dispatched',
+  'Refunded',
+] as const;
+
+/** Statuses with ONLY a widened target (no canonical Boss-decision fallback). */
+export const WIDENED_ONLY_ECO_STATUSES = [
+  'Processing',
+  'Packed',
+  'Shipping',
+  'Shipped',
+  'Dispatched',
+  'Refunded',
+] as const;
+
+/** Widened journey target per EcoMate status (bridge extensions §7). */
+export const ECO_STATUS_TO_WIDENED_TARGET: Record<string, OrderPushTarget> = {
+  Confirmed: 'confirmed',
+  Processing: 'processing',
+  Packed: 'processing',
+  Shipping: 'shipped',
+  Shipped: 'shipped',
+  Dispatched: 'shipped',
+  Delivered: 'delivered',
+  Returned: 'returned',
+  Refunded: 'refunded',
+};
 
 /** Canonical target per EcoMate status (before capability gating). */
 export const ECO_STATUS_TO_CANONICAL_TARGET: Record<string, OrderPushTarget | null> = {
@@ -102,6 +158,32 @@ export const TARGET_SYNONYMS: Record<OrderPushTarget, string[]> = {
   // Woo native `on-hold`; Shopify declares no equivalent (its targets are
   // CANCELLED/FULFILLED), so a hold push to Shopify skips explicitly.
   'on-hold': ['on-hold'],
+  // Widened targets accept only themselves as capability declarations —
+  // a bridge declaring `completed` has NOT declared `delivered`.
+  confirmed: ['confirmed'],
+  processing: ['processing'],
+  shipped: ['shipped'],
+  delivered: ['delivered'],
+  returned: ['returned'],
+  refunded: ['refunded'],
+};
+
+/**
+ * Extra READ-BACK acceptance (not capability acceptance): after pushing
+ * a widened target the remote may still read back its canonical/legacy
+ * name (and vice versa), so verification accepts either spelling of the
+ * same journey state. Kept separate from TARGET_SYNONYMS so capability
+ * gating never treats `completed` as declaring `delivered`.
+ */
+export const READBACK_SYNONYMS: Partial<Record<OrderPushTarget, string[]>> = {
+  confirmed: ['on-hold', 'on_hold'],
+  processing: ['packed'],
+  shipped: ['shipping', 'dispatched'],
+  delivered: ['completed', 'fulfilled'],
+  returned: ['cancelled'],
+  cancelled: ['returned'],
+  completed: ['delivered'],
+  'on-hold': ['confirmed', 'hold', 'on_hold'],
 };
 
 /**
@@ -114,11 +196,66 @@ export function targetForEcoStatus(
   ecoStatus: string,
   targets: string[],
 ): TargetResolution {
+  const lowered = new Set((targets ?? []).map((t) => String(t).toLowerCase()));
+  // Bridge extensions §7: when the provider declares the widened
+  // journey target for this status, it wins over the canonical
+  // Boss-decision target (Confirmed → confirmed, not on-hold;
+  // Delivered → delivered, not completed; Returned → returned, not
+  // cancelled). Undeclared → canonical mapping exactly as before.
+  const widened = ECO_STATUS_TO_WIDENED_TARGET[ecoStatus];
+  if (widened && lowered.has(widened)) {
+    return { target: widened };
+  }
   const canonical = ECO_STATUS_TO_CANONICAL_TARGET[ecoStatus] ?? null;
   if (!canonical) {
+    if (widened) {
+      return { skipped: `UNSUPPORTED_TARGET:${widened}` };
+    }
     return { skipped: `NOT_PUSHABLE_STATUS:${ecoStatus}` };
   }
   return targetForExplicitTarget(canonical, targets);
+}
+
+/** Courier extra for a widened status push (bridge extensions §7). */
+export interface OrderPushExtra {
+  courier?: { name?: string; tracking_id?: string; tracking_url?: string };
+  note?: string;
+}
+
+const COURIER_DISPLAY_NAMES: Record<string, string> = {
+  steadfast: 'Steadfast',
+  pathao: 'Pathao',
+  redx: 'RedX',
+  carrybee: 'Carrybee',
+};
+
+/**
+ * Pure: courier booking info from an order row (latest Dispatch wins;
+ * the order's own courierService/courierTrackingCode/
+ * courierConsignmentId columns are the fallback) → bridge extra, or
+ * undefined when the order has no courier booking.
+ */
+export function courierExtraForOrder(order: any): OrderPushExtra | undefined {
+  const dispatch = Array.isArray(order?.dispatches) ? order.dispatches[0] : undefined;
+  const rawName = dispatch?.courier ?? order?.courierService ?? undefined;
+  const trackingId =
+    dispatch?.trackingCode ??
+    dispatch?.consignmentId ??
+    order?.courierTrackingCode ??
+    order?.courierConsignmentId ??
+    undefined;
+  const trackingUrl = dispatch?.trackingUrl ?? undefined;
+  if (!rawName && !trackingId && !trackingUrl) return undefined;
+  const name = rawName
+    ? (COURIER_DISPLAY_NAMES[String(rawName).toLowerCase()] ?? String(rawName))
+    : undefined;
+  return {
+    courier: {
+      ...(name ? { name } : {}),
+      ...(trackingId ? { tracking_id: String(trackingId) } : {}),
+      ...(trackingUrl ? { tracking_url: String(trackingUrl) } : {}),
+    },
+  };
 }
 
 /**
@@ -197,6 +334,28 @@ export class StoreOrderPushService {
       });
       const statusName = (order as any)?.status?.name;
       if (!(PUSHABLE_ECO_STATUSES as readonly string[]).includes(statusName)) return;
+      // Widened-only journey statuses (Packed/Shipping/…) enqueue ONLY
+      // when the store's provider declares the widened target — Woo and
+      // Shopify never do, so their behaviour is identical to before
+      // (no job, no skip record). Canonical statuses keep the cheap
+      // enqueue; the worker capability-gates them as always.
+      if ((WIDENED_ONLY_ECO_STATUSES as readonly string[]).includes(statusName)) {
+        const widened = ECO_STATUS_TO_WIDENED_TARGET[statusName];
+        const store = await this.prisma.store.findUnique({
+          where: { id: mapping.storeId },
+        });
+        if (!store || store.status !== 'CONNECTED') return;
+        const provider = this.registry.providerFor({ kind: store.kind });
+        const capabilities = await provider.resolveCapabilities({
+          id: store.id,
+          kind: store.kind,
+          settings: (store.settings as Record<string, unknown> | null) ?? {},
+        });
+        const declared = (capabilities.orderStatusUpdateTargets ?? []).map((t) =>
+          String(t).toLowerCase(),
+        );
+        if (!capabilities.orderStatusUpdate || !declared.includes(widened)) return;
+      }
       await this.queues.enqueue(
         'store-order-push',
         'order-status-push',
@@ -291,7 +450,21 @@ export class StoreOrderPushService {
       // after enqueue is a supersede-skip, never a stale push.
       const order = await this.prisma.order.findUnique({
         where: { id: job.orderId },
-        include: { status: true },
+        include: {
+          status: true,
+          // Latest courier booking for the widened-push courier extra
+          // (§7); canonical pushes ignore it.
+          dispatches: {
+            orderBy: { createdAt: 'desc' },
+            take: 1,
+            select: {
+              courier: true,
+              trackingCode: true,
+              consignmentId: true,
+              trackingUrl: true,
+            },
+          },
+        },
       });
       const liveStatus = (order as any)?.status?.name;
       if (!order || (order as any).trashedAt) return skip('ORDER_GONE: order missing or trashed');
@@ -406,11 +579,17 @@ export class StoreOrderPushService {
         ? await this.stores.storeWithSecrets(job.storeId)
         : { id: job.storeId, kind: store.kind, settings: {}, secrets: {} };
       const ref: RemoteRef = { providerId: mapping.externalOrderId };
-      const pushRes = await provider.pushOrderStatus(secrets as any, ref, target);
+      // Courier extra rides ONLY widened journey pushes (§7); canonical
+      // pushes keep the exact 3-arg call Woo/Shopify always received.
+      const isWidened = !['cancelled', 'completed', 'on-hold'].includes(target);
+      const extra = isWidened ? courierExtraForOrder(order) : undefined;
+      const pushRes = extra
+        ? await (provider.pushOrderStatus as any)(secrets as any, ref, target, extra)
+        : await provider.pushOrderStatus(secrets as any, ref, target as any);
       if (pushRes && pushRes.skipped) {
         return skip(`PROVIDER_SKIPPED:${pushRes.reason ?? 'no-reason'}: adapter declined the write`);
       }
-      await this.verifyReadBack(provider, secrets as any, ref, target);
+      await this.verifyReadBack(provider, secrets as any, ref, target, extra);
 
       // (7) Record the confirmed target — the idempotency key for replays.
       await this.prisma.storeOrderMapping.update({
@@ -491,6 +670,7 @@ export class StoreOrderPushService {
     store: { id: string; kind: string; settings?: Record<string, unknown> | null; secrets?: Record<string, unknown> | null },
     ref: RemoteRef,
     target: OrderPushTarget,
+    extra?: OrderPushExtra,
   ): Promise<void> {
     const reader = provider.readOrderStatus;
     if (typeof reader !== 'function') {
@@ -501,13 +681,21 @@ export class StoreOrderPushService {
       );
     }
     const accepted = new Set(
-      [target, ...(TARGET_SYNONYMS[target] ?? [])].map((s) => s.toLowerCase()),
+      [
+        target,
+        ...(TARGET_SYNONYMS[target] ?? []),
+        ...(READBACK_SYNONYMS[target] ?? []),
+      ].map((s) => s.toLowerCase()),
     );
     const matches = (status: string) => accepted.has(String(status ?? '').trim().toLowerCase());
     const first = await reader.call(provider, store as any, ref);
     if (matches(first.status)) return;
     // One repair attempt, then fail loud.
-    await provider.pushOrderStatus(store as any, ref, target);
+    if (extra) {
+      await (provider.pushOrderStatus as any)(store as any, ref, target, extra);
+    } else {
+      await provider.pushOrderStatus(store as any, ref, target as any);
+    }
     const second = await reader.call(provider, store as any, ref);
     if (matches(second.status)) return;
     this.logger.warn(`order push verify failed for ${ref.providerId}: remote reads "${second.status}", want "${target}"`);

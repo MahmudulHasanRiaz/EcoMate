@@ -1,4 +1,6 @@
 import { getTenantContext, tenantCompound } from '../tenancy/tenant-context';
+import { ModuleRef } from '@nestjs/core';
+import { notifyBridgeConfigChanged } from '../stores/bridge-notify';
 import {
   Controller,
   Get,
@@ -371,6 +373,8 @@ export class SystemSettingsController {
     private readonly platformOAuthProviders?: PlatformOAuthProvidersService,
     @Optional()
     private readonly tenantRegistry?: TenantRegistryService,
+    @Optional()
+    private readonly moduleRef?: ModuleRef,
   ) {}
 
   /**
@@ -1891,6 +1895,23 @@ export class SystemSettingsController {
       // the storefront then picks the change up via its 60s config
       // revalidate (pages/metadata) and 1h sitemap revalidate.
       void this.cachePurge.revalidateStorefront();
+    }
+    // Bridge extension §2: currency/shipping settings sync to custom stores.
+    if (
+      [
+        'currency',
+        'currency_symbol',
+        'shipping_mode',
+        'delivery_charge',
+        'free_delivery_min',
+        'district_charges',
+        'checkout_district_enabled',
+        'checkout_district_required',
+        'checkout_thana_enabled',
+        'checkout_thana_required',
+      ].includes(key)
+    ) {
+      notifyBridgeConfigChanged(this.moduleRef);
     }
     return { key, value };
   }

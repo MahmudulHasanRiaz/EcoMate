@@ -25,6 +25,8 @@ import {
 import { PaymentJournalService } from '../accounting/payment-journal.service';
 import { FeatureFlagsService } from '@ecomate/feature-flags';
 import { gatewayFeatureFor } from '../gateways/gateway-feature';
+import { ModuleRef } from '@nestjs/core';
+import { notifyBridgePaymentVerdict } from '../stores/bridge-notify';
 
 @Injectable()
 export class PaymentsService {
@@ -43,6 +45,7 @@ export class PaymentsService {
     // Packaging entitlement (gateway_manual/_cod/per-provider API).
     // Global in production; optional for unit constructions.
     @Optional() private readonly featureFlags?: FeatureFlagsService,
+    @Optional() private readonly moduleRef?: ModuleRef,
   ) {}
 
   /**
@@ -500,6 +503,13 @@ export class PaymentsService {
     // Phase 2: a payment becoming RECORDED (PENDING→PAID) posts its journal
     // here; a posted payment that stops being PAID gets a compensating entry on
     // its own accounts (append-only — the original entry is never deleted).
+    // Bridge extension §3: manual-payment verdict sync-back to the
+    // origin custom store (no-op for non-bridge orders).
+    notifyBridgePaymentVerdict(
+      this.moduleRef,
+      updated.orderId,
+      dto.status === PaymentStatus.PAID ? 'paid' : 'rejected',
+    );
     if (updated.status === PaymentStatus.PAID) {
       await this.paymentJournal?.tryPostOrderPayment(updated.id);
     } else {

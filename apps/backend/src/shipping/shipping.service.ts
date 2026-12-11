@@ -3,7 +3,10 @@ import {
   NotFoundException,
   ConflictException,
   BadRequestException,
+  Optional,
 } from '@nestjs/common';
+import { ModuleRef } from '@nestjs/core';
+import { notifyBridgeConfigChanged } from '../stores/bridge-notify';
 import { PrismaService } from '../prisma/prisma.service';
 import {
   CreateShippingOptionDto,
@@ -14,7 +17,10 @@ import {
 
 @Injectable()
 export class ShippingService {
-  constructor(private readonly prisma: PrismaService) {}
+  constructor(
+    private readonly prisma: PrismaService,
+    @Optional() private readonly moduleRef?: ModuleRef,
+  ) {}
 
   // ---- Shipping Options ----
   async findAllOptions() {
@@ -31,7 +37,9 @@ export class ShippingService {
   }
 
   async createOption(dto: CreateShippingOptionDto) {
-    return this.prisma.shippingOption.create({ data: dto });
+    const result = await this.prisma.shippingOption.create({ data: dto });
+    notifyBridgeConfigChanged(this.moduleRef);
+    return result;
   }
 
   async updateOption(id: string, dto: UpdateShippingOptionDto) {
@@ -39,7 +47,9 @@ export class ShippingService {
       where: { id },
     });
     if (!existing) throw new NotFoundException('Shipping option not found');
-    return this.prisma.shippingOption.update({ where: { id }, data: dto });
+    const result = await this.prisma.shippingOption.update({ where: { id }, data: dto });
+    notifyBridgeConfigChanged(this.moduleRef);
+    return result;
   }
 
   async deleteOption(id: string) {
@@ -55,7 +65,9 @@ export class ShippingService {
         'Cannot delete: shipping option is in use by active orders',
       );
     }
-    return this.prisma.shippingOption.delete({ where: { id } });
+    const result = await this.prisma.shippingOption.delete({ where: { id } });
+    notifyBridgeConfigChanged(this.moduleRef);
+    return result;
   }
 
   // ---- Zone Groups ----
@@ -82,7 +94,7 @@ export class ShippingService {
       );
     }
     await this.checkDistrictOverlap(dto.districts);
-    return this.prisma.shippingZoneGroup.create({
+    const result = await this.prisma.shippingZoneGroup.create({
       data: {
         label: dto.label,
         type: dto.type,
@@ -91,6 +103,8 @@ export class ShippingService {
         isActive: dto.isActive,
       },
     });
+    notifyBridgeConfigChanged(this.moduleRef);
+    return result;
   }
 
   async updateZoneGroup(id: string, dto: UpdateShippingZoneGroupDto) {
@@ -119,7 +133,7 @@ export class ShippingService {
       );
     }
 
-    return this.prisma.shippingZoneGroup.update({
+    const result = await this.prisma.shippingZoneGroup.update({
       where: { id },
       data: {
         ...(dto.label !== undefined && { label: dto.label }),
@@ -129,6 +143,8 @@ export class ShippingService {
         amount: resolvedAmount,
       },
     });
+    notifyBridgeConfigChanged(this.moduleRef);
+    return result;
   }
 
   async deleteZoneGroup(id: string) {
@@ -137,7 +153,9 @@ export class ShippingService {
     });
     if (!existing) throw new NotFoundException('Zone group not found');
 
-    return this.prisma.shippingZoneGroup.delete({ where: { id } });
+    const result = await this.prisma.shippingZoneGroup.delete({ where: { id } });
+    notifyBridgeConfigChanged(this.moduleRef);
+    return result;
   }
 
   private async checkDistrictOverlap(districts: string[], excludeId?: string) {

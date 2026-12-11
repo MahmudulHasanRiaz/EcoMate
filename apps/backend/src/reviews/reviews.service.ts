@@ -2,7 +2,10 @@ import {
   Injectable,
   NotFoundException,
   BadRequestException,
+  Optional,
 } from '@nestjs/common';
+import { ModuleRef } from '@nestjs/core';
+import { notifyBridgeReview } from '../stores/bridge-notify';
 import { PrismaService } from '../prisma/prisma.service';
 import { normalizePhone } from '../common/utils/phone-utils';
 
@@ -20,7 +23,10 @@ const PUBLIC_REVIEW_SELECT = {
 
 @Injectable()
 export class ReviewsService {
-  constructor(private readonly prisma: PrismaService) {}
+  constructor(
+    private readonly prisma: PrismaService,
+    @Optional() private readonly moduleRef?: ModuleRef,
+  ) {}
 
   async findByProductSlug(slug: string, page: number = 1, limit: number = 10) {
     page = Math.max(1, page);
@@ -129,10 +135,12 @@ export class ReviewsService {
   async approve(id: string) {
     const review = await this.prisma.review.findFirst({ where: { id } });
     if (!review) throw new NotFoundException('Review not found');
-    return this.prisma.review.update({
+    const updated = await this.prisma.review.update({
       where: { id },
       data: { approved: true },
     });
+    notifyBridgeReview(this.moduleRef, id);
+    return updated;
   }
 
   async findLatest(limit: number = 6) {
@@ -150,6 +158,8 @@ export class ReviewsService {
   async remove(id: string) {
     const review = await this.prisma.review.findFirst({ where: { id } });
     if (!review) throw new NotFoundException('Review not found');
+    // Bridge stores get the rejected verdict before the row disappears.
+    notifyBridgeReview(this.moduleRef, id, 'rejected');
     return this.prisma.review.delete({ where: { id } });
   }
 }

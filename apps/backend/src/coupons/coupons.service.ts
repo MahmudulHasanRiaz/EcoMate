@@ -3,7 +3,10 @@ import {
   NotFoundException,
   BadRequestException,
   ConflictException,
+  Optional,
 } from '@nestjs/common';
+import { ModuleRef } from '@nestjs/core';
+import { notifyBridgeConfigChanged } from '../stores/bridge-notify';
 import { PrismaService } from '../prisma/prisma.service';
 import { CreateCouponDto } from './dto/create-coupon.dto';
 import { UpdateCouponDto } from './dto/update-coupon.dto';
@@ -11,7 +14,10 @@ import { normalizePhone } from '../common/utils/phone-utils';
 
 @Injectable()
 export class CouponsService {
-  constructor(private prisma: PrismaService) {}
+  constructor(
+    private prisma: PrismaService,
+    @Optional() private readonly moduleRef?: ModuleRef,
+  ) {}
 
   /**
    * SECURITY (2026-10-25, F27): the per-customer coupon key. Logged-in
@@ -157,7 +163,7 @@ export class CouponsService {
     });
     if (existing) throw new ConflictException('Coupon code already exists');
 
-    return this.prisma.coupon.create({
+    const created = await this.prisma.coupon.create({
       data: {
         code: dto.code,
         type: dto.type || 'flat',
@@ -170,6 +176,8 @@ export class CouponsService {
         expiresAt: dto.expiresAt ? new Date(dto.expiresAt) : null,
       },
     });
+    notifyBridgeConfigChanged(this.moduleRef);
+    return created;
   }
 
   async update(id: string, dto: UpdateCouponDto) {
@@ -188,15 +196,18 @@ export class CouponsService {
       if (existing && existing.id !== id)
         throw new ConflictException('Coupon code already exists');
     }
-    return this.prisma.coupon.update({
+    const updated = await this.prisma.coupon.update({
       where: { id },
       data: dto,
     });
+    notifyBridgeConfigChanged(this.moduleRef);
+    return updated;
   }
 
   async remove(id: string) {
     await this.findOne(id);
     await this.prisma.coupon.delete({ where: { id } });
+    notifyBridgeConfigChanged(this.moduleRef);
     return { message: 'Deleted' };
   }
 

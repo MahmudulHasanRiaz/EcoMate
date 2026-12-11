@@ -731,7 +731,11 @@ describe('confirm-time Hold push — worker (derived jobs, Boss 2026-11-24 resta
     expect(prisma.storeOrderMapping.update).not.toHaveBeenCalled();
   });
 
-  it('live status moved on (Packed) after the confirm enqueue → STATUS_SUPERSEDED skip, no push', async () => {
+  it('live status moved on (Packed) after the confirm enqueue → UNSUPPORTED_TARGET skip, no push', async () => {
+    // Bridge extensions §7: Packed is now a widened-only pushable status
+    // (Packed → processing), so a derived job re-reading Packed resolves
+    // the widened target instead of superseding. This fake declares no
+    // `processing` target, so the push skips explicitly — still no write.
     const prisma = mockPrisma();
     seedPushable(prisma, 'Packed');
     const fake = holdCapableFake();
@@ -740,8 +744,8 @@ describe('confirm-time Hold push — worker (derived jobs, Boss 2026-11-24 resta
     const out = await svc.handlePush({ storeId: 's1', orderId: 'o1', ecoStatus: 'Confirmed' });
 
     expect(out.status).toBe('SKIPPED');
-    expect(out.reason).toMatch(/STATUS_SUPERSEDED:Packed/);
-    expect(fake.calls).toHaveLength(0);
+    expect(out.reason).toMatch(/UNSUPPORTED_TARGET:processing/);
+    expect(fake.calls.filter((c) => c.method === 'pushOrderStatus')).toHaveLength(0);
     expect(prisma.storeOrderMapping.update).not.toHaveBeenCalled();
   });
 
