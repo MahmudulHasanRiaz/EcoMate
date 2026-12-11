@@ -30,6 +30,7 @@ import { BlockedEntriesModule } from '../blocked-entries/blocked-entries.module'
 import { CustomersModule } from '../customers/customers.module';
 import { PlatformServiceTokenGuard } from '../entitlements/platform-service-token.guard';
 import { StoresService } from './stores.service';
+import { BridgeConfigPushService } from './bridge-config-push.service';
 import { StoresController } from './stores.controller';
 import { InternalStoresController } from './internal-stores.controller';
 import { ProviderRegistryService } from './providers/provider-registry.service';
@@ -176,6 +177,7 @@ export const RECONCILE_QUEUE_DEFAULTS = {
   ],
   providers: [
     StoresService,
+    BridgeConfigPushService,
     StoreBridgeTrackingService,
     StoreBridgeCompanionService,
     // PlatformServiceTokenGuard is registered like ProvisioningModule
@@ -233,6 +235,7 @@ export const RECONCILE_QUEUE_DEFAULTS = {
   ],
   exports: [
     StoresService,
+    BridgeConfigPushService,
     ProviderRegistryService,
     StoreAvailabilityService,
     DistributionService,

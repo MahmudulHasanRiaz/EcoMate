@@ -23,6 +23,7 @@ import {
   ServiceUnavailableException,
   UnauthorizedException,
 } from '@nestjs/common';
+import { ModuleRef } from '@nestjs/core';
 import { createHash } from 'crypto';
 import { PrismaService } from '../../prisma/prisma.service';
 import { runWithTenant } from '../../tenancy/tenant-context';
@@ -44,6 +45,9 @@ import {
   sanitizeFailurePayload,
 } from './webhook-failures.service';
 import { WebhookHealService } from './webhook-heal.service';
+import { CheckoutLeadsService } from '../../checkout-leads/checkout-leads.service';
+import { normalizePhone } from '../../common/utils/phone-utils';
+import { extractExternalAttribution } from '../orders/external-attribution';
 
 /**
  * Order topics across providers (`orders/create` Shopify, `order.created`
@@ -61,6 +65,21 @@ export function isOrderTopic(topic: string): boolean {
  * (see WOOCOMMERCE_WEBHOOK_TOPICS / SHOPIFY_WEBHOOK_TOPICS). Anything
  * else product-ish is not a registered topic and stays audit-only.
  */
+/**
+ * Bridge-extension topics (extensions §4/§5, custom provider only):
+ * `checkout.lead` → CheckoutLeadsService.upsert (incomplete order);
+ * `review.created` → review ingest (see handleReviewWebhook for why it
+ * does not go through ReviewsService.create). Any other provider
+ * emitting these strings stays audit-only, exactly like unknown topics.
+ */
+export function isCheckoutLeadTopic(topic: string): boolean {
+  return topic.trim().toLowerCase() === 'checkout.lead';
+}
+
+export function isReviewTopic(topic: string): boolean {
+  return topic.trim().toLowerCase() === 'review.created';
+}
+
 export function isProductTopic(topic: string): boolean {
   const t = topic.trim().toLowerCase();
   return t === 'products/update' || t === 'product.updated';
@@ -141,7 +160,28 @@ export class StoreWebhookService {
     // J-01 heal (workstream A): @Optional so intake works before the
     // heal provider is registered; the call site is a no-op until then.
     @Optional() private readonly webhookHeal?: WebhookHealService,
+    // Bridge extensions §4: trailing @Optional so specs constructing
+    // the service positionally keep working. StoresModule does NOT
+    // import CheckoutLeadsModule (it imports OrdersModule → Stock/
+    // Inventory → StoresModule, a module cycle), so in production this
+    // stays undefined and the service is resolved lazily via ModuleRef
+    // (the StoreOrderIngestService → OrdersService precedent).
+    // CheckoutLeadsModule already exports CheckoutLeadsService, so the
+    // strict:false lookup resolves with NO StoresModule change.
+    @Optional() private readonly checkoutLeads?: CheckoutLeadsService,
+    @Optional() private readonly moduleRef?: ModuleRef,
   ) {}
+
+  /** Lazy CheckoutLeadsService (direct in tests, ModuleRef in prod). */
+  private checkoutLeadsSvc(): CheckoutLeadsService | null {
+    if (this.checkoutLeads) return this.checkoutLeads;
+    if (!this.moduleRef) return null;
+    try {
+      return this.moduleRef.get(CheckoutLeadsService, { strict: false });
+    } catch {
+      return null;
+    }
+  }
 
   /**
    * Intake one webhook delivery. Returns `{ received: true, duplicate }`.
@@ -301,6 +341,16 @@ export class StoreWebhookService {
     // fabricated phantom orders (live find: products/update created orders
     // with product ids as externalOrderId and zero totals).
     const topic = verification.topic ?? '';
+    // Bridge extensions §4/§5 (custom only): signature + deliveryKey
+    // dedupe above already ran, so these paths inherit both. Handlers
+    // never throw into the ack — a malformed optional payload is
+    // recorded + acknowledged, like non-order topics.
+    if (slug === 'custom' && isCheckoutLeadTopic(topic)) {
+      return this.handleCheckoutLeadWebhook(slug, store, topic, payload, deliveryKey);
+    }
+    if (slug === 'custom' && isReviewTopic(topic)) {
+      return this.handleReviewWebhook(slug, store, topic, payload, deliveryKey);
+    }
     if (isProductTopic(topic)) {
       return this.handleProductWebhook(slug, store, topic, payload, deliveryKey);
     }
@@ -428,6 +478,244 @@ export class StoreWebhookService {
       return { received: true, duplicate: false };
     }
     return { received: true, duplicate: false };
+  }
+
+
+  /**
+   * Shared downgraded/suspended gate for bridge-extension topics —
+   * identical to the order/product paths: plan without this provider
+   * or a read-only/suspended workspace acks 200 (the delivery row is
+   * the audit) and ingests nothing.
+   */
+  private bridgeTopicAckWithoutIngest(slug: ProviderSlug, store: any, topic: string): boolean {
+    if (
+      this.entitlements &&
+      (!this.entitlements.canUse(entitlementForProviderSlug(slug)?.featureKey ?? 'admin_stores') || this.entitlements.isReadOnly())
+    ) {
+      this.logger.warn(
+        `webhook ${slug}: ${topic} acknowledged without ingest for store ${store.id} (plan lacks this provider or workspace read-only/suspended)`,
+      );
+      return true;
+    }
+    return false;
+  }
+
+  /** Resolve a bridge SKU to local ids (StoreSkuMapping → variant → product). */
+  private async resolveBridgeSku(
+    storeId: string,
+    sku: string,
+  ): Promise<{ productId?: string; variantId?: string }> {
+    if (!sku) return {};
+    const mapped = await (this.prisma as any).storeSkuMapping
+      ?.findUnique({ where: { storeId_sku: { storeId, sku } } })
+      .catch(() => null);
+    if (mapped && (mapped.productId || mapped.variantId)) {
+      return { productId: mapped.productId ?? undefined, variantId: mapped.variantId ?? undefined };
+    }
+    const variant = await this.prisma.productVariant
+      .findFirst({ where: { sku }, select: { id: true, productId: true } })
+      .catch(() => null);
+    if (variant) return { productId: (variant as any).productId, variantId: (variant as any).id };
+    const product = await this.prisma.product
+      .findFirst({ where: { sku }, select: { id: true } })
+      .catch(() => null);
+    if (product) return { productId: (product as any).id };
+    return {};
+  }
+
+  /**
+   * Extensions §4 — `checkout.lead` → incomplete order via the existing
+   * CheckoutLeadsService.upsert. Idempotency: the deliveryKey dedupe
+   * above stops same-delivery redelivery; a NEW delivery carrying the
+   * same lead id dedupes through upsert's fingerprint match (PENDING
+   * lead updated, occurrences bumped) via the deterministic
+   * fingerprint `store:{storeId}:lead:{externalId}`. Attribution rides
+   * dto.attribution + fbp/fbc (mergeLeadPayload folds it into
+   * lead.payload.attribution, so a converted order keeps its source).
+   * A phone that does not normalize as BD is kept as payload.rawPhone
+   * instead of failing the lead (upsert would 400 on it — BR-13
+   * spirit: never lose the lead over an optional field).
+   */
+  private async handleCheckoutLeadWebhook(
+    slug: ProviderSlug,
+    store: any,
+    topic: string,
+    payload: unknown,
+    deliveryKey: string,
+  ): Promise<{ received: boolean; duplicate: boolean; skipped?: boolean; skipReason?: string }> {
+    if (this.bridgeTopicAckWithoutIngest(slug, store, topic)) {
+      return { received: true, duplicate: false };
+    }
+    const p = (payload ?? {}) as Record<string, unknown>;
+    const externalId =
+      typeof p.id === 'string' || typeof p.id === 'number' ? String(p.id).trim() : '';
+    try {
+      const leads = this.checkoutLeadsSvc();
+      if (!leads) {
+        // Seam: CheckoutLeadsService unresolvable (module not loaded /
+        // not exported). Record + ack — never throw into the webhook.
+        this.logger.warn(`webhook ${slug}: checkout.lead for store ${store.id} — CheckoutLeadsService unavailable, recorded only`);
+        await this.failures?.recordFailureSafe({
+          storeId: store.id, deliveryKey, topic,
+          reason: 'BRIDGE_LEAD_SERVICE_UNAVAILABLE',
+          payload: externalId ? { externalLeadId: externalId } : null,
+        });
+        return { received: true, duplicate: false, skipped: true, skipReason: 'LEAD_SERVICE_UNAVAILABLE' };
+      }
+      const rawItems = Array.isArray(p.items) ? (p.items as Record<string, unknown>[]) : [];
+      // Inline (no lead queue exists — see report seam), so SKU
+      // resolution is parallel + bounded to keep ack latency low.
+      const items = await Promise.all(
+        rawItems.slice(0, 100).map(async (li) => {
+          const sku = typeof li?.sku === 'string' ? li.sku.trim() : '';
+          const hit = await this.resolveBridgeSku(store.id, sku);
+          const price = Number(li?.price);
+          const qty = Math.floor(Number(li?.quantity ?? li?.qty));
+          return {
+            ...(hit.productId ? { id: hit.productId, productId: hit.productId } : {}),
+            ...(hit.variantId ? { variantId: hit.variantId } : {}),
+            ...(sku ? { sku } : {}),
+            ...(typeof li?.name === 'string' && li.name.trim() ? { name: li.name.trim().slice(0, 200) } : {}),
+            price: Number.isFinite(price) && price >= 0 ? price : 0,
+            quantity: Number.isFinite(qty) && qty > 0 ? Math.min(qty, 9999) : 1,
+          };
+        }),
+      );
+      const rawPhone = typeof p.phone === 'string' ? p.phone.trim() : '';
+      const phone = rawPhone && normalizePhone(rawPhone) ? rawPhone : undefined;
+      const attribution = extractExternalAttribution(p);
+      const subtotal = Number(p.subtotal);
+      await leads.upsert({
+        phone,
+        name: typeof p.name === 'string' && p.name.trim() ? p.name.trim().slice(0, 100) : undefined,
+        email: typeof p.email === 'string' && p.email.trim() ? p.email.trim().slice(0, 200) : undefined,
+        items,
+        fingerprint: externalId ? `store:${store.id}:lead:${externalId}` : undefined,
+        fbp: attribution?.fbp,
+        fbc: attribution?.fbc,
+        ctxId: attribution?.sessionId,
+        attribution: attribution ? { ...attribution } : undefined,
+        payload: {
+          source: 'external_store',
+          storeId: store.id,
+          externalLeadId: externalId || null,
+          ...(Number.isFinite(subtotal) ? { subtotal } : {}),
+          ...(rawPhone && !phone ? { rawPhone } : {}),
+          ...(typeof p.created_at === 'string' ? { externalCreatedAt: p.created_at } : {}),
+        },
+      } as any);
+      return { received: true, duplicate: false };
+    } catch (err) {
+      this.logger.warn(
+        `webhook ${slug}: checkout.lead ingest failed for store ${store.id} (recorded, acked): ${err instanceof Error ? err.message : String(err)}`,
+      );
+      await this.failures?.recordFailureSafe({
+        storeId: store.id, deliveryKey, topic,
+        reason: 'BRIDGE_LEAD_INGEST_FAILED',
+        payload: externalId ? { externalLeadId: externalId } : null,
+      });
+      return { received: true, duplicate: false, skipped: true, skipReason: 'LEAD_INGEST_FAILED' };
+    }
+  }
+
+  /**
+   * Extensions §5 — `review.created` → EcoMate review, moderation
+   * status as the payload indicates (approved → approved, pending →
+   * pending). `rejected` is NOT created: the Review model has no
+   * rejected state (approved Boolean only), so a rejected review
+   * stored as pending could be accidentally approved in admin — it is
+   * recorded + acked instead (visible skip).
+   *
+   * Why not ReviewsService.create: it requires a BD mobile (bridge
+   * reviews carry none), always stores approved:false (an approved
+   * sync would silently re-enter moderation), dedupes by
+   * product+mobile/name with a throw, and resolves by productId only
+   * (no SKU). The Review schema's mobile is nullable, so this writes
+   * the same row shape directly via Prisma (already injected here) —
+   * no schema change. Parent may later fold this into a
+   * ReviewsService.createExternal() seam; behaviour to preserve is
+   * exactly this method's.
+   *
+   * Idempotency: deliveryKey dedupe above + an exact-match guard
+   * (product + author + text + rating) for a new delivery carrying
+   * the same review — the Review model has no external_id column, so
+   * exact-match is the strongest available guard (reported seam).
+   * Unresolvable SKU → recorded + acked, never a phantom product.
+   */
+  private async handleReviewWebhook(
+    slug: ProviderSlug,
+    store: any,
+    topic: string,
+    payload: unknown,
+    deliveryKey: string,
+  ): Promise<{ received: boolean; duplicate: boolean; skipped?: boolean; skipReason?: string }> {
+    if (this.bridgeTopicAckWithoutIngest(slug, store, topic)) {
+      return { received: true, duplicate: false };
+    }
+    const p = (payload ?? {}) as Record<string, unknown>;
+    const externalId =
+      typeof p.id === 'string' || typeof p.id === 'number' ? String(p.id).trim() : '';
+    const recordSkip = async (reason: string, skipReason: string) => {
+      await this.failures?.recordFailureSafe({
+        storeId: store.id, deliveryKey, topic, reason,
+        payload: externalId ? { externalReviewId: externalId } : null,
+      });
+      return { received: true, duplicate: false, skipped: true, skipReason };
+    };
+    try {
+      const status = typeof p.status === 'string' ? p.status.trim().toLowerCase() : 'pending';
+      if (status === 'rejected') {
+        this.logger.log(`webhook ${slug}: review.created ${externalId || '(no id)'} rejected upstream — not ingested (no rejected state on Review)`);
+        return recordSkip('BRIDGE_REVIEW_REJECTED', 'REVIEW_REJECTED');
+      }
+      const sku =
+        typeof p.product_sku === 'string' ? p.product_sku.trim()
+        : typeof p.sku === 'string' ? p.sku.trim() : '';
+      const hit = await this.resolveBridgeSku(store.id, sku);
+      if (!hit.productId) {
+        this.logger.warn(`webhook ${slug}: review.created for store ${store.id} — SKU "${sku}" matched no local product, recorded only`);
+        return recordSkip('BRIDGE_REVIEW_PRODUCT_UNMATCHED', 'REVIEW_PRODUCT_UNMATCHED');
+      }
+      const customerName =
+        typeof p.author_name === 'string' && p.author_name.trim()
+          ? p.author_name.trim().slice(0, 100)
+          : 'Verified Buyer';
+      const title = typeof p.title === 'string' ? p.title.trim() : '';
+      const body = typeof p.body === 'string' ? p.body.trim() : typeof p.text === 'string' ? p.text.trim() : '';
+      const text = [title, body].filter(Boolean).join('\n').slice(0, 2000) || null;
+      const ratingRaw = Math.round(Number(p.rating));
+      const rating = Number.isFinite(ratingRaw) && ratingRaw >= 1 && ratingRaw <= 5 ? ratingRaw : null;
+      const rawMobile =
+        typeof p.mobile === 'string' ? p.mobile.trim()
+        : typeof p.phone === 'string' ? p.phone.trim() : '';
+      const mobile = rawMobile ? normalizePhone(rawMobile) : null;
+      const existing = await (this.prisma as any).review
+        ?.findFirst({
+          where: { productId: hit.productId, customerName, text, rating },
+          select: { id: true },
+        })
+        .catch(() => null);
+      if (existing) {
+        this.logger.log(`webhook ${slug}: review.created ${externalId || '(no id)'} already ingested — duplicate skipped`);
+        return { received: true, duplicate: true };
+      }
+      await (this.prisma as any).review.create({
+        data: {
+          productId: hit.productId,
+          customerName,
+          rating,
+          text,
+          mobile: mobile || null,
+          approved: status === 'approved',
+        },
+      });
+      return { received: true, duplicate: false };
+    } catch (err) {
+      this.logger.warn(
+        `webhook ${slug}: review.created ingest failed for store ${store.id} (recorded, acked): ${err instanceof Error ? err.message : String(err)}`,
+      );
+      return recordSkip('BRIDGE_REVIEW_INGEST_FAILED', 'REVIEW_INGEST_FAILED');
+    }
   }
 
   /**

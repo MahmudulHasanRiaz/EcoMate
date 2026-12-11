@@ -15,6 +15,8 @@ import {
   BadRequestException,
   ConflictException,
   ForbiddenException,
+  forwardRef,
+  Inject,
   Injectable,
   Logger,
   NotFoundException,
@@ -46,6 +48,7 @@ import type {
 } from './providers/provider.contract';
 import { resolveWebhookCallbackBase } from './webhooks/webhook-callback-base';
 import { SyncRunService } from './sync/sync-run.service';
+import { BridgeConfigPushService } from './bridge-config-push.service';
 import { dedupedIssueCountsByStore } from './sync/issue-message';
 import {
   ProviderError,
@@ -122,6 +125,13 @@ export class StoresService implements OnModuleInit {
     // (3 args) keep working; without it, failures are log-only.
     @Optional() private readonly syncRuns?: SyncRunService,
     @Optional() private readonly entitlements?: TenantEntitlementsService,
+    // Bridge extensions §1/§2: config push on a successful custom-store
+    // probe. Circular pair (the push service reads secrets through this
+    // service) — forwardRef both sides; trailing @Optional so manual
+    // unit constructions keep working.
+    @Optional()
+    @Inject(forwardRef(() => BridgeConfigPushService))
+    private readonly bridgeConfigPush?: BridgeConfigPushService,
   ) {}
 
   /**
@@ -1136,6 +1146,16 @@ export class StoresService implements OnModuleInit {
       dto?.credentials !== undefined && Object.keys(dto.credentials).length > 0;
     if (result.authenticated && !hasCredentialOverride) {
       await this.ensureStoreWebhooksBestEffort(id, { ensureSecret: true });
+      // Bridge extensions §1/§2: a verified custom store receives the
+      // current coupons/currency/shipping config (connect-time sync;
+      // later changes push from their own mutation hooks). Fire-and-
+      // forget + never throws — the probe result must not wait on, or
+      // fail because of, a config push.
+      if (store.kind === 'CUSTOM') {
+        void this.bridgeConfigPush
+          ?.pushConfigToStore(id)
+          .catch(() => undefined);
+      }
     }
     return result;
   }

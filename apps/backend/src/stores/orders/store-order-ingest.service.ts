@@ -799,9 +799,25 @@ export class StoreOrderIngestService {
           rawPhone: normalized.customerPhone,
           itemCount: normalized.items.length,
           unmatchedSkus,
+          // Bridge extensions §1/§3 provenance. couponCode has NO Order
+          // column (only the CouponUsage relation) and must NOT ride
+          // dto.couponCode into create(): that path re-validates against
+          // EcoMate's Coupon table and THROWS on unknown/expired/limited
+          // codes — an external order must never be lost that way
+          // (BR-13). storeMetadata is the existing external-provenance
+          // JSON; the monetary discount + manual-payment proof are
+          // additionally persisted on Order.discount/paymentProof
+          // post-create (applyBridgeOrderExtras, best-effort).
+          couponCode: normalized.couponCode,
+          discountTotal: normalized.discountTotal,
+          externalPayment: normalized.externalPayment,
         },
       },
     );
+
+    // Bridge extensions §1/§3: persist discount + manual-payment proof
+    // on the created order (existing fields only, best-effort — BR-13).
+    await this.applyBridgeOrderExtras((order as any).id, order, normalized, objectKey);
 
     // (6) Mapping + issues + run item.
     await this.prisma.storeOrderMapping.create({
@@ -885,6 +901,85 @@ export class StoreOrderIngestService {
       }
     }
     return { orderId: (order as any).id, created: true, status: (order as any)?.status?.name ?? initialStatusName ?? 'Pending', statusChanged: true };
+  }
+
+  /**
+   * Bridge extensions §1/§3 post-create persistence (best-effort, BR-13:
+   * NEVER fails the ingest — the order already exists and the full
+   * provenance is in storeMetadata either way).
+   *
+   * - discount: `dto.discount` is staff-only in create() (ignored for
+   *   external ingest) and `dto.couponCode` would re-validate + throw,
+   *   so the store-reported monetary discount lands here on the existing
+   *   `Order.discount`/`discountType='flat'` columns, with `total`
+   *   reduced by the same amount (clamped at 0; the column is clamped
+   *   to the pre-discount total so total = subtotal + shipping −
+   *   discount − autoDiscount stays consistent). The unclamped reported
+   *   amount remains in storeMetadata.discountTotal.
+   * - manual payment: gateway/transaction/sender land on the existing
+   *   `Order.paymentProof` JSON (the field submitPaymentProof writes
+   *   `{transactionId, screenshot}` into), merged over any existing
+   *   proof so nothing already recorded is lost. No Payment row is
+   *   fabricated — verification stays an EcoMate-side admin action
+   *   (extensions §3 verdict push is the outbound slice).
+   */
+  private async applyBridgeOrderExtras(
+    orderId: string,
+    createdOrder: unknown,
+    normalized: NormalizedIngestOrder,
+    objectKey: string,
+  ): Promise<void> {
+    const discountTotal = normalized.discountTotal;
+    const payment = normalized.externalPayment;
+    const hasDiscount = discountTotal !== null && discountTotal > 0;
+    const hasPayment = !!payment && Object.values(payment).some(Boolean);
+    if (!hasDiscount && !hasPayment) return;
+    try {
+      const data: Record<string, unknown> = {};
+      if (hasDiscount) {
+        let total = Number((createdOrder as any)?.total);
+        if (!Number.isFinite(total)) {
+          const row = await this.prisma.order.findUnique({
+            where: { id: orderId },
+            select: { total: true },
+          });
+          total = Number((row as any)?.total);
+        }
+        if (Number.isFinite(total) && total > 0) {
+          const applied = Math.min(discountTotal as number, total);
+          data.discount = applied;
+          data.discountType = 'flat';
+          data.total = Math.max(0, total - applied);
+        }
+      }
+      if (hasPayment && payment) {
+        const row = await this.prisma.order.findUnique({
+          where: { id: orderId },
+          select: { paymentProof: true },
+        }).catch(() => null);
+        const existingProof =
+          (row as any)?.paymentProof &&
+          typeof (row as any).paymentProof === 'object' &&
+          !Array.isArray((row as any).paymentProof)
+            ? (row as any).paymentProof
+            : {};
+        data.paymentProof = {
+          ...existingProof,
+          ...(payment.transactionId ? { transactionId: payment.transactionId } : {}),
+          ...(payment.gateway ? { gateway: payment.gateway } : {}),
+          ...(payment.senderNumber ? { senderNumber: payment.senderNumber } : {}),
+          ...(payment.method ? { method: payment.method } : {}),
+          ...(payment.status ? { status: payment.status } : {}),
+          source: 'external_store',
+        };
+      }
+      if (Object.keys(data).length === 0) return;
+      await this.prisma.order.update({ where: { id: orderId }, data: data as any });
+    } catch (err) {
+      this.logger.warn(
+        `bridge order extras persist failed for ${objectKey} (order ingested, provenance kept in storeMetadata): ${err instanceof Error ? err.message : String(err)}`,
+      );
+    }
   }
 
   /**
