@@ -337,7 +337,7 @@ export class EmployeesService {
 
   async findAll(query: EmployeeListQuery = {}) {
     const page = query.page ?? 1;
-    const perPage = query.perPage ?? 20;
+    const perPage = Math.min(100, Math.max(1, Math.floor(query.perPage ?? 20) || 20));
     const where: any = {};
     if (query.status) where.status = query.status;
     if (query.departmentId) where.departmentId = query.departmentId;

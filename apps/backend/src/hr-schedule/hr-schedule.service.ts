@@ -91,6 +91,7 @@ export class HrScheduleService {
   }
 
   async getHistory(employeeId: string, page = 1, perPage = 20) {
+    perPage = Math.min(100, Math.max(1, Math.floor(perPage) || 20));
     await this.ensureEmployee(employeeId);
     const [data, total] = await Promise.all([
       this.prisma.employmentHistory.findMany({

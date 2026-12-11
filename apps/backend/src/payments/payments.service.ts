@@ -87,7 +87,7 @@ export class PaymentsService {
     orderNumber?: string;
   }) {
     const page = query.page || 1;
-    const perPage = query.perPage || 10;
+    const perPage = Math.min(100, Math.max(1, Math.floor(query.perPage ?? 10) || 10));
     const where: any = {};
     if (query.gatewayCode) where.gatewayCode = query.gatewayCode;
     // D-C actuals-only ledger: legacy cash/UNPAID placeholders are

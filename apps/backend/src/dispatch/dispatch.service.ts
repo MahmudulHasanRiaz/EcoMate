@@ -262,9 +262,10 @@ export class DispatchService {
     const where = this.buildWhere(query);
 
     const page = (query as any).page ? Number((query as any).page) : 1;
-    const perPage = (query as any).perPage
-      ? Number((query as any).perPage)
-      : 10;
+    const perPage = Math.min(
+      100,
+      Math.max(1, Math.floor(Number((query as any).perPage)) || 10),
+    );
 
     const total = await this.prisma.dispatch.count({ where });
     const rows = await this.prisma.dispatch.findMany({

@@ -16,6 +16,7 @@ export class DepartmentsService {
   }
 
   async findAll(page = 1, perPage = 20, isActive?: boolean) {
+    perPage = Math.min(100, Math.max(1, Math.floor(perPage) || 20));
     const where: any = {};
     if (isActive !== undefined) where.isActive = isActive;
 

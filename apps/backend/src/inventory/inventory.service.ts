@@ -221,6 +221,7 @@ export class InventoryService {
   }
 
   async logs(page = 1, perPage = 20, type?: string, warehouseId?: string, productId?: string, search?: string) {
+    perPage = Math.min(100, Math.max(1, Math.floor(perPage) || 20));
     const where: any = {};
     if (search?.trim()) {
       // Free-text over the fields staff actually search by on the
@@ -347,6 +348,7 @@ export class InventoryService {
     search?: string,
     status?: string,
   ) {
+    perPage = Math.min(100, Math.max(1, Math.floor(perPage) || 20));
     // A 'requested' filter additionally surfaces pending requests (stored
     // status REQUESTED), which the default History representation
     // deliberately leaves to the Requests tab — so REQUESTED joins both
@@ -1075,7 +1077,7 @@ export class InventoryService {
     availabilityMode?: string;
   }) {
     const page = params.page || 1;
-    const perPage = params.perPage || 20;
+    const perPage = Math.min(100, Math.max(1, Math.floor(params.perPage ?? 20) || 20));
     const where: any = { isActive: true };
     const scopedMode =
       params.availabilityMode ??
@@ -2347,6 +2349,7 @@ export class InventoryService {
    * endpoint here.
    */
   async listTransferRequests(page = 1, perPage = 20) {
+    perPage = Math.min(100, Math.max(1, Math.floor(perPage) || 20));
     const where = { status: { in: InventoryService.REQUEST_STATUSES } };
     const [rows, total] = await Promise.all([
       this.prisma.stockTransfer.findMany({

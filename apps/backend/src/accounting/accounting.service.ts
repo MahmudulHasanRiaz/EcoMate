@@ -119,6 +119,7 @@ export class AccountingService {
   }
 
   async findAllEntries(page: number, perPage: number, periodId?: string) {
+    perPage = Math.min(100, Math.max(1, Math.floor(perPage) || 10));
     const where: any = {};
     if (periodId) where.periodId = periodId;
 

@@ -17,6 +17,7 @@ export class AccessPresetsService {
   ) {}
 
   async findAll(page = 1, perPage = 20, search?: string) {
+    perPage = Math.min(100, Math.max(1, Math.floor(perPage) || 20));
     const where = search
       ? {
           OR: [

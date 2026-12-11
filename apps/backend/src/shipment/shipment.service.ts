@@ -39,7 +39,7 @@ export class ShipmentService {
 
   async findAll(query: ShipmentQuery) {
     const page = query.page || 1;
-    const perPage = query.perPage || 10;
+    const perPage = Math.min(100, Math.max(1, Math.floor(query.perPage ?? 10) || 10));
     const where: Prisma.ShipmentWhereInput = {};
 
     if (query.search) {

@@ -537,6 +537,7 @@ export class MarketingConnectionsService {
     connectionId?: string,
     includeInactive = false,
   ) {
+    perPage = Math.min(100, Math.max(1, Math.floor(perPage) || 20));
     const where: any = includeInactive ? {} : { isActive: true };
     if (connectionId) where.connectionId = connectionId;
     const [data, total] = await Promise.all([
@@ -613,6 +614,7 @@ export class MarketingConnectionsService {
     fromDate?: string,
     toDate?: string,
   ) {
+    perPage = Math.min(100, Math.max(1, Math.floor(perPage) || 20));
     const where: any = {};
     if (adAccountId) where.adAccountId = adAccountId;
     if (status === 'ARCHIVED') {
@@ -883,6 +885,7 @@ export class MarketingConnectionsService {
     page = 1,
     perPage = 20,
   ) {
+    perPage = Math.min(100, Math.max(1, Math.floor(perPage) || 20));
     const where: any = {};
     if (campaignId) where.campaignId = campaignId;
     if (adAccountId) where.campaign = { adAccountId };
@@ -911,6 +914,7 @@ export class MarketingConnectionsService {
   }
 
   async listAudit(page = 1, perPage = 20) {
+    perPage = Math.min(100, Math.max(1, Math.floor(perPage) || 20));
     const [data, total] = await Promise.all([
       this.prisma.marketingAuditLog.findMany({
         orderBy: { createdAt: 'desc' },

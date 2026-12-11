@@ -78,6 +78,7 @@ export class CampaignsService {
   }
 
   async findAll(page = 1, perPage = 20, status?: string) {
+    perPage = Math.min(100, Math.max(1, Math.floor(perPage) || 20));
     const where: any = {};
     if (status) where.status = status;
 

@@ -251,6 +251,7 @@ export class ReplayService {
 
   /** Admin list of DEAD outbox rows, joined with snapshot eventId/eventType + archive versions. */
   async listDead(limit = 100): Promise<ReplayDeadOutbox[]> {
+    limit = Math.min(500, Math.max(1, Math.floor(limit) || 100));
     const outboxes = await this.prisma.trackingOutbox.findMany({
       where: { status: 'DEAD' },
       orderBy: { createdAt: 'desc' },

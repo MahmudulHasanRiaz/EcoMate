@@ -104,6 +104,14 @@ describe('DepartmentsService', () => {
       });
     });
 
+    it('clamps an unbounded perPage to 100', async () => {
+      const result = await service.findAll(1, 100000);
+      expect(prisma.department.findMany).toHaveBeenCalledWith(
+        expect.objectContaining({ skip: 0, take: 100 }),
+      );
+      expect(result.meta.perPage).toBe(100);
+    });
+
     it('should filter by isActive when provided', async () => {
       await service.findAll(1, 10, true);
       expect(prisma.department.findMany).toHaveBeenCalledWith(

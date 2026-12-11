@@ -108,7 +108,7 @@ export class CombosService {
     cursor?: string;
   }) {
     const page = query.page || 1;
-    const perPage = query.perPage || 12;
+    const perPage = Math.min(100, Math.max(1, Math.floor(query.perPage ?? 12) || 12));
     const where = this.buildWhere(query);
     const sortField =
       query.sort && this.allowedSortFields.includes(query.sort)
@@ -145,7 +145,7 @@ export class CombosService {
     categoryId?: string;
     isActive?: boolean;
   }) {
-    const perPage = query.perPage || 12;
+    const perPage = Math.min(100, Math.max(1, Math.floor(query.perPage ?? 12) || 12));
     const where: any = { ...this.buildWhere(query) };
     if (query.cursor) {
       const decoded = this.decodeCursor(query.cursor);

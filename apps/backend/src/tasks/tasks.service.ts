@@ -129,7 +129,7 @@ export class TasksService {
     assignedEmployeeId?: string;
   }) {
     const page = query.page || 1;
-    const perPage = query.perPage || 10;
+    const perPage = Math.min(100, Math.max(1, Math.floor(query.perPage ?? 10) || 10));
     const skip = (page - 1) * perPage;
 
     const where: any = {};
@@ -423,6 +423,7 @@ export class TasksService {
 
   /** Get time entries for a task */
   async getTimeEntries(taskId: string, page = 1, perPage = 20) {
+    perPage = Math.min(100, Math.max(1, Math.floor(perPage) || 20));
     const task = await this.prisma.task.findFirst({ where: { id: taskId } });
     if (!task) throw new NotFoundException('Task not found');
 
@@ -482,7 +483,7 @@ export class TasksService {
     perPage?: number;
   }) {
     const page = query.page && query.page > 0 ? Number(query.page) : 1;
-    const perPage = query.perPage && query.perPage > 0 ? Number(query.perPage) : 20;
+    const perPage = Math.min(100, Math.max(1, Math.floor(Number(query.perPage)) || 20));
 
     const now = new Date();
     const defaultStart = new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), 1));
@@ -634,7 +635,7 @@ export class TasksService {
     query: { status?: string; page?: number; perPage?: number },
   ) {
     const page = query.page && query.page > 0 ? Number(query.page) : 1;
-    const perPage = query.perPage && query.perPage > 0 ? Number(query.perPage) : 20;
+    const perPage = Math.min(100, Math.max(1, Math.floor(Number(query.perPage)) || 20));
 
     const where: any = { assignedEmployeeId: employeeId };
     if (query.status) where.status = query.status;

@@ -1549,7 +1549,7 @@ private async resolveCanonicalPos(
     }
 
     const page = query.page || 1;
-    const perPage = query.perPage || 50;
+    const perPage = Math.min(100, Math.max(1, Math.floor(query.perPage ?? 50) || 50));
 
     const [data, total] = await Promise.all([
       this.prisma.product.findMany({

@@ -39,6 +39,7 @@ export class SuppliersService {
   }
 
   async findAll(activeOnly = false, page = 1, perPage = 20) {
+    perPage = Math.min(100, Math.max(1, Math.floor(perPage) || 20));
     const skip = (page - 1) * perPage;
     const where = activeOnly ? { isActive: true } : {};
 
@@ -171,6 +172,7 @@ export class SuppliersService {
   }
 
   async getPayments(supplierId: string, page: number, perPage: number) {
+    perPage = Math.min(100, Math.max(1, Math.floor(perPage) || 20));
     const supplier = await this.prisma.supplier.findFirst({
       where: { id: supplierId },
     });

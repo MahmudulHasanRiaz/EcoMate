@@ -87,6 +87,7 @@ export class MarketingFundingService {
   }
 
   async list(page = 1, perPage = 20, adAccountId?: string) {
+    perPage = Math.min(100, Math.max(1, Math.floor(perPage) || 20));
     const where: any = {};
     if (adAccountId) where.adAccountId = adAccountId;
     const [data, total] = await Promise.all([

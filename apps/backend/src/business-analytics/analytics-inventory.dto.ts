@@ -52,5 +52,8 @@ export function inventoryPagination(query: InventoryQueryDto): {
   page: number;
   pageSize: number;
 } {
-  return { page: query.page ?? 1, pageSize: query.pageSize ?? 20 };
+  return {
+    page: Math.max(1, Math.floor(query.page ?? 1) || 1),
+    pageSize: Math.min(100, Math.max(1, Math.floor(query.pageSize ?? 20) || 20)),
+  };
 }

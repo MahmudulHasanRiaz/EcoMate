@@ -215,6 +215,7 @@ export class PurchasesService {
   }
 
   async findAll(page = 1, perPage = 10, status?: string, supplierId?: string, search?: string) {
+    perPage = Math.min(100, Math.max(1, Math.floor(perPage) || 10));
     const where: Record<string, unknown> = {};
 
     if (status) where.status = status;

@@ -344,6 +344,7 @@ export class MonitoringService {
 
   /** Most common terminal failure messages, truncated to a safe display length. */
   async getTopFailures(limit = 10, range?: MonitoringDateRange): Promise<TopFailureRow[]> {
+    limit = Math.min(100, Math.max(1, Math.floor(limit) || 10));
     const where: any = {
       errorMsg: { not: null },
       status: { in: ['FAILED', 'DEAD'] },

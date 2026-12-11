@@ -100,7 +100,7 @@ export class CourierSettlementController {
     @Query('limit') limit?: string,
   ) {
     // No invoiceId ⇒ cross-invoice work queue (matches the overview KPI).
-    const take = Number(limit) > 0 ? Number(limit) : 500;
+    const take = Math.min(500, Number(limit) > 0 ? Math.floor(Number(limit)) : 500);
     return this.exceptions.list(invoiceId || undefined, status || undefined, take, severity || undefined);
   }
 

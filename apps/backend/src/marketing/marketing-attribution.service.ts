@@ -382,6 +382,7 @@ export class MarketingAttributionService {
   }
 
   async listSessions(page = 1, perPage = 20, utmCampaign?: string) {
+    perPage = Math.min(100, Math.max(1, Math.floor(perPage) || 20));
     const where: any = {};
     if (utmCampaign) where.utmCampaign = utmCampaign;
     const [data, total] = await Promise.all([
@@ -407,6 +408,7 @@ export class MarketingAttributionService {
   }
 
   async listAttributions(page = 1, perPage = 20, campaignId?: string) {
+    perPage = Math.min(100, Math.max(1, Math.floor(perPage) || 20));
     const where: any = {};
     if (campaignId) where.campaignId = campaignId;
     const [data, total] = await Promise.all([
