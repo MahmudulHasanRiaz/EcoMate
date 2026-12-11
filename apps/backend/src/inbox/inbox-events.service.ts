@@ -300,7 +300,9 @@ export function realtimeMessage(row: {
 
 /**
  * Resolve message authors to display names, batched per page: staff
- * (OUTBOUND / INTERNAL_NOTE) via UserProfile first+last name + role,
+ * (OUTBOUND / INTERNAL_NOTE) via UserProfile first+last name (identity
+ * collapse: UserProfile stores no role — it lives on org membership,
+ * so staff senderRole is null and the UI labels them 'Staff'),
  * the customer (INBOUND) via the conversation's customerName. Without
  * this every staff reply was anonymous in the thread — only a timestamp
  * showed. Returns new rows carrying senderName/senderRole, which
@@ -314,7 +316,7 @@ export async function attachSenderNames<T extends {
   prisma: {
     userProfile: {
       findMany: (args: unknown) => Promise<
-        Array<{ id: string; firstName: string; lastName: string; role: string }>
+        Array<{ id: string; firstName: string; lastName: string }>
       >;
     };
     inboxConversation: {
@@ -333,7 +335,7 @@ export async function attachSenderNames<T extends {
     staffIds.length
       ? prisma.userProfile.findMany({
           where: { tenantId, id: { in: staffIds } },
-          select: { id: true, firstName: true, lastName: true, role: true },
+          select: { id: true, firstName: true, lastName: true },
         } as never)
       : Promise.resolve([]),
     // One IN query for the page's conversations (was one findFirst per
@@ -346,7 +348,7 @@ export async function attachSenderNames<T extends {
     } as never),
   ]);
   const staffById = new Map(
-    staff.map((u) => [u.id, { name: `${u.firstName} ${u.lastName}`.trim() || 'Staff', role: u.role }]),
+    staff.map((u) => [u.id, { name: `${u.firstName} ${u.lastName}`.trim() || 'Staff' }]),
   );
   const customerByConversation = new Map(
     conversations.map((c) => [c.id, c.customerName ?? null] as const),
@@ -363,7 +365,7 @@ export async function attachSenderNames<T extends {
     return {
       ...row,
       senderName: author?.name ?? 'Staff',
-      senderRole: author?.role ?? null,
+      senderRole: null,
     };
   });
 }

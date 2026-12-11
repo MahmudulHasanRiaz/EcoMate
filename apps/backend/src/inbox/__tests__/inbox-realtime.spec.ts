@@ -178,7 +178,7 @@ describe('message author attribution', () => {
 
   it('names staff replies and the customer by their real names', async () => {
     prisma.userProfile.findMany.mockResolvedValue([
-      { id: 'u1', firstName: 'Ayesha', lastName: 'Khan', role: 'admin' },
+      { id: 'u1', firstName: 'Ayesha', lastName: 'Khan' },
     ]);
     prisma.inboxConversation.findMany.mockResolvedValue([
       { id: 'c1', customerName: 'Riaz' },
@@ -191,7 +191,13 @@ describe('message author attribution', () => {
       { id: 'm4', conversationId: 'c2', direction: 'INBOUND', senderUserId: null },
       { id: 'm5', conversationId: 'c-gone', direction: 'INBOUND', senderUserId: null },
     ] as never);
-    expect(named[0]).toMatchObject({ senderName: 'Ayesha Khan', senderRole: 'admin' });
+    // Identity collapse: UserProfile has no role column — selecting it
+    // throws at runtime; staff senderRole is null (UI shows 'Staff').
+    expect(named[0]).toMatchObject({ senderName: 'Ayesha Khan', senderRole: null });
+    expect(prisma.userProfile.findMany).toHaveBeenCalledWith({
+      where: { tenantId: TENANT, id: { in: ['u1'] } },
+      select: { id: true, firstName: true, lastName: true },
+    });
     expect(named[1]).toMatchObject({ senderName: 'Riaz', senderRole: 'customer' });
     expect(named[2].senderName).toBe('Ayesha Khan');
     // Null customerName and a missing conversation both fall back.
