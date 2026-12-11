@@ -8,12 +8,21 @@ import {
   toDhakaDateInput,
 } from './pricing-console';
 
-describe('isRateSettable (defined-not-priced guard)', () => {
-  it('allows a rate only for orders_per_month', () => {
-    expect(isRateSettable('orders_per_month')).toBe(true);
-    for (const meter of ['swu', 'tracked_events', 'emails_sent', 'storage_gb_months', 'sync_operations']) {
-      expect(isRateSettable(meter)).toBe(false);
+describe('isRateSettable (registered-meter guard)', () => {
+  it('allows a rate for every registered meter', () => {
+    for (const meter of [
+      'orders_per_month',
+      'swu',
+      'tracked_events',
+      'emails_sent',
+      'storage_gb_months',
+      'sync_operations',
+    ]) {
+      expect(isRateSettable(meter)).toBe(true);
     }
+  });
+
+  it('rejects an unknown meter', () => {
     expect(isRateSettable('nope')).toBe(false);
   });
 });

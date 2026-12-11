@@ -1,9 +1,9 @@
 /**
  * Pricing console helpers (2B) — pure functions, unit-tested.
  *
- * Meters: only `orders_per_month` is priced. The other five are
- * DEFINED but NOT YET PRICED (2A): the UI lists them and must never
- * let an operator set a rate for them — `isRateSettable` is the guard.
+ * Meters: every registered meter is operator-priceable — the operator
+ * sets each rate in the console. `isRateSettable` is the guard against
+ * unknown meter keys.
  *
  * E2: a rate change needs 30 days' notice and takes effect at a month
  * boundary for NEW purchases/top-ups only; already-paid quota stays
@@ -18,7 +18,7 @@ export interface MeterDef {
   key: string;
   label: string;
   unit: string;
-  /** False = defined but not yet priced: visible, never rate-settable. */
+  /** False = not rate-settable; every registered meter is priced. */
   priced: boolean;
 }
 
@@ -35,7 +35,7 @@ export const METER_LABELS: Record<string, string> = Object.fromEntries(
   METER_DEFS.map((m) => [m.key, m.label]),
 );
 
-/** The guard: only the priced meter accepts a rate. */
+/** The guard: only a registered, priced meter accepts a rate. */
 export function isRateSettable(meterKey: string): boolean {
   return METER_DEFS.find((m) => m.key === meterKey)?.priced === true;
 }
