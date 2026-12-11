@@ -67,3 +67,29 @@ describe('inbox OAuth authorize URLs', () => {
     expect(url.searchParams.get('state')).toBe('state-2');
   });
 });
+
+describe('whatsappListNumbers', () => {
+  it('resolves WABA from debug_token granular_scopes, not /me/businesses', async () => {
+    const { whatsappListNumbers } = await import('../providers');
+    const calls: string[] = [];
+    global.fetch = jest.fn(async (url: string) => {
+      calls.push(String(url));
+      const body = String(url).includes('/debug_token')
+        ? { data: { granular_scopes: [
+            { scope: 'whatsapp_business_management', target_ids: ['waba-1'] },
+            { scope: 'whatsapp_business_messaging', target_ids: ['waba-1'] },
+          ] } }
+        : { data: [{ id: 'phone-1', display_phone_number: '+8801321907699', verified_name: 'Test' }] };
+      return { ok: true, status: 200, json: async () => body } as never;
+    }) as never;
+    const accounts = await whatsappListNumbers(
+      { ...apps, meta: { ...apps.meta, appSecret: 'secret' } },
+      'bisu-token',
+    );
+    expect(calls[0]).toContain('/debug_token');
+    expect(calls.some((c) => c.includes('/me/businesses'))).toBe(false);
+    expect(accounts).toHaveLength(1);
+    expect(accounts[0].externalAccountId).toBe('phone-1');
+    expect(accounts[0].metadata?.['wabaId']).toBe('waba-1');
+  });
+});

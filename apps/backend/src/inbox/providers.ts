@@ -343,18 +343,35 @@ export async function whatsappListNumbers(
   if (wabaId) {
     wabas.push(wabaId);
   } else {
+    // Embedded Signup grants only whatsapp_business_* scopes, so
+    // /me/businesses fails with Missing Permission (it needs
+    // business_management). The granted WABA ids are the
+    // granular_scopes target_ids on the BISU token itself.
+    const appToken = `${apps.meta.appId ?? ''}|${apps.meta.appSecret ?? ''}`;
     const body = await jsonFetch(
-      graph(apps, `/me/businesses?fields=id,name,owned_whatsapp_business_accounts{id,name}&access_token=${encodeURIComponent(token)}`),
+      graph(
+        apps,
+        `/debug_token?input_token=${encodeURIComponent(token)}&access_token=${encodeURIComponent(appToken)}`,
+      ),
       { method: 'GET' },
     );
-    const data = Array.isArray(body['data']) ? body['data'] : [];
-    for (const raw of data) {
-      const biz = raw as Record<string, unknown>;
-      const owned = (biz['owned_whatsapp_business_accounts'] ?? {}) as Record<string, unknown>;
-      const rows = Array.isArray(owned['data']) ? owned['data'] : [];
-      for (const row of rows) {
-        const id = (row as Record<string, unknown>)['id'];
-        if (id) wabas.push(String(id));
+    const data = (body['data'] ?? {}) as Record<string, unknown>;
+    const granular = Array.isArray(data['granular_scopes'])
+      ? data['granular_scopes']
+      : [];
+    for (const raw of granular) {
+      const scope = raw as Record<string, unknown>;
+      if (
+        scope['scope'] !== 'whatsapp_business_management' &&
+        scope['scope'] !== 'whatsapp_business_messaging'
+      ) {
+        continue;
+      }
+      const targets = Array.isArray(scope['target_ids'])
+        ? scope['target_ids']
+        : [];
+      for (const id of targets) {
+        if (id && !wabas.includes(String(id))) wabas.push(String(id));
       }
     }
   }
