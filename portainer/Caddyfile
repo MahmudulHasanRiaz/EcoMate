@@ -5,7 +5,7 @@
 #   www.ecomate.bd   -> landing (public signup front door)
 #   console.em.commercians.com -> platform-admin console; /api/* -> platform-api
 #   saas.em.commercians.com  -> legacy alias, permanent redirect to console host
-#   api.ecomate.bd   -> platform-api (control plane + webhooks)
+#   api.em.commercians.com -> platform-api (control plane + webhooks)
 #   auth.em.commercians.com -> auth-service (central Better Auth, Phase 1)
 #   ecomate.bd       -> 301 to www.ecomate.bd (canonical marketing host)
 #   anything else    -> tenant block (:443): /api/* -> backend,
@@ -41,7 +41,7 @@
 # on a private network.
 #
 # Platform hosts use PLAIN automatic TLS (no on_demand): the ask endpoint
-# only knows TenantDomain rows, so it would 404 www/console/api.ecomate.bd
+# only knows TenantDomain rows, so it would 404 www/console/api hosts
 # and no platform certificate would ever issue. Known hosts don't need
 # the ask gate; unknown tenant hosts do.
 #
@@ -161,7 +161,7 @@
 	}
 }
 
-{$PLATFORM_API_HOST:api.ecomate.bd} {
+{$PLATFORM_API_HOST:api.em.commercians.com} {
 	import internal_metrics_block
 	import internal_api_block
 	# TikTok for Developers site verification for the API host root.
@@ -276,7 +276,7 @@
 	}
 }
 
-# --- Tenant hosts: {slug}.ecomate.bd, alias bases, custom domains ---
+# --- Tenant hosts: {slug}.faah.net (prod), alias bases, custom domains ---
 # On-demand TLS: cert issued only if the ask endpoint allows the host
 # (SUBDOMAIN always; CUSTOM only VERIFIED/ACTIVE; DELETED tenant denied).
 #

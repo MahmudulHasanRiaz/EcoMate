@@ -1,24 +1,26 @@
 name: Deploy SaaS
 
-
-# Manual SaaS deployment only.
-#
-# This repository is the SaaS product. It must never deploy the archived
-# per-client stacks from EcoMate-Web. The job is skipped unless:
-#   - the repository is MahmudulHasanRiaz/EcoMate;
-#   - the repository variable SAAS_DEPLOY_ENABLED=true;
-#   - the operator ticks the confirm checkbox.
-#
-# Deployment uses the Portainer API through scripts/portainer-deploy.mjs.
-# It sets the selected services' image-tag variables on the configured
-# stack and redeploys that stack. No images are built here.
-
+# Manual SaaS deployment only. Target selects the Portainer stack:
+#   staging    -> STACK_ID / ENDPOINT_ID / STACK_NAME vars, branch staging
+#   production -> PROD_STACK_ID / PROD_ENDPOINT_ID / PROD_STACK_NAME vars,
+#                 branch main ONLY (Boss rule 2026-12-11: production deploy
+#                 must come from main). Same Portainer, same VPS, separate
+#                 stack (ecomate-prod).
+# Image tag must be the 7-char short SHA (full SHA broke staging, Deploy #92).
 
 on:
   workflow_dispatch:
     inputs:
+      target:
+        description: 'Deploy target'
+        required: true
+        default: staging
+        type: choice
+        options:
+          - staging
+          - production
       image_tag:
-        description: 'Image tag to deploy (immutable commit SHA, e.g. 834d259b)'
+        description: 'Image tag to deploy (7-char short commit SHA, e.g. 8000c1a)'
         required: true
         type: string
       services:
@@ -31,24 +33,23 @@ on:
         default: false
         type: boolean
 
-
 permissions:
   contents: read
 
-
 jobs:
   deploy:
-    name: Deploy SaaS stack
+    name: Deploy SaaS stack (${{ inputs.target }})
     if: >-
       github.repository == 'MahmudulHasanRiaz/EcoMate' &&
       vars.SAAS_DEPLOY_ENABLED == 'true' &&
-      github.event.inputs.confirm == 'true'
+      github.event.inputs.confirm == 'true' &&
+      (inputs.target != 'production' || github.ref == 'refs/heads/main') &&
+      (inputs.target != 'staging' || github.ref == 'refs/heads/staging')
     runs-on: ubuntu-latest
     timeout-minutes: 15
 
-
     steps:
-      - name: Check out staging
+      - name: Check out dispatched branch
         uses: actions/checkout@v5
 
       - name: Set up Node.js
@@ -56,13 +57,28 @@ jobs:
         with:
           node-version: '24'
 
+      - name: Validate tag and target vars
+        env:
+          TARGET: ${{ inputs.target }}
+          IMAGE_TAG: ${{ inputs.image_tag }}
+          PROD_STACK_ID: ${{ vars.PROD_STACK_ID }}
+        run: |
+          if ! echo "$IMAGE_TAG" | grep -Eq '^[0-9a-f]{7}$'; then
+            echo "::error::image_tag must be a 7-char short SHA, got: $IMAGE_TAG"
+            exit 1
+          fi
+          if [ "$TARGET" = "production" ] && [ -z "$PROD_STACK_ID" ]; then
+            echo "::error::PROD_STACK_ID repo variable is not set — create the ecomate-prod stack in Portainer first, then set PROD_STACK_ID/PROD_ENDPOINT_ID/PROD_STACK_NAME."
+            exit 1
+          fi
+
       - name: Deploy SaaS stack via Portainer API
         env:
           PORTAINER_URL: ${{ vars.PORTAINER_URL }}
           PORTAINER_API_KEY: ${{ secrets.PORTAINER_API_KEY }}
-          PORTAINER_STACK_ID: ${{ vars.STACK_ID }}
-          PORTAINER_ENDPOINT_ID: ${{ vars.ENDPOINT_ID }}
-          PORTAINER_STACK_NAME: ${{ vars.STACK_NAME }}
+          PORTAINER_STACK_ID: ${{ inputs.target == 'production' && vars.PROD_STACK_ID || vars.STACK_ID }}
+          PORTAINER_ENDPOINT_ID: ${{ inputs.target == 'production' && vars.PROD_ENDPOINT_ID || vars.ENDPOINT_ID }}
+          PORTAINER_STACK_NAME: ${{ inputs.target == 'production' && vars.PROD_STACK_NAME || vars.STACK_NAME }}
           PORTAINER_TLS_INSECURE: "1"
         run: |
           node scripts/portainer-deploy.mjs --tag "${{ inputs.image_tag }}" --services "${{ inputs.services }}"

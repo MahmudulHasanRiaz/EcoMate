@@ -882,7 +882,7 @@ services:
       # load the files. Leave MEDIA_STORAGE_DRIVER empty to keep the
       # console switch effective.
       MEDIA_LOCAL_PATH: ${MEDIA_LOCAL_PATH:-/app/data/media}
-      MEDIA_PUBLIC_BASE_URL: ${MEDIA_PUBLIC_BASE_URL:-https://api.ecomate.bd}
+      MEDIA_PUBLIC_BASE_URL: ${MEDIA_PUBLIC_BASE_URL:-https://api.em.commercians.com}
       MEDIA_MAX_BYTES: ${MEDIA_MAX_BYTES:-104857600}
       MEDIA_STORAGE_DRIVER: ${MEDIA_STORAGE_DRIVER:-}
       IMPERSONATION_TTL_SECONDS: ${IMPERSONATION_TTL_SECONDS:-900}
@@ -1127,8 +1127,10 @@ services:
     networks:
       - ecomate-network
     ports:
-      - "80:80"
-      - "443:443"
+      # Same-VPS second stack must override these (only one edge can
+      # own 80/443); see docs/production-setup.md.
+      - "${CADDY_HTTP_PORT:-80}:80"
+      - "${CADDY_HTTPS_PORT:-443}:443"
     volumes:
       - caddy-data:/data
       - caddy-config:/config
@@ -1148,7 +1150,7 @@ services:
       PLATFORM_LANDING_HOST: ${PLATFORM_LANDING_HOST:-www.ecomate.bd}
       PLATFORM_ADMIN_HOST: ${PLATFORM_ADMIN_HOST:-console.em.commercians.com}
       PLATFORM_ADMIN_LEGACY_HOST: ${PLATFORM_ADMIN_LEGACY_HOST:-saas.em.commercians.com}
-      PLATFORM_API_HOST: ${PLATFORM_API_HOST:-api.ecomate.bd}
+      PLATFORM_API_HOST: ${PLATFORM_API_HOST:-api.em.commercians.com}
       # Central auth service host (Phase 3; Caddyfile {$AUTH_HOST} block).
       # Staging: auth.staging.em.commercians.com.
       AUTH_HOST: ${AUTH_HOST:-auth.em.commercians.com}

@@ -70,7 +70,7 @@
     },
     {
       "default": "",
-      "label": "Platform API host (Caddy; empty = api.ecomate.bd — set explicitly for staging)",
+      "label": "Platform API host (Caddy; empty = api.em.commercians.com — set explicitly for staging)",
       "name": "PLATFORM_API_HOST"
     },
     {
@@ -325,7 +325,7 @@
     },
     {
       "default": "",
-      "label": "Media library public base URL (empty = compose default https://api.ecomate.bd; the origin written into content URLs — set explicitly for staging)",
+      "label": "Media library public base URL (empty = compose default https://api.em.commercians.com; the origin written into content URLs — set explicitly for staging)",
       "name": "MEDIA_PUBLIC_BASE_URL"
     },
     {
