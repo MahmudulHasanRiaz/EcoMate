@@ -1,9 +1,6 @@
 import { ForbiddenException } from '@nestjs/common';
 import { ExecutionContext } from '@nestjs/common';
-import {
-  RefundPermissionGuard,
-  STAFF_REFUND_PERMISSIONS,
-} from '../refund-permission.guard';
+import { RefundPermissionGuard } from '../refund-permission.guard';
 import { OrdersController } from '../../orders/orders.controller';
 
 /**
@@ -16,12 +13,15 @@ import { OrdersController } from '../../orders/orders.controller';
  * cancel-with-refund failed with "Insufficient permissions" and the cancel
  * looked broken.
  *
- * NEW CONTRACT (Payment Settings → "Staff can process refunds",
- * `payments.staffRefundsAllowed`, DEFAULT ON):
+ * CONTRACT (Payment Settings → "Staff can process refunds",
+ * `payments.staffRefundsAllowed`, DEFAULT ON), clarified 2026-12-11:
  *  - admin/superadmin: always allowed;
- *  - staff + ON: allowed with one of the normal order/payment permissions;
- *  - staff + OFF: refused with a clear message — the CANCEL itself is never
- *    blocked by this gate (it is a different endpoint).
+ *  - employee + ON: allowed, preset or not, NO extra permission key — the
+ *    setting alone governs (regression: the old guard also demanded one of
+ *    six permission keys a preset-less employee does not hold);
+ *  - employee + OFF: refused with a clear message — the CANCEL itself is
+ *    never blocked by this gate (it is a different endpoint);
+ *  - cashier/packing_assistant/customer: refused even with the setting ON.
  */
 describe('RefundPermissionGuard', () => {
   const makeCtx = (user: any): ExecutionContext =>
@@ -54,24 +54,24 @@ describe('RefundPermissionGuard', () => {
     ).resolves.toBe(true);
   });
 
-  it('DEFAULT (no setting row) lets STAFF record a refund with a normal order/payment permission', async () => {
+  it('DEFAULT (no setting row) lets a preset-less EMPLOYEE record a refund with no permission keys', async () => {
     const guard = new RefundPermissionGuard(prismaWith([]));
     await expect(
-      guard.canActivate(
-        makeCtx({ role: 'employee', permissions: ['change_status_orders'] }),
-      ),
+      guard.canActivate(makeCtx({ role: 'employee', permissions: [] })),
     ).resolves.toBe(true);
   });
 
-  it('lets STAFF record a refund when the toggle is ON (any of the staff refund permissions)', async () => {
+  it('REGRESSION: toggle ON lets a preset-less EMPLOYEE refund — no extra permission key required', async () => {
     const guard = new RefundPermissionGuard(
       prismaWith([{ key: 'payments.staffRefundsAllowed', value: 'true' }]),
     );
-    for (const permission of STAFF_REFUND_PERMISSIONS) {
-      await expect(
-        guard.canActivate(makeCtx({ role: 'employee', permissions: [permission] })),
-      ).resolves.toBe(true);
-    }
+    // No permissions field at all (User-Management-only employee).
+    await expect(
+      guard.canActivate(makeCtx({ role: 'employee' })),
+    ).resolves.toBe(true);
+    await expect(
+      guard.canActivate(makeCtx({ role: 'employee', permissions: ['view_orders'] })),
+    ).resolves.toBe(true);
   });
 
   it('refuses STAFF with a clear message when the toggle is OFF', async () => {
@@ -90,11 +90,15 @@ describe('RefundPermissionGuard', () => {
     ).rejects.toThrow(/restricted to administrators/i);
   });
 
-  it('refuses a staff member without any order/payment permission (the old failure mode)', async () => {
-    const guard = new RefundPermissionGuard(prismaWith([]));
-    await expect(
-      guard.canActivate(makeCtx({ role: 'employee', permissions: ['view_orders'] })),
-    ).rejects.toThrow(/Insufficient permissions/);
+  it('refuses cashier/packing_assistant/customer even when the toggle is ON', async () => {
+    const guard = new RefundPermissionGuard(
+      prismaWith([{ key: 'payments.staffRefundsAllowed', value: 'true' }]),
+    );
+    for (const role of ['cashier', 'packing_assistant', 'customer']) {
+      await expect(
+        guard.canActivate(makeCtx({ role, permissions: ['refund_orders'] })),
+      ).rejects.toThrow(/Insufficient permissions/);
+    }
   });
 
   it('never gates the ORDER cancel — the refund gate must not block a cancel without a refund', () => {
