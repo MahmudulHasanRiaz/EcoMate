@@ -37,6 +37,11 @@ function makeService() {
     platformUser: {
       findMany: jest.fn().mockResolvedValue([]),
     },
+    // Renewal timing checks for a metered add-on on a fixed plan
+    // (postpaid); default none, so fixed plans stay prepaid.
+    subscriptionAddOn: {
+      count: jest.fn().mockResolvedValue(0),
+    },
   };
   prisma.$transaction = jest.fn(async (arg: any) =>
     Array.isArray(arg) ? Promise.all(arg) : arg(prisma),
@@ -664,6 +669,24 @@ describe('BillingJobsService', () => {
         expect.objectContaining({ subscriptionId: 'sub-1' }),
       );
       expect(prisma.tenant.update).not.toHaveBeenCalled();
+    });
+
+    it('waits for period end when a fixed plan has a metered add-on', async () => {
+      const { service, prisma, invoices } = makeService();
+      prisma.subscription.findMany.mockResolvedValue([activeSub()]);
+      prisma.subscriptionAddOn.count.mockResolvedValue(1);
+
+      const result = await service.runJob('renewal-invoices');
+
+      expect(prisma.subscriptionAddOn.count).toHaveBeenCalledWith({
+        where: {
+          subscriptionId: 'sub-1',
+          endedAt: null,
+          addOn: { metering: { not: null } },
+        },
+      });
+      expect(result.counts.invoicesCreated).toBe(0);
+      expect(invoices.createInvoice).not.toHaveBeenCalled();
     });
 
     it('sends the 30-day renewal reminder once per period (E2/E3)', async () => {

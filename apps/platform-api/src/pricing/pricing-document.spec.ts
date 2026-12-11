@@ -467,7 +467,7 @@ describe('pricing flexibility document', () => {
         }],
         featurePrices: [
           { featureKey: 'storefront', amount: 99, period: 'MONTHLY' },
-          { featureKey: 'seo_suite', amount: 5000, period: 'ONE_TIME' },
+          { featureKey: 'custom_domain', amount: 5000, period: 'ONE_TIME' },
         ],
       }),
     ).toEqual([]);
