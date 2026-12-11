@@ -1001,11 +1001,24 @@ export class InboxService {
       orderBy: { createdAt: 'asc' },
     });
     if (!connection) throw new ConflictException('WhatsApp is not connected for this tenant; connect it first.');
-    const conversation = await this.prisma.inboxConversation.upsert({
-      where: { tenantId_connectionId_externalThreadId: { tenantId, connectionId: connection.id, externalThreadId: digits } },
-      create: { tenantId, connectionId: connection.id, channel: 'WHATSAPP', externalThreadId: digits, customerPhone: '+' + digits, customerName: dto.customerName?.trim() || null, assignedToUserId: userId ?? null },
-      update: { status: 'OPEN', ...(dto.customerName?.trim() ? { customerName: dto.customerName.trim() } : {}) },
+    // find-or-create (not upsert): Prisma upsert compiles to
+    // INSERT ... ON CONFLICT, which interacts badly with the FORCE
+    // RLS + tenant_id_guard trigger on InboxConversation and surfaced
+    // as a bare 500 on this staff path. Plain find/create/update is
+    // the same pattern the rest of the staff surface uses.
+    let conversation = await this.prisma.inboxConversation.findFirst({
+      where: { tenantId, connectionId: connection.id, externalThreadId: digits },
     });
+    if (!conversation) {
+      conversation = await this.prisma.inboxConversation.create({
+        data: { tenantId, connectionId: connection.id, channel: 'WHATSAPP', externalThreadId: digits, customerPhone: '+' + digits, customerName: dto.customerName?.trim() || null, assignedToUserId: userId ?? null },
+      });
+    } else if (conversation.status !== 'OPEN' || dto.customerName?.trim()) {
+      conversation = await this.prisma.inboxConversation.update({
+        where: { id: conversation.id },
+        data: { status: 'OPEN', ...(dto.customerName?.trim() ? { customerName: dto.customerName.trim() } : {}) },
+      });
+    }
     const templateName = dto.templateName?.trim() || 'hello_world';
     const message = await this.postMessage(conversation.id, {
       direction: 'OUTBOUND', body: '',
