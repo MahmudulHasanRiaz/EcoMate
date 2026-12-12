@@ -10,6 +10,9 @@
 import React, { useMemo, useRef, useState } from 'react';
 import Link from 'next/link';
 import type { PublicAddOn, PublicPlan } from '@/lib/plans';
+import { WhatsAppIcon } from '@/components/v3/BrandIcons';
+import { Reveal } from '@/components/motion/Reveal';
+import { staggerDelayMs } from '@/lib/motion';
 
 const CSS = `.prx{
     --bg:#07080e;
@@ -129,7 +132,7 @@ const CSS = `.prx{
   }
   @media(max-width:480px){.prx .billing-toggle button{padding:6px 8px;font-size:13px}.prx .free-badge{top:-10px;right:4px;font-size:9.5px;padding:3.5px 6px 2.5px}
   }.prx .billing-hint{font-size:12.5px;color:var(--ink-3);text-align:center}.prx .billing-hint b{color:var(--brand)}.prx .plan .per-day{margin-top:6px;font-size:13px;font-weight:700;color:var(--brand)}.prx .plan .bill-note{font-size:12px;color:var(--ink-3);margin-top:2px;line-height:1.4}.prx .never-block{margin:18px auto 0;max-width:760px;background:linear-gradient(90deg,rgba(34,197,94,.14),rgba(99,102,241,.14));border:1px solid rgba(34,197,94,.35);color:var(--ink);border-radius:var(--radius-lg);padding:14px 16px;text-align:center;font-size:15px;line-height:1.65;font-weight:600}.prx .never-block b{color:#4ade80}
-  @media (prefers-color-scheme: light){.prx .never-block b{color:#15803d}.prx .never-block{border-color:#bbf7d0}}.prx .wa-row{display:flex;justify-content:center;margin-top:14px}.prx .wa-btn{display:inline-flex;align-items:center;gap:8px;background:#25D366;color:#052e16;font-weight:800;font-size:14.5px;text-decoration:none;padding:10px 18px;border-radius:999px;min-height:44px;box-shadow:0 8px 20px rgba(37,211,102,.28);transition:filter .15s,transform .12s}.prx .wa-btn:hover{filter:brightness(1.05)}.prx .wa-btn:active{transform:scale(.98)}.prx .wa-btn svg{width:19px;height:19px;flex:none}.prx .wa-btn.light{width:100%;justify-content:center;border-radius:var(--radius)}.prx .trust-line{margin:22px auto 0;max-width:760px;text-align:center;color:var(--ink-2);font-size:13.5px;line-height:1.7;padding:14px 16px;border:1px dashed var(--line-bright);border-radius:var(--radius-lg);background:color-mix(in srgb,var(--surface) 70%,transparent)}.prx .trust-line b{color:var(--ink)}.prx section{padding:64px 0 0}
+  @media (prefers-color-scheme: light){.prx .never-block b{color:#15803d}.prx .never-block{border-color:#bbf7d0}}.prx .wa-row{display:flex;justify-content:center;margin-top:14px}.prx .wa-btn{display:inline-flex;align-items:center;gap:8px;background:#25D366;color:#052e16;font-weight:800;font-size:14.5px;text-decoration:none;padding:10px 18px;border-radius:999px;min-height:44px;box-shadow:0 8px 20px rgba(37,211,102,.28);transition:filter .15s,transform .12s}.prx .wa-btn:hover{filter:brightness(1.05)}.prx .wa-btn:active{transform:scale(.98)}.prx .wa-btn svg{width:19px;height:19px;flex:none}.prx .wa-ico{display:inline-flex;align-items:center;justify-content:center;width:30px;height:30px;flex:none;border-radius:50%;background:#075e54;box-shadow:0 4px 12px rgba(7,94,84,.35)}.prx .wa-ico svg{width:19px;height:19px}.prx .wa-ico-sm{width:22px;height:22px;background:#25D366;box-shadow:0 3px 9px rgba(37,211,102,.35)}.prx .wa-ico-sm svg{width:14px;height:14px}.prx .builder-links a.wa-link{display:inline-flex;align-items:center;gap:7px}.prx .wa-btn.light{width:100%;justify-content:center;border-radius:var(--radius)}.prx .trust-line{margin:22px auto 0;max-width:760px;text-align:center;color:var(--ink-2);font-size:13.5px;line-height:1.7;padding:14px 16px;border:1px dashed var(--line-bright);border-radius:var(--radius-lg);background:color-mix(in srgb,var(--surface) 70%,transparent)}.prx .trust-line b{color:var(--ink)}.prx section{padding:64px 0 0}
   @media(max-width:640px){.prx section{padding:48px 0 0}}.prx .sec-head{max-width:620px;margin:0 auto 24px;text-align:center}.prx .sec-head .rule{width:36px;height:3px;border-radius:999px;background:linear-gradient(90deg,var(--brand-deep),var(--brand-2));margin:0 auto 14px}.prx .sec-head h2{font-size:clamp(24px,4.4vw,32px);font-weight:800;letter-spacing:-.01em}.prx .sec-head p{color:var(--ink-2);margin-top:8px;font-size:15.5px;line-height:1.65}.prx .groups{display:grid;grid-template-columns:1fr;gap:12px}
   @media(min-width:700px){.prx .groups{grid-template-columns:1fr 1fr}}.prx .groups.more{margin-top:12px}.prx .groups.more[hidden]{display:none}.prx .feat{
     background:linear-gradient(180deg,var(--surface),var(--bg-2));border:1px solid var(--line);border-radius:var(--radius-lg);
@@ -345,13 +348,13 @@ export function PricingBuilder({ plans, addOns }: { plans: PublicPlan[]; addOns:
     <div className="prx">
       <style>{CSS}</style>
       <div className="wrap">
-        <header className="hero">
+        <Reveal><header className="hero">
           <span className="trial-pill"><span className="dot" />{trialDays} দিন ফ্রি ট্রায়াল — কার্ড লাগবে না</span>
           <h1>প্রতিটি plan-এ<br /><em>সমান feature সুবিধা</em></h1>
           <p className="sub">পার্থক্য শুধু order credit-এ।</p>
-        </header>
+        </header></Reveal>
 
-        <div className="finder" aria-label="অর্ডার অনুযায়ী প্ল্যান খুঁজুন">
+        <Reveal delay={staggerDelayMs(1)}><div className="finder" aria-label="অর্ডার অনুযায়ী প্ল্যান খুঁজুন">
           <div className="finder-top">
             <div>
               <div className="finder-label">মাসে আপনার অর্ডার কত?</div>
@@ -375,9 +378,9 @@ export function PricingBuilder({ plans, addOns }: { plans: PublicPlan[]; addOns:
               ? <><b>{rec.name}</b>-এর {fmtNum(rec.creditsNum)} ক্রেডিটের পর বাকি অর্ডার টপ-আপে চলবে — <b>{rateFmt(rec.rateNum)}/অর্ডার</b> রেটেই।</>
               : <><b>{rec.name}</b> প্ল্যানে আরও <b>{fmtNum(rec.creditsNum - volume)}টা</b> অর্ডারের জায়গা থাকবে। স্লাইডার টানলেই কার্ডে highlight হবে, builder-এও ওই প্ল্যান বসে যাবে।</>}
           </p>
-        </div>
+        </div></Reveal>
 
-        <div className="billing-wrap">
+        <Reveal delay={staggerDelayMs(1)}><div className="billing-wrap">
           <div className="billing-toggle" role="radiogroup" aria-label="বিলিং মেয়াদ">
             <button type="button" role="radio" aria-checked={billingId === 'monthly'} onClick={() => setBillingId('monthly')}>মাসিক</button>
             <button type="button" role="radio" aria-checked={billingId === 'y12'} aria-label="১২ মাস — ১ মাস ফ্রি" onClick={() => setBillingId('y12')}>১২ মাস<span className="free-badge" aria-hidden="true">১ মাস ফ্রি</span></button>
@@ -417,9 +420,9 @@ export function PricingBuilder({ plans, addOns }: { plans: PublicPlan[]; addOns:
               </article>
             );
           })}
-        </div>
+        </div></Reveal>
 
-        <div className="trial-banner">
+        <Reveal><div className="trial-banner">
           <div className="trial-banner-text">
             <div className="tb-title">ঝুঁকি ছাড়া শুরু করুন — <span>{trialDays} দিন ফ্রি ট্রায়াল</span></div>
             <p className="tb-sub">কার্ড লাগবে না, সব core feature খোলা থাকবে। পছন্দ হলে যেকোনো plan কিনে ঠিক সেখান থেকেই চালিয়ে যান।</p>
@@ -433,13 +436,13 @@ export function PricingBuilder({ plans, addOns }: { plans: PublicPlan[]; addOns:
 
         <div className="wa-row">
           <a className="wa-btn" href={WA} target="_blank" rel="noopener">
-            <svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M17.5 14.4c-.3-.2-1.8-.9-2-1-.3-.1-.5-.2-.7.2-.2.3-.8 1-.9 1.1-.2.2-.3.2-.6.1-.3-.2-1.3-.5-2.4-1.5-.9-.8-1.5-1.8-1.7-2.1-.2-.3 0-.5.1-.6l.5-.5c.1-.2.2-.3.3-.5.1-.2 0-.4 0-.5-.1-.2-.7-1.7-1-2.3-.2-.6-.5-.5-.7-.5h-.6c-.2 0-.5.1-.8.4-.3.3-1 1-1 2.5s1.1 2.9 1.2 3.1c.2.2 2.1 3.2 5.1 4.5.7.3 1.3.5 1.7.6.7.2 1.4.2 1.9.1.6-.1 1.8-.7 2-1.4.3-.7.3-1.3.2-1.4-.1-.1-.3-.2-.6-.4ZM12 2a10 10 0 0 0-8.6 15.1L2 22l5-1.3A10 10 0 1 0 12 2Z" /></svg>
+            <span className="wa-ico" aria-hidden="true"><WhatsAppIcon size={20} /></span>
             WhatsApp-এ জিজ্ঞেস করুন</a>
         </div>
 
-        <p className="trust-line"><b>স্বচ্ছ প্রাইসিং — কোনো লুকানো চার্জ নেই।</b> যা দেখছেন, তাই-ই পে করবেন। {trialDays} দিন ফ্রি ট্রায়াল, কার্ড ছাড়াই শুরু, যেকোনো সময় আপগ্রেড বা ক্যান্সেল করা যাবে।</p>
+        <p className="trust-line"><b>স্বচ্ছ প্রাইসিং — কোনো লুকানো চার্জ নেই।</b> যা দেখছেন, তাই-ই পে করবেন। {trialDays} দিন ফ্রি ট্রায়াল, কার্ড ছাড়াই শুরু, যেকোনো সময় আপগ্রেড বা ক্যান্সেল করা যাবে।</p></Reveal>
 
-        <section aria-labelledby="inc-h">
+        <Reveal><section aria-labelledby="inc-h">
           <div className="sec-head">
             <div className="rule" aria-hidden="true" />
             <h2 id="inc-h">সব plan-এ যা পাচ্ছেন</h2>
@@ -453,9 +456,9 @@ export function PricingBuilder({ plans, addOns }: { plans: PublicPlan[]; addOns:
               <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d="m5 9 7 7 7-7" /></svg>
             </button>
           </div>
-        </section>
+        </section></Reveal>
 
-        <section aria-labelledby="mod-h">
+        <Reveal><section aria-labelledby="mod-h">
           <div className="sec-head">
             <div className="rule" aria-hidden="true" />
             <h2 id="mod-h">দরকার হলে module যোগ করুন</h2>
@@ -471,9 +474,9 @@ export function PricingBuilder({ plans, addOns }: { plans: PublicPlan[]; addOns:
               </article>
             ))}
           </div>
-        </section>
+        </section></Reveal>
 
-        <section aria-labelledby="bld-h">
+        <Reveal><section aria-labelledby="bld-h">
           <div className="sec-head">
             <div className="rule" aria-hidden="true" />
             <h2 id="bld-h" ref={builderRef}>নিজের প্যাকেজ নিজে সাজান</h2>
@@ -532,22 +535,20 @@ export function PricingBuilder({ plans, addOns }: { plans: PublicPlan[]; addOns:
             <div className="builder-links">
               <Link href="/signup">এখনই কিনুন</Link>
               <span className="bl-sep" aria-hidden="true">·</span>
-              <a className="wa-link" href={WA_PKG} target="_blank" rel="noopener">WhatsApp-এ জিজ্ঞেস করুন</a>
+              <a className="wa-link" href={WA_PKG} target="_blank" rel="noopener"><span className="wa-ico wa-ico-sm" aria-hidden="true"><WhatsAppIcon size={14} /></span>WhatsApp-এ জিজ্ঞেস করুন</a>
             </div>
             <p className="builder-note">{b.months > 1
               ? `${b.months === 12 ? '১২' : '২৪'} মাসের প্যাকেজে ${b.months === 12 ? '১' : '২'} মাস ফ্রি — একসাথে ${fmt(periodTotal(total))} পেমেন্ট। ট্রায়ালের ${trialDays} দিন বেস প্ল্যান সম্পূর্ণ ফ্রি।`
               : `ট্রায়ালের ${trialDays} দিন বেস প্ল্যান সম্পূর্ণ ফ্রি। Module ট্রায়ালেও আলাদা — চালু করলেই শুধু সেটার বিল আসবে।`}</p>
           </div>
-        </section>
+        </section></Reveal>
 
-        <section aria-labelledby="trial-h">
+        <Reveal><section aria-labelledby="trial-h">
           <div className="trial-closing">
             <p id="trial-h"><strong>এখনো ভাবছেন?</strong> আগে নিজের দোকানে {trialDays} দিন ফ্রি ট্রায়ালে চালিয়ে দেখুন — কার্ড লাগবে না, পছন্দ না হলে কিনতে হবে না।</p>
             <Link href="/signup" className="trial-closing-btn" style={{ textDecoration: 'none', display: 'inline-block' }}>ফ্রি trial শুরু করুন</Link>
           </div>
-        </section>
-
-        <footer><span className="fmark">EcoMate</span> — বাংলাদেশের ই-কমার্স ব্যবসার জন্য তৈরি</footer>
+        </section></Reveal>
       </div>
     </div>
   );
