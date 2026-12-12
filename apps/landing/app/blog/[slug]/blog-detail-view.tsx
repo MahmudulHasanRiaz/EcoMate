@@ -125,7 +125,7 @@ export function BlogDetailView({
 
       {categoryName && (
         <p className="eyebrow">
-          <Link href={`/blog?category=${post.category!.slug}`}>
+          <Link href={`/blog/category/${post.category!.slug}`}>
             {categoryName}
           </Link>
         </p>
