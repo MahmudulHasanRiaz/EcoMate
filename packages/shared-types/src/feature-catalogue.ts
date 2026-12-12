@@ -15,17 +15,19 @@ export const FEATURES: Record<string, FeatureFlag> = {
   storefront_wishlist: { key: 'storefront_wishlist', enabled: true, dependencies: ['storefront'] },
   storefront_referral: { key: 'storefront_referral', enabled: true, dependencies: ['storefront'] },
 
-  // ── C: Storefront Enhancements (1) ──
+  // ── C: Storefront Enhancements (3) ──
+  pwa_setup: { key: 'pwa_setup', enabled: true, dependencies: ['storefront'] },
+  seo_suite: { key: 'seo_suite', enabled: true, dependencies: ['storefront'] },
   offline_conversion: { key: 'offline_conversion', enabled: true },
 
   // ── D: Tracking & Analytics Integrations (5) ──
-  integration_ga4: { key: 'integration_ga4', enabled: true, dependencies: ['storefront'] },
-  integration_tiktok: { key: 'integration_tiktok', enabled: true, dependencies: ['storefront'] },
-  integration_meta: { key: 'integration_meta', enabled: true, dependencies: ['storefront'] },
-  integration_google_ads: { key: 'integration_google_ads', enabled: true, dependencies: ['storefront'] },
-  integration_clarity: { key: 'integration_clarity', enabled: true, dependencies: ['storefront'] },
+  integration_ga4: { key: 'integration_ga4', enabled: true },
+  integration_tiktok: { key: 'integration_tiktok', enabled: true },
+  integration_meta: { key: 'integration_meta', enabled: true },
+  integration_google_ads: { key: 'integration_google_ads', enabled: true },
+  integration_clarity: { key: 'integration_clarity', enabled: true },
 
-  // ── E: Core Admin — Operation (11) ──
+  // ── E: Core Admin — Operation (12) ──
   admin_products: { key: 'admin_products', enabled: true },
   admin_orders: { key: 'admin_orders', enabled: true },
   admin_customers: { key: 'admin_customers', enabled: true },
@@ -33,23 +35,27 @@ export const FEATURES: Record<string, FeatureFlag> = {
   admin_settings: { key: 'admin_settings', enabled: true },
   admin_media: { key: 'admin_media', enabled: true },
   admin_users: { key: 'admin_users', enabled: true },
+  admin_staff_users: { key: 'admin_staff_users', enabled: true },
   admin_access_presets: { key: 'admin_access_presets', enabled: true },
-  // Coupons are base unlock (included for everyone, flag-scoped).
+  admin_print: { key: 'admin_print', enabled: true, dependencies: ['admin_orders'] },
   admin_coupons: { key: 'admin_coupons', enabled: true, dependencies: ['admin_products', 'admin_orders'] },
-  // Discount Campaigns (automatic discounts): separate paid micro
-  // add-on on top of Coupons. Coupons always work without it; the
-  // Automatic Discounts tab + discounts API need this flag.
-  admin_discount_campaigns: { key: 'admin_discount_campaigns', enabled: true, dependencies: ['admin_coupons'] },
   // Checkout leads (checkout-leads.controller: list/summary/convert to
   // order/assign/status). Depends on admin_orders: convert-to-order
   // creates an order. Added 2026-11-22 — the key was backend-gated
   // but missing from the catalogue, so no SaaS tenant could hold it.
   admin_checkout_leads: { key: 'admin_checkout_leads', enabled: true, dependencies: ['admin_orders'] },
 
-  // ── F: Product Enhancement (4) ──
+  // ── F: Product Enhancement (6) ──
   admin_size_charts: { key: 'admin_size_charts', enabled: true, dependencies: ['admin_products'] },
   admin_combos: { key: 'admin_combos', enabled: true, dependencies: ['admin_products'] },
+  admin_reviews: { key: 'admin_reviews', enabled: true, dependencies: ['storefront_reviews'] },
   admin_import_products: { key: 'admin_import_products', enabled: true, dependencies: ['admin_products'] },
+  // Generic CSV import engine (import.controller, class-level): product
+  // import + order import + job status. Depends on admin_products AND
+  // admin_orders — the controller injects both the product and the
+  // order import service. Added 2026-11-22 (was backend-gated but
+  // missing from the catalogue).
+  admin_import: { key: 'admin_import', enabled: true, dependencies: ['admin_products', 'admin_orders'] },
   admin_price_tags: { key: 'admin_price_tags', enabled: true, dependencies: ['admin_products'] },
 
   // ── G: Supply Chain (3) ──
@@ -77,8 +83,15 @@ export const FEATURES: Record<string, FeatureFlag> = {
   // (see careers-feature.ts in the backend job-postings module).
   admin_hr_careers: { key: 'admin_hr_careers', enabled: true, dependencies: ['admin_hr'] },
 
-  // ── J: Marketing & Content (19) ──
-  admin_email_campaigns: { key: 'admin_email_campaigns', enabled: true },
+  // ── J: Marketing & Content (10) ──
+  admin_email_campaigns: { key: 'admin_email_campaigns', enabled: true, dependencies: ['admin_customers'] },
+  // Email campaigns API (campaigns.controller, class-level): email
+  // templates + campaigns + send via the email queue. Different key
+  // from admin_email_campaigns, which only gates the sidebar Marketing
+  // nav. No admin_customers dependency: the service sends to ad-hoc
+  // recipient lists, it never reads the customers module. Added
+  // 2026-11-22 (was backend-gated but missing from the catalogue).
+  admin_campaigns: { key: 'admin_campaigns', enabled: true },
   // Landing Pages (Boss 2026-12-06): Storefront-family feature with a
   // configurable maximum landing-page limit; landing-only purchase
   // without full Storefront is allowed, so NO storefront dependency.
@@ -89,32 +102,18 @@ export const FEATURES: Record<string, FeatureFlag> = {
   // admin_landing_pages feature; custom code needs this flag on top.
   // Depends on admin_landing_pages — no builder, no custom mode.
   admin_landing_custom_code: { key: 'admin_landing_custom_code', enabled: true, dependencies: ['admin_landing_pages'] },
-  // CMS pages + store locations — one CMS feature.
+  admin_cms_pages: { key: 'admin_cms_pages', enabled: true },
+  // CMS pages + store locations (cms-pages.controller + store-locations.
+  // controller — 5 gated routes each). Different key from
+  // admin_cms_pages, which no backend route gates. Added 2026-11-22
+  // (was backend-gated but missing from the catalogue).
   admin_cms: { key: 'admin_cms', enabled: true },
   admin_product_feeds: { key: 'admin_product_feeds', enabled: true, dependencies: ['admin_products'] },
-  // Per-platform product feeds (Boss 2026-12-10): each platform feed is
-  // its own micro add-on on top of Product Feeds.
-  feed_meta: { key: 'feed_meta', enabled: true, dependencies: ['admin_product_feeds'] },
-  feed_google: { key: 'feed_google', enabled: true, dependencies: ['admin_product_feeds'] },
-  feed_tiktok: { key: 'feed_tiktok', enabled: true, dependencies: ['admin_product_feeds'] },
   marketing_attribution: { key: 'marketing_attribution', enabled: true },
-  // Per-platform attribution (Boss 2026-12-10): each ad platform is its
-  // own add-on on top of Marketing Attribution.
-  attribution_meta: { key: 'attribution_meta', enabled: true, dependencies: ['marketing_attribution'] },
-  attribution_google: { key: 'attribution_google', enabled: true, dependencies: ['marketing_attribution'] },
-  attribution_tiktok: { key: 'attribution_tiktok', enabled: true, dependencies: ['marketing_attribution'] },
   // Unified Inbox V1 (roadmap §7): Messenger/Instagram/WhatsApp/TikTok/
   // Website chat in one admin workplace. Separate add-on — never in the
   // default/trial bundle (excluded in the platform seed's trial v1).
   admin_unified_inbox: { key: 'admin_unified_inbox', enabled: true },
-  // Per-channel Unified Inbox micros (Boss 2026-12-10): each channel is
-  // its own add-on on top of Unified Inbox; website chat additionally
-  // requires Storefront.
-  inbox_facebook: { key: 'inbox_facebook', enabled: true, dependencies: ['admin_unified_inbox'] },
-  inbox_instagram: { key: 'inbox_instagram', enabled: true, dependencies: ['admin_unified_inbox'] },
-  inbox_whatsapp: { key: 'inbox_whatsapp', enabled: true, dependencies: ['admin_unified_inbox'] },
-  inbox_tiktok: { key: 'inbox_tiktok', enabled: true, dependencies: ['admin_unified_inbox'] },
-  inbox_website_chat: { key: 'inbox_website_chat', enabled: true, dependencies: ['admin_unified_inbox', 'storefront'] },
   // Website live chat (Boss 2026-12-06): Unified Inbox feature that
   // additionally requires Storefront. Default ON when both exist;
   // enforced in backend websiteChatEnabled(), not by blocking the
@@ -123,9 +122,6 @@ export const FEATURES: Record<string, FeatureFlag> = {
 
   // ── K: Inventory & Fulfillment (10) ──
   admin_inventory: { key: 'admin_inventory', enabled: true, dependencies: ['admin_products'] },
-  // Advanced Inventory (Boss 2026-12-10): add-on on top of managed
-  // stock (admin_inventory).
-  admin_advanced_inventory: { key: 'admin_advanced_inventory', enabled: true, dependencies: ['admin_inventory'] },
   admin_warehouses: { key: 'admin_warehouses', enabled: true, dependencies: ['admin_inventory'] },
   admin_inventory_valuation: { key: 'admin_inventory_valuation', enabled: true, dependencies: ['admin_inventory'] },
   admin_dispatch: { key: 'admin_dispatch', enabled: true, dependencies: ['admin_products', 'admin_orders'] },
@@ -134,6 +130,13 @@ export const FEATURES: Record<string, FeatureFlag> = {
   admin_incomplete_orders: { key: 'admin_incomplete_orders', enabled: true, dependencies: ['admin_orders'] },
   admin_global_search: { key: 'admin_global_search', enabled: true },
   admin_tracking: { key: 'admin_tracking', enabled: true },
+  // Shipments + shipping setup (shipment.controller + shipping.
+  // controller, class-level): per-order shipment records, shipping
+  // options, and delivery zones. Depends on admin_orders: shipments
+  // are recorded per order. Added 2026-11-22 (was backend-gated but
+  // missing from the catalogue).
+  admin_shipments: { key: 'admin_shipments', enabled: true, dependencies: ['admin_orders'] },
+
   // ── L: Courier Services (7) ──
   courier_steadfast: { key: 'courier_steadfast', enabled: true, dependencies: ['admin_products', 'admin_orders'] },
   courier_pathao: { key: 'courier_pathao', enabled: true, dependencies: ['admin_products', 'admin_orders'] },
@@ -160,39 +163,63 @@ export const FEATURES: Record<string, FeatureFlag> = {
   // absent/blank = unlimited, existing accounts are grandfathered.
   multiple_courier_accounts: { key: 'multiple_courier_accounts', enabled: true, dependencies: ['admin_courier'] },
 
-  // ── M: Payment Gateways (9) ──
-  gateway_bkash: { key: 'gateway_bkash', enabled: true, dependencies: ['storefront'] },
-  gateway_nagad: { key: 'gateway_nagad', enabled: true, dependencies: ['storefront'] },
-  gateway_rocket: { key: 'gateway_rocket', enabled: true, dependencies: ['storefront'] },
-  gateway_sslcommerz: { key: 'gateway_sslcommerz', enabled: true, dependencies: ['storefront'] },
-  gateway_surjopay: { key: 'gateway_surjopay', enabled: true, dependencies: ['storefront'] },
-  gateway_aamarpay: { key: 'gateway_aamarpay', enabled: true, dependencies: ['storefront'] },
-  // Manual Gateway + COD (Boss 2026-12-10): separate unlock features,
-  // no storefront dependency (also usable for manual/POS orders).
-  gateway_manual: { key: 'gateway_manual', enabled: true },
-  gateway_cod: { key: 'gateway_cod', enabled: true },
-  gateway_piprapay: { key: 'gateway_piprapay', enabled: true, dependencies: ['storefront'] },
+  // ── M: Payment Gateways (6) ──
+  gateway_bkash: { key: 'gateway_bkash', enabled: true },
+  gateway_nagad: { key: 'gateway_nagad', enabled: true },
+  gateway_rocket: { key: 'gateway_rocket', enabled: true },
+  gateway_sslcommerz: { key: 'gateway_sslcommerz', enabled: true },
+  gateway_surjopay: { key: 'gateway_surjopay', enabled: true },
+  gateway_aamarpay: { key: 'gateway_aamarpay', enabled: true },
 
-  // ── N: Admin Tools (4) ──
+  // ── N: Admin Tools (5) ──
   admin_notifications: { key: 'admin_notifications', enabled: true },
   admin_blocking: { key: 'admin_blocking', enabled: true },
   admin_analytics: { key: 'admin_analytics', enabled: true },
   admin_activity_logs: { key: 'admin_activity_logs', enabled: true },
+  admin_help_center: { key: 'admin_help_center', enabled: true },
 
-  // ── O: Infrastructure (5) ──
+  // ── O: Infrastructure (6) ──
+  image_resize_proxy: { key: 'image_resize_proxy', enabled: true },
   pos_system: { key: 'pos_system', enabled: true, dependencies: ['admin_products'] },
   smtp_server: { key: 'smtp_server', enabled: true },
   s3_storage: { key: 's3_storage', enabled: true },
   db_backup: { key: 'db_backup', enabled: true },
   custom_domain: { key: 'custom_domain', enabled: true },
 
-  // ── P: External Stores (4) ──
-  // External stores: per-provider add-ons; sync is internal to the
-  // provider feature (no separate sync features).
+  // ── P: External Stores (8) ──
+  // Central commerce (Phase 9, multi-tenant first): connecting external
+  // WooCommerce / Shopify / custom-bridge stores and syncing products,
+  // orders and stock with them. Dependencies are the EXACT upstream
+  // mapping (license-types.ts): everything funnels through admin_stores.
+  // Note: FeatureGuard ignores dependencies today (ruling D11) — the
+  // per-provider add-on bundles (one per provider, each granting its
+  // provider store key + the four shared sync keys) mitigate that in
+  // practice; do not rely on the guard to enforce these parents.
+  //
+  // Per-provider split (Boss D1/D10, 2026-11-30): WooCommerce, Shopify
+  // and custom-bridge stores are SEPARATE features, each independently
+  // grantable with its own store limit — the old single shared
+  // `external-stores` add-on / `external_stores` limit pool is gone.
+  // The four sync keys stay SHARED (provider-agnostic): the sync engine
+  // branches on capabilities, never on slug, so splitting them per
+  // provider would fork the gating for no gain. Per-provider gating of
+  // the shared keys happens at runtime instead — connect checks the
+  // provider's store key, and the sync queues check it per store
+  // (see STORE_PROVIDER_ENTITLEMENTS in store-providers.ts).
+  //
+  // D9 (grant constraint, recorded not code-enforced — there is no
+  // separate dependency-enforcement system): no plan or add-on may
+  // grant a sync key without that provider's store feature. In
+  // practice that means a sync key is only ever granted inside a
+  // per-provider bundle that also grants the provider's store key.
   admin_stores: { key: 'admin_stores', enabled: true, dependencies: ['admin_products', 'admin_orders'] },
   admin_woocommerce_stores: { key: 'admin_woocommerce_stores', enabled: true, dependencies: ['admin_products', 'admin_orders'] },
   admin_shopify_stores: { key: 'admin_shopify_stores', enabled: true, dependencies: ['admin_products', 'admin_orders'] },
   admin_custom_stores: { key: 'admin_custom_stores', enabled: true, dependencies: ['admin_products', 'admin_orders'] },
+  store_product_sync: { key: 'store_product_sync', enabled: true, dependencies: ['admin_stores'] },
+  store_order_sync: { key: 'store_order_sync', enabled: true, dependencies: ['admin_stores'] },
+  store_stock_sync: { key: 'store_stock_sync', enabled: true, dependencies: ['admin_stores'] },
+  admin_sync_center: { key: 'admin_sync_center', enabled: true, dependencies: ['admin_stores'] },
 
   // ── Q: Account & Security (1) ──
   // Two-factor authentication (TOTP) for every tenant user/staff
