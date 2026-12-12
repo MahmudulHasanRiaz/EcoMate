@@ -10,10 +10,18 @@
  * paints immediately.
  */
 import React, { use, useState } from 'react';
+import dynamic from 'next/dynamic';
 import { useLanding } from '@/components/shell/useLanding';
 import { MkDock, MkFooter, MkHeader } from '@/components/v3/Chrome';
 import type { PublicAddOn, PublicPlan } from '@/lib/plans';
-import { PricingBuilder } from './PricingBuilder';
+import { PricingSkeleton } from './PricingSkeleton';
+
+// The builder (sliders/modules/showcase) is its own chunk, streamed
+// in behind the whole-page skeleton; SSR stays on for content/SEO.
+const PricingBuilder = dynamic(
+  () => import('./PricingBuilder').then((m) => m.PricingBuilder),
+  { loading: () => <PricingSkeleton /> },
+);
 
 export function PricingChrome({ children }: { children: React.ReactNode }) {
   const { locale } = useLanding();
