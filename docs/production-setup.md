@@ -20,7 +20,7 @@ Boss decisions 2026-12-11:
 ## Domain map (production stack env)
 | Role | Host | Env |
 |---|---|---|
-| Landing | www.ecomate.bd (apex ecomate.bd 308→www) | PLATFORM_LANDING_HOST=www.ecomate.bd, SAAS_PRIMARY_DOMAIN=ecomate.bd |
+| Landing | www.ecomate.bd (apex ecomate.bd 308→www) | PLATFORM_LANDING_HOST=www.ecomate.bd, PLATFORM_LANDING_APEX_HOST=ecomate.bd, SAAS_PRIMARY_DOMAIN=faah.net (first in SAAS_BASE_DOMAINS=faah.net,ecomate.bd; apex vhost is PLATFORM_LANDING_APEX_HOST, not SAAS_PRIMARY_DOMAIN) |
 | Console | console.em.commercians.com | PLATFORM_ADMIN_HOST |
 | Legacy alias | saas.em.commercians.com → console | PLATFORM_ADMIN_LEGACY_HOST |
 | Platform API + webhooks | api.em.commercians.com | PLATFORM_API_HOST |

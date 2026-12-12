@@ -1202,6 +1202,10 @@ services:
       # No nested defaults here (git deploys): each host is set explicitly
       # per environment; the literal ecomate.bd defaults are production only.
       PLATFORM_LANDING_HOST: ${PLATFORM_LANDING_HOST:-www.ecomate.bd}
+      # Landing apex host (prod: ecomate.bd). NOT SAAS_PRIMARY_DOMAIN
+      # (prod primary is faah.net). Localhost default = no ACME ask
+      # from stacks that do not serve the apex (e.g. staging loopback).
+      PLATFORM_LANDING_APEX_HOST: ${PLATFORM_LANDING_APEX_HOST:-landing-apex.localhost}
       PLATFORM_ADMIN_HOST: ${PLATFORM_ADMIN_HOST:-console.em.commercians.com}
       PLATFORM_ADMIN_LEGACY_HOST: ${PLATFORM_ADMIN_LEGACY_HOST:-saas.em.commercians.com}
       PLATFORM_API_HOST: ${PLATFORM_API_HOST:-api.em.commercians.com}
