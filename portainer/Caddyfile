@@ -9,6 +9,14 @@
 #   auth.em.commercians.com -> auth-service (central Better Auth, Phase 1)
 #   ecomate.bd       -> 301 to www.ecomate.bd (canonical marketing host)
 #   staging hosts    -> staging blocks (production edge only, env-gated)
+#
+# Upstreams in the own-environment blocks use the env-scoped edge
+# alias prefix {$EDGE_UPSTREAM_PREFIX:production-} (compose sets it
+# from DEPLOYMENT_ENV: production- in prod, staging- in staging).
+# Bare service names exist in BOTH stacks on the shared ecomate-edge
+# overlay, so Docker DNS for e.g. tenant-api can return the other
+# stack's task — the alias is the only unambiguous name. Staging
+# blocks below hardcode staging-* for the same reason.
 #   anything else    -> tenant block (:443): /api/* -> backend,
 #                       /admin, /admin/* -> admin, /pos, /pos/* -> pos,
 #                       else storefront
@@ -72,7 +80,7 @@
 	# this, every :80 request returned 308, ACME path included.)
 	auto_https disable_redirects
 	on_demand_tls {
-		ask http://saas-api:4100/api/internal/tls/allow?token={env.TLS_ASK_TOKEN}
+		ask http://{$EDGE_UPSTREAM_PREFIX:production-}saas-api:4100/api/internal/tls/allow?token={env.TLS_ASK_TOKEN}
 	}
 	email {$ACME_EMAIL:support@ecomate.bd}
 }
@@ -115,15 +123,15 @@
 	# media-static); GitHub is only the CI publish target, never the
 	# public download source (Boss rule 2026-12-03).
 	handle /downloads/* {
-		reverse_proxy media:80
+		reverse_proxy {$EDGE_UPSTREAM_PREFIX:production-}media:80
 	}
 	handle /api/* {
 		# Landing also rewrites /api itself, but routing here keeps the
 		# landing container's rewrite as a fallback, not the only path.
-		reverse_proxy saas-api:4100
+		reverse_proxy {$EDGE_UPSTREAM_PREFIX:production-}saas-api:4100
 	}
 	handle {
-		reverse_proxy saas-landing:3002
+		reverse_proxy {$EDGE_UPSTREAM_PREFIX:production-}saas-landing:3002
 	}
 }
 
@@ -157,14 +165,14 @@
 	# append (see the routing-shape comment at the top of this file).
 	@better_auth path /api/better-auth /api/better-auth/*
 	handle @better_auth {
-		reverse_proxy auth:4200
+		reverse_proxy {$EDGE_UPSTREAM_PREFIX:production-}auth:4200
 	}
 
 	handle /api/* {
-		reverse_proxy saas-api:4100
+		reverse_proxy {$EDGE_UPSTREAM_PREFIX:production-}saas-api:4100
 	}
 	handle {
-		reverse_proxy saas-console-admin:80
+		reverse_proxy {$EDGE_UPSTREAM_PREFIX:production-}saas-console-admin:80
 	}
 }
 
@@ -194,7 +202,7 @@
 	# MUST stay above the catch-all handle.
 	@store_webhooks path /api/webhooks/stores /api/webhooks/stores/*
 	handle @store_webhooks {
-		reverse_proxy tenant-api:4000
+		reverse_proxy {$EDGE_UPSTREAM_PREFIX:production-}tenant-api:4000
 	}
 
 	# Public install URL is api.<base>/store-install (no /api prefix) but
@@ -204,12 +212,12 @@
 	@store_install path /store-install /store-install/*
 	handle @store_install {
 		rewrite * /api{uri}
-		reverse_proxy tenant-api:4000
+		reverse_proxy {$EDGE_UPSTREAM_PREFIX:production-}tenant-api:4000
 	}
 
 	@store_bridge path /api/store-bridge /api/store-bridge/*
 	handle @store_bridge {
-		reverse_proxy tenant-api:4000
+		reverse_proxy {$EDGE_UPSTREAM_PREFIX:production-}tenant-api:4000
 	}
 
 	# One-click store-connect OAuth callbacks (Boss D5/D18): Shopify
@@ -223,7 +231,7 @@
 	# here; the authenticated authorize endpoints stay tenant-host only.
 	@store_oauth_callbacks path /api/stores/oauth/shopify/callback /api/stores/oauth/woocommerce/callback /api/stores/oauth/woocommerce/return
 	handle @store_oauth_callbacks {
-		reverse_proxy tenant-api:4000
+		reverse_proxy {$EDGE_UPSTREAM_PREFIX:production-}tenant-api:4000
 	}
 
 	# Unified Inbox provider webhooks + channel OAuth callbacks (Round 2
@@ -243,19 +251,19 @@
 	# channel connection management; Go never serves them).
 	@inbox_webhook_meta path /api/webhooks/inbox/meta
 	handle @inbox_webhook_meta {
-		reverse_proxy tenant-api:4000
+		reverse_proxy {$EDGE_UPSTREAM_PREFIX:production-}tenant-api:4000
 	}
 	@inbox_webhook_whatsapp path /api/webhooks/inbox/whatsapp
 	handle @inbox_webhook_whatsapp {
-		reverse_proxy tenant-api:4000
+		reverse_proxy {$EDGE_UPSTREAM_PREFIX:production-}tenant-api:4000
 	}
 	@inbox_webhook_tiktok path /api/webhooks/inbox/tiktok
 	handle @inbox_webhook_tiktok {
-		reverse_proxy tenant-api:4000
+		reverse_proxy {$EDGE_UPSTREAM_PREFIX:production-}tenant-api:4000
 	}
 	@inbox_oauth_callbacks path /api/inbox/oauth/messenger/callback /api/inbox/oauth/instagram/callback /api/inbox/oauth/whatsapp/callback /api/inbox/oauth/tiktok/callback
 	handle @inbox_oauth_callbacks {
-		reverse_proxy tenant-api:4000
+		reverse_proxy {$EDGE_UPSTREAM_PREFIX:production-}tenant-api:4000
 	}
 
 	# Central auth (Phase 3): same-origin /api/better-auth/* goes to the
@@ -264,11 +272,11 @@
 	# catch-all handle below (first-match-wins).
 	@better_auth path /api/better-auth /api/better-auth/*
 	handle @better_auth {
-		reverse_proxy auth:4200
+		reverse_proxy {$EDGE_UPSTREAM_PREFIX:production-}auth:4200
 	}
 
 	handle {
-		reverse_proxy saas-api:4100
+		reverse_proxy {$EDGE_UPSTREAM_PREFIX:production-}saas-api:4100
 	}
 }
 
@@ -287,7 +295,7 @@
 		respond 404
 	}
 	handle {
-		reverse_proxy auth:4200
+		reverse_proxy {$EDGE_UPSTREAM_PREFIX:production-}auth:4200
 	}
 }
 
@@ -317,7 +325,7 @@
 		@domain_probe path /.well-known/ecomate-domain-probe
 		handle @domain_probe {
 			rewrite * /api/internal/domain-probe
-			reverse_proxy saas-api:4100
+			reverse_proxy {$EDGE_UPSTREAM_PREFIX:production-}saas-api:4100
 		}
 
 		# Central auth (Phase 3): same-origin /api/better-auth/* goes to
@@ -326,7 +334,7 @@
 		# X-Forwarded-For is Caddy's default append.
 		@better_auth path /api/better-auth /api/better-auth/*
 		handle @better_auth {
-			reverse_proxy auth:4200
+			reverse_proxy {$EDGE_UPSTREAM_PREFIX:production-}auth:4200
 		}
 
 		# Storefront-owned revalidation route. This exact path MUST stay
@@ -337,7 +345,7 @@
 		# only invalidates tags scoped to the tenantId in the request.
 		@storefront_revalidate path /api/revalidate
 		handle @storefront_revalidate {
-			reverse_proxy tenant-storefront:3000
+			reverse_proxy {$EDGE_UPSTREAM_PREFIX:production-}tenant-storefront:3000
 		}
 
 		# Unified Inbox Socket.IO: WebSocket upgrade + Engine.IO polling.
@@ -349,7 +357,7 @@
 		# Do not flip it as part of the webhook stages.
 		@inbox_socket path /api/socket.io /api/socket.io/*
 		handle @inbox_socket {
-			reverse_proxy tenant-api:4000 {
+			reverse_proxy {$EDGE_UPSTREAM_PREFIX:production-}tenant-api:4000 {
 				flush_interval -1
 			}
 		}
@@ -366,19 +374,19 @@
 		# /api/* is never redirect-aliased, so alias/custom hosts work.
 		@courier_webhook_steadfast path /api/webhooks/courier/steadfast
 		handle @courier_webhook_steadfast {
-			reverse_proxy tenant-api:4000
+			reverse_proxy {$EDGE_UPSTREAM_PREFIX:production-}tenant-api:4000
 		}
 		@courier_webhook_pathao path /api/webhooks/courier/pathao
 		handle @courier_webhook_pathao {
-			reverse_proxy tenant-api:4000
+			reverse_proxy {$EDGE_UPSTREAM_PREFIX:production-}tenant-api:4000
 		}
 		@courier_webhook_redx path /api/webhooks/courier/redx
 		handle @courier_webhook_redx {
-			reverse_proxy tenant-api:4000
+			reverse_proxy {$EDGE_UPSTREAM_PREFIX:production-}tenant-api:4000
 		}
 		@courier_webhook_carrybee path /api/webhooks/courier/carrybee
 		handle @courier_webhook_carrybee {
-			reverse_proxy tenant-api:4000
+			reverse_proxy {$EDGE_UPSTREAM_PREFIX:production-}tenant-api:4000
 		}
 
 		# Realtime fanout SSE (DARK): exact path only, no live client
@@ -392,7 +400,7 @@
 		@realtime_stream path /api/realtime/stream
 		handle @realtime_stream {
 			uri strip_prefix /api/realtime
-			reverse_proxy realtime-fanout:4100 {
+			reverse_proxy {$EDGE_UPSTREAM_PREFIX:production-}realtime-fanout:4100 {
 				flush_interval -1
 			}
 		}
@@ -400,13 +408,13 @@
 		# /api answers on main AND alias hosts (never redirected).
 		@api path /api/*
 		handle @api {
-			reverse_proxy tenant-api:4000
+			reverse_proxy {$EDGE_UPSTREAM_PREFIX:production-}tenant-api:4000
 		}
 
 		# Page paths only from here: verified redirect aliases 308 to
 		# the main host (Location copied from the auth response);
 		# everything else continues to admin/POS/storefront routing.
-		forward_auth saas-api:4100 {
+		forward_auth {$EDGE_UPSTREAM_PREFIX:production-}saas-api:4100 {
 			uri /api/internal/domain-redirect
 			copy_headers Location
 			header_up X-Edge-Token {env.TLS_ASK_TOKEN}
@@ -418,54 +426,54 @@
 		@admin_pwa_manifest path /admin/manifest.webmanifest
 		handle @admin_pwa_manifest {
 			rewrite * /api/system-settings/admin-pwa-manifest
-			reverse_proxy tenant-api:4000
+			reverse_proxy {$EDGE_UPSTREAM_PREFIX:production-}tenant-api:4000
 		}
 		@admin_pwa_icon_192 path /admin/pwa-icon-192.png
 		handle @admin_pwa_icon_192 {
 			rewrite * /api/system-settings/admin-pwa-icon/192
-			reverse_proxy tenant-api:4000
+			reverse_proxy {$EDGE_UPSTREAM_PREFIX:production-}tenant-api:4000
 		}
 		@admin_pwa_icon_512 path /admin/pwa-icon-512.png
 		handle @admin_pwa_icon_512 {
 			rewrite * /api/system-settings/admin-pwa-icon/512
-			reverse_proxy tenant-api:4000
+			reverse_proxy {$EDGE_UPSTREAM_PREFIX:production-}tenant-api:4000
 		}
 		@admin_pwa_maskable path /admin/pwa-maskable-icon-512.png
 		handle @admin_pwa_maskable {
 			rewrite * /api/system-settings/admin-pwa-icon/maskable-512
-			reverse_proxy tenant-api:4000
+			reverse_proxy {$EDGE_UPSTREAM_PREFIX:production-}tenant-api:4000
 		}
 		@admin_pwa_apple path /admin/apple-touch-icon.png
 		handle @admin_pwa_apple {
 			rewrite * /api/system-settings/admin-pwa-icon/apple-180
-			reverse_proxy tenant-api:4000
+			reverse_proxy {$EDGE_UPSTREAM_PREFIX:production-}tenant-api:4000
 		}
 
 		# Storefront PWA identity (root scope; worker excludes admin/POS/API).
 		@storefront_pwa_manifest path /manifest.webmanifest
 		handle @storefront_pwa_manifest {
 			rewrite * /api/system-settings/storefront-pwa-manifest
-			reverse_proxy tenant-api:4000
+			reverse_proxy {$EDGE_UPSTREAM_PREFIX:production-}tenant-api:4000
 		}
 		@storefront_pwa_icon_192 path /pwa-icon-192.png
 		handle @storefront_pwa_icon_192 {
 			rewrite * /api/system-settings/storefront-pwa-icon/192
-			reverse_proxy tenant-api:4000
+			reverse_proxy {$EDGE_UPSTREAM_PREFIX:production-}tenant-api:4000
 		}
 		@storefront_pwa_icon_512 path /pwa-icon-512.png
 		handle @storefront_pwa_icon_512 {
 			rewrite * /api/system-settings/storefront-pwa-icon/512
-			reverse_proxy tenant-api:4000
+			reverse_proxy {$EDGE_UPSTREAM_PREFIX:production-}tenant-api:4000
 		}
 		@storefront_pwa_maskable path /pwa-maskable-icon-512.png
 		handle @storefront_pwa_maskable {
 			rewrite * /api/system-settings/storefront-pwa-icon/maskable-512
-			reverse_proxy tenant-api:4000
+			reverse_proxy {$EDGE_UPSTREAM_PREFIX:production-}tenant-api:4000
 		}
 		@storefront_pwa_apple path /apple-touch-icon.png
 		handle @storefront_pwa_apple {
 			rewrite * /api/system-settings/storefront-pwa-icon/apple-180
-			reverse_proxy tenant-api:4000
+			reverse_proxy {$EDGE_UPSTREAM_PREFIX:production-}tenant-api:4000
 		}
 
 		# Caddy's path matcher does NOT match the bare path (/admin/*
@@ -475,41 +483,41 @@
 		@pos_pwa_manifest path /pos/manifest.webmanifest
 		handle @pos_pwa_manifest {
 			rewrite * /api/system-settings/pos-pwa-manifest
-			reverse_proxy tenant-api:4000
+			reverse_proxy {$EDGE_UPSTREAM_PREFIX:production-}tenant-api:4000
 		}
 		@pos_pwa_icon_192 path /pos/pwa-icon-192.png
 		handle @pos_pwa_icon_192 {
 			rewrite * /api/system-settings/pos-pwa-icon/192
-			reverse_proxy tenant-api:4000
+			reverse_proxy {$EDGE_UPSTREAM_PREFIX:production-}tenant-api:4000
 		}
 		@pos_pwa_icon_512 path /pos/pwa-icon-512.png
 		handle @pos_pwa_icon_512 {
 			rewrite * /api/system-settings/pos-pwa-icon/512
-			reverse_proxy tenant-api:4000
+			reverse_proxy {$EDGE_UPSTREAM_PREFIX:production-}tenant-api:4000
 		}
 		@pos_pwa_maskable path /pos/pwa-maskable-icon-512.png
 		handle @pos_pwa_maskable {
 			rewrite * /api/system-settings/pos-pwa-icon/maskable-512
-			reverse_proxy tenant-api:4000
+			reverse_proxy {$EDGE_UPSTREAM_PREFIX:production-}tenant-api:4000
 		}
 		@pos_pwa_apple path /pos/apple-touch-icon.png
 		handle @pos_pwa_apple {
 			rewrite * /api/system-settings/pos-pwa-icon/apple-180
-			reverse_proxy tenant-api:4000
+			reverse_proxy {$EDGE_UPSTREAM_PREFIX:production-}tenant-api:4000
 		}
 
 		@admin path /admin /admin/*
 		handle @admin {
-			reverse_proxy tenant-admin:80
+			reverse_proxy {$EDGE_UPSTREAM_PREFIX:production-}tenant-admin:80
 		}
 
 		@pos path /pos /pos/*
 		handle @pos {
-			reverse_proxy tenant-pos:80
+			reverse_proxy {$EDGE_UPSTREAM_PREFIX:production-}tenant-pos:80
 		}
 
 		handle {
-			reverse_proxy tenant-storefront:3000
+			reverse_proxy {$EDGE_UPSTREAM_PREFIX:production-}tenant-storefront:3000
 		}
 	}
 }
@@ -915,7 +923,7 @@
 	@domain_probe path /.well-known/ecomate-domain-probe
 	handle @domain_probe {
 		rewrite * /api/internal/domain-probe
-		reverse_proxy saas-api:4100
+		reverse_proxy {$EDGE_UPSTREAM_PREFIX:production-}saas-api:4100
 	}
 
 	# ACME HTTP-01 challenges MUST NOT be redirected: Caddy's
