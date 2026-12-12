@@ -169,24 +169,9 @@
       "name": "PLATFORM_ADMIN_URL"
     },
     {
-      "default": "",
-      "label": "Platform API base for backend + landing (empty = http://saas-api:4100/api)",
-      "name": "PLATFORM_API_URL"
-    },
-    {
       "name": "PLATFORM_PORT",
       "label": "Platform API listen port (internal; Caddy + backend use this)",
       "default": "4100"
-    },
-    {
-      "default": "",
-      "label": "Tenant backend for the provisioning job (empty = http://tenant-api:4000/api)",
-      "name": "TENANT_BACKEND_URL"
-    },
-    {
-      "default": "http://saas-landing:3002",
-      "label": "Internal landing URL for the cache purge",
-      "name": "LANDING_INTERNAL_URL"
     },
     {
       "default": "true",
@@ -425,8 +410,13 @@
     },
     {
       "default": "",
-      "label": "Media static server URL (optional — empty = default http://media:80 nginx; set http://tenant-api:4000 to roll back to backend-served images)",
-      "name": "UPLOADS_URL"
+      "label": "Uploads service suffix (empty = media nginx; set tenant-api + UPLOADS_PORT=4000 to roll back to backend-served images)",
+      "name": "UPLOADS_SERVICE"
+    },
+    {
+      "default": "",
+      "label": "Uploads service port (empty = 80; 4000 with UPLOADS_SERVICE=tenant-api)",
+      "name": "UPLOADS_PORT"
     },
     {
       "default": "",

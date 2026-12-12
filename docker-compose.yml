@@ -11,6 +11,12 @@
 #   the literal username "${POSTGRES_USER" and crash-looped). Build values
 #   directly from simple ${VAR:-default} parts; wholesale URL overrides
 #   are gone — override the parts (POSTGRES_*, CLIENT_DOMAIN) instead.
+#   Internal service URLs are DERIVED from DEPLOYMENT_ENV
+#   (http://${DEPLOYMENT_ENV:-staging}-<service>:<port>): stack-env
+#   PLATFORM_API_URL / AUTH_INTERNAL_URL / API_URL / UPLOADS_URL etc.
+#   are IGNORED — delete those lines from stack envs. (2026-12-12:
+#   nested defaults here made Portainer hand services a mangled
+#   literal URL — central auth 'Invalid URL' on prod console login.)
 # Swarm ignores depends_on ordering entirely, so every service must
 # tolerate briefly-unavailable dependencies (retries + restarts).
 # (All proven live against the KVM4 Swarm endpoint, 2026-11-20.)
@@ -242,11 +248,11 @@ services:
       # impersonation bootstrap, plan-change refresh). Without BOTH vars
       # the backend runs with the control-plane link disabled by
       # configuration — no tenant registry feed at all.
-      PLATFORM_API_URL: ${PLATFORM_API_URL:-http://${DEPLOYMENT_ENV:-staging}-saas-api:4100/api}
+      PLATFORM_API_URL: http://${DEPLOYMENT_ENV:-staging}-saas-api:4100/api
       INTERNAL_SERVICE_SECRET: ${INTERNAL_SERVICE_SECRET:-}
       # Realtime fanout (DARK): empty = in-process tenant-filtered SSE
       # only, token mint 503s, nothing publishes. Flip = set URL to
-      # http://realtime-fanout:4100 + the SAME secret on both services
+      # http://<DEPLOYMENT_ENV>-realtime-fanout:4100 + the SAME secret on both services
       # (openssl rand -hex 32, >=32 chars) + REALTIME_FANOUT_REPLICAS=1.
       REALTIME_FANOUT_URL: ${REALTIME_FANOUT_URL:-}
       REALTIME_FANOUT_SECRET: ${REALTIME_FANOUT_SECRET:-}
@@ -296,7 +302,7 @@ services:
       # the legacy DualModeAuthGuard are deleted — central-ba is the only
       # mode; there is no legacy-jwt rollback. AUTH_INTERNAL_URL must be
       # present — without it the guard has no auth service to call.
-      AUTH_INTERNAL_URL: ${AUTH_INTERNAL_URL:-http://${DEPLOYMENT_ENV:-staging}-auth:4200}
+      AUTH_INTERNAL_URL: http://${DEPLOYMENT_ENV:-staging}-auth:4200
       # Social providers (login round 3): the backend reports which of
       # Google / GitHub / Facebook are actually configured, from the
       # SAME stack env vars the auth service reads (empty = disabled —
@@ -322,7 +328,7 @@ services:
       # Server-to-server origin for POST /api/revalidate (Purge Cache).
       # The public tenant host routes /api/* to the backend at the edge,
       # so the backend must not call its own public URL for this.
-      STOREFRONT_INTERNAL_URL: ${STOREFRONT_INTERNAL_URL:-http://${DEPLOYMENT_ENV:-staging}-tenant-storefront:3000}
+      STOREFRONT_INTERNAL_URL: http://${DEPLOYMENT_ENV:-staging}-tenant-storefront:3000
       BACKUP_MAX_UPLOAD_BYTES: ${BACKUP_MAX_UPLOAD_BYTES:-107374182400}
       BACKUP_MAX_RESTORE_BYTES: ${BACKUP_MAX_RESTORE_BYTES:-107374182400}
       BACKUP_STORAGE_DIR: ${BACKUP_STORAGE_DIR:-/app/backup-storage}
@@ -511,9 +517,11 @@ services:
       # Worker is NOT on ecomate-edge, so the env-scoped aliases in
       # the shared anchor do not resolve here; on the private
       # ecomate-network bare names are unambiguous (no other stack).
-      PLATFORM_API_URL: ${PLATFORM_API_URL:-http://saas-api:4100/api}
-      AUTH_INTERNAL_URL: ${AUTH_INTERNAL_URL:-http://auth:4200}
-      STOREFRONT_INTERNAL_URL: ${STOREFRONT_INTERNAL_URL:-http://tenant-storefront:3000}
+      # Literal on purpose: a ${VAR:-...} here would let a stack-env
+      # URL (env-prefixed alias) leak into the worker and not resolve.
+      PLATFORM_API_URL: http://saas-api:4100/api
+      AUTH_INTERNAL_URL: http://auth:4200
+      STOREFRONT_INTERNAL_URL: http://tenant-storefront:3000
       # The worker IS the queue consumer: processors only, no HTTP, no
       # schedulers. (Overrides the backend-env WORKER_MODE=api above.)
       WORKER_MODE: worker
@@ -575,7 +583,7 @@ services:
       # Channel-app secrets + account bindings come from saas-api (console
       # DB is the source of truth — never env). The /api suffix is
       # load-bearing; the service also appends it to a bare origin.
-      PLATFORM_API_URL: ${PLATFORM_API_URL:-http://${DEPLOYMENT_ENV:-staging}-saas-api:4100/api}
+      PLATFORM_API_URL: http://${DEPLOYMENT_ENV:-staging}-saas-api:4100/api
       INTERNAL_SERVICE_SECRET: ${INTERNAL_SERVICE_SECRET:-}
       # Ticket signing chain, identical to tenant-api: OAUTH_STATE_SECRET
       # first, APP_ENCRYPTION_KEY fallback (also the token-decrypt key for
@@ -602,7 +610,7 @@ services:
       # every tenant forwarded verbatim to tenant-api; '*' = all.
       COURIER_WEBHOOK_GO_ENABLED: ${COURIER_WEBHOOK_GO_ENABLED:-false}
       COURIER_WEBHOOK_GO_TENANT_IDS: ${COURIER_WEBHOOK_GO_TENANT_IDS:-}
-      COURIER_WEBHOOK_FALLBACK_URL: ${COURIER_WEBHOOK_FALLBACK_URL:-http://${DEPLOYMENT_ENV:-staging}-tenant-api:4000}
+      COURIER_WEBHOOK_FALLBACK_URL: http://${DEPLOYMENT_ENV:-staging}-tenant-api:4000
       COURIER_WEBHOOK_MAX_BODY_BYTES: ${COURIER_WEBHOOK_MAX_BODY_BYTES:-1048576}
       COURIER_WEBHOOK_RATE_BURST: ${COURIER_WEBHOOK_RATE_BURST:-20}
       COURIER_WEBHOOK_RATE_LIMIT_PER_MIN: ${COURIER_WEBHOOK_RATE_LIMIT_PER_MIN:-60}
@@ -706,7 +714,7 @@ services:
       SAAS_BASE_DOMAINS: ${SAAS_BASE_DOMAINS:-}
       SAAS_FALLBACK_DOMAIN: ${SAAS_FALLBACK_DOMAIN:-}
       SAAS_PRIMARY_UNHEALTHY: ${SAAS_PRIMARY_UNHEALTHY:-false}
-      API_URL: ${API_URL:-http://${DEPLOYMENT_ENV:-staging}-tenant-api:4000/api}
+      API_URL: http://${DEPLOYMENT_ENV:-staging}-tenant-api:4000/api
       INTERNAL_SHARED_SECRET: ${INTERNAL_SHARED_SECRET:-}
       # Guards POST /api/revalidate (on-demand cache invalidation, P4).
       # Leave empty to keep the endpoint disabled (401 for every call).
@@ -720,12 +728,14 @@ services:
       STORE_NEXT_PUBLIC_STOREFRONT_URL: https://${CLIENT_DOMAIN:-mac.riaz.com.bd}
       NEXT_PUBLIC_GA_MEASUREMENT_ID: ${NEXT_PUBLIC_GA_MEASUREMENT_ID:-}
       NEXT_PUBLIC_GA_ADS_CONVERSION_ID: ${NEXT_PUBLIC_GA_ADS_CONVERSION_ID:-}
-      POS_URL: ${POS_URL:-http://tenant-pos:80}
+      POS_URL: http://${DEPLOYMENT_ENV:-staging}-tenant-pos:80
       # Round-3 perf: /uploads bytes are served by the media-static nginx
       # container (sendfile), not proxied through the backend Node process.
-      # Rollback knob: set UPLOADS_URL=http://${DEPLOYMENT_ENV:-staging}-tenant-api:4000 in the stack env
-      # to restore the previous behaviour (backend serves the bytes).
-      UPLOADS_URL: ${UPLOADS_URL:-http://${DEPLOYMENT_ENV:-staging}-media:80}
+      # Rollback knob: set UPLOADS_SERVICE=tenant-api + UPLOADS_PORT=4000
+      # in the stack env to restore the previous behaviour (backend
+      # serves the bytes). Parts only — a wholesale UPLOADS_URL override
+      # would need a nested default, which Portainer mangles (header).
+      UPLOADS_URL: http://${DEPLOYMENT_ENV:-staging}-${UPLOADS_SERVICE:-media}:${UPLOADS_PORT:-80}
     depends_on:
       - tenant-api
         # NOTE: no health gating — Swarm ignores depends_on entirely.
@@ -902,11 +912,11 @@ services:
       # per environment; the literal ecomate.bd default is production only.
       PLATFORM_LANDING_URL: ${PLATFORM_LANDING_URL:-https://www.ecomate.bd}
       PLATFORM_ADMIN_URL: ${PLATFORM_ADMIN_URL:-https://console.em.commercians.com}
-      TENANT_BACKEND_URL: ${TENANT_BACKEND_URL:-http://${DEPLOYMENT_ENV:-staging}-tenant-api:4000/api}
+      TENANT_BACKEND_URL: http://${DEPLOYMENT_ENV:-staging}-tenant-api:4000/api
       # Landing cache purge (Batch 1): the internal landing URL the
       # platform API calls to revalidate the landing cache. The shared
       # INTERNAL_SERVICE_SECRET above authenticates the call.
-      LANDING_INTERNAL_URL: ${LANDING_INTERNAL_URL:-http://${DEPLOYMENT_ENV:-staging}-saas-landing:3002}
+      LANDING_INTERNAL_URL: http://${DEPLOYMENT_ENV:-staging}-saas-landing:3002
       # Search-engine indexing kill-switch (Batch 1): 'false' hides the
       # landing from search engines (noindex + robots disallow-all +
       # empty sitemap) and wins over the console toggle. Set 'false' on
@@ -960,7 +970,7 @@ services:
       # AUTH_INTERNAL_URL is the auth service internal URL (same value
       # the backend uses). The flag flip takes effect without a restart.
       CONSOLE_AUTH_MODE: ${CONSOLE_AUTH_MODE:-central-ba}
-      AUTH_INTERNAL_URL: ${AUTH_INTERNAL_URL:-http://${DEPLOYMENT_ENV:-staging}-auth:4200}
+      AUTH_INTERNAL_URL: http://${DEPLOYMENT_ENV:-staging}-auth:4200
       # First deploy only: seeds the superadmin + feature catalog + free
       # trial plan. The seed is idempotent (upserts), but leave it false
       # after the first deploy.
@@ -1053,7 +1063,7 @@ services:
       BETTER_AUTH_SECRET: ${BETTER_AUTH_SECRET}
       AUTH_DB_URL: postgresql://${POSTGRES_USER:-postgres}:${POSTGRES_PASSWORD:-postgres}@postgres:5432/ecomate_auth
       AUTH_PUBLIC_URL: ${AUTH_PUBLIC_URL:-https://auth.em.commercians.com}
-      AUTH_INTERNAL_URL: ${AUTH_INTERNAL_URL:-http://${DEPLOYMENT_ENV:-staging}-auth:4200}
+      AUTH_INTERNAL_URL: http://${DEPLOYMENT_ENV:-staging}-auth:4200
       # Central-redirect OAuth (plan §1/§2): the central auth host
       # itself must resolve a baseURL and be a trusted origin —
       # *.em.commercians.com covers auth.em.commercians.com and
@@ -1070,7 +1080,7 @@ services:
       # deploy checklist. Comma-separated.
       AUTH_TRUSTED_PROXIES: ${AUTH_TRUSTED_PROXIES:-}
       AUTH_ORG_LIMIT: ${AUTH_ORG_LIMIT:-5}
-      AUTH_PLATFORM_API_URL: ${AUTH_PLATFORM_API_URL:-http://${DEPLOYMENT_ENV:-staging}-saas-api:4100/api}
+      AUTH_PLATFORM_API_URL: http://${DEPLOYMENT_ENV:-staging}-saas-api:4100/api
       AUTH_SMS_MODE: ${AUTH_SMS_MODE:-test}
       INTERNAL_SERVICE_SECRET: ${INTERNAL_SERVICE_SECRET}
       IMPERSONATION_TTL_SECONDS: ${IMPERSONATION_TTL_SECONDS:-900}
@@ -1153,7 +1163,7 @@ services:
           - ${DEPLOYMENT_ENV:-staging}-saas-landing
     environment:
       NODE_ENV: production
-      PLATFORM_API_URL: ${PLATFORM_API_URL:-http://${DEPLOYMENT_ENV:-staging}-saas-api:4100/api}
+      PLATFORM_API_URL: http://${DEPLOYMENT_ENV:-staging}-saas-api:4100/api
       # Cache purge guard (Batch 1): the landing's POST /api/revalidate
       # accepts only requests carrying this shared secret (same value
       # as platform-api's INTERNAL_SERVICE_SECRET).
