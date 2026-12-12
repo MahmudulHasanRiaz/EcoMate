@@ -26,7 +26,7 @@ export interface PublicPlan {
   sortOrder: number;
   price: number | null;
   currency: string;
-  interval: 'MONTHLY' | 'YEARLY' | 'CUSTOM' | 'ONE_TIME';
+  interval: 'MONTHLY' | 'YEARLY' | 'CUSTOM';
   trialDays: number;
   features: string[];
   limits: Record<string, unknown>;
@@ -107,7 +107,6 @@ const CURRENCY_SYMBOLS: Record<string, string> = {
 };
 
 function intervalSuffix(interval: PublicPlan['interval']): string {
-  if (interval === 'ONE_TIME') return ' one-time';
   if (interval === 'YEARLY') return '/yr';
   if (interval === 'CUSTOM') return '/period';
   return '/mo';
@@ -122,3 +121,7 @@ export function formatPlanPrice(plan: PublicPlan): string {
   });
   return `${symbol}${amount}${intervalSuffix(plan.interval)}`;
 }
+
+const FEATURE_LABELS: Record<string,string> = {admin_products:'Products',admin_orders:'Orders',admin_customers:'Customers',admin_brands:'Brands',admin_settings:'Settings',admin_media:'Media Library',admin_users:'Users & Staff',admin_access_presets:'Access Presets',admin_coupons:'Coupons',admin_discount_campaigns:'Discount Campaigns',admin_checkout_leads:'Checkout Leads',admin_size_charts:'Size Charts',admin_combos:'Combo & Bundle Products',admin_import_products:'Product Import',admin_price_tags:'Product Label Printing',admin_suppliers:'Suppliers',admin_purchases:'Purchases',admin_order_import:'Order Import',admin_expenses:'Expenses',admin_payments:'Payments Ledger',admin_refunds:'Refunds',admin_email_campaigns:'Email Campaigns',admin_cms:'CMS Pages',admin_product_feeds:'Product Feeds',feed_meta:'Meta Feed',feed_google:'Google Feed',feed_tiktok:'TikTok Feed',marketing_attribution:'Marketing Attribution',attribution_meta:'Meta Attribution',attribution_google:'Google Attribution',attribution_tiktok:'TikTok Attribution',admin_inventory:'Inventory',admin_advanced_inventory:'Advanced Inventory',admin_warehouses:'Warehouses',admin_inventory_valuation:'Inventory Valuation',admin_dispatch:'Courier Dispatch',admin_packing:'Packing',admin_barcode_search:'Barcode Search',admin_incomplete_orders:'Incomplete Orders',admin_global_search:'Global Search',admin_tracking:'Tracking',courier_steadfast:'Steadfast',courier_pathao:'Pathao',courier_redx:'RedX',courier_carrybee:'Carrybee',admin_courier:'Courier Management',multiple_courier_accounts:'Multiple Courier Accounts',gateway_manual:'Manual Payments',gateway_cod:'Cash on Delivery',gateway_bkash:'bKash',gateway_nagad:'Nagad',gateway_rocket:'Rocket',gateway_sslcommerz:'SSLCommerz',gateway_surjopay:'SurjoPay',gateway_aamarpay:'aamarPay',integration_meta:'Meta Tracking',integration_tiktok:'TikTok Tracking',integration_google_ads:'Google Ads Tracking',integration_ga4:'GA4 Tracking',integration_clarity:'Microsoft Clarity',admin_notifications:'Notifications',admin_blocking:'Fraud Blocking',admin_analytics:'Analytics',admin_activity_logs:'Activity Logs',smtp_server:'Own SMTP',s3_storage:'Own R2/S3 Storage',db_backup:'Database Backup',two_factor_auth:'Two-Factor Authentication'};
+export function featureLabel(key:string):string{return FEATURE_LABELS[key]??key.replace(/^(admin_|storefront_|integration_|gateway_|courier_)/,'').split('_').map(w=>w.charAt(0).toUpperCase()+w.slice(1)).join(' ');}
+export const PLAN_HIGHLIGHTS=['Core commerce: Products, Orders, Customers, Brands, Settings, Media, Users, Coupons, Incomplete Orders','Inventory incl. Advanced Inventory','Courier dispatch: Steadfast, Pathao, RedX, Carrybee','Tracking & payment gateways','Add-ons available: Storefront, Unified Inbox, POS, HR, Accounting, Landing Pages'];

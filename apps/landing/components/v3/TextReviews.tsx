@@ -56,6 +56,7 @@ export function MkTextReviews({
   const { locale, content } = useLanding();
   const proof = content.proof;
   const fallback = reviews.length === 0;
+  if (fallback && /sample content/i.test(proof.subheading)) return null;
 
   return (
     <SectionShell id="reviews">

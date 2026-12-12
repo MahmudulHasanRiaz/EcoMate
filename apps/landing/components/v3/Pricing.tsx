@@ -13,7 +13,7 @@
 import React from 'react';
 import Link from 'next/link';
 import { useLanding } from '@/components/shell/useLanding';
-import { formatPlanPrice, type PublicPlan } from '@/lib/plans';
+import { featureLabel, formatPlanPrice, PLAN_HIGHLIGHTS, type PublicPlan } from '@/lib/plans';
 import { SectionHead, SectionShell } from './SectionHead';
 
 function highlightedPlan(plans: PublicPlan[]): PublicPlan {
@@ -70,11 +70,6 @@ export function MkPricing({ plans }: { plans: PublicPlan[] }) {
               )}
               <p className="mk-big">
                 {formatPlanPrice(plan)}{' '}
-                <small>
-                  {plan.isFree || plan.price === null || plan.price <= 0
-                    ? ''
-                    : pricing.labels.perMonth}
-                </small>
               </p>
               {plan.trialDays > 0 && (
                 <p style={{ color: 'var(--mk-mu)', fontSize: 13, margin: '0 0 8px' }}>
@@ -85,10 +80,16 @@ export function MkPricing({ plans }: { plans: PublicPlan[] }) {
                 </p>
               )}
               <ul className="mk-check" style={{ marginTop: 8 }}>
-                {plan.features.map((feature) => (
-                  <li key={feature}>{feature}</li>
-                ))}
+                {PLAN_HIGHLIGHTS.map((h) => <li key={h}>{h}</li>)}
               </ul>
+              <details style={{ marginTop: 8 }}>
+                <summary>See all features</summary>
+                <ul className="mk-check">
+                  {plan.features.map((feature) => (
+                    <li key={feature}>{featureLabel(feature)}</li>
+                  ))}
+                </ul>
+              </details>
               <Link
                 href="/signup"
                 className={`mk-btn${isHighlighted ? ' mk-btn-primary' : ''} mk-btn-block`}
