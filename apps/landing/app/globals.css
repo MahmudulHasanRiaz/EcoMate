@@ -1103,6 +1103,35 @@ html.dark .mk-logo-word .mk-logo-mate {
   color: var(--mk-tx);
 }
 
+.mk-foot-social {
+  display: flex;
+  gap: 8px;
+  margin: 12px 0;
+}
+.mk-foot-grid .mk-foot-social a {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 34px;
+  height: 34px;
+  margin: 0;
+  border: 1px solid var(--mk-bd);
+  border-radius: 4px;
+  color: var(--mk-mu);
+  transition: color 0.15s ease, border-color 0.15s ease;
+}
+.mk-foot-grid .mk-foot-social a:hover {
+  color: var(--mk-tx);
+  border-color: var(--mk-mu);
+}
+.mk-foot-social svg {
+  fill: currentColor;
+}
+.mk-foot-address {
+  max-width: 280px;
+  line-height: 1.55;
+}
+
 .mk-foot-base {
   margin-top: 24px;
   padding-top: 14px;

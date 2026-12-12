@@ -150,6 +150,15 @@ export interface LandingContent {
     phone: string;
     email: string;
     address: string;
+    /** Social profile URLs (console Contact section); empty = hidden. */
+    socials: {
+      facebook: string;
+      instagram: string;
+      linkedin: string;
+      youtube: string;
+      x: string;
+      tiktok: string;
+    };
     copyright: string;
     /** Capabilities column (M-44) — per-locale anchors, no dead `#tour` links. */
     capabilities: NavItem[];
