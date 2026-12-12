@@ -30,13 +30,25 @@ const STR = {
   },
 } as const;
 
+/** Approved offer, identical to the /pricing page fallback. The teaser
+ * must never vanish (and take the nav Pricing link with it) just
+ * because the plans fetch resolved empty — API down, cold cache during
+ * a deploy, or internal-URL hiccup. Live console plans replace these
+ * the moment the fetch succeeds. */
+const FALLBACK_PLANS: PublicPlan[] = [
+  { id: 'starter', slug: 'starter', name: 'Starter', description: null, isFree: false, badge: null, sortOrder: 1, price: 999, currency: 'BDT', interval: 'MONTHLY', trialDays: 14, features: [], limits: {}, includedOrders: 330, perOrderRate: 3 },
+  { id: 'growth', slug: 'growth', name: 'Growth', description: null, isFree: false, badge: null, sortOrder: 2, price: 2499, currency: 'BDT', interval: 'MONTHLY', trialDays: 14, features: [], limits: {}, includedOrders: 1000, perOrderRate: 2.5 },
+  { id: 'scale', slug: 'scale', name: 'Scale', description: null, isFree: false, badge: null, sortOrder: 3, price: 4999, currency: 'BDT', interval: 'MONTHLY', trialDays: 14, features: [], limits: {}, includedOrders: 2500, perOrderRate: 2 },
+  { id: 'advanced', slug: 'advanced', name: 'Advanced', description: null, isFree: false, badge: null, sortOrder: 4, price: 9999, currency: 'BDT', interval: 'MONTHLY', trialDays: 14, features: [], limits: {}, includedOrders: 6250, perOrderRate: 1.6 },
+];
+
 export function MkPricing({ plans }: { plans: PublicPlan[] }) {
   const { content, locale } = useLanding();
   const pricing = content.pricing;
   const t = STR[locale === 'bn' ? 'bn' : 'en'];
 
-  if (plans.length === 0) return null;
-  const sorted = [...plans].sort((a, b) => a.sortOrder - b.sortOrder);
+  const effective = plans.length > 0 ? plans : FALLBACK_PLANS;
+  const sorted = [...effective].sort((a, b) => a.sortOrder - b.sortOrder);
   const trialDays = Math.max(0, ...sorted.map((p) => p.trialDays || 0));
 
   return (

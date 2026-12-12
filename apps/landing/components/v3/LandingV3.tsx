@@ -9,8 +9,10 @@
  * state only; the lead form posts to the platform's `/public/leads`.
  *
  * SaaS adaptation: live plans arrive as a prop (fetched server-side by
- * the page) and flow into MkPricing; the section hides itself when the
- * platform API is down and no plans exist.
+ * the page) and flow into MkPricing; when the fetch resolves empty the
+ * teaser renders the approved fallback offer (same as /pricing), and
+ * the nav/footer Pricing link always renders — /pricing is a real
+ * page, never gated on a plans fetch succeeding.
  *
  * Streaming (speed overhaul 2026-12-07): plans / reviews / case-study
  * slugs arrive as PROMISES, not awaited data. The header, hero and all
@@ -110,17 +112,15 @@ function usePreloadNextSections() {
 }
 
 /**
- * Pricing island: resolves the plans promise behind Suspense. Reports
- * back whether any plan exists so the header/footer can apply the
- * R-PRICING-NAV rule (no plans → no dead #pricing link). Defaults to
- * "has pricing" until resolved, so the common case never shifts.
+ * Pricing island: resolves the plans promise behind Suspense. An
+ * empty result is not an error state — MkPricing falls back to the
+ * approved offer, and the header/footer Pricing link is unconditional
+ * (it opens the standalone /pricing page, which renders either way).
  */
 function PricingIsland({
   plansPromise,
-  onResolved,
 }: {
   plansPromise: Promise<PublicPlan[]>;
-  onResolved: (hasPlans: boolean) => void;
 }) {
   const rawPlans = use(plansPromise);
   // The API serializes Prisma Decimal prices as strings ("1500"); the
@@ -131,9 +131,6 @@ function PricingIsland({
     price:
       typeof plan.price === 'string' ? Number(plan.price) : plan.price,
   }));
-  useEffect(() => {
-    onResolved(plans.length > 0);
-  }, [plans, onResolved]);
   return <MkPricing plans={plans} />;
 }
 
@@ -199,18 +196,12 @@ export function LandingV3({
   usePreloadNextSections();
   // Mobile nav drawer state lives here so the dock can hide while it is open.
   const [drawerOpen, setDrawerOpen] = useState(false);
-  // R-PRICING-NAV, extended: the #pricing nav/footer link drops when
-  // there are no public plans OR when pricing is hidden in the CMS.
-  // Assumed present until the plans promise resolves, so the common
-  // case never shifts; the API-down edge case hides the link on resolve.
-  const [hasPlans, setHasPlans] = useState(true);
   // Section visibility (CMS Batch 2, item 11): a missing id — or no
   // managed map at all — means VISIBLE. Walkthrough is not a
   // top-level section: it hides inside MkLeadForm (Closing), from
   // the same map. The retired proof/videoSection ids are ignored —
   // the proof section now splits into videoReviews + textReviews.
   const isVisible = (id: string) => content.visibility?.[id] !== false;
-  const hasPricing = hasPlans && isVisible('pricing');
 
   return (
     // D3 locale transition: key remounts on locale switch so the page-enter fade +
@@ -219,11 +210,7 @@ export function LandingV3({
       key={locale}
       className={`mk-page motion-page-enter ${locale === 'bn' ? 'font-bangla' : ''}`}
     >
-      <MkHeader
-        drawerOpen={drawerOpen}
-        onDrawerChange={setDrawerOpen}
-        hasPricing={hasPricing}
-      />
+      <MkHeader drawerOpen={drawerOpen} onDrawerChange={setDrawerOpen} />
       <main>
         <MkHero />
         {isVisible('fragmented') && (
@@ -292,10 +279,7 @@ export function LandingV3({
         )}
         {isVisible('pricing') && (
           <Suspense fallback={<PricingSkeleton />}>
-            <PricingIsland
-              plansPromise={plans}
-              onResolved={setHasPlans}
-            />
+            <PricingIsland plansPromise={plans} />
           </Suspense>
         )}
         {isVisible('faq') && (
@@ -309,7 +293,7 @@ export function LandingV3({
           </Reveal>
         )}
       </main>
-      <MkFooter hasPricing={hasPricing} />
+      <MkFooter />
       <MkDock drawerOpen={drawerOpen} />
     </div>
   );
