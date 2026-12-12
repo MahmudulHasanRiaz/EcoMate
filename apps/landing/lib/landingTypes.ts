@@ -365,6 +365,10 @@ export interface LandingContent {
     /** WhatsApp target: bare digits become a `wa.me` link, full URLs pass through. */
     whatsapp: string;
     whatsappLabel: string;
+    /** Prefill templates per placement (console Contact section). */
+    whatsappGeneralMessage: string;
+    whatsappPricingMessage: string;
+    whatsappPackageMessage: string;
     messengerUrl: string;
     messengerLabel: string;
     /** Main FAB toggle announcement (e.g. Contact / যোগাযোগ). */

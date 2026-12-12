@@ -13,6 +13,8 @@ import type { PublicAddOn, PublicPlan } from '@/lib/plans';
 import { WhatsAppIcon } from '@/components/v3/BrandIcons';
 import { Reveal } from '@/components/motion/Reveal';
 import { staggerDelayMs } from '@/lib/motion';
+import { useLanding } from '@/components/shell/useLanding';
+import { buildWhatsAppUrl, fillMessageTemplate } from '@/lib/contact';
 
 const CSS = `.prx{
     --bg:#07080e;
@@ -256,8 +258,6 @@ type BillingId = keyof typeof BILLING;
 const fmt = (n: number) => '৳' + Math.round(n).toLocaleString('en-US');
 const fmtNum = (n: number) => n.toLocaleString('en-US');
 const rateFmt = (n: number) => '৳' + n.toFixed(2);
-const WA = 'https://wa.me/?text=' + encodeURIComponent('আমি EcoMate-এর প্রাইসিং নিয়ে জানতে চাই');
-const WA_PKG = 'https://wa.me/?text=' + encodeURIComponent('আমি EcoMate-এর প্যাকেজ নিয়ে জানতে চাই');
 
 export function PricingBuilder({ plans, addOns }: { plans: PublicPlan[]; addOns: PublicAddOn[] }) {
   const PLANS: Plan[] = useMemo(() => {
@@ -331,6 +331,24 @@ export function PricingBuilder({ plans, addOns }: { plans: PublicPlan[]; addOns:
     sumLines.push({ label: `বিলিং: ${b.months === 12 ? '১২' : '২৪'} মাস — ${b.months === 12 ? '১' : '২'} মাস ফ্রি ছাড়`, amount: '−' + fmt(total * (b.months - b.payMonths)) });
     sumLines.push({ label: `একসাথে পেমেন্ট (${b.months === 12 ? '১২' : '২৪'} মাসের জন্য)`, amount: fmt(periodTotal(total)) });
   }
+
+  // WhatsApp target + per-placement prefill come from the console
+  // Contact settings (managed landing content); unconfigured = hidden.
+  const { content } = useLanding();
+  const dock = content.dock;
+  const waPricing = buildWhatsAppUrl(dock.whatsapp, dock.whatsappPricingMessage);
+  const chosenModules = MODS.filter((m) => modState[m.id]?.on)
+    .map((m) => m.name + (m.qtyLabel ? ` × ${modState[m.id].qty}` : ''))
+    .join(', ') || 'নেই';
+  const waPackage = buildWhatsAppUrl(
+    dock.whatsapp,
+    fillMessageTemplate(dock.whatsappPackageMessage, {
+      plan: plan.name,
+      modules: chosenModules,
+      total: fmt(effMonthly(total)),
+      billing: b.months === 1 ? 'মাসিক' : `${b.months === 12 ? '১২' : '২৪'} মাস`,
+    }),
+  );
 
   const featCard = (g: (typeof GROUPS)[number]) => (
     <article className="feat" key={g.label}>
@@ -434,11 +452,13 @@ export function PricingBuilder({ plans, addOns }: { plans: PublicPlan[]; addOns:
 
         <p className="credit-note">ক্রেডিট শেষ হলে আপনার প্ল্যানের <b>একই per-order rate-এ টপ-আপ</b> করলেই হবে — প্ল্যান বদলাতে বাধ্য নন। চাইলে যেকোনো সময় <b>বড় প্ল্যানে আপগ্রেড</b>ও করতে পারেন। প্রতিটা কার্ডের slider টেনেই extra credit-সহ মোট দাম দেখে নিন।</p>
 
+        {waPricing && (
         <div className="wa-row">
-          <a className="wa-btn" href={WA} target="_blank" rel="noopener">
+          <a className="wa-btn" href={waPricing} target="_blank" rel="noopener">
             <span className="wa-ico" aria-hidden="true"><WhatsAppIcon size={20} /></span>
             WhatsApp-এ জিজ্ঞেস করুন</a>
         </div>
+        )}
 
         <p className="trust-line"><b>স্বচ্ছ প্রাইসিং — কোনো লুকানো চার্জ নেই।</b> যা দেখছেন, তাই-ই পে করবেন। {trialDays} দিন ফ্রি ট্রায়াল, কার্ড ছাড়াই শুরু, যেকোনো সময় আপগ্রেড বা ক্যান্সেল করা যাবে।</p></Reveal>
 
@@ -534,8 +554,10 @@ export function PricingBuilder({ plans, addOns }: { plans: PublicPlan[]; addOns:
             <Link href="/signup" className="builder-cta">এই package দিয়ে free trial শুরু করুন</Link>
             <div className="builder-links">
               <Link href="/signup">এখনই কিনুন</Link>
+              {waPackage && (<>
               <span className="bl-sep" aria-hidden="true">·</span>
-              <a className="wa-link" href={WA_PKG} target="_blank" rel="noopener"><span className="wa-ico wa-ico-sm" aria-hidden="true"><WhatsAppIcon size={14} /></span>WhatsApp-এ জিজ্ঞেস করুন</a>
+              <a className="wa-link" href={waPackage} target="_blank" rel="noopener"><span className="wa-ico wa-ico-sm" aria-hidden="true"><WhatsAppIcon size={14} /></span>WhatsApp-এ জিজ্ঞেস করুন</a>
+              </>)}
             </div>
             <p className="builder-note">{b.months > 1
               ? `${b.months === 12 ? '১২' : '২৪'} মাসের প্যাকেজে ${b.months === 12 ? '১' : '২'} মাস ফ্রি — একসাথে ${fmt(periodTotal(total))} পেমেন্ট। ট্রায়ালের ${trialDays} দিন বেস প্ল্যান সম্পূর্ণ ফ্রি।`
