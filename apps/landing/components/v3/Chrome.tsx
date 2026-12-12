@@ -54,7 +54,7 @@ export function MkHeader({
   const triggerRef = useRef<HTMLButtonElement>(null);
 
   const callUrl = buildTelUrl(dock.callNumber);
-  const whatsappUrl = buildWhatsAppUrl(dock.whatsapp);
+  const whatsappUrl = buildWhatsAppUrl(dock.whatsapp, dock.whatsappGeneralMessage);
   const messengerUrl = buildHttpUrl(dock.messengerUrl);
 
   const close = () => setDrawerOpen(false);
@@ -369,7 +369,7 @@ export function MkDock({ drawerOpen = false }: { drawerOpen?: boolean }) {
   // All four endpoints resolve through the contact builders: a blank or
   // unparseable CMS value hides that action instead of linking nowhere.
   const callUrl = buildTelUrl(dock.callNumber);
-  const whatsappUrl = buildWhatsAppUrl(dock.whatsapp);
+  const whatsappUrl = buildWhatsAppUrl(dock.whatsapp, dock.whatsappGeneralMessage);
   const messengerUrl = buildHttpUrl(dock.messengerUrl);
 
   const fan = (x: string, y: string, delay: string): React.CSSProperties =>

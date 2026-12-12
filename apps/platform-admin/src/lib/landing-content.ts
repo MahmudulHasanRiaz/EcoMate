@@ -250,6 +250,12 @@ const CONTACT_FIELDS: LandingFieldDef[] = [
   text('email', 'Email'),
   area('address', 'Address'),
   text('whatsapp', 'WhatsApp number'),
+  area('whatsappGeneralMessage', 'WhatsApp prefill — general (dock/drawer)'),
+  area('whatsappPricingMessage', 'WhatsApp prefill — pricing page'),
+  area(
+    'whatsappPackageMessage',
+    'WhatsApp prefill — package builder ({plan} {modules} {total} {billing})',
+  ),
   text('messengerUrl', 'Messenger URL'),
   text('callNumber', 'Call number (tel: link)'),
 ];

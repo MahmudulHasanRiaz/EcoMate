@@ -6,13 +6,31 @@
  * instead of rendering a dead link.
  */
 
-/** Bare digits become a `wa.me` link; absolute URLs pass through. */
-export function buildWhatsAppUrl(value: string): string | null {
+/** Fill `{placeholder}` tokens in a console-configured message template. */
+export function fillMessageTemplate(template: string, vars: Record<string, string>): string {
+  return template.replace(/\{(\w+)\}/g, (m, k: string) => vars[k] ?? m);
+}
+
+/**
+ * Bare digits become a `wa.me` link; absolute URLs pass through.
+ * Optional prefill message (console-configured per placement) is
+ * appended as `?text=` — a configured URL that already carries a
+ * text param keeps its own.
+ */
+export function buildWhatsAppUrl(value: string, message?: string): string | null {
   const trimmed = value.trim();
   if (!trimmed) return null;
-  if (/^https?:\/\//i.test(trimmed)) return trimmed;
-  const digits = trimmed.replace(/[^0-9]/g, '');
-  return /^\d{6,20}$/.test(digits) ? `https://wa.me/${digits}` : null;
+  let base: string;
+  if (/^https?:\/\//i.test(trimmed)) {
+    base = trimmed;
+  } else {
+    const digits = trimmed.replace(/[^0-9]/g, '');
+    if (!/^\d{6,20}$/.test(digits)) return null;
+    base = `https://wa.me/${digits}`;
+  }
+  const text = message?.trim();
+  if (!text || /[?&]text=/.test(base)) return base;
+  return `${base}${base.includes('?') ? '&' : '?'}text=${encodeURIComponent(text)}`;
 }
 
 /** Phone numbers become `tel:` links; existing `tel:` values pass through. */

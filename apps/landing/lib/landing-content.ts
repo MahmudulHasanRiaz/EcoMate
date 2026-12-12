@@ -720,6 +720,15 @@ export function mergeLandingContent(
     if (isNonEmptyString(contact.email)) footer.email = contact.email;
     if (isNonEmptyString(contact.address)) footer.address = contact.address;
     if (isNonEmptyString(contact.whatsapp)) dock.whatsapp = contact.whatsapp;
+    if (isNonEmptyString(contact.whatsappGeneralMessage)) {
+      dock.whatsappGeneralMessage = contact.whatsappGeneralMessage;
+    }
+    if (isNonEmptyString(contact.whatsappPricingMessage)) {
+      dock.whatsappPricingMessage = contact.whatsappPricingMessage;
+    }
+    if (isNonEmptyString(contact.whatsappPackageMessage)) {
+      dock.whatsappPackageMessage = contact.whatsappPackageMessage;
+    }
     if (isNonEmptyString(contact.messengerUrl)) {
       dock.messengerUrl = contact.messengerUrl;
     }
