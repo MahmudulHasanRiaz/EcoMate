@@ -613,8 +613,8 @@ export function mergeLandingContent(
 
   // Footer copy (phone/email/address merge below via contact).
   if (isRecord(managed.footer)) {
+    // Tagline is the fixed brand slogan — never overridden by managed rows.
     merged.footer = overrideStrings(merged.footer, managed.footer, [
-      'tagline',
       'linksTitle',
       'contactTitle',
       'copyright',
@@ -719,6 +719,17 @@ export function mergeLandingContent(
     }
     if (isNonEmptyString(contact.email)) footer.email = contact.email;
     if (isNonEmptyString(contact.address)) footer.address = contact.address;
+    const socialKeys = [
+      ['facebookUrl', 'facebook'],
+      ['instagramUrl', 'instagram'],
+      ['linkedinUrl', 'linkedin'],
+      ['youtubeUrl', 'youtube'],
+      ['xUrl', 'x'],
+      ['tiktokUrl', 'tiktok'],
+    ] as const;
+    for (const [field, key] of socialKeys) {
+      if (isNonEmptyString(contact[field])) footer.socials[key] = contact[field];
+    }
     if (isNonEmptyString(contact.whatsapp)) dock.whatsapp = contact.whatsapp;
     if (isNonEmptyString(contact.whatsappGeneralMessage)) {
       dock.whatsappGeneralMessage = contact.whatsappGeneralMessage;

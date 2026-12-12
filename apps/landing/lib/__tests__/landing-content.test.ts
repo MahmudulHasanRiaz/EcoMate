@@ -314,7 +314,8 @@ describe('mergeLandingContent (lib/landing-content.ts)', () => {
       contact: { phone: '+880 1900-000000' },
     });
     expect(merged.header.ctaStartTrial).toBe('DB trial CTA');
-    expect(merged.footer.tagline).toBe('DB tagline');
+    // Tagline is the fixed brand slogan — managed rows never override it.
+    expect(merged.footer.tagline).toBe(FALLBACK.footer.tagline);
     expect(merged.footer.copyright).toBe('DB copyright');
     expect(merged.footer.phone).toBe('+880 1900-000000');
   });

@@ -21,8 +21,14 @@ import {
   CallIcon,
   ChatIcon,
   CloseIcon,
+  FacebookIcon,
+  InstagramIcon,
+  LinkedInIcon,
   MessengerIcon,
+  TikTokIcon,
   WhatsAppIcon,
+  XIcon,
+  YouTubeIcon,
 } from './BrandIcons';
 
 /** Pricing is its own page (/pricing): managed nav rows may still
@@ -385,6 +391,26 @@ export function MkFooter({ hasPricing = true }: { hasPricing?: boolean } = {}) {
               <BrandWordmark name="EcoMate" />
             </Link>
             <p>{footer.tagline}</p>
+            {(() => {
+              const socials = [
+                { label: 'Facebook', href: buildHttpUrl(footer.socials.facebook), Icon: FacebookIcon },
+                { label: 'Instagram', href: buildHttpUrl(footer.socials.instagram), Icon: InstagramIcon },
+                { label: 'LinkedIn', href: buildHttpUrl(footer.socials.linkedin), Icon: LinkedInIcon },
+                { label: 'YouTube', href: buildHttpUrl(footer.socials.youtube), Icon: YouTubeIcon },
+                { label: 'X', href: buildHttpUrl(footer.socials.x), Icon: XIcon },
+                { label: 'TikTok', href: buildHttpUrl(footer.socials.tiktok), Icon: TikTokIcon },
+              ].filter((s) => s.href);
+              return socials.length > 0 ? (
+                <div className="mk-foot-social">
+                  {socials.map(({ label, href, Icon }) => (
+                    <a key={label} href={href} target="_blank" rel="noreferrer" aria-label={label}>
+                      <Icon size={16} />
+                    </a>
+                  ))}
+                </div>
+              ) : null;
+            })()}
+            {footer.address ? <p className="mk-foot-address">{footer.address}</p> : null}
           </div>
           <div>
             <b>{footer.linksTitle}</b>

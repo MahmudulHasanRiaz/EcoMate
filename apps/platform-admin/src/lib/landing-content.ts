@@ -257,6 +257,12 @@ const CONTACT_FIELDS: LandingFieldDef[] = [
     'WhatsApp prefill — package builder ({plan} {modules} {total} {billing})',
   ),
   text('messengerUrl', 'Messenger URL'),
+  text('facebookUrl', 'Facebook URL (footer)'),
+  text('instagramUrl', 'Instagram URL (footer)'),
+  text('linkedinUrl', 'LinkedIn URL (footer)'),
+  text('youtubeUrl', 'YouTube URL (footer)'),
+  text('xUrl', 'X (Twitter) URL (footer)'),
+  text('tiktokUrl', 'TikTok URL (footer)'),
   text('callNumber', 'Call number (tel: link)'),
 ];
 

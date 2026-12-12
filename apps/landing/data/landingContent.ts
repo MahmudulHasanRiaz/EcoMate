@@ -192,7 +192,8 @@ export const landingContent: Record<Locale, LandingContent> = {
       contactTitle: 'Contact',
       phone: '+880 1894-828290',
       email: 'sales@ecomate.bd',
-      address: 'Level 7, Enterprise Tower, Gulshan-2, Dhaka 1212',
+      address: '300 Feet, Purbachal Express Highway, Dhaka 1229',
+      socials: { facebook: '', instagram: '', linkedin: '', youtube: '', x: '', tiktok: '' },
       copyright: '© 2026 EcoMate · Android · iOS · PWA · Privacy · Terms',
       capabilities: [
         { label: 'Packing', href: '#packing' },
@@ -716,7 +717,8 @@ export const landingContent: Record<Locale, LandingContent> = {
       contactTitle: 'যোগাযোগ',
       phone: '+880 1894-828290',
       email: 'sales@ecomate.bd',
-      address: 'লেভেল ৭, এন্টারপ্রাইজ টাওয়ার, গুলশান-২, ঢাকা ১২১২',
+      address: '৩০০ ফিট, পূর্বাচল এক্সপ্রেস হাইওয়ে, ঢাকা ১২২৯',
+      socials: { facebook: '', instagram: '', linkedin: '', youtube: '', x: '', tiktok: '' },
       copyright: '© ২০২৬ EcoMate · Android · iOS · PWA · Privacy · Terms',
       capabilities: [
         { label: 'প্যাকিং', href: '#packing' },
