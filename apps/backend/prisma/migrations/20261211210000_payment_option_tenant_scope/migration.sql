@@ -28,6 +28,11 @@ ALTER TABLE "ProductPaymentOption" DROP CONSTRAINT IF EXISTS "ProductPaymentOpti
 -- 2. Tenant column (nullable until backfilled).
 ALTER TABLE "PaymentOption" ADD COLUMN IF NOT EXISTS "tenant_id" UUID;
 
+-- 2b. Drop the global UNIQUE(type) BEFORE backfill copies: inserting a
+--     second tenant's copy of the same type while PaymentOption_type_key
+--     exists fails with duplicate-key (P3018 on staging 2026-12-12).
+DROP INDEX IF EXISTS "PaymentOption_type_key";
+
 -- 3. One copy of each global row per known tenant. Global rows are
 --    the tenant_id IS NULL rows; copies preserve name/description/
 --    enabled/sortOrder so current checkout behaviour is unchanged

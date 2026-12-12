@@ -69,6 +69,11 @@
 #     columns + InboxMessageReaction table/indexes, all IF NOT EXISTS;
 #     everything present -> applied, anything missing -> rolled back
 #     so re-apply fills only the missing pieces).
+# v20: 20261211210000 ordering fix (drop global unique before backfill
+#     insert). Fresh DBs (prod) applied the old file successfully, so
+#     heal its recorded checksum old->new or migrate deploy refuses
+#     (modified-after-applied). Staging failed/rolled back: no heal,
+#     fixed file re-applies via v19 probe.
 # v19: Probe for 20261211210000_payment_option_tenant_scope
 #     (PaymentOption tenant_id + per-tenant backfill + composite FKs +
 #     RLS; all DDL idempotent, backfill guarded by NOT EXISTS and
@@ -1414,6 +1419,17 @@ recover_type_conflict() {
   return 0
 }
 
+
+# --- Step 1b: checksum heal for ordering-fixed migration -----------------------
+heal_payment_option_checksum() {
+  psql "$DATABASE_URL" -v ON_ERROR_STOP=1 -q -c "
+    UPDATE \"_prisma_migrations\"
+    SET checksum = 'f4ecd8e30d95bfd5dafc24cf606b3c66c33d6bbb3d28c62cbf339b33e529731a'
+    WHERE migration_name = '20261211210000_payment_option_tenant_scope'
+      AND checksum = '73447bb7e4c0df8516e81b6d0411bea6aa1034cd2042313a0e62a8e5b109bb69'
+      AND finished_at IS NOT NULL AND rolled_back_at IS NULL;"
+}
+
 # --- Main resolution logic ------------------------------------------------------
 resolve_failed() {
   # Step 0a: pgcrypto must exist before any migration DDL runs.
@@ -1440,6 +1456,8 @@ resolve_failed() {
 
   # Step 1: Reconcile HR base schema
   apply_reconcile
+
+  heal_payment_option_checksum
 
   # Step 2: Detect and resolve failed migrations
   echo "[Startup] Detecting failed migrations..."
