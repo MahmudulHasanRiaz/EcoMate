@@ -324,7 +324,7 @@ describe('feature-content', () => {
     }
     expect(FEATURES.gateway_manual.dependencies).toBeUndefined();
     expect(FEATURES.gateway_cod.dependencies).toBeUndefined();
-    expect(FEATURES.gateway_piprapay.dependencies).toEqual(['storefront']);
+    expect(FEATURES.gateway_piprapay.dependencies).toBeUndefined();
     expect(FEATURES.admin_advanced_inventory.dependencies).toEqual([
       'admin_inventory',
     ]);

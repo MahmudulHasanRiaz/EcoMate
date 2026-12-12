@@ -26,7 +26,7 @@ export interface PublicPlan {
   sortOrder: number;
   price: number | null;
   currency: string;
-  interval: 'MONTHLY' | 'YEARLY' | 'CUSTOM';
+  interval: 'MONTHLY' | 'YEARLY' | 'CUSTOM' | 'ONE_TIME';
   trialDays: number;
   features: string[];
   limits: Record<string, unknown>;
@@ -118,6 +118,7 @@ const CURRENCY_SYMBOLS: Record<string, string> = {
 };
 
 function intervalSuffix(interval: PublicPlan['interval']): string {
+  if (interval === 'ONE_TIME') return ' one-time';
   if (interval === 'YEARLY') return '/yr';
   if (interval === 'CUSTOM') return '/period';
   return '/mo';
