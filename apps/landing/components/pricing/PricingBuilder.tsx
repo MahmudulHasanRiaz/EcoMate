@@ -2,7 +2,8 @@
 /**
  * Pricing page — exact port of the Boss-approved preview space
  * (ecomate-pricing-offer-preview): same markup structure, CSS tokens,
- * Bangla copy, sliders, billing toggle, showcase, modules and builder.
+ * copy (Bangla + English, follows the landing locale toggle),
+ * sliders, billing toggle, showcase, modules and builder.
  * Plan price/credit/rate/trial come from the console public API;
  * module prices come from public add-ons when published, otherwise the
  * approved preview price is shown (console add-ons are still private).
@@ -221,14 +222,24 @@ const FALLBACK_PLANS: Plan[] = [
   { id: 'scale', name: 'Scale', price: 4999, creditsNum: 2500, rateNum: 2.0, popular: false, extraMax: 5000, extraStep: 50 },
   { id: 'advanced', name: 'Advanced', price: 9999, creditsNum: 6250, rateNum: 1.6, popular: false, extraMax: 10000, extraStep: 100 },
 ];
-const MODULES: Mod[] = [
+const MODULES: Record<'bn' | 'en', Mod[]> = {
+  bn: [
   { id: 'storefront', name: 'Storefront', price: 999, unit: 'মাস', per: '/মাস', match: /storefront/i, desc: 'নিজের ব্র্যান্ডের অনলাইন দোকান — কাস্টম ডোমেইনসহ, অর্ডার সরাসরি বেস সফটওয়্যারে।' },
   { id: 'inbox', name: 'Unified Inbox', price: 499, unit: 'চ্যানেল/মাস', per: '/চ্যানেল/মাস', qtyLabel: 'চ্যানেল', usage: 'ব্যবহার অনুযায়ী চার্জ আলাদা', match: /inbox/i, desc: 'Facebook, Instagram ও WhatsApp — সব মেসেজ আর কমেন্ট এক ইনবক্সে, টিম মিলে রিপ্লাই।' },
   { id: 'pos', name: 'POS', price: 999, unit: 'শোরুম/মাস', per: '/শোরুম/মাস', qtyLabel: 'শোরুম', match: /\bpos\b/i, desc: 'শোরুমে দ্রুত বিলিং — বারকোড স্ক্যান, রিসিপ্ট প্রিন্ট, স্টক অটো আপডেট।' },
   { id: 'hr', name: 'HR Management', price: 999, unit: 'মাস', per: '/মাস', match: /hr|human/i, desc: 'কর্মীর তথ্য, উপস্থিতি, ছুটি আর বেতনের হিসাব — সব এক জায়গায়।' },
   { id: 'accounting', name: 'Accounting', price: 799, unit: 'মাস', per: '/মাস', match: /accounting/i, desc: 'আয়-ব্যয়ের খাতা, লাভ-ক্ষতির হিসাব আর ব্যাংক-ক্যাশ মেলানো।' },
   { id: 'landing', name: 'Landing Pages', price: 499, unit: 'মাস', per: '/মাস', match: /landing/i, desc: 'ক্যাম্পেইনের জন্য আলাদা ল্যান্ডিং পেজ — এক প্রোডাক্টের অফারে বেশি কনভার্সন।' },
-];
+  ],
+  en: [
+  { id: 'storefront', name: 'Storefront', price: 999, unit: 'month', per: '/month', match: /storefront/i, desc: 'Your own branded online store with a custom domain — orders land straight in the base software.' },
+  { id: 'inbox', name: 'Unified Inbox', price: 499, unit: 'channel/month', per: '/channel/month', qtyLabel: 'channels', usage: 'usage charges are separate', match: /inbox/i, desc: 'Facebook, Instagram and WhatsApp — every message and comment in one inbox, answered by your team together.' },
+  { id: 'pos', name: 'POS', price: 999, unit: 'showroom/month', per: '/showroom/month', qtyLabel: 'showrooms', match: /\bpos\b/i, desc: 'Fast showroom billing — barcode scan, receipt print, stock updated automatically.' },
+  { id: 'hr', name: 'HR Management', price: 999, unit: 'month', per: '/month', match: /hr|human/i, desc: 'Employee records, attendance, leave and payroll — all in one place.' },
+  { id: 'accounting', name: 'Accounting', price: 799, unit: 'month', per: '/month', match: /accounting/i, desc: 'Income and expense ledger, profit and loss, and bank-cash reconciliation.' },
+  { id: 'landing', name: 'Landing Pages', price: 499, unit: 'month', per: '/month', match: /landing/i, desc: 'Dedicated campaign landing pages — one product, one offer, more conversions.' },
+  ],
+};
 const ICONS: Record<string, string> = {
   orders: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 8h14l-1.1 11.2a2 2 0 0 1-2 1.8H8.1a2 2 0 0 1-2-1.8L5 8Z"/><path d="M8.5 10.5V6.8a3.5 3.5 0 0 1 7 0v3.7"/></svg>',
   inventory: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3 4 7v10l8 4 8-4V7l-8-4Z"/><path d="M4 7l8 4 8-4"/><path d="M12 11v10"/></svg>',
@@ -239,7 +250,8 @@ const ICONS: Record<string, string> = {
   reports: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 3.5V20h16.5"/><path d="M8.5 16.5v-4.5"/><path d="M12.5 16.5v-8"/><path d="M16.5 16.5V7"/></svg>',
   security: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3l7 2.5V11c0 4.6-3 8.2-7 9.7C8 19.2 5 15.6 5 11V5.5L12 3Z"/><path d="m9.2 11.6 2 2 3.8-4"/></svg>',
 };
-const GROUPS = [
+const GROUPS: Record<'bn' | 'en', { label: string; icon: string; headline: string; points: string[] }[]> = {
+  bn: [
   { label: 'Orders & Customers', icon: 'orders', headline: 'সব অর্ডার এক পর্দায় — একটাও হারাবে না', points: ['<b>Facebook, ওয়েবসাইট, ফোন</b> — সব চ্যানেলের অর্ডার এক জায়গায়', 'কাস্টমারের আগের কেনাকাটা এক ক্লিকে সামনে', 'আধা-পূরণ অর্ডারে ফলো-আপের কথা মনে করিয়ে দেবে'] },
   { label: 'Inventory', icon: 'inventory', headline: 'স্টক শেষ হওয়ার আগেই আপনি জানবেন', points: ['<b>লাইভ স্টক</b> — পুরনো ক্যাশ করা সংখ্যা নয়, Advanced Inventory বেসেই', 'কম স্টকে নিজে থেকে অ্যালার্ট পাবেন', 'একাধিক গোডাউনের স্টক একসাথে দেখা যাবে'] },
   { label: 'Courier & Packing', icon: 'courier', headline: 'কুরিয়ার বুকিংয়ে আপনার ঘণ্টা বাঁচবে', points: ['<b>Steadfast, Pathao, RedX, Carrybee</b> — এক ক্লিকে বুকিং', 'লেবেল প্রিন্ট আর প্যাকিং লিস্ট নিজে থেকেই তৈরি', 'একাধিক কুরিয়ার অ্যাকাউন্ট এক জায়গা থেকে'] },
@@ -248,18 +260,148 @@ const GROUPS = [
   { label: 'Marketing', icon: 'marketing', headline: 'অফার দিলে কাজ করছে কিনা, চোখে দেখবেন', points: ['<b>কুপন ও ডিসকাউন্ট</b> ক্যাম্পেইন সহজে চালানো', 'প্রোডাক্ট ফিড এক ক্লিকে তৈরি', 'প্রতিটা অফারের পারফরম্যান্স রিপোর্ট'] },
   { label: 'Reports & Analytics', icon: 'reports', headline: 'দিন শেষে লাভ কত — এক নজরে দেখবেন', points: ['<b>দৈনিক সেলস ও লাভের</b> রিপোর্ট হাতের কাছে', 'কুরিয়ারের ডেলিভারি সাফল্যের হার পরিষ্কার', 'প্রোডাক্ট আর টিম — কার পারফরম্যান্স কেমন'] },
   { label: 'Security', icon: 'security', headline: 'আপনার দোকানের ডেটা আপনারই থাকবে', points: ['<b>2FA</b> দিয়ে লগইন সুরক্ষিত', 'কে কী করল — পুরো অ্যাক্টিভিটি লগ', 'অটোমেটিক ব্যাকআপ আর রোলভিত্তিক অ্যাক্সেস'] },
-];
+  ],
+  en: [
+  { label: 'Orders & Customers', icon: 'orders', headline: 'Every order on one screen — none gets lost', points: ['<b>Facebook, website, phone</b> — orders from every channel in one place', "A customer's past purchases one click away", 'Follow-up reminders for half-filled orders'] },
+  { label: 'Inventory', icon: 'inventory', headline: 'You will know before stock runs out', points: ['<b>Live stock</b> — never a stale cached number, Advanced Inventory in the base', 'Automatic low-stock alerts', 'Stock across multiple warehouses in one view'] },
+  { label: 'Courier & Packing', icon: 'courier', headline: 'Courier booking will save you hours', points: ['<b>Steadfast, Pathao, RedX, Carrybee</b> — one-click booking', 'Labels and packing lists generated for you', 'Multiple courier accounts from one place'] },
+  { label: 'Payments', icon: 'payments', headline: 'Every taka will reconcile', points: ['<b>COD and manual payments</b> verified before approval', 'Delivery payments matched automatically', 'A full record of who passed each payment'] },
+  { label: 'Tracking', icon: 'tracking', headline: 'Know exactly which ad brought the sale', points: ['<b>Meta and TikTok</b> server-side tracking', 'Google, GA4 events and Clarity heatmaps', 'Ad spend versus real sales, side by side'] },
+  { label: 'Marketing', icon: 'marketing', headline: 'See with your own eyes if an offer works', points: ['<b>Coupons and discount</b> campaigns, easy to run', 'Product feeds generated in one click', 'Performance report for every offer'] },
+  { label: 'Reports & Analytics', icon: 'reports', headline: 'End-of-day profit at a glance', points: ['<b>Daily sales and profit</b> reports at hand', 'Courier delivery success rate, clear as day', 'Product and team performance, who is doing how'] },
+  { label: 'Security', icon: 'security', headline: 'Your shop data stays yours', points: ['<b>2FA</b> protected login', 'Full activity log of who did what', 'Automatic backup and role-based access'] },
+  ],
+};
 const BILLING = {
-  monthly: { months: 1, payMonths: 1, hint: 'মাসিক পেমেন্ট — যেকোনো সময় আপগ্রেড করা যাবে।' },
-  y12: { months: 12, payMonths: 11, hint: '<b>১২ মাসের পেমেন্টে ১ মাস ফ্রি</b> — ১১ মাসের দামে পুরো ১২ মাস।' },
-  y24: { months: 24, payMonths: 22, hint: '<b>২৪ মাসের পেমেন্টে ২ মাস ফ্রি</b> — ২২ মাসের দামে পুরো ২৪ মাস।' },
+  bn: {
+    monthly: { months: 1, payMonths: 1, hint: 'মাসিক পেমেন্ট — যেকোনো সময় আপগ্রেড করা যাবে।' },
+    y12: { months: 12, payMonths: 11, hint: '<b>১২ মাসের পেমেন্টে ১ মাস ফ্রি</b> — ১১ মাসের দামে পুরো ১২ মাস।' },
+    y24: { months: 24, payMonths: 22, hint: '<b>২৪ মাসের পেমেন্টে ২ মাস ফ্রি</b> — ২২ মাসের দামে পুরো ২৪ মাস।' },
+  },
+  en: {
+    monthly: { months: 1, payMonths: 1, hint: 'Monthly payment — upgrade any time.' },
+    y12: { months: 12, payMonths: 11, hint: '<b>1 month free on 12 months</b> — a full year for the price of 11 months.' },
+    y24: { months: 24, payMonths: 22, hint: '<b>2 months free on 24 months</b> — two full years for the price of 22 months.' },
+  },
 } as const;
-type BillingId = keyof typeof BILLING;
+type BillingId = keyof (typeof BILLING)['bn'];
+/** All pricing copy, per landing locale. Bangla is the approved
+ * preview wording verbatim; English is its full equivalent — the
+ * page never mixes languages (product/module names stay English
+ * in both, as on the rest of the landing). */
+const STR = {
+  bn: {
+    trialPill: (d: number) => `${d} দিন ফ্রি ট্রায়াল — কার্ড লাগবে না`,
+    heroA: 'প্রতিটি plan-এ', heroB: 'সমান feature সুবিধা', heroSub: 'পার্থক্য শুধু order credit-এ।',
+    finderLabel: 'অর্ডার অনুযায়ী প্ল্যান খুঁজুন', finderQ: 'মাসে আপনার অর্ডার কত?', ordersPerMonth: 'অর্ডার / মাস',
+    bestPlan: 'আপনার জন্য সেরা প্ল্যান', perMonth: '/মাস', perOrder: '/অর্ডার', credit: 'ক্রেডিট',
+    monthlyOrdersAria: 'মাসিক অর্ডার সংখ্যা',
+    finderOver: (name: string, credits: string, rate: string) => <><b>{name}</b>-এর {credits} ক্রেডিটের পর বাকি অর্ডার টপ-আপে চলবে — <b>{rate}/অর্ডার</b> রেটেই।</>,
+    finderUnder: (name: string, left: string) => <><b>{name}</b> প্ল্যানে আরও <b>{left}টা</b> অর্ডারের জায়গা থাকবে। স্লাইডার টানলেই কার্ডে highlight হবে, builder-এও ওই প্ল্যান বসে যাবে।</>,
+    billingAria: 'বিলিং মেয়াদ', monthly: 'মাসিক',
+    months12: '১২ মাস', months24: '২৪ মাস', free1: '১ মাস ফ্রি', free2: '২ মাস ফ্রি',
+    popular: 'সবচেয়ে জনপ্রিয়', forYou: 'আপনার জন্য',
+    perDay: (amt: string) => `দিনে মাত্র ${amt}`,
+    billNote: (total: string, months: string, free: string) => `${total} একসাথে / ${months} মাস · ${free} মাস ফ্রি`,
+    orderCredit: 'অর্ডার ক্রেডিট', extraAdd: 'Extra credit যোগ করুন',
+    extraVal: (ex: string, cost: string) => `+${ex} ক্রেডিট · ${cost}`, extraZero: '+0 ক্রেডিট',
+    extraAria: (name: string) => `${name} প্ল্যানে extra অর্ডার ক্রেডিট`,
+    totalCredit: 'মোট ক্রেডিট', totalPerMonth: 'মোট দাম / মাস',
+    extraNote: (rate: string) => <>ক্রেডিট শেষ হলে <b>একই {rate} rate-এ</b> বাড়ানো যাবে</>,
+    takePlan: 'এই plan নিন',
+    trialTitle: (d: number) => <>ঝুঁকি ছাড়া শুরু করুন — <span>{d} দিন ফ্রি ট্রায়াল</span></>,
+    trialSub: 'কার্ড লাগবে না, সব core feature খোলা থাকবে। পছন্দ হলে যেকোনো plan কিনে ঠিক সেখান থেকেই চালিয়ে যান।',
+    trialCta: 'ফ্রি trial শুরু করুন',
+    neverBlock: <><b>ক্রেডিট শেষ হলেও অর্ডার কখনো আটকাবে না</b> — অর্ডার ঢুকতেই থাকবে, পেমেন্ট করে top-up করলেই চলবে।</>,
+    creditNote: <>ক্রেডিট শেষ হলে আপনার প্ল্যানের <b>একই per-order rate-এ টপ-আপ</b> করলেই হবে — প্ল্যান বদলাতে বাধ্য নন। চাইলে যেকোনো সময় <b>বড় প্ল্যানে আপগ্রেড</b>ও করতে পারেন। প্রতিটা কার্ডের slider টেনেই extra credit-সহ মোট দাম দেখে নিন।</>,
+    waAsk: 'WhatsApp-এ জিজ্ঞেস করুন',
+    trust: (d: number) => <><b>স্বচ্ছ প্রাইসিং — কোনো লুকানো চার্জ নেই।</b> যা দেখছেন, তাই-ই পে করবেন। {d} দিন ফ্রি ট্রায়াল, কার্ড ছাড়াই শুরু, যেকোনো সময় আপগ্রেড বা ক্যান্সেল করা যাবে।</>,
+    incH: 'সব plan-এ যা পাচ্ছেন',
+    incSub: 'প্রতিটি plan-এ সমান feature সুবিধা — পার্থক্য শুধু order credit-এ। এক নজরেই দেখুন কোনটা আপনার কী কাজে লাগবে।',
+    more: 'আরও দেখুন', less: 'কম দেখুন',
+    modH: 'দরকার হলে module যোগ করুন',
+    modSub: 'এগুলো বেস সফটওয়্যারের অংশ নয় — যার যেটা লাগবে, শুধু সেটার জন্যই পে করবেন।',
+    separateModule: 'আলাদা module',
+    bldH: 'নিজের প্যাকেজ নিজে সাজান',
+    bldSub: 'একটা বেস প্ল্যান বেছে নিন, দরকারি module চালু করুন — মোট খরচ সাথে সাথে দেখে নিন।',
+    step1: 'বেস প্ল্যান বেছে নিন', basePlanAria: 'বেস প্ল্যান',
+    pickLine: (price: string, credits: string, extra: boolean) => `${price}/মাস · ${credits} ক্রেডিট${extra ? ' (extra সহ)' : ''}`,
+    step2: 'Module যোগ করুন (ঐচ্ছিক)',
+    usageSuffix: ' + ব্যবহার অনুযায়ী',
+    dec: 'কম করুন', inc: 'বাড়ান', enable: (name: string) => `${name} চালু করুন`,
+    sumPlan: (name: string, credits: string) => `${name} প্ল্যান (${credits} অর্ডার ক্রেডিট)`,
+    sumExtra: (ex: string, rate: string, total: string) => `Extra credit +${ex} (${rate}/অর্ডার · মোট ${total} ক্রেডিট)`,
+    sumUsage: ' + ব্যবহার অনুযায়ী',
+    sumBilling: (months: string, free: string) => `বিলিং: ${months} মাস — ${free} মাস ফ্রি ছাড়`,
+    sumOnce: (months: string) => `একসাথে পেমেন্ট (${months} মাসের জন্য)`,
+    totalEff: 'মোট কার্যকর প্রতি মাসে', totalMonth: 'মোট প্রতি মাসে', effSuffix: ' (কার্যকর)',
+    builderCta: 'এই package দিয়ে free trial শুরু করুন', buyNow: 'এখনই কিনুন',
+    builderNoteAdvance: (months: string, free: string, total: string, d: number) => `${months} মাসের প্যাকেজে ${free} মাস ফ্রি — একসাথে ${total} পেমেন্ট। ট্রায়ালের ${d} দিন বেস প্ল্যান সম্পূর্ণ ফ্রি।`,
+    builderNoteMonthly: (d: number) => `ট্রায়ালের ${d} দিন বেস প্ল্যান সম্পূর্ণ ফ্রি। Module ট্রায়ালেও আলাদা — চালু করলেই শুধু সেটার বিল আসবে।`,
+    closing: (d: number) => <><strong>এখনো ভাবছেন?</strong> আগে নিজের দোকানে {d} দিন ফ্রি ট্রায়ালে চালিয়ে দেখুন — কার্ড লাগবে না, পছন্দ না হলে কিনতে হবে না।</>,
+    none: 'নেই', billingMonthly: 'মাসিক', billingMonths: (months: string) => `${months} মাস`,
+    n12: '১২', n24: '২৪', n1: '১', n2: '২',
+  },
+  en: {
+    trialPill: (d: number) => `${d}-day free trial — no card needed`,
+    heroA: 'The same features', heroB: 'in every plan', heroSub: 'The only difference is order credit.',
+    finderLabel: 'Find a plan by order volume', finderQ: 'How many orders a month?', ordersPerMonth: 'orders / month',
+    bestPlan: 'Best plan for you', perMonth: '/month', perOrder: '/order', credit: 'credits',
+    monthlyOrdersAria: 'Monthly order count',
+    finderOver: (name: string, credits: string, rate: string) => <>After {name}&rsquo;s {credits} credits, the rest runs on top-up — at the same <b>{rate}/order</b> rate.</>,
+    finderUnder: (name: string, left: string) => <>The <b>{name}</b> plan leaves room for <b>{left} more</b> orders. Drag the slider and the card highlights, with that plan set in the builder too.</>,
+    billingAria: 'Billing period', monthly: 'Monthly',
+    months12: '12 months', months24: '24 months', free1: '1 month free', free2: '2 months free',
+    popular: 'Most popular', forYou: 'For you',
+    perDay: (amt: string) => `Just ${amt} a day`,
+    billNote: (total: string, months: string, free: string) => `${total} upfront / ${months} months · ${free} month${free === '1' ? '' : 's'} free`,
+    orderCredit: 'order credits', extraAdd: 'Add extra credit',
+    extraVal: (ex: string, cost: string) => `+${ex} credits · ${cost}`, extraZero: '+0 credits',
+    extraAria: (name: string) => `Extra order credit on the ${name} plan`,
+    totalCredit: 'Total credits', totalPerMonth: 'Total price / month',
+    extraNote: (rate: string) => <>When credit runs out, top up at the <b>same {rate} rate</b></>,
+    takePlan: 'Choose this plan',
+    trialTitle: (d: number) => <>Start risk-free — <span>{d}-day free trial</span></>,
+    trialSub: 'No card needed, every core feature open. If you like it, buy any plan and carry on right where you left off.',
+    trialCta: 'Start free trial',
+    neverBlock: <><b>Orders never stop when credit runs out</b> — orders keep coming in; pay and top up to continue.</>,
+    creditNote: <>When credit runs out, simply <b>top up at your plan&rsquo;s same per-order rate</b> — you are never forced to change plans. You can also <b>upgrade to a bigger plan</b> any time. Drag each card&rsquo;s slider to see the total with extra credit.</>,
+    waAsk: 'Ask on WhatsApp',
+    trust: (d: number) => <><b>Transparent pricing — no hidden charges.</b> What you see is what you pay. {d}-day free trial, start without a card, upgrade or cancel any time.</>,
+    incH: 'What every plan includes',
+    incSub: 'The same features in every plan — the only difference is order credit. See at a glance what each part does for you.',
+    more: 'Show more', less: 'Show less',
+    modH: 'Add modules only if you need them',
+    modSub: 'These are not part of the base software — pay only for the ones you actually need.',
+    separateModule: 'Separate module',
+    bldH: 'Build your own package',
+    bldSub: 'Pick a base plan, switch on the modules you need — see the total instantly.',
+    step1: 'Choose a base plan', basePlanAria: 'Base plan',
+    pickLine: (price: string, credits: string, extra: boolean) => `${price}/month · ${credits} credits${extra ? ' (incl. extra)' : ''}`,
+    step2: 'Add modules (optional)',
+    usageSuffix: ' + by usage',
+    dec: 'Decrease', inc: 'Increase', enable: (name: string) => `Enable ${name}`,
+    sumPlan: (name: string, credits: string) => `${name} plan (${credits} order credits)`,
+    sumExtra: (ex: string, rate: string, total: string) => `Extra credit +${ex} (${rate}/order · ${total} credits total)`,
+    sumUsage: ' + by usage',
+    sumBilling: (months: string, free: string) => `Billing: ${months} months — ${free} month${free === '1' ? '' : 's'} free discount`,
+    sumOnce: (months: string) => `Upfront payment (for ${months} months)`,
+    totalEff: 'Effective total per month', totalMonth: 'Total per month', effSuffix: ' (effective)',
+    builderCta: 'Start free trial with this package', buyNow: 'Buy now',
+    builderNoteAdvance: (months: string, free: string, total: string, d: number) => `${free} month${free === '1' ? '' : 's'} free on the ${months}-month package — ${total} upfront. The base plan is completely free for the ${d}-day trial.`,
+    builderNoteMonthly: (d: number) => `The base plan is completely free for the ${d}-day trial. Modules stay separate during the trial too — you are billed only for what you switch on.`,
+    closing: (d: number) => <><strong>Still thinking?</strong> Run it in your own shop on a {d}-day free trial first — no card needed, and no obligation to buy.</>,
+    none: 'None', billingMonthly: 'Monthly', billingMonths: (months: string) => `${months} months`,
+    n12: '12', n24: '24', n1: '1', n2: '2',
+  },
+} as const;
 const fmt = (n: number) => '৳' + Math.round(n).toLocaleString('en-US');
 const fmtNum = (n: number) => n.toLocaleString('en-US');
 const rateFmt = (n: number) => '৳' + n.toFixed(2);
 
 export function PricingBuilder({ plans, addOns }: { plans: PublicPlan[]; addOns: PublicAddOn[] }) {
+  const { content, locale } = useLanding();
+  const t = STR[locale];
   const PLANS: Plan[] = useMemo(() => {
     const live = [...plans].filter((p) => (p.baseFee ?? p.price ?? 0) > 0).sort((a, b) => a.sortOrder - b.sortOrder);
     if (!live.length) return FALLBACK_PLANS;
@@ -275,10 +417,10 @@ export function PricingBuilder({ plans, addOns }: { plans: PublicPlan[]; addOns:
       };
     });
   }, [plans]);
-  const MODS: Mod[] = useMemo(() => MODULES.map((m) => {
+  const MODS: Mod[] = useMemo(() => MODULES[locale].map((m) => {
     const a = addOns.find((x) => m.match.test(x.name) || m.match.test(x.slug));
     return a && a.price ? { ...m, price: a.interval === 'YEARLY' ? Math.round(a.price / 12) : a.price } : m;
-  }), [addOns]);
+  }), [addOns, locale]);
   const trialDays = Math.max(0, ...plans.map((p) => p.trialDays || 0)) || 14;
 
   const [billingId, setBillingId] = useState<BillingId>('monthly');
@@ -288,12 +430,12 @@ export function PricingBuilder({ plans, addOns }: { plans: PublicPlan[]; addOns:
   const [fromSlider, setFromSlider] = useState(false);
   const [moreOpen, setMoreOpen] = useState(false);
   const [modState, setModState] = useState<Record<string, { on: boolean; qty: number }>>(
-    () => Object.fromEntries(MODULES.map((m) => [m.id, { on: false, qty: 1 }])),
+    () => Object.fromEntries(MODULES.bn.map((m) => [m.id, { on: false, qty: 1 }])),
   );
   const plansRef = useRef<HTMLDivElement>(null);
   const builderRef = useRef<HTMLHeadingElement>(null);
 
-  const b = BILLING[billingId];
+  const b = BILLING[locale][billingId];
   const effMonthly = (t: number) => Math.round((t * b.payMonths) / b.months);
   const periodTotal = (t: number) => t * b.payMonths;
   const perDay = (t: number) => Math.max(1, Math.round(effMonthly(t) / 30));
@@ -316,41 +458,40 @@ export function PricingBuilder({ plans, addOns }: { plans: PublicPlan[]; addOns:
 
   let total = plan.price + extraCost(plan);
   const sumLines: { label: string; amount: string }[] = [
-    { label: `${plan.name} প্ল্যান (${fmtNum(plan.creditsNum)} অর্ডার ক্রেডিট)`, amount: fmt(plan.price) },
+    { label: t.sumPlan(plan.name, fmtNum(plan.creditsNum)), amount: fmt(plan.price) },
   ];
   if (extraOf(plan) > 0) {
-    sumLines.push({ label: `Extra credit +${fmtNum(extraOf(plan))} (${rateFmt(plan.rateNum)}/অর্ডার · মোট ${fmtNum(planCredits(plan))} ক্রেডিট)`, amount: fmt(extraCost(plan)) });
+    sumLines.push({ label: t.sumExtra(fmtNum(extraOf(plan)), rateFmt(plan.rateNum), fmtNum(planCredits(plan))), amount: fmt(extraCost(plan)) });
   }
   for (const m of MODS) {
     const s = modState[m.id];
     if (!s?.on) continue;
     const cost = m.price * s.qty; total += cost;
-    sumLines.push({ label: m.name + (m.qtyLabel ? ` × ${s.qty} ${m.qtyLabel}` : '') + (m.usage ? ' + ব্যবহার অনুযায়ী' : ''), amount: fmt(cost) });
+    sumLines.push({ label: m.name + (m.qtyLabel ? ` × ${s.qty} ${m.qtyLabel}` : '') + (m.usage ? t.sumUsage : ''), amount: fmt(cost) });
   }
   if (b.months > 1) {
-    sumLines.push({ label: `বিলিং: ${b.months === 12 ? '১২' : '২৪'} মাস — ${b.months === 12 ? '১' : '২'} মাস ফ্রি ছাড়`, amount: '−' + fmt(total * (b.months - b.payMonths)) });
-    sumLines.push({ label: `একসাথে পেমেন্ট (${b.months === 12 ? '১২' : '২৪'} মাসের জন্য)`, amount: fmt(periodTotal(total)) });
+    sumLines.push({ label: t.sumBilling(b.months === 12 ? t.n12 : t.n24, b.months === 12 ? t.n1 : t.n2), amount: '−' + fmt(total * (b.months - b.payMonths)) });
+    sumLines.push({ label: t.sumOnce(b.months === 12 ? t.n12 : t.n24), amount: fmt(periodTotal(total)) });
   }
 
   // WhatsApp target + per-placement prefill come from the console
   // Contact settings (managed landing content); unconfigured = hidden.
-  const { content } = useLanding();
   const dock = content.dock;
   const waPricing = buildWhatsAppUrl(dock.whatsapp, dock.whatsappPricingMessage);
   const chosenModules = MODS.filter((m) => modState[m.id]?.on)
     .map((m) => m.name + (m.qtyLabel ? ` × ${modState[m.id].qty}` : ''))
-    .join(', ') || 'নেই';
+    .join(', ') || t.none;
   const waPackage = buildWhatsAppUrl(
     dock.whatsapp,
     fillMessageTemplate(dock.whatsappPackageMessage, {
       plan: plan.name,
       modules: chosenModules,
       total: fmt(effMonthly(total)),
-      billing: b.months === 1 ? 'মাসিক' : `${b.months === 12 ? '১২' : '২৪'} মাস`,
+      billing: b.months === 1 ? t.billingMonthly : t.billingMonths(b.months === 12 ? t.n12 : t.n24),
     }),
   );
 
-  const featCard = (g: (typeof GROUPS)[number]) => (
+  const featCard = (g: (typeof GROUPS)['bn'][number]) => (
     <article className="feat" key={g.label}>
       <span className="watermark" aria-hidden="true" dangerouslySetInnerHTML={{ __html: ICONS[g.icon] }} />
       <div className="feat-top">
@@ -363,46 +504,46 @@ export function PricingBuilder({ plans, addOns }: { plans: PublicPlan[]; addOns:
   );
 
   return (
-    <div className="prx">
+    <div className="prx" lang={locale}>
       <style>{CSS}</style>
       <div className="wrap">
         <Reveal><header className="hero">
-          <span className="trial-pill"><span className="dot" />{trialDays} দিন ফ্রি ট্রায়াল — কার্ড লাগবে না</span>
-          <h1>প্রতিটি plan-এ<br /><em>সমান feature সুবিধা</em></h1>
-          <p className="sub">পার্থক্য শুধু order credit-এ।</p>
+          <span className="trial-pill"><span className="dot" />{t.trialPill(trialDays)}</span>
+          <h1>{t.heroA}<br /><em>{t.heroB}</em></h1>
+          <p className="sub">{t.heroSub}</p>
         </header></Reveal>
 
-        <Reveal delay={staggerDelayMs(1)}><div className="finder" aria-label="অর্ডার অনুযায়ী প্ল্যান খুঁজুন">
+        <Reveal delay={staggerDelayMs(1)}><div className="finder" aria-label={t.finderLabel}>
           <div className="finder-top">
             <div>
-              <div className="finder-label">মাসে আপনার অর্ডার কত?</div>
-              <div className="finder-value num">{fmtNum(volume)} <small>অর্ডার / মাস</small></div>
+              <div className="finder-label">{t.finderQ}</div>
+              <div className="finder-value num">{fmtNum(volume)} <small>{t.ordersPerMonth}</small></div>
             </div>
             <div className="finder-rec" aria-live="polite">
-              <div className="rlabel">আপনার জন্য সেরা প্ল্যান</div>
+              <div className="rlabel">{t.bestPlan}</div>
               <div className="rplan">{rec.name}</div>
-              <div className="rrate num"><b>{fmt(effMonthly(rec.price))}</b>/মাস · <b>{rateFmt(rec.rateNum)}</b>/অর্ডার · <b>{fmtNum(rec.creditsNum)}</b> ক্রেডিট</div>
+              <div className="rrate num"><b>{fmt(effMonthly(rec.price))}</b>{t.perMonth} · <b>{rateFmt(rec.rateNum)}</b>{t.perOrder} · <b>{fmtNum(rec.creditsNum)}</b> {t.credit}</div>
             </div>
           </div>
           <div className="slider-wrap">
             <input type="range" className="vol" min={100} max={8000} step={50} value={volume}
-              aria-label="মাসিক অর্ডার সংখ্যা"
+              aria-label={t.monthlyOrdersAria}
               style={{ '--fill': `${((volume - 100) / 7900) * 100}%` } as React.CSSProperties}
               onChange={(e) => onVolume(+e.target.value)} />
             <div className="slider-scale num"><span>100</span><span>2,000</span><span>4,000</span><span>6,000</span><span>8,000+</span></div>
           </div>
           <p className="finder-note">
             {volume > rec.creditsNum
-              ? <><b>{rec.name}</b>-এর {fmtNum(rec.creditsNum)} ক্রেডিটের পর বাকি অর্ডার টপ-আপে চলবে — <b>{rateFmt(rec.rateNum)}/অর্ডার</b> রেটেই।</>
-              : <><b>{rec.name}</b> প্ল্যানে আরও <b>{fmtNum(rec.creditsNum - volume)}টা</b> অর্ডারের জায়গা থাকবে। স্লাইডার টানলেই কার্ডে highlight হবে, builder-এও ওই প্ল্যান বসে যাবে।</>}
+              ? t.finderOver(rec.name, fmtNum(rec.creditsNum), rateFmt(rec.rateNum))
+              : t.finderUnder(rec.name, fmtNum(rec.creditsNum - volume))}
           </p>
         </div></Reveal>
 
         <Reveal delay={staggerDelayMs(1)}><div className="billing-wrap">
-          <div className="billing-toggle" role="radiogroup" aria-label="বিলিং মেয়াদ">
-            <button type="button" role="radio" aria-checked={billingId === 'monthly'} onClick={() => setBillingId('monthly')}>মাসিক</button>
-            <button type="button" role="radio" aria-checked={billingId === 'y12'} aria-label="১২ মাস — ১ মাস ফ্রি" onClick={() => setBillingId('y12')}>১২ মাস<span className="free-badge" aria-hidden="true">১ মাস ফ্রি</span></button>
-            <button type="button" role="radio" aria-checked={billingId === 'y24'} aria-label="২৪ মাস — ২ মাস ফ্রি" onClick={() => setBillingId('y24')}>২৪ মাস<span className="free-badge best" aria-hidden="true">২ মাস ফ্রি</span></button>
+          <div className="billing-toggle" role="radiogroup" aria-label={t.billingAria}>
+            <button type="button" role="radio" aria-checked={billingId === 'monthly'} onClick={() => setBillingId('monthly')}>{t.monthly}</button>
+            <button type="button" role="radio" aria-checked={billingId === 'y12'} aria-label={`${t.months12} — ${t.free1}`} onClick={() => setBillingId('y12')}>{t.months12}<span className="free-badge" aria-hidden="true">{t.free1}</span></button>
+            <button type="button" role="radio" aria-checked={billingId === 'y24'} aria-label={`${t.months24} — ${t.free2}`} onClick={() => setBillingId('y24')}>{t.months24}<span className="free-badge best" aria-hidden="true">{t.free2}</span></button>
           </div>
           <p className="billing-hint" dangerouslySetInnerHTML={{ __html: b.hint }} />
         </div>
@@ -415,26 +556,26 @@ export function PricingBuilder({ plans, addOns }: { plans: PublicPlan[]; addOns:
                 className={`plan${p.popular ? ' popular' : ''}${fromSlider && planId === p.id ? ' recommended' : ''}`}
                 onClick={() => pickPlan(p.id)}>
                 <div className="pname"><span>{p.name}</span>
-                  {p.popular ? <span className="pop-tag">সবচেয়ে জনপ্রিয়</span> : <span className="rec-tag">আপনার জন্য</span>}
+                  {p.popular ? <span className="pop-tag">{t.popular}</span> : <span className="rec-tag">{t.forYou}</span>}
                 </div>
-                <div className="price"><span className="amt num">{fmt(effMonthly(planTotal(p)))}</span><span className="per">/মাস</span></div>
-                <div className="per-day num">দিনে মাত্র {fmt(perDay(planTotal(p)))}</div>
-                <div className="bill-note num">{b.months === 1 ? '' : `${fmt(periodTotal(planTotal(p)))} একসাথে / ${b.months === 12 ? '১২' : '২৪'} মাস · ${b.months === 12 ? '১' : '২'} মাস ফ্রি`}</div>
-                <div className="meta num"><b>{fmtNum(p.creditsNum)}</b> অর্ডার ক্রেডিট<span className="sep">·</span><b>{rateFmt(p.rateNum)}</b>/অর্ডার</div>
+                <div className="price"><span className="amt num">{fmt(effMonthly(planTotal(p)))}</span><span className="per">{t.perMonth}</span></div>
+                <div className="per-day num">{t.perDay(fmt(perDay(planTotal(p))))}</div>
+                <div className="bill-note num">{b.months === 1 ? '' : t.billNote(fmt(periodTotal(planTotal(p))), b.months === 12 ? t.n12 : t.n24, b.months === 12 ? t.n1 : t.n2)}</div>
+                <div className="meta num"><b>{fmtNum(p.creditsNum)}</b> {t.orderCredit}<span className="sep">·</span><b>{rateFmt(p.rateNum)}</b>{t.perOrder}</div>
                 <div className="extra">
-                  <div className="extra-head"><span className="elabel">Extra credit যোগ করুন</span>
-                    <span className={`eval num${ex === 0 ? ' zero' : ''}`}>{ex > 0 ? `+${fmtNum(ex)} ক্রেডিট · ${fmt(extraCost(p))}` : '+0 ক্রেডিট'}</span></div>
+                  <div className="extra-head"><span className="elabel">{t.extraAdd}</span>
+                    <span className={`eval num${ex === 0 ? ' zero' : ''}`}>{ex > 0 ? t.extraVal(fmtNum(ex), fmt(extraCost(p))) : t.extraZero}</span></div>
                   <input type="range" className="mini" min={0} max={p.extraMax} step={p.extraStep} value={ex}
-                    aria-label={`${p.name} প্ল্যানে extra অর্ডার ক্রেডিট`}
+                    aria-label={t.extraAria(p.name)}
                     style={{ '--fill': `${p.extraMax ? (ex / p.extraMax) * 100 : 0}%` } as React.CSSProperties}
                     onChange={(e) => setExtras((s) => ({ ...s, [p.id]: +e.target.value }))} />
                   <div className="extra-live">
-                    <div><span>মোট ক্রেডিট</span><b className={`num${ex > 0 ? ' hl' : ''}`}>{fmtNum(planCredits(p))}</b></div>
-                    <div><span>মোট দাম / মাস</span><b className={`num${ex > 0 ? ' hl' : ''}`}>{fmt(effMonthly(planTotal(p)))}</b></div>
+                    <div><span>{t.totalCredit}</span><b className={`num${ex > 0 ? ' hl' : ''}`}>{fmtNum(planCredits(p))}</b></div>
+                    <div><span>{t.totalPerMonth}</span><b className={`num${ex > 0 ? ' hl' : ''}`}>{fmt(effMonthly(planTotal(p)))}</b></div>
                   </div>
-                  <p className="extra-note">ক্রেডিট শেষ হলে <b>একই {rateFmt(p.rateNum)} rate-এ</b> বাড়ানো যাবে</p>
+                  <p className="extra-note">{t.extraNote(rateFmt(p.rateNum))}</p>
                 </div>
-                <button className="cta" type="button" onClick={(e) => { e.stopPropagation(); pickPlan(p.id, true); }}>এই plan নিন</button>
+                <button className="cta" type="button" onClick={(e) => { e.stopPropagation(); pickPlan(p.id, true); }}>{t.takePlan}</button>
               </article>
             );
           })}
@@ -442,37 +583,37 @@ export function PricingBuilder({ plans, addOns }: { plans: PublicPlan[]; addOns:
 
         <Reveal><div className="trial-banner">
           <div className="trial-banner-text">
-            <div className="tb-title">ঝুঁকি ছাড়া শুরু করুন — <span>{trialDays} দিন ফ্রি ট্রায়াল</span></div>
-            <p className="tb-sub">কার্ড লাগবে না, সব core feature খোলা থাকবে। পছন্দ হলে যেকোনো plan কিনে ঠিক সেখান থেকেই চালিয়ে যান।</p>
+            <div className="tb-title">{t.trialTitle(trialDays)}</div>
+            <p className="tb-sub">{t.trialSub}</p>
           </div>
-          <Link href="/signup" className="trial-banner-btn" style={{ textDecoration: 'none', display: 'inline-flex', alignItems: 'center' }}>ফ্রি trial শুরু করুন</Link>
+          <Link href="/signup" className="trial-banner-btn" style={{ textDecoration: 'none', display: 'inline-flex', alignItems: 'center' }}>{t.trialCta}</Link>
         </div>
 
-        <div className="never-block"><b>ক্রেডিট শেষ হলেও অর্ডার কখনো আটকাবে না</b> — অর্ডার ঢুকতেই থাকবে, পেমেন্ট করে top-up করলেই চলবে।</div>
+        <div className="never-block">{t.neverBlock}</div>
 
-        <p className="credit-note">ক্রেডিট শেষ হলে আপনার প্ল্যানের <b>একই per-order rate-এ টপ-আপ</b> করলেই হবে — প্ল্যান বদলাতে বাধ্য নন। চাইলে যেকোনো সময় <b>বড় প্ল্যানে আপগ্রেড</b>ও করতে পারেন। প্রতিটা কার্ডের slider টেনেই extra credit-সহ মোট দাম দেখে নিন।</p>
+        <p className="credit-note">{t.creditNote}</p>
 
         {waPricing && (
         <div className="wa-row">
           <a className="wa-btn" href={waPricing} target="_blank" rel="noopener">
             <span className="wa-ico" aria-hidden="true"><WhatsAppIcon size={20} /></span>
-            WhatsApp-এ জিজ্ঞেস করুন</a>
+            {t.waAsk}</a>
         </div>
         )}
 
-        <p className="trust-line"><b>স্বচ্ছ প্রাইসিং — কোনো লুকানো চার্জ নেই।</b> যা দেখছেন, তাই-ই পে করবেন। {trialDays} দিন ফ্রি ট্রায়াল, কার্ড ছাড়াই শুরু, যেকোনো সময় আপগ্রেড বা ক্যান্সেল করা যাবে।</p></Reveal>
+        <p className="trust-line">{t.trust(trialDays)}</p></Reveal>
 
         <Reveal><section aria-labelledby="inc-h">
           <div className="sec-head">
             <div className="rule" aria-hidden="true" />
-            <h2 id="inc-h">সব plan-এ যা পাচ্ছেন</h2>
-            <p>প্রতিটি plan-এ সমান feature সুবিধা — পার্থক্য শুধু order credit-এ। এক নজরেই দেখুন কোনটা আপনার কী কাজে লাগবে।</p>
+            <h2 id="inc-h">{t.incH}</h2>
+            <p>{t.incSub}</p>
           </div>
-          <div className="groups">{GROUPS.slice(0, 4).map(featCard)}</div>
-          <div className="groups more" hidden={!moreOpen}>{GROUPS.slice(4).map(featCard)}</div>
+          <div className="groups">{GROUPS[locale].slice(0, 4).map(featCard)}</div>
+          <div className="groups more" hidden={!moreOpen}>{GROUPS[locale].slice(4).map(featCard)}</div>
           <div className="more-wrap">
             <button type="button" className="more-btn" aria-expanded={moreOpen} onClick={() => setMoreOpen((o) => !o)}>
-              <span>{moreOpen ? 'কম দেখুন' : 'আরও দেখুন'}</span>
+              <span>{moreOpen ? t.less : t.more}</span>
               <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d="m5 9 7 7 7-7" /></svg>
             </button>
           </div>
@@ -481,13 +622,13 @@ export function PricingBuilder({ plans, addOns }: { plans: PublicPlan[]; addOns:
         <Reveal><section aria-labelledby="mod-h">
           <div className="sec-head">
             <div className="rule" aria-hidden="true" />
-            <h2 id="mod-h">দরকার হলে module যোগ করুন</h2>
-            <p>এগুলো বেস সফটওয়্যারের অংশ নয় — যার যেটা লাগবে, শুধু সেটার জন্যই পে করবেন।</p>
+            <h2 id="mod-h">{t.modH}</h2>
+            <p>{t.modSub}</p>
           </div>
           <div className="mods">
             {MODS.map((m) => (
               <article className="mod" key={m.id}>
-                <div className="top"><h3>{m.name}</h3><span className="mod-badge">আলাদা module</span></div>
+                <div className="top"><h3>{m.name}</h3><span className="mod-badge">{t.separateModule}</span></div>
                 <p className="desc">{m.desc}</p>
                 <div className="mprice"><span className="amt num">{fmt(m.price)}</span><span className="per">{m.per}</span></div>
                 {m.usage && <div className="usage">+ {m.usage}</div>}
@@ -499,23 +640,23 @@ export function PricingBuilder({ plans, addOns }: { plans: PublicPlan[]; addOns:
         <Reveal><section aria-labelledby="bld-h">
           <div className="sec-head">
             <div className="rule" aria-hidden="true" />
-            <h2 id="bld-h" ref={builderRef}>নিজের প্যাকেজ নিজে সাজান</h2>
-            <p>একটা বেস প্ল্যান বেছে নিন, দরকারি module চালু করুন — মোট খরচ সাথে সাথে দেখে নিন।</p>
+            <h2 id="bld-h" ref={builderRef}>{t.bldH}</h2>
+            <p>{t.bldSub}</p>
           </div>
           <div className="builder">
-            <h3 className="blabel"><span className="step">১</span>বেস প্ল্যান বেছে নিন</h3>
-            <div className="plan-pick" role="radiogroup" aria-label="বেস প্ল্যান">
+            <h3 className="blabel"><span className="step">{t.n1}</span>{t.step1}</h3>
+            <div className="plan-pick" role="radiogroup" aria-label={t.basePlanAria}>
               {PLANS.map((p) => (
                 <button key={p.id} type="button" className="pick" role="radio" aria-checked={planId === p.id} onClick={() => pickPlan(p.id)}>
                   <span className="pn">{p.name}</span>
                   <span className="pp num">{extraOf(p) > 0
-                    ? `${fmt(effMonthly(planTotal(p)))}/মাস · ${fmtNum(planCredits(p))} ক্রেডিট (extra সহ)`
-                    : `${fmt(effMonthly(p.price))}/মাস · ${fmtNum(p.creditsNum)} ক্রেডিট`}</span>
+                    ? t.pickLine(fmt(effMonthly(planTotal(p))), fmtNum(planCredits(p)), true)
+                    : t.pickLine(fmt(effMonthly(p.price)), fmtNum(p.creditsNum), false)}</span>
                 </button>
               ))}
             </div>
 
-            <h3 className="blabel" style={{ marginTop: 24 }}><span className="step">২</span>Module যোগ করুন (ঐচ্ছিক)</h3>
+            <h3 className="blabel" style={{ marginTop: 24 }}><span className="step">{t.n2}</span>{t.step2}</h3>
             <div className="mod-rows">
               {MODS.map((m) => {
                 const s = modState[m.id];
@@ -523,18 +664,18 @@ export function PricingBuilder({ plans, addOns }: { plans: PublicPlan[]; addOns:
                   <div className="mrow" key={m.id}>
                     <div className="info">
                       <div className="mn">{m.name}</div>
-                      <div className="mp num">{fmt(m.price)}/{m.unit}{m.usage ? ' + ব্যবহার অনুযায়ী' : ''}</div>
+                      <div className="mp num">{fmt(m.price)}/{m.unit}{m.usage ? t.usageSuffix : ''}</div>
                     </div>
                     {m.qtyLabel && (
                       <span className="qty" hidden={!s.on}>
                         <span className="qlabel">{m.qtyLabel}</span>
-                        <button type="button" aria-label="কম করুন" onClick={() => setModState((st) => ({ ...st, [m.id]: { ...st[m.id], qty: Math.max(1, st[m.id].qty - 1) } }))}>−</button>
+                        <button type="button" aria-label={t.dec} onClick={() => setModState((st) => ({ ...st, [m.id]: { ...st[m.id], qty: Math.max(1, st[m.id].qty - 1) } }))}>−</button>
                         <span className="qv num">{s.qty}</span>
-                        <button type="button" aria-label="বাড়ান" onClick={() => setModState((st) => ({ ...st, [m.id]: { ...st[m.id], qty: Math.min(10, st[m.id].qty + 1) } }))}>+</button>
+                        <button type="button" aria-label={t.inc} onClick={() => setModState((st) => ({ ...st, [m.id]: { ...st[m.id], qty: Math.min(10, st[m.id].qty + 1) } }))}>+</button>
                       </span>
                     )}
                     <label className="switch">
-                      <input type="checkbox" checked={s.on} aria-label={`${m.name} চালু করুন`}
+                      <input type="checkbox" checked={s.on} aria-label={t.enable(m.name)}
                         onChange={(e) => setModState((st) => ({ ...st, [m.id]: { ...st[m.id], on: e.target.checked } }))} />
                     </label>
                   </div>
@@ -547,28 +688,28 @@ export function PricingBuilder({ plans, addOns }: { plans: PublicPlan[]; addOns:
                 <div className="sum-line" key={l.label}><span>{l.label}</span><span className="num">{l.amount}</span></div>
               ))}</div>
               <div className="sum-total">
-                <span className="tl">{b.months > 1 ? 'মোট কার্যকর প্রতি মাসে' : 'মোট প্রতি মাসে'}</span>
-                <span className="tv num">{fmt(effMonthly(total))} <small>/মাস{b.months > 1 ? ' (কার্যকর)' : ''}</small></span>
+                <span className="tl">{b.months > 1 ? t.totalEff : t.totalMonth}</span>
+                <span className="tv num">{fmt(effMonthly(total))} <small>{t.perMonth}{b.months > 1 ? t.effSuffix : ''}</small></span>
               </div>
             </div>
-            <Link href="/signup" className="builder-cta">এই package দিয়ে free trial শুরু করুন</Link>
+            <Link href="/signup" className="builder-cta">{t.builderCta}</Link>
             <div className="builder-links">
-              <Link href="/signup">এখনই কিনুন</Link>
+              <Link href="/signup">{t.buyNow}</Link>
               {waPackage && (<>
               <span className="bl-sep" aria-hidden="true">·</span>
-              <a className="wa-link" href={waPackage} target="_blank" rel="noopener"><span className="wa-ico wa-ico-sm" aria-hidden="true"><WhatsAppIcon size={14} /></span>WhatsApp-এ জিজ্ঞেস করুন</a>
+              <a className="wa-link" href={waPackage} target="_blank" rel="noopener"><span className="wa-ico wa-ico-sm" aria-hidden="true"><WhatsAppIcon size={14} /></span>{t.waAsk}</a>
               </>)}
             </div>
             <p className="builder-note">{b.months > 1
-              ? `${b.months === 12 ? '১২' : '২৪'} মাসের প্যাকেজে ${b.months === 12 ? '১' : '২'} মাস ফ্রি — একসাথে ${fmt(periodTotal(total))} পেমেন্ট। ট্রায়ালের ${trialDays} দিন বেস প্ল্যান সম্পূর্ণ ফ্রি।`
-              : `ট্রায়ালের ${trialDays} দিন বেস প্ল্যান সম্পূর্ণ ফ্রি। Module ট্রায়ালেও আলাদা — চালু করলেই শুধু সেটার বিল আসবে।`}</p>
+              ? t.builderNoteAdvance(b.months === 12 ? t.n12 : t.n24, b.months === 12 ? t.n1 : t.n2, fmt(periodTotal(total)), trialDays)
+              : t.builderNoteMonthly(trialDays)}</p>
           </div>
         </section></Reveal>
 
         <Reveal><section aria-labelledby="trial-h">
           <div className="trial-closing">
-            <p id="trial-h"><strong>এখনো ভাবছেন?</strong> আগে নিজের দোকানে {trialDays} দিন ফ্রি ট্রায়ালে চালিয়ে দেখুন — কার্ড লাগবে না, পছন্দ না হলে কিনতে হবে না।</p>
-            <Link href="/signup" className="trial-closing-btn" style={{ textDecoration: 'none', display: 'inline-block' }}>ফ্রি trial শুরু করুন</Link>
+            <p id="trial-h">{t.closing(trialDays)}</p>
+            <Link href="/signup" className="trial-closing-btn" style={{ textDecoration: 'none', display: 'inline-block' }}>{t.trialCta}</Link>
           </div>
         </section></Reveal>
       </div>

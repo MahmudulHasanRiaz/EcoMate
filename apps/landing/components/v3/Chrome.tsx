@@ -11,6 +11,7 @@
  */
 import React, { useEffect, useRef, useState } from 'react';
 import Link from 'next/link';
+import { useRouter } from 'next/navigation';
 import { Menu, Moon, Sun } from 'lucide-react';
 import { useLanding } from '@/components/shell/useLanding';
 import { BrandWordmark, EcoMateMark } from '@/components/brand-mark';
@@ -24,13 +25,83 @@ import {
   WhatsAppIcon,
 } from './BrandIcons';
 
+/** Pricing is its own page (/pricing): managed nav rows may still
+ * carry the old '#pricing' anchor — remap it so the menu always
+ * opens the pricing page (prefetched via next/link). */
+function pricingHref(href: string): string {
+  return href === '#pricing' || href === '/#pricing' ? '/pricing' : href;
+}
+function isPricingHref(href: string): boolean {
+  return pricingHref(href) === '/pricing';
+}
+/** Internal page links prefetch (next section/page ready before the
+ * click); in-page anchors stay plain <a>. */
+function NavAnchor({
+  href,
+  className,
+  onClick,
+  children,
+}: {
+  href: string;
+  className?: string;
+  onClick?: () => void;
+  children: React.ReactNode;
+}) {
+  const target = pricingHref(href);
+  if (target.startsWith('/')) {
+    return (
+      <Link href={target} prefetch className={className} onClick={onClick}>
+        {children}
+      </Link>
+    );
+  }
+  return (
+    <a href={target} className={className} onClick={onClick}>
+      {children}
+    </a>
+  );
+}
+
+/** Idle-preload the pages a visitor is most likely to open next
+ * (pricing first), from every landing page that carries the chrome,
+ * so the click lands on an already-streamed page. */
+function usePreloadNextPages() {
+  const router = useRouter();
+  useEffect(() => {
+    let cancelled = false;
+    const preload = () => {
+      if (cancelled) return;
+      router.prefetch('/pricing');
+      router.prefetch('/signup');
+      router.prefetch('/documentation');
+    };
+    const ric = (
+      window as Window & {
+        requestIdleCallback?: (cb: () => void, opts?: { timeout: number }) => number;
+        cancelIdleCallback?: (id: number) => void;
+      }
+    ).requestIdleCallback;
+    if (ric) {
+      const id = ric(preload, { timeout: 3000 });
+      return () => {
+        cancelled = true;
+        window.cancelIdleCallback?.(id);
+      };
+    }
+    const id = window.setTimeout(preload, 1500);
+    return () => {
+      cancelled = true;
+      window.clearTimeout(id);
+    };
+  }, [router]);
+}
+
 export function MkHeader({
   drawerOpen: controlledOpen,
   onDrawerChange,
-  // R-PRICING-NAV: when the platform has no public plans the pricing
-  // section hides itself (MkPricing returns null), so the #pricing nav
-  // link would point at a missing anchor. LandingV3 passes
-  // plans.length > 0; standalone pages omit it and keep the link.
+  // R-PRICING-NAV: pricing is a standalone page (/pricing) and the
+  // menu always carries it. LandingV3 passes plans.length > 0; with
+  // no public plans the link drops instead of opening an empty page.
   hasPricing = true,
 }: {
   // Controlled by LandingV3 so the dock can hide with the drawer; standalone
@@ -39,15 +110,18 @@ export function MkHeader({
   onDrawerChange?: (open: boolean) => void;
   hasPricing?: boolean;
 }) {
+  usePreloadNextPages();
   const [internalOpen, setInternalOpen] = useState(false);
   const drawerOpen = controlledOpen ?? internalOpen;
   const setDrawerOpen = onDrawerChange ?? setInternalOpen;
   const { content, locale, branding, toggleLocale, toggleTheme, theme } = useLanding();
   const header = content.header;
   const dock = content.dock;
-  const nav = hasPricing
-    ? header.nav
-    : header.nav.filter((item) => item.href !== '#pricing');
+  const nav = !hasPricing
+    ? header.nav.filter((item) => !isPricingHref(item.href))
+    : header.nav.some((item) => isPricingHref(item.href))
+      ? header.nav
+      : [...header.nav, { label: locale === 'bn' ? 'প্রাইসিং' : 'Pricing', href: '/pricing' }];
   const logoUrl = branding?.logoUrl.trim() ?? '';
   const brandName = branding?.siteName.trim() || 'EcoMate';
   const panelRef = useRef<HTMLDivElement>(null);
@@ -120,9 +194,9 @@ export function MkHeader({
           </a>
           <nav className="mk-nav-links" aria-label="Primary">
             {nav.map((item) => (
-              <a key={`${item.label}-${item.href}`} href={item.href}>
+              <NavAnchor key={`${item.label}-${item.href}`} href={item.href}>
                 {item.label}
-              </a>
+              </NavAnchor>
             ))}
           </nav>
           <div className="mk-nav-right">
@@ -221,9 +295,9 @@ export function MkHeader({
         </div>
         <nav aria-label="Mobile">
           {nav.map((item) => (
-            <a key={`${item.label}-${item.href}`} href={item.href} onClick={close} className="mk-drawer-link">
+            <NavAnchor key={`${item.label}-${item.href}`} href={item.href} onClick={close} className="mk-drawer-link">
               {item.label}
-            </a>
+            </NavAnchor>
           ))}
           {/* SaaS: returning owners need a sign-in path on mobile too. */}
           <Link href="/sign-in" onClick={close} className="mk-drawer-link">
@@ -289,10 +363,11 @@ export function MkHeader({
 export function MkFooter({ hasPricing = true }: { hasPricing?: boolean } = {}) {
   const { content } = useLanding();
   const footer = content.footer;
-  // Same R-PRICING-NAV rule as the header: no plans, no dead #pricing link.
+  // Same R-PRICING-NAV rule as the header: pricing opens /pricing;
+  // no plans, no pricing link.
   const platform = hasPricing
     ? footer.capabilities
-    : footer.capabilities.filter((item) => item.href !== '#pricing');
+    : footer.capabilities.filter((item) => !isPricingHref(item.href));
 
   return (
     <footer className="mk-footer">
@@ -310,9 +385,9 @@ export function MkFooter({ hasPricing = true }: { hasPricing?: boolean } = {}) {
           <div>
             <b>{footer.linksTitle}</b>
             {platform.map((item) => (
-              <a key={`${item.label}-${item.href}`} href={item.href}>
+              <NavAnchor key={`${item.label}-${item.href}`} href={item.href}>
                 {item.label}
-              </a>
+              </NavAnchor>
             ))}
           </div>
           <div>

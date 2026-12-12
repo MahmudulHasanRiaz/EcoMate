@@ -20,8 +20,16 @@
  * grid and card geometry, zero layout shift) until the data lands. The
  * fetch functions never throw, so the promises never reject and no
  * error boundary is needed for these islands.
+ *
+ * Preload (2026-12-12): below-the-fold sections are code-split with
+ * next/dynamic (SSR kept, so content/SEO/design are unchanged) and
+ * their chunks are preloaded on idle right after first paint, so by
+ * the time the visitor scrolls the next section is already here.
+ * The header nav also prefetches /pricing (next/link).
  */
 import React, { Suspense, use, useEffect, useState } from 'react';
+import dynamic from 'next/dynamic';
+import { useRouter } from 'next/navigation';
 import { useLanding } from '@/components/shell/useLanding';
 import { Reveal } from '@/components/motion/Reveal';
 import type { PublicClientReview } from '@/lib/client-reviews';
@@ -29,26 +37,77 @@ import { staggerDelayMs } from '@/lib/motion';
 import type { PublicPlan } from '@/lib/plans';
 import { MkDock, MkFooter, MkHeader } from './Chrome';
 import { MkHero } from './Hero';
-import {
-  MkAdDefense,
-  MkFragmented,
-  MkLogistics,
-  MkPacking,
-  MkRevenue,
-  MkStores,
-} from './Ops';
-import {
-  MkFinance,
-  MkGettingStarted,
-  MkInfra,
-  MkOmnichannel,
-  MkTeam,
-} from './Growth';
-import { MkPricing } from './Pricing';
-import { MkFaq, MkLeadForm } from './Closing';
-import { MkTextReviews } from './TextReviews';
-import { MkVideoReviews } from './VideoReviews';
 import { PricingSkeleton, ReviewsSkeleton } from './SectionSkeletons';
+
+// Below-the-fold sections: split into their own chunks (SSR on) and
+// preloaded on idle below, so the hero paints without carrying the
+// whole page's JS, and scrolling never waits on a section chunk.
+const loadOps = () => import('./Ops');
+const loadGrowth = () => import('./Growth');
+const loadPricing = () => import('./Pricing');
+const loadClosing = () => import('./Closing');
+const loadTextReviews = () => import('./TextReviews');
+const loadVideoReviews = () => import('./VideoReviews');
+const MkFragmented = dynamic(() => loadOps().then((m) => m.MkFragmented));
+const MkPacking = dynamic(() => loadOps().then((m) => m.MkPacking));
+const MkRevenue = dynamic(() => loadOps().then((m) => m.MkRevenue));
+const MkLogistics = dynamic(() => loadOps().then((m) => m.MkLogistics));
+const MkAdDefense = dynamic(() => loadOps().then((m) => m.MkAdDefense));
+const MkStores = dynamic(() => loadOps().then((m) => m.MkStores));
+const MkOmnichannel = dynamic(() => loadGrowth().then((m) => m.MkOmnichannel));
+const MkFinance = dynamic(() => loadGrowth().then((m) => m.MkFinance));
+const MkTeam = dynamic(() => loadGrowth().then((m) => m.MkTeam));
+const MkInfra = dynamic(() => loadGrowth().then((m) => m.MkInfra));
+const MkGettingStarted = dynamic(() => loadGrowth().then((m) => m.MkGettingStarted));
+const MkPricing = dynamic(() => loadPricing().then((m) => m.MkPricing), {
+  loading: () => <PricingSkeleton />,
+});
+const MkFaq = dynamic(() => loadClosing().then((m) => m.MkFaq));
+const MkLeadForm = dynamic(() => loadClosing().then((m) => m.MkLeadForm));
+const MkTextReviews = dynamic(() =>
+  loadTextReviews().then((m) => m.MkTextReviews),
+);
+const MkVideoReviews = dynamic(() =>
+  loadVideoReviews().then((m) => m.MkVideoReviews),
+);
+
+/** Preload every below-fold section chunk + the pricing/signup
+ * routes once the browser is idle after first paint. */
+function usePreloadNextSections() {
+  const router = useRouter();
+  useEffect(() => {
+    let cancelled = false;
+    const preload = () => {
+      if (cancelled) return;
+      void loadOps();
+      void loadGrowth();
+      void loadPricing();
+      void loadClosing();
+      void loadTextReviews();
+      void loadVideoReviews();
+      router.prefetch('/pricing');
+      router.prefetch('/signup');
+    };
+    const ric = (
+      window as Window & {
+        requestIdleCallback?: (cb: () => void, opts?: { timeout: number }) => number;
+        cancelIdleCallback?: (id: number) => void;
+      }
+    ).requestIdleCallback;
+    if (ric) {
+      const id = ric(preload, { timeout: 2500 });
+      return () => {
+        cancelled = true;
+        window.cancelIdleCallback?.(id);
+      };
+    }
+    const id = window.setTimeout(preload, 1200);
+    return () => {
+      cancelled = true;
+      window.clearTimeout(id);
+    };
+  }, [router]);
+}
 
 /**
  * Pricing island: resolves the plans promise behind Suspense. Reports
@@ -137,6 +196,7 @@ export function LandingV3({
   caseStudySlugs: Promise<Record<string, string>>;
 }) {
   const { locale, content } = useLanding();
+  usePreloadNextSections();
   // Mobile nav drawer state lives here so the dock can hide while it is open.
   const [drawerOpen, setDrawerOpen] = useState(false);
   // R-PRICING-NAV, extended: the #pricing nav/footer link drops when
