@@ -3,11 +3,11 @@ import { PlatformPrismaService } from '../prisma/prisma.service';
 import { resolveVersionPricing } from '../pricing/pricing-document';
 import { decimalToNumber } from './plan-price';
 
-@Controller('public/plans')
+@Controller('public')
 export class PublicPlansController {
   constructor(private readonly prisma: PlatformPrismaService) {}
 
-  @Get()
+  @Get('plans')
   async list() {
     const plans = await this.prisma.plan.findMany({
       where: { isActive: true, isPublic: true },
@@ -56,5 +56,20 @@ export class PublicPlansController {
         })),
       };
     });
+  }
+/** Public add-on catalogue (console-configured prices/periods) for the
+   * pricing page module cards + builder. Private add-ons never appear. */
+  @Get('add-ons')
+  async addOns() {
+    const addOns = await this.prisma.addOn.findMany({
+      where: { isActive: true, isPublic: true },
+      orderBy: [{ sortOrder: 'asc' }, { createdAt: 'asc' }],
+    });
+    return addOns.map((a) => ({
+      id: a.id, slug: a.slug, name: a.name, description: a.description,
+      price: decimalToNumber(a.price), currency: a.currency,
+      interval: a.interval, intervalDays: (a as {intervalDays?:number|null}).intervalDays ?? null,
+      features: a.features, sortOrder: a.sortOrder,
+    }));
   }
 }

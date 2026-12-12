@@ -91,7 +91,7 @@ export function MkPricing({ plans }: { plans: PublicPlan[] }) {
                 </ul>
               </details>
               <Link
-                href="/signup"
+                href="/pricing"
                 className={`mk-btn${isHighlighted ? ' mk-btn-primary' : ''} mk-btn-block`}
                 style={{ marginTop: 12 }}
               >

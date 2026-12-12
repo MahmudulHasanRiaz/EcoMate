@@ -30,6 +30,17 @@ export interface PublicPlan {
   trialDays: number;
   features: string[];
   limits: Record<string, unknown>;
+  baseFee?: number | null;
+  perOrderRate?: number | null;
+  includedOrders?: number | null;
+  minimumMonthly?: number | null;
+}
+
+export interface PublicAddOn {
+  id: string; slug: string; name: string; description: string | null;
+  price: number | null; currency: string;
+  interval: 'MONTHLY' | 'YEARLY' | 'CUSTOM' | 'ONE_TIME' | 'CUSTOM_DAYS';
+  intervalDays?: number | null; features: string[]; sortOrder: number;
 }
 
 function platformApiBase(): string {
@@ -125,3 +136,35 @@ export function formatPlanPrice(plan: PublicPlan): string {
 const FEATURE_LABELS: Record<string,string> = {admin_products:'Products',admin_orders:'Orders',admin_customers:'Customers',admin_brands:'Brands',admin_settings:'Settings',admin_media:'Media Library',admin_users:'Users & Staff',admin_access_presets:'Access Presets',admin_coupons:'Coupons',admin_discount_campaigns:'Discount Campaigns',admin_checkout_leads:'Checkout Leads',admin_size_charts:'Size Charts',admin_combos:'Combo & Bundle Products',admin_import_products:'Product Import',admin_price_tags:'Product Label Printing',admin_suppliers:'Suppliers',admin_purchases:'Purchases',admin_order_import:'Order Import',admin_expenses:'Expenses',admin_payments:'Payments Ledger',admin_refunds:'Refunds',admin_email_campaigns:'Email Campaigns',admin_cms:'CMS Pages',admin_product_feeds:'Product Feeds',feed_meta:'Meta Feed',feed_google:'Google Feed',feed_tiktok:'TikTok Feed',marketing_attribution:'Marketing Attribution',attribution_meta:'Meta Attribution',attribution_google:'Google Attribution',attribution_tiktok:'TikTok Attribution',admin_inventory:'Inventory',admin_advanced_inventory:'Advanced Inventory',admin_warehouses:'Warehouses',admin_inventory_valuation:'Inventory Valuation',admin_dispatch:'Courier Dispatch',admin_packing:'Packing',admin_barcode_search:'Barcode Search',admin_incomplete_orders:'Incomplete Orders',admin_global_search:'Global Search',admin_tracking:'Tracking',courier_steadfast:'Steadfast',courier_pathao:'Pathao',courier_redx:'RedX',courier_carrybee:'Carrybee',admin_courier:'Courier Management',multiple_courier_accounts:'Multiple Courier Accounts',gateway_manual:'Manual Payments',gateway_cod:'Cash on Delivery',gateway_bkash:'bKash',gateway_nagad:'Nagad',gateway_rocket:'Rocket',gateway_sslcommerz:'SSLCommerz',gateway_surjopay:'SurjoPay',gateway_aamarpay:'aamarPay',integration_meta:'Meta Tracking',integration_tiktok:'TikTok Tracking',integration_google_ads:'Google Ads Tracking',integration_ga4:'GA4 Tracking',integration_clarity:'Microsoft Clarity',admin_notifications:'Notifications',admin_blocking:'Fraud Blocking',admin_analytics:'Analytics',admin_activity_logs:'Activity Logs',smtp_server:'Own SMTP',s3_storage:'Own R2/S3 Storage',db_backup:'Database Backup',two_factor_auth:'Two-Factor Authentication'};
 export function featureLabel(key:string):string{return FEATURE_LABELS[key]??key.replace(/^(admin_|storefront_|integration_|gateway_|courier_)/,'').split('_').map(w=>w.charAt(0).toUpperCase()+w.slice(1)).join(' ');}
 export const PLAN_HIGHLIGHTS=['Core commerce: Products, Orders, Customers, Brands, Settings, Media, Users, Coupons, Incomplete Orders','Inventory incl. Advanced Inventory','Courier dispatch: Steadfast, Pathao, RedX, Carrybee','Tracking & payment gateways','Add-ons available: Storefront, Unified Inbox, POS, HR, Accounting, Landing Pages'];
+
+/** Public add-ons (console-configured module prices). Never throws. */
+export async function fetchPublicAddOns(): Promise<PublicAddOn[]> {
+  try {
+    const r = await fetch(`${platformApiBase()}/public/add-ons`, {
+      next: { revalidate: 300, tags: ['public-plans'] },
+      signal: AbortSignal.timeout(5_000),
+    });
+    if (!r.ok) return [];
+    const d: unknown = await r.json();
+    return Array.isArray(d) ? (d as PublicAddOn[]).filter(a=>a && typeof a.slug==='string') : [];
+  } catch { return []; }
+}
+
+/** Monthly cost of a plan at a given order volume. Credit never blocks
+ * orders: volume past includedOrders continues at perOrderRate. */
+export function planMonthlyCost(plan: PublicPlan, orders: number): number {
+  const base = plan.baseFee ?? plan.price ?? 0;
+  const included = plan.includedOrders ?? 0;
+  const rate = plan.perOrderRate ?? 0;
+  return base + Math.max(0, orders - included) * rate;
+}
+export function addOnMonthlyCost(a: PublicAddOn): number {
+  const price = a.price ?? 0;
+  if (a.interval === 'YEARLY') return price / 12;
+  if (a.interval === 'CUSTOM_DAYS' && a.intervalDays) return price * 30 / a.intervalDays;
+  if (a.interval === 'ONE_TIME') return 0;
+  return price;
+}
+export function formatBdt(n: number): string {
+  return '৳' + Math.round(n).toLocaleString('en-US');
+}
