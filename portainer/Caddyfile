@@ -127,8 +127,22 @@
 	}
 }
 
-{$SAAS_PRIMARY_DOMAIN:ecomate.bd} {
+# Landing apex (prod: ecomate.bd). Decoupled from SAAS_PRIMARY_DOMAIN:
+# prod primary is faah.net (first in SAAS_BASE_DOMAINS), so keying the
+# apex on it left ecomate.bd with no exact vhost — it fell into the
+# tenant on-demand catch-all, the ask denied it, and TLS failed.
+# Default is *.localhost (internal TLS, no ACME) so stacks that do not
+# set it never ask ACME for a host another stack's edge serves.
+{$PLATFORM_LANDING_APEX_HOST:landing-apex.localhost} {
 	# Bare domain is not a tenant host; canonical marketing host is www.
+	handle {
+		redir https://{$PLATFORM_LANDING_HOST:www.ecomate.bd}{uri} permanent
+	}
+}
+
+# Primary base-domain apex (prod: faah.net) also redirects to landing.
+# Must differ from PLATFORM_LANDING_APEX_HOST (duplicate site address).
+{$SAAS_PRIMARY_DOMAIN:ecomate.bd} {
 	handle {
 		redir https://{$PLATFORM_LANDING_HOST:www.ecomate.bd}{uri} permanent
 	}
