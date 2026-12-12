@@ -403,7 +403,7 @@ export function MkFooter({ hasPricing = true }: { hasPricing?: boolean } = {}) {
               return socials.length > 0 ? (
                 <div className="mk-foot-social">
                   {socials.map(({ label, href, Icon }) => (
-                    <a key={label} href={href} target="_blank" rel="noreferrer" aria-label={label}>
+                    <a key={label} href={href ?? undefined} target="_blank" rel="noreferrer" aria-label={label}>
                       <Icon size={16} />
                     </a>
                   ))}
