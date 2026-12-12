@@ -172,7 +172,7 @@ export function MkHeader({
     <>
       <header className="mk-nav">
         <div className="mk-nav-bar">
-          <a href="#top" className="mk-logo" aria-label={brandName}>
+          <Link href="/" className="mk-logo" aria-label={brandName}>
             {logoUrl ? (
               <img
                 src={logoUrl}
@@ -191,7 +191,7 @@ export function MkHeader({
               </span>
             )}
             <BrandWordmark name={brandName} twoTone={!logoUrl} />
-          </a>
+          </Link>
           <nav className="mk-nav-links" aria-label="Primary">
             {nav.map((item) => (
               <NavAnchor key={`${item.label}-${item.href}`} href={item.href}>
@@ -268,7 +268,7 @@ export function MkHeader({
         inert={!drawerOpen}
       >
         <div className="mk-drawer-head">
-          <span className="mk-logo">
+          <Link href="/" className="mk-logo" aria-label={brandName} onClick={close}>
             {logoUrl ? (
               <img
                 src={logoUrl}
@@ -283,7 +283,7 @@ export function MkHeader({
               </span>
             )}
             <BrandWordmark name={brandName} twoTone={!logoUrl} />
-          </span>
+          </Link>
           <button
             type="button"
             className="mk-icon-btn"
@@ -374,12 +374,12 @@ export function MkFooter({ hasPricing = true }: { hasPricing?: boolean } = {}) {
       <div className="mk-w">
         <div className="mk-foot-grid">
           <div>
-            <a href="#top" className="mk-logo" aria-label="EcoMate">
+            <Link href="/" className="mk-logo" aria-label="EcoMate">
               <span className="mk-logo-mark">
                 <EcoMateMark />
               </span>
               <BrandWordmark name="EcoMate" />
-            </a>
+            </Link>
             <p>{footer.tagline}</p>
           </div>
           <div>
