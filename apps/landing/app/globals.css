@@ -3305,3 +3305,26 @@ html.dark ::-webkit-scrollbar-thumb:hover {
   .mk-doc-cards { grid-template-columns: 1fr; }
   .mk-doc-actions { justify-content: flex-start; }
 }
+
+/* Blog premium archive/detail (sales-machine landing): hero, search,
+   CTA funnel, related. Same indigo tokens, 4px radius, responsive. */
+.mk-blog-wrap { max-width: 1120px; margin: 0 auto; padding: 48px 20px 72px; }
+.mk-blog-hero { text-align: center; margin-bottom: 28px; }
+.mk-blog-hero h1 { font-size: clamp(28px, 5vw, 44px); line-height: 1.15; margin: 8px 0 12px;
+  background: linear-gradient(90deg, var(--mk-tx), var(--mk-ac)); -webkit-background-clip: text; background-clip: text; color: transparent; }
+.mk-blog-hero .mk-blog-intro { margin: 0 auto 20px; }
+.mk-blog-search { display: flex; gap: 8px; max-width: 520px; margin: 0 auto; }
+.mk-blog-search input { flex: 1; min-width: 0; height: 42px; padding: 0 14px; border-radius: 4px;
+  border: 1px solid var(--mk-bd); background: var(--mk-bg); color: var(--mk-tx); font: inherit; }
+.mk-blog-search input:focus { outline: 2px solid var(--mk-ac); outline-offset: 1px; }
+.mk-blog-search button { height: 42px; padding: 0 18px; border: 0; border-radius: 4px;
+  background: var(--mk-ac); color: #fff; font: inherit; font-weight: 600; cursor: pointer; }
+.mk-blog-wrap .mk-blog-filters { justify-content: center; }
+.mk-blog-cta { margin-top: 44px; text-align: center; padding: 32px 20px; border-radius: 6px;
+  border: 1px solid var(--mk-bd); background: linear-gradient(135deg, var(--mk-g1), var(--mk-g2)), var(--mk-s2); }
+.mk-blog-cta h2 { margin: 0 0 8px; font-size: clamp(20px, 3.5vw, 28px); }
+.mk-blog-cta p { color: var(--mk-mu); margin: 0 0 18px; }
+.mk-blog-cta-row { display: flex; gap: 10px; justify-content: center; flex-wrap: wrap; }
+.mk-blog-related { margin-top: 44px; }
+.mk-blog-related h2 { margin-bottom: 16px; }
+@media (max-width: 640px) { .mk-blog-wrap { padding: 32px 14px 56px; } .mk-blog-grid { grid-template-columns: 1fr; } }
