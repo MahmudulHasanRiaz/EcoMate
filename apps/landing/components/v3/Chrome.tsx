@@ -29,7 +29,11 @@ import {
  * carry the old '#pricing' anchor — remap it so the menu always
  * opens the pricing page (prefetched via next/link). */
 function pricingHref(href: string): string {
-  return href === '#pricing' || href === '/#pricing' ? '/pricing' : href;
+  if (href === '#pricing' || href === '/#pricing') return '/pricing';
+  // Permalink strategy: page links are /slug, homepage section links are
+  // /#section — a bare '#section' is dead on every page except home.
+  if (href.startsWith('#')) return `/${href}`;
+  return href;
 }
 function isPricingHref(href: string): boolean {
   return pricingHref(href) === '/pricing';
@@ -394,7 +398,7 @@ export function MkFooter({ hasPricing = true }: { hasPricing?: boolean } = {}) {
             <b>{footer.contactTitle}</b>
             <a href={`tel:${footer.phone.replace(/[^+0-9]/g, '')}`}>{footer.phone}</a>
             <a href={`mailto:${footer.email}`}>{footer.email}</a>
-            <a href="#demo">{content.dock.demoLabel}</a>
+            <Link href="/#demo">{content.dock.demoLabel}</Link>
           </div>
         </div>
         <div className="mk-foot-base">
@@ -456,7 +460,7 @@ export function MkDock({ drawerOpen = false }: { drawerOpen?: boolean }) {
           offsets and stagger). Hidden icons stay out of the tab order. */}
       <div className="mk-fab" data-open={open}>
         <a
-          href={dock.demoUrl}
+          href={pricingHref(dock.demoUrl)}
           className="mk-fab-item mk-fab-item-demo"
           style={fan('-0px', '-96px', '.18s')}
           aria-label={dock.demoLabel}
@@ -522,7 +526,7 @@ export function MkDock({ drawerOpen = false }: { drawerOpen?: boolean }) {
           <span className="mk-pulse-dot" aria-hidden="true" />
           {dock.helpLabel}
         </span>
-        <a href={dock.demoUrl} className="mk-btn mk-btn-primary motion-press">
+        <a href={pricingHref(dock.demoUrl)} className="mk-btn mk-btn-primary motion-press">
           <CalendarIcon size={18} />
           {dock.demoLabel}
         </a>
