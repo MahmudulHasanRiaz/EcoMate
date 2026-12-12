@@ -947,11 +947,13 @@ services:
       PLATFORM_ADMIN_PASSWORD: ${PLATFORM_ADMIN_PASSWORD:-}
       PLATFORM_ADMIN_NAME: ${PLATFORM_ADMIN_NAME:-Platform Admin}
       # Console auth mode (Phase 4 central Better Auth cutover):
-      # custom-jwt (default) = legacy platform JWT login; central-ba =
-      # verify console sessions against the central auth service.
+      # central-ba (default) = verify console sessions against the
+      # central auth service; custom-jwt = legacy platform JWT login
+      # (explicit rollback only — a fresh stack must not silently
+      # come up on the legacy mode).
       # AUTH_INTERNAL_URL is the auth service internal URL (same value
       # the backend uses). The flag flip takes effect without a restart.
-      CONSOLE_AUTH_MODE: ${CONSOLE_AUTH_MODE:-custom-jwt}
+      CONSOLE_AUTH_MODE: ${CONSOLE_AUTH_MODE:-central-ba}
       AUTH_INTERNAL_URL: ${AUTH_INTERNAL_URL:-http://auth:4200}
       # First deploy only: seeds the superadmin + feature catalog + free
       # trial plan. The seed is idempotent (upserts), but leave it false
@@ -1197,6 +1199,10 @@ services:
       # email at config load, so the default is baked in here and in the
       # Caddyfile placeholder itself.
       ACME_EMAIL: ${ACME_EMAIL:-support@ecomate.bd}
+      # Own-environment upstream alias prefix for the Caddyfile
+      # (production- / staging-). Bare service names collide across
+      # stacks on the shared ecomate-edge overlay; see Caddyfile.
+      EDGE_UPSTREAM_PREFIX: ${DEPLOYMENT_ENV:-staging}-
       # Platform hosts + primary domain (Caddyfile {$VAR:default}s).
       SAAS_PRIMARY_DOMAIN: ${SAAS_PRIMARY_DOMAIN:-ecomate.bd}
       # No nested defaults here (git deploys): each host is set explicitly
