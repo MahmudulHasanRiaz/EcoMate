@@ -5,8 +5,10 @@ import {
 } from '@/lib/landing-content';
 import { fetchLandingSettings } from '@/lib/landing-settings';
 import { fetchPublicAddOns, fetchPublicPlans } from '@/lib/plans';
-import { fetchBlogCategories, fetchBlogPosts } from '@/lib/blog';
+import { EMPTY_BLOG_LIST, fetchBlogCategories, fetchBlogPosts } from '@/lib/blog';
 import { buildHttpUrl, buildWhatsAppUrl } from '@/lib/contact';
+import { fetchBranding } from '@/lib/branding';
+import { downloadHref, fetchDownloadsManifest } from '@/lib/downloads';
 import type { Locale } from '@/lib/landingTypes';
 import { PREVIEW_HTML } from './preview-html';
 import { PREVIEW_JS } from './preview-js';
@@ -106,15 +108,19 @@ export async function PublicSite({
   postSlug?: string;
 }) {
   const locale = await resolveLocale();
-  const [managed, plans, addOns, blog, categories, legalPrivacy, legalTerms] =
+  const needsPlans = view === 'home' || view === 'pricing' || view === 'features';
+  const needsBlog = view === 'home' || view === 'blog' || view === 'post';
+  const [managed, branding, plans, addOns, blog, categories, legalPrivacy, legalTerms, downloads] =
     await Promise.all([
       fetchManagedLandingContent(),
-      fetchPublicPlans(),
-      fetchPublicAddOns(),
-      fetchBlogPosts({ limit: 50 }),
-      fetchBlogCategories(),
+      fetchBranding(),
+      needsPlans ? fetchPublicPlans() : Promise.resolve([]),
+      needsPlans ? fetchPublicAddOns() : Promise.resolve([]),
+      needsBlog ? fetchBlogPosts({ limit: 50 }) : Promise.resolve(EMPTY_BLOG_LIST),
+      needsBlog ? fetchBlogCategories() : Promise.resolve([]),
       view === 'legal' ? fetchManagedLegal('privacy', locale) : null,
       view === 'legal' ? fetchManagedLegal('terms', locale) : null,
+      view === 'download' ? fetchDownloadsManifest() : null,
     ]);
   const managedLocale = managed?.[locale];
   const overrides = managedLocale?.publicSite;
@@ -211,6 +217,8 @@ export async function PublicSite({
     ['YouTube', 'youtubeUrl'],
     ['LinkedIn', 'linkedinUrl'],
     ['Instagram', 'instagramUrl'],
+    ['X', 'xUrl'],
+    ['TikTok', 'tiktokUrl'],
   ];
   for (const [name, field] of socialFields) {
     const url = buildHttpUrl(str(contact, field));
@@ -227,6 +235,10 @@ export async function PublicSite({
     faqs,
     social,
     openPost: postSlug ?? null,
+    branding: { platformName: branding.platformName, logoUrl: branding.logoUrl },
+    downloads: (downloads?.builds ?? []).map((b) => ({
+      app: b.app, platform: b.platform, href: downloadHref(b),
+    })),
     legal: {
       privacy: legalPrivacy?.blocks ?? null,
       terms: legalTerms?.blocks ?? null,
@@ -252,15 +264,34 @@ export async function PublicSite({
   if (address) {
     html = html
       .split('300 Feet Purbachal Express Highway, Dhaka 1229')
+      .join(esc(address))
+      .split('৩০০ ফিট পূর্বাচল এক্সপ্রেস হাইওয়ে, ঢাকা ১২২৯')
+      .join(esc(address))
+      .split('300 Feet, Purbachal Express Highway, Dhaka 1229')
       .join(esc(address));
+  }
+  // Console logo/name win over the built-in V2 mark when configured.
+  if (branding.logoUrl) {
+    html = html.replace(
+      /<span class="mark"><svg viewBox="0 0 192 192"[\s\S]*?<\/svg><\/span>/g,
+      `<span class="mark"><img src="${esc(branding.logoUrl)}" alt="" style="width:100%;height:100%;object-fit:contain" /></span>`,
+    );
+  }
+  if (branding.platformName && branding.platformName !== 'EcoMate') {
+    html = html.split('<span class="lname">EcoMate</span>').join(
+      `<span class="lname">${esc(branding.platformName)}</span>`,
+    );
   }
   const messenger = buildHttpUrl(str(contact, 'messengerUrl'));
   if (messenger) html = html.split('https://m.me/ecomate.bd').join(messenger);
-  const waGeneral = buildWhatsAppUrl(
-    whatsapp || '8801894828290',
-    str(contact, 'whatsappGeneralMessage') || undefined,
-  );
-  void waGeneral;
+  const waTemplate =
+    view === 'pricing'
+      ? str(contact, 'whatsappPricingMessage')
+      : str(contact, 'whatsappGeneralMessage');
+  const waUrl = buildWhatsAppUrl(whatsapp || '8801894828290', waTemplate || undefined);
+  if (waUrl) {
+    html = html.replace(/https:\/\/wa\.me\/\d+(\?text=[^"\s]*)?/g, waUrl);
+  }
   html = html
     .split('https://console.em.commercians.com')
     .join('/sign-in');
@@ -278,6 +309,7 @@ var n=h.nextElementSibling;var stop=nextId?document.getElementById(nextId):null;
 while(n&&n!==stop&&!(n.tagName==="SECTION")){var nx=n.nextElementSibling;n.remove();n=nx;}
 h.insertAdjacentHTML("afterend",html);}
 fill("legal-privacy",L.privacy,"legal-terms");fill("legal-terms",L.terms,null);})();`;
+  js += `\n(function(){var D=__PS.downloads||[];if(!D.length)return;document.querySelectorAll('#appGrid a').forEach(function(a){var txt=(a.textContent||'').toLowerCase();var hit=D.find(function(b){return txt.includes(b.platform)||txt.includes(b.app);});if(hit){a.href=hit.href;a.removeAttribute('data-nav');}});})();`;
   // Locale + theme runtime.
   js += `
 if(__PS.openPost&&typeof openPost==="function")openPost(__PS.openPost);

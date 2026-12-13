@@ -5,12 +5,17 @@ import { PricingSkeleton } from '@/components/pricing/PricingSkeleton';
  * the main landing plus the whole-page pricing skeleton, so a route
  * change never sits on a blank wait.
  */
+import { BrandWordmark, EcoMateMark } from '@/components/brand-mark';
+
 export default function PricingLoading() {
   return (
     <div className="mk-page" aria-hidden="true">
       <header className="mk-nav">
         <div className="mk-nav-bar">
-          <span className="mk-sk motion-shimmer" style={{ width: 120, height: 26, borderRadius: 4 }} />
+          <span className="mk-logo" aria-hidden="true">
+            <span className="mk-logo-mark"><EcoMateMark /></span>
+            <BrandWordmark name="EcoMate" />
+          </span>
           <span
             className="mk-sk motion-shimmer"
             style={{ width: 96, height: 34, borderRadius: 6, marginLeft: 'auto' }}

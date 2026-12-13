@@ -224,7 +224,7 @@ const FALLBACK_PLANS: Plan[] = [
 ];
 const MODULES: Record<'bn' | 'en', Mod[]> = {
   bn: [
-  { id: 'storefront', name: 'Storefront', price: 999, unit: 'মাস', per: '/মাস', match: /storefront/i, desc: 'নিজের ব্র্যান্ডের অনলাইন দোকান — কাস্টম ডোমেইনসহ, অর্ডার সরাসরি বেস সফটওয়্যারে।' },
+  { id: 'storefront', name: 'Storefront', price: 999, unit: 'মাস', per: '/মাস', match: /storefront/i, desc: 'নিজের ব্র্যান্ডের অনলাইন দোকান — কাস্টম ডোমেইনসহ, অর্ডার সরাসরি মূল EcoMate সফটওয়্যারে।' },
   { id: 'inbox', name: 'Unified Inbox', price: 499, unit: 'চ্যানেল/মাস', per: '/চ্যানেল/মাস', qtyLabel: 'চ্যানেল', usage: 'ব্যবহার অনুযায়ী চার্জ আলাদা', match: /inbox/i, desc: 'Facebook, Instagram ও WhatsApp — সব মেসেজ আর কমেন্ট এক ইনবক্সে, টিম মিলে রিপ্লাই।' },
   { id: 'pos', name: 'POS', price: 999, unit: 'শোরুম/মাস', per: '/শোরুম/মাস', qtyLabel: 'শোরুম', match: /\bpos\b/i, desc: 'শোরুমে দ্রুত বিলিং — বারকোড স্ক্যান, রিসিপ্ট প্রিন্ট, স্টক অটো আপডেট।' },
   { id: 'hr', name: 'HR Management', price: 999, unit: 'মাস', per: '/মাস', match: /hr|human/i, desc: 'কর্মীর তথ্য, উপস্থিতি, ছুটি আর বেতনের হিসাব — সব এক জায়গায়।' },
@@ -232,7 +232,7 @@ const MODULES: Record<'bn' | 'en', Mod[]> = {
   { id: 'landing', name: 'Landing Pages', price: 499, unit: 'মাস', per: '/মাস', match: /landing/i, desc: 'ক্যাম্পেইনের জন্য আলাদা ল্যান্ডিং পেজ — এক প্রোডাক্টের অফারে বেশি কনভার্সন।' },
   ],
   en: [
-  { id: 'storefront', name: 'Storefront', price: 999, unit: 'month', per: '/month', match: /storefront/i, desc: 'Your own branded online store with a custom domain — orders land straight in the base software.' },
+  { id: 'storefront', name: 'Storefront', price: 999, unit: 'month', per: '/month', match: /storefront/i, desc: 'Your own branded online store with a custom domain — orders land straight in the main EcoMate software.' },
   { id: 'inbox', name: 'Unified Inbox', price: 499, unit: 'channel/month', per: '/channel/month', qtyLabel: 'channels', usage: 'usage charges are separate', match: /inbox/i, desc: 'Facebook, Instagram and WhatsApp — every message and comment in one inbox, answered by your team together.' },
   { id: 'pos', name: 'POS', price: 999, unit: 'showroom/month', per: '/showroom/month', qtyLabel: 'showrooms', match: /\bpos\b/i, desc: 'Fast showroom billing — barcode scan, receipt print, stock updated automatically.' },
   { id: 'hr', name: 'HR Management', price: 999, unit: 'month', per: '/month', match: /hr|human/i, desc: 'Employee records, attendance, leave and payroll — all in one place.' },
@@ -320,7 +320,7 @@ const STR = {
     incSub: 'প্রতিটি plan-এ সমান feature সুবিধা — পার্থক্য শুধু order credit-এ। এক নজরেই দেখুন কোনটা আপনার কী কাজে লাগবে।',
     more: 'আরও দেখুন', less: 'কম দেখুন',
     modH: 'দরকার হলে module যোগ করুন',
-    modSub: 'এগুলো বেস সফটওয়্যারের অংশ নয় — যার যেটা লাগবে, শুধু সেটার জন্যই পে করবেন।',
+    modSub: 'এগুলো মূল EcoMate সফটওয়্যারের অংশ নয় — যার যেটা লাগবে, শুধু সেটার জন্যই পে করবেন।',
     separateModule: 'আলাদা module',
     bldH: 'নিজের প্যাকেজ নিজে সাজান',
     bldSub: 'একটা বেস প্ল্যান বেছে নিন, দরকারি module চালু করুন — মোট খরচ সাথে সাথে দেখে নিন।',
@@ -372,7 +372,7 @@ const STR = {
     incSub: 'The same features in every plan — the only difference is order credit. See at a glance what each part does for you.',
     more: 'Show more', less: 'Show less',
     modH: 'Add modules only if you need them',
-    modSub: 'These are not part of the base software — pay only for the ones you actually need.',
+    modSub: 'These are not part of the main EcoMate software — pay only for the ones you actually need.',
     separateModule: 'Separate module',
     bldH: 'Build your own package',
     bldSub: 'Pick a base plan, switch on the modules you need — see the total instantly.',
