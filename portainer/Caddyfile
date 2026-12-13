@@ -535,7 +535,8 @@
 # keep them in sync when a handle is added/flipped (webhook canary
 # flips apply to BOTH api/tenant blocks). Staging tenant certs are
 # on-demand per host (wildcard site + on_demand): the ask goes to
-# production saas-api, which delegates *.staging.faah.net to the
+# production saas-api, which delegates *.staging.faah.net and
+# *.staging.ecomate.bd (EDGE_STAGING_TENANT_HOST_2) to the
 # staging saas-api (EDGE_STAGING_TLS_ASK_TOKEN) — never suffix-allow,
 # that would let anyone burn the faah.net Let's Encrypt quota.
 # Staging forward_auth uses the staging edge token for the same
@@ -697,7 +698,7 @@
 	}
 }
 
-{$EDGE_STAGING_TENANT_HOST:*.edge-staging-tenant.localhost} {
+{$EDGE_STAGING_TENANT_HOST:*.edge-staging-tenant.localhost}, {$EDGE_STAGING_TENANT_HOST_2:*.edge-staging-tenant-2.localhost} {
 	tls {
 		on_demand
 	}
@@ -912,7 +913,7 @@
 	# Cloudflare Flexible reaches the origin over HTTP: the
 	# verification probe must answer here, not redirect to HTTPS.
 	@staging_domain_probe {
-		host {$EDGE_STAGING_TENANT_HOST:*.edge-staging-tenant.localhost}
+		host {$EDGE_STAGING_TENANT_HOST:*.edge-staging-tenant.localhost} {$EDGE_STAGING_TENANT_HOST_2:*.edge-staging-tenant-2.localhost}
 		path /.well-known/ecomate-domain-probe
 	}
 	handle @staging_domain_probe {
