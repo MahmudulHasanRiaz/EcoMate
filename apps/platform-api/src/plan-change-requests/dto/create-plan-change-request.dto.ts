@@ -56,4 +56,11 @@ export class CreatePlanChangeRequestDto {
   @ValidateNested()
   @Type(() => PlanChangePaymentDto)
   payment?: PlanChangePaymentDto;
+
+  /** Coupon code from plan checkout — validated against the target
+   * plan by the service; a full-coverage coupon approves payment. */
+  @IsOptional()
+  @IsString()
+  @MaxLength(30)
+  couponCode?: string;
 }

@@ -1,4 +1,6 @@
-import { useQuery } from '@tanstack/react-query'
+import { useState } from 'react'
+import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
+import { toast } from 'sonner'
 import { AlertTriangle, CalendarClock } from 'lucide-react'
 import {
   Card,
@@ -7,8 +9,12 @@ import {
   CardHeader,
   CardTitle,
 } from '@/components/ui/card'
+import { Button } from '@/components/ui/button'
+import { Input } from '@/components/ui/input'
+import { Label } from '@/components/ui/label'
 import { Skeleton } from '@/components/ui/skeleton'
 import {
+  applyInvoiceCoupon,
   earliestOpenInvoice,
   getBillingMethods,
   getEntitlements,
@@ -25,6 +31,28 @@ interface RenewTabProps {
 }
 
 export function RenewTab({ canManage }: RenewTabProps) {
+  const queryClient = useQueryClient()
+  const [couponCode, setCouponCode] = useState('')
+  const couponMutation = useMutation({
+    mutationFn: (input: { invoiceId: string; code: string }) =>
+      applyInvoiceCoupon(input.invoiceId, input.code),
+    onSuccess: (result) => {
+      toast.success(
+        result.invoiceStatus === 'PAID'
+          ? `Coupon applied — ${money(result.discount, 'BDT')} discount. Invoice paid, plan active.`
+          : `Coupon applied — ${money(result.discount, 'BDT')} discount.`,
+      )
+      setCouponCode('')
+      queryClient.invalidateQueries({ queryKey: ['billing', 'invoices'] })
+      queryClient.invalidateQueries({ queryKey: ['entitlements', 'me'] })
+    },
+    onError: (error: unknown) => {
+      const message =
+        (error as { response?: { data?: { message?: string } } })?.response
+          ?.data?.message ?? 'This coupon could not be applied.'
+      toast.error(Array.isArray(message) ? message.join(', ') : message)
+    },
+  })
   const snapshotQuery = useQuery({
     queryKey: ['entitlements', 'me'],
     queryFn: getEntitlements,
@@ -101,6 +129,14 @@ export function RenewTab({ canManage }: RenewTabProps) {
             <span className='text-muted-foreground'>Invoice</span>
             <span className='font-medium'>{openInvoice.number}</span>
           </div>
+          {openInvoice.discount > 0 ? (
+            <div className='flex justify-between gap-4'>
+              <span className='text-muted-foreground'>Discount</span>
+              <span className='font-medium'>
+                -{money(openInvoice.discount, openInvoice.currency)}
+              </span>
+            </div>
+          ) : null}
           <div className='flex justify-between gap-4'>
             <span className='text-muted-foreground'>Amount due</span>
             <span className='font-medium'>
@@ -120,6 +156,43 @@ export function RenewTab({ canManage }: RenewTabProps) {
           ) : null}
         </CardContent>
       </Card>
+
+      {canManage ? (
+        <Card>
+          <CardHeader>
+            <CardTitle className='text-lg'>Coupon code</CardTitle>
+            <CardDescription>
+              Have a coupon? Apply it to this invoice — a 100% coupon
+              pays the invoice in full and activates your plan.
+            </CardDescription>
+          </CardHeader>
+          <CardContent>
+            <div className='flex flex-wrap items-end gap-2'>
+              <div className='min-w-48 flex-1 space-y-2'>
+                <Label htmlFor='renew-coupon'>Coupon code</Label>
+                <Input
+                  id='renew-coupon'
+                  value={couponCode}
+                  onChange={(event) => setCouponCode(event.target.value)}
+                  placeholder='Enter coupon code'
+                  autoComplete='off'
+                />
+              </div>
+              <Button
+                onClick={() =>
+                  couponMutation.mutate({
+                    invoiceId: openInvoice.id,
+                    code: couponCode.trim().toUpperCase(),
+                  })
+                }
+                disabled={!couponCode.trim() || couponMutation.isPending}
+              >
+                {couponMutation.isPending ? 'Applying…' : 'Apply coupon'}
+              </Button>
+            </div>
+          </CardContent>
+        </Card>
+      ) : null}
 
       {methods.length > 0 ? (
         <Card>

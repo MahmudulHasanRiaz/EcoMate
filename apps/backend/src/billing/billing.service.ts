@@ -68,6 +68,23 @@ export class TenantBillingService {
     return found;
   }
 
+  /**
+   * Redeem a coupon against one of the tenant's OPEN invoices at
+   * billing checkout. The platform validates the code, applies the
+   * discount and — when the coupon zeroes the invoice — settles it
+   * PAID and activates the plan in the same transaction.
+   */
+  applyCoupon(tenantId: string, invoiceId: string, code: string) {
+    return this.platformFetch(
+      `/internal/tenants/${encodeURIComponent(tenantId)}/invoices/${encodeURIComponent(invoiceId)}/coupon`,
+      {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ code }),
+      },
+    );
+  }
+
   submitProof(tenantId: string, invoiceId: string, dto: SubmitProofDto) {
     return this.platformFetch(
       `/internal/tenants/${encodeURIComponent(tenantId)}/proofs`,

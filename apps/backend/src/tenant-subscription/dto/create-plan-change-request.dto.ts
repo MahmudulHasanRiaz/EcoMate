@@ -25,4 +25,15 @@ export class CreatePlanChangeRequestDto {
   @IsArray()
   @IsUUID('all', { each: true })
   addOnIds?: string[];
+
+  /**
+   * Coupon code entered at plan checkout. The platform validates it
+   * against the target plan before filing the request and applies
+   * it when the plan invoice is created (100% = zero-total invoice,
+   * auto-PAID + activated, no payment proof needed).
+   */
+  @IsOptional()
+  @IsString()
+  @MaxLength(30)
+  couponCode?: string;
 }

@@ -18,10 +18,12 @@ import {
   StreamableFile,
   UseGuards,
 } from '@nestjs/common';
+import { IsString, MaxLength, MinLength } from 'class-validator';
 import { BillingModeService } from '../billing/billing-mode.service';
 import { BillingService } from '../billing/billing.service';
 import { SubmitProofDto } from '../billing/dto/submit-proof.dto';
 import { InvoiceService } from '../billing/invoice.service';
+import { OffersService } from '../billing/offers.service';
 import { AuditService } from '../common/audit.service';
 import {
   PlatformMailService,
@@ -171,6 +173,13 @@ export function classifyResolveHost(
   return { kind: 'custom', host };
 }
 
+class ApplyCouponDto {
+  @IsString()
+  @MinLength(1)
+  @MaxLength(30)
+  code!: string;
+}
+
 @Controller('internal')
 @UseGuards(InternalServiceGuard)
 export class InternalController {
@@ -191,6 +200,9 @@ export class InternalController {
     // @Optional: older specs construct this controller without the
     // retention service; only the media-retention endpoint uses it.
     @Optional() private readonly retention?: RetentionService,
+    // @Optional: older specs construct without offers; only the
+    // tenant coupon endpoint uses it (BillingModule provides it).
+    @Optional() private readonly offers?: OffersService,
   ) {}
 
   @Get('tenants/registry')
@@ -825,6 +837,48 @@ export class InternalController {
       const { payments: _payments, creditNotes: _notes, ...rest } = invoice;
       return { ...rest, ...balance };
     });
+  }
+
+  /**
+   * Tenant coupon redemption at billing checkout, proxied by the
+   * tenant backend. The tenant id comes from the path (the backend
+   * fills it from its tenant context, never the browser body) and
+   * the invoice must belong to that tenant. A coupon that zeroes
+   * the invoice settles it PAID and activates in the same
+   * transaction (OffersService).
+   */
+  @Post('tenants/:id/invoices/:invoiceId/coupon')
+  @HttpCode(200)
+  async applyCoupon(
+    @Param('id', ParseUUIDPipe) id: string,
+    @Param('invoiceId', ParseUUIDPipe) invoiceId: string,
+    @Body() dto: ApplyCouponDto,
+  ) {
+    if (!this.offers) {
+      throw new ServiceUnavailableException('Coupons are not available');
+    }
+    const code = dto?.code?.trim();
+    if (!code) throw new BadRequestException('Coupon code is required');
+    const result = await this.offers.applyToInvoice(
+      invoiceId,
+      code,
+      undefined,
+      id,
+    );
+    return {
+      discount: result.discount,
+      invoiceStatus: result.invoiceStatus,
+      activated: result.activated,
+      invoice: {
+        id: result.invoice.id,
+        number: result.invoice.number,
+        subtotal: Number(result.invoice.subtotal),
+        discount: Number(result.invoice.discount),
+        tax: Number(result.invoice.tax),
+        total: Number(result.invoice.total),
+        status: result.invoice.status,
+      },
+    };
   }
 
   /** Tenant proof submission, proxied by the tenant backend. */

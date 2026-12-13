@@ -3,7 +3,9 @@ import {
   ConflictException,
   Injectable,
   NotFoundException,
+  Optional,
 } from '@nestjs/common';
+import { OffersService } from '../billing/offers.service';
 import { AuditService } from '../common/audit.service';
 import { PlatformPrismaService } from '../prisma/prisma.service';
 import { TRIAL_PLAN_SLUG } from '../provisioning/provisioning.service';
@@ -42,6 +44,12 @@ export interface PlanChangeRequestView {
    * operator approves it). */
   paymentStatus: PlanChangePaymentStatus;
   paymentProofId: string | null;
+  /** Coupon code entered at plan checkout (null = none). Redeemed
+   * when the plan invoice is created. */
+  couponCode: string | null;
+  /** Discount the coupon gives on the target plan price, computed
+   * at filing time for display (null when no coupon). */
+  couponDiscount: number | null;
   /** Add-on ids the tenant chose to KEEP (trial conversion review).
    * null = no add-on choice was made; [] = keep none. Stored as a
    * non-nullable list + the addOnChoiceMade flag (Prisma has no
@@ -94,6 +102,11 @@ export interface CreatePlanChangeRequestInput {
    * not built: rejected with a clear error until a gateway lands.
    */
   payment?: { method: 'manual' | 'verified'; proofId?: string };
+  /** Coupon code from plan checkout. Validated against the target
+   * plan here; redeemed at invoice creation. A coupon covering the
+   * full amount due approves the payment immediately (zero-total
+   * rule — no proof needed). */
+  couponCode?: string;
 }
 
 /** Trial conversion review (trial-end design 2026-11-22): what the
@@ -132,6 +145,7 @@ type RequestRow = {
   rejectionReason: string | null;
   paymentStatus: PlanChangePaymentStatus;
   paymentProofId: string | null;
+  couponCode: string | null;
   // Non-nullable list + explicit flag (Prisma has no nullable list):
   // addOnChoiceMade=false means no choice was made, and the list is
   // then an empty list with no meaning. NEVER read the list's
@@ -194,6 +208,9 @@ export class PlanChangeRequestsService {
     private readonly prisma: PlatformPrismaService,
     private readonly tenants: TenantsService,
     private readonly audit: AuditService,
+    // @Optional: older specs construct without offers; a couponCode
+    // in the request then fails closed instead of being ignored.
+    @Optional() private readonly offers?: OffersService,
   ) {}
 
   async create(
@@ -276,6 +293,34 @@ export class PlanChangeRequestsService {
       }
     }
 
+    // Plan-checkout coupon: validate against the TARGET plan now
+    // (fail fast at checkout, not at apply time), compute the
+    // discount on the target price, and treat a fully covered
+    // amount due as payment-approved — a 100% coupon needs no
+    // payment proof (zero-total rule). Redemption itself happens
+    // when the plan invoice is created (changePlan / trial-end
+    // job), re-validated there.
+    let couponCode: string | null = null;
+    let couponDiscount: number | null = null;
+    if (input.couponCode?.trim()) {
+      if (!this.offers) {
+        throw new BadRequestException('Coupons are not available right now');
+      }
+      const coupon = await this.offers.validateCoupon(
+        input.couponCode,
+        tenantId,
+        plan.id,
+      );
+      couponCode = coupon.code;
+      couponDiscount = this.offers.discountFor(
+        coupon,
+        Number(version.price),
+      );
+      if (amountDue > 0 && couponDiscount >= amountDue) {
+        paymentStatus = 'APPROVED';
+      }
+    }
+
     const pending = await this.prisma.planChangeRequest.findFirst({
       where: { tenantId, status: 'PENDING' },
       select: { id: true },
@@ -320,6 +365,7 @@ export class PlanChangeRequestsService {
         note: input.note ?? null,
         paymentStatus,
         paymentProofId,
+        couponCode,
         // Prisma has no nullable list: the no-choice state is carried
         // by addOnChoiceMade, not by omitting the field. A choice
         // (possibly "keep none") stores the list + true; no choice
@@ -334,7 +380,10 @@ export class PlanChangeRequestsService {
       },
       include: VIEW_INCLUDE,
     });
-    return this.toView(created as unknown as RequestRow);
+    return {
+      ...this.toView(created as unknown as RequestRow),
+      couponDiscount,
+    };
   }
 
   /**
@@ -523,6 +572,12 @@ export class PlanChangeRequestsService {
           keepAddOnIds: existing.addOnChoiceMade
             ? existing.requestedAddOnIds
             : undefined,
+          // Redeemed on the plan invoice inside changePlan's
+          // transaction (discount at invoice creation). Trial
+          // switches create no invoice — the code stays on this
+          // APPLIED request and the trial-end job redeems it on
+          // the conversion invoice.
+          couponCode: existing.couponCode ?? undefined,
         },
         actorId,
       );
@@ -667,12 +722,34 @@ export class PlanChangeRequestsService {
       }),
     ]);
     if (!target) throw new NotFoundException('Target plan version not found');
-    return Math.max(
+    const stepUp = Math.max(
       0,
       Math.round(
         (Number(target.price) - Number(tenant?.planVersion?.price ?? 0)) * 100,
       ) / 100,
     );
+    // A coupon filed with the request reduces what must be proven
+    // paid: discount is computed on the target price (the invoice
+    // subtotal basis), capped at the step-up due.
+    const request = await this.prisma.planChangeRequest.findFirst({
+      where: { tenantId, targetPlanVersionId, status: 'PENDING' },
+      select: { couponCode: true },
+      orderBy: { createdAt: 'desc' },
+    });
+    if (request?.couponCode && this.offers) {
+      const coupon = await this.prisma.coupon.findUnique({
+        where: { code: request.couponCode },
+        select: { type: true, value: true },
+      });
+      if (coupon) {
+        const discount = this.offers.discountFor(
+          coupon,
+          Number(target.price),
+        );
+        return Math.max(0, Math.round((stepUp - discount) * 100) / 100);
+      }
+    }
+    return stepUp;
   }
 
   async reject(
@@ -746,6 +823,8 @@ export class PlanChangeRequestsService {
       rejectionReason: row.rejectionReason,
       paymentStatus: row.paymentStatus,
       paymentProofId: row.paymentProofId,
+      couponCode: row.couponCode ?? null,
+      couponDiscount: null,
       // The API contract keeps null = no choice: the flag decides,
       // never the list's emptiness (an empty list WITH the flag set
       // is the tenant's explicit "keep none").

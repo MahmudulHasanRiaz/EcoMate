@@ -889,6 +889,13 @@ model PlanChangeRequest {
   /// FUTURE, no gateway exists yet; unreachable until one lands, and
   /// apply() treats it like APPROVED.
   paymentStatus       String                  @default("NOT_REQUIRED")
+  /// Coupon code the tenant entered at plan checkout. Validated
+  /// against the target plan when the request is filed; redeemed
+  /// when the plan invoice is created (changePlan, or the trial-end
+  /// conversion invoice when the switch itself created no invoice).
+  /// A 100% coupon makes the amount due zero, so paymentStatus is
+  /// APPROVED at filing and no payment proof is needed.
+  couponCode          String?
   /// Payment proof the tenant attached for this change (manual
   /// payments). approvePayment() requires the proof APPROVED.
   paymentProofId      String?

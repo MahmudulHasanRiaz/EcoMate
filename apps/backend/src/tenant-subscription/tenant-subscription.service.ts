@@ -81,7 +81,12 @@ export class TenantSubscriptionService {
 
   createRequest(
     tenantId: string,
-    dto: { targetPlanId: string; note?: string; addOnIds?: string[] },
+    dto: {
+      targetPlanId: string;
+      note?: string;
+      addOnIds?: string[];
+      couponCode?: string;
+    },
     requestedBy?: string | null,
   ) {
     return this.platformFetch(this.tenantPath(tenantId), {
