@@ -65,6 +65,7 @@ class AuthApi {
     return _client.requestRaw(
       method: 'GET',
       uri: _authBase.resolve('get-session?disableCookieCache=true'),
+      timeout: ApiClient.authTimeout,
     );
   }
 
@@ -77,7 +78,11 @@ class AuthApi {
   /// The body is a top-level JSON list; use [ApiResponse.body], not
   /// [ApiResponse.bodyAsMap].
   Future<ApiResponse> listOrganizations() {
-    return _client.requestRaw(method: 'GET', uri: _authBase.resolve('organization/list'));
+    return _client.requestRaw(
+      method: 'GET',
+      uri: _authBase.resolve('organization/list'),
+      timeout: ApiClient.authTimeout,
+    );
   }
 
   /// `POST /organization/set-active {organizationId}`.
@@ -99,6 +104,7 @@ class AuthApi {
       uri: _authBase.resolve(path),
       body: body,
       origin: _authBase.origin,
+      timeout: ApiClient.authTimeout,
     );
   }
 

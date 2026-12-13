@@ -1,7 +1,7 @@
 /// More tab: settings + support + session rows for the packing app.
 ///
 /// Rows only appear when their capability is wired (printer settings
-/// need a printer service + store; switch store / sign out need an
+/// need a printer service + store; switch organization / sign out need an
 /// [AuthRepository]) — a missing capability hides its row instead of
 /// opening a dead screen.
 library;
@@ -84,8 +84,8 @@ class MorePage extends StatelessWidget {
           ),
           if (authRepository != null) ...[
             ListTile(
-              leading: const Icon(Icons.store_outlined),
-              title: Text(context.strings.switchStore),
+              leading: const Icon(Icons.business_outlined),
+              title: Text(context.strings.switchOrganization),
               trailing: const Icon(Icons.chevron_right, size: 20),
               onTap: () {
                 Navigator.of(context).pushNamed(

@@ -62,13 +62,39 @@ class EnStrings extends AppStrings {
   String get noAccess => 'No access';
   @override
   String get noAccessMessage =>
-      'Your account cannot use this app for this store. '
-      'Ask the store owner for access, or switch store.';
+      'Your account cannot use this app for this organization. '
+      'Ask the organization owner for access, or switch organization.';
   @override
   String get couldNotVerifyAccess =>
       'Could not verify your access. Please try again.';
   @override
-  String get switchStore => 'Switch store';
+  String get accessNetworkError =>
+      'Could not reach the server. Check your connection and try again.';
+  @override
+  String get accessTimeoutError =>
+      'The server took too long to respond. Please try again.';
+  @override
+  String accessServerError(int status) =>
+      'The server returned an error ($status). Please try again later.';
+  @override
+  String get accessForbiddenError =>
+      'The server refused access for this organization. '
+      'Ask the organization owner to check your access.';
+  @override
+  String accessNoModuleFeature(String module) =>
+      "This organization's package does not include $module.";
+  @override
+  String accessNoPermission(String module) =>
+      'You do not have permission to use $module in this organization. '
+      'Ask the organization owner for access.';
+  @override
+  String get checkingAccess => 'Checking your access…';
+  @override
+  String get settingUpOrganization => 'Setting up your organization…';
+  @override
+  String get diagnosticLabel => 'Diagnostic';
+  @override
+  String get switchOrganization => 'Switch organization';
   @override
   String get signOut => 'Sign out';
   @override
@@ -142,12 +168,13 @@ class EnStrings extends AppStrings {
   @override
   String get newCodeSent => 'A new code was sent.';
   @override
-  String get chooseYourStore => 'Choose your store';
+  String get chooseYourOrganization => 'Choose your organization';
   @override
-  String get couldNotLoadStores => 'Could not load your stores.';
+  String get couldNotLoadOrganizations =>
+      'Could not load your organizations.';
   @override
-  String get noStoreAssigned =>
-      'No store is assigned to this account yet.';
+  String get noOrganizationAssigned =>
+      'No organization is assigned to this account yet.';
   @override
   String get couldNotLoadSession =>
       'Could not load your session. Please sign in again.';
@@ -181,8 +208,8 @@ class EnStrings extends AppStrings {
   @override
   String requestFailed(int status) => 'Request failed ($status).';
   @override
-  String get noActiveStore =>
-      'No active store selected. Pick a store first.';
+  String get noActiveOrganization =>
+      'No active organization selected. Pick an organization first.';
   @override
   String get offlineCannotOpenOrder =>
       'You are offline. This order cannot be locked or opened until '

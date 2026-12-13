@@ -3,6 +3,7 @@ import 'dart:async';
 import '../api/api_client.dart';
 import '../api/api_exceptions.dart';
 import '../api/auth_api.dart';
+import '../api/tenant_api.dart';
 import '../utils/logger.dart';
 import 'session_store.dart';
 
@@ -68,10 +69,19 @@ class OrgItem {
 /// [AuthState.unauthenticated]. There is no silent re-login — BA
 /// sessions last 7 days and the user signs in again instead.
 class AuthRepository {
-  AuthRepository({required this.authApi, required this.sessionStore});
+  AuthRepository({
+    required this.authApi,
+    required this.sessionStore,
+    this.tenantApi,
+  });
 
   final AuthApi authApi;
   final SessionStore sessionStore;
+
+  /// Optional: re-resolves the active org's tenant host on session
+  /// restore (Build 12) so a stale/wrong stored host self-heals
+  /// when platform-api now returns the correct primary host.
+  final TenantApi? tenantApi;
 
   final _stateController = StreamController<AuthState>.broadcast();
   AuthState _state = AuthState.unauthenticated;
@@ -112,6 +122,9 @@ class AuthRepository {
         return;
       }
       final org = await sessionStore.getActiveOrg();
+      if (org != null) {
+        await _reResolveHost(org);
+      }
       _emit(org == null ? AuthState.needsOrg : AuthState.authenticated);
     } on UnauthorizedException {
       await _clearSession();
@@ -325,6 +338,52 @@ class AuthRepository {
     if (response.bodyAsMap['twoFactorRedirect'] == true) {
       throw const ApiException(
         'Two-factor authentication is required for this account.',
+      );
+    }
+  }
+
+  bool _sessionExpiredNotice = false;
+
+  /// True once after [expireSession] — the route guard reads and
+  /// clears it so the login redirect carries the session-expired
+  /// message instead of landing silently.
+  bool consumeSessionExpiredNotice() {
+    final notice = _sessionExpiredNotice;
+    _sessionExpiredNotice = false;
+    return notice;
+  }
+
+  /// A 401 at the module-access gate (or anywhere outside the auth
+  /// calls): clear the dead session and emit unauthenticated; the
+  /// guard redirects to login with the expired-session message.
+  /// Build 11 looped on the no-access screen forever here.
+  Future<void> expireSession() async {
+    _sessionExpiredNotice = true;
+    await _clearSession();
+  }
+
+  /// Best-effort host refresh on restore: 5s bound, any failure
+  /// keeps the stored host (the gate diagnostics will name it).
+  Future<void> _reResolveHost(ActiveOrg org) async {
+    final api = tenantApi;
+    if (api == null) return;
+    try {
+      final resolved = await api.resolveTenantHost(
+        org.id,
+        timeout: const Duration(seconds: 5),
+      );
+      if (resolved.host.isNotEmpty && resolved.host != org.host) {
+        Logger.info(
+          'AuthRepository',
+          'tenant host updated ${org.host} -> ${resolved.host}',
+        );
+        await updateActiveOrgHost(resolved.host);
+      }
+    } catch (error) {
+      Logger.error(
+        'AuthRepository',
+        'tenant host re-resolve failed, keeping ${org.host}',
+        error,
       );
     }
   }

@@ -137,7 +137,7 @@ void main() {
     await tester.pumpAndSettle();
 
     expect(find.text('No access'), findsOneWidget);
-    expect(find.text('Switch store'), findsOneWidget);
+    expect(find.text('Switch organization'), findsOneWidget);
     expect(find.text('Scan sticker'), findsNothing);
     expect(find.byType(BottomNavigationBar), findsNothing);
   });

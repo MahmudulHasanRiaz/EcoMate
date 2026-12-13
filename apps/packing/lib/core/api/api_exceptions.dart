@@ -5,10 +5,25 @@ library;
 import '../l10n/locale_controller.dart';
 
 class ApiException implements Exception {
-  const ApiException(this.message, {this.statusCode});
+  const ApiException(
+    this.message, {
+    this.statusCode,
+    this.host,
+    this.endpoint,
+    this.isTimeout = false,
+  });
 
   final String message;
   final int? statusCode;
+
+  /// Host that was called (stamped by ApiClient) — diagnostics only.
+  final String? host;
+
+  /// Path that was called, e.g. `/api/auth/me` — diagnostics only.
+  final String? endpoint;
+
+  /// True when the whole-request timeout elapsed (vs a socket error).
+  final bool isTimeout;
 
   /// User-facing text in the active UI language. Client-generated
   /// default messages localize; server-provided text passes through
@@ -26,14 +41,14 @@ class ApiException implements Exception {
       'Request timed out. Check your connection and try again.' =>
         strings.requestTimedOut,
       'Invalid response from server.' => strings.invalidServerResponse,
-      'No active store selected. Pick a store first.' =>
-        strings.noActiveStore,
+      'No active organization selected. Pick an organization first.' =>
+        strings.noActiveOrganization,
       'Social sign-in failed. Please try again.' =>
         strings.socialSignInFailed,
       'Two-factor authentication is required for this account.' =>
         strings.twoFactorRequired,
-      'No store is assigned to this account yet.' =>
-        strings.noStoreAssigned,
+      'No organization is assigned to this account yet.' =>
+        strings.noOrganizationAssigned,
       'Could not load your session. Please sign in again.' =>
         strings.couldNotLoadSession,
       _ => message,
@@ -47,39 +62,68 @@ class ApiException implements Exception {
 /// 401 — the session is dead. The caller clears the stored session and
 /// sends the user to the login screen. No silent re-login.
 class UnauthorizedException extends ApiException {
-  const UnauthorizedException([
-    super.message = 'Session expired. Please sign in again.',
-  ]) : super(statusCode: 401);
+  const UnauthorizedException(
+    [super.message = 'Session expired. Please sign in again.'], {
+    super.host,
+    super.endpoint,
+  }) : super(statusCode: 401);
 }
 
 /// 403 — authenticated but not allowed (e.g. wrong role).
 class ForbiddenException extends ApiException {
-  const ForbiddenException([super.message = 'You do not have access.'])
-    : super(statusCode: 403);
+  const ForbiddenException(
+    [super.message = 'You do not have access.'], {
+    super.host,
+    super.endpoint,
+  }) : super(statusCode: 403);
 }
 
 /// 409 — e.g. the order is locked by another packer.
 class ConflictException extends ApiException {
-  const ConflictException([super.message = 'Conflict.']) : super(statusCode: 409);
+  const ConflictException(
+    [super.message = 'Conflict.'], {
+    super.host,
+    super.endpoint,
+  }) : super(statusCode: 409);
 }
 
 /// 400 / 422 — the server rejected the input; [message] is server text.
 class ValidationException extends ApiException {
-  const ValidationException([super.message = 'Invalid input.']);
+  const ValidationException(
+    [super.message = 'Invalid input.'], {
+    super.statusCode,
+    super.host,
+    super.endpoint,
+  });
 }
 
 /// 404 — the resource does not exist.
 class NotFoundException extends ApiException {
-  const NotFoundException([super.message = 'Not found.']) : super(statusCode: 404);
+  const NotFoundException(
+    [super.message = 'Not found.'], {
+    super.host,
+    super.endpoint,
+  }) : super(statusCode: 404);
 }
 
-/// 5xx / unexpected responses / timeouts.
+/// 5xx / unexpected responses.
 class ServerException extends ApiException {
-  const ServerException([super.message = 'Server error. Please try again.']);
+  const ServerException(
+    [super.message = 'Server error. Please try again.'], {
+    super.statusCode,
+    super.host,
+    super.endpoint,
+  });
 }
 
-/// No connectivity (socket errors). Reads may fall back to cache;
-/// mutations go through the outbox (packing feature slice).
+/// No connectivity (socket errors, incl. whole-request timeouts when
+/// [ApiException.isTimeout]). Reads may fall back to cache; mutations
+/// go through the outbox (packing feature slice).
 class OfflineException extends ApiException {
-  const OfflineException([super.message = 'You are offline.']);
+  const OfflineException(
+    [super.message = 'You are offline.'], {
+    super.host,
+    super.endpoint,
+    super.isTimeout,
+  });
 }

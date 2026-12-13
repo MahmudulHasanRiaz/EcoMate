@@ -25,11 +25,17 @@
 /// in the order pane, arrow-key queue nav, window frame restore,
 /// close-with-pending-sync warning, full EN/BN dual language
 /// (268 tests).
+/// Build 12 = self-diagnosing no-access screen (honest reason +
+/// host/call/status diagnostic, EN/BN), 401-at-gate to login,
+/// whole-request 15s auth/access timeouts, duplicate get-session
+/// removed, busy guards (no duplicate OTP), '*' feature wildcard,
+/// cookie host scoping + host re-resolve on restore, centered
+/// 400px auth/no-access layout, organization terminology.
 class AppVersion {
   const AppVersion._();
 
-  static const String version = '1.0.5';
-  static const int buildNumber = 11;
+  static const String version = '1.0.6';
+  static const int buildNumber = 12;
 
   /// `EcoMate v1.0.3 (Build 9)` — shown muted under the auth card.
   static const String label = 'EcoMate v$version (Build $buildNumber)';

@@ -12,8 +12,8 @@ import '../../../shared/widgets/error_view.dart';
 /// Lists the user's orgs (tenants). Tap one to set it active, resolve
 /// its tenant host, persist both, and go to `/app`.
 ///
-/// The same page is reused for switching stores: when [isSwitching] is
-/// true the header reads "Switch store" and the back button is shown.
+/// The same page is reused for switching organizations: when [isSwitching]
+/// is true the header reads "Switch organization" and the back button is shown.
 class OrgPickerPage extends StatefulWidget {
   const OrgPickerPage({
     super.key,
@@ -25,7 +25,7 @@ class OrgPickerPage extends StatefulWidget {
   final AuthRepository authRepository;
   final TenantApi tenantApi;
 
-  /// True when opened from inside the app to switch stores.
+  /// True when opened from inside the app to switch organizations.
   final bool isSwitching;
 
   @override
@@ -43,10 +43,14 @@ class _OrgPickerPageState extends State<OrgPickerPage> {
   }
 
   void _reload() {
+    if (_activatingId != null) return;
     setState(() => _orgsFuture = widget.authRepository.listOrganizations());
   }
 
   Future<void> _pick(OrgItem org) async {
+    // One activation at a time: every tile disables while any org
+    // is activating, so two taps cannot race set-active.
+    if (_activatingId != null) return;
     setState(() => _activatingId = org.id);
     try {
       final host = await widget.tenantApi.resolveTenantHost(org.id);
@@ -68,7 +72,7 @@ class _OrgPickerPageState extends State<OrgPickerPage> {
     return Scaffold(
       appBar: AppBar(
         title: Text(
-          widget.isSwitching ? strings.switchStore : strings.chooseYourStore,
+          widget.isSwitching ? strings.switchOrganization : strings.chooseYourOrganization,
         ),
         automaticallyImplyLeading: widget.isSwitching,
       ),
@@ -86,13 +90,13 @@ class _OrgPickerPageState extends State<OrgPickerPage> {
               return ErrorView(
                 message: error is ApiException
                     ? error.localizedMessage
-                    : strings.couldNotLoadStores,
+                    : strings.couldNotLoadOrganizations,
                 onRetry: _reload,
               );
             }
             final orgs = snapshot.data ?? const <OrgItem>[];
             if (orgs.isEmpty) {
-              return EmptyState(message: strings.noStoreAssigned);
+              return EmptyState(message: strings.noOrganizationAssigned);
             }
             return ListView.separated(
               padding: EdgeInsets.fromLTRB(
@@ -113,7 +117,7 @@ class _OrgPickerPageState extends State<OrgPickerPage> {
                     trailing: activating
                         ? const EcoMateLoader(size: EcoMateLoader.small)
                         : const Icon(Icons.chevron_right),
-                    onTap: activating ? null : () => _pick(org),
+                    onTap: _activatingId != null ? null : () => _pick(org),
                   ),
                 );
               },

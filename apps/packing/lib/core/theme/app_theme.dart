@@ -69,7 +69,7 @@ class AppTheme {
         style: ElevatedButton.styleFrom(
           backgroundColor: primary,
           foregroundColor: onPrimary,
-          minimumSize: const Size.fromHeight(DesignTokens.buttonHeight),
+          minimumSize: const Size(64, DesignTokens.buttonHeight),
           shape: RoundedRectangleBorder(borderRadius: borderRadius),
           textStyle: const TextStyle(fontSize: 15, fontWeight: FontWeight.w600),
         ),
@@ -86,7 +86,7 @@ class AppTheme {
       outlinedButtonTheme: OutlinedButtonThemeData(
         style: OutlinedButton.styleFrom(
           foregroundColor: primary,
-          minimumSize: const Size.fromHeight(DesignTokens.buttonHeight),
+          minimumSize: const Size(64, DesignTokens.buttonHeight),
           shape: RoundedRectangleBorder(borderRadius: borderRadius),
         ),
       ),
@@ -94,7 +94,7 @@ class AppTheme {
         style: FilledButton.styleFrom(
           backgroundColor: primary,
           foregroundColor: onPrimary,
-          minimumSize: const Size.fromHeight(DesignTokens.buttonHeight),
+          minimumSize: const Size(64, DesignTokens.buttonHeight),
           shape: RoundedRectangleBorder(borderRadius: borderRadius),
         ),
       ),

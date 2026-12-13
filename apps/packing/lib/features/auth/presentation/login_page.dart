@@ -68,6 +68,7 @@ class LoginPage extends StatefulWidget {
     required this.tenantApi,
     this.loginMethods = const LoginMethods(),
     this.initialEmail,
+    this.initialMessage,
     this.socialAuthService,
   });
 
@@ -79,6 +80,9 @@ class LoginPage extends StatefulWidget {
   /// typo, or after a password reset) — survives a rebuild of this
   /// page, unlike the controller state of a previous instance.
   final String? initialEmail;
+
+  /// Message shown on arrival (e.g. session expired at the gate).
+  final String? initialMessage;
 
   /// Social sign-in (optional: null keeps the login email-only, e.g.
   /// in tests). When present, the enabled providers load once and
@@ -96,6 +100,9 @@ class _LoginPageState extends State<LoginPage> {
   final _newPasswordController = TextEditingController();
   bool _busy = false;
   String? _error;
+  String? _progress;
+
+  bool get _anyBusy => _busy || _socialBusy != null;
   List<SocialProviderId> _socialProviders = const [];
   SocialProviderId? _socialBusy;
 
@@ -106,6 +113,7 @@ class _LoginPageState extends State<LoginPage> {
     if (initial != null && initial.isNotEmpty) {
       _emailController.text = initial;
     }
+    _error = widget.initialMessage;
     _loadSocialProviders();
   }
 
@@ -122,7 +130,7 @@ class _LoginPageState extends State<LoginPage> {
 
   Future<void> _signInWithSocial(SocialProviderId provider) async {
     final service = widget.socialAuthService;
-    if (service == null || _socialBusy != null) return;
+    if (service == null || _anyBusy) return;
     setState(() {
       _socialBusy = provider;
       _error = null;
@@ -130,14 +138,26 @@ class _LoginPageState extends State<LoginPage> {
     try {
       await service.signInWithProvider(provider);
       if (!mounted) return;
-      await handlePostLogin(context, widget.authRepository, widget.tenantApi);
+      await handlePostLogin(
+        context,
+        widget.authRepository,
+        widget.tenantApi,
+        onProgress: (message) {
+          if (mounted) setState(() => _progress = message);
+        },
+      );
     } on SocialSignInCancelled {
       // The user backed out of the browser — stay on the login page
       // with no error text.
     } on ApiException catch (e) {
       setState(() => _error = e.localizedMessage);
     } finally {
-      if (mounted) setState(() => _socialBusy = null);
+      if (mounted) {
+        setState(() {
+          _socialBusy = null;
+          _progress = null;
+        });
+      }
     }
   }
 
@@ -154,6 +174,9 @@ class _LoginPageState extends State<LoginPage> {
   bool get _emailValid => _email.contains('@') && _email.length > 3;
 
   Future<void> _continueFromEmail() async {
+    // Busy guard: Enter re-firing while a code send is in flight
+    // must not send a second OTP (Build 11 duplicate-send bug).
+    if (_anyBusy) return;
     if (!_emailValid) {
       setState(() => _error = LocaleController.instance.strings.enterValidEmail);
       return;
@@ -172,6 +195,7 @@ class _LoginPageState extends State<LoginPage> {
   }
 
   Future<void> _sendCode() async {
+    if (_anyBusy) return;
     setState(() {
       _busy = true;
       _error = null;
@@ -185,11 +209,17 @@ class _LoginPageState extends State<LoginPage> {
     } on ApiException catch (e) {
       setState(() => _error = e.localizedMessage);
     } finally {
-      if (mounted) setState(() => _busy = false);
+      if (mounted) {
+        setState(() {
+          _busy = false;
+          _progress = null;
+        });
+      }
     }
   }
 
   Future<void> _signInWithPassword() async {
+    if (_anyBusy) return;
     if (_passwordController.text.isEmpty) {
       setState(() => _error = LocaleController.instance.strings.enterYourPassword);
       return;
@@ -201,15 +231,28 @@ class _LoginPageState extends State<LoginPage> {
     try {
       await widget.authRepository.signInWithPassword(_email, _passwordController.text);
       if (!mounted) return;
-      await handlePostLogin(context, widget.authRepository, widget.tenantApi);
+      await handlePostLogin(
+        context,
+        widget.authRepository,
+        widget.tenantApi,
+        onProgress: (message) {
+          if (mounted) setState(() => _progress = message);
+        },
+      );
     } on ApiException catch (e) {
       setState(() => _error = e.localizedMessage);
     } finally {
-      if (mounted) setState(() => _busy = false);
+      if (mounted) {
+        setState(() {
+          _busy = false;
+          _progress = null;
+        });
+      }
     }
   }
 
   Future<void> _sendResetCode() async {
+    if (_anyBusy) return;
     if (_newPasswordController.text.length < 8) {
       setState(
         () => _error = LocaleController.instance.strings.newPasswordTooShort,
@@ -234,7 +277,12 @@ class _LoginPageState extends State<LoginPage> {
     } on ApiException catch (e) {
       setState(() => _error = e.localizedMessage);
     } finally {
-      if (mounted) setState(() => _busy = false);
+      if (mounted) {
+        setState(() {
+          _busy = false;
+          _progress = null;
+        });
+      }
     }
   }
 
@@ -370,6 +418,13 @@ class _LoginPageState extends State<LoginPage> {
                                   child: Text(strings.changeEmail),
                                 ),
                               ],
+                            ),
+                          ],
+                          if (_progress != null) ...[
+                            const SizedBox(height: 8),
+                            Text(
+                              _progress!,
+                              style: theme.textTheme.bodySmall,
                             ),
                           ],
                           if (_error != null) ...[

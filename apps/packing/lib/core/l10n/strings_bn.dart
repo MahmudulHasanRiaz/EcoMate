@@ -64,13 +64,39 @@ class BnStrings extends AppStrings {
   String get noAccess => 'অ্যাক্সেস নেই';
   @override
   String get noAccessMessage =>
-      'এই স্টোরের জন্য আপনার অ্যাকাউন্ট এই অ্যাপ ব্যবহার করতে পারবে না। '
-      'স্টোর মালিকের কাছে অ্যাক্সেস চান, অথবা স্টোর বদলান।';
+      'এই অর্গানাইজেশনের জন্য আপনার অ্যাকাউন্ট এই অ্যাপ ব্যবহার করতে পারবে না। '
+      'অর্গানাইজেশনের মালিকের কাছে অ্যাক্সেস চান, অথবা অর্গানাইজেশন বদলান।';
   @override
   String get couldNotVerifyAccess =>
       'আপনার অ্যাক্সেস যাচাই করা যায়নি। আবার চেষ্টা করুন।';
   @override
-  String get switchStore => 'স্টোর বদলান';
+  String get accessNetworkError =>
+      'সার্ভারে পৌঁছানো যায়নি। কানেকশন দেখে আবার চেষ্টা করুন।';
+  @override
+  String get accessTimeoutError =>
+      'সার্ভার উত্তর দিতে বেশি সময় নিচ্ছে। আবার চেষ্টা করুন।';
+  @override
+  String accessServerError(int status) =>
+      'সার্ভার থেকে সমস্যা এসেছে (${numText(status)})। পরে আবার চেষ্টা করুন।';
+  @override
+  String get accessForbiddenError =>
+      'সার্ভার এই অর্গানাইজেশনের অ্যাক্সেস দেয়নি। '
+      'অর্গানাইজেশনের মালিককে আপনার অ্যাক্সেস দেখতে বলুন।';
+  @override
+  String accessNoModuleFeature(String module) =>
+      'এই অর্গানাইজেশনের প্যাকেজে $module নেই।';
+  @override
+  String accessNoPermission(String module) =>
+      'এই অর্গানাইজেশনে $module ব্যবহারের অনুমতি আপনার নেই। '
+      'অর্গানাইজেশনের মালিকের কাছে অ্যাক্সেস চান।';
+  @override
+  String get checkingAccess => 'আপনার অ্যাক্সেস যাচাই করা হচ্ছে…';
+  @override
+  String get settingUpOrganization => 'আপনার অর্গানাইজেশন লোড করা হচ্ছে…';
+  @override
+  String get diagnosticLabel => 'ডায়াগনস্টিক';
+  @override
+  String get switchOrganization => 'অর্গানাইজেশন বদলান';
   @override
   String get signOut => 'সাইন আউট';
   @override
@@ -146,12 +172,13 @@ class BnStrings extends AppStrings {
   @override
   String get newCodeSent => 'নতুন কোড পাঠানো হয়েছে।';
   @override
-  String get chooseYourStore => 'আপনার স্টোর বেছে নিন';
+  String get chooseYourOrganization => 'আপনার অর্গানাইজেশন বেছে নিন';
   @override
-  String get couldNotLoadStores => 'আপনার স্টোরগুলো লোড করা যায়নি।';
+  String get couldNotLoadOrganizations =>
+      'আপনার অর্গানাইজেশনগুলো লোড করা যায়নি।';
   @override
-  String get noStoreAssigned =>
-      'এই অ্যাকাউন্টে এখনো কোনো স্টোর দেওয়া হয়নি।';
+  String get noOrganizationAssigned =>
+      'এই অ্যাকাউন্টে এখনো কোনো অর্গানাইজেশন দেওয়া হয়নি।';
   @override
   String get couldNotLoadSession =>
       'আপনার সেশন লোড করা যায়নি। আবার সাইন ইন করুন।';
@@ -186,8 +213,8 @@ class BnStrings extends AppStrings {
   @override
   String requestFailed(int status) => 'রিকোয়েস্ট হয়নি (${numText(status)})।';
   @override
-  String get noActiveStore =>
-      'কোনো স্টোর বেছে নেওয়া হয়নি। আগে একটি স্টোর বেছে নিন।';
+  String get noActiveOrganization =>
+      'কোনো অর্গানাইজেশন বেছে নেওয়া হয়নি। আগে একটি অর্গানাইজেশন বেছে নিন।';
   @override
   String get offlineCannotOpenOrder =>
       'আপনি অফলাইনে আছেন। কানেকশন না ফেরা পর্যন্ত এই অর্ডার লক '

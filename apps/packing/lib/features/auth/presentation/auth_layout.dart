@@ -1,3 +1,5 @@
+import 'dart:math' as math;
+
 import 'package:flutter/widgets.dart';
 
 import '../../../core/theme/design_tokens.dart';
@@ -16,12 +18,18 @@ import '../../../core/theme/design_tokens.dart';
 /// shrinks the area the content flows from the top and scrolls.
 /// Dragging dismisses the keyboard; the focused field scrolls into
 /// view on its own (Flutter's `ensureVisible` on focus).
+///
+/// Horizontally the content is capped at 400px and CENTERED at every
+/// width (Build 12: the shrink-wrapped column left the card hugging
+/// the left edge on wide desktop windows).
 class AuthScrollLayout extends StatelessWidget {
   const AuthScrollLayout({super.key, required this.child});
 
-  /// The auth content (card + footer lines), already width-capped by
-  /// the caller (400px) where needed.
+  /// The auth content (card + footer lines).
   final Widget child;
+
+  /// Auth content max width, phone and desktop alike.
+  static const double maxContentWidth = 400;
 
   @override
   Widget build(BuildContext context) {
@@ -33,15 +41,23 @@ class AuthScrollLayout extends StatelessWidget {
             padding: const EdgeInsets.all(DesignTokens.pagePadding),
             child: ConstrainedBox(
               constraints: BoxConstraints(
-                minHeight:
-                    constraints.maxHeight - DesignTokens.pagePadding * 2,
-              ),
-              child: IntrinsicHeight(
-                child: Column(
-                  mainAxisAlignment: MainAxisAlignment.center,
-                  crossAxisAlignment: CrossAxisAlignment.center,
-                  children: [child],
+                minHeight: math.max(
+                  0,
+                  constraints.maxHeight - DesignTokens.pagePadding * 2,
                 ),
+              ),
+              child: Column(
+                mainAxisAlignment: MainAxisAlignment.center,
+                children: [
+                  Center(
+                    child: ConstrainedBox(
+                      constraints: const BoxConstraints(
+                        maxWidth: maxContentWidth,
+                      ),
+                      child: SizedBox(width: double.infinity, child: child),
+                    ),
+                  ),
+                ],
               ),
             ),
           );

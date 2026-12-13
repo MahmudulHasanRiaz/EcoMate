@@ -56,6 +56,7 @@ class _OtpPageState extends State<OtpPage> {
   int _secondsLeft = 60;
   bool _busy = false;
   String? _error;
+  String? _progress;
 
   bool get _isReset => widget.mode == 'reset';
 
@@ -90,6 +91,8 @@ class _OtpPageState extends State<OtpPage> {
   }
 
   Future<void> _verify() async {
+    // Busy guard: Enter re-firing must not verify twice.
+    if (_busy) return;
     final code = _codeController.text.trim();
     if (code.length != 6) {
       setState(() => _error = LocaleController.instance.strings.enterSixDigitCode);
@@ -119,16 +122,28 @@ class _OtpPageState extends State<OtpPage> {
       }
       await widget.authRepository.signInWithEmailOtp(widget.email, code);
       if (!mounted) return;
-      await handlePostLogin(context, widget.authRepository, widget.tenantApi);
+      await handlePostLogin(
+        context,
+        widget.authRepository,
+        widget.tenantApi,
+        onProgress: (message) {
+          if (mounted) setState(() => _progress = message);
+        },
+      );
     } on ApiException catch (e) {
       setState(() => _error = e.localizedMessage);
     } finally {
-      if (mounted) setState(() => _busy = false);
+      if (mounted) {
+        setState(() {
+          _busy = false;
+          _progress = null;
+        });
+      }
     }
   }
 
   Future<void> _resend() async {
-    if (_secondsLeft > 0) return;
+    if (_busy || _secondsLeft > 0) return;
     setState(() {
       _busy = true;
       _error = null;
@@ -149,7 +164,12 @@ class _OtpPageState extends State<OtpPage> {
     } on ApiException catch (e) {
       setState(() => _error = e.localizedMessage);
     } finally {
-      if (mounted) setState(() => _busy = false);
+      if (mounted) {
+        setState(() {
+          _busy = false;
+          _progress = null;
+        });
+      }
     }
   }
 
@@ -160,6 +180,7 @@ class _OtpPageState extends State<OtpPage> {
   /// is the password step, whose email field is disabled, so a typo
   /// could not be fixed without restarting the app.
   void _changeEmail() {
+    if (_busy) return;
     Navigator.of(context).pushReplacementNamed(
       '/login',
       arguments: {'email': widget.email},
@@ -224,6 +245,10 @@ class _OtpPageState extends State<OtpPage> {
                           child: Text(strings.changeEmail),
                         ),
                       ),
+                      if (_progress != null) ...[
+                        const SizedBox(height: 8),
+                        Text(_progress!, style: theme.textTheme.bodySmall),
+                      ],
                       if (_error != null) ...[
                         const SizedBox(height: 8),
                         Text(

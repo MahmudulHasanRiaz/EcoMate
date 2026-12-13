@@ -52,12 +52,28 @@ Future<void> bootstrap(AppFlavor flavor) async {
   final apiClient = ApiClient(
     httpClient: http.Client(),
     sessionCookieProvider: sessionStore.getSessionCookie,
+    // Session cookie only to env hosts + the active organization's
+    // tenant host (custom domains included via the active org).
+    cookieHostsProvider: () async {
+      String hostOf(String value) =>
+          Uri.tryParse(value)?.host.isNotEmpty == true
+          ? Uri.parse(value).host
+          : value.split('/').first;
+      final org = await sessionStore.getActiveOrg();
+      return <String>{
+        hostOf(AppConfig.authHost),
+        hostOf(AppConfig.platformApiHost),
+        hostOf(AppConfig.consoleHost),
+        if (org != null && org.host.isNotEmpty) hostOf(org.host),
+      };
+    },
   );
   final authApi = AuthApi(apiClient);
   final tenantApi = TenantApi(apiClient);
   final authRepository = AuthRepository(
     authApi: authApi,
     sessionStore: sessionStore,
+    tenantApi: tenantApi,
   );
   final socialAuthService = SocialAuthService(
     providersApi: SocialProvidersApi(),

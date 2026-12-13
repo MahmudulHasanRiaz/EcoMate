@@ -71,7 +71,9 @@ class HttpPackingApi implements PackingApi {
     final org = await sessionStore.getActiveOrg();
     final host = org?.host ?? '';
     if (host.isEmpty) {
-      throw const ApiException('No active store selected. Pick a store first.');
+      throw const ApiException(
+        'No active organization selected. Pick an organization first.',
+      );
     }
     final origin = host.startsWith('http') ? host : 'https://$host';
     var uri = Uri.parse('$origin/api$path');

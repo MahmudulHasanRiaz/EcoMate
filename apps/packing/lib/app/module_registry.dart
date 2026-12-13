@@ -138,3 +138,48 @@ List<AppModuleDescriptor> allowedModules({
       .where((module) => module.isAllowedFor(access))
       .toList(growable: false);
 }
+
+/// Why one registered module is denied, for the no-access screen.
+class ModuleDenial {
+  const ModuleDenial({
+    required this.module,
+    required this.featureMissing,
+    required this.permissionMissing,
+  });
+
+  final AppModuleDescriptor module;
+  final bool featureMissing;
+  final bool permissionMissing;
+
+  /// Diagnostic fragment naming the exact missing keys.
+  String get diagnostic {
+    final parts = <String>[
+      module.id,
+      if (featureMissing) 'feature ${module.featureKey} missing',
+      if (permissionMissing)
+        'permission ${module.permissionKeys.join('|')} missing',
+    ];
+    return parts.join(' · ');
+  }
+}
+
+/// Denials for every module this flavour registers that [access]
+/// does not allow. Empty when at least the allowed set is non-empty
+/// is the caller's concern; this lists all denied modules so the
+/// no-access screen can give the per-module reason (package vs
+/// permission) instead of a generic message.
+List<ModuleDenial> moduleDenials({
+  required AppFlavor flavor,
+  required ModuleAccess access,
+}) {
+  return modulesForFlavor(flavor)
+      .where((module) => !module.isAllowedFor(access))
+      .map(
+        (module) => ModuleDenial(
+          module: module,
+          featureMissing: !access.hasFeature(module.featureKey),
+          permissionMissing: !access.hasAnyPermission(module.permissionKeys),
+        ),
+      )
+      .toList(growable: false);
+}

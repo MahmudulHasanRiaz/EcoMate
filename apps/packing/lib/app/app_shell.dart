@@ -19,6 +19,7 @@ import '../features/packing/presentation/home_page.dart';
 import '../features/packing/presentation/more_page.dart';
 import '../features/packing/presentation/order_page.dart';
 import '../features/packing/presentation/queue_page.dart';
+import '../shared/widgets/brand_mark.dart';
 import 'module_registry.dart';
 
 /// Placeholder body for a module whose feature screen has not landed
@@ -63,76 +64,122 @@ class ModulePlaceholderPage extends StatelessWidget {
 }
 
 /// Shown when the signed-in user may enter no module in this app for
-/// the active store (missing permission and/or package feature), or
-/// when access could not be verified. No module content is rendered.
+/// the active organization (missing permission and/or package
+/// feature), or when access could not be verified. The [message]
+/// states the honest reason and [diagnostic] names the host / call /
+/// status so a screenshot self-diagnoses (Build 12). No module
+/// content is rendered. Content is capped at 400px and centered at
+/// every width; buttons size to their labels.
 class NoAccessPage extends StatelessWidget {
   const NoAccessPage({
     super.key,
     required this.appName,
     this.message,
+    this.diagnostic,
     this.onRetry,
+    this.retrying = false,
     this.authRepository,
   });
 
   final String appName;
   final String? message;
+
+  /// Language-neutral diagnostic line (host · endpoint · status).
+  final String? diagnostic;
   final VoidCallback? onRetry;
+
+  /// True while a retry is in flight: progress shows, buttons lock.
+  final bool retrying;
   final AuthRepository? authRepository;
 
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
+    final strings = context.strings;
     return Scaffold(
       appBar: AppBar(title: Text(appName)),
       body: Center(
-        child: Padding(
+        child: SingleChildScrollView(
           padding: const EdgeInsets.all(DesignTokens.pagePadding),
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              Icon(
-                Icons.lock_outline,
-                size: 40,
-                color: theme.colorScheme.primary,
-              ),
-              const SizedBox(height: 12),
-              Text(context.strings.noAccess, style: theme.textTheme.titleMedium),
-              const SizedBox(height: 6),
-              Text(
-                message ?? context.strings.noAccessMessage,
-                style: theme.textTheme.bodySmall,
-                textAlign: TextAlign.center,
-              ),
-              const SizedBox(height: 16),
-              Wrap(
-                spacing: 8,
-                alignment: WrapAlignment.center,
-                children: [
-                  if (onRetry != null)
-                    OutlinedButton(
-                      onPressed: onRetry,
-                      child: Text(context.strings.retry),
+          child: ConstrainedBox(
+            constraints: const BoxConstraints(maxWidth: 400),
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                Icon(
+                  Icons.lock_outline,
+                  size: 40,
+                  color: theme.colorScheme.primary,
+                ),
+                const SizedBox(height: 12),
+                Text(strings.noAccess, style: theme.textTheme.titleMedium),
+                const SizedBox(height: 6),
+                Text(
+                  message ?? strings.noAccessMessage,
+                  style: theme.textTheme.bodySmall,
+                  textAlign: TextAlign.center,
+                ),
+                if (diagnostic != null && diagnostic!.isNotEmpty) ...[
+                  const SizedBox(height: 8),
+                  Text(
+                    '${strings.diagnosticLabel}: $diagnostic',
+                    style: theme.textTheme.bodySmall?.copyWith(
+                      fontSize: 11,
+                      color: theme.colorScheme.onSurfaceVariant,
                     ),
-                  OutlinedButton(
-                    onPressed: () => Navigator.of(context).pushNamed(
-                      '/orgs',
-                      arguments: const <String, dynamic>{'switching': true},
-                    ),
-                    child: Text(context.strings.switchStore),
+                    textAlign: TextAlign.center,
                   ),
-                  if (authRepository != null)
-                    TextButton(
-                      onPressed: () async {
-                        await authRepository!.signOut();
-                        if (context.mounted) {
-                          Navigator.of(context).pushReplacementNamed('/login');
-                        }
-                      },
-                      child: Text(context.strings.signOut),
-                    ),
                 ],
-              ),
-            ],
+                if (retrying) ...[
+                  const SizedBox(height: 12),
+                  const EcoMateLoader(size: EcoMateLoader.small),
+                  const SizedBox(height: 6),
+                  Text(
+                    strings.checkingAccess,
+                    style: theme.textTheme.bodySmall,
+                    textAlign: TextAlign.center,
+                  ),
+                ],
+                const SizedBox(height: 16),
+                Wrap(
+                  spacing: 8,
+                  runSpacing: 8,
+                  alignment: WrapAlignment.center,
+                  children: [
+                    if (onRetry != null)
+                      OutlinedButton(
+                        onPressed: retrying ? null : onRetry,
+                        child: Text(strings.retry),
+                      ),
+                    OutlinedButton(
+                      onPressed: retrying
+                          ? null
+                          : () => Navigator.of(context).pushNamed(
+                              '/orgs',
+                              arguments: const <String, dynamic>{
+                                'switching': true,
+                              },
+                            ),
+                      child: Text(strings.switchOrganization),
+                    ),
+                    if (authRepository != null)
+                      TextButton(
+                        onPressed: retrying
+                            ? null
+                            : () async {
+                                await authRepository!.signOut();
+                                if (context.mounted) {
+                                  Navigator.of(
+                                    context,
+                                  ).pushReplacementNamed('/login');
+                                }
+                              },
+                        child: Text(strings.signOut),
+                      ),
+                  ],
+                ),
+              ],
+            ),
           ),
         ),
       ),

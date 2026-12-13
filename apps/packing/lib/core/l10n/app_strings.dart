@@ -91,7 +91,16 @@ abstract class AppStrings {
   String get noAccess;
   String get noAccessMessage;
   String get couldNotVerifyAccess;
-  String get switchStore;
+  String get accessNetworkError;
+  String get accessTimeoutError;
+  String accessServerError(int status);
+  String get accessForbiddenError;
+  String accessNoModuleFeature(String module);
+  String accessNoPermission(String module);
+  String get checkingAccess;
+  String get settingUpOrganization;
+  String get diagnosticLabel;
+  String get switchOrganization;
   String get signOut;
   String get signOutTitle;
   String get signOutMessage;
@@ -126,9 +135,9 @@ abstract class AppStrings {
   String get enterSixDigitCode;
   String get passwordChanged;
   String get newCodeSent;
-  String get chooseYourStore;
-  String get couldNotLoadStores;
-  String get noStoreAssigned;
+  String get chooseYourOrganization;
+  String get couldNotLoadOrganizations;
+  String get noOrganizationAssigned;
   String get couldNotLoadSession;
   String get socialSignInFailed;
   String get twoFactorRequired;
@@ -145,7 +154,7 @@ abstract class AppStrings {
   String unexpectedResponse(String uri);
   String get invalidServerResponse;
   String requestFailed(int status);
-  String get noActiveStore;
+  String get noActiveOrganization;
   String get offlineCannotOpenOrder;
   String get queuedWorkWaitingSync;
 

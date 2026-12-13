@@ -40,9 +40,16 @@ class TenantApi {
   final ApiClient _client;
   final Uri _base;
 
-  Future<TenantHost> resolveTenantHost(String organizationId) async {
+  Future<TenantHost> resolveTenantHost(
+    String organizationId, {
+    Duration timeout = ApiClient.authTimeout,
+  }) async {
     final uri = _base.resolve('api/public/tenants/$organizationId/host');
-    final json = await _client.request(method: 'GET', uri: uri);
+    final json = await _client.request(
+      method: 'GET',
+      uri: uri,
+      timeout: timeout,
+    );
     return TenantHost.fromJson(json);
   }
 }
