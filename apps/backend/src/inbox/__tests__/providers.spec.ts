@@ -93,3 +93,103 @@ describe('whatsappListNumbers', () => {
     expect(accounts[0].metadata?.['wabaId']).toBe('waba-1');
   });
 });
+
+describe('metaResolveChannelAccounts (Login for Business)', () => {
+  const withSecret = { ...apps, meta: { ...apps.meta, appSecret: 'secret' } };
+  function mockFetch(handler: (url: string) => unknown) {
+    const calls: string[] = [];
+    global.fetch = jest.fn(async (url: string) => {
+      calls.push(String(url));
+      const body = handler(String(url));
+      const isError =
+        body !== null &&
+        typeof body === 'object' &&
+        'error' in (body as Record<string, unknown>);
+      return {
+        ok: !isError,
+        status: isError ? 400 : 200,
+        json: async () => body,
+      } as never;
+    }) as never;
+    return calls;
+  }
+
+  it('BISU token: empty /me/accounts resolves Page from granular_scopes target_ids', async () => {
+    const { metaResolveChannelAccounts } = await import('../providers');
+    mockFetch((url) => {
+      if (url.includes('/debug_token'))
+        return { data: { type: 'SYSTEM_USER', scopes: ['pages_messaging', 'pages_manage_metadata'],
+          granular_scopes: [{ scope: 'pages_messaging', target_ids: ['page-1'] }] } };
+      if (url.includes('/me/accounts')) return { data: [] };
+      if (url.includes('/page-1?'))
+        return { id: 'page-1', name: 'Commercians', access_token: 'page-token',
+          instagram_business_account: { id: 'ig-1', username: 'commercians.bd' } };
+      if (url.includes('/me?')) return { id: 'su-1' };
+      return { data: [] };
+    });
+    const { accounts, diagnostics } = await metaResolveChannelAccounts(
+      withSecret, 'bisu-token', 'MESSENGER');
+    expect(accounts).toHaveLength(1);
+    expect(accounts[0].externalAccountId).toBe('page-1');
+    expect(accounts[0].accessToken).toBe('page-token');
+    expect(diagnostics.steps.join(' ')).toContain('/me/accounts: 0');
+  });
+
+  it('Instagram resolves linked IG via granular Page, and direct IG target without Page', async () => {
+    const { metaResolveChannelAccounts } = await import('../providers');
+    mockFetch((url) => {
+      if (url.includes('/debug_token'))
+        return { data: { type: 'SYSTEM_USER',
+          scopes: ['pages_messaging', 'instagram_manage_messages'],
+          granular_scopes: [
+            { scope: 'pages_messaging', target_ids: ['page-1'] },
+            { scope: 'instagram_manage_messages', target_ids: ['ig-1', 'ig-2'] },
+          ] } };
+      if (url.includes('/me/accounts')) return { data: [] };
+      if (url.includes('/page-1?'))
+        return { id: 'page-1', name: 'Commercians', access_token: 'page-token',
+          instagram_business_account: { id: 'ig-1', username: 'commercians.bd' } };
+      if (url.includes('/ig-2?')) return { id: 'ig-2', username: 'second.bd' };
+      if (url.includes('/me?')) return { id: 'su-1' };
+      return { data: [] };
+    });
+    const { accounts } = await metaResolveChannelAccounts(
+      withSecret, 'bisu-token', 'INSTAGRAM');
+    expect(accounts.map((a) => a.externalAccountId).sort()).toEqual(['ig-1', 'ig-2']);
+    expect(accounts.find((a) => a.externalAccountId === 'ig-1')?.accessToken).toBe('page-token');
+    expect(accounts.find((a) => a.externalAccountId === 'ig-1')?.metadata?.['pageId']).toBe('page-1');
+  });
+
+  it('business owned_pages fallback when granular targets absent', async () => {
+    const { metaResolveChannelAccounts } = await import('../providers');
+    mockFetch((url) => {
+      if (url.includes('/debug_token'))
+        return { data: { type: 'SYSTEM_USER', scopes: ['pages_messaging'], granular_scopes: [] } };
+      if (url.includes('/me/accounts')) return { data: [] };
+      if (url.includes('/me?')) return { id: 'su-1', client_business_id: 'biz-1' };
+      if (url.includes('/biz-1/owned_pages'))
+        return { data: [{ id: 'page-9', name: 'Biz Page', access_token: 'pt-9' }] };
+      return { data: [] };
+    });
+    const { accounts } = await metaResolveChannelAccounts(
+      withSecret, 'bisu-token', 'MESSENGER');
+    expect(accounts.map((a) => a.externalAccountId)).toEqual(['page-9']);
+  });
+
+  it('empty grant diagnostics name every empty step', async () => {
+    const { metaResolveChannelAccounts, metaDiagnosticsSummary } = await import('../providers');
+    mockFetch((url) => {
+      if (url.includes('/debug_token'))
+        return { data: { type: 'SYSTEM_USER', scopes: [], granular_scopes: [] } };
+      if (url.includes('/me?')) return { id: 'su-1' };
+      return { data: [] };
+    });
+    const { accounts, diagnostics } = await metaResolveChannelAccounts(
+      withSecret, 'bisu-token', 'INSTAGRAM');
+    expect(accounts).toHaveLength(0);
+    const summary = metaDiagnosticsSummary(diagnostics);
+    expect(summary).toContain('/me/accounts: 0');
+    expect(summary).toContain('granular page targets: 0');
+    expect(summary).toContain('instagram linked via pages: 0');
+  });
+});
