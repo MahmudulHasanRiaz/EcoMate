@@ -1,6 +1,8 @@
 import 'dart:async';
 import 'dart:ui' show PointerDeviceKind;
 
+import 'package:flutter_localizations/flutter_localizations.dart'
+    hide GlobalMaterialLocalizations;
 import 'package:material_ui/material_ui.dart';
 
 import '../core/auth/auth_repository.dart';
@@ -120,8 +122,8 @@ class _AppState extends State<App> {
       navigatorKey: rootNavigatorKey,
       locale: language.locale,
       supportedLocales: const [Locale('en'), Locale('bn')],
-      // material_ui ships the Material/Widgets localization
-      // delegates (incl. Bangla) — no flutter_localizations needed.
+      // material_ui ships GlobalMaterialLocalizations (incl.
+      // Bangla); flutter_localizations provides the Widgets one.
       localizationsDelegates: const [
         GlobalMaterialLocalizations.delegate,
         GlobalWidgetsLocalizations.delegate,
