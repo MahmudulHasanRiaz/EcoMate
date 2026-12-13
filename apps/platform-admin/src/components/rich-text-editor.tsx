@@ -37,9 +37,10 @@ import { Modal } from './ui';
  * remounting with a new `key` (the blog page does this). Link/image
  * URLs go through in-app Modals — never native prompts.
  *
- * Image inserts: when `onImageRequest` is provided (the blog page
- * wires it to the MediaPicker), the image button calls it with an
- * insert callback; otherwise a URL input dialog is used.
+ * Image inserts go through `onImageRequest` (the blog page wires it
+ * to the MediaPicker: gallery / local upload / URL import inside the
+ * picker). There is no raw image-URL dialog — an inserted image is
+ * always a media-library asset.
  */
 
 interface RichTextEditorProps {
@@ -49,7 +50,7 @@ interface RichTextEditorProps {
   minHeight?: number;
   disabled?: boolean;
   ariaLabel?: string;
-  onImageRequest?: (insert: (url: string) => void) => void;
+  onImageRequest: (insert: (url: string) => void) => void;
 }
 
 function MenuButton({
@@ -91,8 +92,6 @@ export function RichTextEditor({
 }: RichTextEditorProps) {
   const [linkOpen, setLinkOpen] = useState(false);
   const [linkUrl, setLinkUrl] = useState('');
-  const [imageOpen, setImageOpen] = useState(false);
-  const [imageUrl, setImageUrl] = useState('');
 
   const editor = useEditor({
     extensions: [
@@ -165,12 +164,7 @@ export function RichTextEditor({
   };
 
   const onImageClick = () => {
-    if (onImageRequest) {
-      onImageRequest(insertImage);
-      return;
-    }
-    setImageUrl('');
-    setImageOpen(true);
+    onImageRequest(insertImage);
   };
 
   return (
@@ -359,42 +353,6 @@ export function RichTextEditor({
         </div>
       </Modal>
 
-      <Modal
-        open={imageOpen}
-        onClose={() => setImageOpen(false)}
-        title="Insert image"
-      >
-        <label className="field">
-          Image URL
-          <input
-            type="url"
-            value={imageUrl}
-            onChange={(event) => setImageUrl(event.target.value)}
-            placeholder="https://example.com/image.png"
-            autoFocus
-          />
-        </label>
-        <div className="form-actions">
-          <button
-            type="button"
-            className="button"
-            onClick={() => setImageOpen(false)}
-          >
-            Cancel
-          </button>
-          <button
-            type="button"
-            className="button button--accent"
-            onClick={() => {
-              insertImage(imageUrl);
-              setImageOpen(false);
-            }}
-            disabled={!imageUrl.trim()}
-          >
-            Insert image
-          </button>
-        </div>
-      </Modal>
     </div>
   );
 }

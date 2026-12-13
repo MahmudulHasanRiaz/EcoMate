@@ -1,6 +1,7 @@
 import { useState } from 'react';
 import { useAuth } from '../../auth';
 import { ConfirmDialog } from '../../components/ui';
+import { MediaImageField } from '../../components/media-image-field';
 import { errorMessage, readJson } from '../../lib/api';
 import {
   PAYMENT_METHOD_TYPES,
@@ -29,6 +30,10 @@ export function PaymentMethodsSection({
   const [methodAccountNumber, setMethodAccountNumber] = useState('');
   const [methodInstructions, setMethodInstructions] = useState('');
   const [methodQrUrl, setMethodQrUrl] = useState('');
+  const [methodIsActive, setMethodIsActive] = useState(true);
+  const [methodVisibility, setMethodVisibility] = useState<
+    'PUBLIC' | 'ADMIN_ONLY'
+  >('PUBLIC');
   const [methodSortOrder, setMethodSortOrder] = useState('0');
   const [confirm, setConfirm] = useState<MethodConfirm>(null);
   const [busy, setBusy] = useState<string | null>(null);
@@ -41,6 +46,8 @@ export function PaymentMethodsSection({
     setMethodAccountNumber('');
     setMethodInstructions('');
     setMethodQrUrl('');
+    setMethodIsActive(true);
+    setMethodVisibility('PUBLIC');
     setMethodSortOrder('0');
     setShowMethodForm(true);
   }
@@ -53,6 +60,8 @@ export function PaymentMethodsSection({
     setMethodAccountNumber(method.accountNumber ?? '');
     setMethodInstructions(method.instructions ?? '');
     setMethodQrUrl(method.qrMediaUrl ?? '');
+    setMethodIsActive(method.isActive);
+    setMethodVisibility(method.visibility ?? 'PUBLIC');
     setMethodSortOrder(String(method.sortOrder));
     setShowMethodForm(true);
   }
@@ -72,6 +81,8 @@ export function PaymentMethodsSection({
         accountNumber: methodAccountNumber.trim(),
         instructions: methodInstructions.trim(),
         qrMediaUrl: methodQrUrl.trim(),
+        isActive: methodIsActive,
+        visibility: methodVisibility,
         sortOrder: Number(methodSortOrder),
       });
       if (editingMethodId) {
@@ -137,7 +148,7 @@ export function PaymentMethodsSection({
         <div className="card-head">
           <div>
             <h2>Payment methods</h2>
-            <p>Manual methods tenants pay with.</p>
+            <p>Manual methods tenants pay with. Public methods show at tenant checkout and signup; admin-only methods stay in this console.</p>
           </div>
           <span className="sx-chips">
             <SxChip tone={methods.some((m) => m.isActive) ? 'ready' : 'incomplete'}>
@@ -194,10 +205,29 @@ export function PaymentMethodsSection({
                 ) : null}
                 <SxChip>Order {method.sortOrder}</SxChip>
                 {method.qrMediaUrl ? <SxChip tone="ready">QR set</SxChip> : null}
+                <SxChip tone={method.visibility === 'ADMIN_ONLY' ? 'info' : 'ready'}>
+                  {method.visibility === 'ADMIN_ONLY'
+                    ? 'Admin only'
+                    : 'Public'}
+                </SxChip>
                 {method.instructions ? (
                   <SxChip tone="ready">Instructions set</SxChip>
                 ) : null}
               </span>
+              {method.qrMediaUrl ? (
+                <img
+                  src={method.qrMediaUrl}
+                  alt={`${method.name} QR code`}
+                  style={{
+                    width: 72,
+                    height: 72,
+                    objectFit: 'contain',
+                    background: '#fff',
+                    borderRadius: 4,
+                    border: '1px solid var(--em-border)',
+                  }}
+                />
+              ) : null}
               <div className="row-actions">
                 <button
                   type="button"
@@ -299,15 +329,61 @@ export function PaymentMethodsSection({
                   aria-label="Sort order"
                 />
               </label>
-              <label className="inline-field">
-                <span>QR image URL</span>
-                <input
-                  value={methodQrUrl}
-                  onChange={(event) => setMethodQrUrl(event.target.value)}
-                  placeholder="Optional"
-                  aria-label="QR image URL"
+              <MediaImageField
+                label="QR image"
+                title="Choose a QR image"
+                value={methodQrUrl}
+                onChange={setMethodQrUrl}
+                folder="payment-methods"
+                previewSize="lg"
+                hint="Optional — shown to tenants at payment time."
+              />
+              <div className="inline-field">
+                <span>Visibility</span>
+                <div
+                  className="segmented"
+                  role="group"
+                  aria-label="Payment method visibility"
+                >
+                  <button
+                    type="button"
+                    className={
+                      methodVisibility === 'PUBLIC'
+                        ? 'button button--accent-outline button--sm'
+                        : 'button button--sm'
+                    }
+                    aria-pressed={methodVisibility === 'PUBLIC'}
+                    onClick={() => setMethodVisibility('PUBLIC')}
+                  >
+                    Public (checkout / signup)
+                  </button>
+                  <button
+                    type="button"
+                    className={
+                      methodVisibility === 'ADMIN_ONLY'
+                        ? 'button button--accent-outline button--sm'
+                        : 'button button--sm'
+                    }
+                    aria-pressed={methodVisibility === 'ADMIN_ONLY'}
+                    onClick={() => setMethodVisibility('ADMIN_ONLY')}
+                  >
+                    Admin only
+                  </button>
+                </div>
+                <span className="muted-note">
+                  {methodVisibility === 'ADMIN_ONLY'
+                    ? 'Hidden from tenant checkout and signup — console operators only.'
+                    : 'Shown to tenants when they pay an invoice.'}
+                </span>
+              </div>
+              <div className="inline-field">
+                <span>Active</span>
+                <SxToggle
+                  checked={methodIsActive}
+                  onChange={setMethodIsActive}
+                  label="Payment method active"
                 />
-              </label>
+              </div>
               <label className="inline-field">
                 <span>Payment instructions</span>
                 <input
@@ -329,6 +405,12 @@ export function PaymentMethodsSection({
               </SxChip>
               <SxChip tone={methodQrUrl.trim() ? 'ready' : 'off'}>
                 QR {methodQrUrl.trim() ? 'set' : 'optional'}
+              </SxChip>
+              <SxChip tone="info">
+                {methodVisibility === 'ADMIN_ONLY' ? 'Admin only' : 'Public'}
+              </SxChip>
+              <SxChip tone={methodIsActive ? 'ready' : 'off'}>
+                {methodIsActive ? 'Active' : 'Inactive'}
               </SxChip>
             </span>
             <div className="progress-actions">

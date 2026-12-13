@@ -49,9 +49,9 @@ export class DepositService {
     if (input.methodId) {
       const method = await this.prisma.paymentMethod.findUnique({
         where: { id: input.methodId },
-        select: { id: true, isActive: true },
+        select: { id: true, isActive: true, visibility: true },
       });
-      if (!method || !method.isActive) {
+      if (!method || !method.isActive || method.visibility === 'ADMIN_ONLY') {
         throw new BadRequestException('Payment method not found or inactive');
       }
     }

@@ -11,6 +11,7 @@ import {
 import { CreateSignupDto } from './dto/create-signup.dto';
 import { ResendVerificationDto } from './dto/resend-verification.dto';
 import { RetryProvisioningDto } from './dto/retry-provisioning.dto';
+import { ValidateCouponDto } from './dto/validate-coupon.dto';
 import { SignupService } from './signup.service';
 
 function requestMeta(req: any) {
@@ -54,6 +55,15 @@ export class SignupController {
   @Get('status')
   status(@Query('token') token?: string) {
     return this.signup.status(token ?? '');
+  }
+
+  /** Coupon quote against the chosen purchase basket (rate-limited
+   * in the service); redeems nothing — signup carries the code to
+   * provisioning, which applies it to the invoice. */
+  @Post('coupon/validate')
+  @HttpCode(200)
+  validateCoupon(@Body() dto: ValidateCouponDto, @Req() req: any) {
+    return this.signup.validateCouponQuote(dto, requestMeta(req).ip);
   }
 
   @Post('resend')

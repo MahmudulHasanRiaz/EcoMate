@@ -94,6 +94,13 @@ export function ProofForm({ invoice, methods }: ProofFormProps) {
               {selectedMethod.instructions}
             </p>
           ) : null}
+          {selectedMethod?.qrMediaUrl ? (
+            <img
+              src={selectedMethod.qrMediaUrl}
+              alt={`${selectedMethod.name} QR code`}
+              className='h-28 w-28 rounded-md border bg-white object-contain p-1'
+            />
+          ) : null}
         </div>
         <div className='space-y-2'>
           <Label htmlFor='proof-amount'>Amount</Label>

@@ -89,13 +89,9 @@ export function LoginPage() {
   // Seconds until the OTP resend button re-enables (60s cooldown).
   const [resendCooldown, setResendCooldown] = useState(0);
   const [setup, setSetup] = useState<MfaSetup | null>(null);
+  // First-setup enrolment codes only — a normal login for an
+  // already-configured account never shows or re-issues codes.
   const [recoveryCodes, setRecoveryCodes] = useState<string[]>([]);
-  // Enrolment codes come from the setup flow; fresh codes are issued
-  // once for a migrated MFA operator at first central-ba login (their
-  // old recovery codes stop working — the copy says so).
-  const [recoveryKind, setRecoveryKind] = useState<
-    'enrolment' | 'fresh-codes' | null
-  >(null);
   const [copied, setCopied] = useState(false);
   const [step, setStep] = useState<Step>('password');
   const [error, setError] = useState<string | null>(null);
@@ -181,16 +177,6 @@ export function LoginPage() {
     try {
       const outcome = await login(email.trim(), password);
       if (outcome.kind === 'session') {
-        // Central-ba first login for a migrated MFA operator: fresh
-        // backup codes were issued — show them once before entering.
-        // The session is held until the operator continues (see the
-        // recovery step), so the redirect guard above cannot fire yet.
-        if (outcome.recoveryCodes && outcome.recoveryCodes.length > 0) {
-          setRecoveryCodes(outcome.recoveryCodes);
-          setRecoveryKind('fresh-codes');
-          setStep('recovery');
-          return;
-        }
         await navigate({ to: '/' });
         return;
       }
@@ -238,12 +224,6 @@ export function LoginPage() {
     try {
       const outcome = await loginWithEmailOtp(email.trim(), code.trim());
       if (outcome.kind === 'session') {
-        if (outcome.recoveryCodes && outcome.recoveryCodes.length > 0) {
-          setRecoveryCodes(outcome.recoveryCodes);
-          setRecoveryKind('fresh-codes');
-          setStep('recovery');
-          return;
-        }
         await navigate({ to: '/' });
         return;
       }
@@ -300,15 +280,7 @@ export function LoginPage() {
     setBusy(true);
     setError(null);
     try {
-      // The password rides along so the first-login fresh-codes screen
-      // can issue codes (BA needs password proof to generate them).
-      const result = await completeMfa(code.trim(), password);
-      if (result.recoveryCodes && result.recoveryCodes.length > 0) {
-        setRecoveryCodes(result.recoveryCodes);
-        setRecoveryKind('fresh-codes');
-        setStep('recovery');
-        return;
-      }
+      await completeMfa(code.trim());
       await navigate({ to: '/' });
     } catch (err) {
       setError(err instanceof ApiError ? err.message : errorMessage(err));
@@ -326,7 +298,6 @@ export function LoginPage() {
       const result = await verifyMfaSetup(code.trim());
       if (result.recoveryCodes.length > 0) {
         setRecoveryCodes(result.recoveryCodes);
-        setRecoveryKind('enrolment');
         setStep('recovery');
         return;
       }
@@ -722,20 +693,11 @@ export function LoginPage() {
           {step === 'recovery' ? (
             <div>
               <h2 className="auth-step-title">Save your recovery codes</h2>
-              {recoveryKind === 'fresh-codes' ? (
-                <p className="muted-note">
-                  These are new recovery codes for your account. Your old
-                  recovery codes no longer work — keep these somewhere safe.
-                  Each one signs you in once if you lose your authenticator.
-                  They are shown only this once.
-                </p>
-              ) : (
-                <p className="muted-note">
-                  MFA is on. Keep these codes somewhere safe — each one signs
-                  you in once if you lose your authenticator. They are shown
-                  only this once.
-                </p>
-              )}
+              <p className="muted-note">
+                MFA is on. Keep these codes somewhere safe — each one signs
+                you in once if you lose your authenticator. They are shown
+                only this once.
+              </p>
               <ul className="recovery-codes">
                 {recoveryCodes.map((rc) => (
                   <li key={rc}>{rc}</li>

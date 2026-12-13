@@ -16,6 +16,7 @@ function makeService() {
     instructions: 'Send money, then submit the TrxID.',
     qrMediaUrl: null,
     isActive: true,
+    visibility: 'PUBLIC',
     sortOrder: 0,
   };
   const prisma: any = {
@@ -158,5 +159,87 @@ describe('BillingService payment methods', () => {
     await expect(service.deleteMethod(METHOD_ID, 'user-1')).rejects.toBeInstanceOf(
       NotFoundException,
     );
+  });
+  it('creates an admin-only inactive method when asked', async () => {
+    const { service, prisma } = makeService();
+
+    await service.createMethod(
+      {
+        type: 'BANK',
+        name: 'Office bank',
+        isActive: false,
+        visibility: 'ADMIN_ONLY',
+      } as any,
+      'user-1',
+    );
+
+    expect(prisma.paymentMethod.create).toHaveBeenCalledWith(
+      expect.objectContaining({
+        data: expect.objectContaining({
+          isActive: false,
+          visibility: 'ADMIN_ONLY',
+        }),
+      }),
+    );
+  });
+
+  it('defaults a new method to active + public', async () => {
+    const { service, prisma } = makeService();
+
+    await service.createMethod(
+      { type: 'BKASH', name: 'bKash' } as any,
+      'user-1',
+    );
+
+    expect(prisma.paymentMethod.create).toHaveBeenCalledWith(
+      expect.objectContaining({
+        data: expect.objectContaining({
+          isActive: true,
+          visibility: 'PUBLIC',
+        }),
+      }),
+    );
+  });
+
+  it('updates visibility without touching other fields', async () => {
+    const { service, prisma } = makeService();
+
+    await service.updateMethod(
+      METHOD_ID,
+      { visibility: 'ADMIN_ONLY' } as any,
+      'user-1',
+    );
+
+    expect(prisma.paymentMethod.update).toHaveBeenCalledWith({
+      where: { id: METHOD_ID },
+      data: { visibility: 'ADMIN_ONLY' },
+    });
+  });
+
+  it('rejects a tenant proof naming an admin-only method', async () => {
+    const { service, prisma } = makeService();
+    prisma.invoice = {
+      findUnique: jest.fn().mockResolvedValue({
+        id: 'inv-1',
+        tenantId: 'tenant-1',
+        status: 'OPEN',
+        number: 'INV-1',
+      }),
+    };
+    prisma.paymentMethod.findUnique.mockResolvedValue({
+      id: METHOD_ID,
+      isActive: true,
+      name: 'Office bank',
+      visibility: 'ADMIN_ONLY',
+    });
+
+    await expect(
+      service.submitProof('tenant-1', {
+        invoiceId: 'inv-1',
+        methodId: METHOD_ID,
+        amount: 100,
+        transactionId: 'TXN1',
+      } as any),
+    ).rejects.toThrow('This payment method is not available');
   });
 });

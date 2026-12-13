@@ -203,7 +203,7 @@ describe('feature-content', () => {
     expect(bySlug.get('external-stores')).toBeUndefined();
   });
 
-  it('seeds the un-enforced infra add-ons + the three per-provider store rows + Unified Inbox as private, the rest public (fix #5)', () => {
+  it('seeds the un-enforced infra add-ons + the three per-provider store rows as private; sellable modules public (fix #5, modules public 2026-12-13)', () => {
     const bySlug = new Map(ADD_ON_SEED_ROWS.map((row) => [row.slug, row]));
     for (const slug of [
       's3-storage',
@@ -211,7 +211,6 @@ describe('feature-content', () => {
       'woocommerce-stores',
       'shopify-stores',
       'custom-stores',
-      'admin-unified-inbox',
       'multiple-courier-accounts',
       'admin-activity-logs',
       'admin-landing-custom-code',
@@ -223,12 +222,20 @@ describe('feature-content', () => {
       if (row.isPublic === false) continue;
       expect(row.isPublic ?? true).toBe(true);
     }
-    // 10 pre-existing private rows (incl. admin-discount-campaigns,
-    // previously omitted from this count) + 43 packaging-alignment
-    // rows (Boss 2026-12-10, all private until pricing/gate proof).
+    // 53 private rows before 2026-12-13, minus the four sellable
+    // modules flipped public so builder + signup + invoice share the
+    // console price (Unified Inbox, HR, Accounting, Landing Pages).
     expect(
       ADD_ON_SEED_ROWS.filter((row) => row.isPublic === false),
-    ).toHaveLength(53);
+    ).toHaveLength(49);
+    for (const slug of [
+      'admin-unified-inbox',
+      'admin-hr',
+      'admin-accounting',
+      'admin-landing-pages',
+    ]) {
+      expect(bySlug.get(slug)?.isPublic).toBe(true);
+    }
     // db-backup flipped public 2026-12-10: backup/restore enforcement
     // is wired. Price stays the 199 placeholder (console-editable).
     expect(bySlug.get('db-backup')).toMatchObject({

@@ -791,12 +791,18 @@ export class InternalController {
     };
   }
 
-  /** Active payment methods, for the tenant billing page (via the backend). */
+  /**
+   * Tenant-facing payment methods (tenant billing checkout / signup
+   * invoice payment, via the backend): ACTIVE + PUBLIC only.
+   * ADMIN_ONLY methods are console-only and never listed here; the
+   * proof/deposit services reject them too, so hiding is not the
+   * only line of defence.
+   */
   @Get('payment-methods')
   async paymentMethods() {
     return this.prisma.paymentMethod.findMany({
-      where: { isActive: true },
-      orderBy: { name: 'asc' },
+      where: { isActive: true, visibility: 'PUBLIC' },
+      orderBy: [{ sortOrder: 'asc' }, { name: 'asc' }],
       select: {
         id: true,
         type: true,
@@ -804,6 +810,8 @@ export class InternalController {
         accountNumber: true,
         accountName: true,
         instructions: true,
+        qrMediaUrl: true,
+        sortOrder: true,
       },
     });
   }

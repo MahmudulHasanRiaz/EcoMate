@@ -268,6 +268,23 @@ export function uploadMediaFile(
   );
 }
 
+/**
+ * Import a public URL into the library (the picker's "upload from
+ * URL"): the server downloads + content-verifies the file, so the
+ * field stores a library asset — never the pasted hotlink itself.
+ * `mimes` carries the opening field's type restriction server-side.
+ */
+export function importMediaFromUrl(
+  api: ApiFetch,
+  url: string,
+  opts: { folder?: string; tags?: string[]; mimes?: string[] } = {},
+): Promise<MediaAsset> {
+  return api('/media/from-url', {
+    method: 'POST',
+    body: JSON.stringify({ url, ...opts }),
+  }).then((r) => readJson<MediaAsset>(r));
+}
+
 
 // ── Tenant media (console operator view of a tenant's library) ────────
 //

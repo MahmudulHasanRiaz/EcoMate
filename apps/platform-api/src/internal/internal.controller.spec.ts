@@ -62,6 +62,9 @@ function makeController() {
     auditLog: {
       findFirst: jest.fn().mockResolvedValue(null),
     },
+    paymentMethod: {
+      findMany: jest.fn().mockResolvedValue([]),
+    },
   };
   const domainConfig = {
     getConfig: jest.fn().mockReturnValue({
@@ -1313,6 +1316,17 @@ describe('InternalController — system tenant internal entitlements', () => {
     expect(result.tenants[0].quotaState).toMatchObject({
       included: null,
       postpaid: true,
+    });
+  });
+  it('tenant-facing payment methods are active + PUBLIC only, with QR', async () => {
+    const { controller, prisma } = makeController();
+
+    await controller.paymentMethods();
+
+    expect(prisma.paymentMethod.findMany).toHaveBeenCalledWith({
+      where: { isActive: true, visibility: 'PUBLIC' },
+      orderBy: [{ sortOrder: 'asc' }, { name: 'asc' }],
+      select: expect.objectContaining({ qrMediaUrl: true }),
     });
   });
 });

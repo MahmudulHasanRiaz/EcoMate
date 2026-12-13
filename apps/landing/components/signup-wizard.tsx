@@ -20,7 +20,7 @@ import {
 } from '@/lib/subdomain-availability';
 import { Turnstile } from './turnstile';
 import type { PublicAddOn, PublicPlan } from '@/lib/plans';
-import { addOnMonthlyCost, formatBdt } from '@/lib/plans';
+import { addOnMonthlyCost, formatBdt, planBaseMonthly, resolveModuleAddOn } from '@/lib/plans';
 import { trackConversion } from '@/lib/track-event';
 import {
   RESEND_UNAVAILABLE_MESSAGE,
@@ -94,8 +94,27 @@ export function SignupWizard({ tenantDomain, plans = [], addOns = [], query = {}
   const extraCredits = Math.max(0, parseInt(query.extraCredits || '0', 10) || 0);
   const plan = plans.find((x) => x.slug === query.plan) ?? null;
   const moduleSel = (query.modules || '').split(',').filter(Boolean).map((part) => { const [id,q] = part.split(':'); return { id, quantity: Math.min(50, Math.max(1, parseInt(q || '1',10)||1)) }; });
-  const moduleRows = moduleSel.map((m) => { const a = addOns.find((x) => x.slug.toLowerCase().includes(m.id)); return { ...m, name: a?.name ?? m.id, monthly: a ? addOnMonthlyCost(a) * m.quantity : 0 }; });
-  const monthlyTotal = (plan ? (plan.price ?? 0) + extraCredits * (plan.perOrderRate ?? 0) : 0) + moduleRows.reduce((t,m)=>t+m.monthly,0);
+  // Same console catalogue the builder priced from, resolved by exact
+  // identity (builder key / console slug / add-on id / feature key) —
+  // never substring, never a raw key as the name, never ৳0 for a
+  // module the console has not published: that row is unavailable
+  // and blocks purchase instead of silently under-pricing the total.
+  const moduleRows = moduleSel.map((m) => {
+    const { def, addOn } = resolveModuleAddOn(addOns, m.id);
+    const available = !!addOn && addOn.price !== null && addOn.price > 0;
+    return {
+      ...m,
+      // Send the canonical console slug to provisioning.
+      submitId: addOn?.slug ?? def?.slug ?? m.id,
+      name: addOn?.name ?? def?.name ?? 'Module',
+      monthly: available ? addOnMonthlyCost(addOn) * m.quantity : 0,
+      available,
+    };
+  });
+  const hasUnavailableModule = intent === 'purchase' && moduleRows.some((m) => !m.available);
+  const planMonthly = plan ? planBaseMonthly(plan) : 0;
+  const extraMonthly = extraCredits * (plan?.perOrderRate ?? 0);
+  const monthlyTotal = (plan ? planMonthly + extraMonthly : 0) + moduleRows.reduce((t,m)=>t+m.monthly,0);
   const periodTotal = monthlyTotal * payMonths;
   // Mirrors the platform's fail-closed rule: in production without a
   // Turnstile site key no challenge can render, so the wizard never
@@ -120,7 +139,10 @@ export function SignupWizard({ tenantDomain, plans = [], addOns = [], query = {}
   const [resending, setResending] = useState(false);
   const [resendMessage, setResendMessage] = useState('');
   const [resendError, setResendError] = useState('');
-  const [couponCode, setCouponCode] = useState('');
+  const [couponCode, setCouponCode] = useState(query.coupon || '');
+  const [couponQuote, setCouponQuote] = useState<{ code: string; couponDiscount: number; total: number } | null>(null);
+  const [couponError, setCouponError] = useState('');
+  const [couponChecking, setCouponChecking] = useState(false);
   const [submitAttempted, setSubmitAttempted] = useState(false);
 
   // Live subdomain availability (debounced 500 ms, sequenced — see
@@ -211,6 +233,39 @@ export function SignupWizard({ tenantDomain, plans = [], addOns = [], query = {}
     setStep((current) => Math.max(1, current - 1) as Step);
   };
 
+  const applyCoupon = async (): Promise<boolean> => {
+    const code = couponCode.trim().toUpperCase();
+    if (!code) { setCouponQuote(null); setCouponError(''); return true; }
+    setCouponChecking(true);
+    setCouponError('');
+    try {
+      const response = await fetch('/api/public/signup/coupon/validate', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          code,
+          planSlug: query.plan,
+          billingMonths,
+          modules: moduleRows.map((m) => ({ id: m.submitId, quantity: m.quantity })),
+        }),
+      });
+      const data = await response.json().catch(() => null);
+      if (!response.ok) {
+        setCouponQuote(null);
+        setCouponError(serverMessage(data, 'This coupon could not be applied.'));
+        return false;
+      }
+      setCouponQuote({ code, couponDiscount: Number(data.couponDiscount) || 0, total: Number(data.total) || 0 });
+      return true;
+    } catch {
+      setCouponQuote(null);
+      setCouponError('Could not check the coupon. Please try again.');
+      return false;
+    } finally {
+      setCouponChecking(false);
+    }
+  };
+
   const submit = async (event: FormEvent) => {
     event.preventDefault();
     setSubmitAttempted(true);
@@ -225,6 +280,17 @@ export function SignupWizard({ tenantDomain, plans = [], addOns = [], query = {}
     }
     setErrors(nextErrors);
     if (Object.keys(nextErrors).length > 0) return;
+    if (hasUnavailableModule) {
+      setServerError('One of the selected modules is not available for purchase right now. Please go back to pricing and choose again.');
+      return;
+    }
+    // A typed-but-unapplied coupon is validated before signup, so an
+    // invalid code fails here with the reason — never silently dropped
+    // or discovered on the invoice.
+    if (intent === 'purchase' && couponCode.trim() && couponQuote?.code !== couponCode.trim().toUpperCase()) {
+      const ok = await applyCoupon();
+      if (!ok) return;
+    }
 
     setSubmitting(true);
     setServerError('');
@@ -240,7 +306,7 @@ export function SignupWizard({ tenantDomain, plans = [], addOns = [], query = {}
           intent,
           planSlug: intent === 'purchase' ? query.plan : 'trial',
           billingMonths,
-          modules: moduleSel,
+          modules: moduleRows.map((m) => ({ id: m.submitId, quantity: m.quantity })),
           extraCredits,
           couponCode: couponCode.trim() || undefined,
           password: form.password,
@@ -371,11 +437,27 @@ export function SignupWizard({ tenantDomain, plans = [], addOns = [], query = {}
   const packageSummary = (
     <div className="summary" aria-label="Selected package"><dl>
       <dt>Package</dt><dd>{intent === 'purchase' ? `${plan?.name ?? query.plan ?? 'Selected'} plan — direct purchase (not trial)` : 'Free trial package'}</dd>
-      {intent === 'purchase' && moduleRows.map((m)=>(<Fragment key={m.id}><dt>{m.name}</dt><dd>× {m.quantity} — {formatBdt(m.monthly)}/month</dd></Fragment>))}
-      {intent === 'purchase' && extraCredits > 0 && (<><dt>Extra credit</dt><dd>+{extraCredits.toLocaleString()}</dd></>)}
-      {intent === 'purchase' && (<><dt>Total</dt><dd>{formatBdt(monthlyTotal)}/month{billingMonths>1 ? ` · ${formatBdt(periodTotal)} for ${billingMonths} months (${billingMonths-payMonths} month free)` : ''}</dd><dt>Payment</dt><dd>Invoice after signup — manual payment or coupon; activates when paid (100% coupon immediately).</dd></>)}
+      {intent === 'purchase' && plan && (<><dt>Base plan</dt><dd>{plan.name} plan{plan.includedOrders ? ` (${plan.includedOrders.toLocaleString()} order credits)` : ''} — {formatBdt(planMonthly)}/month</dd></>)}
+      {intent === 'purchase' && moduleRows.map((m)=>(<Fragment key={m.id}><dt>{m.name}</dt><dd>{m.available ? <>× {m.quantity} — {formatBdt(m.monthly)}/month</> : 'Not available for purchase right now'}</dd></Fragment>))}
+      {intent === 'purchase' && extraCredits > 0 && (<><dt>Extra credit</dt><dd>+{extraCredits.toLocaleString()} — {formatBdt(extraMonthly)}/month</dd></>)}
+      {intent === 'purchase' && hasUnavailableModule && (<><dt>Modules</dt><dd>One selected module is unavailable, so this package cannot be bought as shown. Please choose again from pricing.</dd></>)}
+      {intent === 'purchase' && !hasUnavailableModule && (<><dt>Total</dt><dd>{formatBdt(monthlyTotal)}/month{billingMonths>1 ? ` · ${formatBdt(periodTotal)} for ${billingMonths} months (${billingMonths-payMonths} month free)` : ''}</dd>
+      {couponQuote && (<><dt>Coupon {couponQuote.code}</dt><dd>−{formatBdt(couponQuote.couponDiscount)} · payable {formatBdt(couponQuote.total)}{billingMonths>1 ? ` for ${billingMonths} months` : ''}</dd></>)}
+      <dt>Payment</dt><dd>Invoice after signup — manual payment or coupon; activates when paid (100% coupon immediately).</dd></>)}
       {intent === 'trial' && (<><dt>Trial</dt><dd>Free trial package with its configured limits/features. No card needed; buy a plan anytime.</dd></>)}
-    </dl></div>
+    </dl>
+    {intent === 'purchase' && !hasUnavailableModule && (
+      <div className="field">
+        <label htmlFor="couponCode">Coupon code (optional)</label>
+        <div className="row">
+          <input id="couponCode" className="input" value={couponCode} onChange={(e)=>{ setCouponCode(e.target.value.toUpperCase()); setCouponQuote(null); setCouponError(''); }} placeholder="Coupon code" autoComplete="off" maxLength={64} />
+          <button type="button" className="button button--ghost" onClick={applyCoupon} disabled={couponChecking || !couponCode.trim()}>{couponChecking ? 'Checking…' : 'Apply'}</button>
+        </div>
+        {couponQuote && <p className="hint">Coupon applied — {formatBdt(couponQuote.couponDiscount)} off. Payable: {formatBdt(couponQuote.total)}.</p>}
+        {couponError && <p className="error" role="alert">{couponError}</p>}
+      </div>
+    )}
+    </div>
   );
 
   return (
@@ -576,7 +658,6 @@ export function SignupWizard({ tenantDomain, plans = [], addOns = [], query = {}
             </dl>
             <p className="hint"><button type="button" className="inline-link" onClick={()=>setStep(1)}>Edit store</button>{' · '}<button type="button" className="inline-link" onClick={()=>setStep(2)}>Edit account</button></p>
           </div>
-          {intent === 'purchase' && (<div className="field"><label htmlFor="couponCode">Coupon code (optional)</label><input id="couponCode" className="input" value={couponCode} onChange={(e)=>setCouponCode(e.target.value.toUpperCase())} placeholder="Coupon code" autoComplete="off" /></div>)}
           <div className="checkbox-row">
             <input
               id="acceptTerms"

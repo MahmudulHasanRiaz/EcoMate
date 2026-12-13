@@ -2,7 +2,7 @@ import { useCallback, useEffect, useState } from 'react';
 import { Pencil, Plus, Quote, Trash2 } from 'lucide-react';
 import { useAuth } from '../auth';
 import { ContentMediaFields } from '../components/media-fields';
-import { MediaPicker } from '../components/media-picker';
+import { MediaImageField } from '../components/media-image-field';
 import {
   ConfirmDialog,
   EmptyState,
@@ -39,7 +39,6 @@ import {
   type ContentMediaValue,
 } from '../lib/content-media';
 import { formatDateTime } from '../lib/format';
-import { resolveAbsoluteMediaUrl } from '../lib/media';
 
 /**
  * Client reviews (Landing CMS — shared media model): the dedicated
@@ -148,7 +147,6 @@ export function ClientReviewsPage() {
   const [form, setForm] = useState<FormState>(emptyForm);
   const [formError, setFormError] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
-  const [logoPickerOpen, setLogoPickerOpen] = useState(false);
   const [studies, setStudies] = useState<CaseStudy[]>([]);
 
   const [deleting, setDeleting] = useState<ClientReview | null>(null);
@@ -214,7 +212,6 @@ export function ClientReviewsPage() {
 
   function closeEditor() {
     setEditing(null);
-    setLogoPickerOpen(false);
   }
 
   function setField<K extends keyof FormState>(key: K, value: FormState[K]) {
@@ -593,27 +590,17 @@ export function ClientReviewsPage() {
                 placeholder="Empty falls back to the English quote."
               />
             </label>
-            <label className="field">
-              Company logo URL
-              <input
+            <div className="field">
+              <MediaImageField
+                label="Company logo"
+                title="Choose a company logo"
                 value={form.logoUrl}
-                onChange={(event) => setField('logoUrl', event.target.value)}
+                onChange={(url) => setField('logoUrl', url)}
+                folder="client-reviews"
                 disabled={saving || !canManage}
-                maxLength={2048}
-                placeholder="https://… (the reviewer photo is the thumbnail below)"
+                hint="The reviewer photo is the thumbnail below."
               />
-              {canManage ? (
-                <small className="muted-note">
-                  <button
-                    type="button"
-                    className="table-link"
-                    onClick={() => setLogoPickerOpen(true)}
-                  >
-                    Choose from media
-                  </button>
-                </small>
-              ) : null}
-            </label>
+            </div>
             <div className="inline-form">
               <label>
                 Rating (1–5, blank = not given)
@@ -791,17 +778,6 @@ export function ClientReviewsPage() {
         )}
       </Modal>
 
-      <MediaPicker
-        open={logoPickerOpen}
-        onClose={() => setLogoPickerOpen(false)}
-        onSelect={(asset) => {
-          setField('logoUrl', resolveAbsoluteMediaUrl(asset.contentUrl));
-          setLogoPickerOpen(false);
-        }}
-        kinds={['image']}
-        title="Choose a company logo"
-        folder="client-reviews"
-      />
 
       {deleting ? (
         <ConfirmDialog

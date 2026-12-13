@@ -1,4 +1,5 @@
 import {
+  IsBoolean,
   IsEnum,
   IsInt,
   IsOptional,
@@ -9,6 +10,11 @@ import {
   MinLength,
   ValidateIf,
 } from 'class-validator';
+
+export enum PaymentMethodVisibilityDto {
+  PUBLIC = 'PUBLIC',
+  ADMIN_ONLY = 'ADMIN_ONLY',
+}
 
 export enum PaymentMethodTypeDto {
   BKASH = 'BKASH',
@@ -48,6 +54,15 @@ export class CreatePaymentMethodDto {
   @IsUrl({ require_protocol: true, protocols: ['http', 'https'] })
   @MaxLength(1000)
   qrMediaUrl?: string;
+
+  @IsOptional()
+  @IsBoolean()
+  isActive?: boolean;
+
+  /** PUBLIC = tenant-facing checkout/signup; ADMIN_ONLY = console only. */
+  @IsOptional()
+  @IsEnum(PaymentMethodVisibilityDto)
+  visibility?: PaymentMethodVisibilityDto;
 
   @IsOptional()
   @IsInt()

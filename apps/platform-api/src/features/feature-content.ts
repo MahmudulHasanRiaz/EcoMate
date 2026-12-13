@@ -1135,10 +1135,12 @@ export const ADD_ON_SEED_ROWS: AddOnSeedRow[] = [
     isPublic: false,
   },
   // Unified Inbox V1 (roadmap §7): separate add-on, console-configurable.
-  // Price is a PLACEHOLDER (price HOLD until the measured card). Private
-  // until the inbox channels are live — external-channel OAuth is not
-  // configured yet, so it must not be sold as a working integration.
-  // Trial never attaches it (excluded from trial v1 in the seed).
+  // Public (2026-12-13): it is sold in the pricing builder, so its
+  // console price must be the single source builder + signup +
+  // invoice all read — a private row made the builder invent a
+  // fallback price while signup showed ৳0. Same for HR / Accounting /
+  // Landing Pages below. Trial never attaches it (excluded from
+  // trial v1 in the seed).
   {
     slug: 'admin-unified-inbox',
     name: 'Unified Inbox',
@@ -1147,7 +1149,7 @@ export const ADD_ON_SEED_ROWS: AddOnSeedRow[] = [
     price: 399,
     features: ['admin_unified_inbox'],
     sortOrder: 94,
-    isPublic: false,
+    isPublic: true,
   },
   // Multiple Courier Accounts: separate add-on, console-configurable.
   // Price is a PLACEHOLDER following the integration_clarity pattern
@@ -1276,7 +1278,7 @@ export const ADD_ON_SEED_ROWS: AddOnSeedRow[] = [
     price: 149,
     features: ['admin_accounting'],
     sortOrder: 105,
-    isPublic: false,
+    isPublic: true,
   },
   {
     slug: 'admin-financial-periods',
@@ -1321,7 +1323,7 @@ export const ADD_ON_SEED_ROWS: AddOnSeedRow[] = [
     price: 149,
     features: ['admin_hr'],
     sortOrder: 110,
-    isPublic: false,
+    isPublic: true,
   },
   {
     slug: 'admin-hr-careers',
@@ -1348,7 +1350,7 @@ export const ADD_ON_SEED_ROWS: AddOnSeedRow[] = [
     price: 149,
     features: ['admin_landing_pages'],
     sortOrder: 113,
-    isPublic: false,
+    isPublic: true,
   },
   {
     slug: 'admin-warehouses',

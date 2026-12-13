@@ -20,6 +20,7 @@ import { ConsoleAuthModeGuard } from '../auth/console-auth-mode.guard';
 import { READ_ROLES, Roles } from '../auth/roles.decorator';
 import { RolesGuard } from '../auth/roles.guard';
 import { AuditService } from '../common/audit.service';
+import { ImportMediaUrlDto } from './dto/import-media-url.dto';
 import { MoveMediaDto } from './dto/move-media.dto';
 import { RenameMediaDto } from './dto/rename-media.dto';
 import { UpdateMediaTagsDto } from './dto/update-media-tags.dto';
@@ -140,6 +141,20 @@ export class MediaController {
       },
       user?.id ?? null,
     );
+  }
+
+  /**
+   * Upload from URL (media picker): download a public http(s) file
+   * into the library. Same write roles as a file upload; the service
+   * SSRF-guards the fetch and content-verifies the bytes.
+   */
+  @Post('from-url')
+  @Roles('SUPERADMIN', 'BILLING')
+  importFromUrl(
+    @Body() dto: ImportMediaUrlDto,
+    @CurrentPlatformUser() user?: { id: string },
+  ) {
+    return this.media.importFromUrl(dto, user?.id ?? null);
   }
 
   @Patch(':id/rename')

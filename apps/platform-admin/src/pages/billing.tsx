@@ -2005,8 +2005,9 @@ export function BillingPage() {
             <div>
               <h2>Payment methods</h2>
               <p>
-                The manual payment methods tenants see when they pay an
-                invoice. Methods are managed in Settings.
+                Manual payment methods. Public ones are what tenants see
+                at checkout and signup; admin-only ones stay in this
+                console. Methods are managed in Settings.
               </p>
             </div>
             <Link to="/settings" className="button">
@@ -2026,6 +2027,8 @@ export function BillingPage() {
                     <th>Name</th>
                     <th>Type</th>
                     <th>Account</th>
+                    <th>QR</th>
+                    <th>Visibility</th>
                     <th>Status</th>
                   </tr>
                 </thead>
@@ -2039,6 +2042,32 @@ export function BillingPage() {
                         {method.accountName ? (
                           <span className="sub">{method.accountName}</span>
                         ) : null}
+                      </td>
+                      <td>
+                        {method.qrMediaUrl ? (
+                          <img
+                            src={method.qrMediaUrl}
+                            alt={`${method.name} QR code`}
+                            style={{
+                              width: 40,
+                              height: 40,
+                              objectFit: 'contain',
+                              background: '#fff',
+                              borderRadius: 4,
+                            }}
+                          />
+                        ) : (
+                          '—'
+                        )}
+                      </td>
+                      <td>
+                        <span
+                          className={`badge ${method.visibility === 'ADMIN_ONLY' ? 'badge--neutral' : 'badge--accent'}`}
+                        >
+                          {method.visibility === 'ADMIN_ONLY'
+                            ? 'Admin only'
+                            : 'Public'}
+                        </span>
                       </td>
                       <td>
                         <span

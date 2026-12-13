@@ -13,14 +13,19 @@ import { createHash, randomBytes } from 'crypto';
 import { DomainConfigService } from '../config/domain-config.service';
 import { PlatformPrismaService } from '../prisma/prisma.service';
 import {
+  assertCouponUsable,
+  buildPurchaseInvoice,
+  couponDiscountFor,
   parseModuleSelections,
   resolvePurchaseSelection,
   resolveTrialPlanVersion,
+  round2,
 } from '../provisioning/direct-purchase';
 import { ProvisioningService } from '../provisioning/provisioning.service';
 import { CaptchaService } from './captcha.service';
 import { CreateSignupDto } from './dto/create-signup.dto';
 import { ResendVerificationDto } from './dto/resend-verification.dto';
+import { ValidateCouponDto } from './dto/validate-coupon.dto';
 import { PlatformMailService } from '../common/platform-mail.service';
 import { SettingsService } from '../settings/settings.service';
 import { SignupRateLimitService } from './signup-rate-limit.service';
@@ -40,6 +45,11 @@ const TOKEN_TTL_MS = 24 * 60 * 60_000;
 // at 1,800/hour/IP.
 const CHECK_LIMIT = 30;
 const CHECK_WINDOW_MS = 60_000;
+// Public coupon quote: a code-guessing oracle if unbounded, so it is
+// capped per IP well below bulk enumeration while a real buyer
+// retrying a mistyped code never trips it.
+const COUPON_QUOTE_LIMIT = 10;
+const COUPON_QUOTE_WINDOW_MS = 10 * 60_000;
 // Defensive cap: an over-long query string never reaches the DB.
 const MAX_CHECK_SLUG_LENGTH = 100;
 
@@ -506,6 +516,47 @@ export class SignupService {
     }
 
     return { message };
+  }
+
+  /**
+   * Coupon quote for the signup wizard. Resolves the same basket
+   * signup/provisioning will invoice (console catalogue only) and
+   * returns the coupon discount + payable total, so the summary the
+   * buyer sees before signup matches the invoice after it. The
+   * coupon itself is carried on the signup row and redeemed at
+   * provisioning — this quote redeems nothing.
+   */
+  async validateCouponQuote(dto: ValidateCouponDto, ip?: string) {
+    await this.rateLimit.assert(
+      `coupon-quote:ip:${ip || 'unknown'}`,
+      COUPON_QUOTE_LIMIT,
+      COUPON_QUOTE_WINDOW_MS,
+    );
+    const resolved = await resolvePurchaseSelection(this.prisma, {
+      planSlug: dto.planSlug,
+      billingMonths: dto.billingMonths ?? 1,
+      modules: dto.modules ?? [],
+      couponCode: dto.code,
+    });
+    const coupon = await assertCouponUsable(
+      this.prisma,
+      dto.code,
+      resolved.planVersion.plan.id,
+    );
+    const invoicePlan = buildPurchaseInvoice(resolved);
+    const afterAdvance = round2(
+      invoicePlan.subtotal - invoicePlan.advanceDiscount,
+    );
+    const couponDiscount = couponDiscountFor(coupon, afterAdvance);
+    return {
+      valid: true,
+      code: resolved.couponCode,
+      subtotal: invoicePlan.subtotal,
+      advanceDiscount: invoicePlan.advanceDiscount,
+      couponDiscount,
+      total: round2(afterAdvance - couponDiscount),
+      billingMonths: resolved.billingMonths,
+    };
   }
 
   /**
