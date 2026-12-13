@@ -868,13 +868,14 @@ services:
       INTERNAL_SERVICE_SECRET: ${INTERNAL_SERVICE_SECRET:-}
       TLS_ASK_TOKEN: ${TLS_ASK_TOKEN:-}
       # Production-edge TLS ask delegation: on production only, a
-      # staging tenant host (*.staging.faah.net) denied locally is
+      # staging tenant host (*.staging.faah.net / *.staging.ecomate.bd)
+      # denied locally is
       # asked to the staging saas-api over ecomate-edge, with the
       # staging edge token Boss sets in the prod stack env. Empty
       # token = no delegation (fail closed). Staging never delegates.
       EDGE_STAGING_TLS_ASK_TOKEN: ${EDGE_STAGING_TLS_ASK_TOKEN:-}
       EDGE_TLS_ASK_DELEGATE_URL: http://staging-saas-api:4100/api/internal/tls/allow
-      EDGE_TLS_ASK_DELEGATE_SUFFIXES: .staging.faah.net
+      EDGE_TLS_ASK_DELEGATE_SUFFIXES: .staging.faah.net,.staging.ecomate.bd
       # AES-256-GCM key for stored SMTP passwords + TOTP MFA secrets at
       # rest. REQUIRED (64 hex chars) — encryption fails closed without
       # it. Same key material as the backend's APP_ENCRYPTION_KEY.
@@ -1245,6 +1246,9 @@ services:
       EDGE_STAGING_API_HOST: ${EDGE_STAGING_API_HOST:-edge-staging-api.localhost}
       EDGE_STAGING_AUTH_HOST: ${EDGE_STAGING_AUTH_HOST:-edge-staging-auth.localhost}
       EDGE_STAGING_TENANT_HOST: ${EDGE_STAGING_TENANT_HOST:-*.edge-staging-tenant.localhost}
+      # Second staging tenant base (prod: *.staging.ecomate.bd;
+      # tenant subdomains exist on both bases, faah.net + ecomate.bd).
+      EDGE_STAGING_TENANT_HOST_2: ${EDGE_STAGING_TENANT_HOST_2:-*.edge-staging-tenant-2.localhost}
       # Staging edge token (staging TLS_ASK_TOKEN value), set ONLY in
       # the production stack env by Boss: forward_auth for staging
       # tenant page paths. Empty = staging tenant pages fail closed.

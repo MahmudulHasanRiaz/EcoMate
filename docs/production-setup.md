@@ -55,7 +55,8 @@ blocks (EDGE_STAGING_* hosts, *.localhost defaults so the staging
 stack's own Caddy never duplicates its env hosts or asks ACME);
 only the production stack sets the real staging hosts. Staging
 tenant certs are on-demand per host; production saas-api delegates
-the TLS ask for `*.staging.faah.net` to staging-saas-api over the
+the TLS ask for `*.staging.faah.net` + `*.staging.ecomate.bd` to
+staging-saas-api over the
 overlay (EDGE_STAGING_TLS_ASK_TOKEN = staging TLS_ASK_TOKEN, set by
 Boss in the prod stack env; fail closed, never suffix-allow — LE
 quota). Staging tenant forward_auth uses the same token.
@@ -67,6 +68,7 @@ EDGE_STAGING_ADMIN_HOST=saas.staging.em.commercians.com,
 EDGE_STAGING_API_HOST=api.staging.em.commercians.com,
 EDGE_STAGING_AUTH_HOST=auth.staging.em.commercians.com,
 EDGE_STAGING_TENANT_HOST=*.staging.faah.net,
+EDGE_STAGING_TENANT_HOST_2=*.staging.ecomate.bd,
 BACKEND_PORT=14000, STOREFRONT_PORT=13000, ADMIN_PORT=18080,
 POS_PORT=18081. Plus EDGE_STAGING_TLS_ASK_TOKEN (Boss, secret).
 
