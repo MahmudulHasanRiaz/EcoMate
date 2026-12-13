@@ -12,10 +12,6 @@ environment:
 dependencies:
   flutter:
     sdk: flutter
-  # Material widget localization (tooltips, semantics, pickers) for
-  # the EN/BN UI languages.
-  flutter_localizations:
-    sdk: flutter
   material_ui: ^1.1.0
 
   # The following adds the Cupertino Icons font to your application.

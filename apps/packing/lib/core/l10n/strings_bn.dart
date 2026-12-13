@@ -1,6 +1,6 @@
 /// Bangla strings — colloquial, আপনি form, common English terms
 /// transliterated into Bangla script (স্ক্যান, প্রিন্ট, হোল্ড, অর্ডার,
-/// কিউ). Counts/times use Bangla digits via [num]/[digits];
+/// কিউ). Counts/times use Bangla digits via [numText]/[digits];
 /// identifiers (order ID, SKU, phone, IP) stay Latin.
 library;
 
@@ -87,7 +87,7 @@ class BnStrings extends AppStrings {
   String leaveWithoutPackingTitle() => 'প্যাক না করে চলে যাবেন?';
   @override
   String leaveWithoutPackingBody(int verified, int total) =>
-      'আপনি ${num(total)}টির মধ্যে ${num(verified)}টি আইটেম যাচাই করেছেন। '
+      'আপনি ${numText(total)}টির মধ্যে ${numText(verified)}টি আইটেম যাচাই করেছেন। '
       'চলে গেলে লক ছেড়ে দেওয়া হবে এবং এই অগ্রগতি মুছে যাবে।';
 
   @override
@@ -119,7 +119,7 @@ class BnStrings extends AppStrings {
   String get enterYourPassword => 'আপনার পাসওয়ার্ড দিন।';
   @override
   String get newPasswordTooShort =>
-      'নতুন পাসওয়ার্ড কমপক্ষে ${num(8)} অক্ষরের হতে হবে।';
+      'নতুন পাসওয়ার্ড কমপক্ষে ${numText(8)} অক্ষরের হতে হবে।';
   @override
   String continueWith(String provider) => '$provider দিয়ে এগিয়ে যান';
   @override
@@ -128,18 +128,18 @@ class BnStrings extends AppStrings {
   String get resetPassword => 'পাসওয়ার্ড রিসেট';
   @override
   String codeSentTo(String email) =>
-      'আমরা $email-এ ${num(6)} সংখ্যার একটি কোড পাঠিয়েছি।';
+      'আমরা $email-এ ${numText(6)} সংখ্যার একটি কোড পাঠিয়েছি।';
   @override
   String get code => 'কোড';
   @override
   String get verify => 'যাচাই করুন';
   @override
   String resendCodeIn(int seconds) =>
-      '${num(seconds)} সেকেন্ড পর আবার কোড পাঠান';
+      '${numText(seconds)} সেকেন্ড পর আবার কোড পাঠান';
   @override
   String get resendCode => 'আবার কোড পাঠান';
   @override
-  String get enterSixDigitCode => '${num(6)} সংখ্যার কোডটি দিন।';
+  String get enterSixDigitCode => '${numText(6)} সংখ্যার কোডটি দিন।';
   @override
   String get passwordChanged =>
       'পাসওয়ার্ড বদলানো হয়েছে। নতুন পাসওয়ার্ড দিয়ে সাইন ইন করুন।';
@@ -184,7 +184,7 @@ class BnStrings extends AppStrings {
   @override
   String get invalidServerResponse => 'সার্ভার থেকে ভুল উত্তর এসেছে।';
   @override
-  String requestFailed(int status) => 'রিকোয়েস্ট হয়নি (${num(status)})।';
+  String requestFailed(int status) => 'রিকোয়েস্ট হয়নি (${numText(status)})।';
   @override
   String get noActiveStore =>
       'কোনো স্টোর বেছে নেওয়া হয়নি। আগে একটি স্টোর বেছে নিন।';
@@ -207,7 +207,7 @@ class BnStrings extends AppStrings {
   @override
   String get connectPrinterHint => 'স্টিকার প্রিন্ট করতে প্রিন্টার কানেক্ট করুন।';
   @override
-  String queueCountTitle(int total) => 'কিউ (${num(total)})';
+  String queueCountTitle(int total) => 'কিউ (${numText(total)})';
   @override
   String get seeAll => 'সব দেখুন';
   @override
@@ -221,7 +221,7 @@ class BnStrings extends AppStrings {
   @override
   String get queue => 'কিউ';
   @override
-  String itemsCount(int count) => '${num(count)}টি আইটেম';
+  String itemsCount(int count) => '${numText(count)}টি আইটেম';
   @override
   String customerItemsLine(String customerName, int count) =>
       '$customerName · ${itemsCount(count)}';
@@ -242,7 +242,7 @@ class BnStrings extends AppStrings {
       '$code অর্ডারটি আগেই প্যাক হয়ে গেছে।';
   @override
   String showingOf(int shown, int total) =>
-      '${num(total)}টির মধ্যে ${num(shown)}টি দেখানো হচ্ছে';
+      '${numText(total)}টির মধ্যে ${numText(shown)}টি দেখানো হচ্ছে';
   @override
   String get printStickers => 'স্টিকার প্রিন্ট করুন';
   @override
@@ -254,15 +254,15 @@ class BnStrings extends AppStrings {
   String beingPackedBy(String packerName) => '$packerName প্যাক করছেন';
   @override
   String printedStickers(int printed) =>
-      '${num(printed)}টি স্টিকার প্রিন্ট হয়েছে।';
+      '${numText(printed)}টি স্টিকার প্রিন্ট হয়েছে।';
   @override
   String printedStickersPartial(int printed, int total, int failed) =>
-      '${num(total)}টির মধ্যে ${num(printed)}টি স্টিকার প্রিন্ট হয়েছে — '
-      '${num(failed)}টি হয়নি। প্রিন্টার দেখে আবার চেষ্টা করুন।';
+      '${numText(total)}টির মধ্যে ${numText(printed)}টি স্টিকার প্রিন্ট হয়েছে — '
+      '${numText(failed)}টি হয়নি। প্রিন্টার দেখে আবার চেষ্টা করুন।';
   @override
   String get printing => 'প্রিন্ট হচ্ছে…';
   @override
-  String printStickersCount(int count) => '${num(count)}টি স্টিকার প্রিন্ট করুন';
+  String printStickersCount(int count) => '${numText(count)}টি স্টিকার প্রিন্ট করুন';
 
   @override
   String get history => 'হিস্ট্রি';
@@ -281,10 +281,10 @@ class BnStrings extends AppStrings {
   String get reprint => 'আবার প্রিন্ট';
   @override
   String verifiedOf(int verified, int total) =>
-      '${num(verified)}/${num(total)} যাচাই হয়েছে';
+      '${numText(verified)}/${numText(total)} যাচাই হয়েছে';
   @override
   String qtyOf(int verified, int quantity) =>
-      '${num(verified)}/${num(quantity)}';
+      '${numText(verified)}/${numText(quantity)}';
   @override
   String get strictScan => 'স্ট্রিক্ট স্ক্যান';
   @override
@@ -392,13 +392,13 @@ class BnStrings extends AppStrings {
       'সেশন শেষ হয়ে গেছে — বাকি কাজ সিঙ্ক করতে আবার সাইন ইন করুন।';
   @override
   String changesPendingSync(int count) =>
-      '${num(count)}টি পরিবর্তন সিঙ্ক বাকি।';
+      '${numText(count)}টি পরিবর্তন সিঙ্ক বাকি।';
   @override
   String changesCouldNotSync(int count) =>
-      '${num(count)}টি পরিবর্তন সিঙ্ক হয়নি।';
+      '${numText(count)}টি পরিবর্তন সিঙ্ক হয়নি।';
   @override
   String conflictsNeedReview(int count) =>
-      '${num(count)}টি কনফ্লিক্ট দেখা দরকার।';
+      '${numText(count)}টি কনফ্লিক্ট দেখা দরকার।';
   @override
   String get review => 'দেখুন';
   @override
@@ -447,8 +447,8 @@ class BnStrings extends AppStrings {
   @override
   String closePendingBody(int pending, int conflicts) {
     final parts = <String>[
-      if (pending > 0) '${num(pending)}টি পরিবর্তন সিঙ্ক বাকি',
-      if (conflicts > 0) '${num(conflicts)}টি কনফ্লিক্ট দেখা দরকার',
+      if (pending > 0) '${numText(pending)}টি পরিবর্তন সিঙ্ক বাকি',
+      if (conflicts > 0) '${numText(conflicts)}টি কনফ্লিক্ট দেখা দরকার',
     ];
     return '${parts.join(' এবং ')}। আপনার কাজ এই ডিভাইসে সেভ আছে — '
         'পরের বার অ্যাপ খুললেই সিঙ্ক হয়ে যাবে।';
@@ -631,10 +631,10 @@ class BnStrings extends AppStrings {
   String get helpConnectTitle => 'প্রিন্টার কানেক্ট হচ্ছে না';
   @override
   String get helpConnectBody =>
-      '${num(1)}. প্রিন্টার চালু আছে এবং কাছাকাছি আছে কি না দেখুন।\n'
-      '${num(2)}. ফোনের ব্লুটুথ সেটিংস থেকে প্রিন্টারটি ভুলে গিয়ে (Forget) আবার পেয়ার করুন।\n'
-      '${num(3)}. আইওএস-এ প্রিন্টারটি BLE অথবা MFi কি না নিশ্চিত করুন — শুধু ক্লাসিক প্রিন্টার কখনোই দেখা যাবে না।\n'
-      '${num(4)}. আবার প্রিন্ট চেষ্টা করুন — প্রিন্ট না হলেও প্যাকিং আটকায় না।';
+      '${numText(1)}. প্রিন্টার চালু আছে এবং কাছাকাছি আছে কি না দেখুন।\n'
+      '${numText(2)}. ফোনের ব্লুটুথ সেটিংস থেকে প্রিন্টারটি ভুলে গিয়ে (Forget) আবার পেয়ার করুন।\n'
+      '${numText(3)}. আইওএস-এ প্রিন্টারটি BLE অথবা MFi কি না নিশ্চিত করুন — শুধু ক্লাসিক প্রিন্টার কখনোই দেখা যাবে না।\n'
+      '${numText(4)}. আবার প্রিন্ট চেষ্টা করুন — প্রিন্ট না হলেও প্যাকিং আটকায় না।';
   @override
   String get helpReprintTitle => 'আবার প্রিন্ট';
   @override

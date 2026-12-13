@@ -46,6 +46,7 @@ class DesktopCloseGuard {
   DesktopCloseGuard({
     required this.syncService,
     required this.navigatorKey,
+    // ignore: prefer_initializing_formals
     MethodChannel channel = const MethodChannel(windowChannelName),
   }) : _channel = channel;
 
@@ -82,7 +83,9 @@ class DesktopCloseGuard {
     final warning = CloseWarning.fromStatus(syncService.status);
     if (!warning.shouldWarn) return true;
     final context = navigatorKey.currentContext;
-    if (context == null) return true; // nothing to show the dialog on
+    if (context == null || !context.mounted) {
+      return true; // nothing to show the dialog on
+    }
     final strings = LocaleController.instance.strings;
     final close = await showDialog<bool>(
       context: context,

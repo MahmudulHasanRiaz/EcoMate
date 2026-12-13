@@ -741,6 +741,7 @@ class _QueuePageState extends State<QueuePage>
             );
           },
         ),
+      ),
         ),
       ),
     );
@@ -790,7 +791,7 @@ class _Stat extends StatelessWidget {
       mainAxisSize: MainAxisSize.min,
       children: [
         Text(
-          context.strings.num(value),
+          context.strings.numText(value),
           style: TextStyle(
             fontWeight: FontWeight.bold,
             fontSize: 18,

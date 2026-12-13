@@ -12,7 +12,7 @@
 /// printed sticker (thermal printers have no Bengali glyphs).
 ///
 /// Digit convention: counts, times and quantities render in Bangla
-/// digits (০-৯) on Bangla pages via [num]/[digits]; identifiers
+/// digits (০-৯) on Bangla pages via [numText]/[digits]; identifiers
 /// (order ID, SKU, phone, IP) always stay Latin digits.
 library;
 
@@ -67,7 +67,7 @@ abstract class AppStrings {
     );
   }
 
-  String num(int value) => digits('$value');
+  String numText(int value) => digits('$value');
 
   // ---- Common -------------------------------------------------------
   String get cancel;

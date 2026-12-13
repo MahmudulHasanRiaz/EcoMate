@@ -80,14 +80,14 @@ void main() {
   group('digit convention', () {
     test('Bangla counts/times use Bangla digits', () {
       final bn = AppLanguage.bn.strings;
-      expect(bn.num(123), '১২৩');
+      expect(bn.numText(123), '১২৩');
       expect(bn.showingOf(2, 10), contains('২'));
       expect(bn.staleCachedData('14:32'), contains('১৪:৩২'));
       expect(bn.verifiedOf(1, 3), '১/৩ যাচাই হয়েছে');
     });
 
     test('English keeps Latin digits; identifiers stay Latin in BN', () {
-      expect(AppLanguage.en.strings.num(123), '123');
+      expect(AppLanguage.en.strings.numText(123), '123');
       final bn = AppLanguage.bn.strings;
       // Order IDs / SKUs / phone pass through untouched.
       expect(bn.orderNotFound('ORD-261129-0001'), contains('ORD-261129-0001'));
