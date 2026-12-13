@@ -46,9 +46,8 @@ class DesktopCloseGuard {
   DesktopCloseGuard({
     required this.syncService,
     required this.navigatorKey,
-    // ignore: prefer_initializing_formals
-    MethodChannel channel = const MethodChannel(windowChannelName),
-  }) : _channel = channel;
+    MethodChannel? channel,
+  }) : _channel = channel ?? const MethodChannel(windowChannelName);
 
   final PackingSyncService syncService;
   final GlobalKey<NavigatorState> navigatorKey;
