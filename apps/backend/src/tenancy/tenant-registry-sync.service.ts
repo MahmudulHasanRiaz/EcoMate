@@ -19,6 +19,7 @@ export interface PlatformRegistryResponse {
     id: string;
     slug: string;
     name?: string;
+    isSystem?: boolean;
     status: string;
     hosts?: string[];
     mainHost?: string | null;
@@ -36,6 +37,13 @@ export interface PlatformRegistryResponse {
       limits?: unknown;
     } | null;
     blockedAreas?: unknown;
+    quotaState?: {
+      included?: unknown;
+      periodStart?: unknown;
+      periodEnd?: unknown;
+      posGraceOrders?: unknown;
+      postpaid?: unknown;
+    } | null;
     effectivePricing?: {
       baseFee?: unknown;
       ratePerUnit?: unknown;
@@ -141,9 +149,30 @@ export class TenantRegistrySyncService
                 }
               : undefined;
 
+          const quota = tenant.quotaState;
+          const quotaState =
+            quota && typeof quota === 'object'
+              ? {
+                  included:
+                    typeof quota.included === 'number' ? quota.included : null,
+                  periodStart:
+                    typeof quota.periodStart === 'string'
+                      ? quota.periodStart
+                      : null,
+                  periodEnd:
+                    typeof quota.periodEnd === 'string' ? quota.periodEnd : null,
+                  posGraceOrders:
+                    typeof quota.posGraceOrders === 'number'
+                      ? quota.posGraceOrders
+                      : 0,
+                  postpaid: quota.postpaid === true,
+                }
+              : undefined;
+
           return {
             id: tenant.id,
             slug: tenant.slug,
+            isSystem: tenant.isSystem === true,
             name: typeof tenant.name === 'string' ? tenant.name : undefined,
             status: tenant.status,
             hosts: Array.isArray(tenant.hosts) ? tenant.hosts : [],
@@ -157,6 +186,7 @@ export class TenantRegistrySyncService
             features,
             limits,
             blockedAreas,
+            quotaState,
             effectivePricing,
             planName: tenant.plan?.name,
             subscriptionStatus: tenant.subscription?.status ?? null,

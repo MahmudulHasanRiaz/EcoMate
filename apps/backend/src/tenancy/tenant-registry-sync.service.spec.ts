@@ -175,3 +175,43 @@ describe('TenantRegistrySyncService', () => {
     expect(registry.getDomainConfig().primaryDomain).toBe('tenants.example');
   });
 });
+
+describe('TenantRegistrySyncService system tenant', () => {
+  it('carries isSystem and quotaState from the platform payload', async () => {
+    process.env.PLATFORM_API_URL = 'http://platform.test/api';
+    process.env.INTERNAL_SERVICE_SECRET = 'service-secret';
+    global.fetch = jest.fn().mockResolvedValue({
+      ok: true,
+      json: async () => ({
+        tenants: [
+          {
+            id: 'system-1',
+            slug: 'ecomate-support',
+            isSystem: true,
+            status: 'ACTIVE',
+            hosts: [],
+            plan: {
+              name: 'EcoMate Support',
+              features: ['admin_unified_inbox', 'inbox_whatsapp'],
+              limits: {},
+            },
+            quotaState: {
+              included: null,
+              periodStart: null,
+              periodEnd: null,
+              posGraceOrders: 0,
+              postpaid: true,
+            },
+          },
+        ],
+      }),
+    }) as any;
+    const registry = new TenantRegistryService();
+    const service = new TenantRegistrySyncService(registry);
+    await expect(service.refreshNow()).resolves.toBe(true);
+    expect(registry.resolveBySlug('ecomate-support')).toMatchObject({
+      isSystem: true,
+      quotaState: { included: null, postpaid: true },
+    });
+  });
+});

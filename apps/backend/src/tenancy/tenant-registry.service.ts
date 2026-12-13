@@ -16,6 +16,8 @@ export interface TenantRegistryRecord {
   mainHost?: string | null;
   /** Verified explicit redirect aliases to mainHost. */
   redirectHosts?: string[];
+  /** Platform-owned system tenant (console inbox); internal entitlements apply. */
+  isSystem?: boolean;
   features?: string[];
   limits?: Record<string, unknown>;
   planName?: string;

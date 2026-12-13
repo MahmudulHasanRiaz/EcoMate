@@ -35,6 +35,28 @@ const QUOTA_CACHE_TTL_MS = 30_000;
 const OPERATING_TENANT_STATUSES = new Set(['ACTIVE', 'TRIAL', 'PAST_DUE']);
 
 /**
+ * Internal entitlements of the platform-owned system tenant (console
+ * Sales & support inbox). The platform registry already publishes
+ * these as the system tenant's synthetic plan features; this central
+ * resolver is the single backend backstop so a registry payload that
+ * omits a channel key can never re-break console connect/send.
+ * Deliberately NOT scattered `isSystem` checks at call sites, and
+ * deliberately scoped to inbox features only — a system tenant gets
+ * no other plan feature through here. `isSystem` arrives only via
+ * the service-token-authenticated platform registry; a customer
+ * tenant cannot set it.
+ */
+export const SYSTEM_TENANT_INBOX_FEATURES: ReadonlySet<string> = new Set([
+  'admin_unified_inbox',
+  'storefront',
+  'inbox_facebook',
+  'inbox_instagram',
+  'inbox_whatsapp',
+  'inbox_tiktok',
+  'inbox_website_chat',
+]);
+
+/**
  * Tenant entitlement view backed by the platform registry snapshot.
  *
  * The registry refresh already carries the tenant's plan features/limits, so
@@ -51,7 +73,11 @@ export class TenantEntitlementsService {
   ) {}
 
   canUse(featureKey: string): boolean {
-    const features = this.currentRecord()?.features;
+    const record = this.currentRecord();
+    if (record?.isSystem && SYSTEM_TENANT_INBOX_FEATURES.has(featureKey)) {
+      return true;
+    }
+    const features = record?.features;
     if (features) {
       return features.includes('*') || features.includes(featureKey);
     }
@@ -59,8 +85,14 @@ export class TenantEntitlementsService {
   }
 
   getActiveFeatures(): string[] {
-    const features = this.currentRecord()?.features;
-    if (features) return [...features];
+    const record = this.currentRecord();
+    const features = record?.features;
+    if (features) {
+      return record?.isSystem
+        ? [...new Set([...features, ...SYSTEM_TENANT_INBOX_FEATURES])]
+        : [...features];
+    }
+    if (record?.isSystem) return [...SYSTEM_TENANT_INBOX_FEATURES];
     return this.devWildcard() ? ['*'] : [];
   }
 
@@ -78,6 +110,8 @@ export class TenantEntitlementsService {
 
   /** Areas blocked for this tenant right now (platform-computed, §9). */
   getBlockedAreas(): string[] {
+    // System tenant is never area-blocked (platform also publishes []).
+    if (this.currentRecord()?.isSystem) return [];
     return [...(this.currentRecord()?.blockedAreas ?? [])];
   }
 
@@ -166,6 +200,8 @@ export class TenantEntitlementsService {
   getAccessState(now = new Date()): TenantAccessState {
     const record = this.currentRecord();
     if (!record) return this.devWildcard() ? 'full' : 'read_only';
+    // System tenant has no subscription to lapse; never read-only.
+    if (record.isSystem) return 'full';
     // TRIAL tenants operate fully, and PAST_DUE tenants get their grace
     // window from the subscription logic below. Anything else (SUSPENDED,
     // CANCELLED, DELETED, PENDING_VERIFICATION, PROVISIONING) is suspended.
