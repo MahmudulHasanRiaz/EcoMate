@@ -92,8 +92,9 @@ void main() {
     test('401 is sessionExpired with host/endpoint/status', () {
       final failure = map(
         const UnauthorizedException(
-          host: 'canary.staging.faah.net',
-          endpoint: '/api/auth/me',
+          'Session expired. Please sign in again.',
+          'canary.staging.faah.net',
+          '/api/auth/me',
         ),
       );
       expect(failure.reason, AccessFailureReason.sessionExpired);
@@ -110,7 +111,7 @@ void main() {
         AccessFailureReason.forbidden,
       );
       final server = map(
-        const ServerException('boom', statusCode: 503),
+        const ServerException('boom', 503),
       );
       expect(server.reason, AccessFailureReason.server);
       expect(server.statusCode, 503);
@@ -126,7 +127,7 @@ void main() {
         AccessFailureReason.network,
       );
       expect(
-        map(const OfflineException('t', isTimeout: true)).reason,
+        map(const OfflineException('t', null, null, true)).reason,
         AccessFailureReason.timeout,
       );
     });
@@ -180,7 +181,7 @@ void main() {
               'permissions': <String>['manage_packing'],
             };
           }
-          throw const ServerException('down', statusCode: 503);
+          throw const ServerException('down', 503);
         }),
         sessionStore: await storeWithOrg(),
       );

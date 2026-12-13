@@ -130,7 +130,7 @@ class ApiClient {
         return http.Response.fromStream(streamed);
       }().timeout(timeout ?? this.timeout);
     } on http.ClientException {
-      throw OfflineException('You are offline.', host: uri.host, endpoint: uri.path);
+      throw OfflineException('You are offline.', uri.host, uri.path);
     } on TimeoutException {
       // A timeout is a connectivity failure, not a server judgement:
       // online-first fallback (cache for reads, outbox for mutations)
@@ -138,19 +138,15 @@ class ApiClient {
       // isTimeout lets diagnostics tell it from a socket failure.
       throw OfflineException(
         'Request timed out. Check your connection and try again.',
-        host: uri.host,
-        endpoint: uri.path,
-        isTimeout: true,
+        uri.host,
+        uri.path,
+        true,
       );
     } catch (e) {
       // dart:io socket/http errors (native only; see network_error.dart
       // conditional import so web builds stay dart:io-free).
       if (isNetworkIoError(e)) {
-        throw OfflineException(
-          'You are offline.',
-          host: uri.host,
-          endpoint: uri.path,
-        );
+        throw OfflineException('You are offline.', uri.host, uri.path);
       }
       rethrow;
     }
@@ -187,9 +183,9 @@ class ApiClient {
     if (decoded is Map<String, dynamic>) return decoded;
     throw ServerException(
       LocaleController.instance.strings.unexpectedResponse('$uri'),
-      statusCode: response.statusCode,
-      host: uri.host,
-      endpoint: uri.path,
+      response.statusCode,
+      uri.host,
+      uri.path,
     );
   }
 
@@ -200,9 +196,9 @@ class ApiClient {
     } on FormatException {
       throw ServerException(
         'Invalid response from server.',
-        statusCode: response.statusCode,
-        host: uri.host,
-        endpoint: uri.path,
+        response.statusCode,
+        uri.host,
+        uri.path,
       );
     }
   }
@@ -215,28 +211,22 @@ class ApiClient {
     Logger.debug('ApiClient', '$uri → $status: $message');
     switch (status) {
       case 401:
-        throw UnauthorizedException(host: uri.host, endpoint: uri.path);
+        throw UnauthorizedException(
+          'Session expired. Please sign in again.',
+          uri.host,
+          uri.path,
+        );
       case 403:
-        throw ForbiddenException(message, host: uri.host, endpoint: uri.path);
+        throw ForbiddenException(message, uri.host, uri.path);
       case 404:
-        throw NotFoundException(message, host: uri.host, endpoint: uri.path);
+        throw NotFoundException(message, uri.host, uri.path);
       case 409:
-        throw ConflictException(message, host: uri.host, endpoint: uri.path);
+        throw ConflictException(message, uri.host, uri.path);
       case 400:
       case 422:
-        throw ValidationException(
-          message,
-          statusCode: status,
-          host: uri.host,
-          endpoint: uri.path,
-        );
+        throw ValidationException(message, status, uri.host, uri.path);
       default:
-        throw ServerException(
-          message,
-          statusCode: status,
-          host: uri.host,
-          endpoint: uri.path,
-        );
+        throw ServerException(message, status, uri.host, uri.path);
     }
   }
 
