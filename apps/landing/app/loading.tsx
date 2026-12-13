@@ -1,67 +1,28 @@
-/**
- * Instant loading shell for dynamic routes (blog, signup, sign-in…).
- * Shown the moment navigation starts — same dark-first chrome as the
- * real pages, same header pill, hero bars and mock panel geometry —
- * so a route change never sits on a blank white wait. The home page
- * is statically prerendered, so this rarely shows there; the streamed
- * sections on home use SectionSkeletons.tsx instead.
- */
-import { BrandWordmark, EcoMateMark } from '@/components/brand-mark';
+import { EcoMateLockup } from '@/components/brand-mark';
+import '@/components/public-site/public-site.css';
 
+/**
+ * Reload/navigation shell. This MUST match the public-site header
+ * exactly (full official lockup, same bar) — the old mk header here
+ * flashed for a few milliseconds on every reload before the real
+ * page replaced it. Theme colours come from the pre-paint init
+ * script in app/layout.tsx (data-theme + .dark).
+ */
 export default function Loading() {
   return (
-    <div className="mk-page" aria-hidden="true">
-      <header className="mk-nav">
-        <div className="mk-nav-bar">
-          <span className="mk-logo" aria-hidden="true">
-            <span className="mk-logo-mark"><EcoMateMark /></span>
-            <BrandWordmark name="EcoMate" />
+    <div className="ps-root" aria-busy="true" aria-label="Loading">
+      <header className="site-header">
+        <div className="bar">
+          <span className="logo" aria-hidden="true">
+            <EcoMateLockup className="logo-lockup" />
           </span>
-          <span
-            className="mk-sk motion-shimmer"
-            style={{ width: 96, height: 34, borderRadius: 6, marginLeft: 'auto' }}
-          />
+          <span className="ps-skel" style={{ width: 120, height: 36, borderRadius: 999 }} />
         </div>
       </header>
-      <main>
-        <section className="mk-hero">
-          <div className="mk-w">
-            <span
-              className="mk-sk motion-shimmer"
-              style={{ width: 180, height: 22, borderRadius: 999 }}
-            />
-            <div style={{ display: 'grid', gap: 12, marginTop: 20 }}>
-              <span
-                className="mk-sk motion-shimmer"
-                style={{ width: '82%', height: 44, borderRadius: 6 }}
-              />
-              <span
-                className="mk-sk motion-shimmer"
-                style={{ width: '64%', height: 44, borderRadius: 6 }}
-              />
-            </div>
-            <div style={{ marginTop: 16 }}>
-              <span
-                className="mk-sk motion-shimmer"
-                style={{ width: '52%', height: 20, borderRadius: 4 }}
-              />
-            </div>
-            <div style={{ display: 'flex', gap: 12, marginTop: 24 }}>
-              <span
-                className="mk-sk motion-shimmer"
-                style={{ width: 160, height: 40, borderRadius: 6 }}
-              />
-              <span
-                className="mk-sk motion-shimmer"
-                style={{ width: 140, height: 40, borderRadius: 6 }}
-              />
-            </div>
-            <div
-              className="mk-sk motion-shimmer"
-              style={{ width: '100%', height: 220, borderRadius: 6, marginTop: 32 }}
-            />
-          </div>
-        </section>
+      <main className="wrap" style={{ paddingTop: 40 }}>
+        <span className="ps-skel" style={{ display: 'block', width: 'min(560px, 90%)', height: 44, margin: '0 auto' }} />
+        <span className="ps-skel" style={{ display: 'block', width: 'min(420px, 80%)', height: 18, margin: '18px auto 0' }} />
+        <span className="ps-skel" style={{ display: 'block', width: 220, height: 48, borderRadius: 999, margin: '26px auto 0' }} />
       </main>
     </div>
   );

@@ -227,6 +227,7 @@ export async function PublicSite({
 
   const data = {
     locale,
+    view,
     plans: livePlans,
     modulePrice,
     posts,
@@ -270,18 +271,44 @@ export async function PublicSite({
       .split('300 Feet, Purbachal Express Highway, Dhaka 1229')
       .join(esc(address));
   }
-  // Console logo/name win over the built-in V2 mark when configured.
+  // Console logo/name win over the built-in official lockup when
+  // configured. The header/footer logo IS the full lockup variant
+  // (mark + wordmark in one SVG) — never a tile icon with the name
+  // typed manually beside it.
+  const lockupRe =
+    /<svg class="logo-lockup"(?: style="[^"]*")? viewBox="0 0 536 119"[\s\S]*?<\/svg>/g;
   if (branding.logoUrl) {
     html = html.replace(
-      /<span class="mark"><svg viewBox="0 0 192 192"[\s\S]*?<\/svg><\/span>/g,
-      `<span class="mark"><img src="${esc(branding.logoUrl)}" alt="" style="width:100%;height:100%;object-fit:contain" /></span>`,
+      lockupRe,
+      `<img src="${esc(branding.logoUrl)}" alt="${esc(branding.platformName || 'EcoMate')}" style="height:32px;width:auto;max-width:170px;object-fit:contain;display:block" />`,
+    );
+  } else if (branding.platformName && branding.platformName !== 'EcoMate') {
+    html = html.replace(
+      lockupRe,
+      `<span style="font-family:'Plus Jakarta Sans',sans-serif;font-weight:700;letter-spacing:-.02em;font-size:19px">${esc(branding.platformName)}</span>`,
     );
   }
-  if (branding.platformName && branding.platformName !== 'EcoMate') {
-    html = html.split('<span class="lname">EcoMate</span>').join(
-      `<span class="lname">${esc(branding.platformName)}</span>`,
-    );
-  }
+  // Real permalink hrefs on every nav anchor (SEO, open-in-new-tab,
+  // no-JS) + server-rendered active state for the current view.
+  const navPaths: Record<string, string> = {
+    home: '/', pricing: '/pricing', features: '/features',
+    blog: '/blog', about: '/about', docs: '/documentation',
+    faq: '/faq', contact: '/contact', download: '/download',
+    brand: '/brand-guideline', privacy: '/privacy', terms: '/terms',
+    demo: '/contact#demo', modules: '/features#modules',
+    trial: '/pricing#trial',
+  };
+  html = html.replace(
+    /<a([^>]*?)href="#"([^>]*?)data-nav="([a-z]+)"([^>]*?)>/g,
+    (_m, pre: string, mid: string, nav: string, post: string) => {
+      const path = navPaths[nav] ?? '/';
+      const active =
+        nav === view || (view === 'post' && nav === 'blog');
+      return `<a${pre}href="${path}"${mid}data-nav="${nav}"${post}${
+        active ? ' class="on" aria-current="page"' : ''
+      }>`;
+    },
+  );
   const messenger = buildHttpUrl(str(contact, 'messengerUrl'));
   if (messenger) html = html.split('https://m.me/ecomate.bd').join(messenger);
   const waTemplate =
@@ -310,6 +337,8 @@ while(n&&n!==stop&&!(n.tagName==="SECTION")){var nx=n.nextElementSibling;n.remov
 h.insertAdjacentHTML("afterend",html);}
 fill("legal-privacy",L.privacy,"legal-terms");fill("legal-terms",L.terms,null);})();`;
   js += `\n(function(){var D=__PS.downloads||[];if(!D.length)return;document.querySelectorAll('#appGrid a').forEach(function(a){var txt=(a.textContent||'').toLowerCase();var hit=D.find(function(b){return txt.includes(b.platform)||txt.includes(b.app);});if(hit){a.href=hit.href;a.removeAttribute('data-nav');}});})();`;
+  // Brand swatches: tap copies the hex (as the guideline copy says).
+  js += `\ndocument.querySelectorAll("[data-hex]").forEach(function(b){b.addEventListener("click",function(){var hex=b.getAttribute("data-hex");if(navigator.clipboard)navigator.clipboard.writeText(hex);var s=b.querySelector(".swh");if(s){var old=s.textContent;s.textContent=hex+" ✓";setTimeout(function(){s.textContent=old;},1200);}});});`;
   // Locale + theme runtime.
   js += `
 if(__PS.openPost&&typeof openPost==="function")openPost(__PS.openPost);

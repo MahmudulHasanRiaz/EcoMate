@@ -1,6 +1,6 @@
 import Link from 'next/link';
 import { fetchBranding } from '@/lib/branding';
-import { BrandWordmark, EcoMateMark } from './brand-mark';
+import { BrandWordmark, EcoMateLockup, EcoMateMark } from './brand-mark';
 
 /**
  * Brand mark for the site header. Renders the operator-managed logo
@@ -18,19 +18,17 @@ export async function BrandLogo() {
     <Link className="mk-logo" href="/" aria-label={platformName}>
       {hasCustomLogo ? (
         // eslint-disable-next-line @next/next/no-img-element
-        <img
-          className="mk-logo-img"
-          src={logoUrl}
-          alt=""
-          width={26}
-          height={26}
-        />
+        <img className="mk-logo-img-wide" src={logoUrl} alt={platformName} />
+      ) : platformName.toLowerCase() === 'ecomate' ? (
+        <EcoMateLockup />
       ) : (
-        <span className="mk-logo-mark">
-          <EcoMateMark />
-        </span>
+        <>
+          <span className="mk-logo-mark">
+            <EcoMateMark />
+          </span>
+          <BrandWordmark name={platformName} twoTone={false} />
+        </>
       )}
-      <BrandWordmark name={platformName} twoTone={!hasCustomLogo} />
     </Link>
   );
 }

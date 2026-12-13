@@ -190,7 +190,7 @@ export default function RootLayout({
           id="ecomate-theme-init"
           strategy="beforeInteractive"
           dangerouslySetInnerHTML={{
-            __html: `(function(){try{if(localStorage.getItem('ecomate-theme')!=='light'){document.documentElement.classList.add('dark')}}catch(e){document.documentElement.classList.add('dark')}})();`,
+            __html: `(function(){var t='dark';try{t=localStorage.getItem('ecomate-theme')==='light'?'light':'dark'}catch(e){}document.documentElement.setAttribute('data-theme',t);document.documentElement.classList.toggle('dark',t==='dark');try{var m=document.cookie.match(/(?:^|; )ecomate-locale=(bn|en)/);if(m)document.documentElement.lang=m[1]}catch(e){}})();`,
           }}
         />
         {children}
