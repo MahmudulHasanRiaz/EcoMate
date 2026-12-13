@@ -4,7 +4,7 @@ description: "EcoMate apps — one Flutter codebase: EcoMate, EcoMate Packing, E
 # pub.dev using `flutter pub publish`. This is preferred for private packages.
 publish_to: 'none'
 
-version: 1.0.3+9
+version: 1.0.4+10
 
 environment:
   sdk: ^3.14.0

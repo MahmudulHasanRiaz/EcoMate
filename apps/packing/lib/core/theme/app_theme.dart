@@ -77,7 +77,68 @@ class AppTheme {
       textButtonTheme: TextButtonThemeData(
         style: TextButton.styleFrom(
           foregroundColor: primary,
+          shape: RoundedRectangleBorder(borderRadius: borderRadius),
           textStyle: const TextStyle(fontSize: 14, fontWeight: FontWeight.w500),
+        ),
+      ),
+      // Radius system completed: 4px controls, 6px dialogs/sheets —
+      // no Material stadium/28px defaults anywhere.
+      outlinedButtonTheme: OutlinedButtonThemeData(
+        style: OutlinedButton.styleFrom(
+          foregroundColor: primary,
+          minimumSize: const Size.fromHeight(DesignTokens.buttonHeight),
+          shape: RoundedRectangleBorder(borderRadius: borderRadius),
+        ),
+      ),
+      filledButtonTheme: FilledButtonThemeData(
+        style: FilledButton.styleFrom(
+          backgroundColor: primary,
+          foregroundColor: onPrimary,
+          minimumSize: const Size.fromHeight(DesignTokens.buttonHeight),
+          shape: RoundedRectangleBorder(borderRadius: borderRadius),
+        ),
+      ),
+      dialogTheme: DialogThemeData(
+        backgroundColor: card,
+        shape: RoundedRectangleBorder(
+          borderRadius: BorderRadius.circular(DesignTokens.dialogRadius),
+        ),
+      ),
+      bottomSheetTheme: BottomSheetThemeData(
+        backgroundColor: card,
+        shape: const RoundedRectangleBorder(
+          borderRadius: BorderRadius.vertical(
+            top: Radius.circular(DesignTokens.dialogRadius),
+          ),
+        ),
+      ),
+      chipTheme: ChipThemeData(
+        shape: RoundedRectangleBorder(borderRadius: borderRadius),
+        side: BorderSide(color: border),
+      ),
+      segmentedButtonTheme: SegmentedButtonThemeData(
+        style: SegmentedButton.styleFrom(
+          shape: RoundedRectangleBorder(borderRadius: borderRadius),
+        ),
+      ),
+      navigationRailTheme: NavigationRailThemeData(
+        backgroundColor: card,
+        indicatorColor: primary.withValues(alpha: 0.12),
+        indicatorShape: RoundedRectangleBorder(borderRadius: borderRadius),
+        selectedIconTheme: IconThemeData(color: primary),
+        unselectedIconTheme: IconThemeData(color: textSecondary),
+        selectedLabelTextStyle: TextStyle(
+          color: primary,
+          fontSize: 12,
+          fontWeight: FontWeight.w600,
+        ),
+        unselectedLabelTextStyle: TextStyle(color: textSecondary, fontSize: 12),
+      ),
+      scrollbarTheme: ScrollbarThemeData(
+        thickness: const WidgetStatePropertyAll(6),
+        radius: const Radius.circular(DesignTokens.radius),
+        thumbColor: WidgetStatePropertyAll(
+          textSecondary.withValues(alpha: 0.45),
         ),
       ),
       inputDecorationTheme: InputDecorationTheme(

@@ -10,6 +10,8 @@ import 'package:flutter_bloc/flutter_bloc.dart';
 import '../../../core/api/api_exceptions.dart';
 import '../../../core/printing/sticker_printer.dart';
 import '../../../shared/widgets/brand_mark.dart';
+import '../../../shared/widgets/desktop_content.dart';
+import '../../../shared/widgets/error_view.dart';
 import '../data/packing_models.dart';
 import '../data/packing_repository.dart';
 import 'order_page.dart';
@@ -178,8 +180,11 @@ class _HistoryPageState extends State<HistoryPage>
                 child: EcoMateLoader(size: EcoMateLoader.large),
               );
             }
-            if (state.errorMessage != null) {
-              return Center(child: Text(state.errorMessage!));
+            if (state.errorMessage != null && state.entries.isEmpty) {
+              return ErrorView(
+                message: state.errorMessage!,
+                onRetry: () => _cubit.load(),
+              );
             }
             if (widget.embedded) {
               final entries = widget.initialTab == 1
@@ -236,6 +241,7 @@ class _EntriesList extends StatelessWidget {
     return RefreshIndicator(
       onRefresh: () => context.read<HistoryCubit>().load(),
       child: ListView.builder(
+        padding: EdgeInsets.symmetric(horizontal: desktopGutter(context)),
         itemCount: entries.length,
         itemBuilder: (context, index) {
           final entry = entries[index];

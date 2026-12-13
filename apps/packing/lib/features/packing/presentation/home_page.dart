@@ -16,6 +16,8 @@ import '../../../core/printing/printer_service.dart';
 import '../../../core/printing/printer_settings.dart';
 import '../../../core/printing/sticker_printer.dart';
 import '../../../shared/widgets/error_view.dart';
+import '../../../shared/widgets/brand_mark.dart';
+import '../../../shared/widgets/desktop_content.dart';
 import '../../printing/presentation/printer_settings_page.dart';
 import '../data/packing_models.dart';
 import '../data/packing_repository.dart';
@@ -139,7 +141,12 @@ class _HomePageState extends State<HomePage> {
             return RefreshIndicator(
               onRefresh: () => _cubit.refresh(),
               child: ListView(
-                padding: const EdgeInsets.all(PackingTokens.padding),
+                padding: EdgeInsets.fromLTRB(
+                  PackingTokens.padding + desktopGutter(context),
+                  PackingTokens.padding,
+                  PackingTokens.padding + desktopGutter(context),
+                  PackingTokens.padding,
+                ),
                 children: [
                   if (state.isStale) ...[
                     StaleDataBanner(cachedAt: state.cachedAt),
@@ -190,7 +197,15 @@ class _HomePageState extends State<HomePage> {
                     onAction: widget.onGoToQueue,
                   ),
                   const SizedBox(height: PackingTokens.gap),
-                  if (state.orders.isEmpty)
+                  if (state.status == QueueStatus.loading &&
+                      state.orders.isEmpty)
+                    const Padding(
+                      padding: EdgeInsets.symmetric(vertical: 24),
+                      child: Center(
+                        child: EcoMateLoader(size: EcoMateLoader.large),
+                      ),
+                    )
+                  else if (state.orders.isEmpty)
                     Text(
                       'Queue is empty.',
                       style: TextStyle(color: PackingTokens.mutedText(context)),

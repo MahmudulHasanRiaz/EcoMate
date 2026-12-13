@@ -25,11 +25,12 @@ Future<HoldSubmission?> showHoldSheet(
   return showModalBottomSheet<HoldSubmission>(
     context: context,
     isScrollControlled: true,
+    // Desktop: cap width so the reason grid stays compact and
+    // Confirm stays on screen at short window heights.
+    constraints: const BoxConstraints(maxWidth: 560),
     backgroundColor: PackingTokens.card(context),
-    shape: RoundedRectangleBorder(
-      borderRadius: BorderRadius.vertical(
-        top: Radius.circular(PackingTokens.radius * 2),
-      ),
+    shape: const RoundedRectangleBorder(
+      borderRadius: BorderRadius.vertical(top: Radius.circular(6)),
     ),
     builder: (context) => HoldSheet(displayId: displayId),
   );
@@ -110,7 +111,7 @@ class _HoldSheetState extends State<HoldSheet> {
               crossAxisCount: 2,
               mainAxisSpacing: PackingTokens.gap,
               crossAxisSpacing: PackingTokens.gap,
-              childAspectRatio: 2.6,
+              mainAxisExtent: 48,
             ),
             itemCount: holdReasons.length,
             itemBuilder: (context, index) {

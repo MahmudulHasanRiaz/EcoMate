@@ -225,6 +225,9 @@ class QueuePage extends StatefulWidget {
     this.embedded = false,
     this.openInPane = false,
     this.initialTab = 0,
+    this.wedgeEnabled = true,
+    this.activeOrderId,
+    this.onBeforeOpen,
   });
 
   final PackingRepository repository;
@@ -251,6 +254,18 @@ class QueuePage extends StatefulWidget {
   /// Tab to show first (0 Scan, 1 Packed, 2 Held). Ignored when
   /// [embedded] is true (always the Scan list).
   final int initialTab;
+
+  /// Master-detail: while the detail pane is open its wedge listener
+  /// owns scans (SKU verify). The queue listener must be off, or every
+  /// scan fires twice (open-order + verify).
+  final bool wedgeEnabled;
+
+  /// Order currently open in the detail pane — highlighted in the list.
+  final String? activeOrderId;
+
+  /// Host leave-veto, run BEFORE opening (locking) another order.
+  /// Returning false aborts the open; nothing is locked.
+  final Future<bool> Function()? onBeforeOpen;
 
   @override
   State<QueuePage> createState() => _QueuePageState();
@@ -306,6 +321,11 @@ class _QueuePageState extends State<QueuePage>
     QueueItem item, {
     PackEntry entry = PackEntry.list,
   }) async {
+    if (item.id != widget.activeOrderId &&
+        widget.onBeforeOpen != null &&
+        !await widget.onBeforeOpen!()) {
+      return;
+    }
     final opened = await _cubit.openOrder(item.id);
     if (opened == null || !mounted) return;
     await _hostOrOpen(opened, entry: entry);
@@ -371,6 +391,9 @@ class _QueuePageState extends State<QueuePage>
   Future<void> _submitSearch() async {
     final code = _searchController.text.trim();
     if (code.isEmpty) return;
+    if (widget.onBeforeOpen != null && !await widget.onBeforeOpen!()) {
+      return;
+    }
     final opened = await _cubit.openByCode(code);
     if (opened == null || !mounted) return;
     _searchController.clear();
@@ -381,6 +404,9 @@ class _QueuePageState extends State<QueuePage>
   /// reference lookup → open), just without the text field.
   Future<void> _handleWedgeScan(String code) async {
     if (!mounted) return;
+    if (widget.onBeforeOpen != null && !await widget.onBeforeOpen!()) {
+      return;
+    }
     final opened = await _cubit.openByCode(code);
     if (opened == null || !mounted) return;
     await _hostOrOpen(opened);
@@ -389,6 +415,7 @@ class _QueuePageState extends State<QueuePage>
   @override
   Widget build(BuildContext context) {
     return WedgeScanListener(
+      enabled: widget.wedgeEnabled,
       onScan: _handleWedgeScan,
       child: BlocProvider.value(
       value: _cubit,
@@ -512,6 +539,7 @@ class _QueuePageState extends State<QueuePage>
                           state: state,
                           onOpen: _openOrder,
                           onRefresh: () => _cubit.refresh(),
+                          activeOrderId: widget.activeOrderId,
                           selectMode: _selectMode,
                           selected: _selected,
                           onToggleSelect: (item) {
@@ -537,7 +565,8 @@ class _QueuePageState extends State<QueuePage>
                               state: state,
                               onOpen: _openOrder,
                               onRefresh: () => _cubit.refresh(),
-                              selectMode: _selectMode,
+                              activeOrderId: widget.activeOrderId,
+                          selectMode: _selectMode,
                               selected: _selected,
                               onToggleSelect: (item) {
                                 setState(() {
@@ -681,6 +710,7 @@ class _QueueTab extends StatelessWidget {
     required this.onOpen,
     required this.onRefresh,
     this.selectMode = false,
+    this.activeOrderId,
     this.selected = const <String>{},
     this.onToggleSelect,
     this.onToggleSelectMode,
@@ -693,6 +723,7 @@ class _QueueTab extends StatelessWidget {
   /// Batch sticker printing: when true the cards show checkboxes and
   /// tapping toggles selection instead of opening the order.
   final bool selectMode;
+  final String? activeOrderId;
   final Set<String> selected;
   final void Function(QueueItem item)? onToggleSelect;
 
@@ -712,16 +743,23 @@ class _QueueTab extends StatelessWidget {
           icon: Icons.search_off_outlined,
         );
       }
-      return const EmptyState(
+      return EmptyState(
         message: 'Queue is empty.',
         icon: Icons.inventory_2_outlined,
+        action: OutlinedButton(
+          onPressed: onRefresh,
+          child: const Text('Refresh'),
+        ),
       );
     }
     return RefreshIndicator(
       onRefresh: onRefresh,
-      child: ListView(
-        children: [
-          Padding(
+      child: Scrollbar(
+        child: ListView.builder(
+        itemCount: state.orders.length + 1,
+        itemBuilder: (context, index) {
+          if (index == 0) {
+            return Padding(
             padding: const EdgeInsets.symmetric(
               horizontal: PackingTokens.padding,
               vertical: PackingTokens.paddingSmall,
@@ -741,23 +779,25 @@ class _QueueTab extends StatelessWidget {
                   ),
               ],
             ),
-          ),
-          ...state.orders.map(
-            (item) => _OrderCard(
-              item: item,
-              lockBlocked: state.lockBlockedOrderId == item.id
-                  ? state.lockMessage
-                  : null,
-              selected: selected.contains(item.id),
-              onTap: selectMode
-                  ? () => onToggleSelect?.call(item)
-                  : () => onOpen(item),
-              onToggleSelect: selectMode
-                  ? () => onToggleSelect?.call(item)
-                  : null,
-            ),
-          ),
-        ],
+            );
+          }
+          final item = state.orders[index - 1];
+          return _OrderCard(
+            item: item,
+            isActive: item.id == activeOrderId,
+            lockBlocked: state.lockBlockedOrderId == item.id
+                ? state.lockMessage
+                : null,
+            selected: selected.contains(item.id),
+            onTap: selectMode
+                ? () => onToggleSelect?.call(item)
+                : () => onOpen(item),
+            onToggleSelect: selectMode
+                ? () => onToggleSelect?.call(item)
+                : null,
+          );
+        },
+        ),
       ),
     );
   }
@@ -769,6 +809,7 @@ class _OrderCard extends StatelessWidget {
     required this.lockBlocked,
     required this.onTap,
     this.selected = false,
+    this.isActive = false,
     this.onToggleSelect,
   });
 
@@ -778,19 +819,27 @@ class _OrderCard extends StatelessWidget {
 
   /// Batch-print selection state.
   final bool selected;
+
+  /// Open in the desktop detail pane right now.
+  final bool isActive;
   final VoidCallback? onToggleSelect;
 
   @override
   Widget build(BuildContext context) {
     final lock = item.packingLock;
     return Card(
-      color: PackingTokens.card(context),
+      color: isActive
+          ? PackingTokens.primary(context).withValues(alpha: 0.08)
+          : PackingTokens.card(context),
       margin: const EdgeInsets.symmetric(
         horizontal: PackingTokens.padding,
         vertical: PackingTokens.paddingSmall / 2,
       ),
       shape: RoundedRectangleBorder(
         borderRadius: BorderRadius.circular(PackingTokens.radius),
+        side: isActive
+            ? BorderSide(color: PackingTokens.primary(context))
+            : BorderSide.none,
       ),
       child: InkWell(
         onTap: onTap,
@@ -823,9 +872,11 @@ class _OrderCard extends StatelessWidget {
                             ),
                           ),
                         ),
-                        _StatusChip(
-                          label: item.statusName,
-                          color: _colorFromHex(item.statusColor),
+                        Flexible(
+                          child: _StatusChip(
+                            label: item.statusName,
+                            color: _colorFromHex(item.statusColor),
+                          ),
                         ),
                       ],
                     ),
@@ -879,7 +930,12 @@ class _StatusChip extends StatelessWidget {
         color: color.withValues(alpha: 0.15),
         borderRadius: BorderRadius.circular(PackingTokens.radius),
       ),
-      child: Text(label, style: TextStyle(color: color, fontSize: 12)),
+      child: Text(
+        label,
+        maxLines: 1,
+        overflow: TextOverflow.ellipsis,
+        style: TextStyle(color: color, fontSize: 12),
+      ),
     );
   }
 }

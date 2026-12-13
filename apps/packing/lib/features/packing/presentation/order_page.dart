@@ -39,6 +39,7 @@ import '../data/packing_sync.dart' show MutationOutcome;
 import '../domain/verify_checklist.dart';
 import 'hold_sheet.dart';
 import 'packing_tokens.dart';
+import 'sync_status_banner.dart';
 import 'scan_view.dart';
 
 /// `strict_scan` (default) or `manual_allowed` — sent to `markDone`.
@@ -566,6 +567,7 @@ class OrderPage extends StatefulWidget {
     this.entry = PackEntry.list,
     this.embedded = false,
     this.onClose,
+    this.onProgressChanged,
   });
 
   final QueueItem order;
@@ -587,6 +589,11 @@ class OrderPage extends StatefulWidget {
 
   /// Called when the embedded page finished (packed/held/closed).
   final VoidCallback? onClose;
+
+  /// Reports verified progress to the pane host so section switches /
+  /// opening another order can run the same leave veto as Close.
+  final void Function(int verified, int total, bool packed)?
+  onProgressChanged;
 
   @override
   State<OrderPage> createState() => _OrderPageState();
@@ -716,8 +723,15 @@ class _OrderPageState extends State<OrderPage> {
         child: BlocListener<OrderCubit, OrderState>(
           listenWhen: (previous, current) =>
               current.feedbackSeq != previous.feedbackSeq ||
-              current.shouldPop != previous.shouldPop,
+              current.shouldPop != previous.shouldPop ||
+              current.verifiedCount != previous.verifiedCount ||
+              current.packed != previous.packed,
           listener: (context, state) {
+            widget.onProgressChanged?.call(
+              state.verifiedCount,
+              state.totalCount,
+              state.packed,
+            );
             if (state.feedback != null) _showFeedback(context, state);
             if (state.shouldPop && mounted) {
               if (state.printNotice != null) {
@@ -823,6 +837,9 @@ class _OrderPageState extends State<OrderPage> {
                     final order = state.order;
                     return Column(
                       children: [
+                        SyncStatusBanner(
+                          service: widget.repository.syncService,
+                        ),
                         Padding(
                           padding: const EdgeInsets.all(PackingTokens.padding),
                           child: ScanView(
@@ -830,6 +847,11 @@ class _OrderPageState extends State<OrderPage> {
                             onOrder: (_) async {},
                             onProduct: (code) => _cubit.scanProduct(code),
                             enableCamera: widget.enableCamera,
+                            // Desktop: USB wedge is the scanner; the
+                            // 220px camera box starves the item list
+                            // at short window heights.
+                            compact:
+                                MediaQuery.sizeOf(context).width >= 900,
                           ),
                         ),
                         Padding(
@@ -842,6 +864,8 @@ class _OrderPageState extends State<OrderPage> {
                                 child: Text(
                                   '${order.customerName}'
                                   '${order.customerPhone == null ? '' : ' · ${order.customerPhone}'}',
+                                  maxLines: 1,
+                                  overflow: TextOverflow.ellipsis,
                                   style: TextStyle(
                                     color: PackingTokens.text(context),
                                   ),

@@ -61,6 +61,7 @@ class ScanView extends StatefulWidget {
     this.paused = false,
     this.cameraDenied = false,
     this.large = false,
+    this.compact = false,
   });
 
   final bool orderOpen;
@@ -82,6 +83,10 @@ class ScanView extends StatefulWidget {
   /// available space. False (default) keeps the compact 220px box
   /// used inside the order page.
   final bool large;
+
+  /// Desktop order pane: no camera box (USB wedge + manual row only),
+  /// so the item list keeps the height at short window sizes.
+  final bool compact;
 
   @override
   State<ScanView> createState() => _ScanViewState();
@@ -218,8 +223,10 @@ class _ScanViewState extends State<ScanView>
     return Column(
       mainAxisSize: widget.large ? MainAxisSize.max : MainAxisSize.min,
       children: [
-        cameraBox,
-        const SizedBox(height: PackingTokens.gap),
+        if (!widget.compact) ...[
+          cameraBox,
+          const SizedBox(height: PackingTokens.gap),
+        ],
         Row(
           children: [
             Expanded(

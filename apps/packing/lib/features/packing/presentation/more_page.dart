@@ -13,6 +13,7 @@ import '../../../core/printing/printer_service.dart';
 import '../../../core/printing/printer_settings.dart';
 import '../../../core/utils/app_version.dart';
 import '../../printing/presentation/printer_settings_page.dart';
+import '../../../shared/widgets/desktop_content.dart';
 import '../data/packing_sync.dart';
 import 'help_page.dart';
 import 'packing_tokens.dart';
@@ -40,6 +41,7 @@ class MorePage extends StatelessWidget {
       backgroundColor: PackingTokens.background(context),
       appBar: AppBar(title: const Text('More')),
       body: ListView(
+        padding: EdgeInsets.symmetric(horizontal: desktopGutter(context)),
         children: [
           if (syncService != null) _SyncSection(service: syncService!),
 

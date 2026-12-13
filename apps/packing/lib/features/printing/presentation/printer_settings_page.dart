@@ -18,6 +18,7 @@ import 'package:material_ui/material_ui.dart';
 import '../../../core/printing/printer_service.dart';
 import '../../../core/printing/printer_settings.dart';
 import '../../../shared/widgets/brand_mark.dart';
+import '../../../shared/widgets/desktop_content.dart';
 import 'printer_settings_cubit.dart';
 import 'printer_settings_widgets.dart';
 
@@ -67,7 +68,12 @@ class _PrinterSettingsViewState extends State<_PrinterSettingsView> {
       body: BlocBuilder<PrinterSettingsCubit, PrinterSettingsState>(
         builder: (context, state) {
           return ListView(
-            padding: const EdgeInsets.all(PrinterSizes.sectionGap),
+            padding: EdgeInsets.fromLTRB(
+              PrinterSizes.sectionGap + desktopGutter(context),
+              PrinterSizes.sectionGap,
+              PrinterSizes.sectionGap + desktopGutter(context),
+              PrinterSizes.sectionGap,
+            ),
             children: [
               if (state.error != null)
                 MessageBanner(message: state.error!, isError: true),
@@ -75,6 +81,7 @@ class _PrinterSettingsViewState extends State<_PrinterSettingsView> {
                 MessageBanner(message: state.notice!),
               SavedPrinterCard(state: state),
               const SizedBox(height: PrinterSizes.sectionGap),
+              if (_bleScanSupported) ...[
               const SectionTitle('Discovered printers'),
               const SizedBox(height: 8),
               if (state.discovered.isEmpty && !state.isScanning)
@@ -110,6 +117,16 @@ class _PrinterSettingsViewState extends State<_PrinterSettingsView> {
                       : const Text('Scan for printers'),
                 ),
               ),
+              ] else ...[
+                const SectionTitle('Bluetooth printers'),
+                const SizedBox(height: 8),
+                Text(
+                  'Bluetooth printer discovery is not available on '
+                  'Windows in this app. Use a network (Wi-Fi/Ethernet) '
+                  'printer below.',
+                  style: theme.textTheme.bodyMedium,
+                ),
+              ],
               const SizedBox(height: PrinterSizes.sectionGap),
               const SectionTitle('Network printer (Wi-Fi)'),
               const SizedBox(height: 8),
@@ -118,11 +135,14 @@ class _PrinterSettingsViewState extends State<_PrinterSettingsView> {
                 child: TextField(
                   controller: _ipController,
                   keyboardType: TextInputType.number,
+                  textInputAction: TextInputAction.done,
+                  onSubmitted: (value) => context
+                      .read<PrinterSettingsCubit>()
+                      .addNetworkPrinter(value),
                   style: const TextStyle(fontSize: 16),
                   decoration: const InputDecoration(
                     hintText: '192.168.1.50 or 192.168.1.50:9100',
                     contentPadding: EdgeInsets.symmetric(horizontal: 12),
-                    border: OutlineInputBorder(),
                   ),
                 ),
               ),
@@ -182,4 +202,10 @@ class _PrinterSettingsViewState extends State<_PrinterSettingsView> {
   /// never listed on iOS; use a BLE or Wi-Fi printer instead.
   static bool get _showIosClassicNote =>
       !kIsWeb && defaultTargetPlatform == TargetPlatform.iOS;
+
+  /// flutter_blue_plus (pinned 1.36.8) ships Android/iOS/macOS/Linux/
+  /// web implementations — no Windows. Never offer a scan that can
+  /// only fail there; network printing is the Windows path.
+  static bool get _bleScanSupported =>
+      kIsWeb || defaultTargetPlatform != TargetPlatform.windows;
 }

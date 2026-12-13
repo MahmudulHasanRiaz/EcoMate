@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:ui' show PointerDeviceKind;
 
 import 'package:material_ui/material_ui.dart';
 
@@ -94,6 +95,7 @@ class _AppState extends State<App> {
       theme: AppTheme.light,
       darkTheme: AppTheme.dark,
       themeMode: ThemeMode.system,
+      scrollBehavior: const _AppScrollBehavior(),
       home: _StartupGate(restored: _restored, initialRoute: _initialRoute),
       onGenerateRoute: widget.router.onGenerateRoute,
     );
@@ -145,4 +147,17 @@ class _StartupGateState extends State<_StartupGate> {
       body: Center(child: EcoMateLoader(size: EcoMateLoader.large)),
     );
   }
+}
+
+/// Desktop: mouse/trackpad drag scrolling everywhere (Flutter desktop
+/// disables mouse drag by default); touch/stylus unchanged.
+class _AppScrollBehavior extends MaterialScrollBehavior {
+  const _AppScrollBehavior();
+
+  @override
+  Set<PointerDeviceKind> get dragDevices => <PointerDeviceKind>{
+    ...super.dragDevices,
+    PointerDeviceKind.mouse,
+    PointerDeviceKind.trackpad,
+  };
 }

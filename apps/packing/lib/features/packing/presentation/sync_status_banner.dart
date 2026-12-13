@@ -125,21 +125,44 @@ class _BannerShell extends StatelessWidget {
         border: Border.all(color: color),
         borderRadius: BorderRadius.circular(PackingTokens.radius),
       ),
-      child: Row(
-        children: [
-          Icon(icon, size: 18, color: color),
-          const SizedBox(width: PackingTokens.gap),
-          Expanded(
-            child: Text(
-              text,
-              style: TextStyle(
-                color: PackingTokens.text(context),
-                fontSize: 13,
-              ),
+      child: LayoutBuilder(
+        builder: (context, constraints) {
+          final label = Text(
+            text,
+            style: TextStyle(
+              color: PackingTokens.text(context),
+              fontSize: 13,
             ),
-          ),
-          ...actions,
-        ],
+          );
+          // Narrow pane: actions drop under the text instead of
+          // squeezing it into a tall column.
+          if (constraints.maxWidth < 460 && actions.isNotEmpty) {
+            return Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Row(
+                  children: [
+                    Icon(icon, size: 18, color: color),
+                    const SizedBox(width: PackingTokens.gap),
+                    Expanded(child: label),
+                  ],
+                ),
+                Row(
+                  mainAxisAlignment: MainAxisAlignment.end,
+                  children: actions,
+                ),
+              ],
+            );
+          }
+          return Row(
+            children: [
+              Icon(icon, size: 18, color: color),
+              const SizedBox(width: PackingTokens.gap),
+              Expanded(child: label),
+              ...actions,
+            ],
+          );
+        },
       ),
     );
   }
@@ -165,7 +188,11 @@ Future<void> showSyncConflicts(
           }
           return SizedBox(
             width: 420,
-            child: ListView.separated(
+            child: ConstrainedBox(
+              constraints: BoxConstraints(
+                maxHeight: MediaQuery.sizeOf(context).height * 0.65,
+              ),
+              child: ListView.separated(
               shrinkWrap: true,
               itemCount: conflicts.length,
               separatorBuilder: (_, _) => const Divider(height: 16),
@@ -202,6 +229,7 @@ Future<void> showSyncConflicts(
                   ],
                 );
               },
+              ),
             ),
           );
         },

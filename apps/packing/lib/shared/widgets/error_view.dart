@@ -13,7 +13,9 @@ class ErrorView extends StatelessWidget {
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
     return Center(
-      child: Padding(
+      child: ConstrainedBox(
+        constraints: const BoxConstraints(maxWidth: 480),
+        child: Padding(
         padding: const EdgeInsets.all(24),
         child: Column(
           mainAxisSize: MainAxisSize.min,
@@ -28,6 +30,7 @@ class ErrorView extends StatelessWidget {
             const SizedBox(height: 16),
             AppButton(label: 'Retry', onPressed: onRetry),
           ],
+        ),
         ),
       ),
     );

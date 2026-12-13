@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:flutter/services.dart';
 import 'package:get_it/get_it.dart';
 import 'package:material_ui/material_ui.dart';
@@ -203,6 +205,59 @@ class _AppShellState extends State<AppShell> with WidgetsBindingObserver {
   /// shows the empty-state pane. Mobile never uses it.
   QueueItem? _paneOrder;
 
+  /// Verified progress in the pane, reported by OrderPage — drives
+  /// the leave veto for section/module switches and opening another
+  /// order (previously only the pane Close button asked).
+  int _paneVerified = 0;
+  int _paneTotal = 0;
+  bool _panePacked = false;
+
+  /// Stable per-order key so the pane State (verified progress, lock)
+  /// survives window resize across the 900px breakpoint via
+  /// reparenting, instead of remounting unverified + unlocked.
+  GlobalKey _paneKey = GlobalKey();
+  String? _paneKeyOrderId;
+
+  void _setPaneOrder(QueueItem? order) {
+    _paneOrder = order;
+    _paneVerified = 0;
+    _paneTotal = 0;
+    _panePacked = false;
+    if (order != null && order.id != _paneKeyOrderId) {
+      _paneKey = GlobalKey();
+      _paneKeyOrderId = order.id;
+    }
+    if (order == null) _paneKeyOrderId = null;
+  }
+
+  /// Same leave-with-verified veto as the pane Close button.
+  Future<bool> _confirmLeavePane() async {
+    if (_paneOrder == null || _paneVerified == 0 || _panePacked) {
+      return true;
+    }
+    final leave = await showDialog<bool>(
+      context: context,
+      builder: (dialogContext) => AlertDialog(
+        title: const Text('Leave without packing?'),
+        content: Text(
+          'You have verified $_paneVerified of $_paneTotal items. '
+          'Leaving releases the lock and discards this progress.',
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.of(dialogContext).pop(false),
+            child: const Text('Stay'),
+          ),
+          TextButton(
+            onPressed: () => Navigator.of(dialogContext).pop(true),
+            child: const Text('Leave'),
+          ),
+        ],
+      ),
+    );
+    return leave == true;
+  }
+
   /// Sync service without forcing repository resolution (the
   /// no-access shell must render even with nothing registered).
   PackingSyncService? get _syncService =>
@@ -264,27 +319,29 @@ class _AppShellState extends State<AppShell> with WidgetsBindingObserver {
 
   void _goToSection(String id) {
     final index = _sections.indexWhere((s) => s.id == id);
-    if (index >= 0) _selectSection(index);
+    if (index >= 0) unawaited(_selectSection(index));
   }
 
-  void _selectSection(int index) {
+  Future<void> _selectSection(int index) async {
+    if (index == _sectionIndex) return;
+    if (!await _confirmLeavePane() || !mounted) return;
     setState(() {
       _sectionIndex = index;
       // Leaving the queue discards the detail pane; OrderPage's dispose
       // releases the pack lock best-effort when it had no finish path.
-      _paneOrder = null;
+      _setPaneOrder(null);
     });
   }
 
-  void _selectModule(String id) {
+  Future<void> _selectModule(String id) async {
     final index = widget.modules.indexWhere((m) => m.id == id);
-    if (index >= 0) {
-      setState(() {
-        _moduleIndex = index;
-        _sectionIndex = 0;
-        _paneOrder = null;
-      });
-    }
+    if (index < 0 || index == _moduleIndex) return;
+    if (!await _confirmLeavePane() || !mounted) return;
+    setState(() {
+      _moduleIndex = index;
+      _sectionIndex = 0;
+      _setPaneOrder(null);
+    });
   }
 
   static const List<LogicalKeyboardKey> _digitKeys = <LogicalKeyboardKey>[
@@ -309,9 +366,9 @@ class _AppShellState extends State<AppShell> with WidgetsBindingObserver {
     for (var i = 0; i < sections.length && i < _digitKeys.length; i++) {
       final index = i;
       bindings[LogicalKeySet(LogicalKeyboardKey.control, _digitKeys[i])] =
-          () => _selectSection(index);
+          () => unawaited(_selectSection(index));
       bindings[LogicalKeySet(LogicalKeyboardKey.meta, _digitKeys[i])] =
-          () => _selectSection(index);
+          () => unawaited(_selectSection(index));
     }
     return bindings;
   }
@@ -385,19 +442,22 @@ class _AppShellState extends State<AppShell> with WidgetsBindingObserver {
       bottom: false,
       child: Padding(
         padding: const EdgeInsets.fromLTRB(12, 8, 12, 4),
-        child: Row(
-          children: [
-            for (final item in modules)
-              Padding(
-                padding: const EdgeInsets.only(right: 8),
-                child: ChoiceChip(
-                  avatar: Icon(item.icon, size: 16),
-                  label: Text(item.title),
-                  selected: item.id == module.id,
-                  onSelected: (_) => _selectModule(item.id),
+        child: SingleChildScrollView(
+          scrollDirection: Axis.horizontal,
+          child: Row(
+            children: [
+              for (final item in modules)
+                Padding(
+                  padding: const EdgeInsets.only(right: 8),
+                  child: ChoiceChip(
+                    avatar: Icon(item.icon, size: 16),
+                    label: Text(item.title),
+                    selected: item.id == module.id,
+                    onSelected: (_) => unawaited(_selectModule(item.id)),
+                  ),
                 ),
-              ),
-          ],
+            ],
+          ),
         ),
       ),
     );
@@ -408,6 +468,17 @@ class _AppShellState extends State<AppShell> with WidgetsBindingObserver {
     List<ModuleSection> sections,
     int currentNavIndex,
   ) {
+    // Resized below the breakpoint with an order open: keep the same
+    // pane (GlobalKey reparenting preserves verified progress + lock)
+    // full-screen instead of discarding it.
+    if (_paneOrder != null && module.id == 'packing') {
+      return Column(
+        children: [
+          _moduleChipsRow(),
+          Expanded(child: _paneWidget()),
+        ],
+      );
+    }
     return Column(
       children: [
         _moduleChipsRow(),
@@ -415,6 +486,24 @@ class _AppShellState extends State<AppShell> with WidgetsBindingObserver {
           child: _moduleBody(module, sections, currentNavIndex, openInPane: false),
         ),
       ],
+    );
+  }
+
+  Widget _paneWidget() {
+    final paneOrder = _paneOrder!;
+    return OrderPage(
+      key: _paneKey,
+      order: paneOrder,
+      repository: _repository,
+      printer: _printer,
+      enableCamera: widget.enableCamera,
+      embedded: true,
+      onClose: () => setState(() => _setPaneOrder(null)),
+      onProgressChanged: (verified, total, packed) {
+        _paneVerified = verified;
+        _paneTotal = total;
+        _panePacked = packed;
+      },
     );
   }
 
@@ -482,30 +571,28 @@ class _AppShellState extends State<AppShell> with WidgetsBindingObserver {
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
           SizedBox(
-            width: DesignTokens.desktopListPaneWidth,
+            width: DesignTokens.desktopListPaneWidth(
+              MediaQuery.sizeOf(context).width,
+            ),
             child: QueuePage(
               repository: _repository,
               printer: _printer,
               enableCamera: widget.enableCamera,
               embedded: true,
               openInPane: true,
-              onOrderOpened: (order) => setState(() => _paneOrder = order),
+              // One wedge listener at a time: pane open = SKU verify.
+              wedgeEnabled: paneOrder == null,
+              activeOrderId: paneOrder?.id,
+              onBeforeOpen: _confirmLeavePane,
+              onOrderOpened: (order) =>
+                  setState(() => _setPaneOrder(order)),
             ),
           ),
           const VerticalDivider(width: 1, thickness: 1),
           Expanded(
             child: paneOrder == null
                 ? const _EmptyDetailPane(key: ValueKey('queue-detail-empty'))
-                : OrderPage(
-                    // Rebuild the page when a different order opens.
-                    key: ValueKey(paneOrder.id),
-                    order: paneOrder,
-                    repository: _repository,
-                    printer: _printer,
-                    enableCamera: widget.enableCamera,
-                    embedded: true,
-                    onClose: () => setState(() => _paneOrder = null),
-                  ),
+                : _paneWidget(),
           ),
         ],
       );

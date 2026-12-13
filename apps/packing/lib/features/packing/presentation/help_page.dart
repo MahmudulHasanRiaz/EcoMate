@@ -2,8 +2,11 @@
 /// English (ARCHITECTURE.md §5.5).
 library;
 
+import 'package:flutter/foundation.dart'
+    show defaultTargetPlatform, kIsWeb;
 import 'package:material_ui/material_ui.dart';
 
+import '../../../shared/widgets/desktop_content.dart';
 import 'packing_tokens.dart';
 
 class HelpPage extends StatelessWidget {
@@ -15,8 +18,20 @@ class HelpPage extends StatelessWidget {
       backgroundColor: PackingTokens.background(context),
       appBar: AppBar(title: const Text('Help — Printing')),
       body: ListView(
-        padding: const EdgeInsets.all(PackingTokens.padding),
-        children: const [
+        padding: EdgeInsets.fromLTRB(
+          PackingTokens.padding + desktopGutter(context),
+          PackingTokens.padding,
+          PackingTokens.padding + desktopGutter(context),
+          PackingTokens.padding,
+        ),
+        children: _orderedSections(),
+      ),
+    );
+  }
+
+  /// The section for THIS platform first; the rest follow.
+  List<Widget> _orderedSections() {
+    const sections = <Widget>[
           _HelpSection(
             title: 'iOS printers / আইওএস প্রিন্টার',
             body: 'iOS cannot reach generic Bluetooth Classic (SPP) '
@@ -57,6 +72,9 @@ class HelpPage extends StatelessWidget {
           _HelpSection(
             title: 'Desktop (Windows/macOS) / ডেস্কটপ',
             body: 'Network (Wi-Fi/Ethernet TCP) printers work on desktop. '
+                'Bluetooth (BLE) scanning works on macOS; on Windows '
+                'Bluetooth printer discovery is not available in this '
+                'app — use a network printer there. '
                 'USB printers and the system print spooler are NOT '
                 'supported yet — if you need USB, print from a phone over '
                 'Bluetooth, or use a network printer.\n\n'
@@ -74,9 +92,16 @@ class HelpPage extends StatelessWidget {
                 'করেই স্ক্যান করুন। Ctrl+1..9 দিয়ে সেকশনে যান। চওড়া '
                 'উইন্ডোতে কিউ ও অর্ডার পাশাপাশি দেখা যায়।',
           ),
-        ],
-      ),
-    );
+    ];
+    if (kIsWeb) return sections;
+    final first = switch (defaultTargetPlatform) {
+      TargetPlatform.iOS => 0,
+      TargetPlatform.android => 1,
+      TargetPlatform.windows || TargetPlatform.macOS => 4,
+      _ => -1,
+    };
+    if (first <= 0) return sections;
+    return [sections[first], ...sections.where((s) => s != sections[first])];
   }
 }
 

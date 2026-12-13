@@ -4,6 +4,7 @@ import '../../../core/api/api_exceptions.dart';
 import '../../../core/api/tenant_api.dart';
 import '../../../core/auth/auth_repository.dart';
 import '../../../shared/widgets/brand_mark.dart';
+import '../../../shared/widgets/desktop_content.dart';
 import '../../../shared/widgets/empty_state.dart';
 import '../../../shared/widgets/error_view.dart';
 
@@ -92,7 +93,12 @@ class _OrgPickerPageState extends State<OrgPickerPage> {
               );
             }
             return ListView.separated(
-              padding: const EdgeInsets.all(16),
+              padding: EdgeInsets.fromLTRB(
+                16 + desktopGutter(context),
+                16,
+                16 + desktopGutter(context),
+                16,
+              ),
               itemCount: orgs.length,
               separatorBuilder: (_, _) => const SizedBox(height: 8),
               itemBuilder: (context, index) {

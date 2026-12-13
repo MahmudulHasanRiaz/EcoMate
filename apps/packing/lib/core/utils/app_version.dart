@@ -18,11 +18,14 @@
 /// first and queue only on network failure (tenant-scoped outbox,
 /// ordered replay, conflict surfacing); reads fall back to
 /// stale-labelled cache only on connectivity failure.
+/// Build 10 = desktop polish: pane leave-veto + resize-safe order
+/// pane, single wedge listener in master-detail, compact desktop
+/// scan area, max-width content, theme radius completion.
 class AppVersion {
   const AppVersion._();
 
-  static const String version = '1.0.3';
-  static const int buildNumber = 9;
+  static const String version = '1.0.4';
+  static const int buildNumber = 10;
 
   /// `EcoMate v1.0.3 (Build 9)` — shown muted under the auth card.
   static const String label = 'EcoMate v$version (Build $buildNumber)';

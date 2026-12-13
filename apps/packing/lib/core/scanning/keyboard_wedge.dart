@@ -31,6 +31,15 @@ import 'package:flutter/widgets.dart';
 /// Inter-key gap that resets the buffer (human typing is slower).
 const int wedgeGapResetMs = 200;
 
+/// A real wedge burst averages well under human typing speed. Commits
+/// require this average inter-key gap — slow/fast human typing with
+/// Enter never becomes a scan.
+const int wedgeMaxAvgGapMs = 60;
+
+/// Shortest committable code (order refs / SKUs are longer; a stray
+/// key + Enter must never fire a lookup).
+const int wedgeMinCodeLength = 3;
+
 class WedgeScanListener extends StatefulWidget {
   const WedgeScanListener({
     super.key,
@@ -58,6 +67,7 @@ class WedgeScanListener extends StatefulWidget {
 class _WedgeScanListenerState extends State<WedgeScanListener> {
   String _buffer = '';
   int _lastKeyTime = 0;
+  int _bufferStartTime = 0;
 
   int _nowMs() =>
       widget.clockNow?.call() ?? DateTime.now().millisecondsSinceEpoch;
@@ -92,8 +102,12 @@ class _WedgeScanListenerState extends State<WedgeScanListener> {
     if (key == LogicalKeyboardKey.enter ||
         key == LogicalKeyboardKey.numpadEnter) {
       final code = _buffer.trim();
+      final burstMs = _lastKeyTime - _bufferStartTime;
       _buffer = '';
-      if (code.isEmpty) return false;
+      if (code.length < wedgeMinCodeLength) return false;
+      // Human typing (even fast) averages >60ms/key; wedge bursts
+      // are ~5-20ms/key. Reject anything human-paced.
+      if (burstMs > (code.length - 1) * wedgeMaxAvgGapMs) return false;
       // Defer: key-event dispatch must not build/navigate re-entrantly.
       scheduleMicrotask(() => widget.onScan(code));
       return true;
@@ -111,10 +125,16 @@ class _WedgeScanListenerState extends State<WedgeScanListener> {
     final char = event.character ?? (label.length == 1 ? label : null);
     if (char == null || char.length != 1) return false;
     final now = _nowMs();
-    if (now - _lastKeyTime > wedgeGapResetMs) _buffer = '';
+    if (now - _lastKeyTime > wedgeGapResetMs) {
+      _buffer = '';
+      _bufferStartTime = now;
+    }
+    if (_buffer.isEmpty) _bufferStartTime = now;
     _lastKeyTime = now;
     _buffer += char;
-    return true;
+    // Never consume printable keys: shortcuts/focus traversal and any
+    // focused widget still see them. Only a committed Enter is ours.
+    return false;
   }
 
   @override
