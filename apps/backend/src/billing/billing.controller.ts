@@ -11,7 +11,15 @@ import { Roles } from '../common/decorators/roles.decorator';
 import { SkipSubscription } from '../tenancy/skip-subscription.decorator';
 import { requireTenantId } from '../tenancy/tenant-context';
 import { TenantBillingService } from './billing.service';
+import { IsString, MaxLength, MinLength } from 'class-validator';
 import { SubmitProofDto } from './dto/submit-proof.dto';
+
+class ApplyCouponDto {
+  @IsString()
+  @MinLength(1)
+  @MaxLength(30)
+  code!: string;
+}
 
 /**
  * Tenant-facing billing. The whole controller skips the subscription guard
@@ -40,6 +48,15 @@ export class TenantBillingController {
   @Roles('superadmin', 'admin', 'employee')
   invoice(@Param('id', ParseUUIDPipe) id: string) {
     return this.billing.invoice(requireTenantId(), id);
+  }
+
+  @Post('invoices/:id/coupon')
+  @Roles('superadmin', 'admin')
+  applyCoupon(
+    @Param('id', ParseUUIDPipe) id: string,
+    @Body() dto: ApplyCouponDto,
+  ) {
+    return this.billing.applyCoupon(requireTenantId(), id, dto.code.trim());
   }
 
   @Post('invoices/:id/proofs')

@@ -1128,4 +1128,108 @@ describe('BillingService', () => {
       );
     });
   });
+
+  describe('zero-total activation', () => {
+    function mockSubscription(prisma: any) {
+      prisma.tenant.findUnique.mockResolvedValue({
+        id: TENANT_ID,
+        name: 'Acme',
+        slug: 'acme',
+        status: 'PAST_DUE',
+      });
+      prisma.subscription.findUnique.mockResolvedValue({
+        id: 'sub-1',
+        currentPeriodEnd: new Date('2026-11-16T00:00:00.000Z'),
+        planVersion: {
+          interval: 'MONTHLY',
+          intervalDays: null,
+          features: ['a'],
+          limits: {},
+        },
+      });
+    }
+
+    it('a zero-total invoice created PAID extends and reactivates', async () => {
+      const { service, prisma, invoices, audit, refresh } = makeService();
+      mockSubscription(prisma);
+      const periodEnd = new Date('2026-12-16T00:00:00.000Z');
+      invoices.createInvoice.mockResolvedValue({
+        id: INVOICE_ID,
+        number: 'INV-2612-0001',
+        status: 'PAID',
+        kind: 'SUBSCRIPTION',
+        total: 0,
+        subscriptionId: 'sub-1',
+        periodStart: new Date('2026-11-16T00:00:00.000Z'),
+        periodEnd,
+      });
+      const invoice = await service.createInvoice(
+        {
+          tenantId: TENANT_ID,
+          subscriptionId: 'sub-1',
+          lines: [{ description: 'Advanced', unitPrice: 9999 }],
+          discount: 9999,
+        } as any,
+        'admin-1',
+      );
+      expect(invoice.status).toBe('PAID');
+      expect(prisma.subscription.update).toHaveBeenCalledWith({
+        where: { id: 'sub-1' },
+        data: expect.objectContaining({ status: 'ACTIVE', currentPeriodEnd: periodEnd }),
+      });
+      expect(prisma.tenant.update).toHaveBeenCalledWith({
+        where: { id: TENANT_ID },
+        data: expect.objectContaining({ status: 'ACTIVE' }),
+      });
+      expect(audit.record).toHaveBeenCalledWith(
+        expect.objectContaining({
+          action: 'billing.invoice.create',
+          after: expect.objectContaining({ zeroTotalActivated: true }),
+        }),
+      );
+      expect(refresh.pushRefresh).toHaveBeenCalledWith('acme');
+    });
+
+    it('a credit note fully covering an invoice extends and reactivates', async () => {
+      const { service, prisma, audit } = makeService();
+      mockSubscription(prisma);
+      const periodEnd = new Date('2026-12-16T00:00:00.000Z');
+      prisma.invoice.findUnique.mockResolvedValue({
+        id: INVOICE_ID,
+        tenantId: TENANT_ID,
+        number: 'INV-2612-0002',
+        status: 'OPEN',
+        kind: 'SUBSCRIPTION',
+        subscriptionId: 'sub-1',
+        periodStart: new Date('2026-11-16T00:00:00.000Z'),
+        periodEnd,
+      });
+      prisma.creditNote.create.mockResolvedValue({
+        id: 'note-1',
+        tenantId: TENANT_ID,
+        amount: 1500,
+        tenant: { id: TENANT_ID, name: 'Acme', slug: 'acme' },
+        appliedInvoice: { id: INVOICE_ID, number: 'INV-2612-0002' },
+      });
+      await service.createCreditNote(
+        {
+          tenantId: TENANT_ID,
+          amount: 1500,
+          reason: 'Full cover',
+          appliedInvoiceId: INVOICE_ID,
+        },
+        'admin-1',
+      );
+      expect(prisma.subscription.update).toHaveBeenCalledWith({
+        where: { id: 'sub-1' },
+        data: expect.objectContaining({ status: 'ACTIVE', currentPeriodEnd: periodEnd }),
+      });
+      expect(audit.record).toHaveBeenCalledWith(
+        expect.objectContaining({
+          action: 'billing.credit_note.create',
+          after: expect.objectContaining({ zeroTotalActivated: true }),
+        }),
+      );
+    });
+  });
 });

@@ -4,7 +4,9 @@ import {
   Injectable,
   Logger,
   NotFoundException,
+  Optional,
 } from '@nestjs/common';
+import { OffersService } from '../billing/offers.service';
 import * as bcrypt from 'bcryptjs';
 import { addInterval, wholeDaysBetween } from '../billing/billing-dates';
 import { InvoiceService } from '../billing/invoice.service';
@@ -54,6 +56,10 @@ export class TenantsService {
     private readonly pricing: PricingService,
     private readonly emailBalance: EmailBalanceService,
     private readonly smsBalance: SmsBalanceService,
+    // @Optional: older specs construct without offers; a couponCode
+    // then fails closed instead of being silently ignored.
+    // BillingModule (already imported by TenantsModule) provides it.
+    @Optional() private readonly offers?: OffersService,
   ) {}
 
   async list(query: {
@@ -673,6 +679,13 @@ export class TenantsService {
     const now = new Date();
     const effectiveAt = dto.effectiveAt ?? 'immediate';
 
+    if (effectiveAt === 'next_period' && dto.couponCode) {
+      // The deferred renewal has nowhere to carry the coupon; apply
+      // immediately so the discount lands on the plan invoice.
+      throw new BadRequestException(
+        'A coupon plan change must apply immediately, not next period',
+      );
+    }
     if (effectiveAt === 'next_period') {
       if (!subscription) {
         throw new BadRequestException(
@@ -951,18 +964,60 @@ export class TenantsService {
           }
         }
         if (lines.length > 0) {
+          // Plan-checkout coupon: re-validate at redemption time
+          // (it may have expired since filing), discount at invoice
+          // creation so open credit then applies to the remainder,
+          // and record the redemption in this same transaction. A
+          // 100% coupon yields a zero-total invoice that settles
+          // PAID at creation — the switch above already activated
+          // the new period, no payment proof is needed.
+          let couponDiscount = 0;
+          let couponId: string | null = null;
+          if (dto.couponCode) {
+            if (!this.offers) {
+              throw new BadRequestException(
+                'Coupons are not available right now',
+              );
+            }
+            // Filed at checkout and validated then — honour it even
+            // if it expired while the request waited for approval.
+            const coupon = await this.offers.validateCoupon(
+              dto.couponCode,
+              id,
+              planVersion.planId,
+              { allowExpired: true },
+            );
+            couponId = coupon.id;
+            const subtotal = lines.reduce(
+              (sum, line) => sum + line.quantity * line.unitPrice,
+              0,
+            );
+            couponDiscount = this.offers.discountFor(coupon, subtotal);
+          }
           invoice = await this.invoices.createInvoice(
             {
               tenantId: id,
               subscriptionId: subscription.id,
               lines,
               kind: 'SUBSCRIPTION',
+              discount: couponDiscount || undefined,
+              metadata: dto.couponCode
+                ? { couponCode: dto.couponCode.trim().toUpperCase() }
+                : undefined,
               periodStart,
               periodEnd,
             },
             actorId,
             tx,
           );
+          if (couponId && this.offers) {
+            await this.offers.recordRedemption(
+              tx,
+              couponId,
+              id,
+              invoice.id,
+            );
+          }
         }
       }
     }

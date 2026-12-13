@@ -239,6 +239,15 @@ const PHRASES: Record<string, string> = {
   Notes: 'নোট',
   Note: 'নোট',
   'Note (optional)': 'নোট (না দিলেও চলবে)',
+  'Coupon code (optional)': 'কুপন কোড (না দিলেও চলবে)',
+  'Coupon code': 'কুপন কোড',
+  'Enter coupon code': 'কুপন কোড দিন',
+  'Apply coupon': 'কুপন প্রয়োগ করুন',
+  'Applying…': 'প্রয়োগ হচ্ছে…',
+  'The discount is applied to your plan invoice. A 100% coupon activates the plan with no payment needed.':
+    'ডিসকাউন্ট আপনার প্ল্যান ইনভয়েসে যোগ হবে। ১০০% কুপন হলে পেমেন্ট ছাড়াই প্ল্যান চালু হয়ে যাবে।',
+  'Have a coupon? Apply it to this invoice — a 100% coupon pays the invoice in full and activates your plan.':
+    'কুপন আছে? এই ইনভয়েসে প্রয়োগ করুন — ১০০% কুপন হলে ইনভয়েস পুরো পরিশোধ হয়ে প্ল্যান চালু হয়ে যাবে।',
   'Notes (optional)': 'নোট (না দিলেও চলবে)',
   Optional: 'না দিলেও চলবে',
   Unassigned: 'অ্যাসাইন করা হয়নি',

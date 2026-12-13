@@ -150,6 +150,10 @@ export interface PlanChangeRequestView {
   /** Add-on ids the tenant chose to KEEP (trial conversion review).
    * null = no add-on choice was made; [] = keep none. */
   requestedAddOnIds: string[] | null
+  /** Coupon code entered at plan checkout (null = none). */
+  couponCode?: string | null
+  /** Discount the coupon gives, computed by the server at filing. */
+  couponDiscount?: number | null
   requestedBy: string | null
   createdAt: string
   decidedAt: string | null
@@ -229,6 +233,9 @@ export function createPlanChangeRequest(input: {
   /** Add-on ids to KEEP — the trial conversion choice. Omit when the
    * tenant made no add-on choice (leaves add-ons untouched). */
   addOnIds?: string[]
+  /** Coupon code from plan checkout — validated server-side
+   * against the target plan; 100% = no payment proof needed. */
+  couponCode?: string
 }): Promise<PlanChangeRequestView> {
   return apiClient
     .post('/subscription/plan-change-requests', input)
@@ -265,4 +272,30 @@ export function earliestOpenInvoice(
   return open.sort(
     (a, b) => new Date(a.dueAt).getTime() - new Date(b.dueAt).getTime(),
   )[0]
+}
+
+export interface ApplyCouponResult {
+  discount: number
+  invoiceStatus: string
+  activated: boolean
+  invoice: {
+    id: string
+    number: string
+    subtotal: number
+    discount: number
+    tax: number
+    total: number
+    status: string
+  }
+}
+
+/** Redeem a coupon against an OPEN billing invoice. A coupon that
+ * zeroes the invoice settles it PAID and activates the plan. */
+export function applyInvoiceCoupon(
+  invoiceId: string,
+  code: string,
+): Promise<ApplyCouponResult> {
+  return apiClient
+    .post(`/billing/invoices/${invoiceId}/coupon`, { code })
+    .then((r) => r.data as ApplyCouponResult)
 }

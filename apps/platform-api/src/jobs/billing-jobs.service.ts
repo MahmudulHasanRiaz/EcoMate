@@ -4,6 +4,7 @@ import { PlatformMailService } from '../common/platform-mail.service';
 import { TRIAL_PLAN_SLUG } from '../provisioning/provisioning.service';
 import { addInterval } from '../billing/billing-dates';
 import { InvoiceService } from '../billing/invoice.service';
+import { OffersService } from '../billing/offers.service';
 import { QuotesService } from '../billing/quotes.service';
 import { EmailBalanceService } from '../email-balance/email-balance.service';
 import { SmsBalanceService } from '../sms-balance/sms-balance.service';
@@ -132,6 +133,10 @@ export class BillingJobsService implements OnModuleInit, OnModuleDestroy {
     // @Optional: older specs construct this service without retention;
     // the media-retention job then reports itself as unavailable.
     @Optional() private readonly retention?: RetentionService,
+    // @Optional: older specs construct without offers; a filed
+    // plan-checkout coupon then simply does not discount the
+    // trial-end invoice (BillingModule provides it in the app).
+    @Optional() private readonly offers?: OffersService,
   ) {}
 
   onModuleInit() {
@@ -471,7 +476,7 @@ export class BillingJobsService implements OnModuleInit, OnModuleDestroy {
       take: BILLING_JOB_BATCH_SIZE,
       include: {
         tenant: { select: { id: true, name: true, ownerEmail: true, status: true } },
-        planVersion: { include: { plan: { select: { name: true, slug: true } } } },
+        planVersion: { include: { plan: { select: { id: true, name: true, slug: true } } } },
       },
     });
     this.warnIfCapped('trial-expiry', 'expired trials', expired);
@@ -597,16 +602,86 @@ export class BillingJobsService implements OnModuleInit, OnModuleDestroy {
           periodEnd: Date | null;
         } | null = existingTrialInvoice;
         if (!trialInvoice) {
+          // Plan-checkout coupon filed with the conversion request:
+          // the trial switch created no invoice, so redeem it here
+          // on the conversion invoice. A 100% coupon makes this a
+          // zero-total PAID invoice and the PAID branch below
+          // activates the subscription — no proof needed. Honoured
+          // even if it expired while the trial ran (validated at
+          // filing); a coupon that no longer validates at all is
+          // logged and the invoice bills normally rather than
+          // stranding the tenant.
+          let couponDiscount = 0;
+          let couponToRedeem: { id: string; code: string } | null = null;
+          if (this.offers) {
+            const filed = await this.prisma.planChangeRequest.findFirst({
+              where: {
+                tenantId: subscription.tenantId,
+                status: 'APPLIED',
+                couponCode: { not: null },
+              },
+              orderBy: { createdAt: 'desc' },
+              select: { couponCode: true },
+            });
+            if (filed?.couponCode) {
+              try {
+                const coupon = await this.offers.validateCoupon(
+                  filed.couponCode,
+                  subscription.tenantId,
+                  subscription.planVersion.plan.id,
+                  { allowExpired: true },
+                );
+                const subtotal = computed.lines.reduce(
+                  (sum, line) => sum + line.quantity * line.unitPrice,
+                  0,
+                );
+                couponDiscount = this.offers.discountFor(coupon, subtotal);
+                couponToRedeem = { id: coupon.id, code: coupon.code };
+              } catch (error) {
+                this.logger.warn(
+                  `Filed coupon ${filed.couponCode} for tenant ${subscription.tenantId} no longer validates: ${error instanceof Error ? error.message : String(error)}`,
+                );
+              }
+            }
+          }
           const created = await this.createRenewalInvoice({
             tenant: subscription.tenant,
             subscriptionId: subscription.id,
             lines: computed.lines,
             kind: 'SUBSCRIPTION',
-            metadata: computed.trace as unknown as Record<string, unknown>,
+            discount: couponDiscount || undefined,
+            metadata: {
+              ...(computed.trace as unknown as Record<string, unknown>),
+              ...(couponToRedeem
+                ? { couponCode: couponToRedeem.code }
+                : {}),
+            },
             periodStart,
             periodEnd,
             dueAt: graceEndsAt,
           });
+          if (couponToRedeem && this.offers) {
+            await this.prisma.$transaction(async (tx) => {
+              await this.offers!.recordRedemption(
+                tx,
+                couponToRedeem!.id,
+                subscription.tenantId,
+                created.id,
+              );
+            });
+            await this.audit.record({
+              tenantId: subscription.tenantId,
+              action: 'billing.offer.redeemed',
+              entity: 'Coupon',
+              entityId: couponToRedeem.id,
+              after: {
+                code: couponToRedeem.code,
+                invoiceId: created.id,
+                discount: couponDiscount,
+                invoiceStatus: (created as { status?: string }).status,
+              },
+            });
+          }
           counts.invoicesCreated += 1;
           trialInvoice = {
             id: created.id,

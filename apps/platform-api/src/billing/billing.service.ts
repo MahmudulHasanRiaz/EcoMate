@@ -270,37 +270,30 @@ export class BillingService {
 
       const settled = await this.invoiceService.settleInvoice(tx, proof.invoiceId, now);
 
-      // One-time purchase effect (pricing engine §6 step 4): when the
-      // invoice is now PAID and it backs a PENDING/PAID purchase, apply
-      // the effect (limit increase / rate tier / feature unlock) inside
-      // this same transaction. A partial payment settles nothing and the
-      // purchase stays PENDING until a later proof completes payment.
-      let purchaseApplied: { id: string; type: string } | null = null;
-      if (settled.status === 'PAID') {
-        purchaseApplied = await this.applyOneTimePurchaseEffect(
-          tx,
-          proof.invoiceId,
-          now,
-        );
-      }
-      // SMTP-TOPUP-HOOK: credit a paid email top-up (no-op unless the
-      // invoice is PAID and has a PENDING EmailTopUp; partial payments
-      // credit nothing). Runs inside this same transaction so a paid
-      // top-up invoice and its email lot are atomic.
-      await this.emailBalance.creditTopUp(tx, {
-        id: proof.invoiceId,
-        status: settled.status,
-        number: proof.invoice.number,
-      });
-
-      // SMS-TOPUP-HOOK: credit a paid SMS top-up (no-op unless the
-      // invoice is PAID and has a PENDING SmsTopUp). Same transaction,
-      // same atomicity as the email hook above.
-      await this.smsBalance.creditTopUp(tx, {
-        id: proof.invoiceId,
-        status: settled.status,
-        number: proof.invoice.number,
-      });
+      // Paid-invoice effects (purchase, top-ups, subscription
+      // extension, reactivation) live in ONE place so a zero-total /
+      // credit-covered / coupon-paid invoice activates exactly like a
+      // proof-paid one. transitioned=false when the invoice was
+      // already PAID before this proof — approving another proof
+      // against it must not extend the subscription a second time.
+      const effects =
+        settled.status === 'PAID'
+          ? await this.applyPaidInvoiceEffects(
+              tx,
+              {
+                id: proof.invoiceId,
+                number: proof.invoice.number,
+                kind: proof.invoice.kind,
+                subscriptionId: proof.invoice.subscriptionId,
+                periodStart: proof.invoice.periodStart,
+                periodEnd: proof.invoice.periodEnd,
+              },
+              proof.tenant,
+              now,
+              !invoiceWasPaid,
+            )
+          : { purchaseApplied: null, extended: null, reactivated: false };
+      const { purchaseApplied, extended, reactivated } = effects;
 
       // Overpayment: only THIS proof's excess over the due amount (see
       // the cap above) becomes open credit — never the cumulative excess,
@@ -318,103 +311,6 @@ export class BillingService {
         });
       }
 
-      // Full payment: extend the subscription and reactivate the tenant.
-      // The extension gate is "subscription-linked renewal invoice":
-      // ONE_TIME (one-time purchase) and TOPUP (SMTP email top-up)
-      // invoices never extend, even though they carry a subscriptionId
-      // (pricing §6 step 5). MANUAL invoices keep the Phase 7 behaviour.
-      const extendsSubscription =
-        settled.status === 'PAID' &&
-        // Only the approval that TRANSITIONS the invoice to PAID extends
-        // the subscription. Approving another pending proof against an
-        // already-PAID (e.g. METERED) invoice must not extend it again.
-        !invoiceWasPaid &&
-        proof.invoice.subscriptionId &&
-        proof.invoice.kind !== 'ONE_TIME' &&
-        proof.invoice.kind !== 'TOPUP';
-      let extended: {
-        currentPeriodStart: Date;
-        currentPeriodEnd: Date;
-      } | null = null;
-      if (extendsSubscription && proof.invoice.subscriptionId) {
-        const subscription = await tx.subscription.findUnique({
-          where: { id: proof.invoice.subscriptionId },
-          include: { planVersion: true },
-        });
-        if (subscription) {
-          // METERED invoices are post-paid: the invoice covers the period
-          // just ended, so payment opens the NEXT period (from the
-          // invoice's period end, never backwards). Fixed invoices carry
-          // the next period already.
-          let periodStart: Date;
-          let periodEnd: Date;
-          if (proof.invoice.kind === 'METERED') {
-            const anchor =
-              proof.invoice.periodEnd ?? subscription.currentPeriodEnd;
-            periodStart =
-              anchor > subscription.currentPeriodEnd
-                ? anchor
-                : subscription.currentPeriodEnd;
-            periodEnd = addInterval(
-              periodStart,
-              subscription.planVersion.interval,
-              subscription.planVersion.intervalDays,
-            );
-          } else {
-            periodStart =
-              proof.invoice.periodStart ??
-              (subscription.currentPeriodEnd > now
-                ? subscription.currentPeriodEnd
-                : now);
-            periodEnd =
-              proof.invoice.periodEnd ??
-              addInterval(
-                periodStart,
-                subscription.planVersion.interval,
-                subscription.planVersion.intervalDays,
-              );
-          }
-          await tx.subscription.update({
-            where: { id: subscription.id },
-            data: {
-              status: 'ACTIVE',
-              currentPeriodStart: periodStart,
-              currentPeriodEnd: periodEnd,
-              trialEndsAt: null,
-              cancelAtPeriodEnd: false,
-              canceledAt: null,
-              endedAt: null,
-              entitlementsSnapshot: {
-                features: subscription.planVersion.features,
-                limits: subscription.planVersion.limits,
-                changedAt: now.toISOString(),
-              } as any,
-            },
-          });
-          extended = { currentPeriodStart: periodStart, currentPeriodEnd: periodEnd };
-        }
-      }
-      // Reactivation only follows a subscription extension: paying a manual
-      // invoice (setup fee, no subscription) must not flip a TRIAL tenant
-      // to ACTIVE and strand the subscription in TRIAL.
-      let reactivated = false;
-      if (
-        settled.status === 'PAID' &&
-        extended &&
-        (proof.tenant.status === 'PAST_DUE' ||
-          proof.tenant.status === 'SUSPENDED' ||
-          proof.tenant.status === 'TRIAL')
-      ) {
-        await tx.tenant.update({
-          where: { id: proof.tenantId },
-          data: {
-            status: 'ACTIVE',
-            graceEndsAt: null,
-            suspendedAt: null,
-          },
-        });
-        reactivated = true;
-      }
       return {
         payment,
         settled,
@@ -479,6 +375,144 @@ export class BillingService {
       currentPeriodEnd: result.extended?.currentPeriodEnd ?? null,
       purchaseApplied: result.purchaseApplied,
     };
+  }
+
+  /**
+   * Every effect of an invoice becoming PAID, in the caller's
+   * transaction: one-time purchase effect, email/SMS top-up credit,
+   * subscription extension and tenant reactivation. Shared by
+   * approveProof (proof payment), coupon redemption and credit-note
+   * settlement (zero-total / fully credit-covered invoices — no proof
+   * will ever arrive for those, so without this the tenant would pay
+   * nothing and also get nothing), and operator invoice creation.
+   *
+   * `transitioned` must be true only when THIS call moved the invoice
+   * to PAID (or created it PAID): the extension runs once per
+   * transition, so re-approving a proof against an already-PAID
+   * invoice never extends twice. The purchase/top-up hooks carry
+   * their own status claims and stay idempotent either way.
+   * ONE_TIME and TOPUP invoices never extend the subscription.
+   */
+  async applyPaidInvoiceEffects(
+    tx: any,
+    invoice: {
+      id: string;
+      number: string;
+      kind: string;
+      subscriptionId: string | null;
+      periodStart: Date | null;
+      periodEnd: Date | null;
+    },
+    tenant: { id: string; slug: string; status: string },
+    now: Date,
+    transitioned: boolean,
+  ): Promise<{
+    purchaseApplied: { id: string; type: string } | null;
+    extended: { currentPeriodStart: Date; currentPeriodEnd: Date } | null;
+    reactivated: boolean;
+  }> {
+    const purchaseApplied = await this.applyOneTimePurchaseEffect(
+      tx,
+      invoice.id,
+      now,
+    );
+    // Top-up hooks: credit a paid email/SMS top-up (no-op unless the
+    // invoice backs a PENDING top-up). Same transaction, same
+    // atomicity as the purchase effect above.
+    await this.emailBalance.creditTopUp(tx, {
+      id: invoice.id,
+      status: 'PAID',
+      number: invoice.number,
+    });
+    await this.smsBalance.creditTopUp(tx, {
+      id: invoice.id,
+      status: 'PAID',
+      number: invoice.number,
+    });
+
+    let extended: {
+      currentPeriodStart: Date;
+      currentPeriodEnd: Date;
+    } | null = null;
+    if (
+      transitioned &&
+      invoice.subscriptionId &&
+      invoice.kind !== 'ONE_TIME' &&
+      invoice.kind !== 'TOPUP'
+    ) {
+      const subscription = await tx.subscription.findUnique({
+        where: { id: invoice.subscriptionId },
+        include: { planVersion: true },
+      });
+      if (subscription) {
+        // METERED invoices are post-paid: the invoice covers the period
+        // just ended, so payment opens the NEXT period (from the
+        // invoice's period end, never backwards). Fixed invoices carry
+        // the next period already.
+        let periodStart: Date;
+        let periodEnd: Date;
+        if (invoice.kind === 'METERED') {
+          const anchor = invoice.periodEnd ?? subscription.currentPeriodEnd;
+          periodStart =
+            anchor > subscription.currentPeriodEnd
+              ? anchor
+              : subscription.currentPeriodEnd;
+          periodEnd = addInterval(
+            periodStart,
+            subscription.planVersion.interval,
+            subscription.planVersion.intervalDays,
+          );
+        } else {
+          periodStart =
+            invoice.periodStart ??
+            (subscription.currentPeriodEnd > now
+              ? subscription.currentPeriodEnd
+              : now);
+          periodEnd =
+            invoice.periodEnd ??
+            addInterval(
+              periodStart,
+              subscription.planVersion.interval,
+              subscription.planVersion.intervalDays,
+            );
+        }
+        await tx.subscription.update({
+          where: { id: subscription.id },
+          data: {
+            status: 'ACTIVE',
+            currentPeriodStart: periodStart,
+            currentPeriodEnd: periodEnd,
+            trialEndsAt: null,
+            cancelAtPeriodEnd: false,
+            canceledAt: null,
+            endedAt: null,
+            entitlementsSnapshot: {
+              features: subscription.planVersion.features,
+              limits: subscription.planVersion.limits,
+              changedAt: now.toISOString(),
+            } as any,
+          },
+        });
+        extended = { currentPeriodStart: periodStart, currentPeriodEnd: periodEnd };
+      }
+    }
+    // Reactivation only follows a subscription extension: paying a
+    // manual invoice (setup fee, no subscription) must not flip a
+    // TRIAL tenant to ACTIVE and strand the subscription in TRIAL.
+    let reactivated = false;
+    if (
+      extended &&
+      (tenant.status === 'PAST_DUE' ||
+        tenant.status === 'SUSPENDED' ||
+        tenant.status === 'TRIAL')
+    ) {
+      await tx.tenant.update({
+        where: { id: tenant.id },
+        data: { status: 'ACTIVE', graceEndsAt: null, suspendedAt: null },
+      });
+      reactivated = true;
+    }
+    return { purchaseApplied, extended, reactivated };
   }
 
   /**
@@ -834,20 +868,82 @@ export class BillingService {
   }
 
   async createInvoice(dto: CreateInvoiceDto, actorId?: string) {
-    return this.invoiceService.createInvoice(
-      {
-        tenantId: dto.tenantId,
-        subscriptionId: dto.subscriptionId,
-        lines: dto.lines,
-        discount: dto.discount,
-        taxRatePercent: dto.taxRatePercent,
-        dueAt: dto.dueAt ? new Date(dto.dueAt) : undefined,
-        periodStart: dto.periodStart ? new Date(dto.periodStart) : undefined,
-        periodEnd: dto.periodEnd ? new Date(dto.periodEnd) : undefined,
-        notes: dto.notes,
+    // One transaction: invoice creation (open credit auto-applies and
+    // a zero-total / fully credit-covered invoice settles PAID at
+    // creation) plus the paid-invoice effects, so such an invoice
+    // extends/reactivates exactly like a proof-paid one instead of
+    // stranding the tenant paid-but-not-activated. The audit row is
+    // written after commit (InvoiceService skips its own audit when a
+    // caller transaction is supplied).
+    const tenant = await this.prisma.tenant.findUnique({
+      where: { id: dto.tenantId },
+      select: { id: true, slug: true, status: true },
+    });
+    if (!tenant) throw new NotFoundException('Tenant not found');
+    const now = new Date();
+    const { invoice, effects } = await this.prisma.$transaction(
+      async (tx) => {
+        const invoice: any = await this.invoiceService.createInvoice(
+          {
+            tenantId: dto.tenantId,
+            subscriptionId: dto.subscriptionId,
+            lines: dto.lines,
+            discount: dto.discount,
+            taxRatePercent: dto.taxRatePercent,
+            dueAt: dto.dueAt ? new Date(dto.dueAt) : undefined,
+            periodStart: dto.periodStart
+              ? new Date(dto.periodStart)
+              : undefined,
+            periodEnd: dto.periodEnd ? new Date(dto.periodEnd) : undefined,
+            notes: dto.notes,
+          },
+          actorId,
+          tx as never,
+        );
+        const effects =
+          invoice.status === 'PAID'
+            ? await this.applyPaidInvoiceEffects(
+                tx,
+                {
+                  id: invoice.id,
+                  number: invoice.number,
+                  kind: invoice.kind,
+                  subscriptionId: invoice.subscriptionId ?? null,
+                  periodStart: invoice.periodStart ?? null,
+                  periodEnd: invoice.periodEnd ?? null,
+                },
+                tenant,
+                now,
+                true,
+              )
+            : null;
+        return { invoice, effects };
       },
-      actorId,
     );
+    await this.audit.record({
+      actorId,
+      tenantId: tenant.id,
+      action: 'billing.invoice.create',
+      entity: 'Invoice',
+      entityId: invoice.id,
+      after: {
+        number: invoice.number,
+        total: invoice.total,
+        status: invoice.status,
+        kind: invoice.kind,
+        zeroTotalActivated: !!effects?.extended,
+        reactivated: effects?.reactivated ?? false,
+      },
+    });
+    if (invoice.status === 'PAID') {
+      const pushed = await this.refresh.pushRefresh(tenant.slug);
+      if (!pushed.ok) {
+        this.logger.warn(
+          `Entitlement refresh push failed for ${tenant.slug}: ${pushed.error}`,
+        );
+      }
+    }
+    return invoice;
   }
 
   async invoicePdf(id: string) {
@@ -1164,14 +1260,23 @@ export class BillingService {
   async createCreditNote(dto: CreateCreditNoteDto, actorId?: string) {
     const tenant = await this.prisma.tenant.findUnique({
       where: { id: dto.tenantId },
-      select: { id: true, name: true },
+      select: { id: true, name: true, slug: true, status: true },
     });
     if (!tenant) throw new NotFoundException('Tenant not found');
 
     if (dto.appliedInvoiceId) {
       const invoice = await this.prisma.invoice.findUnique({
         where: { id: dto.appliedInvoiceId },
-        select: { id: true, tenantId: true },
+        select: {
+          id: true,
+          tenantId: true,
+          number: true,
+          status: true,
+          kind: true,
+          subscriptionId: true,
+          periodStart: true,
+          periodEnd: true,
+        },
       });
       if (!invoice) throw new NotFoundException('Invoice not found');
       if (invoice.tenantId !== dto.tenantId) {
@@ -1182,6 +1287,23 @@ export class BillingService {
     }
 
     let purchaseApplied: { id: string; type: string } | null = null;
+    let creditEffects: Awaited<
+      ReturnType<BillingService['applyPaidInvoiceEffects']>
+    > | null = null;
+    const appliedInvoice = dto.appliedInvoiceId
+      ? await this.prisma.invoice.findUnique({
+          where: { id: dto.appliedInvoiceId },
+          select: {
+            id: true,
+            number: true,
+            status: true,
+            kind: true,
+            subscriptionId: true,
+            periodStart: true,
+            periodEnd: true,
+          },
+        })
+      : null;
     const note = await this.prisma.$transaction(async (tx) => {
       const created = await tx.creditNote.create({
         data: {
@@ -1196,25 +1318,28 @@ export class BillingService {
           appliedInvoice: { select: { id: true, number: true } },
         },
       });
-      // A credit note applied to an invoice reduces what the tenant owes:
-      // settle the invoice so a fully-covered invoice becomes PAID. A
-      // credit-paid invoice does NOT extend the subscription — only a real
-      // payment does (see approveProof). A one-time purchase backed by
-      // that invoice DOES apply its effect immediately, though: the
-      // invoice is PAID and no proof will ever arrive for it. The
-      // status-guard claim makes this idempotent.
-      if (dto.appliedInvoiceId) {
+      // A credit note applied to an invoice reduces what the tenant
+      // owes: settle the invoice so a fully-covered invoice becomes
+      // PAID, and run the full paid-invoice effects in this same
+      // transaction (zero-total rule: a credit-covered subscription
+      // invoice extends/reactivates like a proof-paid one — no proof
+      // will ever arrive for it). transitioned only when the invoice
+      // was OPEN before this note, so the extension cannot run twice.
+      if (dto.appliedInvoiceId && appliedInvoice) {
         const settled = await this.invoiceService.settleInvoice(
           tx,
           dto.appliedInvoiceId,
           new Date(),
         );
         if (settled.status === 'PAID') {
-          purchaseApplied = await this.applyOneTimePurchaseEffect(
+          creditEffects = await this.applyPaidInvoiceEffects(
             tx,
-            dto.appliedInvoiceId,
+            appliedInvoice,
+            tenant,
             new Date(),
+            appliedInvoice.status === 'OPEN',
           );
+          purchaseApplied = creditEffects.purchaseApplied;
         }
       }
       return created;
@@ -1230,9 +1355,11 @@ export class BillingService {
         amount: String(dto.amount),
         appliedInvoiceId: dto.appliedInvoiceId ?? null,
         purchaseApplied,
+        zeroTotalActivated: !!creditEffects?.extended,
+        reactivated: creditEffects?.reactivated ?? false,
       },
     });
-    if (purchaseApplied) {
+    if (purchaseApplied || creditEffects?.extended) {
       const pushed = await this.refresh.pushRefresh(note.tenant.slug);
       if (!pushed.ok) {
         this.logger.warn(

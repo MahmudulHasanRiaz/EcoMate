@@ -20,6 +20,7 @@ import {
   DialogHeader,
   DialogTitle,
 } from '@/components/ui/dialog'
+import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
 import { Skeleton } from '@/components/ui/skeleton'
 import { Textarea } from '@/components/ui/textarea'
@@ -72,6 +73,7 @@ export function PlansTab({ canManage }: PlansTabProps) {
   const queryClient = useQueryClient()
   const [requestTarget, setRequestTarget] = useState<PublicPlan | null>(null)
   const [note, setNote] = useState('')
+  const [couponCode, setCouponCode] = useState('')
   /** The tenant's add-on choice in the dialog. null = not touched yet,
    * which means keep-all (the default). */
   const [selectedAddOnIds, setSelectedAddOnIds] = useState<string[] | null>(
@@ -143,6 +145,7 @@ export function PlansTab({ canManage }: PlansTabProps) {
   function closeRequestDialog() {
     setRequestTarget(null)
     setNote('')
+    setCouponCode('')
     setSelectedAddOnIds(null)
   }
 
@@ -155,10 +158,15 @@ export function PlansTab({ canManage }: PlansTabProps) {
         // otherwise the request carries no add-on choice (null) and
         // the operator flow leaves add-ons untouched.
         ...(hasReview ? { addOnIds: effectiveSelectedIds } : {}),
+        ...(couponCode.trim()
+          ? { couponCode: couponCode.trim().toUpperCase() }
+          : {}),
       }),
     onSuccess: (created: PlanChangeRequestView) => {
       toast.success(
-        `Upgrade requested — ${created.targetPlanName}. We will review it shortly.`,
+        created.couponCode && created.couponDiscount
+          ? `Upgrade requested — ${created.targetPlanName}. Coupon ${created.couponCode} applied: ${money(created.couponDiscount, 'BDT')} discount.`
+          : `Upgrade requested — ${created.targetPlanName}. We will review it shortly.`,
       )
       closeRequestDialog()
       queryClient.invalidateQueries({
@@ -361,6 +369,11 @@ export function PlansTab({ canManage }: PlansTabProps) {
                       : `Keeping ${request.requestedAddOnIds.length} add-on${request.requestedAddOnIds.length === 1 ? '' : 's'}`}
                   </span>
                 ) : null}
+                {request.couponCode ? (
+                  <span className='text-xs text-muted-foreground'>
+                    Coupon: {request.couponCode}
+                  </span>
+                ) : null}
                 {request.note ? (
                   <span className='w-full text-xs text-muted-foreground'>
                     Note: {request.note}
@@ -478,6 +491,20 @@ export function PlansTab({ canManage }: PlansTabProps) {
             </div>
           ) : null}
 
+          <div className='space-y-2'>
+            <Label htmlFor='plan-change-coupon'>Coupon code (optional)</Label>
+            <Input
+              id='plan-change-coupon'
+              value={couponCode}
+              onChange={(event) => setCouponCode(event.target.value)}
+              placeholder='Enter coupon code'
+              autoComplete='off'
+            />
+            <p className='text-xs text-muted-foreground'>
+              The discount is applied to your plan invoice. A 100% coupon
+              activates the plan with no payment needed.
+            </p>
+          </div>
           <div className='space-y-2'>
             <Label htmlFor='plan-change-note'>Note (optional)</Label>
             <Textarea

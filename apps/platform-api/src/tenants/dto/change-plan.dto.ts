@@ -1,4 +1,11 @@
-import { IsArray, IsIn, IsOptional, IsUUID } from 'class-validator';
+import {
+  IsArray,
+  IsIn,
+  IsOptional,
+  IsString,
+  IsUUID,
+  MaxLength,
+} from 'class-validator';
 
 export class ChangePlanDto {
   @IsUUID()
@@ -29,4 +36,17 @@ export class ChangePlanDto {
   @IsArray()
   @IsUUID('all', { each: true })
   keepAddOnIds?: string[];
+
+  /**
+   * Coupon code from plan checkout (plan-change request). Redeemed
+   * on the plan invoice inside the change transaction: discount at
+   * invoice creation, so a 100% coupon produces a zero-total PAID
+   * invoice and the switch activates with no payment proof. Trial
+   * switches create no invoice and do NOT redeem — the trial-end
+   * job redeems on the conversion invoice. Immediate only.
+   */
+  @IsOptional()
+  @IsString()
+  @MaxLength(30)
+  couponCode?: string;
 }

@@ -12,6 +12,12 @@ function makeService() {
       discount: 0,
       total: 2000,
       subscription: { planVersion: { planId: 'plan-growth' } },
+      tenant: { id: 'tenant-1', slug: 'acme', status: 'PAST_DUE' },
+      number: 'INV-1',
+      kind: 'SUBSCRIPTION',
+      subscriptionId: 'sub-1',
+      periodStart: null,
+      periodEnd: null,
     },
   };
   const prisma: any = {
@@ -58,6 +64,19 @@ function makeService() {
       invoice.total = Number(invoice.subtotal) - discount;
       return invoice;
     }),
+    settleInvoice: jest.fn(async (_tx: any, invoiceId: string) => {
+      const invoice = invoices[invoiceId];
+      const status = Number(invoice.total) <= 0 ? 'PAID' : 'OPEN';
+      invoice.status = status;
+      return { status, total: Number(invoice.total), remaining: Math.max(0, Number(invoice.total)) };
+    }),
+  };
+  const billing: any = {
+    applyPaidInvoiceEffects: jest.fn(async () => ({
+      purchaseApplied: null,
+      extended: { currentPeriodStart: new Date(), currentPeriodEnd: new Date() },
+      reactivated: true,
+    })),
   };
   return {
     prisma,
@@ -65,7 +84,8 @@ function makeService() {
     invoiceService,
     coupons,
     redemptions,
-    service: new OffersService(prisma, audit, invoiceService),
+    billing,
+    service: new OffersService(prisma, audit, invoiceService, billing),
   };
 }
 
@@ -181,5 +201,54 @@ describe('OffersService (F3)', () => {
     await expect(service.applyToInvoice('inv-1', 'PLANONLY')).rejects.toThrow(
       'not active',
     );
+  });
+
+  it('a 100% coupon settles the invoice PAID and activates (zero-total)', async () => {
+    const { service, billing, audit } = makeService();
+    await service.createOffer({ kind: 'coupon', code: 'FREE100', type: 'PERCENT', value: 100 });
+    const result = await service.applyToInvoice('inv-1', 'free100', undefined, 'tenant-1');
+    expect(result.discount).toBe(2000);
+    expect(result.invoiceStatus).toBe('PAID');
+    expect(result.activated).toBe(true);
+    expect(billing.applyPaidInvoiceEffects).toHaveBeenCalledWith(
+      expect.anything(),
+      expect.objectContaining({ id: 'inv-1', kind: 'SUBSCRIPTION' }),
+      expect.objectContaining({ id: 'tenant-1' }),
+      expect.any(Date),
+      true,
+    );
+    expect(audit.record).toHaveBeenCalledWith(
+      expect.objectContaining({
+        action: 'billing.offer.redeemed',
+        after: expect.objectContaining({ zeroTotalActivated: true }),
+      }),
+    );
+  });
+
+  it('tenant-scoped redemption refuses another tenant invoice', async () => {
+    const { service } = makeService();
+    await service.createOffer({ kind: 'coupon', code: 'SAVE10', type: 'PERCENT', value: 10 });
+    await expect(
+      service.applyToInvoice('inv-1', 'SAVE10', undefined, 'other-tenant'),
+    ).rejects.toThrow('Invoice not found');
+  });
+
+  it('validateCoupon rejects expired codes but honours filed ones when asked', async () => {
+    const { service, coupons } = makeService();
+    await service.createOffer({
+      kind: 'promo',
+      code: 'OLD10',
+      type: 'PERCENT',
+      value: 10,
+      expiresAt: new Date(Date.now() + 86_400_000),
+    });
+    coupons[0].expiresAt = new Date(Date.now() - 1000);
+    await expect(service.validateCoupon('OLD10', 'tenant-1')).rejects.toThrow(
+      'has expired',
+    );
+    const honoured = await service.validateCoupon('OLD10', 'tenant-1', null, {
+      allowExpired: true,
+    });
+    expect(honoured.code).toBe('OLD10');
   });
 });

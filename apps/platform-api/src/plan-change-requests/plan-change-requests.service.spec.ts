@@ -66,15 +66,26 @@ function makeService() {
     invoice: { findFirst: jest.fn() },
   };
   const tenants = { changePlan: jest.fn().mockResolvedValue({}) };
+  const offers = {
+    validateCoupon: jest.fn(async (code: string) => ({
+      id: 'coupon-1',
+      code: code.trim().toUpperCase(),
+      type: 'PERCENT',
+      value: 100,
+    })),
+    discountFor: jest.fn((_coupon: any, subtotal: number) => subtotal),
+  };
   const audit = { record: jest.fn().mockResolvedValue(undefined) };
   return {
     prisma,
     tenants,
     audit,
+    offers,
     service: new PlanChangeRequestsService(
       prisma as any,
       tenants as any,
       audit as any,
+      offers as any,
     ),
   };
 }
@@ -1041,6 +1052,48 @@ describe('PlanChangeRequestsService', () => {
       await expect(
         service.approvePayment(REQUEST_ID, ACTOR_ID),
       ).rejects.toThrow('No payment is required');
+    });
+  });
+
+  describe('create with coupon', () => {
+    it('a 100% coupon approves payment at filing and stores the code', async () => {
+      const { service, prisma, offers } = makeService();
+      mockCreateHappyPath(prisma, 9999);
+      const result = await service.create(TENANT_ID, {
+        targetPlanId: PLAN_ID,
+        couponCode: 'free100',
+      });
+      expect(offers.validateCoupon).toHaveBeenCalledWith(
+        'free100',
+        TENANT_ID,
+        PLAN_ID,
+      );
+      expect(prisma.planChangeRequest.create).toHaveBeenCalledWith(
+        expect.objectContaining({
+          data: expect.objectContaining({
+            paymentStatus: 'APPROVED',
+            couponCode: 'FREE100',
+          }),
+        }),
+      );
+      expect(result.couponCode).toBe('FREE100');
+      expect(result.couponDiscount).toBe(9999);
+      expect(result.paymentStatus).toBe('APPROVED');
+    });
+
+    it('an invalid coupon rejects the request before filing', async () => {
+      const { service, prisma, offers } = makeService();
+      mockCreateHappyPath(prisma, 9999);
+      offers.validateCoupon.mockRejectedValue(
+        new BadRequestException('This coupon has expired'),
+      );
+      await expect(
+        service.create(TENANT_ID, {
+          targetPlanId: PLAN_ID,
+          couponCode: 'OLD',
+        }),
+      ).rejects.toThrow('has expired');
+      expect(prisma.planChangeRequest.create).not.toHaveBeenCalled();
     });
   });
 });

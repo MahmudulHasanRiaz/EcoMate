@@ -3,9 +3,11 @@ import {
   ConflictException,
   Injectable,
   NotFoundException,
+  Optional,
 } from '@nestjs/common';
 import { AuditService } from '../common/audit.service';
 import { PlatformPrismaService } from '../prisma/prisma.service';
+import { BillingService } from './billing.service';
 import { InvoiceService } from './invoice.service';
 
 /**
@@ -50,6 +52,11 @@ export class OffersService {
     private readonly prisma: PlatformPrismaService,
     private readonly audit: AuditService,
     private readonly invoices: InvoiceService,
+    // Optional so unit specs can construct without the full graph;
+    // BillingModule always provides it in the real app. Needed for
+    // the zero-total rule: a coupon that settles an invoice PAID must
+    // run the same activation effects as a payment.
+    @Optional() private readonly billing?: BillingService,
   ) {}
 
   async listOffers(activeOnly = false) {
@@ -132,13 +139,104 @@ export class OffersService {
   }
 
   /**
-   * Redeem an offer against an OPEN invoice: validates the code (active,
-   * unexpired, under the redemption cap, plan-scoped, not already
-   * redeemed by this tenant), applies the discount, and records the
-   * redemption — atomically, so a discount is never applied without
-   * its redemption row.
+   * Validate a coupon code for a tenant (and optionally a target
+   * plan) WITHOUT redeeming it: active, unexpired, under the
+   * redemption cap, plan-scoped, not already redeemed by this
+   * tenant. Used at plan-change checkout (validate before the
+   * request is filed) and again at redemption time — a code that
+   * was valid at checkout but expired before the invoice was
+   * created must not silently discount.
    */
-  async applyToInvoice(invoiceId: string, code: string, actorId?: string) {
+  async validateCoupon(
+    code: string,
+    tenantId: string,
+    planId?: string | null,
+    opts?: { allowExpired?: boolean },
+  ) {
+    const normalized = code.trim().toUpperCase();
+    if (!normalized) throw new BadRequestException('Coupon code is required');
+    const coupon = await this.prisma.coupon.findUnique({
+      where: { code: normalized },
+    });
+    if (!coupon) throw new NotFoundException('Coupon code not found');
+    if (!coupon.isActive) {
+      throw new BadRequestException('This coupon is not active');
+    }
+    if (!opts?.allowExpired && coupon.expiresAt && coupon.expiresAt <= new Date()) {
+      throw new BadRequestException('This coupon has expired');
+    }
+    if (
+      coupon.maxRedemptions !== null &&
+      coupon.redeemedCount >= coupon.maxRedemptions
+    ) {
+      throw new BadRequestException(
+        'This coupon has reached its redemption limit',
+      );
+    }
+    if (
+      coupon.planIds.length > 0 &&
+      (planId == null || !coupon.planIds.includes(planId))
+    ) {
+      throw new BadRequestException('This coupon does not apply to this plan');
+    }
+    const already = await this.prisma.couponRedemption.findUnique({
+      where: { couponId_tenantId: { couponId: coupon.id, tenantId } },
+      select: { id: true },
+    });
+    if (already) {
+      throw new ConflictException('This tenant has already redeemed this coupon');
+    }
+    return coupon;
+  }
+
+  /** Discount a coupon gives on a subtotal (never above it). */
+  discountFor(
+    coupon: { type: string; value: unknown },
+    subtotal: number,
+  ): number {
+    return coupon.type === 'PERCENT'
+      ? Math.min(subtotal, round2((subtotal * Number(coupon.value)) / 100))
+      : Math.min(Number(coupon.value), subtotal);
+  }
+
+  /**
+   * Record a redemption inside the caller's transaction (invoice
+   * creation / plan change): redemption row + counter increment.
+   * The (couponId, tenantId) unique constraint is the backstop
+   * against double redemption under concurrency.
+   */
+  async recordRedemption(
+    tx: any,
+    couponId: string,
+    tenantId: string,
+    invoiceId: string | null,
+  ) {
+    await tx.couponRedemption.create({
+      data: { couponId, tenantId, invoiceId },
+    });
+    await tx.coupon.update({
+      where: { id: couponId },
+      data: { redeemedCount: { increment: 1 } },
+    });
+  }
+
+  /**
+   * Redeem an offer against an OPEN invoice: validates the code,
+   * applies the discount, records the redemption and settles — all
+   * atomically. A coupon that brings the total to zero (100% /
+   * fixed >= subtotal) settles the invoice PAID and runs the full
+   * paid-invoice effects (subscription extension / reactivation /
+   * purchase effect) in the same transaction: no payment proof
+   * will ever arrive for a zero-total invoice.
+   * `expectedTenantId` scopes the tenant self-service path: a
+   * tenant can only redeem against its OWN invoice.
+   */
+  async applyToInvoice(
+    invoiceId: string,
+    code: string,
+    actorId?: string,
+    expectedTenantId?: string,
+  ) {
     const normalized = code.trim().toUpperCase();
     const invoice = await this.prisma.invoice.findUnique({
       where: { id: invoiceId },
@@ -146,77 +244,72 @@ export class OffersService {
         subscription: {
           select: { planVersion: { select: { planId: true } } },
         },
+        tenant: { select: { id: true, slug: true, status: true } },
       },
     });
     if (!invoice) throw new NotFoundException('Invoice not found');
+    if (expectedTenantId && invoice.tenantId !== expectedTenantId) {
+      throw new NotFoundException('Invoice not found');
+    }
     if (invoice.status !== 'OPEN') {
-      throw new BadRequestException('Offers apply only to OPEN invoices');
-    }
-    const coupon = await this.prisma.coupon.findUnique({
-      where: { code: normalized },
-    });
-    if (!coupon) throw new NotFoundException('Offer code not found');
-    if (!coupon.isActive) {
-      throw new BadRequestException('This offer is not active');
-    }
-    if (coupon.expiresAt && coupon.expiresAt <= new Date()) {
-      throw new BadRequestException('This offer has expired');
-    }
-    if (
-      coupon.maxRedemptions !== null &&
-      coupon.redeemedCount >= coupon.maxRedemptions
-    ) {
-      throw new BadRequestException('This offer has reached its redemption limit');
+      throw new BadRequestException('Coupons apply only to OPEN invoices');
     }
     const planId = invoice.subscription?.planVersion?.planId ?? null;
-    if (
-      coupon.planIds.length > 0 &&
-      (planId === null || !coupon.planIds.includes(planId))
-    ) {
-      throw new BadRequestException('This offer does not apply to this plan');
-    }
-    const already = await this.prisma.couponRedemption.findUnique({
-      where: {
-        couponId_tenantId: { couponId: coupon.id, tenantId: invoice.tenantId },
-      },
-      select: { id: true },
-    });
-    if (already) {
-      throw new ConflictException('This tenant has already redeemed this offer');
-    }
+    const coupon = await this.validateCoupon(normalized, invoice.tenantId, planId);
     const subtotal = Number(invoice.subtotal);
-    const discount =
-      coupon.type === 'PERCENT'
-        ? round2((subtotal * Number(coupon.value)) / 100)
-        : Math.min(Number(coupon.value), subtotal);
-    const updated = await this.prisma.$transaction(async (tx) => {
-      const result = await this.invoices.applyDiscount(
-        invoiceId,
-        discount,
-        actorId,
-        tx as never,
-      );
-      await tx.couponRedemption.create({
-        data: {
-          couponId: coupon.id,
-          tenantId: invoice.tenantId,
+    const discount = this.discountFor(coupon, subtotal);
+    const now = new Date();
+    const { updated, settled, effects } = await this.prisma.$transaction(
+      async (tx) => {
+        const updated = await this.invoices.applyDiscount(
           invoiceId,
-        },
-      });
-      await tx.coupon.update({
-        where: { id: coupon.id },
-        data: { redeemedCount: { increment: 1 } },
-      });
-      return result;
-    });
+          discount,
+          actorId,
+          tx as never,
+        );
+        await this.recordRedemption(tx, coupon.id, invoice.tenantId, invoiceId);
+        const settled = await this.invoices.settleInvoice(tx, invoiceId, now);
+        const effects =
+          settled.status === 'PAID' && this.billing
+            ? await this.billing.applyPaidInvoiceEffects(
+                tx,
+                {
+                  id: invoice.id,
+                  number: invoice.number,
+                  kind: invoice.kind,
+                  subscriptionId: invoice.subscriptionId ?? null,
+                  periodStart: invoice.periodStart ?? null,
+                  periodEnd: invoice.periodEnd ?? null,
+                },
+                invoice.tenant,
+                now,
+                true,
+              )
+            : null;
+        return { updated, settled, effects };
+      },
+    );
     await this.audit.record({
       actorId,
       tenantId: invoice.tenantId,
       action: 'billing.offer.redeemed',
       entity: 'Coupon',
       entityId: coupon.id,
-      after: { code: normalized, invoiceId, discount },
+      after: {
+        code: normalized,
+        invoiceId,
+        discount,
+        invoiceStatus: settled.status,
+        zeroTotalActivated: !!effects?.extended,
+        reactivated: effects?.reactivated ?? false,
+      },
     });
-    return { invoice: updated, coupon, discount };
+    return {
+      invoice: { ...updated, status: settled.status },
+      coupon,
+      discount,
+      invoiceStatus: settled.status,
+      activated: !!effects?.extended,
+    };
   }
 }

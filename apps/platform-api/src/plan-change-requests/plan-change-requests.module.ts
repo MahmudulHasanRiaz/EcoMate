@@ -1,6 +1,7 @@
 import { Module } from '@nestjs/common';
 import { InternalServiceGuard } from '../internal/internal-service.guard';
 import { QuotesService } from '../billing/quotes.service';
+import { BillingModule } from '../billing/billing.module';
 import { PricingModule } from '../pricing/pricing.module';
 import { TenantsModule } from '../tenants/tenants.module';
 import { InternalPlanChangeRequestsController } from './internal-plan-change-requests.controller';
@@ -26,7 +27,7 @@ import { QuotesController } from './quotes.controller';
  * Wiring: add PlanChangeRequestsModule to AppModule imports.
  */
 @Module({
-  imports: [TenantsModule, PricingModule],
+  imports: [TenantsModule, PricingModule, BillingModule],
   controllers: [
     PlanChangeRequestsController,
     InternalPlanChangeRequestsController,
