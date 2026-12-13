@@ -251,11 +251,16 @@ export class OffersService {
     if (expectedTenantId && invoice.tenantId !== expectedTenantId) {
       throw new NotFoundException('Invoice not found');
     }
+    const planId = invoice.subscription?.planVersion?.planId ?? null;
+    // Validate the coupon before the OPEN check so an expired /
+    // inactive / already-redeemed code surfaces its real reason
+    // even when a prior redemption already settled the invoice
+    // PAID (zero-total) — otherwise every retry misleadingly
+    // reports only 'Coupons apply only to OPEN invoices'.
+    const coupon = await this.validateCoupon(normalized, invoice.tenantId, planId);
     if (invoice.status !== 'OPEN') {
       throw new BadRequestException('Coupons apply only to OPEN invoices');
     }
-    const planId = invoice.subscription?.planVersion?.planId ?? null;
-    const coupon = await this.validateCoupon(normalized, invoice.tenantId, planId);
     const subtotal = Number(invoice.subtotal);
     const discount = this.discountFor(coupon, subtotal);
     const now = new Date();

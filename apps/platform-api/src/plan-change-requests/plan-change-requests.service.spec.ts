@@ -138,6 +138,7 @@ describe('PlanChangeRequestsService', () => {
           note: 'Need more orders',
           paymentStatus: 'NOT_REQUIRED',
           paymentProofId: null,
+          couponCode: null,
           // No add-on choice: empty list + flag false (never a NULL
           // list — Prisma has no nullable list).
           requestedAddOnIds: [],
