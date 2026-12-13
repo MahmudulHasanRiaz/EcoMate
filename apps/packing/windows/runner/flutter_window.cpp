@@ -1,5 +1,6 @@
 #include "flutter_window.h"
 
+#include <flutter/method_result_functions.h>
 #include <flutter/standard_method_codec.h>
 
 #include <optional>
@@ -9,41 +10,6 @@
 #include "flutter/generated_plugin_registrant.h"
 #include "window_frame.h"
 
-namespace {
-
-// MethodResult for the Dart close-confirmation answer. Any Dart-side
-// failure (error / not implemented) allows the close — the user must
-// never be trapped in the app.
-class ConfirmCloseResult
-    : public flutter::MethodResult<flutter::EncodableValue> {
- public:
-  ConfirmCloseResult(FlutterWindow* window, HWND hwnd)
-      : window_(window), hwnd_(hwnd) {}
-
- protected:
-  void OnSuccessInternal(const flutter::EncodableValue* result) override {
-    bool allowed = result != nullptr &&
-                   std::holds_alternative<bool>(*result) &&
-                   std::get<bool>(*result);
-    window_->OnCloseConfirmed(hwnd_, allowed);
-  }
-
-  void OnErrorInternal(const std::string& error_code,
-                       const std::string& error_message,
-                       const flutter::EncodableValue* error_details) override {
-    window_->OnCloseConfirmed(hwnd_, true);
-  }
-
-  void OnNotImplementedInternal() override {
-    window_->OnCloseConfirmed(hwnd_, true);
-  }
-
- private:
-  FlutterWindow* window_;
-  HWND hwnd_;
-};
-
-}  // namespace
 
 FlutterWindow::FlutterWindow(const flutter::DartProject& project)
     : project_(project) {}
@@ -124,9 +90,26 @@ FlutterWindow::MessageHandler(HWND hwnd, UINT const message,
       }
       close_confirm_in_flight_ = true;
       try {
+        // Any Dart-side failure allows the close — the user must
+        // never be trapped in the app.
         window_channel_->InvokeMethod(
             "confirmClose", nullptr,
-            std::make_unique<ConfirmCloseResult>(this, hwnd));
+            std::make_unique<flutter::MethodResultFunctions<
+                flutter::EncodableValue>>(
+                [this, hwnd](const flutter::EncodableValue* result) {
+                  bool allowed =
+                      result != nullptr &&
+                      std::holds_alternative<bool>(*result) &&
+                      std::get<bool>(*result);
+                  OnCloseConfirmed(hwnd, allowed);
+                },
+                [this, hwnd](const std::string& /*error_code*/,
+                             const std::string& /*error_message*/,
+                             const flutter::EncodableValue*
+                             /*error_details*/) {
+                  OnCloseConfirmed(hwnd, true);
+                },
+                [this, hwnd]() { OnCloseConfirmed(hwnd, true); }));
       } catch (...) {
         close_confirm_in_flight_ = false;
         close_confirmed_ = true;
