@@ -167,7 +167,6 @@ function makeService() {
   };
   const offers = {
     validateCoupon: jest.fn(),
-    discountFor: jest.fn(),
     recordRedemption: jest.fn().mockResolvedValue(undefined),
   };
   return {
@@ -806,18 +805,28 @@ describe('ProvisioningService', () => {
       const { service, invoices, offers } = purchaseSetup({
         couponCode: 'SAVE10',
       });
-      offers.validateCoupon.mockResolvedValue({ id: 'coupon-1', code: 'SAVE10' });
-      offers.discountFor.mockReturnValue(3846.7);
+      offers.validateCoupon.mockResolvedValue({
+        id: 'coupon-1',
+        code: 'SAVE10',
+        type: 'PERCENT',
+        value: 10,
+      });
 
       await service.startForSignup('signup-1');
 
-      // Coupon base = subtotal 41964 - advance discount 3497 = 38467.
-      expect(offers.discountFor).toHaveBeenCalledWith(
-        expect.objectContaining({ id: 'coupon-1' }),
-        38467,
+      // Coupon validated for this tenant + plan; base = subtotal
+      // 41964 - advance discount 3497 = 38467, 10% = 3846.7.
+      expect(offers.validateCoupon).toHaveBeenCalledWith(
+        'SAVE10',
+        'tenant-1',
+        'plan-growth',
       );
       const invoiceInput = invoices.createInvoice.mock.calls[0][0];
       expect(invoiceInput.discount).toBe(3497 + 3846.7);
+      expect(invoiceInput.metadata).toMatchObject({
+        couponCode: 'SAVE10',
+        couponDiscount: 3846.7,
+      });
       expect(offers.recordRedemption).toHaveBeenCalledWith(
         expect.anything(),
         'coupon-1',
@@ -830,8 +839,12 @@ describe('ProvisioningService', () => {
       const { service, prisma, invoices, offers, billing } = purchaseSetup({
         couponCode: 'FREE100',
       });
-      offers.validateCoupon.mockResolvedValue({ id: 'coupon-1', code: 'FREE100' });
-      offers.discountFor.mockReturnValue(38467);
+      offers.validateCoupon.mockResolvedValue({
+        id: 'coupon-1',
+        code: 'FREE100',
+        type: 'PERCENT',
+        value: 100,
+      });
       invoices.createInvoice.mockResolvedValue({
         id: 'inv-1',
         number: 'INV-2601-0001',
@@ -849,6 +862,8 @@ describe('ProvisioningService', () => {
       const job = await service.startForSignup('signup-1');
 
       expect(job).toMatchObject({ status: 'SUCCEEDED' });
+      // Advance 3497 + 100% coupon on 38467 = full subtotal 41964.
+      expect(invoices.createInvoice.mock.calls[0][0].discount).toBe(41964);
       expect(billing.applyPaidInvoiceEffects).toHaveBeenCalledWith(
         expect.anything(),
         expect.objectContaining({ id: 'inv-1', subscriptionId: 'sub-1' }),
