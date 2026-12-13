@@ -121,12 +121,58 @@ beforeEach(() => {
 });
 
 describe('provider payloads', () => {
-  it('subscribes reaction/edit/handover fields on both Meta surfaces', () => {
+  it('webhook fields stay inside each Meta surface allowed list', () => {
+    // Regression (2026-12-13 production): `messaging_reactions` is
+    // not a valid field on either surface and rejected the whole
+    // subscribed_apps call. Reaction field = `message_reactions`.
+    expect(MESSENGER_WEBHOOK_FIELDS).toBe(
+      'messages,message_echoes,messaging_postbacks,message_deliveries,message_reads,message_reactions,message_edits,messaging_handovers,messaging_referrals,messaging_optins',
+    );
+    // Instagram: singular handover/referral, messaging_seen reads,
+    // no message_edits / plural Page fields.
+    expect(INSTAGRAM_WEBHOOK_FIELDS).toBe(
+      'messages,messaging_seen,messaging_postbacks,message_reactions,messaging_handover,messaging_referral,messaging_optins',
+    );
     for (const fields of [MESSENGER_WEBHOOK_FIELDS, INSTAGRAM_WEBHOOK_FIELDS]) {
-      expect(fields).toContain('message_reactions');
-      expect(fields).toContain('message_edits');
-      expect(fields).toContain('messaging_handovers');
+      expect(fields.split(',')).not.toContain('messaging_reactions');
+      expect(new Set(fields.split(',')).size).toBe(fields.split(',').length);
     }
+  });
+
+  it('auto-heals connected Meta channels: resubscribe, clear error, throttle', async () => {
+    const { svc, prisma } = makeService();
+    const connections = [
+      {
+        id: 'c-msg', channel: 'MESSENGER', status: 'CONNECTED',
+        externalAccountId: 'page-1', accessTokenEnc: 'enc:tok1',
+        lastError: 'Webhook subscription failed: invalid field',
+      },
+      {
+        id: 'c-ig', channel: 'INSTAGRAM', status: 'CONNECTED',
+        externalAccountId: 'ig-1', accessTokenEnc: 'enc:tok2',
+        lastError: 'Webhook subscription failed: invalid field',
+      },
+      {
+        id: 'c-off', channel: 'MESSENGER', status: 'DISCONNECTED',
+        externalAccountId: 'page-2', accessTokenEnc: 'enc:tok3',
+        lastError: null,
+      },
+    ];
+    const healed = await svc.healMetaWebhookSubscriptions(TENANT, connections as any, apps);
+    expect(healed).toBe(2);
+    expect(fetchCalls).toHaveLength(2);
+    expect(fetchCalls[0].url).toContain('/page-1/subscribed_apps');
+    expect(fetchCalls[0].url).toContain('message_reactions');
+    expect(fetchCalls[0].url).not.toContain('messaging_reactions');
+    expect(fetchCalls[1].url).toContain('/ig-1/subscribed_apps');
+    expect(fetchCalls[1].url).toContain('messaging_handover');
+    expect(prisma.inboxChannelConnection.update).toHaveBeenCalledWith({
+      where: { id: 'c-msg' }, data: { lastError: null },
+    });
+    // Throttled: immediate second listing does not resubscribe again.
+    const again = await svc.healMetaWebhookSubscriptions(TENANT, connections as any, apps);
+    expect(again).toBe(0);
+    expect(fetchCalls).toHaveLength(2);
   });
 
   it('IG heart maps to love, other emoji is an honest error, empty unreacts', async () => {
