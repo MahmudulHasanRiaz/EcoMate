@@ -66,7 +66,8 @@ export class TenantsService {
     const limit = Math.min(100, Math.max(1, Number(query.limit) || 20));
     const search = query.search?.trim();
 
-    const where: any = {};
+    // The console-inbox system tenant is not a customer: never listed.
+    const where: any = { isSystem: false };
     if (query.status) where.status = query.status;
     if (search) {
       where.OR = [

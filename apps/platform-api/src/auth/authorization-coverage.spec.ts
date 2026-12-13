@@ -31,6 +31,8 @@ const PUBLIC_CONTROLLERS: Record<string, string> = {
   SignupController: 'public self-serve signup (Turnstile + rate limits)',
   PublicLeadsController:
     'public lead capture (per-IP rate limit + verify-if-present Turnstile; low-privilege record)',
+  PublicLiveChatController:
+    'public website live chat for the console inbox (per-IP rate limit; visitor session issued by tenant backend; scoped to system tenant only)',
   PublicLandingContentController:
     'public landing content for the landing page (active rows only, cacheable)',
   PublicPlansController: 'public plan catalogue for the landing page',
@@ -241,6 +243,7 @@ describe('authorization coverage', () => {
       'CaseStudiesController',
       'ClientReviewsController',
       'CommercialConfigController',
+      'ConsoleInboxController',
       'DomainProbeController',
       'DomainsAdminController',
       'EdgeRedirectController',
@@ -274,6 +277,7 @@ describe('authorization coverage', () => {
       'PublicClientReviewsController',
       'PublicLandingContentController',
       'PublicLeadsController',
+      'PublicLiveChatController',
       'PublicMediaController',
       'PublicOwnTrackingController',
       'PublicPlansController',

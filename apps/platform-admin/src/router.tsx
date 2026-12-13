@@ -15,6 +15,7 @@ import { BlogPage } from './pages/blog';
 import { CaseStudiesPage } from './pages/case-studies';
 import { ClientReviewsPage } from './pages/client-reviews';
 import { DomainsPage } from './pages/domains';
+import { InboxPage } from './pages/inbox';
 import { LandingPage } from './pages/landing';
 import { LeadsPage } from './pages/leads';
 import { LoginPage } from './pages/login';
@@ -129,6 +130,16 @@ const leadsRoute = createRoute({
   component: () => (
     <AppShell>
       <LeadsPage />
+    </AppShell>
+  ),
+});
+
+const inboxRoute = createRoute({
+  getParentRoute: () => rootRoute,
+  path: '/inbox',
+  component: () => (
+    <AppShell>
+      <InboxPage />
     </AppShell>
   ),
 });
@@ -339,6 +350,7 @@ const routeTree = rootRoute.addChildren([
   tenantRoute,
   tenantCreateRoute,
   leadsRoute,
+  inboxRoute,
   blogRoute,
   billingRoute,
   domainsRoute,

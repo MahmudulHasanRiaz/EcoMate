@@ -30,6 +30,7 @@ import {
   XIcon,
   YouTubeIcon,
 } from './BrandIcons';
+import { MkLiveChat } from './LiveChat';
 
 /** Pricing is its own page (/pricing): managed nav rows may still
  * carry the old '#pricing' anchor — remap it so the menu always
@@ -591,6 +592,11 @@ export function MkDock({ drawerOpen = false }: { drawerOpen?: boolean }) {
           </a>
         )}
       </div>
+
+      {/* Live chat: self-contained button+panel stacked above the
+          FAB/dock; renders nothing unless the status endpoint
+          confirms chat is enabled. */}
+      <MkLiveChat />
     </>
   );
 }

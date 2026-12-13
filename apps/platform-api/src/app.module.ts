@@ -1,5 +1,6 @@
 import { Module } from '@nestjs/common';
 import { ConfigModule } from '@nestjs/config';
+import { ConsoleInboxModule } from './console-inbox/console-inbox.module';
 import { AdDispatchModule } from './ad-dispatch/ad-dispatch.module';
 import { AuditQueryModule } from './audit/audit-query.module';
 import { AuthModule } from './auth/auth.module';
@@ -45,6 +46,7 @@ import { UsersModule } from './users/users.module';
 @Module({
   imports: [
     ConfigModule.forRoot({ isGlobal: true }),
+    ConsoleInboxModule,
     PrismaModule,
     AuditModule,
     AdDispatchModule,

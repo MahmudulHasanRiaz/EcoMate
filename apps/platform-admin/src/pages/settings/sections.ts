@@ -28,6 +28,7 @@ import { MaintenanceSection } from './maintenance';
 import { MediaSection } from './media';
 import { OrganizationLimitSection } from './organization-limit';
 import { RetentionSection } from './retention';
+import { ConsoleInboxSection } from './console-inbox';
 import { InboxChannelsSection } from './inbox-channels';
 import { MarketingAttributionSection } from './marketing-attribution';
 import { OAuthSection } from './oauth';
@@ -147,6 +148,13 @@ export const SETTINGS_SECTIONS: SettingsSectionDef[] = [
     icon: MessagesSquare,
     group: 'Auth',
     component: InboxChannelsSection,
+  },
+  {
+    id: 'console-inbox',
+    label: 'Sales & support inbox',
+    icon: MessagesSquare,
+    group: 'Support',
+    component: ConsoleInboxSection,
   },
   {
     id: 'marketing-attribution',

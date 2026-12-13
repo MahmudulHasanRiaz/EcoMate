@@ -1,6 +1,8 @@
 import { Module } from '@nestjs/common';
 import { BullModule } from '@nestjs/bullmq';
 import { InboxController } from './inbox.controller';
+import { InboxInternalController } from './inbox-internal.controller';
+import { PlatformServiceTokenGuard } from '../entitlements/platform-service-token.guard';
 import { InboxService } from './inbox.service';
 import { InboxChannelsService } from './inbox-channels.service';
 import {
@@ -27,7 +29,14 @@ import { StorageService } from '../storage/storage.service';
     OrdersModule,
     MediaModule,
   ],
-  controllers: [InboxController, InboxWebhooksController, InboxPublicController],
+  controllers: [
+    InboxController,
+    InboxWebhooksController,
+    InboxPublicController,
+    // Console (sales & support) inbox on the hidden ecomate-support
+    // system tenant; platform-api only, service-token guarded.
+    InboxInternalController,
+  ],
   providers: [
     InboxService,
     InboxChannelsService,
@@ -44,6 +53,9 @@ import { StorageService } from '../storage/storage.service';
     InboxSendEnqueueService,
     InboxEventsConsumerService,
     EncryptionService,
+    // Registered like StoresModule/ProvisioningModule do — the
+    // internal controller's guard resolves from here.
+    PlatformServiceTokenGuard,
     ...(processorsEnabled() ? [InboxSendProcessor] : []),
   ],
 })

@@ -413,6 +413,39 @@ async function seedCommercialConfigV1(): Promise<void> {
   console.log('[seed] commercial config v1 created (ACTIVE)');
 }
 
+/**
+ * Console inbox system tenant (2026-12-13): platform-owned
+ * "EcoMate Support" tenant hosting the sales & support inbox in the
+ * tenant backend. Idempotent upsert; ConsoleInboxService also
+ * ensures it on first use, so the seed is belt-and-braces for a
+ * fresh deploy. Never converts a non-system tenant that happens to
+ * own the slug — that collision is left for an operator to resolve.
+ */
+async function seedSystemTenant(): Promise<void> {
+  const slug = 'ecomate-support';
+  const existing = await prisma.tenant.findUnique({ where: { slug } });
+  if (existing && !existing.isSystem) {
+    console.warn(
+      `[seed] slug ${slug} is used by a non-system tenant — system tenant NOT seeded`,
+    );
+    return;
+  }
+  await prisma.tenant.upsert({
+    where: { slug },
+    create: {
+      slug,
+      name: 'EcoMate Support',
+      status: 'ACTIVE',
+      isSystem: true,
+      ownerEmail:
+        process.env.PLATFORM_ADMIN_EMAIL?.trim().toLowerCase() ||
+        'support@ecomate.bd',
+    },
+    update: { isSystem: true, status: 'ACTIVE' },
+  });
+  console.log('[seed] system tenant ecomate-support ensured');
+}
+
 async function main(): Promise<void> {
   await seedPlatformAdmin();
   await seedFeatureCatalog();
@@ -420,6 +453,7 @@ async function main(): Promise<void> {
   await seedTrialPlan();
   await seedCommercialConfigV1();
   await seedLandingContentFromJson();
+  await seedSystemTenant();
 }
 
 main()

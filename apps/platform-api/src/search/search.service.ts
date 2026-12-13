@@ -282,7 +282,8 @@ export class SearchService {
       TYPE_DEF_BY_ID.tenant.statuses!,
     );
     if (statusMatch) or.push(statusMatch);
-    const where: any = { OR: or };
+    // System tenant (console inbox) never appears in tenant search.
+    const where: any = { OR: or, isSystem: false };
     if (status) where.status = status;
     const rows = await this.prisma.tenant.findMany({
       where,

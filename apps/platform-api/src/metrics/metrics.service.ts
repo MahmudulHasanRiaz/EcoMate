@@ -164,6 +164,8 @@ export class MetricsService {
       tenants,
     ] = await Promise.all([
       this.prisma.subscription.findMany({
+        // System tenant (console inbox) is not a customer.
+        where: { tenant: { isSystem: false } },
         select: {
           id: true,
           tenantId: true,
@@ -186,6 +188,7 @@ export class MetricsService {
         },
       }),
       this.prisma.tenant.groupBy({
+        where: { isSystem: false },
         by: ['status'],
         _count: { _all: true },
       }),
@@ -225,7 +228,7 @@ export class MetricsService {
         _count: { _all: true },
       }),
       this.prisma.tenant.findMany({
-        where: { createdAt: { gte: seriesStart } },
+        where: { createdAt: { gte: seriesStart }, isSystem: false },
         select: { createdAt: true },
       }),
     ]);

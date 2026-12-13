@@ -88,6 +88,9 @@ export const RESERVED_SLUGS = new Set([
   'webhooks',
   'cname',
   'support',
+  // Console inbox system tenant slug: never claimable by signup and
+  // never resolved as a customer storefront host.
+  'ecomate-support',
   'blog',
 ]);
 

@@ -202,6 +202,10 @@ export class InternalController {
       select: {
         id: true,
         slug: true,
+        // Console-inbox system tenant: published like any tenant so
+        // the backend can scope the support inbox, but with forced
+        // features / no quota / no blocking below.
+        isSystem: true,
         // Display name for the no-storefront placeholder on the tenant's
         // main domain (Boss domain model 2026-12-09).
         name: true,
@@ -279,13 +283,17 @@ export class InternalController {
           planBlocking: planPricing.blocking ?? null,
           override: tenant.blockingOverride ?? null,
         });
-        const blockedAreas = resolveBlockedAreas({
-          subscriptionStatus: tenant.subscription?.status ?? null,
-          tenantStatus: tenant.status,
-          graceEndsAt: tenant.graceEndsAt,
-          config: blockingConfig,
-          now,
-        });
+        // The system tenant is never blocked: it has no subscription
+        // to lapse, and blocking it would kill the support inbox.
+        const blockedAreas = tenant.isSystem
+          ? []
+          : resolveBlockedAreas({
+              subscriptionStatus: tenant.subscription?.status ?? null,
+              tenantStatus: tenant.status,
+              graceEndsAt: tenant.graceEndsAt,
+              config: blockingConfig,
+              now,
+            });
 
         // Features: plan + active add-ons + applied feature-unlock
         // purchases (§10.3 step 4) — the ONE union in
@@ -312,11 +320,30 @@ export class InternalController {
           }
         }
         const addOnFeatures = addOnFeaturesOf(tenant.subscription?.addOns);
-        const features = effectiveTenantFeatures({
+        const effectiveFeatures = effectiveTenantFeatures({
           planFeatures: tenant.planVersion?.features,
           addOnFeatures,
           unlockFeatures,
         });
+        // System tenant: forced console-inbox features regardless of
+        // plan/add-ons (it has neither). The per-channel micros gate
+        // connect/use in the tenant backend (INBOX_CHANNEL_FEATURES);
+        // storefront is required because Website Live Chat depends
+        // on it. Without the micros every channel connect 403s.
+        const features = tenant.isSystem
+          ? [
+              ...new Set([
+                ...effectiveFeatures,
+                'admin_unified_inbox',
+                'inbox_facebook',
+                'inbox_instagram',
+                'inbox_whatsapp',
+                'inbox_tiktok',
+                'inbox_website_chat',
+                'storefront',
+              ]),
+            ]
+          : effectiveFeatures;
         // Add-on grants only RAISE a finite cap: an absent plan key is
         // unlimited and a finite grant must never cap it (mergeAddOnLimits).
         const limits = mergeAddOnLimits(
@@ -347,26 +374,37 @@ export class InternalController {
         // true` = a postpaid exception for orders — use first, invoice
         // later, never quota-paused.
         const metering = planPricing.metering ?? null;
-        const quotaState = {
-          included: metering ? metering.included : null,
-          periodStart:
-            tenant.subscription?.currentPeriodStart?.toISOString() ?? null,
-          periodEnd:
-            tenant.subscription?.currentPeriodEnd?.toISOString() ?? null,
-          posGraceOrders:
-            planPricing.blocking?.posGraceOrders ??
-            this.settings.getBillingSettings().posGraceOrders,
-          postpaid: await this.billingMode.isPostpaid(
-            tenant.id,
-            'orders_per_month',
-          ),
-        };
+        // System tenant: no metering, no quota block, ever.
+        const quotaState = tenant.isSystem
+          ? {
+              included: null,
+              periodStart: null,
+              periodEnd: null,
+              posGraceOrders:
+                this.settings.getBillingSettings().posGraceOrders,
+              postpaid: true,
+            }
+          : {
+              included: metering ? metering.included : null,
+              periodStart:
+                tenant.subscription?.currentPeriodStart?.toISOString() ?? null,
+              periodEnd:
+                tenant.subscription?.currentPeriodEnd?.toISOString() ?? null,
+              posGraceOrders:
+                planPricing.blocking?.posGraceOrders ??
+                this.settings.getBillingSettings().posGraceOrders,
+              postpaid: await this.billingMode.isPostpaid(
+                tenant.id,
+                'orders_per_month',
+              ),
+            };
 
         return {
           id: tenant.id,
           slug: tenant.slug,
           name: tenant.name,
           status: tenant.status,
+          isSystem: tenant.isSystem === true,
           trialEndsAt: tenant.trialEndsAt,
           graceEndsAt: tenant.graceEndsAt,
           hosts: tenant.domains
@@ -395,13 +433,18 @@ export class InternalController {
                 currentPeriodEnd: tenant.subscription.currentPeriodEnd,
               }
             : null,
+          // The system tenant has no plan row; publish a synthetic
+          // plan carrying the forced features so backend entitlement
+          // checks (which read plan.features) grant the inbox.
           plan: tenant.planVersion
             ? {
                 name: tenant.planVersion.plan.name,
                 features,
                 limits,
               }
-            : null,
+            : tenant.isSystem
+              ? { name: 'EcoMate Support', features, limits }
+              : null,
           blockedAreas,
           quotaState,
           effectivePricing: {

@@ -599,7 +599,8 @@ export class TenantLifecycleService implements OnModuleInit, OnModuleDestroy {
     });
     const cutoff = new Date(now - retentionDays() * 86_400_000);
     const due = await this.prisma.tenant.findMany({
-      where: { status: 'DELETED', deletedAt: { lte: cutoff } },
+      // isSystem: the console-inbox system tenant is never purged.
+      where: { status: 'DELETED', deletedAt: { lte: cutoff }, isSystem: false },
       orderBy: { deletedAt: 'asc' },
       take: 25,
     });

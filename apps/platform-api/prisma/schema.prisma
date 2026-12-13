@@ -308,6 +308,11 @@ model Tenant {
   slug               String       @unique
   name               String
   status             TenantStatus @default(PENDING_VERIFICATION)
+  /// Platform-owned system tenant (console sales & support inbox,
+  /// slug ecomate-support): excluded from tenant list / metrics /
+  /// usage / billing / lifecycle sweeps; the internal registry still
+  /// publishes it with forced inbox+storefront features, no quota.
+  isSystem           Boolean      @default(false)
   ownerEmail         String
   ownerPhone         String?
   /// Per-tenant media retention override (Slice 3, 2026-12-07): days

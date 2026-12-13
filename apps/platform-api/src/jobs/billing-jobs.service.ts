@@ -411,6 +411,8 @@ export class BillingJobsService implements OnModuleInit, OnModuleDestroy {
     // Trial-ending reminders (3 days before expiry, once per subscription).
     const endingSoon = await this.prisma.subscription.findMany({
       where: {
+        // System tenant (console inbox) is never billed.
+        tenant: { isSystem: false },
         status: 'TRIAL',
         trialEndsAt: {
           gt: now,
@@ -464,7 +466,7 @@ export class BillingJobsService implements OnModuleInit, OnModuleDestroy {
     // chosen a plan or an add-on yet — trial-end design 2026-11-22);
     // paid-plan trials get their first renewal invoice as before.
     const expired = await this.prisma.subscription.findMany({
-      where: { status: 'TRIAL', trialEndsAt: { lte: now } },
+      where: { status: 'TRIAL', trialEndsAt: { lte: now }, tenant: { isSystem: false } },
       orderBy: { trialEndsAt: 'asc' },
       take: BILLING_JOB_BATCH_SIZE,
       include: {
@@ -790,6 +792,7 @@ export class BillingJobsService implements OnModuleInit, OnModuleDestroy {
     };
     const dueSoon = await this.prisma.subscription.findMany({
       where: {
+        tenant: { isSystem: false },
         status: 'ACTIVE',
         currentPeriodEnd: {
           lte: new Date(now.getTime() + RENEWAL_NOTICE_DAYS * DAY_MS),
@@ -1298,6 +1301,7 @@ export class BillingJobsService implements OnModuleInit, OnModuleDestroy {
     // DUE_SOON per invoice.
     const open = await this.prisma.invoice.findMany({
       where: {
+        tenant: { isSystem: false },
         status: 'OPEN',
         dueAt: { lte: new Date(now.getTime() + RENEWAL_NOTICE_DAYS * DAY_MS) },
       },
@@ -1361,6 +1365,7 @@ export class BillingJobsService implements OnModuleInit, OnModuleDestroy {
       where: {
         status: 'PAST_DUE',
         graceEndsAt: { lte: now },
+        isSystem: false,
       },
       orderBy: { graceEndsAt: 'asc' },
       take: BILLING_JOB_BATCH_SIZE,
@@ -1388,6 +1393,7 @@ export class BillingJobsService implements OnModuleInit, OnModuleDestroy {
       where: {
         status: 'SUSPENDED',
         suspendedAt: { lte: new Date(now.getTime() - cancelAfterDays * DAY_MS) },
+        isSystem: false,
       },
       orderBy: { suspendedAt: 'asc' },
       take: BILLING_JOB_BATCH_SIZE,
@@ -1413,7 +1419,11 @@ export class BillingJobsService implements OnModuleInit, OnModuleDestroy {
     const now = new Date();
     const counts = { cancelled: 0 };
     const due = await this.prisma.subscription.findMany({
-      where: { cancelAtPeriodEnd: true, currentPeriodEnd: { lte: now } },
+      where: {
+        cancelAtPeriodEnd: true,
+        currentPeriodEnd: { lte: now },
+        tenant: { isSystem: false },
+      },
       orderBy: { currentPeriodEnd: 'asc' },
       take: BILLING_JOB_BATCH_SIZE,
       include: { tenant: { select: { id: true, status: true } } },
@@ -1580,7 +1590,10 @@ export class BillingJobsService implements OnModuleInit, OnModuleDestroy {
       hardBreached: 0,
     };
     const subs = await this.prisma.subscription.findMany({
-      where: { status: { in: ['ACTIVE', 'PAST_DUE'] } },
+      where: {
+        status: { in: ['ACTIVE', 'PAST_DUE'] },
+        tenant: { isSystem: false },
+      },
       orderBy: { currentPeriodEnd: 'asc' },
       take: BILLING_JOB_BATCH_SIZE,
       include: {
