@@ -1,6 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { createHmac } from 'node:crypto';
+import { createHmac, createHash } from 'node:crypto';
+import { readFileSync } from 'node:fs';
 import { normalizeBdPhone, phoneVariants } from '../app/lib/phone.mjs';
 import {
   signContactCheck, signConfig, signRestriction, signTracking, signIncomplete, BridgeClient,
@@ -14,9 +15,9 @@ import {
 import {
   consentAllows, codAllowed, siteOnlyRestriction, checkoutDecision, duplicateWarnings, clientIpFrom,
 } from '../app/lib/guards.mjs';
-import { normalizeBridgeConfig, pixelSettings, functionConfig } from '../app/lib/config.mjs';
-import { verifyWebhookHmac, verifyOAuthHmac, isValidShopDomain } from '../app/lib/shopify.mjs';
-import { run as validationRun } from '../extensions/checkout-validation/src/run.js';
+import { normalizeBridgeConfig, pixelSettings, functionConfig, publicConfig, normalizePhoneBlocklist, phoneBlocklistStatus } from '../app/lib/config.mjs';
+import { verifyWebhookHmac, verifyOAuthHmac, isValidShopDomain, SCOPES } from '../app/lib/shopify.mjs';
+import { run as validationRun, sha256Hex } from '../extensions/checkout-validation/src/run.js';
 import { run as paymentRun } from '../extensions/payment-customization/src/run.js';
 
 test('phone: BD normalisation forms', () => {
@@ -135,6 +136,15 @@ test('config normalisation from staging bridge shape', () => {
       googleAds: { conversionId: 'AW-123', conversionLabel: 'PURCHASE-LABEL', labels: {} },
     },
     consent: { required: false },
+    blocking: {
+      messages: { orderBlockPhone: 'Blocked msg' },
+      phoneBlocklist: {
+        version: 1, algorithm: 'sha256',
+        generatedAt: '2026-12-13T00:00:00.000Z', expiresAt: '2026-12-16T00:00:00.000Z',
+        phoneHashes: [createHash('sha256').update('+8801712345678').digest('hex')],
+        truncated: false,
+      },
+    },
     wordpressCompanion: {
       orderRestriction: { enabled: true, mode: 'site_only', maxOrders: 2, timeWindowMinutes: 720 },
       incompleteCapture: { enabled: true },
@@ -167,7 +177,7 @@ test('config normalisation from staging bridge shape', () => {
 
 test('google ads beacon: label-gated, purchase never; checkout client IP', () => {
   const ev = buildEvent({ shopifyEventName: 'product_added_to_cart', eventId: 'evt-9', currency: 'BDT', items: [{ sku: 'S1', price: 100 }] });
-  assert.equal(googleAdsConversionUrl(ev, { conversionId: 'AW-123', labels: {} }), null); // backend labels empty today
+  assert.equal(googleAdsConversionUrl(ev, { conversionId: 'AW-123', labels: {} }), null); // no label configured for this event
   const url = googleAdsConversionUrl(ev, { conversionId: 'AW-123', labels: { add_to_cart: 'ATC' } });
   assert.match(url, /^https:\/\/www\.googleadservices\.com\/pagead\/conversion\/123\/\?/);
   assert.match(url, /label=ATC/);
@@ -207,4 +217,80 @@ test('functions: validation phone + payment COD hide', () => {
     paymentMethods: [{ id: '1', name: 'Cash on Delivery (COD)' }],
   });
   assert.deepEqual(under.operations, []);
+});
+
+test('blocklist snapshot: config validation, function metafield, no public leak', () => {
+  const hash = createHash('sha256').update('+8801712345678').digest('hex');
+  const cfg = normalizeBridgeConfig({
+    platforms: {},
+    blocking: {
+      messages: { orderBlockPhone: 'Blocked msg' },
+      phoneBlocklist: {
+        version: 1, algorithm: 'sha256',
+        generatedAt: '2026-12-13T00:00:00.000Z', expiresAt: '2026-12-16T00:00:00.000Z',
+        phoneHashes: [hash, hash], truncated: false,
+      },
+    },
+  });
+  assert.deepEqual(cfg.phoneBlocklist.phoneHashes, [hash]); // deduped
+  const fn = functionConfig(cfg);
+  assert.equal(fn.phoneBlocklist.expiresAt, '2026-12-16T00:00:00.000Z'); // expiry preserved, never extended
+  assert.equal(fn.blockMessage, 'Blocked msg');
+  assert.ok(!JSON.stringify(publicConfig(cfg)).includes(hash)); // hashes never to browser surface
+  const fresh = phoneBlocklistStatus(cfg, Date.parse('2026-12-14T00:00:00Z'));
+  assert.deepEqual(
+    { count: fresh.count, stale: fresh.stale, guardActive: fresh.guardActive },
+    { count: 1, stale: false, guardActive: true },
+  );
+  const stale = phoneBlocklistStatus(cfg, Date.parse('2026-12-17T00:00:00Z'));
+  assert.equal(stale.guardActive, false);
+  // Malformed / plaintext / unknown-algorithm snapshots are refused.
+  assert.equal(normalizePhoneBlocklist(null), null);
+  assert.equal(normalizePhoneBlocklist({ version: 1, algorithm: 'sha256', expiresAt: '2026-12-16T00:00:00Z', phoneHashes: ['01712345678'] }), null);
+  assert.equal(normalizePhoneBlocklist({ version: 1, algorithm: 'md5', expiresAt: '2026-12-16T00:00:00Z', phoneHashes: [hash] }), null);
+  assert.equal(normalizePhoneBlocklist({ version: 1, algorithm: 'sha256', expiresAt: 'junk', phoneHashes: [hash] }), null);
+  // Known-empty snapshot is valid (nobody blocked), distinct from null.
+  assert.deepEqual(
+    normalizePhoneBlocklist({ version: 1, algorithm: 'sha256', expiresAt: '2026-12-16T00:00:00Z', phoneHashes: [] }).phoneHashes,
+    [],
+  );
+  assert.equal(phoneBlocklistStatus({ phoneBlocklist: null }).synced, false);
+});
+
+test('validation function: synced blocklist, expiry fail-open, sha256 vectors', () => {
+  assert.equal(sha256Hex(''), createHash('sha256').update('').digest('hex'));
+  assert.equal(sha256Hex('+8801712345678'), createHash('sha256').update('+8801712345678').digest('hex'));
+  assert.equal(sha256Hex('a'.repeat(200)), createHash('sha256').update('a'.repeat(200)).digest('hex'));
+  const hash = sha256Hex('+8801712345678');
+  const now = Date.parse('2026-12-14T00:00:00Z');
+  const meta = (snap) => ({
+    shop: { metafield: { value: JSON.stringify({ phoneValidation: { enabled: true }, blockMessage: 'Blocked msg', phoneBlocklist: snap }) } },
+  });
+  const freshSnap = { version: 1, algorithm: 'sha256', expiresAt: '2026-12-16T00:00:00.000Z', phoneHashes: [hash] };
+  const cart = { deliveryGroups: [{ deliveryAddress: { phone: '01712-345678' } }] };
+  // Fresh snapshot blocks the listed phone (any input format).
+  const blocked = validationRun({ ...meta(freshSnap), cart }, now);
+  assert.equal(blocked.errors.length, 1);
+  assert.equal(blocked.errors[0].localizedMessage, 'Blocked msg');
+  // Buyer-identity phone is checked too.
+  assert.equal(validationRun({ ...meta(freshSnap), cart: { buyerIdentity: { phone: '+8801712345678' }, deliveryGroups: [] } }, now).errors.length, 1);
+  // Unlisted phone passes.
+  assert.equal(validationRun({ ...meta(freshSnap), cart: { deliveryGroups: [{ deliveryAddress: { phone: '01812345678' } }] } }, now).errors.length, 0);
+  // Stale snapshot fails OPEN; missing/malformed snapshot fails open.
+  const staleSnap = { ...freshSnap, expiresAt: '2026-12-13T00:00:00.000Z' };
+  assert.equal(validationRun({ ...meta(staleSnap), cart }, now).errors.length, 0);
+  assert.equal(validationRun({ ...meta(null), cart }, now).errors.length, 0);
+  assert.equal(validationRun({ shop: { metafield: { value: 'not-json' } }, cart }, now).errors.length, 0);
+  // Blocklist still applies when format validation is disabled.
+  const noFormat = { shop: { metafield: { value: JSON.stringify({ phoneValidation: { enabled: false }, phoneBlocklist: freshSnap }) } } };
+  assert.equal(validationRun({ ...noFormat, cart }, now).errors.length, 1);
+});
+
+test('scopes in code match shopify.app.toml', () => {
+  const toml = readFileSync(new URL('../shopify.app.toml', import.meta.url), 'utf8');
+  const match = toml.match(/^scopes = "([^"]+)"/m);
+  assert.ok(match, 'toml scopes line present');
+  assert.deepEqual(match[1].split(',').sort(), [...SCOPES].sort());
+  assert.ok(SCOPES.includes('write_draft_orders'));
+  assert.ok(!SCOPES.includes('write_orders'));
 });

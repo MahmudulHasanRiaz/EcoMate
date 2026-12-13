@@ -10,6 +10,8 @@ import {
   extractExternalShipping,
   canonicalizeExternalAddress,
   mapExternalPaymentStatus,
+  extractBuyerIp,
+  extractBuyerUserAgent,
   RECONCILE_DEFAULT_WINDOW_DAYS,
   RECONCILE_MAX_WINDOW_DAYS,
   RECONCILE_MAX_PAGES,
@@ -394,3 +396,64 @@ describe('Shopify fix bundle — address keys + payment mapping (2026-11-25)', (
   });
 });
 
+
+describe('Shopify buyer IP / user-agent (browser_ip + client_details)', () => {
+  const base = {
+    id: 1, financial_status: 'pending', total_price: '100',
+    line_items: [{ sku: 'SKU-1', title: 'Tee', quantity: 1, price: '100' }],
+  };
+
+  it('reads top-level browser_ip (webhook shape)', () => {
+    const out = normalizeOrder({ ...base, browser_ip: '203.0.113.7' } as any);
+    expect(out.buyerIp).toBe('203.0.113.7');
+    expect(out.buyerUserAgent).toBeNull();
+  });
+
+  it('falls back to client_details.browser_ip and reads user_agent', () => {
+    const out = normalizeOrder({
+      ...base,
+      client_details: { browser_ip: '198.51.100.9', user_agent: 'Mozilla/5.0 (test)' },
+    } as any);
+    expect(out.buyerIp).toBe('198.51.100.9');
+    expect(out.buyerUserAgent).toBe('Mozilla/5.0 (test)');
+  });
+
+  it('top-level browser_ip wins over client_details; provider buyerIp annotation is the last fallback', () => {
+    expect(extractBuyerIp({
+      browser_ip: '203.0.113.1',
+      client_details: { browser_ip: '203.0.113.2' },
+      buyerIp: '203.0.113.3',
+    })).toBe('203.0.113.1');
+    // Reconcile fetch annotates buyerIp beside the raw fields.
+    expect(extractBuyerIp({ buyerIp: '203.0.113.3' })).toBe('203.0.113.3');
+    // An invalid top-level value does not mask a valid fallback.
+    expect(extractBuyerIp({
+      browser_ip: '999.1.1.1',
+      client_details: { browser_ip: '203.0.113.2' },
+    })).toBe('203.0.113.2');
+  });
+
+  it('unwraps IPv4-mapped IPv6 and accepts real IPv6', () => {
+    expect(extractBuyerIp({ browser_ip: '::ffff:203.0.113.7' })).toBe('203.0.113.7');
+    expect(extractBuyerIp({ browser_ip: '2001:db8::1' })).toBe('2001:db8::1');
+  });
+
+  it('null when absent or invalid — never a guessed IP', () => {
+    expect(normalizeOrder({ ...base } as any).buyerIp).toBeNull();
+    expect(extractBuyerIp({ browser_ip: 'not-an-ip' })).toBeNull();
+    expect(extractBuyerIp({ browser_ip: '203.0.113.999' })).toBeNull();
+    expect(extractBuyerIp({ browser_ip: 12345 as any })).toBeNull();
+    expect(extractBuyerIp({ client_details: 'junk' as any })).toBeNull();
+    expect(extractBuyerIp({} as any)).toBeNull();
+  });
+
+  it('user-agent is capped and control characters are stripped', () => {
+    const ua = extractBuyerUserAgent({
+      client_details: { user_agent: `Mozilla\u0000\u001f${'x'.repeat(600)}` },
+    });
+    expect(ua).toHaveLength(512);
+    expect(ua).not.toContain('\u0000');
+    expect(extractBuyerUserAgent({ client_details: { user_agent: '  ' } })).toBeNull();
+    expect(extractBuyerUserAgent({})).toBeNull();
+  });
+});

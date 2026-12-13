@@ -188,9 +188,9 @@ export const GOOGLE_ADS_LABEL_KEY = {
 /**
  * Google Ads browser conversion ping (web-pixel sandbox cannot load
  * gtag.js, so the documented conversion-tag beacon is used). Returns null
- * unless EcoMate config supplies a label for this event — today backend
- * labels are {} (per-event labels do not exist in settings yet), so this
- * is honestly inert; the Purchase label is never accepted here.
+ * unless EcoMate config supplies a label for this event (tenant setting
+ * tracking_google_ads_label_<event>; unconfigured events stay inert);
+ * the Purchase label is never accepted here.
  */
 export function googleAdsConversionUrl(ev, googleAds) {
   if (NEVER_SEND.has(ev.eventName)) throw new Error('Never send Purchase from Shopify app');

@@ -171,6 +171,9 @@ export class BlockedEntriesService implements OnModuleInit, OnModuleDestroy {
             blockedBy: dto.blockedBy ?? existing.blockedBy,
             blockedAt: new Date(),
             expiresAt: null,
+            // A manual block is manual even if an auto-block created the
+            // row first — the synced snapshot lists manual blocks only.
+            autoBlocked: false,
           },
         });
       }
@@ -182,6 +185,7 @@ export class BlockedEntriesService implements OnModuleInit, OnModuleDestroy {
           blockedAt: new Date(),
           isActive: true,
           expiresAt: null,
+          autoBlocked: false,
         },
         create: { phone, reason: dto.reason, blockedBy: dto.blockedBy },
       });
@@ -337,6 +341,67 @@ export class BlockedEntriesService implements OnModuleInit, OnModuleDestroy {
         OR: [{ expiresAt: null }, { expiresAt: { gt: new Date() } }],
       },
     });
+  }
+
+  /**
+   * Canonical phones with an active MANUAL block, for the synced
+   * phone-blocklist snapshot in the store-bridge config
+   * (store-bridge-tracking.service.ts: hashed there, never plaintext
+   * on the wire). Mirrors findBlockedPhone's live predicate —
+   * isActive, not whitelisted, not expired — plus autoBlocked=false:
+   * auto-blocks are temporary restriction artefacts judged live, the
+   * snapshot is the manual list only (account-suspended customers and
+   * IP blocks are likewise out of scope by design).
+   *
+   * Tenant scope: like every other query in this service, no explicit
+   * tenantId filter — PrismaService's tenant context (RLS/extension)
+   * scopes the read to the caller's tenant; the bridge controller
+   * enters that context before config() runs. Adding a hand-rolled
+   * tenant filter here would diverge from findBlockedPhone/findAll.
+   *
+   * Returns at most `limit` distinct canonical numbers
+   * (normalizePhone form). Stored legacy formats collapse via
+   * canonicalisation + dedupe, so rows are paged (stable phone order,
+   * unique per tenant) until `limit` distinct numbers are collected
+   * or the table is exhausted — otherwise duplicates inside the first
+   * page could hide further blocked numbers and the caller's
+   * truncation flag (it asks for MAX+1) would lie. Numbers that do
+   * not normalize to a BD mobile are skipped: the snapshot guard is
+   * BD-phone shaped and could never match them.
+   */
+  async listBlockedPhones(limit: number): Promise<string[]> {
+    const cap = Math.floor(limit);
+    if (!Number.isFinite(cap) || cap <= 0) return [];
+    const now = new Date();
+    const phones = new Set<string>();
+    let skip = 0;
+    while (phones.size < cap) {
+      const take = cap - phones.size;
+      const rows = await this.prisma.blockedPhone.findMany({
+        where: {
+          isActive: true,
+          whitelisted: false,
+          autoBlocked: false,
+          OR: [{ expiresAt: null }, { expiresAt: { gt: now } }],
+        },
+        select: { phone: true },
+        orderBy: { phone: 'asc' },
+        skip,
+        take,
+      });
+      if (rows.length === 0) break;
+      skip += rows.length;
+      for (const row of rows) {
+        const canonical = normalizePhone(row.phone);
+        if (canonical) phones.add(canonical);
+        if (phones.size >= cap) break;
+      }
+      // Short page = table exhausted; a full page that added nothing
+      // new (all duplicates/invalid) still advances `skip`, so the
+      // loop always makes progress and terminates.
+      if (rows.length < take) break;
+    }
+    return [...phones];
   }
 
   async countPhoneOrders(phone: string, windowMinutes: number) {

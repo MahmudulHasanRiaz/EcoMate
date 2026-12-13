@@ -5,9 +5,13 @@
 //  - attribution attach via cart attributes -> order note_attributes
 //  - incomplete-checkout capture (contact info -> EcoMate CheckoutLead)
 //  - COD ceiling warning (hard hide is the payment-customization function)
-// Plan note: checkout UI extensions run on all plans; some targets/APIs
-// are Plus-gated — this extension uses only widely available APIs and
-// degrades to no-op when an API is absent. Verify on the live store.
+// Plan note (correct limits): checkout UI extensions on the
+// information / shipping / payment steps are Shopify Plus only, so
+// this live verdict guard is the Plus path. Non-Plus native checkout
+// is guarded by the synced-blocklist validation Function (public-app
+// Functions run on non-Plus plans) and the COD popup form's live
+// check. Thank-you-page UI extensions run on all plans except
+// Starter (separate target, not this component).
 import {
   reactExtension, Banner, useBuyerJourneyIntercept, useShippingAddress,
   useEmail, usePhone, useCartLines, useTotalAmount, useSettings,

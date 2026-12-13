@@ -1,17 +1,23 @@
-// Shopify app-server helpers: webhook HMAC, OAuth (public-app ready),
-// Admin GraphQL client, web-pixel + metafield sync.
-// Custom-app installs skip OAuth (Admin API token from Shopify admin);
-// the OAuth path exists so the same code can go public later unchanged.
+// Shopify app-server helpers: webhook HMAC, OAuth (public App Store
+// app), Admin GraphQL client, web-pixel + metafield sync.
 import { createHmac, timingSafeEqual, randomBytes } from 'node:crypto';
 
 export const API_VERSION = '2025-10';
+// Must stay in sync with shopify.app.toml [access_scopes] (tested).
+// Least-privilege set for the public listing; every scope needs a
+// stated purpose for App Store review + protected-data approval.
 export const SCOPES = [
-  'read_orders',           // site_only restriction count + attribution read-back
+  'read_orders',           // site_only restriction count + attribution read-back (protected data)
+  'read_draft_orders',     // COD-form draft order read-back / dedupe
+  'write_draft_orders',    // COD popup form creates + completes draft orders
+  'read_products',         // COD form variant/SKU/price lookup
   'read_checkouts',        // incomplete-checkout capture (protected data approval needed)
   'write_pixels',          // web pixel extension activation
   'read_customer_events',  // required alongside write_pixels
-  'write_app_proxy',       // not used; kept out — see README scopes note
-].filter((s) => s !== 'write_app_proxy');
+  'read_script_tags',      // duplicate-pixel detection (onboarding warnings)
+  // Deliberately NOT requested: write_orders, read_customers.
+  // (phone arrives via checkout/webhook; no customer lookup needed).
+];
 
 export function isValidShopDomain(shop) {
   return /^[a-z0-9][a-z0-9-]*\.myshopify\.com$/i.test(String(shop ?? ''));
@@ -84,8 +90,8 @@ export async function syncWebPixel({ shop, accessToken, settingsJson, fetchImpl 
   return { webPixelId: result?.webPixel?.id, allPixels: pixels };
 }
 
-/** Write guard config to a shop metafield the Shopify Functions read. */
-export async function syncGuardMetafield({ shop, accessToken, configObj, fetchImpl = fetch }) {
+/** Write a JSON shop metafield (Functions + thank-you extension read these). */
+export async function syncShopMetafield({ shop, accessToken, namespace = 'ecomate', key, configObj, fetchImpl = fetch }) {
   const shopData = await adminGraphql({ shop, accessToken, query: `query { shop { id } }`, fetchImpl });
   const mutation = `mutation($metafields: [MetafieldsSetInput!]!) {
     metafieldsSet(metafields: $metafields) { metafields { id } userErrors { message } } }`;
@@ -93,7 +99,7 @@ export async function syncGuardMetafield({ shop, accessToken, configObj, fetchIm
     shop, accessToken, query: mutation, fetchImpl,
     variables: {
       metafields: [{
-        ownerId: shopData.shop.id, namespace: 'ecomate', key: 'guards',
+        ownerId: shopData.shop.id, namespace, key,
         type: 'json', value: JSON.stringify(configObj),
       }],
     },
@@ -114,4 +120,14 @@ export async function recentOrders({ shop, accessToken, sinceIso, fetchImpl = fe
     variables: { q: `created_at:>=${sinceIso}` },
   });
   return data?.orders?.nodes ?? [];
+}
+
+/** Guard config metafield (ecomate.guards) — Shopify Functions read it. */
+export function syncGuardMetafield(args) {
+  return syncShopMetafield({ ...args, key: 'guards' });
+}
+
+/** Thank-you config metafield (ecomate.thank_you) — extension fallback. */
+export function syncThankYouMetafield(args) {
+  return syncShopMetafield({ ...args, key: 'thank_you' });
 }

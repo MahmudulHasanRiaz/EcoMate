@@ -66,11 +66,12 @@ describe('TrackingSettings provider navigation', () => {
     useEntitlementsStore.setState({ features: ['*'], loaded: true })
   })
 
-  it('renders Meta, TikTok, and GA4 provider tabs with Meta selected by default', async () => {
+  it('renders Meta, TikTok, GA4, and Google Ads provider tabs with Meta selected by default', async () => {
     const screen = await renderSettings()
     await expect.element(screen.getByRole('tab', { name: /meta/i })).toBeVisible()
     await expect.element(screen.getByRole('tab', { name: /tiktok/i })).toBeVisible()
     await expect.element(screen.getByRole('tab', { name: /ga4/i })).toBeVisible()
+    await expect.element(screen.getByRole('tab', { name: /google ads/i })).toBeVisible()
     // Meta content visible; other providers hidden until selected.
     await expect.element(screen.getByText('Meta Destinations (Pixels)')).toBeVisible()
     await expect.element(screen.getByText('TikTok Events API', { exact: true })).not.toBeInTheDocument()
@@ -210,6 +211,68 @@ describe('TrackingSettings GA4 + Clarity (Boss 2026-12-09)', () => {
     await expect.element(screen.getByRole('tab', { name: /meta/i })).toBeVisible()
     await expect.element(screen.getByRole('tab', { name: /ga4/i })).not.toBeInTheDocument()
     await expect.element(screen.getByRole('tab', { name: /clarity/i })).not.toBeInTheDocument()
+    await expect.element(screen.getByRole('tab', { name: /google ads/i })).not.toBeInTheDocument()
     await expect.element(screen.getByRole('tab', { name: /tiktok/i })).not.toBeInTheDocument()
+  })
+})
+
+describe('TrackingSettings Google Ads per-event labels', () => {
+  beforeEach(() => {
+    vi.clearAllMocks()
+    useEntitlementsStore.setState({ features: ['*'], loaded: true })
+    vi.mocked(systemSettingsApi.set).mockResolvedValue({} as any)
+  })
+
+  it('shows the six pre-purchase label fields with stored values, Purchase kept separate', async () => {
+    const screen = await renderSettings({
+      tracking_google_ads_label_page_view: 'PV-LABEL',
+      tracking_google_ads_label_add_to_cart: 'ATC-LABEL',
+    })
+    await userEvent.click(screen.getByRole('tab', { name: /google ads/i }))
+    await expect.element(screen.getByRole('heading', { name: 'Google Ads' })).toBeVisible()
+    await expect.element(screen.getByLabelText(/page view conversion label/i)).toHaveValue('PV-LABEL')
+    await expect.element(screen.getByLabelText(/view content conversion label/i)).toHaveValue('')
+    await expect.element(screen.getByLabelText(/add to cart conversion label/i)).toHaveValue('ATC-LABEL')
+    await expect.element(screen.getByLabelText(/initiate checkout conversion label/i)).toHaveValue('')
+    await expect.element(screen.getByLabelText(/add payment info conversion label/i)).toHaveValue('')
+    await expect.element(screen.getByLabelText(/search conversion label/i)).toHaveValue('')
+    // No Purchase label field on this tab: EcoMate sends Purchase itself.
+    await expect.element(screen.getByLabelText(/purchase conversion label/i)).not.toBeInTheDocument()
+    await expect.element(screen.getByText(/do not paste the purchase/i)).toBeVisible()
+  })
+
+  it('saves all six tracking_google_ads_label_* keys through the existing save flow', async () => {
+    const screen = await renderSettings({
+      tracking_google_ads_label_page_view: 'PV-LABEL',
+    })
+    await userEvent.click(screen.getByRole('tab', { name: /google ads/i }))
+    await userEvent.fill(screen.getByLabelText(/add to cart conversion label/i), 'ATC-LABEL')
+    await userEvent.fill(screen.getByLabelText(/search conversion label/i), 'SEARCH-LABEL')
+    await userEvent.click(screen.getByRole('button', { name: /save changes/i }))
+    await vi.waitFor(() => expect(systemSettingsApi.set).toHaveBeenCalled())
+    const saved = Object.fromEntries(
+      vi.mocked(systemSettingsApi.set).mock.calls.map(([key, value]) => [key, value]),
+    )
+    expect(saved).toMatchObject({
+      tracking_google_ads_label_page_view: 'PV-LABEL',
+      tracking_google_ads_label_view_content: '',
+      tracking_google_ads_label_add_to_cart: 'ATC-LABEL',
+      tracking_google_ads_label_initiate_checkout: '',
+      tracking_google_ads_label_add_payment_info: '',
+      tracking_google_ads_label_search: 'SEARCH-LABEL',
+    })
+  })
+
+  it('rejects an invalid label and a copy of the Purchase label without saving', async () => {
+    const screen = await renderSettings({
+      tracking_google_ads_conversion_label: 'PURCHASE-LABEL',
+    })
+    await userEvent.click(screen.getByRole('tab', { name: /google ads/i }))
+    await userEvent.fill(screen.getByLabelText(/page view conversion label/i), 'bad label!')
+    await userEvent.click(screen.getByRole('button', { name: /save changes/i }))
+    expect(systemSettingsApi.set).not.toHaveBeenCalled()
+    await userEvent.fill(screen.getByLabelText(/page view conversion label/i), 'PURCHASE-LABEL')
+    await userEvent.click(screen.getByRole('button', { name: /save changes/i }))
+    expect(systemSettingsApi.set).not.toHaveBeenCalled()
   })
 })

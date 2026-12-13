@@ -131,6 +131,44 @@ import { isAllowedCustomField } from '../sync/field-matrix';
  *   assertRestVariantLimit; over-cap products raise an explicit issue
  *   instead of a half-written remote product).
  */
+/**
+ * Buyer IP from a Shopify order payload (webhook or REST fetch):
+ * top-level `browser_ip`, falling back to `client_details.browser_ip`.
+ * Returns undefined for missing/invalid values — never guesses, so the
+ * ingest-side blocked-IP flag only fires on a real address.
+ *
+ * normalize-order.ts extracts the same fields (extractBuyerIp) on
+ * both the webhook and reconcile payloads and store-order-ingest
+ * passes the result to ordersSvc.create(dto, buyerIp, …);
+ * fetchOrders below requests the fields and annotates `buyerIp`.
+ */
+export function extractShopifyBuyerIp(order: unknown): string | undefined {
+  if (!order || typeof order !== 'object') return undefined;
+  const o = order as Record<string, unknown>;
+  const details =
+    o.client_details && typeof o.client_details === 'object'
+      ? (o.client_details as Record<string, unknown>)
+      : {};
+  for (const candidate of [o.browser_ip, details.browser_ip, o.buyerIp]) {
+    if (typeof candidate !== 'string') continue;
+    const ip = candidate.trim().replace(/^::ffff:/i, '');
+    if (isValidIpAddress(ip)) return ip;
+  }
+  return undefined;
+}
+
+function isValidIpAddress(ip: string): boolean {
+  if (/^\d{1,3}(\.\d{1,3}){3}$/.test(ip)) {
+    return ip.split('.').every((part) => Number(part) <= 255);
+  }
+  // IPv6: hex groups + colons (incl. :: compression), no zone ids.
+  return (
+    ip.includes(':') &&
+    /^[0-9a-fA-F:]+$/.test(ip) &&
+    ip.split(':').every((part) => part.length <= 4)
+  );
+}
+
 export const SHOPIFY_API_VERSION = '2026-10';
 
 /** REST variant/option ceiling for deprecated products/variants endpoints. */
@@ -2218,7 +2256,10 @@ export class ShopifyProvider extends BaseCommerceProvider {
       params.set('created_at_max', opts.until.toISOString());
       params.set(
         'fields',
-        'id,name,financial_status,fulfillment_status,cancelled_at,cancel_reason,total_price,currency,created_at,updated_at,line_items,customer,phone,email,shipping_address,billing_address,note,shipping_lines',
+        // browser_ip + client_details: buyer IP for the ingest-side
+        // blocked-IP flag (webhook payloads carry them by default;
+        // without them here a reconciled order would lose the IP).
+        'id,name,financial_status,fulfillment_status,cancelled_at,cancel_reason,total_price,currency,created_at,updated_at,line_items,customer,phone,email,shipping_address,billing_address,note,note_attributes,shipping_lines,browser_ip,client_details',
       );
       if (opts.status && opts.status.length > 0) params.set('financial_status', opts.status.join(','));
     }
@@ -2226,7 +2267,16 @@ export class ShopifyProvider extends BaseCommerceProvider {
       store,
       `/orders.json?${params.toString()}`,
     );
-    const orders = (data.orders ?? []) as NormalizedOrder[];
+    // Annotate buyerIp (extracted + validated) beside the raw
+    // browser_ip/client_details so normalize/ingest has one field to
+    // pass to ordersSvc.create. Orders without a usable IP are left
+    // untouched — no fabricated address.
+    const orders = ((data.orders ?? []) as Record<string, unknown>[]).map(
+      (order) => {
+        const buyerIp = extractShopifyBuyerIp(order);
+        return (buyerIp ? { ...order, buyerIp } : order) as NormalizedOrder;
+      },
+    );
     const nextCursor = this.nextPageInfo(link);
     return {
       orders,

@@ -15,9 +15,9 @@ tracking model (`docs/external-site-tracking-model.md`, Boss 2026-12-10):
   are pulled via the signed store-bridge API; nothing is typed into Shopify.
 - **Shopify built-in data sharing must be OFF** (see onboarding).
 
-**Distribution: custom app first** (fast, per-tenant install, no App Store
-review), structure ready for public later (OAuth routes, per-shop registry,
-GDPR webhooks, embedded home). Order sync is **not** duplicated here:
+**Distribution: public App Store app** (Boss decision 2026-12-13 — public
+listing, not custom-app-first; OAuth install, embedded home, GDPR webhooks).
+Order sync is **not** duplicated here:
 EcoMate backend already ingests Shopify orders/products
 (`apps/backend/src/stores/providers/shopify.provider.ts`, webhooks
 `orders/create|updated|delete`, `products/update`, status push).
@@ -31,7 +31,7 @@ app/lib/events.mjs             event map, SKU content_id, direct Meta/TikTok/GA4
 app/lib/{phone,attribution,guards,config,shopify}.mjs
 extensions/web-pixel/          standard customer events -> platform beacons + server mirror
 extensions/checkout-ui/        phone validation, block/restriction verdict, incomplete capture
-extensions/checkout-validation/  Function: BD phone backstop (no network in Functions)
+extensions/checkout-validation/  Function: BD phone + synced hashed blocklist (non-Plus guard)
 extensions/payment-customization/ Function: hide COD above ceiling
 extensions/theme-app-extension/  attribution capture (cookies) + Clarity injection
 tests/app.test.mjs             node --test, pure logic + function runs
@@ -43,14 +43,14 @@ tests/app.test.mjs             node --test, pure logic + function runs
 |---|---|---|---|
 | 1 | Link/auth to EcoMate store | ✅ Done | storeId + bridge secret; app inert until linked |
 | 2 | Config pull from EcoMate | ✅ Done | bridge `/config`, 5-min TTL, pushed to pixel settings + function metafield |
-| 3 | Browser Meta/TikTok/GA4/Google Ads pre-purchase | ✅ Done | web pixel standard events, direct beacons, SKU content_id, consent-gated. Google Ads conversion beacon is label-gated (backend per-event `labels` are `{}` today, so inert until EcoMate settings carry them; Purchase label never reaches the pixel) |
+| 3 | Browser Meta/TikTok/GA4/Google Ads pre-purchase | ✅ Done | web pixel standard events, direct beacons, SKU content_id, consent-gated. Google Ads beacon is label-gated per event: EcoMate settings `tracking_google_ads_label_<event>` (page_view/view_content/add_to_cart/initiate_checkout/add_payment_info/search) populate bridge `labels`; unconfigured events stay inert and the Purchase label never reaches the pixel (a copy pasted into a pre-purchase field is dropped backend-side) |
 | 4 | Microsoft Clarity | ✅ Done | theme extension (pixel sandbox cannot inject scripts) |
 | 5 | Server pre-purchase events | ✅ Done | Direct senders (Meta CAPI per-destination/TikTok/GA4 MP) fed by bridge `/config` `serverCredentials` (canonical, verified on staging backend); `direct-unconfigured` reported honestly when no entitled token is configured in EcoMate. Opt-in `bridge` interim mode is EcoMate-metered, off by default |
 | 6 | Consent / opt-out | ✅ Done | Shopify customer privacy + EcoMate consent-required flag |
 | 7 | Duplicate pixel detection | ⚠️ Partial | Other web pixels + pixel script tags detected via API; built-in channel data-sharing toggle is **not API-readable** — mandatory manual onboarding check + warning |
-| 8 | BD phone validation | ✅ Done | checkout UI intercept + validation Function backstop |
-| 9 | Phone/IP block check | ⚠️ Partial | Phone + IP block enforced at checkout: checkout extension has no buyer-IP API, so the app server uses the checkout-check request IP (buyer's fetch) for bridge contact/restriction checks. EcoMate ingest-side IP flag exists but Shopify ingest passes no buyer IP (backend gap below) |
-| 10 | Order restriction — global | ✅ Done | bridge `restriction-check` verdict at checkout |
+| 8 | BD phone validation | ✅ Done | Plus checkout UI intercept + validation Function (all plans) |
+| 9 | Phone/IP block check | ⚠️ Partial | Plus: live bridge verdict at checkout (app server uses the checkout-check request IP — no buyer-IP API in checkout). Non-Plus native checkout: validation Function checks the phone's SHA-256 hash against the synced blocklist snapshot in the `ecomate.guards` metafield (72h expiry, **fail-open when stale/missing**, re-synced every 6h + on demand; manual phone blocks only — no IP/suspended/restriction-count in a Function). COD popup form: live check on all plans |
+| 10 | Order restriction — global | ✅ Done (Plus/COD form) | bridge `restriction-check` live verdict; cannot run inside a Function, so non-Plus native checkout does not get the count check |
 | 11 | Order restriction — site_only | ✅ Done | app server counts this shop's recent orders (Admin API) when EcoMate defers |
 | 12 | COD ceiling | ✅ Done | payment-customization Function hides COD + checkout warning banner |
 | 13 | Incomplete checkout capture | ✅ Done | checkout UI capture + `checkouts/*` webhooks → bridge `incomplete-orders`; complete on `orders/create`. Webhook email/phone need protected-customer-data approval |
@@ -59,42 +59,100 @@ tests/app.test.mjs             node --test, pure logic + function runs
 | 16 | Order/product sync, status push | ✅ Existing | EcoMate backend Shopify provider — reused, not duplicated |
 
 **Counts: 14 done (incl. 1 existing-backend), 2 partial, 0 not-possible.**
-Platform limits that shape the partials: web-pixel sandbox (no DOM/cookies/
-script injection), Functions have no network (live verdicts must go through
-the checkout UI extension), no buyer-IP in checkout, built-in data-sharing
-toggle not exposed via API. Checkout UI extensions run on all plans; the
-cart/checkout **validation Function has been Plus-gated** in some
-plans/regions — verify on the target store (UI guard works without it).
-Payment-customization Functions likewise verify per store plan.
 
-## Setup — custom app (recommended first)
+### Plan limits (correct, Boss-verified 2026-12-13)
+
+| Surface | Plans |
+|---|---|
+| Checkout UI extensions — information / shipping / payment steps | **Plus only** (live verdict guard lives here) |
+| Thank-you page UI extensions | All plans **except Starter** |
+| Public-app Functions (validation, payment customization) | **Non-Plus included** (synced-blocklist guard + COD ceiling) |
+| Theme extension / COD popup form + draft orders | All plans (live EcoMate check) |
+| Web pixel | All plans |
+
+Other platform limits: web-pixel sandbox (no DOM/cookies/script injection),
+Functions have no network and no buyer IP, built-in data-sharing toggle not
+exposed via API. Blocklist snapshot honesty: hashes keep plaintext numbers
+out of Shopify, but a BD mobile space is small enough that a leaked snapshot
+is brute-forceable — treat it as personal data (see protected data below).
+Snapshot cap is 2,000 numbers (`truncated` is reported in sync/status, never
+hidden); beyond that the Plus/COD live check remains authoritative.
+
+## Setup — public App Store app
 
 Boss/merchant-side steps (cannot be done from this repo):
 
 1. **Connect the store in EcoMate first** (Sales Channels → Shopify) so the
    storeId + bridge secret exist and order sync already flows.
-2. Shopify admin → Settings → Apps and sales channels → Develop apps →
-   **Create an app** (custom app). Configure Admin API scopes:
-   `read_orders, read_checkouts, write_pixels, read_customer_events`.
-   Install it; copy the Admin API access token, API key and API secret.
-   (For a Partner/public app instead: create the app in the Partner
-   dashboard, fill `shopify.app.toml` placeholders, deploy extensions with
-   Shopify CLI — `shopify app deploy`.)
+2. Create the app in the Shopify Partner/Dev dashboard as a **public** app;
+   fill `shopify.app.toml` placeholders (client id, app host), deploy with
+   Shopify CLI (`shopify app deploy`). Apply for **protected customer data**
+   access (below) before listing — review needs the scopes' purposes.
 3. Deploy this app server anywhere HTTPS (env from `.env.example`), set
-   `APP_URL`, shop domain, admin token, EcoMate API base/storeId/secret.
-4. Deploy extensions (`shopify app deploy` with Shopify CLI, or custom-app
-   extension upload), set checkout-UI + theme-block settings
-   (`app_server_url`, shop domain), enable the theme app embed.
+   `APP_URL` + Shopify API key/secret. Merchants install via OAuth; the
+   env-seeded single shop is for local/dev testing only. Before listing,
+   replace the in-memory shop registry with durable storage (marked TODO
+   in `app/server.mjs`).
+4. Set checkout-UI + theme-block settings (`app_server_url`, shop domain),
+   enable the theme app embed. On non-Plus stores the checkout-UI guard
+   simply does not render — the validation Function + COD form carry the
+   guard there; do not promise merchants the Plus live verdict on non-Plus.
 5. **Turn Shopify built-in data sharing OFF**: Facebook & Instagram channel,
    Google & YouTube channel, TikTok channel, and Settings → Customer events
    — remove/disable their pixels. Leaving them on duplicates events and
-   fires an instant Purchase outside EcoMate control.
-6. Sync config: `POST /api/admin/sync {shop}` (writes pixel settings +
-   guard metafield). Check `GET /api/admin/status?shop=…` — resolve every
-   duplicate warning.
-7. Test on the store (see below). `SERVER_EVENTS_MODE` defaults to
+   fires an instant Purchase outside EcoMate control. (Duplicate-tracking
+   confirmation is required only to enable tracking, never to install or
+   place orders.)
+6. **Native checkout settings (verify in Shopify admin → Settings →
+   Checkout):** set customer contact method to **Phone number or email**
+   so email is optional for BD COD buyers (a store can otherwise force
+   email — EnliveBD live test, 2026-12-13), and set **shipping address
+   phone number = Required** so every native order carries a callable
+   number. Note Shopify's native phone field is lenient: it accepts and
+   auto-formats `017…`, `88017…`, `+88017…`, `0088017…` and bare `17…`
+   on blur, rejecting only clearly-too-short input — it does NOT enforce
+   BD operator prefix (013–019) or exact digit count. Strict BD
+   validation is EcoMate's job: the validation Function (native checkout)
+   and the COD popup form enforce it; EcoMate stores the canonical
+   `+8801…` form regardless of what the buyer typed.
+7. Sync config: `POST /api/admin/sync {shop}` (writes pixel settings +
+   guard metafield incl. blocklist snapshot; response reports snapshot
+   count/expiry/truncation). The server also re-syncs every 6h
+   (`SYNC_INTERVAL_MS`). Check `GET /api/admin/status?shop=…` — resolve
+   every duplicate warning; a stale/absent blocklist snapshot means the
+   non-Plus guard is failing open.
+8. Test on the store (see below). `SERVER_EVENTS_MODE` defaults to
    `direct` (tokens come from EcoMate config `serverCredentials`); only
    explicitly opt into `bridge` interim knowing it is EcoMate-metered.
+
+### Scopes (least privilege; `shopify.app.toml` = `app/lib/shopify.mjs`, tested)
+
+| Scope | Purpose |
+|---|---|
+| `read_orders` | site_only restriction count, attribution read-back |
+| `read_draft_orders`, `write_draft_orders` | COD popup form creates/reads/completes draft orders |
+| `read_products` | COD form variant/SKU/price lookup |
+| `read_checkouts` | incomplete-checkout capture |
+| `write_pixels`, `read_customer_events` | web pixel activation |
+| `read_script_tags` | duplicate-pixel detection warnings |
+
+Deliberately **not** requested: `write_orders` (order sync/status is the
+EcoMate backend provider, separate credentials), `read_customers` (buyer
+phone arrives via checkout/webhooks; no customer lookup needed).
+
+### Protected customer data
+
+`read_orders` / `read_checkouts` expose name, email, phone, address and
+order details. A public app needs Shopify's protected-customer-data
+approval (Partner dashboard: purpose, minimisation, retention, encryption
+in transit/at rest, staff access) **before** those fields are released;
+without it they arrive redacted/null and incomplete capture + site_only
+phone counting degrade fail-open — never fabricated. Buyer IP
+(`browser_ip`) and the hashed blocklist snapshot are personal data under
+the same posture: collect only for block/restriction checks, retain only
+as long as the order/lead record needs, never sell/share, honour the GDPR
+mandatory webhooks (`customers/data_request`, `customers/redact`,
+`shop/redact` — subscribed in `shopify.app.toml`).
 
 ## Testing
 
@@ -104,25 +162,117 @@ npm test    # node --test: phone, bridge signatures, event/Purchase guard,
 npm run check
 ```
 
-Live-store test checklist (after Boss creates the app): pixel events in
-Meta Events Manager Test Events with SKU content_ids and **no Purchase** on
-thank-you; blocked phone refused at checkout; restriction verdict; COD
-hidden above ceiling; incomplete lead appears in EcoMate; order
-`note_attributes` carries `_ecomate_attribution`; built-in sharing OFF
-verified manually.
+Live-store test checklist (staging tenant only, never production): pixel
+events in Meta Events Manager Test Events with SKU content_ids and **no
+Purchase** on thank-you; blocked phone refused at checkout on Plus (live)
+AND on a non-Plus store (synced Function, fresh snapshot) and allowed
+again after unblock + re-sync; stale snapshot fails open; restriction
+verdict; COD hidden above ceiling; incomplete lead appears in EcoMate;
+order `note_attributes` carries `_ecomate_attribution`; built-in sharing
+OFF verified manually.
 
-## Known backend gaps (EcoMate side, not this app)
+## Known integration gaps (full repo, outside this snapshot)
 
-- Google Ads per-event pre-purchase labels do not exist in EcoMate
-  settings yet (`/config` sends `labels: {}`); browser Google Ads
-  conversions stay inert until they do. The single stored label is the
-  EcoMate-sent Purchase label and must never fire on the site.
-- Shopify order ingest passes no buyer IP (`store-order-ingest.service.ts`
-  calls `ordersSvc.create(dto, undefined, …)`; `normalize-order.ts`
-  extracts no `browser_ip`/`client_details`), so the ingest-side
-  BLOCKED_IP flag cannot fire for Shopify orders. Checkout-time IP block
-  in this app covers the pre-purchase leg.
+- **Blocklist source**: bridge `/config` emits the hashed snapshot only
+  when `BlockedEntriesService.listBlockedPhones(limit)` exists (tenant-
+  scoped manual phone blocks). Implement it in the full repo; until then
+  `blocking.phoneBlocklist` is `null` and the non-Plus synced guard is
+  inert (fail-open). Account-suspended customers and IP blocks are not
+  in the snapshot by design (live check / ingest only).
+- **Buyer IP pass-through**: the Shopify provider now requests
+  `browser_ip,client_details` (plus `note_attributes`) in `fetchOrders`,
+  annotates `buyerIp`, and exports `extractShopifyBuyerIp()`. Still
+  needed in the full repo: `normalize-order.ts` calls the extractor on
+  webhook + reconcile payloads and `store-order-ingest.service.ts`
+  passes it to `ordersSvc.create(dto, buyerIp, …)` instead of
+  `undefined`, so the ingest-side BLOCKED_IP flag can fire.
+- **Google Ads label settings UI**: keys
+  `tracking_google_ads_label_<event>` are read by the bridge config;
+  the tenant-admin Tracking settings form must expose them (absent =
+  inert). The Purchase label field must stay clearly separate.
 - Companion settings arrive under `wordpressCompanion` key; a
   platform-neutral `companion`/`shopifyCompanion` key is preferred
   (this app already reads it first when present).
-- Credential reveal/rotation UX for storeId + bridge secret (shared with Woo).
+- Durable shop registry + job-driven sync before App Store listing
+  (in-memory map today); credential reveal/rotation UX for storeId +
+  bridge secret (shared with Woo).
+## COD popup mode
+
+Merchant selects `cod_popup` | `native` | `both` (EcoMate config
+`companion.cod.mode` when the backend exposes it — see gaps; theme block
+setting is the UI fallback, server config wins when reachable). Enable
+**one** surface: the section block on product/cart templates **or** the
+app embed (cart context, any page) — enabling both shows two buttons.
+Block settings also carry district/thana required/optional/disabled and
+the optional upsell (enable + variant ID + label; EcoMate
+`companion.cod.upsell` is the alternative source).
+
+Flow: popup validates BD phone (Bangla digits accepted) → lead capture
+on valid phone (`POST /api/cod/lead`) → submit (`POST /api/cod/order`,
+`Idempotency-Key` required) → server re-validates (thana must belong to
+district when both enabled), prices variants via Admin API, captures/
+refreshes the lead, runs the live EcoMate guard (block/restriction/COD
+ceiling on the server subtotal; fail-open unless merchant
+`cod.failClosed` or `FAIL_CLOSED=true`), creates + completes the draft
+order `paymentPending`, closes the lead. Attribution rides draft
+`customAttributes` as per-key `_ecomate_*` → order `note_attributes`.
+
+Limits (honest): no shipping rate/discount/tax logic beyond Shopify
+draft defaults (delivery charge is not added — merchant/future config);
+draft orders can oversell (`availableForSale` is the gate, inventory is
+not hard-checked); rate-limit + idempotency stores are in-memory per
+instance (draft tag lookup is the cross-restart backstop; multi-instance
+needs Redis/durable store); popup order does not clear the Shopify cart;
+no email field, so no Shopify order-confirmation email unless EcoMate
+sends one; block district/thana settings and EcoMate `cod` field modes
+must be kept in sync by the merchant until EcoMate owns both (popup
+applies the stricter of the two).
+
+**Public App Store review risk:** creating orders outside Shopify
+checkout via draft orders is the known grey area — reviewers may treat
+a checkout-bypassing COD form as circumventing checkout extensibility /
+Shopify Payments, and `write_orders` + protected customer data
+(name/phone/address on drafts) need justification + approval. Custom-app
+distribution avoids review; for public listing, expect scrutiny, keep
+native checkout available (`both` mode), and be ready to gate the popup
+behind review feedback. Also verify `draftOrderComplete` behaviour
+(inventory, taxes, order emails, Plus/non-Plus) on the live test store.
+
+## Thank-you / order-status config shape
+
+EcoMate tenant admin (bridge `companion.thankYou`, preferred) or per-shop
+`settings.thankYou` via authenticated `POST /api/admin/settings`:
+
+```json
+{ "thankYou": {
+  "enabled": true, "heading": "", "showCodAmount": true,
+  "codMessage": "Please keep {amount} {currency} ready — pay in cash when your order is delivered.",
+  "manualPaymentIsCod": true,
+  "deliveryGuidance": "Delivery in 2-3 days…",
+  "supportPhone": "01…", "supportWhatsapp": "01…", "supportEmail": "", "supportHours": "",
+  "trackingUrlTemplate": "https://track.example/orders/{confirmation}",
+  "upsellHeading": "You may also like",
+  "upsells": [{ "title": "…", "url": "/products/…", "price": 299, "imageUrl": "https://…" }]
+} }
+```
+
+Absent fields hide their section. Backend follow-up: bridge `/config` does
+not send `companion.thankYou` yet (this app reads it the moment it does;
+until then per-shop settings are the source).
+
+## Limits (this slice)
+
+- Registry is a single-instance encrypted file (whole-file atomic rewrite
+  per mutation). Multi-instance deploys need Postgres/SQLite on shared
+  storage; key rotation/re-encryption tooling is not built yet.
+- Thank-you/order-status extension is React (API 2025-07 is the last React
+  version) — migrate to Polaris web components before 2026-10-01, together
+  with the checkout-guard extension. Mixed checkout + customer-account
+  targets in one extension directory must be verified with Shopify CLI on
+  the target API version; modules split cleanly if CLI requires it.
+- Order-status COD amount is platform-blocked (no total/payment API) and
+  deliberately not worked around with an unauthenticated order lookup.
+- Embedded home is dependency-free HTML + App Bridge, not Polaris React;
+  visual polish/App Store review pass still needed. Session-token auth is
+  implemented; Shopify token exchange for expiring offline tokens is not
+  (OAuth offline token is stored as issued).

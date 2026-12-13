@@ -29,9 +29,14 @@
  *        storefront leads is NOT fired here; the plugin may send a
  *        'lead' event through the signed tracking endpoint instead.
  *
- * Settings live in blockSettings.data.wordpressCompanion (JSON, no
- * migration); normalizeWordpressCompanion is the single shape authority
- * shared by the config projection and this service.
+ * Settings live in blockSettings.data (JSON, no migration) under
+ * wordpressCompanion, with companion/shopifyCompanion sections merged
+ * over it (Shopify COD + thank-you config); normalizeWordpressCompanion
+ * is the single shape authority shared by the config projection
+ * (wordpressCompanion + platform-neutral companion alias) and this
+ * service. Its cod/thankYou shapes mirror the Shopify app's
+ * normalizeCodConfig/normalizeThankYouConfig exactly, so the app can
+ * consume them without a second interpretation layer.
  */
 import { BadRequestException, Injectable } from '@nestjs/common';
 import { PrismaService } from '../../prisma/prisma.service';
@@ -41,6 +46,47 @@ import {
   normalizePhone,
   phoneVariants,
 } from '../../common/utils/phone-utils';
+
+export type CompanionCodMode = 'cod_popup' | 'native' | 'both';
+export type CompanionFieldMode = 'required' | 'optional' | 'disabled';
+
+export interface CompanionCodSettings {
+  mode: CompanionCodMode;
+  popupEnabled: boolean;
+  nativeEnabled: boolean;
+  /** Merchant opt-in: guard outage blocks checkout (default fail-open). */
+  failClosed: boolean;
+  districtField: CompanionFieldMode;
+  thanaField: CompanionFieldMode;
+  upsell: { enabled: boolean; variantId: string | null; label: string };
+}
+
+export interface CompanionThankYouUpsell {
+  title: string;
+  url: string;
+  price: number | null;
+  compareAtPrice: number | null;
+  imageUrl: string | null;
+  variantId: string | null;
+}
+
+export interface CompanionThankYouSettings {
+  enabled: boolean;
+  heading: string;
+  showCodAmount: boolean;
+  codMessage: string;
+  codReminder: string;
+  manualPaymentIsCod: boolean;
+  deliveryGuidance: string;
+  supportPhone: string;
+  supportWhatsapp: string;
+  supportEmail: string;
+  supportHours: string;
+  trackingUrlTemplate: string;
+  trackingLabel: string;
+  upsellHeading: string;
+  upsells: CompanionThankYouUpsell[];
+}
 
 export interface WordpressCompanionSettings {
   orderRestriction: {
@@ -54,6 +100,8 @@ export interface WordpressCompanionSettings {
   incompleteCapture: { enabled: boolean };
   phoneValidation: { enabled: boolean };
   codCeiling: { enabled: boolean; maxAmount: number };
+  cod: CompanionCodSettings;
+  thankYou: CompanionThankYouSettings;
 }
 
 export const WORDPRESS_COMPANION_DEFAULTS: WordpressCompanionSettings = {
@@ -68,6 +116,41 @@ export const WORDPRESS_COMPANION_DEFAULTS: WordpressCompanionSettings = {
   incompleteCapture: { enabled: true },
   phoneValidation: { enabled: true },
   codCeiling: { enabled: false, maxAmount: 0 },
+  // COD defaults match the Shopify app: both surfaces available
+  // (native checkout is never removed by surprise), fail-open on
+  // guard outage, district/thana optional, no upsell.
+  cod: {
+    mode: 'both',
+    popupEnabled: true,
+    nativeEnabled: true,
+    failClosed: false,
+    districtField: 'optional',
+    thanaField: 'optional',
+    upsell: { enabled: false, variantId: null, label: '' },
+  },
+  // Thank-you defaults: block on, COD amount shown, generic COD copy
+  // (no merchant claim), and NO support/delivery/tracking/upsell
+  // content until the tenant configures it (config-truth: absent
+  // sections stay hidden in the app, never hardcoded).
+  thankYou: {
+    enabled: true,
+    heading: '',
+    showCodAmount: true,
+    codMessage:
+      'Please keep {amount} {currency} ready — pay in cash when your order is delivered.',
+    codReminder:
+      'Cash on delivery: please keep the order amount ready for the delivery agent.',
+    manualPaymentIsCod: true,
+    deliveryGuidance: '',
+    supportPhone: '',
+    supportWhatsapp: '',
+    supportEmail: '',
+    supportHours: '',
+    trackingUrlTemplate: '',
+    trackingLabel: 'Track your order',
+    upsellHeading: 'You may also like',
+    upsells: [],
+  },
 };
 
 function rec(v: unknown): Record<string, unknown> {
@@ -86,19 +169,193 @@ function str(v: unknown, max: number): string {
   return typeof v === 'string' ? v.trim().slice(0, max) : '';
 }
 
-/** Normalize blockSettings.data (or its wordpressCompanion key) safely. */
+function codMode(v: unknown, fallback: CompanionCodMode): CompanionCodMode {
+  const m = typeof v === 'string'
+    ? v.trim().toLowerCase().replace(/[\s-]+/g, '_')
+    : '';
+  if (m === 'popup' || m === 'cod' || m === 'cod_popup') return 'cod_popup';
+  if (m === 'native' || m === 'shopify' || m === 'native_checkout') {
+    return 'native';
+  }
+  if (m === 'both') return 'both';
+  return fallback;
+}
+
+function fieldMode(v: unknown): CompanionFieldMode {
+  const m = typeof v === 'string' ? v.trim().toLowerCase() : '';
+  if (m === 'required' || m === 'optional' || m === 'disabled') return m;
+  if (v === true) return 'required';
+  if (v === false) return 'disabled';
+  return 'optional';
+}
+
+/**
+ * COD checkout config (Shopify app normalizeCodConfig mirror):
+ * merchant-selectable cod_popup | native | both, fail-open unless
+ * failClosed was explicitly opted into, district/thana each
+ * required/optional/disabled, optional popup upsell. Junk in any
+ * field degrades to the safe default for that field only.
+ */
+export function normalizeCompanionCod(raw: unknown): CompanionCodSettings {
+  const r = rec(raw);
+  const d = WORDPRESS_COMPANION_DEFAULTS.cod;
+  // Legacy boolean shape: {enabled:false} meant popup off, native on.
+  const mode = codMode(
+    r.mode ?? r.checkoutMode,
+    r.enabled === false ? 'native' : d.mode,
+  );
+  const upsell = rec(r.upsell);
+  const variantId =
+    typeof upsell.variantId === 'string' || typeof upsell.variantId === 'number'
+      ? String(upsell.variantId).trim().slice(0, 64)
+      : '';
+  return {
+    mode,
+    popupEnabled: mode !== 'native',
+    nativeEnabled: mode !== 'cod_popup',
+    failClosed: r.failClosed === true,
+    districtField: fieldMode(r.districtField ?? r.district),
+    thanaField: fieldMode(r.thanaField ?? r.thana),
+    upsell: {
+      enabled: upsell.enabled === true,
+      variantId: variantId || null,
+      label: str(upsell.label, 120),
+    },
+  };
+}
+
+/** https absolute URL, or a same-shop relative path. Anything else: ''. */
+function safeUrl(v: unknown): string {
+  const s = str(v, 1000);
+  if (!s) return '';
+  if (/^\/(?!\/)/.test(s)) return s;
+  try {
+    const u = new URL(s);
+    return u.protocol === 'https:' ? u.toString() : '';
+  } catch {
+    return '';
+  }
+}
+
+function normalizeThankYouUpsell(raw: unknown): CompanionThankYouUpsell | null {
+  const r = rec(raw);
+  const title = str(r.title, 160);
+  const url = safeUrl(r.url);
+  if (!title || !url) return null; // no destination = dead UI
+  const price = typeof r.price === 'number' ? r.price : Number(r.price);
+  const compareAt =
+    typeof r.compareAtPrice === 'number'
+      ? r.compareAtPrice
+      : Number(r.compareAtPrice);
+  return {
+    title,
+    url,
+    price: Number.isFinite(price) && price > 0 ? price : null,
+    compareAtPrice:
+      Number.isFinite(compareAt) && compareAt > 0 ? compareAt : null,
+    imageUrl: safeUrl(r.imageUrl) || null,
+    variantId: str(r.variantId, 64) || null,
+  };
+}
+
+/**
+ * Thank-you/order-status config (Shopify app normalizeThankYouConfig
+ * mirror): support / delivery / tracking / upsell content is
+ * tenant-configured only — absent means empty/hidden, never a
+ * hardcoded merchant claim. `supportPhoneFallback` is the
+ * order-restriction support phone tenants already set.
+ */
+export function normalizeCompanionThankYou(
+  raw: unknown,
+  supportPhoneFallback = '',
+): CompanionThankYouSettings {
+  const r = rec(raw);
+  const d = WORDPRESS_COMPANION_DEFAULTS.thankYou;
+  const upsellsRaw = Array.isArray(r.upsells)
+    ? r.upsells
+    : Array.isArray(r.upsellProducts)
+      ? r.upsellProducts
+      : [];
+  const upsells = upsellsRaw
+    .map(normalizeThankYouUpsell)
+    .filter((u): u is CompanionThankYouUpsell => u !== null)
+    .slice(0, 4);
+  // Tracking template may carry {order}/{confirmation}/{shop}; the
+  // literal template must itself be https (placeholders are
+  // URL-encoded at substitution time in the app).
+  const trackingTemplate = str(r.trackingUrlTemplate ?? r.trackingUrl, 1000);
+  const trackingOk = /^https:\/\/[^\s]+$/i.test(
+    trackingTemplate.replace(/\{(order|confirmation|shop)\}/g, 'x'),
+  );
+  const supportEmail = str(r.supportEmail, 160);
+  return {
+    enabled: r.enabled !== false,
+    heading: str(r.heading, 120),
+    showCodAmount: r.showCodAmount !== false,
+    codMessage: str(r.codMessage, 500) || d.codMessage,
+    codReminder: str(r.codReminder, 500) || d.codReminder,
+    manualPaymentIsCod: r.manualPaymentIsCod !== false,
+    deliveryGuidance: str(r.deliveryGuidance ?? r.deliveryMessage, 500),
+    supportPhone: str(r.supportPhone, 32) || str(supportPhoneFallback, 32),
+    supportWhatsapp: str(r.supportWhatsapp ?? r.whatsapp, 32),
+    supportEmail: /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(supportEmail)
+      ? supportEmail
+      : '',
+    supportHours: str(r.supportHours, 120),
+    trackingUrlTemplate: trackingOk ? trackingTemplate : '',
+    trackingLabel: str(r.trackingLabel, 80) || d.trackingLabel,
+    upsellHeading: str(r.upsellHeading, 120) || d.upsellHeading,
+    upsells,
+  };
+}
+
+/**
+ * One settings section merged across the companion containers a
+ * tenant row may carry, lowest precedence first: the historical
+ * wordpressCompanion, then companion, then shopifyCompanion. A
+ * section set only under wordpressCompanion (every existing tenant)
+ * is read unchanged; Shopify-specific cod/thankYou written under
+ * shopifyCompanion win field-by-field without hiding the shared
+ * guard settings beside them.
+ */
+function mergedSection(
+  root: Record<string, unknown>,
+  key: string,
+): Record<string, unknown> {
+  const containers = [
+    rec(root.wordpressCompanion),
+    rec(root.companion),
+    rec(root.shopifyCompanion),
+  ];
+  if (!containers.some((c) => Object.keys(c).length > 0)) {
+    // No wrapper at all: the caller passed the companion object itself.
+    return rec(root[key]);
+  }
+  return Object.assign({}, ...containers.map((c) => rec(c[key])));
+}
+
+/** Normalize blockSettings.data (or a companion object itself) safely. */
 export function normalizeWordpressCompanion(
   blockData: unknown,
 ): WordpressCompanionSettings {
   const root = rec(blockData);
-  const wc = rec(root.wordpressCompanion ?? root);
   const d = WORDPRESS_COMPANION_DEFAULTS;
-  const r = rec(wc.orderRestriction);
-  const cod = rec(wc.codCeiling);
+  const r = mergedSection(root, 'orderRestriction');
+  const codCeiling = mergedSection(root, 'codCeiling');
   const maxAmount =
-    typeof cod.maxAmount === 'number' && Number.isFinite(cod.maxAmount)
-      ? Math.max(0, cod.maxAmount)
+    typeof codCeiling.maxAmount === 'number' &&
+    Number.isFinite(codCeiling.maxAmount)
+      ? Math.max(0, codCeiling.maxAmount)
       : d.codCeiling.maxAmount;
+  const supportPhone = str(r.supportPhone, 32);
+  // cod/thankYou may also sit at the top level of blockSettings.data
+  // (the app accepts raw.cod/raw.thankYou); container sections win.
+  const codRaw = { ...rec(root.cod), ...mergedSection(root, 'cod') };
+  const codPopupRaw = mergedSection(root, 'codPopup');
+  const thankYouRaw = {
+    ...rec(root.thankYou),
+    ...mergedSection(root, 'thankYou'),
+  };
   return {
     orderRestriction: {
       enabled: bool(r.enabled, d.orderRestriction.enabled),
@@ -110,15 +367,19 @@ export function normalizeWordpressCompanion(
         60 * 24 * 365,
       ),
       message: str(r.message, 500),
-      supportPhone: str(r.supportPhone, 32),
+      supportPhone,
     },
     incompleteCapture: {
-      enabled: bool(rec(wc.incompleteCapture).enabled, true),
+      enabled: bool(mergedSection(root, 'incompleteCapture').enabled, true),
     },
     phoneValidation: {
-      enabled: bool(rec(wc.phoneValidation).enabled, true),
+      enabled: bool(mergedSection(root, 'phoneValidation').enabled, true),
     },
-    codCeiling: { enabled: bool(cod.enabled, false), maxAmount },
+    codCeiling: { enabled: bool(codCeiling.enabled, false), maxAmount },
+    cod: normalizeCompanionCod(
+      Object.keys(codRaw).length > 0 ? codRaw : codPopupRaw,
+    ),
+    thankYou: normalizeCompanionThankYou(thankYouRaw, supportPhone),
   };
 }
 

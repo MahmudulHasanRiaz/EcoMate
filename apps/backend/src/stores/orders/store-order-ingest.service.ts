@@ -16,8 +16,10 @@
  * (3) SKU resolution via StoreSkuMapping → variant SKU → product SKU →
  * product-less + UNMATCHED_SKU issue + one-click map action; (4) external
  * status → internal status via StoreOrderStatusMap (seeded from the
- * store-effective STORE_STATUS_MAP) — creation only; (5) ordersService.create(dto, undefined,
- * undefined, undefined, internal); (6) mapping + provenance + ingestFlags
+ * store-effective STORE_STATUS_MAP) — creation only; (5) ordersService.create(dto, buyerIp,
+ * undefined, buyerUserAgent, internal) — buyerIp/userAgent from the
+ * Shopify payload (browser_ip/client_details) so ipAddress is stored
+ * and the BLOCKED_IP flag can fire; undefined when the store sent none; (6) mapping + provenance + ingestFlags
  * + SyncRunItem; (7) ingest-time Hold push (best-effort, never fails the
  * ingest): a newly ingested Confirmed order is put on hold remotely.
  *
@@ -770,9 +772,13 @@ export class StoreOrderIngestService {
         sourceType: `EXTERNAL_STORE:${storeKind}`,
         sourceEntity: storeName,
       } as any,
+      // Buyer IP (Shopify browser_ip/client_details) — was hardcoded
+      // undefined, so ingested orders carried no ipAddress and the
+      // BLOCKED_IP flag / IP restriction count could never fire.
+      // Undefined only when the store payload carried no valid IP.
+      normalized.buyerIp ?? undefined,
       undefined,
-      undefined,
-      undefined,
+      normalized.buyerUserAgent ?? undefined,
       {
         ingest: 'external_store',
         storeId,

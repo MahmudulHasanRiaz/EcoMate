@@ -1,0 +1,51 @@
+# Thank-you + order-status block (Boss decision 2026-12-13): COD amount to
+# keep ready, delivery guidance, support, tracking link, upsell products.
+# Config-driven: app server /api/thankyou-config (EcoMate tenant-admin
+# config via bridge, merged over per-shop settings), falling back to the
+# shop metafield ecomate.thank_you written on every sync. Absent config =
+# block hidden; nothing merchant-facing is hardcoded here.
+#
+# Two targets, two modules: purchase.thank-you.* is a checkout surface,
+# customer-account.order-status.* is a customer-account surface — they
+# import different @shopify/ui-extensions-react entry points, so the
+# rendering lives in two files over one shared pure model (src/model.js).
+# If Shopify CLI rejects mixed surfaces in one extension on the target API
+# version, split this directory in two; the modules need no changes.
+#
+# Plan note: thank-you/order-status blocks work on all plans except
+# Starter (in-checkout blocks are Plus). Merchant must place the block in
+# the checkout & accounts editor. React components: API 2025-07 is the
+# last React version — migrate to Polaris web components before
+# 2026-10-01 (same migration the checkout-guard extension needs).
+name = "EcoMate order help"
+handle = "ecomate-thankyou-order-status"
+type = "ui_extension"
+uid = "PLACEHOLDER_GENERATED_BY_SHOPIFY_CLI"
+
+[[extensions.targeting]]
+module = "./src/ThankYou.jsx"
+target = "purchase.thank-you.block.render"
+
+[[extensions.targeting]]
+module = "./src/OrderStatus.jsx"
+target = "customer-account.order-status.block.render"
+
+[extensions.capabilities]
+network_access = true
+
+# Shop metafield fallback config (written by app-server sync).
+[[extensions.metafields]]
+namespace = "ecomate"
+key = "thank_you"
+owner_type = "SHOP"
+
+[extensions.settings]
+[[extensions.settings.fields]]
+key = "app_server_url"
+type = "single_line_text_field"
+name = "EcoMate app server URL"
+
+[[extensions.settings.fields]]
+key = "shop_domain"
+type = "single_line_text_field"
+name = "Shop domain (example.myshopify.com)"

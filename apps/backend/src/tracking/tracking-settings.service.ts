@@ -45,6 +45,68 @@ export const CLARITY_PROJECT_ID_KEY = 'tracking_clarity_project_id';
  */
 export const CONSENT_REQUIRED_KEY = 'tracking_consent_required';
 
+/**
+ * Google Ads conversion settings. `tracking_google_ads_conversion_label`
+ * is the PURCHASE label: EcoMate sends Purchase itself (external-site
+ * model), so that label must never reach a site/app pre-purchase beacon.
+ * The per-event keys below are the pre-purchase labels a companion
+ * (Woo plugin / Shopify app) may fire directly from the site for the
+ * matching browser event. Each is a separate tenant setting so a
+ * merchant can enable only the conversions they created in Google Ads;
+ * an absent/blank key means that event simply has no Google Ads
+ * conversion (never fall back to the Purchase label).
+ */
+export const GOOGLE_ADS_CONVERSION_ID_KEY =
+  'tracking_google_ads_conversion_id';
+export const GOOGLE_ADS_PURCHASE_LABEL_KEY =
+  'tracking_google_ads_conversion_label';
+
+/** Pre-purchase event (snake_case, companion shape) → setting key. */
+export const GOOGLE_ADS_PRE_PURCHASE_LABEL_KEYS = {
+  page_view: 'tracking_google_ads_label_page_view',
+  view_content: 'tracking_google_ads_label_view_content',
+  add_to_cart: 'tracking_google_ads_label_add_to_cart',
+  initiate_checkout: 'tracking_google_ads_label_initiate_checkout',
+  add_payment_info: 'tracking_google_ads_label_add_payment_info',
+  search: 'tracking_google_ads_label_search',
+} as const;
+
+export type GoogleAdsPrePurchaseEvent =
+  keyof typeof GOOGLE_ADS_PRE_PURCHASE_LABEL_KEYS;
+
+export type GoogleAdsPrePurchaseLabels = Partial<
+  Record<GoogleAdsPrePurchaseEvent, string>
+>;
+
+/** Google Ads conversion labels are short URL-safe tokens. */
+const GOOGLE_ADS_LABEL_RE = /^[A-Za-z0-9_-]{1,128}$/;
+
+/**
+ * Resolve raw per-event label settings into the bridge-config `labels`
+ * map. Defence in depth for the Purchase rule: a value equal to the
+ * stored Purchase label is dropped even if a merchant pasted it into a
+ * pre-purchase field, and unknown event keys (above all `purchase`)
+ * can never enter the map. Invalid/blank values are dropped, never
+ * repaired by guessing.
+ */
+export function resolveGoogleAdsPrePurchaseLabels(
+  raw: Partial<Record<string, string | null | undefined>> | null | undefined,
+  purchaseLabel?: string | null,
+): GoogleAdsPrePurchaseLabels {
+  const out: GoogleAdsPrePurchaseLabels = {};
+  if (!raw || typeof raw !== 'object') return out;
+  const purchase = purchaseLabel?.trim();
+  for (const event of Object.keys(
+    GOOGLE_ADS_PRE_PURCHASE_LABEL_KEYS,
+  ) as GoogleAdsPrePurchaseEvent[]) {
+    const value = raw[event]?.trim();
+    if (!value || !GOOGLE_ADS_LABEL_RE.test(value)) continue;
+    if (purchase && value === purchase) continue;
+    out[event] = value;
+  }
+  return out;
+}
+
 /** GA4 measurement ids look like `G-XXXXXXXXXX` (alphanumeric suffix). */
 export function isValidGa4MeasurementId(value: string | null | undefined): boolean {
   return !!value && /^G-[A-Za-z0-9]{4,20}$/.test(value.trim());
@@ -159,6 +221,30 @@ export class TrackingSettingsService {
       return { projectId: projectId!.trim() };
     }
     return null;
+  }
+
+  /**
+   * Per-event Google Ads pre-purchase labels from tenant settings.
+   * `purchaseLabel` is passed only so a copy-pasted Purchase label is
+   * dropped (see resolveGoogleAdsPrePurchaseLabels); it is never
+   * returned. Labels are public conversion identifiers (they fire from
+   * the browser), unlike server tokens.
+   */
+  async getGoogleAdsPrePurchaseLabels(
+    purchaseLabel?: string | null,
+  ): Promise<GoogleAdsPrePurchaseLabels> {
+    const events = Object.keys(
+      GOOGLE_ADS_PRE_PURCHASE_LABEL_KEYS,
+    ) as GoogleAdsPrePurchaseEvent[];
+    const values = await Promise.all(
+      events.map((event) =>
+        this.get(GOOGLE_ADS_PRE_PURCHASE_LABEL_KEYS[event], null),
+      ),
+    );
+    return resolveGoogleAdsPrePurchaseLabels(
+      Object.fromEntries(events.map((event, i) => [event, values[i]])),
+      purchaseLabel,
+    );
   }
 
   /** Browser-safe platform config for the public /tracking/config endpoint. */

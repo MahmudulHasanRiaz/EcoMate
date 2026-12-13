@@ -53,11 +53,19 @@
  * server-side and enqueue public ids only.
  */
 import { BadRequestException, Injectable, Optional } from '@nestjs/common';
+import { createHash } from 'crypto';
 import { FeatureFlagsService } from '@ecomate/feature-flags';
 import { PrismaService } from '../../prisma/prisma.service';
 import { TrackingCaptureService } from '../../tracking/tracking-capture.service';
 import { TrackingContextService } from '../../tracking/tracking-context.service';
-import { TrackingSettingsService } from '../../tracking/tracking-settings.service';
+import {
+  GOOGLE_ADS_CONVERSION_ID_KEY,
+  GOOGLE_ADS_PRE_PURCHASE_LABEL_KEYS,
+  GOOGLE_ADS_PURCHASE_LABEL_KEY,
+  TrackingSettingsService,
+  resolveGoogleAdsPrePurchaseLabels,
+} from '../../tracking/tracking-settings.service';
+import { BlockedEntriesService } from '../../blocked-entries/blocked-entries.service';
 import { publicMetaDestinations } from '../../tracking/destinations';
 import { synthesizeFbc } from '../../tracking/context-merge';
 import { sanitizeTrackingUrl } from '../../tracking/url-sanitize';
@@ -99,6 +107,95 @@ const MAX_CONTENT_ITEMS = 100;
 /** Meta rejects events older than 7 days; mirror that bound at intake. */
 const MAX_EVENT_AGE_SECONDS = 7 * 24 * 60 * 60;
 const MAX_EVENT_FUTURE_SECONDS = 5 * 60;
+
+/**
+ * Synced phone-blocklist snapshot for checkout guards that cannot make
+ * a live EcoMate call (Shopify cart/checkout validation Function on
+ * non-Plus plans: Functions have no network). The bridge config carries
+ * SHA-256 hashes of canonical BD numbers (+8801XXXXXXXXX) — never
+ * plaintext — plus an expiry; the Shopify app server copies the
+ * snapshot verbatim into the shop metafield the Function reads, and
+ * the Function fails OPEN once `expiresAt` passes, so a stale snapshot
+ * can neither keep an unblocked customer out nor pretend to be current
+ * protection. The live contact/restriction check (Plus checkout UI,
+ * COD form, Woo) stays authoritative; this snapshot covers manual
+ * blocked-phone entries only (not account-suspended customers, not IP
+ * blocks — a Function sees no buyer IP).
+ *
+ * Honest limit: a BD mobile has ~7×10^8 possibilities, so an unsalted
+ * hash is obfuscation, not secrecy, if the metafield ever leaks. It
+ * keeps plaintext numbers out of Shopify; it must still be treated as
+ * personal data (protected-data notes in the Shopify app README).
+ */
+export const PHONE_BLOCKLIST_MAX = 2000;
+export const PHONE_BLOCKLIST_TTL_MS = 72 * 60 * 60 * 1000;
+
+export interface PhoneBlocklistSnapshot {
+  version: 1;
+  algorithm: 'sha256';
+  generatedAt: string;
+  expiresAt: string;
+  /** sha256 hex of the canonical +8801XXXXXXXXX number, sorted. */
+  phoneHashes: string[];
+  /** True when more phones are blocked than the snapshot can carry. */
+  truncated: boolean;
+}
+
+/**
+ * The one method the snapshot needs from BlockedEntriesService
+ * (implemented there: tenant-scoped manual phone blocks, canonical
+ * form). The Partial<> cast at the call site stays as defence: a
+ * deployment without the method yields snapshot null and the synced
+ * guard stays inert (fail-open), never a fabricated empty list.
+ */
+export interface BlockedPhoneLister {
+  listBlockedPhones(limit: number): Promise<string[]>;
+}
+
+const BD_MOBILE_RE = /^01[3-9]\d{8}$/;
+
+/** Canonical +8801XXXXXXXXX, or null. Mirrors the Shopify app/Function. */
+export function canonicalBdPhone(raw: unknown): string | null {
+  if (typeof raw !== 'string') return null;
+  let s = raw.replace(/[\s\-()]/g, '');
+  if (s.startsWith('+')) s = s.slice(1);
+  s = s.replace(/\D/g, '');
+  if (s.startsWith('00880')) s = '0' + s.slice(5);
+  else if (s.startsWith('880')) s = '0' + s.slice(3);
+  return BD_MOBILE_RE.test(s) ? `+88${s}` : null;
+}
+
+export function hashBlockedPhone(canonicalPhone: string): string {
+  return createHash('sha256').update(canonicalPhone).digest('hex');
+}
+
+/**
+ * Build the snapshot from raw blocked numbers (any stored format).
+ * Non-BD numbers are skipped (the Function guard is BD-phone shaped);
+ * duplicates collapse; the cap is applied after sorting so truncation
+ * is deterministic, and `truncated` says so instead of hiding it.
+ */
+export function buildPhoneBlocklistSnapshot(
+  phones: string[],
+  now: Date = new Date(),
+): PhoneBlocklistSnapshot {
+  const canonical = [
+    ...new Set(
+      phones
+        .map((p) => canonicalBdPhone(p))
+        .filter((p): p is string => p !== null),
+    ),
+  ].sort();
+  const kept = canonical.slice(0, PHONE_BLOCKLIST_MAX);
+  return {
+    version: 1,
+    algorithm: 'sha256',
+    generatedAt: now.toISOString(),
+    expiresAt: new Date(now.getTime() + PHONE_BLOCKLIST_TTL_MS).toISOString(),
+    phoneHashes: kept.map(hashBlockedPhone).sort(),
+    truncated: canonical.length > PHONE_BLOCKLIST_MAX,
+  };
+}
 
 export interface BridgeTrackingResult {
   accepted: boolean;
@@ -144,7 +241,34 @@ export class StoreBridgeTrackingService {
     // unit construction keeps working; absent = no entitlement filter,
     // matching TrackingSettingsService.hasFeature.
     @Optional() private readonly featureFlags?: FeatureFlagsService,
+    // For the synced phone-blocklist snapshot in config(). Optional so
+    // unit construction keeps working; absent (or without
+    // listBlockedPhones) = snapshot null, synced guard inert.
+    @Optional() private readonly blockedEntries?: BlockedEntriesService,
   ) {}
+
+  /**
+   * Fresh hashed phone-blocklist snapshot, or null when the list
+   * cannot be read. Null (unknown) is deliberately distinct from an
+   * empty snapshot (known: nobody blocked) so consumers fail open
+   * instead of trusting a fabricated list.
+   */
+  private async phoneBlocklistSnapshot(): Promise<PhoneBlocklistSnapshot | null> {
+    const lister = this.blockedEntries as
+      | Partial<BlockedPhoneLister>
+      | undefined;
+    if (!lister?.listBlockedPhones) return null;
+    try {
+      const phones = await lister.listBlockedPhones(
+        PHONE_BLOCKLIST_MAX + 1,
+      );
+      return buildPhoneBlocklistSnapshot(
+        Array.isArray(phones) ? phones : [],
+      );
+    } catch {
+      return null;
+    }
+  }
 
   private entitled(featureKey: string): boolean {
     return !this.featureFlags || this.featureFlags.canUse(featureKey);
@@ -425,6 +549,8 @@ export class StoreBridgeTrackingService {
       tiktokPurchaseMode,
       googleAdsConversionId,
       googleAdsConversionLabel,
+      googleAdsLabelValues,
+      phoneBlocklist,
     ] = await Promise.all([
       this.settings.getMetaDestinations(),
       this.settings.isEnabled('tracking_meta_enabled'),
@@ -446,15 +572,23 @@ export class StoreBridgeTrackingService {
       this.settings.get('tracking_tiktok_access_token', 'TIKTOK_ACCESS_TOKEN'),
       this.settings.get('tracking_meta_purchase_mode', null),
       this.settings.get('tracking_tiktok_purchase_mode', null),
+      this.settings.get(GOOGLE_ADS_CONVERSION_ID_KEY, 'GA_ADS_CONVERSION_ID'),
       this.settings.get(
-        'tracking_google_ads_conversion_id',
-        'GA_ADS_CONVERSION_ID',
-      ),
-      this.settings.get(
-        'tracking_google_ads_conversion_label',
+        GOOGLE_ADS_PURCHASE_LABEL_KEY,
         'GA_ADS_CONVERSION_LABEL',
       ),
+      // Per-event pre-purchase labels, read through settings.get so the
+      // key list stays single-sourced in tracking-settings.service.
+      Promise.all(
+        Object.values(GOOGLE_ADS_PRE_PURCHASE_LABEL_KEYS).map((key) =>
+          this.settings.get(key, null),
+        ),
+      ),
+      this.phoneBlocklistSnapshot(),
     ]);
+    const googleAdsLabelEvents = Object.keys(
+      GOOGLE_ADS_PRE_PURCHASE_LABEL_KEYS,
+    );
 
     const metaEntitled = this.entitled('integration_meta');
     const tiktokEntitled = this.entitled('integration_tiktok');
@@ -465,6 +599,19 @@ export class StoreBridgeTrackingService {
     // Google Ads has no tenant on/off flag yet: entitled + a configured
     // conversion id IS the enabled state (same rule as serverCredentials).
     const googleAdsOn = googleAdsEntitled && !!googleAdsConversionId;
+    // Pre-purchase labels only; the resolver drops blanks, invalid
+    // tokens, unknown events and any copy of the Purchase label.
+    const googleAdsLabels = googleAdsOn
+      ? resolveGoogleAdsPrePurchaseLabels(
+          Object.fromEntries(
+            googleAdsLabelEvents.map((event, i) => [
+              event,
+              googleAdsLabelValues[i],
+            ]),
+          ),
+          googleAdsConversionLabel,
+        )
+      : {};
     // Browser destinations (public projection) joined back to their full
     // destination for the server token / test code. Server-only
     // destinations (browserPixelEnabled=false) stay out of this list so
@@ -484,6 +631,11 @@ export class StoreBridgeTrackingService {
       : [];
     const block = asRecord(blockSettings?.data);
     const messages = asRecord(block.blockMessages);
+    // Companion feature settings incl. cod (mode/failClosed/
+    // district/thana/upsell) and thankYou (support/delivery/
+    // tracking/upsell) projections with safe defaults — see
+    // normalizeWordpressCompanion, the single shape authority.
+    const companion = normalizeWordpressCompanion(block);
 
     return {
       version: 1,
@@ -523,14 +675,15 @@ export class StoreBridgeTrackingService {
           entitled: googleAdsEntitled,
           enabled: googleAdsOn,
           conversionId: googleAdsOn ? googleAdsConversionId : null,
-          // The single stored label is the PURCHASE conversion label
-          // (EcoMate-sent); it must never fire pre-purchase on the site.
-          // Per-event pre-purchase labels do not exist in settings yet,
-          // so `labels` stays empty until they do — nothing invented.
+          // conversionLabel is the PURCHASE conversion label
+          // (EcoMate-sent); it must never fire pre-purchase on the
+          // site. `labels` is the per-event pre-purchase map from
+          // tracking_google_ads_label_* settings ({} when the tenant
+          // configured none — the site beacon then stays inert).
           conversionLabel: googleAdsOn
             ? googleAdsConversionLabel || null
             : null,
-          labels: {},
+          labels: googleAdsLabels,
         },
       },
       serverEvents: {
@@ -583,7 +736,7 @@ export class StoreBridgeTrackingService {
           ? {
               conversionId: googleAdsConversionId,
               conversionLabel: googleAdsConversionLabel || null,
-              labels: {},
+              labels: googleAdsLabels,
             }
           : null,
       },
@@ -595,11 +748,20 @@ export class StoreBridgeTrackingService {
         },
         phoneOrderRestriction: block.phoneOrderRestriction ?? null,
         ipOrderRestriction: block.ipOrderRestriction ?? null,
+        // Hashed, expiring snapshot for network-less checkout guards
+        // (Shopify validation Function, non-Plus). Null = unknown /
+        // unavailable; consumers must fail open, not invent a list.
+        phoneBlocklist,
       },
-      // WordPress companion feature settings (order-restriction mode
+      // Companion feature settings (order-restriction mode
       // global/site_only, incomplete capture, phone validation, COD
-      // ceiling) — tenant-configured once in EcoMate, plugin mirrors.
-      wordpressCompanion: normalizeWordpressCompanion(block),
+      // ceiling, COD checkout mode, thank-you content) —
+      // tenant-configured once in EcoMate, plugin/app mirrors.
+      // `companion` is the platform-neutral key the Shopify app
+      // prefers; `wordpressCompanion` is the shipped Woo key. Both
+      // carry the identical projection until Woo moves over.
+      companion,
+      wordpressCompanion: companion,
     };
   }
 }
