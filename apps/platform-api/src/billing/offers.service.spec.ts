@@ -187,7 +187,7 @@ describe('OffersService (F3)', () => {
       'does not apply to this plan',
     );
     await expect(service.applyToInvoice('inv-1', 'NOPE')).rejects.toThrow(
-      'Offer code not found',
+      'Coupon code not found',
     );
     // Expired: move the stored row's expiry into the past.
     coupons[0].expiresAt = new Date(Date.now() - 1000);
