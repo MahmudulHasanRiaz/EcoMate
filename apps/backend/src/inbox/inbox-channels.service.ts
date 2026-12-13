@@ -660,6 +660,11 @@ export class InboxChannelsService {
     query: Record<string, string | undefined>,
   ): Promise<{ connected: number; channel: string }> {
     const channel = this.assertChannel(channelParam);
+    if (channel === 'WEBSITE') {
+      throw new BadRequestException(
+        'Website chat does not use OAuth; use POST inbox/channels/website/enable',
+      );
+    }
     const state = verifyInboxState(query['state'] ?? '');
     if (!state || state.channel !== channel) {
       throw new UnauthorizedException('Invalid or expired connect state');
