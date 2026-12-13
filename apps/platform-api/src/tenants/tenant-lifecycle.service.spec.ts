@@ -615,7 +615,11 @@ describe('TenantLifecycleService', () => {
     expect(result).toEqual({ purged: 0, failed: 0, exportsPruned: 0 });
     expect(prisma.tenant.findMany).toHaveBeenCalledWith(
       expect.objectContaining({
-        where: { status: 'DELETED', deletedAt: { lte: expect.any(Date) } },
+        where: {
+          status: 'DELETED',
+          isSystem: false,
+          deletedAt: { lte: expect.any(Date) },
+        },
       }),
     );
   });
