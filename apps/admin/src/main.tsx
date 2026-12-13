@@ -15,6 +15,7 @@ import { APP_BASEPATH } from '@/lib/app-href'
 import { initPwaInstallCapture, registerAdminPwa } from '@/lib/pwa'
 import { initCacheVersionCheck } from '@/lib/cache-version'
 import { DirectionProvider } from './context/direction-provider'
+import { LanguageProvider } from '@/lib/language'
 import { FontProvider } from './context/font-provider'
 import { ThemeProvider } from './context/theme-provider'
 import { FeaturesProvider } from './context/features-provider'
@@ -152,11 +153,13 @@ if (!rootElement.innerHTML) {
       <QueryClientProvider client={queryClient}>
         <ThemeProvider>
           <FontProvider>
+            <LanguageProvider>
             <DirectionProvider>
               <FeaturesProvider>
                 <RouterProvider router={router} />
               </FeaturesProvider>
             </DirectionProvider>
+            </LanguageProvider>
           </FontProvider>
         </ThemeProvider>
       </QueryClientProvider>

@@ -6,6 +6,7 @@ import {
   CircleUser,
   Download,
   KeyRound,
+  Languages,
   LogOut,
   Monitor,
   Moon,
@@ -17,6 +18,7 @@ import {
 import useDialogState from "@/hooks/use-dialog-state";
 import { useAuthStore } from "@/stores/auth-store";
 import { useTheme } from "@/context/theme-provider";
+import { useAdminLanguage } from "@/lib/language";
 import { Avatar, AvatarFallback, AvatarImage } from "@/components/ui/avatar";
 import { Button } from "@/components/ui/button";
 import {
@@ -52,6 +54,8 @@ const THEME_OPTIONS = [
 export function HeaderUserMenu() {
   const [open, setOpen] = useDialogState();
   const [themeOpen, setThemeOpen] = useState(false);
+  const [languageOpen, setLanguageOpen] = useState(false);
+  const { language, setLanguage } = useAdminLanguage();
   const [purgeOpen, setPurgeOpen] = useState(false);
   const user = useAuthStore((s) => s.auth.user);
   const { theme, setTheme } = useTheme();
@@ -236,6 +240,38 @@ export function HeaderUserMenu() {
                 <Trash2 className="size-4" />
                 Purge cache
               </DropdownMenuItem>
+            )}
+            <DropdownMenuItem
+              aria-expanded={languageOpen}
+              onSelect={(event) => {
+                event.preventDefault();
+                setLanguageOpen((value) => !value);
+              }}
+              className="rounded px-2.5 py-2 text-[13px]"
+            >
+              <Languages className="size-4" />
+              Language
+              <ChevronDown
+                className={`ms-auto size-4 transition-transform ${languageOpen ? "rotate-180" : ""}`}
+              />
+            </DropdownMenuItem>
+            {languageOpen && (
+              <div data-testid="language-options" className="space-y-0.5 ps-4">
+                <DropdownMenuItem
+                  onSelect={() => setLanguage("en")}
+                  className="rounded px-2.5 py-2 text-[13px]"
+                >
+                  English
+                  {language === "en" && <Check className="ms-auto size-4" />}
+                </DropdownMenuItem>
+                <DropdownMenuItem
+                  onSelect={() => setLanguage("bn")}
+                  className="rounded px-2.5 py-2 text-[13px]"
+                >
+                  বাংলা
+                  {language === "bn" && <Check className="ms-auto size-4" />}
+                </DropdownMenuItem>
+              </div>
             )}
             {/* Theme expands inline inside the account menu on every
                 screen size. A fly-out submenu from a right-edge menu
