@@ -313,7 +313,9 @@ class OrderCubit extends Cubit<OrderState> {
           verified: _checklist.toMap(),
           currentIndex: index,
           feedback: 'Verified ${item.productName} — pending sync',
-          feedbackKind: OrderFeedbackKind.scanned,
+          // info (snackbar), not scanned (vibrate-only): the
+          // pending-sync label must be visible, never silent.
+          feedbackKind: OrderFeedbackKind.info,
           feedbackSeq: state.feedbackSeq + 1,
           clearError: true,
         ),

@@ -10,6 +10,7 @@ import '../core/printing/sticker_printer.dart';
 import '../core/theme/design_tokens.dart';
 import '../features/packing/data/packing_models.dart';
 import '../features/packing/data/packing_repository.dart';
+import '../features/packing/data/packing_sync.dart';
 import '../features/packing/presentation/history_page.dart';
 import '../features/packing/presentation/home_page.dart';
 import '../features/packing/presentation/more_page.dart';
@@ -202,6 +203,11 @@ class _AppShellState extends State<AppShell> with WidgetsBindingObserver {
   /// shows the empty-state pane. Mobile never uses it.
   QueueItem? _paneOrder;
 
+  /// Sync service without forcing repository resolution (the
+  /// no-access shell must render even with nothing registered).
+  PackingSyncService? get _syncService =>
+      widget.repository?.syncService ?? _tryGet<PackingSyncService>();
+
   PackingRepository get _repository =>
       widget.repository ??
       _tryGet<PackingRepository>() ??
@@ -233,7 +239,7 @@ class _AppShellState extends State<AppShell> with WidgetsBindingObserver {
     // Shell mount = login / org select / tenant switch: replay any
     // queued work for the now-active tenant, then screens revalidate.
     WidgetsBinding.instance.addPostFrameCallback((_) {
-      _repository.syncService?.syncNow();
+      _syncService?.syncNow();
     });
   }
 
@@ -248,7 +254,7 @@ class _AppShellState extends State<AppShell> with WidgetsBindingObserver {
     // Resume: sync queued work first; syncCompleted then makes the
     // visible screens revalidate online (online-first freshness).
     if (state == AppLifecycleState.resumed) {
-      _repository.syncService?.syncNow();
+      _syncService?.syncNow();
     }
   }
 
