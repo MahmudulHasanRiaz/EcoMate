@@ -11,6 +11,11 @@ name: Build Flutter Apps
 # Android). Superseded runs are cancelled. Flutter/pub/Gradle caches
 # are reused. All jobs run on GitHub-hosted runners.
 #
+# ENVIRONMENT: every build here is a STAGING build
+# (--dart-define=APP_ENV=staging, explicit on each build command) and
+# points at the staging API. These are NOT production/client builds;
+# a production build needs a deliberate APP_ENV=prod decision.
+#
 # Artifacts are predictable: EcoMate.apk, EcoMate-Packing.apk,
 # EcoMate-Order-Management.apk, EcoMate-POS.apk (and -iOS/-macOS/
 # -Windows/-Web zips). Successful builds publish to the rolling
@@ -209,21 +214,21 @@ jobs:
       - name: Build Android APK
         if: matrix.platform == 'android'
         run: |
-          flutter build apk --release --flavor "$APP" -t "lib/main_$APP.dart"
+          flutter build apk --release --flavor "$APP" -t "lib/main_$APP.dart" --dart-define=APP_ENV=staging
           mkdir -p ../../mobile-builds
           cp "build/app/outputs/flutter-apk/app-$APP-release.apk" "../../mobile-builds/$ARTIFACT.apk"
 
       - name: Build iOS app (no codesign)
         if: matrix.platform == 'ios'
         run: |
-          flutter build ios --release --no-codesign --flavor "$APP" -t "lib/main_$APP.dart"
+          flutter build ios --release --no-codesign --flavor "$APP" -t "lib/main_$APP.dart" --dart-define=APP_ENV=staging
           mkdir -p ../../mobile-builds
           ditto -c -k --keepParent build/ios/iphoneos/Runner.app "../../mobile-builds/$ARTIFACT-iOS.zip"
 
       - name: Build macOS app
         if: matrix.platform == 'macos'
         run: |
-          flutter build macos --release --flavor "$APP" -t "lib/main_$APP.dart"
+          flutter build macos --release --flavor "$APP" -t "lib/main_$APP.dart" --dart-define=APP_ENV=staging
           mkdir -p ../../mobile-builds
           ditto -c -k --keepParent "build/macos/Build/Products/Release-$APP/$DISPLAY.app" "../../mobile-builds/$ARTIFACT-macOS.zip"
 
@@ -234,7 +239,7 @@ jobs:
           ECOMATE_BINARY_NAME: ${{ matrix.artifact }}
           ECOMATE_PRODUCT_NAME: ${{ matrix.display }}
         run: |
-          flutter build windows --release -t "lib/main_$env:APP.dart"
+          flutter build windows --release -t "lib/main_$env:APP.dart" --dart-define=APP_ENV=staging
           New-Item -ItemType Directory -Force ../../mobile-builds | Out-Null
           Compress-Archive -Path build/windows/x64/runner/Release/* -DestinationPath "../../mobile-builds/$env:ARTIFACT-Windows.zip" -Force
 
@@ -243,7 +248,7 @@ jobs:
         run: |
           # Per-app title/manifest in the disposable checkout.
           sed -i "s/EcoMate Packing/$DISPLAY/g" web/index.html web/manifest.json
-          flutter build web --release -t "lib/main_$APP.dart" --base-href "/$APP/"
+          flutter build web --release -t "lib/main_$APP.dart" --base-href "/$APP/" --dart-define=APP_ENV=staging
           mkdir -p ../../mobile-builds
           (cd build/web && zip -r "../../../../mobile-builds/$ARTIFACT-Web.zip" .)
 
@@ -274,8 +279,8 @@ jobs:
           ls -la release-assets
           if ! gh release view app-latest >/dev/null 2>&1; then
             gh release create app-latest --target "${{ github.sha }}" \
-              --title "EcoMate Apps — Latest" \
-              --notes "Rolling builds of the EcoMate Flutter apps. Android APKs install directly. iOS zips hold unsigned Runner.app builds (dev use only; real iPhones need TestFlight/App Store)."
+              --title "EcoMate Apps — Latest (staging)" \
+              --notes "Rolling STAGING builds of the EcoMate Flutter apps (APP_ENV=staging, staging API — not production/client builds). Android APKs install directly. iOS zips hold unsigned Runner.app builds (dev use only; real iPhones need TestFlight/App Store)."
           fi
           gh release upload app-latest release-assets/* --clobber
           gh api "repos/${{ github.repository }}/git/refs/tags/app-latest" -X PATCH -f "sha=${{ github.sha }}" 2>/dev/null \
@@ -323,12 +328,12 @@ jobs:
                   continue
               app, display = APPS[artifact]
               builds[(app, platform)] = {'app': app, 'display': display, 'platform': platform, 'file': name, 'url': f'https://github.com/MahmudulHasanRiaz/EcoMate-Downloads/releases/download/app-latest/{name}', 'size': os.path.getsize(path), 'sha256': hashlib.sha256(open(path, 'rb').read()).hexdigest(), 'builtAt': now}
-          manifest = {'generatedAt': now, 'commit': os.environ['COMMIT_SHA'], 'version': version, 'builds': sorted(builds.values(), key=lambda b: (b['app'], b['platform']))}
+          manifest = {'generatedAt': now, 'commit': os.environ['COMMIT_SHA'], 'version': version, 'environment': 'staging', 'builds': sorted(builds.values(), key=lambda b: (b['app'], b['platform']))}
           json.dump(manifest, open('downloads.json', 'w'), indent=2)
           print(f"manifest: {len(manifest['builds'])} builds, version {version}")
           PY
           export GH_TOKEN="$DOWNLOADS_TOKEN"
-          gh release view app-latest --repo MahmudulHasanRiaz/EcoMate-Downloads >/dev/null 2>&1 || gh release create app-latest --repo MahmudulHasanRiaz/EcoMate-Downloads --title "EcoMate app downloads (latest)" --notes "Latest EcoMate app builds. Updated automatically by CI."
+          gh release view app-latest --repo MahmudulHasanRiaz/EcoMate-Downloads >/dev/null 2>&1 || gh release create app-latest --repo MahmudulHasanRiaz/EcoMate-Downloads --title "EcoMate app downloads (latest, staging)" --notes "Latest EcoMate STAGING app builds (staging API, not production). Updated automatically by CI."
           gh release upload app-latest release-assets/* --repo MahmudulHasanRiaz/EcoMate-Downloads --clobber
           export SHA=$(gh api repos/MahmudulHasanRiaz/EcoMate-Downloads/contents/downloads.json --jq .sha 2>/dev/null || true)
           python3 -c "import base64,json,os; d={'message':'ci: update downloads manifest','content':base64.b64encode(open('downloads.json','rb').read()).decode()}; s=os.environ.get('SHA',''); d.update({'sha':s} if s else {}); json.dump(d, open('manifest-put.json','w'))"

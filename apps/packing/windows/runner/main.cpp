@@ -5,6 +5,14 @@
 #include "flutter_window.h"
 #include "utils.h"
 
+// Per-flavour product name injected by CMake (ECOMATE_PRODUCT_NAME,
+// e.g. "EcoMate Packing"); widen the narrow string literal for Win32.
+#ifndef ECOMATE_PRODUCT_NAME
+#define ECOMATE_PRODUCT_NAME "EcoMate"
+#endif
+#define ECOMATE_WIDEN2(x) L##x
+#define ECOMATE_WIDEN(x) ECOMATE_WIDEN2(x)
+
 int APIENTRY wWinMain(_In_ HINSTANCE instance, _In_opt_ HINSTANCE prev,
                       _In_ wchar_t *command_line, _In_ int show_command) {
   // Attach to console when present (e.g., 'flutter run') or create a
@@ -27,7 +35,7 @@ int APIENTRY wWinMain(_In_ HINSTANCE instance, _In_opt_ HINSTANCE prev,
   FlutterWindow window(project);
   Win32Window::Point origin(10, 10);
   Win32Window::Size size(1280, 720);
-  if (!window.Create(L"ecomate_packing", origin, size)) {
+  if (!window.Create(ECOMATE_WIDEN(ECOMATE_PRODUCT_NAME), origin, size)) {
     return EXIT_FAILURE;
   }
   window.SetQuitOnClose(true);

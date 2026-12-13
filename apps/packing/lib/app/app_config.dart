@@ -6,10 +6,10 @@
 /// Hosts verified against the repo mirror (2026-11-29):
 /// - Auth hosts: `apps/auth-service/src/config.ts` trusted hosts
 ///   (`auth.staging.em.commercians.com`, `auth.em.commercians.com`).
-/// - Platform-api hosts: `apps/platform-api/src/internal/
-///   internal.controller.spec.ts` staging domain config
-///   (`platformHosts.platformApi = api.staging.em.commercians.com`,
-///   production `api.ecomate.bd`).
+/// - Platform-api hosts: staging `api.staging.em.commercians.com`;
+///   production `api.em.commercians.com` (docs/production-setup.md
+///   domain map, Boss 2026-12-12; the earlier `api.ecomate.bd` value
+///   was superseded when the SaaS moved to em.commercians.com).
 /// NOTE: the task brief suggested `api-staging.em.commercians.com`;
 /// the repo's own domain config says `api.staging.em.commercians.com`,
 /// so the repo value is used. Override with
@@ -42,7 +42,7 @@ class AppConfig {
       return platformApiHostOverride;
     }
     return isProduction
-        ? 'https://api.ecomate.bd'
+        ? 'https://api.em.commercians.com'
         : 'https://api.staging.em.commercians.com';
   }
 

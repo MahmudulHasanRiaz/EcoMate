@@ -1,12 +1,12 @@
 import 'dart:async';
 import 'dart:convert';
-import 'dart:io';
 
 import 'package:http/http.dart' as http;
 
 import '../auth/session_store.dart';
 import '../utils/logger.dart';
 import 'api_exceptions.dart';
+import 'network_error.dart';
 
 /// Decoded response: the JSON body (a `Map`, a `List`, or `null` for an
 /// empty body), the response headers, and the status code.
@@ -89,14 +89,17 @@ class ApiClient {
       }
       final streamed = await _httpClient.send(request).timeout(timeout);
       response = await http.Response.fromStream(streamed);
-    } on SocketException {
-      throw const OfflineException();
-    } on HttpException {
-      throw const OfflineException();
     } on http.ClientException {
       throw const OfflineException();
     } on TimeoutException {
       throw const ServerException('Request timed out. Please try again.');
+    } catch (e) {
+      // dart:io socket/http errors (native only; see network_error.dart
+      // conditional import so web builds stay dart:io-free).
+      if (isNetworkIoError(e)) {
+        throw const OfflineException();
+      }
+      rethrow;
     }
 
     final decoded = _decodeBody(response);

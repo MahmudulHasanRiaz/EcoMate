@@ -11,6 +11,13 @@
 // Two backends implement [OutboxBackend]: [DriftOutboxBackend] (the
 // real one, SQLite via [AppDatabase]) and [InMemoryOutboxBackend]
 // (web fallback + tests). The store itself does not know which it uses.
+//
+// Tenant scoping: every operation takes the active tenantId
+// (organization id). Entries are partitioned by tenant — listing,
+// syncing, completing or failing one tenant's entries can never touch
+// another tenant's, so an org switch cannot leak or mis-sync pending
+// mutations. Entries are kept across switch/sign-out and sync when
+// the user returns to that tenant (never silently dropped).
 
 import 'dart:convert';
 
@@ -37,18 +44,18 @@ class OutboxFatalError implements Exception {
 /// Storage behind [OutboxStore]. [listPending] returns only entries
 /// that still have retries left, oldest first.
 abstract class OutboxBackend {
-  /// Persists a fully-formed entry (id assigned by the store).
+  /// Persists a fully-formed entry (id + tenantId assigned by the store).
   Future<void> insertEntry(OutboxEntry entry);
 
-  Future<List<OutboxEntry>> listPending();
+  Future<List<OutboxEntry>> listPending(String tenantId);
 
-  Future<List<OutboxEntry>> listExhausted();
+  Future<List<OutboxEntry>> listExhausted(String tenantId);
 
-  Future<OutboxEntry?> getById(String id);
+  Future<OutboxEntry?> getById(String tenantId, String id);
 
-  Future<void> markDone(String id);
+  Future<void> markDone(String tenantId, String id);
 
-  Future<void> markFailed(String id, String error);
+  Future<void> markFailed(String tenantId, String id, String error);
 }
 
 /// Drift (SQLite) backend for [OutboxStore].
@@ -62,36 +69,47 @@ class DriftOutboxBackend implements OutboxBackend {
       _db.into(_db.outboxEntries).insert(entry.toCompanion(false));
 
   @override
-  Future<List<OutboxEntry>> listPending() => (_db.select(_db.outboxEntries)
-        ..where((t) => t.attempts.isSmallerThanValue(OutboxStore.maxAttempts))
-        ..orderBy([(t) => OrderingTerm.asc(t.createdAt)]))
-      .get();
+  Future<List<OutboxEntry>> listPending(String tenantId) =>
+      (_db.select(_db.outboxEntries)
+            ..where(
+              (t) =>
+                  t.tenantId.equals(tenantId) &
+                  t.attempts.isSmallerThanValue(OutboxStore.maxAttempts),
+            )
+            ..orderBy([(t) => OrderingTerm.asc(t.createdAt)]))
+          .get();
 
   @override
-  Future<List<OutboxEntry>> listExhausted() => (_db
+  Future<List<OutboxEntry>> listExhausted(String tenantId) => (_db
           .select(_db.outboxEntries)
         ..where(
-          (t) => t.attempts.isBiggerOrEqualValue(OutboxStore.maxAttempts),
+          (t) =>
+              t.tenantId.equals(tenantId) &
+              t.attempts.isBiggerOrEqualValue(OutboxStore.maxAttempts),
         )
         ..orderBy([(t) => OrderingTerm.asc(t.createdAt)]))
       .get();
 
   @override
-  Future<OutboxEntry?> getById(String id) =>
-      (_db.select(_db.outboxEntries)..where((t) => t.id.equals(id)))
+  Future<OutboxEntry?> getById(String tenantId, String id) =>
+      (_db.select(_db.outboxEntries)
+            ..where((t) => t.tenantId.equals(tenantId) & t.id.equals(id)))
           .getSingleOrNull();
 
   @override
-  Future<void> markDone(String id) =>
-      (_db.delete(_db.outboxEntries)..where((t) => t.id.equals(id))).go();
+  Future<void> markDone(String tenantId, String id) => (_db
+          .delete(_db.outboxEntries)
+        ..where((t) => t.tenantId.equals(tenantId) & t.id.equals(id)))
+      .go();
 
   @override
-  Future<void> markFailed(String id, String error) async {
-    final entry = await getById(id);
+  Future<void> markFailed(String tenantId, String id, String error) async {
+    final entry = await getById(tenantId, id);
     if (entry == null) {
       return;
     }
-    await (_db.update(_db.outboxEntries)..where((t) => t.id.equals(id)))
+    await (_db.update(_db.outboxEntries)
+          ..where((t) => t.tenantId.equals(tenantId) & t.id.equals(id)))
         .write(
       OutboxEntriesCompanion(
         attempts: Value(entry.attempts + 1),
@@ -111,27 +129,37 @@ class InMemoryOutboxBackend implements OutboxBackend {
   }
 
   @override
-  Future<List<OutboxEntry>> listPending() async => _sorted(
-        _entries.values.where((e) => e.attempts < OutboxStore.maxAttempts),
+  Future<List<OutboxEntry>> listPending(String tenantId) async => _sorted(
+        _entries.values.where(
+          (e) => e.tenantId == tenantId && e.attempts < OutboxStore.maxAttempts,
+        ),
       );
 
   @override
-  Future<List<OutboxEntry>> listExhausted() async => _sorted(
-        _entries.values.where((e) => e.attempts >= OutboxStore.maxAttempts),
+  Future<List<OutboxEntry>> listExhausted(String tenantId) async => _sorted(
+        _entries.values.where(
+          (e) =>
+              e.tenantId == tenantId && e.attempts >= OutboxStore.maxAttempts,
+        ),
       );
 
   @override
-  Future<OutboxEntry?> getById(String id) async => _entries[id];
-
-  @override
-  Future<void> markDone(String id) async {
-    _entries.remove(id);
+  Future<OutboxEntry?> getById(String tenantId, String id) async {
+    final entry = _entries[id];
+    return entry != null && entry.tenantId == tenantId ? entry : null;
   }
 
   @override
-  Future<void> markFailed(String id, String error) async {
+  Future<void> markDone(String tenantId, String id) async {
+    if (_entries[id]?.tenantId == tenantId) {
+      _entries.remove(id);
+    }
+  }
+
+  @override
+  Future<void> markFailed(String tenantId, String id, String error) async {
     final entry = _entries[id];
-    if (entry == null) {
+    if (entry == null || entry.tenantId != tenantId) {
       return;
     }
     _entries[id] = entry.copyWith(
@@ -184,16 +212,21 @@ class OutboxStore {
   Stream<bool> get online =>
       _connectivity?.online ?? Stream<bool>.value(true);
 
-  /// Queues a mutation. Returns the entry id. The payload is stored as
+  /// Queues a mutation for [tenantId] (the active organization id;
+  /// must be non-empty — an unscoped mutation could sync under the
+  /// wrong tenant). Returns the entry id. The payload is stored as
   /// JSON; the sender decodes it with [decodePayload].
   Future<String> enqueue({
+    required String tenantId,
     required String kind,
     required String orderId,
     required Map<String, dynamic> payload,
   }) async {
+    assert(tenantId.isNotEmpty, 'outbox entries must be tenant-scoped');
     final id = '${DateTime.now().microsecondsSinceEpoch}-${_idCounter++}';
     final entry = OutboxEntry(
       id: id,
+      tenantId: tenantId,
       kind: kind,
       orderId: orderId,
       payload: jsonEncode(payload),
@@ -205,17 +238,21 @@ class OutboxStore {
     return id;
   }
 
-  /// Pending entries (retries left), oldest first.
-  Future<List<OutboxEntry>> listPending() => _backend.listPending();
+  /// [tenantId]'s pending entries (retries left), oldest first.
+  Future<List<OutboxEntry>> listPending(String tenantId) =>
+      _backend.listPending(tenantId);
 
-  /// Exhausted entries (5 failed attempts) — kept for manual retry.
-  Future<List<OutboxEntry>> listExhausted() => _backend.listExhausted();
+  /// [tenantId]'s exhausted entries (5 failed attempts) — kept for
+  /// manual retry.
+  Future<List<OutboxEntry>> listExhausted(String tenantId) =>
+      _backend.listExhausted(tenantId);
 
-  Future<void> markDone(String id) => _backend.markDone(id);
+  Future<void> markDone(String tenantId, String id) =>
+      _backend.markDone(tenantId, id);
 
   /// Records a failed send: attempts + 1, lastError set. Never deletes.
-  Future<void> markFailed(String id, String error) =>
-      _backend.markFailed(id, error);
+  Future<void> markFailed(String tenantId, String id, String error) =>
+      _backend.markFailed(tenantId, id, error);
 
   /// Decodes an entry's stored JSON payload.
   static Map<String, dynamic> decodePayload(OutboxEntry entry) {
@@ -226,7 +263,8 @@ class OutboxStore {
     return <String, dynamic>{'value': decoded};
   }
 
-  /// Sends pending entries in `createdAt` order with [sender].
+  /// Sends [tenantId]'s pending entries in `createdAt` order with
+  /// [sender]. Other tenants' entries are never sent by this call.
   ///
   /// * Returns the number of entries confirmed sent.
   /// * When offline (and a [ConnectivityService] was provided) nothing
@@ -236,6 +274,7 @@ class OutboxStore {
   ///   and stops the run, so entries after a permanently rejected one
   ///   are not sent out of order.
   Future<int> syncAll(
+    String tenantId,
     Future<void> Function(OutboxEntry entry) sender,
   ) async {
     final connectivity = _connectivity;
@@ -243,20 +282,20 @@ class OutboxStore {
       Logger.debug('Outbox', 'offline — sync skipped');
       return 0;
     }
-    final pending = await listPending();
+    final pending = await listPending(tenantId);
     var synced = 0;
     for (final entry in pending) {
       try {
         await sender(entry);
-        await markDone(entry.id);
+        await markDone(tenantId, entry.id);
         synced++;
       } on OutboxFatalError catch (e) {
         Logger.error('Outbox', 'fatal send failure for ${entry.id}', e);
-        await markFailed(entry.id, e.toString());
+        await markFailed(tenantId, entry.id, e.toString());
         break;
       } on Exception catch (e) {
         Logger.error('Outbox', 'send failed for ${entry.id}', e);
-        await markFailed(entry.id, e.toString());
+        await markFailed(tenantId, entry.id, e.toString());
       }
     }
     Logger.info('Outbox', 'sync finished: $synced/${pending.length} sent');
