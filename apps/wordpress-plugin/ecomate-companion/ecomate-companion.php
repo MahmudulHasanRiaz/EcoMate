@@ -3,7 +3,7 @@
  * Plugin Name:       EcoMate Companion
  * Plugin URI:        https://ecomate.bd
  * Description:       Connects a WordPress/WooCommerce site to EcoMate: direct pre-purchase browser + server tracking (Purchase sent by EcoMate only), checkout phone validation/block, Global/Site-only order restriction, incomplete-checkout capture, COD ceiling.
- * Version:           0.3.0
+ * Version:           0.3.1
  * Author:            EcoMate
  * License:           GPL-2.0-or-later
  * License URI:       https://www.gnu.org/licenses/gpl-2.0.html
@@ -21,7 +21,7 @@
 
 defined( 'ABSPATH' ) || exit;
 
-define( 'ECOMATE_COMPANION_VERSION', '0.3.0' );
+define( 'ECOMATE_COMPANION_VERSION', '0.3.1' );
 define( 'ECOMATE_COMPANION_FILE', __FILE__ );
 define( 'ECOMATE_COMPANION_DIR', plugin_dir_path( __FILE__ ) );
 define( 'ECOMATE_COMPANION_URL', plugin_dir_url( __FILE__ ) );

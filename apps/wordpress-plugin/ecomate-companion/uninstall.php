@@ -11,3 +11,5 @@ delete_option( 'ecomate_companion_settings' );
 delete_option( 'ecomate_companion_config_cache' );
 delete_option( 'ecomate_companion_config_fetched_at' );
 delete_transient( 'ecomate_companion_config' );
+delete_transient( 'ecomate_companion_config_fail' );
+delete_transient( 'ecomate_companion_config_fail' );

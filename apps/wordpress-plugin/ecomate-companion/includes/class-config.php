@@ -45,6 +45,7 @@ defined( 'ABSPATH' ) || exit;
 final class EcoMate_Companion_Config {
 
 	private const TRANSIENT         = 'ecomate_companion_config';
+	private const FAIL_TRANSIENT    = 'ecomate_companion_config_fail';
 	private const OPTION            = 'ecomate_companion_config_cache';
 	private const FETCHED_AT_OPTION = 'ecomate_companion_config_fetched_at';
 	private const TTL               = 15 * MINUTE_IN_SECONDS;
@@ -68,14 +69,21 @@ final class EcoMate_Companion_Config {
 			self::$memo = $cached;
 			return $cached;
 		}
-		$fresh = EcoMate_Companion_Api_Client::fetch_config();
+		// Negative cache: a failed fetch must not add a blocking API
+		// call (up to the client timeout) to every page load while
+		// EcoMate is unreachable. refresh()/clear() bypass it.
+		$fresh = get_transient( self::FAIL_TRANSIENT )
+			? null
+			: EcoMate_Companion_Api_Client::fetch_config();
 		if ( is_array( $fresh ) ) {
+			delete_transient( self::FAIL_TRANSIENT );
 			set_transient( self::TRANSIENT, $fresh, self::TTL );
 			update_option( self::OPTION, $fresh, false );
 			update_option( self::FETCHED_AT_OPTION, time(), false );
 			self::$memo = $fresh;
 			return $fresh;
 		}
+		set_transient( self::FAIL_TRANSIENT, 1, MINUTE_IN_SECONDS );
 		$stale      = get_option( self::OPTION, null );
 		$fetched_at = (int) get_option( self::FETCHED_AT_OPTION, 0 );
 		if ( is_array( $stale ) && $fetched_at > 0
@@ -89,6 +97,7 @@ final class EcoMate_Companion_Config {
 
 	public static function refresh(): ?array {
 		delete_transient( self::TRANSIENT );
+		delete_transient( self::FAIL_TRANSIENT );
 		self::$memo        = null;
 		self::$memo_loaded = false;
 		return self::get();
@@ -96,6 +105,7 @@ final class EcoMate_Companion_Config {
 
 	public static function clear(): void {
 		delete_transient( self::TRANSIENT );
+		delete_transient( self::FAIL_TRANSIENT );
 		delete_option( self::OPTION );
 		delete_option( self::FETCHED_AT_OPTION );
 		self::$memo        = null;
@@ -162,7 +172,16 @@ final class EcoMate_Companion_Config {
 		}
 		$p = isset( $c['platforms'] ) && is_array( $c['platforms'] ) ? $c['platforms'] : array();
 
-		if ( ! empty( $p['meta']['enabled'] ) ) {
+		// Entitlement guard: an explicit entitled=false in config wins
+		// even if enabled is set (backend ga4/clarity enabled flags are
+		// not entitlement-gated today; never run a platform the tenant
+		// has not taken). Absent entitled = older config, enabled rules.
+		$entitled = static function ( $platform ) {
+			return ! is_array( $platform )
+				|| ! array_key_exists( 'entitled', $platform )
+				|| ! empty( $platform['entitled'] );
+		};
+		if ( ! empty( $p['meta']['enabled'] ) && $entitled( $p['meta'] ?? null ) ) {
 			$seen = array();
 			if ( ! empty( $p['meta']['destinations'] ) && is_array( $p['meta']['destinations'] ) ) {
 				foreach ( $p['meta']['destinations'] as $d ) {
@@ -192,20 +211,20 @@ final class EcoMate_Companion_Config {
 				}
 			}
 		}
-		if ( ! empty( $p['tiktok']['enabled'] ) && ! empty( $p['tiktok']['pixelCode'] ) ) {
+		if ( ! empty( $p['tiktok']['enabled'] ) && $entitled( $p['tiktok'] ?? null ) && ! empty( $p['tiktok']['pixelCode'] ) ) {
 			$out['tiktok'] = array(
 				'pixelCode'   => (string) $p['tiktok']['pixelCode'],
 				'accessToken' => isset( $p['tiktok']['accessToken'] ) ? (string) $p['tiktok']['accessToken'] : '',
 			);
 		}
-		if ( ! empty( $p['ga4']['enabled'] ) && ! empty( $p['ga4']['measurementId'] ) ) {
+		if ( ! empty( $p['ga4']['enabled'] ) && $entitled( $p['ga4'] ?? null ) && ! empty( $p['ga4']['measurementId'] ) ) {
 			$out['ga4'] = array(
 				'measurementId' => (string) $p['ga4']['measurementId'],
 				'apiSecret'     => isset( $p['ga4']['apiSecret'] ) ? (string) $p['ga4']['apiSecret'] : '',
 				'serverEvents'  => ! empty( $p['ga4']['serverEvents'] ),
 			);
 		}
-		if ( ! empty( $p['googleAds']['enabled'] ) && ! empty( $p['googleAds']['conversionId'] ) ) {
+		if ( ! empty( $p['googleAds']['enabled'] ) && $entitled( $p['googleAds'] ?? null ) && ! empty( $p['googleAds']['conversionId'] ) ) {
 			$labels = array();
 			if ( isset( $p['googleAds']['labels'] ) && is_array( $p['googleAds']['labels'] ) ) {
 				foreach ( $p['googleAds']['labels'] as $event => $label ) {
@@ -221,7 +240,7 @@ final class EcoMate_Companion_Config {
 		// platforms.* mirror, and add server-only Meta destinations.
 		$sc = isset( $c['serverCredentials'] ) && is_array( $c['serverCredentials'] )
 			? $c['serverCredentials'] : array();
-		if ( ! empty( $p['meta']['enabled'] ) && ! empty( $sc['meta'] ) && is_array( $sc['meta'] ) ) {
+		if ( ! empty( $p['meta']['enabled'] ) && $entitled( $p['meta'] ?? null ) && ! empty( $sc['meta'] ) && is_array( $sc['meta'] ) ) {
 			$by_id = array();
 			foreach ( $out['meta'] as $i => $d ) {
 				$by_id[ $d['pixelId'] ] = $i;
@@ -246,17 +265,27 @@ final class EcoMate_Companion_Config {
 			}
 		}
 		if ( '' === $out['tiktok']['accessToken'] && ! empty( $sc['tiktok']['accessToken'] )
-			&& ! empty( $p['tiktok']['enabled'] ) ) {
+			&& ! empty( $p['tiktok']['enabled'] ) && $entitled( $p['tiktok'] ?? null ) ) {
 			$out['tiktok']['accessToken'] = (string) $sc['tiktok']['accessToken'];
 			if ( '' === $out['tiktok']['pixelCode'] && ! empty( $sc['tiktok']['pixelCode'] ) ) {
 				$out['tiktok']['pixelCode'] = (string) $sc['tiktok']['pixelCode'];
 			}
 		}
-		if ( '' === $out['ga4']['apiSecret'] && ! empty( $sc['ga4']['apiSecret'] )
-			&& ! empty( $p['ga4']['enabled'] ) ) {
-			$out['ga4']['apiSecret'] = (string) $sc['ga4']['apiSecret'];
+		if ( ! empty( $sc['ga4']['apiSecret'] )
+			&& ! empty( $p['ga4']['enabled'] ) && $entitled( $p['ga4'] ?? null ) ) {
+			// Canonical ga4 credentials are emitted only when EcoMate's
+			// GA4 server toggle is on, so their presence also means
+			// serverEvents — even if the platforms.* mirror lags.
+			if ( '' === $out['ga4']['apiSecret'] ) {
+				$out['ga4']['apiSecret'] = (string) $sc['ga4']['apiSecret'];
+			}
+			if ( '' === $out['ga4']['measurementId'] && ! empty( $sc['ga4']['measurementId'] ) ) {
+				$out['ga4']['measurementId'] = (string) $sc['ga4']['measurementId'];
+			}
+			$out['ga4']['serverEvents'] = true;
 		}
-		if ( '' === $out['google_ads']['conversionId'] && ! empty( $sc['googleAds']['conversionId'] ) ) {
+		if ( '' === $out['google_ads']['conversionId'] && ! empty( $sc['googleAds']['conversionId'] )
+			&& ! empty( $p['googleAds']['enabled'] ) && $entitled( $p['googleAds'] ?? null ) ) {
 			$labels = array();
 			if ( isset( $sc['googleAds']['labels'] ) && is_array( $sc['googleAds']['labels'] ) ) {
 				foreach ( $sc['googleAds']['labels'] as $event => $label ) {
@@ -268,7 +297,7 @@ final class EcoMate_Companion_Config {
 				'labels'       => $labels,
 			);
 		}
-		if ( ! empty( $p['clarity']['enabled'] ) && ! empty( $p['clarity']['projectId'] ) ) {
+		if ( ! empty( $p['clarity']['enabled'] ) && $entitled( $p['clarity'] ?? null ) && ! empty( $p['clarity']['projectId'] ) ) {
 			$out['clarity'] = (string) $p['clarity']['projectId'];
 		}
 		return $out;

@@ -227,6 +227,15 @@ final class EcoMate_Companion_Tracking {
 			),
 			'tiktokPixelId'  => $p['tiktok']['pixelCode'],
 			'ga4Id'          => $p['ga4']['measurementId'],
+			// GA4 has NO browser/server dedup: when the server MP send
+			// will fire (same conditions ajax_event checks), it is the
+			// canonical copy and tracking.js suppresses the browser GA4
+			// events (incl. auto page_view) so nothing double-counts.
+			// gtag still loads for Google Ads + the _ga cookie the MP
+			// client_id is read from. Meta/TikTok dedup on event_id, so
+			// both copies stay there.
+			'ga4ServerEvents' => self::server_direct_enabled()
+				&& '' !== $p['ga4']['apiSecret'] && ! empty( $p['ga4']['serverEvents'] ),
 			'googleAdsId'    => $p['google_ads']['conversionId'],
 			'googleAdsLabels' => $p['google_ads']['labels'],
 			'clarityId'      => $p['clarity'],
@@ -296,9 +305,17 @@ final class EcoMate_Companion_Tracking {
 			&& self::send_ga4( $p['ga4'], $event_name, $event_id, $custom, $user, $ctx_id ) ) {
 			$sent[] = 'ga4';
 		}
-		// Google Ads server upload needs OAuth/developer-token machinery
-		// EcoMate config does not supply yet; browser conversion labels
-		// fire from tracking.js when configured. Nothing invented here.
+		// Google Ads server upload: NOT sent from here, deliberately.
+		// EcoMate config supplies no OAuth/developer-token machinery for
+		// a direct site-side upload, and routing pre-purchase events via
+		// the EcoMate bridge tracking/events endpoint would break the
+		// model: that endpoint has no per-provider selector (it forwards
+		// to ALL enabled providers through EcoMate's metered pipeline),
+		// so it would meter pre-purchase events that must stay direct +
+		// unbilled and duplicate the direct Meta/TikTok/GA4 sends.
+		// Browser conversion labels fire from tracking.js when EcoMate
+		// config supplies per-event labels (currently labels:{}).
+		// Needs a Boss decision before any server path is built.
 		wp_send_json_success( array( 'accepted' => array() !== $sent, 'sent' => $sent ) );
 	}
 
@@ -596,8 +613,10 @@ final class EcoMate_Companion_Tracking {
 		}
 		$params = array_filter(
 			array(
-				// GA4 has no browser/server dedup; shared event_id is
-				// carried for reporting joins, stated honestly in readme.
+				// GA4 has no browser/server dedup, so this MP send is
+				// the ONLY GA4 copy: enqueue() sets ga4ServerEvents and
+				// tracking.js suppresses its browser GA4 events then.
+				// Shared event_id is carried for reporting joins.
 				'event_id'      => $event_id,
 				'value'         => $custom['value'] ?? null,
 				'currency'      => $custom['currency'] ?? null,
@@ -648,7 +667,13 @@ final class EcoMate_Companion_Tracking {
 			'analytify'                               => 'Analytify',
 		);
 		$found = array();
-		foreach ( (array) get_option( 'active_plugins', array() ) as $plugin_file ) {
+		// Site-active + network-activated (multisite) plugins both count.
+		$active = (array) get_option( 'active_plugins', array() );
+		$sitewide = get_site_option( 'active_sitewide_plugins', array() );
+		if ( is_array( $sitewide ) ) {
+			$active = array_merge( $active, array_keys( $sitewide ) );
+		}
+		foreach ( $active as $plugin_file ) {
 			$slug = dirname( (string) $plugin_file );
 			if ( isset( $known[ $slug ] ) ) {
 				$found[] = $known[ $slug ];
