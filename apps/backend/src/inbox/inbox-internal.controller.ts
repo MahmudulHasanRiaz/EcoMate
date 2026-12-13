@@ -45,26 +45,18 @@
  * per-IP rate limits) and forwards no operator identity. The visitor
  * token still guards each conversation, exactly as on a storefront.
  *
- * Entitlement note: every channel is gated inside
- * InboxChannelsService on `admin_unified_inbox` + its per-channel
- * micro (`inbox_facebook` / `inbox_instagram` / `inbox_whatsapp` /
- * `inbox_tiktok` / `inbox_website_chat`), and website live chat also
- * on `storefront`. The platform registry grants all of them to the
- * system tenant (no plan/subscription); this controller does not
- * bypass those gates.
- *
- * Website explicit-enable: tenant website chat is default-ON when no
- * connection row exists. The console widget must stay hidden until a
- * superadmin explicitly enables it in console settings, so visitor
- * routes + the WEBSITE channel row here require an explicit
- * CONNECTED website connection (see websiteExplicitlyEnabled).
+ * Entitlement note: website live chat is gated inside
+ * InboxChannelsService on the tenant having `admin_unified_inbox` +
+ * `storefront`. The platform registry must grant both to the system
+ * tenant (no plan/subscription), otherwise website enable/status/
+ * visitor start honestly report disabled. This controller does not
+ * bypass that gate.
  */
 import {
   BadRequestException,
   Body,
   ConflictException,
   Controller,
-  ForbiddenException,
   Delete,
   Get,
   Headers,
@@ -76,6 +68,7 @@ import {
 } from '@nestjs/common';
 import { createHash } from 'crypto';
 import { Public } from '../common/decorators/public.decorator';
+import { normalizePhone } from '../common/utils/phone-utils';
 import { PlatformServiceTokenGuard } from '../entitlements/platform-service-token.guard';
 import { PrismaService } from '../prisma/prisma.service';
 import { SkipSubscription } from '../tenancy/skip-subscription.decorator';
@@ -303,50 +296,7 @@ export class InboxInternalController {
 
   @Get('channels')
   listChannels(@Headers() headers: HeaderBag) {
-    return this.runOperator(headers, async () => {
-      const rows = (await this.svc.listChannels()) as Array<
-        Record<string, unknown>
-      >;
-      // Tenant website chat is default-ON with no row; the console
-      // toggle must read OFF until explicitly enabled (see header).
-      const explicit = await this.websiteExplicitlyEnabled(
-        this.systemTenantId(headers),
-      );
-      return rows.map((row) =>
-        row.channel === 'WEBSITE'
-          ? {
-              ...row,
-              status: explicit ? 'CONNECTED' : 'DISCONNECTED',
-              isConnected: explicit,
-            }
-          : row,
-      );
-    });
-  }
-
-  /**
-   * True only when a superadmin explicitly enabled website live
-   * chat (CONNECTED website connection row exists). No row = never
-   * configured = widget hidden, unlike the tenant default-ON rule.
-   */
-  private async websiteExplicitlyEnabled(
-    tenantId: string,
-  ): Promise<boolean> {
-    const connection = await this.prisma.inboxChannelConnection.findFirst({
-      where: { tenantId, channel: 'WEBSITE' },
-      select: { status: true },
-    });
-    return connection?.status === 'CONNECTED';
-  }
-
-  private async assertWebsiteExplicitlyEnabled(
-    tenantId: string,
-  ): Promise<void> {
-    if (!(await this.websiteExplicitlyEnabled(tenantId))) {
-      throw new ForbiddenException(
-        'Website live chat is not enabled for EcoMate Support',
-      );
-    }
+    return this.runOperator(headers, () => this.svc.listChannels());
   }
 
   @Post('channels/website/enable')
@@ -422,13 +372,23 @@ export class InboxInternalController {
   }
 
   /**
-   * Operator-started WhatsApp conversation: the exact tenant path
-   * (InboxService.startConversation — find-or-reuse the thread on a
-   * CONNECTED WhatsApp connection, then send the approved template,
-   * default hello_world, as the mapped operator). No connected
-   * WhatsApp = its 409, never a fabricated thread. Website chat is
-   * visitor-initiated; Messenger/Instagram/TikTok have no
-   * operator-initiated thread API here.
+   * Operator-started conversation. There is no operator "start" in
+   * InboxService/InboxChannelsService (only the visitor's
+   * startVisitorConversation), and no WhatsApp template-send path in
+   * the providers layer, so this does the honest subset:
+   *  - WHATSAPP only (website chat is visitor-initiated; Messenger /
+   *    Instagram / TikTok have no operator-initiated thread API here).
+   *  - Requires a real CONNECTED WhatsApp connection on the system
+   *    tenant, else 409 — never a fabricated thread on a dead channel.
+   *  - A templateName is rejected, not silently dropped: nothing
+   *    would be sent, and claiming a template went out would be fake.
+   *    Start without one and reply in-thread (the send worker reports
+   *    Meta's verdict, e.g. outside the 24h window, on the message).
+   *  - Idempotent per (connection, phone): an existing thread is
+   *    reopened and returned instead of duplicated. externalThreadId
+   *    is the bare digits, matching WhatsApp inbound `from`.
+   * With several connected WhatsApp accounts and no connectionId,
+   * the earliest connected account is used and named in the response.
    */
   @Post('conversations/start')
   startConversation(
@@ -437,31 +397,110 @@ export class InboxInternalController {
     body: {
       phone?: string;
       name?: string;
-      customerName?: string;
       channel?: string;
       connectionId?: string;
       templateName?: string;
-      templateLanguage?: string;
     },
   ) {
-    return this.runOperator(headers, (operator) => {
+    return this.runOperator(headers, async (operator) => {
+      const tenantId = this.systemTenantId(headers);
       const channel = (body?.channel ?? 'WHATSAPP').toUpperCase();
       if (channel !== 'WHATSAPP') {
         throw new BadRequestException(
           'Only WhatsApp conversations can be started by an operator; website chat is visitor-initiated',
         );
       }
-      return this.svc.startConversation(
-        {
-          phone: body?.phone ?? '',
-          connectionId: body?.connectionId,
-          templateName: body?.templateName,
-          templateLanguage: body?.templateLanguage,
-          customerName: body?.customerName ?? body?.name,
+      if (body?.templateName?.trim()) {
+        throw new BadRequestException(
+          'WhatsApp template sending is not supported yet; start the conversation without a template and reply in the thread',
+        );
+      }
+      const phone = this.startPhone(body?.phone ?? '');
+
+      const connection = body?.connectionId
+        ? await this.prisma.inboxChannelConnection.findFirst({
+            where: {
+              tenantId,
+              id: body.connectionId,
+              channel: 'WHATSAPP',
+              status: 'CONNECTED',
+            },
+          })
+        : await this.prisma.inboxChannelConnection.findFirst({
+            where: { tenantId, channel: 'WHATSAPP', status: 'CONNECTED' },
+            orderBy: { createdAt: 'asc' },
+          });
+      if (!connection) {
+        throw new ConflictException(
+          'WhatsApp is not connected for EcoMate Support; connect it in channel settings before starting a chat',
+        );
+      }
+
+      const existing = await this.prisma.inboxConversation.findFirst({
+        where: {
+          tenantId,
+          connectionId: connection.id,
+          externalThreadId: phone.digits,
         },
-        operator.profileId,
-      );
+      });
+      if (existing) {
+        const reopened =
+          existing.status === 'RESOLVED' || !existing.assignedToUserId
+            ? await this.prisma.inboxConversation.update({
+                where: { id: existing.id },
+                data: {
+                  status: 'OPEN',
+                  resolvedAt: null,
+                  ...(!existing.assignedToUserId
+                    ? { assignedToUserId: operator.profileId }
+                    : {}),
+                },
+              })
+            : existing;
+        return {
+          id: reopened.id,
+          conversationId: reopened.id,
+          channel: 'WHATSAPP',
+          status: reopened.status,
+          connectionId: connection.id,
+          assignedToUserId: reopened.assignedToUserId,
+          created: false,
+        };
+      }
+
+      const conversation = await this.prisma.inboxConversation.create({
+        data: {
+          tenantId,
+          connectionId: connection.id,
+          channel: 'WHATSAPP',
+          externalThreadId: phone.digits,
+          customerName: body?.name?.trim().slice(0, 120) || null,
+          customerPhone: phone.e164,
+          status: 'OPEN',
+          assignedToUserId: operator.profileId,
+        },
+      });
+      return {
+        id: conversation.id,
+        conversationId: conversation.id,
+        channel: 'WHATSAPP',
+        status: conversation.status,
+        connectionId: connection.id,
+        assignedToUserId: conversation.assignedToUserId,
+        created: true,
+      };
     });
+  }
+
+  /** BD numbers via the shared normaliser; other E.164 accepted as-is. */
+  private startPhone(raw: string): { e164: string; digits: string } {
+    const bd = normalizePhone(raw ?? '');
+    if (bd) return { e164: bd, digits: bd.slice(1) };
+    const cleaned = (raw ?? '').replace(/[\s()-]/g, '');
+    if (/^\+[1-9]\d{6,14}$/.test(cleaned)) {
+      return { e164: cleaned, digits: cleaned.slice(1) };
+    }
+    throw new BadRequestException('A valid phone number is required');
   }
 
   @Get('conversations/:id')
@@ -607,13 +646,7 @@ export class InboxInternalController {
 
   @Get('public/status')
   publicStatus(@Headers() headers: HeaderBag) {
-    return this.runVisitor(headers, async () => {
-      const explicit = await this.websiteExplicitlyEnabled(
-        this.systemTenantId(headers),
-      );
-      if (!explicit) return { enabled: false };
-      return this.channels.websiteStatus();
-    });
+    return this.runVisitor(headers, () => this.channels.websiteStatus());
   }
 
   @Post('public/conversations')
@@ -621,12 +654,9 @@ export class InboxInternalController {
     @Headers() headers: HeaderBag,
     @Body() body: { name?: string; phone?: string },
   ) {
-    return this.runVisitor(headers, async () => {
-      await this.assertWebsiteExplicitlyEnabled(
-        this.systemTenantId(headers),
-      );
-      return this.channels.startVisitorConversation(body ?? {});
-    });
+    return this.runVisitor(headers, () =>
+      this.channels.startVisitorConversation(body ?? {}),
+    );
   }
 
   @Post('public/conversations/:id/profile')
@@ -635,14 +665,11 @@ export class InboxInternalController {
     @Param('id') id: string,
     @Body() body: { visitorToken?: string; name?: string },
   ) {
-    return this.runVisitor(headers, async () => {
-      await this.assertWebsiteExplicitlyEnabled(
-        this.systemTenantId(headers),
-      );
-      return this.channels.updateVisitorProfile(id, body?.visitorToken ?? '', {
+    return this.runVisitor(headers, () =>
+      this.channels.updateVisitorProfile(id, body?.visitorToken ?? '', {
         name: body?.name,
-      });
-    });
+      }),
+    );
   }
 
   @Get('public/conversations/:id/messages')
@@ -653,17 +680,14 @@ export class InboxInternalController {
     @Query('cursor') cursor?: string,
     @Query('limit') limit?: string,
   ) {
-    return this.runVisitor(headers, async () => {
-      await this.assertWebsiteExplicitlyEnabled(
-        this.systemTenantId(headers),
-      );
-      return this.channels.visitorMessages(
+    return this.runVisitor(headers, () =>
+      this.channels.visitorMessages(
         id,
         visitorToken ?? '',
         cursor,
         limit ? parseInt(limit, 10) : undefined,
-      );
-    });
+      ),
+    );
   }
 
   @Post('public/conversations/:id/messages')
@@ -679,11 +703,8 @@ export class InboxInternalController {
       attachment?: Record<string, unknown>;
     },
   ) {
-    return this.runVisitor(headers, async () => {
-      await this.assertWebsiteExplicitlyEnabled(
-        this.systemTenantId(headers),
-      );
-      return this.channels.visitorSend(
+    return this.runVisitor(headers, () =>
+      this.channels.visitorSend(
         id,
         body?.visitorToken ?? '',
         body?.body ?? '',
@@ -692,7 +713,7 @@ export class InboxInternalController {
           replyToMessageId: body?.replyToMessageId,
           attachment: body?.attachment,
         },
-      );
-    });
+      ),
+    );
   }
 }

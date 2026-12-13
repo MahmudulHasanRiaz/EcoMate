@@ -50,7 +50,7 @@ const POLL_MS = 5000;
 const channelBadgeTone: Record<string, string> = {
   MESSENGER: 'info',
   INSTAGRAM: 'accent',
-  WHATSAPP: 'accent',
+  WHATSAPP: 'success',
   TIKTOK: 'neutral',
   WEBSITE: 'warning',
 };

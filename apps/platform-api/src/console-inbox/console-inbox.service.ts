@@ -30,8 +30,7 @@ import { PlatformPrismaService } from '../prisma/prisma.service';
  * domains or invoices, is excluded from tenant list / metrics /
  * usage / billing / lifecycle sweeps (`isSystem: false` filters), and
  * reaches the tenant backend only through the internal registry,
- * which grants it `admin_unified_inbox`, the per-channel `inbox_*`
- * micros and `storefront` with no quota
+ * which grants it `admin_unified_inbox` + `storefront` with no quota
  * and no blocking (see InternalController.registry).
  */
 
@@ -39,11 +38,6 @@ export const SYSTEM_TENANT_SLUG = 'ecomate-support';
 export const SYSTEM_TENANT_NAME = 'EcoMate Support';
 export const SYSTEM_TENANT_FEATURES = [
   'admin_unified_inbox',
-  'inbox_facebook',
-  'inbox_instagram',
-  'inbox_whatsapp',
-  'inbox_tiktok',
-  'inbox_website_chat',
   'storefront',
 ] as const;
 
@@ -218,15 +212,8 @@ export class ConsoleInboxService {
       ...input,
       extraHeaders: {
         ...(operator?.id ? { 'x-operator-id': operator.id } : {}),
-        // Header values are latin1 on the wire: a non-ASCII operator
-        // name (e.g. Bangla) would make fetch throw. %-encode; the
-        // backend decodes (decodeHeaderText).
-        ...(operator?.name
-          ? { 'x-operator-name': encodeURIComponent(operator.name) }
-          : {}),
-        ...(operator?.role
-          ? { 'x-operator-role': encodeURIComponent(operator.role) }
-          : {}),
+        ...(operator?.name ? { 'x-operator-name': operator.name } : {}),
+        ...(operator?.role ? { 'x-operator-role': operator.role } : {}),
         ...(operator?.email ? { 'x-operator-email': operator.email } : {}),
       },
     });

@@ -28,7 +28,7 @@ import {
  *
  * Explicit routes only — there is no wildcard-route pattern anywhere
  * in platform-api, and an explicit table is what keeps the role
- * matrix honest: reads follow READ_ROLES, conversation/reply
+ * matrix honest: reads follow READ_ROLES, conversation/tag/reply
  * writes are SUPERADMIN + SUPPORT (BILLING reads but never replies
  * to a customer), and channel connect/disconnect + the website
  * live-chat toggle are SUPERADMIN only (they bind external accounts
@@ -236,6 +236,43 @@ export class ConsoleInboxController {
     return this.proxy(reply, user, 'GET', 'tags', query);
   }
 
+  @Post('tags')
+  @Roles(...WRITE_ROLES)
+  createTag(
+    @CurrentPlatformUser() user: PlatformRequestUser | undefined,
+    @Body() body: unknown,
+    @Res() reply: FastifyReply,
+  ) {
+    return this.proxy(reply, user, 'POST', 'tags', undefined, body ?? {});
+  }
+
+  @Patch('tags/:id')
+  @Roles(...WRITE_ROLES)
+  updateTag(
+    @CurrentPlatformUser() user: PlatformRequestUser | undefined,
+    @Param('id') id: string,
+    @Body() body: unknown,
+    @Res() reply: FastifyReply,
+  ) {
+    return this.proxy(
+      reply,
+      user,
+      'PATCH',
+      `tags/${encodeURIComponent(id)}`,
+      undefined,
+      body ?? {},
+    );
+  }
+
+  @Delete('tags/:id')
+  @Roles(...WRITE_ROLES)
+  deleteTag(
+    @CurrentPlatformUser() user: PlatformRequestUser | undefined,
+    @Param('id') id: string,
+    @Res() reply: FastifyReply,
+  ) {
+    return this.proxy(reply, user, 'DELETE', `tags/${encodeURIComponent(id)}`);
+  }
 
   @Get('saved-replies')
   @Roles(...READ_ROLES)

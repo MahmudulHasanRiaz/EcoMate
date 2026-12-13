@@ -29,8 +29,9 @@ describe('settings sections registry', () => {
     // OAuth providers (Google/GitHub/Facebook) are the 14th;
     // Inbox channel apps (Meta/WhatsApp/TikTok) are the 15th;
     // Media retention (Slice 3) is the 16th; Marketing attribution
-    // platform apps (Meta/Google/TikTok) are the 17th; Sales &
-    // support inbox (console Unified Inbox) is the 18th.
+    // platform apps are the 17th; Tracking is the 18th;
+    // Media retention (Slice 3) is the 16th; Tracking is the 17th;
+    // Sales & support inbox (console inbox) is the 19th.
     expect(SETTINGS_SECTIONS.map((s) => s.id).sort()).toEqual([
       'ad-tracking',
       'branding',
