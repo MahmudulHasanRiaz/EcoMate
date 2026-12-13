@@ -137,9 +137,12 @@ export async function PublicSite({
       id: p.slug,
       name: p.name,
       price: p.price as number,
-      credits: toBnDigits((p.includedOrders as number).toLocaleString('en-US')),
+      credits:
+        locale === 'bn'
+          ? toBnDigits((p.includedOrders as number).toLocaleString('en-US'))
+          : (p.includedOrders as number).toLocaleString('en-US'),
       creditsNum: p.includedOrders as number,
-      rate: `৳${toBnDigits((p.perOrderRate ?? 0).toFixed(2))}`,
+      rate: `৳${locale === 'bn' ? toBnDigits((p.perOrderRate ?? 0).toFixed(2)) : (p.perOrderRate ?? 0).toFixed(2)}`,
       rateNum: p.perOrderRate ?? 0,
       popular: Boolean(p.badge) || p.slug === 'growth',
       extraMax: Math.max(1000, (p.includedOrders as number) * 2),

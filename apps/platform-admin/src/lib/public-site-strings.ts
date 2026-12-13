@@ -958,7 +958,13 @@ export const PUBLIC_SITE_BN: string[] = [
  "ঝামেলা কম — দোকান বেশ গোছানো!",
  "ঝামেলা মাঝারি — EcoMate-এ আরও গোছানো হবে।",
  "ঝামেলা বেশি — EcoMate আপনার জন্যই!",
- "আবার মাপুন"
+ "আবার মাপুন",
+ "চালু করুন: ",
+ "আগের ভিডিও",
+ "পরের ভিডিও",
+ "আগের ছবি",
+ "পরের ছবি",
+ "এই লেখার ভিডিও দেখুন"
 ];
 
 export const PUBLIC_SITE_EN: string[] = [
@@ -1921,5 +1927,11 @@ export const PUBLIC_SITE_EN: string[] = [
  "Low chaos — your shop is nicely sorted!",
  "Medium chaos — EcoMate can sort it further.",
  "High chaos — EcoMate is made for you!",
- "Measure again"
+ "Measure again",
+ "Turn on: ",
+ "Previous video",
+ "Next video",
+ "Previous image",
+ "Next image",
+ "Watch this article video"
 ];
