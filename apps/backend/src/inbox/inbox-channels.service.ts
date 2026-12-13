@@ -317,7 +317,7 @@ export class InboxChannelsService {
       id: string;
       channel: string;
       status: string;
-      externalAccountId: string;
+      externalAccountId: string | null;
       accessTokenEnc: string | null;
       lastError: string | null;
     }>,
@@ -329,7 +329,8 @@ export class InboxChannelsService {
         connection.status !== 'CONNECTED' ||
         (connection.channel !== 'MESSENGER' &&
           connection.channel !== 'INSTAGRAM') ||
-        !connection.accessTokenEnc
+        !connection.accessTokenEnc ||
+        !connection.externalAccountId
       ) {
         continue;
       }
@@ -971,7 +972,7 @@ export class InboxChannelsService {
     const connection = await this.prisma.inboxChannelConnection.findFirst({
       where: { tenantId, id: conversation.connectionId },
     });
-    if (!connection || connection.status !== 'CONNECTED' || !connection.accessTokenEnc) {
+    if (!connection || connection.status !== 'CONNECTED' || !connection.accessTokenEnc || !connection.externalAccountId) {
       await this.markFailed(message.id, 'Channel is not connected');
       return true;
     }
@@ -1579,7 +1580,7 @@ export class InboxChannelsService {
     const connection = await this.prisma.inboxChannelConnection.findFirst({
       where: { tenantId, id: conversation.connectionId },
     });
-    if (!connection || connection.status !== 'CONNECTED' || !connection.accessTokenEnc) {
+    if (!connection || connection.status !== 'CONNECTED' || !connection.accessTokenEnc || !connection.externalAccountId) {
       throw new ConflictException(`${conversation.channel} is not connected for this tenant`);
     }
     const apps = await this.apps.getApps();
