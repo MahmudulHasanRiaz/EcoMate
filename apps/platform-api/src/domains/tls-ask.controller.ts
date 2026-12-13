@@ -45,8 +45,13 @@ export class TlsAskController {
     if (!host) {
       throw new NotFoundException('Host is not allowed');
     }
-    if (await this.domains.isTlsHostAllowed(String(domain))) {
-      return { allow: true, domain: host };
+    try {
+      if (await this.domains.isTlsHostAllowed(String(domain))) {
+        return { allow: true, domain: host };
+      }
+    } catch {
+      // Local lookup failure must not block delegation for staging
+      // tenant hosts; the delegate still fails closed below.
     }
     // Production edge delegation (Boss 2026-12-12): production Caddy
     // is the sole 80/443 edge and also serves staging tenant hosts,
@@ -66,9 +71,13 @@ export class TlsAskController {
 
   private async delegateAsk(host: string): Promise<boolean> {
     if (process.env.DEPLOYMENT_ENV !== 'production') return false;
-    const url = process.env.EDGE_TLS_ASK_DELEGATE_URL;
+    const url =
+      process.env.EDGE_TLS_ASK_DELEGATE_URL ||
+      'http://staging-saas-api:4100/api/internal/tls/allow';
     const token = process.env.EDGE_STAGING_TLS_ASK_TOKEN;
-    const suffixes = (process.env.EDGE_TLS_ASK_DELEGATE_SUFFIXES ?? '')
+    const suffixes = (
+      process.env.EDGE_TLS_ASK_DELEGATE_SUFFIXES || '.staging.faah.net'
+    )
       .split(',')
       .map((suffix) => suffix.trim().toLowerCase())
       .filter(Boolean);
@@ -82,8 +91,18 @@ export class TlsAskController {
       const response = await fetch(ask, {
         signal: AbortSignal.timeout(3000),
       });
+      if (!response.ok) {
+        // eslint-disable-next-line no-console
+        console.warn(
+          `[tls-ask] staging delegate denied ${host}: HTTP ${response.status} (check EDGE_STAGING_TLS_ASK_TOKEN matches staging effective ask token)`,
+        );
+      }
       return response.ok;
-    } catch {
+    } catch (error) {
+      // eslint-disable-next-line no-console
+      console.warn(
+        `[tls-ask] staging delegate unreachable for ${host}: ${error instanceof Error ? error.name : 'error'}`,
+      );
       return false;
     }
   }

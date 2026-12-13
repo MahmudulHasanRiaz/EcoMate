@@ -1,14 +1,14 @@
 // Phase 4 central-auth cutover — the console auth-mode flag.
 //
-// `CONSOLE_AUTH_MODE=custom-jwt` (default) keeps the current behaviour:
+// `CONSOLE_AUTH_MODE=central-ba` (default) is the cutover behaviour;
 // the legacy JWT guards + `AuthService` login/refresh + TOTP MFA.
-// `CONSOLE_AUTH_MODE=central-ba` switches platform-api to verify sessions
+// platform-api verifies console sessions
 // against the central auth service over HTTP (Better Auth) and to call
 // the service's internal user endpoints instead of the local JWT
 // machinery. Legacy code stays behind the flag until Phase 5.
 //
 // The flag is read from the process env at each call (no caching) so a
-// test can flip it per case and so a bad value fails safe to legacy.
+// test can flip it per case and so a bad value fails safe to central-ba (legacy only on explicit custom-jwt).
 // Mirrors the backend's `getTenantAuthMode` (TENANT_AUTH_MODE).
 export type ConsoleAuthMode = 'custom-jwt' | 'central-ba';
 
@@ -19,7 +19,7 @@ let warnedInvalid = false;
 export function getConsoleAuthMode(): ConsoleAuthMode {
   const raw = process.env['CONSOLE_AUTH_MODE'];
   if (raw === undefined || raw === '') {
-    return 'custom-jwt';
+    return 'central-ba';
   }
   if ((VALID_MODES as readonly string[]).includes(raw)) {
     return raw as ConsoleAuthMode;
@@ -28,10 +28,10 @@ export function getConsoleAuthMode(): ConsoleAuthMode {
     warnedInvalid = true;
     // eslint-disable-next-line no-console
     console.warn(
-      `[console-auth-mode] Invalid CONSOLE_AUTH_MODE=${JSON.stringify(raw)} — falling back to 'custom-jwt'.`,
+      `[console-auth-mode] Invalid CONSOLE_AUTH_MODE=${JSON.stringify(raw)} — falling back to 'central-ba'.`,
     );
   }
-  return 'custom-jwt';
+  return 'central-ba';
 }
 
 export function isCentralAuthMode(): boolean {

@@ -873,8 +873,8 @@ services:
       # staging edge token Boss sets in the prod stack env. Empty
       # token = no delegation (fail closed). Staging never delegates.
       EDGE_STAGING_TLS_ASK_TOKEN: ${EDGE_STAGING_TLS_ASK_TOKEN:-}
-      EDGE_TLS_ASK_DELEGATE_URL: ${EDGE_TLS_ASK_DELEGATE_URL:-http://staging-saas-api:4100/api/internal/tls/allow}
-      EDGE_TLS_ASK_DELEGATE_SUFFIXES: ${EDGE_TLS_ASK_DELEGATE_SUFFIXES:-.staging.faah.net}
+      EDGE_TLS_ASK_DELEGATE_URL: http://staging-saas-api:4100/api/internal/tls/allow
+      EDGE_TLS_ASK_DELEGATE_SUFFIXES: .staging.faah.net
       # AES-256-GCM key for stored SMTP passwords + TOTP MFA secrets at
       # rest. REQUIRED (64 hex chars) — encryption fails closed without
       # it. Same key material as the backend's APP_ENCRYPTION_KEY.
@@ -963,13 +963,13 @@ services:
       PLATFORM_ADMIN_PASSWORD: ${PLATFORM_ADMIN_PASSWORD:-}
       PLATFORM_ADMIN_NAME: ${PLATFORM_ADMIN_NAME:-Platform Admin}
       # Console auth mode (Phase 4 central Better Auth cutover):
-      # central-ba (default) = verify console sessions against the
+      # central-ba (literal, stale stack-env custom-jwt cannot break login) = verify
       # central auth service; custom-jwt = legacy platform JWT login
       # (explicit rollback only — a fresh stack must not silently
       # come up on the legacy mode).
       # AUTH_INTERNAL_URL is the auth service internal URL (same value
       # the backend uses). The flag flip takes effect without a restart.
-      CONSOLE_AUTH_MODE: ${CONSOLE_AUTH_MODE:-central-ba}
+      CONSOLE_AUTH_MODE: central-ba
       AUTH_INTERNAL_URL: http://${DEPLOYMENT_ENV:-staging}-auth:4200
       # First deploy only: seeds the superadmin + feature catalog + free
       # trial plan. The seed is idempotent (upserts), but leave it false
