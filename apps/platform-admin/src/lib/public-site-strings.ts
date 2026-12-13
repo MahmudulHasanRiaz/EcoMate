@@ -905,7 +905,13 @@ export const PUBLIC_SITE_BN: string[] = [
  "উপবিষয় দেখুন বা লুকান",
  "ভিডিও চালান:",
  "ভিডিও",
- "ছবি"
+ "ছবি",
+ "অর্ডার হারিয়ে যাচ্ছে?",
+ "স্টক মিলছে না?",
+ "মেসেজ জমে আছে?",
+ "EcoMate-এ সব গোছানো।",
+ "কার্ডে ট্যাপ করুন — ঝামেলা থেকে সমাধান দেখুন",
+ "সমাধান হয়ে গেছে"
 ];
 export const PUBLIC_SITE_EN: string[] = [
  "Skip to main content",
@@ -1814,5 +1820,11 @@ export const PUBLIC_SITE_EN: string[] = [
  "Show or hide subtopics",
  "Play video:",
  "Video",
- "Image"
+ "Image",
+ "Orders going missing?",
+ "Stock not matching?",
+ "Messages piling up?",
+ "With EcoMate, it is all sorted.",
+ "Tap a card — watch the mess turn sorted",
+ "Sorted"
 ];
