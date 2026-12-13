@@ -476,7 +476,7 @@ export class BillingJobsService implements OnModuleInit, OnModuleDestroy {
       take: BILLING_JOB_BATCH_SIZE,
       include: {
         tenant: { select: { id: true, name: true, ownerEmail: true, status: true } },
-        planVersion: { include: { plan: { select: { id: true, name: true, slug: true } } } },
+        planVersion: { include: { plan: { select: { id: true, name: true, slug: true, isFree: true } } } },
       },
     });
     this.warnIfCapped('trial-expiry', 'expired trials', expired);
@@ -485,7 +485,13 @@ export class BillingJobsService implements OnModuleInit, OnModuleDestroy {
       const graceDays = this.graceDaysFor(subscription.planVersion.graceDays);
       const graceEndsAt = new Date(now.getTime() + graceDays * DAY_MS);
       try {
-        if (subscription.planVersion.plan.slug === TRIAL_PLAN_SLUG) {
+        // Trial is a normal free package: any free plan's trial ends
+        // the same way (no invoice, grace, then choose a paid plan) —
+        // not only the seeded 'trial' slug.
+        if (
+          subscription.planVersion.plan.slug === TRIAL_PLAN_SLUG ||
+          subscription.planVersion.plan.isFree
+        ) {
           await this.expireTrialPlanSubscription(subscription, {
             graceEndsAt,
             counts,

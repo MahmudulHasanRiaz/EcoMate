@@ -6,6 +6,9 @@ import {
   OnModuleInit,
   Optional,
 } from '@nestjs/common';
+import { BillingService } from '../billing/billing.service';
+import { InvoiceService } from '../billing/invoice.service';
+import { OffersService } from '../billing/offers.service';
 import { DomainConfigService } from '../config/domain-config.service';
 import { PlatformMailService } from '../common/platform-mail.service';
 import { EmailBalanceService } from '../email-balance/email-balance.service';
@@ -14,24 +17,20 @@ import { PlatformPrismaService } from '../prisma/prisma.service';
 import { parsePricingDocument } from '../pricing/pricing-document';
 import { SettingsService } from '../settings/settings.service';
 import { correlationHeaders } from '../observability/request-context';
+import {
+  buildPurchaseInvoice,
+  ResolvedPurchase,
+  resolvePurchaseSelection,
+  resolveTrialPlanVersion,
+  round2,
+} from './direct-purchase';
 
-/** Slug of the seeded trial plan (prisma/seed.ts) — the only plan whose
- * trial period gets the full-product add-on attach (Boss 2026-11-21).
- * The billing jobs share this: a trial-plan trial never auto-renews
- * into ACTIVE at trial end (trial-end design 2026-11-22). */
+/** Slug of the seeded trial package (prisma/seed.ts). Trial is a
+ * normal free package — console-configurable features/limits/duration
+ * like any plan, chosen at signup and never forced (Boss 2026-12-13).
+ * The billing jobs share this slug: a free-package trial never
+ * auto-renews into ACTIVE at trial end. */
 export const TRIAL_PLAN_SLUG = 'trial';
-
-/** Add-on slugs NEVER attached to a trial, even when the operator lists
- * them in the trial settings:
- * - 'custom-domain' (Boss 2026-11-19: trial tenants don't get custom
- *   domains; the 2026-11-21 "trial = full product" decision covered
- *   storefront + POS only and did not reverse this exclusion).
- * - 'external-stores' (Phase 9 ruling D3: central commerce is a heavy
- *   paid add-on; trial = full product covered storefront + POS only).
- *   Boss can enable it from the console later (trial contents are
- *   console-configurable) — but the default attach never includes it.
- */
-const TRIAL_EXCLUDED_ADD_ON_SLUGS = ['custom-domain', 'external-stores'];
 
 const TRIAL_DAYS_FALLBACK = 14;
 const FETCH_TIMEOUT_MS = 15_000;
@@ -53,7 +52,7 @@ function apiBase(): string {
 /**
  * Orchestrates tenant provisioning after email verification.
  *
- * Platform rows (tenant, subdomain, trial subscription, entitlement snapshot)
+ * Platform rows (tenant, subdomain, subscription, entitlement snapshot)
  * are created first; the tenant database is then seeded through the tenant
  * backend's internal endpoint, which runs under an explicit tenant context.
  * The job is idempotent per signup (unique signupId) and every step is
@@ -71,11 +70,18 @@ export class ProvisioningService implements OnModuleInit, OnModuleDestroy {
     private readonly mail: PlatformMailService,
     private readonly emailBalance: EmailBalanceService,
     private readonly smsBalance: SmsBalanceService,
-    // @Optional: older specs construct this service without settings; the
-    // attach then falls back to the default (all active except
-    // custom-domain). In production SettingsModule is @Global, so this
-    // is always present.
+    // @Optional: older specs construct this service without settings.
+    // In production SettingsModule is @Global, so this is always
+    // present. No settings = no console-listed trial add-ons attach
+    // (the trial package config alone decides entitlements).
     @Optional() private readonly settings?: SettingsService,
+    // Direct-purchase invoicing. @Optional for unit specs; the real
+    // module graph always provides them (ProvisioningModule imports
+    // BillingModule). A purchase signup without them fails loudly
+    // rather than provisioning an unpaid-but-active tenant.
+    @Optional() private readonly billing?: BillingService,
+    @Optional() private readonly invoices?: InvoiceService,
+    @Optional() private readonly offers?: OffersService,
   ) {}
 
   onModuleInit() {
@@ -124,8 +130,7 @@ export class ProvisioningService implements OnModuleInit, OnModuleDestroy {
 
     let job = existingJob;
     if (!job) {
-      const planVersion = await this.resolvePlanVersion();
-      const tenant = await this.ensureTenant(signup, planVersion);
+      const tenant = await this.ensureTenant(signup);
       job = await this.prisma.provisioningJob.create({
         data: {
           tenantId: tenant.id,
@@ -244,9 +249,19 @@ export class ProvisioningService implements OnModuleInit, OnModuleDestroy {
         );
       }
 
+      // Final status follows the signup intent: trial package ->
+      // TRIAL; direct purchase -> ACTIVE only when the purchase
+      // invoice already settled (100% coupon / zero total), else
+      // PAST_DUE pending payment. PAST_DUE with no grace window is
+      // read-only in the tenant runtime (login + billing stay open,
+      // writes gated) until the manual proof is approved — never a
+      // fake trial. graceEndsAt stays null so the grace-suspend job
+      // does not auto-suspend a brand-new buyer who has not paid yet;
+      // they can pay whenever they return.
+      const finalStatus = await this.finalTenantStatus(signup, job.tenantId);
       await this.prisma.tenant.update({
         where: { id: job.tenantId },
-        data: { status: 'TRIAL' },
+        data: finalStatus,
       });
 
       // Free email starter grant (§6): once per tenant, idempotent — the
@@ -374,22 +389,47 @@ export class ProvisioningService implements OnModuleInit, OnModuleDestroy {
     });
   }
 
-  private async ensureTenant(
-    signup: {
-      slug: string;
-      tenantName: string;
-      ownerEmail: string;
-      ownerPhone: string | null;
-    },
-    planVersion: {
-      id: string;
-      features: string[];
-      limits: unknown;
-      pricing?: unknown;
-      trialDays: number;
-      plan: { name: string };
-    },
-  ) {
+  private async finalTenantStatus(
+    signup: { intent?: string | null },
+    tenantId: string,
+  ): Promise<{
+    status: 'TRIAL' | 'ACTIVE' | 'PAST_DUE';
+    graceEndsAt?: null;
+    currentPeriodStart?: Date;
+    currentPeriodEnd?: Date;
+  }> {
+    if (signup.intent !== 'purchase') return { status: 'TRIAL' };
+    const subscription = await this.prisma.subscription.findUnique({
+      where: { tenantId },
+      select: {
+        status: true,
+        currentPeriodStart: true,
+        currentPeriodEnd: true,
+      },
+    });
+    return subscription?.status === 'ACTIVE'
+      ? {
+          status: 'ACTIVE',
+          graceEndsAt: null,
+          currentPeriodStart: subscription.currentPeriodStart,
+          currentPeriodEnd: subscription.currentPeriodEnd,
+        }
+      : { status: 'PAST_DUE', graceEndsAt: null };
+  }
+
+  /**
+   * Create (or reuse, on retry) the tenant + subscription for a
+   * verified signup, resolving the chosen package from the console
+   * catalogue:
+   * - trial: the chosen free package's latest version — features,
+   *   limits and duration exactly as configured; console-listed trial
+   *   add-ons only.
+   * - purchase: the chosen paid plan's latest version, chosen modules
+   *   attached confirmed with quantity, subscription PAST_DUE pending
+   *   payment, and the purchase invoice (advance discount + coupon;
+   *   zero-total settles PAID and activates immediately).
+   */
+  private async ensureTenant(signup: any) {
     const existing = await this.prisma.tenant.findUnique({
       where: { slug: signup.slug },
       include: { domains: true },
@@ -400,30 +440,123 @@ export class ProvisioningService implements OnModuleInit, OnModuleDestroy {
           'This store address was provisioned for another owner',
         );
       }
-      // Retry path: the subscription exists already; make sure the
-      // trial add-ons are attached (idempotent — skipDuplicates).
-      await this.attachTrialAddOns(existing.id);
+      // Retry path: rows exist already; re-run the idempotent attach /
+      // invoice steps so a failure between tenant-create and invoice
+      // creation heals instead of stranding a purchase without an
+      // invoice (or a trial without its console-listed add-ons).
+      if (signup.intent === 'purchase') {
+        const resolved = await resolvePurchaseSelection(this.prisma, signup);
+        await this.attachPurchaseModules(existing.id, resolved);
+        await this.ensurePurchaseInvoice(signup, existing, resolved);
+      } else {
+        await this.attachTrialAddOns(existing.id);
+      }
       return existing;
     }
 
     const primaryDomain = this.domainConfig.getConfig().primaryDomain;
-    const now = new Date();
-    const trialDays = planVersion.trialDays || TRIAL_DAYS_FALLBACK;
-    const trialEndsAt = new Date(now.getTime() + trialDays * 86_400_000);
     const host = `${signup.slug}.${primaryDomain}`;
+    const now = new Date();
 
+    if (signup.intent === 'purchase') {
+      const resolved = await resolvePurchaseSelection(this.prisma, signup);
+      const planVersion = resolved.planVersion;
+      const invoicePlan = buildPurchaseInvoice(resolved);
+      const created = await this.createTenantRow(signup, host, primaryDomain, {
+        planVersionId: planVersion.id,
+        trialEndsAt: null,
+        currentPeriodStart: now,
+        // Pending payment: the paid period starts when the invoice
+        // settles (applyPaidInvoiceEffects), not at signup.
+        currentPeriodEnd: now,
+        subscription: {
+          planVersionId: planVersion.id,
+          status: 'PAST_DUE',
+          currentPeriodStart: now,
+          currentPeriodEnd: now,
+          trialEndsAt: null,
+          freePeriodsRemaining: invoicePlan.freePeriodsRemaining,
+          entitlementsSnapshot: {
+            features: planVersion.features,
+            limits: planVersion.limits,
+            planName: planVersion.plan.name,
+            directPurchase: {
+              billingMonths: resolved.billingMonths,
+              modules: resolved.modules.map(({ addOn, quantity }) => ({
+                id: addOn.id,
+                slug: addOn.slug,
+                quantity,
+              })),
+              couponCode: resolved.couponCode,
+            },
+          } as any,
+        },
+      });
+      await this.attachPurchaseModules(created.id, resolved);
+      await this.ensurePurchaseInvoice(signup, created, resolved);
+      return created;
+    }
+
+    const planVersion = await resolveTrialPlanVersion(
+      this.prisma,
+      signup.planSlug,
+    );
+    const trialDays =
+      planVersion.trialDays ||
+      this.settings?.getTrialDefaults().trialDays ||
+      TRIAL_DAYS_FALLBACK;
+    const trialEndsAt = new Date(now.getTime() + trialDays * 86_400_000);
+    const created = await this.createTenantRow(signup, host, primaryDomain, {
+      planVersionId: planVersion.id,
+      trialEndsAt,
+      currentPeriodStart: now,
+      currentPeriodEnd: trialEndsAt,
+      subscription: {
+        planVersionId: planVersion.id,
+        status: 'TRIAL',
+        currentPeriodStart: now,
+        currentPeriodEnd: trialEndsAt,
+        trialEndsAt,
+        // Free months (§4.6): set from the version's freeMonths at
+        // provisioning; consumed by the renewal job after the trial.
+        freePeriodsRemaining:
+          parsePricingDocument(planVersion.pricing).freeMonths ?? 0,
+        entitlementsSnapshot: {
+          features: planVersion.features,
+          limits: planVersion.limits,
+          planName: planVersion.plan.name,
+          trialEndsAt: trialEndsAt.toISOString(),
+        } as any,
+      },
+    });
+    await this.attachTrialAddOns(created.id);
+    return created;
+  }
+
+  private async createTenantRow(
+    signup: any,
+    host: string,
+    primaryDomain: string,
+    fields: {
+      planVersionId: string;
+      trialEndsAt: Date | null;
+      currentPeriodStart: Date;
+      currentPeriodEnd: Date;
+      subscription: Record<string, unknown>;
+    },
+  ) {
     try {
-      const created = await this.prisma.tenant.create({
+      return await this.prisma.tenant.create({
         data: {
           slug: signup.slug,
           name: signup.tenantName,
           ownerEmail: signup.ownerEmail,
           ownerPhone: signup.ownerPhone,
           status: 'PROVISIONING',
-          planVersionId: planVersion.id,
-          trialEndsAt,
-          currentPeriodStart: now,
-          currentPeriodEnd: trialEndsAt,
+          planVersionId: fields.planVersionId,
+          trialEndsAt: fields.trialEndsAt,
+          currentPeriodStart: fields.currentPeriodStart,
+          currentPeriodEnd: fields.currentPeriodEnd,
           domains: {
             create: {
               host,
@@ -433,110 +566,210 @@ export class ProvisioningService implements OnModuleInit, OnModuleDestroy {
               status: 'PENDING',
             },
           },
-          subscription: {
-            create: {
-              planVersionId: planVersion.id,
-              status: 'TRIAL',
-              currentPeriodStart: now,
-              currentPeriodEnd: trialEndsAt,
-              trialEndsAt,
-              // Free months (§4.6): set from the version's freeMonths
-              // at provisioning; consumed by the renewal job after the
-              // trial ends.
-              freePeriodsRemaining:
-                parsePricingDocument(planVersion.pricing).freeMonths ?? 0,
-              entitlementsSnapshot: {
-                features: planVersion.features,
-                limits: planVersion.limits,
-                planName: planVersion.plan.name,
-                trialEndsAt: trialEndsAt.toISOString(),
-              } as any,
-            },
-          },
+          subscription: { create: fields.subscription as any },
         },
         include: { domains: true, subscription: true },
       });
-      // Trial = the full product (Boss 2026-11-21): on the trial plan,
-      // the configured trial add-ons (default: every active add-on
-      // except custom-domain and external-stores — storefront, POS,
-      // SMTP, …) attach free for the trial. Rows are trial-granted:
-      // never billed until the tenant confirms them at conversion
-      // (trial-end design 2026-11-22). attachTrialAddOns enforces the
-      // trial-plan-only + no-custom-domain / no-external-stores rules.
-      await this.attachTrialAddOns(created.id);
-      return created;
     } catch (err: any) {
       if (err?.code === 'P2002') {
         const raced = await this.prisma.tenant.findUnique({
           where: { slug: signup.slug },
+          include: { domains: true },
         });
-        if (raced) {
-          await this.attachTrialAddOns(raced.id);
-          return raced;
-        }
+        if (raced) return raced;
       }
       throw err;
     }
   }
 
   /**
-   * Attach the configured trial add-ons to a TRIAL subscription on the
-   * TRIAL PLAN, free for the trial period. Best-effort with a loud log
-   * (like the free-email grant): a failed attach must never fail
-   * provisioning — the trial plan version itself already includes
-   * every catalogue feature, so entitlements stay complete and the
-   * operator can attach from the console. Idempotent
-   * (skipDuplicates) for the retry path.
-   *
-   * Trial-plan only: a paid plan's trial period trials THAT plan — a
-   * Base-plan trial must not silently collect every add-on. The
-   * custom-domain and external-stores add-ons are excluded even on the
-   * trial plan (Boss 2026-11-19; Phase 9 ruling D3).
-   *
-   * Which add-ons attach is console-configurable (Settings → Trial,
-   * `trialAddOnSlugs`): null = every active add-on except custom-domain
-   * and external-stores (today's behaviour, the default); [] = no
-   * add-ons; a list = exactly those slugs (unknown/inactive slugs
-   * ignored, excluded slugs filtered out). Rows are created
-   * trial-granted: never billed until the tenant confirms them at
-   * conversion (trial-end design 2026-11-22).
+   * Attach the purchased modules confirmed (never trial-granted) with
+   * their bought quantity. Idempotent: existing rows keep their row
+   * and get the quantity refreshed to the signup basket.
+   */
+  private async attachPurchaseModules(
+    tenantId: string,
+    resolved: ResolvedPurchase,
+  ): Promise<void> {
+    if (resolved.modules.length === 0) return;
+    const subscription = await this.prisma.subscription.findUnique({
+      where: { tenantId },
+      select: { id: true },
+    });
+    if (!subscription) {
+      throw new Error('Purchase tenant has no subscription to attach modules to');
+    }
+    const now = new Date();
+    for (const { addOn, quantity } of resolved.modules) {
+      await this.prisma.subscriptionAddOn.upsert({
+        where: {
+          subscriptionId_addOnId: {
+            subscriptionId: subscription.id,
+            addOnId: addOn.id,
+          },
+        },
+        create: {
+          subscriptionId: subscription.id,
+          addOnId: addOn.id,
+          startedAt: now,
+          trialGranted: false,
+          confirmedAt: now,
+          quantity,
+        },
+        update: { quantity, confirmedAt: now, endedAt: null },
+      });
+    }
+  }
+
+  /**
+   * Create the direct-purchase invoice exactly once per signup
+   * (metadata.directPurchaseSignupId is the idempotency key the retry
+   * path checks). One transaction: invoice (gross lines, advance +
+   * coupon discount), coupon redemption, and — when the total settles
+   * to zero (100% coupon) — the same paid-invoice effects a manual
+   * proof approval runs, so the plan activates with no proof. An
+   * OPEN invoice is paid later through the existing manual-proof
+   * flow, whose approveProof activates the PAST_DUE subscription.
+   */
+  private async ensurePurchaseInvoice(
+    signup: any,
+    tenant: { id: string; slug: string; status: string },
+    resolved: ResolvedPurchase,
+  ): Promise<void> {
+    if (!this.billing || !this.invoices || !this.offers) {
+      throw new Error(
+        'Direct-purchase billing is not configured on this server',
+      );
+    }
+    const existing = await this.prisma.invoice.findFirst({
+      where: {
+        tenantId: tenant.id,
+        metadata: {
+          path: ['directPurchaseSignupId'],
+          equals: signup.id,
+        },
+      },
+      select: { id: true },
+    });
+    if (existing) return;
+
+    const subscription = await this.prisma.subscription.findUnique({
+      where: { tenantId: tenant.id },
+      select: { id: true },
+    });
+    if (!subscription) {
+      throw new Error('Purchase tenant has no subscription to invoice');
+    }
+    const invoicePlan = buildPurchaseInvoice(resolved);
+    const now = new Date();
+
+    // Coupon: full validation incl. already-redeemed-by-this-tenant.
+    // A code that expired between signup and provisioning fails the
+    // provisioning loudly (retryable) instead of silently billing
+    // full price for a basket the buyer saw discounted.
+    let coupon: any = null;
+    let couponDiscount = 0;
+    if (resolved.couponCode) {
+      coupon = await this.offers.validateCoupon(
+        resolved.couponCode,
+        tenant.id,
+        resolved.planVersion.plan.id,
+      );
+      // Coupon applies to the amount after the advance discount.
+      couponDiscount = this.offers.discountFor(
+        coupon,
+        round2(invoicePlan.subtotal - invoicePlan.advanceDiscount),
+      );
+    }
+    const discount = round2(invoicePlan.advanceDiscount + couponDiscount);
+
+    await this.prisma.$transaction(async (tx: any) => {
+      const invoice: any = await this.invoices!.createInvoice(
+        {
+          tenantId: tenant.id,
+          subscriptionId: subscription.id,
+          lines: invoicePlan.lines,
+          discount,
+          kind: 'SUBSCRIPTION',
+          dueAt: now,
+          // Period starts at settlement: with no invoice period and
+          // a pending (already-ended) subscription period,
+          // applyPaidInvoiceEffects opens the first paid period from
+          // the payment date; prepaid months ride freePeriodsRemaining.
+          metadata: {
+            directPurchaseSignupId: signup.id,
+            directPurchaseBillingMonths: resolved.billingMonths,
+            advanceDiscount: invoicePlan.advanceDiscount,
+            couponCode: resolved.couponCode,
+            couponDiscount,
+            modules: resolved.modules.map(({ addOn, quantity }) => ({
+              id: addOn.id,
+              slug: addOn.slug,
+              quantity,
+            })),
+          },
+          notes: `Direct purchase at signup — ${resolved.planVersion.plan.name}, ${resolved.billingMonths} month(s)`,
+        },
+        undefined,
+        tx,
+      );
+      if (coupon) {
+        await this.offers!.recordRedemption(
+          tx,
+          coupon.id,
+          tenant.id,
+          invoice.id,
+        );
+      }
+      if (invoice.status === 'PAID') {
+        await this.billing!.applyPaidInvoiceEffects(
+          tx,
+          {
+            id: invoice.id,
+            number: invoice.number,
+            kind: invoice.kind,
+            subscriptionId: subscription.id,
+            periodStart: null,
+            periodEnd: null,
+          },
+          tenant,
+          now,
+          true,
+        );
+      }
+    });
+  }
+
+  /**
+   * Attach ONLY the trial add-ons the console trial settings
+   * explicitly list (Settings → Trial, `trialAddOnSlugs`), free for
+   * the trial period, trial-granted (never billed until confirmed at
+   * conversion). Trial is a normal free package (Boss 2026-12-13):
+   * its plan-version features/limits are the entitlement truth, so
+   * an unconfigured list (null) or an empty list attaches NOTHING —
+   * no hardcoded full-product attach overriding the package config.
+   * An explicit list is honoured exactly (active rows only; unknown
+   * slugs ignored). Best-effort with a loud log: a failed attach must
+   * never fail provisioning — the operator can attach from the
+   * console. Idempotent (skipDuplicates) for the retry path.
    */
   private async attachTrialAddOns(tenantId: string): Promise<void> {
     try {
-      const subscription = await this.prisma.subscription.findUnique({
-        where: { tenantId },
-        select: {
-          id: true,
-          status: true,
-          planVersion: { select: { plan: { select: { slug: true } } } },
-        },
-      });
-      if (!subscription || subscription.status !== 'TRIAL') return;
-      if (subscription.planVersion?.plan?.slug !== TRIAL_PLAN_SLUG) return;
       const configuredSlugs =
         this.settings?.getTrialDefaults().trialAddOnSlugs ?? null;
-      // An explicitly empty list means "a trial with no add-ons".
-      if (configuredSlugs !== null && configuredSlugs.length === 0) return;
+      if (!configuredSlugs || configuredSlugs.length === 0) return;
+      const subscription = await this.prisma.subscription.findUnique({
+        where: { tenantId },
+        select: { id: true, status: true },
+      });
+      if (!subscription || subscription.status !== 'TRIAL') return;
       const addOns = await this.prisma.addOn.findMany({
-        where:
-          configuredSlugs === null
-            ? {
-                isActive: true,
-                slug: { notIn: TRIAL_EXCLUDED_ADD_ON_SLUGS },
-              }
-            : {
-                isActive: true,
-                slug: {
-                  in: configuredSlugs.filter(
-                    (slug) => !TRIAL_EXCLUDED_ADD_ON_SLUGS.includes(slug),
-                  ),
-                },
-              },
+        where: { isActive: true, slug: { in: configuredSlugs } },
         select: { id: true },
       });
       if (addOns.length === 0) return;
       await this.prisma.subscriptionAddOn.createMany({
-        data: addOns.map((addOn) => ({
+        data: addOns.map((addOn: any) => ({
           subscriptionId: subscription.id,
           addOnId: addOn.id,
           startedAt: new Date(),
@@ -551,65 +784,5 @@ export class ProvisioningService implements OnModuleInit, OnModuleDestroy {
         }`,
       );
     }
-  }
-
-  private async resolvePlanVersion() {
-    const setting = await this.prisma.platformSetting.findUnique({
-      where: { key: 'default_plan_version_id' },
-    });
-    const explicitId =
-      process.env.DEFAULT_PLAN_VERSION_ID ||
-      (typeof setting?.value === 'string' ? setting.value : undefined);
-
-    const include = { plan: { select: { name: true, isActive: true } } } as const;
-    if (explicitId) {
-      const explicit = await this.prisma.planVersion.findUnique({
-        where: { id: explicitId },
-        include,
-      });
-      if (!explicit || explicit.archivedAt) {
-        throw new Error('DEFAULT_PLAN_VERSION_ID is not a usable plan version');
-      }
-      return explicit;
-    }
-
-    // Explicit signup default (Phase 8, D3): preferred over newest-wins.
-    // A configured default that became unusable fails the signup loudly —
-    // silently falling back to newest-wins is exactly the F1 bug.
-    const flagged = await this.prisma.planVersion.findFirst({
-      where: { isDefault: true },
-      include,
-    });
-    if (flagged) {
-      const usable =
-        !flagged.archivedAt &&
-        flagged.plan.isActive &&
-        flagged.effectiveFrom <= new Date();
-      if (!usable) {
-        throw new Error(
-          'The default plan version is not usable (archived, inactive, or not yet effective). Set a new signup default.',
-        );
-      }
-      return flagged;
-    }
-
-    this.logger.warn(
-      'No signup-default plan version is set; provisioning falls back to the newest active version. Set an explicit default in the console.',
-    );
-    const latest = await this.prisma.planVersion.findFirst({
-      where: {
-        archivedAt: null,
-        effectiveFrom: { lte: new Date() },
-        plan: { isActive: true },
-      },
-      orderBy: { effectiveFrom: 'desc' },
-      include,
-    });
-    if (!latest) {
-      throw new Error(
-        'No plan version is available for provisioning. Create a plan or set DEFAULT_PLAN_VERSION_ID.',
-      );
-    }
-    return latest;
   }
 }

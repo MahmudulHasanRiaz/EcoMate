@@ -149,14 +149,36 @@ export function assertValidLimits(
  */
 export function mergeAddOnLimits(
   base: Record<string, unknown>,
-  addOnLimitsList: Array<unknown>,
+  addOnLimitsList: Array<
+    unknown | { limits: unknown; quantity?: number | null }
+  >,
 ): Record<string, unknown> {
   const merged = { ...base };
-  for (const limits of addOnLimitsList) {
+  for (const entry of addOnLimitsList) {
+    // Entries may carry a bought quantity (direct-purchase Inbox/POS
+    // units): the limit grant scales by quantity.
+    const wrapped =
+      entry &&
+      typeof entry === 'object' &&
+      !Array.isArray(entry) &&
+      'limits' in (entry as Record<string, unknown>);
+    const limits = wrapped
+      ? (entry as { limits: unknown }).limits
+      : entry;
+    const quantity = wrapped
+      ? Math.max(
+          1,
+          Math.floor(
+            Number((entry as { quantity?: number | null }).quantity ?? 1) ||
+              1,
+          ),
+        )
+      : 1;
     if (!limits || typeof limits !== 'object' || Array.isArray(limits)) continue;
     for (const [key, value] of Object.entries(limits as Record<string, unknown>)) {
       if (!isLimitKey(key)) continue;
-      const grant = coerceLimit(value);
+      const rawGrant = coerceLimit(value);
+      const grant = rawGrant === null ? null : rawGrant * quantity;
       if (grant === null) continue;
       const current = coerceLimit(merged[key]);
       // current === null means unlimited (absent/invalid): never reduce.

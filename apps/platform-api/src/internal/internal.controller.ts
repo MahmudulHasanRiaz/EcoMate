@@ -242,6 +242,7 @@ export class InternalController {
             addOns: {
               where: activeAddOnWhere(now),
               select: {
+                quantity: true,
                 addOn: { select: { features: true, limits: true } },
               },
             },
@@ -369,7 +370,10 @@ export class InternalController {
             tenant.planVersion?.limits,
             tenant.limitOverrides,
           ),
-          (tenant.subscription?.addOns ?? []).map((row) => row.addOn.limits),
+          (tenant.subscription?.addOns ?? []).map((row) => ({
+            limits: row.addOn.limits,
+            quantity: row.quantity,
+          })),
         );
 
         // Effective pricing for the tenant plan page (display only —

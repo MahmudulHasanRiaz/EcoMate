@@ -20,6 +20,30 @@ function makeService() {
     provisioningJob: {
       findUnique: jest.fn().mockResolvedValue(null),
     },
+    // Catalogue mocks for basket validation: default is the trial
+    // package; purchase tests override with a paid plan + add-ons.
+    planVersion: {
+      findFirst: jest.fn().mockResolvedValue({
+        id: 'pv-trial',
+        price: 0,
+        interval: 'MONTHLY',
+        intervalDays: null,
+        features: ['core_admin'],
+        limits: {},
+        pricing: {},
+        plan: {
+          id: 'plan-trial',
+          slug: 'trial',
+          name: 'Trial',
+          isActive: true,
+          isPublic: false,
+          isFree: true,
+        },
+      }),
+    },
+    addOn: { findMany: jest.fn().mockResolvedValue([]) },
+    coupon: { findUnique: jest.fn().mockResolvedValue(null) },
+    invoice: { findFirst: jest.fn().mockResolvedValue(null) },
     signupRequest: {
       updateMany: jest.fn().mockResolvedValue({ count: 0 }),
       findFirst: jest.fn().mockResolvedValue(null),
@@ -727,5 +751,128 @@ describe('SignupService — resend', () => {
         verificationExpiresAt: new Date(1_000),
       },
     });
+  });
+});
+
+describe('SignupService — direct purchase basket', () => {
+  const growthVersion = {
+    id: 'pv-growth',
+    price: 2499,
+    interval: 'MONTHLY',
+    intervalDays: null,
+    features: ['core_admin'],
+    limits: {},
+    pricing: {},
+    plan: {
+      id: 'plan-growth',
+      slug: 'growth',
+      name: 'Growth',
+      isActive: true,
+      isPublic: true,
+      isFree: false,
+    },
+  };
+
+  it('stores the purchase basket on the signup request', async () => {
+    const { service, prisma } = makeService();
+    prisma.planVersion.findFirst.mockResolvedValue(growthVersion);
+    prisma.addOn.findMany.mockResolvedValue([
+      {
+        id: 'addon-inbox',
+        slug: 'admin-unified-inbox',
+        name: 'Unified Inbox',
+        price: 499,
+        interval: 'MONTHLY',
+        features: ['admin_unified_inbox'],
+      },
+    ]);
+
+    prisma.coupon.findUnique.mockResolvedValue({
+      id: 'coupon-1',
+      code: 'SAVE10',
+      isActive: true,
+      expiresAt: null,
+      maxRedemptions: null,
+      redeemedCount: 0,
+      planIds: [],
+    });
+    const result: any = await service.create(
+      {
+        ...dto,
+        intent: 'purchase',
+        planSlug: 'growth',
+        billingMonths: 12,
+        modules: [{ id: 'admin-unified-inbox', quantity: 2 }],
+        couponCode: 'save10',
+      } as any,
+      { ip: '1.2.3.4' },
+    );
+
+    const created = prisma.signupRequest.create.mock.calls[0][0].data;
+    expect(created).toMatchObject({
+      intent: 'purchase',
+      planSlug: 'growth',
+      billingMonths: 12,
+      // Stored by catalogue id, coupon normalised.
+      modules: [{ id: 'addon-inbox', quantity: 2 }],
+      couponCode: 'SAVE10',
+    });
+    expect(result.intent).toBe('purchase');
+  });
+
+  it('defaults to the trial package and stores its slug', async () => {
+    const { service, prisma } = makeService();
+    await service.create(dto as any, { ip: '1.2.3.4' });
+    const created = prisma.signupRequest.create.mock.calls[0][0].data;
+    expect(created).toMatchObject({
+      intent: 'trial',
+      planSlug: 'trial',
+      billingMonths: null,
+      modules: [],
+      couponCode: null,
+    });
+  });
+
+  it('rejects modules/coupon on a trial and a purchase without a plan', async () => {
+    const { service, prisma } = makeService();
+    await expect(
+      service.create(
+        { ...dto, intent: 'trial', modules: [{ id: 'x', quantity: 1 }] } as any,
+      ),
+    ).rejects.toThrow('Modules are bought with a paid plan');
+    await expect(
+      service.create({ ...dto, intent: 'trial', couponCode: 'SAVE10' } as any),
+    ).rejects.toThrow('Coupon codes apply to a purchase');
+    await expect(
+      service.create({ ...dto, intent: 'purchase' } as any),
+    ).rejects.toThrow('Choose a plan to purchase');
+    expect(prisma.signupRequest.create).not.toHaveBeenCalled();
+  });
+
+  it('rejects quantity > 1 for a non-quantity module at signup', async () => {
+    const { service, prisma } = makeService();
+    prisma.planVersion.findFirst.mockResolvedValue(growthVersion);
+    prisma.addOn.findMany.mockResolvedValue([
+      {
+        id: 'addon-storefront',
+        slug: 'storefront',
+        name: 'Storefront',
+        price: 499,
+        interval: 'MONTHLY',
+        features: ['storefront'],
+      },
+    ]);
+    await expect(
+      service.create(
+        {
+          ...dto,
+          intent: 'purchase',
+          planSlug: 'growth',
+          billingMonths: 1,
+          modules: [{ id: 'storefront', quantity: 3 }],
+        } as any,
+      ),
+    ).rejects.toThrow('quantity 1');
+    expect(prisma.signupRequest.create).not.toHaveBeenCalled();
   });
 });

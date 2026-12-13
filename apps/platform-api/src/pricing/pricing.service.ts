@@ -154,9 +154,14 @@ export class PricingService {
           ? parsePricingDocument({ metering: row.addOn.metering }).metering
           : undefined;
         const planFeatures = planVersion.features ?? [];
+        // Bought quantity (direct-purchase Inbox/POS units): renewal
+        // charges price x quantity, labelled so the invoice line
+        // shows the unit count.
+        const quantity = Math.max(1, Math.floor(row.quantity ?? 1));
         return {
-          name: row.addOn.name,
-          baseFee: Number(row.addOn.price),
+          name:
+            quantity > 1 ? `${row.addOn.name} x ${quantity}` : row.addOn.name,
+          baseFee: Number(row.addOn.price) * quantity,
           metering,
           features: row.addOn.features ?? [],
           period:
