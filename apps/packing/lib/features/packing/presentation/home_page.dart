@@ -293,9 +293,15 @@ class _StatsCard extends StatelessWidget {
         child: Row(
           mainAxisAlignment: MainAxisAlignment.spaceAround,
           children: [
-            _Stat(label: context.strings.packed, value: stats.packed),
-            _Stat(label: context.strings.held, value: stats.held),
-            _Stat(label: context.strings.queue, value: stats.pending),
+            Expanded(
+              child: _Stat(label: context.strings.packed, value: stats.packed),
+            ),
+            Expanded(
+              child: _Stat(label: context.strings.held, value: stats.held),
+            ),
+            Expanded(
+              child: _Stat(label: context.strings.queue, value: stats.pending),
+            ),
           ],
         ),
       ),
@@ -322,7 +328,13 @@ class _Stat extends StatelessWidget {
             color: PackingTokens.text(context),
           ),
         ),
-        Text(label, style: TextStyle(color: PackingTokens.mutedText(context))),
+        Text(
+          label,
+          maxLines: 1,
+          overflow: TextOverflow.ellipsis,
+          textAlign: TextAlign.center,
+          style: TextStyle(color: PackingTokens.mutedText(context)),
+        ),
       ],
     );
   }

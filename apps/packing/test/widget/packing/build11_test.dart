@@ -101,7 +101,7 @@ void main() {
       await tester.tap(
         find.descendant(
           of: find.byType(BottomNavigationBar),
-          matching: find.byType(Icon).at(index),
+          matching: find.byType(Text).at(index),
         ),
       );
     }
