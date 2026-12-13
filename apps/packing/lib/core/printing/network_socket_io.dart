@@ -21,6 +21,14 @@ class NetworkSocketWriter {
       _socket = await Socket.connect(host, port, timeout: timeout);
       // Disable Nagle so small ESC/POS writes are not delayed.
       _socket?.setOption(SocketOption.tcpNoDelay, true);
+      // Detect printer power-off / cable-pull / idle close so
+      // isOpen never claims a dead connection is live.
+      _socket?.listen(
+        (_) {},
+        onError: (Object _) => _socket = null,
+        onDone: () => _socket = null,
+        cancelOnError: true,
+      );
     } on SocketException catch (e) {
       throw PrinterException(
         'Could not reach $host:$port (${e.message}). '
@@ -43,7 +51,14 @@ class NetworkSocketWriter {
     }
     try {
       socket.add(bytes);
-      await socket.flush();
+      await socket.flush().timeout(const Duration(seconds: 10));
+    } on TimeoutException {
+      await close();
+      throw const PrinterException(
+        'Network printer did not accept the print in time. '
+        'Check it is on and reconnect.',
+        retryable: true,
+      );
     } on SocketException catch (e) {
       await close();
       throw PrinterException('Network write failed: ${e.message}',

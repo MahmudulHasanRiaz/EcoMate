@@ -394,9 +394,9 @@ class _QueuePageState extends State<QueuePage>
     if (widget.onBeforeOpen != null && !await widget.onBeforeOpen!()) {
       return;
     }
+    _searchController.clear();
     final opened = await _cubit.openByCode(code);
     if (opened == null || !mounted) return;
-    _searchController.clear();
     await _hostOrOpen(opened);
   }
 

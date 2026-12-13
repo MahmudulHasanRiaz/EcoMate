@@ -75,7 +75,7 @@ class PrinterService implements StickerPrinter {
       return await _ble.scan(timeout: timeout);
     } on PrinterException {
       rethrow;
-    } on Exception catch (e) {
+    } on Object catch (e) {
       throw PrinterException('Printer discovery failed: $e', retryable: true);
     }
   }

@@ -118,7 +118,14 @@ jobs:
                       apps |= set(APPS); platforms.add('web')
                   elif f.startswith('apps/packing/') or 'build-flutter-apps' in f:
                       apps |= set(APPS)
-              if not platforms:
+              # Shared code (lib/pubspec/test) ships on every platform:
+              # a platform-runner file in the same push must not narrow
+              # the matrix, or other platforms keep stale binaries
+              # under the new version label.
+              shared = any(
+                  '/lib/' in f or f.endswith('pubspec.yaml')
+                  or '/test/' in f for f in files)
+              if shared or not platforms:
                   platforms = set(PLATFORMS)
               apps = [a for a in APPS if a in apps]
               platforms = [p for p in PLATFORMS if p in platforms]

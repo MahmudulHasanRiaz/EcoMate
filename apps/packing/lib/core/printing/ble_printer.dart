@@ -72,7 +72,10 @@ class BlePrinterTransport extends PrinterTransport {
           .timeout(timeout + const Duration(seconds: 5));
     } on TimeoutException {
       Logger.debug(_logTag, 'scan wait timed out; stopping scan');
-    } on Exception catch (e) {
+    } on Object catch (e) {
+      // UnsupportedError (no plugin on this platform) is an Error,
+      // not an Exception — it must still surface as a printer error,
+      // never wedge the settings UI in a scanning state.
       throw PrinterException('Bluetooth scan failed: $e', retryable: true);
     } finally {
       await subscription.cancel();

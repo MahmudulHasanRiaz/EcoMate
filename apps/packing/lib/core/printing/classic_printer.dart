@@ -67,8 +67,7 @@ class ClassicPrinterTransport extends PrinterTransport {
     if (!isSupportedOnThisDevice) {
       throw const PrinterException(
         'Bluetooth Classic printers are not supported on this device. '
-        'On iOS, Apple only allows BLE or MFi-certified printers — '
-        'use a BLE or Wi-Fi printer instead.',
+        'Use a BLE or Wi-Fi/network printer instead.',
       );
     }
     final address = printer.address ?? printer.id;
