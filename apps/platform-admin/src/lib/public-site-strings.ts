@@ -964,7 +964,17 @@ export const PUBLIC_SITE_BN: string[] = [
  "পরের ভিডিও",
  "আগের ছবি",
  "পরের ছবি",
- "এই লেখার ভিডিও দেখুন"
+ "এই লেখার ভিডিও দেখুন",
+ "মেনু বন্ধ করুন",
+ "২ মিনিট",
+ "১০ মিনিট",
+ "একই দিনে",
+ "উত্তর না পেলে WhatsApp-এ জিজ্ঞেস করুন",
+ "যোগাযোগের অপশন দেখুন",
+ "যোগাযোগ বার ছোট করুন",
+ "Module-এর দাম দেখুন",
+ "পিছনে যান",
+ "পণ্য"
 ];
 
 export const PUBLIC_SITE_EN: string[] = [
@@ -1933,5 +1943,15 @@ export const PUBLIC_SITE_EN: string[] = [
  "Next video",
  "Previous image",
  "Next image",
- "Watch this article video"
+ "Watch this article video",
+ "Close menu",
+ "2 minutes",
+ "10 minutes",
+ "Same day",
+ "No answer? Ask on WhatsApp",
+ "Show contact options",
+ "Minimize contact bar",
+ "See module pricing",
+ "Back",
+ "Product"
 ];
