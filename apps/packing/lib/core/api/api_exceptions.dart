@@ -67,57 +67,57 @@ class ApiException implements Exception {
 /// optional-positional and named parameters in one constructor.
 class UnauthorizedException extends ApiException {
   const UnauthorizedException([
-    String message = 'Session expired. Please sign in again.',
+    super.message = 'Session expired. Please sign in again.',
     String? host,
     String? endpoint,
-  ]) : super(message, statusCode: 401, host: host, endpoint: endpoint);
+  ]) : super(statusCode: 401, host: host, endpoint: endpoint);
 }
 
 /// 403 — authenticated but not allowed (e.g. wrong role).
 class ForbiddenException extends ApiException {
   const ForbiddenException([
-    String message = 'You do not have access.',
+    super.message = 'You do not have access.',
     String? host,
     String? endpoint,
-  ]) : super(message, statusCode: 403, host: host, endpoint: endpoint);
+  ]) : super(statusCode: 403, host: host, endpoint: endpoint);
 }
 
 /// 409 — e.g. the order is locked by another packer.
 class ConflictException extends ApiException {
   const ConflictException([
-    String message = 'Conflict.',
+    super.message = 'Conflict.',
     String? host,
     String? endpoint,
-  ]) : super(message, statusCode: 409, host: host, endpoint: endpoint);
+  ]) : super(statusCode: 409, host: host, endpoint: endpoint);
 }
 
 /// 400 / 422 — the server rejected the input; [message] is server text.
 class ValidationException extends ApiException {
   const ValidationException([
-    String message = 'Invalid input.',
+    super.message = 'Invalid input.',
     int? statusCode,
     String? host,
     String? endpoint,
-  ]) : super(message, statusCode: statusCode, host: host, endpoint: endpoint);
+  ]) : super(statusCode: statusCode, host: host, endpoint: endpoint);
 }
 
 /// 404 — the resource does not exist.
 class NotFoundException extends ApiException {
   const NotFoundException([
-    String message = 'Not found.',
+    super.message = 'Not found.',
     String? host,
     String? endpoint,
-  ]) : super(message, statusCode: 404, host: host, endpoint: endpoint);
+  ]) : super(statusCode: 404, host: host, endpoint: endpoint);
 }
 
 /// 5xx / unexpected responses.
 class ServerException extends ApiException {
   const ServerException([
-    String message = 'Server error. Please try again.',
+    super.message = 'Server error. Please try again.',
     int? statusCode,
     String? host,
     String? endpoint,
-  ]) : super(message, statusCode: statusCode, host: host, endpoint: endpoint);
+  ]) : super(statusCode: statusCode, host: host, endpoint: endpoint);
 }
 
 /// No connectivity (socket errors, incl. whole-request timeouts when
@@ -125,9 +125,9 @@ class ServerException extends ApiException {
 /// go through the outbox (packing feature slice).
 class OfflineException extends ApiException {
   const OfflineException([
-    String message = 'You are offline.',
+    super.message = 'You are offline.',
     String? host,
     String? endpoint,
     bool isTimeout = false,
-  ]) : super(message, host: host, endpoint: endpoint, isTimeout: isTimeout);
+  ]) : super(host: host, endpoint: endpoint, isTimeout: isTimeout);
 }
