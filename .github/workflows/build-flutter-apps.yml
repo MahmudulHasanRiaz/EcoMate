@@ -181,12 +181,13 @@ jobs:
     steps:
       - uses: actions/checkout@v5
       # flutter-action's setup.sh shells out to `unzip`, which the
-      # current windows-latest image no longer puts on PATH (CI run 19:
-      # "unzip: command not found", exit 127). Git for Windows ships it.
-      - name: Put Git usr/bin on PATH for unzip (Windows)
+      # current windows-latest image does not provide (CI runs 19-20:
+      # "unzip: command not found", exit 127; Git usr/bin has no unzip
+      # either). Install it.
+      - name: Install unzip for flutter-action (Windows)
         if: matrix.platform == 'windows'
         shell: pwsh
-        run: Add-Content $env:GITHUB_PATH "C:\Program Files\Git\usr\bin"
+        run: choco install unzip -y --no-progress
       - uses: subosito/flutter-action@v2
         with:
           flutter-version: '3.50.x'
