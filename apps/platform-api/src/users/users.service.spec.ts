@@ -370,6 +370,9 @@ describe('UsersService', () => {
   });
 
   it('lists sessions grouped by rotation family, newest activity first', async () => {
+    // Legacy refresh-token families exist only in custom-jwt mode;
+    // central-ba (the default) lists/revokes via the auth service.
+    process.env.CONSOLE_AUTH_MODE = 'custom-jwt';
     const { service, prisma, admin } = makeService();
     prisma.platformUser.findUnique.mockResolvedValue({
       ...admin,
@@ -434,6 +437,9 @@ describe('UsersService', () => {
   });
 
   it('revokes a whole session family and audits it', async () => {
+    // Legacy refresh-token families exist only in custom-jwt mode;
+    // central-ba (the default) lists/revokes via the auth service.
+    process.env.CONSOLE_AUTH_MODE = 'custom-jwt';
     const { service, prisma, audit, admin } = makeService();
     prisma.platformUser.findUnique.mockResolvedValue({
       ...admin,
@@ -464,6 +470,9 @@ describe('UsersService', () => {
   });
 
   it('revoking an unknown session 404s', async () => {
+    // Legacy refresh-token families exist only in custom-jwt mode;
+    // central-ba (the default) lists/revokes via the auth service.
+    process.env.CONSOLE_AUTH_MODE = 'custom-jwt';
     const { service, prisma, admin } = makeService();
     prisma.platformUser.findUnique.mockResolvedValue({
       ...admin,

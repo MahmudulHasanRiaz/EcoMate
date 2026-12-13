@@ -66,8 +66,20 @@ function makeGuard() {
 }
 
 describe('RateLimitGuard', () => {
+  const modeBefore = process.env.CONSOLE_AUTH_MODE;
+  beforeEach(() => {
+    // Legacy credential paths are only rate-limited in custom-jwt
+    // mode; central-ba (the default) 410s them and limits sign-in
+    // at the auth service instead.
+    process.env.CONSOLE_AUTH_MODE = 'custom-jwt';
+  });
   afterEach(() => {
     jest.restoreAllMocks();
+    if (modeBefore === undefined) {
+      delete process.env.CONSOLE_AUTH_MODE;
+    } else {
+      process.env.CONSOLE_AUTH_MODE = modeBefore;
+    }
   });
 
   it('lets unlisted routes through without touching the limiter', async () => {
@@ -121,6 +133,22 @@ describe('RateLimitGuard', () => {
         status: 429,
       });
     }
+    limiter.onModuleDestroy();
+  });
+
+  it('skips legacy credential paths in central-ba mode', async () => {
+    process.env.CONSOLE_AUTH_MODE = 'central-ba';
+    const { limiter, guard } = makeGuard();
+    const consume = jest.spyOn(limiter, 'consume');
+    for (const url of [
+      '/api/auth/login',
+      '/api/auth/refresh',
+      '/api/auth/mfa/challenge',
+    ]) {
+      const { context } = makeContext('POST', url);
+      await expect(guard.canActivate(context)).resolves.toBe(true);
+    }
+    expect(consume).not.toHaveBeenCalled();
     limiter.onModuleDestroy();
   });
 });
