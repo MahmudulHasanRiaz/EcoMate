@@ -26,6 +26,7 @@ library;
 import 'dart:async';
 
 import '../../../core/api/api_exceptions.dart';
+import '../../../core/l10n/locale_controller.dart';
 import '../../../core/api/packing_api.dart';
 import '../../../core/storage/app_database.dart' show OutboxEntry;
 import '../../../core/storage/outbox_store.dart';
@@ -316,7 +317,7 @@ class PackingSyncService {
     await outbox.markExhausted(
       tenantId,
       entry.id,
-      'Conflict: ${error.message}',
+      'Conflict: ${error.localizedMessage}',
     );
   }
 
@@ -356,12 +357,14 @@ class PackingSyncService {
         if (result['matched'] != true) {
           // Server judged the queued scan a no-match: terminal, the
           // packer must see it (their local verify was wrong).
-          throw const ConflictException(
-            'Queued scan did not match this order on the server.',
+          throw ConflictException(
+            LocaleController.instance.strings.queuedScanMismatch,
           );
         }
       default:
-        throw ConflictException('Unknown queued action: ${entry.kind}');
+        throw ConflictException(
+          LocaleController.instance.strings.unknownQueuedAction(entry.kind),
+        );
     }
   }
 }

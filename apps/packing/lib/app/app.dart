@@ -1,14 +1,22 @@
 import 'dart:async';
 import 'dart:ui' show PointerDeviceKind;
 
+import 'package:flutter_localizations/flutter_localizations.dart';
 import 'package:material_ui/material_ui.dart';
 
 import '../core/auth/auth_repository.dart';
+import '../core/l10n/app_strings.dart';
+import '../core/l10n/locale_controller.dart';
 import '../core/theme/app_theme.dart';
 import '../core/utils/logger.dart';
 import '../shared/widgets/brand_mark.dart';
 import 'app_flavor.dart';
 import 'router.dart';
+
+/// Root navigator key — the desktop close guard shows its
+/// pending-sync dialog through this (native close has no context).
+final GlobalKey<NavigatorState> rootNavigatorKey =
+    GlobalKey<NavigatorState>();
 
 /// [MaterialApp] wiring: token-driven light/dark themes + router.
 ///
@@ -55,7 +63,20 @@ class _AppState extends State<App> {
   @override
   void initState() {
     super.initState();
+    // Instant language switching: rebuild the whole app (one
+    // MaterialApp, new locale + strings) on controller change.
+    LocaleController.instance.addListener(_onLanguageChanged);
     _restore();
+  }
+
+  @override
+  void dispose() {
+    LocaleController.instance.removeListener(_onLanguageChanged);
+    super.dispose();
+  }
+
+  void _onLanguageChanged() {
+    if (mounted) setState(() {});
   }
 
   Future<void> _restore() async {
@@ -90,12 +111,25 @@ class _AppState extends State<App> {
 
   @override
   Widget build(BuildContext context) {
+    final language = LocaleController.instance.language;
     return MaterialApp(
       title: widget.flavor.displayName,
       theme: AppTheme.light,
       darkTheme: AppTheme.dark,
       themeMode: ThemeMode.system,
       scrollBehavior: const _AppScrollBehavior(),
+      navigatorKey: rootNavigatorKey,
+      locale: language.locale,
+      supportedLocales: const [Locale('en'), Locale('bn')],
+      localizationsDelegates: const [
+        GlobalMaterialLocalizations.delegate,
+        GlobalWidgetsLocalizations.delegate,
+        GlobalCupertinoLocalizations.delegate,
+      ],
+      builder: (context, child) => StringsScope(
+        strings: language.strings,
+        child: child ?? const SizedBox.shrink(),
+      ),
       home: _StartupGate(restored: _restored, initialRoute: _initialRoute),
       onGenerateRoute: widget.router.onGenerateRoute,
     );

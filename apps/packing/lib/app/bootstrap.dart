@@ -12,6 +12,7 @@ import '../core/api/tenant_api.dart';
 import '../core/auth/auth_repository.dart';
 import '../core/auth/session_store.dart';
 import '../core/auth/social_auth_service.dart';
+import '../core/l10n/locale_controller.dart';
 import '../core/printing/printer_service.dart';
 import '../core/storage/app_database.dart';
 import '../core/storage/outbox_store.dart';
@@ -23,6 +24,7 @@ import '../core/printing/printer_settings.dart';
 import '../core/printing/sticker_printer.dart';
 import '../core/utils/logger.dart';
 import 'app.dart';
+import 'desktop_close_guard.dart';
 import 'app_config.dart';
 import 'app_flavor.dart';
 import 'error_handling.dart';
@@ -35,6 +37,12 @@ Future<void> bootstrap(AppFlavor flavor) async {
   // of a blank grey screen.
   installGlobalErrorHandling();
   WidgetsFlutterBinding.ensureInitialized();
+  // Persisted manual language wins over the device-locale default.
+  // Bounded: a hung secure-storage read must never block startup.
+  await LocaleController.instance.loadPersisted().timeout(
+    const Duration(seconds: 3),
+    onTimeout: () {},
+  );
   Logger.info(
     flavor.id,
     '${flavor.displayName} starting (env: ${AppConfig.appEnv})',
@@ -93,6 +101,7 @@ Future<void> bootstrap(AppFlavor flavor) async {
 
   final getIt = GetIt.instance;
   getIt.registerSingleton<AppFlavor>(flavor);
+  getIt.registerSingleton<LocaleController>(LocaleController.instance);
   getIt.registerSingleton<SessionStore>(sessionStore);
   getIt.registerSingleton<ApiClient>(apiClient);
   getIt.registerSingleton<AuthApi>(authApi);
@@ -107,6 +116,13 @@ Future<void> bootstrap(AppFlavor flavor) async {
   getIt.registerSingleton<ConnectivityService>(connectivity);
   getIt.registerSingleton<PackingSyncService>(packingSync);
   getIt.registerSingleton<PackingRepository>(packingRepository);
+
+  // Desktop: warn before closing with unsynced work (native runners
+  // ask over the ecomate/window channel; no-op on mobile/web).
+  DesktopCloseGuard(
+    syncService: packingSync,
+    navigatorKey: rootNavigatorKey,
+  ).install();
 
   final router = AppRouter(
     flavor: flavor,

@@ -13,6 +13,7 @@
 import 'dart:async';
 import 'dart:typed_data';
 
+import '../l10n/locale_controller.dart';
 import '../utils/logger.dart';
 import 'ble_printer.dart';
 import 'classic_printer.dart';
@@ -76,7 +77,10 @@ class PrinterService implements StickerPrinter {
     } on PrinterException {
       rethrow;
     } on Object catch (e) {
-      throw PrinterException('Printer discovery failed: $e', retryable: true);
+      throw PrinterException(
+        LocaleController.instance.strings.printerDiscoveryFailed('$e'),
+        retryable: true,
+      );
     }
   }
 
@@ -98,8 +102,10 @@ class PrinterService implements StickerPrinter {
       rethrow;
     } on Exception catch (e) {
       _setState(PrinterConnectionState.error);
-      throw PrinterException('Could not connect to ${printer.name}: $e',
-          retryable: true);
+      throw PrinterException(
+        LocaleController.instance.strings.couldNotConnectPrinter(printer.name, '$e'),
+        retryable: true,
+      );
     }
   }
 
@@ -122,9 +128,7 @@ class PrinterService implements StickerPrinter {
   Future<void> printBytes(Uint8List bytes) async {
     final transport = _transport;
     if (transport == null || !isConnected) {
-      throw const PrinterException(
-        'No printer connected. Pick a printer in Printer settings first.',
-      );
+      throw PrinterException(LocaleController.instance.strings.noPrinterConnectedPickFirst);
     }
     var backoff = _initialBackoff;
     for (var attempt = 1; attempt <= maxAttempts; attempt++) {

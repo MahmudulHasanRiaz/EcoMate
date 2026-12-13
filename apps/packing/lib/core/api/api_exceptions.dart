@@ -1,10 +1,44 @@
 /// Typed API errors. Repositories and UI switch on these types only —
 /// never on raw HTTP status codes or response strings.
+library;
+
+import '../l10n/locale_controller.dart';
+
 class ApiException implements Exception {
   const ApiException(this.message, {this.statusCode});
 
   final String message;
   final int? statusCode;
+
+  /// User-facing text in the active UI language. Client-generated
+  /// default messages localize; server-provided text passes through
+  /// verbatim (the server owns its wording).
+  String get localizedMessage {
+    final strings = LocaleController.instance.strings;
+    return switch (message) {
+      'Session expired. Please sign in again.' => strings.sessionExpired,
+      'You do not have access.' => strings.noAccessError,
+      'Conflict.' => strings.conflictError,
+      'Invalid input.' => strings.invalidInput,
+      'Not found.' => strings.notFoundError,
+      'Server error. Please try again.' => strings.serverError,
+      'You are offline.' => strings.offlineError,
+      'Request timed out. Check your connection and try again.' =>
+        strings.requestTimedOut,
+      'Invalid response from server.' => strings.invalidServerResponse,
+      'No active store selected. Pick a store first.' =>
+        strings.noActiveStore,
+      'Social sign-in failed. Please try again.' =>
+        strings.socialSignInFailed,
+      'Two-factor authentication is required for this account.' =>
+        strings.twoFactorRequired,
+      'No store is assigned to this account yet.' =>
+        strings.noStoreAssigned,
+      'Could not load your session. Please sign in again.' =>
+        strings.couldNotLoadSession,
+      _ => message,
+    };
+  }
 
   @override
   String toString() => 'ApiException: $message';

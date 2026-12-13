@@ -8,6 +8,7 @@ import 'package:material_ui/material_ui.dart';
 import 'package:flutter_bloc/flutter_bloc.dart';
 
 import '../../../core/api/api_exceptions.dart';
+import '../../../core/l10n/app_strings.dart';
 import '../../../core/printing/sticker_printer.dart';
 import '../../../shared/widgets/brand_mark.dart';
 import '../../../shared/widgets/desktop_content.dart';
@@ -73,7 +74,7 @@ class HistoryCubit extends Cubit<HistoryState> {
       emit(
         state.copyWith(
           status: HistoryStatus.error,
-          errorMessage: error.message,
+          errorMessage: error.localizedMessage,
         ),
       );
     }
@@ -88,6 +89,10 @@ class HistoryPage extends StatefulWidget {
     this.enableCamera = true,
     this.embedded = false,
     this.initialTab = 0,
+    this.openInPane = false,
+    this.onOrderOpened,
+    this.onBeforeOpen,
+    this.activeOrderId,
   });
 
   final PackingRepository repository;
@@ -102,6 +107,13 @@ class HistoryPage extends StatefulWidget {
 
   /// List to show first (0 Packed, 1 My Hold).
   final int initialTab;
+
+  /// Desktop master-detail: report the re-opened held order to the
+  /// shell pane instead of pushing a full-screen route (Build 11).
+  final bool openInPane;
+  final void Function(QueueItem order)? onOrderOpened;
+  final Future<bool> Function()? onBeforeOpen;
+  final String? activeOrderId;
 
   @override
   State<HistoryPage> createState() => _HistoryPageState();
@@ -132,9 +144,18 @@ class _HistoryPageState extends State<HistoryPage>
   }
 
   Future<void> _reopen(HistoryEntry entry) async {
+    if (entry.id != widget.activeOrderId &&
+        widget.onBeforeOpen != null &&
+        !await widget.onBeforeOpen!()) {
+      return;
+    }
     try {
       final order = await widget.repository.openOrder(entry.id);
       if (!mounted) return;
+      if (widget.openInPane) {
+        widget.onOrderOpened?.call(order);
+        return;
+      }
       await Navigator.of(context).push(
         MaterialPageRoute<void>(
           builder: (_) => OrderPage(
@@ -149,7 +170,7 @@ class _HistoryPageState extends State<HistoryPage>
     } on ApiException catch (error) {
       if (!mounted) return;
       ScaffoldMessenger.of(context)
-          .showSnackBar(SnackBar(content: Text(error.message)));
+          .showSnackBar(SnackBar(content: Text(error.localizedMessage)));
     }
   }
 
@@ -162,13 +183,13 @@ class _HistoryPageState extends State<HistoryPage>
         appBar: widget.embedded
             ? null
             : AppBar(
-                title: const Text('History'),
+                title: Text(context.strings.history),
                 bottom: TabBar(
                   controller: _tabs,
                   labelColor: PackingTokens.primary(context),
-                  tabs: const [
-                    Tab(text: 'Packed'),
-                    Tab(text: 'My Hold'),
+                  tabs: [
+                    Tab(text: context.strings.packed),
+                    Tab(text: context.strings.myHold),
                   ],
                 ),
               ),
@@ -193,8 +214,8 @@ class _HistoryPageState extends State<HistoryPage>
               return _EntriesList(
                 entries: entries,
                 emptyText: widget.initialTab == 1
-                    ? 'No held orders.'
-                    : 'No packed orders yet.',
+                    ? context.strings.noHeldOrders
+                    : context.strings.noPackedOrders,
                 onTap: widget.initialTab == 1 ? _reopen : null,
               );
             }
@@ -203,12 +224,12 @@ class _HistoryPageState extends State<HistoryPage>
               children: [
                 _EntriesList(
                   entries: state.packed,
-                  emptyText: 'No packed orders yet.',
+                  emptyText: context.strings.noPackedOrders,
                   onTap: null,
                 ),
                 _EntriesList(
                   entries: state.held,
-                  emptyText: 'No held orders.',
+                  emptyText: context.strings.noHeldOrders,
                   onTap: _reopen,
                 ),
               ],
@@ -238,10 +259,13 @@ class _EntriesList extends StatelessWidget {
     if (entries.isEmpty) {
       return Center(child: Text(emptyText));
     }
-    return RefreshIndicator(
+    return LayoutBuilder(
+      builder: (context, constraints) => RefreshIndicator(
       onRefresh: () => context.read<HistoryCubit>().load(),
       child: ListView.builder(
-        padding: EdgeInsets.symmetric(horizontal: desktopGutter(context)),
+        padding: EdgeInsets.symmetric(
+          horizontal: desktopGutterForWidth(constraints.maxWidth),
+        ),
         itemCount: entries.length,
         itemBuilder: (context, index) {
           final entry = entries[index];
@@ -262,6 +286,7 @@ class _EntriesList extends StatelessWidget {
             ),
           );
         },
+      ),
       ),
     );
   }

@@ -3,6 +3,8 @@ import 'dart:math' as math;
 import 'package:flutter_svg/flutter_svg.dart';
 import 'package:material_ui/material_ui.dart';
 
+import '../../core/l10n/locale_controller.dart';
+
 /// The EcoMate V2 Polished three-leaf "E" mark (brand/01_Main-Icon).
 ///
 /// Theme-aware per the brand guideline: brand blue #1446CB on light
@@ -99,7 +101,7 @@ class _EcoMateLoaderState extends State<EcoMateLoader>
         : const Color(0xFF1446CB);
     final reduceMotion = MediaQuery.disableAnimationsOf(context);
     return Semantics(
-      label: 'Loading',
+      label: LocaleController.instance.strings.loading,
       child: SizedBox(
         width: widget.size,
         height: widget.size,

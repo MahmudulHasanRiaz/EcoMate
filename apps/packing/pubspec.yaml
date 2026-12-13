@@ -4,13 +4,17 @@ description: "EcoMate apps — one Flutter codebase: EcoMate, EcoMate Packing, E
 # pub.dev using `flutter pub publish`. This is preferred for private packages.
 publish_to: 'none'
 
-version: 1.0.4+10
+version: 1.0.5+11
 
 environment:
   sdk: ^3.14.0
 
 dependencies:
   flutter:
+    sdk: flutter
+  # Material widget localization (tooltips, semantics, pickers) for
+  # the EN/BN UI languages.
+  flutter_localizations:
     sdk: flutter
   material_ui: ^1.1.0
 

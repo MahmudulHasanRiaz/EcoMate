@@ -12,11 +12,14 @@ library;
 import 'dart:async';
 
 import 'package:equatable/equatable.dart';
+import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:flutter_bloc/flutter_bloc.dart';
 import 'package:get_it/get_it.dart';
 
 import '../../../core/api/api_exceptions.dart';
+import '../../../core/l10n/app_strings.dart';
+import '../../../core/l10n/locale_controller.dart';
 import '../../../core/printing/printer_service.dart';
 import '../../../core/printing/printer_settings.dart';
 import '../../../core/printing/sticker_printer.dart';
@@ -170,7 +173,7 @@ class QueueCubit extends Cubit<QueueState> {
       );
     } on ApiException catch (error) {
       emit(
-        state.copyWith(status: QueueStatus.error, errorMessage: error.message),
+        state.copyWith(status: QueueStatus.error, errorMessage: error.localizedMessage),
       );
     }
   }
@@ -185,12 +188,18 @@ class QueueCubit extends Cubit<QueueState> {
     try {
       final check = await repository.checkOrder(trimmed);
       if (!check.exists || check.id == null) {
-        emit(state.copyWith(errorMessage: 'Order $trimmed not found.'));
+        emit(
+          state.copyWith(
+            errorMessage: LocaleController.instance.strings.orderNotFound(
+              trimmed,
+            ),
+          ),
+        );
         return null;
       }
       return await openOrder(check.id!);
     } on ApiException catch (error) {
-      emit(state.copyWith(errorMessage: error.message));
+      emit(state.copyWith(errorMessage: error.localizedMessage));
       return null;
     }
   }
@@ -205,10 +214,10 @@ class QueueCubit extends Cubit<QueueState> {
     } on ApiException catch (error) {
       if (error.statusCode == 409) {
         emit(
-          state.copyWith(lockBlockedOrderId: id, lockMessage: error.message),
+          state.copyWith(lockBlockedOrderId: id, lockMessage: error.localizedMessage),
         );
       } else {
-        emit(state.copyWith(errorMessage: error.message));
+        emit(state.copyWith(errorMessage: error.localizedMessage));
       }
       return null;
     }
@@ -285,6 +294,78 @@ class _QueuePageState extends State<QueuePage>
   final Set<String> _selected = <String>{};
   bool _printingStickers = false;
   String? _printResult;
+  bool _printResultIsError = false;
+
+  /// Arrow-key highlight (desktop queue nav, Build 11). Null until
+  /// the first arrow press; clamped to the live list length.
+  int? _highlightIndex;
+  final ScrollController _queueScroll = ScrollController();
+  final Map<String, GlobalKey> _cardKeys = <String, GlobalKey>{};
+
+  GlobalKey _cardKeyFor(String orderId) =>
+      _cardKeys.putIfAbsent(orderId, GlobalKey.new);
+
+  int? get _effectiveHighlight {
+    final count = _cubit.state.orders.length;
+    final index = _highlightIndex;
+    if (index == null || count == 0) return null;
+    return index.clamp(0, count - 1);
+  }
+
+  void _moveHighlight(int delta) {
+    final orders = _cubit.state.orders;
+    if (orders.isEmpty) return;
+    final current = _effectiveHighlight;
+    final next = current == null
+        ? (delta > 0 ? 0 : orders.length - 1)
+        : (current + delta).clamp(0, orders.length - 1);
+    setState(() => _highlightIndex = next);
+    _scrollHighlightIntoView(next);
+  }
+
+  void _scrollHighlightIntoView(int index) {
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted) return;
+      final orders = _cubit.state.orders;
+      if (index < 0 || index >= orders.length) return;
+      final cardContext = _cardKeys[orders[index].id]?.currentContext;
+      if (cardContext != null) {
+        Scrollable.ensureVisible(
+          cardContext,
+          duration: const Duration(milliseconds: 150),
+          alignment: 0.5,
+        );
+        return;
+      }
+      // Card not built yet (far jump): approximate scroll, then the
+      // next frame's ensureVisible lands it exactly.
+      if (_queueScroll.hasClients && orders.length > 1) {
+        final position = _queueScroll.position;
+        _queueScroll.jumpTo(
+          (index / (orders.length - 1)) * position.maxScrollExtent,
+        );
+        _scrollHighlightIntoView(index);
+      }
+    });
+  }
+
+  bool _openHighlighted() {
+    final index = _effectiveHighlight;
+    if (index == null) return false;
+    final item = _cubit.state.orders[index];
+    if (_selectMode) {
+      setState(() {
+        if (_selected.contains(item.id)) {
+          _selected.remove(item.id);
+        } else {
+          _selected.add(item.id);
+        }
+      });
+      return true;
+    }
+    unawaited(_openOrder(item));
+    return true;
+  }
 
   @override
   void initState() {
@@ -313,6 +394,7 @@ class _QueuePageState extends State<QueuePage>
     _refreshTimer?.cancel();
     _tabs.dispose();
     _searchController.dispose();
+    _queueScroll.dispose();
     _cubit.close();
     super.dispose();
   }
@@ -377,14 +459,15 @@ class _QueuePageState extends State<QueuePage>
       }
     }
     if (!mounted) return;
+    final strings = LocaleController.instance.strings;
     setState(() {
       _printingStickers = false;
       _selectMode = false;
       _selected.clear();
+      _printResultIsError = failed != 0;
       _printResult = failed == 0
-          ? 'Printed $printed sticker${printed == 1 ? '' : 's'}.'
-          : 'Printed $printed of ${orders.length} stickers — '
-                '$failed failed. Check the printer and try again.';
+          ? strings.printedStickers(printed)
+          : strings.printedStickersPartial(printed, orders.length, failed);
     });
   }
 
@@ -417,18 +500,28 @@ class _QueuePageState extends State<QueuePage>
     return WedgeScanListener(
       enabled: widget.wedgeEnabled,
       onScan: _handleWedgeScan,
-      child: BlocProvider.value(
+      // Inside the wedge listener on purpose: its HardwareKeyboard
+      // handler registers AFTER the wedge's, so a scanner burst's
+      // Enter commits the scan before arrow-nav Enter can open the
+      // highlighted order. Desktop only (pane or wide window).
+      child: _QueueKeyNav(
+        enabled:
+            widget.openInPane ||
+            MediaQuery.sizeOf(context).width >= 900,
+        onMove: _moveHighlight,
+        onOpen: _openHighlighted,
+        child: BlocProvider.value(
       value: _cubit,
       child: Scaffold(
         backgroundColor: PackingTokens.background(context),
         appBar: widget.embedded
             ? null
             : AppBar(
-                title: const Text('Packing'),
+                title: Text(context.strings.packing),
                 actions: [
                   IconButton(
                     icon: const Icon(Icons.print_outlined, size: 20),
-                    tooltip: 'Printer settings',
+                    tooltip: context.strings.printerSettings,
                     onPressed: () {
                       Navigator.of(context).push(
                         MaterialPageRoute<void>(
@@ -443,7 +536,7 @@ class _QueuePageState extends State<QueuePage>
                   ),
                   IconButton(
                     icon: const Icon(Icons.help_outline, size: 20),
-                    tooltip: 'Help',
+                    tooltip: context.strings.help,
                     onPressed: () {
                       Navigator.of(context).push(
                         MaterialPageRoute<void>(
@@ -456,10 +549,10 @@ class _QueuePageState extends State<QueuePage>
                 bottom: TabBar(
                   controller: _tabs,
                   labelColor: PackingTokens.primary(context),
-                  tabs: const [
-                    Tab(text: 'Scan'),
-                    Tab(text: 'Packed'),
-                    Tab(text: 'Held'),
+                  tabs: [
+                    Tab(text: context.strings.scan),
+                    Tab(text: context.strings.packed),
+                    Tab(text: context.strings.held),
                   ],
                 ),
               ),
@@ -490,7 +583,7 @@ class _QueuePageState extends State<QueuePage>
                         fontSize: PackingTokens.fieldFontSize,
                       ),
                       decoration: InputDecoration(
-                        hintText: 'Type order ID (e.g. ORD-261129-0001)',
+                        hintText: context.strings.typeOrderIdHint,
                         prefixIcon: const Icon(Icons.search, size: 20),
                         contentPadding: const EdgeInsets.symmetric(
                           horizontal: PackingTokens.padding,
@@ -526,8 +619,7 @@ class _QueuePageState extends State<QueuePage>
                       _printResult!,
                       style: TextStyle(
                         color:
-                            _printResult!.startsWith('Printed ') &&
-                                !_printResult!.contains('failed')
+                            !_printResultIsError
                             ? PackingTokens.success
                             : PackingTokens.danger,
                       ),
@@ -540,6 +632,9 @@ class _QueuePageState extends State<QueuePage>
                           onOpen: _openOrder,
                           onRefresh: () => _cubit.refresh(),
                           activeOrderId: widget.activeOrderId,
+                          highlightedIndex: _effectiveHighlight,
+                          scrollController: _queueScroll,
+                          cardKeyFor: _cardKeyFor,
                           selectMode: _selectMode,
                           selected: _selected,
                           onToggleSelect: (item) {
@@ -566,6 +661,9 @@ class _QueuePageState extends State<QueuePage>
                               onOpen: _openOrder,
                               onRefresh: () => _cubit.refresh(),
                               activeOrderId: widget.activeOrderId,
+                              highlightedIndex: _effectiveHighlight,
+                              scrollController: _queueScroll,
+                              cardKeyFor: _cardKeyFor,
                           selectMode: _selectMode,
                               selected: _selected,
                               onToggleSelect: (item) {
@@ -586,12 +684,12 @@ class _QueuePageState extends State<QueuePage>
                             ),
                             _HistoryTab(
                               entries: state.packedHistory,
-                              emptyText: 'No packed orders yet.',
+                              emptyText: context.strings.noPackedOrders,
                               onOpen: null,
                             ),
                             _HistoryTab(
                               entries: state.heldHistory,
-                              emptyText: 'No held orders.',
+                              emptyText: context.strings.noHeldOrders,
                               onOpen: _openOrderFromHistory,
                             ),
                           ],
@@ -607,7 +705,7 @@ class _QueuePageState extends State<QueuePage>
                             _selectMode = false;
                             _selected.clear();
                           }),
-                          child: const Text('Cancel'),
+                          child: Text(context.strings.cancel),
                         ),
                         const SizedBox(width: PackingTokens.gap),
                         Expanded(
@@ -628,9 +726,10 @@ class _QueuePageState extends State<QueuePage>
                                   : _printSelected,
                               child: Text(
                                 _printingStickers
-                                    ? 'Printing…'
-                                    : 'Print ${_selected.length} sticker'
-                                          '${_selected.length == 1 ? '' : 's'}',
+                                    ? context.strings.printing
+                                    : context.strings.printStickersCount(
+                                        _selected.length,
+                                      ),
                               ),
                             ),
                           ),
@@ -642,7 +741,7 @@ class _QueuePageState extends State<QueuePage>
             );
           },
         ),
-      ),
+        ),
       ),
     );
   }
@@ -670,9 +769,9 @@ class _StatsStrip extends StatelessWidget {
       child: Row(
         mainAxisAlignment: MainAxisAlignment.spaceAround,
         children: [
-          _Stat(label: 'Packed', value: stats.packed),
-          _Stat(label: 'Held', value: stats.held),
-          _Stat(label: 'Queue', value: stats.pending),
+          _Stat(label: context.strings.packed, value: stats.packed),
+          _Stat(label: context.strings.held, value: stats.held),
+          _Stat(label: context.strings.queue, value: stats.pending),
         ],
       ),
     );
@@ -691,7 +790,7 @@ class _Stat extends StatelessWidget {
       mainAxisSize: MainAxisSize.min,
       children: [
         Text(
-          '$value',
+          context.strings.num(value),
           style: TextStyle(
             fontWeight: FontWeight.bold,
             fontSize: 18,
@@ -714,6 +813,9 @@ class _QueueTab extends StatelessWidget {
     this.selected = const <String>{},
     this.onToggleSelect,
     this.onToggleSelectMode,
+    this.highlightedIndex,
+    this.scrollController,
+    this.cardKeyFor,
   });
 
   final QueueState state;
@@ -731,6 +833,11 @@ class _QueueTab extends StatelessWidget {
   /// control). Null hides the control (no printer paired).
   final VoidCallback? onToggleSelectMode;
 
+  /// Arrow-key highlight index into [QueueState.orders].
+  final int? highlightedIndex;
+  final ScrollController? scrollController;
+  final GlobalKey Function(String orderId)? cardKeyFor;
+
   @override
   Widget build(BuildContext context) {
     if (state.status == QueueStatus.loading && state.orders.isEmpty) {
@@ -739,23 +846,25 @@ class _QueueTab extends StatelessWidget {
     if (state.orders.isEmpty) {
       if (state.search.isNotEmpty) {
         return EmptyState(
-          message: 'No orders match "${state.search}".',
+          message: context.strings.noOrdersMatch(state.search),
           icon: Icons.search_off_outlined,
         );
       }
       return EmptyState(
-        message: 'Queue is empty.',
+        message: context.strings.queueEmpty,
         icon: Icons.inventory_2_outlined,
         action: OutlinedButton(
           onPressed: onRefresh,
-          child: const Text('Refresh'),
+          child: Text(context.strings.refresh),
         ),
       );
     }
     return RefreshIndicator(
       onRefresh: onRefresh,
       child: Scrollbar(
+        controller: scrollController,
         child: ListView.builder(
+        controller: scrollController,
         itemCount: state.orders.length + 1,
         itemBuilder: (context, index) {
           if (index == 0) {
@@ -768,14 +877,21 @@ class _QueueTab extends StatelessWidget {
               children: [
                 Expanded(
                   child: Text(
-                    'Showing ${state.orders.length} of ${state.total}',
+                    context.strings.showingOf(
+                      state.orders.length,
+                      state.total,
+                    ),
                     style: TextStyle(color: PackingTokens.mutedText(context)),
                   ),
                 ),
                 if (onToggleSelectMode != null)
                   TextButton(
                     onPressed: onToggleSelectMode,
-                    child: Text(selectMode ? 'Done' : 'Print stickers'),
+                    child: Text(
+                      selectMode
+                          ? context.strings.done
+                          : context.strings.printStickers,
+                    ),
                   ),
               ],
             ),
@@ -783,8 +899,10 @@ class _QueueTab extends StatelessWidget {
           }
           final item = state.orders[index - 1];
           return _OrderCard(
+            key: cardKeyFor?.call(item.id),
             item: item,
             isActive: item.id == activeOrderId,
+            isHighlighted: index - 1 == highlightedIndex,
             lockBlocked: state.lockBlockedOrderId == item.id
                 ? state.lockMessage
                 : null,
@@ -805,11 +923,13 @@ class _QueueTab extends StatelessWidget {
 
 class _OrderCard extends StatelessWidget {
   const _OrderCard({
+    super.key,
     required this.item,
     required this.lockBlocked,
     required this.onTap,
     this.selected = false,
     this.isActive = false,
+    this.isHighlighted = false,
     this.onToggleSelect,
   });
 
@@ -822,13 +942,18 @@ class _OrderCard extends StatelessWidget {
 
   /// Open in the desktop detail pane right now.
   final bool isActive;
+
+  /// Arrow-key highlight (desktop queue nav) — stronger than active.
+  final bool isHighlighted;
   final VoidCallback? onToggleSelect;
 
   @override
   Widget build(BuildContext context) {
     final lock = item.packingLock;
     return Card(
-      color: isActive
+      color: isHighlighted
+          ? PackingTokens.primary(context).withValues(alpha: 0.14)
+          : isActive
           ? PackingTokens.primary(context).withValues(alpha: 0.08)
           : PackingTokens.card(context),
       margin: const EdgeInsets.symmetric(
@@ -837,7 +962,12 @@ class _OrderCard extends StatelessWidget {
       ),
       shape: RoundedRectangleBorder(
         borderRadius: BorderRadius.circular(PackingTokens.radius),
-        side: isActive
+        side: isHighlighted
+            ? BorderSide(
+                color: PackingTokens.primary(context),
+                width: 2,
+              )
+            : isActive
             ? BorderSide(color: PackingTokens.primary(context))
             : BorderSide.none,
       ),
@@ -886,14 +1016,14 @@ class _OrderCard extends StatelessWidget {
                       style: TextStyle(color: PackingTokens.text(context)),
                     ),
                     Text(
-                      '${item.totalItems} item${item.totalItems == 1 ? '' : 's'}',
+                      context.strings.itemsCount(item.totalItems),
                       style: TextStyle(color: PackingTokens.mutedText(context)),
                     ),
                     if (lock != null)
                       Padding(
                         padding: const EdgeInsets.only(top: 4),
                         child: Text(
-                          'Being packed by ${lock.packerName}',
+                          context.strings.beingPackedBy(lock.packerName),
                           style: const TextStyle(color: PackingTokens.warning),
                         ),
                       ),
@@ -992,4 +1122,80 @@ Color _colorFromHex(String hex) {
   if (value == null) return Colors.grey;
   if (cleaned.length == 6) return Color(0xFF000000 | value);
   return Color(value);
+}
+
+/// Arrow-key queue navigation (desktop, Build 11): Up/Down moves the
+/// highlight, Enter opens it (or toggles selection in select mode).
+///
+/// Guards mirror the wedge listener so the three keyboard consumers
+/// never fight:
+/// * a text field with focus (search) owns its keys — arrows move the
+///   cursor, Enter submits the search;
+/// * Ctrl/Cmd/Alt combos pass through (Ctrl+1..9 section jumps);
+/// * a pushed route/dialog on top disables nav;
+/// * the wedge scanner registers its handler first (this widget sits
+///   inside [WedgeScanListener]), so a scan burst's Enter commits the
+///   scan and never also opens the highlighted order.
+class _QueueKeyNav extends StatefulWidget {
+  const _QueueKeyNav({
+    required this.enabled,
+    required this.onMove,
+    required this.onOpen,
+    required this.child,
+  });
+
+  final bool enabled;
+  final void Function(int delta) onMove;
+  final bool Function() onOpen;
+  final Widget child;
+
+  @override
+  State<_QueueKeyNav> createState() => _QueueKeyNavState();
+}
+
+class _QueueKeyNavState extends State<_QueueKeyNav> {
+  @override
+  void initState() {
+    super.initState();
+    HardwareKeyboard.instance.addHandler(_handleKey);
+  }
+
+  @override
+  void dispose() {
+    HardwareKeyboard.instance.removeHandler(_handleKey);
+    super.dispose();
+  }
+
+  bool _handleKey(KeyEvent event) {
+    if (!widget.enabled || event is KeyUpEvent) return false;
+    final modal = ModalRoute.of(context);
+    if (modal != null && !modal.isCurrent) return false;
+    final focus = FocusManager.instance.primaryFocus;
+    if (focus?.context?.findAncestorStateOfType<EditableTextState>() !=
+        null) {
+      return false;
+    }
+    if (HardwareKeyboard.instance.isControlPressed ||
+        HardwareKeyboard.instance.isAltPressed ||
+        HardwareKeyboard.instance.isMetaPressed) {
+      return false;
+    }
+    switch (event.logicalKey) {
+      case LogicalKeyboardKey.arrowDown:
+        widget.onMove(1);
+        return true;
+      case LogicalKeyboardKey.arrowUp:
+        widget.onMove(-1);
+        return true;
+      case LogicalKeyboardKey.enter:
+      case LogicalKeyboardKey.numpadEnter:
+        if (event is KeyRepeatEvent) return false;
+        return widget.onOpen();
+      default:
+        return false;
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) => widget.child;
 }

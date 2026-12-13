@@ -1,5 +1,6 @@
 import 'package:material_ui/material_ui.dart';
 
+import '../../core/l10n/app_strings.dart';
 import 'app_button.dart';
 
 /// Centered error state: message + retry button.
@@ -28,7 +29,7 @@ class ErrorView extends StatelessWidget {
               textAlign: TextAlign.center,
             ),
             const SizedBox(height: 16),
-            AppButton(label: 'Retry', onPressed: onRetry),
+            AppButton(label: context.strings.retry, onPressed: onRetry),
           ],
         ),
         ),

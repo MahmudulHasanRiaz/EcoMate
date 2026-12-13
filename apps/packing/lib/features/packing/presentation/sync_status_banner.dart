@@ -3,12 +3,13 @@
 /// Shows only when there is something to say: queued mutations
 /// pending sync, terminal conflicts needing a human decision,
 /// exhausted retries, a 401-paused sync, or data served from cache.
-/// Compact, 4px radius, theme-aware; English only (the packing UI
-/// language — never mixed).
+/// Compact, 4px radius, theme-aware; fully in the active UI
+/// language (EN or BN — never mixed).
 library;
 
 import 'package:material_ui/material_ui.dart';
 
+import '../../../core/l10n/app_strings.dart';
 import '../../../core/storage/app_database.dart' show OutboxEntry;
 import '../data/packing_sync.dart';
 import 'packing_tokens.dart';
@@ -24,14 +25,13 @@ class StaleDataBanner extends StatelessWidget {
   Widget build(BuildContext context) {
     final at = cachedAt;
     final time = at == null
-        ? ''
-        : ' from ${at.hour.toString().padLeft(2, '0')}:'
+        ? null
+        : '${at.hour.toString().padLeft(2, '0')}:'
               '${at.minute.toString().padLeft(2, '0')}';
     return _BannerShell(
       icon: Icons.cloud_off_outlined,
       color: PackingTokens.warning,
-      text: 'Offline — showing cached data$time. '
-          'It may not be up to date.',
+      text: context.strings.staleCachedData(time),
     );
   }
 }
@@ -54,18 +54,15 @@ class SyncStatusBanner extends StatelessWidget {
         if (!status.needsAttention && !status.authPaused) {
           return const SizedBox.shrink();
         }
+        final strings = context.strings;
         final parts = <String>[
-          if (status.authPaused)
-            'Session expired — sign in again to sync queued work.',
+          if (status.authPaused) strings.sessionExpiredSync,
           if (status.pendingCount > 0)
-            '${status.pendingCount} change'
-                '${status.pendingCount == 1 ? '' : 's'} pending sync.',
+            strings.changesPendingSync(status.pendingCount),
           if (status.exhaustedCount > 0)
-            '${status.exhaustedCount} change'
-                '${status.exhaustedCount == 1 ? '' : 's'} could not sync.',
+            strings.changesCouldNotSync(status.exhaustedCount),
           if (status.conflicts.isNotEmpty)
-            '${status.conflicts.length} conflict'
-                '${status.conflicts.length == 1 ? '' : 's'} need review.',
+            strings.conflictsNeedReview(status.conflicts.length),
         ];
         return _BannerShell(
           icon: status.conflicts.isNotEmpty
@@ -79,13 +76,17 @@ class SyncStatusBanner extends StatelessWidget {
             if (status.conflicts.isNotEmpty)
               TextButton(
                 onPressed: () => showSyncConflicts(context, sync),
-                child: const Text('Review'),
+                child: Text(context.strings.review),
               ),
             TextButton(
               onPressed: status.isSyncing
                   ? null
                   : () => sync.retryExhausted(),
-              child: Text(status.isSyncing ? 'Syncing…' : 'Sync now'),
+              child: Text(
+                status.isSyncing
+                    ? context.strings.syncing
+                    : context.strings.syncNow,
+              ),
             ),
           ],
         );
@@ -177,14 +178,14 @@ Future<void> showSyncConflicts(
   return showDialog<void>(
     context: context,
     builder: (dialogContext) => AlertDialog(
-      title: const Text('Sync conflicts'),
+      title: Text(context.strings.syncConflicts),
       content: StreamBuilder<PackingSyncStatus>(
         stream: service.statusStream,
         initialData: service.status,
         builder: (context, snapshot) {
           final conflicts = snapshot.data?.conflicts ?? const <OutboxEntry>[];
           if (conflicts.isEmpty) {
-            return const Text('No conflicts left.');
+            return Text(context.strings.noConflictsLeft);
           }
           return SizedBox(
             width: 420,
@@ -202,7 +203,10 @@ Future<void> showSyncConflicts(
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
                     Text(
-                      '${_kindLabel(entry.kind)} — order ${entry.orderId}',
+                      context.strings.conflictEntryTitle(
+                        context.strings.mutationKindLabel(entry.kind),
+                        entry.orderId,
+                      ),
                       style: const TextStyle(fontWeight: FontWeight.w600),
                     ),
                     const SizedBox(height: 2),
@@ -218,11 +222,11 @@ Future<void> showSyncConflicts(
                       children: [
                         TextButton(
                           onPressed: () => service.discardConflict(entry),
-                          child: const Text('Discard'),
+                          child: Text(context.strings.discard),
                         ),
                         TextButton(
                           onPressed: () => service.retryConflict(entry),
-                          child: const Text('Retry'),
+                          child: Text(context.strings.retry),
                         ),
                       ],
                     ),
@@ -237,16 +241,9 @@ Future<void> showSyncConflicts(
       actions: [
         TextButton(
           onPressed: () => Navigator.of(dialogContext).pop(),
-          child: const Text('Close'),
+          child: Text(context.strings.close),
         ),
       ],
     ),
   );
 }
-
-String _kindLabel(String kind) => switch (kind) {
-  PackingMutationKind.pack => 'Pack',
-  PackingMutationKind.hold => 'Hold',
-  PackingMutationKind.scan => 'Scan',
-  _ => kind,
-};

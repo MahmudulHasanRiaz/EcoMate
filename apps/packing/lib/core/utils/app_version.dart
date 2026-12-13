@@ -21,11 +21,14 @@
 /// Build 10 = desktop polish: pane leave-veto + resize-safe order
 /// pane, single wedge listener in master-detail, compact desktop
 /// scan area, max-width content, theme radius completion.
+/// Build 11 = Home/My Hold open in the desktop pane, customer address
+/// in the order pane, arrow-key queue nav, window frame restore,
+/// close-with-pending-sync warning, full EN/BN dual language.
 class AppVersion {
   const AppVersion._();
 
-  static const String version = '1.0.4';
-  static const int buildNumber = 10;
+  static const String version = '1.0.5';
+  static const int buildNumber = 11;
 
   /// `EcoMate v1.0.3 (Build 9)` — shown muted under the auth card.
   static const String label = 'EcoMate v$version (Build $buildNumber)';

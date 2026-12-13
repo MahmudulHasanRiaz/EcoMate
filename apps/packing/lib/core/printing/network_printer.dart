@@ -10,6 +10,7 @@
 import 'dart:async';
 import 'dart:typed_data';
 
+import '../l10n/locale_controller.dart';
 import '../utils/logger.dart';
 import 'network_socket_stub.dart'
     if (dart.library.io) 'network_socket_io.dart';
@@ -38,9 +39,7 @@ class NetworkPrinterTransport extends PrinterTransport {
   @override
   Future<void> connect(DiscoveredPrinter printer) async {
     if (printer.type != PrinterType.network) {
-      throw const PrinterException(
-        'Network transport cannot connect to a non-network printer.',
-      );
+      throw PrinterException(LocaleController.instance.strings.networkTransportMismatch);
     }
     final (host, port) = parseAddress(printer.address ?? printer.id);
     await disconnect();
@@ -53,7 +52,7 @@ class NetworkPrinterTransport extends PrinterTransport {
       rethrow;
     } on Exception catch (e) {
       throw PrinterException(
-        'Could not connect to $host:$port: $e',
+        LocaleController.instance.strings.couldNotConnectAddress('$host:$port', '$e'),
         retryable: true,
       );
     }
@@ -65,22 +64,16 @@ class NetworkPrinterTransport extends PrinterTransport {
     final trimmed = address.trim();
     final parts = trimmed.split(':');
     if (parts.isEmpty || parts.first.isEmpty) {
-      throw const PrinterException(
-        'Printer address is empty. Enter an IP like 192.168.1.50.',
-      );
+      throw PrinterException(LocaleController.instance.strings.printerAddressEmpty);
     }
     final host = parts.first;
     var port = defaultPort;
     if (parts.length > 1) {
       port = int.tryParse(parts[1]) ??
-          (throw const PrinterException(
-            'Printer port must be a number, e.g. 192.168.1.50:9100.',
-          ));
+          (throw PrinterException(LocaleController.instance.strings.printerPortNotNumber));
     }
     if (parts.length > 2) {
-      throw const PrinterException(
-        'Printer address must be an IP like 192.168.1.50 or 192.168.1.50:9100.',
-      );
+      throw PrinterException(LocaleController.instance.strings.printerAddressInvalid);
     }
     return (host, port);
   }
@@ -89,9 +82,9 @@ class NetworkPrinterTransport extends PrinterTransport {
   Future<void> write(Uint8List bytes) async {
     if (!isConnected) {
       throw PrinterException(
-        'Network printer is not connected'
-        '${_host == null ? '' : ' ($_host:$_port)'}. '
-        'Reconnect and try again.',
+        LocaleController.instance.strings.networkPrinterNotConnected(
+          _host == null ? null : '$_host:$_port',
+        ),
         retryable: true,
       );
     }
@@ -100,7 +93,7 @@ class NetworkPrinterTransport extends PrinterTransport {
     } on PrinterException {
       rethrow;
     } on Exception catch (e) {
-      throw PrinterException('Network write failed: $e', retryable: true);
+      throw PrinterException(LocaleController.instance.strings.networkWriteFailed('$e'), retryable: true);
     }
   }
 

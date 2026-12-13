@@ -7,6 +7,7 @@
 import 'dart:async';
 import 'dart:io';
 
+import '../l10n/locale_controller.dart';
 import 'sticker_printer.dart';
 
 /// Minimal socket wrapper the network transport programs against. The
@@ -31,21 +32,22 @@ class NetworkSocketWriter {
       );
     } on SocketException catch (e) {
       throw PrinterException(
-        'Could not reach $host:$port (${e.message}). '
-        'Check the printer is on and on the same network.',
+        LocaleController.instance.strings.couldNotReachPrinter('$host:$port', e.message),
         retryable: true,
       );
     } on Exception catch (e) {
-      throw PrinterException('Could not reach $host:$port: $e',
-          retryable: true);
+      throw PrinterException(
+        LocaleController.instance.strings.couldNotConnectAddress('$host:$port', '$e'),
+        retryable: true,
+      );
     }
   }
 
   Future<void> send(List<int> bytes) async {
     final socket = _socket;
     if (socket == null) {
-      throw const PrinterException(
-        'Network printer is not connected.',
+      throw PrinterException(
+        LocaleController.instance.strings.networkPrinterNotConnected(null),
         retryable: true,
       );
     }
@@ -54,14 +56,13 @@ class NetworkSocketWriter {
       await socket.flush().timeout(const Duration(seconds: 10));
     } on TimeoutException {
       await close();
-      throw const PrinterException(
-        'Network printer did not accept the print in time. '
-        'Check it is on and reconnect.',
+      throw PrinterException(
+        LocaleController.instance.strings.networkPrinterTimeout,
         retryable: true,
       );
     } on SocketException catch (e) {
       await close();
-      throw PrinterException('Network write failed: ${e.message}',
+      throw PrinterException(LocaleController.instance.strings.networkWriteFailed(e.message),
           retryable: true);
     }
   }

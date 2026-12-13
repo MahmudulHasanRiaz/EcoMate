@@ -628,7 +628,8 @@ spike against the real printer(s) — it cannot be proven in CI.
 
 The app tries to make **any** printer type work (BLE, Classic on Android,
 Wi-Fi/network, USB where the platform allows) with retry + reprint. The
-help page (`help_page.dart`) states plainly, in Bangla + English:
+help page (`help_page.dart`) states plainly, fully in the active UI
+language (English or Bangla — never mixed):
 - **iOS cannot reach generic Bluetooth Classic (SPP) printers at all —
   Apple platform limit, no app can work around it.** iOS needs a BLE or
   MFi-certified printer.
@@ -636,6 +637,38 @@ help page (`help_page.dart`) states plainly, in Bangla + English:
 - If a printer will not connect, the help page lists the supported types
   and the retry/reprint path. No silent failure: a failed print always
   surfaces with a reprint action.
+
+### 5.7 Build 11 — desktop pane everywhere, EN/BN, window lifecycle
+
+- **Pane from every section:** on wide windows (≥900px) Home/My Hold
+  open orders into the same master-detail pane as Queue (section left,
+  order right, leave-veto + lock semantics unchanged); narrow keeps
+  the full-screen push. Customer address (name/phone/address incl.
+  thana/district when the payload carries them; no prices/payment)
+  shows compactly in the order pane.
+- **Arrow-key queue nav (desktop):** Up/Down highlight, Enter opens.
+  The handler registers after the wedge scanner's, so a scan burst's
+  Enter commits the scan first; search-field focus and Ctrl/Cmd/Alt
+  combos (Ctrl+1..9) pass through untouched.
+- **Window frame restore, no new dependency:** macOS uses AppKit
+  frame autosave (`EcoMateMainWindow`) + visible-screen clamp;
+  Windows persists frame/maximized/DPI in
+  `HKCU\Software\EcoMate\WindowFrame`, restored clamped to the
+  monitor work area and the 800x560 minimum (which stays enforced).
+- **Close-with-pending-sync warning (Windows/macOS):** native close
+  (WM_CLOSE / windowShouldClose / Cmd+Q) asks Dart over the
+  `ecomate/window` channel; pending/conflict rows show a confirm
+  dialog (data safe on device, syncs next launch). A second close
+  attempt while the dialog is up force-closes. Mobile unaffected.
+- **EN/BN dual language:** type-safe `AppStrings` + `EnStrings` +
+  `BnStrings` (`core/l10n/`); compiler enforces completeness. Device
+  locale `bn*` defaults to Bangla, else English; manual switch (More
+  + login) persists in secure storage and applies instantly. Bangla
+  is colloquial আপনি-form with transliterated terms; counts/times use
+  Bangla digits, identifiers (order ID/SKU/phone/IP) stay Latin. No
+  bundled font — the system font's Bengali fallback renders Bangla.
+  Printed stickers stay English (thermal printer charset); server
+  text (status names, server errors) passes through verbatim.
 
 ### 5.6 Startup — one MaterialApp, visible failures (2026-11-30 fix)
 

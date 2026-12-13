@@ -6,6 +6,7 @@ import '../core/api/module_access_api.dart';
 import '../core/api/tenant_api.dart';
 import '../core/auth/auth_repository.dart';
 import '../core/auth/social_auth_service.dart';
+import '../core/l10n/locale_controller.dart';
 import '../features/auth/presentation/login_page.dart';
 import '../features/auth/presentation/org_picker_page.dart';
 import '../features/auth/presentation/otp_page.dart';
@@ -110,10 +111,13 @@ class AppRouter {
   }
 
   static String _titleForPackingSubroute(String path) {
-    if (path == '/packing/help') return 'Help';
-    if (path == '/packing/printers') return 'Printers';
-    if (path.startsWith('/packing/order/')) return 'Order';
-    return 'Packing';
+    final strings = LocaleController.instance.strings;
+    if (path == '/packing/help') return strings.help;
+    if (path == '/packing/printers') return strings.printerSettings;
+    if (path.startsWith('/packing/order/')) {
+      return strings.moduleTitle('orders', 'Orders');
+    }
+    return strings.packing;
   }
 
   Route<dynamic> _guarded(Widget child, RouteSettings settings) {
@@ -253,7 +257,7 @@ class _ModuleAccessGateState extends State<_ModuleAccessGate> {
         if (snapshot.hasError || !snapshot.hasData) {
           return NoAccessPage(
             appName: widget.flavor.displayName,
-            message: 'Could not verify your access. Please try again.',
+            message: LocaleController.instance.strings.couldNotVerifyAccess,
             onRetry: _retry,
             authRepository: widget.authRepository,
           );

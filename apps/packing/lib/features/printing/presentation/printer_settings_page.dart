@@ -15,6 +15,7 @@ import 'package:flutter/foundation.dart' show defaultTargetPlatform, kIsWeb;
 import 'package:flutter_bloc/flutter_bloc.dart';
 import 'package:material_ui/material_ui.dart';
 
+import '../../../core/l10n/app_strings.dart';
 import '../../../core/printing/printer_service.dart';
 import '../../../core/printing/printer_settings.dart';
 import '../../../shared/widgets/brand_mark.dart';
@@ -64,7 +65,7 @@ class _PrinterSettingsViewState extends State<_PrinterSettingsView> {
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
     return Scaffold(
-      appBar: AppBar(title: const Text('Printer settings')),
+      appBar: AppBar(title: Text(context.strings.printerSettings)),
       body: BlocBuilder<PrinterSettingsCubit, PrinterSettingsState>(
         builder: (context, state) {
           return ListView(
@@ -82,11 +83,11 @@ class _PrinterSettingsViewState extends State<_PrinterSettingsView> {
               SavedPrinterCard(state: state),
               const SizedBox(height: PrinterSizes.sectionGap),
               if (_bleScanSupported) ...[
-              const SectionTitle('Discovered printers'),
+              SectionTitle(context.strings.discoveredPrinters),
               const SizedBox(height: 8),
               if (state.discovered.isEmpty && !state.isScanning)
                 Text(
-                  'No printers found yet. Tap "Scan for printers".',
+                  context.strings.noPrintersFoundYet,
                   style: theme.textTheme.bodyMedium,
                 ),
               for (final printer in state.discovered)
@@ -114,21 +115,19 @@ class _PrinterSettingsViewState extends State<_PrinterSettingsView> {
                   ),
                   child: state.isScanning
                       ? const EcoMateLoader(size: 18, white: true)
-                      : const Text('Scan for printers'),
+                      : Text(context.strings.scanForPrinters),
                 ),
               ),
               ] else ...[
-                const SectionTitle('Bluetooth printers'),
+                SectionTitle(context.strings.bluetoothPrinters),
                 const SizedBox(height: 8),
                 Text(
-                  'Bluetooth printer discovery is not available on '
-                  'Windows in this app. Use a network (Wi-Fi/Ethernet) '
-                  'printer below.',
+                  context.strings.windowsBluetoothUnavailable,
                   style: theme.textTheme.bodyMedium,
                 ),
               ],
               const SizedBox(height: PrinterSizes.sectionGap),
-              const SectionTitle('Network printer (Wi-Fi)'),
+              SectionTitle(context.strings.networkPrinterWifi),
               const SizedBox(height: 8),
               SizedBox(
                 height: PrinterSizes.fieldHeight,
@@ -162,7 +161,7 @@ class _PrinterSettingsViewState extends State<_PrinterSettingsView> {
                           BorderRadius.circular(PrinterSizes.radius),
                     ),
                   ),
-                  child: const Text('Add & connect'),
+                  child: Text(context.strings.addAndConnect),
                 ),
               ),
               const SizedBox(height: PrinterSizes.sectionGap),
@@ -183,7 +182,7 @@ class _PrinterSettingsViewState extends State<_PrinterSettingsView> {
                   ),
                   child: state.isBusy
                       ? const EcoMateLoader(size: 18, white: true)
-                      : const Text('Print test page'),
+                      : Text(context.strings.printTestPage),
                 ),
               ),
               if (_showIosClassicNote) ...[

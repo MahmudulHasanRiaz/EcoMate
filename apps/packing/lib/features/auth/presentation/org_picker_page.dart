@@ -3,6 +3,7 @@ import 'package:material_ui/material_ui.dart';
 import '../../../core/api/api_exceptions.dart';
 import '../../../core/api/tenant_api.dart';
 import '../../../core/auth/auth_repository.dart';
+import '../../../core/l10n/app_strings.dart';
 import '../../../shared/widgets/brand_mark.dart';
 import '../../../shared/widgets/desktop_content.dart';
 import '../../../shared/widgets/empty_state.dart';
@@ -55,7 +56,7 @@ class _OrgPickerPageState extends State<OrgPickerPage> {
     } on ApiException catch (e) {
       if (!mounted) return;
       ScaffoldMessenger.of(context)
-          .showSnackBar(SnackBar(content: Text(e.message)));
+          .showSnackBar(SnackBar(content: Text(e.localizedMessage)));
     } finally {
       if (mounted) setState(() => _activatingId = null);
     }
@@ -63,9 +64,12 @@ class _OrgPickerPageState extends State<OrgPickerPage> {
 
   @override
   Widget build(BuildContext context) {
+    final strings = context.strings;
     return Scaffold(
       appBar: AppBar(
-        title: Text(widget.isSwitching ? 'Switch store' : 'Choose your store'),
+        title: Text(
+          widget.isSwitching ? strings.switchStore : strings.chooseYourStore,
+        ),
         automaticallyImplyLeading: widget.isSwitching,
       ),
       body: SafeArea(
@@ -81,16 +85,14 @@ class _OrgPickerPageState extends State<OrgPickerPage> {
               final error = snapshot.error;
               return ErrorView(
                 message: error is ApiException
-                    ? error.message
-                    : 'Could not load your stores.',
+                    ? error.localizedMessage
+                    : strings.couldNotLoadStores,
                 onRetry: _reload,
               );
             }
             final orgs = snapshot.data ?? const <OrgItem>[];
             if (orgs.isEmpty) {
-              return const EmptyState(
-                message: 'No store is assigned to this account yet.',
-              );
+              return EmptyState(message: strings.noStoreAssigned);
             }
             return ListView.separated(
               padding: EdgeInsets.fromLTRB(

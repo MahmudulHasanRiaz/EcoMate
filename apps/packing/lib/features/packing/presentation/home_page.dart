@@ -12,6 +12,7 @@ import 'package:flutter_bloc/flutter_bloc.dart';
 import 'package:material_ui/material_ui.dart';
 
 import '../../../app/module_registry.dart';
+import '../../../core/l10n/app_strings.dart';
 import '../../../core/printing/printer_service.dart';
 import '../../../core/printing/printer_settings.dart';
 import '../../../core/printing/sticker_printer.dart';
@@ -38,6 +39,10 @@ class HomePage extends StatefulWidget {
     this.onSelectModule,
     this.modules = const <AppModuleDescriptor>[],
     this.enableCamera = true,
+    this.openInPane = false,
+    this.onOrderOpened,
+    this.onBeforeOpen,
+    this.activeOrderId,
   });
 
   final PackingRepository repository;
@@ -61,6 +66,17 @@ class HomePage extends StatefulWidget {
 
   /// False in widget tests — scanner/order pages render manual input.
   final bool enableCamera;
+
+  /// Desktop master-detail: report the opened order to the shell
+  /// pane instead of pushing a full-screen route (Build 11).
+  final bool openInPane;
+  final void Function(QueueItem order)? onOrderOpened;
+
+  /// Shell leave-veto before opening another order in the pane.
+  final Future<bool> Function()? onBeforeOpen;
+
+  /// Order currently open in the pane.
+  final String? activeOrderId;
 
   @override
   State<HomePage> createState() => _HomePageState();
@@ -89,8 +105,17 @@ class _HomePageState extends State<HomePage> {
   }
 
   Future<void> _openOrder(QueueItem item) async {
+    if (item.id != widget.activeOrderId &&
+        widget.onBeforeOpen != null &&
+        !await widget.onBeforeOpen!()) {
+      return;
+    }
     final opened = await _cubit.openOrder(item.id);
     if (opened == null || !mounted) return;
+    if (widget.openInPane) {
+      widget.onOrderOpened?.call(opened);
+      return;
+    }
     await Navigator.of(context).push(
       MaterialPageRoute<void>(
         builder: (_) => OrderPage(
@@ -138,13 +163,16 @@ class _HomePageState extends State<HomePage> {
             final printerName = service?.currentPrinter?.name;
             final connected = service?.isConnected ?? false;
             final modules = widget.modules;
-            return RefreshIndicator(
+            return LayoutBuilder(
+              builder: (context, constraints) => RefreshIndicator(
               onRefresh: () => _cubit.refresh(),
               child: ListView(
                 padding: EdgeInsets.fromLTRB(
-                  PackingTokens.padding + desktopGutter(context),
+                  PackingTokens.padding +
+                      desktopGutterForWidth(constraints.maxWidth),
                   PackingTokens.padding,
-                  PackingTokens.padding + desktopGutter(context),
+                  PackingTokens.padding +
+                      desktopGutterForWidth(constraints.maxWidth),
                   PackingTokens.padding,
                 ),
                 children: [
@@ -160,7 +188,7 @@ class _HomePageState extends State<HomePage> {
                     width: double.infinity,
                     child: ElevatedButton.icon(
                       icon: const Icon(Icons.qr_code_scanner, size: 20),
-                      label: const Text('Scan sticker'),
+                      label: Text(context.strings.scanSticker),
                       style: ElevatedButton.styleFrom(
                         backgroundColor: PackingTokens.primary(context),
                         foregroundColor: Colors.white,
@@ -192,8 +220,8 @@ class _HomePageState extends State<HomePage> {
                   ),
                   const SizedBox(height: PackingTokens.padding),
                   _SectionTitle(
-                    title: 'Queue (${state.total})',
-                    actionLabel: 'See all',
+                    title: context.strings.queueCountTitle(state.total),
+                    actionLabel: context.strings.seeAll,
                     onAction: widget.onGoToQueue,
                   ),
                   const SizedBox(height: PackingTokens.gap),
@@ -207,7 +235,7 @@ class _HomePageState extends State<HomePage> {
                     )
                   else if (state.orders.isEmpty)
                     Text(
-                      'Queue is empty.',
+                      context.strings.queueEmpty,
                       style: TextStyle(color: PackingTokens.mutedText(context)),
                     )
                   else
@@ -220,7 +248,7 @@ class _HomePageState extends State<HomePage> {
                           ),
                         ),
                   const SizedBox(height: PackingTokens.padding),
-                  const _SectionTitle(title: 'Modules'),
+                  _SectionTitle(title: context.strings.modules),
                   const SizedBox(height: PackingTokens.gap),
                   ...modules.map(
                     (module) => Padding(
@@ -235,6 +263,7 @@ class _HomePageState extends State<HomePage> {
                     ),
                   ),
                 ],
+              ),
               ),
             );
           },
@@ -264,9 +293,9 @@ class _StatsCard extends StatelessWidget {
         child: Row(
           mainAxisAlignment: MainAxisAlignment.spaceAround,
           children: [
-            _Stat(label: 'Packed', value: stats.packed),
-            _Stat(label: 'Held', value: stats.held),
-            _Stat(label: 'Queue', value: stats.pending),
+            _Stat(label: context.strings.packed, value: stats.packed),
+            _Stat(label: context.strings.held, value: stats.held),
+            _Stat(label: context.strings.queue, value: stats.pending),
           ],
         ),
       ),
@@ -286,7 +315,7 @@ class _Stat extends StatelessWidget {
       mainAxisSize: MainAxisSize.min,
       children: [
         Text(
-          '$value',
+          context.strings.num(value),
           style: TextStyle(
             fontWeight: FontWeight.bold,
             fontSize: 18,
@@ -324,16 +353,20 @@ class _PrinterStatusCard extends StatelessWidget {
               ? PackingTokens.success
               : PackingTokens.mutedText(context),
         ),
-        title: Text(connected ? 'Printer connected' : 'No printer connected'),
+        title: Text(
+          connected
+              ? context.strings.printerConnected
+              : context.strings.noPrinterConnected,
+        ),
         subtitle: Text(
           connected
-              ? (printerName ?? 'Connected printer')
-              : 'Connect a printer to print stickers.',
+              ? (printerName ?? context.strings.connectedPrinter)
+              : context.strings.connectPrinterHint,
           style: TextStyle(color: PackingTokens.mutedText(context)),
         ),
         trailing: onSettings == null
             ? null
-            : TextButton(onPressed: onSettings, child: const Text('Settings')),
+            : TextButton(onPressed: onSettings, child: Text(context.strings.settings)),
       ),
     );
   }
@@ -383,8 +416,10 @@ class _QueueSummaryRow extends StatelessWidget {
       child: ListTile(
         title: Text(item.displayId),
         subtitle: Text(
-          '${item.customerName} · ${item.totalItems} item'
-          '${item.totalItems == 1 ? '' : 's'}',
+          context.strings.customerItemsLine(
+            item.customerName,
+            item.totalItems,
+          ),
         ),
         trailing: const Icon(Icons.chevron_right, size: 20),
         onTap: onTap,
@@ -410,7 +445,7 @@ class _ModuleTile extends StatelessWidget {
       ),
       child: ListTile(
         leading: Icon(module.icon, color: PackingTokens.primary(context)),
-        title: Text(module.title),
+        title: Text(context.strings.moduleTitle(module.id, module.title)),
         trailing: const Icon(Icons.chevron_right, size: 20),
         onTap: live ? onTap : null,
       ),

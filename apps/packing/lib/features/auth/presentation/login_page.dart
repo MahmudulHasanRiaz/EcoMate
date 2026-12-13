@@ -6,10 +6,13 @@ import '../../../core/api/social_providers_api.dart';
 import '../../../core/api/tenant_api.dart';
 import '../../../core/auth/auth_repository.dart';
 import '../../../core/auth/social_auth_service.dart';
+import '../../../core/l10n/app_strings.dart';
+import '../../../core/l10n/locale_controller.dart';
 import '../../../core/theme/design_tokens.dart';
 import '../../../core/utils/app_version.dart';
 import '../../../shared/widgets/app_button.dart';
 import '../../../shared/widgets/app_text_field.dart';
+import '../../../shared/widgets/language_switch.dart';
 import 'auth_layout.dart';
 import 'post_login.dart';
 import 'social_sign_in.dart';
@@ -132,7 +135,7 @@ class _LoginPageState extends State<LoginPage> {
       // The user backed out of the browser — stay on the login page
       // with no error text.
     } on ApiException catch (e) {
-      setState(() => _error = e.message);
+      setState(() => _error = e.localizedMessage);
     } finally {
       if (mounted) setState(() => _socialBusy = null);
     }
@@ -152,7 +155,7 @@ class _LoginPageState extends State<LoginPage> {
 
   Future<void> _continueFromEmail() async {
     if (!_emailValid) {
-      setState(() => _error = 'Enter a valid email address.');
+      setState(() => _error = LocaleController.instance.strings.enterValidEmail);
       return;
     }
     setState(() => _error = null);
@@ -180,7 +183,7 @@ class _LoginPageState extends State<LoginPage> {
         context,
       ).pushNamed('/otp', arguments: {'email': _email, 'mode': 'sign-in'});
     } on ApiException catch (e) {
-      setState(() => _error = e.message);
+      setState(() => _error = e.localizedMessage);
     } finally {
       if (mounted) setState(() => _busy = false);
     }
@@ -188,7 +191,7 @@ class _LoginPageState extends State<LoginPage> {
 
   Future<void> _signInWithPassword() async {
     if (_passwordController.text.isEmpty) {
-      setState(() => _error = 'Enter your password.');
+      setState(() => _error = LocaleController.instance.strings.enterYourPassword);
       return;
     }
     setState(() {
@@ -200,7 +203,7 @@ class _LoginPageState extends State<LoginPage> {
       if (!mounted) return;
       await handlePostLogin(context, widget.authRepository, widget.tenantApi);
     } on ApiException catch (e) {
-      setState(() => _error = e.message);
+      setState(() => _error = e.localizedMessage);
     } finally {
       if (mounted) setState(() => _busy = false);
     }
@@ -208,7 +211,9 @@ class _LoginPageState extends State<LoginPage> {
 
   Future<void> _sendResetCode() async {
     if (_newPasswordController.text.length < 8) {
-      setState(() => _error = 'New password must be at least 8 characters.');
+      setState(
+        () => _error = LocaleController.instance.strings.newPasswordTooShort,
+      );
       return;
     }
     setState(() {
@@ -227,7 +232,7 @@ class _LoginPageState extends State<LoginPage> {
         },
       );
     } on ApiException catch (e) {
-      setState(() => _error = e.message);
+      setState(() => _error = e.localizedMessage);
     } finally {
       if (mounted) setState(() => _busy = false);
     }
@@ -249,6 +254,7 @@ class _LoginPageState extends State<LoginPage> {
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
+    final strings = context.strings;
     final methods = widget.loginMethods;
     return Scaffold(
       body: AuthScrollLayout(
@@ -269,7 +275,7 @@ class _LoginPageState extends State<LoginPage> {
                       if (_step == _LoginStep.email) ...[
                             AppTextField(
                               controller: _emailController,
-                              labelText: 'Email',
+                              labelText: strings.email,
                               keyboardType: TextInputType.emailAddress,
                               textInputAction: TextInputAction.done,
                               autofocus: true,
@@ -277,20 +283,20 @@ class _LoginPageState extends State<LoginPage> {
                             ),
                             const SizedBox(height: 12),
                             AppButton(
-                              label: 'Continue',
+                              label: strings.continueLabel,
                               loading: _busy,
                               onPressed: _continueFromEmail,
                             ),
                           ] else if (_step == _LoginStep.password) ...[
                             AppTextField(
                               controller: _emailController,
-                              labelText: 'Email',
+                              labelText: strings.email,
                               enabled: false,
                             ),
                             const SizedBox(height: 12),
                             AppTextField(
                               controller: _passwordController,
-                              labelText: 'Password',
+                              labelText: strings.password,
                               obscureText: true,
                               textInputAction: TextInputAction.done,
                               autofocus: true,
@@ -298,7 +304,7 @@ class _LoginPageState extends State<LoginPage> {
                             ),
                             const SizedBox(height: 12),
                             AppButton(
-                              label: 'Sign in',
+                              label: strings.signIn,
                               loading: _busy,
                               onPressed: _signInWithPassword,
                             ),
@@ -310,13 +316,13 @@ class _LoginPageState extends State<LoginPage> {
                                 if (methods.emailOtp)
                                   TextButton(
                                     onPressed: _busy ? null : _sendCode,
-                                    child: const Text('Use email code instead'),
+                                    child: Text(strings.useEmailCodeInstead),
                                   ),
                                 TextButton(
                                   onPressed: _busy
                                       ? null
                                       : () => setState(() => _step = _LoginStep.forgot),
-                                  child: const Text('Forgot password?'),
+                                  child: Text(strings.forgotPassword),
                                 ),
                               ],
                             ),
@@ -324,19 +330,19 @@ class _LoginPageState extends State<LoginPage> {
                               alignment: Alignment.center,
                               child: TextButton(
                                 onPressed: _busy ? null : _changeEmail,
-                                child: const Text('Change email'),
+                                child: Text(strings.changeEmail),
                               ),
                             ),
                           ] else ...[
                             AppTextField(
                               controller: _emailController,
-                              labelText: 'Email',
+                              labelText: strings.email,
                               enabled: false,
                             ),
                             const SizedBox(height: 12),
                             AppTextField(
                               controller: _newPasswordController,
-                              labelText: 'New password',
+                              labelText: strings.newPassword,
                               obscureText: true,
                               textInputAction: TextInputAction.done,
                               autofocus: true,
@@ -344,7 +350,7 @@ class _LoginPageState extends State<LoginPage> {
                             ),
                             const SizedBox(height: 12),
                             AppButton(
-                              label: 'Send code',
+                              label: strings.sendCode,
                               loading: _busy,
                               onPressed: _sendResetCode,
                             ),
@@ -357,11 +363,11 @@ class _LoginPageState extends State<LoginPage> {
                                   onPressed: _busy
                                       ? null
                                       : () => setState(() => _step = _LoginStep.password),
-                                  child: const Text('Back to sign in'),
+                                  child: Text(strings.backToSignIn),
                                 ),
                                 TextButton(
                                   onPressed: _busy ? null : _changeEmail,
-                                  child: const Text('Change email'),
+                                  child: Text(strings.changeEmail),
                                 ),
                               ],
                             ),
@@ -390,7 +396,7 @@ class _LoginPageState extends State<LoginPage> {
                 ),
                 const SizedBox(height: 16),
                 Text(
-                  'By continuing you agree to our Terms of Service and Privacy Policy.',
+                  strings.termsNotice,
                   style: theme.textTheme.bodySmall,
                   textAlign: TextAlign.center,
                 ),
@@ -402,6 +408,8 @@ class _LoginPageState extends State<LoginPage> {
                   ),
                   textAlign: TextAlign.center,
                 ),
+                const SizedBox(height: 12),
+                const Center(child: LanguageSwitch()),
               ],
             ),
           ),
@@ -454,7 +462,7 @@ class _OrDivider extends StatelessWidget {
         Padding(
           padding: const EdgeInsets.symmetric(horizontal: 12),
           child: Text(
-            'or',
+            context.strings.orDivider,
             style: theme.textTheme.bodySmall,
           ),
         ),

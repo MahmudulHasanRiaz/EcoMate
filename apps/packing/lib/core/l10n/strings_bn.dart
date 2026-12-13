@@ -1,0 +1,665 @@
+/// Bangla strings — colloquial, আপনি form, common English terms
+/// transliterated into Bangla script (স্ক্যান, প্রিন্ট, হোল্ড, অর্ডার,
+/// কিউ). Counts/times use Bangla digits via [num]/[digits];
+/// identifiers (order ID, SKU, phone, IP) stay Latin.
+library;
+
+import 'app_strings.dart';
+
+class BnStrings extends AppStrings {
+  const BnStrings();
+
+  @override
+  AppLanguage get language => AppLanguage.bn;
+
+  @override
+  String get cancel => 'বাতিল';
+  @override
+  String get close => 'বন্ধ করুন';
+  @override
+  String get retry => 'আবার চেষ্টা করুন';
+  @override
+  String get refresh => 'রিফ্রেশ';
+  @override
+  String get stay => 'থাকুন';
+  @override
+  String get leave => 'চলে যান';
+  @override
+  String get dismiss => 'বন্ধ করুন';
+  @override
+  String get settings => 'সেটিংস';
+  @override
+  String get help => 'সাহায্য';
+  @override
+  String get loading => 'লোড হচ্ছে';
+  @override
+  String get orDivider => 'অথবা';
+  @override
+  String get unknownError => 'অজানা সমস্যা';
+
+  @override
+  String moduleTitle(String moduleId, String fallback) => switch (moduleId) {
+    'packing' => 'প্যাকিং',
+    'orders' => 'অর্ডার',
+    'pos' => 'পিওএস',
+    _ => fallback,
+  };
+
+  @override
+  String sectionTitle(String sectionId, String fallback) =>
+      switch (sectionId) {
+        'home' => 'হোম',
+        'queue' => 'কিউ',
+        'my-hold' => 'আমার হোল্ড',
+        'done' => 'সম্পন্ন',
+        'more' => 'আরও',
+        _ => fallback,
+      };
+
+  @override
+  String get comingSoon => 'শীঘ্রই আসছে।';
+  @override
+  String get placeholderScreen => 'এই স্ক্রিনটি প্যাকিং ফিচারের সাথে আসবে।';
+  @override
+  String get noAccess => 'অ্যাক্সেস নেই';
+  @override
+  String get noAccessMessage =>
+      'এই স্টোরের জন্য আপনার অ্যাকাউন্ট এই অ্যাপ ব্যবহার করতে পারবে না। '
+      'স্টোর মালিকের কাছে অ্যাক্সেস চান, অথবা স্টোর বদলান।';
+  @override
+  String get couldNotVerifyAccess =>
+      'আপনার অ্যাক্সেস যাচাই করা যায়নি। আবার চেষ্টা করুন।';
+  @override
+  String get switchStore => 'স্টোর বদলান';
+  @override
+  String get signOut => 'সাইন আউট';
+  @override
+  String get signOutTitle => 'সাইন আউট করবেন?';
+  @override
+  String get signOutMessage =>
+      'অর্ডার প্যাক করতে আবার সাইন ইন করতে হবে।';
+  @override
+  String get pickOrderFromQueue => 'কিউ থেকে একটি অর্ডার বেছে নিন';
+  @override
+  String get pickOrderFromQueueHint =>
+      'অর্ডারটি এখানে খুলবে — লিস্ট যেমন আছে তেমনই থাকবে।';
+  @override
+  String leaveWithoutPackingTitle() => 'প্যাক না করে চলে যাবেন?';
+  @override
+  String leaveWithoutPackingBody(int verified, int total) =>
+      'আপনি ${num(total)}টির মধ্যে ${num(verified)}টি আইটেম যাচাই করেছেন। '
+      'চলে গেলে লক ছেড়ে দেওয়া হবে এবং এই অগ্রগতি মুছে যাবে।';
+
+  @override
+  String get email => 'ইমেইল';
+  @override
+  String get password => 'পাসওয়ার্ড';
+  @override
+  String get newPassword => 'নতুন পাসওয়ার্ড';
+  @override
+  String get continueLabel => 'এগিয়ে যান';
+  @override
+  String get signIn => 'সাইন ইন';
+  @override
+  String get useEmailCodeInstead => 'এর বদলে ইমেইল কোড ব্যবহার করুন';
+  @override
+  String get forgotPassword => 'পাসওয়ার্ড ভুলে গেছেন?';
+  @override
+  String get changeEmail => 'ইমেইল বদলান';
+  @override
+  String get sendCode => 'কোড পাঠান';
+  @override
+  String get backToSignIn => 'সাইন ইনে ফিরুন';
+  @override
+  String get termsNotice =>
+      'এগিয়ে গেলে আপনি আমাদের সার্ভিসের শর্ত ও প্রাইভেসি পলিসিতে রাজি হচ্ছেন।';
+  @override
+  String get enterValidEmail => 'সঠিক ইমেইল ঠিকানা দিন।';
+  @override
+  String get enterYourPassword => 'আপনার পাসওয়ার্ড দিন।';
+  @override
+  String get newPasswordTooShort =>
+      'নতুন পাসওয়ার্ড কমপক্ষে ${num(8)} অক্ষরের হতে হবে।';
+  @override
+  String continueWith(String provider) => '$provider দিয়ে এগিয়ে যান';
+  @override
+  String get enterCode => 'কোড দিন';
+  @override
+  String get resetPassword => 'পাসওয়ার্ড রিসেট';
+  @override
+  String codeSentTo(String email) =>
+      'আমরা $email-এ ${num(6)} সংখ্যার একটি কোড পাঠিয়েছি।';
+  @override
+  String get code => 'কোড';
+  @override
+  String get verify => 'যাচাই করুন';
+  @override
+  String resendCodeIn(int seconds) =>
+      '${num(seconds)} সেকেন্ড পর আবার কোড পাঠান';
+  @override
+  String get resendCode => 'আবার কোড পাঠান';
+  @override
+  String get enterSixDigitCode => '${num(6)} সংখ্যার কোডটি দিন।';
+  @override
+  String get passwordChanged =>
+      'পাসওয়ার্ড বদলানো হয়েছে। নতুন পাসওয়ার্ড দিয়ে সাইন ইন করুন।';
+  @override
+  String get newCodeSent => 'নতুন কোড পাঠানো হয়েছে।';
+  @override
+  String get chooseYourStore => 'আপনার স্টোর বেছে নিন';
+  @override
+  String get couldNotLoadStores => 'আপনার স্টোরগুলো লোড করা যায়নি।';
+  @override
+  String get noStoreAssigned =>
+      'এই অ্যাকাউন্টে এখনো কোনো স্টোর দেওয়া হয়নি।';
+  @override
+  String get couldNotLoadSession =>
+      'আপনার সেশন লোড করা যায়নি। আবার সাইন ইন করুন।';
+  @override
+  String get socialSignInFailed =>
+      'সোশ্যাল সাইন ইন হয়নি। আবার চেষ্টা করুন।';
+  @override
+  String get twoFactorRequired =>
+      'এই অ্যাকাউন্টের জন্য টু-ফ্যাক্টর অথেনটিকেশন লাগবে।';
+
+  @override
+  String get sessionExpired => 'সেশন শেষ হয়ে গেছে। আবার সাইন ইন করুন।';
+  @override
+  String get noAccessError => 'আপনার অ্যাক্সেস নেই।';
+  @override
+  String get conflictError => 'কনফ্লিক্ট হয়েছে।';
+  @override
+  String get invalidInput => 'ভুল তথ্য দেওয়া হয়েছে।';
+  @override
+  String get notFoundError => 'পাওয়া যায়নি।';
+  @override
+  String get serverError => 'সার্ভারে সমস্যা। আবার চেষ্টা করুন।';
+  @override
+  String get offlineError => 'আপনি অফলাইনে আছেন।';
+  @override
+  String get requestTimedOut =>
+      'সময় শেষ হয়ে গেছে। কানেকশন দেখে আবার চেষ্টা করুন।';
+  @override
+  String unexpectedResponse(String uri) => '$uri থেকে অপ্রত্যাশিত উত্তর এসেছে।';
+  @override
+  String get invalidServerResponse => 'সার্ভার থেকে ভুল উত্তর এসেছে।';
+  @override
+  String requestFailed(int status) => 'রিকোয়েস্ট হয়নি (${num(status)})।';
+  @override
+  String get noActiveStore =>
+      'কোনো স্টোর বেছে নেওয়া হয়নি। আগে একটি স্টোর বেছে নিন।';
+  @override
+  String get offlineCannotOpenOrder =>
+      'আপনি অফলাইনে আছেন। কানেকশন না ফেরা পর্যন্ত এই অর্ডার লক '
+      'করা বা খোলা যাবে না।';
+  @override
+  String get queuedWorkWaitingSync =>
+      'এই অর্ডারের আগের সেভ করা কাজ এখনো সিঙ্কের অপেক্ষায় আছে।';
+
+  @override
+  String get scanSticker => 'স্টিকার স্ক্যান করুন';
+  @override
+  String get printerConnected => 'প্রিন্টার কানেক্ট হয়েছে';
+  @override
+  String get noPrinterConnected => 'কোনো প্রিন্টার কানেক্ট নেই';
+  @override
+  String get connectedPrinter => 'কানেক্ট করা প্রিন্টার';
+  @override
+  String get connectPrinterHint => 'স্টিকার প্রিন্ট করতে প্রিন্টার কানেক্ট করুন।';
+  @override
+  String queueCountTitle(int total) => 'কিউ (${num(total)})';
+  @override
+  String get seeAll => 'সব দেখুন';
+  @override
+  String get queueEmpty => 'কিউ খালি।';
+  @override
+  String get modules => 'মডিউল';
+  @override
+  String get packed => 'প্যাক হয়েছে';
+  @override
+  String get held => 'হোল্ডে আছে';
+  @override
+  String get queue => 'কিউ';
+  @override
+  String itemsCount(int count) => '${num(count)}টি আইটেম';
+  @override
+  String customerItemsLine(String customerName, int count) =>
+      '$customerName · ${itemsCount(count)}';
+
+  @override
+  String get packing => 'প্যাকিং';
+  @override
+  String get printerSettings => 'প্রিন্টার সেটিংস';
+  @override
+  String get scan => 'স্ক্যান';
+  @override
+  String get typeOrderIdHint =>
+      'অর্ডার আইডি লিখুন (যেমন ORD-261129-0001)';
+  @override
+  String orderNotFound(String code) => '$code অর্ডারটি পাওয়া যায়নি।';
+  @override
+  String orderAlreadyPacked(String code) =>
+      '$code অর্ডারটি আগেই প্যাক হয়ে গেছে।';
+  @override
+  String showingOf(int shown, int total) =>
+      '${num(total)}টির মধ্যে ${num(shown)}টি দেখানো হচ্ছে';
+  @override
+  String get printStickers => 'স্টিকার প্রিন্ট করুন';
+  @override
+  String get done => 'সম্পন্ন';
+  @override
+  String noOrdersMatch(String search) =>
+      '"$search"-এর সাথে কোনো অর্ডার মেলেনি।';
+  @override
+  String beingPackedBy(String packerName) => '$packerName প্যাক করছেন';
+  @override
+  String printedStickers(int printed) =>
+      '${num(printed)}টি স্টিকার প্রিন্ট হয়েছে।';
+  @override
+  String printedStickersPartial(int printed, int total, int failed) =>
+      '${num(total)}টির মধ্যে ${num(printed)}টি স্টিকার প্রিন্ট হয়েছে — '
+      '${num(failed)}টি হয়নি। প্রিন্টার দেখে আবার চেষ্টা করুন।';
+  @override
+  String get printing => 'প্রিন্ট হচ্ছে…';
+  @override
+  String printStickersCount(int count) => '${num(count)}টি স্টিকার প্রিন্ট করুন';
+
+  @override
+  String get history => 'হিস্ট্রি';
+  @override
+  String get myHold => 'আমার হোল্ড';
+  @override
+  String get noPackedOrders => 'এখনো কোনো অর্ডার প্যাক হয়নি।';
+  @override
+  String get noHeldOrders => 'হোল্ডে কোনো অর্ডার নেই।';
+
+  @override
+  String get closeOrder => 'বন্ধ করুন';
+  @override
+  String get reprintSticker => 'স্টিকার আবার প্রিন্ট করুন';
+  @override
+  String get reprint => 'আবার প্রিন্ট';
+  @override
+  String verifiedOf(int verified, int total) =>
+      '${num(verified)}/${num(total)} যাচাই হয়েছে';
+  @override
+  String qtyOf(int verified, int quantity) =>
+      '${num(verified)}/${num(quantity)}';
+  @override
+  String get strictScan => 'স্ট্রিক্ট স্ক্যান';
+  @override
+  String get manual => 'ম্যানুয়াল';
+  @override
+  String get hold => 'হোল্ড';
+  @override
+  String get pack => 'প্যাক করুন';
+  @override
+  String skuLine(String sku) => 'SKU: $sku';
+  @override
+  String verificationModeSet(bool strict) =>
+      'যাচাইয়ের মোড: ${strict ? 'স্ট্রিক্ট স্ক্যান' : 'ম্যানুয়াল'}';
+  @override
+  String wrongProductSku(String code) =>
+      'ভুল প্রোডাক্ট! SKU "$code" এই অর্ডারের নয়!';
+  @override
+  String get scannedProductNotOnOrder =>
+      'স্ক্যান করা প্রোডাক্টটি এই অর্ডারে নেই।';
+  @override
+  String productAlreadyVerified(String productName) =>
+      '"$productName" আগেই পুরোপুরি যাচাই হয়ে গেছে।';
+  @override
+  String verifiedProduct(String productName) => '$productName যাচাই হয়েছে';
+  @override
+  String verifiedProductPendingSync(String productName) =>
+      '$productName যাচাই হয়েছে — সিঙ্ক বাকি';
+  @override
+  String get strictScanTapBlocked =>
+      'স্ট্রিক্ট স্ক্যান মোড চালু আছে। প্রোডাক্টের বারকোড/SKU স্ক্যান করে যাচাই করুন।';
+  @override
+  String get packedOfflinePendingSync => 'অফলাইনে প্যাক হয়েছে — সিঙ্ক বাকি';
+  @override
+  String get packedPrintFromSettings =>
+      'প্যাক হয়েছে — প্রিন্টার সেটিংস থেকে প্রিন্ট করুন';
+  @override
+  String packedOrder(String displayId) => '$displayId প্যাক হয়েছে';
+  @override
+  String get stickerReprinted => 'স্টিকার আবার প্রিন্ট হয়েছে।';
+  @override
+  String get holdOfflinePendingSync =>
+      'অফলাইনে হোল্ডে রাখা হয়েছে — সিঙ্ক বাকি';
+  @override
+  String get orderPlacedOnHold => 'অর্ডারটি হোল্ডে রাখা হয়েছে।';
+  @override
+  String packedScanNext(String displayId) =>
+      '$displayId প্যাক হয়েছে — পরের স্টিকারটি স্ক্যান করুন।';
+  @override
+  String get scanStickerHint =>
+      'স্টিকার স্ক্যান করে অর্ডার খুলুন। ক্যামেরা খোলাই থাকবে — '
+      'প্যাক শেষ হলেই পরের স্টিকার স্ক্যান করুন।';
+  @override
+  String putOnHoldTitle(String displayId) => '$displayId হোল্ডে রাখুন';
+  @override
+  String get selectReason => 'কারণ বেছে নিন *';
+  @override
+  String get notesOptional => 'নোট (ইচ্ছে হলে)';
+  @override
+  String get notesHint => 'সমস্যাটা নিয়ে কিছু লিখুন...';
+  @override
+  String get confirmHold => 'হোল্ড নিশ্চিত করুন';
+  @override
+  String holdReasonLabel(String reason) => switch (reason) {
+    'Product Missing' => 'প্রোডাক্ট পাওয়া যাচ্ছে না',
+    'Stock Issue' => 'স্টকে সমস্যা',
+    'Damaged Product' => 'প্রোডাক্ট নষ্ট',
+    'Waiting for Approval' => 'অনুমোদনের অপেক্ষায়',
+    'Customer Request' => 'কাস্টমারের অনুরোধ',
+    'Other' => 'অন্য কারণ',
+    _ => reason,
+  };
+
+  @override
+  String get typeSkuManually => 'SKU নিজে লিখুন';
+  @override
+  String get typeOrderIdManually => 'অর্ডার আইডি নিজে লিখুন';
+  @override
+  String get cameraOffTypeCode => 'ক্যামেরা বন্ধ — নিচে কোড লিখুন';
+  @override
+  String get torchOn => 'টর্চ জ্বালান';
+  @override
+  String get torchOff => 'টর্চ নিভান';
+  @override
+  String get pointCameraAtProduct => 'প্রোডাক্টের বারকোডে ক্যামেরা ধরুন';
+  @override
+  String get pointCameraAtSticker => 'অর্ডারের স্টিকারে ক্যামেরা ধরুন';
+  @override
+  String get cameraBlocked => 'ক্যামেরা ব্লক করা';
+  @override
+  String get cameraPermissionHelp =>
+      'স্ক্যান করতে ক্যামেরার অনুমতি দিন: সেটিংস খুলুন, Apps-এ যান, '
+      'EcoMate-তে ট্যাপ করুন, Permissions খুলে Camera চালু করুন। '
+      'ততক্ষণ নিচে কোড লিখতে পারবেন।';
+  @override
+  String get cameraStartFailedHelp =>
+      'ক্যামেরা চালু করা যায়নি। অন্য কোনো অ্যাপ ক্যামেরা ব্যবহার '
+      'করছে কি না দেখে আবার চেষ্টা করুন — অথবা নিচে কোড লিখুন।';
+
+  @override
+  String staleCachedData(String? time) =>
+      'অফলাইন — ${time == null ? '' : '${digits(time)}-এর '}সেভ করা তথ্য '
+      'দেখানো হচ্ছে। এটি হালনাগাদ নাও হতে পারে।';
+  @override
+  String get sessionExpiredSync =>
+      'সেশন শেষ হয়ে গেছে — বাকি কাজ সিঙ্ক করতে আবার সাইন ইন করুন।';
+  @override
+  String changesPendingSync(int count) =>
+      '${num(count)}টি পরিবর্তন সিঙ্ক বাকি।';
+  @override
+  String changesCouldNotSync(int count) =>
+      '${num(count)}টি পরিবর্তন সিঙ্ক হয়নি।';
+  @override
+  String conflictsNeedReview(int count) =>
+      '${num(count)}টি কনফ্লিক্ট দেখা দরকার।';
+  @override
+  String get review => 'দেখুন';
+  @override
+  String get syncing => 'সিঙ্ক হচ্ছে…';
+  @override
+  String get syncNow => 'এখনই সিঙ্ক করুন';
+  @override
+  String get sync => 'সিঙ্ক';
+  @override
+  String get allChangesSynced => 'সব পরিবর্তন সিঙ্ক হয়ে গেছে';
+  @override
+  String get reviewSyncConflicts => 'সিঙ্ক কনফ্লিক্ট দেখুন';
+  @override
+  String get syncConflicts => 'সিঙ্ক কনফ্লিক্ট';
+  @override
+  String get noConflictsLeft => 'আর কোনো কনফ্লিক্ট নেই।';
+  @override
+  String conflictEntryTitle(String kindLabel, String orderId) =>
+      '$kindLabel — অর্ডার $orderId';
+  @override
+  String get discard => 'বাদ দিন';
+  @override
+  String mutationKindLabel(String kind) => switch (kind) {
+    'pack' => 'প্যাক',
+    'hold' => 'হোল্ড',
+    'scan' => 'স্ক্যান',
+    _ => kind,
+  };
+  @override
+  String get queuedScanMismatch =>
+      'সেভ করা স্ক্যানটি সার্ভারে এই অর্ডারের সাথে মেলেনি।';
+  @override
+  String unknownQueuedAction(String kind) => 'অজানা সেভ করা কাজ: $kind';
+
+  @override
+  String get more => 'আরও';
+  @override
+  String get languageTitle => 'ভাষা';
+  @override
+  String get languageEnglish => 'English';
+  @override
+  String get languageBangla => 'বাংলা';
+
+  @override
+  String get closePendingTitle => 'সিঙ্ক বাকি রেখে বন্ধ করবেন?';
+  @override
+  String closePendingBody(int pending, int conflicts) {
+    final parts = <String>[
+      if (pending > 0) '${num(pending)}টি পরিবর্তন সিঙ্ক বাকি',
+      if (conflicts > 0) '${num(conflicts)}টি কনফ্লিক্ট দেখা দরকার',
+    ];
+    return '${parts.join(' এবং ')}। আপনার কাজ এই ডিভাইসে সেভ আছে — '
+        'পরের বার অ্যাপ খুললেই সিঙ্ক হয়ে যাবে।';
+  }
+
+  @override
+  String get closeAnyway => 'তবুও বন্ধ করুন';
+  @override
+  String get keepAppOpen => 'অ্যাপ খোলা রাখুন';
+
+  @override
+  String get discoveredPrinters => 'পাওয়া প্রিন্টার';
+  @override
+  String get noPrintersFoundYet =>
+      'এখনো কোনো প্রিন্টার পাওয়া যায়নি। "প্রিন্টার খুঁজুন"-এ ট্যাপ করুন।';
+  @override
+  String get scanForPrinters => 'প্রিন্টার খুঁজুন';
+  @override
+  String get bluetoothPrinters => 'ব্লুটুথ প্রিন্টার';
+  @override
+  String get windowsBluetoothUnavailable =>
+      'এই অ্যাপে Windows-এ ব্লুটুথ প্রিন্টার খোঁজা যায় না। '
+      'নিচের নেটওয়ার্ক (ওয়াই-ফাই/ইথারনেট) প্রিন্টার ব্যবহার করুন।';
+  @override
+  String get networkPrinterWifi => 'নেটওয়ার্ক প্রিন্টার (ওয়াই-ফাই)';
+  @override
+  String get addAndConnect => 'যোগ করে কানেক্ট করুন';
+  @override
+  String get printTestPage => 'টেস্ট পেজ প্রিন্ট করুন';
+  @override
+  String get savedPrinter => 'সেভ করা প্রিন্টার';
+  @override
+  String get noPrinterSaved => 'এখনো কোনো প্রিন্টার সেভ করা হয়নি।';
+  @override
+  String get connect => 'কানেক্ট করুন';
+  @override
+  String get disconnect => 'ডিসকানেক্ট করুন';
+  @override
+  String get forget => 'ভুলে যান';
+  @override
+  String get bluetoothLe => 'ব্লুটুথ LE';
+  @override
+  String get bluetoothClassic => 'ব্লুটুথ ক্লাসিক';
+  @override
+  String get wifi => 'ওয়াই-ফাই';
+  @override
+  String get connected => 'কানেক্ট হয়েছে';
+  @override
+  String get connecting => 'কানেক্ট হচ্ছে…';
+  @override
+  String get errorLabel => 'সমস্যা';
+  @override
+  String get disconnected => 'কানেক্ট নেই';
+  @override
+  String get iosClassicNote =>
+      'খেয়াল করুন: আইওএস-এ ব্লুটুথ ক্লাসিক প্রিন্টার কাজ করে না — '
+      'অ্যাপল শুধু BLE অথবা MFi-সার্টিফায়েড প্রিন্টার চলতে দেয়। '
+      'এই ডিভাইসে BLE অথবা ওয়াই-ফাই প্রিন্টার ব্যবহার করুন।';
+  @override
+  String get noPrintersFoundScanAgain =>
+      'কোনো প্রিন্টার পাওয়া যায়নি। প্রিন্টার চালু আছে এবং পেয়ারিং '
+      'মোডে আছে কি না দেখে আবার খুঁজুন।';
+  @override
+  String connectedToPrinter(String name) => '$name-এ কানেক্ট হয়েছে।';
+  @override
+  String get savedPrinterCleared => 'সেভ করা প্রিন্টার মুছে ফেলা হয়েছে।';
+  @override
+  String get enterPrinterIpFirst => 'আগে প্রিন্টারের IP ঠিকানা দিন।';
+  @override
+  String get noPrinterConnectedFirst =>
+      'কোনো প্রিন্টার কানেক্ট নেই। আগে প্রিন্টার কানেক্ট করুন।';
+  @override
+  String get testPageSent => 'টেস্ট পেজ পাঠানো হয়েছে।';
+  @override
+  String testPageRetryHint(String error) =>
+      '$error আবার চেষ্টা করতে "টেস্ট পেজ প্রিন্ট করুন"-এ ট্যাপ করুন।';
+
+  @override
+  String printerDiscoveryFailed(String detail) =>
+      'প্রিন্টার খোঁজা যায়নি: $detail';
+  @override
+  String couldNotConnectPrinter(String name, String detail) =>
+      '$name-এ কানেক্ট করা যায়নি: $detail';
+  @override
+  String get noPrinterConnectedPickFirst =>
+      'কোনো প্রিন্টার কানেক্ট নেই। আগে প্রিন্টার সেটিংস থেকে প্রিন্টার বেছে নিন।';
+  @override
+  String bluetoothScanFailed(String detail) =>
+      'ব্লুটুথ স্ক্যান হয়নি: $detail';
+  @override
+  String blePrinterName(String id) => 'BLE প্রিন্টার ($id)';
+  @override
+  String get bleTransportMismatch =>
+      'BLE দিয়ে BLE নয় এমন প্রিন্টারে কানেক্ট করা যায় না।';
+  @override
+  String couldNotReadPrinterServices(String detail) =>
+      'প্রিন্টারের সার্ভিস পড়া যায়নি: $detail';
+  @override
+  String get printerNoWritableCharacteristic =>
+      'প্রিন্টারে লেখা যায় এমন ব্লুটুথ ক্যারেক্টারিস্টিক নেই। '
+      'এই মডেলের নিজের SDK লাগতে পারে।';
+  @override
+  String get blePrinterNotConnected =>
+      'BLE প্রিন্টার কানেক্ট নেই। আবার কানেক্ট করে চেষ্টা করুন।';
+  @override
+  String bleWriteFailed(String detail) => 'BLE-তে পাঠানো যায়নি: $detail';
+  @override
+  String get networkTransportMismatch =>
+      'নেটওয়ার্ক দিয়ে নেটওয়ার্ক নয় এমন প্রিন্টারে কানেক্ট করা যায় না।';
+  @override
+  String couldNotConnectAddress(String address, String detail) =>
+      '$address-এ কানেক্ট করা যায়নি: $detail';
+  @override
+  String get printerAddressEmpty =>
+      'প্রিন্টারের ঠিকানা খালি। 192.168.1.50-এর মতো IP দিন।';
+  @override
+  String get printerPortNotNumber =>
+      'প্রিন্টারের পোর্ট সংখ্যা হতে হবে, যেমন 192.168.1.50:9100।';
+  @override
+  String get printerAddressInvalid =>
+      'প্রিন্টারের ঠিকানা 192.168.1.50 অথবা 192.168.1.50:9100-এর মতো IP হতে হবে।';
+  @override
+  String networkPrinterNotConnected(String? hostPort) =>
+      'নেটওয়ার্ক প্রিন্টার কানেক্ট নেই'
+      '${hostPort == null ? '' : ' ($hostPort)'}। '
+      'আবার কানেক্ট করে চেষ্টা করুন।';
+  @override
+  String get networkPrinterTimeout =>
+      'নেটওয়ার্ক প্রিন্টার সময়মতো প্রিন্ট নেয়নি। '
+      'প্রিন্টার চালু আছে কি না দেখে আবার কানেক্ট করুন।';
+  @override
+  String get wifiPrintingNotOnWeb =>
+      'ওয়েবে ওয়াই-ফাই প্রিন্ট করা যায় না। '
+      'অ্যান্ড্রয়েড অথবা আইওএস অ্যাপ ব্যবহার করুন।';
+  @override
+  String networkWriteFailed(String detail) =>
+      'নেটওয়ার্কে পাঠানো যায়নি: $detail';
+  @override
+  String get classicTransportMismatch =>
+      'ক্লাসিক দিয়ে ক্লাসিক নয় এমন প্রিন্টারে কানেক্ট করা যায় না।';
+  @override
+  String get classicNotSupportedDevice =>
+      'এই ডিভাইসে ব্লুটুথ ক্লাসিক প্রিন্টার চলবে না। '
+      'এর বদলে BLE অথবা ওয়াই-ফাই/নেটওয়ার্ক প্রিন্টার ব্যবহার করুন।';
+  @override
+  String get classicNotSetUp =>
+      'এই বিল্ডে ব্লুটুথ ক্লাসিক এখনো সেট আপ করা হয়নি। '
+      'BLE অথবা ওয়াই-ফাই প্রিন্টার ব্যবহার করুন।';
+  @override
+  String couldNotConnectClassic(String address, String detail) =>
+      'ক্লাসিক প্রিন্টার $address-এ কানেক্ট করা যায়নি: $detail';
+  @override
+  String get classicPrinterNotConnected =>
+      'ক্লাসিক প্রিন্টার কানেক্ট নেই। আবার কানেক্ট করে চেষ্টা করুন।';
+  @override
+  String classicWriteFailed(String detail) =>
+      'ক্লাসিকে পাঠানো যায়নি: $detail';
+  @override
+  String couldNotReachPrinter(String hostPort, String detail) =>
+      '$hostPort-এ পৌঁছানো যায়নি ($detail)। '
+      'প্রিন্টার চালু আছে এবং একই নেটওয়ার্কে আছে কি না দেখুন।';
+
+  @override
+  String get helpPrintingTitle => 'সাহায্য — প্রিন্টিং';
+  @override
+  String get helpIosTitle => 'আইওএস প্রিন্টার';
+  @override
+  String get helpIosBody =>
+      'আইওএস-এ সাধারণ ব্লুটুথ ক্লাসিক (SPP) প্রিন্টার ব্যবহার '
+      'করা যায় না — এটি অ্যাপলের প্ল্যাটফর্ম সীমাবদ্ধতা, কোনো '
+      'অ্যাপই এর সমাধান করতে পারে না। আইওএস-এ BLE অথবা '
+      'MFi-সার্টিফায়েড প্রিন্টার লাগবে।';
+  @override
+  String get helpAndroidTitle => 'অ্যান্ড্রয়েড প্রিন্টার';
+  @override
+  String get helpAndroidBody =>
+      'অ্যান্ড্রয়েডে ব্লুটুথ ক্লাসিক (SPP), BLE এবং '
+      'ওয়াই-ফাই/নেটওয়ার্ক প্রিন্টার — সবই ব্যবহার করা যায়।';
+  @override
+  String get helpConnectTitle => 'প্রিন্টার কানেক্ট হচ্ছে না';
+  @override
+  String get helpConnectBody =>
+      '${num(1)}. প্রিন্টার চালু আছে এবং কাছাকাছি আছে কি না দেখুন।\n'
+      '${num(2)}. ফোনের ব্লুটুথ সেটিংস থেকে প্রিন্টারটি ভুলে গিয়ে (Forget) আবার পেয়ার করুন।\n'
+      '${num(3)}. আইওএস-এ প্রিন্টারটি BLE অথবা MFi কি না নিশ্চিত করুন — শুধু ক্লাসিক প্রিন্টার কখনোই দেখা যাবে না।\n'
+      '${num(4)}. আবার প্রিন্ট চেষ্টা করুন — প্রিন্ট না হলেও প্যাকিং আটকায় না।';
+  @override
+  String get helpReprintTitle => 'আবার প্রিন্ট';
+  @override
+  String get helpReprintBody =>
+      'স্টিকার প্রিন্ট না হলে অর্ডার পেজ অথবা প্রিন্টার সেটিংস '
+      'থেকে আবার প্রিন্ট করুন। প্রিন্ট না হলেও প্যাকিং সফল হয়।';
+  @override
+  String get helpDesktopTitle => 'ডেস্কটপ (Windows/macOS)';
+  @override
+  String get helpDesktopBody =>
+      'ডেস্কটপে নেটওয়ার্ক (ওয়াই-ফাই/ইথারনেট TCP) প্রিন্টার কাজ করে। '
+      'macOS-এ ব্লুটুথ (BLE) স্ক্যান কাজ করে; Windows-এ এই অ্যাপে '
+      'ব্লুটুথ প্রিন্টার খোঁজা যায় না — সেখানে নেটওয়ার্ক প্রিন্টার '
+      'ব্যবহার করুন। USB প্রিন্টার ও সিস্টেম প্রিন্ট স্পুলার এখনো '
+      'চলবে না — USB দরকার হলে ফোন থেকে ব্লুটুথে প্রিন্ট করুন অথবা '
+      'নেটওয়ার্ক প্রিন্টার ব্যবহার করুন।\n\n'
+      'USB বারকোড স্ক্যানার সরাসরি কাজ করে: এটি কিবোর্ডের মতো '
+      'টাইপ করে — কিউ বা অর্ডার পেজে কোনো ফিল্ডে ট্যাপ না করেই '
+      'স্ক্যান করুন। Ctrl+1..9 দিয়ে সেকশনে যান। কিউতে উপরে/নিচে '
+      'অ্যারো কী দিয়ে যান এবং Enter চেপে হাইলাইট করা অর্ডার খুলুন। '
+      'চওড়া উইন্ডোতে কিউ ও অর্ডার পাশাপাশি দেখা যায়।';
+
+  @override
+  String get couldNotStart => 'EcoMate চালু করা যায়নি';
+  @override
+  String get couldNotStartHint =>
+      'অ্যাপটি বন্ধ করে আবার খুলুন। বারবার এমন হলে সাপোর্টে জানান।';
+}

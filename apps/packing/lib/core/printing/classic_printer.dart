@@ -29,6 +29,8 @@ import 'dart:async';
 import 'package:flutter/foundation.dart' show defaultTargetPlatform, kIsWeb;
 import 'package:flutter/services.dart';
 
+import '../l10n/locale_controller.dart';
+
 import '../utils/logger.dart';
 import 'sticker_printer.dart';
 
@@ -60,15 +62,10 @@ class ClassicPrinterTransport extends PrinterTransport {
   @override
   Future<void> connect(DiscoveredPrinter printer) async {
     if (printer.type != PrinterType.classic) {
-      throw const PrinterException(
-        'Classic transport cannot connect to a non-Classic printer.',
-      );
+      throw PrinterException(LocaleController.instance.strings.classicTransportMismatch);
     }
     if (!isSupportedOnThisDevice) {
-      throw const PrinterException(
-        'Bluetooth Classic printers are not supported on this device. '
-        'Use a BLE or Wi-Fi/network printer instead.',
-      );
+      throw PrinterException(LocaleController.instance.strings.classicNotSupportedDevice);
     }
     final address = printer.address ?? printer.id;
     try {
@@ -79,14 +76,10 @@ class ClassicPrinterTransport extends PrinterTransport {
       );
       _connected = true;
     } on MissingPluginException {
-      throw const PrinterException(
-        'Bluetooth Classic is not set up yet on this build: the Android '
-        'native side (MethodChannel com.ecomate.packing/classic_bt) is '
-        'missing. Use a BLE or Wi-Fi printer for now.',
-      );
+      throw PrinterException(LocaleController.instance.strings.classicNotSetUp);
     } on PlatformException catch (e) {
       throw PrinterException(
-        'Could not connect to Classic printer $address: ${e.message}',
+        LocaleController.instance.strings.couldNotConnectClassic(address, '${e.message}'),
         retryable: true,
       );
     }
@@ -95,8 +88,8 @@ class ClassicPrinterTransport extends PrinterTransport {
   @override
   Future<void> write(Uint8List bytes) async {
     if (!_connected) {
-      throw const PrinterException(
-        'Classic printer is not connected. Reconnect and try again.',
+      throw PrinterException(
+        LocaleController.instance.strings.classicPrinterNotConnected,
         retryable: true,
       );
     }
@@ -107,14 +100,10 @@ class ClassicPrinterTransport extends PrinterTransport {
       );
     } on MissingPluginException {
       _connected = false;
-      throw const PrinterException(
-        'Bluetooth Classic is not set up yet on this build: the Android '
-        'native side (MethodChannel com.ecomate.packing/classic_bt) is '
-        'missing. Use a BLE or Wi-Fi printer for now.',
-      );
+      throw PrinterException(LocaleController.instance.strings.classicNotSetUp);
     } on PlatformException catch (e) {
       throw PrinterException(
-        'Classic write failed: ${e.message}',
+        LocaleController.instance.strings.classicWriteFailed('${e.message}'),
         retryable: true,
       );
     }

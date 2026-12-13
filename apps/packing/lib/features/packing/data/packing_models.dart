@@ -172,12 +172,15 @@ class QueueItem extends Equatable {
     } else if (rawAddress is Map<String, dynamic>) {
       final parts = <String>[
         _asString(rawAddress['address']),
+        // BD snapshots may carry thana/district instead of city/state.
+        _asString(rawAddress['thana'] ?? rawAddress['upazila']),
+        _asString(rawAddress['district']),
         _asString(rawAddress['city']),
         _asString(rawAddress['state']),
-        _asString(rawAddress['zip']),
+        _asString(rawAddress['zip'] ?? rawAddress['postalCode']),
         _asString(rawAddress['country']),
       ].where((part) => part.isNotEmpty).toList();
-      if (parts.isNotEmpty) address = parts.join(', ');
+      if (parts.isNotEmpty) address = parts.toSet().join(', ');
     }
     address ??= json['address'] as String?;
 

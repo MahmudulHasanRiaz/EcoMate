@@ -24,6 +24,7 @@ library;
 import 'dart:convert';
 
 import '../../../core/api/api_exceptions.dart';
+import '../../../core/l10n/locale_controller.dart';
 import '../../../core/api/packing_api.dart';
 import '../../../core/storage/queue_cache.dart';
 import 'packing_models.dart';
@@ -84,10 +85,7 @@ class PackingRepository {
       final json = await api.openOrder(id);
       return _orderFromEnvelope(json);
     } on OfflineException {
-      throw const OfflineException(
-        'You are offline. This order cannot be locked or opened until '
-        'the connection returns.',
-      );
+      throw OfflineException(LocaleController.instance.strings.offlineCannotOpenOrder);
     }
   }
 
@@ -168,9 +166,7 @@ class PackingRepository {
       // Earlier queued work for this order could not sync yet; a
       // direct scan would jump the sequence. Route through the
       // caller's offline path (local match + queue behind).
-      throw const OfflineException(
-        'Queued work for this order is still waiting to sync.',
-      );
+      throw OfflineException(LocaleController.instance.strings.queuedWorkWaitingSync);
     }
     final json = await api.scanOrder(orderId, code);
     return ScanResult.fromJson(json);

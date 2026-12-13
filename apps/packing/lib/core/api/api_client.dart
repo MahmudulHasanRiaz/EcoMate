@@ -4,6 +4,7 @@ import 'dart:convert';
 import 'package:http/http.dart' as http;
 
 import '../auth/session_store.dart';
+import '../l10n/locale_controller.dart';
 import '../utils/logger.dart';
 import 'api_exceptions.dart';
 import 'network_error.dart';
@@ -135,7 +136,9 @@ class ApiClient {
     final decoded = response.body;
     if (decoded == null) return <String, dynamic>{};
     if (decoded is Map<String, dynamic>) return decoded;
-    throw ServerException('Unexpected response from $uri.');
+    throw ServerException(
+        LocaleController.instance.strings.unexpectedResponse('$uri'),
+      );
   }
 
   Object? _decodeBody(http.Response response) {
@@ -149,7 +152,9 @@ class ApiClient {
 
   void _throwForStatus(int status, Object? body, Uri uri) {
     if (status >= 200 && status < 300) return;
-    final message = _messageFromBody(body) ?? 'Request failed ($status).';
+    final message =
+        _messageFromBody(body) ??
+        LocaleController.instance.strings.requestFailed(status);
     Logger.debug('ApiClient', '$uri → $status: $message');
     switch (status) {
       case 401:

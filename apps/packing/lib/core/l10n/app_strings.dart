@@ -1,0 +1,365 @@
+/// Type-safe EN/BN localization (Build 11).
+///
+/// Every user-visible string in the app comes from [AppStrings];
+/// [EnStrings] and [BnStrings] implement it, so the compiler enforces
+/// completeness — a missing Bangla string is a compile error, never a
+/// silent English fallback on a Bangla page (Boss rule: never mix
+/// languages on one page). Parameterized strings are methods.
+///
+/// Exempt by design: brand names (EcoMate, Google…), order IDs, SKUs,
+/// phone numbers, URLs, server-provided text (status names, customer
+/// names/addresses, server error messages), log messages, and the
+/// printed sticker (thermal printers have no Bengali glyphs).
+///
+/// Digit convention: counts, times and quantities render in Bangla
+/// digits (০-৯) on Bangla pages via [num]/[digits]; identifiers
+/// (order ID, SKU, phone, IP) always stay Latin digits.
+library;
+
+import 'package:material_ui/material_ui.dart';
+
+import 'locale_controller.dart';
+import 'strings_bn.dart';
+import 'strings_en.dart';
+
+/// The two UI languages. Device locale `bn*` defaults to [bn],
+/// everything else to [en]; a manual choice always wins and persists.
+enum AppLanguage {
+  en('en'),
+  bn('bn');
+
+  const AppLanguage(this.code);
+
+  /// Persisted / locale code (`en`, `bn`).
+  final String code;
+
+  Locale get locale => Locale(code);
+
+  AppStrings get strings => switch (this) {
+    AppLanguage.en => const EnStrings(),
+    AppLanguage.bn => const BnStrings(),
+  };
+
+  static AppLanguage? fromCode(String? code) => switch (code) {
+    'en' => AppLanguage.en,
+    'bn' => AppLanguage.bn,
+    _ => null,
+  };
+
+  /// Default for a device locale: Bangla devices get Bangla.
+  static AppLanguage fromDeviceLocale(Locale? locale) =>
+      locale?.languageCode == 'bn' ? AppLanguage.bn : AppLanguage.en;
+}
+
+abstract class AppStrings {
+  const AppStrings();
+
+  AppLanguage get language;
+
+  /// Localize the digits of a count/quantity/time fragment.
+  /// Identifiers must NOT pass through here.
+  String digits(String value) {
+    if (language != AppLanguage.bn) return value;
+    const bnDigits = '০১২৩৪৫৬৭৮৯';
+    return value.replaceAllMapped(
+      RegExp(r'[0-9]'),
+      (match) => bnDigits[int.parse(match.group(0)!)],
+    );
+  }
+
+  String num(int value) => digits('$value');
+
+  // ---- Common -------------------------------------------------------
+  String get cancel;
+  String get close;
+  String get retry;
+  String get refresh;
+  String get stay;
+  String get leave;
+  String get dismiss;
+  String get settings;
+  String get help;
+  String get loading;
+  String get orDivider;
+  String get unknownError;
+
+  // ---- Shell / modules / sections -----------------------------------
+  String moduleTitle(String moduleId, String fallback);
+  String sectionTitle(String sectionId, String fallback);
+  String get comingSoon;
+  String get placeholderScreen;
+  String get noAccess;
+  String get noAccessMessage;
+  String get couldNotVerifyAccess;
+  String get switchStore;
+  String get signOut;
+  String get signOutTitle;
+  String get signOutMessage;
+  String get pickOrderFromQueue;
+  String get pickOrderFromQueueHint;
+  String leaveWithoutPackingTitle();
+  String leaveWithoutPackingBody(int verified, int total);
+
+  // ---- Auth ----------------------------------------------------------
+  String get email;
+  String get password;
+  String get newPassword;
+  String get continueLabel;
+  String get signIn;
+  String get useEmailCodeInstead;
+  String get forgotPassword;
+  String get changeEmail;
+  String get sendCode;
+  String get backToSignIn;
+  String get termsNotice;
+  String get enterValidEmail;
+  String get enterYourPassword;
+  String get newPasswordTooShort;
+  String continueWith(String provider);
+  String get enterCode;
+  String get resetPassword;
+  String codeSentTo(String email);
+  String get code;
+  String get verify;
+  String resendCodeIn(int seconds);
+  String get resendCode;
+  String get enterSixDigitCode;
+  String get passwordChanged;
+  String get newCodeSent;
+  String get chooseYourStore;
+  String get couldNotLoadStores;
+  String get noStoreAssigned;
+  String get couldNotLoadSession;
+  String get socialSignInFailed;
+  String get twoFactorRequired;
+
+  // ---- API / generic errors ------------------------------------------
+  String get sessionExpired;
+  String get noAccessError;
+  String get conflictError;
+  String get invalidInput;
+  String get notFoundError;
+  String get serverError;
+  String get offlineError;
+  String get requestTimedOut;
+  String unexpectedResponse(String uri);
+  String get invalidServerResponse;
+  String requestFailed(int status);
+  String get noActiveStore;
+  String get offlineCannotOpenOrder;
+  String get queuedWorkWaitingSync;
+
+  // ---- Home ----------------------------------------------------------
+  String get scanSticker;
+  String get printerConnected;
+  String get noPrinterConnected;
+  String get connectedPrinter;
+  String get connectPrinterHint;
+  String queueCountTitle(int total);
+  String get seeAll;
+  String get queueEmpty;
+  String get modules;
+  String get packed;
+  String get held;
+  String get queue;
+  String itemsCount(int count);
+  String customerItemsLine(String customerName, int count);
+
+  // ---- Queue ----------------------------------------------------------
+  String get packing;
+  String get printerSettings;
+  String get scan;
+  String get typeOrderIdHint;
+  String orderNotFound(String code);
+  String orderAlreadyPacked(String code);
+  String showingOf(int shown, int total);
+  String get printStickers;
+  String get done;
+  String noOrdersMatch(String search);
+  String beingPackedBy(String packerName);
+  String printedStickers(int printed);
+  String printedStickersPartial(int printed, int total, int failed);
+  String get printing;
+  String printStickersCount(int count);
+
+  // ---- History --------------------------------------------------------
+  String get history;
+  String get myHold;
+  String get noPackedOrders;
+  String get noHeldOrders;
+
+  // ---- Order ----------------------------------------------------------
+  String get closeOrder;
+  String get reprintSticker;
+  String get reprint;
+  String verifiedOf(int verified, int total);
+  String qtyOf(int verified, int quantity);
+  String get strictScan;
+  String get manual;
+  String get hold;
+  String get pack;
+  String skuLine(String sku);
+  String verificationModeSet(bool strict);
+  String wrongProductSku(String code);
+  String get scannedProductNotOnOrder;
+  String productAlreadyVerified(String productName);
+  String verifiedProduct(String productName);
+  String verifiedProductPendingSync(String productName);
+  String get strictScanTapBlocked;
+  String get packedOfflinePendingSync;
+  String get packedPrintFromSettings;
+  String packedOrder(String displayId);
+  String get stickerReprinted;
+  String get holdOfflinePendingSync;
+  String get orderPlacedOnHold;
+  String packedScanNext(String displayId);
+  String get scanStickerHint;
+  String putOnHoldTitle(String displayId);
+  String get selectReason;
+  String get notesOptional;
+  String get notesHint;
+  String get confirmHold;
+
+  /// Display label for a server-validated hold reason value. The value
+  /// sent to the backend stays the exact English string.
+  String holdReasonLabel(String reason);
+
+  // ---- Scan view --------------------------------------------------------
+  String get typeSkuManually;
+  String get typeOrderIdManually;
+  String get cameraOffTypeCode;
+  String get torchOn;
+  String get torchOff;
+  String get pointCameraAtProduct;
+  String get pointCameraAtSticker;
+  String get cameraBlocked;
+  String get cameraPermissionHelp;
+  String get cameraStartFailedHelp;
+
+  // ---- Sync / stale / conflicts -----------------------------------------
+  String staleCachedData(String? time);
+  String get sessionExpiredSync;
+  String changesPendingSync(int count);
+  String changesCouldNotSync(int count);
+  String conflictsNeedReview(int count);
+  String get review;
+  String get syncing;
+  String get syncNow;
+  String get sync;
+  String get allChangesSynced;
+  String get reviewSyncConflicts;
+  String get syncConflicts;
+  String get noConflictsLeft;
+  String conflictEntryTitle(String kindLabel, String orderId);
+  String get discard;
+  String mutationKindLabel(String kind);
+  String get queuedScanMismatch;
+  String unknownQueuedAction(String kind);
+
+  // ---- More / language ----------------------------------------------------
+  String get more;
+  String get languageTitle;
+  String get languageEnglish;
+  String get languageBangla;
+
+  // ---- Close-with-pending-sync (desktop) ----------------------------------
+  String get closePendingTitle;
+  String closePendingBody(int pending, int conflicts);
+  String get closeAnyway;
+  String get keepAppOpen;
+
+  // ---- Printer settings -----------------------------------------------------
+  String get discoveredPrinters;
+  String get noPrintersFoundYet;
+  String get scanForPrinters;
+  String get bluetoothPrinters;
+  String get windowsBluetoothUnavailable;
+  String get networkPrinterWifi;
+  String get addAndConnect;
+  String get printTestPage;
+  String get savedPrinter;
+  String get noPrinterSaved;
+  String get connect;
+  String get disconnect;
+  String get forget;
+  String get bluetoothLe;
+  String get bluetoothClassic;
+  String get wifi;
+  String get connected;
+  String get connecting;
+  String get errorLabel;
+  String get disconnected;
+  String get iosClassicNote;
+  String get noPrintersFoundScanAgain;
+  String connectedToPrinter(String name);
+  String get savedPrinterCleared;
+  String get enterPrinterIpFirst;
+  String get noPrinterConnectedFirst;
+  String get testPageSent;
+  String testPageRetryHint(String error);
+
+  // ---- Printer transport errors (surfaced in settings) ----------------------
+  String printerDiscoveryFailed(String detail);
+  String couldNotConnectPrinter(String name, String detail);
+  String get noPrinterConnectedPickFirst;
+  String bluetoothScanFailed(String detail);
+  String blePrinterName(String id);
+  String get bleTransportMismatch;
+  String couldNotReadPrinterServices(String detail);
+  String get printerNoWritableCharacteristic;
+  String get blePrinterNotConnected;
+  String bleWriteFailed(String detail);
+  String get networkTransportMismatch;
+  String couldNotConnectAddress(String address, String detail);
+  String get printerAddressEmpty;
+  String get printerPortNotNumber;
+  String get printerAddressInvalid;
+  String networkPrinterNotConnected(String? hostPort);
+  String get networkPrinterTimeout;
+  String get wifiPrintingNotOnWeb;
+  String networkWriteFailed(String detail);
+  String get classicTransportMismatch;
+  String get classicNotSupportedDevice;
+  String get classicNotSetUp;
+  String couldNotConnectClassic(String address, String detail);
+  String get classicPrinterNotConnected;
+  String classicWriteFailed(String detail);
+  String couldNotReachPrinter(String hostPort, String detail);
+
+  // ---- Help -----------------------------------------------------------------
+  String get helpPrintingTitle;
+  String get helpIosTitle;
+  String get helpIosBody;
+  String get helpAndroidTitle;
+  String get helpAndroidBody;
+  String get helpConnectTitle;
+  String get helpConnectBody;
+  String get helpReprintTitle;
+  String get helpReprintBody;
+  String get helpDesktopTitle;
+  String get helpDesktopBody;
+
+  // ---- Startup error ----------------------------------------------------------
+  String get couldNotStart;
+  String get couldNotStartHint;
+}
+
+/// Provides the active [AppStrings] to the tree. The App rebuilds this
+/// on language change, so switching is instant with no restart.
+class StringsScope extends InheritedWidget {
+  const StringsScope({super.key, required this.strings, required super.child});
+
+  final AppStrings strings;
+
+  @override
+  bool updateShouldNotify(StringsScope oldWidget) =>
+      oldWidget.strings.language != strings.language;
+}
+
+extension StringsContext on BuildContext {
+  /// Active strings. Falls back to the [LocaleController] current
+  /// language when no scope is above (widget tests pump pages bare).
+  AppStrings get strings =>
+      dependOnInheritedWidgetOfExactType<StringsScope>()?.strings ??
+      LocaleController.instance.strings;
+}
