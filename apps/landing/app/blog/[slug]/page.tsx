@@ -72,13 +72,18 @@ export default async function BlogDetailPage({
           <script
             type="application/ld+json"
             dangerouslySetInnerHTML={{
-              __html: JSON.stringify(blogPostingLd(base, post)),
+              __html: JSON.stringify(blogPostingLd(post, base)),
             }}
           />
           <script
             type="application/ld+json"
             dangerouslySetInnerHTML={{
-              __html: JSON.stringify(breadcrumbLd(base, post)),
+              __html: JSON.stringify(breadcrumbLd([
+                { name: 'Home', url: `${base}/` },
+                { name: 'Blog', url: `${base}/blog` },
+                ...(post.category ? [{ name: post.category.nameEn, url: `${base}/blog/category/${post.category.slug}` }] : []),
+                { name: post.titleEn, url: `${base}/blog/${post.slug}` },
+              ])),
             }}
           />
         </>
