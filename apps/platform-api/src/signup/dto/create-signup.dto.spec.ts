@@ -44,4 +44,30 @@ describe('CreateSignupDto', () => {
     );
     expect(errors.map((e) => e.property)).toEqual(['acceptTerms']);
   });
+
+  it('accepts a direct-purchase basket', async () => {
+    const errors = await validate(
+      validDto({
+        intent: 'purchase',
+        planSlug: 'growth',
+        billingMonths: 12,
+        modules: [{ id: 'addon-inbox', quantity: 2 }],
+        couponCode: 'SAVE10',
+      }),
+    );
+    expect(errors).toEqual([]);
+  });
+
+  it('rejects a bad intent, billing period and module quantity', async () => {
+    const errors = await validate(
+      validDto({
+        intent: 'buy',
+        billingMonths: 6,
+        modules: [{ id: 'x', quantity: 0 }],
+      }),
+    );
+    expect(errors.map((e) => e.property)).toEqual(
+      expect.arrayContaining(['intent', 'billingMonths', 'modules']),
+    );
+  });
 });

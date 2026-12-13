@@ -1,0 +1,9 @@
+ALTER TABLE "SubscriptionAddOn" DROP CONSTRAINT IF EXISTS "SubscriptionAddOn_quantity_check";
+ALTER TABLE "SubscriptionAddOn" DROP COLUMN IF EXISTS "quantity";
+ALTER TABLE "SignupRequest" DROP CONSTRAINT IF EXISTS "SignupRequest_billingMonths_check";
+ALTER TABLE "SignupRequest" DROP CONSTRAINT IF EXISTS "SignupRequest_intent_check";
+ALTER TABLE "SignupRequest" DROP COLUMN IF EXISTS "couponCode";
+ALTER TABLE "SignupRequest" DROP COLUMN IF EXISTS "modules";
+ALTER TABLE "SignupRequest" DROP COLUMN IF EXISTS "billingMonths";
+ALTER TABLE "SignupRequest" DROP COLUMN IF EXISTS "planSlug";
+ALTER TABLE "SignupRequest" DROP COLUMN IF EXISTS "intent";

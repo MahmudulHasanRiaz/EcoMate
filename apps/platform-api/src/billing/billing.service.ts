@@ -508,7 +508,17 @@ export class BillingService {
     ) {
       await tx.tenant.update({
         where: { id: tenant.id },
-        data: { status: 'ACTIVE', graceEndsAt: null, suspendedAt: null },
+        data: {
+          status: 'ACTIVE',
+          graceEndsAt: null,
+          suspendedAt: null,
+          // Keep the tenant row's period mirror in step with the
+          // subscription (direct-purchase tenants start PAST_DUE with
+          // a zero-length pending period; payment opens the real one).
+          trialEndsAt: null,
+          currentPeriodStart: extended.currentPeriodStart,
+          currentPeriodEnd: extended.currentPeriodEnd,
+        },
       });
       reactivated = true;
     }
@@ -1345,6 +1355,10 @@ export class BillingService {
       return created;
     });
 
+    // TS narrows the closure-assigned let to null; re-read it typed.
+    const settledEffects = creditEffects as Awaited<
+      ReturnType<BillingService['applyPaidInvoiceEffects']>
+    > | null;
     await this.audit.record({
       actorId,
       tenantId: dto.tenantId,
@@ -1355,11 +1369,11 @@ export class BillingService {
         amount: String(dto.amount),
         appliedInvoiceId: dto.appliedInvoiceId ?? null,
         purchaseApplied,
-        zeroTotalActivated: !!creditEffects?.extended,
-        reactivated: creditEffects?.reactivated ?? false,
+        zeroTotalActivated: !!settledEffects?.extended,
+        reactivated: settledEffects?.reactivated ?? false,
       },
     });
-    if (purchaseApplied || creditEffects?.extended) {
+    if (purchaseApplied || settledEffects?.extended) {
       const pushed = await this.refresh.pushRefresh(note.tenant.slug);
       if (!pushed.ok) {
         this.logger.warn(

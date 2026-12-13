@@ -12,6 +12,11 @@ import * as bcrypt from 'bcryptjs';
 import { createHash, randomBytes } from 'crypto';
 import { DomainConfigService } from '../config/domain-config.service';
 import { PlatformPrismaService } from '../prisma/prisma.service';
+import {
+  parseModuleSelections,
+  resolvePurchaseSelection,
+  resolveTrialPlanVersion,
+} from '../provisioning/direct-purchase';
 import { ProvisioningService } from '../provisioning/provisioning.service';
 import { CaptchaService } from './captcha.service';
 import { CreateSignupDto } from './dto/create-signup.dto';
@@ -90,6 +95,15 @@ export class SignupService {
       );
     }
 
+    // Direct-purchase basket (2026-12-13): validate the chosen
+    // package against the console catalogue BEFORE the verification
+    // email, so a bad plan/module/coupon fails at submit — never
+    // after the owner clicks the link. Trial is a normal free
+    // package choice (default the 'trial' plan); purchase resolves
+    // the paid plan + modules + coupon. Prices are re-resolved at
+    // provisioning; nothing monetary is taken from the client.
+    const basket = await this.validateBasket(dto);
+
     await this.expireStale();
     await this.assertAvailable(slug, ownerEmail, ownerPhone);
     await this.rateLimit.assert(`signup:email:${ownerEmail}`, EMAIL_LIMIT, EMAIL_WINDOW_MS);
@@ -120,6 +134,11 @@ export class SignupService {
           slug,
           ownerEmail,
           ownerPhone,
+          intent: basket.intent,
+          planSlug: basket.planSlug,
+          billingMonths: basket.billingMonths,
+          modules: basket.modules as any,
+          couponCode: basket.couponCode,
           passwordHash,
           status: trial.requireEmailVerification ? 'PENDING_EMAIL' : 'VERIFIED',
           verificationTokenHash: trial.requireEmailVerification
@@ -155,7 +174,15 @@ export class SignupService {
         signupId: signup.id,
         status: signup.status,
         email: ownerEmail,
-        message: 'Your store is being created.',
+        intent: basket.intent,
+        planSlug: basket.planSlug,
+        billingMonths: basket.billingMonths,
+        modules: basket.modules,
+        couponCode: basket.couponCode,
+        message:
+          basket.intent === 'purchase'
+            ? 'Your store is being created. Log in to complete the payment and activate your plan.'
+            : 'Your store is being created.',
       };
     }
 
@@ -178,6 +205,11 @@ export class SignupService {
       signupId: signup.id,
       status: signup.status,
       email: ownerEmail,
+      intent: basket.intent,
+      planSlug: basket.planSlug,
+      billingMonths: basket.billingMonths,
+      modules: basket.modules,
+      couponCode: basket.couponCode,
       message:
         'Check your email for the verification link. It expires in 24 hours.',
     };
@@ -271,6 +303,8 @@ export class SignupService {
         alreadyVerified: true,
         slug: signup.slug,
         tenantName: signup.tenantName,
+        intent: signup.intent ?? 'trial',
+        planSlug: signup.planSlug ?? null,
       };
     }
 
@@ -310,6 +344,8 @@ export class SignupService {
       alreadyVerified: false,
       slug: signup.slug,
       tenantName: signup.tenantName,
+      intent: signup.intent ?? 'trial',
+      planSlug: signup.planSlug ?? null,
     };
   }
 
@@ -330,12 +366,39 @@ export class SignupService {
       where: { slug: signup.slug },
       select: { id: true, status: true },
     });
+    // Direct purchase: surface the invoice the owner must pay (the
+    // landing success page links straight to the admin billing area).
+    const invoice =
+      tenant && signup.intent === 'purchase'
+        ? await this.prisma.invoice
+            .findFirst({
+              where: { tenantId: tenant.id },
+              orderBy: { createdAt: 'desc' },
+              select: {
+                id: true,
+                number: true,
+                status: true,
+                total: true,
+                currency: true,
+                dueAt: true,
+              },
+            })
+            .catch(() => null)
+        : null;
 
     return {
       status: signup.status,
       slug: signup.slug,
       tenantName: signup.tenantName,
+      intent: signup.intent ?? 'trial',
+      planSlug: signup.planSlug ?? null,
+      billingMonths: signup.billingMonths ?? null,
+      modules: signup.modules ?? [],
+      couponCode: signup.couponCode ?? null,
       tenantStatus: tenant?.status ?? null,
+      invoice: invoice
+        ? { ...invoice, total: Number(invoice.total) }
+        : null,
       urls: tenant
         ? {
             admin: this.domainConfig.absoluteUrl(signup.slug, '/admin/'),
@@ -443,6 +506,62 @@ export class SignupService {
     }
 
     return { message };
+  }
+
+  /**
+   * Cross-field basket rules + catalogue validation. Returns the
+   * normalised basket stored on the SignupRequest row.
+   */
+  private async validateBasket(dto: CreateSignupDto) {
+    const intent = dto.intent ?? 'trial';
+    const modules = parseModuleSelections(dto.modules ?? []);
+    const couponCode = dto.couponCode?.trim().toUpperCase() || null;
+    if (intent === 'trial') {
+      if (modules.length > 0) {
+        throw new BadRequestException(
+          'Modules are bought with a paid plan — a trial package includes exactly what its console configuration lists',
+        );
+      }
+      if (couponCode) {
+        throw new BadRequestException(
+          'Coupon codes apply to a purchase, not a free trial package',
+        );
+      }
+      if (dto.billingMonths !== undefined && dto.billingMonths !== 1) {
+        throw new BadRequestException(
+          'A trial package has no billing period',
+        );
+      }
+      const version = await resolveTrialPlanVersion(
+        this.prisma,
+        dto.planSlug,
+      );
+      return {
+        intent,
+        planSlug: version.plan.slug as string,
+        billingMonths: null as number | null,
+        modules: [] as Array<{ id: string; quantity: number }>,
+        couponCode: null as string | null,
+      };
+    }
+    const resolved = await resolvePurchaseSelection(this.prisma, {
+      planSlug: dto.planSlug,
+      billingMonths: dto.billingMonths ?? 1,
+      modules,
+      couponCode,
+    });
+    return {
+      intent,
+      planSlug: resolved.planVersion.plan.slug as string,
+      billingMonths: resolved.billingMonths as number | null,
+      // Store the catalogue ids (not slugs) so provisioning attaches
+      // exactly what was chosen even if a slug is renamed meanwhile.
+      modules: resolved.modules.map(({ addOn, quantity }) => ({
+        id: addOn.id as string,
+        quantity,
+      })),
+      couponCode: resolved.couponCode,
+    };
   }
 
   private verificationUrl(token: string): string {

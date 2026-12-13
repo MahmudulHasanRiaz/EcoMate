@@ -123,11 +123,13 @@ export interface TrialSettings {
   trialDays: number;
   graceDays: number;
   /**
-   * Add-on slugs a new trial includes (trial-plan signups only).
-   * null = unset: today's behaviour — every active add-on except
-   * custom-domain and external-stores. [] = a trial with no add-ons.
-   * Changing this affects NEW signups only; existing trials are
-   * untouched.
+   * Add-on slugs a new trial includes on top of the trial package's
+   * own features/limits. Trial is a normal free package (Boss
+   * 2026-12-13): null or [] = no extra add-ons — the package config
+   * alone decides entitlements, no hardcoded full-product attach.
+   * A list attaches exactly those slugs (trial-granted, never billed
+   * until confirmed). Changing this affects NEW signups only;
+   * existing trials are untouched.
    */
   trialAddOnSlugs: string[] | null;
   trialEndPolicy: TrialEndPolicy;

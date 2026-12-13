@@ -452,6 +452,22 @@ model SignupRequest {
   ownerEmail            String
   ownerPhone            String?
   passwordHash          String
+  /// Direct-purchase signup (2026-12-13): 'trial' = the free trial
+  /// package (a normal console-configured plan, chosen — never forced);
+  /// 'purchase' = a paid plan bought at signup. For purchase,
+  /// planSlug/billingMonths/modules/couponCode carry the exact basket
+  /// the landing builder sent ({ intent, planSlug, billingMonths,
+  /// modules: [{ id, quantity }], couponCode }); provisioning resolves
+  /// prices from the console catalogue at provision time, never from
+  /// client-supplied amounts. modules is a JSON array of
+  /// { id, quantity } (id = AddOn id or slug). Trial rows keep
+  /// planSlug = the chosen free package slug (default 'trial') and
+  /// empty modules.
+  intent                String       @default("trial")
+  planSlug              String?
+  billingMonths         Int?
+  modules               Json         @default("[]")
+  couponCode            String?
   status                SignupStatus @default(PENDING_EMAIL)
   verificationTokenHash String?      @unique
   verificationExpiresAt DateTime?
@@ -1119,6 +1135,11 @@ model SubscriptionAddOn {
   /// (the registry is untouched), so the shop never breaks during
   /// trial/grace — only the billing waits for a knowing choice.
   trialGranted   Boolean      @default(false)
+  /// Units bought (direct-purchase signup): Unified Inbox / POS may be
+  /// bought in quantity (per account / per terminal); every other
+  /// add-on is quantity 1. Renewal pricing charges price x quantity
+  /// and the registry scales the add-on's limit grants by quantity.
+  quantity       Int          @default(1)
   /// When the tenant kept this add-on in the conversion review, or an
   /// operator confirmed/attached it deliberately. Null = unconfirmed.
   confirmedAt    DateTime?
