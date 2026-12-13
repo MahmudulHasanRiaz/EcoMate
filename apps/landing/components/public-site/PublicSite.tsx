@@ -4,7 +4,7 @@ import {
   fetchManagedLegal,
 } from '@/lib/landing-content';
 import { fetchLandingSettings } from '@/lib/landing-settings';
-import { fetchPublicAddOns, fetchPublicPlans } from '@/lib/plans';
+import { fetchPublicAddOns, fetchPublicPlans, MODULE_DEFS, moduleMonthlyPrice } from '@/lib/plans';
 import { EMPTY_BLOG_LIST, fetchBlogCategories, fetchBlogPosts } from '@/lib/blog';
 import { buildHttpUrl, buildWhatsAppUrl } from '@/lib/contact';
 import { fetchBranding } from '@/lib/branding';
@@ -151,13 +151,14 @@ export async function PublicSite({
 
   // Live console module prices override preview prices (copy stays
   // the approved BN/EN module copy, keyed by module id).
+  // Exact identity only (same resolver as builder/signup): substring
+  // matching let later storefront-* add-ons (e.g. storefront-referral
+  // at 149) overwrite the Storefront module price (499) on pricing,
+  // while signup correctly showed the console Storefront row.
   const modulePrice: Record<string, number> = {};
-  for (const a of addOns) {
-    if (a.price === null) continue;
-    const hay = `${a.slug} ${a.name}`.toLowerCase();
-    for (const id of ['storefront', 'inbox', 'pos', 'hr', 'accounting', 'landing']) {
-      if (hay.includes(id)) modulePrice[id] = a.price;
-    }
+  for (const def of MODULE_DEFS) {
+    const price = moduleMonthlyPrice(addOns, def.key);
+    if (price !== null) modulePrice[def.key] = price;
   }
 
   // Console blog posts replace the approved sample posts when present.
