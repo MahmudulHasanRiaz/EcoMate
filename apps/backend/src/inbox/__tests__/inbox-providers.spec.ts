@@ -128,11 +128,14 @@ describe('provider payloads', () => {
     expect(MESSENGER_WEBHOOK_FIELDS).toBe(
       'messages,message_echoes,messaging_postbacks,message_deliveries,message_reads,message_reactions,message_edits,messaging_handovers,messaging_referrals,messaging_optins',
     );
-    // Instagram: singular handover/referral, messaging_seen reads,
-    // no message_edits / plural Page fields.
+    // Instagram: singular referral, messaging_seen reads, no
+    // message_edits / plural Page fields, and NO messaging_handover
+    // (not in Meta's Instagram allowed list — 2026-12-13 production
+    // subscribed_apps error rejected the whole call).
     expect(INSTAGRAM_WEBHOOK_FIELDS).toBe(
-      'messages,messaging_seen,messaging_postbacks,message_reactions,messaging_handover,messaging_referral,messaging_optins',
+      'messages,messaging_seen,messaging_postbacks,message_reactions,messaging_referral,messaging_optins',
     );
+    expect(INSTAGRAM_WEBHOOK_FIELDS.split(',')).not.toContain('messaging_handover');
     for (const fields of [MESSENGER_WEBHOOK_FIELDS, INSTAGRAM_WEBHOOK_FIELDS]) {
       expect(fields.split(',')).not.toContain('messaging_reactions');
       expect(new Set(fields.split(',')).size).toBe(fields.split(',').length);
@@ -165,7 +168,7 @@ describe('provider payloads', () => {
     expect(fetchCalls[0].url).toContain('message_reactions');
     expect(fetchCalls[0].url).not.toContain('messaging_reactions');
     expect(fetchCalls[1].url).toContain('/ig-1/subscribed_apps');
-    expect(fetchCalls[1].url).toContain('messaging_handover');
+    expect(fetchCalls[1].url).not.toContain('messaging_handover');
     expect(prisma.inboxChannelConnection.update).toHaveBeenCalledWith({
       where: { id: 'c-msg' }, data: { lastError: null },
     });

@@ -539,14 +539,16 @@ export async function metaSubscribe(
 // subscribed_apps call, so no webhooks were subscribed at all).
 // Messenger (Page edge) allows message_edits / messaging_handovers /
 // messaging_referrals (plural). Instagram allows neither those
-// plurals nor message_edits — its handover/referral fields are
-// singular (messaging_handover / messaging_referral) and reads are
-// messaging_seen. Keep each list strictly inside its surface's
-// allowed set; inbox-providers.spec.ts pins both lists.
+// plurals nor message_edits, and its allowed list (per the
+// 2026-12-13 production subscribed_apps error) does NOT include
+// messaging_handover either — referral is singular
+// (messaging_referral) and reads are messaging_seen. Keep each list
+// strictly inside its surface's allowed set;
+// inbox-providers.spec.ts pins both lists.
 export const MESSENGER_WEBHOOK_FIELDS =
   'messages,message_echoes,messaging_postbacks,message_deliveries,message_reads,message_reactions,message_edits,messaging_handovers,messaging_referrals,messaging_optins';
 export const INSTAGRAM_WEBHOOK_FIELDS =
-  'messages,messaging_seen,messaging_postbacks,message_reactions,messaging_handover,messaging_referral,messaging_optins';
+  'messages,messaging_seen,messaging_postbacks,message_reactions,messaging_referral,messaging_optins';
 
 async function metaPost(
   apps: InboxChannelApps,
