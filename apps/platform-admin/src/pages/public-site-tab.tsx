@@ -7,8 +7,7 @@ import {
 import { PUBLIC_SITE_BN, PUBLIC_SITE_EN } from '../lib/public-site-strings';
 import type { LandingContentRow, Page } from '../types';
 import { ErrorNote, Skeleton } from '../components/ui';
-import { MediaPicker } from '../components/media-picker';
-import { resolveAbsoluteMediaUrl } from '../lib/media';
+import { MediaImageField } from '../components/media-image-field';
 
 type ApiFn = (path: string, init?: RequestInit) => Promise<Response>;
 
@@ -68,7 +67,6 @@ export function PublicSiteTab({
   const [edits, setEdits] = useState<Record<string, string>>({});
   const [logos, setLogos] = useState<LogoLists | null>(null);
   const [logosDirty, setLogosDirty] = useState(false);
-  const [pickerFor, setPickerFor] = useState<{ group: keyof LogoLists; index: number } | null>(null);
 
   const load = () => {
     setLoading(true);
@@ -275,7 +273,7 @@ export function PublicSiteTab({
         <h3 style={{ margin: '0 0 6px' }}>Logo lists (client / courier / tracking)</h3>
         <p className="muted-note">
           Only logos configured here are shown on the public site — an
-          empty list hides its section. Upload or pick a logo, set the
+          empty list hides its section. Choose a logo from the media gallery (upload or URL import inside the picker), set the
           name, order and on/off, then save and publish.
         </p>
         {(['clients', 'couriers', 'tracking'] as const).map((group) => (
@@ -283,10 +281,14 @@ export function PublicSiteTab({
             <strong style={{ textTransform: 'capitalize' }}>{group} logos</strong>
             {currentLogos[group].map((item, index) => (
               <div key={index} style={{ display: 'flex', gap: 8, flexWrap: 'wrap', alignItems: 'center', marginTop: 8 }}>
-                {item.logoUrl ? <img src={item.logoUrl} alt={item.name} style={{ height: 28, maxWidth: 110, objectFit: 'contain', background: '#fff', borderRadius: 4, padding: 2 }} /> : null}
                 <input aria-label={`${group} logo name`} placeholder="Name" value={item.name} onChange={(e) => { const next = structuredClone(currentLogos); next[group][index].name = e.target.value; setLogos(next); setLogosDirty(true); }} />
-                <input aria-label={`${group} logo URL`} placeholder="Logo URL (upload or paste)" value={item.logoUrl} style={{ flex: 1, minWidth: 200 }} onChange={(e) => { const next = structuredClone(currentLogos); next[group][index].logoUrl = e.target.value; setLogos(next); setLogosDirty(true); }} />
-                <button type="button" className="button button--ghost" onClick={() => setPickerFor({ group, index })}>Upload / pick logo</button>
+                <MediaImageField
+                  title="Pick a logo"
+                  value={item.logoUrl}
+                  folder="landing"
+                  previewSize="sm"
+                  onChange={(url) => { const next = structuredClone(currentLogos); next[group][index].logoUrl = url; setLogos(next); setLogosDirty(true); }}
+                />
                 <input aria-label={`${group} logo order`} type="number" value={item.order} style={{ width: 70 }} onChange={(e) => { const next = structuredClone(currentLogos); next[group][index].order = Number(e.target.value) || 0; setLogos(next); setLogosDirty(true); }} />
                 <label><input type="checkbox" checked={item.enabled} onChange={(e) => { const next = structuredClone(currentLogos); next[group][index].enabled = e.target.checked; setLogos(next); setLogosDirty(true); }} /> On</label>
                 <button type="button" className="button button--ghost" onClick={() => { const next = structuredClone(currentLogos); next[group].splice(index, 1); setLogos(next); setLogosDirty(true); }}>Remove</button>
@@ -301,19 +303,6 @@ export function PublicSiteTab({
           </div>
         ))}
       </div>
-      <MediaPicker
-        open={pickerFor !== null}
-        onClose={() => setPickerFor(null)}
-        kinds={['image']}
-        title="Pick a logo"
-        folder="landing"
-        onSelect={(asset) => {
-          if (!pickerFor) return;
-          const next = structuredClone(currentLogos);
-          next[pickerFor.group][pickerFor.index].logoUrl = resolveAbsoluteMediaUrl(asset.contentUrl);
-          setLogos(next); setLogosDirty(true); setPickerFor(null);
-        }}
-      />
       {visible.map((i) => (
         <div
           key={i}

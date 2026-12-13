@@ -23,6 +23,7 @@ import {
   resolvePurchaseSelection,
   resolveTrialPlanVersion,
   round2,
+  couponDiscountFor,
 } from './direct-purchase';
 
 /** Slug of the seeded trial package (prisma/seed.ts). Trial is a
@@ -676,7 +677,7 @@ export class ProvisioningService implements OnModuleInit, OnModuleDestroy {
         resolved.planVersion.plan.id,
       );
       // Coupon applies to the amount after the advance discount.
-      couponDiscount = this.offers.discountFor(
+      couponDiscount = couponDiscountFor(
         coupon,
         round2(invoicePlan.subtotal - invoicePlan.advanceDiscount),
       );

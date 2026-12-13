@@ -27,7 +27,6 @@ import {
   type LandingRowGroup,
   type LandingSection,
 } from '../lib/landing-content';
-import { resolveMediaUrl, type MediaAsset } from '../lib/media';
 import type {
   LandingContentHealth,
   LandingContentRevision,
@@ -42,7 +41,7 @@ import {
   ScrollableTabs,
   Skeleton,
 } from '../components/ui';
-import { MediaPicker } from '../components/media-picker';
+import { MediaImageField } from '../components/media-image-field';
 import { PublicSiteTab } from './public-site-tab';
 
 type ApiFn = (path: string, init?: RequestInit) => Promise<Response>;
@@ -89,8 +88,6 @@ function LocaleEditor({
   );
   const [isActive, setIsActive] = useState(row?.isActive ?? true);
   const [formError, setFormError] = useState<string | null>(null);
-  // Media-picker state: which 'media' field the open picker fills.
-  const [pickerFor, setPickerFor] = useState<string | null>(null);
 
   // Re-sync when the underlying row changes (after a save + reload).
   useEffect(() => {
@@ -102,14 +99,6 @@ function LocaleEditor({
 
   const setField = (name: string, value: string) =>
     setForm((current) => ({ ...current, [name]: value }));
-
-  /** A library pick stores the asset's ABSOLUTE content URL (the
-      landing consumes it from another origin — same as branding). */
-  function pickFromLibrary(asset: MediaAsset) {
-    if (!pickerFor) return;
-    setField(pickerFor, resolveMediaUrl(asset.contentUrl));
-    setPickerFor(null);
-  }
 
   const save = () => {
     const parsed = landingFormToValue(form, defs, scalar);
@@ -208,20 +197,12 @@ function LocaleEditor({
                 ))}
               </select>
             ) : field.kind === 'media' ? (
-              <span className="media-field">
-                <input
-                  value={form[field.name] ?? ''}
-                  onChange={(event) => setField(field.name, event.target.value)}
-                  placeholder="https://… or pick from the library"
-                />
-                <button
-                  type="button"
-                  className="button button--sm"
-                  onClick={() => setPickerFor(field.name)}
-                >
-                  Choose from library
-                </button>
-              </span>
+              <MediaImageField
+                title={`Choose ${field.label.toLowerCase()}`}
+                value={form[field.name] ?? ''}
+                onChange={(url) => setField(field.name, url)}
+                folder="landing"
+              />
             ) : field.kind === 'number' ? (
               <input
                 type="number"
@@ -292,13 +273,6 @@ function LocaleEditor({
           </button>
         ) : null}
       </div>
-      <MediaPicker
-        open={pickerFor !== null}
-        onClose={() => setPickerFor(null)}
-        onSelect={pickFromLibrary}
-        kinds={['image']}
-        title="Choose an image"
-      />
     </div>
   );
 }

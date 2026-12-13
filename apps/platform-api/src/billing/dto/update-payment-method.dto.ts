@@ -10,7 +10,10 @@ import {
   MinLength,
   ValidateIf,
 } from 'class-validator';
-import { PaymentMethodTypeDto } from './create-payment-method.dto';
+import {
+  PaymentMethodTypeDto,
+  PaymentMethodVisibilityDto,
+} from './create-payment-method.dto';
 
 export class UpdatePaymentMethodDto {
   @IsOptional()
@@ -48,6 +51,11 @@ export class UpdatePaymentMethodDto {
   @IsOptional()
   @IsBoolean()
   isActive?: boolean;
+
+  /** PUBLIC = tenant-facing checkout/signup; ADMIN_ONLY = console only. */
+  @IsOptional()
+  @IsEnum(PaymentMethodVisibilityDto)
+  visibility?: PaymentMethodVisibilityDto;
 
   @IsOptional()
   @IsInt()

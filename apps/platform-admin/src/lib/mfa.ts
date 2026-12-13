@@ -9,17 +9,12 @@ import {
  *
  * The outcome carries NO token: in `custom-jwt` mode the tokens live in
  * the session store (held by AuthProvider), and in `central-ba` mode
- * there are no tokens at all (cookie session). `recoveryCodes` is set
- * only on a central-ba sign-in that issued fresh backup codes for a
- * migrated MFA operator — the login page shows them once before
- * entering the console.
+ * there are no tokens at all (cookie session). A sign-in NEVER
+ * carries recovery codes: codes are shown only at first MFA setup
+ * or on explicit regenerate from the account page.
  */
 export type LoginOutcome =
-  | {
-      kind: 'session';
-      user: PlatformUser;
-      recoveryCodes?: string[];
-    }
+  | { kind: 'session'; user: PlatformUser }
   | { kind: 'mfa'; mfaSetupRequired: boolean };
 
 /**

@@ -96,6 +96,12 @@ export function SearchPalette({
   const [recent, setRecent] = useState<string[]>([]);
   const inputRef = useRef<HTMLInputElement>(null);
   const listRef = useRef<HTMLDivElement>(null);
+  // Hooks must run on every render, open or closed: this used to sit
+  // BELOW the `if (!open) return null` early return, so the first
+  // Search click changed the hook count and crashed the console.
+  // useDialogFocus itself no-ops while closed (same pattern as
+  // ConfirmDialog/Modal in ui.tsx).
+  const dialogRef = useDialogFocus(open);
 
   const flat = useMemo(() => flattenGroups(groups), [groups]);
   const trimmed = query.trim();
@@ -207,7 +213,6 @@ export function SearchPalette({
     inputRef.current?.focus();
   };
 
-  const dialogRef = useDialogFocus(true);
   let flatIndex = -1;
 
   return (

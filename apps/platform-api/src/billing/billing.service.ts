@@ -1015,11 +1015,16 @@ export class BillingService {
     }
     const method = await this.prisma.paymentMethod.findUnique({
       where: { id: dto.methodId },
-      select: { id: true, isActive: true, name: true },
+      select: { id: true, isActive: true, name: true, visibility: true },
     });
     if (!method) throw new NotFoundException('Payment method not found');
     if (!method.isActive) {
       throw new BadRequestException('This payment method is not active');
+    }
+    // ADMIN_ONLY methods are console-only: a tenant naming one (the id
+    // is never listed to them) must not be able to pay through it.
+    if (method.visibility === 'ADMIN_ONLY') {
+      throw new BadRequestException('This payment method is not available');
     }
     const existing = await this.prisma.paymentProof.findFirst({
       where: {
@@ -1100,6 +1105,7 @@ export class BillingService {
     };
   }
 
+  /** Console list: EVERY method, active or not, public or admin-only. */
   async methods() {
     return this.prisma.paymentMethod.findMany({
       orderBy: [{ sortOrder: 'asc' }, { name: 'asc' }],
@@ -1115,6 +1121,8 @@ export class BillingService {
         accountNumber: dto.accountNumber?.trim() || null,
         instructions: dto.instructions?.trim() || null,
         qrMediaUrl: dto.qrMediaUrl?.trim() || null,
+        isActive: dto.isActive ?? true,
+        visibility: (dto.visibility as any) ?? 'PUBLIC',
         sortOrder: dto.sortOrder ?? 0,
       },
     });
@@ -1149,6 +1157,7 @@ export class BillingService {
     if (dto.qrMediaUrl !== undefined)
       data.qrMediaUrl = dto.qrMediaUrl.trim() || null;
     if (dto.isActive !== undefined) data.isActive = dto.isActive;
+    if (dto.visibility !== undefined) data.visibility = dto.visibility;
     if (dto.sortOrder !== undefined) data.sortOrder = dto.sortOrder;
     const method = await this.prisma.paymentMethod.update({
       where: { id },

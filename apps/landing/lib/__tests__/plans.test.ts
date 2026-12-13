@@ -2,8 +2,12 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
   fetchPublicPlans,
   formatPlanPrice,
+  moduleMonthlyPrice,
+  planBaseMonthly,
+  resolveModuleAddOn,
   trialCtaCopy,
   trialDaysForPlans,
+  type PublicAddOn,
   type PublicPlan,
 } from '../plans';
 
@@ -131,5 +135,37 @@ describe('fetchPublicPlans', () => {
       vi.fn().mockResolvedValue({ ok: true, json: async () => ({}) }),
     );
     await expect(fetchPublicPlans()).resolves.toEqual([]);
+  });
+});
+
+describe('module catalogue resolution (builder = signup = console)', () => {
+  const addOn = (overrides: Partial<PublicAddOn> = {}): PublicAddOn => ({
+    id: 'a1', slug: 'admin-unified-inbox', name: 'Unified Inbox',
+    description: null, price: 399, currency: 'BDT', interval: 'MONTHLY',
+    features: ['admin_unified_inbox'], sortOrder: 94, ...overrides,
+  });
+
+  it('resolves builder key, console slug and feature key to the same row', () => {
+    const addOns = [addOn()];
+    for (const id of ['inbox', 'admin-unified-inbox', 'admin_unified_inbox', 'a1']) {
+      expect(resolveModuleAddOn(addOns, id).addOn?.slug).toBe('admin-unified-inbox');
+      expect(moduleMonthlyPrice(addOns, id)).toBe(399);
+    }
+  });
+
+  it('never substring-matches and never invents a price', () => {
+    // 'pos' must not match an unrelated slug containing it, and a
+    // private/missing module is unavailable (null), not 0 or a fallback.
+    const addOns = [addOn({ id: 'x', slug: 'composition-tools', features: [] })];
+    expect(resolveModuleAddOn(addOns, 'pos').addOn).toBeNull();
+    expect(moduleMonthlyPrice(addOns, 'pos')).toBeNull();
+    expect(moduleMonthlyPrice([], 'hr')).toBeNull();
+    expect(moduleMonthlyPrice([addOn({ price: null })], 'inbox')).toBeNull();
+    expect(resolveModuleAddOn([], 'hr').def?.name).toBe('HR Management');
+  });
+
+  it('base plan fee prefers console baseFee, as invoicing does', () => {
+    expect(planBaseMonthly(plan({ price: 9999, baseFee: 9649 }))).toBe(9649);
+    expect(planBaseMonthly(plan({ price: 9999, baseFee: null }))).toBe(9999);
   });
 });

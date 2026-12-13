@@ -19,10 +19,6 @@ import {
   baErrorMessage,
 } from './lib/ba-auth-errors';
 import {
-  hasLocalBackupCodesPresented,
-  markLocalBackupCodesPresented,
-} from './lib/backup-codes';
-import {
   classifyLoginResponse,
   deriveMfaSetupRequired,
   extractTotpSecret,
@@ -82,15 +78,11 @@ interface AuthValue {
   loginWithEmailOtp: (email: string, otp: string) => Promise<LoginOutcome>;
   /**
    * Complete the login second step for an MFA-enrolled account.
-   * Central-ba mode: `password` is the password the operator just
-   * signed in with — BA's `generate-backup-codes` needs password proof
-   * for the first-login fresh-codes screen. Returns fresh recovery
-   * codes when that screen is due (the login page shows them once).
+   * Never issues or returns recovery codes — an already-configured
+   * account's codes stay untouched at login; new codes come only
+   * from first setup or explicit regenerate on the account page.
    */
-  completeMfa: (
-    code: string,
-    password?: string,
-  ) => Promise<{ recoveryCodes?: string[] }>;
+  completeMfa: (code: string) => Promise<void>;
   /**
    * Start MFA enrollment. Central-ba mode: BA's `twoFactor.enable`
    * needs the password (the login page passes the one just typed).
@@ -102,8 +94,8 @@ interface AuthValue {
   verifyMfaSetup: (code: string) => Promise<{ recoveryCodes: string[] }>;
   /**
    * Central-ba mode only: release the sign-in hold after the operator
-   * has seen the fresh recovery codes, publishing the session so the
-   * console can be entered. No-op in custom-jwt mode.
+   * has seen the first-setup recovery codes, publishing the session
+   * so the console can be entered. No-op in custom-jwt mode.
    */
   acknowledgeBackupCodes: () => void;
   logout: () => void;
@@ -196,10 +188,10 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   const pendingMfaTokenRef = useRef<string | null>(null);
   /**
    * Central-ba sign-in hold: while true, the bridge must not publish a
-   * BA session — the operator is mid-login (MFA challenge, forced
-   * enrolment, or the fresh-recovery-codes screen) and the login page
-   * owns the next step. `pendingSessionRef` holds the session to
-   * publish when the hold is released.
+   * BA session — the operator is mid-login (MFA challenge or forced
+   * enrolment incl. its first-setup recovery codes) and the login
+   * page owns the next step. `pendingSessionRef` holds the session
+   * to publish when the hold is released.
    */
   const holdRef = useRef(false);
   const pendingSessionRef = useRef<Session | null>(null);
@@ -300,7 +292,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       }
       if (holdRef.current) {
         pendingSessionRef.current = next;
-        // Mid-login (MFA / enrolment / recovery codes): the login
+        // Mid-login (MFA / enrolment): the login
         // page must render its step, not the boot splash.
         settleSessionStatus('unauthenticated');
         return;
@@ -513,96 +505,29 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   }, [api, resolveMode, storeSession]);
 
   /**
-   * Fresh-backup-codes presentation (central-ba mode, survey §7.4).
-   *
-   * Migrated MFA operators arrive with an encrypted EMPTY backup-code
-   * set, so at first central-ba login the console issues a fresh set
-   * and shows it once. `generate-backup-codes` invalidates the previous
-   * set on every call, so this runs ONCE per operator:
-   *  1. platform marker `GET /auth/mfa/backup-codes-status`
-   *     (platform-api; 404 until that half lands → step 2 decides);
-   *  2. device-local marker (this browser);
-   *  3. issue via BA (needs the password just typed), then record the
-   *     presentation on the platform (best-effort) and locally.
-   * A failure to issue never blocks sign-in — the operator signs in
-   * normally and can issue codes from the account page.
-   */
-  const maybeIssueFreshBackupCodes = useCallback(
-    async (
-      me: PlatformUser,
-      password: string,
-    ): Promise<string[] | null> => {
-      if (!password) return null;
-      try {
-        const check = await fetch(
-          `${API_BASE}/auth/mfa/backup-codes-status`,
-          { credentials: 'include' },
-        ).catch(() => null);
-        if (check?.ok) {
-          const body: unknown = await check.json().catch(() => null);
-          if (
-            body &&
-            typeof body === 'object' &&
-            (body as { presented?: unknown }).presented === true
-          ) {
-            return null;
-          }
-        }
-      } catch {
-        // Endpoint absent/unreachable — the local marker decides.
-      }
-      if (hasLocalBackupCodesPresented(me.id)) return null;
-      const { data, error } =
-        await authClient.twoFactor.generateBackupCodes({ password });
-      if (error || !data?.backupCodes?.length) return null;
-      const codes = data.backupCodes;
-      try {
-        await fetch(`${API_BASE}/auth/mfa/backup-codes-presented`, {
-          method: 'POST',
-          headers: { 'content-type': 'application/json' },
-          credentials: 'include',
-          body: JSON.stringify({ presentedAt: new Date().toISOString() }),
-        }).catch(() => undefined);
-      } catch {
-        // Ignore — the local marker below still gates this browser.
-      }
-      markLocalBackupCodesPresented(me.id);
-      return codes;
-    },
-    [],
-  );
-
-  /**
    * Shared post-first-factor completion for central-ba sign-ins
    * (password in `loginCentral`, email OTP in `loginWithEmailOtp`):
-   * resolve the canonical operator, force SUPERADMIN MFA enrolment,
-   * issue fresh recovery codes once (password path only — the OTP path
-   * has no password to prove with), then publish the session.
-   * Callers hold the bridge (`holdRef.current = true`) before calling;
-   * this clears the hold on the publish path and leaves it held on the
-   * enrolment / fresh-codes paths, exactly as `loginCentral` did.
+   * force SUPERADMIN MFA enrolment, otherwise publish the session.
+   * Recovery codes are NEVER issued here: an already-configured
+   * account keeps its existing codes, and BA's
+   * `generate-backup-codes` (which invalidates the previous set on
+   * every call) runs only at first setup (`verifyMfaSetup` shows the
+   * enrolment set) or on explicit regenerate from the account page.
+   * Callers hold the bridge (`holdRef.current = true`) before
+   * calling; this clears the hold on the publish path and leaves it
+   * held on the enrolment path.
    */
   const finishCentralLogin = useCallback(
-    async (
-      me: PlatformUser,
-      password?: string,
-    ): Promise<LoginOutcome> => {
+    async (me: PlatformUser): Promise<LoginOutcome> => {
       if (deriveMfaSetupRequired(me)) {
         // Hold stays on: no context session until enrolment completes.
         return { kind: 'mfa', mfaSetupRequired: true };
-      }
-      if (me.mfaEnabled === true) {
-        const codes = await maybeIssueFreshBackupCodes(me, password ?? '');
-        if (codes) {
-          pendingSessionRef.current = { user: me };
-          return { kind: 'session', user: me, recoveryCodes: codes };
-        }
       }
       holdRef.current = false;
       storeSession({ user: me });
       return { kind: 'session', user: me };
     },
-    [maybeIssueFreshBackupCodes, storeSession],
+    [storeSession],
   );
 
   const loginLegacy = useCallback(
@@ -640,7 +565,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     async (email: string, password: string): Promise<LoginOutcome> => {
       // Hold the bridge until this login resolves: the BA session must
       // not publish (and bounce the login page to `/`) while the MFA
-      // challenge, forced enrolment, or fresh-codes screen is pending.
+      // challenge or forced enrolment is pending.
       holdRef.current = true;
       try {
         const { data, error } = await authClient.signIn.email({
@@ -659,7 +584,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
         // Signed in. The canonical operator comes from /auth/me (the
         // platform-api central shim), never from the BA session user.
         const me = await fetchMe();
-        return finishCentralLogin(me, password);
+        return finishCentralLogin(me);
       } catch (err) {
         holdRef.current = false;
         throw err;
@@ -717,9 +642,6 @@ export function AuthProvider({ children }: { children: ReactNode }) {
           );
         }
         const me = await fetchMe();
-        // No password on this path: fresh recovery codes are skipped
-        // (generate-backup-codes needs password proof); the operator
-        // can issue codes from the account page instead.
         return finishCentralLogin(me);
       } catch (err) {
         holdRef.current = false;
@@ -739,10 +661,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   );
 
   const completeMfaCentral = useCallback(
-    async (
-      code: string,
-      password?: string,
-    ): Promise<{ recoveryCodes?: string[] }> => {
+    async (code: string): Promise<void> => {
       holdRef.current = true;
       try {
         const trimmed = code.trim();
@@ -771,26 +690,18 @@ export function AuthProvider({ children }: { children: ReactNode }) {
           }
         }
         const me = await fetchMe();
-        const codes = password
-          ? await maybeIssueFreshBackupCodes(me, password)
-          : null;
-        if (codes) {
-          pendingSessionRef.current = { user: me };
-          return { recoveryCodes: codes };
-        }
         holdRef.current = false;
         storeSession({ user: me });
-        return {};
       } catch (err) {
         holdRef.current = false;
         throw err;
       }
     },
-    [maybeIssueFreshBackupCodes, storeSession],
+    [storeSession],
   );
 
   const completeMfaLegacy = useCallback(
-    async (code: string): Promise<{ recoveryCodes?: string[] }> => {
+    async (code: string): Promise<void> => {
       const mfaToken = pendingMfaTokenRef.current;
       if (!mfaToken) {
         throw new ApiError(
@@ -819,19 +730,15 @@ export function AuthProvider({ children }: { children: ReactNode }) {
         user: data.user,
       };
       storeSession(next);
-      return {};
     },
     [storeSession],
   );
 
   const completeMfa = useCallback(
-    async (
-      code: string,
-      password?: string,
-    ): Promise<{ recoveryCodes?: string[] }> => {
+    async (code: string): Promise<void> => {
       const nextMode = await resolveMode();
       if (nextMode === 'central-ba') {
-        return completeMfaCentral(code, password);
+        return completeMfaCentral(code);
       }
       return completeMfaLegacy(code);
     },

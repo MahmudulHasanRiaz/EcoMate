@@ -4848,3 +4848,58 @@ th{background:var(--em-surface-raised)}
 .tenant-summary>div{padding:10px 12px;border:1px solid var(--border,#262c3d);border-radius:6px;min-width:0}
 .tenant-summary dt{font-size:11px;letter-spacing:.04em;text-transform:uppercase;color:var(--muted,#8b93a7)}
 .tenant-summary dd{margin:3px 0 0;font-weight:600;overflow-wrap:anywhere}
+
+/* MediaImageField: preview-in-place image config (no raw URL input).
+   The picker dialog is the only place a URL is typed (URL import). */
+.media-image-field {
+  display: grid;
+  gap: 6px;
+  align-content: start;
+}
+.media-image-field-label {
+  font-size: 13px;
+  font-weight: 600;
+}
+.media-image-field-row {
+  display: flex;
+  align-items: center;
+  gap: var(--em-space-3, 12px);
+  flex-wrap: wrap;
+}
+.media-image-field-preview {
+  border-radius: var(--em-radius-md, 4px);
+  object-fit: contain;
+  background: #ffffff;
+  border: 1px solid var(--em-border);
+  flex: none;
+}
+.media-image-field-preview--sm { width: 32px; height: 32px; }
+.media-image-field-preview--md { width: 48px; height: 48px; }
+.media-image-field-preview--lg { width: 96px; height: 96px; }
+.media-image-field-preview--empty {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  background: var(--em-surface-muted, transparent);
+  color: var(--em-text-muted);
+  border-style: dashed;
+}
+.media-image-field-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+.media-picker-import {
+  display: flex;
+  gap: 8px;
+  align-items: center;
+  margin-top: 12px;
+}
+.media-picker-import input {
+  flex: 1;
+  min-width: 0;
+}
+.media-picker-import .button {
+  flex-shrink: 0;
+}

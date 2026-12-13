@@ -53,6 +53,21 @@ export function round2(value: number): number {
   return Math.round((value + Number.EPSILON) * 100) / 100;
 }
 
+/**
+ * Coupon discount on an amount, capped at the amount. Single formula
+ * for the signup coupon quote and the provisioning invoice, so the
+ * discount shown before signup is the discount invoiced after it.
+ * (OffersService.discountFor is the same rule for tenant invoices.)
+ */
+export function couponDiscountFor(
+  coupon: { type: string; value: unknown },
+  amount: number,
+): number {
+  return coupon.type === 'PERCENT'
+    ? Math.min(amount, round2((amount * Number(coupon.value)) / 100))
+    : Math.min(Number(coupon.value), amount);
+}
+
 /** Free months granted by an advance payment (Boss 2026-12-12). */
 export function advanceFreeMonths(billingMonths: number): number {
   if (billingMonths === 12) return 1;

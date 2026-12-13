@@ -467,6 +467,8 @@ export interface PaymentMethod {
   instructions?: string | null;
   qrMediaUrl?: string | null;
   isActive: boolean;
+  /** PUBLIC = tenant checkout/signup; ADMIN_ONLY = console only. */
+  visibility?: 'PUBLIC' | 'ADMIN_ONLY';
   sortOrder: number;
 }
 

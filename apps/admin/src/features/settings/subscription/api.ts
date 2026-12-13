@@ -106,6 +106,8 @@ export interface BillingMethod {
   accountNumber: string | null
   accountName: string | null
   instructions: string | null
+  /** QR image to scan at payment time (public methods only reach here). */
+  qrMediaUrl?: string | null
 }
 
 export interface PublicPlanOneTimeFee {

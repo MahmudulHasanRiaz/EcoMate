@@ -10,6 +10,7 @@ import { AuditService } from '../common/audit.service';
 import { Prisma } from '../generated/prisma/client';
 import { PlatformPrismaService } from '../prisma/prisma.service';
 import { MediaStorageService } from './media-storage.service';
+import { fetchMediaUrl } from './media-url-import';
 import {
   KIND_MIMES,
   MEDIA_ALLOWED_MIME,
@@ -347,6 +348,40 @@ export class MediaService {
       after: { filename, mimeType: mime, byteSize: row.byteSize.toString(), folder, driver: driver.name },
     });
     return this.mediaViewOf(row, this.storage.publicBaseUrl());
+  }
+
+  /**
+   * Import a public URL into the library (the picker's "upload from
+   * URL"). The download is SSRF-guarded (media-url-import.ts) and the
+   * bytes then pass the exact same verifyMediaBytes gate as a local
+   * upload via upload() — the stored asset is indistinguishable from
+   * a file upload, so fields never hotlink the source URL.
+   */
+  async importFromUrl(
+    input: { url: string; folder?: string; tags?: string[]; mimes?: string[] },
+    uploadedByUserId: string | null,
+  ): Promise<MediaAssetView> {
+    const fetched = await fetchMediaUrl(input.url, {
+      maxBytes: this.storage.maxBytes(),
+    });
+    const allowed = (input.mimes ?? [])
+      .map((m) => m.trim().toLowerCase())
+      .filter(Boolean);
+    if (allowed.length > 0 && !allowed.includes(fetched.mimeType)) {
+      throw new BadRequestException(
+        `That URL is ${fetched.mimeType} — this spot accepts ${allowed.join(', ')} only.`,
+      );
+    }
+    return this.upload(
+      {
+        bytes: fetched.bytes,
+        declaredMimeType: fetched.mimeType,
+        filename: fetched.filename,
+        folder: input.folder,
+        tags: input.tags,
+      },
+      uploadedByUserId,
+    );
   }
 
   async rename(

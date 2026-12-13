@@ -218,6 +218,13 @@ export function RenewTab({ canManage }: RenewTabProps) {
                     {method.instructions}
                   </p>
                 ) : null}
+                {method.qrMediaUrl ? (
+                  <img
+                    src={method.qrMediaUrl}
+                    alt={`${method.name} QR code`}
+                    className='mt-2 h-28 w-28 rounded-md border bg-white object-contain p-1'
+                  />
+                ) : null}
               </div>
             ))}
           </CardContent>

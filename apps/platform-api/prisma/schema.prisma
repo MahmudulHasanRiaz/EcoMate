@@ -128,6 +128,15 @@ enum PaymentMethodType {
   MANUAL
 }
 
+/// Who may see/use a manual payment method. PUBLIC = tenant-facing
+/// surfaces (tenant billing checkout, signup invoice payment);
+/// ADMIN_ONLY = console operators only — never listed to tenants and
+/// tenant-initiated proof/deposit submissions naming it are rejected.
+enum PaymentMethodVisibility {
+  PUBLIC
+  ADMIN_ONLY
+}
+
 enum PaymentProofStatus {
   PENDING
   APPROVED
@@ -1224,17 +1233,18 @@ model InvoiceLine {
 }
 
 model PaymentMethod {
-  id            String            @id @default(uuid())
+  id            String                  @id @default(uuid())
   type          PaymentMethodType
   name          String
   accountName   String?
   accountNumber String?
-  instructions  String?           @db.Text
+  instructions  String?                 @db.Text
   qrMediaUrl    String?
-  isActive      Boolean           @default(true)
-  sortOrder     Int               @default(0)
-  createdAt     DateTime          @default(now())
-  updatedAt     DateTime          @updatedAt
+  isActive      Boolean                 @default(true)
+  visibility    PaymentMethodVisibility @default(PUBLIC)
+  sortOrder     Int                     @default(0)
+  createdAt     DateTime                @default(now())
+  updatedAt     DateTime                @updatedAt
 
   proofs   PaymentProof[]
   payments Payment[]
@@ -1242,6 +1252,7 @@ model PaymentMethod {
   prepaidDeposits PrepaidDeposit[]
 
   @@index([type, isActive])
+  @@index([isActive, visibility, sortOrder])
 }
 
 model PaymentProof {

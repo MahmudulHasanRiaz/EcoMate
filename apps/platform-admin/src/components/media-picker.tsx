@@ -14,6 +14,7 @@ import { errorMessage } from '../lib/api';
 import {
   fetchMediaFolders,
   fetchMediaList,
+  importMediaFromUrl,
   folderLabel,
   formatBytes,
   mediaAcceptForKinds,
@@ -35,9 +36,13 @@ import { Modal, Skeleton, useToast } from './ui';
  *
  * Browse/search the library with the same server-side search as the
  * Media Library page (`?q=` over the full dataset — never a filter
- * over a loaded page), or upload a new file from the same dialog; the
- * new file lands at the top of the grid and can be picked at once.
- * Clicking a file picks it (single-pick chooser) and closes.
+ * over a loaded page), upload a new file from the same dialog, or
+ * import one from a public URL (the server downloads it INTO the
+ * library — fields never store a pasted hotlink). Uploaded/imported
+ * files land at the top of the grid; a URL import is picked at once.
+ * Clicking a file picks it (single-pick chooser) and closes. This is
+ * the ONLY place a URL is typed for an image field — the fields
+ * themselves show a preview + choose/clear, never a raw URL input.
  *
  * The picker returns the picked ASSET — it does not write anything to
  * the caller's field. Callers that store a URL (branding) use the
@@ -108,6 +113,8 @@ export function MediaPicker({
   const [loading, setLoading] = useState(false);
   const [loadError, setLoadError] = useState<string | null>(null);
   const [uploading, setUploading] = useState(false);
+  const [importUrl, setImportUrl] = useState('');
+  const [importing, setImporting] = useState(false);
   const [dragOver, setDragOver] = useState(false);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
 
@@ -123,6 +130,7 @@ export function MediaPicker({
     setDebouncedQ('');
     setKind(allowedKinds.length === 1 ? allowedKinds[0]! : '');
     setCurrentFolder(folder ?? '');
+    setImportUrl('');
     setVisible(PICKER_PAGE_SIZE);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [open]);
@@ -200,6 +208,40 @@ export function MediaPicker({
         'success',
       );
       void load();
+    }
+  }
+
+  async function handleImportUrl() {
+    const url = importUrl.trim();
+    if (!url || importing) return;
+    setImporting(true);
+    try {
+      const asset = await importMediaFromUrl(api, url, {
+        folder: currentFolder || undefined,
+        // The field's mime restriction applies to URL imports too —
+        // enforced server-side, so a wrong type never lands.
+        mimes: mimes && mimes.length > 0 ? mimes : undefined,
+      });
+      if (
+        (!mimes || mimes.length === 0) &&
+        kinds &&
+        kinds.length > 0 &&
+        !kinds.includes(asset.kind)
+      ) {
+        pushToast(
+          `That URL imported a ${asset.kind} file — this spot needs ${kinds.join(' or ')}. It is in the library, but was not picked.`,
+          'error',
+        );
+        void load();
+        return;
+      }
+      pushToast('Imported into the library and picked.', 'success');
+      onSelect(asset);
+      onClose();
+    } catch (err) {
+      pushToast(errorMessage(err), 'error');
+    } finally {
+      setImporting(false);
     }
   }
 
@@ -372,6 +414,31 @@ export function MediaPicker({
               ? 'Drop files to upload them'
               : `Uploads go to ${currentFolder === '' ? 'the root folder' : `“${currentFolder}”`} · up to 100 MB each`}
           </span>
+        </div>
+
+        <div className="media-picker-import">
+          <input
+            value={importUrl}
+            onChange={(event) => setImportUrl(event.target.value)}
+            onKeyDown={(event) => {
+              if (event.key === 'Enter') {
+                event.preventDefault();
+                void handleImportUrl();
+              }
+            }}
+            placeholder="…or paste a public file URL to import it into the library"
+            aria-label="Import a file from a URL"
+            autoComplete="off"
+            inputMode="url"
+          />
+          <button
+            type="button"
+            className="button button--sm"
+            disabled={importing || !importUrl.trim()}
+            onClick={() => void handleImportUrl()}
+          >
+            {importing ? 'Importing…' : 'Import from URL'}
+          </button>
         </div>
       </div>
     </Modal>

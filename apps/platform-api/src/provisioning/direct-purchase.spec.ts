@@ -1,5 +1,6 @@
 import {
   advanceFreeMonths,
+  couponDiscountFor,
   buildPurchaseInvoice,
   isQuantityModule,
   parseModuleSelections,
@@ -62,6 +63,13 @@ function prismaWith(version: any = paidVersion, addOns: any[] = [inbox, storefro
 }
 
 describe('direct-purchase pricing', () => {
+  it('coupon discount: percent/fixed, capped at the amount', () => {
+    expect(couponDiscountFor({ type: 'PERCENT', value: 10 }, 1000)).toBe(100);
+    expect(couponDiscountFor({ type: 'PERCENT', value: 100 }, 1000)).toBe(1000);
+    expect(couponDiscountFor({ type: 'FIXED', value: 250 }, 1000)).toBe(250);
+    expect(couponDiscountFor({ type: 'FIXED', value: 5000 }, 1000)).toBe(1000);
+  });
+
   it('advance discount: 12 months 1 free, 24 months 2 free, 1 month none', () => {
     expect(advanceFreeMonths(1)).toBe(0);
     expect(advanceFreeMonths(12)).toBe(1);

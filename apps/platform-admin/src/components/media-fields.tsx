@@ -13,6 +13,7 @@ import {
 } from '../lib/content-media';
 import { resolveAbsoluteMediaUrl, type MediaAsset } from '../lib/media';
 import { MediaPicker } from './media-picker';
+import { MediaImageField } from './media-image-field';
 
 /**
  * The ONLY media editor (landing-cms-media-design.md §7.1) — used by
@@ -28,7 +29,6 @@ import { MediaPicker } from './media-picker';
  */
 
 type PickerTarget =
-  | 'thumbnail-image'
   | 'thumbnail-video'
   | 'gallery-image'
   | 'gallery-video';
@@ -53,7 +53,6 @@ export function ContentMediaFields({
   legacy?: LegacyMediaValues;
 }) {
   const [pickerFor, setPickerFor] = useState<PickerTarget | null>(null);
-  const [imageUrlInput, setImageUrlInput] = useState('');
   const [videoUrlInput, setVideoUrlInput] = useState('');
   const [galleryNote, setGalleryNote] = useState<string | null>(null);
   const [previewPlaying, setPreviewPlaying] = useState(false);
@@ -67,9 +66,7 @@ export function ContentMediaFields({
     // where a relative /api path would not resolve (same rule as the
     // blog editor + branding logo/favicon).
     const url = resolveAbsoluteMediaUrl(asset.contentUrl);
-    if (pickerFor === 'thumbnail-image') {
-      patch({ thumbnailUrl: url });
-    } else if (pickerFor === 'thumbnail-video') {
+    if (pickerFor === 'thumbnail-video') {
       patch({ thumbnailVideoUrl: url });
     } else if (pickerFor === 'gallery-image') {
       const next = addGalleryEntry(
@@ -101,25 +98,6 @@ export function ContentMediaFields({
     setPickerFor(null);
   }
 
-  function addImageByUrl() {
-    const url = imageUrlInput.trim();
-    if (!url) return;
-    const next = addGalleryEntry(
-      value.galleryImages,
-      { url },
-      MEDIA_MAX_GALLERY_IMAGES,
-    );
-    if (next === null) {
-      setGalleryNote(
-        `The image gallery holds at most ${MEDIA_MAX_GALLERY_IMAGES} images.`,
-      );
-      return;
-    }
-    setGalleryNote(null);
-    setImageUrlInput('');
-    patch({ galleryImages: next });
-  }
-
   function addVideoByUrl() {
     const url = videoUrlInput.trim();
     if (!url) return;
@@ -141,11 +119,9 @@ export function ContentMediaFields({
       ? ['video']
       : ['image'];
   const pickerTitle =
-    pickerFor === 'thumbnail-image'
-      ? 'Choose a thumbnail image'
-      : pickerFor === 'thumbnail-video'
-        ? 'Choose a thumbnail video'
-        : pickerFor === 'gallery-image'
+    pickerFor === 'thumbnail-video'
+      ? 'Choose a thumbnail video'
+      : pickerFor === 'gallery-image'
           ? 'Add a gallery image'
           : 'Add a gallery video';
 
@@ -194,27 +170,28 @@ export function ContentMediaFields({
       </div>
       <p className="muted-note">
         {value.thumbnailType === 'video'
-          ? 'A video thumbnail needs a video URL and a poster image (shown before play). Switching back to Image keeps the video in the gallery below.'
+          ? 'A video thumbnail needs a video and a poster image (shown before play). Switching back to Image keeps the video in the gallery below.'
           : 'The card image for the archive, the detail hero, and the OG image. Empty is fine for a text-only item.'}
       </p>
 
-      <div className="inline-form">
-        <label>
-          {value.thumbnailType === 'video'
-            ? 'Poster image URL (shown before play)'
-            : 'Thumbnail image URL'}
-          <input
-            type="text"
-            value={value.thumbnailUrl}
-            onChange={(event) => patch({ thumbnailUrl: event.target.value })}
-            disabled={disabled}
-            maxLength={2048}
-            placeholder="https://… or pick from the library"
-          />
-        </label>
-        {value.thumbnailType === 'video' ? (
+      <MediaImageField
+        label={
+          value.thumbnailType === 'video'
+            ? 'Poster image (shown before play)'
+            : 'Thumbnail image'
+        }
+        title="Choose a thumbnail image"
+        value={value.thumbnailUrl}
+        onChange={(url) => patch({ thumbnailUrl: url })}
+        folder={folder}
+        disabled={disabled}
+        previewSize="lg"
+      />
+      {value.thumbnailType === 'video' ? (
+        <div className="inline-form">
           <label>
-            Thumbnail video URL
+            Thumbnail video (YouTube / Vimeo link, or pick an uploaded
+            video below)
             <input
               type="text"
               value={value.thumbnailVideoUrl}
@@ -223,20 +200,12 @@ export function ContentMediaFields({
               }
               disabled={disabled}
               maxLength={2048}
-              placeholder="YouTube / Vimeo link, or pick an uploaded video"
+              placeholder="YouTube / Vimeo link"
             />
           </label>
-        ) : null}
-      </div>
+        </div>
+      ) : null}
       <div className="form-actions">
-        <button
-          type="button"
-          className="button"
-          disabled={disabled}
-          onClick={() => setPickerFor('thumbnail-image')}
-        >
-          Pick thumbnail from library
-        </button>
         {value.thumbnailType === 'video' ? (
           <button
             type="button"
@@ -245,16 +214,6 @@ export function ContentMediaFields({
             onClick={() => setPickerFor('thumbnail-video')}
           >
             Pick video from library
-          </button>
-        ) : null}
-        {value.thumbnailUrl ? (
-          <button
-            type="button"
-            className="button button--ghost"
-            disabled={disabled}
-            onClick={() => patch({ thumbnailUrl: '' })}
-          >
-            Remove thumbnail
           </button>
         ) : null}
       </div>
@@ -273,10 +232,7 @@ export function ContentMediaFields({
             <option value="">Choose a gallery image…</option>
             {value.galleryImages.map((image, index) => (
               <option key={`${image.url}-${index}`} value={image.url}>
-                {image.alt || image.caption || `Image ${index + 1}`} —{' '}
-                {image.url.length > 60
-                  ? `…${image.url.slice(-57)}`
-                  : image.url}
+                {image.alt || image.caption || `Image ${index + 1}`}
               </option>
             ))}
           </select>
@@ -319,9 +275,6 @@ export function ContentMediaFields({
                 />
               ) : null}
               <div className="media-gallery-fields">
-                <span className="media-gallery-url" title={image.url}>
-                  {image.url}
-                </span>
                 <input
                   type="text"
                   value={image.alt ?? ''}
@@ -415,25 +368,6 @@ export function ContentMediaFields({
           ))}
         </div>
       ) : null}
-      <div className="inline-form">
-        <label>
-          Add image by URL
-          <input
-            type="text"
-            value={imageUrlInput}
-            onChange={(event) => setImageUrlInput(event.target.value)}
-            disabled={disabled}
-            maxLength={2048}
-            placeholder="https://…"
-            onKeyDown={(event) => {
-              if (event.key === 'Enter') {
-                event.preventDefault();
-                addImageByUrl();
-              }
-            }}
-          />
-        </label>
-      </div>
       <div className="form-actions">
         <button
           type="button"
@@ -441,15 +375,7 @@ export function ContentMediaFields({
           disabled={disabled || value.galleryImages.length >= MEDIA_MAX_GALLERY_IMAGES}
           onClick={() => setPickerFor('gallery-image')}
         >
-          Add from library
-        </button>
-        <button
-          type="button"
-          className="button"
-          disabled={disabled || !imageUrlInput.trim()}
-          onClick={addImageByUrl}
-        >
-          Add by URL
+          Add image (gallery / upload / URL import)
         </button>
       </div>
 
@@ -638,26 +564,13 @@ export function ContentMediaFields({
       (legacy.featuredImageUrl || legacy.videoUrl || (legacy.galleryUrls ?? []).length > 0) ? (
         <details className="media-legacy">
           <summary>Legacy values (read-only, from before the media model)</summary>
-          <dl>
-            {legacy.featuredImageUrl ? (
-              <>
-                <dt>Featured image</dt>
-                <dd>{legacy.featuredImageUrl}</dd>
-              </>
-            ) : null}
-            {legacy.videoUrl ? (
-              <>
-                <dt>Video</dt>
-                <dd>{legacy.videoUrl}</dd>
-              </>
-            ) : null}
-            {(legacy.galleryUrls ?? []).length > 0 ? (
-              <>
-                <dt>Gallery URLs</dt>
-                <dd>{(legacy.galleryUrls ?? []).join(', ')}</dd>
-              </>
-            ) : null}
-          </dl>
+          <p className="muted-note">
+            {legacy.featuredImageUrl ? 'A legacy featured image is set. ' : ''}
+            {legacy.videoUrl ? 'A legacy video is set. ' : ''}
+            {(legacy.galleryUrls ?? []).length > 0
+              ? `${(legacy.galleryUrls ?? []).length} legacy gallery image(s) are set.`
+              : ''}
+          </p>
           <p className="muted-note">
             These columns are kept during the transition and updated
             automatically on every save.

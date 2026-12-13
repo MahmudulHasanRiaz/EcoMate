@@ -4,13 +4,16 @@
  * (ecomate-pricing-offer-preview): same markup structure, CSS tokens,
  * copy (Bangla + English, follows the landing locale toggle),
  * sliders, billing toggle, showcase, modules and builder.
- * Plan price/credit/rate/trial come from the console public API;
- * module prices come from public add-ons when published, otherwise the
- * approved preview price is shown (console add-ons are still private).
+ * Plan price/credit/rate/trial and module prices come ONLY from the
+ * console public API (plans + public add-ons) — the same catalogue
+ * signup and provisioning invoice from. A module with no published
+ * console price is shown unavailable and cannot be selected; there
+ * is no hardcoded preview price to disagree with signup.
  */
 import React, { useMemo, useRef, useState } from 'react';
 import Link from 'next/link';
 import type { PublicAddOn, PublicPlan } from '@/lib/plans';
+import { moduleDefFor, moduleMonthlyPrice } from '@/lib/plans';
 import { WhatsAppIcon } from '@/components/v3/BrandIcons';
 import { Reveal } from '@/components/motion/Reveal';
 import { staggerDelayMs } from '@/lib/motion';
@@ -214,30 +217,30 @@ const CSS = `.prx{
 `;
 
 type Plan = { id: string; name: string; price: number; creditsNum: number; rateNum: number; popular: boolean; extraMax: number; extraStep: number };
-type Mod = { id: string; name: string; price: number; unit: string; per: string; qtyLabel?: string; usage?: string; desc: string; match: RegExp };
+type Mod = { id: string; name: string; price: number | null; unit: string; per: string; qtyLabel?: string; usage?: string; desc: string };
 
 const FALLBACK_PLANS: Plan[] = [
-  { id: 'starter', name: 'Starter', price: 999, creditsNum: 330, rateNum: 3.0, popular: false, extraMax: 1000, extraStep: 10 },
-  { id: 'growth', name: 'Growth', price: 2499, creditsNum: 1000, rateNum: 2.5, popular: true, extraMax: 3000, extraStep: 50 },
-  { id: 'scale', name: 'Scale', price: 4999, creditsNum: 2500, rateNum: 2.0, popular: false, extraMax: 5000, extraStep: 50 },
-  { id: 'advanced', name: 'Advanced', price: 9999, creditsNum: 6250, rateNum: 1.6, popular: false, extraMax: 10000, extraStep: 100 },
+  { id: 'starter', name: 'Starter', creditsNum: 330, rateNum: 3.0, popular: false, extraMax: 1000, extraStep: 10 },
+  { id: 'growth', name: 'Growth', creditsNum: 1000, rateNum: 2.5, popular: true, extraMax: 3000, extraStep: 50 },
+  { id: 'scale', name: 'Scale', creditsNum: 2500, rateNum: 2.0, popular: false, extraMax: 5000, extraStep: 50 },
+  { id: 'advanced', name: 'Advanced', creditsNum: 6250, rateNum: 1.6, popular: false, extraMax: 10000, extraStep: 100 },
 ];
 const MODULES: Record<'bn' | 'en', Mod[]> = {
   bn: [
-  { id: 'storefront', name: 'Storefront', price: 999, unit: 'মাস', per: '/মাস', match: /storefront/i, desc: 'নিজের ব্র্যান্ডের অনলাইন দোকান — কাস্টম ডোমেইনসহ, অর্ডার সরাসরি মূল EcoMate সফটওয়্যারে।' },
-  { id: 'inbox', name: 'Unified Inbox', price: 499, unit: 'চ্যানেল/মাস', per: '/চ্যানেল/মাস', qtyLabel: 'চ্যানেল', usage: 'ব্যবহার অনুযায়ী চার্জ আলাদা', match: /inbox/i, desc: 'Facebook, Instagram ও WhatsApp — সব মেসেজ আর কমেন্ট এক ইনবক্সে, টিম মিলে রিপ্লাই।' },
-  { id: 'pos', name: 'POS', price: 999, unit: 'শোরুম/মাস', per: '/শোরুম/মাস', qtyLabel: 'শোরুম', match: /\bpos\b/i, desc: 'শোরুমে দ্রুত বিলিং — বারকোড স্ক্যান, রিসিপ্ট প্রিন্ট, স্টক অটো আপডেট।' },
-  { id: 'hr', name: 'HR Management', price: 999, unit: 'মাস', per: '/মাস', match: /hr|human/i, desc: 'কর্মীর তথ্য, উপস্থিতি, ছুটি আর বেতনের হিসাব — সব এক জায়গায়।' },
-  { id: 'accounting', name: 'Accounting', price: 799, unit: 'মাস', per: '/মাস', match: /accounting/i, desc: 'আয়-ব্যয়ের খাতা, লাভ-ক্ষতির হিসাব আর ব্যাংক-ক্যাশ মেলানো।' },
-  { id: 'landing', name: 'Landing Pages', price: 499, unit: 'মাস', per: '/মাস', match: /landing/i, desc: 'ক্যাম্পেইনের জন্য আলাদা ল্যান্ডিং পেজ — এক প্রোডাক্টের অফারে বেশি কনভার্সন।' },
+  { id: 'storefront', name: 'Storefront', unit: 'মাস', per: '/মাস', desc: 'নিজের ব্র্যান্ডের অনলাইন দোকান — কাস্টম ডোমেইনসহ, অর্ডার সরাসরি মূল EcoMate সফটওয়্যারে।' },
+  { id: 'inbox', name: 'Unified Inbox', unit: 'চ্যানেল/মাস', per: '/চ্যানেল/মাস', qtyLabel: 'চ্যানেল', usage: 'ব্যবহার অনুযায়ী চার্জ আলাদা', desc: 'Facebook, Instagram ও WhatsApp — সব মেসেজ আর কমেন্ট এক ইনবক্সে, টিম মিলে রিপ্লাই।' },
+  { id: 'pos', name: 'POS', unit: 'শোরুম/মাস', per: '/শোরুম/মাস', qtyLabel: 'শোরুম', desc: 'শোরুমে দ্রুত বিলিং — বারকোড স্ক্যান, রিসিপ্ট প্রিন্ট, স্টক অটো আপডেট।' },
+  { id: 'hr', name: 'HR Management', unit: 'মাস', per: '/মাস', desc: 'কর্মীর তথ্য, উপস্থিতি, ছুটি আর বেতনের হিসাব — সব এক জায়গায়।' },
+  { id: 'accounting', name: 'Accounting', unit: 'মাস', per: '/মাস', desc: 'আয়-ব্যয়ের খাতা, লাভ-ক্ষতির হিসাব আর ব্যাংক-ক্যাশ মেলানো।' },
+  { id: 'landing', name: 'Landing Pages', unit: 'মাস', per: '/মাস', desc: 'ক্যাম্পেইনের জন্য আলাদা ল্যান্ডিং পেজ — এক প্রোডাক্টের অফারে বেশি কনভার্সন।' },
   ],
   en: [
-  { id: 'storefront', name: 'Storefront', price: 999, unit: 'month', per: '/month', match: /storefront/i, desc: 'Your own branded online store with a custom domain — orders land straight in the main EcoMate software.' },
-  { id: 'inbox', name: 'Unified Inbox', price: 499, unit: 'channel/month', per: '/channel/month', qtyLabel: 'channels', usage: 'usage charges are separate', match: /inbox/i, desc: 'Facebook, Instagram and WhatsApp — every message and comment in one inbox, answered by your team together.' },
-  { id: 'pos', name: 'POS', price: 999, unit: 'showroom/month', per: '/showroom/month', qtyLabel: 'showrooms', match: /\bpos\b/i, desc: 'Fast showroom billing — barcode scan, receipt print, stock updated automatically.' },
-  { id: 'hr', name: 'HR Management', price: 999, unit: 'month', per: '/month', match: /hr|human/i, desc: 'Employee records, attendance, leave and payroll — all in one place.' },
-  { id: 'accounting', name: 'Accounting', price: 799, unit: 'month', per: '/month', match: /accounting/i, desc: 'Income and expense ledger, profit and loss, and bank-cash reconciliation.' },
-  { id: 'landing', name: 'Landing Pages', price: 499, unit: 'month', per: '/month', match: /landing/i, desc: 'Dedicated campaign landing pages — one product, one offer, more conversions.' },
+  { id: 'storefront', name: 'Storefront', unit: 'month', per: '/month', desc: 'Your own branded online store with a custom domain — orders land straight in the main EcoMate software.' },
+  { id: 'inbox', name: 'Unified Inbox', unit: 'channel/month', per: '/channel/month', qtyLabel: 'channels', usage: 'usage charges are separate', desc: 'Facebook, Instagram and WhatsApp — every message and comment in one inbox, answered by your team together.' },
+  { id: 'pos', name: 'POS', unit: 'showroom/month', per: '/showroom/month', qtyLabel: 'showrooms', desc: 'Fast showroom billing — barcode scan, receipt print, stock updated automatically.' },
+  { id: 'hr', name: 'HR Management', unit: 'month', per: '/month', desc: 'Employee records, attendance, leave and payroll — all in one place.' },
+  { id: 'accounting', name: 'Accounting', unit: 'month', per: '/month', desc: 'Income and expense ledger, profit and loss, and bank-cash reconciliation.' },
+  { id: 'landing', name: 'Landing Pages', unit: 'month', per: '/month', desc: 'Dedicated campaign landing pages — one product, one offer, more conversions.' },
   ],
 };
 const ICONS: Record<string, string> = {
@@ -321,7 +324,7 @@ const STR = {
     more: 'আরও দেখুন', less: 'কম দেখুন',
     modH: 'দরকার হলে module যোগ করুন',
     modSub: 'এগুলো মূল EcoMate সফটওয়্যারের অংশ নয় — যার যেটা লাগবে, শুধু সেটার জন্যই পে করবেন।',
-    separateModule: 'আলাদা module',
+    separateModule: 'আলাদা module', modUnavailable: 'এখন পাওয়া যাচ্ছে না',
     bldH: 'নিজের প্যাকেজ নিজে সাজান',
     bldSub: 'একটা বেস প্ল্যান বেছে নিন, দরকারি module চালু করুন — মোট খরচ সাথে সাথে দেখে নিন।',
     step1: 'বেস প্ল্যান বেছে নিন', basePlanAria: 'বেস প্ল্যান',
@@ -335,7 +338,7 @@ const STR = {
     sumBilling: (months: string, free: string) => `বিলিং: ${months} মাস — ${free} মাস ফ্রি ছাড়`,
     sumOnce: (months: string) => `একসাথে পেমেন্ট (${months} মাসের জন্য)`,
     totalEff: 'মোট কার্যকর প্রতি মাসে', totalMonth: 'মোট প্রতি মাসে', effSuffix: ' (কার্যকর)',
-    builderCta: 'এই package দিয়ে free trial শুরু করুন', buyNow: 'এখনই কিনুন',
+    builderCta: 'এই package দিয়ে শুরু করুন', buyNow: 'এখনই কিনুন',
     builderNoteAdvance: (months: string, free: string, total: string, d: number) => `${months} মাসের প্যাকেজে ${free} মাস ফ্রি — একসাথে ${total} পেমেন্ট। ট্রায়ালের ${d} দিন বেস প্ল্যান সম্পূর্ণ ফ্রি।`,
     builderNoteMonthly: (d: number) => `ট্রায়ালের ${d} দিন বেস প্ল্যান সম্পূর্ণ ফ্রি। Module ট্রায়ালেও আলাদা — চালু করলেই শুধু সেটার বিল আসবে।`,
     closing: (d: number) => <><strong>এখনো ভাবছেন?</strong> আগে নিজের দোকানে {d} দিন ফ্রি ট্রায়ালে চালিয়ে দেখুন — কার্ড লাগবে না, পছন্দ না হলে কিনতে হবে না।</>,
@@ -373,7 +376,7 @@ const STR = {
     more: 'Show more', less: 'Show less',
     modH: 'Add modules only if you need them',
     modSub: 'These are not part of the main EcoMate software — pay only for the ones you actually need.',
-    separateModule: 'Separate module',
+    separateModule: 'Separate module', modUnavailable: 'Not available yet',
     bldH: 'Build your own package',
     bldSub: 'Pick a base plan, switch on the modules you need — see the total instantly.',
     step1: 'Choose a base plan', basePlanAria: 'Base plan',
@@ -387,7 +390,7 @@ const STR = {
     sumBilling: (months: string, free: string) => `Billing: ${months} months — ${free} month${free === '1' ? '' : 's'} free discount`,
     sumOnce: (months: string) => `Upfront payment (for ${months} months)`,
     totalEff: 'Effective total per month', totalMonth: 'Total per month', effSuffix: ' (effective)',
-    builderCta: 'Start free trial with this package', buyNow: 'Buy now',
+    builderCta: 'Start with this package', buyNow: 'Buy now',
     builderNoteAdvance: (months: string, free: string, total: string, d: number) => `${free} month${free === '1' ? '' : 's'} free on the ${months}-month package — ${total} upfront. The base plan is completely free for the ${d}-day trial.`,
     builderNoteMonthly: (d: number) => `The base plan is completely free for the ${d}-day trial. Modules stay separate during the trial too — you are billed only for what you switch on.`,
     closing: (d: number) => <><strong>Still thinking?</strong> Run it in your own shop on a {d}-day free trial first — no card needed, and no obligation to buy.</>,
@@ -417,10 +420,11 @@ export function PricingBuilder({ plans, addOns }: { plans: PublicPlan[]; addOns:
       };
     });
   }, [plans]);
-  const MODS: Mod[] = useMemo(() => MODULES[locale].map((m) => {
-    const a = addOns.find((x) => m.match.test(x.name) || m.match.test(x.slug));
-    return a && a.price ? { ...m, price: a.interval === 'YEARLY' ? Math.round(a.price / 12) : a.price } : m;
-  }), [addOns, locale]);
+  // Console price or unavailable — never a fallback number.
+  const MODS: Mod[] = useMemo(() => MODULES[locale].map((m) => ({
+    ...m,
+    price: moduleMonthlyPrice(addOns, m.id),
+  })), [addOns, locale]);
   const trialDays = Math.max(0, ...plans.map((p) => p.trialDays || 0)) || 14;
 
   const [billingId, setBillingId] = useState<BillingId>('monthly');
@@ -465,7 +469,7 @@ export function PricingBuilder({ plans, addOns }: { plans: PublicPlan[]; addOns:
   }
   for (const m of MODS) {
     const s = modState[m.id];
-    if (!s?.on) continue;
+    if (!s?.on || m.price === null) continue;
     const cost = m.price * s.qty; total += cost;
     sumLines.push({ label: m.name + (m.qtyLabel ? ` × ${s.qty} ${m.qtyLabel}` : '') + (m.usage ? t.sumUsage : ''), amount: fmt(cost) });
   }
@@ -478,7 +482,7 @@ export function PricingBuilder({ plans, addOns }: { plans: PublicPlan[]; addOns:
   // Contact settings (managed landing content); unconfigured = hidden.
   const dock = content.dock;
   const waPricing = buildWhatsAppUrl(dock.whatsapp, dock.whatsappPricingMessage);
-  const chosenModules = MODS.filter((m) => modState[m.id]?.on)
+  const chosenModules = MODS.filter((m) => modState[m.id]?.on && m.price !== null)
     .map((m) => m.name + (m.qtyLabel ? ` × ${modState[m.id].qty}` : ''))
     .join(', ') || t.none;
   const waPackage = buildWhatsAppUrl(
@@ -490,6 +494,22 @@ export function PricingBuilder({ plans, addOns }: { plans: PublicPlan[]; addOns:
       billing: b.months === 1 ? t.billingMonthly : t.billingMonths(b.months === 12 ? t.n12 : t.n24),
     }),
   );
+
+  // Carry the exact builder selection into signup as console slugs,
+  // so the signup summary resolves the same add-on rows (and prices)
+  // the builder total was computed from.
+  const signupPurchaseHref = (() => {
+    const params = new URLSearchParams({
+      intent: 'purchase',
+      plan: plan.id,
+      billing: billingId,
+    });
+    const mods = MODS.filter((m) => modState[m.id]?.on && m.price !== null)
+      .map((m) => `${moduleDefFor(m.id)?.slug ?? m.id}:${modState[m.id].qty}`);
+    if (mods.length) params.set('modules', mods.join(','));
+    if (extraOf(plan) > 0) params.set('extraCredits', String(extraOf(plan)));
+    return `/signup?${params.toString()}`;
+  })();
 
   const featCard = (g: (typeof GROUPS)['bn'][number]) => (
     <article className="feat" key={g.label}>
@@ -630,7 +650,9 @@ export function PricingBuilder({ plans, addOns }: { plans: PublicPlan[]; addOns:
               <article className="mod" key={m.id}>
                 <div className="top"><h3>{m.name}</h3><span className="mod-badge">{t.separateModule}</span></div>
                 <p className="desc">{m.desc}</p>
-                <div className="mprice"><span className="amt num">{fmt(m.price)}</span><span className="per">{m.per}</span></div>
+                {m.price !== null
+                  ? <div className="mprice"><span className="amt num">{fmt(m.price)}</span><span className="per">{m.per}</span></div>
+                  : <div className="mprice"><span className="per">{t.modUnavailable}</span></div>}
                 {m.usage && <div className="usage">+ {m.usage}</div>}
               </article>
             ))}
@@ -664,7 +686,7 @@ export function PricingBuilder({ plans, addOns }: { plans: PublicPlan[]; addOns:
                   <div className="mrow" key={m.id}>
                     <div className="info">
                       <div className="mn">{m.name}</div>
-                      <div className="mp num">{fmt(m.price)}/{m.unit}{m.usage ? t.usageSuffix : ''}</div>
+                      <div className="mp num">{m.price !== null ? <>{fmt(m.price)}/{m.unit}{m.usage ? t.usageSuffix : ''}</> : t.modUnavailable}</div>
                     </div>
                     {m.qtyLabel && (
                       <span className="qty" hidden={!s.on}>
@@ -675,7 +697,7 @@ export function PricingBuilder({ plans, addOns }: { plans: PublicPlan[]; addOns:
                       </span>
                     )}
                     <label className="switch">
-                      <input type="checkbox" checked={s.on} aria-label={t.enable(m.name)}
+                      <input type="checkbox" checked={s.on && m.price !== null} disabled={m.price === null} aria-label={t.enable(m.name)}
                         onChange={(e) => setModState((st) => ({ ...st, [m.id]: { ...st[m.id], on: e.target.checked } }))} />
                     </label>
                   </div>
@@ -692,9 +714,9 @@ export function PricingBuilder({ plans, addOns }: { plans: PublicPlan[]; addOns:
                 <span className="tv num">{fmt(effMonthly(total))} <small>{t.perMonth}{b.months > 1 ? t.effSuffix : ''}</small></span>
               </div>
             </div>
-            <Link href="/signup" className="builder-cta">{t.builderCta}</Link>
+            <Link href={signupPurchaseHref} className="builder-cta">{t.builderCta}</Link>
             <div className="builder-links">
-              <Link href="/signup">{t.buyNow}</Link>
+              <Link href={signupPurchaseHref}>{t.buyNow}</Link>
               {waPackage && (<>
               <span className="bl-sep" aria-hidden="true">·</span>
               <a className="wa-link" href={waPackage} target="_blank" rel="noopener"><span className="wa-ico wa-ico-sm" aria-hidden="true"><WhatsAppIcon size={14} /></span>{t.waAsk}</a>

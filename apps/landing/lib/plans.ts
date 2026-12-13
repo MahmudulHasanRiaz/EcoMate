@@ -169,3 +169,86 @@ export function addOnMonthlyCost(a: PublicAddOn): number {
 export function formatBdt(n: number): string {
   return '৳' + Math.round(n).toLocaleString('en-US');
 }
+
+/**
+ * Sellable modules shown in the pricing builder and carried into
+ * signup. This is an identity map ONLY (builder key -> console add-on
+ * slug / feature key / display name): it carries NO prices. Module
+ * prices come exclusively from the console public add-on catalogue
+ * (`GET /public/add-ons`, fetchPublicAddOns above) — the same rows
+ * provisioning invoices from. A module whose console add-on is
+ * missing, private or unpriced is unavailable everywhere (builder and
+ * signup alike); neither surface may invent a fallback price or show
+ * ৳0 for it. That split was the builder-vs-signup total mismatch:
+ * the builder showed hardcoded preview prices for private modules
+ * while signup resolved them to 0 with the raw key as the name.
+ */
+export interface ModuleDef {
+  /** Stable builder/query key, e.g. 'inbox'. */
+  key: string;
+  /** Canonical console add-on slug sent to signup/provisioning. */
+  slug: string;
+  /** Feature key the console add-on grants (rename-proof match). */
+  feature: string;
+  /** Display name when the console row is unavailable. Never a raw key. */
+  name: string;
+  /** Sold per unit (Inbox channels / POS showrooms) vs exactly one. */
+  quantity: boolean;
+}
+
+export const MODULE_DEFS: ModuleDef[] = [
+  { key: 'storefront', slug: 'storefront', feature: 'storefront', name: 'Storefront', quantity: false },
+  { key: 'inbox', slug: 'admin-unified-inbox', feature: 'admin_unified_inbox', name: 'Unified Inbox', quantity: true },
+  { key: 'pos', slug: 'pos-system', feature: 'pos_system', name: 'POS', quantity: true },
+  { key: 'hr', slug: 'admin-hr', feature: 'admin_hr', name: 'HR Management', quantity: false },
+  { key: 'accounting', slug: 'admin-accounting', feature: 'admin_accounting', name: 'Accounting', quantity: false },
+  { key: 'landing', slug: 'admin-landing-pages', feature: 'admin_landing_pages', name: 'Landing Pages', quantity: false },
+];
+
+export function moduleDefFor(id: string): ModuleDef | null {
+  const needle = id.trim().toLowerCase();
+  return (
+    MODULE_DEFS.find(
+      (d) => d.key === needle || d.slug === needle || d.feature === needle,
+    ) ?? null
+  );
+}
+
+/**
+ * Resolve a builder key / console slug / add-on id to the console
+ * add-on row. Exact identity only — never substring matching (the old
+ * `slug.includes(id)` matched 'pos' inside unrelated slugs and missed
+ * every module whose slug does not contain the builder key).
+ */
+export function resolveModuleAddOn(
+  addOns: PublicAddOn[],
+  id: string,
+): { def: ModuleDef | null; addOn: PublicAddOn | null } {
+  const def = moduleDefFor(id);
+  const addOn =
+    addOns.find((a) => a.id === id) ??
+    (def
+      ? addOns.find(
+          (a) =>
+            a.slug === def.slug ||
+            (Array.isArray(a.features) && a.features.includes(def.feature)),
+        )
+      : addOns.find((a) => a.slug === id.trim().toLowerCase())) ??
+    null;
+  return { def, addOn };
+}
+
+/** Console monthly price for a module, or null when unavailable. */
+export function moduleMonthlyPrice(
+  addOns: PublicAddOn[],
+  id: string,
+): number | null {
+  const { addOn } = resolveModuleAddOn(addOns, id);
+  if (!addOn || addOn.price === null || addOn.price <= 0) return null;
+  return addOnMonthlyCost(addOn);
+}
+
+/** Base-plan monthly fee: console baseFee wins, exactly as invoicing. */
+export function planBaseMonthly(plan: PublicPlan): number {
+  return plan.baseFee ?? plan.price ?? 0;
+}
