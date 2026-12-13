@@ -11,7 +11,7 @@
  *   NEXT_PUBLIC_PLATFORM_NAME  — brand name (default "EcoMate")
  *   NEXT_PUBLIC_LOGO_URL       — logo image URL (default: text brand mark)
  *   NEXT_PUBLIC_PRIMARY_DOMAIN — tenant base domain for sign-in links
- *                                (default "ecomate.bd")
+ *                                (default "faah.net")
  */
 
 import { SLUG_PATTERN } from './signup-validation';
@@ -117,6 +117,6 @@ export function tenantAdminSignInUrl(
   const domain =
     (tenantDomain ?? '').trim() ||
     (env.NEXT_PUBLIC_PRIMARY_DOMAIN ?? '').trim() ||
-    'ecomate.bd';
+    'faah.net';
   return `https://${clean}.${domain}/admin/sign-in`;
 }

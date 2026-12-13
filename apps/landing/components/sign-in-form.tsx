@@ -20,7 +20,7 @@ export function SignInForm({ tenantDomain }: { tenantDomain?: string }) {
   const domainSuffix =
     (tenantDomain ?? '').trim() ||
     process.env.NEXT_PUBLIC_PRIMARY_DOMAIN ||
-    'ecomate.bd';
+    'faah.net';
 
   const submit = (event: React.FormEvent) => {
     event.preventDefault();

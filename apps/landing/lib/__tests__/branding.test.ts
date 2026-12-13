@@ -142,24 +142,24 @@ describe('isSafeLogoUrl', () => {
 
 describe('tenantAdminSignInUrl', () => {
   it('builds the tenant admin sign-in URL', () => {
-    expect(tenantAdminSignInUrl('acme-store')).toBe(
-      'https://acme-store.ecomate.bd/admin/sign-in',
+    expect(tenantAdminSignInUrl('acme-store', {})).toBe(
+      'https://acme-store.faah.net/admin/sign-in',
     );
   });
 
   it('honours NEXT_PUBLIC_PRIMARY_DOMAIN', () => {
     expect(
       tenantAdminSignInUrl('acme', {
-        NEXT_PUBLIC_PRIMARY_DOMAIN: 'staging.ecomate.bd',
+        NEXT_PUBLIC_PRIMARY_DOMAIN: 'staging.faah.net',
       }),
-    ).toBe('https://acme.staging.ecomate.bd/admin/sign-in');
+    ).toBe('https://acme.staging.faah.net/admin/sign-in');
   });
 
   it('prefers an explicit tenant domain over the env fallback', () => {
     expect(
       tenantAdminSignInUrl(
         'acme',
-        { NEXT_PUBLIC_PRIMARY_DOMAIN: 'staging.ecomate.bd' },
+        { NEXT_PUBLIC_PRIMARY_DOMAIN: 'staging.faah.net' },
         'tenants.example',
       ),
     ).toBe('https://acme.tenants.example/admin/sign-in');
@@ -173,8 +173,8 @@ describe('tenantAdminSignInUrl', () => {
   });
 
   it('normalises case and whitespace', () => {
-    expect(tenantAdminSignInUrl('  Acme-Store ')).toBe(
-      'https://acme-store.ecomate.bd/admin/sign-in',
+    expect(tenantAdminSignInUrl('  Acme-Store ', {})).toBe(
+      'https://acme-store.faah.net/admin/sign-in',
     );
   });
 });
