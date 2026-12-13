@@ -30,6 +30,11 @@ export function SmtpSection({
   const [testResult, setTestResult] = useState<string | null>(null);
   const [testError, setTestError] = useState<string | null>(null);
   const [busy, setBusy] = useState<string | null>(null);
+  // Username the operator explicitly confirmed after the autofill warning
+  // below (see saveSmtp). Keyed by value so editing the field re-arms it.
+  const [autofillConfirmedFor, setAutofillConfirmedFor] = useState<
+    string | null
+  >(null);
 
   useEffect(() => {
     if (!settings) return;
@@ -58,15 +63,23 @@ export function SmtpSection({
   async function saveSmtp() {
     // F8: password managers autofill this form with the CONSOLE login
     // (same origin as /login). If the username is the operator's own login
-    // email while no SMTP user was ever saved, refuse to save it silently.
+    // email while no SMTP user was ever saved, warn once instead of saving
+    // silently. It must NOT hard-block: a Gmail/Workspace SMTP username
+    // legitimately IS the login email, and the old unconditional refusal
+    // deadlocked that setup — credentials never saved, test send then ran
+    // unauthenticated (Gmail 530). A second Save with the same username
+    // is the operator confirming it is intentional.
+    const normalizedUser = smtpUser.trim().toLowerCase();
     if (
-      smtpUser.trim() &&
+      normalizedUser &&
       session?.user.email &&
-      smtpUser.trim().toLowerCase() === session.user.email.toLowerCase() &&
-      !settings?.smtp.user
+      normalizedUser === session.user.email.toLowerCase() &&
+      !settings?.smtp.user &&
+      autofillConfirmedFor !== normalizedUser
     ) {
+      setAutofillConfirmedFor(normalizedUser);
       onError(
-        'The SMTP username is your own console login email — your password manager may have autofilled it. Check the username and password, then save again.',
+        'The SMTP username is your own console login email — your password manager may have autofilled it. If this is intentional (e.g. Gmail), check the password and press Save again to confirm.',
       );
       return;
     }
