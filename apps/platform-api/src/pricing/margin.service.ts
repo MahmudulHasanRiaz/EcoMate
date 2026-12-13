@@ -441,9 +441,10 @@ export class MarginService {
     let pricedLimitMissing = 0;
 
     const tenants = await this.prisma.tenant.findMany({
+      // System tenant (console inbox) carries no margin.
       where: onlyTenantId
-        ? { id: onlyTenantId, status: { not: 'DELETED' } }
-        : { status: { not: 'DELETED' } },
+        ? { id: onlyTenantId, status: { not: 'DELETED' }, isSystem: false }
+        : { status: { not: 'DELETED' }, isSystem: false },
       orderBy: { name: 'asc' },
       select: {
         id: true,

@@ -12,6 +12,7 @@ import {
   LayoutDashboard,
   LayoutTemplate,
   ListChecks,
+  MessagesSquare,
   Newspaper,
   Puzzle,
   Quote,
@@ -51,6 +52,7 @@ const NAV_GROUPS: {
     items: [
       { to: '/tenants', label: 'Tenants', icon: Building },
       { to: '/leads', label: 'Leads', icon: UserPlus },
+      { to: '/inbox', label: 'Inbox', icon: MessagesSquare },
     ],
   },
   {

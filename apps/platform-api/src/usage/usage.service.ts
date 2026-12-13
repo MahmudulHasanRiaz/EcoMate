@@ -477,7 +477,8 @@ export class UsageService implements OnModuleInit, OnModuleDestroy {
     const start = new Date(Date.now() - window * 86_400_000);
 
     const tenants = await this.prisma.tenant.findMany({
-      where: { status: { not: 'DELETED' } },
+      // System tenant (console inbox) is not metered/listed.
+      where: { status: { not: 'DELETED' }, isSystem: false },
       orderBy: { name: 'asc' },
       select: {
         id: true,
@@ -628,7 +629,8 @@ export class UsageService implements OnModuleInit, OnModuleDestroy {
 
   async refreshAll() {
     const tenants = await this.prisma.tenant.findMany({
-      where: { status: { not: 'DELETED' } },
+      // System tenant (console inbox) is not metered/listed.
+      where: { status: { not: 'DELETED' }, isSystem: false },
       select: { id: true },
       orderBy: { createdAt: 'asc' },
     });
