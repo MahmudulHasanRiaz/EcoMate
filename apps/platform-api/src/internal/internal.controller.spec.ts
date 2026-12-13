@@ -1271,3 +1271,48 @@ describe('InternalController — tenants/resolve-host (Go courier intake)', () =
     );
   });
 });
+
+describe('InternalController — system tenant internal entitlements', () => {
+  it('publishes every inbox channel feature for the system tenant, no plan needed', async () => {
+    const { controller, prisma } = makeController();
+    prisma.tenant.findMany.mockResolvedValue([
+      {
+        id: 'system-1',
+        slug: 'ecomate-support',
+        name: 'EcoMate Support',
+        isSystem: true,
+        status: 'ACTIVE',
+        trialEndsAt: null,
+        graceEndsAt: null,
+        domains: [],
+        subscription: null,
+        planVersion: null,
+        limitOverrides: [],
+        blockingOverride: null,
+        pricingOverrides: [],
+        purchases: [],
+      },
+    ]);
+
+    const result = await controller.registry();
+
+    expect(result.tenants[0].isSystem).toBe(true);
+    expect(result.tenants[0].plan?.name).toBe('EcoMate Support');
+    expect(result.tenants[0].plan?.features).toEqual(
+      expect.arrayContaining([
+        'admin_unified_inbox',
+        'storefront',
+        'inbox_facebook',
+        'inbox_instagram',
+        'inbox_whatsapp',
+        'inbox_tiktok',
+        'inbox_website_chat',
+      ]),
+    );
+    expect(result.tenants[0].blockedAreas).toEqual([]);
+    expect(result.tenants[0].quotaState).toMatchObject({
+      included: null,
+      postpaid: true,
+    });
+  });
+});

@@ -325,15 +325,28 @@ export class InternalController {
           addOnFeatures,
           unlockFeatures,
         });
-        // System tenant: forced console-inbox features regardless of
-        // plan/add-ons (it has neither). storefront is required
-        // because Website Live Chat depends on it.
+        // System tenant: explicit INTERNAL entitlements, published as
+        // its synthetic plan below so every tenant gate (connect,
+        // enable, list, send, reactions) works uniformly — the
+        // console inbox is treated like a tenant, never special-cased
+        // at call sites. No plan row / subscription / billing: this
+        // list is the auditable grant, applied automatically on each
+        // registry sync (existing production system tenant included,
+        // no migration or manual DB edit). storefront is required
+        // because Website Live Chat depends on it; each inbox_*
+        // channel micro-feature must be listed or that channel's
+        // connect gate denies it (2026-12-13 production bug).
         const features = tenant.isSystem
           ? [
               ...new Set([
                 ...effectiveFeatures,
                 'admin_unified_inbox',
                 'storefront',
+                'inbox_facebook',
+                'inbox_instagram',
+                'inbox_whatsapp',
+                'inbox_tiktok',
+                'inbox_website_chat',
               ]),
             ]
           : effectiveFeatures;

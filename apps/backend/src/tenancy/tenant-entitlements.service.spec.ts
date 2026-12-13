@@ -381,3 +381,75 @@ describe('TenantEntitlementsService', () => {
     });
   });
 });
+
+describe('TenantEntitlementsService system tenant (console inbox)', () => {
+  const registry = new TenantRegistryService();
+  const service = new TenantEntitlementsService(
+    registry,
+    { order: { count: jest.fn().mockResolvedValue(0) } } as any,
+  );
+  const systemContext = { tenantId: 'system-1', slug: 'ecomate-support' };
+
+  it('grants every inbox channel even when registry features omit them', () => {
+    process.env.NODE_ENV = 'production';
+    registry.replace([
+      {
+        id: systemContext.tenantId,
+        slug: systemContext.slug,
+        isSystem: true,
+        status: 'ACTIVE',
+        hosts: [],
+        // The 2026-12-13 production payload: channel keys missing.
+        features: ['admin_unified_inbox', 'storefront'],
+        blockedAreas: ['inbox'],
+      },
+    ]);
+    const result = runWithTenant(systemContext, () => ({
+      whatsapp: service.canUse('inbox_whatsapp'),
+      facebook: service.canUse('inbox_facebook'),
+      instagram: service.canUse('inbox_instagram'),
+      tiktok: service.canUse('inbox_tiktok'),
+      website: service.canUse('inbox_website_chat'),
+      inbox: service.canUse('admin_unified_inbox'),
+      storefront: service.canUse('storefront'),
+      // Scoped grant: no unrelated plan feature leaks through.
+      accounting: service.canUse('admin_accounting'),
+      features: service.getActiveFeatures(),
+      blocked: service.getBlockedAreas(),
+      access: service.getAccessState(),
+    }));
+    expect(result).toMatchObject({
+      whatsapp: true,
+      facebook: true,
+      instagram: true,
+      tiktok: true,
+      website: true,
+      inbox: true,
+      storefront: true,
+      accounting: false,
+      blocked: [],
+      access: 'full',
+    });
+    expect(result.features).toEqual(
+      expect.arrayContaining(['inbox_whatsapp', 'inbox_website_chat']),
+    );
+  });
+
+  it('does not grant inbox channels to a normal tenant without them', () => {
+    process.env.NODE_ENV = 'production';
+    registry.replace([
+      {
+        id: 'tenant-2',
+        slug: 'acme',
+        status: 'ACTIVE',
+        hosts: [],
+        features: ['admin_unified_inbox', 'storefront'],
+      },
+    ]);
+    const result = runWithTenant(
+      { tenantId: 'tenant-2', slug: 'acme' },
+      () => service.canUse('inbox_whatsapp'),
+    );
+    expect(result).toBe(false);
+  });
+});
