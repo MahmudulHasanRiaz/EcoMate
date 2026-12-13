@@ -326,20 +326,13 @@ export class InternalController {
           unlockFeatures,
         });
         // System tenant: forced console-inbox features regardless of
-        // plan/add-ons (it has neither). The per-channel micros gate
-        // connect/use in the tenant backend (INBOX_CHANNEL_FEATURES);
-        // storefront is required because Website Live Chat depends
-        // on it. Without the micros every channel connect 403s.
+        // plan/add-ons (it has neither). storefront is required
+        // because Website Live Chat depends on it.
         const features = tenant.isSystem
           ? [
               ...new Set([
                 ...effectiveFeatures,
                 'admin_unified_inbox',
-                'inbox_facebook',
-                'inbox_instagram',
-                'inbox_whatsapp',
-                'inbox_tiktok',
-                'inbox_website_chat',
                 'storefront',
               ]),
             ]
@@ -387,7 +380,8 @@ export class InternalController {
           : {
               included: metering ? metering.included : null,
               periodStart:
-                tenant.subscription?.currentPeriodStart?.toISOString() ?? null,
+                tenant.subscription?.currentPeriodStart?.toISOString() ??
+                null,
               periodEnd:
                 tenant.subscription?.currentPeriodEnd?.toISOString() ?? null,
               posGraceOrders:

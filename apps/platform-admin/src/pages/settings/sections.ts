@@ -150,18 +150,18 @@ export const SETTINGS_SECTIONS: SettingsSectionDef[] = [
     component: InboxChannelsSection,
   },
   {
-    id: 'console-inbox',
-    label: 'Sales & support inbox',
-    icon: MessagesSquare,
-    group: 'Support',
-    component: ConsoleInboxSection,
-  },
-  {
     id: 'marketing-attribution',
     label: 'Marketing attribution',
     icon: Target,
     group: 'Auth',
     component: MarketingAttributionSection,
+  },
+  {
+    id: 'console-inbox',
+    label: 'Sales & support inbox',
+    icon: MessagesSquare,
+    group: 'Support',
+    component: ConsoleInboxSection,
   },
   {
     id: 'maintenance',

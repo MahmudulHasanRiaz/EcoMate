@@ -69,11 +69,14 @@ describe('ConsoleInboxController role table', () => {
     }
   });
 
-  it('conversation/reply writes are SUPERADMIN + SUPPORT only', () => {
+  it('conversation/tag/reply writes are SUPERADMIN + SUPPORT only', () => {
     for (const method of [
       'startConversation',
       'updateConversation',
       'sendMessage',
+      'createTag',
+      'updateTag',
+      'deleteTag',
       'createSavedReply',
       'updateSavedReply',
       'deleteSavedReply',
@@ -143,7 +146,7 @@ describe('ConsoleInboxService forwarding', () => {
       'x-platform-service-token': 'test-secret',
       'x-system-tenant-id': 'sys-1',
       'x-operator-id': 'op-1',
-      'x-operator-name': 'Support%20One',
+      'x-operator-name': 'Support One',
       'x-operator-role': 'SUPPORT',
       'x-operator-email': 'support@ecomate.bd',
     });

@@ -9,7 +9,6 @@ import {
   BadRequestException,
   ConflictException,
   ExecutionContext,
-  ForbiddenException,
   UnauthorizedException,
 } from '@nestjs/common';
 import { GUARDS_METADATA, PATH_METADATA } from '@nestjs/common/constants';
@@ -37,7 +36,6 @@ function makeController() {
     connectIntent: jest.fn(async () => ({})),
     disconnectConnection: jest.fn(async () => ({})),
     listConversations: jest.fn(async () => ({ items: [] })),
-    startConversation: jest.fn(async () => ({ conversationId: 'conv-1' })),
     getConversation: jest.fn(async () => ({})),
     updateConversation: jest.fn(async () => ({})),
     listMessages: jest.fn(async () => ({ items: [] })),
@@ -182,9 +180,6 @@ describe('InboxInternalController headers + tenant context', () => {
 
   it('visitor routes need no operator identity and create no profile', async () => {
     const { controller, channels, prisma } = makeController();
-    prisma.inboxChannelConnection.findFirst.mockResolvedValue({
-      status: 'CONNECTED',
-    } as never);
     let seen: unknown;
     channels.websiteStatus.mockImplementation(async () => {
       seen = getTenantContext();
@@ -195,35 +190,6 @@ describe('InboxInternalController headers + tenant context', () => {
     ).resolves.toEqual({ enabled: true });
     expect(seen).toMatchObject({ tenantId: TENANT_ID, slug: 'ecomate-support' });
     expect(prisma.userProfile.create).not.toHaveBeenCalled();
-  });
-});
-
-describe('website explicit-enable (console widget hidden until enabled)', () => {
-  it('status is disabled and visitor start 403s with no website row', async () => {
-    const { controller, channels } = makeController();
-    await expect(
-      controller.publicStatus({ 'x-system-tenant-id': TENANT_ID }),
-    ).resolves.toEqual({ enabled: false });
-    expect(channels.websiteStatus).not.toHaveBeenCalled();
-    await expect(
-      controller.publicStart(
-        { 'x-system-tenant-id': TENANT_ID },
-        { phone: '01712345678' },
-      ),
-    ).rejects.toThrow(ForbiddenException);
-    expect(channels.startVisitorConversation).not.toHaveBeenCalled();
-  });
-
-  it('channels row reads DISCONNECTED until explicitly enabled', async () => {
-    const { controller, svc } = makeController();
-    svc.listChannels.mockResolvedValue([
-      { channel: 'WEBSITE', status: 'CONNECTED', isConnected: true },
-      { channel: 'WHATSAPP', status: 'NOT_CONFIGURED', isConnected: false },
-    ] as never);
-    await expect(controller.listChannels(OPERATOR_HEADERS)).resolves.toEqual([
-      { channel: 'WEBSITE', status: 'DISCONNECTED', isConnected: false },
-      { channel: 'WHATSAPP', status: 'NOT_CONFIGURED', isConnected: false },
-    ]);
   });
 });
 
@@ -352,47 +318,67 @@ describe('operator -> UserProfile mapping', () => {
 });
 
 describe('operator conversation start (WhatsApp)', () => {
-  it('delegates to InboxService.startConversation as the mapped profile', async () => {
-    const { controller, svc } = makeController();
+  it('409s when WhatsApp is not connected — never a fabricated thread', async () => {
+    const { controller, prisma } = makeController();
     await expect(
-      controller.startConversation(OPERATOR_HEADERS, {
-        phone: '01712345678',
-        name: 'Customer',
-        templateName: 'hello_world',
-      }),
-    ).resolves.toEqual({ conversationId: 'conv-1' });
-    expect(svc.startConversation).toHaveBeenCalledWith(
-      {
-        phone: '01712345678',
-        connectionId: undefined,
-        templateName: 'hello_world',
-        templateLanguage: undefined,
-        customerName: 'Customer',
-      },
-      'profile-1',
-    );
+      controller.startConversation(OPERATOR_HEADERS, { phone: '01712345678' }),
+    ).rejects.toThrow(ConflictException);
+    expect(prisma.inboxConversation.create).not.toHaveBeenCalled();
   });
 
-  it('rejects non-WhatsApp operator starts before any service call', async () => {
-    const { controller, svc } = makeController();
+  it('rejects a templateName instead of silently not sending it', async () => {
+    const { controller } = makeController();
     await expect(
       controller.startConversation(OPERATOR_HEADERS, {
         phone: '01712345678',
-        channel: 'WEBSITE',
+        templateName: 'hello_world',
       }),
     ).rejects.toThrow(BadRequestException);
-    expect(svc.startConversation).not.toHaveBeenCalled();
   });
 
-  it('propagates the service 409 when WhatsApp is not connected', async () => {
-    const { controller, svc } = makeController();
-    svc.startConversation.mockRejectedValue(
-      new ConflictException('WhatsApp is not connected') as never,
-    );
+  it('creates an assigned thread keyed by bare-digit thread id', async () => {
+    const { controller, prisma } = makeController();
+    prisma.inboxChannelConnection.findFirst.mockResolvedValue({
+      id: 'conn-wa',
+    } as never);
     await expect(
-      controller.startConversation(OPERATOR_HEADERS, {
-        phone: '01712345678',
-      }),
-    ).rejects.toThrow(ConflictException);
+      controller.startConversation(OPERATOR_HEADERS, { phone: '01712345678' }),
+    ).resolves.toMatchObject({
+      conversationId: 'conv-1',
+      channel: 'WHATSAPP',
+      connectionId: 'conn-wa',
+      assignedToUserId: 'profile-1',
+      created: true,
+    });
+    const data = (prisma.inboxConversation.create.mock.calls[0][0] as any).data;
+    expect(data).toMatchObject({
+      tenantId: TENANT_ID,
+      connectionId: 'conn-wa',
+      channel: 'WHATSAPP',
+      externalThreadId: '8801712345678',
+      customerPhone: '+8801712345678',
+      assignedToUserId: 'profile-1',
+    });
+  });
+
+  it('reopens an existing resolved thread instead of duplicating it', async () => {
+    const { controller, prisma } = makeController();
+    prisma.inboxChannelConnection.findFirst.mockResolvedValue({
+      id: 'conn-wa',
+    } as never);
+    prisma.inboxConversation.findFirst.mockResolvedValue({
+      id: 'conv-old',
+      status: 'RESOLVED',
+      assignedToUserId: 'profile-2',
+    } as never);
+    prisma.inboxConversation.update.mockResolvedValue({
+      id: 'conv-old',
+      status: 'OPEN',
+      assignedToUserId: 'profile-2',
+    } as never);
+    await expect(
+      controller.startConversation(OPERATOR_HEADERS, { phone: '+8801712345678' }),
+    ).resolves.toMatchObject({ conversationId: 'conv-old', created: false });
+    expect(prisma.inboxConversation.create).not.toHaveBeenCalled();
   });
 });
