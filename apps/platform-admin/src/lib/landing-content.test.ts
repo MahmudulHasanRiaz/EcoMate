@@ -41,8 +41,8 @@ function row(
 }
 
 describe('landing sections', () => {
-  it('has 22 sections, every one labelled, every one classified', () => {
-    expect(LANDING_SECTIONS).toHaveLength(22);
+  it('has 23 sections, every one labelled, every one classified', () => {
+    expect(LANDING_SECTIONS).toHaveLength(23);
     // videoSection retired with Trust.tsx (§5.3) — no tab, no fields.
     expect(LANDING_SECTIONS).not.toContain('videoSection');
     for (const section of LANDING_SECTIONS) {
