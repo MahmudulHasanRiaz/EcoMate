@@ -46,7 +46,7 @@ describe('fetchLandingSettings', () => {
       defaultLocale: 'en',
       seoIndexingEnabled: true,
       landingUrl: 'https://www.ecomate.bd',
-      tenantDomain: 'ecomate.bd',
+      tenantDomain: 'faah.net',
     });
   });
 
