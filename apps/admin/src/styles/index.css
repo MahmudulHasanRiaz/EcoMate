@@ -238,3 +238,8 @@
     filter: none;
   }
 }
+
+/* Bangla admin: proper Bangla font stack when language = বাংলা. */
+html.admin-lang-bn body {
+  font-family: "Hind Siliguri", "Noto Sans Bengali", "Baloo Da 2", system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+}
