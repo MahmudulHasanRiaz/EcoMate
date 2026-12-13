@@ -14,12 +14,16 @@
 /// Build 8 = foundation hardening: tenant-scoped offline outbox/cache,
 /// explicit staging APP_ENV in CI, Windows title/min-size, web-safe
 /// network error mapping, corrected production platform-api host.
+/// Build 9 = online-first offline wiring: mutations attempt online
+/// first and queue only on network failure (tenant-scoped outbox,
+/// ordered replay, conflict surfacing); reads fall back to
+/// stale-labelled cache only on connectivity failure.
 class AppVersion {
   const AppVersion._();
 
-  static const String version = '1.0.2';
-  static const int buildNumber = 8;
+  static const String version = '1.0.3';
+  static const int buildNumber = 9;
 
-  /// `EcoMate v1.0.2 (Build 8)` — shown muted under the auth card.
+  /// `EcoMate v1.0.3 (Build 9)` — shown muted under the auth card.
   static const String label = 'EcoMate v$version (Build $buildNumber)';
 }

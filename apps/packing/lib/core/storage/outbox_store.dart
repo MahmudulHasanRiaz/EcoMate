@@ -1,8 +1,8 @@
 // Outbox: durable queue of pending mutations (pack / hold / scan).
 //
-// Offline-first rule (ARCHITECTURE.md §5.2): a mutation made while
-// offline is stored in Drift and retried in `createdAt` order when
-// connectivity returns. Entries are NEVER silently dropped:
+// Online-first rule (ARCHITECTURE.md §5.2, Boss 2026-12-13): every
+// mutation is attempted online first; only a network failure stores
+// it here, retried in `createdAt` order when connectivity returns. Entries are NEVER silently dropped:
 // * a failed send increments `attempts` and records `lastError`;
 // * after 5 attempts the entry is exhausted — automatic sync skips it,
 //   but it stays in the database for manual retry;
@@ -56,6 +56,15 @@ abstract class OutboxBackend {
   Future<void> markDone(String tenantId, String id);
 
   Future<void> markFailed(String tenantId, String id, String error);
+
+  /// Parks an entry: attempts = cap, [error] recorded. Used for
+  /// terminal conflicts — removed from auto-replay, kept for a human
+  /// retry/discard decision, never silently dropped.
+  Future<void> markExhausted(String tenantId, String id, String error);
+
+  /// Gives an exhausted entry its automatic retries back (manual
+  /// retry). Clears the recorded error.
+  Future<void> resetAttempts(String tenantId, String id);
 }
 
 /// Drift (SQLite) backend for [OutboxStore].
@@ -117,6 +126,28 @@ class DriftOutboxBackend implements OutboxBackend {
       ),
     );
   }
+
+  @override
+  Future<void> markExhausted(String tenantId, String id, String error) =>
+      (_db.update(_db.outboxEntries)
+            ..where((t) => t.tenantId.equals(tenantId) & t.id.equals(id)))
+          .write(
+        OutboxEntriesCompanion(
+          attempts: const Value(OutboxStore.maxAttempts),
+          lastError: Value(error),
+        ),
+      );
+
+  @override
+  Future<void> resetAttempts(String tenantId, String id) =>
+      (_db.update(_db.outboxEntries)
+            ..where((t) => t.tenantId.equals(tenantId) & t.id.equals(id)))
+          .write(
+        const OutboxEntriesCompanion(
+          attempts: Value(0),
+          lastError: Value(null),
+        ),
+      );
 }
 
 /// In-memory backend: web fallback (no SQLite file on web) and tests.
@@ -166,6 +197,23 @@ class InMemoryOutboxBackend implements OutboxBackend {
       attempts: entry.attempts + 1,
       lastError: Value(error),
     );
+  }
+
+  @override
+  Future<void> markExhausted(String tenantId, String id, String error) async {
+    final entry = _entries[id];
+    if (entry == null || entry.tenantId != tenantId) return;
+    _entries[id] = entry.copyWith(
+      attempts: OutboxStore.maxAttempts,
+      lastError: Value(error),
+    );
+  }
+
+  @override
+  Future<void> resetAttempts(String tenantId, String id) async {
+    final entry = _entries[id];
+    if (entry == null || entry.tenantId != tenantId) return;
+    _entries[id] = entry.copyWith(attempts: 0, lastError: const Value(null));
   }
 
   List<OutboxEntry> _sorted(Iterable<OutboxEntry> entries) {
@@ -253,6 +301,14 @@ class OutboxStore {
   /// Records a failed send: attempts + 1, lastError set. Never deletes.
   Future<void> markFailed(String tenantId, String id, String error) =>
       _backend.markFailed(tenantId, id, error);
+
+  /// Parks a terminal-conflict entry (kept, out of auto-replay).
+  Future<void> markExhausted(String tenantId, String id, String error) =>
+      _backend.markExhausted(tenantId, id, error);
+
+  /// Manual retry: automatic attempts restored, error cleared.
+  Future<void> resetAttempts(String tenantId, String id) =>
+      _backend.resetAttempts(tenantId, id);
 
   /// Decodes an entry's stored JSON payload.
   static Map<String, dynamic> decodePayload(OutboxEntry entry) {

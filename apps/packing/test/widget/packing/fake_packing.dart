@@ -6,6 +6,8 @@ import 'package:ecomate_packing/core/api/packing_api.dart';
 import 'package:ecomate_packing/core/printing/sticker_printer.dart';
 import 'package:ecomate_packing/features/packing/data/packing_models.dart';
 import 'package:ecomate_packing/features/packing/data/packing_repository.dart';
+import 'package:ecomate_packing/features/packing/data/packing_sync.dart'
+    show MutationOutcome;
 
 QueueItemProduct sampleProduct({
   String id = 'item-1',
@@ -67,6 +69,11 @@ class FakePackingRepository extends PackingRepository {
   String conflictMessage = 'Order is being packed by another user';
   ApiException? openOrderError;
   ApiException? scanError;
+
+  /// Offline wiring fakes: mutation outcome + queued scans.
+  MutationOutcome mutationOutcome = MutationOutcome.synced;
+  bool offlineQueueEnabled = false;
+  List<String> queuedScanCodes = [];
 
   int getQueueCalls = 0;
   int openOrderCalls = 0;
@@ -164,16 +171,29 @@ class FakePackingRepository extends PackingRepository {
   }
 
   @override
-  Future<void> markDone(String id, String verificationMode) async {
-    markDoneCalls++;
-    lastMarkDoneMode = verificationMode;
+  Future<bool> enqueueScan(String orderId, String code) async {
+    if (!offlineQueueEnabled) return false;
+    queuedScanCodes.add(code);
+    return true;
   }
 
   @override
-  Future<void> markHold(String id, String reason, String? notes) async {
+  Future<MutationOutcome> markDone(String id, String verificationMode) async {
+    markDoneCalls++;
+    lastMarkDoneMode = verificationMode;
+    return mutationOutcome;
+  }
+
+  @override
+  Future<MutationOutcome> markHold(
+    String id,
+    String reason,
+    String? notes,
+  ) async {
     markHoldCalls++;
     lastHoldReason = reason;
     lastHoldNotes = notes;
+    return mutationOutcome;
   }
 
   @override

@@ -31,6 +31,7 @@ import '../data/packing_repository.dart';
 import 'help_page.dart';
 import 'order_page.dart';
 import 'packing_tokens.dart';
+import 'sync_status_banner.dart';
 
 enum QueueStatus { initial, loading, loaded, error }
 
@@ -42,6 +43,8 @@ class QueueState extends Equatable {
     this.stats = const PackingStats(packed: 0, held: 0, pending: 0),
     this.history = const [],
     this.search = '',
+    this.isStale = false,
+    this.cachedAt,
     this.errorMessage,
     this.lockBlockedOrderId,
     this.lockMessage,
@@ -57,6 +60,11 @@ class QueueState extends Equatable {
   /// Packer-scoped history (Packed + My Hold).
   final List<HistoryEntry> history;
   final String search;
+
+  /// True when queue/stats came from cache after an online failure.
+  /// Rendered as an explicit stale banner — never as live data.
+  final bool isStale;
+  final DateTime? cachedAt;
   final String? errorMessage;
 
   /// Order id whose open was refused with a 409 lock error, if any.
@@ -76,6 +84,9 @@ class QueueState extends Equatable {
     PackingStats? stats,
     List<HistoryEntry>? history,
     String? search,
+    bool? isStale,
+    DateTime? cachedAt,
+    bool clearCachedAt = false,
     String? errorMessage,
     String? lockBlockedOrderId,
     String? lockMessage,
@@ -89,6 +100,8 @@ class QueueState extends Equatable {
       stats: stats ?? this.stats,
       history: history ?? this.history,
       search: search ?? this.search,
+      isStale: isStale ?? this.isStale,
+      cachedAt: clearCachedAt ? null : (cachedAt ?? this.cachedAt),
       errorMessage: clearError ? null : (errorMessage ?? this.errorMessage),
       lockBlockedOrderId: clearLock
           ? null
@@ -105,6 +118,8 @@ class QueueState extends Equatable {
     stats,
     history,
     search,
+    isStale,
+    cachedAt,
     errorMessage,
     lockBlockedOrderId,
     lockMessage,
@@ -116,26 +131,39 @@ class QueueCubit extends Cubit<QueueState> {
 
   final PackingRepository repository;
 
-  /// Load queue + stats + history. Keeps old data visible on refresh.
+  /// Load queue + stats + history, online first (repository falls
+  /// back to stale-labelled cache only on connectivity failure).
+  /// Keeps old data visible on refresh; stats/history failures keep
+  /// the previous values instead of blanking the whole screen.
   Future<void> load({String? search}) async {
     final query = search ?? state.search;
     emit(state.copyWith(status: QueueStatus.loading, search: query));
     try {
-      final results = await Future.wait([
-        repository.getQueue(search: query.isEmpty ? null : query),
-        repository.getStats(),
-        repository.getHistory(),
-      ]);
-      final queue = results[0] as QueueResult;
-      final stats = results[1] as PackingStats;
-      final history = results[2] as List<HistoryEntry>;
+      final queue = await repository.getQueue(
+        search: query.isEmpty ? null : query,
+      );
+      PackingStats? stats;
+      List<HistoryEntry>? history;
+      try {
+        stats = await repository.getStats();
+      } on ApiException {
+        stats = null; // keep previous; queue stale flag still shows
+      }
+      try {
+        history = await repository.getHistory();
+      } on ApiException {
+        history = null;
+      }
       emit(
         state.copyWith(
           status: QueueStatus.loaded,
           orders: queue.orders,
           total: queue.total,
-          stats: stats,
-          history: history,
+          stats: stats ?? state.stats,
+          history: history ?? state.history,
+          isStale: queue.isStale || (stats?.isStale ?? false),
+          cachedAt: queue.cachedAt,
+          clearCachedAt: !queue.isStale,
           clearError: true,
           clearLock: true,
         ),
@@ -232,6 +260,7 @@ class _QueuePageState extends State<QueuePage>
     with SingleTickerProviderStateMixin {
   late final QueueCubit _cubit;
   late final TabController _tabs;
+  StreamSubscription<void>? _syncSub;
   final TextEditingController _searchController = TextEditingController();
   Timer? _refreshTimer;
 
@@ -252,14 +281,20 @@ class _QueuePageState extends State<QueuePage>
       initialIndex: widget.embedded ? 0 : widget.initialTab.clamp(0, 2),
     );
     _cubit.load();
-    // Queue poll: 15 s (admin `hooks.ts`).
+    // Queue poll: 15 s while this screen is mounted (admin `hooks.ts`
+    // cadence) — online-first revalidation, cheap single queue call.
     _refreshTimer = Timer.periodic(const Duration(seconds: 15), (_) {
+      if (mounted) _cubit.refresh();
+    });
+    // After any sync run (reconnect/resume/manual) revalidate online.
+    _syncSub = widget.repository.syncService?.syncCompleted.listen((_) {
       if (mounted) _cubit.refresh();
     });
   }
 
   @override
   void dispose() {
+    _syncSub?.cancel();
     _refreshTimer?.cancel();
     _tabs.dispose();
     _searchController.dispose();
@@ -415,6 +450,8 @@ class _QueuePageState extends State<QueuePage>
             }
             return Column(
               children: [
+                if (state.isStale) StaleDataBanner(cachedAt: state.cachedAt),
+                SyncStatusBanner(service: widget.repository.syncService),
                 _StatsStrip(stats: state.stats),
                 Padding(
                   padding: const EdgeInsets.all(PackingTokens.padding),

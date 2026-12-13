@@ -4,8 +4,10 @@
 // * [OutboxEntries] — pending mutations (pack / hold / scan) waiting to
 //   sync. Never silently dropped: entries stay until the server confirms
 //   them, and entries that exhausted their retries stay for manual retry.
-// * [CachedQueues] — the last fetched packing queue, shown when offline
-//   with an "offline — showing cached" state.
+// * [CachedQueues] — the last fetched packing payloads. Online-first:
+//   served ONLY when the online fetch fails on connectivity, always
+//   labelled stale with the cached-at time; a successful fetch
+//   overwrites them.
 //
 // Tenant scoping (schema v2): every row carries `tenantId` (the Better
 // Auth organization id, identical to the tenant UUID). Reads, writes
@@ -119,11 +121,15 @@ class AppDatabase extends _$AppDatabase {
   /// Returns [tenantId]'s cached payload for [id], or null. Another
   /// tenant's payload under the same key is never returned.
   Future<String?> readCachedPayload(String tenantId, String id) async {
-    final row = await (select(cachedQueues)
-          ..where((t) => t.tenantId.equals(tenantId) & t.id.equals(id)))
-        .getSingleOrNull();
+    final row = await readCachedEntry(tenantId, id);
     return row?.payload;
   }
+
+  /// Full cached row (payload + cachedAt) for stale labelling.
+  Future<CachedQueue?> readCachedEntry(String tenantId, String id) =>
+      (select(cachedQueues)
+            ..where((t) => t.tenantId.equals(tenantId) & t.id.equals(id)))
+          .getSingleOrNull();
 
   /// Drops one tenant's cached payloads. The cache is disposable; the
   /// outbox is never cleared this way (pending mutations are kept).

@@ -29,11 +29,13 @@ import 'package:flutter_bloc/flutter_bloc.dart';
 import '../../../core/api/api_exceptions.dart';
 import '../../../core/printing/sticker_printer.dart';
 import '../../../core/scanning/keyboard_wedge.dart';
+import '../../../core/scanning/scan_matcher.dart';
 import '../../../core/scanning/scan_router.dart';
 import '../../../shared/widgets/brand_mark.dart';
 import '../data/order_sticker.dart';
 import '../data/packing_models.dart';
 import '../data/packing_repository.dart';
+import '../data/packing_sync.dart' show MutationOutcome;
 import '../domain/verify_checklist.dart';
 import 'hold_sheet.dart';
 import 'packing_tokens.dart';
@@ -259,6 +261,66 @@ class OrderCubit extends Cubit<OrderState> {
       if (_checklist.isItemComplete(item)) {
         _scheduleAutoAdvance(index);
       }
+    } on OfflineException {
+      // Online attempt failed on connectivity. Local-match against
+      // the open (locked-by-me) order and queue the scan for replay
+      // ONLY on a local match — wrong SKUs never enter the outbox.
+      // The verify is labelled pending sync, never server-confirmed;
+      // if the server later rejects the queued scan it surfaces as
+      // a sync conflict.
+      final item = order.items
+          .where((candidate) => matchesSku(candidate.sku, code))
+          .firstOrNull;
+      if (item == null) {
+        emit(
+          state.copyWith(
+            feedback:
+                'Wrong Product! SKU "$code" does not belong to this order!',
+            feedbackKind: OrderFeedbackKind.wrongSku,
+            feedbackSeq: state.feedbackSeq + 1,
+          ),
+        );
+        return;
+      }
+      if (_checklist.verifiedQty(item.id) >= item.quantity) {
+        emit(
+          state.copyWith(
+            feedback:
+                'Product "${item.productName}" is already fully verified.',
+            feedbackKind: OrderFeedbackKind.alreadyComplete,
+            feedbackSeq: state.feedbackSeq + 1,
+          ),
+        );
+        return;
+      }
+      final queued = await repository.enqueueScan(order.id, code);
+      if (!queued) {
+        // No outbox wiring: never fake a verify.
+        emit(
+          state.copyWith(
+            errorMessage: 'You are offline.',
+            feedback: 'You are offline.',
+            feedbackKind: OrderFeedbackKind.warning,
+            feedbackSeq: state.feedbackSeq + 1,
+          ),
+        );
+        return;
+      }
+      _checklist.verifyOne(item);
+      final index = order.items.indexOf(item);
+      emit(
+        state.copyWith(
+          verified: _checklist.toMap(),
+          currentIndex: index,
+          feedback: 'Verified ${item.productName} — pending sync',
+          feedbackKind: OrderFeedbackKind.scanned,
+          feedbackSeq: state.feedbackSeq + 1,
+          clearError: true,
+        ),
+      );
+      if (_checklist.isItemComplete(item)) {
+        _scheduleAutoAdvance(index);
+      }
     } on ApiException catch (error) {
       emit(
         state.copyWith(
@@ -322,7 +384,11 @@ class OrderCubit extends Cubit<OrderState> {
     emit(state.copyWith(isPacking: true, clearError: true));
     final order = state.order;
     try {
-      await repository.markDone(order.id, state.verificationMode);
+      final outcome = await repository.markDone(
+        order.id,
+        state.verificationMode,
+      );
+      final queuedOffline = outcome == MutationOutcome.queued;
       _checklist.clear();
       _lockReleased = true;
 
@@ -333,6 +399,15 @@ class OrderCubit extends Cubit<OrderState> {
             verified: const {},
             packed: true,
             shouldPop: true,
+            feedback: queuedOffline
+                ? 'Packed offline — pending sync'
+                : state.feedback,
+            feedbackKind: queuedOffline
+                ? OrderFeedbackKind.info
+                : state.feedbackKind,
+            feedbackSeq: queuedOffline
+                ? state.feedbackSeq + 1
+                : state.feedbackSeq,
           ),
         );
         return;
@@ -351,7 +426,11 @@ class OrderCubit extends Cubit<OrderState> {
       }
 
       // Auto-advance to the next queue order; if none, back to queue.
-      final next = await _openNextOrder(excludingId: order.id);
+      // Queued offline: opening the next order needs a server lock,
+      // so go back to the (cached, stale-labelled) queue instead.
+      final next = queuedOffline
+          ? null
+          : await _openNextOrder(excludingId: order.id);
       if (next == null) {
         emit(
           state.copyWith(
@@ -360,6 +439,15 @@ class OrderCubit extends Cubit<OrderState> {
             printNotice: printNotice,
             packed: true,
             shouldPop: true,
+            feedback: queuedOffline
+                ? 'Packed offline — pending sync'
+                : state.feedback,
+            feedbackKind: queuedOffline
+                ? OrderFeedbackKind.info
+                : state.feedbackKind,
+            feedbackSeq: queuedOffline
+                ? state.feedbackSeq + 1
+                : state.feedbackSeq,
           ),
         );
         return;
@@ -404,7 +492,11 @@ class OrderCubit extends Cubit<OrderState> {
     if (state.isHolding) return;
     emit(state.copyWith(isHolding: true, clearError: true));
     try {
-      await repository.markHold(state.order.id, reason, notes);
+      final outcome = await repository.markHold(
+        state.order.id,
+        reason,
+        notes,
+      );
       _checklist.clear();
       _lockReleased = true;
       emit(
@@ -412,7 +504,9 @@ class OrderCubit extends Cubit<OrderState> {
           isHolding: false,
           verified: const {},
           shouldPop: true,
-          feedback: 'Order placed on hold.',
+          feedback: outcome == MutationOutcome.queued
+              ? 'Placed on hold offline — pending sync'
+              : 'Order placed on hold.',
           feedbackKind: OrderFeedbackKind.info,
           feedbackSeq: state.feedbackSeq + 1,
         ),

@@ -1,3 +1,4 @@
+import 'package:flutter/foundation.dart' show kIsWeb;
 import 'package:material_ui/material_ui.dart';
 import 'package:get_it/get_it.dart';
 import 'package:http/http.dart' as http;
@@ -12,6 +13,12 @@ import '../core/auth/auth_repository.dart';
 import '../core/auth/session_store.dart';
 import '../core/auth/social_auth_service.dart';
 import '../core/printing/printer_service.dart';
+import '../core/storage/app_database.dart';
+import '../core/storage/outbox_store.dart';
+import '../core/storage/queue_cache.dart';
+import '../core/utils/connectivity.dart';
+import '../features/packing/data/packing_repository.dart';
+import '../features/packing/data/packing_sync.dart';
 import '../core/printing/printer_settings.dart';
 import '../core/printing/sticker_printer.dart';
 import '../core/utils/logger.dart';
@@ -59,6 +66,31 @@ Future<void> bootstrap(AppFlavor flavor) async {
   final printerService = PrinterService();
   final printerSettingsStore = PrinterSettingsStore();
 
+  // Online-first offline fallback: tenant-scoped outbox + read cache.
+  // Native/desktop share one Drift database; web uses in-memory
+  // stores (queued work does not survive a page reload on web —
+  // stated in ARCHITECTURE.md and the sync banner copy stays honest:
+  // web is not the offline packing surface).
+  final connectivity = ConnectivityService();
+  final AppDatabase? database = kIsWeb ? null : AppDatabase();
+  final outbox = database == null
+      ? OutboxStore.memory(connectivity: connectivity)
+      : OutboxStore(DriftOutboxBackend(database), connectivity: connectivity);
+  final queueCache = database == null
+      ? InMemoryQueueCache()
+      : DriftQueueCache(database);
+  final packingSync = PackingSyncService(
+    outbox: outbox,
+    api: packingApi,
+    tenantIdProvider: () async => (await sessionStore.getActiveOrg())?.id,
+    connectivity: connectivity,
+  );
+  final packingRepository = PackingRepository(
+    packingApi,
+    syncService: packingSync,
+    cache: queueCache,
+  );
+
   final getIt = GetIt.instance;
   getIt.registerSingleton<AppFlavor>(flavor);
   getIt.registerSingleton<SessionStore>(sessionStore);
@@ -72,6 +104,9 @@ Future<void> bootstrap(AppFlavor flavor) async {
   getIt.registerSingleton<PrinterService>(printerService);
   getIt.registerSingleton<StickerPrinter>(printerService);
   getIt.registerSingleton<PrinterSettingsStore>(printerSettingsStore);
+  getIt.registerSingleton<ConnectivityService>(connectivity);
+  getIt.registerSingleton<PackingSyncService>(packingSync);
+  getIt.registerSingleton<PackingRepository>(packingRepository);
 
   final router = AppRouter(
     flavor: flavor,

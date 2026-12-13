@@ -6,6 +6,8 @@
 /// A single-module app shows only its own tile.
 library;
 
+import 'dart:async';
+
 import 'package:flutter_bloc/flutter_bloc.dart';
 import 'package:material_ui/material_ui.dart';
 
@@ -21,6 +23,7 @@ import 'order_page.dart';
 import 'packing_tokens.dart';
 import 'queue_page.dart';
 import 'sticker_scanner_page.dart';
+import 'sync_status_banner.dart';
 
 class HomePage extends StatefulWidget {
   const HomePage({
@@ -63,16 +66,22 @@ class HomePage extends StatefulWidget {
 
 class _HomePageState extends State<HomePage> {
   late final QueueCubit _cubit;
+  StreamSubscription<void>? _syncSub;
 
   @override
   void initState() {
     super.initState();
     _cubit = QueueCubit(widget.repository);
     _cubit.load();
+    // Revalidate online after reconnect/resume/manual sync.
+    _syncSub = widget.repository.syncService?.syncCompleted.listen((_) {
+      if (mounted) _cubit.refresh();
+    });
   }
 
   @override
   void dispose() {
+    _syncSub?.cancel();
     _cubit.close();
     super.dispose();
   }
@@ -132,6 +141,11 @@ class _HomePageState extends State<HomePage> {
               child: ListView(
                 padding: const EdgeInsets.all(PackingTokens.padding),
                 children: [
+                  if (state.isStale) ...[
+                    StaleDataBanner(cachedAt: state.cachedAt),
+                    const SizedBox(height: PackingTokens.padding),
+                  ],
+                  SyncStatusBanner(service: widget.repository.syncService),
                   _StatsCard(stats: state.stats),
                   const SizedBox(height: PackingTokens.padding),
                   SizedBox(

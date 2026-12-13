@@ -194,7 +194,7 @@ class AppShell extends StatefulWidget {
   State<AppShell> createState() => _AppShellState();
 }
 
-class _AppShellState extends State<AppShell> {
+class _AppShellState extends State<AppShell> with WidgetsBindingObserver {
   late int _moduleIndex;
   int _sectionIndex = 0;
 
@@ -203,7 +203,9 @@ class _AppShellState extends State<AppShell> {
   QueueItem? _paneOrder;
 
   PackingRepository get _repository =>
-      widget.repository ?? PackingRepository(GetIt.instance<PackingApi>());
+      widget.repository ??
+      _tryGet<PackingRepository>() ??
+      PackingRepository(GetIt.instance<PackingApi>());
 
   StickerPrinter? get _printer => widget.printer ?? _tryGet<StickerPrinter>();
 
@@ -227,6 +229,27 @@ class _AppShellState extends State<AppShell> {
     _moduleIndex = widget.modules.isEmpty
         ? 0
         : widget.initialIndex.clamp(0, widget.modules.length - 1);
+    WidgetsBinding.instance.addObserver(this);
+    // Shell mount = login / org select / tenant switch: replay any
+    // queued work for the now-active tenant, then screens revalidate.
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      _repository.syncService?.syncNow();
+    });
+  }
+
+  @override
+  void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
+    super.dispose();
+  }
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    // Resume: sync queued work first; syncCompleted then makes the
+    // visible screens revalidate online (online-first freshness).
+    if (state == AppLifecycleState.resumed) {
+      _repository.syncService?.syncNow();
+    }
   }
 
   AppModuleDescriptor get _module => widget.modules[_moduleIndex];
@@ -590,6 +613,7 @@ class _ModuleBody extends StatelessWidget {
           printerService: printerService,
           settingsStore: settingsStore,
           authRepository: authRepository,
+          syncService: repository.syncService,
         ),
         _ => HomePage(
           repository: repository,

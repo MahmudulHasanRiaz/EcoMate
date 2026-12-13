@@ -92,7 +92,12 @@ class ApiClient {
     } on http.ClientException {
       throw const OfflineException();
     } on TimeoutException {
-      throw const ServerException('Request timed out. Please try again.');
+      // A timeout is a connectivity failure, not a server judgement:
+      // online-first fallback (cache for reads, outbox for mutations)
+      // keys off OfflineException. The message stays explicit.
+      throw const OfflineException(
+        'Request timed out. Check your connection and try again.',
+      );
     } catch (e) {
       // dart:io socket/http errors (native only; see network_error.dart
       // conditional import so web builds stay dart:io-free).

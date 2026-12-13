@@ -563,11 +563,29 @@ class AppModuleDescriptor {
 - **State:** `flutter_bloc` (Cubit) per screen, one Cubit per page,
   created in the route, closed on pop. No global mutable singletons
   except the DI container.
-- **Offline-first for mutations:** pack/hold/scan calls go through the
-  outbox when offline (stored in Drift, retried in order when connectivity
-  returns). Reads use the cached queue when offline and show an
-  "offline — showing cached" state. The server is the truth on reconnect:
-  after sync, the queue is re-fetched.
+- **Online-first, offline fallback (Boss, 2026-12-13; Build 9):** NOT
+  offline-first. Every read and mutation attempts the server first —
+  even when the device believes it is offline. Reads serve the
+  tenant-scoped cache ONLY on connectivity failure, always labelled
+  stale with the cached-at time; a successful fetch overwrites the
+  cache, and business/auth errors never fall back to cache. Mutations
+  (pack/hold/scan) queue in the tenant-scoped Drift outbox ONLY on
+  network failure and are labelled "pending sync", never
+  server-confirmed; business errors surface and never queue. Replay
+  is in `createdAt` order with per-order sequence preserved, triggered
+  on connectivity regain, app resume, login/org-select (shell mount)
+  and manual retry, with backoff and the 5-attempt cap. 401 pauses
+  sync (rows kept, re-login prompted); 409/400/403/404 park as
+  conflicts for human retry/discard — never silently dropped, never
+  retried forever. Opening an order is never faked offline (the pack
+  lock is a server fact; the cached queue is view-only), but an order
+  already open/locked when connectivity drops can be finished and
+  queued. Freshness: queue revalidates on screen open, the existing
+  15 s poll while the queue screen is mounted, pull/manual refresh,
+  resume, org switch and after every sync run. Web uses in-memory
+  outbox/cache (does not survive reload) — web is not the offline
+  packing surface. The server is the truth on reconnect: after sync,
+  screens re-fetch online.
 - **No prices anywhere in the app.** Models deliberately omit price
   fields; if the API ever returns one, the mapper drops it.
 

@@ -13,8 +13,10 @@ import '../../../core/printing/printer_service.dart';
 import '../../../core/printing/printer_settings.dart';
 import '../../../core/utils/app_version.dart';
 import '../../printing/presentation/printer_settings_page.dart';
+import '../data/packing_sync.dart';
 import 'help_page.dart';
 import 'packing_tokens.dart';
+import 'sync_status_banner.dart';
 
 class MorePage extends StatelessWidget {
   const MorePage({
@@ -22,11 +24,15 @@ class MorePage extends StatelessWidget {
     this.printerService,
     this.settingsStore,
     this.authRepository,
+    this.syncService,
   });
 
   final PrinterService? printerService;
   final PrinterSettingsStore? settingsStore;
   final AuthRepository? authRepository;
+
+  /// Online-first outbox sync; null hides the sync rows.
+  final PackingSyncService? syncService;
 
   @override
   Widget build(BuildContext context) {
@@ -35,6 +41,8 @@ class MorePage extends StatelessWidget {
       appBar: AppBar(title: const Text('More')),
       body: ListView(
         children: [
+          if (syncService != null) _SyncSection(service: syncService!),
+
           if (printerService != null && settingsStore != null)
             ListTile(
               leading: const Icon(Icons.print_outlined),
@@ -115,6 +123,62 @@ class MorePage extends StatelessWidget {
           ),
         ],
       ),
+    );
+  }
+}
+
+/// Sync status + manual retry + conflict review (More tab).
+class _SyncSection extends StatelessWidget {
+  const _SyncSection({required this.service});
+
+  final PackingSyncService service;
+
+  @override
+  Widget build(BuildContext context) {
+    return StreamBuilder<PackingSyncStatus>(
+      stream: service.statusStream,
+      initialData: service.status,
+      builder: (context, snapshot) {
+        final status = snapshot.data ?? service.status;
+        final subtitle = status.authPaused
+            ? 'Session expired — sign in again to sync queued work'
+            : status.pendingCount > 0
+            ? '${status.pendingCount} change'
+                  '${status.pendingCount == 1 ? '' : 's'} pending sync'
+            : status.conflicts.isNotEmpty
+            ? '${status.conflicts.length} conflict'
+                  '${status.conflicts.length == 1 ? '' : 's'} need review'
+            : status.exhaustedCount > 0
+            ? '${status.exhaustedCount} change'
+                  '${status.exhaustedCount == 1 ? '' : 's'} could not sync'
+            : 'All changes synced';
+        return Column(
+          children: [
+            ListTile(
+              leading: const Icon(Icons.sync_outlined),
+              title: const Text('Sync'),
+              subtitle: Text(subtitle),
+              trailing: TextButton(
+                onPressed: status.isSyncing
+                    ? null
+                    : () => service.retryExhausted(),
+                child: Text(status.isSyncing ? 'Syncing…' : 'Sync now'),
+              ),
+            ),
+            if (status.conflicts.isNotEmpty)
+              ListTile(
+                leading: const Icon(
+                  Icons.error_outline,
+                  color: PackingTokens.danger,
+                ),
+                title: const Text('Review sync conflicts'),
+                trailing: const Icon(Icons.chevron_right, size: 20),
+                onTap: () => showSyncConflicts(context, service),
+              ),
+            const Divider(),
+          ],
+        );
+      },
     );
   }
 }
