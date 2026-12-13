@@ -507,6 +507,36 @@ html.dark .mk-logo-word .mk-logo-mate {
   flex: none;
 }
 
+/* Official full lockup (brand/lockup/*): mark + "Eco" brand blue,
+   "Mate" navy; dark lifts blue to #5B8CFF and "Mate" to white. */
+.mk-lockup {
+  display: block;
+  height: 30px;
+  width: auto;
+  flex: none;
+}
+.mk-lockup-mark,
+.mk-lockup-eco {
+  fill: #1446cb;
+}
+.mk-lockup-mate {
+  fill: #031233;
+}
+html.dark .mk-lockup-mark,
+html.dark .mk-lockup-eco {
+  fill: #5b8cff;
+}
+html.dark .mk-lockup-mate {
+  fill: #fff;
+}
+.mk-logo-img-wide {
+  height: 32px;
+  width: auto;
+  max-width: 170px;
+  object-fit: contain;
+  flex: none;
+}
+
 .mk-nav-links {
   display: flex;
   gap: 22px;

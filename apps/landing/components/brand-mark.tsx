@@ -53,3 +53,43 @@ export function BrandWordmark({
   }
   return <span className="mk-logo-word">{name}</span>;
 }
+
+/**
+ * Official EcoMate lockup (brand/lockup/EcoMate_Lockup_Light.svg /
+ * _Dark.svg geometry, viewBox 0 0 536 119): three-leaf mark + two-tone
+ * Plus Jakarta Sans Bold wordmark, tracking -2. This is the ONLY way
+ * the name is shown beside the mark — never a tile icon with the name
+ * typed manually next to it. Colours come from .mk-lockup in
+ * globals.css: mark + "Eco" #1446CB light / #5B8CFF dark, "Mate"
+ * navy #031233 light / white dark.
+ */
+export function EcoMateLockup({ className }: { className?: string }) {
+  return (
+    <svg
+      className={className ?? 'mk-lockup'}
+      viewBox="0 0 536 119"
+      role="img"
+      aria-label="EcoMate"
+      focusable="false"
+    >
+      <g transform="translate(16,16)">
+        <g transform="scale(0.62) translate(-54.57,-26.71)">
+          {V2_LEAF_PATHS.map((d) => (
+            <path key={d.slice(0, 12)} className="mk-lockup-mark" d={d} />
+          ))}
+        </g>
+        <text
+          x="66.15"
+          y="80.81"
+          fontFamily="Plus Jakarta Sans"
+          fontWeight="700"
+          fontSize="100"
+          letterSpacing="-2"
+        >
+          <tspan className="mk-lockup-eco">Eco</tspan>
+          <tspan className="mk-lockup-mate">Mate</tspan>
+        </text>
+      </g>
+    </svg>
+  );
+}

@@ -14,7 +14,7 @@ import Link from 'next/link';
 import { useRouter } from 'next/navigation';
 import { Menu, Moon, Sun } from 'lucide-react';
 import { useLanding } from '@/components/shell/useLanding';
-import { BrandWordmark, EcoMateMark } from '@/components/brand-mark';
+import { BrandWordmark, EcoMateLockup, EcoMateMark } from '@/components/brand-mark';
 import { buildHttpUrl, buildTelUrl, buildWhatsAppUrl } from '@/lib/contact';
 import {
   CalendarIcon,
@@ -187,21 +187,23 @@ export function MkHeader({
             {logoUrl ? (
               <img
                 src={logoUrl}
-                alt=""
-                width={26}
-                height={26}
+                alt={brandName}
                 fetchPriority="high"
-                className="mk-logo-img motion-img is-loaded"
+                className="mk-logo-img-wide motion-img is-loaded"
                 loading="eager"
                 decoding="async"
                 onLoad={(e) => e.currentTarget.classList.add('is-loaded')}
               />
+            ) : brandName.toLowerCase() === 'ecomate' ? (
+              <EcoMateLockup />
             ) : (
-              <span className="mk-logo-mark">
-                <EcoMateMark />
-              </span>
+              <>
+                <span className="mk-logo-mark">
+                  <EcoMateMark />
+                </span>
+                <BrandWordmark name={brandName} twoTone={false} />
+              </>
             )}
-            <BrandWordmark name={brandName} twoTone={!logoUrl} />
           </Link>
           <nav className="mk-nav-links" aria-label="Primary">
             {nav.map((item) => (
@@ -281,19 +283,17 @@ export function MkHeader({
         <div className="mk-drawer-head">
           <Link href="/" className="mk-logo" aria-label={brandName} onClick={close}>
             {logoUrl ? (
-              <img
-                src={logoUrl}
-                alt=""
-                width={26}
-                height={26}
-                className="mk-logo-img"
-              />
+              <img src={logoUrl} alt={brandName} className="mk-logo-img-wide" />
+            ) : brandName.toLowerCase() === 'ecomate' ? (
+              <EcoMateLockup />
             ) : (
-              <span className="mk-logo-mark">
-                <EcoMateMark />
-              </span>
+              <>
+                <span className="mk-logo-mark">
+                  <EcoMateMark />
+                </span>
+                <BrandWordmark name={brandName} twoTone={false} />
+              </>
             )}
-            <BrandWordmark name={brandName} twoTone={!logoUrl} />
           </Link>
           <button
             type="button"
@@ -386,10 +386,7 @@ export function MkFooter({ hasPricing = true }: { hasPricing?: boolean } = {}) {
         <div className="mk-foot-grid">
           <div>
             <Link href="/" className="mk-logo" aria-label="EcoMate">
-              <span className="mk-logo-mark">
-                <EcoMateMark />
-              </span>
-              <BrandWordmark name="EcoMate" />
+              <EcoMateLockup />
             </Link>
             <p>{footer.tagline}</p>
             {(() => {
@@ -432,7 +429,7 @@ export function MkFooter({ hasPricing = true }: { hasPricing?: boolean } = {}) {
           {footer.copyright} · <Link href="/privacy">{footer.privacyLabel}</Link> ·{' '}
           <Link href="/terms">{footer.termsLabel}</Link> ·{' '}
           <Link href="/documentation">Documentation</Link> ·{' '}
-          <a href="/brand-guideline.html">{footer.brandLabel}</a>
+          <a href="/brand-guideline">{footer.brandLabel}</a>
         </div>
       </div>
     </footer>
