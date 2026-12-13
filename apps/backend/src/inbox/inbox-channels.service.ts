@@ -111,6 +111,9 @@ export function callbackUri(channel: string): string {
 @Injectable()
 export class InboxChannelsService {
   private readonly logger = new Logger(InboxChannelsService.name);
+  /** Next allowed webhook-resubscribe heal time per connection id
+   * (in-process throttle; see healMetaWebhookSubscriptions). */
+  private readonly webhookHealAttempts = new Map<string, number>();
 
   constructor(
     private readonly prisma: PrismaService,
@@ -256,6 +259,17 @@ export class InboxChannelsService {
       }),
       this.apps.getApps(),
     ]);
+    // Auto-heal: a CONNECTED Messenger/Instagram row whose webhook
+    // subscription failed at connect time (e.g. the invalid
+    // `messaging_reactions` field rejected the whole call) gets
+    // resubscribed with the current field list — no reconnect/OAuth
+    // needed. Fire-and-forget + throttled so listing stays fast.
+    void this.healMetaWebhookSubscriptions(tenantId, connections, apps).catch(
+      (error) =>
+        this.logger.warn(
+          `Inbox webhook heal failed: ${error instanceof Error ? error.message : String(error)}`,
+        ),
+    );
     const views: ReturnType<typeof this.channelView>[] = [];
     for (const channel of INBOX_CHANNELS) {
       const rows = connections.filter((c) => c.channel === channel);
@@ -284,6 +298,83 @@ export class InboxChannelsService {
       }
     }
     return views;
+  }
+
+  /**
+   * Resubscribe Meta webhooks for every CONNECTED Messenger/
+   * Instagram connection (heals rows whose connect-time subscribe
+   * failed, and rolls field-list fixes out to already-connected
+   * channels without reconnect/OAuth). Idempotent (subscribed_apps
+   * POST replaces the field list); throttled per process — success
+   * re-checks after 24h, failure retries after 10 minutes — and
+   * clears a webhook lastError only on success.
+   * Runs in the caller's tenant context (listChannels), so RLS and
+   * tenant scoping are unchanged; tokens never leave the process.
+   */
+  async healMetaWebhookSubscriptions(
+    tenantId: string,
+    connections: Array<{
+      id: string;
+      channel: string;
+      status: string;
+      externalAccountId: string;
+      accessTokenEnc: string | null;
+      lastError: string | null;
+    }>,
+    apps: InboxChannelApps,
+  ): Promise<number> {
+    let healed = 0;
+    for (const connection of connections) {
+      if (
+        connection.status !== 'CONNECTED' ||
+        (connection.channel !== 'MESSENGER' &&
+          connection.channel !== 'INSTAGRAM') ||
+        !connection.accessTokenEnc
+      ) {
+        continue;
+      }
+      const nextAttempt = this.webhookHealAttempts.get(connection.id) ?? 0;
+      if (Date.now() < nextAttempt) continue;
+      // Claim the slot before awaiting so concurrent listings do not
+      // double-subscribe; refined below by outcome.
+      this.webhookHealAttempts.set(connection.id, Date.now() + 10 * 60 * 1000);
+      try {
+        const token = this.encryption.decrypt(connection.accessTokenEnc);
+        await metaSubscribe(
+          apps,
+          connection.externalAccountId,
+          token,
+          connection.channel === 'MESSENGER'
+            ? MESSENGER_WEBHOOK_FIELDS
+            : INSTAGRAM_WEBHOOK_FIELDS,
+        );
+        await this.prisma.inboxChannelConnection.update({
+          where: { id: connection.id },
+          data: { lastError: null },
+        });
+        this.webhookHealAttempts.set(
+          connection.id,
+          Date.now() + 24 * 60 * 60 * 1000,
+        );
+        healed += 1;
+        this.logger.log(
+          `Inbox webhook subscription healed (${connection.channel} ${connection.externalAccountId}, tenant ${tenantId})`,
+        );
+      } catch (error) {
+        const message =
+          error instanceof Error ? error.message : String(error);
+        this.logger.warn(
+          `Inbox webhook heal failed (${connection.channel}): ${message}`,
+        );
+        await this.prisma.inboxChannelConnection
+          .update({
+            where: { id: connection.id },
+            data: { lastError: `Webhook subscription failed: ${message}` },
+          })
+          .catch(() => undefined);
+      }
+    }
+    return healed;
   }
 
   async setWebsite(status: 'CONNECTED' | 'DISCONNECTED') {
