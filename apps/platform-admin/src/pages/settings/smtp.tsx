@@ -44,8 +44,9 @@ export function SmtpSection({
     setSmtpUser(settings.smtp.user);
     setSmtpPass('');
     setSmtpFrom(settings.smtp.from);
-    setSmtpFromName(settings.smtp.fromName ?? '');
-  }, [settings]);
+    setSmtpFromName(settings.smtp.fromName || 'EcoMate');
+    setTestEmail((current) => current || session?.user.email || '');
+  }, [settings, session?.user.email]);
 
   if (!settings) return null;
 
@@ -54,6 +55,8 @@ export function SmtpSection({
   // optional, so they get saved ticks but no missing chips.
   const savedPieces = [
     { label: 'SMTP host', done: Boolean(settings.smtp.host) },
+    { label: 'SMTP username', done: Boolean(settings.smtp.user) },
+    { label: 'Sender name', done: Boolean(settings.smtp.fromName) },
     { label: 'From address', done: Boolean(settings.smtp.from) },
   ];
   const missing = settings.smtp.configured
@@ -69,6 +72,25 @@ export function SmtpSection({
     // deadlocked that setup — credentials never saved, test send then ran
     // unauthenticated (Gmail 530). A second Save with the same username
     // is the operator confirming it is intentional.
+    const fromAddress =
+      smtpFrom.trim() ||
+      (/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(smtpUser.trim())
+        ? smtpUser.trim()
+        : '');
+    if (!smtpHost.trim() || !fromAddress) {
+      onError('SMTP host and From address are required.');
+      return;
+    }
+    if (
+      smtpHost.trim().toLowerCase() === 'smtp.gmail.com' &&
+      smtpUser.trim() &&
+      fromAddress.toLowerCase() !== smtpUser.trim().toLowerCase()
+    ) {
+      onError(
+        'Gmail requires the From address to match the SMTP username (or a verified alias). Set From to the username address.',
+      );
+      return;
+    }
     const normalizedUser = smtpUser.trim().toLowerCase();
     if (
       normalizedUser &&
@@ -91,8 +113,8 @@ export function SmtpSection({
         port: Number(smtpPort),
         secure: smtpSecure,
         user: smtpUser.trim(),
-        from: smtpFrom.trim(),
-        fromName: smtpFromName.trim(),
+        from: fromAddress,
+        fromName: smtpFromName.trim() || 'EcoMate',
       };
       if (smtpPass) body.pass = smtpPass;
       await api('/settings/smtp', {
@@ -235,6 +257,9 @@ export function SmtpSection({
             />
           </label>
         </div>
+        <SxNote>
+          {`From: ${smtpFromName.trim() || 'EcoMate'} <${smtpFrom.trim() || smtpUser.trim() || 'from address'}> · Test to: ${testEmail.trim() || 'test recipient'}`}
+        </SxNote>
         {/* The TLS flag is not a grid field — it sits below the grid, like
             the flags in the Tax and Landing sections. */}
         <div className="domain-flags">
