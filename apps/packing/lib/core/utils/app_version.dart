@@ -23,7 +23,8 @@
 /// scan area, max-width content, theme radius completion.
 /// Build 11 = Home/My Hold open in the desktop pane, customer address
 /// in the order pane, arrow-key queue nav, window frame restore,
-/// close-with-pending-sync warning, full EN/BN dual language.
+/// close-with-pending-sync warning, full EN/BN dual language
+/// (268 tests).
 class AppVersion {
   const AppVersion._();
 
