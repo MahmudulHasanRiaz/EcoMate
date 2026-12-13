@@ -214,9 +214,13 @@ void main() {
     testWidgets('BN shell no overflow at $size', (tester) async {
       LocaleController.instance.debugSetLanguage(AppLanguage.bn);
       await pumpShell(tester, size);
-      await goToSection(tester, 1);
       expect(tester.takeException(), isNull);
-      await goToSection(tester, 4);
+      // Tap nav labels directly (rail at 900, bottom bar below).
+      await tester.tap(find.text('কিউ').last);
+      await tester.pumpAndSettle();
+      expect(tester.takeException(), isNull);
+      await tester.tap(find.text('আরও').last);
+      await tester.pumpAndSettle();
       expect(tester.takeException(), isNull);
     });
   }
