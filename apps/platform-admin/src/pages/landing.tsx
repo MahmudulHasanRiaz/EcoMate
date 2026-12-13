@@ -43,6 +43,7 @@ import {
   Skeleton,
 } from '../components/ui';
 import { MediaPicker } from '../components/media-picker';
+import { PublicSiteTab } from './public-site-tab';
 
 type ApiFn = (path: string, init?: RequestInit) => Promise<Response>;
 
@@ -1320,7 +1321,9 @@ export function LandingPage() {
         })}
       </ScrollableTabs>
 
-      {section === 'legal' ? (
+      {section === 'publicSite' ? (
+        <PublicSiteTab api={api} onChanged={onChanged} onError={setError} />
+      ) : section === 'legal' ? (
         <LegalTab
           api={api}
           onChanged={onChanged}

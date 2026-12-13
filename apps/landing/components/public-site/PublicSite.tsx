@@ -1,0 +1,302 @@
+import { cookies } from 'next/headers';
+import {
+  fetchManagedLandingContent,
+  fetchManagedLegal,
+} from '@/lib/landing-content';
+import { fetchLandingSettings } from '@/lib/landing-settings';
+import { fetchPublicAddOns, fetchPublicPlans } from '@/lib/plans';
+import { fetchBlogCategories, fetchBlogPosts } from '@/lib/blog';
+import { buildHttpUrl, buildWhatsAppUrl } from '@/lib/contact';
+import type { Locale } from '@/lib/landingTypes';
+import { PREVIEW_HTML } from './preview-html';
+import { PREVIEW_JS } from './preview-js';
+import { PUBLIC_SITE_BN, PUBLIC_SITE_EN } from './strings';
+import './public-site.css';
+
+export type PublicView =
+  | 'home' | 'pricing' | 'features' | 'blog' | 'post' | 'about'
+  | 'docs' | 'faq' | 'contact' | 'legal' | 'download' | 'brand';
+
+const BN_DIGITS = '০১২৩৪৫৬৭৮৯';
+const toBnDigits = (s: string) =>
+  s.replace(/\d/g, (d) => BN_DIGITS[Number(d)]);
+const toEnDigits = (s: string) =>
+  s.replace(/[০-৯]/g, (d) => String(BN_DIGITS.indexOf(d)));
+
+function esc(s: string): string {
+  return s
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;');
+}
+
+/**
+ * Apply the locale dictionary to the approved preview markup/JS.
+ * Single pass with placeholder tokens (longest string first) so a
+ * replacement can never cascade into another string. Console
+ * overrides (managed publicSite section, key = s<index>) win over
+ * the built-in BN/EN defaults in both languages.
+ */
+function localize(
+  text: string,
+  locale: Locale,
+  overrides: Record<string, unknown> | undefined,
+  isJs = false,
+): string {
+  const pairs: { from: string; to: string }[] = [];
+  for (let i = 0; i < PUBLIC_SITE_BN.length; i++) {
+    const key = `s${i}`;
+    const override =
+      typeof overrides?.[key] === 'string' && overrides[key]
+        ? (overrides[key] as string)
+        : null;
+    const to =
+      override ?? (locale === 'en' ? PUBLIC_SITE_EN[i] : PUBLIC_SITE_BN[i]);
+    if (to !== PUBLIC_SITE_BN[i]) {
+      // Inside JS string literals an apostrophe/quote/newline in the
+      // translation or a console override must not break the script.
+      const safe = isJs
+        ? to
+            .replace(/\\/g, '\\\\')
+            .replace(/'/g, "\\'")
+            .replace(/"/g, '\\"')
+            .replace(/\n/g, '\\n')
+        : to;
+      pairs.push({ from: PUBLIC_SITE_BN[i], to: safe });
+    }
+  }
+  pairs.sort((a, b) => b.from.length - a.from.length);
+  let out = text;
+  const tokens: string[] = [];
+  pairs.forEach((pair, idx) => {
+    const token = `\u0001${idx}\u0002`;
+    if (out.includes(pair.from)) {
+      out = out.split(pair.from).join(token);
+      tokens[idx] = pair.to;
+    }
+  });
+  tokens.forEach((to, idx) => {
+    if (to !== undefined) out = out.split(`\u0001${idx}\u0002`).join(to);
+  });
+  return locale === 'en' ? toEnDigits(out) : out;
+}
+
+function str(
+  record: Record<string, unknown> | undefined,
+  key: string,
+): string {
+  const v = record?.[key];
+  return typeof v === 'string' ? v.trim() : '';
+}
+
+export async function resolveLocale(): Promise<Locale> {
+  const jar = await cookies();
+  const saved = jar.get('ecomate-locale')?.value;
+  if (saved === 'en' || saved === 'bn') return saved;
+  const settings = await fetchLandingSettings();
+  return settings.defaultLocale;
+}
+
+export async function PublicSite({
+  view,
+  postSlug,
+}: {
+  view: PublicView;
+  postSlug?: string;
+}) {
+  const locale = await resolveLocale();
+  const [managed, plans, addOns, blog, categories, legalPrivacy, legalTerms] =
+    await Promise.all([
+      fetchManagedLandingContent(),
+      fetchPublicPlans(),
+      fetchPublicAddOns(),
+      fetchBlogPosts({ limit: 50 }),
+      fetchBlogCategories(),
+      view === 'legal' ? fetchManagedLegal('privacy', locale) : null,
+      view === 'legal' ? fetchManagedLegal('terms', locale) : null,
+    ]);
+  const managedLocale = managed?.[locale];
+  const overrides = managedLocale?.publicSite;
+  const contact = {
+    ...(managed?.en?.contact ?? {}),
+    ...(managedLocale?.contact ?? {}),
+  } as Record<string, unknown>;
+
+  // Live console plans override the approved fallback offer.
+  const livePlans = plans
+    .filter((p) => p.price !== null && p.includedOrders)
+    .sort((a, b) => a.sortOrder - b.sortOrder)
+    .map((p) => ({
+      id: p.slug,
+      name: p.name,
+      price: p.price as number,
+      credits: toBnDigits((p.includedOrders as number).toLocaleString('en-US')),
+      creditsNum: p.includedOrders as number,
+      rate: `৳${toBnDigits((p.perOrderRate ?? 0).toFixed(2))}`,
+      rateNum: p.perOrderRate ?? 0,
+      popular: Boolean(p.badge) || p.slug === 'growth',
+      extraMax: Math.max(1000, (p.includedOrders as number) * 2),
+      extraStep: (p.includedOrders as number) >= 2500 ? 50 : 10,
+    }));
+
+  // Live console module prices override preview prices (copy stays
+  // the approved BN/EN module copy, keyed by module id).
+  const modulePrice: Record<string, number> = {};
+  for (const a of addOns) {
+    if (a.price === null) continue;
+    const hay = `${a.slug} ${a.name}`.toLowerCase();
+    for (const id of ['storefront', 'inbox', 'pos', 'hr', 'accounting', 'landing']) {
+      if (hay.includes(id)) modulePrice[id] = a.price;
+    }
+  }
+
+  // Console blog posts replace the approved sample posts when present.
+  const posts = blog.data.map((p) => ({
+    id: p.slug,
+    cat:
+      (locale === 'bn' ? p.category?.nameBn : p.category?.nameEn) ||
+      p.category?.nameEn ||
+      '',
+    date: p.publishedAt
+      ? new Date(p.publishedAt).toLocaleDateString(
+          locale === 'bn' ? 'bn-BD' : 'en-GB',
+          { day: 'numeric', month: 'long', year: 'numeric' },
+        )
+      : '',
+    read:
+      locale === 'bn'
+        ? `${toBnDigits(String(p.readTime ?? 5))} মিনিটে পড়ুন`
+        : `${p.readTime ?? 5} min read`,
+    title: (locale === 'bn' ? p.titleBn : p.titleEn) || p.titleEn,
+    excerpt:
+      (locale === 'bn' ? p.excerptBn : p.excerptEn) || p.excerptEn || '',
+    body: (locale === 'bn' ? p.contentBn : p.contentEn) || p.contentEn,
+  }));
+  const postMeta: Record<
+    string,
+    { img?: string; alt?: string; path: string[]; tags: string[] }
+  > = {};
+  for (const p of blog.data) {
+    postMeta[p.slug] = {
+      ...(p.featuredImageUrl
+        ? { img: p.featuredImageUrl, alt: p.titleEn }
+        : {}),
+      path: p.category
+        ? [(locale === 'bn' ? p.category.nameBn : p.category.nameEn) || p.category.nameEn]
+        : [],
+      tags: p.tags.map((t) =>
+        locale === 'bn' ? t.nameBn || t.nameEn : t.nameEn,
+      ),
+    };
+  }
+  const catTree = categories
+    .filter((c) => !c.parentId)
+    .map((c) => ({
+      name: (locale === 'bn' ? c.nameBn : c.nameEn) || c.nameEn,
+      children: categories
+        .filter((x) => x.parentId === c.id)
+        .map((x) => ({
+          name: (locale === 'bn' ? x.nameBn : x.nameEn) || x.nameEn,
+        })),
+    }));
+
+  const faqs = (managedLocale?.faq ?? [])
+    .filter((f) => f.question && f.answer)
+    .map((f) => ({ q: f.question, a: f.answer }));
+
+  const social: Record<string, string> = {};
+  const socialFields: [string, string][] = [
+    ['Facebook', 'facebookUrl'],
+    ['YouTube', 'youtubeUrl'],
+    ['LinkedIn', 'linkedinUrl'],
+    ['Instagram', 'instagramUrl'],
+  ];
+  for (const [name, field] of socialFields) {
+    const url = buildHttpUrl(str(contact, field));
+    if (url) social[name] = url;
+  }
+
+  const data = {
+    locale,
+    plans: livePlans,
+    modulePrice,
+    posts,
+    postMeta,
+    catTree: posts.length ? catTree : [],
+    faqs,
+    social,
+    openPost: postSlug ?? null,
+    legal: {
+      privacy: legalPrivacy?.blocks ?? null,
+      terms: legalTerms?.blocks ?? null,
+    },
+  };
+
+  let html = localize(PREVIEW_HTML, locale, overrides);
+  // Show only the requested view (others stay in DOM for instant
+  // in-page anchors, hidden exactly like the preview router did).
+  html = html.replace(
+    /(<div class="wrap view" id="view-([a-z]+)")( hidden)?>/g,
+    (_m, open: string, name: string) =>
+      `${open}${name === view ? '' : ' hidden'}>`,
+  );
+  // Contact truth from console settings; absent = approved defaults.
+  const whatsapp = str(contact, 'whatsapp').replace(/[^0-9]/g, '');
+  if (whatsapp) html = html.split('8801894828290').join(whatsapp);
+  const phone = str(contact, 'phone');
+  if (phone) html = html.split('+880 1894-828290').join(phone);
+  const email = str(contact, 'email');
+  if (email) html = html.split('sales@ecomate.bd').join(email);
+  const address = str(contact, 'address');
+  if (address) {
+    html = html
+      .split('300 Feet Purbachal Express Highway, Dhaka 1229')
+      .join(esc(address));
+  }
+  const messenger = buildHttpUrl(str(contact, 'messengerUrl'));
+  if (messenger) html = html.split('https://m.me/ecomate.bd').join(messenger);
+  const waGeneral = buildWhatsAppUrl(
+    whatsapp || '8801894828290',
+    str(contact, 'whatsappGeneralMessage') || undefined,
+  );
+  void waGeneral;
+  html = html
+    .split('https://console.em.commercians.com')
+    .join('/sign-in');
+
+  let js = localize(PREVIEW_JS, locale, overrides, true);
+  if (whatsapp) js = js.split('8801894828290').join(whatsapp);
+  // Module price overrides from console add-ons.
+  js += `\nif(__PS.modulePrice){MODULES.forEach(function(m){if(__PS.modulePrice[m.id])m.price=__PS.modulePrice[m.id];});}`;
+  // Managed legal blocks replace preview legal copy when published.
+  js += `
+(function(){var L=__PS.legal||{};
+function fill(id,blocks,nextId){if(!blocks||!blocks.length)return;var h=document.getElementById(id);if(!h)return;
+var html=blocks.map(function(b){return "<h3>"+b.heading+"</h3><p>"+b.body+"</p>";}).join("");
+var n=h.nextElementSibling;var stop=nextId?document.getElementById(nextId):null;
+while(n&&n!==stop&&!(n.tagName==="SECTION")){var nx=n.nextElementSibling;n.remove();n=nx;}
+h.insertAdjacentHTML("afterend",html);}
+fill("legal-privacy",L.privacy,"legal-terms");fill("legal-terms",L.terms,null);})();`;
+  // Locale + theme runtime.
+  js += `
+if(__PS.openPost&&typeof openPost==="function")openPost(__PS.openPost);
+window.__psSetLocale=function(lang){document.cookie="ecomate-locale="+lang+";path=/;max-age=31536000;samesite=lax";try{localStorage.setItem("ecomate-locale",lang);}catch(e){}location.reload();};
+document.documentElement.lang=__PS.locale;
+document.querySelectorAll(".lang-toggle button").forEach(function(b){b.setAttribute("aria-pressed",b.getAttribute("data-lang")===__PS.locale?"true":"false");});
+(function(){var t="dark";try{t=localStorage.getItem("ecomate-theme")==="light"?"light":"dark";}catch(e){}
+document.documentElement.setAttribute("data-theme",t);document.documentElement.classList.toggle("dark",t==="dark");
+if(typeof syncThemeButtons==="function")syncThemeButtons();
+if(location.hash){var map={"#demo":"#demoForm","#trial":".trial-banner","#modules":"#modules"};
+var sel=map[location.hash];var el=sel?document.querySelector(sel):null;
+if(el)setTimeout(function(){el.scrollIntoView({behavior:"smooth"});},60);}})();`;
+
+  const script = `window.__PS_DATA=${JSON.stringify(data).replace(/</g, '\\u003c')};\n${js}`;
+
+  return (
+    <div className="ps-root" lang={locale}>
+      <div dangerouslySetInnerHTML={{ __html: html }} />
+      <script dangerouslySetInnerHTML={{ __html: script }} />
+    </div>
+  );
+}

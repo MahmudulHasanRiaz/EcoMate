@@ -1,56 +1,14 @@
-import { LandingV3 } from '@/components/v3/LandingV3';
-import { LandingProvider } from '@/components/shell/LandingProvider';
-import { fetchBranding } from '@/lib/branding';
-import { fetchPublicCaseStudies } from '@/lib/case-studies';
-import { fetchPublicClientReviews } from '@/lib/client-reviews';
-import { fetchManagedLandingContent } from '@/lib/landing-content';
-import { fetchLandingSettings } from '@/lib/landing-settings';
-import { fetchPublicPlans } from '@/lib/plans';
+import type { Metadata } from 'next';
+import { PublicSite, resolveLocale } from '@/components/public-site/PublicSite';
 
-/**
- * SaaS landing home: the v3 design (ported from EcoMate-Landing) with
- * live plans, managed content, managed branding, client reviews, and
- * the console's default locale. All fetches never throw — a downed
- * platform API yields no pricing section, built-in fallback copy, env
- * branding, and the English default locale, never a failed page.
- *
- * Streaming (speed overhaul 2026-12-07): only the SHELL data is
- * awaited — managed content, branding, settings (all Data-Cache
- * cached, 5 min). Plans, reviews and case studies are started here
- * but passed as PROMISES: LandingV3 resolves them inside <Suspense>
- * boundaries (`use()`), so the header + hero + static sections paint
- * immediately behind exact-match skeletons instead of the whole page
- * waiting on the slowest platform-API call. The case-study list is
- * fetched only to resolve review caseStudyIds to slugs for the
- * text-review links (cached, 5 min).
- */
-export default async function HomePage() {
-  const [managed, branding, settings] = await Promise.all([
-    fetchManagedLandingContent(),
-    fetchBranding(),
-    fetchLandingSettings(),
-  ]);
-  const { platformName, logoUrl } = branding;
-  // Started, not awaited — streaming promises for the Suspense islands.
-  const plansPromise = fetchPublicPlans();
-  const reviewsPromise = fetchPublicClientReviews();
-  const caseStudySlugsPromise = fetchPublicCaseStudies().then((studies) => {
-    const slugs: Record<string, string> = {};
-    for (const study of studies) slugs[study.id] = study.slug;
-    return slugs;
-  });
+export async function generateMetadata(): Promise<Metadata> {
+  const locale = await resolveLocale();
+  return {
+    title: locale === 'bn' ? 'EcoMate — অর্ডার থেকে ডেলিভারি, পুরো ব্যবসা এক পর্দায়' : 'EcoMate — Your whole business on one screen',
+    description: locale === 'bn' ? 'বাংলাদেশের ই-কমার্সের জন্য অর্ডার, স্টক, কুরিয়ার ও পেমেন্ট ম্যানেজমেন্ট। প্রতিটি plan-এ সমান feature, ১৪ দিন ফ্রি trial।' : 'Order, stock, courier and payment management for Bangladeshi e-commerce. Same features on every plan, 14-day free trial.',
+  };
+}
 
-  return (
-    <LandingProvider
-      initialLocale={settings.defaultLocale}
-      managed={managed}
-      branding={{ siteName: platformName, logoUrl: logoUrl ?? '' }}
-    >
-      <LandingV3
-        plans={plansPromise}
-        reviews={reviewsPromise}
-        caseStudySlugs={caseStudySlugsPromise}
-      />
-    </LandingProvider>
-  );
+export default function Page() {
+  return <PublicSite view="home" />;
 }
