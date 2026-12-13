@@ -49,6 +49,7 @@ export const LANDING_SECTIONS = [
   'visibility',
   'legal.privacy',
   'legal.terms',
+  'publicSite',
 ] as const;
 
 export type LandingSection = (typeof LANDING_SECTIONS)[number];
@@ -120,4 +121,7 @@ export const LANDING_OBJECT_SECTIONS: ReadonlySet<string> = new Set([
   'dock',
   'header',
   'footer',
+  // Public site (approved preview): one object row per locale,
+  // value = { s<index>: string } overrides over built-in BN/EN copy.
+  'publicSite',
 ]);

@@ -34,6 +34,7 @@ export const LANDING_SECTIONS = [
   'visibility',
   'legal.privacy',
   'legal.terms',
+  'publicSite',
 ] as const;
 
 export type LandingSection = (typeof LANDING_SECTIONS)[number];
@@ -61,6 +62,7 @@ export const LANDING_SECTION_LABELS: Record<LandingSection, string> = {
   visibility: 'Sections',
   'legal.privacy': 'Privacy',
   'legal.terms': 'Terms',
+  publicSite: 'Public site (all pages)',
 };
 
 export const LANDING_LOCALES = ['en', 'bn'] as const;
@@ -95,6 +97,7 @@ export const LANDING_OBJECT_SECTIONS: ReadonlySet<string> = new Set([
   'dock',
   'header',
   'footer',
+  'publicSite',
 ]);
 
 /** The single row key for object sections (same as the API). */

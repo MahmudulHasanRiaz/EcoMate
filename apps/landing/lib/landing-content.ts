@@ -120,6 +120,8 @@ export interface ManagedLocaleContent {
   footer?: Record<string, unknown>;
   footerLinks?: ManagedNavItem[];
   visibility?: ManagedVisibility;
+  /** Public site string overrides: { s<index>: text } per locale. */
+  publicSite?: Record<string, unknown>;
 }
 
 export type ManagedLandingContent = Partial<
