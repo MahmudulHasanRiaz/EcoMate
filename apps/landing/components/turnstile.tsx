@@ -37,7 +37,7 @@ export function Turnstile({
       if (cancelled || !window.turnstile || !container.current) return;
       widgetId = window.turnstile.render(container.current, {
         sitekey: siteKey,
-        theme: 'auto',
+        theme: document.documentElement.dataset.theme === 'dark' || document.documentElement.classList.contains('dark') ? 'dark' : 'light',
         callback: (token: string) => onToken(token),
         'expired-callback': () => onToken(''),
         'error-callback': () => onToken(''),

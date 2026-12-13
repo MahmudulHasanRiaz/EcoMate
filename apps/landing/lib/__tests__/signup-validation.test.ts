@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import {
+  normalizeBdPhone,
   slugify,
   validateAccountStep,
   validateSignup,
@@ -80,5 +81,10 @@ describe('landing signup validation', () => {
         acceptTerms: false,
       }).acceptTerms,
     ).toBeTruthy();
+  });
+
+  it('normalizes BD phone', () => {
+    expect(normalizeBdPhone('01974059053')).toBe('+8801974059053');
+    expect(normalizeBdPhone('123')).toBeNull();
   });
 });

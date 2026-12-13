@@ -1639,3 +1639,6 @@
   @media(max-width:400px){
     .mk-dock-icon-ms{display:none}
   }
+
+.ps-root a.btn,.ps-root a.builder-cta,.ps-root a.trial-banner-btn,.ps-root a.trial-closing-btn{display:inline-flex;align-items:center;justify-content:center;text-decoration:none}
+.ps-root .mock{font-size:15px}.ps-root .mock small{font-size:12.5px}.ps-root .mstat b{font-size:24px}.ps-root .mrow2{font-size:14px;padding:10px 12px}.ps-root .mock-bar em{font-size:12px;letter-spacing:.08em}

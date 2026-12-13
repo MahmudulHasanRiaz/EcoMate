@@ -1,13 +1,14 @@
 'use client';
 
 import Link from 'next/link';
-import { useCallback, useEffect, useState, type FormEvent } from 'react';
+import { Fragment, useCallback, useEffect, useState, type FormEvent } from 'react';
 import {
   RESERVED_SLUGS,
   SLUG_PATTERN,
   slugify,
   validateAccountStep,
   validateSignup,
+  normalizeBdPhone,
   validateStoreStep,
   type FieldErrors,
 } from '@/lib/signup-validation';
@@ -18,6 +19,8 @@ import {
   type AvailabilityStatus,
 } from '@/lib/subdomain-availability';
 import { Turnstile } from './turnstile';
+import type { PublicAddOn, PublicPlan } from '@/lib/plans';
+import { addOnMonthlyCost, formatBdt } from '@/lib/plans';
 import { trackConversion } from '@/lib/track-event';
 import {
   RESEND_UNAVAILABLE_MESSAGE,
@@ -84,7 +87,16 @@ function SignupUnavailable() {
   );
 }
 
-export function SignupWizard({ tenantDomain }: { tenantDomain: string }) {
+export function SignupWizard({ tenantDomain, plans = [], addOns = [], query = {} }: { tenantDomain: string; plans?: PublicPlan[]; addOns?: PublicAddOn[]; query?: Record<string,string> }) {
+  const intent = query.intent === 'purchase' ? 'purchase' : 'trial';
+  const billingMonths = query.billing === 'y12' ? 12 : query.billing === 'y24' ? 24 : 1;
+  const payMonths = billingMonths === 12 ? 11 : billingMonths === 24 ? 22 : 1;
+  const extraCredits = Math.max(0, parseInt(query.extraCredits || '0', 10) || 0);
+  const plan = plans.find((x) => x.slug === query.plan) ?? null;
+  const moduleSel = (query.modules || '').split(',').filter(Boolean).map((part) => { const [id,q] = part.split(':'); return { id, quantity: Math.min(50, Math.max(1, parseInt(q || '1',10)||1)) }; });
+  const moduleRows = moduleSel.map((m) => { const a = addOns.find((x) => x.slug.toLowerCase().includes(m.id)); return { ...m, name: a?.name ?? m.id, monthly: a ? addOnMonthlyCost(a) * m.quantity : 0 }; });
+  const monthlyTotal = (plan ? (plan.price ?? 0) + extraCredits * (plan.perOrderRate ?? 0) : 0) + moduleRows.reduce((t,m)=>t+m.monthly,0);
+  const periodTotal = monthlyTotal * payMonths;
   // Mirrors the platform's fail-closed rule: in production without a
   // Turnstile site key no challenge can render, so the wizard never
   // opens (see lib/verification.ts). Direct member accesses — only
@@ -108,6 +120,8 @@ export function SignupWizard({ tenantDomain }: { tenantDomain: string }) {
   const [resending, setResending] = useState(false);
   const [resendMessage, setResendMessage] = useState('');
   const [resendError, setResendError] = useState('');
+  const [couponCode, setCouponCode] = useState('');
+  const [submitAttempted, setSubmitAttempted] = useState(false);
 
   // Live subdomain availability (debounced 500 ms, sequenced — see
   // lib/subdomain-availability.ts). The watcher is created once and
@@ -151,6 +165,8 @@ export function SignupWizard({ tenantDomain }: { tenantDomain: string }) {
       availability.state === 'rate-limited') &&
     availability.slug === normalisedSlug;
 
+  useEffect(() => { try { const raw = sessionStorage.getItem('ecomate-signup'); if (raw) { const saved = JSON.parse(raw); setForm((c)=>({ ...c, tenantName: saved.tenantName||'', slug: saved.slug||'', ownerEmail: saved.ownerEmail||'', ownerPhone: saved.ownerPhone||'' })); if (saved.slug) setSlugTouched(true); } } catch {} }, []);
+  useEffect(() => { try { sessionStorage.setItem('ecomate-signup', JSON.stringify({ tenantName: form.tenantName, slug: form.slug, ownerEmail: form.ownerEmail, ownerPhone: form.ownerPhone })); } catch {} }, [form.tenantName, form.slug, form.ownerEmail, form.ownerPhone]);
   const onToken = useCallback((token: string) => setCaptchaToken(token), []);
   const onResendToken = useCallback(
     (token: string) => setResendToken(token),
@@ -197,6 +213,7 @@ export function SignupWizard({ tenantDomain }: { tenantDomain: string }) {
 
   const submit = async (event: FormEvent) => {
     event.preventDefault();
+    setSubmitAttempted(true);
     const nextErrors = validateSignup(form);
     if (isTakenForCurrentSlug) {
       nextErrors.slug = SUBDOMAIN_TAKEN_MESSAGE;
@@ -219,7 +236,13 @@ export function SignupWizard({ tenantDomain }: { tenantDomain: string }) {
           tenantName: form.tenantName.trim(),
           slug: form.slug.trim().toLowerCase(),
           ownerEmail: form.ownerEmail.trim(),
-          ownerPhone: form.ownerPhone.trim() || undefined,
+          ownerPhone: normalizeBdPhone(form.ownerPhone) || undefined,
+          intent,
+          planSlug: intent === 'purchase' ? query.plan : 'trial',
+          billingMonths,
+          modules: moduleSel,
+          extraCredits,
+          couponCode: couponCode.trim() || undefined,
           password: form.password,
           captchaToken: captchaToken || undefined,
           website,
@@ -345,6 +368,16 @@ export function SignupWizard({ tenantDomain }: { tenantDomain: string }) {
     );
   }
 
+  const packageSummary = (
+    <div className="summary" aria-label="Selected package"><dl>
+      <dt>Package</dt><dd>{intent === 'purchase' ? `${plan?.name ?? query.plan ?? 'Selected'} plan — direct purchase (not trial)` : 'Free trial package'}</dd>
+      {intent === 'purchase' && moduleRows.map((m)=>(<Fragment key={m.id}><dt>{m.name}</dt><dd>× {m.quantity} — {formatBdt(m.monthly)}/month</dd></Fragment>))}
+      {intent === 'purchase' && extraCredits > 0 && (<><dt>Extra credit</dt><dd>+{extraCredits.toLocaleString()}</dd></>)}
+      {intent === 'purchase' && (<><dt>Total</dt><dd>{formatBdt(monthlyTotal)}/month{billingMonths>1 ? ` · ${formatBdt(periodTotal)} for ${billingMonths} months (${billingMonths-payMonths} month free)` : ''}</dd><dt>Payment</dt><dd>Invoice after signup — manual payment or coupon; activates when paid (100% coupon immediately).</dd></>)}
+      {intent === 'trial' && (<><dt>Trial</dt><dd>Free trial package with its configured limits/features. No card needed; buy a plan anytime.</dd></>)}
+    </dl></div>
+  );
+
   return (
     <form className="wizard" onSubmit={submit} noValidate>
       <div className="stepper" aria-label="Signup progress">
@@ -366,6 +399,7 @@ export function SignupWizard({ tenantDomain }: { tenantDomain: string }) {
         ))}
       </div>
 
+      {packageSummary}
       {serverError && (
         <div className="notice" role="alert">
           {serverError}
@@ -470,6 +504,7 @@ export function SignupWizard({ tenantDomain }: { tenantDomain: string }) {
               autoComplete="tel"
               maxLength={30}
             />
+            {form.ownerPhone && normalizeBdPhone(form.ownerPhone) && <p className="hint">{normalizeBdPhone(form.ownerPhone)}</p>}
             {errors.ownerPhone && (
               <p className="error" role="alert">
                 {errors.ownerPhone}
@@ -535,12 +570,13 @@ export function SignupWizard({ tenantDomain }: { tenantDomain: string }) {
               {form.ownerPhone && (
                 <>
                   <dt>Phone</dt>
-                  <dd>{form.ownerPhone}</dd>
+                  <dd>{normalizeBdPhone(form.ownerPhone) || form.ownerPhone}</dd>
                 </>
               )}
             </dl>
+            <p className="hint"><button type="button" className="inline-link" onClick={()=>setStep(1)}>Edit store</button>{' · '}<button type="button" className="inline-link" onClick={()=>setStep(2)}>Edit account</button></p>
           </div>
-
+          {intent === 'purchase' && (<div className="field"><label htmlFor="couponCode">Coupon code (optional)</label><input id="couponCode" className="input" value={couponCode} onChange={(e)=>setCouponCode(e.target.value.toUpperCase())} placeholder="Coupon code" autoComplete="off" /></div>)}
           <div className="checkbox-row">
             <input
               id="acceptTerms"
@@ -560,7 +596,7 @@ export function SignupWizard({ tenantDomain }: { tenantDomain: string }) {
               , and to receive account email for this workspace.
             </label>
           </div>
-          {errors.acceptTerms && (
+          {submitAttempted && errors.acceptTerms && (
             <p className="error" role="alert">
               {errors.acceptTerms}
             </p>
@@ -599,7 +635,7 @@ export function SignupWizard({ tenantDomain }: { tenantDomain: string }) {
             Continue
           </button>
         ) : (
-          <button className="button" type="submit" disabled={submitting}>
+          <button className="button" type="submit" disabled={submitting || !form.acceptTerms || !captchaToken}>
             {submitting ? 'Creating…' : 'Create account'}
           </button>
         )}

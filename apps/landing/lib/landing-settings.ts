@@ -51,13 +51,13 @@ export function validatedTenantDomain(
 
 function defaultTenantDomain(): string {
   return (
-    validatedTenantDomain(process.env.NEXT_PUBLIC_PRIMARY_DOMAIN) ??
-    'ecomate.bd'
+    validatedTenantDomain(process.env.NEXT_PUBLIC_TENANT_DOMAIN) ??
+    'faah.net'
   );
 }
 
 function defaultLandingUrl(): string {
-  return `https://www.${defaultTenantDomain()}`;
+  return 'https://www.ecomate.bd';
 }
 
 export const DEFAULT_LANDING_SETTINGS: LandingSettings = {
@@ -106,7 +106,7 @@ export async function fetchLandingSettings(): Promise<LandingSettings> {
         : DEFAULT_LANDING_SETTINGS.landingUrl;
     const tenantDomain =
       (typeof data.tenantDomain === 'string'
-        ? validatedTenantDomain(data.tenantDomain)
+        ? validatedTenantDomain(data.tenantDomain==='ecomate.bd'||String(data.tenantDomain).endsWith('.ecomate.bd')?'faah.net':data.tenantDomain)
         : null) ?? DEFAULT_LANDING_SETTINGS.tenantDomain;
     return {
       defaultLocale:
