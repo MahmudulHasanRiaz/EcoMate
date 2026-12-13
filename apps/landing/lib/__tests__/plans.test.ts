@@ -164,6 +164,17 @@ describe('module catalogue resolution (builder = signup = console)', () => {
     expect(resolveModuleAddOn([], 'hr').def?.name).toBe('HR Management');
   });
 
+  it('storefront price is the Storefront row, not a later storefront-* add-on', () => {
+    // Live trap: storefront-referral (149) sorts after storefront
+    // (499); substring matching priced the module at 149 on pricing
+    // while signup showed 499.
+    const addOns = [
+      addOn({ id: 's1', slug: 'storefront', name: 'Storefront', price: 499, features: ['storefront'] }),
+      addOn({ id: 's2', slug: 'storefront-referral', name: 'Referral Program', price: 149, features: ['storefront_referral'] }),
+    ];
+    expect(moduleMonthlyPrice(addOns, 'storefront')).toBe(499);
+  });
+
   it('base plan fee prefers console baseFee, as invoicing does', () => {
     expect(planBaseMonthly(plan({ price: 9999, baseFee: 9649 }))).toBe(9649);
     expect(planBaseMonthly(plan({ price: 9999, baseFee: null }))).toBe(9999);
