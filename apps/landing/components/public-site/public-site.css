@@ -1619,3 +1619,23 @@
     .ps-root{padding-bottom:calc(96px + max(env(safe-area-inset-bottom,0px),var(--bottom-padding,0px)))}
     .mk-dock{gap:var(--sp-2);padding:var(--sp-2)}
   }
+
+  /* Header/dock opacity + mobile dock fit (live ghost-text fix) */
+  .site-header .bar{
+    background:color-mix(in srgb, var(--surface) 97%, transparent);
+    backdrop-filter:blur(20px) saturate(1.4);-webkit-backdrop-filter:blur(20px) saturate(1.4);
+  }
+  .mobile-menu{background:var(--surface)}
+  @media(max-width:820px){
+    .mk-dock{background:color-mix(in srgb, var(--mk-s1) 96%, transparent)}
+    .mk-dock .mk-btn{min-height:44px;height:44px;flex:1 1 auto;overflow:visible}
+    .mk-dock-icon{width:44px;height:44px;min-height:44px}
+    .mk-dock-min{width:44px;height:44px;min-height:44px}
+  }
+  @media(max-width:600px){
+    .mk-dock-help{display:none}
+    .mk-dock .mk-btn{font-size:13.5px;padding:0 8px;gap:6px}
+  }
+  @media(max-width:400px){
+    .mk-dock-icon-ms{display:none}
+  }

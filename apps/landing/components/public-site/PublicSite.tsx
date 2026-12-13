@@ -297,12 +297,19 @@ export async function PublicSite({
           `<span class="courier courier-logo"><img src="${esc(it.logoUrl)}" alt="${esc(it.name)}" width="120" height="36" loading="lazy" decoding="async"></span>`,
       )
       .join('');
-  html = html.replace(
-    '<div class="courier-row" id="courierLogos"></div>',
-    courierLogos.length
-      ? `<div class="courier-row" id="courierLogos">${courierTiles(courierLogos)}</div>`
-      : '',
-  );
+  if (courierLogos.length === 0) {
+    // No console courier logos: hide the whole section incl. heading,
+    // never a heading with empty tiles.
+    html = html.replace(
+      /<section aria-labelledby="home-courier-h">[\s\S]*?<\/section>/,
+      '',
+    );
+  } else {
+    html = html.replace(
+      '<div class="courier-row" id="courierLogos"></div>',
+      `<div class="courier-row" id="courierLogos">${courierTiles(courierLogos)}</div>`,
+    );
+  }
   html = html.replace(
     '<div class="courier-row tracking-logos" id="trackingLogos"></div>',
     trackingLogos.length
