@@ -30,7 +30,7 @@ import { PlatformPrismaService } from '../prisma/prisma.service';
  * domains or invoices, is excluded from tenant list / metrics /
  * usage / billing / lifecycle sweeps (`isSystem: false` filters), and
  * reaches the tenant backend only through the internal registry,
- * which grants it `admin_unified_inbox` + `storefront` with no quota
+ * which grants it SYSTEM_TENANT_FEATURES with no quota
  * and no blocking (see InternalController.registry).
  */
 
@@ -39,6 +39,11 @@ export const SYSTEM_TENANT_NAME = 'EcoMate Support';
 export const SYSTEM_TENANT_FEATURES = [
   'admin_unified_inbox',
   'storefront',
+  'inbox_facebook',
+  'inbox_instagram',
+  'inbox_whatsapp',
+  'inbox_tiktok',
+  'inbox_website_chat',
 ] as const;
 
 const FORWARD_TIMEOUT_MS = 15_000;

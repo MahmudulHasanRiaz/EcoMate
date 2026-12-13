@@ -176,7 +176,7 @@ export class InboxInternalController {
         ? emailRaw
         : null;
     return runWithTenant(
-      { tenantId, slug: SYSTEM_TENANT_SLUG, status: 'ACTIVE' },
+      { tenantId, slug: SYSTEM_TENANT_SLUG, status: 'ACTIVE', isSystem: true },
       async () => {
         const profileId = await this.ensureOperatorProfile(tenantId, {
           operatorId,
@@ -192,7 +192,7 @@ export class InboxInternalController {
   private runVisitor<T>(headers: HeaderBag, fn: () => Promise<T>): Promise<T> {
     const tenantId = this.systemTenantId(headers);
     return runWithTenant(
-      { tenantId, slug: SYSTEM_TENANT_SLUG, status: 'ACTIVE' },
+      { tenantId, slug: SYSTEM_TENANT_SLUG, status: 'ACTIVE', isSystem: true },
       fn,
     );
   }

@@ -50,6 +50,7 @@ export class TenantMiddleware implements NestMiddleware {
             baseDomain: resolution.baseDomain,
             canonicalHost: resolution.canonicalHost,
             isAlias: resolution.isAlias,
+            isSystem: tenant.isSystem === true,
           },
           next,
         );
@@ -75,6 +76,7 @@ export class TenantMiddleware implements NestMiddleware {
             canonicalHost:
               isRedirect && tenant.mainHost ? tenant.mainHost : normalised,
             isAlias: isRedirect,
+            isSystem: tenant.isSystem === true,
           },
           next,
         );

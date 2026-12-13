@@ -205,6 +205,15 @@ export class TenantRegistrySyncService
       );
 
       this.registry.replace(records);
+      if (!records.some((record) => record.isSystem)) {
+        // Console inbox entitlements no longer depend on this (the
+        // internal controller carries isSystem in tenant context),
+        // but a missing system tenant means platform/registry drift
+        // an operator should see in logs, not discover via connect.
+        this.logger.warn(
+          'Tenant registry payload has no system tenant (ecomate-support)',
+        );
+      }
       // Domain config rides the same payload: a console domain change
       // reaches backend host resolution on the next sync (≤60s) without
       // a backend restart. An absent/malformed `domains` payload keeps
