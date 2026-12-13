@@ -1529,3 +1529,93 @@
   .logo-tile-img{background:#fff;border:1px solid var(--line-bright);border-radius:10px;padding:8px 16px;min-height:56px;display:inline-flex;align-items:center}
   .logo-tile-img img{max-width:118px;max-height:36px;width:auto;height:auto;object-fit:contain;display:block}
   .tracking-logos{margin:18px 0 4px}
+
+  /* ===== Spacing rhythm system (2026-12-13) =====
+     One 4px-based scale for the whole public site. Header is sticky:
+     8px top offset + 48px bar (46px small phones) + 16px breathing gap
+     = --header-clear. Every anchor scroll-margin and every first-block
+     top padding derives from it, so text never sits under the header. */
+  .ps-root{
+    --sp-1:4px;--sp-2:8px;--sp-3:12px;--sp-4:16px;--sp-5:20px;--sp-6:24px;
+    --sp-8:32px;--sp-10:40px;--sp-12:48px;--sp-16:64px;--sp-20:80px;
+    --header-h:48px;--header-clear:72px;
+    --section-y:var(--sp-16);--card-pad:var(--sp-6);--grid-gap:var(--sp-4);
+    --container-x:var(--sp-6);
+  }
+  @media(max-width:900px){.ps-root{--section-y:56px;--container-x:var(--sp-5)}}
+  @media(max-width:640px){.ps-root{--section-y:var(--sp-12);--card-pad:var(--sp-5);--grid-gap:var(--sp-3);--container-x:var(--sp-4)}}
+  @media(max-width:480px){.ps-root{--header-h:46px;--header-clear:70px}}
+
+  /* Container + header clearance */
+  .wrap{padding-left:var(--container-x);padding-right:var(--container-x)}
+  .site-header{top:var(--sp-2);padding-left:var(--container-x);padding-right:var(--container-x);margin-bottom:var(--sp-4)}
+  .site-header .bar{min-height:var(--header-h);padding-left:var(--sp-3);padding-right:var(--sp-3);gap:var(--sp-2)}
+  @media(max-width:480px){.site-header .bar{padding-left:var(--sp-2);padding-right:var(--sp-2);gap:6px}}
+  .ps-root section[id],.ps-root [id],#demoForm,.post-body h3,.doc-body h3,.doc-article{scroll-margin-top:calc(var(--header-clear) + var(--sp-4))}
+
+  /* First block on every view: clear, generous, never glued to header */
+  .hero,.home-hero{padding-top:var(--sp-12);padding-bottom:0}
+  .page-head{padding-top:var(--sp-12);padding-bottom:var(--sp-2)}
+  @media(max-width:640px){.hero,.home-hero{padding-top:var(--sp-8)}.page-head{padding-top:var(--sp-8)}}
+  .hero h1,.home-hero h1{margin-top:var(--sp-6);margin-bottom:var(--sp-4)}
+  .hero .sub,.home-hero .sub,.page-head p{margin-top:0}
+  .page-head p{margin-top:var(--sp-3)}
+  .hero-ctas{gap:var(--sp-3);margin-top:var(--sp-8)}
+  .hero-note{margin-top:var(--sp-3)}
+  .trust-chips{gap:var(--sp-2);margin-top:var(--sp-5)}
+
+  /* Sections: one vertical rhythm, top-only so gaps never double */
+  .ps-root section{padding-top:var(--section-y)}
+  .ps-root section.quiz-section{padding-top:var(--sp-10)}
+  .sec-head{margin-bottom:var(--sp-8)}
+  .sec-head .rule{margin-bottom:var(--sp-4)}
+  .sec-head p{margin-top:var(--sp-3)}
+  @media(max-width:640px){.sec-head{margin-bottom:var(--sp-6)}}
+  .sec-cta{margin-top:var(--sp-6)}
+  .more-wrap{margin-top:var(--sp-6)}
+
+  /* Grids + cards: same gap, same padding everywhere */
+  .plans,.groups,.mods,.pain-grid,.cc-grid,.steps,.guarantee,.info-grid,.post-grid,.rel-grid,.bg-cols,.swatches{grid-gap:var(--grid-gap);gap:var(--grid-gap)}
+  .groups.more{margin-top:var(--grid-gap)}
+  .plan,.feat,.mod,.pain,.step-card,.info-card,.post-card,.rel-card,.cc-card,.quiz,.builder,.finder,.summary,.trial-closing,.doc-article,.bg-panel,.pager-card{padding:var(--card-pad)}
+  .finder{margin-top:var(--sp-8)}
+  .plans{margin-top:var(--sp-6)}
+  .trial-banner{margin-top:var(--grid-gap);padding:var(--sp-5) var(--card-pad);gap:var(--sp-4)}
+  .trust-line{margin-top:var(--sp-6);padding:var(--sp-4) var(--sp-5)}
+  .wa-row{margin-top:var(--sp-4)}
+
+  /* Buttons: one padding/height family, comfortable gaps between them */
+  .btn{padding:var(--sp-3) var(--sp-6);min-height:48px;gap:var(--sp-2)}
+  .btn-sm{padding:var(--sp-2) var(--sp-5);min-height:44px}
+  .soft-link,.more-btn{padding:var(--sp-3) var(--sp-5);min-height:44px}
+  .wa-btn{padding:var(--sp-3) var(--sp-5)}
+  .quiz-actions,.builder-links{gap:var(--sp-3);margin-top:var(--sp-5)}
+  .quiz-opts{gap:var(--sp-3);margin-top:var(--sp-4)}
+  .quiz-q{margin-top:var(--sp-5)}
+  .quiz-bar{margin-top:var(--sp-4)}
+  .plan-pick{gap:var(--sp-3)}
+  .pick{padding:var(--sp-4)}
+  .mrow{padding:var(--sp-4) var(--sp-1);gap:var(--sp-3)}
+  .summary{margin-top:var(--sp-6)}
+  .builder-cta{margin-top:var(--sp-5);padding:var(--sp-4)}
+  .cmp-row{padding:var(--sp-5);gap:var(--sp-3)}
+  @media(min-width:760px){.cmp-row{padding:var(--sp-5) var(--sp-6);gap:var(--sp-4)}.cmp-head{padding:var(--sp-4) var(--sp-6);gap:var(--sp-4)}}
+  .faq-list{display:grid;gap:var(--sp-3)}
+  .mobile-menu{margin-top:var(--sp-2);padding:var(--sp-3) var(--sp-4) var(--sp-4)}
+  .mobile-menu .btn{margin-top:var(--sp-3)}
+
+  /* Footer + dock clearance */
+  footer.site-footer{margin-top:var(--sp-20);margin-bottom:var(--sp-4);width:calc(100% - (var(--container-x) * 2))}
+  .foot-grid{padding:var(--sp-12) var(--sp-6) var(--sp-2);gap:var(--sp-8)}
+  .foot-bottom{padding:var(--sp-5) var(--sp-6) var(--sp-8);margin-top:var(--sp-8);gap:var(--sp-2)}
+  .foot-col h4{margin-bottom:var(--sp-3)}
+  .socials{gap:var(--sp-2);margin-top:var(--sp-4)}
+  @media(max-width:640px){
+    footer.site-footer{margin-top:var(--sp-16)}
+    .foot-grid{padding:var(--sp-8) var(--sp-5) var(--sp-2);gap:var(--sp-6)}
+    .foot-bottom{padding:var(--sp-4) var(--sp-5) var(--sp-6);margin-top:var(--sp-6)}
+  }
+  @media(max-width:820px){
+    .ps-root{padding-bottom:calc(96px + max(env(safe-area-inset-bottom,0px),var(--bottom-padding,0px)))}
+    .mk-dock{gap:var(--sp-2);padding:var(--sp-2)}
+  }
