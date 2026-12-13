@@ -4,6 +4,7 @@ import { SiteHeader } from '@/components/site-header';
 import { fetchBranding } from '@/lib/branding';
 import { fetchLandingSettings } from '@/lib/landing-settings';
 import {
+  fetchPublicAddOns,
   fetchPublicPlans,
   trialCtaCopy,
   trialDaysForPlans,
@@ -21,13 +22,16 @@ export async function generateMetadata(): Promise<Metadata> {
   };
 }
 
-export default async function SignupPage() {
+export default async function SignupPage({ searchParams }: { searchParams: Promise<Record<string,string|string[]|undefined>> }) {
+  const query = await searchParams;
   // Server-side: the wizard needs the tenant base domain for the host
   // preview ({slug}.{tenantDomain}). Fail-soft defaults come from
   // fetchLandingSettings when the API is unreachable.
-  const [{ tenantDomain }, { platformName, logoUrl }] = await Promise.all([
+  const [{ tenantDomain }, { platformName, logoUrl }, plans, addOns] = await Promise.all([
     fetchLandingSettings(),
     fetchBranding(),
+    fetchPublicPlans(),
+    fetchPublicAddOns(),
   ]);
   return (
     <>
@@ -54,14 +58,14 @@ export default async function SignupPage() {
             )}
             <span className="auth-brand-name">{platformName}</span>
           </div>
-          <p className="eyebrow">Start a trial</p>
+          <p className="eyebrow">{query.intent === 'purchase' ? 'Buy your package' : 'Start a trial'}</p>
           <h1>Reserve your store</h1>
           <p>
             Three short steps. We verify your email before creating anything, so
             nobody can claim an address that is not theirs.
           </p>
         </div>
-        <SignupWizard tenantDomain={tenantDomain} />
+        <SignupWizard tenantDomain={tenantDomain} plans={plans} addOns={addOns} query={Object.fromEntries(Object.entries(query).map(([k,v])=>[k,Array.isArray(v)?v[0]??'':v??'']))} />
         <p className="center-note">
           Already started? Open the verification link from your inbox.
         </p>

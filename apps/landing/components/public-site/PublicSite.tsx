@@ -366,7 +366,7 @@ export async function PublicSite({
     faq: '/faq', contact: '/contact', download: '/download',
     brand: '/brand-guideline', privacy: '/privacy', terms: '/terms',
     demo: '/contact#demo', modules: '/features#modules',
-    trial: '/pricing#trial',
+    trial: '/signup?intent=trial',
   };
   html = html.replace(
     /<a([^>]*?)href="#"([^>]*?)data-nav="([a-z]+)"([^>]*?)>/g,
@@ -396,7 +396,6 @@ export async function PublicSite({
   let js = localize(PREVIEW_JS, locale, overrides, true);
   if (whatsapp) js = js.split('8801894828290').join(whatsapp);
   // Module price overrides from console add-ons.
-  js += `\nif(__PS.modulePrice){MODULES.forEach(function(m){if(__PS.modulePrice[m.id])m.price=__PS.modulePrice[m.id];});}`;
   // Managed legal blocks replace preview legal copy when published.
   js += `
 (function(){var L=__PS.legal||{};
@@ -418,7 +417,7 @@ document.querySelectorAll(".lang-toggle button").forEach(function(b){b.setAttrib
 (function(){var t="dark";try{t=localStorage.getItem("ecomate-theme")==="light"?"light":"dark";}catch(e){}
 document.documentElement.setAttribute("data-theme",t);document.documentElement.classList.toggle("dark",t==="dark");
 if(typeof syncThemeButtons==="function")syncThemeButtons();
-if(location.hash){var map={"#demo":"#demoForm","#trial":".trial-banner","#modules":"#modules"};
+if(location.hash){var map={"#demo":"#demoForm","#modules":"#modules"};
 var sel=map[location.hash];var el=sel?document.querySelector(sel):null;
 if(el)setTimeout(function(){el.scrollIntoView({behavior:"smooth"});},60);}})();`;
 

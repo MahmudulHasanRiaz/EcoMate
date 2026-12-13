@@ -69,8 +69,8 @@ export function validateAccountStep(input: {
   if (input.confirmPassword !== input.password) {
     errors.confirmPassword = 'Passwords do not match.';
   }
-  if (input.ownerPhone && input.ownerPhone.trim().length > 30) {
-    errors.ownerPhone = 'Keep the phone number under 30 characters.';
+  if (input.ownerPhone && input.ownerPhone.trim() && !normalizeBdPhone(input.ownerPhone)) {
+    errors.ownerPhone = 'Enter a valid Bangladesh mobile number, e.g. 01700 000000.';
   }
   return errors;
 }
@@ -92,4 +92,10 @@ export function validateSignup(input: {
     errors.acceptTerms = 'Accept the terms to continue.';
   }
   return errors;
+}
+
+export function normalizeBdPhone(value: string): string | null {
+  const digits = value.replace(/\D/g, '');
+  const local = digits.startsWith('880') ? digits.slice(3) : digits.startsWith('0') ? digits.slice(1) : digits;
+  return /^1[3-9]\d{8}$/.test(local) ? `+880${local}` : null;
 }
