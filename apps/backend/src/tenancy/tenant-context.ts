@@ -10,6 +10,17 @@ export interface TenantContext {
   canonicalHost?: string;
   isAlias?: boolean;
   /**
+   * Platform-owned system tenant (console Sales & support inbox).
+   * Set ONLY by trusted server-side paths: the service-token-guarded
+   * internal console-inbox controller, or TenantMiddleware from the
+   * platform registry record. Never from a client header/body — a
+   * customer tenant cannot claim it. Entitlements resolve internal
+   * inbox grants from this flag even before/without a registry
+   * record, so a registry-sync gap can never re-break console
+   * channel connect (2026-12-13 production incident).
+   */
+  isSystem?: boolean;
+  /**
    * Set by the auth guard when the request authenticates as impersonated
    * (legacy JWT `imp: true`, or a central BA session with
    * `impersonatedBy`). The security-event emitter stamps it into the

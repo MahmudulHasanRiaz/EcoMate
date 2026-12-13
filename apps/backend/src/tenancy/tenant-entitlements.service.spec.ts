@@ -435,6 +435,68 @@ describe('TenantEntitlementsService system tenant (console inbox)', () => {
     );
   });
 
+  it('grants via trusted context isSystem with NO registry record (sync gap)', () => {
+    process.env.NODE_ENV = 'production';
+    registry.replace([]);
+    const result = runWithTenant(
+      { ...systemContext, isSystem: true },
+      () => ({
+        whatsapp: service.canUse('inbox_whatsapp'),
+        messengerAlias: service.canUse('inbox_messenger'),
+        facebook: service.canUse('inbox_facebook'),
+        instagram: service.canUse('inbox_instagram'),
+        website: service.canUse('inbox_website_chat'),
+        accounting: service.canUse('admin_accounting'),
+        features: service.getActiveFeatures(),
+        access: service.getAccessState(),
+      }),
+    );
+    expect(result).toMatchObject({
+      whatsapp: true,
+      messengerAlias: true,
+      facebook: true,
+      instagram: true,
+      website: true,
+      accounting: false,
+      access: 'full',
+    });
+    expect(result.features).toEqual(
+      expect.arrayContaining(['inbox_facebook', 'inbox_whatsapp']),
+    );
+  });
+
+  it('inbox_messenger alias follows the inbox_facebook plan grant', () => {
+    process.env.NODE_ENV = 'production';
+    registry.replace([
+      {
+        id: 'tenant-3',
+        slug: 'beta',
+        status: 'ACTIVE',
+        hosts: [],
+        features: ['admin_unified_inbox', 'inbox_facebook'],
+      },
+    ]);
+    expect(
+      runWithTenant({ tenantId: 'tenant-3', slug: 'beta' }, () =>
+        service.canUse('inbox_messenger'),
+      ),
+    ).toBe(true);
+    registry.replace([
+      {
+        id: 'tenant-3',
+        slug: 'beta',
+        status: 'ACTIVE',
+        hosts: [],
+        features: ['admin_unified_inbox'],
+      },
+    ]);
+    expect(
+      runWithTenant({ tenantId: 'tenant-3', slug: 'beta' }, () =>
+        service.canUse('inbox_messenger'),
+      ),
+    ).toBe(false);
+  });
+
   it('does not grant inbox channels to a normal tenant without them', () => {
     process.env.NODE_ENV = 'production';
     registry.replace([

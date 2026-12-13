@@ -57,6 +57,23 @@ export const SYSTEM_TENANT_INBOX_FEATURES: ReadonlySet<string> = new Set([
 ]);
 
 /**
+ * Legacy/alias feature keys normalised centrally so a caller using
+ * the channel's product name can never diverge from the catalogue
+ * key. The Messenger channel's catalogue key is `inbox_facebook`
+ * (INBOX_CHANNEL_FEATURES); `inbox_messenger` was seen in production
+ * error reports and must resolve to the same grant — for every
+ * tenant, so a plan holding `inbox_facebook` passes and a plan
+ * without it still fails closed.
+ */
+const FEATURE_KEY_ALIASES: Readonly<Record<string, string>> = {
+  inbox_messenger: 'inbox_facebook',
+};
+
+export function normaliseFeatureKey(featureKey: string): string {
+  return FEATURE_KEY_ALIASES[featureKey] ?? featureKey;
+}
+
+/**
  * Tenant entitlement view backed by the platform registry snapshot.
  *
  * The registry refresh already carries the tenant's plan features/limits, so
@@ -72,9 +89,25 @@ export class TenantEntitlementsService {
     private readonly prisma: PrismaService,
   ) {}
 
-  canUse(featureKey: string): boolean {
+  /**
+   * Single system-tenant test for every entitlement decision: the
+   * registry record OR the trusted tenant context (internal
+   * console-inbox controller / middleware from the registry). The
+   * context arm matters when the registry has not synced the system
+   * tenant into this process yet (fresh deploy, sync failure) —
+   * connect must not depend on that timing.
+   */
+  private isSystemTenant(): boolean {
+    return (
+      this.currentRecord()?.isSystem === true ||
+      getTenantContext()?.isSystem === true
+    );
+  }
+
+  canUse(rawFeatureKey: string): boolean {
+    const featureKey = normaliseFeatureKey(rawFeatureKey);
     const record = this.currentRecord();
-    if (record?.isSystem && SYSTEM_TENANT_INBOX_FEATURES.has(featureKey)) {
+    if (this.isSystemTenant() && SYSTEM_TENANT_INBOX_FEATURES.has(featureKey)) {
       return true;
     }
     const features = record?.features;
@@ -88,11 +121,11 @@ export class TenantEntitlementsService {
     const record = this.currentRecord();
     const features = record?.features;
     if (features) {
-      return record?.isSystem
+      return this.isSystemTenant()
         ? [...new Set([...features, ...SYSTEM_TENANT_INBOX_FEATURES])]
         : [...features];
     }
-    if (record?.isSystem) return [...SYSTEM_TENANT_INBOX_FEATURES];
+    if (this.isSystemTenant()) return [...SYSTEM_TENANT_INBOX_FEATURES];
     return this.devWildcard() ? ['*'] : [];
   }
 
@@ -111,7 +144,7 @@ export class TenantEntitlementsService {
   /** Areas blocked for this tenant right now (platform-computed, §9). */
   getBlockedAreas(): string[] {
     // System tenant is never area-blocked (platform also publishes []).
-    if (this.currentRecord()?.isSystem) return [];
+    if (this.isSystemTenant()) return [];
     return [...(this.currentRecord()?.blockedAreas ?? [])];
   }
 
@@ -199,9 +232,13 @@ export class TenantEntitlementsService {
 
   getAccessState(now = new Date()): TenantAccessState {
     const record = this.currentRecord();
-    if (!record) return this.devWildcard() ? 'full' : 'read_only';
+    if (!record) {
+      return this.isSystemTenant() || this.devWildcard()
+        ? 'full'
+        : 'read_only';
+    }
     // System tenant has no subscription to lapse; never read-only.
-    if (record.isSystem) return 'full';
+    if (this.isSystemTenant()) return 'full';
     // TRIAL tenants operate fully, and PAST_DUE tenants get their grace
     // window from the subscription logic below. Anything else (SUSPENDED,
     // CANCELLED, DELETED, PENDING_VERIFICATION, PROVISIONING) is suspended.
