@@ -142,33 +142,382 @@ export async function metaExchangeCode(
   };
 }
 
+export interface MetaAssetDiagnostics {
+  tokenType: string | null;
+  scopes: string[];
+  granularTargets: Record<string, string[]>;
+  steps: string[];
+}
+
+export interface MetaChannelAccountsResult {
+  accounts: ProviderAccount[];
+  diagnostics: MetaAssetDiagnostics;
+}
+
+const PAGE_SCOPES = [
+  'pages_show_list',
+  'pages_messaging',
+  'pages_manage_metadata',
+  'pages_read_engagement',
+  'pages_manage_engagement',
+];
+const IG_SCOPES = [
+  'instagram_basic',
+  'instagram_manage_messages',
+  'instagram_business_basic',
+  'instagram_business_manage_messages',
+];
+const PAGE_FIELDS =
+  'id,name,access_token,instagram_business_account{id,username}';
+
+async function graphGet(
+  apps: InboxChannelApps,
+  path: string,
+  token: string,
+): Promise<Record<string, unknown>> {
+  return jsonFetch(graph(apps, path), {
+    method: 'GET',
+    headers: { authorization: `Bearer ${token}` },
+  });
+}
+
+async function tryGraphGet(
+  apps: InboxChannelApps,
+  path: string,
+  token: string,
+): Promise<{ body: Record<string, unknown> | null; error: string | null }> {
+  try {
+    return { body: await graphGet(apps, path, token), error: null };
+  } catch (error) {
+    return {
+      body: null,
+      error: error instanceof Error ? error.message : String(error),
+    };
+  }
+}
+
+function dataRows(body: Record<string, unknown> | null): Record<string, unknown>[] {
+  return Array.isArray(body?.['data'])
+    ? (body['data'] as Record<string, unknown>[])
+    : [];
+}
+
+/** Follow Graph cursor pagination (bounded) for an edge path. */
+async function listEdge(
+  apps: InboxChannelApps,
+  path: string,
+  token: string,
+): Promise<{ rows: Record<string, unknown>[]; error: string | null }> {
+  const rows: Record<string, unknown>[] = [];
+  let after: string | null = null;
+  for (let page = 0; page < 10; page += 1) {
+    const sep = path.includes('?') ? '&' : '?';
+    const { body, error } = await tryGraphGet(
+      apps,
+      `${path}${sep}limit=100${after ? `&after=${encodeURIComponent(after)}` : ''}`,
+      token,
+    );
+    if (!body) return { rows, error };
+    rows.push(...dataRows(body));
+    const paging = (body['paging'] ?? {}) as Record<string, unknown>;
+    const cursors = (paging['cursors'] ?? {}) as Record<string, unknown>;
+    after = paging['next'] && cursors['after'] ? String(cursors['after']) : null;
+    if (!after) break;
+  }
+  return { rows, error: null };
+}
+
+interface DebugTokenInfo {
+  type: string | null;
+  scopes: string[];
+  granularTargets: Record<string, string[]>;
+  error: string | null;
+}
+
+async function debugToken(
+  apps: InboxChannelApps,
+  token: string,
+): Promise<DebugTokenInfo> {
+  const appToken = `${apps.meta.appId ?? ''}|${apps.meta.appSecret ?? ''}`;
+  const { body, error } = await tryGraphGet(
+    apps,
+    `/debug_token?input_token=${encodeURIComponent(token)}`,
+    appToken,
+  );
+  const data = (body?.['data'] ?? {}) as Record<string, unknown>;
+  const granularTargets: Record<string, string[]> = {};
+  const granular = Array.isArray(data['granular_scopes'])
+    ? (data['granular_scopes'] as Record<string, unknown>[])
+    : [];
+  for (const scope of granular) {
+    const name = String(scope['scope'] ?? '');
+    const targets = Array.isArray(scope['target_ids'])
+      ? scope['target_ids'].map(String).filter(Boolean)
+      : [];
+    if (name && targets.length) granularTargets[name] = targets;
+  }
+  return {
+    type: data['type'] ? String(data['type']) : null,
+    scopes: Array.isArray(data['scopes']) ? data['scopes'].map(String) : [],
+    granularTargets,
+    error,
+  };
+}
+
+function pageAccount(
+  raw: Record<string, unknown>,
+  fallbackToken: string,
+  scopes: string[],
+  source: string,
+): ProviderAccount | null {
+  if (!raw['id']) return null;
+  const ig = (raw['instagram_business_account'] ?? null) as
+    | Record<string, unknown>
+    | null;
+  return {
+    externalAccountId: String(raw['id']),
+    displayName: String(raw['name'] ?? raw['id']),
+    // Prefer the Page token; a Login-for-Business BISU token can
+    // also act on assigned Pages when Meta returns no Page token.
+    accessToken: raw['access_token'] ? String(raw['access_token']) : fallbackToken,
+    scopes,
+    metadata: {
+      source,
+      ...(ig?.['id']
+        ? {
+            instagramAccountId: String(ig['id']),
+            instagramUsername: String(ig['username'] ?? ''),
+          }
+        : {}),
+    },
+  };
+}
+
+/**
+ * Resolve Messenger/Instagram accounts granted by a Facebook Login
+ * for Business flow. The config_id decides token type + assets:
+ * a user token lists Pages on /me/accounts, but a business
+ * integration system user (BISU) token commonly returns an EMPTY
+ * /me/accounts even though the person selected a Page/IG account —
+ * the granted asset ids then live in debug_token granular_scopes
+ * target_ids and/or the client business's owned/client assets.
+ * Resolution therefore tries, in order: /me/accounts, granular
+ * Page targets, business owned/client Pages, granular/business
+ * Instagram targets. Every step is recorded in diagnostics (no
+ * tokens) so an empty result explains exactly which step was empty.
+ */
+export async function metaResolveChannelAccounts(
+  apps: InboxChannelApps,
+  userToken: string,
+  channel: 'MESSENGER' | 'INSTAGRAM',
+): Promise<MetaChannelAccountsResult> {
+  const steps: string[] = [];
+  const debug = await debugToken(apps, userToken);
+  steps.push(
+    debug.error
+      ? `debug_token failed: ${debug.error}`
+      : `debug_token type=${debug.type ?? 'unknown'} scopes=[${debug.scopes.join(',')}]`,
+  );
+  const granted = debug.scopes.length
+    ? debug.scopes
+    : [...PAGE_SCOPES, ...IG_SCOPES];
+  const pageScopes = granted.filter((s) => PAGE_SCOPES.includes(s));
+  const accountScopes = pageScopes.length
+    ? pageScopes
+    : ['pages_messaging', 'pages_manage_metadata'];
+
+  // User tokens: exchange short-lived -> long-lived first so Page
+  // tokens derived from it do not expire within hours. BISU/system
+  // tokens skip this (they are already long-lived/business-scoped).
+  let token = userToken;
+  if (debug.type === 'USER' || debug.type === null) {
+    const qs = new URLSearchParams({
+      grant_type: 'fb_exchange_token',
+      client_id: apps.meta.appId ?? '',
+      client_secret: apps.meta.appSecret ?? '',
+      fb_exchange_token: userToken,
+    });
+    const { body, error } = await tryGraphGet(
+      apps,
+      `/oauth/access_token?${qs}`,
+      userToken,
+    );
+    if (body?.['access_token']) {
+      token = String(body['access_token']);
+      steps.push('long-lived user token exchange: ok');
+    } else {
+      steps.push(`long-lived user token exchange: skipped (${error ?? 'no token'})`);
+    }
+  }
+
+  const pages = new Map<string, ProviderAccount>();
+  const addPage = (account: ProviderAccount | null) => {
+    if (!account) return;
+    const existing = pages.get(account.externalAccountId);
+    // Prefer an entry carrying a real Page token / linked IG.
+    if (
+      !existing ||
+      (existing.accessToken === token && account.accessToken !== token) ||
+      (!existing.metadata?.['instagramAccountId'] &&
+        account.metadata?.['instagramAccountId'])
+    ) {
+      pages.set(account.externalAccountId, {
+        ...existing,
+        ...account,
+        metadata: { ...existing?.metadata, ...account.metadata },
+      });
+    }
+  };
+
+  const meAccounts = await listEdge(
+    apps,
+    `/me/accounts?fields=${PAGE_FIELDS}`,
+    token,
+  );
+  steps.push(
+    `/me/accounts: ${meAccounts.rows.length} page(s)${meAccounts.error ? ` (${meAccounts.error})` : ''}`,
+  );
+  for (const raw of meAccounts.rows) {
+    addPage(pageAccount(raw, token, accountScopes, 'me/accounts'));
+  }
+
+  const granularPageIds = [
+    ...new Set(PAGE_SCOPES.flatMap((s) => debug.granularTargets[s] ?? [])),
+  ].filter((id) => !pages.has(id));
+  steps.push(`granular page targets: ${granularPageIds.length} unresolved`);
+  for (const pageId of granularPageIds) {
+    const { body, error } = await tryGraphGet(
+      apps,
+      `/${pageId}?fields=${PAGE_FIELDS}`,
+      token,
+    );
+    if (body) addPage(pageAccount(body, token, accountScopes, 'granular_scopes'));
+    else steps.push(`granular page ${pageId}: ${error}`);
+  }
+
+  // Business assets (BISU token is scoped to the client business).
+  let businessId: string | null = null;
+  const me = await tryGraphGet(apps, '/me?fields=id,client_business_id', token);
+  businessId = me.body?.['client_business_id']
+    ? String(me.body['client_business_id'])
+    : null;
+  steps.push(
+    businessId
+      ? `client_business_id: ${businessId}`
+      : `/me client_business_id: none${me.error ? ` (${me.error})` : ''}`,
+  );
+  const businessIgIds: string[] = [];
+  if (businessId) {
+    for (const edge of ['owned_pages', 'client_pages']) {
+      const res = await listEdge(
+        apps,
+        `/${businessId}/${edge}?fields=${PAGE_FIELDS}`,
+        token,
+      );
+      steps.push(
+        `business ${edge}: ${res.rows.length} page(s)${res.error ? ` (${res.error})` : ''}`,
+      );
+      for (const raw of res.rows) {
+        addPage(pageAccount(raw, token, accountScopes, `business/${edge}`));
+      }
+    }
+    if (channel === 'INSTAGRAM') {
+      for (const edge of ['owned_instagram_accounts', 'client_instagram_accounts']) {
+        const res = await listEdge(
+          apps,
+          `/${businessId}/${edge}?fields=id,username`,
+          token,
+        );
+        steps.push(
+          `business ${edge}: ${res.rows.length}${res.error ? ` (${res.error})` : ''}`,
+        );
+        for (const raw of res.rows) {
+          if (raw['id']) businessIgIds.push(String(raw['id']));
+        }
+      }
+    }
+  }
+
+  const diagnostics: MetaAssetDiagnostics = {
+    tokenType: debug.type,
+    scopes: debug.scopes,
+    granularTargets: debug.granularTargets,
+    steps,
+  };
+
+  if (channel === 'MESSENGER') {
+    steps.push(`resolved messenger pages: ${pages.size}`);
+    return { accounts: [...pages.values()], diagnostics };
+  }
+
+  // Instagram: linked IG account per Page (send via Page token).
+  const accounts: ProviderAccount[] = [];
+  const seenIg = new Set<string>();
+  for (const page of pages.values()) {
+    const igId = page.metadata?.['instagramAccountId'];
+    if (!igId || seenIg.has(String(igId))) continue;
+    seenIg.add(String(igId));
+    accounts.push({
+      ...page,
+      externalAccountId: String(igId),
+      displayName: String(page.metadata?.['instagramUsername'] || page.displayName),
+      scopes: [...new Set([...accountScopes, ...granted.filter((s) => IG_SCOPES.includes(s))])],
+      metadata: { ...page.metadata, pageId: page.externalAccountId },
+    });
+  }
+  steps.push(`instagram linked via pages: ${accounts.length}`);
+
+  // Direct IG grants (granular/business) with no Page linkage found:
+  // resolve username; act with the granted token itself.
+  const directIgIds = [
+    ...new Set([
+      ...IG_SCOPES.flatMap((s) => debug.granularTargets[s] ?? []),
+      ...businessIgIds,
+    ]),
+  ].filter((id) => !seenIg.has(id));
+  steps.push(`instagram direct targets: ${directIgIds.length} unresolved`);
+  for (const igId of directIgIds) {
+    const { body, error } = await tryGraphGet(
+      apps,
+      `/${igId}?fields=id,username`,
+      token,
+    );
+    if (!body?.['id']) {
+      steps.push(`instagram ${igId}: ${error ?? 'empty response'}`);
+      continue;
+    }
+    seenIg.add(igId);
+    accounts.push({
+      externalAccountId: igId,
+      displayName: String(body['username'] ?? igId),
+      accessToken: token,
+      scopes: granted.filter((s) => IG_SCOPES.includes(s)),
+      metadata: {
+        source: 'granular/business instagram',
+        instagramAccountId: igId,
+        instagramUsername: String(body['username'] ?? ''),
+        pageId: null,
+      },
+    });
+  }
+  steps.push(`resolved instagram accounts: ${accounts.length}`);
+  return { accounts, diagnostics };
+}
+
 /** Pages granted to the authorizing person, with Page access tokens. */
 export async function metaListPages(
   apps: InboxChannelApps,
   userToken: string,
 ): Promise<ProviderAccount[]> {
-  const body = await jsonFetch(
-    graph(apps, `/me/accounts?fields=id,name,access_token,instagram_business_account{id,username}&access_token=${encodeURIComponent(userToken)}`),
-    { method: 'GET' },
-  );
-  const data = Array.isArray(body['data']) ? body['data'] : [];
-  return data
-    .map((raw) => raw as Record<string, unknown>)
-    .filter((p) => p['id'] && p['access_token'])
-    .map((p) => {
-      const ig = (p['instagram_business_account'] ?? null) as
-        | Record<string, unknown>
-        | null;
-      return {
-        externalAccountId: String(p['id']),
-        displayName: String(p['name'] ?? p['id']),
-        accessToken: String(p['access_token']),
-        scopes: ['pages_messaging', 'pages_manage_metadata'],
-        metadata: ig?.['id']
-          ? { instagramAccountId: String(ig['id']), instagramUsername: String(ig['username'] ?? '') }
-          : {},
-      };
-    });
+  const { accounts } = await metaResolveChannelAccounts(apps, userToken, 'MESSENGER');
+  return accounts;
+}
+
+export function metaDiagnosticsSummary(d: MetaAssetDiagnostics): string {
+  const targets = Object.entries(d.granularTargets)
+    .map(([scope, ids]) => `${scope}:${ids.length}`)
+    .join(', ');
+  return `token type ${d.tokenType ?? 'unknown'}; scopes [${d.scopes.join(', ') || 'none reported'}]; granular targets {${targets || 'none'}}; steps: ${d.steps.join(' | ')}`;
 }
 
 export async function metaSubscribe(
@@ -334,11 +683,18 @@ export async function metaHandover(
 }
 
 /** WhatsApp: list WABAs + phone numbers for the BISU token. */
-export async function whatsappListNumbers(
+export async function whatsappResolveNumbers(
   apps: InboxChannelApps,
   token: string,
   wabaId?: string,
-): Promise<ProviderAccount[]> {
+): Promise<MetaChannelAccountsResult> {
+  const steps: string[] = [];
+  const debug = await debugToken(apps, token);
+  steps.push(
+    debug.error
+      ? `debug_token failed: ${debug.error}`
+      : `debug_token type=${debug.type ?? 'unknown'} scopes=[${debug.scopes.join(',')}]`,
+  );
   const wabas: string[] = [];
   if (wabaId) {
     wabas.push(wabaId);
@@ -347,53 +703,60 @@ export async function whatsappListNumbers(
     // /me/businesses fails with Missing Permission (it needs
     // business_management). The granted WABA ids are the
     // granular_scopes target_ids on the BISU token itself.
-    const appToken = `${apps.meta.appId ?? ''}|${apps.meta.appSecret ?? ''}`;
-    const body = await jsonFetch(
-      graph(
-        apps,
-        `/debug_token?input_token=${encodeURIComponent(token)}&access_token=${encodeURIComponent(appToken)}`,
-      ),
-      { method: 'GET' },
-    );
-    const data = (body['data'] ?? {}) as Record<string, unknown>;
-    const granular = Array.isArray(data['granular_scopes'])
-      ? data['granular_scopes']
-      : [];
-    for (const raw of granular) {
-      const scope = raw as Record<string, unknown>;
-      if (
-        scope['scope'] !== 'whatsapp_business_management' &&
-        scope['scope'] !== 'whatsapp_business_messaging'
-      ) {
-        continue;
-      }
-      const targets = Array.isArray(scope['target_ids'])
-        ? scope['target_ids']
-        : [];
-      for (const id of targets) {
-        if (id && !wabas.includes(String(id))) wabas.push(String(id));
+    for (const scope of [
+      'whatsapp_business_management',
+      'whatsapp_business_messaging',
+    ]) {
+      for (const id of debug.granularTargets[scope] ?? []) {
+        if (!wabas.includes(id)) wabas.push(id);
       }
     }
   }
+  steps.push(`granted WABAs: ${wabas.length}`);
   const accounts: ProviderAccount[] = [];
   for (const waba of wabas) {
-    const body = await jsonFetch(
-      graph(apps, `/${waba}/phone_numbers?fields=id,display_phone_number,verified_name&access_token=${encodeURIComponent(token)}`),
-      { method: 'GET' },
+    const res = await listEdge(
+      apps,
+      `/${waba}/phone_numbers?fields=id,display_phone_number,verified_name,code_verification_status,status`,
+      token,
     );
-    const data = Array.isArray(body['data']) ? body['data'] : [];
-    for (const raw of data) {
-      const num = raw as Record<string, unknown>;
+    steps.push(
+      `WABA ${waba} phone_numbers: ${res.rows.length}${res.error ? ` (${res.error})` : ''}`,
+    );
+    for (const num of res.rows) {
       if (!num['id']) continue;
       accounts.push({
         externalAccountId: String(num['id']),
         displayName: String(num['verified_name'] ?? num['display_phone_number'] ?? num['id']),
         accessToken: token,
         scopes: ['whatsapp_business_messaging', 'whatsapp_business_management'],
-        metadata: { wabaId: waba, displayPhoneNumber: String(num['display_phone_number'] ?? '') },
+        metadata: {
+          wabaId: waba,
+          displayPhoneNumber: String(num['display_phone_number'] ?? ''),
+          status: String(num['status'] ?? ''),
+          codeVerificationStatus: String(num['code_verification_status'] ?? ''),
+        },
       });
     }
   }
+  steps.push(`resolved whatsapp numbers: ${accounts.length}`);
+  return {
+    accounts,
+    diagnostics: {
+      tokenType: debug.type,
+      scopes: debug.scopes,
+      granularTargets: debug.granularTargets,
+      steps,
+    },
+  };
+}
+
+export async function whatsappListNumbers(
+  apps: InboxChannelApps,
+  token: string,
+  wabaId?: string,
+): Promise<ProviderAccount[]> {
+  const { accounts } = await whatsappResolveNumbers(apps, token, wabaId);
   return accounts;
 }
 

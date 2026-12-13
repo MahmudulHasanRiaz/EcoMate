@@ -61,7 +61,8 @@ import {
   metaAuthorizeUrl,
   metaExchangeCode,
   metaHandover,
-  metaListPages,
+  metaDiagnosticsSummary,
+  metaResolveChannelAccounts,
   metaSendMessage,
   metaSendReaction,
   metaSenderAction,
@@ -73,7 +74,7 @@ import {
   tiktokRefreshToken,
   tiktokSendMessage,
   tiktokSenderAction,
-  whatsappListNumbers,
+  whatsappResolveNumbers,
   whatsappMarkRead,
   whatsappSendMessage,
   whatsappSubscribe,
@@ -671,6 +672,7 @@ export class InboxChannelsService {
     }
     const redirectUri = callbackUri(channel);
     let accounts: ProviderAccount[] = [];
+    let diagnosticsSummary: string | null = null;
     if (channel === 'TIKTOK') {
       accounts = [await tiktokExchangeCode(apps, code, redirectUri)];
     } else {
@@ -679,32 +681,32 @@ export class InboxChannelsService {
         code,
         redirectUri,
       );
+      // Login-for-Business asset resolution: /me/accounts alone is
+      // empty for BISU tokens even when a Page/IG/WABA was selected;
+      // the resolver also reads debug_token granular targets and
+      // client-business assets, and reports each step on failure.
+      const resolved =
+        channel === 'WHATSAPP'
+          ? await whatsappResolveNumbers(apps, accessToken)
+          : await metaResolveChannelAccounts(apps, accessToken, channel);
+      accounts = resolved.accounts;
+      diagnosticsSummary = metaDiagnosticsSummary(resolved.diagnostics);
+      this.logger.log(
+        `Meta ${channel} callback asset resolution: ${accounts.length} account(s); ${diagnosticsSummary}`,
+      );
       if (channel === 'WHATSAPP') {
-        accounts = await whatsappListNumbers(apps, accessToken);
         for (const account of accounts) account.tokenExpiresAt = expiresAt;
-      } else {
-        const pages = await metaListPages(apps, accessToken);
-        if (channel === 'MESSENGER') {
-          accounts = pages;
-        } else {
-          // Instagram: one connection per linked IG account; send via
-          // the Page token (Facebook Login) / IG account id pair.
-          accounts = pages
-            .filter((p) => p.metadata?.['instagramAccountId'])
-            .map((p) => ({
-              ...p,
-              externalAccountId: String(p.metadata?.['instagramAccountId']),
-              displayName: String(
-                p.metadata?.['instagramUsername'] || p.displayName,
-              ),
-              metadata: { ...p.metadata, pageId: p.externalAccountId },
-            }));
-        }
       }
     }
     if (accounts.length === 0) {
+      const hint =
+        channel === 'WHATSAPP'
+          ? 'Check the Embedded Signup configuration grants whatsapp_business_messaging + whatsapp_business_management and the selected WABA has a registered number.'
+          : channel === 'INSTAGRAM'
+            ? 'Check the Login-for-Business configuration includes the Instagram asset + instagram_basic/instagram_manage_messages and pages_show_list/pages_messaging, and the IG account is professional and linked to the selected Page (or granted directly).'
+            : 'Check the Login-for-Business configuration includes the Facebook Pages asset + pages_show_list/pages_messaging/pages_manage_metadata and the Page was selected.';
       throw new BadRequestException(
-        `No ${channel} account was granted. Check the account has the required access and try again.`,
+        `No ${channel} account was granted. ${hint}${diagnosticsSummary ? ` Diagnostics: ${diagnosticsSummary}` : ''}`,
       );
     }
     return runWithTenant(
