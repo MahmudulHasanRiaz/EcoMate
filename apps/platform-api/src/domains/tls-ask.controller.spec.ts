@@ -138,6 +138,27 @@ describe('TlsAskController', () => {
     expect(fetchMock).toHaveBeenCalledTimes(1);
   });
 
+  it('delegates with code defaults even if local lookup throws', async () => {
+    process.env.TLS_ASK_TOKEN = 'ask-secret';
+    process.env.DEPLOYMENT_ENV = 'production';
+    delete process.env.EDGE_TLS_ASK_DELEGATE_URL;
+    delete process.env.EDGE_TLS_ASK_DELEGATE_SUFFIXES;
+    process.env.EDGE_STAGING_TLS_ASK_TOKEN = 'staging-token';
+    const fetchMock = jest
+      .spyOn(global, 'fetch')
+      .mockResolvedValue({ ok: true } as Response);
+    const domains = {
+      isTlsHostAllowed: jest.fn().mockRejectedValue(new Error('db down')),
+    };
+    const controller = new TlsAskController(domains as any);
+    await expect(
+      controller.allow('shop.staging.faah.net', 'ask-secret'),
+    ).resolves.toMatchObject({ allow: true });
+    expect(String(fetchMock.mock.calls[0][0])).toContain(
+      'staging-saas-api:4100',
+    );
+  });
+
   it('denies unknown hosts with 404 (Caddy refuses the certificate)', async () => {
     process.env.TLS_ASK_TOKEN = 'ask-secret';
     const { controller } = makeController(false);
