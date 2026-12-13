@@ -5,6 +5,7 @@ library;
 
 import 'package:ecomate_packing/app/app_shell.dart';
 import 'package:ecomate_packing/app/module_registry.dart';
+import 'package:ecomate_packing/core/utils/app_version.dart';
 import 'package:ecomate_packing/features/packing/data/packing_models.dart';
 import 'package:ecomate_packing/features/packing/presentation/order_page.dart';
 import 'package:flutter/services.dart';
@@ -123,7 +124,7 @@ void main() {
     await tester.pumpAndSettle();
 
     expect(find.text('Help'), findsOneWidget);
-    expect(find.textContaining('Build 7'), findsOneWidget);
+    expect(find.textContaining(AppVersion.label), findsOneWidget);
   });
   testWidgets('empty module list shows no-access, no module content', (
     tester,

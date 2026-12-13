@@ -5,6 +5,7 @@ import 'package:ecomate_packing/core/api/tenant_api.dart';
 import 'package:ecomate_packing/core/auth/auth_repository.dart';
 import 'package:ecomate_packing/core/auth/social_auth_service.dart';
 import 'package:ecomate_packing/core/theme/app_theme.dart';
+import 'package:ecomate_packing/core/utils/app_version.dart';
 import 'package:ecomate_packing/features/auth/presentation/login_page.dart';
 import 'package:ecomate_packing/features/auth/presentation/org_picker_page.dart';
 import 'package:ecomate_packing/features/auth/presentation/otp_page.dart';
@@ -176,7 +177,7 @@ void main() {
     await tester.pumpWidget(
       wrap(LoginPage(authRepository: repo, tenantApi: tenantApi)),
     );
-    expect(find.textContaining('Build 7'), findsOneWidget);
+    expect(find.textContaining(AppVersion.label), findsOneWidget);
 
     await tester.pumpWidget(
       wrap(
@@ -189,7 +190,7 @@ void main() {
       ),
     );
     await tester.pump();
-    expect(find.textContaining('Build 7'), findsOneWidget);
+    expect(find.textContaining(AppVersion.label), findsOneWidget);
   });
 
   testWidgets('login page stays usable with the keyboard open', (tester) async {
