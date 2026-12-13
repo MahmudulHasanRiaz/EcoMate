@@ -1,7 +1,7 @@
 import type { LandingContentRow } from '../types';
 
 /**
- * The 22 landing sections, in console tab order (mirrors
+ * The 23 landing sections, in console tab order (mirrors
  * LANDING_SECTIONS in the platform API's landing-content.constants.ts,
  * minus `videoSection` — retired with Trust.tsx, §5.3; rows stored
  * under it are ignored by the landing and no longer editable here).
