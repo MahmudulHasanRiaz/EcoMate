@@ -220,27 +220,27 @@ type Plan = { id: string; name: string; price: number; creditsNum: number; rateN
 type Mod = { id: string; name: string; price: number | null; unit: string; per: string; qtyLabel?: string; usage?: string; desc: string };
 
 const FALLBACK_PLANS: Plan[] = [
-  { id: 'starter', name: 'Starter', creditsNum: 330, rateNum: 3.0, popular: false, extraMax: 1000, extraStep: 10 },
-  { id: 'growth', name: 'Growth', creditsNum: 1000, rateNum: 2.5, popular: true, extraMax: 3000, extraStep: 50 },
-  { id: 'scale', name: 'Scale', creditsNum: 2500, rateNum: 2.0, popular: false, extraMax: 5000, extraStep: 50 },
-  { id: 'advanced', name: 'Advanced', creditsNum: 6250, rateNum: 1.6, popular: false, extraMax: 10000, extraStep: 100 },
+  { id: 'starter', name: 'Starter', price: 999, creditsNum: 330, rateNum: 3.0, popular: false, extraMax: 1000, extraStep: 10 },
+  { id: 'growth', name: 'Growth', price: 2499, creditsNum: 1000, rateNum: 2.5, popular: true, extraMax: 3000, extraStep: 50 },
+  { id: 'scale', name: 'Scale', price: 4999, creditsNum: 2500, rateNum: 2.0, popular: false, extraMax: 5000, extraStep: 50 },
+  { id: 'advanced', name: 'Advanced', price: 9999, creditsNum: 6250, rateNum: 1.6, popular: false, extraMax: 10000, extraStep: 100 },
 ];
 const MODULES: Record<'bn' | 'en', Mod[]> = {
   bn: [
-  { id: 'storefront', name: 'Storefront', unit: 'মাস', per: '/মাস', desc: 'নিজের ব্র্যান্ডের অনলাইন দোকান — কাস্টম ডোমেইনসহ, অর্ডার সরাসরি মূল EcoMate সফটওয়্যারে।' },
-  { id: 'inbox', name: 'Unified Inbox', unit: 'চ্যানেল/মাস', per: '/চ্যানেল/মাস', qtyLabel: 'চ্যানেল', usage: 'ব্যবহার অনুযায়ী চার্জ আলাদা', desc: 'Facebook, Instagram ও WhatsApp — সব মেসেজ আর কমেন্ট এক ইনবক্সে, টিম মিলে রিপ্লাই।' },
-  { id: 'pos', name: 'POS', unit: 'শোরুম/মাস', per: '/শোরুম/মাস', qtyLabel: 'শোরুম', desc: 'শোরুমে দ্রুত বিলিং — বারকোড স্ক্যান, রিসিপ্ট প্রিন্ট, স্টক অটো আপডেট।' },
-  { id: 'hr', name: 'HR Management', unit: 'মাস', per: '/মাস', desc: 'কর্মীর তথ্য, উপস্থিতি, ছুটি আর বেতনের হিসাব — সব এক জায়গায়।' },
-  { id: 'accounting', name: 'Accounting', unit: 'মাস', per: '/মাস', desc: 'আয়-ব্যয়ের খাতা, লাভ-ক্ষতির হিসাব আর ব্যাংক-ক্যাশ মেলানো।' },
-  { id: 'landing', name: 'Landing Pages', unit: 'মাস', per: '/মাস', desc: 'ক্যাম্পেইনের জন্য আলাদা ল্যান্ডিং পেজ — এক প্রোডাক্টের অফারে বেশি কনভার্সন।' },
+  { id: 'storefront', name: 'Storefront', price: null, unit: 'মাস', per: '/মাস', desc: 'নিজের ব্র্যান্ডের অনলাইন দোকান — কাস্টম ডোমেইনসহ, অর্ডার সরাসরি মূল EcoMate সফটওয়্যারে।' },
+  { id: 'inbox', name: 'Unified Inbox', price: null, unit: 'চ্যানেল/মাস', per: '/চ্যানেল/মাস', qtyLabel: 'চ্যানেল', usage: 'ব্যবহার অনুযায়ী চার্জ আলাদা', desc: 'Facebook, Instagram ও WhatsApp — সব মেসেজ আর কমেন্ট এক ইনবক্সে, টিম মিলে রিপ্লাই।' },
+  { id: 'pos', name: 'POS', price: null, unit: 'শোরুম/মাস', per: '/শোরুম/মাস', qtyLabel: 'শোরুম', desc: 'শোরুমে দ্রুত বিলিং — বারকোড স্ক্যান, রিসিপ্ট প্রিন্ট, স্টক অটো আপডেট।' },
+  { id: 'hr', name: 'HR Management', price: null, unit: 'মাস', per: '/মাস', desc: 'কর্মীর তথ্য, উপস্থিতি, ছুটি আর বেতনের হিসাব — সব এক জায়গায়।' },
+  { id: 'accounting', name: 'Accounting', price: null, unit: 'মাস', per: '/মাস', desc: 'আয়-ব্যয়ের খাতা, লাভ-ক্ষতির হিসাব আর ব্যাংক-ক্যাশ মেলানো।' },
+  { id: 'landing', name: 'Landing Pages', price: null, unit: 'মাস', per: '/মাস', desc: 'ক্যাম্পেইনের জন্য আলাদা ল্যান্ডিং পেজ — এক প্রোডাক্টের অফারে বেশি কনভার্সন।' },
   ],
   en: [
-  { id: 'storefront', name: 'Storefront', unit: 'month', per: '/month', desc: 'Your own branded online store with a custom domain — orders land straight in the main EcoMate software.' },
-  { id: 'inbox', name: 'Unified Inbox', unit: 'channel/month', per: '/channel/month', qtyLabel: 'channels', usage: 'usage charges are separate', desc: 'Facebook, Instagram and WhatsApp — every message and comment in one inbox, answered by your team together.' },
-  { id: 'pos', name: 'POS', unit: 'showroom/month', per: '/showroom/month', qtyLabel: 'showrooms', desc: 'Fast showroom billing — barcode scan, receipt print, stock updated automatically.' },
-  { id: 'hr', name: 'HR Management', unit: 'month', per: '/month', desc: 'Employee records, attendance, leave and payroll — all in one place.' },
-  { id: 'accounting', name: 'Accounting', unit: 'month', per: '/month', desc: 'Income and expense ledger, profit and loss, and bank-cash reconciliation.' },
-  { id: 'landing', name: 'Landing Pages', unit: 'month', per: '/month', desc: 'Dedicated campaign landing pages — one product, one offer, more conversions.' },
+  { id: 'storefront', name: 'Storefront', price: null, unit: 'month', per: '/month', desc: 'Your own branded online store with a custom domain — orders land straight in the main EcoMate software.' },
+  { id: 'inbox', name: 'Unified Inbox', price: null, unit: 'channel/month', per: '/channel/month', qtyLabel: 'channels', usage: 'usage charges are separate', desc: 'Facebook, Instagram and WhatsApp — every message and comment in one inbox, answered by your team together.' },
+  { id: 'pos', name: 'POS', price: null, unit: 'showroom/month', per: '/showroom/month', qtyLabel: 'showrooms', desc: 'Fast showroom billing — barcode scan, receipt print, stock updated automatically.' },
+  { id: 'hr', name: 'HR Management', price: null, unit: 'month', per: '/month', desc: 'Employee records, attendance, leave and payroll — all in one place.' },
+  { id: 'accounting', name: 'Accounting', price: null, unit: 'month', per: '/month', desc: 'Income and expense ledger, profit and loss, and bank-cash reconciliation.' },
+  { id: 'landing', name: 'Landing Pages', price: null, unit: 'month', per: '/month', desc: 'Dedicated campaign landing pages — one product, one offer, more conversions.' },
   ],
 };
 const ICONS: Record<string, string> = {
