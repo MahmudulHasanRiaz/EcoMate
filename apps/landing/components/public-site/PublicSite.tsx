@@ -250,6 +250,66 @@ export async function PublicSite({
   };
 
   let html = localize(PREVIEW_HTML, locale, overrides);
+  // Console-managed logo lists (publicSite.logos): clients / couriers /
+  // tracking. Absent or empty = section hidden — never static fake
+  // client names or logos. Items: { name, logoUrl, order, enabled }.
+  type LogoItem = { name: string; logoUrl: string; order: number };
+  const logoList = (raw: unknown): LogoItem[] => {
+    if (!Array.isArray(raw)) return [];
+    return raw
+      .filter(
+        (it): it is Record<string, unknown> =>
+          !!it && typeof it === 'object' && (it as Record<string, unknown>).enabled !== false,
+      )
+      .map((it) => ({
+        name: typeof it.name === 'string' ? it.name.trim() : '',
+        logoUrl: typeof it.logoUrl === 'string' ? it.logoUrl.trim() : '',
+        order: typeof it.order === 'number' ? it.order : 0,
+      }))
+      .filter((it) => it.name && /^(https?:\/\/|\/)/.test(it.logoUrl))
+      .sort((a, b) => a.order - b.order);
+  };
+  const logosRaw =
+    (managedLocale?.publicSite?.logos as Record<string, unknown> | undefined) ??
+    (managed?.en?.publicSite?.logos as Record<string, unknown> | undefined) ??
+    (managed?.bn?.publicSite?.logos as Record<string, unknown> | undefined);
+  const clientLogos = logoList(logosRaw?.clients);
+  const courierLogos = logoList(logosRaw?.couriers);
+  const trackingLogos = logoList(logosRaw?.tracking);
+  const logoTiles = (items: LogoItem[]) =>
+    items
+      .map(
+        (it) =>
+          `<span class="logo-tile logo-tile-img"><img src="${esc(it.logoUrl)}" alt="${esc(it.name)}" width="120" height="36" loading="lazy" decoding="async"></span>`,
+      )
+      .join('');
+  if (clientLogos.length === 0) {
+    html = html.replace(/<section class="trust-strip"[\s\S]*?<\/section>/, '');
+  } else {
+    html = html
+      .split('<!-- console-managed client logos -->')
+      .join(logoTiles(clientLogos));
+  }
+  const courierTiles = (items: LogoItem[]) =>
+    items
+      .map(
+        (it) =>
+          `<span class="courier courier-logo"><img src="${esc(it.logoUrl)}" alt="${esc(it.name)}" width="120" height="36" loading="lazy" decoding="async"></span>`,
+      )
+      .join('');
+  html = html.replace(
+    '<div class="courier-row" id="courierLogos"></div>',
+    courierLogos.length
+      ? `<div class="courier-row" id="courierLogos">${courierTiles(courierLogos)}</div>`
+      : '',
+  );
+  html = html.replace(
+    '<div class="courier-row tracking-logos" id="trackingLogos"></div>',
+    trackingLogos.length
+      ? `<div class="courier-row tracking-logos" id="trackingLogos">${courierTiles(trackingLogos)}</div>`
+      : '',
+  );
+
   // Show only the requested view (others stay in DOM for instant
   // in-page anchors, hidden exactly like the preview router did).
   html = html.replace(

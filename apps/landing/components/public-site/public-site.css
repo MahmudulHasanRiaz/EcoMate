@@ -1485,3 +1485,47 @@
     .pv-chip{animation:none}
     .cc-thumb,.quiz-bar i,.quiz-meter i{transition:none}
   }
+
+  /* ===== Deep-audit UX pass (2026-12-13) ===== */
+  .ps-root section[id],.ps-root [id]{scroll-margin-top:84px}
+  .site-header .bar{background:color-mix(in srgb,var(--surface) 94%,transparent)}
+  .home-hero{padding-top:28px}
+  .quiz-section{padding-top:8px}
+  .quiz{margin-top:0}
+  .quiz-back{margin-top:12px;min-height:44px;padding:8px 16px;border-radius:999px;border:1px solid var(--btn-border);background:var(--btn-bg);color:var(--ink);font-family:inherit;font-weight:700;cursor:pointer}
+  .quiz-opt{min-height:48px}
+  .mm-close{position:absolute;top:8px;right:8px;width:44px;height:44px;border:1px solid var(--btn-border);border-radius:6px;background:var(--btn-bg);color:var(--ink);cursor:pointer;display:inline-flex;align-items:center;justify-content:center}
+  .mm-close svg{width:18px;height:18px}
+  .mobile-menu{position:relative}
+  .mm-group{margin:12px 8px 2px;font-size:12px;font-weight:800;letter-spacing:.06em;text-transform:uppercase;color:var(--ink-3)}
+  @media(max-width:900px){.mobile-menu.open{position:fixed;inset:8px 14px auto;z-index:70;max-height:calc(100dvh - 16px);overflow:auto;overscroll-behavior:contain}}
+  .courier-row{display:flex;flex-wrap:wrap;gap:12px;justify-content:center}
+  .courier-logo{display:inline-flex;align-items:center;justify-content:center;min-width:132px;min-height:56px;padding:8px 16px;border:1px solid var(--line-bright);border-radius:10px;background:#fff}
+  .courier-logo img{max-width:118px;max-height:36px;width:auto;height:auto;object-fit:contain;display:block}
+  .pain .fix{opacity:0;transform:translateY(4px);transition:opacity .25s,transform .25s}
+  .pain .pv-list{opacity:0;transition:opacity .25s}
+  .pain.pain-solved .fix,.pain.pain-solved .pv-list{opacity:1;transform:none}
+  .pain-viz{min-height:86px}
+  .cc-slider-row input[type=range]{min-height:44px}
+  .cc-slider-row input[type=range]::-webkit-slider-thumb{width:28px;height:28px}
+  .cc-slider-row input[type=range]::-moz-range-thumb{width:28px;height:28px}
+  .step-card{position:relative}
+  .step-time{position:absolute;top:16px;right:16px;font-size:12px;font-weight:800;color:var(--brand);border:1px solid var(--btn-border);background:var(--brand-soft);padding:3px 9px;border-radius:999px}
+  .steps{position:relative}
+  @media(min-width:761px){.steps::before{content:"";position:absolute;top:34px;left:12%;right:12%;border-top:2px dashed var(--line-bright);z-index:0}.step-card{z-index:1}}
+  .mod-cta{margin-top:14px;min-height:44px;width:100%}
+  .mod .top{display:flex;align-items:center;gap:10px}
+  .tplan-cta{display:inline-flex;margin-top:10px;font-weight:800;color:var(--brand)}
+  .mk-dock-min{flex:none;width:44px;height:44px;border:0;background:transparent;color:inherit;cursor:pointer;display:inline-flex;align-items:center;justify-content:center}
+  .mk-dock-min svg{width:18px;height:18px}
+  .mk-dock-minimized{display:none!important}
+  .mk-dock-expand{display:none}
+  @media(max-width:760px){.mk-dock-expand{position:fixed;right:14px;bottom:calc(14px + env(safe-area-inset-bottom,0px));z-index:55;width:52px;height:52px;border-radius:999px;border:1px solid var(--line-bright);background:var(--surface);color:var(--ink);box-shadow:var(--shadow-pop);cursor:pointer;align-items:center;justify-content:center}.mk-dock-expand:not([hidden]){display:inline-flex}.mk-dock-expand svg{width:22px;height:22px}
+    #homePosts{display:flex;overflow-x:auto;scroll-snap-type:x mandatory;gap:14px;padding-bottom:8px;-webkit-overflow-scrolling:touch}
+    #homePosts>*{flex:0 0 82%;scroll-snap-align:start}}
+  .ps-root a:focus-visible,.ps-root button:focus-visible,.ps-root summary:focus-visible,.ps-root input:focus-visible{outline:2px solid var(--brand);outline-offset:3px}
+  .faq-item summary{min-height:48px}
+  @media(prefers-reduced-motion:reduce){.pain .fix{transition:none}}
+  .logo-tile-img{background:#fff;border:1px solid var(--line-bright);border-radius:10px;padding:8px 16px;min-height:56px;display:inline-flex;align-items:center}
+  .logo-tile-img img{max-width:118px;max-height:36px;width:auto;height:auto;object-fit:contain;display:block}
+  .tracking-logos{margin:18px 0 4px}
