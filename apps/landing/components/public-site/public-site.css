@@ -613,24 +613,27 @@
   .skip-link{position:absolute;left:16px;top:-60px;z-index:100;background:var(--brand-solid);color:#fff;font-weight:700;font-size:14px;padding:10px 18px;border-radius:var(--radius);text-decoration:none;transition:top .18s}
   .skip-link:focus{top:12px}
   a:focus-visible,button:focus-visible,input:focus-visible,select:focus-visible,summary:focus-visible{outline:2px solid var(--brand);outline-offset:2px}
-  /* Comparison: খাতা/Excel vs EcoMate — stacked rows on mobile, table on desktop */
-  .cmp{border:1px solid var(--line);border-radius:var(--radius-lg);overflow:hidden;background:linear-gradient(180deg,var(--surface),var(--bg-2));box-shadow:var(--shadow)}
-  .cmp-row{display:grid;grid-template-columns:1fr;gap:2px;padding:14px 16px;border-top:1px solid var(--line)}
+  /* Comparison: chaos vs calm — two-tone, console-configurable copy */
+  .cmp-section .cmp{border:1px solid var(--line);border-radius:var(--radius-lg);overflow:hidden;background:linear-gradient(180deg,var(--surface),var(--bg-2));box-shadow:var(--shadow)}
+  .cmp-row{display:grid;grid-template-columns:1fr;gap:8px;padding:18px;border-top:1px solid var(--line)}
   .cmp-row:first-child{border-top:0}
-  .cmp-row .cq{font-weight:800;font-size:15px;margin-bottom:4px}
-  .cmp-row .cold{color:var(--ink-3);font-size:14px;line-height:1.55;display:flex;gap:8px}
-  .cmp-row .cnew{color:var(--ink);font-size:14.5px;line-height:1.55;display:flex;gap:8px;font-weight:600}
+  .cmp-row .cq{font-weight:800;font-size:15px;margin-bottom:2px;align-self:center}
+  .cmp-row .cold{color:var(--ink-3);font-size:14px;line-height:1.6;display:flex;gap:8px;padding:10px 12px;border-radius:var(--radius);background:rgba(248,113,113,.07);border:1px solid rgba(248,113,113,.16)}
+  .cmp-row .cnew{color:var(--ink);font-size:14.5px;line-height:1.6;display:flex;gap:8px;font-weight:600;padding:10px 12px;border-radius:var(--radius);background:color-mix(in srgb,var(--brand) 9%,transparent);border:1px solid color-mix(in srgb,var(--brand) 24%,transparent)}
   .cmp-row .cold svg,.cmp-row .cnew svg{width:16px;height:16px;flex:none;margin-top:3px}
   .cmp-row .cold svg{color:#f87171}
   .cmp-row .cnew svg{color:#4ade80}
   :root[data-theme="light"] .ps-root .cmp-row .cnew svg{color:#16a34a}
+  :root[data-theme="light"] .ps-root .cmp-row .cold svg{color:#dc2626}
   @media(min-width:760px){
-    .cmp-row{grid-template-columns:1.1fr 1fr 1.2fr;gap:14px;align-items:start}
+    .cmp-row{grid-template-columns:1fr 1.15fr 1.3fr;gap:16px;align-items:stretch;padding:20px 22px}
     .cmp-row .cq{margin-bottom:0}
-    .cmp-head{display:grid;grid-template-columns:1.1fr 1fr 1.2fr;gap:14px;padding:12px 16px;background:var(--surface-2);border-bottom:1px solid var(--line);font-size:12.5px;font-weight:800;letter-spacing:.04em;text-transform:uppercase;color:var(--ink-3)}
+    .cmp-head{display:grid;grid-template-columns:1fr 1.15fr 1.3fr;gap:16px;padding:16px 22px;background:var(--surface-2);border-bottom:1px solid var(--line);font-size:12.5px;font-weight:800;letter-spacing:.04em;text-transform:uppercase;color:var(--ink-3);align-items:center}
+    .cmp-head .hold{color:#f87171}
+    :root[data-theme="light"] .ps-root .cmp-head .hold{color:#dc2626}
     .cmp-head .hnew{color:var(--brand)}
   }
-  @media(max-width:759px){.cmp-head{display:none}.cmp-row .cold::before{content:"আগে: ";font-weight:700;color:var(--ink-3)}.cmp-row .cnew::before{content:"EcoMate: ";font-weight:700;color:var(--brand)}}
+  @media(max-width:759px){.cmp-head{display:none}}
   /* Risk-reversal band — the honest guarantees, in one place */
   .guarantee{display:grid;grid-template-columns:1fr;gap:10px}
   @media(min-width:700px){.guarantee{grid-template-columns:1fr 1fr}}
