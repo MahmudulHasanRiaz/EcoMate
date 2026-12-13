@@ -6,15 +6,17 @@
  * is statically prerendered, so this rarely shows there; the streamed
  * sections on home use SectionSkeletons.tsx instead.
  */
+import { BrandWordmark, EcoMateMark } from '@/components/brand-mark';
+
 export default function Loading() {
   return (
     <div className="mk-page" aria-hidden="true">
       <header className="mk-nav">
         <div className="mk-nav-bar">
-          <span
-            className="mk-sk motion-shimmer"
-            style={{ width: 120, height: 26, borderRadius: 4 }}
-          />
+          <span className="mk-logo" aria-hidden="true">
+            <span className="mk-logo-mark"><EcoMateMark /></span>
+            <BrandWordmark name="EcoMate" />
+          </span>
           <span
             className="mk-sk motion-shimmer"
             style={{ width: 96, height: 34, borderRadius: 6, marginLeft: 'auto' }}
