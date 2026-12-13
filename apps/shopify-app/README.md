@@ -43,22 +43,22 @@ tests/app.test.mjs             node --test, pure logic + function runs
 |---|---|---|---|
 | 1 | Link/auth to EcoMate store | ✅ Done | storeId + bridge secret; app inert until linked |
 | 2 | Config pull from EcoMate | ✅ Done | bridge `/config`, 5-min TTL, pushed to pixel settings + function metafield |
-| 3 | Browser Meta/TikTok/GA4 pre-purchase | ✅ Done | web pixel standard events, direct beacons, SKU content_id, consent-gated |
+| 3 | Browser Meta/TikTok/GA4/Google Ads pre-purchase | ✅ Done | web pixel standard events, direct beacons, SKU content_id, consent-gated. Google Ads conversion beacon is label-gated (backend per-event `labels` are `{}` today, so inert until EcoMate settings carry them; Purchase label never reaches the pixel) |
 | 4 | Microsoft Clarity | ✅ Done | theme extension (pixel sandbox cannot inject scripts) |
-| 5 | Server pre-purchase events | ⚠️ Partial | Direct senders built (Meta CAPI/TikTok/GA4 MP); inert until EcoMate config pull carries scoped tokens (backend gap — `/config` returns public IDs only today). Opt-in `bridge` interim mode is EcoMate-metered, off by default |
+| 5 | Server pre-purchase events | ✅ Done | Direct senders (Meta CAPI per-destination/TikTok/GA4 MP) fed by bridge `/config` `serverCredentials` (canonical, verified on staging backend); `direct-unconfigured` reported honestly when no entitled token is configured in EcoMate. Opt-in `bridge` interim mode is EcoMate-metered, off by default |
 | 6 | Consent / opt-out | ✅ Done | Shopify customer privacy + EcoMate consent-required flag |
 | 7 | Duplicate pixel detection | ⚠️ Partial | Other web pixels + pixel script tags detected via API; built-in channel data-sharing toggle is **not API-readable** — mandatory manual onboarding check + warning |
 | 8 | BD phone validation | ✅ Done | checkout UI intercept + validation Function backstop |
-| 9 | Phone/IP block check | ⚠️ Partial | Phone block enforced at checkout; **IP** is not reliably available in checkout extension (no buyer IP API) — IP block stays EcoMate-ingest-side |
+| 9 | Phone/IP block check | ⚠️ Partial | Phone + IP block enforced at checkout: checkout extension has no buyer-IP API, so the app server uses the checkout-check request IP (buyer's fetch) for bridge contact/restriction checks. EcoMate ingest-side IP flag exists but Shopify ingest passes no buyer IP (backend gap below) |
 | 10 | Order restriction — global | ✅ Done | bridge `restriction-check` verdict at checkout |
 | 11 | Order restriction — site_only | ✅ Done | app server counts this shop's recent orders (Admin API) when EcoMate defers |
 | 12 | COD ceiling | ✅ Done | payment-customization Function hides COD + checkout warning banner |
 | 13 | Incomplete checkout capture | ✅ Done | checkout UI capture + `checkouts/*` webhooks → bridge `incomplete-orders`; complete on `orders/create`. Webhook email/phone need protected-customer-data approval |
-| 14 | Attribution attach to order | ⚠️ Partial | App attaches durably (`note_attributes`); EcoMate order intake reading it is a tracked backend gap |
+| 14 | Attribution attach to order | ✅ Done | Per-key `_ecomate_<key>` cart attributes → order `note_attributes`, the exact shape EcoMate ingest reads (`external-attribution.ts`, verified staging; JSON blob alone would be ignored) + blob for the app itself |
 | 15 | Purchase suppression (EcoMate-only) | ✅ Done | refused at pixel, server, and bridge layers |
 | 16 | Order/product sync, status push | ✅ Existing | EcoMate backend Shopify provider — reused, not duplicated |
 
-**Counts: 12 done (incl. 1 existing-backend), 4 partial, 0 not-possible.**
+**Counts: 14 done (incl. 1 existing-backend), 2 partial, 0 not-possible.**
 Platform limits that shape the partials: web-pixel sandbox (no DOM/cookies/
 script injection), Functions have no network (live verdicts must go through
 the checkout UI extension), no buyer-IP in checkout, built-in data-sharing
@@ -92,9 +92,9 @@ Boss/merchant-side steps (cannot be done from this repo):
 6. Sync config: `POST /api/admin/sync {shop}` (writes pixel settings +
    guard metafield). Check `GET /api/admin/status?shop=…` — resolve every
    duplicate warning.
-7. Test on the store (see below), then set `SERVER_EVENTS_MODE`:
-   `direct` once EcoMate config carries tokens, or explicitly opt into
-   `bridge` interim knowing it is EcoMate-metered.
+7. Test on the store (see below). `SERVER_EVENTS_MODE` defaults to
+   `direct` (tokens come from EcoMate config `serverCredentials`); only
+   explicitly opt into `bridge` interim knowing it is EcoMate-metered.
 
 ## Testing
 
@@ -113,10 +113,15 @@ verified manually.
 
 ## Known backend gaps (EcoMate side, not this app)
 
-- Bridge `/config` must add scoped server tokens (Meta/TikTok/GA4) for
-  direct server events, or direct mode stays inert (by design, honest).
-- Order intake must read Shopify `note_attributes` attribution + snapshot
-  SKU (tracking-model implementation task).
+- Google Ads per-event pre-purchase labels do not exist in EcoMate
+  settings yet (`/config` sends `labels: {}`); browser Google Ads
+  conversions stay inert until they do. The single stored label is the
+  EcoMate-sent Purchase label and must never fire on the site.
+- Shopify order ingest passes no buyer IP (`store-order-ingest.service.ts`
+  calls `ordersSvc.create(dto, undefined, …)`; `normalize-order.ts`
+  extracts no `browser_ip`/`client_details`), so the ingest-side
+  BLOCKED_IP flag cannot fire for Shopify orders. Checkout-time IP block
+  in this app covers the pre-purchase leg.
 - Companion settings arrive under `wordpressCompanion` key; a
   platform-neutral `companion`/`shopifyCompanion` key is preferred
   (this app already reads it first when present).

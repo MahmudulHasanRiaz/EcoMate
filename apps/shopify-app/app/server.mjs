@@ -19,7 +19,7 @@ import { BridgeClient } from './lib/bridge.mjs';
 import { normalizeBridgeConfig, pixelSettings, functionConfig, publicConfig } from './lib/config.mjs';
 import { buildEvent, metaCapiPayload, tiktokPayload, ga4Payload, serverMode, NEVER_SEND } from './lib/events.mjs';
 import { attributionFromNoteAttributes, hasAttribution, sanitizeAttribution } from './lib/attribution.mjs';
-import { consentAllows, checkoutDecision, validPhoneForCheckout, siteOnlyRestriction, duplicateWarnings } from './lib/guards.mjs';
+import { consentAllows, checkoutDecision, validPhoneForCheckout, siteOnlyRestriction, duplicateWarnings, clientIpFrom } from './lib/guards.mjs';
 import { normalizeBdPhone } from './lib/phone.mjs';
 import {
   verifyWebhookHmac, verifyOAuthHmac, installUrl, exchangeCodeForToken,
@@ -201,11 +201,17 @@ export async function handle(req, res) {
         return json(res, 200, { accepted: false, status: 'consent_declined' });
       }
       const ev = buildEvent(body);
+      // SKU-missing fallback is never silent: surface it on every response
+      // so onboarding can see variants without SKUs (content_id rule).
+      const skuWarning = ev.skuMissingCount
+        ? { skuMissingCount: ev.skuMissingCount, warning: 'sku_missing_fallback_content_id' }
+        : {};
       const mode = serverMode(config, env.SERVER_EVENTS_MODE);
-      if (mode === 'off') return json(res, 200, { accepted: false, status: 'server_events_off', eventId: ev.eventId });
+      if (mode === 'off') return json(res, 200, { accepted: false, status: 'server_events_off', eventId: ev.eventId, ...skuWarning });
       if (mode === 'direct-unconfigured') {
-        // Honest inert state until EcoMate config pull carries scoped tokens.
-        return json(res, 200, { accepted: false, status: 'direct_tokens_not_in_config_yet', eventId: ev.eventId });
+        // Honest inert state when no entitled platform token is configured
+        // in EcoMate (serverCredentials empty) — never a silent bridge send.
+        return json(res, 200, { accepted: false, status: 'direct_tokens_not_in_config_yet', eventId: ev.eventId, ...skuWarning });
       }
       if (mode === 'bridge') {
         const out = await bridgeFor(entry).trackingEvent({
@@ -217,13 +223,13 @@ export async function handle(req, res) {
           },
           userData: ev.userData,
         });
-        return json(res, 200, { ...out, mode });
+        return json(res, 200, { ...out, mode, ...skuWarning });
       }
       const statuses = await sendDirectServerEvent(entry, config, ev, {
         clientIp: req.headers['x-forwarded-for']?.split(',')[0]?.trim(),
         userAgent: req.headers['user-agent'],
       });
-      return json(res, 200, { accepted: true, status: 'direct_sent', eventId: ev.eventId, statuses });
+      return json(res, 200, { accepted: true, status: 'direct_sent', eventId: ev.eventId, statuses, ...skuWarning });
     }
 
     // --- Checkout guard verdict for the checkout UI extension ---
@@ -234,12 +240,19 @@ export async function handle(req, res) {
       const config = await getConfig(entry).catch(() => null);
       const phone = normalizeBdPhone(body.phone ?? '') ?? body.phone ?? '';
       const phoneValid = validPhoneForCheckout(body.phone, config?.guards.phoneValidation);
+      // Buyer IP: checkout extension has no IP API, but its fetch arrives
+      // from the buyer — request IP is the signal (see guards.clientIpFrom).
+      const ip = clientIpFrom({
+        bodyIp: body.ip,
+        forwardedFor: req.headers['x-forwarded-for'],
+        remoteAddress: req.socket?.remoteAddress,
+      });
       let contact; let restriction; let bridgeError = false;
       try {
         const bridge = bridgeFor(entry);
         [contact, restriction] = await Promise.all([
-          bridge.contactCheck(phone, body.ip ?? ''),
-          bridge.restrictionCheck(phone, body.ip ?? ''),
+          bridge.contactCheck(phone, ip),
+          bridge.restrictionCheck(phone, ip),
         ]);
         if (restriction?.deferToSite && restriction.enabled) {
           const since = new Date(Date.now() - restriction.timeWindowMinutes * 60_000).toISOString();

@@ -84,6 +84,25 @@ export function validPhoneForCheckout(phone, phoneValidation = {}) {
 }
 
 /**
+ * Buyer IP for checkout block/restriction checks. Checkout extensions
+ * expose no buyer-IP API, but their fetch to the app server arrives FROM
+ * the buyer, so the request IP (x-forwarded-for first hop when behind a
+ * proxy, else socket address) is the best available signal — same source
+ * the pixel-event mirror already uses for Meta CAPI client_ip_address.
+ * An explicit body.ip (future Shopify API) wins. Returns '' when unknown
+ * so bridge checks simply skip the IP leg instead of guessing.
+ */
+export function clientIpFrom({ bodyIp, forwardedFor, remoteAddress } = {}) {
+  const clean = (v) => {
+    const s = String(v ?? '').trim().replace(/^::ffff:/, '');
+    return /^[0-9a-fA-F.:]{3,45}$/.test(s) ? s : '';
+  };
+  return clean(bodyIp)
+    || clean(String(forwardedFor ?? '').split(',')[0])
+    || clean(remoteAddress);
+}
+
+/**
  * Duplicate-source detection (onboarding). Shopify does not expose the
  * Facebook/Google/TikTok channel "data sharing" toggle via Admin API, so
  * detection is heuristic + a mandatory manual checklist in the README:

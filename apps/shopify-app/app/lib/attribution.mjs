@@ -2,9 +2,12 @@
 // UTMs + ctx/session id. Captured on the storefront (theme extension, where
 // cookies are readable), carried in cart attributes so Shopify copies them
 // onto the order's note_attributes, and mirrored in the checkout extension.
-// EcoMate order intake reading note_attributes is a tracked backend gap
-// (docs/external-site-tracking-model.md implementation task) — attaching
-// them durably on the Shopify order is what this app can guarantee today.
+// EcoMate order intake (backend external-attribution.ts, verified on
+// staging) reads note_attributes as SEPARATE entries named fbp/fbc/gclid/
+// ctx_id/... (`_ecomate_` prefix stripped) — a single JSON blob is NOT
+// parsed there. So cartAttributes emits one `_ecomate_<key>` attribute per
+// identifier (what EcoMate freezes onto Order.attribution) plus the JSON
+// blob this app itself reads back on orders/create.
 
 export const ATTRIBUTION_KEYS = [
   'fbp', 'fbc', 'fbclid', 'ttclid', 'gclid', 'gbraid', 'wbraid',
@@ -54,10 +57,10 @@ export function mergeAttribution(existing = {}, incoming = {}) {
 export function cartAttributes(attr) {
   const clean = sanitizeAttribution(attr);
   if (!Object.keys(clean).length) return {};
-  return {
-    _ecomate_attribution: JSON.stringify(clean),
-    ...(clean.ctx_id ? { _ecomate_ctx_id: clean.ctx_id } : {}),
-  };
+  const out = { _ecomate_attribution: JSON.stringify(clean) };
+  // Per-key attributes: the shape EcoMate ingest actually reads.
+  for (const [k, v] of Object.entries(clean)) out[`_ecomate_${k}`] = v;
+  return out;
 }
 
 /** Read attribution back from Shopify order note_attributes (webhook shape). */
@@ -66,11 +69,16 @@ export function attributionFromNoteAttributes(noteAttributes = []) {
   for (const na of noteAttributes) {
     if (na?.name && typeof na.value === 'string') map[na.name] = na.value;
   }
+  const perKey = {};
+  for (const k of ATTRIBUTION_KEYS) {
+    if (map[`_ecomate_${k}`]) perKey[k] = map[`_ecomate_${k}`];
+    else if (map[k]) perKey[k] = map[k];
+  }
   try {
     const parsed = map._ecomate_attribution ? JSON.parse(map._ecomate_attribution) : {};
-    return sanitizeAttribution({ ...parsed, ctx_id: parsed.ctx_id ?? map._ecomate_ctx_id });
+    return sanitizeAttribution({ ...perKey, ...parsed, ctx_id: parsed.ctx_id ?? perKey.ctx_id });
   } catch {
-    return sanitizeAttribution({ ctx_id: map._ecomate_ctx_id });
+    return sanitizeAttribution(perKey);
   }
 }
 

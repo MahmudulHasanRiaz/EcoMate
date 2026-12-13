@@ -6,13 +6,13 @@ import {
   signContactCheck, signConfig, signRestriction, signTracking, signIncomplete, BridgeClient,
 } from '../app/lib/bridge.mjs';
 import {
-  canonicalEvent, buildEvent, contentId, metaCapiPayload, tiktokPayload, ga4Payload, serverMode,
+  canonicalEvent, buildEvent, contentId, metaCapiPayload, tiktokPayload, ga4Payload, serverMode, googleAdsConversionUrl,
 } from '../app/lib/events.mjs';
 import {
   sanitizeAttribution, mergeAttribution, cartAttributes, attributionFromNoteAttributes,
 } from '../app/lib/attribution.mjs';
 import {
-  consentAllows, codAllowed, siteOnlyRestriction, checkoutDecision, duplicateWarnings,
+  consentAllows, codAllowed, siteOnlyRestriction, checkoutDecision, duplicateWarnings, clientIpFrom,
 } from '../app/lib/guards.mjs';
 import { normalizeBridgeConfig, pixelSettings, functionConfig } from '../app/lib/config.mjs';
 import { verifyWebhookHmac, verifyOAuthHmac, isValidShopDomain } from '../app/lib/shopify.mjs';
@@ -78,7 +78,13 @@ test('attribution: fbc synthesis, first-touch merge, note_attributes round-trip'
   const merged = mergeAttribution({ utm_source: 'fb', fbp: 'old' }, { utm_source: 'google', fbp: 'new' });
   assert.equal(merged.utm_source, 'fb');
   assert.equal(merged.fbp, 'new');
-  const attrs = cartAttributes({ fbp: 'fb.1.1.1', ctx_id: 'ctx_1' });
+  const attrs = cartAttributes({ fbp: 'fb.1.1.1', fbc: 'fb.1.2.c', gclid: 'g1', ctx_id: 'ctx_1' });
+  // Per-key shape EcoMate ingest reads (external-attribution.ts): a JSON
+  // blob alone would be ignored there, losing fbp/fbc/gclid.
+  assert.equal(attrs._ecomate_fbp, 'fb.1.1.1');
+  assert.equal(attrs._ecomate_fbc, 'fb.1.2.c');
+  assert.equal(attrs._ecomate_gclid, 'g1');
+  assert.equal(attrs._ecomate_ctx_id, 'ctx_1');
   const back = attributionFromNoteAttributes(
     Object.entries(attrs).map(([name, value]) => ({ name, value })),
   );
@@ -119,7 +125,7 @@ test('config normalisation from staging bridge shape', () => {
       tiktok: { entitled: true, enabled: false, pixelCode: null },
       ga4: { entitled: true, enabled: true, measurementId: 'G-1', serverEvents: true },
       clarity: { entitled: true, enabled: true, projectId: 'abc' },
-      googleAds: { entitled: true, enabled: true, conversionId: 'AW-123', conversionLabel: 'PURCHASE-LABEL', labels: {} },
+      googleAds: { entitled: true, enabled: true, conversionId: 'AW-123', conversionLabel: 'PURCHASE-LABEL', labels: { add_to_cart: 'ATC-LABEL', purchase: 'PURCHASE-LABEL' } },
     },
     externalTracking: { model: 'direct_pre_purchase_ecomate_purchase', suppressPurchaseOnSite: true, contentId: 'sku' },
     serverCredentials: {
@@ -149,11 +155,28 @@ test('config normalisation from staging bridge shape', () => {
   assert.equal(cfg.serverTokens.ga4ApiSecret, 'GA4-S');
   assert.equal(cfg.serverTokens.tiktokAccessToken, null);
   assert.equal(cfg.platforms.googleAds.conversionId, 'AW-123');
-  assert.deepEqual(cfg.platforms.googleAds.labels, {});
+  // Only pre-purchase labels survive; a purchase label is dropped.
+  assert.deepEqual(cfg.platforms.googleAds.labels, { add_to_cart: 'ATC-LABEL' });
+  assert.deepEqual(pixel.googleAds, { conversionId: 'AW-123', labels: { add_to_cart: 'ATC-LABEL' } });
+  assert.ok(!JSON.stringify(pixel).includes('PURCHASE-LABEL'));
   assert.equal(cfg.externalTracking.suppressPurchaseOnSite, true);
   assert.equal(serverMode(cfg, undefined), 'direct');
   // No credentials in config -> direct-unconfigured, never silent bridge.
   assert.equal(normalizeBridgeConfig({ platforms: {} }).serverTokens, null);
+});
+
+test('google ads beacon: label-gated, purchase never; checkout client IP', () => {
+  const ev = buildEvent({ shopifyEventName: 'product_added_to_cart', eventId: 'evt-9', currency: 'BDT', items: [{ sku: 'S1', price: 100 }] });
+  assert.equal(googleAdsConversionUrl(ev, { conversionId: 'AW-123', labels: {} }), null); // backend labels empty today
+  const url = googleAdsConversionUrl(ev, { conversionId: 'AW-123', labels: { add_to_cart: 'ATC' } });
+  assert.match(url, /^https:\/\/www\.googleadservices\.com\/pagead\/conversion\/123\/\?/);
+  assert.match(url, /label=ATC/);
+  assert.match(url, /oid=evt-9/);
+  assert.throws(() => googleAdsConversionUrl({ eventName: 'Purchase', eventId: 'x' }, { conversionId: 'AW-1', labels: {} }), /Never send Purchase/);
+  assert.equal(clientIpFrom({ forwardedFor: '203.0.113.9, 10.0.0.1' }), '203.0.113.9');
+  assert.equal(clientIpFrom({ bodyIp: '198.51.100.2', forwardedFor: '203.0.113.9' }), '198.51.100.2');
+  assert.equal(clientIpFrom({ remoteAddress: '::ffff:192.0.2.5' }), '192.0.2.5');
+  assert.equal(clientIpFrom({ forwardedFor: 'not-an-ip!' }), '');
 });
 
 test('shopify HMAC verification', () => {

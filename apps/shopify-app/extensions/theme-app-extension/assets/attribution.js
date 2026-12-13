@@ -55,9 +55,14 @@
   if (payload !== last) {
     fetch('/cart/update.js', {
       method: 'POST', headers: { 'content-type': 'application/json' },
-      body: JSON.stringify({ attributes: {
-        _ecomate_attribution: payload, _ecomate_ctx_id: merged.ctx_id,
-      } }),
+      // Per-key _ecomate_<key> attributes are what EcoMate order ingest
+      // reads from note_attributes; the JSON blob is for the app itself.
+      body: JSON.stringify({ attributes: Object.assign(
+        { _ecomate_attribution: payload },
+        Object.fromEntries(Object.entries(merged).map(function (e) {
+          return ['_ecomate_' + e[0], String(e[1]).slice(0, 512)];
+        })),
+      ) }),
     }).then(function () {
       try { sessionStorage.setItem(KEY + '_sent', payload); } catch (e) {}
     }).catch(function () {});

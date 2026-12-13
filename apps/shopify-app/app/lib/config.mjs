@@ -49,9 +49,11 @@ export function normalizeBridgeConfig(raw = {}) {
         // conversionLabel is the EcoMate-sent Purchase label — never
         // fired from the site. labels = pre-purchase per-event labels
         // (empty until EcoMate settings carry them).
-        labels: (p.googleAds?.labels && typeof p.googleAds.labels === 'object')
-          ? p.googleAds.labels
-          : (raw.serverCredentials?.googleAds?.labels ?? {}),
+        labels: sanitizeGoogleAdsLabels(
+          (p.googleAds?.labels && typeof p.googleAds.labels === 'object')
+            ? p.googleAds.labels
+            : raw.serverCredentials?.googleAds?.labels,
+        ),
       },
     },
     consentRequired: !!raw.consent?.required,
@@ -84,6 +86,19 @@ export function normalizeBridgeConfig(raw = {}) {
   };
 }
 
+/** Pre-purchase Google Ads label keys (snake_case, same as Woo companion).
+ *  Anything else — above all a purchase label — is dropped, never fired. */
+export const GOOGLE_ADS_LABEL_KEYS = ['page_view', 'view_content', 'add_to_cart', 'initiate_checkout', 'add_payment_info', 'search'];
+export function sanitizeGoogleAdsLabels(labels) {
+  const out = {};
+  if (labels && typeof labels === 'object') {
+    for (const k of GOOGLE_ADS_LABEL_KEYS) {
+      if (typeof labels[k] === 'string' && labels[k].trim()) out[k] = labels[k].trim().slice(0, 128);
+    }
+  }
+  return out;
+}
+
 /** Settings JSON stored on the web pixel (webPixelCreate settings). */
 export function pixelSettings(config, { appServerUrl, shop }) {
   return JSON.stringify({
@@ -93,6 +108,11 @@ export function pixelSettings(config, { appServerUrl, shop }) {
     metaPixelIds: config.platforms.meta.enabled ? config.platforms.meta.pixelIds : [],
     tiktokPixelCode: config.platforms.tiktok.enabled ? config.platforms.tiktok.pixelCode : null,
     ga4MeasurementId: config.platforms.ga4.enabled ? config.platforms.ga4.measurementId : null,
+    // Google Ads browser conversions: conversion id + PRE-PURCHASE labels
+    // only. The Purchase conversionLabel is never put in pixel settings.
+    googleAds: config.platforms.googleAds.enabled && config.platforms.googleAds.conversionId
+      ? { conversionId: config.platforms.googleAds.conversionId, labels: config.platforms.googleAds.labels }
+      : null,
     // Clarity cannot run inside the web-pixel sandbox (script injection);
     // it is delivered by the theme app extension instead.
   });

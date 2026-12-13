@@ -179,6 +179,31 @@ export function ga4Payload(ev, { clientId } = {}) {
   };
 }
 
+/** Canonical event -> Google Ads pre-purchase label key (Woo parity). */
+export const GOOGLE_ADS_LABEL_KEY = {
+  PageView: 'page_view', ViewContent: 'view_content', AddToCart: 'add_to_cart',
+  InitiateCheckout: 'initiate_checkout', AddPaymentInfo: 'add_payment_info', Search: 'search',
+};
+
+/**
+ * Google Ads browser conversion ping (web-pixel sandbox cannot load
+ * gtag.js, so the documented conversion-tag beacon is used). Returns null
+ * unless EcoMate config supplies a label for this event — today backend
+ * labels are {} (per-event labels do not exist in settings yet), so this
+ * is honestly inert; the Purchase label is never accepted here.
+ */
+export function googleAdsConversionUrl(ev, googleAds) {
+  if (NEVER_SEND.has(ev.eventName)) throw new Error('Never send Purchase from Shopify app');
+  const label = googleAds?.labels?.[GOOGLE_ADS_LABEL_KEY[ev.eventName]];
+  const id = String(googleAds?.conversionId ?? '').replace(/^AW-/i, '');
+  if (!label || !/^\d+$/.test(id)) return null;
+  const q = new URLSearchParams({
+    label, guid: 'ON', script: '0', oid: ev.eventId,
+    ...(ev.value ? { value: String(ev.value), currency_code: ev.currency } : {}),
+  });
+  return `https://www.googleadservices.com/pagead/conversion/${id}/?${q}`;
+}
+
 /**
  * Server-send mode decision (honest about today's backend):
  *  - 'direct' (model default): app server sends straight to Meta/TikTok/GA4
