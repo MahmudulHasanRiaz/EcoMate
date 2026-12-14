@@ -6,6 +6,12 @@ export const metadata: Metadata = {
   title: 'Data Deletion — EcoMate',
   description:
     'How to request deletion of your EcoMate account and the data connected through Facebook, Instagram, WhatsApp and Threads.',
+  // Meta validates this URL from App Settings and rejects pages that
+  // tell its crawler not to index them, so this legal page opts out of
+  // the site-wide indexing kill-switch (see app/robots.ts). Only this
+  // page is indexable; the rest of the site stays noindex while the
+  // console indexing toggle is off.
+  robots: { index: true, follow: false },
 };
 
 export default async function DataDeletionPage() {
