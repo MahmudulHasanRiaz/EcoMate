@@ -9,7 +9,7 @@ import { ViewSwitch } from './ViewSwitch'
 import { DashboardGrid } from './DashboardGrid'
 import { monWidgets } from '../config/mon-widgets'
 import { opWidgets } from '../config/op-widgets'
-import { LayoutGrid } from 'lucide-react'
+import { Info, LayoutGrid } from 'lucide-react'
 import { riseStyle } from '@/components/ui/dashboard'
 import { canAccess } from '../constants'
 import { Header } from '@/components/layout/header'
@@ -73,27 +73,31 @@ export function DashboardWrapper({ route }: DashboardWrapperProps) {
           />
         </Main>
       ) : (
-        <Main className="space-y-4 sm:space-y-6">
+        <Main className="space-y-3 sm:space-y-4">
           {/* Header section (Sticky) */}
           <div
             className="sticky top-0 z-20 border-b border-border bg-background"
             style={{ boxShadow: 'inset 0 -2px 0 0 var(--panel-accent, transparent)' }}
           >
-            <div className="flex min-w-0 flex-col gap-3 py-3 md:flex-row md:items-center md:justify-between">
-              <div className="page-header">
+            <div className="flex min-w-0 flex-wrap items-center gap-x-3 gap-y-2 py-2.5">
+              <div className="flex min-w-0 items-center gap-2">
                 <span className="page-header-icon bg-info-soft text-info">
                   <LayoutGrid className="size-4" />
                 </span>
-                <div>
-                  <h1 className="text-xl font-semibold tracking-tight">Operations Dashboard</h1>
-                  <p className="text-xs text-muted-foreground">
-                    {view === 'pipeline'
-                      ? 'Where orders created in the selected period stand now'
-                      : 'What happened in the selected period'}
-                  </p>
-                </div>
+                <h1 className="truncate text-base font-semibold tracking-tight sm:text-lg">Operations</h1>
+                <span
+                  title={view === 'pipeline'
+                    ? 'Where orders created in the selected period stand now'
+                    : 'What happened in the selected period'}
+                  aria-label={view === 'pipeline'
+                    ? 'Where orders created in the selected period stand now'
+                    : 'What happened in the selected period'}
+                  className="inline-flex size-5 shrink-0 items-center justify-center rounded-full bg-muted text-muted-foreground"
+                >
+                  <Info className="size-3" />
+                </span>
               </div>
-              <div className="flex w-full min-w-0 flex-col gap-2 md:w-auto md:flex-row md:flex-wrap md:items-center">
+              <div className="ms-auto flex min-w-0 flex-1 flex-wrap items-center justify-end gap-2 sm:flex-none">
                 <ViewSwitch view={view} onChange={setView} />
                 <DateFilter />
               </div>
@@ -110,9 +114,9 @@ export function DashboardWrapper({ route }: DashboardWrapperProps) {
           />
 
           {/* Level 2: Main Workspace */}
-          <div className="grid grid-cols-1 gap-6 lg:grid-cols-[minmax(0,7fr)_minmax(320px,3fr)]">
+          <div className="grid grid-cols-1 gap-4 lg:grid-cols-[minmax(0,7fr)_minmax(320px,3fr)]">
             {/* Main column: flexible, but never squeezes the rail below 320px. */}
-            <div className="min-w-0 space-y-6 animate-rise" style={riseStyle(1)}>
+            <div className="min-w-0 space-y-4 animate-rise" style={riseStyle(1)}>
               <PendingOrders
                 dateRange={dateRange}
                 preset={preset}
@@ -130,7 +134,7 @@ export function DashboardWrapper({ route }: DashboardWrapperProps) {
             </div>
 
             {/* Rail: 320px minimum so panel headings do not wrap word-by-word. */}
-            <div className="min-w-0 space-y-6 animate-rise" style={riseStyle(2)}>
+            <div className="min-w-0 space-y-4 animate-rise" style={riseStyle(2)}>
               <SystemAlerts
                 dateRange={dateRange}
                 preset={preset}
