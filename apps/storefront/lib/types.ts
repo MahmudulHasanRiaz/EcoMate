@@ -170,6 +170,8 @@ export interface User {
   updatedAt: string;
   /** True when an Employee record exists for this user (My HR access). */
   isEmployee?: boolean;
+  /** Profile photo URL when the customer has one (OAuth/upload). */
+  image?: string | null;
 }
 
 export interface Combo {

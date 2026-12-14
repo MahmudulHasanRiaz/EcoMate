@@ -1,6 +1,6 @@
 "use client";
 
-import { User, Package, MapPin, Heart, Settings, LogOut, Briefcase, UserPlus } from 'lucide-react';
+import { User, UserRound, Package, MapPin, Heart, Settings, LogOut, Briefcase, UserPlus } from 'lucide-react';
 import { useStorefrontConfig } from '@/context/StorefrontConfigContext';
 import { hasPlanFeature } from '@/lib/api/storefront-config';
 import { useRouter } from 'next/navigation';
@@ -41,16 +41,23 @@ export function Sidebar({
   const { user, logout } = useAuth();
   const { config } = useStorefrontConfig();
   const router = useRouter();
-  const initials = user
-    ? `${user.firstName?.[0] || ''}${user.lastName?.[0] || ''}`.toUpperCase() || '?'
-    : '?';
 
   return (
     <div className="bg-white rounded-2xl shadow-sm border border-gray-100 p-6 md:p-8">
       <div className="flex items-center gap-4 mb-8">
-        <div className="w-16 h-16 bg-brand-blue/10 text-brand-blue rounded-full flex items-center justify-center font-bold text-2xl">
-          {initials}
-        </div>
+        {user?.image ? (
+          // Real profile photo, circular with a soft brand ring.
+          // eslint-disable-next-line @next/next/no-img-element
+          <img
+            src={user.image}
+            alt=""
+            className="h-16 w-16 shrink-0 rounded-full object-cover ring-2 ring-brand-blue/20"
+          />
+        ) : (
+          <div className="flex h-16 w-16 shrink-0 items-center justify-center rounded-full bg-gradient-to-br from-brand-blue/15 to-brand-blue/5 text-brand-blue ring-1 ring-brand-blue/15">
+            <UserRound size={30} strokeWidth={1.75} />
+          </div>
+        )}
         <div>
           <h3 className="font-bold text-gray-800 text-lg">
             {user?.firstName} {user?.lastName}
