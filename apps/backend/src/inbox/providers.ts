@@ -746,10 +746,12 @@ export async function whatsappResolveNumbers(
   steps.push(
     `session waba=${sess.wabaId ?? 'none'} phone=${sess.phoneNumberId ?? 'none'} business=${sess.businessId ?? 'none'}; granular candidates=${candidates.size}`,
   );
-  // Granular/session candidates first: a granted WABA id must win
-  // over any business-derived id when the same phone is listed
-  // under both, so metadata.wabaId stays the granted WABA.
-  for (const id of candidates) addWaba(id);
+  // Granular target_ids on the Embedded Signup BISU token carry the
+  // BUSINESS portfolio id, not the WABA id (verified live
+  // 2026-12-14: whatsapp_* targets = business id; treating it as a
+  // WABA made /{id}/phone_numbers fail and owned/client edges are
+  // hidden without business_management). Only the session waba_id
+  // is a WABA; candidates are businesses to resolve below.
   // Candidates may be WABA ids or business ids; resolve businesses.
   const businessIds = new Set<string>(candidates);
   if (debug.userId) {
