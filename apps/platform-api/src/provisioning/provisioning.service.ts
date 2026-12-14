@@ -249,12 +249,13 @@ export class ProvisioningService implements OnModuleInit, OnModuleDestroy {
       // Final status follows the signup intent: trial package ->
       // TRIAL; direct purchase -> ACTIVE only when the purchase
       // invoice already settled (100% coupon / zero total), else
-      // PAST_DUE pending payment. PAST_DUE with no grace window is
-      // read-only in the tenant runtime (login + billing stay open,
-      // writes gated) until the manual proof is approved — never a
-      // fake trial. graceEndsAt stays null so the grace-suspend job
-      // does not auto-suspend a brand-new buyer who has not paid yet;
-      // they can pay whenever they return.
+      // PAYMENT_PENDING (Boss policy 2026-12-14): account/address
+      // reserved, login + basic setup + billing open, storefront NOT
+      // public and no full features until manual/cash payment is
+      // approved; approval activates instantly (registry refresh +
+      // workspace already seeded/probed warm here). Never a fake
+      // trial, and distinct from renewal PAST_DUE/grace so billing
+      // jobs never auto-suspend a brand-new unpaid buyer.
       const finalStatus = await this.finalTenantStatus(signup, job.tenantId);
       await this.prisma.tenant.update({
         where: { id: job.tenantId },
@@ -572,7 +573,7 @@ export class ProvisioningService implements OnModuleInit, OnModuleDestroy {
     signup: { intent?: string | null },
     tenantId: string,
   ): Promise<{
-    status: 'TRIAL' | 'ACTIVE' | 'PAST_DUE';
+    status: 'TRIAL' | 'ACTIVE' | 'PAYMENT_PENDING';
     graceEndsAt?: null;
     currentPeriodStart?: Date;
     currentPeriodEnd?: Date;
@@ -593,7 +594,7 @@ export class ProvisioningService implements OnModuleInit, OnModuleDestroy {
           currentPeriodStart: subscription.currentPeriodStart,
           currentPeriodEnd: subscription.currentPeriodEnd,
         }
-      : { status: 'PAST_DUE', graceEndsAt: null };
+      : { status: 'PAYMENT_PENDING', graceEndsAt: null };
   }
 
   /**
@@ -604,7 +605,7 @@ export class ProvisioningService implements OnModuleInit, OnModuleDestroy {
    *   limits and duration exactly as configured; console-listed trial
    *   add-ons only.
    * - purchase: the chosen paid plan's latest version, chosen modules
-   *   attached confirmed with quantity, subscription PAST_DUE pending
+   *   attached confirmed with quantity, subscription PAYMENT_PENDING pending
    *   payment, and the purchase invoice (advance discount + coupon;
    *   zero-total settles PAID and activates immediately).
    */
@@ -650,7 +651,7 @@ export class ProvisioningService implements OnModuleInit, OnModuleDestroy {
         currentPeriodEnd: now,
         subscription: {
           planVersionId: planVersion.id,
-          status: 'PAST_DUE',
+          status: 'PAYMENT_PENDING',
           currentPeriodStart: now,
           currentPeriodEnd: now,
           trialEndsAt: null,
@@ -808,7 +809,7 @@ export class ProvisioningService implements OnModuleInit, OnModuleDestroy {
    * to zero (100% coupon) — the same paid-invoice effects a manual
    * proof approval runs, so the plan activates with no proof. An
    * OPEN invoice is paid later through the existing manual-proof
-   * flow, whose approveProof activates the PAST_DUE subscription.
+   * flow, whose approveProof activates the PAYMENT_PENDING subscription.
    */
   private async ensurePurchaseInvoice(
     signup: any,

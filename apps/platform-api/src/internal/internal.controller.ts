@@ -349,7 +349,17 @@ export class InternalController {
         // because Website Live Chat depends on it; each inbox_*
         // channel micro-feature must be listed or that channel's
         // connect gate denies it (2026-12-13 production bug).
-        const features = tenant.isSystem
+        // Payment-pending (Boss 2026-12-14): unpaid manual/cash buyer
+        // gets NO plan/add-on features and no public storefront
+        // (storefrontEnabled resolves false from this empty list)
+        // until approval; login/basic setup/billing are guard-level
+        // allowances in the tenant backend, not features.
+        const paymentPending =
+          tenant.status === 'PAYMENT_PENDING' ||
+          tenant.subscription?.status === 'PAYMENT_PENDING';
+        const features = paymentPending
+          ? []
+          : tenant.isSystem
           ? [
               ...new Set([
                 ...effectiveFeatures,

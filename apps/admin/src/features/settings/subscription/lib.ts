@@ -1,4 +1,9 @@
-export type AccessState = 'full' | 'grace' | 'read_only' | 'suspended'
+export type AccessState =
+  | 'full'
+  | 'grace'
+  | 'payment_pending'
+  | 'read_only'
+  | 'suspended'
 
 export const ACCESS_STATE_META: Record<
   AccessState,
@@ -6,6 +11,7 @@ export const ACCESS_STATE_META: Record<
 > = {
   full: { label: 'Active', variant: 'default' },
   grace: { label: 'Grace period', variant: 'secondary' },
+  payment_pending: { label: 'Payment pending', variant: 'secondary' },
   read_only: { label: 'Read only', variant: 'destructive' },
   suspended: { label: 'Suspended', variant: 'destructive' },
 }
