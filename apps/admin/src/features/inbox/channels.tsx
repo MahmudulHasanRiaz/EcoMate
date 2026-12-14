@@ -231,20 +231,6 @@ function ConnectionRow({
   const [confirming, setConfirming] = useState(false)
   const [linkEntityId, setLinkEntityId] = useState('')
 
-  // Preload the FB SDK so FB.login runs inside the click's user
-  // activation (async load after click gets popup-blocked, which
-  // previously fell back to the session-less redirect dialog).
-  useEffect(() => {
-    if (channel !== 'WHATSAPP') return
-    const w = window as unknown as { FB?: unknown }
-    if (w.FB || document.querySelector('script[src*="connect.facebook.net"]')) return
-    const script = document.createElement('script')
-    script.src = 'https://connect.facebook.net/en_US/sdk.js'
-    script.async = true
-    script.defer = true
-    document.head.appendChild(script)
-  }, [channel])
-
   const invalidate = () => {
     queryClient.invalidateQueries({ queryKey: ['inbox-channels'] })
     queryClient.invalidateQueries({ queryKey: ['inbox-channel-entities'] })
@@ -403,6 +389,20 @@ function ChannelCard({
   const featureIncluded =
     !entitlementsLoaded || hasFeature(INBOX_CHANNEL_FEATURES[channel])
   const isWebsite = channel === 'WEBSITE'
+  // Preload the FB SDK so FB.login runs inside the click's user
+  // activation (async load after click gets popup-blocked, which
+  // previously fell back to the session-less redirect dialog).
+  useEffect(() => {
+    if (channel !== 'WHATSAPP') return
+    const w = window as unknown as { FB?: unknown }
+    if (w.FB || document.querySelector('script[src*="connect.facebook.net"]')) return
+    const script = document.createElement('script')
+    script.src = 'https://connect.facebook.net/en_US/sdk.js'
+    script.async = true
+    script.defer = true
+    document.head.appendChild(script)
+  }, [channel])
+
   const connected = connections.filter((c) => c.connected)
   const accounts = connections.filter((c) => c.connectionId)
   const oauthConfigured = connections.some((c) => c.oauthConfigured === true)
