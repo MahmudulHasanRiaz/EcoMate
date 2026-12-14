@@ -265,6 +265,68 @@ async function portainerFetch(
   throw lastError;
 }
 
+
+// Rollout verification (2026-12-14, Boss): a redeploy PUT being
+// accepted does NOT mean the new image is serving — Swarm rolls the
+// task asynchronously and the OLD task keeps answering meanwhile
+// (proven live: central WhatsApp page served pre-fix code after a
+// green deploy). Poll Portainer's Docker proxy until every changed
+// service's spec image carries the new tag AND a running task runs
+// that image; fail the deploy on timeout so green means live.
+export function imageHasTag(image, tag) {
+  if (!image) return false;
+  const ref = String(image).split('@')[0];
+  return ref.endsWith(`:${tag}`);
+}
+
+export async function verifyRollout({
+  fetchImpl, baseUrl, apiKey, endpointId, stackName, changes,
+  log = () => {}, sleep = (ms) => new Promise((r) => setTimeout(r, ms)),
+  timeoutMs = 300000, intervalMs = 10000, now = Date.now,
+}) {
+  const deadline = now() + timeoutMs;
+  let lastState = 'no poll yet';
+  for (;;) {
+    const servicesRes = await portainerFetch(fetchImpl, baseUrl, apiKey,
+      `/api/endpoints/${endpointId}/docker/services`, {}, { log, sleep });
+    const services = await servicesRes.json();
+    const pending = [];
+    for (const change of changes) {
+      const svc = (services ?? []).find(
+        (x) => x?.Spec?.Name === `${stackName}_${change.service}`);
+      if (!svc) { pending.push(`${change.service}: service not found`); continue; }
+      const specImage = svc.Spec?.TaskTemplate?.ContainerSpec?.Image;
+      if (!imageHasTag(specImage, change.next)) {
+        pending.push(`${change.service}: spec image ${specImage ?? '?'} != :${change.next}`);
+        continue;
+      }
+      const tasksRes = await portainerFetch(fetchImpl, baseUrl, apiKey,
+        `/api/endpoints/${endpointId}/docker/tasks?filters=${encodeURIComponent(JSON.stringify({ service: [svc.ID], 'desired-state': ['running'] }))}`,
+        {}, { log, sleep });
+      const tasks = await tasksRes.json();
+      const runningNew = (tasks ?? []).some((t) =>
+        t?.Status?.State === 'running' &&
+        imageHasTag(t?.Spec?.ContainerSpec?.Image, change.next));
+      if (!runningNew) {
+        const states = (tasks ?? []).map((t) =>
+          `${t?.Status?.State ?? '?'}:${t?.Spec?.ContainerSpec?.Image ?? '?'}`).join(', ');
+        pending.push(`${change.service}: no running :${change.next} task (${states || 'no tasks'})`);
+      }
+    }
+    if (pending.length === 0) {
+      log(`rollout verified: ${changes.map((c) => `${c.service}=${c.next}`).join(' ')} running`);
+      return true;
+    }
+    lastState = pending.join('; ');
+    if (now() >= deadline) {
+      throw new Error(
+        `Deploy accepted but rollout not live within ${Math.round(timeoutMs / 1000)}s — old code may still be serving. ${lastState}`);
+    }
+    log(`waiting for rollout: ${lastState}`);
+    await sleep(intervalMs);
+  }
+}
+
 export async function deploy({
   baseUrl,
   apiKey,
@@ -276,6 +338,8 @@ export async function deploy({
   fetchImpl = fetch,
   log = console.log,
   sleep = (ms) => new Promise((r) => setTimeout(r, ms)),
+  rolloutTimeoutMs = Number(process.env.PORTAINER_ROLLOUT_TIMEOUT_MS ?? 300000),
+  rolloutIntervalMs = 10000,
 }) {
   await preflight(baseUrl, log);
   const stackResponse = await portainerFetch(
@@ -326,9 +390,12 @@ export async function deploy({
     { method: 'PUT', body: JSON.stringify(buildRedeployPayload(env)) },
     { log, sleep },
   );
-  log(
-    'redeploy accepted. Verify task timestamps + the changed surface in Portainer — accepted is not live.',
-  );
+  log('redeploy accepted; verifying rollout (accepted is not live)…');
+  await verifyRollout({
+    fetchImpl, baseUrl, apiKey, endpointId,
+    stackName: stack.Name, changes, log, sleep,
+    timeoutMs: rolloutTimeoutMs, intervalMs: rolloutIntervalMs,
+  });
   return { changes, seeded, dryRun: false };
 }
 
