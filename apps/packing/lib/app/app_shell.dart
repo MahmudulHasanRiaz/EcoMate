@@ -590,7 +590,12 @@ class _AppShellState extends State<AppShell> with WidgetsBindingObserver {
                         NavigationRailDestination(
                           icon: Icon(s.icon),
                           selectedIcon: Icon(s.icon),
-                          label: Text(context.strings.sectionTitle(s.id, s.title)),
+                          label: Text(
+                            context.strings.sectionTitle(s.id, s.title),
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            textAlign: TextAlign.center,
+                          ),
                         ),
                     ],
                   ),
