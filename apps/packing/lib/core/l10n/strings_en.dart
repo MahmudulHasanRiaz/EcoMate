@@ -243,6 +243,8 @@ class EnStrings extends AppStrings {
   @override
   String get queue => 'Queue';
   @override
+  String get assignedToMe => 'Assigned to me';
+  @override
   String itemsCount(int count) => '$count item${count == 1 ? '' : 's'}';
   @override
   String customerItemsLine(String customerName, int count) =>

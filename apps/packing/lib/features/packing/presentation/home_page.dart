@@ -300,7 +300,7 @@ class _StatsCard extends StatelessWidget {
               child: _Stat(label: context.strings.held, value: stats.held),
             ),
             Expanded(
-              child: _Stat(label: context.strings.queue, value: stats.pending),
+              child: _Stat(label: context.strings.assignedToMe, value: stats.pending),
             ),
           ],
         ),

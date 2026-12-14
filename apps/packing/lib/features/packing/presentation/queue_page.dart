@@ -772,7 +772,7 @@ class _StatsStrip extends StatelessWidget {
         children: [
           _Stat(label: context.strings.packed, value: stats.packed),
           _Stat(label: context.strings.held, value: stats.held),
-          _Stat(label: context.strings.queue, value: stats.pending),
+          _Stat(label: context.strings.assignedToMe, value: stats.pending),
         ],
       ),
     );

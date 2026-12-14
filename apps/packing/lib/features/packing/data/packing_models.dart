@@ -303,8 +303,12 @@ class QueueResult extends Equatable {
   List<Object?> get props => [orders, total, isStale, cachedAt];
 }
 
-/// Per-packer today stats. `packed`/`held` are Dhaka-day scoped;
-/// `pending` is the whole `Confirmed` backlog.
+/// Per-packer stats: `packed`/`held` are Dhaka-day scoped and
+/// `pending` counts `Confirmed` orders assigned to this packer
+/// (backend `getStats(userId)` filters `assignedToId`). The queue
+/// list total is tenant-wide (Confirmed + Packing Hold), so the
+/// two numbers legitimately differ — the stat is labelled
+/// "Assigned to me", never "Queue".
 class PackingStats extends Equatable {
   const PackingStats({
     required this.packed,

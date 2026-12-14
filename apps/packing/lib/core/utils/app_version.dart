@@ -37,11 +37,14 @@
 /// custom domains — empty reply, Boss device proof 2026-12-14);
 /// slug persisted with the active org; diagnostic line names the
 /// failure kind + no-response; TLS failures map to network.
+/// Build 14 = stats `pending` (Confirmed assigned to me) labelled
+/// "Assigned to me" / "আমাকে দেওয়া" instead of "Queue" — it is not
+/// the tenant-wide queue total (Boss screenshot 2026-12-14: ২ vs ৭).
 class AppVersion {
   const AppVersion._();
 
-  static const String version = '1.0.7';
-  static const int buildNumber = 13;
+  static const String version = '1.0.8';
+  static const int buildNumber = 14;
 
   /// `EcoMate v1.0.3 (Build 9)` — shown muted under the auth card.
   static const String label = 'EcoMate v$version (Build $buildNumber)';

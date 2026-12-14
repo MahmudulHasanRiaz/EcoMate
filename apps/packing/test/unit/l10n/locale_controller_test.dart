@@ -114,6 +114,21 @@ void main() {
       expect(warning.shouldWarn, isFalse);
     });
 
+    // Build 14: stats `pending` is Confirmed assigned to me, not the
+    // tenant-wide queue total — its label must never read "Queue".
+    test('assigned-to-me stat label differs from queue label', () {
+      expect(AppLanguage.en.strings.assignedToMe, 'Assigned to me');
+      expect(AppLanguage.bn.strings.assignedToMe, 'আমাকে দেওয়া');
+      expect(
+        AppLanguage.en.strings.assignedToMe,
+        isNot(AppLanguage.en.strings.queue),
+      );
+      expect(
+        AppLanguage.bn.strings.assignedToMe,
+        isNot(AppLanguage.bn.strings.queue),
+      );
+    });
+
     test('pending, exhausted and conflicts all warn', () {
       expect(
         CloseWarning.fromStatus(

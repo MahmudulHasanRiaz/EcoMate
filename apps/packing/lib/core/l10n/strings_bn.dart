@@ -248,6 +248,8 @@ class BnStrings extends AppStrings {
   @override
   String get queue => 'কিউ';
   @override
+  String get assignedToMe => 'আমাকে দেওয়া';
+  @override
   String itemsCount(int count) => '${numText(count)}টি আইটেম';
   @override
   String customerItemsLine(String customerName, int count) =>

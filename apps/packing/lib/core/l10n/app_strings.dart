@@ -171,6 +171,7 @@ abstract class AppStrings {
   String get packed;
   String get held;
   String get queue;
+  String get assignedToMe;
   String itemsCount(int count);
   String customerItemsLine(String customerName, int count);
 
