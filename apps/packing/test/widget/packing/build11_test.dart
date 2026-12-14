@@ -221,8 +221,10 @@ void main() {
           // ignore: avoid_print
           print('OVERFLOW_DIAG $stage: $e');
           if (e is FlutterError) {
-            // ignore: avoid_print
-            print(e.toStringDeep());
+            for (final d in e.diagnostics) {
+              // ignore: avoid_print
+              print('DIAG_NODE: ${d.toStringDeep()}');
+            }
           }
         }
         expect(e, isNull);
