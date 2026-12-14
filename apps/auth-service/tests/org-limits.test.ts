@@ -274,6 +274,31 @@ test('provision route auth + validation: bad secret 401, bad body 400, dup slug 
   });
   assert.equal(dup.status, 409);
   assert.equal(dup.json?.error, 'ORGANIZATION_ALREADY_EXISTS');
+  // Exact tenant retry (same organizationId + slug + owner) is idempotent.
+  const retry = await api(srv.baseUrl, '/internal/organizations/provision', {
+    method: 'POST',
+    body: { ...base, organizationId: ok.json?.id },
+    headers: { 'x-platform-service-token': INTERNAL_SECRET },
+  });
+  assert.equal(retry.status, 201, retry.text);
+  assert.equal(retry.json?.id, ok.json?.id);
+  // Same slug under a different organizationId is still a conflict.
+  const slugClash = await api(srv.baseUrl, '/internal/organizations/provision', {
+    method: 'POST',
+    body: { ...base, organizationId: `org_${Date.now()}_other` },
+    headers: { 'x-platform-service-token': INTERNAL_SECRET },
+  });
+  assert.equal(slugClash.status, 409);
+  assert.equal(slugClash.json?.error, 'ORGANIZATION_ALREADY_EXISTS');
+  // Another user cannot claim the existing org via its id + slug.
+  const { userId: otherId } = await signUpAndIn(srv.baseUrl, 'q9valother');
+  const steal = await api(srv.baseUrl, '/internal/organizations/provision', {
+    method: 'POST',
+    body: { ...base, userId: otherId, organizationId: ok.json?.id },
+    headers: { 'x-platform-service-token': INTERNAL_SECRET },
+  });
+  assert.equal(steal.status, 409);
+  assert.equal(steal.json?.error, 'ORGANIZATION_ALREADY_EXISTS');
 });
 
 // --- Q9-3: server-side createOrganization -----------------------------------
