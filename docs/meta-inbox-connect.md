@@ -115,3 +115,32 @@ This pattern is the template for any future provider whose SDK
 requires an exact-origin allowlist: central platform page + signed
 state + postMessage back, so tenant/custom domains never need
 provider-side registration.
+
+### Embedded Signup version + session events (2026-12-14 debug)
+
+- Launch is Embedded Signup **v4**: `FB.login` with
+  `extras: { setup: {} }` and **no** `sessionInfoVersion` (that key
+  is the retired v2/v3 marker; Meta deprecated v2/v3 on 2026-10-15
+  and serves such requests as v4, but the v4 launch sample omits it).
+  The `config_id` must be a Facebook Login for Business configuration
+  with the **WhatsApp Embedded Signup** variation and products
+  selected (selecting products is what sets a configuration to v4);
+  if connect still cancels, verify that configuration in the App
+  Dashboard / Embedded Signup Builder before changing code again.
+- Two return channels race: exchangeable `code` via the `FB.login`
+  callback, session ids via `WA_EMBEDDED_SIGNUP` postMessage
+  (`FINISH` / `FINISH_WHATSAPP_BUSINESS_APP_ONBOARDING` with
+  `waba_id` or v5 `messaging_account_ids`, `phone_number_id`,
+  `business_id`; `CANCEL` with `current_step`; `ERROR` with
+  `error_code`). Closing/skipping the final screen (e.g. "Skip and
+  finish setup" instead of adding a payment method) can emit
+  `CANCEL` and issues **no code** — the code is only issued on the
+  Finish action. The central page therefore never fails instantly on
+  `CANCEL`/no-code: it waits a grace window for the other channel,
+  then explains the Finish-button retry.
+- The central page shows a small diagnostics log (launch config id,
+  every session event + origin host + step, FB.login callback status
+  / hasCode, POST result). Read it before guessing: no session event
+  at all points at config/origin; `CANCEL` at a final step with
+  `hasCode=false` points at Skip/close instead of Finish; `FINISH`
+  with ids but no code is the same Finish issue.
