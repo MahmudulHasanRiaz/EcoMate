@@ -24,7 +24,7 @@ vi.mock('../use-date-filter', () => ({
 import { DateFilter } from './DateFilter'
 
 describe('DateFilter', () => {
-  it('keeps all eight period options reachable in a mobile 4-column grid', async () => {
+  it('keeps all eight period options reachable, active one carrying its date inside the box', async () => {
     const view = await render(<DateFilter />)
 
     for (const label of [
@@ -42,10 +42,11 @@ describe('DateFilter', () => {
         .toBeInTheDocument()
     }
 
-    const grid = view.container.querySelector('.grid-cols-4')
-    expect(grid).not.toBeNull()
-    expect(grid?.className).not.toContain('shrink-0')
-    expect(view.container.textContent).toContain('2026-12-06')
+    // Date lives inside the active button ("Today · 6 Dec"), not as
+    // loose text outside the filter box.
+    const today = view.getByRole('button', { name: /Today/ })
+    await expect.element(today).toHaveTextContent('6 Dec')
+    expect(view.container.textContent).not.toContain('2026-12-06')
   })
 
   it('custom range marks the whole range: distinct solid endpoints plus shaded middle days', async () => {

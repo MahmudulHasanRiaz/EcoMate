@@ -8,6 +8,7 @@ import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover
 import { Calendar as CalendarComponent } from '@/components/ui/calendar'
 import { useIsMobile } from '@/hooks/use-mobile'
 import { useDateFilter } from '../use-date-filter'
+import { DATE_PRESETS } from '../constants'
 import type { DatePresetKey } from '../types'
 
 interface PresetOption {
@@ -25,6 +26,23 @@ const DISPLAY_PRESETS: PresetOption[] = [
   { key: 'all_time', label: 'All' },
 ]
 
+const MONTHS = ['Jan','Feb','Mar','Apr','May','Jun','Jul','Aug','Sep','Oct','Nov','Dec']
+
+// Compact human range from Dhaka ISO dates (YYYY-MM-DD):
+// same day "14 Dec", same month "8–14 Dec", same year "15 Nov – 14 Dec",
+// across years "1 Jan ’20 – 14 Dec ’26". Year only when it adds clarity
+// (full year lives in the button tooltip).
+function humanRange(startIso: string, endIso: string, withYear = false): string {
+  const [sy, sm, sd] = startIso.split('-').map(Number)
+  const [ey, em, ed] = endIso.split('-').map(Number)
+  const y = (yr: number) => (withYear ? ` ${yr}` : '')
+  if (startIso === endIso) return `${sd} ${MONTHS[sm - 1]}${y(sy)}`
+  if (sy === ey && sm === em) return `${sd}–${ed} ${MONTHS[sm - 1]}${y(sy)}`
+  if (sy === ey) return `${sd} ${MONTHS[sm - 1]} – ${ed} ${MONTHS[em - 1]}${y(sy)}`
+  const short = (yr: number) => `’${String(yr).slice(2)}`
+  return `${sd} ${MONTHS[sm - 1]} ${short(sy)} – ${ed} ${MONTHS[em - 1]} ${short(ey)}`
+}
+
 export function DateFilter() {
   const { preset, dateRange, setPreset, setCustomRange, formatParam } = useDateFilter()
   const [customOpen, setCustomOpen] = useState(false)
@@ -40,8 +58,11 @@ export function DateFilter() {
   // at all — the range a dashboard number covers was invisible).
   const resolvedStart = formatParam(dateRange.start)
   const resolvedEnd = formatParam(dateRange.end)
-  const resolvedLabel =
-    resolvedStart === resolvedEnd ? resolvedStart : `${resolvedStart} – ${resolvedEnd}`
+  // The active button itself carries its dates ("Today · 14 Dec",
+  // "7D · 8–14 Dec") — clarity inside the box, no loose date text
+  // hanging outside it and no extra row of space.
+  const resolvedLabel = humanRange(resolvedStart, resolvedEnd)
+  const resolvedTitle = humanRange(resolvedStart, resolvedEnd, true)
 
   const handleOpenChange = (open: boolean) => {
     setCustomOpen(open)
@@ -88,21 +109,32 @@ export function DateFilter() {
         : 'Pick a start date, then an end date'
 
   return (
-    <div className="flex min-w-0 flex-1 flex-col gap-1 py-1 sm:flex-row sm:flex-wrap sm:items-center sm:gap-1.5">
-      <div className="grid min-h-9 w-full min-w-0 grid-cols-4 items-center gap-1 rounded-xl bg-muted p-1 text-muted-foreground border border-border/50 sm:inline-flex sm:w-auto sm:flex-wrap">
+    <div className="flex min-w-0 flex-1 flex-wrap items-center py-1">
+      <div className="inline-flex min-h-9 max-w-full flex-wrap items-center gap-1 rounded-xl bg-muted p-1 text-muted-foreground border border-border/50">
         {DISPLAY_PRESETS.map(p => {
           const isActive = preset === p.key
+          const range = DATE_PRESETS.find(d => d.key === p.key)?.getRange()
+          const title = range
+            ? `${p.label} · ${humanRange(formatParam(range.start), formatParam(range.end), true)}`
+            : p.label
           return (
             <button
               key={p.key}
+              title={title}
+              aria-pressed={isActive}
               onClick={() => setPreset(p.key)}
-              className={`min-w-0 truncate rounded-lg px-1 py-1.5 min-h-8 text-[11px] font-bold transition-all duration-200 sm:px-3 sm:text-xs ${
+              className={`inline-flex min-w-0 items-baseline gap-1 whitespace-nowrap rounded-lg px-2 py-1.5 min-h-8 text-[11px] font-bold transition-all duration-200 sm:px-3 sm:text-xs ${
                 isActive
                   ? 'bg-background text-foreground shadow-sm'
                   : 'hover:bg-background/40 hover:text-foreground/90'
               }`}
             >
               {p.label}
+              {isActive && (
+                <span className="text-[10px] font-semibold tabular-nums text-muted-foreground sm:text-[11px]">
+                  · {resolvedLabel}
+                </span>
+              )}
             </button>
           )
         })}
@@ -110,15 +142,22 @@ export function DateFilter() {
         <Popover open={customOpen} onOpenChange={handleOpenChange}>
           <PopoverTrigger asChild>
             <button
-              title={preset === 'custom' ? resolvedLabel : 'Custom range'}
-              className={`inline-flex min-w-0 items-center justify-center gap-1 rounded-lg px-1 py-1.5 min-h-8 text-[11px] font-bold transition-all duration-200 sm:gap-1.5 sm:px-3 sm:text-xs ${
+              title={preset === 'custom' ? `Custom · ${resolvedTitle}` : 'Custom range'}
+              className={`inline-flex min-w-0 items-center justify-center gap-1 rounded-lg px-2 py-1.5 min-h-8 text-[11px] font-bold transition-all duration-200 sm:gap-1.5 sm:px-3 sm:text-xs ${
                 preset === 'custom'
                   ? 'bg-background text-foreground shadow-sm'
                   : 'hover:bg-background/40 hover:text-foreground/90'
               }`}
             >
               <Calendar className="h-3.5 w-3.5 shrink-0" />
-              <span className="truncate">Custom</span>
+              <span className="whitespace-nowrap">
+                Custom
+                {preset === 'custom' && (
+                  <span className="text-[10px] font-semibold tabular-nums text-muted-foreground sm:text-[11px]">
+                    {' '}· {resolvedLabel}
+                  </span>
+                )}
+              </span>
               <ChevronDown className="h-3 w-3 shrink-0 opacity-50" />
             </button>
           </PopoverTrigger>
@@ -166,12 +205,6 @@ export function DateFilter() {
           </PopoverContent>
         </Popover>
       </div>
-      <span
-        title={resolvedLabel}
-        className="max-w-full truncate text-[11px] font-medium text-muted-foreground"
-      >
-        {resolvedLabel}
-      </span>
     </div>
   )
 }
