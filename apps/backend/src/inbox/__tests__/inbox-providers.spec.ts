@@ -650,3 +650,27 @@ describe('extra parity coverage', () => {
     expect(no).toBe(false);
   });
 });
+
+describe('whatsappResolveNumbers session discovery', () => {
+  it('discovers the number from Embedded Signup session info when granular target_ids are empty', async () => {
+    const { whatsappResolveNumbers } = await import('../providers');
+    global.fetch = jest.fn(async (url: any) => {
+      const u = String(url);
+      const body = u.includes('debug_token')
+        ? { data: { type: 'SYSTEM_USER', user_id: 'su-1', scopes: ['whatsapp_business_messaging'], granular_scopes: [{ scope: 'whatsapp_business_messaging', target_ids: [] }] } }
+        : u.includes('/waba-1/phone_numbers')
+          ? { data: [{ id: 'phone-1', display_phone_number: '+8801742059053', verified_name: 'Panjabi Club', status: 'CONNECTED' }] }
+          : { data: [] };
+      return { ok: true, status: 200, json: async () => body } as any;
+    }) as any;
+    const { accounts, diagnostics } = await whatsappResolveNumbers(
+      apps,
+      'bisu-token',
+      { wabaId: 'waba-1', phoneNumberId: 'phone-1', businessId: 'biz-1' },
+    );
+    expect(accounts).toHaveLength(1);
+    expect(accounts[0].externalAccountId).toBe('phone-1');
+    expect(accounts[0].metadata).toMatchObject({ wabaId: 'waba-1' });
+    expect(diagnostics.steps.join(' ')).toContain('session waba=waba-1');
+  });
+});

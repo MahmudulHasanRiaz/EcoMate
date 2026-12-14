@@ -22,10 +22,103 @@ import { InboxErrorState, InboxGate, InboxShell } from './shared'
 
 const CHANNEL_HINTS: Record<InboxChannel, string> = {
   MESSENGER: 'Each Facebook Page connects separately',
-  INSTAGRAM: 'Each Instagram account connects separately',
-  WHATSAPP: 'Each WhatsApp number connects separately',
+  INSTAGRAM:
+    'Pick “current Instagram accounts only” in Meta to see and choose accounts',
+  WHATSAPP:
+    'Only numbers in a Business Manager you can share are selectable; Meta test numbers are for testing only',
   TIKTOK: 'Each TikTok account connects separately',
   WEBSITE: 'Chat on your storefront',
+}
+
+/**
+ * WhatsApp Embedded Signup via the Facebook JS SDK. The redirect
+ * dialog cannot capture the WA_EMBEDDED_SIGNUP session info
+ * (waba_id / phone_number_id / business_id) and the BISU token's
+ * granular target_ids are often empty, so the backend discovered
+ * 0 numbers. Capture the postMessage + FB.login code here and hand
+ * both to the backend. Resolves false when the SDK cannot load so
+ * the caller can fall back to the redirect URL.
+ */
+async function launchWhatsAppEmbeddedSignup(
+  embedded: { appId: string; configId: string; state: string },
+  onCode: (body: {
+    code: string; state: string
+    wabaId?: string; phoneNumberId?: string; businessId?: string
+  }) => void,
+): Promise<boolean> {
+  const w = window as unknown as {
+    FB?: {
+      init: (o: Record<string, unknown>) => void
+      login: (
+        cb: (r: { authResponse?: { code?: string } }) => void,
+        o: Record<string, unknown>,
+      ) => void
+    }
+    fbAsyncInit?: () => void
+  }
+  const session: { wabaId?: string; phoneNumberId?: string; businessId?: string } = {}
+  const onMessage = (event: MessageEvent) => {
+    if (!String(event.origin).endsWith('facebook.com')) return
+    try {
+      const data =
+        typeof event.data === 'string' ? JSON.parse(event.data) : event.data
+      if (data?.type === 'WA_EMBEDDED_SIGNUP') {
+        const d = data.data ?? {}
+        if (d.waba_id) session.wabaId = String(d.waba_id)
+        if (d.phone_number_id) session.phoneNumberId = String(d.phone_number_id)
+        if (d.business_id) session.businessId = String(d.business_id)
+      }
+    } catch {
+      /* non-JSON postMessage from Meta */
+    }
+  }
+  window.addEventListener('message', onMessage)
+  const cleanup = () => window.removeEventListener('message', onMessage)
+  try {
+    if (!w.FB) {
+      const loaded = await new Promise<boolean>((resolve) => {
+        const timer = window.setTimeout(() => resolve(false), 8000)
+        w.fbAsyncInit = () => {
+          window.clearTimeout(timer)
+          resolve(true)
+        }
+        const script = document.createElement('script')
+        script.src = 'https://connect.facebook.net/en_US/sdk.js'
+        script.async = true
+        script.defer = true
+        script.onerror = () => {
+          window.clearTimeout(timer)
+          resolve(false)
+        }
+        document.head.appendChild(script)
+      })
+      if (!loaded || !w.FB) {
+        cleanup()
+        return false
+      }
+    }
+    w.FB.init({ appId: embedded.appId, autoLogAppEvents: true, xfbml: false, version: 'v21.0' })
+    w.FB.login(
+      (response) => {
+        const code = response?.authResponse?.code
+        // Session info can land just after the login callback.
+        window.setTimeout(() => {
+          cleanup()
+          if (code) onCode({ code, state: embedded.state, ...session })
+        }, 600)
+      },
+      {
+        config_id: embedded.configId,
+        response_type: 'code',
+        override_default_response_type: true,
+        extras: { sessionInfoVersion: '3' },
+      },
+    )
+    return true
+  } catch {
+    cleanup()
+    return false
+  }
 }
 
 function statusLabel(state: ChannelState): string {
@@ -174,6 +267,9 @@ function ConnectionRow({
             {state.salesChannelEntity
               ? `Sales Channels entity: ${state.salesChannelEntity.name}`
               : 'Not linked to a Sales Channels entity'}
+            {state.externalAccountId
+              ? ` · ID ${state.externalAccountId}`
+              : ''}
             {connectedDate ? ` · Connected ${connectedDate}` : ''}
           </p>
         </div>
@@ -329,12 +425,42 @@ function ChannelCard({
     onError: () => toast.error('Could not create the entity.'),
   })
 
+  const embeddedMutation = useMutation({
+    mutationFn: (body: {
+      code: string; state: string
+      wabaId?: string; phoneNumberId?: string; businessId?: string
+    }) => inboxApi.whatsappEmbeddedSignup(body),
+    onSuccess: () => {
+      toast.success('WhatsApp connected.')
+      invalidate()
+    },
+    onError: () =>
+      toast.error(
+        'WhatsApp signup finished but no number could be connected. Check the number is registered in your Business Manager and try again.',
+      ),
+  })
+
   const connectMutation = useMutation({
     mutationFn: () =>
       inboxApi.connectIntent(channel, selectedEntityId || undefined),
-    onSuccess: (result) => {
+    onSuccess: async (result) => {
       setIntent(result)
       const url = result.connectUrl ?? result.url
+      if (
+        channel === 'WHATSAPP' &&
+        result.oauthConfigured !== false &&
+        result.embeddedSignup
+      ) {
+        const launched = await launchWhatsAppEmbeddedSignup(
+          result.embeddedSignup,
+          (body) => embeddedMutation.mutate(body),
+        )
+        if (launched) {
+          invalidate()
+          return
+        }
+        // SDK blocked/unavailable: fall back to the redirect dialog.
+      }
       if (result.oauthConfigured !== false && url) {
         window.open(url, '_blank', 'noopener,noreferrer')
       } else if (!result.message) {
@@ -437,7 +563,7 @@ function ChannelCard({
       {!isWebsite && featureIncluded && (
         <div className='flex flex-col gap-1.5 border-t pt-2'>
           <p className='text-[11px] font-medium'>
-            Link the next account to a Sales Channels entity
+            Sales Channels entity (optional — auto-created on connect)
           </p>
           <div className='flex flex-wrap items-center gap-1.5'>
             <EntityPicker

@@ -19,6 +19,7 @@ import {
   CollectCustomerInfoDto,
   BulkConversationsDto,
   ConnectIntentDto,
+  WhatsAppEmbeddedSignupDto,
   CreateInboxEntityDto,
   LinkConnectionEntityDto,
   CreateAutoReplyRuleDto,
@@ -142,6 +143,12 @@ export class InboxController {
     @Body() dto: ConnectIntentDto,
   ) {
     return this.svc.connectIntent(channel, dto?.salesChannelEntityId);
+  }
+
+  @Permissions('manage_channels_inbox')
+  @Post('channels/whatsapp/embedded-signup')
+  whatsappEmbeddedSignup(@Body() dto: WhatsAppEmbeddedSignupDto) {
+    return this.svc.whatsappEmbeddedSignup(dto);
   }
 
   // ── Staff ───────────────────────────────────────────────────────────

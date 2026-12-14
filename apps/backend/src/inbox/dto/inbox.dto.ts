@@ -301,6 +301,14 @@ export const INBOX_CHANNEL_ENTITY_PLATFORM: Record<string, string | null> = {
   WEBSITE: null,
 };
 
+export class WhatsAppEmbeddedSignupDto {
+  @IsString() @MaxLength(2000) code: string;
+  @IsString() @MaxLength(2000) state: string;
+  @IsOptional() @IsString() @MaxLength(64) wabaId?: string;
+  @IsOptional() @IsString() @MaxLength(64) phoneNumberId?: string;
+  @IsOptional() @IsString() @MaxLength(64) businessId?: string;
+}
+
 export class ConnectIntentDto {
   /** Existing Sales Channels messaging entity to link the account to. */
   @IsOptional() @IsString() @MaxLength(100) salesChannelEntityId?: string;

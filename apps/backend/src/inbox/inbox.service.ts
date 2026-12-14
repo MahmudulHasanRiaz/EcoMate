@@ -339,6 +339,16 @@ export class InboxService {
     return this.channelState('WEBSITE', connection);
   }
 
+  async whatsappEmbeddedSignup(body: {
+    code: string; state: string;
+    wabaId?: string; phoneNumberId?: string; businessId?: string;
+  }) {
+    if (!this.channels) {
+      throw new BadRequestException('WhatsApp channel service unavailable');
+    }
+    return this.channels.handleWhatsAppEmbeddedSignup(body);
+  }
+
   async connectIntent(channelParam: string, salesChannelEntityId?: string) {
     if (this.channels) {
       return this.channels.connectIntent(channelParam, salesChannelEntityId);
