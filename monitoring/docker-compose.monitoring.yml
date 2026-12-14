@@ -1,0 +1,227 @@
+# EcoMate Phase 0 monitoring stack — SEPARATE Swarm stack, never merged
+# into docker-compose.yml (Swarm ignores compose profiles, so a profiled
+# Prometheus there would deploy unconditionally on staging AND prod).
+#
+# Deploy as its own Portainer stack named `ecomate-monitoring` from this
+# file (git stack, compose path monitoring/docker-compose.monitoring.yml).
+# It joins the existing prod + staging overlay networks as external and
+# scrapes stack-prefixed service DNS names, so ONE monitoring stack sees
+# both environments with an `env` label on every series.
+#
+# Safety on the shared VPS: every service has hard CPU/memory limits
+# (total caps ~2.25 CPU / ~2.6 GB, reservations far lower), Prometheus
+# retention is capped by time AND size, and NO port is published
+# publicly — Grafana binds 127.0.0.1 only (SSH tunnel / Tailscale in).
+# Monitoring must never be able to starve production.
+#
+# Required stack env (Portainer, never commit values):
+#   GRAFANA_ADMIN_PASSWORD   strong, unique
+#   PG_EXPORTER_PROD_DSN     postgresql://exporter:***@ecomate-prod_postgres:5432/ecomate?sslmode=disable
+#   PG_EXPORTER_STAGING_DSN  postgresql://exporter:***@ecomate-staging_postgres:5432/ecomate?sslmode=disable
+#   REDIS_EXPORTER_PROD_ADDR     redis://ecomate-prod_redis:6379
+#   REDIS_EXPORTER_STAGING_ADDR  redis://ecomate-staging_redis:6379
+# Use a dedicated read-only `exporter` Postgres role (see
+# docs/monitoring-phase0.md), never the app/superuser credentials.
+# Verify the external network names in Portainer before first deploy;
+# override with PROD_NETWORK / STAGING_NETWORK if the stacks differ.
+#
+# Image pins (learned 2026-12-14, bump deliberately, never :latest):
+# Prometheus 3.15.x, Grafana 13.2.x, Alertmanager 0.34.x,
+# node-exporter 1.12.x, cAdvisor 0.60.x. Postgres/Redis exporter pins
+# are the current stable lines; confirm tag existence on first pull.
+
+networks:
+  prod-net:
+    external: true
+    name: ${PROD_NETWORK:-ecomate-prod_ecomate-network}
+  staging-net:
+    external: true
+    name: ${STAGING_NETWORK:-ecomate-staging_ecomate-network}
+  monitoring-net:
+    driver: overlay
+
+volumes:
+  prometheus-data:
+  grafana-data:
+  alertmanager-data:
+
+configs:
+  prometheus-config:
+    file: ./prometheus.yml
+  alert-rules:
+    file: ./alert-rules.yml
+  alertmanager-config:
+    file: ./alertmanager.yml
+  grafana-datasource:
+    file: ./grafana/provisioning/datasources/prometheus.yml
+  grafana-dashboard-provider:
+    file: ./grafana/provisioning/dashboards/dashboards.yml
+  grafana-dashboard-overview:
+    file: ./grafana/dashboards/ecomate-overview.json
+
+services:
+  prometheus:
+    image: prom/prometheus:v3.15.0
+    command:
+      - --config.file=/etc/prometheus/prometheus.yml
+      - --storage.tsdb.path=/prometheus
+      - --storage.tsdb.retention.time=15d
+      - --storage.tsdb.retention.size=5GB
+      - --web.enable-lifecycle
+    configs:
+      - source: prometheus-config
+        target: /etc/prometheus/prometheus.yml
+      - source: alert-rules
+        target: /etc/prometheus/alert-rules.yml
+    volumes:
+      - prometheus-data:/prometheus
+    networks:
+      - monitoring-net
+      - prod-net
+      - staging-net
+    deploy:
+      replicas: 1
+      placement:
+        constraints: [node.role == manager]
+      resources:
+        limits: { cpus: '0.75', memory: 1024M }
+        reservations: { memory: 256M }
+
+  alertmanager:
+    image: prom/alertmanager:v0.34.1
+    command:
+      - --config.file=/etc/alertmanager/alertmanager.yml
+      - --storage.path=/alertmanager
+    configs:
+      - source: alertmanager-config
+        target: /etc/alertmanager/alertmanager.yml
+    volumes:
+      - alertmanager-data:/alertmanager
+    networks:
+      - monitoring-net
+    deploy:
+      replicas: 1
+      placement:
+        constraints: [node.role == manager]
+      resources:
+        limits: { cpus: '0.25', memory: 256M }
+        reservations: { memory: 64M }
+
+  grafana:
+    image: grafana/grafana:13.2.3
+    environment:
+      GF_SECURITY_ADMIN_USER: ${GRAFANA_ADMIN_USER:-admin}
+      GF_SECURITY_ADMIN_PASSWORD: ${GRAFANA_ADMIN_PASSWORD:?set GRAFANA_ADMIN_PASSWORD in the monitoring stack env}
+      GF_USERS_ALLOW_SIGN_UP: 'false'
+      GF_ANALYTICS_REPORTING_ENABLED: 'false'
+    configs:
+      - source: grafana-datasource
+        target: /etc/grafana/provisioning/datasources/prometheus.yml
+      - source: grafana-dashboard-provider
+        target: /etc/grafana/provisioning/dashboards/dashboards.yml
+      - source: grafana-dashboard-overview
+        target: /var/lib/grafana/dashboards/ecomate-overview.json
+    volumes:
+      - grafana-data:/var/lib/grafana
+    ports:
+      # Loopback only — reach via SSH tunnel or Tailscale, never public.
+      - target: 3000
+        published: 3000
+        host_ip: 127.0.0.1
+        mode: host
+    networks:
+      - monitoring-net
+    deploy:
+      replicas: 1
+      placement:
+        constraints: [node.role == manager]
+      resources:
+        limits: { cpus: '0.5', memory: 512M }
+        reservations: { memory: 128M }
+
+  node-exporter:
+    image: prom/node-exporter:v1.12.1
+    command:
+      - --path.rootfs=/host
+      - --collector.filesystem.mount-points-exclude=^/(sys|proc|dev|host|etc)($$|/)
+    volumes:
+      - /:/host:ro,rslave
+    networks:
+      - monitoring-net
+    deploy:
+      mode: global
+      resources:
+        limits: { cpus: '0.25', memory: 128M }
+        reservations: { memory: 32M }
+
+  cadvisor:
+    image: ghcr.io/google/cadvisor:v0.60.6
+    command:
+      - --docker_only=true
+      - --store_container_labels=false
+      - --whitelisted_container_labels=com.docker.swarm.service.name,com.docker.stack.namespace
+    volumes:
+      - /:/rootfs:ro
+      - /var/run:/var/run:ro
+      - /sys:/sys:ro
+      - /var/lib/docker/:/var/lib/docker:ro
+      - /dev/disk/:/dev/disk:ro
+    networks:
+      - monitoring-net
+    deploy:
+      mode: global
+      resources:
+        limits: { cpus: '0.5', memory: 512M }
+        reservations: { memory: 128M }
+
+  postgres-exporter-prod:
+    image: quay.io/prometheuscommunity/postgres-exporter:v0.17.1
+    environment:
+      DATA_SOURCE_NAME: ${PG_EXPORTER_PROD_DSN:?set PG_EXPORTER_PROD_DSN in the monitoring stack env}
+    networks:
+      - monitoring-net
+      - prod-net
+    deploy:
+      replicas: 1
+      resources:
+        limits: { cpus: '0.25', memory: 128M }
+        reservations: { memory: 32M }
+
+  postgres-exporter-staging:
+    image: quay.io/prometheuscommunity/postgres-exporter:v0.17.1
+    environment:
+      DATA_SOURCE_NAME: ${PG_EXPORTER_STAGING_DSN:?set PG_EXPORTER_STAGING_DSN in the monitoring stack env}
+    networks:
+      - monitoring-net
+      - staging-net
+    deploy:
+      replicas: 1
+      resources:
+        limits: { cpus: '0.25', memory: 128M }
+        reservations: { memory: 32M }
+
+  redis-exporter-prod:
+    image: oliver006/redis_exporter:v1.67.0
+    environment:
+      REDIS_ADDR: ${REDIS_EXPORTER_PROD_ADDR:-redis://ecomate-prod_redis:6379}
+    networks:
+      - monitoring-net
+      - prod-net
+    deploy:
+      replicas: 1
+      resources:
+        limits: { cpus: '0.25', memory: 128M }
+        reservations: { memory: 32M }
+
+  redis-exporter-staging:
+    image: oliver006/redis_exporter:v1.67.0
+    environment:
+      REDIS_ADDR: ${REDIS_EXPORTER_STAGING_ADDR:-redis://ecomate-staging_redis:6379}
+    networks:
+      - monitoring-net
+      - staging-net
+    deploy:
+      replicas: 1
+      resources:
+        limits: { cpus: '0.25', memory: 128M }
+        reservations: { memory: 32M }

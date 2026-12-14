@@ -1,19 +1,27 @@
-# EcoMate Prometheus alert rules (batch2).
+# EcoMate Prometheus alert rules (Phase 0 monitoring).
 #
 # Metric names are the real ones exported by backend + platform-api
 # GET /metrics (root, internal only — never proxied to tenants):
-#   http_requests_total, http_request_duration_seconds,
-#   bullmq_queue_jobs, billing_job_last_success,
+#   http_requests_total{method,route,status_code},
+#   http_request_duration_seconds{method,route,status_code},
+#   bullmq_queue_jobs{queue,state}, tenant_prisma_clients{state},
+#   billing_job_last_success{job} (0/1 gauge, NOT a timestamp),
+#   billing_job_last_run_timestamp_seconds{job},
 #   tls_cert_expiry_days, tls_probe_success, primary_domain_healthy,
-#   ops_alerts_total.
+#   ops_alerts_total. Plus node-exporter, cAdvisor, postgres-exporter
+#   and redis-exporter series from the monitoring stack.
 #
 # There is deliberately NO monitoring profile in docker-compose.yml:
 # the stack deploys via Docker Swarm (Compose v3 schema), which does
 # not honour compose profiles — a profiled Prometheus would deploy
-# unconditionally on every stack. Run Prometheus/Alertmanager as a
-# separate stack/host scraping tenant-api:4000/metrics and
-# saas-api:4100/metrics over the overlay network, with this file
-# as rule_files. See docs/dr-runbook.md (Monitoring).
+# unconditionally on every stack. Prometheus/Alertmanager/Grafana run
+# as the separate `ecomate-monitoring` stack
+# (monitoring/docker-compose.monitoring.yml) scraping both envs over
+# the overlay networks. See docs/monitoring-phase0.md.
+#
+# Thresholds double as load-test abort triggers (docs/load-testing.md):
+# host CPU >85%, Postgres connections >80%, disk free <15%.
+
 groups:
   - name: ecomate-availability
     rules:
@@ -23,19 +31,30 @@ groups:
         labels:
           severity: critical
         annotations:
-          summary: "{{ $labels.job }} is down"
+          summary: "{{ $labels.env }} {{ $labels.service }} is down"
           description: "Prometheus cannot scrape {{ $labels.instance }} for 2m."
 
       - alert: EcoMateHigh5xxRate
         expr: |
-          sum(rate(http_requests_total{status=~"5.."}[5m]))
-            / clamp_min(sum(rate(http_requests_total[5m])), 0.001) > 0.05
+          sum by (env, service) (rate(http_requests_total{status_code=~"5.."}[5m]))
+            / clamp_min(sum by (env, service) (rate(http_requests_total[5m])), 0.001) > 0.05
         for: 5m
         labels:
           severity: critical
         annotations:
-          summary: "5xx rate above 5% for 5m"
-          description: "Check backend/platform-api logs and /api/health."
+          summary: "{{ $labels.env }} {{ $labels.service }} 5xx rate above 5% for 5m"
+          description: "Check service logs and /api/health."
+
+      - alert: EcoMateHighLatencyP95
+        expr: |
+          histogram_quantile(0.95,
+            sum by (env, service, le) (rate(http_request_duration_seconds_bucket[5m]))) > 1
+        for: 10m
+        labels:
+          severity: warning
+        annotations:
+          summary: "{{ $labels.env }} {{ $labels.service }} p95 latency above 1s for 10m"
+          description: "Drill into the slowest routes in Grafana before it becomes errors."
 
       - alert: EcoMatePrimaryDomainUnhealthy
         expr: primary_domain_healthy == 0
@@ -54,6 +73,105 @@ groups:
         annotations:
           summary: "TLS certificate expires in {{ $value }} days"
           description: "Check Caddy ACME renewal for the primary domain."
+
+  - name: ecomate-host
+    rules:
+      - alert: EcoMateHostCpuHigh
+        expr: 100 - (avg(rate(node_cpu_seconds_total{mode="idle"}[5m])) * 100) > 85
+        for: 5m
+        labels:
+          severity: critical
+        annotations:
+          summary: "Host CPU above 85% for 5m"
+          description: "Load-test abort trigger. Find the hot container in cAdvisor panels."
+
+      - alert: EcoMateHostMemoryLow
+        expr: node_memory_MemAvailable_bytes / node_memory_MemTotal_bytes < 0.10
+        for: 5m
+        labels:
+          severity: critical
+        annotations:
+          summary: "Host available memory below 10%"
+          description: "OOM risk for production. Check per-container memory."
+
+      - alert: EcoMateHostSwapInUse
+        expr: node_memory_SwapTotal_bytes - node_memory_SwapFree_bytes > 0
+        for: 10m
+        labels:
+          severity: warning
+        annotations:
+          summary: "Host is swapping"
+          description: "Load-test abort trigger; something is memory-starved."
+
+      - alert: EcoMateDiskFreeLow
+        expr: |
+          node_filesystem_avail_bytes{fstype!~"tmpfs|overlay|squashfs"}
+            / node_filesystem_size_bytes{fstype!~"tmpfs|overlay|squashfs"} < 0.15
+        for: 10m
+        labels:
+          severity: critical
+        annotations:
+          summary: "Disk free below 15% on {{ $labels.mountpoint }}"
+          description: "Load-test abort trigger. Logs/images/backups growth check."
+
+      - alert: EcoMateContainerRestarting
+        expr: increase(container_restart_count_total[15m]) > 3
+        for: 5m
+        labels:
+          severity: warning
+        annotations:
+          summary: "Container {{ $labels.name }} restarted repeatedly"
+          description: "Crash loop or OOM kill; check Portainer task history + logs."
+
+  - name: ecomate-data
+    rules:
+      - alert: EcoMatePostgresConnectionsHigh
+        expr: |
+          sum by (env) (pg_stat_database_numbackends)
+            / max by (env) (pg_settings_max_connections) > 0.80
+        for: 5m
+        labels:
+          severity: critical
+        annotations:
+          summary: "{{ $labels.env }} Postgres connections above 80% of limit"
+          description: "Pool saturation — per-tenant Prisma clients are the usual cause (tenant_prisma_clients)."
+
+      - alert: EcoMatePostgresDown
+        expr: pg_up == 0
+        for: 2m
+        labels:
+          severity: critical
+        annotations:
+          summary: "{{ $labels.env }} Postgres exporter cannot reach the database"
+
+      - alert: EcoMateRedisDown
+        expr: redis_up == 0
+        for: 2m
+        labels:
+          severity: critical
+        annotations:
+          summary: "{{ $labels.env }} Redis exporter cannot reach Redis"
+          description: "BullMQ queues and locks depend on Redis; noeviction means writes fail loudly when full."
+
+      - alert: EcoMateRedisMemoryHigh
+        expr: redis_memory_used_bytes / clamp_min(redis_memory_max_bytes, 1) > 0.85
+        for: 10m
+        labels:
+          severity: warning
+        annotations:
+          summary: "{{ $labels.env }} Redis memory above 85% of maxmemory"
+          description: "Only fires when maxmemory is set; otherwise watch used bytes trend in Grafana."
+
+      - alert: EcoMateTenantClientsSaturated
+        expr: |
+          tenant_prisma_clients{state="cached"}
+            / clamp_min(tenant_prisma_clients{state="max"}, 1) > 0.85
+        for: 10m
+        labels:
+          severity: warning
+        annotations:
+          summary: "{{ $labels.env }} tenant Prisma client cache above 85% of max"
+          description: "Eviction churn ahead; correlate with Postgres connections."
 
   - name: ecomate-jobs-queues
     rules:
@@ -75,11 +193,20 @@ groups:
           summary: "Queue {{ $labels.queue }} accumulating failed jobs"
 
       - alert: EcoMateBillingJobStale
-        # billing_job_last_success is a unix timestamp gauge.
-        expr: time() - billing_job_last_success > 90000
+        # billing_job_last_run_timestamp_seconds is the unix timestamp;
+        # billing_job_last_success is only a 0/1 outcome gauge.
+        expr: time() - billing_job_last_run_timestamp_seconds > 90000
         for: 15m
         labels:
           severity: critical
         annotations:
-          summary: "Billing jobs have not succeeded in over 25h"
+          summary: "Billing job {{ $labels.job }} has not run in over 25h"
           description: "Invoices/subscription lifecycle may be stalled."
+
+      - alert: EcoMateBillingJobFailing
+        expr: billing_job_last_success == 0
+        for: 15m
+        labels:
+          severity: warning
+        annotations:
+          summary: "Last billing job {{ $labels.job }} run had errors"

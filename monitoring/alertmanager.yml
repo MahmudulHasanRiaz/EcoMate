@@ -1,0 +1,39 @@
+# EcoMate Alertmanager (Phase 0).
+# BEFORE first deploy: replace the placeholder SMTP host/from/to with
+# the real ops mailbox (same mailbox as OPS_ALERT_EMAIL). Alertmanager
+# config has no env expansion for these fields, so edit this file in
+# the repo — never put the SMTP password here; use a password file
+# mounted as a Swarm secret, or a webhook receiver instead.
+# Until the receiver is real, alerts fire in Prometheus/Grafana only.
+
+global:
+  resolve_timeout: 5m
+  smtp_smarthost: 'smtp.example.com:587'
+  smtp_from: 'alerts@example.com'
+  smtp_require_tls: true
+  # smtp_auth_username: 'alerts@example.com'
+  # smtp_auth_password_file: /run/secrets/alertmanager_smtp_password
+
+route:
+  receiver: ops-email
+  group_by: [alertname, env, service]
+  group_wait: 30s
+  group_interval: 5m
+  repeat_interval: 4h
+  routes:
+    # Staging noise must never page like production.
+    - matchers: [env="staging"]
+      receiver: ops-email
+      repeat_interval: 12h
+
+receivers:
+  - name: ops-email
+    email_configs:
+      - to: 'ops@example.com'
+        send_resolved: true
+
+inhibit_rules:
+  # A down service already explains its 5xx/latency alerts.
+  - source_matchers: [alertname="EcoMateServiceDown"]
+    target_matchers: [alertname=~"EcoMateHigh5xxRate|EcoMateHighLatencyP95"]
+    equal: [env, service]
