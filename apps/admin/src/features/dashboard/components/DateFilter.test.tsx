@@ -43,9 +43,11 @@ describe('DateFilter', () => {
     }
 
     // Date lives inside the active button ("Today · 6 Dec"), not as
-    // loose text outside the filter box.
+    // loose text outside the filter box. Vitest 5 toHaveTextContent is
+    // exact-match only (see vite.config.ts) — partial/regex assertions
+    // use toMatchTextContent.
     const today = view.getByRole('button', { name: /Today/ })
-    await expect.element(today).toHaveTextContent(/6 Dec/)
+    await expect.element(today).toMatchTextContent(/6 Dec/)
     expect(view.container.textContent).not.toContain('2026-12-06')
   })
 
