@@ -746,6 +746,10 @@ export async function whatsappResolveNumbers(
   steps.push(
     `session waba=${sess.wabaId ?? 'none'} phone=${sess.phoneNumberId ?? 'none'} business=${sess.businessId ?? 'none'}; granular candidates=${candidates.size}`,
   );
+  // Granular/session candidates first: a granted WABA id must win
+  // over any business-derived id when the same phone is listed
+  // under both, so metadata.wabaId stays the granted WABA.
+  for (const id of candidates) addWaba(id);
   // Candidates may be WABA ids or business ids; resolve businesses.
   const businessIds = new Set<string>(candidates);
   if (debug.userId) {
@@ -773,8 +777,6 @@ export async function whatsappResolveNumbers(
       for (const r of rows) addWaba(r['id']);
     }
   }
-  // Remaining candidates are tried directly as WABA ids.
-  for (const id of candidates) addWaba(id);
   steps.push(`candidate WABAs: ${wabas.length}`);
   const accounts: ProviderAccount[] = [];
   const seen = new Set<string>();
