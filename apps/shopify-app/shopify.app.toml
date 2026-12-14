@@ -30,7 +30,6 @@ embedded = true
 # read_products: COD form variant/SKU/price lookup
 # read_checkouts: incomplete-checkout capture
 # write_pixels + read_customer_events: web pixel extension activation
-scopes = "read_orders,read_draft_orders,write_draft_orders,read_products,read_checkouts,write_pixels,read_customer_events,read_script_tags"
 # read_script_tags: duplicate-pixel detection warnings on onboarding
 # Deliberately NOT requested: write_orders (order sync/status push is
 # the EcoMate backend Shopify provider with its own credentials),
@@ -67,3 +66,4 @@ uri = "https://PLACEHOLDER_APP_HOST/webhooks"
 topics = ["customers/data_request", "customers/redact", "shop/redact"]
 uri = "https://PLACEHOLDER_APP_HOST/webhooks"
 compliance_topics = ["customers/data_request", "customers/redact", "shop/redact"]
+

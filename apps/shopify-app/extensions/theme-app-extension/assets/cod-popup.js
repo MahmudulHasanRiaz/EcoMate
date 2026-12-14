@@ -76,6 +76,7 @@
       attempted: false,
       leadSentFor: '',
       submitting: false,
+      liveCartItems: null,
     };
 
     function field(name) { return form.elements[name]; }
@@ -96,6 +97,7 @@
           priceCents: Number((opt && opt.dataset && opt.dataset.price) || 0),
         }];
       }
+      if (state.liveCartItems) return state.liveCartItems;
       var cartEl = root.querySelector('.ecomate-cod-cart-items');
       try {
         return JSON.parse(cartEl ? cartEl.textContent : '[]').map(function (i) {
@@ -322,8 +324,26 @@
         });
     });
 
+    function refreshCart() {
+      if (root.querySelector('.ecomate-cod-variant')) return Promise.resolve();
+      return fetch('/cart.js', { headers: { accept: 'application/json' } })
+        .then(function (r) { return r.ok ? r.json() : null; })
+        .then(function (cart) {
+          if (cart && Array.isArray(cart.items)) {
+            state.liveCartItems = cart.items.map(function (i) {
+              return {
+                variantId: String(i.variant_id), quantity: i.quantity,
+                title: i.title, priceCents: Number(i.final_price || 0),
+              };
+            });
+          }
+        })
+        .catch(function () {});
+    }
+
     function open() {
       renderSummary();
+      refreshCart().then(renderSummary);
       loadDistricts();
       overlay.hidden = false;
       document.body.style.overflow = 'hidden';
@@ -356,7 +376,51 @@
     });
     var qtyEl = root.querySelector('.ecomate-cod-qty');
     if (qtyEl) qtyEl.addEventListener('change', renderSummary);
+
+    root._ecomateCodOpen = function () {
+      if (state.mode === 'native') return false;
+      open();
+      return true;
+    };
   }
+
+  function openFirst() {
+    var roots = document.querySelectorAll('.ecomate-cod');
+    for (var i = 0; i < roots.length; i++) {
+      if (roots[i]._ecomateCodOpen && roots[i]._ecomateCodOpen()) return true;
+    }
+    return false;
+  }
+
+  // Theme integration: any element with data-ecomate-cod-open (e.g. the
+  // theme's Order now (COD) button in PDP/drawer/cart) opens the popup
+  // instead of navigating. Without the app embed enabled, or in
+  // native-only mode, nothing intercepts and the button keeps its
+  // normal /checkout behaviour.
+  document.addEventListener('click', function (e) {
+    var trigger = e.target.closest && e.target.closest('[data-ecomate-cod-open]');
+    if (!trigger) return;
+    // PDP Order now sits inside the product form: add the selected
+    // variant first so the cart-context popup orders the right item.
+    // Only intercept when a popup root exists and mode allows it;
+    // otherwise the button keeps its native checkout submit.
+    var roots = document.querySelectorAll('.ecomate-cod');
+    if (!roots.length) return;
+    e.preventDefault();
+    var form = trigger.closest('form');
+    var idEl = form && form.querySelector('[name="id"]');
+    if (!idEl || !idEl.value) { openFirst(); return; }
+    var qtyEl = form.querySelector('[name="quantity"]');
+    fetch('/cart/add.js', {
+      method: 'POST', headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({
+        id: Number(idEl.value),
+        quantity: Math.min(Math.max(parseInt(qtyEl && qtyEl.value, 10) || 1, 1), 99),
+      }),
+    }).then(function () { if (!openFirst()) location.href = '/checkout'; })
+      .catch(function () { location.href = '/checkout'; });
+  });
+  window.EcoMateCod = { open: openFirst };
 
   function boot() {
     document.querySelectorAll('.ecomate-cod').forEach(init);
@@ -364,3 +428,4 @@
   if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', boot);
   else boot();
 })();
+
