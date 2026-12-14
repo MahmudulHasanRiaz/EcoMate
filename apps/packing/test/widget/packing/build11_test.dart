@@ -213,6 +213,20 @@ void main() {
   for (final size in const [Size(800, 560), Size(900, 560), Size(360, 640)]) {
     testWidgets('BN shell no overflow at $size', (tester) async {
       LocaleController.instance.debugSetLanguage(AppLanguage.bn);
+      final prevOnError = FlutterError.onError;
+      FlutterError.onError = (details) {
+        // ignore: avoid_print
+        print('ONERROR: ${details.exception} ctx=${details.context}');
+        final collector = details.informationCollector;
+        if (collector != null) {
+          for (final node in collector()) {
+            // ignore: avoid_print
+            print('ONERROR_NODE: ${node.toStringDeep()}');
+          }
+        }
+        prevOnError?.call(details);
+      };
+      addTearDown(() => FlutterError.onError = prevOnError);
       await pumpShell(tester, size);
       // TEMP DIAGNOSTIC (CI runs 40-45): print full overflow details.
       void check(String stage) {
