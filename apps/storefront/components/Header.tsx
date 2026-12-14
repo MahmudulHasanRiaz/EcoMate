@@ -32,9 +32,9 @@ export default function Header({}: {}) {
 
   return (
     <>
-      <div className="w-full bg-brand-blue text-white text-center text-[11px] md:text-[12px] font-medium py-1 px-4">
+      <div className="w-full bg-brand-blue text-white text-center text-[11px] md:text-[12px] font-medium leading-snug py-1.5 px-4 text-balance">
         {freeMin > 0 ? (
-          <>Free delivery over ৳{freeMin.toLocaleString()} · Cash on Delivery across Bangladesh</>
+          <>Free delivery over ৳{freeMin.toLocaleString()}<span className="hidden sm:inline"> · Cash on Delivery across Bangladesh</span></>
         ) : (
           <>Cash on Delivery across Bangladesh</>
         )}

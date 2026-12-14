@@ -1201,7 +1201,8 @@ export class SystemSettingsController {
       } catch {
         homepageSections = [];
       }
-      if (!Array.isArray(homepageSections) || homepageSections.length === 0) {
+      // Explicit [] (new tenant) means empty; defaults only when unset.
+      if (!Array.isArray(homepageSections) || (homepageSections.length === 0 && map['homepage_sections'] === undefined)) {
         homepageSections = [
           {
             id: '1',

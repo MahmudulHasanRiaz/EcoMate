@@ -208,9 +208,28 @@ export class TenantBootstrapService {
   private async ensureOwner(dto: ProvisionTenantDto): Promise<string> {
     const existing = await this.prisma.userProfile.findFirst({
       where: { email: dto.ownerEmail },
-      select: { id: true },
+      select: { id: true, betterAuthUserId: true },
     });
-    if (existing) return existing.id;
+    if (existing) {
+      // Repair path: profile seeded before the central user existed
+      // stays unlinked forever unless bootstrap links it on re-run.
+      if (!existing.betterAuthUserId) {
+        try {
+          const central = await this.centralAuth?.getCentralUserByEmail(
+            dto.ownerEmail,
+          );
+          if (central?.id) {
+            await this.prisma.userProfile.update({
+              where: { id: existing.id },
+              data: { betterAuthUserId: central.id, emailVerified: true },
+            });
+          }
+        } catch {
+          // Link on first sign-in remains the fallback.
+        }
+      }
+      return existing.id;
+    }
 
     const [rawFirst, ...rest] = (
       dto.ownerName ||
@@ -313,6 +332,7 @@ export class TenantBootstrapService {
       delivery_charge: '60',
       free_delivery_min: '1000',
       search_engine_indexing: 'false',
+      homepage_sections: '[]',
     };
     if (dto.canonicalDomain) {
       values.canonical_domain = dto.canonicalDomain;

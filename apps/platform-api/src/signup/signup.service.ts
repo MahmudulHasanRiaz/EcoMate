@@ -5,7 +5,9 @@ import {
   HttpException,
   HttpStatus,
   Injectable,
+  Logger,
   NotFoundException,
+  Optional,
   ServiceUnavailableException,
 } from '@nestjs/common';
 import * as bcrypt from 'bcryptjs';
@@ -22,6 +24,7 @@ import {
   round2,
 } from '../provisioning/direct-purchase';
 import { ProvisioningService } from '../provisioning/provisioning.service';
+import { CentralAuthClient } from '../auth/central-auth.client';
 import { CaptchaService } from './captcha.service';
 import { CreateSignupDto } from './dto/create-signup.dto';
 import { ResendVerificationDto } from './dto/resend-verification.dto';
@@ -77,6 +80,8 @@ export interface SignupRequestMeta {
 
 @Injectable()
 export class SignupService {
+  private readonly logger = new Logger(SignupService.name);
+
   constructor(
     private readonly prisma: PlatformPrismaService,
     private readonly captcha: CaptchaService,
@@ -85,6 +90,7 @@ export class SignupService {
     private readonly provisioning: ProvisioningService,
     private readonly domainConfig: DomainConfigService,
     private readonly settings: SettingsService,
+    @Optional() private readonly centralAuth?: CentralAuthClient,
   ) {}
 
   async create(dto: CreateSignupDto, meta: SignupRequestMeta = {}) {
@@ -171,6 +177,33 @@ export class SignupService {
         throw new ConflictException('This store address is already taken');
       }
       throw err;
+    }
+
+    // Central identity: create the BA user NOW, while the plaintext
+    // password is available (only its bcrypt hash is stored).
+    // Provisioning later ensures org/member and marks verified.
+    // Existing account (second store): never overwrite its password.
+    // Best-effort: provisioning creates the user without a password
+    // if this fails, and the owner can reset — but log loudly.
+    if (this.centralAuth) {
+      try {
+        const existingUser =
+          await this.centralAuth.getCentralUserByEmail(ownerEmail);
+        if (!existingUser) {
+          await this.centralAuth.createCentralUser({
+            email: ownerEmail,
+            name: `${dto.tenantName.trim()} Owner`,
+            password: dto.password,
+            emailVerified: !trial.requireEmailVerification,
+          });
+        }
+      } catch (err) {
+        this.logger.error(
+          `Central user create failed for signup ${signup.id}: ${
+            err instanceof Error ? err.message : String(err)
+          }`,
+        );
+      }
     }
 
     // Email verification switched off: the trial starts at once —
@@ -409,12 +442,17 @@ export class SignupService {
       invoice: invoice
         ? { ...invoice, total: Number(invoice.total) }
         : null,
-      urls: tenant
-        ? {
-            admin: this.domainConfig.absoluteUrl(signup.slug, '/admin/'),
-            storefront: this.domainConfig.absoluteUrl(signup.slug, '/'),
-          }
-        : null,
+      // Ready means ready: no admin/storefront links until the
+      // provisioning job SUCCEEDED (identity + seed + TLS/cold
+      // probe). Before that the client shows honest 'preparing'.
+      ready: job?.status === 'SUCCEEDED',
+      urls:
+        tenant && job?.status === 'SUCCEEDED'
+          ? {
+              admin: this.domainConfig.absoluteUrl(signup.slug, '/admin/'),
+              storefront: this.domainConfig.absoluteUrl(signup.slug, '/'),
+            }
+          : null,
       provisioning: job
         ? { status: job.status, step: job.step, attempts: job.attempts }
         : null,

@@ -155,6 +155,8 @@ export interface ProvisionOrganizationInput {
   userId: string;
   name: string;
   slug: string;
+  /** Tenant id: the tenant backend resolves org id === tenant id. */
+  organizationId?: string;
 }
 
 /**
@@ -179,24 +181,60 @@ export async function provisionOrganization(
     err.code = 'USER_NOT_FOUND';
     throw err;
   }
+  const existing = input.organizationId
+    ? await prisma.organization.findUnique({
+        where: { id: input.organizationId },
+      })
+    : await prisma.organization.findUnique({ where: { slug: input.slug } });
+  if (existing) {
+    // Idempotent repair/retry: same tenant org already there. Ensure the
+    // owner member row exists; never steal an org owned by someone else.
+    if (existing.slug !== input.slug) {
+      const err = new Error('organization already exists') as Error & {
+        code: string;
+      };
+      err.code = 'ORGANIZATION_ALREADY_EXISTS';
+      throw err;
+    }
+    const member = await prisma.member.findFirst({
+      where: { organizationId: existing.id, userId: input.userId },
+    });
+    if (!member) {
+      const owner = await prisma.member.findFirst({
+        where: { organizationId: existing.id, role: 'owner' },
+      });
+      if (owner) {
+        const err = new Error('organization already exists') as Error & {
+          code: string;
+        };
+        err.code = 'ORGANIZATION_ALREADY_EXISTS';
+        throw err;
+      }
+      await prisma.member.create({
+        data: {
+          id: `mem_${randomUUID()}`,
+          userId: input.userId,
+          organizationId: existing.id,
+          role: 'owner',
+          createdAt: new Date(),
+        },
+      });
+    } else if (member.role !== 'owner') {
+      await prisma.member.update({
+        where: { id: member.id },
+        data: { role: 'owner' },
+      });
+    }
+    return { id: existing.id, name: existing.name, slug: existing.slug };
+  }
   if (await isOrganizationLimitReached(prisma, input.userId, opts)) {
     throw new OrgLimitError();
-  }
-  const existing = await prisma.organization.findUnique({
-    where: { slug: input.slug },
-  });
-  if (existing) {
-    const err = new Error('organization already exists') as Error & {
-      code: string;
-    };
-    err.code = 'ORGANIZATION_ALREADY_EXISTS';
-    throw err;
   }
   const now = new Date();
   const created = await prisma.$transaction(async (tx) => {
     const org = await tx.organization.create({
       data: {
-        id: `org_${randomUUID()}`,
+        id: input.organizationId || `org_${randomUUID()}`,
         name: input.name,
         slug: input.slug,
         createdAt: now,

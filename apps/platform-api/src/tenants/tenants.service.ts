@@ -280,7 +280,7 @@ export class TenantsService {
         verifiedAt: now,
       },
     });
-    const job = await this.provisioning.startForSignup(signup.id);
+    const job = await this.provisioning.startForSignup(signup.id, dto.ownerPassword);
     await this.audit.record({
       actorId,
       tenantId: tenant.id,
@@ -309,6 +309,20 @@ export class TenantsService {
    * job (created without a password) gets a clear 400 instead of a silent
    * no-op.
    */
+  /** Repair owner identity (central user/org/member) + relink + probe. */
+  async repairOwner(id: string, ownerPassword?: string, actorId?: string) {
+    const result = await this.provisioning.repairOwner(id, ownerPassword);
+    await this.audit.record({
+      actorId,
+      tenantId: id,
+      action: 'tenant.owner.repair',
+      entity: 'Tenant',
+      entityId: id,
+      after: { slug: result.slug, ready: result.ready },
+    });
+    return result;
+  }
+
   async retryProvisioning(id: string, actorId?: string) {
     const tenant = await this.prisma.tenant.findUnique({ where: { id } });
     if (!tenant) throw new NotFoundException('Tenant not found');

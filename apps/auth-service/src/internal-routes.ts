@@ -149,6 +149,7 @@ export async function handleProvisionOrganization(
   const userId = req.body?.['userId'];
   const name = req.body?.['name'];
   const slug = req.body?.['slug'];
+  const organizationId = req.body?.['organizationId'];
   if (
     typeof userId !== 'string' ||
     typeof name !== 'string' ||
@@ -165,7 +166,7 @@ export async function handleProvisionOrganization(
   try {
     const org = await provisionOrganization(
       deps.prisma,
-      { userId, name, slug },
+      { userId, name, slug, organizationId: typeof organizationId === 'string' && organizationId ? organizationId : undefined },
       {
         platformApiUrl: deps.config.platformApiUrl,
         internalSecret: deps.config.internalServiceSecret,

@@ -37,7 +37,9 @@ export function deriveProvisioningProgress(
   const ready = status === 'SUCCEEDED';
   const failed = status === 'FAILED';
   const seeded =
-    ready || (status === 'RUNNING' && info?.step === 'seeded');
+    ready ||
+    (status === 'RUNNING' &&
+      (info?.step === 'seeded' || info?.step === 'preparing'));
   const working = !!info && !ready && !failed;
 
   return {
@@ -59,7 +61,7 @@ export function deriveProvisioningProgress(
       {
         key: 'preparing',
         label: 'Preparing your store',
-        detail: 'Settings, pages and starter access.',
+        detail: 'Settings, pages, secure access and first-load warm-up.',
         state: failed
           ? 'failed'
           : seeded

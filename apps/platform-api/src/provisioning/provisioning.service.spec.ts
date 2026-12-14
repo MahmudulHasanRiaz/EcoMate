@@ -165,6 +165,18 @@ function makeService() {
       total: 38467,
     }),
   };
+  const centralAuth = {
+    getCentralUserByEmail: jest.fn().mockResolvedValue({
+      id: 'central-1',
+      email: 'owner@example.com',
+      emailVerified: true,
+    }),
+    createCentralUser: jest.fn(),
+    updateCentralUser: jest.fn(),
+    provisionOrganization: jest
+      .fn()
+      .mockResolvedValue({ id: 'tenant-1', name: 'Acme Store', slug: 'acme' }),
+  };
   const offers = {
     validateCoupon: jest.fn(),
     recordRedemption: jest.fn().mockResolvedValue(undefined),
@@ -177,6 +189,7 @@ function makeService() {
     billing,
     invoices,
     offers,
+    centralAuth,
     service: new ProvisioningService(
       prisma as any,
       domainConfig as any,
@@ -187,6 +200,7 @@ function makeService() {
       billing as any,
       invoices as any,
       offers as any,
+      centralAuth as any,
     ),
   };
 }
@@ -288,9 +302,8 @@ describe('ProvisioningService', () => {
 
     await service.startForSignup('signup-1');
 
-    // The bootstrap call is first; the refresh push follows the SUCCEEDED
-    // update so the new host is routable without the 60s poll wait.
-    expect(global.fetch).toHaveBeenCalledTimes(2);
+    // Bootstrap, registry refresh, then storefront + admin ready probes.
+    expect(global.fetch).toHaveBeenCalledTimes(4);
     expect((global.fetch as jest.Mock).mock.calls[1]).toEqual([
       'http://tenant-api:4000/api/internal/tenants/registry/refresh',
       expect.objectContaining({

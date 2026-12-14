@@ -91,6 +91,7 @@ export function TenantDetailPage() {
   const [usageBusy, setUsageBusy] = useState<string | null>(null);
   const [usageReload, setUsageReload] = useState(0);
   const [confirm, setConfirm] = useState<ConfirmKind>(null);
+  const [repairPassword, setRepairPassword] = useState('');
   const [unbindStoreId, setUnbindStoreId] = useState<string | null>(null);
   const [overrideInputs, setOverrideInputs] = useState<
     Record<string, string>
@@ -421,6 +422,23 @@ export function TenantDetailPage() {
         await readJson<unknown>(response);
       },
       `Reset code sent to ${tenant.ownerEmail}.`,
+    );
+  }
+
+  async function repairOwner() {
+    await runAction(
+      'repair-owner',
+      async () => {
+        const response = await api(`/tenants/${tenantId}/repair-owner`, {
+          method: 'POST',
+          body: JSON.stringify(
+            repairPassword ? { ownerPassword: repairPassword } : {},
+          ),
+        });
+        await readJson<unknown>(response);
+        setRepairPassword('');
+      },
+      'Owner access repaired. The owner can sign in now.',
     );
   }
 
@@ -837,6 +855,26 @@ export function TenantDetailPage() {
               disabled={!!busy}
             >
               {busy === 'reset' ? 'Sending…' : 'Send password reset'}
+            </button>
+            <p className="muted-note">
+              Owner cannot sign in at all (no account / staff 0)? Repair
+              creates the owner account + organization and relinks it.
+              Optionally set the owner password here.
+            </p>
+            <input
+              type="password"
+              value={repairPassword}
+              onChange={(event) => setRepairPassword(event.target.value)}
+              placeholder="Owner password (optional)"
+              autoComplete="new-password"
+            />
+            <button
+              type="button"
+              className="button"
+              onClick={repairOwner}
+              disabled={!!busy}
+            >
+              {busy === 'repair-owner' ? 'Repairing…' : 'Repair owner access'}
             </button>
           </div>
 

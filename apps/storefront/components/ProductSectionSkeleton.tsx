@@ -21,7 +21,12 @@ export default function ProductSectionSkeleton({ cards = 4 }: { cards?: number }
         </div>
         <div className="grid grid-cols-2 lg:grid-cols-4 gap-3 md:gap-4">
           {Array.from({ length: cards }).map((_, i) => (
-            <div key={i} className="bg-gray-100 rounded-[3px] animate-pulse aspect-[3/4]" />
+            <div key={i} className="bg-white rounded-[3px] border border-gray-100 p-2 md:p-3" aria-hidden="true">
+              <div className="bg-gray-100 rounded-[3px] animate-pulse aspect-square" />
+              <div className="mt-3 h-4 w-3/4 bg-gray-100 rounded animate-pulse" />
+              <div className="mt-2 h-4 w-1/3 bg-gray-100 rounded animate-pulse" />
+              <div className="mt-3 h-[34px] md:h-[40px] bg-gray-100 rounded animate-pulse" />
+            </div>
           ))}
         </div>
       </div>

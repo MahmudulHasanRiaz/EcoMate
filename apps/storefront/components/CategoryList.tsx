@@ -13,12 +13,13 @@ import { resolveDerivativeUrl } from "@/lib/image-derivative";
 export default function CategoryList() {
   const scrollRef = useRef<HTMLDivElement>(null);
   const [categories, setCategories] = useState<Category[]>([]);
+  const [loaded, setLoaded] = useState(false);
   const [isPaused, setIsPaused] = useState(false);
   const reducedMotion = usePrefersReducedMotion();
   const [imgErrors, setImgErrors] = useState<{ [key: string]: boolean }>({});
 
   useEffect(() => {
-    getMenuCategories().then(setCategories).catch(() => {});
+    getMenuCategories().then(setCategories).catch(() => {}).finally(() => setLoaded(true));
   }, []);
 
   const scroll = (direction: 'left' | 'right') => {
@@ -64,6 +65,9 @@ export default function CategoryList() {
     }, 3000);
     return () => clearInterval(interval);
   }, [isPaused, reducedMotion, categories.length]);
+
+  // Empty tenant: no skeleton-forever section.
+  if (loaded && categories.length === 0) return null;
 
   return (
     <section className="py-6 md:py-10 bg-[#f8f9fa] min-h-[100px] md:min-h-[140px]">

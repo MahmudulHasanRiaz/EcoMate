@@ -56,12 +56,14 @@ export const getStorefrontConfigServer = cache(async (): Promise<StorefrontConfi
       timeout: 30000,
     });
   } catch (err) {
-    console.warn('[StorefrontConfig] Failed to fetch config — using fallback. Details:', err instanceof Error ? err.message : err);
-    return DEFAULT_CONFIG;
+    console.warn('[StorefrontConfig] Failed to fetch config. Details:', err instanceof Error ? err.message : err);
+    // Honest failure: never render a fake generic storefront for a
+    // tenant that is not ready / not resolved.
+    throw new StorefrontConfigError('Store is being set up. Please try again shortly.');
   }
 
   if (!config?.store?.name) {
-    return DEFAULT_CONFIG;
+    throw new StorefrontConfigError('Store is being set up. Please try again shortly.');
   }
 
   // Search indexing (D7): capture the raw flag BEFORE merging over

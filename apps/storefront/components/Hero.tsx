@@ -1,5 +1,4 @@
 import Image from "next/image";
-import { PLACEHOLDER_IMAGE } from "@/lib/constants";
 import type { MediaMeta } from "@/lib/types";
 import HeroSlideshow from "./HeroSlideshow";
 import { resolveDerivativeUrl } from "@/lib/image-derivative";
@@ -31,7 +30,9 @@ export default function Hero({
     image: resolveDerivative(s.image, mediaMeta, 'large'),
   }));
   const resolvedSecondary = resolveDerivative(secondaryBanner, mediaMeta, 'large');
-  const resolvedPlaceholder = PLACEHOLDER_IMAGE;
+
+  // Empty tenant: never a "No Image" billboard as the hero.
+  if (slides.length === 0 && !resolvedSecondary) return null;
 
   return (
     <section className="w-full bg-[#fcfcfc] md:py-6">
@@ -39,18 +40,12 @@ export default function Hero({
         <div className="grid grid-cols-1 md:grid-cols-12 md:gap-4">
 
           {/* Main Banner */}
-          <div className="md:col-span-8 overflow-hidden md:rounded-xl shadow-sm bg-white relative group">
+          <div className={`${resolvedSecondary ? "md:col-span-8" : "md:col-span-12"} overflow-hidden md:rounded-xl shadow-sm bg-white relative group`}>
             <div className="relative w-full aspect-[5/2] md:aspect-[5/2]">
               {slides.length > 0 ? (
                 <HeroSlideshow slides={resolvedSlides} />
               ) : (
-                <Image
-                  src={resolvedPlaceholder}
-                  alt="Featured banner"
-                  fill
-                  priority
-                  className="object-cover"
-                />
+                <div className="absolute inset-0 bg-gradient-to-br from-brand-blue/10 to-brand-blue/5" aria-hidden="true" />
               )}
             </div>
           </div>

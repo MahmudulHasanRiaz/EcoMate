@@ -16,6 +16,7 @@ import { SmsBalanceService } from '../sms-balance/sms-balance.service';
 import { PlatformPrismaService } from '../prisma/prisma.service';
 import { parsePricingDocument } from '../pricing/pricing-document';
 import { SettingsService } from '../settings/settings.service';
+import { CentralAuthClient } from '../auth/central-auth.client';
 import { correlationHeaders } from '../observability/request-context';
 import {
   buildPurchaseInvoice,
@@ -83,6 +84,9 @@ export class ProvisioningService implements OnModuleInit, OnModuleDestroy {
     @Optional() private readonly billing?: BillingService,
     @Optional() private readonly invoices?: InvoiceService,
     @Optional() private readonly offers?: OffersService,
+    // Central identity (owner user + org id === tenant id). @Optional
+    // for unit specs; AuthModule is @Global in production.
+    @Optional() private readonly centralAuth?: CentralAuthClient,
   ) {}
 
   onModuleInit() {
@@ -115,7 +119,7 @@ export class ProvisioningService implements OnModuleInit, OnModuleDestroy {
     return result.count;
   }
 
-  async startForSignup(signupId: string) {
+  async startForSignup(signupId: string, ownerPassword?: string) {
     const signup = await this.prisma.signupRequest.findUnique({
       where: { id: signupId },
     });
@@ -143,7 +147,7 @@ export class ProvisioningService implements OnModuleInit, OnModuleDestroy {
       });
     }
 
-    return this.run(job.id);
+    return this.run(job.id, ownerPassword);
   }
 
   async retry(jobId: string) {
@@ -163,7 +167,7 @@ export class ProvisioningService implements OnModuleInit, OnModuleDestroy {
     return this.run(jobId);
   }
 
-  private async run(jobId: string) {
+  private async run(jobId: string, ownerPassword?: string) {
     const claimed = await this.prisma.provisioningJob.updateMany({
       where: { id: jobId, status: { in: ['PENDING', 'FAILED'] } },
       data: {
@@ -202,6 +206,15 @@ export class ProvisioningService implements OnModuleInit, OnModuleDestroy {
 
     const host = this.domainConfig.canonicalHost(job.tenant.slug);
     try {
+      // Owner identity FIRST: central user + org (id === tenant id) +
+      // owner member. Without this the tenant seeds fine but nobody
+      // can sign in (ZAMMAM 2026-12-14: staff 0, impersonate
+      // tenant_not_found). Failure fails the job retryably.
+      await this.ensureOwnerIdentity(
+        job.tenant,
+        signup.ownerEmail,
+        ownerPassword,
+      );
       const response = await fetch(`${apiBase()}/internal/provisioning`, {
         method: 'POST',
         headers: {
@@ -232,23 +245,6 @@ export class ProvisioningService implements OnModuleInit, OnModuleDestroy {
         where: { id: jobId },
         data: { step: 'seeded' },
       });
-
-      let welcomeDelivered = true;
-      try {
-        await this.mail.sendWelcome({
-          to: signup.ownerEmail,
-          tenantName: job.tenant.name,
-          adminUrl: this.domainConfig.absoluteUrl(job.tenant.slug, '/admin/'),
-          storefrontUrl: this.domainConfig.absoluteUrl(job.tenant.slug, '/'),
-        });
-      } catch (err) {
-        welcomeDelivered = false;
-        this.logger.warn(
-          `Tenant ${job.tenant.slug} provisioned, but the welcome email failed: ${
-            err instanceof Error ? err.message : String(err)
-          }`,
-        );
-      }
 
       // Final status follows the signup intent: trial package ->
       // TRIAL; direct purchase -> ACTIVE only when the purchase
@@ -298,6 +294,39 @@ export class ProvisioningService implements OnModuleInit, OnModuleDestroy {
         data: { status: 'ACTIVE' },
       });
 
+      // Registry push BEFORE the ready probe: without it the new host
+      // 403s for up to a minute (60s poll).
+      await this.notifyBackendRegistryRefresh(secret, job.tenant.slug);
+
+      // Ready means ready (Boss 2026-12-14): probe the public
+      // storefront + admin over HTTPS — this also triggers/warms
+      // on-demand TLS issuance and cold routes — before success or
+      // the welcome email. Until then the job honestly stays
+      // 'preparing'; a probe failure fails retryably WITHOUT seed
+      // rollback (the workspace is fine, the edge is warming).
+      await this.prisma.provisioningJob.update({
+        where: { id: jobId },
+        data: { step: 'preparing' },
+      });
+      await this.probeTenantReady(host);
+
+      let welcomeDelivered = true;
+      try {
+        await this.mail.sendWelcome({
+          to: signup.ownerEmail,
+          tenantName: job.tenant.name,
+          adminUrl: this.domainConfig.absoluteUrl(job.tenant.slug, '/admin/'),
+          storefrontUrl: this.domainConfig.absoluteUrl(job.tenant.slug, '/'),
+        });
+      } catch (err) {
+        welcomeDelivered = false;
+        this.logger.warn(
+          `Tenant ${job.tenant.slug} provisioned, but the welcome email failed: ${
+            err instanceof Error ? err.message : String(err)
+          }`,
+        );
+      }
+
       const completed = await this.prisma.provisioningJob.update({
         where: { id: jobId },
         data: {
@@ -305,15 +334,16 @@ export class ProvisioningService implements OnModuleInit, OnModuleDestroy {
           step: welcomeDelivered ? 'completed' : 'completed_without_welcome_email',
         },
       });
-
-      // The backend polls the registry every 60s; without a push, the new
-      // tenant's host 403s for up to a minute after provisioning. Best-effort:
-      // a failed refresh only costs the wait until the next poll.
-      await this.notifyBackendRegistryRefresh(secret, job.tenant.slug);
       return completed;
     } catch (err) {
       const message = err instanceof Error ? err.message : String(err);
       this.logger.error(`Provisioning ${job.tenant.slug} failed: ${message}`);
+      if ((err as { code?: string })?.code === 'TENANT_NOT_READY') {
+        return this.fail(
+          jobId,
+          `${message}; workspace seeded, retry to finish preparing`,
+        );
+      }
       const rollbackError = await this.rollbackTenant(job.tenant, secret);
       return this.fail(
         jobId,
@@ -329,6 +359,154 @@ export class ProvisioningService implements OnModuleInit, OnModuleDestroy {
    * platform rows stay (tenant PROVISIONING, domain PENDING, job FAILED) so a
    * retry can reuse them; only the partial seed is removed.
    */
+  /**
+   * Ensure the owner's central identity: BA user (by email) + org
+   * whose id IS the tenant id + owner member row. The tenant guard
+   * resolves staff role from membership in org === tenantId, and
+   * impersonation looks the org up by tenant id — provisioning that
+   * skips this seeds a store nobody can sign into.
+   * Password: only set when creating the user, or when an operator
+   * explicitly supplies one via repair (never silently overwrite an
+   * existing account's password during signup provisioning).
+   */
+  async ensureOwnerIdentity(
+    tenant: { id: string; slug: string; name: string },
+    ownerEmail: string,
+    ownerPassword?: string,
+    setPasswordIfExists = false,
+  ): Promise<{ userId: string; organizationId: string }> {
+    if (!this.centralAuth) {
+      throw new Error('Central auth client is not configured');
+    }
+    const email = ownerEmail.trim().toLowerCase();
+    let user = await this.centralAuth.getCentralUserByEmail(email);
+    if (!user) {
+      user = await this.centralAuth.createCentralUser({
+        email,
+        name: `${tenant.name} Owner`,
+        password: ownerPassword,
+        emailVerified: true,
+      });
+    } else if (ownerPassword && setPasswordIfExists) {
+      user = await this.centralAuth.updateCentralUser(user.id, {
+        password: ownerPassword,
+        emailVerified: true,
+      });
+    } else if (!user.emailVerified) {
+      user = await this.centralAuth.updateCentralUser(user.id, {
+        emailVerified: true,
+      });
+    }
+    const org = await this.centralAuth.provisionOrganization({
+      organizationId: tenant.id,
+      userId: user.id,
+      name: tenant.name,
+      slug: tenant.slug,
+    });
+    return { userId: user.id, organizationId: org.id };
+  }
+
+  /**
+   * Operator repair for a tenant provisioned without owner identity
+   * (ZAMMAM 2026-12-14): ensure central user/org/member, re-run the
+   * idempotent tenant bootstrap so the owner profile links to the
+   * central user, reactivate the domain, refresh registry, probe.
+   */
+  async repairOwner(tenantId: string, ownerPassword?: string) {
+    const tenant = await this.prisma.tenant.findUnique({
+      where: { id: tenantId },
+    });
+    if (!tenant) throw new ConflictException('Tenant not found');
+    const secret = process.env.INTERNAL_SERVICE_SECRET;
+    if (!secret) {
+      throw new ConflictException(
+        'INTERNAL_SERVICE_SECRET is not configured',
+      );
+    }
+    const identity = await this.ensureOwnerIdentity(
+      tenant,
+      tenant.ownerEmail,
+      ownerPassword,
+      !!ownerPassword,
+    );
+    const signup = await this.prisma.signupRequest.findFirst({
+      where: { slug: tenant.slug, ownerEmail: tenant.ownerEmail },
+      orderBy: { createdAt: 'desc' },
+    });
+    const host = this.domainConfig.canonicalHost(tenant.slug);
+    const response = await fetch(`${apiBase()}/internal/provisioning`, {
+      method: 'POST',
+      headers: {
+        'content-type': 'application/json',
+        'x-platform-service-token': secret,
+        ...correlationHeaders(),
+      },
+      body: JSON.stringify({
+        tenantId: tenant.id,
+        slug: tenant.slug,
+        name: tenant.name,
+        ownerEmail: tenant.ownerEmail,
+        ownerPhone: tenant.ownerPhone ?? undefined,
+        ownerName: `${tenant.name} Owner`,
+        // Bootstrap ignores the hash (identity is central); the DTO
+        // requires bcrypt shape, reuse the signup hash when present.
+        passwordHash:
+          signup?.passwordHash ??
+          '$2b$12$repairrepairrepairrepairrepairrepairrepairrepairrepai',
+        canonicalDomain: `https://${host}`,
+      }),
+      signal: AbortSignal.timeout(FETCH_TIMEOUT_MS),
+    });
+    if (!response.ok) {
+      const text = await response.text().catch(() => '');
+      throw new ConflictException(
+        `tenant bootstrap HTTP ${response.status}${text ? `: ${text.slice(0, 300)}` : ''}`,
+      );
+    }
+    await this.prisma.tenantDomain.updateMany({
+      where: { tenantId: tenant.id, isPrimary: true },
+      data: { status: 'ACTIVE' },
+    });
+    await this.notifyBackendRegistryRefresh(secret, tenant.slug);
+    await this.probeTenantReady(host);
+    return { tenantId: tenant.id, slug: tenant.slug, ...identity, ready: true };
+  }
+
+  /**
+   * Probe public storefront + admin until both answer (any status
+   * < 500 counts: admin may redirect to login). Retries cover DNS,
+   * on-demand TLS issuance and cold first-hit. Throws
+   * TENANT_NOT_READY after the window.
+   */
+  async probeTenantReady(host: string): Promise<void> {
+    if (process.env.PROVISIONING_READY_PROBE === 'off') return;
+    const deadline = Date.now() + 90_000;
+    let lastError = 'no attempt';
+    while (Date.now() < deadline) {
+      try {
+        for (const path of ['/', '/admin/']) {
+          const res = await fetch(`https://${host}${path}`, {
+            redirect: 'manual',
+            signal: AbortSignal.timeout(10_000),
+            headers: { 'user-agent': 'EcoMate-Provisioning-Probe' },
+          });
+          if (res.status >= 500) {
+            throw new Error(`${path} HTTP ${res.status}`);
+          }
+        }
+        return;
+      } catch (err) {
+        lastError = err instanceof Error ? err.message : String(err);
+        await new Promise((resolve) => setTimeout(resolve, 5_000));
+      }
+    }
+    const error = new Error(
+      `Tenant host ${host} not ready yet (${lastError})`,
+    ) as Error & { code: string };
+    error.code = 'TENANT_NOT_READY';
+    throw error;
+  }
+
   /**
    * Asks the tenant backend to refresh its registry immediately so the new
    * tenant's host is routable without waiting for the 60s poll. Never
