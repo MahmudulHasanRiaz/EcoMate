@@ -809,7 +809,7 @@ var CFG=${cfg};
 // code waiting for session ids — post as soon as both are present,
 // or after a short grace, since the backend can discover the WABA
 // from the token when session ids are missing.
-var session={},finished=false,code=null,posted=false,graceTimer=null,cancelTimer=null,diag=[];
+var session={},finished=false,code=null,posted=false,graceTimer=null,cancelTimer=null,diag=[],attempt=0,callbackNoCode=false,popupOpen=false,launchTimer=null;
 function el(id){return document.getElementById(id)}
 function logDiag(x){diag.push(new Date().toISOString().slice(11,19)+' '+x);try{console.log('[wa-connect]',x)}catch(_){}var d=el('diag');if(d)d.textContent=diag.join('\\n');}
 function fail(text){var b=el('go');b.disabled=false;b.textContent='Continue with Meta';el('err').textContent=text;el('msg').textContent='';logDiag('FAIL: '+text);}
@@ -846,14 +846,16 @@ window.addEventListener('message',function(e){
       // followed by FINISH and/or the code on the other channel.
       // Never fail instantly: give FINISH/code a grace window.
       if(code||finished||posted)return;
+      popupOpen=false;
       el('msg').textContent='Meta closed the signup — checking whether it finished…';
       if(cancelTimer)clearTimeout(cancelTimer);
       cancelTimer=setTimeout(function(){
         if(!code&&!finished&&!posted)fail('Meta signup was cancelled'+(x.current_step?' at '+String(x.current_step).replace(/_/g,' ').toLowerCase():'')+'. You can try again. If Meta said your account is connected, press Continue with Meta again and use the Finish button on the last screen instead of Skip/close.');
-      },6000);
+      },callbackNoCode?2000:6000);
       return;
     }
     if(d.event==='ERROR'){
+      popupOpen=false;
       if(!code)fail('Meta reported an error'+(x.error_message?': '+x.error_message:'')+(x.error_code?' ('+x.error_code+')':'')+'. You can try again.');
       return;
     }
@@ -863,13 +865,13 @@ window.addEventListener('message',function(e){
     if(w)session.wabaId=String(w);
     if(x.phone_number_id)session.phoneNumberId=String(x.phone_number_id);
     var b=x.business_id||x.businessId;if(b)session.businessId=String(b);
-    finished=true;
+    finished=true;popupOpen=false;
     if(code){maybePost();}
     else{
       el('msg').textContent='Meta finished signup — waiting for the connection code…';
       setTimeout(function(){
         if(!code&&!posted)fail('Meta finished signup but did not return a connection code. Press Continue with Meta again and use the Finish button on the last Meta screen (closing or skipping it does not issue a code).');
-      },8000);
+      },callbackNoCode?2000:8000);
     }
   }catch(err){logDiag('message parse error from '+host);}
 });
@@ -896,23 +898,38 @@ window.fbAsyncInit=function(){
   sdkReady=true;logDiag('SDK ready');
   var btn=el('go');btn.disabled=false;btn.textContent='Continue with Meta';
   btn.onclick=function(){
-    btn.disabled=true;el('err').textContent='';el('msg').textContent='';
-    session={};finished=false;code=null;posted=false;diag=[];el('diag').textContent='';if(cancelTimer){clearTimeout(cancelTimer);cancelTimer=null;}logDiag('FB.login launch config='+CFG.configId);
+    btn.disabled=true;btn.textContent='Meta window open…';el('err').textContent='';
+    el('msg').textContent='Complete the signup in the Meta window, then press Finish on its last screen.';
+    session={};finished=false;code=null;posted=false;callbackNoCode=false;popupOpen=true;
+    if(cancelTimer){clearTimeout(cancelTimer);cancelTimer=null;}
     if(graceTimer){clearTimeout(graceTimer);graceTimer=null;}
+    if(launchTimer)clearTimeout(launchTimer);
+    var myAttempt=++attempt;
+    logDiag('FB.login launch attempt='+myAttempt+' config='+CFG.configId+' extras=setup{} (v4)');
+    // Overall ceiling only: a human may legitimately spend minutes
+    // in the popup (number entry, verification). Never fail on a
+    // short timer while the popup may still be open.
+    launchTimer=setTimeout(function(){
+      if(myAttempt===attempt&&!code&&!finished&&!posted){popupOpen=false;fail('Meta signup timed out after 15 minutes. Press Continue with Meta to start again.');}
+    },15*60*1000);
     FB.login(function(r){
+      if(myAttempt!==attempt){logDiag('stale FB.login callback ignored attempt='+myAttempt);return;}
       code=r&&r.authResponse&&r.authResponse.code;
       logDiag('FB.login callback status='+(r&&r.status)+' hasCode='+Boolean(code)+' hasAuth='+Boolean(r&&r.authResponse));
-      if(code){maybePost();return;}
-      code=null;
-      // No code in the callback. The session channel may still
-      // deliver FINISH (skip/close on final screen) or CANCEL/ERROR,
-      // which explain what happened — wait briefly for it instead of
-      // instantly mislabelling a completed signup as cancelled.
-      setTimeout(function(){
-        if(posted||code)return;
-        if(finished)fail('Meta finished signup but did not return a connection code. Press Continue with Meta again and use the Finish button on the last Meta screen (closing or skipping it does not issue a code).');
-        else if(el('go').disabled)fail('Meta signup was cancelled or did not finish. You can try again.');
-      },10000);
+      if(code){popupOpen=false;maybePost();return;}
+      code=null;callbackNoCode=true;
+      // Early no-code callback: Meta can fire this while the signup
+      // popup is STILL OPEN (observed live), and the session channel
+      // may never follow. Failing here mislabels an in-progress
+      // signup as cancelled and strands the user. Stay in a waiting
+      // state: FINISH/CANCEL/ERROR session events or the 15-minute
+      // ceiling decide the outcome, and the user can start again
+      // (assets already shared make the rerun short). A code can no
+      // longer arrive for THIS attempt — the callback is consumed —
+      // so a later FINISH fails fast with the Finish instruction.
+      if(finished){fail('Meta finished signup but did not return a connection code. Press Continue with Meta again and use the Finish button on the last Meta screen (closing or skipping it does not issue a code).');return;}
+      el('msg').textContent='Meta window may still be open — finish the signup there and press Finish on the last screen. If you already closed it, start again.';
+      btn.disabled=false;btn.textContent='Start again';
     },{config_id:CFG.configId,response_type:'code',override_default_response_type:true,
        extras:{setup:{}}});
   };
