@@ -1,4 +1,4 @@
-import { useState } from 'react'
+import { useEffect, useState } from 'react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { ExternalLink, Globe, Plug } from 'lucide-react'
 import { toast } from 'sonner'
@@ -64,9 +64,12 @@ async function launchWhatsAppEmbeddedSignup(
         typeof event.data === 'string' ? JSON.parse(event.data) : event.data
       if (data?.type === 'WA_EMBEDDED_SIGNUP') {
         const d = data.data ?? {}
-        if (d.waba_id) session.wabaId = String(d.waba_id)
+        // v3/v4: waba_id; v5: messaging_account_ids (same ids).
+        const waba = d.waba_id ?? d.messaging_account_ids?.[0]
+        if (waba) session.wabaId = String(waba)
         if (d.phone_number_id) session.phoneNumberId = String(d.phone_number_id)
-        if (d.business_id) session.businessId = String(d.business_id)
+        const biz = d.business_id ?? d.businessId
+        if (biz) session.businessId = String(biz)
       }
     } catch {
       /* non-JSON postMessage from Meta */
@@ -101,17 +104,26 @@ async function launchWhatsAppEmbeddedSignup(
     w.FB.login(
       (response) => {
         const code = response?.authResponse?.code
-        // Session info can land just after the login callback.
-        window.setTimeout(() => {
-          cleanup()
-          if (code) onCode({ code, state: embedded.state, ...session })
-        }, 600)
+        if (!code) { cleanup(); return }
+        // Code and WA_EMBEDDED_SIGNUP postMessage are separate
+        // channels and can arrive out of order; the session ids are
+        // the ONLY source of waba/phone (granular targets carry the
+        // business id, and the token has no business_management to
+        // list its WABAs). Wait for them before posting the code.
+        const started = Date.now()
+        const poll = () => {
+          if (session.wabaId || session.phoneNumberId || Date.now() - started > 10000) {
+            cleanup()
+            onCode({ code, state: embedded.state, ...session })
+          } else window.setTimeout(poll, 250)
+        }
+        poll()
       },
       {
         config_id: embedded.configId,
         response_type: 'code',
         override_default_response_type: true,
-        extras: { sessionInfoVersion: '3' },
+        extras: { setup: {}, sessionInfoVersion: '3' },
       },
     )
     return true
@@ -218,6 +230,20 @@ function ConnectionRow({
   const queryClient = useQueryClient()
   const [confirming, setConfirming] = useState(false)
   const [linkEntityId, setLinkEntityId] = useState('')
+
+  // Preload the FB SDK so FB.login runs inside the click's user
+  // activation (async load after click gets popup-blocked, which
+  // previously fell back to the session-less redirect dialog).
+  useEffect(() => {
+    if (channel !== 'WHATSAPP') return
+    const w = window as unknown as { FB?: unknown }
+    if (w.FB || document.querySelector('script[src*="connect.facebook.net"]')) return
+    const script = document.createElement('script')
+    script.src = 'https://connect.facebook.net/en_US/sdk.js'
+    script.async = true
+    script.defer = true
+    document.head.appendChild(script)
+  }, [channel])
 
   const invalidate = () => {
     queryClient.invalidateQueries({ queryKey: ['inbox-channels'] })
@@ -459,7 +485,14 @@ function ChannelCard({
           invalidate()
           return
         }
-        // SDK blocked/unavailable: fall back to the redirect dialog.
+        // No redirect fallback: the redirect dialog cannot capture
+        // WA_EMBEDDED_SIGNUP session info, so it always fails with
+        // session=none. Surface the SDK problem honestly instead.
+        toast.error(
+          'Could not load the Meta signup popup. Disable ad/tracker blockers for this site and try again.',
+        )
+        invalidate()
+        return
       }
       if (result.oauthConfigured !== false && url) {
         window.open(url, '_blank', 'noopener,noreferrer')
@@ -548,7 +581,7 @@ function ChannelCard({
           {intent.message}
         </p>
       )}
-      {intentUrl && (
+      {intentUrl && channel !== 'WHATSAPP' && (
         <a
           href={intentUrl}
           target='_blank'
