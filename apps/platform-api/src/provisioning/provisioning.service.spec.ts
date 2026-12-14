@@ -74,7 +74,7 @@ function makeService() {
     subscription: {
       findUnique: jest.fn().mockResolvedValue({
         id: 'sub-1',
-        status: 'PAST_DUE',
+        status: 'PAYMENT_PENDING',
         currentPeriodStart: new Date('2026-01-01T00:00:00Z'),
         currentPeriodEnd: new Date('2026-01-01T00:00:00Z'),
       }),
@@ -764,7 +764,7 @@ describe('ProvisioningService', () => {
       return ctx;
     }
 
-    it('provisions PAST_DUE pending payment with quantity modules and an advance-discount invoice (no fake trial)', async () => {
+    it('provisions PAYMENT_PENDING pending payment with quantity modules and an advance-discount invoice (no fake trial)', async () => {
       const { service, prisma, invoices, billing } = purchaseSetup();
 
       const job = await service.startForSignup('signup-1');
@@ -774,7 +774,7 @@ describe('ProvisioningService', () => {
       expect(create.trialEndsAt).toBeNull();
       expect(create.subscription.create).toMatchObject({
         planVersionId: 'pv-growth',
-        status: 'PAST_DUE',
+        status: 'PAYMENT_PENDING',
         trialEndsAt: null,
         // 12 months prepaid: first period paid by the invoice, the
         // other 11 roll free at renewal (quota resets monthly).
@@ -810,7 +810,7 @@ describe('ProvisioningService', () => {
       expect(billing.applyPaidInvoiceEffects).not.toHaveBeenCalled();
       expect(prisma.tenant.update).toHaveBeenCalledWith({
         where: { id: 'tenant-1' },
-        data: { status: 'PAST_DUE', graceEndsAt: null },
+        data: { status: 'PAYMENT_PENDING', graceEndsAt: null },
       });
     });
 
