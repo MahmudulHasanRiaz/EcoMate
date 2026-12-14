@@ -595,6 +595,7 @@ class _AppShellState extends State<AppShell> with WidgetsBindingObserver {
                             maxLines: 1,
                             overflow: TextOverflow.ellipsis,
                             textAlign: TextAlign.center,
+                            style: const TextStyle(fontSize: 12),
                           ),
                         ),
                     ],
