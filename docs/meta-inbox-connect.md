@@ -71,3 +71,41 @@ succeed at selection yet fail asset resolution/webhooks for assets
 outside the app's own roles — diagnostics in the callback error and
 server log (`Meta <channel> callback asset resolution: ...`) show
 which step Meta emptied.
+
+## WhatsApp central connect page (all tenant domains)
+
+Meta's **Allowed Domains for the JavaScript SDK** is exact-origin and
+supports **no wildcard** (verified against Meta docs, 2026-12-14).
+Running Embedded Signup on each tenant subdomain / custom domain
+would therefore need per-tenant whitelisting — never do that.
+
+Instead WhatsApp connect runs on one central page on the platform
+API origin:
+
+- `GET /api/inbox/oauth/whatsapp/connect?state=…` — serves the FB JS
+  SDK Embedded Signup page. The HMAC-signed state (15 min) carries
+  tenant, selected entity and the admin return origin; nothing
+  tenant-identifying is trusted from query input.
+- `POST /api/inbox/oauth/whatsapp/embedded-signup` — same-origin
+  completion (code + `WA_EMBEDDED_SIGNUP` session ids), public but
+  state-guarded, strict rate limit, feature re-checked inside the
+  tenant context before saving.
+- On success the page `postMessage`s `{type:'ecomate-whatsapp-connect'}`
+  to the signed return origin only; the tenant admin refreshes.
+
+One-time Meta app setup (Facebook Login for Business → Settings):
+
+1. **Login with the JavaScript SDK: Yes.**
+2. **Allowed Domains for the JavaScript SDK** — only the central
+   origins, e.g. `https://api.em.commercians.com` and staging
+   `https://api.staging.em.commercians.com`. Never add tenant
+   subdomains or client custom domains.
+3. App Domains: the platform domains above. Valid OAuth Redirect
+   URIs keep the existing `/api/inbox/oauth/{channel}/callback` URLs.
+4. WhatsApp Embedded Signup configuration (`config_id`) must grant
+   `whatsapp_business_messaging` + `whatsapp_business_management`.
+
+This pattern is the template for any future provider whose SDK
+requires an exact-origin allowlist: central platform page + signed
+state + postMessage back, so tenant/custom domains never need
+provider-side registration.

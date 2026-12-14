@@ -422,6 +422,7 @@ export class InboxChannelsService {
   async connectIntent(
     channelParam: string,
     salesChannelEntityId?: string,
+    returnOrigin?: string,
   ) {
     const tenantId = requireTenantId();
     const channel = this.assertChannel(channelParam);
@@ -462,7 +463,13 @@ export class InboxChannelsService {
         message: `Platform app for ${channel} is not configured yet; EcoMate must configure it in the console (Settings → Inbox Channels) and complete provider review before this channel can be connected.`,
       };
     }
-    const state = signInboxState(tenantId, channel, selectedEntity?.id);
+    const safeReturnOrigin =
+      returnOrigin && /^https:\/\/[a-z0-9.-]+(?::\d+)?$/i.test(returnOrigin)
+        ? returnOrigin
+        : undefined;
+    const state = signInboxState(
+      tenantId, channel, selectedEntity?.id, safeReturnOrigin,
+    );
     const redirectUri = callbackUri(channel);
     let connectUrl: string;
     if (channel === 'TIKTOK') {
@@ -474,6 +481,15 @@ export class InboxChannelsService {
           : (apps.meta.configId as string);
       connectUrl = metaAuthorizeUrl(apps, configId, redirectUri, state);
     }
+    if (channel === 'WHATSAPP') {
+      // Central connect page on the platform API origin: Meta's JS SDK
+      // Allowed Domains is exact-origin (no wildcard), so running
+      // Embedded Signup on each tenant subdomain/custom domain would
+      // need per-tenant whitelisting. One central origin works for
+      // every tenant; the signed state carries the tenant.
+      const base = (process.env.PUBLIC_API_BASE_URL || '').replace(/\/+$/, '');
+      connectUrl = `${base}/api/inbox/oauth/whatsapp/connect?state=${encodeURIComponent(state)}`;
+    }
     return {
       ...this.channelView(channel, existing as never, true),
       accounts,
@@ -484,14 +500,7 @@ export class InboxChannelsService {
       // so the WA_EMBEDDED_SIGNUP session info (waba_id /
       // phone_number_id / business_id) can be captured; the redirect
       // dialog loses it and granular target_ids are often empty.
-      embeddedSignup:
-        channel === 'WHATSAPP'
-          ? {
-              appId: apps.meta.appId,
-              configId: apps.whatsapp.configId,
-              state,
-            }
-          : null,
+      embeddedSignup: null,
       message: null,
     };
   }
@@ -758,6 +767,84 @@ export class InboxChannelsService {
   }
 
   // ── OAuth callback ─────────────────────────────────────────────────
+
+  /**
+   * Central WhatsApp Embedded Signup page (platform API origin only).
+   * Meta requires the exact origin in Allowed Domains for the JS SDK
+   * and supports no wildcard, so this page is the single whitelisted
+   * origin for all tenant subdomains and custom domains. The signed
+   * state (15 min, HMAC) is the only credential; tenant + entity +
+   * return origin come from it, never from query input.
+   */
+  async whatsappConnectPage(stateToken: string): Promise<string> {
+    const state = verifyInboxState(stateToken ?? '');
+    if (!state || state.channel !== 'WHATSAPP') {
+      throw new UnauthorizedException('Invalid or expired connect state');
+    }
+    const apps = await this.apps.getApps();
+    if (!this.oauthConfiguredFor('WHATSAPP', apps)) {
+      throw new ConflictException('Platform app for WHATSAPP is not configured');
+    }
+    const cfg = JSON.stringify({
+      appId: apps.meta.appId,
+      configId: apps.whatsapp.configId,
+      state: stateToken,
+      returnOrigin: state.returnOrigin ?? null,
+    }).replace(/</g, '\\u003c');
+    return `<!doctype html><html lang="en"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Connect WhatsApp — EcoMate</title>
+<style>body{font-family:system-ui,sans-serif;margin:0;display:grid;place-items:center;min-height:100vh;background:#f6f7f9;color:#111}main{background:#fff;border:1px solid #e5e7eb;border-radius:6px;padding:28px;max-width:380px;width:calc(100% - 48px);text-align:center}button{background:#25d366;border:0;border-radius:4px;padding:11px 18px;font-weight:600;cursor:pointer;width:100%}button:disabled{opacity:.55;cursor:default}p{color:#555;font-size:14px;line-height:1.5}#err{color:#b91c1c}</style>
+</head><body><main><h1 style="font-size:20px;margin:0 0 8px">Connect WhatsApp</h1>
+<p>Continue with Meta to choose the WhatsApp Business account and number for your EcoMate workspace.</p>
+<button id="go" disabled>Loading Meta…</button><p id="msg"></p><p id="err"></p></main>
+<script>
+var CFG=${cfg};var session={};
+window.addEventListener('message',function(e){
+  if(!String(e.origin).endsWith('facebook.com'))return;
+  try{var d=typeof e.data==='string'?JSON.parse(e.data):e.data;
+    if(d&&d.type==='WA_EMBEDDED_SIGNUP'){var x=d.data||{};
+      var w=x.waba_id||(x.messaging_account_ids&&x.messaging_account_ids[0]);
+      if(w)session.wabaId=String(w);
+      if(x.phone_number_id)session.phoneNumberId=String(x.phone_number_id);
+      var b=x.business_id||x.businessId;if(b)session.businessId=String(b);
+    }}catch(_){}
+});
+function done(ok,text){
+  document.getElementById('msg').textContent=text;
+  if(window.opener&&CFG.returnOrigin){
+    window.opener.postMessage({type:'ecomate-whatsapp-connect',ok:ok},CFG.returnOrigin);
+  }
+}
+window.fbAsyncInit=function(){
+  FB.init({appId:CFG.appId,autoLogAppEvents:true,xfbml:false,version:'v21.0'});
+  var btn=document.getElementById('go');btn.disabled=false;btn.textContent='Continue with Meta';
+  btn.onclick=function(){
+    btn.disabled=true;document.getElementById('err').textContent='';
+    FB.login(function(r){
+      var code=r&&r.authResponse&&r.authResponse.code;
+      if(!code){btn.disabled=false;document.getElementById('err').textContent='Meta signup was cancelled or did not finish. You can try again.';return;}
+      var started=Date.now();
+      (function poll(){
+        if(session.wabaId||session.phoneNumberId||Date.now()-started>10000){
+          fetch('/api/inbox/oauth/whatsapp/embedded-signup',{method:'POST',
+            headers:{'content-type':'application/json'},
+            body:JSON.stringify(Object.assign({code:code,state:CFG.state},session))})
+          .then(function(res){return res.json().catch(function(){return{}}).then(function(j){return{ok:res.ok,j:j}})})
+          .then(function(x){
+            if(x.ok){done(true,'WhatsApp connected. You can close this tab and return to EcoMate.');}
+            else{btn.disabled=false;document.getElementById('err').textContent=(x.j&&x.j.message)||'Connection failed. Please try again.';}
+          }).catch(function(){btn.disabled=false;document.getElementById('err').textContent='Network error. Please try again.';});
+        }else setTimeout(poll,250);
+      })();
+    },{config_id:CFG.configId,response_type:'code',override_default_response_type:true,
+       extras:{setup:{},sessionInfoVersion:'3'}});
+  };
+};
+</script>
+<script async defer src="https://connect.facebook.net/en_US/sdk.js"></script>
+</body></html>`;
+  }
 
   /** WhatsApp Embedded Signup completion (JS SDK code + session info). */
   async handleWhatsAppEmbeddedSignup(body: {

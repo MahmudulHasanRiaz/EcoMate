@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react'
+import { useState } from 'react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { ExternalLink, Globe, Plug } from 'lucide-react'
 import { toast } from 'sonner'
@@ -28,109 +28,6 @@ const CHANNEL_HINTS: Record<InboxChannel, string> = {
     'Only numbers in a Business Manager you can share are selectable; Meta test numbers are for testing only',
   TIKTOK: 'Each TikTok account connects separately',
   WEBSITE: 'Chat on your storefront',
-}
-
-/**
- * WhatsApp Embedded Signup via the Facebook JS SDK. The redirect
- * dialog cannot capture the WA_EMBEDDED_SIGNUP session info
- * (waba_id / phone_number_id / business_id) and the BISU token's
- * granular target_ids are often empty, so the backend discovered
- * 0 numbers. Capture the postMessage + FB.login code here and hand
- * both to the backend. Resolves false when the SDK cannot load so
- * the caller can fall back to the redirect URL.
- */
-async function launchWhatsAppEmbeddedSignup(
-  embedded: { appId: string; configId: string; state: string },
-  onCode: (body: {
-    code: string; state: string
-    wabaId?: string; phoneNumberId?: string; businessId?: string
-  }) => void,
-): Promise<boolean> {
-  const w = window as unknown as {
-    FB?: {
-      init: (o: Record<string, unknown>) => void
-      login: (
-        cb: (r: { authResponse?: { code?: string } }) => void,
-        o: Record<string, unknown>,
-      ) => void
-    }
-    fbAsyncInit?: () => void
-  }
-  const session: { wabaId?: string; phoneNumberId?: string; businessId?: string } = {}
-  const onMessage = (event: MessageEvent) => {
-    if (!String(event.origin).endsWith('facebook.com')) return
-    try {
-      const data =
-        typeof event.data === 'string' ? JSON.parse(event.data) : event.data
-      if (data?.type === 'WA_EMBEDDED_SIGNUP') {
-        const d = data.data ?? {}
-        // v3/v4: waba_id; v5: messaging_account_ids (same ids).
-        const waba = d.waba_id ?? d.messaging_account_ids?.[0]
-        if (waba) session.wabaId = String(waba)
-        if (d.phone_number_id) session.phoneNumberId = String(d.phone_number_id)
-        const biz = d.business_id ?? d.businessId
-        if (biz) session.businessId = String(biz)
-      }
-    } catch {
-      /* non-JSON postMessage from Meta */
-    }
-  }
-  window.addEventListener('message', onMessage)
-  const cleanup = () => window.removeEventListener('message', onMessage)
-  try {
-    if (!w.FB) {
-      const loaded = await new Promise<boolean>((resolve) => {
-        const timer = window.setTimeout(() => resolve(false), 8000)
-        w.fbAsyncInit = () => {
-          window.clearTimeout(timer)
-          resolve(true)
-        }
-        const script = document.createElement('script')
-        script.src = 'https://connect.facebook.net/en_US/sdk.js'
-        script.async = true
-        script.defer = true
-        script.onerror = () => {
-          window.clearTimeout(timer)
-          resolve(false)
-        }
-        document.head.appendChild(script)
-      })
-      if (!loaded || !w.FB) {
-        cleanup()
-        return false
-      }
-    }
-    w.FB.init({ appId: embedded.appId, autoLogAppEvents: true, xfbml: false, version: 'v21.0' })
-    w.FB.login(
-      (response) => {
-        const code = response?.authResponse?.code
-        if (!code) { cleanup(); return }
-        // Code and WA_EMBEDDED_SIGNUP postMessage are separate
-        // channels and can arrive out of order; the session ids are
-        // the ONLY source of waba/phone (granular targets carry the
-        // business id, and the token has no business_management to
-        // list its WABAs). Wait for them before posting the code.
-        const started = Date.now()
-        const poll = () => {
-          if (session.wabaId || session.phoneNumberId || Date.now() - started > 10000) {
-            cleanup()
-            onCode({ code, state: embedded.state, ...session })
-          } else window.setTimeout(poll, 250)
-        }
-        poll()
-      },
-      {
-        config_id: embedded.configId,
-        response_type: 'code',
-        override_default_response_type: true,
-        extras: { setup: {}, sessionInfoVersion: '3' },
-      },
-    )
-    return true
-  } catch {
-    cleanup()
-    return false
-  }
 }
 
 function statusLabel(state: ChannelState): string {
@@ -389,19 +286,6 @@ function ChannelCard({
   const featureIncluded =
     !entitlementsLoaded || hasFeature(INBOX_CHANNEL_FEATURES[channel])
   const isWebsite = channel === 'WEBSITE'
-  // Preload the FB SDK so FB.login runs inside the click's user
-  // activation (async load after click gets popup-blocked, which
-  // previously fell back to the session-less redirect dialog).
-  useEffect(() => {
-    if (channel !== 'WHATSAPP') return
-    const w = window as unknown as { FB?: unknown }
-    if (w.FB || document.querySelector('script[src*="connect.facebook.net"]')) return
-    const script = document.createElement('script')
-    script.src = 'https://connect.facebook.net/en_US/sdk.js'
-    script.async = true
-    script.defer = true
-    document.head.appendChild(script)
-  }, [channel])
 
   const connected = connections.filter((c) => c.connected)
   const accounts = connections.filter((c) => c.connectionId)
@@ -451,51 +335,41 @@ function ChannelCard({
     onError: () => toast.error('Could not create the entity.'),
   })
 
-  const embeddedMutation = useMutation({
-    mutationFn: (body: {
-      code: string; state: string
-      wabaId?: string; phoneNumberId?: string; businessId?: string
-    }) => inboxApi.whatsappEmbeddedSignup(body),
-    onSuccess: () => {
-      toast.success('WhatsApp connected.')
-      invalidate()
-    },
-    onError: () =>
-      toast.error(
-        'WhatsApp signup finished but no number could be connected. Check the number is registered in your Business Manager and try again.',
-      ),
-  })
-
   const connectMutation = useMutation({
     mutationFn: () =>
       inboxApi.connectIntent(channel, selectedEntityId || undefined),
-    onSuccess: async (result) => {
+    onSuccess: (result) => {
       setIntent(result)
       const url = result.connectUrl ?? result.url
-      if (
-        channel === 'WHATSAPP' &&
-        result.oauthConfigured !== false &&
-        result.embeddedSignup
-      ) {
-        const launched = await launchWhatsAppEmbeddedSignup(
-          result.embeddedSignup,
-          (body) => embeddedMutation.mutate(body),
+      if (result.oauthConfigured !== false && url) {
+        // WhatsApp opens EcoMate's central connect page (platform
+        // origin): Meta's JS SDK domain allowlist is exact-origin
+        // with no wildcard, so tenant subdomains/custom domains must
+        // never run Embedded Signup themselves. The central page
+        // postMessages completion back to this origin only.
+        const popup = window.open(
+          url, '_blank', 'noopener=no,width=640,height=760',
         )
-        if (launched) {
-          invalidate()
+        if (!popup) {
+          toast.error('Allow popups for this site to connect.')
           return
         }
-        // No redirect fallback: the redirect dialog cannot capture
-        // WA_EMBEDDED_SIGNUP session info, so it always fails with
-        // session=none. Surface the SDK problem honestly instead.
-        toast.error(
-          'Could not load the Meta signup popup. Disable ad/tracker blockers for this site and try again.',
+        let centralOrigin = ''
+        try { centralOrigin = new URL(url).origin } catch { /* ignore */ }
+        const onMessage = (event: MessageEvent) => {
+          if (event.origin !== centralOrigin) return
+          const data = event.data as { type?: string; ok?: boolean }
+          if (data?.type !== 'ecomate-whatsapp-connect') return
+          window.removeEventListener('message', onMessage)
+          if (data.ok) toast.success('WhatsApp connected.')
+          invalidate()
+        }
+        window.addEventListener('message', onMessage)
+        window.setTimeout(
+          () => window.removeEventListener('message', onMessage), 15 * 60 * 1000,
         )
-        invalidate()
-        return
-      }
-      if (result.oauthConfigured !== false && url) {
-        window.open(url, '_blank', 'noopener,noreferrer')
+        // Fallback refresh for flows without postMessage (Messenger etc).
+        window.setTimeout(invalidate, 8000)
       } else if (!result.message) {
         toast.info(
           `${CHANNEL_LABELS[channel]} is not configured on the platform yet.`,
@@ -581,7 +455,7 @@ function ChannelCard({
           {intent.message}
         </p>
       )}
-      {intentUrl && channel !== 'WHATSAPP' && (
+      {intentUrl && (
         <a
           href={intentUrl}
           target='_blank'

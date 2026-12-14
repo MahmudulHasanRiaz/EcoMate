@@ -642,6 +642,58 @@ export class InboxWebhooksController {
     }
   }
 
+  // ── Central WhatsApp Embedded Signup page ────────────────────────
+  // Single platform origin whitelisted in Meta (JS SDK Allowed
+  // Domains is exact-origin, no wildcard): every tenant subdomain
+  // and custom domain connects through here. Signed state only.
+  @Public()
+  @SkipTenant()
+  @SkipSubscription()
+  @RateLimitPolicy('strict_public')
+  @Get('inbox/oauth/whatsapp/connect')
+  async whatsappConnect(
+    @Query('state') state: string,
+    @Res() res: any,
+  ) {
+    try {
+      const html = await this.channels.whatsappConnectPage(state ?? '');
+      return res.status(200)
+        .header('content-type', 'text/html')
+        .header('cache-control', 'no-store')
+        .header('referrer-policy', 'no-referrer')
+        .header('x-content-type-options', 'nosniff')
+        .header('content-security-policy',
+          "default-src 'none'; script-src 'unsafe-inline' https://connect.facebook.net; connect-src 'self' https://www.facebook.com https://graph.facebook.com; frame-src https://www.facebook.com; img-src https: data:; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'")
+        .send(html);
+    } catch (error) {
+      const message = error instanceof Error ? error.message : 'Connection failed';
+      return res.status(400).header('content-type', 'text/html')
+        .send(`<!doctype html><title>EcoMate</title><p>${message.replace(/[<>&]/g, '')}</p>`);
+    }
+  }
+
+  @Public()
+  @SkipTenant()
+  @SkipSubscription()
+  @RateLimitPolicy('strict_public')
+  @HttpCode(HttpStatus.OK)
+  @Post('inbox/oauth/whatsapp/embedded-signup')
+  async whatsappEmbeddedSignupPublic(@Body() body: any) {
+    const str = (v: unknown, max: number) =>
+      typeof v === 'string' && v.length > 0 && v.length <= max ? v : undefined;
+    const code = str(body?.code, 2048);
+    const state = str(body?.state, 4096);
+    if (!code || !state) {
+      throw new UnauthorizedException('Invalid connect request');
+    }
+    return this.channels.handleWhatsAppEmbeddedSignup({
+      code, state,
+      wabaId: str(body?.wabaId, 64),
+      phoneNumberId: str(body?.phoneNumberId, 64),
+      businessId: str(body?.businessId, 64),
+    });
+  }
+
   // ── OAuth callback ─────────────────────────────────────────────────
   @Public()
   @SkipTenant()

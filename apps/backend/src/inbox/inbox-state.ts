@@ -73,6 +73,8 @@ export interface InboxOAuthState {
   channel: string;
   /** Sales Channels entity chosen before OAuth (optional). */
   salesChannelEntityId?: string;
+  /** Admin origin to postMessage completion to (central connect page). */
+  returnOrigin?: string;
   nonce: string;
   exp: number;
 }
@@ -81,12 +83,14 @@ export function signInboxState(
   tenantId: string,
   channel: string,
   salesChannelEntityId?: string,
+  returnOrigin?: string,
 ): string {
   return sign({
     kind: 'inbox-oauth',
     tenantId,
     channel,
     ...(salesChannelEntityId ? { salesChannelEntityId } : {}),
+    ...(returnOrigin ? { returnOrigin } : {}),
     nonce: randomUUID(),
     exp: Date.now() + INBOX_STATE_TTL_MS,
   });
