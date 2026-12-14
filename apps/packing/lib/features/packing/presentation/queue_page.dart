@@ -897,8 +897,6 @@ class _QueueTab extends StatelessWidget {
                       state.orders.length,
                       state.total,
                     ),
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
                     style: TextStyle(color: PackingTokens.mutedText(context)),
                   ),
                 ),
