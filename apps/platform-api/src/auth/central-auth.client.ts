@@ -430,6 +430,22 @@ export class CentralAuthClient {
     return result.json as CentralUser;
   }
 
+  /** Create/ensure tenant org (id === tenant id) + owner member. Idempotent. */
+  async provisionOrganization(input: {
+    organizationId: string;
+    userId: string;
+    name: string;
+    slug: string;
+  }): Promise<{ id: string; name: string; slug: string }> {
+    const result = await this.internalRequest(
+      '/internal/organizations/provision',
+      'POST',
+      input,
+    );
+    this.assertInternalOk(result, 201, 'provision organization');
+    return result.json as { id: string; name: string; slug: string };
+  }
+
   async updateCentralUser(
     id: string,
     input: {

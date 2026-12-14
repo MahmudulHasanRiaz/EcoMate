@@ -3,22 +3,14 @@
 import { Home, LayoutGrid, ShoppingBag, User, Search } from "lucide-react";
 import Link from "next/link";
 import { usePathname } from "next/navigation";
-import { useEffect, useRef } from "react";
 
 export default function BottomNav() {
   const pathname = usePathname();
-  const navRef = useRef<HTMLDivElement>(null);
 
-  useEffect(() => {
-    if (navRef.current && pathname?.startsWith('/products/')) {
-      navRef.current.style.display = 'none';
-    }
-  }, [pathname]);
-
-  if (pathname && pathname.startsWith('/checkout')) return null;
+  if (pathname && (pathname.startsWith('/checkout') || pathname.startsWith('/products/'))) return null;
 
   return (
-    <div ref={navRef} className="fixed bottom-4 left-0 right-0 z-50 md:hidden flex justify-center pointer-events-none px-4 pb-safe">
+    <div className="fixed bottom-4 left-0 right-0 z-50 md:hidden flex justify-center pointer-events-none px-4 pb-safe">
       <nav className="bg-white/95 backdrop-blur-md shadow-[0_8px_30px_rgba(0,0,0,0.12)] border border-gray-100/80 rounded-[20px] w-full max-w-sm pointer-events-auto flex items-center justify-around h-[52px]">
           <Link 
             href="/"

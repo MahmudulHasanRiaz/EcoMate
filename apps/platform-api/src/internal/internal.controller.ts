@@ -433,9 +433,9 @@ export class InternalController {
           hosts: tenant.domains
             .filter(
               (domain) =>
-                domain.type === 'SUBDOMAIN' ||
-                domain.status === 'VERIFIED' ||
-                domain.status === 'ACTIVE',
+                // Ready means ready: a PENDING subdomain host must
+                // not resolve against a half-seeded tenant.
+                domain.status === 'VERIFIED' || domain.status === 'ACTIVE',
             )
             .map((domain) => domain.host),
           // Canonical/main host + explicit redirect aliases, so backend

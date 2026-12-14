@@ -169,6 +169,16 @@ export class TenantsController {
     return this.tenants.create(dto, user?.id);
   }
 
+  @Post(':id/repair-owner')
+  @Roles('SUPERADMIN', 'SUPPORT')
+  repairOwner(
+    @Param('id', ParseUUIDPipe) id: string,
+    @Body() dto: { ownerPassword?: string },
+    @CurrentPlatformUser() user?: { id: string },
+  ) {
+    return this.tenants.repairOwner(id, dto?.ownerPassword, user?.id);
+  }
+
   @Post(':id/provisioning/retry')
   @Roles('SUPERADMIN', 'BILLING', 'SUPPORT')
   retryProvisioning(
