@@ -115,8 +115,8 @@ class _AppState extends State<App> {
     final language = LocaleController.instance.language;
     return MaterialApp(
       title: widget.flavor.displayName,
-      theme: AppTheme.light,
-      darkTheme: AppTheme.dark,
+      theme: AppTheme.lightFor(bangla: language == AppLanguage.bn),
+      darkTheme: AppTheme.darkFor(bangla: language == AppLanguage.bn),
       themeMode: ThemeMode.system,
       scrollBehavior: const _AppScrollBehavior(),
       navigatorKey: rootNavigatorKey,

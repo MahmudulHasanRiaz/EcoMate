@@ -40,11 +40,13 @@
 /// Build 14 = stats `pending` (Confirmed assigned to me) labelled
 /// "Assigned to me" / "আমাকে দেওয়া" instead of "Queue" — it is not
 /// the tenant-wide queue total (Boss screenshot 2026-12-14: ২ vs ৭).
+/// Build 15 = bundled Anek Bangla font for Bangla UI (400-700,
+/// OFL); Bengali digits verified correct in-family.
 class AppVersion {
   const AppVersion._();
 
-  static const String version = '1.0.8';
-  static const int buildNumber = 14;
+  static const String version = '1.0.9';
+  static const int buildNumber = 15;
 
   /// `EcoMate v1.0.3 (Build 9)` — shown muted under the auth card.
   static const String label = 'EcoMate v$version (Build $buildNumber)';

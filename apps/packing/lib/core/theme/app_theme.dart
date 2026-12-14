@@ -6,11 +6,24 @@ import 'design_tokens.dart';
 class AppTheme {
   const AppTheme._();
 
+  /// Bundled Bangla UI font (pubspec `fonts:`). Anek Bangla's
+  /// Bengali digits (০-৯) are correct, so Bangla counts/times stay
+  /// in this family — no digit fallback needed. Latin identifiers
+  /// (order ID/SKU/phone) also render in it on Bangla pages, which
+  /// keeps one consistent voice per page.
+  static const String banglaFontFamily = 'AnekBangla';
+
   static ThemeData get light => _build(Brightness.light);
 
   static ThemeData get dark => _build(Brightness.dark);
 
-  static ThemeData _build(Brightness brightness) {
+  static ThemeData lightFor({bool bangla = false}) =>
+      _build(Brightness.light, bangla: bangla);
+
+  static ThemeData darkFor({bool bangla = false}) =>
+      _build(Brightness.dark, bangla: bangla);
+
+  static ThemeData _build(Brightness brightness, {bool bangla = false}) {
     final isDark = brightness == Brightness.dark;
     final primary = isDark ? DesignTokens.primaryDark : DesignTokens.primaryLight;
     final onPrimary = isDark ? DesignTokens.onPrimaryDark : DesignTokens.onPrimaryLight;
@@ -43,6 +56,12 @@ class AppTheme {
 
     return ThemeData(
       brightness: brightness,
+      // Bangla pages use the bundled Anek Bangla everywhere;
+      // English keeps the platform Latin font. ThemeData.fontFamily
+      // flows into the text theme and default text style, so
+      // widget-level TextStyles without a family inherit it.
+      fontFamily: bangla ? banglaFontFamily : null,
+      fontFamilyFallback: bangla ? const ['Noto Sans Bengali'] : null,
       colorScheme: colorScheme,
       scaffoldBackgroundColor: background,
       cardColor: card,
