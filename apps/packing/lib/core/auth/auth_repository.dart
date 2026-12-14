@@ -264,6 +264,7 @@ class AuthRepository {
       await sessionStore.saveActiveOrg(
         id: org.id,
         name: org.name,
+        slug: org.slug,
         host: host ?? '',
         role: org.role,
       );
@@ -282,6 +283,7 @@ class AuthRepository {
     await sessionStore.saveActiveOrg(
       id: org.id,
       name: org.name,
+      slug: org.slug,
       host: host,
       role: org.role,
     );

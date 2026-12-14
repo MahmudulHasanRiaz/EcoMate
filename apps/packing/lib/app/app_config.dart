@@ -46,6 +46,36 @@ class AppConfig {
         : 'https://api.staging.em.commercians.com';
   }
 
+  /// Platform tenant subdomain base for this environment:
+  /// staging tenants live at `{slug}.staging.faah.net`, production
+  /// at `{slug}.faah.net` (domain architecture, Boss 2026-11-22).
+  static String get tenantBaseDomain =>
+      isProduction ? 'faah.net' : 'staging.faah.net';
+
+  /// Picks the host the app calls the tenant API on.
+  ///
+  /// The platform lookup returns the tenant's PRIMARY domain, and a
+  /// verified custom domain auto-promotes to primary — so the lookup
+  /// can hand back `www.tenant.com`. That host is storefront-facing:
+  /// the staging edge serves only `*.staging.faah.net` tenant hosts,
+  /// so a staging custom domain falls into the production catch-all
+  /// and TLS is denied (empty reply — Build 12 device proof,
+  /// 2026-12-14: www.panjabiclub.com / www.zammam.com). The tenant
+  /// API therefore always goes to the platform subdomain derived
+  /// from the tenant slug, which the edge serves in both
+  /// environments and which cannot be crossed with another tenant.
+  /// The returned host is used only when no valid slug is known.
+  static String selectTenantApiHost({
+    required String slug,
+    required String returnedHost,
+  }) {
+    final cleanSlug = slug.trim().toLowerCase();
+    if (RegExp(r'^[a-z0-9][a-z0-9-]*$').hasMatch(cleanSlug)) {
+      return '$cleanSlug.$tenantBaseDomain';
+    }
+    return returnedHost.trim();
+  }
+
   /// Console (platform-admin) host — the public source of the enabled
   /// social providers (`GET /api/public/oauth-providers`, same source
   /// the console login uses). Production `console.em.commercians.com`.

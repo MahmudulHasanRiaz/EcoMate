@@ -101,7 +101,7 @@ void main() {
       expect(failure.statusCode, 401);
       expect(
         failure.diagnosticLine,
-        'canary.staging.faah.net · /api/auth/me · 401',
+        'sessionExpired · canary.staging.faah.net · /api/auth/me · 401',
       );
     });
 

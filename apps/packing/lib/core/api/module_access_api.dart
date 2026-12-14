@@ -1,5 +1,6 @@
 import 'dart:async';
 
+import '../../app/app_config.dart';
 import '../auth/session_store.dart';
 import '../utils/logger.dart';
 import 'access_failure.dart';
@@ -70,7 +71,12 @@ class HttpModuleAccessApi implements ModuleAccessApi {
   @override
   Future<ModuleAccess> loadAccess() async {
     final org = await sessionStore.getActiveOrg();
-    final host = org?.host ?? '';
+    // Effective API host: platform subdomain from the slug, even if
+    // an older build stored the custom domain (Build 13).
+    final host = AppConfig.selectTenantApiHost(
+      slug: org?.slug ?? '',
+      returnedHost: org?.host ?? '',
+    );
     if (host.isEmpty) {
       throw const AccessFailure(
         reason: AccessFailureReason.noOrganization,

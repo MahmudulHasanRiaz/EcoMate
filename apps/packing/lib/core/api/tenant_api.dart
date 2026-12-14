@@ -24,7 +24,8 @@ class TenantHost {
   final String slug;
   final String name;
 
-  /// Primary host, e.g. `canary.staging.faah.net` (no scheme).
+  /// Tenant API host (no scheme): the platform subdomain, e.g.
+  /// `canary-test-store.staging.faah.net` — never the custom domain.
   final String host;
 }
 
@@ -50,6 +51,17 @@ class TenantApi {
       uri: uri,
       timeout: timeout,
     );
-    return TenantHost.fromJson(json);
+    final resolved = TenantHost.fromJson(json);
+    // Never call the tenant API on the primary (possibly custom)
+    // domain — see AppConfig.selectTenantApiHost.
+    return TenantHost(
+      id: resolved.id,
+      slug: resolved.slug,
+      name: resolved.name,
+      host: AppConfig.selectTenantApiHost(
+        slug: resolved.slug,
+        returnedHost: resolved.host,
+      ),
+    );
   }
 }

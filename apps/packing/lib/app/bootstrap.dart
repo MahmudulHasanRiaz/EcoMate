@@ -64,7 +64,13 @@ Future<void> bootstrap(AppFlavor flavor) async {
         hostOf(AppConfig.authHost),
         hostOf(AppConfig.platformApiHost),
         hostOf(AppConfig.consoleHost),
-        if (org != null && org.host.isNotEmpty) hostOf(org.host),
+        if (org != null)
+          hostOf(
+            AppConfig.selectTenantApiHost(
+              slug: org.slug,
+              returnedHost: org.host,
+            ),
+          ),
       };
     },
   );

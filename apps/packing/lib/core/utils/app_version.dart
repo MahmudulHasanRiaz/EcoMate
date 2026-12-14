@@ -31,11 +31,17 @@
 /// removed, busy guards (no duplicate OTP), '*' feature wildcard,
 /// cookie host scoping + host re-resolve on restore, centered
 /// 400px auth/no-access layout, organization terminology.
+/// Build 13 = tenant API host is always the platform subdomain
+/// ({slug}.staging.faah.net / {slug}.faah.net), never the primary
+/// custom domain the lookup returns (staging edge does not serve
+/// custom domains — empty reply, Boss device proof 2026-12-14);
+/// slug persisted with the active org; diagnostic line names the
+/// failure kind + no-response; TLS failures map to network.
 class AppVersion {
   const AppVersion._();
 
-  static const String version = '1.0.6';
-  static const int buildNumber = 12;
+  static const String version = '1.0.7';
+  static const int buildNumber = 13;
 
   /// `EcoMate v1.0.3 (Build 9)` — shown muted under the auth card.
   static const String label = 'EcoMate v$version (Build $buildNumber)';

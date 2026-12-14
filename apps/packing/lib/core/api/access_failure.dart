@@ -80,7 +80,7 @@ class AccessFailure implements Exception {
       reason: AccessFailureReason.unknown,
       host: host,
       endpoint: endpoint,
-      detail: '$error',
+      detail: '${error.runtimeType}: $error',
     );
   }
 
@@ -103,14 +103,16 @@ class AccessFailure implements Exception {
   /// (host, path, status) — never localized, never user data.
   String get diagnosticLine {
     final parts = <String>[
+      reason.name,
       if (host.isNotEmpty) host,
       if (endpoint.isNotEmpty) endpoint,
-      if (statusCode != null) '$statusCode',
+      if (statusCode != null) '$statusCode' else 'no-response',
       if (detail.isNotEmpty &&
           reason == AccessFailureReason.noModuleFeature)
         detail,
       if (detail.isNotEmpty && reason == AccessFailureReason.noPermission)
         detail,
+      if (detail.isNotEmpty && reason == AccessFailureReason.unknown) detail,
     ];
     return parts.join(' · ');
   }
