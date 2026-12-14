@@ -1032,7 +1032,10 @@ describe('TenantsService', () => {
       .passwordHash as string;
     expect(hash).not.toBe('OwnerPass123');
     expect(hash.startsWith('$2')).toBe(true);
-    expect(provisioning.startForSignup).toHaveBeenCalledWith('signup-1');
+    expect(provisioning.startForSignup).toHaveBeenCalledWith(
+      'signup-1',
+      'OwnerPass123',
+    );
     expect(audit.record).toHaveBeenCalledWith(
       expect.objectContaining({
         action: 'tenant.provisioning',

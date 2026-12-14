@@ -606,7 +606,7 @@ describe('SignupService — provisioning progress and retry', () => {
     verificationTokenHash: sha256(token),
   };
 
-  it('returns job progress and the workspace URLs', async () => {
+  it('returns job progress without workspace URLs until ready', async () => {
     const { service, prisma } = makeService();
     prisma.signupRequest.findUnique.mockResolvedValue(verified);
     prisma.provisioningJob.findUnique.mockResolvedValue({
@@ -622,14 +622,42 @@ describe('SignupService — provisioning progress and retry', () => {
 
     const result = await service.status(token);
 
+    // Ready means ready: no admin/storefront links while the job is
+    // still running (identity + seed + probe not done yet).
     expect(result).toMatchObject({
       status: 'VERIFIED',
       tenantStatus: 'PROVISIONING',
+      ready: false,
+      urls: null,
+      provisioning: { status: 'RUNNING', step: 'seeding', attempts: 1 },
+    });
+  });
+
+  it('returns the workspace URLs once provisioning succeeded', async () => {
+    const { service, prisma } = makeService();
+    prisma.signupRequest.findUnique.mockResolvedValue(verified);
+    prisma.provisioningJob.findUnique.mockResolvedValue({
+      id: 'job-1',
+      status: 'SUCCEEDED',
+      step: 'completed',
+      attempts: 1,
+    });
+    prisma.tenant.findUnique.mockResolvedValue({
+      id: 'tenant-1',
+      status: 'TRIAL',
+    });
+
+    const result = await service.status(token);
+
+    expect(result).toMatchObject({
+      status: 'VERIFIED',
+      tenantStatus: 'TRIAL',
+      ready: true,
       urls: {
         admin: 'https://acme.ecomate.bd/admin/',
         storefront: 'https://acme.ecomate.bd/',
       },
-      provisioning: { status: 'RUNNING', step: 'seeding', attempts: 1 },
+      provisioning: { status: 'SUCCEEDED', step: 'completed', attempts: 1 },
     });
   });
 
