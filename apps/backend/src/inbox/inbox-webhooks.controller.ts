@@ -677,6 +677,28 @@ export class InboxWebhooksController {
     }
   }
 
+  // Full-page redirect fallback (popup returned no session/code).
+  @Public()
+  @SkipTenant()
+  @SkipSubscription()
+  @RateLimitPolicy('strict_public')
+  @Get('inbox/oauth/whatsapp/connect/redirect')
+  async whatsappConnectRedirect(
+    @Query('state') state: string,
+    @Res() res: any,
+  ) {
+    try {
+      const url = await this.channels.whatsappRedirectUrl(state ?? '');
+      return res.status(302).header('location', url)
+        .header('cache-control', 'no-store').send();
+    } catch (error) {
+      const message = error instanceof Error ? error.message : 'Connection failed';
+      return res.status(400).header('content-type', 'text/html')
+        .header('cache-control', 'no-store')
+        .send(`<!doctype html><title>EcoMate</title><p>${message.replace(/[<>&]/g, '')}</p>`);
+    }
+  }
+
   @Public()
   @SkipTenant()
   @SkipSubscription()

@@ -797,7 +797,7 @@ export class InboxChannelsService {
 <style>body{font-family:system-ui,sans-serif;margin:0;display:grid;place-items:center;min-height:100vh;background:#f6f7f9;color:#111}main{background:#fff;border:1px solid #e5e7eb;border-radius:6px;padding:28px;max-width:380px;width:calc(100% - 48px);text-align:center}button{background:#25d366;border:0;border-radius:4px;padding:11px 18px;font-weight:600;cursor:pointer;width:100%}button:disabled{opacity:.55;cursor:default}p{color:#555;font-size:14px;line-height:1.5}#err{color:#b91c1c}</style>
 </head><body><main><h1 style="font-size:20px;margin:0 0 8px">Connect WhatsApp</h1>
 <p>Continue with Meta to choose the WhatsApp Business account and number for your EcoMate workspace.</p>
-<button id="go" disabled>Loading Meta…</button><p id="msg"></p><p id="err"></p><pre id="diag" style="text-align:left;font-size:11px;color:#666;white-space:pre-wrap;word-break:break-word"></pre></main>
+<button id="go" disabled>Loading Meta…</button><p id="msg"></p><p id="err"></p><p id="fallback" style="display:none"><a id="fallbackLink" href="#">Popup not returning? Continue in this tab instead</a></p><pre id="diag" style="text-align:left;font-size:11px;color:#666;white-space:pre-wrap;word-break:break-word"></pre></main>
 <script>
 var CFG=${cfg};
 // Meta returns the exchangeable code (FB.login callback, short-lived)
@@ -812,7 +812,8 @@ var CFG=${cfg};
 var session={},finished=false,code=null,posted=false,graceTimer=null,cancelTimer=null,diag=[],attempt=0,callbackNoCode=false,popupOpen=false,launchTimer=null;
 function el(id){return document.getElementById(id)}
 function logDiag(x){diag.push(new Date().toISOString().slice(11,19)+' '+x);try{console.log('[wa-connect]',x)}catch(_){}var d=el('diag');if(d)d.textContent=diag.join('\\n');}
-function fail(text){var b=el('go');b.disabled=false;b.textContent='Continue with Meta';el('err').textContent=text;el('msg').textContent='';logDiag('FAIL: '+text);}
+function showFallback(){var f=el('fallback');if(f)f.style.display='block';}
+function fail(text){var b=el('go');b.disabled=false;b.textContent='Continue with Meta';el('err').textContent=text;el('msg').textContent='';showFallback();logDiag('FAIL: '+text);}
 function post(){
   if(posted||!code)return;posted=true;
   if(graceTimer){clearTimeout(graceTimer);graceTimer=null;}
@@ -882,6 +883,7 @@ function done(ok,text){
     window.opener.postMessage({type:'ecomate-whatsapp-connect',ok:ok},CFG.returnOrigin);
   }
 }
+el('fallbackLink').href='/api/inbox/oauth/whatsapp/connect/redirect?state='+encodeURIComponent(CFG.state);
 var sdkReady=false;
 function sdkFail(why){
   if(sdkReady)return;
@@ -928,7 +930,8 @@ window.fbAsyncInit=function(){
       // longer arrive for THIS attempt — the callback is consumed —
       // so a later FINISH fails fast with the Finish instruction.
       if(finished){fail('Meta finished signup but did not return a connection code. Press Continue with Meta again and use the Finish button on the last Meta screen (closing or skipping it does not issue a code).');return;}
-      el('msg').textContent='Meta window may still be open — finish the signup there and press Finish on the last screen. If you already closed it, start again.';
+      showFallback();
+      el('msg').textContent='Meta window may still be open — finish the signup there and press Finish on the last screen. If you already closed it, start again, or continue in this tab below.';
       btn.disabled=false;btn.textContent='Start again';
     },{config_id:CFG.configId,response_type:'code',override_default_response_type:true,
        extras:{setup:{}}});
@@ -938,6 +941,40 @@ window.fbAsyncInit=function(){
 </script>
 <script async defer src="https://connect.facebook.net/en_US/sdk.js" onerror="sdkFail('script blocked or network error')"></script>
 </body></html>`;
+  }
+
+  /**
+   * Redirect fallback for when the JS SDK popup returns neither the
+   * session postMessage nor a code (observed live 2026-12-14 with a
+   * correct config): full-page OAuth dialog with the same config_id
+   * + v4 extras. Meta redirects back to the standard callback with
+   * a code, so completion never depends on popup/postMessage. No
+   * session ids on this path — the resolver discovers the WABA from
+   * the token. State is re-signed so a long popup attempt cannot
+   * expire the fallback.
+   */
+  async whatsappRedirectUrl(stateToken: string): Promise<string> {
+    const state = verifyInboxState(stateToken ?? '');
+    if (!state || state.channel !== 'WHATSAPP') {
+      throw new UnauthorizedException('Invalid or expired connect state');
+    }
+    const apps = await this.apps.getApps();
+    if (!this.oauthConfiguredFor('WHATSAPP', apps)) {
+      throw new ConflictException('Platform app for WHATSAPP is not configured');
+    }
+    const freshState = signInboxState(
+      state.tenantId,
+      'WHATSAPP',
+      state.salesChannelEntityId,
+      state.returnOrigin,
+    );
+    return metaAuthorizeUrl(
+      apps,
+      apps.whatsapp.configId as string,
+      callbackUri('WHATSAPP'),
+      freshState,
+      { setup: {} },
+    );
   }
 
   /** WhatsApp Embedded Signup completion (JS SDK code + session info). */
