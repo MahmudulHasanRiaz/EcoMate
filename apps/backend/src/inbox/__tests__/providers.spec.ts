@@ -79,7 +79,9 @@ describe('whatsappListNumbers', () => {
             { scope: 'whatsapp_business_management', target_ids: ['waba-1'] },
             { scope: 'whatsapp_business_messaging', target_ids: ['waba-1'] },
           ] } }
-        : { data: [{ id: 'phone-1', display_phone_number: '+8801321907699', verified_name: 'Test' }] };
+        : String(url).includes('/waba-1/phone_numbers')
+          ? { data: [{ id: 'phone-1', display_phone_number: '+8801321907699', verified_name: 'Test' }] }
+          : { data: [] };
       return { ok: true, status: 200, json: async () => body } as never;
     }) as never;
     const accounts = await whatsappListNumbers(
