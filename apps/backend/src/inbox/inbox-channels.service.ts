@@ -480,6 +480,18 @@ export class InboxChannelsService {
       connectedCount: accounts.filter((a) => a.isConnected).length,
       salesChannelEntityId: selectedEntity?.id ?? null,
       connectUrl,
+      // WhatsApp Embedded Signup must run through the Facebook JS SDK
+      // so the WA_EMBEDDED_SIGNUP session info (waba_id /
+      // phone_number_id / business_id) can be captured; the redirect
+      // dialog loses it and granular target_ids are often empty.
+      embeddedSignup:
+        channel === 'WHATSAPP'
+          ? {
+              appId: apps.meta.appId,
+              configId: apps.whatsapp.configId,
+              state,
+            }
+          : null,
       message: null,
     };
   }
@@ -747,6 +759,24 @@ export class InboxChannelsService {
 
   // ── OAuth callback ─────────────────────────────────────────────────
 
+  /** WhatsApp Embedded Signup completion (JS SDK code + session info). */
+  async handleWhatsAppEmbeddedSignup(body: {
+    code: string;
+    state: string;
+    wabaId?: string;
+    phoneNumberId?: string;
+    businessId?: string;
+  }): Promise<{ connected: number; channel: string }> {
+    return this.handleCallback('WHATSAPP', {
+      code: body.code,
+      state: body.state,
+      embedded: '1',
+      waba_id: body.wabaId,
+      phone_number_id: body.phoneNumberId,
+      business_id: body.businessId,
+    });
+  }
+
   async handleCallback(
     channelParam: string,
     query: Record<string, string | undefined>,
@@ -776,7 +806,8 @@ export class InboxChannelsService {
       const { accessToken, expiresAt } = await metaExchangeCode(
         apps,
         code,
-        redirectUri,
+        // FB.login Embedded Signup codes exchange without redirect_uri.
+        query['embedded'] === '1' ? null : redirectUri,
       );
       // Login-for-Business asset resolution: /me/accounts alone is
       // empty for BISU tokens even when a Page/IG/WABA was selected;
@@ -784,7 +815,11 @@ export class InboxChannelsService {
       // client-business assets, and reports each step on failure.
       const resolved =
         channel === 'WHATSAPP'
-          ? await whatsappResolveNumbers(apps, accessToken)
+          ? await whatsappResolveNumbers(apps, accessToken, {
+              wabaId: query['waba_id'],
+              phoneNumberId: query['phone_number_id'],
+              businessId: query['business_id'],
+            })
           : await metaResolveChannelAccounts(apps, accessToken, channel);
       accounts = resolved.accounts;
       diagnosticsSummary = metaDiagnosticsSummary(resolved.diagnostics);

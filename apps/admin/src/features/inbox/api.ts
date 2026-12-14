@@ -118,6 +118,10 @@ export interface ConnectIntentResult {
   oauthConfigured?: boolean
   connectedCount?: number
   salesChannelEntityId?: string | null
+  /** WhatsApp Embedded Signup (FB JS SDK) launch parameters. */
+  embeddedSignup?: {
+    appId: string; configId: string; state: string
+  } | null
 }
 
 export interface MessagePage {
@@ -1331,8 +1335,25 @@ export const inboxApi = {
           connectedCount: asNumber(raw.connectedCount),
           salesChannelEntityId:
             asString(raw.salesChannelEntityId) ?? null,
+          embeddedSignup: (() => {
+            const es = asRecord(raw.embeddedSignup)
+            const appId = asString(es.appId)
+            const configId = asString(es.configId)
+            const state = asString(es.state)
+            return appId && configId && state
+              ? { appId, configId, state }
+              : null
+          })(),
         } as ConnectIntentResult
       }),
+
+  whatsappEmbeddedSignup: (body: {
+    code: string; state: string
+    wabaId?: string; phoneNumberId?: string; businessId?: string
+  }) =>
+    apiClient
+      .post('/inbox/channels/whatsapp/embedded-signup', body)
+      .then((res) => unwrapObject(res.data)),
 
   conversations: (filters: ConversationFilters = {}) =>
     inboxApi.conversationsPage(filters).then((page) => page.data),

@@ -122,12 +122,14 @@ export function tiktokAuthorizeUrl(
 export async function metaExchangeCode(
   apps: InboxChannelApps,
   code: string,
-  redirectUri: string,
+  redirectUri: string | null,
 ): Promise<{ accessToken: string; expiresAt: Date | null }> {
   const qs = new URLSearchParams({
     client_id: apps.meta.appId ?? '',
     client_secret: apps.meta.appSecret ?? '',
-    redirect_uri: redirectUri,
+    // Embedded Signup (FB.login) codes exchange WITHOUT redirect_uri;
+    // sending one makes Meta reject the exchange.
+    ...(redirectUri ? { redirect_uri: redirectUri } : {}),
     code,
   });
   const body = await jsonFetch(graph(apps, `/oauth/access_token?${qs}`), {
@@ -228,6 +230,7 @@ async function listEdge(
 }
 
 interface DebugTokenInfo {
+  userId: string | null;
   type: string | null;
   scopes: string[];
   granularTargets: Record<string, string[]>;
@@ -257,6 +260,7 @@ async function debugToken(
     if (name && targets.length) granularTargets[name] = targets;
   }
   return {
+    userId: data['user_id'] ? String(data['user_id']) : null,
     type: data['type'] ? String(data['type']) : null,
     scopes: Array.isArray(data['scopes']) ? data['scopes'].map(String) : [],
     granularTargets,
@@ -692,12 +696,35 @@ export async function metaHandover(
   });
 }
 
-/** WhatsApp: list WABAs + phone numbers for the BISU token. */
+/** Session info Meta posts to the opener during Embedded Signup. */
+export interface WhatsAppSignupSession {
+  wabaId?: string | null;
+  phoneNumberId?: string | null;
+  businessId?: string | null;
+}
+
+/**
+ * WhatsApp: list WABAs + phone numbers for the BISU token.
+ *
+ * Discovery order (each step recorded in diagnostics):
+ * 1. Embedded Signup session info (waba_id / phone_number_id /
+ *    business_id captured from the WA_EMBEDDED_SIGNUP postMessage) —
+ *    the authoritative source. The redirect-dialog flow cannot
+ *    capture it, and granular_scopes target_ids are frequently EMPTY
+ *    on the BISU token, which previously discovered 0 WABAs.
+ * 2. debug_token granular target_ids (all scopes, not only
+ *    whatsapp_business_*).
+ * 3. Every candidate id tried as a business: owned + client
+ *    WhatsApp business accounts edges.
+ * 4. debug_token user_id / me businesses -> owned + client WABAs.
+ */
 export async function whatsappResolveNumbers(
   apps: InboxChannelApps,
   token: string,
-  wabaId?: string,
+  session?: WhatsAppSignupSession | string,
 ): Promise<MetaChannelAccountsResult> {
+  const sess: WhatsAppSignupSession =
+    typeof session === 'string' ? { wabaId: session } : (session ?? {});
   const steps: string[] = [];
   const debug = await debugToken(apps, token);
   steps.push(
@@ -706,24 +733,69 @@ export async function whatsappResolveNumbers(
       : `debug_token type=${debug.type ?? 'unknown'} scopes=[${debug.scopes.join(',')}]`,
   );
   const wabas: string[] = [];
-  if (wabaId) {
-    wabas.push(wabaId);
-  } else {
-    // Embedded Signup grants only whatsapp_business_* scopes, so
-    // /me/businesses fails with Missing Permission (it needs
-    // business_management). The granted WABA ids are the
-    // granular_scopes target_ids on the BISU token itself.
-    for (const scope of [
-      'whatsapp_business_management',
-      'whatsapp_business_messaging',
+  const addWaba = (id: unknown) => {
+    const v = id ? String(id) : '';
+    if (v && !wabas.includes(v)) wabas.push(v);
+  };
+  addWaba(sess.wabaId);
+  const candidates = new Set<string>();
+  if (sess.businessId) candidates.add(String(sess.businessId));
+  for (const targets of Object.values(debug.granularTargets)) {
+    for (const id of targets) candidates.add(id);
+  }
+  steps.push(
+    `session waba=${sess.wabaId ?? 'none'} phone=${sess.phoneNumberId ?? 'none'} business=${sess.businessId ?? 'none'}; granular candidates=${candidates.size}`,
+  );
+  // Candidates may be WABA ids or business ids; resolve businesses.
+  const businessIds = new Set<string>(candidates);
+  if (debug.userId) {
+    const { rows, error } = await listEdge(
+      apps,
+      `/${debug.userId}/businesses?fields=id,name`,
+      token,
+    );
+    steps.push(`user businesses: ${rows.length}${error ? ` (${error})` : ''}`);
+    for (const r of rows) if (r['id']) businessIds.add(String(r['id']));
+  }
+  for (const biz of businessIds) {
+    for (const edge of [
+      'owned_whatsapp_business_accounts',
+      'client_whatsapp_business_accounts',
     ]) {
-      for (const id of debug.granularTargets[scope] ?? []) {
-        if (!wabas.includes(id)) wabas.push(id);
+      const { rows, error } = await listEdge(
+        apps,
+        `/${biz}/${edge}?fields=id,name`,
+        token,
+      );
+      if (rows.length || error) {
+        steps.push(`business ${biz} ${edge}: ${rows.length}${error ? ` (${error})` : ''}`);
       }
+      for (const r of rows) addWaba(r['id']);
     }
   }
-  steps.push(`granted WABAs: ${wabas.length}`);
+  // Remaining candidates are tried directly as WABA ids.
+  for (const id of candidates) addWaba(id);
+  steps.push(`candidate WABAs: ${wabas.length}`);
   const accounts: ProviderAccount[] = [];
+  const seen = new Set<string>();
+  const addAccount = (num: Record<string, unknown>, waba: string) => {
+    const id = num['id'] ? String(num['id']) : '';
+    if (!id || seen.has(id)) return;
+    seen.add(id);
+    accounts.push({
+      externalAccountId: id,
+      displayName: String(num['verified_name'] ?? num['display_phone_number'] ?? id),
+      accessToken: token,
+      scopes: ['whatsapp_business_messaging', 'whatsapp_business_management'],
+      metadata: {
+        wabaId: waba,
+        displayPhoneNumber: String(num['display_phone_number'] ?? ''),
+        status: String(num['status'] ?? ''),
+        codeVerificationStatus: String(num['code_verification_status'] ?? ''),
+        ...(sess.businessId ? { businessId: String(sess.businessId) } : {}),
+      },
+    });
+  };
   for (const waba of wabas) {
     const res = await listEdge(
       apps,
@@ -733,20 +805,22 @@ export async function whatsappResolveNumbers(
     steps.push(
       `WABA ${waba} phone_numbers: ${res.rows.length}${res.error ? ` (${res.error})` : ''}`,
     );
-    for (const num of res.rows) {
-      if (!num['id']) continue;
-      accounts.push({
-        externalAccountId: String(num['id']),
-        displayName: String(num['verified_name'] ?? num['display_phone_number'] ?? num['id']),
-        accessToken: token,
-        scopes: ['whatsapp_business_messaging', 'whatsapp_business_management'],
-        metadata: {
-          wabaId: waba,
-          displayPhoneNumber: String(num['display_phone_number'] ?? ''),
-          status: String(num['status'] ?? ''),
-          codeVerificationStatus: String(num['code_verification_status'] ?? ''),
-        },
-      });
+    for (const num of res.rows) addAccount(num, waba);
+  }
+  // Session phone id is authoritative even if its WABA listing failed.
+  if (sess.phoneNumberId && !seen.has(String(sess.phoneNumberId))) {
+    const { body, error } = await tryGraphGet(
+      apps,
+      `/${sess.phoneNumberId}?fields=id,display_phone_number,verified_name,code_verification_status,status`,
+      token,
+    );
+    steps.push(`session phone lookup: ${body ? 'ok' : error}`);
+    if (body) addAccount(body, String(sess.wabaId ?? ''));
+    else {
+      addAccount(
+        { id: String(sess.phoneNumberId) },
+        String(sess.wabaId ?? ''),
+      );
     }
   }
   steps.push(`resolved whatsapp numbers: ${accounts.length}`);
@@ -764,9 +838,9 @@ export async function whatsappResolveNumbers(
 export async function whatsappListNumbers(
   apps: InboxChannelApps,
   token: string,
-  wabaId?: string,
+  session?: WhatsAppSignupSession | string,
 ): Promise<ProviderAccount[]> {
-  const { accounts } = await whatsappResolveNumbers(apps, token, wabaId);
+  const { accounts } = await whatsappResolveNumbers(apps, token, session);
   return accounts;
 }
 
