@@ -708,6 +708,7 @@ describe('overview H1 terminology', () => {
   it('renders the canonical "Business Overview" H1', async () => {
     const { container, getByRole, getByText } = await renderWithClient(<BusinessOverview />)
     await expect.element(getByRole('heading', { level: 1, name: 'Business Overview' })).toBeInTheDocument()
+    await getByRole('button', { name: 'About this page' }).first().click()
     await expect.element(getByText('Only Delivered orders count as sales.')).toBeInTheDocument()
     expect(container.textContent).not.toContain('Business Performance')
   })

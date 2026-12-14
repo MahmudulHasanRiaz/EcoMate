@@ -3,8 +3,8 @@ import { render } from 'vitest-browser-react'
 import { SectionShell } from './section-shell'
 
 describe('SectionShell', () => {
-  it('renders title and description', async () => {
-    const { getByText } = await render(
+  it('renders title and description behind info pill', async () => {
+    const { getByText, getByRole } = await render(
       <SectionShell
         id='identity-store'
         title='Store Identity'
@@ -20,6 +20,7 @@ describe('SectionShell', () => {
       </SectionShell>
     )
     await expect.element(getByText('Store Identity')).toBeInTheDocument()
+    await getByRole('button', { name: 'About this page' }).click()
     await expect.element(getByText('Basic info')).toBeInTheDocument()
     await expect.element(getByText('child')).toBeInTheDocument()
   })
