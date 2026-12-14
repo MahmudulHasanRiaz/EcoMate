@@ -54,7 +54,7 @@ export function activeAddOnWhere(
  * each channel's connect gate checks its inbox_* key.
  */
 export const MODULE_ADDON_FEATURES: Record<string, string[]> = {
-  storefront: ['storefront'],
+  storefront: ['storefront', 'admin_stores'],
   'admin-unified-inbox': [
     'admin_unified_inbox',
     'inbox_facebook',

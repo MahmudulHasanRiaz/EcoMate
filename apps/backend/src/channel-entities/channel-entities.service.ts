@@ -86,7 +86,25 @@ export class ChannelEntitiesService {
   }
 
   // ── Messaging / Phone entities ──
-  listEntities(channel?: string) {
+  /** Phone Call is a built-in channel: auto-create its default entity
+   *  from the store phone so the menu/page is never empty for a tenant
+   *  that has a number on file (ZAMMAM 2026-12-14). Idempotent. */
+  async ensureDefaultPhoneEntity() {
+    const existing = await this.prisma.salesChannelEntity.findFirst?.({
+      where: { channel: 'PHONE_CALL' }, select: { id: true },
+    })?.catch(() => null);
+    if (existing) return;
+    const setting = await (this.prisma as any).systemSetting?.findFirst?.({
+      where: { key: 'store_phone' }, select: { value: true },
+    }).catch(() => null);
+    const phone = typeof setting?.value === 'string' ? setting.value.trim() : '';
+    if (!phone) return;
+    await this.prisma.salesChannelEntity.create({
+      data: { channel: 'PHONE_CALL', platform: null, name: 'Phone Call', phone },
+    }).catch(() => null);
+  }
+  async listEntities(channel?: string) {
+    if (!channel || channel === 'PHONE_CALL') await this.ensureDefaultPhoneEntity();
     return this.prisma.salesChannelEntity.findMany({
       where: channel ? { channel } : {},
       orderBy: [{ sortOrder: 'asc' }, { createdAt: 'asc' }],
@@ -386,10 +404,11 @@ export class ChannelEntitiesService {
     return { closedSessions: open.length, z: await this.dayCloseReport(showroomId, dto.date) };
   }
   async overview() {
+    await this.ensureDefaultPhoneEntity();
     const start = startOfDhakaDay();
     const [stores, showroomRows, messagingRows, phoneRows, ordersToday, terminals, openIssues] = await Promise.all([
-      this.prisma.store.findMany({ where: { kind: { not: 'NATIVE' } },
-        select: { id: true, name: true, status: true, healthState: true, autoSyncEnabled: true, lastError: true, lastSyncAt: true, createdAt: true } }),
+      this.prisma.store.findMany({ where: {},
+        select: { id: true, kind: true, name: true, status: true, healthState: true, autoSyncEnabled: true, lastError: true, lastSyncAt: true, createdAt: true } }),
       // ALL showrooms, matching listShowrooms() — inactive ones count in
       // the total (shown closed there) but never in openNow.
       this.prisma.warehouse.findMany({ where: { type: 'showroom' },
@@ -435,13 +454,13 @@ export class ChannelEntitiesService {
     return {
       website: { total: stores.length, connected: stores.filter(s => s.status === 'CONNECTED').length,
         openIssues: [...issueMap.values()].reduce((a, b) => a + b, 0),
-        problems: stores.filter(s => s.status !== 'CONNECTED' || !s.autoSyncEnabled || s.healthState === 'ERROR' || s.healthState === 'ATTENTION_REQUIRED' || (issueMap.get(s.id) ?? 0) > 0 || isStaleSync(s)).length },
+        problems: stores.filter(s => (s as any).kind !== 'NATIVE' && (s.status !== 'CONNECTED' || !s.autoSyncEnabled || s.healthState === 'ERROR' || s.healthState === 'ATTENTION_REQUIRED' || (issueMap.get(s.id) ?? 0) > 0 || isStaleSync(s))).length },
       pos: { showrooms, openNow, terminalsOnline: terminals.filter(isOnline).length, terminalsTotal: terminals.length,
         offlineQueue: terminals.reduce((a, x) => a + x.offlineQueueCount, 0) },
       messaging: { entities: messagingRows.length, active: messaging, paused: messagingRows.length - messaging },
       phone: { entities: phoneRows.length, active: phone, paused: phoneRows.length - phone },
       attention: [
-        ...stores.filter(s => s.status !== 'CONNECTED' || s.healthState === 'ERROR' || s.healthState === 'ATTENTION_REQUIRED' || !s.autoSyncEnabled || (issueMap.get(s.id) ?? 0) > 0 || isStaleSync(s))
+        ...stores.filter(s => (s as any).kind !== 'NATIVE' && (s.status !== 'CONNECTED' || s.healthState === 'ERROR' || s.healthState === 'ATTENTION_REQUIRED' || !s.autoSyncEnabled || (issueMap.get(s.id) ?? 0) > 0 || isStaleSync(s)))
           .map(s => ({ kind: 'store', id: s.id, title: `${s.name} — ${(issueMap.get(s.id) ?? 0) > 0 ? `${issueMap.get(s.id)} open issue${issueMap.get(s.id) === 1 ? '' : 's'}` : s.status === 'PENDING' ? 'Pending connection' : s.status !== 'CONNECTED' ? 'Disconnected' : !s.autoSyncEnabled ? 'Sync off' : isStaleSync(s) ? 'Stale sync — needs attention' : s.healthState === 'ATTENTION_REQUIRED' ? 'Needs attention' : 'Sync error'}`,
             detail: s.lastError ?? '', href: '/op/channels/website?view=issues' })),
         ...terminals.filter(x => x.lastSeenAt && !isOnline(x))
