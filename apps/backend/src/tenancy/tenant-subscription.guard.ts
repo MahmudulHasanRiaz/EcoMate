@@ -78,45 +78,34 @@ export class TenantSubscriptionGuard implements CanActivate {
   ) {}
 
   async canActivate(context: ExecutionContext): Promise<boolean> {
-    const skip = this.reflector.getAllAndOverride<boolean>(
-      SKIP_SUBSCRIPTION_KEY,
-      [context.getHandler(), context.getClass()],
-    );
-    if (skip) return true;
-
     const request = context.switchToHttp().getRequest();
     const method = String(request?.method ?? 'GET').toUpperCase();
 
     // Payment-pending (Boss 2026-12-14): initial manual/cash buyer
-    // before approval. Login/billing/entitlements already passed via
-    // @SkipSubscription above. Storefront is NOT public: anonymous
-    // @Public routes are refused (host resolve + health stay up so
-    // the edge can render the not-enabled page). Authenticated reads
-    // and basic-setup writes (settings/branding/media/profile) stay
-    // open; every other write — orders, POS, products, inbox, full
-    // features — waits for approval. Approval flips the registry
-    // and this gate lifts at once on the already-warmed workspace.
+    // before approval. This check runs BEFORE @SkipSubscription:
+    // external webhooks, store bridge/install, inbox webhooks and
+    // OAuth callbacks carry that decorator and must not bypass it.
+    // Open only: login/auth, health, host resolve, status
+    // (entitlements/subscription), billing (proof/coupon), internal
+    // platform calls, metrics, cache version, and basic setup
+    // (settings/branding/media/profile). Everything else — admin,
+    // POS, inbox, orders, products, external intake, public
+    // storefront, reads AND writes — waits for approval. Approval
+    // flips the registry and this gate lifts at once on the
+    // already-warmed workspace.
     if (this.entitlements.isPaymentPending()) {
       const path = String(request?.path ?? request?.url ?? '')
         .split('?')[0]
         .replace(/^\/api\//, '/');
-      const isPublic =
-        this.reflector.getAllAndOverride<boolean>(IS_PUBLIC_KEY, [
-          context.getHandler(),
-          context.getClass(),
-        ]) === true;
-      if (
-        isPublic &&
-        !path.startsWith('/tenants/resolve') &&
-        !path.startsWith('/health')
-      ) {
-        throw forbidden(
-          'PAYMENT_PENDING',
-          'This store is not public yet. It opens as soon as the payment is approved.',
-        );
-      }
-      if (READ_METHODS.has(method)) return true;
-      const basicSetup = [
+      const open = [
+        '/auth',
+        '/health',
+        '/billing',
+        '/subscription',
+        '/entitlements',
+        '/internal',
+        '/metrics',
+        '/tenants/resolve',
         '/settings',
         '/auth-settings',
         '/block-settings',
@@ -128,17 +117,31 @@ export class TenantSubscriptionGuard implements CanActivate {
         '/profile',
       ];
       if (
-        basicSetup.some(
+        open.some(
           (prefix) => path === prefix || path.startsWith(`${prefix}/`),
-        )
+        ) ||
+        (READ_METHODS.has(method) && path === '/cache-purge/version')
       ) {
         return true;
       }
+      const isPublic =
+        this.reflector.getAllAndOverride<boolean>(IS_PUBLIC_KEY, [
+          context.getHandler(),
+          context.getClass(),
+        ]) === true;
       throw forbidden(
         'PAYMENT_PENDING',
-        'Payment approval is pending. Basic setup and billing are open; this opens as soon as the payment is approved.',
+        isPublic
+          ? 'This store is not public yet. It opens as soon as the payment is approved.'
+          : 'Payment approval is pending. Basic setup and billing are open; this opens as soon as the payment is approved.',
       );
     }
+
+    const skip = this.reflector.getAllAndOverride<boolean>(
+      SKIP_SUBSCRIPTION_KEY,
+      [context.getHandler(), context.getClass()],
+    );
+    if (skip) return true;
 
     // Reads are never blocked — by area, by access state, or by quota.
     if (READ_METHODS.has(method)) return true;
