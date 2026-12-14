@@ -196,3 +196,25 @@ describe('metaResolveChannelAccounts (Login for Business)', () => {
     expect(summary).toContain('instagram linked via pages: 0');
   });
 });
+
+describe('whatsappListNumbers field fallback', () => {
+  it('granular target as WABA, nonexisting field retries default fields, graph floored v24', async () => {
+    const { whatsappListNumbers } = await import('../providers');
+    const calls: string[] = [];
+    global.fetch = jest.fn(async (url: string) => {
+      calls.push(String(url));
+      if (String(url).includes('/debug_token'))
+        return { ok: true, status: 200, json: async () => ({ data: { granular_scopes: [{ scope: 'whatsapp_business_management', target_ids: ['waba-9'] }] } }) } as never;
+      if (String(url).includes('fields='))
+        return { ok: false, status: 400, json: async () => ({ error: { message: '(#100) Tried accessing nonexisting field (status)' } }) } as never;
+      return { ok: true, status: 200, json: async () => ({ data: [{ id: 'phone-9', display_phone_number: '+8801', verified_name: 'Nine' }] }) } as never;
+    }) as never;
+    const accounts = await whatsappListNumbers(
+      { ...apps, meta: { ...apps.meta, appSecret: 'secret', graphVersion: 'v21.0' } },
+      'bisu-token',
+    );
+    expect(accounts).toHaveLength(1);
+    expect(accounts[0].metadata?.['wabaId']).toBe('waba-9');
+    expect(calls.every((c) => c.includes('/v24.0/'))).toBe(true);
+  });
+});
