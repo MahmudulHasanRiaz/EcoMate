@@ -214,14 +214,28 @@ void main() {
     testWidgets('BN shell no overflow at $size', (tester) async {
       LocaleController.instance.debugSetLanguage(AppLanguage.bn);
       await pumpShell(tester, size);
-      expect(tester.takeException(), isNull);
+      // TEMP DIAGNOSTIC (CI runs 40-45): print full overflow details.
+      void check(String stage) {
+        final e = tester.takeException();
+        if (e != null) {
+          // ignore: avoid_print
+          print('OVERFLOW_DIAG $stage: $e');
+          if (e is FlutterError) {
+            // ignore: avoid_print
+            print(e.toStringDeep());
+          }
+        }
+        expect(e, isNull);
+      }
+
+      check('home');
       // Tap nav labels directly (rail at 900, bottom bar below).
       await tester.tap(find.text('কিউ').last);
       await tester.pumpAndSettle();
-      expect(tester.takeException(), isNull);
+      check('queue');
       await tester.tap(find.text('আরও').last);
       await tester.pumpAndSettle();
-      expect(tester.takeException(), isNull);
+      check('more');
     });
   }
 
