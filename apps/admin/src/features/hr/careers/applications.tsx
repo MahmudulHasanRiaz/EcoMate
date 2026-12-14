@@ -66,9 +66,6 @@ export function CareersApplicationsPage() {
               Careers — Applications
               <PageInfo text="Every application moves New → Shortlisted → Interview → Hired, or is rejected. Each change records who made it and when." />
             </h1>
-          <p className="text-sm text-muted-foreground">
-            Review applications, move candidates through the pipeline, and manage CVs.
-          </p>
         </div>
 
         <Card>

@@ -1,4 +1,5 @@
 import { useState } from 'react'
+import { PageInfo } from '@/components/page-info'
 import { Header } from '@/components/layout/header'
 import { Main } from '@/components/layout/main'
 import { GlobalSearchBar } from '@/components/global-search-bar'
@@ -126,11 +127,7 @@ export function HrPerformancePage() {
           <div>
             <div className='flex items-center gap-2'>
               <TrendingUp className='h-6 w-6 text-primary' />
-              <h1 className='text-2xl font-bold tracking-tight'>HR &amp; Staff Performance</h1>
-            </div>
-            <p className='text-xs text-muted-foreground mt-0.5'>
-              Workforce productivity, task time tracking, and e-commerce order conversion funnels
-            </p>
+              <h1 className='flex items-center gap-2 text-2xl font-bold tracking-tight'>HR &amp; Staff Performance<PageInfo text='Workforce productivity, task time tracking, and e-commerce order conversion funnels.' /></h1></div>
           </div>
         </div>
 

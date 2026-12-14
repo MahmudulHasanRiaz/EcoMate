@@ -1,4 +1,5 @@
 import { useMemo, useState } from 'react'
+import { PageInfo } from '@/components/page-info'
 import { useQuery } from '@tanstack/react-query'
 import {
   type ColumnDef,
@@ -166,8 +167,7 @@ export function AvailabilityRules() {
   return (
     <div className='space-y-6'>
       <div>
-        <h2 className='text-lg font-semibold'>Store Availability Rules</h2>
-        <p className='text-sm text-muted-foreground'>Category defaults per store.</p>
+        <h2 className='flex items-center gap-2 text-lg font-semibold'>Store Availability Rules<PageInfo text='Category defaults per store.' /></h2>
       </div>
 
       <Card className="rounded-[4px] shadow-none">

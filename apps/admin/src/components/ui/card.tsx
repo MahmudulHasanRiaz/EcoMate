@@ -1,4 +1,5 @@
 import * as React from 'react'
+import { PageInfo } from '@/components/page-info'
 import { cn } from '@/lib/utils'
 
 function Card({ className, ...props }: React.ComponentProps<'div'>) {
@@ -37,13 +38,43 @@ function CardTitle({ className, ...props }: React.ComponentProps<'div'>) {
   )
 }
 
-function CardDescription({ className, ...props }: React.ComponentProps<'div'>) {
+/**
+ * Explanatory card descriptions live behind an info (i) affordance, not as
+ * visible text under every title (owner UX rule: text reduction, clean
+ * minimal admin). Plain-string descriptions collapse to the icon; the text
+ * stays in the tooltip and for screen readers. Dynamic/data children
+ * (counts, names, interpolated values) and `visible` descriptions render
+ * as before.
+ */
+function CardDescription({
+  className,
+  children,
+  visible,
+  ...props
+}: React.ComponentProps<'div'> & { visible?: boolean }) {
+  const text =
+    typeof children === 'string'
+      ? children.trim()
+      : Array.isArray(children) &&
+          children.every((c) => typeof c === 'string')
+        ? children.join('').trim()
+        : null
+  if (!visible && text && text.length >= 20) {
+    return (
+      <div data-slot='card-description' className={cn('flex', className)} {...props}>
+        <PageInfo text={text} className='h-5 w-5 [&_svg]:h-3.5 [&_svg]:w-3.5' />
+        <span className='sr-only'>{text}</span>
+      </div>
+    )
+  }
   return (
     <div
       data-slot='card-description'
       className={cn('text-sm text-muted-foreground', className)}
       {...props}
-    />
+    >
+      {children}
+    </div>
   )
 }
 

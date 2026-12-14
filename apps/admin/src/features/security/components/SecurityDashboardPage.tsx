@@ -1,4 +1,5 @@
 import { ShieldCheck } from 'lucide-react'
+import { PageInfo } from '@/components/page-info'
 import { Header } from '@/components/layout/header'
 import { Main } from '@/components/layout/main'
 import { ThemeSwitch } from '@/components/theme-switch'
@@ -33,10 +34,7 @@ export function SecurityDashboardPage() {
             <ShieldCheck className="h-5 w-5" />
           </span>
           <div>
-            <h1 className="text-2xl font-bold tracking-tight">Security Dashboard</h1>
-            <p className="text-sm text-muted-foreground">
-              Real-time security event monitoring, rate limiting insights, and threat intelligence.
-            </p>
+            <h1 className="flex items-center gap-2 text-2xl font-bold tracking-tight">Security Dashboard<PageInfo text='Real-time security event monitoring, rate limiting insights, and threat intelligence.' /></h1>
           </div>
         </div>
 

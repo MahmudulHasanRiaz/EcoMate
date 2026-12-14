@@ -146,7 +146,7 @@ export function SizeCharts() {
       <Header fixed><GlobalSearchBar className='me-auto' /><ThemeSwitch /><ProfileDropdown /></Header>
       <Main className='flex flex-1 flex-col gap-6'>
         <div className='flex items-end justify-between'>
-          <div><h2 className='text-2xl font-bold tracking-tight'>Size Charts</h2><p className='text-muted-foreground'>Create and manage size charts for products.</p></div>
+          <h2 className='text-2xl font-bold tracking-tight'>Size Charts</h2>
           <Button size='sm' onClick={() => { resetForm(); setEditing(null); setOpen(true) }}><Plus className='h-4 w-4 mr-1' /> Add</Button>
         </div>
         <Card><CardContent className='p-0'>

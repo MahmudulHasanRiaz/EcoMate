@@ -1,4 +1,5 @@
 import { useState } from 'react'
+import { PageInfo } from '@/components/page-info'
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query'
 import { toast } from 'sonner'
 import { apiClient } from '@/lib/api-client'
@@ -97,7 +98,7 @@ export function Coupons() {
       <Header fixed><GlobalSearchBar className='me-auto' /><ThemeSwitch /><ProfileDropdown /></Header>
       <Main className='flex flex-1 flex-col gap-6'>
         <div className='flex items-end justify-between'>
-          <div><h2 className='text-2xl font-bold tracking-tight'>Coupons & Discounts</h2><p className='text-muted-foreground'>Coupon codes and automatic campaign discounts.</p></div>
+          <h2 className='flex items-center gap-2 text-2xl font-bold tracking-tight'>Coupons & Discounts<PageInfo text='Coupon codes and automatic campaign discounts.' /></h2>
           {tab === 'coupons' && <Button size='sm' onClick={() => { resetForm(); setEditing(null); setOpen(true) }}><Plus className='h-4 w-4 mr-1' /> Add Coupon</Button>}
         </div>
         <Tabs value={tab} onValueChange={setTab}>

@@ -1,3 +1,4 @@
+import { PageInfo } from '@/components/page-info'
 import {
   Users,
   UserCheck,
@@ -101,10 +102,7 @@ export function HrDashboard() {
       <Main className="flex flex-1 flex-col gap-4 sm:gap-6 pb-12">
         <div className="flex flex-col gap-2 sm:flex-row sm:items-center sm:justify-between">
           <div>
-            <h2 className="text-2xl font-bold tracking-tight">HR &amp; Operations Overview</h2>
-            <p className="text-sm text-muted-foreground">
-              Workforce presence, daily productivity, order operations, and compensation at a glance
-            </p>
+            <h2 className="flex items-center gap-2 text-2xl font-bold tracking-tight">HR &amp; Operations Overview<PageInfo text='Workforce presence, daily productivity, order operations, and compensation at a glance.' /></h2>
           </div>
           <Link
             to="/hr/performance"

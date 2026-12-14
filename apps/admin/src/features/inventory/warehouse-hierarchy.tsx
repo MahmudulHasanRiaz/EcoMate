@@ -1,4 +1,5 @@
 import { useState } from 'react'
+import { PageInfo } from '@/components/page-info'
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query'
 import { toast } from 'sonner'
 import { apiClient } from '@/lib/api-client'
@@ -146,8 +147,7 @@ export function WarehouseHierarchy() {
       <div className="flex items-center gap-4">
         <Building2 className="h-6 w-6 text-muted-foreground" />
         <div>
-          <h1 className="text-2xl font-bold tracking-tight">Warehouse Hierarchy</h1>
-          <p className="text-muted-foreground">Manage Zone → Rack → Shelf structure.</p>
+          <h1 className="flex items-center gap-2 text-2xl font-bold tracking-tight">Warehouse Hierarchy<PageInfo text='Manage Zone → Rack → Shelf structure.' /></h1>
         </div>
       </div>
 

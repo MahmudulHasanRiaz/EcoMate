@@ -1,4 +1,5 @@
 import { useState, useEffect, useCallback } from 'react'
+import { PageInfo } from '@/components/page-info'
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query'
 import { toast } from 'sonner'
 import { systemSettingsApi } from '../storage-api'
@@ -254,10 +255,7 @@ export function MenuSettings() {
   return (
     <div className="space-y-6 w-full pb-8">
       <div className="space-y-0.5">
-        <h2 className="text-2xl font-bold tracking-tight">Menu Configuration</h2>
-        <p className="text-muted-foreground">
-          Configure header navigation, mobile menu, and footer columns.
-        </p>
+        <h2 className="flex items-center gap-2 text-2xl font-bold tracking-tight">Menu Configuration<PageInfo text='Configure header navigation, mobile menu, and footer columns.' /></h2>
       </div>
       <Separator />
 

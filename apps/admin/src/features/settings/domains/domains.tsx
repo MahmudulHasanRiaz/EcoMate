@@ -1,4 +1,5 @@
 import { useState } from 'react'
+import { PageInfo } from '@/components/page-info'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { Link } from '@tanstack/react-router'
 import { apiClient } from '@/lib/api-client'
@@ -334,11 +335,7 @@ export function DomainsSettings() {
   return (
     <div className='space-y-6'>
       <div>
-        <h1 className='text-2xl font-bold tracking-tight'>Custom Domains</h1>
-        <p className='text-muted-foreground'>
-          Connect your own domain to your store — your customers see your
-          brand, not an EcoMate subdomain.
-        </p>
+        <h1 className='flex items-center gap-2 text-2xl font-bold tracking-tight'>Custom Domains<PageInfo text='Connect your own domain to your store — your customers see your brand, not an EcoMate subdomain.' /></h1>
       </div>
 
       {locked ? (

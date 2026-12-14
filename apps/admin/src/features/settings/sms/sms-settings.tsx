@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
+import { PageInfo } from '@/components/page-info'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { format } from 'date-fns'
 import { toast } from 'sonner'
@@ -498,13 +499,7 @@ export function SmsSettingsPage() {
   return (
     <div className="w-full max-w-3xl space-y-4">
       <div>
-        <h2 className="text-lg font-semibold tracking-tight">
-          SMS Notifications
-        </h2>
-        <p className="text-sm text-muted-foreground">
-          Text customers at each order status — choose which statuses send and
-          what each message says.
-        </p>
+        <h2 className="flex items-center gap-2 text-lg font-semibold tracking-tight">SMS Notifications<PageInfo text='Text customers at each order status — choose which statuses send and what each message says.' /></h2>
       </div>
       <Tabs defaultValue="settings">
         <TabsList>

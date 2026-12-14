@@ -1,6 +1,7 @@
 'use client'
 
 import { forwardRef, useState, type ButtonHTMLAttributes, type ReactNode } from 'react'
+import { PageInfo } from '@/components/page-info'
 import { Info, type LucideIcon } from 'lucide-react'
 import { CardTitle } from '@/components/ui/card'
 import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover'
@@ -149,8 +150,10 @@ export function AnalyticsPageHeader({
         <Icon className="h-5 w-5" aria-hidden />
       </span>
       <div>
-        <h1 className="text-2xl font-bold">{title}</h1>
-        {subtitle ? <p className="text-xs text-muted-foreground">{subtitle}</p> : null}
+        <h1 className="flex items-center gap-2 text-2xl font-bold">
+          {title}
+          {subtitle ? <PageInfo text={subtitle} /> : null}
+        </h1>
       </div>
     </div>
   )
@@ -169,8 +172,10 @@ export function AnalyticsSection({
   return (
     <section aria-label={title} className="space-y-3">
       <div>
-        <h2 className="text-sm font-semibold">{title}</h2>
-        {subtext ? <p className="mt-0.5 text-xs text-muted-foreground">{subtext}</p> : null}
+        <h2 className="flex items-center gap-1.5 text-sm font-semibold">
+          {title}
+          {subtext ? <PageInfo text={subtext} /> : null}
+        </h2>
       </div>
       {children}
     </section>
@@ -198,8 +203,14 @@ export function SectionHeader({
           <Icon className="h-4 w-4" aria-hidden />
         </span>
         <div>
-          <CardTitle className="text-sm font-medium">{title}</CardTitle>
-          {subtext ? <div className="text-[11px] text-muted-foreground">{subtext}</div> : null}
+          <CardTitle className="flex items-center gap-1.5 text-sm font-medium">
+            {title}
+            {typeof subtext === 'string' ? (
+              <PageInfo text={subtext} />
+            ) : subtext ? (
+              <span className="text-[11px] font-normal text-muted-foreground">{subtext}</span>
+            ) : null}
+          </CardTitle>
         </div>
       </div>
       {action ? <div className="flex flex-wrap items-center gap-1.5">{action}</div> : null}

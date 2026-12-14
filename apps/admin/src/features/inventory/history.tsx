@@ -1,4 +1,5 @@
 import { useState, useEffect } from 'react'
+import { PageInfo } from '@/components/page-info'
 import { useQuery } from '@tanstack/react-query'
 import { apiClient } from '@/lib/api-client'
 import { useInventoryManagement } from './hooks/use-inventory-management'
@@ -236,10 +237,7 @@ export function MovementHistory() {
       <Main className="flex flex-col gap-6">
         <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
           <div>
-            <h1 className="text-2xl font-bold tracking-tight">Movement History</h1>
-            <p className="text-muted-foreground text-sm">
-              Audit trail of physical warehouse stock and product catalog managed changes.
-            </p>
+            <h1 className="flex items-center gap-2 text-2xl font-bold tracking-tight">Movement History<PageInfo text='Audit trail of physical warehouse stock and product catalog managed changes.' /></h1>
           </div>
 
           <div className="flex items-center gap-1.5 bg-muted/40 p-1 border rounded-lg shrink-0 w-fit">

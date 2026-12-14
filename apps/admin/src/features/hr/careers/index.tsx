@@ -98,9 +98,6 @@ export function CareersPostingsPage() {
               Careers — Job Postings
               <PageInfo text="Create roles, publish them to the storefront, and close them when hiring ends. Only published roles with a future deadline accept applications." />
             </h1>
-            <p className="text-sm text-muted-foreground">
-              Roles published on the storefront Careers page.
-            </p>
           </div>
           <Button onClick={openCreate}>
             <Plus className="mr-2 h-4 w-4" /> New Posting

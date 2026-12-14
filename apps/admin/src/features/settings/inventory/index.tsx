@@ -1,4 +1,5 @@
 import { useState } from 'react'
+import { PageInfo } from '@/components/page-info'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { systemSettingsApi } from '@/features/settings/storage-api'
 import { useEntitlementsStore } from '@/stores/entitlements-store'
@@ -38,10 +39,7 @@ export function InventorySettings() {
   return (
     <div className='space-y-6'>
       <div>
-        <h2 className='text-lg font-semibold'>Inventory Management</h2>
-        <p className='text-sm text-muted-foreground'>
-          Control inventory tracking, physical stock adjustments, and stock valuation.
-        </p>
+        <h2 className='flex items-center gap-2 text-lg font-semibold'>Inventory Management<PageInfo text='Control inventory tracking, physical stock adjustments, and stock valuation.' /></h2>
       </div>
 
       {!hasInventory && (

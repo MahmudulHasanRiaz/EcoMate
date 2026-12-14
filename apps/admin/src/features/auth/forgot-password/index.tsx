@@ -29,7 +29,7 @@ export function ForgotPassword() {
             <CardTitle className='text-base tracking-tight'>
               Forgot password
             </CardTitle>
-            <CardDescription>
+            <CardDescription visible>
               Enter your email and we&apos;ll send you a 6-digit code.
             </CardDescription>
           </CardHeader>
