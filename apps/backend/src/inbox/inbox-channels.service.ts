@@ -799,44 +799,95 @@ export class InboxChannelsService {
 <p>Continue with Meta to choose the WhatsApp Business account and number for your EcoMate workspace.</p>
 <button id="go" disabled>Loading Meta…</button><p id="msg"></p><p id="err"></p></main>
 <script>
-var CFG=${cfg};var session={};
+var CFG=${cfg};
+// Meta returns the exchangeable code (FB.login callback, short-lived)
+// and the WA_EMBEDDED_SIGNUP session ids (postMessage) on two
+// independent channels that race: either can arrive first, and
+// closing/skipping on the final screen can yield a FINISH session
+// with NO code (code is only issued on the Finish action). Never
+// declare "cancelled" from one channel alone, and never sit on the
+// code waiting for session ids — post as soon as both are present,
+// or after a short grace, since the backend can discover the WABA
+// from the token when session ids are missing.
+var session={},finished=false,code=null,posted=false,graceTimer=null;
+function el(id){return document.getElementById(id)}
+function fail(text){var b=el('go');b.disabled=false;b.textContent='Continue with Meta';el('err').textContent=text;el('msg').textContent='';}
+function post(){
+  if(posted||!code)return;posted=true;
+  if(graceTimer){clearTimeout(graceTimer);graceTimer=null;}
+  el('msg').textContent='Connecting your WhatsApp account…';
+  fetch('/api/inbox/oauth/whatsapp/embedded-signup',{method:'POST',
+    headers:{'content-type':'application/json'},
+    body:JSON.stringify(Object.assign({code:code,state:CFG.state},session))})
+  .then(function(res){return res.json().catch(function(){return{}}).then(function(j){return{ok:res.ok,j:j}})})
+  .then(function(x){
+    if(x.ok){done(true,'WhatsApp connected. You can close this tab and return to EcoMate.');}
+    else{posted=false;code=null;fail((x.j&&x.j.message)||'Connection failed. Please try again.');}
+  }).catch(function(){posted=false;code=null;fail('Network error. Please try again.');});
+}
+function maybePost(){
+  if(!code||posted)return;
+  if(finished||session.wabaId||session.phoneNumberId){post();return;}
+  if(!graceTimer)graceTimer=setTimeout(post,2000);
+}
 window.addEventListener('message',function(e){
   if(!String(e.origin).endsWith('facebook.com'))return;
   try{var d=typeof e.data==='string'?JSON.parse(e.data):e.data;
-    if(d&&d.type==='WA_EMBEDDED_SIGNUP'){var x=d.data||{};
-      var w=x.waba_id||(x.messaging_account_ids&&x.messaging_account_ids[0]);
-      if(w)session.wabaId=String(w);
-      if(x.phone_number_id)session.phoneNumberId=String(x.phone_number_id);
-      var b=x.business_id||x.businessId;if(b)session.businessId=String(b);
-    }}catch(_){}
+    if(!d||d.type!=='WA_EMBEDDED_SIGNUP')return;
+    var x=d.data||{};
+    if(d.event==='CANCEL'){
+      if(!code&&!finished)fail('Meta signup was cancelled'+(x.current_step?' at '+String(x.current_step).replace(/_/g,' ').toLowerCase():'')+'. You can try again.');
+      return;
+    }
+    if(d.event==='ERROR'){
+      if(!code)fail('Meta reported an error'+(x.error_message?': '+x.error_message:'')+'. You can try again.');
+      return;
+    }
+    if(String(d.event||'').indexOf('FINISH')!==0)return;
+    var w=x.waba_id||(x.messaging_account_ids&&x.messaging_account_ids[0]);
+    if(w)session.wabaId=String(w);
+    if(x.phone_number_id)session.phoneNumberId=String(x.phone_number_id);
+    var b=x.business_id||x.businessId;if(b)session.businessId=String(b);
+    finished=true;
+    if(code){maybePost();}
+    else{
+      // FINISH without a code yet: the FB.login callback may still
+      // be in flight. Give it a grace window before concluding Meta
+      // issued no code (final-screen close/skip does exactly that).
+      el('msg').textContent='Meta finished signup — waiting for the connection code…';
+      setTimeout(function(){
+        if(!code&&!posted)fail('Meta finished signup but did not return a connection code. Press Continue with Meta again and use the Finish button on the last Meta screen (closing or skipping it does not issue a code).');
+      },5000);
+    }
+  }catch(_){}
 });
 function done(ok,text){
-  document.getElementById('msg').textContent=text;
+  el('msg').textContent=text;el('err').textContent='';
+  var b=el('go');b.disabled=true;b.textContent=ok?'Connected':'Continue with Meta';
   if(window.opener&&CFG.returnOrigin){
     window.opener.postMessage({type:'ecomate-whatsapp-connect',ok:ok},CFG.returnOrigin);
   }
 }
 window.fbAsyncInit=function(){
   FB.init({appId:CFG.appId,autoLogAppEvents:true,xfbml:false,version:'v21.0'});
-  var btn=document.getElementById('go');btn.disabled=false;btn.textContent='Continue with Meta';
+  var btn=el('go');btn.disabled=false;btn.textContent='Continue with Meta';
   btn.onclick=function(){
-    btn.disabled=true;document.getElementById('err').textContent='';
+    btn.disabled=true;el('err').textContent='';el('msg').textContent='';
+    session={};finished=false;code=null;posted=false;
+    if(graceTimer){clearTimeout(graceTimer);graceTimer=null;}
     FB.login(function(r){
-      var code=r&&r.authResponse&&r.authResponse.code;
-      if(!code){btn.disabled=false;document.getElementById('err').textContent='Meta signup was cancelled or did not finish. You can try again.';return;}
-      var started=Date.now();
-      (function poll(){
-        if(session.wabaId||session.phoneNumberId||Date.now()-started>10000){
-          fetch('/api/inbox/oauth/whatsapp/embedded-signup',{method:'POST',
-            headers:{'content-type':'application/json'},
-            body:JSON.stringify(Object.assign({code:code,state:CFG.state},session))})
-          .then(function(res){return res.json().catch(function(){return{}}).then(function(j){return{ok:res.ok,j:j}})})
-          .then(function(x){
-            if(x.ok){done(true,'WhatsApp connected. You can close this tab and return to EcoMate.');}
-            else{btn.disabled=false;document.getElementById('err').textContent=(x.j&&x.j.message)||'Connection failed. Please try again.';}
-          }).catch(function(){btn.disabled=false;document.getElementById('err').textContent='Network error. Please try again.';});
-        }else setTimeout(poll,250);
-      })();
+      code=r&&r.authResponse&&r.authResponse.code;
+      if(code){maybePost();return;}
+      code=null;
+      // No code in the callback. The session channel may still
+      // deliver FINISH (skip/close on final screen) or CANCEL/ERROR,
+      // which explain what happened — wait briefly for it instead of
+      // instantly mislabelling a completed signup as cancelled.
+      setTimeout(function(){
+        if(posted||code)return;
+        if(finished)fail('Meta finished signup but did not return a connection code. Press Continue with Meta again and use the Finish button on the last Meta screen (closing or skipping it does not issue a code).');
+        else if(el('go').disabled)fail('Meta signup was cancelled or did not finish. You can try again.');
+      },3000);
     },{config_id:CFG.configId,response_type:'code',override_default_response_type:true,
        extras:{setup:{},sessionInfoVersion:'3'}});
   };
