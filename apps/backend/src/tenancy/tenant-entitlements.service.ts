@@ -9,6 +9,7 @@ import {
 export type TenantAccessState =
   | 'full'
   | 'grace'
+  | 'payment_pending'
   | 'read_only'
   | 'suspended';
 
@@ -32,7 +33,12 @@ export interface QuotaState {
 const QUOTA_CACHE_TTL_MS = 30_000;
 
 /** Tenant statuses that may operate (subject to the subscription state). */
-const OPERATING_TENANT_STATUSES = new Set(['ACTIVE', 'TRIAL', 'PAST_DUE']);
+const OPERATING_TENANT_STATUSES = new Set([
+  'ACTIVE',
+  'TRIAL',
+  'PAST_DUE',
+  'PAYMENT_PENDING',
+]);
 
 /**
  * Internal entitlements of the platform-owned system tenant (console
@@ -259,6 +265,14 @@ export class TenantEntitlementsService {
     ) {
       return 'suspended';
     }
+    // Initial manual/cash purchase not yet approved (Boss
+    // 2026-12-14): distinct from renewal PAST_DUE/grace.
+    if (
+      status === 'PAYMENT_PENDING' ||
+      record.status?.toUpperCase() === 'PAYMENT_PENDING'
+    ) {
+      return 'payment_pending';
+    }
     if (status === 'READ_ONLY' || status === 'EXPIRED') return 'read_only';
     if (status === 'PAST_DUE') {
       const until = this.parseDate(record.graceEndsAt ?? record.validUntil);
@@ -270,6 +284,10 @@ export class TenantEntitlementsService {
   isReadOnly(now = new Date()): boolean {
     const state = this.getAccessState(now);
     return state === 'read_only' || state === 'suspended';
+  }
+
+  isPaymentPending(now = new Date()): boolean {
+    return this.getAccessState(now) === 'payment_pending';
   }
 
   getSnapshot() {

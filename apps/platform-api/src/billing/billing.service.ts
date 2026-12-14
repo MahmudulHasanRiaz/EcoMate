@@ -33,6 +33,7 @@ const SUBSCRIPTION_STATUSES = [
   'TRIAL',
   'ACTIVE',
   'PAST_DUE',
+  'PAYMENT_PENDING',
   'SUSPENDED',
   'CANCELLED',
   'EXPIRED',
@@ -503,6 +504,7 @@ export class BillingService {
     if (
       extended &&
       (tenant.status === 'PAST_DUE' ||
+        tenant.status === 'PAYMENT_PENDING' ||
         tenant.status === 'SUSPENDED' ||
         tenant.status === 'TRIAL')
     ) {
@@ -513,7 +515,7 @@ export class BillingService {
           graceEndsAt: null,
           suspendedAt: null,
           // Keep the tenant row's period mirror in step with the
-          // subscription (direct-purchase tenants start PAST_DUE with
+          // subscription (direct-purchase tenants start PAYMENT_PENDING with
           // a zero-length pending period; payment opens the real one).
           trialEndsAt: null,
           currentPeriodStart: extended.currentPeriodStart,

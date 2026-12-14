@@ -125,6 +125,30 @@ describe('TenantEntitlementsService', () => {
     );
   });
 
+  it('payment_pending is its own state, not grace/read_only (Boss 2026-12-14)', () => {
+    registry.replace([
+      {
+        id: context.tenantId,
+        slug: context.slug,
+        status: 'PAYMENT_PENDING',
+        hosts: [],
+        features: [],
+        subscriptionStatus: 'PAYMENT_PENDING',
+        graceEndsAt: null,
+      },
+    ]);
+    const result = runWithTenant(context, () => ({
+      access: service.getAccessState(),
+      pending: service.isPaymentPending(),
+      readOnly: service.isReadOnly(),
+      canUse: service.canUse('storefront'),
+    }));
+    expect(result.access).toBe('payment_pending');
+    expect(result.pending).toBe(true);
+    expect(result.readOnly).toBe(false);
+    expect(result.canUse).toBe(false);
+  });
+
   it('suspends a tenant whose platform status is not ACTIVE', () => {
     registry.replace([
       {

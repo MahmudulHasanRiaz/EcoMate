@@ -6,6 +6,7 @@ export const TENANT_STATUSES = [
   'TRIAL',
   'ACTIVE',
   'PAST_DUE',
+  'PAYMENT_PENDING',
   'SUSPENDED',
   'CANCELLED',
   'DELETED',

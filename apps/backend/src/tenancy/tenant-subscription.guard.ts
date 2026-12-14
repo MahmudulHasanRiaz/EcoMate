@@ -13,6 +13,7 @@ import { BILLING_AREA_KEY } from './billing-area.decorator';
 import { REVENUE_WRITE_KEY } from './revenue-write.decorator';
 import { SKIP_SUBSCRIPTION_KEY } from './skip-subscription.decorator';
 import { forbidden } from '../common/errors/forbidden';
+import { IS_PUBLIC_KEY } from '../common/decorators/public.decorator';
 
 const READ_METHODS = new Set(['GET', 'HEAD', 'OPTIONS']);
 
@@ -85,6 +86,60 @@ export class TenantSubscriptionGuard implements CanActivate {
 
     const request = context.switchToHttp().getRequest();
     const method = String(request?.method ?? 'GET').toUpperCase();
+
+    // Payment-pending (Boss 2026-12-14): initial manual/cash buyer
+    // before approval. Login/billing/entitlements already passed via
+    // @SkipSubscription above. Storefront is NOT public: anonymous
+    // @Public routes are refused (host resolve + health stay up so
+    // the edge can render the not-enabled page). Authenticated reads
+    // and basic-setup writes (settings/branding/media/profile) stay
+    // open; every other write — orders, POS, products, inbox, full
+    // features — waits for approval. Approval flips the registry
+    // and this gate lifts at once on the already-warmed workspace.
+    if (this.entitlements.isPaymentPending()) {
+      const path = String(request?.path ?? request?.url ?? '')
+        .split('?')[0]
+        .replace(/^\/api\//, '/');
+      const isPublic =
+        this.reflector.getAllAndOverride<boolean>(IS_PUBLIC_KEY, [
+          context.getHandler(),
+          context.getClass(),
+        ]) === true;
+      if (
+        isPublic &&
+        !path.startsWith('/tenants/resolve') &&
+        !path.startsWith('/health')
+      ) {
+        throw forbidden(
+          'PAYMENT_PENDING',
+          'This store is not public yet. It opens as soon as the payment is approved.',
+        );
+      }
+      if (READ_METHODS.has(method)) return true;
+      const basicSetup = [
+        '/settings',
+        '/auth-settings',
+        '/block-settings',
+        '/customization',
+        '/media',
+        '/images',
+        '/files',
+        '/users/me',
+        '/profile',
+      ];
+      if (
+        basicSetup.some(
+          (prefix) => path === prefix || path.startsWith(`${prefix}/`),
+        )
+      ) {
+        return true;
+      }
+      throw forbidden(
+        'PAYMENT_PENDING',
+        'Payment approval is pending. Basic setup and billing are open; this opens as soon as the payment is approved.',
+      );
+    }
+
     // Reads are never blocked — by area, by access state, or by quota.
     if (READ_METHODS.has(method)) return true;
 
