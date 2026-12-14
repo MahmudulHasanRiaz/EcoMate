@@ -415,9 +415,10 @@ describe('permission gating (journal, preset supremacy 2026-10-24)', () => {
     expect(salesChannels.items.map(i => i.title)).not.toContain('Landing Pages')
   })
 
-  it('sidebarData hides Sales Channels entirely without admin_stores', () => {
+  it('sidebarData keeps Overview/Phone Call without admin_stores (built-in channels)', () => {
     const result = filterNavItems([salesChannels], ['admin_products', 'admin_orders'], [])
-    expect(result).toHaveLength(0)
+    expect(result).toHaveLength(1)
+    expect('items' in result[0] && result[0].items.map(i => i.title)).toEqual(['Overview', 'Phone Call'])
   })
 
   it('sidebarData shows Sales Channels with admin_stores', () => {
