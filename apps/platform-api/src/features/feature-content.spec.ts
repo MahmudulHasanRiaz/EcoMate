@@ -156,7 +156,7 @@ describe('feature-content', () => {
     const row = ADD_ON_SEED_ROWS.find(
       (r) => r.slug === 'admin-unified-inbox',
     );
-    expect(row?.features).toEqual(['admin_unified_inbox']);
+    expect(row?.features).toEqual(['admin_unified_inbox', 'inbox_facebook', 'inbox_instagram', 'inbox_whatsapp', 'inbox_tiktok', 'inbox_website_chat']);
   });
 
   it('classifies admin_email_campaigns as add-on (Boss 2026-12-10); PWA/SEO are built-in (no flag)', () => {

@@ -243,7 +243,7 @@ export class InternalController {
               where: activeAddOnWhere(now),
               select: {
                 quantity: true,
-                addOn: { select: { features: true, limits: true } },
+                addOn: { select: { slug: true, features: true, limits: true } },
               },
             },
           },

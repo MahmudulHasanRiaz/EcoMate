@@ -865,7 +865,7 @@ export class DomainsService {
             // 403 the very domain it grants (live bug 2026-12-04).
             addOns: {
               where: activeAddOnWhere(new Date()),
-              select: { addOn: { select: { features: true } } },
+              select: { addOn: { select: { slug: true, features: true } } },
             },
           },
         },
@@ -889,7 +889,7 @@ export class DomainsService {
     planVersion?: { features: string[] } | null;
     subscription?: {
       planVersion?: { features: string[] } | null;
-      addOns?: Array<{ addOn: { features: unknown } | null }> | null;
+      addOns?: Array<{ addOn: { features: unknown; slug?: unknown } | null }> | null;
     } | null;
     purchases?: Array<{ type: string; effect: unknown }> | null;
   }) {
