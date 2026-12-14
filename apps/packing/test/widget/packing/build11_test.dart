@@ -213,45 +213,15 @@ void main() {
   for (final size in const [Size(800, 560), Size(900, 560), Size(360, 640)]) {
     testWidgets('BN shell no overflow at $size', (tester) async {
       LocaleController.instance.debugSetLanguage(AppLanguage.bn);
-      final prevOnError = FlutterError.onError;
-      FlutterError.onError = (details) {
-        // ignore: avoid_print
-        print('ONERROR: ${details.exception} ctx=${details.context}');
-        final collector = details.informationCollector;
-        if (collector != null) {
-          for (final node in collector()) {
-            // ignore: avoid_print
-            print('ONERROR_NODE: ${node.toStringDeep()}');
-          }
-        }
-        prevOnError?.call(details);
-      };
-      addTearDown(() => FlutterError.onError = prevOnError);
       await pumpShell(tester, size);
-      // TEMP DIAGNOSTIC (CI runs 40-45): print full overflow details.
-      void check(String stage) {
-        final e = tester.takeException();
-        if (e != null) {
-          // ignore: avoid_print
-          print('OVERFLOW_DIAG $stage: $e');
-          if (e is FlutterError) {
-            for (final d in e.diagnostics) {
-              // ignore: avoid_print
-              print('DIAG_NODE: ${d.toStringDeep()}');
-            }
-          }
-        }
-        expect(e, isNull);
-      }
-
-      check('home');
+      expect(tester.takeException(), isNull);
       // Tap nav labels directly (rail at 900, bottom bar below).
       await tester.tap(find.text('কিউ').last);
       await tester.pumpAndSettle();
-      check('queue');
+      expect(tester.takeException(), isNull);
       await tester.tap(find.text('আরও').last);
       await tester.pumpAndSettle();
-      check('more');
+      expect(tester.takeException(), isNull);
     });
   }
 

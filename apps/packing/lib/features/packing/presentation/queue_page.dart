@@ -897,16 +897,22 @@ class _QueueTab extends StatelessWidget {
                       state.orders.length,
                       state.total,
                     ),
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
                     style: TextStyle(color: PackingTokens.mutedText(context)),
                   ),
                 ),
                 if (onToggleSelectMode != null)
-                  TextButton(
-                    onPressed: onToggleSelectMode,
-                    child: Text(
-                      selectMode
-                          ? context.strings.done
-                          : context.strings.printStickers,
+                  Flexible(
+                    child: TextButton(
+                      onPressed: onToggleSelectMode,
+                      child: Text(
+                        selectMode
+                            ? context.strings.done
+                            : context.strings.printStickers,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                      ),
                     ),
                   ),
               ],
