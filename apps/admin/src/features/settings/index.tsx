@@ -1,4 +1,5 @@
 import { useState } from 'react'
+import { PageInfo } from '@/components/page-info'
 import { Outlet, useLocation } from '@tanstack/react-router'
 import { Monitor, Palette, HardDrive, CreditCard, Settings as SettingsIcon, Truck, RefreshCw, Store, Package, FileText, Radio, List, Mail, MessageSquare, Globe, Shield, Printer, DatabaseBackup } from 'lucide-react'
 import { Separator } from '@/components/ui/separator'
@@ -145,10 +146,7 @@ export function Settings() {
 
       <Main fixed>
         <div className='space-y-0.5'>
-          <h1 className='text-2xl font-bold tracking-tight md:text-3xl'>Settings</h1>
-          <p className='text-muted-foreground'>
-            Configure system-level settings, storefront appearance, and third-party integrations.
-          </p>
+          <h1 className='flex items-center gap-2 text-2xl font-bold tracking-tight md:text-3xl'>Settings<PageInfo text='Configure system-level settings, storefront appearance, and third-party integrations.' /></h1>
         </div>
         <Separator className='my-4 lg:my-6' />
         <div className='flex flex-1 flex-col space-y-2 overflow-hidden md:space-y-2 lg:flex-row lg:space-y-0 lg:space-x-12 lg:overflow-hidden'>

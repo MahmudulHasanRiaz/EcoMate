@@ -1,4 +1,5 @@
 import { useState } from 'react'
+import { PageInfo } from '@/components/page-info'
 import { useQueryClient } from '@tanstack/react-query'
 import { useNavigate } from '@tanstack/react-router'
 import { RefreshCw } from 'lucide-react'
@@ -58,11 +59,7 @@ export function SubscriptionSettings({
     <div className='space-y-6 w-full max-w-5xl'>
       <div className='flex flex-wrap items-start justify-between gap-3'>
         <div>
-          <h2 className='text-2xl font-bold tracking-tight'>Subscription</h2>
-          <p className='text-sm text-muted-foreground'>
-            Your plan, renewal, available plans and invoices — all in one
-            place.
-          </p>
+          <h2 className='flex items-center gap-2 text-2xl font-bold tracking-tight'>Subscription<PageInfo text='Your plan, renewal, available plans and invoices — all in one place.' /></h2>
         </div>
         <Button variant='outline' size='sm' onClick={refresh}>
           <RefreshCw className='me-2 h-4 w-4' />

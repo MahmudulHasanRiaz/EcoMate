@@ -1,4 +1,5 @@
 import { useState, useMemo, useEffect, useRef } from 'react'
+import { PageInfo } from '@/components/page-info'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { toast } from 'sonner'
 import { apiClient } from '@/lib/api-client'
@@ -447,12 +448,7 @@ export function Inventory() {
       <Main className='flex flex-1 flex-col gap-6'>
         <div className='flex items-center justify-between'>
           <div>
-            <h2 className='text-2xl font-bold tracking-tight'>Stock</h2>
-            <p className='text-muted-foreground text-sm'>
-              {viewMode === 'PHYSICAL'
-                ? 'Physical inventory — actual warehouse stock with bin locations.'
-                : 'Managed stock — virtual sales availability count.'}
-            </p>
+            <h2 className='flex items-center gap-2 text-2xl font-bold tracking-tight'>Stock<PageInfo text={viewMode === 'PHYSICAL' ? 'Physical inventory — actual warehouse stock with bin locations.' : 'Managed stock — virtual sales availability count.'} /></h2>
           </div>
           <div className='flex items-center gap-3'>
             {viewMode === 'MANAGED' && (

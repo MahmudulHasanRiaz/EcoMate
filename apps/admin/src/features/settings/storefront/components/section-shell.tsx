@@ -1,4 +1,5 @@
 import type { ReactNode } from 'react'
+import { PageInfo } from '@/components/page-info'
 import { SaveBar } from './save-bar'
 import { DirtyDot } from './dirty-dot'
 import type { SectionId } from '@/features/settings/storefront/lib/categories'
@@ -33,11 +34,11 @@ export function SectionShell({
       data-section-id={id}
       className='border border-border/60 rounded-xl bg-card p-6 scroll-mt-4'
     >
-      <div className='flex items-center gap-2 mb-1'>
+      <div className='flex items-center gap-2 mb-4'>
         <h3 className='text-base font-medium text-foreground'>{title}</h3>
+        <PageInfo text={description} />
         <DirtyDot isDirty={isDirty} isSaving={isSaving} />
       </div>
-      <p className='text-sm text-muted-foreground mb-4'>{description}</p>
       <div className='border-t border-border/40 pt-4 space-y-4'>
         {children}
       </div>

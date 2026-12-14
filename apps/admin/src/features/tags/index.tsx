@@ -188,7 +188,7 @@ export function Tags() {
       </Header>
       <Main className='flex flex-1 flex-col gap-6'>
         <div className='flex items-end justify-between'>
-          <div><h2 className='text-2xl font-bold tracking-tight'>Tags</h2><p className='text-muted-foreground'>Manage product tags.</p></div>
+          <h2 className='text-2xl font-bold tracking-tight'>Tags</h2>
           <div className='flex gap-2'>
             {selectedIds.length >= 2 && (
               <Button variant='outline' size='sm' onClick={() => { setMergeKeep(''); setMergeRemove(''); setMergeOpen(true) }}>

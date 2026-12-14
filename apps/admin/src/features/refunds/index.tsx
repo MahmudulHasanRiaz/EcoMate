@@ -1,4 +1,5 @@
 import { useState } from 'react'
+import { PageInfo } from '@/components/page-info'
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query'
 import { toast } from 'sonner'
 import { refundsApi } from './api'
@@ -66,7 +67,7 @@ export function Refunds() {
       <Header fixed><GlobalSearchBar className='me-auto' /><ThemeSwitch /><ProfileDropdown /></Header>
       <Main className='flex flex-1 flex-col gap-6'>
         <div className='flex items-end justify-between gap-4'>
-          <div><h2 className='text-2xl font-bold tracking-tight'>Refunds</h2><p className='text-muted-foreground'>Refund ledger — new refunds are recorded from the payment list.</p></div>
+          <h2 className='flex items-center gap-2 text-2xl font-bold tracking-tight'>Refunds<PageInfo text='Refund ledger — new refunds are recorded from the payment list.' /></h2>
           <div className='flex items-center gap-2'>
             <Input
               value={orderPrefill}

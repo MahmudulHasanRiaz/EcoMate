@@ -41,7 +41,7 @@ export function ResetPassword() {
                 <CardTitle className='text-base tracking-tight'>
                   Reset password
                 </CardTitle>
-                <CardDescription>
+                <CardDescription visible>
                   Choose a new password for your account.
                 </CardDescription>
               </CardHeader>
@@ -55,7 +55,7 @@ export function ResetPassword() {
                 <CardTitle className='text-base tracking-tight'>
                   Reset link expired
                 </CardTitle>
-                <CardDescription>
+                <CardDescription visible>
                   This reset link is no longer valid. It may have expired, or
                   it was already used — please request a new code instead.
                 </CardDescription>

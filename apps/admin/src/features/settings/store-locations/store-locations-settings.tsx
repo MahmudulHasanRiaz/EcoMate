@@ -1,4 +1,5 @@
 import { useState } from 'react'
+import { PageInfo } from '@/components/page-info'
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query'
 import { toast } from 'sonner'
 import { mediaUrl } from '@/lib/utils'
@@ -193,12 +194,7 @@ export function StoreLocationsSettings() {
       <div className="flex items-center justify-between">
         <div>
           <h1 className="text-2xl font-bold flex items-center gap-2">
-            <MapPin className="h-6 w-6" /> Store Locations
-          </h1>
-          <p className="text-sm text-muted-foreground mt-1">
-            Showrooms, branches and offices shown on the storefront Stores page.
-            Locations with no photo show an empty state — never a placeholder image.
-          </p>
+            <MapPin className="h-6 w-6" /> Store Locations<PageInfo text='Showrooms, branches and offices shown on the storefront Stores page. Locations with no photo show an empty state — never a placeholder image.' /></h1>
         </div>
         <Button onClick={openCreate}>
           <Plus className="h-4 w-4 mr-1" /> Add Location

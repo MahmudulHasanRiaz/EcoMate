@@ -1,4 +1,5 @@
 import { useState } from 'react'
+import { PageInfo } from '@/components/page-info'
 import { UserPlus } from 'lucide-react'
 import { EcoMateLoader } from '@/assets/ecomate-loader'
 import { useMutation, useQueryClient } from '@tanstack/react-query'
@@ -112,12 +113,7 @@ function UserCreationPage() {
 
       <Main className='flex flex-1 flex-col gap-4 sm:gap-6'>
         <div>
-          <h2 className='text-2xl font-bold tracking-tight'>User Creation</h2>
-          <p className='mt-1 text-sm text-muted-foreground'>
-            Create a login account. To turn a user into an employee with payroll,
-            attendance and leave, add an employee record for them from
-            HR → Employees → Create Employee.
-          </p>
+          <h2 className='flex items-center gap-2 text-2xl font-bold tracking-tight'>User Creation<PageInfo text='Create a login account. To turn a user into an employee with payroll, attendance and leave, add an employee record for them from HR → Employees → Create Employee.' /></h2>
         </div>
 
         <Card className='max-w-3xl'>

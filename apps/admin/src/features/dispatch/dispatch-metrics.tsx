@@ -28,9 +28,9 @@ export function DispatchMetrics({
 
   if (isLoading) {
     return (
-      <div className='flex flex-wrap items-center gap-2'>
+      <div className='flex items-center gap-1.5 overflow-x-auto pb-0.5'>
         {Array.from({ length: 6 }).map((_, i) => (
-          <Skeleton key={i} className='h-8 w-28 rounded-md' />
+          <Skeleton key={i} className='h-7 w-24 shrink-0 rounded-md' />
         ))}
       </div>
     )
@@ -61,20 +61,20 @@ export function DispatchMetrics({
   const statusCounts = (data.byStatus ?? []).filter((s) => s.count > 0)
 
   return (
-    <div className='flex flex-wrap items-center gap-2'>
-      <span className='inline-flex h-8 items-center gap-2 rounded-md border bg-card px-3 text-sm'>
-        <span className='text-muted-foreground'>Total</span>
+    <div
+      aria-label='Dispatch overview'
+      className='flex items-center gap-1.5 overflow-x-auto pb-0.5 [-ms-overflow-style:none] [scrollbar-width:none] [&::-webkit-scrollbar]:hidden'
+    >
+      <span className='inline-flex h-7 shrink-0 items-center gap-1.5 rounded-md border bg-card px-2.5 text-xs sm:text-sm'>
+        <span className='whitespace-nowrap text-muted-foreground'>
+          {filtered ? 'Filtered total' : 'Total dispatches'}
+        </span>
         <span className='font-bold tabular-nums'>{data.total}</span>
-        {filtered ? (
-          <span className='rounded bg-amber-100 px-1.5 py-0.5 text-[11px] font-medium text-amber-800 dark:bg-amber-500/15 dark:text-amber-200'>
-            Filtered
-          </span>
-        ) : null}
       </span>
       {courierCounts.map(({ courier, count }) => (
         <span
           key={courier}
-          className='inline-flex h-8 items-center gap-2 rounded-md border bg-card px-3 text-sm'
+          className='inline-flex h-7 shrink-0 items-center gap-1.5 whitespace-nowrap rounded-md border bg-card px-2.5 text-xs sm:text-sm'
         >
           <span
             className='h-2 w-2 rounded-full'
@@ -85,13 +85,13 @@ export function DispatchMetrics({
         </span>
       ))}
       {statusCounts.length > 0 && (
-        <span className='mx-1 hidden h-5 w-px bg-border sm:block' />
+        <span className='mx-0.5 h-5 w-px shrink-0 bg-border' />
       )}
       {statusCounts.map(({ status, count }) => (
         <span
           key={status}
           className={cn(
-            'inline-flex h-8 items-center gap-2 rounded-md bg-muted/60 px-3 text-sm',
+            'inline-flex h-7 shrink-0 items-center gap-1.5 whitespace-nowrap rounded-md bg-muted/60 px-2.5 text-xs capitalize sm:text-sm',
           )}
         >
           <span className='text-muted-foreground'>{statusLabel(status)}</span>

@@ -1,4 +1,5 @@
 import { useId, useMemo, useState } from 'react'
+import { PageInfo } from '@/components/page-info'
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query'
 import { toast } from 'sonner'
 import { gatewayApi, type GatewayConfig, type PaymentSettingKey } from './api'
@@ -371,10 +372,7 @@ export function GatewaySettings() {
   return (
     <div className='space-y-6 w-full pb-10'>
       <div className='space-y-0.5'>
-        <h2 className='text-xl font-bold tracking-tight'>Payment Gateways</h2>
-        <p className='text-sm text-muted-foreground'>
-          Manage your store&apos;s payment options and gateway configurations.
-        </p>
+        <h2 className='flex items-center gap-2 text-xl font-bold tracking-tight'>Payment Gateways<PageInfo text="Manage your store's payment options and gateway configurations." /></h2>
       </div>
 
       {/* SECTION A: Payment Options */}

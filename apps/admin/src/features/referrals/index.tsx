@@ -50,7 +50,7 @@ export function Referrals() {
       <Header fixed><GlobalSearchBar className='me-auto' /><ThemeSwitch /><ProfileDropdown /></Header>
       <Main className='flex flex-1 flex-col gap-6'>
         <div className='flex items-end justify-between'>
-          <div><h2 className='text-2xl font-bold tracking-tight'>Referrals</h2><p className='text-muted-foreground'>Track customer referrals and rewards.</p></div>
+          <h2 className='text-2xl font-bold tracking-tight'>Referrals</h2>
         </div>
         {isError && !!data && (
           <div className='flex items-center justify-between gap-3 rounded-md border border-destructive/40 bg-destructive/5 px-3 py-2'>

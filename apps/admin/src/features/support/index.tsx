@@ -1,4 +1,5 @@
 import { useState } from 'react'
+import { PageInfo } from '@/components/page-info'
 import { useQuery } from '@tanstack/react-query'
 import { Link } from '@tanstack/react-router'
 import { Header } from '@/components/layout/header'
@@ -48,10 +49,7 @@ export function SupportEnquiries() {
       <Main className='flex flex-1 flex-col gap-6'>
         <div className='flex items-end justify-between'>
           <div>
-            <h2 className='text-2xl font-bold tracking-tight'>Support Enquiries</h2>
-            <p className='text-muted-foreground text-sm mt-1'>
-              Messages sent from the storefront support page. Mark each one replied once you have answered it.
-            </p>
+            <h2 className='flex items-center gap-2 text-2xl font-bold tracking-tight'>Support Enquiries<PageInfo text='Messages sent from the storefront support page. Mark each one replied once you have answered it.' /></h2>
           </div>
         </div>
 
