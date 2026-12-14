@@ -218,7 +218,18 @@ void main() {
       // Tap nav labels directly (rail at 900, bottom bar below).
       await tester.tap(find.text('কিউ').last);
       await tester.pumpAndSettle();
-      expect(tester.takeException(), isNull);
+      final queueException = tester.takeException();
+      if (queueException != null) {
+        // ignore: avoid_print
+        print('QUEUE_OVERFLOW_DIAGNOSTIC: $queueException');
+        if (queueException is FlutterError) {
+          for (final d in queueException.diagnostics) {
+            // ignore: avoid_print
+            print('DIAG: ${d.toStringDeep()}');
+          }
+        }
+      }
+      expect(queueException, isNull);
       await tester.tap(find.text('আরও').last);
       await tester.pumpAndSettle();
       expect(tester.takeException(), isNull);
