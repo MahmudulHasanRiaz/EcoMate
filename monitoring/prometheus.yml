@@ -1,0 +1,79 @@
+# EcoMate Prometheus scrape config (Phase 0).
+# App /metrics is internal-only (Caddy blocks it publicly); Prometheus
+# reaches it over the overlay networks via stack-prefixed service DNS.
+# Every job carries env=production|staging so one stack watches both.
+# Label discipline: no tenant/user ids anywhere (app metrics already
+# enforce method/route/status_code only).
+
+global:
+  scrape_interval: 15s
+  evaluation_interval: 15s
+  external_labels:
+    platform: ecomate
+
+alerting:
+  alertmanagers:
+    - static_configs:
+        - targets: ['alertmanager:9093']
+
+rule_files:
+  - /etc/prometheus/alert-rules.yml
+
+scrape_configs:
+  - job_name: ecomate-tenant-api
+    metrics_path: /metrics
+    static_configs:
+      - targets: ['ecomate-prod_tenant-api:4000']
+        labels: { env: production, service: tenant-api }
+      - targets: ['ecomate-staging_tenant-api:4000']
+        labels: { env: staging, service: tenant-api }
+
+  - job_name: ecomate-saas-api
+    metrics_path: /metrics
+    static_configs:
+      - targets: ['ecomate-prod_saas-api:4100']
+        labels: { env: production, service: saas-api }
+      - targets: ['ecomate-staging_saas-api:4100']
+        labels: { env: staging, service: saas-api }
+
+  - job_name: ecomate-auth
+    metrics_path: /metrics
+    static_configs:
+      - targets: ['ecomate-prod_auth:4200']
+        labels: { env: production, service: auth }
+      - targets: ['ecomate-staging_auth:4200']
+        labels: { env: staging, service: auth }
+
+  # Host + per-container (global-mode exporters on the monitoring net).
+  - job_name: ecomate-node
+    scrape_interval: 30s
+    static_configs:
+      - targets: ['node-exporter:9100']
+        labels: { env: host, service: node-exporter }
+
+  - job_name: ecomate-cadvisor
+    scrape_interval: 30s
+    static_configs:
+      - targets: ['cadvisor:8080']
+        labels: { env: host, service: cadvisor }
+
+  - job_name: ecomate-postgres
+    scrape_interval: 30s
+    static_configs:
+      - targets: ['postgres-exporter-prod:9187']
+        labels: { env: production, service: postgres }
+      - targets: ['postgres-exporter-staging:9187']
+        labels: { env: staging, service: postgres }
+
+  - job_name: ecomate-redis
+    scrape_interval: 30s
+    static_configs:
+      - targets: ['redis-exporter-prod:9121']
+        labels: { env: production, service: redis }
+      - targets: ['redis-exporter-staging:9121']
+        labels: { env: staging, service: redis }
+
+  - job_name: ecomate-prometheus
+    static_configs:
+      - targets: ['localhost:9090']
+        labels: { env: monitoring, service: prometheus }
