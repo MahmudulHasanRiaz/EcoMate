@@ -10,7 +10,21 @@ import {
   parseArgs,
   preflight,
   validateTag,
+  verifyRollout,
+  imageHasTag,
 } from './portainer-deploy.mjs';
+
+
+// Rollout-verify mock: services + tasks already running the new tag.
+function rolloutMock(url, service, tag) {
+  if (String(url).includes('/docker/services')) {
+    return { ok: true, json: async () => [{ ID: 'svc1', Spec: { Name: `ecomate-staging_${service}`, TaskTemplate: { ContainerSpec: { Image: `ghcr.io/x/backend:${tag}` } } } }] };
+  }
+  if (String(url).includes('/docker/tasks')) {
+    return { ok: true, json: async () => [{ Status: { State: 'running' }, Spec: { ContainerSpec: { Image: `ghcr.io/x/backend:${tag}@sha256:abc` } } }] };
+  }
+  return null;
+}
 
 test('mutable latest is refused without the emergency flag', () => {
   assert.throws(() => validateTag('latest'), /Refusing mutable tag/);
@@ -139,7 +153,7 @@ test('deploy retries network failures and does not retry HTTP errors', async () 
 
   // Transient network failure on the first GET, then success.
   let calls = 0;
-  const flaky = async () => {
+  const flaky = async (url) => {
     calls += 1;
     if (calls === 1) {
       const err = new TypeError('fetch failed');
@@ -148,7 +162,9 @@ test('deploy retries network failures and does not retry HTTP errors', async () 
       });
       throw err;
     }
-    return (calls <= 2 ? okStack : okPut);
+    if (calls <= 2) return okStack;
+    if (calls === 3) return okPut;
+    return rolloutMock(url, 'tenant-api', '2774e17');
   };
   await deploy({
     baseUrl: 'https://portainer.invalid.test',
@@ -160,7 +176,7 @@ test('deploy retries network failures and does not retry HTTP errors', async () 
     log: () => {},
     sleep: () => Promise.resolve(),
   });
-  assert.equal(calls, 3); // GET retry + PUT
+  assert.equal(calls, 5); // GET retry + PUT + services/tasks verify
 
   // HTTP 401 is not retried: exactly one fetch call, error names the status.
   let httpCalls = 0;
@@ -194,6 +210,8 @@ test('deploy refuses the wrong stack and sends merged env on the right one', asy
   const calls = [];
   const fetchImpl = async (url, init = {}) => {
     calls.push({ url, init });
+    const roll = rolloutMock(url, 'tenant-storefront', '2774e17');
+    if (roll) return roll;
     if ((init.method ?? 'GET') === 'GET') {
       return {
         ok: true,
@@ -220,7 +238,7 @@ test('deploy refuses the wrong stack and sends merged env on the right one', asy
     /Refusing to deploy/,
   );
   await deploy({ ...base, expectedStackName: 'ecomate-staging' });
-  const put = calls.at(-1);
+  const put = calls.filter((c) => (c.init.method ?? 'GET') === 'PUT').at(-1);
   assert.match(put.url, /\/api\/stacks\/51\/git\/redeploy\?endpointId=6$/);
   const body = JSON.parse(put.init.body);
   assert.equal(body.RepullImageAndRedeploy, true);
@@ -231,5 +249,31 @@ test('deploy refuses the wrong stack and sends merged env on the right one', asy
   assert.equal(
     body.Env.find((i) => i.name === 'STOREFRONT_IMAGE_TAG').value,
     '2774e17',
+  );
+});
+
+test('imageHasTag matches exact tag, ignores digest', () => {
+  assert.equal(imageHasTag('ghcr.io/x/backend:7e43a52@sha256:abc', '7e43a52'), true);
+  assert.equal(imageHasTag('ghcr.io/x/backend:9efe2bc', '7e43a52'), false);
+  assert.equal(imageHasTag(null, '7e43a52'), false);
+});
+
+test('verifyRollout fails when old task keeps serving past timeout', async () => {
+  let t = 0;
+  const fetchImpl = async (url) => {
+    if (String(url).includes('/docker/services')) {
+      return { ok: true, json: async () => [{ ID: 's1', Spec: { Name: 'ecomate-prod_tenant-api', TaskTemplate: { ContainerSpec: { Image: 'ghcr.io/x/backend:7e43a52' } } } }] };
+    }
+    return { ok: true, json: async () => [{ Status: { State: 'running' }, Spec: { ContainerSpec: { Image: 'ghcr.io/x/backend:9efe2bc' } } }] };
+  };
+  await assert.rejects(
+    verifyRollout({
+      fetchImpl, baseUrl: 'https://portainer.example.test', apiKey: 'k',
+      endpointId: '6', stackName: 'ecomate-prod',
+      changes: [{ service: 'tenant-api', next: '7e43a52' }],
+      sleep: async (ms) => { t += ms; }, now: () => t,
+      timeoutMs: 20000, intervalMs: 10000,
+    }),
+    /rollout not live.*old code may still be serving/,
   );
 });

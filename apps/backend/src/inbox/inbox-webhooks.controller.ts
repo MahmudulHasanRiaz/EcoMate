@@ -659,7 +659,11 @@ export class InboxWebhooksController {
       const html = await this.channels.whatsappConnectPage(state ?? '');
       return res.status(200)
         .header('content-type', 'text/html')
-        .header('cache-control', 'no-store')
+        // Never cached anywhere: a stale copy of this page is a stale
+        // Embedded Signup implementation (2026-12-14 old-code incident).
+        .header('cache-control', 'no-store, no-cache, must-revalidate')
+        .header('pragma', 'no-cache')
+        .header('x-ecomate-connect-page', 'whatsapp-v24')
         .header('referrer-policy', 'no-referrer')
         .header('x-content-type-options', 'nosniff')
         .header('content-security-policy',
@@ -668,6 +672,7 @@ export class InboxWebhooksController {
     } catch (error) {
       const message = error instanceof Error ? error.message : 'Connection failed';
       return res.status(400).header('content-type', 'text/html')
+        .header('cache-control', 'no-store')
         .send(`<!doctype html><title>EcoMate</title><p>${message.replace(/[<>&]/g, '')}</p>`);
     }
   }

@@ -676,6 +676,13 @@
 	handle @inbox_oauth_callbacks {
 		reverse_proxy staging-tenant-api:4000
 	}
+	# Central WhatsApp Embedded Signup page + completion POST (same as
+	# production block above; missing here, staging fell through to
+	# staging-saas-api and 404'd).
+	@whatsapp_central_connect path /api/inbox/oauth/whatsapp/connect /api/inbox/oauth/whatsapp/embedded-signup
+	handle @whatsapp_central_connect {
+		reverse_proxy staging-tenant-api:4000
+	}
 
 	# Central auth (Phase 3): same-origin /api/better-auth/* goes to the
 	# auth service. Placed AFTER the store handlers above (they keep their
