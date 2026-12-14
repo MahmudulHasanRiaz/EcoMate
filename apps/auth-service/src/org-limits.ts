@@ -181,20 +181,37 @@ export async function provisionOrganization(
     err.code = 'USER_NOT_FOUND';
     throw err;
   }
-  const existing = input.organizationId
-    ? await prisma.organization.findUnique({
-        where: { id: input.organizationId },
-      })
-    : await prisma.organization.findUnique({ where: { slug: input.slug } });
+  const [existingById, existingBySlug] = await Promise.all([
+    input.organizationId
+      ? prisma.organization.findUnique({
+          where: { id: input.organizationId },
+        })
+      : Promise.resolve(null),
+    prisma.organization.findUnique({ where: { slug: input.slug } }),
+  ]);
+  const alreadyExists = () => {
+    const err = new Error('organization already exists') as Error & {
+      code: string;
+    };
+    err.code = 'ORGANIZATION_ALREADY_EXISTS';
+    return err;
+  };
+  // A slug already taken by a different org is always a conflict. Without
+  // an explicit organizationId there is no proof this is the same tenant
+  // retrying, so even the same owner's duplicate slug stays a 409.
+  if (
+    existingBySlug &&
+    (!input.organizationId || existingBySlug.id !== input.organizationId)
+  ) {
+    throw alreadyExists();
+  }
+  const existing = existingById;
   if (existing) {
-    // Idempotent repair/retry: same tenant org already there. Ensure the
-    // owner member row exists; never steal an org owned by someone else.
+    // Idempotent repair/retry only for the exact tenant org (id + slug).
+    // Ensure the owner member row exists; never steal an org owned by
+    // someone else.
     if (existing.slug !== input.slug) {
-      const err = new Error('organization already exists') as Error & {
-        code: string;
-      };
-      err.code = 'ORGANIZATION_ALREADY_EXISTS';
-      throw err;
+      throw alreadyExists();
     }
     const member = await prisma.member.findFirst({
       where: { organizationId: existing.id, userId: input.userId },
@@ -204,11 +221,7 @@ export async function provisionOrganization(
         where: { organizationId: existing.id, role: 'owner' },
       });
       if (owner) {
-        const err = new Error('organization already exists') as Error & {
-          code: string;
-        };
-        err.code = 'ORGANIZATION_ALREADY_EXISTS';
-        throw err;
+        throw alreadyExists();
       }
       await prisma.member.create({
         data: {
@@ -220,6 +233,12 @@ export async function provisionOrganization(
         },
       });
     } else if (member.role !== 'owner') {
+      const owner = await prisma.member.findFirst({
+        where: { organizationId: existing.id, role: 'owner' },
+      });
+      if (owner) {
+        throw alreadyExists();
+      }
       await prisma.member.update({
         where: { id: member.id },
         data: { role: 'owner' },
