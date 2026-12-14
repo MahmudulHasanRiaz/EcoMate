@@ -269,7 +269,7 @@
 	# POST (tenant-api owns both; global prefix makes them /api/...).
 	# Without this handle they fall through to the saas-api catch-all
 	# below and 404 on the api host, even though the routes exist.
-	@whatsapp_central_connect path /api/inbox/oauth/whatsapp/connect /api/inbox/oauth/whatsapp/embedded-signup
+	@whatsapp_central_connect path /api/inbox/oauth/whatsapp/connect /api/inbox/oauth/whatsapp/connect/redirect /api/inbox/oauth/whatsapp/embedded-signup
 	handle @whatsapp_central_connect {
 		reverse_proxy {$EDGE_UPSTREAM_PREFIX:production-}tenant-api:4000
 	}
@@ -679,7 +679,7 @@
 	# Central WhatsApp Embedded Signup page + completion POST (same as
 	# production block above; missing here, staging fell through to
 	# staging-saas-api and 404'd).
-	@whatsapp_central_connect path /api/inbox/oauth/whatsapp/connect /api/inbox/oauth/whatsapp/embedded-signup
+	@whatsapp_central_connect path /api/inbox/oauth/whatsapp/connect /api/inbox/oauth/whatsapp/connect/redirect /api/inbox/oauth/whatsapp/embedded-signup
 	handle @whatsapp_central_connect {
 		reverse_proxy staging-tenant-api:4000
 	}

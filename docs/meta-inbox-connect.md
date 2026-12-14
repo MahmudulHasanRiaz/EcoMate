@@ -153,3 +153,20 @@ provider-side registration.
   code can arrive for that attempt, so a later FINISH fails fast
   with the Finish-button instruction; attempt ids ignore stale
   callbacks after a restart.
+
+- Redirect fallback (2026-12-14): when the popup returns neither a
+  session event nor a code despite a correct config, the central
+  page surfaces "Continue in this tab instead" ->
+  `GET /api/inbox/oauth/whatsapp/connect/redirect?state=...`, which
+  re-signs the state and 302s to Meta's OAuth dialog with the same
+  `config_id`, `response_type=code`,
+  `override_default_response_type=true` and v4 `extras={"setup":{}}`.
+  Meta redirects to the standard WhatsApp callback with a code
+  (exchanged with `redirect_uri`); there are no session ids on this
+  path, so `whatsappResolveNumbers` discovers the WABA from the
+  token (granular candidates as businesses, then as WABAs directly).
+  The fallback path needs its own Caddy handle entry or it 404s on
+  the api host. Note the long-term gate is unchanged: Live app +
+  Standard access only serves people with an app role; other
+  businesses need Advanced Access (App Review) for
+  `whatsapp_business_messaging` + `whatsapp_business_management`.

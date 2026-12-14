@@ -85,6 +85,7 @@ export function metaAuthorizeUrl(
   configId: string,
   redirectUri: string,
   state: string,
+  extras?: Record<string, unknown>,
 ): string {
   const qs = new URLSearchParams({
     client_id: apps.meta.appId ?? '',
@@ -93,6 +94,8 @@ export function metaAuthorizeUrl(
     response_type: 'code',
     override_default_response_type: 'true',
     state,
+    // Embedded Signup v4 launch marker, same shape FB.login sends.
+    ...(extras ? { extras: JSON.stringify(extras) } : {}),
   });
   return `https://www.facebook.com/${graphVersion(apps)}/dialog/oauth?${qs}`;
 }
@@ -810,6 +813,24 @@ export async function whatsappResolveNumbers(
       `WABA ${waba} phone_numbers: ${res.rows.length}${res.error ? ` (${res.error})` : ''}`,
     );
     for (const num of res.rows) addAccount(num, waba);
+  }
+  // Redirect-dialog fallback has no session ids: if business edges
+  // resolved nothing, granular candidates may themselves be WABA ids
+  // (shape varies by token/config) — try them directly before giving
+  // up. A business id here just errors and is skipped.
+  if (accounts.length === 0) {
+    for (const cand of candidates) {
+      if (wabas.includes(cand)) continue;
+      const res = await listEdge(
+        apps,
+        `/${cand}/phone_numbers?fields=id,display_phone_number,verified_name,code_verification_status,status`,
+        token,
+      );
+      steps.push(
+        `candidate-as-WABA ${cand} phone_numbers: ${res.rows.length}${res.error ? ` (${res.error})` : ''}`,
+      );
+      for (const num of res.rows) addAccount(num, cand);
+    }
   }
   // Session phone id is authoritative even if its WABA listing failed.
   if (sess.phoneNumberId && !seen.has(String(sess.phoneNumberId))) {
