@@ -663,7 +663,7 @@ export class InboxWebhooksController {
         .header('referrer-policy', 'no-referrer')
         .header('x-content-type-options', 'nosniff')
         .header('content-security-policy',
-          "default-src 'none'; script-src 'unsafe-inline' https://connect.facebook.net; connect-src 'self' https://www.facebook.com https://graph.facebook.com; frame-src https://www.facebook.com; img-src https: data:; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'")
+          "default-src 'none'; script-src 'unsafe-inline' https://connect.facebook.net; connect-src 'self' https://connect.facebook.net https://www.facebook.com https://graph.facebook.com; frame-src https://www.facebook.com https://connect.facebook.net https://staticxx.facebook.com; img-src https: data:; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'")
         .send(html);
     } catch (error) {
       const message = error instanceof Error ? error.message : 'Connection failed';

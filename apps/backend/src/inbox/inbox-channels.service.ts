@@ -880,8 +880,20 @@ function done(ok,text){
     window.opener.postMessage({type:'ecomate-whatsapp-connect',ok:ok},CFG.returnOrigin);
   }
 }
+var sdkReady=false;
+function sdkFail(why){
+  if(sdkReady)return;
+  logDiag('SDK load failed: '+why);
+  var b=el('go');b.disabled=false;b.textContent='Retry loading Meta';
+  el('err').textContent='Meta could not load ('+why+'). Check your connection / ad-blocker, then retry. If it keeps failing, share the log below with EcoMate support.';
+  b.onclick=function(){location.reload();};
+}
+setTimeout(function(){if(!sdkReady)sdkFail('timed out after 15s');},15000);
 window.fbAsyncInit=function(){
-  FB.init({appId:CFG.appId,autoLogAppEvents:true,xfbml:false,version:'v21.0'});
+  try{
+  logDiag('SDK loaded, init app='+CFG.appId);
+  FB.init({appId:CFG.appId,autoLogAppEvents:true,xfbml:false,version:'v24.0'});
+  sdkReady=true;logDiag('SDK ready');
   var btn=el('go');btn.disabled=false;btn.textContent='Continue with Meta';
   btn.onclick=function(){
     btn.disabled=true;el('err').textContent='';el('msg').textContent='';
@@ -904,9 +916,10 @@ window.fbAsyncInit=function(){
     },{config_id:CFG.configId,response_type:'code',override_default_response_type:true,
        extras:{setup:{}}});
   };
+  }catch(e){sdkFail('init error: '+(e&&e.message||e));}
 };
 </script>
-<script async defer src="https://connect.facebook.net/en_US/sdk.js"></script>
+<script async defer src="https://connect.facebook.net/en_US/sdk.js" onerror="sdkFail('script blocked or network error')"></script>
 </body></html>`;
   }
 
