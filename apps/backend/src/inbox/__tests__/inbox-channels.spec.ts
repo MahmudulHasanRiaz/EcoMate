@@ -126,6 +126,26 @@ describe('inbox signed tokens', () => {
   });
 });
 
+describe('whatsapp central connect page script', () => {
+  it('serves syntactically valid inline JS (template-literal escapes intact)', async () => {
+    const { svc, apps } = makeService(['admin_unified_inbox', 'inbox_whatsapp']);
+    apps.getApps.mockResolvedValue(
+      parseInboxChannelApps({
+        stored: true,
+        meta: { enabled: true, appId: '1', appSecret: 'secret-value', configId: '2', verifyToken: 'verify-value', graphVersion: 'v24.0' },
+        whatsapp: { enabled: true, configId: '3' },
+      }),
+    );
+    const html = await svc.whatsappConnectPage(signInboxState(TENANT, 'WHATSAPP'));
+    const inline = html.match(/<script>([\s\S]*?)<\/script>/);
+    expect(inline).not.toBeNull();
+    // Compile-only check (node --check equivalent): a real newline
+    // emitted inside a JS string by the TS template literal throws here.
+    expect(() => new Function(inline![1])).not.toThrow();
+    expect(inline![1]).toContain("diag.join('\\n')");
+  });
+});
+
 describe('channel app config parsing', () => {
   it('unconfigured by default, fail closed', () => {
     const apps = parseInboxChannelApps(null);

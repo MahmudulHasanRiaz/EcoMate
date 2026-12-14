@@ -811,7 +811,7 @@ var CFG=${cfg};
 // from the token when session ids are missing.
 var session={},finished=false,code=null,posted=false,graceTimer=null,cancelTimer=null,diag=[];
 function el(id){return document.getElementById(id)}
-function logDiag(x){diag.push(new Date().toISOString().slice(11,19)+' '+x);try{console.log('[wa-connect]',x)}catch(_){}var d=el('diag');if(d)d.textContent=diag.join('\n');}
+function logDiag(x){diag.push(new Date().toISOString().slice(11,19)+' '+x);try{console.log('[wa-connect]',x)}catch(_){}var d=el('diag');if(d)d.textContent=diag.join('\\n');}
 function fail(text){var b=el('go');b.disabled=false;b.textContent='Continue with Meta';el('err').textContent=text;el('msg').textContent='';logDiag('FAIL: '+text);}
 function post(){
   if(posted||!code)return;posted=true;
