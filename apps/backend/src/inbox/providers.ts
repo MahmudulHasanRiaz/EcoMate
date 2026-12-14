@@ -722,67 +722,27 @@ export interface WhatsAppSignupSession {
  * 4. debug_token user_id / me businesses -> owned + client WABAs.
  */
 export async function whatsappResolveNumbers(
-  apps: InboxChannelApps,
+  appsIn: InboxChannelApps,
   token: string,
   session?: WhatsAppSignupSession | string,
 ): Promise<MetaChannelAccountsResult> {
+  // Latest Graph (v27 current, v26 in Meta samples Dec 2026); console
+  // may still pin v21 which predates the Messaging-account model and
+  // hides current edges. Floor WhatsApp resolution at v24.
+  const cur = graphVersion(appsIn);
+  const apps: InboxChannelApps =
+    Number(cur.slice(1).split('.')[0]) >= 24
+      ? appsIn
+      : { ...appsIn, meta: { ...appsIn.meta, graphVersion: 'v24.0' } };
   const sess: WhatsAppSignupSession =
     typeof session === 'string' ? { wabaId: session } : (session ?? {});
-  const steps: string[] = [];
+  const steps: string[] = [`graph ${graphVersion(apps)}`];
   const debug = await debugToken(apps, token);
   steps.push(
     debug.error
       ? `debug_token failed: ${debug.error}`
       : `debug_token type=${debug.type ?? 'unknown'} scopes=[${debug.scopes.join(',')}]`,
   );
-  const wabas: string[] = [];
-  const addWaba = (id: unknown) => {
-    const v = id ? String(id) : '';
-    if (v && !wabas.includes(v)) wabas.push(v);
-  };
-  addWaba(sess.wabaId);
-  const candidates = new Set<string>();
-  if (sess.businessId) candidates.add(String(sess.businessId));
-  for (const targets of Object.values(debug.granularTargets)) {
-    for (const id of targets) candidates.add(id);
-  }
-  steps.push(
-    `session waba=${sess.wabaId ?? 'none'} phone=${sess.phoneNumberId ?? 'none'} business=${sess.businessId ?? 'none'}; granular candidates=${candidates.size}`,
-  );
-  // Granular target_ids on the Embedded Signup BISU token carry the
-  // BUSINESS portfolio id, not the WABA id (verified live
-  // 2026-12-14: whatsapp_* targets = business id; treating it as a
-  // WABA made /{id}/phone_numbers fail and owned/client edges are
-  // hidden without business_management). Only the session waba_id
-  // is a WABA; candidates are businesses to resolve below.
-  // Candidates may be WABA ids or business ids; resolve businesses.
-  const businessIds = new Set<string>(candidates);
-  if (debug.userId) {
-    const { rows, error } = await listEdge(
-      apps,
-      `/${debug.userId}/businesses?fields=id,name`,
-      token,
-    );
-    steps.push(`user businesses: ${rows.length}${error ? ` (${error})` : ''}`);
-    for (const r of rows) if (r['id']) businessIds.add(String(r['id']));
-  }
-  for (const biz of businessIds) {
-    for (const edge of [
-      'owned_whatsapp_business_accounts',
-      'client_whatsapp_business_accounts',
-    ]) {
-      const { rows, error } = await listEdge(
-        apps,
-        `/${biz}/${edge}?fields=id,name`,
-        token,
-      );
-      if (rows.length || error) {
-        steps.push(`business ${biz} ${edge}: ${rows.length}${error ? ` (${error})` : ''}`);
-      }
-      for (const r of rows) addWaba(r['id']);
-    }
-  }
-  steps.push(`candidate WABAs: ${wabas.length}`);
   const accounts: ProviderAccount[] = [];
   const seen = new Set<string>();
   const addAccount = (num: Record<string, unknown>, waba: string) => {
@@ -803,50 +763,124 @@ export async function whatsappResolveNumbers(
       },
     });
   };
-  for (const waba of wabas) {
-    const res = await listEdge(
-      apps,
-      `/${waba}/phone_numbers?fields=id,display_phone_number,verified_name,code_verification_status,status`,
-      token,
-    );
+  // A (#100) nonexisting-field error means the requested field/edge is
+  // not visible on that object type for this token/version — retry
+  // once with no fields (Meta default field set) before giving up.
+  const listWithFallback = async (base: string, fields: string) => {
+    let res = await listEdge(apps, `${base}?fields=${fields}`, token);
+    if (res.error && /nonexisting field/i.test(res.error)) {
+      steps.push(`${base}: field error, retrying default fields`);
+      res = await listEdge(apps, base, token);
+    }
+    return res;
+  };
+  const PHONE_FIELDS =
+    'id,display_phone_number,verified_name,code_verification_status,status';
+  const triedWaba = new Set<string>();
+  const tryWaba = async (waba: string, source: string) => {
+    if (!waba || triedWaba.has(waba)) return;
+    triedWaba.add(waba);
+    const res = await listWithFallback(`/${waba}/phone_numbers`, PHONE_FIELDS);
     steps.push(
-      `WABA ${waba} phone_numbers: ${res.rows.length}${res.error ? ` (${res.error})` : ''}`,
+      `${source} ${waba} phone_numbers: ${res.rows.length}${res.error ? ` (${res.error})` : ''}`,
     );
     for (const num of res.rows) addAccount(num, waba);
+  };
+
+  const granularWa = [
+    ...new Set(
+      ['whatsapp_business_management', 'whatsapp_business_messaging'].flatMap(
+        (sc) => debug.granularTargets[sc] ?? [],
+      ),
+    ),
+  ];
+  const candidates = new Set<string>([
+    ...(sess.businessId ? [String(sess.businessId)] : []),
+    ...Object.values(debug.granularTargets).flat(),
+  ]);
+  steps.push(
+    `session waba=${sess.wabaId ?? 'none'} phone=${sess.phoneNumberId ?? 'none'} business=${sess.businessId ?? 'none'}; granular whatsapp targets=${granularWa.length} candidates=${candidates.size}`,
+  );
+
+  // 1. Session waba_id / messaging_account_ids — authoritative.
+  if (sess.wabaId) await tryWaba(String(sess.wabaId), 'session WABA');
+  // 2. debug_token granular whatsapp target_ids: per Meta docs these
+  //    are the WABA (Messaging account) ids the BISU token reaches.
+  //    Live shape varies (business portfolio id seen 2026-12-14), so
+  //    try as WABA first, business resolution below if that fails.
+  for (const id of granularWa) {
+    if (accounts.length) break;
+    await tryWaba(id, 'granular-as-WABA');
   }
-  // Redirect-dialog fallback has no session ids: if business edges
-  // resolved nothing, granular candidates may themselves be WABA ids
-  // (shape varies by token/config) — try them directly before giving
-  // up. A business id here just errors and is skipped.
-  if (accounts.length === 0) {
+  // 3. Business portfolio edges. owned_* = WABAs the portfolio owns,
+  //    client_* = WABAs shared WITH that portfolio (partner side).
+  //    Portfolio calls normally need business_management; a BISU token
+  //    often gets (#100) nonexisting field here — recorded, not fatal.
+  if (!accounts.length) {
+    const businessIds = new Set<string>(candidates);
+    for (const path of [
+      ...(debug.userId ? [`/${debug.userId}/businesses`] : []),
+      '/me/businesses',
+    ]) {
+      const { rows, error } = await listWithFallback(path, 'id,name');
+      steps.push(`${path}: ${rows.length}${error ? ` (${error})` : ''}`);
+      for (const r of rows) if (r['id']) businessIds.add(String(r['id']));
+      if (rows.length) break;
+    }
+    for (const biz of businessIds) {
+      if (accounts.length) break;
+      for (const edge of [
+        'owned_whatsapp_business_accounts',
+        'client_whatsapp_business_accounts',
+      ]) {
+        const { rows, error } = await listWithFallback(
+          `/${biz}/${edge}`,
+          'id,name',
+        );
+        steps.push(
+          `business ${biz} ${edge}: ${rows.length}${error ? ` (${error})` : ''}`,
+        );
+        for (const r of rows) if (r['id']) await tryWaba(String(r['id']), edge);
+        if (accounts.length) break;
+      }
+    }
+  }
+  // 4. Node probe: a WABA node exposes owner_business_info; if a
+  //    candidate is a WABA under another shape, phone_numbers above
+  //    already covered it — probe only for diagnostics clarity.
+  if (!accounts.length) {
     for (const cand of candidates) {
-      if (wabas.includes(cand)) continue;
-      const res = await listEdge(
+      const { body, error } = await tryGraphGet(
         apps,
-        `/${cand}/phone_numbers?fields=id,display_phone_number,verified_name,code_verification_status,status`,
+        `/${cand}?fields=id,name,owner_business_info`,
         token,
       );
       steps.push(
-        `candidate-as-WABA ${cand} phone_numbers: ${res.rows.length}${res.error ? ` (${res.error})` : ''}`,
+        `candidate ${cand} node: ${body ? `name=${String(body['name'] ?? '-')} owner=${body['owner_business_info'] ? 'yes' : 'no'}` : error}`,
       );
-      for (const num of res.rows) addAccount(num, cand);
+      if (body?.['owner_business_info']) await tryWaba(cand, 'probed WABA');
+      if (accounts.length) break;
     }
   }
-  // Session phone id is authoritative even if its WABA listing failed.
+  // 5. Session phone id is authoritative even if listing failed.
   if (sess.phoneNumberId && !seen.has(String(sess.phoneNumberId))) {
-    const { body, error } = await tryGraphGet(
+    let { body, error } = await tryGraphGet(
       apps,
-      `/${sess.phoneNumberId}?fields=id,display_phone_number,verified_name,code_verification_status,status`,
+      `/${sess.phoneNumberId}?fields=${PHONE_FIELDS}`,
       token,
     );
-    steps.push(`session phone lookup: ${body ? 'ok' : error}`);
-    if (body) addAccount(body, String(sess.wabaId ?? ''));
-    else {
-      addAccount(
-        { id: String(sess.phoneNumberId) },
-        String(sess.wabaId ?? ''),
-      );
+    if (!body && error && /nonexisting field/i.test(error)) {
+      ({ body, error } = await tryGraphGet(
+        apps,
+        `/${sess.phoneNumberId}`,
+        token,
+      ));
     }
+    steps.push(`session phone lookup: ${body ? 'ok' : error}`);
+    addAccount(
+      body ?? { id: String(sess.phoneNumberId) },
+      String(sess.wabaId ?? granularWa[0] ?? ''),
+    );
   }
   steps.push(`resolved whatsapp numbers: ${accounts.length}`);
   return {

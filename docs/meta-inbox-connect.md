@@ -170,3 +170,6 @@ provider-side registration.
   Standard access only serves people with an app role; other
   businesses need Advanced Access (App Review) for
   `whatsapp_business_messaging` + `whatsapp_business_management`.
+
+## WABA resolution (2026-12-14)
+Code captured but resolution failed: granular targets carried business-portfolio ids and business edges returned `(#100) nonexisting field`. Latest Graph: granular `whatsapp_business_*` target_ids are documented as WABA/Messaging-account ids; `owned_whatsapp_business_accounts` = portfolio-owned, `client_whatsapp_business_accounts` = shared with that portfolio; portfolio edges normally need `business_management`, so a BISU token may see them as nonexisting. Resolver order: session `waba_id`/`messaging_account_ids` → granular targets as WABA `/{id}/phone_numbers` → business owned/client edges → node probe (`owner_business_info`) → session `phone_number_id`. Any nonexisting-field error retries once with default fields. WhatsApp resolution floors Graph at v24 (console may pin v21, pre-Messaging-account model).
