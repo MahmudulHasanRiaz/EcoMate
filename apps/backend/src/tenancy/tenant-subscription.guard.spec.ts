@@ -2,12 +2,12 @@ import { ExecutionContext } from '@nestjs/common';
 import { TenantSubscriptionGuard } from './tenant-subscription.guard';
 import { TenantAccessState } from './tenant-entitlements.service';
 
-function contextFor(method: string): ExecutionContext {
+function contextFor(method: string, path = '/orders'): ExecutionContext {
   return {
     getHandler: () => ({}),
     getClass: () => ({}),
     switchToHttp: () => ({
-      getRequest: () => ({ method }),
+      getRequest: () => ({ method, path }),
     }),
   } as unknown as ExecutionContext;
 }
@@ -35,6 +35,7 @@ function makeGuard(
     getBlockedAreas: jest.fn().mockReturnValue([]),
     getQuotaState: jest.fn().mockResolvedValue(opts.quota ?? null),
     isTerminallyClosed: jest.fn().mockReturnValue(opts.terminal ?? false),
+    isPaymentPending: jest.fn().mockReturnValue(state === 'payment_pending'),
   };
   return {
     guard: new TenantSubscriptionGuard(
@@ -64,6 +65,7 @@ function makeGuardWithAreas(
     getBlockedAreas: jest.fn().mockReturnValue(blocked),
     getQuotaState: jest.fn().mockResolvedValue(opts.quota ?? null),
     isTerminallyClosed: jest.fn().mockReturnValue(opts.terminal ?? false),
+    isPaymentPending: jest.fn().mockReturnValue(state === 'payment_pending'),
   };
   return {
     guard: new TenantSubscriptionGuard(
@@ -311,6 +313,57 @@ describe('TenantSubscriptionGuard', () => {
       await expect(guard.canActivate(contextFor('POST'))).rejects.toThrow(
         'Your plan quota has ended and the POS grace orders are used up.',
       );
+    });
+  });
+
+  describe('payment-pending (Boss 2026-12-14)', () => {
+    it.each([
+      ['GET', '/orders'],
+      ['GET', '/products'],
+      ['GET', '/inbox/conversations'],
+      ['GET', '/pos/orders'],
+      ['GET', '/dashboard'],
+      ['POST', '/orders'],
+      ['POST', '/products'],
+      ['POST', '/pos/orders'],
+      ['POST', '/inbox/conversations/1/messages'],
+    ])('blocks %s %s reads and writes', async (method, path) => {
+      const { guard } = makeGuard('payment_pending');
+      await expect(guard.canActivate(contextFor(method, path))).rejects.toThrow(
+        'Payment approval is pending',
+      );
+    });
+
+    it('blocks @SkipSubscription external intake (webhooks/bridge/inbox)', async () => {
+      const { guard } = makeGuard('payment_pending', true);
+      await expect(
+        guard.canActivate(contextFor('POST', '/webhooks/stores/woo')),
+      ).rejects.toThrow('Payment approval is pending');
+      await expect(
+        guard.canActivate(contextFor('POST', '/store-bridge/v1/orders')),
+      ).rejects.toThrow('Payment approval is pending');
+      await expect(
+        guard.canActivate(contextFor('POST', '/webhooks/inbox/meta')),
+      ).rejects.toThrow('Payment approval is pending');
+    });
+
+    it.each([
+      ['GET', '/auth/me'],
+      ['POST', '/auth/login'],
+      ['GET', '/entitlements/me'],
+      ['GET', '/subscription'],
+      ['GET', '/billing/invoices'],
+      ['POST', '/billing/invoices/1/proof'],
+      ['GET', '/settings/store'],
+      ['PATCH', '/settings/store'],
+      ['POST', '/media/upload'],
+      ['GET', '/health'],
+      ['GET', '/tenants/resolve'],
+      ['POST', '/internal/tenants/registry'],
+      ['GET', '/cache-purge/version'],
+    ])('keeps %s %s open (login/status/basic setup/billing)', async (method, path) => {
+      const { guard } = makeGuard('payment_pending', true);
+      await expect(guard.canActivate(contextFor(method, path))).resolves.toBe(true);
     });
   });
 });
