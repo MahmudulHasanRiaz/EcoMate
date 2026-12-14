@@ -81,5 +81,5 @@ class DesignTokens {
   static const double dialogRadius = 6.0;
 
   /// Width of the desktop rail sidebar.
-  static const double desktopRailWidth = 112.0;
+  static const double desktopRailWidth = 136.0;
 }
