@@ -69,15 +69,15 @@ describe('inbox OAuth authorize URLs', () => {
 });
 
 describe('whatsappListNumbers', () => {
-  it('resolves WABA from debug_token granular_scopes, not /me/businesses', async () => {
+  it('resolves WABA from Embedded Signup session, granular target is business id', async () => {
     const { whatsappListNumbers } = await import('../providers');
     const calls: string[] = [];
     global.fetch = jest.fn(async (url: string) => {
       calls.push(String(url));
       const body = String(url).includes('/debug_token')
         ? { data: { granular_scopes: [
-            { scope: 'whatsapp_business_management', target_ids: ['waba-1'] },
-            { scope: 'whatsapp_business_messaging', target_ids: ['waba-1'] },
+            { scope: 'whatsapp_business_management', target_ids: ['biz-1'] },
+            { scope: 'whatsapp_business_messaging', target_ids: ['biz-1'] },
           ] } }
         : String(url).includes('/waba-1/phone_numbers')
           ? { data: [{ id: 'phone-1', display_phone_number: '+8801321907699', verified_name: 'Test' }] }
@@ -87,6 +87,7 @@ describe('whatsappListNumbers', () => {
     const accounts = await whatsappListNumbers(
       { ...apps, meta: { ...apps.meta, appSecret: 'secret' } },
       'bisu-token',
+      { wabaId: 'waba-1', phoneNumberId: 'phone-1', businessId: 'biz-1' },
     );
     expect(calls[0]).toContain('/debug_token');
     expect(calls.some((c) => c.includes('/me/businesses'))).toBe(false);
