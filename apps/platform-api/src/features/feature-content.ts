@@ -1147,7 +1147,7 @@ export const ADD_ON_SEED_ROWS: AddOnSeedRow[] = [
     description:
       'Messenger, Instagram, WhatsApp, TikTok, and website chat in one inbox, with assignment, tags, saved replies, and customer order context. Website live chat also requires the Storefront feature.',
     price: 399,
-    features: ['admin_unified_inbox'],
+    features: ['admin_unified_inbox', 'inbox_facebook', 'inbox_instagram', 'inbox_whatsapp', 'inbox_tiktok', 'inbox_website_chat'],
     sortOrder: 94,
     isPublic: true,
   },

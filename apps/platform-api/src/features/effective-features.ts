@@ -43,11 +43,44 @@ export function activeAddOnWhere(
 }
 
 /** Feature keys carried by active add-on rows (non-string entries dropped). */
+/**
+ * Canonical module add-on -> features. Console-created / legacy AddOn
+ * rows can carry an empty `features` list (live ZAMMAM 2026-12-14:
+ * Unified Inbox x10 + POS x10 attached and invoiced, yet Messaging/POS
+ * vanished from Sales Channels and inbox channel cards were blank).
+ * The slug is the module identity the customer bought, so its features
+ * are granted even when the row's list is empty; row features still add.
+ * Unified Inbox includes every channel micro: quantity = channels, and
+ * each channel's connect gate checks its inbox_* key.
+ */
+export const MODULE_ADDON_FEATURES: Record<string, string[]> = {
+  storefront: ['storefront'],
+  'admin-unified-inbox': [
+    'admin_unified_inbox',
+    'inbox_facebook',
+    'inbox_instagram',
+    'inbox_whatsapp',
+    'inbox_tiktok',
+    'inbox_website_chat',
+  ],
+  'pos-system': ['pos_system'],
+  'admin-hr': ['admin_hr'],
+  'admin-accounting': ['admin_accounting'],
+  'admin-landing-pages': ['admin_landing_pages'],
+};
+
 export function addOnFeaturesOf(
-  rows: Array<{ addOn: { features: unknown } | null }> | null | undefined,
+  rows:
+    | Array<{ addOn: { features: unknown; slug?: unknown } | null }>
+    | null
+    | undefined,
 ): string[] {
   const out: string[] = [];
   for (const row of rows ?? []) {
+    const slug = row.addOn?.slug;
+    if (typeof slug === 'string') {
+      out.push(...(MODULE_ADDON_FEATURES[slug.toLowerCase()] ?? []));
+    }
     const features = row.addOn?.features;
     if (!Array.isArray(features)) continue;
     for (const feature of features) {
