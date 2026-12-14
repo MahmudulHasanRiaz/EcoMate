@@ -144,3 +144,12 @@ provider-side registration.
   at all points at config/origin; `CANCEL` at a final step with
   `hasCode=false` points at Skip/close instead of Finish; `FINISH`
   with ids but no code is the same Finish issue.
+- Early no-code callback (observed live 2026-12-14): `FB.login` can
+  fire its callback with no code while the signup popup is still
+  open, and no session event may ever follow. The page must NOT fail
+  on a short timer in that state — it waits (FINISH/CANCEL/ERROR or
+  a 15-minute ceiling decide), tells the user to finish in the Meta
+  window, and offers Start again. The consumed callback means no
+  code can arrive for that attempt, so a later FINISH fails fast
+  with the Finish-button instruction; attempt ids ignore stale
+  callbacks after a restart.
