@@ -92,6 +92,12 @@ API origin:
   tenant context before saving.
 - On success the page `postMessage`s `{type:'ecomate-whatsapp-connect'}`
   to the signed return origin only; the tenant admin refreshes.
+- Edge routing: the api host (`api.em.commercians.com` /
+  `api.staging.em.commercians.com`) catch-all is saas-api, so
+  `portainer/Caddyfile` must route both paths above to tenant-api
+  (`@whatsapp_central_connect` handle, above the catch-all) or they
+  404 despite the Nest routes existing. Any future central-connect
+  path needs the same edge handle.
 
 One-time Meta app setup (Facebook Login for Business → Settings):
 
