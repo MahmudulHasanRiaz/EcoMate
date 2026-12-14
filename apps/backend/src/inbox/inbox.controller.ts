@@ -141,8 +141,11 @@ export class InboxController {
   connectIntent(
     @Param('channel') channel: string,
     @Body() dto: ConnectIntentDto,
+    @Req() req: any,
   ) {
-    return this.svc.connectIntent(channel, dto?.salesChannelEntityId);
+    return this.svc.connectIntent(
+      channel, dto?.salesChannelEntityId, req?.headers?.origin,
+    );
   }
 
   @Permissions('manage_channels_inbox')

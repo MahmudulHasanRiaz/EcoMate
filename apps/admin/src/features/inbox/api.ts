@@ -118,7 +118,7 @@ export interface ConnectIntentResult {
   oauthConfigured?: boolean
   connectedCount?: number
   salesChannelEntityId?: string | null
-  /** WhatsApp Embedded Signup (FB JS SDK) launch parameters. */
+  /** Legacy; WhatsApp now connects via the central connectUrl page. */
   embeddedSignup?: {
     appId: string; configId: string; state: string
   } | null

@@ -349,9 +349,9 @@ export class InboxService {
     return this.channels.handleWhatsAppEmbeddedSignup(body);
   }
 
-  async connectIntent(channelParam: string, salesChannelEntityId?: string) {
+  async connectIntent(channelParam: string, salesChannelEntityId?: string, returnOrigin?: string) {
     if (this.channels) {
-      return this.channels.connectIntent(channelParam, salesChannelEntityId);
+      return this.channels.connectIntent(channelParam, salesChannelEntityId, returnOrigin);
     }
     const tenantId = requireTenantId();
     const channel = this.assertChannel(channelParam);
