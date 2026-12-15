@@ -1374,6 +1374,11 @@ export class CustomBridgeProvider extends BaseCommerceProvider {
         target,
         ...(extra?.courier ? { courier: extra.courier } : {}),
         ...(extra?.note ? { note: extra.note } : {}),
+        // Dual-number tracking (Boss 2026-12-15): the starter stores
+        // EcoMate's number from the status-push body beside its own.
+        ...(extra?.ecomate_order_number
+          ? { ecomate_order_number: extra.ecomate_order_number }
+          : {}),
       },
     );
     return { ok: true, ref };
@@ -1395,14 +1400,62 @@ export class CustomBridgeProvider extends BaseCommerceProvider {
     store: StoreWithSecrets,
     ref: RemoteRef,
     status: BridgePaymentStatus,
+    ecomateOrderNumber?: string,
   ): Promise<PushResult> {
     await this.bridge(
       store,
       'POST',
       `/bridge/v1/orders/${encodeURIComponent(ref.providerId)}/payment`,
-      { status },
+      {
+        status,
+        // Dual-number tracking (Boss 2026-12-15): same capture path as
+        // the status push — absent/empty never overwrites starter-side.
+        ...(ecomateOrderNumber
+          ? { ecomate_order_number: ecomateOrderNumber }
+          : {}),
+      },
     );
     return { ok: true, ref };
+  }
+
+  /**
+   * Dual-number tracking write-back (Boss 2026-12-15): the bridge has
+   * no number-only endpoint — the starter captures
+   * `ecomate_order_number` from the status/payment push body and from
+   * the webhook ack. So the write-back rides a SAME-STATUS push: the
+   * live EcoMate status slug is pushed only when the bridge manifest
+   * declares that exact target (the starter declares every EcoMate
+   * status same-to-same and treats a same-status push as unchanged).
+   * Undeclared → explicit skip; the number still arrives with the
+   * next status/payment push and any later webhook ack.
+   */
+  async writeOrderNumber(
+    store: StoreWithSecrets,
+    ref: RemoteRef,
+    ecomateOrderNumber: string,
+    ecoStatus?: string,
+  ): Promise<PushResult> {
+    const number = String(ecomateOrderNumber ?? '').trim();
+    if (!number) return { ok: true, ref, skipped: true, reason: 'EMPTY_ORDER_NUMBER' };
+    const slug = String(ecoStatus ?? '')
+      .trim()
+      .toLowerCase()
+      .replace(/[\s-]+/g, '_');
+    if (!slug) {
+      return { ok: true, ref, skipped: true, reason: 'NO_STATUS_FOR_BRIDGE_PUSH' };
+    }
+    const caps = await this.resolveCapabilities(store);
+    if (!caps.orderStatusUpdate || !caps.orderStatusUpdateTargets.includes(slug)) {
+      return {
+        ok: true,
+        ref,
+        skipped: true,
+        reason: `STATUS_TARGET_UNDECLARED:${slug}`,
+      };
+    }
+    return this.pushOrderStatus(store, ref, slug, {
+      ecomate_order_number: number,
+    });
   }
 
   /** Extensions §5: moderated review push (EcoMate -> starter). */

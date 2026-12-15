@@ -224,6 +224,12 @@ export interface BridgeReviewPayload {
 export interface BridgeOrderStatusExtra {
   courier?: { name?: string; tracking_id?: string; tracking_url?: string };
   note?: string;
+  /**
+   * Dual-number tracking (Boss 2026-12-15): EcoMate's own order number
+   * (Order.displayId) riding every bridge status push so the starter can
+   * store it beside its own number and accept either at tracking time.
+   */
+  ecomate_order_number?: string;
 }
 
 export interface WebhookVerification {
@@ -292,6 +298,25 @@ export interface CommerceProvider {
   markIngestedOrder?(
     store: StoreWithSecrets,
     ref: RemoteRef,
+  ): Promise<PushResult>;
+  /**
+   * Dual-number tracking write-back (Boss 2026-12-15): write EcoMate's
+   * order number (Order.displayId) onto the platform order so guest
+   * tracking accepts EITHER number with the matching phone — Woo meta
+   * `_ecomate_order_number`, Shopify tag `ecomate-order:<number>` (+
+   * `ecomate-status:<slug>` tag + `ecomate.*` metafields), Custom bridge
+   * status-push body `ecomate_order_number`. Optional — providers
+   * without a write-back omit it and the worker records an explicit
+   * skip. MUST be idempotent (same number again = no-op / same value)
+   * and best-effort at the caller: a failure never fails ingest, it
+   * retries through the order-push job ladder. `ecoStatus` is the live
+   * EcoMate status name (Shopify status tag / Custom same-status push).
+   */
+  writeOrderNumber?(
+    store: StoreWithSecrets,
+    ref: RemoteRef,
+    ecomateOrderNumber: string,
+    ecoStatus?: string,
   ): Promise<PushResult>;
   /**
    * Drop a cached bearer for one store (Shopify token trap, 2026-11-25):
@@ -494,6 +519,7 @@ export interface CommerceProvider {
     store: StoreWithSecrets,
     ref: RemoteRef,
     status: BridgePaymentStatus,
+    ecomateOrderNumber?: string,
   ): Promise<PushResult>;
   pushReview?(
     store: StoreWithSecrets,

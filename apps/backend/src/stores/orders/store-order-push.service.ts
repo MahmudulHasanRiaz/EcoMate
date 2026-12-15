@@ -42,6 +42,19 @@
  * for a provider method with no implementation at all (base-provider
  * stub) — classified (permanent) and recorded, never swallowed.
  *
+ * Dual-number tracking write-back (Boss 2026-12-15): ingest also
+ * enqueues an `order-number-writeback` job (every landed status) that
+ * writes EcoMate's order number (Order.displayId) onto the platform
+ * order via `provider.writeOrderNumber` — Woo meta
+ * `_ecomate_order_number`, Shopify `ecomate-order:`/`ecomate-status:`
+ * tags + `ecomate.*` metafields, Custom bridge status-push body
+ * `ecomate_order_number` — so guest tracking accepts EITHER number
+ * with the matching phone. Idempotent at the provider, same retry
+ * ladder + issue recording as the status push, and a write-back
+ * failure NEVER fails ingest (enqueue is non-propagating, R-2). A
+ * successful status push re-enqueues the write-back so the Shopify
+ * status tag / bridge number stay current.
+ *
  * Direction note (Boss decision 2026-11-24): EcoMate is the source of
  * truth for order status. Status flows EcoMate → store ONLY — the store
  * side never moves an EcoMate order's status (see
@@ -220,6 +233,8 @@ export function targetForEcoStatus(
 export interface OrderPushExtra {
   courier?: { name?: string; tracking_id?: string; tracking_url?: string };
   note?: string;
+  /** Dual-number tracking (Boss 2026-12-15): EcoMate order number. */
+  ecomate_order_number?: string;
 }
 
 const COURIER_DISPLAY_NAMES: Record<string, string> = {
@@ -291,6 +306,12 @@ export interface OrderPushJob {
    * Retries keep the target (the retry re-enqueue spreads the whole job).
    */
   target?: OrderPushTarget;
+}
+
+export interface OrderNumberWritebackJob {
+  storeId: string;
+  orderId: string;
+  attemptNo?: number;
 }
 
 export interface OrderPushOutcome {
@@ -400,6 +421,11 @@ export class StoreOrderPushService {
         include: { status: true },
       });
       const statusName = (order as any)?.status?.name;
+      // Dual-number tracking (Boss 2026-12-15): EVERY landed status
+      // earns the order-number write-back (a Hold/terminal landing
+      // still needs its EcoMate number on the platform order for
+      // guest tracking) — enqueued before the hold rule below.
+      await this.enqueueOrderNumberWriteback(mapping.storeId, orderId);
       // Confirmed OR Pending landing earns a hold push — Hold (already
       // held remotely) and every terminal/other status are skipped,
       // never pushed.
@@ -412,6 +438,152 @@ export class StoreOrderPushService {
       );
     } catch {
       // Non-propagating by contract (R-2).
+    }
+  }
+
+  /**
+   * Enqueue the dual-number write-back job. Non-propagating (R-2):
+   * callers are ingest + the status-push worker, neither may fail
+   * because the write-back could not queue.
+   */
+  async enqueueOrderNumberWriteback(
+    storeId: string,
+    orderId: string,
+  ): Promise<void> {
+    try {
+      await this.queues.enqueue(
+        'store-order-push',
+        'order-number-writeback',
+        { storeId, orderId },
+        `order-number:${storeId}:${orderId}:${Date.now()}`,
+      );
+    } catch {
+      // Non-propagating by contract (R-2).
+    }
+  }
+
+  /**
+   * Dual-number write-back worker (Boss 2026-12-15). Re-reads mapping
+   * + live order (number = Order.displayId, status = live status —
+   * never trusts the payload), then `provider.writeOrderNumber`.
+   * Provider without a write-back → explicit recorded skip. Failure →
+   * the same §8.1 retry ladder as the status push, ending in an
+   * ORDER_NUMBER_WRITEBACK_DEAD issue; ingest is never affected.
+   */
+  async handleOrderNumberWriteback(
+    job: OrderNumberWritebackJob,
+  ): Promise<OrderPushOutcome> {
+    const run = await this.runs.begin({
+      scope: 'ORDER_PUSH',
+      triggerType: 'SYSTEM',
+      storeId: job.storeId,
+    });
+    const runId = (run as any).id as string;
+    const objectKey = `store:${job.storeId}:order-number:${job.orderId}`;
+    const skip = async (reason: string): Promise<OrderPushOutcome> => {
+      await this.runs.recordItem(runId, {
+        storeId: job.storeId,
+        objectType: 'ORDER',
+        externalObjectId: job.orderId,
+        status: 'SKIPPED',
+        reason,
+        auditLevel: 'G',
+      });
+      await this.runs.finish(runId, { created: 0, updated: 0, skipped: 1, failed: 0 });
+      return { status: 'SKIPPED', reason };
+    };
+    try {
+      const mapping = await this.prisma.storeOrderMapping.findUnique({
+        where: { orderId: job.orderId },
+      });
+      if (!mapping) return skip('MAPPING_GONE: order has no store mapping — no write-back');
+      const order = await this.prisma.order.findUnique({
+        where: { id: job.orderId },
+        include: { status: true },
+      });
+      if (!order || (order as any).trashedAt) {
+        return skip('ORDER_GONE: order missing or trashed — no write-back');
+      }
+      const number = String((order as any).displayId ?? '').trim();
+      if (!number) return skip('NO_ORDER_NUMBER: order has no displayId — no write-back');
+      const store = await this.prisma.store.findUnique({
+        where: { id: job.storeId },
+      });
+      if (!store) return skip('STORE_GONE: store row missing');
+      if (store.status !== 'CONNECTED') {
+        return skip(`STORE_NOT_CONNECTED:${store.status}: write-back deferred, never attempted`);
+      }
+      let provider: CommerceProvider;
+      try {
+        provider = this.registry.providerFor({ kind: store.kind });
+      } catch (err) {
+        return skip(`PROVIDER_UNRESOLVABLE:${err instanceof Error ? err.message : String(err)}`);
+      }
+      if (typeof provider.writeOrderNumber !== 'function') {
+        return skip('WRITEBACK_UNSUPPORTED: provider has no order-number write-back');
+      }
+      const secrets = this.stores
+        ? await this.stores.storeWithSecrets(job.storeId)
+        : { id: job.storeId, kind: store.kind, settings: {}, secrets: {} };
+      const result = await provider.writeOrderNumber(
+        secrets as any,
+        { providerId: mapping.externalOrderId },
+        number,
+        (order as any)?.status?.name,
+      );
+      if (result && result.skipped) {
+        return skip(
+          `WRITEBACK_SKIPPED:${result.reason ?? 'already-written'}: EcoMate order number already on the platform order`,
+        );
+      }
+      await this.runs.recordItem(runId, {
+        storeId: job.storeId,
+        objectType: 'ORDER',
+        externalObjectId: mapping.externalOrderId,
+        status: 'SUCCESS',
+        reason: `ORDER_NUMBER_WRITTEN:${number} (dual-number tracking)`,
+        auditLevel: 'G',
+      });
+      await this.runs.finish(runId, { created: 0, updated: 1, failed: 0 });
+      return { status: 'SUCCESS', reason: `ORDER_NUMBER_WRITTEN:${number}` };
+    } catch (err) {
+      const decision = classifyProviderError(err);
+      const attemptNo = (job.attemptNo ?? 0) + 1;
+      const message = err instanceof Error ? err.message : String(err);
+      const nextDelay =
+        !decision.retryable || attemptNo >= MAX_SYNC_ATTEMPTS
+          ? null
+          : RETRY_BACKOFF_MS[Math.min(attemptNo - 1, RETRY_BACKOFF_MS.length - 1)];
+      await this.runs.recordAttempt({
+        runId,
+        storeId: job.storeId,
+        objectType: 'ORDER',
+        objectKey,
+        attemptNo,
+        status: nextDelay ? 'PENDING' : 'DEAD',
+        errorCategory: String(decision.category),
+        errorMessage: message,
+      });
+      if (nextDelay) {
+        await this.queues.enqueue(
+          'store-order-push',
+          'order-number-writeback',
+          { ...job, attemptNo },
+          `${objectKey}:retry:${attemptNo}`,
+          { delay: nextDelay },
+        );
+        await this.runs.finish(runId, { created: 0, updated: 0, failed: 1 });
+        return { status: 'FAILED', reason: `RETRY_SCHEDULED:${attemptNo}:${decision.category}` };
+      }
+      await this.runs.upsertIssue({
+        storeId: job.storeId,
+        code: 'ORDER_NUMBER_WRITEBACK_DEAD',
+        objectType: 'ORDER',
+        objectKey,
+        message: `Order-number write-back dead after ${attemptNo} attempts (${decision.category}): ${message}`,
+      });
+      await this.runs.finish(runId, { created: 0, updated: 0, failed: 1 });
+      return { status: 'FAILED', reason: `DEAD:${decision.category}:${message}` };
     }
   }
 
@@ -579,10 +751,23 @@ export class StoreOrderPushService {
         ? await this.stores.storeWithSecrets(job.storeId)
         : { id: job.storeId, kind: store.kind, settings: {}, secrets: {} };
       const ref: RemoteRef = { providerId: mapping.externalOrderId };
-      // Courier extra rides ONLY widened journey pushes (§7); canonical
-      // pushes keep the exact 3-arg call Woo/Shopify always received.
+      // Courier extra rides ONLY widened journey pushes (§7). The
+      // EcoMate order number (dual-number tracking, Boss 2026-12-15)
+      // rides every push that has one — the Custom bridge captures it
+      // from the body; Woo/Shopify adapters ignore the extra arg and
+      // get the number via the write-back job instead. No displayId
+      // (legacy/test rows) → canonical pushes keep the exact 3-arg
+      // call Woo/Shopify always received.
       const isWidened = !['cancelled', 'completed', 'on-hold'].includes(target);
-      const extra = isWidened ? courierExtraForOrder(order) : undefined;
+      const courierExtra = isWidened ? courierExtraForOrder(order) : undefined;
+      const orderNumber = String((order as any)?.displayId ?? '').trim();
+      const extra: OrderPushExtra | undefined =
+        courierExtra || orderNumber
+          ? {
+              ...(courierExtra ?? {}),
+              ...(orderNumber ? { ecomate_order_number: orderNumber } : {}),
+            }
+          : undefined;
       const pushRes = extra
         ? await (provider.pushOrderStatus as any)(secrets as any, ref, target, extra)
         : await provider.pushOrderStatus(secrets as any, ref, target as any);
@@ -605,6 +790,10 @@ export class StoreOrderPushService {
         auditLevel: 'G',
       });
       await this.runs.finish(runId, { created: 0, updated: 1, failed: 0 });
+      // Dual-number tracking: refresh the platform-side number/status
+      // (Shopify ecomate-status tag, bridge capture) after every
+      // successful status push. Best-effort, never fails the push.
+      await this.enqueueOrderNumberWriteback(job.storeId, job.orderId);
       return { status: 'SUCCESS', reason: `PUSHED:${target}` };
     } catch (err) {
       // §8.1 retry ladder (engine-owned; BullMQ attempts stay 1 so

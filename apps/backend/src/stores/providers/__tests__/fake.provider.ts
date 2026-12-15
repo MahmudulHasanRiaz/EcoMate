@@ -964,6 +964,25 @@ export class FakeProvider implements CommerceProvider {
     return { ok: true, ref };
   }
 
+  /** Dual-number write-back: records the EcoMate number per remote order. */
+  readonly remoteOrderNumbers = new Map<string, string>();
+
+  async writeOrderNumber(
+    store: StoreWithSecrets,
+    ref: RemoteRef,
+    ecomateOrderNumber: string,
+    ecoStatus?: string,
+  ): Promise<PushResult> {
+    void store;
+    this.maybeFail('writeOrderNumber');
+    this.log('writeOrderNumber', { ref, ecomateOrderNumber, ecoStatus });
+    if (this.remoteOrderNumbers.get(ref.providerId) === ecomateOrderNumber) {
+      return { ok: true, ref, skipped: true, reason: 'ALREADY_WRITTEN' };
+    }
+    this.remoteOrderNumbers.set(ref.providerId, ecomateOrderNumber);
+    return { ok: true, ref };
+  }
+
   /** P7 read-back: returns the last pushed/seeded remote status ('' = unknown). */
   async readOrderStatus(
     store: StoreWithSecrets,

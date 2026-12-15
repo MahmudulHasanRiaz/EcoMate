@@ -199,7 +199,13 @@ export class StoreWebhookService {
     storeKey: string,
     headers: Record<string, string | string[] | undefined>,
     rawBody: Buffer,
-  ): Promise<{ received: boolean; duplicate: boolean; skipped?: boolean; skipReason?: string }> {
+  ): Promise<{
+    received: boolean;
+    duplicate: boolean;
+    skipped?: boolean;
+    skipReason?: string;
+    ecomate_order_number?: string;
+  }> {
     // J-07 Woo-header gate: a real Woo delivery always carries
     // topic/event/source headers. A probe carrying none of them is
     // scanner noise, not Woo — quiet 200 before the resolver, the DB,
@@ -228,7 +234,13 @@ export class StoreWebhookService {
     storeKey: string,
     headers: Record<string, string | string[] | undefined>,
     rawBody: Buffer,
-  ): Promise<{ received: boolean; duplicate: boolean; skipped?: boolean; skipReason?: string }> {
+  ): Promise<{
+    received: boolean;
+    duplicate: boolean;
+    skipped?: boolean;
+    skipReason?: string;
+    ecomate_order_number?: string;
+  }> {
     const store = await this.prisma.store.findUnique({ where: { id: storeKey } });
     // Unknown store, NATIVE kind, or disconnected → identical generic 401
     // (no oracle for probing store ids or connection state).
@@ -324,7 +336,22 @@ export class StoreWebhookService {
         where: { deliveryKey },
         data: { occurrences: { increment: 1 } },
       });
-      return { received: true, duplicate: true };
+      // Dual-number tracking (Boss 2026-12-15): a duplicate/replayed
+      // custom delivery acks with the EcoMate order number when the
+      // order is already ingested — the starter captures it from the
+      // ack. First deliveries ack before ingest runs (async queue),
+      // so their number arrives via the write-back/status push.
+      const duplicateNumber =
+        slug === 'custom'
+          ? await this.ecomateOrderNumberForAck(store.id, rawBody)
+          : undefined;
+      return {
+        received: true,
+        duplicate: true,
+        ...(duplicateNumber
+          ? { ecomate_order_number: duplicateNumber }
+          : {}),
+      };
     }
 
     let payload: unknown = null;
@@ -477,7 +504,66 @@ export class StoreWebhookService {
       await this.finishBestEffort(runId, { created: 0, updated: 0, skipped: 1, failed: 0 });
       return { received: true, duplicate: false };
     }
-    return { received: true, duplicate: false };
+    // Dual-number tracking (Boss 2026-12-15): when this custom order
+    // is ALREADY ingested (order.updated / replay with a fresh
+    // delivery id), the ack carries the EcoMate order number the
+    // starter stores beside its own. A first delivery has no mapping
+    // yet — ingest is async — so no number is invented here; the
+    // write-back job + status pushes deliver it.
+    const ackNumber =
+      slug === 'custom'
+        ? await this.ecomateOrderNumberForPayload(store.id, payload)
+        : undefined;
+    return {
+      received: true,
+      duplicate: false,
+      ...(ackNumber ? { ecomate_order_number: ackNumber } : {}),
+    };
+  }
+
+  /**
+   * EcoMate order number (Order.displayId) for an already-ingested
+   * custom-store order payload, or undefined. Best-effort: an ack
+   * must never fail because the number lookup did.
+   */
+  private async ecomateOrderNumberForPayload(
+    storeId: string,
+    payload: unknown,
+  ): Promise<string | undefined> {
+    try {
+      if (!payload || typeof payload !== 'object') return undefined;
+      const externalId = normalizeOrder(
+        payload as Record<string, unknown>,
+      ).externalId;
+      if (!externalId || externalId === 'unknown') return undefined;
+      const mapping = await this.prisma.storeOrderMapping.findUnique({
+        where: {
+          storeId_externalOrderId: { storeId, externalOrderId: externalId },
+        },
+        include: { order: { select: { displayId: true } } },
+      });
+      const number = String(
+        (mapping as any)?.order?.displayId ?? '',
+      ).trim();
+      return number || undefined;
+    } catch {
+      return undefined;
+    }
+  }
+
+  /** Raw-body variant for the duplicate-delivery ack (payload unparsed there). */
+  private async ecomateOrderNumberForAck(
+    storeId: string,
+    rawBody: Buffer,
+  ): Promise<string | undefined> {
+    try {
+      return await this.ecomateOrderNumberForPayload(
+        storeId,
+        JSON.parse(rawBody.toString('utf8')),
+      );
+    } catch {
+      return undefined;
+    }
   }
 
 

@@ -2388,6 +2388,82 @@ export class ShopifyProvider extends BaseCommerceProvider {
   }
 
   /**
+   * Dual-number tracking write-back (Boss 2026-12-15): EcoMate order
+   * number + live EcoMate status onto the Shopify order — searchable
+   * tags `ecomate-order:<number>` / `ecomate-status:<slug>` (the app
+   * proxy tracking lookup keys; Admin search cannot reliably find
+   * metafields) plus display metafields `ecomate.order_number` /
+   * `ecomate.status`. Read-then-replace ONLY our own ecomate-*
+   * tags: merchant tags and the `EcoMate` ingest tag are preserved,
+   * a stale status tag is swapped for the current one, and writing
+   * the same number+status again is a no-op.
+   */
+  async writeOrderNumber(
+    store: StoreWithSecrets,
+    ref: RemoteRef,
+    ecomateOrderNumber: string,
+    ecoStatus?: string,
+  ): Promise<PushResult> {
+    const number = String(ecomateOrderNumber ?? '').trim();
+    if (!number) return { ok: true, ref, skipped: true, reason: 'EMPTY_ORDER_NUMBER' };
+    const statusSlug = String(ecoStatus ?? '')
+      .trim()
+      .toLowerCase()
+      .replace(/[\s-]+/g, '_');
+    const body = await this.rest<{ order?: { tags?: unknown } }>(
+      store,
+      'GET',
+      `/orders/${encodeURIComponent(ref.providerId)}.json?fields=id,tags`,
+    );
+    const existing = String(body.order?.tags ?? '')
+      .split(',')
+      .map((t) => t.trim())
+      .filter(Boolean);
+    const kept = existing.filter(
+      (t) => !/^ecomate-(order|status):/i.test(t),
+    );
+    if (!kept.some((t) => t.toLowerCase() === SHOPIFY_INGEST_TAG.toLowerCase())) {
+      kept.push(SHOPIFY_INGEST_TAG);
+    }
+    const wanted = [
+      ...kept,
+      `ecomate-order:${number}`,
+      ...(statusSlug ? [`ecomate-status:${statusSlug}`] : []),
+    ];
+    const sameTags =
+      wanted.length === existing.length &&
+      wanted.every((t) => existing.some((e) => e.toLowerCase() === t.toLowerCase()));
+    if (sameTags) {
+      return { ok: true, ref, skipped: true, reason: 'TAGS_ALREADY_PRESENT' };
+    }
+    await this.rest(store, 'PUT', `/orders/${encodeURIComponent(ref.providerId)}.json`, {
+      order: {
+        id: ref.providerId,
+        tags: wanted.join(', '),
+        metafields: [
+          {
+            namespace: 'ecomate',
+            key: 'order_number',
+            value: number,
+            type: 'single_line_text_field',
+          },
+          ...(statusSlug
+            ? [
+                {
+                  namespace: 'ecomate',
+                  key: 'status',
+                  value: statusSlug,
+                  type: 'single_line_text_field',
+                },
+              ]
+            : []),
+        ],
+      },
+    });
+    return { ok: true, ref };
+  }
+
+  /**
    * Read-back verification seam (§8.6): cancelled_at → CANCELLED,
    * fulfilled → FULFILLED, else the raw status string. Read-only.
    */

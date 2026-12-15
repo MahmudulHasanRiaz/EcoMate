@@ -42,6 +42,7 @@ interface BridgeExtensionProvider {
     store: unknown,
     ref: RemoteRef,
     status: 'paid' | 'rejected' | 'pending_verification',
+    ecomateOrderNumber?: string,
   ): Promise<PushResult>;
   pushReview?(
     store: unknown,
@@ -323,10 +324,17 @@ export class BridgeConfigPushService {
       const provider = this.customProvider(store, 'pushOrderPayment');
       if (!provider?.pushOrderPayment) return;
       const secrets = await this.storeWithSecrets(store);
+      // Dual-number tracking (Boss 2026-12-15): the verdict body also
+      // carries EcoMate's order number for the starter to store.
+      // Best-effort lookup — a missing order row never blocks the verdict.
+      const orderRow = await (this.prisma as any).order
+        ?.findUnique?.({ where: { id: orderId }, select: { displayId: true } })
+        .catch(() => null);
       const result = await provider.pushOrderPayment(
         secrets,
         { providerId: mapping.externalOrderId },
         status,
+        orderRow?.displayId ?? undefined,
       );
       if (result && result.skipped) {
         this.logger.warn(

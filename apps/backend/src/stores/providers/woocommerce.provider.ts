@@ -219,6 +219,9 @@ export function wooProductToSnapshots(body: Record<string, unknown>, fields: Fie
 }
 
 /** Webhook topics provisioned by ensureWebhooks (order CRUD + product update). */
+/** Canonical Woo order meta key for the EcoMate order number (dual-number tracking, Boss 2026-12-15). */
+export const WOO_ECOMATE_ORDER_META_KEY = '_ecomate_order_number';
+
 export const WOOCOMMERCE_WEBHOOK_TOPICS = [
   'order.created',
   'order.updated',
@@ -787,6 +790,45 @@ export class WooCommerceProvider extends BaseCommerceProvider {
     ref: RemoteRef,
   ): Promise<NormalizedProduct> {
     return this.woo<Record<string, unknown>>(store, 'GET', `/products/${encodeURIComponent(ref.providerId)}`);
+  }
+
+  /**
+   * Dual-number tracking write-back (Boss 2026-12-15): EcoMate order
+   * number onto the Woo order as meta `_ecomate_order_number` — the
+   * canonical key the companion plugin + Eco Fashion theme read for
+   * guest tracking by either number. Read-then-write: an existing meta
+   * row is updated in place by id (never a duplicate row), the same
+   * value is a no-op, and only this one meta key is touched.
+   */
+  async writeOrderNumber(store: StoreWithSecrets, ref: RemoteRef, ecomateOrderNumber: string): Promise<PushResult> {
+    const number = String(ecomateOrderNumber ?? '').trim();
+    if (!number) return { ok: true, ref, skipped: true, reason: 'EMPTY_ORDER_NUMBER' };
+    const body = await this.woo<{ meta_data?: unknown }>(
+      store,
+      'GET',
+      `/orders/${encodeURIComponent(ref.providerId)}?_fields=id,meta_data`,
+    );
+    const meta = (Array.isArray(body.meta_data) ? body.meta_data : []) as {
+      id?: unknown;
+      key?: unknown;
+      value?: unknown;
+    }[];
+    const existing = meta.find((m) => m?.key === WOO_ECOMATE_ORDER_META_KEY);
+    if (existing && String(existing.value ?? '') === number) {
+      return { ok: true, ref, skipped: true, reason: 'META_ALREADY_PRESENT' };
+    }
+    await this.woo(store, 'PUT', `/orders/${encodeURIComponent(ref.providerId)}`, {
+      meta_data: [
+        {
+          ...(existing?.id !== undefined && existing?.id !== null
+            ? { id: existing.id }
+            : {}),
+          key: WOO_ECOMATE_ORDER_META_KEY,
+          value: number,
+        },
+      ],
+    });
+    return { ok: true, ref };
   }
 
   override async pushOrderStatus(store: StoreWithSecrets, ref: RemoteRef, target: 'cancelled' | 'completed' | 'on-hold'): Promise<PushResult> {

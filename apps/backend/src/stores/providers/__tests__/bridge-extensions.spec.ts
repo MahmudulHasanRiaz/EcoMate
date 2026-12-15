@@ -137,6 +137,57 @@ describe('Bridge v1 extensions (provider layer)', () => {
       });
     });
 
+    it('pushOrderPayment carries ecomate_order_number when given (dual-number)', async () => {
+      const { provider, mock } = wired();
+      await provider.pushOrderPayment(
+        STORE(),
+        { providerId: 'ord-1' },
+        'paid',
+        'ORD-260101-0001',
+      );
+      const call = callTo(mock, '/bridge/v1/orders/ord-1/payment');
+      expect(JSON.parse(String(call?.init?.body ?? '{}'))).toEqual({
+        status: 'paid',
+        ecomate_order_number: 'ORD-260101-0001',
+      });
+    });
+
+    it('writeOrderNumber rides a same-status push when the manifest declares it', async () => {
+      const { provider, mock } = wired({
+        targets: ['pending', 'confirmed', 'delivered', 'cancelled'],
+      });
+      await expect(
+        provider.writeOrderNumber(
+          STORE(),
+          { providerId: 'ord-1' },
+          'ORD-260101-0001',
+          'Confirmed',
+        ),
+      ).resolves.toMatchObject({ ok: true });
+      const call = callTo(mock, '/bridge/v1/orders/ord-1/status');
+      expect(JSON.parse(String(call?.init?.body ?? '{}'))).toEqual({
+        target: 'confirmed',
+        ecomate_order_number: 'ORD-260101-0001',
+      });
+    });
+
+    it('writeOrderNumber skips explicitly when the status target is undeclared', async () => {
+      const { provider, mock } = wired({ targets: ['cancelled', 'completed'] });
+      await expect(
+        provider.writeOrderNumber(
+          STORE(),
+          { providerId: 'ord-1' },
+          'ORD-260101-0001',
+          'Confirmed',
+        ),
+      ).resolves.toMatchObject({
+        ok: true,
+        skipped: true,
+        reason: 'STATUS_TARGET_UNDECLARED:confirmed',
+      });
+      expect(callTo(mock, '/bridge/v1/orders/ord-1/status')).toBeUndefined();
+    });
+
     it('pushReview POSTs the review payload to /bridge/v1/reviews', async () => {
       const { provider, mock } = wired();
       const review = {

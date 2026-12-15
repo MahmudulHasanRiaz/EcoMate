@@ -590,6 +590,16 @@ export class StoreOrderPushProcessor extends TenantWorkerHost {
       this.logger.log(`order push refused (flag off): job ${job.name} ${job.id ?? ''}`);
       return { refused: true };
     }
+    if (job.name === 'order-number-writeback') {
+      const { storeId } = (job.data ?? {}) as { storeId?: string };
+      if (!storeId) {
+        this.logger.warn('order-number-writeback without storeId — ignored');
+        return { ignored: 'missing-storeId' };
+      }
+      return this.queues.serializeStore(storeId, () =>
+        this.push.handleOrderNumberWriteback((job.data ?? {}) as any),
+      );
+    }
     if (job.name === 'order-status-push') {
       const { storeId } = (job.data ?? {}) as { storeId?: string };
       if (!storeId) {

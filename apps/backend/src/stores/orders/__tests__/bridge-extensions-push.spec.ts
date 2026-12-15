@@ -334,6 +334,11 @@ describe('§3/§5 helpers (best-effort, custom-only)', () => {
           .fn()
           .mockResolvedValue([{ id: 's1', kind: storeKind, settings: {} }]),
       },
+      order: {
+        findUnique: jest
+          .fn()
+          .mockResolvedValue({ displayId: 'ORD-260101-0001' }),
+      },
       review: {
         findFirst: jest.fn().mockResolvedValue({
           id: 'r1',
@@ -357,10 +362,12 @@ describe('§3/§5 helpers (best-effort, custom-only)', () => {
   it('pushPaymentVerdict calls pushOrderPayment for a mapped custom order', async () => {
     const provider = { pushOrderPayment: jest.fn().mockResolvedValue({ ok: true }) };
     await buildBridge(provider).pushPaymentVerdict('o1', 'paid');
+    // Dual-number tracking: verdict carries EcoMate's order number.
     expect(provider.pushOrderPayment).toHaveBeenCalledWith(
       expect.anything(),
       { providerId: 'ext-1' },
       'paid',
+      'ORD-260101-0001',
     );
   });
 
