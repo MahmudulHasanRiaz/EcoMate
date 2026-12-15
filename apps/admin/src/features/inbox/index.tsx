@@ -573,13 +573,13 @@ function ConversationList({
                 <li
                   key={conversation.id}
                   className={cn(
-                    'flex items-start gap-1 border-b px-2 py-1.5 hover:bg-muted/60',
+                    'group flex items-start gap-2 border-b px-3 py-2.5 hover:bg-muted/50',
                     selectedId === conversation.id && 'bg-primary-soft/60',
                   )}
                 >
                   <input
                     type='checkbox'
-                    className='mt-1 shrink-0'
+                    className={cn('mt-1.5 shrink-0 transition-opacity', checked.size === 0 && 'opacity-0 group-hover:opacity-100 focus-visible:opacity-100')}
                     checked={checked.has(conversation.id)}
                     aria-label={`Select conversation with ${conversation.customerName}`}
                     onChange={(e) =>
@@ -598,6 +598,9 @@ function ConversationList({
                     className='flex min-w-0 flex-1 flex-col gap-0.5 text-left'
                   >
                     <span className='flex items-center gap-2'>
+                      <span className='flex size-8 shrink-0 items-center justify-center rounded-full bg-primary-soft text-xs font-semibold text-primary-ink' aria-hidden>
+                        {(conversation.customerName || '?').trim().charAt(0).toUpperCase()}
+                      </span>
                       {conversation.priority === 'urgent' && (
                         <span className='size-2 shrink-0 rounded-full bg-destructive' title='Urgent: waiting over 1 hour' />
                       )}
@@ -641,17 +644,11 @@ function ConversationList({
                           {waiting}
                         </span>
                       )}
-                      <span className='text-[10px] font-medium tracking-wide text-muted-foreground uppercase'>
-                        {conversation.status}
-                      </span>
                       {conversation.assigneeName && (
                         <span className='truncate text-[11px] text-muted-foreground'>
                           {conversation.assigneeName}
                         </span>
                       )}
-                      {conversation.tags.slice(0, 2).map((t) => (
-                        <span key={t} className='rounded-full bg-muted px-1.5 py-px text-[10px]'>{t}</span>
-                      ))}
                     </span>
                   </button>
                 </li>

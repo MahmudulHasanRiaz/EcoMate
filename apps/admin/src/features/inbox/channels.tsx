@@ -1,6 +1,6 @@
 import { useState } from 'react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
-import { ExternalLink, Globe, Plug } from 'lucide-react'
+import { ExternalLink, Globe } from 'lucide-react'
 import { toast } from 'sonner'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
@@ -19,6 +19,7 @@ import {
   type SalesChannelEntityOption,
 } from './api'
 import { InboxErrorState, InboxGate, InboxShell } from './shared'
+import { CHANNEL_BRAND, CHANNEL_ICON_COMPONENTS } from './channel-icons'
 
 const CHANNEL_HINTS: Record<InboxChannel, string> = {
   MESSENGER: 'Each Facebook Page connects separately',
@@ -286,6 +287,8 @@ function ChannelCard({
   const featureIncluded =
     !entitlementsLoaded || hasFeature(INBOX_CHANNEL_FEATURES[channel])
   const isWebsite = channel === 'WEBSITE'
+  const brand = CHANNEL_BRAND[channel]
+  const BrandIcon = CHANNEL_ICON_COMPONENTS[channel]
 
   const connected = connections.filter((c) => c.connected)
   const accounts = connections.filter((c) => c.connectionId)
@@ -396,25 +399,31 @@ function ChannelCard({
       : (intent?.connectUrl ?? intent?.url)
 
   return (
-    <section className='flex flex-col gap-2 rounded-md border bg-card p-3'>
-      <div className='flex items-start gap-2'>
-        <span className='flex size-8 shrink-0 items-center justify-center rounded-md bg-muted text-muted-foreground'>
-          {isWebsite ? (
-            <Globe className='size-4' aria-hidden />
-          ) : (
-            <Plug className='size-4' aria-hidden />
-          )}
+    <section
+      className='flex flex-col gap-2 overflow-hidden rounded-[4px] border bg-card p-3'
+      style={{ borderTop: `3px solid ${brand.color}` }}
+    >
+      <div className='flex items-start gap-2.5'>
+        <span
+          className='flex size-10 shrink-0 items-center justify-center rounded-[4px] text-white shadow-sm'
+          style={{ background: brand.gradient }}
+          aria-hidden
+        >
+          {BrandIcon ? <BrandIcon className='size-5' /> : <Globe className='size-5' aria-hidden />}
         </span>
         <div className='min-w-0 flex-1'>
           <p className='truncate text-sm font-semibold'>
             {CHANNEL_LABELS[channel]}
           </p>
-          <p className='truncate text-xs text-muted-foreground'>
+          <p className='text-xs leading-snug text-muted-foreground'>
             {CHANNEL_HINTS[channel]}
           </p>
         </div>
         {!isWebsite && (
-          <span className='shrink-0 rounded-full bg-muted px-2 py-0.5 text-[10px] font-semibold text-muted-foreground'>
+          <span
+            className='shrink-0 rounded-full px-2 py-0.5 text-[10px] font-semibold'
+            style={{ backgroundColor: `${brand.color}1a`, color: brand.color }}
+          >
             {connected.length} connected
           </span>
         )}
@@ -559,7 +568,8 @@ function ChannelCard({
           <Button
             size='sm'
             variant={connected.length > 0 ? 'outline' : 'default'}
-            className='h-8'
+            className='h-8 text-white hover:opacity-90'
+            style={connected.length > 0 ? undefined : { background: brand.gradient }}
             disabled={connectMutation.isPending || !featureIncluded}
             onClick={() => connectMutation.mutate()}
           >
