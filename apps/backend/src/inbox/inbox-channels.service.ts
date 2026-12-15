@@ -1430,9 +1430,11 @@ window.fbAsyncInit=function(){
   /**
    * Compose the ordered provider parts for one outbound message:
    * template / attachment / catalog cards / text(+quick replies).
-   * Quote transmission: Instagram reply_to, WhatsApp context, TikTok
-   * referenced_message_info; Messenger has no quote parameter (the
-   * local snapshot still renders in admin — documented, not faked).
+   * Quote transmission: Messenger/Instagram reply_to, WhatsApp
+   * context, TikTok referenced_message_info. (Messenger reply_to
+   * verified against current Meta Send API docs 2026-12-15; the old
+   * 'no quote parameter' note was stale and left Messenger quotes
+   * as local-only snapshots the customer never saw.)
    */
   private async buildSendParts(
     tenantId: string,
@@ -1553,7 +1555,7 @@ window.fbAsyncInit=function(){
           send: (apps, conn, token, conv) =>
             metaSendMessage(apps, accountId(conn), token, conv.externalThreadId, {
               attachment: { type, payload: { url, is_reusable: true } },
-              ...(channel === 'INSTAGRAM' && quoteExternalId
+              ...(quoteExternalId
                 ? { reply_to: { mid: quoteExternalId } }
                 : {}),
             }),
@@ -1718,7 +1720,7 @@ window.fbAsyncInit=function(){
                       })),
                     }
                   : {}),
-                ...(channel === 'INSTAGRAM' && quoteExternalId && i === 0
+                ...(quoteExternalId && i === 0
                   ? { reply_to: { mid: quoteExternalId } }
                   : {}),
               });
@@ -1956,10 +1958,12 @@ window.fbAsyncInit=function(){
       emoji: emoji ?? '',
     });
     this.events.publish({
-      type: 'inbox.updated',
+      type: 'inbox.reaction',
       tenantId,
       conversationId: conversation.id,
       channel,
+      messageId: message.id,
+      reactions: await this.messageReactions(tenantId, message.id),
     });
     return { ok: true, channel, messageId: message.id, emoji: emoji ?? '', providerDelivered: true };
   }
@@ -2435,11 +2439,15 @@ window.fbAsyncInit=function(){
       actorKey: input.actorKey || input.externalThreadId,
       emoji: input.emoji ?? '',
     });
+    // Patch event the open thread actually applies (inbox.updated
+    // alone left customer reactions invisible until reload).
     this.events.publish({
-      type: 'inbox.updated',
+      type: 'inbox.reaction',
       tenantId,
       conversationId: message.conversationId,
       channel: input.channel,
+      messageId: message.id,
+      reactions: await this.messageReactions(tenantId, message.id),
     });
     return true;
   }
@@ -3017,7 +3025,7 @@ window.fbAsyncInit=function(){
       where: { tenantId, conversationId, direction: { not: 'INTERNAL_NOTE' } },
       orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
       select: { id: true },
-    } as never);
+    });
     if (latest?.id === messageId) {
       await this.prisma.inboxConversation.update({
         where: { id: conversationId },

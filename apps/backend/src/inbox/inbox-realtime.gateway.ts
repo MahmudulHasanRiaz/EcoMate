@@ -31,6 +31,24 @@ type SocketData = {
   maxSessionTimer?: ReturnType<typeof setTimeout>;
 };
 
+/**
+ * Human-readable reason from a send failure. Nest HttpExceptions
+ * built from an object ({ code, message }) carry the useful text in
+ * getResponse(), while error.message is just 'Forbidden Exception' —
+ * exactly the opaque ack that hid the 2026-12-15 reply failure.
+ */
+export function describeSendError(error: unknown): string {
+  const response = (error as { getResponse?: () => unknown })?.getResponse?.();
+  if (response && typeof response === 'object') {
+    const record = response as Record<string, unknown>;
+    const message = typeof record.message === 'string' ? record.message : '';
+    const code = typeof record.code === 'string' ? record.code : '';
+    if (message) return code ? `${code}: ${message}` : message;
+  }
+  if (typeof response === 'string' && response) return response;
+  return error instanceof Error ? error.message : 'send_failed';
+}
+
 const MAX_SOCKET_SESSION_MS = 15 * 60 * 1000;
 const MAX_SENDS_PER_MINUTE = 60;
 
@@ -344,8 +362,15 @@ export class InboxRealtimeGateway
       });
       return { ok: true, message: realtimeMessage(message as never) };
     } catch (error) {
-      const message = error instanceof Error ? error.message : 'send_failed';
-      return { ok: false, error: message.slice(0, 160) };
+      // Never swallow: socket sends bypass the HTTP access log, so
+      // without this line a failed reply leaves NO server trace
+      // (live bug 2026-12-15 — prod logs showed no send at all).
+      // Log ids + reason only, never the message body.
+      const detail = describeSendError(error);
+      this.logger.warn(
+        `Inbox socket send failed (tenant ${ticket.tenantId}, actor ${ticket.actor}, conversation ${asString(input.conversationId) || data.joinedConversationId || 'none'}): ${detail}`,
+      );
+      return { ok: false, error: detail.slice(0, 300) };
     }
   }
 

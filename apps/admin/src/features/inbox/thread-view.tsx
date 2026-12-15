@@ -611,7 +611,7 @@ export function ThreadView({
             : m,
         ),
       )
-      toast.error(input.kind === 'note' ? 'Could not save the note.' : 'Could not send the reply.')
+      toast.error(serverChatErrorMessage(_error, input.kind === 'note' ? 'Could not save the note.' : 'Could not send the reply.'))
     },
   })
 
