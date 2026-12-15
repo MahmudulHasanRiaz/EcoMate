@@ -1,5 +1,6 @@
 import { useEffect, useState } from 'react'
-import { Loader2, RotateCcw, Lock } from 'lucide-react'
+import { EcoMateLoader } from '@/assets/ecomate-loader'
+import { RotateCcw, Lock } from 'lucide-react'
 import { usePermission } from '@/lib/permissions'
 import { Button } from '@/components/ui/button'
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card'
@@ -65,7 +66,7 @@ export function SettingsTab() {
       <CardContent className='grid gap-4'>
         {isLoading ? (
           <div className='flex justify-center py-8'>
-            <Loader2 className='animate-spin h-6 w-6 text-muted-foreground' />
+            <EcoMateLoader size='sm' />
           </div>
         ) : isError ? (
           <div className='flex flex-col items-center gap-3 py-10 text-center'>
@@ -94,7 +95,7 @@ export function SettingsTab() {
         {!isLoading && !isError && (
           <div className='flex justify-end'>
             <Button onClick={handleSave} disabled={!canManage || updateMut.isPending}>
-              {updateMut.isPending && <Loader2 className='h-4 w-4 animate-spin mr-1' />}
+              {updateMut.isPending && <EcoMateLoader size='sm' />}
               Save
             </Button>
           </div>

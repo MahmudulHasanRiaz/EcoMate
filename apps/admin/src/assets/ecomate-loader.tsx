@@ -53,6 +53,7 @@ export function EcoMateLoader({
       {...props}
     >
       <title>EcoMate</title>
+      <circle className='ecomate-loader__ring' cx='96' cy='96' r='88' fill='none' stroke='currentColor' strokeWidth='7' strokeLinecap='round' strokeDasharray='150 403' opacity='0.55' />
       <path className='ecomate-loader__leaf' style={{ animationDelay: '0ms' }} d='M 98.33 26.71 C 75.42 43.69 34.42 82.87 66.20 107.43 C 59.44 98.66 60.88 81.85 86.90 61.92 C 102.94 49.73 105.11 36.19 98.33 26.71 Z' />
       <path className='ecomate-loader__leaf' style={{ animationDelay: '160ms' }} d='M 115.08 56.21 C 92.17 73.19 51.17 112.37 82.95 136.93 C 76.19 128.16 77.63 111.35 103.65 91.42 C 119.69 79.23 121.86 65.69 115.08 56.21 Z' />
       <path className='ecomate-loader__leaf' style={{ animationDelay: '320ms' }} d='M 131.83 85.71 C 108.92 102.69 67.92 141.87 99.70 166.43 C 92.94 157.66 94.38 140.85 120.40 120.92 C 136.44 108.73 138.61 95.19 131.83 85.71 Z' />

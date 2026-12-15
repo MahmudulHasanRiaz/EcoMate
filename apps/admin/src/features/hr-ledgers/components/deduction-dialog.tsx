@@ -1,5 +1,5 @@
 import { useState } from 'react'
-import { Loader2 } from 'lucide-react'
+import { EcoMateLoader } from '@/assets/ecomate-loader'
 import { Button } from '@/components/ui/button'
 import {
   Dialog,
@@ -121,7 +121,7 @@ export function DeductionDialog({ employeeId }: { employeeId: string }) {
             onClick={handleSubmit}
             disabled={createMut.isPending || !reason.trim() || Number(amount) < 0}
           >
-            {createMut.isPending && <Loader2 className='h-4 w-4 animate-spin mr-1' />}
+            {createMut.isPending && <EcoMateLoader size='sm' />}
             Save Deduction
           </Button>
         </DialogFooter>

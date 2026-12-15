@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from 'react'
+import { EcoMateLoader } from '@/assets/ecomate-loader'
 import { useNavigate, useSearch } from '@tanstack/react-router'
 import { authClient } from '@/lib/better-auth-client'
 import { Card, CardContent } from '@/components/ui/card'
@@ -93,10 +94,7 @@ export function SignIn() {
               aria-label='Loading'
               className='flex justify-center pb-5 pt-3'
             >
-              <span
-                aria-hidden
-                className='h-7 w-7 animate-spin rounded-full border-[3px] border-primary/25 border-t-primary motion-reduce:animate-none'
-              />
+              <EcoMateLoader size='lg' />
             </div>
           </CardContent>
         </Card>

@@ -1,5 +1,5 @@
 import { useState } from 'react'
-import { Loader2 } from 'lucide-react'
+import { EcoMateLoader } from '@/assets/ecomate-loader'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { Label } from '@/components/ui/label'
@@ -76,7 +76,7 @@ export function CloseSessionAction({ dayId, size = 'sm' }: { dayId: string; size
               Cancel
             </Button>
             <Button onClick={submit} disabled={closeMut.isPending}>
-              {closeMut.isPending && <Loader2 className='h-4 w-4 animate-spin mr-1' />}
+              {closeMut.isPending && <EcoMateLoader size='sm' />}
               Confirm Close
             </Button>
           </DialogFooter>

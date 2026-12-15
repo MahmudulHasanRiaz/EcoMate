@@ -1,5 +1,6 @@
 import { useState } from 'react'
-import { Loader2, RotateCcw, LogIn, LogOut, Coffee, CircleAlert } from 'lucide-react'
+import { EcoMateLoader } from '@/assets/ecomate-loader'
+import { RotateCcw, LogIn, LogOut, Coffee, CircleAlert } from 'lucide-react'
 import { useQuery } from '@tanstack/react-query'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
@@ -86,7 +87,7 @@ export function TodayState({
     if (today.isLoading) {
       return (
         <div className='flex justify-center py-10'>
-          <Loader2 className='animate-spin h-6 w-6 text-muted-foreground' />
+          <EcoMateLoader size='sm' />
         </div>
       )
     }
@@ -122,7 +123,7 @@ export function TodayState({
             </div>
             <div className='flex flex-wrap gap-2'>
               <Button size='sm' disabled={breakStartMut.isPending} onClick={() => breakStartMut.mutate(employeeId)}>
-                {breakStartMut.isPending && <Loader2 className='h-4 w-4 animate-spin mr-1' />}
+                {breakStartMut.isPending && <EcoMateLoader size='sm' />}
                 <Coffee className='h-4 w-4 mr-1.5' /> Start Break
               </Button>
               <Button
@@ -131,7 +132,7 @@ export function TodayState({
                 disabled={pending || checkOutMut.isPending}
                 onClick={() => checkOutMut.mutate({ employeeId })}
               >
-                {checkOutMut.isPending && <Loader2 className='h-4 w-4 animate-spin mr-1' />}
+                {checkOutMut.isPending && <EcoMateLoader size='sm' />}
                 <LogOut className='h-4 w-4 mr-1.5' /> Check Out
               </Button>
               {missing && dayRow?.id && <CloseSessionAction dayId={dayRow.id} />}
@@ -153,7 +154,7 @@ export function TodayState({
             </div>
             <div className='flex flex-wrap gap-2'>
               <Button size='sm' disabled={breakEndMut.isPending} onClick={() => breakEndMut.mutate(employeeId)}>
-                {breakEndMut.isPending && <Loader2 className='h-4 w-4 animate-spin mr-1' />}
+                {breakEndMut.isPending && <EcoMateLoader size='sm' />}
                 <Coffee className='h-4 w-4 mr-1.5' /> End Break
               </Button>
               {missing && dayRow?.id && <CloseSessionAction dayId={dayRow.id} />}
@@ -197,7 +198,7 @@ export function TodayState({
             </div>
             <div className='flex flex-wrap gap-2'>
               <Button size='sm' disabled={checkInMut.isPending} onClick={() => checkInMut.mutate({ employeeId })}>
-                {checkInMut.isPending && <Loader2 className='h-4 w-4 animate-spin mr-1' />}
+                {checkInMut.isPending && <EcoMateLoader size='sm' />}
                 <LogIn className='h-4 w-4 mr-1.5' /> Check In
               </Button>
             </div>

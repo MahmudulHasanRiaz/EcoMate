@@ -1,5 +1,5 @@
 import { useState, useEffect } from 'react'
-import { Loader2 } from 'lucide-react'
+import { EcoMateLoader } from '@/assets/ecomate-loader'
 import { toast } from 'sonner'
 import { Button } from '@/components/ui/button'
 import {
@@ -118,7 +118,7 @@ export function LeaveTypeDialog({ type }: { type?: LeaveType | null }) {
         <DialogFooter>
           <Button variant='outline' onClick={() => setOpen(false)}>Cancel</Button>
           <Button onClick={handleSubmit} disabled={pending}>
-            {pending && <Loader2 className='h-4 w-4 animate-spin mr-1' />}
+            {pending && <EcoMateLoader size='sm' />}
             {isEdit ? 'Save Changes' : 'Create Type'}
           </Button>
         </DialogFooter>

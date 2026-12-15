@@ -1,4 +1,5 @@
 import { useState, useEffect, useRef } from 'react'
+import { EcoMateLoader } from '@/assets/ecomate-loader'
 import { useMutation, useQuery } from '@tanstack/react-query'
 import { apiClient } from '@/lib/api-client'
 import { toast } from 'sonner'
@@ -9,7 +10,7 @@ import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select'
-import { Loader2, Package } from 'lucide-react'
+import { Package } from 'lucide-react'
 import { useInventoryManagement } from '../hooks/use-inventory-management'
 import { useWarehousePhysicalStock, physicalOnHandForItem } from '../hooks/use-warehouse-physical-stock'
 import { physicalAdjustTitle } from '../utils/adjust-dialog-routing'
@@ -362,7 +363,7 @@ export function AdjustStockModal({ open, onOpenChange, productId, variantId, var
               )}
               {warehouseId && qtyNum < 0 && isStockLoading && onHand == null && !insufficientStock && (
                 <div className="flex items-center gap-2 rounded-md border px-3 py-2 text-sm text-muted-foreground">
-                  <Loader2 className="h-4 w-4 animate-spin shrink-0" />
+                  <EcoMateLoader size='sm' />
                   Checking available stock…
                 </div>
               )}
@@ -416,7 +417,7 @@ export function AdjustStockModal({ open, onOpenChange, productId, variantId, var
                     availabilityMode !== 'INVENTORY_CONTROLLED')
                 }
               >
-                {adjustMut.isPending && <Loader2 className="h-4 w-4 mr-1 animate-spin" />}
+                {adjustMut.isPending && <EcoMateLoader size='sm' />}
                 Save Adjustment
               </Button>
             </DialogFooter>

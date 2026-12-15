@@ -1,5 +1,6 @@
 import { useState, useEffect } from 'react'
-import { Loader2, RotateCcw, Plus, Pencil, Trash2, Plug, RefreshCw, Link2, X } from 'lucide-react'
+import { EcoMateLoader } from '@/assets/ecomate-loader'
+import { RotateCcw, Plus, Pencil, Trash2, Plug, RefreshCw, Link2, X } from 'lucide-react'
 import { useQuery } from '@tanstack/react-query'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
@@ -192,7 +193,7 @@ function DeviceDialog({
         <DialogFooter>
           <Button variant='outline' onClick={() => onOpenChange(false)}>Cancel</Button>
           <Button onClick={handleSubmit} disabled={pending || !name.trim() || !deviceType.trim()}>
-            {pending && <Loader2 className='h-4 w-4 animate-spin mr-1' />}
+            {pending && <EcoMateLoader size='sm' />}
             {isEdit ? 'Save Changes' : 'Add Device'}
           </Button>
         </DialogFooter>
@@ -276,7 +277,7 @@ function MappingsDialog({
             </div>
             <div className='flex items-end'>
               <Button size='sm' onClick={handleAdd} disabled={!employeeId || !deviceEmployeeId.trim() || createMut.isPending}>
-                {createMut.isPending && <Loader2 className='h-4 w-4 animate-spin mr-1' />}
+                {createMut.isPending && <EcoMateLoader size='sm' />}
                 <Link2 className='h-4 w-4 mr-1.5' /> Add
               </Button>
             </div>
@@ -284,7 +285,7 @@ function MappingsDialog({
 
           {isLoading ? (
             <div className='flex justify-center py-6'>
-              <Loader2 className='animate-spin h-5 w-5 text-muted-foreground' />
+              <EcoMateLoader size='sm' />
             </div>
           ) : isError ? (
             <div className='flex flex-col items-center gap-2 py-6 text-center'>
@@ -384,7 +385,7 @@ export function DevicesTab() {
       <CardContent>
         {isLoading ? (
           <div className='flex justify-center py-8'>
-            <Loader2 className='animate-spin h-6 w-6 text-muted-foreground' />
+            <EcoMateLoader size='sm' />
           </div>
         ) : isError ? (
           <div className='flex flex-col items-center gap-3 py-10 text-center'>
@@ -463,7 +464,7 @@ export function DevicesTab() {
                         disabled={busyId === d.id}
                         onClick={() => handleTest(d)}
                       >
-                        {busyId === d.id && testMut.isPending ? <Loader2 className='h-3.5 w-3.5 animate-spin' /> : <Plug className='h-3.5 w-3.5' />}
+                        {busyId === d.id && testMut.isPending ? <EcoMateLoader size='sm' /> : <Plug className='h-3.5 w-3.5' />}
                       </Button>
                       <Button
                         variant='ghost'
@@ -473,7 +474,7 @@ export function DevicesTab() {
                         disabled={busyId === d.id}
                         onClick={() => handleSync(d)}
                       >
-                        {busyId === d.id && syncMut.isPending ? <Loader2 className='h-3.5 w-3.5 animate-spin' /> : <RefreshCw className='h-3.5 w-3.5' />}
+                        {busyId === d.id && syncMut.isPending ? <EcoMateLoader size='sm' /> : <RefreshCw className='h-3.5 w-3.5' />}
                       </Button>
                       <Button variant='ghost' size='sm' title='Mappings' aria-label='Mappings' onClick={() => setMappingDevice(d)}>
                         <Link2 className='h-3.5 w-3.5' />

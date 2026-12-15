@@ -225,6 +225,17 @@
   --ecomate-loader-travel: 4.5px;
   --ecomate-loader-glow: 5px;
 }
+@keyframes ecomate-loader-ring {
+  to { transform: rotate(360deg); }
+}
+.ecomate-loader__ring {
+  transform-box: fill-box;
+  transform-origin: center;
+  animation: ecomate-loader-ring 1100ms linear infinite;
+}
+@media (prefers-reduced-motion: reduce) {
+  .ecomate-loader__ring { animation: none; }
+}
 .ecomate-loader__leaf {
   transform-box: fill-box;
   transform-origin: center;
@@ -232,7 +243,18 @@
   will-change: transform, opacity, filter;
 }
 @media (prefers-reduced-motion: reduce) {
-  .ecomate-loader__leaf {
+  @keyframes ecomate-loader-ring {
+  to { transform: rotate(360deg); }
+}
+.ecomate-loader__ring {
+  transform-box: fill-box;
+  transform-origin: center;
+  animation: ecomate-loader-ring 1100ms linear infinite;
+}
+@media (prefers-reduced-motion: reduce) {
+  .ecomate-loader__ring { animation: none; }
+}
+.ecomate-loader__leaf {
     animation: none;
     opacity: 1;
     transform: none;
