@@ -89,11 +89,7 @@ export function SignIn() {
             <div className='mb-4'>
               <AuthBrandHeader />
             </div>
-            <div
-              role='status'
-              aria-label='Loading'
-              className='flex justify-center pb-5 pt-3'
-            >
+            <div className='flex justify-center pb-5 pt-3'>
               <EcoMateLoader size='lg' />
             </div>
           </CardContent>
