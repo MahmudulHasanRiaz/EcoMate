@@ -682,8 +682,15 @@ export class StoreOrderIngestService {
     // authoritative stock is zero the order is NOT created. Product-less
     // (unmatched-SKU) items are unresolvable and never trigger; nonzero
     // shortfalls flow on to create() and keep the BR-16 flag behavior.
+    // Born-terminal orders (Woo refunded/returned/cancelled → Cancelled,
+    // operator-mapped Returned) need no stock: the P13 zero-stock reject
+    // must not discard a faithful terminal record (missed-creation /
+    // reconcile import), and create() reserves nothing for them.
+    const bornTerminal = ['Cancelled', 'Returned', 'Damaged'].includes(
+      initialStatusName ?? '',
+    );
     const zeroSkus: string[] = [];
-    for (let i = 0; i < items.length; i++) {
+    for (let i = 0; !bornTerminal && i < items.length; i++) {
       const it = items[i] as { productId?: string; variantId?: string };
       if (!it.productId && !it.variantId) continue;
       const erp = await this.erpStockForItem(it.productId, it.variantId);
@@ -789,7 +796,19 @@ export class StoreOrderIngestService {
         // PAID/PARTIAL_PAID/...; null for Woo, which carries no such
         // field — create() then keeps the default PAYMENT_PENDING, so the
         // Woo COD behaviour is unchanged).
-        externalPaymentStatus: normalized.externalPaymentStatus,
+        // Woo carries no financial_status, so a refunded/cancelled Woo
+        // order would otherwise land PAYMENT_PENDING (reported as due).
+        // The external status itself is the payment truth here; a
+        // store-reported signal (Shopify/bridge) still wins when present.
+        externalPaymentStatus:
+          normalized.externalPaymentStatus ??
+          (normalized.externalStatus?.toLowerCase() === 'refunded'
+            ? 'REFUNDED'
+            : ['cancelled', 'failed', 'trash'].includes(
+                  normalized.externalStatus?.toLowerCase() ?? '',
+                )
+              ? 'CANCELLED'
+              : null),
         storeMetadata: {
           externalStatus: normalized.externalStatus,
           currency: normalized.currency,
