@@ -4,7 +4,7 @@ Tags: woocommerce, fraud prevention, order blocking, meta pixel, tracking
 Requires at least: 6.5
 Tested up to: 6.8
 Requires PHP: 8.0
-Stable tag: 0.3.0
+Stable tag: 0.3.1
 License: GPLv2 or later
 License URI: https://www.gnu.org/licenses/gpl-2.0.html
 
@@ -77,6 +77,13 @@ Clarity (www.clarity.ms) accounts under those providers' terms and
 privacy policies. Purchase events are sent by EcoMate, not by this plugin.
 
 == Changelog ==
+
+= 0.3.1 =
+* Dual-number order tracking contract: EcoMate order number saved on
+  the Woo order as `_ecomate_order_number` (single writer
+  EcoMate_Companion_Order_Link, `ecomate_companion_order_linked`
+  action, admin order screen display) so guest tracking accepts the
+  WooCommerce or the EcoMate number with the billing mobile.
 
 = 0.3.0 =
 * External-site tracking model: pre-purchase browser + server events go
