@@ -588,11 +588,17 @@ export async function metaSendMessage(
   token: string,
   recipientId: string,
   message: Record<string, unknown>,
+  replyToMid?: string | null,
 ): Promise<string> {
   const body = await metaPost(apps, accountId, token, 'messages', {
     recipient: { id: recipientId },
     messaging_type: 'RESPONSE',
     message,
+    // reply_to is a TOP-LEVEL sibling of message (like recipient /
+    // messaging_type), not a key inside message — inside message
+    // Meta rejects it live: (#100) Invalid keys "reply_to" were
+    // found in param "message" (2026-12-15, Messenger + Instagram).
+    ...(replyToMid ? { reply_to: { mid: replyToMid } } : {}),
   });
   return String(body['message_id'] ?? '');
 }

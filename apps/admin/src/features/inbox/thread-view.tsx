@@ -90,6 +90,29 @@ function filterSavedReplies(replies: SavedReply[], query: string, includeBody = 
     .map((entry) => entry.reply)
 }
 
+
+/**
+ * Pending-send persistence: a reply still 'sending' when staff
+ * navigate away (or the tab closes) must not vanish. The payload is
+ * kept in localStorage and re-sent on next open with the SAME
+ * clientMessageId — the server dedupes, so no double-send.
+ */
+const pendingSendKey = (conversationId: string) => `inbox-pending-send:${conversationId}`
+type PendingSend = { body: string; kind: 'reply' | 'note'; clientMessageId: string; replyToMessageId?: string }
+function loadPendingSends(conversationId: string): PendingSend[] {
+  try {
+    const raw = window.localStorage.getItem(pendingSendKey(conversationId))
+    const parsed = raw ? JSON.parse(raw) : []
+    return Array.isArray(parsed) ? parsed.filter((x) => x && x.clientMessageId) : []
+  } catch { return [] }
+}
+function storePendingSends(conversationId: string, sends: PendingSend[]) {
+  try {
+    if (sends.length) window.localStorage.setItem(pendingSendKey(conversationId), JSON.stringify(sends))
+    else window.localStorage.removeItem(pendingSendKey(conversationId))
+  } catch { /* storage unavailable */ }
+}
+
 const readThroughKey = (conversationId: string) =>
   `inbox-read-through:${conversationId}`
 
@@ -567,6 +590,12 @@ export function ThreadView({
         catalogProductIds: input.catalogProductIds,
       }),
     onMutate: (input) => {
+      if (!input.attachment && !input.catalogProductIds?.length) {
+        storePendingSends(conversation.id, [
+          ...loadPendingSends(conversation.id).filter((s) => s.clientMessageId !== input.clientMessageId),
+          { body: input.body, kind: input.kind, clientMessageId: input.clientMessageId, replyToMessageId: input.replyToMessageId },
+        ])
+      }
       setOptimistic((current) => [
         ...current,
         {
@@ -595,6 +624,7 @@ export function ThreadView({
       void postInboxTyping(conversation.id, false)
     },
     onSuccess: (message, input) => {
+      storePendingSends(conversation.id, loadPendingSends(conversation.id).filter((s) => s.clientMessageId !== input.clientMessageId))
       setOptimistic((current) =>
         current.filter((m) => m.clientMessageId !== input.clientMessageId),
       )
@@ -604,6 +634,7 @@ export function ThreadView({
       invalidate()
     },
     onError: (_error, input) => {
+      storePendingSends(conversation.id, loadPendingSends(conversation.id).filter((s) => s.clientMessageId !== input.clientMessageId))
       setOptimistic((current) =>
         current.map((m) =>
           m.clientMessageId === input.clientMessageId
@@ -614,6 +645,16 @@ export function ThreadView({
       toast.error(serverChatErrorMessage(_error, input.kind === 'note' ? 'Could not save the note.' : 'Could not send the reply.'))
     },
   })
+
+  const resumedPendingRef = useRef(false)
+  useEffect(() => {
+    if (resumedPendingRef.current) return
+    resumedPendingRef.current = true
+    for (const pending of loadPendingSends(conversation.id)) {
+      sendMutation.mutate(pending)
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [conversation.id])
 
   const newClientMessageId = () =>
     typeof crypto !== 'undefined' && 'randomUUID' in crypto
@@ -1409,6 +1450,7 @@ export function ThreadView({
                               <MessageBody
                                 message={message}
                                 onReply={note || deleted ? undefined : setReplyTarget}
+                                onLongPress={canReact ? (m) => setReactionPickerId(m.id) : undefined}
                                 conversationId={conversation.id}
                                 customer={conversation.customer}
                                 onCollected={invalidate}

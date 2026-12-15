@@ -608,6 +608,7 @@ export function CatalogCard({
 export function MessageBody({
   message,
   onReply,
+  onLongPress,
   onCatalogOrder,
   orderingMessageId,
   orderedMessageIds,
@@ -620,6 +621,8 @@ export function MessageBody({
 }: {
   message: InboxMessage
   onReply?: (message: InboxMessage) => void
+  /** Mobile long-press: open the reaction picker (Messenger/IG app gesture). Swipe = mention reply. */
+  onLongPress?: (message: InboxMessage) => void
   onCatalogOrder?: (input: {
     messageId: string
     productId: string
@@ -658,7 +661,7 @@ export function MessageBody({
         const t = e.touches[0]
         touchStart.current = { x: t.clientX, y: t.clientY }
         clearLongPress()
-        longPress.current = setTimeout(() => onReply?.(message), 500)
+        longPress.current = setTimeout(() => (onLongPress ?? onReply)?.(message), 450)
       }}
       onTouchMove={(e) => {
         if (!canReply || !touchStart.current) return
@@ -714,8 +717,11 @@ export function MessageBody({
           aria-label='Reply to this message'
           title='Reply'
           className={cn(
-            'absolute -top-2 right-0 rounded-full border bg-background p-1.5 text-muted-foreground shadow-sm hover:text-foreground',
-            'opacity-80 focus-visible:opacity-100 md:opacity-0 md:group-hover:opacity-100 md:focus-visible:opacity-100',
+            // Desktop hover only — mobile stays clean like Messenger:
+            // swipe = mention reply, long-press = react. No big icon
+            // sitting on every bubble (Boss 2026-12-15).
+            'absolute -top-2 right-0 hidden rounded-full border bg-background p-1 text-muted-foreground shadow-sm hover:text-foreground md:block',
+            'md:opacity-0 md:group-hover:opacity-100 md:focus-visible:opacity-100',
           )}
           onClick={(e) => {
             e.stopPropagation()

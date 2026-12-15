@@ -1090,7 +1090,7 @@ export async function sendInboxMessageRealtime(input: {
   if (socket?.connected) {
     try {
       const ack = asRecord(
-        await socket.timeout(10000).emitWithAck('message:send', {
+        await socket.timeout(3000).emitWithAck('message:send', {
           conversationId: input.conversationId,
           body: input.body,
           kind: input.kind,

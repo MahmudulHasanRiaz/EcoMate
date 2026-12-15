@@ -293,7 +293,9 @@ describe('attemptSend parity', () => {
     });
     await inTenant(() => svc.attemptSend('msg-1'));
     const bodies = fetchCalls.map((c) => c.body.message);
-    expect(bodies[0]).toMatchObject({ attachment: { type: 'audio' }, reply_to: { mid: 'in.1' } });
+    expect(bodies[0]).toMatchObject({ attachment: { type: 'audio' } });
+    expect(fetchCalls[0].body.reply_to).toEqual({ mid: 'in.1' });
+    expect(bodies[0].reply_to).toBeUndefined();
     expect(bodies[1].attachment.payload.template_type).toBe('generic');
     expect(bodies[1].attachment.payload.elements[0].title).toBe('Panjabi');
     expect(bodies[2]).toMatchObject({
@@ -313,12 +315,12 @@ describe('attemptSend parity', () => {
     });
     await inTenant(() => svc.attemptSend('msg-1'));
     expect(fetchCalls).toHaveLength(1);
-    expect(fetchCalls[0].body.message).toMatchObject({
-      text: 'quoted reply', reply_to: { mid: 'in.1' },
-    });
+    expect(fetchCalls[0].body.message).toMatchObject({ text: 'quoted reply' });
+    expect(fetchCalls[0].body.message.reply_to).toBeUndefined();
+    expect(fetchCalls[0].body.reply_to).toEqual({ mid: 'in.1' });
   });
 
-  it('Messenger quote reply_to invalid falls back plain with quote context', async () => {
+  it('Messenger quote reply_to invalid falls back clean plain, no quoted copy', async () => {
     const conv = { id: 'conv-1', channel: 'MESSENGER', connectionId: 'conn-1', externalThreadId: 'psid-1' };
     const { svc } = makeService({
       channel: 'MESSENGER',
@@ -337,13 +339,13 @@ describe('attemptSend parity', () => {
     }) as any;
     await inTenant(() => svc.attemptSend('msg-1'));
     expect(fetchCalls).toHaveLength(2);
-    expect(fetchCalls[0].body.message).toMatchObject({ reply_to: { mid: 'in.1' } });
-    expect(fetchCalls[1].body.message.reply_to).toBeUndefined();
-    expect(fetchCalls[1].body.message.text).toContain('orig message');
-    expect(fetchCalls[1].body.message.text).toContain('quoted reply');
+    expect(fetchCalls[0].body.reply_to).toEqual({ mid: 'in.1' });
+    expect(fetchCalls[0].body.message.reply_to).toBeUndefined();
+    expect(fetchCalls[1].body.reply_to).toBeUndefined();
+    expect(fetchCalls[1].body.message.text).toBe('quoted reply');
   });
 
-  it('Instagram quote reply_to invalid falls back plain with quote context', async () => {
+  it('Instagram quote reply_to invalid falls back clean plain, no quoted copy', async () => {
     const conv = { id: 'conv-1', channel: 'INSTAGRAM', connectionId: 'conn-1', externalThreadId: 'ig-user' };
     const { svc } = makeService({
       channel: 'INSTAGRAM',
@@ -362,10 +364,10 @@ describe('attemptSend parity', () => {
     }) as any;
     await inTenant(() => svc.attemptSend('msg-1'));
     expect(fetchCalls).toHaveLength(2);
-    expect(fetchCalls[0].body.message).toMatchObject({ reply_to: { mid: 'in.1' } });
-    expect(fetchCalls[1].body.message.reply_to).toBeUndefined();
-    expect(fetchCalls[1].body.message.text).toContain('orig message');
-    expect(fetchCalls[1].body.message.text).toContain('quoted reply');
+    expect(fetchCalls[0].body.reply_to).toEqual({ mid: 'in.1' });
+    expect(fetchCalls[0].body.message.reply_to).toBeUndefined();
+    expect(fetchCalls[1].body.reply_to).toBeUndefined();
+    expect(fetchCalls[1].body.message.text).toBe('quoted reply');
   });
 
   it('TikTok attachment falls back to link text, catalog to text cards, quote referenced', async () => {

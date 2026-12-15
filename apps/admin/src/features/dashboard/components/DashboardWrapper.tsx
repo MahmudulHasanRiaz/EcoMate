@@ -97,7 +97,7 @@ export function DashboardWrapper({ route }: DashboardWrapperProps) {
                   <Info className="size-3" />
                 </span>
               </div>
-              <div className="ms-auto flex min-w-0 flex-1 flex-wrap items-center justify-end gap-2 sm:flex-none">
+              <div className="flex w-full min-w-0 flex-col gap-2 sm:ms-auto sm:w-auto sm:flex-row sm:items-center sm:justify-end">
                 <ViewSwitch view={view} onChange={setView} />
                 <DateFilter />
               </div>

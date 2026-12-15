@@ -1464,14 +1464,12 @@ window.fbAsyncInit=function(){
     const quick = this.quickReplies(metadata);
     const template = asRecord(metadata.template ?? metadata.whatsappTemplate);
     let quoteExternalId: string | null = null;
-    let quoteSnippet = '';
     if (message.replyToMessageId) {
       const quoted = await this.prisma.inboxMessage.findFirst({
         where: { tenantId, id: message.replyToMessageId },
         select: { externalMessageId: true, body: true },
       });
       quoteExternalId = quoted?.externalMessageId ?? null;
-      quoteSnippet = String(quoted?.body ?? '').trim().replace(/\s+/g, ' ').slice(0, 120);
     }
     // Messenger/Instagram quote send with invalid-reply_to
     // fallback (see above); other errors are never masked.
@@ -1487,24 +1485,13 @@ window.fbAsyncInit=function(){
         return metaSendMessage(apps, accountId(conn), token, conv.externalThreadId, msg);
       }
       try {
-        return await metaSendMessage(apps, accountId(conn), token, conv.externalThreadId, {
-          ...msg,
-          reply_to: { mid: quoteExternalId },
-        });
+        return await metaSendMessage(apps, accountId(conn), token, conv.externalThreadId, msg, quoteExternalId);
       } catch (error) {
         const text = error instanceof Error ? error.message : String(error);
         if ((channel !== 'MESSENGER' && channel !== 'INSTAGRAM') || !/reply_to|invalid|unsupported|unknown field/i.test(text)) throw error;
-        const context = quoteSnippet ? `\u21a9 \u201c${quoteSnippet}\u201d` : '';
-        if (typeof msg.text === 'string') {
-          const plain = context ? `${context}\n${msg.text}` : msg.text;
-          return metaSendMessage(apps, accountId(conn), token, conv.externalThreadId, {
-            ...msg,
-            text: plain.slice(0, 2000),
-          });
-        }
-        if (context) {
-          await metaSendMessage(apps, accountId(conn), token, conv.externalThreadId, { text: context });
-        }
+        // Clean plain retry — never prepend a copy of the quoted
+        // message (Boss 2026-12-15: the copy reads worse than no
+        // quote; the quote stays visible in EcoMate's own thread).
         return metaSendMessage(apps, accountId(conn), token, conv.externalThreadId, msg);
       }
     };
