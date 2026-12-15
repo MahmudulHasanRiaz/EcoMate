@@ -204,7 +204,7 @@ describe('WebsiteChatWidget', () => {
     ).toBe(true);
   });
 
-  it('sits bottom-right and reserves its corner from the contact widget', async () => {
+  it('announces live-chat availability to the support menu instead of stacking', async () => {
     const fetchMock = vi.fn(async () => jsonResponse({ enabled: true }));
     vi.stubGlobal('fetch', fetchMock);
     await renderWidget();
@@ -213,13 +213,9 @@ describe('WebsiteChatWidget', () => {
     expect(wrapper.className).toContain('items-end');
     expect(wrapper.className).toContain('safe-area-inset-right');
     expect(wrapper.className).not.toContain('left-');
-    expect(
-      document.documentElement.style.getPropertyValue('--ecomate-live-chat-offset'),
-    ).toBe('3.75rem');
+    expect(document.documentElement.dataset.ecomateLiveChat).toBe('1');
     act(() => root.unmount());
-    expect(
-      document.documentElement.style.getPropertyValue('--ecomate-live-chat-offset'),
-    ).toBe('');
+    expect(document.documentElement.dataset.ecomateLiveChat).toBeUndefined();
   });
 });
 

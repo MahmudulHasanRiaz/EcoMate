@@ -201,6 +201,35 @@ async function tryGraphGet(
   }
 }
 
+/** Real customer name for a Messenger PSID / Instagram IGSID, so a
+ * first-time sender is never shown as "Unknown customer". Best-effort:
+ * any provider error returns null and ingestion continues unnamed
+ * (retried on their next message). */
+export async function metaFetchCustomerName(
+  apps: InboxChannelApps,
+  channel: 'MESSENGER' | 'INSTAGRAM',
+  senderId: string,
+  token: string,
+): Promise<string | null> {
+  const fields =
+    channel === 'MESSENGER' ? 'first_name,last_name,name' : 'name,username';
+  const { body } = await tryGraphGet(
+    apps,
+    `/${encodeURIComponent(senderId)}?fields=${fields}`,
+    token,
+  );
+  if (!body) return null;
+  const full = [body['first_name'], body['last_name']]
+    .map((v) => (typeof v === 'string' ? v.trim() : ''))
+    .filter(Boolean)
+    .join(' ');
+  const name =
+    full ||
+    (typeof body['name'] === 'string' ? body['name'].trim() : '') ||
+    (typeof body['username'] === 'string' ? body['username'].trim() : '');
+  return name ? name.slice(0, 120) : null;
+}
+
 function dataRows(body: Record<string, unknown> | null): Record<string, unknown>[] {
   return Array.isArray(body?.['data'])
     ? (body['data'] as Record<string, unknown>[])

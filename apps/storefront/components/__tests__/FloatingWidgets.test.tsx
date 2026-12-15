@@ -112,9 +112,11 @@ describe('FloatingWidgets contact branding', () => {
     expect(byLabel('Messenger')).toBeNull();
   });
 
-  it('stacks above the live-chat corner via the offset variable', () => {
+  it('single support button: live chat is an option inside it, no offset stacking', () => {
+    document.documentElement.dataset.ecomateLiveChat = '1';
     const html = renderWidget().innerHTML;
-    expect(html).toContain('var(--ecomate-live-chat-offset,0px)');
+    expect(html).not.toContain('--ecomate-live-chat-offset');
     expect(html).toContain('safe-area-inset-right');
+    delete document.documentElement.dataset.ecomateLiveChat;
   });
 });

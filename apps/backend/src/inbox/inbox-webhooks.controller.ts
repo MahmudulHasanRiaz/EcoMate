@@ -607,8 +607,13 @@ export class InboxWebhooksController {
         const referenced = rec(
           data['referenced_message_info'] ?? data['referenced_message'],
         );
+        const sender = rec(data['sender'] ?? data['from_user'] ?? data['user']);
+        const tiktokName =
+          str(data['sender_name'] ?? data['nickname'] ?? data['username']) ||
+          str(sender['nickname'] ?? sender['display_name'] ?? sender['username'] ?? sender['name']);
         await this.channels.ingestInbound({
           ...base,
+          customerName: tiktokName || null,
           externalMessageId: str(data['message_id']),
           body: body || '[message]',
           providerEventId: `TIKTOK:${str(data['message_id'])}`,

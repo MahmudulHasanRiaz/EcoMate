@@ -15,6 +15,11 @@ describe('admin Bangla layer', () => {
     expect(translateText('Search products')).toBe('খুঁজুন প্রোডাক্ট')
   })
 
+  it('loading phrases are fully Bangla, never mixed', () => {
+    expect(translateText('Loading conversations…')).toBe('কনভারসেশন লোড হচ্ছে…')
+    expect(translateText('No conversations yet')).toBe('এখনো কোনো কনভারসেশন নেই')
+  })
+
   it('never touches user data', () => {
     expect(translateText('sales@ecomate.bd')).toBe('sales@ecomate.bd')
     expect(translateText('https://example.com/orders')).toBe(

@@ -218,3 +218,21 @@ describe('whatsappListNumbers field fallback', () => {
     expect(calls.every((c) => c.includes('/v24.0/'))).toBe(true);
   });
 });
+
+describe('metaFetchCustomerName', () => {
+  it('Messenger PSID resolves first+last name; IG falls back to username; error is null', async () => {
+    const { metaFetchCustomerName } = await import('../providers');
+    global.fetch = jest.fn(async (url: string) => {
+      const body = String(url).includes('/psid-1')
+        ? { first_name: 'Mahmudul', last_name: 'Hasan' }
+        : String(url).includes('/igsid-1')
+          ? { username: 'panjabiclub.bd' }
+          : { error: { message: 'nope' } };
+      const isError = 'error' in body;
+      return { ok: !isError, status: isError ? 400 : 200, json: async () => body } as never;
+    }) as never;
+    await expect(metaFetchCustomerName(apps, 'MESSENGER', 'psid-1', 't')).resolves.toBe('Mahmudul Hasan');
+    await expect(metaFetchCustomerName(apps, 'INSTAGRAM', 'igsid-1', 't')).resolves.toBe('panjabiclub.bd');
+    await expect(metaFetchCustomerName(apps, 'MESSENGER', 'bad', 't')).resolves.toBeNull();
+  });
+});
