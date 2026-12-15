@@ -1,4 +1,4 @@
-import { useState, type ReactNode } from 'react'
+import { useRef, useState, type ReactNode } from 'react'
 import { Link } from '@tanstack/react-router'
 import {
   Check,
@@ -637,6 +637,11 @@ export function MessageBody({
   onRemoveMedia?: (message: InboxMessage) => void
 }) {
   const isCatalog = Boolean(message.catalog?.products.length)
+  const touchStart = useRef<{ x: number; y: number } | null>(null)
+  const longPress = useRef<ReturnType<typeof setTimeout> | null>(null)
+  const [swipeX, setSwipeX] = useState(0)
+  const canReply = Boolean(onReply && message.kind !== 'note' && !message.deletedAt)
+  const clearLongPress = () => { if (longPress.current) clearTimeout(longPress.current); longPress.current = null }
   if (message.deletedAt) {
     return (
       <span className='block text-muted-foreground italic'>
@@ -645,7 +650,32 @@ export function MessageBody({
     )
   }
   return (
-    <span className='group relative block'>
+    <span
+      className='group relative block touch-pan-y'
+      style={swipeX ? { transform: `translateX(${swipeX}px)` } : undefined}
+      onTouchStart={(e) => {
+        if (!canReply) return
+        const t = e.touches[0]
+        touchStart.current = { x: t.clientX, y: t.clientY }
+        clearLongPress()
+        longPress.current = setTimeout(() => onReply?.(message), 500)
+      }}
+      onTouchMove={(e) => {
+        if (!canReply || !touchStart.current) return
+        const t = e.touches[0]
+        const dx = t.clientX - touchStart.current.x
+        const dy = Math.abs(t.clientY - touchStart.current.y)
+        if (Math.abs(dx) > 8 || dy > 8) clearLongPress()
+        if (dx > 0 && dy < 40) setSwipeX(Math.min(dx, 72))
+      }}
+      onTouchEnd={() => {
+        clearLongPress()
+        if (canReply && swipeX >= 56) onReply?.(message)
+        setSwipeX(0)
+        touchStart.current = null
+      }}
+      onTouchCancel={() => { clearLongPress(); setSwipeX(0); touchStart.current = null }}
+    >
       <QuoteView message={message} onJumpToMessage={onJumpToMessage} />
       {message.attachment && <AttachmentView message={message} onRemoveMedia={onRemoveMedia} />}
       {isCatalog && (
@@ -684,8 +714,8 @@ export function MessageBody({
           aria-label='Reply to this message'
           title='Reply'
           className={cn(
-            'absolute -top-2 right-0 hidden rounded-full border bg-background p-1 text-muted-foreground shadow-sm hover:text-foreground',
-            'group-hover:block',
+            'absolute -top-2 right-0 rounded-full border bg-background p-1.5 text-muted-foreground shadow-sm hover:text-foreground',
+            'opacity-80 focus-visible:opacity-100 md:opacity-0 md:group-hover:opacity-100 md:focus-visible:opacity-100',
           )}
           onClick={(e) => {
             e.stopPropagation()
