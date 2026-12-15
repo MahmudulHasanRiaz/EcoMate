@@ -36,17 +36,20 @@ export function relativeTime(iso?: string): string {
   })
 }
 
-import { Camera, Globe, MessageCircle, Music2, Phone } from 'lucide-react'
+import { Globe, MessageCircle } from 'lucide-react'
+import { InstagramIcon, MessengerIcon, TikTokIcon, WhatsAppIcon } from './channel-icons'
 
 export function channelLabel(channel: string): string {
   return CHANNEL_LABELS[channel as InboxChannel] ?? channel
 }
 
-const CHANNEL_ICONS: Record<string, typeof Globe> = {
-  MESSENGER: MessagesSquare,
-  INSTAGRAM: Camera, // lucide-react 1.x dropped brand icons; Camera reads as Instagram
-  WHATSAPP: Phone,
-  TIKTOK: Music2,
+// Real platform brand marks — Messenger/Instagram/WhatsApp/TikTok
+// each show their own icon, never a generic lookalike (Boss 2026-12-15).
+const CHANNEL_ICONS: Record<string, React.ComponentType<{ className?: string }>> = {
+  MESSENGER: MessengerIcon,
+  INSTAGRAM: InstagramIcon,
+  WHATSAPP: WhatsAppIcon,
+  TIKTOK: TikTokIcon,
   WEBSITE: Globe,
 }
 
