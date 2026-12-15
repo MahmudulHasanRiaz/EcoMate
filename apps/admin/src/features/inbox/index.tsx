@@ -1,4 +1,11 @@
-import { useDeferredValue, useEffect, useMemo, useState } from 'react'
+import {
+  useDeferredValue,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+  type PointerEvent as ReactPointerEvent,
+} from 'react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { Link } from '@tanstack/react-router'
 import { Eye, Keyboard, MessagesSquare, Search, SlidersHorizontal, X } from 'lucide-react'
@@ -89,7 +96,82 @@ function ConversationList({
   const [orderState, setOrderState] = useState('')
   const [unreadOnly, setUnreadOnly] = useState(false)
   const [checked, setChecked] = useState<Set<string>>(new Set())
+  // Mobile selection mode: no checkbox column until a long-press enters
+  // it (desktop keeps the hover checkbox). Clear / bulk-bar close exits.
+  const [selectionMode, setSelectionMode] = useState(false)
+  const longPressTimer = useRef<ReturnType<typeof setTimeout> | null>(null)
+  const longPressStart = useRef<{
+    pointerId: number
+    x: number
+    y: number
+  } | null>(null)
+  const suppressClick = useRef<{ id: string; at: number } | null>(null)
   const deferredSearch = useDeferredValue(search.trim())
+
+  const exitSelection = () => {
+    setChecked(new Set())
+    setSelectionMode(false)
+  }
+  const toggleChecked = (id: string) =>
+    setChecked((current) => {
+      const next = new Set(current)
+      if (next.has(id)) next.delete(id)
+      else next.add(id)
+      return next
+    })
+  const cancelLongPress = () => {
+    if (longPressTimer.current) clearTimeout(longPressTimer.current)
+    longPressTimer.current = null
+    longPressStart.current = null
+  }
+  useEffect(() => () => cancelLongPress(), [])
+  const onRowPointerDown =
+    (id: string) => (event: ReactPointerEvent) => {
+      if (selectionMode || event.pointerType === 'mouse') return
+      cancelLongPress()
+      longPressStart.current = {
+        pointerId: event.pointerId,
+        x: event.clientX,
+        y: event.clientY,
+      }
+      longPressTimer.current = setTimeout(() => {
+        longPressTimer.current = null
+        longPressStart.current = null
+        // The release after a long-press still fires click — swallow it
+        // so entering selection mode never opens the conversation.
+        suppressClick.current = { id, at: Date.now() }
+        setChecked(new Set([id]))
+        setSelectionMode(true)
+      }, 500)
+    }
+  const onRowPointerMove = (event: ReactPointerEvent) => {
+    const start = longPressStart.current
+    if (!start || event.pointerId !== start.pointerId) return
+    // Scrolling (or any real movement) cancels: long-press is a still hold.
+    if (
+      Math.abs(event.clientX - start.x) > 10 ||
+      Math.abs(event.clientY - start.y) > 10
+    ) {
+      cancelLongPress()
+    }
+  }
+  const onRowPointerEnd = (event: ReactPointerEvent) => {
+    if (longPressStart.current?.pointerId === event.pointerId) {
+      cancelLongPress()
+    }
+  }
+  const onRowClick = (id: string) => () => {
+    const suppress = suppressClick.current
+    if (suppress?.id === id && Date.now() - suppress.at < 1000) {
+      suppressClick.current = null
+      return
+    }
+    if (selectionMode) {
+      toggleChecked(id)
+      return
+    }
+    onSelect(id)
+  }
 
   const entityId = account.startsWith('entity:') ? account.slice(7) : ''
   const connectionId = account.startsWith('connection:')
@@ -235,7 +317,7 @@ function ConversationList({
       inboxApi.bulkConversations(input),
     onSuccess: (result) => {
       toast.success(`${result.updated} conversation${result.updated === 1 ? '' : 's'} updated.`)
-      setChecked(new Set())
+      exitSelection()
       queryClient.invalidateQueries({ queryKey: ['inbox-conversations'] })
       queryClient.invalidateQueries({ queryKey: ['inbox-overview'] })
       queryClient.invalidateQueries({ queryKey: ['inbox-conversation'] })
@@ -502,31 +584,40 @@ function ConversationList({
         )}
       </div>
 
-      {checked.size > 0 && (
+      {(checked.size > 0 || selectionMode) && (
         <div className='flex shrink-0 flex-wrap items-center gap-1.5 border-b bg-muted/50 px-3 py-2'>
           <span className='text-xs font-medium'>{checked.size} selected</span>
-          <Button size='sm' variant='outline' className='h-7 px-2 text-xs' disabled={bulkMutation.isPending || !currentUserId}
+          <Button size='sm' variant='outline' className='h-7 px-2 text-xs' disabled={bulkMutation.isPending || checked.size === 0 || !currentUserId}
             onClick={() => currentUserId && bulk({ action: 'assign', assignedToUserId: currentUserId })}>
             Assign to me
           </Button>
-          <Button size='sm' variant='outline' className='h-7 px-2 text-xs' disabled={bulkMutation.isPending}
+          <Button size='sm' variant='outline' className='h-7 px-2 text-xs' disabled={bulkMutation.isPending || checked.size === 0}
             onClick={() => bulk({ action: 'assign', assignedToUserId: null })}>
             Unassign
           </Button>
-          <Button size='sm' variant='outline' className='h-7 px-2 text-xs' disabled={bulkMutation.isPending}
+          <Button size='sm' variant='outline' className='h-7 px-2 text-xs' disabled={bulkMutation.isPending || checked.size === 0}
             onClick={() => bulk({ action: 'markRead' })}>
             Mark read
           </Button>
-          <Button size='sm' variant='outline' className='h-7 px-2 text-xs' disabled={bulkMutation.isPending}
+          <Button size='sm' variant='outline' className='h-7 px-2 text-xs' disabled={bulkMutation.isPending || checked.size === 0}
             onClick={() => bulk({ action: 'status', status: 'PENDING' })}>
             Pending
           </Button>
-          <Button size='sm' variant='outline' className='h-7 px-2 text-xs' disabled={bulkMutation.isPending}
+          <Button size='sm' variant='outline' className='h-7 px-2 text-xs' disabled={bulkMutation.isPending || checked.size === 0}
             onClick={() => bulk({ action: 'status', status: 'RESOLVED' })}>
             Resolve
           </Button>
-          <Button size='sm' variant='ghost' className='h-7 px-2 text-xs' onClick={() => setChecked(new Set())}>
+          <Button size='sm' variant='ghost' className='h-7 px-2 text-xs' onClick={exitSelection}>
             Clear
+          </Button>
+          <Button
+            size='sm'
+            variant='ghost'
+            className='ml-auto h-7 w-7 px-0'
+            aria-label='Exit selection mode'
+            onClick={exitSelection}
+          >
+            <X className='size-3.5' aria-hidden />
           </Button>
         </div>
       )}
@@ -573,28 +664,49 @@ function ConversationList({
                 <li
                   key={conversation.id}
                   className={cn(
-                    'group flex items-start gap-2 border-b px-3 py-2.5 hover:bg-muted/50',
+                    'group flex touch-pan-y items-start gap-2 border-b px-3 py-2.5 select-none [-webkit-touch-callout:none] hover:bg-muted/50',
                     selectedId === conversation.id && 'bg-primary-soft/60',
+                    selectionMode &&
+                      checked.has(conversation.id) &&
+                      'bg-primary-soft/40',
                   )}
+                  onPointerDown={onRowPointerDown(conversation.id)}
+                  onPointerMove={onRowPointerMove}
+                  onPointerUp={onRowPointerEnd}
+                  onPointerCancel={onRowPointerEnd}
+                  onContextMenu={(e) => {
+                    // Touch long-press is selection mode, not a context menu.
+                    if (
+                      (e.nativeEvent as PointerEvent).pointerType === 'touch'
+                    ) {
+                      e.preventDefault()
+                    }
+                  }}
                 >
                   <input
                     type='checkbox'
-                    className={cn('mt-1.5 shrink-0 transition-opacity', checked.size === 0 && 'opacity-0 group-hover:opacity-100 focus-visible:opacity-100')}
+                    className={cn(
+                      'mt-1.5 shrink-0 transition-opacity',
+                      // Mobile: no checkbox column at all until selection
+                      // mode. Desktop: hover/focus reveal as before.
+                      selectionMode ? 'block' : 'hidden md:block',
+                      checked.size === 0 &&
+                        !selectionMode &&
+                        'opacity-0 group-hover:opacity-100 focus-visible:opacity-100',
+                    )}
                     checked={checked.has(conversation.id)}
                     aria-label={`Select conversation with ${conversation.customerName}`}
-                    onChange={(e) =>
-                      setChecked((current) => {
-                        const next = new Set(current)
-                        if (e.target.checked) next.add(conversation.id)
-                        else next.delete(conversation.id)
-                        return next
-                      })
-                    }
+                    onChange={() => toggleChecked(conversation.id)}
                   />
                   <button
                     type='button'
-                    onClick={() => onSelect(conversation.id)}
+                    onClick={onRowClick(conversation.id)}
                     aria-current={selectedId === conversation.id || undefined}
+                    aria-pressed={
+                      selectionMode
+                        ? checked.has(conversation.id)
+                        : undefined
+                    }
                     className='flex min-w-0 flex-1 flex-col gap-0.5 text-left'
                   >
                     <span className='flex items-center gap-2'>

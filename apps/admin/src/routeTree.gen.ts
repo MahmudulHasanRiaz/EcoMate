@@ -38,8 +38,10 @@ import { Route as AuthenticatedInboxChannelsRouteImport } from './routes/_authen
 import { Route as AuthenticatedInboxPerformanceRouteImport } from './routes/_authenticated/inbox/performance'
 import { Route as AuthenticatedInboxSavedRepliesRouteImport } from './routes/_authenticated/inbox/saved-replies'
 import { Route as AuthenticatedMonIndexRouteImport } from './routes/_authenticated/mon/index'
+import { Route as AuthenticatedMonAnalyticsRouteRouteImport } from './routes/_authenticated/mon/analytics/route'
 import { Route as AuthenticatedMonBlockingSettingsRouteImport } from './routes/_authenticated/mon/blocking-settings'
 import { Route as AuthenticatedMonOverviewRouteImport } from './routes/_authenticated/mon/overview'
+import { Route as AuthenticatedMonPagesRouteRouteImport } from './routes/_authenticated/mon/pages/route'
 import { Route as AuthenticatedMonSettingsRouteRouteImport } from './routes/_authenticated/mon/settings/route'
 import { Route as AuthenticatedMonSubscriptionRouteImport } from './routes/_authenticated/mon/subscription'
 import { Route as AuthenticatedOpIndexRouteImport } from './routes/_authenticated/op/index'
@@ -336,31 +338,41 @@ const AuthenticatedInboxIndexRoute = AuthenticatedInboxIndexRouteImport.update({
   path: '/inbox/',
   getParentRoute: () => AuthenticatedRouteRoute,
 } as any)
-const AuthenticatedInboxAutoRepliesRoute = AuthenticatedInboxAutoRepliesRouteImport.update({
-  id: '/inbox/auto-replies',
-  path: '/inbox/auto-replies',
-  getParentRoute: () => AuthenticatedRouteRoute,
-} as any)
-const AuthenticatedInboxChannelsRoute = AuthenticatedInboxChannelsRouteImport.update({
-  id: '/inbox/channels',
-  path: '/inbox/channels',
-  getParentRoute: () => AuthenticatedRouteRoute,
-} as any)
-const AuthenticatedInboxPerformanceRoute = AuthenticatedInboxPerformanceRouteImport.update({
-  id: '/inbox/performance',
-  path: '/inbox/performance',
-  getParentRoute: () => AuthenticatedRouteRoute,
-} as any)
-const AuthenticatedInboxSavedRepliesRoute = AuthenticatedInboxSavedRepliesRouteImport.update({
-  id: '/inbox/saved-replies',
-  path: '/inbox/saved-replies',
-  getParentRoute: () => AuthenticatedRouteRoute,
-} as any)
+const AuthenticatedInboxAutoRepliesRoute =
+  AuthenticatedInboxAutoRepliesRouteImport.update({
+    id: '/inbox/auto-replies',
+    path: '/inbox/auto-replies',
+    getParentRoute: () => AuthenticatedRouteRoute,
+  } as any)
+const AuthenticatedInboxChannelsRoute =
+  AuthenticatedInboxChannelsRouteImport.update({
+    id: '/inbox/channels',
+    path: '/inbox/channels',
+    getParentRoute: () => AuthenticatedRouteRoute,
+  } as any)
+const AuthenticatedInboxPerformanceRoute =
+  AuthenticatedInboxPerformanceRouteImport.update({
+    id: '/inbox/performance',
+    path: '/inbox/performance',
+    getParentRoute: () => AuthenticatedRouteRoute,
+  } as any)
+const AuthenticatedInboxSavedRepliesRoute =
+  AuthenticatedInboxSavedRepliesRouteImport.update({
+    id: '/inbox/saved-replies',
+    path: '/inbox/saved-replies',
+    getParentRoute: () => AuthenticatedRouteRoute,
+  } as any)
 const AuthenticatedMonIndexRoute = AuthenticatedMonIndexRouteImport.update({
   id: '/mon/',
   path: '/mon/',
   getParentRoute: () => AuthenticatedRouteRoute,
 } as any)
+const AuthenticatedMonAnalyticsRouteRoute =
+  AuthenticatedMonAnalyticsRouteRouteImport.update({
+    id: '/mon/analytics',
+    path: '/mon/analytics',
+    getParentRoute: () => AuthenticatedRouteRoute,
+  } as any)
 const AuthenticatedMonBlockingSettingsRoute =
   AuthenticatedMonBlockingSettingsRouteImport.update({
     id: '/mon/blocking-settings',
@@ -371,6 +383,12 @@ const AuthenticatedMonOverviewRoute =
   AuthenticatedMonOverviewRouteImport.update({
     id: '/mon/overview',
     path: '/mon/overview',
+    getParentRoute: () => AuthenticatedRouteRoute,
+  } as any)
+const AuthenticatedMonPagesRouteRoute =
+  AuthenticatedMonPagesRouteRouteImport.update({
+    id: '/mon/pages',
+    path: '/mon/pages',
     getParentRoute: () => AuthenticatedRouteRoute,
   } as any)
 const AuthenticatedMonSettingsRouteRoute =
@@ -480,45 +498,45 @@ const AuthenticatedMonActivityLogsIndexRoute =
   } as any)
 const AuthenticatedMonAnalyticsIndexRoute =
   AuthenticatedMonAnalyticsIndexRouteImport.update({
-    id: '/mon/analytics/',
-    path: '/mon/analytics/',
-    getParentRoute: () => AuthenticatedRouteRoute,
+    id: '/',
+    path: '/',
+    getParentRoute: () => AuthenticatedMonAnalyticsRouteRoute,
   } as any)
 const AuthenticatedMonAnalyticsCustomersRoute =
   AuthenticatedMonAnalyticsCustomersRouteImport.update({
-    id: '/mon/analytics/customers',
-    path: '/mon/analytics/customers',
-    getParentRoute: () => AuthenticatedRouteRoute,
+    id: '/customers',
+    path: '/customers',
+    getParentRoute: () => AuthenticatedMonAnalyticsRouteRoute,
   } as any)
 const AuthenticatedMonAnalyticsExpensesRoute =
   AuthenticatedMonAnalyticsExpensesRouteImport.update({
-    id: '/mon/analytics/expenses',
-    path: '/mon/analytics/expenses',
-    getParentRoute: () => AuthenticatedRouteRoute,
+    id: '/expenses',
+    path: '/expenses',
+    getParentRoute: () => AuthenticatedMonAnalyticsRouteRoute,
   } as any)
 const AuthenticatedMonAnalyticsHelpRoute =
   AuthenticatedMonAnalyticsHelpRouteImport.update({
-    id: '/mon/analytics/help',
-    path: '/mon/analytics/help',
-    getParentRoute: () => AuthenticatedRouteRoute,
+    id: '/help',
+    path: '/help',
+    getParentRoute: () => AuthenticatedMonAnalyticsRouteRoute,
   } as any)
 const AuthenticatedMonAnalyticsInventoryRoute =
   AuthenticatedMonAnalyticsInventoryRouteImport.update({
-    id: '/mon/analytics/inventory',
-    path: '/mon/analytics/inventory',
-    getParentRoute: () => AuthenticatedRouteRoute,
+    id: '/inventory',
+    path: '/inventory',
+    getParentRoute: () => AuthenticatedMonAnalyticsRouteRoute,
   } as any)
 const AuthenticatedMonAnalyticsMarketingRoute =
   AuthenticatedMonAnalyticsMarketingRouteImport.update({
-    id: '/mon/analytics/marketing',
-    path: '/mon/analytics/marketing',
-    getParentRoute: () => AuthenticatedRouteRoute,
+    id: '/marketing',
+    path: '/marketing',
+    getParentRoute: () => AuthenticatedMonAnalyticsRouteRoute,
   } as any)
 const AuthenticatedMonAnalyticsSalesRoute =
   AuthenticatedMonAnalyticsSalesRouteImport.update({
-    id: '/mon/analytics/sales',
-    path: '/mon/analytics/sales',
-    getParentRoute: () => AuthenticatedRouteRoute,
+    id: '/sales',
+    path: '/sales',
+    getParentRoute: () => AuthenticatedMonAnalyticsRouteRoute,
   } as any)
 const AuthenticatedMonHelpCenterIndexRoute =
   AuthenticatedMonHelpCenterIndexRouteImport.update({
@@ -534,9 +552,9 @@ const AuthenticatedMonNotificationsIndexRoute =
   } as any)
 const AuthenticatedMonPagesIndexRoute =
   AuthenticatedMonPagesIndexRouteImport.update({
-    id: '/mon/pages/',
-    path: '/mon/pages/',
-    getParentRoute: () => AuthenticatedRouteRoute,
+    id: '/',
+    path: '/',
+    getParentRoute: () => AuthenticatedMonPagesRouteRoute,
   } as any)
 const AuthenticatedMonSecurityIndexRoute =
   AuthenticatedMonSecurityIndexRouteImport.update({
@@ -1030,15 +1048,15 @@ const AuthenticatedOpTransactionsIndexRoute =
   } as any)
 const AuthenticatedMonAnalyticsProductsIndexRoute =
   AuthenticatedMonAnalyticsProductsIndexRouteImport.update({
-    id: '/mon/analytics/products/',
-    path: '/mon/analytics/products/',
-    getParentRoute: () => AuthenticatedRouteRoute,
+    id: '/products/',
+    path: '/products/',
+    getParentRoute: () => AuthenticatedMonAnalyticsRouteRoute,
   } as any)
 const AuthenticatedMonAnalyticsProductsIdRoute =
   AuthenticatedMonAnalyticsProductsIdRouteImport.update({
-    id: '/mon/analytics/products/$id',
-    path: '/mon/analytics/products/$id',
-    getParentRoute: () => AuthenticatedRouteRoute,
+    id: '/products/$id',
+    path: '/products/$id',
+    getParentRoute: () => AuthenticatedMonAnalyticsRouteRoute,
   } as any)
 const AuthenticatedMonMarketingCatalogIndexRoute =
   AuthenticatedMonMarketingCatalogIndexRouteImport.update({
@@ -1408,6 +1426,8 @@ export interface FileRoutesByFullPath {
   '/500': typeof errors500Route
   '/503': typeof errors503Route
   '/feature-unavailable': typeof errorsFeatureUnavailableRoute
+  '/mon/analytics': typeof AuthenticatedMonAnalyticsRouteRouteWithChildren
+  '/mon/pages': typeof AuthenticatedMonPagesRouteRouteWithChildren
   '/mon/settings': typeof AuthenticatedMonSettingsRouteRouteWithChildren
   '/op/print': typeof AuthenticatedOpPrintRouteRouteWithChildren
   '/op/settings': typeof AuthenticatedOpSettingsRouteRouteWithChildren
@@ -1421,7 +1441,6 @@ export interface FileRoutesByFullPath {
   '/hr/presets': typeof AuthenticatedHrPresetsRoute
   '/hr/settings': typeof AuthenticatedHrSettingsRoute
   '/hr/shifts': typeof AuthenticatedHrShiftsRoute
-  '/inbox/': typeof AuthenticatedInboxIndexRoute
   '/inbox/auto-replies': typeof AuthenticatedInboxAutoRepliesRoute
   '/inbox/channels': typeof AuthenticatedInboxChannelsRoute
   '/inbox/performance': typeof AuthenticatedInboxPerformanceRoute
@@ -1431,6 +1450,7 @@ export interface FileRoutesByFullPath {
   '/mon/subscription': typeof AuthenticatedMonSubscriptionRoute
   '/op/my-profile': typeof AuthenticatedOpMyProfileRoute
   '/op/overview': typeof AuthenticatedOpOverviewRoute
+  '/inbox/': typeof AuthenticatedInboxIndexRoute
   '/mon/': typeof AuthenticatedMonIndexRoute
   '/op/': typeof AuthenticatedOpIndexRoute
   '/hr/careers/applications': typeof AuthenticatedHrCareersApplicationsRoute
@@ -1624,7 +1644,6 @@ export interface FileRoutesByTo {
   '/hr/presets': typeof AuthenticatedHrPresetsRoute
   '/hr/settings': typeof AuthenticatedHrSettingsRoute
   '/hr/shifts': typeof AuthenticatedHrShiftsRoute
-  '/inbox': typeof AuthenticatedInboxIndexRoute
   '/inbox/auto-replies': typeof AuthenticatedInboxAutoRepliesRoute
   '/inbox/channels': typeof AuthenticatedInboxChannelsRoute
   '/inbox/performance': typeof AuthenticatedInboxPerformanceRoute
@@ -1634,6 +1653,7 @@ export interface FileRoutesByTo {
   '/mon/subscription': typeof AuthenticatedMonSubscriptionRoute
   '/op/my-profile': typeof AuthenticatedOpMyProfileRoute
   '/op/overview': typeof AuthenticatedOpOverviewRoute
+  '/inbox': typeof AuthenticatedInboxIndexRoute
   '/mon': typeof AuthenticatedMonIndexRoute
   '/op': typeof AuthenticatedOpIndexRoute
   '/hr/careers/applications': typeof AuthenticatedHrCareersApplicationsRoute
@@ -1815,6 +1835,8 @@ export interface FileRoutesById {
   '/(errors)/503': typeof errors503Route
   '/(errors)/feature-unavailable': typeof errorsFeatureUnavailableRoute
   '/_authenticated/': typeof AuthenticatedIndexRoute
+  '/_authenticated/mon/analytics': typeof AuthenticatedMonAnalyticsRouteRouteWithChildren
+  '/_authenticated/mon/pages': typeof AuthenticatedMonPagesRouteRouteWithChildren
   '/_authenticated/mon/settings': typeof AuthenticatedMonSettingsRouteRouteWithChildren
   '/_authenticated/op/print': typeof AuthenticatedOpPrintRouteRouteWithChildren
   '/_authenticated/op/settings': typeof AuthenticatedOpSettingsRouteRouteWithChildren
@@ -1828,7 +1850,6 @@ export interface FileRoutesById {
   '/_authenticated/hr/presets': typeof AuthenticatedHrPresetsRoute
   '/_authenticated/hr/settings': typeof AuthenticatedHrSettingsRoute
   '/_authenticated/hr/shifts': typeof AuthenticatedHrShiftsRoute
-  '/_authenticated/inbox/': typeof AuthenticatedInboxIndexRoute
   '/_authenticated/inbox/auto-replies': typeof AuthenticatedInboxAutoRepliesRoute
   '/_authenticated/inbox/channels': typeof AuthenticatedInboxChannelsRoute
   '/_authenticated/inbox/performance': typeof AuthenticatedInboxPerformanceRoute
@@ -1838,6 +1859,7 @@ export interface FileRoutesById {
   '/_authenticated/mon/subscription': typeof AuthenticatedMonSubscriptionRoute
   '/_authenticated/op/my-profile': typeof AuthenticatedOpMyProfileRoute
   '/_authenticated/op/overview': typeof AuthenticatedOpOverviewRoute
+  '/_authenticated/inbox/': typeof AuthenticatedInboxIndexRoute
   '/_authenticated/mon/': typeof AuthenticatedMonIndexRoute
   '/_authenticated/op/': typeof AuthenticatedOpIndexRoute
   '/_authenticated/hr/careers/applications': typeof AuthenticatedHrCareersApplicationsRoute
@@ -2020,6 +2042,8 @@ export interface FileRouteTypes {
     | '/500'
     | '/503'
     | '/feature-unavailable'
+    | '/mon/analytics'
+    | '/mon/pages'
     | '/mon/settings'
     | '/op/print'
     | '/op/settings'
@@ -2033,7 +2057,6 @@ export interface FileRouteTypes {
     | '/hr/presets'
     | '/hr/settings'
     | '/hr/shifts'
-    | '/inbox/'
     | '/inbox/auto-replies'
     | '/inbox/channels'
     | '/inbox/performance'
@@ -2043,6 +2066,7 @@ export interface FileRouteTypes {
     | '/mon/subscription'
     | '/op/my-profile'
     | '/op/overview'
+    | '/inbox/'
     | '/mon/'
     | '/op/'
     | '/hr/careers/applications'
@@ -2236,7 +2260,6 @@ export interface FileRouteTypes {
     | '/hr/presets'
     | '/hr/settings'
     | '/hr/shifts'
-    | '/inbox'
     | '/inbox/auto-replies'
     | '/inbox/channels'
     | '/inbox/performance'
@@ -2246,6 +2269,7 @@ export interface FileRouteTypes {
     | '/mon/subscription'
     | '/op/my-profile'
     | '/op/overview'
+    | '/inbox'
     | '/mon'
     | '/op'
     | '/hr/careers/applications'
@@ -2426,6 +2450,8 @@ export interface FileRouteTypes {
     | '/(errors)/503'
     | '/(errors)/feature-unavailable'
     | '/_authenticated/'
+    | '/_authenticated/mon/analytics'
+    | '/_authenticated/mon/pages'
     | '/_authenticated/mon/settings'
     | '/_authenticated/op/print'
     | '/_authenticated/op/settings'
@@ -2439,7 +2465,6 @@ export interface FileRouteTypes {
     | '/_authenticated/hr/presets'
     | '/_authenticated/hr/settings'
     | '/_authenticated/hr/shifts'
-    | '/_authenticated/inbox/'
     | '/_authenticated/inbox/auto-replies'
     | '/_authenticated/inbox/channels'
     | '/_authenticated/inbox/performance'
@@ -2449,6 +2474,7 @@ export interface FileRouteTypes {
     | '/_authenticated/mon/subscription'
     | '/_authenticated/op/my-profile'
     | '/_authenticated/op/overview'
+    | '/_authenticated/inbox/'
     | '/_authenticated/mon/'
     | '/_authenticated/op/'
     | '/_authenticated/hr/careers/applications'
@@ -2837,6 +2863,13 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof AuthenticatedMonIndexRouteImport
       parentRoute: typeof AuthenticatedRouteRoute
     }
+    '/_authenticated/mon/analytics': {
+      id: '/_authenticated/mon/analytics'
+      path: '/mon/analytics'
+      fullPath: '/mon/analytics'
+      preLoaderRoute: typeof AuthenticatedMonAnalyticsRouteRouteImport
+      parentRoute: typeof AuthenticatedRouteRoute
+    }
     '/_authenticated/mon/blocking-settings': {
       id: '/_authenticated/mon/blocking-settings'
       path: '/mon/blocking-settings'
@@ -2849,6 +2882,13 @@ declare module '@tanstack/react-router' {
       path: '/mon/overview'
       fullPath: '/mon/overview'
       preLoaderRoute: typeof AuthenticatedMonOverviewRouteImport
+      parentRoute: typeof AuthenticatedRouteRoute
+    }
+    '/_authenticated/mon/pages': {
+      id: '/_authenticated/mon/pages'
+      path: '/mon/pages'
+      fullPath: '/mon/pages'
+      preLoaderRoute: typeof AuthenticatedMonPagesRouteRouteImport
       parentRoute: typeof AuthenticatedRouteRoute
     }
     '/_authenticated/mon/settings': {
@@ -2979,52 +3019,52 @@ declare module '@tanstack/react-router' {
     }
     '/_authenticated/mon/analytics/': {
       id: '/_authenticated/mon/analytics/'
-      path: '/mon/analytics'
+      path: '/'
       fullPath: '/mon/analytics/'
       preLoaderRoute: typeof AuthenticatedMonAnalyticsIndexRouteImport
-      parentRoute: typeof AuthenticatedRouteRoute
+      parentRoute: typeof AuthenticatedMonAnalyticsRouteRoute
     }
     '/_authenticated/mon/analytics/customers': {
       id: '/_authenticated/mon/analytics/customers'
-      path: '/mon/analytics/customers'
+      path: '/customers'
       fullPath: '/mon/analytics/customers'
       preLoaderRoute: typeof AuthenticatedMonAnalyticsCustomersRouteImport
-      parentRoute: typeof AuthenticatedRouteRoute
+      parentRoute: typeof AuthenticatedMonAnalyticsRouteRoute
     }
     '/_authenticated/mon/analytics/expenses': {
       id: '/_authenticated/mon/analytics/expenses'
-      path: '/mon/analytics/expenses'
+      path: '/expenses'
       fullPath: '/mon/analytics/expenses'
       preLoaderRoute: typeof AuthenticatedMonAnalyticsExpensesRouteImport
-      parentRoute: typeof AuthenticatedRouteRoute
+      parentRoute: typeof AuthenticatedMonAnalyticsRouteRoute
     }
     '/_authenticated/mon/analytics/help': {
       id: '/_authenticated/mon/analytics/help'
-      path: '/mon/analytics/help'
+      path: '/help'
       fullPath: '/mon/analytics/help'
       preLoaderRoute: typeof AuthenticatedMonAnalyticsHelpRouteImport
-      parentRoute: typeof AuthenticatedRouteRoute
+      parentRoute: typeof AuthenticatedMonAnalyticsRouteRoute
     }
     '/_authenticated/mon/analytics/inventory': {
       id: '/_authenticated/mon/analytics/inventory'
-      path: '/mon/analytics/inventory'
+      path: '/inventory'
       fullPath: '/mon/analytics/inventory'
       preLoaderRoute: typeof AuthenticatedMonAnalyticsInventoryRouteImport
-      parentRoute: typeof AuthenticatedRouteRoute
+      parentRoute: typeof AuthenticatedMonAnalyticsRouteRoute
     }
     '/_authenticated/mon/analytics/marketing': {
       id: '/_authenticated/mon/analytics/marketing'
-      path: '/mon/analytics/marketing'
+      path: '/marketing'
       fullPath: '/mon/analytics/marketing'
       preLoaderRoute: typeof AuthenticatedMonAnalyticsMarketingRouteImport
-      parentRoute: typeof AuthenticatedRouteRoute
+      parentRoute: typeof AuthenticatedMonAnalyticsRouteRoute
     }
     '/_authenticated/mon/analytics/sales': {
       id: '/_authenticated/mon/analytics/sales'
-      path: '/mon/analytics/sales'
+      path: '/sales'
       fullPath: '/mon/analytics/sales'
       preLoaderRoute: typeof AuthenticatedMonAnalyticsSalesRouteImport
-      parentRoute: typeof AuthenticatedRouteRoute
+      parentRoute: typeof AuthenticatedMonAnalyticsRouteRoute
     }
     '/_authenticated/mon/help-center/': {
       id: '/_authenticated/mon/help-center/'
@@ -3042,10 +3082,10 @@ declare module '@tanstack/react-router' {
     }
     '/_authenticated/mon/pages/': {
       id: '/_authenticated/mon/pages/'
-      path: '/mon/pages'
+      path: '/'
       fullPath: '/mon/pages/'
       preLoaderRoute: typeof AuthenticatedMonPagesIndexRouteImport
-      parentRoute: typeof AuthenticatedRouteRoute
+      parentRoute: typeof AuthenticatedMonPagesRouteRoute
     }
     '/_authenticated/mon/security/': {
       id: '/_authenticated/mon/security/'
@@ -3623,17 +3663,17 @@ declare module '@tanstack/react-router' {
     }
     '/_authenticated/mon/analytics/products/': {
       id: '/_authenticated/mon/analytics/products/'
-      path: '/mon/analytics/products'
+      path: '/products'
       fullPath: '/mon/analytics/products/'
       preLoaderRoute: typeof AuthenticatedMonAnalyticsProductsIndexRouteImport
-      parentRoute: typeof AuthenticatedRouteRoute
+      parentRoute: typeof AuthenticatedMonAnalyticsRouteRoute
     }
     '/_authenticated/mon/analytics/products/$id': {
       id: '/_authenticated/mon/analytics/products/$id'
-      path: '/mon/analytics/products/$id'
+      path: '/products/$id'
       fullPath: '/mon/analytics/products/$id'
       preLoaderRoute: typeof AuthenticatedMonAnalyticsProductsIdRouteImport
-      parentRoute: typeof AuthenticatedRouteRoute
+      parentRoute: typeof AuthenticatedMonAnalyticsRouteRoute
     }
     '/_authenticated/mon/marketing/catalog/': {
       id: '/_authenticated/mon/marketing/catalog/'
@@ -4051,6 +4091,56 @@ declare module '@tanstack/react-router' {
   }
 }
 
+interface AuthenticatedMonAnalyticsRouteRouteChildren {
+  AuthenticatedMonAnalyticsCustomersRoute: typeof AuthenticatedMonAnalyticsCustomersRoute
+  AuthenticatedMonAnalyticsExpensesRoute: typeof AuthenticatedMonAnalyticsExpensesRoute
+  AuthenticatedMonAnalyticsHelpRoute: typeof AuthenticatedMonAnalyticsHelpRoute
+  AuthenticatedMonAnalyticsInventoryRoute: typeof AuthenticatedMonAnalyticsInventoryRoute
+  AuthenticatedMonAnalyticsMarketingRoute: typeof AuthenticatedMonAnalyticsMarketingRoute
+  AuthenticatedMonAnalyticsSalesRoute: typeof AuthenticatedMonAnalyticsSalesRoute
+  AuthenticatedMonAnalyticsIndexRoute: typeof AuthenticatedMonAnalyticsIndexRoute
+  AuthenticatedMonAnalyticsProductsIdRoute: typeof AuthenticatedMonAnalyticsProductsIdRoute
+  AuthenticatedMonAnalyticsProductsIndexRoute: typeof AuthenticatedMonAnalyticsProductsIndexRoute
+}
+
+const AuthenticatedMonAnalyticsRouteRouteChildren: AuthenticatedMonAnalyticsRouteRouteChildren =
+  {
+    AuthenticatedMonAnalyticsCustomersRoute:
+      AuthenticatedMonAnalyticsCustomersRoute,
+    AuthenticatedMonAnalyticsExpensesRoute:
+      AuthenticatedMonAnalyticsExpensesRoute,
+    AuthenticatedMonAnalyticsHelpRoute: AuthenticatedMonAnalyticsHelpRoute,
+    AuthenticatedMonAnalyticsInventoryRoute:
+      AuthenticatedMonAnalyticsInventoryRoute,
+    AuthenticatedMonAnalyticsMarketingRoute:
+      AuthenticatedMonAnalyticsMarketingRoute,
+    AuthenticatedMonAnalyticsSalesRoute: AuthenticatedMonAnalyticsSalesRoute,
+    AuthenticatedMonAnalyticsIndexRoute: AuthenticatedMonAnalyticsIndexRoute,
+    AuthenticatedMonAnalyticsProductsIdRoute:
+      AuthenticatedMonAnalyticsProductsIdRoute,
+    AuthenticatedMonAnalyticsProductsIndexRoute:
+      AuthenticatedMonAnalyticsProductsIndexRoute,
+  }
+
+const AuthenticatedMonAnalyticsRouteRouteWithChildren =
+  AuthenticatedMonAnalyticsRouteRoute._addFileChildren(
+    AuthenticatedMonAnalyticsRouteRouteChildren,
+  )
+
+interface AuthenticatedMonPagesRouteRouteChildren {
+  AuthenticatedMonPagesIndexRoute: typeof AuthenticatedMonPagesIndexRoute
+}
+
+const AuthenticatedMonPagesRouteRouteChildren: AuthenticatedMonPagesRouteRouteChildren =
+  {
+    AuthenticatedMonPagesIndexRoute: AuthenticatedMonPagesIndexRoute,
+  }
+
+const AuthenticatedMonPagesRouteRouteWithChildren =
+  AuthenticatedMonPagesRouteRoute._addFileChildren(
+    AuthenticatedMonPagesRouteRouteChildren,
+  )
+
 interface AuthenticatedMonSettingsRouteRouteChildren {
   AuthenticatedMonSettingsTrackingMonitoringRoute: typeof AuthenticatedMonSettingsTrackingMonitoringRoute
   AuthenticatedMonSettingsAuthIndexRoute: typeof AuthenticatedMonSettingsAuthIndexRoute
@@ -4209,6 +4299,8 @@ const AuthenticatedOpChannelsStoresIdRouteRouteWithChildren =
 
 interface AuthenticatedRouteRouteChildren {
   AuthenticatedIndexRoute: typeof AuthenticatedIndexRoute
+  AuthenticatedMonAnalyticsRouteRoute: typeof AuthenticatedMonAnalyticsRouteRouteWithChildren
+  AuthenticatedMonPagesRouteRoute: typeof AuthenticatedMonPagesRouteRouteWithChildren
   AuthenticatedMonSettingsRouteRoute: typeof AuthenticatedMonSettingsRouteRouteWithChildren
   AuthenticatedOpPrintRouteRoute: typeof AuthenticatedOpPrintRouteRouteWithChildren
   AuthenticatedOpSettingsRouteRoute: typeof AuthenticatedOpSettingsRouteRouteWithChildren
@@ -4222,7 +4314,6 @@ interface AuthenticatedRouteRouteChildren {
   AuthenticatedHrPresetsRoute: typeof AuthenticatedHrPresetsRoute
   AuthenticatedHrSettingsRoute: typeof AuthenticatedHrSettingsRoute
   AuthenticatedHrShiftsRoute: typeof AuthenticatedHrShiftsRoute
-  AuthenticatedInboxIndexRoute: typeof AuthenticatedInboxIndexRoute
   AuthenticatedInboxAutoRepliesRoute: typeof AuthenticatedInboxAutoRepliesRoute
   AuthenticatedInboxChannelsRoute: typeof AuthenticatedInboxChannelsRoute
   AuthenticatedInboxPerformanceRoute: typeof AuthenticatedInboxPerformanceRoute
@@ -4232,6 +4323,7 @@ interface AuthenticatedRouteRouteChildren {
   AuthenticatedMonSubscriptionRoute: typeof AuthenticatedMonSubscriptionRoute
   AuthenticatedOpMyProfileRoute: typeof AuthenticatedOpMyProfileRoute
   AuthenticatedOpOverviewRoute: typeof AuthenticatedOpOverviewRoute
+  AuthenticatedInboxIndexRoute: typeof AuthenticatedInboxIndexRoute
   AuthenticatedMonIndexRoute: typeof AuthenticatedMonIndexRoute
   AuthenticatedOpIndexRoute: typeof AuthenticatedOpIndexRoute
   AuthenticatedHrCareersApplicationsRoute: typeof AuthenticatedHrCareersApplicationsRoute
@@ -4240,12 +4332,6 @@ interface AuthenticatedRouteRouteChildren {
   AuthenticatedHrEmployeesDepartmentsRoute: typeof AuthenticatedHrEmployeesDepartmentsRoute
   AuthenticatedHrEmployeesDesignationsRoute: typeof AuthenticatedHrEmployeesDesignationsRoute
   AuthenticatedHrUsersIdRoute: typeof AuthenticatedHrUsersIdRoute
-  AuthenticatedMonAnalyticsCustomersRoute: typeof AuthenticatedMonAnalyticsCustomersRoute
-  AuthenticatedMonAnalyticsExpensesRoute: typeof AuthenticatedMonAnalyticsExpensesRoute
-  AuthenticatedMonAnalyticsHelpRoute: typeof AuthenticatedMonAnalyticsHelpRoute
-  AuthenticatedMonAnalyticsInventoryRoute: typeof AuthenticatedMonAnalyticsInventoryRoute
-  AuthenticatedMonAnalyticsMarketingRoute: typeof AuthenticatedMonAnalyticsMarketingRoute
-  AuthenticatedMonAnalyticsSalesRoute: typeof AuthenticatedMonAnalyticsSalesRoute
   AuthenticatedMonUsersIdRoute: typeof AuthenticatedMonUsersIdRoute
   AuthenticatedMonUsersCreateRoute: typeof AuthenticatedMonUsersCreateRoute
   AuthenticatedMonUsersPresetsRoute: typeof AuthenticatedMonUsersPresetsRoute
@@ -4288,10 +4374,8 @@ interface AuthenticatedRouteRouteChildren {
   AuthenticatedHrPayrollIndexRoute: typeof AuthenticatedHrPayrollIndexRoute
   AuthenticatedHrUsersIndexRoute: typeof AuthenticatedHrUsersIndexRoute
   AuthenticatedMonActivityLogsIndexRoute: typeof AuthenticatedMonActivityLogsIndexRoute
-  AuthenticatedMonAnalyticsIndexRoute: typeof AuthenticatedMonAnalyticsIndexRoute
   AuthenticatedMonHelpCenterIndexRoute: typeof AuthenticatedMonHelpCenterIndexRoute
   AuthenticatedMonNotificationsIndexRoute: typeof AuthenticatedMonNotificationsIndexRoute
-  AuthenticatedMonPagesIndexRoute: typeof AuthenticatedMonPagesIndexRoute
   AuthenticatedMonSecurityIndexRoute: typeof AuthenticatedMonSecurityIndexRoute
   AuthenticatedMonUsersIndexRoute: typeof AuthenticatedMonUsersIndexRoute
   AuthenticatedOpAccountingIndexRoute: typeof AuthenticatedOpAccountingIndexRoute
@@ -4338,12 +4422,10 @@ interface AuthenticatedRouteRouteChildren {
   AuthenticatedOpTasksIndexRoute: typeof AuthenticatedOpTasksIndexRoute
   AuthenticatedOpTransactionsIndexRoute: typeof AuthenticatedOpTransactionsIndexRoute
   AuthenticatedOpChannelsStoresIdRouteRoute: typeof AuthenticatedOpChannelsStoresIdRouteRouteWithChildren
-  AuthenticatedMonAnalyticsProductsIdRoute: typeof AuthenticatedMonAnalyticsProductsIdRoute
   AuthenticatedOpInventoryPhysicalReservationsRoute: typeof AuthenticatedOpInventoryPhysicalReservationsRoute
   AuthenticatedOpMarketingCampaignsIdRoute: typeof AuthenticatedOpMarketingCampaignsIdRoute
   AuthenticatedOpOrdersIdEditRoute: typeof AuthenticatedOpOrdersIdEditRoute
   AuthenticatedOpOrdersIdExchangeRoute: typeof AuthenticatedOpOrdersIdExchangeRoute
-  AuthenticatedMonAnalyticsProductsIndexRoute: typeof AuthenticatedMonAnalyticsProductsIndexRoute
   AuthenticatedMonMarketingCatalogIndexRoute: typeof AuthenticatedMonMarketingCatalogIndexRoute
   AuthenticatedOpChannelsMessagingIndexRoute: typeof AuthenticatedOpChannelsMessagingIndexRoute
   AuthenticatedOpChannelsPhoneIndexRoute: typeof AuthenticatedOpChannelsPhoneIndexRoute
@@ -4369,6 +4451,9 @@ interface AuthenticatedRouteRouteChildren {
 
 const AuthenticatedRouteRouteChildren: AuthenticatedRouteRouteChildren = {
   AuthenticatedIndexRoute: AuthenticatedIndexRoute,
+  AuthenticatedMonAnalyticsRouteRoute:
+    AuthenticatedMonAnalyticsRouteRouteWithChildren,
+  AuthenticatedMonPagesRouteRoute: AuthenticatedMonPagesRouteRouteWithChildren,
   AuthenticatedMonSettingsRouteRoute:
     AuthenticatedMonSettingsRouteRouteWithChildren,
   AuthenticatedOpPrintRouteRoute: AuthenticatedOpPrintRouteRouteWithChildren,
@@ -4384,7 +4469,6 @@ const AuthenticatedRouteRouteChildren: AuthenticatedRouteRouteChildren = {
   AuthenticatedHrPresetsRoute: AuthenticatedHrPresetsRoute,
   AuthenticatedHrSettingsRoute: AuthenticatedHrSettingsRoute,
   AuthenticatedHrShiftsRoute: AuthenticatedHrShiftsRoute,
-  AuthenticatedInboxIndexRoute: AuthenticatedInboxIndexRoute,
   AuthenticatedInboxAutoRepliesRoute: AuthenticatedInboxAutoRepliesRoute,
   AuthenticatedInboxChannelsRoute: AuthenticatedInboxChannelsRoute,
   AuthenticatedInboxPerformanceRoute: AuthenticatedInboxPerformanceRoute,
@@ -4394,6 +4478,7 @@ const AuthenticatedRouteRouteChildren: AuthenticatedRouteRouteChildren = {
   AuthenticatedMonSubscriptionRoute: AuthenticatedMonSubscriptionRoute,
   AuthenticatedOpMyProfileRoute: AuthenticatedOpMyProfileRoute,
   AuthenticatedOpOverviewRoute: AuthenticatedOpOverviewRoute,
+  AuthenticatedInboxIndexRoute: AuthenticatedInboxIndexRoute,
   AuthenticatedMonIndexRoute: AuthenticatedMonIndexRoute,
   AuthenticatedOpIndexRoute: AuthenticatedOpIndexRoute,
   AuthenticatedHrCareersApplicationsRoute:
@@ -4405,16 +4490,6 @@ const AuthenticatedRouteRouteChildren: AuthenticatedRouteRouteChildren = {
   AuthenticatedHrEmployeesDesignationsRoute:
     AuthenticatedHrEmployeesDesignationsRoute,
   AuthenticatedHrUsersIdRoute: AuthenticatedHrUsersIdRoute,
-  AuthenticatedMonAnalyticsCustomersRoute:
-    AuthenticatedMonAnalyticsCustomersRoute,
-  AuthenticatedMonAnalyticsExpensesRoute:
-    AuthenticatedMonAnalyticsExpensesRoute,
-  AuthenticatedMonAnalyticsHelpRoute: AuthenticatedMonAnalyticsHelpRoute,
-  AuthenticatedMonAnalyticsInventoryRoute:
-    AuthenticatedMonAnalyticsInventoryRoute,
-  AuthenticatedMonAnalyticsMarketingRoute:
-    AuthenticatedMonAnalyticsMarketingRoute,
-  AuthenticatedMonAnalyticsSalesRoute: AuthenticatedMonAnalyticsSalesRoute,
   AuthenticatedMonUsersIdRoute: AuthenticatedMonUsersIdRoute,
   AuthenticatedMonUsersCreateRoute: AuthenticatedMonUsersCreateRoute,
   AuthenticatedMonUsersPresetsRoute: AuthenticatedMonUsersPresetsRoute,
@@ -4476,11 +4551,9 @@ const AuthenticatedRouteRouteChildren: AuthenticatedRouteRouteChildren = {
   AuthenticatedHrUsersIndexRoute: AuthenticatedHrUsersIndexRoute,
   AuthenticatedMonActivityLogsIndexRoute:
     AuthenticatedMonActivityLogsIndexRoute,
-  AuthenticatedMonAnalyticsIndexRoute: AuthenticatedMonAnalyticsIndexRoute,
   AuthenticatedMonHelpCenterIndexRoute: AuthenticatedMonHelpCenterIndexRoute,
   AuthenticatedMonNotificationsIndexRoute:
     AuthenticatedMonNotificationsIndexRoute,
-  AuthenticatedMonPagesIndexRoute: AuthenticatedMonPagesIndexRoute,
   AuthenticatedMonSecurityIndexRoute: AuthenticatedMonSecurityIndexRoute,
   AuthenticatedMonUsersIndexRoute: AuthenticatedMonUsersIndexRoute,
   AuthenticatedOpAccountingIndexRoute: AuthenticatedOpAccountingIndexRoute,
@@ -4532,16 +4605,12 @@ const AuthenticatedRouteRouteChildren: AuthenticatedRouteRouteChildren = {
   AuthenticatedOpTransactionsIndexRoute: AuthenticatedOpTransactionsIndexRoute,
   AuthenticatedOpChannelsStoresIdRouteRoute:
     AuthenticatedOpChannelsStoresIdRouteRouteWithChildren,
-  AuthenticatedMonAnalyticsProductsIdRoute:
-    AuthenticatedMonAnalyticsProductsIdRoute,
   AuthenticatedOpInventoryPhysicalReservationsRoute:
     AuthenticatedOpInventoryPhysicalReservationsRoute,
   AuthenticatedOpMarketingCampaignsIdRoute:
     AuthenticatedOpMarketingCampaignsIdRoute,
   AuthenticatedOpOrdersIdEditRoute: AuthenticatedOpOrdersIdEditRoute,
   AuthenticatedOpOrdersIdExchangeRoute: AuthenticatedOpOrdersIdExchangeRoute,
-  AuthenticatedMonAnalyticsProductsIndexRoute:
-    AuthenticatedMonAnalyticsProductsIndexRoute,
   AuthenticatedMonMarketingCatalogIndexRoute:
     AuthenticatedMonMarketingCatalogIndexRoute,
   AuthenticatedOpChannelsMessagingIndexRoute:

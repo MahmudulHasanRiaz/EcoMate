@@ -109,7 +109,7 @@ export function DateFilter() {
         : 'Pick a start date, then an end date'
 
   return (
-    <div className="flex min-w-0 flex-1 items-center overflow-x-auto py-1 [-ms-overflow-style:none] [scrollbar-width:none] [&::-webkit-scrollbar]:hidden">
+    <div data-testid="dashboard-preset-row" className="flex w-full min-w-0 max-w-full flex-1 items-center overflow-x-auto py-1 no-scrollbar sm:w-auto">
       <div className="inline-flex min-h-9 shrink-0 flex-nowrap items-center gap-1 rounded-xl bg-muted p-1 text-muted-foreground border border-border/50">
         {DISPLAY_PRESETS.map(p => {
           const isActive = preset === p.key

@@ -251,6 +251,141 @@ describe('InboxWorkspace', () => {
     )
   })
 
+  it('channels: English mode shows no Bangla hints; explanations sit behind info', async () => {
+    useEntitlementsStore
+      .getState()
+      .setFeatures(['admin_unified_inbox', 'inbox_facebook'])
+    mockGet.mockImplementation((url: string) =>
+      Promise.resolve({
+        data:
+          url === '/inbox/channels'
+            ? [
+                {
+                  channel: 'MESSENGER',
+                  status: 'connected',
+                  isConnected: true,
+                  connectionId: 'conn-1',
+                  displayName: 'Same Page',
+                  externalAccountId: '111111111',
+                  oauthConfigured: true,
+                },
+                {
+                  channel: 'MESSENGER',
+                  status: 'connected',
+                  isConnected: true,
+                  connectionId: 'conn-2',
+                  displayName: 'Same Page',
+                  externalAccountId: '222222222',
+                  oauthConfigured: true,
+                },
+              ]
+            : [],
+      }),
+    )
+    const screen = await renderWithClient(<InboxChannels />)
+    await expect.element(screen.getByText('Same Page').first()).toBeInTheDocument()
+    // Duplicate-name warning stays visible, compact, in English.
+    await expect
+      .element(screen.getByText(/Another account has the same name — check ID …111111/))
+      .toBeInTheDocument()
+    // No Bangla anywhere on the surface in English mode.
+    expect(document.body.textContent).not.toMatch(/[ঀ-৿]/)
+    // Hint / checklist / test text is not visible until info is opened.
+    expect(
+      await screen.getByText(/Each Facebook Page connects separately/).all(),
+    ).toHaveLength(0)
+    expect(await screen.getByText(/After connecting/).all()).toHaveLength(0)
+    expect(await screen.getByText(/Test: send a message/).all()).toHaveLength(0)
+    await screen.getByRole('button', { name: 'About Messenger' }).click()
+    await expect
+      .element(screen.getByText(/Each Facebook Page connects separately/))
+      .toBeInTheDocument()
+    await expect
+      .element(screen.getByText(/After connecting/))
+      .toBeInTheDocument()
+    await screen
+      .getByRole('button', { name: 'About this account' })
+      .first()
+      .click()
+    await expect
+      .element(screen.getByText(/Test: send a message to this account/))
+      .toBeInTheDocument()
+  })
+
+  it('mobile list: no checkbox column until long-press selection mode; tap toggles; clear exits', async () => {
+    useEntitlementsStore.getState().setFeatures(['admin_unified_inbox'])
+    const row = (id: string, customerName: string) => ({
+      id,
+      customerName,
+      channel: 'WEBSITE',
+      unreadCount: 0,
+      lastMessagePreview: 'Hi',
+      lastMessageAt: new Date().toISOString(),
+    })
+    mockGet.mockImplementation((url: string) =>
+      Promise.resolve({
+        data:
+          url === '/inbox/conversations'
+            ? { data: [row('c1', 'Ayesha'), row('c2', 'Rahim')], total: 2 }
+            : url === '/inbox/overview'
+              ? {}
+              : [],
+      }),
+    )
+    const screen = await renderWorkspace()
+    await expect.element(screen.getByText('Ayesha')).toBeInTheDocument()
+    const checkbox = screen.getByLabelText(
+      'Select conversation with Ayesha',
+    )
+    // Mobile: checkbox column does not exist before selection mode.
+    await expect.element(checkbox).toHaveClass(/hidden/)
+    await expect.element(checkbox).toHaveClass(/md:block/)
+
+    const li = screen.getByText('Ayesha').element().closest('li')!
+    const pointer = (type: string, clientY = 10) =>
+      li.dispatchEvent(
+        new PointerEvent(type, {
+          bubbles: true,
+          pointerId: 1,
+          pointerType: 'touch',
+          clientX: 10,
+          clientY,
+        }),
+      )
+    // Vertical scroll movement cancels the long-press.
+    pointer('pointerdown')
+    pointer('pointermove', 80)
+    await new Promise((r) => setTimeout(r, 600))
+    expect(await screen.getByText(/^\d+ selected$/).all()).toHaveLength(0)
+    pointer('pointerup')
+
+    // Still hold: enters selection mode with this conversation checked.
+    pointer('pointerdown')
+    await new Promise((r) => setTimeout(r, 600))
+    await expect.element(screen.getByText('1 selected')).toBeInTheDocument()
+    await expect.element(checkbox).toBeChecked()
+    await expect.element(checkbox).not.toHaveClass(/hidden/)
+    // The release click after long-press must not open the conversation.
+    pointer('pointerup')
+    li.querySelector('button')!.click()
+    await expect
+      .element(screen.getByText('Select a conversation to read and reply.'))
+      .toBeInTheDocument()
+    await expect.element(screen.getByText('1 selected')).toBeInTheDocument()
+
+    // Taps toggle in selection mode instead of opening.
+    const rahimLi = screen.getByText('Rahim').element().closest('li')!
+    rahimLi.querySelector('button')!.click()
+    await expect.element(screen.getByText('2 selected')).toBeInTheDocument()
+    li.querySelector('button')!.click()
+    await expect.element(screen.getByText('1 selected')).toBeInTheDocument()
+
+    // Clear exits selection mode and the mobile checkbox column goes away.
+    await screen.getByRole('button', { name: 'Clear' }).click()
+    expect(await screen.getByText(/^\d+ selected$/).all()).toHaveLength(0)
+    await expect.element(checkbox).toHaveClass(/hidden/)
+  })
+
   it('loads older messages through the cursor endpoint', async () => {
     useEntitlementsStore.getState().setFeatures(['admin_unified_inbox'])
     mockGet.mockImplementation((url: string) => {

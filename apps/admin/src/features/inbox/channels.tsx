@@ -1,12 +1,18 @@
 import { useState } from 'react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
-import { ExternalLink, Globe } from 'lucide-react'
+import { ExternalLink, Globe, Info } from 'lucide-react'
 import { toast } from 'sonner'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
+import {
+  Popover,
+  PopoverContent,
+  PopoverTrigger,
+} from '@/components/ui/popover'
 import { SearchableSelect } from '@/components/ui/searchable-select'
 import { Switch } from '@/components/ui/switch'
 import { cn } from '@/lib/utils'
+import { useAdminLanguage } from '@/lib/language'
 import { useEntitlementsStore } from '@/stores/entitlements-store'
 import {
   CHANNEL_LABELS,
@@ -21,35 +27,94 @@ import {
 import { InboxErrorState, InboxGate, InboxShell } from './shared'
 import { CHANNEL_BRAND, CHANNEL_ICON_COMPONENTS } from './channel-icons'
 
-const CHANNEL_HINTS: Record<InboxChannel, string> = {
-  MESSENGER: 'Each Facebook Page connects separately',
-  INSTAGRAM:
-    'Account list-এ না এলে: professional account কিনা ও Facebook Page-এর সাথে linked কিনা যাচাই করুন',
-  WHATSAPP:
-    'Number selectable না হলে: Business Manager-এ আছে কিনা, অন্য provider-এ connected কিনা, payment/verification বাকি কিনা যাচাই করুন',
-  TIKTOK: 'Each TikTok account connects separately',
-  WEBSITE: 'Chat on your storefront',
+/**
+ * All copy on this surface is rendered directly in the active admin
+ * language (same pattern as blocked-list.tsx): hardcoded Bangla hints
+ * used to show in English mode, and English hints would be mangled by
+ * the word-level DOM translation layer in Bangla mode. One surface,
+ * one language. Explanations live behind the info (i) popover, not as
+ * visible text on the cards (owner UX rule).
+ */
+function useBn(): boolean {
+  return useAdminLanguage().language === 'bn'
 }
 
-function statusLabel(state: ChannelState): string {
-  if (state.connected) return 'Connected'
+const CHANNEL_HINTS: Record<InboxChannel, { en: string; bn: string }> = {
+  MESSENGER: {
+    en: 'Each Facebook Page connects separately.',
+    bn: 'প্রতিটা Facebook Page আলাদা করে কানেক্ট হয়।',
+  },
+  INSTAGRAM: {
+    en: 'If the account does not appear in the list, check that it is a professional account and linked to a Facebook Page.',
+    bn: 'অ্যাকাউন্ট লিস্টে না এলে দেখুন — প্রফেশনাল অ্যাকাউন্ট কিনা আর Facebook Page-এর সাথে লিংক করা কিনা।',
+  },
+  WHATSAPP: {
+    en: 'If the number cannot be selected, check that it is in Business Manager, not connected to another provider, and has no pending payment or verification.',
+    bn: 'নাম্বার সিলেক্ট করা না গেলে দেখুন — Business Manager-এ আছে কিনা, অন্য প্রোভাইডারে কানেক্ট করা কিনা, পেমেন্ট বা ভেরিফিকেশন বাকি আছে কিনা।',
+  },
+  TIKTOK: {
+    en: 'Each TikTok account connects separately.',
+    bn: 'প্রতিটা TikTok অ্যাকাউন্ট আলাদা করে কানেক্ট হয়।',
+  },
+  WEBSITE: {
+    en: 'Chat on your storefront.',
+    bn: 'আপনার স্টোরফ্রন্টে চ্যাট।',
+  },
+}
+
+/** Explanatory text behind an info (i) popover — PageInfo/InfoDisclosure pattern. */
+function HintInfo({
+  label,
+  lines,
+}: {
+  label: string
+  lines: (string | null | undefined | false)[]
+}) {
+  const items = lines.filter((l): l is string => Boolean(l))
+  if (items.length === 0) return null
+  return (
+    <Popover>
+      <PopoverTrigger asChild>
+        <button
+          type='button'
+          aria-label={label}
+          title={label}
+          className='inline-flex size-6 shrink-0 items-center justify-center rounded-full text-muted-foreground transition-colors hover:bg-muted hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring'
+        >
+          <Info className='size-3.5' aria-hidden />
+        </button>
+      </PopoverTrigger>
+      <PopoverContent align='end' className='w-auto max-w-xs rounded-[6px] p-3'>
+        <ul className='flex flex-col gap-1.5 text-xs leading-snug text-muted-foreground'>
+          {items.map((line) => (
+            <li key={line}>{line}</li>
+          ))}
+        </ul>
+      </PopoverContent>
+    </Popover>
+  )
+}
+
+function statusLabel(state: ChannelState, bn: boolean): string {
+  if (state.connected) return bn ? 'কানেক্টেড' : 'Connected'
   switch (state.status) {
     case 'not_configured':
-      return 'Not configured'
+      return bn ? 'কনফিগার করা হয়নি' : 'Not configured'
     case 'not_set_up':
-      return 'Not set up'
+      return bn ? 'সেটআপ করা হয়নি' : 'Not set up'
     case 'disabled':
-      return 'Disabled'
+      return bn ? 'বন্ধ' : 'Disabled'
     case 'pending':
-      return 'Pending'
+      return bn ? 'পেন্ডিং' : 'Pending'
     case 'error':
-      return 'Connection error'
+      return bn ? 'কানেকশনে সমস্যা' : 'Connection error'
     default:
-      return 'Not connected'
+      return bn ? 'কানেক্ট করা হয়নি' : 'Not connected'
   }
 }
 
 function StatusBadge({ state }: { state: ChannelState }) {
+  const bn = useBn()
   return (
     <span
       className={cn(
@@ -59,7 +124,7 @@ function StatusBadge({ state }: { state: ChannelState }) {
           : 'bg-muted text-muted-foreground',
       )}
     >
-      {statusLabel(state)}
+      {statusLabel(state, bn)}
     </span>
   )
 }
@@ -77,6 +142,7 @@ function EntityPicker({
   onChange: (value: string) => void
   label: string
 }) {
+  const bn = useBn()
   const options = entities
     .filter((e) => e.inboxChannel === channel)
     .map((e) => ({
@@ -84,7 +150,13 @@ function EntityPicker({
       label: e.name,
       subLabel: [
         e.username ?? e.phone,
-        e.linkedConnectionId ? 'already connected' : 'not connected',
+        e.linkedConnectionId
+          ? bn
+            ? 'আগে থেকেই কানেক্টেড'
+            : 'already connected'
+          : bn
+            ? 'কানেক্টেড নয়'
+            : 'not connected',
       ]
         .filter(Boolean)
         .join(' · '),
@@ -96,8 +168,12 @@ function EntityPicker({
         value={value}
         onChange={onChange}
         placeholder={label}
-        searchPlaceholder='Search entities…'
-        emptyMessage='No listed entity for this channel'
+        searchPlaceholder={bn ? 'এনটিটি খুঁজুন…' : 'Search entities…'}
+        emptyMessage={
+          bn
+            ? 'এই চ্যানেলের কোনো এনটিটি নেই'
+            : 'No listed entity for this channel'
+        }
       />
     )
   }
@@ -127,6 +203,7 @@ function ConnectionRow({
   entities: SalesChannelEntityOption[]
   duplicateName?: boolean
 }) {
+  const bn = useBn()
   const queryClient = useQueryClient()
   const [confirming, setConfirming] = useState(false)
   const [linkEntityId, setLinkEntityId] = useState('')
@@ -140,32 +217,48 @@ function ConnectionRow({
     mutationFn: () => inboxApi.disconnect(state.connectionId as string),
     onSuccess: () => {
       toast.success(
-        `${state.displayName ?? CHANNEL_LABELS[state.channel]} disconnected.`,
+        bn
+          ? `${state.displayName ?? CHANNEL_LABELS[state.channel]} ডিসকানেক্ট করা হয়েছে।`
+          : `${state.displayName ?? CHANNEL_LABELS[state.channel]} disconnected.`,
       )
       setConfirming(false)
       invalidate()
     },
-    onError: () => toast.error('Could not disconnect this account.'),
+    onError: () =>
+      toast.error(
+        bn
+          ? 'এই অ্যাকাউন্ট ডিসকানেক্ট করা যায়নি।'
+          : 'Could not disconnect this account.',
+      ),
   })
   const linkMutation = useMutation({
     mutationFn: (entityId: string | null) =>
       inboxApi.linkConnectionEntity(state.connectionId as string, entityId),
     onSuccess: () => {
-      toast.success('Account entity link updated.')
+      toast.success(
+        bn ? 'অ্যাকাউন্টের এনটিটি লিংক আপডেট হয়েছে।' : 'Account entity link updated.',
+      )
       invalidate()
     },
     onError: () =>
-      toast.error('Could not link this account. It may already be linked to another connected account.'),
+      toast.error(
+        bn
+          ? 'এই অ্যাকাউন্ট লিংক করা যায়নি। হয়তো অন্য কানেক্টেড অ্যাকাউন্টে লিংক করা আছে।'
+          : 'Could not link this account. It may already be linked to another connected account.',
+      ),
   })
 
   const name =
     state.displayName ?? state.accountName ?? state.externalAccountId
   const connectedDate = state.connectedAt
-    ? new Date(state.connectedAt).toLocaleDateString(undefined, {
+    ? new Date(state.connectedAt).toLocaleDateString(bn ? 'bn-BD' : undefined, {
         day: 'numeric',
         month: 'short',
         year: 'numeric',
       })
+    : null
+  const idSuffix = state.externalAccountId
+    ? `…${state.externalAccountId.slice(-6)}`
     : null
 
   return (
@@ -177,18 +270,34 @@ function ConnectionRow({
           </p>
           <p className='truncate text-[11px] text-muted-foreground'>
             {state.salesChannelEntity
-              ? `Sales Channels entity: ${state.salesChannelEntity.name}`
-              : 'Not linked to a Sales Channels entity'}
-            {state.externalAccountId
-              ? ` · ID …${state.externalAccountId.slice(-6)}`
-              : ''}
-            {connectedDate ? ` · Connected ${connectedDate}` : ''}
+              ? state.salesChannelEntity.name
+              : bn
+                ? 'সেলস চ্যানেল এনটিটিতে লিংক করা নেই'
+                : 'Not linked to a Sales Channels entity'}
           </p>
         </div>
+        <HintInfo
+          label={bn ? 'অ্যাকাউন্টের তথ্য' : 'About this account'}
+          lines={[
+            idSuffix && (bn ? `আইডি ${idSuffix}` : `ID ${idSuffix}`),
+            connectedDate &&
+              (bn ? `কানেক্ট হয়েছে ${connectedDate}` : `Connected ${connectedDate}`),
+            state.connected &&
+              !state.lastError &&
+              (bn
+                ? 'টেস্ট: এই অ্যাকাউন্টে মেসেজ পাঠিয়ে দেখুন ইনবক্সে আসে কিনা।'
+                : 'Test: send a message to this account and check it arrives in the inbox.'),
+          ]}
+        />
         <StatusBadge state={state} />
       </div>
-      {duplicateName && <p className='text-[11px] text-amber-600'>⚠ একই নামের আরেকটি account আছে — ID-র শেষ অংশ দেখে আলাদা করুন</p>}
-      {state.connected && !state.lastError && <p className='text-[11px] text-muted-foreground'>Test: এই account-এ message পাঠিয়ে inbox-এ আসে কিনা যাচাই করুন</p>}
+      {duplicateName && (
+        <p className='truncate text-[11px] text-amber-600'>
+          {bn
+            ? `⚠ একই নামের আরেকটি অ্যাকাউন্ট আছে${idSuffix ? ` — আইডি ${idSuffix} দেখুন` : ''}`
+            : `⚠ Another account has the same name${idSuffix ? ` — check ID ${idSuffix}` : ''}`}
+        </p>
+      )}
       {state.lastError && (
         <p className='text-[11px] text-destructive'>{state.lastError}</p>
       )}
@@ -200,7 +309,15 @@ function ConnectionRow({
             entities={entities}
             value={linkEntityId}
             onChange={setLinkEntityId}
-            label={state.salesChannelEntity ? 'Change entity…' : 'Select entity…'}
+            label={
+              state.salesChannelEntity
+                ? bn
+                  ? 'এনটিটি বদলান…'
+                  : 'Change entity…'
+                : bn
+                  ? 'এনটিটি সিলেক্ট করুন…'
+                  : 'Select entity…'
+            }
           />
           <Button
             size='sm'
@@ -209,7 +326,7 @@ function ConnectionRow({
             disabled={!linkEntityId || linkMutation.isPending}
             onClick={() => linkMutation.mutate(linkEntityId)}
           >
-            Link
+            {bn ? 'লিংক' : 'Link'}
           </Button>
           {state.salesChannelEntity && (
             <Button
@@ -219,7 +336,7 @@ function ConnectionRow({
               disabled={linkMutation.isPending}
               onClick={() => linkMutation.mutate(null)}
             >
-              Unlink
+              {bn ? 'আনলিংক' : 'Unlink'}
             </Button>
           )}
         </div>
@@ -230,7 +347,7 @@ function ConnectionRow({
           {confirming ? (
             <>
               <span className='text-[11px] text-muted-foreground'>
-                Disconnect this account?
+                {bn ? 'এই অ্যাকাউন্ট ডিসকানেক্ট করবেন?' : 'Disconnect this account?'}
               </span>
               <Button
                 size='sm'
@@ -239,7 +356,7 @@ function ConnectionRow({
                 disabled={disconnectMutation.isPending}
                 onClick={() => disconnectMutation.mutate()}
               >
-                Disconnect
+                {bn ? 'ডিসকানেক্ট' : 'Disconnect'}
               </Button>
               <Button
                 size='sm'
@@ -248,7 +365,7 @@ function ConnectionRow({
                 disabled={disconnectMutation.isPending}
                 onClick={() => setConfirming(false)}
               >
-                Cancel
+                {bn ? 'ক্যানসেল' : 'Cancel'}
               </Button>
             </>
           ) : (
@@ -258,7 +375,7 @@ function ConnectionRow({
               className='h-7 px-2 text-xs'
               onClick={() => setConfirming(true)}
             >
-              Disconnect
+              {bn ? 'ডিসকানেক্ট' : 'Disconnect'}
             </Button>
           )}
         </div>
@@ -276,6 +393,7 @@ function ChannelCard({
   connections: ChannelState[]
   entities: SalesChannelEntityOption[]
 }) {
+  const bn = useBn()
   const queryClient = useQueryClient()
   const [intent, setIntent] = useState<ConnectIntentResult | null>(null)
   const [selectedEntityId, setSelectedEntityId] = useState('')
@@ -314,10 +432,21 @@ function ChannelCard({
     mutationFn: (enable: boolean) =>
       enable ? inboxApi.enableWebsite() : inboxApi.disableWebsite(),
     onSuccess: (_data, enable) => {
-      toast.success(enable ? 'Website chat enabled.' : 'Website chat disabled.')
+      toast.success(
+        bn
+          ? enable
+            ? 'ওয়েবসাইট চ্যাট চালু হয়েছে।'
+            : 'ওয়েবসাইট চ্যাট বন্ধ হয়েছে।'
+          : enable
+            ? 'Website chat enabled.'
+            : 'Website chat disabled.',
+      )
       invalidate()
     },
-    onError: () => toast.error('Could not update website chat.'),
+    onError: () =>
+      toast.error(
+        bn ? 'ওয়েবসাইট চ্যাট আপডেট করা যায়নি।' : 'Could not update website chat.',
+      ),
   })
 
   const createEntityMutation = useMutation({
@@ -332,14 +461,19 @@ function ChannelCard({
             : {}),
       }),
     onSuccess: (entity) => {
-      toast.success(`Entity “${entity.name}” created in Sales Channels.`)
+      toast.success(
+        bn
+          ? `সেলস চ্যানেলে “${entity.name}” এনটিটি তৈরি হয়েছে।`
+          : `Entity “${entity.name}” created in Sales Channels.`,
+      )
       setSelectedEntityId(entity.id)
       setCreating(false)
       setNewName('')
       setNewHandle('')
       invalidate()
     },
-    onError: () => toast.error('Could not create the entity.'),
+    onError: () =>
+      toast.error(bn ? 'এনটিটি তৈরি করা যায়নি।' : 'Could not create the entity.'),
   })
 
   const connectMutation = useMutation({
@@ -358,7 +492,11 @@ function ChannelCard({
           url, '_blank', 'noopener=no,width=640,height=760',
         )
         if (!popup) {
-          toast.error('Allow popups for this site to connect.')
+          toast.error(
+            bn
+              ? 'কানেক্ট করতে এই সাইটের পপআপ অনুমতি দিন।'
+              : 'Allow popups for this site to connect.',
+          )
           return
         }
         let centralOrigin = ''
@@ -368,7 +506,8 @@ function ChannelCard({
           const data = event.data as { type?: string; ok?: boolean }
           if (data?.type !== 'ecomate-whatsapp-connect') return
           window.removeEventListener('message', onMessage)
-          if (data.ok) toast.success('WhatsApp connected.')
+          if (data.ok)
+            toast.success(bn ? 'WhatsApp কানেক্ট হয়েছে।' : 'WhatsApp connected.')
           invalidate()
         }
         window.addEventListener('message', onMessage)
@@ -379,13 +518,19 @@ function ChannelCard({
         window.setTimeout(invalidate, 8000)
       } else if (!result.message) {
         toast.info(
-          `${CHANNEL_LABELS[channel]} is not configured on the platform yet.`,
+          bn
+            ? `${CHANNEL_LABELS[channel]} এখনো প্ল্যাটফর্মে কনফিগার করা হয়নি।`
+            : `${CHANNEL_LABELS[channel]} is not configured on the platform yet.`,
         )
       }
       invalidate()
     },
     onError: () =>
-      toast.error(`Could not start the ${CHANNEL_LABELS[channel]} connection.`),
+      toast.error(
+        bn
+          ? `${CHANNEL_LABELS[channel]} কানেকশন শুরু করা যায়নি।`
+          : `Could not start the ${CHANNEL_LABELS[channel]} connection.`,
+      ),
   })
 
   if (
@@ -415,26 +560,40 @@ function ChannelCard({
         >
           {BrandIcon ? <BrandIcon className='size-5' /> : <Globe className='size-5' aria-hidden />}
         </span>
-        <div className='min-w-0 flex-1'>
+        <div className='flex min-w-0 flex-1 items-center gap-0.5'>
           <p className='truncate text-sm font-semibold'>
             {CHANNEL_LABELS[channel]}
           </p>
-          <p className='text-xs leading-snug text-muted-foreground'>
-            {CHANNEL_HINTS[channel]}
-          </p>
+          <HintInfo
+            label={
+              bn
+                ? `${CHANNEL_LABELS[channel]} সম্পর্কে`
+                : `About ${CHANNEL_LABELS[channel]}`
+            }
+            lines={[
+              bn ? CHANNEL_HINTS[channel].bn : CHANNEL_HINTS[channel].en,
+              !isWebsite &&
+                (bn
+                  ? 'এনটিটি সিলেক্ট না করলে অ্যাকাউন্টের নামে নতুন এনটিটি তৈরি হবে। সিলেক্ট করলে সেটাতেই লিংক হবে।'
+                  : 'No entity selected: a new entity named after the account will be created. Select an entity to link to that one instead.'),
+              bn
+                ? 'কানেক্টের পর: ১) টেস্ট মেসেজ পাঠান ২) কে রিপ্লাই দেবে ঠিক করুন ৩) অটো-রিপ্লাইয়ের অবস্থা দেখুন।'
+                : 'After connecting: 1) send a test message 2) assign who replies 3) check the auto-reply status.',
+            ]}
+          />
         </div>
         {!isWebsite && (
           <span
             className='shrink-0 rounded-full px-2 py-0.5 text-[10px] font-semibold'
             style={{ backgroundColor: `${brand.color}1a`, color: brand.color }}
           >
-            {connected.length} connected
+            {bn ? `${connected.length}টি কানেক্টেড` : `${connected.length} connected`}
           </span>
         )}
         {isWebsite && websiteState && <StatusBadge state={websiteState} />}
         {!featureIncluded && (
           <span className='shrink-0 rounded-full bg-muted px-2 py-0.5 text-[10px] font-semibold text-muted-foreground'>
-            Not included in your plan
+            {bn ? 'আপনার প্ল্যানে নেই' : 'Not included in your plan'}
           </span>
         )}
       </div>
@@ -449,14 +608,16 @@ function ChannelCard({
 
       {storefrontBlocked && (
         <p className='text-xs text-muted-foreground'>
-          Requires Storefront — website live chat works only with the
-          Storefront feature.
+          {bn
+            ? 'স্টোরফ্রন্ট লাগবে — ওয়েবসাইট লাইভ চ্যাট শুধু স্টোরফ্রন্ট ফিচার থাকলেই কাজ করে।'
+            : 'Requires Storefront — website live chat works only with the Storefront feature.'}
         </p>
       )}
       {notConfigured && !isWebsite && (
         <p className='text-xs text-muted-foreground'>
-          This channel is not configured on the platform yet. Connecting
-          will explain what is needed.
+          {bn
+            ? 'এই চ্যানেল এখনো প্ল্যাটফর্মে কনফিগার করা হয়নি। কানেক্ট করতে গেলে কী লাগবে জানানো হবে।'
+            : 'This channel is not configured on the platform yet. Connecting will explain what is needed.'}
         </p>
       )}
       {intent?.message && (
@@ -471,7 +632,7 @@ function ChannelCard({
           rel='noreferrer'
           className='inline-flex items-center gap-1 text-xs font-medium text-primary-ink hover:underline'
         >
-          Continue connecting
+          {bn ? 'কানেক্ট করা চালিয়ে যান' : 'Continue connecting'}
           <ExternalLink className='size-3' aria-hidden />
         </a>
       )}
@@ -479,7 +640,9 @@ function ChannelCard({
       {!isWebsite && featureIncluded && (
         <div className='flex flex-col gap-1.5 border-t pt-2'>
           <p className='text-[11px] font-medium'>
-            Sales Channels entity (optional — auto-created on connect)
+            {bn
+              ? 'সেলস চ্যানেল এনটিটি (অপশনাল)'
+              : 'Sales Channels entity (optional)'}
           </p>
           <div className='flex flex-wrap items-center gap-1.5'>
             <EntityPicker
@@ -487,7 +650,11 @@ function ChannelCard({
               entities={entities}
               value={selectedEntityId}
               onChange={setSelectedEntityId}
-              label='Select entity (or auto-create)'
+              label={
+                bn
+                  ? 'এনটিটি সিলেক্ট করুন (বা অটো তৈরি হবে)'
+                  : 'Select entity (or auto-create)'
+              }
             />
             <Button
               size='sm'
@@ -495,7 +662,7 @@ function ChannelCard({
               className='h-7 px-2 text-xs'
               onClick={() => setCreating((v) => !v)}
             >
-              Create entity
+              {bn ? 'এনটিটি তৈরি করুন' : 'Create entity'}
             </Button>
           </div>
           {creating && (
@@ -503,8 +670,10 @@ function ChannelCard({
               <Input
                 value={newName}
                 onChange={(e) => setNewName(e.target.value)}
-                placeholder='Entity name, e.g. Page name'
-                aria-label='New entity name'
+                placeholder={
+                  bn ? 'এনটিটির নাম, যেমন পেজের নাম' : 'Entity name, e.g. Page name'
+                }
+                aria-label={bn ? 'নতুন এনটিটির নাম' : 'New entity name'}
                 className='h-8 text-sm'
               />
               <Input
@@ -512,10 +681,22 @@ function ChannelCard({
                 onChange={(e) => setNewHandle(e.target.value)}
                 placeholder={
                   channel === 'WHATSAPP'
-                    ? 'WhatsApp number'
-                    : 'Username (optional)'
+                    ? bn
+                      ? 'WhatsApp নাম্বার'
+                      : 'WhatsApp number'
+                    : bn
+                      ? 'ইউজারনেম (অপশনাল)'
+                      : 'Username (optional)'
                 }
-                aria-label={channel === 'WHATSAPP' ? 'WhatsApp number' : 'Entity username'}
+                aria-label={
+                  channel === 'WHATSAPP'
+                    ? bn
+                      ? 'WhatsApp নাম্বার'
+                      : 'WhatsApp number'
+                    : bn
+                      ? 'এনটিটির ইউজারনেম'
+                      : 'Entity username'
+                }
                 className='h-8 text-sm'
               />
               <Button
@@ -529,14 +710,9 @@ function ChannelCard({
                 }
                 onClick={() => createEntityMutation.mutate()}
               >
-                Create and select
+                {bn ? 'তৈরি করে সিলেক্ট করুন' : 'Create and select'}
               </Button>
             </div>
-          )}
-          {!selectedEntityId && !creating && (
-            <p className='text-[11px] text-muted-foreground'>
-              Mapping preview: selected account → নতুন entity (account নামে) তৈরি হবে; entity select করলে সেটাতেই link হবে।
-            </p>
           )}
         </div>
       )}
@@ -545,7 +721,7 @@ function ChannelCard({
         {isWebsite ? (
           <>
             <label htmlFor='inbox-website-toggle' className='text-xs font-medium'>
-              Website chat
+              {bn ? 'ওয়েবসাইট চ্যাট' : 'Website chat'}
             </label>
             <Switch
               id='inbox-website-toggle'
@@ -560,7 +736,7 @@ function ChannelCard({
                 !featureIncluded
               }
               onCheckedChange={(checked) => websiteMutation.mutate(checked)}
-              aria-label='Enable website chat'
+              aria-label={bn ? 'ওয়েবসাইট চ্যাট চালু করুন' : 'Enable website chat'}
             />
           </>
         ) : (
@@ -573,8 +749,12 @@ function ChannelCard({
             onClick={() => connectMutation.mutate()}
           >
             {connected.length > 0
-              ? 'Reconnect / connect another'
-              : 'Connect account'}
+              ? bn
+                ? 'আবার কানেক্ট / আরেকটি কানেক্ট করুন'
+                : 'Reconnect / connect another'
+              : bn
+                ? 'অ্যাকাউন্ট কানেক্ট করুন'
+                : 'Connect account'}
           </Button>
         )}
       </div>
@@ -583,6 +763,7 @@ function ChannelCard({
 }
 
 function ChannelsBody() {
+  const bn = useBn()
   const query = useQuery({
     queryKey: ['inbox-channels'],
     queryFn: inboxApi.channels,
@@ -597,7 +778,7 @@ function ChannelsBody() {
   if (query.isPending) {
     return (
       <p className='text-sm text-muted-foreground' role='status'>
-        Loading channels…
+        {bn ? 'চ্যানেল লোড হচ্ছে…' : 'Loading channels…'}
       </p>
     )
   }
@@ -609,9 +790,6 @@ function ChannelsBody() {
 
   return (
     <div className='min-h-0 flex-1 overflow-y-auto'>
-      <p className='mb-3 max-w-xl text-sm text-muted-foreground'>
-        Connect-এর পর: ১) test message ২) কে reply দেবে assign ৩) auto-reply অবস্থা যাচাই করুন।
-      </p>
       <div className='grid grid-cols-1 gap-3 sm:grid-cols-2 xl:grid-cols-3'>
         {groupChannels(query.data).map(({ channel, connections }) => (
           <ChannelCard

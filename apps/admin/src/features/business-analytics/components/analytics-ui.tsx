@@ -145,12 +145,12 @@ export function AnalyticsPageHeader({
   tileClassName?: string
 }) {
   return (
-    <div className="flex items-center gap-3">
-      <span className={cn('chart-card-header-icon border', tileClassName)}>
+    <div className="flex min-w-0 items-center gap-3">
+      <span className={cn('chart-card-header-icon shrink-0 border', tileClassName)}>
         <Icon className="h-5 w-5" aria-hidden />
       </span>
-      <div>
-        <h1 className="flex items-center gap-2 text-2xl font-bold">
+      <div className="min-w-0">
+        <h1 className="flex items-center gap-2 text-xl font-bold sm:text-2xl">
           {title}
           {subtitle ? <PageInfo text={subtitle} /> : null}
         </h1>

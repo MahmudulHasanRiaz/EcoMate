@@ -523,6 +523,11 @@ export function AuthenticatedLayout({ children }: AuthenticatedLayoutProps) {
             data-panel={panel}
             className={cn(
               '@container/content',
+              // min-w-0: a flex child defaults to min-content width, so one
+              // wide filter row could push the whole inset past the phone
+              // viewport (horizontal overflow / cut content). Content must
+              // shrink/scroll inside the inset, never widen it.
+              'min-w-0',
               'has-data-[layout=fixed]:h-dvh',
               'peer-data-[variant=inset]:has-data-[layout=fixed]:h-[calc(100dvh-(var(--spacing)*4))]'
             )}
