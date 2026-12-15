@@ -173,3 +173,30 @@ provider-side registration.
 
 ## WABA resolution (2026-12-14)
 Code captured but resolution failed: granular targets carried business-portfolio ids and business edges returned `(#100) nonexisting field`. Latest Graph: granular `whatsapp_business_*` target_ids are documented as WABA/Messaging-account ids; `owned_whatsapp_business_accounts` = portfolio-owned, `client_whatsapp_business_accounts` = shared with that portfolio; portfolio edges normally need `business_management`, so a BISU token may see them as nonexisting. Resolver order: session `waba_id`/`messaging_account_ids` → granular targets as WABA `/{id}/phone_numbers` → business owned/client edges → node probe (`owner_business_info`) → session `phone_number_id`. Any nonexisting-field error retries once with default fields. WhatsApp resolution floors Graph at v24 (console may pin v21, pre-Messaging-account model).
+
+## Webhook fields (app level + per account, 2026-12-15)
+
+Two subscriptions must agree, or events silently never arrive:
+
+1. **App level** (Meta app → Webhooks): Page and Instagram objects
+   point at the PRODUCTION callback
+   `https://api.em.commercians.com/api/webhooks/inbox/meta`
+   (WhatsApp: `.../api/webhooks/inbox/whatsapp`). One callback per
+   object — staging needs its own Meta app, never flip prod back.
+   Subscribe every field below, not just `messages`: with only
+   `messages`, customer reactions / deliveries / reads cannot
+   arrive no matter what the code does.
+2. **Per account** (`POST /{id}/subscribed_apps`): code subscribes
+   the same lists at connect and self-heals on channel listing
+   (`MESSENGER_WEBHOOK_FIELDS` / `INSTAGRAM_WEBHOOK_FIELDS` in
+   `apps/backend/src/inbox/providers.ts`).
+
+- Page: `messages,message_echoes,messaging_postbacks,message_deliveries,message_reads,message_reactions,message_edits,messaging_handovers,messaging_referrals,messaging_optins`
+- Instagram: `messages,messaging_seen,messaging_postbacks,message_reactions,messaging_referral,messaging_optins`
+
+The reaction field is `message_reactions` on both surfaces
+(`messaging_reactions` is invalid and rejects the whole
+subscribed_apps call). Quoted replies: inbound carries
+`message.reply_to.mid`; outbound Messenger + Instagram both accept
+`message.reply_to {mid}`. Reactions both ways use
+`sender_action: react|unreact` with `payload {message_id, reaction}`.

@@ -812,4 +812,23 @@ describe('reactions, edit/delete, typing', () => {
       catalogProductIds: ['p1'],
     }))
   })
+
+  it('falls back to HTTP on ANY socket ack error, same clientMessageId', async () => {
+    // Live bug 2026-12-15: a 'forbidden'/entitlement ack error was
+    // rethrown with no HTTP attempt, so no POST reached tenant-api.
+    getInboxSocket()
+    const emitWithAck = vi.fn().mockResolvedValue({ ok: false, error: 'forbidden' })
+    mockSocket.timeout.mockReturnValue({ emitWithAck } as never)
+    mockApi.post.mockResolvedValue({
+      data: { id: 'm10', body: 'hi', direction: 'OUTBOUND' },
+    })
+    const message = await sendInboxMessageRealtime({
+      conversationId: 'c1', body: 'hi', kind: 'reply', clientMessageId: 'cm3',
+    })
+    expect(message.id).toBe('m10')
+    expect(mockApi.post).toHaveBeenCalledWith(
+      '/inbox/conversations/c1/messages',
+      expect.objectContaining({ body: 'hi', clientMessageId: 'cm3' }),
+    )
+  })
 })

@@ -1073,8 +1073,9 @@ export function emitInboxRead(conversationId: string) {
 
 /**
  * Send over the socket and await the server ack. Falls back to the
- * HTTP endpoint (same idempotency key) when the socket is down, so a
- * reply is never lost to a transient disconnect.
+ * HTTP endpoint (same idempotency key) on ANY socket failure — down,
+ * timeout, or an error ack — so a reply is never lost to a transient
+ * disconnect and a real server refusal surfaces over HTTP.
  */
 export async function sendInboxMessageRealtime(input: {
   conversationId: string
@@ -1103,12 +1104,16 @@ export async function sendInboxMessageRealtime(input: {
       )
       if (ack.ok === true && ack.message) return normalizeMessage(ack.message)
       throw new Error(asString(ack.error) ?? 'send_failed')
-    } catch (error) {
-      if (error instanceof Error && error.message !== 'send_failed' && !/timeout/i.test(error.message)) {
-        throw error
-      }
-      // Timeout/disconnect: HTTP retry with the same clientMessageId is
-      // idempotent on the server, so this cannot double-send.
+    } catch {
+      // ANY socket failure falls back to HTTP with the same
+      // clientMessageId (idempotent on the server, so no double-send).
+      // Live bug 2026-12-15: a non-'send_failed' ack error (e.g. an
+      // entitlement/permission throw inside postMessage) was rethrown
+      // here, so no HTTP POST ever reached tenant-api, nothing was
+      // logged server-side, and the reply simply failed. The HTTP
+      // attempt either succeeds (socket-only failure: stale ticket /
+      // permission snapshot) or surfaces the real server error with a
+      // status code the toast can show and logs can prove.
     }
   }
   const res = await apiClient.post(

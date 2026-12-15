@@ -576,11 +576,9 @@ async function metaPost(
 
 /**
  * Send one Messenger/Instagram Send API payload (text, attachment,
- * generic-template catalog, quick_replies, IG reply_to quote — the
- * caller composes `message`). Returns mid.
- * NOTE: Messenger has no quote/reply_to send parameter (Instagram
- * does); Messenger quotes stay a local snapshot only — documented,
- * never silently faked as a provider quote.
+ * generic-template catalog, quick_replies, reply_to quote — the
+ * caller composes `message`). Returns mid. Both surfaces accept
+ * message.reply_to { mid } for a quoted reply (verified 2026-12-15).
  */
 export async function metaSendMessage(
   apps: InboxChannelApps,
@@ -623,10 +621,13 @@ export async function metaSenderAction(
 }
 
 /**
- * React / unreact on Messenger or Instagram. Instagram only supports
- * the "love" reaction, so a heart emoji maps to `love` and any other
- * emoji is an honest non-retryable error instead of a wrong reaction.
- * Empty emoji = unreact.
+ * React / unreact on Messenger or Instagram: sender_action
+ * react/unreact with payload { message_id, reaction: <emoji> }.
+ * Both surfaces accept an arbitrary emoji (verified against current
+ * Meta docs 2026-12-15; the old Instagram love-only restriction was
+ * stale and rejected every other staff reaction). A heart still
+ * maps to the named 'love' reaction Instagram documents. Empty
+ * emoji = unreact.
  */
 export async function metaSendReaction(
   apps: InboxChannelApps,
@@ -646,14 +647,7 @@ export async function metaSendReaction(
     return;
   }
   let reaction = emoji;
-  if (channel === 'INSTAGRAM') {
-    if (!['❤️', '❤', '♥️', '♥', 'love'].includes(emoji)) {
-      throw new ProviderError(
-        'Instagram only supports the love (❤️) reaction',
-        400,
-        false,
-      );
-    }
+  if (channel === 'INSTAGRAM' && ['❤️', '❤', '♥️', '♥'].includes(emoji)) {
     reaction = 'love';
   }
   await metaPost(apps, accountId, token, 'messages', {

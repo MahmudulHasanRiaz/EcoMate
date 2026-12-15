@@ -178,14 +178,19 @@ describe('provider payloads', () => {
     expect(fetchCalls).toHaveLength(2);
   });
 
-  it('IG heart maps to love, other emoji is an honest error, empty unreacts', async () => {
+  it('IG heart maps to love, other emoji sends as-is, empty unreacts', async () => {
     await metaSendReaction(apps, 'ig-1', 'tok', 'user-1', 'mid.9', '❤️', 'INSTAGRAM');
     expect(fetchCalls[0].body).toMatchObject({
       sender_action: 'react', payload: { message_id: 'mid.9', reaction: 'love' },
     });
-    await expect(
-      metaSendReaction(apps, 'ig-1', 'tok', 'user-1', 'mid.9', '😂', 'INSTAGRAM'),
-    ).rejects.toThrow(/only supports the love/);
+    await metaSendReaction(apps, 'ig-1', 'tok', 'user-1', 'mid.9', '😂', 'INSTAGRAM');
+    expect(fetchCalls.at(-1)!.body).toMatchObject({
+      sender_action: 'react', payload: { message_id: 'mid.9', reaction: '😂' },
+    });
+    await metaSendReaction(apps, 'page-1', 'tok', 'user-1', 'mid.9', '👍', 'MESSENGER');
+    expect(fetchCalls.at(-1)!.body).toMatchObject({
+      sender_action: 'react', payload: { message_id: 'mid.9', reaction: '👍' },
+    });
     await metaSendReaction(apps, 'page-1', 'tok', 'user-1', 'mid.9', '', 'MESSENGER');
     expect(fetchCalls.at(-1)!.body.sender_action).toBe('unreact');
   });
@@ -294,6 +299,22 @@ describe('attemptSend parity', () => {
     expect(bodies[2]).toMatchObject({
       text: 'options?',
       quick_replies: [{ content_type: 'text', title: 'Order', payload: 'Order' }],
+    });
+  });
+
+  it('Messenger text quote sends reply_to mid (not local-only)', async () => {
+    const conv = { id: 'conv-1', channel: 'MESSENGER', connectionId: 'conn-1', externalThreadId: 'psid-1' };
+    const { svc } = makeService({
+      channel: 'MESSENGER',
+      message: {
+        id: 'msg-1', status: 'QUEUED', body: 'quoted reply', replyToMessageId: 'target-1',
+        metadata: {}, conversation: conv,
+      },
+    });
+    await inTenant(() => svc.attemptSend('msg-1'));
+    expect(fetchCalls).toHaveLength(1);
+    expect(fetchCalls[0].body.message).toMatchObject({
+      text: 'quoted reply', reply_to: { mid: 'in.1' },
     });
   });
 

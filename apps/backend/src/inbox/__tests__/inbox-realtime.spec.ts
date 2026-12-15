@@ -6,7 +6,8 @@ import {
   responseTimeStats,
 } from '../inbox-events.service';
 import { resolveQuote } from '../inbox-message-content';
-import { InboxRealtimeGateway } from '../inbox-realtime.gateway';
+import { describeSendError, InboxRealtimeGateway } from '../inbox-realtime.gateway';
+import { ForbiddenException } from '@nestjs/common';
 import {
   signInboxSocketTicket,
   verifyInboxSocketTicket,
@@ -17,6 +18,21 @@ process.env.APP_ENCRYPTION_KEY =
   process.env.APP_ENCRYPTION_KEY || 'a'.repeat(64);
 delete process.env.REDIS_URL;
 delete process.env.REDIS_HOST;
+
+describe('describeSendError', () => {
+  it('extracts code+message from object HttpExceptions', () => {
+    const error = new ForbiddenException({
+      statusCode: 403,
+      code: 'FEATURE_NOT_INCLUDED',
+      feature: 'inbox_facebook',
+      message: 'Feature "inbox_facebook" is not included in your plan',
+    });
+    expect(describeSendError(error)).toBe(
+      'FEATURE_NOT_INCLUDED: Feature "inbox_facebook" is not included in your plan',
+    );
+    expect(describeSendError(new Error('forbidden'))).toBe('forbidden');
+  });
+});
 
 describe('inbox socket tickets', () => {
   it('round-trips admin and visitor tickets, rejects tampering', () => {
