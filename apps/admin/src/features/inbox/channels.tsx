@@ -24,9 +24,9 @@ import { CHANNEL_BRAND, CHANNEL_ICON_COMPONENTS } from './channel-icons'
 const CHANNEL_HINTS: Record<InboxChannel, string> = {
   MESSENGER: 'Each Facebook Page connects separately',
   INSTAGRAM:
-    'Pick “current Instagram accounts only” in Meta to see and choose accounts',
+    'Account list-এ না এলে: professional account কিনা ও Facebook Page-এর সাথে linked কিনা যাচাই করুন',
   WHATSAPP:
-    'Only numbers in a Business Manager you can share are selectable; Meta test numbers are for testing only',
+    'Number selectable না হলে: Business Manager-এ আছে কিনা, অন্য provider-এ connected কিনা, payment/verification বাকি কিনা যাচাই করুন',
   TIKTOK: 'Each TikTok account connects separately',
   WEBSITE: 'Chat on your storefront',
 }
@@ -121,9 +121,11 @@ function EntityPicker({
 function ConnectionRow({
   state,
   entities,
+  duplicateName,
 }: {
   state: ChannelState
   entities: SalesChannelEntityOption[]
+  duplicateName?: boolean
 }) {
   const queryClient = useQueryClient()
   const [confirming, setConfirming] = useState(false)
@@ -178,13 +180,15 @@ function ConnectionRow({
               ? `Sales Channels entity: ${state.salesChannelEntity.name}`
               : 'Not linked to a Sales Channels entity'}
             {state.externalAccountId
-              ? ` · ID ${state.externalAccountId}`
+              ? ` · ID …${state.externalAccountId.slice(-6)}`
               : ''}
             {connectedDate ? ` · Connected ${connectedDate}` : ''}
           </p>
         </div>
         <StatusBadge state={state} />
       </div>
+      {duplicateName && <p className='text-[11px] text-amber-600'>⚠ একই নামের আরেকটি account আছে — ID-র শেষ অংশ দেখে আলাদা করুন</p>}
+      {state.connected && !state.lastError && <p className='text-[11px] text-muted-foreground'>Test: এই account-এ message পাঠিয়ে inbox-এ আসে কিনা যাচাই করুন</p>}
       {state.lastError && (
         <p className='text-[11px] text-destructive'>{state.lastError}</p>
       )}
@@ -438,11 +442,7 @@ function ChannelCard({
       {!isWebsite && accounts.length > 0 && (
         <ul className='flex flex-col gap-1.5'>
           {accounts.map((state, index) => (
-            <ConnectionRow
-              key={state.connectionId ?? `${channel}-${index}`}
-              state={state}
-              entities={entities}
-            />
+            <ConnectionRow key={state.connectionId ?? `${channel}-${index}`} state={state} entities={entities} duplicateName={accounts.filter(a=>(a.displayName??a.accountName)===(state.displayName??state.accountName)).length>1} />
           ))}
         </ul>
       )}
@@ -535,8 +535,7 @@ function ChannelCard({
           )}
           {!selectedEntityId && !creating && (
             <p className='text-[11px] text-muted-foreground'>
-              No entity selected: one is created from the connected
-              account name.
+              Mapping preview: selected account → নতুন entity (account নামে) তৈরি হবে; entity select করলে সেটাতেই link হবে।
             </p>
           )}
         </div>
@@ -574,7 +573,7 @@ function ChannelCard({
             onClick={() => connectMutation.mutate()}
           >
             {connected.length > 0
-              ? 'Connect another account'
+              ? 'Reconnect / connect another'
               : 'Connect account'}
           </Button>
         )}
@@ -611,8 +610,7 @@ function ChannelsBody() {
   return (
     <div className='min-h-0 flex-1 overflow-y-auto'>
       <p className='mb-3 max-w-xl text-sm text-muted-foreground'>
-        Every Page, account and number connects separately and links to
-        its Sales Channels entity. Connecting one never blocks another.
+        Connect-এর পর: ১) test message ২) কে reply দেবে assign ৩) auto-reply অবস্থা যাচাই করুন।
       </p>
       <div className='grid grid-cols-1 gap-3 sm:grid-cols-2 xl:grid-cols-3'>
         {groupChannels(query.data).map(({ channel, connections }) => (
