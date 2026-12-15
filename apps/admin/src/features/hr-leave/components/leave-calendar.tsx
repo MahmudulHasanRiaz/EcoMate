@@ -1,7 +1,8 @@
 import { useMemo } from 'react'
+import { EcoMateLoader } from '@/assets/ecomate-loader'
 import { getDay, getDaysInMonth, startOfMonth } from 'date-fns'
 import { cn } from '@/lib/utils'
-import { Loader2, RotateCcw } from 'lucide-react'
+import { RotateCcw } from 'lucide-react'
 import { Button } from '@/components/ui/button'
 import { useCalendarQuery } from '../hooks'
 
@@ -47,7 +48,7 @@ export function LeaveCalendar({
   if (isLoading) {
     return (
       <div className='flex justify-center py-6'>
-        <Loader2 className='animate-spin h-6 w-6 text-muted-foreground' />
+        <EcoMateLoader size='sm' />
       </div>
     )
   }

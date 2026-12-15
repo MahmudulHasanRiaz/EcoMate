@@ -1,4 +1,4 @@
-import { Loader } from 'lucide-react'
+import { EcoMateLoader } from '@/assets/ecomate-loader'
 import { cn } from '@/lib/utils'
 import {
   Select,
@@ -41,7 +41,7 @@ export function SelectDropdown({
         {isPending ? (
           <SelectItem disabled value='loading' className='h-14'>
             <div className='flex items-center justify-center gap-2'>
-              <Loader className='h-5 w-5 animate-spin' />
+              <EcoMateLoader size='sm' />
               {'  '}
               Loading...
             </div>

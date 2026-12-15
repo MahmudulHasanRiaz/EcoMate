@@ -1,7 +1,7 @@
 import {
   createContext,
   useContext,
-  useEffect,
+  useLayoutEffect,
   useState,
   type ReactNode,
 } from 'react'
@@ -143,6 +143,30 @@ const PHRASES: Record<string, string> = {
   Tags: 'ট্যাগ',
   Transfers: 'ট্রান্সফার',
   Funding: 'ফান্ডিং',
+  'Activity Logs': 'অ্যাক্টিভিটি লগ',
+  'Analytics & Performance': 'অ্যানালিটিক্স ও পারফরম্যান্স',
+  'Auth & Integrations': 'অথ ও ইন্টিগ্রেশন',
+  'Auto Replies': 'অটো রিপ্লাই',
+  'Saved Replies': 'সেভ করা রিপ্লাই',
+  Backup: 'ব্যাকআপ',
+  'Branding & Identity': 'ব্র্যান্ডিং ও পরিচিতি',
+  Channels: 'চ্যানেল',
+  'Custom Domains': 'কাস্টম ডোমেইন',
+  'Homepage Sections': 'হোমপেজ সেকশন',
+  Menu: 'মেনু',
+  'Order Statuses': 'অর্ডার স্ট্যাটাস',
+  'Payment Gateways': 'পেমেন্ট গেটওয়ে',
+  Performance: 'পারফরম্যান্স',
+  'Price Label': 'দামের লেবেল',
+  Reconciliation: 'রিকনসিলিয়েশন',
+  'SMS Notifications': 'SMS নোটিফিকেশন',
+  'SMTP / Email': 'SMTP / ইমেইল',
+  Secondary: 'সেকেন্ডারি',
+  Storage: 'স্টোরেজ',
+  'Store Availability Rules': 'স্টোর অ্যাভেইলেবিলিটির নিয়ম',
+  Storefront: 'স্টোরফ্রন্ট',
+  'System Settings': 'সিস্টেম সেটিংস',
+  'Tracking & Analytics': 'ট্র্যাকিং ও অ্যানালিটিক্স',
   // Common actions
   Cancel: 'ক্যানসেল',
   Save: 'সেভ করুন',
@@ -476,6 +500,13 @@ const WORDS: Record<string, string> = {
   returned: 'ফেরত এসেছে', refunded: 'রিফান্ড হয়েছে', blocked: 'ব্লক করা',
   unblocked: 'আনব্লক করা হয়েছে', priority: 'প্রায়োরিটি', urgent: 'জরুরি',
   normal: 'সাধারণ', manual: 'ম্যানুয়াল', automatic: 'অটোমেটিক', auto: 'অটো',
+  activity2: 'অ্যাক্টিভিটি', logs: 'লগ', log: 'লগ', saved2: 'সেভ করা',
+  replies: 'রিপ্লাই', reply: 'রিপ্লাই', backup: 'ব্যাকআপ', branding: 'ব্র্যান্ডিং',
+  identity: 'পরিচিতি', domains: 'ডোমেইন', domain: 'ডোমেইন', homepage: 'হোমপেজ',
+  sections: 'সেকশন', section: 'সেকশন', statuses: 'স্ট্যাটাস', gateways: 'গেটওয়ে',
+  gateway: 'গেটওয়ে', reconciliation: 'রিকনসিলিয়েশন', storage: 'স্টোরেজ',
+  storefront: 'স্টোরফ্রন্ট', rules: 'নিয়ম', rule: 'নিয়ম', menu: 'মেনু',
+  secondary: 'সেকেন্ডারি', auth: 'অথ', sms: 'SMS', smtp: 'SMTP',
 }
 
 const SKIP_TAGS = new Set(['SCRIPT', 'STYLE', 'CODE', 'PRE', 'TEXTAREA', 'INPUT', 'SELECT'])
@@ -593,7 +624,7 @@ export function LanguageProvider({ children }: { children: ReactNode }) {
     }
   }
 
-  useEffect(() => {
+  useLayoutEffect(() => {
     document.documentElement.lang = language === 'bn' ? 'bn' : 'en'
     document.documentElement.classList.toggle('admin-lang-bn', language === 'bn')
     if (language !== 'bn') {
@@ -601,12 +632,7 @@ export function LanguageProvider({ children }: { children: ReactNode }) {
       return
     }
     translateNode(document.body)
-    let scheduled = false
     const observer = new MutationObserver((mutations) => {
-      if (scheduled) return
-      scheduled = true
-      requestAnimationFrame(() => {
-        scheduled = false
         for (const m of mutations) {
           if (m.type === 'characterData') {
             const t = m.target as Text
@@ -624,7 +650,6 @@ export function LanguageProvider({ children }: { children: ReactNode }) {
             }
           }
         }
-      })
     })
     observer.observe(document.body, {
       childList: true,

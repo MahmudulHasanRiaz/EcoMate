@@ -1,4 +1,5 @@
 import { useState } from 'react'
+import { EcoMateLoader } from '@/assets/ecomate-loader'
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query'
 import { toast } from 'sonner'
 import { apiClient } from '@/lib/api-client'
@@ -18,7 +19,7 @@ import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select'
 import { Switch } from '@/components/ui/switch'
-import { Building2, Package, MapPin, ArrowLeftRight, ExternalLink, Loader2, Plus, Pencil, Trash2 } from 'lucide-react'
+import { Building2, Package, MapPin, ArrowLeftRight, ExternalLink, Plus, Pencil, Trash2 } from 'lucide-react'
 import { UserBadge } from '@/components/user-badge'
 import { Link } from '@tanstack/react-router'
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table'
@@ -188,7 +189,7 @@ function BinFormDialog({
         <DialogFooter>
           <Button variant='outline' onClick={() => onOpenChange(false)} disabled={pending}>Cancel</Button>
           <Button onClick={handleSubmit} disabled={pending}>
-            {pending && <Loader2 className='animate-spin h-4 w-4 mr-1' />}
+            {pending && <EcoMateLoader size='sm' />}
             {isEdit ? 'Update' : 'Create'}
           </Button>
         </DialogFooter>
@@ -296,7 +297,7 @@ function WarehouseDetailsForm({ warehouse }: { warehouse: any }) {
         </div>
         <div className='flex justify-end pt-1'>
           <Button size='sm' onClick={handleUpdate} disabled={!dirty || updateMut.isPending}>
-            {updateMut.isPending && <Loader2 className='animate-spin h-4 w-4 mr-1' />}
+            {updateMut.isPending && <EcoMateLoader size='sm' />}
             Update
           </Button>
         </div>
@@ -409,11 +410,11 @@ export function WarehouseWorkspaceDrawer({ open, onOpenChange, warehouse }: Ware
             <div className="grid grid-cols-3 gap-4">
               <div className="rounded-lg border bg-card p-3">
                 <div className="text-xs font-medium text-muted-foreground">Units on Hand</div>
-                <div className="text-xl font-bold mt-1">{statsLoading ? <Loader2 className="h-4 w-4 animate-spin" /> : totalUnits.toLocaleString()}</div>
+                <div className="text-xl font-bold mt-1">{statsLoading ? <EcoMateLoader size='sm' /> : totalUnits.toLocaleString()}</div>
               </div>
               <div className="rounded-lg border bg-card p-3">
                 <div className="text-xs font-medium text-muted-foreground">Inventory Value (Base Price)</div>
-                <div className="text-xl font-bold mt-1">{statsLoading ? <Loader2 className="h-4 w-4 animate-spin" /> : pricedRows.length ? `৳${totalValue.toLocaleString()}` : '—'}</div>
+                <div className="text-xl font-bold mt-1">{statsLoading ? <EcoMateLoader size='sm' /> : pricedRows.length ? `৳${totalValue.toLocaleString()}` : '—'}</div>
               </div>
               <div className="rounded-lg border bg-card p-3">
                 <div className="text-xs font-medium text-muted-foreground">Bin Locations</div>
@@ -451,7 +452,7 @@ export function WarehouseWorkspaceDrawer({ open, onOpenChange, warehouse }: Ware
                       {binsLoading ? (
                         <TableRow>
                           <TableCell colSpan={6} className="text-center py-6">
-                            <Loader2 className="h-4 w-4 animate-spin mx-auto" />
+                            <EcoMateLoader size='sm' />
                           </TableCell>
                         </TableRow>
                       ) : bins.length > 0 ? (
@@ -499,7 +500,7 @@ export function WarehouseWorkspaceDrawer({ open, onOpenChange, warehouse }: Ware
               <TabsContent value="activity" className="space-y-4 pt-4">
                 {activityLoading ? (
                   <div className="flex items-center justify-center py-8">
-                    <Loader2 className="h-5 w-5 animate-spin text-muted-foreground" />
+                    <EcoMateLoader size='sm' />
                   </div>
                 ) : (
                   <div className="rounded-md border bg-card">
@@ -581,7 +582,7 @@ export function WarehouseWorkspaceDrawer({ open, onOpenChange, warehouse }: Ware
               onClick={() => deleteBinConfirm && deleteBinMut.mutate(deleteBinConfirm)}
               disabled={deleteBinMut.isPending}
             >
-              {deleteBinMut.isPending && <Loader2 className='animate-spin h-4 w-4 mr-1' />}
+              {deleteBinMut.isPending && <EcoMateLoader size='sm' />}
               Delete
             </Button>
           </DialogFooter>
