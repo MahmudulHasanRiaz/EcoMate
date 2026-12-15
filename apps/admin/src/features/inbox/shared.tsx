@@ -37,7 +37,7 @@ export function relativeTime(iso?: string): string {
 }
 
 import { Globe, MessageCircle } from 'lucide-react'
-import { InstagramIcon, MessengerIcon, TikTokIcon, WhatsAppIcon } from './channel-icons'
+import { CHANNEL_BRAND, InstagramIcon, MessengerIcon, TikTokIcon, WhatsAppIcon } from './channel-icons'
 
 export function channelLabel(channel: string): string {
   return CHANNEL_LABELS[channel as InboxChannel] ?? channel
@@ -187,6 +187,7 @@ export function ResponseTimeBadge({ stats }: { stats: ResponseTimeStats | null |
 
 export function ChannelIdentityBadge(input: ChannelIdentity) {
   const Icon = CHANNEL_ICONS[input.channel.toUpperCase()] ?? MessageCircle
+  const brand = CHANNEL_BRAND[input.channel.toUpperCase()]
   // Website source is the store domain; the admin runs on the tenant
   // host, so the current hostname is that domain.
   const storeDomain =
@@ -195,8 +196,13 @@ export function ChannelIdentityBadge(input: ChannelIdentity) {
         (typeof window !== 'undefined' ? window.location.hostname : null))
       : input.storeDomain
   return (
-    <span className='inline-flex min-w-0 shrink-0 items-center gap-1 rounded-full border border-border bg-muted/60 px-1.5 py-px text-[10px] font-medium text-muted-foreground'>
-      <Icon className='size-3 shrink-0' aria-hidden />
+    <span
+      className='inline-flex min-w-0 shrink-0 items-center gap-1 rounded-full border px-1.5 py-px text-[10px] font-medium text-foreground/80'
+      style={brand ? { borderColor: `${brand.color}40`, backgroundColor: `${brand.color}14` } : undefined}
+    >
+      <span style={brand ? { color: brand.color } : undefined} className='inline-flex shrink-0'>
+        <Icon className='size-3 shrink-0' aria-hidden />
+      </span>
       <span className='truncate'>
         {channelIdentityLabel({ ...input, storeDomain })}
       </span>

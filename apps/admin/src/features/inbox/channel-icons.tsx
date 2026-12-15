@@ -25,3 +25,16 @@ export const WhatsAppIcon = base(
 export const TikTokIcon = base(
   <path d='M19.59 6.69a4.83 4.83 0 0 1-3.77-4.25V2h-3.45v13.67a2.89 2.89 0 0 1-5.2 1.74 2.89 2.89 0 0 1 2.31-4.64 2.93 2.93 0 0 1 .88.13V9.4a6.84 6.84 0 0 0-1-.05A6.33 6.33 0 0 0 5 20.1a6.34 6.34 0 0 0 10.86-4.43v-7a8.16 8.16 0 0 0 4.77 1.52v-3.4a4.85 4.85 0 0 1-1-.1Z' />,
 )
+
+/** Brand identity per channel: real logo colour so a config box /
+ * badge is recognised at a glance, no reading needed. */
+export const CHANNEL_BRAND: Record<string, { color: string; gradient: string }> = {
+  MESSENGER: { color: '#0084FF', gradient: 'linear-gradient(135deg,#00B2FF,#006AFF 45%,#A033FF 75%,#FF5280)' },
+  INSTAGRAM: { color: '#D62976', gradient: 'linear-gradient(45deg,#FEDA75,#FA7E1E 30%,#D62976 55%,#962FBF 80%,#4F5BD5)' },
+  WHATSAPP: { color: '#128C7E', gradient: 'linear-gradient(135deg,#25D366,#128C7E)' },
+  TIKTOK: { color: '#000000', gradient: 'linear-gradient(135deg,#25F4EE,#000000 45%,#FE2C55)' },
+  WEBSITE: { color: '#2563EB', gradient: 'linear-gradient(135deg,#3B82F6,#1D4ED8)' },
+}
+export const CHANNEL_ICON_COMPONENTS: Record<string, (p: IconProps) => React.ReactNode> = {
+  MESSENGER: MessengerIcon, INSTAGRAM: InstagramIcon, WHATSAPP: WhatsAppIcon, TIKTOK: TikTokIcon,
+}
