@@ -51,13 +51,16 @@ export function DashboardWrapper({ route }: DashboardWrapperProps) {
       
       {route === 'mon' ? (
         <Main>
-          <div className="mb-4 flex flex-col flex-wrap gap-3 sm:flex-row sm:items-center sm:justify-between">
-            <div className="page-header">
+          {/* min-w-0 chain + no flex-wrap: on mobile the title stacks above
+              ONE scrollable preset row (DateFilter scrolls internally);
+              wrapping here is what let the filter bar cut/overflow. */}
+          <div className="mb-4 flex min-w-0 flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
+            <div className="page-header min-w-0">
               <span className="page-header-icon bg-info-soft text-info">
                 <LayoutGrid className="size-4" />
               </span>
-              <div>
-                <h1 className="text-xl font-semibold tracking-tight">Management Dashboard</h1>
+              <div className="min-w-0">
+                <h1 className="text-lg font-semibold tracking-tight sm:text-xl">Management Dashboard</h1>
                 <p className="text-xs text-muted-foreground">
                   Now · what needs attention — trends, profit and comparisons live in{' '}
                   <Link to="/mon/analytics" className="underline underline-offset-2">Analytics</Link>.

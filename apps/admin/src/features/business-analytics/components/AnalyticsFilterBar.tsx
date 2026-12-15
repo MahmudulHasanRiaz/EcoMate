@@ -52,10 +52,13 @@ function DimSelect({
   disabled?: boolean
 }) {
   return (
-    <label className="flex flex-col gap-1 text-xs text-muted-foreground">
-      {label}
+    // min-w-0 + justify-end: in the mobile 2-col grid the cell shrinks to
+    // fit the viewport (never a fixed 144px that pushes the row out) and
+    // triggers stay bottom-aligned even when a label wraps to two lines.
+    <label className="flex min-w-0 flex-col justify-end gap-1 text-xs text-muted-foreground">
+      <span className="leading-tight">{label}</span>
       <Select value={value ?? '__all'} disabled={disabled || loading} onValueChange={(v) => onPick(v === '__all' ? undefined : v)}>
-        <SelectTrigger className="tap-h h-10 w-36 cursor-pointer text-xs">
+        <SelectTrigger className="tap-h h-10 w-full min-w-0 cursor-pointer text-xs sm:w-36">
           <SelectValue placeholder={loading ? 'Loading…' : placeholder} />
         </SelectTrigger>
         <SelectContent>
@@ -83,13 +86,13 @@ function FreeInput({
   placeholder: string
 }) {
   return (
-    <label className="flex flex-col gap-1 text-xs text-muted-foreground">
-      {label}
+    <label className="flex min-w-0 flex-col justify-end gap-1 text-xs text-muted-foreground">
+      <span className="leading-tight">{label}</span>
       <input
         value={value ?? ''}
         onChange={(e) => onPick(e.target.value || undefined)}
         placeholder={placeholder}
-        className="tap-h h-10 w-36 rounded-md border border-input bg-background px-2 text-xs text-foreground"
+        className="tap-h h-10 w-full min-w-0 rounded-md border border-input bg-background px-2 text-xs text-foreground sm:w-36"
       />
     </label>
   )
@@ -120,14 +123,21 @@ export function AnalyticsFilterBar({ value, onChange }: Props) {
   const hiddenActive = [value.collectionStatus, value.categoryId, value.marketingSource, value.paymentMethod, value.location].filter(Boolean).length
 
   return (
-    <div className="flex flex-col gap-2">
-      <div className="flex items-center gap-1.5 flex-wrap">
-        <div className="inline-flex min-h-9 flex-wrap items-center gap-1 rounded-xl bg-muted p-1 text-muted-foreground border border-border/50 sm:flex-nowrap sm:gap-0">
+    <div data-testid="analytics-filter-bar" className="flex min-w-0 flex-col gap-2">
+      {/* Presets: ONE scrollable row at every width (same pattern as the
+          dashboard DateFilter). Never wrap into a tall block, never cut a
+          label — the row scrolls sideways inside its own box instead. */}
+      <div className="flex min-w-0 items-center gap-1.5">
+        <div
+          data-testid="analytics-preset-row"
+          className="flex min-w-0 flex-1 items-center overflow-x-auto py-0.5 no-scrollbar"
+        >
+          <div className="inline-flex min-h-9 shrink-0 flex-nowrap items-center gap-1 rounded-xl bg-muted p-1 text-muted-foreground border border-border/50 sm:gap-0">
           {presets.map((p) => (
             <button
               key={p.key}
               onClick={() => set({ preset: p.key, startDate: undefined, endDate: undefined })}
-              className={`rounded-lg px-3 py-1.5 min-h-8 cursor-pointer text-xs font-bold transition-all duration-200 ${
+              className={`shrink-0 whitespace-nowrap rounded-lg px-2.5 py-1.5 min-h-8 cursor-pointer text-xs font-bold transition-all duration-200 sm:px-3 ${
                 value.preset === p.key ? 'bg-background text-foreground shadow-sm' : 'hover:bg-background/40 hover:text-foreground/90'
               }`}
             >
@@ -137,15 +147,15 @@ export function AnalyticsFilterBar({ value, onChange }: Props) {
           <Popover open={customOpen} onOpenChange={setCustomOpen}>
             <PopoverTrigger asChild>
               <button
-                className={`inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 min-h-8 cursor-pointer text-xs font-bold transition-all duration-200 ${
+                className={`inline-flex shrink-0 items-center gap-1.5 whitespace-nowrap rounded-lg px-2.5 py-1.5 min-h-8 cursor-pointer text-xs font-bold transition-all duration-200 sm:px-3 ${
                   value.preset === 'custom' ? 'bg-background text-foreground shadow-sm' : 'hover:bg-background/40 hover:text-foreground/90'
                 }`}
               >
-                <CalendarIcon className="h-3.5 w-3.5" />
-                <span>{value.preset === 'custom' && value.startDate && value.endDate ? `${value.startDate} – ${value.endDate}` : 'Custom'}</span>
+                <CalendarIcon className="h-3.5 w-3.5 shrink-0" />
+                <span className="whitespace-nowrap">{value.preset === 'custom' && value.startDate && value.endDate ? `${value.startDate} – ${value.endDate}` : 'Custom'}</span>
               </button>
             </PopoverTrigger>
-            <PopoverContent className="w-auto max-w-[calc(100vw-2rem)] p-4" align="start">
+            <PopoverContent className="w-auto max-w-[calc(100vw-2rem)] max-h-[calc(100dvh-2rem)] overflow-y-auto overscroll-contain p-4" align="start" collisionPadding={12}>
               <div className="flex flex-col gap-3">
                 <div className="flex flex-col sm:flex-row gap-4">
                   <div className="space-y-1">
@@ -178,20 +188,25 @@ export function AnalyticsFilterBar({ value, onChange }: Props) {
               </div>
             </PopoverContent>
           </Popover>
+          </div>
         </div>
         {activeCount > 0 ? (
           <Button
             variant="ghost"
             size="sm"
-            className="tap-h text-xs"
+            className="tap-h shrink-0 text-xs"
             onClick={() => onChange({ preset: value.preset, startDate: value.startDate, endDate: value.endDate, granularity: value.granularity })}
           >
             <X className="h-3 w-3 mr-1" /> Clear ({activeCount})
           </Button>
         ) : null}
       </div>
-      <Collapsible className="flex flex-col gap-2">
-        <div className="flex items-end gap-2 flex-wrap">
+      <Collapsible className="flex min-w-0 flex-col gap-2">
+        {/* Dropdowns: a 2-column grid that fits the phone width exactly
+            (each cell min-w-0, trigger w-full) instead of fixed-width
+            boxes wrapping unevenly and overflowing; from sm up the
+            original inline row. */}
+        <div data-testid="analytics-filter-grid" className="grid grid-cols-2 gap-2 sm:flex sm:flex-wrap sm:items-end">
           <DimSelect label="Source System" value={value.source} placeholder="All sources" options={SOURCES.map((s) => ({ value: s, label: s }))} onPick={(v) => set({ source: v })} />
           {/* Canonical dimension — the four venues, no platform names mixed in. */}
           <DimSelect label="Channel" value={value.channel} placeholder="All channels" options={CANONICAL_CHANNELS} onPick={(v) => set({ channel: v })} />
@@ -199,13 +214,13 @@ export function AnalyticsFilterBar({ value, onChange }: Props) {
           <DimSelect label="Segment" value={value.customerSegment} placeholder="All segments" options={SEGMENTS.map((s) => ({ value: s, label: s }))} onPick={(v) => set({ customerSegment: v })} />
           <DimSelect label="Delivery Outcome" value={value.deliveryOutcome} placeholder="All outcomes" options={OUTCOMES.map((s) => ({ value: s, label: s }))} onPick={(v) => set({ deliveryOutcome: v })} />
           <CollapsibleTrigger asChild>
-            <Button variant="outline" size="sm" className="tap-h h-10 cursor-pointer text-xs">
+            <Button variant="outline" size="sm" className="tap-h h-10 w-full cursor-pointer self-end text-xs sm:w-auto">
               More filters{hiddenActive > 0 ? ` (${hiddenActive})` : ''}
               <ChevronDown className="h-3.5 w-3.5" aria-hidden />
             </Button>
           </CollapsibleTrigger>
         </div>
-        <CollapsibleContent className="flex items-end gap-2 flex-wrap">
+        <CollapsibleContent className="grid grid-cols-2 gap-2 sm:flex sm:flex-wrap sm:items-end">
           {/* Legacy filter, still honoured by the backend but hidden by default. */}
           <DimSelect label="Sales Channel (legacy)" value={value.salesChannel} placeholder="All legacy channels" options={SALES_CHANNELS.map((s) => ({ value: s, label: s }))} onPick={(v) => set({ salesChannel: v })} />
           <DimSelect label="Collection" value={value.collectionStatus} placeholder="All" options={COLLECTION.map((s) => ({ value: s, label: s }))} onPick={(v) => set({ collectionStatus: v })} />

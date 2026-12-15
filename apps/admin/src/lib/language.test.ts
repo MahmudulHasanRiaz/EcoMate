@@ -20,6 +20,21 @@ describe('admin Bangla layer', () => {
     expect(translateText('No conversations yet')).toBe('এখনো কোনো কনভারসেশন নেই')
   })
 
+  it('covers sidebar sections, dashboard, analytics, inbox and settings', () => {
+    expect(translateText('Sell')).toBe('বিক্রি')
+    expect(translateText('Stock & Purchasing')).toBe('স্টক ও পারচেজ')
+    expect(translateText('Access & Security')).toBe('অ্যাক্সেস ও সিকিউরিটি')
+    expect(translateText('Operational KPIs')).toBe('অপারেশনাল KPI')
+    expect(translateText('Payment Verifying')).toBe('পেমেন্ট ভেরিফাই হচ্ছে')
+    expect(translateText('Returning Customers')).toBe('ফিরে আসা কাস্টমার')
+    expect(translateText('Unread only')).toBe('শুধু না-পড়া')
+    expect(translateText('Assign to me')).toBe('আমাকে অ্যাসাইন করুন')
+    expect(translateText('Push to store')).toBe('স্টোরে পুশ করুন')
+    expect(translateText('Terms & Conditions')).toBe('টার্মস ও কন্ডিশন')
+    expect(translateText('Cash on Delivery (COD)')).toBe('ক্যাশ অন ডেলিভারি (COD)')
+    expect(translateText('This Month')).toBe('এই মাস')
+  })
+
   it('never touches user data', () => {
     expect(translateText('sales@ecomate.bd')).toBe('sales@ecomate.bd')
     expect(translateText('https://example.com/orders')).toBe(
