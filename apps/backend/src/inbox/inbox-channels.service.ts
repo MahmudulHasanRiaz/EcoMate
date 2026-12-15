@@ -1430,11 +1430,11 @@ window.fbAsyncInit=function(){
   /**
    * Compose the ordered provider parts for one outbound message:
    * template / attachment / catalog cards / text(+quick replies).
-   * Quote transmission: Messenger/Instagram reply_to, WhatsApp
-   * context, TikTok referenced_message_info. (Messenger reply_to
-   * verified against current Meta Send API docs 2026-12-15; the old
-   * 'no quote parameter' note was stale and left Messenger quotes
-   * as local-only snapshots the customer never saw.)
+   * Quote transmission: Instagram reply_to, WhatsApp context,
+   * TikTok referenced_message_info. Messenger: try reply_to, but
+   * live Meta rejected it as invalid (2026-12-15) despite docs
+   * suggesting support — on that rejection retry ONCE plain with
+   * the quoted snippet as context so the reply still sends.
    */
   private async buildSendParts(
     tenantId: string,
@@ -1463,13 +1463,50 @@ window.fbAsyncInit=function(){
     const quick = this.quickReplies(metadata);
     const template = asRecord(metadata.template ?? metadata.whatsappTemplate);
     let quoteExternalId: string | null = null;
+    let quoteSnippet = '';
     if (message.replyToMessageId) {
       const quoted = await this.prisma.inboxMessage.findFirst({
         where: { tenantId, id: message.replyToMessageId },
-        select: { externalMessageId: true },
+        select: { externalMessageId: true, body: true },
       });
       quoteExternalId = quoted?.externalMessageId ?? null;
+      quoteSnippet = String(quoted?.body ?? '').trim().replace(/\s+/g, ' ').slice(0, 120);
     }
+    // Messenger quote send with invalid-reply_to fallback (see above).
+    // Instagram keeps native reply_to with no fallback masking errors.
+    const metaSendQuoted = async (
+      apps: InboxChannelApps,
+      conn: { externalAccountId?: string | null },
+      token: string,
+      conv: { externalThreadId: string },
+      msg: Record<string, unknown>,
+      withQuote: boolean,
+    ): Promise<string> => {
+      if (!withQuote || !quoteExternalId) {
+        return metaSendMessage(apps, accountId(conn), token, conv.externalThreadId, msg);
+      }
+      try {
+        return await metaSendMessage(apps, accountId(conn), token, conv.externalThreadId, {
+          ...msg,
+          reply_to: { mid: quoteExternalId },
+        });
+      } catch (error) {
+        const text = error instanceof Error ? error.message : String(error);
+        if (channel !== 'MESSENGER' || !/reply_to|invalid|unsupported|unknown field/i.test(text)) throw error;
+        const context = quoteSnippet ? `\u21a9 \u201c${quoteSnippet}\u201d` : '';
+        if (typeof msg.text === 'string') {
+          const plain = context ? `${context}\n${msg.text}` : msg.text;
+          return metaSendMessage(apps, accountId(conn), token, conv.externalThreadId, {
+            ...msg,
+            text: plain.slice(0, 2000),
+          });
+        }
+        if (context) {
+          await metaSendMessage(apps, accountId(conn), token, conv.externalThreadId, { text: context });
+        }
+        return metaSendMessage(apps, accountId(conn), token, conv.externalThreadId, msg);
+      }
+    };
     type Part = {
       key: string;
       send: (
@@ -1553,12 +1590,9 @@ window.fbAsyncInit=function(){
         parts.push({
           key: 'attachment',
           send: (apps, conn, token, conv) =>
-            metaSendMessage(apps, accountId(conn), token, conv.externalThreadId, {
+            metaSendQuoted(apps, conn, token, conv, {
               attachment: { type, payload: { url, is_reusable: true } },
-              ...(quoteExternalId
-                ? { reply_to: { mid: quoteExternalId } }
-                : {}),
-            }),
+            }, true),
         });
       } else if (channel === 'WHATSAPP') {
         parts.push({
@@ -1709,7 +1743,7 @@ window.fbAsyncInit=function(){
           key: `text:${i}`,
           send: async (apps, conn, token, conv) => {
             if (channel === 'MESSENGER' || channel === 'INSTAGRAM') {
-              return metaSendMessage(apps, accountId(conn), token, conv.externalThreadId, {
+              return metaSendQuoted(apps, conn, token, conv, {
                 text: chunk,
                 ...(withQuick
                   ? {
@@ -1720,10 +1754,7 @@ window.fbAsyncInit=function(){
                       })),
                     }
                   : {}),
-                ...(quoteExternalId && i === 0
-                  ? { reply_to: { mid: quoteExternalId } }
-                  : {}),
-              });
+              }, i === 0);
             }
             if (channel === 'WHATSAPP') {
               if (withQuick) {
