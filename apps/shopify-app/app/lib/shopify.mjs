@@ -7,7 +7,7 @@ export const API_VERSION = '2025-10';
 // Least-privilege set for the public listing; every scope needs a
 // stated purpose for App Store review + protected-data approval.
 export const SCOPES = [
-  'read_orders',           // site_only restriction count + attribution read-back (protected data)
+  'read_orders',           // site_only count + attribution + order tracking lookup (protected data)
   'read_draft_orders',     // COD-form draft order read-back / dedupe
   'write_draft_orders',    // COD popup form creates + completes draft orders
   'read_products',         // COD form variant/SKU/price lookup

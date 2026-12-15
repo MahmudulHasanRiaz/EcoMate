@@ -47,6 +47,7 @@ import { authorizeAdmin, AuthError } from './lib/session.mjs';
 import { renderEmbeddedHome } from './lib/home.mjs';
 import { districtsPayload } from './lib/districts.mjs';
 import { placeCodOrder, captureCodLead, RateLimiter, IdempotencyStore } from './lib/cod.mjs';
+import { verifyAppProxySignature, lookupOrderTracking } from './lib/tracking.mjs';
 
 const CONFIG_TTL_MS = 5 * 60_000; // downgrade/config refresh bound (model risk note)
 const MAX_BODY_BYTES = 1_000_000;
@@ -128,6 +129,10 @@ export function createApp({ registry, env = process.env, fetchImpl = fetch } = {
   const codOrderPhoneLimit = new RateLimiter({ limit: 5, windowMs: 10 * 60_000 });
   const codLeadLimit = new RateLimiter({ limit: 20, windowMs: 10 * 60_000 });
   const codIdempotency = new IdempotencyStore();
+  // Order tracking is a phone+number oracle if unthrottled: bound tries
+  // per shop+IP and per shop+phone (generic not_found either way).
+  const trackIpLimit = new RateLimiter({ limit: 20, windowMs: 10 * 60_000 });
+  const trackPhoneLimit = new RateLimiter({ limit: 10, windowMs: 10 * 60_000 });
   async function codConfigFor(entry) {
     const settings = settingsOf(entry);
     try {
@@ -578,6 +583,39 @@ export function createApp({ registry, env = process.env, fetchImpl = fetch } = {
           thankYou: mergeThankYouConfig(settings.thankYou, config?.thankYou),
           settings: publicSettings(settings),
         });
+      }
+
+      // --- Order tracking via Shopify app proxy (dual number + phone) ---
+      // Storefront /apps/ecomate/track -> here as /proxy/track with a
+      // signed query (shop/timestamp/signature). Works for standalone
+      // theme stores too: EcoMate link NOT required, only the installed
+      // shop + Admin token. EcoMate number/status are read from the
+      // order tag/metafield when the backend has written them.
+      if (path === '/proxy/track' && req.method === 'POST') {
+        if (!verifyAppProxySignature(url.searchParams, env.SHOPIFY_API_SECRET)) {
+          return json(res, 401, { error: 'bad signature' }, { cors: false });
+        }
+        const shop = url.searchParams.get('shop');
+        if (!isValidShopDomain(shop)) return json(res, 400, { error: 'invalid shop' }, { cors: false });
+        const entry = registry.get(shop);
+        if (!entry?.accessToken) {
+          return json(res, 404, { found: false, error: 'app_not_connected' }, { cors: false });
+        }
+        const body = parseJson(await readBody(req));
+        const ip = clientIpFrom({ forwardedFor: req.headers['x-forwarded-for'], remoteAddress: req.socket?.remoteAddress });
+        const phoneKey = normalizeBdPhone(body.phone ?? '') ?? 'invalid';
+        for (const [limiter, key] of [[trackIpLimit, `${shop}:ip:${ip}`], [trackPhoneLimit, `${shop}:phone:${phoneKey}`]]) {
+          const limit = limiter.check(key);
+          if (!limit.allowed) {
+            return json(res, 429, { found: false, error: 'rate_limited' },
+              { cors: false, headers: { 'retry-after': String(Math.ceil(limit.retryAfterMs / 1000)), 'cache-control': 'no-store' } });
+          }
+        }
+        const out = await lookupOrderTracking({
+          shop, accessToken: entry.accessToken,
+          orderNumber: body.orderNumber, phone: body.phone, fetchImpl,
+        });
+        return json(res, out.status, out.body, { cors: false, headers: { 'cache-control': 'no-store' } });
       }
 
       return json(res, 404, { error: 'not found' });

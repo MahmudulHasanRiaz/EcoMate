@@ -24,7 +24,8 @@ embedded = true
 [access_scopes]
 # Least-privilege set; keep in sync with SCOPES in app/lib/shopify.mjs
 # (tested). Purpose per scope (App Store review):
-# read_orders: site_only restriction count + attribution read-back
+# read_orders: site_only restriction count + attribution read-back +
+#   dual-number order tracking lookup (phone match, status read)
 # read_draft_orders + write_draft_orders: COD popup form creates,
 #   reads back (dedupe) and completes draft orders
 # read_products: COD form variant/SKU/price lookup
@@ -67,3 +68,12 @@ topics = ["customers/data_request", "customers/redact", "shop/redact"]
 uri = "https://PLACEHOLDER_APP_HOST/webhooks"
 compliance_topics = ["customers/data_request", "customers/redact", "shop/redact"]
 
+
+# Order tracking (dual number + phone): theme page posts to
+# /apps/ecomate/track, Shopify forwards signed to <app host>/proxy/track.
+# Merchant may rename prefix/subpath in admin; theme endpoint setting
+# (Theme settings -> Order tracking endpoint) must match the result.
+[app_proxy]
+url = "https://PLACEHOLDER_APP_HOST/proxy"
+prefix = "apps"
+subpath = "ecomate"

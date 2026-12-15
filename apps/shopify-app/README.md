@@ -57,8 +57,9 @@ tests/app.test.mjs             node --test, pure logic + function runs
 | 14 | Attribution attach to order | ✅ Done | Per-key `_ecomate_<key>` cart attributes → order `note_attributes`, the exact shape EcoMate ingest reads (`external-attribution.ts`, verified staging; JSON blob alone would be ignored) + blob for the app itself |
 | 15 | Purchase suppression (EcoMate-only) | ✅ Done | refused at pixel, server, and bridge layers |
 | 16 | Order/product sync, status push | ✅ Existing | EcoMate backend Shopify provider — reused, not duplicated |
+| 17 | Order tracking (Shopify OR EcoMate number + phone) | ✅ Done | App proxy `/apps/ecomate/track`; EcoMate-number lookup needs backend tag/metafield write (see below) |
 
-**Counts: 14 done (incl. 1 existing-backend), 2 partial, 0 not-possible.**
+**Counts: 15 done (incl. 1 existing-backend), 2 partial, 0 not-possible.**
 
 ### Plan limits (correct, Boss-verified 2026-12-13)
 
@@ -259,6 +260,54 @@ EcoMate tenant admin (bridge `companion.thankYou`, preferred) or per-shop
 Absent fields hide their section. Backend follow-up: bridge `/config` does
 not send `companion.thankYou` yet (this app reads it the moment it does;
 until then per-shop settings are the source).
+
+## Order tracking (dual number + phone)
+
+Boss decision 2026-12-15: shoppers track with **either** the Shopify
+order number **or** the EcoMate order number, always with the phone used
+for the order. Theme page (`page.tracking` in Eco-Fashion theme) posts to
+the Shopify **app proxy** `/apps/ecomate/track`; Shopify forwards a signed
+request to `POST /proxy/track` here (`[app_proxy]` in `shopify.app.toml`,
+prefix `apps`, subpath `ecomate` — merchant renames must match the theme
+endpoint setting).
+
+- Signature verified (hex HMAC-SHA256, sorted `key=value` concatenated
+  with no separator, 90s timestamp bound — `lib/tracking.mjs`, Shopify
+  documented example in tests). Body is not signed, so the route is
+  rate-limited per shop+IP and shop+phone and the phone match is always
+  server-side.
+- Lookup: `name:'#1001'` for Shopify numbers, `tag:'ecomate-order:<n>'`
+  for EcoMate numbers. Every candidate order is phone-checked
+  (BD-normalised, order/customer/shipping/billing phone) before anything
+  returns. Phone mismatch and missing order return the identical generic
+  `404 {found:false,error:"not_found"}` — existence is never revealed.
+- Status: EcoMate status wins when present — metafield `ecomate.status`,
+  else tag `ecomate-status:<status>`; EcoMate number likewise from
+  metafield `ecomate.order_number`, else tag `ecomate-order:<number>`
+  (the tag is the searchable key; Admin search cannot reliably find
+  orders by arbitrary metafields, so the backend status push MUST write
+  the tags, metafields alone are not findable). Shopify has no custom
+  order statuses: without an EcoMate status, fulfillment/financial state
+  maps onto Order placed → Preparing → On its way → Delivered, with
+  fulfilled = On its way (never claimed delivered) and
+  cancelled/returned/refunded as terminal with no fake timeline.
+- Standalone theme stores (app installed, EcoMate not linked) still get
+  Shopify-number tracking — only the installed shop + Admin token are
+  required. Unknown/uninstalled shop: `404 {error:"app_not_connected"}`.
+- Response (allowlist, no name/address/email/phone ever):
+  `{found, shopifyOrderNumber, ecomateOrderNumber, status, statusLabel,
+  statusSource: "ecomate"|"shopify", timelineStage: 0-3|null, terminal,
+  placedAt, updatedAt, itemCount, total:{amount,currency},
+  tracking:{company,number,url}|null}`.
+- Protected customer data approval is required for Shopify to release
+  order phone numbers; without it phones arrive null and lookups are an
+  honest generic not_found.
+- Deploy: `shopify app deploy` (registers the app proxy) + redeploy this
+  server. Backend follow-up: EcoMate status push writes the
+  `ecomate-order:`/`ecomate-status:` tags + `ecomate.*` metafields on
+  ingest/status change (today only the `EcoMate` ingest tag is written,
+  so EcoMate-number lookup activates when that lands; Shopify-number
+  tracking works immediately).
 
 ## Limits (this slice)
 
