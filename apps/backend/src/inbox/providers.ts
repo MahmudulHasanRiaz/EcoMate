@@ -577,8 +577,9 @@ async function metaPost(
 /**
  * Send one Messenger/Instagram Send API payload (text, attachment,
  * generic-template catalog, quick_replies, reply_to quote — the
- * caller composes `message`). Returns mid. Both surfaces accept
- * message.reply_to { mid } for a quoted reply (verified 2026-12-15).
+ * caller composes `message`). Returns mid. Instagram accepts
+ * message.reply_to { mid }; Messenger rejected it live as invalid
+ * (2026-12-15), so the caller falls back plain with quote context.
  */
 export async function metaSendMessage(
   apps: InboxChannelApps,

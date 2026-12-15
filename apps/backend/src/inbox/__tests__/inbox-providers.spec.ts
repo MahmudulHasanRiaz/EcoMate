@@ -75,7 +75,7 @@ function makeService(opts: {
             : { createdAt: opts.lastInboundAt ?? new Date(), externalMessageId: 'in.1' };
         }
         if (where.externalMessageId) return { id: 'target-1', conversationId: 'conv-1', body: 'orig', direction: 'INBOUND', externalMessageId: where.externalMessageId };
-        if (where.id === 'target-1') return { id: 'target-1', externalMessageId: 'in.1' };
+        if (where.id === 'target-1') return { id: 'target-1', externalMessageId: 'in.1', body: 'orig message' };
         if (where.id === 'msg-1') return { ...message, conversation };
         if (where.metadata) return null;
         return null;
@@ -316,6 +316,31 @@ describe('attemptSend parity', () => {
     expect(fetchCalls[0].body.message).toMatchObject({
       text: 'quoted reply', reply_to: { mid: 'in.1' },
     });
+  });
+
+  it('Messenger quote reply_to invalid falls back plain with quote context', async () => {
+    const conv = { id: 'conv-1', channel: 'MESSENGER', connectionId: 'conn-1', externalThreadId: 'psid-1' };
+    const { svc } = makeService({
+      channel: 'MESSENGER',
+      message: {
+        id: 'msg-1', status: 'QUEUED', body: 'quoted reply', replyToMessageId: 'target-1',
+        metadata: {}, conversation: conv,
+      },
+    });
+    let n = 0;
+    global.fetch = jest.fn(async (url: any, init: any) => {
+      fetchCalls.push({ url: String(url), body: JSON.parse(init.body ?? '{}') });
+      n += 1;
+      return n === 1
+        ? { ok: false, status: 400, json: async () => ({ error: { message: '(#100) Invalid parameter: reply_to' } }) } as any
+        : { ok: true, status: 200, json: async () => ({ message_id: 'mid.2' }) } as any;
+    }) as any;
+    await inTenant(() => svc.attemptSend('msg-1'));
+    expect(fetchCalls).toHaveLength(2);
+    expect(fetchCalls[0].body.message).toMatchObject({ reply_to: { mid: 'in.1' } });
+    expect(fetchCalls[1].body.message.reply_to).toBeUndefined();
+    expect(fetchCalls[1].body.message.text).toContain('orig message');
+    expect(fetchCalls[1].body.message.text).toContain('quoted reply');
   });
 
   it('TikTok attachment falls back to link text, catalog to text cards, quote referenced', async () => {
