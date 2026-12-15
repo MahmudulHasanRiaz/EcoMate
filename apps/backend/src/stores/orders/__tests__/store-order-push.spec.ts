@@ -444,13 +444,20 @@ describe('P7 worker — standard retry classification', () => {
 });
 
 describe('ingest-time Hold push — notifyIngestedOrder (Boss 2026-11-24)', () => {
-  it('Confirmed landing → enqueues an explicit on-hold push job', async () => {
+  it('Confirmed landing → enqueues order-number write-back + explicit on-hold push job', async () => {
     const prisma = mockPrisma();
     prisma.storeOrderMapping.findUnique.mockResolvedValue(MAPPING());
     prisma.order.findUnique.mockResolvedValue(ORDER('Confirmed'));
     const { svc, queues } = buildPush(prisma, new FakeProvider());
     await svc.notifyIngestedOrder('o1');
-    expect(queues.enqueue).toHaveBeenCalledTimes(1);
+    // Dual-number tracking (2026-12-15): write-back first, hold second.
+    expect(queues.enqueue).toHaveBeenCalledTimes(2);
+    expect(queues.enqueue).toHaveBeenCalledWith(
+      'store-order-push',
+      'order-number-writeback',
+      { storeId: 's1', orderId: 'o1' },
+      expect.stringMatching(/^order-number:s1:o1:/),
+    );
     expect(queues.enqueue).toHaveBeenCalledWith(
       'store-order-push',
       'order-status-push',
@@ -465,7 +472,7 @@ describe('ingest-time Hold push — notifyIngestedOrder (Boss 2026-11-24)', () =
     prisma.order.findUnique.mockResolvedValue(ORDER('Pending'));
     const { svc, queues } = buildPush(prisma, new FakeProvider());
     await svc.notifyIngestedOrder('o1');
-    expect(queues.enqueue).toHaveBeenCalledTimes(1);
+    expect(queues.enqueue).toHaveBeenCalledTimes(2);
     expect(queues.enqueue).toHaveBeenCalledWith(
       'store-order-push',
       'order-status-push',
@@ -474,24 +481,26 @@ describe('ingest-time Hold push — notifyIngestedOrder (Boss 2026-11-24)', () =
     );
   });
 
-  it('already-Hold landing → NO enqueue (the remote order is already on hold)', async () => {
+  it('already-Hold landing → NO hold push, but order-number write-back still enqueues', async () => {
     const prisma = mockPrisma();
     prisma.storeOrderMapping.findUnique.mockResolvedValue(MAPPING());
     prisma.order.findUnique.mockResolvedValue(ORDER('Hold'));
     const { svc, queues } = buildPush(prisma, new FakeProvider());
     await svc.notifyIngestedOrder('o1');
-    expect(queues.enqueue).not.toHaveBeenCalled();
+    expect(queues.enqueue).toHaveBeenCalledTimes(1);
+    expect(queues.enqueue.mock.calls[0][1]).toBe('order-number-writeback');
   });
 
   it.each(['Delivered', 'Cancelled', 'Returned', 'Packed'])(
-    '%s landing → NO enqueue (the remote order already reflects it)',
+    '%s landing → NO hold push (remote already reflects it), write-back still enqueues',
     async (status) => {
       const prisma = mockPrisma();
       prisma.storeOrderMapping.findUnique.mockResolvedValue(MAPPING());
       prisma.order.findUnique.mockResolvedValue(ORDER(status));
       const { svc, queues } = buildPush(prisma, new FakeProvider());
       await svc.notifyIngestedOrder('o1');
-      expect(queues.enqueue).not.toHaveBeenCalled();
+      expect(queues.enqueue).toHaveBeenCalledTimes(1);
+      expect(queues.enqueue.mock.calls[0][1]).toBe('order-number-writeback');
     },
   );
 

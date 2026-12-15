@@ -197,6 +197,62 @@ describe('WooCommerceProvider live HTTP (P4)', () => {
     expect(puts[0]?.url).toMatch(/\/orders\/5001$/);
   });
 
+  it('writeOrderNumber writes _ecomate_order_number meta (dual-number tracking)', async () => {
+    const mock = new MockFetch();
+    mock.setFallback((url, init) => {
+      if (String(init?.method ?? 'GET') === 'PUT') {
+        return jsonResponse(200, { id: 5001 });
+      }
+      return jsonResponse(200, { id: 5001, meta_data: [{ id: 9, key: '_other', value: 'x' }] });
+    });
+    const woo = new WooCommerceProvider(mock.fetch);
+    await expect(
+      woo.writeOrderNumber(STORE(), { providerId: '5001' }, 'ORD-260101-0001'),
+    ).resolves.toEqual({ ok: true, ref: { providerId: '5001' } });
+    const put = mock.calls.find((c) => c.init?.method === 'PUT');
+    expect(put?.url).toMatch(/\/orders\/5001$/);
+    expect(JSON.parse(String(put?.init?.body))).toEqual({
+      meta_data: [{ key: '_ecomate_order_number', value: 'ORD-260101-0001' }],
+    });
+  });
+
+  it('writeOrderNumber is idempotent and updates an existing meta row in place', async () => {
+    const same = new MockFetch();
+    same.onAll(() =>
+      jsonResponse(200, {
+        id: 5001,
+        meta_data: [{ id: 7, key: '_ecomate_order_number', value: 'ORD-260101-0001' }],
+      }),
+    );
+    await expect(
+      new WooCommerceProvider(same.fetch).writeOrderNumber(
+        STORE(),
+        { providerId: '5001' },
+        'ORD-260101-0001',
+      ),
+    ).resolves.toMatchObject({ ok: true, skipped: true });
+    expect(same.calls.filter((c) => c.init?.method === 'PUT')).toHaveLength(0);
+
+    const stale = new MockFetch();
+    stale.setFallback((url, init) =>
+      String(init?.method ?? 'GET') === 'PUT'
+        ? jsonResponse(200, { id: 5001 })
+        : jsonResponse(200, {
+            id: 5001,
+            meta_data: [{ id: 7, key: '_ecomate_order_number', value: 'ORD-OLD' }],
+          }),
+    );
+    await new WooCommerceProvider(stale.fetch).writeOrderNumber(
+      STORE(),
+      { providerId: '5001' },
+      'ORD-260101-0001',
+    );
+    const put = stale.calls.find((c) => c.init?.method === 'PUT');
+    expect(JSON.parse(String(put?.init?.body))).toEqual({
+      meta_data: [{ id: 7, key: '_ecomate_order_number', value: 'ORD-260101-0001' }],
+    });
+  });
+
   it('resolveCapabilities advertises on-hold as a pushable target', async () => {
     const mock = new MockFetch();
     const woo = new WooCommerceProvider(mock.fetch);

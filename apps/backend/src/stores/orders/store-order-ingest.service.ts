@@ -91,6 +91,12 @@ export interface IngestResult {
   skipped?: boolean;
   /** Gate reason when `skipped` (e.g. `trash-status=cancelled`). */
   skipReason?: string;
+  /**
+   * EcoMate order number (Order.displayId) for dual-number tracking
+   * (Boss 2026-12-15) — present on create + existing-order results so
+   * synchronous callers/acks can hand it back to the platform.
+   */
+  ecomateOrderNumber?: string;
 }
 
 /** One pre-resolved SKU → local ids (J-10 batch context). */
@@ -925,7 +931,13 @@ export class StoreOrderIngestService {
         );
       }
     }
-    return { orderId: (order as any).id, created: true, status: (order as any)?.status?.name ?? initialStatusName ?? 'Pending', statusChanged: true };
+    return {
+      orderId: (order as any).id,
+      created: true,
+      status: (order as any)?.status?.name ?? initialStatusName ?? 'Pending',
+      statusChanged: true,
+      ecomateOrderNumber: (order as any)?.displayId ?? undefined,
+    };
   }
 
   /**
@@ -1068,7 +1080,13 @@ export class StoreOrderIngestService {
         auditLevel: 'G',
       });
     }
-    return { orderId: mapping.orderId, created: false, status: currentName, statusChanged: false };
+    return {
+      orderId: mapping.orderId,
+      created: false,
+      status: currentName,
+      statusChanged: false,
+      ecomateOrderNumber: (mapping.order as any)?.displayId ?? undefined,
+    };
   }
 
   private async appendTimelineNote(orderId: string, statusName: string, note: string): Promise<void> {

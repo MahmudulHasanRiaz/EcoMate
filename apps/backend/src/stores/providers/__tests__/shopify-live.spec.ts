@@ -1624,6 +1624,74 @@ describe('ShopifyProvider live HTTP (P9)', () => {
       expect(mock.calls.filter((c) => c.init?.method === 'PUT')).toHaveLength(0);
     });
 
+    it('writeOrderNumber tags ecomate-order:/ecomate-status: + metafields, preserving merchant tags', async () => {
+      const mock = new MockFetch();
+      mockShopifyTokenEndpoint(mock);
+      mock.setFallback((url, init) => {
+        if (url.includes('/orders/5001.json') && (init?.method ?? 'GET') === 'GET') {
+          return jsonResponse(200, {
+            order: { id: 5001, tags: 'sale, ecomate-status:pending' },
+          });
+        }
+        return jsonResponse(200, { order: { id: 5001 } });
+      });
+      const shopify = new ShopifyProvider(mock.fetch);
+      await expect(
+        shopify.writeOrderNumber(
+          STORE(),
+          { providerId: '5001' },
+          'ORD-260101-0001',
+          'Confirmed',
+        ),
+      ).resolves.toEqual({ ok: true, ref: { providerId: '5001' } });
+      const put = mock.calls.find((c) => c.init?.method === 'PUT');
+      expect(JSON.parse(String(put?.init?.body ?? '{}'))).toEqual({
+        order: {
+          id: '5001',
+          tags: 'sale, EcoMate, ecomate-order:ORD-260101-0001, ecomate-status:confirmed',
+          metafields: [
+            {
+              namespace: 'ecomate',
+              key: 'order_number',
+              value: 'ORD-260101-0001',
+              type: 'single_line_text_field',
+            },
+            {
+              namespace: 'ecomate',
+              key: 'status',
+              value: 'confirmed',
+              type: 'single_line_text_field',
+            },
+          ],
+        },
+      });
+    });
+
+    it('writeOrderNumber is a no-op when tags already carry number+status', async () => {
+      const mock = new MockFetch();
+      mockShopifyTokenEndpoint(mock);
+      mock.onAll((url) =>
+        url.includes('/oauth/access_token')
+          ? jsonResponse(200, { access_token: 'tok', expires_in: 3600 })
+          : jsonResponse(200, {
+              order: {
+                id: 5001,
+                tags: 'EcoMate, ecomate-order:ORD-260101-0001, ecomate-status:confirmed',
+              },
+            }),
+      );
+      const shopify = new ShopifyProvider(mock.fetch);
+      await expect(
+        shopify.writeOrderNumber(
+          STORE(),
+          { providerId: '5001' },
+          'ORD-260101-0001',
+          'Confirmed',
+        ),
+      ).resolves.toMatchObject({ ok: true, skipped: true });
+      expect(mock.calls.filter((c) => c.init?.method === 'PUT')).toHaveLength(0);
+    });
+
     it('pushOrderStatus: on-hold throws ORDER_STATUS_TARGET_UNSUPPORTED (no order-level hold in Shopify)', async () => {
       // Shopify has no order-level hold state (fulfilment holds are
       // FulfilmentOrder objects and never surface in order-level
