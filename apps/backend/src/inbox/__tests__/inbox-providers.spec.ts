@@ -343,6 +343,31 @@ describe('attemptSend parity', () => {
     expect(fetchCalls[1].body.message.text).toContain('quoted reply');
   });
 
+  it('Instagram quote reply_to invalid falls back plain with quote context', async () => {
+    const conv = { id: 'conv-1', channel: 'INSTAGRAM', connectionId: 'conn-1', externalThreadId: 'ig-user' };
+    const { svc } = makeService({
+      channel: 'INSTAGRAM',
+      message: {
+        id: 'msg-1', status: 'QUEUED', body: 'quoted reply', replyToMessageId: 'target-1',
+        metadata: {}, conversation: conv,
+      },
+    });
+    let n = 0;
+    global.fetch = jest.fn(async (url: any, init: any) => {
+      fetchCalls.push({ url: String(url), body: JSON.parse(init.body ?? '{}') });
+      n += 1;
+      return n === 1
+        ? { ok: false, status: 400, json: async () => ({ error: { message: '(#100) Invalid keys "reply_to" were found in param "message"' } }) } as any
+        : { ok: true, status: 200, json: async () => ({ message_id: 'mid.2' }) } as any;
+    }) as any;
+    await inTenant(() => svc.attemptSend('msg-1'));
+    expect(fetchCalls).toHaveLength(2);
+    expect(fetchCalls[0].body.message).toMatchObject({ reply_to: { mid: 'in.1' } });
+    expect(fetchCalls[1].body.message.reply_to).toBeUndefined();
+    expect(fetchCalls[1].body.message.text).toContain('orig message');
+    expect(fetchCalls[1].body.message.text).toContain('quoted reply');
+  });
+
   it('TikTok attachment falls back to link text, catalog to text cards, quote referenced', async () => {
     const conv = { id: 'conv-1', channel: 'TIKTOK', connectionId: 'conn-1', externalThreadId: 'tt-conv' };
     const { svc } = makeService({

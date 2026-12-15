@@ -1430,11 +1430,12 @@ window.fbAsyncInit=function(){
   /**
    * Compose the ordered provider parts for one outbound message:
    * template / attachment / catalog cards / text(+quick replies).
-   * Quote transmission: Instagram reply_to, WhatsApp context,
-   * TikTok referenced_message_info. Messenger: try reply_to, but
-   * live Meta rejected it as invalid (2026-12-15) despite docs
-   * suggesting support — on that rejection retry ONCE plain with
-   * the quoted snippet as context so the reply still sends.
+   * Quote transmission: Messenger/Instagram reply_to, WhatsApp
+   * context, TikTok referenced_message_info. Live Meta rejected
+   * reply_to as invalid on BOTH Messenger and Instagram
+   * (2026-12-15) despite docs suggesting support — on that
+   * rejection retry ONCE plain with the quoted snippet as
+   * context so the reply still sends.
    */
   private async buildSendParts(
     tenantId: string,
@@ -1472,8 +1473,8 @@ window.fbAsyncInit=function(){
       quoteExternalId = quoted?.externalMessageId ?? null;
       quoteSnippet = String(quoted?.body ?? '').trim().replace(/\s+/g, ' ').slice(0, 120);
     }
-    // Messenger quote send with invalid-reply_to fallback (see above).
-    // Instagram keeps native reply_to with no fallback masking errors.
+    // Messenger/Instagram quote send with invalid-reply_to
+    // fallback (see above); other errors are never masked.
     const metaSendQuoted = async (
       apps: InboxChannelApps,
       conn: { externalAccountId?: string | null },
@@ -1492,7 +1493,7 @@ window.fbAsyncInit=function(){
         });
       } catch (error) {
         const text = error instanceof Error ? error.message : String(error);
-        if (channel !== 'MESSENGER' || !/reply_to|invalid|unsupported|unknown field/i.test(text)) throw error;
+        if ((channel !== 'MESSENGER' && channel !== 'INSTAGRAM') || !/reply_to|invalid|unsupported|unknown field/i.test(text)) throw error;
         const context = quoteSnippet ? `\u21a9 \u201c${quoteSnippet}\u201d` : '';
         if (typeof msg.text === 'string') {
           const plain = context ? `${context}\n${msg.text}` : msg.text;

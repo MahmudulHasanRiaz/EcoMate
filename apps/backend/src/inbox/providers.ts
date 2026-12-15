@@ -577,9 +577,10 @@ async function metaPost(
 /**
  * Send one Messenger/Instagram Send API payload (text, attachment,
  * generic-template catalog, quick_replies, reply_to quote — the
- * caller composes `message`). Returns mid. Instagram accepts
- * message.reply_to { mid }; Messenger rejected it live as invalid
- * (2026-12-15), so the caller falls back plain with quote context.
+ * caller composes `message`). Returns mid. Meta rejected
+ * message.reply_to { mid } live as invalid on both Messenger and
+ * Instagram (2026-12-15), so the caller falls back plain with
+ * quote context on that rejection.
  */
 export async function metaSendMessage(
   apps: InboxChannelApps,
