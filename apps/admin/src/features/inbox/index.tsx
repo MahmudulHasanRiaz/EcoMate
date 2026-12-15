@@ -32,6 +32,7 @@ import {
   relativeTime,
 } from './shared'
 import { ThreadView } from './thread-view'
+import { useInboxSelection } from './use-inbox-selection'
 
 const selectClass =
   'h-8 min-w-0 flex-1 rounded-md border border-input bg-background px-2 text-xs outline-none focus-visible:ring-2 focus-visible:ring-ring/50'
@@ -703,7 +704,7 @@ function ThreadPane({
  * under the sidebar settings gear, not in this surface.
  */
 export function InboxWorkspace() {
-  const [selectedId, setSelectedId] = useState<string | null>(null)
+  const { selectedId, select, back } = useInboxSelection()
   const queryClient = useQueryClient()
 
   useEffect(
@@ -748,7 +749,7 @@ export function InboxWorkspace() {
           >
             <ConversationList
               selectedId={selectedId}
-              onSelect={setSelectedId}
+              onSelect={select}
             />
           </div>
           <div
@@ -760,7 +761,7 @@ export function InboxWorkspace() {
             {selectedId ? (
               <ThreadPane
                 conversationId={selectedId}
-                onBack={() => setSelectedId(null)}
+                onBack={back}
               />
             ) : (
               <div className='flex flex-1 flex-col items-center justify-center gap-2 p-6 text-center'>

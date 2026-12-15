@@ -169,8 +169,8 @@
 }
 
 @theme inline {
-  --font-inter: 'Inter', 'Hind Siliguri', 'Noto Sans Bengali', 'sans-serif';
-  --font-manrope: 'Manrope', 'Hind Siliguri', 'Noto Sans Bengali', 'sans-serif';
+  --font-inter: 'Inter', 'Anek Bangla', 'sans-serif';
+  --font-manrope: 'Manrope', 'Anek Bangla', 'sans-serif';
 
   --radius-sm: var(--radius-sm);
   --radius-md: var(--radius-md);

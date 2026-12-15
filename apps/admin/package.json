@@ -8,6 +8,7 @@
   "type": "module",
   "scripts": {
     "dev": "vite",
+    "fonts:update": "node scripts/update-fonts.mjs",
     "build": "tsc -b && vite build",
     "build:skip-tsc": "vite build",
     "typecheck": "tsc -p ../../packages/shared-types/tsconfig.json && tsc --noEmit -p tsconfig.app.json",

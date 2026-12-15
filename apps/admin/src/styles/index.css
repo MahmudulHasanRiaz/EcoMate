@@ -1,5 +1,6 @@
 @import 'tailwindcss';
 @import 'tw-animate-css';
+@import './fonts.css';
 @import './theme.css';
 @import './dashboard.css';
 
@@ -241,5 +242,11 @@
 
 /* Bangla admin: proper Bangla font stack when language = বাংলা. */
 html.admin-lang-bn body {
-  font-family: "Hind Siliguri", "Noto Sans Bengali", "Baloo Da 2", system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+  font-family: "Anek Bangla", system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+}
+/* One Bangla font everywhere in বাংলা mode — Inter/Manrope utilities
+   must not mix a second typeface into headings/cards. */
+html.admin-lang-bn .font-inter,
+html.admin-lang-bn .font-manrope {
+  font-family: inherit;
 }
