@@ -372,6 +372,12 @@ export class OrderImportService {
     if (row.status === 'cancelled') {
       paymentStatus = 'CANCELLED';
     }
+    // refunded → Returned (STATUS_MAP): the money was taken and given
+    // back, so the payment state is REFUNDED — never UNPAID /
+    // PAYMENT_PENDING, which would report a returned order as still due.
+    if (row.status === 'refunded') {
+      paymentStatus = 'REFUNDED';
+    }
 
     // 4. Addresses mapping
     const shippingAddress: Record<string, string> = {};
@@ -406,7 +412,12 @@ export class OrderImportService {
     const notes = this.parseOrderNotes(row.orderNotes);
     const timeline = [
       {
-        status: row.status.toUpperCase(),
+        // refunded → Returned: carry the MAPPED status so return
+        // reporting (metric-contract resolveReturn/findReturnTransition,
+        // which match timeline status 'Returned') dates the return.
+        // Other rows keep the raw Woo status (e.g. 'COMPLETED' stays
+        // unrecognised by design — see recognitionPatch note below).
+        status: row.status === 'refunded' ? 'Returned' : row.status.toUpperCase(),
         timestamp: orderDate.toISOString(),
         note: `Imported from WooCommerce (Order #${row.orderId})`,
         type: 'import',

@@ -357,3 +357,30 @@ describe('ingest G-15 gate — P13 zero-stock reject is UNCHANGED', () => {
     expect(runs.upsertIssue).not.toHaveBeenCalled();
   });
 });
+
+describe('ingest refunded terminal record (stock/payment)', () => {
+  it('order.created + refunded + zero ERP stock still imports as Cancelled + REFUNDED (no P13 reject)', async () => {
+    const prisma = mockPrisma();
+    seedCreatePath(prisma);
+    // Real status resolution (no per-store row): refunded → Cancelled.
+    prisma.storeOrderStatusMap.findUnique.mockResolvedValue(null);
+    prisma.orderStatus.findFirst.mockImplementation(async ({ where }: any) => ({
+      id: `st-${where.name}`,
+      name: where.name,
+    }));
+    prisma.product.findUnique.mockResolvedValue({
+      id: 'prod-1', availabilityMode: 'MANAGED_STOCK', managedStockQuantity: 0, reservedStock: 0,
+    });
+    const { svc, orders, runs } = buildIngest(prisma);
+    const res = await svc.ingest('s1', rawOrder('refunded'), { ...WOO, topic: 'order.created' });
+    expect(res.created).toBe(true);
+    expect(orders.create).toHaveBeenCalledTimes(1);
+    expect(orders.create.mock.calls[0][4]).toMatchObject({
+      initialStatusName: 'Cancelled',
+      externalPaymentStatus: 'REFUNDED',
+    });
+    expect(runs.upsertIssue).not.toHaveBeenCalledWith(
+      expect.objectContaining({ code: ZERO_STOCK_REJECT }),
+    );
+  });
+});

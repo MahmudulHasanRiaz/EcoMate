@@ -240,6 +240,34 @@ describe('P6 blocked-ingest (BR-13/BR-14/BR-15)', () => {
     expect(stock.operate).not.toHaveBeenCalled();
   });
 
+  it('born-terminal (refunded → Cancelled) reserves no stock, no shortfall flag, REFUNDED payment', async () => {
+    (prisma.orderStatus.findFirst as jest.Mock).mockImplementation(async (args: any) =>
+      args?.where?.name === 'Cancelled'
+        ? { id: 'st-cancelled', name: 'Cancelled', isInitial: false }
+        : INITIAL,
+    );
+    // Zero stock: a live order would shortfall-flag; a terminal record
+    // needs no stock and must not reserve (nothing would ever release it).
+    (prisma.product.findMany as jest.Mock).mockResolvedValue([{
+      id: 'prod-2', basePrice: 500, salePrice: null, isActive: true,
+      availabilityMode: 'MANAGED_STOCK', name: 'Prod 2', type: 'simple',
+      managedStockQuantity: 0, reservedStock: 0,
+    }]);
+    const tx = mockTxFor();
+    const stock = (service as any).stockService as any;
+
+    await service.create(
+      guestDto() as any, undefined, undefined, undefined,
+      ingestOpts({ initialStatusName: 'Cancelled', externalPaymentStatus: 'REFUNDED' }),
+    );
+    const data = tx.order.create.mock.calls[0][0].data;
+    expect(data.statusId).toBe('st-cancelled');
+    expect(data.paymentStatus).toBe('REFUNDED');
+    expect(data.ingestFlags).not.toContain('STOCK_SHORTFALL');
+    expect(stock.operate).not.toHaveBeenCalled();
+    expect(stock.reservePhysicalAllocated).not.toHaveBeenCalled();
+  });
+
   it('zero tracking dispatch for external orders by default (BR-24)', async () => {
     (prisma.orderStatus.findFirst as jest.Mock).mockResolvedValue(INITIAL);
     mockTxFor();

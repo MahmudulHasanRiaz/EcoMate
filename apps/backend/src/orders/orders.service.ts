@@ -1876,6 +1876,15 @@ export class OrdersService {
         });
     if (!initialStatus)
       throw new BadRequestException('No initial order status configured');
+    // Born-terminal ingest (e.g. Woo refunded/returned/cancelled →
+    // Cancelled, operator-mapped Returned): the order will never walk a
+    // transition that releases a reservation, so reserving stock here
+    // would leak it forever. Terminal-born orders reserve nothing and
+    // raise no stock-shortfall flag. Native creates land on the initial
+    // status, so this only fires on the external-ingest path.
+    const bornTerminal = ['Cancelled', 'Returned', 'Damaged'].includes(
+      initialStatus.name,
+    );
 
     // ── Authenticated identity override ──
     // Only a logged-in customer placing their own storefront order is locked to
@@ -3220,7 +3229,7 @@ export class OrdersService {
       // P6 §8.5.2: stock shortfalls collected during validation become a
       // flag + warning + issue instead of a throw (BR-16). Folded into the
       // ingest flag set before the order row is written.
-      if (allowStockShortfall && stockShortfalls.length > 0) {
+      if (allowStockShortfall && !bornTerminal && stockShortfalls.length > 0) {
         ingestFlags.push(INGEST_FLAG_STOCK_SHORTFALL);
         for (const msg of stockShortfalls) {
           ingestNotes.push(`Stock shortfall (order kept): ${msg}`);
@@ -3647,6 +3656,7 @@ export class OrdersService {
               });
 
               if (
+                !bornTerminal &&
                 snapshot.product.availabilityMode === 'MANAGED_STOCK' &&
                 snapshot.product.manageStock
               ) {
@@ -3678,6 +3688,7 @@ export class OrdersService {
 
               // Physical reservation for INVENTORY_CONTROLLED combo components at order creation
               if (
+                !bornTerminal &&
                 snapshot.product.availabilityMode === 'INVENTORY_CONTROLLED'
               ) {
                 const imEnabled =
@@ -3744,7 +3755,7 @@ export class OrdersService {
               }
             }
           }
-        } else if (createdItem) {
+        } else if (createdItem && !bornTerminal) {
           // P6 BR-16: reservation failure on external ingest keeps the order.
           try {
             await this.resolveAndApplyStock(
