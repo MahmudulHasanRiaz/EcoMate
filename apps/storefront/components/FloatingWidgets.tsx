@@ -1,6 +1,6 @@
 "use client";
 
-import React, { useState } from "react";
+import React, { useEffect, useState } from "react";
 import { MessageSquare, ShoppingBag, MessageCircle, Phone, X, MessageCircleMore } from "lucide-react";
 import { useCart } from "@/context/CartContext";
 import { useStorefrontConfig } from "@/context/StorefrontConfigContext";
@@ -12,6 +12,22 @@ export default function FloatingWidgets() {
   const { cartCount, cartTotal, setIsCartOpen } = useCart();
   const { config } = useStorefrontConfig();
   const [isChatOpen, setIsChatOpen] = useState(false);
+  // Live chat lives INSIDE this support menu (never a second floating
+  // button): WebsiteChatWidget announces availability and listens for
+  // the open event; dataset flags cover either mount order.
+  const [liveChat, setLiveChat] = useState(false);
+  useEffect(() => {
+    const root = document.documentElement;
+    root.dataset.ecomateSupport = "1";
+    window.dispatchEvent(new Event("ecomate:support-widget"));
+    const sync = () => setLiveChat(root.dataset.ecomateLiveChat === "1");
+    sync();
+    window.addEventListener("ecomate:live-chat-available", sync);
+    return () => {
+      delete root.dataset.ecomateSupport;
+      window.removeEventListener("ecomate:live-chat-available", sync);
+    };
+  }, []);
 
   if (pathname && pathname.startsWith('/checkout')) return null;
 
@@ -30,7 +46,14 @@ export default function FloatingWidgets() {
     .replace(/^https?:\/\/(www\.)?(m\.me|facebook\.com)\//, '')
     .replace(/\/$/, '');
 
-  const chatOptions = [
+  const chatOptions: Array<{ name: string; icon: React.ReactNode; color: string; link?: string; onClick?: () => void; delay: number }> = [
+    ...(liveChat ? [{
+      name: "Live Chat",
+      icon: <MessageCircle size={20} />,
+      color: "bg-brand-blue text-white",
+      onClick: () => { setIsChatOpen(false); window.dispatchEvent(new Event("ecomate:open-live-chat")); },
+      delay: 0.05
+    }] : []),
     ...(wa ? [{
       name: "WhatsApp",
       icon: <MessageCircle size={20} />,
@@ -77,7 +100,7 @@ export default function FloatingWidgets() {
       {/* Floating Chat Button — hidden on PDP mobile, and hidden entirely
           when no contact channel is configured (never a dead-end X). */}
       {chatOptions.length > 0 && (
-      <div className={`fixed bottom-[calc(4.25rem+env(safe-area-inset-bottom)+var(--ecomate-live-chat-offset,0px))] md:bottom-[calc(max(1.5rem,env(safe-area-inset-bottom))+var(--ecomate-live-chat-offset,0px))] right-[max(1.5rem,env(safe-area-inset-right))] z-[60] flex flex-col items-end gap-3 ${isPdp ? 'max-[900px]:hidden' : ''}`}>
+      <div className={`fixed bottom-[calc(4.25rem+env(safe-area-inset-bottom))] md:bottom-[max(1.5rem,env(safe-area-inset-bottom))] right-[max(1.5rem,env(safe-area-inset-right))] z-[60] flex flex-col items-end gap-3 ${isPdp ? 'max-[900px]:hidden' : ''}`}>
         <AnimatePresence>
           {isChatOpen && (
             <motion.div 
@@ -90,8 +113,9 @@ export default function FloatingWidgets() {
                 <motion.a
                   key={option.name}
                   href={option.link}
+                  onClick={option.onClick ? (e) => { e.preventDefault(); option.onClick?.(); } : undefined}
                   aria-label={option.name}
-                  target="_blank"
+                  target={option.link ? "_blank" : undefined}
                   rel="noreferrer"
                   initial={{ opacity: 0, x: 20 }}
                   animate={{ opacity: 1, x: 0 }}

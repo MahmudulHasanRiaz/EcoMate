@@ -60,6 +60,7 @@ import {
   MESSENGER_WEBHOOK_FIELDS,
   metaAuthorizeUrl,
   metaExchangeCode,
+  metaFetchCustomerName,
   metaHandover,
   metaDiagnosticsSummary,
   metaResolveChannelAccounts,
@@ -2190,6 +2191,40 @@ window.fbAsyncInit=function(){
     // '' and dedupe-drop every later id-less message.
     if (!input.externalMessageId || !input.externalThreadId) return false;
     const direction = input.direction ?? 'INBOUND';
+    // First-time Messenger/Instagram sender: collect their real
+    // profile name now (never "Unknown customer"). Skipped when the
+    // conversation already carries a name; failure never blocks ingest.
+    if (
+      direction === 'INBOUND' &&
+      !input.customerName &&
+      (input.channel === 'MESSENGER' || input.channel === 'INSTAGRAM')
+    ) {
+      try {
+        const existing = await this.prisma.inboxConversation.findFirst({
+          where: { tenantId, connectionId: input.connectionId, externalThreadId: input.externalThreadId },
+          select: { customerName: true },
+        });
+        if (!existing?.customerName) {
+          const connection = await this.prisma.inboxChannelConnection.findFirst({
+            where: { id: input.connectionId, tenantId },
+            select: { accessTokenEnc: true },
+          });
+          if (connection?.accessTokenEnc) {
+            const name = await metaFetchCustomerName(
+              await this.apps.getApps(),
+              input.channel,
+              input.externalThreadId,
+              this.encryption.decrypt(connection.accessTokenEnc),
+            );
+            if (name) input = { ...input, customerName: name };
+          }
+        }
+      } catch (error) {
+        this.logger.warn(
+          `Customer name fetch failed (${input.channel}): ${error instanceof Error ? error.message : String(error)}`,
+        );
+      }
+    }
     const metadata: Record<string, unknown> = { ...(input.metadata ?? {}) };
     if (input.providerTimestamp) {
       metadata.providerTimestamp = input.providerTimestamp.toISOString();

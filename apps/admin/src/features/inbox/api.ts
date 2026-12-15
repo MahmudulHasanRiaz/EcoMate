@@ -418,7 +418,9 @@ export function normalizeConversation(rawInput: unknown): ConversationSummary {
     customerName:
       asString(pick(raw, ['customerName', 'name', 'contactName'])) ??
       asString(pick(customer, ['name', 'customerName'])) ??
-      'Unknown customer',
+      asString(pick(raw, ['customerPhone', 'phone'])) ??
+      asString(customer.phone) ??
+      'Customer',
     customerPhone:
       asString(pick(raw, ['customerPhone', 'phone'])) ??
       asString(customer.phone),

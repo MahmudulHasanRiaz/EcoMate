@@ -619,13 +619,30 @@ export default function WebsiteChatWidget() {
     };
   }, [settingOn]);
 
-  // Reserve the bottom-right corner: contact widget stacks above us.
+  // Live chat opens from inside the main support menu: announce
+  // availability, listen for its open event, and only render our own
+  // launcher when no support widget is on the page (e.g. checkout).
+  const [supportPresent, setSupportPresent] = useState(false);
   useEffect(() => {
-    if (!settingOn || !enabled) return;
     const root = document.documentElement;
-    root.style.setProperty("--ecomate-live-chat-offset", "3.75rem");
+    const sync = () => setSupportPresent(root.dataset.ecomateSupport === "1");
+    sync();
+    const openChat = () => setOpen(true);
+    window.addEventListener("ecomate:support-widget", sync);
+    window.addEventListener("ecomate:open-live-chat", openChat);
     return () => {
-      root.style.removeProperty("--ecomate-live-chat-offset");
+      window.removeEventListener("ecomate:support-widget", sync);
+      window.removeEventListener("ecomate:open-live-chat", openChat);
+    };
+  }, []);
+  useEffect(() => {
+    const root = document.documentElement;
+    if (settingOn && enabled) root.dataset.ecomateLiveChat = "1";
+    else delete root.dataset.ecomateLiveChat;
+    window.dispatchEvent(new Event("ecomate:live-chat-available"));
+    return () => {
+      delete root.dataset.ecomateLiveChat;
+      window.dispatchEvent(new Event("ecomate:live-chat-available"));
     };
   }, [settingOn, enabled]);
 
@@ -1235,7 +1252,7 @@ export default function WebsiteChatWidget() {
   const storeName = config.store?.name || "Chat with us";
 
   return (
-    <div className="fixed right-[max(1rem,env(safe-area-inset-right))] bottom-[calc(4.25rem+env(safe-area-inset-bottom))] z-[70] flex flex-col items-end gap-2 md:right-[max(1.5rem,env(safe-area-inset-right))] md:bottom-[max(1.5rem,env(safe-area-inset-bottom))]">
+    <div className="fixed right-[max(1rem,env(safe-area-inset-right))] bottom-[calc(8.5rem+env(safe-area-inset-bottom))] z-[70] md:bottom-[calc(max(1.5rem,env(safe-area-inset-bottom))+4.25rem)] flex flex-col items-end gap-2 md:right-[max(1.5rem,env(safe-area-inset-right))]">
       {open && (
         <section
           aria-label="Live chat"
@@ -1629,6 +1646,7 @@ export default function WebsiteChatWidget() {
         </section>
       )}
 
+      {!supportPresent && (
       <button
         type="button"
         aria-label={open ? "Close live chat" : "Open live chat"}
@@ -1638,6 +1656,7 @@ export default function WebsiteChatWidget() {
       >
         {open ? <X size={22} aria-hidden /> : <MessageCircle size={22} aria-hidden />}
       </button>
+      )}
     </div>
   );
 }
