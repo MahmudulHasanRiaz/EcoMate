@@ -7,7 +7,7 @@ import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
 import { Switch } from '@/components/ui/switch'
-import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card'
+import { Card, CardContent, CardDescription, CardHeader } from '@/components/ui/card'
 import { Radio, Save, ExternalLink, ChevronsUpDown } from 'lucide-react'
 import { EcoMateLoader } from '@/assets/ecomate-loader'
 import { Separator } from '@/components/ui/separator'
@@ -295,7 +295,7 @@ export function TrackingSettings() {
             <div className='flex items-center justify-between'>
               <div className='flex items-center gap-2 mb-1'>
                 <Radio className='h-5 w-5 text-primary' />
-                <CardTitle className='text-xl'>Legacy Meta Configuration</CardTitle>
+                <h3 className='text-xl leading-none font-semibold'>Legacy Meta Configuration</h3>
                 <Badge variant='secondary'>Fallback only</Badge>
               </div>
               <CollapsibleTrigger asChild>
