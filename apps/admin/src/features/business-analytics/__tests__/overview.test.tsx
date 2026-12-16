@@ -690,15 +690,15 @@ describe('RecognitionStrip dense cells', () => {
     undatedDeliveries: 2,
   }
 
-  it('truncates dense labels and uses the compact info button', async () => {
+  it('truncates dense labels and uses the 32px info tap target', async () => {
     const { container } = await renderWithClient(<RecognitionStrip strip={strip} />)
     // Labels truncate inside min-w-0 cells so the 32px control never crowds 375px 2-col cells.
     const labels = [...container.querySelectorAll('span.truncate')]
     expect(labels.length).toBeGreaterThan(0)
-    const compactBtns = [...container.querySelectorAll('button[aria-label^="About"]')].filter((b) =>
-      b.className.includes('h-6'),
+    const infoBtns = [...container.querySelectorAll('button[aria-label^="About"]')].filter((b) =>
+      b.className.includes('h-8'),
     )
-    expect(compactBtns.length).toBeGreaterThan(0)
+    expect(infoBtns.length).toBeGreaterThan(0)
   })
 })
 
