@@ -6,6 +6,9 @@ export async function generateMetadata(): Promise<Metadata> {
   return {
     title: locale === 'bn' ? 'Terms of Service — EcoMate' : 'Terms of Service — EcoMate',
     description: locale === 'bn' ? 'EcoMate terms of service.' : 'EcoMate terms of service.',
+    // Meta validates this URL from App Settings; legal pages opt out of
+    // the site-wide indexing kill-switch (see app/robots.ts).
+    robots: { index: true, follow: false },
   };
 }
 
