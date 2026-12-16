@@ -1,10 +1,9 @@
 import { Phone, Mail, MessageCircle, MessageCircleMore, AtSign, MapPin, HeadphonesIcon, Clock } from "lucide-react";
 import { getStorefrontConfigServer } from "@/lib/api/storefront-config-server";
-import SupportEnquiryForm from "@/components/SupportEnquiryForm";
 
 /**
- * Support page (D9): dynamic contact details + real map embed + enquiry
- * form. Messenger/Instagram come from the storefront config (the same
+ * Support page: config-sourced contact details + real map embed only
+ * (no enquiry/contact form — Boss order). Messenger/Instagram come from the storefront config (the same
  * source as the floating widget) — the CMS contact schema has no fields
  * for them. No channel is ever invented: a blank channel renders
  * nothing, and when ALL channels are blank the grid shows an honest
@@ -117,7 +116,7 @@ export default async function ContactTemplate({ config }: { config: Record<strin
       {channels.length === 0 ? (
         <div className="bg-white rounded-2xl p-8 border border-gray-100 shadow-sm text-center mb-16">
           <p className="text-gray-600 text-sm">
-            Our contact details haven&apos;t been set up yet. Please use the form below to send us a message — we will get back to you.
+            Our contact details haven&apos;t been set up yet.
           </p>
         </div>
       ) : (
@@ -142,7 +141,7 @@ export default async function ContactTemplate({ config }: { config: Record<strin
         </div>
       )}
 
-      <div className="grid grid-cols-1 md:grid-cols-2 gap-8 mb-16">
+      <div className="grid grid-cols-1 md:grid-cols-2 gap-8">
         <div className="bg-brand-blue/5 rounded-2xl p-8 border border-gray-100 flex flex-col justify-center">
           <h3 className="font-bold text-gray-800 text-xl mb-4 flex items-center gap-2">
             <Clock className="text-brand-blue" size={24} />
@@ -195,8 +194,6 @@ export default async function ContactTemplate({ config }: { config: Record<strin
           </div>
         </div>
       </div>
-
-      <SupportEnquiryForm />
     </div>
   );
 }

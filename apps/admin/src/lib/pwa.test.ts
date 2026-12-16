@@ -26,6 +26,7 @@ describe('tenant-admin PWA cache policy', () => {
       '/api/orders',
       '/api/better-auth/get-session',
       '/admin/manifest.webmanifest',
+      '/admin/inbox-manifest.webmanifest',
       '/admin/sw.js',
       '/admin/op/overview',
       '/pos/',

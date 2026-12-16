@@ -57,6 +57,7 @@ self.addEventListener('fetch', (event) => {
     url.pathname.startsWith('/api/') ||
     url.pathname.includes('/better-auth/') ||
     url.pathname === '/admin/manifest.webmanifest' ||
+    url.pathname === '/admin/inbox-manifest.webmanifest' ||
     url.pathname === '/admin/sw.js'
   ) {
     return; // Network-only: never intercept or cache.

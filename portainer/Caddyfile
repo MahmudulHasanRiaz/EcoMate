@@ -436,6 +436,13 @@
 			rewrite * /api/system-settings/admin-pwa-manifest
 			reverse_proxy {$EDGE_UPSTREAM_PREFIX:production-}tenant-api:4000
 		}
+		# Unified Inbox PWA identity: separate installable app (own
+		# id/scope under /admin/inbox), same tenant icons + admin worker.
+		@inbox_pwa_manifest path /admin/inbox-manifest.webmanifest
+		handle @inbox_pwa_manifest {
+			rewrite * /api/system-settings/inbox-pwa-manifest
+			reverse_proxy {$EDGE_UPSTREAM_PREFIX:production-}tenant-api:4000
+		}
 		@admin_pwa_icon_192 path /admin/pwa-icon-192.png
 		handle @admin_pwa_icon_192 {
 			rewrite * /api/system-settings/admin-pwa-icon/192
@@ -827,6 +834,13 @@
 		@admin_pwa_manifest path /admin/manifest.webmanifest
 		handle @admin_pwa_manifest {
 			rewrite * /api/system-settings/admin-pwa-manifest
+			reverse_proxy staging-tenant-api:4000
+		}
+		# Unified Inbox PWA identity: separate installable app (own
+		# id/scope under /admin/inbox), same tenant icons + admin worker.
+		@inbox_pwa_manifest path /admin/inbox-manifest.webmanifest
+		handle @inbox_pwa_manifest {
+			rewrite * /api/system-settings/inbox-pwa-manifest
 			reverse_proxy staging-tenant-api:4000
 		}
 		@admin_pwa_icon_192 path /admin/pwa-icon-192.png

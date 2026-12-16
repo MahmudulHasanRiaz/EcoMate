@@ -5,37 +5,60 @@ import {
   PopoverTrigger,
 } from '@/components/ui/popover'
 import { cn } from '@/lib/utils'
+import { translateText, useAdminLanguage } from '@/lib/language'
 
 /**
  * Page/section explanations live behind this info (i) affordance, not as
  * visible text blocks under the title (owner UX rule): clean minimal
  * pages, explanation one tap/click away — popover, so it works on touch
  * as well as mouse. Tutorials/how-to live in Help Center, separate.
+ *
+ * Mobile/language contract (Boss, 2026-12-16: some info buttons did
+ * nothing on phone and text ignored the EN/BN switcher):
+ * - 32px tap target (negative margin keeps the layout footprint ~24px),
+ *   never a hover-only tooltip / native title-only span.
+ * - Content follows the language switcher: `textBn` when the caller has
+ *   a real Bangla string, otherwise the phrase dictionary via
+ *   translateText (long English sentences have exact PHRASES entries;
+ *   the DOM translation layer alone left them English because its
+ *   known-word threshold fails on full sentences).
+ * - data-no-translate: this component localizes itself, so the DOM
+ *   layer must not re-translate or "restore" its text/aria-label.
  */
 export function PageInfo({
   text,
+  textBn,
   className,
 }: {
   text: string
+  textBn?: string
   className?: string
 }) {
+  const bn = useAdminLanguage().language === 'bn'
+  const label = bn ? 'এই পেজ সম্পর্কে' : 'About this page'
   return (
     <Popover>
       <PopoverTrigger asChild>
         <button
           type='button'
-          aria-label='About this page'
-          title='About this page'
+          data-no-translate
+          aria-label={label}
+          title={label}
           className={cn(
-            'inline-flex h-6 w-6 shrink-0 items-center justify-center rounded-full text-muted-foreground transition-colors hover:bg-muted hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring',
+            '-m-1 inline-flex h-8 w-8 shrink-0 cursor-pointer touch-manipulation items-center justify-center rounded-full text-muted-foreground transition-colors hover:bg-muted hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring',
             className,
           )}
         >
-          <Info className='h-4 w-4' />
+          <Info className='h-4 w-4' aria-hidden />
         </button>
       </PopoverTrigger>
-      <PopoverContent align='start' className='w-auto max-w-xs p-3 text-sm'>
-        {text}
+      <PopoverContent
+        data-no-translate
+        align='start'
+        collisionPadding={12}
+        className='w-auto max-w-[min(20rem,calc(100vw-1.5rem))] rounded-[6px] p-3 text-sm'
+      >
+        {bn ? (textBn ?? translateText(text)) : text}
       </PopoverContent>
     </Popover>
   )

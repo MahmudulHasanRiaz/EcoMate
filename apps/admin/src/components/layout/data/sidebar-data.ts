@@ -6,7 +6,7 @@ import {
   Megaphone, UserPlus, UserCog, DollarSign, BookOpen, Store, ShieldAlert,
   Target, Plug, Wallet, BarChart3, CreditCard, CalendarDays,
   CalendarCheck, LifeBuoy, ScanLine, KeyRound, Clock, TrendingUp, Briefcase,
-  MapPin, MailOpen, Globe, MonitorSmartphone, MessageCircle, Phone,
+  MapPin, Globe, MonitorSmartphone, MessageCircle, Phone,
   MessagesSquare, ScrollText,
 } from 'lucide-react'
 import { type SidebarData, type NavItem } from '../types'
@@ -26,7 +26,7 @@ function inSection(item: NavItem, label: string): NavItem {
  * permission gate below is unchanged from the previous layout):
  *
  * Operational: Dashboard
- *   Sell: Orders, Support Enquiries, Dispatch, Scanner, Customers
+ *   Sell: Orders, Dispatch, Scanner, Customers
  *   Money: Payments, Refunds, Courier Settlement, Expenses, Accounting
  *   Catalog: Products
  *   Stock & Purchasing: Inventory, Suppliers, Purchase Orders
@@ -70,10 +70,6 @@ export const sidebarData: SidebarData = {
             { title: 'Reviews', url: '/op/reviews', feature: 'storefront_reviews' },
           ],
         }, 'Sell'),
-        // Support Enquiries (storefront dynamic-pages round 2026-11-13): no
-        // licence feature key exists for this inbox, so none is set — same
-        // reason the backend endpoints carry no @RequiresFeature.
-        inSection({ title: 'Support Enquiries', url: '/op/support-enquiries', icon: MailOpen }, 'Sell'),
         inSection({
           title: 'Dispatch', icon: Truck, feature: 'admin_dispatch',
           items: [

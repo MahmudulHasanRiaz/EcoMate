@@ -1,5 +1,6 @@
 import {
   buildAdminPwaManifest,
+  buildInboxPwaManifest,
   buildPosPwaManifest,
   buildStorefrontPwaManifest,
 } from './admin-pwa';
@@ -27,5 +28,25 @@ describe('PWA manifests coexist with separate identities', () => {
   it('admin/storefront scopes stay distinct from POS', () => {
     expect(buildAdminPwaManifest(branding).scope).toBe('/admin/');
     expect(buildStorefrontPwaManifest(branding).scope).toBe('/');
+  });
+
+  it('Inbox is a separate app inside the admin base, reusing admin icons', () => {
+    const inbox = buildInboxPwaManifest(branding);
+    expect(inbox.id).toBe('/admin/inbox');
+    expect(inbox.id).not.toBe(buildAdminPwaManifest(branding).id);
+    expect(inbox.scope).toBe('/admin/inbox');
+    expect(inbox.start_url).toBe('/admin/inbox?source=pwa');
+    expect(inbox.display).toBe('standalone');
+    expect(inbox.name).toBe('Features Test Store Inbox');
+    expect(inbox.short_name).toBe('Features Inbox');
+    expect(inbox.icons[0].src).toContain('/admin/pwa-icon-192.png');
+    expect(inbox.icons[2].purpose).toBe('maskable');
+  });
+
+  it('Inbox falls back to EcoMate identity without branding', () => {
+    const inbox = buildInboxPwaManifest({});
+    expect(inbox.name).toBe('EcoMate Inbox');
+    expect(inbox.short_name).toBe('EcoMate Inbox');
+    expect(inbox.theme_color).toBe('#1446CB');
   });
 });

@@ -4,6 +4,7 @@ import { Switch } from '@/components/ui/switch'
 import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover'
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select'
 import { cn } from '@/lib/utils'
+import { translateText, useAdminLanguage } from '@/lib/language'
 
 /**
  * Shared presentation primitives for the provider-oriented Tracking Settings
@@ -17,19 +18,28 @@ import { cn } from '@/lib/utils'
  * Use sparingly — only where the label alone is ambiguous.
  */
 export function InfoTip({ label, text }: { label: string; text: string }) {
+  const bn = useAdminLanguage().language === 'bn'
   return (
     <Popover>
       <PopoverTrigger asChild>
         <button
           type='button'
-          aria-label={`About ${label}`}
-          className='inline-flex shrink-0 items-center justify-center rounded-full p-0.5 text-muted-foreground transition-colors hover:text-foreground focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary'
+          data-no-translate
+          aria-label={bn ? `${translateText(label)} সম্পর্কে` : `About ${label}`}
+          // 32px tap target (was ~18px: p-0.5 + 14px icon — untappable
+          // on phone); negative margin keeps the label row compact.
+          className='-m-1.5 inline-flex h-8 w-8 shrink-0 cursor-pointer touch-manipulation items-center justify-center rounded-full text-muted-foreground transition-colors hover:bg-muted hover:text-foreground focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary'
         >
-          <Info className='h-3.5 w-3.5' />
+          <Info className='h-3.5 w-3.5' aria-hidden />
         </button>
       </PopoverTrigger>
-      <PopoverContent side='top' className='w-64 text-xs leading-relaxed'>
-        {text}
+      <PopoverContent
+        data-no-translate
+        side='top'
+        collisionPadding={12}
+        className='w-64 max-w-[calc(100vw-1.5rem)] rounded-[6px] text-xs leading-relaxed'
+      >
+        {bn ? translateText(text) : text}
       </PopoverContent>
     </Popover>
   )
