@@ -15,7 +15,7 @@ import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@
 const CustomTooltip = ({ active, payload }: any) => {
   if (active && payload && payload.length) {
     return (
-      <div className="rounded-lg border bg-card/90 backdrop-blur-md p-2.5 shadow-md border-border">
+      <div className="rounded-[4px] border bg-card/90 backdrop-blur-md p-2.5 shadow-md border-border">
         <p className="text-[11px] text-muted-foreground font-medium uppercase tracking-wider">{payload[0].name}</p>
         <p className="text-sm font-bold text-foreground mt-0.5">Orders: {payload[0].value}</p>
       </div>
@@ -57,11 +57,11 @@ export function OrderStatusChart({ dateRange, userRole }: WidgetProps) {
         }
       >
         {chartData.length === 0 ? (
-          <div className="flex flex-col items-center justify-center h-[250px] text-muted-foreground text-sm">
+          <div className="flex flex-col items-center justify-center min-h-[220px] flex-1 text-muted-foreground text-sm">
             No orders in this period
           </div>
         ) : (
-          <ResponsiveContainer width="100%" height={250}>
+          <ResponsiveContainer width="100%" height={220}>
             <PieChart>
               <Pie
                 data={chartData}
@@ -90,7 +90,7 @@ export function OrderStatusChart({ dateRange, userRole }: WidgetProps) {
           <DialogHeader>
             <DialogTitle>Order Status Distribution Report</DialogTitle>
           </DialogHeader>
-          <div className="overflow-hidden border rounded-xl mt-4">
+          <div className="overflow-hidden border rounded-[4px] mt-4">
             <Table className="dash-table">
               <TableHeader>
                 <TableRow>

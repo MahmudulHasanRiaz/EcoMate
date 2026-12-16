@@ -26,6 +26,7 @@ import { TeamSwitcher } from './team-switcher'
 import { useEntitlementsStore } from '@/stores/entitlements-store'
 import { useAuthStore } from '@/stores/auth-store'
 import { filterNavItems } from './data/sidebar-filter'
+import { InboxPlatformFilter } from '@/features/inbox/platform-filter'
 
 const EMPTY_PERMISSIONS: string[] = []
 
@@ -153,6 +154,9 @@ export function AppSidebar() {
             <NavGroup key={props.title || props.panel || idx} {...props} />
           ))}
         </nav>
+        {/* Inbox panel sidebar is otherwise empty: platform filter
+            (All default, brand logo + colour) lives here. */}
+        {showInboxGear && <InboxPlatformFilter />}
       </SidebarContent>
       {(filteredFooter.length > 0 || showInboxGear) && (
         <SidebarFooter>

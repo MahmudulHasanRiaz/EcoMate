@@ -408,7 +408,7 @@ export function OperationalKpiStrip({ dateRange, preset, view = 'activity' }: Wi
           const card = (
             <div
               title={tile.tooltip}
-              className={`kpi-card kpi-accent-${tile.accent} flex h-full min-w-0 flex-col p-2.5 sm:p-3 ${isLoading ? 'opacity-75' : ''}`}
+              className={`kpi-card kpi-accent-${tile.accent} flex h-full min-h-[104px] min-w-0 flex-col p-2.5 sm:p-3 ${isLoading ? 'opacity-75' : ''}`}
               style={
                 tile.filterStatusName === null
                   ? { transform: 'none', boxShadow: 'var(--shadow-card)' }

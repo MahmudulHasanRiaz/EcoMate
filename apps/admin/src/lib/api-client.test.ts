@@ -264,6 +264,7 @@ describe('apiClient session expiry helpers (Phase 3)', () => {
     // the OTP flow), so `/otp` is NOT public anymore.
     for (const path of [
       '/admin/sign-in',
+      '/admin/login',
       '/admin/sign-up',
       '/admin/forgot-password',
       '/admin/reset-password',
@@ -286,6 +287,7 @@ describe('apiClient session expiry helpers (Phase 3)', () => {
     expect(isPublicAuthPath('/admin/otp')).toBe(false)
     expect(isPublicAuthPath('/otp')).toBe(false)
     expect(isPublicAuthPath('/admin/forgot-password')).toBe(true)
+    expect(isPublicAuthPath('/admin/login')).toBe(true)
     expect(isPublicAuthPath('/forgot-password/')).toBe(true)
     expect(isPublicAuthPath('/reset-password')).toBe(true)
     expect(isPublicAuthPath('/admin/op/orders')).toBe(false)

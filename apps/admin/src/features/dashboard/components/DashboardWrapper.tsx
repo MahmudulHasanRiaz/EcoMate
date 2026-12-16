@@ -51,7 +51,7 @@ export function DashboardWrapper({ route }: DashboardWrapperProps) {
       </Header>
       
       {route === 'mon' ? (
-        <Main>
+        <Main className="mx-auto w-full max-w-[1600px]">
           {/* min-w-0 chain + no flex-wrap: on mobile the title stacks above
               ONE scrollable preset row (DateFilter scrolls internally);
               wrapping here is what let the filter bar cut/overflow. */}
