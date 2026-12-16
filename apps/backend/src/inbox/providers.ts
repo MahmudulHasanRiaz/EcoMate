@@ -678,7 +678,7 @@ export async function metaSendMessage(
   recipientId: string,
   message: Record<string, unknown>,
   replyToMid?: string | null,
-  opts?: { humanAgent?: boolean },
+  opts?: { humanAgent?: boolean; omitMessagingType?: boolean },
 ): Promise<string> {
   const body = await metaPost(apps, accountId, token, 'messages', {
     recipient: { id: recipientId },
@@ -686,7 +686,9 @@ export async function metaSendMessage(
     // message (Messenger + Instagram). Inside 24h plain RESPONSE.
     ...(opts?.humanAgent
       ? { messaging_type: 'MESSAGE_TAG', tag: 'HUMAN_AGENT' }
-      : { messaging_type: 'RESPONSE' }),
+      : opts?.omitMessagingType
+        ? {}
+        : { messaging_type: 'RESPONSE' }),
     message,
     // reply_to is a TOP-LEVEL sibling of message (like recipient /
     // messaging_type), not a key inside message — inside message

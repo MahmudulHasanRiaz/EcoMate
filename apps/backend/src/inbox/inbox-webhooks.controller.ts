@@ -237,6 +237,8 @@ export class InboxWebhooksController {
           const attachmentMeta = attachments.map((a) => metaAttachment(a));
           const quickReply = rec(message['quick_reply']);
           const replyTo = rec(message['reply_to']);
+          // Diagnostic (no PII): echo reply_to proves native quote.
+          console.log(`meta-echo channel=${channel} echo=${isEcho} reply_to=${Boolean(replyTo['mid'])}`);
           const body =
             str(message['text']) ||
             (attachmentMeta[0] ? `[${attachmentMeta[0].kind}]` : '[message]');
