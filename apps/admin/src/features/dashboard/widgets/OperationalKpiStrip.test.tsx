@@ -483,7 +483,8 @@ describe('OperationalKpiStrip', () => {
         expect(grid.className).toContain('grid-cols-2')
         expect(grid.className).toContain('sm:grid-cols-3')
         expect(grid.className).toContain('lg:grid-cols-4')
-        expect(grid.className).toContain('xl:grid-cols-6')
+        // 4 visible tiles fill the row (no blank right at 1386px).
+        expect(grid.className).toContain('xl:grid-cols-4')
         expect(grid.style.gridTemplateColumns).toBe('')
       })
     })

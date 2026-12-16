@@ -139,6 +139,22 @@ function presentationFor(name: string): StatusPresentation {
 
 const CORE_STATUS_NAMES = ['Pending', 'Confirmed', 'Delivered'] as const
 
+const KPI_COLS: Record<number, string> = {
+  1: 'xl:grid-cols-1', 2: 'xl:grid-cols-2', 3: 'xl:grid-cols-3',
+  4: 'xl:grid-cols-4', 5: 'xl:grid-cols-5', 6: 'xl:grid-cols-6',
+}
+const KPI_COLS_LG: Record<number, string> = {
+  1: 'lg:grid-cols-1', 2: 'lg:grid-cols-2', 3: 'lg:grid-cols-3', 4: 'lg:grid-cols-4',
+}
+/** Columns that fill the row for the tile count actually shown —
+ *  a fixed 6-col xl grid left blank space right of 4 core tiles at
+ *  1386px (Boss 2026-12-16). Counts above the cap balance rows
+ *  (7 -> 4+3, 10 -> 5+5) instead of a ragged last row. */
+function balancedCols(count: number, max: number): number {
+  if (count <= max) return Math.max(count, 1)
+  return Math.ceil(count / Math.ceil(count / max))
+}
+
 export function OperationalKpiStrip({ dateRange, preset, view = 'activity' }: WidgetProps) {
   const startStr = dateRange.start.toISOString()
   const endStr = dateRange.end.toISOString()
@@ -384,7 +400,7 @@ export function OperationalKpiStrip({ dateRange, preset, view = 'activity' }: Wi
           capped tracks stacking with empty space beside them. */}
       <div
         key={view}
-        className="grid grid-cols-2 gap-2 sm:grid-cols-3 sm:gap-3 lg:grid-cols-4 xl:grid-cols-6"
+        className={`grid grid-cols-2 gap-2 sm:grid-cols-3 sm:gap-3 ${KPI_COLS_LG[balancedCols(isLoading && !kpi ? 4 : allTiles.length, 4)]} ${KPI_COLS[balancedCols(isLoading && !kpi ? 4 : allTiles.length, 6)]}`}
       >
         {isLoading && !kpi
           ? Array.from({ length: 4 }, (_, i) => (
@@ -408,7 +424,7 @@ export function OperationalKpiStrip({ dateRange, preset, view = 'activity' }: Wi
           const card = (
             <div
               title={tile.tooltip}
-              className={`kpi-card kpi-accent-${tile.accent} flex h-full min-h-[104px] min-w-0 flex-col p-2.5 sm:p-3 ${isLoading ? 'opacity-75' : ''}`}
+              className={`kpi-card kpi-accent-${tile.accent} flex h-full min-h-[92px] min-w-0 flex-col p-2.5 sm:p-3 ${isLoading ? 'opacity-75' : ''}`}
               style={
                 tile.filterStatusName === null
                   ? { transform: 'none', boxShadow: 'var(--shadow-card)' }

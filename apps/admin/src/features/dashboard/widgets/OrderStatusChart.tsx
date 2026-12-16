@@ -57,11 +57,11 @@ export function OrderStatusChart({ dateRange, userRole }: WidgetProps) {
         }
       >
         {chartData.length === 0 ? (
-          <div className="flex flex-col items-center justify-center min-h-[220px] flex-1 text-muted-foreground text-sm">
+          <div className="flex flex-col items-center justify-center min-h-[168px] flex-1 text-muted-foreground text-sm">
             No orders in this period
           </div>
         ) : (
-          <ResponsiveContainer width="100%" height={220}>
+          <ResponsiveContainer width="100%" height={168}>
             <PieChart>
               <Pie
                 data={chartData}
@@ -69,7 +69,7 @@ export function OrderStatusChart({ dateRange, userRole }: WidgetProps) {
                 nameKey="status"
                 cx="50%"
                 cy="50%"
-                outerRadius={80}
+                outerRadius={60}
               >
                 {chartData.map((row: any, i: number) => (
                   <Cell key={i} fill={chartFillForName(row.status ?? '', i)} />

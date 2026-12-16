@@ -32,12 +32,12 @@ export function ActivityLog(_props: WidgetProps) {
       iconTone="violet"
     >
       {activities.length === 0 ? (
-        <div className="flex flex-1 flex-col items-center justify-center py-6 text-center">
-          <Activity className="h-8 w-8 text-muted-foreground mb-2" />
+        <div className="flex flex-1 flex-col items-center justify-center py-4 text-center">
+          <Activity className="h-7 w-7 text-muted-foreground mb-2" />
           <p className="text-sm text-muted-foreground font-medium">No recent activity</p>
         </div>
       ) : (
-        <div className="relative pl-3 space-y-4 before:absolute before:left-[5px] before:top-2 before:bottom-2 before:w-[1.5px] before:bg-border/60 max-h-[280px] flex-1 overflow-y-auto pr-1">
+        <div className="relative pl-3 space-y-3 before:absolute before:left-[5px] before:top-2 before:bottom-2 before:w-[1.5px] before:bg-border/60 max-h-[200px] flex-1 overflow-y-auto pr-1">
           {activities.map(a => {
             return (
               <div key={a.id} className="relative flex gap-3.5 items-start text-left">

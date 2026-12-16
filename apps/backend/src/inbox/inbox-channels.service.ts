@@ -2454,6 +2454,58 @@ window.fbAsyncInit=function(){
             ...(input.customerPhone ? { customerPhone: input.customerPhone } : {}),
           },
         });
+        // Echo of our own send (Boss 2026-12-16 IG image duplicate):
+        // the echo external id can differ from the send-response id,
+        // so unique-id dedupe missed it and a second OUTBOUND row
+        // persisted (ZAMMAM + Staff/Photo bubbles). Claim the recent
+        // staff row instead: same conversation, same body/media
+        // kind, minutes apart. Provider-app sends with no staff row
+        // still record normally below.
+        if (direction === 'OUTBOUND' && metadata.echo) {
+          const anchor = input.providerTimestamp ?? new Date();
+          const candidates = await tx.inboxMessage.findMany({
+            where: {
+              tenantId,
+              conversationId: conversation.id,
+              direction: 'OUTBOUND',
+              status: { in: ['QUEUED', 'SENT', 'DELIVERED', 'READ'] },
+              createdAt: { gte: new Date(anchor.getTime() - 15 * 60_000) },
+            },
+            orderBy: { createdAt: 'desc' },
+            take: 10,
+          });
+          const kindOf = (m: Record<string, unknown>) => {
+            const att = asRecord(asRecord(m.metadata).attachment);
+            return att.kind === 'photo' ? 'image' : String(att.kind ?? '');
+          };
+          const echoKind = kindOf({ metadata });
+          const norm = (body: string) =>
+            ['[image]', '[video]', '[file]', 'Photo', ''].includes(body.trim())
+              ? ''
+              : body.trim();
+          const match = candidates.find(
+            (c) =>
+              c.externalMessageId !== input.externalMessageId &&
+              norm(c.body) === norm(input.body) &&
+              kindOf(c as never) === echoKind &&
+              (c.senderUserId ||
+                asRecord(c.metadata).clientMessageId),
+          );
+          if (match) {
+            return tx.inboxMessage.update({
+              where: { id: match.id },
+              data: {
+                status: match.status === 'QUEUED' ? 'SENT' : match.status,
+                externalMessageId:
+                  match.externalMessageId ?? input.externalMessageId,
+                metadata: {
+                  ...asRecord(match.metadata),
+                  echoExternalMessageId: input.externalMessageId,
+                } as never,
+              },
+            });
+          }
+        }
         // Quote resolve by provider id (same tenant; snapshot copied
         // so the thread renders even if the target later expires).
         let quote: Record<string, unknown> = {};
