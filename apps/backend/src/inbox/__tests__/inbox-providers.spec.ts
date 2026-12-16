@@ -413,7 +413,7 @@ describe('attemptSend parity', () => {
     expect(fetchCalls[1].body.message.text).toBe('quoted reply');
   });
 
-  it('Instagram quote Page-node rejection retries IG node with reply_to', async () => {
+  it('Instagram quote IG-node rejection retries Page node with reply_to', async () => {
     const conv = { id: 'conv-1', channel: 'INSTAGRAM', connectionId: 'conn-1', externalThreadId: 'ig-user' };
     const { svc } = makeService({
       channel: 'INSTAGRAM',
@@ -432,8 +432,11 @@ describe('attemptSend parity', () => {
     }) as any;
     await inTenant(() => svc.attemptSend('msg-1'));
     expect(fetchCalls).toHaveLength(2);
-    expect(fetchCalls[0].url).toContain('/page-9/messages');
-    expect(fetchCalls[1].url).toContain('/ig-9/messages');
+    // IG account node first: live 2026-12-16 the Page node accepted
+    // the send but silently dropped reply_to (plain text customer-side).
+    expect(fetchCalls[0].url).toContain('/ig-9/messages');
+    expect(fetchCalls[0].body.reply_to).toEqual({ mid: 'in.1' });
+    expect(fetchCalls[1].url).toContain('/page-9/messages');
     expect(fetchCalls[1].body.reply_to).toEqual({ mid: 'in.1' });
   });
 
