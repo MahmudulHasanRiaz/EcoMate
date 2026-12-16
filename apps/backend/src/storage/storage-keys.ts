@@ -559,6 +559,18 @@ const EXT_MIME_MAP: Record<string, string> = {
   '.mkv': 'video/x-matroska',
   '.mp4': 'video/mp4',
   '.mp3': 'audio/mpeg',
+  // Voice notes (Boss live 2026-12-17): transcoded M4A was served as
+  // application/octet-stream because .m4a was missing here, and the
+  // /api/files URL path carries no extension for Meta to fall back on
+  // — recipient player stopped immediately. Every chat voice
+  // container must map to its real audio/* type.
+  '.m4a': 'audio/mp4',
+  '.aac': 'audio/aac',
+  '.ogg': 'audio/ogg',
+  '.oga': 'audio/ogg',
+  '.opus': 'audio/ogg',
+  '.wav': 'audio/wav',
+  '.amr': 'audio/amr',
   '.pdf': 'application/pdf',
   '.txt': 'text/plain',
   '.html': 'text/html',

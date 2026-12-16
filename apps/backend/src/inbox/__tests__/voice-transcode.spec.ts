@@ -45,7 +45,7 @@ describe('needsVoiceTranscode decision (Boss 2026-12-16)', () => {
 });
 
 describe('transcodeVoiceToM4a', () => {
-  it('runs ffmpeg via argument array (no shell) to mono 32k AAC M4A', async () => {
+  it('runs ffmpeg via argument array (no shell) to mono AAC-LC 48kHz 48k M4A', async () => {
     const calls: Array<{ file: string; args: string[] }> = [];
     const run: VoiceTranscodeRunner = async (file, args) => {
       calls.push({ file, args });
@@ -65,7 +65,7 @@ describe('transcodeVoiceToM4a', () => {
     expect(out.durationSeconds).toBe(7);
     const ffmpegCall = calls.find((c) => c.file === 'ffmpeg')!;
     expect(ffmpegCall.args).toEqual(
-      expect.arrayContaining(['-ac', '1', '-c:a', 'aac', '-b:a', '32k', '-f', 'mp4']),
+      expect.arrayContaining(['-ac', '1', '-c:a', 'aac', '-profile:a', 'aac_low', '-ar', '48000', '-b:a', '48k', '-f', 'mp4']),
     );
     // Input/output are server-generated temp paths, never user input.
     expect(ffmpegCall.args).not.toContain('webm-bytes');
@@ -170,6 +170,12 @@ describe('transcodeVoiceToM4a', () => {
     expect(out.mimetype).toBe('audio/mp4');
     expect(out.buffer.subarray(4, 8).toString('ascii')).toBe('ftyp');
     expect(out.durationSeconds).toBe(2);
+    // faststart proof: moov atom before mdat, so recipient players
+    // can start (and know duration) without the whole file.
+    const moov = out.buffer.indexOf(Buffer.from('moov'));
+    const mdat = out.buffer.indexOf(Buffer.from('mdat'));
+    expect(moov).toBeGreaterThan(0);
+    expect(mdat).toBeGreaterThan(moov);
     expect(out.buffer.length).toBeLessThan(webm.length * 4);
   }, 30_000);
 });

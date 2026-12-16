@@ -134,8 +134,15 @@ export async function transcodeVoiceToM4a(
           '1',
           '-c:a',
           'aac',
+          // Explicit AAC-LC + 48 kHz (Chrome Opus native rate): never
+          // rely on encoder defaults for profile/sample-rate — Meta
+          // recipient players are strict about voice-note streams.
+          '-profile:a',
+          'aac_low',
+          '-ar',
+          '48000',
           '-b:a',
-          '32k',
+          '48k',
           '-movflags',
           '+faststart',
           '-f',

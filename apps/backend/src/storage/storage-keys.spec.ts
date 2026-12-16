@@ -407,6 +407,14 @@ describe('mimeTypeForKey', () => {
   it('maps extensions, defaults to octet-stream', () => {
     expect(mimeTypeForKey('a.webp')).toBe('image/webp');
     expect(mimeTypeForKey('a.mp3')).toBe('audio/mpeg');
+    // Voice containers must never fall back to octet-stream: Meta
+    // fetches /api/files?key=… (no extension in the path) and the
+    // recipient player stops immediately on a generic type.
+    expect(mimeTypeForKey('tenants/x/inbox/voice.m4a')).toBe('audio/mp4');
+    expect(mimeTypeForKey('a.aac')).toBe('audio/aac');
+    expect(mimeTypeForKey('a.ogg')).toBe('audio/ogg');
+    expect(mimeTypeForKey('a.wav')).toBe('audio/wav');
+    expect(mimeTypeForKey('a.amr')).toBe('audio/amr');
     expect(mimeTypeForKey('a.pdf')).toBe('application/pdf');
     expect(mimeTypeForKey('noext')).toBe('application/octet-stream');
   });
