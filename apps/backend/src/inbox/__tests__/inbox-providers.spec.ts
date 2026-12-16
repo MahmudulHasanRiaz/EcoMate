@@ -43,7 +43,14 @@ function makeService(opts: {
   rules?: any[];
 } = {}) {
   const channel = opts.channel ?? 'WHATSAPP';
-  const conversation = {
+  // A test-supplied message carries its own conversation (e.g. the
+  // Instagram image test's externalThreadId 'igsid-1'); the mocked
+  // prisma lookups must return THAT conversation, not the default
+  // fixture, or attemptSend reads the fixture's 'thread-1' as the
+  // recipient. externalThreadId IS the customer platform id for
+  // Meta channels (webhook senderId: PSID/IGSID) and is used as
+  // recipient.id for text and image alike.
+  const conversation = opts.message?.conversation ?? {
     id: 'conv-1', channel, connectionId: 'conn-1',
     externalThreadId: channel === 'WHATSAPP' ? '8801712345678' : 'thread-1',
     customerName: 'Customer',
