@@ -1723,9 +1723,22 @@ window.fbAsyncInit=function(){
       if (!withQuote || !quoteExternalId) {
         return metaSendMessage(apps, accountId(conn), token, conv.externalThreadId, msg, null, { humanAgent });
       }
-      try {
-        return await metaSendMessage(apps, accountId(conn), token, conv.externalThreadId, msg, quoteExternalId, { humanAgent });
-      } catch (error) {
+      // Instagram quoted send FIRST on the IG account node: live
+      // 2026-12-16 the linked Page node accepted the send (200) but
+      // silently dropped reply_to — customer got plain text, no
+      // error, so error-only fallback never retried. IG node is the
+      // documented Send API node for IG (recipient IGSID); Page node
+      // is only needed for attachments, used as second attempt.
+      const nodes = channel === 'INSTAGRAM' && conn.externalAccountId
+        ? [conn.externalAccountId, accountId(conn)].filter((v, i, a) => a.indexOf(v) === i)
+        : [accountId(conn)];
+      let lastError: unknown = null;
+      for (const node of nodes) {
+        try {
+          return await metaSendMessage(apps, node, token, conv.externalThreadId, msg, quoteExternalId, { humanAgent });
+        } catch (error) { lastError = error; }
+      }
+      try { throw lastError; } catch (error) {
         const text = error instanceof Error ? error.message : String(error);
         if ((channel !== 'MESSENGER' && channel !== 'INSTAGRAM') || !/reply_to|invalid|unsupported|unknown field/i.test(text)) throw error;
         // Instagram via Facebook Login: attachments need the linked
@@ -1734,11 +1747,6 @@ window.fbAsyncInit=function(){
         // admin showed a quote header). Text/react were accepted on
         // the IG account node before the Page-node switch, so retry
         // the quoted send there before giving up on the quote.
-        if (channel === 'INSTAGRAM' && conn.externalAccountId && conn.externalAccountId !== accountId(conn)) {
-          try {
-            return await metaSendMessage(apps, conn.externalAccountId, token, conv.externalThreadId, msg, quoteExternalId, { humanAgent });
-          } catch { /* fall through to honest plain */ }
-        }
         // Clean plain retry — never prepend a copy of the quoted
         // message (Boss 2026-12-15). Mark quoteDelivered=false so
         // admin does not show a quote header the customer never saw.
