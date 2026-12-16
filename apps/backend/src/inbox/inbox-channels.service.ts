@@ -42,7 +42,7 @@ import {
 } from './chat-media';
 import {
   VoiceTranscodeError,
-  needsVoiceTranscode,
+  resolveVoiceTranscode,
   transcodeVoiceToM4a,
 } from './voice-transcode';
 import {
@@ -199,6 +199,15 @@ export function voiceSendError(
   if (!format) return null; // unknown container: let the provider decide
   const label =
     channel === 'WHATSAPP' ? 'WhatsApp' : channel === 'INSTAGRAM' ? 'Instagram' : 'Messenger';
+  // Opus inside an MP4/M4A container (Android Chrome MediaRecorder,
+  // Boss live 2026-12-17): the container looks universal but Meta
+  // rejects the codec — "(#100) This attachment format is not
+  // supported". New uploads are probed + transcoded at store time
+  // (voice-transcode.ts); this guard fails legacy attachments clear
+  // before the provider call instead of surfacing the raw #100.
+  if (opus === true && (format === 'mp4' || format === 'm4a' || format === 'aac')) {
+    return `${label} does not accept Opus-encoded voice messages in an ${format.toUpperCase()} container (accepted: AAC/M4A), so this voice note was not sent. Please re-record it in the inbox.`;
+  }
   if (channel === 'WHATSAPP' && format === 'ogg' && opus === false) {
     return 'WhatsApp only accepts OGG voice notes encoded with Opus; this recording uses another codec, so it was not sent. Please re-record it in the inbox.';
   }
@@ -3647,10 +3656,19 @@ window.fbAsyncInit=function(){
       file.durationSeconds != null && Number.isFinite(file.durationSeconds)
         ? Math.floor(file.durationSeconds)
         : null;
-    if (kind === 'voice' && needsVoiceTranscode(file.mimetype)) {
+    if (
+      kind === 'voice' &&
+      (await resolveVoiceTranscode(file.buffer, file.mimetype))
+    ) {
       // Chrome records WebM only and Messenger/Instagram/WhatsApp all
-      // reject it (OGG/WAV/MP3 each fail one channel too). Transcode
-      // to M4A/AAC — accepted by every channel incl. website chat —
+      // reject it (OGG/WAV/MP3 each fail one channel too). Android
+      // Chrome is sneakier: it records Opus inside an MP4 container
+      // (`audio/mp4;codecs=opus`) that LOOKS universal — Instagram
+      // rejected it live "(#100) This attachment format is not
+      // supported" (Boss 2026-12-17). resolveVoiceTranscode probes
+      // the actual codec: passthrough only for proven AAC, every
+      // other codec (and every probe failure) transcodes to
+      // AAC-LC M4A — accepted by every channel incl. website chat —
       // before storage, so the stored attachment is sendable as-is.
       // Failure fails the upload clear: storing the original would
       // only fail later at the provider (never fake success).
@@ -3679,6 +3697,12 @@ window.fbAsyncInit=function(){
           'This voice message could not be converted to a format Messenger, Instagram and WhatsApp accept, so it was not sent. Please try again, or type the message instead.',
         );
       }
+    } else if (kind === 'voice') {
+      // Proven-AAC passthrough: store the bare container mime, never
+      // a leftover `;codecs=…` parameter — the stored mime becomes
+      // the Content-Type Meta fetches, and it must say plainly
+      // audio/mp4 (or x-m4a/aac) for the AAC bytes it serves.
+      mimetype = mimetype.split(';')[0].trim().toLowerCase() || mimetype;
     }
     if (kind === 'image') {
       const sanitized = await sanitizeChatImage(file.buffer, file.mimetype);

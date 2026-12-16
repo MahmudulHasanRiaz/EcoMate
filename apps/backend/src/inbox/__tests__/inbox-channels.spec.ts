@@ -14,6 +14,7 @@ import {
 import { parseInboxChannelApps, metaConfigured, whatsappConfigured } from '../channel-apps.client';
 import { __resetChatMediaRateLimitsForTests } from '../chat-media';
 import { runWithTenant } from '../../tenancy/tenant-context';
+import { probeVoiceCodecs } from '../voice-transcode';
 
 const TENANT = '11111111-1111-4111-8111-111111111111';
 
@@ -671,16 +672,44 @@ describe('visitor reply, media and catalog order', () => {
       }),
     };
     const { svc } = makeService(['admin_unified_inbox', 'storefront', 'storefront_live_chat', 'inbox_website_chat'], null, { media });
-    // MP4 voice (Safari) is stored as-is; WebM transcode is covered
-    // by the dedicated tests below + voice-transcode.spec.ts.
-    const webm = Buffer.from([0x00, 0x00, 0x00, 0x18, 0x66, 0x74, 0x79, 0x70]);
+    // MP4/AAC voice (Safari) is stored as-is ONLY when ffprobe proves
+    // AAC (Boss 2026-12-17) — fake ftyp bytes no longer pass, so use
+    // a real AAC M4A. Without ffmpeg/ffprobe the upload fails clear
+    // (fail-safe transcode), which is the honest expectation there.
+    const { execFileSync } = await import('child_process');
+    let webm: Buffer;
+    try {
+      webm = execFileSync(
+        'ffmpeg',
+        ['-nostdin', '-hide_banner', '-loglevel', 'error', '-f', 'lavfi',
+         '-i', 'sine=frequency=440:duration=1', '-c:a', 'aac',
+         '-profile:a', 'aac_low', '-movflags', 'frag_keyframe+empty_moov',
+         '-f', 'mp4', 'pipe:1'],
+        { maxBuffer: 5 * 1024 * 1024 },
+      );
+      execFileSync('ffprobe', ['-version'], { stdio: 'ignore' });
+    } catch {
+      await inTenant(async () => {
+        await expect(
+          svc.visitorUpload('conv-1', token(), {
+            buffer: Buffer.from([0x00, 0x00, 0x00, 0x18, 0x66, 0x74, 0x79, 0x70]),
+            mimetype: 'audio/mp4',
+            filename: 'v.m4a',
+            size: 8,
+            durationSeconds: 45,
+          }),
+        ).rejects.toThrow(/could not be converted/);
+      });
+      __resetChatMediaRateLimitsForTests();
+      return;
+    }
     await inTenant(async () => {
       await expect(
         svc.visitorUpload('conv-1', token(), {
           buffer: webm,
           mimetype: 'audio/mp4',
           filename: 'v.m4a',
-          size: 8,
+          size: webm.length,
           durationSeconds: 121,
         }),
       ).rejects.toThrow(/2 minutes or shorter/);
@@ -688,7 +717,7 @@ describe('visitor reply, media and catalog order', () => {
         buffer: webm,
         mimetype: 'audio/mp4',
         filename: 'v.m4a',
-        size: 8,
+        size: webm.length,
         durationSeconds: 45,
       });
       expect(ok).toEqual(
@@ -700,7 +729,7 @@ describe('visitor reply, media and catalog order', () => {
           buffer: webm,
           mimetype: 'audio/mp4',
           filename: 'v.m4a',
-          size: 8,
+          size: webm.length,
         });
       }
       await expect(
@@ -708,12 +737,71 @@ describe('visitor reply, media and catalog order', () => {
           buffer: webm,
           mimetype: 'audio/mp4',
           filename: 'v.m4a',
-          size: 8,
+          size: webm.length,
         }),
       ).rejects.toThrow(/Too many media uploads/);
     });
     __resetChatMediaRateLimitsForTests();
-  });
+  }, 30_000);
+
+  it('Android Chrome Opus-in-MP4 voice upload is transcoded to AAC M4A (Boss 2026-12-17, IG #100)', async () => {
+    __resetChatMediaRateLimitsForTests();
+    const { execFileSync } = await import('child_process');
+    let opusMp4: Buffer;
+    try {
+      opusMp4 = execFileSync(
+        'ffmpeg',
+        ['-nostdin', '-hide_banner', '-loglevel', 'error', '-f', 'lavfi',
+         '-i', 'sine=frequency=440:duration=2', '-c:a', 'libopus',
+         '-movflags', 'frag_keyframe+empty_moov', '-f', 'mp4', 'pipe:1'],
+        { maxBuffer: 5 * 1024 * 1024 },
+      );
+    } catch {
+      // No ffmpeg: the upload must fail clear, never store Opus-in-MP4
+      // as if Instagram could take it.
+      const media: any = { ingestFromMulter: jest.fn() };
+      const { svc } = makeService(['admin_unified_inbox', 'storefront', 'storefront_live_chat', 'inbox_website_chat'], null, { media });
+      const fake = Buffer.from([0x00, 0x00, 0x00, 0x18, 0x66, 0x74, 0x79, 0x70]);
+      await inTenant(async () => {
+        await expect(
+          svc.staffUpload('conv-1', { buffer: fake, mimetype: 'audio/mp4;codecs=opus', filename: 'voice-7.m4a', size: fake.length, durationSeconds: 7 }, 'user-1'),
+        ).rejects.toThrow(/could not be converted/);
+      });
+      expect(media.ingestFromMulter).not.toHaveBeenCalled();
+      return;
+    }
+    // Sanity: the fixture really is the Android Chrome shape.
+    await expect(probeVoiceCodecs(opusMp4)).resolves.toEqual(['opus']);
+    const media: any = {
+      ingestFromMulter: jest.fn().mockImplementation(async (file: any) => ({
+        id: 'media-voice-aac',
+        url: 'https://cdn.example.com/m/voice-7.m4a',
+        mimeType: file.mimetype,
+        size: file.size,
+        filename: file.originalname,
+      })),
+    };
+    const { svc } = makeService(['admin_unified_inbox', 'storefront', 'storefront_live_chat', 'inbox_website_chat'], null, { media });
+    await inTenant(async () => {
+      // Declared-codec spelling AND bare audio/mp4 (parser-stripped)
+      // must both end up stored as AAC — never Opus passthrough.
+      for (const mimetype of ['audio/mp4;codecs=opus', 'audio/mp4']) {
+        const ok = await svc.staffUpload(
+          'conv-1',
+          { buffer: opusMp4, mimetype, filename: 'voice-7.m4a', size: opusMp4.length, durationSeconds: 7 },
+          'user-1',
+        );
+        expect(ok.kind).toBe('voice');
+        expect(ok.mimeType).toBe('audio/mp4');
+        expect(ok.name).toBe('voice-7.m4a');
+        const stored = media.ingestFromMulter.mock.calls.at(-1)[0];
+        expect(stored.mimetype).toBe('audio/mp4');
+        await expect(probeVoiceCodecs(stored.buffer)).resolves.toEqual(['aac']);
+        expect(voiceSendError('INSTAGRAM', { kind: 'voice', mimeType: ok.mimeType, name: ok.name })).toBeNull();
+      }
+    });
+    __resetChatMediaRateLimitsForTests();
+  }, 30_000);
 
   it('Chrome WebM voice upload is transcoded to M4A before storage (Boss 2026-12-16)', async () => {
     __resetChatMediaRateLimitsForTests();
@@ -1072,6 +1160,26 @@ describe('voiceSendError format guard (Boss 2026-12-16)', () => {
     expect(voiceSendError('WHATSAPP', voice({ mimeType: 'audio/ogg;codecs=opus' }))).toBeNull();
     expect(voiceSendError('WHATSAPP', voice({ mimeType: 'audio/amr' }))).toBeNull();
     expect(voiceSendError('WEBSITE', voice({ mimeType: 'audio/webm' }))).toBeNull();
+  });
+
+  it('blocks Opus-in-MP4 on Meta/WhatsApp (Boss 2026-12-17, IG #100)', () => {
+    // Android Chrome MediaRecorder: MP4 container, Opus codec. The
+    // container alone looks universal — Instagram rejected it live.
+    for (const channel of ['MESSENGER', 'INSTAGRAM', 'WHATSAPP']) {
+      expect(
+        voiceSendError(channel, voice({ mimeType: 'audio/mp4;codecs=opus' })),
+      ).toMatch(/Opus-encoded/);
+      expect(
+        voiceSendError(channel, voice({ mimeType: 'audio/x-m4a;codecs=opus' })),
+      ).toMatch(/Opus-encoded/);
+    }
+    // Proven-AAC spellings stay allowed; website plays anything.
+    expect(
+      voiceSendError('INSTAGRAM', voice({ mimeType: 'audio/mp4;codecs=mp4a.40.2' })),
+    ).toBeNull();
+    expect(
+      voiceSendError('WEBSITE', voice({ mimeType: 'audio/mp4;codecs=opus' })),
+    ).toBeNull();
   });
 
   it('blocks formats a channel does not accept', () => {

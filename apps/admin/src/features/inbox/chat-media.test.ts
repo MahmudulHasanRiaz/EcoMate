@@ -78,11 +78,16 @@ describe('chat media client guardrails', () => {
 })
 
 describe('voice recorder container preference', () => {
-  it('prefers MP4, then OGG/Opus, then WebM/Opus', () => {
-    expect(pickVoiceRecorderMimeType(() => true)).toBe('audio/mp4')
-    expect(pickVoiceRecorderMimeType((m) => m !== 'audio/mp4')).toBe(
-      'audio/ogg;codecs=opus',
+  it('prefers explicit MP4/AAC, then OGG/Opus, then WebM/Opus — never bare audio/mp4', () => {
+    // Bare 'audio/mp4' on Android Chrome records Opus-in-MP4, which
+    // Instagram rejects (#100, Boss 2026-12-17); mp4a.40.2 by name
+    // makes it fall through to an honest Opus container instead.
+    expect(pickVoiceRecorderMimeType(() => true)).toBe(
+      'audio/mp4;codecs=mp4a.40.2',
     )
+    expect(
+      pickVoiceRecorderMimeType((m) => !m.includes('mp4a')),
+    ).toBe('audio/ogg;codecs=opus')
     expect(pickVoiceRecorderMimeType((m) => m.startsWith('audio/webm'))).toBe(
       'audio/webm;codecs=opus',
     )
