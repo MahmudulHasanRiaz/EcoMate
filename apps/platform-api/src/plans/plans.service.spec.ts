@@ -510,12 +510,13 @@ describe('PlansService', () => {
 
     it('an effective date off the month boundary is a 400', async () => {
       mockLatest();
-      // 40 days out but mid-month (the 15th, 00:00 Dhaka).
-      const t = Date.now() + 40 * 86_400_000;
-      const dhaka = new Date(t + 6 * 3_600_000);
+      // Mid-month (the 15th, 00:00 Dhaka) but always past the 30-day
+      // notice window: 14 days after a valid month boundary. Deriving
+      // the 15th from now+40d breaks in the second half of a month,
+      // when that 15th lands under 30 days out and the notice check
+      // fires before the boundary check.
       const midMonthUtc =
-        Date.UTC(dhaka.getUTCFullYear(), dhaka.getUTCMonth(), 15, 0, 0, 0) -
-        6 * 3_600_000;
+        new Date(futureMonthBoundary()).getTime() + 14 * 86_400_000;
       await expect(
         service.addVersion(
           'plan-1',
