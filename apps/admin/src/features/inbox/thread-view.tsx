@@ -3,6 +3,8 @@ import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import {
   ArrowLeft,
   Bell,
+  Copy,
+  CornerUpLeft,
   Bookmark,
   ExternalLink,
   Eye,
@@ -57,7 +59,12 @@ import {
 import { CatalogPickerDialog } from './catalog-picker-dialog'
 import { CreateOrderDialog } from './create-order-dialog'
 import { CustomerPanel } from './customer-panel'
-import { MessageBody } from './message-content'
+import {
+  MessageBody,
+  copyableMessageText,
+  isImageOnlyMessage,
+} from './message-content'
+import { useAdminLanguage } from '@/lib/language'
 import {
   CHAT_FILE_ACCEPT,
   CHAT_VOICE_MAX_SECONDS,
@@ -137,13 +144,18 @@ function MessageDetail({
   replyCount,
   onJumpToMessage,
   onClose,
+  onRemoveMedia,
 }: {
   message: InboxMessage
   conversation: ConversationDetail
   replyCount: number
   onJumpToMessage: (messageId: string) => void
   onClose: () => void
+  /** Staff moderation: block the media on this message. Lives here,
+   * never as text hanging under the image (Boss 2026-12-16). */
+  onRemoveMedia?: (message: InboxMessage) => void
 }) {
+  const bn = useAdminLanguage().language === 'bn'
   const role =
     message.kind === 'inbound'
       ? 'Customer'
@@ -241,7 +253,7 @@ function MessageDetail({
         </div>
       )}
       {message.attachment?.url && (
-        <div className='mt-2 border-t pt-1.5'>
+        <div className='mt-2 flex items-center justify-between gap-2 border-t pt-1.5'>
           <a
             href={mediaUrl(message.attachment.url)}
             target='_blank'
@@ -251,6 +263,20 @@ function MessageDetail({
             Open {message.attachment.kind === 'voice' ? 'voice message' : message.attachment.kind === 'video' ? 'video' : message.attachment.kind === 'file' || message.attachment.kind === 'document' ? 'file' : message.attachment.kind === 'sticker' ? 'sticker' : 'full image'}
             <ExternalLink className='size-3' aria-hidden />
           </a>
+          {onRemoveMedia &&
+            message.attachment.status !== 'blocked' &&
+            message.attachment.status !== 'expired' && (
+              <button
+                type='button'
+                onClick={() => {
+                  onClose()
+                  onRemoveMedia(message)
+                }}
+                className='font-medium text-muted-foreground hover:text-destructive hover:underline'
+              >
+                {bn ? 'মিডিয়া সরান' : 'Remove media'}
+              </button>
+            )}
         </div>
       )}
     </>
@@ -345,6 +371,25 @@ export function ThreadView({
   const [editDraft, setEditDraft] = useState('')
   const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null)
   const [reactionPickerId, setReactionPickerId] = useState<string | null>(null)
+  const bn = useAdminLanguage().language === 'bn'
+  /** Copy a message's real words (or its media link) — the bubble
+   * itself is select-none so long-press opens our menu instead of
+   * the browser selection callout (Boss 2026-12-16). */
+  const copyMessage = async (message: InboxMessage) => {
+    setReactionPickerId(null)
+    const text =
+      copyableMessageText(message) ||
+      (message.attachment?.url
+        ? new URL(mediaUrl(message.attachment.url), window.location.origin).href
+        : '')
+    if (!text) return
+    try {
+      await navigator.clipboard.writeText(text)
+      toast.success(bn ? 'কপি হয়েছে' : 'Copied')
+    } catch {
+      toast.error(bn ? 'কপি করা যায়নি' : 'Could not copy')
+    }
+  }
   const [savedReplySearch, setSavedReplySearch] = useState('')
   const currentUserId = useAuthStore((s) => s.auth.user?.id)
 
@@ -1234,10 +1279,15 @@ export function ThreadView({
                   seenThrough(message, index),
                 )
                 const editing = editingId === message.id
+                const imageOnly =
+                  !note && !deleted && !editing && isImageOnlyMessage(message)
                 const confirmingDelete = confirmDeleteId === message.id
-                const messageActions = (canReact || canEditDelete) && (
+                const canCopy = Boolean(
+                  copyableMessageText(message) || message.attachment?.url,
+                )
+                const messageActions = (canReact || canEditDelete || canCopy) && (
                   <span className='flex shrink-0 items-center gap-0.5 self-center'>
-                    {canReact && (
+                    {(canReact || canCopy) && (
                       <Popover
                         open={reactionPickerId === message.id}
                         onOpenChange={(open) =>
@@ -1257,8 +1307,10 @@ export function ThreadView({
                         <PopoverContent
                           align={inbound ? 'start' : 'end'}
                           side='top'
-                          className='flex w-auto gap-0.5 p-1'
+                          className='flex w-auto flex-col gap-0.5 p-1'
                         >
+                          {canReact && (
+                          <span className='flex gap-0.5'>
                           {REACTION_EMOJIS.map((emoji) => (
                             <button
                               key={emoji}
@@ -1280,8 +1332,48 @@ export function ThreadView({
                               {emoji}
                             </button>
                           ))}
+                          </span>
+                          )}
+                          {(canCopy || (!note && !deleted)) && (
+                            <span className='flex gap-0.5 border-t pt-0.5'>
+                              {canCopy && (
+                                <button
+                                  type='button'
+                                  onClick={() => void copyMessage(message)}
+                                  className='flex flex-1 items-center justify-center gap-1 rounded-[4px] px-2 py-1 text-xs font-medium hover:bg-muted'
+                                >
+                                  <Copy className='size-3.5' aria-hidden />
+                                  {bn ? 'কপি করুন' : 'Copy'}
+                                </button>
+                              )}
+                              {!note && !deleted && (
+                                <button
+                                  type='button'
+                                  onClick={() => {
+                                    setReactionPickerId(null)
+                                    setReplyTarget(message)
+                                  }}
+                                  className='flex flex-1 items-center justify-center gap-1 rounded-[4px] px-2 py-1 text-xs font-medium hover:bg-muted'
+                                >
+                                  <CornerUpLeft className='size-3.5' aria-hidden />
+                                  {bn ? 'রিপ্লাই দিন' : 'Reply'}
+                                </button>
+                              )}
+                            </span>
+                          )}
                         </PopoverContent>
                       </Popover>
+                    )}
+                    {canCopy && (
+                      <button
+                        type='button'
+                        aria-label={bn ? 'মেসেজ কপি করুন' : 'Copy message'}
+                        title={bn ? 'কপি করুন' : 'Copy'}
+                        onClick={() => void copyMessage(message)}
+                        className='hidden size-6 items-center justify-center rounded-full text-muted-foreground opacity-0 transition-opacity hover:bg-muted hover:text-foreground focus-visible:opacity-100 group-hover/msg:opacity-100 md:flex'
+                      >
+                        <Copy className='size-3.5' aria-hidden />
+                      </button>
                     )}
                     {canEditDelete && (
                       <DropdownMenu>
@@ -1359,7 +1451,7 @@ export function ThreadView({
                               }
                             }}
                             className={cn(
-                              'min-w-0 cursor-pointer rounded-md px-2.5 py-1.5 text-sm whitespace-pre-wrap break-words outline-none focus-visible:ring-2 focus-visible:ring-ring/50',
+                              'min-w-0 cursor-pointer rounded-md px-2.5 py-1.5 text-sm whitespace-pre-wrap break-words outline-none select-none [-webkit-touch-callout:none] focus-visible:ring-2 focus-visible:ring-ring/50',
                               inbound && 'bg-muted text-foreground',
                               !inbound &&
                                 !note &&
@@ -1368,6 +1460,11 @@ export function ThreadView({
                               note &&
                                 'border border-warning/40 bg-warning-soft text-foreground',
                               deleted && 'bg-muted text-muted-foreground',
+                              // Photo/sticker only: the image IS the
+                              // bubble — no frame, padding or colour
+                              // behind it (Boss 2026-12-16).
+                              imageOnly &&
+                                'rounded-[4px] bg-transparent p-0 text-foreground',
                               highlightId === message.id && 'ring-2 ring-primary',
                             )}
                           >
@@ -1379,7 +1476,7 @@ export function ThreadView({
                             )}
                             {editing ? (
                               <span
-                                className='block w-56 max-w-full'
+                                className='block w-56 max-w-full select-text [-webkit-touch-callout:default]'
                                 onClick={(e) => e.stopPropagation()}
                               >
                                 <Textarea
@@ -1450,7 +1547,11 @@ export function ThreadView({
                               <MessageBody
                                 message={message}
                                 onReply={note || deleted ? undefined : setReplyTarget}
-                                onLongPress={canReact ? (m) => setReactionPickerId(m.id) : undefined}
+                                onLongPress={
+                                  canReact || canCopy
+                                    ? (m) => setReactionPickerId(m.id)
+                                    : undefined
+                                }
                                 conversationId={conversation.id}
                                 customer={conversation.customer}
                                 onCollected={invalidate}
@@ -1459,7 +1560,6 @@ export function ThreadView({
                                   setOrderDialogOpen(true)
                                 }}
                                 onJumpToMessage={jumpToMessage}
-                                onRemoveMedia={(m) => removeMediaMutation.mutate(m)}
                               />
                             )}
                           </div>
@@ -1475,6 +1575,7 @@ export function ThreadView({
                             replyCount={replyCount}
                             onJumpToMessage={jumpToMessage}
                             onClose={() => setDetailMessageId(null)}
+                            onRemoveMedia={(m) => removeMediaMutation.mutate(m)}
                           />
                         </PopoverContent>
                       </Popover>

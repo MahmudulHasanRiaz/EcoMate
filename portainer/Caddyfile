@@ -274,6 +274,22 @@
 		reverse_proxy {$EDGE_UPSTREAM_PREFIX:production-}tenant-api:4000
 	}
 
+	# Tenant media delivery (Unified Inbox image send, Boss 2026-12-16):
+	# outbound Messenger/Instagram/WhatsApp attachments are sent as
+	# {PUBLIC_API_BASE_URL}/api/files?key=tenants/<id>/inbox/... for the
+	# provider to fetch (providerUrl in inbox-channels.service.ts; the
+	# Go sender absolutizes the same way). /api/files is owned by
+	# tenant-api (MediaFileController, capability-URL authorized), but
+	# no handle existed on THIS api host, so provider fetches fell
+	# through to the saas-api catch-all below and 404'd — every staff
+	# image send failed on Messenger + Instagram while text worked and
+	# incoming images (Meta CDN URLs) displayed fine. Exact path only;
+	# the key/signature rules stay in tenant-api, never at the edge.
+	@tenant_files path /api/files
+	handle @tenant_files {
+		reverse_proxy {$EDGE_UPSTREAM_PREFIX:production-}tenant-api:4000
+	}
+
 	# Central auth (Phase 3): same-origin /api/better-auth/* goes to the
 	# auth service. Placed AFTER the store handlers above (they keep their
 	# precedence — none of them overlap /api/better-auth/*) and BEFORE the
@@ -688,6 +704,15 @@
 	# staging-saas-api and 404'd).
 	@whatsapp_central_connect path /api/inbox/oauth/whatsapp/connect /api/inbox/oauth/whatsapp/connect/redirect /api/inbox/oauth/whatsapp/embedded-signup
 	handle @whatsapp_central_connect {
+		reverse_proxy staging-tenant-api:4000
+	}
+
+	# Tenant media delivery (same as production block above): provider
+	# attachment fetches land on {PUBLIC_API_BASE_URL}/api/files?key=…
+	# and must reach staging-tenant-api, not the staging-saas-api
+	# catch-all, or staff image sends fail on Messenger + Instagram.
+	@tenant_files path /api/files
+	handle @tenant_files {
 		reverse_proxy staging-tenant-api:4000
 	}
 
