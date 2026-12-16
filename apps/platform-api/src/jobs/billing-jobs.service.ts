@@ -3,6 +3,7 @@ import { AuditService } from '../common/audit.service';
 import { PlatformMailService } from '../common/platform-mail.service';
 import { TRIAL_PLAN_SLUG } from '../provisioning/provisioning.service';
 import { addInterval } from '../billing/billing-dates';
+import { BillingModeService } from '../billing/billing-mode.service';
 import { InvoiceService } from '../billing/invoice.service';
 import { OffersService } from '../billing/offers.service';
 import { QuotesService } from '../billing/quotes.service';
@@ -137,6 +138,10 @@ export class BillingJobsService implements OnModuleInit, OnModuleDestroy {
     // plan-checkout coupon then simply does not discount the
     // trial-end invoice (BillingModule provides it in the app).
     @Optional() private readonly offers?: OffersService,
+    // @Optional: older specs construct without billing mode; the
+    // trusted-postpaid deposit top-up then simply does not run
+    // (BillingModule provides it in the app).
+    @Optional() private readonly billingMode?: BillingModeService,
   ) {}
 
   onModuleInit() {
@@ -299,6 +304,8 @@ export class BillingJobsService implements OnModuleInit, OnModuleDestroy {
     kind: 'SUBSCRIPTION' | 'METERED';
     /** Flat discount applied to the subtotal (E4 mid-cycle credit). */
     discount?: number;
+    /** Subtotal portion never taxed (trusted deposit top-up line). */
+    nonTaxableAmount?: number;
     metadata?: Record<string, unknown>;
     periodStart: Date;
     periodEnd: Date;
@@ -310,6 +317,7 @@ export class BillingJobsService implements OnModuleInit, OnModuleDestroy {
       lines: input.lines,
       kind: input.kind,
       discount: input.discount,
+      nonTaxableAmount: input.nonTaxableAmount,
       metadata: input.metadata,
       dueAt: input.dueAt,
       periodStart: input.periodStart,
@@ -1159,27 +1167,15 @@ export class BillingJobsService implements OnModuleInit, OnModuleDestroy {
             0,
             Math.round((computed.total - midCycleCredit) * 100) / 100,
           );
-          if (remainder <= 0) {
-            const periodEnd = addInterval(
-              subscription.currentPeriodEnd,
-              planVersion.interval,
-              planVersion.intervalDays,
-            );
-            await this.prisma.subscription.update({
-              where: { id: subscription.id },
-              data: {
-                currentPeriodStart: subscription.currentPeriodEnd,
-                currentPeriodEnd: periodEnd,
-              },
-            });
-            counts.zeroBillRolls += 1;
-            continue;
-          }
           // Metered idempotency guard: an OPEN metered invoice already
           // covering this exact period (the fixed guard below keys on
           // the NEW period start and cannot see it). Mid-cycle
           // invoices are EXCLUDED — they are partial bills for this
-          // same period, not the final invoice.
+          // same period, not the final invoice. The guard runs BEFORE
+          // the zero-remainder roll and the trusted-deposit calc: a
+          // retry that finds the final invoice must neither roll the
+          // period past an OPEN invoice nor raise the deposit peak
+          // from a recomputed bill with no invoice behind it.
           const existingMetered = await this.prisma.invoice.findFirst({
             where: {
               subscriptionId: subscription.id,
@@ -1191,18 +1187,87 @@ export class BillingJobsService implements OnModuleInit, OnModuleDestroy {
             select: { id: true, status: true },
           });
           if (existingMetered?.status === 'PAID') {
+            // Deposit top-up on an already-paid final invoice: apply
+            // it if the payment path somehow missed it (idempotent).
+            if (this.billingMode) {
+              await this.prisma.$transaction((tx: any) =>
+                this.billingMode!.applyPaidDeposit(tx, existingMetered.id),
+              );
+            }
             paidRenewal = true;
           } else if (!existingMetered) {
+            // Trusted postpaid (Boss 2026-12-16): the security
+            // deposit held must equal the highest monthly bill so
+            // far. Calc on the FULL month bill (computed.total), not
+            // the remainder — mid-cycle credit is usage already
+            // billed, it does not shrink the month's bill. This call
+            // also persists the new peak; it runs only on the
+            // invoice-creation path, never on a retry.
+            const trusted = this.billingMode
+              ? await this.billingMode.monthEndTopUp(
+                  subscription.tenantId,
+                  computed.total,
+                )
+              : null;
+            const depositTopUp = trusted?.depositTopUpDue ?? 0;
+            if (remainder <= 0 && depositTopUp <= 0) {
+              const periodEnd = addInterval(
+                subscription.currentPeriodEnd,
+                planVersion.interval,
+                planVersion.intervalDays,
+              );
+              await this.prisma.subscription.update({
+                where: { id: subscription.id },
+                data: {
+                  currentPeriodStart: subscription.currentPeriodEnd,
+                  currentPeriodEnd: periodEnd,
+                },
+              });
+              counts.zeroBillRolls += 1;
+              continue;
+            }
             const createdMetered = await this.createRenewalInvoice({
               tenant: subscription.tenant,
               subscriptionId: subscription.id,
-              lines: computed.lines,
+              lines: [
+                ...computed.lines,
+                ...(depositTopUp > 0
+                  ? [
+                      {
+                        description:
+                          'Security deposit top-up (held — equals your highest monthly bill)',
+                        quantity: 1,
+                        unitPrice: depositTopUp,
+                      },
+                    ]
+                  : []),
+              ],
               kind: 'METERED',
-              discount: midCycleCredit > 0 ? midCycleCredit : undefined,
+              // Mid-cycle credit discounts usage only, capped at the
+              // usage total so it can never eat the deposit line
+              // (remainder 0 + top-up due still invoices the top-up).
+              discount:
+                midCycleCredit > 0
+                  ? Math.min(midCycleCredit, computed.total)
+                  : undefined,
+              // Held deposit money is never taxed.
+              nonTaxableAmount: depositTopUp > 0 ? depositTopUp : undefined,
               metadata: {
                 ...(computed.trace as unknown as Record<string, unknown>),
                 ...(midCycleCredit > 0
                   ? { midCycleCredit, midCycleCreditNote: 'Mid-cycle invoice(s) for this period were credited in full (pre-tax subtotals, E4).' }
+                  : {}),
+                ...(trusted
+                  ? {
+                      ...(depositTopUp > 0
+                        ? {
+                            trustedDepositAmount: depositTopUp,
+                            trustedDepositKind: 'topup',
+                          }
+                        : {}),
+                      usageBill: computed.total,
+                      requiredDeposit: trusted.requiredDeposit,
+                    }
                   : {}),
               },
               periodStart: subscription.currentPeriodStart,
@@ -1211,6 +1276,13 @@ export class BillingJobsService implements OnModuleInit, OnModuleDestroy {
             });
             counts.invoicesCreated += 1;
             if ((createdMetered as { status?: string }).status === 'PAID') {
+              // Settled at creation (open credit): held deposit rises
+              // now, idempotently.
+              if (this.billingMode && depositTopUp > 0) {
+                await this.prisma.$transaction((tx: any) =>
+                  this.billingMode!.applyPaidDeposit(tx, createdMetered.id),
+                );
+              }
               paidRenewal = true;
             }
           }

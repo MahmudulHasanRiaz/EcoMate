@@ -28,6 +28,7 @@ export class EntitlementsController {
     return {
       ...(this.entitlements.getSnapshot() ?? {}),
       quotaState: await this.entitlements.getQuotaState(),
+      trustedPostpaid: this.entitlements.getTrustedPostpaid(),
     };
   }
 

@@ -952,6 +952,16 @@ model PostpaidGrant {
   reason      String?
   revokedAt   DateTime?
   revokedById String?
+  /// Trusted-tenant postpaid security deposit (Boss 2026-12-16),
+  /// meaningful on the '*' grant only: the deposit is held at the
+  /// tenant's highest monthly bill so far. `depositHeldAmount` is
+  /// what has actually been PAID and is currently held (refundable
+  /// on closure after dues); `peakMonthlyAmount` is the highest
+  /// monthly bill seen (seeded by the initial estimated deposit).
+  /// Required deposit = peak; a month-end bill above the held
+  /// amount invoices the difference as a deposit top-up.
+  depositHeldAmount Decimal @default(0) @db.Decimal(12, 2)
+  peakMonthlyAmount Decimal @default(0) @db.Decimal(12, 2)
   createdAt   DateTime  @default(now())
   updatedAt   DateTime  @updatedAt
 

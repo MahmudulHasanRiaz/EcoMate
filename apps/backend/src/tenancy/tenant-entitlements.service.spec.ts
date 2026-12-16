@@ -83,6 +83,44 @@ describe('TenantEntitlementsService', () => {
     expect(result.accessState).toBe('grace');
   });
 
+  it('exposes trustedPostpaid in the snapshot, null when absent', () => {
+    const trustedPostpaid = {
+      enabled: true,
+      depositHeld: 12000,
+      peakMonthly: 12000,
+      requiredDeposit: 15000,
+      unpaidDepositDue: 3000,
+      currency: 'BDT',
+    };
+    registry.replace([
+      {
+        id: context.tenantId,
+        slug: context.slug,
+        status: 'ACTIVE',
+        hosts: [],
+        features: ['admin_products'],
+        trustedPostpaid,
+      },
+    ]);
+    const withPostpaid = runWithTenant(context, () => service.getSnapshot());
+    expect(withPostpaid.trustedPostpaid).toEqual(trustedPostpaid);
+    expect(
+      runWithTenant(context, () => service.getTrustedPostpaid()),
+    ).toEqual(trustedPostpaid);
+
+    registry.replace([
+      {
+        id: context.tenantId,
+        slug: context.slug,
+        status: 'ACTIVE',
+        hosts: [],
+        features: ['admin_products'],
+      },
+    ]);
+    const without = runWithTenant(context, () => service.getSnapshot());
+    expect(without.trustedPostpaid).toBeNull();
+  });
+
   it('fails closed in production when no snapshot exists', () => {
     process.env.NODE_ENV = 'production';
     const result = runWithTenant(context, () => ({

@@ -2,11 +2,31 @@ import {
   BadRequestException,
   ConflictException,
   Injectable,
+  Logger,
   NotFoundException,
+  Optional,
 } from '@nestjs/common';
 import { AuditService } from '../common/audit.service';
 import { PlatformPrismaService } from '../prisma/prisma.service';
 import { isMeterKey } from '../pricing/pricing-document';
+import { InvoiceService } from './invoice.service';
+import { computeTrustedMonthEnd, round2 } from './trusted-postpaid';
+
+export interface TrustedPostpaidStatus {
+  /** True only with an ACTIVE '*' grant — console-enabled, never self-service. */
+  enabled: boolean;
+  /** Deposit actually paid and currently held. */
+  depositHeld: number;
+  /** Highest monthly bill so far (seeded by the initial deposit). */
+  peakMonthly: number;
+  /** Deposit that must be held: the peak. */
+  requiredDeposit: number;
+  /** Deposit invoiced on OPEN invoices, not yet paid/applied. */
+  unpaidDepositDue: number;
+  currency: 'BDT';
+  reason: string | null;
+  grantedAt: Date | null;
+}
 
 /**
  * Prepaid/postpaid billing mode (amendment §3.0, 2C).
@@ -24,9 +44,16 @@ import { isMeterKey } from '../pricing/pricing-document';
  */
 @Injectable()
 export class BillingModeService {
+  private readonly logger = new Logger(BillingModeService.name);
+
   constructor(
     private readonly prisma: PlatformPrismaService,
     private readonly audit: AuditService,
+    // Same module, acyclic: InvoiceService depends only on prisma /
+    // audit / settings. @Optional so older specs constructing this
+    // service with (prisma, audit) keep working; BillingModule
+    // always provides it in the app.
+    @Optional() private readonly invoices?: InvoiceService,
   ) {}
 
   /** True when the tenant has an ACTIVE (unrevoked) postpaid grant for the meter (or '*'). */
@@ -131,5 +158,339 @@ export class BillingModeService {
       after: { metric },
     });
     return grant;
+  }
+
+  // --- Trusted-tenant postpaid + security deposit (Boss 2026-12-16) ---
+  //
+  // Trusted = an ACTIVE '*' grant, enabled by the console only; the
+  // tenant can never self-enable. The tenant pays month-end usage,
+  // and a security deposit is held at all times equal to the highest
+  // monthly bill so far (see trusted-postpaid.ts for the worked
+  // example). Deposit money is held, not revenue: never taxed,
+  // refundable on closure after all dues are settled.
+
+  private trustedGrant(tenantId: string, client: any = this.prisma) {
+    return client.postpaidGrant.findUnique({
+      where: { tenantId_metric: { tenantId, metric: '*' } },
+    });
+  }
+
+  /**
+   * Deposit amounts invoiced but not yet held: OPEN invoices whose
+   * metadata carries a trustedDepositAmount that has not been
+   * applied. Counts toward covering the required deposit so an
+   * unpaid top-up is never charged twice.
+   */
+  private async unpaidDepositDue(
+    tenantId: string,
+    client: any = this.prisma,
+  ): Promise<number> {
+    const open = await client.invoice.findMany({
+      where: {
+        tenantId,
+        status: 'OPEN',
+        OR: [
+          { metadata: { path: ['trustedDepositKind'], equals: 'initial' } },
+          { metadata: { path: ['trustedDepositKind'], equals: 'topup' } },
+        ],
+      },
+      select: { metadata: true },
+    });
+    return round2(
+      open.reduce((sum: number, row: { metadata: unknown }) => {
+        const meta = (row.metadata ?? {}) as Record<string, unknown>;
+        if (meta.trustedDepositAppliedAt) return sum;
+        return sum + Math.max(0, Number(meta.trustedDepositAmount) || 0);
+      }, 0),
+    );
+  }
+
+  async getTrustedStatus(tenantId: string): Promise<TrustedPostpaidStatus> {
+    const grant = await this.trustedGrant(tenantId);
+    const peakMonthly = round2(Number(grant?.peakMonthlyAmount ?? 0));
+    return {
+      enabled: !!grant && !grant.revokedAt,
+      depositHeld: round2(Number(grant?.depositHeldAmount ?? 0)),
+      peakMonthly,
+      requiredDeposit: peakMonthly,
+      unpaidDepositDue: grant
+        ? await this.unpaidDepositDue(tenantId)
+        : 0,
+      currency: 'BDT',
+      reason: grant?.reason ?? null,
+      grantedAt: grant?.createdAt ?? null,
+    };
+  }
+
+  /**
+   * Console-enable trusted postpaid with an initial estimated
+   * deposit. Creates/reactivates the '*' grant, seeds the peak with
+   * the estimate, and invoices whatever part of the estimate is not
+   * already held or already invoiced-unpaid as a MANUAL, untaxed
+   * deposit invoice (no subscription — paying it must not extend
+   * anything). Re-enabling an already-trusted tenant with a higher
+   * estimate simply invoices the difference; the same estimate
+   * again invoices nothing.
+   */
+  async enableTrusted(
+    tenantId: string,
+    initialDeposit: number,
+    actorId?: string,
+    reason?: string,
+  ) {
+    if (!Number.isFinite(initialDeposit) || initialDeposit < 0) {
+      throw new BadRequestException(
+        'Initial deposit must be a number of 0 or more',
+      );
+    }
+    const estimate = round2(initialDeposit);
+    const tenant = await this.prisma.tenant.findUnique({
+      where: { id: tenantId },
+      select: { id: true },
+    });
+    if (!tenant) throw new NotFoundException('Tenant not found');
+    // Self-heal first: a deposit invoice paid but never applied
+    // (interrupted apply) must land in `held` before we compute
+    // what is still due, or it would be invoiced a second time.
+    await this.applyUnappliedPaidDeposits(tenantId);
+
+    const existing = await this.trustedGrant(tenantId);
+    const peakMonthly = round2(
+      Math.max(Number(existing?.peakMonthlyAmount ?? 0), estimate),
+    );
+    const grant = existing
+      ? await this.prisma.postpaidGrant.update({
+          where: { id: existing.id },
+          data: {
+            revokedAt: null,
+            revokedById: null,
+            grantedById: actorId ?? existing.grantedById,
+            reason: reason ?? existing.reason,
+            peakMonthlyAmount: peakMonthly,
+          },
+        })
+      : await this.prisma.postpaidGrant.create({
+          data: {
+            tenantId,
+            metric: '*',
+            grantedById: actorId ?? null,
+            reason: reason ?? null,
+            peakMonthlyAmount: peakMonthly,
+          },
+        });
+
+    const held = round2(Number(grant.depositHeldAmount ?? 0));
+    const unpaid = await this.unpaidDepositDue(tenantId);
+    const due = round2(Math.max(0, estimate - held - unpaid));
+    let invoice: {
+      id: string;
+      number: string;
+      total: unknown;
+      status: string;
+    } | null = null;
+    if (due > 0) {
+      if (!this.invoices) {
+        throw new Error(
+          'InvoiceService is not wired into BillingModeService — cannot invoice the initial trusted deposit',
+        );
+      }
+      invoice = await this.invoices.createInvoice(
+        {
+          tenantId,
+          kind: 'MANUAL',
+          taxRatePercent: 0,
+          lines: [
+            {
+              description:
+                'Trusted postpaid security deposit (held — refundable on closure after all dues are settled)',
+              quantity: 1,
+              unitPrice: due,
+            },
+          ],
+          metadata: {
+            trustedDepositAmount: due,
+            trustedDepositKind: 'initial',
+            requiredDeposit: estimate,
+          },
+          notes:
+            'Security deposit for trusted postpaid billing. Held, not revenue: it always equals your highest monthly bill and is refundable on closure after all dues are settled.',
+        },
+        actorId,
+      );
+      if (invoice.status === 'PAID') {
+        // Settled at creation (open credit covered it): the deposit
+        // is held from this moment.
+        await this.prisma.$transaction((tx: any) =>
+          this.applyPaidDeposit(tx, invoice!.id),
+        );
+      }
+    }
+    await this.audit.record({
+      actorId,
+      tenantId,
+      action: 'billing.trusted_postpaid.enabled',
+      entity: 'PostpaidGrant',
+      entityId: grant.id,
+      after: {
+        initialDeposit: estimate,
+        depositDue: due,
+        invoiceId: invoice?.id ?? null,
+        reason: reason ?? null,
+      },
+    });
+    return {
+      status: await this.getTrustedStatus(tenantId),
+      depositDue: due,
+      invoice: invoice
+        ? {
+            id: invoice.id,
+            number: invoice.number,
+            total: Number(invoice.total),
+            status: invoice.status,
+          }
+        : null,
+    };
+  }
+
+  /**
+   * Disable trusted postpaid: the '*' grant is revoked (every meter
+   * returns to prepaid at once). The held deposit and peak stay
+   * recorded on the row — disabling never silently releases held
+   * money; refund/settlement is a separate operator action.
+   */
+  async disableTrusted(tenantId: string, actorId?: string) {
+    const existing = await this.trustedGrant(tenantId);
+    if (!existing || existing.revokedAt) {
+      throw new NotFoundException(
+        'Tenant does not have trusted postpaid enabled',
+      );
+    }
+    const grant = await this.prisma.postpaidGrant.update({
+      where: { id: existing.id },
+      data: { revokedAt: new Date(), revokedById: actorId ?? null },
+    });
+    await this.audit.record({
+      actorId,
+      tenantId,
+      action: 'billing.trusted_postpaid.disabled',
+      entity: 'PostpaidGrant',
+      entityId: grant.id,
+      after: {
+        depositHeld: round2(Number(grant.depositHeldAmount ?? 0)),
+        peakMonthly: round2(Number(grant.peakMonthlyAmount ?? 0)),
+      },
+    });
+    return this.getTrustedStatus(tenantId);
+  }
+
+  /**
+   * Move a PAID invoice's deposit amount into `depositHeldAmount`,
+   * exactly once. Idempotent via the invoice metadata flag
+   * `trustedDepositAppliedAt`: a second call (proof re-approval,
+   * job retry, sweep) is a no-op. Runs in the caller's transaction
+   * so the flag and the held increment commit or roll back together
+   * with the payment that caused them.
+   */
+  async applyPaidDeposit(
+    tx: any,
+    invoiceId: string,
+  ): Promise<{ applied: number }> {
+    const invoice = await tx.invoice.findUnique({
+      where: { id: invoiceId },
+      select: { id: true, tenantId: true, status: true, metadata: true },
+    });
+    if (!invoice) return { applied: 0 };
+    const meta = (invoice.metadata ?? {}) as Record<string, unknown>;
+    const amount = round2(Math.max(0, Number(meta.trustedDepositAmount) || 0));
+    if (amount <= 0 || meta.trustedDepositAppliedAt) return { applied: 0 };
+    // Only paid money is held. An OPEN invoice's deposit is still
+    // just due (it counts via unpaidDepositDue, never as held).
+    if (invoice.status !== 'PAID') return { applied: 0 };
+    await tx.invoice.update({
+      where: { id: invoice.id },
+      data: {
+        metadata: {
+          ...meta,
+          trustedDepositAppliedAt: new Date().toISOString(),
+        } as any,
+      },
+    });
+    const grant = await this.trustedGrant(invoice.tenantId, tx);
+    if (!grant) {
+      // Deposit invoice without a grant row should be impossible
+      // (the grant is created first); never roll back a payment over
+      // deposit bookkeeping — flag it applied and shout in the log.
+      this.logger.error(
+        `Trusted deposit ${amount} on invoice ${invoice.id} has no '*' grant for tenant ${invoice.tenantId} — flagged applied without a held increment`,
+      );
+      return { applied: amount };
+    }
+    await tx.postpaidGrant.update({
+      where: { id: grant.id },
+      data: { depositHeldAmount: { increment: amount } },
+    });
+    return { applied: amount };
+  }
+
+  /**
+   * Self-healing sweep: apply every PAID-but-unapplied deposit
+   * invoice for the tenant. The normal path applies in the payment
+   * transaction; this covers an interrupted apply so held money is
+   * never invoiced twice.
+   */
+  async applyUnappliedPaidDeposits(tenantId: string): Promise<number> {
+    const paid = await this.prisma.invoice.findMany({
+      where: {
+        tenantId,
+        status: 'PAID',
+        OR: [
+          { metadata: { path: ['trustedDepositKind'], equals: 'initial' } },
+          { metadata: { path: ['trustedDepositKind'], equals: 'topup' } },
+        ],
+      },
+      select: { id: true, metadata: true },
+    });
+    let applied = 0;
+    for (const row of paid) {
+      const meta = (row.metadata ?? {}) as Record<string, unknown>;
+      if (meta.trustedDepositAppliedAt) continue;
+      const result = await this.prisma.$transaction((tx: any) =>
+        this.applyPaidDeposit(tx, row.id),
+      );
+      applied = round2(applied + result.applied);
+    }
+    return applied;
+  }
+
+  /**
+   * Month-end trusted calculation for a usage bill. Returns null
+   * when the tenant is not trusted-enabled. Persists the new peak
+   * (highest monthly bill so far) — callers must call this only
+   * when the month's final invoice is actually being created (or
+   * the month is being settled without one), never on a retry that
+   * finds the invoice already exists, so a recomputed bill can
+   * never raise the peak without an invoice behind it.
+   */
+  async monthEndTopUp(tenantId: string, monthBill: number) {
+    const grant = await this.trustedGrant(tenantId);
+    if (!grant || grant.revokedAt) return null;
+    await this.applyUnappliedPaidDeposits(tenantId);
+    const fresh = await this.trustedGrant(tenantId);
+    const depositHeld = round2(Number(fresh?.depositHeldAmount ?? 0));
+    const peakMonthly = round2(Number(fresh?.peakMonthlyAmount ?? 0));
+    const unpaidDepositDue = await this.unpaidDepositDue(tenantId);
+    const calc = computeTrustedMonthEnd({
+      monthBill,
+      depositHeld,
+      peakMonthly,
+      unpaidDepositDue,
+    });
+    if (calc.newPeak > peakMonthly) {
+      await this.prisma.postpaidGrant.update({
+        where: { id: grant.id },
+        data: { peakMonthlyAmount: calc.newPeak },
+      });
+    }
+    return { ...calc, depositHeld, unpaidDepositDue };
   }
 }

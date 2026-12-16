@@ -166,6 +166,11 @@ function makeService() {
       retentionMonths: 12,
     }),
   };
+  // Trusted postpaid deposit: not trusted by default.
+  const billingMode = {
+    monthEndTopUp: jest.fn().mockResolvedValue(null),
+    applyPaidDeposit: jest.fn().mockResolvedValue({ applied: 0 }),
+  };
   return {
     prisma,
     audit,
@@ -179,6 +184,7 @@ function makeService() {
     margins,
     quotes,
     retention,
+    billingMode,
     service: new BillingJobsService(
       prisma as any,
       audit as any,
@@ -194,6 +200,8 @@ function makeService() {
       margins as any,
       quotes as any,
       retention as any,
+      undefined as any,
+      billingMode as any,
     ),
   };
 }
@@ -941,6 +949,99 @@ describe('BillingJobsService', () => {
 
       expect(result.counts.invoicesCreated).toBe(0);
       expect(invoices.createInvoice).not.toHaveBeenCalled();
+    });
+
+    it('trusted tenant: month-end invoice adds the deposit top-up line, untaxed', async () => {
+      const { service, prisma, invoices, pricing, billingMode } =
+        makeService();
+      prisma.subscription.findMany.mockResolvedValue([
+        activeSub({
+          planVersion: METERED_VERSION,
+          currentPeriodEnd: new Date(Date.now() - DAY_MS),
+        }),
+      ]);
+      // 120 orders × ৳10 = ৳1200 month bill; 900 held → 300 top-up.
+      pricing.fetchPeriodUsage.mockResolvedValue({ orders_per_month: 120 });
+      billingMode.monthEndTopUp.mockResolvedValue({
+        requiredDeposit: 1200,
+        depositTopUpDue: 300,
+        totalDue: 1500,
+        newPeak: 1200,
+        depositHeld: 900,
+        unpaidDepositDue: 0,
+      });
+
+      const result = await service.runJob('renewal-invoices');
+
+      expect(result.counts.invoicesCreated).toBe(1);
+      expect(billingMode.monthEndTopUp).toHaveBeenCalledWith('tenant-1', 1200);
+      const input = invoices.createInvoice.mock.calls[0][0];
+      expect(input.nonTaxableAmount).toBe(300);
+      expect(input.lines).toContainEqual({
+        description:
+          'Security deposit top-up (held — equals your highest monthly bill)',
+        quantity: 1,
+        unitPrice: 300,
+      });
+      expect(input.metadata).toMatchObject({
+        trustedDepositAmount: 300,
+        trustedDepositKind: 'topup',
+        usageBill: 1200,
+        requiredDeposit: 1200,
+      });
+    });
+
+    it('trusted tenant: remainder 0 after mid-cycle credit still invoices the top-up', async () => {
+      const { service, prisma, invoices, pricing, billingMode } =
+        makeService();
+      prisma.subscription.findMany.mockResolvedValue([
+        activeSub({
+          planVersion: METERED_VERSION,
+          currentPeriodEnd: new Date(Date.now() - DAY_MS),
+        }),
+      ]);
+      pricing.fetchPeriodUsage.mockResolvedValue({ orders_per_month: 120 });
+      // Mid-cycle invoices already billed the whole ৳1200 usage.
+      prisma.invoice.findMany.mockResolvedValue([{ subtotal: 1200 }]);
+      billingMode.monthEndTopUp.mockResolvedValue({
+        requiredDeposit: 1200,
+        depositTopUpDue: 300,
+        totalDue: 1500,
+        newPeak: 1200,
+        depositHeld: 900,
+        unpaidDepositDue: 0,
+      });
+
+      const result = await service.runJob('renewal-invoices');
+
+      expect(result.counts.invoicesCreated).toBe(1);
+      expect(result.counts.zeroBillRolls ?? 0).toBe(0);
+      const input = invoices.createInvoice.mock.calls[0][0];
+      // Discount capped at the usage total — never eats the deposit.
+      expect(input.discount).toBe(1200);
+      expect(input.nonTaxableAmount).toBe(300);
+    });
+
+    it('trusted tenant: an existing final invoice means no peak update on retry', async () => {
+      const { service, prisma, invoices, pricing, billingMode } =
+        makeService();
+      prisma.subscription.findMany.mockResolvedValue([
+        activeSub({
+          planVersion: METERED_VERSION,
+          currentPeriodEnd: new Date(Date.now() - DAY_MS),
+        }),
+      ]);
+      pricing.fetchPeriodUsage.mockResolvedValue({ orders_per_month: 120 });
+      prisma.invoice.findFirst.mockResolvedValue({
+        id: 'inv-open-metered',
+        status: 'OPEN',
+      });
+
+      const result = await service.runJob('renewal-invoices');
+
+      expect(result.counts.invoicesCreated).toBe(0);
+      expect(invoices.createInvoice).not.toHaveBeenCalled();
+      expect(billingMode.monthEndTopUp).not.toHaveBeenCalled();
     });
 
     it('rolls a zero-bill metered period with no invoice', async () => {

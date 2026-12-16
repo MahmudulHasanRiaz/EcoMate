@@ -362,6 +362,65 @@ describe('SubscriptionSettings', () => {
     ).toBeTruthy()
   })
 
+  it('overview shows the trusted postpaid deposit card only when enabled', async () => {
+    mockData.snapshotOverrides = {
+      trustedPostpaid: {
+        enabled: true,
+        depositHeld: 12000,
+        peakMonthly: 12000,
+        requiredDeposit: 15000,
+        unpaidDepositDue: 3000,
+        currency: 'BDT',
+      },
+    }
+    renderHub()
+
+    await waitFor(() => expect(screen.getByText('Trusted postpaid')).toBeTruthy())
+    expect(screen.getByText('Deposit held')).toBeTruthy()
+    expect(screen.getAllByText('BDT 12,000.00')).toHaveLength(2)
+    expect(screen.getByText('Highest monthly bill')).toBeTruthy()
+    expect(screen.getByText('Required deposit')).toBeTruthy()
+    expect(screen.getByText('BDT 15,000.00')).toBeTruthy()
+    expect(screen.getByText('Deposit due')).toBeTruthy()
+    expect(screen.getByText('BDT 3,000.00')).toBeTruthy()
+    expect(
+      screen.getByText(
+        'You pay each month-end for what you used. Your held deposit always equals your highest monthly bill — if a month goes higher, only the difference is added.',
+      ),
+    ).toBeTruthy()
+  })
+
+  it('overview hides the trusted postpaid card when disabled/absent and the due row at zero', async () => {
+    mockData.snapshotOverrides = {
+      trustedPostpaid: {
+        enabled: false,
+        depositHeld: 0,
+        peakMonthly: 0,
+        requiredDeposit: 0,
+        unpaidDepositDue: 0,
+        currency: 'BDT',
+      },
+    }
+    const { unmount } = renderHub()
+    await waitFor(() => expect(screen.getByText('Growth')).toBeTruthy())
+    expect(screen.queryByText('Trusted postpaid')).toBeNull()
+    unmount()
+
+    mockData.snapshotOverrides = {
+      trustedPostpaid: {
+        enabled: true,
+        depositHeld: 12000,
+        peakMonthly: 12000,
+        requiredDeposit: 12000,
+        unpaidDepositDue: 0,
+        currency: 'BDT',
+      },
+    }
+    renderHub()
+    await waitFor(() => expect(screen.getByText('Trusted postpaid')).toBeTruthy())
+    expect(screen.queryByText('Deposit due')).toBeNull()
+  })
+
   it('overview hides the split and the sync meter when the backend sends neither', async () => {
     renderHub()
 

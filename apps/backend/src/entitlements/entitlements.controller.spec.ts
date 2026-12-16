@@ -18,6 +18,7 @@ function mockController() {
       .mockReturnValue(['admin_products', 'admin_orders']),
     getAccessState: jest.fn().mockReturnValue('full'),
     getQuotaState: jest.fn().mockResolvedValue(null),
+    getTrustedPostpaid: jest.fn().mockReturnValue(null),
     clearQuotaCache: jest.fn(),
   };
   const limits = {
@@ -71,6 +72,7 @@ describe('EntitlementsController', () => {
       limits: { products: 500 },
       validUntil: '2026-12-31T00:00:00.000Z',
       quotaState: null,
+      trustedPostpaid: null,
     });
   });
 
@@ -92,6 +94,28 @@ describe('EntitlementsController', () => {
     expect(snapshot.quotaState?.graceRemaining).toBe(0);
   });
 
+  it('carries the trusted postpaid deposit state in the snapshot', async () => {
+    const { controller, entitlements } = mockController();
+    entitlements.getTrustedPostpaid.mockReturnValue({
+      enabled: true,
+      depositHeld: 12000,
+      peakMonthly: 12000,
+      requiredDeposit: 15000,
+      unpaidDepositDue: 3000,
+      currency: 'BDT',
+    });
+    const snapshot = await controller.getMine();
+
+    expect(snapshot.trustedPostpaid).toEqual({
+      enabled: true,
+      depositHeld: 12000,
+      peakMonthly: 12000,
+      requiredDeposit: 15000,
+      unpaidDepositDue: 3000,
+      currency: 'BDT',
+    });
+  });
+
   it('exposes only plan name, features and access state publicly', () => {
     const { controller } = mockController();
     const result = controller.getPublic();
@@ -104,6 +128,7 @@ describe('EntitlementsController', () => {
     expect(result).not.toHaveProperty('limits');
     expect(result).not.toHaveProperty('tenantId');
     expect(result).not.toHaveProperty('subscriptionStatus');
+    expect(result).not.toHaveProperty('trustedPostpaid');
   });
 
   it('returns the plan usage snapshot', async () => {

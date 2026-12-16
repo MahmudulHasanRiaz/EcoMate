@@ -300,6 +300,53 @@ describe('InvoiceService', () => {
         service.createInvoice({ tenantId: TENANT_ID, lines: [] }),
       ).rejects.toBeInstanceOf(BadRequestException);
     });
+
+    it('never taxes the non-taxable portion (trusted deposit top-up)', async () => {
+      const { service, prisma } = makeService();
+      mockCreatedInvoice(prisma, 1680);
+
+      await service.createInvoice({
+        tenantId: TENANT_ID,
+        kind: 'METERED',
+        lines: [
+          { description: 'Usage', quantity: 1, unitPrice: 1200 },
+          {
+            description:
+              'Security deposit top-up (held — equals your highest monthly bill)',
+            quantity: 1,
+            unitPrice: 300,
+          },
+        ],
+        nonTaxableAmount: 300,
+        metadata: { trustedDepositAmount: 300, trustedDepositKind: 'topup' },
+      });
+
+      const data = prisma.invoice.create.mock.calls[0][0].data;
+      expect(data.subtotal).toBe(1500);
+      // Tax on usage only: 1200 × 15% = 180; total keeps the deposit.
+      expect(data.tax).toBe(180);
+      expect(data.total).toBe(1680);
+    });
+
+    it('clamps the tax base at zero when non-taxable + discount cover the subtotal', async () => {
+      const { service, prisma } = makeService();
+      mockCreatedInvoice(prisma, 300);
+
+      await service.createInvoice({
+        tenantId: TENANT_ID,
+        kind: 'METERED',
+        lines: [
+          { description: 'Usage', quantity: 1, unitPrice: 1200 },
+          { description: 'Deposit top-up', quantity: 1, unitPrice: 300 },
+        ],
+        discount: 1200,
+        nonTaxableAmount: 300,
+      });
+
+      const data = prisma.invoice.create.mock.calls[0][0].data;
+      expect(data.tax).toBe(0);
+      expect(data.total).toBe(300);
+    });
   });
 
   describe('applyDiscount (F3 offers)', () => {

@@ -4,6 +4,7 @@ import { getTenantContext } from './tenant-context';
 import {
   TenantRegistryRecord,
   TenantRegistryService,
+  type TrustedPostpaidState,
 } from './tenant-registry.service';
 
 export type TenantAccessState =
@@ -159,6 +160,15 @@ export class TenantEntitlementsService {
     return this.currentRecord()?.effectivePricing;
   }
 
+  /**
+   * Trusted postpaid deposit state for display (platform-computed;
+   * the backend never computes money). Null when the platform
+   * payload carries none — older payloads, or not on postpaid.
+   */
+  getTrustedPostpaid(): TrustedPostpaidState | null {
+    return this.currentRecord()?.trustedPostpaid ?? null;
+  }
+
   /** Drops the quota cache — called on registry refresh (e.g. right after a payment lands) so an unblock takes effect at once. */
   clearQuotaCache(): void {
     this.quotaCache.clear();
@@ -305,6 +315,7 @@ export class TenantEntitlementsService {
       // deadline (trial-end design 2026-11-22); null when the tenant
       // is not in grace.
       graceEndsAt: record?.graceEndsAt ?? null,
+      trustedPostpaid: this.getTrustedPostpaid(),
     };
   }
 
