@@ -77,6 +77,7 @@ import {
   serverChatErrorMessage,
   voiceFileExtension,
 } from './chat-media'
+import { failedMessageLabel } from './provider-error'
 import { useAuthStore } from '@/stores/auth-store'
 import {
   ChannelIdentityBadge,
@@ -209,7 +210,9 @@ function MessageDetail({
       </span>
     )],
     ['Sent', sent ? sent.toLocaleString(undefined, { day: 'numeric', month: 'short', year: 'numeric', hour: 'numeric', minute: '2-digit' }) : '—'],
-    ['Status', message.failed ? (message.lastError ? `Failed — ${message.lastError}` : 'Failed') : (messageStatusLabel(message) ?? message.status ?? 'Sent')],
+    // Provider errors localise fully (BN or EN, code kept) — never
+    // raw English inside a Bangla label (Boss 2026-12-17).
+    ['Status', message.failed ? failedMessageLabel(message.lastError, bn) : (messageStatusLabel(message) ?? message.status ?? 'Sent')],
     ['Channel', conversation.channel],
     ['Type', type],
     ['Replies', String(replyCount)],
@@ -1804,11 +1807,11 @@ export function ThreadView({
                     {(showMeta || statusLabel) && (
                       <span className={cn('mt-0.5 max-w-[85%] px-1 text-[10px] break-words sm:max-w-[70%]', message.failed ? 'text-destructive' : 'text-muted-foreground')}>
                         {[
-                          message.failed && message.lastError
-                            ? `Failed — ${message.lastError}`
+                          message.failed
+                            ? failedMessageLabel(message.lastError, bn)
                             : null,
                           showMeta ? relativeTime(message.createdAt) : null,
-                          statusLabel && !(message.failed && message.lastError)
+                          statusLabel && !message.failed
                             ? statusLabel
                             : null,
                         ]

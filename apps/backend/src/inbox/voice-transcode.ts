@@ -9,11 +9,22 @@ import { promisify } from 'util';
  * only produces WebM/Opus, which Messenger, Instagram and WhatsApp all
  * reject — so a Chrome voice reply could never be sent. The upload path
  * (storeChatMedia) now transcodes any voice container that is NOT
- * accepted by all three channels to M4A (AAC in an MP4 container, mono
- * 32 kbps): the one format Messenger + Instagram + WhatsApp + website
- * chat all play. Safari MP4/M4A (and AAC) uploads pass through
- * untouched. Client-side alternatives were rejected: WAV is huge and
- * WhatsApp rejects it; a pure-JS MP3 encoder still fails Instagram.
+ * accepted by all three channels to M4A (AAC in an MP4 container): the
+ * one format Messenger + Instagram + WhatsApp + website chat all play.
+ * Client-side alternatives were rejected: WAV is huge and WhatsApp
+ * rejects it; a pure-JS MP3 encoder still fails Instagram.
+ *
+ * Container mime alone is NOT proof of codec (Boss live 2026-12-17,
+ * Android admin, Instagram "(#100) This attachment format is not
+ * supported"): Android Chrome's MediaRecorder accepts a bare
+ * `audio/mp4` request but encodes Opus inside the MP4 container
+ * (`audio/mp4;codecs=opus`) — it has no AAC encoder. The old
+ * container-only check passed that through as if it were Safari
+ * MP4/AAC and Instagram rejected it. Passthrough candidates
+ * (MP4/M4A/AAC mime) are therefore probed with ffprobe and pass
+ * untouched ONLY when every audio stream is proven AAC; Opus (or any
+ * non-AAC codec), a missing ffprobe, or a failed/empty probe all
+ * transcode (fail-safe — never passthrough on doubt).
  *
  * ffmpeg ships in the backend runner image (apk add ffmpeg, gated at
  * image build). If ffmpeg is missing or fails, the upload fails clear
@@ -61,16 +72,62 @@ export class VoiceTranscodeError extends Error {
   }
 }
 
+/** Declared `codecs=` parameter, lowercased, or null when absent.
+ * Android Chrome declares `audio/mp4;codecs=opus`; Safari declares
+ * `audio/mp4` or `audio/mp4;codecs=mp4a.40.2`. A declaration is a
+ * hint, never proof — the bytes are probed before passthrough. */
+export function declaredVoiceCodec(
+  mimetype: string | null | undefined,
+): string | null {
+  const match = /;\s*codecs\s*=\s*"?([^";]+)"?/i.exec(mimetype ?? '');
+  return match ? match[1].trim().toLowerCase() : null;
+}
+
+function isDeclaredAac(codec: string | null): boolean {
+  return codec != null && (codec === 'aac' || codec.startsWith('mp4a'));
+}
+
 /**
- * True when this voice upload must be transcoded before storage:
- * WebM (Chrome), OGG (Firefox — Instagram rejects it), WAV (WhatsApp
- * rejects it), MP3 (Instagram rejects it), AMR, or any other audio
- * container outside the universal set. Non-audio never transcodes.
+ * Container-level decision (synchronous, mime only): true when this
+ * voice upload must be transcoded before storage — WebM (Chrome),
+ * OGG (Firefox — Instagram rejects it), WAV (WhatsApp rejects it),
+ * MP3 (Instagram rejects it), AMR, any other audio container outside
+ * the universal set, or a universal container whose DECLARED codec
+ * is not AAC (`audio/mp4;codecs=opus`, Android Chrome). Non-audio
+ * never transcodes.
+ *
+ * False here only means "passthrough CANDIDATE": the container could
+ * still hide Opus behind a bare `audio/mp4` (multipart parsers may
+ * also strip the codecs parameter). The upload path must confirm
+ * with {@link resolveVoiceTranscode}, which probes the actual codec.
  */
 export function needsVoiceTranscode(mimetype: string | null | undefined): boolean {
   const mime = (mimetype ?? '').split(';')[0].trim().toLowerCase();
   if (!mime.startsWith('audio/')) return false;
-  return !UNIVERSAL_VOICE_MIME_TYPES.has(mime);
+  if (!UNIVERSAL_VOICE_MIME_TYPES.has(mime)) return true;
+  const declared = declaredVoiceCodec(mimetype);
+  return declared != null && !isDeclaredAac(declared);
+}
+
+/**
+ * Pure codec-probe decision: given the container mime and the audio
+ * codec names ffprobe found in the bytes (null = probe unavailable,
+ * failed, or found no audio stream), must this upload transcode?
+ * Passthrough is allowed only for a universal container with a
+ * non-AAC declaration absent AND every probed audio stream proven
+ * AAC. Anything unproven transcodes (fail-safe).
+ */
+export function voiceTranscodeDecision(
+  mimetype: string | null | undefined,
+  probedCodecs: readonly string[] | null,
+): boolean {
+  if (needsVoiceTranscode(mimetype)) return true;
+  const mime = (mimetype ?? '').split(';')[0].trim().toLowerCase();
+  if (!mime.startsWith('audio/')) return false;
+  if (!probedCodecs || probedCodecs.length === 0) return true;
+  return probedCodecs.some(
+    (codec) => codec.trim().toLowerCase() !== 'aac',
+  );
 }
 
 export type VoiceTranscodeRunner = (
@@ -87,6 +144,81 @@ const defaultRunner: VoiceTranscodeRunner = async (file, args, options) => {
   });
   return { stdout: String(stdout), stderr: String(stderr) };
 };
+
+/**
+ * Probe the ACTUAL audio codec(s) in the uploaded bytes with ffprobe.
+ * Returns the lowercased codec name of every audio stream, or null
+ * when ffprobe is unavailable, fails, times out, or finds no audio
+ * stream — callers must treat null as "unproven", never as AAC.
+ */
+export async function probeVoiceCodecs(
+  buffer: Buffer,
+  options: {
+    ffprobePath?: string;
+    timeoutMs?: number;
+    run?: VoiceTranscodeRunner;
+  } = {},
+): Promise<string[] | null> {
+  const run = options.run ?? defaultRunner;
+  const ffprobe = options.ffprobePath ?? process.env.FFPROBE_PATH ?? 'ffprobe';
+  const timeout = Math.min(
+    options.timeoutMs ?? VOICE_TRANSCODE_TIMEOUT_MS,
+    10_000,
+  );
+  const dir = await mkdtemp(join(tmpdir(), 'ecomate-voice-probe-'));
+  const inputPath = join(dir, 'input');
+  try {
+    await writeFile(inputPath, buffer);
+    const { stdout } = await run(
+      ffprobe,
+      [
+        '-v',
+        'error',
+        '-select_streams',
+        'a',
+        '-show_entries',
+        'stream=codec_name',
+        '-of',
+        'csv=p=0',
+        inputPath,
+      ],
+      { timeout, maxBuffer: 64 * 1024 },
+    );
+    const codecs = stdout
+      .split(/\r?\n/)
+      .map((line) => line.trim().toLowerCase())
+      .filter(Boolean);
+    return codecs.length > 0 ? codecs : null;
+  } catch {
+    return null;
+  } finally {
+    await rm(dir, { recursive: true, force: true }).catch(() => undefined);
+  }
+}
+
+/**
+ * Upload-path decision (storeChatMedia): must this voice upload be
+ * transcoded to AAC-LC M4A before storage? Non-universal containers
+ * and declared non-AAC codecs transcode without probing; passthrough
+ * candidates (MP4/M4A/AAC mime) are probed and pass ONLY when proven
+ * AAC — Opus-in-MP4 (Android Chrome), any other codec, and every
+ * probe failure transcode instead of reaching Instagram as-is.
+ */
+export async function resolveVoiceTranscode(
+  buffer: Buffer,
+  mimetype: string | null | undefined,
+  options: {
+    ffprobePath?: string;
+    timeoutMs?: number;
+    run?: VoiceTranscodeRunner;
+  } = {},
+): Promise<boolean> {
+  if (needsVoiceTranscode(mimetype)) return true;
+  const mime = (mimetype ?? '').split(';')[0].trim().toLowerCase();
+  if (!mime.startsWith('audio/')) return false;
+  const probed = await probeVoiceCodecs(buffer, options);
+  return voiceTranscodeDecision(mimetype, probed);
+}
 
 export interface TranscodedVoice {
   buffer: Buffer;

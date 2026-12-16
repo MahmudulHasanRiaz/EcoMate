@@ -93,15 +93,22 @@ export function serverChatErrorMessage(error: unknown, fallback: string): string
 }
 
 /**
- * Recorder container preference (Boss 2026-12-16): MP4/AAC first
- * (Safari; accepted by Messenger, Instagram and WhatsApp), then
- * OGG/Opus (Firefox), then WebM/Opus (Chrome — its only format).
- * Non-MP4 uploads are transcoded to M4A/AAC server-side at upload
+ * Recorder container preference (Boss 2026-12-16, fixed 2026-12-17):
+ * explicit MP4/AAC first (Safari; accepted by Messenger, Instagram
+ * and WhatsApp), then OGG/Opus (Firefox), then WebM/Opus (Chrome).
+ * NEVER a bare 'audio/mp4': Android Chrome reports it supported but
+ * encodes Opus inside the MP4 container (it has no AAC encoder),
+ * which Instagram rejects — "(#100) This attachment format is not
+ * supported" (Boss live 2026-12-17). Asking for mp4a.40.2 by name
+ * makes Android Chrome fall through to OGG/WebM Opus instead. Where
+ * nothing matches, the caller uses the browser default (Safari's
+ * default is MP4/AAC). Either way the server probes the actual
+ * codec at upload and transcodes anything not proven AAC to M4A
  * (backend voice-transcode.ts), so every browser's voice reply is
  * sendable on Messenger, Instagram, WhatsApp and website chat.
  */
 export const VOICE_RECORDER_MIME_TYPES = [
-  'audio/mp4',
+  'audio/mp4;codecs=mp4a.40.2',
   'audio/ogg;codecs=opus',
   'audio/webm;codecs=opus',
 ] as const

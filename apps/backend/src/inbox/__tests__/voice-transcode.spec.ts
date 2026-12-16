@@ -2,8 +2,12 @@ import { execFileSync } from 'child_process';
 import { writeFileSync } from 'fs';
 import {
   VoiceTranscodeError,
+  declaredVoiceCodec,
   needsVoiceTranscode,
+  probeVoiceCodecs,
+  resolveVoiceTranscode,
   transcodeVoiceToM4a,
+  voiceTranscodeDecision,
   type VoiceTranscodeRunner,
 } from '../voice-transcode';
 
@@ -29,10 +33,23 @@ describe('needsVoiceTranscode decision (Boss 2026-12-16)', () => {
     expect(needsVoiceTranscode('audio/flac')).toBe(true);
   });
 
-  it('keeps universally accepted containers untouched (Safari MP4)', () => {
+  it('keeps universally accepted containers as passthrough candidates (Safari MP4)', () => {
+    // Candidate only — resolveVoiceTranscode still probes the codec
+    // before anything is stored untouched (Boss 2026-12-17).
     expect(needsVoiceTranscode('audio/mp4')).toBe(false);
+    expect(needsVoiceTranscode('audio/mp4;codecs=mp4a.40.2')).toBe(false);
     expect(needsVoiceTranscode('audio/x-m4a')).toBe(false);
     expect(needsVoiceTranscode('audio/aac')).toBe(false);
+  });
+
+  it('transcodes a universal container declaring a non-AAC codec (Android Chrome Opus-in-MP4)', () => {
+    // Boss live 2026-12-17: Android admin voice -> Instagram
+    // "(#100) This attachment format is not supported".
+    expect(needsVoiceTranscode('audio/mp4;codecs=opus')).toBe(true);
+    expect(needsVoiceTranscode('audio/mp4; codecs="opus"')).toBe(true);
+    expect(needsVoiceTranscode('audio/x-m4a;codecs=opus')).toBe(true);
+    expect(declaredVoiceCodec('audio/mp4;codecs=opus')).toBe('opus');
+    expect(declaredVoiceCodec('audio/mp4')).toBeNull();
   });
 
   it('never transcodes non-audio or missing mime', () => {
@@ -42,6 +59,125 @@ describe('needsVoiceTranscode decision (Boss 2026-12-16)', () => {
     expect(needsVoiceTranscode(undefined)).toBe(false);
     expect(needsVoiceTranscode('')).toBe(false);
   });
+});
+
+describe('codec probe decision (Boss 2026-12-17, IG #100)', () => {
+  const probeRun =
+    (stdout: string): VoiceTranscodeRunner =>
+    async () => ({ stdout, stderr: '' });
+
+  it('opus-in-MP4 transcodes even when the mime hides the codec', async () => {
+    // Bare audio/mp4 (codecs param stripped by the multipart parser)
+    // but the bytes are Opus — the exact Android Chrome recording.
+    expect(voiceTranscodeDecision('audio/mp4', ['opus'])).toBe(true);
+    await expect(
+      resolveVoiceTranscode(Buffer.from('opus-in-mp4'), 'audio/mp4', {
+        run: probeRun('opus\n'),
+      }),
+    ).resolves.toBe(true);
+    // Declared opus transcodes without needing the probe at all.
+    await expect(
+      resolveVoiceTranscode(Buffer.from('x'), 'audio/mp4;codecs=opus', {
+        run: async () => {
+          throw new Error('probe must not run for declared opus');
+        },
+      }),
+    ).resolves.toBe(true);
+  });
+
+  it('proven AAC passes through untouched', async () => {
+    expect(voiceTranscodeDecision('audio/mp4', ['aac'])).toBe(false);
+    expect(voiceTranscodeDecision('audio/x-m4a', ['aac'])).toBe(false);
+    expect(voiceTranscodeDecision('audio/aac', ['aac'])).toBe(false);
+    await expect(
+      resolveVoiceTranscode(Buffer.from('safari-m4a'), 'audio/mp4', {
+        run: probeRun('aac\n'),
+      }),
+    ).resolves.toBe(false);
+  });
+
+  it('any non-AAC stream transcodes (mixed streams included)', () => {
+    expect(voiceTranscodeDecision('audio/mp4', ['aac', 'opus'])).toBe(true);
+    expect(voiceTranscodeDecision('audio/mp4', ['mp3'])).toBe(true);
+    expect(voiceTranscodeDecision('audio/mp4', ['alac'])).toBe(true);
+  });
+
+  it('probe failure / unavailable / empty transcodes (fail-safe)', async () => {
+    expect(voiceTranscodeDecision('audio/mp4', null)).toBe(true);
+    expect(voiceTranscodeDecision('audio/mp4', [])).toBe(true);
+    const enoent: VoiceTranscodeRunner = async () => {
+      const err = new Error('spawn ffprobe ENOENT') as NodeJS.ErrnoException;
+      err.code = 'ENOENT';
+      throw err;
+    };
+    await expect(probeVoiceCodecs(Buffer.from('x'), { run: enoent })).resolves.toBeNull();
+    await expect(
+      resolveVoiceTranscode(Buffer.from('x'), 'audio/mp4', { run: enoent }),
+    ).resolves.toBe(true);
+    // ffprobe ran but found no audio stream: unproven, transcode.
+    await expect(
+      resolveVoiceTranscode(Buffer.from('x'), 'audio/mp4', {
+        run: probeRun(''),
+      }),
+    ).resolves.toBe(true);
+  });
+
+  it('non-audio and non-universal containers never probe', async () => {
+    const noProbe: VoiceTranscodeRunner = async () => {
+      throw new Error('probe must not run');
+    };
+    await expect(
+      resolveVoiceTranscode(Buffer.from('x'), 'image/png', { run: noProbe }),
+    ).resolves.toBe(false);
+    await expect(
+      resolveVoiceTranscode(Buffer.from('x'), 'audio/webm;codecs=opus', {
+        run: noProbe,
+      }),
+    ).resolves.toBe(true);
+  });
+
+  it('real ffprobe: Opus-in-MP4 bytes probe as opus, AAC M4A as aac', async () => {
+    let hasFfmpeg = true;
+    try {
+      execFileSync('ffmpeg', ['-version'], { stdio: 'ignore' });
+      execFileSync('ffprobe', ['-version'], { stdio: 'ignore' });
+    } catch {
+      hasFfmpeg = false;
+    }
+    if (!hasFfmpeg) {
+      // No probe available: candidate must transcode, never pass.
+      await expect(
+        resolveVoiceTranscode(Buffer.from('x'), 'audio/mp4'),
+      ).resolves.toBe(true);
+      return;
+    }
+    const opusMp4 = execFileSync(
+      'ffmpeg',
+      [
+        '-nostdin', '-hide_banner', '-loglevel', 'error',
+        '-f', 'lavfi', '-i', 'sine=frequency=440:duration=1',
+        '-c:a', 'libopus', '-movflags', 'frag_keyframe+empty_moov', '-f', 'mp4', 'pipe:1',
+      ],
+      { maxBuffer: MAX },
+    );
+    await expect(probeVoiceCodecs(opusMp4)).resolves.toEqual(['opus']);
+    await expect(
+      resolveVoiceTranscode(opusMp4, 'audio/mp4'),
+    ).resolves.toBe(true);
+    const aacM4a = execFileSync(
+      'ffmpeg',
+      [
+        '-nostdin', '-hide_banner', '-loglevel', 'error',
+        '-f', 'lavfi', '-i', 'sine=frequency=440:duration=1',
+        '-c:a', 'aac', '-profile:a', 'aac_low', '-movflags', 'frag_keyframe+empty_moov', '-f', 'mp4', 'pipe:1',
+      ],
+      { maxBuffer: MAX },
+    );
+    await expect(probeVoiceCodecs(aacM4a)).resolves.toEqual(['aac']);
+    await expect(
+      resolveVoiceTranscode(aacM4a, 'audio/mp4'),
+    ).resolves.toBe(false);
+  }, 30_000);
 });
 
 describe('transcodeVoiceToM4a', () => {
