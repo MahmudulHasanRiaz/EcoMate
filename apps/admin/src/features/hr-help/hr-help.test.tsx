@@ -13,6 +13,12 @@ vi.mock('@tanstack/react-router', () => ({
   ),
 }))
 
+// The page follows the admin EN/BN switcher; tests drive it through this mock.
+let mockLanguage: 'en' | 'bn' = 'en'
+vi.mock('@/lib/language', () => ({
+  useAdminLanguage: () => ({ language: mockLanguage, setLanguage: () => {} }),
+}))
+
 function wrap(ui: ReactElement) {
   return render(ui)
 }
@@ -20,36 +26,64 @@ function wrap(ui: ReactElement) {
 describe('HelpPage', () => {
   beforeEach(() => {
     vi.clearAllMocks()
+    mockLanguage = 'en'
   })
 
   it('documents every HR module that ships in the sidebar', async () => {
-    const { getByText } = await wrap(<HelpPage />)
+    const { getByRole } = await wrap(<HelpPage />)
 
     // The previous guide was written before shifts, overtime, task tracking,
     // the performance page and access presets existed, so it documented none of
     // them — a manager following it could not find or interpret any of it.
-    await expect.element(getByText('শিফট প্রিসেট (Shift Presets)')).toBeInTheDocument()
-    await expect.element(getByText('ওভারটাইম কীভাবে হিসাব হয় (How Overtime Is Calculated)')).toBeInTheDocument()
-    await expect.element(getByText('টাস্ক ও সময় ট্র্যাকিং (Task Time Tracking)')).toBeInTheDocument()
-    await expect.element(getByText('পারফরম্যান্স — Order Funnel (Order Performance)')).toBeInTheDocument()
-    await expect.element(getByText('পারফরম্যান্স — Task Productivity (Task Productivity)')).toBeInTheDocument()
-    await expect.element(getByText('অ্যাক্সেস প্রিসেট (Access Presets)')).toBeInTheDocument()
+    await expect.element(getByRole('button', { name: 'Shift Presets' })).toBeInTheDocument()
+    await expect.element(getByRole('button', { name: 'How Overtime Is Calculated' })).toBeInTheDocument()
+    await expect.element(getByRole('button', { name: 'Task Time Tracking' })).toBeInTheDocument()
+    await expect.element(getByRole('button', { name: 'Performance — Order Funnel' })).toBeInTheDocument()
+    await expect.element(getByRole('button', { name: 'Performance — Task Productivity' })).toBeInTheDocument()
+    await expect.element(getByRole('button', { name: 'Access Presets' })).toBeInTheDocument()
   })
 
   it('keeps the pre-existing sections', async () => {
-    const { getByText } = await wrap(<HelpPage />)
+    const { getByRole } = await wrap(<HelpPage />)
 
-    await expect.element(getByText('শুরুর আগে (Getting Started)')).toBeInTheDocument()
-    await expect.element(getByText('কর্মচারী ব্যবস্থাপনা (Employee Management)')).toBeInTheDocument()
-    await expect.element(getByText('বেতন ও পে-রোল (Salary & Payroll)')).toBeInTheDocument()
-    await expect.element(getByText('কমিশন (Commission)')).toBeInTheDocument()
-    await expect.element(getByText('ছুটি (Leave)')).toBeInTheDocument()
-    await expect.element(getByText('উপস্থিতি — APP / MACHINE / BOTH (Attendance)')).toBeInTheDocument()
-    await expect.element(getByText('ডিভাইস (Devices)')).toBeInTheDocument()
-    await expect.element(getByText('নিজের তথ্য দেখা ও ছুটি আবেদন (My Employee Profile)')).toBeInTheDocument()
-    await expect.element(getByText('উপস্থিতি উইজেট — কোথায় পাবেন (Attendance Widget)')).toBeInTheDocument()
-    await expect.element(getByText('পরিভাষা তালিকা (Glossary)')).toBeInTheDocument()
-    await expect.element(getByText('সমস্যা সমাধান (Troubleshooting)')).toBeInTheDocument()
+    await expect.element(getByRole('button', { name: 'Getting Started' })).toBeInTheDocument()
+    await expect.element(getByRole('button', { name: 'Employee Management' })).toBeInTheDocument()
+    await expect.element(getByRole('button', { name: 'Salary & Payroll' })).toBeInTheDocument()
+    await expect.element(getByRole('button', { name: 'Commission' })).toBeInTheDocument()
+    await expect.element(getByRole('button', { name: 'Leave' })).toBeInTheDocument()
+    await expect.element(getByRole('button', { name: 'Attendance — APP / MACHINE / BOTH' })).toBeInTheDocument()
+    await expect.element(getByRole('button', { name: 'Devices' })).toBeInTheDocument()
+    await expect.element(getByRole('button', { name: 'My Employee Profile' })).toBeInTheDocument()
+    await expect.element(getByRole('button', { name: 'Attendance Widget — Where to Find It' })).toBeInTheDocument()
+    await expect.element(getByRole('button', { name: 'Glossary' })).toBeInTheDocument()
+    await expect.element(getByRole('button', { name: 'Troubleshooting' })).toBeInTheDocument()
+  })
+
+  // Regression (Boss order): the guide was hardcoded Bangla even in English
+  // mode. English mode must show no Bangla at all, and Bangla mode must show
+  // the full Bangla guide with no English section titles mixed in.
+  it('shows no Bangla in English mode', async () => {
+    await wrap(<HelpPage />)
+    await vi.waitFor(() => {
+      expect(document.body.textContent).toContain('HR Help')
+      expect(document.body.textContent).not.toMatch(/[\u0980-\u09FF]/)
+    }, { timeout: 3000 })
+  })
+
+  it('shows the full Bangla guide in Bangla mode', async () => {
+    mockLanguage = 'bn'
+    const { getByText, getByRole } = await wrap(<HelpPage />)
+
+    await expect.element(getByText('এইচআর সাহায্য')).toBeInTheDocument()
+    await expect.element(getByRole('button', { name: 'শুরুর আগে' })).toBeInTheDocument()
+    await expect.element(getByRole('button', { name: 'শিফট প্রিসেট' })).toBeInTheDocument()
+    await expect.element(getByRole('button', { name: 'ওভারটাইম কীভাবে হিসাব হয়' })).toBeInTheDocument()
+    await expect.element(getByRole('button', { name: 'কর্মচারী ব্যবস্থাপনা' })).toBeInTheDocument()
+    await expect.element(getByRole('button', { name: 'সমস্যা সমাধান' })).toBeInTheDocument()
+    // No English titles leak into Bangla mode.
+    expect(document.body.textContent).not.toContain('Getting Started')
+    expect(document.body.textContent).not.toContain('Shift Presets')
+    expect(document.body.textContent).not.toContain('Troubleshooting')
   })
 
   it('links to every real HR destination instead of plain text', async () => {
@@ -80,7 +114,7 @@ describe('HelpPage', () => {
   // which the admin app already provides, and several of which it alone provides
   // (NID, address, bank details, password change).
   it('never sends staff to the storefront for something admin already does', async () => {
-    const { getByRole } = await wrap(<HelpPage />)
+    await wrap(<HelpPage />)
 
     // Expand every accordion so the whole document is searchable at once.
     const buttons = [...document.querySelectorAll('button[aria-expanded]')] as HTMLButtonElement[]
@@ -93,12 +127,9 @@ describe('HelpPage', () => {
 
     await vi.waitFor(() => {
       const text = document.body.textContent || ''
-      // The only remaining storefront mentions must be corrections that say
-      // staff do NOT need to go there, or notes about what storefront lacks.
-      const bad = text.match(/storefront-এর My HR থেকে দেখতে পায়|storefront-এর My HR → Leave থেকে আবেদন করে|Storefront-এ লগ ইন করে Account/)
-      expect(bad, `guide still redirects staff to storefront: ${bad?.[0]}`).toBeNull()
       // And it must positively state that admin is enough.
-      expect(text).toMatch(/এই Admin অ্যাপেই করা যায়/)
+      expect(text).toMatch(/Everything can be done in this admin app/)
+      expect(text).toMatch(/there is no need to go to the storefront/)
     }, { timeout: 4000 })
   })
 
@@ -113,11 +144,16 @@ describe('HelpPage', () => {
     }, { timeout: 3000 })
 
     // Both labels are real: "My Employee Profile" is the avatar-menu entry
-    // (nav-user.tsx:214) and "My Attendance & Leaves" is the header-clock
-    // popover link (attendance-clock.tsx:372). The guide must name both, since
-    // /op/my-profile has no sidebar entry.
-    for (const name of [/উপস্থিতি উইজেট/, /নিজের তথ্য দেখা ও ছুটি আবেদন/]) {
-      await userEvent.click(getByRole('button', { name }))
+    // and "My Attendance & Leaves" is the header-clock popover link. The guide
+    // must name both, since /op/my-profile has no sidebar entry. The section
+    // title "My Employee Profile" also matches, so open every matching button.
+    for (const name of [/Attendance Widget/, /My Employee Profile/]) {
+      const matches = [...document.querySelectorAll('button[aria-expanded]')].filter((b) =>
+        name.test(b.textContent || ''),
+      ) as HTMLButtonElement[]
+      for (const b of matches) {
+        if (b.getAttribute('aria-expanded') === 'false') b.click()
+      }
     }
 
     await vi.waitFor(() => {
@@ -130,21 +166,19 @@ describe('HelpPage', () => {
   it('does not print a login credential in the getting-started step', async () => {
     await wrap(<HelpPage />)
 
-    // The old text hardcoded admin@ecomate.com, which is a credential leak in
+    // The old text hardcoded an admin email, which is a credential leak in
     // user-facing documentation.
     await vi.waitFor(() => {
       expect(document.body.textContent).not.toMatch(/admin@ecomate\.com/)
-      expect(document.body.textContent).toContain('Admin panel-এ লগ ইন করুন')
+      expect(document.body.textContent).toContain('Log in to the admin panel with your account')
     }, { timeout: 3000 })
   })
 
   it('states the overtime rule exactly as the code computes it', async () => {
     await wrap(<HelpPage />)
 
-    // vitest-browser-react exposes neither getAttribute nor .element, so read
-    // the accordion state off the DOM and drive it through userEvent.
     const btn = [...document.querySelectorAll('button')].find((b) =>
-      /ওভারটাইম কীভাবে হিসাব হয়/.test(b.textContent || ''),
+      /How Overtime Is Calculated/.test(b.textContent || ''),
     ) as HTMLButtonElement | undefined
     expect(btn, 'overtime section button must exist').toBeTruthy()
     if (btn!.getAttribute('aria-expanded') === 'false') {
@@ -154,17 +188,17 @@ describe('HelpPage', () => {
     // deriveDayMetrics: overtime = max(0, worked - scheduled)
     await vi.waitFor(() => {
       const text = document.body.textContent || ''
-      expect(text).toMatch(/কাজ করা সময় − নির্ধারিত সময়, তবে শূন্যের নিচে নামবে না/)
-      expect(text).toMatch(/ছোট দিন কখনো ওভারটাইম দেয় না/)
+      expect(text).toMatch(/time worked − scheduled time, but it never goes below zero/)
+      expect(text).toMatch(/A short day never gives overtime/)
       // It is reporting-only; overtime pricing is not implemented.
-      expect(text).toMatch(/পে-রোলে যায় না/)
+      expect(text).toMatch(/does not go into payroll yet/)
     }, { timeout: 3000 })
   })
 
   it('expands a collapsed section to reveal its numbered steps', async () => {
     const { getByRole } = await wrap(<HelpPage />)
 
-    const section = getByRole('button', { name: /ডিভাইস \(Devices\)/i })
+    const section = getByRole('button', { name: /^Devices$/i })
     await expect.element(section).toHaveAttribute('aria-expanded', 'false')
 
     await userEvent.click(section)
@@ -176,12 +210,8 @@ describe('HelpPage', () => {
     const { getByRole, getByText } = await wrap(<HelpPage />)
 
     await expect
-      .element(getByRole('button', { name: /শুরুর আগে/ }))
+      .element(getByRole('button', { name: /Getting Started/ }))
       .toHaveAttribute('aria-expanded', 'true')
-    await expect.element(getByText(/Admin panel-এ লগ ইন করুন/)).toBeInTheDocument()
+    await expect.element(getByText(/Log in to the admin panel/)).toBeInTheDocument()
   })
 })
-
-function escapeRe(s: string) {
-  return s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
-}

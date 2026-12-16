@@ -49,6 +49,21 @@
 
     <meta name="theme-color" content="#ffffff" />
     <link rel="manifest" href="/admin/manifest.webmanifest" />
+    <script>
+      // Unified Inbox is its own installable app (own id/scope under
+      // /admin/inbox). On a direct load/refresh of an inbox route, point
+      // the manifest link at the inbox manifest BEFORE the bundle runs,
+      // so the browser's install prompt and Add-to-Home-Screen present
+      // the Inbox identity, not the admin one. SPA navigation into the
+      // inbox swaps the same link from React (lib/pwa.ts).
+      try {
+        if (/^\/admin\/inbox(\/|$)/.test(location.pathname)) {
+          document
+            .querySelector('link[rel="manifest"]')
+            .setAttribute('href', '/admin/inbox-manifest.webmanifest');
+        }
+      } catch (e) {}
+    </script>
     <meta name="mobile-web-app-capable" content="yes" />
     <meta name="apple-mobile-web-app-capable" content="yes" />
     <meta name="apple-mobile-web-app-status-bar-style" content="default" />
@@ -198,6 +213,13 @@
     -->
     <script>
       (function () {
+        // Inbox routes install as the separate Inbox app: its iOS
+        // home-screen title stays "Inbox", never the admin title.
+        var isInboxPath = /^\/admin\/inbox(\/|$)/.test(location.pathname);
+        if (isInboxPath) {
+          var inboxAppleTitle = document.querySelector('meta[name="apple-mobile-web-app-title"]');
+          if (inboxAppleTitle) inboxAppleTitle.setAttribute('content', 'Inbox');
+        }
         // Apply cached favicon instantly (avoids flash of default icon)
         try {
           var cached = localStorage.getItem('admin_branding');
@@ -221,7 +243,7 @@
             if (prev.adminTitle) {
               document.title = prev.adminTitle;
               var appleTitle = document.querySelector('meta[name="apple-mobile-web-app-title"]');
-              if (appleTitle) appleTitle.setAttribute('content', prev.adminTitle);
+              if (appleTitle && !isInboxPath) appleTitle.setAttribute('content', prev.adminTitle);
             }
             if (prev.colors && prev.colors.primary) {
               var themeMeta = document.querySelector('meta[name="theme-color"]');
@@ -251,7 +273,7 @@
                 var tw = document.querySelector('meta[property="twitter:title"]');
                 if (tw) tw.setAttribute('content', data.adminTitle);
                 var appleTitle = document.querySelector('meta[name="apple-mobile-web-app-title"]');
-                if (appleTitle) appleTitle.setAttribute('content', data.adminTitle);
+                if (appleTitle && !isInboxPath) appleTitle.setAttribute('content', data.adminTitle);
               }
               if (data.colors && data.colors.primary) {
                 var themeMeta = document.querySelector('meta[name="theme-color"]');

@@ -7,6 +7,7 @@ import { CardTitle } from '@/components/ui/card'
 import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover'
 import { Tooltip, TooltipContent, TooltipTrigger } from '@/components/ui/tooltip'
 import { cn } from '@/lib/utils'
+import { translateText, useAdminLanguage } from '@/lib/language'
 import { plainLadderState, plainLine } from './info-copy'
 
 /**
@@ -21,7 +22,7 @@ const INFO_BUTTON_CLASS =
   'inline-flex h-8 w-8 shrink-0 cursor-pointer items-center justify-center rounded-md p-0 text-muted-foreground transition-colors duration-150 hover:bg-muted hover:text-foreground focus-visible:outline-2 focus-visible:outline-offset-2'
 
 const INFO_BUTTON_COMPACT_CLASS =
-  'inline-flex h-6 w-6 shrink-0 cursor-pointer items-center justify-center rounded-md p-0 text-muted-foreground transition-colors duration-150 hover:bg-muted hover:text-foreground focus-visible:outline-2 focus-visible:outline-offset-2'
+  'inline-flex h-7 w-7 shrink-0 cursor-pointer touch-manipulation items-center justify-center rounded-md p-0 text-muted-foreground transition-colors duration-150 hover:bg-muted hover:text-foreground focus-visible:outline-2 focus-visible:outline-offset-2'
 
 type InfoButtonProps = {
   label: string
@@ -78,17 +79,19 @@ export function HintTooltip({
   compact?: boolean
 }) {
   const [open, setOpen] = useState(false)
+  const bn = useAdminLanguage().language === 'bn'
   return (
     <Tooltip open={open} onOpenChange={setOpen}>
       <TooltipTrigger asChild>
         <InfoButton
-          label={label}
+          data-no-translate
+          label={bn ? translateText(label) : label}
           compact={compact}
           onClick={() => setOpen((v) => (isTouchPointer() ? !v : true))}
         />
       </TooltipTrigger>
-      <TooltipContent data-testid={contentTestId} className="max-w-[240px] text-xs">
-        {text}
+      <TooltipContent data-no-translate data-testid={contentTestId} className="max-w-[240px] rounded-[6px] text-xs">
+        {bn ? translateText(text) : text}
       </TooltipContent>
     </Tooltip>
   )
@@ -110,6 +113,7 @@ export function InfoDisclosure({
   contentTestId?: string
   compact?: boolean
 }) {
+  const bn = useAdminLanguage().language === 'bn'
   const items = lines.filter((l): l is string => Boolean(l))
   if (items.length === 0) return null
   if (items.length <= 2 && items.join(' · ').length <= 140) {
@@ -118,13 +122,13 @@ export function InfoDisclosure({
   return (
     <Popover>
       <PopoverTrigger asChild>
-        <InfoButton label={label} compact={compact} />
+        <InfoButton data-no-translate label={bn ? translateText(label) : label} compact={compact} />
       </PopoverTrigger>
-      <PopoverContent data-testid={contentTestId} className="max-w-[280px] text-xs" align="end">
-        <p className="mb-1 font-medium text-foreground">{label}</p>
+      <PopoverContent data-no-translate data-testid={contentTestId} collisionPadding={12} className="max-w-[min(280px,calc(100vw-1.5rem))] rounded-[6px] text-xs" align="end">
+        <p className="mb-1 font-medium text-foreground">{bn ? translateText(label) : label}</p>
         <ul className="space-y-1 text-muted-foreground">
           {items.map((t) => (
-            <li key={t}>{t}</li>
+            <li key={t}>{bn ? translateText(t) : t}</li>
           ))}
         </ul>
       </PopoverContent>

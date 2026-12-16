@@ -241,6 +241,57 @@ export function buildStorefrontPwaManifest(branding: AdminPwaBranding) {
   };
 }
 
+/**
+ * Unified Inbox as its own installable app, separate from the tenant
+ * admin PWA. Identity is the distinct `id` + the narrower
+ * `/admin/inbox` scope/start_url (the inbox workspace route under the
+ * admin base); icons reuse the tenant-branded admin PWA icons, and the
+ * existing `/admin/` service worker already covers this scope, so no
+ * second worker is needed. Sign-in lives outside this scope
+ * (`/admin/sign-in…`), so an unauthenticated launch shows the browser
+ * chrome for that step and returns to standalone once inside the inbox.
+ */
+export function buildInboxPwaManifest(branding: AdminPwaBranding) {
+  const store = cleanName(branding.storeName);
+  const version = adminPwaVersion(branding);
+  const base = store ? wholeWords(store, 10) || initials(store) : '';
+  return {
+    id: '/admin/inbox',
+    name: store ? `${store} Inbox` : 'EcoMate Inbox',
+    short_name: base ? `${base} Inbox` : 'EcoMate Inbox',
+    description: `Unified inbox for ${store || 'your store'}`,
+    lang: 'en',
+    dir: 'ltr',
+    start_url: '/admin/inbox?source=pwa',
+    scope: '/admin/inbox',
+    display: 'standalone',
+    orientation: 'any',
+    background_color: color(branding.background, '#FFFFFF'),
+    theme_color: color(branding.primary, '#1446CB'),
+    categories: ['business', 'productivity'],
+    icons: [
+      {
+        src: `/admin/pwa-icon-192.png?v=${version}`,
+        sizes: '192x192',
+        type: 'image/png',
+        purpose: 'any',
+      },
+      {
+        src: `/admin/pwa-icon-512.png?v=${version}`,
+        sizes: '512x512',
+        type: 'image/png',
+        purpose: 'any',
+      },
+      {
+        src: `/admin/pwa-maskable-icon-512.png?v=${version}`,
+        sizes: '512x512',
+        type: 'image/png',
+        purpose: 'maskable',
+      },
+    ],
+  };
+}
+
 export function buildPosPwaManifest(branding: AdminPwaBranding) {
   const store = cleanName(branding.storeName);
   const version = adminPwaVersion(branding);

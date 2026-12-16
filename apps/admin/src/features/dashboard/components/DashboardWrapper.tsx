@@ -9,7 +9,8 @@ import { ViewSwitch } from './ViewSwitch'
 import { DashboardGrid } from './DashboardGrid'
 import { monWidgets } from '../config/mon-widgets'
 import { opWidgets } from '../config/op-widgets'
-import { Info, LayoutGrid } from 'lucide-react'
+import { LayoutGrid } from 'lucide-react'
+import { PageInfo } from '@/components/page-info'
 import { riseStyle } from '@/components/ui/dashboard'
 import { canAccess } from '../constants'
 import { Header } from '@/components/layout/header'
@@ -88,17 +89,13 @@ export function DashboardWrapper({ route }: DashboardWrapperProps) {
                   <LayoutGrid className="size-4" />
                 </span>
                 <h1 className="truncate text-base font-semibold tracking-tight sm:text-lg">Operations</h1>
-                <span
-                  title={view === 'pipeline'
+                {/* Was a hover-only title= span: did nothing on phone tap.
+                    PageInfo is a tap popover and follows EN/BN. */}
+                <PageInfo
+                  text={view === 'pipeline'
                     ? 'Where orders created in the selected period stand now'
                     : 'What happened in the selected period'}
-                  aria-label={view === 'pipeline'
-                    ? 'Where orders created in the selected period stand now'
-                    : 'What happened in the selected period'}
-                  className="inline-flex size-5 shrink-0 items-center justify-center rounded-full bg-muted text-muted-foreground"
-                >
-                  <Info className="size-3" />
-                </span>
+                />
               </div>
               <div className="flex w-full min-w-0 flex-col gap-2 sm:ms-auto sm:w-auto sm:flex-row sm:items-center sm:justify-end">
                 <ViewSwitch view={view} onChange={setView} />

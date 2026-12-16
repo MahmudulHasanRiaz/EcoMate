@@ -62,7 +62,7 @@ function CardDescription({
   if (!visible && text && text.length >= 20) {
     return (
       <div data-slot='card-description' className={cn('flex', className)} {...props}>
-        <PageInfo text={text} className='h-5 w-5 [&_svg]:h-3.5 [&_svg]:w-3.5' />
+        <PageInfo text={text} className='[&_svg]:h-3.5 [&_svg]:w-3.5' />
         <span className='sr-only'>{text}</span>
       </div>
     )

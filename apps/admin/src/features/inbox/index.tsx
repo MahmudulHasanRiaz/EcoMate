@@ -39,6 +39,7 @@ import {
   relativeTime,
 } from './shared'
 import { ThreadView } from './thread-view'
+import { InboxInstallButton, useInboxPwaManifest } from './install-button'
 import { useInboxSelection } from './use-inbox-selection'
 
 const selectClass =
@@ -366,6 +367,7 @@ function ConversationList({
             <span className='text-[11px] text-muted-foreground tabular-nums'>{total}</span>
           )}
           <span className='flex-1' />
+          <InboxInstallButton />
           <span
             className='hidden items-center gap-1 text-[10px] text-muted-foreground lg:inline-flex'
             title='Keyboard: / search, j/k next/previous conversation'
@@ -813,6 +815,8 @@ function ThreadPane({
  * under the sidebar settings gear, not in this surface.
  */
 export function InboxWorkspace() {
+  // Present the separate Inbox PWA identity while in the workspace.
+  useInboxPwaManifest()
   const { selectedId, select, back } = useInboxSelection()
   const queryClient = useQueryClient()
 

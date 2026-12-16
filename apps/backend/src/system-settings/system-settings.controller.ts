@@ -40,6 +40,7 @@ import * as nodemailer from 'nodemailer';
 import type { FastifyReply } from 'fastify';
 import {
   buildAdminPwaManifest,
+  buildInboxPwaManifest,
   buildPosPwaManifest,
   buildStorefrontPwaManifest,
   renderAdminPwaIcon,
@@ -862,6 +863,21 @@ export class SystemSettingsController {
       .header('Content-Type', 'image/png')
       .header('Cache-Control', 'public, max-age=86400, immutable')
       .send(icon);
+  }
+
+  /**
+   * Unified Inbox PWA manifest (separate installable app from the admin
+   * PWA). Caddy exposes this at /admin/inbox-manifest.webmanifest; the
+   * admin shell points its manifest link there on inbox routes only.
+   */
+  @Public()
+  @Get('inbox-pwa-manifest')
+  async getInboxPwaManifest(@Res() reply: FastifyReply) {
+    const manifest = buildInboxPwaManifest(await this.adminPwaBranding());
+    return reply
+      .header('Content-Type', 'application/manifest+json; charset=utf-8')
+      .header('Cache-Control', 'no-cache')
+      .send(manifest);
   }
 
   @Public()

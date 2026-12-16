@@ -147,8 +147,6 @@ import { Route as AuthenticatedOpScannerIndexRouteImport } from './routes/_authe
 import { Route as AuthenticatedOpShipmentsIndexRouteImport } from './routes/_authenticated/op/shipments/index'
 import { Route as AuthenticatedOpSizeChartsIndexRouteImport } from './routes/_authenticated/op/size-charts/index'
 import { Route as AuthenticatedOpSuppliersIndexRouteImport } from './routes/_authenticated/op/suppliers/index'
-import { Route as AuthenticatedOpSupportEnquiriesIndexRouteImport } from './routes/_authenticated/op/support-enquiries/index'
-import { Route as AuthenticatedOpSupportEnquiriesIdRouteImport } from './routes/_authenticated/op/support-enquiries/$id'
 import { Route as AuthenticatedOpTagsIndexRouteImport } from './routes/_authenticated/op/tags/index'
 import { Route as AuthenticatedOpTasksIndexRouteImport } from './routes/_authenticated/op/tasks/index'
 import { Route as AuthenticatedOpTransactionsIndexRouteImport } from './routes/_authenticated/op/transactions/index'
@@ -1016,18 +1014,6 @@ const AuthenticatedOpSuppliersIndexRoute =
     path: '/op/suppliers/',
     getParentRoute: () => AuthenticatedRouteRoute,
   } as any)
-const AuthenticatedOpSupportEnquiriesIndexRoute =
-  AuthenticatedOpSupportEnquiriesIndexRouteImport.update({
-    id: '/op/support-enquiries/',
-    path: '/op/support-enquiries/',
-    getParentRoute: () => AuthenticatedRouteRoute,
-  } as any)
-const AuthenticatedOpSupportEnquiriesIdRoute =
-  AuthenticatedOpSupportEnquiriesIdRouteImport.update({
-    id: '/op/support-enquiries/$id',
-    path: '/op/support-enquiries/$id',
-    getParentRoute: () => AuthenticatedRouteRoute,
-  } as any)
 const AuthenticatedOpTagsIndexRoute =
   AuthenticatedOpTagsIndexRouteImport.update({
     id: '/op/tags/',
@@ -1501,7 +1487,6 @@ export interface FileRoutesByFullPath {
   '/op/products/$id': typeof AuthenticatedOpProductsIdRoute
   '/op/products/store-availability': typeof AuthenticatedOpProductsStoreAvailabilityRoute
   '/op/returns/$id': typeof AuthenticatedOpReturnsIdRoute
-  '/op/support-enquiries/$id': typeof AuthenticatedOpSupportEnquiriesIdRoute
   '/hr/careers/': typeof AuthenticatedHrCareersIndexRoute
   '/hr/employees/': typeof AuthenticatedHrEmployeesIndexRoute
   '/hr/payroll/': typeof AuthenticatedHrPayrollIndexRoute
@@ -1552,7 +1537,6 @@ export interface FileRoutesByFullPath {
   '/op/shipments/': typeof AuthenticatedOpShipmentsIndexRoute
   '/op/size-charts/': typeof AuthenticatedOpSizeChartsIndexRoute
   '/op/suppliers/': typeof AuthenticatedOpSuppliersIndexRoute
-  '/op/support-enquiries/': typeof AuthenticatedOpSupportEnquiriesIndexRoute
   '/op/tags/': typeof AuthenticatedOpTagsIndexRoute
   '/op/tasks/': typeof AuthenticatedOpTasksIndexRoute
   '/op/transactions/': typeof AuthenticatedOpTransactionsIndexRoute
@@ -1704,7 +1688,6 @@ export interface FileRoutesByTo {
   '/op/products/$id': typeof AuthenticatedOpProductsIdRoute
   '/op/products/store-availability': typeof AuthenticatedOpProductsStoreAvailabilityRoute
   '/op/returns/$id': typeof AuthenticatedOpReturnsIdRoute
-  '/op/support-enquiries/$id': typeof AuthenticatedOpSupportEnquiriesIdRoute
   '/hr/careers': typeof AuthenticatedHrCareersIndexRoute
   '/hr/employees': typeof AuthenticatedHrEmployeesIndexRoute
   '/hr/payroll': typeof AuthenticatedHrPayrollIndexRoute
@@ -1755,7 +1738,6 @@ export interface FileRoutesByTo {
   '/op/shipments': typeof AuthenticatedOpShipmentsIndexRoute
   '/op/size-charts': typeof AuthenticatedOpSizeChartsIndexRoute
   '/op/suppliers': typeof AuthenticatedOpSuppliersIndexRoute
-  '/op/support-enquiries': typeof AuthenticatedOpSupportEnquiriesIndexRoute
   '/op/tags': typeof AuthenticatedOpTagsIndexRoute
   '/op/tasks': typeof AuthenticatedOpTasksIndexRoute
   '/op/transactions': typeof AuthenticatedOpTransactionsIndexRoute
@@ -1910,7 +1892,6 @@ export interface FileRoutesById {
   '/_authenticated/op/products/$id': typeof AuthenticatedOpProductsIdRoute
   '/_authenticated/op/products/store-availability': typeof AuthenticatedOpProductsStoreAvailabilityRoute
   '/_authenticated/op/returns/$id': typeof AuthenticatedOpReturnsIdRoute
-  '/_authenticated/op/support-enquiries/$id': typeof AuthenticatedOpSupportEnquiriesIdRoute
   '/_authenticated/hr/careers/': typeof AuthenticatedHrCareersIndexRoute
   '/_authenticated/hr/employees/': typeof AuthenticatedHrEmployeesIndexRoute
   '/_authenticated/hr/payroll/': typeof AuthenticatedHrPayrollIndexRoute
@@ -1961,7 +1942,6 @@ export interface FileRoutesById {
   '/_authenticated/op/shipments/': typeof AuthenticatedOpShipmentsIndexRoute
   '/_authenticated/op/size-charts/': typeof AuthenticatedOpSizeChartsIndexRoute
   '/_authenticated/op/suppliers/': typeof AuthenticatedOpSuppliersIndexRoute
-  '/_authenticated/op/support-enquiries/': typeof AuthenticatedOpSupportEnquiriesIndexRoute
   '/_authenticated/op/tags/': typeof AuthenticatedOpTagsIndexRoute
   '/_authenticated/op/tasks/': typeof AuthenticatedOpTasksIndexRoute
   '/_authenticated/op/transactions/': typeof AuthenticatedOpTransactionsIndexRoute
@@ -2117,7 +2097,6 @@ export interface FileRouteTypes {
     | '/op/products/$id'
     | '/op/products/store-availability'
     | '/op/returns/$id'
-    | '/op/support-enquiries/$id'
     | '/hr/careers/'
     | '/hr/employees/'
     | '/hr/payroll/'
@@ -2168,7 +2147,6 @@ export interface FileRouteTypes {
     | '/op/shipments/'
     | '/op/size-charts/'
     | '/op/suppliers/'
-    | '/op/support-enquiries/'
     | '/op/tags/'
     | '/op/tasks/'
     | '/op/transactions/'
@@ -2320,7 +2298,6 @@ export interface FileRouteTypes {
     | '/op/products/$id'
     | '/op/products/store-availability'
     | '/op/returns/$id'
-    | '/op/support-enquiries/$id'
     | '/hr/careers'
     | '/hr/employees'
     | '/hr/payroll'
@@ -2371,7 +2348,6 @@ export interface FileRouteTypes {
     | '/op/shipments'
     | '/op/size-charts'
     | '/op/suppliers'
-    | '/op/support-enquiries'
     | '/op/tags'
     | '/op/tasks'
     | '/op/transactions'
@@ -2525,7 +2501,6 @@ export interface FileRouteTypes {
     | '/_authenticated/op/products/$id'
     | '/_authenticated/op/products/store-availability'
     | '/_authenticated/op/returns/$id'
-    | '/_authenticated/op/support-enquiries/$id'
     | '/_authenticated/hr/careers/'
     | '/_authenticated/hr/employees/'
     | '/_authenticated/hr/payroll/'
@@ -2576,7 +2551,6 @@ export interface FileRouteTypes {
     | '/_authenticated/op/shipments/'
     | '/_authenticated/op/size-charts/'
     | '/_authenticated/op/suppliers/'
-    | '/_authenticated/op/support-enquiries/'
     | '/_authenticated/op/tags/'
     | '/_authenticated/op/tasks/'
     | '/_authenticated/op/transactions/'
@@ -3626,20 +3600,6 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof AuthenticatedOpSuppliersIndexRouteImport
       parentRoute: typeof AuthenticatedRouteRoute
     }
-    '/_authenticated/op/support-enquiries/': {
-      id: '/_authenticated/op/support-enquiries/'
-      path: '/op/support-enquiries'
-      fullPath: '/op/support-enquiries/'
-      preLoaderRoute: typeof AuthenticatedOpSupportEnquiriesIndexRouteImport
-      parentRoute: typeof AuthenticatedRouteRoute
-    }
-    '/_authenticated/op/support-enquiries/$id': {
-      id: '/_authenticated/op/support-enquiries/$id'
-      path: '/op/support-enquiries/$id'
-      fullPath: '/op/support-enquiries/$id'
-      preLoaderRoute: typeof AuthenticatedOpSupportEnquiriesIdRouteImport
-      parentRoute: typeof AuthenticatedRouteRoute
-    }
     '/_authenticated/op/tags/': {
       id: '/_authenticated/op/tags/'
       path: '/op/tags'
@@ -4368,7 +4328,6 @@ interface AuthenticatedRouteRouteChildren {
   AuthenticatedOpProductsIdRoute: typeof AuthenticatedOpProductsIdRoute
   AuthenticatedOpProductsStoreAvailabilityRoute: typeof AuthenticatedOpProductsStoreAvailabilityRoute
   AuthenticatedOpReturnsIdRoute: typeof AuthenticatedOpReturnsIdRoute
-  AuthenticatedOpSupportEnquiriesIdRoute: typeof AuthenticatedOpSupportEnquiriesIdRoute
   AuthenticatedHrCareersIndexRoute: typeof AuthenticatedHrCareersIndexRoute
   AuthenticatedHrEmployeesIndexRoute: typeof AuthenticatedHrEmployeesIndexRoute
   AuthenticatedHrPayrollIndexRoute: typeof AuthenticatedHrPayrollIndexRoute
@@ -4417,7 +4376,6 @@ interface AuthenticatedRouteRouteChildren {
   AuthenticatedOpShipmentsIndexRoute: typeof AuthenticatedOpShipmentsIndexRoute
   AuthenticatedOpSizeChartsIndexRoute: typeof AuthenticatedOpSizeChartsIndexRoute
   AuthenticatedOpSuppliersIndexRoute: typeof AuthenticatedOpSuppliersIndexRoute
-  AuthenticatedOpSupportEnquiriesIndexRoute: typeof AuthenticatedOpSupportEnquiriesIndexRoute
   AuthenticatedOpTagsIndexRoute: typeof AuthenticatedOpTagsIndexRoute
   AuthenticatedOpTasksIndexRoute: typeof AuthenticatedOpTasksIndexRoute
   AuthenticatedOpTransactionsIndexRoute: typeof AuthenticatedOpTransactionsIndexRoute
@@ -4543,8 +4501,6 @@ const AuthenticatedRouteRouteChildren: AuthenticatedRouteRouteChildren = {
   AuthenticatedOpProductsStoreAvailabilityRoute:
     AuthenticatedOpProductsStoreAvailabilityRoute,
   AuthenticatedOpReturnsIdRoute: AuthenticatedOpReturnsIdRoute,
-  AuthenticatedOpSupportEnquiriesIdRoute:
-    AuthenticatedOpSupportEnquiriesIdRoute,
   AuthenticatedHrCareersIndexRoute: AuthenticatedHrCareersIndexRoute,
   AuthenticatedHrEmployeesIndexRoute: AuthenticatedHrEmployeesIndexRoute,
   AuthenticatedHrPayrollIndexRoute: AuthenticatedHrPayrollIndexRoute,
@@ -4598,8 +4554,6 @@ const AuthenticatedRouteRouteChildren: AuthenticatedRouteRouteChildren = {
   AuthenticatedOpShipmentsIndexRoute: AuthenticatedOpShipmentsIndexRoute,
   AuthenticatedOpSizeChartsIndexRoute: AuthenticatedOpSizeChartsIndexRoute,
   AuthenticatedOpSuppliersIndexRoute: AuthenticatedOpSuppliersIndexRoute,
-  AuthenticatedOpSupportEnquiriesIndexRoute:
-    AuthenticatedOpSupportEnquiriesIndexRoute,
   AuthenticatedOpTagsIndexRoute: AuthenticatedOpTagsIndexRoute,
   AuthenticatedOpTasksIndexRoute: AuthenticatedOpTasksIndexRoute,
   AuthenticatedOpTransactionsIndexRoute: AuthenticatedOpTransactionsIndexRoute,

@@ -127,7 +127,6 @@ const PHRASES: Record<string, string> = {
   Notifications: 'নোটিফিকেশন',
   Help: 'হেল্প',
   'Help Center': 'হেল্প সেন্টার',
-  'Support Enquiries': 'সাপোর্ট জিজ্ঞাসা',
   Careers: 'ক্যারিয়ার',
   'Job Postings': 'জব পোস্টিং',
   Applications: 'অ্যাপ্লিকেশন',
@@ -978,6 +977,69 @@ const PHRASES: Record<string, string> = {
   Showroom: 'শোরুম',
   Branch: 'ব্রাঞ্চ',
   Outlet: 'আউটলেট',
+  // Info (i) popover sentences (PageInfo literals) — full-sentence
+  // entries: the word-level fallback leaves these English in BN mode.
+  'Auto-generated product feeds for Meta, Google Merchant, and TikTok':
+    'Meta, Google Merchant আর TikTok-এর জন্য অটো তৈরি প্রোডাক্ট ফিড',
+  'Configure Meta (Facebook) Conversions API and TikTok Events API for server-side event tracking.':
+    'সার্ভার-সাইড ইভেন্ট ট্র্যাকিংয়ের জন্য Meta (Facebook) Conversions API আর TikTok Events API সেট করুন।',
+  'Create roles, publish them to the storefront, and close them when hiring ends. Only published roles with a future deadline accept applications.':
+    'রোল তৈরি করুন, স্টোরফ্রন্টে পাবলিশ করুন, নিয়োগ শেষ হলে বন্ধ করুন। শুধু পাবলিশ করা আর ডেডলাইন বাকি থাকা রোলেই আবেদন আসবে।',
+  'Every application moves New → Shortlisted → Interview → Hired, or is rejected. Each change records who made it and when.':
+    'প্রতিটা আবেদন New → Shortlisted → Interview → Hired এভাবে এগোয়, নয়তো রিজেক্ট হয়। কে কখন বদলালো, সব রেকর্ড থাকে।',
+  'Manage content pages (rich text) and system pages (fixed-layout, each editable through its own settings fields). Toggle any system page on or off.':
+    'কনটেন্ট পেজ (রিচ টেক্সট) আর সিস্টেম পেজ (ফিক্সড লেআউট, নিজের সেটিংস ফিল্ড দিয়ে এডিট হয়) ম্যানেজ করুন। যেকোনো সিস্টেম পেজ চালু/বন্ধ করা যায়।',
+  "Manage your store's payment options and gateway configurations.":
+    'আপনার স্টোরের পেমেন্ট অপশন আর গেটওয়ে সেটিংস ম্যানেজ করুন।',
+  'Pay employees per operational action. For each action, only the first person to move an order into it earns.':
+    'অপারেশনাল কাজ অনুযায়ী এমপ্লয়িকে পেমেন্ট দিন। প্রতিটা কাজে অর্ডার প্রথম যে নেবে, শুধু সেই পাবে।',
+  'Reusable working-hours templates. Assign them to employees per weekday from their Schedule tab; overtime is measured against the scheduled hours.':
+    'আবার ব্যবহার করা যায় এমন কাজের সময়ের টেমপ্লেট। এমপ্লয়ির Schedule ট্যাব থেকে সপ্তাহের দিন অনুযায়ী দিন; ওভারটাইম হিসাব হবে এই সময়ের সাথে মিলিয়ে।',
+  'Audit trail of physical warehouse stock and product catalog managed changes.':
+    'ওয়্যারহাউসের আসল স্টক আর প্রোডাক্ট ক্যাটালগের ম্যানেজড বদলের হিস্ট্রি।',
+  'Category defaults per store.': 'প্রতিটা স্টোরের জন্য ক্যাটাগরি ডিফল্ট।',
+  'Configure header navigation, mobile menu, and footer columns.':
+    'হেডার নেভিগেশন, মোবাইল মেনু আর ফুটার কলাম সেট করুন।',
+  'Configure system-level settings, storefront appearance, and third-party integrations.':
+    'সিস্টেম সেটিংস, স্টোরফ্রন্টের লুক আর থার্ড-পার্টি ইন্টিগ্রেশন সেট করুন।',
+  'Connect your own domain to your store — your customers see your brand, not an EcoMate subdomain.':
+    'নিজের ডোমেইন স্টোরে কানেক্ট করুন — কাস্টমার আপনার ব্র্যান্ড দেখবে, EcoMate সাবডোমেইন নয়।',
+  'Control inventory tracking, physical stock adjustments, and stock valuation.':
+    'ইনভেন্টরি ট্র্যাকিং, আসল স্টক অ্যাডজাস্টমেন্ট আর স্টকের মূল্য কন্ট্রোল করুন।',
+  'Coupon codes and automatic campaign discounts.':
+    'কুপন কোড আর অটোমেটিক ক্যাম্পেইন ডিসকাউন্ট।',
+  'Courier dispatches for orders — create, assign, track and sync with the courier panel.':
+    'অর্ডারের কুরিয়ার ডিসপ্যাচ — তৈরি, অ্যাসাইন, ট্র্যাক আর কুরিয়ার প্যানেলের সাথে সিঙ্ক করুন।',
+  'Create a login account. To turn a user into an employee with payroll, attendance and leave, add an employee record for them from HR → Employees → Create Employee.':
+    'লগইন অ্যাকাউন্ট তৈরি করুন। ইউজারকে পেরোল, অ্যাটেনড্যান্স আর ছুটিসহ এমপ্লয়ি করতে HR → Employees → Create Employee থেকে এমপ্লয়ি রেকর্ড যোগ করুন।',
+  'Customize, filter, and order product grids shown on the storefront home page.':
+    'স্টোরফ্রন্ট হোম পেজের প্রোডাক্ট গ্রিড সাজান, ফিল্টার করুন আর ক্রম ঠিক করুন।',
+  'Fixing writes real stock. Check & fix stock runs a dry-run first — nothing is written until you confirm the fix. The fix applies the rows marked Auto-fix and creates a backup automatically; rows marked Needs you need a human decision.':
+    'ফিক্স করলে আসল স্টকে লেখা হয়। Check & fix stock আগে ড্রাই-রান করে — আপনি কনফার্ম না করা পর্যন্ত কিছু লেখা হয় না। Auto-fix লেখা রোগুলো ফিক্স হয় আর অটো ব্যাকআপ তৈরি হয়; Needs you লেখা রোতে আপনার সিদ্ধান্ত লাগবে।',
+  'Manage Zone → Rack → Shelf structure.': 'Zone → Rack → Shelf স্ট্রাকচার ম্যানেজ করুন।',
+  'Messages sent from the storefront support page. Mark each one replied once you have answered it.':
+    'স্টোরফ্রন্ট সাপোর্ট পেজ থেকে পাঠানো মেসেজ। উত্তর দেওয়া হলে প্রতিটা replied মার্ক করুন।',
+  'Real-time security event monitoring, rate limiting insights, and threat intelligence.':
+    'রিয়েল-টাইম সিকিউরিটি ইভেন্ট মনিটরিং, রেট লিমিটিং আর থ্রেট তথ্য।',
+  'Refund ledger — new refunds are recorded from the payment list.':
+    'রিফান্ডের হিসাব — নতুন রিফান্ড পেমেন্ট লিস্ট থেকে রেকর্ড হয়।',
+  'Showrooms, branches and offices shown on the storefront Stores page. Locations with no photo show an empty state — never a placeholder image.':
+    'স্টোরফ্রন্টের Stores পেজে দেখানো শোরুম, ব্রাঞ্চ আর অফিস। ছবি না থাকা লোকেশনে খালি অবস্থা দেখায় — কখনো প্লেসহোল্ডার ছবি নয়।',
+  'Text customers at each order status — choose which statuses send and what each message says.':
+    'প্রতিটা অর্ডার স্ট্যাটাসে কাস্টমারকে মেসেজ পাঠান — কোন স্ট্যাটাসে যাবে আর মেসেজে কী থাকবে ঠিক করুন।',
+  'Workforce presence, daily productivity, order operations, and compensation at a glance.':
+    'এমপ্লয়িদের উপস্থিতি, প্রতিদিনের কাজ, অর্ডার অপারেশন আর পেমেন্ট — সব এক নজরে।',
+  'Workforce productivity, task time tracking, and e-commerce order conversion funnels.':
+    'এমপ্লয়িদের কাজের গতি, টাস্কের সময় ট্র্যাকিং আর ই-কমার্স অর্ডার কনভার্সন ফানেল।',
+  'Your plan, renewal, available plans and invoices — all in one place.':
+    'আপনার প্ল্যান, রিনিউয়াল, available প্ল্যান আর ইনভয়েস — সব এক জায়গায়।',
+  'Physical inventory — actual warehouse stock with bin locations.':
+    'ফিজিক্যাল ইনভেন্টরি — বিন লোকেশনসহ ওয়্যারহাউসের আসল স্টক।',
+  'Managed stock — virtual sales availability count.':
+    'ম্যানেজড স্টক — বিক্রির জন্য ভার্চুয়াল available সংখ্যা।',
+  'Where orders created in the selected period stand now':
+    'সিলেক্ট করা সময়ে তৈরি অর্ডারগুলো এখন কোথায় আছে',
+  'What happened in the selected period': 'সিলেক্ট করা সময়ে কী হয়েছে',
 }
 
 /** Word-level fallback for compound labels: everyday transliteration. */
