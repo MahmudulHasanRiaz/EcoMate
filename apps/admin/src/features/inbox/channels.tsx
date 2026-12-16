@@ -274,7 +274,6 @@ function ConnectionRow({
         <button
           type='button'
           aria-expanded={expanded}
-          aria-label={detailsLabel}
           onClick={() => setExpanded((v) => !v)}
           className='min-w-0 flex-1 cursor-pointer touch-manipulation py-1 text-start'
         >

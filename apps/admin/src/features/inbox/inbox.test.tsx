@@ -284,7 +284,11 @@ describe('InboxWorkspace', () => {
     )
     const screen = await renderWithClient(<InboxChannels />)
     await expect.element(screen.getByText('Same Page').first()).toBeInTheDocument()
-    // Duplicate-name warning stays visible, compact, in English.
+    // Compact row: only the ⚠ marker shows; the duplicate-name warning
+    // detail sits behind the account-details (i) expand (Boss: organized
+    // compact list, details on click).
+    expect(await screen.getByText(/Test: send a message/).all()).toHaveLength(0)
+    await screen.getByRole('button', { name: 'Account details' }).first().click()
     await expect
       .element(screen.getByText(/Another account has the same name — check ID …111111/))
       .toBeInTheDocument()
@@ -295,7 +299,6 @@ describe('InboxWorkspace', () => {
       await screen.getByText(/Each Facebook Page connects separately/).all(),
     ).toHaveLength(0)
     expect(await screen.getByText(/After connecting/).all()).toHaveLength(0)
-    expect(await screen.getByText(/Test: send a message/).all()).toHaveLength(0)
     await screen.getByRole('button', { name: 'About Messenger' }).click()
     await expect
       .element(screen.getByText(/Each Facebook Page connects separately/))
@@ -303,10 +306,7 @@ describe('InboxWorkspace', () => {
     await expect
       .element(screen.getByText(/After connecting/))
       .toBeInTheDocument()
-    await screen
-      .getByRole('button', { name: 'About this account' })
-      .first()
-      .click()
+    // The expanded account details carry the test-message hint.
     await expect
       .element(screen.getByText(/Test: send a message to this account/))
       .toBeInTheDocument()

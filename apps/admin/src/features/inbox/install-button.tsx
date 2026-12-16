@@ -2,6 +2,7 @@ import { useEffect } from 'react'
 import { Download } from 'lucide-react'
 import { toast } from 'sonner'
 import { Button } from '@/components/ui/button'
+import { useAdminLanguage } from '@/lib/language'
 import {
   INBOX_MANIFEST_HREF,
   swapManifestHref,
@@ -29,6 +30,8 @@ export function useInboxPwaManifest() {
 export function InboxInstallButton() {
   const { canPrompt, showIosGuidance, installed, promptInstall } =
     usePwaInstall(INBOX_MANIFEST_HREF)
+  const bn = useAdminLanguage().language === 'bn'
+  const label = bn ? 'ইনবক্স অ্যাপ ইনস্টল করুন' : 'Install Inbox app'
 
   if (installed) return null
 
@@ -38,24 +41,29 @@ export function InboxInstallButton() {
       size='sm'
       variant='outline'
       className='h-7 shrink-0 rounded px-2 text-[11px]'
-      aria-label='Install Inbox app'
-      title='Install Inbox app'
+      aria-label={label}
+      title={label}
+      data-no-translate
       onClick={() => {
         if (canPrompt) {
           void promptInstall()
         } else if (showIosGuidance) {
           toast.info(
-            'Tap Share, then Add to Home Screen to install the Inbox app.',
+            bn
+              ? 'Share চাপুন, তারপর Add to Home Screen বেছে নিলেই ইনবক্স অ্যাপ ইনস্টল হবে।'
+              : 'Tap Share, then Add to Home Screen to install the Inbox app.',
           )
         } else {
           toast.info(
-            'Open the browser menu and choose Install app (or Add to Home Screen) to install the Inbox app.',
+            bn
+              ? 'ব্রাউজার মেনু থেকে Install app (বা Add to Home Screen) বেছে নিলেই ইনবক্স অ্যাপ ইনস্টল হবে।'
+              : 'Open the browser menu and choose Install app (or Add to Home Screen) to install the Inbox app.',
           )
         }
       }}
     >
       <Download className='size-3.5' aria-hidden />
-      <span className='hidden min-[420px]:inline'>Install</span>
+      <span className='hidden min-[420px]:inline'>{bn ? 'ইনস্টল' : 'Install'}</span>
     </Button>
   )
 }

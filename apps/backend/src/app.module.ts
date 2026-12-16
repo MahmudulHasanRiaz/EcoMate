@@ -43,7 +43,6 @@ import { CourierManagerModule } from './courier-manager/courier-manager.module';
 import { CombosModule } from './combos/combos.module';
 import { TrackingModule } from './tracking/tracking.module';
 import { CheckoutLeadsModule } from './checkout-leads/checkout-leads.module';
-import { SupportEnquiriesModule } from './support-enquiries/support-enquiries.module';
 import { InboxModule } from './inbox/inbox.module';
 import { DeliveryAreasModule } from './delivery-areas/delivery-areas.module';
 import { ShippingModule } from './shipping/shipping.module';
@@ -176,7 +175,6 @@ import { TenantLimitGuard } from './entitlements/tenant-limit.guard';
     CombosModule,
     TrackingModule,
     CheckoutLeadsModule,
-    SupportEnquiriesModule,
     InboxModule,
     DeliveryAreasModule,
     ShippingModule,
