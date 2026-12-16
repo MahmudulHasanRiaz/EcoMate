@@ -434,9 +434,10 @@ describe('attemptSend parity', () => {
     expect(fetchCalls).toHaveLength(2);
     // IG account node first: live 2026-12-16 the Page node accepted
     // the send but silently dropped reply_to (plain text customer-side).
-    expect(fetchCalls[0].url).toContain('/ig-9/messages');
+    expect(fetchCalls[0].url).toContain('/page-9/messages');
+    expect(fetchCalls[0].url).toContain('v25.0');
     expect(fetchCalls[0].body.reply_to).toEqual({ mid: 'in.1' });
-    expect(fetchCalls[1].url).toContain('/page-9/messages');
+    expect(fetchCalls[1].url).toContain('/ig-9/messages');
     expect(fetchCalls[1].body.reply_to).toEqual({ mid: 'in.1' });
   });
 

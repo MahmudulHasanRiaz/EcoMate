@@ -1730,12 +1730,20 @@ window.fbAsyncInit=function(){
       // documented Send API node for IG (recipient IGSID); Page node
       // is only needed for attachments, used as second attempt.
       const nodes = channel === 'INSTAGRAM' && conn.externalAccountId
-        ? [conn.externalAccountId, accountId(conn)].filter((v, i, a) => a.indexOf(v) === i)
+        ? [accountId(conn), conn.externalAccountId].filter((v, i, a) => a.indexOf(v) === i)
         : [accountId(conn)];
+      // IG quote v3: Facebook-Login documented node is PAGE_ID with
+      // Page token; omit messaging_type (Messenger-only RESPONSE may
+      // make IG drop reply_to silently), floor Graph v25 (IG Message
+      // Replies API postdates v23 pin). Diagnostic: no PII/token.
+      const quoteApps = channel === 'INSTAGRAM'
+        ? { ...apps, meta: { ...apps.meta, graphVersion: 'v25.0' } }
+        : apps;
       let lastError: unknown = null;
       for (const node of nodes) {
         try {
-          return await metaSendMessage(apps, node, token, conv.externalThreadId, msg, quoteExternalId, { humanAgent });
+          this.logger.log(`quote-send channel=${channel} node=${node === conn.externalAccountId ? 'ig' : 'page'} reply_to=true midPrefix=${quoteExternalId.slice(0, 8)} graph=${channel === 'INSTAGRAM' ? 'v25.0' : 'pinned'}`);
+          return await metaSendMessage(quoteApps, node, token, conv.externalThreadId, msg, quoteExternalId, { humanAgent, omitMessagingType: channel === 'INSTAGRAM' && !humanAgent });
         } catch (error) { lastError = error; }
       }
       try { throw lastError; } catch (error) {
