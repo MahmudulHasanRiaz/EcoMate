@@ -284,6 +284,40 @@ describe('attemptSend parity', () => {
     );
   });
 
+  it('Human Agent: manual Messenger/Instagram reply 24h-7d sends MESSAGE_TAG HUMAN_AGENT', async () => {
+    for (const channel of ['MESSENGER', 'INSTAGRAM']) {
+      mockFetch();
+      const { svc } = makeService({
+        channel,
+        lastInboundAt: new Date(Date.now() - 48 * 3600_000),
+        message: {
+          id: 'msg-1', status: 'QUEUED', body: 'Sorry for the delay, here is your answer.',
+          senderUserId: 'staff-1', metadata: {},
+          conversation: { id: 'conv-1', channel, connectionId: 'conn-1', externalThreadId: 'user-1' },
+        },
+      });
+      await inTenant(() => svc.attemptSend('msg-1'));
+      expect(fetchCalls).toHaveLength(1);
+      expect(fetchCalls[0].body.messaging_type).toBe('MESSAGE_TAG');
+      expect(fetchCalls[0].body.tag).toBe('HUMAN_AGENT');
+    }
+  });
+
+  it('Human Agent guard: auto-reply, catalog and >7d manual stay blocked outside 24h', async () => {
+    const conv = { id: 'conv-1', channel: 'MESSENGER', connectionId: 'conn-1', externalThreadId: 'psid-1' };
+    const cases = [
+      { lastInboundAt: new Date(Date.now() - 48 * 3600_000), message: { id: 'msg-1', status: 'QUEUED', body: 'auto', senderUserId: null, metadata: { autoReplyRuleId: 'r1' }, conversation: conv } },
+      { lastInboundAt: new Date(Date.now() - 48 * 3600_000), message: { id: 'msg-1', status: 'QUEUED', body: 'offer', senderUserId: 'staff-1', metadata: { catalog: { products: [{ productId: 'p1', name: 'P', price: 1 }] } }, conversation: conv } },
+      { lastInboundAt: new Date(Date.now() - 8 * 24 * 3600_000), message: { id: 'msg-1', status: 'QUEUED', body: 'late', senderUserId: 'staff-1', metadata: {}, conversation: conv } },
+    ];
+    for (const c of cases) {
+      mockFetch();
+      const { svc } = makeService({ channel: 'MESSENGER', ...c });
+      await inTenant(() => svc.attemptSend('msg-1'));
+      expect(fetchCalls).toHaveLength(0);
+    }
+  });
+
   it('Meta catalog generic cards + attachment + quick_replies; IG reply_to', async () => {
     const conv = { id: 'conv-1', channel: 'INSTAGRAM', connectionId: 'conn-1', externalThreadId: 'ig-user' };
     const { svc } = makeService({
@@ -375,6 +409,30 @@ describe('attemptSend parity', () => {
     expect(fetchCalls[0].body.message.reply_to).toBeUndefined();
     expect(fetchCalls[1].body.reply_to).toBeUndefined();
     expect(fetchCalls[1].body.message.text).toBe('quoted reply');
+  });
+
+  it('Instagram quote Page-node rejection retries IG node with reply_to', async () => {
+    const conv = { id: 'conv-1', channel: 'INSTAGRAM', connectionId: 'conn-1', externalThreadId: 'ig-user' };
+    const { svc } = makeService({
+      channel: 'INSTAGRAM',
+      connection: { id: 'conn-1', channel: 'INSTAGRAM', status: 'CONNECTED',
+        externalAccountId: 'ig-9', accessTokenEnc: 'enc:tok', refreshTokenEnc: null,
+        tokenExpiresAt: null, metadata: { pageId: 'page-9' } },
+      message: { id: 'msg-1', status: 'QUEUED', body: 'quoted reply', replyToMessageId: 'target-1', metadata: {}, conversation: conv },
+    });
+    let n = 0;
+    global.fetch = jest.fn(async (url: any, init: any) => {
+      fetchCalls.push({ url: String(url), body: JSON.parse(init.body ?? '{}') });
+      n += 1;
+      return n === 1
+        ? { ok: false, status: 400, json: async () => ({ error: { message: '(#100) Invalid parameter: reply_to' } }) } as any
+        : { ok: true, status: 200, json: async () => ({ message_id: 'mid.3' }) } as any;
+    }) as any;
+    await inTenant(() => svc.attemptSend('msg-1'));
+    expect(fetchCalls).toHaveLength(2);
+    expect(fetchCalls[0].url).toContain('/page-9/messages');
+    expect(fetchCalls[1].url).toContain('/ig-9/messages');
+    expect(fetchCalls[1].body.reply_to).toEqual({ mid: 'in.1' });
   });
 
   it('Instagram image sends via linked Page node, payload url only (no is_reusable)', async () => {

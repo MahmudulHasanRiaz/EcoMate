@@ -1352,12 +1352,14 @@ window.fbAsyncInit=function(){
     // last inbound; TikTok 48h + max 10 replies since last inbound.
     // An approved WhatsApp template is the sanctioned way to message
     // outside the window, so template sends skip the gate.
+    let humanAgent = false;
     if (!hasTemplate) {
-      const windowError = await this.messagingWindowError(tenantId, conversation.id, channel);
-      if (windowError) {
-        await this.markFailed(message.id, windowError);
+      const window = await this.messagingWindow(tenantId, conversation.id, channel, message, metadata);
+      if (window.error) {
+        await this.markFailed(message.id, window.error);
         return true;
       }
+      humanAgent = window.humanAgent;
     }
     const apps = await this.apps.getApps();
     let token: string;
@@ -1369,7 +1371,7 @@ window.fbAsyncInit=function(){
     }
     try {
       token = await this.freshToken(apps, connection, channel, token);
-      const parts = await this.buildSendParts(tenantId, channel, message, metadata);
+      const parts = await this.buildSendParts(tenantId, channel, message, metadata, humanAgent);
       if (!parts.length) {
         await this.markFailed(message.id, 'Message has no deliverable content');
         return true;
@@ -1422,12 +1424,19 @@ window.fbAsyncInit=function(){
     }
   }
 
-  /** Clear FAILED reason when outside the provider messaging window. */
-  private async messagingWindowError(
+  /**
+   * Messaging window: <=24h RESPONSE; Messenger/Instagram manual
+   * staff reply 24h-7d sends with HUMAN_AGENT tag (App Review
+   * feature, non-promotional only — catalog/quick-reply/auto-reply
+   * never tag); >7d or automated outside 24h fail-clear.
+   */
+  private async messagingWindow(
     tenantId: string,
     conversationId: string,
     channel: InboxChannel,
-  ): Promise<string | null> {
+    message?: { senderUserId?: string | null },
+    metadata?: Record<string, unknown>,
+  ): Promise<{ error: string | null; humanAgent: boolean }> {
     const hours = channel === 'TIKTOK' ? 48 : 24;
     const lastInbound = await this.prisma.inboxMessage.findFirst({
       where: { tenantId, conversationId, direction: 'INBOUND' },
@@ -1442,10 +1451,26 @@ window.fbAsyncInit=function(){
           : channel === 'INSTAGRAM'
             ? 'Instagram'
             : 'Messenger';
-    if (!lastInbound || Date.now() - lastInbound.createdAt.getTime() > hours * 3600_000) {
-      return `Outside the ${hours}-hour messaging window: the customer last messaged more than ${hours} hours ago (or never), so ${label} does not allow this reply. Ask the customer to message again first${channel === 'WHATSAPP' ? ', or send an approved template message' : ''}.`;
+    const ageMs = lastInbound ? Date.now() - lastInbound.createdAt.getTime() : Infinity;
+    if (ageMs > hours * 3600_000) {
+      const manual =
+        Boolean(message?.senderUserId) &&
+        !metadata?.autoReplyRuleId &&
+        !metadata?.catalog &&
+        !metadata?.quickReplies;
+      if (
+        manual &&
+        (channel === 'MESSENGER' || channel === 'INSTAGRAM') &&
+        ageMs <= 7 * 24 * 3600_000
+      ) {
+        return { error: null, humanAgent: true };
+      }
+      return {
+        error: `Outside the ${hours}-hour messaging window: the customer last messaged more than ${hours} hours ago (or never), so ${label} does not allow this reply. Ask the customer to message again first${channel === 'WHATSAPP' ? ', or send an approved template message' : ''}.`,
+        humanAgent: false,
+      };
     }
-    if (channel === 'TIKTOK') {
+    if (channel === 'TIKTOK' && lastInbound) {
       const replies = await this.prisma.inboxMessage.count({
         where: {
           tenantId,
@@ -1456,10 +1481,10 @@ window.fbAsyncInit=function(){
         },
       });
       if (replies >= 10) {
-        return 'TikTok allows at most 10 replies per customer message; ask the customer to message again first.';
+        return { error: 'TikTok allows at most 10 replies per customer message; ask the customer to message again first.', humanAgent: false };
       }
     }
-    return null;
+    return { error: null, humanAgent: false };
   }
 
   /** TikTok tokens live 24h — refresh when near expiry (shared path). */
@@ -1553,6 +1578,7 @@ window.fbAsyncInit=function(){
     channel: InboxChannel,
     message: { id: string; body: string; replyToMessageId?: string | null },
     metadata: Record<string, unknown>,
+    humanAgent = false,
   ): Promise<Array<{
     key: string;
     send: (
@@ -1593,17 +1619,32 @@ window.fbAsyncInit=function(){
       withQuote: boolean,
     ): Promise<string> => {
       if (!withQuote || !quoteExternalId) {
-        return metaSendMessage(apps, accountId(conn), token, conv.externalThreadId, msg);
+        return metaSendMessage(apps, accountId(conn), token, conv.externalThreadId, msg, null, { humanAgent });
       }
       try {
-        return await metaSendMessage(apps, accountId(conn), token, conv.externalThreadId, msg, quoteExternalId);
+        return await metaSendMessage(apps, accountId(conn), token, conv.externalThreadId, msg, quoteExternalId, { humanAgent });
       } catch (error) {
         const text = error instanceof Error ? error.message : String(error);
         if ((channel !== 'MESSENGER' && channel !== 'INSTAGRAM') || !/reply_to|invalid|unsupported|unknown field/i.test(text)) throw error;
+        // Instagram via Facebook Login: attachments need the linked
+        // Page node, but live 2026-12-16 the Page node silently
+        // dropped/rejected reply_to (customer got plain text while
+        // admin showed a quote header). Text/react were accepted on
+        // the IG account node before the Page-node switch, so retry
+        // the quoted send there before giving up on the quote.
+        if (channel === 'INSTAGRAM' && conn.externalAccountId && conn.externalAccountId !== accountId(conn)) {
+          try {
+            return await metaSendMessage(apps, conn.externalAccountId, token, conv.externalThreadId, msg, quoteExternalId, { humanAgent });
+          } catch { /* fall through to honest plain */ }
+        }
         // Clean plain retry — never prepend a copy of the quoted
-        // message (Boss 2026-12-15: the copy reads worse than no
-        // quote; the quote stays visible in EcoMate's own thread).
-        return metaSendMessage(apps, accountId(conn), token, conv.externalThreadId, msg);
+        // message (Boss 2026-12-15). Mark quoteDelivered=false so
+        // admin does not show a quote header the customer never saw.
+        await this.prisma.inboxMessage.updateMany({
+          where: { tenantId, id: message.id },
+          data: { metadata: { ...metadata, quoteDelivered: false } as never },
+        }).catch(() => undefined);
+        return metaSendMessage(apps, accountId(conn), token, conv.externalThreadId, msg, null, { humanAgent });
       }
     };
     type Part = {
@@ -2088,15 +2129,33 @@ window.fbAsyncInit=function(){
       }
       const { apps, connection, token } = await this.providerContext(conversation);
       if (channel === 'MESSENGER' || channel === 'INSTAGRAM') {
-        await metaSendReaction(
-          apps,
-          this.metaAccountId(connection, channel),
-          token,
-          conversation.externalThreadId,
-          message.externalMessageId,
-          emoji ?? '',
-          channel,
-        );
+        try {
+          await metaSendReaction(
+            apps,
+            this.metaAccountId(connection, channel),
+            token,
+            conversation.externalThreadId,
+            message.externalMessageId,
+            emoji ?? '',
+            channel,
+          );
+        } catch (error) {
+          // IG react via linked Page node failed live for 🙏
+          // (2026-12-16) though ❤️/😂/👍 worked on the IG node.
+          // Retry IG node, then named-reaction mapping there.
+          if (channel !== 'INSTAGRAM' || !connection.externalAccountId ||
+              connection.externalAccountId === this.metaAccountId(connection, channel)) throw error;
+          try {
+            await metaSendReaction(apps, connection.externalAccountId, token,
+              conversation.externalThreadId, message.externalMessageId, emoji ?? '', channel);
+          } catch {
+            const named: Record<string,string> = {'🙏':'care','❤️':'love','👍':'like','😂':'laugh','😮':'wow','😢':'sad','😡':'angry'};
+            const mapped = named[emoji ?? ''];
+            if (!mapped) throw error;
+            await metaSendReaction(apps, connection.externalAccountId, token,
+              conversation.externalThreadId, message.externalMessageId, mapped, channel);
+          }
+        }
       } else if (channel === 'WHATSAPP') {
         await whatsappSendMessage(
           apps,

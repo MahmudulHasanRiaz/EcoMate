@@ -586,7 +586,8 @@ function normalizeMessage(rawInput: unknown): InboxMessage {
     replyToMessageId:
       asString(raw.replyToMessageId) ?? asString(quotedRaw.messageId),
     quoted:
-      asString(raw.replyToMessageId) || Object.keys(quotedRaw).length
+      metadataRaw.quoteDelivered !== false &&
+      (asString(raw.replyToMessageId) || Object.keys(quotedRaw).length)
         ? {
             messageId:
               asString(raw.replyToMessageId) ?? asString(quotedRaw.messageId) ?? '',

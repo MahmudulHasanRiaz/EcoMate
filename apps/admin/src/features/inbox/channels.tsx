@@ -12,8 +12,6 @@ import {
 import { SearchableSelect } from '@/components/ui/searchable-select'
 import { Switch } from '@/components/ui/switch'
 import { cn } from '@/lib/utils'
-import { SafeImage } from '@/components/safe-image'
-import { mediaUrl } from '@/features/media/api'
 import { useAdminLanguage } from '@/lib/language'
 import { useEntitlementsStore } from '@/stores/entitlements-store'
 import {
@@ -273,20 +271,6 @@ function ConnectionRow({
   return (
     <li className='flex flex-col rounded-[4px] border px-2.5 py-1.5'>
       <div className='flex items-center gap-1.5'>
-        {state.profilePictureUrl ? (
-          <SafeImage
-            src={mediaUrl(state.profilePictureUrl)}
-            alt=''
-            className='size-8 shrink-0 rounded-[4px] object-cover'
-          />
-        ) : (
-          <span
-            aria-hidden
-            className='flex size-8 shrink-0 items-center justify-center rounded-[4px] bg-primary text-xs font-extrabold text-primary-foreground'
-          >
-            {(name ?? CHANNEL_LABELS[state.channel]).slice(0, 1).toUpperCase()}
-          </span>
-        )}
         <button
           type='button'
           aria-expanded={expanded}
@@ -829,8 +813,28 @@ function ChannelCard({
           <Button
             size='sm'
             variant={connected.length > 0 ? 'outline' : 'default'}
-            className='h-8 rounded-[4px] text-white hover:opacity-90'
-            style={connected.length > 0 ? undefined : { background: brand.gradient }}
+            className={
+              connected.length > 0
+                ? // Outline sits on the card surface: brand-coloured
+                  // text/border, never white (white-on-white bug).
+                  // Disabled keeps the brand colour at reduced
+                  // opacity so the label stays readable.
+                  'h-8 rounded-[4px] font-medium hover:opacity-90 disabled:opacity-60'
+                : 'h-8 rounded-[4px] text-white hover:opacity-90 disabled:opacity-60'
+            }
+            style={
+              connected.length > 0
+                ? {
+                    // TikTok brand colour is black: unreadable on a
+                    // dark card, so fall back to the theme foreground.
+                    color:
+                      brand.color === '#000000'
+                        ? 'var(--foreground)'
+                        : brand.color,
+                    borderColor: brand.color,
+                  }
+                : { background: brand.gradient }
+            }
             disabled={connectMutation.isPending || !featureIncluded}
             onClick={() => connectMutation.mutate()}
           >

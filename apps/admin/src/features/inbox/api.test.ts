@@ -712,6 +712,7 @@ describe('reactions, edit/delete, typing', () => {
           { id: 'm3', body: '', direction: 'INBOUND', metadata: { attachment: { kind: 'contact', contact: { name: 'Rahim', phone: '+8801000000000' } } } },
           { id: 'm4', body: '', direction: 'INBOUND', deletedAt: '2026-12-10T02:00:00Z', metadata: { attachment: { kind: 'sticker', url: '/uploads/s.webp' } } },
           { id: 'm5', body: '', direction: 'INBOUND', metadata: { attachment: { kind: 'contacts', contacts: [{ name: { formatted_name: 'Karim' }, phones: [{ wa_id: '8801000000001' }] }] } } },
+          { id: 'm6', body: 'plain', direction: 'OUTBOUND', replyToMessageId: 'm1', metadata: { quoteDelivered: false, quoted: { messageId: 'm1', body: 'Hi' } } },
         ],
         nextCursor: null,
         readThrough: '2026-12-10T03:00:00Z',
@@ -728,6 +729,7 @@ describe('reactions, edit/delete, typing', () => {
     expect(page.items[2].attachment).toMatchObject({ kind: 'contact', contactName: 'Rahim', contactPhone: '+8801000000000' })
     expect(page.items[3].attachment?.kind).toBe('sticker')
     expect(page.items[3].deletedAt).toBe('2026-12-10T02:00:00Z')
+    expect(page.items[5].quoted).toBeNull()
     // Legacy WA 'contacts' rows normalise to 'contact' with card fields.
     expect(page.items[4].attachment).toMatchObject({ kind: 'contact', contactName: 'Karim', contactPhone: '8801000000001' })
     expect(page.readThrough).toBe('2026-12-10T03:00:00Z')
