@@ -370,6 +370,44 @@ describe('attemptSend parity', () => {
     expect(fetchCalls[1].body.message.text).toBe('quoted reply');
   });
 
+  it('Instagram image sends via linked Page node, payload url only (no is_reusable)', async () => {
+    const conv = { id: 'conv-1', channel: 'INSTAGRAM', connectionId: 'conn-1', externalThreadId: 'igsid-1' };
+    const { svc } = makeService({
+      channel: 'INSTAGRAM',
+      connection: {
+        id: 'conn-1', channel: 'INSTAGRAM', status: 'CONNECTED',
+        externalAccountId: '17841400000000000', accessTokenEnc: 'enc:page-tok',
+        refreshTokenEnc: null, tokenExpiresAt: null,
+        metadata: { pageId: 'page-9', instagramAccountId: '17841400000000000' },
+      },
+      message: {
+        id: 'msg-1', status: 'QUEUED', body: '', replyToMessageId: null,
+        metadata: { attachment: { kind: 'image', url: 'https://api.example.com/api/files?key=x' } },
+        conversation: conv,
+      },
+    });
+    await inTenant(() => svc.attemptSend('msg-1'));
+    expect(fetchCalls).toHaveLength(1);
+    expect(fetchCalls[0].url).toContain('/page-9/messages');
+    expect(fetchCalls[0].url).not.toContain('17841400000000000/messages');
+    expect(fetchCalls[0].body.recipient).toEqual({ id: 'igsid-1' });
+    expect(fetchCalls[0].body.message.attachment).toEqual({
+      type: 'image',
+      payload: { url: 'https://api.example.com/api/files?key=x' },
+    });
+  });
+
+  it('disconnect succeeds even when binding release/audit bookkeeping fails', async () => {
+    const { svc, prisma } = makeService({ channel: 'MESSENGER' });
+    // apps mock has no releaseBinding -> throws after DB update;
+    // disconnect must still report success (it already took effect).
+    const result = await inTenant(() => svc.disconnect('conn-1', 'staff-1'));
+    expect(result).toEqual({ disconnected: true, connectionId: 'conn-1' });
+    expect(prisma.inboxChannelConnection.update).toHaveBeenCalledWith(
+      expect.objectContaining({ data: expect.objectContaining({ status: 'DISCONNECTED' }) }),
+    );
+  });
+
   it('TikTok attachment falls back to link text, catalog to text cards, quote referenced', async () => {
     const conv = { id: 'conv-1', channel: 'TIKTOK', connectionId: 'conn-1', externalThreadId: 'tt-conv' };
     const { svc } = makeService({

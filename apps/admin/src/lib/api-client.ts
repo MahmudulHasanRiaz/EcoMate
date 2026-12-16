@@ -59,6 +59,9 @@ export function buildSessionExpiredRedirect(pathname: string, search: string): s
  */
 const PUBLIC_AUTH_PATHS = new Set([
   '/sign-in',
+  // Alias route that redirects to /sign-in (routes/(auth)/login.tsx);
+  // a 401 while it resolves is not a session expiring either.
+  '/login',
   '/sign-up',
   '/forgot-password',
   '/reset-password',

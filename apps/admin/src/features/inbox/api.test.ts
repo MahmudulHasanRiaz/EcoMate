@@ -26,6 +26,8 @@ vi.mock('socket.io-client', () => ({ io: mockIo }))
 
 import {
   INBOX_CHANNELS,
+  applyInboxMessage,
+  dedupeInboxMessages,
   REACTION_EMOJIS,
   getInboxSocket,
   groupChannels,
@@ -749,6 +751,156 @@ describe('reactions, edit/delete, typing', () => {
     expect(messageStatusLabel({ ...base, status: 'QUEUED' })).toBe('Sending…')
     expect(messageStatusLabel({ ...base, status: '' })).toBe('Sending…')
     expect(messageStatusLabel({ ...base, kind: 'inbound', status: 'SEEN' })).toBeNull()
+  })
+
+  it('status update replaces the same id in place: Sending… -> Sent/Seen/Failed', () => {
+    // Boss 2026-12-16: image arrived in Messenger, thread kept
+    // showing Sending… — the QUEUED copy shadowed the SENT row.
+    const queued = {
+      id: 'm1',
+      body: '',
+      kind: 'reply',
+      status: 'QUEUED',
+      clientMessageId: 'c1',
+      attachment: { kind: 'image', url: '/api/files?key=x' },
+    }
+    const sent = applyInboxMessage([queued], {
+      ...queued,
+      status: 'SENT',
+      attachment: null,
+    })
+    expect(sent).toHaveLength(1)
+    expect(messageStatusLabel(sent[0])).toBe('Sent')
+    // Thinner realtime copy must not drop the attachment.
+    expect(sent[0].attachment?.url).toBe('/api/files?key=x')
+
+    const read = applyInboxMessage(sent, { ...queued, status: 'READ' })
+    expect(messageStatusLabel(read[0])).toBe('Seen')
+
+    // A stale QUEUED copy arriving later never downgrades Seen.
+    const stale = applyInboxMessage(read, queued)
+    expect(messageStatusLabel(stale[0])).toBe('Seen')
+
+    const failed = applyInboxMessage([queued], {
+      ...queued,
+      status: 'FAILED',
+      failed: true,
+      lastError: '(#100) robots.txt',
+    })
+    expect(messageStatusLabel(failed[0])).toBe('Failed')
+    expect(failed[0].lastError).toBe('(#100) robots.txt')
+
+    // Optimistic row is acknowledged away; new rows append.
+    const optimistic = {
+      id: 'optimistic:c1',
+      body: '',
+      kind: 'reply',
+      pending: true,
+      clientMessageId: 'c1',
+    }
+    expect(applyInboxMessage([optimistic], queued)).toEqual([queued])
+    expect(
+      applyInboxMessage([queued], { id: 'm2', body: 'hi', kind: 'inbound' }),
+    ).toHaveLength(2)
+  })
+
+  it('dedupeInboxMessages keeps the furthest-along copy of each row', () => {
+    const queued = { id: 'm1', body: '', kind: 'reply', status: 'QUEUED' }
+    const sent = { ...queued, status: 'SENT' }
+    // resumed (stale QUEUED) listed after the refetched SENT row —
+    // the exact live ordering that stuck on Sending….
+    const merged = dedupeInboxMessages([sent, queued])
+    expect(merged).toHaveLength(1)
+    expect(messageStatusLabel(merged[0])).toBe('Sent')
+    expect(dedupeInboxMessages([queued, sent])[0].status).toBe('SENT')
+  })
+
+  it('transient Failed never sticks over success evidence (Boss 18:20)', () => {
+    // Reconnect text delivered, admin showed Failed, reload Sent:
+    // the ack-error Failed copy must yield to the real SENT row in
+    // either arrival order.
+    const failed = {
+      id: 'm1',
+      body: 'Reconnect test',
+      kind: 'reply',
+      status: 'FAILED',
+      failed: true,
+      lastError: 'Could not send the reply.',
+      clientMessageId: 'c1',
+      updatedAt: '2026-12-16T12:20:00.000Z',
+    }
+    const sent = {
+      ...failed,
+      status: 'SENT',
+      failed: undefined,
+      lastError: null,
+      externalMessageId: 'mid.123',
+      updatedAt: '2026-12-16T12:20:01.000Z',
+    }
+    const healed = applyInboxMessage([failed], sent)
+    expect(messageStatusLabel(healed[0])).toBe('Sent')
+    expect(healed[0].failed).toBeUndefined()
+    expect(healed[0].lastError).toBeNull()
+    expect(healed[0].externalMessageId).toBe('mid.123')
+
+    // A stale Failed arriving after Sent must not downgrade it.
+    const staleFailed = applyInboxMessage([sent], failed)
+    expect(messageStatusLabel(staleFailed[0])).toBe('Sent')
+    expect(staleFailed[0].failed).toBeUndefined()
+
+    // Provider id alone is success evidence, even on a lagging copy.
+    const providerOnly = applyInboxMessage([failed], {
+      ...failed,
+      status: 'QUEUED',
+      failed: undefined,
+      externalMessageId: 'mid.124',
+    })
+    expect(messageStatusLabel(providerOnly[0])).toBe('Sent')
+
+    // Seen also overrides Failed; label alone agrees.
+    expect(
+      messageStatusLabel({ ...failed, status: 'READ' }),
+    ).toBe('Seen')
+    expect(
+      messageStatusLabel({ ...failed, externalMessageId: 'mid.125' }),
+    ).toBe('Sent')
+  })
+
+  it('true Failed stays Failed with exact error; newer QUEUED retry wins', () => {
+    const queued = {
+      id: 'm1',
+      body: 'hi',
+      kind: 'reply',
+      status: 'QUEUED',
+      clientMessageId: 'c1',
+      updatedAt: '2026-12-16T12:20:00.000Z',
+    }
+    const failed = {
+      ...queued,
+      status: 'FAILED',
+      failed: true,
+      lastError: '(#100) Unsupported request - method type: post',
+      updatedAt: '2026-12-16T12:20:05.000Z',
+    }
+    const trulyFailed = applyInboxMessage([queued], failed)
+    expect(messageStatusLabel(trulyFailed[0])).toBe('Failed')
+    expect(trulyFailed[0].lastError).toBe(
+      '(#100) Unsupported request - method type: post',
+    )
+    // Stale QUEUED copy must not resurrect Sending… over true Failed.
+    const staleQueued = applyInboxMessage(trulyFailed, queued)
+    expect(messageStatusLabel(staleQueued[0])).toBe('Failed')
+    expect(staleQueued[0].lastError).toBe(
+      '(#100) Unsupported request - method type: post',
+    )
+
+    // A newer QUEUED copy means a retry re-queued after the failure.
+    const requeued = applyInboxMessage([failed], {
+      ...queued,
+      updatedAt: '2026-12-16T12:21:00.000Z',
+    })
+    expect(messageStatusLabel(requeued[0])).toBe('Sending…')
+    expect(requeued[0].failed).toBeUndefined()
   })
 
   it('previewLabel maps provider placeholders and upload reports progress', async () => {

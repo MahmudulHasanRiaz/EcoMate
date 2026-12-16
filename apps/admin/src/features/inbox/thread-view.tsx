@@ -40,6 +40,8 @@ import { cn, mediaUrl } from '@/lib/utils'
 import {
   CONVERSATION_STATUSES,
   REACTION_EMOJIS,
+  applyInboxMessage,
+  dedupeInboxMessages,
   emitInboxHeartbeat,
   emitInboxRead,
   inboxApi,
@@ -533,6 +535,22 @@ export function ThreadView({
       if (event.type === 'inbox.message' && event.message?.kind === 'inbound') {
         emitInboxRead(conversation.id)
       }
+      if (event.type === 'inbox.message' && event.message) {
+        // Outbound status update (QUEUED -> SENT/DELIVERED/READ/
+        // FAILED) for a row already on screen: apply immediately,
+        // do not wait for the conversation refetch.
+        const incoming = event.message
+        setResumed((current) => applyInboxMessage(current, incoming))
+        // The real row acknowledges our optimistic copy — drop it so a
+        // later ack error cannot resurrect it as a duplicate Failed.
+        if (incoming.clientMessageId) {
+          setOptimistic((current) =>
+            current.filter(
+              (m) => m.clientMessageId !== incoming.clientMessageId,
+            ),
+          )
+        }
+      }
       if (event.type === 'inbox.viewer-request' && event.from) {
         setHandoverRequest({ userId: event.from.userId, name: event.from.name })
       }
@@ -601,12 +619,20 @@ export function ThreadView({
   })
 
   const visibleMessages = useMemo(() => {
-    const byId = new Map<string, InboxMessage>()
-    const clientIds = new Set<string>()
-    for (const message of [...olderMessages, ...conversation.messages, ...resumed]) {
-      byId.set(message.id, message)
-      if (message.clientMessageId) clientIds.add(message.clientMessageId)
-    }
+    // Same row can arrive stale (send mutation's QUEUED copy in
+    // `resumed`) and fresh (refetched SENT): merge by status rank so
+    // Sending… never shadows Sent/Failed (Boss 2026-12-16).
+    const deduped = dedupeInboxMessages([
+      ...olderMessages,
+      ...conversation.messages,
+      ...resumed,
+    ])
+    const byId = new Map(deduped.map((message) => [message.id, message]))
+    const clientIds = new Set(
+      deduped
+        .map((message) => message.clientMessageId)
+        .filter((id): id is string => Boolean(id)),
+    )
     for (const message of optimistic) {
       if (!clientIds.has(message.clientMessageId ?? message.id)) byId.set(message.id, message)
     }
@@ -694,12 +720,41 @@ export function ThreadView({
       setOptimistic((current) =>
         current.filter((m) => m.clientMessageId !== input.clientMessageId),
       )
-      setResumed((current) =>
-        current.some((m) => m.id === message.id) ? current : [...current, message],
-      )
+      setResumed((current) => applyInboxMessage(current, message))
       invalidate()
     },
-    onError: (_error, input) => {
+    onError: async (_error, input) => {
+      // The ack can fail after the server already created (and even
+      // delivered) the row — Boss 2026-12-16 18:20: one POST 201, text
+      // delivered, admin still toasted "Could not send reply" and
+      // showed Failed until reload. Reconcile by clientMessageId
+      // before claiming failure.
+      try {
+        const page = await inboxApi.messages(conversation.id, { limit: 50 })
+        const found = page.items.find(
+          (m) => m.clientMessageId === input.clientMessageId,
+        )
+        if (found) {
+          storePendingSends(conversation.id, loadPendingSends(conversation.id).filter((s) => s.clientMessageId !== input.clientMessageId))
+          setOptimistic((current) =>
+            current.filter((m) => m.clientMessageId !== input.clientMessageId),
+          )
+          setResumed((current) => applyInboxMessage(current, found))
+          invalidate()
+          if (
+            (found.status ?? '').toUpperCase() === 'FAILED' &&
+            !found.externalMessageId
+          ) {
+            toast.error(
+              found.lastError ??
+                serverChatErrorMessage(_error, 'Could not send the reply.'),
+            )
+          }
+          return
+        }
+      } catch {
+        // Reconcile unavailable — fall through to the honest failure.
+      }
       storePendingSends(conversation.id, loadPendingSends(conversation.id).filter((s) => s.clientMessageId !== input.clientMessageId))
       setOptimistic((current) =>
         current.map((m) =>
@@ -1162,7 +1217,9 @@ export function ThreadView({
 
         {disconnected && (
           <div
+            key={bn ? 'bn' : 'en'}
             role='status'
+            data-no-translate
             className='flex shrink-0 items-center gap-2 border-b bg-warning-soft px-3 py-1.5 text-xs font-medium'
           >
             <span className='shrink-0 rounded-full bg-warning px-1.5 py-px text-[10px] font-semibold text-foreground'>

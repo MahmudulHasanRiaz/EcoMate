@@ -27,12 +27,12 @@ interface WidgetShellProps {
 export function WidgetShell({ title, description, isLoading, error, hasData, onRetry, children, className = '', action, icon, iconTone = 'info' }: WidgetShellProps) {
   if (error && !hasData) {
     return (
-      <Card className={className}>
+      <Card className={cn('flex h-full flex-col', className)}>
         <CardHeader className="flex flex-row items-center justify-between space-y-0 pb-2">
           <CardTitle className="text-sm font-medium leading-tight">{title}</CardTitle>
         </CardHeader>
         <CardContent>
-          <div className="flex flex-col items-center justify-center py-8 text-center">
+          <div className="flex flex-1 flex-col items-center justify-center py-8 text-center">
             <AlertCircle className="h-8 w-8 text-destructive mb-2" />
             <p className="text-sm text-muted-foreground mb-3">{classifyApiError(error).message}</p>
             {onRetry && (
@@ -48,31 +48,31 @@ export function WidgetShell({ title, description, isLoading, error, hasData, onR
 
   if (isLoading) {
     return (
-      <Card className={className}>
+      <Card className={cn('flex h-full flex-col', className)}>
         <CardHeader className="pb-3">
           <Skeleton className="h-4 w-32" />
           {description && <Skeleton className="h-3 w-48 mt-1" />}
         </CardHeader>
         <CardContent>
-          <Skeleton className="h-[200px] w-full rounded-lg" />
+          <Skeleton className="min-h-[200px] w-full flex-1 rounded-[4px]" />
         </CardContent>
       </Card>
     )
   }
 
   return (
-    <Card className={cn('chart-card min-w-0', className)}>
-      <CardHeader className="flex flex-row items-center justify-between gap-2 space-y-0 pb-3">
+    <Card className={cn('chart-card flex h-full min-w-0 flex-col', className)}>
+      <CardHeader className="flex min-h-[52px] flex-row items-start justify-between gap-2 space-y-0 pb-3">
         <div className="flex min-w-0 flex-1 items-center gap-2.5">
           {icon ? <span className={cn('chart-card-header-icon shrink-0 border', TONE_SOFT_BADGE[iconTone])}>{icon}</span> : null}
           <div className="min-w-0">
             <CardTitle className="text-sm font-medium leading-tight">{title}</CardTitle>
-            {description && <CardDescription className="mt-0.5 text-xs leading-snug">{description}</CardDescription>}
+            {description && <CardDescription className="mt-0.5 line-clamp-2 text-xs leading-snug">{description}</CardDescription>}
           </div>
         </div>
         {action && <div className="flex shrink-0 items-center gap-2">{action}</div>}
       </CardHeader>
-      <CardContent>
+      <CardContent className="flex flex-1 flex-col">
         {error && hasData ? (
           <div className="mb-3 flex items-center justify-between gap-2 rounded border border-amber-500/40 bg-amber-500/10 px-2.5 py-1.5 text-xs">
             <span>{classifyApiError(error).message} Showing last loaded data.</span>

@@ -8,15 +8,28 @@ interface DashboardGridProps {
   widgetProps: Omit<WidgetProps, 'isLoading' | 'error'>
 }
 
+/**
+ * One coherent rhythm at every width: 2 cols (md) -> 6 cols (lg) -> 12 cols
+ * (xl+). Widget spans are declared per breakpoint in the config, so rows
+ * always add up (KPI full row, four equal snapshot cards, two equal lists)
+ * instead of big/small cards packing raggedly. Cards stretch to the row
+ * height (h-full chain) so bottoms align even when content differs.
+ */
+const MD: Record<number, string> = { 1: 'md:col-span-1', 2: 'md:col-span-2' }
+const LG: Record<number, string> = { 2: 'lg:col-span-2', 3: 'lg:col-span-3', 6: 'lg:col-span-6' }
+const XL: Record<number, string> = { 3: 'xl:col-span-3', 4: 'xl:col-span-4', 6: 'xl:col-span-6', 12: 'xl:col-span-12' }
+
 export function DashboardGrid({ configs, widgetProps }: DashboardGridProps) {
   return (
-    <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 gap-4 md:gap-6">
+    <div className="grid grid-cols-1 items-stretch gap-4 md:grid-cols-2 lg:grid-cols-6 xl:grid-cols-12">
       {configs.map((cfg, i) => {
-        const colSpan = cfg.sizes?.xl ?? cfg.defaultSpan
-        const spanMap: Record<number, string> = { 2: 'xl:col-span-2', 3: 'xl:col-span-3', 4: 'xl:col-span-4' }
-        const spanClass = spanMap[colSpan] || ''
+        const spanClass = [
+          MD[cfg.sizes?.md ?? 1] ?? '',
+          LG[cfg.sizes?.lg ?? 3] ?? '',
+          XL[cfg.sizes?.xl ?? 3] ?? '',
+        ].join(' ')
         return (
-          <div key={cfg.id} className={`${spanClass} col-span-1 animate-rise`} style={riseStyle(i)}>
+          <div key={cfg.id} className={`${spanClass} col-span-1 h-full min-w-0 animate-rise [&>*]:h-full`} style={riseStyle(i)}>
             <cfg.component
               dateRange={widgetProps.dateRange}
               preset={widgetProps.preset}

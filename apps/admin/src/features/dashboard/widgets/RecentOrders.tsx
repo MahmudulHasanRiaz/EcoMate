@@ -58,7 +58,7 @@ export function RecentOrders({ dateRange, preset, view = 'activity' }: WidgetPro
       iconTone="info"
     >
       {orders.length === 0 ? (
-        <p className="text-sm text-muted-foreground py-6 text-center">No recent orders</p>
+        <p className="flex flex-1 items-center justify-center py-6 text-center text-sm text-muted-foreground">No recent orders</p>
       ) : (
         <>
           {/* Desktop/Tablet Table view */}
@@ -102,7 +102,7 @@ export function RecentOrders({ dateRange, preset, view = 'activity' }: WidgetPro
           {/* Mobile Card View (<768px) */}
           <div className="block md:hidden space-y-3">
             {visibleOrders.map(order => (
-              <div key={order.id} className="rounded-2xl border border-border bg-card p-4 space-y-3 shadow-sm">
+              <div key={order.id} className="rounded-[4px] border border-border bg-card p-4 space-y-3 shadow-sm">
                 <div className="flex items-center justify-between gap-2">
                   <span className="font-mono text-xs font-bold text-foreground truncate min-w-0">{order.displayId}</span>
                   <StatusBadge tone={orderStatusTone(order.status)} className="text-[10px] font-bold capitalize shrink-0">

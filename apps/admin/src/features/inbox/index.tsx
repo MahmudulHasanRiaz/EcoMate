@@ -21,11 +21,13 @@ import { SearchableSelect } from '@/components/ui/searchable-select'
 import { useAuthStore } from '@/stores/auth-store'
 import { useEntitlementsStore } from '@/stores/entitlements-store'
 import { cn } from '@/lib/utils'
+import { useAdminLanguage } from '@/lib/language'
 import {
   CHANNEL_LABELS,
   CONVERSATION_STATUSES,
   INBOX_CHANNELS,
   INBOX_CHANNEL_FEATURES,
+  applyInboxMessage,
   inboxApi,
   subscribeInboxEvents,
   type InboxChannel,
@@ -40,6 +42,7 @@ import {
   relativeTime,
 } from './shared'
 import { ThreadView } from './thread-view'
+import { useInboxChannelFilter } from './channel-filter-store'
 import { InboxInstallButton, useInboxPwaManifest } from './install-button'
 import { useInboxSelection } from './use-inbox-selection'
 
@@ -71,12 +74,17 @@ function ConversationList({
   onSelect: (id: string) => void
 }) {
   const queryClient = useQueryClient()
+  const bn = useAdminLanguage().language === 'bn'
   const currentUserId = useAuthStore((s) => s.auth.user?.id)
   const [search, setSearch] = useState('')
   const [newPhone, setNewPhone] = useState('')
   const [newTemplate, setNewTemplate] = useState('hello_world')
   const startMut = useMutation({ mutationFn: () => inboxApi.startConversation({ phone: newPhone.trim(), templateName: newTemplate.trim() || 'hello_world' }), onSuccess: (r) => { toast.success('Template message queued'); setNewPhone(''); queryClient.invalidateQueries({ queryKey: ['inbox'] }); onSelect(r.conversationId) }, onError: (e: any) => toast.error(e?.response?.data?.message ?? 'Could not start conversation') })
-  const [channel, setChannel] = useState('')
+  // Platform filter: single shared state with the app-sidebar platform
+  // list (default '' = All). The Filters popover select below writes
+  // the same store, so mobile keeps its filter path.
+  const channel = useInboxChannelFilter((s) => s.channel)
+  const setChannel = useInboxChannelFilter((s) => s.setChannel)
   const hasFeature = useEntitlementsStore((s) => s.hasFeature)
   const entitlementsLoaded = useEntitlementsStore((s) => s.loaded)
   // Per-channel micros: only offer channels included in the plan
@@ -283,6 +291,27 @@ function ConversationList({
     }
   }
 
+  // Sidebar platform pick: an account/entity filter from another
+  // platform would blank the list, so drop it when it no longer
+  // matches the selected platform.
+  useEffect(() => {
+    if (!channel || !account) return
+    if (account.startsWith('entity:')) {
+      const entity = (entitiesQuery.data ?? []).find(
+        (e) => e.id === account.slice(7),
+      )
+      if (entity?.inboxChannel && entity.inboxChannel !== channel) {
+        setAccount('')
+      }
+    }
+    if (account.startsWith('connection:')) {
+      const connection = (channelsQuery.data ?? []).find(
+        (c) => c.connectionId === account.slice(11),
+      )
+      if (connection && connection.channel !== channel) setAccount('')
+    }
+  }, [channel, account, entitiesQuery.data, channelsQuery.data])
+
   const advancedCount = [
     assigned, tag, activityFrom, activityTo, customerState, orderState,
     unreadOnly ? 'unread' : '',
@@ -456,7 +485,7 @@ function ConversationList({
                 </div>
                 <label className='flex flex-col gap-1 text-[11px] font-medium'>
                   Channel
-                  <select aria-label='Filter by channel' className={selectClass} value={channel} onChange={(e) => { setChannel(e.target.value); setAccount('') }}>
+                  <select aria-label='Filter by channel' className={selectClass} value={channel} onChange={(e) => { setChannel(e.target.value as InboxChannel | ''); setAccount('') }}>
                     <option value=''>All channels</option>
                     {filterChannels.map((c) => (
                       <option key={c} value={c}>
@@ -752,8 +781,11 @@ function ConversationList({
                       />
                       <ResponseTimeBadge stats={conversation.responseTime} />
                       {isDisconnectedConversation(conversation) && (
-                        <span className='inline-flex shrink-0 items-center rounded-full bg-warning-soft px-1.5 py-px text-[10px] font-medium text-muted-foreground'>
-                          Disconnected
+                        <span
+                          data-no-translate
+                          className='inline-flex shrink-0 items-center rounded-full bg-warning-soft px-1.5 py-px text-[10px] font-medium text-muted-foreground'
+                        >
+                          {bn ? 'ডিসকানেক্ট' : 'Disconnected'}
                         </span>
                       )}
                       {conversation.viewer && conversation.viewer.userId !== currentUserId && (
@@ -838,11 +870,13 @@ export function InboxWorkspace() {
             ['inbox-conversation', event.conversationId],
             (current: { messages?: typeof message[] } | undefined) => {
               if (!current?.messages) return current
-              if (current.messages.some((m) => m.id === message.id)) return current
-              const withoutOptimistic = current.messages.filter(
-                (m) => !message.clientMessageId || m.clientMessageId !== message.clientMessageId,
-              )
-              return { ...current, messages: [...withoutOptimistic, message] }
+              // Same id = status update (QUEUED -> SENT/FAILED), not a
+              // duplicate: merge it in place so Sending… clears
+              // promptly without a reload (Boss 2026-12-16).
+              return {
+                ...current,
+                messages: applyInboxMessage(current.messages, message),
+              }
             },
           )
         }

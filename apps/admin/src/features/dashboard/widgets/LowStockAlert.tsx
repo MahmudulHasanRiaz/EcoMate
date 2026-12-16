@@ -48,18 +48,18 @@ export function LowStockAlert(_props: WidgetProps) {
       }
     >
       {items.length === 0 ? (
-        <div className="flex flex-col items-center py-6 text-center">
+        <div className="flex flex-1 flex-col items-center justify-center py-6 text-center">
           <Package className="h-8 w-8 text-success mb-2" />
           <p className="text-sm text-muted-foreground font-medium">All products well stocked</p>
         </div>
       ) : (
-        <div className="space-y-2 max-h-[260px] overflow-y-auto pr-1">
+        <div className="max-h-[280px] flex-1 space-y-2 overflow-y-auto pr-1">
           {items.map(item => {
             const isCritical = item.stock === 0
             return (
               <div
                 key={item.id}
-                className={`flex items-center justify-between gap-2 p-2 rounded-xl border transition-colors duration-200 ${
+                className={`flex items-center justify-between gap-2 p-2 rounded-[4px] border transition-colors duration-200 ${
                   isCritical
                     ? 'bg-danger-soft border-danger/20 hover:bg-danger-soft'
                     : 'bg-muted/30 border-border/50 hover:bg-muted/50'

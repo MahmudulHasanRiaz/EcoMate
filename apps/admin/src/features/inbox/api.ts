@@ -276,7 +276,11 @@ export interface InboxMessage {
   /** Staff role (owner/admin/employee) or 'customer' for inbound. */
   senderRole?: string | null
   createdAt?: string
+  updatedAt?: string | null
   status?: string
+  /** Provider message id once accepted — success evidence that must
+   * override any earlier transient Failed copy (Boss 2026-12-16). */
+  externalMessageId?: string | null
   /** Staff-visible failure reason when status is FAILED (e.g. 24h window). */
   lastError?: string | null
   clientMessageId?: string
@@ -566,7 +570,12 @@ function normalizeMessage(rawInput: unknown): InboxMessage {
     senderRole:
       asString(pick(raw, ['senderRole', 'authorRole'])) ?? asString(sender.role) ?? null,
     createdAt: asString(pick(raw, ['createdAt', 'sentAt'])),
+    updatedAt: asString(pick(raw, ['updatedAt'])) ?? null,
     status: asString(raw.status),
+    externalMessageId:
+      asString(pick(raw, ['externalMessageId', 'providerMessageId'])) ??
+      asString(metadataRaw.externalMessageId) ??
+      null,
     // Server-side FAILED (e.g. 24h window) must render as failed in
     // the thread, not only optimistic-send failures.
     failed: asString(raw.status) === 'FAILED' ? true : undefined,
@@ -1095,17 +1104,190 @@ export function messageStatusLabel(
   seenThrough = false,
 ): string | null {
   if (message.kind !== 'reply') return null
-  if (message.failed) return 'Failed'
-  if (message.pending) return 'Sending…'
   const status = (message.status ?? '').toUpperCase()
-  if (status === 'SEEN' || status === 'READ' || seenThrough) return 'Seen'
+  // Success evidence beats a transient Failed flag (Boss 2026-12-16
+  // 18:20: reconnect text delivered, admin showed Failed, reload
+  // showed Sent). A provider id means the provider accepted it.
+  if (
+    status === 'SEEN' ||
+    status === 'READ' ||
+    (seenThrough && !message.failed && status !== 'FAILED')
+  )
+    return 'Seen'
   if (status === 'DELIVERED') return 'Delivered'
   // Truthful status (Boss 2026-12-16): QUEUED means the provider has
   // not accepted it yet — labelling it Sent hid real failures (admin
   // showed Sent, customer never received). Only SENT is Sent.
-  if (status === 'SENT') return 'Sent'
+  if (status === 'SENT' || message.externalMessageId) return 'Sent'
+  if (message.failed || status === 'FAILED') return 'Failed'
+  if (message.pending) return 'Sending…'
   if (status === 'QUEUED' || status === '') return 'Sending…'
   return status.charAt(0) + status.slice(1).toLowerCase()
+}
+
+/**
+ * Delivery-status precedence when the same message row arrives from
+ * several sources (REST refetch, realtime event, the send mutation's
+ * local copy).
+ *
+ * - A stale QUEUED copy must never shadow a newer SENT / DELIVERED /
+ *   READ / FAILED row — Boss 2026-12-16: image arrived in Messenger
+ *   but the thread kept showing Sending… because the send mutation's
+ *   QUEUED copy overwrote the refetched SENT row with the same id.
+ * - Success evidence (provider message id, SENT / DELIVERED / READ)
+ *   must override an earlier transient Failed — Boss 2026-12-16
+ *   18:20: reconnect text delivered, admin showed Failed + "Could
+ *   not send reply", reload showed Sent (one POST 201, no backend
+ *   error). FAILED therefore ranks BELOW success, not above it.
+ * - Failed is final only with no success evidence and a newer/equal
+ *   timestamp than the competing copy; a newer QUEUED copy (retry
+ *   re-queued) wins over an older Failed.
+ */
+const MESSAGE_STATUS_RANK: Record<string, number> = {
+  QUEUED: 0,
+  RECEIVED: 0,
+  RECORDED: 0,
+  FAILED: 1,
+  SENT: 2,
+  DELIVERED: 3,
+  READ: 4,
+  SEEN: 4,
+}
+
+const SUCCESS_STATUSES = new Set(['SENT', 'DELIVERED', 'READ', 'SEEN'])
+
+function isFailedCopy(message: InboxMessage): boolean {
+  return (
+    Boolean(message.failed) ||
+    (message.status ?? '').toUpperCase() === 'FAILED'
+  )
+}
+
+/** 0 = no success evidence; higher = further along delivery. */
+function successRank(message: InboxMessage): number {
+  const status = (message.status ?? '').toUpperCase()
+  const byStatus = SUCCESS_STATUSES.has(status)
+    ? (MESSAGE_STATUS_RANK[status] ?? 0)
+    : 0
+  // A provider id proves acceptance even if this copy's status lagged.
+  return Math.max(byStatus, message.externalMessageId ? 2 : 0)
+}
+
+function copyTimestamp(message: InboxMessage): number | null {
+  const parsed = Date.parse(message.updatedAt ?? message.createdAt ?? '')
+  return Number.isNaN(parsed) ? null : parsed
+}
+
+export function messageStatusRank(message: InboxMessage): number {
+  const success = successRank(message)
+  if (success > 0) return success
+  if (isFailedCopy(message)) return MESSAGE_STATUS_RANK.FAILED
+  return MESSAGE_STATUS_RANK[(message.status ?? '').toUpperCase()] ?? 0
+}
+
+/** Merge two copies of one message; success evidence wins. */
+export function mergeInboxMessage(
+  existing: InboxMessage,
+  incoming: InboxMessage,
+): InboxMessage {
+  const existingSuccess = successRank(existing)
+  const incomingSuccess = successRank(incoming)
+  let winner: InboxMessage
+  if (existingSuccess > 0 || incomingSuccess > 0) {
+    // Success overrides Failed regardless of arrival order; on a tie
+    // prefer the non-failed copy, then the incoming one.
+    if (incomingSuccess !== existingSuccess) {
+      winner = incomingSuccess > existingSuccess ? incoming : existing
+    } else if (isFailedCopy(incoming) !== isFailedCopy(existing)) {
+      winner = isFailedCopy(incoming) ? existing : incoming
+    } else {
+      winner = incoming
+    }
+  } else if (isFailedCopy(existing) !== isFailedCopy(incoming)) {
+    // No success evidence: Failed is final only when it is not older
+    // than the competing copy. Unknown timestamps fall back to
+    // arrival order (the incoming copy is the fresher observation).
+    const failedCopy = isFailedCopy(incoming) ? incoming : existing
+    const otherCopy = failedCopy === incoming ? existing : incoming
+    const failedAt = copyTimestamp(failedCopy)
+    const otherAt = copyTimestamp(otherCopy)
+    winner =
+      failedAt === null || otherAt === null || failedAt >= otherAt
+        ? failedCopy
+        : otherCopy
+  } else {
+    winner =
+      messageStatusRank(incoming) >= messageStatusRank(existing)
+        ? incoming
+        : existing
+  }
+  const loser = winner === incoming ? existing : incoming
+  const winnerFailed = isFailedCopy(winner) && successRank(winner) === 0
+  return {
+    ...loser,
+    ...winner,
+    // Provider-id-only evidence still renders as Sent, never Failed.
+    status:
+      successRank(winner) > 0 &&
+      !SUCCESS_STATUSES.has((winner.status ?? '').toUpperCase())
+        ? 'SENT'
+        : winner.status,
+    externalMessageId:
+      winner.externalMessageId ?? loser.externalMessageId ?? null,
+    // Never lose rich content a thinner copy omitted.
+    attachment: winner.attachment ?? loser.attachment ?? null,
+    catalog: winner.catalog ?? loser.catalog ?? null,
+    catalogOrder: winner.catalogOrder ?? loser.catalogOrder ?? null,
+    quoted: winner.quoted ?? loser.quoted ?? null,
+    reactions: winner.reactions?.length
+      ? winner.reactions
+      : (loser.reactions ?? []),
+    clientMessageId: winner.clientMessageId ?? loser.clientMessageId,
+    pending: undefined,
+    failed: winnerFailed ? true : undefined,
+    lastError: winnerFailed
+      ? (winner.lastError ?? loser.lastError ?? null)
+      : successRank(winner) > 0
+        ? null
+        : (winner.lastError ?? loser.lastError ?? null),
+  }
+}
+
+/**
+ * Apply one realtime/REST message to a thread list: replace the same
+ * id in place (status updates QUEUED -> SENT/FAILED land promptly,
+ * no reload), drop the optimistic row it acknowledges, else append.
+ */
+export function applyInboxMessage(
+  messages: InboxMessage[],
+  incoming: InboxMessage,
+): InboxMessage[] {
+  const withoutOptimistic = messages.filter(
+    (m) =>
+      m.id === incoming.id ||
+      !incoming.clientMessageId ||
+      m.clientMessageId !== incoming.clientMessageId,
+  )
+  const index = withoutOptimistic.findIndex((m) => m.id === incoming.id)
+  if (index === -1) return [...withoutOptimistic, incoming]
+  const next = [...withoutOptimistic]
+  next[index] = mergeInboxMessage(withoutOptimistic[index], incoming)
+  return next
+}
+
+/** Dedupe copies of the same rows from several sources by status. */
+export function dedupeInboxMessages(
+  messages: InboxMessage[],
+): InboxMessage[] {
+  const byId = new Map<string, InboxMessage>()
+  for (const message of messages) {
+    const existing = byId.get(message.id)
+    byId.set(
+      message.id,
+      existing ? mergeInboxMessage(existing, message) : message,
+    )
+  }
+  return [...byId.values()]
 }
 
 export function emitInboxRead(conversationId: string) {

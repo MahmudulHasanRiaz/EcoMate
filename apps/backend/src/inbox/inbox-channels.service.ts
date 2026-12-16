@@ -828,14 +828,24 @@ export class InboxChannelsService {
         connectedAt: null,
       },
     });
-    if (connection.externalAccountId) {
-      await this.apps.releaseBinding({
-        channel: connection.channel,
-        externalAccountId: connection.externalAccountId,
-        tenantId,
-      });
+    // The disconnect already took effect above; binding release /
+    // audit are bookkeeping and must never turn a successful
+    // disconnect into an error response (live 2026-12-16: admin
+    // showed 'Could not disconnect' although it had disconnected).
+    try {
+      if (connection.externalAccountId) {
+        await this.apps.releaseBinding({
+          channel: connection.channel,
+          externalAccountId: connection.externalAccountId,
+          tenantId,
+        });
+      }
+      await this.audit(tenantId, 'channel.disconnect', connection.channel, connection.id, actorUserId);
+    } catch (error) {
+      this.logger.warn(
+        `disconnect bookkeeping failed for ${connection.id}: ${error instanceof Error ? error.message : String(error)}`,
+      );
     }
-    await this.audit(tenantId, 'channel.disconnect', connection.channel, connection.id, actorUserId);
     // History stays; tell open inboxes so the disconnected badge +
     // blocked composer appear immediately, without a reload.
     this.events.publish({
@@ -1547,7 +1557,7 @@ window.fbAsyncInit=function(){
     key: string;
     send: (
       apps: InboxChannelApps,
-      connection: { externalAccountId?: string | null },
+      connection: { externalAccountId?: string | null; metadata?: unknown },
       token: string,
       conversation: { externalThreadId: string },
     ) => Promise<string>;
@@ -1576,7 +1586,7 @@ window.fbAsyncInit=function(){
     // fallback (see above); other errors are never masked.
     const metaSendQuoted = async (
       apps: InboxChannelApps,
-      conn: { externalAccountId?: string | null },
+      conn: { externalAccountId?: string | null; metadata?: unknown },
       token: string,
       conv: { externalThreadId: string },
       msg: Record<string, unknown>,
@@ -1600,14 +1610,14 @@ window.fbAsyncInit=function(){
       key: string;
       send: (
         apps: InboxChannelApps,
-        connection: { externalAccountId?: string | null },
+        connection: { externalAccountId?: string | null; metadata?: unknown },
         token: string,
         conversation: { externalThreadId: string },
       ) => Promise<string>;
     };
     const parts: Part[] = [];
-    const accountId = (c: { externalAccountId?: string | null }) =>
-      c.externalAccountId as string;
+    const accountId = (c: { externalAccountId?: string | null; metadata?: unknown }) =>
+      this.metaAccountId(c, channel);
 
     if (template.name) {
       // WhatsApp approved template (window-exempt). Metadata shape:
@@ -1680,10 +1690,16 @@ window.fbAsyncInit=function(){
           key: 'attachment',
           send: (apps, conn, token, conv) =>
             metaSendQuoted(apps, conn, token, conv, {
-              // is_reusable:false — one-off staff media, Go sender parity
-              // (provider.go); reusable:true made Meta cache/fetch the
-              // capability URL as a reusable asset.
-              attachment: { type, payload: { url, is_reusable: false } },
+              // Messenger: is_reusable:false — one-off staff media,
+              // Go sender parity (provider.go). Instagram's media
+              // attachment payload documents only url/attachment_id;
+              // is_reusable is a Messenger-only key and must not be
+              // sent on the Instagram surface.
+              attachment: {
+                type,
+                payload:
+                  channel === 'INSTAGRAM' ? { url } : { url, is_reusable: false },
+              },
             }, true),
         });
       } else if (channel === 'WHATSAPP') {
@@ -1950,6 +1966,27 @@ window.fbAsyncInit=function(){
     return { tenantId, conversation };
   }
 
+  /**
+   * Graph node for Messenger/Instagram Send API calls. Instagram
+   * connected via Facebook Login acts with a Page access token, so
+   * sends must target the linked Page node (metadata.pageId,
+   * equivalent to /me/messages) — posting to the IG account node on
+   * graph.facebook.com with a Page token is rejected live as
+   * (#100) Unsupported request - method type: post for attachments
+   * (2026-12-16; text/react happened to be accepted). Direct IG
+   * grants have no pageId and keep the IG node.
+   */
+  private metaAccountId(
+    connection: { externalAccountId?: string | null; metadata?: unknown },
+    channel: string,
+  ): string {
+    if (channel === 'INSTAGRAM') {
+      const pageId = asRecord(connection.metadata).pageId;
+      if (typeof pageId === 'string' && pageId) return pageId;
+    }
+    return connection.externalAccountId as string;
+  }
+
   private async providerContext(conversation: {
     channel: string;
     connectionId: string;
@@ -2053,7 +2090,7 @@ window.fbAsyncInit=function(){
       if (channel === 'MESSENGER' || channel === 'INSTAGRAM') {
         await metaSendReaction(
           apps,
-          connection.externalAccountId as string,
+          this.metaAccountId(connection, channel),
           token,
           conversation.externalThreadId,
           message.externalMessageId,
@@ -2112,14 +2149,14 @@ window.fbAsyncInit=function(){
         const { apps, connection, token } = await this.providerContext(conversation);
         if (channel === 'MESSENGER' || channel === 'INSTAGRAM') {
           await metaSenderAction(
-            apps, connection.externalAccountId as string, token,
+            apps, this.metaAccountId(connection, channel), token,
             conversation.externalThreadId, 'mark_seen',
           );
           providerDelivered = true;
         } else if (channel === 'WHATSAPP') {
           const latest = await this.latestInboundExternalId(tenantId, conversation.id);
           if (latest) {
-            await whatsappMarkRead(apps, connection.externalAccountId as string, token, latest);
+            await whatsappMarkRead(apps, this.metaAccountId(connection, channel), token, latest);
             providerDelivered = true;
           }
         } else if (channel === 'TIKTOK') {
@@ -2184,7 +2221,7 @@ window.fbAsyncInit=function(){
     try {
       if (channel === 'MESSENGER' || channel === 'INSTAGRAM') {
         await metaSenderAction(
-          apps, connection.externalAccountId as string, token,
+          apps, this.metaAccountId(connection, channel), token,
           conversation.externalThreadId, typing ? 'typing_on' : 'typing_off',
         );
       } else if (channel === 'WHATSAPP') {
@@ -2192,7 +2229,7 @@ window.fbAsyncInit=function(){
         if (!latest) {
           return { ok: true, channel, providerDelivered: false, note: 'No inbound message to attach typing indicator to' };
         }
-        await whatsappMarkRead(apps, connection.externalAccountId as string, token, latest, true);
+        await whatsappMarkRead(apps, this.metaAccountId(connection, channel), token, latest, true);
       } else if (channel === 'TIKTOK') {
         await tiktokSenderAction(
           connection.externalAccountId as string, token,
@@ -2233,7 +2270,7 @@ window.fbAsyncInit=function(){
     const { apps, connection, token } = await this.providerContext(conversation);
     if (channel === 'MESSENGER' || channel === 'INSTAGRAM') {
       await metaHandover(
-        apps, connection.externalAccountId as string, token,
+        apps, this.metaAccountId(connection, channel), token,
         conversation.externalThreadId, action, targetAppId,
       );
     } else if (channel === 'WHATSAPP') {
@@ -2244,7 +2281,7 @@ window.fbAsyncInit=function(){
         );
       }
       await whatsappThreadControl(
-        apps, connection.externalAccountId as string, token,
+        apps, this.metaAccountId(connection, channel), token,
         conversation.externalThreadId, action, targetAppId,
       );
     } else {

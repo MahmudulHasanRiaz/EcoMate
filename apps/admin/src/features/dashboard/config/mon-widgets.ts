@@ -15,13 +15,13 @@ import { ActivityLog } from '../widgets/ActivityLog'
  * absent here, so no metric is kept twice.
  */
 export const monWidgets: WidgetConfig[] = [
-  { id: 'today-kpi', component: OperationalKpiStrip, minRole: 'employee', defaultSpan: 4, sizes: { xl: 4 }, title: 'Operational KPIs' },
+  { id: 'today-kpi', component: OperationalKpiStrip, minRole: 'employee', defaultSpan: 12, sizes: { md: 2, lg: 6, xl: 12 }, title: 'Operational KPIs' },
   // View-only for every role (minRole 'customer' = the lowest rung, so no
   // staff role is filtered out) — staff seeing the renewal state is the point.
-  { id: 'subscription', component: SubscriptionStatus, minRole: 'customer', defaultSpan: 1, sizes: { xl: 1 }, title: 'Subscription' },
-  { id: 'order-status', component: OrderStatusChart, minRole: 'employee', defaultSpan: 1, sizes: { xl: 1 }, title: 'Order Status' },
-  { id: 'new-customers', component: NewCustomers, minRole: 'employee', defaultSpan: 1, sizes: { xl: 1 }, title: 'New Customers' },
-  { id: 'low-stock', component: LowStockAlert, minRole: 'employee', defaultSpan: 1, sizes: { xl: 1 }, title: 'Low Stock' },
-  { id: 'recent-orders', component: RecentOrders, minRole: 'employee', defaultSpan: 2, sizes: { xl: 2 }, title: 'Recent Orders' },
-  { id: 'activity', component: ActivityLog, minRole: 'employee', defaultSpan: 2, sizes: { xl: 2 }, title: 'Activity Log' },
+  { id: 'subscription', component: SubscriptionStatus, minRole: 'customer', defaultSpan: 3, sizes: { md: 1, lg: 3, xl: 3 }, title: 'Subscription' },
+  { id: 'order-status', component: OrderStatusChart, minRole: 'employee', defaultSpan: 3, sizes: { md: 1, lg: 3, xl: 3 }, title: 'Order Status' },
+  { id: 'new-customers', component: NewCustomers, minRole: 'employee', defaultSpan: 3, sizes: { md: 1, lg: 3, xl: 3 }, title: 'New Customers' },
+  { id: 'low-stock', component: LowStockAlert, minRole: 'employee', defaultSpan: 3, sizes: { md: 1, lg: 3, xl: 3 }, title: 'Low Stock' },
+  { id: 'recent-orders', component: RecentOrders, minRole: 'employee', defaultSpan: 6, sizes: { md: 2, lg: 3, xl: 6 }, title: 'Recent Orders' },
+  { id: 'activity', component: ActivityLog, minRole: 'employee', defaultSpan: 6, sizes: { md: 2, lg: 3, xl: 6 }, title: 'Activity Log' },
 ]
