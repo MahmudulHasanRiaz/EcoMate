@@ -22,6 +22,45 @@ function money(value: number): string {
   return `৳${Number(value || 0).toLocaleString()}`
 }
 
+/**
+ * Provider webhooks store a placeholder body ('[image]', '[video]', …)
+ * when the customer sent media with no caption. That placeholder is
+ * bookkeeping, never customer words — rendering it under the photo
+ * was the ugly extra text Boss flagged (2026-12-16). A real caption
+ * (any other body) still renders.
+ */
+const PLACEHOLDER_BODY =
+  /^\[(image|video|voice|audio|file|document|sticker|location|contact|contacts|message)\]$/i
+
+export function isPlaceholderBody(message: InboxMessage): boolean {
+  return Boolean(message.attachment) && PLACEHOLDER_BODY.test((message.body ?? '').trim())
+}
+
+/** Real words of a message, for Copy: never the '[image]' placeholder. */
+export function copyableMessageText(message: InboxMessage): string {
+  return isPlaceholderBody(message) ? '' : (message.body ?? '').trim()
+}
+
+/**
+ * Photo/sticker with nothing else to say: the image IS the bubble
+ * (Messenger-like, Boss 2026-12-16) — no bubble padding/background
+ * frame around it, no caption text hanging below.
+ */
+export function isImageOnlyMessage(message: InboxMessage): boolean {
+  const a = message.attachment
+  return Boolean(
+    a &&
+      (a.kind === 'image' || a.kind === 'sticker') &&
+      a.url &&
+      a.status !== 'expired' &&
+      a.status !== 'blocked' &&
+      !message.quoted &&
+      !message.catalog?.products.length &&
+      !message.catalogOrder &&
+      !copyableMessageText(message),
+  )
+}
+
 /** Clean placeholder for expired/deleted/blocked media — never a broken link. */
 function formatBytes(bytes?: number | null): string | null {
   if (!bytes || bytes <= 0) return null
@@ -48,13 +87,7 @@ function MediaUnavailable({ kind, blocked }: { kind: string; blocked: boolean })
   )
 }
 
-function AttachmentView({
-  message,
-  onRemoveMedia,
-}: {
-  message: InboxMessage
-  onRemoveMedia?: (message: InboxMessage) => void
-}) {
+function AttachmentView({ message }: { message: InboxMessage }) {
   const [failed, setFailed] = useState(false)
   const attachment = message.attachment
   if (!attachment) return null
@@ -151,10 +184,11 @@ function AttachmentView({
       <img
         src={src}
         alt={attachment.name ?? (kind === 'sticker' ? 'Sticker' : 'Photo')}
+        draggable={false}
         className={
           kind === 'sticker'
             ? 'block h-auto max-h-32 w-auto max-w-32 object-contain'
-            : 'block h-auto max-h-56 w-full max-w-64 rounded-md bg-muted object-cover'
+            : 'block h-auto max-h-56 w-full max-w-64 rounded-[4px] bg-muted object-cover'
         }
         loading='lazy'
         onError={() => setFailed(true)}
@@ -196,23 +230,10 @@ function AttachmentView({
       </a>
     )
   }
-  return (
-    <span className='block'>
-      {content}
-      {onRemoveMedia && !unavailable && src && (
-        <button
-          type='button'
-          onClick={(e) => {
-            e.stopPropagation()
-            onRemoveMedia(message)
-          }}
-          className='mt-0.5 text-[11px] font-medium text-muted-foreground hover:text-destructive hover:underline'
-        >
-          Remove media
-        </button>
-      )}
-    </span>
-  )
+  // No 'Remove media' text under the media (Boss 2026-12-16: the
+  // image itself is the bubble). Moderation lives in the message
+  // detail popover (tap the bubble) instead.
+  return <span className='block'>{content}</span>
 }
 
 const WRITE_KINDS = new Set(['email', 'phone', 'address', 'birthday', 'company'])
@@ -331,7 +352,7 @@ function CollectChip({
   }
 
   return (
-    <span className='my-1 block rounded-md border border-border bg-background px-2 py-1.5 text-xs text-foreground shadow-sm'>
+    <span className='my-1 block rounded-md border border-border bg-background px-2 py-1.5 text-xs text-foreground shadow-sm select-text [-webkit-touch-callout:default]'>
       <span className='block font-medium'>{item.suggestion}</span>
       <span className='mt-1 flex items-center gap-1'>
         <Input
@@ -429,7 +450,7 @@ function MessageText({
   onCollected?: () => void
   onAddProduct?: (product: { productId: string; name: string; price: number }) => void
 }) {
-  if (!message.body) return null
+  if (!message.body || isPlaceholderBody(message)) return null
   // Collect chips only on the customer's own words — staff text is not collected.
   if (message.kind !== 'inbound' || !conversationId) {
     return <span className='block'>{message.body}</span>
@@ -469,7 +490,11 @@ function QuoteView({
       <span className='block font-semibold'>
         {message.quoted.senderLabel || 'Reply'}
       </span>
-      <span className='line-clamp-2 block'>{message.quoted.body || 'Media message'}</span>
+      <span className='line-clamp-2 block'>
+        {PLACEHOLDER_BODY.test((message.quoted.body ?? '').trim())
+          ? 'Media message'
+          : message.quoted.body || 'Media message'}
+      </span>
     </>
   )
   // Tap the quote to jump to the original message in the thread.
@@ -617,7 +642,6 @@ export function MessageBody({
   onCollected,
   onAddProduct,
   onJumpToMessage,
-  onRemoveMedia,
 }: {
   message: InboxMessage
   onReply?: (message: InboxMessage) => void
@@ -636,14 +660,16 @@ export function MessageBody({
   onCollected?: () => void
   onAddProduct?: (product: { productId: string; name: string; price: number }) => void
   onJumpToMessage?: (messageId: string) => void
-  /** Staff moderation: block the media on this message. */
-  onRemoveMedia?: (message: InboxMessage) => void
 }) {
   const isCatalog = Boolean(message.catalog?.products.length)
   const touchStart = useRef<{ x: number; y: number } | null>(null)
   const longPress = useRef<ReturnType<typeof setTimeout> | null>(null)
+  // A long-press that opened our menu must not also fire the bubble
+  // click (detail popover) when the finger lifts.
+  const suppressClick = useRef(false)
   const [swipeX, setSwipeX] = useState(0)
   const canReply = Boolean(onReply && message.kind !== 'note' && !message.deletedAt)
+  const canLongPress = Boolean(onLongPress && !message.deletedAt)
   const clearLongPress = () => { if (longPress.current) clearTimeout(longPress.current); longPress.current = null }
   if (message.deletedAt) {
     return (
@@ -654,22 +680,43 @@ export function MessageBody({
   }
   return (
     <span
-      className='group relative block touch-pan-y'
+      // Boss 2026-12-16: the browser's text-selection / copy callout
+      // must never win the long-press — our menu (react + Copy +
+      // Reply) is the long-press result, like Messenger. Selection
+      // is off on the bubble; Copy in the menu/hover actions is how
+      // text is copied. Inputs inside (collect chip) opt back in.
+      className='group relative block touch-pan-y select-none [-webkit-touch-callout:none]'
       style={swipeX ? { transform: `translateX(${swipeX}px)` } : undefined}
+      onContextMenu={(e) => {
+        if (!canLongPress) return
+        e.preventDefault()
+        onLongPress?.(message)
+      }}
+      onClickCapture={(e) => {
+        if (!suppressClick.current) return
+        suppressClick.current = false
+        e.preventDefault()
+        e.stopPropagation()
+      }}
       onTouchStart={(e) => {
-        if (!canReply) return
+        if (!canReply && !canLongPress) return
         const t = e.touches[0]
         touchStart.current = { x: t.clientX, y: t.clientY }
         clearLongPress()
-        longPress.current = setTimeout(() => (onLongPress ?? onReply)?.(message), 450)
+        if (canLongPress) {
+          longPress.current = setTimeout(() => {
+            suppressClick.current = true
+            onLongPress?.(message)
+          }, 450)
+        }
       }}
       onTouchMove={(e) => {
-        if (!canReply || !touchStart.current) return
+        if (!touchStart.current) return
         const t = e.touches[0]
         const dx = t.clientX - touchStart.current.x
         const dy = Math.abs(t.clientY - touchStart.current.y)
         if (Math.abs(dx) > 8 || dy > 8) clearLongPress()
-        if (dx > 0 && dy < 40) setSwipeX(Math.min(dx, 72))
+        if (canReply && dx > 0 && dy < 40) setSwipeX(Math.min(dx, 72))
       }}
       onTouchEnd={() => {
         clearLongPress()
@@ -680,7 +727,7 @@ export function MessageBody({
       onTouchCancel={() => { clearLongPress(); setSwipeX(0); touchStart.current = null }}
     >
       <QuoteView message={message} onJumpToMessage={onJumpToMessage} />
-      {message.attachment && <AttachmentView message={message} onRemoveMedia={onRemoveMedia} />}
+      {message.attachment && <AttachmentView message={message} />}
       {isCatalog && (
         <span className='-mx-0.5 flex gap-2 overflow-x-auto py-0.5'>
           {message.catalog!.products.map((item) => (
