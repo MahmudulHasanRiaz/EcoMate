@@ -35,10 +35,16 @@ import { MediaService } from '../media/media.service';
 import { OrdersService } from '../orders/orders.service';
 import { RateLimitCounterService } from '../common/rate-limit/rate-limit-counter.service';
 import {
+  CHAT_VOICE_MAX_BYTES,
   checkChatMediaUploadRate,
   sanitizeChatImage,
   validateChatMediaFile,
 } from './chat-media';
+import {
+  VoiceTranscodeError,
+  needsVoiceTranscode,
+  transcodeVoiceToM4a,
+} from './voice-transcode';
 import {
   asRecord,
   contentMetadata,
@@ -111,6 +117,95 @@ export const INBOX_CHANNEL_FEATURES: Record<InboxChannel, string> = {
 export function callbackUri(channel: string): string {
   const base = (process.env.PUBLIC_API_BASE_URL || '').replace(/\/+$/, '');
   return `${base}/api/inbox/oauth/${channel.toLowerCase()}/callback`;
+}
+
+/**
+ * Voice-format guard (Boss 2026-12-16). Each provider accepts only
+ * some audio containers; sending e.g. a Chrome-recorded WebM to
+ * Messenger/Instagram/WhatsApp fails at the provider (or worse,
+ * silently), so fail clear BEFORE any provider call with the honest
+ * reason. Format is read from attachment mime, then file name, then
+ * URL extension. Unknown format = allowed (provider decides) — only
+ * a KNOWN unsupported format is blocked. TikTok media send here is
+ * link-as-text only, so a voice note can never go as a fake "File:"
+ * link — it fails honestly. Website chat plays any chat voice type.
+ * Uploads are transcoded to M4A first (voice-transcode.ts), so this
+ * guard now only catches legacy/pre-transcode attachments.
+ * Platform matrix (secondary sources, labelled in PUSH.md):
+ * Messenger mp3/aac/m4a/wav/ogg/mp4; Instagram aac/m4a/wav/mp4;
+ * WhatsApp aac/mp4/mpeg(mp3)/amr/ogg-opus.
+ */
+const VOICE_FORMATS_BY_CHANNEL: Record<string, readonly string[]> = {
+  MESSENGER: ['mp3', 'aac', 'm4a', 'wav', 'ogg', 'mp4'],
+  INSTAGRAM: ['aac', 'm4a', 'wav', 'mp4'],
+  // m4a = the MP4 container (audio/mp4) WhatsApp accepts; the
+  // recorder names MP4 voice notes .m4a, so both spellings pass.
+  WHATSAPP: ['aac', 'mp4', 'm4a', 'mp3', 'amr', 'ogg'],
+};
+
+export function voiceAttachmentFormat(
+  attachment: Record<string, unknown>,
+): { format: string | null; opus: boolean | null } {
+  const mime = String(attachment.mimeType ?? attachment.mime_type ?? attachment.mime ?? '')
+    .trim()
+    .toLowerCase();
+  const base = mime.split(';')[0].trim();
+  const byMime: Record<string, string> = {
+    'audio/mpeg': 'mp3',
+    'audio/mp3': 'mp3',
+    'audio/aac': 'aac',
+    'audio/x-aac': 'aac',
+    'audio/mp4': 'mp4',
+    'audio/x-m4a': 'm4a',
+    'audio/m4a': 'm4a',
+    'audio/ogg': 'ogg',
+    'audio/wav': 'wav',
+    'audio/x-wav': 'wav',
+    'audio/wave': 'wav',
+    'audio/amr': 'amr',
+    'audio/webm': 'webm',
+  };
+  const opus = /codecs\s*=\s*"?opus/.test(mime)
+    ? true
+    : /codecs\s*=/.test(mime)
+      ? false
+      : null;
+  if (byMime[base]) return { format: byMime[base], opus };
+  const nameOrUrl = String(
+    attachment.name ?? attachment.filename ?? attachment.url ?? attachment.link ?? '',
+  );
+  const ext = (nameOrUrl.split(/[?#]/)[0].match(/\.([a-z0-9]+)$/i)?.[1] ?? '').toLowerCase();
+  const known = ['mp3', 'aac', 'm4a', 'wav', 'ogg', 'mp4', 'amr', 'webm'];
+  return { format: known.includes(ext) ? ext : null, opus };
+}
+
+/** Honest fail-clear message for an undeliverable voice note, or null. */
+export function voiceSendError(
+  channel: string,
+  attachment: Record<string, unknown>,
+): string | null {
+  const kind = String(attachment.kind ?? attachment.type ?? '');
+  const mime = String(attachment.mimeType ?? attachment.mime_type ?? '');
+  if (kind !== 'voice' && kind !== 'audio' && !mime.toLowerCase().startsWith('audio/')) {
+    return null;
+  }
+  if (channel === 'WEBSITE') return null;
+  if (channel === 'TIKTOK') {
+    return 'Voice messages cannot be sent on TikTok yet — TikTok media send is not connected, so the voice note was not sent as a file link. Please type the message instead.';
+  }
+  const allowed = VOICE_FORMATS_BY_CHANNEL[channel];
+  if (!allowed) return null;
+  const { format, opus } = voiceAttachmentFormat(attachment);
+  if (!format) return null; // unknown container: let the provider decide
+  const label =
+    channel === 'WHATSAPP' ? 'WhatsApp' : channel === 'INSTAGRAM' ? 'Instagram' : 'Messenger';
+  if (channel === 'WHATSAPP' && format === 'ogg' && opus === false) {
+    return 'WhatsApp only accepts OGG voice notes encoded with Opus; this recording uses another codec, so it was not sent. Please re-record it in the inbox.';
+  }
+  if (allowed.includes(format)) return null;
+  return `${label} does not accept ${format.toUpperCase()} voice messages (accepted: ${allowed
+    .map((f) => f.toUpperCase())
+    .join(', ')}), so this voice note was not sent. Please re-record it in the inbox.`;
 }
 
 @Injectable()
@@ -1594,6 +1689,13 @@ window.fbAsyncInit=function(){
       attachment.kind || attachment.type || attachment.url || attachment.link ||
         attachment.latitude !== undefined || attachment.contacts,
     );
+    // Voice format guard: known-unsupported container (e.g. WebM to
+    // Meta/WhatsApp) or any TikTok voice note fails clear here —
+    // never a provider rejection, never a fake file-link text.
+    if (hasAttachment) {
+      const voiceError = voiceSendError(channel, attachment);
+      if (voiceError) throw new ProviderError(voiceError, 400, false);
+    }
     const catalog = asRecord(metadata.catalog);
     const products = Array.isArray(catalog.products)
       ? (catalog.products as Array<Record<string, unknown>>)
@@ -3525,6 +3627,43 @@ window.fbAsyncInit=function(){
     let size = file.size;
     let mimetype = file.mimetype;
     let filename = file.filename;
+    let durationSeconds =
+      file.durationSeconds != null && Number.isFinite(file.durationSeconds)
+        ? Math.floor(file.durationSeconds)
+        : null;
+    if (kind === 'voice' && needsVoiceTranscode(file.mimetype)) {
+      // Chrome records WebM only and Messenger/Instagram/WhatsApp all
+      // reject it (OGG/WAV/MP3 each fail one channel too). Transcode
+      // to M4A/AAC — accepted by every channel incl. website chat —
+      // before storage, so the stored attachment is sendable as-is.
+      // Failure fails the upload clear: storing the original would
+      // only fail later at the provider (never fake success).
+      try {
+        const transcoded = await transcodeVoiceToM4a(file.buffer, {
+          maxBytes: CHAT_VOICE_MAX_BYTES,
+        });
+        buffer = transcoded.buffer;
+        size = buffer.length;
+        mimetype = transcoded.mimetype;
+        filename = filename.replace(/\.[^.]+$/, '') + `.${transcoded.extension}`;
+        if (transcoded.durationSeconds != null) {
+          durationSeconds = transcoded.durationSeconds;
+        }
+      } catch (error) {
+        const detail =
+          error instanceof VoiceTranscodeError
+            ? `${error.failure}: ${error.message}`
+            : error instanceof Error
+              ? error.message
+              : String(error);
+        this.logger.warn(
+          `Voice transcode failed for conversation ${conversationId} (${file.mimetype}): ${detail}`,
+        );
+        throw new BadRequestException(
+          'This voice message could not be converted to a format Messenger, Instagram and WhatsApp accept, so it was not sent. Please try again, or type the message instead.',
+        );
+      }
+    }
     if (kind === 'image') {
       const sanitized = await sanitizeChatImage(file.buffer, file.mimetype);
       if (sanitized.sanitized) {
@@ -3553,10 +3692,7 @@ window.fbAsyncInit=function(){
       url: stored.url,
       mimeType: stored.mimeType,
       sizeBytes: stored.size,
-      durationSeconds:
-        file.durationSeconds != null && Number.isFinite(file.durationSeconds)
-          ? Math.floor(file.durationSeconds)
-          : null,
+      durationSeconds,
       name: stored.filename,
       mediaId: stored.id,
       status: 'ok',

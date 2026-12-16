@@ -91,3 +91,52 @@ export function serverChatErrorMessage(error: unknown, fallback: string): string
   if (Array.isArray(raw) && typeof raw[0] === 'string' && raw[0].trim()) return raw[0]
   return fallback
 }
+
+/**
+ * Recorder container preference (Boss 2026-12-16): MP4/AAC first
+ * (Safari; accepted by Messenger, Instagram and WhatsApp), then
+ * OGG/Opus (Firefox), then WebM/Opus (Chrome — its only format).
+ * Non-MP4 uploads are transcoded to M4A/AAC server-side at upload
+ * (backend voice-transcode.ts), so every browser's voice reply is
+ * sendable on Messenger, Instagram, WhatsApp and website chat.
+ */
+export const VOICE_RECORDER_MIME_TYPES = [
+  'audio/mp4',
+  'audio/ogg;codecs=opus',
+  'audio/webm;codecs=opus',
+] as const
+
+export function pickVoiceRecorderMimeType(
+  isTypeSupported: (mimeType: string) => boolean,
+): string | undefined {
+  return VOICE_RECORDER_MIME_TYPES.find((mime) => {
+    try {
+      return isTypeSupported(mime)
+    } catch {
+      return false
+    }
+  })
+}
+
+/** Honest file extension for a recorded blob's real container. */
+export function voiceFileExtension(mimeType: string): string {
+  const base = mimeType.split(';')[0].trim().toLowerCase()
+  switch (base) {
+    case 'audio/mp4':
+    case 'audio/x-m4a':
+    case 'audio/m4a':
+      return 'm4a'
+    case 'audio/ogg':
+      return 'ogg'
+    case 'audio/mpeg':
+      return 'mp3'
+    case 'audio/wav':
+    case 'audio/x-wav':
+      return 'wav'
+    case 'audio/aac':
+      return 'aac'
+    case 'audio/webm':
+    default:
+      return 'webm'
+  }
+}

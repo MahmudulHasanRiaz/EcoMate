@@ -5,6 +5,8 @@ import {
   CornerUpLeft,
   FileText,
   MapPin,
+  Pause,
+  Play,
   Plus,
   ShoppingBag,
   UserRound,
@@ -12,6 +14,7 @@ import {
 } from 'lucide-react'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
+import { useAdminLanguage } from '@/lib/language'
 import { normalizePhone } from '@/lib/phone-utils'
 import { cn, mediaUrl } from '@/lib/utils'
 import { toast } from 'sonner'
@@ -71,7 +74,7 @@ function formatBytes(bytes?: number | null): string | null {
 
 function MediaUnavailable({ kind, blocked }: { kind: string; blocked: boolean }) {
   const label =
-    kind === 'voice'
+    kind === 'voice' || kind === 'audio'
       ? 'voice message'
       : kind === 'video'
         ? 'video'
@@ -83,6 +86,145 @@ function MediaUnavailable({ kind, blocked }: { kind: string; blocked: boolean })
   return (
     <span className='mb-1 block rounded-md bg-muted px-2 py-1.5 text-xs text-muted-foreground'>
       {blocked ? `This ${label} was removed by the store.` : `This ${label} is no longer available.`}
+    </span>
+  )
+}
+
+function formatVoiceTime(seconds: number): string {
+  if (!Number.isFinite(seconds) || seconds < 0) return '--:--'
+  const total = Math.floor(seconds)
+  return `${Math.floor(total / 60)}:${String(total % 60).padStart(2, '0')}`
+}
+
+const VOICE_SPEEDS = [1, 1.5, 2] as const
+
+/**
+ * Custom voice player (Boss 2026-12-16): the native <audio controls>
+ * looked foreign in the bubble and its download affordance hijacked
+ * taps. Play/pause, drag-to-seek, current/duration and a 1×/1.5×/2×
+ * speed cycle — every control stops propagation so the bubble's
+ * details/long-press handlers never fire from the player. Exported
+ * for the recorder preview in thread-view (same player, object URL).
+ */
+export function VoicePlayer({ src }: { src: string }) {
+  const bn = useAdminLanguage().language === 'bn'
+  const audioRef = useRef<HTMLAudioElement>(null)
+  const [playing, setPlaying] = useState(false)
+  const [current, setCurrent] = useState(0)
+  const [duration, setDuration] = useState<number | null>(null)
+  const [speedIndex, setSpeedIndex] = useState(0)
+  const [error, setError] = useState(false)
+  const speed = VOICE_SPEEDS[speedIndex]
+  const seekMax = duration != null && duration > 0 ? duration : Math.max(current, 1)
+
+  const toggle = () => {
+    const audio = audioRef.current
+    if (!audio || error) return
+    if (playing) {
+      audio.pause()
+      return
+    }
+    // Replay from the start after a finished play.
+    if (duration != null && current >= duration - 0.05) audio.currentTime = 0
+    audio.playbackRate = speed
+    void audio.play().catch(() => {
+      setPlaying(false)
+      setError(true)
+    })
+  }
+
+  const cycleSpeed = () => {
+    const next = (speedIndex + 1) % VOICE_SPEEDS.length
+    setSpeedIndex(next)
+    if (audioRef.current) audioRef.current.playbackRate = VOICE_SPEEDS[next]
+  }
+
+  return (
+    <span
+      className='flex w-60 max-w-full items-center gap-1.5 rounded-[4px] bg-background/70 px-1.5 py-1 text-xs text-foreground'
+      onClick={(e) => e.stopPropagation()}
+      onTouchStart={(e) => e.stopPropagation()}
+      onContextMenu={(e) => e.stopPropagation()}
+    >
+      <audio
+        ref={audioRef}
+        src={src}
+        preload='metadata'
+        onPlay={() => setPlaying(true)}
+        onPause={() => setPlaying(false)}
+        onEnded={() => setPlaying(false)}
+        onTimeUpdate={(e) => setCurrent(e.currentTarget.currentTime)}
+        onLoadedMetadata={(e) => {
+          const d = e.currentTarget.duration
+          setDuration(Number.isFinite(d) && d > 0 ? d : null)
+        }}
+        onDurationChange={(e) => {
+          const d = e.currentTarget.duration
+          if (Number.isFinite(d) && d > 0) setDuration(d)
+        }}
+        onError={() => {
+          setPlaying(false)
+          setError(true)
+        }}
+      />
+      <button
+        type='button'
+        onClick={toggle}
+        disabled={error}
+        aria-label={
+          error
+            ? bn
+              ? 'ভয়েস মেসেজ চালানো যাচ্ছে না'
+              : 'Voice message cannot be played'
+            : playing
+              ? bn
+                ? 'ভয়েস মেসেজ থামান'
+                : 'Pause voice message'
+              : bn
+                ? 'ভয়েস মেসেজ চালান'
+                : 'Play voice message'
+        }
+        className='flex size-7 shrink-0 items-center justify-center rounded-[4px] bg-primary text-primary-foreground disabled:opacity-50'
+      >
+        {playing ? (
+          <Pause className='size-3.5' aria-hidden />
+        ) : (
+          <Play className='size-3.5' aria-hidden />
+        )}
+      </button>
+      {error ? (
+        <span role='alert' className='min-w-0 flex-1 text-destructive'>
+          {bn ? 'ভয়েস মেসেজটা চালানো যায়নি' : 'This voice message could not be played.'}
+        </span>
+      ) : (
+        <>
+          <input
+            type='range'
+            min={0}
+            max={seekMax}
+            step={0.1}
+            value={Math.min(current, seekMax)}
+            aria-label={bn ? 'ভয়েস মেসেজ সিক করুন' : 'Seek voice message'}
+            onChange={(e) => {
+              const next = Number(e.target.value)
+              setCurrent(next)
+              if (audioRef.current) audioRef.current.currentTime = next
+            }}
+            className='h-1 min-w-0 flex-1 accent-primary'
+          />
+          <span className='shrink-0 tabular-nums text-muted-foreground'>
+            {formatVoiceTime(current)} / {duration != null ? formatVoiceTime(duration) : '--:--'}
+          </span>
+          <button
+            type='button'
+            onClick={cycleSpeed}
+            aria-label={bn ? `প্লেব্যাক স্পিড ${speed}×` : `Playback speed ${speed}×`}
+            className='shrink-0 rounded-[4px] px-1 py-0.5 font-medium tabular-nums hover:bg-muted'
+          >
+            {speed}×
+          </button>
+        </>
+      )}
     </span>
   )
 }
@@ -200,12 +342,15 @@ function AttachmentView({ message }: { message: InboxMessage }) {
         Your browser cannot play this video.
       </video>
     )
-  } else if (kind === 'voice' || attachment.mimeType?.startsWith('audio/')) {
-    content = (
-      <audio src={src} controls preload='metadata' className='h-9 w-56 max-w-full' onError={() => setFailed(true)}>
-        Your browser cannot play this voice message.
-      </audio>
-    )
+  } else if (
+    kind === 'voice' ||
+    // Legacy rows stored the provider word 'audio' with no mime
+    // (Meta webhook, fixed 2026-12-16) — still a voice note, never
+    // a file-download card.
+    kind === 'audio' ||
+    attachment.mimeType?.startsWith('audio/')
+  ) {
+    content = <VoicePlayer src={src} />
   } else {
     // file / document (PDF) and any unknown kind with a URL: a clean
     // file card that opens the document — never an <audio> fallback.

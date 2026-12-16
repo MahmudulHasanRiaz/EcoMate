@@ -53,15 +53,43 @@ const num = (v: unknown): number => {
   return typeof n === 'number' && Number.isFinite(n) ? n : 0;
 };
 
+/** Best-effort audio MIME from a provider URL extension. Meta audio
+ * webhooks carry no mime_type, so without this the admin could not
+ * tell a voice note from a file and rendered a download card
+ * (Boss 2026-12-16). Query strings are ignored; unknown = null. */
+export function audioMimeFromUrl(url: string): string | null {
+  const ext = (url.split(/[?#]/)[0].match(/\.([a-z0-9]+)$/i)?.[1] ?? '').toLowerCase();
+  const byExt: Record<string, string> = {
+    mp4: 'audio/mp4',
+    m4a: 'audio/x-m4a',
+    ogg: 'audio/ogg',
+    mp3: 'audio/mpeg',
+    wav: 'audio/wav',
+    aac: 'audio/aac',
+    amr: 'audio/amr',
+    webm: 'audio/webm',
+  };
+  return byExt[ext] ?? null;
+}
+
 /** Normalize one Meta attachment (image/video/audio/file/sticker/
- * location/story_mention/share) into message metadata. */
-function metaAttachment(a: Rec): Record<string, unknown> & { kind: string } {
+ * location/story_mention/share) into message metadata. Provider
+ * 'audio' is our internal 'voice' kind everywhere (admin player,
+ * parseAttachment, send guard) — never store the provider word. */
+export function metaAttachment(a: Rec): Record<string, unknown> & { kind: string } {
   const type = str(a['type']) || 'file';
   const payload = rec(a['payload']);
   const coords = rec(payload['coordinates']);
+  const url = str(payload['url']);
   return {
-    kind: type,
-    url: str(payload['url']),
+    kind: type === 'audio' ? 'voice' : type,
+    url,
+    ...(type === 'audio'
+      ? {
+          mimeType:
+            str(payload['mime_type']) || str(a['mime_type']) || audioMimeFromUrl(url),
+        }
+      : {}),
     ...(payload['sticker_id'] ? { stickerId: String(payload['sticker_id']) } : {}),
     ...(type === 'location'
       ? {
@@ -417,9 +445,10 @@ export class InboxWebhooksController {
       ['image', 'video', 'audio', 'voice', 'document', 'sticker'].includes(type)
     ) {
       const media = rec(msg[type]);
-      body = str(media['caption']) || `[${type}]`;
+      body = str(media['caption']) || `[${type === 'audio' ? 'voice' : type}]`;
       metadata.attachment = {
-        kind: type === 'voice' ? 'voice' : type,
+        // WhatsApp 'audio' (and legacy 'voice') = our 'voice' kind.
+        kind: type === 'voice' || type === 'audio' ? 'voice' : type,
         // Provider media id, not a URL: bytes need an authenticated
         // Graph fetch (media ingest slice); never fabricate a link.
         url: '',
@@ -591,16 +620,20 @@ export class InboxWebhooksController {
         for (const kind of ['image', 'video', 'sticker', 'audio', 'file']) {
           const media = rec(data[kind]);
           if (messageType === kind.toUpperCase() || media['url'] || media['media_id'] || media['sticker_id']) {
+            const mediaUrl = str(media['url'] ?? media['media_url']);
             metadata.attachment = {
-              kind,
-              url: str(media['url'] ?? media['media_url']),
+              // TikTok 'audio' = our 'voice' kind (player, not file card).
+              kind: kind === 'audio' ? 'voice' : kind,
+              url: mediaUrl,
               providerMediaId: str(media['media_id'] ?? media['sticker_id']) || null,
-              mimeType: str(media['mime_type']) || null,
+              mimeType:
+                str(media['mime_type']) ||
+                (kind === 'audio' ? audioMimeFromUrl(mediaUrl) : null),
               width: num(media['width']) || null,
               height: num(media['height']) || null,
               durationSeconds: num(media['duration']) || null,
             };
-            if (!body) body = `[${kind}]`;
+            if (!body) body = `[${kind === 'audio' ? 'voice' : kind}]`;
             break;
           }
         }
