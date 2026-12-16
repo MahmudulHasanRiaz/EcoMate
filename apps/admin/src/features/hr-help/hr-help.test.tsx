@@ -17,6 +17,9 @@ vi.mock('@tanstack/react-router', () => ({
 let mockLanguage: 'en' | 'bn' = 'en'
 vi.mock('@/lib/language', () => ({
   useAdminLanguage: () => ({ language: mockLanguage, setLanguage: () => {} }),
+  // PageInfo (via Header) localizes through translateText; identity is
+  // enough here — this suite asserts the guide's own EN/BN strings.
+  translateText: (text: string) => text,
 }))
 
 function wrap(ui: ReactElement) {
