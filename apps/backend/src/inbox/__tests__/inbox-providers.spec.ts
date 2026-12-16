@@ -605,6 +605,35 @@ describe('webhook ingest extensions', () => {
     );
   });
 
+  it('echo with different external id claims staff image row, no duplicate', async () => {
+    const { svc, prisma } = makeService({});
+    prisma.inboxMessage.findMany.mockResolvedValue([{
+      id: 'staff-1', conversationId: 'conv-1', direction: 'OUTBOUND',
+      status: 'SENT', body: '[image]', externalMessageId: 'mid.send',
+      senderUserId: 'user-1', createdAt: new Date(),
+      metadata: { clientMessageId: 'c1', attachment: { kind: 'image', url: '/api/files?key=x' } },
+    }]);
+    const ok = await inTenant(() =>
+      svc.ingestInbound({
+        channel: 'INSTAGRAM', connectionId: 'conn-1', externalThreadId: 'igsid-1',
+        externalMessageId: 'mid.echo', body: '', direction: 'OUTBOUND',
+        providerEventId: 'INSTAGRAM:mid.echo',
+        metadata: { echo: true, attachment: { kind: 'image', url: 'https://cdn.example/x.jpg' } },
+      }),
+    );
+    expect(ok).toBe(true);
+    expect(prisma.inboxMessage.create).not.toHaveBeenCalled();
+    expect(prisma.inboxMessage.update).toHaveBeenCalledWith(
+      expect.objectContaining({
+        where: { id: 'staff-1' },
+        data: expect.objectContaining({
+          externalMessageId: 'mid.send',
+          metadata: expect.objectContaining({ echoExternalMessageId: 'mid.echo' }),
+        }),
+      }),
+    );
+  });
+
   it('controller parses Meta reaction/read/postback/echo/attachment/edit/handover', async () => {
     const channels: any = {
       ingestInbound: jest.fn().mockResolvedValue(true),

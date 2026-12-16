@@ -1200,6 +1200,14 @@ export function mergeInboxMessage(
       winner = incomingSuccess > existingSuccess ? incoming : existing
     } else if (isFailedCopy(incoming) !== isFailedCopy(existing)) {
       winner = isFailedCopy(incoming) ? existing : incoming
+    } else if (
+      Boolean(incoming.clientMessageId ?? incoming.senderUserId) !==
+      Boolean(existing.clientMessageId ?? existing.senderUserId)
+    ) {
+      // Echo duplicate (Boss 2026-12-16 IG image): keep the staff
+      // row's identity/attachment over the provider echo copy.
+      winner =
+        incoming.clientMessageId ?? incoming.senderUserId ? incoming : existing
     } else {
       winner = incoming
     }
@@ -1258,36 +1266,71 @@ export function mergeInboxMessage(
  * id in place (status updates QUEUED -> SENT/FAILED land promptly,
  * no reload), drop the optimistic row it acknowledges, else append.
  */
+/**
+ * Provider echo of our own send can persist as a second row when its
+ * external id differs from the send response id (Boss 2026-12-16:
+ * Instagram image showed ZAMMAM + Staff/Photo bubbles, both Sent,
+ * after reopen). Same reply, same media kind/body, seconds apart,
+ * one staff/client copy and one echo copy (no client id) = one
+ * message. Two staff sends (both client ids) never collapse.
+ */
+export function isEchoDuplicate(a: InboxMessage, b: InboxMessage): boolean {
+  if (a.id === b.id) return true
+  if (a.kind !== 'reply' || b.kind !== 'reply') return false
+  if (a.clientMessageId && b.clientMessageId) {
+    return a.clientMessageId === b.clientMessageId
+  }
+  if (
+    a.externalMessageId &&
+    b.externalMessageId &&
+    a.externalMessageId === b.externalMessageId
+  ) {
+    return true
+  }
+  const staffCopy = a.clientMessageId ?? a.senderUserId ? a : b
+  const echoCopy = staffCopy === a ? b : a
+  if (!(staffCopy.clientMessageId ?? staffCopy.senderUserId)) return false
+  if (echoCopy.clientMessageId) return false
+  const at = copyTimestamp(a)
+  const bt = copyTimestamp(b)
+  if (at === null || bt === null || Math.abs(at - bt) > 180_000) return false
+  const norm = (m: InboxMessage) =>
+    ['[image]', '[video]', '[file]', 'Photo', ''].includes(m.body.trim())
+      ? ''
+      : m.body.trim()
+  if (norm(a) !== norm(b)) return false
+  const kindOf = (m: InboxMessage) =>
+    m.attachment?.kind === 'photo' ? 'image' : (m.attachment?.kind ?? '')
+  return kindOf(a) === kindOf(b)
+}
+
 export function applyInboxMessage(
   messages: InboxMessage[],
   incoming: InboxMessage,
 ): InboxMessage[] {
-  const withoutOptimistic = messages.filter(
-    (m) =>
-      m.id === incoming.id ||
-      !incoming.clientMessageId ||
-      m.clientMessageId !== incoming.clientMessageId,
-  )
-  const index = withoutOptimistic.findIndex((m) => m.id === incoming.id)
-  if (index === -1) return [...withoutOptimistic, incoming]
-  const next = [...withoutOptimistic]
-  next[index] = mergeInboxMessage(withoutOptimistic[index], incoming)
-  return next
+  const index = messages.findIndex((m) => isEchoDuplicate(m, incoming))
+  if (index === -1) return [...messages, incoming]
+  const matched = messages[index]
+  const merged =
+    matched.pending || matched.id.startsWith('optimistic:')
+      ? incoming
+      : mergeInboxMessage(matched, incoming)
+  return messages
+    .filter((m, i) => i === index || !isEchoDuplicate(m, incoming))
+    .map((m, i) => (i === index ? merged : m))
 }
 
-/** Dedupe copies of the same rows from several sources by status. */
+/** Dedupe copies/echo rows of the same message, furthest status wins. */
 export function dedupeInboxMessages(
   messages: InboxMessage[],
 ): InboxMessage[] {
-  const byId = new Map<string, InboxMessage>()
+  const out: InboxMessage[] = []
   for (const message of messages) {
-    const existing = byId.get(message.id)
-    byId.set(
-      message.id,
-      existing ? mergeInboxMessage(existing, message) : message,
-    )
+    const index = out.findIndex((m) => isEchoDuplicate(m, message))
+    if (index === -1) out.push(message)
+    else out[index] = mergeInboxMessage(out[index], message)
   }
-  return [...byId.values()]
+  return out
 }
 
 export function emitInboxRead(conversationId: string) {

@@ -58,7 +58,7 @@ export function RecentOrders({ dateRange, preset, view = 'activity' }: WidgetPro
       iconTone="info"
     >
       {orders.length === 0 ? (
-        <p className="flex flex-1 items-center justify-center py-6 text-center text-sm text-muted-foreground">No recent orders</p>
+        <p className="flex flex-1 items-center justify-center py-4 text-center text-sm text-muted-foreground">No recent orders</p>
       ) : (
         <>
           {/* Desktop/Tablet Table view */}
@@ -150,7 +150,7 @@ export function RecentOrders({ dateRange, preset, view = 'activity' }: WidgetPro
           </div>
 
           {/* View All Orders Link */}
-          <div className="flex justify-center pt-3.5 border-t border-border/50 mt-4">
+          <div className="mt-auto flex justify-center border-t border-border/50 pt-3">
             <Link to="/op/orders" className="text-xs font-bold text-primary hover:text-primary/80 flex items-center gap-0.5">
               View All Orders
               <ChevronRight className="h-3.5 w-3.5" />

@@ -29,7 +29,7 @@ export function WidgetShell({ title, description, isLoading, error, hasData, onR
     return (
       <Card className={cn('flex h-full flex-col', className)}>
         <CardHeader className="flex flex-row items-center justify-between space-y-0 pb-2">
-          <CardTitle className="text-sm font-medium leading-tight">{title}</CardTitle>
+          <CardTitle className="truncate text-sm font-medium leading-tight" title={title}>{title}</CardTitle>
         </CardHeader>
         <CardContent>
           <div className="flex flex-1 flex-col items-center justify-center py-8 text-center">
@@ -54,7 +54,7 @@ export function WidgetShell({ title, description, isLoading, error, hasData, onR
           {description && <Skeleton className="h-3 w-48 mt-1" />}
         </CardHeader>
         <CardContent>
-          <Skeleton className="min-h-[200px] w-full flex-1 rounded-[4px]" />
+          <Skeleton className="min-h-[140px] w-full flex-1 rounded-[4px]" />
         </CardContent>
       </Card>
     )
@@ -62,17 +62,17 @@ export function WidgetShell({ title, description, isLoading, error, hasData, onR
 
   return (
     <Card className={cn('chart-card flex h-full min-w-0 flex-col', className)}>
-      <CardHeader className="flex min-h-[52px] flex-row items-start justify-between gap-2 space-y-0 pb-3">
+      <CardHeader className="flex min-h-[44px] flex-row items-center justify-between gap-2 space-y-0 px-4 pb-2">
         <div className="flex min-w-0 flex-1 items-center gap-2.5">
           {icon ? <span className={cn('chart-card-header-icon shrink-0 border', TONE_SOFT_BADGE[iconTone])}>{icon}</span> : null}
           <div className="min-w-0">
             <CardTitle className="text-sm font-medium leading-tight">{title}</CardTitle>
-            {description && <CardDescription className="mt-0.5 line-clamp-2 text-xs leading-snug">{description}</CardDescription>}
+            {description && <CardDescription className="mt-0.5 line-clamp-1 text-xs leading-snug">{description}</CardDescription>}
           </div>
         </div>
         {action && <div className="flex shrink-0 items-center gap-2">{action}</div>}
       </CardHeader>
-      <CardContent className="flex flex-1 flex-col">
+      <CardContent className="flex flex-1 flex-col px-4 pb-4">
         {error && hasData ? (
           <div className="mb-3 flex items-center justify-between gap-2 rounded border border-amber-500/40 bg-amber-500/10 px-2.5 py-1.5 text-xs">
             <span>{classifyApiError(error).message} Showing last loaded data.</span>

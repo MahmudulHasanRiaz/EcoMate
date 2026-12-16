@@ -815,6 +815,33 @@ describe('reactions, edit/delete, typing', () => {
     expect(dedupeInboxMessages([queued, sent])[0].status).toBe('SENT')
   })
 
+  it('echo duplicate image collapses to one staff bubble (Boss IG 19:35)', () => {
+    const staff = {
+      id: 'm-staff', body: '[image]', kind: 'reply', status: 'SENT',
+      clientMessageId: 'c1', senderName: 'Staff',
+      externalMessageId: 'mid.send',
+      createdAt: '2026-12-16T13:32:00.000Z',
+      attachment: { kind: 'image', url: '/api/files?key=x' },
+    }
+    const echo = {
+      id: 'm-echo', body: '', kind: 'reply', status: 'SENT',
+      senderName: 'ZAMMAM', externalMessageId: 'mid.echo',
+      createdAt: '2026-12-16T13:32:04.000Z',
+      attachment: { kind: 'image', url: 'https://cdn.example/x.jpg' },
+    }
+    for (const rows of [[staff, echo], [echo, staff]]) {
+      const merged = dedupeInboxMessages(rows)
+      expect(merged).toHaveLength(1)
+      expect(merged[0].id).toBe('m-staff')
+      expect(merged[0].attachment?.url).toBe('/api/files?key=x')
+      expect(messageStatusLabel(merged[0])).toBe('Sent')
+    }
+    expect(applyInboxMessage([staff], echo)).toHaveLength(1)
+    // Two real staff sends of the same image never collapse.
+    const second = { ...staff, id: 'm2', clientMessageId: 'c2' }
+    expect(dedupeInboxMessages([staff, second])).toHaveLength(2)
+  })
+
   it('transient Failed never sticks over success evidence (Boss 18:20)', () => {
     // Reconnect text delivered, admin showed Failed, reload Sent:
     // the ack-error Failed copy must yield to the real SENT row in

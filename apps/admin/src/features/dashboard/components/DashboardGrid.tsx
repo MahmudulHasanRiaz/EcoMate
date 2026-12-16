@@ -21,7 +21,7 @@ const XL: Record<number, string> = { 3: 'xl:col-span-3', 4: 'xl:col-span-4', 6: 
 
 export function DashboardGrid({ configs, widgetProps }: DashboardGridProps) {
   return (
-    <div className="grid grid-cols-1 items-stretch gap-4 md:grid-cols-2 lg:grid-cols-6 xl:grid-cols-12">
+    <div className="grid grid-cols-1 items-stretch gap-3 md:grid-cols-2 lg:grid-cols-6 xl:grid-cols-12">
       {configs.map((cfg, i) => {
         const spanClass = [
           MD[cfg.sizes?.md ?? 1] ?? '',
