@@ -1,5 +1,9 @@
 import { createHmac } from 'crypto';
-import { InboxChannelsService } from '../inbox-channels.service';
+import {
+  InboxChannelsService,
+  voiceAttachmentFormat,
+  voiceSendError,
+} from '../inbox-channels.service';
 import {
   signInboxState,
   verifyHmacSha256Hex,
@@ -660,28 +664,30 @@ describe('visitor reply, media and catalog order', () => {
     const media: any = {
       ingestFromMulter: jest.fn().mockResolvedValue({
         id: 'media-voice',
-        url: 'https://cdn.example.com/m/v.webm',
-        mimeType: 'audio/webm',
+        url: 'https://cdn.example.com/m/v.m4a',
+        mimeType: 'audio/mp4',
         size: 8,
-        filename: 'v.webm',
+        filename: 'v.m4a',
       }),
     };
     const { svc } = makeService(['admin_unified_inbox', 'storefront', 'storefront_live_chat', 'inbox_website_chat'], null, { media });
-    const webm = Buffer.from([0x1a, 0x45, 0xdf, 0xa3, 0x01, 0x00, 0x00, 0x00]);
+    // MP4 voice (Safari) is stored as-is; WebM transcode is covered
+    // by the dedicated tests below + voice-transcode.spec.ts.
+    const webm = Buffer.from([0x00, 0x00, 0x00, 0x18, 0x66, 0x74, 0x79, 0x70]);
     await inTenant(async () => {
       await expect(
         svc.visitorUpload('conv-1', token(), {
           buffer: webm,
-          mimetype: 'audio/webm',
-          filename: 'v.webm',
+          mimetype: 'audio/mp4',
+          filename: 'v.m4a',
           size: 8,
           durationSeconds: 121,
         }),
       ).rejects.toThrow(/2 minutes or shorter/);
       const ok = await svc.visitorUpload('conv-1', token(), {
         buffer: webm,
-        mimetype: 'audio/webm',
-        filename: 'v.webm',
+        mimetype: 'audio/mp4',
+        filename: 'v.m4a',
         size: 8,
         durationSeconds: 45,
       });
@@ -692,22 +698,97 @@ describe('visitor reply, media and catalog order', () => {
       for (let i = 0; i < 9; i++) {
         await svc.visitorUpload('conv-1', token(), {
           buffer: webm,
-          mimetype: 'audio/webm',
-          filename: 'v.webm',
+          mimetype: 'audio/mp4',
+          filename: 'v.m4a',
           size: 8,
         });
       }
       await expect(
         svc.visitorUpload('conv-1', token(), {
           buffer: webm,
-          mimetype: 'audio/webm',
-          filename: 'v.webm',
+          mimetype: 'audio/mp4',
+          filename: 'v.m4a',
           size: 8,
         }),
       ).rejects.toThrow(/Too many media uploads/);
     });
     __resetChatMediaRateLimitsForTests();
   });
+
+  it('Chrome WebM voice upload is transcoded to M4A before storage (Boss 2026-12-16)', async () => {
+    __resetChatMediaRateLimitsForTests();
+    const { execFileSync } = await import('child_process');
+    let webm: Buffer;
+    try {
+      webm = execFileSync(
+        'ffmpeg',
+        ['-nostdin', '-hide_banner', '-loglevel', 'error', '-f', 'lavfi',
+         '-i', 'sine=frequency=440:duration=2', '-c:a', 'libopus', '-f', 'webm', 'pipe:1'],
+        { maxBuffer: 5 * 1024 * 1024 },
+      );
+    } catch {
+      // No ffmpeg on this machine: upload must fail clear, never store
+      // the WebM as if Messenger/Instagram/WhatsApp could take it.
+      const media: any = { ingestFromMulter: jest.fn() };
+      const { svc } = makeService(['admin_unified_inbox', 'storefront', 'storefront_live_chat', 'inbox_website_chat'], null, { media });
+      const fake = Buffer.from([0x1a, 0x45, 0xdf, 0xa3, 0x01, 0x00, 0x00, 0x00]);
+      await inTenant(async () => {
+        await expect(
+          svc.staffUpload('conv-1', { buffer: fake, mimetype: 'audio/webm;codecs=opus', filename: 'voice-1.webm', size: fake.length, durationSeconds: 2 }, 'user-1'),
+        ).rejects.toThrow(/could not be converted/);
+      });
+      expect(media.ingestFromMulter).not.toHaveBeenCalled();
+      return;
+    }
+    const media: any = {
+      ingestFromMulter: jest.fn().mockImplementation(async (file: any) => ({
+        id: 'media-voice-m4a',
+        url: 'https://cdn.example.com/m/voice-1.m4a',
+        mimeType: file.mimetype,
+        size: file.size,
+        filename: file.originalname,
+      })),
+    };
+    const { svc } = makeService(['admin_unified_inbox', 'storefront', 'storefront_live_chat', 'inbox_website_chat'], null, { media });
+    await inTenant(async () => {
+      const ok = await svc.staffUpload(
+        'conv-1',
+        { buffer: webm, mimetype: 'audio/webm;codecs=opus', filename: 'voice-1.webm', size: webm.length, durationSeconds: 2 },
+        'user-1',
+      );
+      expect(ok.kind).toBe('voice');
+      expect(ok.mimeType).toBe('audio/mp4');
+      expect(ok.name).toBe('voice-1.m4a');
+      expect(ok.durationSeconds).toBe(2);
+      expect(ok.sizeBytes).toBeGreaterThan(0);
+      // Stored bytes are really M4A (ftyp magic), sendable on all channels.
+      const stored = media.ingestFromMulter.mock.calls[0][0];
+      expect(stored.buffer.subarray(4, 8).toString('ascii')).toBe('ftyp');
+      expect(voiceSendError('MESSENGER', { kind: 'voice', mimeType: ok.mimeType, name: ok.name })).toBeNull();
+      expect(voiceSendError('INSTAGRAM', { kind: 'voice', mimeType: ok.mimeType, name: ok.name })).toBeNull();
+      expect(voiceSendError('WHATSAPP', { kind: 'voice', mimeType: ok.mimeType, name: ok.name })).toBeNull();
+    });
+    __resetChatMediaRateLimitsForTests();
+  }, 30_000);
+
+  it('corrupt WebM voice upload fails clear and stores nothing', async () => {
+    __resetChatMediaRateLimitsForTests();
+    const media: any = { ingestFromMulter: jest.fn() };
+    const { svc } = makeService(['admin_unified_inbox', 'storefront', 'storefront_live_chat', 'inbox_website_chat'], null, { media });
+    // Magic bytes pass (EBML header) but the payload is not real audio:
+    // ffmpeg must reject it and the upload must fail honest.
+    const corrupt = Buffer.concat([
+      Buffer.from([0x1a, 0x45, 0xdf, 0xa3]),
+      Buffer.alloc(256, 0x07),
+    ]);
+    await inTenant(async () => {
+      await expect(
+        svc.staffUpload('conv-1', { buffer: corrupt, mimetype: 'audio/webm', filename: 'voice-2.webm', size: corrupt.length, durationSeconds: 3 }, 'user-1'),
+      ).rejects.toThrow(/could not be converted/);
+    });
+    expect(media.ingestFromMulter).not.toHaveBeenCalled();
+    __resetChatMediaRateLimitsForTests();
+  }, 30_000);
 
   it('message pages mark attachments whose Media row is gone as expired', async () => {
     const { svc, prisma } = makeService(['admin_unified_inbox', 'storefront', 'storefront_live_chat', 'inbox_website_chat']);
@@ -969,5 +1050,56 @@ describe('per-channel micro add-ons (packaging slice C)', () => {
       expect(byChannel.MESSENGER.featureIncluded).toBe(false);
       expect(byChannel.WEBSITE.feature).toBe('inbox_website_chat');
     });
+  });
+});
+
+describe('voiceSendError format guard (Boss 2026-12-16)', () => {
+  const voice = (extra: Record<string, unknown>) => ({ kind: 'voice', ...extra });
+
+  it('blocks known WebM on Messenger, Instagram and WhatsApp', () => {
+    for (const channel of ['MESSENGER', 'INSTAGRAM', 'WHATSAPP']) {
+      expect(voiceSendError(channel, voice({ mimeType: 'audio/webm;codecs=opus' }))).toMatch(
+        /does not accept WEBM/,
+      );
+    }
+  });
+
+  it('allows each channel\'s accepted containers', () => {
+    expect(voiceSendError('MESSENGER', voice({ mimeType: 'audio/mpeg' }))).toBeNull();
+    expect(voiceSendError('MESSENGER', voice({ mimeType: 'audio/ogg' }))).toBeNull();
+    expect(voiceSendError('INSTAGRAM', voice({ mimeType: 'audio/mp4' }))).toBeNull();
+    expect(voiceSendError('INSTAGRAM', voice({ mimeType: 'audio/x-m4a' }))).toBeNull();
+    expect(voiceSendError('WHATSAPP', voice({ mimeType: 'audio/ogg;codecs=opus' }))).toBeNull();
+    expect(voiceSendError('WHATSAPP', voice({ mimeType: 'audio/amr' }))).toBeNull();
+    expect(voiceSendError('WEBSITE', voice({ mimeType: 'audio/webm' }))).toBeNull();
+  });
+
+  it('blocks formats a channel does not accept', () => {
+    expect(voiceSendError('INSTAGRAM', voice({ mimeType: 'audio/mpeg' }))).toMatch(/Instagram/);
+    expect(voiceSendError('INSTAGRAM', voice({ mimeType: 'audio/ogg' }))).toMatch(/Instagram/);
+    expect(voiceSendError('WHATSAPP', voice({ mimeType: 'audio/wav' }))).toMatch(/WhatsApp/);
+    expect(
+      voiceSendError('WHATSAPP', voice({ mimeType: 'audio/ogg;codecs=vorbis' })),
+    ).toMatch(/Opus/);
+  });
+
+  it('reads format from name/URL when mime is missing; unknown is allowed', () => {
+    expect(voiceSendError('MESSENGER', voice({ name: 'voice-1.webm' }))).toMatch(/WEBM/);
+    expect(
+      voiceSendError('WHATSAPP', voice({ url: 'https://x/uploads/voice.m4a?y=1' })),
+    ).toBeNull();
+    expect(voiceSendError('MESSENGER', voice({ url: 'https://x/uploads/12345' }))).toBeNull();
+    expect(voiceAttachmentFormat(voice({}))).toEqual({ format: null, opus: null });
+  });
+
+  it('TikTok voice fails honestly, never as a file link', () => {
+    expect(voiceSendError('TIKTOK', voice({ mimeType: 'audio/mp4' }))).toMatch(
+      /cannot be sent on TikTok/,
+    );
+  });
+
+  it('non-voice attachments are untouched', () => {
+    expect(voiceSendError('TIKTOK', { kind: 'image', mimeType: 'image/png' })).toBeNull();
+    expect(voiceSendError('MESSENGER', { kind: 'file', name: 'a.webm' })).toBeNull();
   });
 });

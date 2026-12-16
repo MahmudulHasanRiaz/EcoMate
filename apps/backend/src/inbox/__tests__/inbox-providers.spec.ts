@@ -325,7 +325,9 @@ describe('attemptSend parity', () => {
       message: {
         id: 'msg-1', status: 'QUEUED', body: 'options?', replyToMessageId: 'target-1',
         metadata: {
-          attachment: { kind: 'voice', url: 'https://cdn.example.com/v.mp3' },
+          // Instagram voice accepts aac/m4a/wav/mp4 (not mp3) — the
+          // send guard now fails mp3 clear, so the fixture is m4a.
+          attachment: { kind: 'voice', url: 'https://cdn.example.com/v.m4a' },
           catalog: { products: [{ productId: 'p1', name: 'Panjabi', price: 1250, imageUrl: 'https://cdn.example.com/p.jpg', url: 'https://shop.example.com/p' }] },
           quickReplies: ['Order'],
         },

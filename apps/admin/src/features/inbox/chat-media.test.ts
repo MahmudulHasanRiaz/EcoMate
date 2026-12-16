@@ -7,7 +7,9 @@ import {
   CHAT_VOICE_MAX_BYTES,
   chatFileError,
   chatFileKind,
+  pickVoiceRecorderMimeType,
   serverChatErrorMessage,
+  voiceFileExtension,
 } from './chat-media'
 
 function file(type: string, size: number): File {
@@ -72,5 +74,25 @@ describe('chat media client guardrails', () => {
     expect(serverChatErrorMessage(new Error('boom'), 'Could not upload that file.')).toBe(
       'Could not upload that file.',
     )
+  })
+})
+
+describe('voice recorder container preference', () => {
+  it('prefers MP4, then OGG/Opus, then WebM/Opus', () => {
+    expect(pickVoiceRecorderMimeType(() => true)).toBe('audio/mp4')
+    expect(pickVoiceRecorderMimeType((m) => m !== 'audio/mp4')).toBe(
+      'audio/ogg;codecs=opus',
+    )
+    expect(pickVoiceRecorderMimeType((m) => m.startsWith('audio/webm'))).toBe(
+      'audio/webm;codecs=opus',
+    )
+    expect(pickVoiceRecorderMimeType(() => false)).toBeUndefined()
+  })
+
+  it('extension matches the real container', () => {
+    expect(voiceFileExtension('audio/mp4')).toBe('m4a')
+    expect(voiceFileExtension('audio/ogg;codecs=opus')).toBe('ogg')
+    expect(voiceFileExtension('audio/webm;codecs=opus')).toBe('webm')
+    expect(voiceFileExtension('audio/mpeg')).toBe('mp3')
   })
 })

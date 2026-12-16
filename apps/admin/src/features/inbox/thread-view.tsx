@@ -64,6 +64,7 @@ import { CreateOrderDialog } from './create-order-dialog'
 import { CustomerPanel } from './customer-panel'
 import {
   MessageBody,
+  VoicePlayer,
   copyableMessageText,
   isImageOnlyMessage,
 } from './message-content'
@@ -72,7 +73,9 @@ import {
   CHAT_FILE_ACCEPT,
   CHAT_VOICE_MAX_SECONDS,
   chatFileError,
+  pickVoiceRecorderMimeType,
   serverChatErrorMessage,
+  voiceFileExtension,
 } from './chat-media'
 import { useAuthStore } from '@/stores/auth-store'
 import {
@@ -348,6 +351,25 @@ export function ThreadView({
     name: string
   } | null>(null)
   const [recording, setRecording] = useState(false)
+  /** Recorded-but-unsent voice note: preview first, never auto-send
+   * (Boss 2026-12-16). Object URL revoked on send/delete/unmount. */
+  const [voicePreview, setVoicePreview] = useState<{
+    file: File
+    url: string
+    durationSeconds: number
+  } | null>(null)
+  const voicePreviewRef = useRef<typeof voicePreview>(null)
+  voicePreviewRef.current = voicePreview
+  useEffect(
+    () => () => {
+      if (voicePreviewRef.current) URL.revokeObjectURL(voicePreviewRef.current.url)
+    },
+    [],
+  )
+  const discardVoicePreview = () => {
+    if (voicePreview) URL.revokeObjectURL(voicePreview.url)
+    setVoicePreview(null)
+  }
   /** Catalog picker opened from the composer attach (+) menu. */
   const [catalogOpen, setCatalogOpen] = useState(false)
   const [uploading, setUploading] = useState(false)
@@ -963,14 +985,39 @@ export function ThreadView({
       recorderRef.current?.stop()
       return
     }
+    // TikTok media send is link-as-text only today — a voice note
+    // must never go out as a fake file link (backend guard agrees).
+    if (conversation.channel === 'TIKTOK') {
+      toast.error(
+        bn
+          ? 'TikTok-এ এখনো ভয়েস মেসেজ পাঠানো যায় না — লিখে পাঠান'
+          : 'Voice messages cannot be sent on TikTok yet — please type instead.',
+      )
+      return
+    }
+    if (typeof MediaRecorder === 'undefined' || !navigator.mediaDevices?.getUserMedia) {
+      toast.error(
+        bn
+          ? 'এই ব্রাউজারে ভয়েস রেকর্ড করা যাচ্ছে না'
+          : 'Voice recording is not available in this browser.',
+      )
+      return
+    }
     try {
       const stream = await navigator.mediaDevices.getUserMedia({ audio: true })
-      const recorder = new MediaRecorder(stream)
+      // Prefer containers Messenger/Instagram/WhatsApp accept
+      // (MP4, then OGG/Opus); WebM is the Chrome fallback.
+      const mimeType = pickVoiceRecorderMimeType((mime) =>
+        MediaRecorder.isTypeSupported(mime),
+      )
+      const recorder = mimeType
+        ? new MediaRecorder(stream, { mimeType })
+        : new MediaRecorder(stream)
       chunksRef.current = []
       recorder.ondataavailable = (event) => {
         if (event.data.size) chunksRef.current.push(event.data)
       }
-      recorder.onstop = async () => {
+      recorder.onstop = () => {
         if (recordingTimerRef.current) clearTimeout(recordingTimerRef.current)
         stream.getTracks().forEach((t) => t.stop())
         setRecording(false)
@@ -978,12 +1025,17 @@ export function ThreadView({
           1,
           Math.round((Date.now() - recordingStartedAtRef.current) / 1000),
         )
-        const blob = new Blob(chunksRef.current, { type: recorder.mimeType || 'audio/webm' })
+        const type = recorder.mimeType || mimeType || 'audio/webm'
+        const blob = new Blob(chunksRef.current, { type })
         if (blob.size > 0) {
-          await sendAttachment(
-            new File([blob], `voice-${Date.now()}.webm`, { type: blob.type }),
-            durationSeconds,
+          // Preview before send: listen, delete, or send — the old
+          // flow auto-sent a .webm the moment recording stopped.
+          const file = new File(
+            [blob],
+            `voice-${Date.now()}.${voiceFileExtension(type)}`,
+            { type },
           )
+          setVoicePreview({ file, url: URL.createObjectURL(blob), durationSeconds })
         }
       }
       recorderRef.current = recorder
@@ -992,8 +1044,21 @@ export function ThreadView({
       // Voice messages cap at 2 minutes — stop automatically.
       recordingTimerRef.current = setTimeout(() => recorder.stop(), CHAT_VOICE_MAX_SECONDS * 1000)
       setRecording(true)
-    } catch {
-      toast.error('Microphone is not available.')
+    } catch (error) {
+      const name = (error as { name?: string } | null)?.name
+      toast.error(
+        name === 'NotAllowedError' || name === 'SecurityError'
+          ? bn
+            ? 'মাইক্রোফোনের অনুমতি দেওয়া হয়নি — ব্রাউজারের সেটিংস থেকে অনুমতি দিন'
+            : 'Microphone permission was denied — allow it in your browser settings to record.'
+          : name === 'NotFoundError' || name === 'OverconstrainedError'
+            ? bn
+              ? 'কোনো মাইক্রোফোন পাওয়া যায়নি'
+              : 'No microphone was found on this device.'
+            : bn
+              ? 'মাইক্রোফোন চালু করা যায়নি'
+              : 'Microphone is not available.',
+      )
     }
   }
 
@@ -1845,6 +1910,35 @@ export function ThreadView({
               )}
             </div>
           )}
+          {voicePreview && (
+            <div className='mb-1.5 flex items-center gap-2 rounded-[4px] border border-border bg-muted/50 px-2 py-1.5 text-xs'>
+              <VoicePlayer src={voicePreview.url} />
+              <span className='min-w-0 flex-1 truncate text-muted-foreground'>
+                {bn ? 'শুনে তারপর পাঠান' : 'Listen, then send'}
+              </span>
+              <button
+                type='button'
+                className='shrink-0 font-medium text-destructive'
+                onClick={discardVoicePreview}
+                aria-label={bn ? 'রেকর্ডিং মুছে ফেলুন' : 'Delete recording'}
+              >
+                {bn ? 'মুছুন' : 'Delete'}
+              </button>
+              <button
+                type='button'
+                className='shrink-0 rounded-[4px] bg-primary px-2 py-1 font-medium text-primary-foreground disabled:opacity-50'
+                disabled={uploading || sendMutation.isPending}
+                onClick={() => {
+                  const preview = voicePreview
+                  discardVoicePreview()
+                  void sendAttachment(preview.file, preview.durationSeconds)
+                }}
+                aria-label={bn ? 'ভয়েস মেসেজ পাঠান' : 'Send voice message'}
+              >
+                {bn ? 'পাঠান' : 'Send'}
+              </button>
+            </div>
+          )}
           {(uploading || failedUpload) && (
             <div className='mb-1.5 flex items-center gap-2 rounded-[4px] border border-border bg-muted/50 px-2 py-1.5 text-xs'>
               <span className='min-w-0 flex-1 truncate'>
@@ -1913,9 +2007,18 @@ export function ThreadView({
                     <ImagePlus className='size-3.5' aria-hidden />
                     Photo / video / PDF
                   </DropdownMenuItem>
-                  <DropdownMenuItem onSelect={() => void toggleRecording()}>
+                  <DropdownMenuItem
+                    disabled={conversation.channel === 'TIKTOK'}
+                    onSelect={() => void toggleRecording()}
+                  >
                     <Mic className='size-3.5' aria-hidden />
-                    Voice message
+                    {conversation.channel === 'TIKTOK'
+                      ? bn
+                        ? 'ভয়েস মেসেজ — TikTok-এ যায় না'
+                        : 'Voice message — not on TikTok'
+                      : bn
+                        ? 'ভয়েস মেসেজ'
+                        : 'Voice message'}
                   </DropdownMenuItem>
                   <DropdownMenuItem onSelect={() => setCatalogOpen(true)}>
                     <LayoutGrid className='size-3.5' aria-hidden />

@@ -134,7 +134,11 @@ RUN npm run build
 # stack traces. Removed 2026-11-17 (Boss decision, post-Phase-8).
 FROM node:24.22.1-alpine AS runner
 WORKDIR /app
-RUN apk add --no-cache unzip postgresql-client && \
+# ffmpeg: inbox voice transcode (voice-transcode.ts). Chrome records
+# WebM/Opus only and Messenger/Instagram/WhatsApp reject WebM, so the
+# upload path transcodes voice to M4A/AAC server-side. Alpine's ffmpeg
+# package includes ffprobe and the native AAC encoder.
+RUN apk add --no-cache unzip postgresql-client ffmpeg && \
     addgroup --system --gid 1001 nodejs && \
     adduser --system --uid 1001 nestjs
 COPY --from=builder /app/node_modules ./node_modules
@@ -183,6 +187,15 @@ RUN node -e "const m=require('/app/media-compute/media-compute.node'); const r=J
 COPY --from=file-native /file-compute.node /app/file-compute/file-compute.node
 ENV FILE_COMPUTE_NATIVE_PATH=/app/file-compute/file-compute.node
 RUN node -e "const m=require('/app/file-compute/file-compute.node'); for(const f of ['parseCsvStartAsync','parseCsvChunkAsync','parseCsvRelease','renderFeedBatchAsync','parseCsvSync','renderFeedBatchSync']) if(typeof m[f]!=='function') throw new Error('file-compute export missing: '+f); const csv=Buffer.from('ID,SKU\n1,A\n2,B\n'); const r=JSON.parse(m.parseCsvSync(csv)); if(r.delimiter!==','||r.fields[1]!=='SKU'||r.data.length!==2||r.data[0].SKU!=='A'||r.data[1].ID!=='2') throw new Error('file-compute csv mismatch: '+JSON.stringify(r)); const feed=JSON.stringify({descriptions:['<p>Desc & more</p>'],items:[{id:'SKU-1',titleRaw:'Widget',descIdx:0,link:'https://shop.example/p',imageLink:'https://cdn.example/1.jpg',additionalImageLinks:[],availability:'in stock',price:'1200',salePrice:null,googleProductCategory:null,productType:null,brand:'Acme',color:null,size:null,gender:null,material:null,pattern:null,customLabels:[],itemGroupId:null}]}); const xml=m.renderFeedBatchSync(feed); if(!xml.includes('<g:id>SKU-1</g:id>')||!xml.includes('Desc &amp; more')||!xml.includes('<g:price>1200 BDT</g:price>')) throw new Error('file-compute feed mismatch: '+xml); m.parseCsvStartAsync(csv).then(async out=>{const meta=JSON.parse(out); if(meta.totalRows!==2||meta.fields[0]!=='ID') throw new Error('file-compute async meta mismatch: '+out); const rows=JSON.parse(await m.parseCsvChunkAsync(meta.handle,0,2000)); if(rows.length!==2||rows[1].SKU!=='B') throw new Error('file-compute async rows mismatch'); if(m.parseCsvRelease(meta.handle)!==true) throw new Error('file-compute release mismatch'); const axml=await m.renderFeedBatchAsync(feed); if(!axml.includes('<g:id>SKU-1</g:id>')) throw new Error('file-compute async feed mismatch'); console.log('file-compute native ok: csv 2 rows, feed item ok');}).catch(e=>{console.error(e);process.exit(1)});"
+# Voice-transcode gate: a green build must mean ffmpeg + ffprobe run
+# in THIS runner image with the native AAC encoder the inbox upload
+# path depends on — otherwise Chrome voice replies would fail clear
+# at runtime instead of the build failing here, pre-deploy.
+RUN ffmpeg -hide_banner -encoders 2>/dev/null | grep -q ' aac ' && \
+    ffprobe -version >/dev/null && \
+    ffmpeg -nostdin -hide_banner -loglevel error -f lavfi -i sine=frequency=440:duration=1 -ac 1 -c:a aac -b:a 32k -f mp4 -y /tmp/voice-gate.m4a && \
+    test -s /tmp/voice-gate.m4a && rm /tmp/voice-gate.m4a && \
+    echo 'ffmpeg voice-transcode gate ok'
 COPY apps/backend/startup.sh ./startup.sh
 COPY apps/backend/scripts/resolve-failed-migrations.sh ./resolve-failed-migrations.sh
 COPY apps/backend/scripts/reconcile-hr-base.sql ./reconcile-hr-base.sql
