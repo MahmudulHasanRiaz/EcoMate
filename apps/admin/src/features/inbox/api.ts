@@ -96,6 +96,8 @@ export interface ChannelState {
   connectionId?: string
   externalAccountId?: string
   displayName?: string
+  /** Provider profile picture (Page/IG/WhatsApp/TikTok), default logo. */
+  profilePictureUrl?: string
   lastError?: string
   connectedAt?: string
   oauthConfigured?: boolean
@@ -106,6 +108,7 @@ export interface ChannelState {
   salesChannelEntity?: {
     id: string; name: string; platform?: string | null
     username?: string | null; phone?: string | null
+    logoUrl?: string | null
   } | null
 }
 
@@ -740,6 +743,9 @@ function normalizeChannel(rawInput: unknown): ChannelState | null {
       typeof raw.configured === 'boolean' ? raw.configured : oauthConfigured,
     accountName: displayName,
     displayName,
+    profilePictureUrl:
+      asString(raw.profilePictureUrl) ??
+      asString(asRecord(raw.salesChannelEntity).logoUrl),
     message: asString(raw.message),
     connectionId: asString(pick(raw, ['connectionId', 'id'])),
     externalAccountId: asString(raw.externalAccountId),
@@ -766,6 +772,7 @@ function normalizeChannel(rawInput: unknown): ChannelState | null {
             platform: asString(entity.platform) ?? null,
             username: asString(entity.username) ?? null,
             phone: asString(entity.phone) ?? null,
+            logoUrl: asString(entity.logoUrl) ?? null,
           }
         : null
     })(),

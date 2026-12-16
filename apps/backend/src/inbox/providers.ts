@@ -28,6 +28,9 @@ export interface ProviderAccount {
   tokenExpiresAt?: Date | null;
   scopes: string[];
   metadata?: Record<string, unknown>;
+  /** Provider profile picture (Page / IG / WhatsApp / TikTok avatar),
+   *  shown as the account logo by default (Boss 2026-12-16). */
+  profilePictureUrl?: string | null;
 }
 
 export class ProviderError extends Error {
@@ -173,7 +176,17 @@ const IG_SCOPES = [
   'instagram_business_manage_messages',
 ];
 const PAGE_FIELDS =
-  'id,name,access_token,instagram_business_account{id,username}';
+  'id,name,access_token,picture{url},instagram_business_account{id,username,profile_picture_url}';
+
+function pictureUrl(raw: Record<string, unknown>): string | null {
+  const pic = raw['picture'] as Record<string, unknown> | undefined;
+  const data = (pic?.['data'] ?? pic) as Record<string, unknown> | undefined;
+  const url = data?.['url'];
+  return typeof url === 'string' && url.startsWith('http') ? url : null;
+}
+function httpUrl(v: unknown): string | null {
+  return typeof v === 'string' && v.startsWith('http') ? v : null;
+}
 
 async function graphGet(
   apps: InboxChannelApps,
@@ -317,12 +330,14 @@ function pageAccount(
     // also act on assigned Pages when Meta returns no Page token.
     accessToken: raw['access_token'] ? String(raw['access_token']) : fallbackToken,
     scopes,
+    profilePictureUrl: pictureUrl(raw),
     metadata: {
       source,
       ...(ig?.['id']
         ? {
             instagramAccountId: String(ig['id']),
             instagramUsername: String(ig['username'] ?? ''),
+            instagramProfilePictureUrl: httpUrl(ig['profile_picture_url']),
           }
         : {}),
     },
@@ -461,7 +476,7 @@ export async function metaResolveChannelAccounts(
       for (const edge of ['owned_instagram_accounts', 'client_instagram_accounts']) {
         const res = await listEdge(
           apps,
-          `/${businessId}/${edge}?fields=id,username`,
+          `/${businessId}/${edge}?fields=id,username,profile_picture_url`,
           token,
         );
         steps.push(
@@ -495,6 +510,10 @@ export async function metaResolveChannelAccounts(
     seenIg.add(String(igId));
     accounts.push({
       ...page,
+      profilePictureUrl:
+        httpUrl(page.metadata?.['instagramProfilePictureUrl']) ??
+        page.profilePictureUrl ??
+        null,
       externalAccountId: String(igId),
       displayName: String(page.metadata?.['instagramUsername'] || page.displayName),
       scopes: [...new Set([...accountScopes, ...granted.filter((s) => IG_SCOPES.includes(s))])],
@@ -515,7 +534,7 @@ export async function metaResolveChannelAccounts(
   for (const igId of directIgIds) {
     const { body, error } = await tryGraphGet(
       apps,
-      `/${igId}?fields=id,username`,
+      `/${igId}?fields=id,username,profile_picture_url`,
       token,
     );
     if (!body?.['id']) {
@@ -526,6 +545,7 @@ export async function metaResolveChannelAccounts(
     accounts.push({
       externalAccountId: igId,
       displayName: String(body['username'] ?? igId),
+      profilePictureUrl: httpUrl(body['profile_picture_url']),
       accessToken: token,
       scopes: granted.filter((s) => IG_SCOPES.includes(s)),
       metadata: {
@@ -913,6 +933,14 @@ export async function whatsappResolveNumbers(
       String(sess.wabaId ?? granularWa[0] ?? ''),
     );
   }
+  // WhatsApp business profile picture per number (best-effort).
+  await Promise.all(
+    accounts.map(async (account) => {
+      account.profilePictureUrl = await fetchChannelProfilePicture(
+        apps, 'WHATSAPP', account.externalAccountId, token,
+      );
+    }),
+  );
   steps.push(`resolved whatsapp numbers: ${accounts.length}`);
   return {
     accounts,
@@ -1044,6 +1072,66 @@ export async function whatsappThreadControl(
   });
 }
 
+/**
+ * Current provider profile picture for an already-connected account
+ * (backfill + refresh; Boss 2026-12-16: already-connected accounts
+ * must show their Page/IG/WhatsApp/TikTok picture too, not only new
+ * connects). Best-effort: any provider error returns null.
+ */
+export async function fetchChannelProfilePicture(
+  apps: InboxChannelApps,
+  channel: string,
+  externalAccountId: string,
+  token: string,
+): Promise<string | null> {
+  const id = encodeURIComponent(externalAccountId);
+  if (channel === 'MESSENGER') {
+    const { body } = await tryGraphGet(apps, `/${id}?fields=picture{url}`, token);
+    return body ? pictureUrl(body) : null;
+  }
+  if (channel === 'INSTAGRAM') {
+    const { body } = await tryGraphGet(
+      apps, `/${id}?fields=profile_picture_url`, token,
+    );
+    return body ? httpUrl(body['profile_picture_url']) : null;
+  }
+  if (channel === 'WHATSAPP') {
+    const { body } = await tryGraphGet(
+      apps,
+      `/${id}/whatsapp_business_profile?fields=profile_picture_url`,
+      token,
+    );
+    const row = dataRows(body)[0];
+    return row ? httpUrl(row['profile_picture_url']) : null;
+  }
+  if (channel === 'TIKTOK') {
+    return (await tiktokUserProfile(token)).avatarUrl;
+  }
+  return null;
+}
+
+async function tiktokUserProfile(
+  token: string,
+): Promise<{ displayName: string | null; avatarUrl: string | null }> {
+  try {
+    const body = await jsonFetch(
+      'https://open.tiktokapis.com/v2/user/info/?fields=avatar_url,display_name',
+      { method: 'GET', headers: { authorization: `Bearer ${token}` } },
+    );
+    const user = ((body['data'] as Record<string, unknown>)?.['user'] ??
+      {}) as Record<string, unknown>;
+    return {
+      displayName:
+        typeof user['display_name'] === 'string' && user['display_name']
+          ? user['display_name']
+          : null,
+      avatarUrl: httpUrl(user['avatar_url']),
+    };
+  } catch {
+    return { displayName: null, avatarUrl: null };
+  }
+}
+
 const TIKTOK_BASE = 'https://business-api.tiktok.com/open_api/v1.3';
 
 export async function tiktokExchangeCode(
@@ -1069,9 +1157,11 @@ export async function tiktokExchangeCode(
     throw new ProviderError('TikTok token exchange returned no token/open_id', 502, false);
   }
   const expiresIn = Number(data['expires_in'] ?? 0);
+  const profile = await tiktokUserProfile(token);
   return {
     externalAccountId: openId,
-    displayName: 'TikTok Business',
+    displayName: profile.displayName ?? 'TikTok Business',
+    profilePictureUrl: profile.avatarUrl,
     accessToken: token,
     refreshToken: data['refresh_token'] ? String(data['refresh_token']) : null,
     tokenExpiresAt: expiresIn > 0 ? new Date(Date.now() + expiresIn * 1000) : null,
