@@ -36,13 +36,16 @@ describe('robots (4.4, F4)', () => {
     }
   });
 
-  it('flag OFF (fresh tenant): Disallow / for every agent and no sitemap reference', async () => {
+  it('flag OFF: Disallow / for every agent, Meta may fetch only /api/files, no sitemap', async () => {
     mockConfig.mockResolvedValue({ searchIndexingEnabled: false });
     const r = await robots();
-    const rules = Array.isArray(r.rules) ? r.rules[0] : (r.rules as any);
-    expect(rules.userAgent).toBe('*');
-    expect(rules.disallow).toEqual(['/']);
-    expect(rules.allow).toBeUndefined();
+    const rules = r.rules as any[];
+    expect(rules[0].userAgent).toEqual(['facebookexternalhit', 'Meta-ExternalAgent']);
+    expect(rules[0].allow).toEqual(['/api/files']);
+    expect(rules[0].disallow).toEqual(['/']);
+    expect(rules[1].userAgent).toBe('*');
+    expect(rules[1].disallow).toEqual(['/']);
+    expect(rules[1].allow).toBeUndefined();
     expect(r.sitemap).toBeUndefined();
   });
 
@@ -55,11 +58,12 @@ describe('robots (4.4, F4)', () => {
     expect(r.sitemap).toBe('https://example.com/sitemap.xml');
   });
 
-  it('config fetch failure fails closed (Disallow /)', async () => {
+  it('config fetch failure fails closed (Disallow /, Meta /api/files only)', async () => {
     mockConfig.mockRejectedValue(new Error('backend down'));
     const r = await robots();
-    const rules = Array.isArray(r.rules) ? r.rules[0] : (r.rules as any);
-    expect(rules.disallow).toEqual(['/']);
+    const rules = r.rules as any[];
+    expect(rules[1].disallow).toEqual(['/']);
+    expect(rules[0].allow).toEqual(['/api/files']);
     expect(r.sitemap).toBeUndefined();
   });
 });

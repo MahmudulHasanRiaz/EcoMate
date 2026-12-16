@@ -9,7 +9,7 @@ import {
 import { FeatureFlagsService } from '@ecomate/feature-flags';
 import { PrismaService } from '../prisma/prisma.service';
 import { signLocalMediaBatch } from '../media/media-compute-rs.adapter';
-import { getTenantContext } from '../tenancy/tenant-context';
+import { getTenantContext, runWithTenant } from '../tenancy/tenant-context';
 import {
   S3Client,
   PutObjectCommand,
@@ -30,6 +30,7 @@ import {
   verifyLocalMediaSignature,
   canServeMediaFile,
   legacyPublicUploadsEnabled,
+  parseStorageKey,
   tenantStoragePrefixes,
   mimeTypeForKey,
   SIGNED_URL_TTL_SECONDS,
@@ -527,21 +528,41 @@ export class StorageService {
     ) {
       throw new NotFoundException('File not found');
     }
-    const config = await this.getConfig();
-    if (isS3Provider(config)) {
-      return {
-        kind: 'redirect',
-        redirectUrl: await this.createSignedUrl(key),
-        key,
-      };
+    // Anonymous provider fetches arrive on the central api host with
+    // NO tenant context, but the key names its owning tenant. Run
+    // delivery under that tenant so own-storage config (R2/S3
+    // settings + entitlement) and RLS resolve exactly as they did
+    // for the authenticated tenant-host fetch — otherwise getConfig
+    // sees no settings and silently falls back to local disk.
+    // Authorization already passed above; this only scopes config.
+    const parsed = parseStorageKey(key);
+    const deliver = async (): Promise<
+      | { kind: 'stream'; stream: Readable; contentType: string; key: string }
+      | { kind: 'redirect'; redirectUrl: string; key: string }
+    > => {
+      const config = await this.getConfig();
+      if (isS3Provider(config)) {
+        return {
+          kind: 'redirect',
+          redirectUrl: await this.createSignedUrl(key),
+          key,
+        };
+      }
+      let stream: Readable;
+      try {
+        stream = await this.readStream(key);
+      } catch {
+        throw new NotFoundException('File not found');
+      }
+      return { kind: 'stream', stream, contentType: mimeTypeForKey(key), key };
+    };
+    if (!requestTenantId && parsed?.kind === 'new' && parsed.tenantId) {
+      return runWithTenant(
+        { tenantId: parsed.tenantId, slug: '' },
+        deliver,
+      );
     }
-    let stream: Readable;
-    try {
-      stream = await this.readStream(key);
-    } catch {
-      throw new NotFoundException('File not found');
-    }
-    return { kind: 'stream', stream, contentType: mimeTypeForKey(key), key };
+    return deliver();
   }
 
   private localMediaPath(key: string): string {

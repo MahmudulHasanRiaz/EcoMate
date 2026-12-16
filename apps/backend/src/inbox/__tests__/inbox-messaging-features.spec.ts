@@ -515,6 +515,11 @@ describe('attachment kinds file/sticker/location/contact', () => {
     expect(richPreview({ attachment: { kind: 'location', name: 'Shop' } })).toBe(
       'Location · Shop',
     );
+    // Provider placeholder body never leaks into the list preview
+    expect(
+      richPreview({ body: '[image]', attachment: { kind: 'image', url: '/x' } }),
+    ).toBe('Photo');
+    expect(richPreview({ body: '[video]' })).toBe('');
   });
 
   it('chat-media classifies documents and checks PDF magic bytes', () => {

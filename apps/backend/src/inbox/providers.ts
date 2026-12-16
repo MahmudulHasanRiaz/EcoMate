@@ -38,9 +38,36 @@ export class ProviderError extends Error {
     message: string,
     readonly status: number,
     readonly retryable: boolean,
+    /** Provider error code (Meta `error.code`), when present. */
+    readonly code?: number | null,
+    readonly subcode?: number | null,
   ) {
     super(message);
   }
+}
+
+/**
+ * Retry classification by provider error code, not HTTP status alone
+ * (Boss 2026-12-16): Meta answers transient failures with HTTP 400 +
+ * code 2 ('Service temporarily unavailable' — the Instagram image
+ * failure) and rate limits with codes 4/17/32/613; HTTP-status-only
+ * logic marked those FAILED on the first attempt. Code 100 (invalid
+ * parameter / robots.txt media refusal / upload attachment failure)
+ * never succeeds on retry — fail clear immediately. BullMQ already
+ * retries retryable throws 5x with exponential backoff (5s base).
+ */
+const RETRYABLE_PROVIDER_CODES = new Set([
+  1, 2, // Meta transient / service temporarily unavailable
+  4, 17, 32, 613, // Meta rate limits (app / user / page / calls)
+  80004, // Meta messaging rate limit
+  130429, 131056, 133016, // WhatsApp rate / pair-rate / throughput
+]);
+export function isRetryableProviderError(
+  status: number,
+  code?: number | null,
+): boolean {
+  if (code != null && code !== 0) return RETRYABLE_PROVIDER_CODES.has(code);
+  return status >= 500 || status === 429 || status === 0;
 }
 
 async function jsonFetch(
@@ -70,10 +97,23 @@ async function jsonFetch(
   }
   if (!res.ok) {
     const err = (body['error'] ?? {}) as Record<string, unknown>;
-    const message = String(
+    const code = typeof err['code'] === 'number' ? err['code'] : null;
+    const subcode =
+      typeof err['error_subcode'] === 'number' ? err['error_subcode'] : null;
+    const raw = String(
       err['message'] ?? body['message'] ?? `Provider HTTP ${res.status}`,
     );
-    throw new ProviderError(message, res.status, res.status >= 500 || res.status === 429);
+    // Keep the (#code) prefix staff saw live — it is the fastest
+    // diagnosis handle in the Failed label.
+    const message =
+      code != null && !raw.startsWith('(#') ? `(#${code}) ${raw}` : raw;
+    throw new ProviderError(
+      message,
+      res.status,
+      isRetryableProviderError(res.status, code),
+      code,
+      subcode,
+    );
   }
   return body;
 }

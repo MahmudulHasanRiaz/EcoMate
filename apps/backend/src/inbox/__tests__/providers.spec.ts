@@ -1,5 +1,5 @@
 import { InboxChannelApps } from '../channel-apps.client';
-import { metaAuthorizeUrl, tiktokAuthorizeUrl } from '../providers';
+import { isRetryableProviderError, metaAuthorizeUrl, tiktokAuthorizeUrl } from '../providers';
 
 const apps: InboxChannelApps = {
   stored: true,
@@ -283,5 +283,22 @@ describe('channel profile pictures', () => {
     await expect(fetchChannelProfilePicture(apps, 'INSTAGRAM', 'ig-1', 't')).resolves.toBe('https://cdn.example/i.jpg');
     await expect(fetchChannelProfilePicture(apps, 'WHATSAPP', 'phone-1', 't')).resolves.toBe('https://cdn.example/w.jpg');
     await expect(fetchChannelProfilePicture(apps, 'MESSENGER', 'bad', 't')).resolves.toBeNull();
+  });
+});
+
+describe('isRetryableProviderError (Meta code classification)', () => {
+  it('retries transient code 2 and rate limits even on HTTP 400', () => {
+    expect(isRetryableProviderError(400, 2)).toBe(true);
+    expect(isRetryableProviderError(400, 613)).toBe(true);
+    expect(isRetryableProviderError(400, 4)).toBe(true);
+    expect(isRetryableProviderError(429, null)).toBe(true);
+    expect(isRetryableProviderError(500, null)).toBe(true);
+    expect(isRetryableProviderError(0, null)).toBe(true);
+  });
+  it('never retries code 100 (robots/upload/invalid parameter)', () => {
+    expect(isRetryableProviderError(400, 100)).toBe(false);
+    expect(isRetryableProviderError(500, 100)).toBe(false);
+    expect(isRetryableProviderError(400, 190)).toBe(false);
+    expect(isRetryableProviderError(400, null)).toBe(false);
   });
 });

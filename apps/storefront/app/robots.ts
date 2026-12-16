@@ -29,10 +29,19 @@ export default async function robots(): Promise<MetadataRoute.Robots> {
 
   if (!indexingEnabled) {
     return {
-      rules: {
-        userAgent: '*',
-        disallow: ['/'],
-      },
+      rules: [
+        // Meta media fetch (2026-12-16): an absolute attachment /
+        // catalog image URL on THIS tenant host is fetched by Meta
+        // after a robots.txt check; blanket Disallow made Messenger
+        // fail with '(#100) ... due to robots.txt'. Meta agents may
+        // fetch only /api/files — indexing stays off for everyone.
+        {
+          userAgent: ['facebookexternalhit', 'Meta-ExternalAgent'],
+          allow: ['/api/files'],
+          disallow: ['/'],
+        },
+        { userAgent: '*', disallow: ['/'] },
+      ],
     };
   }
 

@@ -39,6 +39,33 @@ export function relativeTime(iso?: string): string {
 import { Globe, MessageCircle } from 'lucide-react'
 import { CHANNEL_BRAND, InstagramIcon, MessengerIcon, TikTokIcon, WhatsAppIcon } from './channel-icons'
 
+/**
+ * Staff-facing disconnect notice (EN/BN). Disconnect stops new
+ * inbound/outbound only — history stays in the workspace until a
+ * deletion request / account closure (Boss 2026-12-16).
+ */
+export function disconnectedNotice(channel: string, bn: boolean): string {
+  if (channel === 'MESSENGER') {
+    return bn
+      ? 'এই পেজটি ডিসকানেক্ট করা আছে। এই কথোপকথন চালিয়ে যেতে পেজটি আবার কানেক্ট করুন।'
+      : 'This Page is disconnected. Reconnect the Page to continue this conversation.'
+  }
+  return bn
+    ? 'এই অ্যাকাউন্টটি ডিসকানেক্ট করা আছে। এই কথোপকথন চালিয়ে যেতে অ্যাকাউন্টটি আবার কানেক্ট করুন।'
+    : 'This account is disconnected. Reconnect the account to continue this conversation.'
+}
+
+export function isDisconnectedConversation(conversation: {
+  channel: string
+  connectionStatus?: string | null
+}): boolean {
+  return (
+    conversation.channel !== 'WEBSITE' &&
+    Boolean(conversation.connectionStatus) &&
+    conversation.connectionStatus !== 'CONNECTED'
+  )
+}
+
 export function channelLabel(channel: string): string {
   return CHANNEL_LABELS[channel as InboxChannel] ?? channel
 }

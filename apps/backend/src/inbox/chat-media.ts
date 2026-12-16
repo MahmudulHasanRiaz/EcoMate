@@ -239,14 +239,18 @@ export function chatMediaMaxSeconds(kind: ChatMediaKind): number | null {
 export async function sanitizeChatImage(
   buffer: Buffer,
   mimetype: string,
-): Promise<{ buffer: Buffer; sanitized: boolean }> {
+): Promise<{ buffer: Buffer; sanitized: boolean; mimetype: string }> {
   const mime = mimetype.split(';')[0].trim().toLowerCase();
-  if (mime === 'image/gif') return { buffer, sanitized: false };
+  // Instagram/Messenger image attachments accept JPEG/PNG; WebP,
+  // AVIF and GIF uploads were stored as-is and IG rejected them
+  // (Boss 2026-12-16). Convert those to JPEG at upload (GIF keeps
+  // its first frame — an honest still photo beats a failed send).
+  const convertToJpeg = ['image/webp', 'image/avif', 'image/gif'].includes(mime);
   let sharp: any;
   try {
     sharp = (await import('sharp')).default ?? (await import('sharp'));
   } catch {
-    return { buffer, sanitized: false };
+    return { buffer, sanitized: false, mimetype: mime };
   }
   try {
     const pipeline = sharp(buffer).rotate().resize(CHAT_IMAGE_MAX_EDGE_PX, CHAT_IMAGE_MAX_EDGE_PX, {
@@ -254,15 +258,17 @@ export async function sanitizeChatImage(
       withoutEnlargement: true,
     });
     // No withMetadata(): sharp strips all metadata by default.
-    if (mime === 'image/jpeg') pipeline.jpeg({ quality: 85 });
+    if (convertToJpeg || mime === 'image/jpeg') pipeline.jpeg({ quality: 85 });
     else if (mime === 'image/png') pipeline.png();
-    else if (mime === 'image/webp') pipeline.webp({ quality: 85 });
-    else if (mime === 'image/avif') pipeline.avif({ quality: 80 });
-    else return { buffer, sanitized: false };
+    else return { buffer, sanitized: false, mimetype: mime };
     const out = await pipeline.toBuffer();
-    return { buffer: out, sanitized: true };
+    return {
+      buffer: out,
+      sanitized: true,
+      mimetype: convertToJpeg ? 'image/jpeg' : mime,
+    };
   } catch {
-    return { buffer, sanitized: false };
+    return { buffer, sanitized: false, mimetype: mime };
   }
 }
 
