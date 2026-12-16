@@ -8,13 +8,11 @@ import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
 import { Switch } from '@/components/ui/switch'
 import { Card, CardContent, CardDescription, CardHeader } from '@/components/ui/card'
-import { Radio, Save, ExternalLink, ChevronsUpDown } from 'lucide-react'
+import { Radio, Save, ExternalLink } from 'lucide-react'
 import { EcoMateLoader } from '@/assets/ecomate-loader'
 import { Separator } from '@/components/ui/separator'
-import { Badge } from '@/components/ui/badge'
-import { Collapsible, CollapsibleContent, CollapsibleTrigger } from '@/components/ui/collapsible'
 import { TrackingTabs } from './tracking-nav'
-import { MetaDestinationsCard, hasConfiguredDestinations } from './meta-destinations-card'
+import { MetaDestinationsCard } from './meta-destinations-card'
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs'
 import { ProviderHeader, PurchaseTimingFields } from './tracking-ui'
 import { OrderSourcePolicy } from './order-source-policy'
@@ -49,10 +47,6 @@ export function TrackingSettings() {
   })
 
   const [metaEnabled, setMetaEnabled] = useState(false)
-  const [metaPixelId, setMetaPixelId] = useState('')
-  const [metaAccessToken, setMetaAccessToken] = useState('')
-  const [metaTestCode, setMetaTestCode] = useState('')
-  const [metaTestMode, setMetaTestMode] = useState(false)
   const [tiktokEnabled, setTiktokEnabled] = useState(false)
   const [tiktokPixelCode, setTiktokPixelCode] = useState('')
   const [tiktokAccessToken, setTiktokAccessToken] = useState('')
@@ -93,20 +87,10 @@ export function TrackingSettings() {
   // Step 3 — the destination array is edited as a raw JSON string by the card and
   // written back verbatim (the server validates it).
   const [metaDestinations, setMetaDestinations] = useState('')
-  // Legacy fallback visibility: collapsed once destinations exist (their values
-  // are then ignored for delivery), expanded while legacy is the active path.
-  // null = follow hasDestinations; a user toggle overrides until it flips again.
-  const [legacyOpen, setLegacyOpen] = useState<boolean | null>(null)
-  const hasDestinations = hasConfiguredDestinations(metaDestinations)
-  const isLegacyOpen = legacyOpen ?? !hasDestinations
 
   useEffect(() => {
     if (settings) {
       setMetaEnabled(settings.tracking_meta_enabled === 'true')
-      setMetaPixelId(settings.tracking_meta_pixel_id || '')
-      setMetaAccessToken(settings.tracking_meta_access_token || '')
-      setMetaTestCode(settings.tracking_meta_test_code || '')
-      setMetaTestMode(settings.tracking_meta_test_mode === 'true')
       setMetaPurchaseMode(settings.tracking_meta_purchase_mode || 'validated')
       setMetaValidatedStatus(settings.tracking_meta_validated_status || 'Confirmed')
       setTiktokEnabled(settings.tracking_tiktok_enabled === 'true')
@@ -181,10 +165,6 @@ export function TrackingSettings() {
     }
     const updates = [
       { key: 'tracking_meta_enabled', value: String(metaEnabled) },
-      { key: 'tracking_meta_pixel_id', value: metaPixelId },
-      { key: 'tracking_meta_access_token', value: metaAccessToken },
-      { key: 'tracking_meta_test_code', value: metaTestCode },
-      { key: 'tracking_meta_test_mode', value: String(metaTestMode) },
       { key: 'tracking_meta_purchase_mode', value: metaPurchaseMode },
       { key: 'tracking_meta_validated_status', value: metaValidatedStatus },
       { key: 'tracking_tiktok_enabled', value: String(tiktokEnabled) },
@@ -306,9 +286,11 @@ export function TrackingSettings() {
 
         <TabsContent value='meta' className='mt-6 space-y-6'>
           {/* Provider-level Meta delivery settings — always visible. These apply
-              whether delivery runs through destinations or the legacy fallback:
-              tracking_meta_enabled, tracking_meta_purchase_mode,
-              tracking_meta_validated_status. No per-destination purchase mode. */}
+              to every Meta destination: tracking_meta_enabled,
+              tracking_meta_purchase_mode, tracking_meta_validated_status.
+              No per-destination purchase mode. The old single-pixel
+              "Legacy Meta Configuration" section was removed (Boss
+              2026-12-16); pixels are configured as destinations below. */}
           <Card className='overflow-hidden border-none shadow-md bg-gradient-to-br from-background to-muted/20'>
             <CardHeader className='pb-4'>
               <ProviderHeader title='Meta (Facebook)' enabled={metaEnabled} onToggle={setMetaEnabled} />
@@ -335,97 +317,6 @@ export function TrackingSettings() {
             disabled={setMut.isPending}
           />
 
-      {/* Legacy single-pixel credentials — fallback only. Collapsed while a
-          destination exists (these values are then ignored for delivery);
-          expanded while legacy is the active delivery path. Backend keys are
-          unchanged; this is a presentation change only. */}
-      <Collapsible open={isLegacyOpen} onOpenChange={setLegacyOpen}>
-        <Card className='overflow-hidden border-none shadow-md bg-gradient-to-br from-background to-muted/20'>
-          <CardHeader className='pb-4'>
-            <div className='flex items-center justify-between'>
-              <div className='flex items-center gap-2 mb-1'>
-                <Radio className='h-5 w-5 text-primary' />
-                <h3 className='text-xl leading-none font-semibold'>Legacy Meta Configuration</h3>
-                <Badge variant='secondary'>Fallback only</Badge>
-              </div>
-              <CollapsibleTrigger asChild>
-                <Button type='button' variant='ghost' size='sm'>
-                  {isLegacyOpen ? 'Hide' : 'Show'}
-                  <ChevronsUpDown className='h-4 w-4 ml-1' />
-                </Button>
-              </CollapsibleTrigger>
-            </div>
-            <CardDescription>
-              {hasDestinations
-                ? 'Not used while Meta destinations exist above — delivery uses the destinations. Kept for reference and rollback.'
-                : 'Used only when no Meta destination is configured above. Add a destination to switch to multi-pixel delivery.'}
-            </CardDescription>
-          </CardHeader>
-          <CollapsibleContent>
-            <CardContent>
-              <div className='grid gap-6 sm:grid-cols-2'>
-                <div className='space-y-2'>
-                  <Label htmlFor='meta-pixel-id'>Pixel ID</Label>
-                  <Input
-                    id='meta-pixel-id'
-                    value={metaPixelId}
-                    onChange={e => setMetaPixelId(e.target.value)}
-                    placeholder='123456789012345'
-                    className='bg-background/50'
-                  />
-                </div>
-                <div className='space-y-2'>
-                  <Label htmlFor='meta-access-token'>Access Token</Label>
-                  <Input
-                    id='meta-access-token'
-                    type='password'
-                    value={metaAccessToken}
-                    onChange={e => setMetaAccessToken(e.target.value)}
-                    placeholder='EAA...'
-                    className='bg-background/50'
-                  />
-                </div>
-              </div>
-
-              <div className='grid gap-6 sm:grid-cols-2 mt-4'>
-                <div className='space-y-2'>
-                  <Label htmlFor='meta-test-code'>Test Event Code (Optional)</Label>
-                  <Input
-                    id='meta-test-code'
-                    value={metaTestCode}
-                    onChange={e => setMetaTestCode(e.target.value)}
-                    placeholder='TEST12345'
-                    className='bg-background/50'
-                  />
-                  <p className='text-xs text-muted-foreground'>
-                    Use this to test server-side events in Meta Events Manager. Leave empty for production.
-                  </p>
-                </div>
-                <div className='flex items-center justify-between rounded-lg border bg-background/50 px-3 py-2'>
-                  <div className='space-y-0.5'>
-                    <Label htmlFor='meta-test-mode'>Enable Test Mode</Label>
-                    <p className='text-xs text-muted-foreground'>
-                      Route events to the Meta Test Events tool (must be on with a test code to see server events).
-                    </p>
-                  </div>
-                  <Switch id='meta-test-mode' checked={metaTestMode} onCheckedChange={setMetaTestMode} />
-                </div>
-              </div>
-
-              <div className='mt-4'>
-                <a
-                  href='https://developers.facebook.com/docs/marketing-api/conversions-api/get-started'
-                  target='_blank'
-                  rel='noreferrer'
-                  className='text-sm text-primary hover:underline inline-flex items-center gap-1'
-                >
-                  How to get Meta CAPI credentials <ExternalLink className='h-3 w-3' />
-                </a>
-              </div>
-            </CardContent>
-          </CollapsibleContent>
-        </Card>
-      </Collapsible>
         </TabsContent>
 
         {/* TikTok — same visual language as Meta (header + purchase timing +

@@ -28,10 +28,6 @@ vi.mock('@tanstack/react-router', () => ({
 
 const BASE_SETTINGS = {
   tracking_meta_enabled: 'true',
-  tracking_meta_pixel_id: '',
-  tracking_meta_access_token: '',
-  tracking_meta_test_code: '',
-  tracking_meta_test_mode: 'false',
   tracking_meta_purchase_mode: 'instant',
   tracking_meta_validated_status: '',
   tracking_tiktok_enabled: 'false',
@@ -102,32 +98,22 @@ describe('TrackingSettings provider navigation', () => {
   })
 })
 
-describe('TrackingSettings legacy fallback section', () => {
+describe('TrackingSettings legacy section removed (Boss 2026-12-16)', () => {
   beforeEach(() => {
     vi.clearAllMocks()
     useEntitlementsStore.setState({ features: ['*'], loaded: true })
   })
 
-  it('keeps legacy fields accessible when no destinations exist', async () => {
+  it('does not render the legacy single-pixel configuration', async () => {
     const screen = await renderSettings({ tracking_meta_destinations: '' })
-    await expect.element(screen.getByText('Legacy Meta Configuration')).toBeVisible()
-    // Expanded by default: credential fields reachable.
-    await expect.element(screen.getByLabelText('Pixel ID')).toBeVisible()
-  })
-
-  it('collapses legacy fields once a destination exists, with fallback-only notice', async () => {
-    const screen = await renderSettings({
-      tracking_meta_destinations: JSON.stringify([
-        { id: 'primary', label: 'Main Pixel', pixelId: '111', accessToken: '', hasAccessToken: true, enabled: true },
-      ]),
-    })
-    await expect.element(screen.getByText('Legacy Meta Configuration')).toBeVisible()
-    await expect.element(screen.getByText('Fallback only')).toBeVisible()
-    await expect.element(screen.getByText(/not used while meta destinations exist/i)).toBeVisible()
-    // Collapsed: credential inputs hidden until expanded.
+    await expect.element(screen.getByText('Meta Destinations (Pixels)')).toBeVisible()
+    await expect.element(screen.getByText('Legacy Meta Configuration')).not.toBeInTheDocument()
+    await expect.element(screen.getByText('Fallback only')).not.toBeInTheDocument()
+    // Pixel credentials live on destination rows only — no standalone
+    // legacy Pixel ID / Access Token / test-code fields.
     await expect.element(screen.getByLabelText('Pixel ID')).not.toBeInTheDocument()
-    await userEvent.click(screen.getByRole('button', { name: /show/i }))
-    await expect.element(screen.getByLabelText('Pixel ID')).toBeVisible()
+    await expect.element(screen.getByLabelText('Access Token')).not.toBeInTheDocument()
+    await expect.element(screen.getByLabelText(/test event code/i)).not.toBeInTheDocument()
   })
 })
 
