@@ -214,4 +214,65 @@ describe('TenantRegistrySyncService system tenant', () => {
       quotaState: { included: null, postpaid: true },
     });
   });
+
+  it('carries trustedPostpaid and stays absent-safe for old/malformed payloads', async () => {
+    process.env.PLATFORM_API_URL = 'http://platform.test/api';
+    process.env.INTERNAL_SERVICE_SECRET = 'service-secret';
+    global.fetch = jest.fn().mockResolvedValue({
+      ok: true,
+      json: async () => ({
+        tenants: [
+          {
+            id: 'tenant-1',
+            slug: 'trusted',
+            status: 'ACTIVE',
+            hosts: [],
+            trustedPostpaid: {
+              enabled: true,
+              depositHeld: 12000,
+              peakMonthly: 12000,
+              requiredDeposit: 15000,
+              unpaidDepositDue: 3000,
+              currency: 'BDT',
+            },
+          },
+          // Older platform payload: no trustedPostpaid key at all.
+          { id: 'tenant-2', slug: 'legacy', status: 'ACTIVE', hosts: [] },
+          // Malformed amounts never reach the tenant as NaN/strings.
+          {
+            id: 'tenant-3',
+            slug: 'mangled',
+            status: 'ACTIVE',
+            hosts: [],
+            trustedPostpaid: {
+              enabled: 'yes',
+              depositHeld: '12000',
+              peakMonthly: null,
+              currency: 42,
+            },
+          },
+        ],
+      }),
+    }) as any;
+    const registry = new TenantRegistryService();
+    const service = new TenantRegistrySyncService(registry);
+    await expect(service.refreshNow()).resolves.toBe(true);
+    expect(registry.resolveBySlug('trusted')?.trustedPostpaid).toEqual({
+      enabled: true,
+      depositHeld: 12000,
+      peakMonthly: 12000,
+      requiredDeposit: 15000,
+      unpaidDepositDue: 3000,
+      currency: 'BDT',
+    });
+    expect(registry.resolveBySlug('legacy')?.trustedPostpaid).toBeUndefined();
+    expect(registry.resolveBySlug('mangled')?.trustedPostpaid).toEqual({
+      enabled: false,
+      depositHeld: 0,
+      peakMonthly: 0,
+      requiredDeposit: 0,
+      unpaidDepositDue: 0,
+      currency: 'BDT',
+    });
+  });
 });

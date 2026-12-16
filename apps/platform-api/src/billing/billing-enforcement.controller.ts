@@ -17,6 +17,8 @@ import { DepositService } from './deposits.service';
 import {
   ApplyOfferDto,
   CreateOfferDto,
+  DisableTrustedPostpaidDto,
+  EnableTrustedPostpaidDto,
   GrantPostpaidDto,
   ReviewDecisionDto,
 } from './dto/enforcement.dto';
@@ -64,6 +66,39 @@ export class BillingEnforcementController {
     @CurrentPlatformUser() user?: { id: string },
   ) {
     return this.billingMode.revoke(dto.tenantId, dto.metric, user?.id);
+  }
+
+  // --- Trusted-tenant postpaid + security deposit ---
+  // Console-enabled only; a tenant can never self-enable. The
+  // deposit held always equals the highest monthly bill so far.
+
+  @Get('trusted-postpaid/:tenantId')
+  @Roles(...READ_ROLES)
+  trustedStatus(@Param('tenantId', ParseUUIDPipe) tenantId: string) {
+    return this.billingMode.getTrustedStatus(tenantId);
+  }
+
+  @Post('trusted-postpaid/enable')
+  @Roles('SUPERADMIN', 'BILLING')
+  enableTrusted(
+    @Body() dto: EnableTrustedPostpaidDto,
+    @CurrentPlatformUser() user?: { id: string },
+  ) {
+    return this.billingMode.enableTrusted(
+      dto.tenantId,
+      dto.initialDeposit,
+      user?.id,
+      dto.reason,
+    );
+  }
+
+  @Post('trusted-postpaid/disable')
+  @Roles('SUPERADMIN', 'BILLING')
+  disableTrusted(
+    @Body() dto: DisableTrustedPostpaidDto,
+    @CurrentPlatformUser() user?: { id: string },
+  ) {
+    return this.billingMode.disableTrusted(dto.tenantId, user?.id);
   }
 
   // --- Offers (F3) ---

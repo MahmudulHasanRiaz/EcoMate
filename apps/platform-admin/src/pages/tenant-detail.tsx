@@ -37,6 +37,7 @@ import { TenantEmailBalanceCard } from './tenant-email-balance';
 import { TenantMediaRetentionCard } from './tenant-media-retention';
 import { TenantPricingCard } from './tenant-pricing';
 import { TenantSmsBalanceCard } from './tenant-sms-balance';
+import { TenantTrustedPostpaidCard } from './tenant-trusted-postpaid';
 
 type ConfirmKind =
   | 'impersonate'
@@ -1326,6 +1327,8 @@ export function TenantDetailPage() {
       <TenantEmailBalanceCard tenantId={tenantId} />
 
       <TenantSmsBalanceCard tenantId={tenantId} />
+
+      <TenantTrustedPostpaidCard tenantId={tenantId} />
 
       <TenantMediaRetentionCard
         tenant={tenant}

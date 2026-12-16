@@ -50,6 +50,14 @@ export interface PlatformRegistryResponse {
       minimumMonthly?: unknown;
       currency?: unknown;
     } | null;
+    trustedPostpaid?: {
+      enabled?: unknown;
+      depositHeld?: unknown;
+      peakMonthly?: unknown;
+      requiredDeposit?: unknown;
+      unpaidDepositDue?: unknown;
+      currency?: unknown;
+    } | null;
   }>;
 }
 
@@ -169,6 +177,24 @@ export class TenantRegistrySyncService
                 }
               : undefined;
 
+          const trusted = tenant.trustedPostpaid;
+          const amount = (value: unknown): number =>
+            typeof value === 'number' && Number.isFinite(value) ? value : 0;
+          const trustedPostpaid =
+            trusted && typeof trusted === 'object'
+              ? {
+                  enabled: trusted.enabled === true,
+                  depositHeld: amount(trusted.depositHeld),
+                  peakMonthly: amount(trusted.peakMonthly),
+                  requiredDeposit: amount(trusted.requiredDeposit),
+                  unpaidDepositDue: amount(trusted.unpaidDepositDue),
+                  currency:
+                    typeof trusted.currency === 'string'
+                      ? trusted.currency
+                      : 'BDT',
+                }
+              : undefined;
+
           return {
             id: tenant.id,
             slug: tenant.slug,
@@ -188,6 +214,7 @@ export class TenantRegistrySyncService
             blockedAreas,
             quotaState,
             effectivePricing,
+            trustedPostpaid,
             planName: tenant.plan?.name,
             subscriptionStatus: tenant.subscription?.status ?? null,
             trialEndsAt:

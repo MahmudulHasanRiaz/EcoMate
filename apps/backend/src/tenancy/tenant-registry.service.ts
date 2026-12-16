@@ -5,6 +5,21 @@ import {
   type TenantDomainConfig,
 } from './tenant-host';
 
+/**
+ * Trusted postpaid deposit state, computed by the platform and carried
+ * display-only: the tenant pays month-end for usage, and the held
+ * deposit always equals the highest monthly bill so far. The backend
+ * never computes these numbers.
+ */
+export interface TrustedPostpaidState {
+  enabled: boolean;
+  depositHeld: number;
+  peakMonthly: number;
+  requiredDeposit: number;
+  unpaidDepositDue: number;
+  currency: string;
+}
+
 export interface TenantRegistryRecord {
   id: string;
   slug: string;
@@ -58,6 +73,12 @@ export interface TenantRegistryRecord {
     minimumMonthly: number | null;
     currency: string;
   };
+  /**
+   * Trusted postpaid deposit state from the platform registry.
+   * Absent/null on older platform payloads and for tenants who are
+   * not on trusted postpaid.
+   */
+  trustedPostpaid?: TrustedPostpaidState | null;
 }
 
 /**

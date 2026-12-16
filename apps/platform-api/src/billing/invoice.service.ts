@@ -20,6 +20,13 @@ export interface CreateInvoiceInput {
   lines: InvoiceLineInput[];
   /** Flat discount in the invoice currency. Defaults to 0. */
   discount?: number;
+  /**
+   * Portion of the subtotal that is never taxed (trusted postpaid
+   * security-deposit top-up — held money, not revenue). Taxable =
+   * subtotal − discount − nonTaxableAmount, clamped at 0. The
+   * amount stays in the subtotal/total; only the tax base shrinks.
+   */
+  nonTaxableAmount?: number;
   /** Tax rate percent. Defaults to the platform tax setting. */
   taxRatePercent?: number;
   dueAt?: Date;
@@ -263,14 +270,33 @@ export class InvoiceService {
         'Discount must be between 0 and the invoice subtotal',
       );
     }
-    const taxable = round2(Number(invoice.subtotal) - amount);
+    // A trusted-postpaid deposit top-up line is held money, never
+    // taxed — keep it out of the tax base on discount recompute too
+    // (createInvoice received it as nonTaxableAmount).
+    const nonTaxable = round2(
+      Math.max(
+        0,
+        Number(
+          (invoice.metadata as Record<string, unknown> | null)
+            ?.trustedDepositAmount ?? 0,
+        ) || 0,
+      ),
+    );
+    const taxable = round2(
+      Math.max(0, Number(invoice.subtotal) - amount - nonTaxable),
+    );
     const taxSettings = this.settings.getTax();
     const tax = taxSettings.inclusive
       ? 0
       : round2((taxable * taxSettings.ratePercent) / 100);
     const updated = await client.invoice.update({
       where: { id: invoiceId },
-      data: { discount: amount, tax, total: round2(taxable + tax) },
+      // Total keeps the non-taxable portion; only the tax base shrinks.
+      data: {
+        discount: amount,
+        tax,
+        total: round2(Number(invoice.subtotal) - amount + tax),
+      },
     });
     await this.audit.record({
       actorId,
@@ -323,11 +349,13 @@ export class InvoiceService {
     if (discount > subtotal) {
       throw new BadRequestException('Discount cannot exceed the subtotal');
     }
-    const taxable = round2(subtotal - discount);
+    const nonTaxable = round2(Math.max(0, input.nonTaxableAmount ?? 0));
+    const taxable = round2(Math.max(0, subtotal - discount - nonTaxable));
     const taxSettings = this.settings.getTax();
     const rate = input.taxRatePercent ?? taxSettings.ratePercent;
     const tax = taxSettings.inclusive ? 0 : round2((taxable * rate) / 100);
-    const total = round2(taxable + tax);
+    // Total keeps the non-taxable portion; only the tax base shrinks.
+    const total = round2(subtotal - discount + tax);
     if (total < 0) {
       throw new BadRequestException('Invoice total cannot be negative');
     }

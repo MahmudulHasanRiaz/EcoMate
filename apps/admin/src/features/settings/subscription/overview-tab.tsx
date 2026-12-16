@@ -21,6 +21,7 @@ import {
   ACCESS_STATE_META,
   daysLeftLabel,
   formatDate,
+  money,
   prettyFeature,
 } from './lib'
 
@@ -50,6 +51,7 @@ export function OverviewTab({ onSelectPlans }: OverviewTabProps) {
   })
 
   const snapshot = snapshotQuery.data
+  const trustedPostpaid = snapshot?.trustedPostpaid
   const accessState = snapshot?.accessState ?? 'full'
   const stateMeta = ACCESS_STATE_META[accessState]
   const features = snapshot?.features ?? []
@@ -187,6 +189,65 @@ export function OverviewTab({ onSelectPlans }: OverviewTabProps) {
           </CardContent>
         </Card>
       </div>
+
+      {trustedPostpaid?.enabled ? (
+        <Card className='gap-3 rounded py-4'>
+          <CardHeader className='px-5 pb-0'>
+            <CardTitle className='text-base'>Trusted postpaid</CardTitle>
+          </CardHeader>
+          <CardContent className='space-y-3 px-5'>
+            <div className='flex flex-wrap gap-x-10 gap-y-3'>
+              <div>
+                <p className='text-xs text-muted-foreground'>Deposit held</p>
+                <p className='text-sm font-semibold'>
+                  {money(
+                    trustedPostpaid.depositHeld,
+                    trustedPostpaid.currency,
+                  )}
+                </p>
+              </div>
+              <div>
+                <p className='text-xs text-muted-foreground'>
+                  Highest monthly bill
+                </p>
+                <p className='text-sm font-semibold'>
+                  {money(
+                    trustedPostpaid.peakMonthly,
+                    trustedPostpaid.currency,
+                  )}
+                </p>
+              </div>
+              <div>
+                <p className='text-xs text-muted-foreground'>
+                  Required deposit
+                </p>
+                <p className='text-sm font-semibold'>
+                  {money(
+                    trustedPostpaid.requiredDeposit,
+                    trustedPostpaid.currency,
+                  )}
+                </p>
+              </div>
+              {trustedPostpaid.unpaidDepositDue > 0 ? (
+                <div>
+                  <p className='text-xs text-muted-foreground'>Deposit due</p>
+                  <p className='text-sm font-semibold text-amber-600 dark:text-amber-400'>
+                    {money(
+                      trustedPostpaid.unpaidDepositDue,
+                      trustedPostpaid.currency,
+                    )}
+                  </p>
+                </div>
+              ) : null}
+            </div>
+            <p className='text-xs text-muted-foreground'>
+              {
+                'You pay each month-end for what you used. Your held deposit always equals your highest monthly bill — if a month goes higher, only the difference is added.'
+              }
+            </p>
+          </CardContent>
+        </Card>
+      ) : null}
 
       <Card>
         <CardHeader>

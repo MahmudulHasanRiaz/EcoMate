@@ -24,6 +24,30 @@ export class GrantPostpaidDto {
   reason?: string;
 }
 
+/**
+ * Trusted-tenant postpaid (Boss 2026-12-16): console-enabled only.
+ * `initialDeposit` is the estimated deposit held upfront; it seeds
+ * the peak the held deposit must always equal.
+ */
+export class EnableTrustedPostpaidDto {
+  @IsString()
+  tenantId!: string;
+
+  @IsNumber({ maxDecimalPlaces: 2 })
+  @Min(0)
+  @Max(999_999_999)
+  initialDeposit!: number;
+
+  @IsOptional()
+  @IsString()
+  reason?: string;
+}
+
+export class DisableTrustedPostpaidDto {
+  @IsString()
+  tenantId!: string;
+}
+
 /** Offers (F3): coupon / flat campaign / free months / time-limited promo. */
 export class CreateOfferDto {
   @IsIn(['coupon', 'flat_campaign', 'free_months', 'promo'])

@@ -13,6 +13,21 @@ export interface EntitlementSnapshot {
   graceEndsAt?: string | null
   /** C2b prepaid quota state (absent on older backends). */
   quotaState?: QuotaState | null
+  /** Trusted postpaid deposit state (absent/null when not on postpaid). */
+  trustedPostpaid?: TrustedPostpaid | null
+}
+
+/**
+ * Trusted postpaid deposit state, from GET /entitlements/me. The held
+ * deposit always equals the highest monthly bill so far.
+ */
+export interface TrustedPostpaid {
+  enabled: boolean
+  depositHeld: number
+  peakMonthly: number
+  requiredDeposit: number
+  unpaidDepositDue: number
+  currency: string
 }
 
 /** C2b prepaid quota state, from GET /entitlements/me. */

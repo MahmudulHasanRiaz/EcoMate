@@ -2,7 +2,33 @@ import { BillingModeService } from './billing-mode.service';
 
 function makeService() {
   const grants: any[] = [];
+  const invoiceRows: any[] = [];
   const prisma: any = {
+    $transaction: jest.fn(async (cb: any) => cb(prisma)),
+    invoice: {
+      findMany: jest.fn(async ({ where }: any) =>
+        invoiceRows.filter(
+          (row) =>
+            row.tenantId === where.tenantId &&
+            row.status === where.status &&
+            (!where.OR ||
+              where.OR.some(
+                (cond: any) =>
+                  row.metadata?.trustedDepositKind ===
+                  cond.metadata.equals,
+              )),
+        ),
+      ),
+      findUnique: jest.fn(
+        async ({ where }: any) =>
+          invoiceRows.find((row) => row.id === where.id) ?? null,
+      ),
+      update: jest.fn(async ({ where, data }: any) => {
+        const row = invoiceRows.find((r) => r.id === where.id);
+        Object.assign(row, data);
+        return row;
+      }),
+    },
     tenant: {
       findUnique: jest.fn(async ({ where }: any) =>
         where.id === 'tenant-1' ? { id: 'tenant-1' } : null,
@@ -25,19 +51,53 @@ function makeService() {
         ) ?? null,
       ),
       create: jest.fn(async ({ data }: any) => {
-        const row = { id: `grant-${grants.length + 1}`, ...data, revokedAt: null };
+        const row = {
+          id: `grant-${grants.length + 1}`,
+          depositHeldAmount: 0,
+          peakMonthlyAmount: 0,
+          createdAt: new Date(),
+          ...data,
+          revokedAt: null,
+        };
         grants.push(row);
         return row;
       }),
       update: jest.fn(async ({ where, data }: any) => {
         const row = grants.find((g) => g.id === where.id);
-        Object.assign(row, data);
+        for (const [key, value] of Object.entries(data)) {
+          row[key] =
+            value && typeof value === 'object' && 'increment' in (value as any)
+              ? (row[key] ?? 0) + (value as any).increment
+              : value;
+        }
         return row;
       }),
     },
   };
   const audit: any = { record: jest.fn().mockResolvedValue(undefined) };
-  return { prisma, audit, service: new BillingModeService(prisma, audit) };
+  const invoices: any = {
+    createInvoice: jest.fn(async (input: any) => {
+      const row = {
+        id: `inv-${invoiceRows.length + 1}`,
+        number: `INV-2612-${String(invoiceRows.length + 1).padStart(4, '0')}`,
+        tenantId: input.tenantId,
+        status: 'OPEN',
+        kind: input.kind,
+        total: input.lines[0].unitPrice,
+        metadata: input.metadata ?? {},
+      };
+      invoiceRows.push(row);
+      return row;
+    }),
+  };
+  return {
+    prisma,
+    audit,
+    invoices,
+    invoiceRows,
+    grants,
+    service: new BillingModeService(prisma, audit, invoices),
+  };
 }
 
 describe('BillingModeService — prepaid by default, postpaid by exception', () => {
@@ -95,5 +155,125 @@ describe('BillingModeService — prepaid by default, postpaid by exception', () 
     await expect(
       service.revoke('tenant-1', 'orders_per_month', 'op-1'),
     ).rejects.toThrow('No active postpaid grant');
+  });
+});
+
+describe('BillingModeService — trusted postpaid security deposit', () => {
+  it('enable invoices the initial estimated deposit, untaxed, no subscription', async () => {
+    const { service, invoices } = makeService();
+    const result = await service.enableTrusted('tenant-1', 900, 'op-1', 'Key client');
+    expect(result.depositDue).toBe(900);
+    expect(result.invoice).toMatchObject({ total: 900, status: 'OPEN' });
+    expect(invoices.createInvoice).toHaveBeenCalledWith(
+      expect.objectContaining({
+        kind: 'MANUAL',
+        taxRatePercent: 0,
+        metadata: expect.objectContaining({
+          trustedDepositAmount: 900,
+          trustedDepositKind: 'initial',
+        }),
+      }),
+      'op-1',
+    );
+    expect(invoices.createInvoice.mock.calls[0][0].subscriptionId).toBeUndefined();
+    expect(result.status).toMatchObject({
+      enabled: true,
+      depositHeld: 0,
+      peakMonthly: 900,
+      requiredDeposit: 900,
+      unpaidDepositDue: 900,
+      currency: 'BDT',
+    });
+    // Every meter is postpaid under the '*' grant.
+    expect(await service.isPostpaid('tenant-1', 'orders_per_month')).toBe(true);
+  });
+
+  it('re-enabling with the same estimate invoices nothing twice', async () => {
+    const { service, invoices } = makeService();
+    await service.enableTrusted('tenant-1', 900, 'op-1');
+    const again = await service.enableTrusted('tenant-1', 900, 'op-1');
+    expect(again.depositDue).toBe(0);
+    expect(again.invoice).toBeNull();
+    expect(invoices.createInvoice).toHaveBeenCalledTimes(1);
+  });
+
+  it('paid deposit lands in held exactly once; month-end tops up to the peak', async () => {
+    const { service, prisma, invoiceRows } = makeService();
+    await service.enableTrusted('tenant-1', 900, 'op-1');
+    // Tenant pays the initial deposit invoice.
+    invoiceRows[0].status = 'PAID';
+    expect(await service.applyPaidDeposit(prisma, invoiceRows[0].id)).toEqual({
+      applied: 900,
+    });
+    // Idempotent: a replay never double-holds.
+    expect(await service.applyPaidDeposit(prisma, invoiceRows[0].id)).toEqual({
+      applied: 0,
+    });
+    expect((await service.getTrustedStatus('tenant-1')).depositHeld).toBe(900);
+
+    // Month bill 1200 → top-up 300, peak 1200.
+    const month1 = await service.monthEndTopUp('tenant-1', 1200);
+    expect(month1).toMatchObject({
+      requiredDeposit: 1200,
+      depositTopUpDue: 300,
+      totalDue: 1500,
+      newPeak: 1200,
+    });
+    // The 300 top-up invoice is OPEN (unpaid): next month bill 800
+    // charges no further top-up.
+    invoiceRows.push({
+      id: 'inv-topup',
+      tenantId: 'tenant-1',
+      status: 'OPEN',
+      metadata: { trustedDepositAmount: 300, trustedDepositKind: 'topup' },
+    });
+    const month2 = await service.monthEndTopUp('tenant-1', 800);
+    expect(month2).toMatchObject({ depositTopUpDue: 0, totalDue: 800 });
+    // Top-up paid → held 1200; month bill 1500 → another 300.
+    invoiceRows[1].status = 'PAID';
+    await service.applyPaidDeposit(prisma, 'inv-topup');
+    const month3 = await service.monthEndTopUp('tenant-1', 1500);
+    expect(month3).toMatchObject({
+      requiredDeposit: 1500,
+      depositTopUpDue: 300,
+      totalDue: 1800,
+    });
+  });
+
+  it('an OPEN deposit invoice is never applied as held', async () => {
+    const { service, prisma, invoiceRows } = makeService();
+    await service.enableTrusted('tenant-1', 900, 'op-1');
+    expect(await service.applyPaidDeposit(prisma, invoiceRows[0].id)).toEqual({
+      applied: 0,
+    });
+    expect((await service.getTrustedStatus('tenant-1')).depositHeld).toBe(0);
+  });
+
+  it('disable revokes trusted but keeps held + peak recorded', async () => {
+    const { service, prisma, invoiceRows } = makeService();
+    await service.enableTrusted('tenant-1', 900, 'op-1');
+    invoiceRows[0].status = 'PAID';
+    await service.applyPaidDeposit(prisma, invoiceRows[0].id);
+    const status = await service.disableTrusted('tenant-1', 'op-1');
+    expect(status).toMatchObject({
+      enabled: false,
+      depositHeld: 900,
+      peakMonthly: 900,
+    });
+    expect(await service.isPostpaid('tenant-1', 'orders_per_month')).toBe(false);
+    expect(await service.monthEndTopUp('tenant-1', 5000)).toBeNull();
+    await expect(service.disableTrusted('tenant-1', 'op-1')).rejects.toThrow(
+      'does not have trusted postpaid enabled',
+    );
+  });
+
+  it('rejects a negative initial deposit and unknown tenants', async () => {
+    const { service } = makeService();
+    await expect(service.enableTrusted('tenant-1', -1, 'op-1')).rejects.toThrow(
+      'Initial deposit',
+    );
+    await expect(service.enableTrusted('tenant-404', 900, 'op-1')).rejects.toThrow(
+      'Tenant not found',
+    );
   });
 });

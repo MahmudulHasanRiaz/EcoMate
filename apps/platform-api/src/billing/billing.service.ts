@@ -6,6 +6,7 @@ import {
   Injectable,
   Logger,
   NotFoundException,
+  Optional,
 } from '@nestjs/common';
 import { AuditService } from '../common/audit.service';
 import { PlatformMailService } from '../common/platform-mail.service';
@@ -23,6 +24,7 @@ import { CreatePaymentMethodDto } from './dto/create-payment-method.dto';
 import { SubmitProofDto } from './dto/submit-proof.dto';
 import { UpdateCouponDto } from './dto/update-coupon.dto';
 import { UpdatePaymentMethodDto } from './dto/update-payment-method.dto';
+import { BillingModeService } from './billing-mode.service';
 import { InvoicePdfService } from './invoice-pdf.service';
 import { InvoiceService } from './invoice.service';
 
@@ -69,6 +71,12 @@ export class BillingService {
     // creditTopUp in-transaction.
     @Inject(forwardRef(() => SmsBalanceService))
     private readonly smsBalance: SmsBalanceService,
+    // Trusted postpaid deposit: applyPaidInvoiceEffects moves a paid
+    // invoice's deposit amount into the held balance. Same module,
+    // acyclic (BillingModeService -> InvoiceService -> globals).
+    // @Optional so older specs constructing BillingService without
+    // it keep working; BillingModule always provides it in the app.
+    @Optional() private readonly billingMode?: BillingModeService,
   ) {}
 
   async proofQueue(query: {
@@ -430,6 +438,14 @@ export class BillingService {
       status: 'PAID',
       number: invoice.number,
     });
+    // Trusted postpaid deposit: a paid initial-deposit or month-end
+    // top-up invoice moves its deposit amount into the held balance,
+    // in this same transaction. Only on the PAID transition;
+    // applyPaidDeposit is itself idempotent (metadata flag), so a
+    // replay can never double-hold.
+    if (transitioned && this.billingMode) {
+      await this.billingMode.applyPaidDeposit(tx, invoice.id);
+    }
 
     let extended: {
       currentPeriodStart: Date;

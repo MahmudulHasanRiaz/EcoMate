@@ -803,6 +803,13 @@ const PHRASES: Record<string, string> = {
   'Enable Test Mode': 'টেস্ট মোড চালু করুন',
   'Test Mode': 'টেস্ট মোড',
   'Current plan': 'বর্তমান প্ল্যান',
+  'Trusted postpaid': 'ট্রাস্টেড পোস্টপেইড',
+  'Deposit held': 'জমা থাকা ডিপোজিট',
+  'Highest monthly bill': 'সবচেয়ে বেশি মাসিক বিল',
+  'Required deposit': 'দরকারি ডিপোজিট',
+  'Deposit due': 'বাকি ডিপোজিট',
+  'You pay each month-end for what you used. Your held deposit always equals your highest monthly bill — if a month goes higher, only the difference is added.':
+    'প্রতি মাসের শেষে যতটুকু ব্যবহার করেছেন, শুধু ততটুকুর টাকাই দেন। আপনার জমা ডিপোজিট সবসময় সবচেয়ে বেশি মাসিক বিলের সমান থাকে — কোনো মাসে বিল বেশি হলে শুধু বাড়তি অংশটাই যোগ হয়।',
   'Courier Calibration': 'কুরিয়ার ক্যালিব্রেশন',
   'Zone Groups': 'জোন গ্রুপ',
   'Delivery Areas': 'ডেলিভারি এলাকা',

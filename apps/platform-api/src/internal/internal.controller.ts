@@ -480,6 +480,20 @@ export class InternalController {
               : null,
           blockedAreas,
           quotaState,
+          // Trusted postpaid + security deposit (Boss 2026-12-16):
+          // console-enabled only; the tenant backend shows the held
+          // deposit / required deposit / unpaid top-up from this.
+          // Null for the system tenant (never billed) and for tenants
+          // that have never had a '*' grant.
+          trustedPostpaid: tenant.isSystem
+            ? null
+            : await this.billingMode
+                .getTrustedStatus(tenant.id)
+                .then((status) =>
+                  status.enabled || status.depositHeld > 0
+                    ? status
+                    : null,
+                ),
           effectivePricing: {
             baseFee: effectivePricing.baseFee?.amount ?? null,
             ratePerUnit: effectivePricing.metering?.ratePerUnit ?? null,

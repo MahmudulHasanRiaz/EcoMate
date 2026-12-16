@@ -35,6 +35,21 @@ describe('admin Bangla layer', () => {
     expect(translateText('This Month')).toBe('এই মাস')
   })
 
+  it('trusted postpaid card is fully Bangla, never mixed', () => {
+    expect(translateText('Trusted postpaid')).toBe('ট্রাস্টেড পোস্টপেইড')
+    expect(translateText('Deposit held')).toBe('জমা থাকা ডিপোজিট')
+    expect(translateText('Highest monthly bill')).toBe('সবচেয়ে বেশি মাসিক বিল')
+    expect(translateText('Required deposit')).toBe('দরকারি ডিপোজিট')
+    expect(translateText('Deposit due')).toBe('বাকি ডিপোজিট')
+    expect(
+      translateText(
+        'You pay each month-end for what you used. Your held deposit always equals your highest monthly bill — if a month goes higher, only the difference is added.',
+      ),
+    ).toBe(
+      'প্রতি মাসের শেষে যতটুকু ব্যবহার করেছেন, শুধু ততটুকুর টাকাই দেন। আপনার জমা ডিপোজিট সবসময় সবচেয়ে বেশি মাসিক বিলের সমান থাকে — কোনো মাসে বিল বেশি হলে শুধু বাড়তি অংশটাই যোগ হয়।',
+    )
+  })
+
   it('never touches user data', () => {
     expect(translateText('sales@ecomate.bd')).toBe('sales@ecomate.bd')
     expect(translateText('https://example.com/orders')).toBe(

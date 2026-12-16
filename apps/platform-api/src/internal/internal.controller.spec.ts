@@ -130,6 +130,16 @@ function makeController() {
   };
   const billingMode = {
     isPostpaid: jest.fn().mockResolvedValue(false),
+    getTrustedStatus: jest.fn().mockResolvedValue({
+      enabled: false,
+      depositHeld: 0,
+      peakMonthly: 0,
+      requiredDeposit: 0,
+      unpaidDepositDue: 0,
+      currency: 'BDT',
+      reason: null,
+      grantedAt: null,
+    }),
   };
   const retention = {
     resolveTenantRetention: jest.fn().mockResolvedValue({
@@ -624,6 +634,31 @@ describe('InternalController — registry pricing + blocking', () => {
       expect.any(String),
       'orders_per_month',
     );
+  });
+
+  it('publishes trusted postpaid status beside quotaState, null when never enabled', async () => {
+    const { controller, prisma, billingMode } = makeController();
+    prisma.tenant.findMany.mockResolvedValue([registryFixture()]);
+
+    const result = await controller.registry();
+    expect(result.tenants[0].trustedPostpaid).toBeNull();
+
+    billingMode.getTrustedStatus.mockResolvedValue({
+      enabled: true,
+      depositHeld: 1200,
+      peakMonthly: 1200,
+      requiredDeposit: 1200,
+      unpaidDepositDue: 0,
+      currency: 'BDT',
+      reason: 'Key client',
+      grantedAt: new Date('2026-12-16T00:00:00.000Z'),
+    });
+    const trusted = await controller.registry();
+    expect(trusted.tenants[0].trustedPostpaid).toMatchObject({
+      enabled: true,
+      depositHeld: 1200,
+      requiredDeposit: 1200,
+    });
   });
 
   it('resolves effective pricing: override beats purchase beats plan', async () => {
