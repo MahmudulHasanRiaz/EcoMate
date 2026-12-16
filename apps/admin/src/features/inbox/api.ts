@@ -176,6 +176,10 @@ export interface ConversationSummary {
   tags: string[]
   connectionId?: string
   accountName?: string
+  /** CONNECTED / DISCONNECTED / ERROR of the owning account row.
+   * History stays readable when disconnected; reply is blocked. */
+  connectionStatus?: string | null
+  connectionExternalAccountId?: string | null
   salesChannelEntityId?: string
   salesChannelEntityName?: string
   salesChannelEntityUsername?: string | null
@@ -409,6 +413,21 @@ function normalizeTags(value: unknown): string[] {
     .filter((tag): tag is string => Boolean(tag))
 }
 
+/** List preview: provider placeholder bodies ('[image]', …) read as
+ * the media kind, never the raw placeholder (Boss 2026-12-16). */
+export function previewLabel(preview: string | undefined): string | undefined {
+  if (!preview) return preview
+  const labels: Record<string, string> = {
+    '[image]': 'Photo',
+    '[video]': 'Video',
+    '[audio]': 'Voice message',
+    '[voice]': 'Voice message',
+    '[file]': 'Document',
+    '[sticker]': 'Sticker',
+  }
+  return labels[preview.trim().toLowerCase()] ?? preview
+}
+
 export function normalizeConversation(rawInput: unknown): ConversationSummary {
   const raw = asRecord(rawInput)
   const customer = asRecord(raw.customer)
@@ -427,9 +446,10 @@ export function normalizeConversation(rawInput: unknown): ConversationSummary {
     customerPhone:
       asString(pick(raw, ['customerPhone', 'phone'])) ??
       asString(customer.phone),
-    lastMessagePreview:
+    lastMessagePreview: previewLabel(
       asString(pick(raw, ['lastMessagePreview', 'lastMessageBody', 'preview'])) ??
-      asString(lastMessage.body),
+        asString(lastMessage.body),
+    ),
     lastMessageAt:
       asString(pick(raw, ['lastMessageAt', 'updatedAt', 'createdAt'])) ??
       asString(lastMessage.createdAt),
@@ -456,6 +476,14 @@ export function normalizeConversation(rawInput: unknown): ConversationSummary {
     accountName:
       asString(raw.accountName) ??
       asString(asRecord(raw.connection).displayName),
+    connectionStatus:
+      asString(raw.connectionStatus) ??
+      asString(asRecord(raw.connection).status) ??
+      null,
+    connectionExternalAccountId:
+      asString(raw.connectionExternalAccountId) ??
+      asString(asRecord(raw.connection).externalAccountId) ??
+      null,
     salesChannelEntityId:
       asString(raw.salesChannelEntityId) ??
       asString(asRecord(asRecord(raw.connection).salesChannelEntity).id),
@@ -1072,7 +1100,11 @@ export function messageStatusLabel(
   const status = (message.status ?? '').toUpperCase()
   if (status === 'SEEN' || status === 'READ' || seenThrough) return 'Seen'
   if (status === 'DELIVERED') return 'Delivered'
-  if (status === 'SENT' || status === 'QUEUED' || status === '') return 'Sent'
+  // Truthful status (Boss 2026-12-16): QUEUED means the provider has
+  // not accepted it yet — labelling it Sent hid real failures (admin
+  // showed Sent, customer never received). Only SENT is Sent.
+  if (status === 'SENT') return 'Sent'
+  if (status === 'QUEUED' || status === '') return 'Sending…'
   return status.charAt(0) + status.slice(1).toLowerCase()
 }
 
@@ -1148,10 +1180,50 @@ export async function sendInboxMessageRealtime(input: {
  * recordings go through here too — the generic media-library upload
  * rejects audio. Returns the attachment to send with the message.
  */
+export interface UploadInboxMediaOptions {
+  onProgress?: (pct: number) => void
+  signal?: AbortSignal
+}
+
+/**
+ * Client-side photo shrink before upload (Boss 2026-12-16: selecting
+ * a photo loaded forever). Phone photos are multi-MB; the server caps
+ * the long edge at 2048 anyway, so resize/compress in the browser to
+ * max 1600px JPEG first — upload becomes seconds, not a silent wait.
+ * GIF/AVIF and anything undecodable pass through untouched (server
+ * converts those); failure here never blocks the send.
+ */
+export async function prepareChatImage(file: File): Promise<File> {
+  if (!['image/jpeg', 'image/png', 'image/webp'].includes(file.type)) return file
+  if (file.size <= 800 * 1024) return file
+  try {
+    if (typeof createImageBitmap !== 'function' || typeof document === 'undefined') return file
+    const bitmap = await createImageBitmap(file)
+    const scale = Math.min(1, 1600 / Math.max(bitmap.width, bitmap.height))
+    if (scale >= 1 && file.size <= 1_500_000) return file
+    const canvas = document.createElement('canvas')
+    canvas.width = Math.max(1, Math.round(bitmap.width * scale))
+    canvas.height = Math.max(1, Math.round(bitmap.height * scale))
+    const ctx = canvas.getContext('2d')
+    if (!ctx) return file
+    ctx.drawImage(bitmap, 0, 0, canvas.width, canvas.height)
+    const blob = await new Promise<Blob | null>((resolve) =>
+      canvas.toBlob(resolve, 'image/jpeg', 0.85),
+    )
+    if (!blob || blob.size >= file.size) return file
+    return new File([blob], file.name.replace(/\.[^.]+$/, '') + '.jpg', {
+      type: 'image/jpeg',
+    })
+  } catch {
+    return file
+  }
+}
+
 export async function uploadInboxMedia(
   conversationId: string,
   file: File,
   durationSeconds?: number | null,
+  options?: UploadInboxMediaOptions,
 ): Promise<MessageAttachment> {
   const fd = new FormData()
   // durationSeconds BEFORE the file: @fastify/multipart yields the file
@@ -1170,7 +1242,19 @@ export async function uploadInboxMedia(
   }>(
     `/inbox/conversations/${encodeURIComponent(conversationId)}/upload`,
     fd,
-    { headers: { 'Content-Type': 'multipart/form-data' }, timeout: 120_000 },
+    {
+      headers: { 'Content-Type': 'multipart/form-data' },
+      // No silent 120s loading (Boss 2026-12-16): progress % shows,
+      // Cancel aborts, and 60s without completion is a clear error
+      // the composer offers to retry.
+      timeout: 60_000,
+      signal: options?.signal,
+      onUploadProgress: options?.onProgress
+        ? (e) => {
+            if (e.total) options.onProgress!(Math.min(100, Math.round((e.loaded / e.total) * 100)))
+          }
+        : undefined,
+    },
   )
   const data = (res.data ?? {}) as {
     kind?: string

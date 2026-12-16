@@ -446,6 +446,46 @@ describe('InboxService messages', () => {
     expect(prisma.inboxMessage.create).not.toHaveBeenCalled();
   });
 
+  it('disconnected Page history lists/opens with DISCONNECTED status, no status filter', async () => {
+    const { prisma, svc } = makeService();
+    const row = {
+      id: 'conv-1', channel: 'MESSENGER', status: 'OPEN', unreadCount: 0,
+      updatedAt: new Date(), lastMessageAt: new Date(), tags: [],
+      connection: {
+        id: 'conn-1', channel: 'MESSENGER', status: 'DISCONNECTED',
+        externalAccountId: 'page-1', displayName: 'Page One',
+        salesChannelEntityId: 'ent-1', salesChannelEntity: null,
+      },
+    };
+    prisma.inboxConversation.findMany.mockResolvedValue([row]);
+    const list: any = await inTenant(() => svc.listConversations({}));
+    const arg = prisma.inboxConversation.findMany.mock.calls[0][0];
+    expect(arg.where).toEqual({ tenantId: TENANT });
+    expect(list.data[0].connectionStatus).toBe('DISCONNECTED');
+    expect(list.data[0].connectionExternalAccountId).toBe('page-1');
+    prisma.inboxConversation.findFirst.mockResolvedValue(row);
+    const detail: any = await inTenant(() => svc.getConversation('conv-1'));
+    expect(detail.connectionStatus).toBe('DISCONNECTED');
+  });
+
+  it('disconnected Page reply rejects with the exact reconnect reason, never queued', async () => {
+    const { prisma, svc } = makeService();
+    prisma.inboxConversation.findFirst.mockResolvedValue({
+      ...conversation, channel: 'MESSENGER', connectionId: 'conn-1',
+    });
+    prisma.inboxChannelConnection.findFirst.mockResolvedValue({
+      id: 'conn-1', status: 'DISCONNECTED',
+    });
+    await expect(
+      inTenant(() =>
+        svc.postMessage('conv-1', { direction: 'OUTBOUND', body: 'Hello' }),
+      ),
+    ).rejects.toThrow(
+      'This Page is disconnected. Reconnect the Page to continue this conversation.',
+    );
+    expect(prisma.inboxMessage.create).not.toHaveBeenCalled();
+  });
+
   it('always allows an internal note, even when disconnected', async () => {
     const { prisma, svc } = makeService();
     prisma.inboxConversation.findFirst.mockResolvedValue(conversation);

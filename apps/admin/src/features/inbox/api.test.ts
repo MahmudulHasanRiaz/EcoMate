@@ -32,6 +32,9 @@ import {
   inboxApi,
   inboxSocketTarget,
   messageStatusLabel,
+  prepareChatImage,
+  previewLabel,
+  uploadInboxMedia,
   sendInboxMessageRealtime,
   subscribeInboxEvents,
 } from './api'
@@ -321,7 +324,7 @@ describe('inboxApi paths', () => {
     expect(mockApi.post).toHaveBeenCalledWith(
       '/inbox/conversations/c1/upload',
       expect.any(FormData),
-      expect.objectContaining({ timeout: 120_000 }),
+      expect.objectContaining({ timeout: 60_000 }),
     )
     expect(attachment).toEqual(
       expect.objectContaining({
@@ -742,7 +745,32 @@ describe('reactions, edit/delete, typing', () => {
     expect(messageStatusLabel({ ...base, status: 'SEEN' })).toBe('Seen')
     expect(messageStatusLabel({ ...base, status: 'READ' })).toBe('Seen')
     expect(messageStatusLabel({ ...base, pending: true })).toBe('Sending…')
+    // QUEUED is not Sent (Boss 2026-12-16 false-Sent failure)
+    expect(messageStatusLabel({ ...base, status: 'QUEUED' })).toBe('Sending…')
+    expect(messageStatusLabel({ ...base, status: '' })).toBe('Sending…')
     expect(messageStatusLabel({ ...base, kind: 'inbound', status: 'SEEN' })).toBeNull()
+  })
+
+  it('previewLabel maps provider placeholders and upload reports progress', async () => {
+    expect(previewLabel('[image]')).toBe('Photo')
+    expect(previewLabel('[video]')).toBe('Video')
+    expect(previewLabel('hello')).toBe('hello')
+    expect(previewLabel(undefined)).toBeUndefined()
+    // Small / non-resizable files pass through untouched
+    const small = new File(['x'], 'a.jpg', { type: 'image/jpeg' })
+    await expect(prepareChatImage(small)).resolves.toBe(small)
+    const gif = new File(['x'.repeat(900_000)], 'a.gif', { type: 'image/gif' })
+    await expect(prepareChatImage(gif)).resolves.toBe(gif)
+    mockApi.post.mockImplementation(async (_url: string, _fd: unknown, cfg: any) => {
+      cfg.onUploadProgress({ loaded: 50, total: 100 })
+      return { data: { kind: 'image', url: '/api/files?key=x', filename: 'a.jpg', size: 10, mimeType: 'image/jpeg' } }
+    })
+    const pcts: number[] = []
+    const att = await uploadInboxMedia('c1', small, null, { onProgress: (p) => pcts.push(p) })
+    expect(pcts).toEqual([50])
+    expect(att.url).toBe('/api/files?key=x')
+    const cfg = mockApi.post.mock.calls.at(-1)?.[2]
+    expect(cfg.timeout).toBe(60_000)
   })
 
   it('subscribes reaction/message-updated/viewer events and passes from/by/readThrough', () => {

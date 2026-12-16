@@ -1037,6 +1037,14 @@ export class InboxService {
     return { conversationId: conversation.id, message };
   }
 
+  /** Exact staff-facing reason a reply cannot leave on a disconnected
+   * account. History stays readable; only outbound is blocked. */
+  disconnectedReplyMessage(channel: string): string {
+    return channel === 'MESSENGER'
+      ? 'This Page is disconnected. Reconnect the Page to continue this conversation.'
+      : 'This account is disconnected. Reconnect the account to continue this conversation.';
+  }
+
   async postMessage(
     id: string,
     dto: PostMessageDto,
@@ -1085,6 +1093,20 @@ export class InboxService {
         // never sends. Both queues dedupe by message id, so
         // re-enqueueing an already-queued job is a no-op.
         if (existing.direction === 'OUTBOUND' && existing.status === 'QUEUED') {
+          // A disconnect between queue and retry must not resurrect
+          // the send: reject with the same clear reason as a fresh
+          // reply instead of enqueueing into a dead channel.
+          if (conversation.channel !== 'WEBSITE') {
+            const conn = await this.prisma.inboxChannelConnection.findFirst({
+              where: { tenantId, id: conversation.connectionId },
+              select: { status: true },
+            });
+            if (!conn || conn.status !== 'CONNECTED') {
+              throw new ConflictException(
+                this.disconnectedReplyMessage(conversation.channel),
+              );
+            }
+          }
           await this.enqueueOutbound(tenantId, existing.id, userId);
         }
         return existing;
@@ -1112,7 +1134,7 @@ export class InboxService {
         throw new ConflictException(
           conversation.channel === 'WEBSITE'
             ? 'Website live chat requires Unified Inbox + Storefront and must be turned on; the reply was not sent.'
-            : `${conversation.channel} is not connected for this tenant; the reply was not sent. Connect the channel first, or add an internal note.`,
+            : this.disconnectedReplyMessage(conversation.channel),
         );
       }
       // Website chat delivers through the database (SENT). External
@@ -2712,6 +2734,8 @@ export class InboxService {
       tags?: { tag: unknown }[];
       connection?: {
         id: string;
+        status?: string | null;
+        externalAccountId?: string | null;
         displayName?: string | null;
         salesChannelEntityId?: string | null;
         salesChannelEntity?: {
@@ -2752,6 +2776,12 @@ export class InboxService {
       ...rest,
       tags: (tags ?? []).map((t) => t.tag),
       accountName: row.connection?.displayName ?? null,
+      // Disconnect state rides every list/detail row so history can
+      // list/open instantly with a clear badge + blocked composer,
+      // without a second channels round-trip (Boss 2026-12-16).
+      connectionStatus: row.connection?.status ?? null,
+      connectionExternalAccountId:
+        row.connection?.externalAccountId ?? null,
       salesChannelEntityId:
         row.connection?.salesChannelEntityId ??
         row.connection?.salesChannelEntity?.id ??

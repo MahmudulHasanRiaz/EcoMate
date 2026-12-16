@@ -66,6 +66,7 @@ import { InboxChannels } from './channels'
 import { ThreadView } from './thread-view'
 import { useEntitlementsStore } from '@/stores/entitlements-store'
 import { useAuthStore } from '@/stores/auth-store'
+import { LanguageProvider } from '@/lib/language'
 
 function renderWorkspace() {
   const client = new QueryClient({
@@ -449,6 +450,52 @@ describe('InboxWorkspace', () => {
     await expect.element(send).toBeDisabled()
     await userEvent.fill(screen.getByRole('textbox', { name: 'Reply' }), 'Hello there')
     await expect.element(send).toBeEnabled()
+  })
+
+  it('disconnected Page: history normal, badge + notice, reply composer disabled, note works', async () => {
+    mockGet.mockImplementation(() => Promise.resolve({ data: [] }))
+    const screen = await renderThread(
+      [{ id: 'm1', body: 'Old customer message', kind: 'inbound' }],
+      { channel: 'MESSENGER', connectionStatus: 'DISCONNECTED', accountName: 'Page One' },
+    )
+    await expect.element(screen.getByText('Old customer message')).toBeInTheDocument()
+    await expect.element(screen.getByText('Disconnected', { exact: true })).toBeInTheDocument()
+    await expect.element(screen.getByText(
+      'This Page is disconnected. Reconnect the Page to continue this conversation.',
+    )).toBeInTheDocument()
+    await expect.element(screen.getByRole('textbox', { name: 'Reply' })).toBeDisabled()
+    await expect.element(screen.getByRole('button', { name: 'Send reply' })).toBeDisabled()
+    await expect.element(screen.getByRole('button', {
+      name: 'Attach photo, video, PDF, voice message or catalog',
+    })).toBeDisabled()
+    await screen.getByRole('button', { name: 'Note' }).click()
+    await expect.element(screen.getByRole('textbox', { name: 'Internal note' })).toBeEnabled()
+  })
+
+  it('disconnected notice is fully Bangla in Bangla mode', async () => {
+    mockGet.mockImplementation(() => Promise.resolve({ data: [] }))
+    localStorage.setItem('ecomate-admin-language', 'bn')
+    try {
+      const screen = await renderWithClient(
+        <LanguageProvider>
+          <ThreadView
+            conversation={{
+              id: 'c1', channel: 'INSTAGRAM', status: 'OPEN',
+              customerName: 'Customer', unreadCount: 0, tags: [],
+              connectionStatus: 'DISCONNECTED',
+              messages: [{ id: 'm1', body: 'History', kind: 'inbound' }],
+              customer: { name: 'Customer', recentOrders: [] },
+            } as never}
+            onBack={() => {}}
+          />
+        </LanguageProvider>,
+      )
+      await expect.element(screen.getByText(
+        'এই অ্যাকাউন্টটি ডিসকানেক্ট করা আছে। এই কথোপকথন চালিয়ে যেতে অ্যাকাউন্টটি আবার কানেক্ট করুন।',
+      )).toBeInTheDocument()
+    } finally {
+      localStorage.removeItem('ecomate-admin-language')
+    }
   })
 
   it('opens the catalog picker from the attach menu', async () => {

@@ -366,6 +366,29 @@ describe('canServeMediaFile', () => {
     ).toBe(false);
   });
 
+  it('anonymous provider fetch: inbox attachment capability serves, sensitive categories deny', () => {
+    // Meta fetching a staff-sent inbox image on the central api
+    // host: no auth, no tenant context — the unguessable key is the
+    // capability (live 403 root cause was the TenantGuard, not
+    // this decision; see media-file.controller.spec.ts).
+    expect(
+      canServeMediaFile({
+        key: `tenants/${TENANT_ID}/inbox/images/abc.jpg`,
+        signatureValid: false,
+        requestTenantId: null,
+      }),
+    ).toBe(true);
+    for (const category of ['courier-settlement', 'cvs', 'backups']) {
+      expect(
+        canServeMediaFile({
+          key: `tenants/${TENANT_ID}/${category}/secret.pdf`,
+          signatureValid: false,
+          requestTenantId: null,
+        }),
+      ).toBe(false);
+    }
+  });
+
   it('legacy keys need the explicit migration window', () => {
     expect(
       canServeMediaFile({ key: legacyKey, signatureValid: false }),

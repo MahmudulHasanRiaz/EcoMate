@@ -190,9 +190,21 @@ describe('chat media guardrails', () => {
       expect(sanitized).toBe(false);
       expect(buffer).toBe(input);
     }
-    // Animated GIFs are never re-encoded (animation must survive).
+    // WebP/AVIF/GIF convert to JPEG for Instagram/Messenger
+    // acceptance (Boss 2026-12-16); invalid bytes fall back untouched.
     const gif = await sanitizeChatImage(Buffer.from('GIF89a'), 'image/gif');
     expect(gif.sanitized).toBe(false);
+    expect(gif.mimetype).toBe('image/gif');
+    if (sharpAvailable) {
+      const sharp = (await import('sharp')).default;
+      const webp = await sharp({
+        create: { width: 2, height: 2, channels: 3, background: { r: 0, g: 255, b: 0 } },
+      }).webp().toBuffer();
+      const converted = await sanitizeChatImage(webp, 'image/webp');
+      expect(converted.sanitized).toBe(true);
+      expect(converted.mimetype).toBe('image/jpeg');
+      expect((await sharp(converted.buffer).metadata()).format).toBe('jpeg');
+    }
   });
 
   it('rate-limits uploads per conversation (10 / 10 min) and per tenant', async () => {

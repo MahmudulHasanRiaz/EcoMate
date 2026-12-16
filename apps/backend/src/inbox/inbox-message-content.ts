@@ -453,7 +453,13 @@ export function richPreview(input: {
   catalog?: { products: CatalogProductItem[] } | null;
   template?: MessageTemplate | null;
 }): string {
-  if (input.body?.trim()) return input.body.trim().slice(0, 200);
+  // Provider placeholder bodies ('[image]', '[video]', …) are not
+  // words — the attachment kind label below is the preview
+  // (Boss 2026-12-16: list showed raw '[image]').
+  const body = input.body?.trim() ?? '';
+  if (body && !/^\[(image|video|audio|voice|file|sticker)\]$/i.test(body)) {
+    return body.slice(0, 200);
+  }
   if (input.template) return `Template · ${input.template.name}`.slice(0, 200);
   if (input.attachment) {
     const a = input.attachment;

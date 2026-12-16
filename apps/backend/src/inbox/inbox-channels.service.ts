@@ -287,9 +287,21 @@ export class InboxChannelsService {
     // (throttled on failure), so the first list after deploy already
     // shows the Page/IG/WhatsApp/TikTok picture, not a letter.
     if (this.profilePictures) {
-      const pictures = await this.profilePictures
+      // Never let a slow provider picture fetch hold the channel
+      // list (and with it the inbox history behind it) hostage:
+      // use the backfill only if it lands quickly, otherwise let
+      // it finish in the background — it persists to the DB, so
+      // the next list shows the picture (Boss 2026-12-16:
+      // conversations kept loading after disconnect).
+      const backfill = this.profilePictures
         .backfill(connections as never, apps)
         .catch(() => new Map<string, string>());
+      const pictures = await Promise.race([
+        backfill,
+        new Promise<Map<string, string>>((resolve) =>
+          setTimeout(() => resolve(new Map()), 1500),
+        ),
+      ]);
       for (const connection of connections) {
         const url = pictures.get(connection.id);
         if (url) {
@@ -734,6 +746,22 @@ export class InboxChannelsService {
   ): Promise<string | null> {
     const platform = INBOX_CHANNEL_ENTITY_PLATFORM[channel];
     if (!platform) return null;
+    // Reconnect of the same account ID relinks the existing
+    // connection row (upsert key) AND its existing entity — never
+    // mint a duplicate entity because duplicate-name Pages make the
+    // name match ambiguous (Boss 2026-12-16).
+    const existingConnection =
+      await this.prisma.inboxChannelConnection.findFirst({
+        where: {
+          tenantId,
+          channel,
+          externalAccountId: account.externalAccountId,
+        },
+        select: { salesChannelEntityId: true },
+      });
+    if (existingConnection?.salesChannelEntityId) {
+      return existingConnection.salesChannelEntityId;
+    }
     if (selectedEntityId) {
       const selected = await this.assertEntityForChannel(
         tenantId, channel, selectedEntityId,
@@ -808,6 +836,13 @@ export class InboxChannelsService {
       });
     }
     await this.audit(tenantId, 'channel.disconnect', connection.channel, connection.id, actorUserId);
+    // History stays; tell open inboxes so the disconnected badge +
+    // blocked composer appear immediately, without a reload.
+    this.events.publish({
+      type: 'inbox.updated',
+      tenantId,
+      channel: connection.channel,
+    });
     return { disconnected: true, connectionId: connection.id };
   }
 
@@ -1645,7 +1680,10 @@ window.fbAsyncInit=function(){
           key: 'attachment',
           send: (apps, conn, token, conv) =>
             metaSendQuoted(apps, conn, token, conv, {
-              attachment: { type, payload: { url, is_reusable: true } },
+              // is_reusable:false — one-off staff media, Go sender parity
+              // (provider.go); reusable:true made Meta cache/fetch the
+              // capability URL as a reusable asset.
+              attachment: { type, payload: { url, is_reusable: false } },
             }, true),
         });
       } else if (channel === 'WHATSAPP') {
@@ -2143,22 +2181,34 @@ window.fbAsyncInit=function(){
       return { ok: true, channel, providerDelivered: false, note: 'No typing-off action; indicator expires' };
     }
     const { apps, connection, token } = await this.providerContext(conversation);
-    if (channel === 'MESSENGER' || channel === 'INSTAGRAM') {
-      await metaSenderAction(
-        apps, connection.externalAccountId as string, token,
-        conversation.externalThreadId, typing ? 'typing_on' : 'typing_off',
-      );
-    } else if (channel === 'WHATSAPP') {
-      const latest = await this.latestInboundExternalId(tenantId, conversation.id);
-      if (!latest) {
-        return { ok: true, channel, providerDelivered: false, note: 'No inbound message to attach typing indicator to' };
+    try {
+      if (channel === 'MESSENGER' || channel === 'INSTAGRAM') {
+        await metaSenderAction(
+          apps, connection.externalAccountId as string, token,
+          conversation.externalThreadId, typing ? 'typing_on' : 'typing_off',
+        );
+      } else if (channel === 'WHATSAPP') {
+        const latest = await this.latestInboundExternalId(tenantId, conversation.id);
+        if (!latest) {
+          return { ok: true, channel, providerDelivered: false, note: 'No inbound message to attach typing indicator to' };
+        }
+        await whatsappMarkRead(apps, connection.externalAccountId as string, token, latest, true);
+      } else if (channel === 'TIKTOK') {
+        await tiktokSenderAction(
+          connection.externalAccountId as string, token,
+          conversation.externalThreadId, 'TYPING',
+        );
       }
-      await whatsappMarkRead(apps, connection.externalAccountId as string, token, latest, true);
-    } else if (channel === 'TIKTOK') {
-      await tiktokSenderAction(
-        connection.externalAccountId as string, token,
-        conversation.externalThreadId, 'TYPING',
+    } catch (error) {
+      // Typing is cosmetic — a provider rejection (live 2026-12-16:
+      // Meta 'unknown error' on metaSenderAction) must never fail
+      // the staff request or spam error logs. Log the parsed
+      // provider code once at warn and report not-delivered.
+      const code = (error as { code?: unknown } | null)?.code;
+      this.logger.warn(
+        `Typing indicator not delivered (${channel}${code != null ? `, provider code ${String(code)}` : ''}): ${error instanceof Error ? error.message : String(error)}`,
       );
+      return { ok: true, channel, providerDelivered: false, note: 'Provider rejected typing indicator' };
     }
     return { ok: true, channel, providerDelivered: true };
   }
@@ -3325,11 +3375,19 @@ window.fbAsyncInit=function(){
     });
     let buffer = file.buffer;
     let size = file.size;
+    let mimetype = file.mimetype;
+    let filename = file.filename;
     if (kind === 'image') {
       const sanitized = await sanitizeChatImage(file.buffer, file.mimetype);
       if (sanitized.sanitized) {
         buffer = sanitized.buffer;
         size = buffer.length;
+        if (sanitized.mimetype !== file.mimetype) {
+          // WebP/AVIF/GIF -> JPEG conversion: stored name/type must
+          // match the bytes or Meta rejects the fetch by type.
+          mimetype = sanitized.mimetype;
+          filename = filename.replace(/\.[^.]+$/, '') + '.jpg';
+        }
       } else {
         this.logger.warn(
           `Chat image for conversation ${conversationId} stored without re-encode (sharp unavailable/failed); bytes were still allow-list + magic-byte validated`,
@@ -3337,7 +3395,7 @@ window.fbAsyncInit=function(){
       }
     }
     const stored = await this.media.ingestFromMulter(
-      { buffer, mimetype: file.mimetype, size, originalname: file.filename },
+      { buffer, mimetype, size, originalname: filename },
       // Chat attachments live under the tenant's `inbox` category folder
       // (tenants/<tenantId>/inbox/…) so the Media Library can browse them.
       { uploadedBy, folder: 'inbox' },

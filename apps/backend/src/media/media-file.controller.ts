@@ -1,6 +1,8 @@
 import { Controller, Get, Query, Res } from '@nestjs/common';
 import type { FastifyReply } from 'fastify';
 import { Public } from '../common/decorators/public.decorator';
+import { SkipSubscription } from '../tenancy/skip-subscription.decorator';
+import { SkipTenant } from '../tenancy/skip-tenant.decorator';
 import { StorageService } from '../storage/storage.service';
 
 /**
@@ -25,12 +27,24 @@ import { StorageService } from '../storage/storage.service';
  * context (when the request carries a tenant host) is passed through
  * for the staff check; anonymous storefront requests have none and
  * rely on the capability/signature rules.
+ *
+ * @SkipTenant/@SkipSubscription are REQUIRED alongside @Public:
+ * provider media fetches (Meta fetching a staff-sent inbox image)
+ * hit the central api host, which resolves to NO tenant, so the
+ * global TenantGuard rejected them 403 TENANT_CONTEXT_REQUIRED
+ * before this controller ever ran (live 2026-12-16: 5 anonymous
+ * GET /api/files 403 in 4-11ms, authenticated tenant-host fetches
+ * 200). Delivery authorization stays in canServeMediaFile() —
+ * sensitive categories still deny anonymous requests (404, no
+ * enumeration oracle).
  */
 @Controller('files')
 export class MediaFileController {
   constructor(private readonly storage: StorageService) {}
 
   @Public()
+  @SkipTenant()
+  @SkipSubscription()
   @Get()
   async serve(
     @Query('key') key: string | undefined,

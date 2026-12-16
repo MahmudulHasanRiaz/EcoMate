@@ -22,7 +22,7 @@ export default async function DataDeletionPage() {
       <main className="mk-legal">
         <p className="eyebrow">Data Deletion</p>
         <h1>Data Deletion Instructions</h1>
-        <p className="legal-updated">Last updated: 14 December 2026.</p>
+        <p className="legal-updated">Last updated: 16 December 2026.</p>
         <div className="mk-prose">
           <p>
             You can ask {platformName} to delete your account and the data
@@ -71,7 +71,12 @@ export default async function DataDeletionPage() {
             If you only want to stop a channel, disconnect it inside your{' '}
             {platformName} workspace under Unified Inbox settings — access
             tokens for that channel are removed and no further messages are
-            received from it. You can also remove {platformName} from your
+            received or sent through it. Disconnecting does not delete your
+            existing conversation history: it stays in your workspace, where
+            you can keep reading it, until you request deletion above or
+            close your account. Reconnecting the same Page or account
+            resumes those same conversations. You can also remove{' '}
+            {platformName} from your
             Facebook/Instagram account settings at any time.
           </p>
           <h2>Contact</h2>

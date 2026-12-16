@@ -285,6 +285,28 @@
 	# image send failed on Messenger + Instagram while text worked and
 	# incoming images (Meta CDN URLs) displayed fine. Exact path only;
 	# the key/signature rules stay in tenant-api, never at the edge.
+	# Meta media-fetch robots (Boss 2026-12-16 round 2): Meta fetches
+	# {PUBLIC_API_BASE_URL}/api/files?key=... to deliver Messenger/IG
+	# attachments and FIRST reads {PUBLIC_API_BASE_URL}/robots.txt.
+	# No handle existed, so it fell to the saas-api catch-all and Meta
+	# reported '(#100) The media server does not allow downloading of
+	# the media due to robots.txt'. Serve an explicit robots.txt at
+	# the edge: Meta agents (same pair as landing legal pages) may
+	# fetch ONLY /api/files; everyone else disallowed everywhere.
+	# Search indexing stays OFF — this opens no page to any crawler.
+	@api_robots path /robots.txt
+	handle @api_robots {
+		header Content-Type "text/plain; charset=utf-8"
+		respond `User-agent: facebookexternalhit
+User-agent: Meta-ExternalAgent
+Allow: /api/files
+Disallow: /
+
+User-agent: *
+Disallow: /
+` 200
+	}
+
 	@tenant_files path /api/files
 	handle @tenant_files {
 		reverse_proxy {$EDGE_UPSTREAM_PREFIX:production-}tenant-api:4000
@@ -711,6 +733,28 @@
 	# attachment fetches land on {PUBLIC_API_BASE_URL}/api/files?key=…
 	# and must reach staging-tenant-api, not the staging-saas-api
 	# catch-all, or staff image sends fail on Messenger + Instagram.
+	# Meta media-fetch robots (Boss 2026-12-16 round 2): Meta fetches
+	# {PUBLIC_API_BASE_URL}/api/files?key=... to deliver Messenger/IG
+	# attachments and FIRST reads {PUBLIC_API_BASE_URL}/robots.txt.
+	# No handle existed, so it fell to the saas-api catch-all and Meta
+	# reported '(#100) The media server does not allow downloading of
+	# the media due to robots.txt'. Serve an explicit robots.txt at
+	# the edge: Meta agents (same pair as landing legal pages) may
+	# fetch ONLY /api/files; everyone else disallowed everywhere.
+	# Search indexing stays OFF — this opens no page to any crawler.
+	@api_robots path /robots.txt
+	handle @api_robots {
+		header Content-Type "text/plain; charset=utf-8"
+		respond `User-agent: facebookexternalhit
+User-agent: Meta-ExternalAgent
+Allow: /api/files
+Disallow: /
+
+User-agent: *
+Disallow: /
+` 200
+	}
+
 	@tenant_files path /api/files
 	handle @tenant_files {
 		reverse_proxy staging-tenant-api:4000

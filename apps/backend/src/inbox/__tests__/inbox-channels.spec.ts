@@ -463,6 +463,55 @@ describe('resolveEntityForAccount', () => {
   });
 });
 
+describe('disconnect / reconnect relink (Boss 2026-12-16)', () => {
+  it('reconnect same account ID reuses existing entity, never duplicates', async () => {
+    const { svc, prisma } = makeService(['admin_unified_inbox', 'inbox_facebook']);
+    prisma.inboxChannelConnection.findFirst.mockResolvedValue({
+      salesChannelEntityId: 'ent-existing',
+    });
+    // Duplicate-name entities would make name matching ambiguous.
+    prisma.salesChannelEntity.findMany.mockResolvedValue([
+      { id: 'ent-a', name: 'Page Two' },
+      { id: 'ent-b', name: 'Page Two' },
+    ]);
+    const resolved = await inTenant(() =>
+      (svc as never as { resolveEntityForAccount: (...a: unknown[]) => Promise<string> })
+        .resolveEntityForAccount(TENANT, 'MESSENGER', {
+          externalAccountId: '222', displayName: 'Page Two',
+          accessToken: 'x', scopes: [], metadata: {},
+        }, undefined, 1),
+    );
+    expect(resolved).toBe('ent-existing');
+    expect(prisma.salesChannelEntity.create).not.toHaveBeenCalled();
+    expect(prisma.inboxChannelConnection.findFirst).toHaveBeenCalledWith(
+      expect.objectContaining({
+        where: { tenantId: TENANT, channel: 'MESSENGER', externalAccountId: '222' },
+      }),
+    );
+  });
+
+  it('disconnect keeps history rows, clears tokens, publishes update', async () => {
+    const { svc, prisma, apps, events } = makeService(
+      ['admin_unified_inbox', 'inbox_facebook'],
+      { id: 'conn-1', channel: 'MESSENGER', externalAccountId: '222', status: 'CONNECTED' },
+    );
+    const result: any = await inTenant(() => svc.disconnect('conn-1', 'user-1'));
+    expect(result).toEqual({ disconnected: true, connectionId: 'conn-1' });
+    expect(prisma.inboxChannelConnection.update).toHaveBeenCalledWith({
+      where: { id: 'conn-1' },
+      data: expect.objectContaining({
+        status: 'DISCONNECTED', accessTokenEnc: null, refreshTokenEnc: null,
+      }),
+    });
+    expect(apps.releaseBinding).toHaveBeenCalled();
+    expect(events.publish).toHaveBeenCalledWith(
+      expect.objectContaining({ type: 'inbox.updated', tenantId: TENANT }),
+    );
+    // No conversation/message deletion anywhere in disconnect.
+    expect(prisma.inboxConversation.update).not.toHaveBeenCalled();
+  });
+});
+
 describe('visitor reply, media and catalog order', () => {
   const token = () => signVisitorToken(TENANT, 'conv-1', 'visitor-1');
 

@@ -36,6 +36,7 @@ import {
   InboxGate,
   InboxShell,
   ResponseTimeBadge,
+  isDisconnectedConversation,
   relativeTime,
 } from './shared'
 import { ThreadView } from './thread-view'
@@ -225,6 +226,9 @@ function ConversationList({
     queryKey: ['inbox-conversations', filters],
     queryFn: () => inboxApi.conversationsPage(filters),
     staleTime: 15_000,
+    // History must never blank back to a loading screen on refetch
+    // (e.g. right after disconnect invalidates this query).
+    placeholderData: (previous) => previous,
   })
 
   const overview = overviewQuery.data
@@ -747,6 +751,11 @@ function ConversationList({
                         accountName={conversation.accountName}
                       />
                       <ResponseTimeBadge stats={conversation.responseTime} />
+                      {isDisconnectedConversation(conversation) && (
+                        <span className='inline-flex shrink-0 items-center rounded-full bg-warning-soft px-1.5 py-px text-[10px] font-medium text-muted-foreground'>
+                          Disconnected
+                        </span>
+                      )}
                       {conversation.viewer && conversation.viewer.userId !== currentUserId && (
                         <span className='inline-flex shrink-0 items-center gap-1 rounded-full bg-warning-soft px-1.5 py-px text-[10px] font-medium text-muted-foreground'>
                           <Eye className='size-3' aria-hidden />

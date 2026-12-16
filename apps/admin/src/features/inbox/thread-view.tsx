@@ -50,6 +50,7 @@ import {
   requestInboxViewer,
   sendInboxMessageRealtime,
   subscribeInboxEvents,
+  prepareChatImage,
   uploadInboxMedia,
   type ConversationDetail,
   type InboxMessage,
@@ -72,7 +73,13 @@ import {
   serverChatErrorMessage,
 } from './chat-media'
 import { useAuthStore } from '@/stores/auth-store'
-import { ChannelIdentityBadge, ResponseTimeBadge, relativeTime } from './shared'
+import {
+  ChannelIdentityBadge,
+  ResponseTimeBadge,
+  disconnectedNotice,
+  isDisconnectedConversation,
+  relativeTime,
+} from './shared'
 
 const selectClass =
   'h-8 min-w-0 rounded-md border border-input bg-background px-2 text-xs outline-none focus-visible:ring-2 focus-visible:ring-ring/50'
@@ -342,6 +349,16 @@ export function ThreadView({
   /** Catalog picker opened from the composer attach (+) menu. */
   const [catalogOpen, setCatalogOpen] = useState(false)
   const [uploading, setUploading] = useState(false)
+  // Upload progress/cancel/retry (Boss 2026-12-16: selecting a photo
+  // loaded forever with no feedback). pct null = preparing/resizing.
+  const [uploadPct, setUploadPct] = useState<number | null>(null)
+  const [uploadName, setUploadName] = useState('')
+  const [failedUpload, setFailedUpload] = useState<{
+    file: File
+    durationSeconds?: number | null
+    message: string
+  } | null>(null)
+  const uploadAbortRef = useRef<AbortController | null>(null)
   const fileInputRef = useRef<HTMLInputElement>(null)
   const recorderRef = useRef<MediaRecorder | null>(null)
   const recordingStartedAtRef = useRef(0)
@@ -372,6 +389,10 @@ export function ThreadView({
   const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null)
   const [reactionPickerId, setReactionPickerId] = useState<string | null>(null)
   const bn = useAdminLanguage().language === 'bn'
+  // Disconnect stops new inbound/outbound only; history above stays
+  // fully readable and internal notes still work (Boss 2026-12-16).
+  const disconnected = isDisconnectedConversation(conversation)
+  const disconnectText = disconnectedNotice(conversation.channel, bn)
   /** Copy a message's real words (or its media link) — the bubble
    * itself is select-none so long-press opens our menu instead of
    * the browser selection callout (Boss 2026-12-16). */
@@ -696,6 +717,9 @@ export function ThreadView({
     if (resumedPendingRef.current) return
     resumedPendingRef.current = true
     for (const pending of loadPendingSends(conversation.id)) {
+      // A queued reply must not resurrect into a disconnected
+      // account; it stays stored and resumes after reconnect.
+      if (disconnected && pending.kind === 'reply') continue
       sendMutation.mutate(pending)
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -707,6 +731,10 @@ export function ThreadView({
       : `c-${Date.now()}-${Math.random().toString(36).slice(2)}`
 
   const submitReply = () => {
+    if (disconnected && kind === 'reply') {
+      toast.error(disconnectText)
+      return
+    }
     const body = draft.trim()
     if ((!body && kind === 'note') || sendMutation.isPending) return
     if (!body) return
@@ -719,15 +747,28 @@ export function ThreadView({
   }
 
   const sendAttachment = async (file: File, durationSeconds?: number | null) => {
+    if (disconnected) {
+      toast.error(disconnectText)
+      return
+    }
     if (sendMutation.isPending || uploading) return
     const localError = chatFileError(file, durationSeconds)
     if (localError) {
       toast.error(localError)
       return
     }
+    setFailedUpload(null)
     setUploading(true)
+    setUploadName(file.name)
+    setUploadPct(null)
+    const controller = new AbortController()
+    uploadAbortRef.current = controller
     try {
-      const attachment = await uploadInboxMedia(conversation.id, file, durationSeconds)
+      const prepared = await prepareChatImage(file)
+      const attachment = await uploadInboxMedia(conversation.id, prepared, durationSeconds, {
+        signal: controller.signal,
+        onProgress: setUploadPct,
+      })
       sendMutation.mutate({
         body: '',
         kind: 'reply',
@@ -737,9 +778,24 @@ export function ThreadView({
         attachment,
       })
     } catch (error) {
-      toast.error(serverChatErrorMessage(error, 'Could not upload that file.'))
+      const code = (error as { code?: string; name?: string } | null)?.code
+      const name = (error as { name?: string } | null)?.name
+      if (code === 'ERR_CANCELED' || name === 'CanceledError' || name === 'AbortError') {
+        toast(bn ? 'আপলোড বাতিল হয়েছে' : 'Upload cancelled')
+      } else {
+        const message =
+          code === 'ECONNABORTED'
+            ? bn
+              ? 'আপলোডে বেশি সময় লাগছে — আবার চেষ্টা করুন'
+              : 'Upload timed out — please retry'
+            : serverChatErrorMessage(error, bn ? 'ফাইল আপলোড করা যায়নি' : 'Could not upload that file.')
+        setFailedUpload({ file, durationSeconds, message })
+        toast.error(message)
+      }
     } finally {
       setUploading(false)
+      setUploadPct(null)
+      uploadAbortRef.current = null
     }
   }
 
@@ -887,6 +943,10 @@ export function ThreadView({
   }
 
   const sendCatalog = (productIds: string[]) => {
+    if (disconnected) {
+      toast.error(disconnectText)
+      return
+    }
     if (sendMutation.isPending || !productIds.length) return
     sendMutation.mutate({
       body: '',
@@ -935,7 +995,8 @@ export function ThreadView({
 
   /** Send is active only when there is text to send (media sends
       immediately from the attach menu, so nothing staged is needed). */
-  const canSend = draft.trim().length > 0
+  const replyBlocked = disconnected && kind === 'reply'
+  const canSend = draft.trim().length > 0 && !replyBlocked
 
   /**
    * Quick-replies input: typing `/shortcut` (or `/search text`) in the
@@ -1099,6 +1160,18 @@ export function ThreadView({
           </Popover>
         </div>
 
+        {disconnected && (
+          <div
+            role='status'
+            className='flex shrink-0 items-center gap-2 border-b bg-warning-soft px-3 py-1.5 text-xs font-medium'
+          >
+            <span className='shrink-0 rounded-full bg-warning px-1.5 py-px text-[10px] font-semibold text-foreground'>
+              {bn ? 'ডিসকানেক্ট' : 'Disconnected'}
+            </span>
+            <span className='min-w-0'>{disconnectText}</span>
+          </div>
+        )}
+
         {handoverRequest && (
           <div className='flex shrink-0 items-center gap-2 border-b bg-warning-soft px-3 py-1.5 text-xs'>
             <Bell className='size-3.5 shrink-0' aria-hidden />
@@ -1257,7 +1330,7 @@ export function ThreadView({
                   !deleted &&
                   !message.pending &&
                   Boolean(message.body)
-                const canReact = !note && !deleted && !message.pending
+                const canReact = !note && !deleted && !message.pending && !disconnected
                 const myReaction = ownReaction(message)
                 const reactionGroups = [...(message.reactions ?? [])].reduce(
                   (groups, reaction) => {
@@ -1715,6 +1788,42 @@ export function ThreadView({
               )}
             </div>
           )}
+          {(uploading || failedUpload) && (
+            <div className='mb-1.5 flex items-center gap-2 rounded-[4px] border border-border bg-muted/50 px-2 py-1.5 text-xs'>
+              <span className='min-w-0 flex-1 truncate'>
+                {uploading
+                  ? `${bn ? 'আপলোড হচ্ছে' : 'Uploading'} ${uploadName}${uploadPct != null ? ` — ${uploadPct}%` : '…'}`
+                  : failedUpload?.message}
+              </span>
+              {uploading ? (
+                <button
+                  type='button'
+                  className='shrink-0 font-medium text-destructive'
+                  onClick={() => uploadAbortRef.current?.abort()}
+                >
+                  {bn ? 'বাতিল' : 'Cancel'}
+                </button>
+              ) : failedUpload ? (
+                <>
+                  <button
+                    type='button'
+                    className='shrink-0 font-medium text-primary'
+                    onClick={() => void sendAttachment(failedUpload.file, failedUpload.durationSeconds)}
+                  >
+                    {bn ? 'আবার চেষ্টা' : 'Retry'}
+                  </button>
+                  <button
+                    type='button'
+                    className='shrink-0 text-muted-foreground'
+                    onClick={() => setFailedUpload(null)}
+                    aria-label={bn ? 'বন্ধ করুন' : 'Dismiss'}
+                  >
+                    <X className='size-3.5' aria-hidden />
+                  </button>
+                </>
+              ) : null}
+            </div>
+          )}
           <div className='flex items-end gap-1'>
             <input
               ref={fileInputRef}
@@ -1735,7 +1844,7 @@ export function ThreadView({
                     size='sm'
                     variant='ghost'
                     className='size-9 shrink-0 px-0'
-                    disabled={uploading || sendMutation.isPending}
+                    disabled={uploading || sendMutation.isPending || replyBlocked}
                     aria-label='Attach photo, video, PDF, voice message or catalog'
                     title='Attach'
                   >
@@ -1817,14 +1926,25 @@ export function ThreadView({
                   submitReply()
                 }
               }}
+              disabled={replyBlocked}
               placeholder={
-                kind === 'note'
-                  ? 'Internal note — the customer will not see this…'
+                replyBlocked
+                  ? disconnectText
+                  : kind === 'note'
+                  ? bn
+                    ? 'ইন্টারনাল নোট — কাস্টমার এটা দেখবে না…'
+                    : 'Internal note — the customer will not see this…'
                   : recording
-                    ? 'Recording voice…'
+                    ? bn
+                      ? 'ভয়েস রেকর্ড হচ্ছে…'
+                      : 'Recording voice…'
                     : uploading
-                      ? 'Uploading…'
-                      : 'Write a reply…  (/ for saved replies)'
+                      ? bn
+                        ? `আপলোড হচ্ছে${uploadPct != null ? ` ${uploadPct}%` : '…'}`
+                        : `Uploading${uploadPct != null ? ` ${uploadPct}%` : '…'}`
+                      : bn
+                        ? 'রিপ্লাই লিখুন…  (/ দিলে সেভ করা রিপ্লাই)'
+                        : 'Write a reply…  (/ for saved replies)'
               }
               aria-label={kind === 'note' ? 'Internal note' : 'Reply'}
               rows={1}
@@ -1836,6 +1956,7 @@ export function ThreadView({
                   size='sm'
                   variant='ghost'
                   className='size-9 shrink-0 px-0'
+                  disabled={replyBlocked}
                   aria-label='Saved replies'
                   title='Saved replies — or type /shortcut in the reply box'
                 >
