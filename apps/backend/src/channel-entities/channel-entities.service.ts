@@ -7,6 +7,8 @@ import type { AssignStaffDto, CreateEntityDto, CreateShowroomDto, DayCloseDto, T
 import { MESSAGING_PLATFORMS } from './channel-entities.dto';
 import { dedupedIssueCountsByStore } from '../stores/sync/issue-message';
 import { dhakaDateString, dhakaDayRange, startOfDhakaDay } from '../common/utils/dhaka-time';
+import { ChannelProfilePictureService } from '../inbox/channel-profile-picture.service';
+import { requireTenantId } from '../tenancy/tenant-context';
 
 const blank = (v: unknown) => (v === undefined ? undefined : v === '' || v === null ? null : v);
 function clean<T extends object>(dto: T, keys: string[]) {
@@ -65,6 +67,8 @@ export class ChannelEntitiesService {
     // display roles come from one bulk org-membership call.
     @Optional()
     private readonly centralAuth?: CentralAuthClient,
+    @Optional()
+    private readonly profilePictures?: ChannelProfilePictureService,
   ) {}
 
   /**
@@ -105,6 +109,17 @@ export class ChannelEntitiesService {
   }
   async listEntities(channel?: string) {
     if (!channel || channel === 'PHONE_CALL') await this.ensureDefaultPhoneEntity();
+    // Already-connected accounts get their provider profile picture as
+    // the default logo (Boss 2026-12-16) — backfill before listing so
+    // this first Messaging list already shows pictures, not letters.
+    // Best-effort + throttled inside the service; manual logos win.
+    if (this.profilePictures && channel !== 'PHONE_CALL') {
+      try {
+        await this.profilePictures.backfillTenant(requireTenantId());
+      } catch {
+        // No tenant context (unit harness) / provider down: list as-is.
+      }
+    }
     return this.prisma.salesChannelEntity.findMany({
       where: channel ? { channel } : {},
       orderBy: [{ sortOrder: 'asc' }, { createdAt: 'asc' }],

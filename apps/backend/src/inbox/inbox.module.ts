@@ -10,6 +10,7 @@ import {
   InboxWebhooksController,
 } from './inbox-webhooks.controller';
 import { ChannelAppsClient } from './channel-apps.client';
+import { ChannelProfilePictureService } from './channel-profile-picture.service';
 import { InboxEventsService } from './inbox-events.service';
 import { InboxMediaRetentionService } from './inbox-media-retention.service';
 import { PlatformRetentionClient } from './platform-retention.client';
@@ -41,6 +42,7 @@ import { StorageService } from '../storage/storage.service';
     InboxService,
     InboxChannelsService,
     ChannelAppsClient,
+    ChannelProfilePictureService,
     InboxEventsService,
     InboxMediaRetentionService,
     PlatformRetentionClient,

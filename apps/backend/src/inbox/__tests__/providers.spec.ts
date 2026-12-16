@@ -236,3 +236,52 @@ describe('metaFetchCustomerName', () => {
     await expect(metaFetchCustomerName(apps, 'MESSENGER', 'bad', 't')).resolves.toBeNull();
   });
 });
+
+describe('channel profile pictures', () => {
+  const withSecret = { ...apps, meta: { ...apps.meta, appSecret: 'secret' } };
+  function mockFetch(handler: (url: string) => unknown) {
+    global.fetch = jest.fn(async (url: string) => {
+      const body = handler(String(url));
+      const isError =
+        body !== null && typeof body === 'object' &&
+        'error' in (body as Record<string, unknown>);
+      return { ok: !isError, status: isError ? 400 : 200, json: async () => body } as never;
+    }) as never;
+  }
+
+  it('Messenger Page picture + linked IG profile_picture_url on connect resolve', async () => {
+    const { metaResolveChannelAccounts } = await import('../providers');
+    mockFetch((url) => {
+      if (url.includes('/debug_token'))
+        return { data: { type: 'SYSTEM_USER', scopes: ['pages_messaging', 'instagram_manage_messages'],
+          granular_scopes: [{ scope: 'pages_messaging', target_ids: ['page-1'] }] } };
+      if (url.includes('/me/accounts')) return { data: [] };
+      if (url.includes('/page-1?'))
+        return { id: 'page-1', name: 'ZAMMAM', access_token: 'pt',
+          picture: { data: { url: 'https://cdn.example/page.jpg' } },
+          instagram_business_account: { id: 'ig-1', username: 'zammam.bd',
+            profile_picture_url: 'https://cdn.example/ig.jpg' } };
+      if (url.includes('/me?')) return { id: 'su-1' };
+      return { data: [] };
+    });
+    const messenger = await metaResolveChannelAccounts(withSecret, 't', 'MESSENGER');
+    expect(messenger.accounts[0].profilePictureUrl).toBe('https://cdn.example/page.jpg');
+    const instagram = await metaResolveChannelAccounts(withSecret, 't', 'INSTAGRAM');
+    expect(instagram.accounts[0].profilePictureUrl).toBe('https://cdn.example/ig.jpg');
+  });
+
+  it('fetchChannelProfilePicture: Messenger, Instagram, WhatsApp, error is null', async () => {
+    const { fetchChannelProfilePicture } = await import('../providers');
+    mockFetch((url) => {
+      if (url.includes('/page-1?')) return { picture: { data: { url: 'https://cdn.example/p.jpg' } } };
+      if (url.includes('/ig-1?')) return { profile_picture_url: 'https://cdn.example/i.jpg' };
+      if (url.includes('/phone-1/whatsapp_business_profile'))
+        return { data: [{ profile_picture_url: 'https://cdn.example/w.jpg' }] };
+      return { error: { message: 'nope' } };
+    });
+    await expect(fetchChannelProfilePicture(apps, 'MESSENGER', 'page-1', 't')).resolves.toBe('https://cdn.example/p.jpg');
+    await expect(fetchChannelProfilePicture(apps, 'INSTAGRAM', 'ig-1', 't')).resolves.toBe('https://cdn.example/i.jpg');
+    await expect(fetchChannelProfilePicture(apps, 'WHATSAPP', 'phone-1', 't')).resolves.toBe('https://cdn.example/w.jpg');
+    await expect(fetchChannelProfilePicture(apps, 'MESSENGER', 'bad', 't')).resolves.toBeNull();
+  });
+});

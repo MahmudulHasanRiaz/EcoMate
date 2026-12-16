@@ -83,6 +83,10 @@ import {
 } from './providers';
 import { signInboxSocketTicket, signInboxState, verifyInboxState, verifyVisitorToken, signVisitorToken } from './inbox-state';
 import { InboxEventsService } from './inbox-events.service';
+import {
+  ChannelProfilePictureService,
+  connectionProfilePicture,
+} from './channel-profile-picture.service';
 import { attachSenderNames, realtimeMessage } from './inbox-events.service';
 import {
   CreateInboxEntityDto,
@@ -136,6 +140,8 @@ export class InboxChannelsService {
       add: (name: string, data: unknown, opts?: unknown) => Promise<unknown>;
     },
     @Optional() private readonly sendEnqueue?: InboxSendEnqueueService,
+    @Optional()
+    private readonly profilePictures?: ChannelProfilePictureService,
   ) {}
 
   /** Resolve the author name/role onto a message row before it goes on
@@ -213,6 +219,11 @@ export class InboxChannelsService {
       externalAccountId:
         (connection?.['externalAccountId'] as string) ?? null,
       displayName: (connection?.['displayName'] as string) ?? null,
+      profilePictureUrl:
+        connectionProfilePicture(connection?.['metadata']) ??
+        ((connection?.['salesChannelEntity'] as Record<string, unknown>)
+          ?.['logoUrl'] as string) ??
+        null,
       lastError: (connection?.['lastError'] as string) ?? null,
       connectedAt: (connection?.['connectedAt'] as Date) ?? null,
       salesChannelEntityId:
@@ -253,7 +264,7 @@ export class InboxChannelsService {
           salesChannelEntity: {
             select: {
               id: true, name: true, platform: true, username: true,
-              phone: true, link: true, isActive: true,
+              phone: true, link: true, isActive: true, logoUrl: true,
             },
           },
         },
@@ -271,6 +282,30 @@ export class InboxChannelsService {
           `Inbox webhook heal failed: ${error instanceof Error ? error.message : String(error)}`,
         ),
     );
+    // Profile-picture backfill for already-connected accounts (Boss
+    // 2026-12-16): awaited only for accounts missing/stale a picture
+    // (throttled on failure), so the first list after deploy already
+    // shows the Page/IG/WhatsApp/TikTok picture, not a letter.
+    if (this.profilePictures) {
+      const pictures = await this.profilePictures
+        .backfill(connections as never, apps)
+        .catch(() => new Map<string, string>());
+      for (const connection of connections) {
+        const url = pictures.get(connection.id);
+        if (url) {
+          (connection as { metadata?: unknown }).metadata = {
+            ...(connection.metadata as Record<string, unknown> | null),
+            profilePictureUrl: url,
+          };
+          if (
+            connection.salesChannelEntity &&
+            !connection.salesChannelEntity.logoUrl
+          ) {
+            connection.salesChannelEntity.logoUrl = url;
+          }
+        }
+      }
+    }
     const views: ReturnType<typeof this.channelView>[] = [];
     for (const channel of INBOX_CHANNELS) {
       const rows = connections.filter((c) => c.channel === channel);
@@ -445,7 +480,7 @@ export class InboxChannelsService {
         salesChannelEntity: {
           select: {
             id: true, name: true, platform: true, username: true,
-            phone: true, link: true, isActive: true,
+            phone: true, link: true, isActive: true, logoUrl: true,
           },
         },
       },
@@ -644,11 +679,19 @@ export class InboxChannelsService {
         salesChannelEntity: {
           select: {
             id: true, name: true, platform: true, username: true,
-            phone: true, link: true, isActive: true,
+            phone: true, link: true, isActive: true, logoUrl: true,
           },
         },
       },
     });
+    if (salesChannelEntityId && this.profilePictures) {
+      const url = connectionProfilePicture(connection.metadata);
+      if (url) {
+        await this.profilePictures
+          .applyToEntity(salesChannelEntityId, url)
+          .catch(() => undefined);
+      }
+    }
     await this.audit(
       tenantId,
       salesChannelEntityId ? 'channel.entity_link' : 'channel.entity_unlink',
@@ -733,6 +776,7 @@ export class InboxChannelsService {
           account.displayName.replace(/\D/g, '').length >= 7
             ? account.displayName
             : null,
+        logoUrl: account.profilePictureUrl ?? null,
         isActive: true,
       },
     });
@@ -1119,7 +1163,15 @@ window.fbAsyncInit=function(){
           : null,
         tokenExpiresAt: account.tokenExpiresAt ?? null,
         scopes: account.scopes,
-        metadata: (account.metadata ?? {}) as never,
+        metadata: {
+          ...(account.metadata ?? {}),
+          ...(account.profilePictureUrl
+            ? {
+                profilePictureUrl: account.profilePictureUrl,
+                profilePictureFetchedAt: new Date().toISOString(),
+              }
+            : {}),
+        } as never,
         salesChannelEntityId: salesChannelEntityId ?? null,
         connectedAt: new Date(),
       },
@@ -1132,7 +1184,15 @@ window.fbAsyncInit=function(){
           : null,
         tokenExpiresAt: account.tokenExpiresAt ?? null,
         scopes: account.scopes,
-        metadata: (account.metadata ?? {}) as never,
+        metadata: {
+          ...(account.metadata ?? {}),
+          ...(account.profilePictureUrl
+            ? {
+                profilePictureUrl: account.profilePictureUrl,
+                profilePictureFetchedAt: new Date().toISOString(),
+              }
+            : {}),
+        } as never,
         ...(salesChannelEntityId !== undefined
           ? { salesChannelEntityId }
           : {}),
@@ -1140,6 +1200,11 @@ window.fbAsyncInit=function(){
         connectedAt: new Date(),
       },
     });
+    if (account.profilePictureUrl && salesChannelEntityId && this.profilePictures) {
+      await this.profilePictures
+        .applyToEntity(salesChannelEntityId, account.profilePictureUrl)
+        .catch(() => undefined);
+    }
     const claimed = await this.apps.claimBinding({
       channel,
       externalAccountId: account.externalAccountId,
