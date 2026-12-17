@@ -32,14 +32,14 @@ export class BillingController {
 
   @Get('summary')
   @Roles(...READ_ROLES)
-  summary() {
-    return this.billing.summary();
+  summary(@CurrentPlatformUser() user?: { id: string; role: string }) {
+    return this.billing.summary(user);
   }
 
   @Get('methods')
   @Roles(...READ_ROLES)
-  methods() {
-    return this.billing.methods();
+  methods(@CurrentPlatformUser() user?: { id: string; role: string }) {
+    return this.billing.methods(user);
   }
 
   @Post('methods')
@@ -77,14 +77,18 @@ export class BillingController {
     @Query('tenantId') tenantId?: string,
     @Query('page') page?: string,
     @Query('limit') limit?: string,
+    @CurrentPlatformUser() user?: { id: string; role: string },
   ) {
-    return this.billing.proofQueue({ status, tenantId, page, limit });
+    return this.billing.proofQueue({ status, tenantId, page, limit }, user);
   }
 
   @Get('proofs/:id')
   @Roles(...READ_ROLES)
-  proof(@Param('id', ParseUUIDPipe) id: string) {
-    return this.billing.proofDetail(id);
+  proof(
+    @Param('id', ParseUUIDPipe) id: string,
+    @CurrentPlatformUser() user?: { id: string; role: string },
+  ) {
+    return this.billing.proofDetail(id, user);
   }
 
   @Post('proofs/:id/approve')
@@ -115,8 +119,12 @@ export class BillingController {
     @Query('search') search?: string,
     @Query('page') page?: string,
     @Query('limit') limit?: string,
+    @CurrentPlatformUser() user?: { id: string; role: string },
   ) {
-    return this.billing.invoices({ status, kind, tenantId, search, page, limit });
+    return this.billing.invoices(
+      { status, kind, tenantId, search, page, limit },
+      user,
+    );
   }
 
   @Post('invoices')
@@ -130,21 +138,30 @@ export class BillingController {
 
   @Get('invoices/:id')
   @Roles(...READ_ROLES)
-  invoice(@Param('id', ParseUUIDPipe) id: string) {
-    return this.billing.invoiceDetail(id);
+  invoice(
+    @Param('id', ParseUUIDPipe) id: string,
+    @CurrentPlatformUser() user?: { id: string; role: string },
+  ) {
+    return this.billing.invoiceDetail(id, user);
   }
 
   @Get('invoices/:id/breakdown')
   @Roles(...READ_ROLES)
-  invoiceBreakdown(@Param('id', ParseUUIDPipe) id: string) {
-    return this.billing.invoiceBreakdown(id);
+  invoiceBreakdown(
+    @Param('id', ParseUUIDPipe) id: string,
+    @CurrentPlatformUser() user?: { id: string; role: string },
+  ) {
+    return this.billing.invoiceBreakdown(id, user);
   }
 
   @Get('invoices/:id/pdf')
   @Roles(...READ_ROLES)
   @Header('Content-Type', 'application/pdf')
-  async invoicePdf(@Param('id', ParseUUIDPipe) id: string) {
-    const { buffer, filename } = await this.billing.invoicePdf(id);
+  async invoicePdf(
+    @Param('id', ParseUUIDPipe) id: string,
+    @CurrentPlatformUser() user?: { id: string; role: string },
+  ) {
+    const { buffer, filename } = await this.billing.invoicePdf(id, user);
     return new StreamableFile(buffer, {
       type: 'application/pdf',
       disposition: `attachment; filename="${filename}"`,
@@ -157,8 +174,9 @@ export class BillingController {
     @Query('tenantId') tenantId?: string,
     @Query('page') page?: string,
     @Query('limit') limit?: string,
+    @CurrentPlatformUser() user?: { id: string; role: string },
   ) {
-    return this.billing.payments({ tenantId, page, limit });
+    return this.billing.payments({ tenantId, page, limit }, user);
   }
 
   @Get('subscriptions')
@@ -167,8 +185,9 @@ export class BillingController {
     @Query('status') status?: string,
     @Query('page') page?: string,
     @Query('limit') limit?: string,
+    @CurrentPlatformUser() user?: { id: string; role: string },
   ) {
-    return this.billing.subscriptions({ status, page, limit });
+    return this.billing.subscriptions({ status, page, limit }, user);
   }
 
   @Get('credit-notes')
@@ -177,8 +196,9 @@ export class BillingController {
     @Query('tenantId') tenantId?: string,
     @Query('page') page?: string,
     @Query('limit') limit?: string,
+    @CurrentPlatformUser() user?: { id: string; role: string },
   ) {
-    return this.billing.creditNotes({ tenantId, page, limit });
+    return this.billing.creditNotes({ tenantId, page, limit }, user);
   }
 
   @Post('credit-notes')
@@ -196,8 +216,9 @@ export class BillingController {
     @Query('active') active?: string,
     @Query('page') page?: string,
     @Query('limit') limit?: string,
+    @CurrentPlatformUser() user?: { id: string; role: string },
   ) {
-    return this.billing.coupons({ active, page, limit });
+    return this.billing.coupons({ active, page, limit }, user);
   }
 
   @Post('coupons')

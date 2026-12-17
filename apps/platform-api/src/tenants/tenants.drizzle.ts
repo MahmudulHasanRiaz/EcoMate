@@ -1,0 +1,658 @@
+import type { PlatformTx } from "../database";
+
+/**
+ * Drizzle/SQL-first read path for platform tenants (tenants.reads,
+ * P2-A; follows the leads.reads pilot pattern). Pure functions on a
+ * PlatformTx the caller minted via withPlatform — this file opens no
+ * pool, holds no flag logic, and never falls back to Prisma on error
+ * (flag-off is the rollback; TenantsService / TenantLifecycleService /
+ * ImpersonationService wire the dual-path selection). Parameterized
+ * pure SQL only ($1 placeholders, Rust/SQLx-shareable); no raw-SQL
+ * escape hatch, no bare pool.
+ *
+ * Shape contract: exact Prisma shape of the reads replaced —
+ * TenantsService.list (findMany + count, include domains /
+ * planVersion / subscription{planVersion}), detail (findUnique +
+ * domains / externalStoreBindings / planVersion /
+ * subscription{planVersion} / invoices take 20 / provisioningJobs
+ * take 1 / _count{invoices,payments}), and the scalar pre-write
+ * reads (tenant by id/slug, planVersion by id, latest provisioning
+ * job, subscription by tenantId, impersonation {id,slug,status}
+ * select). All scalar columns, camelCase quoted (platform schema has
+ * no @map/@@map: "Tenant", "TenantDomain", "PlanVersion",
+ * "Subscription", "Invoice", "ProvisioningJob",
+ * "TenantExternalStoreBinding" verbatim). Includes are assembled
+ * from batch queries on the SAME tx (one read-only tx, consistent
+ * snapshot — mirrors the Prisma $transaction array form for list).
+ *
+ * Secrets: TenantDomain.verificationToken is NEVER selected (parent
+ * rule: secrets never selected) even though Prisma's `domains: true`
+ * include returns it; the key is present as null so the shape holds.
+ * DIVERGENCE (coordinator decision): flag-on list/detail therefore
+ * carry verificationToken: null — if the console renders the DNS
+ * token from this payload, either keep that surface on Prisma or
+ * explicitly approve selecting it for operator reads. No other
+ * secret columns exist on these models (no password/MFA material).
+ *
+ * Dates: DateTime columns are timestamp(3) without time zone, wall
+ * time = UTC (Prisma's reading). `(col AT TIME ZONE 'UTC')`
+ * reproduces that instant as timestamptz on any host/session TZ
+ * (leads convention); the mapper normalises to Date objects even if
+ * a driver/fake returns UTC text.
+ *
+ * Decimals: pg returns numeric as text ("1500.00"); Prisma returns a
+ * Decimal whose JSON form normalises trailing zeros ("1500"). The
+ * mapper applies String(Number(v)) to reproduce the Prisma JSON
+ * string exactly (Decimal(12,2) cents fit a double exactly).
+ *
+ * Filter semantics replicate TenantsService.list exactly: system
+ * tenant always excluded; status bound raw with a TenantStatus cast
+ * (an invalid status errors in PG, as it errors in Prisma — neither
+ * path silently ignores it, unlike leads); search trimmed, empty =
+ * absent, case-insensitive contains over name/slug/ownerEmail with
+ * LIKE wildcards (% _ \) escaped and ESCAPE '\'.
+ *
+ * Deliberate divergences (ordering only where Prisma left it
+ * unspecified): list tenants createdAt DESC, id DESC; included
+ * domains createdAt ASC, id ASC; detail invoices createdAt DESC,
+ * id DESC; provisioningJobs createdAt DESC, id DESC (latest-job
+ * reads likewise); externalStoreBindings keeps Prisma's createdAt
+ * ASC plus storeId ASC tiebreaker.
+ */
+
+export type TenantRow = Record<string, unknown> & {
+  id: string;
+  slug: string;
+  status: string;
+  planVersionId: string | null;
+};
+
+/** Escape LIKE/ILIKE wildcards so a search term matches literally. */
+function likePattern(term: string): string {
+  return `%${term.replace(/[\\%_]/g, "\\$&")}%`;
+}
+
+function toDate(value: unknown): Date {
+  if (value instanceof Date) return value;
+  const text = String(value);
+  const naive = /^\d{4}-\d{2}-\d{2}[T ]\d{2}:\d{2}(:\d{2}(\.\d+)?)?$/.test(
+    text,
+  );
+  return new Date(naive ? `${text.replace(" ", "T")}Z` : text);
+}
+
+function toDateOrNull(value: unknown): Date | null {
+  return value === null || value === undefined ? null : toDate(value);
+}
+
+/** Prisma Decimal JSON-string form (see header). */
+function decimalString(value: unknown): string | null {
+  if (value === null || value === undefined) return null;
+  return String(Number(value));
+}
+
+/**
+ * Column list builder: `dates` get the AT TIME ZONE treatment,
+ * `decimals` are aliased plain (mapper normalises), everything else
+ * plain. Aliases pin Prisma field names.
+ */
+function columns(
+  prefix: string,
+  plain: string[],
+  dates: string[] = [],
+): string {
+  const parts = plain.map((name) => `${prefix}"${name}"`);
+  for (const name of dates) {
+    parts.push(`(${prefix}"${name}" AT TIME ZONE 'UTC') AS "${name}"`);
+  }
+  return parts.join(", ");
+}
+
+const TENANT_COLUMNS = columns(
+  "t.",
+  [
+    "id",
+    "slug",
+    "name",
+    "status",
+    "isSystem",
+    "ownerEmail",
+    "ownerPhone",
+    "mediaRetentionDays",
+    "planVersionId",
+  ],
+  [
+    "trialEndsAt",
+    "currentPeriodStart",
+    "currentPeriodEnd",
+    "graceEndsAt",
+    "suspendedAt",
+    "deletedAt",
+    "createdAt",
+    "updatedAt",
+  ],
+);
+
+function mapTenant(row: Record<string, unknown>): TenantRow {
+  return {
+    id: row.id as string,
+    slug: row.slug as string,
+    name: row.name as string,
+    status: row.status as string,
+    isSystem: row.isSystem as boolean,
+    ownerEmail: row.ownerEmail as string,
+    ownerPhone: row.ownerPhone as string | null,
+    mediaRetentionDays: row.mediaRetentionDays as number | null,
+    planVersionId: row.planVersionId as string | null,
+    trialEndsAt: toDateOrNull(row.trialEndsAt),
+    currentPeriodStart: toDateOrNull(row.currentPeriodStart),
+    currentPeriodEnd: toDateOrNull(row.currentPeriodEnd),
+    graceEndsAt: toDateOrNull(row.graceEndsAt),
+    suspendedAt: toDateOrNull(row.suspendedAt),
+    deletedAt: toDateOrNull(row.deletedAt),
+    createdAt: toDate(row.createdAt),
+    updatedAt: toDate(row.updatedAt),
+  };
+}
+
+// verificationToken deliberately absent from the SELECT (see header);
+// the mapper emits it as null to hold the Prisma key shape.
+const DOMAIN_COLUMNS = columns(
+  "d.",
+  [
+    "id",
+    "tenantId",
+    "host",
+    "type",
+    "baseDomain",
+    "isPrimary",
+    "role",
+    "isApex",
+    "makePrimaryOnVerify",
+    "status",
+    "tlsStatus",
+  ],
+  ["verifiedAt", "lastCheckedAt", "createdAt", "updatedAt"],
+);
+
+function mapDomain(row: Record<string, unknown>): Record<string, unknown> {
+  return {
+    id: row.id,
+    tenantId: row.tenantId,
+    host: row.host,
+    type: row.type,
+    baseDomain: row.baseDomain,
+    isPrimary: row.isPrimary,
+    role: row.role,
+    isApex: row.isApex,
+    makePrimaryOnVerify: row.makePrimaryOnVerify,
+    verificationToken: null,
+    status: row.status,
+    tlsStatus: row.tlsStatus,
+    verifiedAt: toDateOrNull(row.verifiedAt),
+    lastCheckedAt: toDateOrNull(row.lastCheckedAt),
+    createdAt: toDate(row.createdAt),
+    updatedAt: toDate(row.updatedAt),
+  };
+}
+
+const PLAN_VERSION_COLUMNS = columns(
+  "pv.",
+  [
+    "id",
+    "planId",
+    "version",
+    "price",
+    "currency",
+    "interval",
+    "intervalDays",
+    "trialDays",
+    "features",
+    "limits",
+    "pricing",
+    "graceDays",
+    "isDefault",
+  ],
+  ["effectiveFrom", "archivedAt", "createdAt", "updatedAt"],
+);
+
+function mapPlanVersion(row: Record<string, unknown>): Record<string, unknown> {
+  return {
+    id: row.id,
+    planId: row.planId,
+    version: row.version,
+    price: decimalString(row.price),
+    currency: row.currency,
+    interval: row.interval,
+    intervalDays: row.intervalDays,
+    trialDays: row.trialDays,
+    features: row.features,
+    limits: row.limits,
+    pricing: row.pricing,
+    graceDays: row.graceDays,
+    effectiveFrom: toDate(row.effectiveFrom),
+    archivedAt: toDateOrNull(row.archivedAt),
+    isDefault: row.isDefault,
+    createdAt: toDate(row.createdAt),
+    updatedAt: toDate(row.updatedAt),
+  };
+}
+
+const SUBSCRIPTION_COLUMNS = columns(
+  "s.",
+  [
+    "id",
+    "tenantId",
+    "planVersionId",
+    "status",
+    "cancelAtPeriodEnd",
+    "pendingPlanVersionId",
+    "entitlementsSnapshot",
+    "freePeriodsRemaining",
+  ],
+  [
+    "startedAt",
+    "currentPeriodStart",
+    "currentPeriodEnd",
+    "trialEndsAt",
+    "canceledAt",
+    "endedAt",
+    "pendingPlanEffectiveAt",
+    "createdAt",
+    "updatedAt",
+  ],
+);
+
+function mapSubscription(
+  row: Record<string, unknown>,
+): Record<string, unknown> {
+  return {
+    id: row.id,
+    tenantId: row.tenantId,
+    planVersionId: row.planVersionId,
+    status: row.status,
+    startedAt: toDate(row.startedAt),
+    currentPeriodStart: toDate(row.currentPeriodStart),
+    currentPeriodEnd: toDate(row.currentPeriodEnd),
+    trialEndsAt: toDateOrNull(row.trialEndsAt),
+    cancelAtPeriodEnd: row.cancelAtPeriodEnd,
+    canceledAt: toDateOrNull(row.canceledAt),
+    endedAt: toDateOrNull(row.endedAt),
+    pendingPlanVersionId: row.pendingPlanVersionId,
+    pendingPlanEffectiveAt: toDateOrNull(row.pendingPlanEffectiveAt),
+    entitlementsSnapshot: row.entitlementsSnapshot,
+    freePeriodsRemaining: row.freePeriodsRemaining,
+    createdAt: toDate(row.createdAt),
+    updatedAt: toDate(row.updatedAt),
+  };
+}
+
+const INVOICE_COLUMNS = columns(
+  "i.",
+  [
+    "id",
+    "tenantId",
+    "subscriptionId",
+    "number",
+    "status",
+    "subtotal",
+    "discount",
+    "tax",
+    "total",
+    "currency",
+    "notes",
+    "kind",
+    "metadata",
+  ],
+  ["dueAt", "paidAt", "periodStart", "periodEnd", "createdAt", "updatedAt"],
+);
+
+function mapInvoice(row: Record<string, unknown>): Record<string, unknown> {
+  return {
+    id: row.id,
+    tenantId: row.tenantId,
+    subscriptionId: row.subscriptionId,
+    number: row.number,
+    status: row.status,
+    subtotal: decimalString(row.subtotal),
+    discount: decimalString(row.discount),
+    tax: decimalString(row.tax),
+    total: decimalString(row.total),
+    currency: row.currency,
+    dueAt: toDate(row.dueAt),
+    paidAt: toDateOrNull(row.paidAt),
+    periodStart: toDateOrNull(row.periodStart),
+    periodEnd: toDateOrNull(row.periodEnd),
+    notes: row.notes,
+    kind: row.kind,
+    metadata: row.metadata,
+    createdAt: toDate(row.createdAt),
+    updatedAt: toDate(row.updatedAt),
+  };
+}
+
+const PROVISIONING_JOB_COLUMNS = columns(
+  "j.",
+  ["id", "tenantId", "signupId", "status", "step", "error", "attempts"],
+  ["createdAt", "updatedAt"],
+);
+
+function mapProvisioningJob(
+  row: Record<string, unknown>,
+): Record<string, unknown> {
+  return {
+    id: row.id,
+    tenantId: row.tenantId,
+    signupId: row.signupId,
+    status: row.status,
+    step: row.step,
+    error: row.error,
+    attempts: row.attempts,
+    createdAt: toDate(row.createdAt),
+    updatedAt: toDate(row.updatedAt),
+  };
+}
+
+const BINDING_COLUMNS = columns(
+  "b.",
+  [
+    "storeId",
+    "tenantId",
+    "provider",
+    "providerStoreId",
+    "domainNormalised",
+    "identityFingerprint",
+    "status",
+    "lastError",
+  ],
+  ["lastSyncAt", "createdAt", "updatedAt"],
+);
+
+function mapBinding(row: Record<string, unknown>): Record<string, unknown> {
+  return {
+    storeId: row.storeId,
+    tenantId: row.tenantId,
+    provider: row.provider,
+    providerStoreId: row.providerStoreId,
+    domainNormalised: row.domainNormalised,
+    identityFingerprint: row.identityFingerprint,
+    status: row.status,
+    lastSyncAt: toDateOrNull(row.lastSyncAt),
+    lastError: row.lastError,
+    createdAt: toDate(row.createdAt),
+    updatedAt: toDate(row.updatedAt),
+  };
+}
+
+/** $n placeholders for an IN list starting after `offset` params. */
+function placeholders(count: number, offset = 0): string {
+  return Array.from({ length: count }, (_, i) => `$${offset + i + 1}`).join(
+    ", ",
+  );
+}
+
+async function domainsForTenants(
+  tx: PlatformTx,
+  tenantIds: string[],
+): Promise<Map<string, Record<string, unknown>[]>> {
+  const byTenant = new Map<string, Record<string, unknown>[]>();
+  if (tenantIds.length === 0) return byTenant;
+  const rows = await tx.query(
+    `SELECT ${DOMAIN_COLUMNS} FROM "TenantDomain" d ` +
+      `WHERE d."tenantId" IN (${placeholders(tenantIds.length)}) ` +
+      `ORDER BY d."createdAt" ASC, d.id ASC`,
+    tenantIds,
+  );
+  for (const row of rows) {
+    const list = byTenant.get(row.tenantId as string) ?? [];
+    list.push(mapDomain(row));
+    byTenant.set(row.tenantId as string, list);
+  }
+  return byTenant;
+}
+
+async function planVersionsByIds(
+  tx: PlatformTx,
+  ids: Array<string | null | undefined>,
+): Promise<Map<string, Record<string, unknown>>> {
+  const unique = [...new Set(ids.filter((id): id is string => !!id))];
+  const byId = new Map<string, Record<string, unknown>>();
+  if (unique.length === 0) return byId;
+  const rows = await tx.query(
+    `SELECT ${PLAN_VERSION_COLUMNS} FROM "PlanVersion" pv ` +
+      `WHERE pv.id IN (${placeholders(unique.length)})`,
+    unique,
+  );
+  for (const row of rows) byId.set(row.id as string, mapPlanVersion(row));
+  return byId;
+}
+
+/** Subscriptions for tenants, each with its planVersion include. */
+async function subscriptionsForTenants(
+  tx: PlatformTx,
+  tenantIds: string[],
+): Promise<Map<string, Record<string, unknown>>> {
+  const byTenant = new Map<string, Record<string, unknown>>();
+  if (tenantIds.length === 0) return byTenant;
+  const rows = await tx.query(
+    `SELECT ${SUBSCRIPTION_COLUMNS} FROM "Subscription" s ` +
+      `WHERE s."tenantId" IN (${placeholders(tenantIds.length)})`,
+    tenantIds,
+  );
+  const versions = await planVersionsByIds(
+    tx,
+    rows.map((row) => row.planVersionId as string),
+  );
+  for (const row of rows) {
+    byTenant.set(row.tenantId as string, {
+      ...mapSubscription(row),
+      planVersion: versions.get(row.planVersionId as string) ?? null,
+    });
+  }
+  return byTenant;
+}
+
+function buildListWhere(query: { status?: string; search?: string }): {
+  sql: string;
+  params: unknown[];
+} {
+  const params: unknown[] = [];
+  const where: string[] = ['t."isSystem" = false'];
+  const bind = (value: unknown): string => {
+    params.push(value);
+    return `$${params.length}`;
+  };
+  if (query.status) {
+    where.push(`t.status = ${bind(query.status)}::"TenantStatus"`);
+  }
+  const search = query.search?.trim();
+  if (search) {
+    const pattern = bind(likePattern(search));
+    where.push(
+      `(t.name ILIKE ${pattern} ESCAPE '\\' OR ` +
+        `t.slug ILIKE ${pattern} ESCAPE '\\' OR ` +
+        `t."ownerEmail" ILIKE ${pattern} ESCAPE '\\')`,
+    );
+  }
+  return { sql: `WHERE ${where.join(" AND ")} `, params };
+}
+
+/**
+ * List page + total on the caller's one tx. page/limit clamped
+ * exactly as TenantsService.list clamps them (page >= 1, limit
+ * 1..100, defaults 1/20).
+ */
+export async function listTenants(
+  tx: PlatformTx,
+  query: { page?: number; limit?: number; status?: string; search?: string },
+): Promise<{ data: Record<string, unknown>[]; total: number }> {
+  const page = Math.max(1, Number(query.page) || 1);
+  const limit = Math.min(100, Math.max(1, Number(query.limit) || 20));
+  const { sql: whereSql, params } = buildListWhere(query);
+
+  const rows = await tx.query(
+    `SELECT ${TENANT_COLUMNS} FROM "Tenant" t ${whereSql}` +
+      `ORDER BY t."createdAt" DESC, t.id DESC ` +
+      `LIMIT $${params.length + 1} OFFSET $${params.length + 2}`,
+    [...params, limit, (page - 1) * limit],
+  );
+  const countRows = await tx.query<{ total: string }>(
+    `SELECT count(*)::text AS total FROM "Tenant" t ${whereSql}`.trimEnd(),
+    params,
+  );
+
+  const tenants = rows.map(mapTenant);
+  const ids = tenants.map((tenant) => tenant.id);
+  const [domains, versions, subscriptions] = [
+    await domainsForTenants(tx, ids),
+    await planVersionsByIds(
+      tx,
+      tenants.map((tenant) => tenant.planVersionId),
+    ),
+    await subscriptionsForTenants(tx, ids),
+  ];
+
+  return {
+    data: tenants.map((tenant) => ({
+      ...tenant,
+      domains: domains.get(tenant.id) ?? [],
+      planVersion: tenant.planVersionId
+        ? (versions.get(tenant.planVersionId) ?? null)
+        : null,
+      subscription: subscriptions.get(tenant.id) ?? null,
+    })),
+    total: Number(countRows[0]?.total ?? 0),
+  };
+}
+
+/** Single tenant with the detail includes, or null (caller 404s). */
+export async function detailTenant(
+  tx: PlatformTx,
+  id: string,
+): Promise<Record<string, unknown> | null> {
+  const rows = await tx.query(
+    `SELECT ${TENANT_COLUMNS} FROM "Tenant" t WHERE t.id = $1 LIMIT 1`,
+    [id],
+  );
+  if (rows.length === 0) return null;
+  const tenant = mapTenant(rows[0]);
+
+  const domains = await domainsForTenants(tx, [id]);
+  const bindingRows = await tx.query(
+    `SELECT ${BINDING_COLUMNS} FROM "TenantExternalStoreBinding" b ` +
+      `WHERE b."tenantId" = $1 ORDER BY b."createdAt" ASC, b."storeId" ASC`,
+    [id],
+  );
+  const versions = await planVersionsByIds(tx, [tenant.planVersionId]);
+  const subscriptions = await subscriptionsForTenants(tx, [id]);
+  const invoiceRows = await tx.query(
+    `SELECT ${INVOICE_COLUMNS} FROM "Invoice" i ` +
+      `WHERE i."tenantId" = $1 ORDER BY i."createdAt" DESC, i.id DESC LIMIT 20`,
+    [id],
+  );
+  const jobRows = await tx.query(
+    `SELECT ${PROVISIONING_JOB_COLUMNS} FROM "ProvisioningJob" j ` +
+      `WHERE j."tenantId" = $1 ORDER BY j."createdAt" DESC, j.id DESC LIMIT 1`,
+    [id],
+  );
+  const countRows = await tx.query<{ invoices: string; payments: string }>(
+    `SELECT (SELECT count(*)::text FROM "Invoice" WHERE "tenantId" = $1) AS invoices, ` +
+      `(SELECT count(*)::text FROM "Payment" WHERE "tenantId" = $1) AS payments`,
+    [id],
+  );
+
+  return {
+    ...tenant,
+    domains: domains.get(id) ?? [],
+    externalStoreBindings: bindingRows.map(mapBinding),
+    planVersion: tenant.planVersionId
+      ? (versions.get(tenant.planVersionId) ?? null)
+      : null,
+    subscription: subscriptions.get(id) ?? null,
+    invoices: invoiceRows.map(mapInvoice),
+    provisioningJobs: jobRows.map(mapProvisioningJob),
+    _count: {
+      invoices: Number(countRows[0]?.invoices ?? 0),
+      payments: Number(countRows[0]?.payments ?? 0),
+    },
+  };
+}
+
+/** Scalar tenant by id (pre-write guard reads), or null. */
+export async function tenantById(
+  tx: PlatformTx,
+  id: string,
+): Promise<TenantRow | null> {
+  const rows = await tx.query(
+    `SELECT ${TENANT_COLUMNS} FROM "Tenant" t WHERE t.id = $1 LIMIT 1`,
+    [id],
+  );
+  return rows.length > 0 ? mapTenant(rows[0]) : null;
+}
+
+/** Scalar tenant by slug (create conflict check), or null. */
+export async function tenantBySlug(
+  tx: PlatformTx,
+  slug: string,
+): Promise<TenantRow | null> {
+  const rows = await tx.query(
+    `SELECT ${TENANT_COLUMNS} FROM "Tenant" t WHERE t.slug = $1 LIMIT 1`,
+    [slug],
+  );
+  return rows.length > 0 ? mapTenant(rows[0]) : null;
+}
+
+/** Impersonation guard select {id, slug, status} exactly, or null. */
+export async function tenantSummaryById(
+  tx: PlatformTx,
+  id: string,
+): Promise<{ id: string; slug: string; status: string } | null> {
+  const rows = await tx.query(
+    `SELECT t.id, t.slug, t.status FROM "Tenant" t WHERE t.id = $1 LIMIT 1`,
+    [id],
+  );
+  if (rows.length === 0) return null;
+  return {
+    id: rows[0].id as string,
+    slug: rows[0].slug as string,
+    status: rows[0].status as string,
+  };
+}
+
+/** Scalar plan version by id (tenant create), or null. */
+export async function planVersionById(
+  tx: PlatformTx,
+  id: string,
+): Promise<Record<string, unknown> | null> {
+  const rows = await tx.query(
+    `SELECT ${PLAN_VERSION_COLUMNS} FROM "PlanVersion" pv WHERE pv.id = $1 LIMIT 1`,
+    [id],
+  );
+  return rows.length > 0 ? mapPlanVersion(rows[0]) : null;
+}
+
+/** Latest provisioning job for a tenant (retry guard), or null. */
+export async function latestProvisioningJob(
+  tx: PlatformTx,
+  tenantId: string,
+): Promise<Record<string, unknown> | null> {
+  const rows = await tx.query(
+    `SELECT ${PROVISIONING_JOB_COLUMNS} FROM "ProvisioningJob" j ` +
+      `WHERE j."tenantId" = $1 ORDER BY j."createdAt" DESC, j.id DESC LIMIT 1`,
+    [tenantId],
+  );
+  return rows.length > 0 ? mapProvisioningJob(rows[0]) : null;
+}
+
+/** Scalar subscription by tenantId (unique), or null. */
+export async function subscriptionByTenantId(
+  tx: PlatformTx,
+  tenantId: string,
+): Promise<Record<string, unknown> | null> {
+  const rows = await tx.query(
+    `SELECT ${SUBSCRIPTION_COLUMNS} FROM "Subscription" s ` +
+      `WHERE s."tenantId" = $1 LIMIT 1`,
+    [tenantId],
+  );
+  return rows.length > 0 ? mapSubscription(rows[0]) : null;
+}

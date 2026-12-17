@@ -3,6 +3,7 @@ import {
   ConflictException,
   Injectable,
   NotFoundException,
+  Optional,
 } from '@nestjs/common';
 import { AuditService } from '../common/audit.service';
 import {
@@ -12,7 +13,31 @@ import {
   resolveMediaWithLegacyFallback,
   resolveMediaWrite,
 } from '../common/media/media.service-helpers';
+import {
+  ClosureFlagsService,
+  InjectClosureFlags,
+  InjectPlatformDatabase,
+  PlatformDatabaseService,
+  mintOperatorContext,
+  mintSystemContext,
+  type PlatformRole,
+} from '../database';
 import { PlatformPrismaService } from '../prisma/prisma.service';
+import {
+  blogPostById,
+  listBlogCategories,
+  listBlogPosts,
+  listBlogTags,
+  listPublicBlogCategories,
+  listPublicBlogPosts,
+  publicBlogPostBySlug,
+} from './blog.drizzle';
+
+/** Authenticated operator identity for dual-path context minting. */
+export interface BlogActor {
+  id: string;
+  role: string;
+}
 import {
   BLOG_POST_STATUSES,
   effectiveStatus,
@@ -43,7 +68,48 @@ export class BlogService {
   constructor(
     private readonly prisma: PlatformPrismaService,
     private readonly audit: AuditService,
+    // Platform P2-C dual-path (flag OFF = Prisma byte-identical).
+    // Optional for direct-construction specs; Nest injects once the
+    // coordinator imports PlatformDatabaseModule + ClosureFlagsModule
+    // and registers the 'blog.reads' closure / 'blog.read' purpose
+    // (registry + purpose tables + env pass-throughs).
+    @Optional()
+    @InjectPlatformDatabase()
+    private readonly platformDb?: PlatformDatabaseService,
+    @Optional()
+    @InjectClosureFlags()
+    private readonly closureFlags?: ClosureFlagsService,
   ) {}
+
+  private readsEnabled(): boolean {
+    return !!(
+      this.platformDb &&
+      this.closureFlags?.isEnabled('blog.reads')
+    );
+  }
+
+  private operatorCtx(actor: BlogActor | undefined) {
+    if (!actor?.id || !actor?.role) {
+      throw new BadRequestException(
+        'Operator identity is required for this read',
+      );
+    }
+    return mintOperatorContext({
+      operatorId: actor.id,
+      role: actor.role as PlatformRole,
+      purpose: 'blog.read',
+      operationClass: 'read',
+    });
+  }
+
+  /** Public landing reads: no operator — system identity, same purpose. */
+  private publicCtx() {
+    return mintSystemContext({
+      job: 'public-blog',
+      purpose: 'blog.read',
+      operationClass: 'read',
+    });
+  }
 
   // ── shared helpers ────────────────────────────────────────────────
 
@@ -193,6 +259,29 @@ export class BlogService {
     const page = Math.max(1, Number(query.page) || 1);
     const limit = Math.min(100, Math.max(1, Number(query.limit) || 20));
     const now = new Date();
+    if (this.readsEnabled()) {
+      const { data, total } = await this.platformDb!.withPlatform(
+        this.publicCtx(),
+        (tx) =>
+          listPublicBlogPosts(tx, {
+            page,
+            limit,
+            category: query.category,
+            tag: query.tag,
+            search: query.search,
+            now,
+          }),
+      );
+      return {
+        data: data.map((post: any) => this.toPostWire(post)),
+        meta: {
+          page,
+          limit,
+          total,
+          totalPages: Math.max(1, Math.ceil(total / limit)),
+        },
+      };
+    }
     const and: any[] = [this.visibilityWhere(now)];
     if (query.category) {
       and.push({ category: { slug: query.category } });
@@ -238,6 +327,14 @@ export class BlogService {
 
   /** Public detail by slug: published only, 404 otherwise. */
   async publicBySlug(slug: string) {
+    if (this.readsEnabled()) {
+      const post = await this.platformDb!.withPlatform(
+        this.publicCtx(),
+        (tx) => publicBlogPostBySlug(tx, slug),
+      );
+      if (!post) throw new NotFoundException('Blog post not found');
+      return this.toPostWire(post);
+    }
     const post = await this.prisma.blogPost.findFirst({
       where: { slug, ...this.visibilityWhere(new Date()) },
       include: this.postInclude(),
@@ -251,6 +348,11 @@ export class BlogService {
    * with at least one visible post, with the visible-post count each.
    */
   async publicCategories() {
+    if (this.readsEnabled()) {
+      return this.platformDb!.withPlatform(this.publicCtx(), (tx) =>
+        listPublicBlogCategories(tx),
+      );
+    }
     const now = new Date();
     const visible = this.visibilityWhere(now);
     const rows = await this.prisma.blogCategory.findMany({
@@ -279,17 +381,44 @@ export class BlogService {
 
   // ── admin: posts ──────────────────────────────────────────────────
 
-  async list(query: {
-    page?: string;
-    limit?: string;
-    status?: string;
-    search?: string;
-    categoryId?: string;
-    tagId?: string;
-    includeDeleted?: string;
-  }) {
+  async list(
+    query: {
+      page?: string;
+      limit?: string;
+      status?: string;
+      search?: string;
+      categoryId?: string;
+      tagId?: string;
+      includeDeleted?: string;
+    },
+    actor?: BlogActor,
+  ) {
     const page = Math.max(1, Number(query.page) || 1);
     const limit = Math.min(100, Math.max(1, Number(query.limit) || 50));
+    if (this.readsEnabled()) {
+      const { data, total } = await this.platformDb!.withPlatform(
+        this.operatorCtx(actor),
+        (tx) =>
+          listBlogPosts(tx, {
+            page,
+            limit,
+            status: query.status,
+            search: query.search,
+            categoryId: query.categoryId,
+            tagId: query.tagId,
+            includeDeleted: query.includeDeleted,
+          }),
+      );
+      return {
+        data: data.map((post: any) => this.toPostWire(post)),
+        meta: {
+          page,
+          limit,
+          total,
+          totalPages: Math.max(1, Math.ceil(total / limit)),
+        },
+      };
+    }
     const where: any = {};
     // Deleted posts are hidden by default; includeDeleted=true shows
     // them (with deletedAt set) for operator visibility. There is no
@@ -335,7 +464,25 @@ export class BlogService {
   }
 
   /** Admin single-post read (includes soft-deleted posts). */
-  async getOne(id: string) {
+  async getOne(id: string, actor?: BlogActor) {
+    if (this.readsEnabled()) {
+      const post = await this.platformDb!.withPlatform(
+        this.operatorCtx(actor),
+        (tx) => blogPostById(tx, id),
+      );
+      if (!post) throw new NotFoundException('Blog post not found');
+      return this.toPostWire(post);
+    }
+    return this.getOnePrisma(id);
+  }
+
+  /**
+   * Prisma single-post read, pinned for the create/update re-reads:
+   * writes stay on Prisma, so their response re-read must not depend
+   * on the reads flag or an operator context the write path does
+   * not carry (actorId only, no role).
+   */
+  private async getOnePrisma(id: string) {
     const post = await this.prisma.blogPost.findUnique({
       where: { id },
       include: this.postInclude(),
@@ -415,7 +562,7 @@ export class BlogService {
         after: { slug: post.slug, status: post.status, titleEn: post.titleEn },
       });
       // Re-read so the response carries the attached tags.
-      return this.getOne(post.id);
+      return this.getOnePrisma(post.id);
     } catch (err: any) {
       if (this.isUniqueViolation(err)) {
         throw new ConflictException(
@@ -512,7 +659,7 @@ export class BlogService {
           }
         }
       });
-      const updated = await this.getOne(id);
+      const updated = await this.getOnePrisma(id);
       await this.audit.record({
         actorId,
         action: 'blog.post.update',
@@ -569,7 +716,14 @@ export class BlogService {
   // ── admin: categories ─────────────────────────────────────────────
 
   /** Full category tree (roots first, children nested, sortOrder then name). */
-  async listCategories() {
+  async listCategories(actor?: BlogActor) {
+    if (this.readsEnabled()) {
+      const rows = await this.platformDb!.withPlatform(
+        this.operatorCtx(actor),
+        (tx) => listBlogCategories(tx),
+      );
+      return this.categoryTree(rows);
+    }
     const rows = await this.prisma.blogCategory.findMany({
       orderBy: [{ sortOrder: 'asc' }, { nameEn: 'asc' }],
       include: {
@@ -578,6 +732,11 @@ export class BlogService {
         },
       },
     });
+    return this.categoryTree(rows);
+  }
+
+  /** Nest flat category rows (with _count) into the admin tree. */
+  private categoryTree(rows: any[]) {
     const byId = new Map<string, any>();
     for (const row of rows) {
       byId.set(row.id, {
@@ -742,7 +901,17 @@ export class BlogService {
 
   // ── admin: tags ───────────────────────────────────────────────────
 
-  async listTags() {
+  async listTags(actor?: BlogActor) {
+    if (this.readsEnabled()) {
+      const rows = await this.platformDb!.withPlatform(
+        this.operatorCtx(actor),
+        (tx) => listBlogTags(tx),
+      );
+      return rows.map((row: any) => ({
+        ...row,
+        postCount: row._count.posts,
+      }));
+    }
     const rows = await this.prisma.blogTag.findMany({
       orderBy: [{ nameEn: 'asc' }],
       include: {

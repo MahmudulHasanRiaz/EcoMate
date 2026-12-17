@@ -47,6 +47,66 @@ export const PLATFORM_CLOSURE_REGISTRY = {
       'served by Drizzle instead of Prisma (platform pilot, design §9.2).',
     expiry: 'Remove with the leads Prisma read path at L3.',
   },
+  'tenants.reads': {
+    owner: 'drizzle-migration',
+    description:
+      'Tenants module read closures (list/detail/summary/lifecycle+impersonation pre-reads) served by Drizzle instead of Prisma (platform P2).',
+    expiry: 'Remove with the tenants Prisma read path at L3.',
+  },
+  'plans.reads': {
+    owner: 'drizzle-migration',
+    description:
+      'Plans module read closures (list/detail/version/rate reads) served by Drizzle instead of Prisma (platform P2).',
+    expiry: 'Remove with the plans Prisma read path at L3.',
+  },
+  'billing.reads': {
+    owner: 'drizzle-migration',
+    description:
+      'Billing module read closures (console list/detail/summary + read-only decision inputs; money writes stay Prisma) served by Drizzle instead of Prisma (platform P2).',
+    expiry: 'Remove with the billing Prisma read path at L3.',
+  },
+  'blog.reads': {
+    owner: 'drizzle-migration',
+    description:
+      'Blog module read closures (admin + public post/category/tag reads) served by Drizzle instead of Prisma (platform P2).',
+    expiry: 'Remove with the blog Prisma read path at L3.',
+  },
+  'landing-content.reads': {
+    owner: 'drizzle-migration',
+    description:
+      'Landing-content module read closures (admin/public/legal/health/revision reads) served by Drizzle instead of Prisma (platform P2).',
+    expiry: 'Remove with the landing-content Prisma read path at L3.',
+  },
+  'case-studies.reads': {
+    owner: 'drizzle-migration',
+    description:
+      'Case-studies module read closures (admin + public reads) served by Drizzle instead of Prisma (platform P2).',
+    expiry: 'Remove with the case-studies Prisma read path at L3.',
+  },
+  'client-reviews.reads': {
+    owner: 'drizzle-migration',
+    description:
+      'Client-reviews module read closures (admin + public reads) served by Drizzle instead of Prisma (platform P2).',
+    expiry: 'Remove with the client-reviews Prisma read path at L3.',
+  },
+  'domains.reads': {
+    owner: 'drizzle-migration',
+    description:
+      'Domains module read closures (console + edge/TLS/probe/internal/poll reads; verificationToken never selected) served by Drizzle instead of Prisma (platform P2).',
+    expiry: 'Remove with the domains Prisma read path at L3.',
+  },
+  'features.reads': {
+    owner: 'drizzle-migration',
+    description:
+      'Features module read closures (catalog/detail/plan-version reads) served by Drizzle instead of Prisma (platform P2).',
+    expiry: 'Remove with the features Prisma read path at L3.',
+  },
+  'pricing.reads': {
+    owner: 'drizzle-migration',
+    description:
+      'Pricing module read closures (add-ons/rate-card/commercial-config/pricing/purchases reads) served by Drizzle instead of Prisma (platform P2).',
+    expiry: 'Remove with the pricing Prisma read path at L3.',
+  },
 } as const satisfies Record<string, ClosureDefinition>;
 
 /** Backend-shape alias for mechanical parity with the backend facade. */

@@ -3,9 +3,22 @@ import {
   ForbiddenException,
   Injectable,
   NotFoundException,
+  Optional,
 } from '@nestjs/common';
+import {
+  ClosureFlagsService,
+  InjectClosureFlags,
+  InjectPlatformDatabase,
+  PlatformDatabaseService,
+} from '../database';
 import { AuditService } from '../common/audit.service';
 import { PlatformPrismaService } from '../prisma/prisma.service';
+import {
+  effectiveRateCard,
+  latestRateCard,
+  rateCardHistory,
+} from './rate-card.drizzle';
+import { PricingReads, type PricingActor } from './pricing-reads';
 
 /**
  * Rate card — versioned, append-only cost record (design add.2 §4.3, V2-T3).
@@ -97,7 +110,21 @@ export class RateCardService {
   constructor(
     private readonly prisma: PlatformPrismaService,
     private readonly audit: AuditService,
-  ) {}
+    // P2-D dual-path (pricing.reads; flag OFF = Prisma
+    // byte-identical). Optional for direct-construction specs; Nest
+    // injects once the coordinator wires the database/flags modules
+    // (leads stance). Publish/activate guard reads stay pinned.
+    @Optional()
+    @InjectPlatformDatabase()
+    platformDb?: PlatformDatabaseService,
+    @Optional()
+    @InjectClosureFlags()
+    closureFlags?: ClosureFlagsService,
+  ) {
+    this.reads = new PricingReads(platformDb, closureFlags);
+  }
+
+  private readonly reads: PricingReads;
 
   async createVersion(input: CreateRateCardInput, actorId: string) {
     if (!input.entries || input.entries.length === 0) {
@@ -184,7 +211,12 @@ export class RateCardService {
   }
 
   /** Latest ACTIVE or SCHEDULED card by effectiveFrom, with entries as numbers. */
-  async getLatest() {
+  async getLatest(actor?: PricingActor) {
+    if (this.reads.enabled()) {
+      const card = await this.reads.read(actor, (tx) => latestRateCard(tx));
+      if (!card) return null;
+      return { ...card, entries: (card.entries as any[]).map(toNumbers) };
+    }
     const card = await this.prisma.rateCard.findFirst({
       where: { status: { in: ['ACTIVE', 'SCHEDULED'] } },
       orderBy: { effectiveFrom: 'desc' },
@@ -195,12 +227,21 @@ export class RateCardService {
   }
 
   /** ACTIVE card in force at `at` (default now). Null when none is in force. */
-  async getEffective(at: Date = new Date()) {
+  async getEffective(at?: Date, actor?: PricingActor) {
+    const atDate = at ?? new Date();
+    // Mixed caller: margin engine calls with no actor -> Prisma.
+    if (this.reads.useSql(actor)) {
+      const card = await this.reads.read(actor, (tx) =>
+        effectiveRateCard(tx, atDate),
+      );
+      if (!card) return null;
+      return { ...card, entries: (card.entries as any[]).map(toNumbers) };
+    }
     const card = await this.prisma.rateCard.findFirst({
       where: {
         status: 'ACTIVE',
-        effectiveFrom: { lte: at },
-        OR: [{ effectiveTo: null }, { effectiveTo: { gt: at } }],
+        effectiveFrom: { lte: atDate },
+        OR: [{ effectiveTo: null }, { effectiveTo: { gt: atDate } }],
       },
       orderBy: { version: 'desc' },
       include: { entries: true },
@@ -281,7 +322,16 @@ export class RateCardService {
     return results;
   }
 
-  async listHistory() {
+  async listHistory(actor?: PricingActor) {
+    if (this.reads.enabled()) {
+      const cards = await this.reads.read(actor, (tx) =>
+        rateCardHistory(tx),
+      );
+      return (cards as any[]).map((card) => ({
+        ...card,
+        entries: card.entries.map(toNumbers),
+      }));
+    }
     const cards = await this.prisma.rateCard.findMany({
       orderBy: { version: 'desc' },
       include: { entries: true },

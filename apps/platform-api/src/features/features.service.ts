@@ -3,7 +3,21 @@ import {
   ConflictException,
   Injectable,
   NotFoundException,
+  Optional,
 } from '@nestjs/common';
+import {
+  ClosureFlagsService,
+  InjectClosureFlags,
+  InjectPlatformDatabase,
+  PlatformDatabaseService,
+} from '../database';
+import {
+  featureByKey,
+  listFeatures,
+  planVersionNumbers,
+  planVersionsWithFeature,
+} from './features.drizzle';
+import { FeaturesReads, type FeatureActor } from './features-reads';
 import { FEATURES } from '@ecomate/shared-types';
 import { AuditService } from '../common/audit.service';
 import { AddOnsService } from '../pricing/add-ons.service';
@@ -60,7 +74,21 @@ export class FeaturesService {
     private readonly prisma: PlatformPrismaService,
     private readonly audit: AuditService,
     private readonly addOns: AddOnsService,
-  ) {}
+    // P2-D dual-path (features.reads; flag OFF = Prisma
+    // byte-identical). Optional for direct-construction specs; Nest
+    // injects once the coordinator wires the database/flags modules
+    // (leads stance).
+    @Optional()
+    @InjectPlatformDatabase()
+    platformDb?: PlatformDatabaseService,
+    @Optional()
+    @InjectClosureFlags()
+    closureFlags?: ClosureFlagsService,
+  ) {
+    this.reads = new FeaturesReads(platformDb, closureFlags);
+  }
+
+  private readonly reads: FeaturesReads;
 
   private present(row: FeatureRow) {
     const catalogue = FEATURES[row.key];
@@ -94,11 +122,24 @@ export class FeaturesService {
     };
   }
 
-  async list(query: {
-    kind?: FeatureKindLabel;
-    category?: string;
-    search?: string;
-  }) {
+  async list(
+    query: {
+      kind?: FeatureKindLabel;
+      category?: string;
+      search?: string;
+    },
+    actor?: FeatureActor,
+  ) {
+    if (this.reads.enabled()) {
+      const rows = await this.reads.read(actor, (tx) =>
+        listFeatures(tx, {
+          kind: query.kind ? fromKindLabel(query.kind) : undefined,
+          category: query.category,
+          search: query.search,
+        }),
+      );
+      return rows.map((row) => this.present(row as FeatureRow));
+    }
     const where: Record<string, unknown> = { isActive: true };
     if (query.kind) where.kind = fromKindLabel(query.kind);
     if (query.category) where.category = query.category;
@@ -130,7 +171,42 @@ export class FeaturesService {
     return rows.map((row) => this.present(row as FeatureRow));
   }
 
-  async detail(key: string) {
+  async detail(key: string, actor?: FeatureActor) {
+    if (this.reads.enabled()) {
+      // One read-only tx for all three reads (consistent snapshot).
+      const { row, versions, allVersions } = await this.reads.read(
+        actor,
+        async (tx) => {
+          const row = await featureByKey(tx, key);
+          if (!row) return { row, versions: [], allVersions: [] };
+          const versions = await planVersionsWithFeature(tx, key);
+          const planIds = [...new Set(versions.map((v) => v.planId))];
+          const allVersions =
+            planIds.length > 0 ? await planVersionNumbers(tx, planIds) : [];
+          return { row, versions, allVersions };
+        },
+      );
+      if (!row) throw new NotFoundException(`Feature "${key}" not found`);
+      const latestByPlan = new Map<string, number>();
+      for (const v of allVersions) {
+        const current = latestByPlan.get(v.planId) ?? 0;
+        if (v.version > current) latestByPlan.set(v.planId, v.version);
+      }
+      return {
+        ...this.present(row as FeatureRow),
+        plans: versions.map((v) => ({
+          planId: v.planId,
+          planName: v.plan.name,
+          planSlug: v.plan.slug,
+          planActive: v.plan.isActive,
+          versionId: v.id,
+          version: v.version,
+          price: Number(v.price),
+          currency: v.currency,
+          isLatest: latestByPlan.get(v.planId) === v.version,
+        })),
+      };
+    }
     const row = await this.prisma.feature.findUnique({
       where: { key },
       include: {

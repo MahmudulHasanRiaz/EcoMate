@@ -5,12 +5,21 @@ import {
   Get,
   HttpCode,
   NotFoundException,
+  Optional,
   Param,
   ParseUUIDPipe,
   Patch,
   Post,
   UseGuards,
 } from '@nestjs/common';
+import {
+  ClosureFlagsService,
+  InjectClosureFlags,
+  InjectPlatformDatabase,
+  PlatformDatabaseService,
+} from '../database';
+import { ownedDomainId } from './domains.drizzle';
+import { DomainsReads } from './domains-reads';
 import { IsBoolean } from 'class-validator';
 import { InternalServiceGuard } from '../internal/internal-service.guard';
 import { PlatformPrismaService } from '../prisma/prisma.service';
@@ -82,7 +91,19 @@ export class InternalDomainsController {
   constructor(
     private readonly domains: DomainsService,
     private readonly prisma: PlatformPrismaService,
-  ) {}
+    // P2-D dual-path (domains.reads; flag OFF = Prisma). Optional:
+    // coordinator wires database/flags modules (leads stance).
+    @Optional()
+    @InjectPlatformDatabase()
+    platformDb?: PlatformDatabaseService,
+    @Optional()
+    @InjectClosureFlags()
+    closureFlags?: ClosureFlagsService,
+  ) {
+    this.reads = new DomainsReads(platformDb, closureFlags);
+  }
+
+  private readonly reads: DomainsReads;
 
   @Get()
   async list(
@@ -114,10 +135,14 @@ export class InternalDomainsController {
     @Param('tenantId', ParseUUIDPipe) tenantId: string,
     @Param('domainId', ParseUUIDPipe) domainId: string,
   ) {
-    const owned = await this.prisma.tenantDomain.findFirst({
-      where: { id: domainId, tenantId },
-      select: { id: true },
-    });
+    const owned = this.reads.enabled()
+      ? await this.reads.systemRead('internal-domains', (tx) =>
+          ownedDomainId(tx, domainId, tenantId),
+        )
+      : await this.prisma.tenantDomain.findFirst({
+          where: { id: domainId, tenantId },
+          select: { id: true },
+        });
     if (!owned) throw new NotFoundException('Domain not found');
     const result = await this.domains.recheck(domainId);
     return {

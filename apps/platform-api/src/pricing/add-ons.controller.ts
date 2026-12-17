@@ -31,8 +31,11 @@ export class AddOnsController {
 
   @Get('add-ons')
   @Roles(...READ_ROLES)
-  list(@Query('includeInactive') includeInactive?: string) {
-    return this.addOns.list(includeInactive === 'true');
+  list(
+    @Query('includeInactive') includeInactive?: string,
+    @CurrentPlatformUser() user?: { id: string; role: string },
+  ) {
+    return this.addOns.list(includeInactive === 'true', user);
   }
 
   @Post('add-ons')
@@ -74,14 +77,20 @@ export class AddOnsController {
 
   @Get('add-ons/:id/attached-tenants')
   @Roles(...READ_ROLES)
-  attachedTenants(@Param('id', ParseUUIDPipe) id: string) {
-    return this.addOns.attachedTenants(id);
+  attachedTenants(
+    @Param('id', ParseUUIDPipe) id: string,
+    @CurrentPlatformUser() user?: { id: string; role: string },
+  ) {
+    return this.addOns.attachedTenants(id, user);
   }
 
   @Get('tenants/:id/add-ons')
   @Roles(...READ_ROLES)
-  listAttached(@Param('id', ParseUUIDPipe) id: string) {
-    return this.addOns.listAttached(id);
+  listAttached(
+    @Param('id', ParseUUIDPipe) id: string,
+    @CurrentPlatformUser() user?: { id: string; role: string },
+  ) {
+    return this.addOns.listAttached(id, user);
   }
 
   @Post('tenants/:id/add-ons/:addOnId/attach')

@@ -5,39 +5,63 @@ import {
   Logger,
   NotFoundException,
   Optional,
-} from '@nestjs/common';
-import { OffersService } from '../billing/offers.service';
-import * as bcrypt from 'bcryptjs';
-import { addInterval, wholeDaysBetween } from '../billing/billing-dates';
-import { InvoiceService } from '../billing/invoice.service';
-import { AuditService } from '../common/audit.service';
-import { PlatformMailService } from '../common/platform-mail.service';
-import { TenantRefreshService } from '../common/tenant-refresh.service';
+} from "@nestjs/common";
+import { OffersService } from "../billing/offers.service";
+import * as bcrypt from "bcryptjs";
+import { addInterval, wholeDaysBetween } from "../billing/billing-dates";
+import { InvoiceService } from "../billing/invoice.service";
+import { AuditService } from "../common/audit.service";
+import { PlatformMailService } from "../common/platform-mail.service";
+import { TenantRefreshService } from "../common/tenant-refresh.service";
 import {
   DomainConfigService,
   RESERVED_SLUGS,
-} from '../config/domain-config.service';
-import { PlatformPrismaService } from '../prisma/prisma.service';
-import { EmailBalanceService } from '../email-balance/email-balance.service';
-import { SmsBalanceService } from '../sms-balance/sms-balance.service';
-import { parsePricingDocument } from '../pricing/pricing-document';
-import { PricingEngine } from '../pricing/pricing-engine';
-import { PricingService } from '../pricing/pricing.service';
-import { ProvisioningService } from '../provisioning/provisioning.service';
+} from "../config/domain-config.service";
+import { PlatformPrismaService } from "../prisma/prisma.service";
+import { EmailBalanceService } from "../email-balance/email-balance.service";
+import { SmsBalanceService } from "../sms-balance/sms-balance.service";
+import { parsePricingDocument } from "../pricing/pricing-document";
+import { PricingEngine } from "../pricing/pricing-engine";
+import { PricingService } from "../pricing/pricing.service";
+import { ProvisioningService } from "../provisioning/provisioning.service";
 import {
   DEFAULT_TRIAL_DAYS,
   SettingsService,
-} from '../settings/settings.service';
-import { formatDhakaDate } from '../usage/usage.limits';
-import { CancelTenantDto } from './dto/cancel-tenant.dto';
-import { ChangePlanDto } from './dto/change-plan.dto';
-import { CreateTenantDto } from './dto/create-tenant.dto';
-import { UpdateTenantMediaRetentionDto } from './dto/update-tenant-media-retention.dto';
-import { UpdateTenantStatusDto } from './dto/update-tenant-status.dto';
+} from "../settings/settings.service";
+import { formatDhakaDate } from "../usage/usage.limits";
+import { CancelTenantDto } from "./dto/cancel-tenant.dto";
+import { ChangePlanDto } from "./dto/change-plan.dto";
+import { CreateTenantDto } from "./dto/create-tenant.dto";
+import { UpdateTenantMediaRetentionDto } from "./dto/update-tenant-media-retention.dto";
+import { UpdateTenantStatusDto } from "./dto/update-tenant-status.dto";
 import {
   MAX_MEDIA_RETENTION_DAYS,
   MIN_MEDIA_RETENTION_DAYS,
-} from '../retention/retention';
+} from "../retention/retention";
+import {
+  ClosureFlagsService,
+  InjectClosureFlags,
+  InjectPlatformDatabase,
+  PlatformDatabaseService,
+  mintOperatorContext,
+  type PlatformRole,
+  type PlatformTx,
+} from "../database";
+import {
+  detailTenant,
+  latestProvisioningJob,
+  listTenants,
+  planVersionById,
+  subscriptionByTenantId,
+  tenantById,
+  tenantBySlug,
+} from "./tenants.drizzle";
+
+/** Authenticated operator identity for dual-path context minting. */
+export interface TenantActor {
+  id: string;
+  role: string;
+}
 
 @Injectable()
 export class TenantsService {
@@ -60,16 +84,86 @@ export class TenantsService {
     // then fails closed instead of being silently ignored.
     // BillingModule (already imported by TenantsModule) provides it.
     @Optional() private readonly offers?: OffersService,
+    // Platform P2-A dual-path (see tenantsReadsEnabled). Optional for
+    // direct-construction specs; Nest injects once the coordinator
+    // wires the database/flags modules into TenantsModule.
+    @Optional()
+    @InjectPlatformDatabase()
+    private readonly platformDb?: PlatformDatabaseService,
+    @Optional()
+    @InjectClosureFlags()
+    private readonly closureFlags?: ClosureFlagsService,
   ) {}
 
-  async list(query: {
-    page?: string;
-    limit?: string;
-    status?: string;
-    search?: string;
-  }) {
+  // Platform P2-A dual-path (tenants.reads; flag OFF = Prisma
+  // byte-identical). Optional deps: direct-construction specs and
+  // the current module wiring leave them undefined, so Prisma serves
+  // everything until the coordinator imports PlatformDatabaseModule +
+  // ClosureFlagsModule (leads stance) and registers the
+  // 'tenants.reads' closure + 'tenants.read' purpose (registry /
+  // purposes / env are coordinator-owned; casts below are the TODO
+  // markers). Pure read endpoints (list/detail) fail closed without
+  // an operator actor when the flag is on (leads pattern); mixed-
+  // caller pre-write reads (jobs call updateStatus with no actor)
+  // stay on Prisma when no actor is present rather than breaking
+  // system callers — coordinator may add a system purpose later.
+  private tenantsReadsEnabled(): boolean {
+    return !!(
+      this.platformDb &&
+      this.closureFlags?.isEnabled("tenants.reads")
+    );
+  }
+
+  private useSql(actor?: TenantActor): boolean {
+    return !!(actor?.id && actor?.role && this.tenantsReadsEnabled());
+  }
+
+  private operatorCtx(actor: TenantActor | undefined) {
+    if (!actor?.id || !actor?.role) {
+      throw new BadRequestException(
+        "Operator identity is required for this read",
+      );
+    }
+    return mintOperatorContext({
+      operatorId: actor.id,
+      role: actor.role as PlatformRole,
+      purpose: "tenants.read",
+      operationClass: "read",
+    });
+  }
+
+  private sqlRead<T>(
+    actor: TenantActor | undefined,
+    fn: (tx: PlatformTx) => Promise<T>,
+  ): Promise<T> {
+    return this.platformDb!.withPlatform(this.operatorCtx(actor), fn);
+  }
+
+  async list(
+    query: {
+      page?: string;
+      limit?: string;
+      status?: string;
+      search?: string;
+    },
+    actor?: TenantActor,
+  ) {
     const page = Math.max(1, Number(query.page) || 1);
     const limit = Math.min(100, Math.max(1, Number(query.limit) || 20));
+    if (this.tenantsReadsEnabled()) {
+      const { data, total } = await this.sqlRead(actor, (tx) =>
+        listTenants(tx, {
+          page,
+          limit,
+          status: query.status,
+          search: query.search,
+        }),
+      );
+      return {
+        data,
+        meta: { page, limit, total, totalPages: Math.ceil(total / limit) },
+      };
+    }
     const search = query.search?.trim();
 
     // The console-inbox system tenant is not a customer: never listed.
@@ -77,16 +171,16 @@ export class TenantsService {
     if (query.status) where.status = query.status;
     if (search) {
       where.OR = [
-        { name: { contains: search, mode: 'insensitive' } },
-        { slug: { contains: search, mode: 'insensitive' } },
-        { ownerEmail: { contains: search, mode: 'insensitive' } },
+        { name: { contains: search, mode: "insensitive" } },
+        { slug: { contains: search, mode: "insensitive" } },
+        { ownerEmail: { contains: search, mode: "insensitive" } },
       ];
     }
 
     const [data, total] = await this.prisma.$transaction([
       this.prisma.tenant.findMany({
         where,
-        orderBy: { createdAt: 'desc' },
+        orderBy: { createdAt: "desc" },
         skip: (page - 1) * limit,
         take: limit,
         include: {
@@ -109,43 +203,54 @@ export class TenantsService {
     };
   }
 
-  async detail(id: string) {
+  async detail(id: string, actor?: TenantActor) {
+    if (this.tenantsReadsEnabled()) {
+      const tenant = await this.sqlRead(actor, (tx) => detailTenant(tx, id));
+      if (!tenant) throw new NotFoundException("Tenant not found");
+      return tenant;
+    }
     const tenant = await this.prisma.tenant.findUnique({
       where: { id },
       include: {
         domains: true,
         // External-store bindings drive the console's External Stores
         // panel (Phase 9 §6.2) — same shape as the domains include.
-        externalStoreBindings: { orderBy: { createdAt: 'asc' } },
+        externalStoreBindings: { orderBy: { createdAt: "asc" } },
         planVersion: true,
         subscription: { include: { planVersion: true } },
-        invoices: { orderBy: { createdAt: 'desc' }, take: 20 },
+        invoices: { orderBy: { createdAt: "desc" }, take: 20 },
         // The latest provisioning job drives the console's provisioning
         // status banner + retry button (F1).
-        provisioningJobs: { orderBy: { createdAt: 'desc' }, take: 1 },
+        provisioningJobs: { orderBy: { createdAt: "desc" }, take: 1 },
         _count: { select: { invoices: true, payments: true } },
       },
     });
-    if (!tenant) throw new NotFoundException('Tenant not found');
+    if (!tenant) throw new NotFoundException("Tenant not found");
     return tenant;
   }
 
-  async create(dto: CreateTenantDto, actorId?: string) {
+  async create(dto: CreateTenantDto, actorId?: string, actor?: TenantActor) {
     const slug = dto.slug.trim().toLowerCase();
     if (RESERVED_SLUGS.has(slug)) {
-      throw new BadRequestException('This slug is reserved');
+      throw new BadRequestException("This slug is reserved");
     }
 
-    const existing = await this.prisma.tenant.findUnique({ where: { slug } });
-    if (existing) throw new ConflictException('Tenant slug already exists');
+    const existing = this.useSql(actor)
+      ? await this.sqlRead(actor, (tx) => tenantBySlug(tx, slug))
+      : await this.prisma.tenant.findUnique({ where: { slug } });
+    if (existing) throw new ConflictException("Tenant slug already exists");
 
-    const planVersion = dto.planVersionId
-      ? await this.prisma.planVersion.findUnique({
-          where: { id: dto.planVersionId },
-        })
+    const planVersion: any = dto.planVersionId
+      ? this.useSql(actor)
+        ? await this.sqlRead(actor, (tx) =>
+            planVersionById(tx, dto.planVersionId as string),
+          )
+        : await this.prisma.planVersion.findUnique({
+            where: { id: dto.planVersionId },
+          })
       : null;
     if (dto.planVersionId && !planVersion) {
-      throw new NotFoundException('Plan version not found');
+      throw new NotFoundException("Plan version not found");
     }
 
     const primaryDomain = this.domainConfig.getConfig().primaryDomain;
@@ -156,7 +261,8 @@ export class TenantsService {
     } catch {
       // Settings unavailable: fall back to the hardcoded default.
     }
-    const trialDays = dto.trialDays ?? planVersion?.trialDays ?? defaultTrialDays;
+    const trialDays =
+      dto.trialDays ?? planVersion?.trialDays ?? defaultTrialDays;
     const trialEndsAt = new Date(now.getTime() + trialDays * 86_400_000);
     // With an owner password the tenant is provisioned immediately (below):
     // it starts PROVISIONING and the provisioning run flips it to TRIAL on
@@ -165,10 +271,10 @@ export class TenantsService {
     // (TRIAL/PENDING_VERIFICATION, unprovisioned).
     const shouldProvision = !!dto.ownerPassword;
     const status = shouldProvision
-      ? 'PROVISIONING'
+      ? "PROVISIONING"
       : planVersion
-        ? 'TRIAL'
-        : 'PENDING_VERIFICATION';
+        ? "TRIAL"
+        : "PENDING_VERIFICATION";
 
     const tenant = await this.prisma.tenant.create({
       data: {
@@ -184,10 +290,10 @@ export class TenantsService {
         domains: {
           create: {
             host: `${slug}.${primaryDomain}`,
-            type: 'SUBDOMAIN',
+            type: "SUBDOMAIN",
             baseDomain: primaryDomain,
             isPrimary: true,
-            status: 'PENDING',
+            status: "PENDING",
           },
         },
         ...(planVersion
@@ -195,7 +301,7 @@ export class TenantsService {
               subscription: {
                 create: {
                   planVersionId: planVersion.id,
-                  status: 'TRIAL',
+                  status: "TRIAL",
                   currentPeriodStart: now,
                   currentPeriodEnd: trialEndsAt,
                   trialEndsAt,
@@ -204,8 +310,7 @@ export class TenantsService {
                   // the trial ends. Trial expiry also honours the
                   // version value as a fallback.
                   freePeriodsRemaining:
-                    parsePricingDocument(planVersion.pricing).freeMonths ??
-                    0,
+                    parsePricingDocument(planVersion.pricing).freeMonths ?? 0,
                   entitlementsSnapshot: {
                     features: planVersion.features,
                     limits: planVersion.limits,
@@ -226,8 +331,8 @@ export class TenantsService {
     await this.audit.record({
       actorId,
       tenantId: tenant.id,
-      action: 'tenant.create',
-      entity: 'Tenant',
+      action: "tenant.create",
+      entity: "Tenant",
       entityId: tenant.id,
       after: { slug, name: tenant.name, status: tenant.status },
     });
@@ -276,16 +381,19 @@ export class TenantsService {
         ownerEmail: tenant.ownerEmail,
         ownerPhone: tenant.ownerPhone ?? null,
         passwordHash,
-        status: 'VERIFIED',
+        status: "VERIFIED",
         verifiedAt: now,
       },
     });
-    const job = await this.provisioning.startForSignup(signup.id, dto.ownerPassword);
+    const job = await this.provisioning.startForSignup(
+      signup.id,
+      dto.ownerPassword,
+    );
     await this.audit.record({
       actorId,
       tenantId: tenant.id,
-      action: 'tenant.provisioning',
-      entity: 'Tenant',
+      action: "tenant.provisioning",
+      entity: "Tenant",
       entityId: tenant.id,
       after: job
         ? {
@@ -294,13 +402,13 @@ export class TenantsService {
             step: job.step,
             error: job.error ?? null,
           }
-        : { status: 'NOT_STARTED' },
+        : { status: "NOT_STARTED" },
     });
 
     // Re-fetch so the caller sees the post-run status (TRIAL on success,
     // PROVISIONING with the FAILED job on failure) instead of the
     // pre-provisioning snapshot.
-    return this.detail(tenant.id);
+    return this.detail(tenant.id, actor);
   }
 
   /**
@@ -315,33 +423,37 @@ export class TenantsService {
     await this.audit.record({
       actorId,
       tenantId: id,
-      action: 'tenant.owner.repair',
-      entity: 'Tenant',
+      action: "tenant.owner.repair",
+      entity: "Tenant",
       entityId: id,
       after: { slug: result.slug, ready: result.ready },
     });
     return result;
   }
 
-  async retryProvisioning(id: string, actorId?: string) {
-    const tenant = await this.prisma.tenant.findUnique({ where: { id } });
-    if (!tenant) throw new NotFoundException('Tenant not found');
-    const job = await this.prisma.provisioningJob.findFirst({
-      where: { tenantId: id },
-      orderBy: { createdAt: 'desc' },
-    });
+  async retryProvisioning(id: string, actorId?: string, actor?: TenantActor) {
+    const tenant = this.useSql(actor)
+      ? await this.sqlRead(actor, (tx) => tenantById(tx, id))
+      : await this.prisma.tenant.findUnique({ where: { id } });
+    if (!tenant) throw new NotFoundException("Tenant not found");
+    const job: any = this.useSql(actor)
+      ? await this.sqlRead(actor, (tx) => latestProvisioningJob(tx, id))
+      : await this.prisma.provisioningJob.findFirst({
+          where: { tenantId: id },
+          orderBy: { createdAt: "desc" },
+        });
     if (!job) {
       throw new BadRequestException(
-        'This tenant has no provisioning job to retry',
+        "This tenant has no provisioning job to retry",
       );
     }
-    if (job.status === 'SUCCEEDED') return job;
+    if (job.status === "SUCCEEDED") return job;
     const retried = await this.provisioning.retry(job.id);
     await this.audit.record({
       actorId,
       tenantId: id,
-      action: 'tenant.provisioning.retry',
-      entity: 'Tenant',
+      action: "tenant.provisioning.retry",
+      entity: "Tenant",
       entityId: id,
       after: {
         jobId: job.id,
@@ -364,49 +476,57 @@ export class TenantsService {
     id: string,
     dto: UpdateTenantStatusDto,
     actorId?: string,
+    actor?: TenantActor,
   ) {
-    const tenant = await this.prisma.tenant.findUnique({ where: { id } });
-    if (!tenant) throw new NotFoundException('Tenant not found');
+    const tenant: any = this.useSql(actor)
+      ? await this.sqlRead(actor, (tx) => tenantById(tx, id))
+      : await this.prisma.tenant.findUnique({ where: { id } });
+    if (!tenant) throw new NotFoundException("Tenant not found");
 
     const now = new Date();
     const data: any = { status: dto.status as any };
-    if (dto.status === 'SUSPENDED') data.suspendedAt = now;
-    if (dto.status === 'ACTIVE' || dto.status === 'TRIAL') {
+    if (dto.status === "SUSPENDED") data.suspendedAt = now;
+    if (dto.status === "ACTIVE" || dto.status === "TRIAL") {
       data.suspendedAt = null;
       data.graceEndsAt = null;
     }
-    if (dto.status === 'DELETED') data.deletedAt = now;
+    if (dto.status === "DELETED") data.deletedAt = now;
 
     const updated = await this.prisma.tenant.update({
       where: { id },
       data,
     });
 
-    const subscription = await this.prisma.subscription.findUnique({
-      where: { tenantId: id },
-    });
-    if (subscription) {
-      if (dto.status === 'SUSPENDED' && subscription.status !== 'CANCELLED') {
-        await this.prisma.subscription.update({
-          where: { id: subscription.id },
-          data: { status: 'SUSPENDED' },
+    const subscription: any = this.useSql(actor)
+      ? await this.sqlRead(actor, (tx) => subscriptionByTenantId(tx, id))
+      : await this.prisma.subscription.findUnique({
+          where: { tenantId: id },
         });
-      } else if (dto.status === 'PAST_DUE' && subscription.status === 'ACTIVE') {
+    if (subscription) {
+      if (dto.status === "SUSPENDED" && subscription.status !== "CANCELLED") {
         await this.prisma.subscription.update({
           where: { id: subscription.id },
-          data: { status: 'PAST_DUE' },
+          data: { status: "SUSPENDED" },
         });
       } else if (
-        dto.status === 'ACTIVE' &&
-        subscription.status === 'SUSPENDED'
+        dto.status === "PAST_DUE" &&
+        subscription.status === "ACTIVE"
       ) {
         await this.prisma.subscription.update({
           where: { id: subscription.id },
-          data: { status: 'ACTIVE' },
+          data: { status: "PAST_DUE" },
         });
       } else if (
-        dto.status === 'TRIAL' &&
-        subscription.status === 'SUSPENDED'
+        dto.status === "ACTIVE" &&
+        subscription.status === "SUSPENDED"
+      ) {
+        await this.prisma.subscription.update({
+          where: { id: subscription.id },
+          data: { status: "ACTIVE" },
+        });
+      } else if (
+        dto.status === "TRIAL" &&
+        subscription.status === "SUSPENDED"
       ) {
         // Restoring a suspended trial tenant to TRIAL must restore its
         // subscription too — otherwise the tenant stays write-blocked
@@ -415,13 +535,13 @@ export class TenantsService {
         // a subscription out of SUSPENDED for a trial tenant.
         await this.prisma.subscription.update({
           where: { id: subscription.id },
-          data: { status: 'TRIAL' },
+          data: { status: "TRIAL" },
         });
-      } else if (dto.status === 'CANCELLED') {
+      } else if (dto.status === "CANCELLED") {
         await this.prisma.subscription.update({
           where: { id: subscription.id },
           data: {
-            status: 'CANCELLED',
+            status: "CANCELLED",
             cancelAtPeriodEnd: false,
             canceledAt: now,
             endedAt: now,
@@ -433,23 +553,23 @@ export class TenantsService {
     await this.audit.record({
       actorId,
       tenantId: id,
-      action: 'tenant.status.update',
-      entity: 'Tenant',
+      action: "tenant.status.update",
+      entity: "Tenant",
       entityId: id,
       before: { status: tenant.status },
       after: { status: updated.status, reason: dto.reason },
     });
 
     try {
-      if (dto.status === 'SUSPENDED' && tenant.status !== 'SUSPENDED') {
+      if (dto.status === "SUSPENDED" && tenant.status !== "SUSPENDED") {
         await this.mail.sendSuspension({
           to: tenant.ownerEmail,
           tenantName: tenant.name,
           reason: dto.reason,
         });
       } else if (
-        dto.status === 'ACTIVE' &&
-        (tenant.status === 'SUSPENDED' || tenant.status === 'PAST_DUE')
+        dto.status === "ACTIVE" &&
+        (tenant.status === "SUSPENDED" || tenant.status === "PAST_DUE")
       ) {
         await this.mail.sendReactivation({
           to: tenant.ownerEmail,
@@ -484,9 +604,12 @@ export class TenantsService {
     id: string,
     dto: UpdateTenantMediaRetentionDto,
     actorId?: string,
+    actor?: TenantActor,
   ) {
-    const tenant = await this.prisma.tenant.findUnique({ where: { id } });
-    if (!tenant) throw new NotFoundException('Tenant not found');
+    const tenant: any = this.useSql(actor)
+      ? await this.sqlRead(actor, (tx) => tenantById(tx, id))
+      : await this.prisma.tenant.findUnique({ where: { id } });
+    if (!tenant) throw new NotFoundException("Tenant not found");
     const days = dto.mediaRetentionDays ?? null;
     if (
       days !== null &&
@@ -505,8 +628,8 @@ export class TenantsService {
     await this.audit.record({
       actorId,
       tenantId: id,
-      action: 'tenant.media-retention.update',
-      entity: 'Tenant',
+      action: "tenant.media-retention.update",
+      entity: "Tenant",
       entityId: id,
       before: { mediaRetentionDays: tenant.mediaRetentionDays ?? null },
       after: { mediaRetentionDays: updated.mediaRetentionDays ?? null },
@@ -519,17 +642,28 @@ export class TenantsService {
    * current period ends, then the cancel-at-period-end job cancels it.
    * Immediate: tenant + subscription are CANCELLED now.
    */
-  async cancel(id: string, dto: CancelTenantDto, actorId?: string) {
-    const tenant = await this.prisma.tenant.findUnique({ where: { id } });
-    if (!tenant) throw new NotFoundException('Tenant not found');
-    const subscription = await this.prisma.subscription.findUnique({
-      where: { tenantId: id },
-    });
+  async cancel(
+    id: string,
+    dto: CancelTenantDto,
+    actorId?: string,
+    actor?: TenantActor,
+  ) {
+    const tenant: any = this.useSql(actor)
+      ? await this.sqlRead(actor, (tx) => tenantById(tx, id))
+      : await this.prisma.tenant.findUnique({ where: { id } });
+    if (!tenant) throw new NotFoundException("Tenant not found");
+    const subscription: any = this.useSql(actor)
+      ? await this.sqlRead(actor, (tx) => subscriptionByTenantId(tx, id))
+      : await this.prisma.subscription.findUnique({
+          where: { tenantId: id },
+        });
     if (!subscription) {
-      throw new BadRequestException('This tenant has no subscription to cancel');
+      throw new BadRequestException(
+        "This tenant has no subscription to cancel",
+      );
     }
-    if (subscription.status === 'CANCELLED') {
-      throw new ConflictException('This subscription is already cancelled');
+    if (subscription.status === "CANCELLED") {
+      throw new ConflictException("This subscription is already cancelled");
     }
 
     const atPeriodEnd = dto.atPeriodEnd ?? true;
@@ -544,7 +678,7 @@ export class TenantsService {
         this.prisma.subscription.update({
           where: { id: subscription.id },
           data: {
-            status: 'CANCELLED',
+            status: "CANCELLED",
             cancelAtPeriodEnd: false,
             canceledAt: now,
             endedAt: now,
@@ -552,7 +686,7 @@ export class TenantsService {
         }),
         this.prisma.tenant.update({
           where: { id },
-          data: { status: 'CANCELLED' },
+          data: { status: "CANCELLED" },
         }),
       ]);
     }
@@ -560,23 +694,28 @@ export class TenantsService {
     await this.audit.record({
       actorId,
       tenantId: id,
-      action: 'tenant.cancel',
-      entity: 'Tenant',
+      action: "tenant.cancel",
+      entity: "Tenant",
       entityId: id,
       after: { atPeriodEnd },
     });
     return { tenantId: id, atPeriodEnd };
   }
 
-  async extendTrial(id: string, days: number, actorId?: string) {
-    const tenant = await this.prisma.tenant.findUnique({ where: { id } });
-    if (!tenant) throw new NotFoundException('Tenant not found');
+  async extendTrial(
+    id: string,
+    days: number,
+    actorId?: string,
+    actor?: TenantActor,
+  ) {
+    const tenant: any = this.useSql(actor)
+      ? await this.sqlRead(actor, (tx) => tenantById(tx, id))
+      : await this.prisma.tenant.findUnique({ where: { id } });
+    if (!tenant) throw new NotFoundException("Tenant not found");
 
     const now = new Date();
     const base =
-      tenant.trialEndsAt && tenant.trialEndsAt > now
-        ? tenant.trialEndsAt
-        : now;
+      tenant.trialEndsAt && tenant.trialEndsAt > now ? tenant.trialEndsAt : now;
     const trialEndsAt = new Date(base.getTime() + days * 86_400_000);
 
     const updated = await this.prisma.tenant.update({
@@ -584,9 +723,11 @@ export class TenantsService {
       data: { trialEndsAt },
     });
 
-    const subscription = await this.prisma.subscription.findUnique({
-      where: { tenantId: id },
-    });
+    const subscription: any = this.useSql(actor)
+      ? await this.sqlRead(actor, (tx) => subscriptionByTenantId(tx, id))
+      : await this.prisma.subscription.findUnique({
+          where: { tenantId: id },
+        });
     if (subscription) {
       await this.prisma.subscription.updateMany({
         where: { tenantId: id },
@@ -597,8 +738,8 @@ export class TenantsService {
     await this.audit.record({
       actorId,
       tenantId: id,
-      action: 'tenant.trial.extend',
-      entity: 'Tenant',
+      action: "tenant.trial.extend",
+      entity: "Tenant",
       entityId: id,
       before: { trialEndsAt: tenant.trialEndsAt },
       after: { trialEndsAt, days },
@@ -620,7 +761,7 @@ export class TenantsService {
     tenant: { id: string; planVersionId?: string | null },
     subscription: any,
   ): Promise<void> {
-    if (tx && typeof tx.$queryRawUnsafe === 'function') {
+    if (tx && typeof tx.$queryRawUnsafe === "function") {
       if (subscription) {
         await tx.$queryRawUnsafe(
           'SELECT id FROM "Subscription" WHERE id = $1 FOR UPDATE',
@@ -642,20 +783,24 @@ export class TenantsService {
       if (
         !fresh ||
         fresh.id !== subscription.id ||
-        (fresh.planVersionId ?? null) !== (subscription.planVersionId ?? null) ||
+        (fresh.planVersionId ?? null) !==
+          (subscription.planVersionId ?? null) ||
         fresh.status !== subscription.status ||
         !sameDate(fresh.currentPeriodStart, subscription.currentPeriodStart) ||
         !sameDate(fresh.currentPeriodEnd, subscription.currentPeriodEnd)
       ) {
         throw new ConflictException(
-          'Subscription changed while the plan change was being prepared — please retry',
+          "Subscription changed while the plan change was being prepared — please retry",
         );
       }
     } else {
       const fresh = await tx.tenant.findUnique({ where: { id: tenant.id } });
-      if (!fresh || (fresh.planVersionId ?? null) !== (tenant.planVersionId ?? null)) {
+      if (
+        !fresh ||
+        (fresh.planVersionId ?? null) !== (tenant.planVersionId ?? null)
+      ) {
         throw new ConflictException(
-          'Tenant changed while the plan change was being prepared — please retry',
+          "Tenant changed while the plan change was being prepared — please retry",
         );
       }
     }
@@ -675,71 +820,73 @@ export class TenantsService {
    */
   async changePlan(id: string, dto: ChangePlanDto, actorId?: string) {
     const tenant = await this.prisma.tenant.findUnique({ where: { id } });
-    if (!tenant) throw new NotFoundException('Tenant not found');
+    if (!tenant) throw new NotFoundException("Tenant not found");
 
     const planVersion = await this.prisma.planVersion.findUnique({
       where: { id: dto.planVersionId },
       include: { plan: { select: { name: true } } },
     });
-    if (!planVersion) throw new NotFoundException('Plan version not found');
+    if (!planVersion) throw new NotFoundException("Plan version not found");
     if (planVersion.archivedAt) {
-      throw new BadRequestException('This plan version is archived');
+      throw new BadRequestException("This plan version is archived");
     }
 
     const subscription = await this.prisma.subscription.findUnique({
       where: { tenantId: id },
-      include: { planVersion: { include: { plan: { select: { name: true } } } } },
+      include: {
+        planVersion: { include: { plan: { select: { name: true } } } },
+      },
     });
     const now = new Date();
-    const effectiveAt = dto.effectiveAt ?? 'immediate';
+    const effectiveAt = dto.effectiveAt ?? "immediate";
 
-    if (effectiveAt === 'next_period' && dto.couponCode) {
+    if (effectiveAt === "next_period" && dto.couponCode) {
       // The deferred renewal has nowhere to carry the coupon; apply
       // immediately so the discount lands on the plan invoice.
       throw new BadRequestException(
-        'A coupon plan change must apply immediately, not next period',
+        "A coupon plan change must apply immediately, not next period",
       );
     }
-    if (effectiveAt === 'next_period') {
+    if (effectiveAt === "next_period") {
       if (!subscription) {
         throw new BadRequestException(
-          'This tenant has no subscription to schedule a plan change for',
+          "This tenant has no subscription to schedule a plan change for",
         );
       }
-      if (subscription.status === 'CANCELLED') {
-        throw new BadRequestException('This subscription is cancelled');
+      if (subscription.status === "CANCELLED") {
+        throw new BadRequestException("This subscription is cancelled");
       }
       const scheduledSelection = await this.prisma.$transaction(async (tx) => {
-      await this.lockForPlanChange(tx, tenant, subscription);
-      await tx.subscription.update({
-        where: { id: subscription.id },
-        data: {
-          pendingPlanVersionId: planVersion.id,
-          pendingPlanEffectiveAt: subscription.currentPeriodEnd,
-        },
-      });
-      // Trial conversion: the add-on choice is recorded now even though
-      // the plan switch defers — kept add-ons bill from the deferred
-      // renewal, dropped ones end now (the tenant is still on the trial
-      // plan version, whose features cover everything, so dropping
-      // removes no features until the new plan starts).
-      const selection =
-        dto.keepAddOnIds !== undefined
-          ? await this.applyTrialAddOnSelection(
-              id,
-              subscription.id,
-              dto.keepAddOnIds,
-              now,
-              tx,
-            )
-          : null;
-      return selection;
+        await this.lockForPlanChange(tx, tenant, subscription);
+        await tx.subscription.update({
+          where: { id: subscription.id },
+          data: {
+            pendingPlanVersionId: planVersion.id,
+            pendingPlanEffectiveAt: subscription.currentPeriodEnd,
+          },
+        });
+        // Trial conversion: the add-on choice is recorded now even though
+        // the plan switch defers — kept add-ons bill from the deferred
+        // renewal, dropped ones end now (the tenant is still on the trial
+        // plan version, whose features cover everything, so dropping
+        // removes no features until the new plan starts).
+        const selection =
+          dto.keepAddOnIds !== undefined
+            ? await this.applyTrialAddOnSelection(
+                id,
+                subscription.id,
+                dto.keepAddOnIds,
+                now,
+                tx,
+              )
+            : null;
+        return selection;
       });
       if (scheduledSelection) {
         await this.audit.record({
           tenantId: id,
-          action: 'tenant.addon.trial-selection',
-          entity: 'Subscription',
+          action: "tenant.addon.trial-selection",
+          entity: "Subscription",
           entityId: subscription.id,
           after: {
             keptAddOnIds: scheduledSelection.kept.map((a) => a.id),
@@ -750,8 +897,8 @@ export class TenantsService {
       await this.audit.record({
         actorId,
         tenantId: id,
-        action: 'tenant.plan.change.scheduled',
-        entity: 'Tenant',
+        action: "tenant.plan.change.scheduled",
+        entity: "Tenant",
         entityId: id,
         before: { planVersionId: tenant.planVersionId },
         after: {
@@ -790,14 +937,18 @@ export class TenantsService {
       ? parsePricingDocument(subscription.planVersion.pricing)
       : null;
     let closeOut: {
-      lines: Array<{ description: string; quantity: number; unitPrice: number }>;
+      lines: Array<{
+        description: string;
+        quantity: number;
+        unitPrice: number;
+      }>;
       total: number;
       trace: Record<string, unknown>;
     } | null = null;
     if (
       subscription &&
       oldPricing?.metering &&
-      subscription.status !== 'TRIAL' &&
+      subscription.status !== "TRIAL" &&
       subscription.currentPeriodEnd > now
     ) {
       const resolved = await this.pricing.resolveForSubscription(
@@ -817,14 +968,11 @@ export class TenantsService {
           subscription.currentPeriodEnd,
         ),
       );
-      const usedDays = wholeDaysBetween(
-        subscription.currentPeriodStart,
-        now,
-      );
+      const usedDays = wholeDaysBetween(subscription.currentPeriodStart, now);
       const computed = PricingEngine.compute({
         pricing: {
           ...resolved.pricing,
-          baseFee: { amount: 0, currency: 'BDT' },
+          baseFee: { amount: 0, currency: "BDT" },
         },
         sources: resolved.sources,
         addOns: resolved.addOns.map((addOn) => ({
@@ -834,7 +982,7 @@ export class TenantsService {
         usage,
         period: { start: subscription.currentPeriodStart, end: now },
         planName: subscription.planVersion.plan.name,
-        intervalLabel: 'metered usage',
+        intervalLabel: "metered usage",
         periodLabel: `${formatDhakaDate(subscription.currentPeriodStart)} to ${formatDhakaDate(now)}`,
         minimumProrationFactor: usedDays / totalDays,
       });
@@ -860,209 +1008,218 @@ export class TenantsService {
     // separately, so a mid-sequence failure (or a retry after one) left
     // a credit without a switch, a switch without an invoice, or
     // duplicated both. Audit + refresh run after commit, below.
-    const { updated, trialSelection }: {
+    const {
+      updated,
+      trialSelection,
+    }: {
       updated: any;
       trialSelection: {
-        kept: Array<{ id: string; name: string; price: number; currency: string }>;
+        kept: Array<{
+          id: string;
+          name: string;
+          price: number;
+          currency: string;
+        }>;
         dropped: string[];
       } | null;
     } = await this.prisma.$transaction(async (tx) => {
-    await this.lockForPlanChange(tx, tenant, subscription);
-    const trialSelection: {
-      kept: Array<{ id: string; name: string; price: number; currency: string }>;
-      dropped: string[];
-    } | null =
-      dto.keepAddOnIds !== undefined && subscription
-        ? await this.applyTrialAddOnSelection(
-            id,
-            subscription.id,
-            dto.keepAddOnIds,
-            now,
-            tx,
-          )
-        : null;
+      await this.lockForPlanChange(tx, tenant, subscription);
+      const trialSelection: {
+        kept: Array<{
+          id: string;
+          name: string;
+          price: number;
+          currency: string;
+        }>;
+        dropped: string[];
+      } | null =
+        dto.keepAddOnIds !== undefined && subscription
+          ? await this.applyTrialAddOnSelection(
+              id,
+              subscription.id,
+              dto.keepAddOnIds,
+              now,
+              tx,
+            )
+          : null;
 
-    const oldPrice =
-      subscription && subscription.status !== 'TRIAL'
-        ? Number(subscription.planVersion.price)
-        : 0;
-    if (subscription && oldPrice > 0 && subscription.currentPeriodEnd > now) {
-      const totalDays = Math.max(
-        1,
-        wholeDaysBetween(
-          subscription.currentPeriodStart,
-          subscription.currentPeriodEnd,
-        ),
-      );
-      const unusedDays = wholeDaysBetween(now, subscription.currentPeriodEnd);
-      prorationCredit =
-        Math.round((oldPrice * (unusedDays / totalDays) + Number.EPSILON) * 100) /
-        100;
-      if (prorationCredit > 0) {
-        await tx.creditNote.create({
-          data: {
-            tenantId: id,
-            amount: prorationCredit,
-            currency: subscription.planVersion.currency,
-            reason: `Proration credit — plan change from ${subscription.planVersion.plan.name} to ${planVersion.plan.name}`,
-            appliedInvoiceId: null,
-          },
-        });
-      }
-    }
-
-    const updated = await tx.tenant.update({
-      where: { id },
-      data: { planVersionId: planVersion.id },
-    });
-
-    if (subscription) {
-      const snapshot = {
-        features: planVersion.features,
-        limits: planVersion.limits,
-        changedAt: now.toISOString(),
-      } as any;
-      if (subscription.status === 'TRIAL') {
-        // Trial: switch the version, keep the trial dates, no money moves.
-        await tx.subscription.update({
-          where: { id: subscription.id },
-          data: {
-            planVersionId: planVersion.id,
-            pendingPlanVersionId: null,
-            pendingPlanEffectiveAt: null,
-            entitlementsSnapshot: snapshot,
-          },
-        });
-      } else {
-        const periodStart = now;
-        const periodEnd = addInterval(
-          periodStart,
-          planVersion.interval,
-          planVersion.intervalDays,
+      const oldPrice =
+        subscription && subscription.status !== "TRIAL"
+          ? Number(subscription.planVersion.price)
+          : 0;
+      if (subscription && oldPrice > 0 && subscription.currentPeriodEnd > now) {
+        const totalDays = Math.max(
+          1,
+          wholeDaysBetween(
+            subscription.currentPeriodStart,
+            subscription.currentPeriodEnd,
+          ),
         );
-        await tx.subscription.update({
-          where: { id: subscription.id },
-          data: {
-            planVersionId: planVersion.id,
-            pendingPlanVersionId: null,
-            pendingPlanEffectiveAt: null,
-            currentPeriodStart: periodStart,
-            currentPeriodEnd: periodEnd,
-            entitlementsSnapshot: snapshot,
-          },
-        });
-        const newPrice = Number(planVersion.price);
-        // Trial conversion: the invoice is exactly what the tenant
-        // reviewed — base fee + kept add-on fees. A ৳0 base with priced
-        // kept add-ons still needs an invoice; a ৳0 base with no priced
-        // kept add-ons needs none.
-        const lines: Array<{
-          description: string;
-          quantity: number;
-          unitPrice: number;
-        }> = [];
-        if (newPrice > 0) {
-          lines.push({
-            description: `${planVersion.plan.name} subscription — plan change`,
-            quantity: 1,
-            unitPrice: newPrice,
+        const unusedDays = wholeDaysBetween(now, subscription.currentPeriodEnd);
+        prorationCredit =
+          Math.round(
+            (oldPrice * (unusedDays / totalDays) + Number.EPSILON) * 100,
+          ) / 100;
+        if (prorationCredit > 0) {
+          await tx.creditNote.create({
+            data: {
+              tenantId: id,
+              amount: prorationCredit,
+              currency: subscription.planVersion.currency,
+              reason: `Proration credit — plan change from ${subscription.planVersion.plan.name} to ${planVersion.plan.name}`,
+              appliedInvoiceId: null,
+            },
           });
         }
-        for (const addOn of trialSelection?.kept ?? []) {
-          if (addOn.price > 0) {
+      }
+
+      const updated = await tx.tenant.update({
+        where: { id },
+        data: { planVersionId: planVersion.id },
+      });
+
+      if (subscription) {
+        const snapshot = {
+          features: planVersion.features,
+          limits: planVersion.limits,
+          changedAt: now.toISOString(),
+        } as any;
+        if (subscription.status === "TRIAL") {
+          // Trial: switch the version, keep the trial dates, no money moves.
+          await tx.subscription.update({
+            where: { id: subscription.id },
+            data: {
+              planVersionId: planVersion.id,
+              pendingPlanVersionId: null,
+              pendingPlanEffectiveAt: null,
+              entitlementsSnapshot: snapshot,
+            },
+          });
+        } else {
+          const periodStart = now;
+          const periodEnd = addInterval(
+            periodStart,
+            planVersion.interval,
+            planVersion.intervalDays,
+          );
+          await tx.subscription.update({
+            where: { id: subscription.id },
+            data: {
+              planVersionId: planVersion.id,
+              pendingPlanVersionId: null,
+              pendingPlanEffectiveAt: null,
+              currentPeriodStart: periodStart,
+              currentPeriodEnd: periodEnd,
+              entitlementsSnapshot: snapshot,
+            },
+          });
+          const newPrice = Number(planVersion.price);
+          // Trial conversion: the invoice is exactly what the tenant
+          // reviewed — base fee + kept add-on fees. A ৳0 base with priced
+          // kept add-ons still needs an invoice; a ৳0 base with no priced
+          // kept add-ons needs none.
+          const lines: Array<{
+            description: string;
+            quantity: number;
+            unitPrice: number;
+          }> = [];
+          if (newPrice > 0) {
             lines.push({
-              description: `${addOn.name} add-on — monthly`,
+              description: `${planVersion.plan.name} subscription — plan change`,
               quantity: 1,
-              unitPrice: addOn.price,
+              unitPrice: newPrice,
             });
           }
-        }
-        if (lines.length > 0) {
-          // Plan-checkout coupon: re-validate at redemption time
-          // (it may have expired since filing), discount at invoice
-          // creation so open credit then applies to the remainder,
-          // and record the redemption in this same transaction. A
-          // 100% coupon yields a zero-total invoice that settles
-          // PAID at creation — the switch above already activated
-          // the new period, no payment proof is needed.
-          let couponDiscount = 0;
-          let couponId: string | null = null;
-          if (dto.couponCode) {
-            if (!this.offers) {
-              throw new BadRequestException(
-                'Coupons are not available right now',
-              );
+          for (const addOn of trialSelection?.kept ?? []) {
+            if (addOn.price > 0) {
+              lines.push({
+                description: `${addOn.name} add-on — monthly`,
+                quantity: 1,
+                unitPrice: addOn.price,
+              });
             }
-            // Filed at checkout and validated then — honour it even
-            // if it expired while the request waited for approval.
-            const coupon = await this.offers.validateCoupon(
-              dto.couponCode,
-              id,
-              planVersion.planId,
-              { allowExpired: true },
-            );
-            couponId = coupon.id;
-            const subtotal = lines.reduce(
-              (sum, line) => sum + line.quantity * line.unitPrice,
-              0,
-            );
-            couponDiscount = this.offers.discountFor(coupon, subtotal);
           }
-          invoice = await this.invoices.createInvoice(
-            {
-              tenantId: id,
-              subscriptionId: subscription.id,
-              lines,
-              kind: 'SUBSCRIPTION',
-              discount: couponDiscount || undefined,
-              metadata: dto.couponCode
-                ? { couponCode: dto.couponCode.trim().toUpperCase() }
-                : undefined,
-              periodStart,
-              periodEnd,
-            },
-            actorId,
-            tx,
-          );
-          if (couponId && this.offers) {
-            await this.offers.recordRedemption(
+          if (lines.length > 0) {
+            // Plan-checkout coupon: re-validate at redemption time
+            // (it may have expired since filing), discount at invoice
+            // creation so open credit then applies to the remainder,
+            // and record the redemption in this same transaction. A
+            // 100% coupon yields a zero-total invoice that settles
+            // PAID at creation — the switch above already activated
+            // the new period, no payment proof is needed.
+            let couponDiscount = 0;
+            let couponId: string | null = null;
+            if (dto.couponCode) {
+              if (!this.offers) {
+                throw new BadRequestException(
+                  "Coupons are not available right now",
+                );
+              }
+              // Filed at checkout and validated then — honour it even
+              // if it expired while the request waited for approval.
+              const coupon = await this.offers.validateCoupon(
+                dto.couponCode,
+                id,
+                planVersion.planId,
+                { allowExpired: true },
+              );
+              couponId = coupon.id;
+              const subtotal = lines.reduce(
+                (sum, line) => sum + line.quantity * line.unitPrice,
+                0,
+              );
+              couponDiscount = this.offers.discountFor(coupon, subtotal);
+            }
+            invoice = await this.invoices.createInvoice(
+              {
+                tenantId: id,
+                subscriptionId: subscription.id,
+                lines,
+                kind: "SUBSCRIPTION",
+                discount: couponDiscount || undefined,
+                metadata: dto.couponCode
+                  ? { couponCode: dto.couponCode.trim().toUpperCase() }
+                  : undefined,
+                periodStart,
+                periodEnd,
+              },
+              actorId,
               tx,
-              couponId,
-              id,
-              invoice.id,
             );
+            if (couponId && this.offers) {
+              await this.offers.recordRedemption(tx, couponId, id, invoice.id);
+            }
           }
         }
       }
-    }
 
-    // The usage invoice stands alone (kind METERED, NO subscriptionId):
-    // paying it must not move the subscription's new period, and it does
-    // not clear PAST_DUE. The proration credit auto-applies to the
-    // new-plan invoice as today — never to this invoice.
-    if (closeOut && subscription) {
-      usageInvoice = await this.invoices.createInvoice(
-        {
-          tenantId: id,
-          lines: closeOut.lines,
-          kind: 'METERED',
-          metadata: closeOut.trace,
-          periodStart: subscription.currentPeriodStart,
-          periodEnd: now,
-          notes: `Metered close-out — plan change from ${subscription.planVersion.plan.name} to ${planVersion.plan.name}`,
-        },
-        actorId,
-        tx,
-      );
-    }
-    return { updated, trialSelection };
+      // The usage invoice stands alone (kind METERED, NO subscriptionId):
+      // paying it must not move the subscription's new period, and it does
+      // not clear PAST_DUE. The proration credit auto-applies to the
+      // new-plan invoice as today — never to this invoice.
+      if (closeOut && subscription) {
+        usageInvoice = await this.invoices.createInvoice(
+          {
+            tenantId: id,
+            lines: closeOut.lines,
+            kind: "METERED",
+            metadata: closeOut.trace,
+            periodStart: subscription.currentPeriodStart,
+            periodEnd: now,
+            notes: `Metered close-out — plan change from ${subscription.planVersion.plan.name} to ${planVersion.plan.name}`,
+          },
+          actorId,
+          tx,
+        );
+      }
+      return { updated, trialSelection };
     });
 
     if (trialSelection && subscription) {
       await this.audit.record({
         tenantId: id,
-        action: 'tenant.addon.trial-selection',
-        entity: 'Subscription',
+        action: "tenant.addon.trial-selection",
+        entity: "Subscription",
         entityId: subscription.id,
         after: {
           keptAddOnIds: trialSelection.kept.map((a) => a.id),
@@ -1073,8 +1230,8 @@ export class TenantsService {
     await this.audit.record({
       actorId,
       tenantId: id,
-      action: 'tenant.plan.change',
-      entity: 'Tenant',
+      action: "tenant.plan.change",
+      entity: "Tenant",
       entityId: id,
       before: { planVersionId: tenant.planVersionId },
       after: {
@@ -1129,7 +1286,9 @@ export class TenantsService {
     const rows = await client.subscriptionAddOn.findMany({
       where: { subscriptionId, trialGranted: true, endedAt: null },
       include: {
-        addOn: { select: { id: true, name: true, price: true, currency: true } },
+        addOn: {
+          select: { id: true, name: true, price: true, currency: true },
+        },
       },
     });
     const keep = new Set(keepAddOnIds);
@@ -1156,16 +1315,17 @@ export class TenantsService {
         data: { endedAt: now },
       });
     }
-    if (!tx) await this.audit.record({
-      tenantId,
-      action: 'tenant.addon.trial-selection',
-      entity: 'Subscription',
-      entityId: subscriptionId,
-      after: {
-        keptAddOnIds: keptRows.map((row) => row.addOnId),
-        droppedAddOnIds: droppedRows.map((row) => row.addOnId),
-      },
-    });
+    if (!tx)
+      await this.audit.record({
+        tenantId,
+        action: "tenant.addon.trial-selection",
+        entity: "Subscription",
+        entityId: subscriptionId,
+        after: {
+          keptAddOnIds: keptRows.map((row) => row.addOnId),
+          droppedAddOnIds: droppedRows.map((row) => row.addOnId),
+        },
+      });
     return {
       kept: keptRows.map((row) => ({
         id: row.addOn.id,

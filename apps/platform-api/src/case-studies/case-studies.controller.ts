@@ -35,14 +35,18 @@ export class CaseStudiesController {
     @Query('page') page?: string,
     @Query('limit') limit?: string,
     @Query('q') q?: string,
+    @CurrentPlatformUser() user?: { id: string; role: string },
   ) {
-    return this.studies.list({ page, limit, q });
+    return this.studies.list({ page, limit, q }, user);
   }
 
   @Get(':id')
   @Roles(...READ_ROLES)
-  getById(@Param('id', ParseUUIDPipe) id: string) {
-    return this.studies.getById(id);
+  getById(
+    @Param('id', ParseUUIDPipe) id: string,
+    @CurrentPlatformUser() user?: { id: string; role: string },
+  ) {
+    return this.studies.getById(id, user);
   }
 
   @Post()

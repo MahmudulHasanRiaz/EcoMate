@@ -4,7 +4,23 @@ import {
   Injectable,
   Logger,
   NotFoundException,
+  Optional,
 } from '@nestjs/common';
+import {
+  ClosureFlagsService,
+  InjectClosureFlags,
+  InjectPlatformDatabase,
+  PlatformDatabaseService,
+} from '../database';
+import {
+  addOnById,
+  attachedTenantRows,
+  listAddOns,
+  subscriptionAddOnRows,
+  subscriptionIdForTenant,
+  tenantExists,
+} from './add-ons.drizzle';
+import { PricingReads, type PricingActor } from './pricing-reads';
 import { AuditService } from '../common/audit.service';
 import { TenantRefreshService } from '../common/tenant-refresh.service';
 import { wholeDaysBetween } from '../billing/billing-dates';
@@ -46,11 +62,35 @@ export class AddOnsService {
     private readonly invoices: InvoiceService,
     private readonly refresh: TenantRefreshService,
     private readonly plans: PlansService,
-  ) {}
+    // P2-D dual-path (pricing.reads; flag OFF = Prisma
+    // byte-identical). Optional for direct-construction specs; Nest
+    // injects once the coordinator wires the database/flags modules
+    // (leads stance). Money writes + guard reads stay Prisma-pinned.
+    @Optional()
+    @InjectPlatformDatabase()
+    platformDb?: PlatformDatabaseService,
+    @Optional()
+    @InjectClosureFlags()
+    closureFlags?: ClosureFlagsService,
+  ) {
+    this.reads = new PricingReads(platformDb, closureFlags);
+  }
+
+  private readonly reads: PricingReads;
 
   // ── Admin CRUD ───────────────────────────────────────────────────────
 
-  async list(includeInactive = false) {
+  async list(includeInactive = false, actor?: PricingActor) {
+    if (this.reads.enabled()) {
+      const addOns = await this.reads.read(actor, (tx) =>
+        listAddOns(tx, includeInactive),
+      );
+      return addOns.map((addOn) => ({
+        ...addOn,
+        price: Number(addOn.price),
+        attachedCount: addOn._count.subscriptions,
+      }));
+    }
     const addOns = await this.prisma.addOn.findMany({
       where: includeInactive ? {} : { isActive: true },
       orderBy: [{ sortOrder: 'asc' }, { createdAt: 'asc' }],
@@ -164,7 +204,21 @@ export class AddOnsService {
   }
 
   /** Tenants currently attached — shown before a price change (§10.2). */
-  async attachedTenants(id: string) {
+  async attachedTenants(id: string, actor?: PricingActor) {
+    if (this.reads.enabled()) {
+      const now = new Date();
+      const { addOn, rows } = await this.reads.read(actor, async (tx) => {
+        const addOn = await addOnById(tx, id);
+        const rows = addOn ? await attachedTenantRows(tx, id, now) : [];
+        return { addOn, rows };
+      });
+      if (!addOn) throw new NotFoundException('Add-on not found');
+      return {
+        addOnId: id,
+        count: rows.length,
+        tenants: rows.map((row) => row.subscription.tenant),
+      };
+    }
     const addOn = await this.prisma.addOn.findUnique({ where: { id } });
     if (!addOn) throw new NotFoundException('Add-on not found');
     const now = new Date();
@@ -191,7 +245,40 @@ export class AddOnsService {
 
   // ── Attach / detach ──────────────────────────────────────────────────
 
-  async listAttached(tenantId: string) {
+  async listAttached(tenantId: string, actor?: PricingActor) {
+    if (this.reads.enabled()) {
+      const { tenant, subscription, rows } = await this.reads.read(
+        actor,
+        async (tx) => {
+          const tenant = await tenantExists(tx, tenantId);
+          const subscription = tenant
+            ? await subscriptionIdForTenant(tx, tenantId)
+            : null;
+          const rows = subscription
+            ? await subscriptionAddOnRows(tx, subscription.id)
+            : [];
+          return { tenant, subscription, rows };
+        },
+      );
+      if (!tenant) throw new NotFoundException('Tenant not found');
+      if (!subscription) return [];
+      const now = new Date();
+      return rows.map((row) => {
+        const active =
+          row.startedAt <= now && (row.endedAt === null || row.endedAt > now);
+        const state: 'ACTIVE' | 'SCHEDULED' | 'ENDED' = active
+          ? 'ACTIVE'
+          : row.startedAt > now && row.endedAt === null
+            ? 'SCHEDULED'
+            : 'ENDED';
+        return {
+          ...row,
+          addOn: { ...row.addOn, price: Number(row.addOn.price) },
+          active,
+          state,
+        };
+      });
+    }
     const tenant = await this.prisma.tenant.findUnique({
       where: { id: tenantId },
       select: { id: true },

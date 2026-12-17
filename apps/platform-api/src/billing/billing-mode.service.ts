@@ -9,6 +9,21 @@ import {
 import { AuditService } from '../common/audit.service';
 import { PlatformPrismaService } from '../prisma/prisma.service';
 import { isMeterKey } from '../pricing/pricing-document';
+import {
+  ClosureFlagsService,
+  InjectClosureFlags,
+  InjectPlatformDatabase,
+  PlatformDatabaseService,
+} from '../database';
+import {
+  billingReadsEnabled,
+  hasActivePostpaidGrant,
+  listPostpaidGrants,
+  trustedStatusRows,
+  withBillingRead,
+  type BillingActor,
+  type BillingReadDeps,
+} from './billing.drizzle';
 import { InvoiceService } from './invoice.service';
 import { computeTrustedMonthEnd, round2 } from './trusted-postpaid';
 
@@ -54,10 +69,31 @@ export class BillingModeService {
     // service with (prisma, audit) keep working; BillingModule
     // always provides it in the app.
     @Optional() private readonly invoices?: InvoiceService,
+    // billing.reads dual-path (flag OFF = Prisma byte-identical).
+    // Optional for direct-construction specs / unwired modules.
+    @Optional()
+    @InjectPlatformDatabase()
+    private readonly platformDb?: PlatformDatabaseService,
+    @Optional()
+    @InjectClosureFlags()
+    private readonly closureFlags?: ClosureFlagsService,
   ) {}
 
+  private readDeps(): BillingReadDeps {
+    return { platformDb: this.platformDb, closureFlags: this.closureFlags };
+  }
+
   /** True when the tenant has an ACTIVE (unrevoked) postpaid grant for the meter (or '*'). */
-  async isPostpaid(tenantId: string, metric: string): Promise<boolean> {
+  async isPostpaid(
+    tenantId: string,
+    metric: string,
+    actor?: BillingActor,
+  ): Promise<boolean> {
+    if (billingReadsEnabled(this.readDeps())) {
+      return withBillingRead(this.readDeps(), actor, 'isPostpaid', (tx) =>
+        hasActivePostpaidGrant(tx, tenantId, metric),
+      );
+    }
     const grants = await this.prisma.postpaidGrant.findMany({
       where: {
         tenantId,
@@ -69,7 +105,12 @@ export class BillingModeService {
     return grants.length > 0;
   }
 
-  async listGrants(tenantId?: string) {
+  async listGrants(tenantId?: string, actor?: BillingActor) {
+    if (billingReadsEnabled(this.readDeps())) {
+      return withBillingRead(this.readDeps(), actor, 'listGrants', (tx) =>
+        listPostpaidGrants(tx, tenantId),
+      );
+    }
     return this.prisma.postpaidGrant.findMany({
       where: tenantId ? { tenantId } : {},
       orderBy: { createdAt: 'desc' },
@@ -205,7 +246,41 @@ export class BillingModeService {
     );
   }
 
-  async getTrustedStatus(tenantId: string): Promise<TrustedPostpaidStatus> {
+  async getTrustedStatus(
+    tenantId: string,
+    actor?: BillingActor,
+  ): Promise<TrustedPostpaidStatus> {
+    if (billingReadsEnabled(this.readDeps())) {
+      const { grant, openMetadata } = await withBillingRead(
+        this.readDeps(),
+        actor,
+        'getTrustedStatus',
+        (tx) => trustedStatusRows(tx, tenantId),
+      );
+      const peakMonthly = round2(Number(grant?.peakMonthlyAmount ?? 0));
+      return {
+        enabled: !!grant && !grant.revokedAt,
+        depositHeld: round2(Number(grant?.depositHeldAmount ?? 0)),
+        peakMonthly,
+        requiredDeposit: peakMonthly,
+        // Same arithmetic as unpaidDepositDue, on the rows fetched
+        // in the read tx above.
+        unpaidDepositDue: grant
+          ? round2(
+              openMetadata.reduce((sum: number, metadata: unknown) => {
+                const meta = (metadata ?? {}) as Record<string, unknown>;
+                if (meta.trustedDepositAppliedAt) return sum;
+                return (
+                  sum + Math.max(0, Number(meta.trustedDepositAmount) || 0)
+                );
+              }, 0),
+            )
+          : 0,
+        currency: 'BDT',
+        reason: grant?.reason ?? null,
+        grantedAt: grant?.createdAt ?? null,
+      };
+    }
     const grant = await this.trustedGrant(tenantId);
     const peakMonthly = round2(Number(grant?.peakMonthlyAmount ?? 0));
     return {

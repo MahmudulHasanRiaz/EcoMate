@@ -2,11 +2,25 @@ import {
   BadRequestException,
   Injectable,
   NotFoundException,
+  Optional,
 } from '@nestjs/common';
 import { Prisma } from '../generated/prisma/client';
 import { AuditService } from '../common/audit.service';
 import { PlatformPrismaService } from '../prisma/prisma.service';
 import { SettingsService } from '../settings/settings.service';
+import {
+  ClosureFlagsService,
+  InjectClosureFlags,
+  InjectPlatformDatabase,
+  PlatformDatabaseService,
+} from '../database';
+import {
+  billingReadsEnabled,
+  invoiceBalanceRows,
+  withBillingRead,
+  type BillingActor,
+  type BillingReadDeps,
+} from './billing.drizzle';
 
 export interface InvoiceLineInput {
   description: string;
@@ -70,10 +84,35 @@ export class InvoiceService {
     private readonly prisma: PlatformPrismaService,
     private readonly audit: AuditService,
     private readonly settings: SettingsService,
+    // billing.reads dual-path (flag OFF = Prisma byte-identical).
+    // Optional for direct-construction specs / unwired modules.
+    @Optional()
+    @InjectPlatformDatabase()
+    private readonly platformDb?: PlatformDatabaseService,
+    @Optional()
+    @InjectClosureFlags()
+    private readonly closureFlags?: ClosureFlagsService,
   ) {}
 
+  private readDeps(): BillingReadDeps {
+    return { platformDb: this.platformDb, closureFlags: this.closureFlags };
+  }
+
   /** Amount still owed on an invoice: total minus payments minus applied credit. */
-  async balance(invoiceId: string): Promise<InvoiceBalance> {
+  async balance(
+    invoiceId: string,
+    actor?: BillingActor,
+  ): Promise<InvoiceBalance> {
+    if (billingReadsEnabled(this.readDeps())) {
+      const invoice = await withBillingRead(
+        this.readDeps(),
+        actor,
+        'invoiceBalance',
+        (tx) => invoiceBalanceRows(tx, invoiceId),
+      );
+      if (!invoice) throw new NotFoundException('Invoice not found');
+      return this.balanceOf(invoice);
+    }
     const invoice = await this.prisma.invoice.findUnique({
       where: { id: invoiceId },
       include: {

@@ -37,14 +37,18 @@ export class ClientReviewsController {
     @Query('limit') limit?: string,
     @Query('q') q?: string,
     @Query('status') status?: string,
+    @CurrentPlatformUser() user?: { id: string; role: string },
   ) {
-    return this.reviews.list({ page, limit, q, status });
+    return this.reviews.list({ page, limit, q, status }, user);
   }
 
   @Get(':id')
   @Roles(...READ_ROLES)
-  getById(@Param('id', ParseUUIDPipe) id: string) {
-    return this.reviews.getById(id);
+  getById(
+    @Param('id', ParseUUIDPipe) id: string,
+    @CurrentPlatformUser() user?: { id: string; role: string },
+  ) {
+    return this.reviews.getById(id, user);
   }
 
   @Post()

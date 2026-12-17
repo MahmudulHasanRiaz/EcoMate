@@ -3,10 +3,25 @@ import {
   ConflictException,
   Injectable,
   NotFoundException,
+  Optional,
 } from '@nestjs/common';
 import { AuditService } from '../common/audit.service';
 import { PlatformPrismaService } from '../prisma/prisma.service';
 import { SettingsService } from '../settings/settings.service';
+import {
+  ClosureFlagsService,
+  InjectClosureFlags,
+  InjectPlatformDatabase,
+  PlatformDatabaseService,
+} from '../database';
+import {
+  billingReadsEnabled,
+  listDepositsForConsole as listDepositRowsForConsole,
+  listDepositsForTenant as listDepositRowsForTenant,
+  withBillingRead,
+  type BillingActor,
+  type BillingReadDeps,
+} from './billing.drizzle';
 
 /**
  * Flexible deposits (G12): NO fixed mandatory ৳2,000 PAYG deposit —
@@ -25,7 +40,19 @@ export class DepositService {
     private readonly prisma: PlatformPrismaService,
     private readonly audit: AuditService,
     private readonly settings: SettingsService,
+    // billing.reads dual-path (flag OFF = Prisma byte-identical).
+    // Optional for direct-construction specs / unwired modules.
+    @Optional()
+    @InjectPlatformDatabase()
+    private readonly platformDb?: PlatformDatabaseService,
+    @Optional()
+    @InjectClosureFlags()
+    private readonly closureFlags?: ClosureFlagsService,
   ) {}
+
+  private readDeps(): BillingReadDeps {
+    return { platformDb: this.platformDb, closureFlags: this.closureFlags };
+  }
 
   async requestDeposit(
     tenantId: string,
@@ -75,9 +102,14 @@ export class DepositService {
     return deposit;
   }
 
-  async listForConsole(status?: string) {
+  async listForConsole(status?: string, actor?: BillingActor) {
     if (status && !['PENDING', 'APPROVED', 'REJECTED'].includes(status)) {
       throw new BadRequestException(`Unknown deposit status "${status}"`);
+    }
+    if (billingReadsEnabled(this.readDeps())) {
+      return withBillingRead(this.readDeps(), actor, 'depositsForConsole', (tx) =>
+        listDepositRowsForConsole(tx, status),
+      );
     }
     return this.prisma.prepaidDeposit.findMany({
       where: status ? { status } : {},
@@ -85,7 +117,12 @@ export class DepositService {
     });
   }
 
-  async listForTenant(tenantId: string) {
+  async listForTenant(tenantId: string, actor?: BillingActor) {
+    if (billingReadsEnabled(this.readDeps())) {
+      return withBillingRead(this.readDeps(), actor, 'depositsForTenant', (tx) =>
+        listDepositRowsForTenant(tx, tenantId),
+      );
+    }
     return this.prisma.prepaidDeposit.findMany({
       where: { tenantId },
       orderBy: { createdAt: 'desc' },

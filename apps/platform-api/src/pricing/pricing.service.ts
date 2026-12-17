@@ -4,7 +4,22 @@ import {
   Injectable,
   Logger,
   NotFoundException,
+  Optional,
 } from '@nestjs/common';
+import {
+  ClosureFlagsService,
+  InjectClosureFlags,
+  InjectPlatformDatabase,
+  PlatformDatabaseService,
+} from '../database';
+import {
+  blockingTenant,
+  overridesTenant,
+  previewPlanVersion,
+  subscriptionIdForTenant,
+  tenantPricingOverrides,
+} from './pricing.drizzle';
+import { PricingReads, type PricingActor } from './pricing-reads';
 import { isLimitKey } from '@ecomate/shared-types';
 import { AuditService } from '../common/audit.service';
 import { TenantRefreshService } from '../common/tenant-refresh.service';
@@ -64,7 +79,22 @@ export class PricingService {
     private readonly prisma: PlatformPrismaService,
     private readonly audit: AuditService,
     private readonly refresh: TenantRefreshService,
-  ) {}
+    // P2-D dual-path (pricing.reads; flag OFF = Prisma
+    // byte-identical). Optional for direct-construction specs; Nest
+    // injects once the coordinator wires the database/flags modules
+    // (leads stance). resolveForSubscription (billing/money input)
+    // and write guard reads stay Prisma-pinned.
+    @Optional()
+    @InjectPlatformDatabase()
+    platformDb?: PlatformDatabaseService,
+    @Optional()
+    @InjectClosureFlags()
+    closureFlags?: ClosureFlagsService,
+  ) {
+    this.reads = new PricingReads(platformDb, closureFlags);
+  }
+
+  private readonly reads: PricingReads;
 
   /**
    * Resolve the effective pricing for a subscription (§4.1): version
@@ -192,11 +222,14 @@ export class PricingService {
     planId: string,
     versionId: string,
     options: { tenantId?: string; orders?: number },
+    actor?: PricingActor,
   ) {
-    const version = await this.prisma.planVersion.findUnique({
-      where: { id: versionId },
-      include: { plan: { select: { id: true, name: true } } },
-    });
+    const version = this.reads.enabled()
+      ? await this.reads.read(actor, (tx) => previewPlanVersion(tx, versionId))
+      : await this.prisma.planVersion.findUnique({
+          where: { id: versionId },
+          include: { plan: { select: { id: true, name: true } } },
+        });
     if (!version || version.planId !== planId) {
       throw new NotFoundException('Plan version not found');
     }
@@ -207,10 +240,14 @@ export class PricingService {
 
     let resolved: ResolvedSubscriptionPricing;
     if (options.tenantId) {
-      const subscription = await this.prisma.subscription.findUnique({
-        where: { tenantId: options.tenantId },
-        select: { id: true },
-      });
+      const subscription = this.reads.enabled()
+        ? await this.reads.read(actor, (tx) =>
+            subscriptionIdForTenant(tx, options.tenantId!),
+          )
+        : await this.prisma.subscription.findUnique({
+            where: { tenantId: options.tenantId },
+            select: { id: true },
+          });
       if (!subscription) {
         throw new NotFoundException('Tenant has no subscription');
       }
@@ -361,23 +398,49 @@ export class PricingService {
 
   // ── Per-client pricing overrides (§6/Q7) ─────────────────────────────
 
-  async listOverrides(tenantId: string) {
-    const tenant = await this.prisma.tenant.findUnique({
-      where: { id: tenantId },
-      select: {
-        id: true,
-        subscription: {
-          select: {
-            planVersion: { select: { id: true, pricing: true } },
+  async listOverrides(tenantId: string, actor?: PricingActor) {
+    let tenant: {
+      id: string;
+      subscription: {
+        planVersion: { id: string; pricing: unknown };
+      } | null;
+    } | null;
+    let overrides: Array<{
+      key: string;
+      value: unknown;
+      note: string | null;
+      createdBy: string | null;
+      updatedBy: string | null;
+      updatedAt: Date;
+    }>;
+    if (this.reads.enabled()) {
+      ({ tenant, overrides } = await this.reads.read(actor, async (tx) => {
+        const tenant = await overridesTenant(tx, tenantId);
+        const overrides = tenant
+          ? await tenantPricingOverrides(tx, tenantId)
+          : [];
+        return { tenant, overrides };
+      }));
+    } else {
+      tenant = await this.prisma.tenant.findUnique({
+        where: { id: tenantId },
+        select: {
+          id: true,
+          subscription: {
+            select: {
+              planVersion: { select: { id: true, pricing: true } },
+            },
           },
         },
-      },
-    });
+      });
+      overrides = tenant
+        ? await this.prisma.tenantPricingOverride.findMany({
+            where: { tenantId },
+            orderBy: { key: 'asc' },
+          })
+        : [];
+    }
     if (!tenant) throw new NotFoundException('Tenant not found');
-    const overrides = await this.prisma.tenantPricingOverride.findMany({
-      where: { tenantId },
-      orderBy: { key: 'asc' },
-    });
     const planPricing = parsePricingDocument(
       tenant.subscription?.planVersion?.pricing,
     );
@@ -495,8 +558,10 @@ export class PricingService {
 
   // ── Per-client strict-blocking overrides (§9) ────────────────────────
 
-  async getBlockingOverride(tenantId: string) {
-    const tenant = await this.prisma.tenant.findUnique({
+  async getBlockingOverride(tenantId: string, actor?: PricingActor) {
+    const tenant = this.reads.enabled()
+      ? await this.reads.read(actor, (tx) => blockingTenant(tx, tenantId))
+      : await this.prisma.tenant.findUnique({
       where: { id: tenantId },
       select: {
         id: true,

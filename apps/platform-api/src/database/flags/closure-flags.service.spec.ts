@@ -23,8 +23,20 @@ function makeFlags(
 }
 
 describe('ClosureFlagsService (platform)', () => {
-  it('registry holds leads.reads only (pilot)', () => {
-    expect(Object.keys(PLATFORM_CLOSURE_REGISTRY)).toEqual(['leads.reads']);
+  it('registry holds leads.reads (P1) + the 10 P2 read closures', () => {
+    expect(Object.keys(PLATFORM_CLOSURE_REGISTRY)).toEqual([
+      'leads.reads',
+      'tenants.reads',
+      'plans.reads',
+      'billing.reads',
+      'blog.reads',
+      'landing-content.reads',
+      'case-studies.reads',
+      'client-reviews.reads',
+      'domains.reads',
+      'features.reads',
+      'pricing.reads',
+    ]);
     expect(closureOverrideEnvName('leads.reads')).toBe(
       'PLATFORM_DRIZZLE_CLOSURE_LEADS_READS',
     );
@@ -34,9 +46,16 @@ describe('ClosureFlagsService (platform)', () => {
     const { flags } = makeFlags({});
     expect(flags.masterEnabled).toBe(false);
     expect(flags.isEnabled('leads.reads')).toBe(false);
-    expect(flags.snapshot()).toEqual([
-      { key: 'leads.reads', configuredEnabled: false, source: 'default-off' },
-    ]);
+    expect(flags.snapshot()).toEqual(
+      Object.keys(PLATFORM_CLOSURE_REGISTRY).map((key) => ({
+        key,
+        configuredEnabled: false,
+        source: 'default-off',
+      })),
+    );
+    for (const key of Object.keys(PLATFORM_CLOSURE_REGISTRY)) {
+      expect(flags.isEnabled(key as never)).toBe(false);
+    }
   });
 
   it('isEnabled requires the master gate (list + override both gated)', () => {
@@ -158,7 +177,7 @@ describe('ClosureFlagsService (platform)', () => {
       PLATFORM_DRIZZLE_DATABASE_ENABLED: 'true',
       PLATFORM_DRIZZLE_CLOSURES: 'leads.reads',
     });
-    expect(audit).toHaveLength(1);
+    expect(audit).toHaveLength(Object.keys(PLATFORM_CLOSURE_REGISTRY).length);
     expect(JSON.parse(audit[0])).toMatchObject({
       event: 'platform.drizzle.closure_flag',
       key: 'leads.reads',

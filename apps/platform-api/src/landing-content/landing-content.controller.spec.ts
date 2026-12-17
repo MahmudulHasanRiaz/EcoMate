@@ -39,13 +39,13 @@ function guardContext(handler: any, role?: string): any {
 describe('LandingContentController', () => {
   it('lists with filters and passes the actor id on writes', async () => {
     const { controller, content } = makeController();
-    await controller.list('1', '50', 'faq', 'en');
+    await controller.list('1', '50', 'faq', 'en', { id: 'user-1', role: 'SUPERADMIN' });
     expect(content.list).toHaveBeenCalledWith({
       page: '1',
       limit: '50',
       section: 'faq',
       locale: 'en',
-    });
+    }, { id: 'user-1', role: 'SUPERADMIN' });
     await controller.create(
       { section: 'faq', key: 'faq-1', locale: 'en', value: {} } as any,
       { id: 'user-1' },
@@ -70,16 +70,16 @@ describe('LandingContentController', () => {
     const { controller, content } = makeController();
     await controller.publish('row-1', { id: 'user-1' });
     expect(content.publish).toHaveBeenCalledWith('row-1', 'user-1');
-    await controller.revisions('row-1');
-    expect(content.revisions).toHaveBeenCalledWith('row-1');
+    await controller.revisions('row-1', { id: 'user-1', role: 'SUPERADMIN' });
+    expect(content.revisions).toHaveBeenCalledWith('row-1', { id: 'user-1', role: 'SUPERADMIN' });
     await controller.restore('row-1', 'rev-1', { id: 'user-1' });
     expect(content.restore).toHaveBeenCalledWith('row-1', 'rev-1', 'user-1');
   });
 
   it('serves the health summary to read roles', async () => {
     const { controller, content } = makeController();
-    await controller.health();
-    expect(content.health).toHaveBeenCalled();
+    await controller.health({ id: 'user-1', role: 'SUPERADMIN' });
+    expect(content.health).toHaveBeenCalledWith({ id: 'user-1', role: 'SUPERADMIN' });
     const reflector = new Reflector();
     expect(
       reflector.getAllAndOverride<string[]>(PLATFORM_ROLES_KEY, [

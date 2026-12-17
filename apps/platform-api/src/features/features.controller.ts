@@ -31,6 +31,7 @@ export class FeaturesController {
     @Query('kind') kind?: string,
     @Query('category') category?: string,
     @Query('search') search?: string,
+    @CurrentPlatformUser() user?: { id: string; role: string },
   ) {
     // An invalid kind used to be silently dropped (list returned
     // everything) — fail loudly instead, like the audit export's
@@ -39,13 +40,16 @@ export class FeaturesController {
       throw new BadRequestException("kind must be 'initial' or 'add-on'");
     }
     const kindLabel = kind as FeatureKindLabel | undefined;
-    return this.features.list({ kind: kindLabel, category, search });
+    return this.features.list({ kind: kindLabel, category, search }, user);
   }
 
   @Get(':key')
   @Roles(...READ_ROLES)
-  detail(@Param('key') key: string) {
-    return this.features.detail(key);
+  detail(
+    @Param('key') key: string,
+    @CurrentPlatformUser() user?: { id: string; role: string },
+  ) {
+    return this.features.detail(key, user);
   }
 
   @Patch(':key')

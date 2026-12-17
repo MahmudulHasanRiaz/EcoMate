@@ -8,12 +8,10 @@
  * so the role flip is env-only. No new secret while Prisma and Drizzle
  * coexist; the pool is lazy and flag-off costs 0 connections.
  *
- * NOTE (coordinator integration): PLATFORM_DRIZZLE_* companion entries
- * still need to land in docker-compose.yml (saas-api only),
- * .env.example, apps/platform-api/.env.example and
- * portainer/portainer-stack.json in the same change that wires this
- * module in (change-completeness). Defaults are flag-off safe until
- * then.
+ * PLATFORM_DRIZZLE_* companion entries live in docker-compose.yml
+ * (saas-api only), .env.example, apps/platform-api/.env.example and
+ * portainer/portainer-stack.json (change-completeness); defaults are
+ * flag-off safe.
  */
 export interface DatabaseConfig {
   /** PLATFORM_DRIZZLE_DATABASE_ENABLED === 'true'. Default off. */

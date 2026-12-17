@@ -17,29 +17,26 @@ describe('FeaturesController.list', () => {
     const { controller, features } = makeController();
 
     await controller.list('initial', undefined, undefined);
-    expect(features.list).toHaveBeenCalledWith({
-      kind: 'initial',
-      category: undefined,
-      search: undefined,
-    });
+    expect(features.list).toHaveBeenCalledWith(
+      { kind: 'initial', category: undefined, search: undefined },
+      undefined,
+    );
 
     await controller.list('add-on', 'O: Infrastructure', 'smtp');
-    expect(features.list).toHaveBeenCalledWith({
-      kind: 'add-on',
-      category: 'O: Infrastructure',
-      search: 'smtp',
-    });
+    expect(features.list).toHaveBeenCalledWith(
+      { kind: 'add-on', category: 'O: Infrastructure', search: 'smtp' },
+      undefined,
+    );
   });
 
   it('passes no kind when the query param is absent', async () => {
     const { controller, features } = makeController();
 
     await controller.list(undefined, undefined, undefined);
-    expect(features.list).toHaveBeenCalledWith({
-      kind: undefined,
-      category: undefined,
-      search: undefined,
-    });
+    expect(features.list).toHaveBeenCalledWith(
+      { kind: undefined, category: undefined, search: undefined },
+      undefined,
+    );
   });
 
   it('400s on an invalid kind instead of silently returning everything', () => {
@@ -65,7 +62,7 @@ describe('FeaturesController delegation', () => {
     features.convertToAddOn.mockResolvedValue({ dryRun: true });
 
     await controller.detail('smtp_server');
-    expect(features.detail).toHaveBeenCalledWith('smtp_server');
+    expect(features.detail).toHaveBeenCalledWith('smtp_server', undefined);
 
     await controller.update('smtp_server', { scope: 'x' }, { id: 'u1' });
     expect(features.update).toHaveBeenCalledWith(

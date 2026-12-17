@@ -49,7 +49,7 @@ function rolesOf(handler: any): string[] | undefined {
 describe('BlogController', () => {
   it('delegates list/getOne/create/update/remove with the actor id on writes', async () => {
     const { controller, blog } = makeController();
-    await controller.list('2', '10', 'draft', 'hello', 'cat-1', 'tag-1', 'true');
+    await controller.list('2', '10', 'draft', 'hello', 'cat-1', 'tag-1', 'true', { id: 'user-1', role: 'SUPERADMIN' });
     expect(blog.list).toHaveBeenCalledWith({
       page: '2',
       limit: '10',
@@ -58,9 +58,9 @@ describe('BlogController', () => {
       categoryId: 'cat-1',
       tagId: 'tag-1',
       includeDeleted: 'true',
-    });
-    await controller.getOne('post-1');
-    expect(blog.getOne).toHaveBeenCalledWith('post-1');
+    }, { id: 'user-1', role: 'SUPERADMIN' });
+    await controller.getOne('post-1', { id: 'user-1', role: 'SUPERADMIN' });
+    expect(blog.getOne).toHaveBeenCalledWith('post-1', { id: 'user-1', role: 'SUPERADMIN' });
     await controller.create({ titleEn: 'T' } as any, { id: 'user-1' });
     expect(blog.create).toHaveBeenCalledWith(
       expect.objectContaining({ titleEn: 'T' }),
@@ -80,8 +80,8 @@ describe('BlogController', () => {
 
   it('delegates category + tag CRUD with the actor id on writes', async () => {
     const { controller, blog } = makeController();
-    await controller.listCategories();
-    expect(blog.listCategories).toHaveBeenCalled();
+    await controller.listCategories({ id: 'user-1', role: 'SUPERADMIN' });
+    expect(blog.listCategories).toHaveBeenCalledWith({ id: 'user-1', role: 'SUPERADMIN' });
     await controller.createCategory({ nameEn: 'G' } as any, { id: 'user-1' });
     expect(blog.createCategory).toHaveBeenCalledWith(
       expect.objectContaining({ nameEn: 'G' }),
@@ -97,8 +97,8 @@ describe('BlogController', () => {
     );
     await controller.deleteCategory('cat-1', { id: 'user-1' });
     expect(blog.deleteCategory).toHaveBeenCalledWith('cat-1', 'user-1');
-    await controller.listTags();
-    expect(blog.listTags).toHaveBeenCalled();
+    await controller.listTags({ id: 'user-1', role: 'SUPERADMIN' });
+    expect(blog.listTags).toHaveBeenCalledWith({ id: 'user-1', role: 'SUPERADMIN' });
     await controller.createTag({ nameEn: 'T' } as any, { id: 'user-1' });
     expect(blog.createTag).toHaveBeenCalledWith(
       expect.objectContaining({ nameEn: 'T' }),

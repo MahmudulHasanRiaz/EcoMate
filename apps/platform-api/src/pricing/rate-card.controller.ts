@@ -38,20 +38,20 @@ export class RateCardController {
 
   @Get('latest')
   @Roles(...READ_ROLES)
-  getLatest() {
-    return this.cards.getLatest();
+  getLatest(@CurrentPlatformUser() user?: { id: string; role: string }) {
+    return this.cards.getLatest(user);
   }
 
   @Get('effective')
   @Roles(...READ_ROLES)
-  getEffective() {
-    return this.cards.getEffective();
+  getEffective(@CurrentPlatformUser() user?: { id: string; role: string }) {
+    return this.cards.getEffective(undefined, user);
   }
 
   @Get()
   @Roles(...READ_ROLES)
-  listHistory() {
-    return this.cards.listHistory();
+  listHistory(@CurrentPlatformUser() user?: { id: string; role: string }) {
+    return this.cards.listHistory(user);
   }
 
   @Post()

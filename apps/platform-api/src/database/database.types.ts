@@ -30,6 +30,16 @@ export const PLATFORM_PURPOSES = [
   'leads.write',
   'leads.export',
   'leads.public-capture',
+  'tenants.read',
+  'plans.read',
+  'billing.read',
+  'blog.read',
+  'landing-content.read',
+  'case-studies.read',
+  'client-reviews.read',
+  'domains.read',
+  'features.read',
+  'pricing.read',
 ] as const;
 
 export type PlatformPurpose = (typeof PLATFORM_PURPOSES)[number];
@@ -51,6 +61,13 @@ export type PlatformRole = (typeof PLATFORM_ROLES)[number];
  * controller. `leads.public-capture` has NO operator roles: it is
  * minted only by mintPublicCaptureContext (design §3).
  */
+/** Operator roles allowed to mint ordinary platform read purposes. */
+export const PLATFORM_READ_ROLES: readonly PlatformRole[] = [
+  'SUPERADMIN',
+  'BILLING',
+  'SUPPORT',
+];
+
 export const PLATFORM_PURPOSE_ROLES: Readonly<
   Record<PlatformPurpose, readonly PlatformRole[]>
 > = {
@@ -58,6 +75,16 @@ export const PLATFORM_PURPOSE_ROLES: Readonly<
   'leads.write': ['SUPERADMIN', 'BILLING', 'SUPPORT'],
   'leads.export': ['SUPERADMIN', 'BILLING'],
   'leads.public-capture': [],
+  'tenants.read': PLATFORM_READ_ROLES,
+  'plans.read': PLATFORM_READ_ROLES,
+  'billing.read': PLATFORM_READ_ROLES,
+  'blog.read': PLATFORM_READ_ROLES,
+  'landing-content.read': PLATFORM_READ_ROLES,
+  'case-studies.read': PLATFORM_READ_ROLES,
+  'client-reviews.read': PLATFORM_READ_ROLES,
+  'domains.read': PLATFORM_READ_ROLES,
+  'features.read': PLATFORM_READ_ROLES,
+  'pricing.read': PLATFORM_READ_ROLES,
 };
 
 export type OperationClass = 'read' | 'write' | 'money';
@@ -73,6 +100,16 @@ export const PLATFORM_PURPOSE_DEFAULT_OPERATION_CLASS: Readonly<
   'leads.write': 'write',
   'leads.export': 'read',
   'leads.public-capture': 'write',
+  'tenants.read': 'read',
+  'plans.read': 'read',
+  'billing.read': 'read',
+  'blog.read': 'read',
+  'landing-content.read': 'read',
+  'case-studies.read': 'read',
+  'client-reviews.read': 'read',
+  'domains.read': 'read',
+  'features.read': 'read',
+  'pricing.read': 'read',
 };
 
 export type PlatformIdentity =

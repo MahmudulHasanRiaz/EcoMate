@@ -2259,6 +2259,56 @@
       "name": "PLATFORM_DRIZZLE_CLOSURE_LEADS_READS"
     },
     {
+      "default": "",
+      "label": "Platform tenants.reads closure override (true/false, empty = unset)",
+      "name": "PLATFORM_DRIZZLE_CLOSURE_TENANTS_READS"
+    },
+    {
+      "default": "",
+      "label": "Platform plans.reads closure override (true/false, empty = unset)",
+      "name": "PLATFORM_DRIZZLE_CLOSURE_PLANS_READS"
+    },
+    {
+      "default": "",
+      "label": "Platform billing.reads closure override (true/false, empty = unset)",
+      "name": "PLATFORM_DRIZZLE_CLOSURE_BILLING_READS"
+    },
+    {
+      "default": "",
+      "label": "Platform blog.reads closure override (true/false, empty = unset)",
+      "name": "PLATFORM_DRIZZLE_CLOSURE_BLOG_READS"
+    },
+    {
+      "default": "",
+      "label": "Platform landing-content.reads closure override (true/false, empty = unset)",
+      "name": "PLATFORM_DRIZZLE_CLOSURE_LANDING_CONTENT_READS"
+    },
+    {
+      "default": "",
+      "label": "Platform case-studies.reads closure override (true/false, empty = unset)",
+      "name": "PLATFORM_DRIZZLE_CLOSURE_CASE_STUDIES_READS"
+    },
+    {
+      "default": "",
+      "label": "Platform client-reviews.reads closure override (true/false, empty = unset)",
+      "name": "PLATFORM_DRIZZLE_CLOSURE_CLIENT_REVIEWS_READS"
+    },
+    {
+      "default": "",
+      "label": "Platform domains.reads closure override (true/false, empty = unset)",
+      "name": "PLATFORM_DRIZZLE_CLOSURE_DOMAINS_READS"
+    },
+    {
+      "default": "",
+      "label": "Platform features.reads closure override (true/false, empty = unset)",
+      "name": "PLATFORM_DRIZZLE_CLOSURE_FEATURES_READS"
+    },
+    {
+      "default": "",
+      "label": "Platform pricing.reads closure override (true/false, empty = unset)",
+      "name": "PLATFORM_DRIZZLE_CLOSURE_PRICING_READS"
+    },
+    {
       "default": "5",
       "label": "Platform Drizzle pool max (coexistence 5, D7)",
       "name": "PLATFORM_DRIZZLE_POOL_MAX"

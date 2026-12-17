@@ -17,7 +17,20 @@ import {
   effectiveTenantFeatures,
   unlockFeaturesOf,
 } from '../features/effective-features';
+import {
+  ClosureFlagsService,
+  InjectClosureFlags,
+  InjectPlatformDatabase,
+  PlatformDatabaseService,
+} from '../database';
 import { DnsLookupService } from './dns-lookup.service';
+import {
+  mainHostForTenant,
+  redirectDomainByHost,
+  tenantStatusBySlug,
+  tlsDomainByHost,
+} from './domains.drizzle';
+import { DomainsReads } from './domains-reads';
 import { DomainProbeService } from './domain-probe.service';
 import { PlatformPrismaService } from '../prisma/prisma.service';
 import { AddDomainDto } from '../tenants/dto/add-domain.dto';
@@ -127,7 +140,22 @@ export class DomainsService {
     private readonly probe: DomainProbeService = {
       probe: async () => false,
     } as unknown as DomainProbeService,
-  ) {}
+    // Platform P2-D dual-path (domains.reads; flag OFF = Prisma
+    // byte-identical). Optional for direct-construction specs; Nest
+    // injects once the coordinator wires the database/flags modules
+    // (leads stance). Token-bearing list/listAll stay Prisma-pinned
+    // (see domains.drizzle.ts header).
+    @Optional()
+    @InjectPlatformDatabase()
+    platformDb?: PlatformDatabaseService,
+    @Optional()
+    @InjectClosureFlags()
+    closureFlags?: ClosureFlagsService,
+  ) {
+    this.reads = new DomainsReads(platformDb, closureFlags);
+  }
+
+  private readonly reads: DomainsReads;
 
   async list(tenantId: string) {
     await this.requireTenant(tenantId);
@@ -691,17 +719,21 @@ export class DomainsService {
     const cached = this.redirectCache.get(host);
     if (cached && cached.expiresAt > Date.now()) return cached.target;
 
-    const domain = await this.prisma.tenantDomain.findUnique({
-      where: { host },
-      select: {
-        tenantId: true,
-        type: true,
-        role: true,
-        status: true,
-        isPrimary: true,
-        tenant: { select: { status: true } },
-      },
-    });
+    const domain = this.reads.enabled()
+      ? await this.reads.systemRead('edge-redirect', (tx) =>
+          redirectDomainByHost(tx, host),
+        )
+      : await this.prisma.tenantDomain.findUnique({
+          where: { host },
+          select: {
+            tenantId: true,
+            type: true,
+            role: true,
+            status: true,
+            isPrimary: true,
+            tenant: { select: { status: true } },
+          },
+        });
     let target: string | null = null;
     if (
       domain &&
@@ -711,10 +743,14 @@ export class DomainsService {
       VERIFIED_STATUSES.includes(domain.status) &&
       domain.tenant.status !== 'DELETED'
     ) {
-      const main = await this.prisma.tenantDomain.findFirst({
-        where: { tenantId: domain.tenantId, isPrimary: true },
-        select: { host: true },
-      });
+      const main = this.reads.enabled()
+        ? await this.reads.systemRead('edge-redirect', (tx) =>
+            mainHostForTenant(tx, domain.tenantId),
+          )
+        : await this.prisma.tenantDomain.findFirst({
+            where: { tenantId: domain.tenantId, isPrimary: true },
+            select: { host: true },
+          });
       if (main && main.host !== host) target = main.host;
     }
     if (!this.redirectCache.has(host) && this.redirectCache.size >= 1000) {
@@ -744,14 +780,18 @@ export class DomainsService {
       this.domainConfig.getConfig().primaryDomain,
     );
     if (primaryDomain && host === primaryDomain) return true;
-    const domain = await this.prisma.tenantDomain.findUnique({
-      where: { host },
-      select: {
-        type: true,
-        status: true,
-        tenant: { select: { status: true } },
-      },
-    });
+    const domain = this.reads.enabled()
+      ? await this.reads.systemRead('tls-ask', (tx) =>
+          tlsDomainByHost(tx, host),
+        )
+      : await this.prisma.tenantDomain.findUnique({
+          where: { host },
+          select: {
+            type: true,
+            status: true,
+            tenant: { select: { status: true } },
+          },
+        });
     if (domain) {
       if (domain.tenant.status === 'DELETED') return false;
       if (domain.type === 'SUBDOMAIN') return true;
@@ -766,10 +806,14 @@ export class DomainsService {
     // index on Tenant.slug.
     const resolution = this.domainConfig.resolveHost(host);
     if (resolution.kind !== 'tenant') return false;
-    const tenant = await this.prisma.tenant.findUnique({
-      where: { slug: resolution.slug },
-      select: { status: true },
-    });
+    const tenant = this.reads.enabled()
+      ? await this.reads.systemRead('tls-ask', (tx) =>
+          tenantStatusBySlug(tx, resolution.slug),
+        )
+      : await this.prisma.tenant.findUnique({
+          where: { slug: resolution.slug },
+          select: { status: true },
+        });
     return !!tenant && tenant.status !== 'DELETED';
   }
 

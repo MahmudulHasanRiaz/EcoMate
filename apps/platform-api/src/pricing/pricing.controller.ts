@@ -40,17 +40,26 @@ export class PricingController {
     @Param('versionId', ParseUUIDPipe) versionId: string,
     @Query('tenantId') tenantId?: string,
     @Query('orders') orders?: string,
+    @CurrentPlatformUser() user?: { id: string; role: string },
   ) {
-    return this.pricing.preview(id, versionId, {
-      tenantId: tenantId || undefined,
-      orders: orders === undefined ? undefined : Number(orders),
-    });
+    return this.pricing.preview(
+      id,
+      versionId,
+      {
+        tenantId: tenantId || undefined,
+        orders: orders === undefined ? undefined : Number(orders),
+      },
+      user,
+    );
   }
 
   @Get('tenants/:id/pricing-overrides')
   @Roles(...READ_ROLES)
-  listOverrides(@Param('id', ParseUUIDPipe) id: string) {
-    return this.pricing.listOverrides(id);
+  listOverrides(
+    @Param('id', ParseUUIDPipe) id: string,
+    @CurrentPlatformUser() user?: { id: string; role: string },
+  ) {
+    return this.pricing.listOverrides(id, user);
   }
 
   @Post('tenants/:id/pricing-overrides')
@@ -78,8 +87,9 @@ export class PricingController {
   listPurchases(
     @Param('id', ParseUUIDPipe) id: string,
     @Query('status') status?: string,
+    @CurrentPlatformUser() user?: { id: string; role: string },
   ) {
-    return this.purchases.listPurchases(id, status);
+    return this.purchases.listPurchases(id, status, user);
   }
 
   @Post('tenants/:id/purchases')
@@ -104,8 +114,11 @@ export class PricingController {
 
   @Get('tenants/:id/blocking-override')
   @Roles(...READ_ROLES)
-  getBlockingOverride(@Param('id', ParseUUIDPipe) id: string) {
-    return this.pricing.getBlockingOverride(id);
+  getBlockingOverride(
+    @Param('id', ParseUUIDPipe) id: string,
+    @CurrentPlatformUser() user?: { id: string; role: string },
+  ) {
+    return this.pricing.getBlockingOverride(id, user);
   }
 
   @Put('tenants/:id/blocking-override')

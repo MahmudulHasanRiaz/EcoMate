@@ -4,7 +4,16 @@ import {
   Injectable,
   Logger,
   NotFoundException,
+  Optional,
 } from '@nestjs/common';
+import {
+  ClosureFlagsService,
+  InjectClosureFlags,
+  InjectPlatformDatabase,
+  PlatformDatabaseService,
+} from '../database';
+import { tenantExists, tenantPurchases } from './pricing.drizzle';
+import { PricingReads, type PricingActor } from './pricing-reads';
 import { AuditService } from '../common/audit.service';
 import { TenantRefreshService } from '../common/tenant-refresh.service';
 import { BillingService } from '../billing/billing.service';
@@ -45,24 +54,58 @@ export class PurchasesService {
     private readonly invoices: InvoiceService,
     private readonly billing: BillingService,
     private readonly refresh: TenantRefreshService,
-  ) {}
+    // P2-D dual-path (pricing.reads; flag OFF = Prisma
+    // byte-identical). Optional for direct-construction specs; Nest
+    // injects once the coordinator wires the database/flags modules
+    // (leads stance). Purchase money writes stay Prisma-pinned.
+    @Optional()
+    @InjectPlatformDatabase()
+    platformDb?: PlatformDatabaseService,
+    @Optional()
+    @InjectClosureFlags()
+    closureFlags?: ClosureFlagsService,
+  ) {
+    this.reads = new PricingReads(platformDb, closureFlags);
+  }
 
-  async listPurchases(tenantId: string, status?: string) {
+  private readonly reads: PricingReads;
+
+  async listPurchases(
+    tenantId: string,
+    status?: string,
+    actor?: PricingActor,
+  ) {
+    // Status validation stays after the tenant check (original
+    // error order: unknown tenant 404s before unknown status 400s).
+    const parseStatus = (): PurchaseStatus | undefined => {
+      if (!status) return undefined;
+      const upper = status.toUpperCase();
+      if (!['PENDING', 'PAID', 'APPLIED', 'CANCELLED'].includes(upper)) {
+        throw new BadRequestException('Unknown purchase status');
+      }
+      return upper as PurchaseStatus;
+    };
+    if (this.reads.enabled()) {
+      const { tenant, rows } = await this.reads.read(actor, async (tx) => {
+        const tenant = await tenantExists(tx, tenantId);
+        const rows = tenant
+          ? await tenantPurchases(tx, tenantId, parseStatus())
+          : [];
+        return { tenant, rows };
+      });
+      if (!tenant) throw new NotFoundException('Tenant not found');
+      return rows;
+    }
     const tenant = await this.prisma.tenant.findUnique({
       where: { id: tenantId },
       select: { id: true },
     });
     if (!tenant) throw new NotFoundException('Tenant not found');
+    const upperStatus = parseStatus();
     const where: { tenantId: string; status?: PurchaseStatus } = {
       tenantId,
+      ...(upperStatus ? { status: upperStatus } : {}),
     };
-    if (status) {
-      const upper = status.toUpperCase();
-      if (!['PENDING', 'PAID', 'APPLIED', 'CANCELLED'].includes(upper)) {
-        throw new BadRequestException('Unknown purchase status');
-      }
-      where.status = upper as PurchaseStatus;
-    }
     return this.prisma.tenantPurchase.findMany({
       where,
       orderBy: { createdAt: 'desc' },

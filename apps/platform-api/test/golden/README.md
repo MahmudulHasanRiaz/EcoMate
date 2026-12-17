@@ -30,6 +30,16 @@ enforced it.
   secret-absence, export cap 10,000 + `truncated`, and the negatives.
   The spec header records the exact facade/`leads.drizzle` contract it
   assumes.
+- `platform-p2-reads.golden.spec.ts` + `platform-p2-schema.sql` — P2
+  representative reads for all 10 P2 closures (tenants/plans/billing/
+  blog/landing-content/case-studies/client-reviews/domains/features/
+  pricing .reads): list/detail/public/system surfaces zero-diff vs
+  hand-built Prisma shapes on embedded PG, Decimal exactness, ILIKE
+  literal search, purpose/role negatives for every P2 purpose, and
+  the pinned `verificationToken: null` secret divergence (seeded
+  secret must never surface). Schema is the verbatim
+  `prisma migrate diff` subset for the touched tables (regenerate
+  when an included model changes). Representative, not all 121 sites.
 - `jest-golden.json` — standalone Jest config mirroring backend
   (platform-api's default Jest config has `rootDir: src`).
 

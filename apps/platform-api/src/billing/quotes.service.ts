@@ -3,12 +3,28 @@ import {
   ConflictException,
   Injectable,
   NotFoundException,
+  Optional,
 } from '@nestjs/common';
 import { AuditService } from '../common/audit.service';
 import { PlatformPrismaService } from '../prisma/prisma.service';
 import { TenantsService } from '../tenants/tenants.service';
 import { PricingService } from '../pricing/pricing.service';
 import { validatePricingDocument } from '../pricing/pricing-document';
+import {
+  ClosureFlagsService,
+  InjectClosureFlags,
+  InjectPlatformDatabase,
+  PlatformDatabaseService,
+} from '../database';
+import {
+  billingReadsEnabled,
+  getQuote as getQuoteRow,
+  listQuotesForConsole as listQuoteRowsForConsole,
+  listQuotesForTenant as listQuoteRowsForTenant,
+  withBillingRead,
+  type BillingActor,
+  type BillingReadDeps,
+} from './billing.drizzle';
 
 /**
  * Formal quotes (F2): an operator builds a tailored package, sends it
@@ -41,7 +57,19 @@ export class QuotesService {
     private readonly audit: AuditService,
     private readonly tenants: TenantsService,
     private readonly pricing: PricingService,
+    // billing.reads dual-path (flag OFF = Prisma byte-identical).
+    // Optional for direct-construction specs / unwired modules.
+    @Optional()
+    @InjectPlatformDatabase()
+    private readonly platformDb?: PlatformDatabaseService,
+    @Optional()
+    @InjectClosureFlags()
+    private readonly closureFlags?: ClosureFlagsService,
   ) {}
+
+  private readDeps(): BillingReadDeps {
+    return { platformDb: this.platformDb, closureFlags: this.closureFlags };
+  }
 
   async create(
     tenantId: string,
@@ -122,22 +150,42 @@ export class QuotesService {
     return quote;
   }
 
-  async get(id: string) {
+  async get(id: string, actor?: BillingActor) {
+    if (billingReadsEnabled(this.readDeps())) {
+      const quote = await withBillingRead(
+        this.readDeps(),
+        actor,
+        'quoteGet',
+        (tx) => getQuoteRow(tx, id),
+      );
+      if (!quote) throw new NotFoundException('Quote not found');
+      return quote;
+    }
     const quote = await this.prisma.quote.findUnique({ where: { id } });
     if (!quote) throw new NotFoundException('Quote not found');
     return quote;
   }
 
-  async listForTenant(tenantId: string) {
+  async listForTenant(tenantId: string, actor?: BillingActor) {
+    if (billingReadsEnabled(this.readDeps())) {
+      return withBillingRead(this.readDeps(), actor, 'quotesForTenant', (tx) =>
+        listQuoteRowsForTenant(tx, tenantId),
+      );
+    }
     return this.prisma.quote.findMany({
       where: { tenantId },
       orderBy: { createdAt: 'desc' },
     });
   }
 
-  async listForConsole(status?: string) {
+  async listForConsole(status?: string, actor?: BillingActor) {
     if (status && !(QUOTE_STATUSES as readonly string[]).includes(status)) {
       throw new BadRequestException(`Unknown quote status "${status}"`);
+    }
+    if (billingReadsEnabled(this.readDeps())) {
+      return withBillingRead(this.readDeps(), actor, 'quotesForConsole', (tx) =>
+        listQuoteRowsForConsole(tx, status),
+      );
     }
     return this.prisma.quote.findMany({
       where: status ? { status } : {},

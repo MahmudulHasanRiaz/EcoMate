@@ -1,4 +1,8 @@
 import { forwardRef, Module } from '@nestjs/common';
+import {
+  ClosureFlagsModule,
+  PlatformDatabaseModule,
+} from '../database';
 import { EmailBalanceModule } from '../email-balance/email-balance.module';
 import { SmsBalanceModule } from '../sms-balance/sms-balance.module';
 import { BillingController } from './billing.controller';
@@ -18,6 +22,10 @@ import { RefundService } from './refunds.service';
   imports: [
     forwardRef(() => EmailBalanceModule),
     forwardRef(() => SmsBalanceModule),
+    // billing.reads dual-path (flag OFF = Prisma; construction never
+    // connects — the pool is lazy and closure flags fail to Prisma).
+    PlatformDatabaseModule,
+    ClosureFlagsModule,
   ],
   controllers: [BillingController, BillingEnforcementController],
   providers: [

@@ -24,6 +24,28 @@ import { CreatePaymentMethodDto } from './dto/create-payment-method.dto';
 import { SubmitProofDto } from './dto/submit-proof.dto';
 import { UpdateCouponDto } from './dto/update-coupon.dto';
 import { UpdatePaymentMethodDto } from './dto/update-payment-method.dto';
+import {
+  ClosureFlagsService,
+  InjectClosureFlags,
+  InjectPlatformDatabase,
+  PlatformDatabaseService,
+} from '../database';
+import {
+  billingReadsEnabled,
+  billingSummary,
+  invoiceDetail as invoiceDetailRows,
+  listCoupons,
+  listCreditNotes,
+  listInvoices,
+  listPaymentMethods,
+  listPayments,
+  listProofQueue,
+  listSubscriptions,
+  proofDetail as proofDetailRows,
+  withBillingRead,
+  type BillingActor,
+  type BillingReadDeps,
+} from './billing.drizzle';
 import { BillingModeService } from './billing-mode.service';
 import { InvoicePdfService } from './invoice-pdf.service';
 import { InvoiceService } from './invoice.service';
@@ -77,14 +99,30 @@ export class BillingService {
     // @Optional so older specs constructing BillingService without
     // it keep working; BillingModule always provides it in the app.
     @Optional() private readonly billingMode?: BillingModeService,
+    // billing.reads dual-path (flag OFF = Prisma byte-identical).
+    // Optional for direct-construction specs; Nest injects via
+    // BillingModule imports.
+    @Optional()
+    @InjectPlatformDatabase()
+    private readonly platformDb?: PlatformDatabaseService,
+    @Optional()
+    @InjectClosureFlags()
+    private readonly closureFlags?: ClosureFlagsService,
   ) {}
 
-  async proofQueue(query: {
-    status?: string;
-    tenantId?: string;
-    page?: string;
-    limit?: string;
-  }) {
+  private readDeps(): BillingReadDeps {
+    return { platformDb: this.platformDb, closureFlags: this.closureFlags };
+  }
+
+  async proofQueue(
+    query: {
+      status?: string;
+      tenantId?: string;
+      page?: string;
+      limit?: string;
+    },
+    actor?: BillingActor,
+  ) {
     const page = pageArgs(query.page, query.limit);
     const status = (query.status || 'PENDING').toUpperCase();
     if (!PROOF_STATUSES.includes(status)) {
@@ -93,6 +131,29 @@ export class BillingService {
     const where: any = { status };
     if (query.tenantId) where.tenantId = query.tenantId;
 
+    if (billingReadsEnabled(this.readDeps())) {
+      const { data, total } = await withBillingRead(
+        this.readDeps(),
+        actor,
+        'proofQueue',
+        (tx) =>
+          listProofQueue(tx, {
+            status,
+            tenantId: query.tenantId,
+            skip: page.skip,
+            take: page.take,
+          }),
+      );
+      return {
+        data,
+        meta: {
+          page: page.current,
+          limit: page.size,
+          total,
+          totalPages: Math.ceil(total / page.size),
+        },
+      };
+    }
     const [data, total] = await this.prisma.$transaction([
       this.prisma.paymentProof.findMany({
         where,
@@ -130,7 +191,17 @@ export class BillingService {
     };
   }
 
-  async proofDetail(id: string) {
+  async proofDetail(id: string, actor?: BillingActor) {
+    if (billingReadsEnabled(this.readDeps())) {
+      const proof = await withBillingRead(
+        this.readDeps(),
+        actor,
+        'proofDetail',
+        (tx) => proofDetailRows(tx, id),
+      );
+      if (!proof) throw new NotFoundException('Payment proof not found');
+      return proof;
+    }
     const proof = await this.prisma.paymentProof.findUnique({
       where: { id },
       include: {
@@ -754,14 +825,17 @@ export class BillingService {
     return { proofId: proof.id, status: 'REJECTED' };
   }
 
-  async invoices(query: {
-    status?: string;
-    kind?: string;
-    tenantId?: string;
-    search?: string;
-    page?: string;
-    limit?: string;
-  }) {
+  async invoices(
+    query: {
+      status?: string;
+      kind?: string;
+      tenantId?: string;
+      search?: string;
+      page?: string;
+      limit?: string;
+    },
+    actor?: BillingActor,
+  ) {
     const page = pageArgs(query.page, query.limit);
     const where: any = {};
     if (query.status) {
@@ -783,6 +857,38 @@ export class BillingService {
       where.number = { contains: query.search.trim(), mode: 'insensitive' };
     }
 
+    if (billingReadsEnabled(this.readDeps())) {
+      const { data, total } = await withBillingRead(
+        this.readDeps(),
+        actor,
+        'invoices',
+        (tx) =>
+          listInvoices(tx, {
+            status: where.status,
+            kind: where.kind,
+            tenantId: query.tenantId,
+            search: query.search,
+            skip: page.skip,
+            take: page.take,
+          }),
+      );
+      return {
+        data: data.map((invoice) => {
+          const paidAmount = invoice.payments.reduce(
+            (sum: number, payment: any) => sum + Number(payment.amount),
+            0,
+          );
+          const { payments: _payments, ...rest } = invoice;
+          return { ...rest, paidAmount };
+        }),
+        meta: {
+          page: page.current,
+          limit: page.size,
+          total,
+          totalPages: Math.ceil(total / page.size),
+        },
+      };
+    }
     const [data, total] = await this.prisma.$transaction([
       this.prisma.invoice.findMany({
         where,
@@ -816,7 +922,20 @@ export class BillingService {
     };
   }
 
-  async invoiceDetail(id: string) {
+  async invoiceDetail(id: string, actor?: BillingActor) {
+    if (billingReadsEnabled(this.readDeps())) {
+      const invoice = await withBillingRead(
+        this.readDeps(),
+        actor,
+        'invoiceDetail',
+        (tx) => invoiceDetailRows(tx, id),
+      );
+      if (!invoice) throw new NotFoundException('Invoice not found');
+      const balance = this.invoiceService.balanceOf(invoice as any);
+      // BillingRow is Record<string, any>; cast keeps invoiceDetail's
+      // inferred return the Prisma shape for breakdown/pdf callers.
+      return { ...invoice, ...balance } as any;
+    }
     const invoice = await this.prisma.invoice.findUnique({
       where: { id },
       include: {
@@ -851,8 +970,8 @@ export class BillingService {
    * directly; `trace` carries the engine's per-meter usage/rate detail
    * (and any E4 mid-cycle credit) for operators who need the maths.
    */
-  async invoiceBreakdown(id: string) {
-    const detail = await this.invoiceDetail(id);
+  async invoiceBreakdown(id: string, actor?: BillingActor) {
+    const detail = await this.invoiceDetail(id, actor);
     const metadata =
       detail.metadata && typeof detail.metadata === 'object'
         ? (detail.metadata as Record<string, unknown>)
@@ -974,8 +1093,8 @@ export class BillingService {
     return invoice;
   }
 
-  async invoicePdf(id: string) {
-    const detail = await this.invoiceDetail(id);
+  async invoicePdf(id: string, actor?: BillingActor) {
+    const detail = await this.invoiceDetail(id, actor);
     const branding = this.settings.getBranding();
     const buffer = await this.pdf.render({
       number: detail.number,
@@ -1087,15 +1206,40 @@ export class BillingService {
     return proof;
   }
 
-  async payments(query: {
-    tenantId?: string;
-    page?: string;
-    limit?: string;
-  }) {
+  async payments(
+    query: {
+      tenantId?: string;
+      page?: string;
+      limit?: string;
+    },
+    actor?: BillingActor,
+  ) {
     const page = pageArgs(query.page, query.limit);
     const where: any = {};
     if (query.tenantId) where.tenantId = query.tenantId;
 
+    if (billingReadsEnabled(this.readDeps())) {
+      const { data, total } = await withBillingRead(
+        this.readDeps(),
+        actor,
+        'payments',
+        (tx) =>
+          listPayments(tx, {
+            tenantId: query.tenantId,
+            skip: page.skip,
+            take: page.take,
+          }),
+      );
+      return {
+        data,
+        meta: {
+          page: page.current,
+          limit: page.size,
+          total,
+          totalPages: Math.ceil(total / page.size),
+        },
+      };
+    }
     const [data, total] = await this.prisma.$transaction([
       this.prisma.payment.findMany({
         where,
@@ -1124,7 +1268,12 @@ export class BillingService {
   }
 
   /** Console list: EVERY method, active or not, public or admin-only. */
-  async methods() {
+  async methods(actor?: BillingActor) {
+    if (billingReadsEnabled(this.readDeps())) {
+      return withBillingRead(this.readDeps(), actor, 'methods', (tx) =>
+        listPaymentMethods(tx),
+      );
+    }
     return this.prisma.paymentMethod.findMany({
       orderBy: [{ sortOrder: 'asc' }, { name: 'asc' }],
     });
@@ -1217,11 +1366,14 @@ export class BillingService {
     return { id, deleted: true };
   }
 
-  async subscriptions(query: {
-    status?: string;
-    page?: string;
-    limit?: string;
-  }) {
+  async subscriptions(
+    query: {
+      status?: string;
+      page?: string;
+      limit?: string;
+    },
+    actor?: BillingActor,
+  ) {
     const page = pageArgs(query.page, query.limit);
     const where: any = {};
     if (query.status) {
@@ -1232,6 +1384,28 @@ export class BillingService {
       where.status = status;
     }
 
+    if (billingReadsEnabled(this.readDeps())) {
+      const { data, total } = await withBillingRead(
+        this.readDeps(),
+        actor,
+        'subscriptions',
+        (tx) =>
+          listSubscriptions(tx, {
+            status: where.status,
+            skip: page.skip,
+            take: page.take,
+          }),
+      );
+      return {
+        data,
+        meta: {
+          page: page.current,
+          limit: page.size,
+          total,
+          totalPages: Math.ceil(total / page.size),
+        },
+      };
+    }
     const [data, total] = await this.prisma.$transaction([
       this.prisma.subscription.findMany({
         where,
@@ -1260,15 +1434,40 @@ export class BillingService {
     };
   }
 
-  async creditNotes(query: {
-    tenantId?: string;
-    page?: string;
-    limit?: string;
-  }) {
+  async creditNotes(
+    query: {
+      tenantId?: string;
+      page?: string;
+      limit?: string;
+    },
+    actor?: BillingActor,
+  ) {
     const page = pageArgs(query.page, query.limit);
     const where: any = {};
     if (query.tenantId) where.tenantId = query.tenantId;
 
+    if (billingReadsEnabled(this.readDeps())) {
+      const { data, total } = await withBillingRead(
+        this.readDeps(),
+        actor,
+        'creditNotes',
+        (tx) =>
+          listCreditNotes(tx, {
+            tenantId: query.tenantId,
+            skip: page.skip,
+            take: page.take,
+          }),
+      );
+      return {
+        data,
+        meta: {
+          page: page.current,
+          limit: page.size,
+          total,
+          totalPages: Math.ceil(total / page.size),
+        },
+      };
+    }
     const [data, total] = await this.prisma.$transaction([
       this.prisma.creditNote.findMany({
         where,
@@ -1411,16 +1610,41 @@ export class BillingService {
     return note;
   }
 
-  async coupons(query: {
-    active?: string;
-    page?: string;
-    limit?: string;
-  }) {
+  async coupons(
+    query: {
+      active?: string;
+      page?: string;
+      limit?: string;
+    },
+    actor?: BillingActor,
+  ) {
     const page = pageArgs(query.page, query.limit);
     const where: any = {};
     if (query.active === 'true') where.isActive = true;
     if (query.active === 'false') where.isActive = false;
 
+    if (billingReadsEnabled(this.readDeps())) {
+      const { data, total } = await withBillingRead(
+        this.readDeps(),
+        actor,
+        'coupons',
+        (tx) =>
+          listCoupons(tx, {
+            active: where.isActive,
+            skip: page.skip,
+            take: page.take,
+          }),
+      );
+      return {
+        data,
+        meta: {
+          page: page.current,
+          limit: page.size,
+          total,
+          totalPages: Math.ceil(total / page.size),
+        },
+      };
+    }
     const [data, total] = await this.prisma.$transaction([
       this.prisma.coupon.findMany({
         where,
@@ -1520,8 +1744,22 @@ export class BillingService {
     return updated;
   }
 
-  async summary() {
+  async summary(actor?: BillingActor) {
     const now = new Date();
+    if (billingReadsEnabled(this.readDeps())) {
+      const summary = await withBillingRead(
+        this.readDeps(),
+        actor,
+        'summary',
+        (tx) => billingSummary(tx, now),
+      );
+      return {
+        pendingProofs: summary.pendingProofs,
+        openInvoices: summary.openInvoices,
+        overdueInvoices: summary.overdueInvoices,
+        collectedAmount: Number(summary.collectedAmountText),
+      };
+    }
     const [pendingProofs, openInvoices, overdueInvoices, collected] =
       await Promise.all([
         this.prisma.paymentProof.count({ where: { status: 'PENDING' } }),

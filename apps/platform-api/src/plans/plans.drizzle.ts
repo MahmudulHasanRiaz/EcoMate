@@ -1,0 +1,421 @@
+import type { PlatformTx } from "../database";
+
+/**
+ * Drizzle/SQL-first read path for platform plans (plans.reads, P2-A;
+ * follows the leads.reads pilot pattern). Pure functions on a
+ * PlatformTx the caller minted via withPlatform — this file opens no
+ * pool, holds no flag logic, and never falls back to Prisma on error
+ * (flag-off is the rollback; PlansService wires the dual-path
+ * selection). Parameterized pure SQL only ($1 placeholders,
+ * Rust/SQLx-shareable); no raw-SQL escape hatch, no bare pool.
+ *
+ * Shape contract: exact Prisma shape of the reads replaced —
+ * PlansService.list/detail (plan + versions orderBy version desc),
+ * scalar pre-write reads (plan by id/slug, latest version,
+ * version + plan select for set-default / apply, current default
+ * {id}, affected subscriptions + tenant{id,name,slug} select), and
+ * assertPaygSafeRate's active plans {slug, versions take 1
+ * {pricing}}. All scalar columns, camelCase quoted (platform schema
+ * has no @map/@@map: "Plan", "PlanVersion", "Subscription",
+ * "Tenant" verbatim). Includes assembled from batch queries on the
+ * SAME tx. Public plans/add-ons are NOT here: no operator identity
+ * exists on that surface, so it stays Prisma until a public purpose
+ * is registered (coordinator).
+ *
+ * Secrets: none exist on Plan/PlanVersion/Subscription/Tenant
+ * selects used here; nothing secret is selected.
+ *
+ * Dates: DateTime columns are timestamp(3) without time zone, wall
+ * time = UTC (Prisma's reading). `(col AT TIME ZONE 'UTC')`
+ * reproduces that instant as timestamptz on any host/session TZ
+ * (leads convention); the mapper normalises to Date objects even if
+ * a driver/fake returns UTC text.
+ *
+ * Decimals: pg returns numeric as text ("1500.00"); Prisma returns a
+ * Decimal whose JSON form normalises trailing zeros ("1500"), and
+ * PlansService then normalises price to a JSON number via
+ * normalizePlanPrices/decimalToNumber (Number(...) either way). The
+ * mapper applies String(Number(v)) so the pre-normalisation shape
+ * matches Prisma's exactly (Decimal(12,2) cents fit a double).
+ *
+ * Deliberate divergences (ordering only where Prisma left it
+ * unspecified): plans sortOrder ASC, createdAt ASC, id ASC (Prisma:
+ * sortOrder/createdAt alone); versions version DESC, id DESC
+ * (version is unique per plan, tiebreaker is belt-and-braces);
+ * affected subscriptions createdAt ASC, id ASC (Prisma: no orderBy);
+ * active-plan rates sortOrder ASC, createdAt ASC, id ASC (Prisma:
+ * no orderBy; the PAYG check is order-insensitive).
+ */
+
+export type PlanRow = Record<string, unknown> & {
+  id: string;
+  slug: string;
+};
+
+function toDate(value: unknown): Date {
+  if (value instanceof Date) return value;
+  const text = String(value);
+  const naive = /^\d{4}-\d{2}-\d{2}[T ]\d{2}:\d{2}(:\d{2}(\.\d+)?)?$/.test(
+    text,
+  );
+  return new Date(naive ? `${text.replace(" ", "T")}Z` : text);
+}
+
+function toDateOrNull(value: unknown): Date | null {
+  return value === null || value === undefined ? null : toDate(value);
+}
+
+/** Prisma Decimal JSON-string form (see header). */
+function decimalString(value: unknown): string | null {
+  if (value === null || value === undefined) return null;
+  return String(Number(value));
+}
+
+function columns(
+  prefix: string,
+  plain: string[],
+  dates: string[] = [],
+): string {
+  const parts = plain.map((name) => `${prefix}"${name}"`);
+  for (const name of dates) {
+    parts.push(`(${prefix}"${name}" AT TIME ZONE 'UTC') AS "${name}"`);
+  }
+  return parts.join(", ");
+}
+
+const PLAN_COLUMNS = columns(
+  "p.",
+  [
+    "id",
+    "slug",
+    "name",
+    "description",
+    "isActive",
+    "isPublic",
+    "isFree",
+    "sortOrder",
+    "badge",
+  ],
+  ["createdAt", "updatedAt"],
+);
+
+function mapPlan(row: Record<string, unknown>): PlanRow {
+  return {
+    id: row.id as string,
+    slug: row.slug as string,
+    name: row.name as string,
+    description: row.description as string | null,
+    isActive: row.isActive as boolean,
+    isPublic: row.isPublic as boolean,
+    isFree: row.isFree as boolean,
+    sortOrder: row.sortOrder as number,
+    badge: row.badge as string | null,
+    createdAt: toDate(row.createdAt),
+    updatedAt: toDate(row.updatedAt),
+  };
+}
+
+const PLAN_VERSION_COLUMNS = columns(
+  "pv.",
+  [
+    "id",
+    "planId",
+    "version",
+    "price",
+    "currency",
+    "interval",
+    "intervalDays",
+    "trialDays",
+    "features",
+    "limits",
+    "pricing",
+    "graceDays",
+    "isDefault",
+  ],
+  ["effectiveFrom", "archivedAt", "createdAt", "updatedAt"],
+);
+
+function mapPlanVersion(row: Record<string, unknown>): Record<string, unknown> {
+  return {
+    id: row.id,
+    planId: row.planId,
+    version: row.version,
+    price: decimalString(row.price),
+    currency: row.currency,
+    interval: row.interval,
+    intervalDays: row.intervalDays,
+    trialDays: row.trialDays,
+    features: row.features,
+    limits: row.limits,
+    pricing: row.pricing,
+    graceDays: row.graceDays,
+    effectiveFrom: toDate(row.effectiveFrom),
+    archivedAt: toDateOrNull(row.archivedAt),
+    isDefault: row.isDefault,
+    createdAt: toDate(row.createdAt),
+    updatedAt: toDate(row.updatedAt),
+  };
+}
+
+function placeholders(count: number, offset = 0): string {
+  return Array.from({ length: count }, (_, i) => `$${offset + i + 1}`).join(
+    ", ",
+  );
+}
+
+async function versionsForPlans(
+  tx: PlatformTx,
+  planIds: string[],
+): Promise<Map<string, Record<string, unknown>[]>> {
+  const byPlan = new Map<string, Record<string, unknown>[]>();
+  if (planIds.length === 0) return byPlan;
+  const rows = await tx.query(
+    `SELECT ${PLAN_VERSION_COLUMNS} FROM "PlanVersion" pv ` +
+      `WHERE pv."planId" IN (${placeholders(planIds.length)}) ` +
+      `ORDER BY pv.version DESC, pv.id DESC`,
+    planIds,
+  );
+  for (const row of rows) {
+    const list = byPlan.get(row.planId as string) ?? [];
+    list.push(mapPlanVersion(row));
+    byPlan.set(row.planId as string, list);
+  }
+  return byPlan;
+}
+
+/** All plans with versions (console list), Prisma order + tiebreak. */
+export async function listPlans(
+  tx: PlatformTx,
+): Promise<Record<string, unknown>[]> {
+  const rows = await tx.query(
+    `SELECT ${PLAN_COLUMNS} FROM "Plan" p ` +
+      `ORDER BY p."sortOrder" ASC, p."createdAt" ASC, p.id ASC`,
+  );
+  const plans = rows.map(mapPlan);
+  const versions = await versionsForPlans(
+    tx,
+    plans.map((plan) => plan.id),
+  );
+  return plans.map((plan) => ({
+    ...plan,
+    versions: versions.get(plan.id) ?? [],
+  }));
+}
+
+/** Single plan with versions, or null (caller throws 404). */
+export async function detailPlan(
+  tx: PlatformTx,
+  id: string,
+): Promise<Record<string, unknown> | null> {
+  const rows = await tx.query(
+    `SELECT ${PLAN_COLUMNS} FROM "Plan" p WHERE p.id = $1 LIMIT 1`,
+    [id],
+  );
+  if (rows.length === 0) return null;
+  const plan = mapPlan(rows[0]);
+  const versions = await versionsForPlans(tx, [id]);
+  return { ...plan, versions: versions.get(id) ?? [] };
+}
+
+/** Scalar plan by id (pre-write guard reads), or null. */
+export async function planById(
+  tx: PlatformTx,
+  id: string,
+): Promise<PlanRow | null> {
+  const rows = await tx.query(
+    `SELECT ${PLAN_COLUMNS} FROM "Plan" p WHERE p.id = $1 LIMIT 1`,
+    [id],
+  );
+  return rows.length > 0 ? mapPlan(rows[0]) : null;
+}
+
+/** Scalar plan by slug (create conflict check), or null. */
+export async function planBySlug(
+  tx: PlatformTx,
+  slug: string,
+): Promise<PlanRow | null> {
+  const rows = await tx.query(
+    `SELECT ${PLAN_COLUMNS} FROM "Plan" p WHERE p.slug = $1 LIMIT 1`,
+    [slug],
+  );
+  return rows.length > 0 ? mapPlan(rows[0]) : null;
+}
+
+/** Latest version of a plan (add-version inheritance), or null. */
+export async function latestPlanVersion(
+  tx: PlatformTx,
+  planId: string,
+): Promise<Record<string, unknown> | null> {
+  const rows = await tx.query(
+    `SELECT ${PLAN_VERSION_COLUMNS} FROM "PlanVersion" pv ` +
+      `WHERE pv."planId" = $1 ORDER BY pv.version DESC, pv.id DESC LIMIT 1`,
+    [planId],
+  );
+  return rows.length > 0 ? mapPlanVersion(rows[0]) : null;
+}
+
+/**
+ * assertPaygSafeRate shape: active plans {slug, versions: [{pricing}]
+ * | []} — latest version's pricing only, via LATERAL take-1.
+ */
+export async function activePlanRates(
+  tx: PlatformTx,
+): Promise<Array<{ slug: string; versions: Array<{ pricing: unknown }> }>> {
+  const rows = await tx.query(
+    `SELECT p.slug AS slug, lv.pricing AS "latestPricing" ` +
+      `FROM "Plan" p LEFT JOIN LATERAL (` +
+      `SELECT pv.pricing FROM "PlanVersion" pv WHERE pv."planId" = p.id ` +
+      `ORDER BY pv.version DESC, pv.id DESC LIMIT 1` +
+      `) lv ON true ` +
+      `WHERE p."isActive" = true ` +
+      `ORDER BY p."sortOrder" ASC, p."createdAt" ASC, p.id ASC`,
+  );
+  return rows.map((row) => ({
+    slug: row.slug as string,
+    versions:
+      row.latestPricing === null || row.latestPricing === undefined
+        ? []
+        : [{ pricing: row.latestPricing }],
+  }));
+}
+
+/**
+ * Version + plan select for setDefaultVersion: plan {id, name,
+ * isActive} exactly. Null when the version does not exist (caller
+ * also checks planId match, as on the Prisma path).
+ */
+export async function planVersionForSetDefault(
+  tx: PlatformTx,
+  versionId: string,
+): Promise<Record<string, unknown> | null> {
+  const rows = await tx.query(
+    `SELECT ${PLAN_VERSION_COLUMNS}, p.id AS "plan_id", p.name AS "plan_name", ` +
+      `p."isActive" AS "plan_isActive" ` +
+      `FROM "PlanVersion" pv JOIN "Plan" p ON p.id = pv."planId" ` +
+      `WHERE pv.id = $1 LIMIT 1`,
+    [versionId],
+  );
+  if (rows.length === 0) return null;
+  return {
+    ...mapPlanVersion(rows[0]),
+    plan: {
+      id: rows[0].plan_id,
+      name: rows[0].plan_name,
+      isActive: rows[0].plan_isActive,
+    },
+  };
+}
+
+/** Current signup-default version {id} exactly, or null. */
+export async function currentDefaultVersion(
+  tx: PlatformTx,
+): Promise<{ id: string } | null> {
+  const rows = await tx.query(
+    `SELECT pv.id FROM "PlanVersion" pv WHERE pv."isDefault" = true LIMIT 1`,
+  );
+  return rows.length > 0 ? { id: rows[0].id as string } : null;
+}
+
+/**
+ * Version + plan select for applyVersion: plan {id, name} exactly.
+ * Null when the version does not exist.
+ */
+export async function planVersionForApply(
+  tx: PlatformTx,
+  versionId: string,
+): Promise<Record<string, unknown> | null> {
+  const rows = await tx.query(
+    `SELECT ${PLAN_VERSION_COLUMNS}, p.id AS "plan_id", p.name AS "plan_name" ` +
+      `FROM "PlanVersion" pv JOIN "Plan" p ON p.id = pv."planId" ` +
+      `WHERE pv.id = $1 LIMIT 1`,
+    [versionId],
+  );
+  if (rows.length === 0) return null;
+  return {
+    ...mapPlanVersion(rows[0]),
+    plan: { id: rows[0].plan_id, name: rows[0].plan_name },
+  };
+}
+
+const SUBSCRIPTION_COLUMNS = columns(
+  "s.",
+  [
+    "id",
+    "tenantId",
+    "planVersionId",
+    "status",
+    "cancelAtPeriodEnd",
+    "pendingPlanVersionId",
+    "entitlementsSnapshot",
+    "freePeriodsRemaining",
+  ],
+  [
+    "startedAt",
+    "currentPeriodStart",
+    "currentPeriodEnd",
+    "trialEndsAt",
+    "canceledAt",
+    "endedAt",
+    "pendingPlanEffectiveAt",
+    "createdAt",
+    "updatedAt",
+  ],
+);
+
+function mapSubscription(
+  row: Record<string, unknown>,
+): Record<string, unknown> {
+  return {
+    id: row.id,
+    tenantId: row.tenantId,
+    planVersionId: row.planVersionId,
+    status: row.status,
+    startedAt: toDate(row.startedAt),
+    currentPeriodStart: toDate(row.currentPeriodStart),
+    currentPeriodEnd: toDate(row.currentPeriodEnd),
+    trialEndsAt: toDateOrNull(row.trialEndsAt),
+    cancelAtPeriodEnd: row.cancelAtPeriodEnd,
+    canceledAt: toDateOrNull(row.canceledAt),
+    endedAt: toDateOrNull(row.endedAt),
+    pendingPlanVersionId: row.pendingPlanVersionId,
+    pendingPlanEffectiveAt: toDateOrNull(row.pendingPlanEffectiveAt),
+    entitlementsSnapshot: row.entitlementsSnapshot,
+    freePeriodsRemaining: row.freePeriodsRemaining,
+    createdAt: toDate(row.createdAt),
+    updatedAt: toDate(row.updatedAt),
+  };
+}
+
+const AFFECTED_STATUSES = ["TRIAL", "ACTIVE", "PAST_DUE"] as const;
+
+/**
+ * applyVersion affected set: subscriptions on OTHER versions of the
+ * same plan in TRIAL/ACTIVE/PAST_DUE, each with tenant {id, name,
+ * slug} select exactly. The write loop stays Prisma in the service.
+ */
+export async function affectedSubscriptions(
+  tx: PlatformTx,
+  planId: string,
+  versionId: string,
+): Promise<Record<string, unknown>[]> {
+  const params: unknown[] = [planId, versionId];
+  const statuses = AFFECTED_STATUSES.map((status) => {
+    params.push(status);
+    return `$${params.length}::"SubscriptionStatus"`;
+  }).join(", ");
+  const rows = await tx.query(
+    `SELECT ${SUBSCRIPTION_COLUMNS}, t.id AS "tenant_id", ` +
+      `t.name AS "tenant_name", t.slug AS "tenant_slug" ` +
+      `FROM "Subscription" s ` +
+      `JOIN "PlanVersion" pv ON pv.id = s."planVersionId" ` +
+      `JOIN "Tenant" t ON t.id = s."tenantId" ` +
+      `WHERE pv."planId" = $1 AND s."planVersionId" <> $2 ` +
+      `AND s.status IN (${statuses}) ` +
+      `ORDER BY s."createdAt" ASC, s.id ASC`,
+    params,
+  );
+  return rows.map((row) => ({
+    ...mapSubscription(row),
+    tenant: { id: row.tenant_id, name: row.tenant_name, slug: row.tenant_slug },
+  }));
+}

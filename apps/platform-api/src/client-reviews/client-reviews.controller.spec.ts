@@ -16,21 +16,21 @@ function makeController() {
 describe('ClientReviewsController', () => {
   it('delegates list with the query params', async () => {
     const { service, controller } = makeController();
-    await controller.list('2', '10', 'aranya', 'published');
+    await controller.list('2', '10', 'aranya', 'published', { id: 'user-1', role: 'SUPERADMIN' });
     expect(service.list).toHaveBeenCalledWith({
       page: '2',
       limit: '10',
       q: 'aranya',
       status: 'published',
-    });
+    }, { id: 'user-1', role: 'SUPERADMIN' });
   });
 
   it('delegates getById', async () => {
     const { service, controller } = makeController();
-    await expect(controller.getById('review-1')).resolves.toEqual({
+    await expect(controller.getById('review-1', { id: 'user-1', role: 'SUPERADMIN' })).resolves.toEqual({
       id: 'review-1',
     });
-    expect(service.getById).toHaveBeenCalledWith('review-1');
+    expect(service.getById).toHaveBeenCalledWith('review-1', { id: 'user-1', role: 'SUPERADMIN' });
   });
 
   it('delegates create with the actor id', async () => {

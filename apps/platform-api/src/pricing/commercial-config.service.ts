@@ -5,8 +5,22 @@ import {
   Injectable,
   Logger,
   NotFoundException,
+  Optional,
 } from '@nestjs/common';
+import {
+  ClosureFlagsService,
+  InjectClosureFlags,
+  InjectPlatformDatabase,
+  PlatformDatabaseService,
+} from '../database';
 import { PlatformPrismaService } from '../prisma/prisma.service';
+import {
+  commercialConfigByVersion,
+  commercialConfigHistory,
+  effectiveCommercialConfig,
+  latestActivationRun,
+} from './commercial-config.drizzle';
+import { PricingReads, type PricingActor } from './pricing-reads';
 import { AuditService } from '../common/audit.service';
 import { validateConfigParams } from './floor-engine';
 import { parsePricingDocument } from './pricing-document';
@@ -114,16 +128,42 @@ export class CommercialConfigService {
   constructor(
     private readonly prisma: PlatformPrismaService,
     private readonly audit: AuditService,
-  ) {}
+    // P2-D dual-path (pricing.reads; flag OFF = Prisma
+    // byte-identical). Optional for direct-construction specs; Nest
+    // injects once the coordinator wires the database/flags modules
+    // (leads stance). Cascade/write guard reads stay pinned.
+    @Optional()
+    @InjectPlatformDatabase()
+    platformDb?: PlatformDatabaseService,
+    @Optional()
+    @InjectClosureFlags()
+    closureFlags?: ClosureFlagsService,
+  ) {
+    this.reads = new PricingReads(platformDb, closureFlags);
+  }
+
+  private readonly reads: PricingReads;
 
   // ── Single read path ──────────────────────────────────────────
 
-  async getEffectiveConfig(at: Date = new Date()): Promise<CommercialConfigView> {
+  async getEffectiveConfig(
+    at?: Date,
+    actor?: PricingActor,
+  ): Promise<CommercialConfigView> {
+    const atDate = at ?? new Date();
+    // Mixed caller: margin engine calls with no actor -> Prisma.
+    if (this.reads.useSql(actor)) {
+      const row = await this.reads.read(actor, (tx) =>
+        effectiveCommercialConfig(tx, atDate),
+      );
+      if (!row) throw new NoEffectiveCommercialConfigError();
+      return toView(row);
+    }
     const row = await this.prisma.commercialConfig.findFirst({
       where: {
         status: 'ACTIVE',
-        effectiveFrom: { lte: at },
-        OR: [{ effectiveTo: null }, { effectiveTo: { gt: at } }],
+        effectiveFrom: { lte: atDate },
+        OR: [{ effectiveTo: null }, { effectiveTo: { gt: atDate } }],
       },
       orderBy: { version: 'desc' },
     });
@@ -131,7 +171,19 @@ export class CommercialConfigService {
     return toView(row);
   }
 
-  async getConfigByVersion(version: number): Promise<CommercialConfigView> {
+  async getConfigByVersion(
+    version: number,
+    actor?: PricingActor,
+  ): Promise<CommercialConfigView> {
+    if (this.reads.enabled()) {
+      const row = await this.reads.read(actor, (tx) =>
+        commercialConfigByVersion(tx, version),
+      );
+      if (!row) {
+        throw new NotFoundException(`Commercial config v${version} not found`);
+      }
+      return toView(row);
+    }
     const row = await this.prisma.commercialConfig.findUnique({
       where: { version },
     });
@@ -141,7 +193,13 @@ export class CommercialConfigService {
     return toView(row);
   }
 
-  async listHistory(): Promise<CommercialConfigView[]> {
+  async listHistory(actor?: PricingActor): Promise<CommercialConfigView[]> {
+    if (this.reads.enabled()) {
+      const rows = await this.reads.read(actor, (tx) =>
+        commercialConfigHistory(tx),
+      );
+      return rows.map(toView);
+    }
     const rows = await this.prisma.commercialConfig.findMany({
       orderBy: { version: 'desc' },
     });
@@ -494,11 +552,28 @@ export class CommercialConfigService {
    * Plan versions frozen for new sales by the latest ACTIVATION run.
    * Detection lives here; actual sales blocking is 2C enforcement.
    */
-  async getFrozenPlanVersions(): Promise<{
+  async getFrozenPlanVersions(actor?: PricingActor): Promise<{
     commercialConfigVersion: number | null;
     frozenPlanVersionIds: string[];
     runAt: string | null;
   }> {
+    if (this.reads.enabled()) {
+      const run = await this.reads.read(actor, (tx) =>
+        latestActivationRun(tx),
+      );
+      if (!run) {
+        return {
+          commercialConfigVersion: null,
+          frozenPlanVersionIds: [],
+          runAt: null,
+        };
+      }
+      return {
+        commercialConfigVersion: run.commercialConfigVersion,
+        frozenPlanVersionIds: run.frozenPlanVersionIds,
+        runAt: run.createdAt.toISOString(),
+      };
+    }
     const run = await this.prisma.commercialConfigCascadeRun.findFirst({
       where: { runType: 'ACTIVATION' },
       orderBy: { createdAt: 'desc' },

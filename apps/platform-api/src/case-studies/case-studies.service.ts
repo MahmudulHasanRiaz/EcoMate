@@ -1,7 +1,9 @@
 import {
+  BadRequestException,
   ConflictException,
   Injectable,
   NotFoundException,
+  Optional,
 } from '@nestjs/common';
 import { AuditService } from '../common/audit.service';
 import {
@@ -11,7 +13,28 @@ import {
   resolveMediaWithLegacyFallback,
   resolveMediaWrite,
 } from '../common/media/media.service-helpers';
+import {
+  ClosureFlagsService,
+  InjectClosureFlags,
+  InjectPlatformDatabase,
+  PlatformDatabaseService,
+  mintOperatorContext,
+  mintSystemContext,
+  type PlatformRole,
+} from '../database';
 import { PlatformPrismaService } from '../prisma/prisma.service';
+import {
+  caseStudyById,
+  caseStudyBySlug,
+  listCaseStudies,
+  listPublishedCaseStudies,
+} from './case-studies.drizzle';
+
+/** Authenticated operator identity for dual-path context minting. */
+export interface CaseStudyActor {
+  id: string;
+  role: string;
+}
 import { CreateCaseStudyDto } from './dto/create-case-study.dto';
 import { UpdateCaseStudyDto } from './dto/update-case-study.dto';
 
@@ -28,7 +51,48 @@ export class CaseStudiesService {
   constructor(
     private readonly prisma: PlatformPrismaService,
     private readonly audit: AuditService,
+    // Platform P2-C dual-path (flag OFF = Prisma byte-identical).
+    // Optional for direct-construction specs; Nest injects once the
+    // coordinator imports PlatformDatabaseModule + ClosureFlagsModule
+    // and registers the 'case-studies.reads' closure / 'case-studies.read'
+    // purpose (registry + purpose tables + env pass-throughs).
+    @Optional()
+    @InjectPlatformDatabase()
+    private readonly platformDb?: PlatformDatabaseService,
+    @Optional()
+    @InjectClosureFlags()
+    private readonly closureFlags?: ClosureFlagsService,
   ) {}
+
+  private readsEnabled(): boolean {
+    return !!(
+      this.platformDb &&
+      this.closureFlags?.isEnabled('case-studies.reads')
+    );
+  }
+
+  private operatorCtx(actor: CaseStudyActor | undefined) {
+    if (!actor?.id || !actor?.role) {
+      throw new BadRequestException(
+        'Operator identity is required for this read',
+      );
+    }
+    return mintOperatorContext({
+      operatorId: actor.id,
+      role: actor.role as PlatformRole,
+      purpose: 'case-studies.read',
+      operationClass: 'read',
+    });
+  }
+
+  /** Public landing reads: no operator — system identity, same purpose. */
+  private publicCtx() {
+    return mintSystemContext({
+      job: 'public-case-studies',
+      purpose: 'case-studies.read',
+      operationClass: 'read',
+    });
+  }
 
   /**
    * Wire shape: resolved media (new fields win, legacy fallback —
@@ -44,6 +108,13 @@ export class CaseStudiesService {
 
   /** Public list for the landing: published only, newest first. */
   async publicList() {
+    if (this.readsEnabled()) {
+      const rows = await this.platformDb!.withPlatform(
+        this.publicCtx(),
+        (tx) => listPublishedCaseStudies(tx),
+      );
+      return rows.map((row: any) => this.toStudyWire(row));
+    }
     const rows = await this.prisma.caseStudy.findMany({
       where: { isPublished: true },
       orderBy: [{ createdAt: 'desc' }, { slug: 'asc' }],
@@ -53,6 +124,16 @@ export class CaseStudiesService {
 
   /** Public detail: published only; unpublished or missing → 404. */
   async publicBySlug(slug: string) {
+    if (this.readsEnabled()) {
+      const row = await this.platformDb!.withPlatform(
+        this.publicCtx(),
+        (tx) => caseStudyBySlug(tx, slug),
+      );
+      if (!row || !row.isPublished) {
+        throw new NotFoundException('Case study not found');
+      }
+      return this.toStudyWire(row);
+    }
     const row = await this.prisma.caseStudy.findUnique({
       where: { slug },
     });
@@ -62,9 +143,27 @@ export class CaseStudiesService {
     return this.toStudyWire(row);
   }
 
-  async list(query: { page?: string; limit?: string; q?: string }) {
+  async list(
+    query: { page?: string; limit?: string; q?: string },
+    actor?: CaseStudyActor,
+  ) {
     const page = Math.max(1, Number(query.page) || 1);
     const limit = Math.min(100, Math.max(1, Number(query.limit) || 50));
+    if (this.readsEnabled()) {
+      const { data, total } = await this.platformDb!.withPlatform(
+        this.operatorCtx(actor),
+        (tx) => listCaseStudies(tx, { page, limit, q: query.q }),
+      );
+      return {
+        data: data.map((row: any) => this.toStudyWire(row)),
+        meta: {
+          page,
+          limit,
+          total,
+          totalPages: Math.max(1, Math.ceil(total / limit)),
+        },
+      };
+    }
     const where: any = {};
     const q = (query.q ?? '').trim();
     if (q) {
@@ -96,7 +195,15 @@ export class CaseStudiesService {
     };
   }
 
-  async getById(id: string) {
+  async getById(id: string, actor?: CaseStudyActor) {
+    if (this.readsEnabled()) {
+      const row = await this.platformDb!.withPlatform(
+        this.operatorCtx(actor),
+        (tx) => caseStudyById(tx, id),
+      );
+      if (!row) throw new NotFoundException('Case study not found');
+      return this.toStudyWire(row);
+    }
     const row = await this.prisma.caseStudy.findUnique({ where: { id } });
     if (!row) throw new NotFoundException('Case study not found');
     return this.toStudyWire(row);

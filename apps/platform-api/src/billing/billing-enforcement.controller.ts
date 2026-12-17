@@ -46,8 +46,11 @@ export class BillingEnforcementController {
 
   @Get('postpaid/:tenantId')
   @Roles(...READ_ROLES)
-  listGrants(@Param('tenantId', ParseUUIDPipe) tenantId: string) {
-    return this.billingMode.listGrants(tenantId);
+  listGrants(
+    @Param('tenantId', ParseUUIDPipe) tenantId: string,
+    @CurrentPlatformUser() user?: { id: string; role: string },
+  ) {
+    return this.billingMode.listGrants(tenantId, user);
   }
 
   @Post('postpaid/grant')
@@ -74,8 +77,11 @@ export class BillingEnforcementController {
 
   @Get('trusted-postpaid/:tenantId')
   @Roles(...READ_ROLES)
-  trustedStatus(@Param('tenantId', ParseUUIDPipe) tenantId: string) {
-    return this.billingMode.getTrustedStatus(tenantId);
+  trustedStatus(
+    @Param('tenantId', ParseUUIDPipe) tenantId: string,
+    @CurrentPlatformUser() user?: { id: string; role: string },
+  ) {
+    return this.billingMode.getTrustedStatus(tenantId, user);
   }
 
   @Post('trusted-postpaid/enable')
@@ -105,8 +111,11 @@ export class BillingEnforcementController {
 
   @Get('offers')
   @Roles(...READ_ROLES)
-  listOffers(@Query('active') active?: string) {
-    return this.offers.listOffers(active === 'true');
+  listOffers(
+    @Query('active') active?: string,
+    @CurrentPlatformUser() user?: { id: string; role: string },
+  ) {
+    return this.offers.listOffers(active === 'true', user);
   }
 
   @Post('offers')
@@ -132,8 +141,11 @@ export class BillingEnforcementController {
 
   @Get('refunds')
   @Roles(...READ_ROLES)
-  listRefunds(@Query('status') status?: string) {
-    return this.refunds.listForConsole(status);
+  listRefunds(
+    @Query('status') status?: string,
+    @CurrentPlatformUser() user?: { id: string; role: string },
+  ) {
+    return this.refunds.listForConsole(status, user);
   }
 
   @Post('refunds/:id/review')
@@ -150,8 +162,11 @@ export class BillingEnforcementController {
 
   @Get('deposits')
   @Roles(...READ_ROLES)
-  listDeposits(@Query('status') status?: string) {
-    return this.deposits.listForConsole(status);
+  listDeposits(
+    @Query('status') status?: string,
+    @CurrentPlatformUser() user?: { id: string; role: string },
+  ) {
+    return this.deposits.listForConsole(status, user);
   }
 
   @Post('deposits/:id/review')

@@ -2,6 +2,7 @@ import {
   BadRequestException,
   Injectable,
   NotFoundException,
+  Optional,
 } from '@nestjs/common';
 import { AuditService } from '../common/audit.service';
 import { normalizeMediaFields } from '../common/media/media.dto';
@@ -9,7 +10,27 @@ import {
   previousMediaOf,
   resolveMediaWithLegacyFallback,
 } from '../common/media/media.service-helpers';
+import {
+  ClosureFlagsService,
+  InjectClosureFlags,
+  InjectPlatformDatabase,
+  PlatformDatabaseService,
+  mintOperatorContext,
+  mintSystemContext,
+  type PlatformRole,
+} from '../database';
 import { PlatformPrismaService } from '../prisma/prisma.service';
+import {
+  clientReviewById,
+  listClientReviews,
+  listPublishedClientReviews,
+} from './client-reviews.drizzle';
+
+/** Authenticated operator identity for dual-path context minting. */
+export interface ClientReviewActor {
+  id: string;
+  role: string;
+}
 import {
   CLIENT_REVIEW_STATUSES,
   deriveEffectiveReviewFormat,
@@ -33,7 +54,49 @@ export class ClientReviewsService {
   constructor(
     private readonly prisma: PlatformPrismaService,
     private readonly audit: AuditService,
+    // Platform P2-C dual-path (flag OFF = Prisma byte-identical).
+    // Optional for direct-construction specs; Nest injects once the
+    // coordinator imports PlatformDatabaseModule + ClosureFlagsModule
+    // and registers the 'client-reviews.reads' closure /
+    // 'client-reviews.read' purpose (registry + purpose tables + env
+    // pass-throughs).
+    @Optional()
+    @InjectPlatformDatabase()
+    private readonly platformDb?: PlatformDatabaseService,
+    @Optional()
+    @InjectClosureFlags()
+    private readonly closureFlags?: ClosureFlagsService,
   ) {}
+
+  private readsEnabled(): boolean {
+    return !!(
+      this.platformDb &&
+      this.closureFlags?.isEnabled('client-reviews.reads')
+    );
+  }
+
+  private operatorCtx(actor: ClientReviewActor | undefined) {
+    if (!actor?.id || !actor?.role) {
+      throw new BadRequestException(
+        'Operator identity is required for this read',
+      );
+    }
+    return mintOperatorContext({
+      operatorId: actor.id,
+      role: actor.role as PlatformRole,
+      purpose: 'client-reviews.read',
+      operationClass: 'read',
+    });
+  }
+
+  /** Public landing read: no operator — system identity, same purpose. */
+  private publicCtx() {
+    return mintSystemContext({
+      job: 'public-client-reviews',
+      purpose: 'client-reviews.read',
+      operationClass: 'read',
+    });
+  }
 
   /** Wire shape: resolved media + the derived effectiveFormat (§3.1). */
   private toReviewWire(row: any) {
@@ -47,6 +110,13 @@ export class ClientReviewsService {
 
   /** Public list for the landing: published only, featured first. */
   async publicList() {
+    if (this.readsEnabled()) {
+      const rows = await this.platformDb!.withPlatform(
+        this.publicCtx(),
+        (tx) => listPublishedClientReviews(tx),
+      );
+      return rows.map((row: any) => this.toReviewWire(row));
+    }
     const rows = await this.prisma.clientReview.findMany({
       where: { status: 'published' },
       orderBy: [
@@ -58,14 +128,38 @@ export class ClientReviewsService {
     return rows.map((row: any) => this.toReviewWire(row));
   }
 
-  async list(query: {
-    page?: string;
-    limit?: string;
-    q?: string;
-    status?: string;
-  }) {
+  async list(
+    query: {
+      page?: string;
+      limit?: string;
+      q?: string;
+      status?: string;
+    },
+    actor?: ClientReviewActor,
+  ) {
     const page = Math.max(1, Number(query.page) || 1);
     const limit = Math.min(100, Math.max(1, Number(query.limit) || 50));
+    if (this.readsEnabled()) {
+      const { data, total } = await this.platformDb!.withPlatform(
+        this.operatorCtx(actor),
+        (tx) =>
+          listClientReviews(tx, {
+            page,
+            limit,
+            q: query.q,
+            status: query.status,
+          }),
+      );
+      return {
+        data: data.map((row: any) => this.toReviewWire(row)),
+        meta: {
+          page,
+          limit,
+          total,
+          totalPages: Math.max(1, Math.ceil(total / limit)),
+        },
+      };
+    }
     const where: any = {};
     if (
       query.status &&
@@ -103,7 +197,15 @@ export class ClientReviewsService {
     };
   }
 
-  async getById(id: string) {
+  async getById(id: string, actor?: ClientReviewActor) {
+    if (this.readsEnabled()) {
+      const row = await this.platformDb!.withPlatform(
+        this.operatorCtx(actor),
+        (tx) => clientReviewById(tx, id),
+      );
+      if (!row) throw new NotFoundException('Client review not found');
+      return this.toReviewWire(row);
+    }
     const row = await this.prisma.clientReview.findUnique({ where: { id } });
     if (!row) throw new NotFoundException('Client review not found');
     return this.toReviewWire(row);

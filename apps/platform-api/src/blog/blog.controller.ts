@@ -53,16 +53,20 @@ export class BlogController {
     @Query('categoryId') categoryId?: string,
     @Query('tagId') tagId?: string,
     @Query('includeDeleted') includeDeleted?: string,
+    @CurrentPlatformUser() user?: { id: string; role: string },
   ) {
-    return this.blog.list({
-      page,
-      limit,
-      status,
-      search,
-      categoryId,
-      tagId,
-      includeDeleted,
-    });
+    return this.blog.list(
+      {
+        page,
+        limit,
+        status,
+        search,
+        categoryId,
+        tagId,
+        includeDeleted,
+      },
+      user,
+    );
   }
 
   @Post()
@@ -78,8 +82,8 @@ export class BlogController {
 
   @Get('categories')
   @Roles(...READ_ROLES)
-  listCategories() {
-    return this.blog.listCategories();
+  listCategories(@CurrentPlatformUser() user?: { id: string; role: string }) {
+    return this.blog.listCategories(user);
   }
 
   @Post('categories')
@@ -114,8 +118,8 @@ export class BlogController {
 
   @Get('tags')
   @Roles(...READ_ROLES)
-  listTags() {
-    return this.blog.listTags();
+  listTags(@CurrentPlatformUser() user?: { id: string; role: string }) {
+    return this.blog.listTags(user);
   }
 
   @Post('tags')
@@ -150,8 +154,11 @@ export class BlogController {
 
   @Get(':id')
   @Roles(...READ_ROLES)
-  getOne(@Param('id', ParseUUIDPipe) id: string) {
-    return this.blog.getOne(id);
+  getOne(
+    @Param('id', ParseUUIDPipe) id: string,
+    @CurrentPlatformUser() user?: { id: string; role: string },
+  ) {
+    return this.blog.getOne(id, user);
   }
 
   @Patch(':id')

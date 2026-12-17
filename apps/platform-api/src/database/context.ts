@@ -255,6 +255,16 @@ function assertOperationClass(
     // (AuditLog row in the same read-write tx, design §4).
     'leads.export': ['read', 'write'],
     'leads.public-capture': ['write'],
+    'tenants.read': ['read'],
+    'plans.read': ['read'],
+    'billing.read': ['read'],
+    'blog.read': ['read'],
+    'landing-content.read': ['read'],
+    'case-studies.read': ['read'],
+    'client-reviews.read': ['read'],
+    'domains.read': ['read'],
+    'features.read': ['read'],
+    'pricing.read': ['read'],
   };
   if (!allowed[purpose].includes(operationClass)) {
     throw new PlatformPurposeMismatchError(

@@ -4,13 +4,14 @@ import {
   Injectable,
   Logger,
   NotFoundException,
-} from '@nestjs/common';
-import { AuditService } from '../common/audit.service';
-import { TenantRefreshService } from '../common/tenant-refresh.service';
-import { assertKnownFeatureKeys } from '../features/feature-keys';
-import { assertFeatureDependencyClosure } from '../features/feature-dependencies';
-import { assertValidLimits } from '../usage/usage.limits';
-import { PlatformPrismaService } from '../prisma/prisma.service';
+  Optional,
+} from "@nestjs/common";
+import { AuditService } from "../common/audit.service";
+import { TenantRefreshService } from "../common/tenant-refresh.service";
+import { assertKnownFeatureKeys } from "../features/feature-keys";
+import { assertFeatureDependencyClosure } from "../features/feature-dependencies";
+import { assertValidLimits } from "../usage/usage.limits";
+import { PlatformPrismaService } from "../prisma/prisma.service";
 import {
   BillingCycle,
   PricingDocument,
@@ -19,24 +20,48 @@ import {
   intervalToBillingCycle,
   parsePricingDocument,
   validatePricingDocument,
-} from '../pricing/pricing-document';
+} from "../pricing/pricing-document";
 import {
   DEFAULT_GRACE_DAYS,
   DEFAULT_TRIAL_DAYS,
   SettingsService,
-} from '../settings/settings.service';
-import { CreatePlanDto } from './dto/create-plan.dto';
-import { CreatePlanVersionDto } from './dto/create-plan-version.dto';
-import { UpdatePlanDto } from './dto/update-plan.dto';
+} from "../settings/settings.service";
+import { CreatePlanDto } from "./dto/create-plan.dto";
+import { CreatePlanVersionDto } from "./dto/create-plan-version.dto";
+import { UpdatePlanDto } from "./dto/update-plan.dto";
 import {
   MAX_MEDIA_RETENTION_DAYS,
   MIN_MEDIA_RETENTION_DAYS,
   parseMediaRetentionDays,
-} from '../retention/retention';
+} from "../retention/retention";
+import { normalizePlanPrices, normalizeVersionPrice } from "./plan-price";
 import {
-  normalizePlanPrices,
-  normalizeVersionPrice,
-} from './plan-price';
+  ClosureFlagsService,
+  InjectClosureFlags,
+  InjectPlatformDatabase,
+  PlatformDatabaseService,
+  mintOperatorContext,
+  type PlatformRole,
+  type PlatformTx,
+} from "../database";
+import {
+  activePlanRates,
+  affectedSubscriptions,
+  currentDefaultVersion,
+  detailPlan,
+  latestPlanVersion,
+  listPlans,
+  planById,
+  planBySlug,
+  planVersionForApply,
+  planVersionForSetDefault,
+} from "./plans.drizzle";
+
+/** Authenticated operator identity for dual-path context minting. */
+export interface PlanActor {
+  id: string;
+  role: string;
+}
 
 /** 30 days' rate-change notice (E2), in milliseconds. */
 export const RATE_CHANGE_NOTICE_DAYS = 30;
@@ -68,7 +93,56 @@ export class PlansService {
     private readonly audit: AuditService,
     private readonly settings: SettingsService,
     private readonly refresh: TenantRefreshService,
+    // Platform P2-A dual-path (plans.reads; flag OFF = Prisma
+    // byte-identical). Optional deps: direct-construction specs and
+    // the current module wiring leave them undefined, so Prisma
+    // serves everything until the coordinator imports
+    // PlatformDatabaseModule + ClosureFlagsModule (leads stance)
+    // and registers the 'plans.reads' closure + 'plans.read'
+    // purpose (registry / purposes / env are coordinator-owned;
+    // casts below are the TODO markers). Pure read endpoints
+    // (list/detail) fail closed without an operator actor when the
+    // flag is on (leads pattern); pre-write reads stay on Prisma
+    // when no actor is present (internal callers).
+    @Optional()
+    @InjectPlatformDatabase()
+    private readonly platformDb?: PlatformDatabaseService,
+    @Optional()
+    @InjectClosureFlags()
+    private readonly closureFlags?: ClosureFlagsService,
   ) {}
+
+  private plansReadsEnabled(): boolean {
+    return !!(
+      this.platformDb &&
+      this.closureFlags?.isEnabled("plans.reads")
+    );
+  }
+
+  private useSql(actor?: PlanActor): boolean {
+    return !!(actor?.id && actor?.role && this.plansReadsEnabled());
+  }
+
+  private operatorCtx(actor: PlanActor | undefined) {
+    if (!actor?.id || !actor?.role) {
+      throw new BadRequestException(
+        "Operator identity is required for this read",
+      );
+    }
+    return mintOperatorContext({
+      operatorId: actor.id,
+      role: actor.role as PlatformRole,
+      purpose: "plans.read",
+      operationClass: "read",
+    });
+  }
+
+  private sqlRead<T>(
+    actor: PlanActor | undefined,
+    fn: (tx: PlatformTx) => Promise<T>,
+  ): Promise<T> {
+    return this.platformDb!.withPlatform(this.operatorCtx(actor), fn);
+  }
 
   /**
    * Slice 3: a plan may extend media retention via
@@ -78,7 +152,7 @@ export class PlansService {
    * the 30-day default.
    */
   private assertValidMediaRetentionLimit(limits: unknown): void {
-    if (!limits || typeof limits !== 'object' || Array.isArray(limits)) return;
+    if (!limits || typeof limits !== "object" || Array.isArray(limits)) return;
     const raw = (limits as Record<string, unknown>).mediaRetentionDays;
     if (raw === undefined) return;
     if (parseMediaRetentionDays(raw) === null) {
@@ -127,12 +201,12 @@ export class PlansService {
     if (!changed) return undefined;
     if (!effectiveFrom) {
       throw new BadRequestException(
-        'This version changes the price or rate — set an effective date at least 30 days out, on a month boundary (E2 rate-change notice)',
+        "This version changes the price or rate — set an effective date at least 30 days out, on a month boundary (E2 rate-change notice)",
       );
     }
     const effective = new Date(effectiveFrom);
     if (Number.isNaN(effective.getTime())) {
-      throw new BadRequestException('effectiveFrom must be a valid date');
+      throw new BadRequestException("effectiveFrom must be a valid date");
     }
     if (effective.getTime() < Date.now() + RATE_CHANGE_NOTICE_DAYS * DAY_MS) {
       throw new BadRequestException(
@@ -141,7 +215,7 @@ export class PlansService {
     }
     if (!isDhakaMonthBoundary(effective)) {
       throw new BadRequestException(
-        'Rate changes take effect at a month boundary (E2) — the effective date must be 00:00 on the 1st of a month (Asia/Dhaka)',
+        "Rate changes take effect at a month boundary (E2) — the effective date must be 00:00 on the 1st of a month (Asia/Dhaka)",
       );
     }
     return effective;
@@ -157,28 +231,31 @@ export class PlansService {
   private async assertPaygSafeRate(
     planSlug: string,
     ratePerUnit: number | null,
+    actor?: PlanActor,
   ): Promise<void> {
     if (ratePerUnit === null || ratePerUnit === undefined) return;
-    const plans = await this.prisma.plan.findMany({
-      where: { isActive: true },
-      select: {
-        slug: true,
-        versions: {
-          orderBy: { version: 'desc' },
-          take: 1,
-          select: { pricing: true },
-        },
-      },
-    });
+    const plans = this.useSql(actor)
+      ? await this.sqlRead(actor, (tx) => activePlanRates(tx))
+      : await this.prisma.plan.findMany({
+          where: { isActive: true },
+          select: {
+            slug: true,
+            versions: {
+              orderBy: { version: "desc" },
+              take: 1,
+              select: { pricing: true },
+            },
+          },
+        });
     const rates = plans.map((p) => ({
       slug: p.slug,
       rate:
         parsePricingDocument(p.versions[0]?.pricing).metering?.ratePerUnit ??
         null,
     }));
-    if (planSlug === 'payg') {
+    if (planSlug === "payg") {
       const others = rates
-        .filter((r) => r.slug !== 'payg' && r.rate !== null)
+        .filter((r) => r.slug !== "payg" && r.rate !== null)
         .map((r) => r.rate as number);
       const maxOther = others.length > 0 ? Math.max(...others) : 0;
       if (ratePerUnit <= maxOther) {
@@ -188,7 +265,7 @@ export class PlansService {
       }
       return;
     }
-    const payg = rates.find((r) => r.slug === 'payg');
+    const payg = rates.find((r) => r.slug === "payg");
     if (payg && payg.rate !== null && ratePerUnit >= payg.rate) {
       throw new BadRequestException(
         `Per-order rate ৳${ratePerUnit} must stay below the PAYG rate ৳${payg.rate} — PAYG is priced higher than every plan (G9)`,
@@ -215,13 +292,13 @@ export class PlansService {
     dtoPricing?: PricingDocument | null;
     dtoPrice: number;
     dtoCurrency?: string;
-    dtoInterval?: 'MONTHLY' | 'YEARLY' | 'CUSTOM';
+    dtoInterval?: "MONTHLY" | "YEARLY" | "CUSTOM";
     dtoIntervalDays?: number;
     previous?: {
       price: unknown;
       currency: string;
       // BillingInterval incl. ONE_TIME (add-on-only; normalised below).
-      interval: 'MONTHLY' | 'YEARLY' | 'CUSTOM' | 'ONE_TIME';
+      interval: "MONTHLY" | "YEARLY" | "CUSTOM" | "ONE_TIME";
       intervalDays: number | null;
       pricing: unknown;
     } | null;
@@ -229,18 +306,17 @@ export class PlansService {
     pricing: PricingDocument;
     price: number;
     currency: string;
-    interval: 'MONTHLY' | 'YEARLY' | 'CUSTOM';
+    interval: "MONTHLY" | "YEARLY" | "CUSTOM";
     intervalDays: number | null | undefined;
   } {
-    const currency =
-      input.dtoCurrency ?? input.previous?.currency ?? 'BDT';
+    const currency = input.dtoCurrency ?? input.previous?.currency ?? "BDT";
     // Plan versions never carry ONE_TIME: inheriting it from a previous
     // version (manual DB edit only) normalises to MONTHLY.
     const fallbackInterval =
       input.dtoInterval ??
-      (input.previous && input.previous.interval !== 'ONE_TIME'
+      (input.previous && input.previous.interval !== "ONE_TIME"
         ? input.previous.interval
-        : 'MONTHLY');
+        : "MONTHLY");
     const fallbackIntervalDays =
       input.dtoIntervalDays ?? input.previous?.intervalDays ?? undefined;
 
@@ -248,7 +324,7 @@ export class PlansService {
       const errors = validatePricingDocument(input.dtoPricing);
       if (errors.length > 0) {
         throw new BadRequestException(
-          `Invalid pricing document: ${errors.join('; ')}`,
+          `Invalid pricing document: ${errors.join("; ")}`,
         );
       }
       const doc = input.dtoPricing as PricingDocument;
@@ -260,7 +336,7 @@ export class PlansService {
         if (
           input.dtoInterval !== undefined &&
           (input.dtoInterval !== mapped.interval ||
-            (mapped.interval === 'CUSTOM' &&
+            (mapped.interval === "CUSTOM" &&
               input.dtoIntervalDays !== undefined &&
               input.dtoIntervalDays !== mapped.intervalDays))
         ) {
@@ -319,13 +395,15 @@ export class PlansService {
     };
   }
 
-  async list() {
-    const plans = await this.prisma.plan.findMany({
-      orderBy: [{ sortOrder: 'asc' }, { createdAt: 'asc' }],
-      include: {
-        versions: { orderBy: { version: 'desc' } },
-      },
-    });
+  async list(actor?: PlanActor) {
+    const plans: any[] = this.plansReadsEnabled()
+      ? await this.sqlRead(actor, (tx) => listPlans(tx))
+      : await this.prisma.plan.findMany({
+          orderBy: [{ sortOrder: "asc" }, { createdAt: "asc" }],
+          include: {
+            versions: { orderBy: { version: "desc" } },
+          },
+        });
 
     return plans.map((plan) => {
       const normalized = normalizePlanPrices(plan);
@@ -336,14 +414,16 @@ export class PlansService {
     });
   }
 
-  async detail(id: string) {
-    const plan = await this.prisma.plan.findUnique({
-      where: { id },
-      include: {
-        versions: { orderBy: { version: 'desc' } },
-      },
-    });
-    if (!plan) throw new NotFoundException('Plan not found');
+  async detail(id: string, actor?: PlanActor) {
+    const plan: any = this.plansReadsEnabled()
+      ? await this.sqlRead(actor, (tx) => detailPlan(tx, id))
+      : await this.prisma.plan.findUnique({
+          where: { id },
+          include: {
+            versions: { orderBy: { version: "desc" } },
+          },
+        });
+    if (!plan) throw new NotFoundException("Plan not found");
     const normalized = normalizePlanPrices(plan);
     return {
       ...normalized,
@@ -351,11 +431,13 @@ export class PlansService {
     };
   }
 
-  async create(dto: CreatePlanDto, actorId?: string) {
-    const existing = await this.prisma.plan.findUnique({
-      where: { slug: dto.slug },
-    });
-    if (existing) throw new ConflictException('Plan slug already exists');
+  async create(dto: CreatePlanDto, actorId?: string, actor?: PlanActor) {
+    const existing = this.useSql(actor)
+      ? await this.sqlRead(actor, (tx) => planBySlug(tx, dto.slug))
+      : await this.prisma.plan.findUnique({
+          where: { slug: dto.slug },
+        });
+    if (existing) throw new ConflictException("Plan slug already exists");
 
     // Gap 11: plan features must be catalogue keys (or the '*' wildcard),
     // never arbitrary strings.
@@ -363,8 +445,8 @@ export class PlansService {
     // A plan is a standalone bundle: its features must include every
     // catalogue prerequisite (dependency closure), and its limits must
     // be known keys with non-negative values.
-    assertFeatureDependencyClosure(dto.features, 'This plan');
-    assertValidLimits(dto.limits, ['mediaRetentionDays']);
+    assertFeatureDependencyClosure(dto.features, "This plan");
+    assertValidLimits(dto.limits, ["mediaRetentionDays"]);
     this.assertValidMediaRetentionLimit(dto.limits);
 
     const defaults = this.trialDefaults();
@@ -379,6 +461,7 @@ export class PlansService {
     await this.assertPaygSafeRate(
       dto.slug,
       resolved.pricing.metering?.ratePerUnit ?? null,
+      actor,
     );
     const plan = await this.prisma.plan.create({
       data: {
@@ -412,8 +495,8 @@ export class PlansService {
 
     await this.audit.record({
       actorId,
-      action: 'plan.create',
-      entity: 'Plan',
+      action: "plan.create",
+      entity: "Plan",
       entityId: plan.id,
       after: { slug: plan.slug, name: plan.name, version: 1 },
     });
@@ -425,9 +508,12 @@ export class PlansService {
     planId: string,
     dto: CreatePlanVersionDto,
     actorId?: string,
+    actor?: PlanActor,
   ) {
-    const plan = await this.prisma.plan.findUnique({ where: { id: planId } });
-    if (!plan) throw new NotFoundException('Plan not found');
+    const plan: any = this.useSql(actor)
+      ? await this.sqlRead(actor, (tx) => planById(tx, planId))
+      : await this.prisma.plan.findUnique({ where: { id: planId } });
+    if (!plan) throw new NotFoundException("Plan not found");
 
     // Gap 11: same catalogue validation as create. Closure/limits are
     // validated when supplied; an omitted field inherits the latest
@@ -436,15 +522,17 @@ export class PlansService {
     // grants at read time).
     assertKnownFeatureKeys(dto.features);
     if (dto.features !== undefined) {
-      assertFeatureDependencyClosure(dto.features, 'This plan version');
+      assertFeatureDependencyClosure(dto.features, "This plan version");
     }
-    assertValidLimits(dto.limits, ['mediaRetentionDays']);
+    assertValidLimits(dto.limits, ["mediaRetentionDays"]);
     this.assertValidMediaRetentionLimit(dto.limits);
 
-    const latest = await this.prisma.planVersion.findFirst({
-      where: { planId },
-      orderBy: { version: 'desc' },
-    });
+    const latest: any = this.useSql(actor)
+      ? await this.sqlRead(actor, (tx) => latestPlanVersion(tx, planId))
+      : await this.prisma.planVersion.findFirst({
+          where: { planId },
+          orderBy: { version: "desc" },
+        });
     const version = (latest?.version ?? 0) + 1;
     const defaults = this.trialDefaults();
     const resolved = this.resolvePricingForWrite({
@@ -473,6 +561,7 @@ export class PlansService {
     await this.assertPaygSafeRate(
       plan.slug,
       resolved.pricing.metering?.ratePerUnit ?? null,
+      actor,
     );
 
     const created = await this.prisma.planVersion.create({
@@ -494,8 +583,8 @@ export class PlansService {
 
     await this.audit.record({
       actorId,
-      action: 'plan.version.create',
-      entity: 'PlanVersion',
+      action: "plan.version.create",
+      entity: "PlanVersion",
       entityId: created.id,
       after: {
         planId,
@@ -509,9 +598,16 @@ export class PlansService {
     return normalizeVersionPrice(created);
   }
 
-  async update(planId: string, dto: UpdatePlanDto, actorId?: string) {
-    const plan = await this.prisma.plan.findUnique({ where: { id: planId } });
-    if (!plan) throw new NotFoundException('Plan not found');
+  async update(
+    planId: string,
+    dto: UpdatePlanDto,
+    actorId?: string,
+    actor?: PlanActor,
+  ) {
+    const plan: any = this.useSql(actor)
+      ? await this.sqlRead(actor, (tx) => planById(tx, planId))
+      : await this.prisma.plan.findUnique({ where: { id: planId } });
+    if (!plan) throw new NotFoundException("Plan not found");
 
     const data: Record<string, unknown> = {};
     if (dto.name !== undefined) data.name = dto.name;
@@ -529,8 +625,8 @@ export class PlansService {
 
     await this.audit.record({
       actorId,
-      action: 'plan.update',
-      entity: 'Plan',
+      action: "plan.update",
+      entity: "Plan",
       entityId: updated.id,
       before: {
         name: plan.name,
@@ -556,29 +652,36 @@ export class PlansService {
     planId: string,
     versionId: string,
     actorId?: string,
+    actor?: PlanActor,
   ) {
-    const version = await this.prisma.planVersion.findUnique({
-      where: { id: versionId },
-      include: {
-        plan: { select: { id: true, name: true, isActive: true } },
-      },
-    });
+    const version: any = this.useSql(actor)
+      ? await this.sqlRead(actor, (tx) =>
+          planVersionForSetDefault(tx, versionId),
+        )
+      : await this.prisma.planVersion.findUnique({
+          where: { id: versionId },
+          include: {
+            plan: { select: { id: true, name: true, isActive: true } },
+          },
+        });
     if (!version || version.planId !== planId) {
-      throw new NotFoundException('Plan version not found');
+      throw new NotFoundException("Plan version not found");
     }
     if (version.archivedAt) {
-      throw new BadRequestException('This plan version is archived');
+      throw new BadRequestException("This plan version is archived");
     }
     if (!version.plan.isActive) {
       throw new BadRequestException(
-        'This plan is inactive; its versions cannot be the signup default',
+        "This plan is inactive; its versions cannot be the signup default",
       );
     }
 
-    const previous = await this.prisma.planVersion.findFirst({
-      where: { isDefault: true },
-      select: { id: true },
-    });
+    const previous = this.useSql(actor)
+      ? await this.sqlRead(actor, (tx) => currentDefaultVersion(tx))
+      : await this.prisma.planVersion.findFirst({
+          where: { isDefault: true },
+          select: { id: true },
+        });
     // Flip inside one transaction, serialized by an advisory lock. A single
     // UPDATE setting every row at once is NOT safe: Postgres checks the
     // partial unique index per row as it updates, so flipping to the
@@ -598,10 +701,10 @@ export class PlansService {
     } catch (err) {
       if (
         err instanceof Error &&
-        err.message.includes('PlanVersion_single_default_idx')
+        err.message.includes("PlanVersion_single_default_idx")
       ) {
         throw new ConflictException(
-          'The signup default changed concurrently; please retry',
+          "The signup default changed concurrently; please retry",
         );
       }
       throw err;
@@ -609,8 +712,8 @@ export class PlansService {
 
     await this.audit.record({
       actorId,
-      action: 'plan.version.setDefault',
-      entity: 'PlanVersion',
+      action: "plan.version.setDefault",
+      entity: "PlanVersion",
       entityId: versionId,
       before: { previousDefaultId: previous?.id ?? null },
       after: { planId, version: version.version, isDefault: true },
@@ -636,28 +739,35 @@ export class PlansService {
     versionId: string,
     options: { dryRun?: boolean },
     actorId?: string,
+    actor?: PlanActor,
   ) {
-    const version = await this.prisma.planVersion.findUnique({
-      where: { id: versionId },
-      include: { plan: { select: { id: true, name: true } } },
-    });
+    const version: any = this.useSql(actor)
+      ? await this.sqlRead(actor, (tx) => planVersionForApply(tx, versionId))
+      : await this.prisma.planVersion.findUnique({
+          where: { id: versionId },
+          include: { plan: { select: { id: true, name: true } } },
+        });
     if (!version || version.planId !== planId) {
-      throw new NotFoundException('Plan version not found');
+      throw new NotFoundException("Plan version not found");
     }
     if (version.archivedAt) {
-      throw new BadRequestException('This plan version is archived');
+      throw new BadRequestException("This plan version is archived");
     }
 
-    const affected = await this.prisma.subscription.findMany({
-      where: {
-        planVersion: { planId },
-        planVersionId: { not: versionId },
-        status: { in: ['TRIAL', 'ACTIVE', 'PAST_DUE'] },
-      },
-      include: {
-        tenant: { select: { id: true, name: true, slug: true } },
-      },
-    });
+    const affected: any[] = this.useSql(actor)
+      ? await this.sqlRead(actor, (tx) =>
+          affectedSubscriptions(tx, planId, versionId),
+        )
+      : await this.prisma.subscription.findMany({
+          where: {
+            planVersion: { planId },
+            planVersionId: { not: versionId },
+            status: { in: ["TRIAL", "ACTIVE", "PAST_DUE"] },
+          },
+          include: {
+            tenant: { select: { id: true, name: true, slug: true } },
+          },
+        });
     const tenants = affected.map((subscription) => ({
       tenantId: subscription.tenantId,
       tenantName: subscription.tenant.name,
@@ -697,15 +807,15 @@ export class PlansService {
       await this.audit.record({
         actorId,
         tenantId: subscription.tenantId,
-        action: 'tenant.plan.version.apply',
-        entity: 'Tenant',
+        action: "tenant.plan.version.apply",
+        entity: "Tenant",
         entityId: subscription.tenantId,
         before: { planVersionId: subscription.planVersionId },
         after: { planVersionId: versionId, planId },
       });
     }
     if (affected.length > 0) {
-      const pushed = await this.refresh.pushRefresh('*');
+      const pushed = await this.refresh.pushRefresh("*");
       if (!pushed.ok) {
         this.logger.warn(
           `Entitlement refresh push failed after plan version apply: ${pushed.error}`,
@@ -722,9 +832,11 @@ export class PlansService {
     };
   }
 
-  async archive(planId: string, actorId?: string) {
-    const plan = await this.prisma.plan.findUnique({ where: { id: planId } });
-    if (!plan) throw new NotFoundException('Plan not found');
+  async archive(planId: string, actorId?: string, actor?: PlanActor) {
+    const plan: any = this.useSql(actor)
+      ? await this.sqlRead(actor, (tx) => planById(tx, planId))
+      : await this.prisma.plan.findUnique({ where: { id: planId } });
+    if (!plan) throw new NotFoundException("Plan not found");
 
     const updated = await this.prisma.plan.update({
       where: { id: planId },
@@ -733,8 +845,8 @@ export class PlansService {
 
     await this.audit.record({
       actorId,
-      action: 'plan.archive',
-      entity: 'Plan',
+      action: "plan.archive",
+      entity: "Plan",
       entityId: updated.id,
       before: { isActive: plan.isActive, isPublic: plan.isPublic },
       after: { isActive: false, isPublic: false },

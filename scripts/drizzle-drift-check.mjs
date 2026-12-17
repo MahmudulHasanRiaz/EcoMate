@@ -23,7 +23,7 @@ const failures = [];
 const read = (p) => readFileSync(join(root, p), 'utf8');
 
 // 1. Pins
-for (const pkgPath of ['apps/backend/package.json']) {
+for (const pkgPath of ['apps/backend/package.json', 'apps/platform-api/package.json']) {
   const pkg = JSON.parse(read(pkgPath));
   for (const [name, ver] of Object.entries({
     ...pkg.dependencies,
@@ -48,14 +48,18 @@ function walk(dir) {
       const src = read(p);
       for (const b of banned)
         if (b.re.test(src)) failures.push(`sql-first: ${p} contains ${b.label}`);
-      // Legacy per-tenant Prisma pool: known, deleted at L3 cutover.
-      const legacyPool = p.endsWith('tenancy/tenant-prisma.manager.ts');
+      // Legacy Prisma pools: known, deleted at L3 cutover (backend
+      // per-tenant manager; platform Prisma service adapter pool).
+      const legacyPool =
+        p.endsWith('tenancy/tenant-prisma.manager.ts') ||
+        p.endsWith('platform-api/src/prisma/prisma.service.ts');
       if (/new Pool\(/.test(src) && !p.includes('src/database/') && !legacyPool)
         failures.push(`pool: ${p} creates a Pool outside database module`);
     }
   }
 }
 walk('apps/backend/src');
+walk('apps/platform-api/src');
 
 // 3. Registry <-> env companions
 const registry = read(
@@ -79,11 +83,42 @@ for (const key of keys) {
   }
 }
 
+// 3b. Platform registry <-> env companions (P1/P2; no tenant cohort)
+const platformRegistry = read(
+  'apps/platform-api/src/database/flags/closure-flags.registry.ts',
+);
+const platformKeys = [
+  ...platformRegistry.matchAll(/'([a-z0-9.-]+)':\s*\{/g),
+].map((m) => m[1]);
+const platformEnvFiles = [
+  'docker-compose.yml',
+  '.env.example',
+  'apps/platform-api/.env.example',
+  'portainer/portainer-stack.json',
+];
+for (const key of platformKeys) {
+  const env =
+    'PLATFORM_DRIZZLE_CLOSURE_' + key.toUpperCase().replace(/[.-]/g, '_');
+  for (const f of platformEnvFiles) {
+    const content = read(f);
+    if (!content.includes(env))
+      failures.push(`env: ${env} missing in ${f}`);
+    if (content.includes(env + '_TENANTS'))
+      failures.push(`env: ${env}_TENANTS present in ${f} (platform has no tenant cohort)`);
+  }
+}
+for (const master of ['PLATFORM_DRIZZLE_DATABASE_ENABLED', 'PLATFORM_DRIZZLE_CLOSURES']) {
+  for (const f of platformEnvFiles) {
+    if (!read(f).includes(master))
+      failures.push(`env: ${master} missing in ${f}`);
+  }
+}
+
 if (failures.length) {
   console.error(`drizzle-drift-check: ${failures.length} failure(s)`);
   for (const f of failures) console.error(' - ' + f);
   process.exit(1);
 }
 console.log(
-  `drizzle-drift-check: OK (${keys.length} closures, pins exact, SQL-first clean, env complete)`,
+  `drizzle-drift-check: OK (${keys.length} backend + ${platformKeys.length} platform closures, pins exact, SQL-first clean, env complete)`,
 );

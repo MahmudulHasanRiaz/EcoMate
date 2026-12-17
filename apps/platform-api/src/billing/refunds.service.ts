@@ -3,10 +3,25 @@ import {
   ConflictException,
   Injectable,
   NotFoundException,
+  Optional,
 } from '@nestjs/common';
 import { AuditService } from '../common/audit.service';
 import { PlatformPrismaService } from '../prisma/prisma.service';
 import { SettingsService } from '../settings/settings.service';
+import {
+  ClosureFlagsService,
+  InjectClosureFlags,
+  InjectPlatformDatabase,
+  PlatformDatabaseService,
+} from '../database';
+import {
+  billingReadsEnabled,
+  listRefundsForConsole as listRefundRowsForConsole,
+  listRefundsForTenant as listRefundRowsForTenant,
+  withBillingRead,
+  type BillingActor,
+  type BillingReadDeps,
+} from './billing.drizzle';
 
 /**
  * Refund requests (G7/G8): early termination of a multi-year prepaid
@@ -24,7 +39,19 @@ export class RefundService {
     private readonly prisma: PlatformPrismaService,
     private readonly audit: AuditService,
     private readonly settings: SettingsService,
+    // billing.reads dual-path (flag OFF = Prisma byte-identical).
+    // Optional for direct-construction specs / unwired modules.
+    @Optional()
+    @InjectPlatformDatabase()
+    private readonly platformDb?: PlatformDatabaseService,
+    @Optional()
+    @InjectClosureFlags()
+    private readonly closureFlags?: ClosureFlagsService,
   ) {}
+
+  private readDeps(): BillingReadDeps {
+    return { platformDb: this.platformDb, closureFlags: this.closureFlags };
+  }
 
   async requestRefund(
     tenantId: string,
@@ -105,9 +132,14 @@ export class RefundService {
     return request;
   }
 
-  async listForConsole(status?: string) {
+  async listForConsole(status?: string, actor?: BillingActor) {
     if (status && !['PENDING', 'APPROVED', 'REJECTED'].includes(status)) {
       throw new BadRequestException(`Unknown refund status "${status}"`);
+    }
+    if (billingReadsEnabled(this.readDeps())) {
+      return withBillingRead(this.readDeps(), actor, 'refundsForConsole', (tx) =>
+        listRefundRowsForConsole(tx, status),
+      );
     }
     return this.prisma.refundRequest.findMany({
       where: status ? { status } : {},
@@ -115,7 +147,12 @@ export class RefundService {
     });
   }
 
-  async listForTenant(tenantId: string) {
+  async listForTenant(tenantId: string, actor?: BillingActor) {
+    if (billingReadsEnabled(this.readDeps())) {
+      return withBillingRead(this.readDeps(), actor, 'refundsForTenant', (tx) =>
+        listRefundRowsForTenant(tx, tenantId),
+      );
+    }
     return this.prisma.refundRequest.findMany({
       where: { tenantId },
       orderBy: { createdAt: 'desc' },

@@ -7,6 +7,20 @@ import {
 } from '@nestjs/common';
 import { AuditService } from '../common/audit.service';
 import { PlatformPrismaService } from '../prisma/prisma.service';
+import {
+  ClosureFlagsService,
+  InjectClosureFlags,
+  InjectPlatformDatabase,
+  PlatformDatabaseService,
+} from '../database';
+import {
+  billingReadsEnabled,
+  couponValidationRows,
+  listOffers as listOfferRows,
+  withBillingRead,
+  type BillingActor,
+  type BillingReadDeps,
+} from './billing.drizzle';
 import { BillingService } from './billing.service';
 import { InvoiceService } from './invoice.service';
 
@@ -57,9 +71,26 @@ export class OffersService {
     // the zero-total rule: a coupon that settles an invoice PAID must
     // run the same activation effects as a payment.
     @Optional() private readonly billing?: BillingService,
+    // billing.reads dual-path (flag OFF = Prisma byte-identical).
+    // Optional for direct-construction specs / unwired modules.
+    @Optional()
+    @InjectPlatformDatabase()
+    private readonly platformDb?: PlatformDatabaseService,
+    @Optional()
+    @InjectClosureFlags()
+    private readonly closureFlags?: ClosureFlagsService,
   ) {}
 
-  async listOffers(activeOnly = false) {
+  private readDeps(): BillingReadDeps {
+    return { platformDb: this.platformDb, closureFlags: this.closureFlags };
+  }
+
+  async listOffers(activeOnly = false, actor?: BillingActor) {
+    if (billingReadsEnabled(this.readDeps())) {
+      return withBillingRead(this.readDeps(), actor, 'listOffers', (tx) =>
+        listOfferRows(tx, activeOnly),
+      );
+    }
     return this.prisma.coupon.findMany({
       where: activeOnly ? { isActive: true } : {},
       orderBy: { createdAt: 'desc' },
@@ -155,9 +186,22 @@ export class OffersService {
   ) {
     const normalized = code.trim().toUpperCase();
     if (!normalized) throw new BadRequestException('Coupon code is required');
-    const coupon = await this.prisma.coupon.findUnique({
-      where: { code: normalized },
-    });
+    let prefetchedAlreadyRedeemed: boolean | undefined;
+    let coupon: any;
+    if (billingReadsEnabled(this.readDeps())) {
+      const rows = await withBillingRead(
+        this.readDeps(),
+        undefined,
+        'validateCoupon',
+        (tx) => couponValidationRows(tx, normalized, tenantId),
+      );
+      coupon = rows.coupon;
+      prefetchedAlreadyRedeemed = rows.alreadyRedeemed;
+    } else {
+      coupon = await this.prisma.coupon.findUnique({
+        where: { code: normalized },
+      });
+    }
     if (!coupon) throw new NotFoundException('Coupon code not found');
     if (!coupon.isActive) {
       throw new BadRequestException('This coupon is not active');
@@ -179,10 +223,15 @@ export class OffersService {
     ) {
       throw new BadRequestException('This coupon does not apply to this plan');
     }
-    const already = await this.prisma.couponRedemption.findUnique({
-      where: { couponId_tenantId: { couponId: coupon.id, tenantId } },
-      select: { id: true },
-    });
+    const already =
+      prefetchedAlreadyRedeemed !== undefined
+        ? prefetchedAlreadyRedeemed
+          ? { id: 'redeemed' }
+          : null
+        : await this.prisma.couponRedemption.findUnique({
+            where: { couponId_tenantId: { couponId: coupon.id, tenantId } },
+            select: { id: true },
+          });
     if (already) {
       throw new ConflictException('This tenant has already redeemed this coupon');
     }

@@ -35,26 +35,31 @@ export class CommercialConfigController {
 
   @Get('effective')
   @Roles(...READ_ROLES)
-  getEffective() {
-    return this.configs.getEffectiveConfig();
+  getEffective(@CurrentPlatformUser() user?: { id: string; role: string }) {
+    return this.configs.getEffectiveConfig(undefined, user);
   }
 
   @Get('frozen/plan-versions')
   @Roles(...READ_ROLES)
-  getFrozenPlanVersions() {
-    return this.configs.getFrozenPlanVersions();
+  getFrozenPlanVersions(
+    @CurrentPlatformUser() user?: { id: string; role: string },
+  ) {
+    return this.configs.getFrozenPlanVersions(user);
   }
 
   @Get()
   @Roles(...READ_ROLES)
-  listHistory() {
-    return this.configs.listHistory();
+  listHistory(@CurrentPlatformUser() user?: { id: string; role: string }) {
+    return this.configs.listHistory(user);
   }
 
   @Get(':version')
   @Roles(...READ_ROLES)
-  getOne(@Param('version', ParseIntPipe) version: number) {
-    return this.configs.getConfigByVersion(version);
+  getOne(
+    @Param('version', ParseIntPipe) version: number,
+    @CurrentPlatformUser() user?: { id: string; role: string },
+  ) {
+    return this.configs.getConfigByVersion(version, user);
   }
 
   @Post()

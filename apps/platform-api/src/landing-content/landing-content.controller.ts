@@ -35,15 +35,16 @@ export class LandingContentController {
     @Query('limit') limit?: string,
     @Query('section') section?: string,
     @Query('locale') locale?: string,
+    @CurrentPlatformUser() user?: { id: string; role: string },
   ) {
-    return this.content.list({ page, limit, section, locale });
+    return this.content.list({ page, limit, section, locale }, user);
   }
 
   /** Content-health summary (per-section counts + translation gap). */
   @Get('health')
   @Roles(...READ_ROLES)
-  health() {
-    return this.content.health();
+  health(@CurrentPlatformUser() user?: { id: string; role: string }) {
+    return this.content.health(user);
   }
 
   @Post()
@@ -92,8 +93,11 @@ export class LandingContentController {
   /** Revision snapshots for one row, newest first. */
   @Get(':id/revisions')
   @Roles(...READ_ROLES)
-  revisions(@Param('id', ParseUUIDPipe) id: string) {
-    return this.content.revisions(id);
+  revisions(
+    @Param('id', ParseUUIDPipe) id: string,
+    @CurrentPlatformUser() user?: { id: string; role: string },
+  ) {
+    return this.content.revisions(id, user);
   }
 
   /**
