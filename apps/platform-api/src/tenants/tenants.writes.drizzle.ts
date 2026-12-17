@@ -45,8 +45,8 @@ import { mapTenant, TENANT_COLUMNS, tenantById, type TenantRow } from "./tenants
  * - extendTrial: grants free service period (money-semantic).
  * - cancel: subscription billing lifecycle (at-period-end flag and
  *   immediate cancel alike — Boss/coordinator call to widen).
- * - changePlan + applyTrialAddOnSelection: proration credit,
- *   invoices, coupon redemption, metered close-out (money).
+ * - changePlan + applyTrialAddOnSelection: converted P9-B in
+ *   tenants.money.drizzle.ts (tenants.money closure, flag OFF).
  * - repairOwner / retryProvisioning / impersonation /
  *   resetOwnerPassword: external central-auth / tenant-backend
  *   calls with INTERNAL_SERVICE_SECRET; audit-only DB writes.

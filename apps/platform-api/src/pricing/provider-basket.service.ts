@@ -13,7 +13,8 @@ import {
   InjectPlatformDatabase,
   PlatformDatabaseService,
 } from '../database';
-import type { PricingActor } from './pricing-reads';
+import { PricingReads, type PricingActor } from './pricing-reads';
+import { activeSuperadminEmails, providerPriceRows } from './pricing.drizzle';
 import {
   PRICING_CONFIG_WRITES_CLOSURE,
   PRICING_CONFIG_WRITE_PURPOSE,
@@ -213,6 +214,10 @@ export class ProviderBasketService {
     private readonly closureFlags?: ClosureFlagsService,
   ) {}
 
+  private reads(): PricingReads {
+    return new PricingReads(this.platformDb, this.closureFlags);
+  }
+
   private writesEnabled(): boolean {
     return pricingWritesEnabled(
       { platformDb: this.platformDb, closureFlags: this.closureFlags },
@@ -225,8 +230,8 @@ export class ProviderBasketService {
    * targeted rate per spec (suggestion only — never applied), and the
    * providers whose manual/quote price is stale for review.
    */
-  async getOverview(now: Date = new Date()) {
-    const latest = await this.getLatestPrices();
+  async getOverview(now: Date = new Date(), actor?: PricingActor) {
+    const latest = await this.getLatestPrices(actor);
     const specKeys = [...new Set(latest.map((row) => row.specKey))];
     const targetedBySpec: Record<string, number | null> = {};
     for (const specKey of specKeys) {
@@ -245,8 +250,8 @@ export class ProviderBasketService {
    * failures are reported, never thrown; with no mail configured the
    * reminder is reported undelivered, not silently dropped.
    */
-  async sendStaleReminders(actorId: string) {
-    const stale = await this.providersNeedingReview();
+  async sendStaleReminders(actorId: string, actor?: PricingActor) {
+    const stale = await this.providersNeedingReview(new Date(), BASKET_REVIEW_STALE_DAYS, actor);
     if (stale.length === 0) {
       return { stale, emailedTo: [] as string[], delivered: true, failures: [] as string[] };
     }
@@ -258,10 +263,14 @@ export class ProviderBasketService {
         failures: ['email delivery is not configured'],
       };
     }
-    const admins = await this.prisma.platformUser.findMany({
-      where: { role: 'SUPERADMIN', status: 'ACTIVE' },
-      select: { email: true },
-    });
+    // pricing.reads dual-path (P9-D): actor-conditional, mail legs
+    // stay outside the read tx; no actor = Prisma (mixed callers).
+    const admins = this.reads().useSql(actor)
+      ? await this.reads().read(actor, (tx) => activeSuperadminEmails(tx))
+      : await this.prisma.platformUser.findMany({
+          where: { role: 'SUPERADMIN', status: 'ACTIVE' },
+          select: { email: true },
+        });
     const emailedTo: string[] = [];
     const failures: string[] = [];
     for (const admin of admins as any[]) {
@@ -366,10 +375,12 @@ export class ProviderBasketService {
   }
 
   /** Latest price per (provider, specKey), newest first. */
-  async getLatestPrices(): Promise<BasketPriceRow[]> {
-    const rows = await this.prisma.providerPrice.findMany({
-      orderBy: { fetchedAt: 'desc' },
-    });
+  async getLatestPrices(actor?: PricingActor): Promise<BasketPriceRow[]> {
+    const rows = this.reads().useSql(actor)
+      ? await this.reads().read(actor, (tx) => providerPriceRows(tx))
+      : await this.prisma.providerPrice.findMany({
+          orderBy: { fetchedAt: 'desc' },
+        });
     const seen = new Set<string>();
     const latest: BasketPriceRow[] = [];
     for (const row of rows as any[]) {
@@ -402,8 +413,9 @@ export class ProviderBasketService {
   async providersNeedingReview(
     now: Date = new Date(),
     staleDays: number = BASKET_REVIEW_STALE_DAYS,
+    actor?: PricingActor,
   ): Promise<string[]> {
-    const latest = await this.getLatestPrices();
+    const latest = await this.getLatestPrices(actor);
     return findStaleProviders(latest, BASKET_PROVIDERS, now, staleDays);
   }
 

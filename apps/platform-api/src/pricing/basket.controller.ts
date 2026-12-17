@@ -22,8 +22,10 @@ export class BasketController {
 
   @Get()
   @Roles(...READ_ROLES)
-  getOverview() {
-    return this.basket.getOverview();
+  getOverview(
+    @CurrentPlatformUser() user: { id: string; role: string },
+  ) {
+    return this.basket.getOverview(new Date(), user);
   }
 
   @Post('record')
@@ -46,7 +48,7 @@ export class BasketController {
 
   @Post('remind')
   @Roles('SUPERADMIN')
-  remind(@CurrentPlatformUser() user: { id: string }) {
-    return this.basket.sendStaleReminders(user.id);
+  remind(@CurrentPlatformUser() user: { id: string; role: string }) {
+    return this.basket.sendStaleReminders(user.id, user);
   }
 }

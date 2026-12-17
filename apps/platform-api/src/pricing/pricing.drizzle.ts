@@ -362,3 +362,45 @@ export async function tenantPurchases(
           },
   }));
 }
+
+// ── provider basket reads (P9-D, pricing.reads) ────────────────────
+
+/** ProviderBasketService.getLatestPrices rows, fetchedAt DESC. */
+export async function providerPriceRows(tx: PlatformTx): Promise<
+  Array<{
+    provider: string;
+    specKey: string;
+    amountBdt: Prisma.Decimal;
+    currency: string;
+    source: string;
+    fetchedAt: Date;
+  }>
+> {
+  const rows = await tx.query<Record<string, unknown>>(
+    'SELECT provider, "specKey", "amountBdt"::text AS "amountBdt", ' +
+      'currency, source::text AS source, ' +
+      '("fetchedAt" AT TIME ZONE \'UTC\') AS "fetchedAt" ' +
+      'FROM "ProviderPrice" ORDER BY "fetchedAt" DESC NULLS LAST, id DESC',
+    [],
+  );
+  return rows.map((row) => ({
+    provider: row.provider as string,
+    specKey: row.specKey as string,
+    amountBdt: new Prisma.Decimal(row.amountBdt as string),
+    currency: row.currency as string,
+    source: row.source as string,
+    fetchedAt: toDate(row.fetchedAt),
+  }));
+}
+
+/** ACTIVE superadmin emails (basket reminders; email only, no secrets). */
+export async function activeSuperadminEmails(
+  tx: PlatformTx,
+): Promise<Array<{ email: string }>> {
+  const rows = await tx.query<{ email: string }>(
+    'SELECT email FROM "PlatformUser" WHERE role = $1::"PlatformUserRole" ' +
+      'AND status = $2::"PlatformUserStatus" ORDER BY email ASC',
+    ['SUPERADMIN', 'ACTIVE'],
+  );
+  return rows.map((row) => ({ email: row.email }));
+}

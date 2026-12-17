@@ -234,7 +234,7 @@ export class TenantsController {
     @Body() dto: ChangePlanDto,
     @CurrentPlatformUser() user?: { id: string; role: string },
   ) {
-    return this.tenants.changePlan(id, dto, user?.id);
+    return this.tenants.changePlan(id, dto, user?.id, user);
   }
 
   @Post(":id/cancel")

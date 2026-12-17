@@ -27,6 +27,12 @@ import {
   runBillingWrite,
 } from './billing.writes.drizzle';
 import { BillingService } from './billing.service';
+import { SettingsService } from '../settings/settings.service';
+import {
+  applyOfferToInvoiceRow,
+  billingMoneyEnabled,
+  runBillingMoney,
+} from './billing.money.drizzle';
 import { InvoiceService } from './invoice.service';
 
 /**
@@ -84,6 +90,9 @@ export class OffersService {
     @Optional()
     @InjectClosureFlags()
     private readonly closureFlags?: ClosureFlagsService,
+    // Tax + paid-effects settings snapshots for the billing.money
+    // whole-op (SettingsModule is @Global). Optional for specs.
+    @Optional() private readonly settings?: SettingsService,
   ) {}
 
   private readDeps(): BillingReadDeps {
@@ -321,8 +330,64 @@ export class OffersService {
     code: string,
     actorId?: string,
     expectedTenantId?: string,
+    actor?: BillingActor,
   ) {
     const normalized = code.trim().toUpperCase();
+    // billing.money whole-op (P9-D): validation + discount +
+    // redemption claim + settle + paid effects in one tx, D1 audit
+    // in-tx. Operator path mints the guard actor; tenant
+    // self-service (expectedTenantId from the backend proxy, no
+    // operator) mints SYSTEM — expected-tenant scope enforced
+    // in-tx either way. Flag OFF = Prisma path byte-identical.
+    if (billingMoneyEnabled(this.readDeps())) {
+      if (!this.settings) {
+        throw new BadRequestException(
+          'Settings service is required for this write',
+        );
+      }
+      const settings = this.settings;
+      const result = await runBillingMoney(
+        this.readDeps(),
+        expectedTenantId && !actor
+          ? { systemJob: 'billing.offer-tenant-redeem' }
+          : { actor },
+        (r) => ({
+          tenantId: r.tenantId,
+          action: 'billing.offer.redeemed',
+          entity: 'Coupon',
+          entityId: r.coupon.id,
+          after: {
+            code: normalized,
+            invoiceId,
+            discount: r.discount,
+            invoiceStatus: r.invoiceStatus,
+            zeroTotalActivated: r.activated,
+            reactivated: r.reactivated,
+            discountBefore: r.discountBefore,
+            totalBefore: r.totalBefore,
+            totalAfter: r.totalAfter,
+          },
+        }),
+        (tx) =>
+          applyOfferToInvoiceRow(tx, {
+            invoiceId,
+            code: normalized,
+            expectedTenantId,
+            tax: settings.getTax(),
+            settings: {
+              email: settings.getSaasSmtp(),
+              sms: settings.getSaasSms(),
+            },
+          }),
+      );
+      return {
+        invoice: result.invoice,
+        coupon: result.coupon,
+        discount: result.discount,
+        invoiceStatus: result.invoiceStatus,
+        activated: result.activated,
+      };
+    }
     const invoice = await this.prisma.invoice.findUnique({
       where: { id: invoiceId },
       include: {

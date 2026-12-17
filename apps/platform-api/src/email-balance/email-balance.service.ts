@@ -37,6 +37,18 @@ import {
   runEmailMoney,
   type EmailMoneyDeps,
 } from "./email-balance.money.drizzle";
+import {
+  expiringEmailLots,
+  jobsReadsEnabled,
+  reminderExists,
+  runJobsRead,
+} from "../jobs/jobs.reads.drizzle";
+import {
+  ReminderAlreadyClaimedError,
+  claimReminder,
+  jobsSweepsEnabled,
+  runJobsSweep,
+} from "../jobs/jobs.sweeps.drizzle";
 import { Prisma } from "../generated/prisma/client";
 import { AuditService } from "../common/audit.service";
 import { PlatformMailService } from "../common/platform-mail.service";
@@ -78,7 +90,8 @@ export interface EmailBalanceActor {
 // adjustBalance, expireLots, reconcile, getBalance
 // ensure-account leg (audit only on actual creation).
 // PINNED: relaySend external leg + UsageDaily meter upsert,
-// warnExpiringLots mail, standalone spendable/countSends reads
+// standalone spendable/countSends reads (warnExpiringLots
+// scan/dedupe/claim converted P9-A under jobs.reads/sweeps)
 // (in-tx copies convert) — census in email-balance.money
 // .drizzle.ts header.
 const EMAIL_BALANCE_READS_CLOSURE = "email-balance.reads" as PlatformClosureKey;
@@ -1545,31 +1558,47 @@ export class EmailBalanceService {
     const warnDays = settings.expiry.warnDays;
     if (warnDays <= 0) return { warningsSent: 0 };
     const horizon = new Date(now.getTime() + warnDays * DAY_MS);
-    const lots = await this.prisma.emailBalanceLot.findMany({
-      where: {
-        expiresAt: { gt: now, lte: horizon },
-        emailsRemaining: { gt: 0 },
-      },
-      orderBy: { expiresAt: "asc" },
-      take: batchSize,
-      include: {
-        tenant: {
-          select: { id: true, name: true, ownerEmail: true, status: true },
-        },
-      },
-    });
+    // Platform P9-A: scan + dedupe + claim dual-path under
+    // jobs.reads/jobs.sweeps (this is a billing-job sweep leg;
+    // closures registered, flags OFF = Prisma byte-identical,
+    // snapshot guards fail to Prisma).
+    const jobsDeps = {
+      platformDb: this.platformDb,
+      closureFlags: this.closureFlags,
+    };
+    const lots = jobsReadsEnabled(jobsDeps)
+      ? await runJobsRead(jobsDeps, "email-balance-expiry", (tx) =>
+          expiringEmailLots(tx, now, horizon, batchSize),
+        )
+      : await this.prisma.emailBalanceLot.findMany({
+          where: {
+            expiresAt: { gt: now, lte: horizon },
+            emailsRemaining: { gt: 0 },
+          },
+          orderBy: { expiresAt: "asc" },
+          take: batchSize,
+          include: {
+            tenant: {
+              select: { id: true, name: true, ownerEmail: true, status: true },
+            },
+          },
+        });
     let warningsSent = 0;
     for (const lot of lots) {
       if (lot.tenant.status === "DELETED" || !lot.expiresAt) continue;
-      const sent = await this.prisma.invoiceReminder.findUnique({
-        where: {
-          tenantId_kind_referenceId: {
-            tenantId: lot.tenantId,
-            kind: EMAIL_EXPIRY_WARNING_KIND,
-            referenceId: lot.id,
-          },
-        },
-      });
+      const sent = jobsReadsEnabled(jobsDeps)
+        ? await runJobsRead(jobsDeps, "email-balance-expiry", (tx) =>
+            reminderExists(tx, lot.tenantId, EMAIL_EXPIRY_WARNING_KIND, lot.id),
+          )
+        : await this.prisma.invoiceReminder.findUnique({
+            where: {
+              tenantId_kind_referenceId: {
+                tenantId: lot.tenantId,
+                kind: EMAIL_EXPIRY_WARNING_KIND,
+                referenceId: lot.id,
+              },
+            },
+          });
       if (sent) continue;
       try {
         await this.mail.sendEmailExpiryWarning({
@@ -1585,14 +1614,42 @@ export class EmailBalanceService {
         continue;
       }
       try {
-        await this.prisma.invoiceReminder.create({
-          data: {
-            tenantId: lot.tenantId,
-            kind: EMAIL_EXPIRY_WARNING_KIND,
-            referenceId: lot.id,
-          },
-        });
+        if (jobsSweepsEnabled(jobsDeps)) {
+          // ON CONFLICT claim + D1 audit in one sweep tx;
+          // already-claimed rolls back (no audit) and matches
+          // the Prisma P2002 continue below.
+          await runJobsSweep(
+            jobsDeps,
+            "email-balance-expiry",
+            {
+              tenantId: lot.tenantId,
+              action: "billing.job.reminder",
+              entity: "InvoiceReminder",
+              entityId: null,
+              after: { kind: EMAIL_EXPIRY_WARNING_KIND, referenceId: lot.id },
+            },
+            async (tx) => {
+              const claimed = await claimReminder(tx, {
+                tenantId: lot.tenantId,
+                kind: EMAIL_EXPIRY_WARNING_KIND,
+                referenceId: lot.id,
+                now: new Date(),
+              });
+              if (!claimed) throw new ReminderAlreadyClaimedError();
+              return true;
+            },
+          );
+        } else {
+          await this.prisma.invoiceReminder.create({
+            data: {
+              tenantId: lot.tenantId,
+              kind: EMAIL_EXPIRY_WARNING_KIND,
+              referenceId: lot.id,
+            },
+          });
+        }
       } catch (error: any) {
+        if (error instanceof ReminderAlreadyClaimedError) continue;
         // A concurrent tick warned first — the mail went out once
         // (or twice in the race window); the row now dedupes the rest.
         if (error?.code !== "P2002") throw error;

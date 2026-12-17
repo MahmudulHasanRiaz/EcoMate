@@ -383,6 +383,24 @@ export const PLATFORM_CLOSURE_REGISTRY = {
       'tenants provisioning/lifecycle safe subset (softDelete/restore, signup+provisioning sweeps/claim/fail/retry) dual-path, audit in-tx (platform P6; flag OFF, paid-effects/secrets/exactly-once pinned).',
     expiry: 'Remove with the tenants.provisioning Prisma path at L3.',
   },
+  'jobs.reads': {
+    owner: 'drizzle-migration',
+    description:
+      'jobs scan/decision read closures (billing-job + TLS + email-expiry scans, dedupe/invoice guards, exact mid-cycle credit; system identity, secrets never selected) served by Drizzle instead of Prisma (platform P9; flag OFF).',
+    expiry: 'Remove with the jobs Prisma read path at L3.',
+  },
+  'jobs.sweeps': {
+    owner: 'drizzle-migration',
+    description:
+      'jobs sweep write closures (subscription/tenant transitions, period rolls, reminder once-only claims, audit in-tx; system identity) served by Drizzle instead of Prisma (platform P9; flag OFF, delegated module legs pinned).',
+    expiry: 'Remove with the jobs Prisma sweep path at L3.',
+  },
+  'tenants.money': {
+    owner: 'drizzle-migration',
+    description:
+      'tenants money whole-op (changePlan PlatformTx form: proration credit, plan/subscription switch, plan + metered close-out invoices, coupon redemption, exact bignumber, audit in-tx) dual-path (platform P9; flag OFF, external usage fetch prepared pre-tx).',
+    expiry: 'Remove with the tenants.money Prisma path at L3.',
+  },
 } as const satisfies Record<string, ClosureDefinition>;
 
 /** Backend-shape alias for mechanical parity with the backend facade. */

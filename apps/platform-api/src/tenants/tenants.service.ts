@@ -60,11 +60,34 @@ import {
   tenantBySlug,
 } from "./tenants.drizzle";
 import { updateTenantMediaRetention } from "./tenants.writes.drizzle";
+import {
+  changePlanAuditDescriptor,
+  changePlanRow,
+  insertChangePlanAudit,
+  runTenantsMoney,
+  tenantsMoneyEnabled,
+  type ChangePlanCloseOut,
+  type ChangePlanCloseOutSnapshot,
+  type ChangePlanRowResult,
+} from "./tenants.money.drizzle";
 
 /** Authenticated operator identity for dual-path context minting. */
 export interface TenantActor {
   id: string;
   role: string;
+}
+
+/**
+ * Opaque prepare result for the P9-C changePlanRow adapter
+ * (billing/change-plan-row.ts): metered close-out + the
+ * subscription snapshot it was computed from, the operation
+ * instant, and the tax snapshot. Callers pass it back unread.
+ */
+export interface PreparedChangePlanRow {
+  closeOut: ChangePlanCloseOut | null;
+  closeOutFor: ChangePlanCloseOutSnapshot | null;
+  now: Date;
+  tax: { ratePercent: number; inclusive: boolean };
 }
 
 @Injectable()
@@ -884,7 +907,26 @@ export class TenantsService {
    * next_period: nothing switches yet — the change is recorded as pending
    * and the renewal job applies it at period end.
    */
-  async changePlan(id: string, dto: ChangePlanDto, actorId?: string) {
+  async changePlan(
+    id: string,
+    dto: ChangePlanDto,
+    actorId?: string,
+    actor?: TenantActor,
+  ) {
+    // Platform P9-B dual-path (tenants.money; flag OFF = Prisma
+    // byte-identical below). Whole-op in one withPlatform tx via
+    // changePlanRow; the metered close-out (external usage fetch)
+    // is prepared before the tx. See tenants.money.drizzle.ts
+    // header for coordinator registration + flip gates (PCR apply
+    // / quotes accept actor threading).
+    if (
+      tenantsMoneyEnabled({
+        platformDb: this.platformDb,
+        closureFlags: this.closureFlags,
+      })
+    ) {
+      return this.changePlanSql(id, dto, actor ?? { id: actorId ?? "", role: "" });
+    }
     const tenant = await this.prisma.tenant.findUnique({ where: { id } });
     if (!tenant) throw new NotFoundException("Tenant not found");
 
@@ -1321,6 +1363,284 @@ export class TenantsService {
       invoice,
       usageInvoice,
       keptAddOns: trialSelection?.kept ?? [],
+    };
+  }
+
+  /**
+   * tenants.money whole-op (P9-B): validation-order pre-reads +
+   * metered close-out preparation (external usage fetch, outside
+   * any tx — a failed fetch aborts before writes, as on Prisma),
+   * then ONE withPlatform money tx running changePlanRow with the
+   * D1 audit descriptor. Refresh push post-commit (immediate
+   * only, Prisma parity). Return shapes match the Prisma path.
+   */
+  private async changePlanSql(
+    id: string,
+    dto: ChangePlanDto,
+    actor: TenantActor,
+  ) {
+    const prepared = await this.prepareChangePlan(id, dto);
+    const result = await runTenantsMoney(
+      {
+        platformDb: this.platformDb,
+        closureFlags: this.closureFlags,
+      },
+      actor,
+      (r: ChangePlanRowResult) => changePlanAuditDescriptor(r),
+      (tx) =>
+        changePlanRow(
+          tx,
+          id,
+          {
+            planVersionId: dto.planVersionId,
+            effectiveAt: dto.effectiveAt,
+            keepAddOnIds: dto.keepAddOnIds,
+            couponCode: dto.couponCode,
+            couponsAvailable: !!this.offers,
+            tax: prepared.tax,
+            closeOut: prepared.closeOut,
+            closeOutFor: prepared.closeOutFor,
+            now: prepared.now,
+          },
+          actor,
+        ),
+    );
+
+    if (result.effectiveAt === "next_period") {
+      return {
+        ...result.tenant,
+        pendingPlanVersionId: result.pendingPlanVersionId,
+        pendingPlanEffectiveAt: result.pendingPlanEffectiveAt,
+        keptAddOns: result.keptAddOns,
+      };
+    }
+    const pushed = await this.refresh.pushRefresh(result.slug);
+    if (!pushed.ok) {
+      this.logger.warn(
+        `Entitlement refresh push failed for ${result.slug}: ${pushed.error}`,
+      );
+    }
+    return {
+      ...result.tenant,
+      prorationCredit: result.prorationCredit,
+      invoice: result.invoice,
+      usageInvoice: result.usageInvoice,
+      keptAddOns: result.keptAddOns,
+    };
+  }
+
+  /**
+   * P9-C adapter, prepare leg (billing/change-plan-row.ts):
+   * PCR apply / quotes accept run this BEFORE opening their
+   * money tx. Validation-order pre-reads (same errors/messages
+   * as changePlan) + metered close-out external fetch + tax
+   * snapshot; the returned opaque value is passed back into
+   * changePlanRow(tx, ...) inside the caller's tx, which
+   * re-validates everything against the locked rows — a drift
+   * between prepare and tx conflicts, never bills stale usage.
+   */
+  async prepareChangePlanRow(
+    tenantId: string,
+    input: {
+      planVersionId: string;
+      effectiveAt?: "immediate" | "next_period";
+      keepAddOnIds?: string[];
+      couponCode?: string;
+    },
+    _actorId?: string,
+  ): Promise<PreparedChangePlanRow> {
+    return this.prepareChangePlan(tenantId, input);
+  }
+
+  /**
+   * P9-C adapter, tx leg (billing/change-plan-row.ts): the
+   * whole plan change on the CALLER's PlatformTx — no own tx,
+   * no Prisma, no external call, no tx-split. Batch B's free
+   * changePlanRow does the money work; its main audit descriptor
+   * lands as an extra in-tx AuditLog row (the caller's facade
+   * descriptor covers the PCR-applied / quote-accepted row);
+   * the entitlement refresh returns as afterCommit for the
+   * caller to run post-COMMIT (immediate only, Prisma parity;
+   * non-throwing). Without `prepared`, a metered close-out that
+   * turns out to be required fails closed in-tx (Conflict,
+   * retry) — usage is never fetched inside the tx and never
+   * silently skipped. Actor attribution is actorId (PLATFORM);
+   * identity/role were proven by the caller's operator money
+   * context mint.
+   */
+  async changePlanRow(
+    tx: PlatformTx,
+    tenantId: string,
+    input: {
+      planVersionId: string;
+      effectiveAt?: "immediate" | "next_period";
+      keepAddOnIds?: string[];
+      couponCode?: string;
+    },
+    actorId?: string,
+    prepared?: unknown,
+  ): Promise<ChangePlanRowResult & { afterCommit?: () => Promise<void> }> {
+    const prep = prepared as PreparedChangePlanRow | undefined;
+    const tax = prep?.tax ?? this.settings.getTax();
+    const result = await changePlanRow(
+      tx,
+      tenantId,
+      {
+        planVersionId: input.planVersionId,
+        effectiveAt: input.effectiveAt,
+        keepAddOnIds: input.keepAddOnIds,
+        couponCode: input.couponCode,
+        couponsAvailable: !!this.offers,
+        tax: { ratePercent: tax.ratePercent, inclusive: tax.inclusive },
+        // Prepared: null = prepared/none needed. Unprepared:
+        // undefined, so batch B fails closed if a close-out is
+        // required (see header).
+        closeOut: prep ? prep.closeOut : undefined,
+        closeOutFor: prep?.closeOutFor ?? null,
+        now: prep?.now,
+      },
+      { id: actorId ?? null },
+    );
+    await insertChangePlanAudit(tx, result, { id: actorId ?? null });
+    return {
+      ...result,
+      afterCommit:
+        result.effectiveAt === "immediate"
+          ? async () => {
+              try {
+                const pushed = await this.refresh.pushRefresh(result.slug);
+                if (!pushed.ok) {
+                  this.logger.warn(
+                    `Entitlement refresh push failed for ${result.slug}: ${pushed.error}`,
+                  );
+                }
+              } catch (err) {
+                this.logger.warn(
+                  `Entitlement refresh push failed for ${result.slug}: ${err instanceof Error ? err.message : String(err)}`,
+                );
+              }
+            }
+          : undefined,
+    };
+  }
+
+  /**
+   * Shared prepare recipe for changePlanSql + the P9-C adapter:
+   * validation-order pre-reads, then the metered close-out
+   * (external usage fetch) computed from the pre-read snapshot.
+   * One `now` for the whole op, as Prisma's single instant.
+   */
+  private async prepareChangePlan(
+    id: string,
+    dto: {
+      planVersionId: string;
+      effectiveAt?: "immediate" | "next_period";
+      keepAddOnIds?: string[];
+      couponCode?: string;
+    },
+  ): Promise<PreparedChangePlanRow> {
+    const tenant = await this.prisma.tenant.findUnique({ where: { id } });
+    if (!tenant) throw new NotFoundException("Tenant not found");
+    const planVersion = await this.prisma.planVersion.findUnique({
+      where: { id: dto.planVersionId },
+      include: { plan: { select: { name: true } } },
+    });
+    if (!planVersion) throw new NotFoundException("Plan version not found");
+    if (planVersion.archivedAt) {
+      throw new BadRequestException("This plan version is archived");
+    }
+    const subscription = await this.prisma.subscription.findUnique({
+      where: { tenantId: id },
+      include: {
+        planVersion: { include: { plan: { select: { name: true } } } },
+      },
+    });
+    const now = new Date();
+    const effectiveAt = dto.effectiveAt ?? "immediate";
+    if (effectiveAt === "next_period" && dto.couponCode) {
+      throw new BadRequestException(
+        "A coupon plan change must apply immediately, not next period",
+      );
+    }
+    if (effectiveAt === "next_period") {
+      if (!subscription) {
+        throw new BadRequestException(
+          "This tenant has no subscription to schedule a plan change for",
+        );
+      }
+      if (subscription.status === "CANCELLED") {
+        throw new BadRequestException("This subscription is cancelled");
+      }
+    }
+
+    let closeOut: ChangePlanCloseOut | null = null;
+    let closeOutFor: ChangePlanCloseOutSnapshot | null = null;
+    const oldPricing = subscription
+      ? parsePricingDocument(subscription.planVersion.pricing)
+      : null;
+    if (
+      effectiveAt === "immediate" &&
+      subscription &&
+      oldPricing?.metering &&
+      subscription.status !== "TRIAL" &&
+      subscription.currentPeriodEnd > now
+    ) {
+      const resolved = await this.pricing.resolveForSubscription(
+        subscription.id,
+        subscription.planVersion,
+      );
+      const usage = await this.pricing.fetchPeriodUsage(
+        id,
+        tenant.slug,
+        subscription.currentPeriodStart,
+        now,
+      );
+      const totalDays = Math.max(
+        1,
+        wholeDaysBetween(
+          subscription.currentPeriodStart,
+          subscription.currentPeriodEnd,
+        ),
+      );
+      const usedDays = wholeDaysBetween(subscription.currentPeriodStart, now);
+      const computed = PricingEngine.compute({
+        pricing: {
+          ...resolved.pricing,
+          baseFee: { amount: 0, currency: "BDT" },
+        },
+        sources: resolved.sources,
+        addOns: resolved.addOns.map((addOn) => ({
+          ...addOn,
+          baseFee: 0,
+        })),
+        usage,
+        period: { start: subscription.currentPeriodStart, end: now },
+        planName: subscription.planVersion.plan.name,
+        intervalLabel: "metered usage",
+        periodLabel: `${formatDhakaDate(subscription.currentPeriodStart)} to ${formatDhakaDate(now)}`,
+        minimumProrationFactor: usedDays / totalDays,
+      });
+      if (computed.total > 0) {
+        closeOut = {
+          lines: computed.lines,
+          total: computed.total,
+          trace: computed.trace as unknown as Record<string, unknown>,
+        };
+        closeOutFor = {
+          subscriptionId: subscription.id,
+          planVersionId: subscription.planVersionId,
+          currentPeriodStart: subscription.currentPeriodStart,
+          currentPeriodEnd: subscription.currentPeriodEnd,
+        };
+      }
+    }
+
+    const tax = this.settings.getTax();
+    return {
+      closeOut,
+      closeOutFor,
+      now,
+      tax: { ratePercent: tax.ratePercent, inclusive: tax.inclusive },
     };
   }
 

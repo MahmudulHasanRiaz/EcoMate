@@ -54,20 +54,21 @@ describe("PlanChangeRequestsController", () => {
     expect(requests.listForConsole).not.toHaveBeenCalled();
   });
 
-  it("apply passes the id, dto and operator id to the service", async () => {
+  it("apply passes the id, dto, operator id and full actor to the service", async () => {
     const { controller, requests } = makeController();
     requests.apply.mockResolvedValue({ id: REQUEST_ID, status: "APPLIED" });
 
     await controller.apply(
       REQUEST_ID,
       { effectiveAt: "next_period" },
-      { id: ACTOR_ID },
+      { id: ACTOR_ID, role: "BILLING" },
     );
 
     expect(requests.apply).toHaveBeenCalledWith(
       REQUEST_ID,
       { effectiveAt: "next_period" },
       ACTOR_ID,
+      { id: ACTOR_ID, role: "BILLING" },
     );
   });
 

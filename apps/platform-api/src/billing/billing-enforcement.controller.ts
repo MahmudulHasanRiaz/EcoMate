@@ -133,9 +133,15 @@ export class BillingEnforcementController {
   applyOffer(
     @Param('invoiceId', ParseUUIDPipe) invoiceId: string,
     @Body() dto: ApplyOfferDto,
-    @CurrentPlatformUser() user?: { id: string },
+    @CurrentPlatformUser() user?: { id: string; role: string },
   ) {
-    return this.offers.applyToInvoice(invoiceId, dto.code, user?.id);
+    return this.offers.applyToInvoice(
+      invoiceId,
+      dto.code,
+      user?.id,
+      undefined,
+      user,
+    );
   }
 
   // --- Refunds (G7/G8) ---

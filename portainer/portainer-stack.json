@@ -2857,6 +2857,9 @@
       "default": "",
       "label": "Platform plan-change-requests.money closure override (true/false, empty = unset)",
       "name": "PLATFORM_DRIZZLE_CLOSURE_PLAN_CHANGE_REQUESTS_MONEY"
+      "name": "PLATFORM_DRIZZLE_CLOSURE_JOBS_READS"
+      "name": "PLATFORM_DRIZZLE_CLOSURE_JOBS_SWEEPS"
+      "name": "PLATFORM_DRIZZLE_CLOSURE_TENANTS_MONEY"
     },
     {
       "default": "5",

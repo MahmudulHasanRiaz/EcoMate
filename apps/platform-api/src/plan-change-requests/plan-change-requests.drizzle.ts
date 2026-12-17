@@ -5,6 +5,10 @@ import {
 } from "@nestjs/common";
 import BigNumber from "bignumber.js";
 import { couponValidationRows } from "../billing/billing.drizzle";
+import type {
+  ChangePlanRowFn,
+  ChangePlanRowResult,
+} from "../billing/change-plan-row";
 import type { PlatformTx } from "../database";
 import { Prisma } from "../generated/prisma/client";
 
@@ -519,9 +523,8 @@ export async function rejectPlanChangeRequest(
 /**
  * Add-on resolution shared by the console list and single-row read.
  * Exported (P8-D) as the tx form of the service's pinned Prisma
- * resolveRequestedAddOns: apply() still calls the Prisma form
- * because apply itself is pinned (see service header dependency
- * note); every converted caller resolves on its own tx here.
+ * resolveRequestedAddOns: converted callers (reject, apply
+ * since P9-C, console list) resolve on their own tx here.
  */
 export async function resolveRequestedAddOnRows(
   tx: PlatformTx,
@@ -579,19 +582,16 @@ export async function consolePlanChangeRequest(
  * descriptor (fail-closed); a thrown guard rolls the tx back, so
  * no audit row lands on a refused create/approval.
  *
- * PINNED on Prisma (dependency, not choice): apply() — it delegates
- * to TenantsService.changePlan, which owns its own Prisma
- * $transaction (proration/invoice/coupon redemption/add-on
- * selection) and exports no PlatformTx form in this tree.
- * Converting apply's claim/finalize around a Prisma changePlan
- * would split one money operation across two pools; refused.
- * approvePayment therefore commits its approval leg (exactly the
- * commit boundary the Prisma path already has: paymentStatus +
- * audit commit BEFORE apply runs) and then calls the pinned
- * apply(). When tenants exports a changePlanRow(tx, ...) helper,
- * apply + its resolveRequestedAddOns convert in the same tx shape
- * as reject. See service header for the coordinator registration
- * (.money closure/purpose) and controller actor wiring.
+ * apply() converted in P9-C (applyPlanChangeRequestRow below)
+ * against the locally-declared changePlanRow(tx) interface
+ * (billing/change-plan-row.ts; batch B concurrent, coordinator
+ * wires). Flag ON without changePlanRow fails closed pre-tx —
+ * converting claim/finalize around a Prisma changePlan would
+ * split one money operation across two pools; refused.
+ * approvePayment still commits its approval leg first (exactly
+ * the commit boundary the Prisma path already has: paymentStatus
+ * + audit commit BEFORE apply runs), then apply() runs its own
+ * whole-op tx. See service header for coordinator registration.
  *
  * Money (DEC-13): exact bignumber.js end-to-end. Prices/proof/
  * invoice totals travel ::text; amount-due and coupon discount
@@ -908,7 +908,7 @@ export interface ApprovePlanChangePaymentResult {
  * both update+audit and left the loser to apply's claim),
  * amountDueFor + proof/PAID-invoice verification exact, then the
  * conditional paymentStatus claim. Throws leave the tx (and its
- * audit) uncommitted. Caller then runs pinned apply().
+ * audit) uncommitted. Caller then runs apply() (own tx).
  */
 export async function approvePlanChangePaymentRow(
   tx: PlatformTx,
@@ -986,4 +986,131 @@ export async function approvePlanChangePaymentRow(
     throw new ConflictException("This payment has already been approved");
   }
   return { tenantId: existing.tenantId as string, amountDueText };
+}
+
+export interface ApplyPlanChangeRequestResult {
+  row: ConsolePlanChangeRequestRow;
+  addOnRows: RequestedAddOnRow[];
+  tenantId: string;
+  targetPlanVersionId: string;
+  effectiveAt: "immediate" | "next_period";
+  requestedAddOnIds: string[] | null;
+  addOnChoiceMade: boolean;
+  /** changePlanRow post-commit intents, run by the caller. */
+  afterCommit?: () => Promise<void>;
+}
+
+/**
+ * apply() whole-op (platform P9-C, plan-change-requests.money):
+ * guard read FOR UPDATE + claim + changePlanRow(tx) + APPLIED
+ * finalize + console re-read, ONE tx. The Prisma path claimed in
+ * one commit, ran changePlan in its own $transaction, then
+ * finalized — a crash stranded a claimed-but-PENDING row and a
+ * changePlan failure needed a claim-rollback write. Here a throw
+ * anywhere (including inside changePlanRow) rolls the claim back
+ * with everything else: the request is a clean PENDING again and
+ * no audit row lands. Atomicity gain, pinned in the golden.
+ *
+ * Guard order/messages mirror Prisma apply() exactly: 404,
+ * already-decided 409, payment-not-approved 409, lost-claim 409.
+ * The claim stays a conditional UPDATE (decidedAt IS NULL) even
+ * under FOR UPDATE so a concurrent reject's conditional claim
+ * loses against the committed decidedAt exactly as before.
+ *
+ * `prepared` is the opaque prepareChangePlanRow result (external
+ * usage fetch) the caller computed pre-tx; undefined when batch B
+ * exposes no prepare leg.
+ */
+export async function applyPlanChangeRequestRow(
+  tx: PlatformTx,
+  id: string,
+  dto: { effectiveAt?: "immediate" | "next_period" },
+  actorId: string | undefined,
+  changePlanRow: ChangePlanRowFn,
+  prepared?: unknown,
+): Promise<ApplyPlanChangeRequestResult> {
+  const rows = await tx.query(
+    'SELECT id, "tenantId", "targetPlanVersionId", status, ' +
+      '"paymentStatus", "couponCode", "requestedAddOnIds", ' +
+      '"addOnChoiceMade" FROM "PlanChangeRequest" ' +
+      "WHERE id = $1 FOR UPDATE",
+    [id],
+  );
+  if (rows.length === 0) {
+    throw new NotFoundException("Plan change request not found");
+  }
+  const existing = rows[0];
+  if (existing.status !== "PENDING") {
+    throw new ConflictException(
+      "This plan change request has already been decided",
+    );
+  }
+  if (existing.paymentStatus === "PENDING_APPROVAL") {
+    throw new ConflictException(
+      "Payment not yet approved — the operator must approve the payment first",
+    );
+  }
+
+  const claimedAt = new Date();
+  const claimed = await tx.query(
+    `UPDATE "PlanChangeRequest" SET "decidedBy" = $2, ` +
+      `"decidedAt" = ($3::timestamptz AT TIME ZONE 'UTC'), ` +
+      `"updatedAt" = ($3::timestamptz AT TIME ZONE 'UTC') ` +
+      `WHERE id = $1 AND status = 'PENDING'::"PlanChangeRequestStatus" ` +
+      `AND "decidedAt" IS NULL RETURNING id`,
+    [id, actorId ?? null, claimedAt.toISOString()],
+  );
+  if (claimed.length === 0) {
+    throw new ConflictException(
+      "This plan change request has already been decided",
+    );
+  }
+
+  const addOnChoiceMade = existing.addOnChoiceMade as boolean;
+  const requestedAddOnIds = addOnChoiceMade
+    ? ((existing.requestedAddOnIds as string[] | null) ?? [])
+    : null;
+  const planChange: ChangePlanRowResult = await changePlanRow(
+    tx,
+    existing.tenantId as string,
+    {
+      planVersionId: existing.targetPlanVersionId as string,
+      effectiveAt: dto.effectiveAt,
+      // The flag — never the list's emptiness — decides (Prisma
+      // apply parity): no choice leaves trial add-ons untouched.
+      keepAddOnIds: requestedAddOnIds ?? undefined,
+      couponCode: (existing.couponCode as string | null) ?? undefined,
+    },
+    actorId,
+    prepared,
+  );
+
+  const finalized = await tx.query(
+    `UPDATE "PlanChangeRequest" SET ` +
+      `status = 'APPLIED'::"PlanChangeRequestStatus", ` +
+      `"updatedAt" = (now() AT TIME ZONE 'UTC') ` +
+      `WHERE id = $1 AND status = 'PENDING'::"PlanChangeRequestStatus" ` +
+      `RETURNING id`,
+    [id],
+  );
+  if (finalized.length === 0) {
+    throw new ConflictException(
+      "This plan change request has already been decided",
+    );
+  }
+
+  const decided = await consolePlanChangeRequest(tx, id);
+  if (!decided) {
+    throw new NotFoundException("Plan change request not found");
+  }
+  return {
+    row: decided.row,
+    addOnRows: decided.addOnRows,
+    tenantId: existing.tenantId as string,
+    targetPlanVersionId: existing.targetPlanVersionId as string,
+    effectiveAt: dto.effectiveAt ?? "immediate",
+    requestedAddOnIds,
+    addOnChoiceMade,
+    afterCommit: planChange?.afterCommit,
+  };
 }

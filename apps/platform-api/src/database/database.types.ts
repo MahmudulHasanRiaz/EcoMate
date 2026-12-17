@@ -87,6 +87,8 @@ export const PLATFORM_PURPOSES = [
   'plan-change-requests.money',
   'signup.write',
   'provisioning.write',
+  'jobs.read',
+  'tenants.money',
 ] as const;
 
 export type PlatformPurpose = (typeof PLATFORM_PURPOSES)[number];
@@ -179,6 +181,9 @@ export const PLATFORM_PURPOSE_ROLES: Readonly<
   'plan-change-requests.money': ['SUPERADMIN', 'BILLING'],
   'signup.write': [],
   'provisioning.write': [],
+  // System-only (hourly tick / operator trigger already guarded).
+  'jobs.read': [],
+  'tenants.money': ['SUPERADMIN', 'BILLING'],
 };
 
 export type OperationClass = 'read' | 'write' | 'money';
@@ -251,6 +256,8 @@ export const PLATFORM_PURPOSE_DEFAULT_OPERATION_CLASS: Readonly<
   'plan-change-requests.money': 'money',
   'signup.write': 'write',
   'provisioning.write': 'write',
+  'jobs.read': 'read',
+  'tenants.money': 'money',
 };
 
 export type PlatformIdentity =

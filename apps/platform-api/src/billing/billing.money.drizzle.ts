@@ -14,11 +14,13 @@ import {
   type PlatformTx,
 } from '../database';
 import {
+  COUPON_COLS,
   CREDIT_NOTE_COLS,
   INVOICE_COLS,
   INVOICE_LINE_COLS,
   POSTPAID_GRANT_COLS,
   PREPAID_DEPOSIT_COLS,
+  QUOTE_COLS,
   REFUND_REQUEST_COLS,
   mapRow,
   selectCols,
@@ -27,6 +29,13 @@ import {
   type BillingRow,
 } from './billing.drizzle';
 import { moneyText } from './billing.writes.drizzle';
+import type { ChangePlanRowFn } from './change-plan-row';
+import { isOverrideKey } from '../pricing/pricing-document';
+import {
+  pricingOverrideByKey,
+  tenantSlugById,
+  upsertPricingOverride,
+} from '../pricing/pricing.writes.drizzle';
 import { addInterval, type BillingIntervalValue } from './billing-dates';
 import { creditTopUpRow as creditEmailTopUpRow } from '../email-balance/email-balance.money.drizzle';
 import type { SaasSmtpSettings } from '../email-balance/email-balance.utils';
@@ -83,20 +92,23 @@ import type { SaasSmsSettings } from '../sms-balance/sms-balance.utils';
  *   service. Tenant status re-read in-tx for reactivation
  *   (Prisma used caller pre-read — stronger, divergence).
  *
- * PINNED PRISMA (7 census sites, files outside this batch):
- * - OffersService.applyToInvoice (1) + recordRedemption (2):
- *   offers.service.ts not in batch scope; needs its own
- *   whole-op wiring (discount recompute + redemption claim +
- *   settle + paid effects above) + actor threading (tenant
- *   self-service path has no operator — identity design).
- * - QuotesService.accept (1): pricing.setOverride (own
- *   closure/audit) + tenants.changePlan (tenants module,
- *   pinned lifecycle) + quote mark, deliberately non-atomic;
- *   needs pricing+tenants PlatformTx closures first.
- * - BillingModeService trustedGrant/unpaidDepositDue/
- *   applyUnappliedPaidDeposits singles (3): status-read /
- *   standalone sweep entry points in billing-mode.service.ts;
- *   SQL forms already run inside enableTrusted/monthEndTopUp.
+ * - P9-D: OffersService.applyToInvoice whole-op (discount
+ *   recompute + redemption claim + settle + paid effects; operator
+ *   actor threaded, tenant self-service SYSTEM job with in-tx
+ *   expected-tenant scope) + BillingModeService standalone
+ *   applyUnappliedPaidDeposits sweep (gated audit).
+ *
+ * PINNED PRISMA (remaining census sites):
+ * - OffersService.recordRedemption (2) as caller-tx primitive
+ *   (jobs/provisioning/tenants Prisma txs).
+ * - QuotesService.accept: CONVERTED P9-C (acceptQuoteRow
+ *   below, same billing.money closure — pricing override legs
+ *   run on this tx via pricing.writes forms, plan change via
+ *   the locally-declared changePlanRow(tx) interface; flag ON
+ *   without batch B fails closed pre-tx).
+ * - BillingModeService trustedGrant/unpaidDepositDue helper
+ *   singles (2): fallback + applyPaidDeposit caller-tx legs; SQL
+ *   forms run inside enableTrusted/monthEndTopUp/getTrustedStatus.
  * - Standalone InvoiceService.createInvoice/settleInvoice/
  *   applyOpenCredit/applyDiscount/nextInvoiceNumber/
  *   recordRedemption/applyPaidDeposit as caller-tx primitives
@@ -1751,5 +1763,370 @@ export async function createAppliedCreditNoteRow(
     tenantSlug: tenant.slug,
     missingGrantApplies: effects?.missingGrantApplies ?? [],
     skippedUnlimitedLimits: effects?.skippedUnlimitedLimits ?? [],
+  };
+}
+
+// ── offers apply/redemption + standalone deposit sweep (P9-D) ──────
+//
+// OffersService.applyToInvoice whole-op: invoice row lock +
+// expected-tenant scope + coupon validation (validateCoupon order/
+// messages, before the OPEN check) + exact discount + applyDiscount
+// recompute (payments/credit refusal, non-taxable deposit leg, tax
+// snapshot passed in) + redemption claim (unique backstop + cap-
+// conditional counter) + settle + paid effects on zero-total PAID,
+// one tx, D1 audit descriptor by the caller. Identity: operator
+// path mints the guard actor; tenant self-service (internal proxy,
+// tenant id from backend context, never the browser) mints SYSTEM
+// job 'billing.offer-tenant-redeem' — same precedent as tenant
+// deposit/proof-submit system jobs; expectedTenantId is enforced
+// in-tx either way. Prisma wrote TWO audit rows (discount inside
+// the tx via a separate connection — survives rollback — plus
+// redeemed post-commit); SQL writes ONE in-tx redeemed descriptor
+// carrying discount before/after (divergence, noted at flip).
+
+export interface ApplyOfferResult {
+  invoice: BillingRow;
+  coupon: BillingRow;
+  discount: number;
+  invoiceStatus: string;
+  activated: boolean;
+  tenantId: string;
+  reactivated: boolean;
+  discountBefore: number;
+  totalBefore: number;
+  totalAfter: number;
+  missingGrantApplies: MissingGrantApply[];
+  skippedUnlimitedLimits: PaidInvoiceEffectsResult['skippedUnlimitedLimits'];
+}
+
+export async function applyOfferToInvoiceRow(
+  tx: PlatformTx,
+  input: {
+    invoiceId: string;
+    code: string;
+    expectedTenantId?: string;
+    tax: { ratePercent: number; inclusive: boolean };
+    settings: PaidEffectsSettings;
+    now?: Date;
+  },
+): Promise<ApplyOfferResult> {
+  const now = input.now ?? new Date();
+  const invoices = await query<Record<string, unknown>>(
+    tx,
+    `SELECT ${selectCols('i.', INVOICE_COLS)}, pv."planId" AS "planId" ` +
+      'FROM "Invoice" i ' +
+      'LEFT JOIN "Subscription" s ON s.id = i."subscriptionId" ' +
+      'LEFT JOIN "PlanVersion" pv ON pv.id = s."planVersionId" ' +
+      'WHERE i.id = $1 LIMIT 1 FOR UPDATE OF i',
+    [input.invoiceId],
+  );
+  if (invoices.length === 0) throw new NotFoundException('Invoice not found');
+  const invoice = mapRow(INVOICE_COLS, invoices[0]) as BillingRow;
+  const planId = (invoices[0].planId as string | null) ?? null;
+  if (input.expectedTenantId && invoice.tenantId !== input.expectedTenantId) {
+    throw new NotFoundException('Invoice not found');
+  }
+  // validateCoupon parity: same order, same errors, before OPEN.
+  const coupons = await query<Record<string, unknown>>(
+    tx,
+    `SELECT ${returning(COUPON_COLS)} FROM "Coupon" WHERE code = $1 LIMIT 1 FOR UPDATE`,
+    [input.code],
+  );
+  if (coupons.length === 0) throw new NotFoundException('Coupon code not found');
+  const coupon = mapRow(COUPON_COLS, coupons[0]) as BillingRow;
+  if (!coupon.isActive) {
+    throw new BadRequestException('This coupon is not active');
+  }
+  if (coupon.expiresAt && coupon.expiresAt <= now) {
+    throw new BadRequestException('This coupon has expired');
+  }
+  if (
+    coupon.maxRedemptions !== null &&
+    coupon.redeemedCount >= coupon.maxRedemptions
+  ) {
+    throw new BadRequestException(
+      'This coupon has reached its redemption limit',
+    );
+  }
+  const planIds: string[] = Array.isArray(coupon.planIds) ? coupon.planIds : [];
+  if (planIds.length > 0 && (planId == null || !planIds.includes(planId))) {
+    throw new BadRequestException('This coupon does not apply to this plan');
+  }
+  const redeemed = await query(
+    tx,
+    'SELECT id FROM "CouponRedemption" WHERE "couponId" = $1 ' +
+      'AND "tenantId" = $2 LIMIT 1',
+    [coupon.id, invoice.tenantId],
+  );
+  if (redeemed.length > 0) {
+    throw new ConflictException('This tenant has already redeemed this coupon');
+  }
+  if (invoice.status !== 'OPEN') {
+    throw new BadRequestException('Coupons apply only to OPEN invoices');
+  }
+  // discountFor exact: PERCENT round2(subtotal*value/100) capped at
+  // subtotal; FIXED min(value, subtotal). DB decimals as text.
+  const subtotalText = text2(bn(String(invoice.subtotal)));
+  const valueText = text2(bn(String(coupon.value)));
+  const discountText =
+    coupon.type === 'PERCENT'
+      ? text2(
+          BigNumber.minimum(
+            bn(subtotalText),
+            bn(subtotalText).times(valueText).dividedBy(100),
+          ),
+        )
+      : text2(BigNumber.minimum(bn(valueText), bn(subtotalText)));
+  // applyDiscount parity.
+  const legs = await query<{ payments: string; credits: string }>(
+    tx,
+    'SELECT (SELECT COUNT(*)::text FROM "Payment" WHERE "invoiceId" = $1) ' +
+      'AS payments, (SELECT COUNT(*)::text FROM "CreditNote" ' +
+      'WHERE "appliedInvoiceId" = $1) AS credits',
+    [input.invoiceId],
+  );
+  if (Number(legs[0].payments) > 0 || Number(legs[0].credits) > 0) {
+    throw new BadRequestException(
+      'Invoice already has payments or applied credit — the discount cannot be changed',
+    );
+  }
+  if (
+    bn(discountText).isLessThan(0) ||
+    bn(discountText).isGreaterThan(subtotalText)
+  ) {
+    throw new BadRequestException(
+      'Discount must be between 0 and the invoice subtotal',
+    );
+  }
+  const meta = (invoice.metadata ?? {}) as Record<string, unknown>;
+  const nonTaxableText = metadataMoneyText(meta.trustedDepositAmount);
+  const taxableText = max0Text(
+    bn(subtotalText).minus(discountText).minus(nonTaxableText),
+  );
+  const taxText = input.tax.inclusive
+    ? '0.00'
+    : text2(bn(taxableText).times(String(input.tax.ratePercent)).dividedBy(100));
+  const totalText = text2(bn(subtotalText).minus(discountText).plus(taxText));
+  const updatedRows = await query<Record<string, unknown>>(
+    tx,
+    'UPDATE "Invoice" SET discount = $1::numeric, tax = $2::numeric, ' +
+      'total = $3::numeric, "updatedAt" = $4::timestamp ' +
+      'WHERE id = $5 AND status = $6::"InvoiceStatus" ' +
+      `RETURNING ${returning(INVOICE_COLS)}`,
+    [discountText, taxText, totalText, wallTime(now), input.invoiceId, 'OPEN'],
+  );
+  if (updatedRows.length === 0) {
+    throw new BadRequestException('Discounts apply only to OPEN invoices');
+  }
+  const updated = mapRow(INVOICE_COLS, updatedRows[0]) as BillingRow;
+  // recordRedemption: unique (couponId, tenantId) backstop (P2002
+  // shape via mapPgError) + cap-conditional counter (stronger than
+  // Prisma's unconditional increment under concurrent tenants).
+  await query(
+    tx,
+    'INSERT INTO "CouponRedemption" ("id", "couponId", "tenantId", ' +
+      '"invoiceId", "createdAt") VALUES ($1, $2, $3, $4, $5::timestamp) ' +
+      'RETURNING id',
+    [randomUUID(), coupon.id, invoice.tenantId, input.invoiceId, wallTime(now)],
+  );
+  const counted = await query<Record<string, unknown>>(
+    tx,
+    'UPDATE "Coupon" SET "redeemedCount" = "redeemedCount" + 1, ' +
+      '"updatedAt" = $1::timestamp WHERE id = $2 AND ' +
+      '("maxRedemptions" IS NULL OR "redeemedCount" < "maxRedemptions") ' +
+      `RETURNING ${returning(COUPON_COLS)}`,
+    [wallTime(now), coupon.id],
+  );
+  if (counted.length === 0) {
+    throw new BadRequestException(
+      'This coupon has reached its redemption limit',
+    );
+  }
+  const settled = await settleInvoiceSql(tx, input.invoiceId, now);
+  const effects =
+    settled.status === 'PAID'
+      ? await applyPaidInvoiceEffectsRow(
+          tx,
+          {
+            id: invoice.id,
+            tenantId: invoice.tenantId,
+            number: invoice.number,
+            status: settled.status,
+            kind: invoice.kind,
+            subscriptionId: invoice.subscriptionId ?? null,
+            periodStart: invoice.periodStart ?? null,
+            periodEnd: invoice.periodEnd ?? null,
+          },
+          now,
+          true,
+          input.settings,
+        )
+      : null;
+  return {
+    invoice: { ...updated, status: settled.status },
+    coupon: mapRow(COUPON_COLS, counted[0]) as BillingRow,
+    discount: Number(discountText),
+    invoiceStatus: settled.status,
+    activated: !!effects?.extended,
+    tenantId: invoice.tenantId,
+    reactivated: effects?.reactivated ?? false,
+    discountBefore: Number(invoice.discount),
+    totalBefore: Number(invoice.total),
+    totalAfter: Number(totalText),
+    missingGrantApplies: effects?.missingGrantApplies ?? [],
+    skippedUnlimitedLimits: effects?.skippedUnlimitedLimits ?? [],
+  };
+}
+
+/** Sentinel: standalone sweep applied nothing — roll back, no audit. */
+export class NoDepositApplyError extends Error {}
+
+/**
+ * BillingModeService.applyUnappliedPaidDeposits standalone entry:
+ * one tx for the tenant sweep (Prisma: per-invoice txs), SYSTEM
+ * identity by the caller, gated audit (empty = sentinel rollback,
+ * no audit row, return 0 — Prisma wrote no audit at all; applied>0
+ * gains one in-tx descriptor, noted at flip).
+ */
+export async function applyUnappliedPaidDepositsRow(
+  tx: PlatformTx,
+  tenantId: string,
+): Promise<{ applied: number; missingGrantApplies: MissingGrantApply[] }> {
+  const missing: MissingGrantApply[] = [];
+  const appliedText = await applyUnappliedPaidDepositsSql(tx, tenantId, missing);
+  if (bn(appliedText).isLessThanOrEqualTo(0)) throw new NoDepositApplyError();
+  return { applied: Number(appliedText), missingGrantApplies: missing };
+}
+
+// ── quotes accept whole-op (platform P9-C) ───────────────────────
+
+export interface AcceptQuoteResult {
+  quote: BillingRow;
+  tenantId: string;
+  planVersionId: string | null;
+  /** Tenant slug when overrides applied (refresh push target). */
+  slug: string | null;
+  overrideCount: number;
+  /** changePlanRow post-commit intents, run by the caller. */
+  afterCommit?: () => Promise<void>;
+}
+
+/**
+ * QuotesService.accept whole-op on ONE tx: quote guard FOR
+ * UPDATE + pricing overrides (pricing.writes tx forms:
+ * tenantSlugById / pricingOverrideByKey / upsertPricingOverride,
+ * exact 4dp bignumber at the persist boundary) + changePlanRow
+ * (tenants tx form, locally-declared interface in
+ * ./change-plan-row) + conditional ACCEPTED mark. The Prisma
+ * path ran each override, the plan change and the mark in
+ * separate commits — a failed changePlan left overrides applied
+ * on the old plan, and two concurrent accepts could both apply.
+ * Here any throw rolls everything back and the FOR UPDATE guard
+ * serialises accepts (loser re-reads ACCEPTED, 409). Atomicity
+ * gain, pinned in the golden.
+ *
+ * Guard order/messages mirror Prisma accept + setOverride:
+ * 404 'Quote not found', not-SENT 409, expired 409, then per
+ * override tenant 404 / unknown-key 400. Override audit rows
+ * (tenant.pricing.override.set) insert in-tx per override —
+ * count/content preserved (email-balance extra-audit precedent);
+ * the facade D1 descriptor covers billing.quote.accepted.
+ * Refresh push + changePlanRow afterCommit run post-commit in
+ * the service. `prepared` is the opaque prepareChangePlanRow
+ * result computed pre-tx by the caller.
+ */
+export async function acceptQuoteRow(
+  tx: PlatformTx,
+  id: string,
+  actorId: string | undefined,
+  changePlanRow: ChangePlanRowFn,
+  prepared?: unknown,
+  now: Date = new Date(),
+): Promise<AcceptQuoteResult> {
+  const rows = await query(
+    tx,
+    `SELECT ${returning(QUOTE_COLS)} FROM "Quote" WHERE id = $1 FOR UPDATE`,
+    [id],
+  );
+  if (rows.length === 0) throw new NotFoundException('Quote not found');
+  const quote = mapRow(QUOTE_COLS, rows[0]) as BillingRow;
+  if (quote.status !== 'SENT') {
+    throw new ConflictException('Only a sent quote can be accepted');
+  }
+  if (quote.validUntil && quote.validUntil <= now) {
+    throw new ConflictException('This quote has expired');
+  }
+  const pricing = (quote.pricing ?? {}) as {
+    overrides?: Array<{ key: string; value: number }>;
+  };
+  let slug: string | null = null;
+  let overrideCount = 0;
+  for (const override of pricing.overrides ?? []) {
+    const tenant = await tenantSlugById(tx, quote.tenantId as string);
+    if (!tenant) throw new NotFoundException('Tenant not found');
+    slug = tenant.slug;
+    if (!isOverrideKey(override.key)) {
+      throw new BadRequestException(
+        `Unknown override key "${override.key}"`,
+      );
+    }
+    const before = await pricingOverrideByKey(tx, quote.tenantId as string, override.key);
+    const applied = await upsertPricingOverride(tx, {
+      tenantId: quote.tenantId as string,
+      key: override.key,
+      value: override.value,
+      note: `Quote ${quote.id}`,
+      actorId: actorId ?? null,
+    });
+    await query(
+      tx,
+      'INSERT INTO "AuditLog" ("id", "actorType", "actorId", ' +
+        '"tenantId", "action", "entity", "entityId", "before", ' +
+        '"after", "ip", "userAgent") VALUES ($1, ' +
+        '$2::"AuditActorType", $3, $4, $5, $6, $7, $8::jsonb, ' +
+        '$9::jsonb, NULL, NULL)',
+      [
+        randomUUID(),
+        'PLATFORM',
+        actorId ?? null,
+        quote.tenantId,
+        'tenant.pricing.override.set',
+        'TenantPricingOverride',
+        applied.id,
+        before
+          ? JSON.stringify({ key: override.key, value: String(before.value) })
+          : null,
+        JSON.stringify({ key: override.key, value: String(override.value) }),
+      ],
+    );
+    overrideCount += 1;
+  }
+
+  const planChange = await changePlanRow(
+    tx,
+    quote.tenantId as string,
+    { planVersionId: quote.planVersionId, effectiveAt: 'immediate' },
+    actorId,
+    prepared,
+  );
+
+  const wall = wallTime(now);
+  const accepted = await query(
+    tx,
+    'UPDATE "Quote" SET status = $1, "decidedAt" = $2::timestamp, ' +
+      `"updatedAt" = $3::timestamp WHERE id = $4 AND status = $5 ` +
+      `RETURNING ${returning(QUOTE_COLS)}`,
+    ['ACCEPTED', wall, wall, id, 'SENT'],
+  );
+  if (accepted.length === 0) {
+    throw new ConflictException('Only a sent quote can be accepted');
+  }
+  return {
+    quote: mapRow(QUOTE_COLS, accepted[0]) as BillingRow,
+    tenantId: quote.tenantId as string,
+    planVersionId: quote.planVersionId ?? null,
+    slug,
+    overrideCount,
+    afterCommit: planChange?.afterCommit,
   };
 }

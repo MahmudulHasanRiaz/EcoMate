@@ -32,7 +32,9 @@ import {
   runBillingWrite,
 } from './billing.writes.drizzle';
 import {
+  NoDepositApplyError,
   TrustedNotEnabledError,
+  applyUnappliedPaidDepositsRow,
   billingMoneyEnabled,
   enableTrustedRow,
   monthEndTopUpRow,
@@ -623,6 +625,30 @@ export class BillingModeService {
    * never invoiced twice.
    */
   async applyUnappliedPaidDeposits(tenantId: string): Promise<number> {
+    // billing.money standalone sweep (P9-D): one tx, SYSTEM
+    // identity, gated audit (nothing applied = no audit, return 0).
+    // Flag OFF = Prisma per-invoice txs byte-identical.
+    if (billingMoneyEnabled(this.readDeps())) {
+      try {
+        const result = await runBillingMoney(
+          this.readDeps(),
+          { systemJob: 'billing.trusted-deposit-sweep' },
+          (r) => ({
+            tenantId,
+            action: 'billing.trusted_postpaid.deposit_applied',
+            entity: 'Tenant',
+            entityId: tenantId,
+            after: { applied: r.applied },
+          }),
+          (tx) => applyUnappliedPaidDepositsRow(tx, tenantId),
+        );
+        this.logMissingGrantApplies(result.missingGrantApplies);
+        return result.applied;
+      } catch (err) {
+        if (err instanceof NoDepositApplyError) return 0;
+        throw err;
+      }
+    }
     const paid = await this.prisma.invoice.findMany({
       where: {
         tenantId,

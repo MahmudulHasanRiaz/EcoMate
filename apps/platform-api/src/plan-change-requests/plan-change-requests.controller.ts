@@ -65,7 +65,7 @@ export class PlanChangeRequestsController {
     @Body() dto: ApplyPlanChangeRequestDto,
     @CurrentPlatformUser() user?: { id: string; role: string },
   ): Promise<ConsolePlanChangeRequestView> {
-    return this.requests.apply(id, dto, user?.id);
+    return this.requests.apply(id, dto, user?.id, user);
   }
 
   /**

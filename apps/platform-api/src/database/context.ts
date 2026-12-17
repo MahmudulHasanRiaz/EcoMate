@@ -312,6 +312,8 @@ function assertOperationClass(
     'plan-change-requests.money': ['money'],
     'signup.write': ['read', 'write'],
     'provisioning.write': ['read', 'write'],
+    'jobs.read': ['read'],
+    'tenants.money': ['money'],
   };
   if (!allowed[purpose].includes(operationClass)) {
     throw new PlatformPurposeMismatchError(

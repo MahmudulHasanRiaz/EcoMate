@@ -39,6 +39,13 @@ import {
   mintSystemContext,
   type PlatformPurpose,
 } from '../database';
+import { TenantRefreshService } from '../common/tenant-refresh.service';
+import {
+  acceptQuoteRow,
+  billingMoneyEnabled,
+  runBillingMoney,
+} from './billing.money.drizzle';
+import { resolveChangePlanRow } from './change-plan-row';
 
 /**
  * Formal quotes (F2): an operator builds a tailored package, sends it
@@ -79,6 +86,9 @@ export class QuotesService {
     @Optional()
     @InjectClosureFlags()
     private readonly closureFlags?: ClosureFlagsService,
+    // Post-commit entitlement refresh for the billing.money
+    // accept path (global module; optional for direct specs).
+    @Optional() private readonly refresh?: TenantRefreshService,
   ) {}
 
   private readDeps(): BillingReadDeps {
@@ -262,6 +272,60 @@ export class QuotesService {
    * change never strands an ACCEPTED quote on the old plan.
    */
   async accept(id: string, actorId?: string, actor?: BillingActor) {
+    // billing.money (P9-C): WHOLE accept on one tx — quote guard
+    // FOR UPDATE + pricing overrides (pricing.writes tx forms) +
+    // changePlanRow(tx) + ACCEPTED mark, D1 audit in-tx. Flag ON
+    // without the tenants changePlanRow leg fails closed pre-tx
+    // (resolveChangePlanRow) — never split around Prisma
+    // changePlan/setOverride. Refresh push (once, vs Prisma's
+    // per-override pushes) + changePlanRow afterCommit run after
+    // COMMIT. Flag OFF = Prisma path below unchanged.
+    if (billingMoneyEnabled(this.readDeps())) {
+      const provider = resolveChangePlanRow(this.tenants);
+      const effectiveActorId = actorId ?? actor?.id;
+      let prepared: unknown;
+      if (provider.prepareChangePlanRow) {
+        // External prepare leg pre-tx; read-only pre-read feeds
+        // it, the tx re-guards FOR UPDATE.
+        const pre = await this.prisma.quote.findUnique({ where: { id } });
+        if (!pre) throw new NotFoundException('Quote not found');
+        if (pre.status !== 'SENT') {
+          throw new ConflictException('Only a sent quote can be accepted');
+        }
+        if (pre.validUntil && pre.validUntil <= new Date()) {
+          throw new ConflictException('This quote has expired');
+        }
+        prepared = await provider.prepareChangePlanRow(
+          pre.tenantId,
+          { planVersionId: pre.planVersionId!, effectiveAt: 'immediate' },
+          effectiveActorId,
+        );
+      }
+      const result = await runBillingMoney(
+        this.readDeps(),
+        { actor },
+        (accepted) => ({
+          tenantId: accepted.tenantId,
+          action: 'billing.quote.accepted',
+          entity: 'Quote',
+          entityId: id,
+          after: { planVersionId: accepted.planVersionId },
+        }),
+        (tx) =>
+          acceptQuoteRow(
+            tx,
+            id,
+            effectiveActorId,
+            provider.changePlanRow,
+            prepared,
+          ),
+      );
+      await result.afterCommit?.();
+      if (result.slug && this.refresh) {
+        await this.refresh.pushRefresh(result.slug);
+      }
+      return result.quote;
+    }
     const quote = await this.get(id);
     if (quote.status !== 'SENT') {
       throw new ConflictException('Only a sent quote can be accepted');

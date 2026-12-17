@@ -19,6 +19,11 @@ import {
   applyTlsProbeResults,
   type TlsProbeApplyInput,
 } from './jobs.writes.drizzle';
+import {
+  jobsReadsEnabled,
+  runJobsRead,
+  tlsDomains,
+} from './jobs.reads.drizzle';
 import { AlertsService } from '../observability/alerts.service';
 import { MetricsService } from '../observability/metrics.service';
 import { PlatformPrismaService } from '../prisma/prisma.service';
@@ -127,6 +132,15 @@ export class TlsHealthService implements OnModuleInit, OnModuleDestroy {
     @InjectClosureFlags()
     private readonly closureFlags?: ClosureFlagsService,
   ) {}
+
+  // Platform P9-A: domain scan dual-path under jobs.reads
+  // (registered, flag OFF = Prisma; snapshot guard fail-to-Prisma).
+  private readsEnabled(): boolean {
+    return jobsReadsEnabled({
+      platformDb: this.platformDb,
+      closureFlags: this.closureFlags,
+    });
+  }
 
   // Coordinator integration (P5-D): register 'jobs.writes' +
   // PLATFORM_DRIZZLE_CLOSURE_JOBS_WRITES env pass-throughs OFF and
@@ -263,13 +277,19 @@ export class TlsHealthService implements OnModuleInit, OnModuleDestroy {
       errors: [],
     };
     try {
-      const domains = await this.prisma.tenantDomain.findMany({
-        where: {
-          type: 'CUSTOM',
-          status: { in: ['VERIFIED', 'ACTIVE'] },
-        },
-        select: { id: true, host: true, tlsStatus: true },
-      });
+      const domains = this.readsEnabled()
+        ? await runJobsRead(
+            { platformDb: this.platformDb, closureFlags: this.closureFlags },
+            'tls-health',
+            (tx) => tlsDomains(tx),
+          )
+        : await this.prisma.tenantDomain.findMany({
+            where: {
+              type: 'CUSTOM',
+              status: { in: ['VERIFIED', 'ACTIVE'] },
+            },
+            select: { id: true, host: true, tlsStatus: true },
+          });
       result.domainsChecked = domains.length;
       const alertDays = this.expiryAlertDays();
       // jobs.writes dual-path: probes (external) run first with no
