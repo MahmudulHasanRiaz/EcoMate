@@ -306,3 +306,68 @@ test('41H generator: DESC index emits .desc().nullsFirst(), never .op', () => {
   assert.ok(body.includes('table.createdAt.desc().nullsFirst()'), body);
   assert.ok(!body.includes(".op('DESC')"));
 });
+
+// --- Packet 42 batch H: duplicate/extra false-pass closure ---------------
+import { describeSchema } from './drizzle-gate-a-verify.mjs';
+import { parseCatalog } from './generate-gate-a-schema.mjs';
+
+test('42H planted: extra CHECK, duplicate names, duplicate catalog rows fail', () => {
+  // Extra CHECK in schema (was the only class with no extra-side loop).
+  const extraCheck = fixtureDesc();
+  extraCheck.tables.Product.checks.push({ name: 'Product_sneaky_check', expr: 'true' });
+  assert.ok(diffSchemaCatalog(extraCheck, CATALOG).diffs
+    .some((d) => d.includes('CHECK extra in schema')));
+  // Duplicate index/check/column names in schema hide behind Map lookups.
+  for (const mutate of [
+    (d) => { d.tables.Brand.indexes.push({ ...d.tables.Brand.indexes[0] }); },
+    (d) => { d.tables.Product.checks.push({ ...d.tables.Product.checks[0] }); },
+    (d) => { d.tables.Brand.columns.push({ ...d.tables.Brand.columns[1] }); },
+  ]) {
+    const d = fixtureDesc(); mutate(d);
+    assert.ok(diffSchemaCatalog(d, CATALOG).diffs
+      .some((x) => x.includes('duplicate')), 'duplicate name seen');
+  }
+  // Duplicate catalog row (section+key) throws, never overwrites.
+  assert.throws(
+    () => diffSchemaCatalog(fixtureDesc(), [...CATALOG, CATALOG[0]]),
+    /duplicate catalog row/);
+  assert.throws(() => parseCatalog([...CATALOG, CATALOG.at(-1)]),
+    /duplicate catalog row/);
+  // Schema-qualified enum key parses as public; non-public is residual.
+  const qualified = CATALOG.map((r) => r.section === 'enums'
+    ? { ...r, key: 'public.Status' } : r);
+  assert.deepEqual(diffSchemaCatalog(fixtureDesc(), qualified).diffs, []);
+  const nonPublic = [...qualified,
+    { section: 'enums', key: 'other.Status', definition: 'x,y' }];
+  const res = diffSchemaCatalog(fixtureDesc(), nonPublic);
+  assert.deepEqual(res.diffs, []);
+  assert.deepEqual(res.residuals.nonPublicEnums, ['other.Status']);
+  // INCLUDE residual names the columns, not just the index.
+  const withInclude = CATALOG.map((r) => r.key === 'public.Brand_tenant_id_name_key'
+    ? { ...r, definition: r.definition.replace(' (tenant_id, name) valid=',
+        ' (tenant_id) INCLUDE (name) valid=') } : r);
+  const incDesc = fixtureDesc();
+  incDesc.tables.Brand.indexes[0].entries = incDesc.tables.Brand.indexes[0].entries.slice(0, 1);
+  const inc = diffSchemaCatalog(incDesc, withInclude);
+  assert.deepEqual(inc.diffs, []);
+  assert.deepEqual(inc.residuals.includeIndexes,
+    ['Brand_tenant_id_name_key INCLUDE (name)']);
+  // Trigger/function residuals carry definitions.
+  assert.ok(res.residuals.triggerDetails[0].includes('tenant_id_guard'));
+});
+
+test('42H planted: duplicate table/enum definitions throw, re-export dedupes', () => {
+  const fakeConfig = (v) => v.__config;
+  const tableA = { __config: { name: 'Brand', columns: [] } };
+  const tableB = { __config: { name: 'Brand', columns: [] } };
+  assert.throws(() => describeSchema([tableA, tableB], fakeConfig),
+    /duplicate table definition/);
+  assert.deepEqual(Object.keys(describeSchema([tableA, tableA], fakeConfig).tables),
+    ['Brand']);
+  const enumA = { enumName: 'Status', enumValues: ['a'] };
+  const enumB = { enumName: 'Status', enumValues: ['b'] };
+  assert.throws(() => describeSchema([enumA, enumB], fakeConfig),
+    /duplicate enum definition/);
+  assert.deepEqual(describeSchema([enumA, enumA], fakeConfig).enums,
+    { Status: ['a'] });
+});

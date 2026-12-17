@@ -1,0 +1,214 @@
+package store
+
+import (
+	"context"
+	"fmt"
+	"strings"
+	"sync"
+	"testing"
+
+	"github.com/MahmudulHasanRiaz/EcoMate/apps/inbox-intake/internal/domain"
+	"github.com/MahmudulHasanRiaz/EcoMate/apps/inbox-intake/internal/pgtest"
+)
+
+// Packet42-D Go sweep parity golden (prep, flag OFF, Go 0
+// live): D4 stuck-QUEUED legs + exhausted markFailed mirror
+// the Node claim closure SQL on real Postgres (FORCE RLS).
+// Exactly-once: 16 parallel claims on a sweep-selected row
+// -> 1 winner; 16 parallel markFailed -> 1 applied. Live
+// claim excludes from sweep and fences markFailed; expired
+// DB-clock lease re-enters the sweep. Run:
+// go test ./internal/store/ -run SweepParity
+
+func seedQueuedExtra(t *testing.T, s *PostgresStore, tenantID, convID, clientID string) string {
+	t.Helper()
+	msg, created, err := s.CreateMessage(context.Background(), &domain.Message{
+		TenantID: tenantID, ConversationID: convID,
+		Direction: domain.DirectionOutbound, Body: "reply",
+		Status: domain.StatusQueued, ClientMessageID: &clientID,
+	})
+	if err != nil || !created {
+		t.Fatalf("seed extra = %v created=%v", err, created)
+	}
+	return msg.ID
+}
+
+// adminAge backdates createdAt on the DB clock and sets
+// attempts/status/direction for one row.
+func adminAge(t *testing.T, c *pgtest.Cluster, tenantID, msgID string, ageSecs, attempts int, status, direction string) {
+	t.Helper()
+	admin := c.Admin(t)
+	ctx := context.Background()
+	if _, err := admin.Exec(ctx, `SELECT set_config('app.tenant_id', $1, false)`, tenantID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := admin.Exec(ctx, `
+		UPDATE "InboxMessage" SET
+			"createdAt" = (now() AT TIME ZONE 'UTC') - make_interval(secs => $3),
+			attempts = $4, status = $5, direction = $6
+		WHERE tenant_id = $1::uuid AND id = $2`,
+		tenantID, msgID, ageSecs, attempts, status, direction); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestPostgresSendSweepParity(t *testing.T) {
+	c := pgtest.Provision(t)
+	s := openPG(t, c)
+	ctx := context.Background()
+	convID, stuckA := seedQueuedSend(t, s, c.TenantA, pgtest.ConnMessengerA)
+	expiredB := seedQueuedExtra(t, s, c.TenantA, convID, "client-b")
+	liveC := seedQueuedExtra(t, s, c.TenantA, convID, "client-c")
+	exhaustedD := seedQueuedExtra(t, s, c.TenantA, convID, "client-d")
+	freshE := seedQueuedExtra(t, s, c.TenantA, convID, "client-e")
+	sentF := seedQueuedExtra(t, s, c.TenantA, convID, "client-f")
+	inboundG := seedQueuedExtra(t, s, c.TenantA, convID, "client-g")
+	_, stuckTenantB := seedQueuedSend(t, s, c.TenantB, pgtest.ConnMessengerB)
+
+	adminAge(t, c, c.TenantA, stuckA, 600, 2, "QUEUED", "OUTBOUND")
+	adminAge(t, c, c.TenantA, expiredB, 900, 0, "QUEUED", "OUTBOUND")
+	adminAge(t, c, c.TenantA, liveC, 600, 1, "QUEUED", "OUTBOUND")
+	adminAge(t, c, c.TenantA, exhaustedD, 600, SendMaxAttempts, "QUEUED", "OUTBOUND")
+	adminAge(t, c, c.TenantA, freshE, 60, 0, "QUEUED", "OUTBOUND")
+	adminAge(t, c, c.TenantA, sentF, 600, 1, "SENT", "OUTBOUND")
+	adminAge(t, c, c.TenantA, inboundG, 600, 0, "QUEUED", "INBOUND")
+	adminAge(t, c, c.TenantB, stuckTenantB, 600, 0, "QUEUED", "OUTBOUND")
+	// Expired DB-clock lease + parts/unknown keys (Node stamp).
+	adminSetSendStamp(t, c, c.TenantA, expiredB, fmt.Sprintf(`{
+		"v":1,"idempotencyKey":"inbox-send-%s",
+		"actor":{"kind":"staff","userId":"staff-a-1"},
+		"approvalState":"approved","claimOwner":"go:dead",
+		"claimUntil":"2000-01-01T00:00:00.000Z",
+		"parts":[{"index":0,"externalId":"e0"}],
+		"futureField":{"x":1}}`, expiredB))
+	adminSetSendStamp(t, c, c.TenantA, liveC, `{
+		"v":1,"claimOwner":"node:live",
+		"claimUntil":"2999-01-01T00:00:00.000Z","parts":[]}`)
+
+	rows, err := s.StuckQueued(ctx, c.TenantA, 0, 0) // defaults 300s/100
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(rows) != 2 || rows[0].ID != expiredB || rows[1].ID != stuckA {
+		t.Fatalf("stuck = %+v, want [expiredB stuckA] oldest first", rows)
+	}
+	if rows[1].Attempts != 2 || rows[1].AgeSeconds < 590 || rows[1].AgeSeconds > 660 {
+		t.Fatalf("stuckA row = %+v", rows[1])
+	}
+	limited, err := s.StuckQueued(ctx, c.TenantA, StuckQueuedSeconds, 1)
+	if err != nil || len(limited) != 1 || limited[0].ID != expiredB {
+		t.Fatalf("limited = %+v %v", limited, err)
+	}
+	if n, err := s.StuckExhaustedCount(ctx, c.TenantA, 0); err != nil || n != 1 {
+		t.Fatalf("exhausted = %d %v, want 1", n, err)
+	}
+	// Tenant isolation: B sees only its own row.
+	rowsB, err := s.StuckQueued(ctx, c.TenantB, 0, 0)
+	if err != nil || len(rowsB) != 1 || rowsB[0].ID != stuckTenantB {
+		t.Fatalf("tenant B stuck = %+v %v", rowsB, err)
+	}
+	if applied, err := s.MarkSendFailed(ctx, c.TenantB, stuckA, "x", false); err != nil || applied {
+		t.Fatalf("cross-tenant markFailed applied=%v err=%v", applied, err)
+	}
+
+	// Sweep-selected row: 16 parallel claims -> exactly 1.
+	outcomes := make([]ClaimOutcome, 16)
+	var wg sync.WaitGroup
+	for i := range outcomes {
+		wg.Add(1)
+		go func(i int) {
+			defer wg.Done()
+			_, outcome, err := s.ClaimSend(ctx, c.TenantA, stuckA,
+				claimStamp(fmt.Sprintf("go:s%d", i)))
+			if err != nil {
+				t.Errorf("claim %d: %v", i, err)
+			}
+			outcomes[i] = outcome
+		}(i)
+	}
+	wg.Wait()
+	wins := 0
+	for _, o := range outcomes {
+		if o == ClaimWon {
+			wins++
+		} else if o != ClaimAlreadyClaimed {
+			t.Errorf("loser outcome = %s", o)
+		}
+	}
+	if wins != 1 {
+		t.Fatalf("claim wins = %d, want exactly 1", wins)
+	}
+	// Live claim: out of sweep, markFailed fenced.
+	rows, err = s.StuckQueued(ctx, c.TenantA, 0, 0)
+	if err != nil || len(rows) != 1 || rows[0].ID != expiredB {
+		t.Fatalf("stuck under live claim = %+v %v", rows, err)
+	}
+	if applied, err := s.MarkSendFailed(ctx, c.TenantA, stuckA, "stale job", false); err != nil || applied {
+		t.Fatalf("markFailed under live claim applied=%v err=%v", applied, err)
+	}
+
+	// Lease expires on DB clock -> back in sweep; then 16
+	// parallel markFailed -> exactly 1 applied.
+	admin := c.Admin(t)
+	if _, err := admin.Exec(ctx, `SELECT set_config('app.tenant_id', $1, false)`, c.TenantA); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := admin.Exec(ctx, `
+		UPDATE "InboxMessage" SET metadata = jsonb_set(metadata,
+			'{send,claimUntil}', to_jsonb(now() - interval '1 second'))
+		WHERE tenant_id = $1::uuid AND id = $2`, c.TenantA, stuckA); err != nil {
+		t.Fatal(err)
+	}
+	rows, err = s.StuckQueued(ctx, c.TenantA, 0, 0)
+	if err != nil || len(rows) != 2 {
+		t.Fatalf("stuck after lease expiry = %+v %v", rows, err)
+	}
+	appliedCount := make([]bool, 16)
+	for i := range appliedCount {
+		wg.Add(1)
+		go func(i int) {
+			defer wg.Done()
+			applied, err := s.MarkSendFailed(ctx, c.TenantA, stuckA, "exhausted", false)
+			if err != nil {
+				t.Errorf("markFailed %d: %v", i, err)
+			}
+			appliedCount[i] = applied
+		}(i)
+	}
+	wg.Wait()
+	appliedN := 0
+	for _, a := range appliedCount {
+		if a {
+			appliedN++
+		}
+	}
+	if appliedN != 1 {
+		t.Fatalf("markFailed applied = %d, want exactly 1", appliedN)
+	}
+	raw, status := rawSendStamp(t, c, c.TenantA, stuckA)
+	if status != domain.StatusFailed || string(raw["outcome"]) != `"failed"` ||
+		string(raw["reason"]) != `"exhausted"` ||
+		!stampCleared(raw, "claimOwner") || !stampCleared(raw, "claimUntil") {
+		t.Fatalf("terminal stamp = %s %v", status, raw)
+	}
+
+	// Exhausted leg counts the attempt once; repeat is a no-op.
+	if applied, err := s.MarkSendFailed(ctx, c.TenantA, exhaustedD, "budget", true); err != nil || !applied {
+		t.Fatalf("exhausted markFailed applied=%v err=%v", applied, err)
+	}
+	if applied, err := s.MarkSendFailed(ctx, c.TenantA, exhaustedD, "budget", true); err != nil || applied {
+		t.Fatalf("repeat markFailed applied=%v err=%v", applied, err)
+	}
+	if n, err := s.StuckExhaustedCount(ctx, c.TenantA, 0); err != nil || n != 0 {
+		t.Fatalf("exhausted after markFailed = %d %v", n, err)
+	}
+	// Stamp merge preserves parts/unknown keys (Node parity).
+	if applied, err := s.MarkSendFailed(ctx, c.TenantA, expiredB, "dead lease", false); err != nil || !applied {
+		t.Fatalf("expiredB markFailed applied=%v err=%v", applied, err)
+	}
+	raw, _ = rawSendStamp(t, c, c.TenantA, expiredB)
+	if !strings.Contains(string(raw["parts"]), `"externalId": "e0"`) ||
+		string(raw["futureField"]) != `{"x": 1}` {
+		t.Fatalf("stamp merge lost parts/unknown: %v", raw)
+	}
+}

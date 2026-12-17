@@ -5,6 +5,9 @@ Prep tool only (Packet 37G). Read-only scan, sha256 per file so a
 Go/Rust consumer can pin the exact shared-SQL bytes it was built
 against. Run from repo root:
   python3 docs/prisma-migration/go-rust-sql-contract/generate-inventory.py
+  python3 docs/prisma-migration/go-rust-sql-contract/generate-inventory.py --check
+--check (Packet 42H) compares without writing: exit 1 on any drift
+between the committed inventory.tsv and the .sql files on disk.
 """
 import hashlib
 import os
@@ -53,9 +56,21 @@ for base in ("apps", "packages"):
                          hashlib.sha256(data).hexdigest()))
 
 rows.sort()
+content = "path\tapp\tkind\tbytes\tsha256\n" + "".join(
+    f"{rel}\t{cls}\t{size}\t{digest}\n" for rel, cls, size, digest in rows
+)
+if "--check" in sys.argv:
+    current = ""
+    if os.path.exists(OUT):
+        with open(OUT, encoding="utf-8") as fh:
+            current = fh.read()
+    if current != content:
+        print(f"inventory DRIFT: committed inventory.tsv != {len(rows)} .sql on disk; "
+              "regenerate with generate-inventory.py")
+        sys.exit(1)
+    print(f"inventory OK: {len(rows)} .sql files match inventory.tsv")
+    sys.exit(0)
 with open(OUT, "w", encoding="utf-8") as fh:
-    fh.write("path\tapp\tkind\tbytes\tsha256\n")
-    for rel, cls, size, digest in rows:
-        fh.write(f"{rel}\t{cls}\t{size}\t{digest}\n")
+    fh.write(content)
 print(f"{len(rows)} .sql files -> {os.path.relpath(OUT, ROOT)}")
 sys.exit(0)

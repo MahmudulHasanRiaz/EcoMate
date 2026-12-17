@@ -37,6 +37,11 @@ import {
  *
  * Packet41-G added pos.customer-lookup-create (packet40-D closure)
  * as the 32nd companion / 96 env names, readback-only, OFF.
+ * Packet42-G adds the next dual-read tranche — 6 storefront
+ * catalogue reads (categories/brands/attributes/tags/reviews/
+ * shipping) wired via shadowReadOrNull — 38 companions / 114 env
+ * names, OFF. Remaining read closures stay sampled cohort-flip
+ * until their tranche; money/stock writes stay readback-only.
  *
  * OFF state is unchanged and zero-overhead (static data, no env
  * read, no allocation at request time). No flag is turned ON.
@@ -114,6 +119,15 @@ export const SHADOW_COMPANIONS: readonly ShadowCompanion[] = [
   // POS write added packet40-D, companion prep packet41-G (at end
   // so rendered env blocks stay contiguous appends on surfaces).
   write('pos.customer-lookup-create', 'pos-write', 'POS customer lookup+create, duplicate-create risk'),
+  // Packet42-G tranche: storefront catalogue reads (dual-read, wired
+  // at primary read sites; public routes without tenant context stay
+  // Prisma-only via shadowReadOrNull's tenant requirement).
+  dual('categories.reads', 'storefront category menu/tree/list/detail'),
+  dual('brands.reads', 'storefront brand list/detail (public route)'),
+  dual('attributes.reads', 'attribute + values list/detail'),
+  dual('tags.reads', 'tag list/facets/detail (PLP facets)'),
+  dual('reviews.reads', 'public product reviews + latest + admin list'),
+  dual('shipping.reads', 'shipping options + zone groups (checkout)'),
 ];
 
 const BY_KEY: ReadonlyMap<string, ShadowCompanion> = new Map(

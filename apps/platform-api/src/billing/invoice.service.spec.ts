@@ -125,6 +125,160 @@ describe('InvoiceService', () => {
       expect(result.remaining).toBe(500);
       expect(prisma.invoice.update).not.toHaveBeenCalled();
     });
+
+    it('standalone (tx=null) flag OFF: Prisma tx, audit only on transition (Packet42-E)', async () => {
+      const { service, prisma, audit } = makeService();
+      prisma.invoice.findUnique
+        .mockResolvedValueOnce({ status: 'OPEN', tenantId: TENANT_ID })
+        .mockResolvedValueOnce({
+          id: 'inv-1',
+          status: 'OPEN',
+          total: 1000,
+          payments: [{ amount: 600 }],
+          creditNotes: [{ amount: 400 }],
+        });
+      const result = await service.settleInvoice(null, 'inv-1', new Date(), {
+        actor: { id: '22222222-2222-4222-8222-222222222222', role: 'BILLING' } as never,
+      });
+      expect(result).toEqual({
+        paidAmount: 600,
+        creditAmount: 400,
+        remaining: 0,
+        status: 'PAID',
+        total: 1000,
+      });
+      expect(prisma.$transaction).toHaveBeenCalledTimes(1);
+      expect(audit.record).toHaveBeenCalledTimes(1);
+      expect(audit.record).toHaveBeenCalledWith(
+        expect.objectContaining({
+          action: 'billing.invoice.settled',
+          entityId: 'inv-1',
+          tenantId: TENANT_ID,
+          before: { status: 'OPEN' },
+        }),
+      );
+    });
+
+    it('standalone flag OFF no-transition: no audit row', async () => {
+      const { service, prisma, audit } = makeService();
+      prisma.invoice.findUnique
+        .mockResolvedValueOnce({ status: 'PAID', tenantId: TENANT_ID })
+        .mockResolvedValueOnce({
+          id: 'inv-1',
+          status: 'PAID',
+          total: 1000,
+          payments: [{ amount: 1000 }],
+          creditNotes: [],
+        });
+      const result = await service.settleInvoice(null, 'inv-1', new Date());
+      expect(result.status).toBe('PAID');
+      expect(prisma.invoice.update).not.toHaveBeenCalled();
+      expect(audit.record).not.toHaveBeenCalled();
+    });
+
+    it('standalone flag ON: SQL whole-op, D1 descriptor, no Prisma (Packet42-E)', async () => {
+      const { prisma, audit, settings } = makeService();
+      const queries: string[] = [];
+      const withPlatform = jest.fn(async (ctx: any, fn: any, opts: any) => {
+        expect(ctx.purpose).toBe('billing.money');
+        expect(ctx.operationClass).toBe('money');
+        const tx = {
+          query: async (text: string) => {
+            queries.push(text);
+            if (text.startsWith('SELECT i.total')) {
+              return [
+                {
+                  total: '1000.00',
+                  status: 'OPEN',
+                  number: 'INV-2612-0001',
+                  tenantId: TENANT_ID,
+                  paid: '600.00',
+                  credit: '400.00',
+                },
+              ];
+            }
+            return [{ id: 'inv-1' }];
+          },
+        };
+        const result = await fn(tx);
+        expect(opts.audit(result)).toMatchObject({
+          action: 'billing.invoice.settled',
+          entity: 'Invoice',
+          entityId: 'inv-1',
+          tenantId: TENANT_ID,
+          before: { status: 'OPEN' },
+          after: { status: 'PAID', total: 1000 },
+        });
+        return result;
+      });
+      const service = new InvoiceService(
+        prisma as any,
+        audit as any,
+        settings as any,
+        { withPlatform } as any,
+        {
+          snapshot: () => [{ key: 'billing.money' }],
+          isEnabled: (key: string) => key === 'billing.money',
+        } as any,
+      );
+      const result = await service.settleInvoice(null, 'inv-1', new Date(), {
+        actor: { id: '22222222-2222-4222-8222-222222222222', role: 'BILLING' } as never,
+      });
+      expect(result).toEqual({
+        paidAmount: 600,
+        creditAmount: 400,
+        remaining: 0,
+        status: 'PAID',
+        total: 1000,
+      });
+      expect(withPlatform).toHaveBeenCalledTimes(1);
+      expect(prisma.$transaction).not.toHaveBeenCalled();
+      expect(audit.record).not.toHaveBeenCalled();
+      // Parameterized, no secret columns.
+      expect(queries.join(' ')).not.toMatch(/password|secret|token/i);
+      expect(queries.some((q) => q.includes('AND status = $5'))).toBe(true);
+    });
+
+    it('standalone flag ON no-transition: sentinel, balance returned, no audit', async () => {
+      const { prisma, audit, settings } = makeService();
+      const withPlatform = jest.fn(async (_ctx: any, fn: any) => {
+        const tx = {
+          query: async () => [
+            {
+              total: '1000.00',
+              status: 'OPEN',
+              number: 'INV-2612-0001',
+              tenantId: TENANT_ID,
+              paid: '400.00',
+              credit: '0.00',
+            },
+          ],
+        };
+        return fn(tx);
+      });
+      const service = new InvoiceService(
+        prisma as any,
+        audit as any,
+        settings as any,
+        { withPlatform } as any,
+        {
+          snapshot: () => [{ key: 'billing.money' }],
+          isEnabled: (key: string) => key === 'billing.money',
+        } as any,
+      );
+      const result = await service.settleInvoice(null, 'inv-1', new Date(), {
+        actor: { id: '22222222-2222-4222-8222-222222222222', role: 'BILLING' } as never,
+      });
+      expect(result).toEqual({
+        paidAmount: 400,
+        creditAmount: 0,
+        remaining: 600,
+        status: 'OPEN',
+        total: 1000,
+      });
+      expect(audit.record).not.toHaveBeenCalled();
+      expect(prisma.$transaction).not.toHaveBeenCalled();
+    });
   });
 
   describe('applyOpenCredit', () => {

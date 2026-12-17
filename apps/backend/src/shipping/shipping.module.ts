@@ -4,6 +4,7 @@ import { ShippingService } from './shipping.service';
 import { PrismaModule } from '../prisma/prisma.module';
 import { DatabaseModule } from '../database/database.module';
 import { ClosureFlagsModule } from '../database/flags';
+import { ShadowModule } from '../database/shadow';
 
 /**
  * DatabaseModule + ClosureFlagsModule are imported for the
@@ -18,7 +19,7 @@ import { ClosureFlagsModule } from '../database/flags';
  * with env companions (packet 3 integration); defaults off.
  */
 @Module({
-  imports: [PrismaModule, DatabaseModule, ClosureFlagsModule],
+  imports: [PrismaModule, DatabaseModule, ClosureFlagsModule, ShadowModule],
   controllers: [ShippingController],
   providers: [ShippingService],
   exports: [ShippingService],

@@ -23,11 +23,14 @@ import {
   type BillingReadDeps,
 } from './billing.drizzle';
 import {
+  NoSettleTransitionError,
   applyDiscountRow,
   billingMoneyEnabled,
   createInvoiceGeneralRow,
   runBillingMoney,
+  settleInvoiceWholeOpRow,
   type BillingMoneyIdentity,
+  type SettleInvoiceWholeOpResult,
 } from './billing.money.drizzle';
 
 export interface InvoiceLineInput {
@@ -182,10 +185,86 @@ export class InvoiceService {
    * send mail) without re-querying.
    */
   async settleInvoice(
-    tx: Tx,
+    tx: Tx | null,
     invoiceId: string,
     now: Date,
+    identity?: BillingMoneyIdentity,
   ): Promise<InvoiceBalance & { status: string; total: number }> {
+    // Packet42-E standalone whole-op (tx=null): billing.money
+    // dual-path when identity threaded + flag ON (gated audit,
+    // no-transition sentinel = no audit row); flag OFF / no
+    // identity = Prisma $transaction, audit post-commit only
+    // on an actual OPEN->PAID transition. Caller-tx legs
+    // (tx non-null) keep the Prisma primitive byte-identical —
+    // never split across pools; converted SQL callers compose
+    // settleInvoiceRow/settleInvoiceWholeOpRow in their tx.
+    if (!tx) {
+      const strip = (r: SettleInvoiceWholeOpResult) => ({
+        paidAmount: r.paidAmount,
+        creditAmount: r.creditAmount,
+        remaining: r.remaining,
+        status: r.status,
+        total: r.total,
+      });
+      const money = this.moneyIdentity(identity);
+      if (money) {
+        try {
+          const result = await runBillingMoney(
+            this.readDeps(),
+            money,
+            (r: SettleInvoiceWholeOpResult) => ({
+              action: 'billing.invoice.settled',
+              entity: 'Invoice',
+              entityId: invoiceId,
+              tenantId: r.tenantId,
+              before: { status: r.statusBefore },
+              after: {
+                status: r.status,
+                total: r.total,
+                paidAmount: r.paidAmount,
+                creditAmount: r.creditAmount,
+              },
+            }),
+            (sqlTx) => settleInvoiceWholeOpRow(sqlTx, invoiceId, now),
+          );
+          return strip(result);
+        } catch (err) {
+          if (err instanceof NoSettleTransitionError) {
+            return strip(err.result);
+          }
+          throw err;
+        }
+      }
+      let statusBefore = '';
+      let tenantId = '';
+      const settled = await this.prisma.$transaction(async (ptx) => {
+        const invoice = await ptx.invoice.findUnique({
+          where: { id: invoiceId },
+          select: { status: true, tenantId: true },
+        });
+        statusBefore = invoice?.status ?? '';
+        tenantId = invoice?.tenantId ?? '';
+        return this.settleInvoice(ptx as Tx, invoiceId, now);
+      });
+      if (statusBefore === 'OPEN' && settled.status === 'PAID') {
+        await this.audit.record({
+          actorId:
+            identity && 'actor' in identity ? identity.actor?.id : undefined,
+          tenantId,
+          action: 'billing.invoice.settled',
+          entity: 'Invoice',
+          entityId: invoiceId,
+          before: { status: statusBefore },
+          after: {
+            status: settled.status,
+            total: settled.total,
+            paidAmount: settled.paidAmount,
+            creditAmount: settled.creditAmount,
+          },
+        });
+      }
+      return settled;
+    }
     const invoice = await tx.invoice.findUnique({
       where: { id: invoiceId },
       include: {

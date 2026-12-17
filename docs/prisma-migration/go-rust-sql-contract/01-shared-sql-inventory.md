@@ -1,7 +1,9 @@
-# 01 — Shared `.sql` inventory (regenerated Packet 40H, base `90d9bdae`)
+# 01 — Shared `.sql` inventory (regenerated Packet 40H, base `90d9bdae`; re-checked Packet 42H)
 
 Generated manifest: `inventory.tsv` (214 files + header, sha256 each;
-regen: `generate-inventory.py`). Scan scope `apps/` + `packages/`,
+regen: `generate-inventory.py`; drift check without writing:
+`generate-inventory.py --check`, Packet 42H — re-checked at packet-41
+base `dcac5730`: 214/214 identical, planted-row drift seen failing). Scan scope `apps/` + `packages/`,
 `node_modules`/`dist`/`.next` excluded. (Packet 37G table said 211 —
 platform migration count was already 55 in the TSV then; the +2 since
 is the auth Member-index prep pair below.)

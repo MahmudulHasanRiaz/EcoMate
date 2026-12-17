@@ -105,6 +105,14 @@ Closed (code + golden/unit, flag OFF):
 2. **Sweep (D4)**: built p37-B — 5m stuck-QUEUED, per-tenant
    registry enumeration (no SECURITY DEFINER), single target,
    retained-BullMQ-job handling, exhausted alert-only.
+   Packet42-D: Go store legs added (`send_sweep.go`
+   StuckQueued/StuckExhaustedCount/MarkSendFailed =
+   Node failSend owner=null, Postgres + Memory, same SQL /
+   NOT LIVE_CLAIM / 300s / attempts<5, stamp-merge preserves
+   parts+unknown) so the standalone Go service owns recovery
+   without Node; enqueue/alert caller still Node-only, dark.
+   Golden: 16 parallel claims on sweep row → 1, 16 parallel
+   markFailed → 1, live-claim fence, expired-lease re-entry.
 3. **Concurrency golden**: Node 16-claim/8-complete on a
    p38-D-created QUEUED row + p37-A/B suites; Go store tests
    exist. **Mixed Node+Go workers on one row still unproven**

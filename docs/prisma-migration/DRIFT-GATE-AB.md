@@ -210,3 +210,38 @@ index, PK name, generator DESC emit, catalog-sql needles). Verify OK
 all three DBs (backend policies 240/240, uniques 0/0; auth 9 exact
 intentional diffs unchanged). `generate-diff` still exit 3 NOT-READY
 (journal + drizzle-kit Boss-gated) — expansion is not adoption.
+
+## Packet 42 batch H — duplicate/extra false-pass closure (still NOT-READY)
+
+Four more false-pass paths found and closed, measured on fresh scratch
+catalogs (PGlite PG17.5, rows unchanged backend 5,543 / platform 1,276
+/ auth 190):
+
+1. **Extra CHECK in schema** was the only object class with no
+   extra-side loop in the verifier (index/FK/UNIQUE all had one) — a
+   schema-only CHECK passed. Now a named diff.
+2. **Duplicates overwrote silently everywhere**: two different schema
+   objects claiming one table/enum name (last file won), duplicate
+   index/FK/CHECK/UNIQUE/policy/column names inside a table
+   description (Map last-wins), and duplicate `section+key` catalog
+   rows in `parseCatalog`/`canonicalizeCatalog` (catalog-diff hid one
+   definition). All now throw or diff; same-object re-export dedupes.
+3. **Catalog queries**: enums were keyed by bare `typname` with no
+   namespace filter, so same-named enums in two schemas merged into
+   one key; now schema-qualified (`public.<name>`, non-public enums are
+   enumerated residuals, never merged). Policies/triggers gained the
+   system-schema exclusion constraints/indexes got in 41H;
+   `default_acl` key now carries the schema (role+objtype collided).
+4. **Residual detail**: INCLUDE residuals name the columns
+   (`CostingLot_fifo_idx INCLUDE (remainingQty, unitCost)` etc., 4
+   backend), trigger/function residuals carry full definitions in the
+   result object — a changed INCLUDE list was invisible before.
+
+Proof: planted tests 33 → 36. Verify OK all three DBs (backend
+242/242 tables, 3093/3093 cols, indexes 775/775, FKs 298/298, CHECKs
+6/6, policies 240/240, enums 88/88; platform 65/65, 771/771, 155/155,
+89/89, 3/3, 41/41; auth 12/12, 101/101, 9 exact intentional diffs).
+Generator regeneration byte-stable (backend+platform). `generate-diff`
+and `adoption-report` still exit **3 NOT-READY** (journal +
+drizzle-kit Boss-gated) — hardening is not adoption, no push in this
+batch.

@@ -17,6 +17,11 @@ import {
   type ClosureKey,
 } from '../database/flags';
 import { getTenantContext, requireTenantId } from '../tenancy/tenant-context';
+import {
+  SHADOW_COMPARE,
+  shadowReadOrNull,
+  type ShadowCompareService,
+} from '../database/shadow';
 import { ShippingDrizzleRepository } from './shipping-drizzle.repository';
 import {
   CreateShippingOptionDto,
@@ -43,6 +48,8 @@ export class ShippingService {
     @Optional()
     @Inject(CLOSURE_FLAGS)
     private flags?: ClosureFlagsService,
+    @Optional() @Inject(SHADOW_COMPARE)
+    private shadow?: ShadowCompareService,
   ) {
     this.drizzleReads = database
       ? new ShippingDrizzleRepository(database)
@@ -127,9 +134,22 @@ export class ShippingService {
     if (drizzle) {
       return drizzle.repository.findAllOptions(drizzle.tenantId);
     }
-    return this.prisma.shippingOption.findMany({
-      orderBy: { sortOrder: 'asc' },
-    });
+    // Packet42-G shadow dual-read (shipping.reads), OFF = Prisma.
+    const prismaRead = () =>
+      this.prisma.shippingOption.findMany({
+        orderBy: { sortOrder: 'asc' },
+      });
+    const repo = this.drizzleReads;
+    const tenantId = getTenantContext()?.tenantId;
+    return (
+      shadowReadOrNull(
+        this.shadow,
+        'shipping.reads',
+        tenantId,
+        prismaRead,
+        repo && tenantId ? () => repo.findAllOptions(tenantId) : null,
+      ) ?? prismaRead()
+    );
   }
 
   async findActiveOptions() {
@@ -137,10 +157,23 @@ export class ShippingService {
     if (drizzle) {
       return drizzle.repository.findActiveOptions(drizzle.tenantId);
     }
-    return this.prisma.shippingOption.findMany({
-      where: { isActive: true },
+    // Packet42-G shadow dual-read (shipping.reads), OFF = Prisma.
+    const prismaRead = () =>
+      this.prisma.shippingOption.findMany({
+        where: { isActive: true },
       orderBy: { sortOrder: 'asc' },
     });
+    const repo = this.drizzleReads;
+    const tenantId = getTenantContext()?.tenantId;
+    return (
+      shadowReadOrNull(
+        this.shadow,
+        'shipping.reads',
+        tenantId,
+        prismaRead,
+        repo && tenantId ? () => repo.findActiveOptions(tenantId) : null,
+      ) ?? prismaRead()
+    );
   }
 
   async createOption(dto: CreateShippingOptionDto) {
@@ -219,9 +252,22 @@ export class ShippingService {
     if (drizzle) {
       return drizzle.repository.findAllZoneGroups(drizzle.tenantId);
     }
-    return this.prisma.shippingZoneGroup.findMany({
-      orderBy: { createdAt: 'desc' },
-    });
+    // Packet42-G shadow dual-read (shipping.reads), OFF = Prisma.
+    const prismaRead = () =>
+      this.prisma.shippingZoneGroup.findMany({
+        orderBy: { createdAt: 'desc' },
+      });
+    const repo = this.drizzleReads;
+    const tenantId = getTenantContext()?.tenantId;
+    return (
+      shadowReadOrNull(
+        this.shadow,
+        'shipping.reads',
+        tenantId,
+        prismaRead,
+        repo && tenantId ? () => repo.findAllZoneGroups(tenantId) : null,
+      ) ?? prismaRead()
+    );
   }
 
   async findActiveZoneGroups() {
@@ -229,10 +275,23 @@ export class ShippingService {
     if (drizzle) {
       return drizzle.repository.findActiveZoneGroups(drizzle.tenantId);
     }
-    return this.prisma.shippingZoneGroup.findMany({
-      where: { isActive: true },
+    // Packet42-G shadow dual-read (shipping.reads), OFF = Prisma.
+    const prismaRead = () =>
+      this.prisma.shippingZoneGroup.findMany({
+        where: { isActive: true },
       orderBy: { createdAt: 'desc' },
     });
+    const repo = this.drizzleReads;
+    const tenantId = getTenantContext()?.tenantId;
+    return (
+      shadowReadOrNull(
+        this.shadow,
+        'shipping.reads',
+        tenantId,
+        prismaRead,
+        repo && tenantId ? () => repo.findActiveZoneGroups(tenantId) : null,
+      ) ?? prismaRead()
+    );
   }
 
   async createZoneGroup(dto: CreateShippingZoneGroupDto) {
@@ -360,7 +419,7 @@ export class ShippingService {
   private async checkDistrictOverlap(districts: string[], excludeId?: string) {
     if (!districts.length) return;
     const existing = await this.prisma.shippingZoneGroup.findMany({
-      where: excludeId ? { id: { not: excludeId } } : undefined,
+        where: excludeId ? { id: { not: excludeId } } : undefined,
       select: { id: true, label: true, districts: true },
     });
     for (const group of existing) {

@@ -17,16 +17,34 @@ WITH expected(relname, attname, expected_type, tgname, fnname) AS (
     ('organizationRole', 'updatedAt', 'timestamp(3) without time zone', 'updated_at_touch', 'touch_updated_at'),
     ('login_lockout', 'updatedAt', 'timestamp(3) without time zone', 'updated_at_touch', 'touch_updated_at')
 ),
+fn_expected(fnname, expected_src) AS (VALUES ('touch_updated_at', '
+BEGIN
+  IF NEW."updatedAt" IS NOT DISTINCT FROM OLD."updatedAt" THEN
+    NEW."updatedAt" := (clock_timestamp() AT TIME ZONE ''UTC'');
+  END IF;
+  RETURN NEW;
+END;
+')),
 actual AS (
-  SELECT c.relname, t.tgname, t.tgtype, t.tgenabled, p.proname
+  SELECT c.relname, t.tgname, p.proname,
+         (t.tgenabled = 'O' AND (t.tgtype & 19) = 19
+          AND (t.tgtype & 108) = 0 AND t.tgattr::text = ''
+          AND t.tgqual IS NULL AND fn.nspname = 'public'
+          AND EXISTS (SELECT 1 FROM fn_expected f
+                      JOIN pg_language l ON l.oid = p.prolang
+                      WHERE f.fnname = p.proname
+                        AND p.prosrc = f.expected_src
+                        AND l.lanname = 'plpgsql' AND NOT p.prosecdef
+                        AND coalesce(p.proconfig::text, '')
+                            LIKE '%search_path=pg_catalog, public%')) AS shape_ok
   FROM pg_trigger t
   JOIN pg_class c ON c.oid = t.tgrelid
   JOIN pg_namespace n ON n.oid = c.relnamespace
   JOIN pg_proc p ON p.oid = t.tgfoid
+  JOIN pg_namespace fn ON fn.oid = p.pronamespace
   WHERE n.nspname = 'public' AND NOT t.tgisinternal
     AND t.tgname LIKE '%\_touch'
 ),
-fn_expected AS (SELECT DISTINCT fnname FROM expected),
 counts AS (
   SELECT
     (SELECT count(*) FROM expected e
@@ -45,13 +63,11 @@ counts AS (
     ) AS type_mismatches,
     (SELECT count(*) FROM expected e
       JOIN actual a ON a.relname = e.relname AND a.tgname = e.tgname
-      WHERE a.proname = e.fnname AND a.tgenabled = 'O'
-        AND (a.tgtype & 19) = 19 AND (a.tgtype & 108) = 0
+      WHERE a.proname = e.fnname AND a.shape_ok
     ) AS existing_expected_triggers,
     (SELECT count(*) FROM expected e
       JOIN actual a ON a.relname = e.relname AND a.tgname = e.tgname
-      WHERE NOT (a.proname = e.fnname AND a.tgenabled = 'O'
-        AND (a.tgtype & 19) = 19 AND (a.tgtype & 108) = 0)
+      WHERE NOT (a.proname = e.fnname AND a.shape_ok)
     ) AS conflicting_triggers,
     (SELECT count(*) FROM actual a
       WHERE NOT EXISTS (
@@ -65,8 +81,10 @@ counts AS (
     (SELECT count(*) FROM fn_expected f
       JOIN pg_proc p ON p.proname = f.fnname
       JOIN pg_namespace n ON n.oid = p.pronamespace AND n.nspname = 'public'
+      JOIN pg_language l ON l.oid = p.prolang
       WHERE p.prosecdef
-        OR p.prosrc NOT LIKE '%clock_timestamp%'
+        OR p.prosrc <> f.expected_src
+        OR l.lanname <> 'plpgsql'
         OR coalesce(p.proconfig::text, '') NOT LIKE '%search_path=pg_catalog, public%'
     ) AS conflicting_functions
 )

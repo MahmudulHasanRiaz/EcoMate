@@ -63,7 +63,7 @@ const databaseWith = (
   return { database: { withTenant } as never, withTenant };
 };
 
-describe('wiring census: all 11 dual-read closures, no money/stock site', () => {
+describe('wiring census: all 17 dual-read closures, no money/stock site', () => {
   const sites: Record<string, string[]> = {
     'departments.reads': ['departments/departments.service.ts'],
     'products.reads': ['products/products.service.ts'],
@@ -76,6 +76,12 @@ describe('wiring census: all 11 dual-read closures, no money/stock site', () => 
     'payments.reads': ['payments/payments.service.ts'],
     'pos.reads': ['pos/sessions.service.ts', 'pos/pos-orders.service.ts'],
     'warehouses.reads': ['warehouses/warehouses.service.ts'],
+    'categories.reads': ['categories/categories.service.ts'],
+    'brands.reads': ['brands/brands.service.ts'],
+    'attributes.reads': ['attributes/attributes.service.ts'],
+    'tags.reads': ['tags/tags.service.ts'],
+    'reviews.reads': ['reviews/reviews.service.ts'],
+    'shipping.reads': ['shipping/shipping.service.ts'],
   };
 
   it('every dual-read companion key is wired at a call site', () => {
@@ -120,6 +126,12 @@ describe('wiring census: all 11 dual-read closures, no money/stock site', () => 
       'payments/payments.module.ts',
       'pos/pos.module.ts',
       'warehouses/warehouses.module.ts',
+      'categories/categories.module.ts',
+      'brands/brands.module.ts',
+      'attributes/attributes.module.ts',
+      'tags/tags.module.ts',
+      'reviews/reviews.module.ts',
+      'shipping/shipping.module.ts',
     ]) {
       expect(read(mod)).toContain('ShadowModule');
     }

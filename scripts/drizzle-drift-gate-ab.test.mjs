@@ -520,3 +520,23 @@ test('40C planted: real prep config + journal, fake kit writes migration = DRIFT
   });
   assert.equal(clean.status, 'pass');
 });
+
+// --- Packet 42 batch H: catalog duplicate/query hardening ----------------
+test('42H planted: duplicate catalog rows throw; queries schema-scoped', () => {
+  const rows = [{ section: 'tables', key: 'public.Brand', definition: 'r' }];
+  assert.throws(() => diffCatalog(rows, [...rows, ...rows]),
+    /duplicate catalog row/);
+  assert.throws(() => diffCatalog([...rows, ...rows], rows),
+    /duplicate catalog row/);
+  const sql = catalogSql();
+  // Enums schema-qualified + namespace-filtered (same-name enums in two
+  // schemas previously merged into one key); policies/triggers exclude
+  // system schemas like constraints/indexes already did (41H).
+  assert.ok(sql.includes("n.nspname || '.' || t.typname AS key"));
+  assert.ok(sql.includes('GROUP BY n.nspname, t.typname'));
+  assert.equal(
+    (sql.match(/NOT IN \('pg_catalog', 'information_schema', 'pg_toast'\)/g) ?? []).length,
+    5);
+  // default_acl key carries the schema (role+objtype alone collided).
+  assert.ok(sql.includes('defaclnamespace'));
+});

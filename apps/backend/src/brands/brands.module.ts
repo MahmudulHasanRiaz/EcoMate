@@ -3,6 +3,7 @@ import { BrandsService } from './brands.service';
 import { BrandsController } from './brands.controller';
 import { DatabaseModule } from '../database/database.module';
 import { ClosureFlagsModule } from '../database/flags';
+import { ShadowModule } from '../database/shadow';
 
 /**
  * DatabaseModule + ClosureFlagsModule are imported for the
@@ -19,13 +20,13 @@ import { ClosureFlagsModule } from '../database/flags';
  * with DRIZZLE_CLOSURE_BRANDS_READS(+_TENANTS) companions in
  * docker-compose.yml, .env.example, apps/backend/.env.example and
  * portainer/portainer-stack.json (change-completeness rule);
- * defaults are off (fail-to-Prisma). PrismaModule is @Global (imported
+ * defaults are off (fail-to-Prisma). Packet42-G imports ShadowModule: dual-read shadow companions OFF. PrismaModule is @Global (imported
  * by AppModule), so it is not re-imported here — same as the other
  * converted modules; re-importing it would force tenant DB config at
  * module-boot time in tests.
  */
 @Module({
-  imports: [DatabaseModule, ClosureFlagsModule],
+  imports: [DatabaseModule, ClosureFlagsModule, ShadowModule],
   controllers: [BrandsController],
   providers: [BrandsService],
   exports: [BrandsService],

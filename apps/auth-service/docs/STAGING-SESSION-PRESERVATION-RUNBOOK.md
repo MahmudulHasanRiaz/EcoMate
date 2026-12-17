@@ -1,7 +1,7 @@
 # Staging session-preservation / rollback proof — operator runbook
 
 Packet 40 batch F executable prep. Harness:
-`proof/staging-session-preservation.ts` (37 F, hardened 39 E + 40 F).
+`proof/staging-session-preservation.ts` (37 F, hardened 39 E + 40 F + 42 F).
 **This runbook flips nothing itself.** The operator flips staging env +
 restarts auth BETWEEN phases; the harness only attests + asserts.
 Production is never a target (prod-shaped host refused even if
@@ -35,9 +35,15 @@ this harness covers session preservation for `auth.adapter` only.
 - [ ] Staging auth host known exactly; env companions already present
       in compose/Portainer/`.env.example` (verified 40 F: master,
       pool max, closures list, and all 7 per-closure keys, empty=OFF).
-- [ ] Private state dir (0700, not group/world-writable — harness
-      refuses otherwise) on the operator machine. State file holds the
-      live cookie at 0600; never commit/share it.
+- [ ] Private state dir (**0700 exactly** — 42 F: harness refuses any
+      group/world access on the state/evidence parent, on read as
+      well as write; `chmod 700` the dir, state+evidence files 0600)
+      on the operator machine. State file holds the live cookie at
+      0600; never commit/share it. State/evidence paths are
+      pre-checked before any sign-in, so a bad path cannot orphan a
+      minted session. **No leftover state file**: baseline refuses to
+      overwrite an existing one — finish/cleanup the old sequence
+      first, never delete state manually while its session may live.
 - [ ] Whole sequence inside the 1d `updateAge` window (exact-expiry
       assertion fails closed after a slide; re-run from baseline).
 - [ ] Rollback env prepared before starting: flag empty + restart.
@@ -89,7 +95,12 @@ Expected: 7 PASS lines (3 preflight + baseline + verify-drizzle +
 verify-rollback + cleanup) and 7 redacted evidence JSONL records
 (hashes/boot ts/attested adapter only — no cookie, password, or email).
 Cleanup deletes the state file after proving revocation (or labels an
-already-dead session).
+already-dead session). 42 F: cleanup first pins that the resolving
+session is the recorded token/user — a swapped/corrupted state is
+refused without sign-out, state kept. If an evidence-append failure
+ever prints `do NOT re-run this phase`, the phase work already
+succeeded and state advanced: fix the evidence path and file the
+PASS line manually; re-running is out-of-order by design.
 
 ## Abort / rollback matrix
 
@@ -100,6 +111,9 @@ already-dead session).
 | verify-drizzle FAIL (token/expiry/attrs/tampered) | preservation broken or >1d slide | flag OFF + restart immediately, keep state+evidence+boot lines, do not proceed to next closure; re-run from baseline only after root cause |
 | verify-rollback FAIL | Drizzle-minted session lost on rollback | stay OFF (already rolled back), keep evidence, escalate before any re-flip |
 | cleanup FAIL (revocation) | session still resolves after sign-out | state kept for retry; revoke via internal ops; do not delete state manually until session is dead |
+| baseline FAIL (state exists) | leftover state from an earlier sequence | finish that sequence or run cleanup against it; never overwrite/delete manually |
+| cleanup FAIL (identity) | resolving session != recorded token/user; state corrupted/swapped | state kept, nothing signed out; investigate before any re-run |
+| any FAIL (not private / group-world-accessible) | state/evidence dir not 0700 or file not 0600 | `chmod 700` dir / `chmod 600` file, re-run the same phase (nothing was minted) |
 
 Any FAIL: never weaken an assertion to pass, never edit the state file,
 never reuse a stale boot line (harness refuses all three).

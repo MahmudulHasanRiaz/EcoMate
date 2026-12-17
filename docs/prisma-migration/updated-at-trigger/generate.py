@@ -103,6 +103,48 @@ def render_rollback(app, rows):
     return "\n".join(lines) + "\n"
 
 
+def fn_body(column, tz):
+    # Exact prosrc of the generated function (between the $$ markers).
+    return (
+        "\nBEGIN\n"
+        f'  IF NEW."{column}" IS NOT DISTINCT FROM OLD."{column}" THEN\n'
+        f'    NEW."{column}" := {clock_expr(tz)};\n'
+        "  END IF;\n"
+        "  RETURN NEW;\n"
+        "END;\n"
+    )
+
+
+def sql_quote(v):
+    return "'" + v.replace("'", "''") + "'"
+
+
+def fn_expected_cte(rows):
+    combos = sorted({(c, tz) for _, c, tz in rows})
+    values = ", ".join(
+        f"({sql_quote(fn_name(c, tz))}, {sql_quote(fn_body(c, tz))})"
+        for c, tz in combos
+    )
+    return f"fn_expected(fnname, expected_src) AS (VALUES {values})"
+
+
+# Shape-exact predicate (42H): BEFORE UPDATE FOR EACH ROW + enabled was
+# not enough -- an UPDATE OF <col> trigger (tgattr), a WHEN-conditional
+# trigger (tgqual), a same-named function in another schema, or a
+# same-named public function with a different body all passed verify/
+# preflight while not stamping every update. All four now fail.
+SHAPE_OK = """t.tgenabled = 'O' AND (t.tgtype & 19) = 19
+          AND (t.tgtype & 108) = 0 AND t.tgattr::text = ''
+          AND t.tgqual IS NULL AND fn.nspname = 'public'
+          AND EXISTS (SELECT 1 FROM fn_expected f
+                      JOIN pg_language l ON l.oid = p.prolang
+                      WHERE f.fnname = p.proname
+                        AND p.prosrc = f.expected_src
+                        AND l.lanname = 'plpgsql' AND NOT p.prosecdef
+                        AND coalesce(p.proconfig::text, '')
+                            LIKE '%search_path=pg_catalog, public%')"""
+
+
 def render_verify(app, rows):
     # Packet 41H: verify checks trigger SHAPE (function, BEFORE UPDATE
     # FOR EACH ROW, enabled), not just name presence -- a disabled or
@@ -115,18 +157,21 @@ def render_verify(app, rows):
             "updatedAt trigger prep", "updatedAt trigger VERIFY (read-only)")
         + f"""
 -- Expected {len(rows)} triggers for {app}; missing/extra must both be 0.
--- Shape-exact (41H): BEFORE UPDATE FOR EACH ROW, enabled, expected
--- function. A disabled/wrong-function/AFTER trigger counts as both
--- missing (expected shape absent) and extra (unexpected shape present).
+-- Shape-exact (41H, hardened 42H): BEFORE UPDATE FOR EACH ROW, enabled,
+-- expected public function with exact generated body, no UPDATE OF
+-- column list (tgattr), no WHEN condition (tgqual). A disabled/
+-- wrong-function/AFTER/conditional trigger counts as both missing
+-- (expected shape absent) and extra (unexpected shape present).
 WITH expected(relname, tgname, fnname) AS (VALUES {expected}),
+{fn_expected_cte(rows)},
 actual AS (
   SELECT c.relname, t.tgname, p.proname,
-         (t.tgenabled = 'O' AND (t.tgtype & 19) = 19
-          AND (t.tgtype & 108) = 0) AS shape_ok
+         ({SHAPE_OK}) AS shape_ok
   FROM pg_trigger t
   JOIN pg_class c ON c.oid = t.tgrelid
   JOIN pg_namespace n ON n.oid = c.relnamespace
   JOIN pg_proc p ON p.oid = t.tgfoid
+  JOIN pg_namespace fn ON fn.oid = p.pronamespace
   WHERE n.nspname = 'public' AND NOT t.tgisinternal
     AND t.tgname LIKE '%\\_touch'
 )
@@ -169,16 +214,18 @@ WITH expected(relname, attname, expected_type, tgname, fnname) AS (
   VALUES
     {expected}
 ),
+{fn_expected_cte(rows)},
 actual AS (
-  SELECT c.relname, t.tgname, t.tgtype, t.tgenabled, p.proname
+  SELECT c.relname, t.tgname, p.proname,
+         ({SHAPE_OK}) AS shape_ok
   FROM pg_trigger t
   JOIN pg_class c ON c.oid = t.tgrelid
   JOIN pg_namespace n ON n.oid = c.relnamespace
   JOIN pg_proc p ON p.oid = t.tgfoid
+  JOIN pg_namespace fn ON fn.oid = p.pronamespace
   WHERE n.nspname = 'public' AND NOT t.tgisinternal
     AND t.tgname LIKE '%\\_touch'
 ),
-fn_expected AS (SELECT DISTINCT fnname FROM expected),
 counts AS (
   SELECT
     (SELECT count(*) FROM expected e
@@ -197,13 +244,11 @@ counts AS (
     ) AS type_mismatches,
     (SELECT count(*) FROM expected e
       JOIN actual a ON a.relname = e.relname AND a.tgname = e.tgname
-      WHERE a.proname = e.fnname AND a.tgenabled = 'O'
-        AND (a.tgtype & 19) = 19 AND (a.tgtype & 108) = 0
+      WHERE a.proname = e.fnname AND a.shape_ok
     ) AS existing_expected_triggers,
     (SELECT count(*) FROM expected e
       JOIN actual a ON a.relname = e.relname AND a.tgname = e.tgname
-      WHERE NOT (a.proname = e.fnname AND a.tgenabled = 'O'
-        AND (a.tgtype & 19) = 19 AND (a.tgtype & 108) = 0)
+      WHERE NOT (a.proname = e.fnname AND a.shape_ok)
     ) AS conflicting_triggers,
     (SELECT count(*) FROM actual a
       WHERE NOT EXISTS (
@@ -217,8 +262,10 @@ counts AS (
     (SELECT count(*) FROM fn_expected f
       JOIN pg_proc p ON p.proname = f.fnname
       JOIN pg_namespace n ON n.oid = p.pronamespace AND n.nspname = 'public'
+      JOIN pg_language l ON l.oid = p.prolang
       WHERE p.prosecdef
-        OR p.prosrc NOT LIKE '%clock_timestamp%'
+        OR p.prosrc <> f.expected_src
+        OR l.lanname <> 'plpgsql'
         OR coalesce(p.proconfig::text, '') NOT LIKE '%search_path=pg_catalog, public%'
     ) AS conflicting_functions
 )

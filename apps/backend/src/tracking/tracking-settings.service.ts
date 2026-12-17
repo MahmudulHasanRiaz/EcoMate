@@ -1,7 +1,14 @@
-import { Injectable, Logger, Optional } from '@nestjs/common';
+import { Inject, Injectable, Logger, Optional } from '@nestjs/common';
 import { FeatureFlagsService } from '@ecomate/feature-flags';
 import { ConfigService } from '@nestjs/config';
 import { PrismaService } from '../prisma/prisma.service';
+import { DATABASE_SERVICE } from '../database/database.module';
+import type { DatabaseService } from '../database/database.service';
+import { CLOSURE_FLAGS, type ClosureFlagsService } from '../database/flags';
+import {
+  TrackingSettingsDrizzleRepository,
+  selectTrackingSettingsRead,
+} from './tracking-settings-drizzle.repository';
 import { TrackingNormalizer } from './tracking.normalizer';
 import {
   META_DESTINATIONS_SETTING_KEY,
@@ -134,7 +141,20 @@ export class TrackingSettingsService {
     // tests / standalone construction keep working (absent = no entitlement
     // gate, matching the pre-gating behaviour of the other providers).
     @Optional() private readonly featureFlags?: FeatureFlagsService,
-  ) {}
+    // Packet42-B dual-path ('tracking.settings-read', flag OFF).
+    // TrackingModule already imports DatabaseModule +
+    // ClosureFlagsModule; optional so unit construction stays Prisma.
+    @Optional() @Inject(DATABASE_SERVICE) database?: DatabaseService,
+    @Optional()
+    @Inject(CLOSURE_FLAGS)
+    private readonly flags?: ClosureFlagsService,
+  ) {
+    this.drizzle = database
+      ? new TrackingSettingsDrizzleRepository(database)
+      : undefined;
+  }
+
+  private readonly drizzle?: TrackingSettingsDrizzleRepository;
 
   /** Paid-feature gate; absent service (tests) never blocks. */
   private hasFeature(key: string): boolean {
@@ -258,11 +278,19 @@ export class TrackingSettingsService {
 
   /** Read a system setting, falling back to an env var when the setting is absent or unreadable. */
   async get(systemKey: string, envKey: string | null): Promise<string | null> {
+    // Packet42-B 'tracking.settings-read' (flag OFF): selection
+    // before the try so enabled-but-unwired throws instead of
+    // being swallowed into the env fallback below.
+    const drizzle = selectTrackingSettingsRead(this.flags, this.drizzle);
     try {
-      const setting = await this.prisma.systemSetting.findFirst({
-        where: { key: systemKey },
-      });
-      if (setting?.value) return setting.value;
+      const value = drizzle
+        ? await drizzle.repository.settingValue(drizzle.tenantId, systemKey)
+        : (
+            await this.prisma.systemSetting.findFirst({
+              where: { key: systemKey },
+            })
+          )?.value;
+      if (value) return value;
     } catch (err) {
       this.logger.warn(`Failed to read setting ${systemKey}: ${err}`);
     }

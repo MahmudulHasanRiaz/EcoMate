@@ -256,9 +256,9 @@ describe('per-closure soak checklist generation', () => {
     expect(new Set(all.map((c) => c.key)).size).toBe(all.length);
     expect(buildAllSoakChecklists()).toEqual(all);
     const byMode = (mode: string) => all.filter((c) => c.mode === mode);
-    expect(byMode('dual-read')).toHaveLength(11);
+    expect(byMode('dual-read')).toHaveLength(17); // +6 packet42-G
     expect(byMode('readback-only')).toHaveLength(21); // +pos-write packet41-G
-    expect(byMode('cohort-flip-sampled').length).toBe(all.length - 32);
+    expect(byMode('cohort-flip-sampled').length).toBe(all.length - 38);
   });
 
   it('departments.reads: wired dual-read, exact env names, golden render', () => {
@@ -342,7 +342,7 @@ describe('per-closure soak checklist generation', () => {
     };
     walk(src);
     expect([...wired].sort()).toEqual([...WIRED_DUAL_READ_KEYS].sort());
-    expect(WIRED_DUAL_READ_KEYS).toHaveLength(11);
+    expect(WIRED_DUAL_READ_KEYS).toHaveLength(17); // +6 packet42-G
   });
 });
 

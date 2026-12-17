@@ -19,6 +19,11 @@ import {
 } from '../database/flags';
 import { getTenantContext, requireTenantId } from '../tenancy/tenant-context';
 import { CategoriesDrizzleRepository } from './categories-drizzle.repository';
+import {
+  SHADOW_COMPARE,
+  shadowReadOrNull,
+  type ShadowCompareService,
+} from '../database/shadow';
 
 @Injectable()
 export class CategoriesService {
@@ -40,6 +45,8 @@ export class CategoriesService {
     @Optional()
     @Inject(CLOSURE_FLAGS)
     private readonly flags?: ClosureFlagsService,
+    @Optional() @Inject(SHADOW_COMPARE)
+    private shadow?: ShadowCompareService,
   ) {
     this.drizzleReads = database
       ? new CategoriesDrizzleRepository(database)
@@ -156,12 +163,25 @@ export class CategoriesService {
     const cached = await this.cache.get<any[]>('categories:menu');
     if (cached) return cached;
     const drizzle = this.drizzleRead();
+    // Packet42-G shadow dual-read (categories.reads) at the raw-row
+    // level, before buildTree/enrich mutation; cache hit above means
+    // no shadow sample (cache must be bypassed/cleared for soak).
+    const prismaRead = () =>
+      this.prisma.category.findMany({
+        where: { showInMenu: true, isActive: true },
+        orderBy: { menuSortOrder: 'asc' },
+      });
+    const repo = this.drizzleReads;
+    const tenantId = getTenantContext()?.tenantId;
     const all = drizzle
       ? await drizzle.repository.findMenuCategories(drizzle.tenantId)
-      : await this.prisma.category.findMany({
-          where: { showInMenu: true, isActive: true },
-          orderBy: { menuSortOrder: 'asc' },
-        });
+      : await (shadowReadOrNull(
+          this.shadow,
+          'categories.reads',
+          tenantId,
+          prismaRead,
+          repo && tenantId ? () => repo.findMenuCategories(tenantId) : null,
+        ) ?? prismaRead());
     const roots = this.buildTree(all);
     await this.enrichWithDerivatives(roots);
     await this.cache.set('categories:menu', roots);
@@ -172,12 +192,25 @@ export class CategoriesService {
     const cached = await this.cache.get<any[]>('categories:tree');
     if (cached) return cached;
     const drizzle = this.drizzleRead();
+    // Packet42-G shadow dual-read (categories.reads) at the raw-row
+    // level, before buildTree/enrich mutation; cache hit above means
+    // no shadow sample (cache must be bypassed/cleared for soak).
+    const prismaRead = () =>
+      this.prisma.category.findMany({
+        where: { isActive: true },
+        orderBy: { sortOrder: 'asc' },
+      });
+    const repo = this.drizzleReads;
+    const tenantId = getTenantContext()?.tenantId;
     const all = drizzle
       ? await drizzle.repository.findTree(drizzle.tenantId)
-      : await this.prisma.category.findMany({
-          where: { isActive: true },
-          orderBy: { sortOrder: 'asc' },
-        });
+      : await (shadowReadOrNull(
+          this.shadow,
+          'categories.reads',
+          tenantId,
+          prismaRead,
+          repo && tenantId ? () => repo.findTree(tenantId) : null,
+        ) ?? prismaRead());
     const roots = this.buildTree(all);
     await this.enrichWithDerivatives(roots);
     await this.cache.set('categories:tree', roots);
@@ -194,17 +227,29 @@ export class CategoriesService {
     const cached = await this.cache.get<any[]>(cacheKey);
     if (cached) return cached;
     const drizzle = this.drizzleRead();
+    const prismaRead = () =>
+      this.prisma.category.findMany({
+        where:
+          filter.isActive !== undefined ? { isActive: filter.isActive } : {},
+        include: {
+          children: { where: { isActive: true } },
+          _count: { select: { productCategories: true } },
+        },
+        orderBy: { sortOrder: 'asc' },
+      });
+    const repo = this.drizzleReads;
+    const tenantId = getTenantContext()?.tenantId;
     const data = drizzle
       ? await drizzle.repository.findAll(drizzle.tenantId, filter.isActive)
-      : await this.prisma.category.findMany({
-          where:
-            filter.isActive !== undefined ? { isActive: filter.isActive } : {},
-          include: {
-            children: { where: { isActive: true } },
-            _count: { select: { productCategories: true } },
-          },
-          orderBy: { sortOrder: 'asc' },
-        });
+      : await (shadowReadOrNull(
+          this.shadow,
+          'categories.reads',
+          tenantId,
+          prismaRead,
+          repo && tenantId
+            ? () => repo.findAll(tenantId, filter.isActive)
+            : null,
+        ) ?? prismaRead());
     await this.enrichWithDerivatives(data);
     await this.cache.set(cacheKey, data);
     return data;
@@ -212,16 +257,26 @@ export class CategoriesService {
 
   async findOne(id: string) {
     const drizzle = this.drizzleRead();
+    const prismaRead = () =>
+      this.prisma.category.findFirst({
+        where: { id },
+        include: {
+          children: true,
+          parent: true,
+          _count: { select: { productCategories: true } },
+        },
+      });
+    const repo = this.drizzleReads;
+    const tenantId = getTenantContext()?.tenantId;
     const cat = drizzle
       ? await drizzle.repository.findOne(drizzle.tenantId, id)
-      : await this.prisma.category.findFirst({
-          where: { id },
-          include: {
-            children: true,
-            parent: true,
-            _count: { select: { productCategories: true } },
-          },
-        });
+      : await (shadowReadOrNull(
+          this.shadow,
+          'categories.reads',
+          tenantId,
+          prismaRead,
+          repo && tenantId ? () => repo.findOne(tenantId, id) : null,
+        ) ?? prismaRead());
     if (!cat) throw new NotFoundException('Category not found');
     await this.enrichWithDerivatives([cat]);
     return cat;

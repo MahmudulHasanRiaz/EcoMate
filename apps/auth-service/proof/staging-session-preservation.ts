@@ -1,7 +1,10 @@
 // Packet 37 batch F staging session-preservation proof harness,
 // hardened packet 39 batch E + packet 40 batch F (preflight phase,
 // redacted evidence JSONL, cookie-attribute fingerprint pin,
-// private state-dir guard). Operator runbook:
+// private state-dir guard) + packet 42 batch F (no silent baseline
+// overwrite, cleanup identity pin, 0700/0600 enforced on read and
+// evidence append too, state/evidence paths pre-checked before any
+// session is minted so a bad path cannot orphan a mint). Runbook:
 // docs/STAGING-SESSION-PRESERVATION-RUNBOOK.md.
 //
 // PREP ONLY. This file changes no flags, restarts nothing and touches
@@ -51,6 +54,8 @@ import { createHash, randomBytes } from 'node:crypto';
 import {
   appendFileSync,
   chmodSync,
+  closeSync,
+  openSync,
   lstatSync,
   statSync,
   readFileSync,
@@ -198,7 +203,13 @@ export function validateEnvDetailed(
   if (parsed.service !== 'auth-service' || parsed.level !== 'info') {
     throw new Error('boot log line must be the full logger line (service=auth-service, level=info)');
   }
-  const ts = typeof parsed.ts === 'string' ? Date.parse(parsed.ts) : NaN;
+  // Logger emits ISO-8601; Date.parse alone also accepts e.g.
+  // "Dec 18 2026", which is never a real boot line (42 F).
+  const ts =
+    typeof parsed.ts === 'string' &&
+    /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(\.\d+)?(Z|[+-]\d{2}:?\d{2})$/.test(parsed.ts)
+      ? Date.parse(parsed.ts)
+      : NaN;
   if (!Number.isFinite(ts)) {
     throw new Error('boot log line ts missing/unparseable; paste the full logger line');
   }
@@ -258,8 +269,23 @@ export function parseState(raw: unknown): ProofState {
   if (!s.cookieAttrs || !/session_token\[/.test(s.cookieAttrs)) {
     throw new Error('state cookieAttrs missing; re-run baseline');
   }
-  if (!s.cookie || !/(^|;\s*)[^=;]*session_token=[^;]+/.test(s.cookie)) {
+  if (!s.cookie || typeof s.cookie !== 'string') {
     throw new Error('state cookie has no session_token');
+  }
+  // 42 F: the state cookie goes verbatim into a Cookie header. Only
+  // the session_token/session_data pairs cookiePair() kept may be
+  // present, exactly one token, no CR/LF/control header injection.
+  if (/[\u0000-\u001f\u007f]/.test(s.cookie)) {
+    throw new Error('state cookie contains control characters; re-run baseline');
+  }
+  const pairs = s.cookie.split(';').map((x) => x.trim()).filter(Boolean);
+  const names = pairs.map((pair) => pair.slice(0, pair.indexOf('=')));
+  if (
+    pairs.some((pair) => pair.indexOf('=') <= 0 || pair.indexOf('=') === pair.length - 1) ||
+    names.some((n) => !/session_(token|data)$/.test(n)) ||
+    names.filter((n) => /session_token$/.test(n)).length !== 1
+  ) {
+    throw new Error('state cookie must hold exactly one session_token (plus optional session_data); re-run baseline');
   }
   for (const k of ['tokenSha256', 'userIdSha256'] as const) {
     if (!/^[0-9a-f]{64}$/.test(s[k] ?? '')) throw new Error(`state ${k} malformed`);
@@ -491,6 +517,9 @@ function assertPreserved(state: ProofState, s: ResolvedSession): void {
 }
 
 function assertStateFresh(state: ProofState, nowMs: number): void {
+  if (Date.parse(state.mintedAt) - nowMs > MAX_CLOCK_SKEW_MS) {
+    throw new Error('saved session mintedAt is in the future; state/clock wrong, re-run from baseline');
+  }
   if (nowMs >= Date.parse(state.expiresAt)) {
     throw new Error('saved session already expired; re-run from baseline');
   }
@@ -510,26 +539,53 @@ export async function runPhase(
     writeState: (s: ProofState) => void;
     deleteState: () => void;
     appendEvidence?: (r: EvidenceRecord) => void;
+    /** 42 F: true if any state file (incl. symlink) already exists. */
+    stateExists?: () => boolean;
+    /** 42 F: validate state path before minting (no orphan mint). */
+    checkStatePath?: () => void;
+    /** 42 F: validate evidence path before minting. */
+    checkEvidencePath?: () => void;
   },
   opts: { nowMs?: number } = {},
 ): Promise<string> {
   const nowMs = opts.nowMs ?? Date.now();
   const { url, bootTs, adapter } = validateEnvDetailed(env, phase, nowMs);
+  // 42 F: fail on a bad state/evidence path BEFORE health/sign-in.
+  // Previously a non-private state dir was only hit at writeState,
+  // after sign-in had already minted a session nothing recorded.
+  if (phase !== 'preflight') io.checkStatePath?.();
+  io.checkEvidencePath?.();
+  if (phase === 'baseline-prisma' && io.stateExists?.()) {
+    // Never silently overwrite a live-cookie state mid-sequence:
+    // the old session would be orphaned and the sequence corrupted.
+    throw new Error(
+      'state file already exists; refusing to overwrite it with a new baseline — run cleanup (or finish the sequence) first, never delete it manually while its session may be live',
+    );
+  }
   await health(fetchFn, url);
   const evidence = (
     state: ProofState | null,
     adapterAttested: 'prisma' | 'drizzle' | null,
-  ): void =>
-    io.appendEvidence?.({
-      ts: new Date(nowMs).toISOString(),
-      phase,
-      host: url.host,
-      adapterAttested,
-      bootTs,
-      tokenSha256: state?.tokenSha256 ?? null,
-      expiresAt: state?.expiresAt ?? null,
-      result: 'PASS',
-    });
+  ): void => {
+    try {
+      io.appendEvidence?.({
+        ts: new Date(nowMs).toISOString(),
+        phase,
+        host: url.host,
+        adapterAttested,
+        bootTs,
+        tokenSha256: state?.tokenSha256 ?? null,
+        expiresAt: state?.expiresAt ?? null,
+        result: 'PASS',
+      });
+    } catch (err) {
+      // State may already have advanced; a blind re-run would be
+      // out-of-order (or, for baseline, now refused). Say so.
+      throw new Error(
+        `evidence append failed after ${phase} work succeeded (${err instanceof Error ? err.message : 'error'}); do NOT re-run this phase — state has advanced, fix the evidence path and file the PASS line manually`,
+      );
+    }
+  };
   if (phase === 'preflight') {
     // Env + boot-line + health only: no sign-in, no state touched.
     // Run before baseline and after every flip/restart so a wrong
@@ -553,6 +609,20 @@ export async function runPhase(
       io.deleteState();
       evidence(state, null);
       return `PASS cleanup host=${url.host} session already unresolved (expired/revoked), state deleted`;
+    }
+    // 42 F: the resolving session must be the recorded one. A
+    // cookie resolving to a different token/user means the state
+    // was corrupted or swapped; signing it out would revoke a
+    // session this proof never minted and still print PASS.
+    // Expiry is not pinned here (a >1d-delayed cleanup may have
+    // slid); token + user identity is.
+    if (
+      sha256(before.token) !== state.tokenSha256 ||
+      sha256(before.userId) !== state.userIdSha256
+    ) {
+      throw new Error(
+        'cleanup session identity does not match state (token/user changed); refusing sign-out, state kept for investigation',
+      );
     }
     const r = await call(fetchFn, url, '/api/better-auth/sign-out', {
       body: {},
@@ -606,22 +676,49 @@ export async function runPhase(
   return `PASS verify-drizzle host=${url.host} adapter=drizzle(attested,boot=${bootTs}) preservedTokenSha256=${state.tokenSha256.slice(0, 12)} expiresAt=${state.expiresAt} newTokenSha256=${fresh.tokenSha256.slice(0, 12)} tampered=rejected`;
 }
 
-/** Atomic 0600 state write; refuses a symlinked state path. */
-export function writeStateFile(statePath: string, s: ProofState): void {
-  const dir = statSync(dirname(statePath));
-  if (!dir.isDirectory()) throw new Error('state parent is not a directory');
-  if ((dir.mode & 0o022) !== 0) {
+/** 42 F: parent must be fully private (0700), not merely unwritable. */
+function assertPrivateParent(filePath: string, label: string): void {
+  const dir = statSync(dirname(filePath));
+  if (!dir.isDirectory()) throw new Error(`${label} parent is not a directory`);
+  if ((dir.mode & 0o077) !== 0) {
     throw new Error(
-      'state parent directory is group/world-writable; use a private dir (0700) for the live-cookie state file',
+      `${label} parent directory is not private (mode ${(dir.mode & 0o777).toString(8)}); chmod 700 it — it holds the live-cookie state / proof evidence`,
     );
   }
+}
+
+function assertNotSymlink(filePath: string, label: string): boolean {
   try {
-    if (lstatSync(statePath).isSymbolicLink()) {
-      throw new Error('state path is a symlink; refusing to write live cookie through it');
+    if (lstatSync(filePath).isSymbolicLink()) {
+      throw new Error(`${label} path is a symlink; refusing to use it`);
     }
+    return true;
   } catch (err) {
-    if ((err as NodeJS.ErrnoException).code !== 'ENOENT') throw err;
+    if ((err as NodeJS.ErrnoException).code === 'ENOENT') return false;
+    throw err;
   }
+}
+
+/** Pre-mint check: state path usable (private dir, no symlink). */
+export function checkStatePath(statePath: string): void {
+  assertPrivateParent(statePath, 'state');
+  assertNotSymlink(statePath, 'state');
+}
+
+/** Any state entry at all, including a dangling symlink. */
+export function stateFileExists(statePath: string): boolean {
+  try {
+    lstatSync(statePath);
+    return true;
+  } catch (err) {
+    if ((err as NodeJS.ErrnoException).code === 'ENOENT') return false;
+    throw err;
+  }
+}
+
+/** Atomic 0600 state write; refuses a symlinked state path. */
+export function writeStateFile(statePath: string, s: ProofState): void {
+  checkStatePath(statePath);
   const tmp = join(
     dirname(statePath),
     `.p39e-state-${randomBytes(6).toString('hex')}.tmp`,
@@ -637,24 +734,44 @@ export function writeStateFile(statePath: string, s: ProofState): void {
  * refused). Evidence is the fileable proof packet; it never carries
  * cookie/password/email, only hashes + attested adapter + boot ts.
  */
+/**
+ * Pre-mint check: evidence path appendable (private dir, no
+ * symlink, existing file already 0600 — a group/world-readable
+ * evidence file is refused, not silently chmodded after append).
+ * Creates the empty 0600 file so writability is proven up front.
+ */
+export function checkEvidencePath(evidencePath: string): void {
+  assertPrivateParent(evidencePath, 'evidence');
+  if (assertNotSymlink(evidencePath, 'evidence')) {
+    const mode = statSync(evidencePath).mode & 0o777;
+    if ((mode & 0o077) !== 0) {
+      throw new Error(
+        `evidence file mode ${mode.toString(8)} is group/world-accessible; chmod 600 it or start a fresh evidence file`,
+      );
+    }
+  }
+  closeSync(openSync(evidencePath, 'a', 0o600));
+  chmodSync(evidencePath, 0o600);
+}
+
 export function appendEvidenceFile(
   evidencePath: string,
   r: EvidenceRecord,
 ): void {
-  try {
-    if (lstatSync(evidencePath).isSymbolicLink()) {
-      throw new Error('evidence path is a symlink; refusing to append');
-    }
-  } catch (err) {
-    if ((err as NodeJS.ErrnoException).code !== 'ENOENT') throw err;
-  }
+  checkEvidencePath(evidencePath);
   appendFileSync(evidencePath, `${JSON.stringify(r)}\n`, { mode: 0o600 });
   chmodSync(evidencePath, 0o600);
 }
 
 export function readStateFile(statePath: string): ProofState {
-  if (lstatSync(statePath).isSymbolicLink()) {
-    throw new Error('state path is a symlink; refusing to read it');
+  // 42 F: 0600 was write-only; a state file later chmodded open
+  // (live cookie inside) must fail closed on read too.
+  checkStatePath(statePath);
+  const mode = statSync(statePath).mode & 0o777;
+  if ((mode & 0o077) !== 0) {
+    throw new Error(
+      `state file mode ${mode.toString(8)} is group/world-accessible (live cookie inside); chmod 600 it before continuing`,
+    );
   }
   return parseState(JSON.parse(readFileSync(statePath, 'utf8')) as unknown);
 }
@@ -673,6 +790,11 @@ async function main(): Promise<void> {
     readState: () => readStateFile(statePath!),
     writeState: (s) => writeStateFile(statePath!, s),
     deleteState: () => rmSync(statePath!, { force: true }),
+    stateExists: () => stateFileExists(statePath!),
+    checkStatePath: () => checkStatePath(statePath!),
+    checkEvidencePath: evidencePath
+      ? () => checkEvidencePath(evidencePath)
+      : undefined,
     appendEvidence: evidencePath
       ? (r) => appendEvidenceFile(evidencePath, r)
       : undefined,

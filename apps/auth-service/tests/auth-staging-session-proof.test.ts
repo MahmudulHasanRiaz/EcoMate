@@ -19,10 +19,13 @@ import { join } from 'node:path';
 import { test } from 'node:test';
 import {
   appendEvidenceFile,
+  checkEvidencePath,
+  checkStatePath,
   KNOWN_CLOSURES,
   parseState,
   readStateFile,
   runPhase,
+  stateFileExists,
   validateEnv,
   writeStateFile,
   type EvidenceRecord,
@@ -336,9 +339,115 @@ test('40F state parent dir must be private (not group/world-writable)', async ()
   chmodSync(dir, 0o777);
   assert.throws(
     () => writeStateFile(join(dir, 'state.json'), m.get()!),
-    /group\/world-writable/,
+    /not private/,
+  );
+  // 42 F: readable-but-not-writable (0755) is refused too (0700).
+  chmodSync(dir, 0o755);
+  assert.throws(
+    () => writeStateFile(join(dir, 'state.json'), m.get()!),
+    /not private.*chmod 700/,
   );
   chmodSync(dir, 0o700);
   writeStateFile(join(dir, 'state.json'), m.get()!);
   assert.equal(statSync(join(dir, 'state.json')).mode & 0o777, 0o600);
+});
+
+test('42F baseline refuses to overwrite existing state, before any fetch', async () => {
+  const { fetchFn, seen } = mockFetch();
+  const m = memIo();
+  await runPhase('baseline-prisma', baseEnv('prisma', -60_000), fetchFn, m.io, { nowMs: NOW });
+  const io = { ...m.io, stateExists: () => m.get() !== null };
+  const before = seen.length;
+  await assert.rejects(
+    runPhase('baseline-prisma', baseEnv('prisma', -30_000), fetchFn, io, { nowMs: NOW }),
+    /already exists; refusing to overwrite/,
+  );
+  assert.equal(seen.length, before, 'no health/sign-in before the refusal');
+  assert.equal(m.get()!.phase, 'baseline-prisma', 'original state untouched');
+});
+
+test('42F cleanup identity pin: swapped token refused, no sign-out', async () => {
+  const { fetchFn, seen } = mockFetch();
+  const m = memIo();
+  await runPhase('baseline-prisma', baseEnv('prisma', -60_000), fetchFn, m.io, { nowMs: NOW });
+  m.set({ ...m.get()!, tokenSha256: '0'.repeat(64) });
+  await assert.rejects(
+    runPhase('cleanup', baseEnv('prisma'), fetchFn, m.io, { nowMs: NOW }),
+    /identity does not match state.*state kept/,
+  );
+  assert.ok(m.get(), 'state kept');
+  assert.ok(!seen.some((x) => x.includes('sign-out')), 'never signs out a session it did not mint');
+});
+
+test('42F permissions enforced on read/evidence, paths pre-checked', async () => {
+  const { fetchFn } = mockFetch();
+  const m = memIo();
+  await runPhase('baseline-prisma', baseEnv('prisma', -60_000), fetchFn, m.io, { nowMs: NOW });
+  const dir = mkdtempSync(join(tmpdir(), 'p42f-perms-'));
+  chmodSync(dir, 0o700);
+  const statePath = join(dir, 'state.json');
+  assert.equal(stateFileExists(statePath), false);
+  writeStateFile(statePath, m.get()!);
+  assert.equal(stateFileExists(statePath), true);
+  chmodSync(statePath, 0o644);
+  assert.throws(() => readStateFile(statePath), /group\/world-accessible.*chmod 600/);
+  chmodSync(statePath, 0o600);
+  assert.equal(readStateFile(statePath).phase, 'baseline-prisma');
+  // Evidence: pre-check creates 0600; open mode / open dir refused.
+  const evPath = join(dir, 'evidence.jsonl');
+  checkEvidencePath(evPath);
+  assert.equal(statSync(evPath).mode & 0o777, 0o600);
+  chmodSync(evPath, 0o640);
+  assert.throws(() => checkEvidencePath(evPath), /group\/world-accessible/);
+  assert.throws(
+    () => appendEvidenceFile(evPath, { ts: bootAt(0), phase: 'preflight', host: 'h', adapterAttested: null, bootTs: null, tokenSha256: null, expiresAt: null, result: 'PASS' }),
+    /group\/world-accessible/,
+  );
+  chmodSync(evPath, 0o600);
+  chmodSync(dir, 0o755);
+  assert.throws(() => checkStatePath(statePath), /not private/);
+  assert.throws(() => checkEvidencePath(evPath), /not private/);
+  assert.throws(() => readStateFile(statePath), /not private/);
+  chmodSync(dir, 0o700);
+});
+
+test('42F state cookie strictness, ISO boot ts, minted-in-future', async () => {
+  const { fetchFn } = mockFetch();
+  const m = memIo();
+  await runPhase('baseline-prisma', baseEnv('prisma', -120_000), fetchFn, m.io, { nowMs: NOW });
+  const st = m.get()!;
+  assert.throws(() => parseState({ ...st, cookie: `${st.cookie}\r\nX-Injected: 1` }), /control characters/);
+  assert.throws(() => parseState({ ...st, cookie: `${st.cookie}; better-auth.session_token=other.sig` }), /exactly one session_token/);
+  assert.throws(() => parseState({ ...st, cookie: `${st.cookie}; other=1` }), /exactly one session_token/);
+  assert.equal(parseState({ ...st, cookie: `${st.cookie}; better-auth.session_data=cache` }).phase, 'baseline-prisma');
+  // Non-ISO boot ts is never a real logger line.
+  const line = JSON.parse(baseEnv('prisma').AUTH_STAGING_ADAPTER_LOG_LINE);
+  assert.throws(
+    () => validateEnv({ ...baseEnv('prisma'), AUTH_STAGING_ADAPTER_LOG_LINE: JSON.stringify({ ...line, ts: 'Dec 18 2026' }) }, 'baseline-prisma', NOW),
+    /ts missing\/unparseable/,
+  );
+  m.set({ ...st, mintedAt: new Date(NOW + 3600_000).toISOString() });
+  await assert.rejects(
+    runPhase('verify-drizzle', baseEnv('drizzle', -60_000), fetchFn, m.io, { nowMs: NOW }),
+    /mintedAt is in the future/,
+  );
+});
+
+test('42F evidence failure after mint says do-not-rerun, state advanced', async () => {
+  const { fetchFn } = mockFetch();
+  const m = memIo();
+  const io = {
+    ...m.io,
+    stateExists: () => m.get() !== null,
+    appendEvidence: () => { throw new Error('disk full'); },
+  };
+  await assert.rejects(
+    runPhase('baseline-prisma', baseEnv('prisma', -60_000), fetchFn, io, { nowMs: NOW }),
+    /evidence append failed after baseline-prisma.*do NOT re-run/,
+  );
+  assert.ok(m.get(), 'state advanced despite evidence failure');
+  await assert.rejects(
+    runPhase('baseline-prisma', baseEnv('prisma', -30_000), fetchFn, io, { nowMs: NOW }),
+    /refusing to overwrite/,
+  );
 });

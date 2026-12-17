@@ -69,6 +69,12 @@ describe('shadow harness wiring scope (packet40-B)', () => {
       }
     }
     expect(offenders.sort()).toEqual([
+      'apps/backend/src/attributes/attributes.module.ts',
+      'apps/backend/src/attributes/attributes.service.ts',
+      'apps/backend/src/brands/brands.module.ts',
+      'apps/backend/src/brands/brands.service.ts',
+      'apps/backend/src/categories/categories.module.ts',
+      'apps/backend/src/categories/categories.service.ts',
       'apps/backend/src/checkout-leads/checkout-leads.module.ts',
       'apps/backend/src/checkout-leads/checkout-leads.service.ts',
       'apps/backend/src/departments/departments.module.ts',
@@ -87,8 +93,14 @@ describe('shadow harness wiring scope (packet40-B)', () => {
       'apps/backend/src/pos/sessions.service.ts',
       'apps/backend/src/products/products.module.ts',
       'apps/backend/src/products/products.service.ts',
+      'apps/backend/src/reviews/reviews.module.ts',
+      'apps/backend/src/reviews/reviews.service.ts',
+      'apps/backend/src/shipping/shipping.module.ts',
+      'apps/backend/src/shipping/shipping.service.ts',
       'apps/backend/src/stock/stock.module.ts',
       'apps/backend/src/stock/stock.service.ts',
+      'apps/backend/src/tags/tags.module.ts',
+      'apps/backend/src/tags/tags.service.ts',
       'apps/backend/src/warehouses/warehouses.module.ts',
       'apps/backend/src/warehouses/warehouses.service.ts',
     ]);
@@ -136,7 +148,7 @@ describe('shadow env companions (OFF everywhere)', () => {
     }
   });
 
-  it('96 per-closure companions present OFF in every env surface (packet39-C)', () => {
+  it('114 per-closure companions present OFF in every env surface (packet39-C+42-G)', () => {
     // Cohort-scoped shadow (CUTOVER-GATES C-G1: one test tenant) is
     // now expressible: DRIZZLE_SHADOW_CLOSURE_<KEY>(+_TENANTS
     // +_SAMPLE_RATE) for the 31 manifest closures, empty = OFF.
@@ -149,7 +161,7 @@ describe('shadow env companions (OFF everywhere)', () => {
       const distinct = new Set(
         read(rel).match(/DRIZZLE_SHADOW_CLOSURE_[A-Z0-9_]+/g) ?? [],
       );
-      expect(distinct.size).toBe(96);
+      expect(distinct.size).toBe(114);
     }
     expect(read('docker-compose.yml')).toContain(
       'DRIZZLE_SHADOW_CLOSURE_DEPARTMENTS_READS_TENANTS: ' +

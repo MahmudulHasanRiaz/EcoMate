@@ -6,6 +6,7 @@ import { MediaResolverService } from '../media/media-resolver.service';
 import { StorageService } from '../storage/storage.service';
 import { DatabaseModule } from '../database/database.module';
 import { ClosureFlagsModule } from '../database/flags';
+import { ShadowModule } from '../database/shadow';
 
 /**
  * DatabaseModule + ClosureFlagsModule are imported for the
@@ -21,10 +22,10 @@ import { ClosureFlagsModule } from '../database/flags';
  * closure-flags.registry.ts with its env companions in
  * docker-compose.yml, .env.example, apps/backend/.env.example and
  * portainer/portainer-stack.json (change-completeness rule);
- * defaults are off (fail-to-Prisma).
+ * defaults are off (fail-to-Prisma). Packet42-G imports ShadowModule: dual-read shadow companions OFF.
  */
 @Module({
-  imports: [DatabaseModule, ClosureFlagsModule],
+  imports: [DatabaseModule, ClosureFlagsModule, ShadowModule],
   controllers: [CategoriesController],
   providers: [
     CategoriesService,

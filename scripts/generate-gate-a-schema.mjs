@@ -105,9 +105,28 @@ export function parseCatalog(rows) {
     return tables.get(name);
   };
   const enums = new Map();
+  const nonPublicEnums = [];
+  // Packet 42H: duplicate catalog rows must fail closed. Previously a
+  // repeated section+key silently overwrote/pushed (enum, table) or
+  // duplicated (column/index/constraint), so a corrupted or merged
+  // catalog dump could false-pass Gate A/B.
+  const seenRows = new Set();
   for (const row of rows) {
+    const rowId = `${row.section}\u0000${row.key}`;
+    if (seenRows.has(rowId)) {
+      throw new Error(`duplicate catalog row ${row.section} ${row.key}`);
+    }
+    seenRows.add(rowId);
     if (row.section === 'enums') {
-      enums.set(row.key, row.definition ? row.definition.split(',') : []);
+      // Keys are schema-qualified (42H); bare names are legacy fixtures.
+      // Non-public enums are residuals, never merged into public by name.
+      const dot = row.key.indexOf('.');
+      if (dot > 0 && row.key.slice(0, dot) !== 'public') {
+        nonPublicEnums.push(row.key);
+        continue;
+      }
+      const name = dot > 0 ? row.key.slice(dot + 1) : row.key;
+      enums.set(name, row.definition ? row.definition.split(',') : []);
       continue;
     }
     if (!row.key.startsWith('public.')) continue;
@@ -238,8 +257,26 @@ export function parseCatalog(rows) {
       });
     }
   }
-  for (const t of tables.values()) t.columns.sort((a, b) => a.attnum - b.attnum);
-  return { tables, enums };
+  for (const t of tables.values()) {
+    t.columns.sort((a, b) => a.attnum - b.attnum);
+    // Same-name objects on one table (possible only from a merged/
+    // corrupted dump; PG forbids most) must not hide behind Map keys
+    // in the verifier.
+    for (const [kind, items] of [
+      ['column', t.columns], ['index', t.indexes], ['fk', t.fks],
+      ['check', t.checks], ['unique', t.uniques], ['policy', t.policyDetails],
+    ]) {
+      const names = items.map((i) => i.name);
+      if (new Set(names).size !== names.length) {
+        throw new Error(`duplicate ${kind} name on table ${t.name}: ${names.join(',')}`);
+      }
+    }
+    const attnums = t.columns.map((c) => c.attnum);
+    if (new Set(attnums).size !== attnums.length) {
+      throw new Error(`duplicate column attnum on table ${t.name}`);
+    }
+  }
+  return { tables, enums, nonPublicEnums: nonPublicEnums.sort() };
 }
 
 /** Existing hand-written schema exports: table/enum name -> {varName, file}. */

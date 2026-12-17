@@ -14,6 +14,11 @@ import {
   type ClosureKey,
 } from '../database/flags';
 import { getTenantContext, requireTenantId } from '../tenancy/tenant-context';
+import {
+  SHADOW_COMPARE,
+  shadowReadOrNull,
+  type ShadowCompareService,
+} from '../database/shadow';
 import { BrandsDrizzleRepository } from './brands-drizzle.repository';
 import { CreateBrandDto } from './dto/create-brand.dto';
 import { UpdateBrandDto } from './dto/update-brand.dto';
@@ -35,6 +40,8 @@ export class BrandsService {
     @Optional()
     @Inject(CLOSURE_FLAGS)
     private flags?: ClosureFlagsService,
+    @Optional() @Inject(SHADOW_COMPARE)
+    private shadow?: ShadowCompareService,
   ) {
     this.drizzleReads = database
       ? new BrandsDrizzleRepository(database)
@@ -132,29 +139,54 @@ export class BrandsService {
     if (drizzle) {
       return drizzle.repository.findAll(drizzle.tenantId, activeOnly);
     }
-    return this.prisma.brand.findMany({
-      where: activeOnly ? { isActive: true } : undefined,
-      orderBy: { createdAt: 'desc' },
-      include: {
-        _count: {
-          select: { products: true },
+    // Packet42-G shadow dual-read (brands.reads): Prisma live truth;
+    // Drizzle detached compare, hashed diffs only. OFF/no-tenant =
+    // direct Prisma (public route without context never shadows).
+    const prismaRead = () =>
+      this.prisma.brand.findMany({
+        where: activeOnly ? { isActive: true } : undefined,
+        orderBy: { createdAt: 'desc' },
+        include: {
+          _count: {
+            select: { products: true },
+          },
         },
-      },
-    });
+      });
+    const repo = this.drizzleReads;
+    const tenantId = getTenantContext()?.tenantId;
+    return (
+      shadowReadOrNull(
+        this.shadow,
+        'brands.reads',
+        tenantId,
+        prismaRead,
+        repo && tenantId ? () => repo.findAll(tenantId, activeOnly) : null,
+      ) ?? prismaRead()
+    );
   }
 
   async findOne(id: string) {
     const drizzle = this.drizzleRead();
+    const prismaRead = () =>
+      this.prisma.brand.findFirst({
+        where: { id },
+        include: {
+          _count: {
+            select: { products: true },
+          },
+        },
+      });
+    const repo = this.drizzleReads;
+    const tenantId = getTenantContext()?.tenantId;
     const brand = drizzle
       ? await drizzle.repository.findOne(drizzle.tenantId, id)
-      : await this.prisma.brand.findFirst({
-          where: { id },
-          include: {
-            _count: {
-              select: { products: true },
-            },
-          },
-        });
+      : await (shadowReadOrNull(
+          this.shadow,
+          'brands.reads',
+          tenantId,
+          prismaRead,
+          repo && tenantId ? () => repo.findOne(tenantId, id) : null,
+        ) ?? prismaRead());
     if (!brand) {
       throw new NotFoundException(`Brand with ID ${id} not found`);
     }

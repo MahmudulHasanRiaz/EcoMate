@@ -1,6 +1,7 @@
 import { Module } from '@nestjs/common';
 import { DatabaseModule } from '../database/database.module';
 import { ClosureFlagsModule } from '../database/flags';
+import { ShadowModule } from '../database/shadow';
 import { AttributesController } from './attributes.controller';
 import { AttributesService } from './attributes.service';
 
@@ -19,10 +20,10 @@ import { AttributesService } from './attributes.service';
  * with DRIZZLE_CLOSURE_ATTRIBUTES_READS(+_TENANTS) companions in
  * docker-compose.yml, .env.example, apps/backend/.env.example and
  * portainer/portainer-stack.json (change-completeness rule);
- * defaults are off (fail-to-Prisma).
+ * defaults are off (fail-to-Prisma). Packet42-G imports ShadowModule: dual-read shadow companions OFF.
  */
 @Module({
-  imports: [DatabaseModule, ClosureFlagsModule],
+  imports: [DatabaseModule, ClosureFlagsModule, ShadowModule],
   controllers: [AttributesController],
   providers: [AttributesService],
 })

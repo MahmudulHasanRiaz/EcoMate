@@ -148,3 +148,22 @@ cross-tenant GUC updates 0 rows with stamp untouched.
 `generate.py --check` clean (153/44/6); only `verify-*.sql` changed.
 Scratch proof is not staging proof; per-DB sign-off still owed,
 no live DDL, no push in this batch.
+
+## Proof update (packet 42H, scratch only)
+
+Verify/preflight shape hardened in `generate.py` (only `verify-*.sql`
++ `preflight-*.sql` regenerated; apply/rollback SQL unchanged):
+BEFORE UPDATE + enabled + expected function name was not enough — an
+`UPDATE OF <col>` trigger (`tgattr`), a `WHEN`-conditional trigger
+(`tgqual`), a same-named function in another schema, and a same-named
+public function whose body mentions `clock_timestamp()` but never
+stamps all passed verify 0/0 and preflight blockers=0. Shape now also
+requires empty `tgattr`, `tgqual IS NULL`, function in `public`, and
+exact generated `prosrc` + plpgsql + non-secdef + pinned search_path.
+Golden expanded 62 → **81/81 pass**: the four planted shapes each fail
+verify and block preflight on backend (+ restore clean), backend
+MERGE matched-update stamps and UPSERT explicit value preserved,
+platform TZ Asia/Dhaka UTC stamp + UPSERT + no-op stamps, auth
+explicit preserved + UPSERT stamp. `generate.py --check` clean
+(153/44/6). Scratch proof is not staging proof; per-DB sign-off still
+owed, no live DDL, no push in this batch.

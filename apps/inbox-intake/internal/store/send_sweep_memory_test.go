@@ -1,0 +1,51 @@
+package store
+
+import (
+	"context"
+	"testing"
+	"time"
+
+	"github.com/MahmudulHasanRiaz/EcoMate/apps/inbox-intake/internal/domain"
+)
+
+// Packet42-D: MemoryStore sweep legs match Postgres/Node
+// predicates (live claim excluded/fenced, exhausted split).
+func TestMemorySendSweepParity(t *testing.T) {
+	s := NewMemoryStore()
+	ctx := context.Background()
+	now := nowMS()
+	old := now.Add(-600 * time.Second)
+	liveUntil := now.Add(2 * time.Minute)
+	seed := func(id string, attempts int, send *domain.SendStamp) {
+		s.messages[id] = &domain.Message{
+			ID: id, TenantID: "tenant-a", ConversationID: "conv-1",
+			Direction: domain.DirectionOutbound, Status: domain.StatusQueued,
+			Attempts: attempts, CreatedAt: old, Send: send,
+		}
+		s.order = append(s.order, id)
+	}
+	seed("stuck", 2, nil)
+	seed("live", 1, &domain.SendStamp{ClaimOwner: "node:live", ClaimUntil: &liveUntil})
+	seed("exhausted", SendMaxAttempts, nil)
+
+	rows, err := s.StuckQueued(ctx, "tenant-a", 0, 0)
+	if err != nil || len(rows) != 1 || rows[0].ID != "stuck" || rows[0].Attempts != 2 {
+		t.Fatalf("stuck = %+v %v", rows, err)
+	}
+	if n, err := s.StuckExhaustedCount(ctx, "tenant-a", 0); err != nil || n != 1 {
+		t.Fatalf("exhausted = %d %v", n, err)
+	}
+	if applied, err := s.MarkSendFailed(ctx, "tenant-a", "live", "stale", false); err != nil || applied {
+		t.Fatalf("live markFailed applied=%v err=%v", applied, err)
+	}
+	if applied, err := s.MarkSendFailed(ctx, "tenant-b", "stuck", "x", false); err != nil || applied {
+		t.Fatalf("cross-tenant markFailed applied=%v err=%v", applied, err)
+	}
+	if applied, err := s.MarkSendFailed(ctx, "tenant-a", "exhausted", "budget", true); err != nil || !applied {
+		t.Fatalf("exhausted markFailed applied=%v err=%v", applied, err)
+	}
+	if got := s.messages["exhausted"]; got.Status != domain.StatusFailed ||
+		got.Attempts != SendMaxAttempts+1 || got.Send.Outcome != "failed" {
+		t.Fatalf("exhausted after = %+v stamp %+v", got, got.Send)
+	}
+}

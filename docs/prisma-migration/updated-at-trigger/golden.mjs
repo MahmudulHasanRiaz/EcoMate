@@ -20,6 +20,11 @@
 // behaviour adds UPSERT DO UPDATE stamp, no-op UPDATE stamp, and
 // app-role (ecomate_app, FORCE RLS) own-tenant stamp + cross-tenant
 // 0-row update. Wrong-function trigger planted on backend post-reapply.
+// Packet 42H: verify/preflight shape hardened -- planted UPDATE OF
+// column-list, WHEN-conditional, wrong-schema-function and
+// wrong-body-function triggers must fail both (all passed before);
+// behaviour adds MERGE + UPSERT-explicit (backend), TZ/UPSERT/no-op
+// (platform), explicit/UPSERT (auth).
 // Packet 38H: platform history now applies 55/55 in stop mode — the
 // packet-37E enum-only migration (20261214115900) landed after the
 // 37H golden was written, so 20261214120000 no longer raises 55P04
@@ -260,6 +265,26 @@ async function plantedBlockers(db, app, table) {
       const noop = await one(db, `SELECT "updatedAt"::text AS u FROM "Department" WHERE id='d2'`);
       ok('backend no-op UPDATE stamps updatedAt', !noop.u.startsWith('2020'), noop);
 
+      // 42H: UPSERT with explicit updatedAt preserves it (restore path).
+      await db.query(
+        `INSERT INTO "Department"(tenant_id,id,name,slug,"updatedAt")
+         VALUES ($1,'d1','A2','a','2021-06-01 12:00:00')
+         ON CONFLICT (id) DO UPDATE SET "updatedAt"=EXCLUDED."updatedAt"`, [T]);
+      const upsertExplicit = await one(db,
+        `SELECT "updatedAt"::text AS u FROM "Department" WHERE id='d1'`);
+      ok('backend UPSERT explicit updatedAt preserved',
+        upsertExplicit.u.startsWith('2021-06-01'), upsertExplicit);
+
+      // 42H: MERGE WHEN MATCHED UPDATE is another raw-writer path.
+      await db.query(`UPDATE "Department" SET "updatedAt"='2020-06-01 00:00:00' WHERE id='d2'`);
+      await db.query(
+        `MERGE INTO "Department" d USING (VALUES ('d2','merged')) AS s(id,name)
+         ON d.id = s.id WHEN MATCHED THEN UPDATE SET name = s.name`);
+      const merged = await one(db,
+        `SELECT name, "updatedAt"::text AS u FROM "Department" WHERE id='d2'`);
+      ok('backend MERGE matched UPDATE stamps updatedAt',
+        merged.name === 'merged' && !merged.u.startsWith('2020'), merged);
+
       // 41H: app-role path under FORCE RLS (not owner/superuser):
       // own-tenant update stamps; cross-tenant GUC updates 0 rows and
       // leaves the stamp untouched.
@@ -310,6 +335,61 @@ async function plantedBlockers(db, app, table) {
   ok('backend verify clean after wrong-function restore',
     Number(restored.missing) === 0 && Number(restored.extra) === 0, restored);
 
+  // 42H planted shape false-passes (each passed verify+preflight
+  // before): UPDATE OF column list, WHEN condition, same-named
+  // function in another schema, same-named public function with a
+  // body that mentions clock_timestamp but never stamps.
+  const plantedShape = [
+    ['UPDATE OF column-list', `
+       DROP TRIGGER updated_at_touch ON public."Department";
+       CREATE TRIGGER updated_at_touch BEFORE UPDATE OF name
+         ON public."Department" FOR EACH ROW
+         EXECUTE FUNCTION public.touch_updated_at();`],
+    ['WHEN-conditional', `
+       DROP TRIGGER updated_at_touch ON public."Department";
+       CREATE TRIGGER updated_at_touch BEFORE UPDATE
+         ON public."Department" FOR EACH ROW
+         WHEN (OLD.name <> NEW.name)
+         EXECUTE FUNCTION public.touch_updated_at();`],
+    ['wrong-schema function', `
+       CREATE SCHEMA rogue42;
+       CREATE FUNCTION rogue42.touch_updated_at() RETURNS trigger
+         LANGUAGE plpgsql SET search_path = pg_catalog, public AS $$
+         BEGIN
+           IF NEW."updatedAt" IS NOT DISTINCT FROM OLD."updatedAt" THEN
+             NEW."updatedAt" := (clock_timestamp() AT TIME ZONE 'UTC');
+           END IF;
+           RETURN NEW;
+         END; $$;
+       DROP TRIGGER updated_at_touch ON public."Department";
+       CREATE TRIGGER updated_at_touch BEFORE UPDATE
+         ON public."Department" FOR EACH ROW
+         EXECUTE FUNCTION rogue42.touch_updated_at();`],
+    ['wrong-body function', `
+       CREATE OR REPLACE FUNCTION public.touch_updated_at() RETURNS trigger
+         LANGUAGE plpgsql SET search_path = pg_catalog, public AS $$
+         BEGIN
+           IF false THEN
+             NEW."updatedAt" := (clock_timestamp() AT TIME ZONE 'UTC');
+           END IF;
+           RETURN NEW;
+         END; $$;`],
+  ];
+  for (const [label, plant] of plantedShape) {
+    await db.exec(plant);
+    const v = await one(db, sql('verify-backend.sql'));
+    ok(`backend verify planted ${label} trigger fails`,
+      Number(v.missing) >= 1 && Number(v.extra) >= 1, v);
+    const pre = await one(db, sql('preflight-backend.sql'));
+    ok(`backend preflight planted ${label} blocks`,
+      Number(pre.blockers) >= 1, pre);
+    await db.exec(sql('backend.sql')); // idempotent restore
+    await db.exec('DROP SCHEMA IF EXISTS rogue42 CASCADE');
+    const clean = await one(db, sql('verify-backend.sql'));
+    ok(`backend verify clean after ${label} restore`,
+      Number(clean.missing) === 0 && Number(clean.extra) === 0, clean);
+  }
+
   await db.exec(sql('99-rollback-backend.sql'));
   const left = await one(db,
     `SELECT count(*)::int AS n FROM pg_trigger WHERE tgname LIKE '%\\_touch' AND NOT tgisinternal`);
@@ -336,6 +416,35 @@ async function plantedBlockers(db, app, table) {
       const explicit = (await one(db,
         `SELECT "updatedAt"::text AS u FROM "PlatformSetting" WHERE key='p37h'`)).u;
       ok('platform explicit updatedAt preserved', explicit.startsWith('2021-06-01'), explicit);
+      // 42H: TZ pin, UPSERT stamp, no-op stamp (backend-only before).
+      await db.exec(`SET TIME ZONE 'Asia/Dhaka'`);
+      const pBefore = (await one(db,
+        `SELECT (clock_timestamp() AT TIME ZONE 'UTC') AS utc_now`)).utc_now;
+      await db.query(`UPDATE "PlatformSetting" SET value='{"a":4}' WHERE key='p37h'`);
+      const pStamp = (await one(db,
+        `SELECT "updatedAt"::text AS u FROM "PlatformSetting" WHERE key='p37h'`)).u;
+      const pDrift = Math.abs(
+        (new Date(pStamp.replace(' ', 'T') + 'Z').getTime() -
+         new Date(pBefore).getTime()) / 1000);
+      ok('platform raw UPDATE stamps UTC wall time despite session TZ Asia/Dhaka',
+        pDrift < 120, { pStamp, pDrift });
+      await db.exec(`SET TIME ZONE 'UTC'`);
+      await db.query(
+        `UPDATE "PlatformSetting" SET "updatedAt"='2020-06-01 00:00:00' WHERE key='p37h'`);
+      await db.query(
+        `INSERT INTO "PlatformSetting"(key,value,"updatedAt")
+         VALUES ('p37h','{"a":5}','2020-01-01 00:00:00')
+         ON CONFLICT (key) DO UPDATE SET value=EXCLUDED.value`);
+      const pUpsert = (await one(db,
+        `SELECT "updatedAt"::text AS u FROM "PlatformSetting" WHERE key='p37h'`)).u;
+      ok('platform UPSERT DO UPDATE stamps updatedAt',
+        !pUpsert.startsWith('2020'), pUpsert);
+      await db.query(
+        `UPDATE "PlatformSetting" SET "updatedAt"='2020-06-01 00:00:00' WHERE key='p37h'`);
+      await db.query(`UPDATE "PlatformSetting" SET value=value WHERE key='p37h'`);
+      const pNoop = (await one(db,
+        `SELECT "updatedAt"::text AS u FROM "PlatformSetting" WHERE key='p37h'`)).u;
+      ok('platform no-op UPDATE stamps updatedAt', !pNoop.startsWith('2020'), pNoop);
     },
   });
   await plantedBlockers(db, 'platform-api', '"PlatformSetting"');
@@ -356,6 +465,25 @@ async function plantedBlockers(db, app, table) {
       const stamped = (await one(db,
         `SELECT "updatedAt"::text AS u FROM login_lockout WHERE email='p37h@example.com'`)).u;
       ok('auth raw UPDATE stamps updatedAt', !stamped.startsWith('2020'), stamped);
+      // 42H: explicit preserved + UPSERT stamp (backend/platform before).
+      await db.query(
+        `UPDATE login_lockout SET "updatedAt"='2021-06-01 12:00:00'
+         WHERE email='p37h@example.com'`);
+      const aExplicit = (await one(db,
+        `SELECT "updatedAt"::text AS u FROM login_lockout
+         WHERE email='p37h@example.com'`)).u;
+      ok('auth explicit updatedAt preserved',
+        aExplicit.startsWith('2021-06-01'), aExplicit);
+      await db.query(
+        `INSERT INTO login_lockout(email,"failedAttempts","updatedAt")
+         VALUES ('p37h@example.com',3,'2020-01-01 00:00:00')
+         ON CONFLICT (email) DO UPDATE
+           SET "failedAttempts"=EXCLUDED."failedAttempts"`);
+      const aUpsert = (await one(db,
+        `SELECT "updatedAt"::text AS u FROM login_lockout
+         WHERE email='p37h@example.com'`)).u;
+      ok('auth UPSERT DO UPDATE stamps updatedAt',
+        !aUpsert.startsWith('2020') && !aUpsert.startsWith('2021'), aUpsert);
       // Nullable semantics (organizationRole.updatedAt is the one
       // nullable @updatedAt): INSERT NULL kept, raw update stamps from
       // NULL (NEW IS NOT DISTINCT FROM OLD), explicit NULL preserved.

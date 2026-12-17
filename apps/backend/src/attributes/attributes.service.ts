@@ -15,6 +15,11 @@ import {
   type ClosureKey,
 } from '../database/flags';
 import { getTenantContext, requireTenantId } from '../tenancy/tenant-context';
+import {
+  SHADOW_COMPARE,
+  shadowReadOrNull,
+  type ShadowCompareService,
+} from '../database/shadow';
 import { AttributesDrizzleRepository } from './attributes-drizzle.repository';
 import {
   CreateAttributeDto,
@@ -104,6 +109,8 @@ export class AttributesService {
     @Optional()
     @Inject(CLOSURE_FLAGS)
     private flags?: ClosureFlagsService,
+    @Optional() @Inject(SHADOW_COMPARE)
+    private shadow?: ShadowCompareService,
   ) {
     this.drizzleReads = database
       ? new AttributesDrizzleRepository(database)
@@ -185,20 +192,43 @@ export class AttributesService {
     if (drizzle) {
       return drizzle.repository.findAll(drizzle.tenantId);
     }
-    return this.prisma.attribute.findMany({
-      include: { values: { orderBy: { sortOrder: 'asc' } } },
-      orderBy: { createdAt: 'desc' },
-    });
+    // Packet42-G shadow dual-read (attributes.reads), OFF = Prisma.
+    const prismaRead = () =>
+      this.prisma.attribute.findMany({
+        include: { values: { orderBy: { sortOrder: 'asc' } } },
+        orderBy: { createdAt: 'desc' },
+      });
+    const repo = this.drizzleReads;
+    const tenantId = getTenantContext()?.tenantId;
+    return (
+      shadowReadOrNull(
+        this.shadow,
+        'attributes.reads',
+        tenantId,
+        prismaRead,
+        repo && tenantId ? () => repo.findAll(tenantId) : null,
+      ) ?? prismaRead()
+    );
   }
 
   async findOne(id: string) {
     const drizzle = this.drizzleRead();
+    const prismaRead = () =>
+      this.prisma.attribute.findFirst({
+        where: { id },
+        include: { values: { orderBy: { sortOrder: 'asc' } } },
+      });
+    const repo = this.drizzleReads;
+    const tenantId = getTenantContext()?.tenantId;
     const attr = drizzle
       ? await drizzle.repository.findOne(drizzle.tenantId, id)
-      : await this.prisma.attribute.findFirst({
-          where: { id },
-          include: { values: { orderBy: { sortOrder: 'asc' } } },
-        });
+      : await (shadowReadOrNull(
+          this.shadow,
+          'attributes.reads',
+          tenantId,
+          prismaRead,
+          repo && tenantId ? () => repo.findOne(tenantId, id) : null,
+        ) ?? prismaRead());
     if (!attr) throw new NotFoundException('Attribute not found');
     return attr;
   }

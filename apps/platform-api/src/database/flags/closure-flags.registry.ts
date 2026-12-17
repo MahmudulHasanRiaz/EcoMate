@@ -345,7 +345,7 @@ export const PLATFORM_CLOSURE_REGISTRY = {
   'billing.money': {
     owner: 'drizzle-migration',
     description:
-      'billing money safe subset (deposit/refund approve mint, open credit, trusted enable/month-end) dual-path, audit in-tx (platform P6; flag OFF, paid-effects/secrets/exactly-once pinned).',
+      'billing money safe subset (deposit/refund approve mint, open credit, trusted enable/month-end, standalone settleInvoice whole-op gated audit packet42-E) dual-path, audit in-tx (platform P6; flag OFF).',
     expiry: 'Remove with the billing.money Prisma path at L3.',
   },
   'pricing.money': {

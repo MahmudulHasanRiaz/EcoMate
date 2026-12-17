@@ -19,6 +19,11 @@ import {
 const TAGS_WRITES = 'tags.writes' as ClosureKey;
 import { getTenantContext, requireTenantId } from '../tenancy/tenant-context';
 import { TagsDrizzleRepository } from './tags-drizzle.repository';
+import {
+  SHADOW_COMPARE,
+  shadowReadOrNull,
+  type ShadowCompareService,
+} from '../database/shadow';
 
 @Injectable()
 export class TagsService {
@@ -37,6 +42,8 @@ export class TagsService {
     @Optional()
     @Inject(CLOSURE_FLAGS)
     private flags?: ClosureFlagsService,
+    @Optional() @Inject(SHADOW_COMPARE)
+    private shadow?: ShadowCompareService,
   ) {
     this.drizzleRepo = database
       ? new TagsDrizzleRepository(database)
@@ -109,14 +116,28 @@ export class TagsService {
     if (drizzle) {
       return drizzle.repository.findAll(drizzle.tenantId, search);
     }
-    const where = search
-      ? { name: { contains: search, mode: 'insensitive' as const } }
-      : {};
-    return this.prisma.tag.findMany({
-      where,
-      orderBy: { name: 'asc' },
-      include: { _count: { select: { products: true } } },
-    });
+    // Packet42-G shadow dual-read (tags.reads), OFF = Prisma.
+    const prismaRead = () => {
+      const where = search
+        ? { name: { contains: search, mode: 'insensitive' as const } }
+        : {};
+      return this.prisma.tag.findMany({
+        where,
+        orderBy: { name: 'asc' },
+        include: { _count: { select: { products: true } } },
+      });
+    };
+    const repo = this.drizzleRepo;
+    const tenantId = getTenantContext()?.tenantId;
+    return (
+      shadowReadOrNull(
+        this.shadow,
+        'tags.reads',
+        tenantId,
+        prismaRead,
+        repo && tenantId ? () => repo.findAll(tenantId, search) : null,
+      ) ?? prismaRead()
+    );
   }
 
   /**
@@ -134,27 +155,49 @@ export class TagsService {
     if (drizzle) {
       return drizzle.repository.findFacets(drizzle.tenantId);
     }
-    return this.prisma.tag.findMany({
-      where: {
-        products: {
-          some: {
-            product: { isActive: true, status: { not: 'draft' } },
+    const prismaRead = () =>
+      this.prisma.tag.findMany({
+        where: {
+          products: {
+            some: {
+              product: { isActive: true, status: { not: 'draft' } },
+            },
           },
         },
-      },
-      orderBy: { name: 'asc' },
-      include: { _count: { select: { products: true } } },
-    });
+        orderBy: { name: 'asc' },
+        include: { _count: { select: { products: true } } },
+      });
+    const repo = this.drizzleRepo;
+    const tenantId = getTenantContext()?.tenantId;
+    return (
+      shadowReadOrNull(
+        this.shadow,
+        'tags.reads',
+        tenantId,
+        prismaRead,
+        repo && tenantId ? () => repo.findFacets(tenantId) : null,
+      ) ?? prismaRead()
+    );
   }
 
   async findOne(id: string) {
     const drizzle = this.drizzleRead();
+    const prismaRead = () =>
+      this.prisma.tag.findFirst({
+        where: { id },
+        include: { _count: { select: { products: true } } },
+      });
+    const repo = this.drizzleRepo;
+    const tenantId = getTenantContext()?.tenantId;
     const tag = drizzle
       ? await drizzle.repository.findOne(drizzle.tenantId, id)
-      : await this.prisma.tag.findFirst({
-          where: { id },
-          include: { _count: { select: { products: true } } },
-        });
+      : await (shadowReadOrNull(
+          this.shadow,
+          'tags.reads',
+          tenantId,
+          prismaRead,
+          repo && tenantId ? () => repo.findOne(tenantId, id) : null,
+        ) ?? prismaRead());
     if (!tag) throw new NotFoundException('Tag not found');
     return tag;
   }

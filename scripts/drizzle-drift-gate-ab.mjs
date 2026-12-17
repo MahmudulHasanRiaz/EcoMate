@@ -303,10 +303,12 @@ export const CATALOG_QUERIES = {
     JOIN pg_namespace n ON n.oid = ic.relnamespace
     WHERE n.nspname NOT IN ('pg_catalog', 'information_schema', 'pg_toast')
     ORDER BY 2`,
-  enums: `SELECT 'enums' AS section, t.typname AS key,
+  enums: `SELECT 'enums' AS section, n.nspname || '.' || t.typname AS key,
     string_agg(e.enumlabel, ',' ORDER BY e.enumsortorder) AS definition
     FROM pg_type t JOIN pg_enum e ON e.enumtypid = t.oid
-    GROUP BY t.typname ORDER BY 2`,
+    JOIN pg_namespace n ON n.oid = t.typnamespace
+    WHERE n.nspname NOT IN ('pg_catalog', 'information_schema', 'pg_toast')
+    GROUP BY n.nspname, t.typname ORDER BY 2`,
   policies: `SELECT 'policies' AS section,
     n.nspname || '.' || c.relname || '.' || p.polname AS key,
     p.polcmd::text || ' permissive=' || p.polpermissive::text
@@ -321,6 +323,7 @@ export const CATALOG_QUERIES = {
     FROM pg_policy p
     JOIN pg_class c ON c.oid = p.polrelid
     JOIN pg_namespace n ON n.oid = c.relnamespace
+    WHERE n.nspname NOT IN ('pg_catalog', 'information_schema', 'pg_toast')
     ORDER BY 2`,
   triggers: `SELECT 'triggers' AS section,
     n.nspname || '.' || c.relname || '.' || t.tgname AS key,
@@ -328,7 +331,9 @@ export const CATALOG_QUERIES = {
     FROM pg_trigger t
     JOIN pg_class c ON c.oid = t.tgrelid
     JOIN pg_namespace n ON n.oid = c.relnamespace
-    WHERE NOT t.tgisinternal ORDER BY 2`,
+    WHERE NOT t.tgisinternal
+      AND n.nspname NOT IN ('pg_catalog', 'information_schema', 'pg_toast')
+    ORDER BY 2`,
   functions: `SELECT 'functions' AS section,
     n.nspname || '.' || p.proname || '(' ||
       pg_get_function_identity_arguments(p.oid) || ')' AS key,
@@ -346,7 +351,9 @@ export const CATALOG_QUERIES = {
       AS definition
     FROM pg_roles ORDER BY rolname`,
   default_acl: `SELECT 'default_acl' AS section,
-    pg_get_userbyid(d.defaclrole) || '.' || d.defaclobjtype::text AS key,
+    pg_get_userbyid(d.defaclrole) || '.' || d.defaclobjtype::text
+      || '.' || coalesce((SELECT nspname FROM pg_namespace
+                          WHERE oid = d.defaclnamespace), '') AS key,
     coalesce(d.defaclacl::text, '') AS definition
     FROM pg_default_acl d ORDER BY 2`,
 };
@@ -369,7 +376,11 @@ export function canonicalizeCatalog(rows) {
   for (const row of rows) {
     let definition = String(row.definition ?? '').replace(/\s+/g, ' ').trim();
     for (const [re, to] of REWRITES) definition = definition.replace(re, to);
-    map.set(`${row.section}\u0000${row.key}`, definition);
+    const id = `${row.section}\u0000${row.key}`;
+    // 42H fail-closed: a duplicate section+key previously overwrote
+    // silently, hiding one of the two definitions from catalog-diff.
+    if (map.has(id)) throw new Error(`duplicate catalog row ${row.section} ${row.key}`);
+    map.set(id, definition);
   }
   return new Map([...map.entries()].sort(([a], [b]) => a.localeCompare(b)));
 }

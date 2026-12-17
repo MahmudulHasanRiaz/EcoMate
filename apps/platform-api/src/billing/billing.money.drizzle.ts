@@ -117,11 +117,13 @@ import type { SaasSmsSettings } from '../sms-balance/sms-balance.utils';
  * - BillingModeService trustedGrant/unpaidDepositDue helper
  *   singles (2): fallback + applyPaidDeposit caller-tx legs; SQL
  *   forms run inside enableTrusted/monthEndTopUp/getTrustedStatus.
- * - Standalone InvoiceService.createInvoice/settleInvoice/
- *   applyOpenCredit/applyDiscount/nextInvoiceNumber/
- *   recordRedemption/applyPaidDeposit as caller-tx primitives
- *   (jobs/pricing/provisioning/tenants/offers txs): SQL forms
- *   exist here only as in-closure steps, never split-tx.
+ * - Standalone InvoiceService.createInvoice/applyDiscount
+ *   (Packet32-D) and settleInvoice (Packet42-E whole-op below)
+ *   dual-path when identity threaded. Remaining caller-tx
+ *   primitives applyOpenCredit/nextInvoiceNumber/
+ *   recordRedemption/applyPaidDeposit (jobs/pricing/
+ *   provisioning/tenants/offers txs): SQL forms exist here
+ *   only as in-closure steps, never split-tx.
  *
  * Money (DEC-13): exact bignumber.js end-to-end. DTO numbers
  * enter via shortest round-trip decimal text, rounded ONCE
@@ -471,16 +473,20 @@ interface BalanceText {
 async function invoiceBalanceSql(
   tx: PlatformTx,
   invoiceId: string,
-): Promise<BalanceText & { status: string; number: string }> {
+): Promise<
+  BalanceText & { status: string; number: string; tenantId: string }
+> {
   const rows = await query<{
     total: string;
     status: string;
     number: string;
+    tenantId: string;
     paid: string;
     credit: string;
   }>(
     tx,
     'SELECT i.total::text AS total, i.status::text AS status, i.number, ' +
+      'i."tenantId", ' +
       'COALESCE((SELECT sum(amount) FROM "Payment" ' +
       'WHERE "invoiceId" = i.id), 0)::text AS paid, ' +
       'COALESCE((SELECT sum(amount) FROM "CreditNote" ' +
@@ -498,6 +504,7 @@ async function invoiceBalanceSql(
     remainingText: max0Text(remaining),
     status: row.status,
     number: row.number,
+    tenantId: row.tenantId,
   };
 }
 
@@ -556,9 +563,17 @@ async function settleInvoiceSql(
   tx: PlatformTx,
   invoiceId: string,
   now: Date,
-): Promise<BalanceText & { status: string }> {
+): Promise<
+  BalanceText & {
+    status: string;
+    statusBefore: string;
+    tenantId: string;
+    transitioned: boolean;
+  }
+> {
   const balance = await invoiceBalanceSql(tx, invoiceId);
   let status = balance.status;
+  let transitioned = false;
   if (status === 'OPEN' && bn(balance.remainingText).isLessThanOrEqualTo(0)) {
     const rows = await query(
       tx,
@@ -567,14 +582,16 @@ async function settleInvoiceSql(
         'WHERE id = $4 AND status = $5::"InvoiceStatus" RETURNING id',
       ['PAID', wallTime(now), wallTime(now), invoiceId, 'OPEN'],
     );
-    if (rows.length > 0) status = 'PAID';
-    else {
+    if (rows.length > 0) {
+      status = 'PAID';
+      transitioned = true;
+    } else {
       // Concurrent settler won; report the row's real status.
       const fresh = await invoiceBalanceSql(tx, invoiceId);
       status = fresh.status;
     }
   }
-  return { ...balance, status };
+  return { ...balance, status, statusBefore: balance.status, transitioned };
 }
 
 /**
@@ -2531,6 +2548,58 @@ export async function settleInvoiceRow(
     status: settled.status,
     total: Number(settled.totalText),
   };
+}
+
+export interface SettleInvoiceWholeOpResult {
+  paidAmount: number;
+  creditAmount: number;
+  remaining: number;
+  status: string;
+  statusBefore: string;
+  total: number;
+  tenantId: string;
+}
+
+/** Sentinel: settle made no OPEN->PAID transition — roll back, no audit. */
+export class NoSettleTransitionError extends Error {
+  constructor(readonly result: SettleInvoiceWholeOpResult) {
+    super('settleInvoice no transition (rollback, no audit)');
+  }
+}
+
+/**
+ * Packet42-E: InvoiceService.settleInvoice standalone whole-op
+ * (caller-tx leaf promoted, applyDiscount Packet32-D pattern).
+ * Same conditional OPEN->PAID claim as the in-closure step;
+ * gated audit: only an actual transition by THIS tx commits
+ * with the caller's D1 descriptor (billing.invoice.settled).
+ * Already-PAID / still-owing / concurrent-settler-won rolls
+ * back via sentinel carrying the exact Prisma balance shape —
+ * no AuditLog spam, no mutation. Existing billing.money
+ * closure/purpose only (flag OFF, money class, operator or
+ * registered system job identity by the caller); no secret
+ * columns selected (total/status/tenantId + payment/credit
+ * sums only). Caller-tx legs keep the Prisma primitive.
+ */
+export async function settleInvoiceWholeOpRow(
+  tx: PlatformTx,
+  invoiceId: string,
+  now: Date,
+): Promise<SettleInvoiceWholeOpResult> {
+  const settled = await settleInvoiceSql(tx, invoiceId, now);
+  const result: SettleInvoiceWholeOpResult = {
+    paidAmount: Number(settled.paidText),
+    creditAmount: Number(settled.creditText),
+    remaining: Number(settled.remainingText),
+    status: settled.status,
+    statusBefore: settled.statusBefore,
+    total: Number(settled.totalText),
+    tenantId: settled.tenantId,
+  };
+  if (!settled.transitioned) {
+    throw new NoSettleTransitionError(result);
+  }
+  return result;
 }
 
 /** trustedGrant PlatformTx leaf (alias of the internal row read). */

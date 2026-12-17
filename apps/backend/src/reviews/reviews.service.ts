@@ -18,6 +18,11 @@ import {
 } from '../database/flags';
 import { getTenantContext, requireTenantId } from '../tenancy/tenant-context';
 import { ReviewsDrizzleRepository } from './reviews-drizzle.repository';
+import {
+  SHADOW_COMPARE,
+  shadowReadOrNull,
+  type ShadowCompareService,
+} from '../database/shadow';
 
 // Public review shape — `mobile` is NEVER selected here. Admin `findAll`
 // keeps full rows (mobile included, admin-only endpoint).
@@ -49,6 +54,8 @@ export class ReviewsService {
     @Optional()
     @Inject(CLOSURE_FLAGS)
     private flags?: ClosureFlagsService,
+    @Optional() @Inject(SHADOW_COMPARE)
+    private shadow?: ShadowCompareService,
   ) {
     this.drizzleReads = database
       ? new ReviewsDrizzleRepository(database)
@@ -147,26 +154,63 @@ export class ReviewsService {
         },
       };
     }
-    const product = await this.prisma.product.findFirst({
-      where: { slug },
-      select: { id: true },
-    });
-    if (!product) throw new NotFoundException('Product not found');
-    const where = { productId: product.id, approved: true };
-    const [data, total] = await Promise.all([
-      this.prisma.review.findMany({
-        where,
-        select: PUBLIC_REVIEW_SELECT,
-        skip: (page - 1) * limit,
-        take: limit,
-        orderBy: { createdAt: 'desc' },
-      }),
-      this.prisma.review.count({ where }),
-    ]);
-    return {
-      data,
-      meta: { total, page, limit, totalPages: Math.ceil(total / limit) },
+    // Packet42-G shadow dual-read (reviews.reads): both thunks
+    // assemble the identical {data, meta} shape before compare;
+    // Prisma 404 propagates with no shadow run (runRead semantics).
+    const prismaRead = async () => {
+      const product = await this.prisma.product.findFirst({
+        where: { slug },
+        select: { id: true },
+      });
+      if (!product) throw new NotFoundException('Product not found');
+      const where = { productId: product.id, approved: true };
+      const [data, total] = await Promise.all([
+        this.prisma.review.findMany({
+          where,
+          select: PUBLIC_REVIEW_SELECT,
+          skip: (page - 1) * limit,
+          take: limit,
+          orderBy: { createdAt: 'desc' },
+        }),
+        this.prisma.review.count({ where }),
+      ]);
+      return {
+        data,
+        meta: { total, page, limit, totalPages: Math.ceil(total / limit) },
+      };
     };
+    const repo = this.drizzleReads;
+    const tenantId = getTenantContext()?.tenantId;
+    return (
+      shadowReadOrNull(
+        this.shadow,
+        'reviews.reads',
+        tenantId,
+        prismaRead,
+        repo && tenantId
+          ? async () => {
+              const result = await repo.findByProductSlug(
+                tenantId,
+                slug,
+                page,
+                limit,
+              );
+              if (!result) {
+                throw new NotFoundException('Product not found');
+              }
+              return {
+                data: result.data,
+                meta: {
+                  total: result.total,
+                  page,
+                  limit,
+                  totalPages: Math.ceil(result.total / limit),
+                },
+              };
+            }
+          : null,
+      ) ?? prismaRead()
+    );
   }
 
   async findAll(query: {
@@ -204,27 +248,61 @@ export class ReviewsService {
         },
       };
     }
-    const where: Record<string, unknown> = {};
-    if (approved !== undefined) where.approved = approved;
-    if (query.productId) where.productId = query.productId;
-    const [data, total] = await Promise.all([
-      this.prisma.review.findMany({
-        where,
-        skip: (page - 1) * perPage,
-        take: perPage,
-        include: {
-          product: {
-            select: { id: true, name: true, slug: true, images: true },
+    const prismaRead = async () => {
+      const where: Record<string, unknown> = {};
+      if (approved !== undefined) where.approved = approved;
+      if (query.productId) where.productId = query.productId;
+      const [data, total] = await Promise.all([
+        this.prisma.review.findMany({
+          where,
+          skip: (page - 1) * perPage,
+          take: perPage,
+          include: {
+            product: {
+              select: { id: true, name: true, slug: true, images: true },
+            },
           },
+          orderBy: { createdAt: 'desc' },
+        }),
+        this.prisma.review.count({ where }),
+      ]);
+      return {
+        data,
+        meta: {
+          total,
+          page,
+          perPage,
+          totalPages: Math.ceil(total / perPage),
         },
-        orderBy: { createdAt: 'desc' },
-      }),
-      this.prisma.review.count({ where }),
-    ]);
-    return {
-      data,
-      meta: { total, page, perPage, totalPages: Math.ceil(total / perPage) },
+      };
     };
+    const repo = this.drizzleReads;
+    const tenantId = getTenantContext()?.tenantId;
+    return (
+      shadowReadOrNull(
+        this.shadow,
+        'reviews.reads',
+        tenantId,
+        prismaRead,
+        repo && tenantId
+          ? async () => {
+              const result = await repo.findAll(tenantId, page, perPage, {
+                approved,
+                productId: query.productId,
+              });
+              return {
+                data: result.data,
+                meta: {
+                  total: result.total,
+                  page,
+                  perPage,
+                  totalPages: Math.ceil(result.total / perPage),
+                },
+              };
+            }
+          : null,
+      ) ?? prismaRead()
+    );
   }
 
   async create(dto: {
@@ -311,15 +389,29 @@ export class ReviewsService {
     if (drizzle) {
       return drizzle.repository.findLatest(drizzle.tenantId, limit);
     }
-    return this.prisma.review.findMany({
-      where: { approved: true },
-      select: {
-        ...PUBLIC_REVIEW_SELECT,
-        product: { select: { id: true, name: true, slug: true, images: true } },
-      },
-      orderBy: { createdAt: 'desc' },
-      take: limit,
-    });
+    const prismaRead = () =>
+      this.prisma.review.findMany({
+        where: { approved: true },
+        select: {
+          ...PUBLIC_REVIEW_SELECT,
+          product: {
+            select: { id: true, name: true, slug: true, images: true },
+          },
+        },
+        orderBy: { createdAt: 'desc' },
+        take: limit,
+      });
+    const repo = this.drizzleReads;
+    const tenantId = getTenantContext()?.tenantId;
+    return (
+      shadowReadOrNull(
+        this.shadow,
+        'reviews.reads',
+        tenantId,
+        prismaRead,
+        repo && tenantId ? () => repo.findLatest(tenantId, limit) : null,
+      ) ?? prismaRead()
+    );
   }
 
   async remove(id: string) {

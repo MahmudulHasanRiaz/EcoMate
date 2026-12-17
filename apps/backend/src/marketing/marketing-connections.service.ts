@@ -20,6 +20,11 @@ import {
   MarketingSendDrizzleRepository,
   marketingDrizzleSend,
 } from './marketing-send-drizzle.repository';
+import {
+  MARKETING_PLATFORM_SLUGS,
+  MarketingConnectionSecretDrizzleRepository,
+  marketingDrizzleConnectionSecret,
+} from './marketing-connection-secret-drizzle.repository';
 import { EncryptionService } from '../common/utils/encryption';
 import { MarketingPlatformsService } from './marketing-platforms.service';
 import { ProviderAdapterFactory } from './provider-factory';
@@ -74,10 +79,14 @@ export class MarketingConnectionsService {
     this.drizzleSend = database
       ? new MarketingSendDrizzleRepository(database)
       : undefined;
+    this.drizzleConnectionSecretRepo = database
+      ? new MarketingConnectionSecretDrizzleRepository(database)
+      : undefined;
   }
 
   private readonly drizzleReads?: MarketingDrizzleRepository;
   private readonly drizzleSend?: MarketingSendDrizzleRepository;
+  private readonly drizzleConnectionSecretRepo?: MarketingConnectionSecretDrizzleRepository;
 
   private drizzleRead() {
     return marketingDrizzleRead(this.flags, this.drizzleReads);
@@ -100,11 +109,32 @@ export class MarketingConnectionsService {
     return marketingDrizzleSend(this.flags, this.drizzleSend);
   }
 
+  /**
+   * Packet42-C 'marketing.connection-secret' selector (flag OFF):
+   * create/update/remove only. Disconnect + token refresh stay
+   * Prisma pinned (they decrypt the stored token for the provider
+   * call); token columns are write-only on the SQL path, never
+   * selected. Corners that must keep Prisma's validation error
+   * (non-enum provider slug, dto.name) pass `eligible=false`.
+   */
+  private drizzleConnectionSecret(eligible = true) {
+    if (!eligible) return null;
+    return marketingDrizzleConnectionSecret(
+      this.flags,
+      this.drizzleConnectionSecretRepo,
+    );
+  }
+
   async create(dto: CreateConnectionDto, userId?: string) {
     await this.platforms.ensureDefaults();
-    const platform = await this.prisma.marketingPlatform.findFirst({
-      where: { slug: dto.provider as any },
-    });
+    const secret = this.drizzleConnectionSecret(
+      (MARKETING_PLATFORM_SLUGS as readonly string[]).includes(dto.provider),
+    );
+    const platform = secret
+      ? await secret.repository.platformBySlug(secret.tenantId, dto.provider)
+      : await this.prisma.marketingPlatform.findFirst({
+          where: { slug: dto.provider as any },
+        });
     if (!platform) {
       const supported = MARKETING_PLATFORMS.map((p) => p.slug).join(', ');
       throw new BadRequestException(
@@ -137,6 +167,20 @@ export class MarketingConnectionsService {
       );
     }
 
+    if (secret) {
+      // Ciphertext params only; token columns never selected back.
+      return secret.repository.createConnection(secret.tenantId, {
+        platformId: platform.id,
+        providerSlug: platform.slug,
+        providerUserId: providerUserId as string,
+        accessTokenEnc: this.encryption.encrypt(dto.accessToken),
+        refreshTokenEnc: dto.refreshToken
+          ? this.encryption.encrypt(dto.refreshToken)
+          : null,
+        tokenExpiry: dto.tokenExpiry ? new Date(dto.tokenExpiry) : null,
+        actorId: userId,
+      });
+    }
     const connection = await this.prisma.marketingConnection.create({
       data: {
         platformId: platform.id,
@@ -206,9 +250,16 @@ export class MarketingConnectionsService {
   }
 
   async update(id: string, dto: UpdateConnectionDto, userId?: string) {
-    const existing = await this.prisma.marketingConnection.findFirst({
-      where: { id },
-    });
+    // dto.name has no column: keep Prisma's validation error.
+    const secret = this.drizzleConnectionSecret(dto.name === undefined);
+    const probe = secret
+      ? await secret.repository.probeConnection(secret.tenantId, id)
+      : null;
+    const existing = secret
+      ? probe
+      : await this.prisma.marketingConnection.findFirst({
+          where: { id },
+        });
     if (!existing) throw new NotFoundException('Connection not found');
 
     const data: any = {};
@@ -217,10 +268,12 @@ export class MarketingConnectionsService {
       data.providerUserId = dto.providerUserId;
     } else if (dto.accessToken) {
       // Resolve platform from connection → platform
-      const connWithPlatform = await this.prisma.marketingConnection.findFirst({
-        where: { id },
-        include: { platform: true },
-      });
+      const connWithPlatform = secret
+        ? { platform: { slug: probe?.platformSlug } }
+        : await this.prisma.marketingConnection.findFirst({
+            where: { id },
+            include: { platform: true },
+          });
       const adapter = this.providerFactory.getAdapter(connWithPlatform?.platform?.slug ?? 'facebook');
       try {
         const result = await adapter.validateConnection(dto.accessToken);
@@ -238,6 +291,14 @@ export class MarketingConnectionsService {
     if (dto.refreshToken) data.refreshTokenEnc = this.encryption.encrypt(dto.refreshToken);
     if (dto.tokenExpiry) data.tokenExpiry = new Date(dto.tokenExpiry);
 
+    if (secret) {
+      return secret.repository.updateConnection(
+        secret.tenantId,
+        id,
+        data,
+        userId,
+      );
+    }
     const connection = await this.prisma.marketingConnection.update({
       where: { id },
       data,
@@ -320,6 +381,22 @@ export class MarketingConnectionsService {
    * instead — history stays, hidden from the main list by default.
    */
   async remove(id: string, userId?: string) {
+    const secret = this.drizzleConnectionSecret();
+    if (secret) {
+      const result = await secret.repository.removeConnection(
+        secret.tenantId,
+        id,
+        userId,
+      );
+      if (result.outcome === 'missing')
+        throw new NotFoundException('Connection not found');
+      if (result.outcome === 'has-activity') {
+        // Disconnect (provider revoke decrypt) stays Prisma pinned.
+        const disconnected = await this.disconnect(id, userId);
+        return { success: true, deleted: false, disconnected: true, connection: disconnected };
+      }
+      return { success: true, deleted: true, disconnected: false };
+    }
     const existing = await this.prisma.marketingConnection.findFirst({
       where: { id },
       include: { _count: { select: { adAccounts: true } } },

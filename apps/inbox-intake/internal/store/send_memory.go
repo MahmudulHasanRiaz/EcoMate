@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"sort"
 	"time"
 
 	"github.com/MahmudulHasanRiaz/EcoMate/apps/inbox-intake/internal/domain"
@@ -312,4 +313,98 @@ func (s *MemoryStore) RefreshConnectionToken(ctx context.Context, tenantID, conn
 	return &cp, nil
 }
 
+// Packet42-D sweep parity (see send_sweep.go): same
+// predicates as the Postgres/Node legs under the store mutex.
+func liveClaimed(m *domain.Message, now time.Time) bool {
+	return m.Send != nil && m.Send.ClaimOwner != "" &&
+		m.Send.ClaimUntil != nil && m.Send.ClaimUntil.After(now)
+}
+
+func (s *MemoryStore) stuckLocked(tenantID string, olderThanSeconds int, exhausted bool) []*domain.Message {
+	now := nowMS()
+	cutoff := now.Add(-time.Duration(olderThanSeconds) * time.Second)
+	var out []*domain.Message
+	for _, id := range s.order {
+		m := s.messages[id]
+		if m.TenantID != tenantID || m.Direction != domain.DirectionOutbound ||
+			m.Status != domain.StatusQueued || !m.CreatedAt.Before(cutoff) ||
+			liveClaimed(m, now) {
+			continue
+		}
+		if exhausted != (m.Attempts >= SendMaxAttempts) {
+			continue
+		}
+		out = append(out, m)
+	}
+	sort.Slice(out, func(i, j int) bool {
+		if !out[i].CreatedAt.Equal(out[j].CreatedAt) {
+			return out[i].CreatedAt.Before(out[j].CreatedAt)
+		}
+		return out[i].ID < out[j].ID
+	})
+	return out
+}
+
+func (s *MemoryStore) StuckQueued(_ context.Context, tenantID string, olderThanSeconds, limit int) ([]StuckQueuedRow, error) {
+	if err := requireTenant(tenantID); err != nil {
+		return nil, err
+	}
+	olderThanSeconds, limit = stuckDefaults(olderThanSeconds, limit)
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	now := nowMS()
+	var out []StuckQueuedRow
+	for _, m := range s.stuckLocked(tenantID, olderThanSeconds, false) {
+		if len(out) >= limit {
+			break
+		}
+		out = append(out, StuckQueuedRow{
+			ID: m.ID, SenderUserID: m.SenderUserID, Attempts: m.Attempts,
+			AgeSeconds: int(now.Sub(m.CreatedAt).Seconds()),
+		})
+	}
+	return out, nil
+}
+
+func (s *MemoryStore) StuckExhaustedCount(_ context.Context, tenantID string, olderThanSeconds int) (int, error) {
+	if err := requireTenant(tenantID); err != nil {
+		return 0, err
+	}
+	olderThanSeconds, _ = stuckDefaults(olderThanSeconds, 0)
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return len(s.stuckLocked(tenantID, olderThanSeconds, true)), nil
+}
+
+func (s *MemoryStore) MarkSendFailed(_ context.Context, tenantID, messageID, reason string, countAttempt bool) (bool, error) {
+	if err := requireTenant(tenantID); err != nil {
+		return false, err
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	m, ok := s.messages[messageID]
+	if !ok || m.TenantID != tenantID || m.Status != domain.StatusQueued ||
+		liveClaimed(m, nowMS()) {
+		return false, nil
+	}
+	now := nowMS()
+	m.Status = domain.StatusFailed
+	m.LastError = &reason
+	if countAttempt {
+		m.Attempts++
+	}
+	if m.Send == nil {
+		m.Send = &domain.SendStamp{}
+	}
+	m.Send.ClaimOwner = ""
+	m.Send.ClaimUntil = nil
+	m.Send.Outcome = "failed"
+	m.Send.Reason = reason
+	m.Send.NextAttemptAt = nil
+	m.Send.UpdatedAt = &now
+	m.UpdatedAt = &now
+	return true, nil
+}
+
 var _ SendStore = (*MemoryStore)(nil)
+var _ SweepStore = (*MemoryStore)(nil)

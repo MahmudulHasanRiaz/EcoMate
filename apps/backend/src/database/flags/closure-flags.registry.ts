@@ -1852,12 +1852,27 @@ export const CLOSURE_REGISTRY = {
       'business-analytics.rollup-coverage dual-path (packet41, pure parameterized SQL withTenant explicit tenant_id, flag OFF fail-to-Prisma) served by Drizzle instead of Prisma.',
     expiry:
       'Remove with the business-analytics.rollup-coverage Prisma path at L3.',
+  },
   'gateways.credential-merge': {
     owner: 'drizzle-migration',
     packetId: 'packet41',
     description:
       'gateways.credential-merge dual-path (packet41, pure parameterized SQL withTenant explicit tenant_id, blank=keep merge in SQL so stored secret values never leave PG, flag OFF fail-to-Prisma) served by Drizzle instead of Prisma.',
     expiry: 'Remove with the gateways.credential-merge Prisma path at L3.',
+  },
+  'tracking.settings-read': {
+    owner: 'drizzle-migration',
+    packetId: 'packet42',
+    description:
+      'tracking.settings-read dual-path (packet42, pure parameterized SQL withTenant explicit tenant_id, flag OFF fail-to-Prisma) served by Drizzle instead of Prisma.',
+    expiry: 'Remove with the tracking.settings-read Prisma path at L3.',
+  },
+  'marketing.connection-secret': {
+    owner: 'drizzle-migration',
+    packetId: 'packet42',
+    description:
+      'marketing.connection-secret dual-path (packet42, pure parameterized SQL withTenant explicit tenant_id, token columns write-only never selected, flag OFF fail-to-Prisma) served by Drizzle instead of Prisma.',
+    expiry: 'Remove with the marketing.connection-secret Prisma path at L3.',
   },
 } as const satisfies Record<string, ClosureDefinition>;
 

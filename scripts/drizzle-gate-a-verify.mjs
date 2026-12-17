@@ -112,15 +112,29 @@ export function canonicalPolicyExpr(expr) {
 export function describeSchema(exportsList, getTableConfig) {
   const tables = {};
   const enums = {};
+  // 42H fail-closed: two DIFFERENT objects claiming one table/enum
+  // name previously overwrote silently (last file won), so the losing
+  // definition was never diffed. Same object re-exported is deduped.
+  const seenObjects = new Map();
   for (const value of exportsList) {
     if (!value || (typeof value !== 'object' && typeof value !== 'function')) continue;
     if (typeof value.enumName === 'string' && Array.isArray(value.enumValues)) {
+      const prev = seenObjects.get(`enum:${value.enumName}`);
+      if (prev && prev !== value) {
+        throw new Error(`duplicate enum definition in schema: ${value.enumName}`);
+      }
+      seenObjects.set(`enum:${value.enumName}`, value);
       enums[value.enumName] = [...value.enumValues];
       continue;
     }
     let config;
     try { config = getTableConfig(value); } catch { continue; }
     if (!config?.name || !Array.isArray(config.columns)) continue;
+    const prevTable = seenObjects.get(`table:${config.name}`);
+    if (prevTable && prevTable !== value) {
+      throw new Error(`duplicate table definition in schema: ${config.name}`);
+    }
+    seenObjects.set(`table:${config.name}`, value);
     const pkCols = [];
     let pkName = null;
     for (const col of config.columns) if (col.primary) pkCols.push(col.name);
@@ -235,11 +249,18 @@ export function diffSchemaCatalog(desc, catalogRows, app = 'backend') {
   const diffs = [];
   const residuals = {
     forceRlsTables: 0, triggers: 0, includeIndexes: [], views: [],
-    nonPublicTables: [], functions: 0,
+    nonPublicTables: [], functions: 0, triggerDetails: [],
+    functionDetails: [], nonPublicEnums: catalog.nonPublicEnums ?? [],
   };
   for (const row of catalogRows) {
-    if (row.section === 'triggers' && row.key.startsWith('public.')) residuals.triggers += 1;
-    if (row.section === 'functions') residuals.functions += 1;
+    if (row.section === 'triggers' && row.key.startsWith('public.')) {
+      residuals.triggers += 1;
+      residuals.triggerDetails.push(`${row.key} = ${row.definition}`);
+    }
+    if (row.section === 'functions') {
+      residuals.functions += 1;
+      residuals.functionDetails.push(`${row.key} = ${row.definition}`);
+    }
     if (row.section === 'tables' && !row.key.startsWith('public.')) {
       residuals.nonPublicTables.push(row.key);
     }
@@ -278,7 +299,11 @@ export function diffSchemaCatalog(desc, catalogRows, app = 'backend') {
     counts.catalogPolicies += cat.policyDetails.length;
     counts.catalogUniques += cat.uniques.length;
     for (const idx of cat.indexes) {
-      if (idx.include.length) residuals.includeIndexes.push(idx.name);
+      // 42H: INCLUDE columns named, not just the index -- a changed
+      // INCLUDE list was invisible in residual output before.
+      if (idx.include.length) {
+        residuals.includeIndexes.push(`${idx.name} INCLUDE (${idx.include.join(', ')})`);
+      }
     }
     if (!sch) continue;
     counts.schemaColumns += sch.columns.length;
@@ -292,6 +317,17 @@ export function diffSchemaCatalog(desc, catalogRows, app = 'backend') {
     const schOrder = sch.columns.map((c) => c.name);
     if (JSON.stringify(catOrder) !== JSON.stringify(schOrder)) {
       diffs.push(`${name}: column order/set differs schema=[${schOrder}] catalog=[${catOrder}]`);
+    }
+    // 42H: duplicate names inside the schema description hide behind
+    // the Map lookups below (last wins) -- name them as diffs.
+    for (const [kind, items] of [
+      ['column', sch.columns], ['index', sch.indexes], ['fk', sch.fks],
+      ['check', sch.checks], ['unique', sch.uniques], ['policy', sch.policies],
+    ]) {
+      const names = (items ?? []).map((i) => i.name);
+      if (new Set(names).size !== names.length) {
+        diffs.push(`${name}: duplicate ${kind} name in schema: ${names.join(',')}`);
+      }
     }
     const schByName = new Map(sch.columns.map((c) => [c.name, c]));
     for (const col of cat.columns) {
@@ -393,6 +429,13 @@ export function diffSchemaCatalog(desc, catalogRows, app = 'backend') {
         diffs.push(`${chk.name}: expr schema=${hit.expr} catalog=${stripOuterParens(chk.expr)}`);
       }
     }
+    // 42H: extra CHECK in schema was the one object class with no
+    // extra-side loop (index/FK/unique all had one) -- false pass.
+    for (const chk of sch.checks) {
+      if (!cat.checks.some((c) => c.name === chk.name)) {
+        diffs.push(`${name}: CHECK extra in schema: ${chk.name}`);
+      }
+    }
     const catPolicies = cat.policyDetails.map((pol) => ({
       ...pol,
       qual: canonicalPolicyExpr(pol.qual),
@@ -417,6 +460,8 @@ export function diffSchemaCatalog(desc, catalogRows, app = 'backend') {
   residuals.includeIndexes.sort();
   residuals.views.sort();
   residuals.nonPublicTables.sort();
+  residuals.triggerDetails.sort();
+  residuals.functionDetails.sort();
   const intentional = new Set(INTENTIONAL_DIFFS[app] ?? []);
   residuals.intentionalDiffs = diffs.filter((d) => intentional.has(d)).sort();
   // Stale allowlist entries are themselves a failure: if history/schema
@@ -506,6 +551,7 @@ export function main(argv = process.argv.slice(2)) {
     `sql-owned residuals: force-rls-tables=${residuals.forceRlsTables} ` +
     `triggers=${residuals.triggers} include-indexes=[${residuals.includeIndexes.join(', ')}] ` +
     `views=[${residuals.views.join(', ')}] non-public=[${residuals.nonPublicTables.join(', ')}] ` +
+    `non-public-enums=[${(residuals.nonPublicEnums ?? []).join(', ')}] ` +
     `functions=${residuals.functions}`,
   );
   for (const d of residuals.intentionalDiffs ?? []) console.log(` - intentional (allowlisted exact): ${d}`);
