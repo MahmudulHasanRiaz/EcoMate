@@ -355,16 +355,53 @@ describe('SettingsService closure-flag write selection (updateDisplay)', () => {
     expect(prisma.userSettings.upsert).not.toHaveBeenCalled();
   });
 
-  it('other upserts stay on Prisma even when enabled', async () => {
+  it('packet21-D: preference upserts flip with the same closure', async () => {
     const prisma = makePrisma();
-    const { database, withTenant } = makeDatabase();
+    const { database, withTenant, query } = makeDatabase();
     const service = new SettingsService(
       prisma as never,
       database as never,
       enabledFlags(),
     );
-    await inTenant(() => service.updateAppearance('user-1', { theme: 'dark' }));
-    expect(prisma.userSettings.upsert).toHaveBeenCalledTimes(1);
+    await inTenant(() =>
+      service.updateAppearance('user-1', { theme: 'dark' }),
+    );
+    await inTenant(() =>
+      service.updateNotifications('user-1', { mobile: true }),
+    );
+    await inTenant(() =>
+      service.updateProfile('user-1', { username: 'boss' }),
+    );
+    await inTenant(() =>
+      service.updateAccount('user-1', { language: 'bn' }),
+    );
+    expect(prisma.userSettings.upsert).not.toHaveBeenCalled();
+    expect(withTenant).toHaveBeenCalledTimes(4);
+    const [sqlText, params] = query.mock.calls[0];
+    expect(sqlText).toContain('INSERT INTO "UserSettings" AS us');
+    expect(sqlText).toContain('ON CONFLICT ("userId") DO UPDATE SET');
+    expect(sqlText).toContain('"theme" = EXCLUDED."theme"');
+    expect(sqlText).toContain('WHERE us.tenant_id = $1');
+    expect(params?.[0]).toBe(TENANT_ID);
+    expect(params?.slice(2)).toEqual(['user-1', 'dark']);
+  });
+
+  it('packet21-D: preference upserts stay Prisma when flag off', async () => {
+    const prisma = makePrisma();
+    const { database, withTenant } = makeDatabase();
+    const service = new SettingsService(
+      prisma as never,
+      database as never,
+      makeFlags({}, REGISTRY_WITH_SETTINGS_WRITES),
+    );
+    await inTenant(() =>
+      service.updateAppearance('user-1', { theme: 'dark' }),
+    );
+    expect(prisma.userSettings.upsert).toHaveBeenCalledWith({
+      where: { userId: 'user-1' },
+      create: { userId: 'user-1', theme: 'dark' },
+      update: { theme: 'dark' },
+    });
     expect(withTenant).not.toHaveBeenCalled();
   });
 });

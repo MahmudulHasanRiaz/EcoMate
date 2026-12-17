@@ -4,11 +4,14 @@ import type { UserSettingsRow } from '../database/schema/user-settings';
 
 /**
  * Drizzle write path for settings (T2-prep write spike, dual-path).
- * One closure converted: the updateDisplay userSettings.upsert — the
- * smallest of the five settings upserts (single column). The other
- * four upserts and every read stay on Prisma until their own closures
- * convert; a logical operation never splits writes across the two
- * pools (PLAN-v3 §3.6).
+ * Closures converted under 'settings.writes': the updateDisplay
+ * userSettings.upsert (single column) and, packet21-D, the other
+ * four preference upserts (updateProfile / updateAccount /
+ * updateAppearance / updateNotifications — plain string/boolean
+ * preference columns, no money/stock/secret/exactly-once surface;
+ * upsertPreferences below). getSettings' create-if-missing leg and
+ * every read stay on Prisma; a logical operation never splits
+ * writes across the two pools (PLAN-v3 §3.6).
  *
  * Why parameterized pure SQL on tx.query instead of the Drizzle query
  * builder: Boss's SQL-first principle (DECISIONS.md, PLAN-v3 §1.5) —
@@ -126,6 +129,25 @@ export function mapUserSettingsRow(
   };
 }
 
+/** Packet21-D preference columns (field name = column name). */
+const PREFERENCE_COLUMNS: Record<string, string> = {
+  username: 'username',
+  email: 'email',
+  bio: 'bio',
+  urls: 'urls',
+  accountName: 'accountName',
+  accountDob: 'accountDob',
+  accountLanguage: 'accountLanguage',
+  theme: 'theme',
+  font: 'font',
+  notificationType: 'notificationType',
+  notificationMobile: 'notificationMobile',
+  notificationCommunicationEmail: 'notificationCommunicationEmail',
+  notificationSocialEmail: 'notificationSocialEmail',
+  notificationMarketingEmail: 'notificationMarketingEmail',
+  notificationSecurityEmail: 'notificationSecurityEmail',
+};
+
 export class SettingsDrizzleRepository {
   constructor(private readonly database: Pick<DatabaseService, 'withTenant'>) {}
 
@@ -174,6 +196,107 @@ export class SettingsDrizzleRepository {
             'settings.writes upsertDisplay: conflicting UserSettings ' +
               'row is not in the current tenant; refusing to update ' +
               'across tenants',
+          );
+        }
+        return mapUserSettingsRow(rows[0]);
+      },
+      { accessMode: 'read-write', operationClass: 'write' },
+    );
+  }
+
+  /**
+   * Packet21-D: upsert the preference columns of one user in one
+   * read-write tenant transaction. Mirrors the four Prisma upserts
+   * prisma.userSettings.upsert({ where: { userId },
+   * create: { userId, ...data }, update: data }) where `data` holds
+   * ONLY the DTO fields that were !== undefined (the service strips
+   * undefined exactly as before, both paths). Column identifiers
+   * come from the fixed whitelist below — never from input keys —
+   * and every value binds as a parameter ($1 is the tenant id).
+   * Provided columns are inserted / conflict-updated; omitted
+   * columns take DB defaults on insert and stay untouched on
+   * conflict, while "updatedAt" always bumps (@updatedAt parity,
+   * incl. the empty-data upsert). Conflict target ("userId") is not
+   * tenant-scoped, so DO UPDATE carries WHERE us.tenant_id = $1: a
+   * cross-tenant conflicting row is never updated, RETURNING yields
+   * 0 rows, and this throws instead of silently succeeding (same
+   * contract as upsertDisplay). Unknown keys fail closed before
+   * any query. Returns the full upserted row; the service discards
+   * it and re-reads via getSettings, exactly as on Prisma.
+   */
+  async upsertPreferences(
+    tenantId: string,
+    userId: string,
+    data: Record<string, string | boolean>,
+  ): Promise<UserSettingsRow> {
+    const columns = Object.keys(data).map((key) => {
+      const column = PREFERENCE_COLUMNS[key];
+      if (!column) {
+        throw new Error(
+          `settings.writes upsertPreferences: refusing unknown ` +
+            `UserSettings column "${key}"`,
+        );
+      }
+      return column;
+    });
+    const values = Object.values(data);
+    const insertColumns = [
+      'tenant_id',
+      'id',
+      '"userId"',
+      ...columns.map((c) => `"${c}"`),
+      '"createdAt"',
+      '"updatedAt"',
+    ].join(', ');
+    const placeholders = [
+      '$1',
+      '$2',
+      '$3',
+      ...values.map((_, i) => `$${i + 4}`),
+      `(now() AT TIME ZONE 'UTC')`,
+      `(now() AT TIME ZONE 'UTC')`,
+    ].join(', ');
+    const updates = [
+      ...columns.map((c) => `"${c}" = EXCLUDED."${c}"`),
+      `"updatedAt" = (now() AT TIME ZONE 'UTC')`,
+    ].join(', ');
+    const returning = USER_SETTINGS_COLUMNS.split(', ')
+      .map((c) => (c.startsWith('(') ? c.replace('("', '(us."') : `us.${c}`))
+      .join(', ');
+    return this.database.withTenant(
+      tenantId,
+      async (tx) => {
+        let rows: Record<string, unknown>[];
+        try {
+          rows = await tx.query(
+            `INSERT INTO "UserSettings" AS us (${insertColumns}) ` +
+              `VALUES (${placeholders}) ` +
+              `ON CONFLICT ("userId") DO UPDATE SET ${updates} ` +
+              `WHERE us.tenant_id = $1 ` +
+              `RETURNING ${returning}`,
+            [tenantId, randomUUID(), userId, ...values],
+          );
+        } catch (error) {
+          // Cross-tenant ("userId") conflict: the DO UPDATE
+          // tenant guard + FORCE RLS USING expression reject
+          // the conflicting row with 42501 instead of yielding
+          // 0 RETURNING rows (embedded-PG golden, packet21-D).
+          // Surface the same coded refusal as the 0-row case;
+          // the tx rolls back, nothing is written.
+          if ((error as { code?: string })?.code === '42501') {
+            throw new Error(
+              'settings.writes upsertPreferences: conflicting ' +
+                'UserSettings row is not in the current tenant; ' +
+                'refusing to update across tenants',
+            );
+          }
+          throw error;
+        }
+        if (rows.length === 0) {
+          throw new Error(
+            'settings.writes upsertPreferences: conflicting ' +
+              'UserSettings row is not in the current tenant; ' +
+              'refusing to update across tenants',
           );
         }
         return mapUserSettingsRow(rows[0]);

@@ -2434,6 +2434,16 @@
       "name": "DRIZZLE_CLOSURE_BUSINESS_ANALYTICS_WRITES_TENANTS"
     },
     {
+      "default": "",
+      "label": "Closure flag override for cache-purge.writes (empty = off, fail-to-Prisma)",
+      "name": "DRIZZLE_CLOSURE_CACHE_PURGE_WRITES"
+    },
+    {
+      "default": "",
+      "label": "Tenant-cohort allowlist for cache-purge.writes (comma-separated tenant UUIDs; empty/* = all tenants)",
+      "name": "DRIZZLE_CLOSURE_CACHE_PURGE_WRITES_TENANTS"
+    },
+    {
       "default": "false",
       "label": "Platform Prisma -> Drizzle master gate (default false = Prisma path)",
       "name": "PLATFORM_DRIZZLE_DATABASE_ENABLED"

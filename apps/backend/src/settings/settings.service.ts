@@ -43,8 +43,10 @@ export class SettingsService {
    * cohort mismatch — is the Prisma path. Rollback is flipping the
    * closure flag off.
    *
-   * Only the updateDisplay upsert closure is converted; the other
-   * four upserts and all reads stay on Prisma. The cohort check uses
+   * The updateDisplay upsert and (packet21-D) the four preference
+   * upserts (profile/account/appearance/notifications) are
+   * converted; getSettings' create-if-missing leg and all reads
+   * stay on Prisma. The cohort check uses
    * the tenant from request context when one is present (cohort
    * configured + no tenant = off, per closure-flag semantics);
    * requireTenantId() runs only once Drizzle is selected, for the
@@ -132,11 +134,20 @@ export class SettingsService {
     if (dto.bio !== undefined) data.bio = dto.bio;
     if (dto.urls !== undefined) data.urls = JSON.stringify(dto.urls);
 
-    await this.prisma.userSettings.upsert({
-      where: { userId },
-      create: { userId, ...data },
-      update: data,
-    });
+    const drizzle = this.drizzleWrite();
+    if (drizzle) {
+      await drizzle.repository.upsertPreferences(
+        drizzle.tenantId,
+        userId,
+        data,
+      );
+    } else {
+      await this.prisma.userSettings.upsert({
+        where: { userId },
+        create: { userId, ...data },
+        update: data,
+      });
+    }
 
     return this.getSettings(userId);
   }
@@ -147,11 +158,20 @@ export class SettingsService {
     if (dto.dob !== undefined) data.accountDob = dto.dob;
     if (dto.language !== undefined) data.accountLanguage = dto.language;
 
-    await this.prisma.userSettings.upsert({
-      where: { userId },
-      create: { userId, ...data },
-      update: data,
-    });
+    const drizzle = this.drizzleWrite();
+    if (drizzle) {
+      await drizzle.repository.upsertPreferences(
+        drizzle.tenantId,
+        userId,
+        data,
+      );
+    } else {
+      await this.prisma.userSettings.upsert({
+        where: { userId },
+        create: { userId, ...data },
+        update: data,
+      });
+    }
 
     return this.getSettings(userId);
   }
@@ -161,11 +181,20 @@ export class SettingsService {
     if (dto.theme !== undefined) data.theme = dto.theme;
     if (dto.font !== undefined) data.font = dto.font;
 
-    await this.prisma.userSettings.upsert({
-      where: { userId },
-      create: { userId, ...data },
-      update: data,
-    });
+    const drizzle = this.drizzleWrite();
+    if (drizzle) {
+      await drizzle.repository.upsertPreferences(
+        drizzle.tenantId,
+        userId,
+        data,
+      );
+    } else {
+      await this.prisma.userSettings.upsert({
+        where: { userId },
+        create: { userId, ...data },
+        update: data,
+      });
+    }
 
     return this.getSettings(userId);
   }
@@ -183,11 +212,20 @@ export class SettingsService {
     if (dto.security_emails !== undefined)
       data.notificationSecurityEmail = dto.security_emails;
 
-    await this.prisma.userSettings.upsert({
-      where: { userId },
-      create: { userId, ...data },
-      update: data,
-    });
+    const drizzle = this.drizzleWrite();
+    if (drizzle) {
+      await drizzle.repository.upsertPreferences(
+        drizzle.tenantId,
+        userId,
+        data,
+      );
+    } else {
+      await this.prisma.userSettings.upsert({
+        where: { userId },
+        create: { userId, ...data },
+        update: data,
+      });
+    }
 
     return this.getSettings(userId);
   }

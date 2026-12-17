@@ -69,7 +69,7 @@ export const CLOSURE_REGISTRY = {
   'settings.writes': {
     owner: 'drizzle-migration',
     description:
-      'Settings module write closure (updateDisplay upsert) served by Drizzle instead of Prisma.',
+      'Settings module write closures (updateDisplay + packet21-D preference upserts) served by Drizzle instead of Prisma.',
     expiry: 'Remove with the settings Prisma write path at L3.',
   },
   'attributes.reads': {
@@ -995,6 +995,12 @@ export const CLOSURE_REGISTRY = {
     description:
       'business-analytics module writes closures (packet20, writes only) served by Drizzle instead of Prisma.',
     expiry: 'Remove with the business-analytics Prisma write path at L3.',
+  },
+  'cache-purge.writes': {
+    owner: 'drizzle-migration',
+    description:
+      'cache-purge module writes closure (packet21-D cache_version bump only) served by Drizzle instead of Prisma.',
+    expiry: 'Remove with the cache-purge Prisma write path at L3.',
   },
 } as const satisfies Record<string, ClosureDefinition>;
 
