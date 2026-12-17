@@ -15,6 +15,11 @@ import type { DatabaseService } from '../database/database.service';
 import { CLOSURE_FLAGS, type ClosureFlagsService } from '../database/flags';
 import { getTenantContext, requireTenantId } from '../tenancy/tenant-context';
 import { DeliveryAreasDrizzleRepository } from './delivery-areas-drizzle.repository';
+import {
+  SHADOW_COMPARE,
+  shadowReadOrNull,
+  type ShadowCompareService,
+} from '../database/shadow';
 
 const CHARGES_CACHE_KEY = 'delivery_areas:district_charges';
 const CHARGES_CACHE_TTL = 600_000;
@@ -30,6 +35,9 @@ export class DeliveryAreasController {
     @Optional()
     @Inject(CLOSURE_FLAGS)
     private flags?: ClosureFlagsService,
+    @Optional()
+    @Inject(SHADOW_COMPARE)
+    private shadow?: ShadowCompareService,
   ) {
     this.drizzleReads = database
       ? new DeliveryAreasDrizzleRepository(database)
@@ -81,14 +89,29 @@ export class DeliveryAreasController {
 
     try {
       const drizzle = this.drizzleRead();
+      // Packet49-G shadow dual-read (delivery-areas.reads), OFF
+      // default; public route w/o tenant never shadows, cache
+      // hit above bypasses both reads (existing behaviour).
+      const prismaRead = () =>
+        this.prisma.systemSetting.findFirst({
+          where: { key: 'district_charges' },
+        });
+      const repo = this.drizzleReads;
+      const tenantId = getTenantContext()?.tenantId;
       const chargesRaw = drizzle
         ? await drizzle.repository.settingByKey(
             drizzle.tenantId,
             'district_charges',
           )
-        : await this.prisma.systemSetting.findFirst({
-            where: { key: 'district_charges' },
-          });
+        : await (shadowReadOrNull(
+            this.shadow,
+            'delivery-areas.reads',
+            tenantId,
+            prismaRead,
+            repo && tenantId
+              ? () => repo.settingByKey(tenantId, 'district_charges')
+              : null,
+          ) ?? prismaRead());
       const charges: Record<string, number> = {};
       if (chargesRaw) {
         Object.assign(charges, JSON.parse(chargesRaw.value));

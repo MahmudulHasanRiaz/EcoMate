@@ -27,7 +27,7 @@ import {
 } from './billing.drizzle';
 import {
   billingWritesEnabled,
-  disableTrustedRow,
+  disableTrustedWholeOpRow,
   grantPostpaidRow,
   revokePostpaidRow,
   runBillingWrite,
@@ -550,22 +550,26 @@ export class BillingModeService {
     actor?: BillingActor,
   ) {
     if (billingWritesEnabled(this.readDeps())) {
-      await runBillingWrite(
+      // Packet49-E whole-op: conditional revoke + exact status
+      // snapshot in the same tx as the D1 audit (fail-closed);
+      // no second getTrustedStatus leg (which fell to Prisma
+      // when billing.reads was OFF). Prisma leg below unchanged.
+      const result = await runBillingWrite(
         this.readDeps(),
         { actor },
-        (grant) => ({
+        (r) => ({
           tenantId,
           action: 'billing.trusted_postpaid.disabled',
           entity: 'PostpaidGrant',
-          entityId: grant.id,
+          entityId: r.grant.id,
           after: {
-            depositHeld: round2(Number(grant.depositHeldAmount ?? 0)),
-            peakMonthly: round2(Number(grant.peakMonthlyAmount ?? 0)),
+            depositHeld: Number(r.depositHeldText),
+            peakMonthly: Number(r.peakMonthlyText),
           },
         }),
-        (tx) => disableTrustedRow(tx, tenantId, actorId),
+        (tx) => disableTrustedWholeOpRow(tx, tenantId, actorId),
       );
-      return this.getTrustedStatus(tenantId);
+      return result.status;
     }
     const existing = await this.trustedGrant(tenantId);
     if (!existing || existing.revokedAt) {

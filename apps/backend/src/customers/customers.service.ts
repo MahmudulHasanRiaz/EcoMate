@@ -27,10 +27,15 @@ import {
   CustomersDrizzleRepository,
   type CustomerSearchPlan,
 } from './customers-drizzle.repository';
+import {
+  CustomersOrderMoneySummaryDrizzleRepository,
+  selectCustomersOrderMoneySummary,
+} from './customers-order-money-summary-drizzle.repository';
 
 @Injectable()
 export class CustomersService {
   private readonly drizzleReads?: CustomersDrizzleRepository;
+  private readonly drizzleMoneySummary?: CustomersOrderMoneySummaryDrizzleRepository;
 
   /**
    * DatabaseService and ClosureFlagsService are optional (appended
@@ -57,6 +62,22 @@ export class CustomersService {
     this.drizzleReads = database
       ? new CustomersDrizzleRepository(database)
       : undefined;
+    this.drizzleMoneySummary = database
+      ? new CustomersOrderMoneySummaryDrizzleRepository(database)
+      : undefined;
+  }
+
+  /**
+   * Packet49-B 'customers.order-money-summary' (flag OFF):
+   * findOne/getOrderSummary aggregate + recent-orders money
+   * legs only; everything else keeps its existing closure.
+   * Money is never shadowed/dual-executed.
+   */
+  private drizzleMoney() {
+    return selectCustomersOrderMoneySummary(
+      this.drizzleMoneySummary,
+      this.flags,
+    );
   }
 
   /**
@@ -426,28 +447,38 @@ export class CustomersService {
     if (!user) return null;
     if (await this.isOrgMember(user.betterAuthUserId)) return null;
 
-    const [aggregation, recentOrders] = await Promise.all([
-      this.prisma.order.aggregate({
-        where: { customerId: user.id, trashedAt: null, kind: 'SALE' },
-        _count: true,
-        _sum: { total: true },
-      }),
-      this.prisma.order.findMany({
-        where: { customerId: user.id, trashedAt: null, kind: 'SALE' },
-        orderBy: { createdAt: 'desc' },
-        take: 15,
-        select: {
-          id: true,
-          displayId: true,
-          total: true,
-          statusId: true,
-          createdAt: true,
-          secondaryPhone: true,
-          status: { select: { name: true, color: true } },
-          _count: { select: { items: true } },
-        },
-      }),
-    ]);
+    const money = this.drizzleMoney();
+    const { aggregation, recentOrders } = money
+      ? await money.repository.orderMoneySummary(
+          money.tenantId,
+          user.id,
+          true,
+        )
+      : await Promise.all([
+          this.prisma.order.aggregate({
+            where: { customerId: user.id, trashedAt: null, kind: 'SALE' },
+            _count: true,
+            _sum: { total: true },
+          }),
+          this.prisma.order.findMany({
+            where: { customerId: user.id, trashedAt: null, kind: 'SALE' },
+            orderBy: { createdAt: 'desc' },
+            take: 15,
+            select: {
+              id: true,
+              displayId: true,
+              total: true,
+              statusId: true,
+              createdAt: true,
+              secondaryPhone: true,
+              status: { select: { name: true, color: true } },
+              _count: { select: { items: true } },
+            },
+          }),
+        ]).then(([aggregation, recentOrders]) => ({
+          aggregation,
+          recentOrders,
+        }));
 
     const lastOrder = recentOrders[0] || null;
 
@@ -1001,25 +1032,35 @@ export class CustomersService {
       ['Cancelled', 'Returned', 'Return Pending', 'Damaged', 'Partial'].includes(s.name),
     ).map(s => s.id);
 
-    const [aggregation, recentOrders, deliveredCount, cancelledCount] = await Promise.all([
-      this.prisma.order.aggregate({
-        where: { customerId: user.id, trashedAt: null, kind: 'SALE' },
-        _count: true,
-        _sum: { total: true },
-      }),
-      this.prisma.order.findMany({
-        where: { customerId: user.id, trashedAt: null, kind: 'SALE' },
-        orderBy: { createdAt: 'desc' },
-        take: 5,
-        select: {
-          id: true,
-          displayId: true,
-          total: true,
-          statusId: true,
-          createdAt: true,
-          status: { select: { name: true, color: true } },
-        },
-      }),
+    const money = this.drizzleMoney();
+    const moneyPromise = money
+      ? money.repository.orderMoneySummary(money.tenantId, user.id, false)
+      : Promise.all([
+          this.prisma.order.aggregate({
+            where: { customerId: user.id, trashedAt: null, kind: 'SALE' },
+            _count: true,
+            _sum: { total: true },
+          }),
+          this.prisma.order.findMany({
+            where: { customerId: user.id, trashedAt: null, kind: 'SALE' },
+            orderBy: { createdAt: 'desc' },
+            take: 5,
+            select: {
+              id: true,
+              displayId: true,
+              total: true,
+              statusId: true,
+              createdAt: true,
+              status: { select: { name: true, color: true } },
+            },
+          }),
+        ]).then(([aggregation, recentOrders]) => ({
+          aggregation,
+          recentOrders,
+        }));
+    const [{ aggregation, recentOrders }, deliveredCount, cancelledCount] =
+      await Promise.all([
+        moneyPromise,
       deliveredIds.length > 0
         ? drizzle
           ? drizzle.repository.orderCountByStatuses(drizzle.tenantId, user.id, deliveredIds)
@@ -1030,7 +1071,7 @@ export class CustomersService {
           ? drizzle.repository.orderCountByStatuses(drizzle.tenantId, user.id, cancelledIds)
           : this.prisma.order.count({ where: { customerId: user.id, trashedAt: null, kind: 'SALE', statusId: { in: cancelledIds } } })
         : Promise.resolve(0),
-    ]);
+      ]);
 
     const totalSales = aggregation._count;
     const successRate = totalSales > 0 ? Math.round((deliveredCount / totalSales) * 100) : 0;

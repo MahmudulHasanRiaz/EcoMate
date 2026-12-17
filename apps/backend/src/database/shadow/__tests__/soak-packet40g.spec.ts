@@ -253,9 +253,9 @@ describe('per-closure soak checklist generation', () => {
     expect(new Set(all.map((c) => c.key)).size).toBe(all.length);
     expect(buildAllSoakChecklists()).toEqual(all);
     const byMode = (mode: string) => all.filter((c) => c.mode === mode);
-    expect(byMode('dual-read')).toHaveLength(53); // +6 packet47-G
+    expect(byMode('dual-read')).toHaveLength(59); // +6 packet49-G
     expect(byMode('readback-only')).toHaveLength(21); // +pos-write packet41-G
-    expect(byMode('cohort-flip-sampled').length).toBe(all.length - 74); // packet47-G
+    expect(byMode('cohort-flip-sampled').length).toBe(all.length - 80); // packet49-G
   });
 
   it('departments.reads: wired dual-read, exact env names, golden render', () => {
@@ -328,7 +328,10 @@ describe('per-closure soak checklist generation', () => {
         const full = path.join(dir, entry.name);
         if (entry.isDirectory()) {
           if (entry.name !== '__tests__' && entry.name !== 'shadow') walk(full);
-        } else if (entry.name.endsWith('.service.ts')) {
+        } else if (
+          entry.name.endsWith('.service.ts') ||
+          entry.name.endsWith('.controller.ts')
+        ) {
           const text = fs.readFileSync(full, 'utf8');
           for (const m of text.matchAll(
             /(?:shadowReadOrNull|shadowRead)\([\s\S]{0,200}?['"]([a-z][a-z0-9.-]+)['"]|key:\s*['"]([a-z][a-z0-9.-]+)['"]/g,
@@ -342,7 +345,7 @@ describe('per-closure soak checklist generation', () => {
     };
     walk(src);
     expect([...wired].sort()).toEqual([...WIRED_DUAL_READ_KEYS].sort());
-    expect(WIRED_DUAL_READ_KEYS).toHaveLength(53); // +6 packet47-G
+    expect(WIRED_DUAL_READ_KEYS).toHaveLength(59); // +6 packet49-G
   });
 });
 

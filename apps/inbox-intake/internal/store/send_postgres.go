@@ -149,6 +149,17 @@ func (s *PostgresStore) ClaimSend(ctx context.Context, tenantID, messageID strin
 	if msg.Status != domain.StatusQueued || msg.Direction != domain.DirectionOutbound {
 		return SendContext{}, ClaimNotQueued, nil
 	}
+	// Packet49-D stamp-approval gate (Node parity): held
+	// stamp or held caller job -> no claim stamp, no send.
+	// Pre-fix a job stamped approved overwrote a pending
+	// stamp here and reached a provider unapproved.
+	stampApproval := ""
+	if msg.Send != nil {
+		stampApproval = msg.Send.ApprovalState
+	}
+	if approvalHeld(stampApproval, stamp.ApprovalState) {
+		return SendContext{}, ClaimHeldApproval, nil
+	}
 	now, err := dbNowTx(ctx, tx)
 	if err != nil {
 		return SendContext{}, "", fmt.Errorf("claim send db clock: %w", err)
@@ -187,6 +198,7 @@ func (s *PostgresStore) ClaimSend(ctx context.Context, tenantID, messageID strin
 	}
 	applied, err := writeSendStamp(ctx, tx, tenantID, messageID, next,
 		` AND m.status = 'QUEUED' AND m.direction = 'OUTBOUND'
+		 AND `+approvalEligibleSQL+`
 		 AND NOT (jsonb_typeof(m.metadata -> 'send' -> 'claimOwner') = 'string'
 		   AND COALESCE(m.metadata -> 'send' ->> 'claimOwner', '') <> ''
 		   AND (m.metadata -> 'send' ->> 'claimUntil') IS NOT NULL

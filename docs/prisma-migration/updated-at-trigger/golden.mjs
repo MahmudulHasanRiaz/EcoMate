@@ -25,6 +25,14 @@
 // wrong-body-function triggers must fail both (all passed before);
 // behaviour adds MERGE + UPSERT-explicit (backend), TZ/UPSERT/no-op
 // (platform), explicit/UPSERT (auth).
+// Packet 49H: verify/preflight also count legacy-inheritance
+// children of expected tables (parent updates do not fire the
+// parent row trigger for child rows -- measured), CHECK constraints
+// referencing the expected column, policies on expected tables
+// other than the exact tenant_isolation shape, and guard/writer
+// function overloads (all invisible before); behaviour adds cursor
+// WHERE CURRENT OF + MERGE WHEN NOT MATCHED BY SOURCE stamps
+// (backend/platform/auth).
 // Packet 48H: verify/preflight actual covers EVERY non-internal
 // trigger in every schema (a rogue trigger on a non-expected table
 // or in another schema resetting updatedAt was invisible), expected
@@ -502,6 +510,33 @@ async function plantedBlockers(db, app, table) {
       ok('backend UPSERT DO UPDATE WHERE false: SET skipped, stamp fires (pinned)',
         whereFalse.name !== 'nope' && !whereFalse.u.startsWith('2019'),
         whereFalse);
+
+      // 49H: positioned UPDATE via cursor is a raw-writer path.
+      await db.query(`UPDATE "Department" SET "updatedAt"='2019-06-01 00:00:00' WHERE id='d2'`);
+      await db.exec('BEGIN');
+      await db.exec(`DECLARE p49_cur CURSOR FOR
+                       SELECT id FROM "Department" WHERE id='d2' FOR UPDATE`);
+      await db.exec('FETCH FROM p49_cur');
+      await db.exec(`UPDATE "Department" SET name='cursor'
+                      WHERE CURRENT OF p49_cur`);
+      await db.exec('COMMIT');
+      const cursorRow = await one(db,
+        `SELECT name, "updatedAt"::text AS u FROM "Department" WHERE id='d2'`);
+      ok('backend UPDATE WHERE CURRENT OF cursor stamps updatedAt',
+        cursorRow.name === 'cursor' && !cursorRow.u.startsWith('2019'),
+        cursorRow);
+
+      // 49H: MERGE WHEN NOT MATCHED BY SOURCE UPDATE stamps (PG17).
+      await db.query(
+        `MERGE INTO "Department" d USING (VALUES ('d1')) AS s(id)
+         ON d.id = s.id
+         WHEN NOT MATCHED BY SOURCE AND d.id = 'd9'
+           THEN UPDATE SET name = 'by-source'`);
+      const bySource = await one(db,
+        `SELECT name, "updatedAt"::text AS u FROM "Department" WHERE id='d9'`);
+      ok('backend MERGE not-matched-by-source UPDATE stamps updatedAt',
+        bySource.name === 'by-source' && !bySource.u.startsWith('2020'),
+        bySource);
     },
   });
 
@@ -821,6 +856,41 @@ async function plantedBlockers(db, app, table) {
   ok('backend verify clean after type widening restore',
     Number(typeClean.missing) === 0 && Number(typeClean.extra) === 0, typeClean);
 
+  // 49H planted: inheritance child / CHECK on expected column /
+  // restrictive policy / guard overload -- each passed verify +
+  // preflight before while defeating or blocking the stamp.
+  const planted49 = [
+    ['inheritance child', 'unexpected_inheritance',
+     'CREATE TABLE public.p49_dept_child () INHERITS (public."Department")',
+     'DROP TABLE public.p49_dept_child'],
+    ['CHECK on updatedAt', 'unexpected_checks',
+     `ALTER TABLE public."Department" ADD CONSTRAINT p49_chk
+        CHECK ("updatedAt" < '2021-01-01') NOT VALID`,
+     'ALTER TABLE public."Department" DROP CONSTRAINT p49_chk'],
+    ['restrictive policy', 'unexpected_policies',
+     `CREATE POLICY p49_rogue ON public."Department" AS RESTRICTIVE
+        FOR UPDATE USING (true)
+        WITH CHECK ("updatedAt" < '2021-01-01')`,
+     'DROP POLICY p49_rogue ON public."Department"'],
+    ['guard-function overload', 'conflicting_guard_functions',
+     `CREATE FUNCTION public.enforce_tenant_id(int) RETURNS void
+        LANGUAGE plpgsql AS $$ BEGIN RETURN; END; $$`,
+     'DROP FUNCTION public.enforce_tenant_id(int)'],
+  ];
+  for (const [label, field, plant, cleanup] of planted49) {
+    await db.exec(plant);
+    const v = await one(db, sql('verify-backend.sql'));
+    ok(`backend verify planted ${label} fails`,
+      Number(v.extra) >= 1 && Number(v.missing) === 0, v);
+    const pre = await one(db, sql('preflight-backend.sql'));
+    ok(`backend preflight planted ${label} blocks`,
+      Number(pre[field]) === 1 && Number(pre.blockers) >= 1, pre);
+    await db.exec(cleanup);
+    const clean = await one(db, sql('verify-backend.sql'));
+    ok(`backend verify clean after ${label} restore`,
+      Number(clean.missing) === 0 && Number(clean.extra) === 0, clean);
+  }
+
   await db.exec(sql('99-rollback-backend.sql'));
   const left = await one(db,
     `SELECT count(*)::int AS n FROM pg_trigger WHERE tgname LIKE '%\\_touch' AND NOT tgisinternal`);
@@ -1016,6 +1086,33 @@ async function plantedBlockers(db, app, table) {
         `SELECT "updatedAt"::text AS u FROM "PlatformSetting" WHERE key='p37h'`)).u;
       ok('platform savepoint rollback reverts stamp',
         pRolled.startsWith('2019-06-01'), pRolled);
+      // 49H: cursor positioned UPDATE + MERGE BY SOURCE stamps.
+      await db.exec('BEGIN');
+      await db.exec(`DECLARE p49_cur CURSOR FOR
+                       SELECT key FROM "PlatformSetting"
+                       WHERE key='p37h' FOR UPDATE`);
+      await db.exec('FETCH FROM p49_cur');
+      await db.exec(`UPDATE "PlatformSetting" SET value='{"c":4}'
+                      WHERE CURRENT OF p49_cur`);
+      await db.exec('COMMIT');
+      const pCursor = (await one(db,
+        `SELECT "updatedAt"::text AS u FROM "PlatformSetting"
+         WHERE key='p37h'`)).u;
+      ok('platform UPDATE WHERE CURRENT OF cursor stamps updatedAt',
+        !pCursor.startsWith('2019'), pCursor);
+      await db.query(
+        `UPDATE "PlatformSetting" SET "updatedAt"='2019-06-01 00:00:00'
+         WHERE key='p37h'`);
+      await db.query(
+        `MERGE INTO "PlatformSetting" d USING (VALUES ('other')) AS s(key)
+         ON d.key = s.key
+         WHEN NOT MATCHED BY SOURCE AND d.key = 'p37h'
+           THEN UPDATE SET value = '{"c":5}'`);
+      const pBySource = (await one(db,
+        `SELECT "updatedAt"::text AS u FROM "PlatformSetting"
+         WHERE key='p37h'`)).u;
+      ok('platform MERGE not-matched-by-source UPDATE stamps updatedAt',
+        !pBySource.startsWith('2019'), pBySource);
     },
   });
   await plantedBlockers(db, 'platform-api', '"PlatformSetting"');
@@ -1044,6 +1141,30 @@ async function plantedBlockers(db, app, table) {
     pNnPre);
   await db.exec(`ALTER TABLE public."PlatformSetting"
                    ALTER COLUMN "updatedAt" SET NOT NULL;`);
+  // 49H planted inheritance child + CHECK on expected column
+  // (post-rollback state).
+  await db.exec(
+    'CREATE TABLE public.p49_setting_child () INHERITS (public."PlatformSetting")');
+  const pInhVerify = await one(db, sql('verify-platform-api.sql'));
+  ok('platform verify planted inheritance child fails',
+    Number(pInhVerify.extra) >= 1, pInhVerify);
+  const pInhPre = await one(db, sql('preflight-platform-api.sql'));
+  ok('platform preflight planted inheritance child blocks',
+    Number(pInhPre.unexpected_inheritance) === 1
+      && Number(pInhPre.blockers) >= 1, pInhPre);
+  await db.exec('DROP TABLE public.p49_setting_child');
+  await db.exec(`ALTER TABLE public."PlatformSetting"
+                   ADD CONSTRAINT p49_chk
+                   CHECK ("updatedAt" < '2021-01-01') NOT VALID`);
+  const pChkVerify = await one(db, sql('verify-platform-api.sql'));
+  ok('platform verify planted CHECK on updatedAt fails',
+    Number(pChkVerify.extra) >= 1, pChkVerify);
+  const pChkPre = await one(db, sql('preflight-platform-api.sql'));
+  ok('platform preflight planted CHECK on updatedAt blocks',
+    Number(pChkPre.unexpected_checks) === 1
+      && Number(pChkPre.blockers) >= 1, pChkPre);
+  await db.exec(
+    'ALTER TABLE public."PlatformSetting" DROP CONSTRAINT p49_chk');
   await db.close();
 }
 
@@ -1265,6 +1386,38 @@ async function plantedBlockers(db, app, table) {
          WHERE email='p37h@example.com'`)).u;
       ok('auth UPDATE via updatable view stamps base row',
         !aView.startsWith('2019'), aView);
+      // 49H: cursor positioned UPDATE + MERGE BY SOURCE stamps.
+      await db.query(
+        `UPDATE login_lockout SET "updatedAt"='2019-06-01 00:00:00'
+         WHERE email='p37h@example.com'`);
+      await db.exec('BEGIN');
+      await db.exec(`DECLARE p49_cur CURSOR FOR
+                       SELECT email FROM login_lockout
+                       WHERE email='p37h@example.com' FOR UPDATE`);
+      await db.exec('FETCH FROM p49_cur');
+      await db.exec(`UPDATE login_lockout
+                      SET "failedAttempts"="failedAttempts"+1
+                      WHERE CURRENT OF p49_cur`);
+      await db.exec('COMMIT');
+      const aCursor = (await one(db,
+        `SELECT "updatedAt"::text AS u FROM login_lockout
+         WHERE email='p37h@example.com'`)).u;
+      ok('auth UPDATE WHERE CURRENT OF cursor stamps updatedAt',
+        !aCursor.startsWith('2019'), aCursor);
+      await db.query(
+        `UPDATE login_lockout SET "updatedAt"='2019-06-01 00:00:00'
+         WHERE email='p37h@example.com'`);
+      await db.query(
+        `MERGE INTO login_lockout d
+         USING (VALUES ('other@example.com')) AS s(email)
+         ON d.email = s.email
+         WHEN NOT MATCHED BY SOURCE AND d.email = 'p37h@example.com'
+           THEN UPDATE SET "failedAttempts" = 99`);
+      const aBySource = (await one(db,
+        `SELECT "updatedAt"::text AS u FROM login_lockout
+         WHERE email='p37h@example.com'`)).u;
+      ok('auth MERGE not-matched-by-source UPDATE stamps updatedAt',
+        !aBySource.startsWith('2019'), aBySource);
     },
   });
   await plantedBlockers(db, 'auth-service', 'login_lockout');
@@ -1292,6 +1445,17 @@ async function plantedBlockers(db, app, table) {
     aNnPre);
   await db.exec(`ALTER TABLE public.login_lockout
                    ALTER COLUMN "updatedAt" SET NOT NULL;`);
+  // 49H planted inheritance child (post-rollback state).
+  await db.exec(
+    'CREATE TABLE public.p49_lockout_child () INHERITS (public.login_lockout)');
+  const aInhVerify = await one(db, sql('verify-auth-service.sql'));
+  ok('auth verify planted inheritance child fails',
+    Number(aInhVerify.extra) >= 1, aInhVerify);
+  const aInhPre = await one(db, sql('preflight-auth-service.sql'));
+  ok('auth preflight planted inheritance child blocks',
+    Number(aInhPre.unexpected_inheritance) === 1
+      && Number(aInhPre.blockers) >= 1, aInhPre);
+  await db.exec('DROP TABLE public.p49_lockout_child');
   await db.close();
 }
 

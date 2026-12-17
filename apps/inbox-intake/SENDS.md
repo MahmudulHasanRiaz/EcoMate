@@ -291,6 +291,20 @@ Summary semantics preserved (`stuck` counts held). Flag
 OFF, send behaviour unchanged, Go still 0 live traffic,
 standalone service only (never a Node library).
 
+## Stamp-approval claim gate (Packet49-D)
+
+The sweep held pending/rejected stamps, but the claim did
+not: a stray BullMQ job sent a held draft on Node, and a Go
+job stamped approved overwrote the held stamp and sent.
+Both engines now refuse the claim (`held_approval` /
+`ClaimHeldApproval`, no stamp write, no attempt burn) when
+the row stamp — the approval authority, D2 row-as-outbox —
+is present-but-not-approved (malformed included), or the
+Go caller job is held. Absent/empty/approved claims as
+before. Only a human approval flipping the stamp to
+`approved` plus re-enqueue releases the row. Flag OFF,
+Go still 0 live traffic, standalone only.
+
 ## Unverified
 
 Real provider APIs are **untested** — all provider tests run

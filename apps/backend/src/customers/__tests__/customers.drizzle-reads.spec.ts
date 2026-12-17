@@ -195,6 +195,13 @@ const REGISTERED = {
     description: 'customers module writes closures served by Drizzle.',
     expiry: 'Remove with the Prisma write path at L3.',
   },
+  // packet49-B: money-summary closure exists; stays disabled
+  // in these reads tests, so aggregate/recent remain Prisma.
+  'customers.order-money-summary': {
+    owner: 'drizzle-migration',
+    description: 'customers order money summary served by Drizzle.',
+    expiry: 'Remove with the Prisma money path at L3.',
+  },
 };
 
 function makeFlags(env: Record<string, string>): ClosureFlagsService {

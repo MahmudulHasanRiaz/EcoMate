@@ -153,4 +153,44 @@ SELECT
          OR p.prosecdef OR p.prosrc <> f.expected_src
          OR l.lanname <> 'plpgsql' OR p.provolatile <> 'v'
          OR p.proparallel <> 'u' OR p.proleakproof OR p.proisstrict
-         OR p.proconfig IS DISTINCT FROM ARRAY['search_path=pg_catalog, public']) AS extra;
+         OR p.proconfig IS DISTINCT FROM ARRAY['search_path=pg_catalog, public']) + (SELECT count(*) FROM expected e
+      JOIN pg_class pc ON pc.relname = e.relname AND pc.relkind = 'r'
+      JOIN pg_namespace pn ON pn.oid = pc.relnamespace
+        AND pn.nspname = 'public'
+      JOIN pg_inherits i ON i.inhparent = pc.oid
+      JOIN pg_class cc ON cc.oid = i.inhrelid
+      WHERE NOT cc.relispartition) + (SELECT count(*) FROM expected e
+      JOIN pg_class c ON c.relname = e.relname AND c.relkind IN ('r', 'p')
+      JOIN pg_namespace n ON n.oid = c.relnamespace
+        AND n.nspname = 'public'
+      JOIN pg_attribute a ON a.attrelid = c.oid AND a.attname = e.attname
+      JOIN pg_constraint con ON con.conrelid = c.oid
+        AND con.contype = 'c' AND a.attnum = ANY (con.conkey))
+    + (SELECT count(*) FROM expected e
+      JOIN pg_class c ON c.relname = e.relname AND c.relkind IN ('r', 'p')
+      JOIN pg_namespace n ON n.oid = c.relnamespace
+        AND n.nspname = 'public'
+      JOIN pg_policy pol ON pol.polrelid = c.oid
+      WHERE NOT (pol.polname = 'tenant_isolation'
+        AND pol.polcmd = '*' AND pol.polpermissive
+        AND pol.polroles::text = '{0}'
+        AND pg_get_expr(pol.polqual, pol.polrelid) = '(tenant_id = (NULLIF(current_setting(''app.tenant_id''::text, true), ''''::text))::uuid)'
+        AND pg_get_expr(pol.polwithcheck, pol.polrelid)
+            = '(tenant_id = (NULLIF(current_setting(''app.tenant_id''::text, true), ''''::text))::uuid)')) + (SELECT count(*) FROM pg_proc p
+      JOIN pg_namespace n ON n.oid = p.pronamespace
+        AND n.nspname = 'public'
+      WHERE p.proname IN ('enforce_tenant_id',
+                          'order_status_transition_writer')
+        AND NOT (
+          ((p.proname = 'enforce_tenant_id'
+            AND md5(p.prosrc) = '859f21b23cd507367a2d6f5e7a9baa09')
+           OR (p.proname = 'order_status_transition_writer'
+            AND md5(p.prosrc) = '2726afc7e5da77dc91de23af8c4c34db'))
+          AND EXISTS (SELECT 1 FROM pg_language l
+                      WHERE l.oid = p.prolang AND l.lanname = 'plpgsql')
+          AND NOT p.prosecdef AND p.provolatile = 'v'
+          AND p.proparallel = 'u' AND NOT p.proleakproof
+          AND NOT p.proisstrict
+          AND p.prorettype = 'pg_catalog.trigger'::regtype
+          AND p.proargtypes::text = '' AND p.prokind = 'f'
+          AND p.proconfig IS NULL)) AS extra;

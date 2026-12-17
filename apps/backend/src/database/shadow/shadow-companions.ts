@@ -80,8 +80,16 @@ import {
  * resolve/recompute, refund create/approve/cancel, purchase
  * create/GRN/stock) are NOT shadowed/dual-executed. The +18
  * env names are reported to the packet48 coordinator for the
- * shared surfaces (append empty/OFF); until then surfaces
- * carry 204.
+ * shared surfaces (append empty/OFF); packet48 integration
+ * appended them (surfaces carry 222). Packet49-G adds the
+ * ops tranche (delivery-areas/referrals/order-sms/dispatch/
+ * packing/returns pure reads), same wiring — 80 companions /
+ * 240 env names, OFF, appended empty/OFF to all 4 surfaces in
+ * this batch. Their write/money/stock legs (referral claim/
+ * convert + settings, SMS enqueue/send + settings writes,
+ * dispatch create/status/stock, packing locks/scan/mark,
+ * return create/receive/restock/refund-link) are NOT
+ * shadowed/dual-executed.
  * Remaining read
  * closures stay sampled cohort-flip until their tranche;
  * money/stock writes stay readback-only, never dual-executed.
@@ -267,14 +275,31 @@ export const SHADOW_COMPANIONS: readonly ShadowCompanion[] = [
     'cod-mismatch.reads',
     'COD mismatch alerts by order (resolve/recompute excluded)',
   ),
+  dual('refunds.reads', 'refund list/detail (create/approve/cancel excluded)'),
+  dual('purchases.reads', 'purchase list/detail (create/GRN/stock excluded)'),
+  // Packet49-G tranche: ops pure reads (assembled shapes
+  // compared; write/money/stock legs excluded, see header).
   dual(
-    'refunds.reads',
-    'refund list/detail (create/approve/cancel excluded)',
+    'delivery-areas.reads',
+    'district charges setting read (public route, cache excluded)',
   ),
   dual(
-    'purchases.reads',
-    'purchase list/detail (create/GRN/stock excluded)',
+    'referrals.reads',
+    'referral list/detail/leads (claim/convert/settings excluded)',
   ),
+  dual(
+    'order-sms.reads',
+    'SMS settings/status/log reads (enqueue/send excluded)',
+  ),
+  dual(
+    'dispatch.reads',
+    'dispatch list/detail/flagged/metrics (create/status/stock excluded)',
+  ),
+  dual(
+    'packing.reads',
+    'packing queue/detail/locks/check (lock/scan/mark excluded)',
+  ),
+  dual('returns.reads', 'return list/detail (create/receive/restock excluded)'),
 ];
 
 const BY_KEY: ReadonlyMap<string, ShadowCompanion> = new Map(

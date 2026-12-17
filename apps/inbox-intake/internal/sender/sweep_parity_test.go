@@ -148,20 +148,21 @@ func TestSweeperApprovalActorParity(t *testing.T) {
 	queue := sendqueue.NewMemoryQueue()
 	conv := st.SeedConversation("tenant-a", "conn-1", "MESSENGER", "user-1", nil)
 	mk := func(stamp *domain.SendStamp) string {
-		id := seedSweepRow(t, st, "tenant-a", conv.ID, 600*time.Second, 0, nil)
-		// MemoryStore is same-package test seam via ClaimSend
-		// alternative: stamp through a claim+release cycle is
-		// heavy; use exported claim then expire by re-claim
-		// path is covered in store tests. Here set via
-		// ClaimSend with expired lease owner.
-		_, outcome, err := st.ClaimSend(ctx, "tenant-a", id, store.ClaimStamp{
-			Owner: "go:dead", LeaseUntil: time.Now().Add(-time.Minute),
-			Actor: stamp.Actor, ApprovalState: stamp.ApprovalState,
+		// Packet49-D: a held stamp can no longer be seeded
+		// via ClaimSend (the gate refuses it) — seed the
+		// stamp on the row at create, as the AI draft
+		// writer would.
+		msg, created, err := st.CreateMessage(ctx, &domain.Message{
+			TenantID: "tenant-a", ConversationID: conv.ID,
+			Direction: domain.DirectionOutbound, Body: "reply",
+			Status:    domain.StatusQueued,
+			CreatedAt: time.Now().UTC().Add(-600 * time.Second),
+			Send:      stamp,
 		})
-		if err != nil || outcome != store.ClaimWon {
-			t.Fatalf("stamp claim = %v %v", outcome, err)
+		if err != nil || !created {
+			t.Fatalf("seed stamped = %v created=%v", err, created)
 		}
-		return id
+		return msg.ID
 	}
 	pending := mk(&domain.SendStamp{Actor: domain.SendActor{Kind: domain.ActorAI}, ApprovalState: domain.ApprovalPending})
 	approvedAI := mk(&domain.SendStamp{Actor: domain.SendActor{Kind: domain.ActorAI}, ApprovalState: domain.ApprovalApproved})

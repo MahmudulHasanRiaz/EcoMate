@@ -19,7 +19,12 @@ import type { Prisma } from '@prisma/client';
 import { randomInt } from 'crypto';
 import { PrismaService } from '../prisma/prisma.service';
 import { normalizePhone, phoneVariants } from '../common/utils/phone-utils';
-import { tenantCompound } from '../tenancy/tenant-context';
+import { getTenantContext, tenantCompound } from '../tenancy/tenant-context';
+import {
+  SHADOW_COMPARE,
+  shadowReadOrNull,
+  type ShadowCompareService,
+} from '../database/shadow';
 import { ClaimReferralDto } from './dto/claim-referral.dto';
 import { ReferralSettingsDto } from './dto/referral-settings.dto';
 
@@ -79,6 +84,9 @@ export class ReferralsService {
     // Drizzle read path (packet12-B, 'referrals.reads', flag-off).
     @Optional() @Inject(DATABASE_SERVICE) database?: DatabaseService,
     @Optional() @Inject(CLOSURE_FLAGS) private flags?: ClosureFlagsService,
+    @Optional()
+    @Inject(SHADOW_COMPARE)
+    private shadow?: ShadowCompareService,
   ) {
     this.drizzleReads = database
       ? new ReferralsDrizzleRepository(database)
@@ -481,11 +489,31 @@ export class ReferralsService {
     const take = Math.min(Math.max(perPage, 1), 100);
     const skip = (Math.max(page, 1) - 1) * take;
     const d = this.drizzleRead();
-    const [data, total]: [any[], number] = d
-      ? await d.repository
-          .listReferrals(d.tenantId, skip, take)
-          .then((r) => [r.data, r.total] as [any[], number])
-      : await Promise.all([
+    if (d) {
+      const r = await d.repository.listReferrals(d.tenantId, skip, take);
+      return {
+        data: r.data.map((x: any) => ({
+          ...x,
+          totalReward: String(x.totalReward),
+        })),
+        meta: {
+          total: r.total,
+          page,
+          perPage: take,
+          totalPages: Math.ceil(r.total / take),
+        },
+      };
+    }
+    // Packet49-G shadow dual-read (referrals.reads), OFF default;
+    // claim/convert/settings writes never shadowed. Assembled
+    // shape compared (totalReward stringified both sides).
+    const assemble = ([data, total]: [any[], number]) => ({
+      data: data.map((r) => ({ ...r, totalReward: String(r.totalReward) })),
+      meta: { total, page, perPage: take, totalPages: Math.ceil(total / take) },
+    });
+    const prismaRead = async () =>
+      assemble(
+        (await Promise.all([
           this.prisma.referral.findMany({
             skip,
             take,
@@ -504,18 +532,43 @@ export class ReferralsService {
             },
           }),
           this.prisma.referral.count(),
-        ]);
-    return {
-      data: data.map((r) => ({ ...r, totalReward: String(r.totalReward) })),
-      meta: { total, page, perPage: take, totalPages: Math.ceil(total / take) },
-    };
+        ])) as [any[], number],
+      );
+    const repo = this.drizzleReads;
+    const tenantId = getTenantContext()?.tenantId;
+    return (
+      shadowReadOrNull(
+        this.shadow,
+        'referrals.reads',
+        tenantId,
+        prismaRead,
+        repo && tenantId
+          ? async () =>
+              assemble(
+                await repo
+                  .listReferrals(tenantId, skip, take)
+                  .then((r) => [r.data, r.total] as [any[], number]),
+              )
+          : null,
+      ) ?? prismaRead()
+    );
   }
 
   async findOne(id: string) {
     const d = this.drizzleRead();
-    const referral: any = d
-      ? await d.repository.referralDetail(d.tenantId, id)
-      : await this.prisma.referral.findFirst({
+    if (d) {
+      const referral: any = await d.repository.referralDetail(d.tenantId, id);
+      if (!referral) throw new NotFoundException('Referral not found');
+      return { ...referral, totalReward: String(referral.totalReward) };
+    }
+    // Packet49-G: compare assembled row/null; NotFound after.
+    const assemble = (referral: any) =>
+      referral
+        ? { ...referral, totalReward: String(referral.totalReward) }
+        : null;
+    const prismaRead = async () =>
+      assemble(
+        await this.prisma.referral.findFirst({
           where: { id },
           include: {
             referrer: {
@@ -529,20 +582,46 @@ export class ReferralsService {
             },
             leads: { orderBy: { createdAt: 'desc' }, take: 50 },
           },
-        });
+        }),
+      );
+    const repo = this.drizzleReads;
+    const tenantId = getTenantContext()?.tenantId;
+    const referral = await (shadowReadOrNull(
+      this.shadow,
+      'referrals.reads',
+      tenantId,
+      prismaRead,
+      repo && tenantId
+        ? async () => assemble(await repo.referralDetail(tenantId, id))
+        : null,
+    ) ?? prismaRead());
     if (!referral) throw new NotFoundException('Referral not found');
-    return { ...referral, totalReward: String(referral.totalReward) };
+    return referral;
   }
 
   async findLeads(referralId: string, page = 1, perPage = 20) {
     const take = Math.min(Math.max(perPage, 1), 100);
     const skip = (Math.max(page, 1) - 1) * take;
     const d = this.drizzleRead();
-    const [data, total]: [any[], number] = d
-      ? await d.repository
-          .listLeads(d.tenantId, referralId, skip, take)
-          .then((r) => [r.data, r.total] as [any[], number])
-      : await Promise.all([
+    const assemble = ([data, total]: [any[], number]) => ({
+      data: data.map((l) => ({
+        ...l,
+        rewardAmount: l.rewardAmount == null ? null : String(l.rewardAmount),
+      })),
+      meta: { total, page, perPage: take, totalPages: Math.ceil(total / take) },
+    });
+    if (d) {
+      const r = await d.repository.listLeads(
+        d.tenantId,
+        referralId,
+        skip,
+        take,
+      );
+      return assemble([r.data, r.total] as [any[], number]);
+    }
+    const prismaRead = async () =>
+      assemble(
+        (await Promise.all([
           this.prisma.referralLead.findMany({
             where: { referralId },
             skip,
@@ -561,14 +640,26 @@ export class ReferralsService {
             },
           }),
           this.prisma.referralLead.count({ where: { referralId } }),
-        ]);
-    return {
-      data: data.map((l) => ({
-        ...l,
-        rewardAmount: l.rewardAmount == null ? null : String(l.rewardAmount),
-      })),
-      meta: { total, page, perPage: take, totalPages: Math.ceil(total / take) },
-    };
+        ])) as [any[], number],
+      );
+    const repo = this.drizzleReads;
+    const tenantId = getTenantContext()?.tenantId;
+    return (
+      shadowReadOrNull(
+        this.shadow,
+        'referrals.reads',
+        tenantId,
+        prismaRead,
+        repo && tenantId
+          ? async () =>
+              assemble(
+                await repo
+                  .listLeads(tenantId, referralId, skip, take)
+                  .then((r) => [r.data, r.total] as [any[], number]),
+              )
+          : null,
+      ) ?? prismaRead()
+    );
   }
 
   private async generateUniqueCode(): Promise<string> {

@@ -102,8 +102,8 @@ describe('packet48-G companions + surfaces (coordinator append pending)', () => 
         'Flag state today: OFF',
       );
     }
-    expect(SHADOW_COMPANIONS).toHaveLength(74);
-    expect(allShadowCompanionEnvNames()).toHaveLength(222);
+    expect(SHADOW_COMPANIONS).toHaveLength(80);
+    expect(allShadowCompanionEnvNames()).toHaveLength(240);
     for (const c of SHADOW_COMPANIONS.filter(
       (x) => x.mode === 'readback-only',
     )) {
@@ -155,8 +155,8 @@ describe('packet48-G companions + surfaces (coordinator append pending)', () => 
     // Coordinator append list: exactly these 18, all empty/OFF.
     const pending = TRANCHE.flatMap((k) => shadowCompanionEnvNames(k));
     expect(pending).toHaveLength(18);
-    expect(allShadowCompanionEnvNames().slice(204)).toEqual(pending);
-    for (const entry of renderPortainerCompanions().slice(204)) {
+    expect(allShadowCompanionEnvNames().slice(204, 222)).toEqual(pending);
+    for (const entry of renderPortainerCompanions().slice(204, 222)) {
       expect(entry.default).toBe('');
     }
     for (const rel of [

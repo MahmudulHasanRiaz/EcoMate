@@ -541,7 +541,7 @@ test('42H planted: duplicate catalog rows throw; queries schema-scoped', () => {
   assert.ok(sql.includes('GROUP BY n.nspname, t.typname'));
   assert.equal(
     (sql.match(/NOT IN \('pg_catalog', 'information_schema', 'pg_toast'\)/g) ?? []).length,
-    15); // 43H: + schemas; 44H: + types; 46H: + rules/collations; 47H: + operators/opclasses; 48H: + text_search x4
+    16); // 43H: + schemas; 44H: + types; 46H: + rules/collations; 47H: + operators/opclasses; 48H: + text_search x4; 49H: + conversions
   // default_acl key carries the schema (role+objtype alone collided).
   assert.ok(sql.includes('defaclnamespace'));
 });
@@ -1077,4 +1077,79 @@ test('48H planted: catalog partition-key/database/transform/text-search surface'
   ]) {
     assert.ok(sql.includes(needle), `catalog SQL missing ${needle}`);
   }
+});
+
+// --- Packet 49 batch H: schema rename / cascade drops, catalog surface --
+test('49H planted: alter-schema rename, drop-column cascade, matview, temp', () => {
+  const schema = 'model M {\n  id String @id\n  @@index([id])\n  @@map("m")\n}';
+  const missing = (sql) => indexDrift(schema, sql).missing.map((x) => x.name);
+  // ALTER SCHEMA RENAME was invisible both directions before.
+  assert.deepEqual(missing([
+    'CREATE INDEX "m_id_idx" ON public.m(id);' +
+    ' ALTER SCHEMA public RENAME TO other;',
+  ]), ['m_id_idx']);
+  assert.deepEqual(missing([
+    'CREATE INDEX "m_id_idx" ON other.m(id);' +
+    ' ALTER SCHEMA other RENAME TO public;',
+  ]), []);
+  assert.deepEqual(missing([
+    'CREATE INDEX "m_id_idx" ON other.m(id);' +
+    ' ALTER SCHEMA other RENAME TO third;' +
+    ' ALTER SCHEMA third RENAME TO public;',
+  ]), []);
+  // DROP COLUMN ... CASCADE drops dependent indexes (fail-closed:
+  // every index owned by the table goes); plain DROP COLUMN and a
+  // cascade on another table remove nothing.
+  assert.deepEqual(missing([
+    'CREATE INDEX "m_id_idx" ON public.m(id);' +
+    ' ALTER TABLE public.m DROP COLUMN id CASCADE;',
+  ]), ['m_id_idx']);
+  assert.deepEqual(missing([
+    'CREATE INDEX "m_id_idx" ON public.m(id);' +
+    ' ALTER TABLE public.m ADD COLUMN y text, DROP COLUMN id CASCADE;',
+  ]), ['m_id_idx']);
+  assert.deepEqual(missing([
+    'CREATE INDEX "m_id_idx" ON public.m(id);' +
+    ' ALTER TABLE public.m DROP COLUMN other_col;',
+  ]), []);
+  assert.deepEqual(missing([
+    'CREATE INDEX "m_id_idx" ON public.m(id);' +
+    ' ALTER TABLE public.x DROP COLUMN id CASCADE;',
+  ]), []);
+  // DROP MATERIALIZED VIEW / DROP OWNED BY left owned indexes live.
+  assert.deepEqual(missing([
+    'CREATE INDEX "m_id_idx" ON public.m(id);' +
+    ' DROP MATERIALIZED VIEW public.m;',
+  ]), ['m_id_idx']);
+  assert.deepEqual(missing([
+    'CREATE INDEX "m_id_idx" ON public.m(id); DROP OWNED BY some_role;',
+  ]), ['m_id_idx']);
+  // TEMP-table inline constraint lives in pg_temp, not public;
+  // plain/unlogged inline constraints still register.
+  assert.deepEqual(missing([
+    'CREATE TEMP TABLE m (id text, CONSTRAINT "m_id_idx" UNIQUE(id));',
+  ]), ['m_id_idx']);
+  assert.deepEqual(missing([
+    'CREATE UNLOGGED TABLE m (id text, CONSTRAINT "m_id_idx" UNIQUE(id));',
+  ]), []);
+  assert.deepEqual(missing([
+    'CREATE TABLE m (id text, CONSTRAINT "m_id_idx" UNIQUE(id));',
+  ]), []);
+});
+
+test('49H planted: catalog subscription/foreign/language/am surface', () => {
+  const sql = catalogSql();
+  for (const needle of [
+    'pg_subscription', 'pg_foreign_data_wrapper', 'pg_foreign_server',
+    'pg_user_mapping', 'pg_language', 'pg_conversion', 'pg_am a',
+    'pg_tablespace t', 'pg_parameter_acl',
+    // Secrets are hashed, never dumped raw.
+    'conninfo_md5', 'options_md5',
+  ]) {
+    assert.ok(sql.includes(needle), `catalog SQL missing ${needle}`);
+  }
+  assert.ok(!sql.includes('subconninfo ||'));
+  assert.ok(!sql.includes('umoptions::text ||'));
+  // Tablespace location is machine-specific: not dumped.
+  assert.ok(!sql.includes('pg_tablespace_location'));
 });

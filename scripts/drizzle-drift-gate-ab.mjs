@@ -65,6 +65,16 @@
  * ECOMATE_DRIZZLE_KIT_ADOPTION=<app>), carry no dbCredentials, and
  * are wired into no CI/staging/main job. Adoption still NOT-READY
  * exit 3 everywhere: journal + drizzle-kit@0.31.11 remain Boss-gated.
+ * Packet 49 batch H: index-drift replay tracks ALTER SCHEMA RENAME
+ * (public renamed away left every index live; another schema renamed
+ * to public stayed missing), DROP COLUMN ... CASCADE and DROP
+ * MATERIALIZED VIEW (owned indexes stayed live), DROP OWNED BY
+ * (fail-closed clear) and TEMP-table inline constraints (pg_temp,
+ * not public); catalog queries dump subscriptions, foreign data
+ * wrappers/servers/user mappings, languages, conversions, access
+ * methods, tablespaces and parameter ACLs (all invisible before;
+ * connection/option secrets are md5-hashed, never dumped).
+ * Adoption NOT-READY.
  * Packet 48 batch H: index-drift replay tracks SET SCHEMA moves and
  * DROP SCHEMA (a moved/dropped-schema index stayed live), ONLY-form
  * renames, and scanRoot fails on migration-folder holes / model-less
@@ -390,8 +400,10 @@ export function parseMigrationIndexes(sqlTexts) {
     scan(new RegExp(
       String.raw`ADD CONSTRAINT\s+${IDENT}\s+UNIQUE`, 'gi'), 'add-constraint-bare');
     // Inline table constraint: CREATE TABLE m (..., CONSTRAINT x UNIQUE(..))
+    // 49H: TEMP marker captured -- a temp table's constraint lives in
+    // pg_temp, not public, and previously false-passed as live.
     scan(new RegExp(
-      String.raw`CREATE\s+(?:UNLOGGED\s+|TEMP(?:ORARY)?\s+)?TABLE\s+(?:IF NOT EXISTS\s+)?${QUAL_IDENT}\s*\((?:[^();]|\([^()]*\))*?\bCONSTRAINT\s+${IDENT}\s+UNIQUE`, 'gi'),
+      String.raw`CREATE\s+(?:UNLOGGED\s+|(TEMP(?:ORARY)?)\s+)?TABLE\s+(?:IF NOT EXISTS\s+)?${QUAL_IDENT}\s*\((?:[^();]|\([^()]*\))*?\bCONSTRAINT\s+${IDENT}\s+UNIQUE`, 'gi'),
     'create-table-constraint');
     // 46H: DROP INDEX takes a name LIST -- only the first name was
     // removed before, so `DROP INDEX a, b` left b live forever.
@@ -422,6 +434,24 @@ export function parseMigrationIndexes(sqlTexts) {
     scan(new RegExp(
       String.raw`DROP TABLE\s+(?:IF EXISTS\s+)?${QUAL_IDENT}(?:\s*,\s*${QUAL_IDENT})*`, 'gi'),
     'drop-table');
+    // 49H: ALTER SCHEMA RENAME moves every object in the schema --
+    // renaming public away left all indexes live, renaming another
+    // schema to public stayed missing (SET SCHEMA was tracked, 48H).
+    scan(new RegExp(
+      String.raw`ALTER SCHEMA\s+${IDENT}\s+RENAME TO\s+${IDENT}`, 'gi'),
+    'rename-schema');
+    // 49H: DROP COLUMN ... CASCADE drops dependent indexes with the
+    // column; DROP MATERIALIZED VIEW drops its indexes; both left
+    // owned indexes live forever. DROP OWNED BY drops every object
+    // the role owns (owner unknown here -> fail-closed clear).
+    // Bare form + alterContext (multi-action ALTER TABLE lists).
+    scan(new RegExp(
+      String.raw`\bDROP COLUMN\s+(?:IF EXISTS\s+)?${IDENT}\s+CASCADE\b`, 'gi'),
+    'drop-column-cascade');
+    scan(new RegExp(
+      String.raw`DROP MATERIALIZED VIEW\s+(?:IF EXISTS\s+)?${QUAL_IDENT}(?:\s*,\s*${QUAL_IDENT})*`, 'gi'),
+    'drop-matview');
+    scan(/\bDROP OWNED BY\b/gi, 'drop-owned-by');
     events.sort((a, b) => a.at - b.at);
     // 47H statement context for bare ADD/DROP CONSTRAINT: the table
     // of the enclosing ALTER TABLE (no ';' between), schema included.
@@ -463,8 +493,15 @@ export function parseMigrationIndexes(sqlTexts) {
           dropped.add(name);
         }
       } else if (kind === 'add-constraint' || kind === 'create-table-constraint') {
-        const tbl = qualParts(m, 1);
-        const name = identAt(m, 5);
+        // 49H: create-table-constraint captures TEMP at group 1,
+        // shifting table/name groups by one.
+        const isTemp = kind === 'create-table-constraint' && Boolean(m[1]);
+        const tbl = qualParts(m, isTemp || kind === 'create-table-constraint' ? 2 : 1);
+        const name = identAt(m, kind === 'create-table-constraint' ? 6 : 5);
+        if (isTemp) {
+          away.set(`pg_temp.${name}`, `pg_temp.${tbl.name}`);
+          continue;
+        }
         if ((tbl.schema ?? 'public') !== 'public') {
           away.set(`${tbl.schema}.${name}`, `${tbl.schema}.${tbl.name}`);
           continue;
@@ -534,9 +571,9 @@ export function parseMigrationIndexes(sqlTexts) {
         for (const [key, table] of away) {
           if (table === `${schema}.${tbl.name}`) away.set(key, `${schema}.${to}`);
         }
-      } else if (kind === 'drop-table') {
+      } else if (kind === 'drop-table' || kind === 'drop-matview') {
         const list = m[0].replace(
-          /^DROP TABLE\s+(?:IF EXISTS\s+)?/i, '');
+          /^DROP (?:TABLE|MATERIALIZED VIEW)\s+(?:IF EXISTS\s+)?/i, '');
         const tables = [...list.matchAll(new RegExp(QUAL_IDENT, 'g'))]
           .map((mm) => qualParts(mm, 1))
           .filter(({ name }) => name && name !== 'cascade' && name !== 'restrict')
@@ -599,6 +636,64 @@ export function parseMigrationIndexes(sqlTexts) {
             away.set(`${toSchema}.${idx}`, toOwner);
           }
         }
+      } else if (kind === 'rename-schema') {
+        // 49H: renaming a schema moves every tracked object in it.
+        const from = identAt(m, 1);
+        const to = identAt(m, 3);
+        if (from === to) continue;
+        if (from === 'public') {
+          for (const idx of [...live]) {
+            live.delete(idx); dropped.add(idx);
+            const own = owner.get(idx) ?? null;
+            owner.delete(idx);
+            away.set(`${to}.${idx}`,
+              own ? `${to}.${own.slice('public.'.length)}` : null);
+          }
+        } else if (to === 'public') {
+          for (const [key, table] of [...away]) {
+            if (!key.startsWith(`${from}.`)) continue;
+            const idx = key.slice(from.length + 1);
+            away.delete(key);
+            live.add(idx); dropped.delete(idx);
+            if (table) {
+              owner.set(idx, table.startsWith(`${from}.`)
+                ? `public.${table.slice(from.length + 1)}` : table);
+            }
+          }
+        } else {
+          for (const [key, table] of [...away]) {
+            if (!key.startsWith(`${from}.`)) continue;
+            const idx = key.slice(from.length + 1);
+            away.delete(key);
+            away.set(`${to}.${idx}`, table?.startsWith(`${from}.`)
+              ? `${to}.${table.slice(from.length + 1)}` : table);
+          }
+        }
+      } else if (kind === 'drop-column-cascade') {
+        // 49H: CASCADE drops indexes dependent on the column. Index
+        // columns are not tracked here, so every index owned by the
+        // table is removed -- fail-closed (false-missing is visible,
+        // a dropped index counting as present is not). Without
+        // CASCADE PostgreSQL errors if an index depends on the
+        // column, so plain DROP COLUMN removes nothing.
+        const ctx = alterContext(at);
+        if (!ctx) continue;
+        const target = `${ctx.schema}.${ctx.table}`;
+        if (ctx.schema === 'public') {
+          for (const [idx, table] of [...owner]) {
+            if (table !== target) continue;
+            live.delete(idx); owner.delete(idx); dropped.add(idx);
+          }
+        }
+        for (const [key, table] of [...away]) {
+          if (table === target) away.delete(key);
+        }
+      } else if (kind === 'drop-owned-by') {
+        // 49H: DROP OWNED BY drops every object the role owns; the
+        // owner of each tracked index is unknown here, so clear
+        // fail-closed rather than keep counting dropped indexes.
+        for (const idx of live) dropped.add(idx);
+        live.clear(); owner.clear(); away.clear();
       } else if (kind === 'drop-schema') {
         // 48H: DROP SCHEMA public CASCADE removed every live index
         // invisibly -- declared indexes stayed "created" forever.
@@ -1289,6 +1384,101 @@ export const CATALOG_QUERIES = {
       JOIN pg_namespace n ON n.oid = t.tmplnamespace
       WHERE n.nspname NOT IN ('pg_catalog', 'information_schema', 'pg_toast')
     ORDER BY 2`,
+  // 49H: subscriptions had no section -- a logical-replication
+  // subscription applies remote writes (normal triggers do not fire
+  // in the apply worker) and was invisible. The connection string
+  // can carry a password: md5 only, never the value.
+  subscriptions: `SELECT 'subscriptions' AS section, s.subname AS key,
+    'owner=' || pg_get_userbyid(s.subowner)
+      || ' enabled=' || s.subenabled::text
+      || ' conninfo_md5=' || md5(s.subconninfo)
+      || ' slot=' || coalesce(s.subslotname, '')
+      || ' synccommit=' || s.subsynccommit
+      || ' publications=' || coalesce(s.subpublications::text, '')
+      || ' binary=' || s.subbinary::text
+      || ' stream=' || s.substream::text
+      || ' twophase=' || s.subtwophasestate::text
+      || ' disableonerr=' || s.subdisableonerr::text
+      || ' passwordrequired=' || s.subpasswordrequired::text
+      || ' runasowner=' || s.subrunasowner::text AS definition
+    FROM pg_subscription s ORDER BY 2`,
+  // 49H: foreign data wrappers/servers/user mappings had no section
+  // (only foreign-table column options were dumped, 48H) -- a rogue
+  // server/mapping pointing at another database was invisible.
+  // Server/mapping options can carry passwords: md5 only.
+  foreign: `SELECT 'foreign' AS section,
+      'fdw:' || f.fdwname AS key,
+      'owner=' || pg_get_userbyid(f.fdwowner)
+        || ' handler=' || coalesce(f.fdwhandler::regproc::text, '-')
+        || ' validator=' || coalesce(f.fdwvalidator::regproc::text, '-')
+        || ' acl=' || coalesce(f.fdwacl::text, '')
+        || ' options_md5=' || md5(coalesce(f.fdwoptions::text, ''))
+        AS definition
+      FROM pg_foreign_data_wrapper f
+    UNION ALL
+    SELECT 'foreign',
+      'server:' || s.srvname,
+      'owner=' || pg_get_userbyid(s.srvowner)
+        || ' fdw=' || (SELECT fdwname FROM pg_foreign_data_wrapper
+                        WHERE oid = s.srvfdw)
+        || ' type=' || coalesce(s.srvtype, '')
+        || ' version=' || coalesce(s.srvversion, '')
+        || ' acl=' || coalesce(s.srvacl::text, '')
+        || ' options_md5=' || md5(coalesce(s.srvoptions::text, ''))
+      FROM pg_foreign_server s
+    UNION ALL
+    SELECT 'foreign',
+      'mapping:' || s.srvname || '/'
+        || CASE WHEN m.umuser = 0 THEN 'PUBLIC'
+                ELSE pg_get_userbyid(m.umuser) END,
+      'options_md5=' || md5(coalesce(m.umoptions::text, ''))
+      FROM pg_user_mapping m
+      JOIN pg_foreign_server s ON s.oid = m.umserver
+    ORDER BY 2`,
+  // 49H: procedural languages had no section -- CREATE LANGUAGE with
+  // a rogue handler/validator (or a trusted-flag flip) was invisible.
+  languages: `SELECT 'languages' AS section, l.lanname AS key,
+    'owner=' || pg_get_userbyid(l.lanowner)
+      || ' ispl=' || l.lanispl::text
+      || ' trusted=' || l.lanpltrusted::text
+      || ' call=' || coalesce(l.lanplcallfoid::regproc::text, '-')
+      || ' inline=' || coalesce(l.laninline::regproc::text, '-')
+      || ' validator=' || coalesce(l.lanvalidator::regproc::text, '-')
+      || ' acl=' || coalesce(l.lanacl::text, '') AS definition
+    FROM pg_language l ORDER BY 2`,
+  // 49H: user conversions had no section (pg_catalog built-ins are
+  // version surface, excluded like other system objects).
+  conversions: `SELECT 'conversions' AS section,
+    n.nspname || '.' || c.conname AS key,
+    'owner=' || pg_get_userbyid(c.conowner)
+      || ' for=' || pg_encoding_to_char(c.conforencoding)
+      || ' to=' || pg_encoding_to_char(c.contoencoding)
+      || ' proc=' || c.conproc::regproc::text
+      || ' default=' || c.condefault::text AS definition
+    FROM pg_conversion c
+    JOIN pg_namespace n ON n.oid = c.connamespace
+    WHERE n.nspname NOT IN ('pg_catalog', 'information_schema', 'pg_toast')
+    ORDER BY 2`,
+  // 49H: access methods had no section -- a custom index/table AM
+  // (handler swap) was invisible; only amname appeared via indexes.
+  access_methods: `SELECT 'access_methods' AS section, a.amname AS key,
+    'type=' || a.amtype::text
+      || ' handler=' || coalesce(a.amhandler::regproc::text, '-')
+      AS definition
+    FROM pg_am a ORDER BY 2`,
+  // 49H: tablespaces had no section (only the name on tables/DBs).
+  // Location is machine-specific and deliberately NOT dumped --
+  // it would false-diff every cross-host catalog comparison.
+  tablespaces: `SELECT 'tablespaces' AS section, t.spcname AS key,
+    'owner=' || pg_get_userbyid(t.spcowner)
+      || ' acl=' || coalesce(t.spcacl::text, '')
+      || ' options=' || coalesce(t.spcoptions::text, '') AS definition
+    FROM pg_tablespace t ORDER BY 2`,
+  // 49H: parameter ACLs (GRANT ON PARAMETER, PG15+) had no section --
+  // who may SET a superuser-context GUC was invisible.
+  parameter_acls: `SELECT 'parameter_acls' AS section, p.parname AS key,
+    'acl=' || coalesce(p.paracl::text, '') AS definition
+    FROM pg_parameter_acl p ORDER BY 2`,
 };
 
 export function catalogSql() {

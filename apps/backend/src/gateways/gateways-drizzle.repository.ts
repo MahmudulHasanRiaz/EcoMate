@@ -40,12 +40,15 @@ import type { DatabaseService } from '../database/database.service';
  * (the Prisma override path spread the raw dto).
  *
  * EXCLUSIONS — deliberately PINNED on Prisma:
- * - Public findAll + payment-form list: checkout visibility
+ * - Public findAll list: checkout visibility
  *   (money-adjacent) and gatewayVisible() needs the PipraPay
  *   configured check over credential values; public-route
  *   tenant-context proof is also still owed (CAUTIONS brands
  *   item). Flips only with that proof + a SQL-side configured
- *   boolean, never by selecting secrets.
+ *   boolean, never by selecting secrets. (Staff payment-form
+ *   list converted packet49-C as
+ *   'gateways.payment-form-presence', SQL-side configured
+ *   boolean; still Prisma under THIS flag.)
  * - BkashPgw/PipraPay services+controllers: credential reads
  *   for provider API calls and payment write transactions
  *   (money movement, exactly-once claim/updateMany).

@@ -1,7 +1,7 @@
 # Staging session-preservation / rollback proof — operator runbook
 
 Packet 40 batch F executable prep. Harness:
-`proof/staging-session-preservation.ts` (37 F, hardened 39 E + 40 F + 42 F + 43 F + 44 F + 45 F + 46 F + 47 F + 48 F).
+`proof/staging-session-preservation.ts` (37 F, hardened 39 E + 40 F + 42 F + 43 F + 44 F + 45 F + 46 F + 47 F + 48 F + 49 F).
 **This runbook flips nothing itself.** The operator flips staging env +
 restarts auth BETWEEN phases; the harness only attests + asserts.
 Production is never a target (prod-shaped host refused even if
@@ -132,7 +132,14 @@ newline-terminated JSONL; 48 F: counted responses must not diverge
 the browser jar from the replayed cookie — get-session may re-set
 only the same session_token pair / a fresh 300s session_data, and
 bare-null or sign-out setting a live session cookie fails closed
-with state kept).
+with state kept; 49 F: a session cookie in non-canonical name
+form — whitespace before `=` (`session_token =…`, stored by a
+browser under the trimmed name) or a bare name with no `=`
+(treated by a browser as an empty-value clearing cookie) —
+refuses the mint/counted response instead of being silently
+dropped while the browser jar rotates/clears; BA only ever emits
+canonical `name=value` (`name=; Max-Age=0` to clear), and a
+whitespace-name mint self-revokes like a canonical one).
 State and evidence paths must be
 different files. If an evidence-append failure
 ever prints `do NOT re-run this phase`, the phase work already
@@ -159,6 +166,7 @@ PASS line manually; re-running is out-of-order by design.
 | baseline/verify FAIL (Max-Age / dont_remember / chunked / duplicate or unexpected cookie attr / non-JSON) | cookie lifetime or shape is not the configured BA cookie (browser would drop or mis-send it), or a proxy answered instead of BA | mint self-revoked; fix staging cookie/session config or routing, re-run from baseline |
 | any FAIL (clearing cookie / value shape / __Secure- prefix / get-session clearing / sign-out success / evidence JSONL) | mint or counted response is not the configured BA shape, or the evidence file is not harness JSONL | mint self-revoked / state kept as the message says; fix staging cookie/session config, routing, or start a fresh evidence file, re-run the same phase |
 | any FAIL (different session_token / live session cookie on bare-null or sign-out / duplicate session cookies on a counted response) | get-session/sign-out set a session cookie the proof never tracked (rotation, proxy, or wrong app): browser jar diverged from the replay, dead/revoked NOT proven | state kept; investigate staging cookie/session config and routing, re-run the same phase; if a live untracked session may exist, revoke the proof account's sessions via internal ops first |
+| any FAIL (non-canonical session cookie) | whitespace/bare session-cookie name a browser still honours (proxy/header rewriting or wrong app): jar would rotate/clear while the replay passes | mint self-revoked / state kept as the message says; investigate staging cookie/header handling and routing, re-run the same phase |
 | any FAIL (not private / group-world-accessible) | state/evidence dir not 0700 or file not 0600 | `chmod 700` dir / `chmod 600` file, re-run the same phase (nothing was minted) |
 
 Any FAIL: never weaken an assertion to pass, never edit the state file,

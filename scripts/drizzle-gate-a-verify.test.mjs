@@ -674,3 +674,32 @@ test('48H planted: database/transform/text-search + matview objects residual', (
   assert.equal(canonicalDefault('ARRAY[1, 2]::integer[]'),
     canonicalDefault([1, 2]));
 });
+
+// --- Packet 49 batch H: new-section residuals ---------------------------
+test('49H planted: subscription/foreign/language/conversion residuals', () => {
+  const withResiduals = [...CATALOG,
+    { section: 'subscriptions', key: 'rogue_sub',
+      definition: 'owner=postgres enabled=true conninfo_md5=abc slot= publications={p}' },
+    { section: 'foreign', key: 'server:rogue_srv',
+      definition: 'owner=postgres fdw=postgres_fdw options_md5=def' },
+    { section: 'languages', key: 'plrogue',
+      definition: 'owner=postgres ispl=true trusted=false' },
+    { section: 'conversions', key: 'public.rogue_conv',
+      definition: 'owner=postgres for=UTF8 to=LATIN1' },
+    { section: 'access_methods', key: 'rogue_am',
+      definition: 'type=i handler=rogue_handler' },
+    { section: 'tablespaces', key: 'rogue_ts',
+      definition: 'owner=postgres acl= options=' },
+    { section: 'parameter_acls', key: 'session_replication_role',
+      definition: 'acl={app=s/postgres}' },
+  ];
+  const res = diffSchemaCatalog(fixtureDesc(), withResiduals);
+  assert.deepEqual(res.diffs, []);
+  assert.equal(res.residuals.subscriptions.length, 1);
+  assert.equal(res.residuals.foreign.length, 1);
+  assert.equal(res.residuals.languages.length, 1);
+  assert.equal(res.residuals.conversions.length, 1);
+  assert.equal(res.residuals.accessMethods.length, 1);
+  assert.equal(res.residuals.tablespaces.length, 1);
+  assert.equal(res.residuals.parameterAcls.length, 1);
+});

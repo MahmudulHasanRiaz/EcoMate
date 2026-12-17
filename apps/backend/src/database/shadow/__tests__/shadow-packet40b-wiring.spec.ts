@@ -63,7 +63,7 @@ const databaseWith = (
   return { database: { withTenant } as never, withTenant };
 };
 
-describe('wiring census: all 53 dual-read closures, no money/stock site', () => {
+describe('wiring census: all 59 dual-read closures, no money/stock site', () => {
   const sites: Record<string, string[]> = {
     'departments.reads': ['departments/departments.service.ts'],
     'products.reads': ['products/products.service.ts'],
@@ -121,12 +121,16 @@ describe('wiring census: all 53 dual-read closures, no money/stock site', () => 
     'financial-periods.reads': [
       'financial-periods/financial-periods.service.ts',
     ],
-    'opening-balances.reads': [
-      'opening-balances/opening-balances.service.ts',
-    ],
+    'opening-balances.reads': ['opening-balances/opening-balances.service.ts'],
     'cod-mismatch.reads': ['cod-mismatch/cod-mismatch.service.ts'],
     'refunds.reads': ['refunds/refunds.service.ts'],
     'purchases.reads': ['purchases/purchases.service.ts'],
+    'delivery-areas.reads': ['delivery-areas/delivery-areas.controller.ts'],
+    'referrals.reads': ['referrals/referrals.service.ts'],
+    'order-sms.reads': ['order-sms/order-sms.service.ts'],
+    'dispatch.reads': ['dispatch/dispatch.service.ts'],
+    'packing.reads': ['packing/packing.service.ts'],
+    'returns.reads': ['returns/returns.service.ts'],
   };
 
   it('every dual-read companion key is wired at a call site', () => {

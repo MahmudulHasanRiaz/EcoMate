@@ -1105,3 +1105,86 @@ export async function disableTrustedRow(
   }
   return mapRow(POSTPAID_GRANT_COLS, rows[0]);
 }
+
+export interface DisableTrustedWholeOpResult {
+  grant: BillingRow;
+  /** Exact 2dp text for the audit descriptor (shape parity: Number(text)). */
+  depositHeldText: string;
+  peakMonthlyText: string;
+  status: {
+    enabled: boolean;
+    depositHeld: number;
+    peakMonthly: number;
+    requiredDeposit: number;
+    unpaidDepositDue: number;
+    currency: 'BDT';
+    reason: string | null;
+    grantedAt: Date | null;
+  };
+}
+
+/**
+ * Packet49-E: BillingModeService.disableTrusted whole-op deepen
+ * (trustedGrant/unpaidDepositDue helper singles, last pinned
+ * billing helpers). The conditional revoke (disableTrustedRow,
+ * revokedAt IS NULL claim) and the post-disable status snapshot
+ * now commit in ONE billing.writes tx with the caller's D1 audit
+ * descriptor in-tx fail-closed — previously the SQL leg wrote in
+ * one tx then re-read status via getTrustedStatus, which fell to
+ * Prisma when billing.reads was OFF (split pools, racy snapshot,
+ * float round2 audit amounts). Held/peak stay recorded (never
+ * released here); unpaidDepositDue is the exact bignumber sum of
+ * OPEN initial/topup deposit metadata (per-invoice HALF_UP 2dp
+ * once, applied/invalid/negative -> 0, mirroring
+ * billing.money metadataMoneyText — duplicated here only to avoid
+ * a writes->money import cycle, money already imports writes).
+ * Existing billing.writes closure/purpose only, flag OFF; no
+ * secret columns selected. Prisma leg byte-identical.
+ */
+export async function disableTrustedWholeOpRow(
+  tx: PlatformTx,
+  tenantId: string,
+  actorId: string | undefined,
+): Promise<DisableTrustedWholeOpResult> {
+  const grant = await disableTrustedRow(tx, tenantId, actorId);
+  const open = await query<{ metadata: Record<string, unknown> | null }>(
+    tx,
+    'SELECT metadata FROM "Invoice" WHERE "tenantId" = $1 ' +
+      'AND status = $2::"InvoiceStatus" AND metadata->>\'trustedDepositKind\' ' +
+      'IN ($3, $4)',
+    [tenantId, 'OPEN', 'initial', 'topup'],
+  );
+  const text2 = (v: BigNumber) =>
+    v.decimalPlaces(2, BigNumber.ROUND_HALF_UP).toFixed(2);
+  let due = new BigNumber('0');
+  for (const row of open) {
+    const meta = row.metadata ?? {};
+    if (meta.trustedDepositAppliedAt) continue;
+    const amount = meta.trustedDepositAmount;
+    if (typeof amount !== 'number' || !Number.isFinite(amount)) continue;
+    due = due.plus(
+      text2(BigNumber.maximum(0, new BigNumber(String(amount)))),
+    );
+  }
+  const depositHeldText = text2(
+    new BigNumber(String(grant.depositHeldAmount ?? '0')),
+  );
+  const peakMonthlyText = text2(
+    new BigNumber(String(grant.peakMonthlyAmount ?? '0')),
+  );
+  return {
+    grant,
+    depositHeldText,
+    peakMonthlyText,
+    status: {
+      enabled: false,
+      depositHeld: Number(depositHeldText),
+      peakMonthly: Number(peakMonthlyText),
+      requiredDeposit: Number(peakMonthlyText),
+      unpaidDepositDue: Number(text2(due)),
+      currency: 'BDT',
+      reason: (grant.reason as string | null) ?? null,
+      grantedAt: (grant.createdAt as Date | null) ?? null,
+    },
+  };
+}

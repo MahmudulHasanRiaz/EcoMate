@@ -5,7 +5,8 @@ import { GatewayConfigController } from '../gateway-config.controller';
 /**
  * packet15-I: 'gateways.reads' flips admin config reads only.
  * Credential VALUES are never selected (keys computed in SQL);
- * public findAll/payment-form stay Prisma even when enabled.
+ * public findAll stays Prisma even when enabled; payment-form
+ * flips only under packet49-C 'gateways.payment-form-presence'.
  */
 const TENANT = '11111111-2222-4333-8444-555555555555';
 const D = new Date('2026-12-01T10:00:00.000Z');
@@ -78,7 +79,7 @@ describe('gateways.reads dual-path', () => {
     }
   });
 
-  it('flag on: public findAll + payment-form stay Prisma (exclusion)', async () => {
+  it('flag on: public findAll + payment-form stay Prisma under reads flag (exclusion)', async () => {
     const { controller, prisma } = make(true);
     await run(() => controller.findAll());
     await run(() => controller.findAllForPaymentForm());

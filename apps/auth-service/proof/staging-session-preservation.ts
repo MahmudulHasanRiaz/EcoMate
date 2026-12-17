@@ -45,7 +45,13 @@
 // phase/boot/mint-window shape so a corrupted state fails at read,
 // before verify-drizzle revokes the baseline; evidence JSONL shape
 // + regular-file paths pre-checked; prd<N> hosts, real UTC-offset
-// bounds). Runbook:
+// bounds) + packet 48 batch F (counted-response cookie divergence:
+// get-session may re-set only the same session_token pair / fresh
+// 300s session_data; bare-null/sign-out setting a live session
+// cookie fails closed) + packet 49 batch F (Set-Cookie parser
+// differential: whitespace/bare session-cookie names a browser
+// still honours refused instead of silently dropped; a
+// whitespace-name mint self-revokes). Runbook:
 // docs/STAGING-SESSION-PRESERVATION-RUNBOOK.md.
 //
 // PREP ONLY. This file changes no flags, restarts nothing and touches
@@ -564,9 +570,30 @@ function parseSessionSetCookie(
   const parts = sc.split(';').map((x) => x.trim());
   const pair = parts[0];
   const eq = pair.indexOf('=');
-  if (eq <= 0) return null;
-  const name = pair.slice(0, eq);
-  const value = pair.slice(eq + 1);
+  // 49 F: classify by the name a BROWSER stores, not the raw
+  // bytes. RFC 6265bis trims leading/trailing WSP from the
+  // cookie name and treats a bare name (no '=') as that name
+  // with an empty value, so `session_token =rotated` overwrites
+  // the jar entry and bare `session_token; Max-Age=0` clears
+  // it — both used to be silently dropped here (eq<=0 / exact-
+  // name regex on the untrimmed name) while the replayed old
+  // cookie kept passing, the 48 F divergence in parser-
+  // differential form. BA's serializer only ever emits the
+  // canonical `name=value` (expireCookie: `name=; Max-Age=0`),
+  // so a session-like cookie in any other form refuses proof.
+  // Non-session cookies keep being ignored in any form.
+  const rawName = eq < 0 ? pair : pair.slice(0, eq);
+  const name = rawName.trim();
+  const value = eq < 0 ? '' : pair.slice(eq + 1);
+  const sessionLike =
+    /^(?:__Secure-)?better-auth\.dont_remember$/.test(name) ||
+    /session_(token|data)(\.\d+)?$/.test(name);
+  if (!sessionLike) return null;
+  if (eq <= 0 || rawName !== name) {
+    throw new Error(
+      `response returned non-canonical ${name} cookie (whitespace/bare name a browser still honours); refusing proof`,
+    );
+  }
   // 46 F: cookies the harness used to silently drop. A live
   // dont_remember means the mint is a browser-session cookie a
   // real browser drops on close (BA also strips its Max-Age);
@@ -1014,7 +1041,13 @@ function revocableCookies(setCookie: string[]): string[] {
     const pair = sc.split(';')[0].trim();
     const eq = pair.indexOf('=');
     if (eq <= 0 || eq === pair.length - 1) continue;
-    if (/session_token$/.test(pair.slice(0, eq))) pairs.add(pair);
+    // 49 F: a whitespace-name mint (`session_token =value`) is a
+    // live session a browser stores under the trimmed name; it
+    // must self-revoke like a canonical mint, replayed in the
+    // canonical pair form a browser would send. A bare name is
+    // an empty-value clearing entry — nothing to revoke.
+    const name = pair.slice(0, eq).trim();
+    if (/session_token$/.test(name)) pairs.add(`${name}=${pair.slice(eq + 1)}`);
   }
   return [...pairs];
 }

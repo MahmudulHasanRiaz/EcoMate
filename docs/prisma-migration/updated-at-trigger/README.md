@@ -314,3 +314,26 @@ savepoint-rollback, auth multi-row / INSERT..SELECT / updatable-view.
 `generate.py --check` clean (153/44/6). Scratch proof is not staging
 proof; per-DB sign-off still owed, no live DDL, no push in this
 batch.
+
+## Proof update (packet 49H, scratch only)
+
+Verify/preflight widened again in `generate.py` (only `verify-*.sql`
++ `preflight-*.sql` regenerated; apply/rollback SQL byte-identical):
+legacy-inheritance children of expected tables (rows updated
+through the parent do not fire the parent row trigger — measured
+scratch PG17.5, stamp stayed at the seed value; partition children
+excluded, trigger is cloned there), CHECK constraints referencing
+the expected column (a `NOT VALID` check makes every stamped UPDATE
+error; history carries none on an expected column), policies on
+expected tables other than the exact `tenant_isolation` shape
+(history uniform 240/240 backend, 0 platform/auth), and
+guard/writer function overloads (touch overloads counted since 46H,
+these were invisible) now count as extra/blockers. Golden expanded
+189 → **213/213 pass**: planted inheritance child / CHECK on
+`updatedAt` / restrictive policy / guard overload each fail verify
++ block preflight (+ restore clean) on backend, inheritance + CHECK
+plants on platform, inheritance plant on auth, and cursor
+`WHERE CURRENT OF` + `MERGE WHEN NOT MATCHED BY SOURCE` UPDATE
+stamps on all three DBs. `generate.py --check` clean (153/44/6).
+Scratch proof is not staging proof; per-DB sign-off still owed, no
+live DDL, no push in this batch.

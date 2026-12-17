@@ -275,7 +275,10 @@ describeGolden('packet48-D inbox stamp-shape golden', () => {
       metadata: {
         send: {
           actor: 'staff',
-          approvalState: {},
+          // Packet49-D: malformed approval is held at claim
+          // (see packet49d golden); shape sanitization here
+          // uses an approved stamp.
+          approvalState: 'approved',
           parts: [
             123,
             null,
@@ -296,8 +299,7 @@ describeGolden('packet48-D inbox stamp-shape golden', () => {
     expect(claimed.outcome).toBe('claimed');
     const stamp = stampOf(await row(TENANT_B, 'parts-garbage'));
     expect(stamp.actor).toEqual({ kind: 'staff', userId: 'user-1' });
-    // Malformed approval heals to held, never approved.
-    expect(stamp.approvalState).toBe('pending');
+    expect(stamp.approvalState).toBe('approved');
     expect(stamp.parts).toEqual([
       'text:0',
       { index: 1, externalId: '' },

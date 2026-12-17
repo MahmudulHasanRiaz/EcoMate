@@ -39,6 +39,11 @@ const (
 	ClaimNotQueued      ClaimOutcome = "not_queued"      // already SENT/FAILED/etc — idempotent no-op (Node parity)
 	ClaimAlreadyClaimed ClaimOutcome = "already_claimed" // another worker holds a live lease
 	ClaimNotFound       ClaimOutcome = "not_found"
+	// ClaimHeldApproval: Packet49-D stamp-approval gate —
+	// the row stamp is pending/rejected (or the caller job
+	// is), so no claim was stamped and no provider call may
+	// follow. Node claimSend 'held_approval' parity.
+	ClaimHeldApproval ClaimOutcome = "held_approval"
 )
 
 // SendContext is everything one send attempt needs, loaded under the
@@ -72,7 +77,10 @@ type TokenRefreshFunc func(ctx context.Context, current *Connection) (accessEnc 
 // PostgresStore and MemoryStore implement it.
 type SendStore interface {
 	// ClaimSend atomically claims a QUEUED outbound message for one
-	// worker: row lock + status check + live-lease check + stamp
+	// worker: row lock + status check + stamp-approval gate
+	// (Packet49-D: held stamp/job -> ClaimHeldApproval, the
+	// stamp is the approval authority, a job stamped approved
+	// never overwrites a held stamp) + live-lease check + stamp
 	// metadata.send (actor, approval state, claim lease) in one
 	// transaction. Two workers racing the same message: exactly one
 	// wins; the loser sees ClaimAlreadyClaimed and must not send.
@@ -106,4 +114,18 @@ type SendStore interface {
 	// cause exactly one provider refresh and never a last-write-
 	// wins older token. Returns the connection to send with.
 	RefreshConnectionToken(ctx context.Context, tenantID, connectionID string, refreshBefore time.Time, refresh TokenRefreshFunc) (*Connection, error)
+}
+
+// approvalHeld is the Packet49-D claim gate predicate
+// (Node claimSend parity): absent/empty/approved may claim;
+// pending/rejected/any other stamp or caller value is held.
+// Malformed stamp approval decodes as pending (Packet48-D),
+// so it is held here too.
+func approvalHeld(stampApproval, callerApproval string) bool {
+	for _, v := range []string{stampApproval, callerApproval} {
+		if v != "" && v != domain.ApprovalApproved {
+			return true
+		}
+	}
+	return false
 }

@@ -1186,3 +1186,132 @@ test('48F get-session/sign-out session-cookie divergence refused', async () => {
     assert.equal(sessions.size, 0);
   }
 });
+
+test('49F non-canonical session-cookie names (WSP/bare) refused', async () => {
+  // RFC 6265bis: a browser trims WSP around the cookie name and
+  // treats a bare name (no '=') as that name with an empty
+  // value, so `session_token =rotated` overwrites the jar entry
+  // and bare `session_token; Max-Age=0` clears it. 48 F's parser
+  // silently dropped both forms (eq<=0 / exact-name regex on
+  // the untrimmed name): get-session could resolve in the body
+  // while the browser jar rotated/cleared, bare-null/sign-out
+  // could set a live token, and a whitespace-name mint was
+  // neither kept nor self-revoked. BA only ever emits canonical
+  // `name=value` (expireCookie `name=; Max-Age=0`).
+  const tokenAttrs = 'Max-Age=604800; Path=/; HttpOnly; Secure; SameSite=Lax';
+  const diverging = [
+    `__Secure-better-auth.session_token =rotated.sig; ${tokenAttrs}`,
+    `__Secure-better-auth.session_token\t=rotated.sig; ${tokenAttrs}`,
+    '__Secure-better-auth.session_token; Max-Age=0; Path=/; HttpOnly; Secure; SameSite=Lax',
+    '__Secure-better-auth.dont_remember =true; Path=/; HttpOnly; Secure; SameSite=Lax',
+    '__Secure-better-auth.session_data.0; Max-Age=300; Path=/; HttpOnly; Secure; SameSite=Lax',
+    `__Secure-better-auth.session_data =cache2; Max-Age=300; Path=/; HttpOnly; Secure; SameSite=Lax`,
+  ];
+  for (const setCookie of diverging) {
+    const { fetchFn, sessions } = mockFetch();
+    const m = memIo();
+    await runPhase('baseline-prisma', baseEnv('prisma', -60_000), fetchFn, m.io, { nowMs: NOW });
+    const wrapped = (async (input: string, init?: RequestInit) => {
+      const res = await fetchFn(input, init);
+      if (String(input).includes('/get-session') && res.status === 200) {
+        const headers = new Headers(res.headers);
+        headers.append('set-cookie', setCookie);
+        return new Response(await res.text(), { status: 200, headers });
+      }
+      return res;
+    }) as typeof fetch;
+    await assert.rejects(
+      runPhase('cleanup', baseEnv('prisma'), wrapped, m.io, { nowMs: NOW }),
+      /non-canonical .* cookie \(whitespace\/bare name a browser still honours\); refusing proof/,
+    );
+    assert.ok(m.get(), 'state kept on non-canonical get-session cookie');
+    assert.equal(sessions.size, 1, 'session not falsely handled');
+  }
+  // Bare-null while setting a live whitespace-name token is not
+  // already-dead; sign-out success setting one is not revoked.
+  for (const where of ['get-session', 'sign-out'] as const) {
+    const { fetchFn, sessions } = mockFetch();
+    const m = memIo();
+    await runPhase('baseline-prisma', baseEnv('prisma', -60_000), fetchFn, m.io, { nowMs: NOW });
+    if (where === 'get-session') sessions.clear();
+    const wrapped = (async (input: string, init?: RequestInit) => {
+      const res = await fetchFn(input, init);
+      if (String(input).includes(`/${where}`)) {
+        const headers = new Headers(res.headers);
+        headers.append(
+          'set-cookie',
+          `__Secure-better-auth.session_token =rotated.sig; ${tokenAttrs}`,
+        );
+        return new Response(await res.text(), { status: 200, headers });
+      }
+      return res;
+    }) as typeof fetch;
+    await assert.rejects(
+      runPhase('cleanup', baseEnv('prisma'), wrapped, m.io, { nowMs: NOW }),
+      /non-canonical .* refusing proof/,
+    );
+    assert.ok(m.get(), `state kept: ${where} live whitespace-name set is not dead/revoked`);
+  }
+  // Mint side: whitespace-name token alone, canonical + rotated
+  // whitespace-name second token, and a non-200 sign-in carrying
+  // only a whitespace-name token all refuse AND self-revoke
+  // (revocableCookies canonicalizes the pair a browser sends).
+  const mintCases: [Parameters<typeof mockFetch>[0], RegExp][] = [
+    [
+      { mintAttrs: `__Secure-better-auth.session_token =token-1.sig; ${tokenAttrs}` },
+      /non-canonical .* refusing proof; minted session revoked/,
+    ],
+    [
+      {
+        mintAttrs: [
+          `__Secure-better-auth.session_token=token-1.sig; ${tokenAttrs}`,
+          `__Secure-better-auth.session_token =rotated.sig; ${tokenAttrs}`,
+        ],
+      },
+      /non-canonical .* refusing proof; minted session revoked/,
+    ],
+    [
+      {
+        signInStatus: 500,
+        mintAttrs: `__Secure-better-auth.session_token =token-1.sig; ${tokenAttrs}`,
+      },
+      /carried a session cookie; minted session revoked/,
+    ],
+  ];
+  for (const [opts, want] of mintCases) {
+    const bad = mockFetch(opts);
+    const m = memIo();
+    await assert.rejects(
+      runPhase('baseline-prisma', baseEnv('prisma', -60_000), bad.fetchFn, m.io, { nowMs: NOW }),
+      want,
+    );
+    assert.equal(m.get(), null);
+    assert.equal(bad.sessions.size, 0, 'whitespace-name mint not orphaned');
+  }
+  // Positive controls: BA's canonical clearing shape on
+  // bare-null still counts as already-dead, and non-session
+  // cookies in whitespace/bare form are still ignored.
+  {
+    const { fetchFn, sessions } = mockFetch();
+    const m = memIo();
+    await runPhase('baseline-prisma', baseEnv('prisma', -60_000), fetchFn, m.io, { nowMs: NOW });
+    sessions.clear();
+    const wrapped = (async (input: string, init?: RequestInit) => {
+      const res = await fetchFn(input, init);
+      if (String(input).includes('/get-session')) {
+        const headers = new Headers(res.headers);
+        headers.append(
+          'set-cookie',
+          '__Secure-better-auth.session_token=; Max-Age=0; Path=/; HttpOnly; Secure; SameSite=Lax',
+        );
+        headers.append('set-cookie', 'other_app =x; Path=/');
+        headers.append('set-cookie', 'bare_other; Path=/');
+        return new Response(await res.text(), { status: 200, headers });
+      }
+      return res;
+    }) as typeof fetch;
+    const out = await runPhase('cleanup', baseEnv('prisma'), wrapped, m.io, { nowMs: NOW });
+    assert.match(out, /PASS cleanup.*already unresolved/);
+    assert.equal(m.get(), null);
+  }
+});

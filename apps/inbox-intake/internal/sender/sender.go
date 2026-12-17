@@ -272,6 +272,15 @@ func (w *Worker) Process(ctx context.Context, job sendqueue.Job) Outcome {
 		return OutcomeNotFound
 	case store.ClaimNotQueued:
 		return OutcomeNotQueued
+	case store.ClaimHeldApproval:
+		// Packet49-D: stamp held (pending/rejected) even
+		// though the job said approved — row stays QUEUED,
+		// no attempt burned; human approval flips the stamp
+		// and re-enqueues. Same outcome as the job gate.
+		w.log().Info("inbox send held for approval (stamp)", "messageId", job.MessageID,
+			"actor", job.Actor.Kind)
+		w.metric("inbox_send_total", map[string]string{"outcome": string(OutcomeUnapproved)})
+		return OutcomeUnapproved
 	case store.ClaimAlreadyClaimed:
 		// Another worker owns it; if that worker dies, the lease +
 		// reaper redeliver. Defer briefly so this job copy does not

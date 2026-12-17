@@ -118,7 +118,10 @@ import type { SaasSmsSettings } from '../sms-balance/sms-balance.utils';
  *   without batch B fails closed pre-tx).
  * - BillingModeService trustedGrant/unpaidDepositDue helper
  *   singles (2): fallback + applyPaidDeposit caller-tx legs; SQL
- *   forms run inside enableTrusted/monthEndTopUp/getTrustedStatus.
+ *   forms run inside enableTrusted/monthEndTopUp, and Packet49-E
+ *   deepens disableTrusted into a billing.writes whole-op
+ *   (conditional revoke + exact status/audit in one tx, no
+ *   split getTrustedStatus re-read).
  * - Standalone InvoiceService.createInvoice/applyDiscount
  *   (Packet32-D), settleInvoice (Packet42-E whole-op below),
  *   applyOpenCredit (Packet43-E whole-op below),

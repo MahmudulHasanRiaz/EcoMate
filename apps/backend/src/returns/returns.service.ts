@@ -28,6 +28,11 @@ import type { DatabaseService } from '../database/database.service';
 import { CLOSURE_FLAGS, type ClosureFlagsService } from '../database/flags';
 import { getTenantContext, requireTenantId } from '../tenancy/tenant-context';
 import {
+  SHADOW_COMPARE,
+  shadowReadOrNull,
+  type ShadowCompareService,
+} from '../database/shadow';
+import {
   ReturnsDrizzleRepository,
   selectReturnsCourierUpsert,
   selectReturnsCreateAdjust,
@@ -124,13 +129,19 @@ export class ReturnsService {
     @Optional()
     @Inject(CLOSURE_FLAGS)
     private flags?: ClosureFlagsService,
+    @Optional()
+    @Inject(SHADOW_COMPARE)
+    private shadow?: ShadowCompareService,
   ) {
     this.drizzleReads = database
       ? new ReturnsDrizzleRepository(database)
       : undefined;
   }
 
-  private drizzleRead(): { repository: ReturnsDrizzleRepository; tenantId: string } | null {
+  private drizzleRead(): {
+    repository: ReturnsDrizzleRepository;
+    tenantId: string;
+  } | null {
     const tenantId = getTenantContext()?.tenantId;
     if (!this.flags?.isClosureEnabled('returns.reads', tenantId)) return null;
     if (!this.drizzleReads)
@@ -145,7 +156,6 @@ export class ReturnsService {
   private drizzleWrite() {
     return selectReturnsWrites(this.flags, this.drizzleReads);
   }
-
 
   // ------------------------------------------------------------------ create
 
@@ -166,7 +176,11 @@ export class ReturnsService {
    * business transaction; FULL/EXCHANGE without adjustments keep the legacy
    * no-extra-tx path.
    */
-  async create(dto: CreateReturnInput, performedBy?: string, tx?: Prisma.TransactionClient) {
+  async create(
+    dto: CreateReturnInput,
+    performedBy?: string,
+    tx?: Prisma.TransactionClient,
+  ) {
     const shippingAdjustment = dto.shippingAdjustment ?? 0;
     const discountAdjustment = dto.discountAdjustment ?? 0;
     const hasAdjustments = shippingAdjustment !== 0 || discountAdjustment !== 0;
@@ -178,7 +192,14 @@ export class ReturnsService {
       // PINNED Prisma even with 'returns.create-adjust' on: the
       // caller's closure (exchange settlement + stock reserve)
       // must never split across pools.
-      return this.createInner(dto, performedBy, tx, shippingAdjustment, discountAdjustment, hasAdjustments);
+      return this.createInner(
+        dto,
+        performedBy,
+        tx,
+        shippingAdjustment,
+        discountAdjustment,
+        hasAdjustments,
+      );
     }
     // Packet23-D money closure ('returns.create-adjust', flag-off):
     // standalone create in one withTenant tx, exact bignumber.
@@ -191,7 +212,14 @@ export class ReturnsService {
       : !needsBusinessTx
         ? await this.createInner(dto, performedBy, undefined, 0, 0, false)
         : await this.prisma.$transaction((client) =>
-            this.createInner(dto, performedBy, client, shippingAdjustment, discountAdjustment, hasAdjustments),
+            this.createInner(
+              dto,
+              performedBy,
+              client,
+              shippingAdjustment,
+              discountAdjustment,
+              hasAdjustments,
+            ),
           );
     // Referral reward: a partial return can mark the original order
     // Delivered by direct write (bypassing OrdersService.updateStatus).
@@ -327,13 +355,26 @@ export class ReturnsService {
     // Adjustments are validated BEFORE anything persists; they still commit
     // inside the same tx as the Return row (all-or-nothing with the guards).
     const adjustment = hasAdjustments
-      ? this.resolvePartialAdjustments(order, dto, displayId, performedBy, shippingAdjustment, discountAdjustment)
+      ? this.resolvePartialAdjustments(
+          order,
+          dto,
+          displayId,
+          performedBy,
+          shippingAdjustment,
+          discountAdjustment,
+        )
       : null;
 
     // Mark-original-delivered decision (partial only). Both branches record
     // the decision on the original order's timeline; the checked branch also
     // schedules the statusId update — all inside the same transaction.
-    const decision = await this.resolveMarkDeliveredDecision(db, order, dto, displayId, performedBy);
+    const decision = await this.resolveMarkDeliveredDecision(
+      db,
+      order,
+      dto,
+      displayId,
+      performedBy,
+    );
 
     const ret = await db.return.create({
       data: {
@@ -400,7 +441,11 @@ export class ReturnsService {
     dto: CreateReturnInput,
     displayId: string,
     performedBy: string | undefined,
-  ): Promise<{ entry: unknown; statusId?: string; markedDelivered: boolean } | null> {
+  ): Promise<{
+    entry: unknown;
+    statusId?: string;
+    markedDelivered: boolean;
+  } | null> {
     if (dto.markOriginalDelivered !== undefined && dto.type !== 'PARTIAL') {
       throw new BadRequestException(
         'Marking the original order as delivered is only supported on partial returns.',
@@ -462,7 +507,9 @@ export class ReturnsService {
       };
     }
 
-    const delivered = await db.orderStatus.findFirst({ where: { name: 'Delivered' } });
+    const delivered = await db.orderStatus.findFirst({
+      where: { name: 'Delivered' },
+    });
     if (!delivered) {
       throw new BadRequestException('Order status configuration is incomplete');
     }
@@ -506,7 +553,8 @@ export class ReturnsService {
     const shipping = Number(order.shippingCharge ?? 0);
     const discount = Number(order.discount ?? 0);
     const subtotal = Number(order.subtotal ?? 0);
-    const discountType = order.discountType === 'percentage' ? 'percentage' : 'flat';
+    const discountType =
+      order.discountType === 'percentage' ? 'percentage' : 'flat';
 
     const newShipping = round2(shipping + shippingAdjustment);
     const newDiscount = round2(discount + discountAdjustment);
@@ -521,7 +569,9 @@ export class ReturnsService {
       );
     }
     const effectiveDiscount =
-      discountType === 'percentage' ? (subtotal * newDiscount) / 100 : newDiscount;
+      discountType === 'percentage'
+        ? (subtotal * newDiscount) / 100
+        : newDiscount;
     const rawTotal = subtotal + newShipping - effectiveDiscount;
     if (rawTotal < 0) {
       throw new BadRequestException(
@@ -568,49 +618,59 @@ export class ReturnsService {
       if (!ret) throw new NotFoundException(`Return not found: ${id}`);
       return ret;
     }
-    const ret = await this.prisma.return.findFirst({
-      where: { id },
-      // Deep include (return detail page): the original order carries the
-      // customer snapshot AND line-item snapshots (name/sku/images/price +
-      // variant attributes) in the SAME query — the UI joins Return.items
-      // (returned quantities) against these without extra requests.
-      include: {
-        // The staff member who received this return (NULL for rows received
-        // before the column existed — the UI then shows the date only).
-        receivedBy: { select: { id: true, firstName: true, lastName: true, email: true } },
-        order: {
-          select: {
-            id: true,
-            displayId: true,
-            kind: true,
-            createdAt: true,
-            customerFirstName: true,
-            customerLastName: true,
-            guestName: true,
-            customerPhone: true,
-            guestPhone: true,
-            secondaryPhone: true,
-            customer: { select: { id: true, name: true, email: true, phone: true } },
-            items: {
-              select: {
-                productId: true,
-                variantId: true,
-                quantity: true,
-                price: true,
-                product: { select: { id: true, name: true, sku: true, images: true } },
-                variant: {
-                  select: {
-                    id: true,
-                    sku: true,
-                    image: true,
-                    images: true,
-                    attributeValues: {
-                      select: {
-                        attributeValue: {
-                          select: {
-                            value: true,
-                            hexCode: true,
-                            attribute: { select: { name: true } },
+    // Packet49-G shadow dual-read (returns.reads), OFF default;
+    // create/receive/restock/refund-link never shadowed.
+    const prismaRead = async () => {
+      const ret = await this.prisma.return.findFirst({
+        where: { id },
+        // Deep include (return detail page): the original order carries the
+        // customer snapshot AND line-item snapshots (name/sku/images/price +
+        // variant attributes) in the SAME query — the UI joins Return.items
+        // (returned quantities) against these without extra requests.
+        include: {
+          // The staff member who received this return (NULL for rows received
+          // before the column existed — the UI then shows the date only).
+          receivedBy: {
+            select: { id: true, firstName: true, lastName: true, email: true },
+          },
+          order: {
+            select: {
+              id: true,
+              displayId: true,
+              kind: true,
+              createdAt: true,
+              customerFirstName: true,
+              customerLastName: true,
+              guestName: true,
+              customerPhone: true,
+              guestPhone: true,
+              secondaryPhone: true,
+              customer: {
+                select: { id: true, name: true, email: true, phone: true },
+              },
+              items: {
+                select: {
+                  productId: true,
+                  variantId: true,
+                  quantity: true,
+                  price: true,
+                  product: {
+                    select: { id: true, name: true, sku: true, images: true },
+                  },
+                  variant: {
+                    select: {
+                      id: true,
+                      sku: true,
+                      image: true,
+                      images: true,
+                      attributeValues: {
+                        select: {
+                          attributeValue: {
+                            select: {
+                              value: true,
+                              hexCode: true,
+                              attribute: { select: { name: true } },
+                            },
                           },
                         },
                       },
@@ -621,27 +681,40 @@ export class ReturnsService {
             },
           },
         },
-      },
-    });
-    if (!ret) throw new NotFoundException(`Return not found: ${id}`);
-    // Task 7: detail links without extra round-trips — exchange order +
-    // refund rows are plain ids (no FK), so resolve them best-effort.
-    let exchangeOrder: { id: string; displayId: string } | null = null;
-    const exchangeOrderId = (ret as any).exchangeOrderId as string | null;
-    if (exchangeOrderId) {
-      const ex = await this.prisma.order.findFirst({
-        where: { id: exchangeOrderId },
-        select: { id: true, displayId: true },
       });
-      if (ex) exchangeOrder = ex as { id: string; displayId: string };
-    }
-    let refund: unknown = null;
-    const refundId = (ret as any).refundId as string | null;
-    if (refundId) {
-      const rf = await this.prisma.refund.findFirst({ where: { id: refundId } });
-      if (rf) refund = rf;
-    }
-    return { ...ret, exchangeOrder, refund };
+      if (!ret) return null;
+      // Task 7: detail links without extra round-trips — exchange order +
+      // refund rows are plain ids (no FK), so resolve them best-effort.
+      let exchangeOrder: { id: string; displayId: string } | null = null;
+      const exchangeOrderId = (ret as any).exchangeOrderId as string | null;
+      if (exchangeOrderId) {
+        const ex = await this.prisma.order.findFirst({
+          where: { id: exchangeOrderId },
+          select: { id: true, displayId: true },
+        });
+        if (ex) exchangeOrder = ex as { id: string; displayId: string };
+      }
+      let refund: unknown = null;
+      const refundId = (ret as any).refundId as string | null;
+      if (refundId) {
+        const rf = await this.prisma.refund.findFirst({
+          where: { id: refundId },
+        });
+        if (rf) refund = rf;
+      }
+      return { ...ret, exchangeOrder, refund };
+    };
+    const repo = this.drizzleReads;
+    const tenantId = getTenantContext()?.tenantId;
+    const ret = await (shadowReadOrNull(
+      this.shadow,
+      'returns.reads',
+      tenantId,
+      prismaRead,
+      repo && tenantId ? () => repo.get(tenantId, id) : null,
+    ) ?? prismaRead());
+    if (!ret) throw new NotFoundException(`Return not found: ${id}`);
+    return ret;
   }
 
   async list(filters: {
@@ -662,58 +735,77 @@ export class ReturnsService {
     const drizzle = this.drizzleRead();
     if (drizzle) {
       const { data, total } = await drizzle.repository.list(drizzle.tenantId, {
-        ...filters, page, limit,
+        ...filters,
+        page,
+        limit,
       });
       return { data, meta: { total, page, limit } };
     }
-    const where: Record<string, unknown> = {};
-    if (filters.orderId) where.orderId = filters.orderId;
-    if (filters.status) where.status = filters.status as any;
-    if (filters.type) where.type = filters.type as any;
-    if (filters.source) where.source = filters.source as any;
-    // Task 7: Returns list filters — courier + created-date range +
-    // exchange-order link (Exchanges detail back-link).
-    if (filters.courier) where.courier = filters.courier;
-    if (filters.exchangeOrderId) where.exchangeOrderId = filters.exchangeOrderId;
-    if (filters.dateFrom || filters.dateTo) {
-      const createdAt: Record<string, Date> = {};
-      if (filters.dateFrom) createdAt.gte = new Date(filters.dateFrom);
-      if (filters.dateTo) createdAt.lte = new Date(filters.dateTo);
-      where.createdAt = createdAt;
-    }
-    if (filters.search) where.displayId = { contains: filters.search, mode: 'insensitive' };
+    const prismaRead = async () => {
+      const where: Record<string, unknown> = {};
+      if (filters.orderId) where.orderId = filters.orderId;
+      if (filters.status) where.status = filters.status as any;
+      if (filters.type) where.type = filters.type as any;
+      if (filters.source) where.source = filters.source as any;
+      // Task 7: Returns list filters — courier + created-date range +
+      // exchange-order link (Exchanges detail back-link).
+      if (filters.courier) where.courier = filters.courier;
+      if (filters.exchangeOrderId)
+        where.exchangeOrderId = filters.exchangeOrderId;
+      if (filters.dateFrom || filters.dateTo) {
+        const createdAt: Record<string, Date> = {};
+        if (filters.dateFrom) createdAt.gte = new Date(filters.dateFrom);
+        if (filters.dateTo) createdAt.lte = new Date(filters.dateTo);
+        where.createdAt = createdAt;
+      }
+      if (filters.search)
+        where.displayId = { contains: filters.search, mode: 'insensitive' };
 
-    const [data, total] = await Promise.all([
-      this.prisma.return.findMany({
-        where: where as any,
-        include: {
-          // The receiving staff member (NULL for rows received before the
-          // column existed — those show the date only, never an invented name).
-          receivedBy: { select: { id: true, firstName: true, lastName: true, email: true } },
-          // The order's line items ride along so the order-scoped list can
-          // show WHAT is in each return (product image/name/SKU) without a
-          // second query per return.
-          order: {
-            select: {
-              id: true,
-              displayId: true,
-              items: {
-                select: {
-                  productId: true,
-                  variantId: true,
-                  quantity: true,
-                  price: true,
-                  product: { select: { id: true, name: true, sku: true, images: true } },
-                  variant: {
-                    select: {
-                      id: true,
-                      sku: true,
-                      image: true,
-                      images: true,
-                      attributeValues: {
-                        select: {
-                          attributeValue: {
-                            select: { value: true, hexCode: true, attribute: { select: { name: true } } },
+      const [data, total] = await Promise.all([
+        this.prisma.return.findMany({
+          where: where as any,
+          include: {
+            // The receiving staff member (NULL for rows received before the
+            // column existed — those show the date only, never an invented name).
+            receivedBy: {
+              select: {
+                id: true,
+                firstName: true,
+                lastName: true,
+                email: true,
+              },
+            },
+            // The order's line items ride along so the order-scoped list can
+            // show WHAT is in each return (product image/name/SKU) without a
+            // second query per return.
+            order: {
+              select: {
+                id: true,
+                displayId: true,
+                items: {
+                  select: {
+                    productId: true,
+                    variantId: true,
+                    quantity: true,
+                    price: true,
+                    product: {
+                      select: { id: true, name: true, sku: true, images: true },
+                    },
+                    variant: {
+                      select: {
+                        id: true,
+                        sku: true,
+                        image: true,
+                        images: true,
+                        attributeValues: {
+                          select: {
+                            attributeValue: {
+                              select: {
+                                value: true,
+                                hexCode: true,
+                                attribute: { select: { name: true } },
+                              },
+                            },
                           },
                         },
                       },
@@ -723,14 +815,34 @@ export class ReturnsService {
               },
             },
           },
-        },
-        orderBy: { createdAt: 'desc' },
-        skip: (page - 1) * limit,
-        take: limit,
-      }),
-      this.prisma.return.count({ where: where as any }),
-    ]);
-    return { data, meta: { total, page, limit } };
+          orderBy: { createdAt: 'desc' },
+          skip: (page - 1) * limit,
+          take: limit,
+        }),
+        this.prisma.return.count({ where: where as any }),
+      ]);
+      return { data, meta: { total, page, limit } };
+    };
+    const repo = this.drizzleReads;
+    const tenantId = getTenantContext()?.tenantId;
+    return (
+      shadowReadOrNull(
+        this.shadow,
+        'returns.reads',
+        tenantId,
+        prismaRead,
+        repo && tenantId
+          ? async () => {
+              const { data, total } = await repo.list(tenantId, {
+                ...filters,
+                page,
+                limit,
+              });
+              return { data, meta: { total, page, limit } };
+            }
+          : null,
+      ) ?? prismaRead()
+    );
   }
 
   // ------------------------------------------------------------ markReceived
@@ -764,8 +876,10 @@ export class ReturnsService {
     // Dispatch follows the Return type — the order stays as-is. (Type comes
     // from the loaded row: the tx client returns only the written fields.)
     const returnType = ((restocked as any).type ?? (ret as any).type) as string;
-    const courier = ((restocked as any).courier ?? (ret as any).courier) as string | null;
-    const orderId = ((restocked as any).orderId ?? (ret as any).orderId) as string;
+    const courier = ((restocked as any).courier ?? (ret as any).courier) as
+      string | null;
+    const orderId = ((restocked as any).orderId ??
+      (ret as any).orderId) as string;
     if (returnType === 'FULL' || returnType === 'PARTIAL') {
       const status = returnType === 'FULL' ? 'RETURNED' : 'PARTIAL';
       const drizzle = this.drizzleWrite();
@@ -813,7 +927,8 @@ export class ReturnsService {
       return ret;
     }
     const effectiveItems = this.validateItems(
-      opts?.items ?? (Array.isArray((ret as any).items) ? (ret as any).items : []),
+      opts?.items ??
+        (Array.isArray((ret as any).items) ? (ret as any).items : []),
     );
     if (effectiveItems.length === 0) {
       throw new BadRequestException(
@@ -876,12 +991,18 @@ export class ReturnsService {
    */
   async markDamaged(
     id: string,
-    items: Array<{ productId: string; variantId?: string | null; quantity: number }>,
+    items: Array<{
+      productId: string;
+      variantId?: string | null;
+      quantity: number;
+    }>,
     performedBy?: string,
   ) {
     const ret = await this.load(id);
     if ((ret as any).status === 'CLOSED') {
-      throw new BadRequestException('Return is CLOSED — damage cannot be recorded.');
+      throw new BadRequestException(
+        'Return is CLOSED — damage cannot be recorded.',
+      );
     }
     if (!(ret as any).stockReconciled && (ret as any).status !== 'RESTOCKED') {
       throw new BadRequestException(
@@ -890,7 +1011,9 @@ export class ReturnsService {
     }
     const requested = Array.isArray(items) ? items : [];
     if (requested.length === 0) {
-      throw new BadRequestException('Select at least one received unit to mark damaged.');
+      throw new BadRequestException(
+        'Select at least one received unit to mark damaged.',
+      );
     }
 
     const now = new Date();
@@ -906,7 +1029,12 @@ export class ReturnsService {
     }));
     const keyOf = (productId: string, variantId?: string | null) =>
       `${productId}::${variantId ?? ''}`;
-    const touched: Array<{ productId: string; variantId: string | null; quantity: number; warehouseId: string | null }> = [];
+    const touched: Array<{
+      productId: string;
+      variantId: string | null;
+      quantity: number;
+      warehouseId: string | null;
+    }> = [];
 
     return this.prisma.$transaction(async (tx) => {
       for (const req of requested) {
@@ -991,10 +1119,17 @@ export class ReturnsService {
       };
       const drizzle = this.drizzleWrite();
       if (drizzle)
-        return drizzle.repository.updateReturnFields(drizzle.tenantId, id, fields);
+        return drizzle.repository.updateReturnFields(
+          drizzle.tenantId,
+          id,
+          fields,
+        );
       return this.prisma.return.update({
         where: { id },
-        data: { status: 'IN_TRANSIT' as any, courierStatus: fields.courierStatus },
+        data: {
+          status: 'IN_TRANSIT' as any,
+          courierStatus: fields.courierStatus,
+        },
       });
     }
     if (courierStatus && courierStatus !== (ret as any).courierStatus) {
@@ -1003,7 +1138,10 @@ export class ReturnsService {
         return drizzle.repository.updateReturnFields(drizzle.tenantId, id, {
           courierStatus,
         });
-      return this.prisma.return.update({ where: { id }, data: { courierStatus } });
+      return this.prisma.return.update({
+        where: { id },
+        data: { courierStatus },
+      });
     }
     return ret;
   }
@@ -1045,14 +1183,20 @@ export class ReturnsService {
 
   async linkRefund(id: string, dto: { refundId: string }) {
     await this.load(id);
-    const refund = await this.prisma.refund.findFirst({ where: { id: dto.refundId } });
-    if (!refund) throw new NotFoundException(`Refund not found: ${dto.refundId}`);
+    const refund = await this.prisma.refund.findFirst({
+      where: { id: dto.refundId },
+    });
+    if (!refund)
+      throw new NotFoundException(`Refund not found: ${dto.refundId}`);
     const drizzle = this.drizzleWrite();
     if (drizzle)
       return drizzle.repository.updateReturnFields(drizzle.tenantId, id, {
         refundId: dto.refundId,
       });
-    return this.prisma.return.update({ where: { id }, data: { refundId: dto.refundId } });
+    return this.prisma.return.update({
+      where: { id },
+      data: { refundId: dto.refundId },
+    });
   }
 
   async close(id: string) {
@@ -1065,7 +1209,10 @@ export class ReturnsService {
       return drizzle.repository.updateReturnFields(drizzle.tenantId, id, {
         status: 'CLOSED',
       });
-    return this.prisma.return.update({ where: { id }, data: { status: 'CLOSED' as any } });
+    return this.prisma.return.update({
+      where: { id },
+      data: { status: 'CLOSED' as any },
+    });
   }
 
   // ---------------------------------------------------------- courier upsert
@@ -1116,7 +1263,9 @@ export class ReturnsService {
    * serialised by a transaction-scoped advisory lock keyed on the order id,
    * then re-checked INSIDE the lock — exactly ONE row can win.
    */
-  async upsertCourierReturn(input: UpsertCourierReturnInput): Promise<any | null> {
+  async upsertCourierReturn(
+    input: UpsertCourierReturnInput,
+  ): Promise<any | null> {
     void COURIER_GUARD_SKIP_REASON;
     // Packet23-D ('returns.courier-upsert', flag-off): one
     // withTenant tx; warn/create logging mirrors the Prisma path.
@@ -1159,7 +1308,9 @@ export class ReturnsService {
       }
       return outcome.ret;
     }
-    const order = await this.prisma.order.findFirst({ where: { id: input.orderId } });
+    const order = await this.prisma.order.findFirst({
+      where: { id: input.orderId },
+    });
     if (!order || (order as any).trashedAt) {
       throw new NotFoundException(`Order not found: ${input.orderId}`);
     }
@@ -1169,7 +1320,9 @@ export class ReturnsService {
     const isExchangeSignal = resolved.isExchange;
     const type = input.type ?? 'FULL';
     const createIfMissing =
-      !isExchangeSignal && type !== 'PARTIAL' && input.createIfMissing !== false;
+      !isExchangeSignal &&
+      type !== 'PARTIAL' &&
+      input.createIfMissing !== false;
 
     return this.prisma.$transaction(async (tx) => {
       await this.lockOrderReturnSignal(tx, effectiveOrderId);
@@ -1180,7 +1333,10 @@ export class ReturnsService {
       });
       if (existing) {
         const data: Record<string, unknown> = {};
-        if (input.courierStatus && input.courierStatus !== (existing as any).courierStatus) {
+        if (
+          input.courierStatus &&
+          input.courierStatus !== (existing as any).courierStatus
+        ) {
           data.courierStatus = input.courierStatus;
         }
         if (!(existing as any).courierReturnId && input.courierReturnId) {
@@ -1199,7 +1355,10 @@ export class ReturnsService {
           data.reason = input.reason;
         }
         if (Object.keys(data).length === 0) return existing;
-        return tx.return.update({ where: { id: (existing as any).id }, data: data as any });
+        return tx.return.update({
+          where: { id: (existing as any).id },
+          data: data as any,
+        });
       }
 
       if (!createIfMissing) {
@@ -1264,10 +1423,13 @@ export class ReturnsService {
     const seen = new Set<string>([(order as any).id]);
     let current = order;
     for (let hops = 0; hops < 5; hops += 1) {
-      const sourceId = (current as any).exchangeOfOrderId as string | null | undefined;
+      const sourceId = (current as any).exchangeOfOrderId as
+        string | null | undefined;
       if (!sourceId || seen.has(sourceId)) break;
       seen.add(sourceId);
-      const source = await this.prisma.order.findFirst({ where: { id: sourceId } });
+      const source = await this.prisma.order.findFirst({
+        where: { id: sourceId },
+      });
       if (!source || (source as any).trashedAt) break;
       if ((source as any).kind !== 'EXCHANGE') {
         return { orderId: (source as any).id, isExchange: true };
@@ -1330,7 +1492,11 @@ export class ReturnsService {
    */
   async findOpenStaffReturnWithItems(orderId: string) {
     const candidates = await this.prisma.return.findMany({
-      where: { orderId, source: 'STAFF' as any, status: { not: 'CLOSED' as any } },
+      where: {
+        orderId,
+        source: 'STAFF' as any,
+        status: { not: 'CLOSED' as any },
+      },
       orderBy: { createdAt: 'desc' },
     });
     for (const row of (candidates as any[]) ?? []) {
@@ -1364,7 +1530,9 @@ export class ReturnsService {
    * Same RTN sequence inside a caller's transaction (single upsert is
    * atomic — no nested $transaction, which interactive tx clients forbid).
    */
-  private async generateDisplayIdInTx(tx: Prisma.TransactionClient): Promise<string> {
+  private async generateDisplayIdInTx(
+    tx: Prisma.TransactionClient,
+  ): Promise<string> {
     return generateReturnDisplayId(tx);
   }
 }

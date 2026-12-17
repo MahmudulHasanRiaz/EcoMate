@@ -1962,6 +1962,21 @@ export const CLOSURE_REGISTRY = {
     expiry:
       'Remove with the courier-manager.webhook-status-presence Prisma path at L3.',
   },
+  'customers.order-money-summary': {
+    owner: 'drizzle-migration',
+    packetId: 'packet49',
+    description:
+      'customers.order-money-summary dual-path (packet49, pure parameterized SQL withTenant explicit tenant_id, findOne/getOrderSummary aggregate + recent orders exact Decimal ::text in one read-only tx each, flag OFF fail-to-Prisma) served by Drizzle instead of Prisma.',
+    expiry:
+      'Remove with the customers.order-money-summary Prisma path at L3.',
+  },
+  'gateways.payment-form-presence': {
+    owner: 'drizzle-migration',
+    packetId: 'packet49',
+    description:
+      'gateways.payment-form-presence dual-path (packet49, pure parameterized SQL withTenant explicit tenant_id, PipraPay configured-presence boolean in SQL credential values never selected, flag OFF fail-to-Prisma) served by Drizzle instead of Prisma.',
+    expiry: 'Remove with the gateways.payment-form-presence Prisma path at L3.',
+  },
 } as const satisfies Record<string, ClosureDefinition>;
 
 export type ClosureKey = keyof typeof CLOSURE_REGISTRY;

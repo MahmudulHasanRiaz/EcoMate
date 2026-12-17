@@ -430,6 +430,38 @@ func TestUnapprovedJobNeverSends(t *testing.T) {
 	}
 }
 
+// Packet49-D: an approved job must not send a row whose
+// stamp is held — the stamp is the approval authority.
+func TestHeldStampNeverSendsOnApprovedJob(t *testing.T) {
+	graph := &countingServer{}
+	srv := httptest.NewServer(graph.handler())
+	defer srv.Close()
+	h := newHarness(t, srv.URL, srv.URL)
+	convID := h.seedConversation(t, "tenant-1", domain.ChannelMessenger, h.now.Add(-time.Hour))
+	msg, _, err := h.store.CreateMessage(context.Background(), &domain.Message{
+		TenantID: "tenant-1", ConversationID: convID,
+		Direction: domain.DirectionOutbound, Body: "ai draft",
+		Status: domain.StatusQueued, CreatedAt: h.now,
+		Send: &domain.SendStamp{
+			Actor:         domain.SendActor{Kind: domain.ActorAI},
+			ApprovalState: domain.ApprovalPending,
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	job := h.job("tenant-1", msg.ID) // staff, approved
+	if got := h.worker.Process(context.Background(), job); got != OutcomeUnapproved {
+		t.Fatalf("outcome = %s, want unapproved", got)
+	}
+	if graph.count() != 0 {
+		t.Error("held-stamp message reached provider")
+	}
+	if state := h.messageState(t, "tenant-1", convID, msg.ID); state.Status != domain.StatusQueued || state.Attempts != 0 {
+		t.Errorf("held message = %s attempts %d, want QUEUED/0", state.Status, state.Attempts)
+	}
+}
+
 func TestTikTokRefreshSingleFlightConcurrentSends(t *testing.T) {
 	// Two concurrent TikTok sends, token near expiry: exactly one
 	// refresh call, both sends succeed with the new token.

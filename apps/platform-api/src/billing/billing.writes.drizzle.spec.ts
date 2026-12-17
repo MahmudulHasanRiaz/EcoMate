@@ -2,6 +2,7 @@ import type { PlatformTx } from '../database';
 import {
   billingWritesEnabled,
   createCouponRow,
+  disableTrustedWholeOpRow,
   grantPostpaidRow,
   moneyText,
   rejectDepositRow,
@@ -259,5 +260,46 @@ describe('grantPostpaidRow', () => {
       'already has an active postpaid grant',
     );
     expect(calls).toHaveLength(2);
+  });
+});
+
+describe('disableTrustedWholeOpRow (Packet49-E)', () => {
+  const grant = {
+    id: 'g1', tenantId: 't1', metric: '*', grantedById: 'op-0',
+    reason: 'trusted', revokedAt: null, revokedById: null,
+    depositHeldAmount: '900.00', peakMonthlyAmount: '1200.00',
+    createdAt: NOW, updatedAt: NOW,
+  };
+  it('conditional revoke + exact unpaid-due status in one tx', async () => {
+    const revoked = { ...grant, revokedAt: NOW, revokedById: 'op-1' };
+    const { tx, calls } = fakeTx([
+      [grant],
+      [revoked],
+      [
+        { metadata: { trustedDepositKind: 'initial', trustedDepositAmount: 250.005 } },
+        { metadata: { trustedDepositKind: 'topup', trustedDepositAmount: 0.005 } },
+        { metadata: { trustedDepositKind: 'topup', trustedDepositAmount: 500, trustedDepositAppliedAt: NOW } },
+        { metadata: { trustedDepositKind: 'topup', trustedDepositAmount: -5 } },
+        { metadata: { trustedDepositKind: 'topup', trustedDepositAmount: 'x' } },
+      ],
+    ]);
+    const r = await disableTrustedWholeOpRow(tx, 't1', 'op-1');
+    // Exact per-invoice HALF_UP once: 250.005->250.01, 0.005->0.01.
+    expect(r.depositHeldText).toBe('900.00');
+    expect(r.peakMonthlyText).toBe('1200.00');
+    expect(r.status).toMatchObject({
+      enabled: false, depositHeld: 900, peakMonthly: 1200,
+      requiredDeposit: 1200, unpaidDepositDue: 250.02, currency: 'BDT',
+      reason: 'trusted',
+    });
+    expect(calls[1].text).toContain('"revokedAt" IS NULL');
+    expect(calls[2].params).toEqual(['t1', 'OPEN', 'initial', 'topup']);
+  });
+  it('already revoked is NotFound, no status query', async () => {
+    const { tx, calls } = fakeTx([[{ ...grant, revokedAt: NOW }]]);
+    await expect(disableTrustedWholeOpRow(tx, 't1', 'op-1')).rejects.toThrow(
+      'Tenant does not have trusted postpaid enabled',
+    );
+    expect(calls).toHaveLength(1);
   });
 });

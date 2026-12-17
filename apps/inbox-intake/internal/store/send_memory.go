@@ -66,6 +66,14 @@ func (s *MemoryStore) ClaimSend(_ context.Context, tenantID, messageID string, s
 	if m.Status != domain.StatusQueued || m.Direction != domain.DirectionOutbound {
 		return SendContext{}, ClaimNotQueued, nil
 	}
+	// Packet49-D stamp-approval gate (PG/Node parity).
+	stampApproval := ""
+	if m.Send != nil {
+		stampApproval = m.Send.ApprovalState
+	}
+	if approvalHeld(stampApproval, stamp.ApprovalState) {
+		return SendContext{}, ClaimHeldApproval, nil
+	}
 	now := nowMS()
 	if m.Send != nil && m.Send.ClaimOwner != "" && m.Send.ClaimOwner != stamp.Owner &&
 		m.Send.ClaimUntil != nil && m.Send.ClaimUntil.After(now) {

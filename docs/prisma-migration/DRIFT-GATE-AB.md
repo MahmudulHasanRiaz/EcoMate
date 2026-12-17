@@ -572,3 +572,46 @@ intentional diffs). Generator regeneration byte-stable
 `generate-diff` and `adoption-report` still exit **3 NOT-READY**
 (journal + drizzle-kit Boss-gated) — hardening is not adoption, no
 push in this batch.
+
+## Packet 49 batch H — schema-rename/cascade-drop/invisible-surface closure (still NOT-READY)
+
+More false-pass paths found and closed, measured on fresh scratch
+catalogs (PGlite PG17.5; backend rows 5,564 → 5,577, platform
+1,283 → 1,296, auth 197 → 210 — +13 each: languages 4 +
+access_methods 7 + tablespaces 2; subscriptions/foreign/
+conversions/parameter_acls empty in scratch):
+
+1. **Index-drift replay ignored schema renames and cascade drops.**
+   `ALTER SCHEMA public RENAME TO other` left every index live
+   (false pass), renaming another schema to `public` stayed
+   missing, `DROP COLUMN ... CASCADE` and `DROP MATERIALIZED VIEW`
+   left owned indexes live, `DROP OWNED BY` was invisible, and a
+   TEMP-table inline unique constraint registered as a public index
+   (it lives in `pg_temp`). Renames now move tracked objects in
+   both directions; cascade column drops remove the table's
+   indexes fail-closed (index columns are not tracked here, so a
+   false-missing is possible and visible — the reverse was not);
+   `DROP OWNED BY` clears fail-closed. Real-repo scan unchanged:
+   backend 765 declared/775 live, platform 147/155, auth 24/23,
+   missing = the same 3 allowlisted names, remaining 0,
+   index-drift strict OK.
+2. **Invisible catalog surface.** Subscriptions (logical-replication
+   apply writes bypass normal triggers), foreign data
+   wrappers/servers/user mappings, procedural languages, user
+   conversions, access methods, tablespaces and parameter ACLs
+   (`GRANT ON PARAMETER`) had no section. Connection strings and
+   server/mapping options can carry passwords — md5-hashed, never
+   dumped raw. Tablespace location is machine-specific and
+   deliberately not dumped (would false-diff cross-host). All seven
+   sections are verifier residuals.
+
+Proof: planted tests 54 → 57. Verify OK all three DBs (backend
+242/242 tables, 3093/3093 cols, indexes 775/775, FKs 298/298,
+CHECKs 6/6, policies 240/240, enums 88/88; platform 65/65,
+771/771, 155/155, 89/89, 3/3, 41/41; auth 12/12, 101/101, 9 exact
+intentional diffs; languages 4 / access-methods 7 / tablespaces 2
+residuals each). catalog-diff old-vs-new catalog = exactly the 13
+new rows; self-diff OK. index-drift strict OK.
+`generate-diff` and `adoption-report` still exit **3 NOT-READY**
+(journal + drizzle-kit Boss-gated) — hardening is not adoption, no
+push in this batch.

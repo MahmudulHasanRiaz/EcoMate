@@ -25,6 +25,10 @@ import {
 import { getTenantContext, requireTenantId } from '../tenancy/tenant-context';
 import { GatewaysDrizzleRepository } from './gateways-drizzle.repository';
 import { selectGatewayCredentialMerge } from './gateway-credential-merge-drizzle.repository';
+import {
+  GatewayPaymentFormPresenceDrizzleRepository,
+  selectGatewayPaymentFormPresence,
+} from './gateway-payment-form-presence-drizzle.repository';
 import { Prisma } from '@prisma/client';
 import { PaymentOptionType } from '@prisma/client';
 import { PrismaService } from '../prisma/prisma.service';
@@ -71,6 +75,7 @@ const toPublicBankAccount = (a: any) => ({
 @Controller('gateways')
 export class GatewayConfigController implements OnApplicationBootstrap {
   private readonly drizzleReads?: GatewaysDrizzleRepository;
+  private readonly drizzlePaymentForm?: GatewayPaymentFormPresenceDrizzleRepository;
   private readonly drizzleDatabase?: DatabaseService;
 
   constructor(
@@ -88,6 +93,9 @@ export class GatewayConfigController implements OnApplicationBootstrap {
     this.drizzleReads = database
       ? new GatewaysDrizzleRepository(database)
       : undefined;
+    this.drizzlePaymentForm = database
+      ? new GatewayPaymentFormPresenceDrizzleRepository(database)
+      : undefined;
     this.drizzleDatabase = database;
   }
 
@@ -96,9 +104,10 @@ export class GatewayConfigController implements OnApplicationBootstrap {
    * only, default off = fail-to-Prisma. Scope: admin config
    * reads (options/admin/overrides/bank-accounts/:code) where
    * credential VALUES are never selected (keys computed in
-   * SQL). Public findAll + payment-form stay on Prisma
-   * (checkout visibility + PipraPay configured check over
-   * credentials + public tenant-context proof owed); writes
+   * SQL). Public findAll stays on Prisma (checkout
+   * visibility + public tenant-context proof owed);
+   * payment-form flips only under the separate packet49-C
+   * 'gateways.payment-form-presence' flag; writes
    * and provider credential reads stay on Prisma.
    */
   private drizzleRead() {
@@ -148,12 +157,28 @@ export class GatewayConfigController implements OnApplicationBootstrap {
    * credentials merge computed in SQL (stored values never
    * selected) + settlement ensure, ONE withTenant tx.
    * Context-less / flags-unwired stays Prisma; enabled-but-
-   * unwired throws (selector). Public/payment-form lists,
+   * unwired throws (selector). Public list,
    * provider credential reads and the bootstrap seed stay
    * PINNED on Prisma.
    */
   private drizzleCredentialMerge() {
     return selectGatewayCredentialMerge(this.flags, this.drizzleDatabase);
+  }
+
+  /**
+   * Packet49-C 'gateways.payment-form-presence' (flag OFF,
+   * fail-to-Prisma): staff payment-form list whole-op —
+   * enabled gateways + mapped account + SQL-side
+   * PipraPay-configured boolean, credential values never
+   * selected. Context-less / flags-unwired stays Prisma;
+   * enabled-but-unwired throws (selector). Public findAll
+   * and provider credential reads stay PINNED on Prisma.
+   */
+  private drizzlePaymentFormPresence() {
+    return selectGatewayPaymentFormPresence(
+      this.drizzlePaymentForm,
+      this.flags,
+    );
   }
 
   /**
@@ -212,7 +237,12 @@ export class GatewayConfigController implements OnApplicationBootstrap {
   private gatewayVisible(gateway: any): boolean {
     return (
       this.gatewayEntitled(gateway) &&
-      (gateway.code !== 'piprapay' || isPipraPayConfigured(gateway.credentials))
+      (gateway.code !== 'piprapay' ||
+        // Packet49-C Drizzle leg: configured boolean computed
+        // in SQL, credential values never selected.
+        (typeof gateway.pipraPayConfigured === 'boolean'
+          ? gateway.pipraPayConfigured
+          : isPipraPayConfigured(gateway.credentials)))
     );
   }
 
@@ -672,21 +702,27 @@ export class GatewayConfigController implements OnApplicationBootstrap {
   @RequiresFeature('admin_payments')
   @Get('payment-form')
   async findAllForPaymentForm() {
-    const gateways = await this.prisma.paymentGateway.findMany({
-      where: { enabled: true },
-      orderBy: [{ paymentOptionType: 'asc' }, { sortOrder: 'asc' }],
-      include: {
-        account: {
-          select: {
-            id: true,
-            code: true,
-            name: true,
-            type: true,
-            isActive: true,
+    // Packet49-C (flag OFF): flag ON reads presence-only SQL
+    // so credential values are never selected; flag OFF is
+    // the exact Prisma include leg below.
+    const presence = this.drizzlePaymentFormPresence();
+    const gateways: any[] = presence
+      ? await presence.repository.findAllForPaymentForm(presence.tenantId)
+      : await this.prisma.paymentGateway.findMany({
+          where: { enabled: true },
+          orderBy: [{ paymentOptionType: 'asc' }, { sortOrder: 'asc' }],
+          include: {
+            account: {
+              select: {
+                id: true,
+                code: true,
+                name: true,
+                type: true,
+                isActive: true,
+              },
+            },
           },
-        },
-      },
-    });
+        });
     return gateways
       .filter((g) => this.gatewayVisible(g))
       .map((g) => ({

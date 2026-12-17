@@ -7,6 +7,7 @@ import { OrdersModule } from '../orders/orders.module';
 import { DispatchCancelModule } from '../dispatch-cancel/dispatch-cancel.module';
 import { DatabaseModule } from '../database/database.module';
 import { ClosureFlagsModule } from '../database/flags';
+import { ShadowModule } from '../database/shadow';
 
 @Module({
   imports: [
@@ -20,6 +21,7 @@ import { ClosureFlagsModule } from '../database/flags';
     // flag-off boot never connects.
     DatabaseModule,
     ClosureFlagsModule,
+    ShadowModule,
   ],
   controllers: [DispatchController],
   providers: [DispatchService],

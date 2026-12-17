@@ -27,6 +27,9 @@
  * triggers, index INCLUDE columns (no drizzle-orm 0.45 builder), views,
  * sequences, non-public schemas/tables/enums, functions, extensions,
  * schemas, roles/role memberships, default ACLs, table/column ACLs.
+ * Packet 49 batch H: subscriptions/foreign/languages/conversions/
+ * access_methods/tablespaces/parameter_acls sections residual-
+ * enumerated (creating one was invisible).
  * Packet 48 batch H: databases/transforms/text_search sections
  * residual-enumerated (creating one was invisible); objects on
  * non-table relkinds (matview index/policy/check/FK/unique) residual-
@@ -407,6 +410,8 @@ export function diffSchemaCatalog(desc, catalogRows, app = 'backend') {
     rules: [], collations: [], enumDetails: catalog.enumDetails ?? [],
     operators: [], casts: [], opclasses: [],
     databases: [], transforms: [], textSearch: [], nonTableObjects: [],
+    subscriptions: [], foreign: [], languages: [], conversions: [],
+    accessMethods: [], tablespaces: [], parameterAcls: [],
   };
   // 43H: every catalog section is diffed, residual-enumerated, or a
   // named diff -- an unknown/ignored section previously false-passed.
@@ -417,6 +422,8 @@ export function diffSchemaCatalog(desc, catalogRows, app = 'backend') {
     'publications', 'statistics', 'rules', 'collations',
     'operators', 'casts', 'opclasses',
     'databases', 'transforms', 'text_search',
+    'subscriptions', 'foreign', 'languages', 'conversions',
+    'access_methods', 'tablespaces', 'parameter_acls',
   ]);
   for (const row of catalogRows) {
     if (!KNOWN_SECTIONS.has(row.section)) {
@@ -484,6 +491,18 @@ export function diffSchemaCatalog(desc, catalogRows, app = 'backend') {
     }
     if (row.section === 'text_search') {
       residuals.textSearch.push(`${row.key} = ${row.definition}`);
+    }
+    // 49H: new catalog sections residual-enumerated, never hidden.
+    for (const [section, field] of [
+      ['subscriptions', 'subscriptions'], ['foreign', 'foreign'],
+      ['languages', 'languages'], ['conversions', 'conversions'],
+      ['access_methods', 'accessMethods'],
+      ['tablespaces', 'tablespaces'],
+      ['parameter_acls', 'parameterAcls'],
+    ]) {
+      if (row.section === section) {
+        residuals[field].push(`${row.key} = ${row.definition}`);
+      }
     }
     // 45H: parseCatalog skips non-public rows; columns/constraints/
     // indexes/policies in another schema were invisible here (only
@@ -884,6 +903,13 @@ export function diffSchemaCatalog(desc, catalogRows, app = 'backend') {
   residuals.transforms.sort();
   residuals.textSearch.sort();
   residuals.nonTableObjects.sort();
+  residuals.subscriptions.sort();
+  residuals.foreign.sort();
+  residuals.languages.sort();
+  residuals.conversions.sort();
+  residuals.accessMethods.sort();
+  residuals.tablespaces.sort();
+  residuals.parameterAcls.sort();
   const intentional = new Set(INTENTIONAL_DIFFS[app] ?? []);
   residuals.intentionalDiffs = diffs.filter((d) => intentional.has(d)).sort();
   // Stale allowlist entries are themselves a failure: if history/schema
@@ -992,6 +1018,13 @@ export function main(argv = process.argv.slice(2)) {
     `transforms=${residuals.transforms.length} ` +
     `text-search=${residuals.textSearch.length} ` +
     `non-table-objects=${residuals.nonTableObjects.length} ` +
+    `subscriptions=${residuals.subscriptions.length} ` +
+    `foreign=${residuals.foreign.length} ` +
+    `languages=${residuals.languages.length} ` +
+    `conversions=${residuals.conversions.length} ` +
+    `access-methods=${residuals.accessMethods.length} ` +
+    `tablespaces=${residuals.tablespaces.length} ` +
+    `parameter-acls=${residuals.parameterAcls.length} ` +
     `enum-owner-acl=${residuals.enumDetails.length}`,
   );
   for (const d of residuals.intentionalDiffs ?? []) console.log(` - intentional (allowlisted exact): ${d}`);

@@ -3,6 +3,7 @@ import { DeliveryAreasController } from './delivery-areas.controller';
 import { PrismaModule } from '../prisma/prisma.module';
 import { DatabaseModule } from '../database/database.module';
 import { ClosureFlagsModule } from '../database/flags';
+import { ShadowModule } from '../database/shadow';
 
 /**
  * DatabaseModule + ClosureFlagsModule for the closure-flag-gated
@@ -11,7 +12,7 @@ import { ClosureFlagsModule } from '../database/flags';
  * lazy — flag-off boot unchanged. PrismaModule import pre-exists.
  */
 @Module({
-  imports: [PrismaModule, DatabaseModule, ClosureFlagsModule],
+  imports: [PrismaModule, DatabaseModule, ClosureFlagsModule, ShadowModule],
   controllers: [DeliveryAreasController],
 })
 export class DeliveryAreasModule {}

@@ -3,6 +3,7 @@ import { BullModule } from '@nestjs/bullmq';
 import { PrismaModule } from '../prisma/prisma.module';
 import { DatabaseModule } from '../database/database.module';
 import { ClosureFlagsModule } from '../database/flags';
+import { ShadowModule } from '../database/shadow';
 import { processorsEnabled } from '../common/worker-mode';
 import { OrderSmsController } from './order-sms.controller';
 import { OrderSmsProcessor } from './order-sms.processor';
@@ -19,6 +20,7 @@ import { ORDER_SMS_QUEUE, OrderSmsService } from './order-sms.service';
     PrismaModule,
     DatabaseModule,
     ClosureFlagsModule,
+    ShadowModule,
     BullModule.registerQueue({ name: ORDER_SMS_QUEUE }),
   ],
   controllers: [OrderSmsController],

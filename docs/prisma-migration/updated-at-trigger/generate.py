@@ -302,6 +302,61 @@ FUNCTION_SHAPE_COUNT = """(SELECT count(*) FROM fn_expected f
          OR l.lanname <> 'plpgsql' OR p.provolatile <> 'v'
          OR p.proparallel <> 'u' OR p.proleakproof OR p.proisstrict
          OR p.proconfig IS DISTINCT FROM ARRAY['search_path=pg_catalog, public'])"""
+# 49H: four write-path shapes were invisible to verify/preflight.
+# (1) Legacy inheritance: a child table INHERITS(expected) -- rows
+# updated through the parent do NOT fire the parent's row trigger
+# (measured scratch PG17.5: stamp stayed at the seed value), so the
+# child silently defeats DEC-5/6/7. Partition children are excluded
+# (relispartition; the trigger is cloned to partitions and fires).
+# (2) A CHECK constraint referencing the expected column (e.g.
+# updatedAt < '2021-01-01' NOT VALID) makes every stamped UPDATE
+# error; history carries no CHECK on an expected column (measured).
+# (3) A policy on an expected table other than the exact
+# tenant_isolation shape (e.g. RESTRICTIVE WITH CHECK on updatedAt)
+# can block stamped updates; history is uniformly that one shape
+# (240/240 backend, 0 platform/auth -- measured catalog).
+# (4) Guard/writer function overloads: touch overloads counted since
+# 46H, enforce_tenant_id / order_status_transition_writer overloads
+# or wrong-shape same-name functions were invisible.
+INHERITANCE_COUNT = """(SELECT count(*) FROM expected e
+      JOIN pg_class pc ON pc.relname = e.relname AND pc.relkind = 'r'
+      JOIN pg_namespace pn ON pn.oid = pc.relnamespace
+        AND pn.nspname = 'public'
+      JOIN pg_inherits i ON i.inhparent = pc.oid
+      JOIN pg_class cc ON cc.oid = i.inhrelid
+      WHERE NOT cc.relispartition)"""
+CHECK_COUNT = """(SELECT count(*) FROM expected e
+      JOIN pg_class c ON c.relname = e.relname AND c.relkind IN ('r', 'p')
+      JOIN pg_namespace n ON n.oid = c.relnamespace
+        AND n.nspname = 'public'
+      JOIN pg_attribute a ON a.attrelid = c.oid AND a.attname = e.attname
+      JOIN pg_constraint con ON con.conrelid = c.oid
+        AND con.contype = 'c' AND a.attnum = ANY (con.conkey))"""
+# SQL-literal-escaped ('' inside the quoted comparison value).
+TENANT_EXPR = ("(tenant_id = (NULLIF(current_setting("
+               "''app.tenant_id''::text, true), ''''::text))::uuid)")
+POLICY_COUNT = f"""(SELECT count(*) FROM expected e
+      JOIN pg_class c ON c.relname = e.relname AND c.relkind IN ('r', 'p')
+      JOIN pg_namespace n ON n.oid = c.relnamespace
+        AND n.nspname = 'public'
+      JOIN pg_policy pol ON pol.polrelid = c.oid
+      WHERE NOT (pol.polname = 'tenant_isolation'
+        AND pol.polcmd = '*' AND pol.polpermissive
+        AND pol.polroles::text = '{{0}}'
+        AND pg_get_expr(pol.polqual, pol.polrelid) = '{TENANT_EXPR}'
+        AND pg_get_expr(pol.polwithcheck, pol.polrelid)
+            = '{TENANT_EXPR}'))"""
+GUARD_FUNCTION_SHAPE_COUNT = f"""(SELECT count(*) FROM pg_proc p
+      JOIN pg_namespace n ON n.oid = p.pronamespace
+        AND n.nspname = 'public'
+      WHERE p.proname IN ('enforce_tenant_id',
+                          'order_status_transition_writer')
+        AND NOT (
+          ((p.proname = 'enforce_tenant_id'
+            AND md5(p.prosrc) = '859f21b23cd507367a2d6f5e7a9baa09')
+           OR (p.proname = 'order_status_transition_writer'
+            AND md5(p.prosrc) = '2726afc7e5da77dc91de23af8c4c34db'))
+          AND {GUARD_FN_OK}))"""
 RULE_COUNT = """(SELECT count(*) FROM pg_rewrite rw
       JOIN pg_class c ON c.oid = rw.ev_class
       JOIN pg_namespace n ON n.oid = c.relnamespace
@@ -365,7 +420,8 @@ SELECT
                         AND e.tgname = a.tgname
                         AND e.fnname = a.proname AND a.shape_ok)
   ) + {RULE_COUNT} + {EVENT_TRIGGER_COUNT} + {COLUMN_SHAPE_COUNT}
-    + {FUNCTION_SHAPE_COUNT} AS extra;
+    + {FUNCTION_SHAPE_COUNT} + {INHERITANCE_COUNT} + {CHECK_COUNT}
+    + {POLICY_COUNT} + {GUARD_FUNCTION_SHAPE_COUNT} AS extra;
 """
     )
 
@@ -454,6 +510,10 @@ counts AS (
       JOIN pg_attribute a ON a.attrelid = c.oid AND a.attname = e.attname
       WHERE a.attnotnull <> e.expected_notnull
     ) AS notnull_mismatches,
+    {INHERITANCE_COUNT} AS unexpected_inheritance,
+    {CHECK_COUNT} AS unexpected_checks,
+    {POLICY_COUNT} AS unexpected_policies,
+    {GUARD_FUNCTION_SHAPE_COUNT} AS conflicting_guard_functions,
     {RULE_COUNT} AS unexpected_rules,
     {EVENT_TRIGGER_COUNT} AS unexpected_event_triggers,
     {GENERATED_COUNT} AS generated_columns,
@@ -480,11 +540,15 @@ SELECT current_user AS run_as,
   missing_columns, type_mismatches, default_mismatches, notnull_mismatches,
   existing_expected_triggers,
   conflicting_triggers, unexpected_touch_triggers, unexpected_rules,
+  unexpected_inheritance, unexpected_checks, unexpected_policies,
+  conflicting_guard_functions,
   unexpected_event_triggers, generated_columns,
   functions_present, conflicting_functions,
   (missing_columns + type_mismatches + default_mismatches
     + notnull_mismatches
     + conflicting_triggers
+    + unexpected_inheritance + unexpected_checks + unexpected_policies
+    + conflicting_guard_functions
     + unexpected_touch_triggers + unexpected_rules
     + unexpected_event_triggers + generated_columns
     + conflicting_functions) AS blockers

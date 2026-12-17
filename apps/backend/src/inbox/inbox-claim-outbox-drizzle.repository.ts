@@ -138,14 +138,30 @@ import {
  * read as eligible in the sweep (->> NULL), bypassing the
  * held-approval seam. Canonical both engines: malformed
  * field = absent, EXCEPT present-but-malformed
- * approvalState = held (normalized 'pending' on claim
- * rewrite; never forge approval). SQL type guards
+ * approvalState = held (never forge approval;
+ * Packet49-D: held at claim, so no rewrite happens). SQL type guards
  * (jsonb_typeof='string') on claimOwner/approvalState/
  * nextAttemptAt + actor projections; claim stamp rewrite
  * sanitizes actor/approval/parts; metadata/send merge
  * bases require jsonb objects (array metadata || stamp
  * otherwise buries the stamp inside an array). Go decode
  * drops/sanitizes identically instead of erroring.
+ *
+ * Packet49-D stamp-approval claim gate (Node + standalone
+ * Go, flag OFF): the sweep held pending/rejected stamps
+ * (Packet44-46-D) but the CLAIM did not — a stray/duplicate
+ * BullMQ job claimed and sent a held AI draft on Node
+ * (attemptSend has no approval gate), and a Go job stamped
+ * approved overwrote the held stamp and sent. The row stamp
+ * is the approval authority (D2 row-as-outbox): claimSend
+ * refuses a present-but-not-approved stamp (pending/
+ * rejected/any other value, malformed included — Packet48-D
+ * held shape) with outcome 'held_approval', no stamp write,
+ * no attempt burn; the APPROVAL_ELIGIBLE predicate rides
+ * the conditional claim UPDATE too. Absent/null/''/
+ * 'approved' claim as before. Only a human approval that
+ * flips the stamp to 'approved' (then re-enqueues) may
+ * release the row — a job alone never forges approval.
  *
  * Tenant isolation: withTenant GUC + FORCE RLS AND explicit
  * tenant_id = $1 on every statement; cross-tenant id claims
@@ -247,7 +263,9 @@ export type InboxClaimOutcome =
   | 'claimed'
   | 'already_claimed'
   | 'not_queued'
-  | 'not_found';
+  | 'not_found'
+  /** Packet49-D: stamp approval held; no claim, no send. */
+  | 'held_approval';
 
 export interface InboxClaimResult {
   outcome: InboxClaimOutcome;
@@ -374,8 +392,16 @@ function sanitizeStampActor(
 }
 
 function sanitizeStampApproval(approvalState: unknown): string {
-  if (typeof approvalState === 'string') return approvalState;
-  if (approvalState === undefined || approvalState === null) {
+  // '' is unstamped (gate-eligible); normalize to approved
+  // like Go claim (caller approved overwrites empty).
+  if (typeof approvalState === 'string' && approvalState !== '') {
+    return approvalState;
+  }
+  if (
+    approvalState === undefined ||
+    approvalState === null ||
+    approvalState === ''
+  ) {
     return 'approved';
   }
   return 'pending';
@@ -502,6 +528,18 @@ export class InboxClaimOutboxDrizzleRepository {
         }
         const metadata = asRecord(message.metadata);
         const send = asRecord(metadata.send);
+        // Packet49-D stamp-approval gate (Go ClaimSend
+        // parity): a held stamp is never claimed, however
+        // the job arrived. Malformed approval is held too
+        // (Packet48-D); absent/null/'' is unstamped staff.
+        if (
+          send.approvalState !== undefined &&
+          send.approvalState !== null &&
+          send.approvalState !== '' &&
+          send.approvalState !== 'approved'
+        ) {
+          return { outcome: 'held_approval' as const };
+        }
         const claimUntil =
           typeof send.claimUntil === 'string'
             ? Date.parse(send.claimUntil)
@@ -564,6 +602,7 @@ export class InboxClaimOutboxDrizzleRepository {
             `"updatedAt" = ${NOW_UTC} ` +
             `WHERE m.tenant_id = $1 AND m.id = $2 ` +
             `AND m.status = 'QUEUED' AND m.direction = 'OUTBOUND' ` +
+            `AND ${APPROVAL_ELIGIBLE} ` +
             `AND NOT (${LIVE_CLAIM} ` +
             `AND m.metadata -> 'send' ->> 'claimOwner' <> $4) ` +
             `RETURNING m.id`,
