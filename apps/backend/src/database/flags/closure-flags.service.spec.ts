@@ -37,14 +37,20 @@ describe('ClosureFlagsService (PLAN-v3 §9.8, fail-to-Prisma)', () => {
     expect(service.isClosureEnabled('departments.reads', TENANT_A)).toBe(
       false,
     );
-    expect(service.snapshot()).toEqual([
-      {
-        key: 'departments.reads',
+    expect(service.snapshot()).toEqual(
+      [
+        'departments.reads',
+        'categories.reads',
+        'reviews.reads',
+        'designations.reads',
+        'settings.writes',
+      ].map((key) => ({
+        key,
         configuredEnabled: false,
         source: 'default-off',
         cohort: null,
-      },
-    ]);
+      })),
+    );
   });
 
   it('master gate off keeps listed closures off', () => {
@@ -200,7 +206,7 @@ describe('ClosureFlagsService (PLAN-v3 §9.8, fail-to-Prisma)', () => {
       DRIZZLE_CLOSURES: 'departments.reads',
       DRIZZLE_CLOSURE_DEPARTMENTS_READS_TENANTS: TENANT_A,
     });
-    expect(audit).toHaveLength(1);
+    expect(audit).toHaveLength(5);
     expect(JSON.parse(audit[0])).toEqual({
       event: 'drizzle.closure_flag',
       key: 'departments.reads',
@@ -210,6 +216,22 @@ describe('ClosureFlagsService (PLAN-v3 §9.8, fail-to-Prisma)', () => {
       masterEnabled: true,
       nodeEnv: 'development',
     });
+    expect(audit.slice(1).map((line) => JSON.parse(line))).toEqual(
+      [
+        'categories.reads',
+        'reviews.reads',
+        'designations.reads',
+        'settings.writes',
+      ].map((key) => ({
+        event: 'drizzle.closure_flag',
+        key,
+        enabled: false,
+        source: 'default-off',
+        cohort: 'all',
+        masterEnabled: true,
+        nodeEnv: 'development',
+      })),
+    );
   });
 
   describe('registry dependencies and validation', () => {

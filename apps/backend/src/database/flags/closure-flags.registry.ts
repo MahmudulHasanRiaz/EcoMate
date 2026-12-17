@@ -48,6 +48,30 @@ export const CLOSURE_REGISTRY = {
       'Departments module read closures served by Drizzle instead of Prisma (T1 pilot read closure).',
     expiry: 'Remove with the departments Prisma read path at L3.',
   },
+  'categories.reads': {
+    owner: 'drizzle-migration',
+    description:
+      'Categories module read closures served by Drizzle instead of Prisma.',
+    expiry: 'Remove with the categories Prisma read path at L3.',
+  },
+  'reviews.reads': {
+    owner: 'drizzle-migration',
+    description:
+      'Reviews module read closures served by Drizzle instead of Prisma.',
+    expiry: 'Remove with the reviews Prisma read path at L3.',
+  },
+  'designations.reads': {
+    owner: 'drizzle-migration',
+    description:
+      'Designations module read closures served by Drizzle instead of Prisma.',
+    expiry: 'Remove with the designations Prisma read path at L3.',
+  },
+  'settings.writes': {
+    owner: 'drizzle-migration',
+    description:
+      'Settings module write closure (updateDisplay upsert) served by Drizzle instead of Prisma.',
+    expiry: 'Remove with the settings Prisma write path at L3.',
+  },
 } as const satisfies Record<string, ClosureDefinition>;
 
 export type ClosureKey = keyof typeof CLOSURE_REGISTRY;

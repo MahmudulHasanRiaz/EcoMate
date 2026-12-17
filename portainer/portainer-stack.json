@@ -489,6 +489,46 @@
       "default": ""
     },
     {
+      "name": "DRIZZLE_CLOSURE_CATEGORIES_READS",
+      "label": "Per-closure override for categories.reads (true/false; empty = DRIZZLE_CLOSURES list decides)",
+      "default": ""
+    },
+    {
+      "name": "DRIZZLE_CLOSURE_CATEGORIES_READS_TENANTS",
+      "label": "Tenant-cohort allowlist for categories.reads (comma-separated tenant UUIDs; empty/* = all tenants)",
+      "default": ""
+    },
+    {
+      "name": "DRIZZLE_CLOSURE_REVIEWS_READS",
+      "label": "Per-closure override for reviews.reads (true/false; empty = DRIZZLE_CLOSURES list decides)",
+      "default": ""
+    },
+    {
+      "name": "DRIZZLE_CLOSURE_REVIEWS_READS_TENANTS",
+      "label": "Tenant-cohort allowlist for reviews.reads (comma-separated tenant UUIDs; empty/* = all tenants)",
+      "default": ""
+    },
+    {
+      "name": "DRIZZLE_CLOSURE_DESIGNATIONS_READS",
+      "label": "Per-closure override for designations.reads (true/false; empty = DRIZZLE_CLOSURES list decides)",
+      "default": ""
+    },
+    {
+      "name": "DRIZZLE_CLOSURE_DESIGNATIONS_READS_TENANTS",
+      "label": "Tenant-cohort allowlist for designations.reads (comma-separated tenant UUIDs; empty/* = all tenants)",
+      "default": ""
+    },
+    {
+      "name": "DRIZZLE_CLOSURE_SETTINGS_WRITES",
+      "label": "Per-closure override for settings.writes (true/false; empty = DRIZZLE_CLOSURES list decides)",
+      "default": ""
+    },
+    {
+      "name": "DRIZZLE_CLOSURE_SETTINGS_WRITES_TENANTS",
+      "label": "Tenant-cohort allowlist for settings.writes (comma-separated tenant UUIDs; empty/* = all tenants)",
+      "default": ""
+    },
+    {
       "default": "30",
       "label": "Per-tenant Prisma client cache cap (30 = 60 max tenant conns, inside the 300 max_connections; k6-measured: each client costs ~25-40 MB heap, 60 does not fit)",
       "name": "TENANT_PRISMA_MAX_CLIENTS"
