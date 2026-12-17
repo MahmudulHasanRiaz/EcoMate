@@ -1753,6 +1753,41 @@ export const CLOSURE_REGISTRY = {
       'inbox.media-retention dual-path (packet36, pure parameterized SQL withTenant explicit tenant_id, flag OFF fail-to-Prisma) served by Drizzle instead of Prisma.',
     expiry: 'Remove with the inbox.media-retention Prisma path at L3.',
   },
+  'scanner.linked-return-candidates': {
+    owner: 'drizzle-migration',
+    packetId: 'packet37',
+    description:
+      'scanner.linked-return-candidates dual-path (packet37, pure parameterized SQL withTenant explicit tenant_id, flag OFF fail-to-Prisma) served by Drizzle instead of Prisma.',
+    expiry: 'Remove with the scanner.linked-return-candidates Prisma path at L3.',
+  },
+  'inventory.managed-ledger': {
+    owner: 'drizzle-migration',
+    packetId: 'packet37',
+    description:
+      'inventory.managed-ledger dual-path (packet37, pure parameterized SQL withTenant explicit tenant_id, flag OFF fail-to-Prisma) served by Drizzle instead of Prisma.',
+    expiry: 'Remove with the inventory.managed-ledger Prisma path at L3.',
+  },
+  'media.queue-processor': {
+    owner: 'drizzle-migration',
+    packetId: 'packet37',
+    description:
+      'media.queue-processor dual-path (packet37, pure parameterized SQL withTenant explicit tenant_id, flag OFF fail-to-Prisma) served by Drizzle instead of Prisma.',
+    expiry: 'Remove with the media.queue-processor Prisma path at L3.',
+  },
+  'tracking.outbox-relay': {
+    owner: 'drizzle-migration',
+    packetId: 'packet37',
+    description:
+      'tracking.outbox-relay dual-path (packet37, pure parameterized SQL withTenant explicit tenant_id, flag OFF fail-to-Prisma) served by Drizzle instead of Prisma.',
+    expiry: 'Remove with the tracking.outbox-relay Prisma path at L3.',
+  },
+  'courier-manager.secret-accounts': {
+    owner: 'drizzle-migration',
+    packetId: 'packet37',
+    description:
+      'courier-manager.secret-accounts dual-path (packet37, pure parameterized SQL withTenant explicit tenant_id, flag OFF fail-to-Prisma) served by Drizzle instead of Prisma.',
+    expiry: 'Remove with the courier-manager.secret-accounts Prisma path at L3.',
+  },
 } as const satisfies Record<string, ClosureDefinition>;
 
 export type ClosureKey = keyof typeof CLOSURE_REGISTRY;

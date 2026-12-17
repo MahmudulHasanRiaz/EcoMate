@@ -4012,6 +4012,46 @@
       "value": ""
     },
     {
+      "name": "DRIZZLE_CLOSURE_SCANNER_LINKED_RETURN_CANDIDATES",
+      "value": ""
+    },
+    {
+      "name": "DRIZZLE_CLOSURE_SCANNER_LINKED_RETURN_CANDIDATES_TENANTS",
+      "value": ""
+    },
+    {
+      "name": "DRIZZLE_CLOSURE_INVENTORY_MANAGED_LEDGER",
+      "value": ""
+    },
+    {
+      "name": "DRIZZLE_CLOSURE_INVENTORY_MANAGED_LEDGER_TENANTS",
+      "value": ""
+    },
+    {
+      "name": "DRIZZLE_CLOSURE_MEDIA_QUEUE_PROCESSOR",
+      "value": ""
+    },
+    {
+      "name": "DRIZZLE_CLOSURE_MEDIA_QUEUE_PROCESSOR_TENANTS",
+      "value": ""
+    },
+    {
+      "name": "DRIZZLE_CLOSURE_TRACKING_OUTBOX_RELAY",
+      "value": ""
+    },
+    {
+      "name": "DRIZZLE_CLOSURE_TRACKING_OUTBOX_RELAY_TENANTS",
+      "value": ""
+    },
+    {
+      "name": "DRIZZLE_CLOSURE_COURIER_MANAGER_SECRET_ACCOUNTS",
+      "value": ""
+    },
+    {
+      "name": "DRIZZLE_CLOSURE_COURIER_MANAGER_SECRET_ACCOUNTS_TENANTS",
+      "value": ""
+    },
+    {
       "name": "AUTH_DRIZZLE_CLOSURE_AUTH_ORG_LIMITS",
       "value": ""
     }

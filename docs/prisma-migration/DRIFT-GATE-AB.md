@@ -12,6 +12,7 @@ Exit codes everywhere: `0` pass, `1` diff/failure, `2` usage, `3` NOT-READY.
 node --test scripts/drizzle-drift-gate-ab.test.mjs          # planted proof
 node scripts/drizzle-drift-check.mjs                        # pins/SQL-first/env
 node scripts/drizzle-drift-gate-ab.mjs index-drift --strict # Gate A prep (packet 34)
+node scripts/drizzle-drift-gate-ab.mjs adoption-report      # Gate A sizing (37H)
 node scripts/drizzle-drift-gate-ab.mjs generate-diff        # Gate A (below)
 node scripts/drizzle-drift-gate-ab.mjs scratch-pg \
   --app=backend --pglite=<path-to-@electric-sql/pglite/dist/index.js> \
@@ -55,7 +56,7 @@ Measured 2026-12-17 (PGlite PostgreSQL 17.5):
 | App | Migrations | Catalog rows | RLS violations | Result |
 |---|---|---|---|---|
 | backend | 66/66 | 6,060 | 0 (240 tenant tables) | PASS, golden re-run identical |
-| auth-service | 5/5 | 776 | 0 | PASS |
+| auth-service | 5/5 | 476 | 0 | PASS |
 | platform-api | 50/54 stop-mode, 53/54 `--continue` | 1,615 (continue) | 0 | FAIL — see finding |
 
 Two real defects found by first execution (packet-34 catalog SQL had never
@@ -73,6 +74,23 @@ from-empty rebuilds (new staging, DR restore) will hit this. Options are a
 coordinator decision: document the non-tx apply path, or a forward
 corrective migration plus a rebuild runbook note. Scratch-PG stays red for
 platform until then — that is the gate working, not noise to allowlist.
+
+## Packet 37H — adoption inventory (measured, still NOT-READY)
+
+`adoption-report` sizes adoption per DB: backend name coverage
+**13/242** tables (7/88 enums), platform **0/65** (no schema
+entrypoint — now a named prerequisite, 4 missing not 3), auth
+**12/12** names. SQL-owned history surface (kit cannot generate):
+backend FORCE/policy 237/237, triggers 239 (3 names), functions 2,
+CHECK 6, partial 3, INCLUDE 4, grants 38, view 1; platform CHECK 3,
+partial 8; auth none. Config+kit alone over a partial schema would
+be a fake gate — full sequence, pilot order and decisions owed in
+`GATE-A-ADOPTION-PREP.md`. Also hardened: generate-diff scratch copy
+uses the per-app schema entrypoint (auth `schema.ts`, previously the
+absent `schema/` dir), and kit version match is exact-token
+(`0.31.110` no longer satisfies the `0.31.11` pin). Planted tests
+16 → 21. Auth catalog rows in the table above corrected 776 → 476
+(reproduced packet 36E; 776 was stale).
 
 ## Golden catalog — decision owed
 

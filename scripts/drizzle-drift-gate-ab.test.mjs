@@ -221,7 +221,8 @@ function fixtureApp() {
 test('generate-diff: missing prerequisites are NOT-READY, never pass', () => {
   const root = mkdtempSync(join(tmpdir(), 'drift35e-empty-'));
   const pre = generateDiffPrereqs(root, 'backend');
-  assert.equal(pre.missing.length, 3);
+  // config + journal + schema entrypoint + kit (packet 37H)
+  assert.equal(pre.missing.length, 4);
   const result = generateDiff(root, 'backend');
   assert.equal(result.status, 'not-ready');
 });
@@ -292,4 +293,110 @@ test('listMigrations: name order, only dirs with migration.sql', () => {
     listMigrations(root, 'backend').map((m) => m.name),
     ['0001_a', '0002_b'],
   );
+});
+
+// --- Packet 37 batch H: adoption inventory + prereq hardening -------------
+import { existsSync as fsExists } from 'node:fs';
+import {
+  adoptionReport,
+  customSqlInventory,
+  parseDrizzleSchema,
+  parsePrismaModels,
+} from './drizzle-drift-gate-ab.mjs';
+
+test('adoption: name coverage counted, missing/extra named, comments cannot fake', () => {
+  const prisma = parsePrismaModels(`
+model Brand {
+  id String @id
+}
+model Member {
+  id String @id
+  @@map("member")
+}
+enum Role {
+  A
+  B
+}
+`);
+  assert.deepEqual(prisma.models.map((m) => m.table), ['Brand', 'member']);
+  assert.deepEqual(prisma.enums, ['Role']);
+  const drizzle = parseDrizzleSchema([
+    "export const brand = pgTable('Brand', {});\n// pgTable('member', {}) commented out\n" +
+      "export const ghost = pgTable('Ghost', {});\nexport const r = pgEnum('Role', ['A']);",
+  ]);
+  assert.deepEqual(drizzle.tables, ['Brand', 'Ghost']);
+  assert.deepEqual(drizzle.enums, ['Role']);
+});
+
+test('adoption planted: partial schema + missing prereqs reported per app', () => {
+  const root = mkdtempSync(join(tmpdir(), 'drift37h-'));
+  const app = join(root, 'apps', 'backend');
+  mkdirSync(join(app, 'prisma', 'migrations', '0001_a'), { recursive: true });
+  mkdirSync(join(app, 'src', 'database', 'schema'), { recursive: true });
+  writeFileSync(join(app, 'prisma', 'schema.prisma'),
+    'model Brand {\n  id String @id\n}\nmodel Order {\n  id String @id\n}\n');
+  writeFileSync(join(app, 'src', 'database', 'schema', 'brand.ts'),
+    "export const brand = pgTable('Brand', {});");
+  writeFileSync(join(app, 'prisma', 'migrations', '0001_a', 'migration.sql'),
+    'ALTER TABLE "Brand" FORCE ROW LEVEL SECURITY;\n' +
+    '-- CREATE INDEX "fake_idx" ON "Brand" ("id") WHERE true;\n' +
+    'CREATE UNIQUE INDEX "real_partial" ON "Brand" ("id") WHERE "id" IS NOT NULL;\n' +
+    'CREATE TABLE "X" (n int, CONSTRAINT "X_n_check" CHECK (n > 0));');
+  const report = adoptionReport(root);
+  assert.equal(report.backend.coveredTables, 1);
+  assert.deepEqual(report.backend.missingTables, ['Order']);
+  assert.equal(report.backend.customSql.forceRls, 1);
+  assert.equal(report.backend.customSql.partialIndexes, 1); // comment fake excluded
+  assert.equal(report.backend.customSql.checkConstraints, 1);
+  assert.equal(report.backend.missingPrereqs.length, 3); // config+journal+kit, schema present
+  // platform/auth absent entirely: schema entrypoint is a named prereq
+  assert.ok(report['platform-api'].missingPrereqs.some((m) => m.includes('src/database/schema')));
+  assert.ok(report['auth-service'].missingPrereqs.some((m) => m.includes('src/database/schema.ts')));
+});
+
+test('customSqlInventory: history classes counted distinctly', () => {
+  const inv = customSqlInventory([
+    'CREATE TRIGGER "tenant_id_guard" BEFORE INSERT ON "A" FOR EACH ROW EXECUTE FUNCTION enforce_tenant_id();' +
+    'CREATE TRIGGER "tenant_id_guard" BEFORE INSERT ON "B" FOR EACH ROW EXECUTE FUNCTION enforce_tenant_id();' +
+    'CREATE OR REPLACE FUNCTION public."enforce_tenant_id"() RETURNS trigger AS $$ BEGIN RETURN NEW; END; $$;' +
+    'CREATE EXTENSION IF NOT EXISTS pg_trgm; GRANT SELECT ON "A" TO app;' +
+    'CREATE OR REPLACE VIEW rls_coverage AS SELECT 1;',
+  ]);
+  assert.equal(inv.createTrigger, 2);
+  assert.equal(inv.triggerNames, 1);
+  assert.equal(inv.functionNames, 1);
+  assert.equal(inv.extensions, 1);
+  assert.equal(inv.grants, 1);
+  assert.equal(inv.views, 1);
+});
+
+test('generate-diff: kit version exact-token, 0.31.110 is not the pin', () => {
+  const root = fixtureApp();
+  const bad = generateDiff(root, 'backend', {
+    kit: '/fake/drizzle-kit',
+    kitVersion: () => 'drizzle-kit 0.31.110',
+    runKit: () => {},
+  });
+  assert.equal(bad.status, 'error');
+  assert.match(bad.error, /DEC-23/);
+});
+
+test('generate-diff: auth schema.ts entrypoint is copied to scratch', () => {
+  const root = mkdtempSync(join(tmpdir(), 'drift37h-auth-'));
+  const app = join(root, 'apps', 'auth-service');
+  mkdirSync(join(app, 'drizzle', 'meta'), { recursive: true });
+  mkdirSync(join(app, 'src', 'database'), { recursive: true });
+  writeFileSync(join(app, 'drizzle.config.ts'), 'export default {};');
+  writeFileSync(join(app, 'drizzle', 'meta', '_journal.json'), '{"entries":[]}');
+  writeFileSync(join(app, 'src', 'database', 'schema.ts'), 'export const user = 1;');
+  let sawSchema = false;
+  const result = generateDiff(root, 'auth-service', {
+    kit: '/fake/drizzle-kit',
+    kitVersion: () => '0.31.11',
+    runKit: (kit, cwd) => {
+      sawSchema = fsExists(join(cwd, 'src', 'database', 'schema.ts'));
+    },
+  });
+  assert.equal(result.status, 'pass');
+  assert.equal(sawSchema, true);
 });

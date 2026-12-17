@@ -188,7 +188,7 @@ describeGolden('packet28-D inbox claim/outbox golden', () => {
     const win = await repo.claimSend(TENANT_B, 'msg-fence', 'node:win');
     expect(win.outcome).toBe('claimed');
     expect(
-      await repo.recordPartProgress(TENANT_B, 'msg-fence', 'node:lose', ['t:0'], 'ext-x'),
+      await repo.recordPartProgress(TENANT_B, 'msg-fence', 'node:lose', [{ index: 0, externalId: 'ext-x' }], 'ext-x'),
     ).toBe(false);
     expect(
       await repo.completeSend(TENANT_B, 'msg-fence', 'node:lose', 'ext-x'),
@@ -205,7 +205,7 @@ describeGolden('packet28-D inbox claim/outbox golden', () => {
     ).toBe(false);
 
     expect(
-      await repo.recordPartProgress(TENANT_B, 'msg-fence', 'node:win', ['t:0'], 'ext-1'),
+      await repo.recordPartProgress(TENANT_B, 'msg-fence', 'node:win', [{ index: 0, externalId: 'ext-1' }], 'ext-1'),
     ).toBe(true);
     const sent = await repo.completeSend(TENANT_B, 'msg-fence', 'node:win', 'ext-1');
     expect(sent).toMatchObject({
@@ -222,7 +222,7 @@ describeGolden('packet28-D inbox claim/outbox golden', () => {
       outcome: 'sent',
       claimOwner: null,
       claimUntil: null,
-      parts: ['t:0'],
+      parts: [{ index: 0, externalId: 'ext-1' }],
     });
     // Terminal row no longer claims.
     expect((await repo.claimSend(TENANT_B, 'msg-fence', 'node:w2')).outcome).toBe(

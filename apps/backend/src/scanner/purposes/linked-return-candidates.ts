@@ -2,6 +2,15 @@ import { Prisma } from '@prisma/client';
 import { PrismaService } from '../../prisma/prisma.service';
 import { ITEM_PREVIEW_CAP, orderItemPreview } from '../scanner-resolver';
 import { ScanItemPreview, ScanLinkedCandidate } from '../scanner.types';
+import type {
+  LinkedBundle,
+  LinkedReturnCandidatesDrizzleRepository,
+} from './linked-return-candidates-drizzle.repository';
+
+export interface LinkedDualPath {
+  repository: LinkedReturnCandidatesDrizzleRepository;
+  tenantId: string;
+}
 
 /**
  * Shared linked-leg loader for the merged "Process return" task.
@@ -107,7 +116,12 @@ export function dedupeLinkedCandidates(
 export async function loadLinkedReturnCandidates(
   prisma: PrismaService,
   orderId: string,
+  dual?: LinkedDualPath | null,
 ): Promise<ScanLinkedCandidate[]> {
+  if (dual) {
+    const bundle = await dual.repository.loadLinked(dual.tenantId, orderId);
+    return shapeLinkedCandidates(bundle);
+  }
   const [returns, exchanges, order] = await Promise.all([
     prisma.return.findMany({
       where: { orderId, status: { not: 'CLOSED' } },
@@ -172,6 +186,37 @@ export async function loadLinkedReturnCandidates(
     products = new Map((pRows as any[]).map((p) => [p.id, p]));
     variants = new Map((vRows as any[]).map((v) => [v.id, v]));
   }
+
+  return shapeLinkedCandidates({
+    returns: returnRows,
+    exchanges: (exchanges as any[]) ?? [],
+    order: (order as any) ?? null,
+    products: [...products.values()],
+    variants: [...variants.values()],
+  });
+}
+
+/**
+ * Shared shaping for both paths (packet37-C): Prisma rows and the
+ * Drizzle bundle arrive in the same shape; candidate semantics
+ * (dedupe, exchange-face suppression, coverage units) live here
+ * exactly once.
+ */
+function shapeLinkedCandidates(bundle: LinkedBundle): ScanLinkedCandidate[] {
+  const returnRows = bundle.returns ?? [];
+  const exchanges = bundle.exchanges ?? [];
+  const order = bundle.order;
+  const products = new Map<string, any>(
+    (bundle.products ?? []).map((p) => [p.id, p]),
+  );
+  const variants = new Map<string, any>(
+    (bundle.variants ?? []).map((v) => [v.id, v]),
+  );
+  const orderUnits = (Array.isArray((order as any)?.items) ? (order as any).items : []).reduce(
+    (n: number, it: any) => n + (Number(it?.quantity) || 0),
+    0,
+  );
+  const orderDisplayId = (order as any)?.displayId ?? '';
 
   const legItemsMapper = (
     items: any,
@@ -296,7 +341,47 @@ export interface ScannedOrderReturnCandidates {
 export async function loadReturnCandidatesForScannedOrder(
   prisma: PrismaService,
   scannedOrderId: string,
+  dual?: LinkedDualPath | null,
 ): Promise<ScannedOrderReturnCandidates> {
+  if (dual) {
+    const bundle = await dual.repository.loadScanned(
+      dual.tenantId,
+      scannedOrderId,
+    );
+    const direct = shapeLinkedCandidates(bundle.direct);
+    const exchangeDisplayIdsOf = (list: ScanLinkedCandidate[]) =>
+      list.filter((c) => c.kind === 'exchange').map((c) => c.displayId);
+    const scanned = bundle.scanned as any;
+    if (!scanned || !bundle.parentCandidates) {
+      return {
+        candidates: direct,
+        exchangeDisplayIds: exchangeDisplayIdsOf(direct),
+        parentOrderId: null,
+        parentDisplayId: null,
+      };
+    }
+    const parentOrderId =
+      scanned.exchangeOfOrderId ?? scanned.returnOfOrderId ?? null;
+    const parentCandidates = shapeLinkedCandidates(bundle.parentCandidates);
+    const own = direct.filter((c) => c.kind === 'return');
+    const fromParent = scanned.exchangeOfOrderId
+      ? parentCandidates.filter(
+          (c) => c.kind === 'return' && c.exchangeOrderId === scannedOrderId,
+        )
+      : parentCandidates;
+    return {
+      candidates: dedupeLinkedCandidates([...own, ...fromParent]),
+      exchangeDisplayIds: [
+        ...new Set([
+          ...exchangeDisplayIdsOf(direct),
+          ...exchangeDisplayIdsOf(parentCandidates),
+          ...(scanned.exchangeOfOrderId ? [scanned.displayId] : []),
+        ]),
+      ].filter(Boolean) as string[],
+      parentOrderId,
+      parentDisplayId: (bundle.parent as any)?.displayId ?? null,
+    };
+  }
   const scanned = (await prisma.order.findFirst({
     where: { id: scannedOrderId },
     select: {

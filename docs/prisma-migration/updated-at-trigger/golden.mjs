@@ -1,0 +1,301 @@
+#!/usr/bin/env node
+// DEC-5/6/7 updatedAt trigger golden — embedded PostgreSQL (packet 37H).
+//
+// Scratch only: applies each app's real Prisma migration history from
+// empty into PGlite (real PostgreSQL WASM + pg_trgm), then the prep DDL
+// in this folder. No live DB, no flag, nothing auto-applies. Exit 3
+// NOT-READY if @electric-sql/pglite is not resolvable — never fake-pass.
+//
+// Run: node docs/prisma-migration/updated-at-trigger/golden.mjs
+//      [--pglite=<path-to-@electric-sql/pglite/dist/index.js>]
+//
+// Per DB: preflight blockers=0 pre-apply -> apply -> verify 0/0 ->
+// preflight existing=N blockers=0 -> idempotent re-apply -> behaviour
+// (raw stamp / explicit preserved / multi-row / TZ / timestamptz /
+// lastSeenAt / nullable / same-tx clock_timestamp) -> rollback ->
+// verify missing=N extra=0 -> planted rogue trigger/function must make
+// preflight block -> re-apply after rollback -> final rollback.
+// Platform migration history has the known 55P04 offender
+// (20261214120000_payment_pending_status); continue-mode there proves
+// triggers only, catalog equivalence is NOT claimed for platform.
+import { existsSync, readdirSync, readFileSync } from 'node:fs';
+import { dirname, join } from 'node:path';
+import { fileURLToPath, pathToFileURL } from 'node:url';
+
+const HERE = dirname(fileURLToPath(import.meta.url));
+const ROOT = join(HERE, '..', '..', '..');
+let pass = 0;
+let fail = 0;
+const ok = (name, cond, extra) => {
+  if (cond) { pass += 1; console.log('PASS', name); }
+  else { fail += 1; console.log('FAIL', name, JSON.stringify(extra)?.slice(0, 300)); }
+};
+
+async function loadPglite() {
+  const arg = process.argv.find((a) => a.startsWith('--pglite='));
+  const candidates = arg
+    ? [arg.slice(9)]
+    : [
+        join(ROOT, 'node_modules', '@electric-sql', 'pglite', 'dist', 'index.js'),
+        '@electric-sql/pglite',
+      ];
+  for (const candidate of candidates) {
+    try {
+      const spec = candidate.startsWith('/') ? pathToFileURL(candidate).href : candidate;
+      const { PGlite } = await import(spec);
+      let pgTrgm;
+      try {
+        const contrib = candidate.startsWith('/')
+          ? pathToFileURL(candidate.replace(/dist\/index\.js$/, 'dist/contrib/pg_trgm.js')).href
+          : '@electric-sql/pglite/contrib/pg_trgm';
+        ({ pg_trgm: pgTrgm } = await import(contrib));
+      } catch { pgTrgm = undefined; }
+      return { PGlite, pgTrgm };
+    } catch { /* try next */ }
+  }
+  return null;
+}
+
+const loaded = await loadPglite();
+if (!loaded) {
+  console.log('golden: NOT-READY @electric-sql/pglite not resolvable; pass --pglite=<path>');
+  process.exit(3);
+}
+const { PGlite, pgTrgm } = loaded;
+
+async function scratch(app, continueOnError) {
+  const db = new PGlite(pgTrgm ? { extensions: { pg_trgm: pgTrgm } } : {});
+  for (const role of ['ecomate_tenant_app', 'ecomate_app', 'ecomate_platform_app', 'auth_app', 'app']) {
+    await db.exec(`CREATE ROLE ${role} LOGIN NOBYPASSRLS`);
+  }
+  const migDir = join(ROOT, 'apps', app, 'prisma', 'migrations');
+  let applied = 0;
+  const failures = [];
+  for (const dir of readdirSync(migDir).sort()) {
+    const file = join(migDir, dir, 'migration.sql');
+    if (!existsSync(file)) continue;
+    try { await db.exec(readFileSync(file, 'utf8')); applied += 1; }
+    catch (err) {
+      failures.push({ name: dir, code: err?.code ?? null });
+      try { await db.exec('ROLLBACK'); } catch { /* clean */ }
+      if (!continueOnError) break;
+    }
+  }
+  return { db, applied, failures };
+}
+
+const sql = (name) => readFileSync(join(HERE, name), 'utf8');
+const one = async (db, query, params) => (await db.query(query, params)).rows[0];
+
+async function generic(app, { continueOnError, expectApplied, expectFailures, triggers, functions, behaviour }) {
+  const { db, applied, failures } = await scratch(app, continueOnError);
+  ok(`${app} migrations applied=${expectApplied}`, applied === expectApplied, { applied, failures });
+  ok(`${app} migration failures exact`, JSON.stringify(failures) === JSON.stringify(expectFailures), failures);
+
+  const pre = await one(db, sql(`preflight-${app}.sql`));
+  ok(`${app} preflight pre-apply blockers=0 existing=0`,
+    Number(pre.blockers) === 0 && Number(pre.existing_expected_triggers) === 0
+      && Number(pre.missing_columns) === 0 && Number(pre.type_mismatches) === 0, pre);
+
+  await db.exec(sql(`${app}.sql`));
+  const verify = await one(db, sql(`verify-${app}.sql`));
+  ok(`${app} verify missing=0 extra=0`, Number(verify.missing) === 0 && Number(verify.extra) === 0, verify);
+  const post = await one(db, sql(`preflight-${app}.sql`));
+  ok(`${app} preflight post-apply blockers=0 existing=${triggers} functions=${functions}`,
+    Number(post.blockers) === 0 && Number(post.existing_expected_triggers) === triggers
+      && Number(post.functions_present) === functions, post);
+
+  await db.exec(sql(`${app}.sql`)); // idempotent re-apply
+  const verify2 = await one(db, sql(`verify-${app}.sql`));
+  ok(`${app} idempotent re-apply verify 0/0`,
+    Number(verify2.missing) === 0 && Number(verify2.extra) === 0, verify2);
+
+  if (behaviour) await behaviour(db);
+
+  await db.exec(sql(`99-rollback-${app}.sql`));
+  const verifyRb = await one(db, sql(`verify-${app}.sql`));
+  ok(`${app} rollback verify missing=${triggers} extra=0`,
+    Number(verifyRb.missing) === triggers && Number(verifyRb.extra) === 0, verifyRb);
+  const preRb = await one(db, sql(`preflight-${app}.sql`));
+  ok(`${app} preflight post-rollback blockers=0 existing=0 functions=0`,
+    Number(preRb.blockers) === 0 && Number(preRb.existing_expected_triggers) === 0
+      && Number(preRb.functions_present) === 0, preRb);
+  return db;
+}
+
+const T = '11111111-2222-4333-8444-555555555555';
+
+// --- backend: 153 triggers, 3 functions -----------------------------------
+{
+  const db = await generic('backend', {
+    continueOnError: false, expectApplied: 66, expectFailures: [],
+    triggers: 153, functions: 3,
+    behaviour: async (db) => {
+      await db.query(`SELECT set_config('app.tenant_id', $1, false)`, [T]);
+      await db.query(
+        `INSERT INTO "Department"(tenant_id,id,name,slug,"updatedAt") VALUES
+         ($1,'d1','A','a','2020-01-01 00:00:00'),($1,'d2','B','b','2020-01-01 00:00:00')`, [T]);
+      const inserted = await one(db, `SELECT "updatedAt"::text AS u FROM "Department" WHERE id='d1'`);
+      ok('backend INSERT untouched (explicit seed value kept)',
+        inserted.u.startsWith('2020-01-01'), inserted);
+
+      await db.exec(`SET TIME ZONE 'Asia/Dhaka'`);
+      const before = (await one(db, `SELECT (clock_timestamp() AT TIME ZONE 'UTC') AS utc_now`)).utc_now;
+      await db.query(`UPDATE "Department" SET name='A2' WHERE id='d1'`);
+      const d1 = (await one(db, `SELECT "updatedAt"::text AS u FROM "Department" WHERE id='d1'`)).u;
+      const driftSec = Math.abs((new Date(d1.replace(' ', 'T') + 'Z').getTime() - new Date(before).getTime()) / 1000);
+      ok('backend raw UPDATE stamps UTC wall time despite session TZ Asia/Dhaka', driftSec < 120, { d1, driftSec });
+      await db.exec(`SET TIME ZONE 'UTC'`);
+
+      await db.query(`UPDATE "Department" SET name='A3', "updatedAt"='2021-06-01 12:00:00' WHERE id='d1'`);
+      const explicit = (await one(db, `SELECT "updatedAt"::text AS u FROM "Department" WHERE id='d1'`)).u;
+      ok('backend explicit updatedAt preserved (Prisma/restore compat)',
+        explicit.startsWith('2021-06-01 12:00:00'), explicit);
+
+      // Accepted edge (DEC-6): explicit set to exactly the old value re-stamps.
+      await db.query(`UPDATE "Department" SET "updatedAt"='2021-06-01 12:00:00' WHERE id='d1'`);
+      const restamped = (await one(db, `SELECT "updatedAt"::text AS u FROM "Department" WHERE id='d1'`)).u;
+      ok('backend explicit equal-old value re-stamps (accepted edge)',
+        !restamped.startsWith('2021-06-01'), restamped);
+
+      await db.query(`UPDATE "Department" SET "isActive"=false WHERE tenant_id=$1`, [T]);
+      const rows = (await db.query(`SELECT id, "updatedAt"::text AS u FROM "Department" ORDER BY id`)).rows;
+      ok('backend multi-row update stamps every row (DEC-6)',
+        rows.every((r) => !r.u.startsWith('2020') && !r.u.startsWith('2021')), rows);
+
+      // clock_timestamp(), not transaction-start now(): two updates in
+      // one tx separated by sleep must get different stamps.
+      await db.exec('BEGIN');
+      await db.query(`UPDATE "Department" SET name='tx1' WHERE id='d1'`);
+      await db.query(`SELECT pg_sleep(0.05)`);
+      await db.query(`UPDATE "Department" SET name='tx2' WHERE id='d2'`);
+      const txRows = (await db.query(
+        `SELECT id, "updatedAt"::text AS u FROM "Department" ORDER BY id`)).rows;
+      await db.exec('COMMIT');
+      ok('backend same-tx stamps advance (clock_timestamp, not now())',
+        txRows[0].u < txRows[1].u, txRows);
+
+      await db.query(
+        `INSERT INTO "SecurityEventDaily"(tenant_id,id,date,"eventType",severity,category,"updatedAt")
+         VALUES ($1,'s1','2026-12-17','LOGIN','LOW','AUTH','2020-01-01 00:00:00+00')`, [T]);
+      await db.query(`UPDATE "SecurityEventDaily" SET count=5 WHERE id='s1'`);
+      const s1 = await one(db,
+        `SELECT extract(epoch FROM "updatedAt") AS e,
+                extract(epoch FROM clock_timestamp()) AS now_e
+         FROM "SecurityEventDaily" WHERE id='s1'`);
+      ok('backend timestamptz(6) column stamped with clock_timestamp()',
+        Math.abs(Number(s1.now_e) - Number(s1.e)) < 120, s1);
+
+      await db.query(
+        `INSERT INTO "TrackingContext"(tenant_id,id,"ctxId","externalId",ip,"lastSeenAt","updatedAt")
+         VALUES ($1,'tc1','ctx1','ext1','127.0.0.1','2020-01-01 00:00:00','2020-01-01 00:00:00')`, [T]);
+      await db.query(`UPDATE "TrackingContext" SET ip='127.0.0.2' WHERE id='tc1'`);
+      const tc = await one(db,
+        `SELECT "lastSeenAt"::text AS l, "updatedAt"::text AS u FROM "TrackingContext" WHERE id='tc1'`);
+      ok('backend TrackingContext lastSeenAt + updatedAt both stamp',
+        !tc.l.startsWith('2020') && !tc.u.startsWith('2020'), tc);
+      await db.query(
+        `UPDATE "TrackingContext" SET ip='127.0.0.3', "lastSeenAt"='2021-01-01 00:00:00' WHERE id='tc1'`);
+      const tc2 = await one(db,
+        `SELECT "lastSeenAt"::text AS l, "updatedAt"::text AS u FROM "TrackingContext" WHERE id='tc1'`);
+      ok('backend explicit lastSeenAt preserved while updatedAt stamps',
+        tc2.l.startsWith('2021-01-01') && !tc2.u.startsWith('2021'), tc2);
+    },
+  });
+
+  // Planted blockers: rogue *_touch trigger + conflicting function.
+  await db.exec(`CREATE FUNCTION public.rogue_touch() RETURNS trigger LANGUAGE plpgsql
+                 AS $$ BEGIN RETURN NEW; END; $$;
+                 CREATE TRIGGER rogue_touch BEFORE UPDATE ON public."Department"
+                 FOR EACH ROW EXECUTE FUNCTION public.rogue_touch();`);
+  const rogue = await one(db, sql('preflight-backend.sql'));
+  ok('backend preflight planted rogue *_touch trigger blocks',
+    Number(rogue.unexpected_touch_triggers) === 1 && Number(rogue.blockers) >= 1, rogue);
+  await db.exec(`DROP TRIGGER rogue_touch ON public."Department";
+                 DROP FUNCTION public.rogue_touch();`);
+  await db.exec(`CREATE FUNCTION public.touch_updated_at() RETURNS trigger LANGUAGE plpgsql
+                 AS $$ BEGIN RETURN NEW; END; $$;`);
+  const conflict = await one(db, sql('preflight-backend.sql'));
+  ok('backend preflight planted conflicting touch function blocks',
+    Number(conflict.conflicting_functions) === 1 && Number(conflict.blockers) >= 1, conflict);
+  await db.exec(`DROP FUNCTION public.touch_updated_at();`);
+  const clean = await one(db, sql('preflight-backend.sql'));
+  ok('backend preflight clean after planted blockers removed',
+    Number(clean.blockers) === 0, clean);
+
+  // Re-apply after rollback, then final rollback.
+  await db.exec(sql('backend.sql'));
+  const reapplied = await one(db, sql('verify-backend.sql'));
+  ok('backend re-apply after rollback verify 0/0',
+    Number(reapplied.missing) === 0 && Number(reapplied.extra) === 0, reapplied);
+  await db.exec(sql('99-rollback-backend.sql'));
+  const left = await one(db,
+    `SELECT count(*)::int AS n FROM pg_trigger WHERE tgname LIKE '%\\_touch' AND NOT tgisinternal`);
+  ok('backend final rollback leaves 0 touch triggers', Number(left.n) === 0, left);
+  await db.close();
+}
+
+// --- platform-api: 44 triggers, 1 function (55P04 continue-mode) ----------
+{
+  const db = await generic('platform-api', {
+    continueOnError: true, expectApplied: 53,
+    expectFailures: [{ name: '20261214120000_payment_pending_status', code: '55P04' }],
+    triggers: 44, functions: 1,
+    behaviour: async (db) => {
+      await db.query(
+        `INSERT INTO "PlatformSetting"(key,value,"updatedAt")
+         VALUES ('p37h','{"a":1}','2020-01-01 00:00:00')`);
+      await db.query(`UPDATE "PlatformSetting" SET value='{"a":2}' WHERE key='p37h'`);
+      const stamped = (await one(db,
+        `SELECT "updatedAt"::text AS u FROM "PlatformSetting" WHERE key='p37h'`)).u;
+      ok('platform raw UPDATE stamps updatedAt', !stamped.startsWith('2020'), stamped);
+      await db.query(
+        `UPDATE "PlatformSetting" SET value='{"a":3}', "updatedAt"='2021-06-01 12:00:00' WHERE key='p37h'`);
+      const explicit = (await one(db,
+        `SELECT "updatedAt"::text AS u FROM "PlatformSetting" WHERE key='p37h'`)).u;
+      ok('platform explicit updatedAt preserved', explicit.startsWith('2021-06-01'), explicit);
+    },
+  });
+  await db.close();
+}
+
+// --- auth-service: 6 triggers, 1 function ---------------------------------
+{
+  const db = await generic('auth-service', {
+    continueOnError: false, expectApplied: 5, expectFailures: [],
+    triggers: 6, functions: 1,
+    behaviour: async (db) => {
+      await db.query(
+        `INSERT INTO login_lockout(email,"failedAttempts","updatedAt")
+         VALUES ('p37h@example.com',1,'2020-01-01 00:00:00')`);
+      await db.query(`UPDATE login_lockout SET "failedAttempts"=2 WHERE email='p37h@example.com'`);
+      const stamped = (await one(db,
+        `SELECT "updatedAt"::text AS u FROM login_lockout WHERE email='p37h@example.com'`)).u;
+      ok('auth raw UPDATE stamps updatedAt', !stamped.startsWith('2020'), stamped);
+      // Nullable semantics (organizationRole.updatedAt is the one
+      // nullable @updatedAt): INSERT NULL kept, raw update stamps from
+      // NULL (NEW IS NOT DISTINCT FROM OLD), explicit NULL preserved.
+      await db.query(
+        `INSERT INTO organization(id,name,slug,"createdAt")
+         VALUES ('org37h','P37H','p37h','2020-01-01 00:00:00')`);
+      await db.query(
+        `INSERT INTO "organizationRole"(id,"organizationId",role,permission,"updatedAt")
+         VALUES ('or37h','org37h','admin','{}',NULL)`);
+      const nulled = await one(db,
+        `SELECT "updatedAt" IS NULL AS is_null FROM "organizationRole" WHERE id='or37h'`);
+      ok('auth INSERT NULL nullable updatedAt kept', nulled.is_null === true, nulled);
+      await db.query(`UPDATE "organizationRole" SET permission='{"a":1}' WHERE id='or37h'`);
+      const restamped = await one(db,
+        `SELECT "updatedAt" IS NOT NULL AS stamped FROM "organizationRole" WHERE id='or37h'`);
+      ok('auth raw UPDATE stamps nullable updatedAt from NULL', restamped.stamped === true, restamped);
+      await db.query(`UPDATE "organizationRole" SET "updatedAt"=NULL WHERE id='or37h'`);
+      const renulled = await one(db,
+        `SELECT "updatedAt" IS NULL AS is_null FROM "organizationRole" WHERE id='or37h'`);
+      ok('auth explicit NULL updatedAt preserved', renulled.is_null === true, renulled);
+    },
+  });
+  await db.close();
+}
+
+console.log(`golden updated-at-trigger: ${pass} pass, ${fail} fail`);
+process.exit(fail ? 1 : 0);

@@ -26,6 +26,7 @@ import {
   loadLinkedReturnCandidates,
   loadReturnCandidatesForScannedOrder,
 } from './linked-return-candidates';
+import { scannerDrizzleLinkedReturnCandidates } from './linked-return-candidates-drizzle.repository';
 
 // Aligned with scanner-resolver's ORDER_NUMBER: exchange orders scan as
 // `Ex-…` too, and a return scan may name ANY of the three order kinds.
@@ -84,11 +85,11 @@ export class ReturnPurpose implements ScanPurposeHandler {
     private readonly prisma: PrismaService,
     private readonly rtnService: RtnService,
     // Drizzle read path (packet12-C, 'scanner.reads', flag-off).
-    @Optional() @Inject(DATABASE_SERVICE) database?: DatabaseService,
+    @Optional() @Inject(DATABASE_SERVICE) private database?: DatabaseService,
     @Optional() @Inject(CLOSURE_FLAGS) private flags?: ClosureFlagsService,
   ) {
-    this.drizzleReads = database
-      ? new ScannerDrizzleRepository(database)
+    this.drizzleReads = this.database
+      ? new ScannerDrizzleRepository(this.database)
       : undefined;
   }
   private readonly drizzleReads?: ScannerDrizzleRepository;
@@ -131,7 +132,11 @@ export class ReturnPurpose implements ScanPurposeHandler {
     // — the candidates are always the RETURN(s) those orders belong to,
     // resolved through the shared scoped loader.
     const scope = scannedOrderId
-      ? await loadReturnCandidatesForScannedOrder(this.prisma, scannedOrderId)
+      ? await loadReturnCandidatesForScannedOrder(
+          this.prisma,
+          scannedOrderId,
+          scannerDrizzleLinkedReturnCandidates(this.database, this.flags),
+        )
       : null;
     // Owner rule (2026-11-04, GENERAL — every order, not just exchanges):
     // Process-return candidates are RETURNS and returnable dispatches,
@@ -227,7 +232,11 @@ export class ReturnPurpose implements ScanPurposeHandler {
     })) as any;
     if (!ret) return null;
 
-    const linked = await loadLinkedReturnCandidates(this.prisma, ret.orderId);
+    const linked = await loadLinkedReturnCandidates(
+        this.prisma,
+        ret.orderId,
+        scannerDrizzleLinkedReturnCandidates(this.database, this.flags),
+      );
     const candidate = linked.find(
       (c: ScanLinkedCandidate) => c.kind === 'return' && c.id === ret.id,
     );

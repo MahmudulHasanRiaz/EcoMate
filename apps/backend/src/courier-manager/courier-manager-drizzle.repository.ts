@@ -65,11 +65,14 @@ import { getTenantContext, requireTenantId } from '../tenancy/tenant-context';
  *   exactly as today — reads never split a write tx.
  *
  * EXCLUSIONS — deliberately NOT converted, stay on Prisma pinned:
- * - Every secret/credential surface: CourierCredentials reads and
- *   writes (incl. reveal, webhook-secret generation, enabled
- *   toggle), CourierCredentialSet account CRUD + decrypt/resolve
- *   paths, SteadfastCredentialSetsService, CourierAuthToken
- *   (CourierTokenService), webhook secret candidates. The ONLY
+ * - Secret/credential surfaces in THIS closure: CourierCredentials
+ *   reads and writes (incl. reveal, webhook-secret generation,
+ *   enabled toggle), decrypt/resolve paths, CourierAuthToken
+ *   (CourierTokenService), webhook secret candidates. Masked
+ *   CourierCredentialSet account/set CRUD converted packet37-D
+ *   under its own 'courier-manager.secret-accounts' closure
+ *   (courier-secret-accounts-drizzle.repository.ts), not here.
+ *   The ONLY
  *   credential-set read here is the assignment account assert,
  *   which selects id/courier/label/enabled ONLY — no *Enc column,
  *   no credentials JSON — narrower than the Prisma full row.

@@ -54,6 +54,13 @@ END IF;
 
 ## Files / apply order (when Boss signs per DB)
 
+0. `preflight-<app>.sql` — read-only, one row (packet 37H): expected
+   table/column/type presence, conflicting/unexpected `*_touch`
+   triggers, conflicting touch functions, `blockers` total.
+   `blockers=0` required before apply, after apply, and after
+   rollback; `existing_expected_triggers` 0 → N → 0 across the cycle.
+   A pre-existing `*_touch` object that is not exactly the generated
+   shape is a blocker to adjudicate, never silently overwritten.
 1. `<app>.sql` — functions (`touch_updated_at`, `touch_updated_at_tz`,
    `touch_last_seen_at`) + one `*_touch` trigger per column. Idempotent
    (`CREATE OR REPLACE FUNCTION`, `DROP TRIGGER IF EXISTS` + create);
@@ -67,6 +74,30 @@ staging platform/auth → production per DB with its own sign-off (DEC-30).
 Do not bundle with composite-FK or flag flips in the same deploy — one
 suspect per diff.
 
+## Per-DB apply packet (prep, Boss sign-off per DB)
+
+While Prisma is DDL owner, the apply vehicle is a **Prisma migration
+file per DB** containing `<app>.sql` verbatim — not a manual psql
+apply, which would leave migration history unaware of the triggers
+(drift home decision, same class as composite-FK B1). Sequence per
+DB, staging first, off-peak (brief `ACCESS EXCLUSIVE` per table):
+
+1. `generate.py --check` clean at the exact head being applied
+   (DEC-9: schema changed since generation = regenerate + re-golden).
+2. Read-only `preflight-<app>.sql` on staging: `blockers=0`,
+   `existing_expected_triggers=0`, record `run_as`/`server_version`.
+3. Apply as its own migration packet — never bundled with
+   composite-FK, flag flips, or Gate A adoption (one suspect per diff).
+4. `verify-<app>.sql` `missing=0 extra=0` + preflight
+   `existing=N blockers=0`; raw-SQL stamp spot-check on staging.
+5. Soak (DEC-27) watching inbox delta-sync cursor and any
+   explicit-write writer; rollback = `99-rollback-<app>.sql` as a
+   forward migration, rehearsed on staging before production.
+6. Production repeats 1–5 with its own sign-off (DEC-30), order
+   backend → platform → auth. Platform apply additionally waits on
+   the 55P04 history adjudication only if a from-empty rebuild is in
+   scope; the trigger DDL itself is independent.
+
 ## Proof (packet 35E, scratch only)
 
 `golden35e.mts` (prisma-migration review folder): real migration history
@@ -76,3 +107,17 @@ under session TZ Asia/Dhaka, explicit value preserved, multi-row update
 stamps every row, `timestamptz` column stamped, rollback clean — 13/13.
 Scratch proof is not staging proof; staging catalog + soak evidence still
 owed before any production apply.
+
+## Proof update (packet 37H, scratch only)
+
+In-repo golden now: `node docs/prisma-migration/updated-at-trigger/golden.mjs`
+(embedded PGlite PostgreSQL, exit 3 NOT-READY if unresolvable) —
+**44/44 pass**: per DB preflight/apply/verify/idempotent re-apply/
+rollback/re-apply, planted rogue `*_touch` trigger and conflicting
+function both block preflight, backend INSERT-untouched, TZ
+Asia/Dhaka UTC stamp, explicit + equal-old edge, multi-row, same-tx
+`clock_timestamp()` advance, `timestamptz(6)`, TrackingContext
+`lastSeenAt`, platform/auth raw+explicit behaviour, auth nullable
+`organizationRole.updatedAt` NULL semantics. Platform history still
+53/54 with the sole 55P04 failure asserted exact. Scratch proof is
+not staging proof; per-DB sign-off above still owed.

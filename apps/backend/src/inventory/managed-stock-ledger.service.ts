@@ -1,4 +1,8 @@
-import { Injectable } from '@nestjs/common';
+import { Inject, Injectable, Optional } from '@nestjs/common';
+import { DATABASE_SERVICE } from '../database/database.module';
+import type { DatabaseService } from '../database/database.service';
+import { CLOSURE_FLAGS, type ClosureFlagsService } from '../database/flags';
+import { inventoryDrizzleManagedLedger } from './managed-stock-ledger-drizzle.repository';
 import { PrismaService } from '../prisma/prisma.service';
 import {
   ManagedStockMovementType,
@@ -9,7 +13,11 @@ import {
 
 @Injectable()
 export class ManagedStockLedgerService {
-  constructor(private prisma: PrismaService) {}
+  constructor(
+    private prisma: PrismaService,
+    @Optional() @Inject(DATABASE_SERVICE) private database?: DatabaseService,
+    @Optional() @Inject(CLOSURE_FLAGS) private flags?: ClosureFlagsService,
+  ) {}
 
   async record(
     params: {
@@ -31,6 +39,28 @@ export class ManagedStockLedgerService {
     },
     tx?: Prisma.TransactionClient,
   ) {
+    if (!tx) {
+      const dual = inventoryDrizzleManagedLedger(this.database, this.flags);
+      if (dual) {
+        return dual.repository.record(dual.tenantId, {
+          productId: params.productId ?? null,
+          variantId: params.variantId ?? null,
+          comboId: params.comboId ?? null,
+          quantity: Math.abs(params.quantity),
+          direction: params.direction,
+          type: params.type,
+          stockBefore: params.stockBefore ?? null,
+          stockAfter: params.stockAfter ?? null,
+          reservedBefore: params.reservedBefore ?? null,
+          reservedAfter: params.reservedAfter ?? null,
+          referenceType: params.referenceType ?? null,
+          referenceId: params.referenceId ?? null,
+          note: params.note ?? null,
+          reason: params.reason ?? null,
+          performedById: params.performedById ?? null,
+        }) as never;
+      }
+    }
     const client = tx || this.prisma;
     return client.managedStockLedger.create({
       data: {
@@ -71,6 +101,22 @@ export class ManagedStockLedgerService {
     if (params.referenceType) where.referenceType = params.referenceType;
     if (params.referenceId) where.referenceId = params.referenceId;
 
+    const dual = inventoryDrizzleManagedLedger(this.database, this.flags);
+    if (dual) {
+      const bundle = await dual.repository.find(
+        dual.tenantId,
+        {
+          productId: params.productId,
+          variantId: params.variantId,
+          type: params.type,
+          referenceType: params.referenceType,
+          referenceId: params.referenceId,
+        },
+        (page - 1) * perPage,
+        perPage,
+      );
+      return this.shapeFindPage(bundle, page, perPage);
+    }
     const [data, total] = await Promise.all([
       this.prisma.managedStockLedger.findMany({
         where,
@@ -114,6 +160,15 @@ export class ManagedStockLedgerService {
         : [],
     ]);
 
+    return this.shapeFindPage({ data, total, products, variants }, page, perPage);
+  }
+
+  private shapeFindPage(
+    bundle: { data: any[]; total: number; products: any[]; variants: any[] },
+    page: number,
+    perPage: number,
+  ) {
+    const { data, total, products, variants } = bundle;
     const productMap = new Map(products.map((p): [string, typeof p] => [p.id, p]));
     const variantMap = new Map(variants.map((v): [string, typeof v] => [v.id, v]));
 
@@ -147,6 +202,10 @@ export class ManagedStockLedgerService {
   }
 
   async hasExistingRestock(referenceId: string): Promise<boolean> {
+    const dual = inventoryDrizzleManagedLedger(this.database, this.flags);
+    if (dual) {
+      return dual.repository.hasExistingRestock(dual.tenantId, referenceId);
+    }
     const existing = await this.prisma.managedStockLedger.findFirst({
       where: {
         referenceType: ReferenceEntity.ORDER,

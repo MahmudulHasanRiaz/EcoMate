@@ -46,6 +46,12 @@ import {
   inboxClaimOutbox,
 } from './inbox-claim-outbox-drizzle.repository';
 import {
+  orderSendPartsForGo,
+  parseSendParts,
+  withSendPart,
+  type InboxSendPartRecord,
+} from './inbox-send-parts';
+import {
   InboxWebhookDrizzleRepository,
   inboxReactionRecord,
   inboxWebhookIngest,
@@ -1674,6 +1680,10 @@ window.fbAsyncInit=function(){
    * metadata.send.parts so a BullMQ retry resumes after the last
    * delivered part. Returns true when sent/terminally failed; throws
    * ProviderError (retryable flag drives BullMQ) otherwise.
+   * Packet37-B D3: flag-ON parts are Go records
+   * {index, externalId} in Go plan order; flag OFF keeps
+   * today's Node order + string keys (record rows written
+   * flag-ON/Go still resume by key on rollback).
    */
   async attemptSend(messageId: string): Promise<boolean> {
     const tenantId = requireTenantId();
@@ -1775,19 +1785,36 @@ window.fbAsyncInit=function(){
       await this.markFailed(message.id, 'Channel token cannot be decrypted; reconnect the channel', owner ?? undefined);
       return true;
     }
+    // D3 normalized records, set once a plan exists so the
+    // catch legs can leave a Go-decodable stamp too.
+    let sendPartRecords: InboxSendPartRecord[] | undefined;
     try {
       token = await this.freshToken(apps, connection, channel, token);
-      const parts = await this.buildSendParts(tenantId, channel, message, metadata, humanAgent);
-      if (!parts.length) {
+      const builtParts = await this.buildSendParts(tenantId, channel, message, metadata, humanAgent);
+      if (!builtParts.length) {
         await this.markFailed(message.id, 'Message has no deliverable content', owner ?? undefined);
         return true;
       }
-      const done = new Set<string>(
-        Array.isArray(asRecord(metadata.send).parts)
-          ? (asRecord(metadata.send).parts as unknown[]).map(String)
-          : [],
+      // Record indexes are Go-plan positions on both paths:
+      // flag-ON sends in Go order; flag OFF sends in today's
+      // Node order but maps record/legacy progress to keys
+      // through the Go-ordered plan, so a rollback (or a
+      // Go-written row) resumes instead of re-sending.
+      const goOrderedParts = orderSendPartsForGo(channel, builtParts);
+      const parsedParts = parseSendParts(
+        asRecord(metadata.send).parts,
+        goOrderedParts.map((part) => part.key),
+        message.externalMessageId,
       );
-      let externalId = message.externalMessageId ?? '';
+      sendPartRecords = parsedParts.records;
+      const done = new Set<string>(
+        parsedParts.records.map((record) => goOrderedParts[record.index].key),
+      );
+      const parts = claim && owner ? goOrderedParts : builtParts;
+      let externalId =
+        parsedParts.records[parsedParts.records.length - 1]?.externalId ||
+        message.externalMessageId ||
+        '';
       for (const part of parts) {
         if (done.has(part.key)) continue;
         externalId = (await part.send(apps, connection, token, conversation)) || externalId;
@@ -1795,11 +1822,16 @@ window.fbAsyncInit=function(){
         // Persist progress per part: a retry never re-sends a
         // delivered part (at most the in-flight part can duplicate).
         if (claim && owner) {
+          sendPartRecords = withSendPart(
+            sendPartRecords,
+            goOrderedParts.indexOf(part),
+            externalId,
+          );
           const applied = await claim.repository.recordPartProgress(
             claim.tenantId,
             message.id,
             owner,
-            [...done],
+            sendPartRecords,
             externalId || message.externalMessageId,
           );
           if (!applied) {
@@ -1827,6 +1859,7 @@ window.fbAsyncInit=function(){
               message.id,
               owner,
               externalId || message.externalMessageId,
+              sendPartRecords,
             )
           : await this.prisma.inboxMessage.update({
               where: { id: message.id },
@@ -1860,6 +1893,7 @@ window.fbAsyncInit=function(){
             message.id,
             owner,
             providerError.message,
+            sendPartRecords,
           );
         } else {
           await claim.repository.failSend(
@@ -1868,6 +1902,7 @@ window.fbAsyncInit=function(){
             owner,
             providerError.message,
             true,
+            sendPartRecords,
           );
           return true;
         }

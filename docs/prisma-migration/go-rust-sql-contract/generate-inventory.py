@@ -1,0 +1,55 @@
+#!/usr/bin/env python3
+"""Regenerate inventory.tsv: every .sql under apps/ + packages/.
+
+Prep tool only (Packet 37G). Read-only scan, sha256 per file so a
+Go/Rust consumer can pin the exact shared-SQL bytes it was built
+against. Run from repo root:
+  python3 docs/prisma-migration/go-rust-sql-contract/generate-inventory.py
+"""
+import hashlib
+import os
+import sys
+
+ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", "..", ".."))
+OUT = os.path.join(os.path.dirname(__file__), "inventory.tsv")
+
+
+def classify(path: str) -> str:
+    parts = path.split("/")
+    app = parts[1] if len(parts) > 1 else "?"
+    if path.endswith("/rollback.sql"):
+        kind = "rollback"
+    elif "/prisma/migrations/" in path:
+        kind = "migration"
+    elif "/test/golden/" in path:
+        kind = "golden-schema-test-only"
+    elif "/scripts/" in path:
+        kind = "script-manual"
+    elif "/prisma/" in path:
+        kind = "prisma-other"
+    else:
+        kind = "other"
+    return f"{app}\t{kind}"
+
+
+rows = []
+for base in ("apps", "packages"):
+    for dirpath, dirnames, filenames in os.walk(os.path.join(ROOT, base)):
+        dirnames[:] = [d for d in dirnames if d != "node_modules"]
+        for name in filenames:
+            if not name.endswith(".sql"):
+                continue
+            full = os.path.join(dirpath, name)
+            rel = os.path.relpath(full, ROOT)
+            with open(full, "rb") as fh:
+                data = fh.read()
+            rows.append((rel, classify(rel), len(data),
+                         hashlib.sha256(data).hexdigest()))
+
+rows.sort()
+with open(OUT, "w", encoding="utf-8") as fh:
+    fh.write("path\tapp\tkind\tbytes\tsha256\n")
+    for rel, cls, size, digest in rows:
+        fh.write(f"{rel}\t{cls}\t{size}\t{digest}\n")
+print(f"{len(rows)} .sql files -> {os.path.relpath(OUT, ROOT)}")
+sys.exit(0)

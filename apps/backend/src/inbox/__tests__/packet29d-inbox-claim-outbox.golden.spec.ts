@@ -308,7 +308,7 @@ describeGolden('packet29-D inbox claim/outbox safe expansion golden', () => {
         TENANT_B,
         'msg-race29',
         winnerOwner,
-        ['t:0'],
+        [{ index: 0, externalId: 'ext-29' }],
         'ext-29',
       ),
     ).toBe(true);

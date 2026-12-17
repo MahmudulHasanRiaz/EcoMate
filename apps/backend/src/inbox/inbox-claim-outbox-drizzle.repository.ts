@@ -1,6 +1,7 @@
 import type { DatabaseService } from '../database/database.service';
 import type { ClosureFlagsService } from '../database/flags';
 import { getTenantContext, requireTenantId } from '../tenancy/tenant-context';
+import type { InboxSendPartRecord } from './inbox-send-parts';
 import {
   mapConversationRow,
   mapMessageRow,
@@ -42,6 +43,19 @@ import {
  * status updates. Every converted leg is autocommit today; no
  * caller tx is split and no external call enters a tx.
  *
+ * Packet37-A (Boss D1-D8 all A): D1 lease 120s extended per
+ * part on the DB clock; D2 row-as-outbox kept; D3 parts unify
+ * on the Go record shape {index, externalId} (+ Node `key`,
+ * ignored by Go JSON) — Node resume is key-exact, legacy
+ * string keys still parse, foreign index-only (Go) records
+ * are NOT skipped by Node (Node/Go part ordering differs for
+ * catalog combos; skipping could lose a part, re-sending is
+ * the bounded duplicate). Cross-engine index resume stays a
+ * Go-canary gate until ordering parity is proven. D5 no
+ * SENDING status; D6 Node claim first; D7 ingest later;
+ * D8 BullMQ retry timing. Claim UPDATE is conditional
+ * (QUEUED+OUTBOUND+no live foreign lease) under the row lock.
+ *
  * Packet29-D safe expansion (Boss inbox D1-D8 still pending;
  * none of these legs depends on them, no send behaviour
  * change, no claim-shape fork, no DDL): the two
@@ -53,6 +67,17 @@ import {
  * ledger writes; the SQL leg jsonb-merges one key and
  * preserves metadata.send verbatim. Golden:
  * __tests__/packet29d-inbox-claim-outbox.golden.spec.ts.
+ *
+ * Packet37-B (Boss inbox D all A): D3 parts unify — flag-ON
+ * progress writes Go records {index, externalId} (see
+ * inbox-send-parts.ts; legacy string keys normalize on the
+ * first plan-reaching attempt, complete/fail/release carry
+ * the normalized records when the caller has a plan); D4
+ * stuck-QUEUED sweep legs (stuckQueued/stuckExhaustedCount,
+ * 5m, no live claim — relay + alert in
+ * inbox-stuck-send-sweep.service.ts); D5 no SENDING status
+ * (QUEUED + claim stamp, unchanged); D8 BullMQ owns retry
+ * timing (no nextAttemptAt stamp, unchanged).
  *
  * Tenant isolation: withTenant GUC + FORCE RLS AND explicit
  * tenant_id = $1 on every statement; cross-tenant id claims
@@ -72,6 +97,22 @@ const WRITE_OPTIONS = {
 const NOW_UTC = `(now() AT TIME ZONE 'UTC')`;
 /** Go sender parity (SENDS.md): 2m lease, extended per part. */
 export const INBOX_CLAIM_LEASE_SECONDS = 120;
+/** D4=A: QUEUED older than this with no live claim is stuck. */
+export const INBOX_STUCK_QUEUED_SECONDS = 300;
+/**
+ * D8=A: BullMQ/Go own the retry budget (5 attempts). A row
+ * at/over it is exhausted-but-QUEUED: alert-only, the sweep
+ * never grants a second provider budget.
+ */
+export const INBOX_SEND_MAX_ATTEMPTS = 5;
+
+export interface InboxStuckQueuedRow {
+  id: string;
+  senderUserId: string | null;
+  attempts: number;
+  /** Seconds since createdAt (wall-as-UTC), for alerting. */
+  ageSeconds: number;
+}
 
 const MESSAGE_COLUMNS = [
   'm.tenant_id AS "tenantId"',
@@ -129,6 +170,82 @@ export interface InboxClaimResult {
   outcome: InboxClaimOutcome;
   message?: InboxMessageRow;
   conversation?: Omit<InboxConversationRow, 'tags'>;
+}
+
+/**
+ * Go SendPartRecord parity (apps/inbox-intake domain/send.go):
+ * {index, externalId}. Node also stamps its stable part `key`
+ * (template/attachment/catalog:N/text:N); Go's JSON decoder
+ * ignores the extra field, Node resume matches on key exactly.
+ */
+export type { InboxSendPartRecord };
+
+/** Normalize legacy string keys / records to sorted records. */
+export function normalizeInboxSendParts(
+  parts: ReadonlyArray<string | InboxSendPartRecord>,
+): InboxSendPartRecord[] {
+  const byIndex = new Map<number, InboxSendPartRecord>();
+  parts.forEach((part, position) => {
+    const record: InboxSendPartRecord =
+      typeof part === 'string'
+        ? { index: position, externalId: '', key: part }
+        : {
+            index: part.index,
+            externalId: part.externalId ?? '',
+            ...(part.key ? { key: part.key } : {}),
+          };
+    if (!Number.isInteger(record.index) || record.index < 0) return;
+    byIndex.set(record.index, record);
+  });
+  return [...byIndex.values()].sort((a, b) => a.index - b.index);
+}
+
+/**
+ * Delivered part keys from metadata.send.parts, both shapes:
+ * legacy Node string keys and unified records carrying `key`.
+ * Index-only (Go-written) records yield no key on purpose —
+ * see header (ordering divergence; never skip on foreign index).
+ */
+export function inboxSendDoneKeys(
+  metadata: Record<string, unknown>,
+): Set<string> {
+  const send =
+    metadata.send && typeof metadata.send === 'object'
+      ? (metadata.send as Record<string, unknown>)
+      : {};
+  const keys = new Set<string>();
+  if (!Array.isArray(send.parts)) return keys;
+  for (const part of send.parts as unknown[]) {
+    if (typeof part === 'string') keys.add(part);
+    else if (
+      part &&
+      typeof part === 'object' &&
+      typeof (part as { key?: unknown }).key === 'string'
+    ) {
+      keys.add((part as { key: string }).key);
+    }
+  }
+  return keys;
+}
+
+/** Keyed records already persisted, by index (externalId kept). */
+export function inboxSendPartRecords(
+  metadata: Record<string, unknown>,
+): InboxSendPartRecord[] {
+  const send =
+    metadata.send && typeof metadata.send === 'object'
+      ? (metadata.send as Record<string, unknown>)
+      : {};
+  if (!Array.isArray(send.parts)) return [];
+  return normalizeInboxSendParts(
+    (send.parts as unknown[]).filter(
+      (part): part is string | InboxSendPartRecord =>
+        typeof part === 'string' ||
+        (!!part &&
+          typeof part === 'object' &&
+          typeof (part as { key?: unknown }).key === 'string'),
+    ),
+  );
 }
 
 type Stamp = Record<string, unknown>;
@@ -190,12 +307,23 @@ export class InboxClaimOutboxDrizzleRepository {
           typeof send.claimUntil === 'string'
             ? Date.parse(send.claimUntil)
             : NaN;
+        // DB clock is the lease authority (app/DB skew must not
+        // reclaim a live lease or stamp a born-expired one).
+        const clockRows = await tx.query(
+          `SELECT now() AS "dbNow"`,
+          [],
+        );
+        const dbNowValue = (clockRows[0] as { dbNow: unknown }).dbNow;
+        const dbNow =
+          dbNowValue instanceof Date
+            ? dbNowValue
+            : new Date(dbNowValue as string);
         if (
           typeof send.claimOwner === 'string' &&
           send.claimOwner !== '' &&
           send.claimOwner !== owner &&
           Number.isFinite(claimUntil) &&
-          claimUntil > Date.now()
+          claimUntil > dbNow.getTime()
         ) {
           return { outcome: 'already_claimed' as const };
         }
@@ -205,7 +333,7 @@ export class InboxClaimOutboxDrizzleRepository {
           [tenantId, message.conversationId],
         );
         if (!convRows.length) return { outcome: 'not_found' as const };
-        const now = new Date();
+        const now = dbNow;
         const stamp: Stamp = {
           ...send,
           v: 1,
@@ -225,14 +353,24 @@ export class InboxClaimOutboxDrizzleRepository {
         delete stamp.outcome;
         delete stamp.reason;
         delete stamp.nextAttemptAt;
-        await tx.query(
+        // Conditional claim (defence in depth under the row
+        // lock): QUEUED + OUTBOUND + no live foreign lease,
+        // evaluated on the DB clock. 0 rows = lost the race.
+        const claimedRows = await tx.query(
           `UPDATE "InboxMessage" m SET ` +
             `metadata = COALESCE(m.metadata, '{}'::jsonb) || ` +
             `jsonb_build_object('send', $3::jsonb), ` +
             `"updatedAt" = ${NOW_UTC} ` +
-            `WHERE m.tenant_id = $1 AND m.id = $2`,
-          [tenantId, messageId, JSON.stringify(stamp)],
+            `WHERE m.tenant_id = $1 AND m.id = $2 ` +
+            `AND m.status = 'QUEUED' AND m.direction = 'OUTBOUND' ` +
+            `AND NOT (${LIVE_CLAIM} ` +
+            `AND m.metadata -> 'send' ->> 'claimOwner' <> $4) ` +
+            `RETURNING m.id`,
+          [tenantId, messageId, JSON.stringify(stamp), owner],
         );
+        if (!claimedRows.length) {
+          return { outcome: 'already_claimed' as const };
+        }
         return {
           outcome: 'claimed' as const,
           message: {
@@ -247,34 +385,36 @@ export class InboxClaimOutboxDrizzleRepository {
   }
 
   /**
-   * Persist delivered part keys + external id, extend lease.
+   * Persist delivered part records ({index, externalId},
+   * D3 Go shape) + external id, extend lease.
    * applied=false when the claim was lost (fenced out).
    */
   async recordPartProgress(
     tenantId: string,
     messageId: string,
     owner: string,
-    parts: string[],
+    parts: InboxSendPartRecord[],
     externalMessageId: string | null,
     leaseSeconds: number = INBOX_CLAIM_LEASE_SECONDS,
   ): Promise<boolean> {
-    const now = new Date();
-    const patch = stampPatch({
-      parts,
-      claimUntil: new Date(now.getTime() + leaseSeconds * 1000).toISOString(),
-      updatedAt: now.toISOString(),
-    });
+    const patch = stampPatch({ parts: normalizeInboxSendParts(parts) });
     return this.database.withTenant(
       tenantId,
       async (tx) => {
         const rows = await tx.query(
           `UPDATE "InboxMessage" m SET ` +
             `"externalMessageId" = COALESCE($4, m."externalMessageId"), ` +
-            `${MERGE_STAMP.replace('$STAMP', '$5')}, ` +
+            `metadata = jsonb_set(jsonb_set(` +
+            `COALESCE(m.metadata, '{}'::jsonb) || ` +
+            `jsonb_build_object('send', ` +
+            `COALESCE(m.metadata -> 'send', '{}'::jsonb) || $5::jsonb), ` +
+            `'{send,claimUntil}', ` +
+            `to_jsonb(now() + make_interval(secs => $6))), ` +
+            `'{send,updatedAt}', to_jsonb(now())), ` +
             `"updatedAt" = ${NOW_UTC} ` +
             `WHERE m.tenant_id = $1 AND m.id = $2 ` +
             `AND m.status = 'QUEUED' AND ${OWNER_FENCE} RETURNING m.id`,
-          [tenantId, messageId, owner, externalMessageId, patch],
+          [tenantId, messageId, owner, externalMessageId, patch, leaseSeconds],
         );
         return rows.length > 0;
       },
@@ -288,6 +428,7 @@ export class InboxClaimOutboxDrizzleRepository {
     messageId: string,
     owner: string,
     externalMessageId: string | null,
+    parts?: InboxSendPartRecord[],
   ): Promise<InboxMessageRow | null> {
     const patch = stampPatch({
       claimOwner: null,
@@ -295,6 +436,10 @@ export class InboxClaimOutboxDrizzleRepository {
       outcome: 'sent',
       reason: null,
       nextAttemptAt: null,
+      // D3: normalized records when the caller reached a
+      // plan, so a legacy string-key stamp never survives a
+      // flag-ON terminal write Go must decode.
+      ...(parts ? { parts } : {}),
       updatedAt: new Date().toISOString(),
     });
     return this.database.withTenant(
@@ -328,6 +473,7 @@ export class InboxClaimOutboxDrizzleRepository {
     owner: string | null,
     reason: string,
     countAttempt: boolean,
+    parts?: InboxSendPartRecord[],
   ): Promise<boolean> {
     const patch = stampPatch({
       claimOwner: null,
@@ -335,6 +481,7 @@ export class InboxClaimOutboxDrizzleRepository {
       outcome: 'failed',
       reason,
       nextAttemptAt: null,
+      ...(parts ? { parts } : {}),
       updatedAt: new Date().toISOString(),
     });
     const fence =
@@ -372,11 +519,13 @@ export class InboxClaimOutboxDrizzleRepository {
     messageId: string,
     owner: string,
     reason: string,
+    parts?: InboxSendPartRecord[],
   ): Promise<boolean> {
     const patch = stampPatch({
       claimOwner: null,
       claimUntil: null,
       reason,
+      ...(parts ? { parts } : {}),
       updatedAt: new Date().toISOString(),
     });
     return this.database.withTenant(
@@ -394,6 +543,79 @@ export class InboxClaimOutboxDrizzleRepository {
         return rows.length > 0;
       },
       WRITE_OPTIONS,
+    );
+  }
+
+
+  // ── Packet37-B D4 stuck-QUEUED sweep legs ────────────────
+
+  /**
+   * Recoverable stuck rows for one tenant: OUTBOUND QUEUED,
+   * created over `olderThanSeconds` ago, no live claim, and
+   * retry budget remaining (attempts < INBOX_SEND_MAX_ATTEMPTS,
+   * D8). Oldest first, bounded. The relay re-enqueues each to
+   * the tenant's single target (BullMQ or Go, never both);
+   * the claim fence makes a duplicate job a no-op. Age is
+   * createdAt (not updatedAt): claim/progress stamps bump
+   * updatedAt, and a row orphaned at create must age from
+   * create even if a later stamp touched it. TIMESTAMP(3)
+   * wall-as-UTC on both sides of the comparison.
+   */
+  async stuckQueued(
+    tenantId: string,
+    olderThanSeconds: number = INBOX_STUCK_QUEUED_SECONDS,
+    limit: number = 100,
+  ): Promise<InboxStuckQueuedRow[]> {
+    return this.database.withTenant(
+      tenantId,
+      async (tx) => {
+        const rows = await tx.query(
+          `SELECT m.id, m."senderUserId", m.attempts, ` +
+            `extract(epoch FROM (${NOW_UTC} - m."createdAt"))::int ` +
+            `AS "ageSeconds" FROM "InboxMessage" m ` +
+            `WHERE m.tenant_id = $1 AND m.direction = 'OUTBOUND' ` +
+            `AND m.status = 'QUEUED' ` +
+            `AND m."createdAt" < (${NOW_UTC} - make_interval(secs => $2)) ` +
+            `AND m.attempts < $3 AND NOT ${LIVE_CLAIM} ` +
+            `ORDER BY m."createdAt" ASC, m.id ASC LIMIT $4`,
+          [tenantId, olderThanSeconds, INBOX_SEND_MAX_ATTEMPTS, limit],
+        );
+        return (rows as Array<Record<string, unknown>>).map((row) => ({
+          id: String(row.id),
+          senderUserId:
+            typeof row.senderUserId === 'string' ? row.senderUserId : null,
+          attempts: Number(row.attempts),
+          ageSeconds: Number(row.ageSeconds),
+        }));
+      },
+      READ_OPTIONS,
+    );
+  }
+
+  /**
+   * Exhausted-but-QUEUED count (attempts at/over the D8
+   * budget, stuck, no live claim): the processor should have
+   * marked these FAILED, so the sweep alerts and never
+   * re-enqueues them into a second provider budget.
+   */
+  async stuckExhaustedCount(
+    tenantId: string,
+    olderThanSeconds: number = INBOX_STUCK_QUEUED_SECONDS,
+  ): Promise<number> {
+    return this.database.withTenant(
+      tenantId,
+      async (tx) => {
+        const rows = await tx.query(
+          `SELECT count(*)::int AS n FROM "InboxMessage" m ` +
+            `WHERE m.tenant_id = $1 AND m.direction = 'OUTBOUND' ` +
+            `AND m.status = 'QUEUED' ` +
+            `AND m."createdAt" < (${NOW_UTC} - make_interval(secs => $2)) ` +
+            `AND m.attempts >= $3 AND NOT ${LIVE_CLAIM}`,
+          [tenantId, olderThanSeconds, INBOX_SEND_MAX_ATTEMPTS],
+        );
+        return Number((rows[0] as { n: unknown }).n);
+      },
+      READ_OPTIONS,
     );
   }
 
@@ -532,4 +754,31 @@ export function inboxClaimOutbox(
     );
   }
   return { repository, tenantId: requireTenantId() };
+}
+
+/**
+ * Dual-path selection keyed by an explicit validated
+ * tenantId (packet37-B sweep: per-tenant relay from the
+ * tenant registry, no request ALS). Same contract as
+ * inboxClaimOutbox: flag OFF null, enabled-but-unwired
+ * throws — never silent fallback.
+ */
+export function inboxClaimOutboxFor(
+  repository: InboxClaimOutboxDrizzleRepository | undefined,
+  flags: ClosureFlagsService | undefined,
+  tenantId: string,
+): {
+  repository: InboxClaimOutboxDrizzleRepository;
+  tenantId: string;
+} | null {
+  if (!flags) return null;
+  if (!flags.isClosureEnabled('inbox.claim-outbox', tenantId)) return null;
+  if (!repository) {
+    throw new Error(
+      'Closure "inbox.claim-outbox" is enabled but DatabaseService ' +
+        'is not wired into InboxModule; refusing to silently ' +
+        'fall back to Prisma',
+    );
+  }
+  return { repository, tenantId };
 }

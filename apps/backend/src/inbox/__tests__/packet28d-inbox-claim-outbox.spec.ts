@@ -127,7 +127,10 @@ describe('packet28-D inbox.claim-outbox', () => {
         claimUntil: new Date(Date.now() + 60_000).toISOString(),
       },
     };
-    const query = jest.fn(async () => [messageRow(liveClaim)]);
+    // Packet37-A: claim reads the DB clock before the lease check.
+    const query = jest.fn(async (text: string) =>
+      text.includes('dbNow') ? [{ dbNow: new Date() }] : [messageRow(liveClaim)],
+    );
     const withTenant = jest.fn(async (_t: string, fn: never) =>
       (fn as (tx: { query: typeof query }) => Promise<unknown>)({ query }),
     );

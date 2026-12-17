@@ -18,6 +18,11 @@ import {
   CourierManagerDrizzleRepository,
   selectCourierManagerDrizzle,
 } from './courier-manager-drizzle.repository';
+import {
+  CourierSecretAccountsDrizzleRepository,
+  selectCourierSecretAccounts,
+  type SecretAccountPatch,
+} from './courier-secret-accounts-drizzle.repository';
 
 /**
  * Multiple Courier Accounts (Boss, 2026-12-09) — backend slice.
@@ -271,13 +276,16 @@ export class CourierAccountsService {
   private readonly logger = new Logger(CourierAccountsService.name);
 
   private readonly drizzleRepo?: CourierManagerDrizzleRepository;
+  private readonly secretRepo?: CourierSecretAccountsDrizzleRepository;
 
   /**
    * DatabaseService/ClosureFlagsService optional (appended),
    * fail-to-Prisma. 'courier-manager.reads' covers channel
    * assignments + listChannelOptions sources (account id/label
-   * only) here; account CRUD/decrypt/resolve (secrets) stay
-   * Prisma on both paths. See courier-manager-drizzle.repository.ts.
+   * only) here; packet37-D 'courier-manager.secret-accounts'
+   * covers masked account CRUD (meta only, ciphertext internal,
+   * plaintext never logged/returned). Decrypt/resolve/reveal
+   * legs stay Prisma. See the two drizzle repositories.
    */
   constructor(
     private readonly prisma: PrismaService,
@@ -292,10 +300,17 @@ export class CourierAccountsService {
     this.drizzleRepo = database
       ? new CourierManagerDrizzleRepository(database)
       : undefined;
+    this.secretRepo = database
+      ? new CourierSecretAccountsDrizzleRepository(database)
+      : undefined;
   }
 
   private drizzle() {
     return selectCourierManagerDrizzle(this.drizzleRepo, this.flags);
+  }
+
+  private drizzleSecret() {
+    return selectCourierSecretAccounts(this.secretRepo, this.flags);
   }
 
   private get accounts(): any {
@@ -499,7 +514,16 @@ export class CourierAccountsService {
   // ── account CRUD ────────────────────────────────────────────────────────
 
   async listAccounts(courier?: string): Promise<CourierAccountMeta[]> {
+    // Selector before try: enabled-but-unwired must throw, not degrade.
+    const drizzle = this.drizzleSecret();
     try {
+      if (drizzle) {
+        const rows = await drizzle.repository.listAccounts(
+          drizzle.tenantId,
+          courier ? this.assertCourier(courier) : undefined,
+        );
+        return rows.map((r) => this.toMeta(r));
+      }
       if (typeof this.accounts?.findMany !== 'function') return [];
       const rows =
         (await this.accounts.findMany({
@@ -536,6 +560,28 @@ export class CourierAccountsService {
     const label = cleanString(input.label ?? input.name);
     if (!label) throw new BadRequestException('Account name is required');
     const bag = this.cleanCredentials(input.credentials);
+    const drizzle = this.drizzleSecret();
+    if (drizzle) {
+      const enc = this.encryptBag(courier, bag);
+      const row = await drizzle.repository.createAccount(
+        drizzle.tenantId,
+        {
+          courier,
+          label,
+          enabled: input.enabled !== false,
+          mode: cleanString(input.mode) || 'production',
+          isDefaultRequested: input.isDefault === true,
+          credentialsEnc: (enc['credentialsEnc'] as string) ?? null,
+          apiKeyEnc: (enc['apiKeyEnc'] as string | null) ?? null,
+          secretKeyEnc: (enc['secretKeyEnc'] as string | null) ?? null,
+          webhookSecretEnc:
+            (enc['webhookSecretEnc'] as string | null) ?? null,
+        },
+        (existingCount) =>
+          this.assertCanAddAccount(courier, existingCount, opts),
+      );
+      return this.toMeta(row);
+    }
     return this.inTx(async (tx) => {
       const accounts = tx.courierCredentialSet ?? this.accounts;
       const existing =
@@ -567,6 +613,58 @@ export class CourierAccountsService {
       enabled?: boolean;
     },
   ): Promise<CourierAccountMeta> {
+    const drizzle = this.drizzleSecret();
+    if (drizzle) {
+      const updated = await drizzle.repository.updateAccount(
+        drizzle.tenantId,
+        id,
+        'Courier account not found',
+        (row, courierCount) => {
+          if (
+            input.enabled === false &&
+            row.enabled !== false &&
+            row.isDefault &&
+            courierCount > 1
+          )
+            throw new BadRequestException(
+              `Cannot disable the default ${row.courier} account '${row.label}' — make another account default first.`,
+            );
+          const patch: SecretAccountPatch = {};
+          const label = input.label ?? input.name;
+          if (label !== undefined) {
+            if (!cleanString(label))
+              throw new BadRequestException('Account name is required');
+            patch.label = cleanString(label);
+          }
+          if (input.mode !== undefined)
+            patch.mode =
+              cleanString(input.mode) || row.mode || 'production';
+          if (input.enabled !== undefined) patch.enabled = input.enabled;
+          if (input.credentials !== undefined) {
+            const bag = this.decryptCredentials(row);
+            for (const f of COURIER_CREDENTIAL_FIELDS) {
+              if (!(f in input.credentials)) continue;
+              const v = input.credentials[f];
+              if (v === null) delete bag[f];
+              else if (typeof v === 'string' && v.trim() !== '') bag[f] = v;
+              else if (typeof v === 'number' && Number.isFinite(v))
+                bag[f] = String(v);
+            }
+            const enc = this.encryptBag(row.courier, bag);
+            patch.credentialsEnc = enc['credentialsEnc'] as string;
+            if (row.courier === 'steadfast') {
+              patch.apiKeyEnc = (enc['apiKeyEnc'] as string | null) ?? null;
+              patch.secretKeyEnc =
+                (enc['secretKeyEnc'] as string | null) ?? null;
+              patch.webhookSecretEnc =
+                (enc['webhookSecretEnc'] as string | null) ?? null;
+            }
+          }
+          return patch;
+        },
+      );
+      return this.toMeta(updated);
+    }
     return this.inTx(async (tx) => {
       const accounts = tx.courierCredentialSet ?? this.accounts;
       const row = await accounts.findFirst({ where: { id } });
@@ -602,6 +700,21 @@ export class CourierAccountsService {
   }
 
   async setDefault(id: string): Promise<CourierAccountMeta> {
+    const drizzle = this.drizzleSecret();
+    if (drizzle) {
+      const updated = await drizzle.repository.setDefault(
+        drizzle.tenantId,
+        id,
+        'Courier account not found',
+        (row) => {
+          if (row.enabled === false)
+            throw new BadRequestException(
+              `Enable '${row.label}' before making it the default ${row.courier} account.`,
+            );
+        },
+      );
+      return this.toMeta(updated);
+    }
     return this.inTx(async (tx) => {
       const accounts = tx.courierCredentialSet ?? this.accounts;
       const row = await accounts.findFirst({ where: { id } });
@@ -620,6 +733,28 @@ export class CourierAccountsService {
   }
 
   async deleteAccount(id: string): Promise<{ deleted: boolean }> {
+    const drizzle = this.drizzleSecret();
+    if (drizzle) {
+      return drizzle.repository.deleteAccount(
+        drizzle.tenantId,
+        id,
+        'Courier account not found',
+        (row, counts) => {
+          if (row.isDefault && counts.courierCount > 1)
+            throw new BadRequestException(
+              `Cannot delete the default ${row.courier} account '${row.label}' — make another account default first.`,
+            );
+          if (counts.dispatchCount > 0)
+            throw new BadRequestException(
+              `Cannot delete this account: ${counts.dispatchCount} dispatch(es) were booked with it. Disable it instead.`,
+            );
+          if (counts.assignmentCount > 0)
+            throw new BadRequestException(
+              `Cannot delete this account: ${counts.assignmentCount} channel assignment(s) point to it. Reassign those channels first.`,
+            );
+        },
+      );
+    }
     return this.inTx(async (tx) => {
       const accounts = tx.courierCredentialSet ?? this.accounts;
       const row = await accounts.findFirst({ where: { id } });

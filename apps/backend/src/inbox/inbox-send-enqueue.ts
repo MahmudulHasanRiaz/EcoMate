@@ -84,6 +84,22 @@ end
 return 0
 `;
 
+/**
+ * Packet37-B D4 sweep re-enqueue: replace the dedupe key and
+ * RPUSH in one Lua step. The plain dedupe above cannot heal
+ * a lost Go job — the 24h dedupe key outlives the job, so a
+ * stuck QUEUED row would no-op for a day. Sweep-only (row
+ * stuck >5m, no live claim, claim closure ON): if the
+ * original job is in fact still queued, the duplicate is
+ * fenced by the Go/Node claim + QUEUED check, exactly one
+ * worker sends. Never used on the create path.
+ */
+export const GO_SEND_REENQUEUE_LUA = `
+redis.call('SET', KEYS[1], '1', 'EX', ARGV[2])
+redis.call('RPUSH', KEYS[2], ARGV[1])
+return 1
+`;
+
 @Injectable()
 export class InboxSendEnqueueService {
   private readonly logger = new Logger(InboxSendEnqueueService.name);
@@ -131,6 +147,34 @@ export class InboxSendEnqueueService {
         `Go send already enqueued for message ${input.messageId}; dedupe no-op`,
       );
     }
+    return { enqueued: result === 1 };
+  }
+
+  /**
+   * Sweep-only force re-enqueue for a stuck QUEUED row (see
+   * GO_SEND_REENQUEUE_LUA). Throws on Redis failure — never
+   * falls back to BullMQ (exactly-one-target rule).
+   */
+  async reenqueueGoSend(input: {
+    tenantId: string;
+    messageId: string;
+    userId?: string;
+  }): Promise<{ enqueued: boolean }> {
+    const redis = this.ensureRedis();
+    if (!redis) {
+      throw new Error(
+        'Go send re-enqueue unavailable: Redis is not configured (REDIS_URL/REDIS_HOST); message stays QUEUED',
+      );
+    }
+    const job = buildGoSendJob(input);
+    const result = (await redis.eval(
+      GO_SEND_REENQUEUE_LUA,
+      2,
+      `${GO_SEND_DEDUPE_PREFIX}${input.messageId}`,
+      GO_SEND_QUEUE_KEY,
+      JSON.stringify(job),
+      String(GO_SEND_DEDUPE_TTL_SECONDS),
+    )) as number;
     return { enqueued: result === 1 };
   }
 

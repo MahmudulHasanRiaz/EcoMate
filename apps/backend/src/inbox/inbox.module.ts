@@ -17,6 +17,8 @@ import { PlatformRetentionClient } from './platform-retention.client';
 import { InboxRealtimeGateway } from './inbox-realtime.gateway';
 import { InboxSendProcessor } from './inbox-send.processor';
 import { InboxSendEnqueueService } from './inbox-send-enqueue';
+import { InboxStuckSendSweepService } from './inbox-stuck-send-sweep.service';
+import { ObservabilityModule } from '../observability/observability.module';
 import { InboxEventsConsumerService } from './inbox-events-consumer.service';
 import { EncryptionService } from '../common/utils/encryption';
 import { processorsEnabled } from '../common/worker-mode';
@@ -48,6 +50,9 @@ import { ClosureFlagsModule } from '../database/flags';
     MediaModule,
     DatabaseModule,
     ClosureFlagsModule,
+    // Packet37-B D4 sweep alert (OpsAlertsService, throttled
+    // per kind; BackupModule imports it the same way).
+    ObservabilityModule,
   ],
   controllers: [
     InboxController,
@@ -72,6 +77,9 @@ import { ClosureFlagsModule } from '../database/flags';
     StorageService,
     InboxRealtimeGateway,
     InboxSendEnqueueService,
+    // Packet37-B D4: stuck-QUEUED relay+alert, gated by the
+    // 'inbox.claim-outbox' closure (flag OFF = no-op tick).
+    InboxStuckSendSweepService,
     InboxEventsConsumerService,
     EncryptionService,
     // Registered like StoresModule/ProvisioningModule do — the

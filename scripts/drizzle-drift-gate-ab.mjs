@@ -28,6 +28,17 @@
  *    optionally diffs against a committed golden (--golden). Scratch
  *    bootstrap owner/ACLs are not production posture; live catalog
  *    fetch remains Boss-approved per DB and is NOT implemented.
+ * Packet 37 batch H additions (still UNWIRED prep, no live DDL):
+ *  Gate A `adoption-report`: per-app adoption inventory — Prisma
+ *    models/enums vs hand-written Drizzle pgTable/pgEnum name coverage,
+ *    exact missing prerequisites (config/journal/kit/schema entrypoint),
+ *    and migration-history counts of SQL-owned objects drizzle-kit
+ *    cannot generate (FORCE/policies/triggers/checks/partial+INCLUDE/
+ *    extensions/grants/views). Name coverage is NOT column equivalence.
+ *    Exits 3 while any app is NOT-READY; never described as Gate A pass.
+ *  generate-diff prereqs now include the per-app schema entrypoint
+ *    (auth is schema.ts, not schema/) and the scratch copy uses it;
+ *    kit version match is exact-token (0.31.110 no longer passes).
  * Exit codes: 0 pass, 1 diff/failure, 2 usage, 3 not-ready.
  */
 import { execFileSync } from 'node:child_process';
@@ -358,6 +369,138 @@ export function diffCatalog(rowsA, rowsB, allowlist = [], now = new Date()) {
 }
 
 // ---------------------------------------------------------------------------
+// Gate A adoption inventory (packet 37 batch H, UNWIRED prep)
+// ---------------------------------------------------------------------------
+//
+// Adoption (§7 of the design) is per DB and Boss-approved. This inventory
+// exists so that packet is sized from measurement, not assumption: how
+// much of each Prisma schema the hand-written Drizzle schema even names,
+// which prerequisites are missing, and how much SQL-owned surface
+// drizzle-kit cannot generate (custom-SQL migrations must own it).
+// Table/enum NAME coverage only — column/type/default/FK equivalence is
+// the adoption diff (Gate B §4.4.1), not this report.
+
+/** Hand-written Drizzle schema entrypoint per app (relative to app dir). */
+export const SCHEMA_PATHS = {
+  backend: 'src/database/schema',
+  'platform-api': 'src/database/schema',
+  'auth-service': 'src/database/schema.ts',
+};
+
+/** Prisma models with DB table names (@@map-aware) + enum names. */
+export function parsePrismaModels(schemaText) {
+  const models = [];
+  for (const m of schemaText.matchAll(/^model\s+(\w+)\s*\{([\s\S]*?)^\}/gm)) {
+    const table = m[2].match(/@@map\("([^"]+)"\)/)?.[1] ?? m[1];
+    models.push({ model: m[1], table });
+  }
+  const enums = [...schemaText.matchAll(/^enum\s+(\w+)\s*\{/gm)].map((m) => m[1]);
+  return { models, enums };
+}
+
+/** pgTable/pgEnum literal names in Drizzle schema source texts. */
+export function parseDrizzleSchema(texts) {
+  const tables = [];
+  const enums = [];
+  for (const text of texts) {
+    // Strip // line comments so commented examples cannot fake coverage.
+    const clean = text
+      .split('\n')
+      .map((line) => {
+        const idx = line.indexOf('//');
+        return idx >= 0 && line[idx - 1] !== ':' ? line.slice(0, idx) : line;
+      })
+      .join('\n');
+    for (const m of clean.matchAll(/pgTable\(\s*['"]([^'"]+)['"]/g)) tables.push(m[1]);
+    for (const m of clean.matchAll(/pgEnum\(\s*['"]([^'"]+)['"]/g)) enums.push(m[1]);
+  }
+  return { tables, enums };
+}
+
+/**
+ * SQL-owned surface in migration HISTORY (statement counts, incl.
+ * DROP/re-CREATE pairs — not live catalog counts; Gate B adoption diff
+ * establishes catalog truth). These classes are what drizzle-kit does
+ * not generate, so adoption needs custom-SQL migrations for them.
+ */
+export function customSqlInventory(sqlTexts) {
+  // Drop full-line -- comments: comment text (e.g. query-shape notes
+  // with WHERE) must not fake partial-index/check counts.
+  const all = sqlTexts
+    .join('\n')
+    .split('\n')
+    .filter((line) => !line.trimStart().startsWith('--'))
+    .join('\n');
+  const count = (re) => [...all.matchAll(re)].length;
+  const distinct = (re) => new Set([...all.matchAll(re)].map((m) => m[1])).size;
+  const statements = all.split(';');
+  return {
+    forceRls: count(/FORCE ROW LEVEL SECURITY/gi),
+    enableRls: count(/ENABLE ROW LEVEL SECURITY/gi),
+    createPolicy: count(/CREATE POLICY/gi),
+    createTrigger: count(/CREATE TRIGGER/gi),
+    triggerNames: distinct(/CREATE TRIGGER\s+"?([\w]+)"?/gi),
+    createFunction: count(/CREATE (?:OR REPLACE )?FUNCTION/gi),
+    functionNames: distinct(/CREATE (?:OR REPLACE )?FUNCTION\s+(?:public\.)?"?([\w]+)"?\s*\(/gi),
+    checkConstraints: count(/(?:ADD\s+)?CONSTRAINT\s+"[^"]+"\s+CHECK/gi),
+    partialIndexes: statements.filter(
+      (st) => /CREATE\s+(?:UNIQUE\s+)?INDEX/i.test(st) && /\bWHERE\b/i.test(st),
+    ).length,
+    includeIndexes: statements.filter(
+      (st) => /CREATE\s+(?:UNIQUE\s+)?INDEX/i.test(st) && /\bINCLUDE\s*\(/i.test(st),
+    ).length,
+    extensions: distinct(/CREATE EXTENSION(?:\s+IF NOT EXISTS)?\s+"?([\w]+)"?/gi),
+    grants: count(/\bGRANT\s+(?:SELECT|INSERT|UPDATE|DELETE|ALL|USAGE|EXECUTE)\b/gi),
+    views: count(/CREATE (?:OR REPLACE )?VIEW/gi),
+  };
+}
+
+function readSchemaTexts(appDir, schemaPath) {
+  const full = join(appDir, schemaPath);
+  if (!existsSync(full)) return [];
+  if (schemaPath.endsWith('.ts')) return [readFileSync(full, 'utf8')];
+  return readdirSync(full)
+    .filter((f) => f.endsWith('.ts') && !f.endsWith('.spec.ts'))
+    .sort()
+    .map((f) => readFileSync(join(full, f), 'utf8'));
+}
+
+/** Per-app Gate A adoption inventory. Pure read; no DB, no writes. */
+export function adoptionReport(root) {
+  const apps = {};
+  for (const app of APPS) {
+    const appDir = join(root, 'apps', app);
+    const schemaPath = SCHEMA_PATHS[app];
+    const prismaPath = join(appDir, 'prisma', 'schema.prisma');
+    const prisma = existsSync(prismaPath)
+      ? parsePrismaModels(readFileSync(prismaPath, 'utf8'))
+      : { models: [], enums: [] };
+    const drizzle = parseDrizzleSchema(readSchemaTexts(appDir, schemaPath));
+    const prismaTables = new Set(prisma.models.map((m) => m.table));
+    const covered = drizzle.tables.filter((t) => prismaTables.has(t));
+    const missingTables = prisma.models
+      .map((m) => m.table)
+      .filter((t) => !drizzle.tables.includes(t))
+      .sort();
+    const migrations = listMigrations(root, app);
+    apps[app] = {
+      schemaPath,
+      prismaModels: prisma.models.length,
+      prismaEnums: prisma.enums.length,
+      drizzleTables: drizzle.tables.length,
+      drizzleEnums: drizzle.enums.length,
+      coveredTables: covered.length,
+      missingTables,
+      extraTables: drizzle.tables.filter((t) => !prismaTables.has(t)).sort(),
+      migrations: migrations.length,
+      customSql: customSqlInventory(migrations.map((m) => m.sql)),
+      missingPrereqs: generateDiffPrereqs(root, app).missing,
+    };
+  }
+  return apps;
+}
+
+// ---------------------------------------------------------------------------
 // Gate A: generate-and-diff (packet 35 batch E, UNWIRED prep)
 // ---------------------------------------------------------------------------
 //
@@ -420,6 +563,10 @@ export function generateDiffPrereqs(root, app, { kit = null, outDir = 'drizzle' 
   if (!existsSync(journal)) {
     missing.push(`apps/${app}/${outDir}/meta/_journal.json (no committed drizzle migrations)`);
   }
+  const schemaPath = SCHEMA_PATHS[app] ?? 'src/database/schema';
+  if (!existsSync(join(appDir, schemaPath))) {
+    missing.push(`apps/${app}/${schemaPath} (no hand-written Drizzle schema entrypoint)`);
+  }
   const kitPath =
     kit ??
     [join(root, 'node_modules', '.bin', 'drizzle-kit'),
@@ -428,7 +575,7 @@ export function generateDiffPrereqs(root, app, { kit = null, outDir = 'drizzle' 
   if (!kitPath) {
     missing.push(`drizzle-kit@${EXPECTED_KIT_VERSION} binary (not in dependencies; DEC-23 exact pin required)`);
   }
-  return { app, appDir, config: config ?? null, outDir, kitPath, missing };
+  return { app, appDir, config: config ?? null, outDir, schemaPath, kitPath, missing };
 }
 
 /**
@@ -447,14 +594,15 @@ export function generateDiff(root, app, opts = {}) {
     (opts.kitVersion ?? (() => execFileSync(pre.kitPath, ['--version'], { encoding: 'utf8' })))(),
   ).trim();
   const expected = opts.expectedKitVersion ?? EXPECTED_KIT_VERSION;
-  if (!version.includes(expected)) {
+  const versionRe = new RegExp(`(^|\\s)v?${expected.replace(/\./g, '\\.')}($|\\s)`);
+  if (!versionRe.test(version)) {
     return { status: 'error', ...pre, error: `drizzle-kit version "${version}" != pinned ${expected} (DEC-23)` };
   }
   const committed = hashTree(join(pre.appDir, pre.outDir));
   const scratch = mkdtempSync(join(tmpdir(), `drift-gate-a-${app}-`));
   try {
     const scratchApp = join(scratch, 'app');
-    const inputs = [pre.config, pre.outDir, 'src/database/schema', ...(opts.copy ?? [])];
+    const inputs = [...new Set([pre.config, pre.outDir, pre.schemaPath, ...(opts.copy ?? [])])];
     for (const rel of inputs) {
       const src = join(pre.appDir, rel);
       if (existsSync(src)) cpSync(src, join(scratchApp, rel), { recursive: true });
@@ -678,6 +826,35 @@ export async function main(argv = process.argv.slice(2)) {
     );
     return 0;
   }
+  if (cmd === 'adoption-report') {
+    const root = argValue(rest, 'root', process.cwd());
+    const report = adoptionReport(root);
+    if (rest.includes('--json')) {
+      console.log(JSON.stringify(report, null, 1));
+    } else {
+      for (const [app, r] of Object.entries(report)) {
+        console.log(
+          `adoption ${app}: prisma ${r.prismaModels} models/${r.prismaEnums} enums, ` +
+            `drizzle ${r.drizzleTables} tables/${r.drizzleEnums} enums ` +
+            `(name coverage ${r.coveredTables}/${r.prismaModels}, missing ${r.missingTables.length}, ` +
+            `extra ${r.extraTables.length}), migrations=${r.migrations}, ` +
+            `sql-owned(history): force=${r.customSql.forceRls} policy=${r.customSql.createPolicy} ` +
+            `trigger=${r.customSql.createTrigger}(${r.customSql.triggerNames} names) ` +
+            `function=${r.customSql.createFunction}(${r.customSql.functionNames} names) ` +
+            `check=${r.customSql.checkConstraints} partial=${r.customSql.partialIndexes} ` +
+            `include=${r.customSql.includeIndexes} ext=${r.customSql.extensions} ` +
+            `grant=${r.customSql.grants} view=${r.customSql.views}`,
+        );
+        for (const m of r.missingPrereqs) console.log(` - missing: ${m}`);
+      }
+      console.log(
+        'adoption-report: name coverage only, NOT column equivalence; ' +
+          'Gate A adoption is per-DB Boss-approved (design §7)',
+      );
+    }
+    const notReady = Object.values(report).some((r) => r.missingPrereqs.length > 0);
+    return notReady ? 3 : 0;
+  }
   if (cmd === 'generate-diff') {
     const root = argValue(rest, 'root', process.cwd());
     const apps = argValue(rest, 'app', null)?.split(',') ?? APPS;
@@ -757,7 +934,7 @@ export async function main(argv = process.argv.slice(2)) {
     return code;
   }
   console.error(
-    `unknown command: ${cmd} (index-drift | catalog-sql | catalog-diff | generate-diff | scratch-pg)`,
+    `unknown command: ${cmd} (index-drift | catalog-sql | catalog-diff | adoption-report | generate-diff | scratch-pg)`,
   );
   return 2;
 }

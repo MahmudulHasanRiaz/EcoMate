@@ -307,6 +307,11 @@ describe('ClosureFlagsService (PLAN-v3 §9.8, fail-to-Prisma)', () => {
         'orders.others-read',
         'inbox.residue-ops',
         'inbox.media-retention',
+        'scanner.linked-return-candidates',
+        'inventory.managed-ledger',
+        'media.queue-processor',
+        'tracking.outbox-relay',
+        'courier-manager.secret-accounts',
       ].map((key) => ({
         key,
         configuredEnabled: false,
@@ -469,7 +474,7 @@ describe('ClosureFlagsService (PLAN-v3 §9.8, fail-to-Prisma)', () => {
       DRIZZLE_CLOSURES: 'departments.reads',
       DRIZZLE_CLOSURE_DEPARTMENTS_READS_TENANTS: TENANT_A,
     });
-    expect(audit).toHaveLength(268);
+    expect(audit).toHaveLength(273);
     expect(JSON.parse(audit[0])).toEqual({
       event: 'drizzle.closure_flag',
       key: 'departments.reads',
@@ -748,6 +753,11 @@ describe('ClosureFlagsService (PLAN-v3 §9.8, fail-to-Prisma)', () => {
         'orders.others-read',
         'inbox.residue-ops',
         'inbox.media-retention',
+        'scanner.linked-return-candidates',
+        'inventory.managed-ledger',
+        'media.queue-processor',
+        'tracking.outbox-relay',
+        'courier-manager.secret-accounts',
       ].map((key) => ({
         event: 'drizzle.closure_flag',
         key,

@@ -13,6 +13,10 @@ untouched. Column type drives the clock expression:
   timestamptz   -> clock_timestamp()
 Deterministic: schema declaration order. Re-run after any schema change;
 --check fails if committed SQL differs from generated.
+Packet 37H: also generates preflight-<app>.sql (read-only, one row):
+expected table/column/type presence, conflicting/unexpected *_touch
+triggers, conflicting touch functions, and a blockers total that must
+be 0 before apply and after apply (idempotent re-apply) and rollback.
 """
 import re
 import sys
@@ -130,6 +134,95 @@ SELECT
     )
 
 
+def render_preflight(app, rows):
+    def q(v):
+        return "'" + v.replace("'", "''") + "'"
+    expected = ",\n    ".join(
+        "({}, {}, {}, {}, {})".format(
+            q(t), q(c),
+            q("timestamp(6) with time zone" if tz
+              else "timestamp(3) without time zone"),
+            q(f"{snake(c)}_touch"), q(fn_name(c, tz)))
+        for t, c, tz in rows
+    )
+    return (
+        HEADER.format(app=app, n=len(rows)).replace(
+            "updatedAt trigger prep",
+            "updatedAt trigger PREFLIGHT (read-only, packet 37H)")
+        + f"""
+-- Run BEFORE apply (and after apply/rollback): blockers must be 0.
+-- existing_expected_triggers: 0 pre-apply, {len(rows)} post-apply, 0 post-rollback.
+-- A *_touch trigger/function that is not exactly the generated shape is
+-- a blocker, never silently overwritten -- adjudicate it first.
+WITH expected(relname, attname, expected_type, tgname, fnname) AS (
+  VALUES
+    {expected}
+),
+actual AS (
+  SELECT c.relname, t.tgname, t.tgtype, t.tgenabled, p.proname
+  FROM pg_trigger t
+  JOIN pg_class c ON c.oid = t.tgrelid
+  JOIN pg_namespace n ON n.oid = c.relnamespace
+  JOIN pg_proc p ON p.oid = t.tgfoid
+  WHERE n.nspname = 'public' AND NOT t.tgisinternal
+    AND t.tgname LIKE '%\\_touch'
+),
+fn_expected AS (SELECT DISTINCT fnname FROM expected),
+counts AS (
+  SELECT
+    (SELECT count(*) FROM expected e
+      WHERE NOT EXISTS (
+        SELECT 1 FROM pg_attribute a
+        JOIN pg_class c ON c.oid = a.attrelid
+        JOIN pg_namespace n ON n.oid = c.relnamespace
+        WHERE n.nspname = 'public' AND c.relname = e.relname
+          AND a.attname = e.attname AND a.attnum > 0 AND NOT a.attisdropped)
+    ) AS missing_columns,
+    (SELECT count(*) FROM expected e
+      JOIN pg_class c ON c.relname = e.relname
+      JOIN pg_namespace n ON n.oid = c.relnamespace AND n.nspname = 'public'
+      JOIN pg_attribute a ON a.attrelid = c.oid AND a.attname = e.attname
+      WHERE format_type(a.atttypid, a.atttypmod) <> e.expected_type
+    ) AS type_mismatches,
+    (SELECT count(*) FROM expected e
+      JOIN actual a ON a.relname = e.relname AND a.tgname = e.tgname
+      WHERE a.proname = e.fnname AND a.tgenabled = 'O'
+        AND (a.tgtype & 19) = 19 AND (a.tgtype & 108) = 0
+    ) AS existing_expected_triggers,
+    (SELECT count(*) FROM expected e
+      JOIN actual a ON a.relname = e.relname AND a.tgname = e.tgname
+      WHERE NOT (a.proname = e.fnname AND a.tgenabled = 'O'
+        AND (a.tgtype & 19) = 19 AND (a.tgtype & 108) = 0)
+    ) AS conflicting_triggers,
+    (SELECT count(*) FROM actual a
+      WHERE NOT EXISTS (
+        SELECT 1 FROM expected e
+        WHERE e.relname = a.relname AND e.tgname = a.tgname)
+    ) AS unexpected_touch_triggers,
+    (SELECT count(*) FROM fn_expected f
+      JOIN pg_proc p ON p.proname = f.fnname
+      JOIN pg_namespace n ON n.oid = p.pronamespace AND n.nspname = 'public'
+    ) AS functions_present,
+    (SELECT count(*) FROM fn_expected f
+      JOIN pg_proc p ON p.proname = f.fnname
+      JOIN pg_namespace n ON n.oid = p.pronamespace AND n.nspname = 'public'
+      WHERE p.prosecdef
+        OR p.prosrc NOT LIKE '%clock_timestamp%'
+        OR coalesce(p.proconfig::text, '') NOT LIKE '%search_path=pg_catalog, public%'
+    ) AS conflicting_functions
+)
+SELECT current_user AS run_as,
+  current_setting('server_version') AS server_version,
+  missing_columns, type_mismatches, existing_expected_triggers,
+  conflicting_triggers, unexpected_touch_triggers,
+  functions_present, conflicting_functions,
+  (missing_columns + type_mismatches + conflicting_triggers
+    + unexpected_touch_triggers + conflicting_functions) AS blockers
+FROM counts;
+"""
+    )
+
+
 def main():
     check = "--check" in sys.argv
     drift = []
@@ -139,6 +232,7 @@ def main():
             f"{app}.sql": render(app, rows),
             f"99-rollback-{app}.sql": render_rollback(app, rows),
             f"verify-{app}.sql": render_verify(app, rows),
+            f"preflight-{app}.sql": render_preflight(app, rows),
         }
         for name, content in files.items():
             path = OUT / name

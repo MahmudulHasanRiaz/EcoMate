@@ -13,6 +13,7 @@ import {
   resolveScanIdentifier,
 } from '../scanner-resolver';
 import { loadReturnCandidatesForScannedOrder } from './linked-return-candidates';
+import { scannerDrizzleLinkedReturnCandidates } from './linked-return-candidates-drizzle.repository';
 import {
   ResolveOutcome,
   ScanActor,
@@ -48,11 +49,11 @@ export class ReturnReceivePurpose implements ScanPurposeHandler {
     private readonly prisma: PrismaService,
     private readonly returns: ReturnsService,
     // Drizzle read path (packet12-C, 'scanner.reads', flag-off).
-    @Optional() @Inject(DATABASE_SERVICE) database?: DatabaseService,
+    @Optional() @Inject(DATABASE_SERVICE) private database?: DatabaseService,
     @Optional() @Inject(CLOSURE_FLAGS) private flags?: ClosureFlagsService,
   ) {
-    this.drizzleReads = database
-      ? new ScannerDrizzleRepository(database)
+    this.drizzleReads = this.database
+      ? new ScannerDrizzleRepository(this.database)
       : undefined;
   }
   private readonly drizzleReads?: ScannerDrizzleRepository;
@@ -147,6 +148,7 @@ export class ReturnReceivePurpose implements ScanPurposeHandler {
     const scope = await loadReturnCandidatesForScannedOrder(
       this.prisma,
       orderId,
+      scannerDrizzleLinkedReturnCandidates(this.database, this.flags),
     );
     return scope.candidates;
   }

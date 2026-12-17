@@ -1,0 +1,219 @@
+import * as fs from 'fs';
+import * as path from 'path';
+import { CLOSURE_REGISTRY } from '../../flags/closure-flags.registry';
+import {
+  isShadowConfiguredFor,
+  parseShadowConfig,
+  shadowCohortEnvName,
+  shadowOverrideEnvName,
+  shadowSampleRateEnvName,
+} from '../shadow-config';
+import { ShadowCompareService } from '../shadow.service';
+
+/**
+ * Packet37-I wiring prep pins (DEC-27, CUTOVER-GATES §4/C1).
+ * The harness stays UNWIRED and OFF: these tests pin (a) no live
+ * module imports it, (b) the 9 global DRIZZLE_SHADOW_* companions
+ * exist empty/OFF in all four env surfaces, (c) the per-closure
+ * shadow companions do NOT exist yet — tenant-cohort shadow is
+ * therefore not expressible via compose today, only the
+ * all-tenants DRIZZLE_SHADOW_CLOSURES list; the Boss-gated wiring
+ * packet must add DRIZZLE_SHADOW_CLOSURE_<KEY>(+_TENANTS
+ * +_SAMPLE_RATE) for the chosen closure(s) and update pin (c),
+ * and (d) the OFF path is zero-overhead: identity result/error,
+ * no clock, no rng, no metrics, no audit/diff, no shadow thunk.
+ */
+
+const ROOT = path.resolve(__dirname, '..', '..', '..', '..', '..', '..');
+const SRC = path.join(ROOT, 'apps/backend/src');
+const SHADOW_DIR = path.join(SRC, 'database/shadow');
+
+const GLOBAL_SHADOW_ENV = [
+  'DRIZZLE_SHADOW_ENABLED',
+  'DRIZZLE_SHADOW_KILL_SWITCH',
+  'DRIZZLE_SHADOW_CLOSURES',
+  'DRIZZLE_SHADOW_SAMPLE_RATE',
+  'DRIZZLE_SHADOW_MAX_DIFF_RUNS',
+  'DRIZZLE_SHADOW_MAX_SHADOW_ERRORS',
+  'DRIZZLE_SHADOW_MAX_CONCURRENT',
+  'DRIZZLE_SHADOW_TIMEOUT_MS',
+  'DRIZZLE_SHADOW_DIFF_LOG_LIMIT',
+] as const;
+
+function walkTs(dir: string, out: string[] = []): string[] {
+  for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+    const full = path.join(dir, entry.name);
+    if (entry.isDirectory()) walkTs(full, out);
+    else if (entry.name.endsWith('.ts')) out.push(full);
+  }
+  return out;
+}
+
+const read = (rel: string): string =>
+  fs.readFileSync(path.join(ROOT, rel), 'utf8');
+
+describe('shadow harness is unwired (packet37-I pin)', () => {
+  it('no backend source outside database/shadow references it', () => {
+    const offenders: string[] = [];
+    for (const file of walkTs(SRC)) {
+      if (file.startsWith(SHADOW_DIR + path.sep)) continue;
+      const src = fs.readFileSync(file, 'utf8');
+      if (
+        /ShadowModule|SHADOW_COMPARE|ShadowCompareService|database\/shadow|\.runRead\(/.test(
+          src,
+        )
+      ) {
+        offenders.push(path.relative(ROOT, file));
+      }
+    }
+    expect(offenders).toEqual([]);
+  });
+
+  it('departments.reads (first soak candidate) is a registered closure', () => {
+    expect(
+      Object.prototype.hasOwnProperty.call(
+        CLOSURE_REGISTRY,
+        'departments.reads',
+      ),
+    ).toBe(true);
+    expect(shadowOverrideEnvName('departments.reads')).toBe(
+      'DRIZZLE_SHADOW_CLOSURE_DEPARTMENTS_READS',
+    );
+    expect(shadowCohortEnvName('departments.reads')).toBe(
+      'DRIZZLE_SHADOW_CLOSURE_DEPARTMENTS_READS_TENANTS',
+    );
+    expect(shadowSampleRateEnvName('departments.reads')).toBe(
+      'DRIZZLE_SHADOW_CLOSURE_DEPARTMENTS_READS_SAMPLE_RATE',
+    );
+  });
+});
+
+describe('shadow env companions (OFF everywhere)', () => {
+  it('9 global companions present and empty in compose + both .env.example', () => {
+    const compose = read('docker-compose.yml');
+    for (const name of GLOBAL_SHADOW_ENV) {
+      expect(compose).toContain(`${name}: \${${name}:-}`);
+      for (const rel of ['.env.example', 'apps/backend/.env.example']) {
+        expect(read(rel)).toMatch(new RegExp(`^${name}=$`, 'm'));
+      }
+    }
+  });
+
+  it('9 global companions present with empty default in portainer stack', () => {
+    const stack = JSON.parse(read('portainer/portainer-stack.json')) as {
+      env?: Array<{ name: string; default?: string }>;
+    };
+    const env = stack.env ?? [];
+    for (const name of GLOBAL_SHADOW_ENV) {
+      const entry = env.find((e) => e.name === name);
+      expect(entry).toBeDefined();
+      expect(entry?.default ?? '').toBe('');
+    }
+  });
+
+  it('PINNED GAP: no per-closure shadow companion in any env surface yet', () => {
+    // Cohort-scoped shadow (CUTOVER-GATES C-G1: one test tenant)
+    // needs DRIZZLE_SHADOW_CLOSURE_<KEY>_TENANTS passed through.
+    // Until the wiring packet adds it, only the all-tenants
+    // DRIZZLE_SHADOW_CLOSURES list is expressible via compose.
+    for (const rel of [
+      'docker-compose.yml',
+      '.env.example',
+      'apps/backend/.env.example',
+      'portainer/portainer-stack.json',
+    ]) {
+      expect(read(rel)).not.toContain('DRIZZLE_SHADOW_CLOSURE_');
+    }
+  });
+});
+
+describe('OFF zero-overhead (all closures, shipped env)', () => {
+  it('empty env: every registered closure default-off, anyEnabled false', () => {
+    const config = parseShadowConfig({ env: {} as NodeJS.ProcessEnv });
+    expect(config.anyEnabled).toBe(false);
+    expect(config.masterEnabled).toBe(false);
+    expect(config.killSwitchAtBoot).toBe(false);
+    expect(config.closures.size).toBe(Object.keys(CLOSURE_REGISTRY).length);
+    for (const closure of config.closures.values()) {
+      expect(closure.configuredEnabled).toBe(false);
+      expect(closure.source).toBe('default-off');
+    }
+  });
+
+  it('runRead OFF: identity result, no clock/rng/metrics/audit/shadow', async () => {
+    const now = jest.fn(() => 0);
+    const rng = jest.fn(() => 0);
+    const audits: string[] = [];
+    const diffs: unknown[] = [];
+    const service = new ShadowCompareService({
+      env: {} as NodeJS.ProcessEnv,
+      now,
+      rng,
+      auditLog: (line) => audits.push(line),
+      warnLog: () => {},
+      diffSink: (event) => diffs.push(event),
+    });
+    const sentinel = { rows: [1, 2, 3] };
+    const prisma = jest.fn(async () => sentinel);
+    const drizzle = jest.fn(async () => ({ rows: [] }));
+    const result = await service.runRead({
+      key: 'departments.reads',
+      tenantId: '11111111-2222-4333-8444-555555555555',
+      prisma,
+      drizzle,
+    });
+    expect(result).toBe(sentinel);
+    expect(prisma).toHaveBeenCalledTimes(1);
+    expect(drizzle).not.toHaveBeenCalled();
+    expect(now).not.toHaveBeenCalled();
+    expect(rng).not.toHaveBeenCalled();
+    expect(audits).toEqual([]);
+    expect(diffs).toEqual([]);
+    expect(service.metricsAll()).toEqual([]);
+    expect(service.anyEnabled).toBe(false);
+  });
+
+  it('runRead OFF: prisma error propagates by identity, shadow untouched', async () => {
+    const service = new ShadowCompareService({
+      env: {} as NodeJS.ProcessEnv,
+      auditLog: () => {},
+      warnLog: () => {},
+    });
+    const boom = new Error('prisma down');
+    const drizzle = jest.fn(async () => 1);
+    await expect(
+      service.runRead({
+        key: 'departments.reads',
+        prisma: async () => {
+          throw boom;
+        },
+        drizzle,
+      }),
+    ).rejects.toBe(boom);
+    expect(drizzle).not.toHaveBeenCalled();
+    expect(service.metricsAll()).toEqual([]);
+  });
+
+  it('cohort semantics ready for wiring: list+cohort gates by tenant', () => {
+    const tenant = '11111111-2222-4333-8444-555555555555';
+    const config = parseShadowConfig({
+      env: {
+        DRIZZLE_SHADOW_ENABLED: 'true',
+        DRIZZLE_SHADOW_CLOSURES: 'departments.reads',
+        DRIZZLE_SHADOW_CLOSURE_DEPARTMENTS_READS_TENANTS: tenant,
+      } as NodeJS.ProcessEnv,
+    });
+    expect(config.anyEnabled).toBe(true);
+    expect(
+      isShadowConfiguredFor(config, 'departments.reads', tenant),
+    ).not.toBeNull();
+    expect(
+      isShadowConfiguredFor(
+        config,
+        'departments.reads',
+        '99999999-8888-4777-a666-555555555555',
+      ),
+    ).toBeNull();
+    expect(isShadowConfiguredFor(config, 'departments.reads')).toBeNull();
+  });
+});
