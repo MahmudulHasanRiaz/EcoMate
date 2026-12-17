@@ -1,31 +1,98 @@
 import {
+  Inject,
   Injectable,
   NotFoundException,
   ConflictException,
+  Optional,
 } from '@nestjs/common';
 import { PrismaService } from '../prisma/prisma.service';
+import { DATABASE_SERVICE } from '../database/database.module';
+import type { DatabaseService } from '../database/database.service';
+import { CLOSURE_FLAGS, type ClosureFlagsService } from '../database/flags';
+import { getTenantContext, requireTenantId } from '../tenancy/tenant-context';
+import { BrandsDrizzleRepository } from './brands-drizzle.repository';
 import { CreateBrandDto } from './dto/create-brand.dto';
 import { UpdateBrandDto } from './dto/update-brand.dto';
 
 @Injectable()
 export class BrandsService {
-  constructor(private prisma: PrismaService) {}
+  private readonly drizzleReads?: BrandsDrizzleRepository;
+
+  /**
+   * DatabaseService and ClosureFlagsService are optional so existing
+   * tests and any boot without those modules keep working on the
+   * Prisma path (fail-to-Prisma). BrandsModule imports both;
+   * construction never connects (lazy pool), so flag-off boot is
+   * unchanged.
+   */
+  constructor(
+    private prisma: PrismaService,
+    @Optional() @Inject(DATABASE_SERVICE) database?: DatabaseService,
+    @Optional()
+    @Inject(CLOSURE_FLAGS)
+    private flags?: ClosureFlagsService,
+  ) {
+    this.drizzleReads = database
+      ? new BrandsDrizzleRepository(database)
+      : undefined;
+  }
+
+  /**
+   * Dual-path read selection (T2-prep, designations pattern): the
+   * closure-flag system is the only enable path — 'brands.reads'
+   * via DRIZZLE_CLOSURES / DRIZZLE_CLOSURE_BRANDS_READS
+   * (+ optional tenant cohort), gated by the DRIZZLE_DATABASE_ENABLED
+   * master switch. Anything else — flags unwired, default off, master
+   * off, cohort mismatch — is the Prisma path. Rollback is flipping
+   * the closure flag off.
+   *
+   * The cohort check uses the tenant from request context when one
+   * is present (cohort configured + no tenant = off, per closure-flag
+   * semantics); requireTenantId() runs only once Drizzle is selected,
+   * for the query itself, so the Prisma path never gains a tenant-
+   * context requirement it did not have. Enabled but no
+   * DatabaseService wired is a misconfiguration and throws — silently
+   * serving Prisma would mask it, and a Drizzle error likewise
+   * surfaces instead of falling back. Writes stay on Prisma;
+   * update/remove only inherit the flipped existence/_count check via
+   * findOne (they were never atomic with it on the Prisma path
+   * either).
+   */
+  private drizzleRead(): {
+    repository: BrandsDrizzleRepository;
+    tenantId: string;
+  } | null {
+    const tenantId = getTenantContext()?.tenantId;
+    if (!this.flags?.isClosureEnabled('brands.reads', tenantId)) {
+      return null;
+    }
+    if (!this.drizzleReads) {
+      throw new Error(
+        'Closure "brands.reads" is enabled but DatabaseService ' +
+          'is not wired into BrandsModule; refusing to silently ' +
+          'fall back to Prisma',
+      );
+    }
+    return { repository: this.drizzleReads, tenantId: requireTenantId() };
+  }
 
   async create(createBrandDto: CreateBrandDto) {
     const existing = await this.prisma.brand.findFirst({
       where: { slug: createBrandDto.slug },
     });
-
     if (existing) {
       throw new ConflictException('Brand with this slug already exists');
     }
-
     return this.prisma.brand.create({
       data: createBrandDto,
     });
   }
 
   async findAll(activeOnly = false) {
+    const drizzle = this.drizzleRead();
+    if (drizzle) {
+      return drizzle.repository.findAll(drizzle.tenantId, activeOnly);
+    }
     return this.prisma.brand.findMany({
       where: activeOnly ? { isActive: true } : undefined,
       orderBy: { createdAt: 'desc' },
@@ -38,25 +105,25 @@ export class BrandsService {
   }
 
   async findOne(id: string) {
-    const brand = await this.prisma.brand.findFirst({
-      where: { id },
-      include: {
-        _count: {
-          select: { products: true },
-        },
-      },
-    });
-
+    const drizzle = this.drizzleRead();
+    const brand = drizzle
+      ? await drizzle.repository.findOne(drizzle.tenantId, id)
+      : await this.prisma.brand.findFirst({
+          where: { id },
+          include: {
+            _count: {
+              select: { products: true },
+            },
+          },
+        });
     if (!brand) {
       throw new NotFoundException(`Brand with ID ${id} not found`);
     }
-
     return brand;
   }
 
   async update(id: string, updateBrandDto: UpdateBrandDto) {
     await this.findOne(id);
-
     if (updateBrandDto.slug) {
       const existing = await this.prisma.brand.findFirst({
         where: { slug: updateBrandDto.slug },
@@ -65,7 +132,6 @@ export class BrandsService {
         throw new ConflictException('Brand with this slug already exists');
       }
     }
-
     return this.prisma.brand.update({
       where: { id },
       data: updateBrandDto,

@@ -1,11 +1,21 @@
 import {
+  Inject,
   Injectable,
   NotFoundException,
   ConflictException,
   BadRequestException,
+  Optional,
 } from '@nestjs/common';
 import { Prisma } from '@prisma/client';
 import { PrismaService } from '../prisma/prisma.service';
+import { DATABASE_SERVICE } from '../database/database.module';
+import type { DatabaseService } from '../database/database.service';
+import { CLOSURE_FLAGS, type ClosureFlagsService } from '../database/flags';
+import {
+  getTenantContext,
+  requireTenantId,
+} from '../tenancy/tenant-context';
+import { WarehousesDrizzleRepository } from './warehouses-drizzle.repository';
 import { CreateWarehouseDto } from './dto/create-warehouse.dto';
 import { UpdateWarehouseDto } from './dto/update-warehouse.dto';
 import { CreateBinLocationDto } from './dto/create-bin-location.dto';
@@ -21,9 +31,74 @@ import {
 
 @Injectable()
 export class WarehousesService {
-  constructor(private readonly prisma: PrismaService) {}
+  private readonly drizzleReads?: WarehousesDrizzleRepository;
+
+  /**
+   * DatabaseService and ClosureFlagsService are optional so existing
+   * tests and any boot without those modules keep working on the
+   * Prisma path (fail-to-Prisma). WarehousesModule imports both;
+   * construction never connects (lazy pool), so flag-off boot is
+   * unchanged.
+   */
+  constructor(
+    private readonly prisma: PrismaService,
+    @Optional() @Inject(DATABASE_SERVICE) database?: DatabaseService,
+    @Optional() @Inject(CLOSURE_FLAGS)
+    private flags?: ClosureFlagsService,
+  ) {
+    this.drizzleReads = database
+      ? new WarehousesDrizzleRepository(database)
+      : undefined;
+  }
+
+  /**
+   * Dual-path read selection (T2-prep, designations pattern): the
+   * closure-flag system is the only enable path — 'warehouses.reads'
+   * via DRIZZLE_CLOSURES / DRIZZLE_CLOSURE_WAREHOUSES_READS
+   * (+ optional tenant cohort), gated by the DRIZZLE_DATABASE_ENABLED
+   * master switch. Anything else — flags unwired, default off, master
+   * off, cohort mismatch — is the Prisma path. Rollback is flipping
+   * the closure flag off.
+   *
+   * READS ONLY, stock-adjacent caution: only findAll/findOne can flip.
+   * Every warehouse/bin/zone/rack/shelf write and every other read
+   * (findAllBins, listBinLocations, listZones/Racks/Shelves) stays on
+   * Prisma untouched; update/remove only inherit the flipped
+   * existence check via findOne (they were never atomic with it on
+   * the Prisma path either).
+   *
+   * The cohort check uses the tenant from request context when one
+   * is present (cohort configured + no tenant = off, per closure-flag
+   * semantics); requireTenantId() runs only once Drizzle is selected,
+   * for the query itself, so the Prisma path never gains a tenant-
+   * context requirement it did not have. Enabled but no
+   * DatabaseService wired is a misconfiguration and throws — silently
+   * serving Prisma would mask it, and a Drizzle error likewise
+   * surfaces instead of falling back.
+   */
+  private drizzleRead(): {
+    repository: WarehousesDrizzleRepository;
+    tenantId: string;
+  } | null {
+    const tenantId = getTenantContext()?.tenantId;
+    if (!this.flags?.isClosureEnabled('warehouses.reads', tenantId)) {
+      return null;
+    }
+    if (!this.drizzleReads) {
+      throw new Error(
+        'Closure "warehouses.reads" is enabled but DatabaseService ' +
+          'is not wired into WarehousesModule; refusing to silently ' +
+          'fall back to Prisma',
+      );
+    }
+    return { repository: this.drizzleReads, tenantId: requireTenantId() };
+  }
 
   async findAll(type?: string) {
+    const drizzle = this.drizzleRead();
+    if (drizzle) {
+      return drizzle.repository.findAll(drizzle.tenantId, type);
+    }
     const where: any = {};
     if (type) {
       where.type = type;
@@ -41,12 +116,15 @@ export class WarehousesService {
   }
 
   async findOne(id: string) {
-    const warehouse = await this.prisma.warehouse.findFirst({
-      where: { id },
-      include: {
-        binLocations: { orderBy: { code: 'asc' } },
-      },
-    });
+    const drizzle = this.drizzleRead();
+    const warehouse = drizzle
+      ? await drizzle.repository.findOne(drizzle.tenantId, id)
+      : await this.prisma.warehouse.findFirst({
+          where: { id },
+          include: {
+            binLocations: { orderBy: { code: 'asc' } },
+          },
+        });
     if (!warehouse) {
       throw new NotFoundException('Warehouse not found');
     }

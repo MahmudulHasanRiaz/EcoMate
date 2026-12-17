@@ -529,6 +529,46 @@
       "default": ""
     },
     {
+      "name": "DRIZZLE_CLOSURE_ATTRIBUTES_READS",
+      "label": "Per-closure override for attributes.reads (true/false; empty = DRIZZLE_CLOSURES list decides)",
+      "default": ""
+    },
+    {
+      "name": "DRIZZLE_CLOSURE_ATTRIBUTES_READS_TENANTS",
+      "label": "Tenant-cohort allowlist for attributes.reads (comma-separated tenant UUIDs; empty/* = all tenants)",
+      "default": ""
+    },
+    {
+      "name": "DRIZZLE_CLOSURE_BRANDS_READS",
+      "label": "Per-closure override for brands.reads (true/false; empty = DRIZZLE_CLOSURES list decides)",
+      "default": ""
+    },
+    {
+      "name": "DRIZZLE_CLOSURE_BRANDS_READS_TENANTS",
+      "label": "Tenant-cohort allowlist for brands.reads (comma-separated tenant UUIDs; empty/* = all tenants)",
+      "default": ""
+    },
+    {
+      "name": "DRIZZLE_CLOSURE_WAREHOUSES_READS",
+      "label": "Per-closure override for warehouses.reads (true/false; empty = DRIZZLE_CLOSURES list decides)",
+      "default": ""
+    },
+    {
+      "name": "DRIZZLE_CLOSURE_WAREHOUSES_READS_TENANTS",
+      "label": "Tenant-cohort allowlist for warehouses.reads (comma-separated tenant UUIDs; empty/* = all tenants)",
+      "default": ""
+    },
+    {
+      "name": "DRIZZLE_CLOSURE_EMPLOYEES_READS",
+      "label": "Per-closure override for employees.reads (true/false; empty = DRIZZLE_CLOSURES list decides)",
+      "default": ""
+    },
+    {
+      "name": "DRIZZLE_CLOSURE_EMPLOYEES_READS_TENANTS",
+      "label": "Tenant-cohort allowlist for employees.reads (comma-separated tenant UUIDs; empty/* = all tenants)",
+      "default": ""
+    },
+    {
       "default": "30",
       "label": "Per-tenant Prisma client cache cap (30 = 60 max tenant conns, inside the 300 max_connections; k6-measured: each client costs ~25-40 MB heap, 60 does not fit)",
       "name": "TENANT_PRISMA_MAX_CLIENTS"

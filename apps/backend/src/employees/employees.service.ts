@@ -1,5 +1,10 @@
-import { tenantCompound } from '../tenancy/tenant-context';
 import {
+  getTenantContext,
+  requireTenantId,
+  tenantCompound,
+} from '../tenancy/tenant-context';
+import {
+  Inject,
   Injectable,
   NotFoundException,
   ConflictException,
@@ -31,6 +36,10 @@ import { UpdateBankAccountDto } from './dto/update-bank-account.dto';
 import { toDhakaDateOnly, dhakaDateParts } from '../common/utils/dhaka-time';
 import { assertNoEscalation } from '../common/permissions/no-escalation';
 import { sanitizePermissions } from '../common/permissions/effective-permissions';
+import { DATABASE_SERVICE } from '../database/database.module';
+import type { DatabaseService } from '../database/database.service';
+import { CLOSURE_FLAGS, type ClosureFlagsService } from '../database/flags';
+import { EmployeesDrizzleRepository } from './employees-drizzle.repository';
 
 const TERMINAL_STATUSES: EmployeeStatus[] = ['terminated', 'resigned'];
 
@@ -177,6 +186,8 @@ export const DEFAULT_ACCESS_PRESET_ID = 'system-preset-manager';
 
 @Injectable()
 export class EmployeesService {
+  private readonly drizzleReads?: EmployeesDrizzleRepository;
+
   constructor(
     private prisma: PrismaService,
     // Central auth client (global module). @Optional so unit tests that
@@ -184,7 +195,61 @@ export class EmployeesService {
     // MUST be present (Nest injects it from CentralAuthModule).
     @Optional()
     private readonly centralAuth?: CentralAuthClient,
-  ) {}
+    // DatabaseService and ClosureFlagsService are optional so existing
+    // tests and any boot without those modules keep working on the
+    // Prisma path (fail-to-Prisma). EmployeesModule imports both;
+    // construction never connects (lazy pool), so flag-off boot is
+    // unchanged.
+    @Optional() @Inject(DATABASE_SERVICE) database?: DatabaseService,
+    @Optional() @Inject(CLOSURE_FLAGS)
+    private flags?: ClosureFlagsService,
+  ) {
+    this.drizzleReads = database
+      ? new EmployeesDrizzleRepository(database)
+      : undefined;
+  }
+
+  /**
+   * Dual-path read selection (designations pattern): the closure-flag
+   * system is the only enable path — 'employees.reads' via
+   * DRIZZLE_CLOSURES / DRIZZLE_CLOSURE_EMPLOYEES_READS (+ optional
+   * tenant cohort), gated by the DRIZZLE_DATABASE_ENABLED master
+   * switch. Anything else — flags unwired, default off, master off,
+   * cohort mismatch — is the Prisma path. Rollback is flipping the
+   * closure flag off. The flag must stay OFF until the DEC-22
+   * golden proof passes, including Decimal salary/salary-structure
+   * equivalence (money handling is prep-only, not finalised — see
+   * employees-drizzle.repository.ts).
+   *
+   * The cohort check uses the tenant from request context when one
+   * is present (cohort configured + no tenant = off, per closure-flag
+   * semantics); requireTenantId() runs only once Drizzle is selected,
+   * for the query itself, so the Prisma path never gains a tenant-
+   * context requirement it did not have. Enabled but no
+   * DatabaseService wired is a misconfiguration and throws — silently
+   * serving Prisma would mask it, and a Drizzle error likewise
+   * surfaces instead of falling back. Only the Employee row/include
+   * read flips: identity assembly (attachIdentity/attachIdentities)
+   * and all writes stay exactly as they are; remove() only inherits
+   * the flipped findOne.
+   */
+  private drizzleRead(): {
+    repository: EmployeesDrizzleRepository;
+    tenantId: string;
+  } | null {
+    const tenantId = getTenantContext()?.tenantId;
+    if (!this.flags?.isClosureEnabled('employees.reads', tenantId)) {
+      return null;
+    }
+    if (!this.drizzleReads) {
+      throw new Error(
+        'Closure "employees.reads" is enabled but DatabaseService ' +
+          'is not wired into EmployeesModule; refusing to silently ' +
+          'fall back to Prisma',
+      );
+    }
+    return { repository: this.drizzleReads, tenantId: requireTenantId() };
+  }
 
   /** Central client or a fail-closed 503 (central mode without the client). */
   private requireCentralAuth(): CentralAuthClient {
@@ -338,6 +403,14 @@ export class EmployeesService {
   async findAll(query: EmployeeListQuery = {}) {
     const page = query.page ?? 1;
     const perPage = Math.min(100, Math.max(1, Math.floor(query.perPage ?? 20) || 20));
+    const drizzle = this.drizzleRead();
+    if (drizzle) {
+      const { data, meta } = await drizzle.repository.findAll(
+        drizzle.tenantId,
+        { ...query, page, perPage },
+      );
+      return { data: await this.attachIdentities(data), meta };
+    }
     const where: any = {};
     if (query.status) where.status = query.status;
     if (query.departmentId) where.departmentId = query.departmentId;
@@ -429,10 +502,13 @@ export class EmployeesService {
   }
 
   async findOne(id: string) {
-    const employee = await this.prisma.employee.findFirst({
-      where: { id },
-      include: EMPLOYEE_DETAIL_INCLUDE,
-    });
+    const drizzle = this.drizzleRead();
+    const employee = drizzle
+      ? await drizzle.repository.findOne(drizzle.tenantId, id)
+      : await this.prisma.employee.findFirst({
+          where: { id },
+          include: EMPLOYEE_DETAIL_INCLUDE,
+        });
     if (!employee) throw new NotFoundException('Employee not found');
     return this.attachIdentity(employee);
   }
