@@ -27,7 +27,10 @@ import { DATABASE_SERVICE } from '../database/database.module';
 import type { DatabaseService } from '../database/database.service';
 import { CLOSURE_FLAGS, type ClosureFlagsService } from '../database/flags';
 import { getTenantContext, requireTenantId } from '../tenancy/tenant-context';
-import { ReturnsDrizzleRepository } from './returns-drizzle.repository';
+import {
+  ReturnsDrizzleRepository,
+  selectReturnsWrites,
+} from './returns-drizzle.repository';
 
 export interface ReturnItemInput {
   productId: string;
@@ -134,6 +137,11 @@ export class ReturnsService {
           'refusing to silently fall back to Prisma',
       );
     return { repository: this.drizzleReads, tenantId: requireTenantId() };
+  }
+
+  /** Packet20g SAFE writes ('returns.writes', flag-off). */
+  private drizzleWrite() {
+    return selectReturnsWrites(this.flags, this.drizzleReads);
   }
 
 
@@ -725,16 +733,22 @@ export class ReturnsService {
     const returnType = ((restocked as any).type ?? (ret as any).type) as string;
     const courier = ((restocked as any).courier ?? (ret as any).courier) as string | null;
     const orderId = ((restocked as any).orderId ?? (ret as any).orderId) as string;
-    if (returnType === 'FULL') {
-      await this.prisma.dispatch.updateMany({
-        where: { orderId, ...(courier ? { courier: courier as any } : {}) },
-        data: { status: 'RETURNED' as any },
-      });
-    } else if (returnType === 'PARTIAL') {
-      await this.prisma.dispatch.updateMany({
-        where: { orderId, ...(courier ? { courier: courier as any } : {}) },
-        data: { status: 'PARTIAL' as any },
-      });
+    if (returnType === 'FULL' || returnType === 'PARTIAL') {
+      const status = returnType === 'FULL' ? 'RETURNED' : 'PARTIAL';
+      const drizzle = this.drizzleWrite();
+      if (drizzle) {
+        await drizzle.repository.updateDispatchStatusForReturn(
+          drizzle.tenantId,
+          orderId,
+          courier,
+          status,
+        );
+      } else {
+        await this.prisma.dispatch.updateMany({
+          where: { orderId, ...(courier ? { courier: courier as any } : {}) },
+          data: { status: status as any },
+        });
+      }
     }
     return restocked;
   }
@@ -938,12 +952,24 @@ export class ReturnsService {
   async setReturnTransit(id: string, courierStatus?: string | null) {
     const ret = await this.load(id);
     if ((ret as any).status === 'REQUESTED') {
+      const fields = {
+        status: 'IN_TRANSIT',
+        courierStatus: courierStatus ?? (ret as any).courierStatus,
+      };
+      const drizzle = this.drizzleWrite();
+      if (drizzle)
+        return drizzle.repository.updateReturnFields(drizzle.tenantId, id, fields);
       return this.prisma.return.update({
         where: { id },
-        data: { status: 'IN_TRANSIT' as any, courierStatus: courierStatus ?? (ret as any).courierStatus },
+        data: { status: 'IN_TRANSIT' as any, courierStatus: fields.courierStatus },
       });
     }
     if (courierStatus && courierStatus !== (ret as any).courierStatus) {
+      const drizzle = this.drizzleWrite();
+      if (drizzle)
+        return drizzle.repository.updateReturnFields(drizzle.tenantId, id, {
+          courierStatus,
+        });
       return this.prisma.return.update({ where: { id }, data: { courierStatus } });
     }
     return ret;
@@ -978,6 +1004,9 @@ export class ReturnsService {
       data.status = 'DELIVERED';
     }
     if (Object.keys(data).length === 0) return ret;
+    const drizzle = this.drizzleWrite();
+    if (drizzle)
+      return drizzle.repository.updateReturnFields(drizzle.tenantId, id, data);
     return this.prisma.return.update({ where: { id }, data: data as any });
   }
 
@@ -985,6 +1014,11 @@ export class ReturnsService {
     await this.load(id);
     const refund = await this.prisma.refund.findFirst({ where: { id: dto.refundId } });
     if (!refund) throw new NotFoundException(`Refund not found: ${dto.refundId}`);
+    const drizzle = this.drizzleWrite();
+    if (drizzle)
+      return drizzle.repository.updateReturnFields(drizzle.tenantId, id, {
+        refundId: dto.refundId,
+      });
     return this.prisma.return.update({ where: { id }, data: { refundId: dto.refundId } });
   }
 
@@ -993,6 +1027,11 @@ export class ReturnsService {
     if ((ret as any).status === 'CLOSED') {
       throw new BadRequestException('Return is already CLOSED');
     }
+    const drizzle = this.drizzleWrite();
+    if (drizzle)
+      return drizzle.repository.updateReturnFields(drizzle.tenantId, id, {
+        status: 'CLOSED',
+      });
     return this.prisma.return.update({ where: { id }, data: { status: 'CLOSED' as any } });
   }
 

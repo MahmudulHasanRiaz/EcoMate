@@ -6,8 +6,9 @@ import { ClosureFlagsModule } from '../database/flags';
 
 /**
  * DatabaseModule + ClosureFlagsModule imported for the
- * closure-flag-gated Drizzle read path ('shipment.reads',
- * packet16-E). Safe while off: lazy pool, fail-to-Prisma.
+ * closure-flag-gated Drizzle paths ('shipment.reads'
+ * packet16-E, 'shipment.writes' packet20i). Safe while
+ * off: lazy pool, fail-to-Prisma.
  */
 @Module({
   imports: [DatabaseModule, ClosureFlagsModule],

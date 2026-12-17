@@ -22,7 +22,11 @@ import { getTenantContext, requireTenantId } from '../tenancy/tenant-context';
  *    writes in the same closure;
  *  - every write / $transaction (product/variant/category/tag/brand/
  *    attribute/order creation and update, stock levelling, money
- *    fields on imported orders).
+ *    fields on imported orders). Packet20i write census: 19 sites
+ *    (import.service 16, order-import $transaction order+items 2,
+ *    ensureStatuses orderStatus.create 1) — ALL pinned import
+ *    execution/stock/money/exactly-once; no SAFE config/status
+ *    leg exists, no 'import.writes' closure.
  * What converts is exactly the read-only preload that runs BEFORE
  * any row is written: product-import cache preload (8 Prisma sites:
  * category/tag/brand/attribute+values/media/product/variant

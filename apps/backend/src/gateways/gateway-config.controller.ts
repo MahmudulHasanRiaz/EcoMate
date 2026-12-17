@@ -17,7 +17,11 @@ import {
 } from '@nestjs/common';
 import { DATABASE_SERVICE } from '../database/database.module';
 import type { DatabaseService } from '../database/database.service';
-import { CLOSURE_FLAGS, type ClosureFlagsService } from '../database/flags';
+import {
+  CLOSURE_FLAGS,
+  type ClosureFlagsService,
+  type ClosureKey,
+} from '../database/flags';
 import { getTenantContext, requireTenantId } from '../tenancy/tenant-context';
 import { GatewaysDrizzleRepository } from './gateways-drizzle.repository';
 import { Prisma } from '@prisma/client';
@@ -32,7 +36,11 @@ import {
   ensureGatewaySettlementAccount,
   normalizeAccountId,
 } from '../payments/payment-account';
-import { gatewayFeatureFor, paymentOptionFeatureFor, isPipraPayConfigured } from './gateway-feature';
+import {
+  gatewayFeatureFor,
+  paymentOptionFeatureFor,
+  isPipraPayConfigured,
+} from './gateway-feature';
 import {
   CreateBankAccountDto,
   UpdateBankAccountDto,
@@ -96,7 +104,40 @@ export class GatewayConfigController implements OnApplicationBootstrap {
     return { repository: this.drizzleReads, tenantId: requireTenantId() };
   }
 
-  private gatewayEntitled(gateway: { code: string; type?: string | null; paymentOptionType?: string | null }): boolean {
+  /**
+   * Dual-path write selection (packet20b): 'gateways.writes'
+   * via DRIZZLE_CLOSURES / DRIZZLE_CLOSURE_GATEWAYS_WRITES
+   * (+ optional _TENANTS cohort), gated by
+   * DRIZZLE_DATABASE_ENABLED. Default off = Prisma; rollback
+   * is flipping the flag off. ONLY safe config writes flip:
+   * upsertOption, product/combo override upsert/delete,
+   * bank-account create/update/delete — none reads or writes
+   * credential values, moves money, or is exactly-once.
+   * PINNED on Prisma even when enabled: createGateway/
+   * upsertGateway (credentials merge reads+writes secrets,
+   * settlement ensure cross-module), ensureStandardGateways
+   * seed, BkashPgw/PipraPay payment writes. Registry entry +
+   * env companions land in the parent integration packet
+   * (not touched here; the ClosureKey cast goes away then).
+   * Flags-unwired short-circuits before tenant context.
+   */
+  private drizzleWrite() {
+    if (!this.flags) return null;
+    const tenantId = getTenantContext()?.tenantId;
+    if (!this.flags.isClosureEnabled('gateways.writes' as ClosureKey, tenantId))
+      return null;
+    if (!this.drizzleReads)
+      throw new Error(
+        'Closure "gateways.writes" is enabled but DatabaseService is not wired into GatewayModule; refusing to silently fall back to Prisma',
+      );
+    return { repository: this.drizzleReads, tenantId: requireTenantId() };
+  }
+
+  private gatewayEntitled(gateway: {
+    code: string;
+    type?: string | null;
+    paymentOptionType?: string | null;
+  }): boolean {
     if (!this.featureFlags) return true;
     return this.featureFlags.canUse(gatewayFeatureFor(gateway));
   }
@@ -112,14 +153,20 @@ export class GatewayConfigController implements OnApplicationBootstrap {
     }
   }
 
-  private assertGatewayEntitled(gateway: { code: string; type?: string | null; paymentOptionType?: string | null }): void {
+  private assertGatewayEntitled(gateway: {
+    code: string;
+    type?: string | null;
+    paymentOptionType?: string | null;
+  }): void {
     this.assertFeatureEntitled(gatewayFeatureFor(gateway));
   }
 
   /** Entitled AND (for PipraPay) configured — customer/staff visibility. */
   private gatewayVisible(gateway: any): boolean {
-    return this.gatewayEntitled(gateway)
-      && (gateway.code !== 'piprapay' || isPipraPayConfigured(gateway.credentials));
+    return (
+      this.gatewayEntitled(gateway) &&
+      (gateway.code !== 'piprapay' || isPipraPayConfigured(gateway.credentials))
+    );
   }
 
   /**
@@ -316,7 +363,7 @@ export class GatewayConfigController implements OnApplicationBootstrap {
     ];
     for (const g of gateways) {
       await this.prisma.paymentGateway.upsert({
-        where: { tenantId_code: tenantCompound({  code: g.code  }) },
+        where: { tenantId_code: tenantCompound({ code: g.code }) },
         create: g,
         update: {},
       });
@@ -349,7 +396,9 @@ export class GatewayConfigController implements OnApplicationBootstrap {
   @Get()
   async findAll(@Query('surface') surface?: string) {
     const isPos = surface === 'pos';
-    const surfaceWhere = isPos ? { showOnPos: true } : { showOnStorefront: true };
+    const surfaceWhere = isPos
+      ? { showOnPos: true }
+      : { showOnStorefront: true };
     const gateways = await this.prisma.paymentGateway.findMany({
       where: {
         enabled: true,
@@ -373,18 +422,18 @@ export class GatewayConfigController implements OnApplicationBootstrap {
     return gateways
       .filter((g) => this.gatewayVisible(g))
       .map((g) => ({
-      id: g.id,
-      code: g.code,
-      name: g.name,
-      type: g.type,
-      paymentOptionType: g.paymentOptionType,
-      paymentOptionName: g.paymentOption?.name,
-      enabled: g.enabled,
-      mode: g.mode,
-      phoneNumber: g.phoneNumber,
-      logoUrl: g.logoUrl,
-      bankAccounts: ((g as any).bankAccounts ?? []).map(toPublicBankAccount),
-    }));
+        id: g.id,
+        code: g.code,
+        name: g.name,
+        type: g.type,
+        paymentOptionType: g.paymentOptionType,
+        paymentOptionName: g.paymentOption?.name,
+        enabled: g.enabled,
+        mode: g.mode,
+        phoneNumber: g.phoneNumber,
+        logoUrl: g.logoUrl,
+        bankAccounts: ((g as any).bankAccounts ?? []).map(toPublicBankAccount),
+      }));
   }
 
   // ============ ADMIN: Payment Options CRUD ============
@@ -399,15 +448,17 @@ export class GatewayConfigController implements OnApplicationBootstrap {
     const options: any[] = drizzle
       ? await drizzle.repository.findAllOptions(drizzle.tenantId)
       : await this.prisma.paymentOption.findMany({
-      orderBy: { sortOrder: 'asc' },
-      include: {
-        gateways: {
           orderBy: { sortOrder: 'asc' },
           include: {
-            account: { select: { id: true, code: true, name: true, type: true } },
+            gateways: {
+              orderBy: { sortOrder: 'asc' },
+              include: {
+                account: {
+                  select: { id: true, code: true, name: true, type: true },
+                },
+              },
+            },
           },
-        },
-      },
         });
     // SECURITY (2026-10-27): the nested gateways include used to return raw
     // credential VALUES — Prisma include without select returns every scalar
@@ -420,28 +471,34 @@ export class GatewayConfigController implements OnApplicationBootstrap {
     return options
       .filter((o) => {
         const feature = paymentOptionFeatureFor(o.type);
-        return !feature || !this.featureFlags || this.featureFlags.canUse(feature);
+        return (
+          !feature || !this.featureFlags || this.featureFlags.canUse(feature)
+        );
       })
       .map((o) => ({
-      ...o,
-      gateways: o.gateways.filter((g: any) => this.gatewayEntitled(g)).map((g: any) => {
-        const { credentials, credentialKeys: precomputedKeys, ...rest } = g;
-        return {
-          ...rest,
-          // Drizzle path: keys precomputed in SQL, values never selected.
-          credentialKeys:
-            precomputedKeys ??
-            (credentials && typeof credentials === 'object'
-              ? Object.entries(credentials as Record<string, unknown>)
-                  .filter(
-                    ([, v]) =>
-                      (typeof v === 'string' && v.trim() !== '') ||
-                      (typeof v !== 'string' && v !== null && v !== undefined),
-                  )
-                  .map(([k]) => k)
-              : []),
-        };
-      }),
+        ...o,
+        gateways: o.gateways
+          .filter((g: any) => this.gatewayEntitled(g))
+          .map((g: any) => {
+            const { credentials, credentialKeys: precomputedKeys, ...rest } = g;
+            return {
+              ...rest,
+              // Drizzle path: keys precomputed in SQL, values never selected.
+              credentialKeys:
+                precomputedKeys ??
+                (credentials && typeof credentials === 'object'
+                  ? Object.entries(credentials as Record<string, unknown>)
+                      .filter(
+                        ([, v]) =>
+                          (typeof v === 'string' && v.trim() !== '') ||
+                          (typeof v !== 'string' &&
+                            v !== null &&
+                            v !== undefined),
+                      )
+                      .map(([k]) => k)
+                  : []),
+            };
+          }),
       }));
   }
 
@@ -473,6 +530,14 @@ export class GatewayConfigController implements OnApplicationBootstrap {
       data.description = dto.description;
     if (typeof dto?.enabled === 'boolean') data.enabled = dto.enabled;
     if (typeof dto?.sortOrder === 'number') data.sortOrder = dto.sortOrder;
+    const drizzle = this.drizzleWrite();
+    if (drizzle)
+      return drizzle.repository.upsertOption(
+        drizzle.tenantId,
+        type,
+        data,
+        displayNames[type] || type,
+      );
     return this.prisma.paymentOption.upsert({
       where: { tenantId_type: tenantCompound({ type }) },
       create: { type, name: displayNames[type] || type, ...data },
@@ -492,52 +557,56 @@ export class GatewayConfigController implements OnApplicationBootstrap {
     const gateways: any[] = drizzle
       ? await drizzle.repository.findAllAdmin(drizzle.tenantId, optionType)
       : await this.prisma.paymentGateway.findMany({
-      where,
-      orderBy: [{ paymentOptionType: 'asc' }, { sortOrder: 'asc' }],
-      include: {
-        paymentOption: true,
-        account: { select: { id: true, code: true, name: true, type: true } },
-        // Admin manages all accounts, including inactive ones.
-        bankAccounts: { orderBy: { sortOrder: 'asc' } },
-      },
+          where,
+          orderBy: [{ paymentOptionType: 'asc' }, { sortOrder: 'asc' }],
+          include: {
+            paymentOption: true,
+            account: {
+              select: { id: true, code: true, name: true, type: true },
+            },
+            // Admin manages all accounts, including inactive ones.
+            bankAccounts: { orderBy: { sortOrder: 'asc' } },
+          },
         });
-    return gateways.filter((g) => this.gatewayEntitled(g)).map((g) => ({
-      id: g.id,
-      code: g.code,
-      name: g.name,
-      type: g.type,
-      paymentOptionType: g.paymentOptionType,
-      paymentOptionName: g.paymentOption?.name,
-      paymentOptionEnabled: g.paymentOption?.enabled,
-      enabled: g.enabled,
-      showOnStorefront: g.showOnStorefront,
-      showOnAdmin: g.showOnAdmin,
-      showOnPos: g.showOnPos,
-      logoUrl: g.logoUrl,
-      mode: g.mode,
-      phoneNumber: g.phoneNumber,
-      accountId: g.accountId,
-      account: g.account,
-      // SECURITY (2026-10-25): never return credential VALUES from a
-      // list endpoint — only which keys are set. Editing is blank=keep
-      // (see upsertGateway merge below); no endpoint reveals values.
-      credentialKeys:
-        g.credentialKeys ??
-        (g.credentials && typeof g.credentials === 'object'
-          ? Object.entries(g.credentials as Record<string, unknown>)
-              .filter(
-                ([, v]) =>
-                  (typeof v === 'string' && v.trim() !== '') ||
-                  (typeof v !== 'string' && v !== null && v !== undefined),
-              )
-              .map(([k]) => k)
-          : []),
-      sortOrder: g.sortOrder,
-      bankAccounts: ((g as any).bankAccounts ?? []).map(toPublicBankAccount),
-      // D (owner-locked): tri-state overrides — null = use global default.
-      staffAutoVerifiedOverride: g.staffAutoVerifiedOverride,
-      editAllowedOverride: g.editAllowedOverride,
-    }));
+    return gateways
+      .filter((g) => this.gatewayEntitled(g))
+      .map((g) => ({
+        id: g.id,
+        code: g.code,
+        name: g.name,
+        type: g.type,
+        paymentOptionType: g.paymentOptionType,
+        paymentOptionName: g.paymentOption?.name,
+        paymentOptionEnabled: g.paymentOption?.enabled,
+        enabled: g.enabled,
+        showOnStorefront: g.showOnStorefront,
+        showOnAdmin: g.showOnAdmin,
+        showOnPos: g.showOnPos,
+        logoUrl: g.logoUrl,
+        mode: g.mode,
+        phoneNumber: g.phoneNumber,
+        accountId: g.accountId,
+        account: g.account,
+        // SECURITY (2026-10-25): never return credential VALUES from a
+        // list endpoint — only which keys are set. Editing is blank=keep
+        // (see upsertGateway merge below); no endpoint reveals values.
+        credentialKeys:
+          g.credentialKeys ??
+          (g.credentials && typeof g.credentials === 'object'
+            ? Object.entries(g.credentials as Record<string, unknown>)
+                .filter(
+                  ([, v]) =>
+                    (typeof v === 'string' && v.trim() !== '') ||
+                    (typeof v !== 'string' && v !== null && v !== undefined),
+                )
+                .map(([k]) => k)
+            : []),
+        sortOrder: g.sortOrder,
+        bankAccounts: ((g as any).bankAccounts ?? []).map(toPublicBankAccount),
+        // D (owner-locked): tri-state overrides — null = use global default.
+        staffAutoVerifiedOverride: g.staffAutoVerifiedOverride,
+        editAllowedOverride: g.editAllowedOverride,
+      }));
   }
 
   // ============ STAFF-SAFE: Payment-form gateway list (D17) ============
@@ -561,43 +630,53 @@ export class GatewayConfigController implements OnApplicationBootstrap {
       orderBy: [{ paymentOptionType: 'asc' }, { sortOrder: 'asc' }],
       include: {
         account: {
-          select: { id: true, code: true, name: true, type: true, isActive: true },
+          select: {
+            id: true,
+            code: true,
+            name: true,
+            type: true,
+            isActive: true,
+          },
         },
       },
     });
     return gateways
       .filter((g) => this.gatewayVisible(g))
       .map((g) => ({
-      id: g.id,
-      code: g.code,
-      name: g.name,
-      type: g.type,
-      paymentOptionType: g.paymentOptionType,
-      enabled: g.enabled,
-      showOnAdmin: g.showOnAdmin,
-      logoUrl: g.logoUrl,
-      phoneNumber: g.phoneNumber,
-      accountId: g.accountId,
-      // A deactivated mapped account reads as unmapped here — the same
-      // stale-mapping warning the form used to derive from the account
-      // tree, without needing that admin-only call.
-      account:
-        g.account && g.account.isActive !== false
-          ? {
-              id: g.account.id,
-              code: g.account.code,
-              name: g.account.name,
-              type: g.account.type,
-            }
-          : null,
-    }));
+        id: g.id,
+        code: g.code,
+        name: g.name,
+        type: g.type,
+        paymentOptionType: g.paymentOptionType,
+        enabled: g.enabled,
+        showOnAdmin: g.showOnAdmin,
+        logoUrl: g.logoUrl,
+        phoneNumber: g.phoneNumber,
+        accountId: g.accountId,
+        // A deactivated mapped account reads as unmapped here — the same
+        // stale-mapping warning the form used to derive from the account
+        // tree, without needing that admin-only call.
+        account:
+          g.account && g.account.isActive !== false
+            ? {
+                id: g.account.id,
+                code: g.account.code,
+                name: g.account.name,
+                type: g.account.type,
+              }
+            : null,
+      }));
   }
 
   @Permissions('create_gateways')
   @RequiresFeature('admin_payments')
   @Post()
   async createGateway(@Body() dto: any) {
-    this.assertGatewayEntitled({ code: String(dto.code ?? ''), type: dto.type, paymentOptionType: dto.paymentOptionType });
+    this.assertGatewayEntitled({
+      code: String(dto.code ?? ''),
+      type: dto.type,
+      paymentOptionType: dto.paymentOptionType,
+    });
     const phoneNumber = dto.phoneNumber
       ? normalizePhone(dto.phoneNumber)
       : null;
@@ -639,7 +718,10 @@ export class GatewayConfigController implements OnApplicationBootstrap {
       };
     };
     if (!created.accountId) {
-      const ensured = await ensureGatewaySettlementAccount(this.prisma, created);
+      const ensured = await ensureGatewaySettlementAccount(
+        this.prisma,
+        created,
+      );
       if (ensured.mapped)
         return maskCreated({ ...created, accountId: ensured.accountId });
     }
@@ -650,7 +732,11 @@ export class GatewayConfigController implements OnApplicationBootstrap {
   @RequiresFeature('admin_payments')
   @Put(':code')
   async upsertGateway(@Param('code') code: string, @Body() dto: any) {
-    this.assertGatewayEntitled({ code, type: dto.type, paymentOptionType: dto.paymentOptionType });
+    this.assertGatewayEntitled({
+      code,
+      type: dto.type,
+      paymentOptionType: dto.paymentOptionType,
+    });
     const phoneNumber = dto.phoneNumber
       ? normalizePhone(dto.phoneNumber)
       : null;
@@ -673,12 +759,18 @@ export class GatewayConfigController implements OnApplicationBootstrap {
     }
     if ('editAllowedOverride' in dto) {
       overrideUpdate.editAllowedOverride =
-        dto.editAllowedOverride === null ? null : dto.editAllowedOverride === true;
+        dto.editAllowedOverride === null
+          ? null
+          : dto.editAllowedOverride === true;
     }
     // D6: surface flags + logo — same present-key discipline as the
     // overrides: an absent key leaves the stored value untouched.
     const surfaceUpdate: Record<string, boolean | string | null> = {};
-    for (const key of ['showOnStorefront', 'showOnAdmin', 'showOnPos'] as const) {
+    for (const key of [
+      'showOnStorefront',
+      'showOnAdmin',
+      'showOnPos',
+    ] as const) {
       if (key in dto) surfaceUpdate[key] = dto[key] === true;
     }
     if ('logoUrl' in dto) surfaceUpdate.logoUrl = dto.logoUrl || null;
@@ -702,12 +794,14 @@ export class GatewayConfigController implements OnApplicationBootstrap {
         : {};
     const mergedCreds = { ...existingCreds };
     for (const [k, v] of Object.entries(suppliedCreds)) {
-      if (typeof v === 'string' ? v.trim() !== '' : v !== null && v !== undefined) {
+      if (
+        typeof v === 'string' ? v.trim() !== '' : v !== null && v !== undefined
+      ) {
         mergedCreds[k] = v;
       }
     }
     const saved = await this.prisma.paymentGateway.upsert({
-      where: { tenantId_code: tenantCompound({  code  }) },
+      where: { tenantId_code: tenantCompound({ code }) },
       create: {
         code,
         name: dto.name,
@@ -774,7 +868,10 @@ export class GatewayConfigController implements OnApplicationBootstrap {
   async findProductOverrides(@Param('productId') productId: string) {
     const drizzle = this.drizzleRead();
     if (drizzle)
-      return drizzle.repository.findProductOverrides(drizzle.tenantId, productId);
+      return drizzle.repository.findProductOverrides(
+        drizzle.tenantId,
+        productId,
+      );
     return this.prisma.productPaymentOption.findMany({
       where: { productId },
       include: { paymentOption: true },
@@ -795,6 +892,15 @@ export class GatewayConfigController implements OnApplicationBootstrap {
     },
   ) {
     this.assertFeatureEntitled(paymentOptionFeatureFor(type));
+    const drizzle = this.drizzleWrite();
+    if (drizzle)
+      return drizzle.repository.upsertOverride(
+        drizzle.tenantId,
+        'product',
+        productId,
+        type,
+        dto,
+      );
     await this.ensurePaymentOption(type);
     return this.prisma.productPaymentOption.upsert({
       where: {
@@ -822,7 +928,15 @@ export class GatewayConfigController implements OnApplicationBootstrap {
     @Param('type') type: PaymentOptionType,
   ) {
     this.assertFeatureEntitled(paymentOptionFeatureFor(type));
+    const drizzle = this.drizzleWrite();
     try {
+      if (drizzle)
+        return await drizzle.repository.deleteOverride(
+          drizzle.tenantId,
+          'product',
+          productId,
+          type,
+        );
       return await this.prisma.productPaymentOption.delete({
         where: {
           productId_comboId_paymentOptionType: {
@@ -834,8 +948,9 @@ export class GatewayConfigController implements OnApplicationBootstrap {
       });
     } catch (err) {
       if (
-        err instanceof Prisma.PrismaClientKnownRequestError &&
-        err.code === 'P2025'
+        (err instanceof Prisma.PrismaClientKnownRequestError ||
+          (err as { code?: string })?.code === 'P2025') &&
+        (err as { code?: string }).code === 'P2025'
       )
         throw new NotFoundException(
           `Product override not found for product ${productId}, type ${type}`,
@@ -872,6 +987,15 @@ export class GatewayConfigController implements OnApplicationBootstrap {
     },
   ) {
     this.assertFeatureEntitled(paymentOptionFeatureFor(type));
+    const drizzle = this.drizzleWrite();
+    if (drizzle)
+      return drizzle.repository.upsertOverride(
+        drizzle.tenantId,
+        'combo',
+        comboId,
+        type,
+        dto,
+      );
     await this.ensurePaymentOption(type);
     return this.prisma.productPaymentOption.upsert({
       where: {
@@ -899,7 +1023,15 @@ export class GatewayConfigController implements OnApplicationBootstrap {
     @Param('type') type: PaymentOptionType,
   ) {
     this.assertFeatureEntitled(paymentOptionFeatureFor(type));
+    const drizzle = this.drizzleWrite();
     try {
+      if (drizzle)
+        return await drizzle.repository.deleteOverride(
+          drizzle.tenantId,
+          'combo',
+          comboId,
+          type,
+        );
       return await this.prisma.productPaymentOption.delete({
         where: {
           productId_comboId_paymentOptionType: {
@@ -911,8 +1043,9 @@ export class GatewayConfigController implements OnApplicationBootstrap {
       });
     } catch (err) {
       if (
-        err instanceof Prisma.PrismaClientKnownRequestError &&
-        err.code === 'P2025'
+        (err instanceof Prisma.PrismaClientKnownRequestError ||
+          (err as { code?: string })?.code === 'P2025') &&
+        (err as { code?: string }).code === 'P2025'
       )
         throw new NotFoundException(
           `Combo override not found for combo ${comboId}, type ${type}`,
@@ -970,6 +1103,18 @@ export class GatewayConfigController implements OnApplicationBootstrap {
   @RequiresFeature('admin_payments')
   @Post('bank-accounts')
   async createBankAccount(@Body() dto: CreateBankAccountDto) {
+    const drizzle = this.drizzleWrite();
+    if (drizzle) {
+      // Entitlement assert mirrors requireBankGateway; the
+      // repository folds gateway existence (id only) + insert
+      // into one tx, never selecting credentials.
+      this.assertGatewayEntitled({ code: 'bank', type: 'manual' });
+      const created = await drizzle.repository.createBankAccount(
+        drizzle.tenantId,
+        dto,
+      );
+      return toPublicBankAccount(created);
+    }
     const gateway = await this.requireBankGateway();
     const created = await this.prisma.bankAccount.create({
       data: {
@@ -994,6 +1139,16 @@ export class GatewayConfigController implements OnApplicationBootstrap {
     @Param('id') id: string,
     @Body() dto: UpdateBankAccountDto,
   ) {
+    const drizzle = this.drizzleWrite();
+    if (drizzle) {
+      this.assertGatewayEntitled({ code: 'bank', type: 'manual' });
+      const updated = await drizzle.repository.updateBankAccount(
+        drizzle.tenantId,
+        id,
+        dto,
+      );
+      return toPublicBankAccount(updated);
+    }
     const gateway = await this.requireBankGateway();
     // Prisma update/delete take a unique filter only, so scope the row to
     // this gateway with a lookup first (404 when it belongs elsewhere).
@@ -1023,16 +1178,15 @@ export class GatewayConfigController implements OnApplicationBootstrap {
             ? { accountType: dto.accountType }
             : {}),
           ...(dto.isActive !== undefined ? { isActive: dto.isActive } : {}),
-          ...(dto.sortOrder !== undefined
-            ? { sortOrder: dto.sortOrder }
-            : {}),
+          ...(dto.sortOrder !== undefined ? { sortOrder: dto.sortOrder } : {}),
         },
       });
       return toPublicBankAccount(updated);
     } catch (err) {
       if (
-        err instanceof Prisma.PrismaClientKnownRequestError &&
-        err.code === 'P2025'
+        (err instanceof Prisma.PrismaClientKnownRequestError ||
+          (err as { code?: string })?.code === 'P2025') &&
+        (err as { code?: string }).code === 'P2025'
       )
         throw new NotFoundException(`Bank account "${id}" not found`);
       throw err;
@@ -1043,6 +1197,12 @@ export class GatewayConfigController implements OnApplicationBootstrap {
   @RequiresFeature('admin_payments')
   @Delete('bank-accounts/:id')
   async deleteBankAccount(@Param('id') id: string) {
+    const drizzle = this.drizzleWrite();
+    if (drizzle) {
+      this.assertGatewayEntitled({ code: 'bank', type: 'manual' });
+      await drizzle.repository.deleteBankAccount(drizzle.tenantId, id);
+      return { deleted: true };
+    }
     const gateway = await this.requireBankGateway();
     const existing = await this.prisma.bankAccount.findFirst({
       where: { id, gatewayId: gateway.id },
@@ -1068,7 +1228,12 @@ export class GatewayConfigController implements OnApplicationBootstrap {
     this.assertGatewayEntitled(gateway);
     // SECURITY (2026-10-25): same masking as the list — no endpoint
     // returns credential values anymore (see findAllAdmin note).
-    const { credentials, bankAccounts, credentialKeys: precomputedKeys, ...rest } = gateway as any;
+    const {
+      credentials,
+      bankAccounts,
+      credentialKeys: precomputedKeys,
+      ...rest
+    } = gateway as any;
     return {
       ...rest,
       bankAccounts: (bankAccounts ?? []).map(toPublicBankAccount),

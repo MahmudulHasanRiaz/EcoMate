@@ -2,9 +2,18 @@ import { tenantCompound } from '../tenancy/tenant-context';
 import {
   BadRequestException,
   ConflictException,
+  Inject,
   Injectable,
   Logger,
+  Optional,
 } from '@nestjs/common';
+import { DATABASE_SERVICE } from '../database/database.module';
+import type { DatabaseService } from '../database/database.service';
+import { CLOSURE_FLAGS, type ClosureFlagsService } from '../database/flags';
+import {
+  ReconciliationDrizzleRepository,
+  selectReconciliationWrites,
+} from './reconciliation-drizzle.repository';
 import { Prisma } from '@prisma/client';
 import { PrismaService } from '../prisma/prisma.service';
 import { StockService } from '../stock/stock.service';
@@ -126,12 +135,52 @@ const RUNNING_STALE_MS = 30 * 60 * 1000;
 export class ReconciliationApplyService {
   private readonly logger = new Logger(ReconciliationApplyService.name);
 
+  private readonly drizzleReads?: ReconciliationDrizzleRepository;
+
   constructor(
     private readonly prisma: PrismaService,
     private readonly finder: ReconciliationFinderService,
     private readonly stockService: StockService,
     private readonly costingLotService: CostingLotService,
-  ) {}
+    // Packet20g SAFE run-finish writes ('reconciliation.writes',
+    // flag-off). Optional appended last: unit specs / script
+    // construction without database modules stay Prisma;
+    // InventoryModule already imports Database+ClosureFlags.
+    @Optional() @Inject(DATABASE_SERVICE) database?: DatabaseService,
+    @Optional()
+    @Inject(CLOSURE_FLAGS)
+    private flags?: ClosureFlagsService,
+  ) {
+    this.drizzleReads = database
+      ? new ReconciliationDrizzleRepository(database)
+      : undefined;
+  }
+
+  private async finishRun(
+    runId: string,
+    data: {
+      status: 'COMPLETED' | 'FAILED';
+      appliedCount: number;
+      skippedCount: number;
+      result: unknown;
+    },
+  ): Promise<void> {
+    const drizzle = selectReconciliationWrites(this.flags, this.drizzleReads);
+    if (drizzle) {
+      await drizzle.repository.finishRun(drizzle.tenantId, runId, data);
+      return;
+    }
+    await this.prisma.reconciliationRun.update({
+      where: { id: runId },
+      data: {
+        status: data.status,
+        appliedCount: data.appliedCount,
+        skippedCount: data.skippedCount,
+        finishedAt: new Date(),
+        result: data.result as Prisma.InputJsonValue,
+      },
+    });
+  }
 
   async apply(input: ReconcileApplyInput): Promise<ReconcileApplyResult> {
     // §2.8 gates enforced HERE, in the write path itself — the admin
@@ -271,20 +320,16 @@ export class ReconciliationApplyService {
         remainingR8,
       };
 
-      await this.prisma.reconciliationRun.update({
-        where: { id: run.id },
-        data: {
-          status: 'COMPLETED',
-          appliedCount: applied.length,
-          skippedCount: skipped.length,
-          finishedAt: new Date(),
-          result: {
-            applied,
-            skipped,
-            checks: post.checks,
-            idempotency,
-            clientLabel: input.clientLabel ?? null,
-          } as unknown as Prisma.InputJsonValue,
+      await this.finishRun(run.id, {
+        status: 'COMPLETED',
+        appliedCount: applied.length,
+        skippedCount: skipped.length,
+        result: {
+          applied,
+          skipped,
+          checks: post.checks,
+          idempotency,
+          clientLabel: input.clientLabel ?? null,
         },
       });
 
@@ -296,19 +341,15 @@ export class ReconciliationApplyService {
         idempotency,
       };
     } catch (err) {
-      await this.prisma.reconciliationRun.update({
-        where: { id: run.id },
-        data: {
-          status: 'FAILED',
-          appliedCount: applied.length,
-          skippedCount: skipped.length,
-          finishedAt: new Date(),
-          result: {
-            applied,
-            skipped,
-            error: (err as Error).message,
-            clientLabel: input.clientLabel ?? null,
-          } as unknown as Prisma.InputJsonValue,
+      await this.finishRun(run.id, {
+        status: 'FAILED',
+        appliedCount: applied.length,
+        skippedCount: skipped.length,
+        result: {
+          applied,
+          skipped,
+          error: (err as Error).message,
+          clientLabel: input.clientLabel ?? null,
         },
       });
       throw err;

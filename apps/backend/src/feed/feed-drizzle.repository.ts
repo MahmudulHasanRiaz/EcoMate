@@ -1,5 +1,8 @@
+import { randomUUID } from 'node:crypto';
 import { Prisma } from '@prisma/client';
 import type { DatabaseService } from '../database/database.service';
+import type { ClosureFlagsService, ClosureKey } from '../database/flags';
+import { getTenantContext, requireTenantId } from '../tenancy/tenant-context';
 
 /**
  * Drizzle read path for feed (packet13e, dual-path flag-off, tags
@@ -44,6 +47,53 @@ const READ_OPTIONS = {
   accessMode: 'read-only',
   operationClass: 'read',
 } as const;
+const WRITE_OPTIONS = {
+  accessMode: 'read-write',
+  operationClass: 'write',
+} as const;
+const NOW_UTC = `(now() AT TIME ZONE 'UTC')`;
+function codedError(code: string, message: string): Error {
+  const e = new Error(message) as Error & { code: string };
+  e.code = code;
+  return e;
+}
+
+/**
+ * Packet20c writes ('feed.writes', flag OFF; coordinator registers
+ * + env companions): updateConfig (non-secret fields only, feature
+ * assert folded into the same tx), logAccess log create, and
+ * generateFeed lastFetchedAt touch — 3 sites. PINNED Prisma:
+ * createConfig + regenerateToken (secureToken secret write),
+ * validateToken (pre-tenant secret lookup), isRestoreWriteBlocked
+ * check (restore control; stays Prisma, gates both write legs
+ * exactly as before). Returning row shape = reads CONFIG_COLUMNS
+ * (secureToken already returned by listConfigs/updateConfig today).
+ * Empty update still bumps updatedAt (Prisma @updatedAt parity);
+ * missing row -> coded P2025 (Prisma update parity).
+ * minPriceFilter binds exact decimal text ::numeric, null explicit.
+ */
+export function selectFeedWrites(
+  flags: ClosureFlagsService | undefined,
+  repository: FeedDrizzleRepository | undefined,
+  tenantHint?: string,
+): { repository: FeedDrizzleRepository; tenantId: string } | null {
+  if (!flags) return null;
+  const tenantId = getTenantContext()?.tenantId ?? tenantHint;
+  if (!flags.isClosureEnabled('feed.writes' as ClosureKey, tenantId))
+    return null;
+  if (!repository)
+    throw new Error(
+      'Closure "feed.writes" is enabled but DatabaseService is not wired into FeedModule; refusing to silently fall back to Prisma',
+    );
+  return { repository, tenantId: tenantHint ?? requireTenantId() };
+}
+
+export interface FeedConfigUpdate {
+  isActive?: boolean;
+  excludeOutOfStock?: boolean;
+  minPriceFilter?: number | string | null;
+  googleProductCategory?: string | null;
+}
 
 function toDate(value: unknown): Date {
   return value instanceof Date ? value : new Date(value as string);
@@ -450,6 +500,96 @@ export class FeedDrizzleRepository {
         }));
       },
       READ_OPTIONS,
+    );
+  }
+
+  /** updateConfig leg: platform pre-read + feature assert + update, one tx. */
+  async updateConfigWrite(
+    tenantId: string,
+    id: string,
+    allowed: FeedConfigUpdate,
+    assertPlatform?: (platform: string) => void,
+  ): Promise<FeedConfigRow> {
+    return this.database.withTenant(
+      tenantId,
+      async (tx) => {
+        if (assertPlatform) {
+          const rows = await tx.query(
+            `SELECT platform FROM "ProductFeedConfig" ` +
+              `WHERE tenant_id = $1 AND id = $2 LIMIT 1`,
+            [tenantId, id],
+          );
+          if (rows.length > 0) assertPlatform(rows[0].platform as string);
+        }
+        const params: unknown[] = [tenantId, id];
+        const sets: string[] = [`"updatedAt" = ${NOW_UTC}`];
+        const bind = (v: unknown): string => {
+          params.push(v);
+          return `$${params.length}`;
+        };
+        if (allowed.isActive !== undefined)
+          sets.push(`"isActive" = ${bind(allowed.isActive)}`);
+        if (allowed.excludeOutOfStock !== undefined)
+          sets.push(`"excludeOutOfStock" = ${bind(allowed.excludeOutOfStock)}`);
+        if (allowed.minPriceFilter !== undefined)
+          sets.push(
+            allowed.minPriceFilter === null
+              ? `"minPriceFilter" = NULL`
+              : `"minPriceFilter" = ${bind(String(allowed.minPriceFilter))}::numeric`,
+          );
+        if (allowed.googleProductCategory !== undefined)
+          sets.push(
+            `"googleProductCategory" = ${bind(allowed.googleProductCategory)}`,
+          );
+        const rows = await tx.query(
+          `UPDATE "ProductFeedConfig" SET ${sets.join(', ')} ` +
+            `WHERE tenant_id = $1 AND id = $2 RETURNING ${CONFIG_COLUMNS}`,
+          params,
+        );
+        if (rows.length === 0)
+          throw codedError('P2025', 'Record to update not found (ProductFeedConfig)');
+        return mapFeedConfigRow(rows[0]);
+      },
+      WRITE_OPTIONS,
+    );
+  }
+
+  /** logAccess leg: append-only access log (errors swallowed by caller, as Prisma). */
+  async createLogWrite(
+    tenantId: string,
+    platform: string,
+    ipAddress: string,
+    userAgent: string,
+    durationMs: number,
+  ): Promise<void> {
+    await this.database.withTenant(
+      tenantId,
+      async (tx) => {
+        await tx.query(
+          `INSERT INTO "ProductFeedLog" ` +
+            `(tenant_id, id, platform, "ipAddress", "userAgent", "statusCode", "durationMs", "fetchedAt") ` +
+            `VALUES ($1, $2, $3, $4, $5, 200, $6, ${NOW_UTC})`,
+          [tenantId, randomUUID(), platform, ipAddress, userAgent, durationMs],
+        );
+      },
+      WRITE_OPTIONS,
+    );
+  }
+
+  /** generateFeed lastFetchedAt touch; missing row -> P2025 (Prisma update parity). */
+  async touchLastFetchedWrite(tenantId: string, id: string): Promise<void> {
+    await this.database.withTenant(
+      tenantId,
+      async (tx) => {
+        const rows = await tx.query(
+          `UPDATE "ProductFeedConfig" SET "lastFetchedAt" = ${NOW_UTC}, ` +
+            `"updatedAt" = ${NOW_UTC} WHERE tenant_id = $1 AND id = $2 RETURNING id`,
+          [tenantId, id],
+        );
+        if (rows.length === 0)
+          throw codedError('P2025', 'Record to update not found (ProductFeedConfig)');
+      },
+      WRITE_OPTIONS,
     );
   }
 }

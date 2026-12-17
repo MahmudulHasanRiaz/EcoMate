@@ -28,6 +28,7 @@ import { CLOSURE_FLAGS, type ClosureFlagsService } from '../../database/flags';
 import {
   EntitlementsDrizzleRepository,
   selectEntitlementsReads,
+  selectEntitlementsWrites,
 } from '../entitlements-drizzle.repository';
 
 /**
@@ -204,20 +205,32 @@ export class StorefrontMeterService implements OnModuleInit, OnModuleDestroy {
       const tenantId = key.slice(0, separator);
       const date = key.slice(separator + 1);
       try {
-        await runWithTenant({ tenantId, slug: '' }, () =>
-          this.prisma.swuDailyCounter.upsert({
-            where: { tenantId_date: { tenantId, date: new Date(date) } },
-            create: { tenantId, date: new Date(date), ...counters },
-            update: {
-              renders: { increment: counters.renders },
-              missHeavy: { increment: counters.missHeavy },
-              missMedium: { increment: counters.missMedium },
-              missLight: { increment: counters.missLight },
-              apiCalls: { increment: counters.apiCalls },
-              enumUnits: { increment: counters.enumUnits },
-            },
-          }),
+        // packet20e 'entitlements.writes': atomic increment-
+        // upsert; drain-first above + requeue below unchanged,
+        // so exactly-once holds on either path.
+        const writeRepo = selectEntitlementsWrites(
+          this.flags,
+          this.drizzleReads,
+          tenantId,
         );
+        if (writeRepo) {
+          await writeRepo.flushSwuWrite(tenantId, date, counters);
+        } else {
+          await runWithTenant({ tenantId, slug: '' }, () =>
+            this.prisma.swuDailyCounter.upsert({
+              where: { tenantId_date: { tenantId, date: new Date(date) } },
+              create: { tenantId, date: new Date(date), ...counters },
+              update: {
+                renders: { increment: counters.renders },
+                missHeavy: { increment: counters.missHeavy },
+                missMedium: { increment: counters.missMedium },
+                missLight: { increment: counters.missLight },
+                apiCalls: { increment: counters.apiCalls },
+                enumUnits: { increment: counters.enumUnits },
+              },
+            }),
+          );
+        }
         flushed += 1;
       } catch (error) {
         // Re-queue the bucket: dropping counts silently would

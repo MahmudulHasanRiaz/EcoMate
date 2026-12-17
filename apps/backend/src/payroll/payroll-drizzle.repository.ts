@@ -1,6 +1,7 @@
 import { Prisma } from '@prisma/client';
 import type { DatabaseService } from '../database/database.service';
-import type { ClosureFlagsService } from '../database/flags';
+import type { ClosureFlagsService, ClosureKey } from '../database/flags';
+import { BadRequestException, NotFoundException } from '@nestjs/common';
 import { getTenantContext, requireTenantId } from '../tenancy/tenant-context';
 
 /**
@@ -17,10 +18,18 @@ import { getTenantContext, requireTenantId } from '../tenancy/tenant-context';
  * HrLedgersService findEarnings/findDeductions data+count (4).
  *
  * EXCLUSIONS — stay on Prisma: payslip generation and its guard/
- * ledger/commission reads, approve/setStatus guard reads,
- * setSalaryStructure guard read, payment create/void guard +
- * aggregate reads, ledger create/approve guard reads. Every
- * money write stays Prisma; no write closure is split.
+ * ledger/commission reads, approvePayslip + setStatus
+ * approved/cancelled (compensation-expense post/reverse,
+ * exactly-once money), setSalaryStructure (salary amounts),
+ * payment create/void, ledger create/approve. Every money
+ * write stays Prisma; no write closure is split.
+ *
+ * Writes (packet20f, 'payroll.writes', flag OFF): ONLY the
+ * setStatus 'reviewed' leg — status/reviewedAt/reviewedById,
+ * no money column, no expense leg. One read-write withTenant
+ * tx folding guard read + conditional UPDATE (status='draft')
+ * + items/employee return shape. Guard errors are the
+ * service's exact Nest exceptions/messages.
  * findPayslip/getSummary return the full Employee row exactly as
  * Prisma does today (incl. bank/NID fields already exposed by
  * the existing API shape — no new column is exposed, no
@@ -207,6 +216,10 @@ const READ_OPTIONS = {
   accessMode: 'read-only',
   operationClass: 'read',
 } as const;
+const WRITE_OPTIONS = {
+  accessMode: 'read-write',
+  operationClass: 'write',
+} as const;
 type Tx = { query: (sql: string, params?: unknown[]) => Promise<Row[]> };
 
 export interface PayslipSummaryRaw {
@@ -235,8 +248,94 @@ export function selectPayrollReads(
   return { repository, tenantId: requireTenantId() };
 }
 
+export function selectPayrollWrites(
+  flags: ClosureFlagsService | undefined,
+  repository: PayrollDrizzleRepository | undefined,
+): { repository: PayrollDrizzleRepository; tenantId: string } | null {
+  if (!flags) return null;
+  const tenantId = getTenantContext()?.tenantId;
+  if (!flags.isClosureEnabled('payroll.writes' as ClosureKey, tenantId)) {
+    return null;
+  }
+  if (!repository) {
+    throw new Error(
+      'Closure "payroll.writes" is enabled but DatabaseService is not ' +
+        'wired into the payroll/HR module; refusing to silently fall back to Prisma',
+    );
+  }
+  return { repository, tenantId: requireTenantId() };
+}
+
 export class PayrollDrizzleRepository {
   constructor(private readonly database: Pick<DatabaseService, 'withTenant'>) {}
+
+  /** packet20f 'payroll.writes': draft -> reviewed only. */
+  async markPayslipReviewed(
+    tenantId: string,
+    id: string,
+    actorId: string | undefined,
+    now: Date,
+  ) {
+    return this.database.withTenant(
+      tenantId,
+      async (tx) => {
+        const rows = await tx.query(
+          `SELECT status::text AS status FROM "Payslip" ` +
+            `WHERE tenant_id = $1 AND id = $2 LIMIT 1`,
+          [tenantId, id],
+        );
+        if (!rows[0])
+          throw new NotFoundException(`Payslip with ID ${id} not found`);
+        if (rows[0].status !== 'draft')
+          throw new BadRequestException(
+            `Invalid transition from "${rows[0].status as string}" to "reviewed"`,
+          );
+        const updated = await tx.query(
+          `UPDATE "Payslip" SET status = 'reviewed', ` +
+            `"reviewedAt" = $3::timestamp, "reviewedById" = $4, ` +
+            `"updatedAt" = (now() AT TIME ZONE 'UTC') ` +
+            `WHERE tenant_id = $1 AND id = $2 AND status = 'draft' ` +
+            `RETURNING id`,
+          [tenantId, id, now.toISOString().replace('Z', ''), actorId ?? null],
+        );
+        if (!updated[0]) {
+          // Lost a race between guard read and conditional update:
+          // re-read and surface the same transition error.
+          const again = await tx.query(
+            `SELECT status::text AS status FROM "Payslip" ` +
+              `WHERE tenant_id = $1 AND id = $2 LIMIT 1`,
+            [tenantId, id],
+          );
+          if (!again[0])
+            throw new NotFoundException(`Payslip with ID ${id} not found`);
+          throw new BadRequestException(
+            `Invalid transition from "${again[0].status as string}" to "reviewed"`,
+          );
+        }
+        const full = await tx.query(
+          `SELECT ${cols('p', PAYSLIP)}, ${cols('e', EMPLOYEE, 'emp__')} ` +
+            `FROM "Payslip" p LEFT JOIN "Employee" e ` +
+            `ON e.id = p."employeeId" AND e.tenant_id = $1 ` +
+            `WHERE p.tenant_id = $1 AND p.id = $2 LIMIT 1`,
+          [tenantId, id],
+        );
+        const items = await tx.query(
+          `SELECT ${cols('i', PAYSLIP_ITEM)} FROM "PayslipItem" i ` +
+            `WHERE i.tenant_id = $1 AND i."payslipId" = $2 ORDER BY i.id ASC`,
+          [tenantId, id],
+        );
+        return {
+          ...mapRow(full[0], PAYSLIP),
+          items: items.map((r) => mapRow(r, PAYSLIP_ITEM)),
+          employee:
+            full[0]['emp__id'] == null
+              ? null
+              : mapRow(full[0], EMPLOYEE, 'emp__'),
+        };
+      },
+      WRITE_OPTIONS,
+    );
+  }
 
   async listPayslips(
     tenantId: string,

@@ -13,6 +13,17 @@ import { getTenantContext, requireTenantId } from '../tenancy/tenant-context';
  * + product modes + other-locations (3), getProductAvailability
  * product mode + network records (2).
  *
+ * Packet20d write census: NO safe POS write exists, so no
+ * 'pos.writes' closure is minted. Every write site is PINNED:
+ * create() sale tx (orderCounter upsert, order/orderItem/
+ * orderStockCycle/reservation/combo snapshot/customerProfile
+ * updateMany/payment creates — money/stock/sale completion),
+ * initiateTransfer stockTransfer+items create (stock),
+ * quickCreateCustomer userProfile create (identity),
+ * SessionsService.open/close posSession create/update
+ * (opening/closing/expected cash-drawer balances — money).
+ * They stay Prisma until their own money/stock/identity gates.
+ *
  * EXCLUSIONS — stay on Prisma: every POS write and every read
  * inside a write closure (create/order/stock-deduction tx sites,
  * session open/close guard reads, transfer initiation),

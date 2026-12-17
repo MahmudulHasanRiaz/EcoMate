@@ -1,5 +1,7 @@
 import { Prisma } from '@prisma/client';
 import type { DatabaseService } from '../database/database.service';
+import type { ClosureFlagsService, ClosureKey } from '../database/flags';
+import { getTenantContext, requireTenantId } from '../tenancy/tenant-context';
 
 /**
  * Drizzle read path for returns (packet15-G, dual-path flag-off,
@@ -11,15 +13,18 @@ import type { DatabaseService } from '../database/database.service';
  *              refund full row, resolved best-effort as Prisma path)
  * Exact Prisma shape / key order on both paths.
  *
- * EXCLUDED (stay on Prisma, documented): ALL stock/money writes —
- * create/createInner (stock restore + order billing adjustments),
- * markReceived, restockReturn, restoreStockForReturn, markDamaged
- * (write-off), setReturnTransit, recordCourierParcelBack,
- * linkRefund, close, upsertCourierReturn, resolveCourierReturnOrder,
- * lockOrderReturnSignal, generateDisplayId(InTx), load (private
- * read inside write closures), orderItemsSnapshot +
- * findOpenStaffReturnWithItems (reads feeding create/exchange write
- * decisions — never split a write closure across pools).
+ * Packet20g writes ('returns.writes', flag-off): SAFE status /
+ * courier-status / refund-link legs only — setReturnTransit (2),
+ * recordCourierParcelBack (1), linkRefund (1, plain id, no FK),
+ * close (1), markReceived's post-restock dispatch-status
+ * updateMany (2; separate statement after the stock tx commits,
+ * exactly as Prisma sequencing). PINNED to Prisma: create/
+ * createInner (counter exactly-once + order billing adjustments
+ * + timeline), restockReturn/restoreStockForReturn/markDamaged
+ * (stock restore/write-off exactly-once), upsertCourierReturn
+ * (dedupe exactly-once create/update), return-guard restore
+ * writes, generateDisplayId counter, load() pre-reads.
+ * 23505->P2002, 23503->P2003, missing-row update->P2025.
  *
  * SQL-first parameterized pure SQL, tenant_id = $1 on every table,
  * read-only withTenant tx. OrderItem.price / Refund.amount Decimal
@@ -38,6 +43,54 @@ const READ_OPTIONS = {
   accessMode: 'read-only',
   operationClass: 'read',
 } as const;
+
+const WRITE_OPTIONS = {
+  accessMode: 'read-write',
+  operationClass: 'write',
+} as const;
+const NOW_UTC = `(now() AT TIME ZONE 'UTC')`;
+
+// Coordinator registers 'returns.writes' + env companions in the
+// packet20 integration (not touched here; cast goes away then).
+const RETURNS_WRITES_KEY = 'returns.writes' as ClosureKey;
+
+export function selectReturnsWrites(
+  flags: ClosureFlagsService | undefined,
+  repository: ReturnsDrizzleRepository | undefined,
+): { repository: ReturnsDrizzleRepository; tenantId: string } | null {
+  const tenantId = getTenantContext()?.tenantId;
+  if (!flags?.isClosureEnabled(RETURNS_WRITES_KEY, tenantId)) return null;
+  if (!repository) {
+    throw new Error(
+      'Closure "returns.writes" is enabled but DatabaseService is not ' +
+        'wired into ReturnsModule; refusing to silently fall back to Prisma',
+    );
+  }
+  return { repository, tenantId: requireTenantId() };
+}
+
+function codedErrorRet(code: string, message: string, cause?: unknown): Error {
+  const err = new Error(message) as Error & { code: string; cause?: unknown };
+  err.code = code;
+  if (cause !== undefined) err.cause = cause;
+  return err;
+}
+
+function rethrowMappedRet(err: unknown): never {
+  const code = (err as { code?: string })?.code;
+  if (code === 'P2025') throw err;
+  if (code === '23505')
+    throw codedErrorRet('P2002', 'Unique constraint failed (Return)', err);
+  if (code === '23503')
+    throw codedErrorRet('P2003', 'Foreign key constraint failed (Return)', err);
+  throw err;
+}
+
+export interface ReturnWriteFields {
+  status?: string;
+  courierStatus?: string | null;
+  refundId?: string;
+}
 
 type Row = Record<string, unknown>;
 type Tx = { query: (sql: string, params?: unknown[]) => Promise<Row[]> };
@@ -96,7 +149,7 @@ async function receivedByFor(
   const map = new Map<string, Row>();
   if (unique.length === 0) return map;
   const rows = await tx.query(
-    `SELECT id, "firstName", "lastName", email FROM "UserProfile" ` +
+    `SELECT id, "firstName", "lastName", email FROM "User" ` +
       `WHERE tenant_id = $1 AND id = ANY($2)`,
     [tenantId, unique],
   );
@@ -358,6 +411,81 @@ export class ReturnsDrizzleRepository {
         };
       },
       READ_OPTIONS,
+    );
+  }
+
+  // ── Writes (packet20g, 'returns.writes', flag-off) ──────────
+
+  /** Whitelisted status/courierStatus/refundId update; full row. */
+  async updateReturnFields(
+    tenantId: string,
+    id: string,
+    fields: ReturnWriteFields,
+  ): Promise<Row> {
+    return this.database.withTenant(
+      tenantId,
+      async (tx) => {
+        const params: unknown[] = [tenantId, id];
+        const sets: string[] = [];
+        if (fields.status !== undefined) {
+          params.push(fields.status);
+          sets.push(`status = $${params.length}::"ReturnStatus"`);
+        }
+        if (fields.courierStatus !== undefined) {
+          params.push(fields.courierStatus);
+          sets.push(`"courierStatus" = $${params.length}`);
+        }
+        if (fields.refundId !== undefined) {
+          params.push(fields.refundId);
+          sets.push(`"refundId" = $${params.length}`);
+        }
+        sets.push(`"updatedAt" = ${NOW_UTC}`);
+        try {
+          const rows = await tx.query(
+            `UPDATE "Return" AS r SET ${sets.join(', ')} ` +
+              `WHERE r.tenant_id = $1 AND r.id = $2 ` +
+              `RETURNING ${RETURN_COLS('r')}`,
+            params,
+          );
+          if (!rows.length)
+            throw codedErrorRet('P2025', 'Record to update not found (Return)');
+          return mapReturn(rows[0]);
+        } catch (err) {
+          rethrowMappedRet(err);
+        }
+      },
+      WRITE_OPTIONS,
+    );
+  }
+
+  /** markReceived dispatch-status updateMany; returns count. */
+  async updateDispatchStatusForReturn(
+    tenantId: string,
+    orderId: string,
+    courier: string | null,
+    status: 'RETURNED' | 'PARTIAL',
+  ): Promise<number> {
+    return this.database.withTenant(
+      tenantId,
+      async (tx) => {
+        const params: unknown[] = [tenantId, orderId, status];
+        let where = 'd.tenant_id = $1 AND d."orderId" = $2';
+        if (courier) {
+          params.push(courier);
+          where += ` AND d.courier::text = $${params.length}`;
+        }
+        try {
+          const rows = await tx.query(
+            `UPDATE "Dispatch" AS d SET status = $3::"DispatchStatus", ` +
+              `"updatedAt" = ${NOW_UTC} WHERE ${where} RETURNING d.id`,
+            params,
+          );
+          return rows.length;
+        } catch (err) {
+          rethrowMappedRet(err);
+        }
+      },
+      WRITE_OPTIONS,
     );
   }
 }

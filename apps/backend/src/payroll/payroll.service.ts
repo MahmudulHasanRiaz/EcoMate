@@ -12,6 +12,7 @@ import { CLOSURE_FLAGS, type ClosureFlagsService } from '../database/flags';
 import {
   PayrollDrizzleRepository,
   selectPayrollReads,
+  selectPayrollWrites,
   type PayslipSummaryRaw,
 } from './payroll-drizzle.repository';
 import { PrismaService } from '../prisma/prisma.service';
@@ -37,6 +38,13 @@ export class PayrollService {
   }
   private drizzleRead() {
     return selectPayrollReads(this.flags, this.drizzleReads);
+  }
+  // packet20f 'payroll.writes' (flag OFF; registry/env lines are
+  // the coordinator's): ONLY setStatus 'reviewed' (status-only).
+  // approved/cancelled post/reverse compensation expense
+  // (exactly-once money) and stay Prisma even with the flag on.
+  private drizzleWrite() {
+    return selectPayrollWrites(this.flags, this.drizzleReads);
   }
 
   /**
@@ -667,6 +675,17 @@ export class PayrollService {
     status: 'reviewed' | 'approved' | 'cancelled',
     actorId?: string,
   ) {
+    if (status === 'reviewed') {
+      const d = this.drizzleWrite();
+      if (d) {
+        return d.repository.markPayslipReviewed(
+          d.tenantId,
+          id,
+          actorId,
+          new Date(),
+        );
+      }
+    }
     const payslip = await this.prisma.payslip.findFirst({ where: { id } });
     if (!payslip)
       throw new NotFoundException(`Payslip with ID ${id} not found`);

@@ -23,13 +23,21 @@ import { Inject, Optional } from '@nestjs/common';
 import { DATABASE_SERVICE } from '../database/database.module';
 import type { DatabaseService } from '../database/database.service';
 import { CLOSURE_FLAGS, type ClosureFlagsService } from '../database/flags';
-import { commissionsDrizzleRead } from './commissions-drizzle.repository';
+import {
+  commissionsDrizzleRead,
+  commissionsDrizzleWrite,
+} from './commissions-drizzle.repository';
 import {
   loadProfileDisplay,
   loadProfileDisplays,
 } from '../common/identity/profile-display';
 
-const VALID_PERIODS: ThresholdPeriod[] = ['daily', 'weekly', 'monthly', 'yearly'];
+const VALID_PERIODS: ThresholdPeriod[] = [
+  'daily',
+  'weekly',
+  'monthly',
+  'yearly',
+];
 const VALID_BASES: ValueBasis[] = ['order_total', 'subtotal'];
 
 export interface RuleInput {
@@ -84,10 +92,9 @@ export class CommissionRulesService {
   async listCommissionablePurposes() {
     const drizzle = commissionsDrizzleRead(this.database, this.flags);
     if (drizzle) {
-      return drizzle.repository.listCommissionablePurposes(
-        drizzle.tenantId,
-        [...COMMISSIONABLE_PURPOSES],
-      );
+      return drizzle.repository.listCommissionablePurposes(drizzle.tenantId, [
+        ...COMMISSIONABLE_PURPOSES,
+      ]);
     }
     const statuses = await this.prisma.orderStatus.findMany({
       where: { name: { in: [...COMMISSIONABLE_PURPOSES] } },
@@ -98,6 +105,20 @@ export class CommissionRulesService {
   }
 
   async create(dto: RuleInput) {
+    // packet20f 'commissions.writes' (flag OFF): V2 rule config
+    // only; validate+write+decorate fold into one write tx.
+    const drizzle = commissionsDrizzleWrite(this.database, this.flags);
+    if (drizzle) {
+      const bundle = await drizzle.repository.createRuleV2(
+        drizzle.tenantId,
+        dto,
+      );
+      return this.toResponse(
+        bundle.rule as never,
+        bundle.employee as never,
+        bundle.display,
+      );
+    }
     await this.validate(dto);
 
     try {
@@ -142,13 +163,19 @@ export class CommissionRulesService {
             },
           },
         },
-        orderBy: [{ employeeId: 'asc' }, { purpose: 'asc' }, { createdAt: 'asc' }],
+        orderBy: [
+          { employeeId: 'asc' },
+          { purpose: 'asc' },
+          { createdAt: 'asc' },
+        ],
       });
 
       // Names live on UserProfile now (tenant BA row deleted).
       displays = await loadProfileDisplays(
         this.prisma,
-        rules.map((r) => r.employee?.betterAuthUserId).filter(Boolean) as string[],
+        rules
+          .map((r) => r.employee?.betterAuthUserId)
+          .filter(Boolean) as string[],
       );
     }
     return rules.map((r) =>
@@ -183,7 +210,22 @@ export class CommissionRulesService {
   }
 
   async update(id: string, dto: Partial<RuleInput>) {
-    const existing = await this.prisma.commissionRuleV2.findFirst({ where: { id } });
+    const drizzle = commissionsDrizzleWrite(this.database, this.flags);
+    if (drizzle) {
+      const bundle = await drizzle.repository.updateRuleV2(
+        drizzle.tenantId,
+        id,
+        dto,
+      );
+      return this.toResponse(
+        bundle.rule as never,
+        bundle.employee as never,
+        bundle.display,
+      );
+    }
+    const existing = await this.prisma.commissionRuleV2.findFirst({
+      where: { id },
+    });
     if (!existing) throw new NotFoundException('Commission rule not found');
 
     // Validate the merged shape so a partial update cannot produce an invalid
@@ -191,7 +233,8 @@ export class CommissionRulesService {
     const merged: RuleInput = {
       employeeId: dto.employeeId ?? existing.employeeId,
       purpose: dto.purpose ?? existing.purpose,
-      amountType: (dto.amountType ?? existing.amountType) as 'fixed' | 'percent',
+      amountType: (dto.amountType ?? existing.amountType) as
+        'fixed' | 'percent',
       amount: dto.amount ?? Number(existing.amount),
       valueBasis: dto.valueBasis ?? existing.valueBasis,
       minOrderAmount:
@@ -206,12 +249,20 @@ export class CommissionRulesService {
           : existing.capPerOrder !== null
             ? Number(existing.capPerOrder)
             : null,
-      minimumCount: dto.minimumCount !== undefined ? dto.minimumCount : existing.minimumCount,
+      minimumCount:
+        dto.minimumCount !== undefined
+          ? dto.minimumCount
+          : existing.minimumCount,
       thresholdPeriod:
-        dto.thresholdPeriod !== undefined ? dto.thresholdPeriod : existing.thresholdPeriod,
+        dto.thresholdPeriod !== undefined
+          ? dto.thresholdPeriod
+          : existing.thresholdPeriod,
       effectiveFrom:
-        dto.effectiveFrom !== undefined ? dto.effectiveFrom : existing.effectiveFrom,
-      effectiveTo: dto.effectiveTo !== undefined ? dto.effectiveTo : existing.effectiveTo,
+        dto.effectiveFrom !== undefined
+          ? dto.effectiveFrom
+          : existing.effectiveFrom,
+      effectiveTo:
+        dto.effectiveTo !== undefined ? dto.effectiveTo : existing.effectiveTo,
     };
     await this.validate(merged);
 
@@ -239,17 +290,44 @@ export class CommissionRulesService {
    * unaffected and the rule remains auditable.
    */
   async setActive(id: string, isActive: boolean) {
-    const rule = await this.prisma.commissionRuleV2.findFirst({ where: { id } });
+    const drizzle = commissionsDrizzleWrite(this.database, this.flags);
+    if (drizzle) {
+      const bundle = await drizzle.repository.setRuleV2Active(
+        drizzle.tenantId,
+        id,
+        isActive,
+      );
+      return this.toResponse(
+        bundle.rule as never,
+        bundle.employee as never,
+        bundle.display,
+      );
+    }
+    const rule = await this.prisma.commissionRuleV2.findFirst({
+      where: { id },
+    });
     if (!rule) throw new NotFoundException('Commission rule not found');
 
     if (!isActive) {
-      await this.prisma.commissionRuleV2.update({ where: { id }, data: { isActive: false } });
+      await this.prisma.commissionRuleV2.update({
+        where: { id },
+        data: { isActive: false },
+      });
       return this.decorate(id);
     }
 
     // Re-activating must still respect the no-overlap invariant.
-    await this.assertNoOverlap(rule.employeeId, rule.purpose, id, rule.effectiveFrom, rule.effectiveTo);
-    await this.prisma.commissionRuleV2.update({ where: { id }, data: { isActive: true } });
+    await this.assertNoOverlap(
+      rule.employeeId,
+      rule.purpose,
+      id,
+      rule.effectiveFrom,
+      rule.effectiveTo,
+    );
+    await this.prisma.commissionRuleV2.update({
+      where: { id },
+      data: { isActive: true },
+    });
     return this.decorate(id);
   }
 
@@ -305,7 +383,9 @@ export class CommissionRulesService {
     }
 
     if (!Number.isFinite(dto.amount) || dto.amount <= 0) {
-      throw new BadRequestException('Commission amount must be greater than zero');
+      throw new BadRequestException(
+        'Commission amount must be greater than zero',
+      );
     }
     if (dto.amountType === 'percent' && dto.amount > 100) {
       throw new BadRequestException('Percentage cannot exceed 100');
@@ -313,7 +393,9 @@ export class CommissionRulesService {
 
     const basis = dto.valueBasis ?? 'order_total';
     if (!VALID_BASES.includes(basis as ValueBasis)) {
-      throw new BadRequestException(`Value basis must be one of: ${VALID_BASES.join(', ')}`);
+      throw new BadRequestException(
+        `Value basis must be one of: ${VALID_BASES.join(', ')}`,
+      );
     }
 
     // Threshold is a unit: a count needs a period, and a period needs a count.
@@ -326,17 +408,25 @@ export class CommissionRulesService {
       throw new BadRequestException('A period requires a minimum count');
     }
     if (min !== null && (!Number.isInteger(min) || min <= 0)) {
-      throw new BadRequestException('Minimum count must be a positive whole number');
+      throw new BadRequestException(
+        'Minimum count must be a positive whole number',
+      );
     }
     if (period !== null && !VALID_PERIODS.includes(period as ThresholdPeriod)) {
-      throw new BadRequestException(`Period must be one of: ${VALID_PERIODS.join(', ')}`);
+      throw new BadRequestException(
+        `Period must be one of: ${VALID_PERIODS.join(', ')}`,
+      );
     }
 
     for (const [label, value] of [
       ['Minimum order amount', dto.minOrderAmount],
       ['Cap per order', dto.capPerOrder],
     ] as const) {
-      if (value !== null && value !== undefined && (!Number.isFinite(value) || value < 0)) {
+      if (
+        value !== null &&
+        value !== undefined &&
+        (!Number.isFinite(value) || value < 0)
+      ) {
         throw new BadRequestException(`${label} cannot be negative`);
       }
     }
@@ -434,7 +524,9 @@ export class CommissionRulesService {
     };
   }
 
-  private toUpdateData(dto: Partial<RuleInput>): Prisma.CommissionRuleV2UpdateInput {
+  private toUpdateData(
+    dto: Partial<RuleInput>,
+  ): Prisma.CommissionRuleV2UpdateInput {
     const data: Prisma.CommissionRuleV2UpdateInput = {};
     if (dto.name !== undefined) data.name = dto.name;
     if (dto.purpose !== undefined) data.purpose = dto.purpose;
@@ -443,13 +535,17 @@ export class CommissionRulesService {
     if (dto.valueBasis !== undefined) data.valueBasis = dto.valueBasis;
     if (dto.minOrderAmount !== undefined) {
       data.minOrderAmount =
-        dto.minOrderAmount === null ? null : new Prisma.Decimal(dto.minOrderAmount);
+        dto.minOrderAmount === null
+          ? null
+          : new Prisma.Decimal(dto.minOrderAmount);
     }
     if (dto.capPerOrder !== undefined) {
-      data.capPerOrder = dto.capPerOrder === null ? null : new Prisma.Decimal(dto.capPerOrder);
+      data.capPerOrder =
+        dto.capPerOrder === null ? null : new Prisma.Decimal(dto.capPerOrder);
     }
     if (dto.minimumCount !== undefined) data.minimumCount = dto.minimumCount;
-    if (dto.thresholdPeriod !== undefined) data.thresholdPeriod = dto.thresholdPeriod;
+    if (dto.thresholdPeriod !== undefined)
+      data.thresholdPeriod = dto.thresholdPeriod;
     if (dto.effectiveFrom !== undefined) {
       data.effectiveFrom = normalizeEffectiveFrom(dto.effectiveFrom);
     }
@@ -479,6 +575,18 @@ export class CommissionRulesService {
    * calculation inputs, so no historical amount can move.
    */
   async endNow(id: string) {
+    const drizzle = commissionsDrizzleWrite(this.database, this.flags);
+    if (drizzle) {
+      const bundle = await drizzle.repository.endRuleV2Now(
+        drizzle.tenantId,
+        id,
+      );
+      return this.toResponse(
+        bundle.rule as never,
+        bundle.employee as never,
+        bundle.display,
+      );
+    }
     const rule = await this.prisma.commissionRuleV2.findFirst({
       where: { id },
       select: { id: true, effectiveTo: true, effectiveFrom: true },
@@ -543,7 +651,8 @@ export class CommissionRulesService {
       amountType: rule.amountType,
       amount: Number(rule.amount),
       valueBasis: rule.valueBasis,
-      minOrderAmount: rule.minOrderAmount !== null ? Number(rule.minOrderAmount) : null,
+      minOrderAmount:
+        rule.minOrderAmount !== null ? Number(rule.minOrderAmount) : null,
       capPerOrder: rule.capPerOrder !== null ? Number(rule.capPerOrder) : null,
       minimumCount: rule.minimumCount,
       thresholdPeriod: rule.thresholdPeriod,

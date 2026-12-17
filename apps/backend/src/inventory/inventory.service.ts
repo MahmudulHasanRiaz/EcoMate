@@ -26,7 +26,11 @@ import { LedgerQueryDto } from './dto/ledger-query.dto';
 import { Inject } from '@nestjs/common';
 import { DATABASE_SERVICE } from '../database/database.module';
 import type { DatabaseService } from '../database/database.service';
-import { CLOSURE_FLAGS, type ClosureFlagsService } from '../database/flags';
+import {
+  CLOSURE_FLAGS,
+  type ClosureFlagsService,
+  type ClosureKey,
+} from '../database/flags';
 import { getTenantContext, requireTenantId } from '../tenancy/tenant-context';
 import { InventoryDrizzleRepository } from './inventory-drizzle.repository';
 
@@ -102,6 +106,30 @@ export class InventoryService {
     return { repository: this.drizzleReads, tenantId: requireTenantId() };
   }
 
+
+  /**
+   * Dual-path write selection (packet20h): 'inventory.writes'
+   * (registry/env companions in parent integration; cast until
+   * then, default OFF = Prisma). Covers ONLY
+   * rejectTransferRequest (status/notes CAS, no stock).
+   * adjust/bulkAdjust/transfer/approve + physical + managed
+   * ledger are PINNED on Prisma even with the flag on.
+   */
+  private drizzleWrite(): {
+    repository: InventoryDrizzleRepository;
+    tenantId: string;
+  } | null {
+    if (!this.flags) return null;
+    const tenantId = getTenantContext()?.tenantId;
+    if (!this.flags.isClosureEnabled('inventory.writes' as ClosureKey, tenantId))
+      return null;
+    if (!this.drizzleReads)
+      throw new Error(
+        'Closure "inventory.writes" is enabled but DatabaseService ' +
+          'is not wired; refusing to silently fall back to Prisma',
+      );
+    return { repository: this.drizzleReads, tenantId: requireTenantId() };
+  }
 
   /**
    * P5 §8.4 change notification — post-commit, never propagates, never
@@ -2529,6 +2557,14 @@ export class InventoryService {
   }
 
   async rejectTransferRequest(id: string, performedBy: string, reason?: string) {
+    const drizzle = this.drizzleWrite();
+    if (drizzle)
+      return drizzle.repository.rejectTransferRequest(
+        drizzle.tenantId,
+        id,
+        performedBy,
+        reason,
+      );
     const request = await this.prisma.stockTransfer.findFirst({
       where: { id },
       select: { id: true, status: true, notes: true },

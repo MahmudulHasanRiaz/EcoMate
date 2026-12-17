@@ -882,6 +882,120 @@ export const CLOSURE_REGISTRY = {
       'orders module writes closures (packet19, writes only) served by Drizzle instead of Prisma.',
     expiry: 'Remove with the orders Prisma write path at L3.',
   },
+  'users.writes': {
+    owner: 'drizzle-migration',
+    description:
+      'users module writes closures (packet20, writes only) served by Drizzle instead of Prisma.',
+    expiry: 'Remove with the users Prisma write path at L3.',
+  },
+  'gateways.writes': {
+    owner: 'drizzle-migration',
+    description:
+      'gateways module writes closures (packet20, writes only) served by Drizzle instead of Prisma.',
+    expiry: 'Remove with the gateways Prisma write path at L3.',
+  },
+  'accounts.writes': {
+    owner: 'drizzle-migration',
+    description:
+      'accounts module writes closures (packet20, writes only) served by Drizzle instead of Prisma.',
+    expiry: 'Remove with the accounts Prisma write path at L3.',
+  },
+  'feed.writes': {
+    owner: 'drizzle-migration',
+    description:
+      'feed module writes closures (packet20, writes only) served by Drizzle instead of Prisma.',
+    expiry: 'Remove with the feed Prisma write path at L3.',
+  },
+  'backup.writes': {
+    owner: 'drizzle-migration',
+    description:
+      'backup module writes closures (packet20, writes only) served by Drizzle instead of Prisma.',
+    expiry: 'Remove with the backup Prisma write path at L3.',
+  },
+  'order-sms.writes': {
+    owner: 'drizzle-migration',
+    description:
+      'order-sms module writes closures (packet20, writes only) served by Drizzle instead of Prisma.',
+    expiry: 'Remove with the order-sms Prisma write path at L3.',
+  },
+  'activity-logs.writes': {
+    owner: 'drizzle-migration',
+    description:
+      'activity-logs module writes closures (packet20, writes only) served by Drizzle instead of Prisma.',
+    expiry: 'Remove with the activity-logs Prisma write path at L3.',
+  },
+  'security.writes': {
+    owner: 'drizzle-migration',
+    description:
+      'security module writes closures (packet20, writes only) served by Drizzle instead of Prisma.',
+    expiry: 'Remove with the security Prisma write path at L3.',
+  },
+  'entitlements.writes': {
+    owner: 'drizzle-migration',
+    description:
+      'entitlements module writes closures (packet20, writes only) served by Drizzle instead of Prisma.',
+    expiry: 'Remove with the entitlements Prisma write path at L3.',
+  },
+  'payroll.writes': {
+    owner: 'drizzle-migration',
+    description:
+      'payroll module writes closures (packet20, writes only) served by Drizzle instead of Prisma.',
+    expiry: 'Remove with the payroll Prisma write path at L3.',
+  },
+  'commissions.writes': {
+    owner: 'drizzle-migration',
+    description:
+      'commissions module writes closures (packet20, writes only) served by Drizzle instead of Prisma.',
+    expiry: 'Remove with the commissions Prisma write path at L3.',
+  },
+  'returns.writes': {
+    owner: 'drizzle-migration',
+    description:
+      'returns module writes closures (packet20, writes only) served by Drizzle instead of Prisma.',
+    expiry: 'Remove with the returns Prisma write path at L3.',
+  },
+  'refunds.writes': {
+    owner: 'drizzle-migration',
+    description:
+      'refunds module writes closures (packet20, writes only) served by Drizzle instead of Prisma.',
+    expiry: 'Remove with the refunds Prisma write path at L3.',
+  },
+  'reconciliation.writes': {
+    owner: 'drizzle-migration',
+    description:
+      'reconciliation module writes closures (packet20, writes only) served by Drizzle instead of Prisma.',
+    expiry: 'Remove with the reconciliation Prisma write path at L3.',
+  },
+  'purchases.writes': {
+    owner: 'drizzle-migration',
+    description:
+      'purchases module writes closures (packet20, writes only) served by Drizzle instead of Prisma.',
+    expiry: 'Remove with the purchases Prisma write path at L3.',
+  },
+  'inventory.writes': {
+    owner: 'drizzle-migration',
+    description:
+      'inventory module writes closures (packet20, writes only) served by Drizzle instead of Prisma.',
+    expiry: 'Remove with the inventory Prisma write path at L3.',
+  },
+  'shipment.writes': {
+    owner: 'drizzle-migration',
+    description:
+      'shipment module writes closures (packet20, writes only) served by Drizzle instead of Prisma.',
+    expiry: 'Remove with the shipment Prisma write path at L3.',
+  },
+  'system-settings.writes': {
+    owner: 'drizzle-migration',
+    description:
+      'system-settings module writes closures (packet20, writes only) served by Drizzle instead of Prisma.',
+    expiry: 'Remove with the system-settings Prisma write path at L3.',
+  },
+  'business-analytics.writes': {
+    owner: 'drizzle-migration',
+    description:
+      'business-analytics module writes closures (packet20, writes only) served by Drizzle instead of Prisma.',
+    expiry: 'Remove with the business-analytics Prisma write path at L3.',
+  },
 } as const satisfies Record<string, ClosureDefinition>;
 
 export type ClosureKey = keyof typeof CLOSURE_REGISTRY;

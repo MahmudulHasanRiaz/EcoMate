@@ -72,7 +72,15 @@ export class HrSelfServiceService {
    * is flipping the flag off. Scope: this module's direct reads
    * (resolveEmployee/getProfile/getPerformance inputs).
    * Delegated reads stay under their own modules' closures;
-   * writes stay Prisma pinned incl. resolveEmployeePrisma. The
+   * writes stay Prisma pinned incl. resolveEmployeePrisma.
+   * Packet20a census: this module has NO direct Prisma write
+   * sites — createLeaveRequest/cancelLeaveRequest delegate to
+   * HrLeaveService ('hr-leave.writes'), check-in/break/check-out
+   * delegate to HrAttendanceService ('hr-attendance.writes'),
+   * and every write closure loads via resolveEmployeePrisma
+   * (salaryStructures + bankAccounts include = salary/bank
+   * pinned). There is therefore no 'hr-self-service.writes'
+   * closure to register; flipping one would flip nothing.
    * registry entry + env companions land in the integration
    * packet; until then the key is unknown to the shipped
    * registry and this fails to Prisma. Enabled but unwired

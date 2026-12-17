@@ -22,7 +22,11 @@ import { sanitizeModuleAccess } from '../common/permissions/module-access';
 import type { UserRole } from '@prisma/client';
 import { DATABASE_SERVICE } from '../database/database.module';
 import type { DatabaseService } from '../database/database.service';
-import { CLOSURE_FLAGS, type ClosureFlagsService } from '../database/flags';
+import {
+  CLOSURE_FLAGS,
+  type ClosureFlagsService,
+  type ClosureKey,
+} from '../database/flags';
 import { getTenantContext, requireTenantId } from '../tenancy/tenant-context';
 import { UsersDrizzleRepository } from './users-drizzle.repository';
 
@@ -83,6 +87,41 @@ export class UsersService {
     if (!this.drizzleReads) {
       throw new Error(
         'Closure "users.reads" is enabled but DatabaseService ' +
+          'is not wired into UsersModule; refusing to silently ' +
+          'fall back to Prisma',
+      );
+    }
+    return { repository: this.drizzleReads, tenantId: requireTenantId() };
+  }
+
+  /**
+   * Dual-path write selection (packet20a, addresses pattern):
+   * 'users.writes' via DRIZZLE_CLOSURES /
+   * DRIZZLE_CLOSURE_USERS_WRITES (+ cohort), gated by
+   * DRIZZLE_DATABASE_ENABLED. Default off = Prisma; rollback is
+   * flipping the flag off. Scope: UserSettings writes ONLY
+   * (getSettings create-if-missing, updateSettings upsert).
+   * create/update/deactivate/reactivate/remove/bulkDelete/
+   * bulkUpdateStatus stay Prisma pinned even flag-on
+   * (central-auth credentials/password/role sync, identity PII,
+   * access revocation/handover, exactly-once saga). Registry +
+   * env companions land in the packet20 integration packet
+   * (coordinator-owned; ClosureKey cast goes away then).
+   */
+  private drizzleWrite(): {
+    repository: UsersDrizzleRepository;
+    tenantId: string;
+  } | null {
+    if (!this.closureFlags) return null;
+    const tenantId = getTenantContext()?.tenantId;
+    if (
+      !this.closureFlags.isClosureEnabled('users.writes' as ClosureKey, tenantId)
+    ) {
+      return null;
+    }
+    if (!this.drizzleReads) {
+      throw new Error(
+        'Closure "users.writes" is enabled but DatabaseService ' +
           'is not wired into UsersModule; refusing to silently ' +
           'fall back to Prisma',
       );
@@ -887,6 +926,10 @@ export class UsersService {
   }
 
   async getSettings(userId: string) {
+    const write = this.drizzleWrite();
+    if (write) {
+      return write.repository.getOrCreateSettings(write.tenantId, userId);
+    }
     const drizzle = this.drizzleRead();
     let settings: any = drizzle
       ? await drizzle.repository.settingsByUserId(drizzle.tenantId, userId)
@@ -902,6 +945,10 @@ export class UsersService {
   }
 
   async updateSettings(userId: string, dto: UpdateSettingsDto) {
+    const write = this.drizzleWrite();
+    if (write) {
+      return write.repository.upsertSettings(write.tenantId, userId, dto);
+    }
     return this.prisma.userSettings.upsert({
       where: { userId },
       create: { userId, ...dto },

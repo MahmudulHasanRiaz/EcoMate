@@ -1,5 +1,6 @@
+import { randomUUID } from 'node:crypto';
 import type { DatabaseService } from '../database/database.service';
-import type { ClosureFlagsService } from '../database/flags';
+import type { ClosureFlagsService, ClosureKey } from '../database/flags';
 import { getTenantContext, requireTenantId } from '../tenancy/tenant-context';
 
 /**
@@ -58,6 +59,39 @@ const READ_OPTIONS = {
   accessMode: 'read-only',
   operationClass: 'read',
 } as const;
+
+const WRITE_OPTIONS = {
+  accessMode: 'read-write',
+  operationClass: 'write',
+} as const;
+
+const NOW_UTC = `(now() AT TIME ZONE 'UTC')`;
+
+/**
+ * Dual-path write selection for 'entitlements.writes'
+ * (packet20e): storage-gauge record + SWU flush increment-
+ * upsert. tenantId is the explicit job/bucket tenant (these
+ * paths run outside request context), cohort-checked as given.
+ * Anything else is Prisma; enabled but unwired throws so the
+ * SWU flush re-queues instead of dropping counts.
+ */
+export function selectEntitlementsWrites(
+  flags: ClosureFlagsService | undefined,
+  repository: EntitlementsDrizzleRepository | undefined,
+  tenantId: string,
+): EntitlementsDrizzleRepository | null {
+  if (!flags?.isClosureEnabled('entitlements.writes' as ClosureKey, tenantId)) {
+    return null;
+  }
+  if (!repository) {
+    throw new Error(
+      'Closure "entitlements.writes" is enabled but DatabaseService ' +
+        'is not wired into EntitlementsModule; refusing to silently ' +
+        'fall back to Prisma',
+    );
+  }
+  return repository;
+}
 
 /**
  * Dual-path read selection for the 'entitlements.reads' closure,
@@ -491,6 +525,88 @@ export class EntitlementsDrizzleRepository {
         };
       },
       READ_OPTIONS,
+    );
+  }
+
+  // ── Writes (packet20e, 'entitlements.writes') ────────────────
+  // Exactly-once pins: gauge is an overwrite upsert keyed
+  // (tenant_id, date) — a re-run corrects, never adds; SWU is
+  // one atomic increment-upsert per drained bucket and the
+  // service drain-first/requeue-on-error contract is unchanged,
+  // so a retry can never double-count. Bytes are BigInt exact
+  // (::text -> BigInt, never Number). @db.Date bound as
+  // 'YYYY-MM-DD'::date (Prisma Date at UTC midnight = same
+  // date label). createdAt/updatedAt naive-UTC NOW_UTC
+  // (@default(now())/@updatedAt wall time).
+
+  /**
+   * recordDailyGauge closure: media SUM + gauge upsert in ONE
+   * tx (Prisma ran them as two statements; atomic here can
+   * only remove a torn read/write pair, same settled result).
+   */
+  async recordDailyGaugeWrite(tenantId: string, date: string): Promise<bigint> {
+    return this.database.withTenant(
+      tenantId,
+      async (tx) => {
+        const sums = await tx.query(
+          `SELECT COALESCE(SUM(size), 0)::text AS bytes ` +
+            `FROM "Media" WHERE tenant_id = $1`,
+          [tenantId],
+        );
+        const bytes = BigInt((sums[0]?.bytes as string) ?? '0');
+        const rows = await tx.query(
+          `INSERT INTO "StorageDailyGauge" ` +
+            `(tenant_id, id, date, bytes, "createdAt", "updatedAt") ` +
+            `VALUES ($1, $2, $3::date, $4::bigint, ${NOW_UTC}, ${NOW_UTC}) ` +
+            `ON CONFLICT (tenant_id, date) DO UPDATE ` +
+            `SET bytes = EXCLUDED.bytes, "updatedAt" = ${NOW_UTC} ` +
+            `RETURNING bytes::text AS bytes`,
+          [tenantId, randomUUID(), date, bytes.toString()],
+        );
+        return BigInt((rows[0]?.bytes as string) ?? '0');
+      },
+      WRITE_OPTIONS,
+    );
+  }
+
+  /** SWU flush leg: atomic increment-upsert of one bucket. */
+  async flushSwuWrite(
+    tenantId: string,
+    date: string,
+    counters: SwuCounterSums,
+  ): Promise<void> {
+    await this.database.withTenant(
+      tenantId,
+      async (tx) => {
+        await tx.query(
+          `INSERT INTO "SwuDailyCounter" ` +
+            `(tenant_id, id, date, renders, "missHeavy", ` +
+            `"missMedium", "missLight", "apiCalls", "enumUnits", ` +
+            `"createdAt", "updatedAt") ` +
+            `VALUES ($1, $2, $3::date, $4, $5, $6, $7, $8, $9, ` +
+            `${NOW_UTC}, ${NOW_UTC}) ` +
+            `ON CONFLICT (tenant_id, date) DO UPDATE SET ` +
+            `renders = "SwuDailyCounter".renders + EXCLUDED.renders, ` +
+            `"missHeavy" = "SwuDailyCounter"."missHeavy" + EXCLUDED."missHeavy", ` +
+            `"missMedium" = "SwuDailyCounter"."missMedium" + EXCLUDED."missMedium", ` +
+            `"missLight" = "SwuDailyCounter"."missLight" + EXCLUDED."missLight", ` +
+            `"apiCalls" = "SwuDailyCounter"."apiCalls" + EXCLUDED."apiCalls", ` +
+            `"enumUnits" = "SwuDailyCounter"."enumUnits" + EXCLUDED."enumUnits", ` +
+            `"updatedAt" = ${NOW_UTC}`,
+          [
+            tenantId,
+            randomUUID(),
+            date,
+            counters.renders,
+            counters.missHeavy,
+            counters.missMedium,
+            counters.missLight,
+            counters.apiCalls,
+            counters.enumUnits,
+          ],
+        );
+      },
+      WRITE_OPTIONS,
     );
   }
 }

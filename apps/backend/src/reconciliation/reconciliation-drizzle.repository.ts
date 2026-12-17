@@ -19,8 +19,14 @@ import { getTenantContext, requireTenantId } from '../tenancy/tenant-context';
  * estimated lines + consumptions (2), Q8 distinct units (2) +
  * failing product/variant names (2).
  *
- * EXCLUSIONS — stay on Prisma pinned: the whole apply/fix-all/
- * q8-settle write side. buildReport() is ALSO the decision
+ * Packet20g writes ('reconciliation.writes', flag-off): SAFE
+ * run-lifecycle finish legs only — ReconciliationRun COMPLETED
+ * and FAILED status/counts/result/finishedAt updates in apply().
+ * PINNED to Prisma: the advisory-lock stale-sweep + RUNNING
+ * check + run create tx (exactly-once concurrency gate), every
+ * per-row apply/fix-all/q8-settle stock write, counter upserts.
+ * EXCLUSIONS — stay on Prisma pinned: the rest of the apply/
+ * fix-all/q8-settle write side. buildReport() is ALSO the decision
  * pre-read (and post-run idempotency read) of apply() and
  * fixAll(), so those callers pass { prismaPinned: true } and
  * never reach this repository — a write closure must never
@@ -68,6 +74,57 @@ const READ_OPTIONS = {
 // in production and throw in dev/test, so registration must land
 // in the same packet before merge / flag-on.
 const CLOSURE_KEY = 'reconciliation.reads' as ClosureKey;
+
+const WRITE_OPTIONS = {
+  accessMode: 'read-write',
+  operationClass: 'write',
+} as const;
+const NOW_UTC = `(now() AT TIME ZONE 'UTC')`;
+
+// Coordinator registers 'reconciliation.writes' + env companions
+// in the packet20 integration (not touched here; cast goes away).
+const RECONCILIATION_WRITES_KEY = 'reconciliation.writes' as ClosureKey;
+
+export function selectReconciliationWrites(
+  flags: ClosureFlagsService | undefined,
+  repository: ReconciliationDrizzleRepository | undefined,
+): { repository: ReconciliationDrizzleRepository; tenantId: string } | null {
+  const tenantId = getTenantContext()?.tenantId;
+  if (!flags?.isClosureEnabled(RECONCILIATION_WRITES_KEY, tenantId))
+    return null;
+  if (!repository) {
+    throw new Error(
+      'Closure "reconciliation.writes" is enabled but DatabaseService ' +
+        'is not wired into InventoryModule; refusing to silently ' +
+        'fall back to Prisma',
+    );
+  }
+  return { repository, tenantId: requireTenantId() };
+}
+
+function codedErrorRec(code: string, message: string, cause?: unknown): Error {
+  const err = new Error(message) as Error & { code: string; cause?: unknown };
+  err.code = code;
+  if (cause !== undefined) err.cause = cause;
+  return err;
+}
+
+function rethrowMappedRec(err: unknown): never {
+  const code = (err as { code?: string })?.code;
+  if (code === 'P2025') throw err;
+  if (code === '23505')
+    throw codedErrorRec('P2002', 'Unique constraint failed (ReconciliationRun)', err);
+  if (code === '23503')
+    throw codedErrorRec('P2003', 'Foreign key constraint failed (ReconciliationRun)', err);
+  throw err;
+}
+
+export interface FinishRunInput {
+  status: 'COMPLETED' | 'FAILED';
+  appliedCount: number;
+  skippedCount: number;
+  result: unknown;
+}
 
 export function selectReconciliationReads(
   flags: ClosureFlagsService | undefined,
@@ -832,5 +889,58 @@ export class ReconciliationDrizzleRepository {
         })),
       };
     });
+  }
+
+  // ── Writes (packet20g, 'reconciliation.writes', flag-off) ──
+
+  /** Run finish leg (COMPLETED/FAILED); full scalar row. */
+  async finishRun(tenantId: string, id: string, input: FinishRunInput) {
+    return this.database.withTenant(
+      tenantId,
+      async (tx) => {
+        try {
+          const rows = await tx.query(
+            `UPDATE "ReconciliationRun" AS rr SET status = $3, ` +
+              `"appliedCount" = $4, "skippedCount" = $5, ` +
+              `"finishedAt" = ${NOW_UTC}, result = $6::jsonb ` +
+              `WHERE rr.tenant_id = $1 AND rr.id = $2 ` +
+              `RETURNING rr.tenant_id AS "tenantId", rr.id, ` +
+              `rr."performedBy", rr."backupId", rr."appliedCount", ` +
+              `rr."skippedCount", rr.result, rr.status, ` +
+              `(rr."createdAt" AT TIME ZONE 'UTC') AS "createdAt", ` +
+              `(rr."finishedAt" AT TIME ZONE 'UTC') AS "finishedAt"`,
+            [
+              tenantId,
+              id,
+              input.status,
+              input.appliedCount,
+              input.skippedCount,
+              JSON.stringify(input.result ?? null),
+            ],
+          );
+          if (!rows.length)
+            throw codedErrorRec(
+              'P2025',
+              'Record to update not found (ReconciliationRun)',
+            );
+          const r = rows[0];
+          return {
+            tenantId: r.tenantId as string,
+            id: r.id as string,
+            performedBy: r.performedBy as string,
+            backupId: r.backupId as string | null,
+            appliedCount: r.appliedCount as number,
+            skippedCount: r.skippedCount as number,
+            result: r.result,
+            status: r.status as string,
+            createdAt: toDate(r.createdAt) as Date,
+            finishedAt: toDate(r.finishedAt),
+          };
+        } catch (err) {
+          rethrowMappedRec(err);
+        }
+      },
+      WRITE_OPTIONS,
+    );
   }
 }

@@ -11,8 +11,9 @@ import { ClosureFlagsModule } from '../database/flags';
 
 /**
  * DatabaseModule + ClosureFlagsModule are imported for the
- * closure-flag-gated Drizzle SAFE-read path
- * ('system-settings.reads' via DRIZZLE_CLOSURES /
+ * closure-flag-gated Drizzle SAFE paths
+ * ('system-settings.reads' + packet20i non-secret
+ * 'system-settings.writes' via DRIZZLE_CLOSURES /
  * DRIZZLE_CLOSURE_SYSTEM_SETTINGS_READS, gated by the
  * DRIZZLE_DATABASE_ENABLED master switch). Safe while flags
  * are off: DatabaseService construction never connects — the

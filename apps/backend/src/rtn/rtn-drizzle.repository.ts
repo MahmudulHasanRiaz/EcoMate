@@ -11,6 +11,15 @@ import type { DatabaseService } from '../database/database.service';
  * - findById: full RTN order + status + returnOfOrder
  *   (+ its status) + items (+ product/variant/combo selects).
  *
+ * Packet20c census: NO safe rtn.writes leg exists — every write
+ * sits inside createFromPartialOrder (order/item/combo create
+ * with money totals, stock-hold release) or
+ * finalizeDispatchReturn/persistDispatchDamage (dispatch
+ * exactly-once claim, stock restoration, Return stockReconciled)
+ * tx closures. All PINNED Prisma; no 'rtn.writes' closure is
+ * created/registered until a standalone non-money/stock write
+ * appears. Do not split these closures across pools.
+ *
  * EXCLUSIONS — deliberately NOT converted, stay on Prisma:
  * - Every write and every read inside a write transaction:
  *   createFromPartialOrder's in-tx re-reads/race checks,

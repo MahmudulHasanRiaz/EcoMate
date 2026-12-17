@@ -185,6 +185,35 @@ export class OrderSmsService {
     return { repository: this.drizzleReads, tenantId: requireTenantId() };
   }
 
+  /**
+   * Dual-path write selection ('order-sms.writes', packet20d,
+   * flag-off): template-settings upserts ONLY. Enqueue/processor
+   * OrderSmsLog writes stay Prisma pinned (exactly-once send /
+   * balance ledger — repository header). Registry entry + env
+   * companions are coordinator-owned (not touched here); until
+   * registered the ClosureKey cast stands and production warns +
+   * stays Prisma, dev/test throws on the unknown key.
+   */
+  private drizzleWrite(): {
+    repository: OrderSmsDrizzleRepository;
+    tenantId: string;
+  } | null {
+    const tenantId = getTenantContext()?.tenantId;
+    if (
+      !this.flags?.isClosureEnabled('order-sms.writes' as ClosureKey, tenantId)
+    ) {
+      return null;
+    }
+    if (!this.drizzleReads) {
+      throw new Error(
+        'Closure "order-sms.writes" is enabled but DatabaseService is ' +
+          'not wired into OrderSmsModule; refusing to silently fall ' +
+          'back to Prisma',
+      );
+    }
+    return { repository: this.drizzleReads, tenantId: requireTenantId() };
+  }
+
   // ── Settings (tenant-configurable templates) ─────────────────────────
 
   async getSettings(): Promise<OrderSmsSettingView[]> {
@@ -227,16 +256,32 @@ export class OrderSmsService {
       }
     }
 
+    const buildConfig = (prev: unknown): Record<string, unknown> => {
+      const prevConfig = (prev ?? {}) as StoredConfig;
+      const config: Record<string, unknown> = { ...prevConfig };
+      // A legacy-shape save supersedes per-status settings; keeping a
+      // stale perStatus map would silently override what was just saved.
+      delete config.perStatus;
+      if (template !== undefined) config.template = template;
+      if (statuses !== undefined) config.statuses = statuses;
+      return config;
+    };
+
+    const drizzle = this.drizzleWrite();
+    if (drizzle) {
+      const row = await drizzle.repository.upsertSetting(
+        drizzle.tenantId,
+        ORDER_SMS_CHANNEL,
+        eventType,
+        (prev) => ({ enabled: input.enabled, config: buildConfig(prev) }),
+      );
+      return this.toView(eventType, row);
+    }
+
     const existing = await this.prisma.notificationSetting.findFirst({
       where: { channel: ORDER_SMS_CHANNEL, type: eventType },
     });
-    const prevConfig = (existing?.config ?? {}) as StoredConfig;
-    const config: Record<string, unknown> = { ...prevConfig };
-    // A legacy-shape save supersedes per-status settings; keeping a
-    // stale perStatus map would silently override what was just saved.
-    delete config.perStatus;
-    if (template !== undefined) config.template = template;
-    if (statuses !== undefined) config.statuses = statuses;
+    const config = buildConfig(existing?.config);
 
     const row = await this.prisma.notificationSetting.upsert({
       where: {
@@ -366,13 +411,40 @@ export class OrderSmsService {
       perStatus[status] = { enabled: item.enabled === true, template };
     }
 
+    const enabledStatuses = Object.entries(perStatus)
+      .filter(([status, v]) => status !== 'Confirmed' && v.enabled)
+      .map(([status]) => status);
+    const confirmed = perStatus['Confirmed'];
+
+    const drizzle = this.drizzleWrite();
+    if (drizzle) {
+      await drizzle.repository.saveStatusSettings(
+        drizzle.tenantId,
+        ORDER_SMS_CHANNEL,
+        (prev) => ({
+          statusRow: {
+            enabled: enabledStatuses.length > 0,
+            config: {
+              ...((prev ?? {}) as StoredConfig),
+              perStatus,
+              statuses: enabledStatuses,
+            },
+          },
+          confirmedRow: confirmed
+            ? {
+                enabled: confirmed.enabled,
+                config: { template: confirmed.template },
+              }
+            : null,
+        }),
+      );
+      return this.getStatusSettingsInternal(true);
+    }
+
     const existing = await this.prisma.notificationSetting.findFirst({
       where: { channel: ORDER_SMS_CHANNEL, type: 'order_status' },
     });
     const prevConfig = (existing?.config ?? {}) as StoredConfig;
-    const enabledStatuses = Object.entries(perStatus)
-      .filter(([status, v]) => status !== 'Confirmed' && v.enabled)
-      .map(([status]) => status);
     await this.prisma.notificationSetting.upsert({
       where: {
         tenantId_channel_type: tenantCompound({
@@ -399,7 +471,6 @@ export class OrderSmsService {
         } as never,
       },
     });
-    const confirmed = perStatus['Confirmed'];
     if (confirmed) {
       await this.prisma.notificationSetting.upsert({
         where: {

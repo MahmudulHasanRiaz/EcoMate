@@ -44,13 +44,11 @@ export class AccountsService {
    * DRIZZLE_CLOSURE_ACCOUNTS_READS (+ cohort), gated by
    * DRIZZLE_DATABASE_ENABLED. Anything else is Prisma; rollback
    * is flipping the flag off. Pure reads only
-   * (findAll/findOne/getChartOfAccounts); create/update/remove
-   * stay Prisma pinned incl. their pre-reads and the findOne
-   * load inside update/remove (prismaFindOne below). Enabled
-   * but unwired throws rather than silently serving Prisma.
-   * The ClosureKey cast is pending the registry entry (parent
-   * packet integrates registry + env pass-throughs; do not
-   * enable before then).
+   * (findAll/findOne/getChartOfAccounts); writes select via
+   * drizzleWrite below. Enabled but unwired throws rather
+   * than silently serving Prisma. The ClosureKey cast is
+   * pending the registry entry (parent packet integrates
+   * registry + env pass-throughs; do not enable before then).
    */
   private drizzleRead(): {
     repository: AccountsDrizzleRepository;
@@ -58,10 +56,7 @@ export class AccountsService {
   } | null {
     const tenantId = getTenantContext()?.tenantId;
     if (
-      !this.flags?.isClosureEnabled(
-        'accounts.reads' as ClosureKey,
-        tenantId,
-      )
+      !this.flags?.isClosureEnabled('accounts.reads' as ClosureKey, tenantId)
     ) {
       return null;
     }
@@ -75,7 +70,48 @@ export class AccountsService {
     return { repository: this.drizzleReads, tenantId: requireTenantId() };
   }
 
+  /**
+   * Dual-path write selection (packet20b): 'accounts.writes'
+   * via DRIZZLE_CLOSURES / DRIZZLE_CLOSURE_ACCOUNTS_WRITES
+   * (+ optional _TENANTS cohort), gated by
+   * DRIZZLE_DATABASE_ENABLED. Default off = Prisma; rollback
+   * is flipping the flag off. create/update/remove each run
+   * as ONE Drizzle tx folding every pre-check (repository);
+   * with writes off, update/remove keep the Prisma-only
+   * loader (prismaFindOne) so a write never splits pools.
+   * Registry entry + env companions land in the parent
+   * integration packet (not touched here; the ClosureKey
+   * cast goes away then) — until registered, production
+   * warns + fails to Prisma and dev/test throw on the
+   * unknown key. Flags-unwired short-circuits before tenant
+   * context is touched.
+   */
+  private drizzleWrite(): {
+    repository: AccountsDrizzleRepository;
+    tenantId: string;
+  } | null {
+    if (!this.flags) return null;
+    const tenantId = getTenantContext()?.tenantId;
+    if (
+      !this.flags.isClosureEnabled('accounts.writes' as ClosureKey, tenantId)
+    ) {
+      return null;
+    }
+    if (!this.drizzleReads) {
+      throw new Error(
+        'Closure "accounts.writes" is enabled but ' +
+          'DatabaseService is not wired into AccountsModule; ' +
+          'refusing to silently fall back to Prisma',
+      );
+    }
+    return { repository: this.drizzleReads, tenantId: requireTenantId() };
+  }
+
   async create(dto: CreateAccountDto, userId?: string) {
+    const drizzle = this.drizzleWrite();
+    if (drizzle) {
+      return drizzle.repository.createAccount(drizzle.tenantId, dto, userId);
+    }
     const existing = await this.prisma.account.findFirst({
       where: { code: dto.code },
     });
@@ -120,10 +156,7 @@ export class AccountsService {
   async findOne(id: string) {
     const drizzle = this.drizzleRead();
     if (drizzle) {
-      const account = await drizzle.repository.findOne(
-        drizzle.tenantId,
-        id,
-      );
+      const account = await drizzle.repository.findOne(drizzle.tenantId, id);
       if (!account)
         throw new NotFoundException(`Account with ID ${id} not found`);
       return account;
@@ -147,6 +180,10 @@ export class AccountsService {
   }
 
   async update(id: string, dto: UpdateAccountDto) {
+    const drizzle = this.drizzleWrite();
+    if (drizzle) {
+      return drizzle.repository.updateAccount(drizzle.tenantId, id, dto);
+    }
     const account = await this.prismaFindOne(id);
 
     if (dto.code && dto.code !== account.code) {
@@ -204,6 +241,10 @@ export class AccountsService {
   }
 
   async remove(id: string) {
+    const drizzle = this.drizzleWrite();
+    if (drizzle) {
+      return drizzle.repository.removeAccount(drizzle.tenantId, id);
+    }
     const account = await this.prismaFindOne(id);
     // D6 (standard accounting practice): system accounts are never
     // deleted — deactivate them instead so history and mappings survive.

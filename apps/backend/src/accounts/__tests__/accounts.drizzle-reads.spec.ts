@@ -19,6 +19,13 @@ const REGISTERED = {
     description: 'Accounts read closures served by Drizzle.',
     expiry: 'Remove with the Prisma read path at L3.',
   },
+  // packet20b: writes closure registered here so the
+  // reads-on/writes-off update path can select Prisma.
+  'accounts.writes': {
+    owner: 'drizzle-migration',
+    description: 'Accounts write closures served by Drizzle.',
+    expiry: 'Remove with the Prisma write path at L3.',
+  },
 };
 
 function makeFlags(env: Record<string, string>) {
@@ -62,7 +69,7 @@ function makeDatabase(rowSets: Record<string, unknown>[][]) {
   return { database: { withTenant }, withTenant, query };
 }
 
-const inTenant = <T,>(fn: () => Promise<T>) =>
+const inTenant = <T>(fn: () => Promise<T>) =>
   runWithTenant({ tenantId: TENANT_ID, slug: 'test' }, fn);
 
 const accountRow = (over: Record<string, unknown> = {}) => ({
@@ -115,19 +122,16 @@ describe('AccountsService closure-flag selection', () => {
       database as never,
       enabled() as never,
     );
-    const result = (await inTenant(() =>
-      svc.findAll('asset'),
-    )) as Record<string, any>[];
-    expect(prisma.account.findMany).not.toHaveBeenCalled();
-    expect(withTenant).toHaveBeenCalledWith(
-      TENANT_ID,
-      expect.any(Function),
-      { accessMode: 'read-only', operationClass: 'read' },
-    );
-    const [sql, params] = query.mock.calls[0] as unknown as [
+    const result = (await inTenant(() => svc.findAll('asset'))) as Record<
       string,
-      unknown[],
-    ];
+      any
+    >[];
+    expect(prisma.account.findMany).not.toHaveBeenCalled();
+    expect(withTenant).toHaveBeenCalledWith(TENANT_ID, expect.any(Function), {
+      accessMode: 'read-only',
+      operationClass: 'read',
+    });
+    const [sql, params] = query.mock.calls[0] as unknown as [string, unknown[]];
     expect(sql).toContain('a.tenant_id = $1');
     expect(sql).toContain('a.type = $2::"AccountType"');
     expect(sql).toContain('ORDER BY a.code ASC, a.id ASC');
@@ -179,7 +183,7 @@ describe('AccountsService closure-flag selection', () => {
     expect(sql).toContain('ORDER BY a.type ASC, a.code ASC, a.id ASC');
   });
 
-  it('flag on: update still loads via Prisma (write closure pinned)', async () => {
+  it('reads on, writes off: update still loads via Prisma', async () => {
     const prisma = makePrisma();
     prisma.account.findFirst.mockResolvedValue({
       ...accountRow(),

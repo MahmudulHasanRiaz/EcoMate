@@ -17,7 +17,11 @@ import { PurchaseStatus, Prisma } from '@prisma/client';
 import { Inject, Optional } from '@nestjs/common';
 import { DATABASE_SERVICE } from '../database/database.module';
 import type { DatabaseService } from '../database/database.service';
-import { CLOSURE_FLAGS, type ClosureFlagsService } from '../database/flags';
+import {
+  CLOSURE_FLAGS,
+  type ClosureFlagsService,
+  type ClosureKey,
+} from '../database/flags';
 import { getTenantContext, requireTenantId } from '../tenancy/tenant-context';
 import { PurchasesDrizzleRepository } from './purchases-drizzle.repository';
 
@@ -53,6 +57,30 @@ export class PurchasesService {
     return { repository: this.drizzleReads, tenantId: requireTenantId() };
   }
 
+
+  /**
+   * Dual-path write selection (packet20h): 'purchases.writes'
+   * (registry/env companions land in parent integration; cast
+   * until then, default OFF = Prisma). Covers ONLY update with
+   * items absent (supplier/dates/notes config) + remove.
+   * Items-bearing update (money), create, GRN, shortClose and
+   * cancel are PINNED on Prisma even with the flag on.
+   */
+  private drizzleWrite(): {
+    repository: PurchasesDrizzleRepository;
+    tenantId: string;
+  } | null {
+    if (!this.flags) return null;
+    const tenantId = getTenantContext()?.tenantId;
+    if (!this.flags.isClosureEnabled('purchases.writes' as ClosureKey, tenantId))
+      return null;
+    if (!this.drizzleReads)
+      throw new Error(
+        'Closure "purchases.writes" is enabled but DatabaseService ' +
+          'is not wired; refusing to silently fall back to Prisma',
+      );
+    return { repository: this.drizzleReads, tenantId: requireTenantId() };
+  }
 
   private async recordEvent(
     tx: Prisma.TransactionClient,
@@ -344,6 +372,17 @@ export class PurchasesService {
   }
 
   async update(id: string, dto: UpdatePurchaseDto) {
+    // Money leg (items/totals) never leaves Prisma (packet20h PIN).
+    if (dto.items === undefined) {
+      const drizzle = this.drizzleWrite();
+      if (drizzle)
+        return drizzle.repository.updatePurchaseConfig(drizzle.tenantId, id, {
+          supplierId: dto.supplierId,
+          orderDate: dto.orderDate,
+          expectedDate: dto.expectedDate,
+          notes: dto.notes,
+        });
+    }
     const purchase = await this.prisma.purchase.findFirst({
       where: { id },
       select: { id: true, status: true },
@@ -462,6 +501,9 @@ export class PurchasesService {
   }
 
   async remove(id: string) {
+    const drizzle = this.drizzleWrite();
+    if (drizzle)
+      return drizzle.repository.removePurchase(drizzle.tenantId, id);
     const purchase = await this.prisma.purchase.findFirst({
       where: { id },
       select: { id: true },

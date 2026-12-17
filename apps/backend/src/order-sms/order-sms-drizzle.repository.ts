@@ -1,3 +1,4 @@
+import { randomUUID } from 'node:crypto';
 import type { DatabaseService } from '../database/database.service';
 
 /**
@@ -12,13 +13,26 @@ import type { DatabaseService } from '../database/database.service';
  * findMany + count (one read-only tx — stricter snapshot than the
  * Prisma Promise.all pair, same rows/total semantics).
  *
- * EXCLUSIONS — stay on Prisma pinned (never split a write closure
- * across pools): updateSetting/updateStatusSettings pre-reads +
- * upserts (incl. the trailing getStatusSettings, forced Prisma),
- * enqueueInner reads (setting rows, order incl. money total,
- * latest transition, store_name) + log create/update, processor
- * log/transition reads + updates + relay send. getBalance is an
- * HTTP proxy (secret-bearing), no DB read.
+ * Writes (packet20d, 'order-sms.writes', flag-off): ONLY the
+ * NotificationSetting template-settings closures —
+ * updateSetting (prev-config pre-read + upsert, one read-write
+ * tx) and updateStatusSettings (prev-config pre-read + the
+ * order_status upsert + optional order_confirmed mirror upsert,
+ * one tx; Prisma ran them as separate statements, so a mid-save
+ * failure now rolls back whole instead of leaving the first row
+ * saved — stricter, no success-path diff). Config JSON is
+ * template/status text only, no credential. The trailing
+ * getStatusSettingsInternal(true) stays forced-Prisma exactly as
+ * before (post-commit read, no tx spans it).
+ *
+ * EXCLUSIONS — stay on Prisma pinned (SMS send exactly-once /
+ * balance ledger, never split across pools): enqueueInner reads
+ * (setting rows, order incl. money total, latest transition,
+ * store_name) + OrderSmsLog create (dedupeKey unique = one SMS
+ * per transition) + enqueue-failed update, processor log/
+ * transition reads + sent/attempt/failed settling updates +
+ * relay send. getBalance is an HTTP proxy (secret-bearing), no
+ * DB read.
  *
  * Shape traps: config/providerResponse Json passes through parsed
  * (DbNull vs JsonNull preserved by pg jsonb parsing); TIMESTAMP(3)
@@ -32,6 +46,13 @@ const READ_OPTIONS = {
   accessMode: 'read-only',
   operationClass: 'read',
 } as const;
+
+const WRITE_OPTIONS = {
+  accessMode: 'read-write',
+  operationClass: 'write',
+} as const;
+
+const NOW_UTC = `(now() AT TIME ZONE 'UTC')`;
 
 function toDate(value: unknown): Date {
   return value instanceof Date ? value : new Date(value as string);
@@ -226,6 +247,113 @@ export class OrderSmsDrizzleRepository {
         };
       },
       READ_OPTIONS,
+    );
+  }
+
+  /**
+   * packet20d write leg: prev-config pre-read + upsert in ONE
+   * read-write tx (brands pattern). `build` is pure JS over the
+   * previous config (service-owned merge rules, exact Prisma-path
+   * logic); it runs inside the tx so the merge cannot race a
+   * concurrent save on this pool. ON CONFLICT target is the
+   * tenant-scoped unique (tenant_id, channel, type) — a racing
+   * insert settles as the update leg, as Prisma upsert does; no
+   * P2002 surface. id app-generated (Prisma uuid() client-side);
+   * createdAt preserved on conflict, updatedAt bumped
+   * (@updatedAt parity). config binds as ::jsonb text.
+   */
+  async upsertSetting(
+    tenantId: string,
+    channel: string,
+    type: string,
+    build: (prevConfig: unknown) => {
+      enabled: boolean;
+      config: Record<string, unknown>;
+    },
+  ): Promise<NotificationSettingRow> {
+    return this.database.withTenant(
+      tenantId,
+      async (tx) => {
+        const prev = await tx.query(
+          `SELECT config FROM "NotificationSetting" ` +
+            `WHERE tenant_id = $1 AND channel = $2 AND type = $3 LIMIT 1`,
+          [tenantId, channel, type],
+        );
+        const { enabled, config } = build(prev[0]?.config ?? {});
+        const rows = await tx.query(
+          `INSERT INTO "NotificationSetting" AS ns ` +
+            `(tenant_id, id, channel, type, enabled, config, ` +
+            `"createdAt", "updatedAt") ` +
+            `VALUES ($1, $2, $3, $4, $5, $6::jsonb, ${NOW_UTC}, ${NOW_UTC}) ` +
+            `ON CONFLICT (tenant_id, channel, type) DO UPDATE SET ` +
+            `enabled = EXCLUDED.enabled, config = EXCLUDED.config, ` +
+            `"updatedAt" = ${NOW_UTC} ` +
+            `RETURNING ns.tenant_id AS "tenantId", ns.id, ns.channel, ` +
+            `ns.type, ns.enabled, ns.config, ` +
+            `(ns."createdAt" AT TIME ZONE 'UTC') AS "createdAt", ` +
+            `(ns."updatedAt" AT TIME ZONE 'UTC') AS "updatedAt"`,
+          [tenantId, randomUUID(), channel, type, enabled, JSON.stringify(config)],
+        );
+        return mapNotificationSettingRow(rows[0]);
+      },
+      WRITE_OPTIONS,
+    );
+  }
+
+  /**
+   * packet20d write leg: updateStatusSettings whole save in ONE
+   * tx — prev-config pre-read (order_status row), its upsert,
+   * then the optional order_confirmed mirror upsert. Same
+   * upsert shape/parity as upsertSetting; the two rows commit
+   * or roll back together (see header divergence note).
+   */
+  async saveStatusSettings(
+    tenantId: string,
+    channel: string,
+    build: (prevConfig: unknown) => {
+      statusRow: { enabled: boolean; config: Record<string, unknown> };
+      confirmedRow: {
+        enabled: boolean;
+        config: Record<string, unknown>;
+      } | null;
+    },
+  ): Promise<void> {
+    return this.database.withTenant(
+      tenantId,
+      async (tx) => {
+        const prev = await tx.query(
+          `SELECT config FROM "NotificationSetting" ` +
+            `WHERE tenant_id = $1 AND channel = $2 AND type = $3 LIMIT 1`,
+          [tenantId, channel, 'order_status'],
+        );
+        const { statusRow, confirmedRow } = build(prev[0]?.config ?? {});
+        const upsert = async (
+          type: string,
+          row: { enabled: boolean; config: Record<string, unknown> },
+        ) => {
+          await tx.query(
+            `INSERT INTO "NotificationSetting" AS ns ` +
+              `(tenant_id, id, channel, type, enabled, config, ` +
+              `"createdAt", "updatedAt") ` +
+              `VALUES ($1, $2, $3, $4, $5, $6::jsonb, ${NOW_UTC}, ${NOW_UTC}) ` +
+              `ON CONFLICT (tenant_id, channel, type) DO UPDATE SET ` +
+              `enabled = EXCLUDED.enabled, config = EXCLUDED.config, ` +
+              `"updatedAt" = ${NOW_UTC} ` +
+              `RETURNING ns.id`,
+            [
+              tenantId,
+              randomUUID(),
+              channel,
+              type,
+              row.enabled,
+              JSON.stringify(row.config),
+            ],
+          );
+        };
+        await upsert('order_status', statusRow);
+        if (confirmedRow) await upsert('order_confirmed', confirmedRow);
+      },
+      WRITE_OPTIONS,
     );
   }
 }

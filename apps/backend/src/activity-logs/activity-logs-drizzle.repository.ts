@@ -1,3 +1,4 @@
+import { randomUUID } from 'node:crypto';
 import type { DatabaseService } from '../database/database.service';
 import type { ActivityQuery } from './activity-logs.service';
 
@@ -174,6 +175,60 @@ const READ_OPTIONS = {
   operationClass: 'read',
 } as const;
 
+const WRITE_OPTIONS = {
+  accessMode: 'read-write',
+  operationClass: 'write',
+} as const;
+
+const NOW_UTC = `(now() AT TIME ZONE 'UTC')`;
+
+/** Prisma-shaped coded error (P2002/P2003 parity; no PII values). */
+function codedError(code: string, message: string, cause?: unknown): Error {
+  const err = new Error(message) as Error & { code: string; cause?: unknown };
+  err.code = code;
+  if (cause !== undefined) err.cause = cause;
+  return err;
+}
+
+function rethrowMapped(err: unknown): never {
+  const code = (err as { code?: string })?.code;
+  if (code === '23505') {
+    throw codedError(
+      'P2002',
+      'Unique constraint failed (AdminActivityLog)',
+      err,
+    );
+  }
+  if (code === '23503') {
+    throw codedError(
+      'P2003',
+      'Foreign key constraint failed (AdminActivityLog)',
+      err,
+    );
+  }
+  throw err;
+}
+
+/** One buffered row as ActivityLogsService.record() builds it. */
+export interface ActivityLogInsertRow {
+  actorUserId: string | null;
+  actorName: string;
+  actorEmail: string | null;
+  actorRole: string | null;
+  action: string;
+  category: string;
+  entityType: string | null;
+  entityId: string | null;
+  entityLabel: string | null;
+  summary: string;
+  method: string | null;
+  path: string | null;
+  statusCode: number | null;
+  ipAddress: string | null;
+  userAgent: string | null;
+  metadata?: Record<string, unknown> | null;
+}
+
 export class ActivityLogsDrizzleRepository {
   constructor(private readonly database: Pick<DatabaseService, 'withTenant'>) {}
 
@@ -327,6 +382,129 @@ export class ActivityLogsDrizzleRepository {
           category: r.category as string,
           count: Number(r.count ?? 0),
         }));
+      },
+      READ_OPTIONS,
+    );
+  }
+
+  // ── Writes (packet20e, 'activity-logs.writes') ────────────────
+  // flush createMany + retention prune + recordSession dedupe
+  // leg, each ONE withTenant tx. Secrets: metadata arrives
+  // already sanitized/redacted by the service (sanitizeMetadata)
+  // on both paths; bound parameters only, nothing logs values.
+  // id app-generated (Prisma @default(uuid()) client-side);
+  // createdAt = NOW_UTC (naive-UTC TIMESTAMP(3), @default(now())
+  // wall time). metadata undefined -> SQL NULL (Prisma Json?
+  // omit), object -> ::jsonb. tenant_id = $1 explicit + RLS.
+
+  async insertBatch(
+    tenantId: string,
+    rows: ActivityLogInsertRow[],
+  ): Promise<number> {
+    if (rows.length === 0) return 0;
+    return this.database.withTenant(
+      tenantId,
+      async (tx) => {
+        try {
+          // Chunked under the 65535 bind-param ceiling (18/row);
+          // all chunks share this one tx (createMany atomicity).
+          for (let i = 0; i < rows.length; i += 500) {
+            const chunk = rows.slice(i, i + 500);
+            const params: unknown[] = [tenantId];
+            const tuples = chunk.map((r) => {
+              const base = params.length;
+              params.push(
+                randomUUID(),
+                r.actorUserId,
+                r.actorName,
+                r.actorEmail,
+                r.actorRole,
+                r.action,
+                r.category,
+                r.entityType,
+                r.entityId,
+                r.entityLabel,
+                r.summary,
+                r.method,
+                r.path,
+                r.statusCode,
+                r.ipAddress,
+                r.userAgent,
+                r.metadata == null ? null : JSON.stringify(r.metadata),
+              );
+              const ph = Array.from(
+                { length: 17 },
+                (_, k) => `$${base + 1 + k}`,
+              );
+              ph[16] = `${ph[16]}::jsonb`;
+              return `($1, ${ph.join(', ')}, ${NOW_UTC})`;
+            });
+            await tx.query(
+              `INSERT INTO "AdminActivityLog" ` +
+                `(tenant_id, id, "actorUserId", "actorName", ` +
+                `"actorEmail", "actorRole", action, category, ` +
+                `"entityType", "entityId", "entityLabel", summary, ` +
+                `method, path, "statusCode", "ipAddress", ` +
+                `"userAgent", metadata, "createdAt") ` +
+                `VALUES ${tuples.join(', ')}`,
+              params,
+            );
+          }
+          return rows.length;
+        } catch (err) {
+          rethrowMapped(err);
+        }
+      },
+      WRITE_OPTIONS,
+    );
+  }
+
+  /** Retention prune: deleteMany createdAt < cutoff, tenant-scoped. */
+  async prune(tenantId: string, cutoff: Date): Promise<number> {
+    return this.database.withTenant(
+      tenantId,
+      async (tx) => {
+        const rows = await tx.query(
+          `WITH d AS (DELETE FROM "AdminActivityLog" ` +
+            `WHERE tenant_id = $1 AND "createdAt" < $2::timestamp ` +
+            `RETURNING id) SELECT count(*)::text AS count FROM d`,
+          [tenantId, cutoff.toISOString().replace('Z', '')],
+        );
+        return Number(rows[0]?.count ?? 0);
+      },
+      WRITE_OPTIONS,
+    );
+  }
+
+  /**
+   * recordSession dedupe leg: Prisma findFirst {actorUserId,
+   * action 'auth.login', createdAt >= since, metadata.sessionId
+   * = sessionId}. ->> text equality matches the stored string;
+   * NULL metadata yields NULL (no match), as Prisma path-equals.
+   */
+  async sessionExists(
+    tenantId: string,
+    actorUserId: string,
+    sessionId: string,
+    since: Date,
+  ): Promise<boolean> {
+    return this.database.withTenant(
+      tenantId,
+      async (tx) => {
+        const rows = await tx.query(
+          `SELECT id FROM "AdminActivityLog" ` +
+            `WHERE tenant_id = $1 AND "actorUserId" = $2 ` +
+            `AND action = $3 AND "createdAt" >= $4::timestamp ` +
+            `AND metadata->>'sessionId' = $5 LIMIT 1`,
+          [
+            tenantId,
+            actorUserId,
+            'auth.login',
+            since.toISOString().replace('Z', ''),
+            sessionId,
+          ],
+        );
+        return rows.length > 0;
       },
       READ_OPTIONS,
     );

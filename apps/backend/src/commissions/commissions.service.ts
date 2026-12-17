@@ -12,7 +12,10 @@ import { Inject, Optional } from '@nestjs/common';
 import { DATABASE_SERVICE } from '../database/database.module';
 import type { DatabaseService } from '../database/database.service';
 import { CLOSURE_FLAGS, type ClosureFlagsService } from '../database/flags';
-import { commissionsDrizzleRead } from './commissions-drizzle.repository';
+import {
+  commissionsDrizzleRead,
+  commissionsDrizzleWrite,
+} from './commissions-drizzle.repository';
 
 import { CompensationExpenseService } from '../expenses/compensation-expense.service';
 import { CreateCommissionRuleDto } from './dto/create-commission-rule.dto';
@@ -45,6 +48,16 @@ export class CommissionsService {
   }
 
   async createRule(dto: CreateCommissionRuleDto, actorId?: string) {
+    // packet20f 'commissions.writes' (flag OFF): legacy rule
+    // config only; deleteRule/reversals/earnings stay Prisma.
+    const drizzle = commissionsDrizzleWrite(this.database, this.flags);
+    if (drizzle) {
+      return drizzle.repository.createLegacyRule(
+        drizzle.tenantId,
+        dto,
+        actorId,
+      );
+    }
     const employee = await this.prisma.employee.findFirst({
       where: { id: dto.employeeId },
     });
@@ -71,6 +84,10 @@ export class CommissionsService {
   }
 
   async updateRule(id: string, dto: UpdateCommissionRuleDto) {
+    const drizzle = commissionsDrizzleWrite(this.database, this.flags);
+    if (drizzle) {
+      return drizzle.repository.updateLegacyRule(drizzle.tenantId, id, dto);
+    }
     const existing = await this.prisma.commissionRule.findFirst({
       where: { id },
     });
@@ -109,6 +126,14 @@ export class CommissionsService {
   }
 
   async setActive(id: string, isActive: boolean) {
+    const drizzle = commissionsDrizzleWrite(this.database, this.flags);
+    if (drizzle) {
+      return drizzle.repository.setLegacyRuleActive(
+        drizzle.tenantId,
+        id,
+        isActive,
+      );
+    }
     const existing = await this.prisma.commissionRule.findFirst({
       where: { id },
     });
@@ -212,8 +237,10 @@ export class CommissionsService {
         }),
       ]);
     }
-    const totalCommission = Math.round(Number(totals._sum.amount ?? 0) * 100) / 100;
-    const totalReversed = Math.round(Number(reversalTotals._sum.amount ?? 0) * 100) / 100;
+    const totalCommission =
+      Math.round(Number(totals._sum.amount ?? 0) * 100) / 100;
+    const totalReversed =
+      Math.round(Number(reversalTotals._sum.amount ?? 0) * 100) / 100;
     return {
       data,
       meta: {
@@ -383,7 +410,9 @@ export class CommissionsService {
   // Errors are swallowed (logged) so order hooks never break the order flow.
   async processOrderCommissions(orderId: string): Promise<number> {
     try {
-      const order = await this.prisma.order.findFirst({ where: { id: orderId } });
+      const order = await this.prisma.order.findFirst({
+        where: { id: orderId },
+      });
       if (!order || order.trashedAt) return 0;
 
       const confirmedId = await this.resolveConfirmedStatusId();
@@ -392,10 +421,7 @@ export class CommissionsService {
       const rules = await this.prisma.commissionRule.findMany({
         where: {
           isActive: true,
-          OR: [
-            { triggerStatusId: null },
-            { triggerStatusId: order.statusId },
-          ],
+          OR: [{ triggerStatusId: null }, { triggerStatusId: order.statusId }],
         },
       });
 
@@ -423,9 +449,7 @@ export class CommissionsService {
         let amt =
           r.amountType === 'fixed'
             ? new Prisma.Decimal(r.amount)
-            : orderTotal
-                .mul(new Prisma.Decimal(r.amount))
-                .div(100);
+            : orderTotal.mul(new Prisma.Decimal(r.amount)).div(100);
 
         if (r.capPerOrder !== null) {
           const cap = new Prisma.Decimal(r.capPerOrder);

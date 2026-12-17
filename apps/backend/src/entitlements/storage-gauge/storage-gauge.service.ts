@@ -13,6 +13,7 @@ import { CLOSURE_FLAGS, type ClosureFlagsService } from '../../database/flags';
 import {
   EntitlementsDrizzleRepository,
   selectEntitlementsReads,
+  selectEntitlementsWrites,
 } from '../entitlements-drizzle.repository';
 
 /**
@@ -98,19 +99,28 @@ export class StorageGaugeService {
       );
     }
     const day = new Date(date);
-    const bytes = await runWithTenant({ tenantId, slug: '' }, async () => {
-      const aggregate = await this.prisma.media.aggregate({
-        _sum: { size: true },
-      });
-      const total = aggregate._sum.size ?? 0;
-      const bytes = BigInt(total);
-      await this.prisma.storageDailyGauge.upsert({
-        where: { tenantId_date: { tenantId, date: day } },
-        create: { tenantId, date: day, bytes },
-        update: { bytes },
-      });
-      return bytes;
-    });
+    // packet20e 'entitlements.writes': media SUM + gauge upsert
+    // as one withTenant tx; overwrite-idempotent either path.
+    const writeRepo = selectEntitlementsWrites(
+      this.flags,
+      this.drizzleReads,
+      tenantId,
+    );
+    const bytes = writeRepo
+      ? await writeRepo.recordDailyGaugeWrite(tenantId, date)
+      : await runWithTenant({ tenantId, slug: '' }, async () => {
+          const aggregate = await this.prisma.media.aggregate({
+            _sum: { size: true },
+          });
+          const total = aggregate._sum.size ?? 0;
+          const bytes = BigInt(total);
+          await this.prisma.storageDailyGauge.upsert({
+            where: { tenantId_date: { tenantId, date: day } },
+            create: { tenantId, date: day, bytes },
+            update: { bytes },
+          });
+          return bytes;
+        });
     this.logger.debug(`storage gauge recorded for ${tenantId} on ${date}`);
     return { date, bytes };
   }

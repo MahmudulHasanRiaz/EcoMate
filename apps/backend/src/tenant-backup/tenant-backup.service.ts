@@ -28,6 +28,7 @@ import { CLOSURE_FLAGS, type ClosureFlagsService } from '../database/flags';
 import {
   BackupDrizzleRepository,
   selectBackupReads,
+  selectBackupWrites,
 } from '../backup/backup-drizzle.repository';
 import { StorageService } from '../storage/storage.service';
 import { mimeTypeForKey } from '../storage/storage-keys';
@@ -428,6 +429,27 @@ export class TenantBackupService {
   }
 
   async setLocked(id: string, locked: boolean | undefined, user: any) {
+    const drizzle = selectBackupWrites(
+      this.closureFlags,
+      this.drizzleReads,
+      'TenantBackupModule',
+    );
+    if (drizzle) {
+      const out = await drizzle.repository.setTenantBackupLockedWrite(
+        drizzle.tenantId,
+        id,
+        locked,
+        RETENTION_MS,
+      );
+      if (!out) throw new NotFoundException('Backup not found');
+      await this.recordActivity(
+        user,
+        out.next ? 'tenant-backup.lock' : 'tenant-backup.unlock',
+        id,
+        out.row.scope,
+      );
+      return this.serialize(out.row);
+    }
     const row = await this.getRow(id);
     const next = locked ?? !row.locked;
     const updated = await this.jobs.update({

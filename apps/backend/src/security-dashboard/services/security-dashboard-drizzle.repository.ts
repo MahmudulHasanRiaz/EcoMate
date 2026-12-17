@@ -1,3 +1,4 @@
+import { randomUUID } from 'node:crypto';
 import type { DatabaseService } from '../../database/database.service';
 import type { ClosureFlagsService, ClosureKey } from '../../database/flags';
 import {
@@ -47,6 +48,78 @@ const READ_OPTIONS = {
   accessMode: 'read-only',
   operationClass: 'read',
 } as const;
+
+const WRITE_OPTIONS = {
+  accessMode: 'read-write',
+  operationClass: 'write',
+} as const;
+
+/** Prisma-shaped coded error (P2002 parity; no event values). */
+function codedError(code: string, message: string, cause?: unknown): Error {
+  const err = new Error(message) as Error & { code: string; cause?: unknown };
+  err.code = code;
+  if (cause !== undefined) err.cause = cause;
+  return err;
+}
+
+/**
+ * Dual-path write selection for 'security.writes' (packet20e):
+ * SecurityEventProcessor ingest tx + retention-policy upsert.
+ * security/ itself has no direct DB writes (blocked-entries /
+ * block-settings / emitter delegate elsewhere). Aggregator
+ * recalculation + retention cleanup stay PINNED on Prisma
+ * (live-fixed raw paths, restore-gate interleaving, Tier C).
+ * tenantId is explicit (job tenant / request context).
+ */
+export function selectSecurityWrites(
+  flags: ClosureFlagsService | undefined,
+  repository: SecurityDashboardDrizzleRepository | undefined,
+  tenantId: string,
+): SecurityDashboardDrizzleRepository | null {
+  if (!flags?.isClosureEnabled('security.writes' as ClosureKey, tenantId)) {
+    return null;
+  }
+  if (!repository) {
+    throw new Error(
+      'Closure "security.writes" is enabled but DatabaseService ' +
+        'is not wired into SecurityDashboardModule; refusing to ' +
+        'silently fall back to Prisma',
+    );
+  }
+  return repository;
+}
+
+export interface SecurityEventWriteInput {
+  id: string;
+  dedupKey: string;
+  tenant: string;
+  eventType: string;
+  severity: string;
+  category: string;
+  source: string;
+  timestamp: Date;
+  actorType: string;
+  ipAddress: string | null;
+  userId: string | null;
+  sessionId: string | null;
+  browserTrustId: string | null;
+  phone: string | null;
+  trustTier: string | null;
+  riskScore: number | null;
+  metadataVersion: number;
+  metadata: Record<string, unknown>;
+  correlationId: string | null;
+  parentCorrelationId: string | null;
+  description: string | null;
+  retentionOverride: boolean;
+  hourBucket: Date;
+  dayKey: string;
+  block: {
+    blockSource: string;
+    targetType: string;
+    increment: boolean;
+  } | null;
+}
 
 export function selectSecurityDashboardReads(
   flags: ClosureFlagsService | undefined,
@@ -320,6 +393,203 @@ export class SecurityDashboardDrizzleRepository {
         );
       },
       READ_OPTIONS,
+    );
+  }
+
+  // ── Writes (packet20e, 'security.writes') ────────────────────
+  // Exactly-once pin: dedupKey unique (tenant_id, dedupKey) is
+  // the authority. Dedupe check runs INSIDE the tx (Prisma ran
+  // it before); a concurrent winner makes the loser's INSERT
+  // raise 23505 -> P2002, which the processor already treats
+  // as a clean no-op, and the whole tx (aggregates included)
+  // rolls back — counters can never double-increment.
+  // tenant_id = $1 explicit on every statement + RLS GUC.
+  // Enums bound as text + cast; timestamp/bucket TIMESTAMPTZ
+  // Date params; @db.Date bound 'YYYY-MM-DD'::date; aggregate
+  // updatedAt = now() (@updatedAt client wall time, timestamptz
+  // column). Event createdAt omitted -> DB default, as Prisma.
+
+  async processEventWrite(
+    tenantId: string,
+    e: SecurityEventWriteInput,
+  ): Promise<{ processed: boolean }> {
+    return this.database.withTenant(
+      tenantId,
+      async (tx) => {
+        const existing = await tx.query(
+          `SELECT id FROM "SecurityEvent" ` +
+            `WHERE tenant_id = $1 AND "dedupKey" = $2 LIMIT 1`,
+          [tenantId, e.dedupKey],
+        );
+        if (existing.length > 0) return { processed: false };
+        try {
+          await tx.query(
+            `INSERT INTO "SecurityEvent" ` +
+              `(tenant_id, id, tenant, "eventType", severity, ` +
+              `category, source, "timestamp", "actorType", ` +
+              `"ipAddress", "userId", "sessionId", ` +
+              `"browserTrustId", phone, "trustTier", "riskScore", ` +
+              `"metadataVersion", metadata, "correlationId", ` +
+              `"parentCorrelationId", description, ` +
+              `"retentionOverride", "dedupKey") VALUES ` +
+              `($1, $2, $3, $4, $5::"SecurityEventSeverity", ` +
+              `$6::"SecurityEventCategory", $7, $8, ` +
+              `$9::"SecurityActorType", $10, $11, $12, $13, $14, ` +
+              `$15, $16, $17, $18::jsonb, $19, $20, $21, $22, $23)`,
+            [
+              tenantId,
+              e.id,
+              e.tenant,
+              e.eventType,
+              e.severity,
+              e.category,
+              e.source,
+              e.timestamp,
+              e.actorType,
+              e.ipAddress,
+              e.userId,
+              e.sessionId,
+              e.browserTrustId,
+              e.phone,
+              e.trustTier,
+              e.riskScore,
+              e.metadataVersion,
+              JSON.stringify(e.metadata ?? {}),
+              e.correlationId,
+              e.parentCorrelationId,
+              e.description,
+              e.retentionOverride,
+              e.dedupKey,
+            ],
+          );
+          await tx.query(
+            `INSERT INTO "SecurityEventHourly" ` +
+              `(tenant_id, id, tenant, bucket, "eventType", ` +
+              `severity, category, count, "updatedAt") VALUES ` +
+              `($1, $2, $3, $4, $5, $6::"SecurityEventSeverity", ` +
+              `$7::"SecurityEventCategory", 1, now()) ` +
+              `ON CONFLICT (tenant_id, tenant, bucket, "eventType", ` +
+              `severity, category) DO UPDATE SET ` +
+              `count = "SecurityEventHourly".count + 1, ` +
+              `"updatedAt" = now()`,
+            [
+              tenantId,
+              randomUUID(),
+              e.tenant,
+              e.hourBucket,
+              e.eventType,
+              e.severity,
+              e.category,
+            ],
+          );
+          await tx.query(
+            `INSERT INTO "SecurityEventDaily" ` +
+              `(tenant_id, id, tenant, date, "eventType", ` +
+              `severity, category, count, "updatedAt") VALUES ` +
+              `($1, $2, $3, $4::date, $5, ` +
+              `$6::"SecurityEventSeverity", ` +
+              `$7::"SecurityEventCategory", 1, now()) ` +
+              `ON CONFLICT (tenant_id, tenant, date, "eventType", ` +
+              `severity, category) DO UPDATE SET ` +
+              `count = "SecurityEventDaily".count + 1, ` +
+              `"updatedAt" = now()`,
+            [
+              tenantId,
+              randomUUID(),
+              e.tenant,
+              e.dayKey,
+              e.eventType,
+              e.severity,
+              e.category,
+            ],
+          );
+          if (e.block) {
+            await tx.query(
+              `INSERT INTO "SecurityBlockDaily" ` +
+                `(tenant_id, id, tenant, date, "blockSource", ` +
+                `"targetType", count, "updatedAt") VALUES ` +
+                `($1, $2, $3, $4::date, $5, $6, $7, now()) ` +
+                `ON CONFLICT (tenant_id, tenant, date, ` +
+                `"blockSource", "targetType") DO UPDATE SET ` +
+                `count = "SecurityBlockDaily".count + $8, ` +
+                `"updatedAt" = now()`,
+              [
+                tenantId,
+                randomUUID(),
+                e.tenant,
+                e.dayKey,
+                e.block.blockSource,
+                e.block.targetType,
+                e.block.increment ? 1 : 0,
+                e.block.increment ? 1 : -1,
+              ],
+            );
+          }
+        } catch (err) {
+          const code = (err as { code?: string })?.code;
+          if (code === '23505') {
+            throw codedError(
+              'P2002',
+              'Unique constraint failed (SecurityEvent dedupKey)',
+              err,
+            );
+          }
+          if (code === '23503') {
+            throw codedError(
+              'P2003',
+              'Foreign key constraint failed (SecurityEvent)',
+              err,
+            );
+          }
+          throw err;
+        }
+        return { processed: true };
+      },
+      WRITE_OPTIONS,
+    );
+  }
+
+  /**
+   * updateRetentionPolicy upsert on (tenant_id, category,
+   * severity); create stamps tenant = tenantId, update touches
+   * only the day counts — exactly the Prisma legs. RETURNING
+   * aliased to the Prisma row fields the service maps.
+   */
+  async updateRetentionPolicyWrite(
+    tenantId: string,
+    category: string,
+    severity: string,
+    retentionDays: number,
+    criticalRetentionDays: number | null,
+  ): Promise<Record<string, unknown>> {
+    return this.database.withTenant(
+      tenantId,
+      async (tx) => {
+        const rows = await tx.query(
+          `INSERT INTO "SecurityRetentionPolicy" ` +
+            `(tenant_id, id, tenant, category, severity, ` +
+            `"retentionDays", "criticalRetentionDays") VALUES ` +
+            `($1, $2, $3, $4::"SecurityEventCategory", ` +
+            `$5::"SecurityEventSeverity", $6, $7) ` +
+            `ON CONFLICT (tenant_id, category, severity) ` +
+            `DO UPDATE SET "retentionDays" = EXCLUDED."retentionDays", ` +
+            `"criticalRetentionDays" = EXCLUDED."criticalRetentionDays" ` +
+            `RETURNING id, category::text AS category, ` +
+            `severity::text AS severity, "retentionDays", ` +
+            `"criticalRetentionDays"`,
+          [
+            tenantId,
+            randomUUID(),
+            tenantId,
+            category,
+            severity,
+            retentionDays,
+            criticalRetentionDays,
+          ],
+        );
+        return rows[0];
+      },
+      WRITE_OPTIONS,
     );
   }
 }

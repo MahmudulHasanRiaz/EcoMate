@@ -32,13 +32,25 @@ import type { DatabaseService } from '../database/database.service';
  * - getStorageConfig: StorageService config carries the R2
  *   secret key (redacted in the response). Excluded, and it
  *   lives outside this module anyway.
- * - Every write and every read inside a write closure: set()
- *   (masked-secret keep-stored reads, tracking-destination
- *   token merge, indexing guard, menu_config footer-ref
- *   validation), updateSmtpSettings, and loadFooterState's
- *   one-time footer-migration upsert (the write stays Prisma;
- *   only its surrounding non-secret reads convert — they were
- *   already separate queries, so no atomicity is split).
+ * - Secret-bearing writes and every read inside a write
+ *   closure: set() legs for secret keys (masked-secret
+ *   keep-stored read) and tracking_meta_destinations
+ *   (embedded access tokens + merge read) stay Prisma even
+ *   with 'system-settings.writes' on, as do
+ *   updateSmtpSettings (smtp_pass in the same loop) and
+ *   loadFooterState's one-time footer-migration upsert
+ *   (exactly-once write-in-read, best-effort).
+ *
+ * Writes (packet20i, 'system-settings.writes'): ONLY the
+ * set() final upsert leg for NON-secret config keys
+ * (upsertSetting below; secret keys refused at repository
+ * level by the same guard as reads). Controller-side
+ * validation/authz/media-sync/indexing-guard/menu-ref
+ * checks are unchanged on both paths and were never atomic
+ * with the upsert on Prisma (no tx), so no closure splits.
+ * Conflict target (tenant_id, key) is the PK — tenant-
+ * scoped by construction. updatedAt bumped explicitly
+ * (@updatedAt is client-side; no trigger yet).
  *
  * Converted reads:
  * - settingsByKeys: getPublicBranding (19 allowlisted keys),
@@ -129,6 +141,15 @@ function assertSafeKeys(keys: readonly string[]): void {
   }
 }
 
+function assertSafeWriteKey(key: string): void {
+  if (isSecretSettingKeyGuard(key)) {
+    throw new Error(
+      `Refusing to write secret-bearing system setting "${key}" ` +
+        'on the Drizzle path; secret writes stay on Prisma',
+    );
+  }
+}
+
 function toDate(value: unknown): Date {
   return value instanceof Date ? value : new Date(value as string);
 }
@@ -149,6 +170,13 @@ const READ_OPTIONS = {
   accessMode: 'read-only',
   operationClass: 'read',
 } as const;
+
+const WRITE_OPTIONS = {
+  accessMode: 'read-write',
+  operationClass: 'write',
+} as const;
+
+const NOW_UTC = `(now() AT TIME ZONE 'UTC')`;
 
 type Row = Record<string, unknown>;
 
@@ -414,6 +442,39 @@ export class SystemSettingsDrizzleRepository {
         }));
       },
       READ_OPTIONS,
+    );
+  }
+
+  /**
+   * Non-secret config upsert (packet20i write leg): INSERT
+   * ... ON CONFLICT (tenant_id, key) DO UPDATE in one
+   * read-write tx, RETURNING the full Prisma row shape.
+   * Secret-bearing keys throw before any query — they stay
+   * on Prisma even when 'system-settings.writes' is on.
+   */
+  async upsertSetting(
+    tenantId: string,
+    key: string,
+    value: string,
+  ): Promise<SystemSettingRow> {
+    assertSafeWriteKey(key);
+    return this.database.withTenant(
+      tenantId,
+      async (tx) => {
+        const rows = await tx.query(
+          `INSERT INTO "SystemSetting" AS s ` +
+            `(tenant_id, key, value, "updatedAt") ` +
+            `VALUES ($1, $2, $3, ${NOW_UTC}) ` +
+            `ON CONFLICT (tenant_id, key) DO UPDATE ` +
+            `SET value = EXCLUDED.value, "updatedAt" = ${NOW_UTC} ` +
+            `WHERE s.tenant_id = $1 ` +
+            `RETURNING s.tenant_id AS "tenantId", s.key, s.value, ` +
+            `(s."updatedAt" AT TIME ZONE 'UTC') AS "updatedAt"`,
+          [tenantId, key, value],
+        );
+        return mapSettingRow(rows[0]);
+      },
+      WRITE_OPTIONS,
     );
   }
 

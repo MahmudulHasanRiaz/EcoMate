@@ -1,3 +1,5 @@
+import { randomUUID } from 'node:crypto';
+import { NotFoundException } from '@nestjs/common';
 import { Prisma } from '@prisma/client';
 import type { DatabaseService } from '../database/database.service';
 
@@ -18,7 +20,26 @@ import type { DatabaseService } from '../database/database.service';
  * references credentials in its select list except that
  * aggregate, and specs assert no secret value can appear.
  *
- * EXCLUSIONS — deliberately NOT converted, stay on Prisma:
+ * Writes (packet20b, 'gateways.writes'): ONLY the safe
+ * config writes that never touch credential values or move
+ * money — upsertOption (PaymentOption), product/combo
+ * payment-option override upsert/delete (partial-amount
+ * config bound as exact decimal strings, never float
+ * arithmetic; the ensure-PaymentOption self-heal is folded
+ * into the same tx), and bank-account create/update/delete
+ * (customer-facing NPSB instructions, not secrets; bank
+ * gateway existence selects id only). Each is ONE read-write
+ * withTenant tx folding the Prisma path's pre-checks.
+ * 23505 -> coded P2002, 23503 -> coded P2003, missing
+ * override -> coded P2025 (controller maps to its exact
+ * NotFound); bank guards throw the controller's exact
+ * NotFound messages. id app-generated; createdAt=updatedAt
+ * =(now() AT TIME ZONE 'UTC'), updatedAt bumped on update
+ * incl. empty-data updates; undefined stripped, explicit
+ * null binds NULL. Only allowlisted fields are written
+ * (the Prisma override path spread the raw dto).
+ *
+ * EXCLUSIONS — deliberately PINNED on Prisma:
  * - Public findAll + payment-form list: checkout visibility
  *   (money-adjacent) and gatewayVisible() needs the PipraPay
  *   configured check over credential values; public-route
@@ -26,11 +47,17 @@ import type { DatabaseService } from '../database/database.service';
  *   item). Flips only with that proof + a SQL-side configured
  *   boolean, never by selecting secrets.
  * - BkashPgw/PipraPay services+controllers: credential reads
- *   for provider API calls and payment write transactions.
- * - ensureStandardGateways/ensurePaymentOption self-heal writes
- *   (findAllOptions still runs its Prisma ensure first; it was
- *   never atomic with the list read), create/upsert/delete
- *   writes, requireBankGateway full-row load in write paths.
+ *   for provider API calls and payment write transactions
+ *   (money movement, exactly-once claim/updateMany).
+ * - createGateway/upsertGateway: the credentials merge
+ *   reads AND writes credential values (blank=keep) and the
+ *   settlement-account ensure writes cross-module — the
+ *   closure cannot split, so even a non-credential toggle
+ *   save stays Prisma until a secrets-safe design exists.
+ * - ensureStandardGateways bootstrap seed (writes the
+ *   credentials column, settlement ensures, no request
+ *   tenant closure) and the findAllOptions ensure self-heal
+ *   (never atomic with the list read; stays Prisma).
  *
  * Parameterized pure SQL; $1 tenant id in every query/join
  * (defence in depth over withTenant RLS). Parent-first +
@@ -42,13 +69,92 @@ import type { DatabaseService } from '../database/database.service';
  */
 
 type Row = Record<string, unknown>;
-const READ_OPTIONS = { accessMode: 'read-only', operationClass: 'read' } as const;
+const READ_OPTIONS = {
+  accessMode: 'read-only',
+  operationClass: 'read',
+} as const;
+const WRITE_OPTIONS = {
+  accessMode: 'read-write',
+  operationClass: 'write',
+} as const;
+const NOW_UTC = `(now() AT TIME ZONE 'UTC')`;
 
-const toDate = (v: unknown): Date => (v instanceof Date ? v : new Date(v as string));
+function codedError(code: string, message: string, cause?: unknown): Error {
+  const err = new Error(message) as Error & { code: string; cause?: unknown };
+  err.code = code;
+  if (cause !== undefined) err.cause = cause;
+  return err;
+}
+
+/** 23505 -> P2002, 23503 -> P2003 (Prisma shapes); else raw. */
+function rethrowPgAsPrisma(err: unknown, table: string): never {
+  const code = (err as { code?: string })?.code;
+  if (code === '23505')
+    throw codedError('P2002', `Unique constraint failed (${table})`, err);
+  if (code === '23503')
+    throw codedError('P2003', `Foreign key constraint failed (${table})`, err);
+  throw err;
+}
+
+/**
+ * ensurePaymentOption defaults, mirrored from the controller
+ * (create-only self-heal; folded into override write txs so
+ * the closure never splits across pools). A defaults change
+ * must land in both places; the golden diff guards it.
+ */
+const OPTION_DEFAULTS: Record<
+  string,
+  { name: string; description: string; sortOrder: number }
+> = {
+  FULL_PAYMENT: {
+    name: 'Full Payment',
+    description: 'Pay the full order amount online',
+    sortOrder: 1,
+  },
+  PARTIAL_PAYMENT: {
+    name: 'Partial Payment',
+    description: 'Pay a partial amount online, rest on delivery',
+    sortOrder: 2,
+  },
+  CASH_ON_DELIVERY: {
+    name: 'Cash on Delivery',
+    description: 'Pay in cash when order is delivered',
+    sortOrder: 3,
+  },
+};
+
+export interface UpsertOptionInput {
+  name?: string;
+  description?: string | null;
+  enabled?: boolean;
+  sortOrder?: number;
+}
+
+export interface OverrideInput {
+  enabled?: boolean;
+  partialFixedAmount?: number | null;
+  partialPercentage?: number | null;
+}
+
+export interface BankAccountInput {
+  bankName?: string;
+  accountHolderName?: string;
+  accountNumber?: string;
+  branchName?: string;
+  routingNumber?: string;
+  accountType?: string;
+  isActive?: boolean;
+  sortOrder?: number;
+}
+
+const toDate = (v: unknown): Date =>
+  v instanceof Date ? v : new Date(v as string);
 function toNullableDecimal(v: unknown): Prisma.Decimal | null {
   if (v === null || v === undefined) return null;
   if (typeof v !== 'string')
-    throw new Error(`Expected DECIMAL wire string, got ${typeof v}; refusing float money path`);
+    throw new Error(
+      `Expected DECIMAL wire string, got ${typeof v}; refusing float money path`,
+    );
   return new Prisma.Decimal(v);
 }
 
@@ -64,12 +170,23 @@ const CREDENTIAL_KEYS = (alias: string) =>
 
 const GATEWAY_COLS = (a: string) =>
   [
-    `${a}.tenant_id AS "tenantId"`, `${a}.id`, `${a}.code`, `${a}.name`,
-    `${a}.type`, `${a}."paymentOptionType"::text AS "paymentOptionType"`,
-    `${a}.enabled`, `${a}.mode`, `${a}."phoneNumber"`, `${a}."accountId"`,
-    `${a}."sortOrder"`, `${a}."staffAutoVerifiedOverride"`,
-    `${a}."editAllowedOverride"`, `${a}."showOnStorefront"`,
-    `${a}."showOnAdmin"`, `${a}."showOnPos"`, `${a}."logoUrl"`,
+    `${a}.tenant_id AS "tenantId"`,
+    `${a}.id`,
+    `${a}.code`,
+    `${a}.name`,
+    `${a}.type`,
+    `${a}."paymentOptionType"::text AS "paymentOptionType"`,
+    `${a}.enabled`,
+    `${a}.mode`,
+    `${a}."phoneNumber"`,
+    `${a}."accountId"`,
+    `${a}."sortOrder"`,
+    `${a}."staffAutoVerifiedOverride"`,
+    `${a}."editAllowedOverride"`,
+    `${a}."showOnStorefront"`,
+    `${a}."showOnAdmin"`,
+    `${a}."showOnPos"`,
+    `${a}."logoUrl"`,
     `(${a}."createdAt" AT TIME ZONE 'UTC') AS "createdAt"`,
     `(${a}."updatedAt" AT TIME ZONE 'UTC') AS "updatedAt"`,
     CREDENTIAL_KEYS(a),
@@ -77,8 +194,10 @@ const GATEWAY_COLS = (a: string) =>
 
 const OPTION_COLS = (a: string, prefix = '') =>
   [
-    `${a}.tenant_id AS "${prefix}tenantId"`, `${a}.id AS "${prefix}id"`,
-    `${a}.type::text AS "${prefix}type"`, `${a}.name AS "${prefix}name"`,
+    `${a}.tenant_id AS "${prefix}tenantId"`,
+    `${a}.id AS "${prefix}id"`,
+    `${a}.type::text AS "${prefix}type"`,
+    `${a}.name AS "${prefix}name"`,
     `${a}.description AS "${prefix}description"`,
     `${a}.enabled AS "${prefix}enabled"`,
     `${a}."sortOrder" AS "${prefix}sortOrder"`,
@@ -166,12 +285,21 @@ export class GatewaysDrizzleRepository {
     return new Map(
       rows.map((a) => [
         a.id as string,
-        { id: a.id as string, code: a.code as string, name: a.name as string, type: a.type as string },
+        {
+          id: a.id as string,
+          code: a.code as string,
+          name: a.name as string,
+          type: a.type as string,
+        },
       ]),
     );
   }
 
-  private async bankAccountsByGateway(tx: any, tenantId: string, gatewayIds: string[]) {
+  private async bankAccountsByGateway(
+    tx: any,
+    tenantId: string,
+    gatewayIds: string[],
+  ) {
     const rows: Row[] = gatewayIds.length
       ? await tx.query(
           `SELECT ${BANK_COLS} FROM "BankAccount" b ` +
@@ -205,7 +333,9 @@ export class GatewaysDrizzleRepository {
           [tenantId],
         );
         const accounts = await this.accountsById(
-          tx, tenantId, gateways.map((g: Row) => g.accountId as string),
+          tx,
+          tenantId,
+          gateways.map((g: Row) => g.accountId as string),
         );
         return options.map((o: Row) => {
           const option = mapOption(o);
@@ -218,7 +348,7 @@ export class GatewaysDrizzleRepository {
                 return {
                   ...rest,
                   account: g.accountId
-                    ? accounts.get(g.accountId as string) ?? null
+                    ? (accounts.get(g.accountId as string) ?? null)
                     : null,
                   credentialKeys,
                 };
@@ -249,15 +379,21 @@ export class GatewaysDrizzleRepository {
           params,
         );
         const accounts = await this.accountsById(
-          tx, tenantId, rows.map((g: Row) => g.accountId as string),
+          tx,
+          tenantId,
+          rows.map((g: Row) => g.accountId as string),
         );
         const banks = await this.bankAccountsByGateway(
-          tx, tenantId, rows.map((g: Row) => g.id as string),
+          tx,
+          tenantId,
+          rows.map((g: Row) => g.id as string),
         );
         return rows.map((r: Row) => ({
           ...mapGateway(r),
           paymentOption: r.option_id ? mapOption(r, 'option_') : null,
-          account: r.accountId ? accounts.get(r.accountId as string) ?? null : null,
+          account: r.accountId
+            ? (accounts.get(r.accountId as string) ?? null)
+            : null,
           bankAccounts: banks.get(r.id as string) ?? [],
         }));
       },
@@ -265,7 +401,11 @@ export class GatewaysDrizzleRepository {
     );
   }
 
-  private async overrides(tenantId: string, column: 'productId' | 'comboId', id: string) {
+  private async overrides(
+    tenantId: string,
+    column: 'productId' | 'comboId',
+    id: string,
+  ) {
     return this.database.withTenant(
       tenantId,
       async (tx) => {
@@ -318,7 +458,9 @@ export class GatewaysDrizzleRepository {
           [tenantId],
         );
         if (gw.length === 0) return null;
-        const banks = await this.bankAccountsByGateway(tx, tenantId, [gw[0].id as string]);
+        const banks = await this.bankAccountsByGateway(tx, tenantId, [
+          gw[0].id as string,
+        ]);
         return banks.get(gw[0].id as string) ?? [];
       },
       READ_OPTIONS,
@@ -335,13 +477,410 @@ export class GatewaysDrizzleRepository {
           [tenantId, code],
         );
         if (rows.length === 0) return null;
-        const banks = await this.bankAccountsByGateway(tx, tenantId, [rows[0].id as string]);
+        const banks = await this.bankAccountsByGateway(tx, tenantId, [
+          rows[0].id as string,
+        ]);
         return {
           ...mapGateway(rows[0]),
           bankAccounts: banks.get(rows[0].id as string) ?? [],
         };
       },
       READ_OPTIONS,
+    );
+  }
+
+  // ================= writes ('gateways.writes') =================
+
+  /**
+   * upsertOption leg: INSERT ... ON CONFLICT (tenant_id, type)
+   * DO UPDATE provided fields only (+updatedAt bump incl.
+   * empty data), one tx. Create defaults mirror the Prisma
+   * create payload (display name, enabled/sortOrder schema
+   * defaults when absent).
+   */
+  async upsertOption(
+    tenantId: string,
+    type: string,
+    data: UpsertOptionInput,
+    createName: string,
+  ) {
+    return this.database.withTenant(
+      tenantId,
+      async (tx) => {
+        const params: unknown[] = [
+          tenantId,
+          randomUUID(),
+          type,
+          data.name ?? createName,
+          data.description ?? null,
+          data.enabled ?? true,
+          data.sortOrder ?? 0,
+        ];
+        const sets: string[] = [];
+        const fields: Array<[keyof UpsertOptionInput, string]> = [
+          ['name', 'name'],
+          ['description', 'description'],
+          ['enabled', 'enabled'],
+          ['sortOrder', '"sortOrder"'],
+        ];
+        for (const [key, column] of fields) {
+          if (data[key] !== undefined) {
+            params.push(data[key]);
+            sets.push(`${column} = $${params.length}`);
+          }
+        }
+        sets.push(`"updatedAt" = ${NOW_UTC}`);
+        try {
+          const rows = await tx.query(
+            `INSERT INTO "PaymentOption" AS o ` +
+              `(tenant_id, id, type, name, description, enabled, ` +
+              `"sortOrder", "createdAt", "updatedAt") ` +
+              `VALUES ($1, $2, $3::"PaymentOptionType", $4, $5, $6, $7, ` +
+              `${NOW_UTC}, ${NOW_UTC}) ` +
+              `ON CONFLICT (tenant_id, type) DO UPDATE SET ${sets.join(', ')} ` +
+              `RETURNING ${OPTION_COLS('o')}`,
+            params,
+          );
+          return mapOption(rows[0]);
+        } catch (err) {
+          rethrowPgAsPrisma(err, 'PaymentOption');
+        }
+      },
+      WRITE_OPTIONS,
+    );
+  }
+
+  /** Create-only PaymentOption self-heal inside a write tx. */
+  private async ensureOption(tx: any, tenantId: string, type: string) {
+    const def = OPTION_DEFAULTS[type];
+    if (!def) return;
+    await tx.query(
+      `INSERT INTO "PaymentOption" AS o ` +
+        `(tenant_id, id, type, name, description, enabled, ` +
+        `"sortOrder", "createdAt", "updatedAt") ` +
+        `VALUES ($1, $2, $3::"PaymentOptionType", $4, $5, true, $6, ` +
+        `${NOW_UTC}, ${NOW_UTC}) ` +
+        `ON CONFLICT (tenant_id, type) DO NOTHING`,
+      [tenantId, randomUUID(), type, def.name, def.description, def.sortOrder],
+    );
+  }
+
+  private overrideCols(a: string) {
+    return (
+      `${a}.tenant_id AS "tenantId", ${a}.id, ${a}."productId", ` +
+      `${a}."comboId", ${a}."paymentOptionType"::text AS "paymentOptionType", ` +
+      `${a}.enabled, ${a}."partialFixedAmount"::text AS "partialFixedAmount", ` +
+      `${a}."partialPercentage"::text AS "partialPercentage", ` +
+      `(${a}."createdAt" AT TIME ZONE 'UTC') AS "createdAt", ` +
+      `(${a}."updatedAt" AT TIME ZONE 'UTC') AS "updatedAt"`
+    );
+  }
+
+  private mapOverride(r: Row) {
+    return {
+      tenantId: r.tenantId as string,
+      id: r.id as string,
+      productId: r.productId as string | null,
+      comboId: r.comboId as string | null,
+      paymentOptionType: r.paymentOptionType as string,
+      enabled: r.enabled as boolean,
+      partialFixedAmount: toNullableDecimal(r.partialFixedAmount),
+      partialPercentage: toNullableDecimal(r.partialPercentage),
+      createdAt: toDate(r.createdAt),
+      updatedAt: toDate(r.updatedAt),
+    };
+  }
+
+  /**
+   * Override upsert leg (product or combo): ensure option ->
+   * existing-row lookup -> UPDATE or INSERT, one tx.
+   * DIVERGENCE (golden-proven, packet20b): the Prisma path's
+   * compound unique (productId, comboId, type) always carries
+   * a NULL leg, and the generated client rejects it
+   * ("Argument `comboId`/`productId` must not be null") —
+   * override upsert/delete are broken on the Prisma path
+   * today. This path implements the intended upsert; row
+   * shape is zero-diff vs Prisma create/update/delete by id.
+   * Flag-on therefore FIXES these endpoints; Boss/parent
+   * must approve that behavior change at flip time, or fix
+   * the Prisma path first. Partial amounts
+   * bind as exact decimal strings (String(number)), never
+   * float arithmetic; RETURNING pins ::text -> Decimal.
+   */
+  async upsertOverride(
+    tenantId: string,
+    kind: 'product' | 'combo',
+    targetId: string,
+    type: string,
+    dto: OverrideInput,
+  ) {
+    const targetCol = kind === 'product' ? 'productId' : 'comboId';
+    const otherCol = kind === 'product' ? 'comboId' : 'productId';
+    return this.database.withTenant(
+      tenantId,
+      async (tx) => {
+        await this.ensureOption(tx, tenantId, type);
+        const existing = await tx.query(
+          `SELECT p.id FROM "ProductPaymentOption" p ` +
+            `WHERE p.tenant_id = $1 AND p."${targetCol}" = $2 ` +
+            `AND p."${otherCol}" IS NULL ` +
+            `AND p."paymentOptionType" = $3::"PaymentOptionType" ` +
+            `ORDER BY p."createdAt" ASC, p.id ASC LIMIT 1`,
+          [tenantId, targetId, type],
+        );
+        const decimal = (v: number | null | undefined) =>
+          v === undefined || v === null ? null : String(v);
+        try {
+          if (existing.length > 0) {
+            const sets: string[] = [];
+            const params: unknown[] = [tenantId, existing[0].id];
+            if (dto.enabled !== undefined) {
+              params.push(dto.enabled);
+              sets.push(`enabled = $${params.length}`);
+            }
+            if (dto.partialFixedAmount !== undefined) {
+              params.push(decimal(dto.partialFixedAmount));
+              sets.push(
+                `"partialFixedAmount" = $${params.length}::numeric(10,2)`,
+              );
+            }
+            if (dto.partialPercentage !== undefined) {
+              params.push(decimal(dto.partialPercentage));
+              sets.push(
+                `"partialPercentage" = $${params.length}::numeric(5,2)`,
+              );
+            }
+            sets.push(`"updatedAt" = ${NOW_UTC}`);
+            const rows = await tx.query(
+              `UPDATE "ProductPaymentOption" AS p SET ${sets.join(', ')} ` +
+                `WHERE p.tenant_id = $1 AND p.id = $2 ` +
+                `RETURNING ${this.overrideCols('p')}`,
+              params,
+            );
+            if (rows.length === 0)
+              throw codedError(
+                'P2025',
+                'Record to update not found (ProductPaymentOption)',
+              );
+            return this.mapOverride(rows[0]);
+          }
+          const rows = await tx.query(
+            `INSERT INTO "ProductPaymentOption" AS p ` +
+              `(tenant_id, id, "productId", "comboId", "paymentOptionType", ` +
+              `enabled, "partialFixedAmount", "partialPercentage", ` +
+              `"createdAt", "updatedAt") ` +
+              `VALUES ($1, $2, $3, $4, $5::"PaymentOptionType", $6, ` +
+              `$7::numeric(10,2), $8::numeric(5,2), ${NOW_UTC}, ${NOW_UTC}) ` +
+              `RETURNING ${this.overrideCols('p')}`,
+            [
+              tenantId,
+              randomUUID(),
+              kind === 'product' ? targetId : null,
+              kind === 'combo' ? targetId : null,
+              type,
+              dto.enabled ?? true,
+              decimal(dto.partialFixedAmount),
+              decimal(dto.partialPercentage),
+            ],
+          );
+          return this.mapOverride(rows[0]);
+        } catch (err) {
+          if ((err as { code?: string })?.code === 'P2025') throw err;
+          rethrowPgAsPrisma(err, 'ProductPaymentOption');
+        }
+      },
+      WRITE_OPTIONS,
+    );
+  }
+
+  /**
+   * Override delete leg: single-row DELETE (oldest match if
+   * legacy duplicates exist) RETURNING; 0 rows -> coded
+   * P2025, controller maps to its exact NotFound.
+   */
+  async deleteOverride(
+    tenantId: string,
+    kind: 'product' | 'combo',
+    targetId: string,
+    type: string,
+  ) {
+    const targetCol = kind === 'product' ? 'productId' : 'comboId';
+    const otherCol = kind === 'product' ? 'comboId' : 'productId';
+    return this.database.withTenant(
+      tenantId,
+      async (tx) => {
+        const rows = await tx.query(
+          `DELETE FROM "ProductPaymentOption" AS p ` +
+            `WHERE p.tenant_id = $1 AND p.id = (` +
+            `SELECT q.id FROM "ProductPaymentOption" q ` +
+            `WHERE q.tenant_id = $1 AND q."${targetCol}" = $2 ` +
+            `AND q."${otherCol}" IS NULL ` +
+            `AND q."paymentOptionType" = $3::"PaymentOptionType" ` +
+            `ORDER BY q."createdAt" ASC, q.id ASC LIMIT 1) ` +
+            `RETURNING ${this.overrideCols('p')}`,
+          [tenantId, targetId, type],
+        );
+        if (rows.length === 0)
+          throw codedError(
+            'P2025',
+            'Record to delete not found (ProductPaymentOption)',
+          );
+        return this.mapOverride(rows[0]);
+      },
+      WRITE_OPTIONS,
+    );
+  }
+
+  /** Bank gateway existence (id only — never credentials). */
+  private async requireBankGatewayId(tx: any, tenantId: string) {
+    const gw = await tx.query(
+      `SELECT g.id FROM "PaymentGateway" g ` +
+        `WHERE g.tenant_id = $1 AND g.code = 'bank' LIMIT 1`,
+      [tenantId],
+    );
+    if (gw.length === 0)
+      throw new NotFoundException(
+        'Bank gateway is not configured yet (run the gateway seed)',
+      );
+    return gw[0].id as string;
+  }
+
+  /** Bank-account create leg: gateway guard + INSERT, one tx. */
+  async createBankAccount(
+    tenantId: string,
+    dto: BankAccountInput &
+      Required<
+        Pick<
+          BankAccountInput,
+          | 'bankName'
+          | 'accountHolderName'
+          | 'accountNumber'
+          | 'branchName'
+          | 'routingNumber'
+          | 'accountType'
+        >
+      >,
+  ) {
+    return this.database.withTenant(
+      tenantId,
+      async (tx) => {
+        const gatewayId = await this.requireBankGatewayId(tx, tenantId);
+        try {
+          const rows = await tx.query(
+            `INSERT INTO "BankAccount" AS b ` +
+              `(tenant_id, id, "gatewayId", "bankName", "accountHolderName", ` +
+              `"accountNumber", "branchName", "routingNumber", "accountType", ` +
+              `"isActive", "sortOrder", "createdAt", "updatedAt") ` +
+              `VALUES ($1, $2, $3, $4, $5, $6, $7, $8, ` +
+              `$9::"BankAccountType", $10, $11, ${NOW_UTC}, ${NOW_UTC}) ` +
+              `RETURNING ${BANK_COLS}`,
+            [
+              tenantId,
+              randomUUID(),
+              gatewayId,
+              dto.bankName,
+              dto.accountHolderName,
+              dto.accountNumber,
+              dto.branchName,
+              dto.routingNumber,
+              dto.accountType,
+              dto.isActive ?? true,
+              dto.sortOrder ?? 0,
+            ],
+          );
+          return mapBankAccount(rows[0]);
+        } catch (err) {
+          rethrowPgAsPrisma(err, 'BankAccount');
+        }
+      },
+      WRITE_OPTIONS,
+    );
+  }
+
+  /**
+   * Bank-account update leg: gateway guard -> scoped
+   * existence (404) -> UPDATE provided fields, one tx.
+   */
+  async updateBankAccount(tenantId: string, id: string, dto: BankAccountInput) {
+    return this.database.withTenant(
+      tenantId,
+      async (tx) => {
+        const gatewayId = await this.requireBankGatewayId(tx, tenantId);
+        const existing = await tx.query(
+          `SELECT b.id FROM "BankAccount" b ` +
+            `WHERE b.tenant_id = $1 AND b.id = $2 AND b."gatewayId" = $3 ` +
+            `LIMIT 1`,
+          [tenantId, id, gatewayId],
+        );
+        if (existing.length === 0)
+          throw new NotFoundException(`Bank account "${id}" not found`);
+        const sets: string[] = [];
+        const params: unknown[] = [tenantId, id];
+        const fields: Array<[keyof BankAccountInput, string]> = [
+          ['bankName', '"bankName"'],
+          ['accountHolderName', '"accountHolderName"'],
+          ['accountNumber', '"accountNumber"'],
+          ['branchName', '"branchName"'],
+          ['routingNumber', '"routingNumber"'],
+          ['accountType', '"accountType"'],
+          ['isActive', '"isActive"'],
+          ['sortOrder', '"sortOrder"'],
+        ];
+        for (const [key, column] of fields) {
+          if (dto[key] !== undefined) {
+            params.push(dto[key]);
+            sets.push(
+              key === 'accountType'
+                ? `${column} = $${params.length}::"BankAccountType"`
+                : `${column} = $${params.length}`,
+            );
+          }
+        }
+        sets.push(`"updatedAt" = ${NOW_UTC}`);
+        try {
+          const rows = await tx.query(
+            `UPDATE "BankAccount" AS b SET ${sets.join(', ')} ` +
+              `WHERE b.tenant_id = $1 AND b.id = $2 ` +
+              `RETURNING ${BANK_COLS}`,
+            params,
+          );
+          if (rows.length === 0)
+            throw new NotFoundException(`Bank account "${id}" not found`);
+          return mapBankAccount(rows[0]);
+        } catch (err) {
+          if (err instanceof NotFoundException) throw err;
+          rethrowPgAsPrisma(err, 'BankAccount');
+        }
+      },
+      WRITE_OPTIONS,
+    );
+  }
+
+  /** Bank-account delete leg: gateway + scoped guards + DELETE. */
+  async deleteBankAccount(tenantId: string, id: string) {
+    return this.database.withTenant(
+      tenantId,
+      async (tx) => {
+        const gatewayId = await this.requireBankGatewayId(tx, tenantId);
+        const existing = await tx.query(
+          `SELECT b.id FROM "BankAccount" b ` +
+            `WHERE b.tenant_id = $1 AND b.id = $2 AND b."gatewayId" = $3 ` +
+            `LIMIT 1`,
+          [tenantId, id, gatewayId],
+        );
+        if (existing.length === 0)
+          throw new NotFoundException(`Bank account "${id}" not found`);
+        const rows = await tx.query(
+          `DELETE FROM "BankAccount" AS b ` +
+            `WHERE b.tenant_id = $1 AND b.id = $2 ` +
+            `RETURNING ${BANK_COLS}`,
+          [tenantId, id],
+        );
+        if (rows.length === 0)
+          throw new NotFoundException(`Bank account "${id}" not found`);
+        return mapBankAccount(rows[0]);
+      },
+      WRITE_OPTIONS,
     );
   }
 }

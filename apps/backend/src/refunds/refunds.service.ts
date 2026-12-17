@@ -27,6 +27,7 @@ import { CLOSURE_FLAGS, type ClosureFlagsService } from '../database/flags';
 import {
   RefundsDrizzleRepository,
   selectRefundsReads,
+  selectRefundsWrites,
 } from './refunds-drizzle.repository';
 
 const VALID_TRANSITIONS: Record<string, string[]> = {
@@ -732,6 +733,23 @@ export class RefundsService {
       throw new BadRequestException(
         `Cannot transition from "${refund.status}" to "${dto.status}". Allowed: ${allowed?.join(', ') || 'none'}`,
       );
+    }
+
+    // Packet20g SAFE leg ('refunds.writes', flag-off): pending ->
+    // rejected moves no money aggregate and runs no order leg.
+    // Every other transition stays Prisma pinned (money apply).
+    if (refund.status === 'pending' && dto.status === 'rejected') {
+      const drizzle = selectRefundsWrites(this.flags, this.drizzleReads);
+      if (drizzle) {
+        const rejected = await drizzle.repository.rejectPendingRefund(
+          drizzle.tenantId,
+          id,
+          processedBy,
+          dto.notes ?? refund.notes,
+        );
+        await this.invalidateAnalytics();
+        return rejected;
+      }
     }
 
     const updated = await this.prisma.$transaction(async (tx) => {

@@ -1,3 +1,4 @@
+import { randomUUID } from 'node:crypto';
 import { Prisma } from '@prisma/client';
 import type { DatabaseService } from '../database/database.service';
 import type { ClosureFlagsService, ClosureKey } from '../database/flags';
@@ -12,9 +13,13 @@ import { getTenantContext, requireTenantId } from '../tenancy/tenant-context';
  * (15), overview (3), pnl (7), products (3), reconciliation (11),
  * sales (2), rollup-read (2).
  *
- * EXCLUSIONS — stay on Prisma: rollup-refresh entirely (12 sites;
- * write closure: $transaction upserts + reads feeding them —
- * exactly-once/refresh semantics, own packet). No money/stock
+ * Writes ('business-analytics.writes', packet20j): ONLY the
+ * rollup whole-day replace (deleteMany + createMany, 2 sites) —
+ * derived cache rows, idempotent re-derive, no source money
+ * moved; money measures bind as exact Decimal strings.
+ * EXCLUSIONS — stay on Prisma: rollup candidate/settlement
+ * reads feeding derivation (10 sites; read closure, own
+ * packet) and every source-money write. No money/stock
  * writes anywhere here; no secret column selected (marketing
  * connection accessTokenEnc/refreshTokenEnc never touched — only
  * platform slug/name through the chain).
@@ -90,6 +95,66 @@ const READ_OPTIONS = {
   accessMode: 'read-only',
   operationClass: 'read',
 } as const;
+
+const WRITE_OPTIONS = {
+  accessMode: 'read-write',
+  operationClass: 'write',
+} as const;
+
+function codedError(code: string, message: string, cause?: unknown): Error {
+  const err = new Error(message) as Error & { code: string; cause?: unknown };
+  err.code = code;
+  if (cause !== undefined) err.cause = cause;
+  return err;
+}
+
+/** 23505 -> P2002, 23503 -> P2003 (Prisma shapes); else raw. */
+function rethrowPgAsPrisma(err: unknown): never {
+  const code = (err as { code?: string })?.code;
+  if (code === '23505')
+    throw codedError(
+      'P2002',
+      'Unique constraint failed (AnalyticsDailyRollup tenant/date/status/channel)',
+      err,
+    );
+  if (code === '23503')
+    throw codedError(
+      'P2003',
+      'Foreign key constraint failed (AnalyticsDailyRollup)',
+      err,
+    );
+  throw err;
+}
+
+/**
+ * Rollup write columns in schema order (DailyRollupRow /
+ * toDbRow shape). Money columns bind ::numeric from the exact
+ * Decimal string the service derived (2dp), never float.
+ */
+const ROLLUP_MONEY_COLUMNS = new Set([
+  'grossSales', 'discounts', 'cogs', 'fulfillmentCost', 'paymentFees',
+  'deliveryChargeRetained', 'partialGrossSales', 'partialNetSales',
+  'partialReturnedAmount', 'costNotSetAmount',
+  'excludedCodShippingCharge', 'returnsAmount', 'returnedCogs',
+  'damagedCogs', 'refundsReversal', 'informationalRefunds',
+  'cashCollected', 'bookedAmount', 'netSales', 'cogsNet',
+]);
+const ROLLUP_COLUMNS = [
+  'date', 'status', 'channel', 'recognisedOrders', 'grossSales',
+  'discounts', 'cogs', 'fulfillmentCost', 'paymentFees',
+  'deliveryChargeRetained', 'partialOrders', 'partialGrossSales',
+  'partialNetSales', 'partialReturnedAmount', 'costNotSetUnits',
+  'costNotSetAmount', 'costNotSetLines', 'cogsActualUnits',
+  'cogsEstimatedUnits', 'cogsUnavailableUnits', 'cogsUnavailableItems',
+  'shipActualOrders', 'shipEstimatedOrders', 'shipUnavailableOrders',
+  'paidPayments', 'paymentsWithFee', 'paymentsWithoutFee',
+  'onlineRecognisedOrders', 'codRecognisedOrders', 'codSettledOrders',
+  'codUnsettledOrders', 'deliveryChargeInferences',
+  'excludedCodShippingCharge', 'returnsAmount', 'returnedCogs',
+  'damagedCogs', 'returnEvents', 'receivedReturnEvents',
+  'refundsReversal', 'informationalRefunds', 'cashCollected',
+  'cashPayments', 'bookedAmount', 'bookedOrders', 'netSales', 'cogsNet',
+] as const;
 
 /** Parameter binder: $1 is always tenantId. */
 class P {
@@ -1865,5 +1930,89 @@ export class BusinessAnalyticsDrizzleRepository {
         date: r.date instanceof Date ? r.date : new Date(r.date as string),
       }));
     });
+  }
+
+  /**
+   * Rollup whole-day replace ('business-analytics.writes'):
+   * DELETE (tenant, day) + multi-row INSERT of the freshly
+   * derived rows in ONE read-write withTenant tx — the exact
+   * Prisma $transaction(deleteMany + createMany) closure.
+   * Derived cache only: re-running the same derivation writes
+   * identical measures (ids/timestamps aside, as Prisma).
+   * Empty rows = delete only (Prisma skips createMany).
+   * Unknown/missing row keys fail closed before any write.
+   */
+  async replaceRollupDay(
+    tenantId: string,
+    dayKey: string,
+    rows: Array<Record<string, unknown>>,
+  ): Promise<number> {
+    for (const row of rows) {
+      for (const key of Object.keys(row)) {
+        if (!(ROLLUP_COLUMNS as readonly string[]).includes(key)) {
+          throw new Error(`unsupported rollup write field ${key}`);
+        }
+      }
+      for (const col of ROLLUP_COLUMNS) {
+        if (row[col] === undefined) {
+          throw new Error(`missing rollup write field ${col}`);
+        }
+      }
+    }
+    try {
+      return await this.database.withTenant(
+        tenantId,
+        async (tx) => {
+          await tx.query(
+            `DELETE FROM "AnalyticsDailyRollup" AS r ` +
+              `WHERE r.tenant_id = $1 AND r.date = $2::date`,
+            [tenantId, dayKey],
+          );
+          const nowIso = new Date().toISOString();
+          const CHUNK = 200;
+          for (let i = 0; i < rows.length; i += CHUNK) {
+            const chunk = rows.slice(i, i + CHUNK);
+            const params: unknown[] = [tenantId, nowIso];
+            const tuples = chunk.map((row) => {
+              const cells = ['$1', `$${params.push(randomUUID())}`];
+              for (const col of ROLLUP_COLUMNS) {
+                const v = row[col];
+                if (col === 'date') {
+                  const d =
+                    v instanceof Date
+                      ? v.toISOString().slice(0, 10)
+                      : String(v).slice(0, 10);
+                  cells.push(`$${params.push(d)}::date`);
+                } else if (ROLLUP_MONEY_COLUMNS.has(col)) {
+                  cells.push(
+                    `$${params.push(
+                      v instanceof Prisma.Decimal ? v.toFixed(2) : String(v),
+                    )}::numeric`,
+                  );
+                } else {
+                  cells.push(`$${params.push(v)}`);
+                }
+              }
+              cells.push(
+                `($2::timestamptz AT TIME ZONE 'UTC')`,
+                `($2::timestamptz AT TIME ZONE 'UTC')`,
+              );
+              return `(${cells.join(', ')})`;
+            });
+            const colList = ROLLUP_COLUMNS.map((c) => `"${c}"`).join(', ');
+            await tx.query(
+              `INSERT INTO "AnalyticsDailyRollup" AS r ` +
+                `(tenant_id, id, ${colList}, "createdAt", "updatedAt") ` +
+                `VALUES ${tuples.join(', ')}`,
+              params,
+            );
+          }
+          return rows.length;
+        },
+        WRITE_OPTIONS,
+      );
+    } catch (err) {
+      rethrowPgAsPrisma(err);
+    }
   }
 }

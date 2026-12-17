@@ -8,8 +8,15 @@ import { getTenantContext, requireTenantId } from '../tenancy/tenant-context';
  * hr-schedule pattern). Pure reads only — 3 Prisma sites:
  * findAll list+count (2), findOne detail (1).
  *
- * EXCLUSIONS — stay on Prisma pinned: create() and updateStatus()
- * in full, including every pre-read that gates the money write
+ * Packet20g writes ('refunds.writes', flag-off): ONLY the
+ * money-neutral pending -> rejected transition of updateStatus
+ * (status/notes/processedBy/processedAt; legacy-refunded sums
+ * count approved/completed only, so no money aggregate moves,
+ * and the completed-only order paymentStatus leg never runs).
+ * PINNED to Prisma: create() in full and every other
+ * updateStatus transition (approved/completed move money
+ * aggregates; approved -> rejected reverses a counted sum),
+ * including every pre-read that gates the money write
  * (order load, paid/legacy aggregates, source-payment resolution,
  * active-dispatch guard, target-status + refund-sum reads), the
  * in-transaction FOR UPDATE re-checks, and RefundPermissionGuard's
@@ -39,6 +46,48 @@ const READ_OPTIONS = {
   accessMode: 'read-only',
   operationClass: 'read',
 } as const;
+
+const WRITE_OPTIONS = {
+  accessMode: 'read-write',
+  operationClass: 'write',
+} as const;
+const NOW_UTC = `(now() AT TIME ZONE 'UTC')`;
+
+// Coordinator registers 'refunds.writes' + env companions in the
+// packet20 integration (not touched here; cast goes away then).
+const REFUNDS_WRITES_KEY = 'refunds.writes' as ClosureKey;
+
+export function selectRefundsWrites(
+  flags: ClosureFlagsService | undefined,
+  repository: RefundsDrizzleRepository | undefined,
+): { repository: RefundsDrizzleRepository; tenantId: string } | null {
+  const tenantId = getTenantContext()?.tenantId;
+  if (!flags?.isClosureEnabled(REFUNDS_WRITES_KEY, tenantId)) return null;
+  if (!repository) {
+    throw new Error(
+      'Closure "refunds.writes" is enabled but DatabaseService is not ' +
+        'wired into RefundsModule; refusing to silently fall back to Prisma',
+    );
+  }
+  return { repository, tenantId: requireTenantId() };
+}
+
+function codedErrorRef(code: string, message: string, cause?: unknown): Error {
+  const err = new Error(message) as Error & { code: string; cause?: unknown };
+  err.code = code;
+  if (cause !== undefined) err.cause = cause;
+  return err;
+}
+
+function rethrowMappedRef(err: unknown): never {
+  const code = (err as { code?: string })?.code;
+  if (code === 'P2025') throw err;
+  if (code === '23505')
+    throw codedErrorRef('P2002', 'Unique constraint failed (Refund)', err);
+  if (code === '23503')
+    throw codedErrorRef('P2003', 'Foreign key constraint failed (Refund)', err);
+  throw err;
+}
 
 // Coordinator registers 'refunds.reads' in the shared registry/env
 // (packet16 integration); the cast keeps this worker slice
@@ -76,6 +125,14 @@ const REFUND_COLUMNS =
   `u.id AS "processor__id", u."firstName" AS "processor__firstName", ` +
   `u."lastName" AS "processor__lastName"`;
 
+const REFUND_SCALAR_COLUMNS =
+  `r.tenant_id AS "tenantId", r.id, r."orderId", ` +
+  `r.amount::text AS amount, r.reason, r.status, r."processedBy", ` +
+  `(r."processedAt" AT TIME ZONE 'UTC') AS "processedAt", r.notes, ` +
+  `r.method, r."exchangeOrderId", r."sourcePaymentId", ` +
+  `(r."createdAt" AT TIME ZONE 'UTC') AS "createdAt", ` +
+  `(r."updatedAt" AT TIME ZONE 'UTC') AS "updatedAt"`;
+
 const REFUND_FROM =
   `FROM "Refund" r ` +
   `LEFT JOIN "Order" o ON o.id = r."orderId" AND o.tenant_id = $1 ` +
@@ -106,7 +163,12 @@ function mapRefund(row: Row) {
     order:
       row.order__displayId === null || row.order__displayId === undefined
         ? null
-        : { displayId: row.order__displayId as string },
+        : row.order__id === undefined
+          ? { displayId: row.order__displayId as string }
+          : {
+              id: row.order__id as string,
+              displayId: row.order__displayId as string,
+            },
     processor:
       row.processor__id === null || row.processor__id === undefined
         ? null
@@ -177,6 +239,55 @@ export class RefundsDrizzleRepository {
         return rows.length ? mapRefund(rows[0]) : null;
       },
       READ_OPTIONS,
+    );
+  }
+
+  // ── Writes (packet20g, 'refunds.writes', flag-off) ──────────
+
+  /**
+   * pending -> rejected only (service enforces the branch).
+   * Conditional on status='pending' so a raced transition cannot
+   * be overwritten; 0 rows -> P2025. processedAt/updatedAt use
+   * the DB clock (Prisma used app clock for processedAt — same
+   * instant class, documented divergence).
+   */
+  async rejectPendingRefund(
+    tenantId: string,
+    id: string,
+    processedBy: string,
+    notes: string | null,
+  ) {
+    return this.database.withTenant(
+      tenantId,
+      async (tx) => {
+        try {
+          const rows = await tx.query(
+            `UPDATE "Refund" AS r SET status = 'rejected', ` +
+              `"processedBy" = $3, "processedAt" = ${NOW_UTC}, ` +
+              `notes = $4, "updatedAt" = ${NOW_UTC} ` +
+              `WHERE r.tenant_id = $1 AND r.id = $2 AND r.status = 'pending' ` +
+              `RETURNING ${REFUND_SCALAR_COLUMNS}`,
+            [tenantId, id, processedBy, notes],
+          );
+          if (!rows.length)
+            throw codedErrorRef('P2025', 'Record to update not found (Refund)');
+          // Relation shape parity with Prisma include, read in-tx.
+          const rel = await tx.query(
+            `SELECT o.id AS "order__id", o."displayId" AS "order__displayId", ` +
+              `u.id AS "processor__id", u."firstName" AS "processor__firstName", ` +
+              `u."lastName" AS "processor__lastName" ` +
+              `FROM "Refund" r ` +
+              `LEFT JOIN "Order" o ON o.id = r."orderId" AND o.tenant_id = $1 ` +
+              `LEFT JOIN "User" u ON u.id = r."processedBy" AND u.tenant_id = $1 ` +
+              `WHERE r.tenant_id = $1 AND r.id = $2 LIMIT 1`,
+            [tenantId, id],
+          );
+          return mapRefund({ ...rows[0], ...(rel[0] ?? {}) });
+        } catch (err) {
+          rethrowMappedRef(err);
+        }
+      },
+      WRITE_OPTIONS,
     );
   }
 }

@@ -48,6 +48,7 @@
  * settled-COD DCR, visible via codSettledOrders == 0.
  */
 import {
+  Inject,
   Injectable,
   Logger,
   OnModuleDestroy,
@@ -60,7 +61,18 @@ import { PrismaService } from '../../prisma/prisma.service';
 import { AnalyticsFulfillmentService } from '../analytics-fulfillment.service';
 import { TenantRegistryService } from '../../tenancy/tenant-registry.service';
 import { runPerTenant } from '../../tenancy/tenant-job';
-import { runWithTenant } from '../../tenancy/tenant-context';
+import {
+  getTenantContext,
+  runWithTenant,
+} from '../../tenancy/tenant-context';
+import { DATABASE_SERVICE } from '../../database/database.module';
+import type { DatabaseService } from '../../database/database.service';
+import {
+  CLOSURE_FLAGS,
+  type ClosureFlagsService,
+  type ClosureKey,
+} from '../../database/flags';
+import { BusinessAnalyticsDrizzleRepository } from '../business-analytics-drizzle.repository';
 import { schedulersEnabled } from '../../common/worker-mode';
 import { LEGACY_CHANNEL_TO_V2 } from '../../sales-channel/legacy-channel-map';
 import { UnavailableSettlementSource } from '../settlement-source';
@@ -234,13 +246,60 @@ export class AnalyticsDailyRollupRefreshService
   private readonly enabled =
     (process.env.ANALYTICS_ROLLUP_REFRESH_ENABLED ?? 'true') !== 'false';
 
+  private readonly drizzleWrites?: BusinessAnalyticsDrizzleRepository;
+
   constructor(
     private readonly prisma: PrismaService,
     @Optional()
     private readonly fulfillment?: AnalyticsFulfillmentService,
     @Optional()
     private readonly registry?: TenantRegistryService,
-  ) {}
+    // Optional (appended last) so existing tests/boot without the
+    // database modules keep working on Prisma (fail-to-Prisma);
+    // construction never connects (lazy pool).
+    @Optional() @Inject(DATABASE_SERVICE) database?: DatabaseService,
+    @Optional()
+    @Inject(CLOSURE_FLAGS)
+    private flags?: ClosureFlagsService,
+  ) {
+    this.drizzleWrites = database
+      ? new BusinessAnalyticsDrizzleRepository(database)
+      : undefined;
+  }
+
+  /**
+   * Dual-path write selection (packet20j): ONLY the whole-day
+   * rollup replace (derived cache, idempotent) moves under
+   * 'business-analytics.writes' via DRIZZLE_CLOSURES /
+   * DRIZZLE_CLOSURE_BUSINESS_ANALYTICS_WRITES (+ cohort), gated
+   * by DRIZZLE_DATABASE_ENABLED. Candidate/settlement reads
+   * feeding derivation stay Prisma. Default off = Prisma;
+   * rollback is flipping the flag off. Registry entry + env
+   * companions land at packet20 integration (not touched here;
+   * the ClosureKey cast goes away then) — until registered,
+   * production warns + fails to Prisma. Enabled but unwired
+   * throws rather than silently serving Prisma.
+   */
+  private drizzleWrite(): BusinessAnalyticsDrizzleRepository | null {
+    if (!this.flags) return null;
+    const tenantId = getTenantContext()?.tenantId;
+    if (
+      !this.flags.isClosureEnabled(
+        'business-analytics.writes' as ClosureKey,
+        tenantId,
+      )
+    ) {
+      return null;
+    }
+    if (!this.drizzleWrites) {
+      throw new Error(
+        'Closure "business-analytics.writes" is enabled but ' +
+          'DatabaseService is not wired into BusinessAnalyticsModule; ' +
+          'refusing to silently fall back to Prisma',
+      );
+    }
+    return this.drizzleWrites;
+  }
 
   // -- derivation input mapping (mirrors buildReport's mapping) --------
 
@@ -437,14 +496,25 @@ export class AnalyticsDailyRollupRefreshService
         (r) => dhakaDateString(r.date) === dayKey,
       );
       const dayDate = dhakaDayDateFromKey(dayKey);
-      await this.prisma.$transaction(async (tx: any) => {
-        await tx.analyticsDailyRollup.deleteMany({ where: { date: dayDate } });
-        if (rows.length > 0) {
-          await tx.analyticsDailyRollup.createMany({
-            data: rows.map((r) => this.toDbRow(r)),
+      const drizzle = this.drizzleWrite();
+      if (drizzle) {
+        await drizzle.replaceRollupDay(
+          tenantId,
+          dayKey,
+          rows.map((r) => this.toDbRow(r)),
+        );
+      } else {
+        await this.prisma.$transaction(async (tx: any) => {
+          await tx.analyticsDailyRollup.deleteMany({
+            where: { date: dayDate },
           });
-        }
-      });
+          if (rows.length > 0) {
+            await tx.analyticsDailyRollup.createMany({
+              data: rows.map((r) => this.toDbRow(r)),
+            });
+          }
+        });
+      }
       return { dayKey, rowsWritten: rows.length };
     });
   }

@@ -11,6 +11,7 @@ import { CLOSURE_FLAGS, type ClosureFlagsService } from '../../database/flags';
 import {
   SecurityDashboardDrizzleRepository,
   selectSecurityDashboardReads,
+  selectSecurityWrites,
 } from './security-dashboard-drizzle.repository';
 import { PrismaService } from '../../prisma/prisma.service';
 import { getTenantContext } from '../../tenancy/tenant-context';
@@ -520,27 +521,41 @@ export class DashboardQueryService {
         'tenant context required to update retention policy',
       );
     }
-    const policy = await this.prisma.securityRetentionPolicy.upsert({
-      where: {
-        tenantId_category_severity: {
+    // packet20e 'security.writes': same upsert legs via SQL.
+    const writeRepo = selectSecurityWrites(
+      this.flags,
+      this.drizzleReads,
+      tenantId,
+    );
+    const policy: any = writeRepo
+      ? await writeRepo.updateRetentionPolicyWrite(
           tenantId,
           category,
           severity,
-        },
-      },
-      create: {
-        tenantId,
-        tenant: tenantId,
-        category,
-        severity,
-        retentionDays,
-        criticalRetentionDays,
-      },
-      update: {
-        retentionDays,
-        criticalRetentionDays,
-      },
-    });
+          retentionDays,
+          criticalRetentionDays,
+        )
+      : await this.prisma.securityRetentionPolicy.upsert({
+          where: {
+            tenantId_category_severity: {
+              tenantId,
+              category,
+              severity,
+            },
+          },
+          create: {
+            tenantId,
+            tenant: tenantId,
+            category,
+            severity,
+            retentionDays,
+            criticalRetentionDays,
+          },
+          update: {
+            retentionDays,
+            criticalRetentionDays,
+          },
+        });
 
     return {
       id: policy.id,

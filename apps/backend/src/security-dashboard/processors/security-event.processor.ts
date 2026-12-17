@@ -1,5 +1,5 @@
 import { Processor } from '@nestjs/bullmq';
-import { Logger, Optional } from '@nestjs/common';
+import { Inject, Logger, Optional } from '@nestjs/common';
 import { Job } from 'bullmq';
 import { PrismaService } from '../../prisma/prisma.service';
 import { SecurityEventCategory, SecurityEventSeverity } from '@prisma/client';
@@ -7,6 +7,13 @@ import { dhakaDayKey, dhakaHourBucket } from '../../common/utils/dhaka-time';
 import { TenantJobData, TenantWorkerHost } from '../../tenancy/tenant-job';
 import { TenantRegistryService } from '../../tenancy/tenant-registry.service';
 import { getTenantContext } from '../../tenancy/tenant-context';
+import { DATABASE_SERVICE } from '../../database/database.module';
+import type { DatabaseService } from '../../database/database.service';
+import { CLOSURE_FLAGS, type ClosureFlagsService } from '../../database/flags';
+import {
+  SecurityDashboardDrizzleRepository,
+  selectSecurityWrites,
+} from '../services/security-dashboard-drizzle.repository';
 
 interface EventJobData extends TenantJobData {
   id: string;
@@ -37,11 +44,22 @@ interface EventJobData extends TenantJobData {
 export class SecurityEventProcessor extends TenantWorkerHost<EventJobData> {
   private readonly logger = new Logger(SecurityEventProcessor.name);
 
+  private readonly drizzleWrites?: SecurityDashboardDrizzleRepository;
+
   constructor(
     private readonly prisma: PrismaService,
     @Optional() tenantRegistry?: TenantRegistryService,
+    // Optional (appended last): flag-off / unwired boot keeps
+    // the Prisma ingest tx (fail-to-Prisma, packet20e).
+    @Optional() @Inject(DATABASE_SERVICE) database?: DatabaseService,
+    @Optional()
+    @Inject(CLOSURE_FLAGS)
+    private flags?: ClosureFlagsService,
   ) {
     super(tenantRegistry);
+    this.drizzleWrites = database
+      ? new SecurityDashboardDrizzleRepository(database)
+      : undefined;
   }
 
   protected async handle(job: Job<EventJobData>): Promise<void> {
@@ -62,6 +80,61 @@ export class SecurityEventProcessor extends TenantWorkerHost<EventJobData> {
     const tenantId = getTenantContext()?.tenantId || data.tenantId;
 
     try {
+      // packet20e 'security.writes': dedupe + event + aggregates
+      // in ONE withTenant tx; P2002 mapping feeds the catch
+      // below exactly as the Prisma tx did. Aggregator recalc /
+      // retention cleanup stay pinned on Prisma.
+      const writeRepo = tenantId
+        ? selectSecurityWrites(this.flags, this.drizzleWrites, tenantId)
+        : null;
+      if (writeRepo && tenantId) {
+        const isBlock =
+          data.eventType === 'auto_block_created' ||
+          data.eventType === 'block_created_manual' ||
+          data.eventType === 'block_unblocked';
+        const result = await writeRepo.processEventWrite(tenantId, {
+          id: data.id,
+          dedupKey: data.dedupKey,
+          tenant: eventTenant,
+          eventType: data.eventType,
+          severity: data.severity,
+          category: data.category,
+          source: data.source,
+          timestamp: eventTimestamp,
+          actorType: data.actorType,
+          ipAddress: data.ipAddress ?? null,
+          userId: data.userId ?? null,
+          sessionId: data.sessionId ?? null,
+          browserTrustId: data.browserTrustId ?? null,
+          phone: data.phone ?? null,
+          trustTier: data.trustTier ?? null,
+          riskScore: data.riskScore ?? null,
+          metadataVersion: data.metadataVersion,
+          metadata: data.metadata,
+          correlationId: data.correlationId ?? null,
+          parentCorrelationId: data.parentCorrelationId ?? null,
+          description: data.description ?? null,
+          retentionOverride: data.retentionOverride ?? false,
+          hourBucket: dhakaHourBucket(eventTimestamp),
+          dayKey: dhakaDayKey(eventTimestamp),
+          block: isBlock
+            ? {
+                blockSource:
+                  data.eventType === 'auto_block_created' ? 'auto' : 'manual',
+                targetType: data.ipAddress ? 'ip' : 'phone',
+                increment: data.eventType !== 'block_unblocked',
+              }
+            : null,
+        });
+        if (!result.processed) {
+          this.logger.debug(
+            `DedupKey already processed (no-op): ${data.dedupKey}`,
+          );
+        } else {
+          this.logger.debug(`Processed event ${data.id}: ${data.eventType}`);
+        }
+        return;
+      }
       // Fast-path retry check: a retry after a committed run must not touch
       // the aggregates again. (Inside the transaction the create would abort
       // the whole tx on P2002, which is the race safety net below.)

@@ -1,6 +1,19 @@
+import { randomUUID } from 'node:crypto';
+import {
+  BadRequestException,
+  ConflictException,
+  NotFoundException,
+} from '@nestjs/common';
 import { Prisma } from '@prisma/client';
+import {
+  normalizeEffectiveFrom,
+  normalizeEffectiveTo,
+  toDhakaDateString,
+  validityWindowsOverlap,
+} from './commission-dates';
+import { COMMISSIONABLE_PURPOSES } from './commission-math';
 import type { DatabaseService } from '../database/database.service';
-import type { ClosureFlagsService } from '../database/flags';
+import type { ClosureFlagsService, ClosureKey } from '../database/flags';
 import { getTenantContext, requireTenantId } from '../tenancy/tenant-context';
 import type { ProfileDisplay } from '../common/identity/profile-display';
 
@@ -16,13 +29,14 @@ import type { ProfileDisplay } from '../common/identity/profile-display';
  *
  * EXCLUSIONS — stay on Prisma pinned: commission engine
  * recordTransition/qualify/reconcileThresholdCounters (money
- * crediting + counter writes), rules create/update/setActive/
- * endNow/preview/validate/assertNoOverlap and get/decorate
- * (decorate is the post-write read inside write closures —
- * converting it would split them across pools), legacy
- * createRule/updateRule/setActive/deleteRule/reverseEarning/
- * reverseForOrder/processOrderCommissions + confirmed-status
- * resolution (feeds money writes).
+ * crediting + counter writes), rules preview/get, legacy
+ * deleteRule (FK-cascades earning money rows),
+ * reverseEarning/reverseForOrder/processOrderCommissions +
+ * confirmed-status resolution (feeds money writes).
+ * Writes (packet20f, 'commissions.writes', flag OFF): rule
+ * config only — legacy create/update/setActive + V2
+ * create/update/setActive/endNow, validate/decorate folded
+ * into the same write tx (see write section below).
  *
  * SQL-first parameterized pure SQL on tx.query, withTenant RLS +
  * explicit tenant_id = $1 on every table/join/subquery. Decimal
@@ -45,6 +59,54 @@ const READ_OPTIONS = {
   accessMode: 'read-only',
   operationClass: 'read',
 } as const;
+const WRITE_OPTIONS = {
+  accessMode: 'read-write',
+  operationClass: 'write',
+} as const;
+
+export interface LegacyRuleInput {
+  employeeId: string;
+  triggerStatusId?: string | null;
+  amountType: string;
+  amount: number;
+  valueBasis?: string;
+  minOrderAmount?: number | null;
+  capPerOrder?: number | null;
+  isActive?: boolean;
+}
+
+export interface RuleV2Input {
+  employeeId: string;
+  name?: string | null;
+  purpose: string;
+  amountType: 'fixed' | 'percent';
+  amount: number;
+  valueBasis?: string;
+  minOrderAmount?: number | null;
+  capPerOrder?: number | null;
+  minimumCount?: number | null;
+  thresholdPeriod?: string | null;
+  effectiveFrom?: string | Date | null;
+  effectiveTo?: string | Date | null;
+  isActive?: boolean;
+  createdById?: string | null;
+}
+
+/** 23503 -> coded P2003 (Prisma shape); else raw. */
+function pgAsPrisma(err: unknown): unknown {
+  if ((err as { code?: string })?.code === '23503') {
+    const e = new Error(
+      'Foreign key constraint failed (CommissionRule)',
+    ) as Error & {
+      code: string;
+      cause?: unknown;
+    };
+    e.code = 'P2003';
+    e.cause = err;
+    return e;
+  }
+  return err;
+}
 
 const wall = (d: Date) => d.toISOString().replace('Z', '');
 const dec = (v: unknown) =>
@@ -187,8 +249,12 @@ export class CommissionsDrizzleRepository {
       );
       const rules = rows.map((r) => {
         const {
-          employee__id, employee__employeeId, employee__betterAuthUserId,
-          employee__profilePictureUrl, employee__departmentName, ...rest
+          employee__id,
+          employee__employeeId,
+          employee__betterAuthUserId,
+          employee__profilePictureUrl,
+          employee__departmentName,
+          ...rest
         } = r;
         return {
           ...mapRuleV2(rest),
@@ -208,8 +274,11 @@ export class CommissionsDrizzleRepository {
         };
       });
       const displays = await this.displays(
-        tx, tenantId,
-        rules.map((r) => (r.employee as Row | null)?.betterAuthUserId as string),
+        tx,
+        tenantId,
+        rules.map(
+          (r) => (r.employee as Row | null)?.betterAuthUserId as string,
+        ),
       );
       return { rules, displays };
     });
@@ -232,9 +301,17 @@ export class CommissionsDrizzleRepository {
           `GROUP BY l."employeeId", l.purpose`,
         p2,
       );
-      const employeeIds = [...new Set(byEmployee.map((r) => r.employeeId as string))];
+      const employeeIds = [
+        ...new Set(byEmployee.map((r) => r.employeeId as string)),
+      ];
       if (employeeIds.length === 0) {
-        return { byEmployee: [], byPurpose: [], employees: [], displays: new Map(), paidAgg: [] };
+        return {
+          byEmployee: [],
+          byPurpose: [],
+          employees: [],
+          displays: new Map(),
+          paidAgg: [],
+        };
       }
       const employees = await tx.query(
         `SELECT e.id, e."employeeId", e."betterAuthUserId", e."profilePictureUrl", ` +
@@ -244,7 +321,9 @@ export class CommissionsDrizzleRepository {
         [tenantId, employeeIds],
       );
       const displays = await this.displays(
-        tx, tenantId, employees.map((e) => e.betterAuthUserId as string),
+        tx,
+        tenantId,
+        employees.map((e) => e.betterAuthUserId as string),
       );
       const p3: unknown[] = [tenantId];
       const where3 = ledgerWhere('l', filter, p3);
@@ -264,14 +343,17 @@ export class CommissionsDrizzleRepository {
         byEmployee: byEmployee.map(grp),
         byPurpose: byPurpose.map(grp),
         employees: employees.map((e) => ({
-          id: e.id, employeeId: e.employeeId,
+          id: e.id,
+          employeeId: e.employeeId,
           betterAuthUserId: e.betterAuthUserId,
           profilePictureUrl: e.profilePictureUrl,
-          department: e.departmentName == null ? null : { name: e.departmentName },
+          department:
+            e.departmentName == null ? null : { name: e.departmentName },
         })),
         displays,
         paidAgg: paidAgg.map((r) => ({
-          employeeId: r.employeeId, _sum: { amount: dec(r.amount) },
+          employeeId: r.employeeId,
+          _sum: { amount: dec(r.amount) },
         })),
       };
     });
@@ -287,10 +369,13 @@ export class CommissionsDrizzleRepository {
         params,
       );
       const grouped = groupedRows.map((r) => ({
-        ruleId: r.ruleId, purpose: r.purpose,
-        _sum: { amount: dec(r.amount) }, _count: { _all: Number(r.n) },
+        ruleId: r.ruleId,
+        purpose: r.purpose,
+        _sum: { amount: dec(r.amount) },
+        _count: { _all: Number(r.n) },
       }));
-      if (grouped.length === 0) return { grouped, rules: [], displays: new Map() };
+      if (grouped.length === 0)
+        return { grouped, rules: [], displays: new Map() };
       const ruleIds = [...new Set(grouped.map((g) => g.ruleId as string))];
       const ruleRows = await tx.query(
         `SELECT r.id, r.name, r."employeeId", r."amountType"::text AS "amountType", ` +
@@ -301,15 +386,19 @@ export class CommissionsDrizzleRepository {
         [tenantId, ruleIds],
       );
       const rules = ruleRows.map((r) => ({
-        id: r.id, name: r.name, employeeId: r.employeeId,
-        amountType: r.amountType, amount: dec(r.amount),
+        id: r.id,
+        name: r.name,
+        employeeId: r.employeeId,
+        amountType: r.amountType,
+        amount: dec(r.amount),
         employee:
           r.employee__betterAuthUserId == null
             ? null
             : { betterAuthUserId: r.employee__betterAuthUserId },
       }));
       const displays = await this.displays(
-        tx, tenantId,
+        tx,
+        tenantId,
         rules.map((r) => r.employee?.betterAuthUserId as string),
       );
       return { grouped, rules, displays };
@@ -365,17 +454,26 @@ export class CommissionsDrizzleRepository {
         r.employee__betterAuthUserId as string,
       ]);
       const row = {
-        id: r.id, ruleId: r.ruleId, purpose: r.purpose,
-        qualifiedAt: date(r.qualifiedAt), amountType: r.amountType,
-        ruleAmount: dec(r.ruleAmount), valueBasis: r.valueBasis,
-        sourceAmount: dec(r.sourceAmount), amount: dec(r.amount),
-        capApplied: r.capApplied, minimumCount: r.minimumCount,
+        id: r.id,
+        ruleId: r.ruleId,
+        purpose: r.purpose,
+        qualifiedAt: date(r.qualifiedAt),
+        amountType: r.amountType,
+        ruleAmount: dec(r.ruleAmount),
+        valueBasis: r.valueBasis,
+        sourceAmount: dec(r.sourceAmount),
+        amount: dec(r.amount),
+        capApplied: r.capApplied,
+        minimumCount: r.minimumCount,
         thresholdPeriod: r.thresholdPeriod,
         countAtQualification: r.countAtQualification,
-        periodKey: r.periodKey as string | null, status: r.status, payslipId: r.payslipId,
+        periodKey: r.periodKey as string | null,
+        status: r.status,
+        payslipId: r.payslipId,
         createdAt: date(r.createdAt),
         employee: {
-          id: r.employee__id, employeeId: r.employee__employeeId,
+          id: r.employee__id,
+          employeeId: r.employee__employeeId,
           betterAuthUserId: r.employee__betterAuthUserId,
           department:
             r.employee__departmentName == null
@@ -383,19 +481,26 @@ export class CommissionsDrizzleRepository {
               : { name: r.employee__departmentName },
         },
         order: {
-          id: r.order__id, displayId: r.order__displayId,
-          total: dec(r.order__total), subtotal: dec(r.order__subtotal),
-          status: r.order__statusName == null ? null : { name: r.order__statusName },
+          id: r.order__id,
+          displayId: r.order__displayId,
+          total: dec(r.order__total),
+          subtotal: dec(r.order__subtotal),
+          status:
+            r.order__statusName == null ? null : { name: r.order__statusName },
         },
         transition: {
-          fromStatus: r.transition__fromStatus, toStatus: r.transition__toStatus,
+          fromStatus: r.transition__fromStatus,
+          toStatus: r.transition__toStatus,
           actorUserId: r.transition__actorUserId,
           occurredAt: date(r.transition__occurredAt),
           isFirstForStatus: r.transition__isFirstForStatus,
         },
         reversals: reversalRows.map((v) => ({
-          id: v.id, amount: dec(v.amount), reason: v.reason,
-          refundedAmount: dec(v.refundedAmount), reversedAt: date(v.reversedAt),
+          id: v.id,
+          amount: dec(v.amount),
+          reason: v.reason,
+          refundedAmount: dec(v.refundedAmount),
+          reversedAt: date(v.reversedAt),
         })),
       };
       const rule = ruleRows.length
@@ -438,12 +543,19 @@ export class CommissionsDrizzleRepository {
       );
       return {
         rows: rows.map((r) => ({
-          id: r.id, orderId: r.orderId, purpose: r.purpose,
-          amount: dec(r.amount), qualifiedAt: date(r.qualifiedAt),
+          id: r.id,
+          orderId: r.orderId,
+          purpose: r.purpose,
+          amount: dec(r.amount),
+          qualifiedAt: date(r.qualifiedAt),
           status: r.status,
           order: {
-            displayId: r.order__displayId, total: dec(r.order__total),
-            status: r.order__statusName == null ? null : { name: r.order__statusName },
+            displayId: r.order__displayId,
+            total: dec(r.order__total),
+            status:
+              r.order__statusName == null
+                ? null
+                : { name: r.order__statusName },
           },
         })),
         total: Number(agg[0]?.total ?? 0),
@@ -452,7 +564,12 @@ export class CommissionsDrizzleRepository {
     });
   }
 
-  async trendRows(tenantId: string, employeeId: string | undefined, from: Date, to: Date) {
+  async trendRows(
+    tenantId: string,
+    employeeId: string | undefined,
+    from: Date,
+    to: Date,
+  ) {
     return this.read(tenantId, async (tx) => {
       const params: unknown[] = [tenantId, wall(from), wall(to)];
       let emp = '';
@@ -469,7 +586,8 @@ export class CommissionsDrizzleRepository {
         params,
       );
       return rows.map((r) => ({
-        amount: dec(r.amount), qualifiedAt: date(r.qualifiedAt),
+        amount: dec(r.amount),
+        qualifiedAt: date(r.qualifiedAt),
         periodKey: r.periodKey as string | null,
       }));
     });
@@ -605,16 +723,28 @@ export class CommissionsDrizzleRepository {
             [tenantId, ids],
           )
         : [];
-      const ruleBy = new Map(rules.map((r) => [r.id, {
-        ...r, amount: dec(r.amount), minOrderAmount: dec(r.minOrderAmount),
-        capPerOrder: dec(r.capPerOrder), createdAt: date(r.createdAt),
-        updatedAt: date(r.updatedAt),
-      }]));
+      const ruleBy = new Map(
+        rules.map((r) => [
+          r.id,
+          {
+            ...r,
+            amount: dec(r.amount),
+            minOrderAmount: dec(r.minOrderAmount),
+            capPerOrder: dec(r.capPerOrder),
+            createdAt: date(r.createdAt),
+            updatedAt: date(r.updatedAt),
+          },
+        ]),
+      );
       const revBy = new Map<string, Row[]>();
       for (const v of reversals) {
         const { commissionEarningId, ...rest } = v;
         const list = revBy.get(commissionEarningId as string) ?? [];
-        list.push({ ...rest, amount: dec(rest.amount), reversedAt: date(rest.reversedAt) });
+        list.push({
+          ...rest,
+          amount: dec(rest.amount),
+          reversedAt: date(rest.reversedAt),
+        });
         revBy.set(commissionEarningId as string, list);
       }
       const data = rows.map((r) => {
@@ -643,6 +773,544 @@ export class CommissionsDrizzleRepository {
       };
     });
   }
+
+  // ── Writes (packet20f, 'commissions.writes', flag OFF) ──────
+  // Rule CONFIG only (legacy CommissionRule + V2 rule
+  // create/update/setActive/endNow): rate/min/cap are config
+  // values, no ledger/earning/reversal/counter row is written
+  // and no payout posts. PINNED Prisma: engine accrual +
+  // threshold counters, reversal create, earning createMany,
+  // legacy deleteRule (FK-cascades CommissionEarning money
+  // rows). Each method is ONE read-write withTenant tx folding
+  // guard/validate reads + write + decorate read; guard errors
+  // are the services' exact Nest exceptions/messages; 23505 ->
+  // the services' exact Conflict messages, 23503 -> coded
+  // P2003. Parity quirks preserved: V2 create drops
+  // createdById (toCreateData never sets it), V2 update ignores
+  // employeeId/createdById, and update validation overlap-checks
+  // without excluding self (active-rule update conflicts on
+  // both paths — pre-existing Prisma-path behaviour).
+
+  private write<T>(tenantId: string, fn: (tx: Tx) => Promise<T>): Promise<T> {
+    return this.database.withTenant(tenantId, fn as never, WRITE_OPTIONS);
+  }
+
+  private async legacyRuleRow(tx: Tx, tenantId: string, id: string) {
+    const rows = await tx.query(
+      `SELECT tenant_id AS "tenantId", id, "employeeId", "triggerStatusId", ` +
+        `"amountType"::text AS "amountType", amount::text AS amount, ` +
+        `"valueBasis", "minOrderAmount"::text AS "minOrderAmount", ` +
+        `"capPerOrder"::text AS "capPerOrder", "isActive", "createdById", ` +
+        `("createdAt" AT TIME ZONE 'UTC') AS "createdAt", ` +
+        `("updatedAt" AT TIME ZONE 'UTC') AS "updatedAt" ` +
+        `FROM "CommissionRule" WHERE tenant_id = $1 AND id = $2 LIMIT 1`,
+      [tenantId, id],
+    );
+    if (!rows[0]) return null;
+    const r = rows[0];
+    return {
+      ...r,
+      amount: dec(r.amount),
+      minOrderAmount: dec(r.minOrderAmount),
+      capPerOrder: dec(r.capPerOrder),
+      createdAt: date(r.createdAt),
+      updatedAt: date(r.updatedAt),
+    };
+  }
+
+  private async assertEmployee(tx: Tx, tenantId: string, employeeId: string) {
+    const rows = await tx.query(
+      `SELECT id FROM "Employee" WHERE tenant_id = $1 AND id = $2 LIMIT 1`,
+      [tenantId, employeeId],
+    );
+    if (!rows[0]) throw new NotFoundException('Employee not found');
+  }
+
+  async createLegacyRule(
+    tenantId: string,
+    dto: LegacyRuleInput,
+    actorId?: string,
+  ) {
+    return this.write(tenantId, async (tx) => {
+      await this.assertEmployee(tx, tenantId, dto.employeeId);
+      if (dto.triggerStatusId) {
+        const st = await tx.query(
+          `SELECT id FROM "OrderStatus" WHERE tenant_id = $1 AND id = $2 LIMIT 1`,
+          [tenantId, dto.triggerStatusId],
+        );
+        if (!st[0]) throw new NotFoundException('Trigger status not found');
+      }
+      const id = randomUUID();
+      try {
+        await tx.query(
+          `INSERT INTO "CommissionRule" (tenant_id, id, "employeeId", ` +
+            `"triggerStatusId", "amountType", amount, "valueBasis", ` +
+            `"minOrderAmount", "capPerOrder", "isActive", "createdById", ` +
+            `"createdAt", "updatedAt") VALUES ($1, $2, $3, $4, $5::"CommissionAmountType", ` +
+            `$6::numeric, $7, $8::numeric, $9::numeric, $10, $11, ` +
+            `(now() AT TIME ZONE 'UTC'), (now() AT TIME ZONE 'UTC'))`,
+          [
+            tenantId,
+            id,
+            dto.employeeId,
+            dto.triggerStatusId ?? null,
+            dto.amountType,
+            String(dto.amount),
+            dto.valueBasis ?? 'order_total',
+            dto.minOrderAmount == null ? null : String(dto.minOrderAmount),
+            dto.capPerOrder == null ? null : String(dto.capPerOrder),
+            dto.isActive ?? true,
+            actorId ?? null,
+          ],
+        );
+      } catch (err) {
+        throw pgAsPrisma(err);
+      }
+      return this.legacyRuleRow(tx, tenantId, id);
+    });
+  }
+
+  async updateLegacyRule(
+    tenantId: string,
+    id: string,
+    dto: Partial<LegacyRuleInput>,
+  ) {
+    return this.write(tenantId, async (tx) => {
+      const existing = await this.legacyRuleRow(tx, tenantId, id);
+      if (!existing) throw new NotFoundException('Commission rule not found');
+      if (dto.triggerStatusId) {
+        const st = await tx.query(
+          `SELECT id FROM "OrderStatus" WHERE tenant_id = $1 AND id = $2 LIMIT 1`,
+          [tenantId, dto.triggerStatusId],
+        );
+        if (!st[0]) throw new NotFoundException('Trigger status not found');
+      }
+      if (dto.employeeId)
+        await this.assertEmployee(tx, tenantId, dto.employeeId);
+      const sets: string[] = [];
+      const params: unknown[] = [tenantId, id];
+      const set = (col: string, value: unknown, cast = '') => {
+        params.push(value);
+        sets.push(`"${col}" = $${params.length}${cast}`);
+      };
+      if (dto.employeeId !== undefined) set('employeeId', dto.employeeId);
+      if (dto.triggerStatusId !== undefined)
+        set('triggerStatusId', dto.triggerStatusId);
+      if (dto.amountType !== undefined)
+        set('amountType', dto.amountType, '::"CommissionAmountType"');
+      if (dto.amount !== undefined)
+        set('amount', String(dto.amount), '::numeric');
+      if (dto.valueBasis !== undefined) set('valueBasis', dto.valueBasis);
+      if (dto.minOrderAmount !== undefined)
+        set(
+          'minOrderAmount',
+          dto.minOrderAmount == null ? null : String(dto.minOrderAmount),
+          '::numeric',
+        );
+      if (dto.capPerOrder !== undefined)
+        set(
+          'capPerOrder',
+          dto.capPerOrder == null ? null : String(dto.capPerOrder),
+          '::numeric',
+        );
+      if (dto.isActive !== undefined) set('isActive', dto.isActive);
+      sets.push(`"updatedAt" = (now() AT TIME ZONE 'UTC')`);
+      try {
+        await tx.query(
+          `UPDATE "CommissionRule" SET ${sets.join(', ')} ` +
+            `WHERE tenant_id = $1 AND id = $2`,
+          params,
+        );
+      } catch (err) {
+        throw pgAsPrisma(err);
+      }
+      return this.legacyRuleRow(tx, tenantId, id);
+    });
+  }
+
+  async setLegacyRuleActive(tenantId: string, id: string, isActive: boolean) {
+    return this.write(tenantId, async (tx) => {
+      const existing = await this.legacyRuleRow(tx, tenantId, id);
+      if (!existing) throw new NotFoundException('Commission rule not found');
+      await tx.query(
+        `UPDATE "CommissionRule" SET "isActive" = $3, ` +
+          `"updatedAt" = (now() AT TIME ZONE 'UTC') ` +
+          `WHERE tenant_id = $1 AND id = $2`,
+        [tenantId, id, isActive],
+      );
+      return this.legacyRuleRow(tx, tenantId, id);
+    });
+  }
+
+  /** V2 decorate bundle: rule + employee + UserProfile display. */
+  private async decorateV2(tx: Tx, tenantId: string, id: string) {
+    const rows = await tx.query(
+      `SELECT ${RULE_V2_COLS}, e.id AS "employee__id", ` +
+        `e."employeeId" AS "employee__employeeId", ` +
+        `e."betterAuthUserId" AS "employee__betterAuthUserId", ` +
+        `e."profilePictureUrl" AS "employee__profilePictureUrl" ` +
+        `FROM "CommissionRuleV2" r ` +
+        `LEFT JOIN "Employee" e ON e.id = r."employeeId" AND e.tenant_id = $1 ` +
+        `WHERE r.tenant_id = $1 AND r.id = $2 LIMIT 1`,
+      [tenantId, id],
+    );
+    if (!rows[0]) throw new NotFoundException('Commission rule not found');
+    const r = rows[0];
+    const {
+      employee__id,
+      employee__employeeId,
+      employee__betterAuthUserId,
+      employee__profilePictureUrl,
+      ...rest
+    } = r;
+    const employee =
+      employee__id == null
+        ? null
+        : {
+            id: employee__id,
+            employeeId: employee__employeeId,
+            betterAuthUserId: employee__betterAuthUserId,
+            profilePictureUrl: employee__profilePictureUrl,
+          };
+    let display: ProfileDisplay | null = null;
+    if (employee?.betterAuthUserId) {
+      const prof = await tx.query(
+        `SELECT "betterAuthUserId", "firstName", "lastName", email ` +
+          `FROM "User" WHERE tenant_id = $1 AND "betterAuthUserId" = $2 LIMIT 1`,
+        [tenantId, employee.betterAuthUserId],
+      );
+      if (prof[0]) {
+        display = {
+          centralUserId: prof[0].betterAuthUserId as string,
+          name: `${prof[0].firstName ?? ''} ${prof[0].lastName ?? ''}`.trim(),
+          email: (prof[0].email as string) ?? '',
+        };
+      }
+    }
+    return { rule: mapRuleV2(rest), employee, display };
+  }
+
+  private async assertNoOverlapV2(
+    tx: Tx,
+    tenantId: string,
+    employeeId: string,
+    purpose: string,
+    excludeRuleId: string | undefined,
+    from: Date | null,
+    to: Date | null,
+    isActive = true,
+  ) {
+    if (!isActive) return;
+    const params: unknown[] = [tenantId, employeeId, purpose];
+    let exclude = '';
+    if (excludeRuleId) {
+      params.push(excludeRuleId);
+      exclude = ` AND id <> $${params.length}`;
+    }
+    const rows = await tx.query(
+      `SELECT id, ("effectiveFrom" AT TIME ZONE 'UTC') AS "effectiveFrom", ` +
+        `("effectiveTo" AT TIME ZONE 'UTC') AS "effectiveTo" ` +
+        `FROM "CommissionRuleV2" WHERE tenant_id = $1 AND "employeeId" = $2 ` +
+        `AND purpose = $3 AND "isActive" = true${exclude}`,
+      params,
+    );
+    const clash = rows.find((e) =>
+      validityWindowsOverlap(
+        { effectiveFrom: from, effectiveTo: to },
+        {
+          effectiveFrom: date(e.effectiveFrom),
+          effectiveTo: date(e.effectiveTo),
+        },
+      ),
+    );
+    if (clash) {
+      throw new ConflictException(
+        'This employee already has an active commission rule for that action. Edit or deactivate the existing rule instead of adding a second one.',
+      );
+    }
+  }
+
+  /** CommissionRulesService.validate twin, DB reads in-tx. */
+  private async validateV2(tx: Tx, tenantId: string, dto: RuleV2Input) {
+    if (!dto.employeeId) throw new BadRequestException('Employee is required');
+    await this.assertEmployee(tx, tenantId, dto.employeeId);
+    if (!COMMISSIONABLE_PURPOSES.includes(dto.purpose as never)) {
+      throw new BadRequestException(
+        `Commission action must be one of: ${COMMISSIONABLE_PURPOSES.join(', ')}`,
+      );
+    }
+    const status = await tx.query(
+      `SELECT id FROM "OrderStatus" WHERE tenant_id = $1 AND name = $2 LIMIT 1`,
+      [tenantId, dto.purpose],
+    );
+    if (!status[0]) {
+      throw new BadRequestException(
+        `'${dto.purpose}' is not an order status in this installation.`,
+      );
+    }
+    if (!Number.isFinite(dto.amount) || dto.amount <= 0) {
+      throw new BadRequestException(
+        'Commission amount must be greater than zero',
+      );
+    }
+    if (dto.amountType === 'percent' && dto.amount > 100) {
+      throw new BadRequestException('Percentage cannot exceed 100');
+    }
+    const basis = dto.valueBasis ?? 'order_total';
+    if (!['order_total', 'subtotal'].includes(basis)) {
+      throw new BadRequestException(
+        `Value basis must be one of: order_total, subtotal`,
+      );
+    }
+    const min = dto.minimumCount ?? null;
+    const period = dto.thresholdPeriod ?? null;
+    if (min !== null && period === null) {
+      throw new BadRequestException('A minimum count requires a period');
+    }
+    if (min === null && period !== null) {
+      throw new BadRequestException('A period requires a minimum count');
+    }
+    if (min !== null && (!Number.isInteger(min) || min <= 0)) {
+      throw new BadRequestException(
+        'Minimum count must be a positive whole number',
+      );
+    }
+    if (
+      period !== null &&
+      !['daily', 'weekly', 'monthly', 'yearly'].includes(period)
+    ) {
+      throw new BadRequestException(
+        `Period must be one of: daily, weekly, monthly, yearly`,
+      );
+    }
+    for (const [label, value] of [
+      ['Minimum order amount', dto.minOrderAmount],
+      ['Cap per order', dto.capPerOrder],
+    ] as const) {
+      if (
+        value !== null &&
+        value !== undefined &&
+        (!Number.isFinite(value) || value < 0)
+      ) {
+        throw new BadRequestException(`${label} cannot be negative`);
+      }
+    }
+    const fromDate = normalizeEffectiveFrom(dto.effectiveFrom ?? null);
+    const toDate = normalizeEffectiveTo(dto.effectiveTo ?? null);
+    if (fromDate && toDate && toDate < fromDate) {
+      throw new BadRequestException('End date cannot be before the start date');
+    }
+    await this.assertNoOverlapV2(
+      tx,
+      tenantId,
+      dto.employeeId,
+      dto.purpose,
+      undefined,
+      fromDate,
+      toDate,
+      dto.isActive !== false,
+    );
+  }
+
+  async createRuleV2(tenantId: string, dto: RuleV2Input) {
+    return this.write(tenantId, async (tx) => {
+      await this.validateV2(tx, tenantId, dto);
+      const id = randomUUID();
+      const from = normalizeEffectiveFrom(dto.effectiveFrom ?? null);
+      const to = normalizeEffectiveTo(dto.effectiveTo ?? null);
+      try {
+        await tx.query(
+          `INSERT INTO "CommissionRuleV2" (tenant_id, id, "employeeId", name, ` +
+            `purpose, "amountType", amount, "valueBasis", "minOrderAmount", ` +
+            `"capPerOrder", "minimumCount", "thresholdPeriod", "effectiveFrom", ` +
+            `"effectiveTo", "isActive", "createdById", "createdAt", "updatedAt") ` +
+            `VALUES ($1, $2, $3, $4, $5, $6::"CommissionAmountType", $7::numeric, ` +
+            `$8, $9::numeric, $10::numeric, $11, $12, $13::timestamp, ` +
+            `$14::timestamp, $15, NULL, (now() AT TIME ZONE 'UTC'), ` +
+            `(now() AT TIME ZONE 'UTC'))`,
+          [
+            tenantId,
+            id,
+            dto.employeeId,
+            dto.name ?? null,
+            dto.purpose,
+            dto.amountType,
+            String(dto.amount),
+            dto.valueBasis ?? 'order_total',
+            dto.minOrderAmount == null ? null : String(dto.minOrderAmount),
+            dto.capPerOrder == null ? null : String(dto.capPerOrder),
+            dto.minimumCount ?? null,
+            dto.thresholdPeriod ?? null,
+            from ? wall(from) : null,
+            to ? wall(to) : null,
+            dto.isActive !== false,
+          ],
+        );
+      } catch (err) {
+        if ((err as { code?: string })?.code === '23505') {
+          throw new ConflictException(
+            'An active rule for this employee and action already exists. Deactivate it or give the new rule a different validity window.',
+          );
+        }
+        throw pgAsPrisma(err);
+      }
+      return this.decorateV2(tx, tenantId, id);
+    });
+  }
+
+  async updateRuleV2(tenantId: string, id: string, dto: Partial<RuleV2Input>) {
+    return this.write(tenantId, async (tx) => {
+      const existingRows = await tx.query(
+        `SELECT ${RULE_V2_COLS} FROM "CommissionRuleV2" r ` +
+          `WHERE r.tenant_id = $1 AND r.id = $2 LIMIT 1`,
+        [tenantId, id],
+      );
+      if (!existingRows[0])
+        throw new NotFoundException('Commission rule not found');
+      const existing = mapRuleV2(existingRows[0]) as any;
+      const merged: RuleV2Input = {
+        employeeId: dto.employeeId ?? existing.employeeId,
+        purpose: dto.purpose ?? existing.purpose,
+        amountType: (dto.amountType ?? existing.amountType) as
+          'fixed' | 'percent',
+        amount: dto.amount ?? Number(existing.amount),
+        valueBasis: dto.valueBasis ?? existing.valueBasis,
+        minOrderAmount:
+          dto.minOrderAmount !== undefined
+            ? dto.minOrderAmount
+            : existing.minOrderAmount !== null
+              ? Number(existing.minOrderAmount)
+              : null,
+        capPerOrder:
+          dto.capPerOrder !== undefined
+            ? dto.capPerOrder
+            : existing.capPerOrder !== null
+              ? Number(existing.capPerOrder)
+              : null,
+        minimumCount:
+          dto.minimumCount !== undefined
+            ? dto.minimumCount
+            : existing.minimumCount,
+        thresholdPeriod:
+          dto.thresholdPeriod !== undefined
+            ? dto.thresholdPeriod
+            : existing.thresholdPeriod,
+        effectiveFrom:
+          dto.effectiveFrom !== undefined
+            ? dto.effectiveFrom
+            : existing.effectiveFrom,
+        effectiveTo:
+          dto.effectiveTo !== undefined
+            ? dto.effectiveTo
+            : existing.effectiveTo,
+      };
+      await this.validateV2(tx, tenantId, merged);
+      const sets: string[] = [];
+      const params: unknown[] = [tenantId, id];
+      const set = (col: string, value: unknown, cast = '') => {
+        params.push(value);
+        sets.push(`"${col}" = $${params.length}${cast}`);
+      };
+      if (dto.name !== undefined) set('name', dto.name);
+      if (dto.purpose !== undefined) set('purpose', dto.purpose);
+      if (dto.amountType !== undefined)
+        set('amountType', dto.amountType, '::"CommissionAmountType"');
+      if (dto.amount !== undefined)
+        set('amount', String(dto.amount), '::numeric');
+      if (dto.valueBasis !== undefined) set('valueBasis', dto.valueBasis);
+      if (dto.minOrderAmount !== undefined)
+        set(
+          'minOrderAmount',
+          dto.minOrderAmount == null ? null : String(dto.minOrderAmount),
+          '::numeric',
+        );
+      if (dto.capPerOrder !== undefined)
+        set(
+          'capPerOrder',
+          dto.capPerOrder == null ? null : String(dto.capPerOrder),
+          '::numeric',
+        );
+      if (dto.minimumCount !== undefined) set('minimumCount', dto.minimumCount);
+      if (dto.thresholdPeriod !== undefined)
+        set('thresholdPeriod', dto.thresholdPeriod);
+      if (dto.effectiveFrom !== undefined) {
+        const d = normalizeEffectiveFrom(dto.effectiveFrom);
+        set('effectiveFrom', d ? wall(d) : null, '::timestamp');
+      }
+      if (dto.effectiveTo !== undefined) {
+        const d = normalizeEffectiveTo(dto.effectiveTo);
+        set('effectiveTo', d ? wall(d) : null, '::timestamp');
+      }
+      if (dto.isActive !== undefined) set('isActive', dto.isActive);
+      sets.push(`"updatedAt" = (now() AT TIME ZONE 'UTC')`);
+      try {
+        await tx.query(
+          `UPDATE "CommissionRuleV2" SET ${sets.join(', ')} ` +
+            `WHERE tenant_id = $1 AND id = $2`,
+          params,
+        );
+      } catch (err) {
+        if ((err as { code?: string })?.code === '23505') {
+          throw new ConflictException(
+            'Another active rule for this employee and action already covers part of that period.',
+          );
+        }
+        throw pgAsPrisma(err);
+      }
+      return this.decorateV2(tx, tenantId, id);
+    });
+  }
+
+  async setRuleV2Active(tenantId: string, id: string, isActive: boolean) {
+    return this.write(tenantId, async (tx) => {
+      const rows = await tx.query(
+        `SELECT ${RULE_V2_COLS} FROM "CommissionRuleV2" r ` +
+          `WHERE r.tenant_id = $1 AND r.id = $2 LIMIT 1`,
+        [tenantId, id],
+      );
+      if (!rows[0]) throw new NotFoundException('Commission rule not found');
+      const rule = mapRuleV2(rows[0]) as any;
+      if (isActive) {
+        await this.assertNoOverlapV2(
+          tx,
+          tenantId,
+          rule.employeeId,
+          rule.purpose,
+          id,
+          rule.effectiveFrom,
+          rule.effectiveTo,
+        );
+      }
+      await tx.query(
+        `UPDATE "CommissionRuleV2" SET "isActive" = $3, ` +
+          `"updatedAt" = (now() AT TIME ZONE 'UTC') ` +
+          `WHERE tenant_id = $1 AND id = $2`,
+        [tenantId, id, isActive],
+      );
+      return this.decorateV2(tx, tenantId, id);
+    });
+  }
+
+  async endRuleV2Now(tenantId: string, id: string) {
+    return this.write(tenantId, async (tx) => {
+      const rows = await tx.query(
+        `SELECT ("effectiveTo" AT TIME ZONE 'UTC') AS "effectiveTo" ` +
+          `FROM "CommissionRuleV2" WHERE tenant_id = $1 AND id = $2 LIMIT 1`,
+        [tenantId, id],
+      );
+      if (!rows[0]) throw new NotFoundException('Commission rule not found');
+      if (rows[0].effectiveTo !== null)
+        return this.decorateV2(tx, tenantId, id);
+      const end = normalizeEffectiveTo(toDhakaDateString(new Date()));
+      await tx.query(
+        `UPDATE "CommissionRuleV2" SET "effectiveTo" = $3::timestamp, ` +
+          `"updatedAt" = (now() AT TIME ZONE 'UTC') ` +
+          `WHERE tenant_id = $1 AND id = $2 AND "effectiveTo" IS NULL`,
+        [tenantId, id, end ? wall(end) : null],
+      );
+      return this.decorateV2(tx, tenantId, id);
+    });
+  }
 }
 
 /**
@@ -663,6 +1331,35 @@ export function commissionsDrizzleRead(
   if (!database) {
     throw new Error(
       'Closure "commissions.reads" is enabled but ' +
+        'DatabaseService is not wired into CommissionsModule; ' +
+        'refusing to silently fall back to Prisma',
+    );
+  }
+  return {
+    repository: new CommissionsDrizzleRepository(database),
+    tenantId: requireTenantId(),
+  };
+}
+
+/**
+ * packet20f write selection: 'commissions.writes' (flag OFF;
+ * registry entry + DRIZZLE_CLOSURE_COMMISSIONS_WRITES(+_TENANTS)
+ * env companions are the coordinator's lines — until registered,
+ * production warns + fails to Prisma, dev/test throw on the
+ * unknown key). Enabled but unwired throws, never silent Prisma.
+ */
+export function commissionsDrizzleWrite(
+  database: DatabaseService | undefined,
+  flags: ClosureFlagsService | undefined,
+): { repository: CommissionsDrizzleRepository; tenantId: string } | null {
+  if (!flags) return null;
+  const tenantId = getTenantContext()?.tenantId;
+  if (!flags.isClosureEnabled('commissions.writes' as ClosureKey, tenantId)) {
+    return null;
+  }
+  if (!database) {
+    throw new Error(
+      'Closure "commissions.writes" is enabled but ' +
         'DatabaseService is not wired into CommissionsModule; ' +
         'refusing to silently fall back to Prisma',
     );

@@ -1,5 +1,8 @@
+import { randomUUID } from 'node:crypto';
+import { BadRequestException, NotFoundException } from '@nestjs/common';
 import { Prisma } from '@prisma/client';
 import type { DatabaseService } from '../database/database.service';
+import { isValidTransition } from './shipment-transitions';
 
 /**
  * Drizzle read path for shipment (packet16-E, dual-path
@@ -8,9 +11,24 @@ import type { DatabaseService } from '../database/database.service';
  * include shape { order: { ...order scalars, customer
  * { id, name, email, phone }, items: [{ ...item scalars,
  * product { id, name, images } | null }] } }.
- * createOrUpdate stays on Prisma pinned, including its order
- * and existing-shipment pre-reads — a write closure must
- * never split across pools.
+ * Writes (packet20i, 'shipment.writes'): createOrUpdate —
+ * status/config only (trackingNo/courier/status; no money/
+ * stock/exactly-once/secret surface). The Prisma path's
+ * order-existence + existing-shipment + transition pre-reads
+ * fold into the SAME read-write tx as the upsert (never
+ * split across pools); identical NotFound/BadRequest
+ * messages. Upsert conflict target is ("orderId") — the
+ * live unique is NOT tenant-scoped — so DO UPDATE carries
+ * WHERE s.tenant_id = $1: a cross-tenant conflicting row is
+ * never updated, RETURNING yields 0 rows, and coded P2002
+ * surfaces exactly as Prisma's RLS-invisible create did.
+ * FK race (order deleted mid-tx) 23503 -> coded P2003.
+ * Undefined DTO fields are stripped by the service (both
+ * paths): absent = DB default on insert / untouched on
+ * update; explicit null binds NULL. id app-generated
+ * (Prisma uuid() client-side); updatedAt bumped on update.
+ * Deliberate strengthening vs Prisma: existing row is
+ * SELECT ... FOR UPDATE, serialising transition checks.
  *
  * Parameterized pure SQL on tx.query (SQL-first, DEC-1):
  * $1 is the tenant id in every query/join (explicit
@@ -58,6 +76,20 @@ const READ_OPTIONS = {
   accessMode: 'read-only',
   operationClass: 'read',
 } as const;
+
+const WRITE_OPTIONS = {
+  accessMode: 'read-write',
+  operationClass: 'write',
+} as const;
+
+const NOW_UTC = `(now() AT TIME ZONE 'UTC')`;
+
+function codedError(code: string, message: string, cause?: unknown): Error {
+  const err = new Error(message) as Error & { code: string; cause?: unknown };
+  err.code = code;
+  if (cause !== undefined) err.cause = cause;
+  return err;
+}
 
 function toDate(value: unknown): Date {
   return value instanceof Date ? value : new Date(value as string);
@@ -397,6 +429,107 @@ export class ShipmentDrizzleRepository {
         return shipment;
       },
       READ_OPTIONS,
+    );
+  }
+
+  /**
+   * createOrUpdate write leg (packet20i): order existence ->
+   * existing shipment (FOR UPDATE) -> transition validation
+   * -> upsert -> order-include hydrate, ONE read-write tx.
+   * `input` is the service's undefined-stripped DTO; only
+   * whitelisted columns are ever bound/set.
+   */
+  async createOrUpdate(
+    tenantId: string,
+    orderId: string,
+    input: { trackingNo?: string | null; courier?: string | null; status?: string | null },
+  ): Promise<Row> {
+    return this.database.withTenant(
+      tenantId,
+      async (tx) => {
+        const orders = await tx.query(
+          `SELECT o.id FROM "Order" o ` +
+            `WHERE o.tenant_id = $1 AND o.id = $2 ` +
+            `AND o."trashedAt" IS NULL LIMIT 1`,
+          [tenantId, orderId],
+        );
+        if (orders.length === 0) {
+          throw new NotFoundException('Order not found');
+        }
+        const existing = await tx.query(
+          `SELECT s.id, s.status FROM "Shipment" s ` +
+            `WHERE s.tenant_id = $1 AND s."orderId" = $2 ` +
+            `LIMIT 1 FOR UPDATE`,
+          [tenantId, orderId],
+        );
+        if (input.status && existing.length > 0) {
+          const from = existing[0].status as string;
+          if (!isValidTransition(from, input.status)) {
+            throw new BadRequestException(
+              `Cannot transition shipment from '${from}' to '${input.status}'`,
+            );
+          }
+        }
+        const fields: Array<['trackingNo' | 'courier' | 'status', string]> = [
+          ['trackingNo', '"trackingNo"'],
+          ['courier', 'courier'],
+          ['status', 'status'],
+        ];
+        const params: unknown[] = [tenantId, randomUUID(), orderId];
+        const insertCols = ['tenant_id', 'id', '"orderId"'];
+        const insertVals = ['$1', '$2', '$3'];
+        const sets: string[] = [];
+        for (const [key, column] of fields) {
+          if (input[key] !== undefined) {
+            params.push(input[key]);
+            insertCols.push(column);
+            insertVals.push(`$${params.length}`);
+            sets.push(`${column} = EXCLUDED.${column}`);
+          }
+        }
+        insertCols.push('"createdAt"', '"updatedAt"');
+        insertVals.push(NOW_UTC, NOW_UTC);
+        sets.push(`"updatedAt" = ${NOW_UTC}`);
+        let rows: Row[];
+        try {
+          rows = await tx.query(
+            `INSERT INTO "Shipment" AS s (${insertCols.join(', ')}) ` +
+              `VALUES (${insertVals.join(', ')}) ` +
+              `ON CONFLICT ("orderId") DO UPDATE ` +
+              `SET ${sets.join(', ')} WHERE s.tenant_id = $1 ` +
+              `RETURNING ${colsSql('s', SHIPMENT_SPEC)}`,
+            params,
+          );
+        } catch (err) {
+          const code = (err as { code?: string })?.code;
+          if (code === '23505') {
+            throw codedError(
+              'P2002',
+              'Unique constraint failed (Shipment orderId)',
+              err,
+            );
+          }
+          if (code === '23503') {
+            throw codedError(
+              'P2003',
+              'Foreign key constraint failed (Shipment orderId)',
+              err,
+            );
+          }
+          throw err;
+        }
+        if (rows.length === 0) {
+          // Conflicting row owned by another tenant: DO UPDATE
+          // WHERE filtered it out. Prisma parity = P2002.
+          throw codedError(
+            'P2002',
+            'Unique constraint failed (Shipment orderId)',
+          );
+        }
+        const [shipment] = await this.hydrate(tx, tenantId, rows);
+        return shipment;
+      },
+      WRITE_OPTIONS,
     );
   }
 }

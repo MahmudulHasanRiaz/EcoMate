@@ -1,3 +1,8 @@
+import { randomUUID } from 'node:crypto';
+import {
+  ConflictException,
+  NotFoundException,
+} from '@nestjs/common';
 import { Prisma } from '@prisma/client';
 import type { DatabaseService } from '../database/database.service';
 import {
@@ -18,9 +23,12 @@ import { mapSupplierRow } from '../suppliers/suppliers-drizzle.repository';
  *   - getGrn()   (GRN + items + costingLots + purchase{supplier,items})
  * Exact Prisma include shape / key order on both paths.
  *
- * EXCLUDED (stay on Prisma, documented): ALL money/stock writes —
- * create, update, remove, createGrn/createGrnTx (stock posting +
- * FIFO costing lots + supplier balance), shortClose, cancel,
+ * packet20h writes ('purchases.writes', flag OFF): ONLY the
+ * config leg of update (supplier/dates/notes, items absent) and
+ * remove (no-GRN delete). Items-bearing update stays Prisma
+ * (money totals), as do ALL money/stock writes — create,
+ * createGrn/createGrnTx (stock posting + FIFO costing lots +
+ * supplier balance), shortClose, cancel,
  * recomputeStatus, findOneTx (read inside write tx closures; never
  * split a write closure across pools), number generators,
  * validateSupplier (create-path read).
@@ -45,6 +53,34 @@ const READ_OPTIONS = {
   accessMode: 'read-only',
   operationClass: 'read',
 } as const;
+
+const WRITE_OPTIONS = {
+  accessMode: 'read-write',
+  operationClass: 'write',
+} as const;
+
+const NOW_UTC = `(now() AT TIME ZONE 'UTC')`;
+
+/** 23503 -> P2003 (Prisma shape); else raw. */
+function rethrowPgAsPrisma(err: unknown): never {
+  if ((err as { code?: string })?.code === '23503') {
+    const e = new Error('Foreign key constraint failed (Purchase)') as Error & {
+      code: string;
+      cause?: unknown;
+    };
+    e.code = 'P2003';
+    e.cause = err;
+    throw e;
+  }
+  throw err;
+}
+
+export interface UpdatePurchaseConfigInput {
+  supplierId?: string;
+  orderDate?: string;
+  expectedDate?: string;
+  notes?: string;
+}
 
 type Row = Record<string, unknown>;
 type Tx = { query: (sql: string, params?: unknown[]) => Promise<Row[]> };
@@ -553,6 +589,168 @@ export class PurchasesDrizzleRepository {
         };
       },
       READ_OPTIONS,
+    );
+  }
+
+  /**
+   * packet20h update-config leg: load (404) -> GRN-lock/cancelled
+   * guards (exact service order/messages; items leg never reaches
+   * here) -> supplier validate (404) -> UPDATE ... RETURNING +
+   * 'updated' event + supplier/items/grns include shape, ONE tx.
+   * Empty input still bumps updatedAt + records the event
+   * (Prisma @updatedAt parity). Dates bind as timestamptz ->
+   * AT TIME ZONE 'UTC' wall time (Prisma TIMESTAMP(3) parity).
+   */
+  async updatePurchaseConfig(
+    tenantId: string,
+    id: string,
+    input: UpdatePurchaseConfigInput,
+  ): Promise<Row> {
+    return this.database.withTenant(
+      tenantId,
+      async (tx) => {
+        const current = await tx.query(
+          `SELECT pu.id, pu.status::text AS status FROM "Purchase" pu ` +
+            `WHERE pu.tenant_id = $1 AND pu.id = $2 LIMIT 1`,
+          [tenantId, id],
+        );
+        if (current.length === 0)
+          throw new NotFoundException(`Purchase with ID ${id} not found`);
+        const grnRows = await tx.query(
+          `SELECT count(*)::int AS count FROM "GoodsReceiptNote" g ` +
+            `WHERE g.tenant_id = $1 AND g."purchaseId" = $2`,
+          [tenantId, id],
+        );
+        const commercial =
+          input.supplierId !== undefined ||
+          input.orderDate !== undefined ||
+          input.expectedDate !== undefined;
+        if (Number(grnRows[0].count) > 0 && commercial)
+          throw new ConflictException(
+            'Only notes can be updated after goods have been received',
+          );
+        if (current[0].status === 'cancelled' && commercial)
+          throw new ConflictException(
+            'Cancelled purchases are read-only except notes',
+          );
+        if (input.supplierId !== undefined) {
+          const supplier = await tx.query(
+            `SELECT s.id FROM "Supplier" s ` +
+              `WHERE s.tenant_id = $1 AND s.id = $2 LIMIT 1`,
+            [tenantId, input.supplierId],
+          );
+          if (supplier.length === 0)
+            throw new NotFoundException(
+              `Supplier with ID ${input.supplierId} not found`,
+            );
+        }
+        const sets: string[] = [];
+        const params: unknown[] = [tenantId, id];
+        const bind = (v: unknown) => {
+          params.push(v);
+          return `$${params.length}`;
+        };
+        if (input.supplierId !== undefined)
+          sets.push(`"supplierId" = ${bind(input.supplierId)}`);
+        if (input.orderDate !== undefined)
+          sets.push(
+            `"orderDate" = (${bind(new Date(input.orderDate).toISOString())}::timestamptz AT TIME ZONE 'UTC')`,
+          );
+        if (input.expectedDate !== undefined)
+          sets.push(
+            `"expectedDate" = (${bind(new Date(input.expectedDate).toISOString())}::timestamptz AT TIME ZONE 'UTC')`,
+          );
+        if (input.notes !== undefined) sets.push(`notes = ${bind(input.notes)}`);
+        sets.push(`"updatedAt" = ${NOW_UTC}`);
+        let updated: Row;
+        try {
+          const rows = await tx.query(
+            `UPDATE "Purchase" AS pu SET ${sets.join(', ')} ` +
+              `WHERE pu.tenant_id = $1 AND pu.id = $2 ` +
+              `RETURNING ${PURCHASE_COLS('pu')}`,
+            params,
+          );
+          if (rows.length === 0)
+            throw new NotFoundException(`Purchase with ID ${id} not found`);
+          updated = mapPurchase(rows[0]);
+        } catch (err) {
+          if (err instanceof NotFoundException) throw err;
+          rethrowPgAsPrisma(err);
+        }
+        await tx.query(
+          `INSERT INTO "PurchaseEvent" AS e ` +
+            `(tenant_id, id, "purchaseId", type, message, data, ` +
+            `"performedBy", "createdAt") ` +
+            `VALUES ($1, $2, $3, 'updated', 'Purchase order updated', ` +
+            `$4::jsonb, NULL, ${NOW_UTC}) RETURNING e.id AS "id"`,
+          [tenantId, randomUUID(), id, JSON.stringify({})],
+        );
+        const itemRows = await tx.query(
+          `SELECT ${ITEM_COLS('i')} FROM "PurchaseItem" i ` +
+            `WHERE i.tenant_id = $1 AND i."purchaseId" = $2 ORDER BY i.id ASC`,
+          [tenantId, id],
+        );
+        const grnList = await tx.query(
+          `SELECT ${GRN_COLS('g')} FROM "GoodsReceiptNote" g ` +
+            `WHERE g.tenant_id = $1 AND g."purchaseId" = $2 ORDER BY g.id ASC`,
+          [tenantId, id],
+        );
+        return {
+          ...updated,
+          supplier: await this.supplierFor(
+            tx,
+            tenantId,
+            updated.supplierId as string,
+          ),
+          items: itemRows.map(mapItem),
+          grns: grnList.map(mapGrn),
+        };
+      },
+      WRITE_OPTIONS,
+    );
+  }
+
+  /**
+   * packet20h remove leg: load (404) -> GRN guard (409) -> DELETE
+   * ... RETURNING scalar row (Prisma delete shape, no include),
+   * ONE tx. Items/events cascade via FK exactly as Prisma.
+   */
+  async removePurchase(tenantId: string, id: string): Promise<Row> {
+    return this.database.withTenant(
+      tenantId,
+      async (tx) => {
+        const current = await tx.query(
+          `SELECT pu.id FROM "Purchase" pu ` +
+            `WHERE pu.tenant_id = $1 AND pu.id = $2 LIMIT 1`,
+          [tenantId, id],
+        );
+        if (current.length === 0)
+          throw new NotFoundException(`Purchase with ID ${id} not found`);
+        const grnRows = await tx.query(
+          `SELECT count(*)::int AS count FROM "GoodsReceiptNote" g ` +
+            `WHERE g.tenant_id = $1 AND g."purchaseId" = $2`,
+          [tenantId, id],
+        );
+        if (Number(grnRows[0].count) > 0)
+          throw new ConflictException(
+            'Cannot delete purchase with existing GRNs. Cancel it instead.',
+          );
+        try {
+          const rows = await tx.query(
+            `DELETE FROM "Purchase" AS pu ` +
+              `WHERE pu.tenant_id = $1 AND pu.id = $2 ` +
+              `RETURNING ${PURCHASE_COLS('pu')}`,
+            [tenantId, id],
+          );
+          if (rows.length === 0)
+            throw new NotFoundException(`Purchase with ID ${id} not found`);
+          return mapPurchase(rows[0]);
+        } catch (err) {
+          if (err instanceof NotFoundException) throw err;
+          rethrowPgAsPrisma(err);
+        }
+      },
+      WRITE_OPTIONS,
     );
   }
 }

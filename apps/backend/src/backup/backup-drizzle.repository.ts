@@ -1,5 +1,5 @@
 import type { DatabaseService } from '../database/database.service';
-import type { ClosureFlagsService } from '../database/flags';
+import type { ClosureFlagsService, ClosureKey } from '../database/flags';
 import { getTenantContext, requireTenantId } from '../tenancy/tenant-context';
 
 /**
@@ -37,6 +37,45 @@ const READ_OPTIONS = {
   accessMode: 'read-only',
   operationClass: 'read',
 } as const;
+const WRITE_OPTIONS = {
+  accessMode: 'read-write',
+  operationClass: 'write',
+} as const;
+const NOW_UTC = `(now() AT TIME ZONE 'UTC')`;
+
+/**
+ * Packet20c writes ('backup.writes', flag OFF; coordinator
+ * registers + env companions): TenantBackupService.setLocked
+ * ONLY (1 site; getRow visibility pre-read folded into the same
+ * tx, recordActivity stays after/outside as today). PINNED
+ * Prisma: restore/delete-data (remove/deleteBackup/retention/
+ * restore pipelines), create/runBackup/runRestore + progress/
+ * claim updates (exactly-once jobs, advisory locks), download
+ * tickets (secret signing), BackupService.toggleLock (lifecycle
+ * advisory lock serialising vs restore/delete), updateSettings
+ * (backup_* settings incl. restore-adjacent state + repeatable
+ * job re-register), every other BackupJob/SystemSetting write.
+ * No fileKey/secret column is written; returning row = reads
+ * COLUMNS shape serialize() already consumes.
+ */
+export function selectBackupWrites(
+  flags: ClosureFlagsService | undefined,
+  repository: BackupDrizzleRepository | undefined,
+  moduleName: string,
+): { repository: BackupDrizzleRepository; tenantId: string } | null {
+  if (!flags) return null;
+  const tenantId = getTenantContext()?.tenantId;
+  if (!flags.isClosureEnabled('backup.writes' as ClosureKey, tenantId))
+    return null;
+  if (!repository) {
+    throw new Error(
+      'Closure "backup.writes" is enabled but DatabaseService ' +
+        `is not wired into ${moduleName}; refusing to silently ` +
+        'fall back to Prisma',
+    );
+  }
+  return { repository, tenantId: requireTenantId() };
+}
 
 export function escapeLikePattern(value: string): string {
   return value.replace(/[\\%_]/g, (ch) => `\\${ch}`);
@@ -239,6 +278,59 @@ export class BackupDrizzleRepository {
         return rows.map(mapBackupJobRow);
       },
       READ_OPTIONS,
+    );
+  }
+
+  /**
+   * TenantBackupService.setLocked leg: visibility = tenant-backup
+   * rows only (type manual/tenant_snapshot + manifest marker,
+   * JSON-null excluded — reads precedent). next = locked ??
+   * !row.locked; expiresAt: lock -> NULL, unlock manual -> now +
+   * retentionMs, unlock snapshot -> unchanged. Missing/invisible
+   * -> null (service throws its NotFound, getRow parity).
+   */
+  async setTenantBackupLockedWrite(
+    tenantId: string,
+    id: string,
+    locked: boolean | undefined,
+    retentionMs: number,
+  ): Promise<{ row: BackupJobRow; next: boolean } | null> {
+    return this.database.withTenant(
+      tenantId,
+      async (tx) => {
+        const visible =
+          `tenant_id = $1 AND id = $2 AND type = ANY($3::text[]) ` +
+          `AND manifest IS NOT NULL AND manifest <> 'null'::jsonb`;
+        const types = ['manual', 'tenant_snapshot'];
+        const found = await tx.query(
+          `SELECT type, locked FROM "BackupJob" WHERE ${visible} LIMIT 1`,
+          [tenantId, id, types],
+        );
+        if (found.length === 0) return null;
+        const next = locked ?? !(found[0].locked as boolean);
+        const expiresAt = next
+          ? null
+          : found[0].type === 'manual'
+            ? new Date(Date.now() + retentionMs)
+            : undefined;
+        const params: unknown[] = [tenantId, id, types, next];
+        let expiresSet = '';
+        if (expiresAt === null) {
+          expiresSet = `, "expiresAt" = NULL`;
+        } else if (expiresAt !== undefined) {
+          params.push(expiresAt.toISOString());
+          expiresSet =
+            `, "expiresAt" = ($${params.length}::timestamptz AT TIME ZONE 'UTC')`;
+        }
+        const rows = await tx.query(
+          `UPDATE "BackupJob" SET locked = $4${expiresSet}, ` +
+            `"updatedAt" = ${NOW_UTC} WHERE ${visible} RETURNING ${COLUMNS}`,
+          params,
+        );
+        if (rows.length === 0) return null;
+        return { row: mapBackupJobRow(rows[0]), next };
+      },
+      WRITE_OPTIONS,
     );
   }
 }

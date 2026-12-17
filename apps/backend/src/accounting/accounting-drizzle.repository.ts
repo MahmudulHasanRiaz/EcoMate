@@ -14,9 +14,16 @@ import { getTenantContext, requireTenantId } from '../tenancy/tenant-context';
  *
  * EXCLUSIONS — stay on Prisma: createEntry/deleteEntry and their
  * guard reads (period/accounts/linked-expense), the whole
- * payment-journal posting service (reads feed journal writes),
- * AccountingEnabledGuard setting read (gate, own closure).
- * No money write, no secret column.
+ * payment-journal posting service (reads feed journal writes;
+ * incl. ensureAccount system-account create and anchor updates
+ * — legs of the exactly-once journal posting closure, never
+ * split out), AccountingEnabledGuard setting read (gate, own
+ * closure). No money write, no secret column.
+ * Packet20f census: accounting has NO safe config/status/notes
+ * write — every write site is journal posting/amounts or an
+ * anchor leg of it, all PINNED. No 'accounting.writes' closure
+ * is created; do not register one until a non-money write
+ * exists.
  *
  * SQL-first parameterized pure SQL, withTenant RLS + explicit
  * tenant_id = $1 everywhere. Decimal (entry totals, line

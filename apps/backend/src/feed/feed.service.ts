@@ -23,6 +23,7 @@ import { CLOSURE_FLAGS, type ClosureFlagsService } from '../database/flags';
 import { getTenantContext, requireTenantId } from '../tenancy/tenant-context';
 import {
   FeedDrizzleRepository,
+  selectFeedWrites,
   type FeedProductFilter,
 } from './feed-drizzle.repository';
 
@@ -426,10 +427,22 @@ export class FeedService {
       this.logAccess(tenantId, platform, durationMs, ipAddress, userAgent),
       (async () => {
         if (!(await this.prisma.isRestoreWriteBlocked())) {
-          await this.prisma.productFeedConfig.update({
-            where: { id: config.id },
-            data: { lastFetchedAt: new Date() },
-          });
+          const drizzle = selectFeedWrites(
+            this.flags,
+            this.drizzleReads,
+            tenantId,
+          );
+          if (drizzle) {
+            await drizzle.repository.touchLastFetchedWrite(
+              drizzle.tenantId,
+              config.id,
+            );
+          } else {
+            await this.prisma.productFeedConfig.update({
+              where: { id: config.id },
+              data: { lastFetchedAt: new Date() },
+            });
+          }
         }
       })(),
     ]);
@@ -750,6 +763,13 @@ export class FeedService {
   ) {
     if (await this.prisma.isRestoreWriteBlocked()) return;
 
+    const drizzle = selectFeedWrites(this.flags, this.drizzleReads, tenantId);
+    if (drizzle) {
+      await drizzle.repository
+        .createLogWrite(drizzle.tenantId, platform, ipAddress, userAgent, durationMs)
+        .catch(() => {});
+      return;
+    }
     await this.prisma.productFeedLog
       .create({
         data: {
@@ -897,6 +917,22 @@ export class FeedService {
   }
 
   async updateConfig(id: string, dto: any) {
+    const allowed: any = {};
+    if (dto.isActive !== undefined) allowed.isActive = dto.isActive;
+    if (dto.excludeOutOfStock !== undefined) allowed.excludeOutOfStock = dto.excludeOutOfStock;
+    if (dto.minPriceFilter !== undefined) allowed.minPriceFilter = dto.minPriceFilter;
+    if (dto.googleProductCategory !== undefined) allowed.googleProductCategory = dto.googleProductCategory;
+    const drizzle = selectFeedWrites(this.flags, this.drizzleReads);
+    if (drizzle) {
+      return drizzle.repository.updateConfigWrite(
+        drizzle.tenantId,
+        id,
+        allowed,
+        dto.isActive === true
+          ? (platform) => this.assertFeedFeature(platform)
+          : undefined,
+      );
+    }
     // Activating a feed is generation enablement; deactivating and
     // plain setting edits stay allowed without the platform micro.
     if (dto.isActive === true) {
@@ -905,11 +941,6 @@ export class FeedService {
       });
       if (config) this.assertFeedFeature(config.platform);
     }
-    const allowed: any = {};
-    if (dto.isActive !== undefined) allowed.isActive = dto.isActive;
-    if (dto.excludeOutOfStock !== undefined) allowed.excludeOutOfStock = dto.excludeOutOfStock;
-    if (dto.minPriceFilter !== undefined) allowed.minPriceFilter = dto.minPriceFilter;
-    if (dto.googleProductCategory !== undefined) allowed.googleProductCategory = dto.googleProductCategory;
     return this.prisma.productFeedConfig.update({
       where: { id },
       data: allowed,

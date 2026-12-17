@@ -1,3 +1,4 @@
+import { randomUUID } from 'node:crypto';
 import type { DatabaseService } from '../database/database.service';
 
 /**
@@ -15,13 +16,19 @@ import type { DatabaseService } from '../database/database.service';
  * opaque central id the Prisma path already returns to the
  * service (stripped before the API response there).
  *
- * Converted: findAll (list + count, one read-only tx),
- * findOne / findByEmail profile legs, getSettings read leg
- * (create-if-missing stays Prisma — write hiding in a read,
- * block-settings precedent). EXCLUSIONS: every write and
- * every read inside a write closure (create/update duplicate
- * checks, deactivate/reactivate/delete/bulkDelete owner +
- * handover reads, updateSettings upsert).
+ * Converted reads: findAll (list + count, one read-only tx),
+ * findOne / findByEmail profile legs, getSettings read leg.
+ * Converted writes (packet20a, 'users.writes'): ONLY the two
+ * UserSettings writes — getSettings create-if-missing (folded
+ * with its read leg into one write tx) and updateSettings
+ * upsert (UpdateSettingsDto carries only autoVariantSelect;
+ * own-scoped principal userId). PINNED Prisma even flag-on:
+ * create (central-user saga w/ password), update (identity
+ * PII + central password/role/email sync), deactivate /
+ * reactivate / bulkUpdateStatus (access revocation, owner
+ * protection, handover, membership), remove / bulkDelete
+ * (central delete + profile delete) — credentials/PII/
+ * exactly-once closures, never split across pools.
  *
  * SQL-first parameterized pure SQL on tx.query; withTenant
  * tx-local GUC + explicit tenant_id = $1. Traps: status enum
@@ -43,6 +50,50 @@ const READ_OPTIONS = {
   accessMode: 'read-only',
   operationClass: 'read',
 } as const;
+
+const WRITE_OPTIONS = {
+  accessMode: 'read-write',
+  operationClass: 'write',
+} as const;
+
+const NOW_UTC = `(now() AT TIME ZONE 'UTC')`;
+
+/** Prisma-shaped coded error (P2002/P2003/P2025 parity). */
+function codedError(code: string, message: string, cause?: unknown): Error {
+  const err = new Error(message) as Error & { code: string; cause?: unknown };
+  err.code = code;
+  if (cause !== undefined) err.cause = cause;
+  return err;
+}
+
+/** pg 23505->P2002, 23503->P2003; anything else rethrows raw. */
+function rethrowMapped(err: unknown): never {
+  const code = (err as { code?: string })?.code;
+  if (code === '23505') {
+    throw codedError('P2002', 'Unique constraint failed (UserSettings)', err);
+  }
+  if (code === '23503') {
+    throw codedError(
+      'P2003',
+      'Foreign key constraint failed (UserSettings)',
+      err,
+    );
+  }
+  throw err;
+}
+
+/** Prisma @default values, explicit (addresses pattern). */
+const SETTINGS_INSERT =
+  `INSERT INTO "UserSettings" ` +
+  `(tenant_id, id, "userId", theme, font, username, email, bio, urls, ` +
+  `"accountName", "accountDob", "accountLanguage", "notificationType", ` +
+  `"notificationMobile", "notificationCommunicationEmail", ` +
+  `"notificationSocialEmail", "notificationMarketingEmail", ` +
+  `"notificationSecurityEmail", "displayItems", "autoVariantSelect", ` +
+  `"createdAt", "updatedAt") VALUES ` +
+  `($1, $2, $3, 'light', 'inter', NULL, NULL, NULL, NULL, NULL, NULL, ` +
+  `NULL, 'all', false, false, false, false, true, NULL, $4, ` +
+  `${NOW_UTC}, ${NOW_UTC})`;
 
 export function escapeLikePattern(value: string): string {
   return value.replace(/[\\%_]/g, (ch) => `\\${ch}`);
@@ -282,7 +333,7 @@ export class UsersDrizzleRepository {
     );
   }
 
-  /** getSettings read leg; null = no row yet (create stays Prisma). */
+  /** getSettings read leg; null = no row yet. */
   async settingsByUserId(
     tenantId: string,
     userId: string,
@@ -298,6 +349,87 @@ export class UsersDrizzleRepository {
         return rows.length > 0 ? mapUserSettingsRow(rows[0]) : null;
       },
       READ_OPTIONS,
+    );
+  }
+
+  // ── Writes (packet20a, 'users.writes') ─────────────────────
+  // UserSettings only (see header pin list). tenant_id = $1 +
+  // RLS; id app-generated; createdAt=updatedAt=NOW_UTC on
+  // insert, updatedAt bumped on upsert-update (@updatedAt).
+  // Unknown userId FK -> P2003; create race on the global
+  // "userId" unique -> P2002, exactly as Prisma.
+
+  /** getSettings: read + create-if-missing in ONE write tx. */
+  async getOrCreateSettings(
+    tenantId: string,
+    userId: string,
+  ): Promise<UserSettingsRow> {
+    return this.database.withTenant(
+      tenantId,
+      async (tx) => {
+        const rows = await tx.query(
+          `SELECT ${SETTINGS_COLUMNS} FROM "UserSettings" ` +
+            `WHERE tenant_id = $1 AND "userId" = $2 LIMIT 1`,
+          [tenantId, userId],
+        );
+        if (rows.length > 0) return mapUserSettingsRow(rows[0]);
+        try {
+          const inserted = await tx.query(
+            `${SETTINGS_INSERT} RETURNING ${SETTINGS_COLUMNS}`,
+            [tenantId, randomUUID(), userId, true],
+          );
+          return mapUserSettingsRow(inserted[0]);
+        } catch (err) {
+          rethrowMapped(err);
+        }
+      },
+      WRITE_OPTIONS,
+    );
+  }
+
+  /**
+   * updateSettings upsert. Undefined autoVariantSelect: create
+   * leg uses the @default(true), update leg touches only
+   * updatedAt (Prisma ignores undefined; never resets to true).
+   * Conflict target is the global "userId" unique; the DO
+   * UPDATE tenant predicate means a cross-tenant conflict row
+   * is never mutated — 0 rows -> synthesised P2025 (Prisma
+   * under RLS would surface a raw RLS/unique error here; this
+   * path is unreachable for the own-scoped principal userId).
+   */
+  async upsertSettings(
+    tenantId: string,
+    userId: string,
+    dto: { autoVariantSelect?: boolean },
+  ): Promise<UserSettingsRow> {
+    return this.database.withTenant(
+      tenantId,
+      async (tx) => {
+        const setClause =
+          dto.autoVariantSelect !== undefined
+            ? `"autoVariantSelect" = EXCLUDED."autoVariantSelect", ` +
+              `"updatedAt" = ${NOW_UTC}`
+            : `"updatedAt" = ${NOW_UTC}`;
+        try {
+          const rows = await tx.query(
+            `${SETTINGS_INSERT} ` +
+              `ON CONFLICT ("userId") DO UPDATE SET ${setClause} ` +
+              `WHERE "UserSettings".tenant_id = $1 ` +
+              `RETURNING ${SETTINGS_COLUMNS}`,
+            [tenantId, randomUUID(), userId, dto.autoVariantSelect ?? true],
+          );
+          if (rows.length === 0) {
+            throw codedError(
+              'P2025',
+              'Record to upsert not found (UserSettings)',
+            );
+          }
+          return mapUserSettingsRow(rows[0]);
+        } catch (err) {
+          rethrowMapped(err);
+        }
+      },
+      WRITE_OPTIONS,
     );
   }
 }

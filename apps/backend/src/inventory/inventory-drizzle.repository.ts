@@ -1,3 +1,7 @@
+import {
+  ConflictException,
+  NotFoundException,
+} from '@nestjs/common';
 import { Prisma } from '@prisma/client';
 import type { DatabaseService } from '../database/database.service';
 
@@ -11,10 +15,14 @@ import type { DatabaseService } from '../database/database.service';
  * service's existing mapper / meta code runs unchanged on both
  * paths, so output shape cannot drift between paths.
  *
+ * packet20h writes ('inventory.writes', flag OFF): ONLY
+ * rejectTransferRequest (status CAS + notes; moves no stock —
+ * reclassified from the packet15-G blanket exclusion).
  * EXCLUDED (stay on Prisma, documented):
  *   - ALL stock/money writes: adjust, bulkAdjust, transfer,
- *     approveTransferRequest, rejectTransferRequest (conditional
- *     stock mutation + FIFO costing lots; money/stock tier).
+ *     approveTransferRequest, physical adjust/bulk/reservation
+ *     release, managed-ledger record (conditional stock
+ *     mutation + FIFO costing lots; money/stock tier).
  *   - getTransferRequest: private read inside the approve WRITE
  *     closure — never split a write closure across pools.
  *   - lowStock / physicalReplenishment / valuation /
@@ -50,6 +58,11 @@ import type { DatabaseService } from '../database/database.service';
 const READ_OPTIONS = {
   accessMode: 'read-only',
   operationClass: 'read',
+} as const;
+
+const WRITE_OPTIONS = {
+  accessMode: 'read-write',
+  operationClass: 'write',
 } as const;
 
 function toDate(value: unknown): Date {
@@ -346,6 +359,135 @@ export class InventoryDrizzleRepository {
         return { data: data as Row[], total: Number(countRows[0]?.total ?? 0) };
       },
       READ_OPTIONS,
+    );
+  }
+
+  /**
+   * packet20h reject leg: load (404) -> CAS UPDATE status
+   * REQUESTED -> REJECTED + notes append (exact service detail
+   * string; count 0 -> Conflict with the PRE-READ status, Prisma
+   * stale-message parity) -> getTransferRequest include shape
+   * folded into the SAME tx (warehouses + items{product,variant}
+   * + requestedByUser). No stock moves; completedAt untouched
+   * (Prisma parity; StockTransfer has no updatedAt).
+   */
+  async rejectTransferRequest(
+    tenantId: string,
+    id: string,
+    performedBy: string,
+    reason?: string,
+  ): Promise<Row> {
+    return this.database.withTenant(
+      tenantId,
+      async (tx) => {
+        const current = await tx.query(
+          `SELECT t.id, t.status, t.notes FROM "StockTransfer" t ` +
+            `WHERE t.tenant_id = $1 AND t.id = $2 LIMIT 1`,
+          [tenantId, id],
+        );
+        if (current.length === 0)
+          throw new NotFoundException('Transfer request not found');
+        const detail = [
+          'rejected',
+          reason?.trim() ? `reason: ${reason.trim()}` : null,
+          `by ${performedBy}`,
+        ]
+          .filter(Boolean)
+          .join(', ');
+        const notes = `${current[0].notes ?? ''} — ${detail}`.trim();
+        const updated = await tx.query(
+          `UPDATE "StockTransfer" AS t SET status = 'REJECTED', notes = $3 ` +
+            `WHERE t.tenant_id = $1 AND t.id = $2 AND t.status = 'REQUESTED' ` +
+            `RETURNING t.tenant_id AS "tenantId", t.id, ` +
+            `t."idempotencyKey" AS "idempotencyKey", ` +
+            `t."sourceWarehouseId" AS "sourceWarehouseId", ` +
+            `t."destWarehouseId" AS "destWarehouseId", t.status, t.notes, ` +
+            `t."performedBy" AS "performedBy", ` +
+            `t."requestedBy" AS "requestedBy", t."orderId" AS "orderId", ` +
+            `(t."createdAt" AT TIME ZONE 'UTC') AS "createdAt", ` +
+            `(t."completedAt" AT TIME ZONE 'UTC') AS "completedAt"`,
+          [tenantId, id, notes],
+        );
+        if (updated.length === 0)
+          throw new ConflictException(
+            `Transfer request is already ${(current[0].status as string).toLowerCase().replace('_', ' ')}`,
+          );
+        const r = updated[0];
+        const whRows = await tx.query(
+          `SELECT w.id, w.name, w.type::text AS type FROM "Warehouse" w ` +
+            `WHERE w.tenant_id = $1 AND w.id = ANY($2)`,
+          [tenantId, [r.sourceWarehouseId, r.destWarehouseId]],
+        );
+        const whById = new Map(whRows.map((w) => [w.id as string, w]));
+        const wh = (wid: unknown) => {
+          const w = whById.get(wid as string);
+          return w ? { id: w.id, name: w.name, type: w.type } : null;
+        };
+        const itemRows = await tx.query(
+          `SELECT i.tenant_id AS "tenantId", i.id, ` +
+            `i."transferId" AS "transferId", ` +
+            `i."productId" AS "productId", i."variantId" AS "variantId", ` +
+            `i.quantity, (i."createdAt" AT TIME ZONE 'UTC') AS "createdAt", ` +
+            `p.id AS "prod__id", p.name AS "prod__name", p.sku AS "prod__sku", ` +
+            `v.id AS "var__id", v.sku AS "var__sku" ` +
+            `FROM "StockTransferItem" i ` +
+            `LEFT JOIN "Product" p ON p.id = i."productId" AND p.tenant_id = $1 ` +
+            `LEFT JOIN "ProductVariant" v ON v.id = i."variantId" AND v.tenant_id = $1 ` +
+            `WHERE i.tenant_id = $1 AND i."transferId" = $2 ` +
+            `ORDER BY i."createdAt" ASC, i.id ASC`,
+          [tenantId, id],
+        );
+        let requestedByUser: Row | null = null;
+        if (r.requestedBy) {
+          const userRows = await tx.query(
+            `SELECT u.id, u."firstName" AS "firstName", ` +
+              `u."lastName" AS "lastName", u.email ` +
+              `FROM "UserProfile" u WHERE u.tenant_id = $1 AND u.id = $2 LIMIT 1`,
+            [tenantId, r.requestedBy],
+          );
+          requestedByUser = userRows.length
+            ? {
+                id: userRows[0].id,
+                firstName: userRows[0].firstName,
+                lastName: userRows[0].lastName,
+                email: userRows[0].email,
+              }
+            : null;
+        }
+        return {
+          tenantId: r.tenantId,
+          id: r.id,
+          idempotencyKey: r.idempotencyKey,
+          sourceWarehouseId: r.sourceWarehouseId,
+          destWarehouseId: r.destWarehouseId,
+          status: r.status,
+          notes: r.notes,
+          performedBy: r.performedBy,
+          requestedBy: r.requestedBy,
+          orderId: r.orderId,
+          createdAt: toDate(r.createdAt),
+          completedAt: r.completedAt == null ? null : toDate(r.completedAt),
+          sourceWarehouse: wh(r.sourceWarehouseId),
+          destWarehouse: wh(r.destWarehouseId),
+          items: itemRows.map((i) => ({
+            tenantId: i.tenantId,
+            id: i.id,
+            transferId: i.transferId,
+            productId: i.productId,
+            variantId: i.variantId,
+            quantity: i.quantity,
+            createdAt: toDate(i.createdAt),
+            product:
+              i.prod__id == null
+                ? null
+                : { id: i.prod__id, name: i.prod__name, sku: i.prod__sku },
+            variant:
+              i.var__id == null ? null : { id: i.var__id, sku: i.var__sku },
+          })),
+          requestedByUser,
+        };
+      },
+      WRITE_OPTIONS,
     );
   }
 }

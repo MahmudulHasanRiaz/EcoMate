@@ -98,6 +98,39 @@ export class ShipmentService {
     return { repository: this.drizzleReads, tenantId: requireTenantId() };
   }
 
+  /**
+   * Dual-path write selection (packet20i): 'shipment.writes'
+   * via DRIZZLE_CLOSURES / DRIZZLE_CLOSURE_SHIPMENT_WRITES
+   * (+ cohort), gated by DRIZZLE_DATABASE_ENABLED. Covers
+   * createOrUpdate only (status/config; no money/stock/
+   * exactly-once/secret). Anything else is Prisma; rollback
+   * is flipping the flag off. Enabled but unwired throws.
+   * ClosureKey cast pending registry entry (parent packet
+   * integrates registry + env; do not enable before then).
+   */
+  private drizzleWrite(): {
+    repository: ShipmentDrizzleRepository;
+    tenantId: string;
+  } | null {
+    const tenantId = getTenantContext()?.tenantId;
+    if (
+      !this.flags?.isClosureEnabled(
+        'shipment.writes' as ClosureKey,
+        tenantId,
+      )
+    ) {
+      return null;
+    }
+    if (!this.drizzleReads) {
+      throw new Error(
+        'Closure "shipment.writes" is enabled but ' +
+          'DatabaseService is not wired into ShipmentModule; ' +
+          'refusing to silently fall back to Prisma',
+      );
+    }
+    return { repository: this.drizzleReads, tenantId: requireTenantId() };
+  }
+
   async findAll(query: ShipmentQuery) {
     const page = query.page || 1;
     const perPage = Math.min(100, Math.max(1, Math.floor(query.perPage ?? 10) || 10));
@@ -184,6 +217,21 @@ export class ShipmentService {
   }
 
   async createOrUpdate(orderId: string, dto: CreateOrUpdateShipmentDto) {
+    const drizzle = this.drizzleWrite();
+    if (drizzle) {
+      const cleanDto = Object.fromEntries(
+        Object.entries(dto).filter(([, v]) => v !== undefined),
+      );
+      const saved = await drizzle.repository.createOrUpdate(
+        drizzle.tenantId,
+        orderId,
+        cleanDto,
+      );
+      return {
+        ...saved,
+        allowedTransitions: getAllowedTransitions(saved.status as string),
+      };
+    }
     const order = await this.prisma.order.findFirst({
       where: { id: orderId, trashedAt: null },
     });

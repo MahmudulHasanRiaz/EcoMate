@@ -10,6 +10,16 @@ import { escapeLikePattern } from '../packing/packing-drizzle.repository';
  * (+status, items, dispatches), dispatch candidates
  * (+order/status/items).
  *
+ * Packet20d write census: scanner owns ZERO direct writes, so
+ * no 'scanner.writes' closure is minted. Every execute()
+ * delegates to the domain service that owns the write closure
+ * (handed-over -> DispatchService.updateStatus, order-status ->
+ * OrdersService.updateStatus, return -> RtnService.
+ * finalizeDispatchReturn, return-receive -> ReturnsService.restoreStockForReturn (stock),
+ * sticker-print -> no mutation); those writes convert (or stay
+ * PINNED money/stock) under their own modules' closures, never
+ * split through the scanner.
+ *
  * Wiring rule: only resolve() entry points pass the Drizzle
  * handle; every execute() path keeps calling the resolver on
  * Prisma, so no claim/lock/exactly-once read inside a write

@@ -29,6 +29,11 @@ const REGISTERED = {
       'Security dashboard reads served by Drizzle instead of Prisma.',
     expiry: 'Remove with the security-dashboard Prisma read path at L3.',
   },
+  'security.writes': {
+    owner: 'drizzle-migration',
+    description: 'packet20e writes (registered here for selection checks).',
+    expiry: 'Remove with the Prisma write path at L3.',
+  },
 };
 const makeFlags = (env: Record<string, string>) =>
   new ClosureFlagsService({

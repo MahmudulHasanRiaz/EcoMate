@@ -2244,6 +2244,196 @@
       "name": "DRIZZLE_CLOSURE_ORDERS_WRITES_TENANTS"
     },
     {
+      "default": "",
+      "label": "Closure flag override for users.writes (empty = off, fail-to-Prisma)",
+      "name": "DRIZZLE_CLOSURE_USERS_WRITES"
+    },
+    {
+      "default": "",
+      "label": "Tenant-cohort allowlist for users.writes (comma-separated tenant UUIDs; empty/* = all tenants)",
+      "name": "DRIZZLE_CLOSURE_USERS_WRITES_TENANTS"
+    },
+    {
+      "default": "",
+      "label": "Closure flag override for gateways.writes (empty = off, fail-to-Prisma)",
+      "name": "DRIZZLE_CLOSURE_GATEWAYS_WRITES"
+    },
+    {
+      "default": "",
+      "label": "Tenant-cohort allowlist for gateways.writes (comma-separated tenant UUIDs; empty/* = all tenants)",
+      "name": "DRIZZLE_CLOSURE_GATEWAYS_WRITES_TENANTS"
+    },
+    {
+      "default": "",
+      "label": "Closure flag override for accounts.writes (empty = off, fail-to-Prisma)",
+      "name": "DRIZZLE_CLOSURE_ACCOUNTS_WRITES"
+    },
+    {
+      "default": "",
+      "label": "Tenant-cohort allowlist for accounts.writes (comma-separated tenant UUIDs; empty/* = all tenants)",
+      "name": "DRIZZLE_CLOSURE_ACCOUNTS_WRITES_TENANTS"
+    },
+    {
+      "default": "",
+      "label": "Closure flag override for feed.writes (empty = off, fail-to-Prisma)",
+      "name": "DRIZZLE_CLOSURE_FEED_WRITES"
+    },
+    {
+      "default": "",
+      "label": "Tenant-cohort allowlist for feed.writes (comma-separated tenant UUIDs; empty/* = all tenants)",
+      "name": "DRIZZLE_CLOSURE_FEED_WRITES_TENANTS"
+    },
+    {
+      "default": "",
+      "label": "Closure flag override for backup.writes (empty = off, fail-to-Prisma)",
+      "name": "DRIZZLE_CLOSURE_BACKUP_WRITES"
+    },
+    {
+      "default": "",
+      "label": "Tenant-cohort allowlist for backup.writes (comma-separated tenant UUIDs; empty/* = all tenants)",
+      "name": "DRIZZLE_CLOSURE_BACKUP_WRITES_TENANTS"
+    },
+    {
+      "default": "",
+      "label": "Closure flag override for order-sms.writes (empty = off, fail-to-Prisma)",
+      "name": "DRIZZLE_CLOSURE_ORDER_SMS_WRITES"
+    },
+    {
+      "default": "",
+      "label": "Tenant-cohort allowlist for order-sms.writes (comma-separated tenant UUIDs; empty/* = all tenants)",
+      "name": "DRIZZLE_CLOSURE_ORDER_SMS_WRITES_TENANTS"
+    },
+    {
+      "default": "",
+      "label": "Closure flag override for activity-logs.writes (empty = off, fail-to-Prisma)",
+      "name": "DRIZZLE_CLOSURE_ACTIVITY_LOGS_WRITES"
+    },
+    {
+      "default": "",
+      "label": "Tenant-cohort allowlist for activity-logs.writes (comma-separated tenant UUIDs; empty/* = all tenants)",
+      "name": "DRIZZLE_CLOSURE_ACTIVITY_LOGS_WRITES_TENANTS"
+    },
+    {
+      "default": "",
+      "label": "Closure flag override for security.writes (empty = off, fail-to-Prisma)",
+      "name": "DRIZZLE_CLOSURE_SECURITY_WRITES"
+    },
+    {
+      "default": "",
+      "label": "Tenant-cohort allowlist for security.writes (comma-separated tenant UUIDs; empty/* = all tenants)",
+      "name": "DRIZZLE_CLOSURE_SECURITY_WRITES_TENANTS"
+    },
+    {
+      "default": "",
+      "label": "Closure flag override for entitlements.writes (empty = off, fail-to-Prisma)",
+      "name": "DRIZZLE_CLOSURE_ENTITLEMENTS_WRITES"
+    },
+    {
+      "default": "",
+      "label": "Tenant-cohort allowlist for entitlements.writes (comma-separated tenant UUIDs; empty/* = all tenants)",
+      "name": "DRIZZLE_CLOSURE_ENTITLEMENTS_WRITES_TENANTS"
+    },
+    {
+      "default": "",
+      "label": "Closure flag override for payroll.writes (empty = off, fail-to-Prisma)",
+      "name": "DRIZZLE_CLOSURE_PAYROLL_WRITES"
+    },
+    {
+      "default": "",
+      "label": "Tenant-cohort allowlist for payroll.writes (comma-separated tenant UUIDs; empty/* = all tenants)",
+      "name": "DRIZZLE_CLOSURE_PAYROLL_WRITES_TENANTS"
+    },
+    {
+      "default": "",
+      "label": "Closure flag override for commissions.writes (empty = off, fail-to-Prisma)",
+      "name": "DRIZZLE_CLOSURE_COMMISSIONS_WRITES"
+    },
+    {
+      "default": "",
+      "label": "Tenant-cohort allowlist for commissions.writes (comma-separated tenant UUIDs; empty/* = all tenants)",
+      "name": "DRIZZLE_CLOSURE_COMMISSIONS_WRITES_TENANTS"
+    },
+    {
+      "default": "",
+      "label": "Closure flag override for returns.writes (empty = off, fail-to-Prisma)",
+      "name": "DRIZZLE_CLOSURE_RETURNS_WRITES"
+    },
+    {
+      "default": "",
+      "label": "Tenant-cohort allowlist for returns.writes (comma-separated tenant UUIDs; empty/* = all tenants)",
+      "name": "DRIZZLE_CLOSURE_RETURNS_WRITES_TENANTS"
+    },
+    {
+      "default": "",
+      "label": "Closure flag override for refunds.writes (empty = off, fail-to-Prisma)",
+      "name": "DRIZZLE_CLOSURE_REFUNDS_WRITES"
+    },
+    {
+      "default": "",
+      "label": "Tenant-cohort allowlist for refunds.writes (comma-separated tenant UUIDs; empty/* = all tenants)",
+      "name": "DRIZZLE_CLOSURE_REFUNDS_WRITES_TENANTS"
+    },
+    {
+      "default": "",
+      "label": "Closure flag override for reconciliation.writes (empty = off, fail-to-Prisma)",
+      "name": "DRIZZLE_CLOSURE_RECONCILIATION_WRITES"
+    },
+    {
+      "default": "",
+      "label": "Tenant-cohort allowlist for reconciliation.writes (comma-separated tenant UUIDs; empty/* = all tenants)",
+      "name": "DRIZZLE_CLOSURE_RECONCILIATION_WRITES_TENANTS"
+    },
+    {
+      "default": "",
+      "label": "Closure flag override for purchases.writes (empty = off, fail-to-Prisma)",
+      "name": "DRIZZLE_CLOSURE_PURCHASES_WRITES"
+    },
+    {
+      "default": "",
+      "label": "Tenant-cohort allowlist for purchases.writes (comma-separated tenant UUIDs; empty/* = all tenants)",
+      "name": "DRIZZLE_CLOSURE_PURCHASES_WRITES_TENANTS"
+    },
+    {
+      "default": "",
+      "label": "Closure flag override for inventory.writes (empty = off, fail-to-Prisma)",
+      "name": "DRIZZLE_CLOSURE_INVENTORY_WRITES"
+    },
+    {
+      "default": "",
+      "label": "Tenant-cohort allowlist for inventory.writes (comma-separated tenant UUIDs; empty/* = all tenants)",
+      "name": "DRIZZLE_CLOSURE_INVENTORY_WRITES_TENANTS"
+    },
+    {
+      "default": "",
+      "label": "Closure flag override for shipment.writes (empty = off, fail-to-Prisma)",
+      "name": "DRIZZLE_CLOSURE_SHIPMENT_WRITES"
+    },
+    {
+      "default": "",
+      "label": "Tenant-cohort allowlist for shipment.writes (comma-separated tenant UUIDs; empty/* = all tenants)",
+      "name": "DRIZZLE_CLOSURE_SHIPMENT_WRITES_TENANTS"
+    },
+    {
+      "default": "",
+      "label": "Closure flag override for system-settings.writes (empty = off, fail-to-Prisma)",
+      "name": "DRIZZLE_CLOSURE_SYSTEM_SETTINGS_WRITES"
+    },
+    {
+      "default": "",
+      "label": "Tenant-cohort allowlist for system-settings.writes (comma-separated tenant UUIDs; empty/* = all tenants)",
+      "name": "DRIZZLE_CLOSURE_SYSTEM_SETTINGS_WRITES_TENANTS"
+    },
+    {
+      "default": "",
+      "label": "Closure flag override for business-analytics.writes (empty = off, fail-to-Prisma)",
+      "name": "DRIZZLE_CLOSURE_BUSINESS_ANALYTICS_WRITES"
+    },
+    {
+      "default": "",
+      "label": "Tenant-cohort allowlist for business-analytics.writes (comma-separated tenant UUIDs; empty/* = all tenants)",
+      "name": "DRIZZLE_CLOSURE_BUSINESS_ANALYTICS_WRITES_TENANTS"
+    },
+    {
       "default": "false",
       "label": "Platform Prisma -> Drizzle master gate (default false = Prisma path)",
       "name": "PLATFORM_DRIZZLE_DATABASE_ENABLED"

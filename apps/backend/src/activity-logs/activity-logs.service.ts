@@ -17,6 +17,7 @@ import type { DatabaseService } from '../database/database.service';
 import {
   CLOSURE_FLAGS,
   type ClosureFlagsService,
+  type ClosureKey,
 } from '../database/flags';
 import { ActivityLogsDrizzleRepository } from './activity-logs-drizzle.repository';
 
@@ -128,7 +129,13 @@ export function summarize(
   method: string,
   path: string,
   body: unknown,
-): { action: string; category: string; entityType: string; entityId: string | null; summary: string } {
+): {
+  action: string;
+  category: string;
+  entityType: string;
+  entityId: string | null;
+  summary: string;
+} {
   const clean = path.replace(/^\/api\//, '').split('?')[0];
   const parts = clean.split('/').filter(Boolean);
   const entityType = parts[0] ?? 'admin';
@@ -140,7 +147,18 @@ export function summarize(
   let detail = '';
   if (body && typeof body === 'object' && !Array.isArray(body)) {
     const b = body as Record<string, unknown>;
-    const interesting = ['status', 'toStatus', 'price', 'regularPrice', 'salePrice', 'quantity', 'stock', 'name', 'title', 'enabled'];
+    const interesting = [
+      'status',
+      'toStatus',
+      'price',
+      'regularPrice',
+      'salePrice',
+      'quantity',
+      'stock',
+      'name',
+      'title',
+      'enabled',
+    ];
     const bits = interesting
       .filter((k) => b[k] !== undefined && !SENSITIVE_KEY.test(k))
       .slice(0, 3)
@@ -172,7 +190,10 @@ export function summarize(
 export class ActivityLogsService implements OnModuleDestroy {
   private readonly logger = new Logger(ActivityLogsService.name);
   private writesSincePrune = 0;
-  private buffer = new Map<string, { context: TenantContext; rows: Record<string, unknown>[] }>();
+  private buffer = new Map<
+    string,
+    { context: TenantContext; rows: Record<string, unknown>[] }
+  >();
   private buffered = 0;
   private dropped = 0;
   private flushTimer: ReturnType<typeof setInterval> | null = null;
@@ -242,6 +263,36 @@ export class ActivityLogsService implements OnModuleDestroy {
     return { repository: this.drizzleReads, tenantId: requireTenantId() };
   }
 
+  /**
+   * Dual-path write selection (packet20e): 'activity-logs.writes'
+   * via DRIZZLE_CLOSURES / DRIZZLE_CLOSURE_ACTIVITY_LOGS_WRITES
+   * (+ cohort), gated by DRIZZLE_DATABASE_ENABLED. Covers flush
+   * createMany, retention prune and the recordSession dedupe leg
+   * as one closure; buffering/redaction/retention counters stay
+   * shared service logic. Anything else is Prisma; rollback is
+   * flipping the flag off. Enabled but unwired throws (flush/
+   * prune catch + warn exactly as a Prisma failure there).
+   * Registry entry + env companions land at integration.
+   */
+  private drizzleWrite(tenantId: string): ActivityLogsDrizzleRepository | null {
+    if (
+      !this.flags?.isClosureEnabled(
+        'activity-logs.writes' as ClosureKey,
+        tenantId,
+      )
+    ) {
+      return null;
+    }
+    if (!this.drizzleReads) {
+      throw new Error(
+        'Closure "activity-logs.writes" is enabled but DatabaseService ' +
+          'is not wired into ActivityLogsModule; refusing to silently ' +
+          'fall back to Prisma',
+      );
+    }
+    return this.drizzleReads;
+  }
+
   async onModuleDestroy(): Promise<void> {
     if (this.flushTimer) clearInterval(this.flushTimer);
     await this.flush();
@@ -292,9 +343,16 @@ export class ActivityLogsService implements OnModuleDestroy {
     try {
       for (const [tenantId, { context, rows }] of batch) {
         try {
-          await runWithTenant(context, async () => {
-            await (this.prisma as any).adminActivityLog.createMany({ data: rows });
-          });
+          const repo = this.drizzleWrite(tenantId);
+          if (repo) {
+            await repo.insertBatch(tenantId, rows as never);
+          } else {
+            await runWithTenant(context, async () => {
+              await (this.prisma as any).adminActivityLog.createMany({
+                data: rows,
+              });
+            });
+          }
           this.writesSincePrune += rows.length;
         } catch (err) {
           this.logger.warn(
@@ -320,9 +378,15 @@ export class ActivityLogsService implements OnModuleDestroy {
       Date.now() - ACTIVITY_LOG_RETENTION_DAYS * 24 * 60 * 60 * 1000,
     );
     try {
-      await (this.prisma as any).adminActivityLog.deleteMany({
-        where: { createdAt: { lt: cutoff } },
-      });
+      const tenantId = getTenantContext()?.tenantId;
+      const repo = tenantId ? this.drizzleWrite(tenantId) : null;
+      if (repo && tenantId) {
+        await repo.prune(tenantId, cutoff);
+      } else {
+        await (this.prisma as any).adminActivityLog.deleteMany({
+          where: { createdAt: { lt: cutoff } },
+        });
+      }
     } catch (err) {
       this.logger.warn(`activity log prune failed: ${(err as Error).message}`);
     }
@@ -339,16 +403,28 @@ export class ActivityLogsService implements OnModuleDestroy {
     userAgent?: string | null;
   }): Promise<{ recorded: boolean }> {
     const since = new Date(Date.now() - 12 * 60 * 60 * 1000);
-    const existing = await (this.prisma as any).adminActivityLog.findFirst({
-      where: {
-        actorUserId: actor.userId,
-        action: 'auth.login',
-        createdAt: { gte: since },
-        metadata: { path: ['sessionId'], equals: actor.sessionId },
-      },
-      select: { id: true },
-    });
-    if (existing) return { recorded: false };
+    const tenantId = getTenantContext()?.tenantId;
+    const repo = tenantId ? this.drizzleWrite(tenantId) : null;
+    if (repo && tenantId) {
+      const exists = await repo.sessionExists(
+        tenantId,
+        actor.userId,
+        actor.sessionId,
+        since,
+      );
+      if (exists) return { recorded: false };
+    } else {
+      const existing = await (this.prisma as any).adminActivityLog.findFirst({
+        where: {
+          actorUserId: actor.userId,
+          action: 'auth.login',
+          createdAt: { gte: since },
+          metadata: { path: ['sessionId'], equals: actor.sessionId },
+        },
+        select: { id: true },
+      });
+      if (existing) return { recorded: false };
+    }
     await this.record({
       actorUserId: actor.userId,
       actorName: actor.name,
@@ -402,7 +478,13 @@ export class ActivityLogsService implements OnModuleDestroy {
         take: perPage,
       }),
     ]);
-    return { items, total, page, perPage, totalPages: Math.ceil(total / perPage) };
+    return {
+      items,
+      total,
+      page,
+      perPage,
+      totalPages: Math.ceil(total / perPage),
+    };
   }
 
   async actors() {
@@ -435,6 +517,9 @@ export class ActivityLogsService implements OnModuleDestroy {
       _count: { _all: true },
       orderBy: { _count: { category: 'desc' } },
     });
-    return rows.map((r: any) => ({ category: r.category, count: r._count._all }));
+    return rows.map((r: any) => ({
+      category: r.category,
+      count: r._count._all,
+    }));
   }
 }

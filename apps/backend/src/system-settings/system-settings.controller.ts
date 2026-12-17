@@ -65,7 +65,11 @@ import {
 } from './footer-config';
 import { DATABASE_SERVICE } from '../database/database.module';
 import type { DatabaseService } from '../database/database.service';
-import { CLOSURE_FLAGS, type ClosureFlagsService } from '../database/flags';
+import {
+  CLOSURE_FLAGS,
+  type ClosureFlagsService,
+  type ClosureKey,
+} from '../database/flags';
 import { SystemSettingsDrizzleRepository } from './system-settings-drizzle.repository';
 
 interface HeroSlide {
@@ -439,6 +443,42 @@ export class SystemSettingsController {
     if (!this.drizzleReads) {
       throw new Error(
         'Closure "system-settings.reads" is enabled but ' +
+          'DatabaseService is not wired into ' +
+          'SystemSettingsModule; refusing to silently fall ' +
+          'back to Prisma',
+      );
+    }
+    return { repository: this.drizzleReads, tenantId: requireTenantId() };
+  }
+
+  /**
+   * Dual-path write selection (packet20i):
+   * 'system-settings.writes' via DRIZZLE_CLOSURES /
+   * DRIZZLE_CLOSURE_SYSTEM_SETTINGS_WRITES (+ cohort),
+   * gated by DRIZZLE_DATABASE_ENABLED. Covers ONLY set()'s
+   * final upsert leg for non-secret config keys; secret
+   * keys, tracking_meta_destinations (embedded tokens),
+   * updateSmtpSettings and the footer-migration upsert stay
+   * Prisma even flag-on. Enabled but unwired throws.
+   * ClosureKey cast pending registry entry (parent packet
+   * integrates registry + env; do not enable before then).
+   */
+  private drizzleWrite(): {
+    repository: SystemSettingsDrizzleRepository;
+    tenantId: string;
+  } | null {
+    const tenantId = getTenantContext()?.tenantId;
+    if (
+      !this.flags?.isClosureEnabled(
+        'system-settings.writes' as ClosureKey,
+        tenantId,
+      )
+    ) {
+      return null;
+    }
+    if (!this.drizzleReads) {
+      throw new Error(
+        'Closure "system-settings.writes" is enabled but ' +
           'DatabaseService is not wired into ' +
           'SystemSettingsModule; refusing to silently fall ' +
           'back to Prisma',
@@ -2036,11 +2076,29 @@ export class SystemSettingsController {
       }
     }
 
-    await this.prisma.systemSetting.upsert({
-      where: { tenantId_key: tenantCompound({ key }) },
-      create: { key, value },
-      update: { value },
-    });
+    // Packet20i: non-secret config leg may run on Drizzle
+    // ('system-settings.writes'); secret keys and
+    // tracking_meta_destinations (embedded tokens) stay
+    // Prisma even flag-on. Selection resolved only for the
+    // convertible leg so secret writes never gain a tenant-
+    // context requirement.
+    const drizzleWrite =
+      !isSecretSettingKey(key) && key !== 'tracking_meta_destinations'
+        ? this.drizzleWrite()
+        : null;
+    if (drizzleWrite) {
+      await drizzleWrite.repository.upsertSetting(
+        drizzleWrite.tenantId,
+        key,
+        value,
+      );
+    } else {
+      await this.prisma.systemSetting.upsert({
+        where: { tenantId_key: tenantCompound({ key }) },
+        create: { key, value },
+        update: { value },
+      });
+    }
     await this.cache.delete(this.storefrontConfigCacheKey());
     if (key === 'canonical_domain' || key === 'menu_config') {
       // Best-effort on-demand invalidation of the storefront's

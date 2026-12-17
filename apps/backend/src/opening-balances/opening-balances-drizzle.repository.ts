@@ -5,10 +5,12 @@ import type { DatabaseService } from '../database/database.service';
  * Drizzle read path for opening-balances (packet16-H,
  * dual-path flag-off, hr-schedule pattern). Pure read only:
  * getBalances (1 Prisma site). EXCLUSION stays on Prisma
- * pinned: setBalance — its account/financialPeriod existence
- * + isClosed loads are write-closure pre-reads feeding the
- * openingBalance upsert (money write); converting them would
- * split the closure across pools.
+ * pinned (re-affirmed packet20i census: the module's only
+ * write site): setBalance — debit/credit money upsert; its
+ * account/financialPeriod existence + isClosed loads are
+ * write-closure pre-reads feeding it; converting any leg
+ * would split the closure across pools. No
+ * 'opening-balances.writes' closure until the money gate.
  *
  * Shape pinned to Prisma's findMany + include: full
  * OpeningBalance row (tenantId, id, accountId, periodId,
