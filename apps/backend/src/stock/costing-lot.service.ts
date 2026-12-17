@@ -1,6 +1,16 @@
-import { Injectable, BadRequestException, Logger } from '@nestjs/common';
+import { Injectable, BadRequestException, Logger, Optional, Inject } from '@nestjs/common';
 import { PrismaService } from '../prisma/prisma.service';
 import { Prisma, CostingLotConsumptionType } from '@prisma/client';
+import { DATABASE_SERVICE } from '../database/database.module';
+import type { DatabaseService } from '../database/database.service';
+import {
+  CLOSURE_FLAGS,
+  type ClosureFlagsService,
+} from '../database/flags';
+import {
+  StockDrizzleRepository,
+  selectStockReads,
+} from './stock-drizzle.repository';
 
 /**
  * The costing lots at a location do not cover the requested movement.
@@ -54,8 +64,27 @@ export class CostingLotShortfallError extends BadRequestException {
 @Injectable()
 export class CostingLotService {
   private readonly logger = new Logger(CostingLotService.name);
+  private readonly drizzleReads?: StockDrizzleRepository;
 
-  constructor(private readonly prisma: PrismaService) {}
+  constructor(
+    private readonly prisma: PrismaService,
+    // Drizzle read path (packet10, 'stock.reads', flag-off);
+    // @Optional appended params keep manual constructions on
+    // Prisma (fail-to-Prisma). FIFO claim/restore writes and
+    // their reads stay on Prisma — see repository header.
+    @Optional() @Inject(DATABASE_SERVICE) database?: DatabaseService,
+    @Optional()
+    @Inject(CLOSURE_FLAGS)
+    private flags?: ClosureFlagsService,
+  ) {
+    this.drizzleReads = database
+      ? new StockDrizzleRepository(database)
+      : undefined;
+  }
+
+  private drizzleRead() {
+    return selectStockReads(this.flags, this.drizzleReads);
+  }
 
   /**
    * Warehouse-scoped FIFO deduction. Returns lots consumed in order.
@@ -496,6 +525,10 @@ export class CostingLotService {
     variantId?: string | null;
     warehouseId?: string;
   }) {
+    const drizzle = this.drizzleRead();
+    if (drizzle) {
+      return drizzle.repository.consumptionHistory(drizzle.tenantId, params);
+    }
     const where: any = {
       type: 'FULFILLMENT',
       referenceType: 'ORDER_ITEM',
@@ -525,6 +558,14 @@ export class CostingLotService {
    * Returns cost-weighted stock value per product/variant.
    */
   async getValuation(warehouseId?: string) {
+    const drizzle = this.drizzleRead();
+    if (drizzle) {
+      const lots = await drizzle.repository.costingValuationLots(
+        drizzle.tenantId,
+        warehouseId,
+      );
+      return this.aggregateValuation(lots);
+    }
     const where: any = { remainingQty: { gt: 0 } };
     if (warehouseId) where.warehouseId = warehouseId;
 
@@ -540,7 +581,20 @@ export class CostingLotService {
       },
     });
 
-    // Aggregate by product/variant/warehouse
+    return this.aggregateValuation(lots);
+  }
+
+  /** Shared valuation aggregation (both read paths). */
+  private aggregateValuation(
+    lots: Array<{
+      productId: string;
+      variantId: string | null;
+      warehouseId: string;
+      unitCost: Prisma.Decimal;
+      remainingQty: number;
+      totalCost: Prisma.Decimal;
+    }>,
+  ) {
     const map = new Map<string, {
       productId: string;
       variantId: string | null;

@@ -16,14 +16,23 @@
  */
 import {
   BadRequestException,
+  Inject,
   Injectable,
   Logger,
   NotFoundException,
+  Optional,
 } from '@nestjs/common';
 import { PrismaService } from '../prisma/prisma.service';
 import { MarketingConnectionsService } from './marketing-connections.service';
 import { ProviderAdapterFactory } from './provider-factory';
 import type { MarketingEntityLevel } from './ad-provider.adapter';
+import { DATABASE_SERVICE } from '../database/database.module';
+import type { DatabaseService } from '../database/database.service';
+import { CLOSURE_FLAGS, type ClosureFlagsService } from '../database/flags';
+import {
+  MarketingDrizzleRepository,
+  marketingDrizzleRead,
+} from './marketing-drizzle.repository';
 
 export type { MarketingEntityLevel };
 
@@ -50,7 +59,27 @@ export class MarketingEntitiesService {
     private prisma: PrismaService,
     private connections: MarketingConnectionsService,
     private providerFactory: ProviderAdapterFactory,
-  ) {}
+    // Drizzle read path (packet10, 'marketing.reads'). @Optional,
+    // appended after the existing params, so existing tests and any
+    // boot without those modules keep working on the Prisma path
+    // (fail-to-Prisma). MarketingModule imports both; construction
+    // never connects (lazy pool), so flag-off boot is unchanged.
+    @Optional() @Inject(DATABASE_SERVICE) database?: DatabaseService,
+    @Optional()
+    @Inject(CLOSURE_FLAGS)
+    private flags?: ClosureFlagsService,
+  ) {
+    this.drizzleReads = database
+      ? new MarketingDrizzleRepository(database)
+      : undefined;
+  }
+
+  private readonly drizzleReads?: MarketingDrizzleRepository;
+
+  /** Dual-path selection; see marketing-drizzle.repository.ts. */
+  private drizzleRead() {
+    return marketingDrizzleRead(this.flags, this.drizzleReads);
+  }
 
   // ── Entity loading ──────────────────────────────────────────────────
 
@@ -62,7 +91,9 @@ export class MarketingEntitiesService {
       const c = await this.prisma.marketingCampaign.findFirst({
         where: { id },
         include: {
-          adAccount: { include: { connection: { include: { platform: true } } } },
+          adAccount: {
+            include: { connection: { include: { platform: true } } },
+          },
         },
       });
       if (!c) throw new NotFoundException('Campaign not found');
@@ -239,28 +270,39 @@ export class MarketingEntitiesService {
       else if (level === 'adset') where.adSet = { campaign: { adAccountId } };
       else where.ad = { adSet: { campaign: { adAccountId } } };
     }
-    const model: any =
-      level === 'campaign'
-        ? this.prisma.marketingCampaignInsight
-        : level === 'adset'
-          ? this.prisma.marketingAdSetInsight
-          : this.prisma.marketingAdInsight;
-    const grouped = await model.groupBy({
-      by: [groupKey],
-      where,
-      _sum: {
-        spend: true,
-        impressions: true,
-        clicks: true,
-        purchases: true,
-        purchaseValue: true,
-      },
-      orderBy: { _sum: { spend: 'desc' } },
-    });
-
-    const ids = grouped.map((g: any) => g[groupKey]);
-    const names = await this.entityNames(level, ids);
-    const assignments = await this.assignmentsFor(level, ids);
+    const drizzle = this.drizzleRead();
+    const { grouped, names, assignments } = drizzle
+      ? await drizzle.repository.spendByLevel(
+          drizzle.tenantId,
+          level,
+          fromDate ? new Date(`${fromDate}T00:00:00Z`) : undefined,
+          toDate ? new Date(`${toDate}T00:00:00Z`) : undefined,
+          adAccountId,
+        )
+      : await (async () => {
+          const model: any =
+            level === 'campaign'
+              ? this.prisma.marketingCampaignInsight
+              : level === 'adset'
+                ? this.prisma.marketingAdSetInsight
+                : this.prisma.marketingAdInsight;
+          const grouped = await model.groupBy({
+            by: [groupKey],
+            where,
+            _sum: {
+              spend: true,
+              impressions: true,
+              clicks: true,
+              purchases: true,
+              purchaseValue: true,
+            },
+            orderBy: { _sum: { spend: 'desc' } },
+          });
+          const ids = grouped.map((g: any) => g[groupKey]);
+          const names = await this.entityNames(level, ids);
+          const assignments = await this.assignmentsFor(level, ids);
+          return { grouped, names, assignments };
+        })();
     return {
       level,
       fromDate: fromDate ?? null,
@@ -465,7 +507,11 @@ export class MarketingEntitiesService {
     const map = new Map<string, any[]>();
     if (ids.length === 0) return map;
     const fkKey =
-      level === 'campaign' ? 'campaignId' : level === 'adset' ? 'adSetId' : 'adId';
+      level === 'campaign'
+        ? 'campaignId'
+        : level === 'adset'
+          ? 'adSetId'
+          : 'adId';
     const rows = await this.prisma.marketingProductAssignment.findMany({
       where: { level, [fkKey]: { in: ids } },
     });
@@ -516,7 +562,12 @@ export class MarketingEntitiesService {
     });
     const suggestions = new Map<
       string,
-      { productId: string; productName: string; confidence: number; signal: string }
+      {
+        productId: string;
+        productName: string;
+        confidence: number;
+        signal: string;
+      }
     >();
     const consider = (
       product: { id: string; name: string },
@@ -580,7 +631,11 @@ export class MarketingEntitiesService {
       for (const [productId, count] of counts) {
         const product = byId.get(productId);
         if (product && total > 0) {
-          consider(product, Math.round((count / total) * 1000) / 1000, 'attributed_orders');
+          consider(
+            product,
+            Math.round((count / total) * 1000) / 1000,
+            'attributed_orders',
+          );
         }
       }
     }
@@ -604,7 +659,14 @@ export class MarketingEntitiesService {
     const applied: typeof suggestions = [];
     for (const s of suggestions) {
       if (s.confidence >= 0.9) {
-        await this.assignProducts(level, id, [s.productId], userId, 'auto', s.confidence);
+        await this.assignProducts(
+          level,
+          id,
+          [s.productId],
+          userId,
+          'auto',
+          s.confidence,
+        );
         applied.push(s);
       }
     }

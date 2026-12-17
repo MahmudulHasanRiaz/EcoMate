@@ -247,7 +247,7 @@ export class BlockedEntriesDrizzleRepository {
       tenantId,
       async (tx) => {
         const rows = await tx.query(
-          `INSERT INTO "BlockedIp" b ` +
+          `INSERT INTO "BlockedIp" AS b ` +
             `(tenant_id, id, ip, "blockType", reason, "blockedAt", ` +
             `"blockedBy", "isActive", whitelisted, "autoBlocked", ` +
             `"expiresAt", "createdAt", "updatedAt") ` +
@@ -297,7 +297,7 @@ export class BlockedEntriesDrizzleRepository {
       tenantId,
       async (tx) => {
         const rows = await tx.query(
-          `INSERT INTO "BlockedPhone" b ` +
+          `INSERT INTO "BlockedPhone" AS b ` +
             `(tenant_id, id, phone, reason, "blockedAt", "blockedBy", ` +
             `"isActive", whitelisted, "autoBlocked", "expiresAt", ` +
             `"createdAt", "updatedAt") ` +
@@ -343,7 +343,7 @@ export class BlockedEntriesDrizzleRepository {
       tenantId,
       async (tx) => {
         const rows = await tx.query(
-          `INSERT INTO "BlockedIp" b ` +
+          `INSERT INTO "BlockedIp" AS b ` +
             `(tenant_id, id, ip, "blockType", reason, "blockedAt", ` +
             `"blockedBy", "isActive", whitelisted, "autoBlocked", ` +
             `"expiresAt", "createdAt", "updatedAt") ` +
@@ -383,7 +383,7 @@ export class BlockedEntriesDrizzleRepository {
       tenantId,
       async (tx) => {
         const rows = await tx.query(
-          `INSERT INTO "BlockedPhone" b ` +
+          `INSERT INTO "BlockedPhone" AS b ` +
             `(tenant_id, id, phone, reason, "blockedAt", "blockedBy", ` +
             `"isActive", whitelisted, "autoBlocked", "expiresAt", ` +
             `"createdAt", "updatedAt") ` +

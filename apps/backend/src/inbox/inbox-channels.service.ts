@@ -28,6 +28,16 @@ import { randomUUID } from 'crypto';
 import { InboxSendEnqueueService } from './inbox-send-enqueue';
 import { PrismaService } from '../prisma/prisma.service';
 import { requireTenantId, runWithTenant } from '../tenancy/tenant-context';
+import { DATABASE_SERVICE } from '../database/database.module';
+import type { DatabaseService } from '../database/database.service';
+import {
+  CLOSURE_FLAGS,
+  type ClosureFlagsService,
+} from '../database/flags';
+import {
+  InboxDrizzleRepository,
+  inboxDrizzleRead,
+} from './inbox-drizzle.repository';
 import { TenantEntitlementsService } from '../tenancy/tenant-entitlements.service';
 import { EncryptionService } from '../common/utils/encryption';
 import { normalizePhone, phoneVariants } from '../common/utils/phone-utils';
@@ -220,6 +230,7 @@ export function voiceSendError(
 @Injectable()
 export class InboxChannelsService {
   private readonly logger = new Logger(InboxChannelsService.name);
+  private readonly drizzleReads?: InboxDrizzleRepository;
   /** Next allowed webhook-resubscribe heal time per connection id
    * (in-process throttle; see healMetaWebhookSubscriptions). */
   private readonly webhookHealAttempts = new Map<string, number>();
@@ -246,7 +257,45 @@ export class InboxChannelsService {
     @Optional() private readonly sendEnqueue?: InboxSendEnqueueService,
     @Optional()
     private readonly profilePictures?: ChannelProfilePictureService,
-  ) {}
+    // Drizzle read path (packet10). @Optional, appended after the
+    // existing params (fail-to-Prisma); InboxModule imports both
+    // modules, construction never connects (lazy pool).
+    @Optional() @Inject(DATABASE_SERVICE) database?: DatabaseService,
+    @Optional()
+    @Inject(CLOSURE_FLAGS)
+    private flags?: ClosureFlagsService,
+  ) {
+    this.drizzleReads = database
+      ? new InboxDrizzleRepository(database)
+      : undefined;
+  }
+
+  /**
+   * Dual-path read selection (packet10, products pattern):
+   * 'inbox.reads' closure only; anything else is Prisma.
+   * Scope here: listEntities, messagePage, messagesAfter and
+   * the stampAttachmentStatus media lookup ONLY. listChannels
+   * stays Prisma (heal/backfill consume the encrypted token;
+   * the repository never selects it) and every write/send/
+   * webhook/OAuth read stays Prisma — see
+   * inbox-drizzle.repository.ts header.
+   */
+  private drizzleRead() {
+    return inboxDrizzleRead(this.drizzleReads, this.flags);
+  }
+
+  /** attachSenderNames on whichever path is selected. */
+  private async namedRows<
+    T extends {
+      conversationId: string;
+      direction: string;
+      senderUserId?: string | null;
+    },
+  >(tenantId: string, rows: T[]) {
+    const drizzle = this.drizzleRead();
+    if (drizzle) return drizzle.repository.attachSenderNames(tenantId, rows);
+    return attachSenderNames(this.prisma as never, tenantId, rows as never);
+  }
 
   /** Resolve the author name/role onto a message row before it goes on
    * the wire (realtime event or REST page), so no reply is anonymous. */
@@ -691,7 +740,12 @@ export class InboxChannelsService {
     const channel = channelParam ? this.assertChannel(channelParam) : null;
     const platform = channel ? INBOX_CHANNEL_ENTITY_PLATFORM[channel] : null;
     if (channel && !platform) return [];
-    const [entities, connections] = await Promise.all([
+    const drizzle = this.drizzleRead();
+    const [entities, connections] = drizzle
+      ? await drizzle.repository
+          .listEntities(tenantId, platform)
+          .then((r) => [r.entities, r.connections] as const)
+      : await Promise.all([
       this.prisma.salesChannelEntity.findMany({
         where: {
           tenantId,
@@ -707,7 +761,7 @@ export class InboxChannelsService {
           externalAccountId: true, salesChannelEntityId: true,
         },
       }),
-    ]);
+        ]);
     const byEntity = new Map<string, typeof connections>();
     for (const c of connections) {
       const key = c.salesChannelEntityId as string;
@@ -3764,10 +3818,13 @@ window.fbAsyncInit=function(){
     }))];
     let existing: { id: string }[] = [];
     try {
-      existing = await (this.prisma as any).media.findMany({
-        where: { tenantId, id: { in: ids } },
-        select: { id: true },
-      });
+      const drizzle = this.drizzleRead();
+      existing = drizzle
+        ? await drizzle.repository.existingMediaIds(tenantId, ids)
+        : await (this.prisma as any).media.findMany({
+            where: { tenantId, id: { in: ids } },
+            select: { id: true },
+          });
     } catch (err) {
       // Availability is best-effort: a lookup failure must never hide
       // the thread. Log and leave attachments as-is.
@@ -4034,32 +4091,42 @@ window.fbAsyncInit=function(){
     const where: Record<string, unknown> = { tenantId };
     if (input.conversationId) where['conversationId'] = input.conversationId;
     if (input.publicOnly) where['direction'] = { in: ['INBOUND', 'OUTBOUND'] };
+    let cursor: { at: Date; id: string } | null = null;
     if (input.cursor) {
       const [createdAt, id] = input.cursor.split('|');
       const at = new Date(createdAt);
       if (!id || Number.isNaN(at.getTime())) {
         throw new BadRequestException('Invalid resume cursor');
       }
+      cursor = { at, id };
       where['OR'] = [
         { createdAt: { gt: at } },
         { createdAt: at, id: { gt: id } },
       ];
     }
-    const rows = await this.prisma.inboxMessage.findMany({
-      where: where as never,
-      orderBy: [{ createdAt: 'asc' }, { id: 'asc' }],
-      take: limit + 1,
-      include: {
-        reactions: {
-          select: { emoji: true, actorType: true, actorKey: true, actorUserId: true },
+    const drizzle = this.drizzleRead();
+    const rows = drizzle
+      ? await drizzle.repository.messagesAfter(tenantId, {
+          conversationId: input.conversationId,
+          publicOnly: input.publicOnly,
+          cursor,
+          limit,
+        })
+      : await this.prisma.inboxMessage.findMany({
+          where: where as never,
           orderBy: [{ createdAt: 'asc' }, { id: 'asc' }],
-        },
-      },
-    });
+          take: limit + 1,
+          include: {
+            reactions: {
+              select: { emoji: true, actorType: true, actorKey: true, actorUserId: true },
+              orderBy: [{ createdAt: 'asc' }, { id: 'asc' }],
+            },
+          },
+        });
     const items = rows.slice(0, limit);
     const last = items[items.length - 1];
     const stamped = await this.stampAttachmentStatus(tenantId, items as never);
-    const named = await attachSenderNames(this.prisma as never, tenantId, stamped as never);
+    const named = await this.namedRows(tenantId, stamped as never);
     return {
       items: named.map((row) => realtimeMessage(row as never)),
       nextCursor:
@@ -4091,10 +4158,12 @@ window.fbAsyncInit=function(){
     const limit = Math.min(100, Math.max(1, limitRaw || 50));
     const where: Record<string, unknown> = { tenantId, conversationId };
     if (publicOnly) where['direction'] = { in: ['INBOUND', 'OUTBOUND'] };
+    let cursorKey: { at: Date; id: string } | null = null;
     if (cursor) {
       const [createdAt, id] = Buffer.from(cursor, 'base64url')
         .toString('utf8')
         .split('|');
+      cursorKey = { at: new Date(createdAt), id };
       where['AND'] = [
         {
           OR: [
@@ -4104,25 +4173,30 @@ window.fbAsyncInit=function(){
         },
       ];
     }
-    const [rows, conversation] = await Promise.all([
-      this.prisma.inboxMessage.findMany({
-        where: where as never,
-        orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
-        take: limit + 1,
-        // Reactions ride the page (one relation include, no N+1) so a
-        // reload / load-older restores chips, not only realtime events.
-        include: {
-          reactions: {
-            select: { emoji: true, actorType: true, actorKey: true, actorUserId: true },
-            orderBy: [{ createdAt: 'asc' }, { id: 'asc' }],
-          },
-        },
-      }),
-      this.prisma.inboxConversation.findFirst({
-        where: { tenantId, id: conversationId },
-        select: { customerReadThroughAt: true, staffReadThroughAt: true },
-      }),
-    ]);
+    const drizzle = this.drizzleRead();
+    const [rows, conversation] = drizzle
+      ? await drizzle.repository
+          .messagePage(tenantId, conversationId, cursorKey, publicOnly, limit)
+          .then((r) => [r.rows, r.conversation] as const)
+      : await Promise.all([
+          this.prisma.inboxMessage.findMany({
+            where: where as never,
+            orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
+            take: limit + 1,
+            // Reactions ride the page (one relation include, no N+1) so a
+            // reload / load-older restores chips, not only realtime events.
+            include: {
+              reactions: {
+                select: { emoji: true, actorType: true, actorKey: true, actorUserId: true },
+                orderBy: [{ createdAt: 'asc' }, { id: 'asc' }],
+              },
+            },
+          }),
+          this.prisma.inboxConversation.findFirst({
+            where: { tenantId, id: conversationId },
+            select: { customerReadThroughAt: true, staffReadThroughAt: true },
+          }),
+        ]);
     const page = rows.slice(0, limit);
     const last = page[page.length - 1];
     const iso = (value: Date | string | null | undefined) =>
@@ -4140,7 +4214,7 @@ window.fbAsyncInit=function(){
       // quoted/attachment/catalog/catalogOrder/reactions as realtime
       // events, so admin + widget never have to re-assemble metadata.
       // (This is the Go/Rust extraction contract: plain JSON, not Prisma.)
-      items: (await attachSenderNames(this.prisma as never, tenantId, (await this.stampAttachmentStatus(tenantId, page as never)) as never)).map((row) => realtimeMessage(row as never)),
+      items: (await this.namedRows(tenantId, (await this.stampAttachmentStatus(tenantId, page as never)) as never)).map((row) => realtimeMessage(row as never)),
       nextCursor:
         rows.length > limit && last
           ? Buffer.from(`${last.createdAt.toISOString()}|${last.id}`).toString('base64url')

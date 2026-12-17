@@ -431,7 +431,7 @@ export class AttendanceDevicesDrizzleRepository {
       tenantId,
       async (tx) => {
         const rows = await tx.query(
-          `INSERT INTO "AttendanceDevice" d ` +
+          `INSERT INTO "AttendanceDevice" AS d ` +
             `(tenant_id, id, name, "deviceType", vendor, identifier, ` +
             `location, "connectionMethod", host, port, enabled, ` +
             `"syncStatus", "lastSyncAt", "lastSyncError", ` +
@@ -689,7 +689,7 @@ export class AttendanceDevicesDrizzleRepository {
         );
         if (byEmployee.length > 0) return { kind: 'conflict-employee' };
         const rows = await tx.query(
-          `INSERT INTO "DeviceEmployeeMapping" m ` +
+          `INSERT INTO "DeviceEmployeeMapping" AS m ` +
             `(tenant_id, id, "deviceId", "employeeId", ` +
             `"deviceEmployeeId", "createdAt", "updatedAt") ` +
             `VALUES ($1, $2, $3, $4, $5, ` +
@@ -794,7 +794,7 @@ export class AttendanceDevicesDrizzleRepository {
       tenantId,
       async (tx) => {
         const rows = await tx.query(
-          `INSERT INTO "AttendanceSettings" s ` +
+          `INSERT INTO "AttendanceSettings" AS s ` +
             `(tenant_id, id, mode, "updatedById", "createdAt", ` +
             `"updatedAt") VALUES ($1, $2, $3, $4, ` +
             `(now() AT TIME ZONE 'UTC'), (now() AT TIME ZONE 'UTC')) ` +

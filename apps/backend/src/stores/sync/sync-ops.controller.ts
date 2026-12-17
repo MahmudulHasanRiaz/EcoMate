@@ -16,7 +16,9 @@ import {
   ForbiddenException,
   Get,
   BadRequestException,
+  Inject,
   Logger,
+  Optional,
   Param,
   ParseUUIDPipe,
   Post,
@@ -44,6 +46,18 @@ import { canPush, readSyncDirection, readSyncScope } from '../store-sync-scope';
 import { formatDisplayValue } from './display-value';
 import { readEcoMateFields } from './field-matrix';
 import { dedupeIssues, dedupedIssueCountsByStore, issueDedupeKey, sanitizeIssueMessage } from './issue-message';
+import { getTenantContext, requireTenantId } from '../../tenancy/tenant-context';
+import { DATABASE_SERVICE } from '../../database/database.module';
+import type { DatabaseService } from '../../database/database.service';
+import {
+  CLOSURE_FLAGS,
+  type ClosureFlagsService,
+  type ClosureKey,
+} from '../../database/flags';
+import {
+  StoresDrizzleRepository,
+  type SyncRunListFilter,
+} from '../stores-drizzle.repository';
 
 export class TriggerSyncDto {
   @IsOptional()
@@ -102,20 +116,101 @@ function gate(): void {
 export class SyncOpsController {
   private readonly logger = new Logger(SyncOpsController.name);
 
+  private readonly drizzleReads?: StoresDrizzleRepository;
+
   constructor(
     private readonly prisma: PrismaService,
     private readonly runs: SyncRunService,
     private readonly queues: SyncQueuesService,
     private readonly retry: SyncRetryService,
     private readonly imports: StoreProductImportService,
-  ) {}
+    // Drizzle read path (packet10). @Optional, appended after the
+    // existing params, so existing tests and any boot without
+    // those modules keep working on the Prisma path
+    // (fail-to-Prisma). StoresModule imports both; construction
+    // never connects (lazy pool), so flag-off boot is unchanged.
+    @Optional() @Inject(DATABASE_SERVICE) database?: DatabaseService,
+    @Optional()
+    @Inject(CLOSURE_FLAGS)
+    private flags?: ClosureFlagsService,
+  ) {
+    this.drizzleReads = database
+      ? new StoresDrizzleRepository(database)
+      : undefined;
+  }
+
+  /**
+   * Dual-path read selection (packet10, products pattern): the
+   * closure-flag system is the only enable path — 'stores.reads'
+   * via DRIZZLE_CLOSURES / DRIZZLE_CLOSURE_STORES_READS
+   * (+ optional tenant cohort), gated by the
+   * DRIZZLE_DATABASE_ENABLED master switch. Anything else —
+   * flags unwired, default off, master off, cohort mismatch —
+   * is the Prisma path. Rollback is flipping the closure flag
+   * off.
+   *
+   * Scope is this controller's pure GET cluster ONLY: namesFor,
+   * runs list/detail/items, issues, product-history, overrides
+   * queue + history, attempts, health grid, retention status
+   * (26 Prisma sites). Every write and every read inside a
+   * write closure (syncAll/stockSync gates, closeIssueGroup,
+   * retryOverrides, cancel/retry/ignore/purge) stays on Prisma
+   * even with the closure enabled, as do importSummary/
+   * reasonCounts (import module). No credential/token column
+   * is selected on either path. See
+   * stores-drizzle.repository.ts header.
+   *
+   * The cohort check uses the tenant from request context when
+   * one is present (cohort configured + no tenant = off, per
+   * closure-flag semantics); requireTenantId() runs only once
+   * Drizzle is selected, for the query itself, so the Prisma
+   * path never gains a tenant-context requirement it did not
+   * have. Enabled but no DatabaseService wired is a
+   * misconfiguration and throws — silently serving Prisma would
+   * mask it, and a Drizzle error likewise surfaces instead of
+   * falling back (the existing per-query best-effort .catch
+   * reads keep catching exactly as on the Prisma path).
+   *
+   * The 'stores.reads' registry entry + env companions land in
+   * the packet10 integration packet (not touched here; the
+   * cast below goes away then); defaults off (fail-to-Prisma)
+   * until then.
+   */
+  private drizzleRead(): {
+    repository: StoresDrizzleRepository;
+    tenantId: string;
+  } | null {
+    const tenantId = getTenantContext()?.tenantId;
+    if (
+      !this.flags?.isClosureEnabled('stores.reads' as ClosureKey, tenantId)
+    ) {
+      return null;
+    }
+    if (!this.drizzleReads) {
+      throw new Error(
+        'Closure "stores.reads" is enabled but DatabaseService ' +
+          'is not wired into StoresModule; refusing to silently ' +
+          'fall back to Prisma',
+      );
+    }
+    return { repository: this.drizzleReads, tenantId: requireTenantId() };
+  }
 
   private async namesFor(rows: any[]) {
     const storeIds = [...new Set(rows.map((x) => x.storeId).filter(Boolean))];
     const productIds = [...new Set(rows.map((x) => x.productId).filter(Boolean))];
+    const drizzle = this.drizzleRead();
     const [stores, products] = await Promise.all([
-      storeIds.length ? this.prisma.store.findMany({ where: { id: { in: storeIds } }, select: { id: true, name: true, kind: true } }) : [],
-      productIds.length ? this.prisma.product.findMany({ where: { id: { in: productIds } }, select: { id: true, name: true, sku: true } }) : [],
+      storeIds.length
+        ? drizzle
+          ? drizzle.repository.storeNames(drizzle.tenantId, storeIds)
+          : this.prisma.store.findMany({ where: { id: { in: storeIds } }, select: { id: true, name: true, kind: true } })
+        : [],
+      productIds.length
+        ? drizzle
+          ? drizzle.repository.productNames(drizzle.tenantId, productIds)
+          : this.prisma.product.findMany({ where: { id: { in: productIds } }, select: { id: true, name: true, sku: true } })
+        : [],
     ]);
     const sm = new Map((stores as any[]).map((x) => [x.id, x])); const pm = new Map((products as any[]).map((x) => [x.id, x]));
     return rows.map((x) => ({ ...x, storeName: sm.get(x.storeId)?.name ?? null, storeKind: sm.get(x.storeId)?.kind ?? null,
@@ -219,14 +314,31 @@ export class SyncOpsController {
     }
     const pageNo = Math.max(1, Math.floor(Number(page) || 1));
     const pageSize = Math.min(100, Math.max(1, Math.floor(Number(perPage ?? take) || 25)));
-    const total = page ? await this.prisma.syncRun.count({ where }) : undefined;
-    const rows = await this.prisma.syncRun.findMany({
-      where,
-      orderBy: { startedAt: 'desc' },
-      ...(page ? { skip: (pageNo - 1) * pageSize } : {}),
-      take: page ? pageSize : Math.min(Number(take ?? 50), 200),
-      include: { _count: { select: { items: true } }, store: { select: { id: true, kind: true, name: true } } },
-    });
+    const drizzle = this.drizzleRead();
+    const filter: SyncRunListFilter = {
+      storeId, scope, status, trigger, initiatedBy, provider,
+      ...(from ? { from: new Date(from) } : {}),
+      ...(to ? { to: new Date(to) } : {}),
+    };
+    const total = page
+      ? drizzle
+        ? await drizzle.repository.runsCount(drizzle.tenantId, filter)
+        : await this.prisma.syncRun.count({ where })
+      : undefined;
+    const rows = drizzle
+      ? await drizzle.repository.runsList(
+          drizzle.tenantId,
+          filter,
+          page ? (pageNo - 1) * pageSize : undefined,
+          page ? pageSize : Math.min(Number(take ?? 50), 200),
+        )
+      : await this.prisma.syncRun.findMany({
+          where,
+          orderBy: { startedAt: 'desc' },
+          ...(page ? { skip: (pageNo - 1) * pageSize } : {}),
+          take: page ? pageSize : Math.min(Number(take ?? 50), 200),
+          include: { _count: { select: { items: true } }, store: { select: { id: true, kind: true, name: true } } },
+        });
     // Additive alias: widenedWindow alongside the raw columns.
     const data = (rows as any[]).map((r) => ({
       ...r, storeName: (r as any).store?.name ?? null,
@@ -239,10 +351,13 @@ export class SyncOpsController {
   @Get('sync/runs/:id')
   async runDetail(@Param('id', ParseUUIDPipe) id: string) {
     gate();
-    const run = await this.prisma.syncRun.findUnique({
-      where: { id },
-      include: { items: { take: 200, orderBy: { createdAt: 'desc' } }, store: { select: { id: true, kind: true, name: true } } },
-    });
+    const drizzle = this.drizzleRead();
+    const run = drizzle
+      ? await drizzle.repository.runDetail(drizzle.tenantId, id)
+      : await this.prisma.syncRun.findUnique({
+          where: { id },
+          include: { items: { take: 200, orderBy: { createdAt: 'desc' } }, store: { select: { id: true, kind: true, name: true } } },
+        });
     if (!run) return null;
     // Import batches (PRODUCT_IMPORT, no parent) carry the second-row
     // result counts for the import result screen. Best-effort: a failed
@@ -277,6 +392,10 @@ export class SyncOpsController {
     const where: any = { runId: id };
     if (objectType) where.objectType = objectType;
     if (status) where.status = status;
+    const drizzle = this.drizzleRead();
+    if (drizzle) {
+      return drizzle.repository.runItems(drizzle.tenantId, id, objectType, status);
+    }
     return this.prisma.syncRunItem.findMany({ where, orderBy: { createdAt: 'desc' }, take: 500 });
   }
 
@@ -305,10 +424,13 @@ export class SyncOpsController {
     gate();
     // No row cap: the deduped list length is the Issues badge count and
     // must agree with the Sales Channels overview rollup at any scale.
-    const rows = await this.prisma.storeSyncIssue.findMany({
-      where: { ...(storeId ? { storeId } : {}), ...(status ? { status: status as any } : {}) },
-      orderBy: { lastSeenAt: 'desc' },
-    });
+    const drizzle = this.drizzleRead();
+    const rows = drizzle
+      ? await drizzle.repository.issues(drizzle.tenantId, storeId, status)
+      : await this.prisma.storeSyncIssue.findMany({
+          where: { ...(storeId ? { storeId } : {}), ...(status ? { status: status as any } : {}) },
+          orderBy: { lastSeenAt: 'desc' },
+        });
     // Collapse exact duplicates (same store/code/message/product/field/
     // status — uniqueness is per objectKey, so one failure can fan out
     // to many identical rows) and strip UUIDs/hashes from messages.
@@ -363,11 +485,16 @@ export class SyncOpsController {
   @Get('sync/product-history')
   async productHistory(@Query('storeId') storeId: string, @Query('productId') productId: string) {
     gate();
-    const [states, items, mapping] = await Promise.all([
-      this.prisma.productStoreFieldState.findMany({ where: { storeId, productId }, orderBy: { field: 'asc' } }),
-      this.prisma.syncRunItem.findMany({ where: { storeId, productId }, orderBy: { createdAt: 'desc' }, take: 100 }),
-      this.prisma.storeProductMapping.findUnique({ where: { storeId_productId: { storeId, productId } } }),
-    ]);
+    const drizzle = this.drizzleRead();
+    const [states, items, mapping] = drizzle
+      ? await drizzle.repository
+          .productHistory(drizzle.tenantId, storeId, productId)
+          .then((r) => [r.states, r.items, r.mapping] as const)
+      : await Promise.all([
+          this.prisma.productStoreFieldState.findMany({ where: { storeId, productId }, orderBy: { field: 'asc' } }),
+          this.prisma.syncRunItem.findMany({ where: { storeId, productId }, orderBy: { createdAt: 'desc' }, take: 100 }),
+          this.prisma.storeProductMapping.findUnique({ where: { storeId_productId: { storeId, productId } } }),
+        ]);
     return { storeId, productId, mapping,
       states: (states as any[]).map(({ baselineHash, externalHash, ecoMateHashAtRebase, externalValue, ...st }: any) => ({
         ...st, externalValue: formatDisplayValue(externalValue ?? null),
@@ -379,15 +506,24 @@ export class SyncOpsController {
   async overridesQueue(@Query('storeId') storeId?: string) {
     gate();
     // The conflicts + external-override queue: EXTERNAL/CONFLICT field states.
-    const rows = await this.prisma.productStoreFieldState.findMany({
-      where: { ...(storeId ? { storeId } : {}), ownership: { in: ['EXTERNAL', 'CONFLICT'] as any } },
-      orderBy: { updatedAt: 'desc' }, take: 500,
-    });
+    const drizzle = this.drizzleRead();
+    const rows = drizzle
+      ? await drizzle.repository.overrideFieldStates(drizzle.tenantId, storeId, 500)
+      : await this.prisma.productStoreFieldState.findMany({
+          where: { ...(storeId ? { storeId } : {}), ownership: { in: ['EXTERNAL', 'CONFLICT'] as any } },
+          orderBy: { updatedAt: 'desc' }, take: 500,
+        });
     const named = await this.namesFor(rows as any[]);
-    const products = await this.prisma.product.findMany({
-      where: { id: { in: [...new Set(named.map((x: any) => x.productId))] } },
-      include: { variants: true },
-    }).catch(() => []);
+    const products = await (drizzle
+      ? drizzle.repository.productsWithVariants(
+          drizzle.tenantId,
+          [...new Set(named.map((x: any) => x.productId))],
+        )
+      : this.prisma.product.findMany({
+          where: { id: { in: [...new Set(named.map((x: any) => x.productId))] } },
+          include: { variants: true },
+        })
+    ).catch(() => []);
     const pmap = new Map((products as any[]).map((p) => [p.id, p]));
     // Category/brand eco values are internal ids — resolve to names so
     // the queue never shows a UUID. Best-effort: a failed lookup leaves
@@ -399,8 +535,16 @@ export class SyncOpsController {
     const brandIds = [...new Set(named.filter((x: any) => x.field === 'brand')
       .map((x: any) => ecoRaw.get(x.id)).filter((v: any) => typeof v === 'string'))];
     const [categories, brands] = await Promise.all([
-      categoryIds.length ? (this.prisma as any).category?.findMany?.({ where: { id: { in: categoryIds } }, select: { id: true, name: true } }).catch(() => []) : [],
-      brandIds.length ? (this.prisma as any).brand?.findMany?.({ where: { id: { in: brandIds } }, select: { id: true, name: true } }).catch(() => []) : [],
+      categoryIds.length
+        ? drizzle
+          ? drizzle.repository.categoryNames(drizzle.tenantId, categoryIds).catch(() => [])
+          : (this.prisma as any).category?.findMany?.({ where: { id: { in: categoryIds } }, select: { id: true, name: true } }).catch(() => [])
+        : [],
+      brandIds.length
+        ? drizzle
+          ? drizzle.repository.brandNames(drizzle.tenantId, brandIds).catch(() => [])
+          : (this.prisma as any).brand?.findMany?.({ where: { id: { in: brandIds } }, select: { id: true, name: true } }).catch(() => [])
+        : [],
     ]);
     const catName = new Map<string, string>((categories ?? []).map((c: any) => [String(c.id), String(c.name)]));
     const brandName = new Map<string, string>((brands ?? []).map((b: any) => [String(b.id), String(b.name)]));
@@ -409,16 +553,25 @@ export class SyncOpsController {
     // a bare numeric id as the "store value".
     const extCatRows = named.filter((x: any) => x.field === 'category' && x.externalValue != null);
     const extCatName = new Map<string, string>();
-    if (extCatRows.length && (this.prisma as any).storeCategoryMapping?.findMany) {
-      const mappings = await (this.prisma as any).storeCategoryMapping.findMany({
-        where: { storeId: { in: [...new Set(extCatRows.map((x: any) => x.storeId))] } },
-        select: { storeId: true, categoryId: true, externalTermId: true },
-      }).catch(() => []);
-      const needCatIds = [...new Set((mappings ?? []).map((m: any) => m.categoryId).filter((id: any) => !catName.has(id)))];
+    if (extCatRows.length && (drizzle || (this.prisma as any).storeCategoryMapping?.findMany)) {
+      const mappings = await (drizzle
+        ? drizzle.repository.categoryMappingsForStores(
+            drizzle.tenantId,
+            [...new Set(extCatRows.map((x: any) => x.storeId))],
+          )
+        : (this.prisma as any).storeCategoryMapping.findMany({
+            where: { storeId: { in: [...new Set(extCatRows.map((x: any) => x.storeId))] } },
+            select: { storeId: true, categoryId: true, externalTermId: true },
+          })
+      ).catch(() => []);
+      const needCatIds = [...new Set((mappings ?? []).map((m: any) => m.categoryId).filter((id: any) => !catName.has(id)))] as string[];
       if (needCatIds.length) {
-        const extra = await (this.prisma as any).category?.findMany?.({
-          where: { id: { in: needCatIds } }, select: { id: true, name: true },
-        }).catch(() => []);
+        const extra = await (drizzle
+          ? drizzle.repository.categoryNames(drizzle.tenantId, needCatIds)
+          : (this.prisma as any).category?.findMany?.({
+              where: { id: { in: needCatIds } }, select: { id: true, name: true },
+            })
+        ).catch(() => []);
         for (const c of extra ?? []) catName.set(c.id, c.name);
       }
       for (const m of mappings ?? []) {
@@ -477,11 +630,19 @@ export class SyncOpsController {
     gate();
     // 90-day window (BR-19).
     const since = new Date(Date.now() - 90 * 24 * 3600 * 1000);
-    const rows = await this.prisma.syncAttempt.findMany({
-      where: { ...(storeId ? { storeId } : {}), ...(status ? { status: status as any } : {}),
-        ...(objectType ? { objectType: objectType as any } : {}), createdAt: { gte: since } },
-      orderBy: { createdAt: 'desc' }, take: Math.min(Number(take ?? 100), 500),
-    });
+    const drizzle = this.drizzleRead();
+    const rows = drizzle
+      ? await drizzle.repository.attempts(
+          drizzle.tenantId,
+          { storeId, status, objectType },
+          since,
+          Math.min(Number(take ?? 100), 500),
+        )
+      : await this.prisma.syncAttempt.findMany({
+          where: { ...(storeId ? { storeId } : {}), ...(status ? { status: status as any } : {}),
+            ...(objectType ? { objectType: objectType as any } : {}), createdAt: { gte: since } },
+          orderBy: { createdAt: 'desc' }, take: Math.min(Number(take ?? 100), 500),
+        });
     return this.namesFor(rows as any[]);
   }
 
@@ -518,15 +679,18 @@ export class SyncOpsController {
   @Get('sync/health')
   async healthGrid(@Query('kind') kind?: string) {
     gate();
-    const stores = await this.prisma.store.findMany({
-      where: { kind: (kind ?? { not: 'NATIVE' }) as any },
-      orderBy: { name: 'asc' },
-      select: {
-        id: true, kind: true, name: true, status: true, healthState: true,
-        lastSyncAt: true, lastHealthCheckAt: true, lastError: true,
-      },
-      take: 200,
-    });
+    const drizzle = this.drizzleRead();
+    const stores = drizzle
+      ? await drizzle.repository.healthStores(drizzle.tenantId, kind)
+      : await this.prisma.store.findMany({
+          where: { kind: (kind ?? { not: 'NATIVE' }) as any },
+          orderBy: { name: 'asc' },
+          select: {
+            id: true, kind: true, name: true, status: true, healthState: true,
+            lastSyncAt: true, lastHealthCheckAt: true, lastError: true,
+          },
+          take: 200,
+        });
     // Round 3 batching: 4 queries for the whole store set instead of
     // 4 per store (sequential loop — 200 stores = 800 round trips).
     // Latest-per-store reads use Prisma `distinct` (Postgres DISTINCT
@@ -538,26 +702,38 @@ export class SyncOpsController {
     const [latestChecks, openIssueRows, runningGroups, latestRuns] = storeIds.length === 0
       ? [[], [], [], []]
       : await Promise.all([
-          this.prisma.storeHealthCheck.findMany({
-            where: { storeId: { in: storeIds } },
-            distinct: ['storeId'],
-            orderBy: [{ storeId: 'asc' }, { checkedAt: 'desc' }],
-          }).catch(() => []),
-          this.prisma.storeSyncIssue.findMany({
-            where: { storeId: { in: storeIds }, status: 'OPEN' },
-            select: { storeId: true, code: true, message: true, productId: true, field: true, status: true },
-          }).catch(() => []),
-          this.prisma.syncRun.groupBy({
-            by: ['storeId'],
-            where: { storeId: { in: storeIds }, status: 'RUNNING' },
-            _count: { _all: true },
-          }).catch(() => []),
-          this.prisma.syncRun.findMany({
-            where: { storeId: { in: storeIds } },
-            distinct: ['storeId'],
-            orderBy: [{ storeId: 'asc' }, { startedAt: 'desc' }],
-            select: { storeId: true, startedAt: true, finishedAt: true },
-          }).catch(() => []),
+          (drizzle
+            ? drizzle.repository.latestHealthChecks(drizzle.tenantId, storeIds)
+            : this.prisma.storeHealthCheck.findMany({
+                where: { storeId: { in: storeIds } },
+                distinct: ['storeId'],
+                orderBy: [{ storeId: 'asc' }, { checkedAt: 'desc' }],
+              })
+          ).catch(() => []),
+          (drizzle
+            ? drizzle.repository.openIssueRows(drizzle.tenantId, storeIds)
+            : this.prisma.storeSyncIssue.findMany({
+                where: { storeId: { in: storeIds }, status: 'OPEN' },
+                select: { storeId: true, code: true, message: true, productId: true, field: true, status: true },
+              })
+          ).catch(() => []),
+          (drizzle
+            ? drizzle.repository.runningRunGroups(drizzle.tenantId, storeIds)
+            : this.prisma.syncRun.groupBy({
+                by: ['storeId'],
+                where: { storeId: { in: storeIds }, status: 'RUNNING' },
+                _count: { _all: true },
+              })
+          ).catch(() => []),
+          (drizzle
+            ? drizzle.repository.latestRuns(drizzle.tenantId, storeIds)
+            : this.prisma.syncRun.findMany({
+                where: { storeId: { in: storeIds } },
+                distinct: ['storeId'],
+                orderBy: [{ storeId: 'asc' }, { startedAt: 'desc' }],
+                select: { storeId: true, startedAt: true, finishedAt: true },
+              })
+          ).catch(() => []),
         ]);
     const checkByStore = new Map((latestChecks as any[]).map((c: any) => [c.storeId, c]));
     const openIssuesByStore = dedupedIssueCountsByStore(openIssueRows as any[]);
@@ -598,10 +774,17 @@ export class SyncOpsController {
     // Every Force/Keep writes a SyncRunItem with reason `override:<action>
     // actor=… prevExternal=… prevBaseline=…` (P4 auditOverride) — this view
     // surfaces that trail. Additive: no new table.
-    const rows = await this.prisma.syncRunItem.findMany({
-      where: { ...(storeId ? { storeId } : {}), reason: { startsWith: 'override:' } },
-      orderBy: { createdAt: 'desc' }, take: Math.min(Number(take ?? 100), 500),
-    });
+    const drizzle = this.drizzleRead();
+    const rows = drizzle
+      ? await drizzle.repository.overrideHistoryItems(
+          drizzle.tenantId,
+          storeId,
+          Math.min(Number(take ?? 100), 500),
+        )
+      : await this.prisma.syncRunItem.findMany({
+          where: { ...(storeId ? { storeId } : {}), reason: { startsWith: 'override:' } },
+          orderBy: { createdAt: 'desc' }, take: Math.min(Number(take ?? 100), 500),
+        });
     if ((rows as any[]).length) {
       // Humanize the raw audit code, resolve the actor, dedupe repeats.
       const parsed = (rows as any[]).map((r) => {
@@ -613,12 +796,13 @@ export class SyncOpsController {
       if (actorIds.length) {
         // Actor names resolve from UserProfile alone now (tenant BA
         // row deleted) — profiles already cover both id shapes.
-        const profiles = await this.prisma.userProfile
-          .findMany({
-            where: { OR: [{ id: { in: actorIds } }, { betterAuthUserId: { in: actorIds } }] },
-            select: { id: true, betterAuthUserId: true, firstName: true, lastName: true, email: true },
-          })
-          .catch(() => []);
+        const profiles = await (drizzle
+          ? drizzle.repository.actorProfiles(drizzle.tenantId, actorIds)
+          : this.prisma.userProfile.findMany({
+              where: { OR: [{ id: { in: actorIds } }, { betterAuthUserId: { in: actorIds } }] },
+              select: { id: true, betterAuthUserId: true, firstName: true, lastName: true, email: true },
+            })
+        ).catch(() => []);
         for (const u of profiles as any[]) {
           const name = [u.firstName, u.lastName].filter(Boolean).join(' ').trim() || u.email;
           if (name) { actorNames.set(u.id, name); if (u.betterAuthUserId) actorNames.set(u.betterAuthUserId, name); }
@@ -637,10 +821,16 @@ export class SyncOpsController {
       }
       return this.namesFor([...seen.values()]);
     }
-    const states = await this.prisma.productStoreFieldState.findMany({
-      where: { ...(storeId ? { storeId } : {}), ownership: { in: ['EXTERNAL', 'CONFLICT'] as any } },
-      orderBy: { updatedAt: 'desc' }, take: Math.min(Number(take ?? 100), 500),
-    });
+    const states = drizzle
+      ? await drizzle.repository.overrideFieldStates(
+          drizzle.tenantId,
+          storeId,
+          Math.min(Number(take ?? 100), 500),
+        )
+      : await this.prisma.productStoreFieldState.findMany({
+          where: { ...(storeId ? { storeId } : {}), ownership: { in: ['EXTERNAL', 'CONFLICT'] as any } },
+          orderBy: { updatedAt: 'desc' }, take: Math.min(Number(take ?? 100), 500),
+        });
     return (await this.namesFor(states as any[])).map((x: any) => ({ ...x, status: x.ownership,
       objectType: 'PRODUCT', reason: 'Override detected — awaiting review', createdAt: x.updatedAt }));
   }
@@ -650,10 +840,13 @@ export class SyncOpsController {
   @Get('sync/retention/status')
   async retentionStatus() {
     gate();
-    const lastPurge = await this.prisma.syncRun.findFirst({
-      where: { scope: 'MAINTENANCE' as any },
-      orderBy: { startedAt: 'desc' },
-    });
+    const drizzle = this.drizzleRead();
+    const lastPurge = drizzle
+      ? await drizzle.repository.retentionLastPurge(drizzle.tenantId)
+      : await this.prisma.syncRun.findFirst({
+          where: { scope: 'MAINTENANCE' as any },
+          orderBy: { startedAt: 'desc' },
+        });
     return {
       policy: {
         syncRunsDays: SYNC_RUN_RETENTION_DAYS,

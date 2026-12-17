@@ -1222,6 +1222,56 @@
       "default": "",
       "label": "Tenant-cohort allowlist for attendance-devices.crud (comma-separated tenant UUIDs; empty/* = all tenants)",
       "name": "DRIZZLE_CLOSURE_ATTENDANCE_DEVICES_CRUD_TENANTS"
+    },
+    {
+      "default": "",
+      "label": "Closure flag override for stores.reads (empty = off, fail-to-Prisma)",
+      "name": "DRIZZLE_CLOSURE_STORES_READS"
+    },
+    {
+      "default": "",
+      "label": "Tenant-cohort allowlist for stores.reads (comma-separated tenant UUIDs; empty/* = all tenants)",
+      "name": "DRIZZLE_CLOSURE_STORES_READS_TENANTS"
+    },
+    {
+      "default": "",
+      "label": "Closure flag override for marketing.reads (empty = off, fail-to-Prisma)",
+      "name": "DRIZZLE_CLOSURE_MARKETING_READS"
+    },
+    {
+      "default": "",
+      "label": "Tenant-cohort allowlist for marketing.reads (comma-separated tenant UUIDs; empty/* = all tenants)",
+      "name": "DRIZZLE_CLOSURE_MARKETING_READS_TENANTS"
+    },
+    {
+      "default": "",
+      "label": "Closure flag override for inbox.reads (empty = off, fail-to-Prisma)",
+      "name": "DRIZZLE_CLOSURE_INBOX_READS"
+    },
+    {
+      "default": "",
+      "label": "Tenant-cohort allowlist for inbox.reads (comma-separated tenant UUIDs; empty/* = all tenants)",
+      "name": "DRIZZLE_CLOSURE_INBOX_READS_TENANTS"
+    },
+    {
+      "default": "",
+      "label": "Closure flag override for orders.reads (empty = off, fail-to-Prisma)",
+      "name": "DRIZZLE_CLOSURE_ORDERS_READS"
+    },
+    {
+      "default": "",
+      "label": "Tenant-cohort allowlist for orders.reads (comma-separated tenant UUIDs; empty/* = all tenants)",
+      "name": "DRIZZLE_CLOSURE_ORDERS_READS_TENANTS"
+    },
+    {
+      "default": "",
+      "label": "Closure flag override for stock.reads (empty = off, fail-to-Prisma)",
+      "name": "DRIZZLE_CLOSURE_STOCK_READS"
+    },
+    {
+      "default": "",
+      "label": "Tenant-cohort allowlist for stock.reads (comma-separated tenant UUIDs; empty/* = all tenants)",
+      "name": "DRIZZLE_CLOSURE_STOCK_READS_TENANTS"
     }
   ]
 }

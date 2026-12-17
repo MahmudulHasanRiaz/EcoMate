@@ -2,6 +2,8 @@ import {
   Injectable,
   Logger,
   OnApplicationBootstrap,
+  Optional,
+  Inject,
 } from '@nestjs/common';
 import { Prisma } from '@prisma/client';
 import { PrismaService } from '../prisma/prisma.service';
@@ -9,6 +11,16 @@ import { OrderStockDeductService } from './order-stock-deduct.service';
 import { CancelReturnStockService } from './cancel-return-stock.service';
 import { StockService } from './stock.service';
 import { StockRouterService } from './stock-router.service';
+import { DATABASE_SERVICE } from '../database/database.module';
+import type { DatabaseService } from '../database/database.service';
+import {
+  CLOSURE_FLAGS,
+  type ClosureFlagsService,
+} from '../database/flags';
+import {
+  StockDrizzleRepository,
+  selectStockReads,
+} from './stock-drizzle.repository';
 
 export type InventoryVerifyScope = 'MANAGED' | 'WAREHOUSE' | 'BIN';
 
@@ -105,6 +117,7 @@ export interface HealAllResult {
 @Injectable()
 export class StockReconciliationService implements OnApplicationBootstrap {
   private readonly logger = new Logger(StockReconciliationService.name);
+  private readonly drizzleReads?: StockDrizzleRepository;
 
   constructor(
     private readonly prisma: PrismaService,
@@ -112,7 +125,24 @@ export class StockReconciliationService implements OnApplicationBootstrap {
     private readonly cancelReturnStock: CancelReturnStockService,
     private readonly stockService: StockService,
     private readonly stockRouter: StockRouterService,
-  ) {}
+    // Drizzle read path (packet10, 'stock.reads', flag-off);
+    // @Optional appended params keep manual constructions on
+    // Prisma (fail-to-Prisma). ONLY verifyStockIntegrity's data
+    // bundle flips; heal/repair writes and heal-decision reads
+    // stay on Prisma — see repository header.
+    @Optional() @Inject(DATABASE_SERVICE) database?: DatabaseService,
+    @Optional()
+    @Inject(CLOSURE_FLAGS)
+    private flags?: ClosureFlagsService,
+  ) {
+    this.drizzleReads = database
+      ? new StockDrizzleRepository(database)
+      : undefined;
+  }
+
+  private drizzleRead() {
+    return selectStockReads(this.flags, this.drizzleReads);
+  }
 
   /**
    * Boot-time auto-heal was REMOVED on 2026-10-30 (owner-commissioned
@@ -742,6 +772,41 @@ export class StockReconciliationService implements OnApplicationBootstrap {
     return map;
   }
 
+  /** First-row-wins managed ledger map from pre-fetched rows (Drizzle path). */
+  private managedLedgerMapFromRows(
+    rows: Array<{
+      productId: string | null;
+      variantId: string | null;
+      stockAfter: number | null;
+      reservedAfter: number | null;
+    }>,
+  ): Map<string, { stockAfter: number | null; reservedAfter: number | null }> {
+    const map = new Map<string, { stockAfter: number | null; reservedAfter: number | null }>();
+    for (const r of rows) {
+      const key = `p:${r.productId}|${r.variantId ?? ''}`;
+      if (!map.has(key)) map.set(key, { stockAfter: r.stockAfter, reservedAfter: r.reservedAfter });
+    }
+    return map;
+  }
+
+  /** First-row-wins physical ledger map from pre-fetched rows (Drizzle path). */
+  private physicalLedgerMapFromRows(
+    rows: Array<{
+      productId: string;
+      variantId: string | null;
+      warehouseId: string;
+      stockAfter: number | null;
+      reservedAfter: number | null;
+    }>,
+  ): Map<string, { stockAfter: number | null; reservedAfter: number | null }> {
+    const map = new Map<string, { stockAfter: number | null; reservedAfter: number | null }>();
+    for (const r of rows) {
+      const key = `${r.productId}|${r.variantId ?? ''}|${r.warehouseId}`;
+      if (!map.has(key)) map.set(key, { stockAfter: r.stockAfter, reservedAfter: r.reservedAfter });
+    }
+    return map;
+  }
+
   /**
    * Post-heal stock integrity check for the products the heal touched.
    *
@@ -778,27 +843,35 @@ export class StockReconciliationService implements OnApplicationBootstrap {
     if (productIds.length === 0) return result;
 
     // ---- Batch load current state (source of truth) -----------------------
-    const [products, variants, physicalRows] = await Promise.all([
-      this.prisma.product.findMany({
-        where: { id: { in: productIds } },
-        select: { id: true, managedStockQuantity: true, reservedStock: true },
-      }),
-      this.prisma.productVariant.findMany({
-        where: { productId: { in: productIds } },
-        select: { id: true, productId: true, managedStockQuantity: true, reservedStock: true },
-      }),
-      this.prisma.physicalInventory.findMany({
-        where: { productId: { in: productIds } },
-        select: {
-          productId: true,
-          variantId: true,
-          warehouseId: true,
-          binLocationId: true,
-          quantity: true,
-          reservedQuantity: true,
-        },
-      }),
-    ]);
+    // Drizzle bundle (flag-on): the 5 reads in one read-only tx;
+    // evaluation below is shared verbatim with the Prisma path.
+    const drizzle = this.drizzleRead();
+    const verifyData = drizzle
+      ? await drizzle.repository.verifyStockData(drizzle.tenantId, productIds)
+      : null;
+    const [products, variants, physicalRows] = verifyData
+      ? [verifyData.products, verifyData.variants, verifyData.physicalRows]
+      : await Promise.all([
+          this.prisma.product.findMany({
+            where: { id: { in: productIds } },
+            select: { id: true, managedStockQuantity: true, reservedStock: true },
+          }),
+          this.prisma.productVariant.findMany({
+            where: { productId: { in: productIds } },
+            select: { id: true, productId: true, managedStockQuantity: true, reservedStock: true },
+          }),
+          this.prisma.physicalInventory.findMany({
+            where: { productId: { in: productIds } },
+            select: {
+              productId: true,
+              variantId: true,
+              warehouseId: true,
+              binLocationId: true,
+              quantity: true,
+              reservedQuantity: true,
+            },
+          }),
+        ]);
 
     const productMap = new Map(products.map((p) => [p.id, p]));
     const variantMap = new Map(variants.map((v) => [v.id, v]));
@@ -811,8 +884,12 @@ export class StockReconciliationService implements OnApplicationBootstrap {
     }
 
     // ---- Batch last ledger snapshots (expected) ---------------------------
-    const lastManaged = await this.lastManagedLedgerMap(productIds);
-    const lastPhysical = await this.lastPhysicalLedgerMap(productIds);
+    const lastManaged = verifyData
+      ? this.managedLedgerMapFromRows(verifyData.managedLedgerRows)
+      : await this.lastManagedLedgerMap(productIds);
+    const lastPhysical = verifyData
+      ? this.physicalLedgerMapFromRows(verifyData.physicalLedgerRows)
+      : await this.lastPhysicalLedgerMap(productIds);
 
     const evaluate = (unit: ProductVerification, note: string, isNegative: boolean) => {
       result.checked++;

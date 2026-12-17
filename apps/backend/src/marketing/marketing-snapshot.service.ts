@@ -1,10 +1,39 @@
 import { tenantCompound } from '../tenancy/tenant-context';
-import { Injectable } from '@nestjs/common';
+import { Inject, Injectable, Optional } from '@nestjs/common';
 import { PrismaService } from '../prisma/prisma.service';
+import { DATABASE_SERVICE } from '../database/database.module';
+import type { DatabaseService } from '../database/database.service';
+import { CLOSURE_FLAGS, type ClosureFlagsService } from '../database/flags';
+import {
+  MarketingDrizzleRepository,
+  marketingDrizzleRead,
+} from './marketing-drizzle.repository';
 
 @Injectable()
 export class MarketingSnapshotService {
-  constructor(private prisma: PrismaService) {}
+  constructor(
+    private prisma: PrismaService,
+    // Drizzle read path (packet10, 'marketing.reads'). @Optional,
+    // appended after the existing params, so existing tests and any
+    // boot without those modules keep working on the Prisma path
+    // (fail-to-Prisma). MarketingModule imports both; construction
+    // never connects (lazy pool), so flag-off boot is unchanged.
+    @Optional() @Inject(DATABASE_SERVICE) database?: DatabaseService,
+    @Optional()
+    @Inject(CLOSURE_FLAGS)
+    private flags?: ClosureFlagsService,
+  ) {
+    this.drizzleReads = database
+      ? new MarketingDrizzleRepository(database)
+      : undefined;
+  }
+
+  private readonly drizzleReads?: MarketingDrizzleRepository;
+
+  /** Dual-path selection; see marketing-drizzle.repository.ts. */
+  private drizzleRead() {
+    return marketingDrizzleRead(this.flags, this.drizzleReads);
+  }
 
   private range(fromDate?: string, toDate?: string) {
     const now = new Date();
@@ -47,7 +76,12 @@ export class MarketingSnapshotService {
           productCosts: {
             include: {
               orderItem: {
-                select: { productId: true, orderId: true, price: true, quantity: true },
+                select: {
+                  productId: true,
+                  orderId: true,
+                  price: true,
+                  quantity: true,
+                },
               },
             },
           },
@@ -56,7 +90,13 @@ export class MarketingSnapshotService {
 
       const perProduct = new Map<
         string,
-        { spend: number; cost: number; revenue: number; orders: Set<string>; quantity: number }
+        {
+          spend: number;
+          cost: number;
+          revenue: number;
+          orders: Set<string>;
+          quantity: number;
+        }
       >();
       for (const alloc of allocations) {
         const allocSpend = Number(alloc.allocatedSpend);
@@ -64,8 +104,13 @@ export class MarketingSnapshotService {
           const item = pc.orderItem;
           if (!item.productId) continue;
           const ratio = Number(pc.allocationRatio);
-          const cur = perProduct.get(item.productId) ??
-            { spend: 0, cost: 0, revenue: 0, orders: new Set(), quantity: 0 };
+          const cur = perProduct.get(item.productId) ?? {
+            spend: 0,
+            cost: 0,
+            revenue: 0,
+            orders: new Set(),
+            quantity: 0,
+          };
           cur.spend += allocSpend * ratio;
           cur.cost += Number(pc.marketingCost);
           cur.revenue += Number(item.price) * item.quantity;
@@ -79,7 +124,9 @@ export class MarketingSnapshotService {
         const revenue = Math.round(s.revenue * 100) / 100;
         const cost = Math.round(s.cost * 100) / 100;
         await this.prisma.marketingDailyProductCost.upsert({
-          where: { tenantId_productId_date: tenantCompound({   productId, date: day   }) },
+          where: {
+            tenantId_productId_date: tenantCompound({ productId, date: day }),
+          },
           update: {
             spend: Math.round(s.spend * 10000) / 10000,
             revenue,
@@ -113,10 +160,13 @@ export class MarketingSnapshotService {
   async productSnapshotSummary(fromDate?: string, toDate?: string) {
     const { from, to } = this.range(fromDate, toDate);
 
-    const rows = await this.prisma.marketingDailyProductCost.findMany({
-      where: { date: { gte: from, lte: to } },
-      orderBy: { date: 'asc' },
-    });
+    const drizzle = this.drizzleRead();
+    const rows = drizzle
+      ? await drizzle.repository.productSnapshotRows(drizzle.tenantId, from, to)
+      : await this.prisma.marketingDailyProductCost.findMany({
+          where: { date: { gte: from, lte: to } },
+          orderBy: { date: 'asc' },
+        });
 
     const byProduct = new Map<
       string,
@@ -158,8 +208,12 @@ export class MarketingSnapshotService {
         revenue: Math.round(p.revenue * 100) / 100,
         cost: Math.round(p.cost * 100) / 100,
         profit: Math.round(p.profit * 100) / 100,
-        roas: p.spend > 0 ? Math.round((p.revenue / p.spend) * 100) / 100 : null,
-        margin: p.revenue > 0 ? Math.round((p.profit / p.revenue) * 10000) / 100 : null,
+        roas:
+          p.spend > 0 ? Math.round((p.revenue / p.spend) * 100) / 100 : null,
+        margin:
+          p.revenue > 0
+            ? Math.round((p.profit / p.revenue) * 10000) / 100
+            : null,
       }))
       .sort((a, b) => b.profit - a.profit)
       .slice(0, 100);

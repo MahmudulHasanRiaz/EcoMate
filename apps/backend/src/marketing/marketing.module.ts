@@ -1,6 +1,8 @@
 import { Module, OnApplicationBootstrap } from '@nestjs/common';
 import { BullModule } from '@nestjs/bullmq';
 import { PrismaModule } from '../prisma/prisma.module';
+import { DatabaseModule } from '../database/database.module';
+import { ClosureFlagsModule } from '../database/flags';
 import { AccountingModule } from '../accounting/accounting.module';
 import { MarketingPlatformsService } from './marketing-platforms.service';
 import { MarketingConnectionsService } from './marketing-connections.service';
@@ -34,7 +36,11 @@ import { MarketingOAuthService } from './oauth/marketing-oauth.service';
 import { MarketingOAuthAppsClient } from './oauth/marketing-oauth-apps.client';
 import { MarketingEntitiesController } from './marketing-entities.controller';
 import { MarketingEntitiesService } from './marketing-entities.service';
-import { MARKETING_QUEUE, DEFAULT_SYNC_INTERVAL_HOURS, SYNC_INTERVAL_SETTING } from './marketing.constants';
+import {
+  MARKETING_QUEUE,
+  DEFAULT_SYNC_INTERVAL_HOURS,
+  SYNC_INTERVAL_SETTING,
+} from './marketing.constants';
 import { PrismaService } from '../prisma/prisma.service';
 import { EncryptionService } from '../common/utils/encryption';
 import { Logger } from '@nestjs/common';
@@ -46,6 +52,17 @@ import { processorsEnabled, schedulersEnabled } from '../common/worker-mode';
   imports: [
     PrismaModule,
     AccountingModule,
+    // DatabaseModule + ClosureFlagsModule for the closure-flag-gated
+    // Drizzle read path ('marketing.reads' via DRIZZLE_CLOSURES /
+    // DRIZZLE_CLOSURE_MARKETING_READS, gated by the
+    // DRIZZLE_DATABASE_ENABLED master switch). Safe while flags are
+    // off: DatabaseService construction never connects — the pg pool
+    // is created lazily on the first withTenant call, which only
+    // happens when the closure is enabled. The 'marketing.reads'
+    // registry entry + env companions land in the packet10
+    // integration packet; defaults off (fail-to-Prisma).
+    DatabaseModule,
+    ClosureFlagsModule,
     BullModule.registerQueue({ name: MARKETING_QUEUE }),
   ],
   controllers: [
@@ -121,18 +138,19 @@ export class MarketingModule implements OnApplicationBootstrap {
       const setting = await this.prisma.systemSetting.findFirst({
         where: { key: SYNC_INTERVAL_SETTING },
       });
-      const hours = setting?.value ? parseInt(setting.value, 10) : DEFAULT_SYNC_INTERVAL_HOURS;
-      const intervalMs = Math.max(1, isNaN(hours) ? DEFAULT_SYNC_INTERVAL_HOURS : hours) * 3600 * 1000;
+      const hours = setting?.value
+        ? parseInt(setting.value, 10)
+        : DEFAULT_SYNC_INTERVAL_HOURS;
+      const intervalMs =
+        Math.max(1, isNaN(hours) ? DEFAULT_SYNC_INTERVAL_HOURS : hours) *
+        3600 *
+        1000;
 
-      await this.marketingQueue.add(
-        'sync-all',
-        { type: 'sync-all' } as any,
-        {
-          jobId: 'marketing-sync-immediate',
-          removeOnComplete: 1,
-          removeOnFail: 1000,
-        },
-      );
+      await this.marketingQueue.add('sync-all', { type: 'sync-all' } as any, {
+        jobId: 'marketing-sync-immediate',
+        removeOnComplete: 1,
+        removeOnFail: 1000,
+      });
       // BullMQ 6 Job Scheduler (repeat removed in v6): the scheduler id
       // is the stable identity — upserting is idempotent, replacing the old
       // jobId-based dedup. Schedulers cannot set a custom jobId.
@@ -145,7 +163,9 @@ export class MarketingModule implements OnApplicationBootstrap {
           opts: { removeOnComplete: 1, removeOnFail: 1000 },
         },
       );
-      this.logger.log(`Marketing sync repeat job scheduled every ${intervalMs / 3600 / 1000}h`);
+      this.logger.log(
+        `Marketing sync repeat job scheduled every ${intervalMs / 3600 / 1000}h`,
+      );
     } catch (err) {
       this.logger.warn(
         `Marketing sync bootstrap skipped: ${err instanceof Error ? err.message : err}`,

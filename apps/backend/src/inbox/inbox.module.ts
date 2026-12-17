@@ -23,12 +23,31 @@ import { processorsEnabled } from '../common/worker-mode';
 import { OrdersModule } from '../orders/orders.module';
 import { MediaModule } from '../media/media.module';
 import { StorageService } from '../storage/storage.service';
+import { DatabaseModule } from '../database/database.module';
+import { ClosureFlagsModule } from '../database/flags';
 
+/**
+ * DatabaseModule + ClosureFlagsModule are imported for the
+ * closure-flag-gated Drizzle read path ('inbox.reads' via
+ * DRIZZLE_CLOSURES / DRIZZLE_CLOSURE_INBOX_READS, gated by
+ * the DRIZZLE_DATABASE_ENABLED master switch). Safe while
+ * flags are off: DatabaseService construction never
+ * connects — the pg pool is created lazily on the first
+ * withTenant call, which only happens when the closure is
+ * enabled. The 'inbox.reads' registry entry +
+ * DRIZZLE_CLOSURE_INBOX_READS (+_TENANTS) companions in
+ * docker-compose.yml, .env.example, apps/backend/.env.example
+ * and portainer/portainer-stack.json land in the packet10
+ * integration packet (change-completeness rule); defaults
+ * are off (fail-to-Prisma).
+ */
 @Module({
   imports: [
     BullModule.registerQueue({ name: 'inbox-send' }),
     OrdersModule,
     MediaModule,
+    DatabaseModule,
+    ClosureFlagsModule,
   ],
   controllers: [
     InboxController,

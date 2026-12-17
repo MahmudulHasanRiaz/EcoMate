@@ -8,6 +8,7 @@ import {
   Logger,
   Optional,
   ServiceUnavailableException,
+  Inject,
 } from '@nestjs/common';
 import { randomUUID } from 'node:crypto';
 import { PrismaService } from '../prisma/prisma.service';
@@ -35,10 +36,7 @@ import {
 } from '../payments/payment-account';
 import { buildOrderSearchFilter } from './order-search';
 import { orderSnapshotCustomer } from './order-recipient';
-import {
-  deriveOrderDue,
-  type DuePayment,
-} from '../common/finance/order-due';
+import { deriveOrderDue, type DuePayment } from '../common/finance/order-due';
 import {
   receivedReturnValue,
   RECEIVED_RETURN_STATUSES,
@@ -125,6 +123,18 @@ import {
 import { StoreOrderPushService } from '../stores/orders/store-order-push.service';
 import { OrderSmsService } from '../order-sms/order-sms.service';
 import { FeatureFlagsService } from '@ecomate/feature-flags';
+import { getTenantContext, requireTenantId } from '../tenancy/tenant-context';
+import { DATABASE_SERVICE } from '../database/database.module';
+import type { DatabaseService } from '../database/database.service';
+import {
+  CLOSURE_FLAGS,
+  type ClosureFlagsService,
+  type ClosureKey,
+} from '../database/flags';
+import {
+  OrdersDrizzleRepository,
+  type OrderListPlan,
+} from './orders-drizzle.repository';
 
 // Order-status transition rules live in one place — the runtime gate and the
 // seed share the same map (see order-transitions.ts for the Partial rule).
@@ -389,7 +399,12 @@ const PUBLIC_TOKEN_SELECT = {
       isManual: true,
       manualName: true,
       product: {
-        select: { name: true, slug: true, images: true, category: { select: { name: true } } },
+        select: {
+          name: true,
+          slug: true,
+          images: true,
+          category: { select: { name: true } },
+        },
       },
       combo: { select: { id: true, name: true } },
     },
@@ -482,7 +497,75 @@ export class OrdersService {
     // in production; optional for unit constructions.
     @Optional()
     private readonly featureFlags?: FeatureFlagsService,
-  ) {}
+    // Drizzle read path (packet10). @Optional, appended after
+    // the existing params, so existing tests and any boot
+    // without those modules keep working on the Prisma path
+    // (fail-to-Prisma). OrdersModule imports both; construction
+    // never connects (lazy pool), so flag-off boot is unchanged.
+    @Optional() @Inject(DATABASE_SERVICE) database?: DatabaseService,
+    @Optional()
+    @Inject(CLOSURE_FLAGS)
+    private flags?: ClosureFlagsService,
+  ) {
+    this.drizzleReads = database
+      ? new OrdersDrizzleRepository(database)
+      : undefined;
+  }
+
+  private readonly drizzleReads?: OrdersDrizzleRepository;
+
+  /**
+   * Dual-path read selection (packet10, products pattern):
+   * the closure-flag system is the only enable path —
+   * 'orders.reads' via DRIZZLE_CLOSURES /
+   * DRIZZLE_CLOSURE_ORDERS_READS (+ optional tenant cohort),
+   * gated by the DRIZZLE_DATABASE_ENABLED master switch.
+   * Anything else — flags unwired, default off, master off,
+   * cohort mismatch — is the Prisma path. Rollback is
+   * flipping the closure flag off.
+   *
+   * Scope is the safe pure-read slice ONLY: findAll,
+   * findMyOrders, findMyOrderById, bulkOrders,
+   * getRemainingFulfillment, getStaff's profile read and
+   * the public phone/displayId/viewToken lookups (staff-
+   * performance reads select in their own service under the
+   * same closure). findOne detail, every write and every
+   * read inside a write closure stay on Prisma even with
+   * the closure enabled. See orders-drizzle.repository.ts.
+   *
+   * The cohort check uses the tenant from request context
+   * when one is present (cohort configured + no tenant =
+   * off); requireTenantId() runs only once Drizzle is
+   * selected, so the Prisma path never gains a tenant-
+   * context requirement it did not have. Enabled but no
+   * DatabaseService wired throws — silently serving Prisma
+   * would mask it, and a Drizzle error likewise surfaces.
+   *
+   * NOTE: 'orders.reads' is NOT in the shipped closure
+   * registry yet (checked packet10: 38 closures, no orders
+   * entry — the orders.reads/orders.writes names exist only
+   * as a hypothetical in closure-flags.service.spec.ts).
+   * The registry entry + env companions land in the packet10
+   * integration packet (not touched here; the cast below
+   * goes away then); defaults off until then.
+   */
+  private drizzleRead(): {
+    repository: OrdersDrizzleRepository;
+    tenantId: string;
+  } | null {
+    const tenantId = getTenantContext()?.tenantId;
+    if (!this.flags?.isClosureEnabled('orders.reads' as ClosureKey, tenantId)) {
+      return null;
+    }
+    if (!this.drizzleReads) {
+      throw new Error(
+        'Closure "orders.reads" is enabled but DatabaseService ' +
+          'is not wired into OrdersModule; refusing to silently ' +
+          'fall back to Prisma',
+      );
+    }
+    return { repository: this.drizzleReads, tenantId: requireTenantId() };
+  }
 
   /**
    * Fire-and-forget transactional order SMS for one status transition.
@@ -556,7 +639,9 @@ export class OrdersService {
     try {
       await this.codMismatch?.recompute(orderId);
     } catch (err) {
-      this.logger.warn(`COD alert recompute failed for order ${orderId}: ${err}`);
+      this.logger.warn(
+        `COD alert recompute failed for order ${orderId}: ${err}`,
+      );
     }
   }
 
@@ -568,7 +653,9 @@ export class OrdersService {
    */
   private notifyStoreOrderPush(orderId: string): void {
     try {
-      void this.storeOrderPush?.notifyOrderStatusChanged(orderId).catch(() => undefined);
+      void this.storeOrderPush
+        ?.notifyOrderStatusChanged(orderId)
+        .catch(() => undefined);
     } catch {
       // never propagate into the mutation path
     }
@@ -642,7 +729,13 @@ export class OrdersService {
     },
   ) {
     return this.resolveAndApplyStock(
-      opType, productId, variantId, quantity, reference, tx, options,
+      opType,
+      productId,
+      variantId,
+      quantity,
+      reference,
+      tx,
+      options,
     );
   }
 
@@ -1085,7 +1178,9 @@ export class OrdersService {
     const prefix = `ORD-${dateStr}`;
 
     const counter = await tx.orderCounter.upsert({
-      where: { tenantId_date_family: tenantCompound({   date: dateStr, family: 'ORD'   }) },
+      where: {
+        tenantId_date_family: tenantCompound({ date: dateStr, family: 'ORD' }),
+      },
       create: { date: dateStr, family: 'ORD', seq: 1 },
       update: { seq: { increment: 1 } },
     });
@@ -1191,11 +1286,13 @@ export class OrdersService {
     // (items + payments + shipment + locks + dispatches) turns one page into
     // a catalogue dump that hangs both the API and the table.
     const rawPage = query.page || 1;
-    const page = Number.isFinite(rawPage) && rawPage > 0 ? Math.floor(rawPage) : 1;
+    const page =
+      Number.isFinite(rawPage) && rawPage > 0 ? Math.floor(rawPage) : 1;
     const rawPerPage = query.perPage || 10;
-    const perPage = Number.isFinite(rawPerPage) && rawPerPage > 0
-      ? Math.min(Math.floor(rawPerPage), 1000)
-      : 10;
+    const perPage =
+      Number.isFinite(rawPerPage) && rawPerPage > 0
+        ? Math.min(Math.floor(rawPerPage), 1000)
+        : 10;
     const where: any = {};
     if (query.trashedOnly) where.trashedAt = { not: null };
     else if (!query.includeTrashed) where.trashedAt = null;
@@ -1247,17 +1344,22 @@ export class OrdersService {
     // canonical columns and never match a canonical filter; the flag
     // ships OFF, so the approximations are the live behaviour.)
     if (newSalesChannelModelEnabled()) {
-      if (query.salesChannelType === 'ONLINE' || query.salesChannelType === 'OFFLINE') {
+      if (
+        query.salesChannelType === 'ONLINE' ||
+        query.salesChannelType === 'OFFLINE'
+      ) {
         where.salesChannelType = query.salesChannelType;
       }
       if (query.showroomId) where.showroomId = query.showroomId;
-      if (query.marketingChannel) where.marketingChannel = query.marketingChannel;
+      if (query.marketingChannel)
+        where.marketingChannel = query.marketingChannel;
     } else {
       // P8-preview approximations (documented; canonical columns land in P8):
       // ONLINE ≡ legacy WEBSITE today (§9.2); platform attribution lives in
       // sourcePlatform today. showroomId has no predicate yet (P8).
       if (query.salesChannelType === 'ONLINE') where.salesChannel = 'WEBSITE';
-      else if (query.salesChannelType === 'OFFLINE') where.salesChannel = { not: 'WEBSITE' };
+      else if (query.salesChannelType === 'OFFLINE')
+        where.salesChannel = { not: 'WEBSITE' };
       if (query.marketingChannel) where.sourcePlatform = query.marketingChannel;
     }
     if (query.assignedToId === 'unassigned') where.assignedToId = null;
@@ -1269,6 +1371,69 @@ export class OrdersService {
     }
     const statsWhere = { ...where };
     delete statsWhere.statusId;
+
+    const drizzle = this.drizzleRead();
+    if (drizzle) {
+      const plan: OrderListPlan = {
+        trashed: query.trashedOnly
+          ? 'only'
+          : query.includeTrashed
+            ? 'all'
+            : 'live',
+        kind: query.kind,
+        exchangeScope: query.type,
+        search: query.search,
+        statusId: query.statusId,
+        paymentStatus: query.paymentStatus,
+        courier: query.courier,
+        storeNative: query.storeId === 'native',
+        storeId:
+          query.storeId && query.storeId !== 'native'
+            ? query.storeId
+            : undefined,
+        assignedUnassigned: query.assignedToId === 'unassigned',
+        assignedToId:
+          query.assignedToId && query.assignedToId !== 'unassigned'
+            ? query.assignedToId
+            : undefined,
+        dateFrom: query.dateFrom ? new Date(query.dateFrom) : undefined,
+        dateTo: query.dateTo ? new Date(query.dateTo) : undefined,
+      };
+      if (newSalesChannelModelEnabled()) {
+        if (
+          query.salesChannelType === 'ONLINE' ||
+          query.salesChannelType === 'OFFLINE'
+        ) {
+          plan.salesChannelType = query.salesChannelType;
+        }
+        plan.showroomId = query.showroomId;
+        plan.marketingChannel = query.marketingChannel;
+      } else {
+        if (query.salesChannelType === 'ONLINE') plan.salesChannel = 'WEBSITE';
+        else if (query.salesChannelType === 'OFFLINE') {
+          plan.salesChannelNot = 'WEBSITE';
+        }
+        plan.sourcePlatform = query.marketingChannel;
+      }
+      const result = await drizzle.repository.findAll(
+        drizzle.tenantId,
+        plan,
+        page,
+        perPage,
+        query.sort,
+        query.order,
+      );
+      return {
+        data: result.data.map((o: any) => this.transformOrder(o)),
+        meta: {
+          total: result.total,
+          page,
+          perPage,
+          totalPages: Math.ceil(result.total / perPage),
+          statusCounts: result.statusCounts,
+        },
+      };
+    }
 
     const [data, total, stats] = await Promise.all([
       this.prisma.order.findMany({
@@ -1354,20 +1519,45 @@ export class OrdersService {
     query: { page?: number; perPage?: number; status?: string },
   ) {
     const rawPage = query.page || 1;
-    const page = Number.isFinite(rawPage) && rawPage > 0 ? Math.floor(rawPage) : 1;
+    const page =
+      Number.isFinite(rawPage) && rawPage > 0 ? Math.floor(rawPage) : 1;
     const rawPerPage = query.perPage || 10;
-    const perPage = Number.isFinite(rawPerPage) && rawPerPage > 0
-      ? Math.min(Math.floor(rawPerPage), 1000)
-      : 10;
+    const perPage =
+      Number.isFinite(rawPerPage) && rawPerPage > 0
+        ? Math.min(Math.floor(rawPerPage), 1000)
+        : 10;
     if (!customerProfileId) {
       return {
         data: [],
         meta: { total: 0, page, perPage, totalPages: 0 },
       };
     }
-    const where: any = { customerId: customerProfileId, trashedAt: null, kind: 'SALE' };
+    const where: any = {
+      customerId: customerProfileId,
+      trashedAt: null,
+      kind: 'SALE',
+    };
     if (query.status) {
       where.status = { name: { equals: query.status, mode: 'insensitive' } };
+    }
+    const drizzle = this.drizzleRead();
+    if (drizzle) {
+      const result = await drizzle.repository.findMyOrders(
+        drizzle.tenantId,
+        customerProfileId,
+        page,
+        perPage,
+        query.status,
+      );
+      return {
+        data: result.data.map((o: any) => this.transformOrder(o)),
+        meta: {
+          total: result.total,
+          page,
+          perPage,
+          totalPages: Math.ceil(result.total / perPage),
+        },
+      };
     }
     const [data, total] = await Promise.all([
       this.prisma.order.findMany({
@@ -1399,6 +1589,17 @@ export class OrdersService {
   async findMyOrderById(customerProfileId: string | undefined, id: string) {
     if (!customerProfileId) {
       throw new NotFoundException('Order not found');
+    }
+    const drizzle = this.drizzleRead();
+    if (drizzle) {
+      const order = await drizzle.repository.findMyOrderById(
+        drizzle.tenantId,
+        customerProfileId,
+        id,
+      );
+      if (!order || order.trashedAt)
+        throw new NotFoundException('Order not found');
+      return this.transformOrder(order);
     }
     const order = await this.prisma.order.findFirst({
       where: { id, customerId: customerProfileId, kind: 'SALE' },
@@ -1546,7 +1747,9 @@ export class OrdersService {
               variantId: true,
               quantity: true,
               price: true,
-              product: { select: { id: true, name: true, sku: true, images: true } },
+              product: {
+                select: { id: true, name: true, sku: true, images: true },
+              },
               variant: {
                 select: { id: true, sku: true, image: true, images: true },
               },
@@ -1595,9 +1798,9 @@ export class OrdersService {
       const isLive = lock.expiresAt && new Date(lock.expiresAt) > new Date();
       if (isLive && lock.userId !== opts.userId) {
         const holderName =
-          [lock.user?.firstName, lock.user?.lastName].filter(Boolean).join(
-            ' ',
-          ) || null;
+          [lock.user?.firstName, lock.user?.lastName]
+            .filter(Boolean)
+            .join(' ') || null;
         throw new ConflictException({
           statusCode: 409,
           code: 'ORDER_LOCKED',
@@ -1647,8 +1850,9 @@ export class OrdersService {
         // Payment.recordedBy convention) — the admin badge cannot resolve
         // it and prints the raw tag. Resolve the tag to the staff email at
         // read time, the timeline's actual convention.
-        transformed.timeline =
-          await this.resolveLegacyTimelineActors(transformed.timeline);
+        transformed.timeline = await this.resolveLegacyTimelineActors(
+          transformed.timeline,
+        );
         // Timeline source attribution for the admin All/Staff/Courier/System
         // filters — derived at read time (writers never persist a source field).
         transformed.timeline = withTimelineSources(transformed.timeline);
@@ -1671,7 +1875,10 @@ export class OrdersService {
           ),
         ];
         const userDelegate = (this.prisma as any)?.userProfile;
-        if (staffIds.length > 0 && typeof userDelegate?.findMany === 'function') {
+        if (
+          staffIds.length > 0 &&
+          typeof userDelegate?.findMany === 'function'
+        ) {
           const recorders = await userDelegate
             .findMany({
               where: { id: { in: staffIds } },
@@ -1706,9 +1913,7 @@ export class OrdersService {
    * resolution is applied to a payment-edit entry's `by` field, including
    * the raw token embedded in its note text.
    */
-  private async resolveLegacyTimelineActors(
-    timeline: any[],
-  ): Promise<any[]> {
+  private async resolveLegacyTimelineActors(timeline: any[]): Promise<any[]> {
     const UUID_RE =
       /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
     const idOf = (v: unknown): string | null => {
@@ -1797,11 +2002,18 @@ export class OrdersService {
    * query makes that deterministic: ordered − Σ(dispatched, non-cancelled).
    */
   async getRemainingFulfillment(orderId: string) {
-    const order = await this.prisma.order.findFirst({
-      where: { id: orderId },
-      include: { items: true, dispatches: true },
-    });
-    if (!order || order.trashedAt) throw new NotFoundException('Order not found');
+    const drizzle = this.drizzleRead();
+    const order: any = drizzle
+      ? await drizzle.repository.remainingFulfillmentOrder(
+          drizzle.tenantId,
+          orderId,
+        )
+      : await this.prisma.order.findFirst({
+          where: { id: orderId },
+          include: { items: true, dispatches: true },
+        });
+    if (!order || order.trashedAt)
+      throw new NotFoundException('Order not found');
 
     const dispatched = new Map<string, number>();
     for (const d of order.dispatches) {
@@ -1811,26 +2023,36 @@ export class OrdersService {
         if (!m || typeof m !== 'object') continue;
         const key = String((m as any).productVariantId ?? '');
         if (!key) continue;
-        dispatched.set(key, (dispatched.get(key) ?? 0) + Number((m as any).quantity ?? 0));
+        dispatched.set(
+          key,
+          (dispatched.get(key) ?? 0) + Number((m as any).quantity ?? 0),
+        );
       }
     }
 
-    return order.items
-      // Manual lines (Workstream C) have no product/variant key a dispatch
-      // mapping could ever reference — they are not fulfillable units.
-      .filter((item) => !(item as any).isManual)
-      .map((item) => {
-        const keys = [item.variantId, item.productId].filter(Boolean) as string[];
-        const total = keys.reduce((sum, k) => sum + (dispatched.get(k) ?? 0), 0);
-        return {
-          orderItemId: item.id,
-          productId: item.productId,
-          variantId: item.variantId ?? null,
-          ordered: item.quantity,
-          dispatched: total,
-          remaining: Math.max(0, item.quantity - total),
-        };
-      });
+    return (
+      order.items
+        // Manual lines (Workstream C) have no product/variant key a dispatch
+        // mapping could ever reference — they are not fulfillable units.
+        .filter((item) => !(item as any).isManual)
+        .map((item) => {
+          const keys = [item.variantId, item.productId].filter(
+            Boolean,
+          ) as string[];
+          const total = keys.reduce(
+            (sum, k) => sum + (dispatched.get(k) ?? 0),
+            0,
+          );
+          return {
+            orderItemId: item.id,
+            productId: item.productId,
+            variantId: item.variantId ?? null,
+            ordered: item.quantity,
+            dispatched: total,
+            remaining: Math.max(0, item.quantity - total),
+          };
+        })
+    );
   }
 
   private async getDefaultOfficeNote(): Promise<string | null> {
@@ -1867,13 +2089,14 @@ export class OrdersService {
     // mint-after-validation).
     // P6 §8.5.2: initial-status override for external ingest; the default
     // path (initial flag lookup) is untouched.
-    const initialStatus = isExternalIngest && internal?.initialStatusName
-      ? await this.prisma.orderStatus.findFirst({
-          where: { name: internal.initialStatusName },
-        })
-      : await this.prisma.orderStatus.findFirst({
-          where: { isInitial: true },
-        });
+    const initialStatus =
+      isExternalIngest && internal?.initialStatusName
+        ? await this.prisma.orderStatus.findFirst({
+            where: { name: internal.initialStatusName },
+          })
+        : await this.prisma.orderStatus.findFirst({
+            where: { isInitial: true },
+          });
     if (!initialStatus)
       throw new BadRequestException('No initial order status configured');
     // Born-terminal ingest (e.g. Woo refunded/returned/cancelled →
@@ -1923,7 +2146,11 @@ export class OrdersService {
     // non-staff, non-ingest creates must satisfy the tenant's checkout
     // configuration server-side — required fields and enabled payment
     // option/gateway — not only in whichever form rendered them.
-    if (!isStaffCreate && !isExternalIngest && !internal?.skipGuestCheckoutValidation) {
+    if (
+      !isStaffCreate &&
+      !isExternalIngest &&
+      !internal?.skipGuestCheckoutValidation
+    ) {
       const settingRows = await this.prisma.systemSetting.findMany({
         where: {
           key: {
@@ -1951,7 +2178,8 @@ export class OrdersService {
           isCustomer,
         },
         {
-          districtRequired: settingMap.get('checkout_district_required') === 'true',
+          districtRequired:
+            settingMap.get('checkout_district_required') === 'true',
           thanaRequired: settingMap.get('checkout_thana_required') === 'true',
           emailRequired: settingMap.get('checkout_email_required') === 'true',
         },
@@ -1963,7 +2191,13 @@ export class OrdersService {
           select: { type: true, enabled: true },
         }),
         this.prisma.paymentGateway.findMany({
-          select: { code: true, enabled: true, paymentOptionType: true, type: true, credentials: true },
+          select: {
+            code: true,
+            enabled: true,
+            paymentOptionType: true,
+            type: true,
+            credentials: true,
+          },
         }),
       ]);
       const paymentError = guestPaymentError({
@@ -2072,9 +2306,10 @@ export class OrdersService {
       }
     }
 
-    const blockedPhone = dto.guestPhone && !isExternalIngest
-      ? await this.blockedEntries.findBlockedPhone(dto.guestPhone)
-      : null;
+    const blockedPhone =
+      dto.guestPhone && !isExternalIngest
+        ? await this.blockedEntries.findBlockedPhone(dto.guestPhone)
+        : null;
     if (blockedPhone) {
       if (!isStaffCreate) {
         throw new BadRequestException(
@@ -2202,12 +2437,17 @@ export class OrdersService {
     // With no customer and no primary phone, a KNOWN secondary still
     // auto-attaches its owner ("type any linked number → same customer").
     if (dto.secondaryPhone && dto.customerId) {
-      const primaryPhone = dto.guestPhone || linkedCustomer?.phoneNumber || null;
+      const primaryPhone =
+        dto.guestPhone || linkedCustomer?.phoneNumber || null;
       if (dto.secondaryPhone === primaryPhone) {
         dto.secondaryPhone = undefined;
       } else {
         try {
-          await this.customersService.linkPhones(dto.customerId, [dto.secondaryPhone], 'secondary');
+          await this.customersService.linkPhones(
+            dto.customerId,
+            [dto.secondaryPhone],
+            'secondary',
+          );
         } catch (err) {
           if (err instanceof ConflictException && !isStaffCreate) {
             dto.secondaryPhone = undefined;
@@ -2217,7 +2457,9 @@ export class OrdersService {
         }
       }
     } else if (dto.secondaryPhone && !dto.customerId && !dto.guestPhone) {
-      const resolved = await this.customersService.resolveCustomerIdByPhones([dto.secondaryPhone]);
+      const resolved = await this.customersService.resolveCustomerIdByPhones([
+        dto.secondaryPhone,
+      ]);
       if (resolved.customerId && !resolved.conflicted) {
         dto.customerId = resolved.customerId;
       } else {
@@ -2233,10 +2475,16 @@ export class OrdersService {
     // number was already evaluated read-only above.
     if (!isExternalIngest) {
       const sweep = new Set(
-        [dto.guestPhone, dto.secondaryPhone, linkedCustomer?.phoneNumber].filter(Boolean) as string[],
+        [
+          dto.guestPhone,
+          dto.secondaryPhone,
+          linkedCustomer?.phoneNumber,
+        ].filter(Boolean) as string[],
       );
       if (dto.customerId) {
-        const linked = await this.customersService.getLinkedPhones(dto.customerId).catch(() => []);
+        const linked = await this.customersService
+          .getLinkedPhones(dto.customerId)
+          .catch(() => []);
         for (const l of linked) sweep.add(l.phone);
       }
       for (const phone of sweep) {
@@ -2248,7 +2496,9 @@ export class OrdersService {
               'This phone number has been blocked. Please contact support.',
             );
           }
-          warnings.push('This phone number is blocked for storefront ordering.');
+          warnings.push(
+            'This phone number is blocked for storefront ordering.',
+          );
           continue;
         }
         const suspended = await this.customersService.isPhoneBlocked(phone);
@@ -2293,10 +2543,7 @@ export class OrdersService {
       try {
         this.assertManagedAvailability(opts);
       } catch (err) {
-        noteShortfall(
-          item,
-          err instanceof Error ? err.message : String(err),
-        );
+        noteShortfall(item, err instanceof Error ? err.message : String(err));
       }
     };
     const itemProductIds = dto.items
@@ -2376,12 +2623,15 @@ export class OrdersService {
     // from the legacy evidence by the SAME mapper the backfill uses, so a new
     // order and a historical one can never disagree. An omitted or incompatible
     // source resolves to NULL with a warning — never a rejection.
-    const canonical = await this.salesChannelService.resolve({
-      channel: dto.channel ?? null,
-      channelEntity: dto.channelEntity ?? null,
-      sourceSlug: dto.sourceSlug ?? null,
-      acquisitionType: dto.acquisitionType ?? null,
-    }, { staffUserId: userId ?? undefined });
+    const canonical = await this.salesChannelService.resolve(
+      {
+        channel: dto.channel ?? null,
+        channelEntity: dto.channelEntity ?? null,
+        sourceSlug: dto.sourceSlug ?? null,
+        acquisitionType: dto.acquisitionType ?? null,
+      },
+      { staffUserId: userId ?? undefined },
+    );
 
     // Attribution warnings are advisory: the sale still completed, so the order
     // is created and the caller is told what was cleared.
@@ -2392,10 +2642,10 @@ export class OrdersService {
       // order INSERT; stamp who created it (staff / customer / system).
       await setTransitionActorContext(tx, {
         actorUserId: userId ?? null,
-        actorType: isCustomer
-          ? 'customer'
-          : transitionActorTypeFor(userId),
-        note: isExternalIngest ? 'Order ingested from external store' : 'Order created',
+        actorType: isCustomer ? 'customer' : transitionActorTypeFor(userId),
+        note: isExternalIngest
+          ? 'Order ingested from external store'
+          : 'Order created',
         source: 'orders.create',
       });
       // Fetch and validate database prices and active statuses
@@ -2629,7 +2879,10 @@ export class OrdersService {
             availabilityMode: parentProduct.availabilityMode,
             managedStockQuantity: variant.managedStockQuantity ?? 0,
             reservedStock: variant.reservedStock ?? 0,
-            quantity: cumulativeManagedQty(`v:${item.variantId}`, item.quantity),
+            quantity: cumulativeManagedQty(
+              `v:${item.variantId}`,
+              item.quantity,
+            ),
           });
           item.price = Number(
             variant.salePrice ??
@@ -2665,10 +2918,19 @@ export class OrdersService {
             availabilityMode: product.availabilityMode,
             managedStockQuantity: product.managedStockQuantity ?? 0,
             reservedStock: product.reservedStock ?? 0,
-            quantity: cumulativeManagedQty(`p:${item.productId}`, item.quantity),
+            quantity: cumulativeManagedQty(
+              `p:${item.productId}`,
+              item.quantity,
+            ),
           });
           item.price = Number(product.salePrice ?? product.basePrice);
-        } else if (isExternalIngest && internal?.allowProductlessItems && !item.productId && !item.variantId && !item.comboId) {
+        } else if (
+          isExternalIngest &&
+          internal?.allowProductlessItems &&
+          !item.productId &&
+          !item.variantId &&
+          !item.comboId
+        ) {
           // P6 §8.5: unmatched-SKU item — created product-less with the
           // external unit price kept verbatim (BR-17: external prices are
           // never re-derived). The worker raises UNMATCHED_SKU with a
@@ -2723,7 +2985,9 @@ export class OrdersService {
       // ── Derive shipping server-side ──
       const computedSubtotal = dto.items.reduce(
         (s, i) =>
-          s + i.price * i.quantity + (resolvedCustomizations.get(i)?.addonAmount ?? 0),
+          s +
+          i.price * i.quantity +
+          (resolvedCustomizations.get(i)?.addonAmount ?? 0),
         0,
       );
       const [
@@ -2864,7 +3128,10 @@ export class OrdersService {
       // respect that amount. Otherwise fall back to derivedShippingCharge from settings.
       let finalShippingCharge = derivedShippingCharge;
       let isShippingOverridden = false;
-      if (dto.shippingCharge !== undefined && !isNaN(Number(dto.shippingCharge))) {
+      if (
+        dto.shippingCharge !== undefined &&
+        !isNaN(Number(dto.shippingCharge))
+      ) {
         // SECURITY (2026-10-25): only staff may set a shipping charge.
         // Guest/storefront callers used to zero it with shippingCharge: 0.
         // Non-staff values are ignored — the charge above is derived from
@@ -2874,7 +3141,8 @@ export class OrdersService {
         if (isStaffCreate) {
           const explicitShipping = Number(dto.shippingCharge);
           finalShippingCharge = explicitShipping;
-          isShippingOverridden = Math.abs(finalShippingCharge - derivedShippingCharge) > 0.01;
+          isShippingOverridden =
+            Math.abs(finalShippingCharge - derivedShippingCharge) > 0.01;
         }
       }
 
@@ -2890,8 +3158,12 @@ export class OrdersService {
       // exactly as before. The native order path never sets
       // `internal.externalShipping`, so it is untouched.
       if (isExternalIngest && internal?.externalShipping != null) {
-        const externalCharge = Math.max(0, Number(internal.externalShipping) || 0);
-        isShippingOverridden = Math.abs(externalCharge - derivedShippingCharge) > 0.01;
+        const externalCharge = Math.max(
+          0,
+          Number(internal.externalShipping) || 0,
+        );
+        isShippingOverridden =
+          Math.abs(externalCharge - derivedShippingCharge) > 0.01;
         finalShippingCharge = externalCharge;
       }
 
@@ -2919,8 +3191,7 @@ export class OrdersService {
       // campaigns apply to website + admin-manual orders only.
       let autoDiscountMonetary = 0;
       let autoDiscountBreakdown: any = null;
-      let autoDiscountByDiscount: { discountId: string; amount: number }[] =
-        [];
+      let autoDiscountByDiscount: { discountId: string; amount: number }[] = [];
       // Discount V2: variantId flows through so variant-narrowed rules
       // match, and sale exclusion is computed server-side inside
       // evaluateForCart from the product/variant prices (never trusted
@@ -3054,7 +3325,11 @@ export class OrdersService {
           effectiveDiscountType = 'flat';
           effectiveDiscountMonetary = effectiveDiscount;
         }
-      } else if (dto.discount !== undefined && Number(dto.discount) > 0 && isStaffCreate) {
+      } else if (
+        dto.discount !== undefined &&
+        Number(dto.discount) > 0 &&
+        isStaffCreate
+      ) {
         // SECURITY (2026-10-25): manual discounts are staff-only. A guest
         // used to pass discount: 100 + discountType: 'percentage' for a
         // free order. Non-staff values are ignored (not 400) so a
@@ -3062,7 +3337,8 @@ export class OrdersService {
         // Staff-entered or direct manual discount (D19: also on the
         // post-automatic base, same stacking as coupons).
         const discVal = Number(dto.discount);
-        const discType = dto.discountType === 'percentage' ? 'percentage' : 'flat';
+        const discType =
+          dto.discountType === 'percentage' ? 'percentage' : 'flat';
         effectiveDiscountType = discType;
         if (discType === 'percentage') {
           effectiveDiscount = Math.min(100, Math.max(0, discVal));
@@ -3104,9 +3380,7 @@ export class OrdersService {
       // Website attribution (spec §20-21): an explicitly supplied source wins;
       // otherwise resolve the storefront-collected landing signals (utm /
       // click-id / referrer) through the single canonical resolver.
-      const webAttribution = resolveWebAttribution(
-        dto.attribution as any,
-      );
+      const webAttribution = resolveWebAttribution(dto.attribution as any);
       const resolvedSourcePlatform =
         dto.sourcePlatform || webAttribution?.sourcePlatform || null;
       const resolvedSourceType =
@@ -3122,21 +3396,48 @@ export class OrdersService {
       // (storefront customer placing their own order). A staff member
       // creating an order on someone's behalf must NEVER appear here.
       const orderActor = isCustomer ? user : undefined;
-      const shippingAddrObj = typeof dto.shippingAddress === 'object' && dto.shippingAddress
-        ? dto.shippingAddress as Record<string, unknown>
-        : {};
-      const orderTimeEmail = dto.guestEmail || linkedCustomer?.email || orderActor?.email || null;
-      const orderTimePhone = dto.guestPhone || linkedCustomer?.phoneNumber || orderActor?.phoneNumber || null;
-      const orderTimeFirstName = dto.guestName?.split(' ')[0] || linkedCustomer?.firstName || orderActor?.firstName || null;
-      const orderTimeLastName = dto.guestName?.split(' ').slice(1).join(' ') || linkedCustomer?.lastName || orderActor?.lastName || null;
-      const orderTimeCity = (shippingAddrObj.city as string) || (shippingAddrObj.district as string) || null;
-      const orderTimeState = (shippingAddrObj.state as string) || (shippingAddrObj.division as string) || resolveDivision(dto.district) || null;
-      const orderTimeZip = (shippingAddrObj.zip as string) || (shippingAddrObj.zipCode as string) || (shippingAddrObj.postalCode as string) || (shippingAddrObj.postcode as string) || null;
+      const shippingAddrObj =
+        typeof dto.shippingAddress === 'object' && dto.shippingAddress
+          ? (dto.shippingAddress as Record<string, unknown>)
+          : {};
+      const orderTimeEmail =
+        dto.guestEmail || linkedCustomer?.email || orderActor?.email || null;
+      const orderTimePhone =
+        dto.guestPhone ||
+        linkedCustomer?.phoneNumber ||
+        orderActor?.phoneNumber ||
+        null;
+      const orderTimeFirstName =
+        dto.guestName?.split(' ')[0] ||
+        linkedCustomer?.firstName ||
+        orderActor?.firstName ||
+        null;
+      const orderTimeLastName =
+        dto.guestName?.split(' ').slice(1).join(' ') ||
+        linkedCustomer?.lastName ||
+        orderActor?.lastName ||
+        null;
+      const orderTimeCity =
+        (shippingAddrObj.city as string) ||
+        (shippingAddrObj.district as string) ||
+        null;
+      const orderTimeState =
+        (shippingAddrObj.state as string) ||
+        (shippingAddrObj.division as string) ||
+        resolveDivision(dto.district) ||
+        null;
+      const orderTimeZip =
+        (shippingAddrObj.zip as string) ||
+        (shippingAddrObj.zipCode as string) ||
+        (shippingAddrObj.postalCode as string) ||
+        (shippingAddrObj.postcode as string) ||
+        null;
       const orderTimeCountry = (shippingAddrObj.country as string) || 'BD';
 
       // Journey session for this ctxId, used ONLY as a fallback for signals the
       // order request did not carry itself (one indexed lookup, no join).
-      const sessionFallback = dto.trackingSessionId        ? await tx.marketingSession.findFirst({
+      const sessionFallback = dto.trackingSessionId
+        ? await tx.marketingSession.findFirst({
             where: { sessionToken: dto.trackingSessionId },
             select: {
               utmSource: true,
@@ -3216,7 +3517,10 @@ export class OrdersService {
           const warehouse = await tx.warehouse.findFirst({
             where: {
               type: 'showroom',
-              name: { equals: resolvedChannels.showroomName, mode: 'insensitive' },
+              name: {
+                equals: resolvedChannels.showroomName,
+                mode: 'insensitive',
+              },
             },
             select: { id: true },
           });
@@ -3376,8 +3680,13 @@ export class OrdersService {
                 // UNPAID marker. A null/absent signal keeps the default.
                 isExternalIngest && internal?.externalPaymentStatus
                 ? internal.externalPaymentStatus
-                : dto.paymentOptionType === 'PARTIAL_PAYMENT' && isStaffCreate && dto.partialAmount && Number(dto.partialAmount) > 0
-                  ? (Number(dto.partialAmount) >= Number(finalTotal) ? PaymentStatus.PAID : PaymentStatus.PARTIAL_PAID)
+                : dto.paymentOptionType === 'PARTIAL_PAYMENT' &&
+                    isStaffCreate &&
+                    dto.partialAmount &&
+                    Number(dto.partialAmount) > 0
+                  ? Number(dto.partialAmount) >= Number(finalTotal)
+                    ? PaymentStatus.PAID
+                    : PaymentStatus.PARTIAL_PAID
                   : PaymentStatus.PAYMENT_PENDING,
           // Analytics cost capture (P2 §3.2): staff-entered fulfillment cost.
           ...resolveShippingCostFields(dto),
@@ -3418,7 +3727,8 @@ export class OrdersService {
                 // External ingest passes the site SKU verbatim; native
                 // creates are backfilled from variant/product below.
                 skuSnapshot: (i as any).skuSnapshot || undefined,
-                customization: (resolved?.snapshot ?? undefined) as Prisma.InputJsonValue | undefined,
+                customization: (resolved?.snapshot ?? undefined) as
+                  Prisma.InputJsonValue | undefined,
                 addonAmount: resolved?.addonAmount ?? undefined,
                 addonCostAmount: resolved?.addonCostAmount ?? undefined,
               };
@@ -3782,7 +4092,10 @@ export class OrdersService {
 
       // P6 BR-16 (late shortfalls): a reservation-time failure appends the
       // flag post-create via a targeted update — the row is never rewritten.
-      if (allowStockShortfall && stockShortfalls.length > validatedShortfallCount) {
+      if (
+        allowStockShortfall &&
+        stockShortfalls.length > validatedShortfallCount
+      ) {
         const lateFlags = ingestFlags.includes(INGEST_FLAG_STOCK_SHORTFALL)
           ? ingestFlags
           : [...ingestFlags, INGEST_FLAG_STOCK_SHORTFALL];
@@ -3793,10 +4106,7 @@ export class OrdersService {
             timestamp: new Date().toISOString(),
             note: `Stock shortfall (order kept): ${note}`,
           }));
-        if (
-          lateFlags.length !== ingestFlags.length ||
-          extraNotes.length > 0
-        ) {
+        if (lateFlags.length !== ingestFlags.length || extraNotes.length > 0) {
           const currentTimeline = Array.isArray((created as any).timeline)
             ? [...(created as any).timeline]
             : this.parseTimeline((created as any).timeline);
@@ -3826,7 +4136,10 @@ export class OrdersService {
         await tx.customerProfile.updateMany({
           where: {
             id: created.customerId,
-            OR: [{ lastOrderAt: null }, { lastOrderAt: { lt: created.createdAt } }],
+            OR: [
+              { lastOrderAt: null },
+              { lastOrderAt: { lt: created.createdAt } },
+            ],
           },
           data: {
             lastOrderAt: created.createdAt,
@@ -3872,7 +4185,8 @@ export class OrdersService {
         // Freeze SKU per item (tracking model §4) when the caller did not
         // supply one: variant SKU first, parent SKU next.
         for (const item of orderWithItems.items as any[]) {
-          const sku = item.skuSnapshot || item.variant?.sku || item.product?.sku;
+          const sku =
+            item.skuSnapshot || item.variant?.sku || item.product?.sku;
           if (sku && !item.skuSnapshot) {
             item.skuSnapshot = sku;
             await tx.orderItem.updateMany({
@@ -4003,10 +4317,14 @@ export class OrdersService {
       );
     }
     if (item.customization) {
-      throw new BadRequestException('Manual items do not support customization.');
+      throw new BadRequestException(
+        'Manual items do not support customization.',
+      );
     }
     if (!Number.isInteger(item.quantity) || item.quantity <= 0) {
-      throw new BadRequestException('A manual item quantity must be a positive integer.');
+      throw new BadRequestException(
+        'A manual item quantity must be a positive integer.',
+      );
     }
     if (!(Number(item.price) >= 0)) {
       throw new BadRequestException('A manual item price cannot be negative.');
@@ -4030,10 +4348,10 @@ export class OrdersService {
    * cost is NEVER overwritten later — it has no physical fulfilment, so
    * the FIFO delivery overwrite and the confirm-time estimate skip it.
    */
-  private manualCostFields(item: {
-    price: number;
-    cost?: number | null;
-  }): { costSnapshot: number; costType: string } {
+  private manualCostFields(item: { price: number; cost?: number | null }): {
+    costSnapshot: number;
+    costType: string;
+  } {
     if (item.cost !== undefined && item.cost !== null) {
       return { costSnapshot: Number(item.cost), costType: 'actual' };
     }
@@ -4254,7 +4572,8 @@ export class OrdersService {
         this.customizationService.assertEnabled();
       }
       const defProductIds = new Set<string>();
-      for (const i of dto.items) if (i.productId) defProductIds.add(i.productId);
+      for (const i of dto.items)
+        if (i.productId) defProductIds.add(i.productId);
       const variantParents = new Map<string, string>();
       const variantOnly = dto.items.filter((i) => !i.productId && i.variantId);
       if (variantOnly.length > 0) {
@@ -4291,8 +4610,7 @@ export class OrdersService {
             item.productId ?? variantParents.get(item.variantId ?? '');
           const owner = ownerId ? defMap.get(ownerId) : undefined;
           const resolved =
-            !item.customization.groups ||
-            item.customization.groups.length === 0
+            !item.customization.groups || item.customization.groups.length === 0
               ? { snapshot: null, addonAmount: 0, addonCostAmount: 0 }
               : this.customizationService.resolveSelection({
                   definition: owner?.customizations ?? null,
@@ -4365,7 +4683,8 @@ export class OrdersService {
         visibility: 'private',
         timestamp: now,
         ...actorStamp,
-        oldValue: order.shippingCost === null ? null : Number(order.shippingCost),
+        oldValue:
+          order.shippingCost === null ? null : Number(order.shippingCost),
         newValue: costFields.shippingCost,
         shippingCostSource: costFields.shippingCostSource,
         note:
@@ -4386,7 +4705,8 @@ export class OrdersService {
     // derives, clears, or overwrites the shipping snapshot, and omitting it
     // leaves the stored billing value exactly as it was — an absent key is not
     // an instruction to "fall back to shipping".
-    if (dto.billingAddress !== undefined) data.billingAddress = dto.billingAddress;
+    if (dto.billingAddress !== undefined)
+      data.billingAddress = dto.billingAddress;
 
     // First manual mutation takes ownership; an existing assignment is preserved.
     if (shouldAutoAssign(opts?.userId, order.assignedToId)) {
@@ -4479,7 +4799,9 @@ export class OrdersService {
                       (i.manualName ?? '').trim().toLowerCase(),
                 );
                 costFields =
-                  prior && prior.costSnapshot !== null && prior.costSnapshot !== undefined
+                  prior &&
+                  prior.costSnapshot !== null &&
+                  prior.costSnapshot !== undefined
                     ? {
                         costSnapshot: Number(prior.costSnapshot),
                         costType: prior.costType ?? 'not_set',
@@ -4511,7 +4833,8 @@ export class OrdersService {
               comboSelection: i.comboSelection || undefined,
               quantity: i.quantity,
               price: i.price,
-              customization: (resolved?.snapshot ?? undefined) as Prisma.InputJsonValue | undefined,
+              customization: (resolved?.snapshot ?? undefined) as
+                Prisma.InputJsonValue | undefined,
               addonAmount: resolved?.addonAmount ?? undefined,
               addonCostAmount: resolved?.addonCostAmount ?? undefined,
             };
@@ -4568,12 +4891,8 @@ export class OrdersService {
                   },
                 })
               : [];
-          const newVariantMap = new Map(
-            newVariants.map((v) => [v.id, v]),
-          );
-          const newProductMap = new Map(
-            newProducts.map((p) => [p.id, p]),
-          );
+          const newVariantMap = new Map(newVariants.map((v) => [v.id, v]));
+          const newProductMap = new Map(newProducts.map((p) => [p.id, p]));
           // Cumulative per product/variant, like create: duplicate lines
           // for the same product must be judged on their SUM — per-line
           // checks each pass against the same pool while the sum oversells
@@ -4810,8 +5129,12 @@ export class OrdersService {
         const firstName = dto.customerInfo.firstName;
         const lastName = dto.customerInfo.lastName;
         const nameProvided = firstName !== undefined || lastName !== undefined;
-        const nextFirstName = nameProvided ? String(firstName ?? '').trim() : undefined;
-        const nextLastName = nameProvided ? String(lastName ?? '').trim() : undefined;
+        const nextFirstName = nameProvided
+          ? String(firstName ?? '').trim()
+          : undefined;
+        const nextLastName = nameProvided
+          ? String(lastName ?? '').trim()
+          : undefined;
 
         // ---- Operation 2: canonical profile, opt-in only, strictly partial ----
         // Requires an existing profile link. A guest order has no
@@ -4823,7 +5146,9 @@ export class OrdersService {
           // Only an explicitly supplied name pair writes a name. Omitting the
           // field preserves the stored value rather than blanking it.
           if (nameProvided) {
-            const full = [nextFirstName, nextLastName].filter(Boolean).join(' ');
+            const full = [nextFirstName, nextLastName]
+              .filter(Boolean)
+              .join(' ');
             if (full) customerData.name = full;
           }
           if (dto.customerInfo.phoneNumber !== undefined) {
@@ -4861,10 +5186,12 @@ export class OrdersService {
           snapshotUpdate.customerLastName = nextLastName || null;
         }
         if (dto.customerInfo.email !== undefined) {
-          snapshotUpdate.customerEmail = String(dto.customerInfo.email).trim() || null;
+          snapshotUpdate.customerEmail =
+            String(dto.customerInfo.email).trim() || null;
         }
         if (dto.customerInfo.phoneNumber !== undefined) {
-          snapshotUpdate.customerPhone = normalizePhone(dto.customerInfo.phoneNumber) || null;
+          snapshotUpdate.customerPhone =
+            normalizePhone(dto.customerInfo.phoneNumber) || null;
         }
         if (dto.customerInfo.secondaryPhone !== undefined) {
           // Secondary contact number (staff-entered, optional): normalized,
@@ -4873,7 +5200,9 @@ export class OrdersService {
           // clears it. A secondary equal to the primary is redundant.
           const rawInput = dto.customerInfo.secondaryPhone;
           const rawSecondary = rawInput == null ? '' : String(rawInput).trim();
-          const normalizedSecondary = rawSecondary ? normalizePhone(rawSecondary) : null;
+          const normalizedSecondary = rawSecondary
+            ? normalizePhone(rawSecondary)
+            : null;
           if (rawSecondary && !normalizedSecondary) {
             throw new BadRequestException(
               'Invalid secondary phone number format. Use 01XXXXXXXXX or +8801XXXXXXXXX.',
@@ -4924,7 +5253,9 @@ export class OrdersService {
         // only in `customerEmail`, which the snapshot block above already sets.
         if (!order.customerId) {
           if (nameProvided) {
-            const full = [nextFirstName, nextLastName].filter(Boolean).join(' ');
+            const full = [nextFirstName, nextLastName]
+              .filter(Boolean)
+              .join(' ');
             data.guestName = full || null;
           }
           if (dto.customerInfo.phoneNumber !== undefined) {
@@ -4954,9 +5285,9 @@ export class OrdersService {
         // keeps the stored advance (a no-op save must not move money).
         const advance =
           dto.paymentOptionType === 'PARTIAL_PAYMENT'
-            ? (dto.partialAmount !== undefined
-                ? Number(dto.partialAmount)
-                : Number(order.partialAmount || 0))
+            ? dto.partialAmount !== undefined
+              ? Number(dto.partialAmount)
+              : Number(order.partialAmount || 0)
             : 0;
         if (dto.paymentOptionType === 'PARTIAL_PAYMENT') {
           if (
@@ -4972,8 +5303,14 @@ export class OrdersService {
               `৳${collectedPaid} is already collected on this order — record a refund to lower the advance below it.`,
             );
           }
-          data.partialAmount = dto.partialAmount !== undefined ? dto.partialAmount : order.partialAmount;
-        } else if (collectedPaid > 0 && dto.paymentOptionType !== order.paymentOptionType) {
+          data.partialAmount =
+            dto.partialAmount !== undefined
+              ? dto.partialAmount
+              : order.partialAmount;
+        } else if (
+          collectedPaid > 0 &&
+          dto.paymentOptionType !== order.paymentOptionType
+        ) {
           // Leaving PARTIAL (or any mode) with collected money would strand
           // the PAID rows against a contradictory status — refund first.
           throw new BadRequestException(
@@ -4989,7 +5326,9 @@ export class OrdersService {
           // Collected money stays collected: status follows the rows, not
           // the mode switch.
           data.paymentStatus =
-            collectedPaid >= orderTotal ? PaymentStatus.PAID : PaymentStatus.PARTIAL_PAID;
+            collectedPaid >= orderTotal
+              ? PaymentStatus.PAID
+              : PaymentStatus.PARTIAL_PAID;
         } else {
           data.paymentStatus =
             dto.paymentOptionType === 'CASH_ON_DELIVERY'
@@ -5069,8 +5408,7 @@ export class OrdersService {
                 },
               });
             } else {
-              const amountChanged =
-                Number(existing.amount) !== paymentAmount;
+              const amountChanged = Number(existing.amount) !== paymentAmount;
               const gatewayChanged = existing.gatewayCode !== gatewayCode;
               const accountChanged =
                 dto.accountId !== undefined &&
@@ -5115,8 +5453,7 @@ export class OrdersService {
                 // the note no longer embeds the raw actor value — the
                 // entry's performedBy/by fields carry it and the admin
                 // renders the name badge from them.
-                const editedBy =
-                  opts?.performedBy ?? opts?.userId ?? 'staff';
+                const editedBy = opts?.performedBy ?? opts?.userId ?? 'staff';
                 data.timeline = [
                   ...((data.timeline as any[]) ?? timeline),
                   {
@@ -5326,7 +5663,11 @@ export class OrdersService {
     // courier webhooks, webhook replays, the manual courier sync and
     // reconciliation must never transition it. Manual staff members pass a
     // real user id and are unaffected.
-    if (order.status.name === 'Partial' && isAutomatedActor(userId) && !staffPartialBypass) {
+    if (
+      order.status.name === 'Partial' &&
+      isAutomatedActor(userId) &&
+      !staffPartialBypass
+    ) {
       throw new BadRequestException(
         'Order is Partial: automated processes cannot change its status. It must be changed manually.',
       );
@@ -5381,7 +5722,10 @@ export class OrdersService {
     // rows are flipped inside the order's own transaction (apply()).
     let dispatchPlan: DispatchCancelPlan | null = null;
     if (newStatus.name === 'Cancelled' && this.dispatchCancel) {
-      dispatchPlan = await this.dispatchCancel.prepare(id, performedBy || userId);
+      dispatchPlan = await this.dispatchCancel.prepare(
+        id,
+        performedBy || userId,
+      );
     }
 
     // 'Returned' is a manual-confirmation-only status: it restores stock via
@@ -5703,7 +6047,11 @@ export class OrdersService {
     // (confirm/cancel/return/Delivered hooks — Boss 2026-11-24: a confirm
     // holds the remote order). Non-propagating; the worker re-reads
     // live state and no-ops for non-mapped orders.
-    if (['Cancelled', 'Confirmed', 'Delivered', 'Returned'].includes(updated.status.name)) {
+    if (
+      ['Cancelled', 'Confirmed', 'Delivered', 'Returned'].includes(
+        updated.status.name,
+      )
+    ) {
       this.notifyStoreOrderPush(updated.id);
     }
 
@@ -5802,16 +6150,16 @@ export class OrdersService {
 
     // Workstream C (decision 6): manual lines are non-returnable too —
     // the same gate pattern as the customized check above.
-    assertNoManualLines(
-      ((order as any).items ?? []) as any[],
-      items as any[],
-    );
+    assertNoManualLines(((order as any).items ?? []) as any[], items as any[]);
 
     // Hardening (1): the shared eligibility guard — an active FULL blocks a
     // second partial, and requested lines are capped at ordered − returned
     // (not just ordered). Courier-driven creation skips this on purpose (see
     // COURIER_GUARD_SKIP_REASON); staff creation never does.
-    await assertReturnEligible(this.prisma, orderId, { type: 'PARTIAL', items });
+    await assertReturnEligible(this.prisma, orderId, {
+      type: 'PARTIAL',
+      items,
+    });
     await assertNoDuplicateReturn(this.prisma, orderId, 'PARTIAL', items);
 
     const displayId = await this.generateStaffPartialDisplayId();
@@ -5838,7 +6186,9 @@ export class OrdersService {
           where: { name: 'Delivered' },
         });
         if (!delivered) {
-          throw new BadRequestException('Order status configuration is incomplete');
+          throw new BadRequestException(
+            'Order status configuration is incomplete',
+          );
         }
         const updated = await this.updateStatus(
           orderId,
@@ -5868,7 +6218,9 @@ export class OrdersService {
         where: { name: 'Partial' },
       });
       if (!partial) {
-        throw new BadRequestException('Order status configuration is incomplete');
+        throw new BadRequestException(
+          'Order status configuration is incomplete',
+        );
       }
       const updated = await this.updateStatus(
         orderId,
@@ -5990,7 +6342,11 @@ export class OrdersService {
    */
   private validateStaffPartialItems(
     items: unknown,
-    orderLines: { productId: string | null; variantId: string | null; quantity: number }[],
+    orderLines: {
+      productId: string | null;
+      variantId: string | null;
+      quantity: number;
+    }[],
   ): { productId: string; variantId: string | null; quantity: number }[] {
     if (!Array.isArray(items) || items.length === 0) {
       throw new BadRequestException('Select at least one product to return.');
@@ -6001,15 +6357,22 @@ export class OrdersService {
       if (!line?.productId) continue;
       const key = `${line.productId}::${line.variantId ?? ''}`;
       inOriginal.add(key);
-      orderedQtyByKey.set(key, (orderedQtyByKey.get(key) ?? 0) + Number(line.quantity ?? 0));
+      orderedQtyByKey.set(
+        key,
+        (orderedQtyByKey.get(key) ?? 0) + Number(line.quantity ?? 0),
+      );
     }
     const seen = new Set<string>();
     return (items as any[]).map((it, i) => {
       const productId = String((it as any)?.productId ?? '').trim();
-      const variantId = (it as any)?.variantId ? String((it as any).variantId) : null;
+      const variantId = (it as any)?.variantId
+        ? String((it as any).variantId)
+        : null;
       const quantity = Number((it as any)?.quantity);
       if (!productId) {
-        throw new BadRequestException(`Return items[${i}].productId is required`);
+        throw new BadRequestException(
+          `Return items[${i}].productId is required`,
+        );
       }
       if (!Number.isInteger(quantity) || quantity <= 0) {
         throw new BadRequestException(
@@ -6050,7 +6413,7 @@ export class OrdersService {
 
     return this.prisma.$transaction(async (tx) => {
       const counter = await tx.returnCounter.upsert({
-        where: { tenantId_date: tenantCompound({  date: dateStr  }) },
+        where: { tenantId_date: tenantCompound({ date: dateStr }) },
         create: { date: dateStr, seq: 1 },
         update: { seq: { increment: 1 } },
       });
@@ -6119,7 +6482,11 @@ export class OrdersService {
    * PENDING rows the fee is ambiguous, so it 400s and points at the per-row
    * PUT /payments/:id/verify endpoint instead of guessing.
    */
-  private async applyVerificationFee(tx: any, orderId: string, feeAmount: number) {
+  private async applyVerificationFee(
+    tx: any,
+    orderId: string,
+    feeAmount: number,
+  ) {
     const pending = await tx.payment.findMany({
       where: { orderId, status: 'PENDING' },
       orderBy: { createdAt: 'asc' },
@@ -6135,7 +6502,13 @@ export class OrdersService {
     });
   }
 
-  async verifyPayment(orderId: string, verified: boolean, note?: string, feeAmount?: number, userId?: string) {
+  async verifyPayment(
+    orderId: string,
+    verified: boolean,
+    note?: string,
+    feeAmount?: number,
+    userId?: string,
+  ) {
     const updated = await this.prisma.$transaction(async (tx) => {
       const order = await tx.order.findFirst({
         where: { id: orderId },
@@ -6159,9 +6532,7 @@ export class OrdersService {
           where: { orderId, status: 'PENDING' },
           select: { recordedBy: true },
         });
-        if (
-          pending.some((p: any) => p.recordedBy === `staff:${userId}`)
-        ) {
+        if (pending.some((p: any) => p.recordedBy === `staff:${userId}`)) {
           throw new ForbiddenException('Staff cannot approve their own entry');
         }
       }
@@ -6200,7 +6571,9 @@ export class OrdersService {
           );
         }
         if (!(feeAmount >= 0)) {
-          throw new BadRequestException('feeAmount must be a non-negative number');
+          throw new BadRequestException(
+            'feeAmount must be a non-negative number',
+          );
         }
         await this.applyVerificationFee(tx, orderId, feeAmount);
       }
@@ -6475,7 +6848,8 @@ export class OrdersService {
           variantId: dto.variantId,
           quantity: dto.quantity,
           price: dto.price,
-          customization: (addedCustomization?.snapshot ?? undefined) as Prisma.InputJsonValue | undefined,
+          customization: (addedCustomization?.snapshot ?? undefined) as
+            Prisma.InputJsonValue | undefined,
           addonAmount: addedCustomization?.addonAmount ?? undefined,
           addonCostAmount: addedCustomization?.addonCostAmount ?? undefined,
         },
@@ -6651,6 +7025,11 @@ export class OrdersService {
 
   async bulkOrders(ids: string[]) {
     if (!ids?.length || ids.length > 500) return [];
+    const drizzle = this.drizzleRead();
+    if (drizzle) {
+      const orders = await drizzle.repository.bulkOrders(drizzle.tenantId, ids);
+      return orders.map((o: any) => this.transformOrder(o));
+    }
     const orders = await this.prisma.order.findMany({
       where: { id: { in: ids } },
       include: {
@@ -6665,7 +7044,9 @@ export class OrdersService {
         status: true,
         items: {
           include: {
-            product: { select: { id: true, name: true, images: true, sku: true } },
+            product: {
+              select: { id: true, name: true, images: true, sku: true },
+            },
             variant: {
               include: {
                 attributeValues: {
@@ -7030,8 +7411,13 @@ export class OrdersService {
 
     // P7 §8.6: bulk confirm/cancel/return/Delivered hook — post-commit
     // enqueue per transitioned order, non-propagating.
-    if (['Cancelled', 'Confirmed', 'Delivered', 'Returned'].includes(targetStatus.name)) {
-      for (const bulkPushedId of validIds) this.notifyStoreOrderPush(bulkPushedId);
+    if (
+      ['Cancelled', 'Confirmed', 'Delivered', 'Returned'].includes(
+        targetStatus.name,
+      )
+    ) {
+      for (const bulkPushedId of validIds)
+        this.notifyStoreOrderPush(bulkPushedId);
     }
 
     // Transactional order SMS per bulk-transitioned order (post-commit;
@@ -7140,17 +7526,20 @@ export class OrdersService {
       );
     }
     const client = this.centralAuth;
+    const drizzle = this.drizzleRead();
     const [profiles, members] = await Promise.all([
-      this.prisma.userProfile.findMany({
-        where: { status: 'active' },
-        select: {
-          id: true,
-          firstName: true,
-          lastName: true,
-          betterAuthUserId: true,
-        },
-        orderBy: { firstName: 'asc' },
-      }),
+      drizzle
+        ? (drizzle.repository.staffProfiles(drizzle.tenantId) as Promise<any[]>)
+        : this.prisma.userProfile.findMany({
+            where: { status: 'active' },
+            select: {
+              id: true,
+              firstName: true,
+              lastName: true,
+              betterAuthUserId: true,
+            },
+            orderBy: { firstName: 'asc' },
+          }),
       client.listOrganizationMembersInternal(client.resolveTenantIdForOrg()),
     ]);
     const roleByCentralId = new Map(
@@ -7220,8 +7609,7 @@ export class OrdersService {
             }
           : null,
       shippingAddress:
-        order.shippingAddress &&
-        typeof order.shippingAddress === 'object'
+        order.shippingAddress && typeof order.shippingAddress === 'object'
           ? {
               city: order.shippingAddress.city || null,
               district: order.shippingAddress.district || null,
@@ -7244,7 +7632,9 @@ export class OrdersService {
     if (!Array.isArray(timeline)) return [];
 
     return timeline
-      .filter((t: any) => t && typeof t === 'object' && t.visibility !== 'private')
+      .filter(
+        (t: any) => t && typeof t === 'object' && t.visibility !== 'private',
+      )
       .map((t: any) => ({
         status: typeof t.status === 'string' ? t.status : '',
         timestamp:
@@ -7253,7 +7643,9 @@ export class OrdersService {
             : typeof t.timestamp === 'string'
               ? t.timestamp
               : '',
-        ...(typeof t.note === 'string' && t.note.trim() ? { note: t.note } : {}),
+        ...(typeof t.note === 'string' && t.note.trim()
+          ? { note: t.note }
+          : {}),
       }))
       .filter((t) => t.status || t.note)
       .sort((a, b) => {
@@ -7307,6 +7699,14 @@ export class OrdersService {
       throw new BadRequestException('Invalid phone number');
     }
 
+    const drizzle = this.drizzleRead();
+    if (drizzle) {
+      const orders = await drizzle.repository.findByPhone(
+        drizzle.tenantId,
+        normalized,
+      );
+      return orders.map((o) => this.toPublicDisplayDto(o));
+    }
     const orders = await this.prisma.order.findMany({
       where: {
         trashedAt: null,
@@ -7331,6 +7731,15 @@ export class OrdersService {
       queryStr = queryStr.substring(1).trim();
     }
 
+    const drizzle = this.drizzleRead();
+    if (drizzle) {
+      const order = await drizzle.repository.findByDisplayId(
+        drizzle.tenantId,
+        queryStr,
+      );
+      if (!order) throw new NotFoundException('Order not found');
+      return this.toPublicDisplayDto(order);
+    }
     const order = await this.prisma.order.findFirst({
       where: {
         trashedAt: null,
@@ -7350,6 +7759,15 @@ export class OrdersService {
       throw new BadRequestException('Invalid token');
     }
 
+    const drizzle = this.drizzleRead();
+    if (drizzle) {
+      const order = await drizzle.repository.findByViewToken(
+        drizzle.tenantId,
+        queryStr,
+      );
+      if (!order) throw new NotFoundException('Order not found');
+      return this.toPublicTokenDto(order);
+    }
     const order = await this.prisma.order.findFirst({
       where: { trashedAt: null, viewToken: queryStr },
       select: PUBLIC_TOKEN_SELECT,
@@ -7586,7 +8004,8 @@ export class OrdersService {
     // not move) and Cancelled (a cancelled order must hold no stock; its
     // Hold/Confirmed revival re-verifies through the status path).
     const goodsAlreadyLeft = ITEM_EDIT_BLOCKED_STATUSES.has(order.status.name);
-    const mustReReserve = !goodsAlreadyLeft && order.status.name !== 'Cancelled';
+    const mustReReserve =
+      !goodsAlreadyLeft && order.status.name !== 'Cancelled';
 
     await this.prisma.$transaction(async (tx) => {
       await tx.order.update({
@@ -7742,7 +8161,9 @@ export class OrdersService {
 
     // P7 §8.6: transition hook — post-commit enqueue, non-propagating
     // (confirm included: a confirm holds the remote order, Boss 2026-11-24).
-    if (['Cancelled', 'Confirmed', 'Delivered', 'Returned'].includes(newStatus)) {
+    if (
+      ['Cancelled', 'Confirmed', 'Delivered', 'Returned'].includes(newStatus)
+    ) {
       this.notifyStoreOrderPush(orderId);
     }
 
@@ -7821,7 +8242,9 @@ export class OrdersService {
     })) ?? []) as any[];
     const active = all.filter((r) => r?.status !== 'CLOSED');
     const arrived = (r: any) =>
-      r?.status === 'RECEIVED' || r?.status === 'RESTOCKED' || !!r?.stockReconciled;
+      r?.status === 'RECEIVED' ||
+      r?.status === 'RESTOCKED' ||
+      !!r?.stockReconciled;
     const unarrived = active.filter((r) => !arrived(r));
     if (unarrived.length > 0) {
       const first = unarrived[0];
@@ -7898,7 +8321,9 @@ export class OrdersService {
         continue;
       }
       const items =
-        rowItems.length > 0 ? rowItems : await orderItemsSnapshotForClient(tx, orderId);
+        rowItems.length > 0
+          ? rowItems
+          : await orderItemsSnapshotForClient(tx, orderId);
       if (items.length === 0) continue;
       await restoreStockForReturnTx(
         { db: tx, cancelReturnStock: this.cancelReturnStock },
@@ -7925,10 +8350,11 @@ export class OrdersService {
     if (typeof db?.order?.findMany !== 'function') return;
     let children: any[];
     try {
-      children = (await db.order.findMany({
-        where: { exchangeOfOrderId: id, trashedAt: null },
-        select: { id: true, displayId: true },
-      })) ?? [];
+      children =
+        (await db.order.findMany({
+          where: { exchangeOfOrderId: id, trashedAt: null },
+          select: { id: true, displayId: true },
+        })) ?? [];
     } catch {
       return;
     }
@@ -8124,10 +8550,7 @@ export class OrdersService {
    * gets at confirm never happened for an exchange and delivery-time
    * deduction had nothing allocated to deduct.
    */
-  async verifyStockForOrder(
-    orderId: string,
-    tx: Prisma.TransactionClient,
-  ) {
+  async verifyStockForOrder(orderId: string, tx: Prisma.TransactionClient) {
     const order = await tx.order.findFirst({
       where: { id: orderId },
       include: {
@@ -8226,12 +8649,11 @@ export class OrdersService {
             // shape as resolveAndApplyStock's allocate branch. The old
             // pinned single-row check threw a false "insufficient" for
             // stock split across bins/warehouses.
-            const availability =
-              await this.physicalAvailabilityByWarehouse(
-                tx,
-                comp.productId,
-                comp.variantId,
-              );
+            const availability = await this.physicalAvailabilityByWarehouse(
+              tx,
+              comp.productId,
+              comp.variantId,
+            );
             if (availability.rowCount === 0) {
               throw new BadRequestException(
                 `"${compProduct.name}" in combo has no physical stock record. Cannot confirm order without physical stock when Inventory Management is active.`,
@@ -8328,12 +8750,11 @@ export class OrdersService {
             // shape as resolveAndApplyStock's allocate branch. The old
             // pinned single-row check threw a false "insufficient" for
             // stock split across bins/warehouses.
-            const availability =
-              await this.physicalAvailabilityByWarehouse(
-                tx,
-                item.productId!,
-                item.variantId,
-              );
+            const availability = await this.physicalAvailabilityByWarehouse(
+              tx,
+              item.productId!,
+              item.variantId,
+            );
             if (availability.rowCount === 0) {
               throw new BadRequestException(
                 `"${product.name}" এর Physical Inventory-তে কোনো Stock রেকর্ড নেই। ` +
@@ -8394,12 +8815,11 @@ export class OrdersService {
             // pinned single-row check threw a false "insufficient" for
             // stock split across bins/warehouses, and the whole branch was
             // silently skipped when no warehouse was resolvable.
-            const availability =
-              await this.physicalAvailabilityByWarehouse(
-                tx,
-                item.productId!,
-                item.variantId,
-              );
+            const availability = await this.physicalAvailabilityByWarehouse(
+              tx,
+              item.productId!,
+              item.variantId,
+            );
             if (availability.rowCount === 0) {
               throw new BadRequestException(
                 `Insufficient physical stock for "${product.name}". No physical inventory record found.`,
@@ -8446,12 +8866,11 @@ export class OrdersService {
               (s, a) => s + a.quantity,
               0,
             );
-            const availability =
-              await this.physicalAvailabilityByWarehouse(
-                tx,
-                item.productId!,
-                item.variantId,
-              );
+            const availability = await this.physicalAvailabilityByWarehouse(
+              tx,
+              item.productId!,
+              item.variantId,
+            );
             const availableStock = reservation?.warehouseId
               ? (availability.byWarehouse.get(reservation.warehouseId) ?? 0)
               : availability.totalAvailable;
@@ -8481,14 +8900,20 @@ export class OrdersService {
     const metaInstant =
       (settingMap['tracking_meta_purchase_mode'] || 'validated') === 'instant';
     const tiktokInstant =
-      (settingMap['tracking_tiktok_purchase_mode'] || 'validated') === 'instant';
+      (settingMap['tracking_tiktok_purchase_mode'] || 'validated') ===
+      'instant';
 
     if (!metaInstant && !tiktokInstant) return;
 
     // Check order source eligibility before capturing
-    const eligibility = await this.eligibilityGate.checkOrderEvent('Purchase', order.id);
+    const eligibility = await this.eligibilityGate.checkOrderEvent(
+      'Purchase',
+      order.id,
+    );
     if (!eligibility.eligible) {
-      this.logger.log(`Skipping instant Purchase for order ${order.id}: ${eligibility.reason}`);
+      this.logger.log(
+        `Skipping instant Purchase for order ${order.id}: ${eligibility.reason}`,
+      );
       return;
     }
 
@@ -8516,7 +8941,9 @@ export class OrdersService {
           },
         },
       });
-      const map = Object.fromEntries(settings.map((s: any) => [s.key, s.value]));
+      const map = Object.fromEntries(
+        settings.map((s: any) => [s.key, s.value]),
+      );
       const order = await this.prisma.order.findFirst({
         where: { id: orderId },
         include: {
@@ -8524,7 +8951,9 @@ export class OrdersService {
             include: {
               product: {
                 select: {
-                  id: true, name: true, sku: true,
+                  id: true,
+                  name: true,
+                  sku: true,
                   category: { select: { name: true } },
                 },
               },
@@ -8567,9 +8996,12 @@ export class OrdersService {
         settings.map((s: any) => [s.key, s.value]),
       );
       const metaMode = settingMap['tracking_meta_purchase_mode'] || 'validated';
-      const tiktokMode = settingMap['tracking_tiktok_purchase_mode'] || 'validated';
-      const metaStatus = settingMap['tracking_meta_validated_status'] || 'Confirmed';
-      const tiktokStatus = settingMap['tracking_tiktok_validated_status'] || 'Confirmed';
+      const tiktokMode =
+        settingMap['tracking_tiktok_purchase_mode'] || 'validated';
+      const metaStatus =
+        settingMap['tracking_meta_validated_status'] || 'Confirmed';
+      const tiktokStatus =
+        settingMap['tracking_tiktok_validated_status'] || 'Confirmed';
 
       // Canonical trigger: a validated Purchase fires only when the order
       // reaches the configured validated status AND the provider is in
@@ -8583,13 +9015,22 @@ export class OrdersService {
       if (!metaFires && !tiktokFires) return;
 
       // Check order source eligibility before capturing
-      const eligibility = await this.eligibilityGate.checkOrderEvent('Purchase', order.id);
+      const eligibility = await this.eligibilityGate.checkOrderEvent(
+        'Purchase',
+        order.id,
+      );
       if (!eligibility.eligible) {
-        this.logger.log(`Skipping validated Purchase for order ${order.id}: ${eligibility.reason}`);
+        this.logger.log(
+          `Skipping validated Purchase for order ${order.id}: ${eligibility.reason}`,
+        );
         return;
       }
 
-      const result = await this.buildAndSendPurchaseEvent(order, 'validated', tx);
+      const result = await this.buildAndSendPurchaseEvent(
+        order,
+        'validated',
+        tx,
+      );
       // Instant capture already owns the canonical snapshot (same deterministic
       // eventId → DEDUPED): revive providers deferred at dispatch time so the
       // SAME event is now delivered to the validated-mode providers.
@@ -8659,9 +9100,20 @@ export class OrdersService {
       if (!phone) phone = shippingAddr.phone || '';
       if (!firstName) firstName = shippingAddr.name || '';
       if (!city) city = shippingAddr.city || shippingAddr.district || '';
-      if (!state) state = shippingAddr.state || shippingAddr.division || resolveDivision(shippingAddr.district) || '';
-      if (!zip) zip = shippingAddr.zip || shippingAddr.zipCode || shippingAddr.postalCode || '';
-      if (shippingAddr.country && !order.customerCountry) country = shippingAddr.country;
+      if (!state)
+        state =
+          shippingAddr.state ||
+          shippingAddr.division ||
+          resolveDivision(shippingAddr.district) ||
+          '';
+      if (!zip)
+        zip =
+          shippingAddr.zip ||
+          shippingAddr.zipCode ||
+          shippingAddr.postalCode ||
+          '';
+      if (shippingAddr.country && !order.customerCountry)
+        country = shippingAddr.country;
     }
 
     // Fallback to CustomerProfile for fields not in the snapshot
@@ -8686,7 +9138,13 @@ export class OrdersService {
       // content row survives on every provider.
       const price = Number(i.price);
       return {
-        id: i.skuSnapshot || i.variant?.sku || i.product?.sku || i.productId || i.comboId || '',
+        id:
+          i.skuSnapshot ||
+          i.variant?.sku ||
+          i.product?.sku ||
+          i.productId ||
+          i.comboId ||
+          '',
         quantity: i.quantity,
         ...(Number.isFinite(price) ? { item_price: price } : {}),
       };
@@ -8723,12 +9181,13 @@ export class OrdersService {
     // exact identity that existed at checkout — not a later-mutated live context.
     // The dispatcher reads this snapshot field instead of dereferencing ctxId
     // against the mutable TrackingContext table.
-    let trackingIdentity: import('../tracking/tracking-snapshot.types').FrozenTrackingIdentity | undefined;
+    let trackingIdentity:
+      | import('../tracking/tracking-snapshot.types').FrozenTrackingIdentity
+      | undefined;
     // External-site orders carry checkout attribution on the order itself
     // (no EcoMate journey context exists) — seed identity from it; a live
     // context below still wins field-by-field via the merge after.
-    const storedClickIds =
-      (order.attribution as any)?.clickIds ?? {};
+    const storedClickIds = (order.attribution as any)?.clickIds ?? {};
     if (Object.keys(storedClickIds).length) {
       trackingIdentity = {
         ip: (order.attribution as any)?.ip || undefined,
@@ -8747,9 +9206,12 @@ export class OrdersService {
     }
     if (order.trackingSessionId) {
       try {
-        const ctx = await this.trackingContext.getByCtxId(order.trackingSessionId);
+        const ctx = await this.trackingContext.getByCtxId(
+          order.trackingSessionId,
+        );
         if (ctx) {
-          const identifiers = (ctx.identifiers ?? {}) as unknown as StoredIdentifiers;
+          const identifiers = (ctx.identifiers ??
+            {}) as unknown as StoredIdentifiers;
           trackingIdentity = {
             ...trackingIdentity,
             ip: ctx.ip || trackingIdentity?.ip,
@@ -8760,7 +9222,8 @@ export class OrdersService {
             fbp: identifiers.meta?.fbp?.value || trackingIdentity?.fbp,
             fbc: identifiers.meta?.fbc?.value || trackingIdentity?.fbc,
             gclid: identifiers.google?.gclid?.value || trackingIdentity?.gclid,
-            ttclid: identifiers.tiktok?.ttclid?.value || trackingIdentity?.ttclid,
+            ttclid:
+              identifiers.tiktok?.ttclid?.value || trackingIdentity?.ttclid,
           };
         }
       } catch {
@@ -8776,32 +9239,40 @@ export class OrdersService {
       actionSource,
       configSnapshot: configSnapshot as unknown as Record<string, unknown>,
       payload: {
-          value: totalValue,
-          currency: (configSnapshot as any).currency || 'BDT',
-          content_ids: itemsList
-            .map((i: any) => i.skuSnapshot || i.variant?.sku || i.product?.sku || i.productId || i.comboId || '')
-            .filter(Boolean),
-          content_type: 'product',
-          content_name: contentName,
-          content_category: contentCategory,
-          contents,
-          num_items: itemsList.reduce(
-            (s: number, i: any) => s + (i.quantity || 0),
-            0,
-          ),
-          customerId: order.customerId ?? undefined,
-          orderId: businessOrderId,
-          ...(trackingIdentity ? { trackingIdentity } : {}),
-          customer: {
-            email: email || undefined,
-            phone: phone || undefined,
-            firstName: firstName || undefined,
-            lastName: lastName || undefined,
-            city: city || undefined,
-            state: state || undefined,
-            zip: zip || undefined,
-            country: country || undefined,
-          },
+        value: totalValue,
+        currency: (configSnapshot as any).currency || 'BDT',
+        content_ids: itemsList
+          .map(
+            (i: any) =>
+              i.skuSnapshot ||
+              i.variant?.sku ||
+              i.product?.sku ||
+              i.productId ||
+              i.comboId ||
+              '',
+          )
+          .filter(Boolean),
+        content_type: 'product',
+        content_name: contentName,
+        content_category: contentCategory,
+        contents,
+        num_items: itemsList.reduce(
+          (s: number, i: any) => s + (i.quantity || 0),
+          0,
+        ),
+        customerId: order.customerId ?? undefined,
+        orderId: businessOrderId,
+        ...(trackingIdentity ? { trackingIdentity } : {}),
+        customer: {
+          email: email || undefined,
+          phone: phone || undefined,
+          firstName: firstName || undefined,
+          lastName: lastName || undefined,
+          city: city || undefined,
+          state: state || undefined,
+          zip: zip || undefined,
+          country: country || undefined,
+        },
       },
     };
   }
@@ -8810,7 +9281,9 @@ export class OrdersService {
     order: any,
     mode: 'instant' | 'validated',
     tx?: Prisma.TransactionClient,
-  ): Promise<{ status: 'CAPTURED' | 'DEDUPED'; snapshotId?: string } | undefined> {
+  ): Promise<
+    { status: 'CAPTURED' | 'DEDUPED'; snapshotId?: string } | undefined
+  > {
     // CRITICAL: The business event_time MUST always represent the original order
     // creation instant (T0), regardless of when the Purchase is triggered.
     // For validated mode, the Purchase is DISPATCHED at T1 (confirmation time)
@@ -8869,9 +9342,14 @@ export class OrdersService {
       if (fromStatusName && fromStatusName === toStatusName) return;
 
       // Check order source eligibility before capturing lifecycle event
-      const eligibility = await this.eligibilityGate.checkOrderEvent(mapping.eventType, order.id);
+      const eligibility = await this.eligibilityGate.checkOrderEvent(
+        mapping.eventType,
+        order.id,
+      );
       if (!eligibility.eligible) {
-        this.logger.log(`Skipping ${mapping.eventType} for order ${order.id}: ${eligibility.reason}`);
+        this.logger.log(
+          `Skipping ${mapping.eventType} for order ${order.id}: ${eligibility.reason}`,
+        );
         return;
       }
 
@@ -8916,9 +9394,14 @@ export class OrdersService {
   ): Promise<void> {
     try {
       // Check order source eligibility before capturing
-      const eligibility = await this.eligibilityGate.checkOrderEvent('OrderPlaced', order.id);
+      const eligibility = await this.eligibilityGate.checkOrderEvent(
+        'OrderPlaced',
+        order.id,
+      );
       if (!eligibility.eligible) {
-        this.logger.log(`Skipping OrderPlaced for order ${order.id}: ${eligibility.reason}`);
+        this.logger.log(
+          `Skipping OrderPlaced for order ${order.id}: ${eligibility.reason}`,
+        );
         return;
       }
 
@@ -8954,9 +9437,14 @@ export class OrdersService {
   private async fireRefundEvent(order: any, tx?: Prisma.TransactionClient) {
     try {
       // Check order source eligibility before capturing
-      const eligibility = await this.eligibilityGate.checkOrderEvent('Refund', order.id);
+      const eligibility = await this.eligibilityGate.checkOrderEvent(
+        'Refund',
+        order.id,
+      );
       if (!eligibility.eligible) {
-        this.logger.log(`Skipping Refund for order ${order.id}: ${eligibility.reason}`);
+        this.logger.log(
+          `Skipping Refund for order ${order.id}: ${eligibility.reason}`,
+        );
         return;
       }
 
@@ -9031,13 +9519,27 @@ export class OrdersService {
             value: -totalValue,
             currency: (configSnapshot as any).currency || 'BDT',
             content_ids: itemsList
-              .map((i: any) => i.skuSnapshot || i.variant?.sku || i.product?.sku || i.productId || i.comboId || '')
+              .map(
+                (i: any) =>
+                  i.skuSnapshot ||
+                  i.variant?.sku ||
+                  i.product?.sku ||
+                  i.productId ||
+                  i.comboId ||
+                  '',
+              )
               .filter(Boolean),
             content_type: 'product',
             contents: itemsList.map((i: any) => {
               const price = Number(i.price);
               return {
-                id: i.skuSnapshot || i.variant?.sku || i.product?.sku || i.productId || i.comboId || '',
+                id:
+                  i.skuSnapshot ||
+                  i.variant?.sku ||
+                  i.product?.sku ||
+                  i.productId ||
+                  i.comboId ||
+                  '',
                 quantity: i.quantity,
                 ...(Number.isFinite(price) ? { item_price: price } : {}),
               };

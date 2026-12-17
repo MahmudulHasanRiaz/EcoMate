@@ -1,0 +1,1803 @@
+import { Prisma } from '@prisma/client';
+import type { DatabaseService } from '../database/database.service';
+import type { TenantTx } from '../database/database.types';
+import { normalizePhone } from '../common/utils/phone-utils';
+import { extractScanIdentifier } from '../scanner/scanner-resolver';
+import { phoneSpellings } from './order-search';
+
+/**
+ * Drizzle read path for orders (packet10, dual-path flag-off,
+ * products pattern). Covers the SAFE pure-read slice only —
+ * money-adjacent reads, never money/stock mutation:
+ * - findAll: offset list + count + status groupBy, every
+ *   filter (trash/kind/exchangeScope/search/status/payment/
+ *   courier/store/channel/showroom/marketing/assignee/date)
+ *   and the list include (customer select, status full,
+ *   items + product select, payments full, shipment full,
+ *   showroom/assignee/exchangeOf/returnOf selects, editLock
+ *   full + user select, latest dispatch, _count returns/
+ *   exchanges). Meta shaping stays in the service.
+ * - findMyOrders / findMyOrderById: customer-scoped list and
+ *   detail (status/items+product/payments(+verifier)/
+ *   shipment/dispatchLogs/dispatches).
+ * - bulkOrders: id-set read with items+product+variant
+ *   (+attribute values full chain), payments, dispatches.
+ * - getRemainingFulfillmentOrder: order + items + dispatches
+ *   behind the remaining-fulfillment derivation (the maths
+ *   stays in the service, shared by both paths).
+ * - staffProfiles: the getStaff profile read (central org
+ *   membership resolution stays in the service).
+ * - findByPhone / findByDisplayId / findByViewToken: the
+ *   public tracking selects (PUBLIC_DISPLAY_SELECT /
+ *   PUBLIC_TOKEN_SELECT shapes; DTO redaction stays in the
+ *   service on both paths).
+ * - Staff-performance reads: employees page + count,
+ *   profiles by central id, staff events / assigned orders
+ *   in range, handled-order details, drilldown event/
+ *   assigned id sets + drilldown orders, and the drilldown's
+ *   employee->profile resolution. Aggregation/cohort maths
+ *   stays in OrderStaffPerformanceService, shared.
+ *
+ * EXCLUSIONS — deliberately NOT converted, stay on Prisma:
+ * - findOne detail (deep nested variant/product/returns/
+ *   exchange include + legacy timeline-actor and payment-
+ *   recorder resolution + phone-block states): next slice.
+ * - Every write and every read inside a write closure:
+ *   create/updateOrder/addNote/updateStatus/partial-return/
+ *   payment proof+verify/addItem/removeItem/bulk status/
+ *   dispatch/assign, rotateViewToken, cancelByCustomer,
+ *   trash/restore/backfill, transitions and their side
+ *   effects, stock verification/application, display-id
+ *   minting, referral/commission/journal/COD-alert hooks,
+ *   tracking-event builders, edit-lock claim/heartbeat
+ *   (exactly-once/lease), order-others (tracking payload
+ *   projection), staff-event recording + backfill and the
+ *   employee resolution inside it. No stock or money write,
+ *   no exactly-once claim is touched by this batch.
+ * - getDefaultOfficeNote: read inside the create closure.
+ *
+ * Why parameterized pure SQL on tx.query instead of the
+ * Drizzle query builder: Boss's SQL-first principle
+ * (DECISIONS.md, PLAN-v3 §1.5) — $1-placeholder SQL is the
+ * shared truth a future Rust/SQLx service reuses verbatim,
+ * and it gives exact control over the shape traps here:
+ * tenant_id -> tenantId, TIMESTAMP(3) without time zone
+ * (`AT TIME ZONE 'UTC'` reproduces Prisma's wall-time-as-UTC
+ * reading on any host TZ), enum labels pinned ::text, the
+ * Decimal columns, JSONB passthrough (pg parses to the same
+ * JS values Prisma returns; SQL NULL and JSON 'null' both
+ * read back as JS null, as on the Prisma path), String[]
+ * ingestFlags passthrough, and parent-first bounded child
+ * queries (= ANY($ids), never a relational deep join /
+ * deep-OFFSET JSON trap, never N+1).
+ *
+ * Column specs below are generated from prisma/schema.prisma
+ * scalar fields in model order (tenantId first, as Prisma
+ * returns it) and checked in; a schema change to a covered
+ * model must update its spec in the same change or the
+ * golden diff fails. Kinds: v verbatim, d/D Decimal
+ * (non-null/nullable), t/T DateTime, j Json, e enum.
+ *
+ * DECIMAL / MONEY — read-only, prep-only, golden proof owed
+ * (products/coupons precedent): every Decimal column
+ * (Order subtotal/shippingCharge/discount/autoDiscount/
+ * total/partialAmount/shippingCost/exchangedCreditAmount/
+ * settlementDelta, OrderItem price/addonAmount/
+ * addonCostAmount/costSnapshot, Payment amount/feeAmount/
+ * appliedCreditAmount, Dispatch courierAmount, variant
+ * price/salePrice/standardCost, Employee salary) is pinned
+ * ::text in SQL and mapped through `new Prisma.Decimal(v)`
+ * — the identical class Prisma itself returns, with
+ * identical JSON, built from the exact decimal string,
+ * never a float. Nullable Decimals map SQL NULL -> null,
+ * never Decimal(0). No arithmetic happens here; the
+ * service-side Number(total) derivations are unchanged on
+ * both paths. Unit tests prove mapping/JSON equivalence
+ * locally; the golden/equivalence proof (DEC-22) must pass
+ * before 'orders.reads' is enabled anywhere. Flag-off is
+ * the containment until then; flipping it off is the
+ * rollback.
+ *
+ * Filter semantics mirror the Prisma where-builder, with
+ * deliberate literal-match deviations (media/products
+ * precedent): search contains is ILIKE with %, _ and \
+ * escaped (ESCAPE '\') so a term can never widen the match
+ * — Prisma's contains leaves %/_ as LIKE wildcards.
+ * Phone search keeps the exact-spellings / digits-core
+ * rules of order-search.ts (shared helpers, not a copy).
+ * findByDisplayId equals-insensitive is an escaped exact
+ * ILIKE. Enum filter values bind with an explicit enum
+ * cast, so an invalid value is a Postgres error where
+ * Prisma raised a validation error (error shape differs;
+ * valid values behave identically). Sort column/direction
+ * resolve through a fixed whitelist (Order scalar fields,
+ * asc/desc); anything else throws instead of reaching SQL
+ * (Prisma likewise rejected unknown sort keys). Deliberate
+ * stabilisations inside previously-unspecified Prisma
+ * order: list rows get an id tiebreaker, items/payments by
+ * (createdAt, id), dispatches/dispatchLogs latest-first by
+ * (createdAt, id) desc, attribute values by (attributeId,
+ * sortOrder, id). Specified orderings keep their exact
+ * Prisma keys.
+ *
+ * Tenant isolation is defence-in-depth: withTenant sets the
+ * tx-local app.tenant_id GUC (RLS FORCE + tenant_isolation
+ * policy) AND every query/subquery/join carries an explicit
+ * tenant_id = $1 predicate, so a cross-tenant customer/
+ * status/item/payment/dispatch can never surface through
+ * an include (a corrupt cross-tenant FK target reads as
+ * null/empty, as it does under Prisma + RLS). The tenantId
+ * argument must come from requireTenantId() (validated
+ * request context), never from request input. Note the
+ * Prisma path has NO tenant filter in the query itself —
+ * it relies on RLS alone; the explicit predicates here only
+ * narrow to the same rows. Public lookups (phone/displayId/
+ * viewToken) run under the same tenant context the Prisma
+ * path's RLS relied on; no tenant is ever taken from the
+ * lookup input.
+ *
+ * Failure contract: errors surface to the caller. There is
+ * no silent fallback to Prisma on a Drizzle error —
+ * flipping the 'orders.reads' closure flag off is the
+ * rollback. Selection lives in OrdersService /
+ * OrderStaffPerformanceService via ClosureFlagsService;
+ * this repository is flag-agnostic.
+ */
+
+type ColKind = 'v' | 'd' | 'D' | 't' | 'T' | 'j' | 'e';
+type ColSpec = readonly [field: string, column: string, kind: ColKind];
+
+function toDate(value: unknown): Date {
+  return value instanceof Date ? value : new Date(value as string);
+}
+
+/**
+ * Escape LIKE/ILIKE metacharacters so search text matches
+ * literally (skill: mode 'insensitive' = ILIKE + escaped
+ * % _ \).
+ */
+export function escapeLikePattern(value: string): string {
+  return value.replace(/[\\%_]/g, (ch) => `\\${ch}`);
+}
+
+/**
+ * Exact decimal string -> Prisma.Decimal (see money note in
+ * the header). Anything else (number included) is a contract
+ * breach and throws rather than routing money through a float.
+ */
+export function toPrismaDecimal(value: unknown): Prisma.Decimal {
+  if (value instanceof Prisma.Decimal) return value;
+  if (typeof value !== 'string') {
+    throw new Error(
+      `Expected DECIMAL wire value as string, got ${typeof value}; ` +
+        'refusing to map money through a non-string value',
+    );
+  }
+  return new Prisma.Decimal(value);
+}
+
+/** Nullable Decimal column: SQL NULL -> null, never Decimal(0). */
+export function toNullablePrismaDecimal(value: unknown): Prisma.Decimal | null {
+  return value === null || value === undefined ? null : toPrismaDecimal(value);
+}
+
+/** SELECT column list for alias, in spec (Prisma model) order. */
+function colsSql(alias: string, spec: readonly ColSpec[], prefix = ''): string {
+  return spec
+    .map(([field, column, kind]) => {
+      const col = `${alias}."${column}"`;
+      const as = `"${prefix}${field}"`;
+      if (kind === 'd' || kind === 'D' || kind === 'e') {
+        return `${col}::text AS ${as}`;
+      }
+      if (kind === 't' || kind === 'T') {
+        return `(${col} AT TIME ZONE 'UTC') AS ${as}`;
+      }
+      return `${col} AS ${as}`;
+    })
+    .join(', ');
+}
+
+/** Map one raw tx.query row to the exact Prisma scalar shape. */
+export function mapSpecRow(
+  row: Record<string, unknown>,
+  spec: readonly ColSpec[],
+  prefix = '',
+): Record<string, unknown> {
+  const out: Record<string, unknown> = {};
+  for (const [field, , kind] of spec) {
+    const value = row[`${prefix}${field}`];
+    if (kind === 'd') out[field] = toPrismaDecimal(value);
+    else if (kind === 'D') out[field] = toNullablePrismaDecimal(value);
+    else if (kind === 't') out[field] = toDate(value);
+    else if (kind === 'T') {
+      out[field] = value === null || value === undefined ? null : toDate(value);
+    } else if (kind === 'j') out[field] = value ?? null;
+    else out[field] = value ?? null;
+  }
+  return out;
+}
+
+/** Joined row or null when the LEFT JOIN found no tenant row. */
+function mapJoined(
+  row: Record<string, unknown>,
+  spec: readonly ColSpec[],
+  prefix: string,
+): Record<string, unknown> | null {
+  if (row[`${prefix}id`] === null || row[`${prefix}id`] === undefined) {
+    return null;
+  }
+  return mapSpecRow(row, spec, prefix);
+}
+
+const READ_OPTIONS = {
+  accessMode: 'read-only',
+  operationClass: 'read',
+} as const;
+
+type Tx = Pick<TenantTx, 'query'>;
+type Row = Record<string, unknown>;
+
+/** Bind helper: params[0] is always the tenant id ($1). */
+class Params {
+  readonly values: unknown[];
+  constructor(tenantId: string) {
+    this.values = [tenantId];
+  }
+  bind(value: unknown): string {
+    this.values.push(value);
+    return `$${this.values.length}`;
+  }
+}
+const ORDER_SPEC: ColSpec[] = [
+  ['tenantId', 'tenant_id', 'v'],
+  ['id', 'id', 'v'],
+  ['displayId', 'displayId', 'v'],
+  ['kind', 'kind', 'e'],
+  ['returnOfOrderId', 'returnOfOrderId', 'v'],
+  ['exchangeOfOrderId', 'exchangeOfOrderId', 'v'],
+  ['exchangeScope', 'exchangeScope', 'v'],
+  ['returnedAt', 'returnedAt', 'T'],
+  ['firstDeliveredAt', 'firstDeliveredAt', 'T'],
+  ['revenueDate', 'revenueDate', 'T'],
+  ['revenueDateSource', 'revenueDateSource', 'v'],
+  ['stockRestored', 'stockRestored', 'v'],
+  ['customerId', 'customerId', 'v'],
+  ['statusId', 'statusId', 'v'],
+  ['subtotal', 'subtotal', 'd'],
+  ['shippingCharge', 'shippingCharge', 'd'],
+  ['discount', 'discount', 'd'],
+  ['discountType', 'discountType', 'v'],
+  ['autoDiscount', 'autoDiscount', 'd'],
+  ['autoDiscountBreakdown', 'autoDiscountBreakdown', 'j'],
+  ['total', 'total', 'd'],
+  ['shippingAddress', 'shippingAddress', 'j'],
+  ['billingAddress', 'billingAddress', 'j'],
+  ['customerNotes', 'customerNotes', 'v'],
+  ['officeNotes', 'officeNotes', 'v'],
+  ['courierService', 'courierService', 'e'],
+  ['courierConsignmentId', 'courierConsignmentId', 'v'],
+  ['courierTrackingCode', 'courierTrackingCode', 'v'],
+  ['courierStatus', 'courierStatus', 'v'],
+  ['assignedToId', 'assignedToId', 'v'],
+  ['assignedAt', 'assignedAt', 'T'],
+  ['timeline', 'timeline', 'j'],
+  ['createdAt', 'createdAt', 't'],
+  ['updatedAt', 'updatedAt', 't'],
+  ['guestName', 'guestName', 'v'],
+  ['guestPhone', 'guestPhone', 'v'],
+  ['secondaryPhone', 'secondaryPhone', 'v'],
+  ['customerEmail', 'customerEmail', 'v'],
+  ['customerPhone', 'customerPhone', 'v'],
+  ['customerFirstName', 'customerFirstName', 'v'],
+  ['customerLastName', 'customerLastName', 'v'],
+  ['customerCity', 'customerCity', 'v'],
+  ['customerState', 'customerState', 'v'],
+  ['customerZip', 'customerZip', 'v'],
+  ['customerCountry', 'customerCountry', 'v'],
+  ['paymentOptionType', 'paymentOptionType', 'e'],
+  ['source', 'source', 'e'],
+  ['salesChannel', 'salesChannel', 'e'],
+  ['sourcePlatform', 'sourcePlatform', 'v'],
+  ['sourceType', 'sourceType', 'v'],
+  ['sourceEntity', 'sourceEntity', 'v'],
+  ['channel', 'channel', 'e'],
+  ['channelEntity', 'channelEntity', 'v'],
+  ['sourceSlug', 'sourceSlug', 'v'],
+  ['acquisitionType', 'acquisitionType', 'e'],
+  ['channelMappedAt', 'channelMappedAt', 'T'],
+  ['posSessionId', 'posSessionId', 'v'],
+  ['idempotencyKey', 'idempotencyKey', 'v'],
+  ['paymentStatus', 'paymentStatus', 'e'],
+  ['paymentProof', 'paymentProof', 'j'],
+  ['partialAmount', 'partialAmount', 'D'],
+  ['viewToken', 'viewToken', 'v'],
+  ['trackingSessionId', 'trackingSessionId', 'v'],
+  ['selectedShippingOptionId', 'selectedShippingOptionId', 'v'],
+  ['shippingChargeOverridden', 'shippingChargeOverridden', 'v'],
+  ['shippingCost', 'shippingCost', 'D'],
+  ['shippingCostSource', 'shippingCostSource', 'v'],
+  ['trashedAt', 'trashedAt', 'T'],
+  ['exchangedCreditAmount', 'exchangedCreditAmount', 'D'],
+  ['settlementStatus', 'settlementStatus', 'v'],
+  ['settlementDelta', 'settlementDelta', 'D'],
+  ['settlementSettledAt', 'settlementSettledAt', 'T'],
+  ['ipAddress', 'ipAddress', 'v'],
+  ['userAgent', 'userAgent', 'v'],
+  ['attribution', 'attribution', 'j'],
+  ['salesChannelType', 'salesChannelType', 'e'],
+  ['showroomId', 'showroomId', 'v'],
+  ['marketingChannel', 'marketingChannel', 'e'],
+  ['storeId', 'storeId', 'v'],
+  ['externalOrderId', 'externalOrderId', 'v'],
+  ['ingestFlags', 'ingestFlags', 'v'],
+  ['storeMetadata', 'storeMetadata', 'j'],
+];
+
+const ORDER_ITEM_SPEC: ColSpec[] = [
+  ['tenantId', 'tenant_id', 'v'],
+  ['id', 'id', 'v'],
+  ['orderId', 'orderId', 'v'],
+  ['productId', 'productId', 'v'],
+  ['variantId', 'variantId', 'v'],
+  ['comboId', 'comboId', 'v'],
+  ['comboSelection', 'comboSelection', 'j'],
+  ['customization', 'customization', 'j'],
+  ['addonAmount', 'addonAmount', 'D'],
+  ['addonCostAmount', 'addonCostAmount', 'D'],
+  ['quantity', 'quantity', 'v'],
+  ['price', 'price', 'd'],
+  ['costSnapshot', 'costSnapshot', 'D'],
+  ['costType', 'costType', 'v'],
+  ['isManual', 'isManual', 'v'],
+  ['manualName', 'manualName', 'v'],
+  ['skuSnapshot', 'skuSnapshot', 'v'],
+  ['managedStockReserved', 'managedStockReserved', 'v'],
+  ['managedStockDeducted', 'managedStockDeducted', 'v'],
+  ['sourceWarehouseId', 'sourceWarehouseId', 'v'],
+  ['sourceOrderItemId', 'sourceOrderItemId', 'v'],
+  ['createdAt', 'createdAt', 't'],
+];
+
+const PAYMENT_SPEC: ColSpec[] = [
+  ['tenantId', 'tenant_id', 'v'],
+  ['id', 'id', 'v'],
+  ['orderId', 'orderId', 'v'],
+  ['gatewayCode', 'gatewayCode', 'v'],
+  ['accountId', 'accountId', 'v'],
+  ['amount', 'amount', 'd'],
+  ['transactionId', 'transactionId', 'v'],
+  ['providerPaymentId', 'providerPaymentId', 'v'],
+  ['screenshot', 'screenshot', 'v'],
+  ['account', 'account', 'v'],
+  ['recordedBy', 'recordedBy', 'v'],
+  ['submittedBy', 'submittedBy', 'v'],
+  ['recordedAt', 'recordedAt', 't'],
+  ['status', 'status', 'e'],
+  ['verifiedBy', 'verifiedBy', 'v'],
+  ['verifiedAt', 'verifiedAt', 'T'],
+  ['verificationSource', 'verificationSource', 'v'],
+  ['notes', 'notes', 'v'],
+  ['feeAmount', 'feeAmount', 'D'],
+  ['sourceOrderId', 'sourceOrderId', 'v'],
+  ['appliedCreditAmount', 'appliedCreditAmount', 'D'],
+  ['sourcePaymentId', 'sourcePaymentId', 'v'],
+  ['journalEntryId', 'journalEntryId', 'v'],
+  ['reversalJournalEntryId', 'reversalJournalEntryId', 'v'],
+  ['createdAt', 'createdAt', 't'],
+];
+
+const SHIPMENT_SPEC: ColSpec[] = [
+  ['tenantId', 'tenant_id', 'v'],
+  ['id', 'id', 'v'],
+  ['orderId', 'orderId', 'v'],
+  ['trackingNo', 'trackingNo', 'v'],
+  ['courier', 'courier', 'v'],
+  ['status', 'status', 'v'],
+  ['createdAt', 'createdAt', 't'],
+  ['updatedAt', 'updatedAt', 't'],
+];
+
+const DISPATCH_SPEC: ColSpec[] = [
+  ['tenantId', 'tenant_id', 'v'],
+  ['id', 'id', 'v'],
+  ['orderId', 'orderId', 'v'],
+  ['courier', 'courier', 'e'],
+  ['courierInvoiceRef', 'courierInvoiceRef', 'v'],
+  ['consignmentId', 'consignmentId', 'v'],
+  ['trackingCode', 'trackingCode', 'v'],
+  ['trackingUrl', 'trackingUrl', 'v'],
+  ['status', 'status', 'e'],
+  ['courierStatus', 'courierStatus', 'v'],
+  ['courierStatusAt', 'courierStatusAt', 'T'],
+  ['courierAmount', 'courierAmount', 'D'],
+  ['courierCancelRef', 'courierCancelRef', 'v'],
+  ['courierCancelAt', 'courierCancelAt', 'T'],
+  ['courierCancelResponse', 'courierCancelResponse', 'j'],
+  ['courierCancelMode', 'courierCancelMode', 'e'],
+  ['panelCancelConfirmedAt', 'panelCancelConfirmedAt', 'T'],
+  ['panelCancelConfirmedBy', 'panelCancelConfirmedBy', 'v'],
+  ['credentialSetId', 'credentialSetId', 'v'],
+  ['courierStoreShopId', 'courierStoreShopId', 'v'],
+  ['lastSyncedAt', 'lastSyncedAt', 'T'],
+  ['handedOverAt', 'handedOverAt', 'T'],
+  ['pickedUpAt', 'pickedUpAt', 'T'],
+  ['deliveredAt', 'deliveredAt', 'T'],
+  ['productMapping', 'productMapping', 'j'],
+  ['notes', 'notes', 'v'],
+  ['flaggedAt', 'flaggedAt', 'T'],
+  ['createdAt', 'createdAt', 't'],
+  ['updatedAt', 'updatedAt', 't'],
+];
+
+const DISPATCH_LOG_SPEC: ColSpec[] = [
+  ['tenantId', 'tenant_id', 'v'],
+  ['id', 'id', 'v'],
+  ['orderId', 'orderId', 'v'],
+  ['courier', 'courier', 'v'],
+  ['status', 'status', 'v'],
+  ['message', 'message', 'v'],
+  ['requestPayload', 'requestPayload', 'j'],
+  ['responsePayload', 'responsePayload', 'j'],
+  ['consignmentId', 'consignmentId', 'v'],
+  ['trackingCode', 'trackingCode', 'v'],
+  ['createdAt', 'createdAt', 't'],
+];
+
+const ORDER_STATUS_SPEC: ColSpec[] = [
+  ['tenantId', 'tenant_id', 'v'],
+  ['id', 'id', 'v'],
+  ['name', 'name', 'v'],
+  ['color', 'color', 'v'],
+  ['nextStatuses', 'nextStatuses', 'j'],
+  ['isInitial', 'isInitial', 'v'],
+  ['isFinal', 'isFinal', 'v'],
+  ['sortOrder', 'sortOrder', 'v'],
+  ['createdAt', 'createdAt', 't'],
+];
+
+const EDIT_LOCK_SPEC: ColSpec[] = [
+  ['tenantId', 'tenant_id', 'v'],
+  ['id', 'id', 'v'],
+  ['orderId', 'orderId', 'v'],
+  ['userId', 'userId', 'v'],
+  ['acquiredAt', 'acquiredAt', 't'],
+  ['heartbeatAt', 'heartbeatAt', 't'],
+  ['expiresAt', 'expiresAt', 't'],
+];
+
+const VARIANT_SPEC: ColSpec[] = [
+  ['tenantId', 'tenant_id', 'v'],
+  ['id', 'id', 'v'],
+  ['productId', 'productId', 'v'],
+  ['sku', 'sku', 'v'],
+  ['sortOrder', 'sortOrder', 'v'],
+  ['price', 'price', 'D'],
+  ['salePrice', 'salePrice', 'D'],
+  ['managedStockQuantity', 'stock', 'v'],
+  ['standardCost', 'standardCost', 'D'],
+  ['image', 'image', 'v'],
+  ['images', 'images', 'j'],
+  ['isActive', 'isActive', 'v'],
+  ['createdAt', 'createdAt', 't'],
+  ['updatedAt', 'updatedAt', 't'],
+  ['reservedStock', 'reservedStock', 'v'],
+  ['warehouseId', 'warehouseId', 'v'],
+  ['binLocationId', 'binLocationId', 'v'],
+];
+
+const EMPLOYEE_SPEC: ColSpec[] = [
+  ['tenantId', 'tenant_id', 'v'],
+  ['id', 'id', 'v'],
+  ['betterAuthUserId', 'betterAuthUserId', 'v'],
+  ['employeeId', 'employeeId', 'v'],
+  ['departmentId', 'departmentId', 'v'],
+  ['designationId', 'designationId', 'v'],
+  ['accessPresetId', 'accessPresetId', 'v'],
+  ['reportingToId', 'reportingToId', 'v'],
+  ['employmentType', 'employmentType', 'e'],
+  ['status', 'status', 'e'],
+  ['joiningDate', 'joiningDate', 't'],
+  ['exitDate', 'exitDate', 'T'],
+  ['salary', 'salary', 'D'],
+  ['bankAccountNo', 'bankAccountNo', 'v'],
+  ['bankName', 'bankName', 'v'],
+  ['profilePictureUrl', 'profilePictureUrl', 'v'],
+  ['notes', 'notes', 'v'],
+  ['dateOfBirth', 'dateOfBirth', 'T'],
+  ['gender', 'gender', 'e'],
+  ['nationality', 'nationality', 'v'],
+  ['nidNumber', 'nidNumber', 'v'],
+  ['presentAddress', 'presentAddress', 'v'],
+  ['permanentAddress', 'permanentAddress', 'v'],
+  ['emergencyContactName', 'emergencyContactName', 'v'],
+  ['emergencyContactPhone', 'emergencyContactPhone', 'v'],
+  ['emergencyContactRelation', 'emergencyContactRelation', 'v'],
+  ['confirmationDate', 'confirmationDate', 'T'],
+  ['exitReason', 'exitReason', 'v'],
+  ['attendanceMethod', 'attendanceMethod', 'e'],
+  ['createdAt', 'createdAt', 't'],
+  ['updatedAt', 'updatedAt', 't'],
+];
+
+/** Map one raw order row to the exact Prisma Order shape. */
+export function mapOrderRow(row: Row): Row {
+  return mapSpecRow(row, ORDER_SPEC);
+}
+
+/** Customer select of the list/bulk includes. */
+const CUSTOMER_SELECT_SPEC: ColSpec[] = [
+  ['id', 'id', 'v'],
+  ['name', 'name', 'v'],
+  ['email', 'email', 'v'],
+  ['phone', 'phone', 'v'],
+];
+
+/** Showroom (Warehouse) select of the list include. */
+const SHOWROOM_SELECT_SPEC: ColSpec[] = [
+  ['id', 'id', 'v'],
+  ['name', 'name', 'v'],
+];
+
+/** Assignee / edit-lock user / payment verifier select. */
+const USER_SELECT_SPEC: ColSpec[] = [
+  ['id', 'id', 'v'],
+  ['firstName', 'firstName', 'v'],
+  ['lastName', 'lastName', 'v'],
+];
+
+/** Edit-lock user select (no id, exactly as Prisma). */
+const LOCK_USER_SELECT_SPEC: ColSpec[] = [
+  ['firstName', 'firstName', 'v'],
+  ['lastName', 'lastName', 'v'],
+];
+
+/** Exchange/return-of select of the list include. */
+const LINKED_ORDER_SELECT_SPEC: ColSpec[] = [
+  ['id', 'id', 'v'],
+  ['displayId', 'displayId', 'v'],
+];
+
+type ProductSelectKind = 'list' | 'my' | 'bulk';
+
+const PRODUCT_SELECT_SPECS: Record<ProductSelectKind, ColSpec[]> = {
+  list: [
+    ['id', 'id', 'v'],
+    ['name', 'name', 'v'],
+    ['images', 'images', 'j'],
+  ],
+  my: [
+    ['id', 'id', 'v'],
+    ['name', 'name', 'v'],
+    ['images', 'images', 'j'],
+    ['slug', 'slug', 'v'],
+  ],
+  bulk: [
+    ['id', 'id', 'v'],
+    ['name', 'name', 'v'],
+    ['images', 'images', 'j'],
+    ['sku', 'sku', 'v'],
+  ],
+};
+
+/** List filter plan, normalised by OrdersService identically
+ * for both paths before selection. */
+export interface OrderListPlan {
+  trashed: 'live' | 'all' | 'only';
+  kind?: string;
+  exchangeScope?: string;
+  search?: string;
+  statusId?: string;
+  paymentStatus?: string;
+  courier?: string;
+  storeId?: string;
+  storeNative?: boolean;
+  salesChannelType?: string;
+  showroomId?: string;
+  marketingChannel?: string;
+  salesChannel?: string;
+  salesChannelNot?: string;
+  sourcePlatform?: string;
+  assignedToId?: string;
+  assignedUnassigned?: boolean;
+  dateFrom?: Date;
+  dateTo?: Date;
+}
+
+export class OrdersDrizzleRepository {
+  constructor(private readonly database: Pick<DatabaseService, 'withTenant'>) {}
+
+  private read<T>(tenantId: string, fn: (tx: Tx) => Promise<T>): Promise<T> {
+    return this.database.withTenant(tenantId, fn, READ_OPTIONS);
+  }
+
+  /**
+   * Items for a bounded order id set, grouped by orderId.
+   * productKind null = items only (remaining-fulfillment);
+   * withVariant adds the bulk variant + attribute-values
+   * full chain. One bounded query per level.
+   */
+  private async itemsTx(
+    tx: Tx,
+    tenantId: string,
+    orderIds: string[],
+    productKind: ProductSelectKind | null,
+    withVariant = false,
+  ): Promise<Map<string, Row[]>> {
+    const byOrder = new Map<string, Row[]>();
+    if (orderIds.length === 0) return byOrder;
+    const productSpec = productKind ? PRODUCT_SELECT_SPECS[productKind] : null;
+    const rows = await tx.query(
+      `SELECT ${colsSql('i', ORDER_ITEM_SPEC)}` +
+        (productSpec ? `, ${colsSql('p', productSpec, 'prod__')}` : '') +
+        ' FROM "OrderItem" i' +
+        (productSpec
+          ? ' LEFT JOIN "Product" p' +
+            ' ON p.tenant_id = $1 AND p.id = i."productId"'
+          : '') +
+        ' WHERE i.tenant_id = $1 AND i."orderId" = ANY($2::text[])' +
+        ' ORDER BY i."orderId" ASC, i."createdAt" ASC, i.id ASC',
+      [tenantId, orderIds],
+    );
+    const variants = withVariant
+      ? await this.variantsTx(
+          tx,
+          tenantId,
+          rows
+            .map((r) => r.variantId as string | null)
+            .filter((v): v is string => !!v),
+        )
+      : null;
+    for (const row of rows) {
+      const item = mapSpecRow(row, ORDER_ITEM_SPEC);
+      if (productSpec) {
+        item.product = mapJoined(row, productSpec, 'prod__');
+      }
+      if (variants) {
+        item.variant = row.variantId
+          ? (variants.get(row.variantId as string) ?? null)
+          : null;
+      }
+      const list = byOrder.get(item.orderId as string) ?? [];
+      list.push(item);
+      byOrder.set(item.orderId as string, list);
+    }
+    return byOrder;
+  }
+
+  /** Variants (+ attribute values full) by id, bulk include. */
+  private async variantsTx(
+    tx: Tx,
+    tenantId: string,
+    variantIds: string[],
+  ): Promise<Map<string, Row>> {
+    const byId = new Map<string, Row>();
+    const unique = [...new Set(variantIds)];
+    if (unique.length === 0) return byId;
+    const rows = await tx.query(
+      `SELECT ${colsSql('v', VARIANT_SPEC)} FROM "ProductVariant" v` +
+        ' WHERE v.tenant_id = $1 AND v.id = ANY($2::text[])',
+      [tenantId, unique],
+    );
+    const avRows = await tx.query(
+      'SELECT pvav.tenant_id AS "tenantId", pvav.id,' +
+        ' pvav."variantId", pvav."attributeValueId",' +
+        ' av.tenant_id AS "av__tenantId", av.id AS "av__id",' +
+        ' av.value AS "av__value", av."hexCode" AS "av__hexCode",' +
+        ' av.image AS "av__image",' +
+        ' av."attributeId" AS "av__attributeId",' +
+        ' av."sortOrder" AS "av__sortOrder",' +
+        ' a.tenant_id AS "a__tenantId", a.id AS "a__id",' +
+        ' a.name AS "a__name", a."swatchFit" AS "a__swatchFit",' +
+        ` (a."createdAt" AT TIME ZONE 'UTC') AS "a__createdAt"` +
+        ' FROM "ProductVariantAttributeValue" pvav' +
+        ' LEFT JOIN "AttributeValue" av' +
+        ' ON av.tenant_id = $1 AND av.id = pvav."attributeValueId"' +
+        ' LEFT JOIN "Attribute" a' +
+        ' ON a.tenant_id = $1 AND a.id = av."attributeId"' +
+        ' WHERE pvav.tenant_id = $1' +
+        ' AND pvav."variantId" = ANY($2::text[])' +
+        ' ORDER BY pvav."variantId" ASC, av."attributeId" ASC,' +
+        ' av."sortOrder" ASC, pvav.id ASC',
+      [tenantId, unique],
+    );
+    const avByVariant = new Map<string, Row[]>();
+    for (const row of avRows) {
+      const hasAv = row.av__id !== null && row.av__id !== undefined;
+      const hasAttr = row.a__id !== null && row.a__id !== undefined;
+      const entry: Row = {
+        tenantId: row.tenantId,
+        id: row.id,
+        variantId: row.variantId,
+        attributeValueId: row.attributeValueId,
+        attributeValue: hasAv
+          ? {
+              tenantId: row.av__tenantId,
+              id: row.av__id,
+              value: row.av__value,
+              hexCode: row.av__hexCode ?? null,
+              image: row.av__image ?? null,
+              attributeId: row.av__attributeId,
+              sortOrder: row.av__sortOrder,
+              attribute: hasAttr
+                ? {
+                    tenantId: row.a__tenantId,
+                    id: row.a__id,
+                    name: row.a__name,
+                    swatchFit: row.a__swatchFit ?? null,
+                    createdAt: toDate(row.a__createdAt),
+                  }
+                : null,
+            }
+          : null,
+      };
+      const list = avByVariant.get(row.variantId as string) ?? [];
+      list.push(entry);
+      avByVariant.set(row.variantId as string, list);
+    }
+    for (const row of rows) {
+      const variant = mapSpecRow(row, VARIANT_SPEC);
+      variant.attributeValues = avByVariant.get(row.id as string) ?? [];
+      byId.set(row.id as string, variant);
+    }
+    return byId;
+  }
+
+  /** Payments for a bounded order id set, grouped by orderId. */
+  private async paymentsTx(
+    tx: Tx,
+    tenantId: string,
+    orderIds: string[],
+    withVerifier = false,
+  ): Promise<Map<string, Row[]>> {
+    const byOrder = new Map<string, Row[]>();
+    if (orderIds.length === 0) return byOrder;
+    const rows = await tx.query(
+      `SELECT ${colsSql('pay', PAYMENT_SPEC)}` +
+        (withVerifier ? `, ${colsSql('u', USER_SELECT_SPEC, 'ver__')}` : '') +
+        ' FROM "Payment" pay' +
+        (withVerifier
+          ? ' LEFT JOIN "User" u' +
+            ' ON u.tenant_id = $1 AND u.id = pay."verifiedBy"'
+          : '') +
+        ' WHERE pay.tenant_id = $1 AND pay."orderId" = ANY($2::text[])' +
+        ' ORDER BY pay."orderId" ASC, pay."createdAt" ASC, pay.id ASC',
+      [tenantId, orderIds],
+    );
+    for (const row of rows) {
+      const payment = mapSpecRow(row, PAYMENT_SPEC);
+      if (withVerifier) {
+        payment.verifier = mapJoined(row, USER_SELECT_SPEC, 'ver__');
+      }
+      const list = byOrder.get(payment.orderId as string) ?? [];
+      list.push(payment);
+      byOrder.set(payment.orderId as string, list);
+    }
+    return byOrder;
+  }
+
+  /** Dispatches grouped by orderId, latest first. */
+  private async dispatchesTx(
+    tx: Tx,
+    tenantId: string,
+    orderIds: string[],
+    latestOnly = false,
+  ): Promise<Map<string, Row[]>> {
+    const byOrder = new Map<string, Row[]>();
+    if (orderIds.length === 0) return byOrder;
+    const rows = await tx.query(
+      `SELECT ${colsSql('d', DISPATCH_SPEC)} FROM "Dispatch" d` +
+        ' WHERE d.tenant_id = $1 AND d."orderId" = ANY($2::text[])' +
+        ' ORDER BY d."orderId" ASC, d."createdAt" DESC, d.id DESC',
+      [tenantId, orderIds],
+    );
+    for (const row of rows) {
+      const dispatch = mapSpecRow(row, DISPATCH_SPEC);
+      const list = byOrder.get(dispatch.orderId as string) ?? [];
+      if (!latestOnly || list.length === 0) list.push(dispatch);
+      byOrder.set(dispatch.orderId as string, list);
+    }
+    return byOrder;
+  }
+
+  /** Dispatch logs grouped by orderId, latest first. */
+  private async dispatchLogsTx(
+    tx: Tx,
+    tenantId: string,
+    orderIds: string[],
+  ): Promise<Map<string, Row[]>> {
+    const byOrder = new Map<string, Row[]>();
+    if (orderIds.length === 0) return byOrder;
+    const rows = await tx.query(
+      `SELECT ${colsSql('l', DISPATCH_LOG_SPEC)}` +
+        ' FROM "CourierDispatchLog" l' +
+        ' WHERE l.tenant_id = $1 AND l."orderId" = ANY($2::text[])' +
+        ' ORDER BY l."orderId" ASC, l."createdAt" DESC, l.id DESC',
+      [tenantId, orderIds],
+    );
+    for (const row of rows) {
+      const log = mapSpecRow(row, DISPATCH_LOG_SPEC);
+      const list = byOrder.get(log.orderId as string) ?? [];
+      list.push(log);
+      byOrder.set(log.orderId as string, list);
+    }
+    return byOrder;
+  }
+
+  /** Shipment (one-to-one) by orderId. */
+  private async shipmentsTx(
+    tx: Tx,
+    tenantId: string,
+    orderIds: string[],
+  ): Promise<Map<string, Row>> {
+    const byOrder = new Map<string, Row>();
+    if (orderIds.length === 0) return byOrder;
+    const rows = await tx.query(
+      `SELECT ${colsSql('s', SHIPMENT_SPEC)} FROM "Shipment" s` +
+        ' WHERE s.tenant_id = $1 AND s."orderId" = ANY($2::text[])',
+      [tenantId, orderIds],
+    );
+    for (const row of rows) {
+      byOrder.set(row.orderId as string, mapSpecRow(row, SHIPMENT_SPEC));
+    }
+    return byOrder;
+  }
+
+  /**
+   * Search OR-set mirroring order-search.ts buildOrderSearchFilter:
+   * displayId / return-of displayId / courier ids / customer +
+   * guest name / item variant-or-product SKU substring
+   * (insensitive), plus exact phone spellings for a complete
+   * number or digits-core substring while typing.
+   */
+  private searchWhere(search: string, params: Params): string | null {
+    const raw = search.trim();
+    if (!raw) return null;
+    const q = extractScanIdentifier(raw);
+    const needle = params.bind(`%${escapeLikePattern(q)}%`);
+    const like = (col: string) => `${col} ILIKE ${needle} ESCAPE '\\'`;
+    const or = [
+      like('o."displayId"'),
+      'EXISTS (SELECT 1 FROM "Order" ro WHERE ro.tenant_id = $1' +
+        ` AND ro.id = o."returnOfOrderId" AND ${like('ro."displayId"')})`,
+      like('o."courierConsignmentId"'),
+      like('o."courierTrackingCode"'),
+      'EXISTS (SELECT 1 FROM "CustomerProfile" c' +
+        ' WHERE c.tenant_id = $1 AND c.id = o."customerId"' +
+        ` AND ${like('c.name')})`,
+      like('o."guestName"'),
+      'EXISTS (SELECT 1 FROM "OrderItem" i' +
+        ' LEFT JOIN "ProductVariant" v' +
+        ' ON v.tenant_id = $1 AND v.id = i."variantId"' +
+        ' LEFT JOIN "Product" p' +
+        ' ON p.tenant_id = $1 AND p.id = i."productId"' +
+        ' WHERE i.tenant_id = $1 AND i."orderId" = o.id' +
+        ` AND (${like('v.sku')} OR ${like('p.sku')}))`,
+    ];
+    const e164 = normalizePhone(q);
+    if (e164) {
+      const spellings = params.bind(phoneSpellings(e164));
+      or.push(
+        'EXISTS (SELECT 1 FROM "CustomerProfile" c' +
+          ' WHERE c.tenant_id = $1 AND c.id = o."customerId"' +
+          ` AND c.phone = ANY(${spellings}::text[]))`,
+        `o."guestPhone" = ANY(${spellings}::text[])`,
+      );
+    } else if (/^[+\d][\d\s()+-]*$/.test(q)) {
+      const digits = q.replace(/\D/g, '');
+      const core = digits.startsWith('0') ? digits.slice(1) : digits;
+      if (core.length >= 3) {
+        const coreNeedle = params.bind(`%${escapeLikePattern(core)}%`);
+        or.push(
+          'EXISTS (SELECT 1 FROM "CustomerProfile" c' +
+            ' WHERE c.tenant_id = $1 AND c.id = o."customerId"' +
+            ` AND c.phone LIKE ${coreNeedle} ESCAPE '\\')`,
+          `o."guestPhone" LIKE ${coreNeedle} ESCAPE '\\'`,
+        );
+      }
+    }
+    return `(${or.join(' OR ')})`;
+  }
+
+  /** Shared list WHERE (params[0] is the tenant id, $1). */
+  private listWhere(
+    plan: OrderListPlan,
+    params: Params,
+    includeStatus: boolean,
+  ): string {
+    const where = ['o.tenant_id = $1'];
+    if (plan.trashed === 'only') where.push('o."trashedAt" IS NOT NULL');
+    else if (plan.trashed === 'live') where.push('o."trashedAt" IS NULL');
+    if (plan.kind) {
+      where.push(`o.kind = ${params.bind(plan.kind)}::"OrderKind"`);
+    } else {
+      where.push(`o.kind <> 'RETURN'::"OrderKind"`);
+    }
+    if (plan.exchangeScope) {
+      where.push(`o."exchangeScope" = ${params.bind(plan.exchangeScope)}`);
+    }
+    if (plan.search) {
+      const search = this.searchWhere(plan.search, params);
+      if (search) where.push(search);
+    }
+    if (includeStatus && plan.statusId) {
+      where.push(`o."statusId" = ${params.bind(plan.statusId)}`);
+    }
+    if (plan.paymentStatus) {
+      where.push(
+        `o."paymentStatus" = ${params.bind(plan.paymentStatus)}::"PaymentStatus"`,
+      );
+    }
+    if (plan.courier) {
+      where.push(
+        `o."courierService" = ${params.bind(plan.courier)}::"CourierService"`,
+      );
+    }
+    if (plan.storeNative) where.push('o."storeId" IS NULL');
+    else if (plan.storeId) {
+      where.push(`o."storeId" = ${params.bind(plan.storeId)}`);
+    }
+    if (plan.salesChannelType) {
+      where.push(
+        `o."salesChannelType" = ${params.bind(plan.salesChannelType)}::"SalesChannelType"`,
+      );
+    }
+    if (plan.showroomId) {
+      where.push(`o."showroomId" = ${params.bind(plan.showroomId)}`);
+    }
+    if (plan.marketingChannel) {
+      where.push(
+        `o."marketingChannel" = ${params.bind(plan.marketingChannel)}::"MarketingChannel"`,
+      );
+    }
+    if (plan.salesChannel) {
+      where.push(
+        `o."salesChannel" = ${params.bind(plan.salesChannel)}::"SalesChannel"`,
+      );
+    }
+    if (plan.salesChannelNot) {
+      // Prisma { not: 'WEBSITE' } also excludes NULL rows.
+      where.push(
+        `o."salesChannel" <> ${params.bind(plan.salesChannelNot)}::"SalesChannel"`,
+      );
+    }
+    if (plan.sourcePlatform) {
+      where.push(`o."sourcePlatform" = ${params.bind(plan.sourcePlatform)}`);
+    }
+    if (plan.assignedUnassigned) where.push('o."assignedToId" IS NULL');
+    else if (plan.assignedToId) {
+      where.push(`o."assignedToId" = ${params.bind(plan.assignedToId)}`);
+    }
+    if (plan.dateFrom) {
+      where.push(
+        `o."createdAt" >= (${params.bind(plan.dateFrom.toISOString())}::timestamptz AT TIME ZONE 'UTC')`,
+      );
+    }
+    if (plan.dateTo) {
+      where.push(
+        `o."createdAt" <= (${params.bind(plan.dateTo.toISOString())}::timestamptz AT TIME ZONE 'UTC')`,
+      );
+    }
+    return where.join(' AND ');
+  }
+
+  /**
+   * Offset list + count + status counts in one read-only
+   * tenant transaction. sort/order arrive from the query;
+   * the Order-spec whitelist is the only identifier source.
+   * Meta shaping stays in the service, shared by both paths.
+   */
+  async findAll(
+    tenantId: string,
+    plan: OrderListPlan,
+    page: number,
+    perPage: number,
+    sort?: string,
+    order?: string,
+  ): Promise<{
+    data: Row[];
+    total: number;
+    statusCounts: Record<string, number>;
+  }> {
+    const sortField = sort || 'createdAt';
+    const sortSpec = ORDER_SPEC.find(([field]) => field === sortField);
+    if (!sortSpec) {
+      throw new Error(`Unknown order sort field: ${sortField}`);
+    }
+    const dirRaw = order || 'desc';
+    if (dirRaw !== 'asc' && dirRaw !== 'desc') {
+      throw new Error(`Unknown order sort direction: ${dirRaw}`);
+    }
+    const dir = dirRaw.toUpperCase();
+    const nulls = dir === 'ASC' ? 'NULLS LAST' : 'NULLS FIRST';
+    return this.read(tenantId, async (tx) => {
+      const params = new Params(tenantId);
+      const whereSql = this.listWhere(plan, params, true);
+      const rows = await tx.query(
+        `SELECT ${colsSql('o', ORDER_SPEC)}, ` +
+          `${colsSql('c', CUSTOMER_SELECT_SPEC, 'cust__')}, ` +
+          `${colsSql('st', ORDER_STATUS_SPEC, 'status__')}, ` +
+          `${colsSql('w', SHOWROOM_SELECT_SPEC, 'show__')}, ` +
+          `${colsSql('u', USER_SELECT_SPEC, 'assignee__')}, ` +
+          `${colsSql('ex', LINKED_ORDER_SELECT_SPEC, 'exch__')}, ` +
+          `${colsSql('rt', LINKED_ORDER_SELECT_SPEC, 'ret__')}, ` +
+          `${colsSql('el', EDIT_LOCK_SPEC, 'lock__')}, ` +
+          `${colsSql('lu', LOCK_USER_SELECT_SPEC, 'lockuser__')}, ` +
+          '(SELECT count(*)::text FROM "Return" r' +
+          ' WHERE r.tenant_id = $1 AND r."orderId" = o.id' +
+          ` AND r.status <> 'CLOSED'::"ReturnStatus") AS "returnsCount", ` +
+          '(SELECT count(*)::text FROM "Order" xo' +
+          ' WHERE xo.tenant_id = $1 AND xo."exchangeOfOrderId" = o.id' +
+          ' AND xo."trashedAt" IS NULL) AS "exchangesCount"' +
+          ' FROM "Order" o' +
+          ' LEFT JOIN "CustomerProfile" c' +
+          ' ON c.tenant_id = $1 AND c.id = o."customerId"' +
+          ' LEFT JOIN "OrderStatus" st' +
+          ' ON st.tenant_id = $1 AND st.id = o."statusId"' +
+          ' LEFT JOIN "Warehouse" w' +
+          ' ON w.tenant_id = $1 AND w.id = o."showroomId"' +
+          ' LEFT JOIN "User" u' +
+          ' ON u.tenant_id = $1 AND u.id = o."assignedToId"' +
+          ' LEFT JOIN "Order" ex' +
+          ' ON ex.tenant_id = $1 AND ex.id = o."exchangeOfOrderId"' +
+          ' LEFT JOIN "Order" rt' +
+          ' ON rt.tenant_id = $1 AND rt.id = o."returnOfOrderId"' +
+          ' LEFT JOIN "OrderEditLock" el' +
+          ' ON el.tenant_id = $1 AND el."orderId" = o.id' +
+          ' LEFT JOIN "User" lu' +
+          ' ON lu.tenant_id = $1 AND lu.id = el."userId"' +
+          ` WHERE ${whereSql}` +
+          ` ORDER BY o."${sortSpec[1]}" ${dir} ${nulls}, o.id ASC` +
+          ` LIMIT ${params.bind(perPage)}` +
+          ` OFFSET ${params.bind((page - 1) * perPage)}`,
+        params.values,
+      );
+      const countParams = new Params(tenantId);
+      const countWhere = this.listWhere(plan, countParams, true);
+      const countRows = await tx.query(
+        `SELECT count(*)::text AS total FROM "Order" o WHERE ${countWhere}`,
+        countParams.values,
+      );
+      const statsParams = new Params(tenantId);
+      const statsWhere = this.listWhere(plan, statsParams, false);
+      const statsRows = await tx.query(
+        'SELECT o."statusId", count(*)::text AS total FROM "Order" o' +
+          ` WHERE ${statsWhere} GROUP BY o."statusId"`,
+        statsParams.values,
+      );
+      const orderIds = rows.map((r) => r.id as string);
+      const [items, payments, shipments, dispatches] = [
+        await this.itemsTx(tx, tenantId, orderIds, 'list'),
+        await this.paymentsTx(tx, tenantId, orderIds),
+        await this.shipmentsTx(tx, tenantId, orderIds),
+        await this.dispatchesTx(tx, tenantId, orderIds, true),
+      ];
+      const data = rows.map((row) => {
+        const lock = mapJoined(row, EDIT_LOCK_SPEC, 'lock__');
+        if (lock) {
+          lock.user =
+            row.lockuser__firstName === null && row.lockuser__lastName === null
+              ? null
+              : {
+                  firstName: row.lockuser__firstName ?? null,
+                  lastName: row.lockuser__lastName ?? null,
+                };
+        }
+        return {
+          ...mapOrderRow(row),
+          customer: mapJoined(row, CUSTOMER_SELECT_SPEC, 'cust__'),
+          status: mapJoined(row, ORDER_STATUS_SPEC, 'status__'),
+          items: items.get(row.id as string) ?? [],
+          payments: payments.get(row.id as string) ?? [],
+          shipment: shipments.get(row.id as string) ?? null,
+          showroom: mapJoined(row, SHOWROOM_SELECT_SPEC, 'show__'),
+          assignee: mapJoined(row, USER_SELECT_SPEC, 'assignee__'),
+          exchangeOfOrder: mapJoined(row, LINKED_ORDER_SELECT_SPEC, 'exch__'),
+          returnOfOrder: mapJoined(row, LINKED_ORDER_SELECT_SPEC, 'ret__'),
+          editLock: lock,
+          dispatches: dispatches.get(row.id as string) ?? [],
+          _count: {
+            returns: Number(row.returnsCount ?? 0),
+            exchanges: Number(row.exchangesCount ?? 0),
+          },
+        };
+      });
+      const statusCounts: Record<string, number> = {};
+      for (const row of statsRows) {
+        statusCounts[row.statusId as string] = Number(row.total ?? 0);
+      }
+      return {
+        data,
+        total: Number(countRows[0]?.total ?? 0),
+        statusCounts,
+      };
+    });
+  }
+
+  /** Customer-scoped list + count (findMyOrders). */
+  async findMyOrders(
+    tenantId: string,
+    customerProfileId: string,
+    page: number,
+    perPage: number,
+    statusName?: string,
+  ): Promise<{ data: Row[]; total: number }> {
+    return this.read(tenantId, async (tx) => {
+      const params = new Params(tenantId);
+      const where = [
+        'o.tenant_id = $1',
+        `o."customerId" = ${params.bind(customerProfileId)}`,
+        'o."trashedAt" IS NULL',
+        `o.kind = 'SALE'::"OrderKind"`,
+      ];
+      if (statusName) {
+        where.push(
+          'EXISTS (SELECT 1 FROM "OrderStatus" st' +
+            ' WHERE st.tenant_id = $1 AND st.id = o."statusId"' +
+            ` AND st.name ILIKE ${params.bind(escapeLikePattern(statusName))} ESCAPE '\\')`,
+        );
+      }
+      const whereSql = where.join(' AND ');
+      const rows = await tx.query(
+        `SELECT ${colsSql('o', ORDER_SPEC)}, ` +
+          `${colsSql('st', ORDER_STATUS_SPEC, 'status__')}` +
+          ' FROM "Order" o' +
+          ' LEFT JOIN "OrderStatus" st' +
+          ' ON st.tenant_id = $1 AND st.id = o."statusId"' +
+          ` WHERE ${whereSql}` +
+          ' ORDER BY o."createdAt" DESC NULLS FIRST, o.id DESC' +
+          ` LIMIT ${params.bind(perPage)}` +
+          ` OFFSET ${params.bind((page - 1) * perPage)}`,
+        params.values,
+      );
+      const countRows = await tx.query(
+        `SELECT count(*)::text AS total FROM "Order" o WHERE ${whereSql}`,
+        params.values.slice(0, params.values.length - 2),
+      );
+      const orderIds = rows.map((r) => r.id as string);
+      const items = await this.itemsTx(tx, tenantId, orderIds, 'my');
+      const payments = await this.paymentsTx(tx, tenantId, orderIds);
+      const dispatches = await this.dispatchesTx(tx, tenantId, orderIds, true);
+      return {
+        data: rows.map((row) => ({
+          ...mapOrderRow(row),
+          status: mapJoined(row, ORDER_STATUS_SPEC, 'status__'),
+          items: items.get(row.id as string) ?? [],
+          payments: payments.get(row.id as string) ?? [],
+          dispatches: dispatches.get(row.id as string) ?? [],
+        })),
+        total: Number(countRows[0]?.total ?? 0),
+      };
+    });
+  }
+
+  /** Customer-scoped detail, or null (service throws 404). */
+  async findMyOrderById(
+    tenantId: string,
+    customerProfileId: string,
+    id: string,
+  ): Promise<Row | null> {
+    return this.read(tenantId, async (tx) => {
+      const rows = await tx.query(
+        `SELECT ${colsSql('o', ORDER_SPEC)}, ` +
+          `${colsSql('st', ORDER_STATUS_SPEC, 'status__')}` +
+          ' FROM "Order" o' +
+          ' LEFT JOIN "OrderStatus" st' +
+          ' ON st.tenant_id = $1 AND st.id = o."statusId"' +
+          ' WHERE o.tenant_id = $1 AND o.id = $2' +
+          ` AND o."customerId" = $3 AND o.kind = 'SALE'::"OrderKind"` +
+          ' LIMIT 1',
+        [tenantId, id, customerProfileId],
+      );
+      if (rows.length === 0) return null;
+      const row = rows[0];
+      const orderIds = [id];
+      const items = await this.itemsTx(tx, tenantId, orderIds, 'my');
+      const payments = await this.paymentsTx(tx, tenantId, orderIds, true);
+      const shipments = await this.shipmentsTx(tx, tenantId, orderIds);
+      const dispatchLogs = await this.dispatchLogsTx(tx, tenantId, orderIds);
+      const dispatches = await this.dispatchesTx(tx, tenantId, orderIds);
+      return {
+        ...mapOrderRow(row),
+        status: mapJoined(row, ORDER_STATUS_SPEC, 'status__'),
+        shipment: shipments.get(id) ?? null,
+        items: items.get(id) ?? [],
+        payments: payments.get(id) ?? [],
+        dispatchLogs: dispatchLogs.get(id) ?? [],
+        dispatches: dispatches.get(id) ?? [],
+      };
+    });
+  }
+
+  /** Id-set read (bulkOrders), newest first. */
+  async bulkOrders(tenantId: string, ids: string[]): Promise<Row[]> {
+    return this.read(tenantId, async (tx) => {
+      const rows = await tx.query(
+        `SELECT ${colsSql('o', ORDER_SPEC)}, ` +
+          `${colsSql('c', CUSTOMER_SELECT_SPEC, 'cust__')}, ` +
+          `${colsSql('st', ORDER_STATUS_SPEC, 'status__')}` +
+          ' FROM "Order" o' +
+          ' LEFT JOIN "CustomerProfile" c' +
+          ' ON c.tenant_id = $1 AND c.id = o."customerId"' +
+          ' LEFT JOIN "OrderStatus" st' +
+          ' ON st.tenant_id = $1 AND st.id = o."statusId"' +
+          ' WHERE o.tenant_id = $1 AND o.id = ANY($2::text[])' +
+          ' ORDER BY o."createdAt" DESC NULLS FIRST, o.id DESC',
+        [tenantId, ids],
+      );
+      const orderIds = rows.map((r) => r.id as string);
+      const items = await this.itemsTx(tx, tenantId, orderIds, 'bulk', true);
+      const payments = await this.paymentsTx(tx, tenantId, orderIds);
+      const dispatches = await this.dispatchesTx(tx, tenantId, orderIds);
+      return rows.map((row) => ({
+        ...mapOrderRow(row),
+        customer: mapJoined(row, CUSTOMER_SELECT_SPEC, 'cust__'),
+        status: mapJoined(row, ORDER_STATUS_SPEC, 'status__'),
+        items: items.get(row.id as string) ?? [],
+        payments: payments.get(row.id as string) ?? [],
+        dispatches: dispatches.get(row.id as string) ?? [],
+      }));
+    });
+  }
+
+  /** Order + items + dispatches (remaining fulfillment). */
+  async remainingFulfillmentOrder(
+    tenantId: string,
+    orderId: string,
+  ): Promise<Row | null> {
+    return this.read(tenantId, async (tx) => {
+      const rows = await tx.query(
+        `SELECT ${colsSql('o', ORDER_SPEC)} FROM "Order" o` +
+          ' WHERE o.tenant_id = $1 AND o.id = $2 LIMIT 1',
+        [tenantId, orderId],
+      );
+      if (rows.length === 0) return null;
+      const items = await this.itemsTx(tx, tenantId, [orderId], null);
+      const dispatches = await this.dispatchesTx(tx, tenantId, [orderId]);
+      return {
+        ...mapOrderRow(rows[0]),
+        items: items.get(orderId) ?? [],
+        dispatches: dispatches.get(orderId) ?? [],
+      };
+    });
+  }
+
+  /** Active staff profiles (getStaff read; roles resolved
+   * from central membership in the service). */
+  async staffProfiles(tenantId: string): Promise<Row[]> {
+    return this.read(tenantId, async (tx) => {
+      const rows = await tx.query(
+        'SELECT u.id, u."firstName", u."lastName", u."betterAuthUserId"' +
+          ' FROM "User" u' +
+          ` WHERE u.tenant_id = $1 AND u.status = 'active'::"UserStatus"` +
+          ' ORDER BY u."firstName" ASC NULLS LAST, u.id ASC',
+        [tenantId],
+      );
+      return rows.map((row) => ({
+        id: row.id,
+        firstName: row.firstName,
+        lastName: row.lastName,
+        betterAuthUserId: row.betterAuthUserId ?? null,
+      }));
+    });
+  }
+
+  /**
+   * Public tracking select rows (display or token shape).
+   * Only the fields PUBLIC_DISPLAY_SELECT / PUBLIC_TOKEN_SELECT
+   * fetch; DTO redaction stays in the service.
+   */
+  private async publicOrdersTx(
+    tx: Tx,
+    tenantId: string,
+    whereSql: string,
+    params: unknown[],
+    tokenShape: boolean,
+    limit?: number,
+  ): Promise<Row[]> {
+    const rows = await tx.query(
+      'SELECT o.id, o."displayId",' +
+        ` (o."createdAt" AT TIME ZONE 'UTC') AS "createdAt",` +
+        ' o.total::text AS total, o.timeline,' +
+        ' o."shippingAddress", o."courierService"::text AS "courierService",' +
+        ' o."courierTrackingCode", o."courierConsignmentId",' +
+        ' st.name AS "status__name", st.color AS "status__color"' +
+        (tokenShape ? ', c.name AS "cust__name"' : '') +
+        ' FROM "Order" o' +
+        ' LEFT JOIN "OrderStatus" st' +
+        ' ON st.tenant_id = $1 AND st.id = o."statusId"' +
+        (tokenShape
+          ? ' LEFT JOIN "CustomerProfile" c' +
+            ' ON c.tenant_id = $1 AND c.id = o."customerId"'
+          : '') +
+        ` WHERE ${whereSql}` +
+        ' ORDER BY o."createdAt" DESC NULLS FIRST, o.id DESC' +
+        (limit !== undefined ? ` LIMIT $${params.length + 1}` : ''),
+      limit !== undefined ? [...params, limit] : params,
+    );
+    const orderIds = rows.map((r) => r.id as string);
+    const itemsByOrder = new Map<string, Row[]>();
+    const dispatchByOrder = new Map<string, Row[]>();
+    if (orderIds.length > 0) {
+      const itemRows = await tx.query(
+        'SELECT i.id, i."orderId", i.quantity, i.price::text AS price,' +
+          ' i."isManual", i."manualName"' +
+          (tokenShape ? ', i."comboId", i."productId"' : '') +
+          ', p.name AS "prod__name", p.slug AS "prod__slug",' +
+          ' p.images AS "prod__images"' +
+          (tokenShape
+            ? ', cat.name AS "cat__name",' +
+              ' co.id AS "combo__id", co.name AS "combo__name"'
+            : '') +
+          ' FROM "OrderItem" i' +
+          ' LEFT JOIN "Product" p' +
+          ' ON p.tenant_id = $1 AND p.id = i."productId"' +
+          (tokenShape
+            ? ' LEFT JOIN "Category" cat' +
+              ' ON cat.tenant_id = $1 AND cat.id = p."categoryId"' +
+              ' LEFT JOIN "Combo" co' +
+              ' ON co.tenant_id = $1 AND co.id = i."comboId"'
+            : '') +
+          ' WHERE i.tenant_id = $1 AND i."orderId" = ANY($2::text[])' +
+          ' ORDER BY i."orderId" ASC, i."createdAt" ASC, i.id ASC',
+        [tenantId, orderIds],
+      );
+      for (const row of itemRows) {
+        const hasProduct =
+          row.prod__name !== null && row.prod__name !== undefined;
+        const item: Row = {
+          id: row.id,
+          quantity: row.quantity,
+          price: toPrismaDecimal(row.price),
+          isManual: row.isManual,
+          manualName: row.manualName ?? null,
+          product: hasProduct
+            ? {
+                name: row.prod__name,
+                slug: row.prod__slug,
+                images: row.prod__images ?? null,
+                ...(tokenShape
+                  ? {
+                      category:
+                        row.cat__name === null || row.cat__name === undefined
+                          ? null
+                          : { name: row.cat__name },
+                    }
+                  : {}),
+              }
+            : null,
+        };
+        if (tokenShape) {
+          // Prisma select key order: comboId/productId precede
+          // isManual in PUBLIC_TOKEN_SELECT; rebuild exactly.
+          const ordered: Row = {
+            id: item.id,
+            quantity: item.quantity,
+            price: item.price,
+            comboId: row.comboId ?? null,
+            productId: row.productId ?? null,
+            isManual: item.isManual,
+            manualName: item.manualName,
+            product: item.product,
+            combo:
+              row.combo__id === null || row.combo__id === undefined
+                ? null
+                : { id: row.combo__id, name: row.combo__name },
+          };
+          const list = itemsByOrder.get(row.orderId as string) ?? [];
+          list.push(ordered);
+          itemsByOrder.set(row.orderId as string, list);
+        } else {
+          const list = itemsByOrder.get(row.orderId as string) ?? [];
+          list.push(item);
+          itemsByOrder.set(row.orderId as string, list);
+        }
+      }
+      const dispatchRows = await tx.query(
+        'SELECT d."orderId", d."trackingUrl" FROM "Dispatch" d' +
+          ' WHERE d.tenant_id = $1 AND d."orderId" = ANY($2::text[])' +
+          ' ORDER BY d."orderId" ASC, d."createdAt" DESC, d.id DESC',
+        [tenantId, orderIds],
+      );
+      for (const row of dispatchRows) {
+        const list = dispatchByOrder.get(row.orderId as string) ?? [];
+        if (list.length === 0)
+          list.push({ trackingUrl: row.trackingUrl ?? null });
+        dispatchByOrder.set(row.orderId as string, list);
+      }
+    }
+    return rows.map((row) => {
+      const base: Row = {
+        id: row.id,
+        displayId: row.displayId,
+        createdAt: toDate(row.createdAt),
+        total: toPrismaDecimal(row.total),
+        timeline: row.timeline ?? null,
+        shippingAddress: row.shippingAddress ?? null,
+        courierService: row.courierService ?? null,
+        courierTrackingCode: row.courierTrackingCode ?? null,
+        courierConsignmentId: row.courierConsignmentId ?? null,
+        dispatches: dispatchByOrder.get(row.id as string) ?? [],
+        status:
+          row.status__name === null || row.status__name === undefined
+            ? null
+            : { name: row.status__name, color: row.status__color },
+      };
+      if (tokenShape) {
+        base.customer =
+          row.cust__name === null || row.cust__name === undefined
+            ? null
+            : { name: row.cust__name };
+      }
+      base.items = itemsByOrder.get(row.id as string) ?? [];
+      return base;
+    });
+  }
+
+  /** Public phone lookup: 10 most recent SALE orders. */
+  async findByPhone(tenantId: string, normalized: string): Promise<Row[]> {
+    return this.read(tenantId, (tx) =>
+      this.publicOrdersTx(
+        tx,
+        tenantId,
+        'o.tenant_id = $1 AND o."trashedAt" IS NULL' +
+          ` AND o.kind = 'SALE'::"OrderKind"` +
+          ' AND (o."guestPhone" = $2 OR EXISTS (' +
+          'SELECT 1 FROM "CustomerProfile" c' +
+          ' WHERE c.tenant_id = $1 AND c.id = o."customerId"' +
+          ' AND c.phone = $2))',
+        [tenantId, normalized],
+        false,
+        10,
+      ),
+    );
+  }
+
+  /** Public displayId lookup (insensitive exact), or null. */
+  async findByDisplayId(
+    tenantId: string,
+    displayId: string,
+  ): Promise<Row | null> {
+    return this.read(tenantId, async (tx) => {
+      const rows = await this.publicOrdersTx(
+        tx,
+        tenantId,
+        'o.tenant_id = $1 AND o."trashedAt" IS NULL' +
+          ` AND o.kind = 'SALE'::"OrderKind"` +
+          ` AND o."displayId" ILIKE $2 ESCAPE '\\'`,
+        [tenantId, escapeLikePattern(displayId)],
+        false,
+        1,
+      );
+      return rows[0] ?? null;
+    });
+  }
+
+  /** Guest view-token lookup, or null. Token never widened. */
+  async findByViewToken(
+    tenantId: string,
+    viewToken: string,
+  ): Promise<Row | null> {
+    return this.read(tenantId, async (tx) => {
+      const rows = await this.publicOrdersTx(
+        tx,
+        tenantId,
+        'o.tenant_id = $1 AND o."trashedAt" IS NULL' +
+          ' AND o."viewToken" = $2',
+        [tenantId, viewToken],
+        true,
+        1,
+      );
+      return rows[0] ?? null;
+    });
+  }
+
+  /** Active employees page + count (staff performance). */
+  async staffEmployeesPage(
+    tenantId: string,
+    employeeId: string | undefined,
+    departmentId: string | undefined,
+    page: number,
+    perPage: number,
+  ): Promise<{ employees: Row[]; total: number }> {
+    return this.read(tenantId, async (tx) => {
+      const params = new Params(tenantId);
+      const where = [
+        'e.tenant_id = $1',
+        `e.status = 'active'::"EmployeeStatus"`,
+      ];
+      if (employeeId) where.push(`e.id = ${params.bind(employeeId)}`);
+      if (departmentId) {
+        where.push(`e."departmentId" = ${params.bind(departmentId)}`);
+      }
+      const whereSql = where.join(' AND ');
+      const rows = await tx.query(
+        `SELECT ${colsSql('e', EMPLOYEE_SPEC)}, ` +
+          'dep.id AS "dep__id", dep.name AS "dep__name", ' +
+          'des.id AS "des__id", des.name AS "des__name"' +
+          ' FROM "Employee" e' +
+          ' LEFT JOIN "Department" dep' +
+          ' ON dep.tenant_id = $1 AND dep.id = e."departmentId"' +
+          ' LEFT JOIN "Designation" des' +
+          ' ON des.tenant_id = $1 AND des.id = e."designationId"' +
+          ` WHERE ${whereSql}` +
+          ' ORDER BY e."createdAt" ASC NULLS LAST, e.id ASC' +
+          ` LIMIT ${params.bind(perPage)}` +
+          ` OFFSET ${params.bind((page - 1) * perPage)}`,
+        params.values,
+      );
+      const countRows = await tx.query(
+        `SELECT count(*)::text AS total FROM "Employee" e WHERE ${whereSql}`,
+        params.values.slice(0, params.values.length - 2),
+      );
+      return {
+        employees: rows.map((row) => ({
+          ...mapSpecRow(row, EMPLOYEE_SPEC),
+          department:
+            row.dep__id === null || row.dep__id === undefined
+              ? null
+              : { id: row.dep__id, name: row.dep__name },
+          designation:
+            row.des__id === null || row.des__id === undefined
+              ? null
+              : { id: row.des__id, name: row.des__name },
+        })),
+        total: Number(countRows[0]?.total ?? 0),
+      };
+    });
+  }
+
+  /** Profiles by central (better-auth) id, staff display. */
+  async profilesByCentralIds(
+    tenantId: string,
+    centralIds: string[],
+  ): Promise<Row[]> {
+    if (centralIds.length === 0) {
+      // Prisma `in: []` matches nothing; keep the same result
+      // without a query (empty ANY would too, this is explicit).
+      return [];
+    }
+    return this.read(tenantId, async (tx) => {
+      const rows = await tx.query(
+        'SELECT u.id, u."betterAuthUserId", u."firstName",' +
+          ' u."lastName", u.email FROM "User" u' +
+          ' WHERE u.tenant_id = $1' +
+          ' AND u."betterAuthUserId" = ANY($2::text[])',
+        [tenantId, centralIds],
+      );
+      return rows.map((row) => ({
+        id: row.id,
+        betterAuthUserId: row.betterAuthUserId ?? null,
+        firstName: row.firstName,
+        lastName: row.lastName,
+        email: row.email,
+      }));
+    });
+  }
+
+  /** Staff events in range for employees / profile ids. */
+  async staffEventsInRange(
+    tenantId: string,
+    employeeIds: string[],
+    userIds: string[],
+    startDate: Date,
+    endDate: Date,
+  ): Promise<Row[]> {
+    return this.read(tenantId, async (tx) => {
+      const rows = await tx.query(
+        'SELECT ev."orderId", ev."employeeId", ev."userId",' +
+          ' ev.action, ev."toStatus",' +
+          ` (ev."createdAt" AT TIME ZONE 'UTC') AS "createdAt"` +
+          ' FROM "OrderStaffEvent" ev' +
+          ' WHERE ev.tenant_id = $1' +
+          ' AND (ev."employeeId" = ANY($2::text[])' +
+          ' OR ev."userId" = ANY($3::text[]))' +
+          ` AND ev."createdAt" >= ($4::timestamptz AT TIME ZONE 'UTC')` +
+          ` AND ev."createdAt" < ($5::timestamptz AT TIME ZONE 'UTC')`,
+        [
+          tenantId,
+          employeeIds,
+          userIds,
+          startDate.toISOString(),
+          endDate.toISOString(),
+        ],
+      );
+      return rows.map((row) => ({
+        orderId: row.orderId,
+        employeeId: row.employeeId ?? null,
+        userId: row.userId,
+        action: row.action,
+        toStatus: row.toStatus ?? null,
+        createdAt: toDate(row.createdAt),
+      }));
+    });
+  }
+
+  /** Orders assigned to profile ids, created in range. */
+  async assignedOrdersInRange(
+    tenantId: string,
+    userIds: string[],
+    startDate: Date,
+    endDate: Date,
+  ): Promise<Row[]> {
+    return this.read(tenantId, async (tx) => {
+      const rows = await tx.query(
+        'SELECT o.id, o."assignedToId",' +
+          ` (o."createdAt" AT TIME ZONE 'UTC') AS "createdAt"` +
+          ' FROM "Order" o' +
+          ' WHERE o.tenant_id = $1' +
+          ' AND o."assignedToId" = ANY($2::text[])' +
+          ` AND o."createdAt" >= ($3::timestamptz AT TIME ZONE 'UTC')` +
+          ` AND o."createdAt" < ($4::timestamptz AT TIME ZONE 'UTC')` +
+          ' AND o."trashedAt" IS NULL',
+        [tenantId, userIds, startDate.toISOString(), endDate.toISOString()],
+      );
+      return rows.map((row) => ({
+        id: row.id,
+        assignedToId: row.assignedToId ?? null,
+        createdAt: toDate(row.createdAt),
+      }));
+    });
+  }
+
+  /** Handled-order details (total/status/timeline). */
+  async staffOrderDetails(
+    tenantId: string,
+    orderIds: string[],
+  ): Promise<Row[]> {
+    return this.read(tenantId, async (tx) => {
+      const rows = await tx.query(
+        'SELECT o.id, o.total::text AS total, o.timeline,' +
+          ' st.name AS "status__name"' +
+          ' FROM "Order" o' +
+          ' LEFT JOIN "OrderStatus" st' +
+          ' ON st.tenant_id = $1 AND st.id = o."statusId"' +
+          ' WHERE o.tenant_id = $1 AND o.id = ANY($2::text[])',
+        [tenantId, orderIds],
+      );
+      return rows.map((row) => ({
+        id: row.id,
+        total: toPrismaDecimal(row.total),
+        status:
+          row.status__name === null || row.status__name === undefined
+            ? null
+            : { name: row.status__name },
+        timeline: row.timeline ?? null,
+      }));
+    });
+  }
+
+  /** Employee -> UserProfile id (drilldown resolution). */
+  async resolveUserIdByEmployeeId(
+    tenantId: string,
+    employeeId: string,
+  ): Promise<string | null> {
+    return this.read(tenantId, async (tx) => {
+      const empRows = await tx.query(
+        'SELECT e."betterAuthUserId" FROM "Employee" e' +
+          ' WHERE e.tenant_id = $1 AND e.id = $2 LIMIT 1',
+        [tenantId, employeeId],
+      );
+      const centralId = empRows[0]?.betterAuthUserId as
+        string | null | undefined;
+      if (!centralId) return null;
+      const profileRows = await tx.query(
+        'SELECT u.id FROM "User" u' +
+          ' WHERE u.tenant_id = $1 AND u."betterAuthUserId" = $2 LIMIT 1',
+        [tenantId, centralId],
+      );
+      return (profileRows[0]?.id as string | undefined) ?? null;
+    });
+  }
+
+  /** Drilldown handled order ids from staff events. */
+  async drilldownEventOrderIds(
+    tenantId: string,
+    employeeId: string,
+    userId: string | null,
+    startDate: Date,
+    endDate: Date,
+  ): Promise<string[]> {
+    return this.read(tenantId, async (tx) => {
+      const params = new Params(tenantId);
+      const actor = [`ev."employeeId" = ${params.bind(employeeId)}`];
+      if (userId) actor.push(`ev."userId" = ${params.bind(userId)}`);
+      const rows = await tx.query(
+        'SELECT ev."orderId" FROM "OrderStaffEvent" ev' +
+          ` WHERE ev.tenant_id = $1 AND (${actor.join(' OR ')})` +
+          ` AND ev."createdAt" >= (${params.bind(startDate.toISOString())}::timestamptz AT TIME ZONE 'UTC')` +
+          ` AND ev."createdAt" < (${params.bind(endDate.toISOString())}::timestamptz AT TIME ZONE 'UTC')`,
+        params.values,
+      );
+      return rows.map((row) => row.orderId as string);
+    });
+  }
+
+  /** Drilldown handled order ids from assignment. */
+  async drilldownAssignedOrderIds(
+    tenantId: string,
+    userId: string,
+    startDate: Date,
+    endDate: Date,
+  ): Promise<string[]> {
+    const rows = await this.assignedOrdersInRange(
+      tenantId,
+      [userId],
+      startDate,
+      endDate,
+    );
+    return rows.map((row) => row.id as string);
+  }
+
+  /** Drilldown orders with latest staff event, newest first. */
+  async drilldownOrders(tenantId: string, orderIds: string[]): Promise<Row[]> {
+    return this.read(tenantId, async (tx) => {
+      const rows = await tx.query(
+        'SELECT o.id, o."displayId", o.total::text AS total,' +
+          ` (o."createdAt" AT TIME ZONE 'UTC') AS "createdAt",` +
+          ' o."guestName", o."guestPhone", o.timeline,' +
+          ' st.id AS "status__id", st.name AS "status__name",' +
+          ' st.color AS "status__color",' +
+          ' c.name AS "cust__name", c.phone AS "cust__phone"' +
+          ' FROM "Order" o' +
+          ' LEFT JOIN "OrderStatus" st' +
+          ' ON st.tenant_id = $1 AND st.id = o."statusId"' +
+          ' LEFT JOIN "CustomerProfile" c' +
+          ' ON c.tenant_id = $1 AND c.id = o."customerId"' +
+          ' WHERE o.tenant_id = $1 AND o.id = ANY($2::text[])' +
+          ' AND o."trashedAt" IS NULL' +
+          ' ORDER BY o."createdAt" DESC NULLS FIRST, o.id DESC',
+        [tenantId, orderIds],
+      );
+      const eventRows =
+        rows.length === 0
+          ? []
+          : await tx.query(
+              'SELECT ev."orderId", ev.action, ev."fromStatus",' +
+                ' ev."toStatus",' +
+                ` (ev."createdAt" AT TIME ZONE 'UTC') AS "createdAt"` +
+                ' FROM "OrderStaffEvent" ev' +
+                ' WHERE ev.tenant_id = $1' +
+                ' AND ev."orderId" = ANY($2::text[])' +
+                ' ORDER BY ev."orderId" ASC, ev."createdAt" DESC,' +
+                ' ev.id DESC',
+              [tenantId, rows.map((r) => r.id as string)],
+            );
+      const latestByOrder = new Map<string, Row[]>();
+      for (const row of eventRows) {
+        const list = latestByOrder.get(row.orderId as string) ?? [];
+        if (list.length === 0) {
+          list.push({
+            action: row.action,
+            fromStatus: row.fromStatus ?? null,
+            toStatus: row.toStatus ?? null,
+            createdAt: toDate(row.createdAt),
+          });
+        }
+        latestByOrder.set(row.orderId as string, list);
+      }
+      return rows.map((row) => ({
+        id: row.id,
+        displayId: row.displayId,
+        total: toPrismaDecimal(row.total),
+        createdAt: toDate(row.createdAt),
+        guestName: row.guestName ?? null,
+        guestPhone: row.guestPhone ?? null,
+        timeline: row.timeline ?? null,
+        status:
+          row.status__id === null || row.status__id === undefined
+            ? null
+            : {
+                id: row.status__id,
+                name: row.status__name,
+                color: row.status__color,
+              },
+        customer:
+          row.cust__name === null || row.cust__name === undefined
+            ? null
+            : { name: row.cust__name, phone: row.cust__phone },
+        staffEvents: latestByOrder.get(row.id as string) ?? [],
+      }));
+    });
+  }
+}
