@@ -1,0 +1,315 @@
+import {
+  closureCohortEnvName,
+  closureOverrideEnvName,
+  type ClosureDefinition,
+  type ClosureKey,
+} from './closure-flags.registry';
+import {
+  ClosureFlagsService,
+  UnknownClosureError,
+  type ClosureFlagsOptions,
+} from './closure-flags.service';
+
+const TENANT_A = '11111111-1111-4111-8111-111111111111';
+const TENANT_B = '22222222-2222-4222-8222-222222222222';
+
+function makeService(
+  env: Record<string, string>,
+  options: Omit<ClosureFlagsOptions, 'env' | 'auditLog' | 'warnLog'> = {},
+) {
+  const audit: string[] = [];
+  const warnings: string[] = [];
+  const service = new ClosureFlagsService({
+    env,
+    auditLog: (line) => audit.push(line),
+    warnLog: (line) => warnings.push(line),
+    ...options,
+  });
+  return { service, audit, warnings };
+}
+
+const ON = { DRIZZLE_DATABASE_ENABLED: 'true' };
+
+describe('ClosureFlagsService (PLAN-v3 §9.8, fail-to-Prisma)', () => {
+  it('defaults off with no env at all', () => {
+    const { service } = makeService({});
+    expect(service.isClosureEnabled('departments.reads')).toBe(false);
+    expect(service.isClosureEnabled('departments.reads', TENANT_A)).toBe(
+      false,
+    );
+    expect(service.snapshot()).toEqual([
+      {
+        key: 'departments.reads',
+        configuredEnabled: false,
+        source: 'default-off',
+        cohort: null,
+      },
+    ]);
+  });
+
+  it('master gate off keeps listed closures off', () => {
+    const { service, warnings } = makeService({
+      DRIZZLE_CLOSURES: 'departments.reads',
+    });
+    expect(service.isClosureEnabled('departments.reads')).toBe(false);
+    expect(service.snapshot()[0].source).toBe('master-off');
+    expect(warnings.join('\n')).toMatch(/DRIZZLE_DATABASE_ENABLED/);
+  });
+
+  it('master gate off keeps override-enabled closures off', () => {
+    const { service } = makeService({
+      DRIZZLE_DATABASE_ENABLED: 'false',
+      DRIZZLE_CLOSURE_DEPARTMENTS_READS: 'true',
+    });
+    expect(service.isClosureEnabled('departments.reads')).toBe(false);
+  });
+
+  it('garbled master value is off, with a warning', () => {
+    const { service, warnings } = makeService({
+      DRIZZLE_DATABASE_ENABLED: 'yes',
+      DRIZZLE_CLOSURES: 'departments.reads',
+    });
+    expect(service.isClosureEnabled('departments.reads')).toBe(false);
+    expect(warnings.join('\n')).toMatch(/not true\/false/);
+  });
+
+  it('DRIZZLE_CLOSURES list enables, whitespace tolerated', () => {
+    const { service } = makeService({
+      ...ON,
+      DRIZZLE_CLOSURES: ' departments.reads , ',
+    });
+    expect(service.isClosureEnabled('departments.reads')).toBe(true);
+    expect(service.snapshot()[0].source).toBe('list');
+  });
+
+  it('per-closure override true enables without the list', () => {
+    const { service } = makeService({
+      ...ON,
+      DRIZZLE_CLOSURE_DEPARTMENTS_READS: ' TRUE ',
+    });
+    expect(service.isClosureEnabled('departments.reads')).toBe(true);
+    expect(service.snapshot()[0].source).toBe('override');
+  });
+
+  it('per-closure override false beats the list', () => {
+    const { service } = makeService({
+      ...ON,
+      DRIZZLE_CLOSURES: 'departments.reads',
+      DRIZZLE_CLOSURE_DEPARTMENTS_READS: 'false',
+    });
+    expect(service.isClosureEnabled('departments.reads')).toBe(false);
+    expect(service.snapshot()[0].source).toBe('override');
+  });
+
+  it('empty override (compose pass-through default) means unset', () => {
+    const { service } = makeService({
+      ...ON,
+      DRIZZLE_CLOSURES: 'departments.reads',
+      DRIZZLE_CLOSURE_DEPARTMENTS_READS: '',
+      DRIZZLE_CLOSURE_DEPARTMENTS_READS_TENANTS: '',
+    });
+    expect(service.isClosureEnabled('departments.reads')).toBe(true);
+  });
+
+  it('garbled override stays off even when listed', () => {
+    const { service, warnings } = makeService({
+      ...ON,
+      DRIZZLE_CLOSURES: 'departments.reads',
+      DRIZZLE_CLOSURE_DEPARTMENTS_READS: 'on',
+    });
+    expect(service.isClosureEnabled('departments.reads')).toBe(false);
+    expect(service.snapshot()[0].source).toBe('invalid-override');
+    expect(warnings.join('\n')).toMatch(/DRIZZLE_CLOSURE_DEPARTMENTS_READS/);
+  });
+
+  describe('tenant cohort allowlist', () => {
+    const cohortEnv = {
+      ...ON,
+      DRIZZLE_CLOSURES: 'departments.reads',
+      DRIZZLE_CLOSURE_DEPARTMENTS_READS_TENANTS: `${TENANT_A}, ${TENANT_B}`,
+    };
+
+    it('enables only listed tenants', () => {
+      const { service } = makeService(cohortEnv);
+      expect(service.isClosureEnabled('departments.reads', TENANT_A)).toBe(
+        true,
+      );
+      expect(
+        service.isClosureEnabled(
+          'departments.reads',
+          '33333333-3333-4333-8333-333333333333',
+        ),
+      ).toBe(false);
+    });
+
+    it('no tenantId with a cohort configured is off', () => {
+      const { service } = makeService(cohortEnv);
+      expect(service.isClosureEnabled('departments.reads')).toBe(false);
+    });
+
+    it("'*' cohort means all tenants", () => {
+      const { service } = makeService({
+        ...cohortEnv,
+        DRIZZLE_CLOSURE_DEPARTMENTS_READS_TENANTS: '*',
+      });
+      expect(service.isClosureEnabled('departments.reads')).toBe(true);
+      expect(service.snapshot()[0].cohort).toBeNull();
+    });
+  });
+
+  describe('unknown keys', () => {
+    it('unknown key in DRIZZLE_CLOSURES throws in dev/test', () => {
+      expect(() =>
+        makeService({ ...ON, DRIZZLE_CLOSURES: 'departments.read' }),
+      ).toThrow(UnknownClosureError);
+    });
+
+    it('unknown key in DRIZZLE_CLOSURES warns + off in production', () => {
+      const { service, warnings } = makeService(
+        { ...ON, DRIZZLE_CLOSURES: 'departments.read' },
+        { nodeEnv: 'production' },
+      );
+      expect(service.isClosureEnabled('departments.reads')).toBe(false);
+      expect(warnings.join('\n')).toMatch(/departments\.read/);
+    });
+
+    it('unknown key checked in code throws in dev/test', () => {
+      const { service } = makeService({ ...ON });
+      expect(() =>
+        service.isClosureEnabled('nope.nope' as ClosureKey),
+      ).toThrow(UnknownClosureError);
+    });
+
+    it('unknown key checked in code warns once + off in production', () => {
+      const { service, warnings } = makeService(
+        { ...ON },
+        { nodeEnv: 'production' },
+      );
+      const unknown = 'nope.nope' as ClosureKey;
+      expect(service.isClosureEnabled(unknown)).toBe(false);
+      expect(service.isClosureEnabled(unknown)).toBe(false);
+      expect(warnings.filter((w) => w.includes('nope.nope'))).toHaveLength(
+        1,
+      );
+    });
+  });
+
+  it('emits one structured audit line per closure at boot', () => {
+    const { audit } = makeService({
+      ...ON,
+      DRIZZLE_CLOSURES: 'departments.reads',
+      DRIZZLE_CLOSURE_DEPARTMENTS_READS_TENANTS: TENANT_A,
+    });
+    expect(audit).toHaveLength(1);
+    expect(JSON.parse(audit[0])).toEqual({
+      event: 'drizzle.closure_flag',
+      key: 'departments.reads',
+      enabled: true,
+      source: 'list',
+      cohort: 1,
+      masterEnabled: true,
+      nodeEnv: 'development',
+    });
+  });
+
+  describe('registry dependencies and validation', () => {
+    const registry: Record<string, ClosureDefinition> = {
+      'orders.reads': {
+        owner: 'test',
+        description: 'base',
+        expiry: 'L3',
+      },
+      'orders.writes': {
+        owner: 'test',
+        description: 'depends on reads',
+        requires: ['orders.reads'],
+        expiry: 'L3',
+      },
+    };
+    const writes = 'orders.writes' as ClosureKey;
+    const reads = 'orders.reads' as ClosureKey;
+
+    it('requires dependency must be enabled too', () => {
+      const onlyWrites = makeService(
+        { ...ON, DRIZZLE_CLOSURES: 'orders.writes' },
+        { registry },
+      );
+      expect(onlyWrites.service.isClosureEnabled(writes)).toBe(false);
+
+      const both = makeService(
+        { ...ON, DRIZZLE_CLOSURES: 'orders.reads,orders.writes' },
+        { registry },
+      );
+      expect(both.service.isClosureEnabled(reads)).toBe(true);
+      expect(both.service.isClosureEnabled(writes)).toBe(true);
+    });
+
+    it('rejects a malformed closure key', () => {
+      expect(() =>
+        makeService(
+          {},
+          {
+            registry: {
+              DepartmentsReads: {
+                owner: 't',
+                description: 'd',
+                expiry: 'L3',
+              },
+            },
+          },
+        ),
+      ).toThrow(/Invalid closure key/);
+    });
+
+    it('rejects requires pointing at an unregistered closure', () => {
+      expect(() =>
+        makeService(
+          {},
+          {
+            registry: {
+              'a.b': {
+                owner: 't',
+                description: 'd',
+                requires: ['c.d'],
+                expiry: 'L3',
+              },
+            },
+          },
+        ),
+      ).toThrow(/unregistered closure/);
+    });
+
+    it('rejects a requires cycle', () => {
+      expect(() =>
+        makeService(
+          {},
+          {
+            registry: {
+              'a.b': {
+                owner: 't',
+                description: 'd',
+                requires: ['c.d'],
+                expiry: 'L3',
+              },
+              'c.d': {
+                owner: 't',
+                description: 'd',
+                requires: ['a.b'],
+                expiry: 'L3',
+              },
+            },
+          },
+        ),
+      ).toThrow(/requires-cycle/);
+    });
+  });
+
+  it('derives env names mechanically from the key', () => {
+    expect(closureOverrideEnvName('departments.reads')).toBe(
+      'DRIZZLE_CLOSURE_DEPARTMENTS_READS',
+    );
+    expect(closureCohortEnvName('departments.reads')).toBe(
+      'DRIZZLE_CLOSURE_DEPARTMENTS_READS_TENANTS',
+    );
+  });
+});

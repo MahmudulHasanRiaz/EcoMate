@@ -1,0 +1,67 @@
+/**
+ * Closure-flag registry (PLAN-v3 §9.8, DEC-28 build-if-absent).
+ *
+ * One flag per conversion unit — the tx/call closure (§3.6/§8.5), never
+ * per-file or per-query: a flag that can split a closure can split a tx
+ * span. Tenant-cohort rollout is a targeting dimension on the closure
+ * flag (env allowlist, see closure-flags.service.ts), not separate flags.
+ *
+ * This is deliberately NOT the plan-entitlement system
+ * (packages/feature-flags + TenantFeatureFlagsService): entitlement keys
+ * are customer-visible billing semantics and must never couple to ORM
+ * rollout state (T1-INVENTORIES.md §1).
+ *
+ * Adding a closure = one entry here + its two env pass-throughs
+ * (DRIZZLE_CLOSURE_<KEY> and DRIZZLE_CLOSURE_<KEY>_TENANTS) in
+ * docker-compose.yml, .env.example, apps/backend/.env.example and
+ * portainer/portainer-stack.json, in the same change
+ * (change-completeness rule). Deleting a closure's Prisma path (L3)
+ * removes its entry, its flag check and its env pass-throughs together —
+ * a flag check whose fallback no longer exists is a deletion defect.
+ */
+export interface ClosureDefinition {
+  /** Named owner of the flip decision (§9.8 flag ownership). */
+  owner: string;
+  /** Conversion packet that owns this closure, once cut (§8.5). */
+  packetId?: string;
+  /** What the closure covers; reads/writes split only at closure grain. */
+  description: string;
+  /**
+   * Closures that must also be enabled (same tenant) for this one to
+   * take effect (§9.8 dependencies: module B flag requires A).
+   */
+  requires?: readonly string[];
+  /** Expiry: tied to L3 Prisma-path deletion for this closure (§8.1). */
+  expiry: string;
+}
+
+/**
+ * Known closures. Keys are `<module>.<closure>` lower-case dot paths;
+ * the env override name derives mechanically (departments.reads ->
+ * DRIZZLE_CLOSURE_DEPARTMENTS_READS). Unknown keys never enable
+ * anything: throw in dev/test, warn + fail-to-Prisma in production.
+ */
+export const CLOSURE_REGISTRY = {
+  'departments.reads': {
+    owner: 'drizzle-migration',
+    description:
+      'Departments module read closures served by Drizzle instead of Prisma (T1 pilot read closure).',
+    expiry: 'Remove with the departments Prisma read path at L3.',
+  },
+} as const satisfies Record<string, ClosureDefinition>;
+
+export type ClosureKey = keyof typeof CLOSURE_REGISTRY;
+
+/** `<segment>.<segment>[.<segment>...]`, lower-case, hyphen allowed. */
+export const CLOSURE_KEY_PATTERN =
+  /^[a-z][a-z0-9-]*(\.[a-z][a-z0-9-]*)+$/;
+
+/** departments.reads -> DRIZZLE_CLOSURE_DEPARTMENTS_READS */
+export function closureOverrideEnvName(key: string): string {
+  return `DRIZZLE_CLOSURE_${key.toUpperCase().replace(/[^A-Z0-9]+/g, '_')}`;
+}
+
+/** departments.reads -> DRIZZLE_CLOSURE_DEPARTMENTS_READS_TENANTS */
+export function closureCohortEnvName(key: string): string {
+  return `${closureOverrideEnvName(key)}_TENANTS`;
+}

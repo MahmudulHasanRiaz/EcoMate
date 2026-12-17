@@ -59,6 +59,7 @@
     "class-transformer": "^0.5.1",
     "class-validator": "^0.15.1",
     "cron-parser": "^5.10.7",
+    "drizzle-orm": "0.45.4",
     "exceljs-hardened": "5.1.1",
     "fastify": "5.12.8",
     "ioredis": "^6.1.1",

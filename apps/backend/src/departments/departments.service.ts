@@ -1,15 +1,81 @@
 import {
+  Inject,
   Injectable,
   NotFoundException,
   ConflictException,
+  Optional,
 } from '@nestjs/common';
 import { PrismaService } from '../prisma/prisma.service';
+import { DATABASE_SERVICE } from '../database/database.module';
+import type { DatabaseService } from '../database/database.service';
+import { CLOSURE_FLAGS, type ClosureFlagsService } from '../database/flags';
+import {
+  getTenantContext,
+  requireTenantId,
+} from '../tenancy/tenant-context';
+import { DepartmentsDrizzleRepository } from './departments-drizzle.repository';
 import { CreateDepartmentDto } from './dto/create-department.dto';
 import { UpdateDepartmentDto } from './dto/update-department.dto';
 
 @Injectable()
 export class DepartmentsService {
-  constructor(private prisma: PrismaService) {}
+  private readonly drizzleReads?: DepartmentsDrizzleRepository;
+
+  /**
+   * DatabaseService and ClosureFlagsService are optional so existing
+   * tests and any boot without those modules keep working on the
+   * Prisma path (fail-to-Prisma). DepartmentsModule imports both;
+   * construction never connects (lazy pool), so flag-off boot is
+   * unchanged.
+   */
+  constructor(
+    private prisma: PrismaService,
+    @Optional() @Inject(DATABASE_SERVICE) database?: DatabaseService,
+    @Optional() @Inject(CLOSURE_FLAGS)
+    private flags?: ClosureFlagsService,
+  ) {
+    this.drizzleReads = database
+      ? new DepartmentsDrizzleRepository(database)
+      : undefined;
+  }
+
+  /**
+   * Dual-path read selection (T1 pilot): the closure-flag system is
+   * the only enable path — 'departments.reads' via DRIZZLE_CLOSURES /
+   * DRIZZLE_CLOSURE_DEPARTMENTS_READS (+ optional tenant cohort),
+   * gated by the DRIZZLE_DATABASE_ENABLED master switch. Anything
+   * else — flags unwired, default off, master off, cohort mismatch —
+   * is the Prisma path. Rollback is flipping the closure flag off.
+   *
+   * The cohort check uses the tenant from request context when one
+   * is present (cohort configured + no tenant = off, per closure-flag
+   * semantics); requireTenantId() runs only once Drizzle is selected,
+   * for the query itself, so the Prisma path never gains a tenant-
+   * context requirement it did not have. Enabled but no
+   * DatabaseService wired is a misconfiguration and throws — silently
+   * serving Prisma would mask it, and a Drizzle error likewise
+   * surfaces instead of falling back. Writes stay on Prisma;
+   * update/remove only inherit the flipped existence check via
+   * findOne (they were never atomic with it on the Prisma path
+   * either).
+   */
+  private drizzleRead(): {
+    repository: DepartmentsDrizzleRepository;
+    tenantId: string;
+  } | null {
+    const tenantId = getTenantContext()?.tenantId;
+    if (!this.flags?.isClosureEnabled('departments.reads', tenantId)) {
+      return null;
+    }
+    if (!this.drizzleReads) {
+      throw new Error(
+        'Closure "departments.reads" is enabled but DatabaseService ' +
+          'is not wired into DepartmentsModule; refusing to silently ' +
+          'fall back to Prisma',
+      );
+    }
+    return { repository: this.drizzleReads, tenantId: requireTenantId() };
+  }
 
   private slugify(name: string) {
     return name.toLowerCase().replace(/\s+/g, '-');
@@ -17,18 +83,31 @@ export class DepartmentsService {
 
   async findAll(page = 1, perPage = 20, isActive?: boolean) {
     perPage = Math.min(100, Math.max(1, Math.floor(perPage) || 20));
-    const where: any = {};
-    if (isActive !== undefined) where.isActive = isActive;
 
-    const [data, total] = await Promise.all([
-      this.prisma.department.findMany({
-        where,
-        skip: (page - 1) * perPage,
-        take: perPage,
-        orderBy: { createdAt: 'desc' },
-      }),
-      this.prisma.department.count({ where }),
-    ]);
+    const drizzle = this.drizzleRead();
+    let data: unknown[];
+    let total: number;
+    if (drizzle) {
+      ({ data, total } = await drizzle.repository.findAll(
+        drizzle.tenantId,
+        page,
+        perPage,
+        isActive,
+      ));
+    } else {
+      const where: any = {};
+      if (isActive !== undefined) where.isActive = isActive;
+
+      [data, total] = await Promise.all([
+        this.prisma.department.findMany({
+          where,
+          skip: (page - 1) * perPage,
+          take: perPage,
+          orderBy: { createdAt: 'desc' },
+        }),
+        this.prisma.department.count({ where }),
+      ]);
+    }
 
     return {
       data,
@@ -37,9 +116,12 @@ export class DepartmentsService {
   }
 
   async findOne(id: string) {
-    const department = await this.prisma.department.findFirst({
-      where: { id },
-    });
+    const drizzle = this.drizzleRead();
+    const department = drizzle
+      ? await drizzle.repository.findOne(drizzle.tenantId, id)
+      : await this.prisma.department.findFirst({
+          where: { id },
+        });
     if (!department) throw new NotFoundException('Department not found');
     return department;
   }

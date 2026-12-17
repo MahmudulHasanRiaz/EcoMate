@@ -233,6 +233,18 @@ services:
       # hyphen, underscore) — it is embedded in this DSN.
       TENANT_DATABASE_URL: postgresql://ecomate_app:${TENANT_APP_DB_PASSWORD}@postgres:5432/${POSTGRES_DB:-ecomate}
       TENANT_APP_DB_PASSWORD: ${TENANT_APP_DB_PASSWORD:-}
+      # Prisma -> Drizzle migration (PLAN-v3 §9.8, DEC-28): master gate
+      # + closure-level rollout flags. Default OFF everywhere = Prisma
+      # path (fail-to-Prisma). Flip = set true + list closure keys in
+      # DRIZZLE_CLOSURES (comma-separated, e.g. departments.reads), or
+      # the per-closure override; *_TENANTS is an optional tenant-cohort
+      # allowlist (comma-separated tenant UUIDs, empty/* = all tenants).
+      # Empty override = unset (list decides). Each new registered
+      # closure adds its two pass-throughs here in the same change.
+      DRIZZLE_DATABASE_ENABLED: ${DRIZZLE_DATABASE_ENABLED:-false}
+      DRIZZLE_CLOSURES: ${DRIZZLE_CLOSURES:-}
+      DRIZZLE_CLOSURE_DEPARTMENTS_READS: ${DRIZZLE_CLOSURE_DEPARTMENTS_READS:-}
+      DRIZZLE_CLOSURE_DEPARTMENTS_READS_TENANTS: ${DRIZZLE_CLOSURE_DEPARTMENTS_READS_TENANTS:-}
       REDIS_URL: redis://redis:6379
       # Round 2 send canary: comma-separated tenant UUIDs whose staff
       # sends enqueue to the Go sender (go-api) instead of

@@ -469,6 +469,26 @@
       "default": ""
     },
     {
+      "name": "DRIZZLE_DATABASE_ENABLED",
+      "label": "Prisma -> Drizzle master gate (true/false, default false = Prisma path everywhere; PLAN-v3 9.8)",
+      "default": "false"
+    },
+    {
+      "name": "DRIZZLE_CLOSURES",
+      "label": "Enabled Drizzle closure keys, comma-separated (e.g. departments.reads; empty = none, fail-to-Prisma)",
+      "default": ""
+    },
+    {
+      "name": "DRIZZLE_CLOSURE_DEPARTMENTS_READS",
+      "label": "Per-closure override for departments.reads (true/false; empty = DRIZZLE_CLOSURES list decides)",
+      "default": ""
+    },
+    {
+      "name": "DRIZZLE_CLOSURE_DEPARTMENTS_READS_TENANTS",
+      "label": "Tenant-cohort allowlist for departments.reads (comma-separated tenant UUIDs; empty/* = all tenants)",
+      "default": ""
+    },
+    {
       "default": "30",
       "label": "Per-tenant Prisma client cache cap (30 = 60 max tenant conns, inside the 300 max_connections; k6-measured: each client costs ~25-40 MB heap, 60 does not fit)",
       "name": "TENANT_PRISMA_MAX_CLIENTS"
