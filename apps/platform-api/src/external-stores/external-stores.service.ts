@@ -15,9 +15,11 @@ import {
   InjectPlatformDatabase,
   PLATFORM_CLOSURE_REGISTRY,
   PlatformDatabaseService,
+  mintOperatorContext,
   mintSystemContext,
   type PlatformClosureKey,
   type PlatformPurpose,
+  type PlatformRole,
 } from "../database";
 import { PlatformPrismaService } from "../prisma/prisma.service";
 import {
@@ -32,6 +34,8 @@ import {
   deletePendingBinding,
   ExpireGateEmpty,
   expirePendingBindings as expirePendingBindingsSql,
+  forceUnbindPreReadRow,
+  syncReportBindingRow,
   insertBindingOnConflictDoNothing,
   resolveBindingByProviderDomain,
   resolveBindingByStoreId,
@@ -415,11 +419,40 @@ export class ExternalStoresService implements OnModuleInit, OnModuleDestroy {
 
   /**
    * Sync-health report from the tenant backend (console panel data).
-   * PINNED on Prisma (P4-C sync site): frequent report write; D1
-   * in-tx audit per report would spam AuditLog — needs a
-   * coordinator/Boss audit-policy call before conversion.
+   * P11-B dual-path (external-stores.writes SYSTEM, flag OFF =
+   * Prisma below): D1 audit per report is the stated flip
+   * divergence (audit volume) for Boss/coordinator.
    */
   async syncReport(storeId: string, dto: SyncReportDto) {
+    if (this.writesEnabled()) {
+      const result = await this.platformDb!.withPlatform(
+        this.internalWriteCtx(),
+        async (tx) => {
+          const updated = await syncReportBindingRow(
+            tx,
+            storeId,
+            dto.lastSyncAt ? new Date(dto.lastSyncAt) : new Date(),
+            dto.lastError,
+          );
+          if (!updated) throw new NotFoundException(BINDING_NOT_FOUND);
+          return updated;
+        },
+        {
+          audit: (r) => ({
+            action: "external_store.sync_report",
+            entity: "TenantExternalStoreBinding",
+            entityId: r.storeId,
+            tenantId: r.tenantId,
+            after: { lastError: r.lastError },
+          }),
+        },
+      );
+      return {
+        storeId: result.storeId,
+        lastSyncAt: result.lastSyncAt,
+        lastError: result.lastError,
+      };
+    }
     const updated = await this.prisma.tenantExternalStoreBinding.updateMany({
       where: { storeId },
       data: {
@@ -484,10 +517,11 @@ export class ExternalStoresService implements OnModuleInit, OnModuleDestroy {
   }
 
   /**
-   * PINNED on Prisma (P4-C): external tenant-backend fetch +
-   * INTERNAL_SERVICE_SECRET runs before the delete and must never
-   * run inside a tx; converting the delete+audit alone would split
-   * the closure from the binding/tenant reads gating that call.
+   * P11-B: pre-read leg dual-path (external-stores.reads,
+   * operator-conditional). Delete+audit PINNED on Prisma:
+   * external tenant-backend fetch + INTERNAL_SERVICE_SECRET runs
+   * before the delete (never inside a tx) and the writes purpose
+   * is system-only, so SQL would lose SUPERADMIN attribution.
    *
    * Operator force-unbind (console): releases the store's identity on
    * BOTH sides, freeing the fingerprint for another tenant (§8.2.2).
@@ -502,14 +536,36 @@ export class ExternalStoresService implements OnModuleInit, OnModuleDestroy {
     tenantId: string,
     storeId: string,
     actorId?: string,
+    actor?: { id: string; role: string },
   ): Promise<{ unbound: boolean; storeId: string }> {
-    const binding = await this.prisma.tenantExternalStoreBinding.findUnique({
-      where: { storeId },
-    });
+    let binding: {
+      tenantId: string;
+      provider: string;
+      domainNormalised: string | null;
+      status: string;
+    } | null;
+    let tenantSlug: string | null | undefined;
+    if (this.readsEnabled() && actor?.id && actor?.role) {
+      const preRead = await this.platformDb!.withPlatform(
+        mintOperatorContext({
+          operatorId: actor.id,
+          role: actor.role as PlatformRole,
+          purpose: READ_PURPOSE,
+          operationClass: "read",
+        }),
+        (tx) => forceUnbindPreReadRow(tx, tenantId, storeId),
+      );
+      binding = preRead.binding;
+      tenantSlug = preRead.tenantSlug;
+    } else {
+      binding = await this.prisma.tenantExternalStoreBinding.findUnique({
+        where: { storeId },
+      });
+    }
     if (!binding || binding.tenantId !== tenantId) {
       throw new NotFoundException(BINDING_NOT_FOUND);
     }
-    await this.releaseTenantStoreIdentity(tenantId, storeId);
+    await this.releaseTenantStoreIdentity(tenantId, storeId, tenantSlug);
     await this.prisma.tenantExternalStoreBinding.delete({
       where: { storeId },
     });
@@ -542,11 +598,19 @@ export class ExternalStoresService implements OnModuleInit, OnModuleDestroy {
   private async releaseTenantStoreIdentity(
     tenantId: string,
     storeId: string,
+    knownSlug?: string | null,
   ): Promise<void> {
-    const tenant = await this.prisma.tenant.findUnique({
-      where: { id: tenantId },
-      select: { slug: true },
-    });
+    // knownSlug from the P11-B pre-read leg (undefined = Prisma
+    // read here, byte-identical; null = tenant gone).
+    const tenant =
+      knownSlug !== undefined
+        ? knownSlug === null
+          ? null
+          : { slug: knownSlug }
+        : await this.prisma.tenant.findUnique({
+            where: { id: tenantId },
+            select: { slug: true },
+          });
     if (!tenant) throw new NotFoundException("Tenant not found");
 
     const secret = process.env.INTERNAL_SERVICE_SECRET;

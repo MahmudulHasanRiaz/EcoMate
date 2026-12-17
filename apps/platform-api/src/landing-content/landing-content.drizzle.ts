@@ -22,8 +22,9 @@ import { LANDING_LOCALES, LANDING_SECTIONS } from './landing-content.constants';
  * at the bottom of this file (P4-B 'landing.writes', flag OFF),
  * including every write-adjacent read (update/publish/restore/
  * delete existence, snapshot checks, conflict snapshot), as whole
- * closures. PINNED: landing-content-seed.ts (seed client, no
- * operator/audit context) and the landing-cache purge (external
+ * closures. Seed converted P11-C (pure-SQL form in
+ * landing-content-seed.ts, flag-gated in prisma/seed.ts).
+ * PINNED: the landing-cache purge (external
  * HTTP + post-hoc audit, no DB write closure) stay as they are;
  * publish's cache purge stays outside/after the write tx.
  *

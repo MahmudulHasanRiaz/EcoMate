@@ -321,6 +321,6 @@ export class TenantsController {
     @Param("storeId", ParseUUIDPipe) storeId: string,
     @CurrentPlatformUser() user?: { id: string; role: string },
   ) {
-    return this.externalStores.forceUnbind(id, storeId, user?.id);
+    return this.externalStores.forceUnbind(id, storeId, user?.id, user);
   }
 }

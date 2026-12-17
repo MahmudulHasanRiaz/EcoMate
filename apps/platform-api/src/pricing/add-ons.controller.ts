@@ -51,9 +51,9 @@ export class AddOnsController {
   @Roles('SUPERADMIN', 'BILLING')
   convertFromFeature(
     @Body() dto: ConvertFeatureDto,
-    @CurrentPlatformUser() user?: { id: string },
+    @CurrentPlatformUser() user?: { id: string; role: string },
   ) {
-    return this.addOns.convertFromFeature(dto, user?.id);
+    return this.addOns.convertFromFeature(dto, user?.id, user);
   }
 
   @Patch('add-ons/:id')

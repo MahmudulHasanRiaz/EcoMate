@@ -106,22 +106,18 @@ import {
  * no operator, so its rows carry SYSTEM where Prisma wrote
  * PLATFORM with actorId NULL.
  *
- * PINNED PRISMA (census, honest):
- * - relaySend external leg: tenant-status + saas_smtp kill-switch
- *   decision reads, mail send, recordSaasSend UsageDaily meter
- *   upsert (best-effort diagnostic; converting it under money
- *   would audit every send). Only its consume DB leg converts,
- *   in its own tx before the send, exactly as Prisma.
- * - warnExpiringLots: external warning mail + InvoiceReminder
- *   dedupe around the send; no whole-op DB leg is safe to split.
- * - Standalone spendableBalance() / countSendsInWindow(): reads
- *   with no operator identity; the money purpose is money-class
- *   only, so a no-audit read tx cannot mint under it. In-tx
- *   copies convert (above); standalone conversion waits for a
- *   coordinator decision (read allowlist on this purpose, or
- *   widening email-balance.reads to decision reads).
- * - creditTopUp Prisma-tx form stays for billing's Prisma path
- *   until billing paid-effects converts to creditTopUpRow.
+ * P11-B CONVERTED (remaining non-external legs): relaySend
+ * decision reads (tenant status + saas_smtp kill-switch
+ * EXISTENCE only — the setting value, secret-bearing, is never
+ * selected), recordSaasSend UsageDaily meter upsert under money
+ * (one audit row per send, same gain class as consume above),
+ * standalone spendableBalance/countSendsInWindow + consume
+ * duplicate-resolve + low-balance warn tenant read as decision
+ * read legs (email-balance.reads SYSTEM, or money sentinel
+ * when only money is on). Mail sends stay external, outside
+ * any tx. PINNED: ensureAccount Prisma-tx primitive (caller-tx
+ * leg of the Prisma fallback; SQL form ensureEmailAccountRow
+ * above), creditTopUp Prisma-tx form for billing's Prisma path.
  *
  * Money (DEC-13): exact bignumber.js end-to-end. The top-up
  * amount enters via shortest round-trip decimal text, rounded
@@ -1306,4 +1302,110 @@ export async function reconcileRow(
     });
   }
   return { checked: accounts.length, drifted: drifts.length, drifts };
+}
+
+// ── P11-B remaining non-external legs ───────────────────────────
+
+/**
+ * Relay guard read: tenant status/name + kill-switch setting
+ * EXISTENCE. The setting value is never selected (secret-bearing).
+ */
+export async function relayGuardRow(
+  tx: PlatformTx,
+  tenantId: string,
+  settingKey: string,
+): Promise<{
+  tenant: { id: string; name: string; status: string } | null;
+  settingExists: boolean;
+}> {
+  const tenants = await query(
+    tx,
+    'SELECT id, name, status FROM "Tenant" WHERE id = $1 LIMIT 1',
+    [tenantId],
+  );
+  const settings = await query(
+    tx,
+    'SELECT key FROM "PlatformSetting" WHERE key = $1 LIMIT 1',
+    [settingKey],
+  );
+  return {
+    tenant:
+      tenants.length === 0
+        ? null
+        : {
+            id: tenants[0].id as string,
+            name: tenants[0].name as string,
+            status: tenants[0].status as string,
+          },
+    settingExists: settings.length > 0,
+  };
+}
+
+/** Low-balance warn recipient read (name + owner email only). */
+export async function warnTenantRow(
+  tx: PlatformTx,
+  tenantId: string,
+): Promise<{ name: string; ownerEmail: string } | null> {
+  const rows = await query(
+    tx,
+    'SELECT name, "ownerEmail" FROM "Tenant" WHERE id = $1 LIMIT 1',
+    [tenantId],
+  );
+  return rows.length === 0
+    ? null
+    : {
+        name: rows[0].name as string,
+        ownerEmail: rows[0].ownerEmail as string,
+      };
+}
+
+/** Consume duplicate-resolve probe (SEND ledger anchor exists). */
+export async function duplicateSendRow(
+  tx: PlatformTx,
+  tenantId: string,
+  reference: string,
+): Promise<boolean> {
+  const rows = await query(
+    tx,
+    'SELECT id FROM "EmailBalanceLedger" WHERE "tenantId" = $1 ' +
+      'AND kind = $2::"EmailLedgerKind" AND reference = $3 LIMIT 1',
+    [tenantId, "SEND", reference],
+  );
+  return rows.length > 0;
+}
+
+/**
+ * UsageDaily meter increment (recordSaasSend): one-statement
+ * upsert on the (tenantId, date, metric) unique; value is exact
+ * decimal text, never float. Returns the new value text.
+ */
+export async function recordSaasSendRow(
+  tx: PlatformTx,
+  input: {
+    tenantId: string;
+    date: Date;
+    metric: string;
+    increment: number;
+    now: Date;
+  },
+): Promise<string> {
+  const rows = await query(
+    tx,
+    'INSERT INTO "UsageDaily" (id, "tenantId", date, metric, ' +
+      'value, "updatedAt") VALUES ($1, $2, $3::date, $4, ' +
+      '$5::numeric, $6::timestamp) ' +
+      'ON CONFLICT ("tenantId", date, metric) DO UPDATE SET ' +
+      'value = "UsageDaily".value + EXCLUDED.value, ' +
+      '"updatedAt" = EXCLUDED."updatedAt" ' +
+      'RETURNING value::text AS value',
+    [
+      randomUUID(),
+      input.tenantId,
+      input.date.toISOString().slice(0, 10),
+      input.metric,
+      String(input.increment),
+      wallTime(input.now),
+    ],
+  );
+  return rows[0].value as string;
 }

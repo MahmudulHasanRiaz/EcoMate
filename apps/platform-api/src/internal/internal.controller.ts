@@ -61,7 +61,9 @@ import {
   tenantEntitlements,
 } from './internal.drizzle';
 import {
+  ImpersonationAlreadyRecordedError,
   claimInboxBinding as claimInboxBindingSql,
+  recordImpersonationConsumed as recordImpersonationConsumedSql,
   releaseInboxBinding as releaseInboxBindingSql,
 } from './internal.writes.drizzle';
 import { RetentionService } from '../retention/retention.service';
@@ -671,8 +673,42 @@ export class InternalController {
   @Post('impersonations/consumed')
   @HttpCode(200)
   async impersonationConsumed(@Body() dto: ImpersonationConsumedDto) {
-    // PINNED Prisma (internal.reads): existence + dedupe reads guard
-    // the exactly-once audit write below — never split the closure.
+    // internal.writes (P11-C): existence + dedupe + the audit
+    // record itself in ONE tx (advisory-locked on handoffId);
+    // duplicate = sentinel rollback, no second row. Flag OFF =
+    // Prisma path below, byte-identical.
+    if (this.writesEnabled()) {
+      try {
+        await this.platformDb!.withPlatform(
+          this.systemWriteCtx(),
+          (tx) =>
+            recordImpersonationConsumedSql(tx, {
+              organizationId: dto.organizationId,
+              handoffId: dto.handoffId,
+            }),
+          {
+            audit: {
+              tenantId: dto.organizationId,
+              action: 'tenant.impersonate.consumed',
+              entity: 'Tenant',
+              entityId: dto.organizationId,
+              after: {
+                handoffId: dto.handoffId,
+                targetUserId: dto.targetUserId,
+                adminUserId: dto.adminUserId,
+                consumedAt: dto.consumedAt,
+              },
+            },
+          },
+        );
+      } catch (err) {
+        if (err instanceof ImpersonationAlreadyRecordedError) {
+          return { ok: true, recorded: false, duplicate: true };
+        }
+        throw err;
+      }
+      return { ok: true, recorded: true };
+    }
     const tenant = await this.prisma.tenant.findUnique({
       where: { id: dto.organizationId },
       select: { id: true },

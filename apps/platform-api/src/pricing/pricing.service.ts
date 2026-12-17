@@ -21,6 +21,13 @@ import {
 } from './pricing.drizzle';
 import { PricingReads, type PricingActor } from './pricing-reads';
 import {
+  PRICING_MONEY_CLOSURE,
+  emailsSentInWindowRow,
+  pricingMoneyEnabled,
+  resolveSubscriptionPricingRow,
+  runPricingMoneySystem,
+} from './pricing.money.drizzle';
+import {
   PRICING_WRITES_CLOSURE,
   PRICING_WRITE_PURPOSE,
   blockingOverrideByTenant,
@@ -95,8 +102,11 @@ export class PricingService {
     // P2-D dual-path (pricing.reads; flag OFF = Prisma
     // byte-identical). Optional for direct-construction specs; Nest
     // injects once the coordinator wires the database/flags modules
-    // (leads stance). resolveForSubscription (billing/money input)
-    // and write guard reads stay Prisma-pinned.
+    // (leads stance). P11-B: resolveForSubscription + the
+    // fetchPeriodUsage emails-sent count ride pricing.money SYSTEM
+    // read legs (money input, no operator actor on the job/tenant
+    // callers); the tenant-backend usage fetch itself stays
+    // external, outside any tx.
     @Optional()
     @InjectPlatformDatabase()
     private readonly platformDb?: PlatformDatabaseService,
@@ -137,6 +147,24 @@ export class PricingService {
     },
     at = new Date(),
   ): Promise<ResolvedSubscriptionPricing> {
+    if (
+      pricingMoneyEnabled(
+        { platformDb: this.platformDb, closureFlags: this.closureFlags },
+        PRICING_MONEY_CLOSURE,
+      )
+    ) {
+      const resolved = await runPricingMoneySystem(
+        { platformDb: this.platformDb, closureFlags: this.closureFlags },
+        'pricing-resolve-subscription',
+        null,
+        (tx) =>
+          resolveSubscriptionPricingRow(tx, subscriptionId, planVersion, at),
+      );
+      if (!resolved) {
+        throw new NotFoundException('Subscription not found');
+      }
+      return resolved;
+    }
     const subscription = await this.prisma.subscription.findUnique({
       where: { id: subscriptionId },
       select: {
@@ -405,13 +433,23 @@ export class PricingService {
     // emails_sent: the platform ledger IS the counter (backend payload
     // carries no email count). Count SEND rows in the same window so
     // calendar/billing email meters bill from truth, never a guess.
-    captured.emails_sent = await this.prisma.emailBalanceLedger.count({
-      where: {
-        tenantId,
-        kind: 'SEND',
-        createdAt: { gte: from, lt: to },
-      },
-    });
+    captured.emails_sent = pricingMoneyEnabled(
+      { platformDb: this.platformDb, closureFlags: this.closureFlags },
+      PRICING_MONEY_CLOSURE,
+    )
+      ? await runPricingMoneySystem(
+          { platformDb: this.platformDb, closureFlags: this.closureFlags },
+          'pricing-fetch-period-usage',
+          null,
+          (tx) => emailsSentInWindowRow(tx, tenantId, from, to),
+        )
+      : await this.prisma.emailBalanceLedger.count({
+          where: {
+            tenantId,
+            kind: 'SEND',
+            createdAt: { gte: from, lt: to },
+          },
+        });
     if (Object.keys(captured).length === 0) {
       throw new BadGatewayException(
         'Tenant usage payload did not include any known limit counter',

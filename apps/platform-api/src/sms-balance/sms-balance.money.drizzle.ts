@@ -108,21 +108,16 @@ import {
  *   getAvailability tenant+spendable+saas_sms setting row in
  *   one read snapshot; spendableBalance aggregate.
  *
- * PINNED PRISMA (census):
- * - Relay/metered-send orchestration (meteredSend/relaySend/
- *   tenantOrderSend): tenant-status + saas_sms kill-switch +
- *   gateway-config decision reads and the external provider
- *   send stay Prisma/service-side — only its whole-op DB legs
- *   (consume, refund) convert, preserving today's tx
- *   boundaries exactly (consume tx -> external send -> refund
- *   tx). Converting the pre-send reads alone would not make
- *   the send atomic and would split the decision snapshot.
- * - recordSaasSend UsageDaily meter upsert: best-effort
- *   post-send metering owned by the usage domain
- *   (usage.balances); a money tx would force a D1 audit row
- *   per SMS sent. Pinned until usage exposes a no-audit
- *   metering leg.
- * - Low-balance warning mail: external, post-commit, unchanged.
+ * P11-B CONVERTED (remaining non-external legs): meteredSend
+ * decision reads (tenant status + saas_sms kill-switch
+ * EXISTENCE only, never the secret-bearing value; one read
+ * snapshot leg before consume, tx boundaries preserved:
+ * guard read -> consume tx -> external send -> refund tx),
+ * recordSaasSend UsageDaily meter upsert under money (one
+ * audit row per send, stated flip divergence), consume
+ * duplicate-resolve probe + low-balance warn tenant read as
+ * decision read legs. Provider send + gateway config + warn
+ * mail stay external/service-side, outside any tx.
  * - getBalance lazy ensure-account upsert (write-in-read):
  *   converting it would audit-spam every balance view; the
  *   display reads already convert under sms-balance.reads.
@@ -1364,4 +1359,109 @@ export async function reconcileSmsTenantRow(
 /** Exact top-up amount text for the service boundary (DEC-13). */
 export function smsTopUpAmountText(amountBDT: number): string {
   return moneyText(amountBDT);
+}
+
+// ── P11-B remaining non-external legs ───────────────────────────
+
+/**
+ * Metered-send guard read: tenant status/name + kill-switch
+ * setting EXISTENCE (value never selected — secret-bearing).
+ */
+export async function smsRelayGuardRow(
+  tx: PlatformTx,
+  tenantId: string,
+  settingKey: string,
+): Promise<{
+  tenant: { id: string; name: string; status: string } | null;
+  settingExists: boolean;
+}> {
+  const tenants = await query(
+    tx,
+    `SELECT id, name, status FROM "Tenant" WHERE id = $1 LIMIT 1`,
+    [tenantId],
+  );
+  const settings = await query(
+    tx,
+    `SELECT key FROM "PlatformSetting" WHERE key = $1 LIMIT 1`,
+    [settingKey],
+  );
+  return {
+    tenant:
+      tenants.length === 0
+        ? null
+        : {
+            id: tenants[0].id as string,
+            name: tenants[0].name as string,
+            status: tenants[0].status as string,
+          },
+    settingExists: settings.length > 0,
+  };
+}
+
+/** Low-balance warn recipient read (name + owner email only). */
+export async function smsWarnTenantRow(
+  tx: PlatformTx,
+  tenantId: string,
+): Promise<{ name: string; ownerEmail: string } | null> {
+  const rows = await query(
+    tx,
+    `SELECT name, "ownerEmail" FROM "Tenant" WHERE id = $1 LIMIT 1`,
+    [tenantId],
+  );
+  return rows.length === 0
+    ? null
+    : {
+        name: rows[0].name as string,
+        ownerEmail: rows[0].ownerEmail as string,
+      };
+}
+
+/** Consume duplicate-resolve probe (SEND ledger anchor exists). */
+export async function smsDuplicateSendRow(
+  tx: PlatformTx,
+  tenantId: string,
+  reference: string,
+): Promise<boolean> {
+  const rows = await query(
+    tx,
+    `SELECT id FROM "SmsBalanceLedger" WHERE "tenantId" = $1 ` +
+      `AND kind = $2::"SmsLedgerKind" AND reference = $3 LIMIT 1`,
+    [tenantId, "SEND", reference],
+  );
+  return rows.length > 0;
+}
+
+/**
+ * UsageDaily meter increment (recordSaasSend): one-statement
+ * upsert on (tenantId, date, metric), exact decimal text.
+ */
+export async function smsRecordSaasSendRow(
+  tx: PlatformTx,
+  input: {
+    tenantId: string;
+    date: Date;
+    metric: string;
+    increment: number;
+    now: Date;
+  },
+): Promise<string> {
+  const rows = await query(
+    tx,
+    `INSERT INTO "UsageDaily" (id, "tenantId", date, metric, ` +
+      `value, "updatedAt") VALUES ($1, $2, $3::date, $4, ` +
+      `$5::numeric, $6::timestamp) ` +
+      `ON CONFLICT ("tenantId", date, metric) DO UPDATE SET ` +
+      `value = "UsageDaily".value + EXCLUDED.value, ` +
+      `"updatedAt" = EXCLUDED."updatedAt" ` +
+      `RETURNING value::text AS value`,
+    [
+      randomUUID(),
+      input.tenantId,
+      input.date.toISOString().slice(0, 10),
+      input.metric,
+      String(input.increment),
+      wallTime(input.now),
+    ],
+  );
+  return rows[0].value as string;
 }

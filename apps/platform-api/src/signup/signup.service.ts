@@ -16,11 +16,14 @@ import { DomainConfigService } from '../config/domain-config.service';
 import { PlatformPrismaService } from '../prisma/prisma.service';
 import {
   assertCouponUsable,
+  assertCouponUsableSql,
   buildPurchaseInvoice,
   couponDiscountFor,
   parseModuleSelections,
   resolvePurchaseSelection,
+  resolvePurchaseSelectionSql,
   resolveTrialPlanVersion,
+  resolveTrialPlanVersionSql,
   round2,
 } from '../provisioning/direct-purchase';
 import { ProvisioningService } from '../provisioning/provisioning.service';
@@ -123,6 +126,10 @@ export interface SignupRequestMeta {
  * ['read','write'] default 'write', env OFF). Flag OFF = Prisma
  * byte-identical. create/verify/resend stay pinned (secret +
  * exactly-once + external).
+ * Platform P11: validateBasket + validateCouponQuote catalogue/
+ * coupon reads converted under the same signup.reads closure /
+ * public-capture read identity (one read tx per call; the quote's
+ * double coupon read becomes one snapshot). Secret legs untouched.
  */
 @Injectable()
 export class SignupService {
@@ -696,17 +703,38 @@ export class SignupService {
       COUPON_QUOTE_LIMIT,
       COUPON_QUOTE_WINDOW_MS,
     );
-    const resolved = await resolvePurchaseSelection(this.prisma, {
-      planSlug: dto.planSlug,
-      billingMonths: dto.billingMonths ?? 1,
-      modules: dto.modules ?? [],
-      couponCode: dto.code,
-    });
-    const coupon = await assertCouponUsable(
-      this.prisma,
-      dto.code,
-      resolved.planVersion.plan.id,
-    );
+    // Dual-path catalogue reads (P11): SQL path resolves basket +
+    // coupon in ONE public-capture read tx (Prisma: two autocommit
+    // rounds); pricing maths below is shared verbatim.
+    const { resolved, coupon } = this.signupReadsEnabled()
+      ? await this.platformDb!.withPlatform(this.publicReadCtx(ip), async (tx) => {
+          const resolved = await resolvePurchaseSelectionSql(tx, {
+            planSlug: dto.planSlug,
+            billingMonths: dto.billingMonths ?? 1,
+            modules: dto.modules ?? [],
+            couponCode: dto.code,
+          });
+          const coupon = await assertCouponUsableSql(
+            tx,
+            dto.code,
+            resolved.planVersion.plan.id,
+          );
+          return { resolved, coupon };
+        })
+      : await (async () => {
+          const resolved = await resolvePurchaseSelection(this.prisma, {
+            planSlug: dto.planSlug,
+            billingMonths: dto.billingMonths ?? 1,
+            modules: dto.modules ?? [],
+            couponCode: dto.code,
+          });
+          const coupon = await assertCouponUsable(
+            this.prisma,
+            dto.code,
+            resolved.planVersion.plan.id,
+          );
+          return { resolved, coupon };
+        })();
     const invoicePlan = buildPurchaseInvoice(resolved);
     const afterAdvance = round2(
       invoicePlan.subtotal - invoicePlan.advanceDiscount,
@@ -747,10 +775,11 @@ export class SignupService {
           'A trial package has no billing period',
         );
       }
-      const version = await resolveTrialPlanVersion(
-        this.prisma,
-        dto.planSlug,
-      );
+      const version = this.signupReadsEnabled()
+        ? await this.platformDb!.withPlatform(this.publicReadCtx(), (tx) =>
+            resolveTrialPlanVersionSql(tx, dto.planSlug),
+          )
+        : await resolveTrialPlanVersion(this.prisma, dto.planSlug);
       return {
         intent,
         planSlug: version.plan.slug as string,
@@ -759,12 +788,21 @@ export class SignupService {
         couponCode: null as string | null,
       };
     }
-    const resolved = await resolvePurchaseSelection(this.prisma, {
-      planSlug: dto.planSlug,
-      billingMonths: dto.billingMonths ?? 1,
-      modules,
-      couponCode,
-    });
+    const resolved = this.signupReadsEnabled()
+      ? await this.platformDb!.withPlatform(this.publicReadCtx(), (tx) =>
+          resolvePurchaseSelectionSql(tx, {
+            planSlug: dto.planSlug,
+            billingMonths: dto.billingMonths ?? 1,
+            modules,
+            couponCode,
+          }),
+        )
+      : await resolvePurchaseSelection(this.prisma, {
+          planSlug: dto.planSlug,
+          billingMonths: dto.billingMonths ?? 1,
+          modules,
+          couponCode,
+        });
     return {
       intent,
       planSlug: resolved.planVersion.plan.slug as string,

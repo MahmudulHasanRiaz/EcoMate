@@ -581,3 +581,32 @@ export async function tenantFeatureGateRow(
     })),
   };
 }
+
+/**
+ * listAll redirect-target census (platform P11-C, domains.reads):
+ * primary host per tenant for the page's tenant ids — the exact
+ * Prisma select {tenantId, host} where isPrimary. This sub-read
+ * is non-secret and converts even though the token-bearing page
+ * rows above it stay Prisma-pinned (secret-token leg, not
+ * converted); the two reads were never one tx on the Prisma
+ * path either (page tx, then primaries), so no atomicity splits.
+ * Ordering pinned tenantId/host (Prisma unspecified; at most one
+ * primary per tenant by invariant, map fold is order-insensitive
+ * unless that invariant is already broken).
+ */
+export async function primaryHostsForTenants(
+  tx: PlatformTx,
+  tenantIds: string[],
+): Promise<Array<{ tenantId: string; host: string }>> {
+  if (tenantIds.length === 0) return [];
+  const rows = await tx.query(
+    'SELECT "tenantId", host FROM "TenantDomain" ' +
+      'WHERE "tenantId" = ANY($1::text[]) AND "isPrimary" = true ' +
+      'ORDER BY "tenantId" ASC, host ASC',
+    [tenantIds],
+  );
+  return rows.map((row) => ({
+    tenantId: row.tenantId as string,
+    host: row.host as string,
+  }));
+}

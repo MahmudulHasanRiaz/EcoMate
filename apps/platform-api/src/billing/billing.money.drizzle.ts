@@ -98,9 +98,16 @@ import type { SaasSmsSettings } from '../sms-balance/sms-balance.utils';
  *   expected-tenant scope) + BillingModeService standalone
  *   applyUnappliedPaidDeposits sweep (gated audit).
  *
+ * - P11: ProvisioningService.ensurePurchaseInvoice whole-op
+ *   (ensurePurchaseInvoiceRow at the bottom: advisory-locked
+ *   exactly-once by signup metadata, in-tx coupon validation,
+ *   create+settle -> redemption -> paid effects, SYSTEM job
+ *   identity by the caller) + recordRedemptionRow exported as a
+ *   caller-tx primitive.
+ *
  * PINNED PRISMA (remaining census sites):
- * - OffersService.recordRedemption (2) as caller-tx primitive
- *   (jobs/provisioning/tenants Prisma txs).
+ * - OffersService.recordRedemption remaining caller-tx sites
+ *   (jobs/tenants Prisma txs; provisioning converted P11).
  * - QuotesService.accept: CONVERTED P9-C (acceptQuoteRow
  *   below, same billing.money closure — pricing override legs
  *   run on this tx via pricing.writes forms, plan change via
@@ -2128,5 +2135,347 @@ export async function acceptQuoteRow(
     slug,
     overrideCount,
     afterCommit: planChange?.afterCommit,
+  };
+}
+
+// ── direct-purchase invoice ensure (provisioning, platform P11) ─────
+
+/**
+ * OffersService.recordRedemption PlatformTx form, exported P11:
+ * redemption row + counter increment in the caller's tx. The
+ * (couponId, tenantId) unique is the double-redemption backstop
+ * (P2002 shape via mapPgError); the counter update is
+ * cap-conditional (stronger than Prisma's unconditional increment
+ * under concurrent tenants — applyOfferToInvoiceRow precedent).
+ * Safe as a primitive: pure DB, no identity/flag logic, caller
+ * owns the tx and the audit descriptor.
+ */
+export async function recordRedemptionRow(
+  tx: PlatformTx,
+  input: {
+    couponId: string;
+    tenantId: string;
+    invoiceId: string | null;
+    now: Date;
+  },
+): Promise<void> {
+  await query(
+    tx,
+    'INSERT INTO "CouponRedemption" ("id", "couponId", "tenantId", ' +
+      '"invoiceId", "createdAt") VALUES ($1, $2, $3, $4, $5::timestamp) ' +
+      'RETURNING id',
+    [
+      randomUUID(),
+      input.couponId,
+      input.tenantId,
+      input.invoiceId,
+      wallTime(input.now),
+    ],
+  );
+  const counted = await query(
+    tx,
+    'UPDATE "Coupon" SET "redeemedCount" = "redeemedCount" + 1, ' +
+      '"updatedAt" = $1::timestamp WHERE id = $2 AND ' +
+      '("maxRedemptions" IS NULL OR "redeemedCount" < "maxRedemptions") ' +
+      'RETURNING id',
+    [wallTime(input.now), input.couponId],
+  );
+  if (counted.length === 0) {
+    throw new BadRequestException(
+      'This coupon has reached its redemption limit',
+    );
+  }
+}
+
+export interface EnsurePurchaseInvoiceInput {
+  tenantId: string;
+  /** Idempotency key (Invoice.metadata.directPurchaseSignupId). */
+  signupId: string;
+  /** Plan id for the coupon plan-scope check. */
+  planId: string;
+  couponCode: string | null;
+  lines: Array<{ description: string; quantity: number; unitPrice: number }>;
+  /** Advance-payment discount (JS number from buildPurchaseInvoice). */
+  advanceDiscount: number;
+  subtotal: number;
+  billingMonths: number;
+  modules: Array<{ id: string; slug: string; quantity: number }>;
+  planName: string;
+  /** SettingsService.getTax() snapshot (Prisma read it in-op). */
+  tax: { ratePercent: number; inclusive: boolean };
+  settings: PaidEffectsSettings;
+  now?: Date;
+}
+
+export interface EnsurePurchaseInvoiceResult {
+  /** false = the signup's invoice already existed (no write). */
+  created: boolean;
+  invoiceId: string;
+  number: string | null;
+  status: string | null;
+  total: number | null;
+  discount: number | null;
+  couponDiscount: number;
+  effects: PaidInvoiceEffectsResult | null;
+}
+
+/**
+ * ProvisioningService.ensurePurchaseInvoice whole-op (P11, same
+ * billing.money closure; caller mints SYSTEM job
+ * 'provisioning.purchase-invoice' — offers tenant-redeem
+ * precedent). Composes the EXISTING internal primitives
+ * (nextInvoiceNumberSql / applyOpenCreditSql / settleInvoiceSql /
+ * recordRedemptionRow / applyPaidInvoiceEffectsRow) — no forked
+ * invoice minting. createInvoiceRow was NOT reused as-is: it
+ * hardcodes kind MANUAL + metadata {} (the metadata signup id is
+ * this op's idempotency key) and runs paid effects before a
+ * redemption could land; Prisma order here is create+settle ->
+ * redemption -> effects, preserved exactly.
+ *
+ * Exactly-once: a tx-scoped advisory lock on the signup id
+ * serialises concurrent ensures, and the existing-invoice check
+ * runs inside the same tx (Prisma: pre-read outside the tx, so
+ * two concurrent retries could both mint). created=false is a
+ * no-write result — the caller gates the audit with the
+ * sentinel-rollback pattern. Coupon validation (validateCoupon
+ * order/messages, incl. already-redeemed Conflict) also moves
+ * in-tx under FOR UPDATE (Prisma validated outside the tx).
+ * Money exact (DEC-13): lines/discount/tax/total via bignumber
+ * text, rounded once HALF_UP per named boundary; the coupon
+ * discount is couponDiscountFor's formula in exact arithmetic
+ * (PERCENT capped at the after-advance amount; FIXED capped) —
+ * divergence from float round2 only on >2dp inputs, which
+ * buildPurchaseInvoice never produces.
+ */
+export async function ensurePurchaseInvoiceRow(
+  tx: PlatformTx,
+  input: EnsurePurchaseInvoiceInput,
+): Promise<EnsurePurchaseInvoiceResult> {
+  const now = input.now ?? new Date();
+  await query(tx, 'SELECT pg_advisory_xact_lock(hashtext($1))', [
+    `direct-purchase-invoice:${input.signupId}`,
+  ]);
+  const existing = await query<{ id: string }>(
+    tx,
+    'SELECT id FROM "Invoice" WHERE "tenantId" = $1 ' +
+      "AND metadata->>'directPurchaseSignupId' = $2 LIMIT 1",
+    [input.tenantId, input.signupId],
+  );
+  if (existing.length > 0) {
+    return {
+      created: false,
+      invoiceId: existing[0].id,
+      number: null,
+      status: null,
+      total: null,
+      discount: null,
+      couponDiscount: 0,
+      effects: null,
+    };
+  }
+  const subs = await query<{ id: string }>(
+    tx,
+    'SELECT id FROM "Subscription" WHERE "tenantId" = $1 LIMIT 1',
+    [input.tenantId],
+  );
+  if (subs.length === 0) {
+    throw new Error('Purchase tenant has no subscription to invoice');
+  }
+  const subscriptionId = subs[0].id;
+
+  // Coupon: full validateCoupon parity, in-tx (see header).
+  let coupon: BillingRow | null = null;
+  let couponDiscountText = '0.00';
+  if (input.couponCode) {
+    const coupons = await query<Record<string, unknown>>(
+      tx,
+      `SELECT ${returning(COUPON_COLS)} FROM "Coupon" WHERE code = $1 LIMIT 1 FOR UPDATE`,
+      [input.couponCode],
+    );
+    if (coupons.length === 0) {
+      throw new NotFoundException('Coupon code not found');
+    }
+    coupon = mapRow(COUPON_COLS, coupons[0]) as BillingRow;
+    if (!coupon.isActive) {
+      throw new BadRequestException('This coupon is not active');
+    }
+    if (coupon.expiresAt && coupon.expiresAt <= now) {
+      throw new BadRequestException('This coupon has expired');
+    }
+    if (
+      coupon.maxRedemptions !== null &&
+      coupon.redeemedCount >= coupon.maxRedemptions
+    ) {
+      throw new BadRequestException(
+        'This coupon has reached its redemption limit',
+      );
+    }
+    const planIds: string[] = Array.isArray(coupon.planIds)
+      ? coupon.planIds
+      : [];
+    if (planIds.length > 0 && !planIds.includes(input.planId)) {
+      throw new BadRequestException('This coupon does not apply to this plan');
+    }
+    const redeemed = await query(
+      tx,
+      'SELECT id FROM "CouponRedemption" WHERE "couponId" = $1 ' +
+        'AND "tenantId" = $2 LIMIT 1',
+      [coupon.id, input.tenantId],
+    );
+    if (redeemed.length > 0) {
+      throw new ConflictException(
+        'This tenant has already redeemed this coupon',
+      );
+    }
+    const afterAdvanceText = max0Text(
+      bn(moneyText(input.subtotal)).minus(moneyText(input.advanceDiscount)),
+    );
+    const valueText = text2(bn(String(coupon.value)));
+    couponDiscountText =
+      coupon.type === 'PERCENT'
+        ? text2(
+            BigNumber.minimum(
+              bn(afterAdvanceText),
+              bn(afterAdvanceText).times(valueText).dividedBy(100),
+            ),
+          )
+        : text2(BigNumber.minimum(bn(valueText), bn(afterAdvanceText)));
+  }
+  const discountText = text2(
+    bn(moneyText(input.advanceDiscount)).plus(couponDiscountText),
+  );
+
+  // InvoiceService.createInvoice shape (kind SUBSCRIPTION, signup
+  // metadata, dueAt=now, no period, nonTaxable 0), exact money.
+  if (!input.lines?.length) {
+    throw new BadRequestException('An invoice needs at least one line');
+  }
+  const lines = input.lines.map((line) => {
+    const quantity = Math.max(1, Math.floor(line.quantity ?? 1));
+    const unitPriceText = moneyText(line.unitPrice);
+    if (bn(unitPriceText).isLessThan(0)) {
+      throw new BadRequestException('Line prices cannot be negative');
+    }
+    return {
+      description: line.description.trim(),
+      quantity,
+      unitPriceText,
+      amountText: text2(bn(unitPriceText).times(quantity)),
+    };
+  });
+  const subtotalText = text2(
+    lines.reduce((sum, line) => sum.plus(line.amountText), bn('0')),
+  );
+  if (bn(discountText).isGreaterThan(subtotalText)) {
+    throw new BadRequestException('Discount cannot exceed the subtotal');
+  }
+  const taxableText = max0Text(bn(subtotalText).minus(discountText));
+  const rate = input.tax.ratePercent;
+  if (typeof rate !== 'number' || !Number.isFinite(rate)) {
+    throw new BadRequestException('Tax rate must be a finite number');
+  }
+  const taxText = input.tax.inclusive
+    ? '0.00'
+    : text2(bn(taxableText).times(bn(String(rate))).dividedBy(100));
+  const totalText = text2(bn(subtotalText).minus(discountText).plus(taxText));
+  if (bn(totalText).isLessThan(0)) {
+    throw new BadRequestException('Invoice total cannot be negative');
+  }
+
+  const number = await nextInvoiceNumberSql(tx, now);
+  const invoiceId = randomUUID();
+  const metadata = {
+    directPurchaseSignupId: input.signupId,
+    directPurchaseBillingMonths: input.billingMonths,
+    advanceDiscount: input.advanceDiscount,
+    couponCode: input.couponCode,
+    couponDiscount: Number(couponDiscountText),
+    modules: input.modules,
+  };
+  const rows = await query(
+    tx,
+    'INSERT INTO "Invoice" ("id", "tenantId", "subscriptionId", "number", ' +
+      '"status", "subtotal", "discount", "tax", "total", "currency", ' +
+      '"dueAt", "paidAt", "periodStart", "periodEnd", "notes", "kind", ' +
+      '"metadata", "createdAt", "updatedAt") VALUES ($1, $2, $3, $4, ' +
+      '$5::"InvoiceStatus", $6::numeric, $7::numeric, $8::numeric, ' +
+      '$9::numeric, $10, $11::timestamp, NULL, NULL, NULL, $12, ' +
+      '$13::"InvoiceKind", $14::jsonb, $15::timestamp, $15::timestamp) ' +
+      `RETURNING ${returning(INVOICE_COLS)}`,
+    [
+      invoiceId,
+      input.tenantId,
+      subscriptionId,
+      number,
+      'OPEN',
+      subtotalText,
+      discountText,
+      taxText,
+      totalText,
+      'BDT',
+      wallTime(now),
+      `Direct purchase at signup — ${input.planName}, ${input.billingMonths} month(s)`,
+      'SUBSCRIPTION',
+      JSON.stringify(metadata),
+      wallTime(now),
+    ],
+  );
+  const invoice = mapRow(INVOICE_COLS, rows[0]) as BillingRow;
+  for (const line of lines) {
+    await query(
+      tx,
+      'INSERT INTO "InvoiceLine" ("id", "invoiceId", "description", ' +
+        '"quantity", "unitPrice", "amount") VALUES ' +
+        '($1, $2, $3, $4, $5::numeric, $6::numeric) RETURNING id',
+      [
+        randomUUID(),
+        invoiceId,
+        line.description,
+        line.quantity,
+        line.unitPriceText,
+        line.amountText,
+      ],
+    );
+  }
+  if (bn(totalText).isGreaterThan(0)) {
+    await applyOpenCreditSql(tx, input.tenantId, invoiceId);
+  }
+  const settled = await settleInvoiceSql(tx, invoiceId, now);
+  if (coupon) {
+    await recordRedemptionRow(tx, {
+      couponId: coupon.id as string,
+      tenantId: input.tenantId,
+      invoiceId,
+      now,
+    });
+  }
+  let effects: PaidInvoiceEffectsResult | null = null;
+  if (settled.status === 'PAID') {
+    effects = await applyPaidInvoiceEffectsRow(
+      tx,
+      {
+        id: invoiceId,
+        tenantId: input.tenantId,
+        number: invoice.number as string,
+        status: settled.status,
+        kind: 'SUBSCRIPTION',
+        subscriptionId,
+        periodStart: null,
+        periodEnd: null,
+      },
+      now,
+      true,
+      input.settings,
+    );
+  }
+  return {
+    created: true,
+    invoiceId,
+    number: invoice.number as string,
+    status: settled.status,
+    total: Number(totalText),
+    discount: Number(discountText),
+    couponDiscount: Number(couponDiscountText),
+    effects,
   };
 }

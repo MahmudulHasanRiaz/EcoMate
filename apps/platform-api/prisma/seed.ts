@@ -12,7 +12,9 @@ import {
   type FeatureKindLabel,
 } from '../src/features/feature-content';
 import {
+  landingSeedSqlEnabled,
   seedLandingContent,
+  seedLandingContentSql,
   type LandingContentSeedRow,
 } from '../src/landing-content/landing-content-seed';
 
@@ -365,7 +367,11 @@ async function seedLandingContentFromJson(): Promise<void> {
     );
     return;
   }
-  const { created, skipped } = await seedLandingContent(prisma, rows);
+  // P11-C dual-path: pure-SQL seed on this script's own pg Pool
+  // only when landing.writes resolves ON; default OFF = Prisma.
+  const { created, skipped } = landingSeedSqlEnabled(process.env)
+    ? await seedLandingContentSql(pool, rows)
+    : await seedLandingContent(prisma, rows);
   console.log(
     `[seed] landing content: ${created} created, ${skipped} already present`,
   );

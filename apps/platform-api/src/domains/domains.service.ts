@@ -29,6 +29,7 @@ import {
   domainGuardRow,
   domainSiblings,
   mainHostForTenant,
+  primaryHostsForTenants,
   redirectDomainCount,
   tenantExistsRow,
   tenantFeatureGateRow,
@@ -234,12 +235,15 @@ export class DomainsService {
     return this.withRedirectTargets(rows);
   }
 
-  async listAll(query: {
-    status?: string;
-    search?: string;
-    page?: string;
-    limit?: string;
-  }) {
+  async listAll(
+    query: {
+      status?: string;
+      search?: string;
+      page?: string;
+      limit?: string;
+    },
+    actor?: DomainWriteActor,
+  ) {
     const page = Math.max(1, Number(query.page) || 1);
     const limit = Math.min(100, Math.max(1, Number(query.limit) || 50));
     const where: any = {};
@@ -273,11 +277,21 @@ export class DomainsService {
     ]);
 
     const tenantIds = Array.from(new Set(data.map((row: any) => row.tenantId)));
+    // P11-C: the primaries census is the non-secret leg of
+    // listAll and dual-paths under domains.reads; the
+    // token-bearing page rows above stay Prisma-pinned.
     const primaries = tenantIds.length
-      ? await this.prisma.tenantDomain.findMany({
-          where: { tenantId: { in: tenantIds }, isPrimary: true },
-          select: { tenantId: true, host: true },
-        })
+      ? await this.guardRead(
+          // Console surface: no actor = Prisma, never SYSTEM.
+          actor ?? 'domains-admin-no-actor',
+          'domains-admin',
+          (tx) => primaryHostsForTenants(tx, tenantIds),
+          () =>
+            this.prisma.tenantDomain.findMany({
+              where: { tenantId: { in: tenantIds }, isPrimary: true },
+              select: { tenantId: true, host: true },
+            }),
+        )
       : [];
     const mainByTenant = new Map(primaries.map((row: any) => [row.tenantId, row.host]));
 

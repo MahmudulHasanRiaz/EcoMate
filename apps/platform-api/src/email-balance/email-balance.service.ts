@@ -26,15 +26,22 @@ import {
   emailTopUpHistory,
 } from "./email-balance.drizzle";
 import {
+  EmailMoneyNoOp,
   adjustBalanceRow,
   consumeEmailRow,
+  countSendsInWindowRow,
   createTopUpRow,
+  duplicateSendRow,
   emailMoneyEnabled,
   ensureEmailAccountForViewRow,
   expireLotsRow,
   grantFreeAllowanceRow,
   reconcileRow,
+  recordSaasSendRow,
+  relayGuardRow,
   runEmailMoney,
+  spendableBalanceRow,
+  warnTenantRow,
   type EmailMoneyDeps,
 } from "./email-balance.money.drizzle";
 import {
@@ -89,11 +96,11 @@ export interface EmailBalanceActor {
 // creditTopUpRow PlatformTx form for billing paid-effects,
 // adjustBalance, expireLots, reconcile, getBalance
 // ensure-account leg (audit only on actual creation).
-// PINNED: relaySend external leg + UsageDaily meter upsert,
-// standalone spendable/countSends reads (warnExpiringLots
-// scan/dedupe/claim converted P9-A under jobs.reads/sweeps)
-// (in-tx copies convert) — census in email-balance.money
-// .drizzle.ts header.
+// P11-B: relay guard reads, meter upsert, standalone
+// spendable/countSends, consume duplicate-resolve and warn
+// tenant read convert as decision legs (see decisionRead);
+// mail sends stay external. PINNED: ensureAccount caller-tx
+// primitive (Prisma fallback leg only).
 const EMAIL_BALANCE_READS_CLOSURE = "email-balance.reads" as PlatformClosureKey;
 const EMAIL_BALANCE_READ_PURPOSE = "email-balance.read" as PlatformPurpose;
 
@@ -186,6 +193,39 @@ export class EmailBalanceService {
     });
   }
 
+  /**
+   * P11-B decision read leg: email-balance.reads SYSTEM when on,
+   * else money sentinel read leg when only money is on, else the
+   * Prisma fallback (both flags OFF = byte-identical). Returns
+   * null when neither flag is on (caller runs Prisma).
+   */
+  private async decisionRead<T>(
+    job: string,
+    fn: (tx: never) => Promise<T>,
+  ): Promise<T | null> {
+    if (this.readsEnabled()) {
+      return this.platformDb!.withPlatform(this.systemCtx(), (tx) =>
+        fn(tx as never),
+      );
+    }
+    if (this.moneyEnabled()) {
+      return runEmailMoney(
+        this.moneyDeps(),
+        { systemJob: job },
+        {
+          action: "email.balance.read-leg",
+          entity: "TenantEmailAccount",
+          entityId: null,
+        },
+        async (tx) => {
+          const result = await fn(tx as never);
+          throw new EmailMoneyNoOp(result);
+        },
+      );
+    }
+    return null;
+  }
+
   // ── Settings ────────────────────────────────────────────────────────
 
   getSmtpSettings(): SaasSmtpSettings {
@@ -196,6 +236,10 @@ export class EmailBalanceService {
 
   /** Spendable balance: Σ remaining over unexpired lots. */
   async spendableBalance(tenantId: string): Promise<number> {
+    const sql = await this.decisionRead("email-spendable-balance", (tx) =>
+      spendableBalanceRow(tx, tenantId, new Date()),
+    );
+    if (sql !== null) return sql;
     const lots = await this.prisma.emailBalanceLot.aggregate({
       _sum: { emailsRemaining: true },
       where: {
@@ -221,6 +265,10 @@ export class EmailBalanceService {
     from: Date,
     to: Date,
   ): Promise<number> {
+    const sql = await this.decisionRead("email-count-sends", (tx) =>
+      countSendsInWindowRow(tx, tenantId, from, to),
+    );
+    if (sql !== null) return sql;
     return this.prisma.emailBalanceLedger.count({
       where: {
         tenantId,
@@ -709,10 +757,17 @@ export class EmailBalanceService {
       // A concurrent retry slipped past the idempotency check and hit
       // the partial unique index — resolve it as the duplicate it is.
       if (error?.code === "P2002") {
-        const existing = await this.prisma.emailBalanceLedger.findFirst({
-          where: { tenantId, kind: "SEND", reference },
-          select: { id: true },
-        });
+        const sqlExisting = await this.decisionRead(
+          "email-consume-duplicate",
+          (tx) => duplicateSendRow(tx, tenantId, reference),
+        );
+        const existing =
+          sqlExisting !== null
+            ? sqlExisting
+            : !!(await this.prisma.emailBalanceLedger.findFirst({
+                where: { tenantId, kind: "SEND", reference },
+                select: { id: true },
+              }));
         if (existing) {
           return {
             allowed: true,
@@ -824,10 +879,17 @@ export class EmailBalanceService {
     settings: SaasSmtpSettings,
   ): Promise<void> {
     try {
-      const tenant = await this.prisma.tenant.findUnique({
-        where: { id: tenantId },
-        select: { name: true, ownerEmail: true },
-      });
+      const sqlTenant = await this.decisionRead(
+        "email-low-balance-warn",
+        (tx) => warnTenantRow(tx, tenantId),
+      );
+      const tenant =
+        sqlTenant !== null
+          ? sqlTenant
+          : await this.prisma.tenant.findUnique({
+              where: { id: tenantId },
+              select: { name: true, ownerEmail: true },
+            });
       if (tenant) {
         await this.mail.sendLowBalance({
           to: tenant.ownerEmail,
@@ -1320,10 +1382,16 @@ export class EmailBalanceService {
       | "send_failed";
     remaining: number;
   }> {
-    const tenant = await this.prisma.tenant.findUnique({
-      where: { id: input.tenantId },
-      select: { id: true, name: true, status: true },
-    });
+    const sqlGuard = await this.decisionRead("email-relay-guard", (tx) =>
+      relayGuardRow(tx, input.tenantId, "saas_smtp"),
+    );
+    const tenant =
+      sqlGuard !== null
+        ? sqlGuard.tenant
+        : await this.prisma.tenant.findUnique({
+            where: { id: input.tenantId },
+            select: { id: true, name: true, status: true },
+          });
     if (!tenant) throw new NotFoundException("Tenant not found");
     if (
       tenant.status === "SUSPENDED" ||
@@ -1339,10 +1407,13 @@ export class EmailBalanceService {
     // Platform-side kill switch: the saas_smtp setting must exist. (The
     // settings cache falls back to defaults when the row is missing, so
     // the row itself is checked here, not the cached value.)
-    const settingRow = await this.prisma.platformSetting.findUnique({
-      where: { key: "saas_smtp" },
-    });
-    if (!settingRow) {
+    const settingExists =
+      sqlGuard !== null
+        ? sqlGuard.settingExists
+        : !!(await this.prisma.platformSetting.findUnique({
+            where: { key: "saas_smtp" },
+          }));
+    if (!settingExists) {
       return {
         sent: false,
         reason: "saas_smtp_disabled",
@@ -1400,6 +1471,28 @@ export class EmailBalanceService {
 
   private async recordSaasSend(tenantId: string): Promise<void> {
     const date = dhakaDateOnly(new Date());
+    if (this.moneyEnabled()) {
+      await runEmailMoney(
+        this.moneyDeps(),
+        { systemJob: "email-record-saas-send" },
+        {
+          tenantId,
+          action: "email.balance.meter",
+          entity: "UsageDaily",
+          entityId: tenantId,
+          after: { metric: EMAILS_SENT_SAAS_METRIC, increment: 1 },
+        },
+        (tx) =>
+          recordSaasSendRow(tx, {
+            tenantId,
+            date,
+            metric: EMAILS_SENT_SAAS_METRIC,
+            increment: 1,
+            now: new Date(),
+          }),
+      );
+      return;
+    }
     await this.prisma.usageDaily.upsert({
       where: {
         tenantId_date_metric: {

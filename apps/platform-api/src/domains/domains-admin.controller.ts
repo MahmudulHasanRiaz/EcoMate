@@ -65,8 +65,9 @@ export class DomainsAdminController {
     @Query('search') search?: string,
     @Query('page') page?: string,
     @Query('limit') limit?: string,
+    @CurrentPlatformUser() user?: { id: string; role: string },
   ) {
-    return this.domains.listAll({ status, search, page, limit });
+    return this.domains.listAll({ status, search, page, limit }, user);
   }
 
   @Post('tenants/:id/recheck')

@@ -225,6 +225,15 @@ export class MediaService {
     });
   }
 
+  /** Retention cleanup: no operator — system identity, same purpose. */
+  private systemWriteCtx(job: string) {
+    return mintSystemContext({
+      job,
+      purpose: MEDIA_WRITE_PURPOSE,
+      operationClass: 'write',
+    });
+  }
+
   private operatorCtx(actor: MediaActor) {
     return mintOperatorContext({
       operatorId: actor.id,
@@ -735,14 +744,24 @@ export class MediaService {
     actorId?: string,
     actor?: MediaActor,
   ): Promise<void> {
-    if (actor && this.writesEnabled()) {
+    // P11-C: the retention-cleanup caller passes no operator
+    // actor (actorId 'retention-cleanup'); that leg dual-paths
+    // under media.writes with SYSTEM identity instead of staying
+    // Prisma-pinned with every flag ON. Audit divergence: SQL
+    // gains a SYSTEM audit row in-tx; Prisma AuditService wrote
+    // actorType PLATFORM + actorId 'retention-cleanup', which
+    // FK-fails fail-open (no row, error log). Operator delete
+    // unchanged.
+    if (this.writesEnabled() && (actor || actorId === 'retention-cleanup')) {
       if (!/^[0-9a-f-]{36}$/i.test(id)) {
         throw new BadRequestException('Invalid media id.');
       }
       // Row + avatar clear + audit atomic in-tx; the external
       // object delete runs after commit, best-effort as before.
       const row = await this.platformDb!.withPlatform(
-        this.operatorWriteCtx(actor),
+        actor
+          ? this.operatorWriteCtx(actor)
+          : this.systemWriteCtx('retention-cleanup'),
         async (tx) => {
           const existing = await mediaAssetById(tx, id);
           if (!existing) {

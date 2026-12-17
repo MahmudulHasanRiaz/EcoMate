@@ -96,8 +96,8 @@ export class FeaturesService {
 
   private readonly reads: FeaturesReads;
   // P4-D dual-path writes (features.writes; flag OFF = Prisma
-  // byte-identical). convertToAddOn delegate stays Prisma-pinned
-  // (pricing money). Guard pre-reads converted P10-D under
+  // byte-identical). convertToAddOn delegates to pricing.money
+  // legs (P11-B, actor-conditional). Guard pre-reads P10-D under
   // features.reads (actor-conditional, see guardRead).
   private readonly writes: FeaturesWrites;
 
@@ -486,6 +486,7 @@ export class FeaturesService {
     return this.addOns.convertFromFeature(
       { ...dto, featureKey: key },
       this.actorIdOf(actor),
+      actor && typeof actor !== 'string' ? actor : undefined,
     );
   }
 }

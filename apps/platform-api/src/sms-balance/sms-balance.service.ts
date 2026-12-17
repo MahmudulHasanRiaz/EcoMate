@@ -38,6 +38,10 @@ import {
   refundConsumeRow,
   runSmsMoney,
   runSmsMoneyRead,
+  smsDuplicateSendRow,
+  smsRecordSaasSendRow,
+  smsRelayGuardRow,
+  smsWarnTenantRow,
   smsAvailabilityRow,
   smsMoneyEnabled,
   smsTopUpAmountText,
@@ -211,6 +215,28 @@ export class SmsBalanceService {
     });
   }
 
+  /**
+   * P11-B decision read leg: sms money read class when money is
+   * on, else sms-balance.reads SYSTEM, else null (Prisma
+   * fallback, both flags OFF byte-identical).
+   */
+  private async decisionRead<T>(
+    job: string,
+    fn: (tx: never) => Promise<T>,
+  ): Promise<T | null> {
+    if (this.moneyEnabled()) {
+      return runSmsMoneyRead(this.moneyDeps(), job, (tx) =>
+        fn(tx as never),
+      );
+    }
+    if (this.readsEnabled()) {
+      return this.platformDb!.withPlatform(this.systemCtx(), (tx) =>
+        fn(tx as never),
+      );
+    }
+    return null;
+  }
+
   // ── Settings ────────────────────────────────────────────────────────
 
   getSmsSettings(): SaasSmsSettings {
@@ -221,11 +247,10 @@ export class SmsBalanceService {
 
   /** Spendable balance: Σ remaining over unexpired lots. */
   async spendableBalance(tenantId: string): Promise<number> {
-    if (this.moneyEnabled()) {
-      return runSmsMoneyRead(this.moneyDeps(), "sms-spendable-balance", (tx) =>
-        spendableSmsBalanceRow(tx, tenantId),
-      );
-    }
+    const sql = await this.decisionRead("sms-spendable-balance", (tx) =>
+      spendableSmsBalanceRow(tx, tenantId),
+    );
+    if (sql !== null) return sql;
     const lots = await this.prisma.smsBalanceLot.aggregate({
       _sum: { smsRemaining: true },
       where: {
@@ -787,10 +812,17 @@ export class SmsBalanceService {
       // A concurrent retry slipped past the idempotency check and hit
       // the partial unique index — resolve it as the duplicate it is.
       if (error?.code === "P2002") {
-        const existing = await this.prisma.smsBalanceLedger.findFirst({
-          where: { tenantId, kind: "SEND", reference },
-          select: { id: true },
-        });
+        const sqlExisting = await this.decisionRead(
+          "sms-consume-duplicate",
+          (tx) => smsDuplicateSendRow(tx, tenantId, reference),
+        );
+        const existing =
+          sqlExisting !== null
+            ? sqlExisting
+            : !!(await this.prisma.smsBalanceLedger.findFirst({
+                where: { tenantId, kind: "SEND", reference },
+                select: { id: true },
+              }));
         if (existing) {
           return {
             allowed: true,
@@ -912,10 +944,17 @@ export class SmsBalanceService {
     // — the tenant still sees the in-app banner, and the failure
     // is logged loudly.
     try {
-      const tenant = await this.prisma.tenant.findUnique({
-        where: { id: tenantId },
-        select: { name: true, ownerEmail: true },
-      });
+      const sqlTenant = await this.decisionRead(
+        "sms-low-balance-warn",
+        (tx) => smsWarnTenantRow(tx, tenantId),
+      );
+      const tenant =
+        sqlTenant !== null
+          ? sqlTenant
+          : await this.prisma.tenant.findUnique({
+              where: { id: tenantId },
+              select: { name: true, ownerEmail: true },
+            });
       if (tenant) {
         await this.mail.sendSmsLowBalance({
           to: tenant.ownerEmail,
@@ -1543,10 +1582,16 @@ export class SmsBalanceService {
     input: SmsRelayInput,
     ledgerReference: string,
   ): Promise<SmsRelayResult> {
-    const tenant = await this.prisma.tenant.findUnique({
-      where: { id: input.tenantId },
-      select: { id: true, name: true, status: true },
-    });
+    const sqlGuard = await this.decisionRead("sms-relay-guard", (tx) =>
+      smsRelayGuardRow(tx, input.tenantId, "saas_sms"),
+    );
+    const tenant =
+      sqlGuard !== null
+        ? sqlGuard.tenant
+        : await this.prisma.tenant.findUnique({
+            where: { id: input.tenantId },
+            select: { id: true, name: true, status: true },
+          });
     if (!tenant) throw new NotFoundException("Tenant not found");
     if (
       tenant.status === "SUSPENDED" ||
@@ -1585,10 +1630,13 @@ export class SmsBalanceService {
     // Platform-side kill switch: the saas_sms setting must exist. (The
     // settings cache falls back to defaults when the row is missing, so
     // the row itself is checked here, not the cached value.)
-    const settingRow = await this.prisma.platformSetting.findUnique({
-      where: { key: "saas_sms" },
-    });
-    if (!settingRow) {
+    const settingExists =
+      sqlGuard !== null
+        ? sqlGuard.settingExists
+        : !!(await this.prisma.platformSetting.findUnique({
+            where: { key: "saas_sms" },
+          }));
+    if (!settingExists) {
       return {
         sent: false,
         reason: "saas_sms_disabled",
@@ -1692,6 +1740,28 @@ export class SmsBalanceService {
     segments: number,
   ): Promise<void> {
     const date = dhakaDateOnly(new Date());
+    if (this.moneyEnabled()) {
+      await runSmsMoney(
+        this.moneyDeps(),
+        { systemJob: "sms-record-saas-send" },
+        {
+          tenantId,
+          action: "sms.balance.meter",
+          entity: "UsageDaily",
+          entityId: tenantId,
+          after: { metric: SMS_SENT_SAAS_METRIC, increment: segments },
+        },
+        (tx) =>
+          smsRecordSaasSendRow(tx, {
+            tenantId,
+            date,
+            metric: SMS_SENT_SAAS_METRIC,
+            increment: segments,
+            now: new Date(),
+          }),
+      );
+      return;
+    }
     await this.prisma.usageDaily.upsert({
       where: {
         tenantId_date_metric: {

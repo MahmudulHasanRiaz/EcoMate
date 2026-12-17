@@ -76,14 +76,16 @@ export async function resolveBindingByProviderDomain(
 
 /**
  * external-stores.writes (P4-C): claim/release/updateStatus only.
- * PINNED on Prisma: syncReport (frequent sync-health write; D1
- * in-tx audit per report = audit spam, needs Boss/coordinator
- * call), expirePendingBindings (60s sweep; same audit-spam
- * problem on the normal 0-expired tick), forceUnbind (external
- * tenant-backend fetch + INTERNAL_SERVICE_SECRET before the
- * delete; converting the delete alone would split the closure
- * from the reads that gate the external call). No external call
- * ever runs inside these transactions.
+ * P11-B CONVERTED: syncReport whole-op (SYSTEM; D1 audit per
+ * report — audit-volume divergence stated for the flip call,
+ * flag OFF until Boss accepts it) and the forceUnbind pre-read
+ * leg (binding + tenant slug, operator read). PINNED:
+ * forceUnbind delete+audit — the external tenant-backend fetch
+ * + INTERNAL_SERVICE_SECRET run before it, and this purpose is
+ * system-only (no operator roles), so a SQL delete would lose
+ * the SUPERADMIN actor attribution Prisma's audit.record
+ * carries; refused until a purpose/role decision. No external
+ * call ever runs inside these transactions.
  */
 
 export interface ExternalStoreBindingSqlRow {
@@ -264,4 +266,93 @@ export async function expirePendingBindings(
     [cutoff.toISOString().replace(/Z$/, "")],
   );
   return { expired: rows.length };
+}
+
+/**
+ * Sync-health report whole-op: conditional update + response
+ * shape in one statement; null when absent (caller generic-404s,
+ * exact Prisma updateMany-count semantics). lastError omitted =
+ * untouched, explicit null = cleared (Prisma spread parity).
+ */
+export async function syncReportBindingRow(
+  tx: PlatformTx,
+  storeId: string,
+  lastSyncAt: Date,
+  lastError: string | null | undefined,
+): Promise<{
+  storeId: string;
+  tenantId: string;
+  lastSyncAt: Date | null;
+  lastError: string | null;
+} | null> {
+  const rows = await tx.query(
+    'UPDATE "TenantExternalStoreBinding" SET ' +
+      '"lastSyncAt" = $2::timestamp, ' +
+      '"lastError" = CASE WHEN $4 THEN $3 ELSE "lastError" END, ' +
+      '"updatedAt" = now() WHERE "storeId" = $1 ' +
+      'RETURNING "storeId", "tenantId", ' +
+      '("lastSyncAt" AT TIME ZONE \'UTC\') AS "lastSyncAt", "lastError"',
+    [
+      storeId,
+      lastSyncAt.toISOString().replace(/Z$/, ""),
+      lastError ?? null,
+      lastError !== undefined,
+    ],
+  );
+  if (rows.length === 0) return null;
+  return {
+    storeId: rows[0].storeId as string,
+    tenantId: rows[0].tenantId as string,
+    lastSyncAt:
+      rows[0].lastSyncAt === null || rows[0].lastSyncAt === undefined
+        ? null
+        : toBindingDate(rows[0].lastSyncAt),
+    lastError: rows[0].lastError as string | null,
+  };
+}
+
+export interface ForceUnbindPreRead {
+  binding: {
+    tenantId: string;
+    provider: string;
+    domainNormalised: string | null;
+    status: string;
+  } | null;
+  tenantSlug: string | null;
+}
+
+/**
+ * forceUnbind pre-read leg: binding guard fields + tenant slug
+ * in one read tx (only consumed columns; identityFingerprint is
+ * never selected). The external release + delete stay pinned.
+ */
+export async function forceUnbindPreReadRow(
+  tx: PlatformTx,
+  tenantId: string,
+  storeId: string,
+): Promise<ForceUnbindPreRead> {
+  const bindings = await tx.query(
+    'SELECT "tenantId", provider, "domainNormalised", status ' +
+      'FROM "TenantExternalStoreBinding" WHERE "storeId" = $1 LIMIT 1',
+    [storeId],
+  );
+  const tenants = await tx.query(
+    'SELECT slug FROM "Tenant" WHERE id = $1 LIMIT 1',
+    [tenantId],
+  );
+  return {
+    binding:
+      bindings.length === 0
+        ? null
+        : {
+            tenantId: bindings[0].tenantId as string,
+            provider: bindings[0].provider as string,
+            domainNormalised: bindings[0].domainNormalised as
+              | string
+              | null,
+            status: bindings[0].status as string,
+          },
+    tenantSlug:
+      tenants.length === 0 ? null : (tenants[0].slug as string),
+  };
 }

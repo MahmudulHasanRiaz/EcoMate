@@ -34,17 +34,16 @@ import type { ProvisioningJobRow } from "../tenants/tenants.provisioning.drizzle
  * TenantDomain.verificationToken is never selected (emitted null
  * to hold the Prisma include shape, tenants.reads precedent).
  *
- * PINNED on Prisma (P10-A census, 10 sites): signup reads in
- * startForSignup/run (secret row; passwordHash feeds the bootstrap
- * fetch), repairOwner tenant/signup/domain (operator + secret +
- * external flow, no actor threaded to this service),
- * ensurePurchaseInvoice pre-reads + tx (money exactly-once;
- * createInvoice/recordRedemption/applyPaidInvoiceEffects are
- * unexported billing.money caller-tx primitives — replicating them
- * here would fork invoice minting, P9 fork-risk note), and
- * direct-purchase catalogue reads (shared with public signup
- * validation, money-input pricing, coupon row — no system-purpose
- * identity fits the signup caller).
+ * PINNED on Prisma (P10-A census, 10 sites; P11 converts the
+ * non-secret remainder): signup reads in startForSignup/run
+ * (secret row; passwordHash feeds the bootstrap fetch) and
+ * repairOwner tenant/signup/domain (operator + secret + external
+ * flow, no actor threaded to this service) stay pinned.
+ * CONVERTED P11: direct-purchase catalogue/coupon reads (SQL
+ * reader in direct-purchase.drizzle.ts, caller-closure identity:
+ * signup.reads public-capture / tenants.provisioning system) and
+ * ensurePurchaseInvoice (billing.money whole-op composing the
+ * existing internal primitives — no forked invoice minting).
  *
  * Dates: timestamp(3) wall time = UTC; binds use UTC text, reads
  * use AT TIME ZONE 'UTC' (P6-B convention).

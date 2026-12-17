@@ -41,8 +41,13 @@ import {
   mintInvoiceRow,
   proratedFeeText,
   detachSubscriptionAddOn,
+  convertExistingAddOnRow,
+  convertFeatureAttachRow,
+  convertFeatureRowFlipRow,
+  convertFeatureScanRow,
   pricingMoneyEnabled,
   runPricingMoney,
+  runPricingMoneyOperatorRead,
   subscriptionAddOnByKey,
   subscriptionGuard,
   tenantSlugGuard,
@@ -1320,7 +1325,24 @@ export class AddOnsService {
    * features, so attaching before the plan versions change means the
    * feature never drops from any tenant.
    */
-  async convertFromFeature(dto: ConvertFeatureDto, actorId?: string) {
+  async convertFromFeature(
+    dto: ConvertFeatureDto,
+    actorId?: string,
+    actor?: PricingActor,
+  ) {
+    // P11-B dual-path (pricing.money, flag OFF = Prisma below
+    // byte-identical). Actor-conditional: no mintable operator
+    // identity = Prisma, never a fake operator. Legs: scan +
+    // create + grandfather-attach in ONE operator tx (dry-run =
+    // sentinel read leg, no audit); the plans cascade then runs
+    // through PlansService (addVersion own closures, applyVersion
+    // writes pinned in plans); the Feature-row flip + the original
+    // audit action land in a second operator tx. Audit divergence:
+    // SQL path writes one extra in-tx row for the attach leg
+    // (D1 per write tx) where Prisma wrote only the final row.
+    if (this.moneyEnabled() && actor?.id && actor?.role) {
+      return this.convertFromFeatureSql(dto, actorId, actor);
+    }
     const feature = await this.prisma.feature.findUnique({
       where: { key: dto.featureKey },
     });
@@ -1515,6 +1537,184 @@ export class AddOnsService {
       attached,
       plans: versionsCreated,
       tenants,
+    };
+  }
+
+  private async convertFromFeatureSql(
+    dto: ConvertFeatureDto,
+    actorId: string | undefined,
+    actor: PricingActor,
+  ) {
+    const deps = {
+      platformDb: this.platformDb,
+      closureFlags: this.closureFlags,
+    };
+    const slug = dto.featureKey.replace(/_/g, '-');
+    if (dto.dryRun !== false) {
+      const scan = await runPricingMoneyOperatorRead(deps, actor, (tx) =>
+        convertFeatureScanRow(tx, dto.featureKey),
+      );
+      if (!scan.feature) {
+        throw new NotFoundException(
+          `Feature "${dto.featureKey}" not found`,
+        );
+      }
+      return {
+        dryRun: true,
+        featureKey: dto.featureKey,
+        slug,
+        price: dto.price,
+        affectedPlans: scan.affectedPlans.map((plan) => ({
+          planId: plan.planId,
+          latestVersionId: plan.latest?.id ?? null,
+        })),
+        affectedTenants: scan.tenants.length,
+        tenants: scan.tenants,
+      };
+    }
+
+    const leg = await runPricingMoney(
+      deps,
+      PRICING_MONEY_PURPOSE,
+      actor,
+      (result) => ({
+        action: 'addon.convert-from-feature.attach',
+        entity: 'AddOn',
+        entityId: result.addOnId,
+        after: {
+          featureKey: dto.featureKey,
+          price: dto.price,
+          attached: result.attached,
+          plans: result.scan.affectedPlans.length,
+        },
+      }),
+      async (tx) => {
+        const scan = await convertFeatureScanRow(tx, dto.featureKey);
+        if (!scan.feature) {
+          throw new NotFoundException(
+            `Feature "${dto.featureKey}" not found`,
+          );
+        }
+        // Pre-validate re-versioned features BEFORE creating the
+        // add-on (Prisma-path ordering, now inside the tx).
+        for (const plan of scan.affectedPlans) {
+          if (!plan.latest) continue;
+          assertKnownFeatureKeys(
+            plan.latest.features.filter((key) => key !== dto.featureKey),
+          );
+        }
+        if (await convertExistingAddOnRow(tx, slug)) {
+          throw new ConflictException(
+            `An add-on with slug "${slug}" already exists`,
+          );
+        }
+        const attached = await convertFeatureAttachRow(tx, {
+          slug,
+          name: dto.name ?? scan.feature.name,
+          description:
+            dto.description ??
+            `Converted from the ${scan.feature.name} plan feature`,
+          price: dto.price,
+          interval: dto.interval ?? 'MONTHLY',
+          intervalDays:
+            dto.interval === 'CUSTOM' ? (dto.intervalDays ?? 30) : null,
+          featureKey: dto.featureKey,
+          subscriptionIds: scan.tenants.map((row) => row.subscriptionId),
+          now: new Date(),
+        });
+        return { ...attached, scan };
+      },
+    );
+
+    // Remove the key from each affected plan (new version, applied)
+    // — PlansService legs, outside the pricing tx (attach-first).
+    const versionsCreated: Array<{
+      planId: string;
+      versionId: string;
+      version: number;
+    }> = [];
+    for (const plan of leg.scan.affectedPlans) {
+      const latest = plan.latest;
+      if (!latest) continue;
+      const features = latest.features.filter(
+        (key) => key !== dto.featureKey,
+      );
+      const created = await this.plans.addVersion(
+        plan.planId,
+        {
+          price: Number(latest.price),
+          currency: latest.currency,
+          interval:
+            latest.interval === 'ONE_TIME'
+              ? 'MONTHLY'
+              : (latest.interval as 'MONTHLY' | 'YEARLY' | 'CUSTOM'),
+          intervalDays: latest.intervalDays ?? undefined,
+          trialDays: latest.trialDays,
+          features,
+          limits: (latest.limits ?? {}) as Record<string, number>,
+          graceDays: latest.graceDays,
+        },
+        actorId,
+        actor,
+      );
+      await this.plans.applyVersion(
+        plan.planId,
+        created.id,
+        { dryRun: false },
+        actorId,
+        actor,
+      );
+      versionsCreated.push({
+        planId: plan.planId,
+        versionId: created.id,
+        version: created.version,
+      });
+    }
+
+    await runPricingMoney(
+      deps,
+      PRICING_MONEY_PURPOSE,
+      actor,
+      {
+        action: 'addon.convert-from-feature',
+        entity: 'AddOn',
+        entityId: leg.addOnId,
+        after: {
+          featureKey: dto.featureKey,
+          price: dto.price,
+          attached: leg.attached,
+          plans: versionsCreated.length,
+        },
+      },
+      async (tx) => {
+        const flipped = await convertFeatureRowFlipRow(
+          tx,
+          dto.featureKey,
+          leg.addOnId,
+        );
+        if (!flipped) {
+          throw new NotFoundException(
+            `Feature "${dto.featureKey}" not found`,
+          );
+        }
+        return flipped;
+      },
+    );
+    const pushed = await this.refresh.pushRefresh('*');
+    if (!pushed.ok) {
+      this.logger.warn(
+        `Entitlement refresh push failed after feature conversion: ${pushed.error}`,
+      );
+    }
+    return {
+      dryRun: false,
+      featureKey: dto.featureKey,
+      addOnId: leg.addOnId,
+      slug,
+      price: dto.price,
+      attached: leg.attached,
+      plans: versionsCreated,
+      tenants: leg.scan.tenants,
     };
   }
 }

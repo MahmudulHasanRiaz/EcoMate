@@ -21,6 +21,8 @@ import {
   type ResolvedAddOn,
 } from './pricing-engine';
 import {
+  addOnBySlug,
+  insertAddOn,
   pricingWritesEnabled,
   type PricingWriteDeps,
 } from './pricing.writes.drizzle';
@@ -101,11 +103,19 @@ import {
  * Divergence pinned: price 10.95 x 7/30 days = 2.555 -> 2.56
  * exact, float round2 gave 2.55.
  *
- * PINNED PRISMA: convertFromFeature (plans cascade),
- * commercial-config approve/activate/activateDue/previewCascade
- * (batch B), quotes-accept remainder (billing-owned), margin
- * floorCheck (batch-B config/card service legs), pricing.
- * service resolve/fetch wiring (see above).
+ * P11-B CONVERTED: pricing.service resolve/fetch wiring (SYSTEM
+ * read legs above; the tenant-backend usage fetch + its service
+ * secret stay outside any tx, pinned external) and
+ * convertFromFeature legs (scan+create+grandfather-attach in one
+ * operator tx, feature-row flip in a second operator tx after the
+ * plans cascade; plans.addVersion rides its own closures and
+ * plans.applyVersion writes stay pinned in plans — the cascade is
+ * never folded into the pricing tx).
+ *
+ * PINNED PRISMA: commercial-config approve/activate/activateDue/
+ * previewCascade (batch B), quotes-accept remainder
+ * (billing-owned), margin floorCheck (batch-B config/card service
+ * legs), plans.applyVersion subscription/tenant writes.
  *
  * Race discipline (no negative/double state): every transition
  * is a conditional update with affected-count assertion —
@@ -727,6 +737,48 @@ export async function runPricingMoneySystem<T>(
       audit === null
         ? { audit: { action: 'pricing.read-leg', entity: 'Pricing', entityId: null } }
         : { audit: audit as PlatformAuditDescriptor | ((result: T) => PlatformAuditDescriptor) },
+    );
+  } catch (err) {
+    if (err instanceof PricingMoneyNoOp) return err.result as T;
+    throw err;
+  }
+}
+
+/**
+ * Pure-read leg under OPERATOR identity on the money purpose
+ * (convertFromFeature dry-run): sentinel rollback, no audit row.
+ * Only call when pricingMoneyEnabled(deps, PRICING_MONEY_CLOSURE).
+ */
+export async function runPricingMoneyOperatorRead<T>(
+  deps: PricingWriteDeps,
+  actor: PricingActor | undefined,
+  fn: (tx: PlatformTx) => Promise<T>,
+): Promise<T> {
+  if (!actor?.id || !actor?.role) {
+    throw new BadRequestException(
+      'Operator identity with role is required for this write',
+    );
+  }
+  const ctx = mintOperatorContext({
+    operatorId: actor.id,
+    role: actor.role as PlatformRole,
+    purpose: PRICING_MONEY_PURPOSE,
+    operationClass: 'money',
+  });
+  try {
+    return await deps.platformDb!.withPlatform(
+      ctx,
+      async (tx) => {
+        const result = await fn(tx);
+        throw new PricingMoneyNoOp(result);
+      },
+      {
+        audit: {
+          action: 'pricing.read-leg',
+          entity: 'Pricing',
+          entityId: null,
+        },
+      },
     );
   } catch (err) {
     if (err instanceof PricingMoneyNoOp) return err.result as T;
@@ -1523,6 +1575,200 @@ export async function emailsSentInWindowRow(
     [tenantId, 'SEND', wallTime(from), wallTime(to)],
   );
   return Number(rows[0].count as string);
+}
+
+
+// ── convertFromFeature legs (P11-B) ─────────────────────────────
+
+export interface ConvertFeatureLatestVersion {
+  id: string;
+  price: string;
+  currency: string;
+  interval: string;
+  intervalDays: number | null;
+  trialDays: number;
+  features: string[];
+  limits: unknown;
+  graceDays: number;
+}
+
+export interface ConvertFeatureScan {
+  feature: { key: string; name: string } | null;
+  affectedPlans: Array<{
+    planId: string;
+    latest: ConvertFeatureLatestVersion | null;
+  }>;
+  tenants: Array<{
+    tenantId: string;
+    tenantName: string;
+    tenantSlug: string;
+    planId: string;
+    subscriptionId: string;
+  }>;
+}
+
+/**
+ * convertFromFeature scan leg: feature row, active plans whose
+ * LATEST version includes the key, and the TRIAL/ACTIVE/PAST_DUE
+ * subscriptions on those plans. Prisma ordered none of these;
+ * plan id ASC + subscription id ASC pin the dry-run/apply order
+ * deterministically (divergence stated at flip). Only consumed
+ * columns are selected — the Prisma path loaded full Plan /
+ * PlanVersion / Subscription rows.
+ */
+export async function convertFeatureScanRow(
+  tx: PlatformTx,
+  featureKey: string,
+): Promise<ConvertFeatureScan> {
+  const features = await query(
+    tx,
+    'SELECT key, name FROM "Feature" WHERE key = $1 LIMIT 1',
+    [featureKey],
+  );
+  if (features.length === 0) {
+    return { feature: null, affectedPlans: [], tenants: [] };
+  }
+  const plans = await query(
+    tx,
+    'SELECT p.id AS "planId", pv.id AS "versionId", ' +
+      'pv.price::text AS price, pv.currency, pv.interval, ' +
+      'pv."intervalDays", pv."trialDays", pv.features, pv.limits, ' +
+      'pv."graceDays" FROM "Plan" p ' +
+      'LEFT JOIN LATERAL (SELECT * FROM "PlanVersion" v ' +
+      'WHERE v."planId" = p.id ORDER BY v.version DESC LIMIT 1) pv ' +
+      'ON true WHERE p."isActive" = true ORDER BY p.id ASC',
+    [],
+  );
+  const affectedPlans = plans
+    .filter((row) =>
+      ((row.features as string[] | null) ?? []).includes(featureKey),
+    )
+    .map((row) => ({
+      planId: row.planId as string,
+      latest:
+        row.versionId === null || row.versionId === undefined
+          ? null
+          : {
+              id: row.versionId as string,
+              price: row.price as string,
+              currency: row.currency as string,
+              interval: row.interval as string,
+              intervalDays: row.intervalDays as number | null,
+              trialDays: row.trialDays as number,
+              features: (row.features as string[] | null) ?? [],
+              limits: row.limits,
+              graceDays: row.graceDays as number,
+            },
+    }));
+  const planIds = affectedPlans.map((plan) => plan.planId);
+  const tenantRows =
+    planIds.length === 0
+      ? []
+      : await query(
+          tx,
+          'SELECT s.id AS "subscriptionId", s."tenantId", ' +
+            't.name AS "tenantName", t.slug AS "tenantSlug", ' +
+            'pv."planId" FROM "Subscription" s ' +
+            'JOIN "Tenant" t ON t.id = s."tenantId" ' +
+            'JOIN "PlanVersion" pv ON pv.id = s."planVersionId" ' +
+            'WHERE pv."planId" = ANY($1::text[]) ' +
+            "AND s.status IN ('TRIAL', 'ACTIVE', 'PAST_DUE') " +
+            'ORDER BY s.id ASC',
+          [planIds],
+        );
+  return {
+    feature: {
+      key: features[0].key as string,
+      name: features[0].name as string,
+    },
+    affectedPlans,
+    tenants: tenantRows.map((row) => ({
+      tenantId: row.tenantId as string,
+      tenantName: row.tenantName as string,
+      tenantSlug: row.tenantSlug as string,
+      planId: row.planId as string,
+      subscriptionId: row.subscriptionId as string,
+    })),
+  };
+}
+
+/** Existing add-on by slug (convert conflict guard), or null. */
+export async function convertExistingAddOnRow(
+  tx: PlatformTx,
+  slug: string,
+): Promise<{ id: string } | null> {
+  const found = await addOnBySlug(tx, slug);
+  return found ? { id: found.id } : null;
+}
+
+/**
+ * Create the converted add-on + grandfather-attach every scanned
+ * subscription (upsert: re-attach resets startedAt/endedAt, exact
+ * Prisma upsert shape; trialGranted/quantity/confirmedAt untouched
+ * on conflict, as Prisma left them). One statement per attach on
+ * the caller's tx — a failure rolls the whole leg back, where
+ * Prisma left a partial attach set + orphan add-on (atomicity
+ * GAIN, Boss call at flip).
+ */
+export async function convertFeatureAttachRow(
+  tx: PlatformTx,
+  input: {
+    slug: string;
+    name: string;
+    description: string;
+    price: number;
+    interval: string;
+    intervalDays: number | null;
+    featureKey: string;
+    subscriptionIds: string[];
+    now: Date;
+  },
+): Promise<{ addOnId: string; attached: number }> {
+  const addOn = await insertAddOn(tx, {
+    slug: input.slug,
+    name: input.name,
+    description: input.description,
+    price: input.price,
+    currency: 'BDT',
+    interval: input.interval,
+    intervalDays: input.intervalDays,
+    features: [input.featureKey],
+    limits: {},
+    isPublic: true,
+    sortOrder: 0,
+    metering: null,
+  });
+  let attached = 0;
+  for (const subscriptionId of input.subscriptionIds) {
+    await query(
+      tx,
+      'INSERT INTO "SubscriptionAddOn" (id, "subscriptionId", ' +
+        '"addOnId", "startedAt", "endedAt", "trialGranted", ' +
+        'quantity, "confirmedAt") VALUES ($1, $2, $3, ' +
+        '$4::timestamp, NULL, false, 1, NULL) ' +
+        'ON CONFLICT ("subscriptionId", "addOnId") DO UPDATE SET ' +
+        '"startedAt" = EXCLUDED."startedAt", "endedAt" = NULL',
+      [randomUUID(), subscriptionId, addOn.id, wallTime(input.now)],
+    );
+    attached += 1;
+  }
+  return { addOnId: addOn.id, attached };
+}
+
+/** Final leg: flip the Feature row to ADD_ON + link the add-on. */
+export async function convertFeatureRowFlipRow(
+  tx: PlatformTx,
+  featureKey: string,
+  addOnId: string,
+): Promise<boolean> {
+  const rows = await query(
+    tx,
+    'UPDATE "Feature" SET kind = $2::"FeatureKind", ' +
+      '"addOnId" = $3, "updatedAt" = $4::timestamp ' +
+      'WHERE key = $1 RETURNING key',
+    [featureKey, 'ADD_ON', addOnId, wallTime(new Date())],
+  );
+  return rows.length > 0;
 }
 
 // ── Ceiling legs ───────────────────────────────────────────────

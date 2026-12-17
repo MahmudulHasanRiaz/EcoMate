@@ -63,10 +63,17 @@ import {
   buildPurchaseInvoice,
   ResolvedPurchase,
   resolvePurchaseSelection,
+  resolvePurchaseSelectionSql,
   resolveTrialPlanVersion,
+  resolveTrialPlanVersionSql,
   round2,
   couponDiscountFor,
 } from './direct-purchase';
+import {
+  billingMoneyEnabled,
+  ensurePurchaseInvoiceRow,
+  runBillingMoney,
+} from '../billing/billing.money.drizzle';
 
 /** Slug of the seeded trial package (prisma/seed.ts). Trial is a
  * normal free package — console-configurable features/limits/duration
@@ -109,12 +116,15 @@ function apiBase(): string {
  * job create, tenant+domain+subscription create, add-on attach
  * legs, run step stamps, final-status whole-op, primary-domain
  * activation, completion stamp — each one tx between external
- * calls, D1 audit in-tx, secrets never selected. PINNED: signup
- * reads (passwordHash secret leg), repairOwner (operator/secret/
- * external), ensurePurchaseInvoice (money; unexported billing
- * caller-tx primitives), direct-purchase catalogue reads (shared
- * public-signup money-input). sweepStaleJobs uses the gated-audit
- * policy (read gate; audit only on a non-empty sweep).
+ * calls, D1 audit in-tx, secrets never selected. P11 converts
+ * the direct-purchase catalogue/coupon re-resolution (same
+ * tenants.provisioning closure, system read) and
+ * ensurePurchaseInvoice as a billing.money whole-op (SYSTEM job
+ * identity, advisory-locked exactly-once; see
+ * billing.money.drizzle.ts). PINNED: signup reads (passwordHash
+ * secret leg), repairOwner (operator/secret/external).
+ * sweepStaleJobs uses the gated-audit policy (read gate; audit
+ * only on a non-empty sweep).
  */
 @Injectable()
 export class ProvisioningService implements OnModuleInit, OnModuleDestroy {
@@ -179,6 +189,23 @@ export class ProvisioningService implements OnModuleInit, OnModuleDestroy {
       purpose: 'provisioning.write' as PlatformPurpose,
       operationClass,
     });
+  }
+
+  /** P11: catalogue re-resolution, dual-path (see header). */
+  private async resolvePurchase(signup: any): Promise<ResolvedPurchase> {
+    return this.provisioningEnabled()
+      ? this.platformDb!.withPlatform(this.provisioningCtx('read'), (tx) =>
+          resolvePurchaseSelectionSql(tx, signup),
+        )
+      : resolvePurchaseSelection(this.prisma, signup);
+  }
+
+  private async resolveTrial(planSlug?: string | null): Promise<any> {
+    return this.provisioningEnabled()
+      ? this.platformDb!.withPlatform(this.provisioningCtx('read'), (tx) =>
+          resolveTrialPlanVersionSql(tx, planSlug),
+        )
+      : resolveTrialPlanVersion(this.prisma, planSlug);
   }
 
   /** P10-A: exactly-once job create; raced winner = no audit (gated). */
@@ -959,7 +986,7 @@ export class ProvisioningService implements OnModuleInit, OnModuleDestroy {
       // creation heals instead of stranding a purchase without an
       // invoice (or a trial without its console-listed add-ons).
       if (signup.intent === 'purchase') {
-        const resolved = await resolvePurchaseSelection(this.prisma, signup);
+        const resolved = await this.resolvePurchase(signup);
         await this.attachPurchaseModules(existing.id, resolved);
         await this.ensurePurchaseInvoice(signup, existing, resolved);
       } else {
@@ -973,7 +1000,7 @@ export class ProvisioningService implements OnModuleInit, OnModuleDestroy {
     const now = new Date();
 
     if (signup.intent === 'purchase') {
-      const resolved = await resolvePurchaseSelection(this.prisma, signup);
+      const resolved = await this.resolvePurchase(signup);
       const planVersion = resolved.planVersion;
       const invoicePlan = buildPurchaseInvoice(resolved);
       const created = await this.createTenantRow(signup, host, primaryDomain, {
@@ -1011,10 +1038,7 @@ export class ProvisioningService implements OnModuleInit, OnModuleDestroy {
       return created;
     }
 
-    const planVersion = await resolveTrialPlanVersion(
-      this.prisma,
-      signup.planSlug,
-    );
+    const planVersion = await this.resolveTrial(signup.planSlug);
     const trialDays =
       planVersion.trialDays ||
       this.settings?.getTrialDefaults().trialDays ||
@@ -1225,6 +1249,75 @@ export class ProvisioningService implements OnModuleInit, OnModuleDestroy {
       throw new Error(
         'Direct-purchase billing is not configured on this server',
       );
+    }
+    // P11 dual-path: billing.money whole-op (SYSTEM job identity,
+    // D1 audit in-tx, gated no-audit when the invoice already
+    // exists). Settings snapshots are required on this path —
+    // fail loud rather than guess tax/top-up config (flag OFF is
+    // unaffected; production always provides SettingsService).
+    if (
+      billingMoneyEnabled({
+        platformDb: this.platformDb,
+        closureFlags: this.closureFlags,
+      })
+    ) {
+      if (!this.settings) {
+        throw new Error(
+          'Direct-purchase billing settings are not configured on this server',
+        );
+      }
+      const settings = this.settings;
+      const invoicePlan = buildPurchaseInvoice(resolved);
+      try {
+        await runBillingMoney(
+          { platformDb: this.platformDb, closureFlags: this.closureFlags },
+          { systemJob: 'provisioning.purchase-invoice' },
+          (r) => ({
+            action: 'provisioning.purchase_invoice',
+            entity: 'Invoice',
+            entityId: r.invoiceId,
+            tenantId: tenant.id,
+            after: {
+              number: r.number,
+              status: r.status,
+              total: r.total,
+              discount: r.discount,
+              couponDiscount: r.couponDiscount,
+            },
+          }),
+          async (tx) => {
+            const result = await ensurePurchaseInvoiceRow(tx, {
+              tenantId: tenant.id,
+              signupId: signup.id,
+              planId: resolved.planVersion.plan.id,
+              couponCode: resolved.couponCode,
+              lines: invoicePlan.lines,
+              advanceDiscount: invoicePlan.advanceDiscount,
+              subtotal: invoicePlan.subtotal,
+              billingMonths: resolved.billingMonths,
+              modules: resolved.modules.map(({ addOn, quantity }) => ({
+                id: addOn.id,
+                slug: addOn.slug,
+                quantity,
+              })),
+              planName: resolved.planVersion.plan.name,
+              tax: settings.getTax(),
+              settings: {
+                email: settings.getSaasSmtp(),
+                sms: settings.getSaasSms(),
+              },
+            });
+            // Already existed: no write happened, so no audit row
+            // may land (sentinel rollback; the advisory lock and
+            // reads roll back with it).
+            if (!result.created) throw new NoWrite(result as never);
+            return result;
+          },
+        );
+      } catch (err) {
+        if (!(err instanceof NoWrite)) throw err;
+      }
+      return;
     }
     const existing = await this.prisma.invoice.findFirst({
       where: {

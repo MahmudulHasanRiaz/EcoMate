@@ -395,7 +395,8 @@ const AFFECTED_STATUSES = ["TRIAL", "ACTIVE", "PAST_DUE"] as const;
 /**
  * applyVersion affected set: subscriptions on OTHER versions of the
  * same plan in TRIAL/ACTIVE/PAST_DUE, each with tenant {id, name,
- * slug} select exactly. The write loop stays Prisma in the service.
+ * slug} select exactly. Write loop: applyPlanVersionToSubscription
+ * below (P11-C, plans.writes).
  */
 export async function affectedSubscriptions(
   tx: PlatformTx,
@@ -430,8 +431,8 @@ export async function affectedSubscriptions(
  * isFree/sortOrder/badge; NO price/pricing/credit column is ever in
  * the SET list) and the signup-default flip (isDefault only).
  * create + addVersion converted in P6-D (see below).
- * PINNED on Prisma: applyVersion (subscription/tenant
- * planVersionId = billing/entitlements). Caller runs these inside withPlatform
+ * applyVersion converted P11-C at the bottom (per-subscription
+ * tx + per-tenant audit, exact Prisma loop shape). Caller runs these inside withPlatform
  * operationClass 'write' with an audit descriptor (D1 fail-closed:
  * audit failure rolls the mutation back).
  *
@@ -543,8 +544,7 @@ export async function setDefaultPlanVersion(
  * (bignumber from the number's shortest decimal text, rounded once
  * HALF_UP at the Decimal(12,2) column scale — DEC-13, billing.writes
  * moneyText precedent); pricing/limits bind ::jsonb; features ::text[].
- * PINNED on Prisma: applyVersion (subscription/tenant entitlement +
- * billing cascade). Caller runs inside withPlatform 'write' + audit
+ * applyVersion converted P11-C at the bottom. Caller runs inside withPlatform 'write' + audit
  * descriptor (D1 fail-closed). Slug/version unique races surface
  * SQLSTATE 23505 (Prisma: P2002) — the service pre-checks slug and
  * computes version from the latest row exactly as on the Prisma
@@ -775,4 +775,61 @@ export async function publicAddOns(
     features: row.features as string[],
     sortOrder: row.sortOrder as number,
   }));
+}
+
+/**
+ * applyVersion write leg (platform P11-C, plans.writes): ONE
+ * subscription + its tenant move to the target version, exactly
+ * the Prisma per-subscription $transaction pair (subscription
+ * planVersionId + entitlementsSnapshot, tenant planVersionId).
+ * The service loops one withPlatform tx per subscription with the
+ * per-tenant audit descriptor in-tx (D1), so audit count,
+ * per-subscription atomicity and mid-loop failure semantics
+ * (earlier subscriptions stay applied) match Prisma exactly;
+ * only the audit row now commits atomically with its mutation
+ * instead of landing post-commit. No money column is written —
+ * price/pricing live on the version row, untouched here.
+ * updatedAt stamps the apply instant (Prisma @updatedAt).
+ * A vanished subscription/tenant synthesises Prisma P2025 and
+ * rolls the pair back, as the Prisma tx did.
+ */
+export async function applyPlanVersionToSubscription(
+  tx: PlatformTx,
+  input: {
+    subscriptionId: string;
+    tenantId: string;
+    versionId: string;
+    snapshot: unknown;
+    now: Date;
+  },
+): Promise<void> {
+  const nowWall = wallTime(input.now);
+  const subscription = await tx.query(
+    'UPDATE "Subscription" SET "planVersionId" = $2, ' +
+      '"entitlementsSnapshot" = $3::jsonb, "updatedAt" = $4::timestamp ' +
+      'WHERE id = $1 RETURNING id',
+    [
+      input.subscriptionId,
+      input.versionId,
+      JSON.stringify(input.snapshot),
+      nowWall,
+    ],
+  );
+  if (subscription.length === 0) {
+    throw Object.assign(
+      new Error('An operation failed because it depends on one or more records that were required but not found.'),
+      { code: 'P2025' },
+    );
+  }
+  const tenant = await tx.query(
+    'UPDATE "Tenant" SET "planVersionId" = $2, ' +
+      '"updatedAt" = $3::timestamp WHERE id = $1 RETURNING id',
+    [input.tenantId, input.versionId, nowWall],
+  );
+  if (tenant.length === 0) {
+    throw Object.assign(
+      new Error('An operation failed because it depends on one or more records that were required but not found.'),
+      { code: 'P2025' },
+    );
+  }
 }

@@ -11,11 +11,10 @@ import type { PlatformTx } from '../database';
  * 'write'. Parameterized pure SQL only; no secret column is ever
  * selected (settings-secret proxies stay pinned in SettingsService).
  *
- * SAFE subset only: inbox-binding claim/release (the two direct
- * Prisma writes in InternalController). PINNED: impersonations/
- * consumed (exactly-once audit dedupe — the audit row IS the
- * record; converting needs an idempotency-key design, not a path
- * swap) and every delegated write (coupon/proof = billing money,
+ * Inbox-binding claim/release + impersonations/consumed
+ * (P11-C: exactly-once audit dedupe under an advisory lock, the
+ * facade audit descriptor IS the record). PINNED: every
+ * delegated write (coupon/proof = billing money,
  * saas-smtp/auth-mail/sms sends + topups = external send / balance
  * money in their own modules).
  *
@@ -152,4 +151,58 @@ export async function releaseInboxBinding(
     throw new NotFoundException('Inbox binding not found');
   }
   return { id: deleted[0].id as string };
+}
+
+/**
+ * Sentinel: impersonation handoff already recorded. Thrown inside
+ * the closure so the facade rolls back and NO second audit row
+ * lands (gated-audit precedent, billing deposit sweep).
+ */
+export class ImpersonationAlreadyRecordedError extends Error {
+  constructor() {
+    super('impersonation handoff already recorded (rollback, no audit)');
+    this.name = 'ImpersonationAlreadyRecordedError';
+  }
+}
+
+/**
+ * impersonations/consumed whole-op (platform P11-C,
+ * internal.writes): tenant-existence + handoff dedupe in ONE tx.
+ * The caller passes the audit descriptor
+ * (tenant.impersonate.consumed / Tenant / organizationId /
+ * after{handoffId,targetUserId,adminUserId,consumedAt}) so the
+ * facade's in-tx AuditLog insert is exactly the record the
+ * Prisma path wrote via AuditService — same action/entity/after,
+ * actorType SYSTEM + actorId NULL (Prisma: no actorId either).
+ * Exactly-once is race-stronger than Prisma (check-then-insert
+ * outside any tx): a tx-scoped advisory lock on the handoffId
+ * serialises concurrent callbacks, so a retry storm records
+ * once and every later caller gets the duplicate sentinel.
+ * Dedupe predicate matches Prisma verbatim: action + entityId +
+ * after->>'handoffId'. Unknown tenant 404s inside the tx (no
+ * audit row), as Prisma. No secret material: ids + timestamp.
+ */
+export async function recordImpersonationConsumed(
+  tx: PlatformTx,
+  input: { organizationId: string; handoffId: string },
+): Promise<void> {
+  await tx.query(
+    "SELECT pg_advisory_xact_lock(hashtext('ecomate:impersonation-consumed:' || $1))",
+    [input.handoffId],
+  );
+  const tenant = await tx.query(
+    'SELECT id FROM "Tenant" WHERE id = $1 LIMIT 1',
+    [input.organizationId],
+  );
+  if (tenant.length === 0) {
+    throw new NotFoundException('Tenant not found');
+  }
+  const existing = await tx.query(
+    'SELECT id FROM "AuditLog" WHERE action = $1 AND "entityId" = $2 ' +
+      "AND after ->> 'handoffId' = $3 LIMIT 1",
+    ['tenant.impersonate.consumed', input.organizationId, input.handoffId],
+  );
+  if (existing.length > 0) {
+    throw new ImpersonationAlreadyRecordedError();
+  }
 }

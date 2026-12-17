@@ -624,9 +624,13 @@ export class UsageService implements OnModuleInit, OnModuleDestroy {
     const window = windowDays(days);
     const start = new Date(Date.now() - window * 86_400_000);
 
-    if (actor && this.readsEnabled()) {
+    // P11-C: no-actor overview (internal/scheduled callers)
+    // dual-paths under usage.reads with SYSTEM identity, like
+    // getTenantUsage's post-refresh re-read (P10-D), instead of
+    // staying Prisma-pinned with every flag ON.
+    if (this.readsEnabled()) {
       const { tenants, rows } = await this.platformDb!.withPlatform(
-        this.operatorCtx(actor),
+        actor ? this.operatorCtx(actor) : this.systemCtx(),
         async (tx) => {
           const found = await usageOverviewTenants(tx);
           return {

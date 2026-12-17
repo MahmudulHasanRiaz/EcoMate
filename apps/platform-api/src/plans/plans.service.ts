@@ -49,6 +49,7 @@ import {
 import {
   activePlanRates,
   affectedSubscriptions,
+  applyPlanVersionToSubscription,
   createPlanVersion,
   createPlanWithVersion,
   currentDefaultVersion,
@@ -1017,6 +1018,34 @@ export class PlansService {
       changedAt: now.toISOString(),
     } as any;
     for (const subscription of affected) {
+      // plans.writes (P11-C): one tx per subscription + the
+      // per-tenant audit descriptor in-tx (D1) — same loop,
+      // atomicity and audit count as the Prisma path below;
+      // entitlement refresh push stays after the loop.
+      if (this.plansWritesEnabled()) {
+        await this.platformDb!.withPlatform(
+          this.operatorWriteCtx(actor),
+          (tx) =>
+            applyPlanVersionToSubscription(tx, {
+              subscriptionId: subscription.id,
+              tenantId: subscription.tenantId,
+              versionId,
+              snapshot,
+              now,
+            }),
+          {
+            audit: {
+              tenantId: subscription.tenantId,
+              action: "tenant.plan.version.apply",
+              entity: "Tenant",
+              entityId: subscription.tenantId,
+              before: { planVersionId: subscription.planVersionId },
+              after: { planVersionId: versionId, planId },
+            },
+          },
+        );
+        continue;
+      }
       await this.prisma.$transaction([
         this.prisma.subscription.update({
           where: { id: subscription.id },

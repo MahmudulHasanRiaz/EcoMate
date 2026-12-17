@@ -18,8 +18,8 @@ import type { PlatformTx } from '../database';
  * invoice-PDF ownership guard, tenant entitlements.
  *
  * PINNED on Prisma (never split a write closure):
- * - impersonations/consumed: tenant-existence + audit dedupe reads
- *   guard an exactly-once audit write.
+ * - impersonations/consumed converted P11-C as a whole-op under
+ *   internal.writes (see internal.writes.drizzle.ts).
  * - inbox-bindings/claim: existence/race re-reads guard the claim
  *   write (409 ownership rule); release is a delete.
  * - Settings-secret proxies (oauth/shopify/inbox/marketing) read via

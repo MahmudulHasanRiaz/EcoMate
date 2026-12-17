@@ -52,10 +52,10 @@ import type { PlatformTx } from '../database';
  *  - resend lookup + token rotation + compensating restore:
  *    selects/rotates the verification token hash (secret) around
  *    the mail send (external).
- *  - validateBasket / validateCouponQuote delegate sites live in
- *    provisioning/direct-purchase helpers (catalogue/money-input
- *    reads taking the Prisma client) — not signup sites, not
- *    converted here; converting them belongs to that closure.
+ *  - validateBasket / validateCouponQuote catalogue reads:
+ *    CONVERTED P11 under this same closure (direct-purchase
+ *    SQL reader on the public-capture read tx; see
+ *    provisioning/direct-purchase.drizzle.ts).
  *
  * Parity: predicates, conflict order and response shapes match the
  * Prisma paths; dates return as Date via AT TIME ZONE 'UTC';

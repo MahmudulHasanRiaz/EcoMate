@@ -15,7 +15,11 @@ import {
   type PlatformPurpose,
 } from '../database';
 import { MediaService } from '../media/media.service';
-import { tenantRetentionData } from './retention.drizzle';
+import {
+  retentionCandidatesRow,
+  retentionFreshAssetRow,
+  tenantRetentionData,
+} from './retention.drizzle';
 
 // Coordinator integration (P3): register 'retention.reads' in
 // closure-flags.registry.ts + 'retention.read' in database.types.ts
@@ -140,27 +144,59 @@ export class RetentionService {
   }> {
     const months = this.getPlatformRetentionMonths();
     const cutoff = platformMediaCutoff(months, now);
-    const haystack = await this.referencedMediaHaystack();
+    // P11-B read legs (retention.reads SYSTEM, flag OFF = Prisma
+    // haystack below byte-identical): candidate scan + referenced
+    // flag in one read tx, fresh re-read per candidate. The
+    // delete leg stays pinned (operator-only media.writes +
+    // external object delete — see retention.drizzle header).
+    const sqlReads = this.readsEnabled();
+    const haystack = sqlReads
+      ? null
+      : await this.referencedMediaHaystack();
     let deleted = 0;
     let skippedReferenced = 0;
     let errors = 0;
 
-    const candidates = await this.prisma.mediaAsset.findMany({
-      where: { createdAt: { lt: cutoff } },
-      orderBy: { createdAt: 'asc' },
-      take: 100,
-      select: { id: true, createdAt: true },
-    });
+    const candidates = sqlReads
+      ? await this.platformDb!.withPlatform(
+          mintSystemContext({
+            job: 'media-retention-sweep',
+            purpose: RETENTION_READ_PURPOSE,
+            operationClass: 'read',
+          }),
+          (tx) => retentionCandidatesRow(tx, cutoff),
+        )
+      : (
+          await this.prisma.mediaAsset.findMany({
+            where: { createdAt: { lt: cutoff } },
+            orderBy: { createdAt: 'asc' },
+            take: 100,
+            select: { id: true, createdAt: true },
+          })
+        ).map((row) => ({ ...row, referenced: false }));
     for (const candidate of candidates) {
-      if (haystack.includes(candidate.id)) {
+      if (
+        sqlReads
+          ? candidate.referenced
+          : haystack!.includes(candidate.id)
+      ) {
         skippedReferenced += 1;
         continue;
       }
       try {
-        const fresh = await this.prisma.mediaAsset.findUnique({
-          where: { id: candidate.id },
-          select: { createdAt: true },
-        });
+        const fresh = sqlReads
+          ? await this.platformDb!.withPlatform(
+              mintSystemContext({
+                job: 'media-retention-sweep',
+                purpose: RETENTION_READ_PURPOSE,
+                operationClass: 'read',
+              }),
+              (tx) => retentionFreshAssetRow(tx, candidate.id),
+            )
+          : await this.prisma.mediaAsset.findUnique({
+              where: { id: candidate.id },
+              select: { createdAt: true },
+            });
         if (!fresh || fresh.createdAt >= cutoff) continue;
         await this.media.delete(candidate.id, 'retention-cleanup');
         deleted += 1;

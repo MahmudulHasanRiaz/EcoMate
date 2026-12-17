@@ -15,12 +15,20 @@ import {
   InjectPlatformDatabase,
   PlatformDatabaseService,
   mintOperatorContext,
+  mintSystemContext,
   type PlatformClosureKey,
   type PlatformPurpose,
   type PlatformRole,
 } from '../database';
 import { listDispatchesForLead } from './ad-dispatch.drizzle';
-import { retryDispatch } from './ad-dispatch.writes.drizzle';
+import {
+  AdDispatchNoOp,
+  dispatchLeadRow,
+  dispatchOutcomeRow,
+  dueDispatchRows,
+  enqueueDispatchRow,
+  retryDispatch,
+} from './ad-dispatch.writes.drizzle';
 import { PlatformPrismaService } from '../prisma/prisma.service';
 import { SettingsService } from '../settings/settings.service';
 import { AD_PLATFORMS } from './ad-platforms';
@@ -155,8 +163,9 @@ export class AdDispatchService implements OnModuleInit, OnModuleDestroy {
    * pass-throughs OFF, purpose 'ad-dispatch.write' (roles
    * SUPERADMIN/BILLING/SUPPORT — the controller retry roles;
    * default operationClass 'write'; context.ts allowlist).
-   * Enqueue/processDue/attempt stay pinned Prisma (sends /
-   * exactly-once / secret tokens).
+   * P11-B: enqueue/processDue/attempt DB legs ride the same
+   * closure under SYSTEM identity; the external send + secret
+   * tokens stay outside any tx.
    */
   private writesEnabled(): boolean {
     return !!(
@@ -165,6 +174,39 @@ export class AdDispatchService implements OnModuleInit, OnModuleDestroy {
         'ad-dispatch.writes' as PlatformClosureKey,
       )
     );
+  }
+
+  private systemWriteCtx() {
+    return mintSystemContext({
+      job: 'ad-dispatch',
+      purpose: 'ad-dispatch.write' as PlatformPurpose,
+      operationClass: 'write',
+    });
+  }
+
+  /** Sentinel read leg on the write purpose (no audit row). */
+  private async systemReadLeg<T>(
+    fn: (tx: never) => Promise<T>,
+  ): Promise<T> {
+    try {
+      return await this.platformDb!.withPlatform(
+        this.systemWriteCtx(),
+        async (tx) => {
+          const result = await fn(tx as never);
+          throw new AdDispatchNoOp(result);
+        },
+        {
+          audit: {
+            action: 'ad-dispatch.read-leg',
+            entity: 'AdDispatch',
+            entityId: null,
+          },
+        },
+      );
+    } catch (err) {
+      if (err instanceof AdDispatchNoOp) return err.result as T;
+      throw err;
+    }
   }
 
   onModuleInit() {
@@ -244,7 +286,37 @@ export class AdDispatchService implements OnModuleInit, OnModuleDestroy {
    * re-enqueued by a trigger).
    */
   async enqueue(leadId: string, platform: string, eventName: string) {
-    // PINNED Prisma (ad-dispatch.reads): exactly-once enqueue closure.
+    if (this.writesEnabled()) {
+      try {
+        return await this.platformDb!.withPlatform(
+          this.systemWriteCtx(),
+          async (tx) => {
+            const result = await enqueueDispatchRow(
+              tx,
+              leadId,
+              platform,
+              eventName,
+            );
+            // Re-fire: sentinel rollback, no audit (Prisma parity).
+            if (!result.created) {
+              throw new AdDispatchNoOp(result.dispatch);
+            }
+            return result.dispatch;
+          },
+          {
+            audit: (dispatch) => ({
+              action: 'ad-dispatch.enqueue',
+              entity: 'AdDispatch',
+              entityId: dispatch.id,
+              after: { leadId, platform, eventName },
+            }),
+          },
+        );
+      } catch (err) {
+        if (err instanceof AdDispatchNoOp) return err.result;
+        throw err;
+      }
+    }
     const existing = await this.prisma.adDispatch.findUnique({
       where: {
         leadId_platform_eventName: { leadId, platform, eventName },
@@ -405,15 +477,18 @@ export class AdDispatchService implements OnModuleInit, OnModuleDestroy {
       gaveUp: 0,
       skipped: 0,
     };
-    // PINNED Prisma (ad-dispatch.reads): due selection feeds sends.
-    const due = await this.prisma.adDispatch.findMany({
-      where: {
-        status: 'pending',
-        OR: [{ nextRetryAt: null }, { nextRetryAt: { lte: now } }],
-      },
-      orderBy: { createdAt: 'asc' },
-      take: AD_DISPATCH_BATCH_SIZE,
-    });
+    const due = this.writesEnabled()
+      ? await this.systemReadLeg((tx) =>
+          dueDispatchRows(tx, now, AD_DISPATCH_BATCH_SIZE),
+        )
+      : await this.prisma.adDispatch.findMany({
+          where: {
+            status: 'pending',
+            OR: [{ nextRetryAt: null }, { nextRetryAt: { lte: now } }],
+          },
+          orderBy: { createdAt: 'asc' },
+          take: AD_DISPATCH_BATCH_SIZE,
+        });
     for (const row of due) {
       result.processed += 1;
       const outcome = await this.attempt(row, now);
@@ -453,9 +528,11 @@ export class AdDispatchService implements OnModuleInit, OnModuleDestroy {
       );
       return 'skipped';
     }
-    const lead = await this.prisma.lead.findUnique({
-      where: { id: row.leadId },
-    });
+    const lead = this.writesEnabled()
+      ? await this.systemReadLeg((tx) => dispatchLeadRow(tx, row.leadId))
+      : await this.prisma.lead.findUnique({
+          where: { id: row.leadId },
+        });
     if (!lead) {
       // The FK is Cascade, so this should not happen — but a missing
       // lead must not spin the retry ladder forever.
@@ -497,30 +574,93 @@ export class AdDispatchService implements OnModuleInit, OnModuleDestroy {
       ).slice(0, LAST_ERROR_MAX_LENGTH);
       const attempts = row.attempts + 1;
       const nextRetryAt = nextRetryAtAfter(attempts, now);
-      await this.prisma.adDispatch.update({
-        where: { id: row.id },
-        data: {
-          attempts,
-          lastError: message,
-          status: nextRetryAt === null ? 'failed' : 'pending',
-          nextRetryAt,
-        },
-      });
+      if (this.writesEnabled()) {
+        const applied = await this.platformDb!.withPlatform(
+          this.systemWriteCtx(),
+          (tx) =>
+            dispatchOutcomeRow(tx, {
+              id: row.id,
+              expectedAttempts: row.attempts,
+              status: nextRetryAt === null ? 'failed' : 'pending',
+              attempts,
+              lastError: message,
+              nextRetryAt,
+              sentAt: null,
+              now,
+            }),
+          {
+            audit: {
+              action: 'ad-dispatch.attempt',
+              entity: 'AdDispatch',
+              entityId: row.id,
+              after: {
+                status: nextRetryAt === null ? 'failed' : 'pending',
+                attempts,
+              },
+            },
+          },
+        );
+        if (!applied) {
+          this.logger.warn(
+            `Ad dispatch ${row.id} outcome not applied: row transitioned concurrently`,
+          );
+        }
+      } else {
+        await this.prisma.adDispatch.update({
+          where: { id: row.id },
+          data: {
+            attempts,
+            lastError: message,
+            status: nextRetryAt === null ? 'failed' : 'pending',
+            nextRetryAt,
+          },
+        });
+      }
       this.logger.warn(
         `Ad dispatch ${row.id} (${row.platform}/${row.eventName}) attempt ${attempts} failed: ${message}`,
       );
       return nextRetryAt === null ? 'gaveUp' : 'failed';
     }
-    await this.prisma.adDispatch.update({
-      where: { id: row.id },
-      data: {
-        status: 'sent',
-        attempts: row.attempts + 1,
-        lastError: null,
-        nextRetryAt: null,
-        sentAt: now,
-      },
-    });
+    if (this.writesEnabled()) {
+      const applied = await this.platformDb!.withPlatform(
+        this.systemWriteCtx(),
+        (tx) =>
+          dispatchOutcomeRow(tx, {
+            id: row.id,
+            expectedAttempts: row.attempts,
+            status: 'sent',
+            attempts: row.attempts + 1,
+            lastError: null,
+            nextRetryAt: null,
+            sentAt: now,
+            now,
+          }),
+        {
+          audit: {
+            action: 'ad-dispatch.attempt',
+            entity: 'AdDispatch',
+            entityId: row.id,
+            after: { status: 'sent', attempts: row.attempts + 1 },
+          },
+        },
+      );
+      if (!applied) {
+        this.logger.warn(
+          `Ad dispatch ${row.id} sent outcome not applied: row transitioned concurrently`,
+        );
+      }
+    } else {
+      await this.prisma.adDispatch.update({
+        where: { id: row.id },
+        data: {
+          status: 'sent',
+          attempts: row.attempts + 1,
+          lastError: null,
+          nextRetryAt: null,
+          sentAt: now,
+        },
+      });
+    }
     return 'sent';
   }
 
