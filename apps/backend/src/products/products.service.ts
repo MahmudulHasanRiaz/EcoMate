@@ -40,6 +40,11 @@ import {
   type ClosureKey,
 } from '../database/flags';
 import {
+  SHADOW_COMPARE,
+  shadowReadOrNull,
+  type ShadowCompareService,
+} from '../database/shadow';
+import {
   ProductsDrizzleRepository,
   type PhysicalInventorySumRow,
   type ProductCursorKey,
@@ -87,6 +92,8 @@ export class ProductsService {
     @Optional()
     @Inject(CLOSURE_FLAGS)
     private flags?: ClosureFlagsService,
+    @Optional() @Inject(SHADOW_COMPARE)
+    private shadow?: ShadowCompareService,
   ) {
     this.drizzleReads = database
       ? new ProductsDrizzleRepository(database)
@@ -1223,6 +1230,10 @@ export class ProductsService {
         query.order,
       ));
     } else {
+      // Packet40-B shadow dual-read (products.reads): raw {data,total}
+      // compared; runRead snapshots the Prisma result before the
+      // enrichment/strip mutation below. OFF = direct Prisma.
+      const prismaRead = async (): Promise<{ data: any[]; total: number }> => {
       let categoryIds: string[] | undefined = undefined;
       if (query.categoryId) {
         categoryIds = await this.getCategoryWithDescendants(query.categoryId);
@@ -1313,7 +1324,7 @@ export class ProductsService {
       // slice a page of ids — a full-catalogue read per PLP price-sort
       // request. The persisted effectivePrice column (orderBy above)
       // makes them ordinary indexed sorts like every other sort here.
-      [data, total] = await Promise.all([
+      const [rows, count] = await Promise.all([
         this.prisma.product.findMany({
           where,
           skip: (page - 1) * perPage,
@@ -1323,6 +1334,27 @@ export class ProductsService {
         }),
         this.prisma.product.count({ where }),
       ]);
+      return { data: rows, total: count };
+      };
+      const repo = this.drizzleReads;
+      const tenantId = getTenantContext()?.tenantId;
+      ({ data, total } = await (shadowReadOrNull(
+        this.shadow,
+        'products.reads',
+        tenantId,
+        prismaRead,
+        repo && tenantId
+          ? () =>
+              repo.findAll(
+                tenantId,
+                this.productListPlan(query),
+                page,
+                perPage,
+                query.sort,
+                query.order,
+              )
+          : null,
+      ) ?? prismaRead()));
     }
 
     await this.enrichProductsWithAvailableStock(data, drizzle);
@@ -1618,9 +1650,7 @@ export class ProductsService {
 
   async findOne(id: string) {
     const drizzle = this.drizzleRead();
-    const p: any = drizzle
-      ? await drizzle.repository.findOne(drizzle.tenantId, id)
-      : await this.prisma.product.findFirst({
+    const prismaRead = () => this.prisma.product.findFirst({
           where: { id },
           include: {
             brand: { select: { id: true, name: true, slug: true } },
@@ -1649,6 +1679,17 @@ export class ProductsService {
             },
           },
         });
+    const repo = this.drizzleReads;
+    const tenantId = getTenantContext()?.tenantId;
+    const p: any = drizzle
+      ? await drizzle.repository.findOne(drizzle.tenantId, id)
+      : await (shadowReadOrNull(
+          this.shadow,
+          'products.reads',
+          tenantId,
+          prismaRead,
+          repo && tenantId ? () => repo.findOne(tenantId, id) : null,
+        ) ?? prismaRead());
     if (!p) throw new NotFoundException('Product not found');
     const enriched = (
       await this.enrichProductsWithAvailableStock([p], drizzle)

@@ -27,6 +27,7 @@ import { MediaModule } from '../media/media.module';
 import { StorageService } from '../storage/storage.service';
 import { DatabaseModule } from '../database/database.module';
 import { ClosureFlagsModule } from '../database/flags';
+import { ShadowModule } from '../database/shadow';
 
 /**
  * DatabaseModule + ClosureFlagsModule are imported for the
@@ -50,6 +51,8 @@ import { ClosureFlagsModule } from '../database/flags';
     MediaModule,
     DatabaseModule,
     ClosureFlagsModule,
+    // Packet40-B: overview dual-read shadow, companions OFF.
+    ShadowModule,
     // Packet37-B D4 sweep alert (OpsAlertsService, throttled
     // per kind; BackupModule imports it the same way).
     ObservabilityModule,

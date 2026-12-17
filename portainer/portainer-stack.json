@@ -3270,6 +3270,11 @@
     },
     {
       "default": "",
+      "label": "Platform leads.writes closure override (true/false, empty = unset)",
+      "name": "PLATFORM_DRIZZLE_CLOSURE_LEADS_WRITES"
+    },
+    {
+      "default": "",
       "label": "Platform plan-change-requests.writes closure override (true/false, empty = unset)",
       "name": "PLATFORM_DRIZZLE_CLOSURE_AD_DISPATCH_WRITES"
     },
@@ -4572,6 +4577,14 @@
     },
     {
       "name": "DRIZZLE_CLOSURE_TRACKING_ELIGIBILITY_GATE_TENANTS",
+      "value": ""
+    },
+    {
+      "name": "DRIZZLE_CLOSURE_POS_CUSTOMER_LOOKUP_CREATE",
+      "value": ""
+    },
+    {
+      "name": "DRIZZLE_CLOSURE_POS_CUSTOMER_LOOKUP_CREATE_TENANTS",
       "value": ""
     }
   ]

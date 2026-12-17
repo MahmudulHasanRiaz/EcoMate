@@ -19,6 +19,11 @@ import {
   getTenantContext,
   requireTenantId,
 } from '../tenancy/tenant-context';
+import {
+  SHADOW_COMPARE,
+  shadowReadOrNull,
+  type ShadowCompareService,
+} from '../database/shadow';
 import { WarehousesDrizzleRepository } from './warehouses-drizzle.repository';
 import { CreateWarehouseDto } from './dto/create-warehouse.dto';
 import { UpdateWarehouseDto } from './dto/update-warehouse.dto';
@@ -49,6 +54,8 @@ export class WarehousesService {
     @Optional() @Inject(DATABASE_SERVICE) database?: DatabaseService,
     @Optional() @Inject(CLOSURE_FLAGS)
     private flags?: ClosureFlagsService,
+    @Optional() @Inject(SHADOW_COMPARE)
+    private shadow?: ShadowCompareService,
   ) {
     this.drizzleReads = database
       ? new WarehousesDrizzleRepository(database)
@@ -178,32 +185,57 @@ export class WarehousesService {
     if (drizzle) {
       return drizzle.repository.findAll(drizzle.tenantId, type);
     }
-    const where: any = {};
-    if (type) {
-      where.type = type;
-      where.isActive = true;
-    }
-    return this.prisma.warehouse.findMany({
-      where,
-      orderBy: { name: 'asc' },
-      include: {
-        _count: {
-          select: { binLocations: true },
+    // Packet40-B shadow dual-read (warehouses.reads): Prisma live
+    // truth; Drizzle detached compare only. OFF = direct Prisma.
+    const prismaRead = () => {
+      const where: any = {};
+      if (type) {
+        where.type = type;
+        where.isActive = true;
+      }
+      return this.prisma.warehouse.findMany({
+        where,
+        orderBy: { name: 'asc' },
+        include: {
+          _count: {
+            select: { binLocations: true },
+          },
         },
-      },
-    });
+      });
+    };
+    const repo = this.drizzleReads;
+    const tenantId = getTenantContext()?.tenantId;
+    return (
+      shadowReadOrNull(
+        this.shadow,
+        'warehouses.reads',
+        tenantId,
+        prismaRead,
+        repo && tenantId ? () => repo.findAll(tenantId, type) : null,
+      ) ?? prismaRead()
+    );
   }
 
   async findOne(id: string) {
     const drizzle = this.drizzleRead();
+    const prismaRead = () =>
+      this.prisma.warehouse.findFirst({
+        where: { id },
+        include: {
+          binLocations: { orderBy: { code: 'asc' } },
+        },
+      });
+    const repo = this.drizzleReads;
+    const tenantId = getTenantContext()?.tenantId;
     const warehouse = drizzle
       ? await drizzle.repository.findOne(drizzle.tenantId, id)
-      : await this.prisma.warehouse.findFirst({
-          where: { id },
-          include: {
-            binLocations: { orderBy: { code: 'asc' } },
-          },
-        });
+      : await (shadowReadOrNull(
+          this.shadow,
+          'warehouses.reads',
+          tenantId,
+          prismaRead,
+          repo && tenantId ? () => repo.findOne(tenantId, id) : null,
+        ) ?? prismaRead());
     if (!warehouse) {
       throw new NotFoundException('Warehouse not found');
     }

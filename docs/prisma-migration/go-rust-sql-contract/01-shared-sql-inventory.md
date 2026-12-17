@@ -1,27 +1,32 @@
-# 01 — Shared `.sql` inventory (measured at p36 copy)
+# 01 — Shared `.sql` inventory (regenerated Packet 40H, base `90d9bdae`)
 
-Generated manifest: `inventory.tsv` (211 files + header, sha256 each;
+Generated manifest: `inventory.tsv` (214 files + header, sha256 each;
 regen: `generate-inventory.py`). Scan scope `apps/` + `packages/`,
-`node_modules` excluded.
+`node_modules`/`dist`/`.next` excluded. (Packet 37G table said 211 —
+platform migration count was already 55 in the TSV then; the +2 since
+is the auth Member-index prep pair below.)
 
 | App / DB | migration | rollback | golden (test-only) | other | total |
 |---|---:|---:|---:|---:|---:|
 | backend (tenant `ecomate`) | 66 | 22 | 20 | 2 prisma + 3 scripts | 113 |
-| platform-api (`ecomate_platform`) | 54 | 35 | 2 | — | 91 |
-| auth-service (`ecomate_auth`) | 5 | 2 | — | — | 7 |
-| **Total** | **125** | **59** | **22** | **5** | **211** |
+| platform-api (`ecomate_platform`) | 55 | 35 | 2 | — | 92 |
+| auth-service (`ecomate_auth`) | 5 | 2 | — | 2 prep-not-applied | 9 |
+| **Total** | **126** | **59** | **22** | **7** | **214** |
 
 ## What is shared truth today — and what is not
 
-- **DDL truth**: the 125 `migration.sql` files (FORCE RLS, policies,
+- **DDL truth**: the 126 `migration.sql` files (FORCE RLS, policies,
   triggers, indexes live there as plain SQL). Go already reads the
   tenant schema these define (`apps/inbox-intake` pgx, no schema fork);
   a future Rust/sqlx service must do the same. `rollback.sql` (59) is
   companion, never auto-applied. Enum `ADD VALUE` never shares a file
   with DML using the value (55P04 rule).
 - **Not production truth**: 22 golden-schema `.sql` (test fixtures),
-  3 backend scripts + 2 prisma-other (manual/backfill/verify). A
-  Go/Rust build must never apply these.
+  3 backend scripts + 2 prisma-other (manual/backfill/verify), and
+  2 `prep-not-applied` (`apps/auth-service/docs/prep/member-index-a/`
+  migration+rollback, DO NOT APPLY without Boss approval — classified
+  prep, not live migration/rollback). A Go/Rust build must never
+  apply these.
 - **Gap (named, not hidden)**: hot-path queries are **not** `.sql`
   files yet. They are parameterized pure SQL inline in 134
   `*-drizzle.repository.ts` files (backend/platform/auth) and in Go

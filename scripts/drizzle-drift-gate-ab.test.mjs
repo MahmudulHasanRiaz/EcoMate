@@ -445,3 +445,74 @@ test('generate-diff: auth schema.ts entrypoint is copied to scratch', () => {
   assert.equal(result.status, 'pass');
   assert.equal(sawSchema, true);
 });
+
+// --- Packet 40 batch C: drizzle-kit config prep (flag OFF) ---------------
+import { spawnSync } from 'node:child_process';
+import { copyFileSync, readFileSync as readF } from 'node:fs';
+import { fileURLToPath } from 'node:url';
+
+const REPO = join(fileURLToPath(new URL('.', import.meta.url)), '..');
+const PREP_CONFIGS = {
+  backend: './src/database/schema/*.ts',
+  'platform-api': './src/database/schema/*.ts',
+  'auth-service': './src/database/schema.ts',
+};
+
+function loadPrepConfig(app, envValue) {
+  const env = { ...process.env };
+  delete env.ECOMATE_DRIZZLE_KIT_ADOPTION;
+  if (envValue !== undefined) env.ECOMATE_DRIZZLE_KIT_ADOPTION = envValue;
+  return spawnSync(process.execPath, ['-e',
+    `import(${JSON.stringify(join(REPO, 'apps', app, 'drizzle.config.mjs'))})` +
+    '.then(m=>console.log(JSON.stringify(m.default)))' +
+    '.catch(e=>{console.error(e.message);process.exit(1)})',
+  ], { encoding: 'utf8', env });
+}
+
+test('40C prep configs: OFF by default, per-app opt-in, no credentials', () => {
+  for (const [app, schema] of Object.entries(PREP_CONFIGS)) {
+    const off = loadPrepConfig(app);
+    assert.equal(off.status, 1, `${app} config must throw while flag OFF`);
+    assert.match(off.stderr, /Boss-gated per DB and OFF/);
+    const wrongApp = loadPrepConfig(app, 'some-other-app');
+    assert.equal(wrongApp.status, 1, `${app} config must reject other-app opt-in`);
+    const on = loadPrepConfig(app, app);
+    assert.equal(on.status, 0, on.stderr);
+    const cfg = JSON.parse(on.stdout);
+    assert.equal(cfg.dialect, 'postgresql');
+    assert.equal(cfg.schema, schema);
+    assert.equal(cfg.out, './drizzle');
+    assert.ok(!('dbCredentials' in cfg), 'no live-DB credentials in prep config');
+    // No drizzle-kit import: app builds never resolve the absent kit.
+    assert.ok(!readF(join(REPO, 'apps', app, 'drizzle.config.mjs'), 'utf8')
+      .includes("from 'drizzle-kit'"));
+  }
+});
+
+test('40C planted: real prep config + journal, fake kit writes migration = DRIFT', () => {
+  const root = mkdtempSync(join(tmpdir(), 'drift40c-'));
+  const app = join(root, 'apps', 'platform-api');
+  mkdirSync(join(app, 'drizzle', 'meta'), { recursive: true });
+  mkdirSync(join(app, 'src', 'database', 'schema'), { recursive: true });
+  copyFileSync(join(REPO, 'apps/platform-api/drizzle.config.mjs'),
+    join(app, 'drizzle.config.mjs'));
+  writeFileSync(join(app, 'drizzle', 'meta', '_journal.json'), '{"entries":[]}');
+  writeFileSync(join(app, 'src', 'database', 'schema', 'gate-a-tables-a-c.ts'),
+    'export const tenant = 1;');
+  // Config prereq satisfied by the prep file; journal+schema present.
+  assert.deepEqual(generateDiffPrereqs(root, 'platform-api', { kit: '/fake/kit' }).missing, []);
+  const drift = generateDiff(root, 'platform-api', {
+    kit: '/fake/drizzle-kit',
+    kitVersion: () => 'drizzle-kit 0.31.11',
+    runKit: (kit, cwd) =>
+      writeFileSync(join(cwd, 'drizzle', '0000_planted.sql'), 'CREATE TABLE x (id text);'),
+  });
+  assert.equal(drift.status, 'diff');
+  assert.deepEqual(drift.diff.added, ['0000_planted.sql']);
+  const clean = generateDiff(root, 'platform-api', {
+    kit: '/fake/drizzle-kit',
+    kitVersion: () => 'drizzle-kit 0.31.11',
+    runKit: () => {},
+  });
+  assert.equal(clean.status, 'pass');
+});

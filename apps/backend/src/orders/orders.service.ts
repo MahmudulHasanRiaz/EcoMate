@@ -129,6 +129,11 @@ import { OrderSmsService } from '../order-sms/order-sms.service';
 import { FeatureFlagsService } from '@ecomate/feature-flags';
 import { getTenantContext, requireTenantId } from '../tenancy/tenant-context';
 import { DATABASE_SERVICE } from '../database/database.module';
+import {
+  SHADOW_COMPARE,
+  shadowReadOrNull,
+  type ShadowCompareService,
+} from '../database/shadow';
 import type { DatabaseService } from '../database/database.service';
 import {
   CLOSURE_FLAGS,
@@ -531,6 +536,8 @@ export class OrdersService {
     @Optional()
     @Inject(CLOSURE_FLAGS)
     private flags?: ClosureFlagsService,
+    @Optional() @Inject(SHADOW_COMPARE)
+    private shadow?: ShadowCompareService,
   ) {
     this.drizzleReads = database
       ? new OrdersDrizzleRepository(database)
@@ -1470,68 +1477,58 @@ export class OrdersService {
     delete statsWhere.statusId;
 
     const drizzle = this.drizzleRead();
-    if (drizzle) {
-      const plan: OrderListPlan = {
-        trashed: query.trashedOnly
-          ? 'only'
-          : query.includeTrashed
-            ? 'all'
-            : 'live',
-        kind: query.kind,
-        exchangeScope: query.type,
-        search: query.search,
-        statusId: query.statusId,
-        paymentStatus: query.paymentStatus,
-        courier: query.courier,
-        storeNative: query.storeId === 'native',
-        storeId:
-          query.storeId && query.storeId !== 'native'
-            ? query.storeId
-            : undefined,
-        assignedUnassigned: query.assignedToId === 'unassigned',
-        assignedToId:
-          query.assignedToId && query.assignedToId !== 'unassigned'
-            ? query.assignedToId
-            : undefined,
-        dateFrom: query.dateFrom ? new Date(query.dateFrom) : undefined,
-        dateTo: query.dateTo ? new Date(query.dateTo) : undefined,
-      };
-      if (newSalesChannelModelEnabled()) {
-        if (
-          query.salesChannelType === 'ONLINE' ||
-          query.salesChannelType === 'OFFLINE'
-        ) {
-          plan.salesChannelType = query.salesChannelType;
-        }
-        plan.showroomId = query.showroomId;
-        plan.marketingChannel = query.marketingChannel;
-      } else {
-        if (query.salesChannelType === 'ONLINE') plan.salesChannel = 'WEBSITE';
-        else if (query.salesChannelType === 'OFFLINE') {
-          plan.salesChannelNot = 'WEBSITE';
-        }
-        plan.sourcePlatform = query.marketingChannel;
+    // Packet40-B shadow dual-read (orders.reads): plan built once
+    // (pure) so the detached Drizzle compare uses identical inputs;
+    // raw {data,total,statusCounts} compared, transform shared.
+    // Order create/status/cancel money-stock closures never
+    // dual-execute. Prisma live truth; OFF = direct Prisma.
+    const plan: OrderListPlan = {
+      trashed: query.trashedOnly
+        ? 'only'
+        : query.includeTrashed
+          ? 'all'
+          : 'live',
+      kind: query.kind,
+      exchangeScope: query.type,
+      search: query.search,
+      statusId: query.statusId,
+      paymentStatus: query.paymentStatus,
+      courier: query.courier,
+      storeNative: query.storeId === 'native',
+      storeId:
+        query.storeId && query.storeId !== 'native'
+          ? query.storeId
+          : undefined,
+      assignedUnassigned: query.assignedToId === 'unassigned',
+      assignedToId:
+        query.assignedToId && query.assignedToId !== 'unassigned'
+          ? query.assignedToId
+          : undefined,
+      dateFrom: query.dateFrom ? new Date(query.dateFrom) : undefined,
+      dateTo: query.dateTo ? new Date(query.dateTo) : undefined,
+    };
+    if (newSalesChannelModelEnabled()) {
+      if (
+        query.salesChannelType === 'ONLINE' ||
+        query.salesChannelType === 'OFFLINE'
+      ) {
+        plan.salesChannelType = query.salesChannelType;
       }
-      const result = await drizzle.repository.findAll(
-        drizzle.tenantId,
-        plan,
-        page,
-        perPage,
-        query.sort,
-        query.order,
-      );
-      return {
-        data: result.data.map((o: any) => this.transformOrder(o)),
-        meta: {
-          total: result.total,
-          page,
-          perPage,
-          totalPages: Math.ceil(result.total / perPage),
-          statusCounts: result.statusCounts,
-        },
-      };
+      plan.showroomId = query.showroomId;
+      plan.marketingChannel = query.marketingChannel;
+    } else {
+      if (query.salesChannelType === 'ONLINE') plan.salesChannel = 'WEBSITE';
+      else if (query.salesChannelType === 'OFFLINE') {
+        plan.salesChannelNot = 'WEBSITE';
+      }
+      plan.sourcePlatform = query.marketingChannel;
     }
-
+    const drizzleRead = (
+      repository: OrdersDrizzleRepository,
+      tenantId: string,
+    ) =>
+      repository.findAll(tenantId, plan, page, perPage, query.sort, query.order);
+    const prismaRead = async () => {
     const [data, total, stats] = await Promise.all([
       this.prisma.order.findMany({
         where,
@@ -1593,15 +1590,27 @@ export class OrdersService {
       },
       {} as Record<string, number>,
     );
-
+    return { data, total, statusCounts };
+    };
+    const repo = this.drizzleReads;
+    const tenantId = getTenantContext()?.tenantId;
+    const result = drizzle
+      ? await drizzleRead(drizzle.repository, drizzle.tenantId)
+      : await (shadowReadOrNull(
+          this.shadow,
+          'orders.reads',
+          tenantId,
+          prismaRead,
+          repo && tenantId ? () => drizzleRead(repo, tenantId) : null,
+        ) ?? prismaRead());
     return {
-      data: data.map((o: any) => this.transformOrder(o)),
+      data: result.data.map((o: any) => this.transformOrder(o)),
       meta: {
-        total,
+        total: result.total,
         page,
         perPage,
-        totalPages: Math.ceil(total / perPage),
-        statusCounts,
+        totalPages: Math.ceil(result.total / perPage),
+        statusCounts: result.statusCounts,
       },
     };
   }
@@ -1698,7 +1707,7 @@ export class OrdersService {
         throw new NotFoundException('Order not found');
       return this.transformOrder(order);
     }
-    const order = await this.prisma.order.findFirst({
+    const prismaRead = () => this.prisma.order.findFirst({
       where: { id, customerId: customerProfileId, kind: 'SALE' },
       include: {
         status: true,
@@ -1719,6 +1728,17 @@ export class OrdersService {
         dispatches: { orderBy: { createdAt: 'desc' } },
       },
     });
+    const repo = this.drizzleReads;
+    const tenantId = getTenantContext()?.tenantId;
+    const order = await (shadowReadOrNull(
+      this.shadow,
+      'orders.reads',
+      tenantId,
+      prismaRead,
+      repo && tenantId
+        ? () => repo.findMyOrderById(tenantId, customerProfileId, id)
+        : null,
+    ) ?? prismaRead());
     if (!order || order.trashedAt)
       throw new NotFoundException('Order not found');
     return this.transformOrder(order);

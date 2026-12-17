@@ -2,8 +2,10 @@ import { Injectable, Logger } from '@nestjs/common';
 import type { ClosureKey } from '../flags/closure-flags.registry';
 import type { ClosureFlagsService } from '../flags/closure-flags.service';
 import {
-  compareResults,
+  canonicalize,
+  compareCanonicalPrisma,
   hashIdentifier,
+  type Canonical,
   type CompareOptions,
   type ShadowDiffEntry,
 } from './shadow-compare';
@@ -14,6 +16,11 @@ import {
   type ShadowConfigOptions,
 } from './shadow-config';
 import { shadowCompanionFor } from './shadow-companions';
+import {
+  evaluateSoakVerdict,
+  type SoakReport,
+  type SoakThresholdSet,
+} from './soak-verdict';
 import {
   ShadowMetrics,
   soakVerdict,
@@ -229,6 +236,35 @@ export class ShadowCompareService {
     return soakVerdict(this.#metrics.snapshot(key), thresholds);
   }
 
+  /**
+   * DEC-27 evidence-packet verdict (packet40-G): gate-by-gate report
+   * incl. kill-switch state. Hard gates (diff/truncation/kill) fail
+   * at any sample size. Read-only; safe to call while OFF (returns
+   * insufficient-data with zero counters).
+   */
+  soakReport(
+    key: ClosureKey,
+    thresholds?: Partial<SoakThresholdSet>,
+  ): SoakReport {
+    return evaluateSoakVerdict(this.#metrics.snapshot(key), {
+      thresholds,
+      killSwitchTripped: this.#kill.tripped,
+    });
+  }
+
+  soakReportAll(
+    thresholds?: Partial<SoakThresholdSet>,
+  ): readonly SoakReport[] {
+    return this.#metrics
+      .snapshotAll()
+      .map((snapshot) =>
+        evaluateSoakVerdict(snapshot, {
+          thresholds,
+          killSwitchTripped: this.#kill.tripped,
+        }),
+      );
+  }
+
   /** Await detached shadow runs (tests / graceful shutdown / replay). */
   async drain(): Promise<void> {
     while (this.#pending.size > 0) {
@@ -297,7 +333,13 @@ export class ShadowCompareService {
       return prismaResult;
     }
 
-    const shadowRun = this.#runShadow(options, prismaResult, prismaMs, closure.sampleRate);
+    // Packet40-B snapshot: canonicalise the live result NOW, before
+    // returning it. Callers enrich/mutate returned rows (products
+    // availableStock, public strip); comparing the live object later
+    // would race that mutation and invent diffs. Only sampled-in
+    // runs pay this, and the compare cost existed either way.
+    const prismaCanonical = canonicalize(prismaResult, options.compare);
+    const shadowRun = this.#runShadow(options, prismaCanonical, prismaMs, closure.sampleRate);
     if (options.awaitShadow) {
       await shadowRun;
     } else {
@@ -385,7 +427,7 @@ export class ShadowCompareService {
           drizzle: options.drizzleReadback,
           compare: options.compare,
         },
-        prismaResult,
+        canonicalize(prismaResult, options.compare),
         prismaMs,
         sampleRate,
         false,
@@ -397,7 +439,7 @@ export class ShadowCompareService {
 
   async #runShadow<T>(
     options: ShadowRunOptions<T>,
-    prismaResult: T,
+    prismaCanonical: Canonical,
     prismaMs: number,
     sampleRate: number,
     countInFlight = true,
@@ -410,8 +452,8 @@ export class ShadowCompareService {
       const shadowMs = this.#now() - shadowStart;
       this.#metrics.recordShadowLatency(options.key, shadowMs);
 
-      const comparison = compareResults(
-        prismaResult,
+      const comparison = compareCanonicalPrisma(
+        prismaCanonical,
         drizzleResult,
         options.compare,
       );
@@ -507,4 +549,25 @@ export class ShadowCompareService {
       );
     }
   }
+}
+
+/**
+ * Call-site helper (packet40-B, departments pattern generalised):
+ * returns the runRead() promise when shadowing could run, or null —
+ * caller then runs the Prisma thunk directly, zero shadow overhead —
+ * when shadow is unwired/OFF (shipped state), there is no tenant
+ * context to scope the shadow read, or no Drizzle repository is
+ * wired (drizzle thunk null). Only ever call this on the Prisma live
+ * path (closure flag OFF); runRead()'s manifest guard still refuses
+ * money/stock keys, so a miswired site cannot dual-execute a write.
+ */
+export function shadowReadOrNull<T>(
+  shadow: ShadowCompareService | undefined,
+  key: ClosureKey,
+  tenantId: string | undefined,
+  prisma: () => Promise<T>,
+  drizzle: (() => Promise<T>) | null,
+): Promise<T> | null {
+  if (!shadow?.anyEnabled || !tenantId || !drizzle) return null;
+  return shadow.runRead({ key, tenantId, prisma, drizzle });
 }

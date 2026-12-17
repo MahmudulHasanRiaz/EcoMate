@@ -9,11 +9,13 @@
  */
 export {
   canonicalize,
+  compareCanonicalPrisma,
   compareResults,
   hashCanonical,
   hashIdentifier,
 } from './shadow-compare';
 export type {
+  Canonical,
   CompareOptions,
   CompareResult,
   DiffKind,
@@ -38,7 +40,7 @@ export type {
   SoakThresholds,
   SoakVerdict,
 } from './shadow-metrics';
-export { ShadowCompareService } from './shadow.service';
+export { ShadowCompareService, shadowReadOrNull } from './shadow.service';
 export type {
   KillSwitchState,
   ShadowDiffEvent,
@@ -47,6 +49,34 @@ export type {
   ShadowServiceOptions,
 } from './shadow.service';
 export { SHADOW_COMPARE, ShadowModule } from './shadow.module';
+export {
+  DEC27_SOAK_THRESHOLDS,
+  evaluateSoakVerdict,
+  resolveSoakThresholds,
+} from './soak-verdict';
+export type {
+  EvaluateSoakOptions,
+  SoakGateId,
+  SoakGateResult,
+  SoakReport,
+  SoakThresholdSet,
+} from './soak-verdict';
+export {
+  PUBLIC_ROUTE_CLOSURES,
+  WIRED_DUAL_READ_KEYS,
+  buildAllSoakChecklists,
+  buildSoakChecklist,
+  publicRouteClosureFor,
+  renderSoakChecklistMarkdown,
+} from './soak-checklist';
+export type {
+  BuildSoakChecklistOptions,
+  PublicRouteClosure,
+  RenderSoakChecklistOptions,
+  SoakChecklist,
+  SoakChecklistGate,
+  SoakMode,
+} from './soak-checklist';
 export {
   SHADOW_COMPANIONS,
   allShadowCompanionEnvNames,

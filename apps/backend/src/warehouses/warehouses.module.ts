@@ -1,6 +1,7 @@
 import { Module } from '@nestjs/common';
 import { DatabaseModule } from '../database/database.module';
 import { ClosureFlagsModule } from '../database/flags';
+import { ShadowModule } from '../database/shadow';
 import { WarehousesController } from './warehouses.controller';
 import { WarehousesService } from './warehouses.service';
 
@@ -17,10 +18,11 @@ import { WarehousesService } from './warehouses.service';
  * with DRIZZLE_CLOSURE_WAREHOUSES_READS(+_TENANTS) companions in
  * docker-compose.yml, .env.example, apps/backend/.env.example and
  * portainer/portainer-stack.json (change-completeness rule);
- * defaults are off (fail-to-Prisma).
+ * defaults are off (fail-to-Prisma). Packet40-B also imports
+ * ShadowModule: findAll/findOne dual-read shadow, companions OFF.
  */
 @Module({
-  imports: [DatabaseModule, ClosureFlagsModule],
+  imports: [DatabaseModule, ClosureFlagsModule, ShadowModule],
   controllers: [WarehousesController],
   providers: [WarehousesService],
 })

@@ -23,7 +23,7 @@ function makeFlags(
 }
 
 describe('ClosureFlagsService (platform)', () => {
-  it('registry holds leads.reads (P1) + 10 P2 + 15 P3 reads + 12 P4 + 11 P5 + 5 P6 + 2 P7 + 1 P8 + 3 P9 + 5 P10 + 11 P12 + 1 packet33 closures (77)', () => {
+  it('registry holds leads.reads (P1) + 10 P2 + 15 P3 reads + 12 P4 + 11 P5 + 5 P6 + 2 P7 + 1 P8 + 3 P9 + 5 P10 + 11 P12 + 1 packet33 + 1 packet40 closures (78)', () => {
     expect(Object.keys(PLATFORM_CLOSURE_REGISTRY)).toEqual([
       'leads.reads',
       'tenants.reads',
@@ -74,6 +74,7 @@ describe('ClosureFlagsService (platform)', () => {
       'internal.writes',
       'ad-dispatch.writes',
       'leads.public-capture',
+      'leads.writes',
       'billing.money',
       'pricing.money',
       'pricing-config.money',
@@ -191,11 +192,11 @@ describe('ClosureFlagsService (platform)', () => {
 
   it('unknown key throws in dev/test (env list and isEnabled)', () => {
     expect(() =>
-      makeFlags({ PLATFORM_DRIZZLE_CLOSURES: 'leads.writes' }),
+      makeFlags({ PLATFORM_DRIZZLE_CLOSURES: 'leads.unknown-closure' }),
     ).toThrow(UnknownClosureError);
     const { flags } = makeFlags({});
     expect(() =>
-      flags.isEnabled('leads.writes' as never),
+      flags.isEnabled('leads.unknown-closure' as never),
     ).toThrow(UnknownClosureError);
   });
 
@@ -203,12 +204,12 @@ describe('ClosureFlagsService (platform)', () => {
     const { flags, warnings } = makeFlags(
       {
         PLATFORM_DRIZZLE_DATABASE_ENABLED: 'true',
-        PLATFORM_DRIZZLE_CLOSURES: 'leads.writes,leads.reads',
+        PLATFORM_DRIZZLE_CLOSURES: 'leads.unknown-closure,leads.reads',
       },
       'production',
     );
     expect(flags.isEnabled('leads.reads')).toBe(true);
-    expect(flags.isEnabled('leads.writes' as never)).toBe(false);
+    expect(flags.isEnabled('leads.unknown-closure' as never)).toBe(false);
     expect(warnings.join('\n')).toMatch(/Unknown platform Drizzle closure/);
   });
 

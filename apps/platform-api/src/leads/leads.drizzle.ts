@@ -415,3 +415,86 @@ export async function exportLeadRows(
   const truncated = rows.length > cap;
   return { rows: rows.slice(0, cap).map(mapLeadRow), truncated };
 }
+
+/**
+ * Packet40-E: claimStatus read leg (leads.reads) — the one claim
+ * surface read not covered by list/detail. liveClaim + holder-only
+ * pending Notify requests, exact LeadsService.claimStatus shape;
+ * null = lead missing (caller 404s). Holder name only, no email.
+ */
+export interface LeadClaimStatusRow {
+  claimedById: string | null;
+  holderName: string | null;
+  claimedAt: Date | null;
+  claimExpiresAt: Date | null;
+  isHolder: boolean;
+  pendingRequests: Array<{
+    id: string;
+    requestedById: string;
+    requestedByName: string;
+    createdAt: Date;
+  }>;
+}
+
+export async function claimStatusLead(
+  tx: PlatformTx,
+  id: string,
+  actorId?: string,
+): Promise<LeadClaimStatusRow | null> {
+  const rows = await tx.query(
+    `SELECT l."claimedById", (l."claimedAt" AT TIME ZONE 'UTC') AS "claimedAt", ` +
+      `(l."claimExpiresAt" AT TIME ZONE 'UTC') AS "claimExpiresAt", ` +
+      `cb.name AS "holderName" FROM "Lead" l ` +
+      `LEFT JOIN "PlatformUser" cb ON cb.id = l."claimedById" ` +
+      `WHERE l.id = $1 LIMIT 1`,
+    [id],
+  );
+  if (rows.length === 0) return null;
+  const row = rows[0] as Record<string, unknown>;
+  const claimedById = row.claimedById as string | null;
+  const claimExpiresAt = toDateOrNull(row.claimExpiresAt);
+  const active =
+    !!claimedById &&
+    !!claimExpiresAt &&
+    claimExpiresAt.getTime() > Date.now();
+  const claim = active
+    ? {
+        claimedById,
+        holderName: (row.holderName as string | null) ?? null,
+        claimedAt: toDateOrNull(row.claimedAt),
+        claimExpiresAt,
+      }
+    : null;
+  const isHolder = !!claim && !!actorId && claim.claimedById === actorId;
+  let pendingRequests: LeadClaimStatusRow['pendingRequests'] = [];
+  if (isHolder && actorId) {
+    const reqs = await tx.query(
+      `SELECT r.id, r."requestedById", u.name AS "requestedByName", ` +
+        `(r."createdAt" AT TIME ZONE 'UTC') AS "createdAt" ` +
+        `FROM "LeadClaimRequest" r ` +
+        `LEFT JOIN "PlatformUser" u ON u.id = r."requestedById" ` +
+        `WHERE r."leadId" = $1 AND r."holderId" = $2 ` +
+        `AND r."acknowledgedAt" IS NULL ` +
+        `ORDER BY r."createdAt" ASC, r.id ASC`,
+      [id, actorId],
+    );
+    pendingRequests = reqs.map((r) => {
+      const req = r as Record<string, unknown>;
+      return {
+        id: req.id as string,
+        requestedById: req.requestedById as string,
+        requestedByName:
+          (req.requestedByName as string | null) ?? 'Another operator',
+        createdAt: toDate(req.createdAt),
+      };
+    });
+  }
+  return {
+    claimedById: claim?.claimedById ?? null,
+    holderName: claim?.holderName ?? null,
+    claimedAt: claim?.claimedAt ?? null,
+    claimExpiresAt: claim?.claimExpiresAt ?? null,
+    isHolder,
+    pendingRequests,
+  };
+}

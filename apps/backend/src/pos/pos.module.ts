@@ -1,6 +1,7 @@
 import { Module } from '@nestjs/common';
 import { DatabaseModule } from '../database/database.module';
 import { ClosureFlagsModule } from '../database/flags';
+import { ShadowModule } from '../database/shadow';
 import { SessionsController } from './sessions.controller';
 import { SessionsService } from './sessions.service';
 import { PosOrdersController } from './pos-orders.controller';
@@ -25,6 +26,8 @@ import { StoresModule } from '../stores/stores.module';
     StoresModule,
     DatabaseModule,
     ClosureFlagsModule,
+    // Packet40-B: session reads dual-read shadow, companions OFF.
+    ShadowModule,
   ],
   controllers: [SessionsController, PosOrdersController],
   providers: [SessionsService, PosOrdersService],

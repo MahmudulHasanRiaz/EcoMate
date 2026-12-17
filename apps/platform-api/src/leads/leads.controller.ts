@@ -128,7 +128,7 @@ export class LeadsController {
     @Param('id', ParseUUIDPipe) id: string,
     @CurrentPlatformUser() user?: PlatformRequestUser,
   ) {
-    return this.leads.claimStatus(id, user?.id);
+    return this.leads.claimStatus(id, user?.id, user ? { id: user.id, role: user.role } : undefined);
   }
 
   @Post(':id/claim')
@@ -168,7 +168,7 @@ export class LeadsController {
     @Param('id', ParseUUIDPipe) id: string,
     @CurrentPlatformUser() user?: PlatformRequestUser,
   ) {
-    return this.leads.forceOpenClaim(id, user?.id, user?.role);
+    return this.leads.forceOpenClaim(id, user?.id, user?.role, user ? { id: user.id, role: user.role } : undefined);
   }
 
   /** Notify: ask the current holder for the lead (in-console only). */
@@ -187,9 +187,9 @@ export class LeadsController {
   updateStatus(
     @Param('id', ParseUUIDPipe) id: string,
     @Body() dto: UpdateLeadStatusDto,
-    @CurrentPlatformUser() user?: { id: string },
+    @CurrentPlatformUser() user?: PlatformRequestUser,
   ) {
-    return this.leads.updateStatus(id, dto, user?.id);
+    return this.leads.updateStatus(id, dto, user?.id, user ? { id: user.id, role: user.role } : undefined);
   }
 
   /**
@@ -204,9 +204,9 @@ export class LeadsController {
   assign(
     @Param('id', ParseUUIDPipe) id: string,
     @Body() dto: AssignLeadDto,
-    @CurrentPlatformUser() user?: { id: string },
+    @CurrentPlatformUser() user?: PlatformRequestUser,
   ) {
-    return this.leads.assign(id, dto, user?.id);
+    return this.leads.assign(id, dto, user?.id, user ? { id: user.id, role: user.role } : undefined);
   }
 
   @Patch(':id/follow-up')
@@ -214,9 +214,9 @@ export class LeadsController {
   updateFollowUp(
     @Param('id', ParseUUIDPipe) id: string,
     @Body() dto: UpdateLeadFollowUpDto,
-    @CurrentPlatformUser() user?: { id: string },
+    @CurrentPlatformUser() user?: PlatformRequestUser,
   ) {
-    return this.leads.updateFollowUp(id, dto, user?.id);
+    return this.leads.updateFollowUp(id, dto, user?.id, user ? { id: user.id, role: user.role } : undefined);
   }
 
   @Patch(':id/notes')
@@ -224,9 +224,9 @@ export class LeadsController {
   updateNotes(
     @Param('id', ParseUUIDPipe) id: string,
     @Body() dto: UpdateLeadNotesDto,
-    @CurrentPlatformUser() user?: { id: string },
+    @CurrentPlatformUser() user?: PlatformRequestUser,
   ) {
-    return this.leads.updateNotes(id, dto, user?.id);
+    return this.leads.updateNotes(id, dto, user?.id, user ? { id: user.id, role: user.role } : undefined);
   }
 
   /** Convert-lead-to-tenant (C1): link a lead to its tenant (sets WON). */
@@ -236,8 +236,8 @@ export class LeadsController {
   convert(
     @Param('id', ParseUUIDPipe) id: string,
     @Body() dto: ConvertLeadDto,
-    @CurrentPlatformUser() user?: { id: string },
+    @CurrentPlatformUser() user?: PlatformRequestUser,
   ) {
-    return this.leads.convert(id, dto, user?.id);
+    return this.leads.convert(id, dto, user?.id, user ? { id: user.id, role: user.role } : undefined);
   }
 }

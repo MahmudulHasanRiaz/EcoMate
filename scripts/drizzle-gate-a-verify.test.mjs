@@ -167,3 +167,47 @@ test('canonicalisation: reviewed equivalences only', () => {
   assert.notEqual(canonicalDefault("'x'::text"), canonicalDefault("'y'::text"));
   assert.notEqual(canonicalDefault('0'), canonicalDefault('1'));
 });
+
+// --- Packet 40 batch C: platform generator + auth intentional diffs ------
+import { mkdirSync as mkDir, mkdtempSync as mkTmp, writeFileSync as writeF } from 'node:fs';
+import { tmpdir as osTmp } from 'node:os';
+import { join as joinPath } from 'node:path';
+import { generate } from './generate-gate-a-schema.mjs';
+import { INTENTIONAL_DIFFS } from './drizzle-gate-a-verify.mjs';
+
+test('40C auth intentional diffs: exact allowlist passes, mutation/stale fail', () => {
+  const desc = { tables: {}, enums: {} };
+  // Empty desc vs empty catalog: every allowlist entry is stale -> fail.
+  const stale = diffSchemaCatalog(desc, [], 'auth-service');
+  assert.equal(stale.diffs.length, INTENTIONAL_DIFFS['auth-service'].length);
+  assert.ok(stale.diffs.every((d) => d.includes('stale intentional-diff')));
+  // Backend has no allowlist: same empty input passes.
+  assert.deepEqual(diffSchemaCatalog(desc, [], 'backend').diffs, []);
+});
+
+test('40C generator platform: fixture generates, planted catalog gap reported', () => {
+  const root = mkTmp(joinPath(osTmp(), 'gate40c-gen-'));
+  mkDir(joinPath(root, 'apps/platform-api/prisma'), { recursive: true });
+  writeF(joinPath(root, 'apps/platform-api/prisma/schema.prisma'),
+    'model Tenant {\n  id String @id\n  status TenantStatus @default(ACTIVE)\n  tags String[]\n}\nenum TenantStatus {\n  ACTIVE\n  PAST_DUE\n}\n');
+  const rows = [
+    { section: 'tables', key: 'public.Tenant', definition: 'r owner=x rls=false force=false acl=' },
+    { section: 'columns', key: 'public.Tenant.id', definition: '1 text notnull=true default= identity= generated= acl=' },
+    { section: 'columns', key: 'public.Tenant.status', definition: "2 \"TenantStatus\" notnull=true default='ACTIVE'::\"TenantStatus\" identity= generated= acl=" },
+    { section: 'columns', key: 'public.Tenant.tags', definition: "3 text[] notnull=true default='{}'::text[] identity= generated= acl=" },
+    { section: 'constraints', key: 'public.Tenant.Tenant_pkey', definition: 'PRIMARY KEY (id) validated=true deferrable=false' },
+    { section: 'enums', key: 'TenantStatus', definition: 'ACTIVE,PAST_DUE' },
+  ];
+  const { files, report } = generate(root, rows, 'platform-api');
+  assert.equal(report.generatedTables, 1);
+  assert.equal(report.generatedEnums, 1);
+  assert.equal(report.generatedColumns, 3);
+  assert.deepEqual(report.discrepancies, []);
+  assert.ok(files.get('gate-a-tables-t-z.ts').includes("pgTable(\n  'Tenant'"));
+  assert.ok(files.get('gate-a-enums.ts').includes("pgEnum('TenantStatus'"));
+  // Planted: catalog column dropped -> Prisma-vs-catalog discrepancy seen.
+  const planted = generate(root, rows.filter((r) => !r.key.endsWith('.tags')), 'platform-api');
+  assert.ok(planted.report.discrepancies.some((d) => d.includes('Tenant.tags')));
+  // Auth is verify-only for the generator.
+  assert.throws(() => generate(root, rows, 'auth-service'), /unsupported --app/);
+});

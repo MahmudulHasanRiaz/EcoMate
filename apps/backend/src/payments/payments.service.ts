@@ -28,6 +28,11 @@ import {
 } from '../database/flags';
 import { getTenantContext, requireTenantId } from '../tenancy/tenant-context';
 import {
+  SHADOW_COMPARE,
+  shadowReadOrNull,
+  type ShadowCompareService,
+} from '../database/shadow';
+import {
   PaymentsDrizzleRepository,
   type PaymentMoneyHooks,
 } from './payments-drizzle.repository';
@@ -69,6 +74,8 @@ export class PaymentsService {
     @Optional()
     @Inject(CLOSURE_FLAGS)
     private flags?: ClosureFlagsService,
+    @Optional() @Inject(SHADOW_COMPARE)
+    private shadow?: ShadowCompareService,
   ) {
     this.drizzleReads = database
       ? new PaymentsDrizzleRepository(database)
@@ -196,8 +203,11 @@ export class PaymentsService {
     const page = query.page || 1;
     const perPage = Math.min(100, Math.max(1, Math.floor(query.perPage ?? 10) || 10));
     const drizzle = this.drizzleRead();
-    if (drizzle) {
-      const read = await drizzle.repository.listPayments(drizzle.tenantId, {
+    const drizzleRead = async (
+      repository: PaymentsDrizzleRepository,
+      tenantId: string,
+    ) => {
+      const read = await repository.listPayments(tenantId, {
         page,
         perPage,
         gatewayCode: query.gatewayCode,
@@ -218,7 +228,14 @@ export class PaymentsService {
           totalPages: Math.ceil(read.total / perPage),
         },
       };
+    };
+    if (drizzle) {
+      return drizzleRead(drizzle.repository, drizzle.tenantId);
     }
+    // Packet40-B shadow dual-read (payments.reads, read-only list;
+    // create/verify money closure is never dual-executed): Prisma
+    // live truth, Drizzle detached compare. OFF = direct Prisma.
+    const prismaRead = async () => {
     const where: any = {};
     if (query.gatewayCode) where.gatewayCode = query.gatewayCode;
     // D-C actuals-only ledger: legacy cash/UNPAID placeholders are
@@ -284,16 +301,40 @@ export class PaymentsService {
       })),
       meta: { total, page, perPage, totalPages: Math.ceil(total / perPage) },
     };
+    };
+    const repo = this.drizzleReads;
+    const tenantId = getTenantContext()?.tenantId;
+    return (
+      shadowReadOrNull(
+        this.shadow,
+        'payments.reads',
+        tenantId,
+        prismaRead,
+        repo && tenantId ? () => drizzleRead(repo, tenantId) : null,
+      ) ?? prismaRead()
+    );
   }
 
   async getPaymentSettings(): Promise<PaymentSettings> {
     const keys = ['payments.staffAutoVerified', 'payments.editAllowed'];
     const drizzle = this.drizzleRead();
+    const prismaRead = () =>
+      this.prisma.systemSetting.findMany({
+        where: { key: { in: keys } },
+      });
+    const repo = this.drizzleReads;
+    const tenantId = getTenantContext()?.tenantId;
     const rows = drizzle
       ? await drizzle.repository.paymentSettingRows(drizzle.tenantId, keys)
-      : await this.prisma.systemSetting.findMany({
-          where: { key: { in: keys } },
-        });
+      : await (shadowReadOrNull(
+          this.shadow,
+          'payments.reads',
+          tenantId,
+          prismaRead,
+          repo && tenantId
+            ? () => repo.paymentSettingRows(tenantId, keys)
+            : null,
+        ) ?? prismaRead());
     return parsePaymentSettings(rows ?? []);
   }
 

@@ -1,0 +1,113 @@
+# Staging session-preservation / rollback proof — operator runbook
+
+Packet 40 batch F executable prep. Harness:
+`proof/staging-session-preservation.ts` (37 F, hardened 39 E + 40 F).
+**This runbook flips nothing itself.** The operator flips staging env +
+restarts auth BETWEEN phases; the harness only attests + asserts.
+Production is never a target (prod-shaped host refused even if
+allowlisted). No live DDL. Member index A and scripts-56 retire are
+separate gates (`docs/prep/member-index-a/README.md`,
+`docs/SCRIPTS-56-RETIRE-INVENTORY.md`) — do not combine with this proof.
+
+## What it proves (and does not)
+
+Proves: a Prisma-minted session cookie resolves the **same token, user,
+and exact expiry** after `auth.adapter` flips to Drizzle + restart, and a
+Drizzle-minted cookie survives rollback to Prisma — every read forced to
+the DB (`disableCookieCache=true`, so the 300s compact cookie cache
+cannot fake preservation), tampered cookie rejected in both verify
+phases, cookie security attributes unchanged across the flip, cleanup
+sign-out actually revokes. Adapter identity is **attested** from the
+full fresh boot log line (ts/level/service/msg, exactly 7 closures, all
+non-adapter closures OFF, boot ts strictly increasing = real restart);
+`/health` does not expose the adapter, so it is never claimed as
+directly observed. One closure at a time, **adapter last**: the other
+six closures (social/impersonation/lockout/direct-reads/internal-writes/
+org-limits) each need their own staging flow proof before this one;
+this harness covers session preservation for `auth.adapter` only.
+
+## Preconditions
+
+- [ ] Packet approval for the staging flip; DEC-27 soak + backup gates
+      still govern any production flip afterwards.
+- [ ] Dedicated staging proof account (email+password) that may be
+      signed in/out repeatedly; never a real tenant/operator account.
+- [ ] Staging auth host known exactly; env companions already present
+      in compose/Portainer/`.env.example` (verified 40 F: master,
+      pool max, closures list, and all 7 per-closure keys, empty=OFF).
+- [ ] Private state dir (0700, not group/world-writable — harness
+      refuses otherwise) on the operator machine. State file holds the
+      live cookie at 0600; never commit/share it.
+- [ ] Whole sequence inside the 1d `updateAge` window (exact-expiry
+      assertion fails closed after a slide; re-run from baseline).
+- [ ] Rollback env prepared before starting: flag empty + restart.
+
+## Commands (operator shell, `apps/auth-service/`)
+
+```bash
+export AUTH_STAGING_PROOF_CONFIRM=staging-session-preservation
+export AUTH_STAGING_BASE_URL=https://<staging-auth-host>
+export AUTH_STAGING_ALLOWED_HOST=<staging-auth-host>
+export AUTH_STAGING_PROOF_STATE=$HOME/.p40f-auth-proof/state.json   # 0700 dir
+export AUTH_STAGING_PROOF_EVIDENCE=$HOME/.p40f-auth-proof/evidence.jsonl
+export AUTH_STAGING_PROOF_EMAIL=<dedicated staging proof account>
+export AUTH_STAGING_PROOF_PASSWORD='<from operator secret store>'
+# Each phase: paste the CURRENT process boot line verbatim:
+# {"ts":...,"level":"info","service":"auth-service",
+#  "msg":"auth.database.adapter","adapter":"prisma|drizzle",
+#  "closures":{all 7; auth.adapter per phase, every other false}}
+export AUTH_STAGING_ADAPTER_LOG_LINE='<full logger line>'
+```
+
+1. Baseline (flags OFF, adapter=prisma attested):
+   ```bash
+   AUTH_STAGING_EXPECT_ADAPTER=prisma \
+     node --import tsx proof/staging-session-preservation.ts preflight
+   node --import tsx proof/staging-session-preservation.ts baseline-prisma
+   ```
+   `preflight` = env + boot line + `/health` only (no sign-in, state
+   untouched) — run it after every restart before the real phase.
+2. Operator: set staging `AUTH_DRIZZLE_DATABASE_ENABLED=true` +
+   `AUTH_DRIZZLE_CLOSURE_AUTH_ADAPTER=true` (all other closure keys
+   empty), restart **auth only**, capture the new boot line
+   (adapter=drizzle, boot ts later than baseline).
+   ```bash
+   AUTH_STAGING_EXPECT_ADAPTER=drizzle \
+     node --import tsx proof/staging-session-preservation.ts preflight
+   node --import tsx proof/staging-session-preservation.ts verify-drizzle
+   ```
+3. Operator: flag empty/OFF, restart auth only, capture boot line
+   (adapter=prisma, boot ts later again).
+   ```bash
+   AUTH_STAGING_EXPECT_ADAPTER=prisma \
+     node --import tsx proof/staging-session-preservation.ts preflight
+   node --import tsx proof/staging-session-preservation.ts verify-rollback
+   node --import tsx proof/staging-session-preservation.ts cleanup
+   ```
+
+Expected: 7 PASS lines (3 preflight + baseline + verify-drizzle +
+verify-rollback + cleanup) and 7 redacted evidence JSONL records
+(hashes/boot ts/attested adapter only — no cookie, password, or email).
+Cleanup deletes the state file after proving revocation (or labels an
+already-dead session).
+
+## Abort / rollback matrix
+
+| Failure | Meaning | Action |
+|---|---|---|
+| preflight FAIL | env/boot line/health wrong; nothing minted | fix env or restart; do not proceed |
+| baseline FAIL | Prisma path itself unhealthy | stop; flags stay OFF; investigate staging |
+| verify-drizzle FAIL (token/expiry/attrs/tampered) | preservation broken or >1d slide | flag OFF + restart immediately, keep state+evidence+boot lines, do not proceed to next closure; re-run from baseline only after root cause |
+| verify-rollback FAIL | Drizzle-minted session lost on rollback | stay OFF (already rolled back), keep evidence, escalate before any re-flip |
+| cleanup FAIL (revocation) | session still resolves after sign-out | state kept for retry; revoke via internal ops; do not delete state manually until session is dead |
+
+Any FAIL: never weaken an assertion to pass, never edit the state file,
+never reuse a stale boot line (harness refuses all three).
+
+## Evidence packet to file
+
+7 PASS lines + `evidence.jsonl` + 3 boot lines + env diff (keys only,
+no values/secrets) + restart timestamps + staging image/commit id.
+State file must be gone (cleanup). Only then: DEC-27 soak monitoring
+(pool ≤ `AUTH_DRIZZLE_POOL_MAX`, lockout/handoff errors) before any
+production flip repeats this sequence in a low-traffic window.

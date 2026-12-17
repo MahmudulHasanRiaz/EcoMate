@@ -335,6 +335,13 @@ export const PLATFORM_CLOSURE_REGISTRY = {
       'leads.public-capture harder-write safe subset dual-path, audit in-tx (platform P5; flag OFF, money-posting/secrets/exactly-once pinned).',
     expiry: 'Remove with the leads.public-capture Prisma write path at L3.',
   },
+  'leads.writes': {
+    owner: 'drizzle-migration',
+    packetId: 'packet40',
+    description:
+      'leads audited write closures (force-open/status/assign/follow-up/notes/convert, claim-guarded, audit in-tx) served by Drizzle instead of Prisma (packet40-E; flag OFF claim-soak gate, audit-null claim/heartbeat/release/request legs pinned pending facade audit-null decision).',
+    expiry: 'Remove with the leads Prisma write path at L3.',
+  },
   'billing.money': {
     owner: 'drizzle-migration',
     description:

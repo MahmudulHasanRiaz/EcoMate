@@ -1,5 +1,8 @@
 // Packet 37 batch F staging session-preservation proof harness,
-// hardened packet 39 batch E.
+// hardened packet 39 batch E + packet 40 batch F (preflight phase,
+// redacted evidence JSONL, cookie-attribute fingerprint pin,
+// private state-dir guard). Operator runbook:
+// docs/STAGING-SESSION-PRESERVATION-RUNBOOK.md.
 //
 // PREP ONLY. This file changes no flags, restarts nothing and touches
 // no database directly. An operator runs it against the STAGING auth
@@ -46,8 +49,10 @@
 // claimed as directly observed (/health does not expose it).
 import { createHash, randomBytes } from 'node:crypto';
 import {
+  appendFileSync,
   chmodSync,
   lstatSync,
+  statSync,
   readFileSync,
   renameSync,
   rmSync,
@@ -58,13 +63,14 @@ import { pathToFileURL } from 'node:url';
 
 export const CONFIRM = 'staging-session-preservation';
 export type Phase =
+  | 'preflight'
   | 'baseline-prisma'
   | 'verify-drizzle'
   | 'verify-rollback'
   | 'cleanup';
 
 export interface ProofState {
-  version: 1;
+  version: 2;
   host: string;
   phase: Phase;
   cookie: string;
@@ -74,6 +80,26 @@ export interface ProofState {
   mintedAt: string;
   /** Boot-log ts of the process that minted/verified this state. */
   bootTs: string;
+  /**
+   * Canonical Set-Cookie attributes of the minting sign-in (cookie
+   * names + attributes only, never values; expires/max-age excluded
+   * as they legitimately differ per mint). The Drizzle-side fresh
+   * mint must match byte-for-byte: an adapter flip must not change
+   * cookie security attributes.
+   */
+  cookieAttrs: string;
+}
+
+/** Redacted evidence record (never cookie/password/email). */
+export interface EvidenceRecord {
+  ts: string;
+  phase: Phase;
+  host: string;
+  adapterAttested: 'prisma' | 'drizzle' | null;
+  bootTs: string | null;
+  tokenSha256: string | null;
+  expiresAt: string | null;
+  result: 'PASS';
 }
 
 export interface HarnessEnv {
@@ -99,15 +125,28 @@ const FETCH_TIMEOUT_MS = 15_000;
 const sha256 = (v: string): string =>
   createHash('sha256').update(v).digest('hex');
 
-export function expectedAdapter(phase: Phase): 'prisma' | 'drizzle' | null {
+export function expectedAdapter(
+  phase: Phase,
+  env: HarnessEnv = {},
+): 'prisma' | 'drizzle' | null {
   if (phase === 'baseline-prisma' || phase === 'verify-rollback') return 'prisma';
   if (phase === 'verify-drizzle') return 'drizzle';
+  if (phase === 'preflight') {
+    const want = env.AUTH_STAGING_EXPECT_ADAPTER;
+    if (want !== 'prisma' && want !== 'drizzle') {
+      throw new Error(
+        'preflight requires AUTH_STAGING_EXPECT_ADAPTER=prisma|drizzle (the adapter the current boot line must attest)',
+      );
+    }
+    return want;
+  }
   return null;
 }
 
 export interface ValidatedEnv {
   url: URL;
   bootTs: string | null;
+  adapter: 'prisma' | 'drizzle' | null;
 }
 
 /** Validate every guard; throws with an operator-actionable message. */
@@ -139,8 +178,8 @@ export function validateEnvDetailed(
   if (!isLocal && /(^|[.-])prod(uction)?([.-]|$)/i.test(url.hostname)) {
     throw new Error(`host ${url.hostname} looks like production; staging proof only`);
   }
-  const adapter = expectedAdapter(phase);
-  if (!adapter) return { url, bootTs: null };
+  const adapter = expectedAdapter(phase, env);
+  if (!adapter) return { url, bootTs: null, adapter: null };
   const line = env.AUTH_STAGING_ADAPTER_LOG_LINE;
   if (!line) {
     throw new Error(
@@ -192,7 +231,7 @@ export function validateEnvDetailed(
       );
     }
   }
-  return { url, bootTs: new Date(ts).toISOString() };
+  return { url, bootTs: new Date(ts).toISOString(), adapter };
 }
 
 export function validateEnv(env: HarnessEnv, phase: Phase, nowMs?: number): URL {
@@ -200,6 +239,7 @@ export function validateEnv(env: HarnessEnv, phase: Phase, nowMs?: number): URL 
 }
 
 const PHASES: Phase[] = [
+  'preflight',
   'baseline-prisma',
   'verify-drizzle',
   'verify-rollback',
@@ -210,9 +250,14 @@ const PHASES: Phase[] = [
 export function parseState(raw: unknown): ProofState {
   const s = raw as Partial<ProofState> | null;
   if (!s || typeof s !== 'object') throw new Error('state file is not an object');
-  if (s.version !== 1) throw new Error('state version != 1; re-run baseline');
+  if (s.version !== 2) throw new Error('state version != 2; re-run baseline');
   if (!s.host || typeof s.host !== 'string') throw new Error('state host missing');
-  if (!s.phase || !PHASES.includes(s.phase)) throw new Error('state phase invalid');
+  if (!s.phase || s.phase === 'preflight' || !PHASES.includes(s.phase)) {
+    throw new Error('state phase invalid');
+  }
+  if (!s.cookieAttrs || !/session_token\[/.test(s.cookieAttrs)) {
+    throw new Error('state cookieAttrs missing; re-run baseline');
+  }
   if (!s.cookie || !/(^|;\s*)[^=;]*session_token=[^;]+/.test(s.cookie)) {
     throw new Error('state cookie has no session_token');
   }
@@ -276,19 +321,50 @@ async function call(
 }
 
 /** Keep only BA session cookies; exactly one session_token required. */
-function cookiePair(setCookie: string[]): string {
-  const pairs = setCookie
-    .map((sc) => sc.split(';')[0].trim())
-    .filter((p) => {
-      const eq = p.indexOf('=');
-      if (eq <= 0 || eq === p.length - 1) return false;
-      return /session_(token|data)$/.test(p.slice(0, eq));
-    });
-  const tokens = pairs.filter((p) => /session_token=/.test(p));
-  if (tokens.length !== 1) {
-    throw new Error(`sign-in returned ${tokens.length} session_token cookies, want exactly 1`);
+function cookiePair(
+  setCookie: string[],
+  url: URL,
+): { cookie: string; cookieAttrs: string } {
+  const kept: { pair: string; name: string; attrs: string[] }[] = [];
+  for (const sc of setCookie) {
+    const parts = sc.split(';').map((x) => x.trim());
+    const pair = parts[0];
+    const eq = pair.indexOf('=');
+    if (eq <= 0 || eq === pair.length - 1) continue;
+    const name = pair.slice(0, eq);
+    if (!/session_(token|data)$/.test(name)) continue;
+    // Attributes only, never values; expires/max-age excluded (they
+    // differ per mint by design), everything else pinned verbatim.
+    const attrs = [
+      ...new Set(
+        parts
+          .slice(1)
+          .map((a) => a.toLowerCase())
+          .filter(
+            (a) => a && !a.startsWith('expires=') && !a.startsWith('max-age='),
+          ),
+      ),
+    ].sort();
+    kept.push({ pair, name, attrs });
   }
-  return pairs.join('; ');
+  const tokens = kept.filter((k) => /session_token$/.test(k.name));
+  if (tokens.length !== 1) {
+    throw new Error(
+      `sign-in returned ${tokens.length} session_token cookies, want exactly 1`,
+    );
+  }
+  const tokenAttrs = tokens[0].attrs;
+  if (!tokenAttrs.includes('httponly')) {
+    throw new Error('session_token cookie missing HttpOnly; refusing proof');
+  }
+  if (url.protocol === 'https:' && !tokenAttrs.includes('secure')) {
+    throw new Error('session_token cookie missing Secure on https; refusing proof');
+  }
+  const cookieAttrs = kept
+    .map((k) => `${k.name}[${k.attrs.join(';')}]`)
+    .sort()
+    .join(' ');
+  return { cookie: kept.map((k) => k.pair).join('; '), cookieAttrs };
 }
 
 async function health(fetchFn: FetchFn, url: URL): Promise<void> {
@@ -378,13 +454,13 @@ async function signIn(
     body: { email, password },
   });
   if (r.status !== 200) throw new Error(`sign-in status ${r.status}, expected 200`);
-  const cookie = cookiePair(r.setCookie);
+  const { cookie, cookieAttrs } = cookiePair(r.setCookie, url);
   const s = await getSession(fetchFn, url, cookie);
   if (!s.email || s.email.toLowerCase() !== email.toLowerCase()) {
     throw new Error('sign-in session email does not match AUTH_STAGING_PROOF_EMAIL');
   }
   return {
-    version: 1,
+    version: 2,
     host: url.host,
     phase: 'baseline-prisma',
     cookie,
@@ -393,6 +469,7 @@ async function signIn(
     expiresAt: s.expiresAt,
     mintedAt: new Date().toISOString(),
     bootTs,
+    cookieAttrs,
   };
 }
 
@@ -432,15 +509,38 @@ export async function runPhase(
     readState: () => ProofState;
     writeState: (s: ProofState) => void;
     deleteState: () => void;
+    appendEvidence?: (r: EvidenceRecord) => void;
   },
   opts: { nowMs?: number } = {},
 ): Promise<string> {
   const nowMs = opts.nowMs ?? Date.now();
-  const { url, bootTs } = validateEnvDetailed(env, phase, nowMs);
+  const { url, bootTs, adapter } = validateEnvDetailed(env, phase, nowMs);
   await health(fetchFn, url);
+  const evidence = (
+    state: ProofState | null,
+    adapterAttested: 'prisma' | 'drizzle' | null,
+  ): void =>
+    io.appendEvidence?.({
+      ts: new Date(nowMs).toISOString(),
+      phase,
+      host: url.host,
+      adapterAttested,
+      bootTs,
+      tokenSha256: state?.tokenSha256 ?? null,
+      expiresAt: state?.expiresAt ?? null,
+      result: 'PASS',
+    });
+  if (phase === 'preflight') {
+    // Env + boot-line + health only: no sign-in, no state touched.
+    // Run before baseline and after every flip/restart so a wrong
+    // env/boot line fails before a session is minted or compared.
+    evidence(null, adapter);
+    return `PASS preflight host=${url.host} adapter=${adapter}(attested,boot=${bootTs}) health=ok closures=adapter-only state=untouched`;
+  }
   if (phase === 'baseline-prisma') {
     const state = await signIn(fetchFn, url, env, bootTs!);
     io.writeState(state);
+    evidence(state, adapter);
     return `PASS baseline-prisma host=${url.host} adapter=prisma(attested,boot=${bootTs}) tokenSha256=${state.tokenSha256.slice(0, 12)} expiresAt=${state.expiresAt}`;
   }
   const state = parseState(io.readState());
@@ -451,6 +551,7 @@ export async function runPhase(
     const before = await getSessionRaw(fetchFn, url, state.cookie);
     if (!before) {
       io.deleteState();
+      evidence(state, null);
       return `PASS cleanup host=${url.host} session already unresolved (expired/revoked), state deleted`;
     }
     const r = await call(fetchFn, url, '/api/better-auth/sign-out', {
@@ -465,6 +566,7 @@ export async function runPhase(
       throw new Error('session still resolves after sign-out — revocation FAILED, state kept');
     }
     io.deleteState();
+    evidence(state, null);
     return `PASS cleanup host=${url.host} session signed out + revocation verified, state deleted`;
   }
   const wantPrev = phase === 'verify-drizzle' ? 'baseline-prisma' : 'verify-drizzle';
@@ -483,6 +585,7 @@ export async function runPhase(
   await assertTamperedRejected(fetchFn, url, state.cookie);
   if (phase === 'verify-rollback') {
     io.writeState({ ...state, phase, bootTs: bootTs! });
+    evidence(state, adapter);
     return `PASS verify-rollback host=${url.host} adapter=prisma(attested,boot=${bootTs}) tokenSha256=${state.tokenSha256.slice(0, 12)} expiresAt=${state.expiresAt} tampered=rejected (Drizzle-minted session survived rollback)`;
   }
   // verify-drizzle: mint the Drizzle-side session rollback must keep.
@@ -493,12 +596,25 @@ export async function runPhase(
   if (fresh.userIdSha256 !== state.userIdSha256) {
     throw new Error('fresh sign-in user differs from baseline user');
   }
+  if (fresh.cookieAttrs !== state.cookieAttrs) {
+    throw new Error(
+      `cookie attributes changed across adapter flip (${state.cookieAttrs} -> ${fresh.cookieAttrs}); preservation proof FAILED`,
+    );
+  }
   io.writeState({ ...fresh, phase });
+  evidence(fresh, adapter);
   return `PASS verify-drizzle host=${url.host} adapter=drizzle(attested,boot=${bootTs}) preservedTokenSha256=${state.tokenSha256.slice(0, 12)} expiresAt=${state.expiresAt} newTokenSha256=${fresh.tokenSha256.slice(0, 12)} tampered=rejected`;
 }
 
 /** Atomic 0600 state write; refuses a symlinked state path. */
 export function writeStateFile(statePath: string, s: ProofState): void {
+  const dir = statSync(dirname(statePath));
+  if (!dir.isDirectory()) throw new Error('state parent is not a directory');
+  if ((dir.mode & 0o022) !== 0) {
+    throw new Error(
+      'state parent directory is group/world-writable; use a private dir (0700) for the live-cookie state file',
+    );
+  }
   try {
     if (lstatSync(statePath).isSymbolicLink()) {
       throw new Error('state path is a symlink; refusing to write live cookie through it');
@@ -516,6 +632,26 @@ export function writeStateFile(statePath: string, s: ProofState): void {
   chmodSync(statePath, 0o600);
 }
 
+/**
+ * Append one redacted evidence record as JSONL (0600, symlink
+ * refused). Evidence is the fileable proof packet; it never carries
+ * cookie/password/email, only hashes + attested adapter + boot ts.
+ */
+export function appendEvidenceFile(
+  evidencePath: string,
+  r: EvidenceRecord,
+): void {
+  try {
+    if (lstatSync(evidencePath).isSymbolicLink()) {
+      throw new Error('evidence path is a symlink; refusing to append');
+    }
+  } catch (err) {
+    if ((err as NodeJS.ErrnoException).code !== 'ENOENT') throw err;
+  }
+  appendFileSync(evidencePath, `${JSON.stringify(r)}\n`, { mode: 0o600 });
+  chmodSync(evidencePath, 0o600);
+}
+
 export function readStateFile(statePath: string): ProofState {
   if (lstatSync(statePath).isSymbolicLink()) {
     throw new Error('state path is a symlink; refusing to read it');
@@ -529,11 +665,17 @@ async function main(): Promise<void> {
     throw new Error(`usage: staging-session-preservation <${PHASES.join('|')}>`);
   }
   const statePath = process.env.AUTH_STAGING_PROOF_STATE;
-  if (!statePath) throw new Error('AUTH_STAGING_PROOF_STATE is required (0600 state file path)');
+  if (phase !== 'preflight' && !statePath) {
+    throw new Error('AUTH_STAGING_PROOF_STATE is required (0600 state file path)');
+  }
+  const evidencePath = process.env.AUTH_STAGING_PROOF_EVIDENCE;
   const out = await runPhase(phase, process.env, fetch, {
-    readState: () => readStateFile(statePath),
-    writeState: (s) => writeStateFile(statePath, s),
-    deleteState: () => rmSync(statePath, { force: true }),
+    readState: () => readStateFile(statePath!),
+    writeState: (s) => writeStateFile(statePath!, s),
+    deleteState: () => rmSync(statePath!, { force: true }),
+    appendEvidence: evidencePath
+      ? (r) => appendEvidenceFile(evidencePath, r)
+      : undefined,
   });
   console.log(out);
 }

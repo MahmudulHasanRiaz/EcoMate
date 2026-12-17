@@ -7,9 +7,12 @@
  * actual Drizzle schema objects (transpiled, no DB), extracts
  * getTableConfig() for every table, and diffs them against a scratch-PG
  * catalog dump of migration history:
- *   node scripts/drizzle-drift-gate-ab.mjs scratch-pg --app=backend \
- *     --out=/tmp/backend-catalog.json
- *   node scripts/drizzle-gate-a-verify.mjs --catalog=/tmp/backend-catalog.json
+ *   node scripts/drizzle-drift-gate-ab.mjs scratch-pg --app=<app> \
+ *     --out=/tmp/<app>-catalog.json
+ *   node scripts/drizzle-gate-a-verify.mjs --app=<app> \
+ *     --catalog=/tmp/<app>-catalog.json
+ * (--app defaults to backend; platform-api = schema/ dir, auth-service
+ * = hand-written src/database/schema.ts, Packet 40 batch C.)
  * Compared exactly: table set, column name/order/type/nullability/PK,
  * defaults (semantic canonicalisation), indexes (name/unique/method/
  * columns/opclass/partial WHERE), FKs (name/columns/target/actions),
@@ -155,8 +158,30 @@ export function describeSchema(exportsList, getTableConfig) {
   return { tables, enums };
 }
 
+/**
+ * Exact-match intentional diffs (Packet 40 batch C, auth only): the
+ * hand-written auth schema deliberately omits DB CURRENT_TIMESTAMP
+ * defaults (explicit JS Date writes; Dhaka-tz +6h trap, schema.ts
+ * header) and follows Prisma scalar order for `user`, not physical
+ * append order. Exact strings only — a changed default/order still
+ * fails. Enumerated as residuals, never silently dropped.
+ */
+export const INTENTIONAL_DIFFS = {
+  'auth-service': [
+    'account.createdAt: default schema=none catalog=now (CURRENT_TIMESTAMP)',
+    'impersonation_handoff.createdAt: default schema=none catalog=now (CURRENT_TIMESTAMP)',
+    'invitation.createdAt: default schema=none catalog=now (CURRENT_TIMESTAMP)',
+    'organizationRole.createdAt: default schema=none catalog=now (CURRENT_TIMESTAMP)',
+    'session.createdAt: default schema=none catalog=now (CURRENT_TIMESTAMP)',
+    'social_handoff.createdAt: default schema=none catalog=now (CURRENT_TIMESTAMP)',
+    'user.createdAt: default schema=none catalog=now (CURRENT_TIMESTAMP)',
+    'verification.createdAt: default schema=none catalog=now (CURRENT_TIMESTAMP)',
+    'user: column order/set differs schema=[id,name,email,emailVerified,image,createdAt,updatedAt,twoFactorEnabled,phoneNumber,phoneNumberVerified,platformRole,role,banned,banReason,banExpires] catalog=[id,name,email,emailVerified,image,createdAt,updatedAt,twoFactorEnabled,platformRole,banExpires,banReason,banned,role,phoneNumber,phoneNumberVerified]',
+  ],
+};
+
 /** Diff a plain schema description against catalog rows. Pure; planted-diff tested. */
-export function diffSchemaCatalog(desc, catalogRows) {
+export function diffSchemaCatalog(desc, catalogRows, app = 'backend') {
   const catalog = parseCatalog(catalogRows);
   const diffs = [];
   const residuals = {
@@ -292,21 +317,49 @@ export function diffSchemaCatalog(desc, catalogRows) {
   residuals.includeIndexes.sort();
   residuals.views.sort();
   residuals.nonPublicTables.sort();
-  return { diffs: diffs.sort(), residuals, counts };
+  const intentional = new Set(INTENTIONAL_DIFFS[app] ?? []);
+  residuals.intentionalDiffs = diffs.filter((d) => intentional.has(d)).sort();
+  // Stale allowlist entries are themselves a failure: if history/schema
+  // changes so an entry no longer occurs, remove it deliberately.
+  for (const entry of intentional) {
+    if (!residuals.intentionalDiffs.includes(entry)) {
+      diffs.push(`stale intentional-diff allowlist entry (${app}): ${entry}`);
+    }
+  }
+  return {
+    diffs: diffs.filter((d) => !intentional.has(d)).sort(),
+    residuals,
+    counts,
+  };
 }
 
+export const VERIFY_SCHEMA_PATHS = {
+  backend: 'src/database/schema',
+  'platform-api': 'src/database/schema',
+  'auth-service': 'src/database/schema.ts',
+};
+
 /** Transpile schema/*.ts to CJS in a temp dir under the repo and load it. */
-export function loadSchemaDescription(root) {
+export function loadSchemaDescription(root, app = 'backend') {
+  const schemaPath = VERIFY_SCHEMA_PATHS[app];
+  if (!schemaPath) throw new Error(`gate-a-verify: unsupported --app=${app}`);
   const require = createRequire(join(root, 'package.json'));
   const ts = require('typescript');
   const { getTableConfig } = require('drizzle-orm/pg-core');
-  const schemaDir = join(root, 'apps/backend/src/database/schema');
-  const tmp = join(root, 'apps/backend', `.gate-a-verify-${process.pid}`);
+  const appDir = join(root, 'apps', app);
+  const schemaFull = join(appDir, schemaPath);
+  const files = schemaPath.endsWith('.ts')
+    ? [{ name: 'schema.ts', path: schemaFull }]
+    : readdirSync(schemaFull).filter((f) => f.endsWith('.ts') && !f.endsWith('.spec.ts')).sort()
+        .map((name) => ({ name, path: join(schemaFull, name) }));
+  const tmp = join(appDir, `.gate-a-verify-${process.pid}`);
   mkdirSync(tmp, { recursive: true });
+  // auth-service is type:module; transpiled CJS must not inherit it.
+  writeFileSync(join(tmp, 'package.json'), '{"type":"commonjs"}\n');
   try {
     const exportsList = [];
-    for (const file of readdirSync(schemaDir).filter((f) => f.endsWith('.ts')).sort()) {
-      const source = readFileSync(join(schemaDir, file), 'utf8');
+    for (const { name: file, path: filePath } of files) {
+      const source = readFileSync(filePath, 'utf8');
       const { outputText } = ts.transpileModule(source, {
         compilerOptions: {
           module: ts.ModuleKind.CommonJS,
@@ -330,16 +383,17 @@ export function loadSchemaDescription(root) {
 export function main(argv = process.argv.slice(2)) {
   const arg = (name) => argv.find((a) => a.startsWith(`--${name}=`))?.slice(name.length + 3);
   const root = arg('root') ?? process.cwd();
+  const app = arg('app') ?? 'backend';
   const catalogPath = arg('catalog');
-  if (!catalogPath || !existsSync(catalogPath)) {
-    console.error('usage: drizzle-gate-a-verify.mjs --catalog=<scratch-pg catalog.json> [--root=<repo>]');
+  if (!catalogPath || !existsSync(catalogPath) || !VERIFY_SCHEMA_PATHS[app]) {
+    console.error('usage: drizzle-gate-a-verify.mjs --app=<backend|platform-api|auth-service> --catalog=<scratch-pg catalog.json> [--root=<repo>]');
     return 2;
   }
   const rows = JSON.parse(readFileSync(catalogPath, 'utf8'));
-  const desc = loadSchemaDescription(root);
-  const { diffs, residuals, counts } = diffSchemaCatalog(desc, rows);
+  const desc = loadSchemaDescription(root, app);
+  const { diffs, residuals, counts } = diffSchemaCatalog(desc, rows, app);
   console.log(
-    `gate-a-verify: tables schema=${counts.schemaTables}/${counts.catalogTables} ` +
+    `gate-a-verify ${app}: tables schema=${counts.schemaTables}/${counts.catalogTables} ` +
     `columns ${counts.schemaColumns}/${counts.catalogColumns} ` +
     `indexes ${counts.schemaIndexes}/${counts.catalogIndexes} ` +
     `fks ${counts.schemaFks}/${counts.catalogFks} ` +
@@ -352,11 +406,12 @@ export function main(argv = process.argv.slice(2)) {
     `views=[${residuals.views.join(', ')}] non-public=[${residuals.nonPublicTables.join(', ')}] ` +
     `functions=${residuals.functions}`,
   );
+  for (const d of residuals.intentionalDiffs ?? []) console.log(` - intentional (allowlisted exact): ${d}`);
   for (const d of diffs.slice(0, 100)) console.error(` - DIFF ${d}`);
   if (diffs.length > 100) console.error(` - ... and ${diffs.length - 100} more`);
   console.log(diffs.length
-    ? `gate-a-verify: FAIL ${diffs.length} diff(s)`
-    : 'gate-a-verify: OK (schema == migration-history catalog, residuals above)');
+    ? `gate-a-verify ${app}: FAIL ${diffs.length} diff(s)`
+    : `gate-a-verify ${app}: OK (schema == migration-history catalog, residuals above)`);
   return diffs.length ? 1 : 0;
 }
 

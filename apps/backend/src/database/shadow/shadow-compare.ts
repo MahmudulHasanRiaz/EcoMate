@@ -83,7 +83,7 @@ export function hashIdentifier(id: string): string {
   return hashCanonical(`id:${id}`);
 }
 
-type Canonical =
+export type Canonical =
   | null
   | boolean
   | number
@@ -325,7 +325,27 @@ export function compareResults(
   drizzleResult: unknown,
   options: CompareOptions = {},
 ): CompareResult {
-  const prismaCanonical = canonicalize(prismaResult, options);
+  return compareCanonicalPrisma(
+    canonicalize(prismaResult, options),
+    drizzleResult,
+    options,
+  );
+}
+
+/**
+ * Compare a Prisma result canonicalised EARLIER (packet40-B snapshot)
+ * with a Drizzle result. runRead() canonicalises the live result
+ * synchronously before returning it, so caller-side enrichment that
+ * mutates the returned rows (products availableStock/strip, order
+ * transforms) can never race the detached shadow compare and invent
+ * diffs. The canonical form is a fresh plain-data copy; no raw value
+ * is retained beyond it.
+ */
+export function compareCanonicalPrisma(
+  prismaCanonical: Canonical,
+  drizzleResult: unknown,
+  options: CompareOptions = {},
+): CompareResult {
   const drizzleCanonical = canonicalize(drizzleResult, options);
   const state: DiffState = {
     entries: [],

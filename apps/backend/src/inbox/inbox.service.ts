@@ -28,6 +28,11 @@ import {
   type ClosureFlagsService,
 } from '../database/flags';
 import {
+  SHADOW_COMPARE,
+  shadowReadOrNull,
+  type ShadowCompareService,
+} from '../database/shadow';
+import {
   InboxDrizzleRepository,
   inboxDrizzleRead,
   inboxDrizzleWrite,
@@ -187,6 +192,8 @@ export class InboxService {
     @Optional()
     @Inject(CLOSURE_FLAGS)
     private flags?: ClosureFlagsService,
+    @Optional() @Inject(SHADOW_COMPARE)
+    private shadow?: ShadowCompareService,
   ) {
     this.drizzleReads = database
       ? new InboxDrizzleRepository(database)
@@ -290,17 +297,15 @@ export class InboxService {
   async overview(currentUserId?: string) {
     const tenantId = requireTenantId();
     const drizzle = this.drizzleRead();
-    const [
-      byStatusRows, byChannelRows, byConnectionRows, unread,
-      awaitingReply, unassigned, unreadConversations, mine,
-    ] = drizzle
-      ? await drizzle.repository
-          .overview(tenantId, currentUserId)
-          .then((r) => [
-            r.byStatusRows, r.byChannelRows, r.byConnectionRows, r.unread,
-            r.awaitingReply, r.unassigned, r.unreadConversations, r.mine,
-          ] as const)
-      : await Promise.all([
+    // Packet40-B shadow dual-read (inbox.reads): raw overview bundle
+    // compared, shaping below shared. Conversation list/detail/thread
+    // and guard reads inside write/send flows are NOT shadowed here.
+    // Prisma live truth; OFF = direct Prisma.
+    const prismaRead = async () => {
+      const [
+        byStatusRows, byChannelRows, byConnectionRows, unread,
+        awaitingReply, unassigned, unreadConversations, mine,
+      ] = await Promise.all([
         this.prisma.inboxConversation.groupBy({
           by: ['status'],
           where: { tenantId },
@@ -348,6 +353,24 @@ export class InboxService {
             })
           : Promise.resolve(0),
         ]);
+      return {
+        byStatusRows, byChannelRows, byConnectionRows, unread,
+        awaitingReply, unassigned, unreadConversations, mine,
+      };
+    };
+    const repo = this.drizzleReads;
+    const {
+      byStatusRows, byChannelRows, byConnectionRows, unread,
+      awaitingReply, unassigned, unreadConversations, mine,
+    } = drizzle
+      ? await drizzle.repository.overview(tenantId, currentUserId)
+      : await (shadowReadOrNull(
+          this.shadow,
+          'inbox.reads',
+          tenantId,
+          prismaRead,
+          repo ? () => repo.overview(tenantId, currentUserId) : null,
+        ) ?? prismaRead());
 
     const byStatus: Record<string, number> = {
       OPEN: 0,

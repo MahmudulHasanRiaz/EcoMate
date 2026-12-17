@@ -1,0 +1,383 @@
+import * as fs from 'fs';
+import * as path from 'path';
+import { ClosureFlagsService } from '../../flags';
+import { runWithTenant } from '../../../tenancy/tenant-context';
+import { WarehousesService } from '../../../warehouses/warehouses.service';
+import { SessionsService } from '../../../pos/sessions.service';
+import { StockService } from '../../../stock/stock.service';
+import { PaymentsService } from '../../../payments/payments.service';
+import { InboxService } from '../../../inbox/inbox.service';
+import { OrderOthersService } from '../../../orders/order-others.service';
+import { SHADOW_COMPANIONS } from '../shadow-companions';
+import { ShadowCompareService, shadowReadOrNull } from '../shadow.service';
+
+/**
+ * Packet40-B shadow wiring proof (DEC-27): the 10 dual-read closures
+ * left unwired by packet39-C are wired at their primary safe public
+ * reads via shadowReadOrNull()/runRead(); companions stay OFF;
+ * money/stock write keys are never passed to a dual-read site;
+ * Prisma is live truth in every mode; OFF = zero shadow queries;
+ * caller mutation after return cannot invent diffs (snapshot).
+ */
+
+const SRC = path.resolve(__dirname, '..', '..', '..');
+const read = (rel: string): string =>
+  fs.readFileSync(path.join(SRC, rel), 'utf8');
+const TENANT = '11111111-2222-4333-8444-555555555555';
+const inTenant = <T>(fn: () => Promise<T>): Promise<T> =>
+  runWithTenant({ tenantId: TENANT, slug: 'test' }, fn);
+
+const flagsOff = () =>
+  new ClosureFlagsService({
+    env: {} as NodeJS.ProcessEnv,
+    auditLog: () => {},
+    warnLog: () => {},
+  });
+
+const shadowFor = (key: string, on: boolean) =>
+  new ShadowCompareService({
+    env: (on
+      ? {
+          DRIZZLE_SHADOW_ENABLED: 'true',
+          [`DRIZZLE_SHADOW_CLOSURE_${key.toUpperCase().replace(/[.-]/g, '_')}`]:
+            'true',
+          [`DRIZZLE_SHADOW_CLOSURE_${key
+            .toUpperCase()
+            .replace(/[.-]/g, '_')}_TENANTS`]: TENANT,
+        }
+      : {}) as NodeJS.ProcessEnv,
+    auditLog: () => {},
+    warnLog: () => {},
+    diffSink: () => {},
+    rng: () => 0,
+  });
+
+/** DatabaseService stub: withTenant runs fn with a scripted query. */
+const databaseWith = (
+  query: (sql: string, params?: unknown[]) => Promise<unknown[]>,
+) => {
+  const withTenant = jest.fn(
+    async (_t: string, fn: (tx: { query: typeof query }) => unknown) =>
+      fn({ query }),
+  );
+  return { database: { withTenant } as never, withTenant };
+};
+
+describe('wiring census: all 11 dual-read closures, no money/stock site', () => {
+  const sites: Record<string, string[]> = {
+    'departments.reads': ['departments/departments.service.ts'],
+    'products.reads': ['products/products.service.ts'],
+    'orders.reads': ['orders/orders.service.ts'],
+    'orders.others-read': ['orders/order-others.service.ts'],
+    'inbox.reads': ['inbox/inbox.service.ts'],
+    'checkout-leads.reads': ['checkout-leads/checkout-leads.service.ts'],
+    'stock.reads': ['stock/stock.service.ts'],
+    'inventory.reads': ['inventory/inventory.service.ts'],
+    'payments.reads': ['payments/payments.service.ts'],
+    'pos.reads': ['pos/sessions.service.ts', 'pos/pos-orders.service.ts'],
+    'warehouses.reads': ['warehouses/warehouses.service.ts'],
+  };
+
+  it('every dual-read companion key is wired at a call site', () => {
+    const dual = SHADOW_COMPANIONS.filter((c) => c.mode === 'dual-read').map(
+      (c) => c.key,
+    );
+    expect(dual.sort()).toEqual(Object.keys(sites).sort());
+    for (const [key, files] of Object.entries(sites)) {
+      const body = files.map(read).join('\n');
+      // departments uses its own shadowRead(); the rest the helper.
+      expect(body).toMatch(
+        new RegExp(
+          `(shadowReadOrNull|shadowRead)\\([\\s\\S]{0,200}'${key.replace('.', '\\.')}'|key: '${key.replace('.', '\\.')}'`,
+        ),
+      );
+    }
+  });
+
+  it('no readback-only (money/stock) key appears at a dual-read site', () => {
+    const writeKeys = SHADOW_COMPANIONS.filter(
+      (c) => c.mode === 'readback-only',
+    ).map((c) => c.key);
+    const all = Object.values(sites).flat().map(read).join('\n');
+    for (const key of writeKeys) {
+      expect(all).not.toContain(
+        `shadowReadOrNull(\n        this.shadow,\n        '${key}'`,
+      );
+      expect(all).not.toMatch(
+        new RegExp(`shadowReadOrNull\\([^)]*'${key.replace('.', '\\.')}'`),
+      );
+    }
+  });
+
+  it('each wired module imports ShadowModule', () => {
+    for (const mod of [
+      'products/products.module.ts',
+      'orders/orders.module.ts',
+      'inbox/inbox.module.ts',
+      'checkout-leads/checkout-leads.module.ts',
+      'stock/stock.module.ts',
+      'inventory/inventory.module.ts',
+      'payments/payments.module.ts',
+      'pos/pos.module.ts',
+      'warehouses/warehouses.module.ts',
+    ]) {
+      expect(read(mod)).toContain('ShadowModule');
+    }
+  });
+});
+
+describe('shadowReadOrNull helper', () => {
+  it('null (direct Prisma) when OFF / no tenant / no repo', async () => {
+    const prisma = jest.fn(async () => 1);
+    expect(
+      shadowReadOrNull(
+        shadowFor('stock.reads', false),
+        'stock.reads',
+        TENANT,
+        prisma,
+        async () => 1,
+      ),
+    ).toBeNull();
+    expect(
+      shadowReadOrNull(
+        shadowFor('stock.reads', true),
+        'stock.reads',
+        undefined,
+        prisma,
+        async () => 1,
+      ),
+    ).toBeNull();
+    expect(
+      shadowReadOrNull(
+        shadowFor('stock.reads', true),
+        'stock.reads',
+        TENANT,
+        prisma,
+        null,
+      ),
+    ).toBeNull();
+    expect(prisma).not.toHaveBeenCalled();
+  });
+
+  it('caller mutation after return invents no diff (snapshot)', async () => {
+    const events: unknown[] = [];
+    const shadow = new ShadowCompareService({
+      env: {
+        DRIZZLE_SHADOW_ENABLED: 'true',
+        DRIZZLE_SHADOW_CLOSURE_PRODUCTS_READS: 'true',
+      } as NodeJS.ProcessEnv,
+      auditLog: () => {},
+      warnLog: () => {},
+      diffSink: (e) => events.push(e),
+      rng: () => 0,
+    });
+    const live = { data: [{ id: 'p1', basePrice: '10.00' }], total: 1 };
+    const result = await shadow.runRead({
+      key: 'products.reads',
+      tenantId: TENANT,
+      prisma: async () => live,
+      drizzle: async () => ({
+        data: [{ id: 'p1', basePrice: '10.00' }],
+        total: 1,
+      }),
+    });
+    // Enrichment-style mutation of the returned rows, post-return.
+    (result.data[0] as Record<string, unknown>).availableStock = 5;
+    await shadow.drain();
+    expect(events).toHaveLength(0);
+    expect(shadow.metrics('products.reads').diffRuns).toBe(0);
+  });
+});
+
+describe('warehouses.reads findAll/findOne', () => {
+  const make = (on: boolean) => {
+    const prisma = {
+      warehouse: {
+        findMany: jest.fn().mockResolvedValue([{ id: 'w1' }]),
+        findFirst: jest.fn().mockResolvedValue({ id: 'w1', binLocations: [] }),
+      },
+    };
+    const { database, withTenant } = databaseWith(async () => []);
+    const shadow = shadowFor('warehouses.reads', on);
+    const service = new WarehousesService(
+      prisma as never,
+      database,
+      flagsOff(),
+      shadow,
+    );
+    return { service, withTenant, shadow };
+  };
+
+  it('OFF: Prisma truth, zero shadow queries', async () => {
+    const { service, withTenant } = make(false);
+    await expect(inTenant(() => service.findAll())).resolves.toEqual([
+      { id: 'w1' },
+    ]);
+    await inTenant(() => service.findOne('w1'));
+    expect(withTenant).not.toHaveBeenCalled();
+  });
+
+  it('ON for cohort: Prisma still truth, Drizzle compared detached', async () => {
+    const { service, withTenant, shadow } = make(true);
+    await expect(inTenant(() => service.findAll())).resolves.toEqual([
+      { id: 'w1' },
+    ]);
+    await shadow.drain();
+    expect(withTenant).toHaveBeenCalled();
+    expect(shadow.metrics('warehouses.reads').shadowRuns).toBe(1);
+  });
+});
+
+describe('pos.reads getActive + stock.reads getAvailableStock', () => {
+  it('pos OFF: Prisma truth, zero shadow queries; ON: compared', async () => {
+    for (const on of [false, true]) {
+      const prisma = {
+        posSession: {
+          findFirst: jest.fn().mockResolvedValue({ id: 's1', showroom: null }),
+        },
+      };
+      const { database, withTenant } = databaseWith(async () => []);
+      const shadow = shadowFor('pos.reads', on);
+      const service = new SessionsService(
+        prisma as never,
+        database,
+        flagsOff(),
+        shadow,
+      );
+      await expect(
+        inTenant(() => service.getActive('c1', 'w1')),
+      ).resolves.toEqual({ id: 's1', showroom: null });
+      await shadow.drain();
+      expect(withTenant.mock.calls.length > 0).toBe(on);
+    }
+  });
+
+  it('stock: shadow only without caller tx; tx path never shadows', async () => {
+    const prisma = {
+      product: {
+        findFirst: jest
+          .fn()
+          .mockResolvedValue({ managedStockQuantity: 10, reservedStock: 3 }),
+      },
+    };
+    const { database, withTenant } = databaseWith(async () => [
+      { managedStockQuantity: 10, reservedStock: 3 },
+    ]);
+    const shadow = shadowFor('stock.reads', true);
+    const service = new StockService(
+      prisma as never,
+      undefined as never,
+      undefined as never,
+      undefined,
+      database,
+      flagsOff(),
+      shadow,
+    );
+    await expect(
+      inTenant(() => service.getAvailableStock('p1')),
+    ).resolves.toEqual({ stock: 10, reserved: 3, available: 7 });
+    await shadow.drain();
+    expect(withTenant).toHaveBeenCalledTimes(1);
+    // Inside a caller tx: Prisma client of the tx, no shadow query.
+    const tx = {
+      product: {
+        findFirst: jest
+          .fn()
+          .mockResolvedValue({ managedStockQuantity: 4, reservedStock: 1 }),
+      },
+    };
+    await expect(
+      inTenant(() => service.getAvailableStock('p1', undefined, tx as never)),
+    ).resolves.toEqual({ stock: 4, reserved: 1, available: 3 });
+    await shadow.drain();
+    expect(withTenant).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe('payments.reads getPaymentSettings + inbox.reads overview', () => {
+  it('payments OFF/ON: settings from Prisma either way', async () => {
+    for (const on of [false, true]) {
+      const prisma = {
+        systemSetting: {
+          findMany: jest
+            .fn()
+            .mockResolvedValue([
+              { key: 'payments.staffAutoVerified', value: 'true' },
+            ]),
+        },
+      };
+      const { database, withTenant } = databaseWith(async () => [
+        { key: 'payments.staffAutoVerified', value: 'true' },
+      ]);
+      const shadow = shadowFor('payments.reads', on);
+      const service = new PaymentsService(
+        prisma as never,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        database,
+        flagsOff(),
+        shadow,
+      );
+      const settings = await inTenant(() => service.getPaymentSettings());
+      expect(settings.staffAutoVerified).toBe(true);
+      await shadow.drain();
+      expect(withTenant.mock.calls.length > 0).toBe(on);
+    }
+  });
+
+  it('inbox overview OFF/ON: Prisma counts are the answer', async () => {
+    for (const on of [false, true]) {
+      const prisma = {
+        inboxConversation: {
+          groupBy: jest.fn().mockResolvedValue([]),
+          aggregate: jest
+            .fn()
+            .mockResolvedValue({ _sum: { unreadCount: null } }),
+          count: jest.fn().mockResolvedValue(0),
+        },
+      };
+      const { database, withTenant } = databaseWith(async (sql) =>
+        sql.includes('unreadSum') ? [{ unreadSum: null }] : [],
+      );
+      const shadow = shadowFor('inbox.reads', on);
+      const service = new InboxService(
+        prisma as never,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        database,
+        flagsOff(),
+        shadow,
+      );
+      const overview = await inTenant(() => service.overview());
+      expect(overview.total).toBe(0);
+      await shadow.drain();
+      expect(withTenant.mock.calls.length > 0).toBe(on);
+    }
+  });
+});
+
+describe('orders.others-read getForOrder', () => {
+  it('OFF: Prisma shaping, zero shadow queries; missing order 404', async () => {
+    const prisma = {
+      order: { findFirst: jest.fn().mockResolvedValue(null) },
+    };
+    const { database, withTenant } = databaseWith(async () => []);
+    const service = new OrderOthersService(
+      prisma as never,
+      database,
+      flagsOff(),
+      shadowFor('orders.others-read', false),
+    );
+    await expect(inTenant(() => service.getForOrder('o1'))).rejects.toThrow(
+      'Order not found',
+    );
+    expect(withTenant).not.toHaveBeenCalled();
+  });
+});

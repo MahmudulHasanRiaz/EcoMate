@@ -1,4 +1,6 @@
 path	app	kind	bytes	sha256
+apps/auth-service/docs/prep/member-index-a/migration.sql	auth-service	prep-not-applied	1380	c15e0450e5d71ad931198035810cc0b8fad8cba04131c05ce1fd510d3a819236
+apps/auth-service/docs/prep/member-index-a/rollback.sql	auth-service	prep-not-applied	660	8024d55a7171514e3368dfcbc19899c8c27f8cf957220bf91870671e8eafb87c
 apps/auth-service/prisma/migrations/20261126042940_init_ecomate_auth/migration.sql	auth-service	migration	6012	c046ec2673edf37e376d7c232fbdb8090e2578bbc74ed424c0d30416c2945e24
 apps/auth-service/prisma/migrations/20261126042940_init_ecomate_auth/rollback.sql	auth-service	rollback	681	5aedb6501d0bf29ceecb78280cee66977d41d57150d021be33e629c85cd96f99
 apps/auth-service/prisma/migrations/20261126052551_phase1_admin_impersonation_handoff/migration.sql	auth-service	migration	1128	dd6942bb3122420238c00e7b5cca737b30f1cc0774bdf142ed57240af2d09722
@@ -209,5 +211,5 @@ apps/platform-api/prisma/migrations/20261214130000_addon_feature_backfill/rollba
 apps/platform-api/prisma/migrations/20261216130000_trusted_postpaid_deposit/migration.sql	platform-api	migration	485	9e576ddf93b5d0083d7d40a79c519e630f5541697f8b7b1308f29fccf6348dae
 apps/platform-api/prisma/migrations/20261216130000_trusted_postpaid_deposit/rollback.sql	platform-api	rollback	375	bcd3f25e0bced1221d9cd8c55877f280eeedb51f110e75e75c6024ccffc222a2
 apps/platform-api/prisma/migrations/20261217170000_lead_claim_lock/migration.sql	platform-api	migration	2308	d221172b605bb4c207e190f4dbc036b6bc937d9a0fafacf1c36b5370185f524e
-apps/platform-api/test/golden/platform-p1-schema.sql	platform-api	golden-schema-test-only	7814	b8e1bca8b1e6ee8a154e0c7a70cf43803aff94fa365d3690042e81167760677d
+apps/platform-api/test/golden/platform-p1-schema.sql	platform-api	golden-schema-test-only	8056	58ca8f1618c0308969d483a886976d6f1bc9e9627ec9270fd09ce8ce608a088a
 apps/platform-api/test/golden/platform-p2-schema.sql	platform-api	golden-schema-test-only	37607	e439ad69e91ae49a84683aa329d7620b3048d18a99f9f171adb0af70b8d51207

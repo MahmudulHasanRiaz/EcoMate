@@ -1838,6 +1838,13 @@ export const CLOSURE_REGISTRY = {
       'tracking.eligibility-gate dual-path (packet39, pure parameterized SQL withTenant explicit tenant_id, flag OFF fail-to-Prisma) served by Drizzle instead of Prisma.',
     expiry: 'Remove with the tracking.eligibility-gate Prisma path at L3.',
   },
+  'pos.customer-lookup-create': {
+    owner: 'drizzle-migration',
+    packetId: 'packet40',
+    description:
+      'pos.customer-lookup-create dual-path (packet40, pure parameterized SQL withTenant explicit tenant_id, flag OFF fail-to-Prisma) served by Drizzle instead of Prisma.',
+    expiry: 'Remove with the pos.customer-lookup-create Prisma path at L3.',
+  },
 } as const satisfies Record<string, ClosureDefinition>;
 
 export type ClosureKey = keyof typeof CLOSURE_REGISTRY;

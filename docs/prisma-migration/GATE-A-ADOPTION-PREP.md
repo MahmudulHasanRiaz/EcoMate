@@ -118,3 +118,20 @@ owner per DB until that DB's PONR.
   adoption step 4.
 - Golden catalog engine (PG16 service container) + CI required-gate
   timing.
+
+## Packet 40 batch C update (platform full + config prep, still NOT-READY)
+
+Measured after platform generation: backend **242/242 tables,
+3093/3093 columns, 88/88 enums**; platform-api **65/65, 771/771,
+41/41** (catalog-verified indexes/FKs/CHECKs, residuals none);
+auth-service **12/12, 101/101** (catalog-verified, 9 exact
+intentional diffs allowlisted). Flag-OFF `drizzle.config.mjs`
+prep files exist for all three apps (throw unless
+`ECOMATE_DRIZZLE_KIT_ADOPTION=<app>`, no dbCredentials, no CI
+wiring). Remaining missing prerequisites per app are exactly:
+committed `drizzle/meta/_journal.json` + `drizzle-kit@0.31.11`
+binary. Adoption sequence steps 1 (full schema) is now done for
+all three DBs as typed description; steps 2–7 (custom-SQL
+migrations, kit install, baseline proof/marking, planted
+generate-diff on real kit, CI decision) remain the per-DB
+Boss-approved adoption packet. Gate A stays exit 3 NOT-READY.

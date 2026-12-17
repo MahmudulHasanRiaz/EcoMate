@@ -32,6 +32,11 @@ import {
   type ClosureKey,
 } from '../database/flags';
 import { getTenantContext, requireTenantId } from '../tenancy/tenant-context';
+import {
+  SHADOW_COMPARE,
+  shadowReadOrNull,
+  type ShadowCompareService,
+} from '../database/shadow';
 import { InventoryDrizzleRepository } from './inventory-drizzle.repository';
 import { InventoryWriteDrizzleRepository } from './inventory-write-drizzle.repository';
 import { StockCostingShortfallError } from '../stock/stock-write-drizzle.repository';
@@ -89,6 +94,8 @@ export class InventoryService {
     @Optional()
     @Inject(CLOSURE_FLAGS)
     private flags?: ClosureFlagsService,
+    @Optional() @Inject(SHADOW_COMPARE)
+    private shadow?: ShadowCompareService,
   ) {
     this.drizzleReads = database
       ? new InventoryDrizzleRepository(database)
@@ -357,11 +364,11 @@ export class InventoryService {
     }
 
     const drizzle = this.drizzleRead();
-    const [data, total] = drizzle
-      ? await drizzle.repository
-          .logs(drizzle.tenantId, page, perPage, type, warehouseId, productId, search)
-          .then((r) => [r.data, r.total] as const)
-      : await Promise.all([
+    // Packet40-B shadow dual-read (inventory.reads; adjust/transfer
+    // stock writes never dual-execute): raw {data,total} compared,
+    // mapper below shared. Prisma live truth. OFF = direct Prisma.
+    const prismaRead = async () => {
+      const [rows, count] = await Promise.all([
       this.prisma.physicalInventoryLedger.findMany({
         where,
         include: {
@@ -388,8 +395,25 @@ export class InventoryService {
       }),
       this.prisma.physicalInventoryLedger.count({ where }),
         ]);
+      return { data: rows, total: count };
+    };
+    const repo = this.drizzleReads;
+    const tenantId = getTenantContext()?.tenantId;
+    const { data, total } = drizzle
+      ? await drizzle.repository.logs(
+          drizzle.tenantId, page, perPage, type, warehouseId, productId, search,
+        )
+      : await (shadowReadOrNull(
+          this.shadow,
+          'inventory.reads',
+          tenantId,
+          prismaRead,
+          repo && tenantId
+            ? () => repo.logs(tenantId, page, perPage, type, warehouseId, productId, search)
+            : null,
+        ) ?? prismaRead());
 
-    const mapped = data.map((l) => {
+    const mapped = data.map((l: any) => {
       const prodImages = l.product?.images;
       const firstImage = Array.isArray(prodImages) && prodImages.length ? prodImages[0] : null;
       const variantLabel = l.variant
@@ -2487,15 +2511,22 @@ export class InventoryService {
   async listTransferRequests(page = 1, perPage = 20) {
     perPage = Math.min(100, Math.max(1, Math.floor(perPage) || 20));
     const drizzle = this.drizzleRead();
-    if (drizzle) {
-      const { data, total } = await drizzle.repository.listTransferRequests(
-        drizzle.tenantId, page, perPage, InventoryService.REQUEST_STATUSES,
+    const drizzleRead = async (
+      repository: InventoryDrizzleRepository,
+      tenantId: string,
+    ) => {
+      const { data, total } = await repository.listTransferRequests(
+        tenantId, page, perPage, InventoryService.REQUEST_STATUSES,
       );
       return {
         data,
         meta: { total, page, perPage, totalPages: Math.ceil(total / perPage) },
       };
+    };
+    if (drizzle) {
+      return drizzleRead(drizzle.repository, drizzle.tenantId);
     }
+    const prismaRead = async () => {
     const where = { status: { in: InventoryService.REQUEST_STATUSES } };
     const [rows, total] = await Promise.all([
       this.prisma.stockTransfer.findMany({
@@ -2521,6 +2552,18 @@ export class InventoryService {
       data: await this.attachRequesters(rows),
       meta: { total, page, perPage, totalPages: Math.ceil(total / perPage) },
     };
+    };
+    const repo = this.drizzleReads;
+    const tenantId = getTenantContext()?.tenantId;
+    return (
+      shadowReadOrNull(
+        this.shadow,
+        'inventory.reads',
+        tenantId,
+        prismaRead,
+        repo && tenantId ? () => drizzleRead(repo, tenantId) : null,
+      ) ?? prismaRead()
+    );
   }
 
   private async getTransferRequest(id: string) {

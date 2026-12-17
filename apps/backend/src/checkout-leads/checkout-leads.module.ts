@@ -8,6 +8,7 @@ import { AccountingModule } from '../accounting/accounting.module';
 import { OrdersModule } from '../orders/orders.module';
 import { DatabaseModule } from '../database/database.module';
 import { ClosureFlagsModule } from '../database/flags';
+import { ShadowModule } from '../database/shadow';
 
 /**
  * DatabaseModule + ClosureFlagsModule are imported for the
@@ -38,6 +39,8 @@ import { ClosureFlagsModule } from '../database/flags';
     OrdersModule,
     DatabaseModule,
     ClosureFlagsModule,
+    // Packet40-B: findAll/findOne dual-read shadow, companions OFF.
+    ShadowModule,
   ],
 })
 export class CheckoutLeadsModule {}

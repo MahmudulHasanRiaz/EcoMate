@@ -13,6 +13,8 @@ node --test scripts/drizzle-drift-gate-ab.test.mjs          # planted proof
 node scripts/drizzle-drift-check.mjs                        # pins/SQL-first/env
 node scripts/drizzle-drift-gate-ab.mjs index-drift --strict # Gate A prep (packet 34)
 node scripts/drizzle-drift-gate-ab.mjs adoption-report      # Gate A sizing (37H)
+node scripts/generate-gate-a-schema.mjs --app=platform-api --catalog=/tmp/platform-api-catalog.json
+node scripts/drizzle-gate-a-verify.mjs --app=<app> --catalog=/tmp/<app>-catalog.json
 node scripts/drizzle-drift-gate-ab.mjs generate-diff        # Gate A (below)
 node scripts/drizzle-drift-gate-ab.mjs scratch-pg \
   --app=backend --pglite=<path-to-@electric-sql/pglite/dist/index.js> \
@@ -133,3 +135,40 @@ Drift gates are preconditions, not soak: index-drift strict + scratch-PG
 catalog + generate-diff (once adopted) evidence belongs in the per-closure
 evidence packet (`SOAK-RUNBOOK-DEC27.md` §1/§3). No flag ON is authorised
 by anything in this document.
+
+## Packet 40 batch C — platform full schema + config prep (still NOT-READY)
+
+Platform Gate A schema generated from Prisma + scratch-PG catalog
+(55/55 migrations apply on PGlite PG17.5 — the 55P04 pre-inserted
+enum migration in history makes from-empty apply pass; catalog
+1,615 rows, RLS violations 0): `apps/platform-api/src/database/schema/`
+`gate-a-enums.ts` + `gate-a-tables-{a-c,d-i,j-o,p-s,t-z}.ts` =
+**65/65 tables, 771/771 columns, 41/41 enums**, generator
+discrepancies 0, regeneration byte-stable. Catalog verifier
+(`--app=platform-api`): indexes 155/155, FKs 89/89, CHECKs 3/3,
+residuals none (no RLS/triggers/views/INCLUDE on platform).
+Auth verifier (`--app=auth-service`, hand-written `schema.ts`):
+12/12 tables, 101/101 columns, indexes 23/23, FKs 8/8, with
+**9 exact intentional diffs** allowlisted (8× DB
+`CURRENT_TIMESTAMP` defaults deliberately omitted for explicit-Date
+writes + `user` Prisma-vs-physical column order; stale entries
+fail). Backend re-verified unchanged: 242/242, 3093/3093,
+indexes 775/775, FKs 298/298, CHECKs 6/6, enums 88/88.
+
+`drizzle.config.mjs` prep files added for all three apps, flag OFF:
+plain `.mjs`, no imports (app builds never resolve the absent kit),
+no `dbCredentials` (push/migrate cannot connect; generate needs
+none), loading throws unless `ECOMATE_DRIZZLE_KIT_ADOPTION=<app>`
+is set for a Boss-approved per-DB scratch/adoption run. No
+drizzle-kit dependency, no `drizzle/` journal, no CI/staging/main
+wiring (dispatch-only workflow untouched). Adoption-report /
+generate-diff therefore still exit **3 NOT-READY** for all three
+apps, missing exactly journal + `drizzle-kit@0.31.11` per app —
+config presence over a now-full schema must not be described as
+Gate A passing until a real kit generate-diff exits 0 in the
+Boss-approved adoption packet (baseline marking, custom-SQL
+migrations for SQL-owned surface, DEC-23 kit pin re-verify).
+Planted proof: gate-ab + verify tests 31/31 (config OFF/wrong-app
+throws, opt-in shape/no-credentials, real prep config + fake kit
+writing a migration = DRIFT, generator planted catalog gap,
+auth allowlist stale/mutation failure).

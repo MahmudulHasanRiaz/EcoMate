@@ -7,17 +7,25 @@
 // boot ts, one-closure-at-a-time pin, tampered-cookie negative
 // control, cleanup revocation proof, atomic 0600 state file.
 import assert from 'node:assert/strict';
-import { mkdtempSync, statSync, symlinkSync } from 'node:fs';
+import {
+  chmodSync,
+  mkdtempSync,
+  readFileSync,
+  statSync,
+  symlinkSync,
+} from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
 import {
+  appendEvidenceFile,
   KNOWN_CLOSURES,
   parseState,
   readStateFile,
   runPhase,
   validateEnv,
   writeStateFile,
+  type EvidenceRecord,
   type ProofState,
 } from '../proof/staging-session-preservation.js';
 
@@ -118,7 +126,9 @@ test('39E guards: stale/trimmed boot line, other closure ON, prod host', () => {
   })();
 });
 
-function mockFetch(opts: { signOutRevokes?: boolean } = {}) {
+function mockFetch(
+  opts: { signOutRevokes?: boolean; dropSecureAfterFirst?: boolean } = {},
+) {
   let signIns = 0;
   const sessions = new Map<string, { token: string; expiresAt: string }>();
   const seen: string[] = [];
@@ -138,7 +148,7 @@ function mockFetch(opts: { signOutRevokes?: boolean } = {}) {
         status: 200,
         headers: {
           'content-type': 'application/json',
-          'set-cookie': `better-auth.session_token=${token}.sig; Path=/; HttpOnly`,
+          'set-cookie': `better-auth.session_token=${token}.sig; Path=/; HttpOnly; Path=/; HttpOnly${opts.dropSecureAfterFirst && signIns > 1 ? '' : '; Secure'}; SameSite=Lax`,
         },
       });
     }
@@ -241,4 +251,94 @@ test('state parse + atomic 0600 write, symlink refused', async () => {
   symlinkSync(path, link);
   assert.throws(() => writeStateFile(link, state), /symlink/);
   assert.throws(() => readStateFile(link), /symlink/);
+});
+
+test('40F preflight: env+boot+health only, no sign-in, no state', async () => {
+  const { fetchFn, seen } = mockFetch();
+  const m = memIo();
+  const evidence: EvidenceRecord[] = [];
+  const io = { ...m.io, appendEvidence: (r: EvidenceRecord) => evidence.push(r) };
+  const out = await runPhase(
+    'preflight',
+    { ...baseEnv('prisma', -60_000), AUTH_STAGING_EXPECT_ADAPTER: 'prisma' },
+    fetchFn,
+    io,
+    { nowMs: NOW },
+  );
+  assert.match(out, /PASS preflight.*adapter=prisma.*state=untouched/);
+  assert.deepEqual(seen, ['/health'], 'preflight must not sign in');
+  assert.equal(m.get(), null);
+  assert.equal(evidence.length, 1);
+  assert.equal(evidence[0].tokenSha256, null);
+  // Expect-adapter mismatch / missing fails before any fetch beyond guards.
+  await assert.rejects(
+    runPhase('preflight', { ...baseEnv('prisma'), AUTH_STAGING_EXPECT_ADAPTER: 'drizzle' }, fetchFn, io, { nowMs: NOW }),
+    /requires drizzle/,
+  );
+  await assert.rejects(
+    runPhase('preflight', baseEnv('prisma'), fetchFn, io, { nowMs: NOW }),
+    /AUTH_STAGING_EXPECT_ADAPTER/,
+  );
+});
+
+test('40F evidence JSONL redacted + cookie-attrs flip pin + state v2', async () => {
+  const { fetchFn } = mockFetch();
+  const m = memIo();
+  const evidence: EvidenceRecord[] = [];
+  const io = { ...m.io, appendEvidence: (r: EvidenceRecord) => evidence.push(r) };
+  await runPhase('baseline-prisma', baseEnv('prisma', -180_000), fetchFn, io, { nowMs: NOW });
+  assert.equal(m.get()!.version, 2);
+  assert.match(m.get()!.cookieAttrs, /session_token\[httponly;path=\//);
+  assert.throws(
+    () => parseState({ ...m.get()!, version: 1 }),
+    /version != 2/,
+  );
+  await runPhase('verify-drizzle', baseEnv('drizzle', -120_000), fetchFn, io, { nowMs: NOW });
+  await runPhase('verify-rollback', baseEnv('prisma', -60_000), fetchFn, io, { nowMs: NOW });
+  await runPhase('cleanup', baseEnv('prisma'), fetchFn, io, { nowMs: NOW });
+  assert.deepEqual(
+    evidence.map((e) => [e.phase, e.adapterAttested]),
+    [
+      ['baseline-prisma', 'prisma'],
+      ['verify-drizzle', 'drizzle'],
+      ['verify-rollback', 'prisma'],
+      ['cleanup', null],
+    ],
+  );
+  const blob = JSON.stringify(evidence);
+  assert.ok(!blob.includes('token-'), 'evidence never carries token/cookie');
+  assert.ok(!blob.includes('proof@example.test'), 'evidence never carries email');
+
+  const dir = mkdtempSync(join(tmpdir(), 'p40f-evidence-'));
+  const path = join(dir, 'evidence.jsonl');
+  for (const r of evidence) appendEvidenceFile(path, r);
+  assert.equal(statSync(path).mode & 0o777, 0o600);
+  assert.equal(readFileSync(path, 'utf8').trim().split('\n').length, 4);
+  const link = join(dir, 'link.jsonl');
+  symlinkSync(path, link);
+  assert.throws(() => appendEvidenceFile(link, evidence[0]), /symlink/);
+
+  // Cookie security attributes changing across the flip fails proof.
+  const bad = mockFetch({ dropSecureAfterFirst: true });
+  const m2 = memIo();
+  await runPhase('baseline-prisma', baseEnv('prisma', -120_000), bad.fetchFn, m2.io, { nowMs: NOW });
+  await assert.rejects(
+    runPhase('verify-drizzle', baseEnv('drizzle', -60_000), bad.fetchFn, m2.io, { nowMs: NOW }),
+    /missing Secure|cookie attributes changed/,
+  );
+});
+
+test('40F state parent dir must be private (not group/world-writable)', async () => {
+  const { fetchFn } = mockFetch();
+  const m = memIo();
+  await runPhase('baseline-prisma', baseEnv('prisma', -60_000), fetchFn, m.io, { nowMs: NOW });
+  const dir = mkdtempSync(join(tmpdir(), 'p40f-state-'));
+  chmodSync(dir, 0o777);
+  assert.throws(
+    () => writeStateFile(join(dir, 'state.json'), m.get()!),
+    /group\/world-writable/,
+  );
+  chmodSync(dir, 0o700);
+  writeStateFile(join(dir, 'state.json'), m.get()!);
+  assert.equal(statSync(join(dir, 'state.json')).mode & 0o777, 0o600);
 });

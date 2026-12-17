@@ -1,3 +1,4 @@
+import { randomUUID } from 'node:crypto';
 import { BadRequestException, NotFoundException } from '@nestjs/common';
 import { Prisma } from '@prisma/client';
 import type { DatabaseService } from '../database/database.service';
@@ -31,13 +32,15 @@ import {
  * 'pos.sale-create' (pos-sale-drizzle.repository.ts, whole sale
  * one withTenant tx incl. stock SQL legs). Still PINNED Prisma:
  * initiateTransfer converted packet34-A 'pos.transfer-request'
- * (whole op, REQUESTED only, no stock movement),
- * quickCreateCustomer userProfile create (identity).
+ * (whole op, REQUESTED only, no stock movement).
+ * Packet40-D 'pos.customer-lookup-create': findCustomerByPhone
+ * candidates read + quickCreateCustomer profile insert (walk-in
+ * profile only — no membership/password/secret; member exclusion
+ * stays in the service via CentralAuthClient, both paths).
  *
  * EXCLUSIONS — stay on Prisma: every POS write and every read
  * inside a write closure (create/order/stock-deduction tx sites,
  * session open/close guard reads, transfer initiation),
- * findCustomerByPhone/quickCreateCustomer (identity + write),
  * findProducts product list+count (deep variants/attributeValues
  * include — own closure later), getOrderForReceipt and
  * SessionsService.getOrders (deep order include — orders.reads
@@ -714,6 +717,99 @@ export class PosDrizzleRepository {
       WRITE_OPTIONS,
     );
   }
+
+  /**
+   * Packet40-D 'pos.customer-lookup-create' (flag OFF,
+   * fail-to-Prisma): the two userProfile sites behind POS
+   * findCustomerByPhone + quickCreateCustomer, each its own
+   * short withTenant tx exactly as Prisma issued them
+   * untransacted (lookup, then insert only when absent — the
+   * member-exclusion HTTP call stays outside any tx in the
+   * service). Explicit tenant_id = $1 (Prisma relied on RLS
+   * alone); candidate order pinned id (Prisma unspecified;
+   * consumer picks first non-member). Insert mirrors Prisma
+   * defaults: emailVerified false, moduleAccess [], status
+   * active, betterAuthUserId NULL; unique (tenant,username) /
+   * (tenant,email) violations surface as errors on both paths
+   * (no catch in service/controller). No secret column read
+   * or written; profile carries no password/role.
+   */
+  async customerCandidatesByPhone(
+    tenantId: string,
+    phone: string,
+  ): Promise<
+    Array<{
+      id: string;
+      firstName: string;
+      lastName: string;
+      phoneNumber: string;
+      betterAuthUserId: string | null;
+    }>
+  > {
+    return this.database.withTenant(
+      tenantId,
+      async (tx) =>
+        tx.query(
+          `SELECT id, "firstName", "lastName", "phoneNumber", ` +
+            `"betterAuthUserId" FROM "User" ` +
+            `WHERE tenant_id = $1 AND "phoneNumber" = $2 ORDER BY id`,
+          [tenantId, phone],
+        ),
+      READ_OPTIONS,
+    ) as Promise<
+      Array<{
+        id: string;
+        firstName: string;
+        lastName: string;
+        phoneNumber: string;
+        betterAuthUserId: string | null;
+      }>
+    >;
+  }
+
+  async quickCreateCustomerProfile(
+    tenantId: string,
+    input: {
+      firstName: string;
+      username: string;
+      email: string;
+      phoneNumber: string;
+    },
+  ): Promise<{
+    id: string;
+    firstName: string;
+    lastName: string;
+    phoneNumber: string;
+  }> {
+    const rows = await this.database.withTenant(
+      tenantId,
+      async (tx) =>
+        tx.query(
+          `INSERT INTO "User" (tenant_id, id, "firstName", "lastName", ` +
+            `username, email, "phoneNumber", "emailVerified", ` +
+            `"moduleAccess", status, "createdAt", "updatedAt") ` +
+            `VALUES ($1, $2, $3, '', $4, $5, $6, false, ` +
+            `ARRAY[]::text[], 'active'::"UserStatus", ` +
+            `${NOW_UTC}, ${NOW_UTC}) ` +
+            `RETURNING id, "firstName", "lastName", "phoneNumber"`,
+          [
+            tenantId,
+            randomUUID(),
+            input.firstName,
+            input.username,
+            input.email,
+            input.phoneNumber,
+          ],
+        ),
+      WRITE_OPTIONS,
+    );
+    return rows[0] as {
+      id: string;
+      firstName: string;
+      lastName: string;
+      phoneNumber: string;
+    };
+  }
 }
 
 const WRITE_OPTIONS = {
@@ -780,6 +876,27 @@ export function selectPosTransferRequest(
     throw new Error(
       'Closure "pos.transfer-request" is enabled but DatabaseService ' +
         'is not wired into PosModule; refusing to silently fall back to Prisma',
+    );
+  }
+  return { repository, tenantId };
+}
+
+// Packet40-D 'pos.customer-lookup-create' selection; context-less
+// callers stay Prisma (packet32-E pattern).
+export function selectPosCustomerLookupCreate(
+  flags: ClosureFlagsService | undefined,
+  repository: PosDrizzleRepository | undefined,
+): { repository: PosDrizzleRepository; tenantId: string } | null {
+  if (!flags) return null;
+  const tenantId = getTenantContext()?.tenantId;
+  if (!tenantId) return null;
+  if (!flags.isClosureEnabled('pos.customer-lookup-create', tenantId))
+    return null;
+  if (!repository) {
+    throw new Error(
+      'Closure "pos.customer-lookup-create" is enabled but ' +
+        'DatabaseService is not wired into PosModule; refusing to ' +
+        'silently fall back to Prisma',
     );
   }
   return { repository, tenantId };

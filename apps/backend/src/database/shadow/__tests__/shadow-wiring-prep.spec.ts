@@ -12,8 +12,9 @@ import { ShadowCompareService } from '../shadow.service';
 
 /**
  * Packet37-I wiring prep pins (DEC-27, CUTOVER-GATES §4/C1),
- * updated packet39-C (shadow apply): (a) only the departments
- * module/service import the harness (first soak candidate), (b) the
+ * updated packet39-C (shadow apply) + packet40-B (remaining 10
+ * dual-read closures wired): (a) only the 11 dual-read closures'
+ * services/modules import the harness, (b) the
  * 9 global DRIZZLE_SHADOW_* companions exist empty/OFF in all four
  * env surfaces, (c) the 93 per-closure companions
  * (31 closures x override/cohort/sample-rate) exist empty/OFF in
@@ -51,8 +52,8 @@ function walkTs(dir: string, out: string[] = []): string[] {
 const read = (rel: string): string =>
   fs.readFileSync(path.join(ROOT, rel), 'utf8');
 
-describe('shadow harness wiring scope (packet39-C)', () => {
-  it('only departments service/module reference it outside database/shadow', () => {
+describe('shadow harness wiring scope (packet40-B)', () => {
+  it('only dual-read closure services/modules reference it outside database/shadow', () => {
     const offenders: string[] = [];
     for (const file of walkTs(SRC)) {
       if (file.startsWith(SHADOW_DIR + path.sep)) continue;
@@ -68,8 +69,28 @@ describe('shadow harness wiring scope (packet39-C)', () => {
       }
     }
     expect(offenders.sort()).toEqual([
+      'apps/backend/src/checkout-leads/checkout-leads.module.ts',
+      'apps/backend/src/checkout-leads/checkout-leads.service.ts',
       'apps/backend/src/departments/departments.module.ts',
       'apps/backend/src/departments/departments.service.ts',
+      'apps/backend/src/inbox/inbox.module.ts',
+      'apps/backend/src/inbox/inbox.service.ts',
+      'apps/backend/src/inventory/inventory.module.ts',
+      'apps/backend/src/inventory/inventory.service.ts',
+      'apps/backend/src/orders/order-others.service.ts',
+      'apps/backend/src/orders/orders.module.ts',
+      'apps/backend/src/orders/orders.service.ts',
+      'apps/backend/src/payments/payments.module.ts',
+      'apps/backend/src/payments/payments.service.ts',
+      'apps/backend/src/pos/pos-orders.service.ts',
+      'apps/backend/src/pos/pos.module.ts',
+      'apps/backend/src/pos/sessions.service.ts',
+      'apps/backend/src/products/products.module.ts',
+      'apps/backend/src/products/products.service.ts',
+      'apps/backend/src/stock/stock.module.ts',
+      'apps/backend/src/stock/stock.service.ts',
+      'apps/backend/src/warehouses/warehouses.module.ts',
+      'apps/backend/src/warehouses/warehouses.service.ts',
     ]);
   });
 

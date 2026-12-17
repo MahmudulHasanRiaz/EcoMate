@@ -24,6 +24,7 @@ import { ReferralsModule } from '../referrals/referrals.module';
 import { OrderSmsModule } from '../order-sms/order-sms.module';
 import { DatabaseModule } from '../database/database.module';
 import { ClosureFlagsModule } from '../database/flags';
+import { ShadowModule } from '../database/shadow';
 
 /**
  * DatabaseModule + ClosureFlagsModule are imported for the
@@ -87,6 +88,8 @@ import { ClosureFlagsModule } from '../database/flags';
     OrderSmsModule,
     DatabaseModule,
     ClosureFlagsModule,
+    // Packet40-B: orders.reads + orders.others-read shadow, OFF.
+    ShadowModule,
   ],
 })
 export class OrdersModule {}

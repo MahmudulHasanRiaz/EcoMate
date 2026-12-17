@@ -56,6 +56,15 @@
  * adoption still NOT-READY: drizzle.config + journal + drizzle-kit
  * remain missing/Boss-gated per DB. List-column nullability is
  * history-dependent (see parsePrismaColumns).
+ * Packet 40 batch C: platform Gate A schema generated full 65/65
+ * tables, 771/771 columns, 41/41 enums (apps/platform-api/src/
+ * database/schema/gate-a-*.ts, catalog-verified indexes/FKs/CHECKs);
+ * auth catalog-verified 12/12 with 9 exact intentional diffs
+ * allowlisted in drizzle-gate-a-verify.mjs. drizzle.config.mjs prep
+ * files for all three apps are flag-OFF (throw unless
+ * ECOMATE_DRIZZLE_KIT_ADOPTION=<app>), carry no dbCredentials, and
+ * are wired into no CI/staging/main job. Adoption still NOT-READY
+ * exit 3 everywhere: journal + drizzle-kit@0.31.11 remain Boss-gated.
  * Exit codes: 0 pass, 1 diff/failure, 2 usage, 3 not-ready.
  */
 import { execFileSync } from 'node:child_process';

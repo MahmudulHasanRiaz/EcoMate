@@ -8,6 +8,7 @@ import { StockReconciliationService } from './stock-reconciliation.service';
 import { StoresModule } from '../stores/stores.module';
 import { DatabaseModule } from '../database/database.module';
 import { ClosureFlagsModule } from '../database/flags';
+import { ShadowModule } from '../database/shadow';
 
 @Global()
 @Module({
@@ -17,7 +18,7 @@ import { ClosureFlagsModule } from '../database/flags';
   // packet10 'stock.reads' dual-path read cluster (flag-off by
   // default; DatabaseService construction never connects — the
   // pg pool is lazy — so flag-off boot is unchanged).
-  imports: [StoresModule, DatabaseModule, ClosureFlagsModule],
+  imports: [StoresModule, DatabaseModule, ClosureFlagsModule, ShadowModule],
   providers: [
     StockService,
     StockRouterService,

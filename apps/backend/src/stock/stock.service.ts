@@ -29,6 +29,11 @@ import {
   selectStockWrite,
 } from './stock-write-drizzle.repository';
 import { getTenantContext, requireTenantId } from '../tenancy/tenant-context';
+import {
+  SHADOW_COMPARE,
+  shadowReadOrNull,
+  type ShadowCompareService,
+} from '../database/shadow';
 
 export interface StockOperationParams {
   productId?: string;
@@ -122,6 +127,8 @@ export class StockService {
     @Optional()
     @Inject(CLOSURE_FLAGS)
     private flags?: ClosureFlagsService,
+    @Optional() @Inject(SHADOW_COMPARE)
+    private shadow?: ShadowCompareService,
   ) {
     this.drizzleReads = database
       ? new StockDrizzleRepository(database)
@@ -1358,11 +1365,15 @@ export class StockService {
     // tx: callers inside an order transaction must read on the same
     // connection — a second pool connection per line both sees stale
     // state and can starve the tenant pool while the tx holds one.
+    // Packet40-B shadow likewise NEVER runs inside a caller tx.
     if (!tx) {
       const drizzle = this.drizzleRead();
-      if (drizzle) {
-        const row = await drizzle.repository.availableStock(
-          drizzle.tenantId,
+      const drizzleRead = async (
+        repository: StockDrizzleRepository,
+        tenantId: string,
+      ) => {
+        const row = await repository.availableStock(
+          tenantId,
           productId,
           variantId,
         );
@@ -1378,8 +1389,29 @@ export class StockService {
           reserved: row.reservedStock,
           available: row.managedStockQuantity - row.reservedStock,
         };
+      };
+      if (drizzle) {
+        return drizzleRead(drizzle.repository, drizzle.tenantId);
       }
+      const repo = this.drizzleReads;
+      const tenantId = getTenantContext()?.tenantId;
+      const shadowed = shadowReadOrNull(
+        this.shadow,
+        'stock.reads',
+        tenantId,
+        () => this.getAvailableStockPrisma(productId, variantId),
+        repo && tenantId ? () => drizzleRead(repo, tenantId) : null,
+      );
+      if (shadowed) return shadowed;
     }
+    return this.getAvailableStockPrisma(productId, variantId, tx);
+  }
+
+  private async getAvailableStockPrisma(
+    productId: string,
+    variantId?: string,
+    tx?: Prisma.TransactionClient,
+  ) {
     const client = tx ?? this.prisma;
     if (variantId) {
       const v = await client.productVariant.findFirst({
@@ -1407,9 +1439,12 @@ export class StockService {
 
   async checkPhysicalAvailability(productId: string, warehouseId: string, variantId?: string) {
     const drizzle = this.drizzleRead();
-    if (drizzle) {
-      const agg = await drizzle.repository.physicalAvailabilityAggregate(
-        drizzle.tenantId,
+    const drizzleRead = async (
+      repository: StockDrizzleRepository,
+      tenantId: string,
+    ) => {
+      const agg = await repository.physicalAvailabilityAggregate(
+        tenantId,
         productId,
         warehouseId,
         variantId,
@@ -1424,7 +1459,13 @@ export class StockService {
         reserved: agg.reservedQuantity,
         availableStock,
       };
+    };
+    if (drizzle) {
+      return drizzleRead(drizzle.repository, drizzle.tenantId);
     }
+    // Packet40-B shadow dual-read (stock.reads; stock writes are
+    // readback-only and never dual-executed). OFF = direct Prisma.
+    const prismaRead = async () => {
     const where: any = { productId, warehouseId };
     if (variantId) {
       where.variantId = variantId;
@@ -1455,6 +1496,18 @@ export class StockService {
       reserved: totalReserved,
       availableStock,
     };
+    };
+    const repo = this.drizzleReads;
+    const tenantId = getTenantContext()?.tenantId;
+    return (
+      shadowReadOrNull(
+        this.shadow,
+        'stock.reads',
+        tenantId,
+        prismaRead,
+        repo && tenantId ? () => drizzleRead(repo, tenantId) : null,
+      ) ?? prismaRead()
+    );
   }
 
   reservePhysical(params: StockOperationParams) {

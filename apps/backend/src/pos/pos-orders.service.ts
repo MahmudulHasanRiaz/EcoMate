@@ -42,6 +42,7 @@ import { CLOSURE_FLAGS, type ClosureFlagsService } from '../database/flags';
 import {
   PosDrizzleRepository,
   selectPosReads,
+  selectPosCustomerLookupCreate,
   selectPosTransferRequest,
 } from './pos-drizzle.repository';
 import {
@@ -49,6 +50,12 @@ import {
   selectPosSaleCreate,
 } from './pos-sale-drizzle.repository';
 import { CacheService } from '../cache/cache.service';
+import { getTenantContext } from '../tenancy/tenant-context';
+import {
+  SHADOW_COMPARE,
+  shadowReadOrNull,
+  type ShadowCompareService,
+} from '../database/shadow';
 import { StockStatusSyncService } from '../stores/sync/stock-status-sync.service';
 
 @Injectable()
@@ -89,6 +96,8 @@ export class PosOrdersService {
     // the StockService legs (global CacheModule / StoresModule).
     @Optional() private readonly cache?: CacheService,
     @Optional() private readonly stockStatus?: StockStatusSyncService,
+    @Optional() @Inject(SHADOW_COMPARE)
+    private shadow?: ShadowCompareService,
   ) {
     this.drizzleReads = database
       ? new PosDrizzleRepository(database)
@@ -791,16 +800,20 @@ export class PosOrdersService {
     // Identity collapse (2026-12-07): the profile stores no role —
     // a "customer" is a profile with NO org membership. A staff member
     // sharing the phone must not match as the customer.
-    const candidates = await this.prisma.userProfile.findMany({
-      where: { phoneNumber: phone },
-      select: {
-        id: true,
-        firstName: true,
-        lastName: true,
-        phoneNumber: true,
-        betterAuthUserId: true,
-      },
-    });
+    // Packet40-D 'pos.customer-lookup-create' dual-path (flag OFF).
+    const dCust = selectPosCustomerLookupCreate(this.flags, this.drizzleReads);
+    const candidates = dCust
+      ? await dCust.repository.customerCandidatesByPhone(dCust.tenantId, phone)
+      : await this.prisma.userProfile.findMany({
+          where: { phoneNumber: phone },
+          select: {
+            id: true,
+            firstName: true,
+            lastName: true,
+            phoneNumber: true,
+            betterAuthUserId: true,
+          },
+        });
     if (candidates.length === 0) return null;
     if (!this.centralAuth) return candidates[0] ?? null;
     const members = await this.centralAuth.listOrganizationMembersInternal(
@@ -823,6 +836,15 @@ export class PosOrdersService {
     // Identity collapse (2026-12-07): the profile stores no password
     // and no role — a walk-in customer is a thin profile with no org
     // membership (their central account, if any, is linked on sign-in).
+    const dCust = selectPosCustomerLookupCreate(this.flags, this.drizzleReads);
+    if (dCust) {
+      return dCust.repository.quickCreateCustomerProfile(dCust.tenantId, {
+        firstName: name || phone,
+        username: `cust_${phone.replace(/[^0-9]/g, '')}`,
+        email: `${phone.replace(/[^0-9]/g, '')}@${domain}`,
+        phoneNumber: phone,
+      });
+    }
     return this.prisma.userProfile.create({
       data: {
         firstName: name || phone,
@@ -1614,12 +1636,25 @@ export class PosOrdersService {
 
   async getSessionShowroom(sessionId: string): Promise<{ showroomId: string }> {
     const d = this.drizzleRead();
+    const prismaRead = () =>
+      this.prisma.posSession.findFirst({
+        where: { id: sessionId },
+        select: { showroomId: true },
+      });
+    const repo = this.drizzleReads;
+    const tenantId = getTenantContext()?.tenantId;
+    // Packet40-B shadow dual-read (pos.reads). OFF = direct Prisma.
     const session = d
       ? await d.repository.getSessionShowroom(d.tenantId, sessionId)
-      : await this.prisma.posSession.findFirst({
-          where: { id: sessionId },
-          select: { showroomId: true },
-        });
+      : await (shadowReadOrNull(
+          this.shadow,
+          'pos.reads',
+          tenantId,
+          prismaRead,
+          repo && tenantId
+            ? () => repo.getSessionShowroom(tenantId, sessionId)
+            : null,
+        ) ?? prismaRead());
     if (!session) {
       throw new BadRequestException('POS session not found');
     }

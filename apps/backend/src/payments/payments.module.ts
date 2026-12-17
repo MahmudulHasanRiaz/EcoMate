@@ -6,6 +6,7 @@ import { CustomerCreditModule } from '../customer-credit/customer-credit.module'
 import { AccountingModule } from '../accounting/accounting.module';
 import { DatabaseModule } from '../database/database.module';
 import { ClosureFlagsModule } from '../database/flags';
+import { ShadowModule } from '../database/shadow';
 
 @Module({
   // DatabaseModule + ClosureFlagsModule for the flag-gated
@@ -17,6 +18,8 @@ import { ClosureFlagsModule } from '../database/flags';
     AccountingModule,
     DatabaseModule,
     ClosureFlagsModule,
+    // Packet40-B: findAll/getPaymentSettings shadow, companions OFF.
+    ShadowModule,
   ],
   controllers: [PaymentsController],
   providers: [PaymentsService],

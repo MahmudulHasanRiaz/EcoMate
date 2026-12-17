@@ -10,6 +10,11 @@ import {
   type ClosureFlagsService,
   type ClosureKey,
 } from '../database/flags';
+import {
+  SHADOW_COMPARE,
+  shadowReadOrNull,
+  type ShadowCompareService,
+} from '../database/shadow';
 import { CheckoutLeadsDrizzleRepository } from './checkout-leads-drizzle.repository';
 import {
   CheckoutLeadsConvertDrizzleRepository,
@@ -75,6 +80,8 @@ export class CheckoutLeadsService {
     @Optional()
     @Inject(CLOSURE_FLAGS)
     private flags?: ClosureFlagsService,
+    @Optional() @Inject(SHADOW_COMPARE)
+    private shadow?: ShadowCompareService,
   ) {
     this.drizzleReads = database
       ? new CheckoutLeadsDrizzleRepository(database)
@@ -230,6 +237,9 @@ export class CheckoutLeadsService {
         order: query.order || 'desc',
       });
     }
+    // Packet40-B shadow dual-read (checkout-leads.reads): Prisma
+    // live truth, Drizzle detached compare only. OFF = direct Prisma.
+    const prismaRead = async () => {
     const where: any = {};
 
     if (query.search) {
@@ -287,6 +297,38 @@ export class CheckoutLeadsService {
       })),
       meta: { total, page, perPage, totalPages: Math.ceil(total / perPage) },
     };
+    };
+    const repo = this.drizzleReads;
+    const tenantId = getTenantContext()?.tenantId;
+    return (
+      shadowReadOrNull(
+        this.shadow,
+        'checkout-leads.reads',
+        tenantId,
+        prismaRead,
+        repo && tenantId
+          ? () =>
+              repo.findAll(tenantId, {
+                page,
+                perPage,
+                search: query.search || undefined,
+                phoneSearch: query.search
+                  ? normalizePhone(query.search) || query.search
+                  : undefined,
+                status:
+                  query.status && query.status !== 'all'
+                    ? query.status
+                    : undefined,
+                assignedToId:
+                  query.assignedToId === 'unassigned'
+                    ? null
+                    : query.assignedToId || undefined,
+                sort: query.sort || 'lastSeenAt',
+                order: query.order || 'desc',
+              })
+          : null,
+      ) ?? prismaRead()
+    );
   }
 
   async findOne(id: string) {
@@ -296,7 +338,26 @@ export class CheckoutLeadsService {
       if (!lead) throw new NotFoundException('Checkout lead not found');
       return lead;
     }
-    return this.findOnePrisma(id);
+    // Packet40-B shadow: public read only — write closures keep
+    // calling findOnePrisma directly, never shadowed.
+    const repo = this.drizzleReads;
+    const tenantId = getTenantContext()?.tenantId;
+    return (
+      shadowReadOrNull(
+        this.shadow,
+        'checkout-leads.reads',
+        tenantId,
+        () => this.findOnePrisma(id),
+        repo && tenantId
+          ? async () => {
+              const lead = await repo.findOne(tenantId, id);
+              if (!lead)
+                throw new NotFoundException('Checkout lead not found');
+              return lead;
+            }
+          : null,
+      ) ?? this.findOnePrisma(id)
+    );
   }
 
   /**

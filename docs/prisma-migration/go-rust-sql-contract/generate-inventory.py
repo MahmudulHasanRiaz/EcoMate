@@ -17,7 +17,12 @@ OUT = os.path.join(os.path.dirname(__file__), "inventory.tsv")
 def classify(path: str) -> str:
     parts = path.split("/")
     app = parts[1] if len(parts) > 1 else "?"
-    if path.endswith("/rollback.sql"):
+    if "/docs/prep/" in path:
+        # Prep DDL (e.g. auth member-index-a): DO NOT APPLY, never a
+        # live migration/rollback companion. Checked first so its
+        # rollback.sql is not miscounted as a live rollback.
+        kind = "prep-not-applied"
+    elif path.endswith("/rollback.sql"):
         kind = "rollback"
     elif "/prisma/migrations/" in path:
         kind = "migration"
@@ -35,7 +40,8 @@ def classify(path: str) -> str:
 rows = []
 for base in ("apps", "packages"):
     for dirpath, dirnames, filenames in os.walk(os.path.join(ROOT, base)):
-        dirnames[:] = [d for d in dirnames if d != "node_modules"]
+        dirnames[:] = [d for d in dirnames
+                       if d not in ("node_modules", "dist", ".next")]
         for name in filenames:
             if not name.endswith(".sql"):
                 continue
