@@ -98,6 +98,12 @@ export const WIRED_DUAL_READ_KEYS: readonly ClosureKey[] = [
   'media.reads',
   'search.reads',
   'expenses.reads',
+  'accounts.reads',
+  'financial-periods.reads',
+  'opening-balances.reads',
+  'cod-mismatch.reads',
+  'refunds.reads',
+  'purchases.reads',
 ];
 
 export interface PublicRouteClosure {

@@ -189,12 +189,14 @@ export function parseCatalog(rows) {
       t.seqOwnedBy = row.definition.match(/ seq_ownedby=(\S*)/)?.[1] ?? null;
       t.isPopulated = row.definition.match(/ ispopulated=(true|false)/)?.[1] ?? null;
       t.ofType = row.definition.match(/ oftype=(\S*)/)?.[1] || null;
+      // 48H: partition key (contains spaces, e.g. RANGE (created_at)).
+      t.partkey = row.definition.match(/ partkey=(.*) acl=/)?.[1] || null;
       t.acl = row.definition.match(/ acl=(.*)$/)?.[1] ?? null;
     } else if (row.section === 'columns') {
       const idx = rest.lastIndexOf('.');
       const t = get(rest.slice(0, idx));
       const m = row.definition.match(
-        /^(\d+) (.+?) notnull=(true|false) default=(.*?) identity=(\S*) generated=(\S*)(?: collation=(\S+))?(?: storage=(\S+))?(?: compression=(\S+))?(?: stattarg=(\S+))?(?: options=(\S*))?(?: acl=(.*))?$/,
+        /^(\d+) (.+?) notnull=(true|false) default=(.*?) identity=(\S*) generated=(\S*)(?: collation=(\S+))?(?: storage=(\S+))?(?: compression=(\S+))?(?: stattarg=(\S+))?(?: options=(\S*))?(?: fdwoptions=(\S*))?(?: acl=(.*))?$/,
       );
       if (!m) throw new Error(`unparsed catalog column ${row.key}: ${row.definition}`);
       t.columns.push({
@@ -210,7 +212,8 @@ export function parseCatalog(rows) {
         compression: m[9] ?? null,
         stattarg: m[10] ?? null,
         options: m[11] ?? null,
-        acl: m[12] ?? null,
+        fdwOptions: m[12] ?? null,
+        acl: m[13] ?? null,
       });
     } else if (row.section === 'constraints') {
       const idx = rest.lastIndexOf('.');

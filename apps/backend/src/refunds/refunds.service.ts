@@ -25,6 +25,12 @@ import { DATABASE_SERVICE } from '../database/database.module';
 import type { DatabaseService } from '../database/database.service';
 import { CLOSURE_FLAGS, type ClosureFlagsService } from '../database/flags';
 import {
+  SHADOW_COMPARE,
+  shadowReadOrNull,
+  type ShadowCompareService,
+} from '../database/shadow';
+import { getTenantContext } from '../tenancy/tenant-context';
+import {
   RefundsDrizzleRepository,
   RefundsTargetCancelledPinnedError,
   selectRefundsCancelToo,
@@ -70,6 +76,9 @@ export class RefundsService {
     @Optional()
     @Inject(CLOSURE_FLAGS)
     private flags?: ClosureFlagsService,
+    @Optional()
+    @Inject(SHADOW_COMPARE)
+    private shadow?: ShadowCompareService,
   ) {
     this.drizzleReads = database
       ? new RefundsDrizzleRepository(database)
@@ -140,23 +149,58 @@ export class RefundsService {
       };
     }
 
-    const [data, total] = await Promise.all([
-      this.prisma.refund.findMany({
-        where,
-        skip: (page - 1) * perPage,
-        take: perPage,
-        orderBy: { createdAt: 'desc' },
-        include: {
-          order: { select: { displayId: true } },
-          processor: { select: { id: true, firstName: true, lastName: true } },
-        },
-      }),
-      this.prisma.refund.count({ where }),
-    ]);
-    return {
-      data,
-      meta: { total, page, perPage, totalPages: Math.ceil(total / perPage) },
+    // Packet48-G shadow dual-read (assembled page compared);
+    // refund create/approve/cancel money legs never dual-execute.
+    const prismaRead = async () => {
+      const [data, total] = await Promise.all([
+        this.prisma.refund.findMany({
+          where,
+          skip: (page - 1) * perPage,
+          take: perPage,
+          orderBy: { createdAt: 'desc' },
+          include: {
+            order: { select: { displayId: true } },
+            processor: {
+              select: { id: true, firstName: true, lastName: true },
+            },
+          },
+        }),
+        this.prisma.refund.count({ where }),
+      ]);
+      return {
+        data,
+        meta: { total, page, perPage, totalPages: Math.ceil(total / perPage) },
+      };
     };
+    const repo = this.drizzleReads;
+    const tenantId = getTenantContext()?.tenantId;
+    return (
+      shadowReadOrNull(
+        this.shadow,
+        'refunds.reads',
+        tenantId,
+        prismaRead,
+        repo && tenantId
+          ? async () => {
+              const { data, total } = await repo.listRefunds(
+                tenantId,
+                { status: query.status, orderId: query.orderId },
+                page,
+                perPage,
+              );
+              return {
+                data,
+                meta: {
+                  total,
+                  page,
+                  perPage,
+                  totalPages: Math.ceil(total / perPage),
+                },
+              };
+            }
+          : null,
+      ) ?? prismaRead()
+    );
   }
 
   async findOne(id: string) {
@@ -166,13 +210,25 @@ export class RefundsService {
       if (!refund) throw new NotFoundException('Refund not found');
       return refund;
     }
-    const refund = await this.prisma.refund.findFirst({
-      where: { id },
-      include: {
-        order: { select: { displayId: true } },
-        processor: { select: { id: true, firstName: true, lastName: true } },
-      },
-    });
+    const prismaRead = () =>
+      this.prisma.refund.findFirst({
+        where: { id },
+        include: {
+          order: { select: { displayId: true } },
+          processor: {
+            select: { id: true, firstName: true, lastName: true },
+          },
+        },
+      });
+    const repo = this.drizzleReads;
+    const tenantId = getTenantContext()?.tenantId;
+    const refund = await (shadowReadOrNull(
+      this.shadow,
+      'refunds.reads',
+      tenantId,
+      prismaRead,
+      repo && tenantId ? () => repo.refundById(tenantId, id) : null,
+    ) ?? prismaRead());
     if (!refund) throw new NotFoundException('Refund not found');
     return refund;
   }

@@ -38,6 +38,11 @@ import {
   type ReportDayData,
 } from './hr-attendance-report-drizzle.repository';
 import {
+  HrAttendanceHistoryDrizzleRepository,
+  selectHrAttendanceHistory,
+  type HistoryDayRow,
+} from './hr-attendance-history-drizzle.repository';
+import {
   SHADOW_COMPARE,
   shadowReadOrNull,
   type ShadowCompareService,
@@ -80,6 +85,7 @@ export class HrAttendanceService {
   private readonly drizzleReads?: HrAttendanceDrizzleRepository;
   private readonly dailyOverviewRepo?: HrAttendanceDailyOverviewDrizzleRepository;
   private readonly reportRepo?: HrAttendanceReportDrizzleRepository;
+  private readonly historyRepo?: HrAttendanceHistoryDrizzleRepository;
 
   /**
    * DatabaseService and ClosureFlagsService are optional (appended
@@ -109,6 +115,9 @@ export class HrAttendanceService {
     this.reportRepo = database
       ? new HrAttendanceReportDrizzleRepository(database)
       : undefined;
+    this.historyRepo = database
+      ? new HrAttendanceHistoryDrizzleRepository(database)
+      : undefined;
   }
 
   /**
@@ -124,10 +133,11 @@ export class HrAttendanceService {
    * Scope is the two bounded paginated list reads ONLY (findAll/
    * listAdjustments). All writes + internal checks,
    * getSettings/effectiveMethod/getDayState (write gates + shift
-   * metrics) and history (unbounded) stay on Prisma;
-   * dailyOverview converted packet46-B under its own closure
-   * ('hr-attendance.daily-overview', flag OFF), report converted
-   * packet47-B under its own closure ('hr-attendance.report',
+   * metrics) stay on Prisma; dailyOverview converted packet46-B
+   * under its own closure ('hr-attendance.daily-overview', flag
+   * OFF), report converted packet47-B under its own closure
+   * ('hr-attendance.report', flag OFF), history converted
+   * packet48-B under its own closure ('hr-attendance.history',
    * flag OFF).
    * See hr-attendance-drizzle.repository.ts header.
    *
@@ -1311,17 +1321,34 @@ export class HrAttendanceService {
   }
 
   async history(employeeId: string, from?: string, to?: string) {
-    const where: Prisma.AttendanceDayWhereInput = { employeeId };
-    if (from || to) {
-      where.date = {};
-      if (from) where.date.gte = this.resolveDate(from);
-      if (to) where.date.lte = this.resolveDate(to);
+    // Packet48-B 'hr-attendance.history' (flag OFF, whole-op):
+    // bounds resolve (from before to) before selection so an
+    // invalid date throws the identical BadRequest on both
+    // paths; context-less callers stay Prisma (selector-pinned).
+    const fromDate = from ? this.resolveDate(from) : undefined;
+    const toDate = to ? this.resolveDate(to) : undefined;
+    const drizzle = selectHrAttendanceHistory(this.flags, this.historyRepo);
+    let rows: HistoryDayRow[];
+    if (drizzle) {
+      rows = await drizzle.repository.history(
+        drizzle.tenantId,
+        employeeId,
+        fromDate,
+        toDate,
+      );
+    } else {
+      const where: Prisma.AttendanceDayWhereInput = { employeeId };
+      if (fromDate || toDate) {
+        where.date = {};
+        if (fromDate) where.date.gte = fromDate;
+        if (toDate) where.date.lte = toDate;
+      }
+      rows = await this.prisma.attendanceDay.findMany({
+        where,
+        orderBy: { date: 'desc' },
+        include: { sessions: { include: { breaks: true } } },
+      });
     }
-    const rows = await this.prisma.attendanceDay.findMany({
-      where,
-      orderBy: { date: 'desc' },
-      include: { sessions: { include: { breaks: true } } },
-    });
     return rows.map((row) => ({
       ...row,
       missingCheckout: this.missingCheckoutOf(row.sessions),

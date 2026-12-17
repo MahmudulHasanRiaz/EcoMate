@@ -517,3 +517,58 @@ unchanged (242/242 + 65/65 + 12/12, SQL-owned counts unchanged).
 `generate-diff` and `adoption-report` still exit **3 NOT-READY**
 (journal + drizzle-kit Boss-gated) — hardening is not adoption, no
 push in this batch.
+
+## Packet 48 batch H — set-schema/scan-hole/invisible-surface closure (still NOT-READY)
+
+More false-pass paths found and closed, measured on fresh scratch
+catalogs (PGlite PG17.5; backend rows 5,561 → 5,564, platform
+1,280 → 1,283, auth 194 → 197 — +3 `databases` rows each;
+transforms/text-search sections empty in scratch, definitions
+richer):
+
+1. **Index-drift replay ignored schema moves.** `ALTER INDEX/TABLE
+   ... SET SCHEMA other` left the index live (false pass), moving
+   into public stayed missing, `DROP SCHEMA public CASCADE` removed
+   every index invisibly, and `ALTER TABLE ONLY ... RENAME
+   CONSTRAINT/RENAME TO` was invisible (no `ONLY` in the regex).
+   Non-public indexes/constraints are now tracked so moves in both
+   directions replay exactly. Real-repo scan unchanged: backend
+   765 declared/775 live, platform 147/155, auth 24/23, missing =
+   the same 3 allowlisted names, remaining 0.
+2. **scanRoot vacuous passes.** A migration folder without
+   `migration.sql` was silently skipped (scratch-pg fixed in 47H,
+   scanRoot had not), a missing migrations dir read as empty
+   history, and a model-less (emptied) schema declared 0 indexes.
+   All fail closed with the hole named. `scratch-pg` status is now
+   `fail` when RLS violations exist (was `pass` with violations
+   listed — a status-only consumer false-passed).
+3. **Invisible catalog surface.** Partition KEY definition
+   (`pg_get_partkeydef` — RANGE vs LIST parent diffed equal),
+   databases themselves (owner/ACL/connlimit/allowconn plus
+   per-database/per-role `pg_db_role_setting` SET settings),
+   `CREATE TRANSFORM` objects, text-search
+   configs/dictionaries/parsers/templates (+ config mappings),
+   opclass storage key type, extended-statistics target, FDW
+   column options, type defined/delim/preferred, and extension
+   config-table lists all diffed equal or had no section.
+   Databases/transforms/text-search are verifier residuals.
+4. **Verifier parsed-then-dropped.** Indexes/policies/checks/FKs/
+   uniques on a matview/foreign/partitioned table were attached by
+   `parseCatalog` and never diffed or enumerated (only the view
+   name was listed) — now `non-table-objects` residuals with the
+   partition key. Policy role order (catalog OID order vs schema
+   written order) and json/array default spellings (`'[]'::jsonb`,
+   `'{}'::json`, `ARRAY[...]::text[]`) false-diffed; both
+   canonicalise now.
+
+Proof: planted tests 51 → 54. Verify OK all three DBs (backend
+242/242 tables, 3093/3093 cols, indexes 775/775, FKs 298/298,
+CHECKs 6/6, policies 240/240, enums 88/88, operators 10 /
+opclasses 2 / databases 3 residuals; platform 65/65, 771/771,
+155/155, 89/89, 3/3, 41/41; auth 12/12, 101/101, 9 exact
+intentional diffs). Generator regeneration byte-stable
+(backend+platform, discrepancies []). Drift check OK (295 backend
++ 78 platform closures), index-drift strict OK.
+`generate-diff` and `adoption-report` still exit **3 NOT-READY**
+(journal + drizzle-kit Boss-gated) — hardening is not adoption, no
+push in this batch.

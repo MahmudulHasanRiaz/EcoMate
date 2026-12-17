@@ -113,7 +113,7 @@ func writeSendStamp(ctx context.Context, tx pgx.Tx, tenantID, messageID string, 
 	args = append(args, fenceArgs...)
 	tag, err := tx.Exec(ctx, `
 		UPDATE "InboxMessage" m
-		SET metadata = COALESCE(m.metadata, '{}'::jsonb) || jsonb_build_object('send', $3::jsonb),
+		SET metadata = `+metadataBaseSQL+` || jsonb_build_object('send', $3::jsonb),
 		    "updatedAt" = (now() AT TIME ZONE 'UTC')
 		WHERE m.tenant_id = $1::uuid AND m.id = $2`+fence,
 		args...)
@@ -187,7 +187,8 @@ func (s *PostgresStore) ClaimSend(ctx context.Context, tenantID, messageID strin
 	}
 	applied, err := writeSendStamp(ctx, tx, tenantID, messageID, next,
 		` AND m.status = 'QUEUED' AND m.direction = 'OUTBOUND'
-		 AND NOT (COALESCE(m.metadata -> 'send' ->> 'claimOwner', '') <> ''
+		 AND NOT (jsonb_typeof(m.metadata -> 'send' -> 'claimOwner') = 'string'
+		   AND COALESCE(m.metadata -> 'send' ->> 'claimOwner', '') <> ''
 		   AND (m.metadata -> 'send' ->> 'claimUntil') IS NOT NULL
 		   AND pg_input_is_valid(
 		     m.metadata -> 'send' ->> 'claimUntil', 'timestamptz')

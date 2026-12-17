@@ -198,7 +198,7 @@ test('catalog-sql covers FORCE, policies, ACLs, triggers, enums', () => {
 });
 
 // --- Packet 35 batch E: generate-diff + scratch-pg helpers ---------------
-import { mkdtempSync, mkdirSync, writeFileSync } from 'node:fs';
+import { mkdtempSync, mkdirSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import {
@@ -541,7 +541,7 @@ test('42H planted: duplicate catalog rows throw; queries schema-scoped', () => {
   assert.ok(sql.includes('GROUP BY n.nspname, t.typname'));
   assert.equal(
     (sql.match(/NOT IN \('pg_catalog', 'information_schema', 'pg_toast'\)/g) ?? []).length,
-    11); // 43H: + schemas; 44H: + types; 46H: + rules/collations; 47H: + operators/opclasses
+    15); // 43H: + schemas; 44H: + types; 46H: + rules/collations; 47H: + operators/opclasses; 48H: + text_search x4
   // default_acl key carries the schema (role+objtype alone collided).
   assert.ok(sql.includes('defaclnamespace'));
 });
@@ -994,6 +994,86 @@ test('47H planted: vacuous scratch-pg, RLS scope, prototype keys, comment fakes'
     'pg_operator', 'pg_cast', 'pg_opclass', 'pg_aggregate',
     'indisreplident', 'indimmediate', 'reloftype', 'typinput',
     "rc.relkind = 'c'", 'aggtransfn',
+  ]) {
+    assert.ok(sql.includes(needle), `catalog SQL missing ${needle}`);
+  }
+});
+
+// --- Packet 48 batch H: SET SCHEMA / DROP SCHEMA replay, scan holes ---
+test('48H planted: set-schema moves, drop-schema, ONLY renames, scan holes', () => {
+  const schema = 'model M {\n  id String @id\n  @@index([id])\n  @@map("m")\n}';
+  const missing = (sql) => indexDrift(schema, sql).missing.map((x) => x.name);
+  // Moved away stayed live before (false pass); moved back / moved in
+  // from another schema stayed missing.
+  assert.deepEqual(missing([
+    'CREATE INDEX "m_id_idx" ON public.m(id);' +
+    ' ALTER INDEX public."m_id_idx" SET SCHEMA other;',
+  ]), ['m_id_idx']);
+  assert.deepEqual(missing([
+    'CREATE INDEX "m_id_idx" ON public.m(id);' +
+    ' ALTER INDEX "m_id_idx" SET SCHEMA other;' +
+    ' ALTER INDEX other."m_id_idx" SET SCHEMA public;',
+  ]), []);
+  assert.deepEqual(missing([
+    'CREATE INDEX "m_id_idx" ON other.m(id);' +
+    ' ALTER TABLE other.m SET SCHEMA public;',
+  ]), []);
+  assert.deepEqual(missing([
+    'CREATE INDEX "m_id_idx" ON public.m(id);' +
+    ' ALTER TABLE ONLY public.m SET SCHEMA other;',
+  ]), ['m_id_idx']);
+  // DROP SCHEMA public removed every index invisibly before.
+  assert.deepEqual(missing([
+    'CREATE INDEX "m_id_idx" ON public.m(id); DROP SCHEMA public CASCADE;',
+  ]), ['m_id_idx']);
+  assert.deepEqual(missing([
+    'CREATE INDEX "m_id_idx" ON public.m(id); DROP SCHEMA other CASCADE;',
+  ]), []);
+  // ONLY-form renames were invisible before.
+  assert.deepEqual(missing([
+    'ALTER TABLE public.m ADD CONSTRAINT "m_id_idx" UNIQUE(id);' +
+    ' ALTER TABLE ONLY public.m RENAME CONSTRAINT "m_id_idx" TO other_idx;',
+  ]), ['m_id_idx']);
+  assert.deepEqual(missing([
+    'CREATE INDEX "m_id_idx" ON public.m(id);' +
+    ' ALTER TABLE ONLY public.m RENAME TO m2; DROP TABLE public.m2;',
+  ]), ['m_id_idx']);
+  // scanRoot: migration-folder hole, missing migrations dir and a
+  // model-less schema all passed vacuously before.
+  const root = mkdtempSync(join(tmpdir(), 'drift48h-scan-'));
+  for (const app of ['backend', 'platform-api', 'auth-service']) {
+    mkdirSync(join(root, 'apps', app, 'prisma', 'migrations', '0001_a'),
+      { recursive: true });
+    writeFileSync(join(root, 'apps', app, 'prisma', 'schema.prisma'),
+      'model M {\n  id String @id\n}\n');
+    writeFileSync(join(root, 'apps', app, 'prisma', 'migrations',
+      '0001_a', 'migration.sql'), 'SELECT 1;');
+  }
+  assert.deepEqual(scanRoot(root, []).failures, []);
+  mkdirSync(join(root, 'apps', 'backend', 'prisma', 'migrations', '0002_hole'));
+  assert.ok(scanRoot(root, []).failures
+    .some((f) => f.includes('migration folder without migration.sql: 0002_hole')));
+  rmSync(join(root, 'apps', 'backend', 'prisma', 'migrations', '0002_hole'),
+    { recursive: true });
+  writeFileSync(join(root, 'apps', 'backend', 'prisma', 'schema.prisma'),
+    '// emptied\n');
+  assert.ok(scanRoot(root, []).failures
+    .some((f) => f.includes('declares no models')));
+  writeFileSync(join(root, 'apps', 'backend', 'prisma', 'schema.prisma'),
+    'model M {\n  id String @id\n}\n');
+  rmSync(join(root, 'apps', 'backend', 'prisma', 'migrations'),
+    { recursive: true });
+  assert.ok(scanRoot(root, []).failures
+    .some((f) => f.includes('migrations dir missing')));
+});
+
+test('48H planted: catalog partition-key/database/transform/text-search surface', () => {
+  const sql = catalogSql();
+  for (const needle of [
+    'pg_get_partkeydef', 'pg_database', 'pg_db_role_setting',
+    'pg_transform', 'pg_ts_config', 'pg_ts_dict', 'pg_ts_parser',
+    'pg_ts_template', 'pg_ts_config_map', 'opckeytype',
+    'stxstattarget', 'attfdwoptions', 'typisdefined', 'extconfig',
   ]) {
     assert.ok(sql.includes(needle), `catalog SQL missing ${needle}`);
   }

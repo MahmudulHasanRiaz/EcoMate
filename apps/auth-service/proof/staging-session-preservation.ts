@@ -535,92 +535,166 @@ async function call(
   };
 }
 
+interface SessionSetCookie {
+  pair: string;
+  name: string;
+  value: string;
+  /** Sorted attribute strings, max-age excluded (fingerprint). */
+  attrs: string[];
+  /** Empty value or Max-Age<=0: BA's clearing shape. */
+  clearing: boolean;
+}
+
+/**
+ * Parse + pin ONE Set-Cookie entry against the configured BA
+ * cookie shape (45/46/47 F rules, shared by mint and counted
+ * responses 48 F). Returns null for non-session cookies and for
+ * an emptied dont_remember (BA clearing a prior one). With
+ * allowClearing, a clearing session cookie is returned flagged
+ * instead of refused (bare-null/sign-out legitimately clear);
+ * live entries are always fully pinned (name, value charset,
+ * exact attr set, lifetime, HttpOnly/Secure/Path=/ /SameSite=Lax/
+ * host-only, __Secure- prefix on https).
+ */
+function parseSessionSetCookie(
+  sc: string,
+  url: URL,
+  allowClearing: boolean,
+): SessionSetCookie | null {
+  const parts = sc.split(';').map((x) => x.trim());
+  const pair = parts[0];
+  const eq = pair.indexOf('=');
+  if (eq <= 0) return null;
+  const name = pair.slice(0, eq);
+  const value = pair.slice(eq + 1);
+  // 46 F: cookies the harness used to silently drop. A live
+  // dont_remember means the mint is a browser-session cookie a
+  // real browser drops on close (BA also strips its Max-Age);
+  // chunked session_data.* means the replayed header is not the
+  // cookie set the browser holds. An emptied dont_remember is
+  // BA clearing a prior one and is fine.
+  if (/^(?:__Secure-)?better-auth\.dont_remember$/.test(name)) {
+    if (value !== '' && value !== 'false' && value !== '0') {
+      throw new Error('response set dont_remember (browser-session mint); refusing proof');
+    }
+    return null;
+  }
+  if (/session_(token|data)\.\d+$/.test(name)) {
+    throw new Error(`response returned chunked ${name} cookie; refusing proof`);
+  }
+  if (!/session_(token|data)$/.test(name)) return null;
+  // 46 F: exact BA names only (see parseState).
+  if (!/^(?:__Secure-)?better-auth\.session_(token|data)$/.test(name)) {
+    throw new Error(`response returned unexpected session cookie name ${name}; refusing proof`);
+  }
+  // 47 F: an empty session cookie is BA's CLEARING shape
+  // (expireCookie). It used to be skipped before the duplicate
+  // check, so live-then-clearing passed and the harness
+  // replayed a cookie a real browser had just deleted.
+  if (value === '' && !allowClearing) {
+    throw new Error(`sign-in returned an empty/clearing ${name} cookie; refusing proof`);
+  }
+  // 47 F: value charset = BA's shape only (see parseState).
+  if (value !== '' && !/^[A-Za-z0-9._%-]+$/.test(value)) {
+    throw new Error(`${name} cookie value is not the BA signed/cache shape; refusing proof`);
+  }
+  // Attributes only, never values; max-age excluded from the
+  // fingerprint but value-pinned below (46 F). Duplicates are
+  // kept here so conflicting repeats (Path=/api; Path=/,
+  // SameSite=None; SameSite=Lax — browser last-wins, sorted
+  // fingerprint order-blind) can be refused, not deduped away.
+  const rawAttrs = parts.slice(1).map((a) => a.toLowerCase()).filter(Boolean);
+  const attrNames = rawAttrs.map((a) => a.split('=')[0]);
+  if (new Set(attrNames).size !== attrNames.length) {
+    throw new Error(`${name} cookie carries duplicate attributes; refusing proof`);
+  }
+  if (rawAttrs.some((a) => a.startsWith('domain='))) {
+    throw new Error(`${name} cookie carries a Domain scope (config is host-only); refusing proof`);
+  }
+  // 46 F: exact attribute-name set BA's serializer emits
+  // (better-call serializeCookieValue + auth-options); Expires/
+  // Partitioned/Priority/anything else is not the configured
+  // cookie, however harmless it looks.
+  const ALLOWED_ATTRS = ['max-age', 'path', 'httponly', 'secure', 'samesite'];
+  const unknown = attrNames.filter((a) => !ALLOWED_ATTRS.includes(a));
+  if (unknown.length > 0) {
+    throw new Error(`${name} cookie carries unexpected attribute ${unknown[0]}; refusing proof`);
+  }
+  const maxAgeRaw = rawAttrs.find((a) => a.startsWith('max-age='))?.slice(8);
+  const clearing =
+    value === '' ||
+    (maxAgeRaw !== undefined &&
+      /^-?\d+$/.test(maxAgeRaw) &&
+      Number(maxAgeRaw) <= 0);
+  if (clearing && allowClearing) {
+    return { pair, name, value, attrs: [], clearing: true };
+  }
+  // 46 F: lifetime pin. Max-Age was excluded and never checked:
+  // Max-Age=0/short/absent passed both phases while a browser
+  // dropped the cookie immediately / on close. BA sets
+  // session_token maxAge=expiresIn (7d) and session_data
+  // maxAge=cookieCache.maxAge (300s) on every mint.
+  const wantMaxAge = /session_token$/.test(name) ? 7 * 24 * 3600 : 300;
+  const maxAgeMargin = /session_token$/.test(name) ? 3600 : 60;
+  if (
+    maxAgeRaw === undefined ||
+    !/^\d+$/.test(maxAgeRaw) ||
+    Math.abs(Number(maxAgeRaw) - wantMaxAge) > maxAgeMargin
+  ) {
+    throw new Error(
+      `${name} cookie Max-Age=${maxAgeRaw ?? '(absent)'} is not the configured ${wantMaxAge}s lifetime; refusing proof`,
+    );
+  }
+  const attrs = rawAttrs.filter((a) => !a.startsWith('max-age=')).sort();
+  return { pair, name, value, attrs, clearing: false };
+}
+
+/**
+ * 45/47 F attr pin, separate from parse so cookiePair keeps the
+ * original precedence (lifetime of every cookie before attrs).
+ */
+function pinSessionCookieAttrs(entry: SessionSetCookie, url: URL): void {
+  const { name, attrs } = entry;
+  // Pin EVERY kept cookie (session_data included) to the
+  // configured attrs (auth-options: useSecureCookies, sameSite lax,
+  // httpOnly, secure, crossSubDomainCookies OFF = host-only, BA
+  // default Path=/). The flip comparison only proves attrs did not
+  // CHANGE; a baseline mint already carrying Path=/api, a Domain=
+  // scope or SameSite=None would pass both phases while a real
+  // browser never sends that cookie the way the harness replays it.
+  if (!attrs.includes('httponly')) {
+    throw new Error(`${name} cookie missing HttpOnly; refusing proof`);
+  }
+  if (url.protocol === 'https:' && !attrs.includes('secure')) {
+    throw new Error(`${name} cookie missing Secure on https; refusing proof`);
+  }
+  if (!attrs.includes('path=/')) {
+    throw new Error(`${name} cookie Path is not /; refusing proof`);
+  }
+  if (!attrs.includes('samesite=lax')) {
+    throw new Error(`${name} cookie SameSite is not Lax; refusing proof`);
+  }
+  // 47 F: auth-options useSecureCookies=true, so BA 1.7.30
+  // always mints the __Secure- prefixed name (cookies/index.mjs
+  // secureCookiePrefix). An unprefixed https mint is a different
+  // app/proxy shape, however good its attrs; token+data prefix
+  // must also agree (checked by callers for the http rehearsal).
+  if (url.protocol === 'https:' && !name.startsWith('__Secure-')) {
+    throw new Error(`${name} cookie missing __Secure- prefix on https; refusing proof`);
+  }
+}
+
 /** Keep only BA session cookies; exactly one session_token required. */
 function cookiePair(
   setCookie: string[],
   url: URL,
 ): { cookie: string; cookieAttrs: string } {
-  const kept: { pair: string; name: string; attrs: string[] }[] = [];
+  const kept: SessionSetCookie[] = [];
   for (const sc of setCookie) {
-    const parts = sc.split(';').map((x) => x.trim());
-    const pair = parts[0];
-    const eq = pair.indexOf('=');
-    if (eq <= 0) continue;
-    const name = pair.slice(0, eq);
-    const value = pair.slice(eq + 1);
-    // 46 F: cookies the harness used to silently drop. A live
-    // dont_remember means the mint is a browser-session cookie a
-    // real browser drops on close (BA also strips its Max-Age);
-    // chunked session_data.* means the replayed header is not the
-    // cookie set the browser holds. An emptied dont_remember is
-    // BA clearing a prior one and is fine.
-    if (/^(?:__Secure-)?better-auth\.dont_remember$/.test(name)) {
-      if (value !== '' && value !== 'false' && value !== '0') {
-        throw new Error('sign-in set dont_remember (browser-session mint); refusing proof');
-      }
-      continue;
-    }
-    if (/session_(token|data)\.\d+$/.test(name)) {
-      throw new Error(`sign-in returned chunked ${name} cookie; refusing proof`);
-    }
-    if (!/session_(token|data)$/.test(name)) continue;
-    // 46 F: exact BA names only (see parseState).
-    if (!/^(?:__Secure-)?better-auth\.session_(token|data)$/.test(name)) {
-      throw new Error(`sign-in returned unexpected session cookie name ${name}; refusing proof`);
-    }
-    // 47 F: an empty session cookie is BA's CLEARING shape
-    // (expireCookie). It used to be skipped before the duplicate
-    // check, so live-then-clearing passed and the harness
-    // replayed a cookie a real browser had just deleted.
-    if (value === '') {
-      throw new Error(`sign-in returned an empty/clearing ${name} cookie; refusing proof`);
-    }
-    // 47 F: value charset = BA's shape only (see parseState).
-    if (!/^[A-Za-z0-9._%-]+$/.test(value)) {
-      throw new Error(`${name} cookie value is not the BA signed/cache shape; refusing proof`);
-    }
-    // Attributes only, never values; max-age excluded from the
-    // fingerprint but value-pinned below (46 F). Duplicates are
-    // kept here so conflicting repeats (Path=/api; Path=/,
-    // SameSite=None; SameSite=Lax — browser last-wins, sorted
-    // fingerprint order-blind) can be refused, not deduped away.
-    const rawAttrs = parts.slice(1).map((a) => a.toLowerCase()).filter(Boolean);
-    const attrNames = rawAttrs.map((a) => a.split('=')[0]);
-    if (new Set(attrNames).size !== attrNames.length) {
-      throw new Error(`${name} cookie carries duplicate attributes; refusing proof`);
-    }
-    if (rawAttrs.some((a) => a.startsWith('domain='))) {
-      throw new Error(`${name} cookie carries a Domain scope (config is host-only); refusing proof`);
-    }
-    // 46 F: exact attribute-name set BA's serializer emits
-    // (better-call serializeCookieValue + auth-options); Expires/
-    // Partitioned/Priority/anything else is not the configured
-    // cookie, however harmless it looks.
-    const ALLOWED_ATTRS = ['max-age', 'path', 'httponly', 'secure', 'samesite'];
-    const unknown = attrNames.filter((a) => !ALLOWED_ATTRS.includes(a));
-    if (unknown.length > 0) {
-      throw new Error(`${name} cookie carries unexpected attribute ${unknown[0]}; refusing proof`);
-    }
-    // 46 F: lifetime pin. Max-Age was excluded and never checked:
-    // Max-Age=0/short/absent passed both phases while a browser
-    // dropped the cookie immediately / on close. BA sets
-    // session_token maxAge=expiresIn (7d) and session_data
-    // maxAge=cookieCache.maxAge (300s) on every mint.
-    const maxAgeRaw = rawAttrs.find((a) => a.startsWith('max-age='))?.slice(8);
-    const wantMaxAge = /session_token$/.test(name) ? 7 * 24 * 3600 : 300;
-    const maxAgeMargin = /session_token$/.test(name) ? 3600 : 60;
-    if (
-      maxAgeRaw === undefined ||
-      !/^\d+$/.test(maxAgeRaw) ||
-      Math.abs(Number(maxAgeRaw) - wantMaxAge) > maxAgeMargin
-    ) {
-      throw new Error(
-        `${name} cookie Max-Age=${maxAgeRaw ?? '(absent)'} is not the configured ${wantMaxAge}s lifetime; refusing proof`,
-      );
-    }
-    const attrs = rawAttrs.filter((a) => !a.startsWith('max-age=')).sort();
-    kept.push({ pair, name, attrs });
+    const entry = parseSessionSetCookie(sc, url, false);
+    if (entry) kept.push(entry);
   }
+  for (const k of kept) pinSessionCookieAttrs(k, url);
   const tokens = kept.filter((k) => /session_token$/.test(k.name));
   if (tokens.length !== 1) {
     throw new Error(
@@ -632,35 +706,6 @@ function cookiePair(
   if (new Set(kept.map((k) => k.name)).size !== kept.length) {
     throw new Error('sign-in returned duplicate session cookies; refusing proof');
   }
-  // 45 F: pin EVERY kept cookie (session_data included) to the
-  // configured attrs (auth-options: useSecureCookies, sameSite lax,
-  // httpOnly, secure, crossSubDomainCookies OFF = host-only, BA
-  // default Path=/). The flip comparison only proves attrs did not
-  // CHANGE; a baseline mint already carrying Path=/api, a Domain=
-  // scope or SameSite=None would pass both phases while a real
-  // browser never sends that cookie the way the harness replays it.
-  for (const k of kept) {
-    if (!k.attrs.includes('httponly')) {
-      throw new Error(`${k.name} cookie missing HttpOnly; refusing proof`);
-    }
-    if (url.protocol === 'https:' && !k.attrs.includes('secure')) {
-      throw new Error(`${k.name} cookie missing Secure on https; refusing proof`);
-    }
-    if (!k.attrs.includes('path=/')) {
-      throw new Error(`${k.name} cookie Path is not /; refusing proof`);
-    }
-    if (!k.attrs.includes('samesite=lax')) {
-      throw new Error(`${k.name} cookie SameSite is not Lax; refusing proof`);
-    }
-    // 47 F: auth-options useSecureCookies=true, so BA 1.7.30
-    // always mints the __Secure- prefixed name (cookies/index.mjs
-    // secureCookiePrefix). An unprefixed https mint is a different
-    // app/proxy shape, however good its attrs; token+data prefix
-    // must also agree (checked below for the http rehearsal).
-    if (url.protocol === 'https:' && !k.name.startsWith('__Secure-')) {
-      throw new Error(`${k.name} cookie missing __Secure- prefix on https; refusing proof`);
-    }
-  }
   if (new Set(kept.map((k) => k.name.startsWith('__Secure-'))).size !== 1) {
     throw new Error('sign-in session cookies disagree on __Secure- prefix; refusing proof');
   }
@@ -669,6 +714,39 @@ function cookiePair(
     .sort()
     .join(' ');
   return { cookie: kept.map((k) => k.pair).join('; '), cookieAttrs };
+}
+
+/**
+ * 48 F: session cookies a counted response (get-session /
+ * sign-out) sets must not diverge from what the harness replays.
+ * BA's real shapes: get-session re-sets session_data (cache
+ * refresh) and, on sliding refresh, session_token with the SAME
+ * value; bare-null/sign-out clear via deleteSessionCookie. A
+ * rotated token value, a short-lived/Path-scoped re-set, a live
+ * dont_remember, a chunked/duplicate cache cookie, or a live
+ * cookie set alongside bare-null/sign-out success means the
+ * browser jar holds a session the proof never tracked — while
+ * the replayed old cookie kept passing. Returns the live
+ * entries; clearing entries are the caller's to judge.
+ */
+function countedSessionCookies(
+  setCookie: string[],
+  url: URL,
+): SessionSetCookie[] {
+  const entries: SessionSetCookie[] = [];
+  for (const sc of setCookie) {
+    const entry = parseSessionSetCookie(sc, url, true);
+    if (entry) {
+      if (!entry.clearing) pinSessionCookieAttrs(entry, url);
+      entries.push(entry);
+    }
+  }
+  if (new Set(entries.map((e) => e.name)).size !== entries.length) {
+    throw new Error(
+      'counted response returned duplicate session cookies; state kept',
+    );
+  }
+  return entries;
 }
 
 async function health(fetchFn: FetchFn, url: URL): Promise<void> {
@@ -710,7 +788,19 @@ async function getSessionRaw(
     '/api/better-auth/get-session?disableCookieCache=true',
     { cookie },
   );
-  if (r.status === 200 && r.bareNull) return null;
+  if (r.status === 200 && r.bareNull) {
+    // 48 F: bare-null is BA's session-less shape ONLY together
+    // with clearing cookies (deleteSessionCookie). A live
+    // session cookie set alongside it leaves the browser holding
+    // an untracked live session while cleanup deletes state as
+    // already-dead.
+    if (countedSessionCookies(r.setCookie, url).some((e) => !e.clearing)) {
+      throw new Error(
+        'get-session unresolved while setting a live session cookie; state kept',
+      );
+    }
+    return null;
+  }
   // 46 F: a 200 non-JSON body (proxy/maintenance page embedding
   // JSON-shaped text) is not BA resolving a session.
   if (r.status === 200 && !r.isJson) {
@@ -720,32 +810,39 @@ async function getSessionRaw(
   // empty value, Max-Age=0) only together with bare-null/401. A
   // 200 that resolves in the body while clearing the cookie is a
   // shape no browser keeps — the replay would prove a session
-  // the browser dropped on this very response. (A session_data
-  // refresh Set-Cookie is normal and allowed.)
-  if (
-    r.status === 200 &&
-    r.setCookie.some((sc) => {
-      const parts = sc.split(';').map((x) => x.trim());
-      const eq = parts[0].indexOf('=');
-      if (eq <= 0) return false;
-      const name = parts[0].slice(0, eq);
-      if (!/^(?:__Secure-)?better-auth\.session_(token|data)$/.test(name)) {
-        return false;
-      }
-      const maxAge = parts
-        .slice(1)
-        .map((a) => a.toLowerCase())
-        .find((a) => a.startsWith('max-age='))
-        ?.slice(8);
-      return (
-        parts[0].slice(eq + 1) === '' ||
-        (maxAge !== undefined && /^-?\d+$/.test(maxAge) && Number(maxAge) <= 0)
+  // the browser dropped on this very response. 48 F: the live
+  // re-sets BA does make (session_data cache refresh; same-value
+  // session_token on sliding refresh) are the only ones allowed —
+  // a rotated/short-lived/Path-scoped token, live dont_remember
+  // or chunked/duplicate cache cookie diverges the browser jar
+  // from the replayed cookie while the body still resolves.
+  if (r.status === 200) {
+    const entries = countedSessionCookies(r.setCookie, url);
+    if (entries.some((e) => e.clearing)) {
+      throw new Error(
+        'get-session resolved while clearing the session cookie; state kept',
       );
-    })
-  ) {
-    throw new Error(
-      'get-session resolved while clearing the session cookie; state kept',
-    );
+    }
+    const replayToken = cookie
+      .split(';')
+      .map((x) => x.trim())
+      .find((pair) => /session_token=/.test(pair));
+    for (const e of entries) {
+      if (/session_token$/.test(e.name) && e.pair !== replayToken) {
+        throw new Error(
+          'get-session resolved while setting a different session_token cookie; state kept',
+        );
+      }
+      if (
+        replayToken &&
+        e.name.startsWith('__Secure-') !==
+          replayToken.startsWith('__Secure-')
+      ) {
+        throw new Error(
+          'get-session session cookies disagree on __Secure- prefix; state kept',
+        );
+      }
+    }
   }
   const token = r.json?.session?.token;
   const expiresAt = r.json?.session?.expiresAt;
@@ -851,6 +948,15 @@ async function signOutAndProveRevoked(
   if (r.status !== 200 || !r.isJson || r.json?.success !== true) {
     throw new Error(
       `${label} sign-out status ${r.status}${r.isJson ? '' : ' non-JSON'} success=${String(r.json?.success)}, expected 200 JSON success=true; state kept for retry`,
+    );
+  }
+  // 48 F: sign-out success setting a LIVE session cookie (BA
+  // only clears here) leaves an untracked live session in the
+  // browser jar; the bare-null check below only proves the OLD
+  // cookie dead.
+  if (countedSessionCookies(r.setCookie, url).some((e) => !e.clearing)) {
+    throw new Error(
+      `${label} sign-out set a live session cookie; state kept for retry`,
     );
   }
   if (await getSessionRaw(fetchFn, url, cookie)) {

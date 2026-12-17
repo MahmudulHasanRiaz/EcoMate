@@ -132,3 +132,65 @@ func TestSendStampMalformedTimes(t *testing.T) {
 		t.Fatalf("parseable times dropped: %+v", stamp)
 	}
 }
+
+// Packet48-D: malformed stamp SHAPE decodes as absent
+// (Node claim/sweep parity), never wedges the claim —
+// except present-but-malformed approvalState, which
+// decodes as pending (held, never forged approval).
+func TestSendStampMalformedShapes(t *testing.T) {
+	for _, raw := range []string{
+		`"garbage"`, `123`, `[]`, `true`, `null`,
+	} {
+		var stamp SendStamp
+		if err := json.Unmarshal([]byte(raw), &stamp); err != nil {
+			t.Fatalf("non-object send %s must decode: %v", raw, err)
+		}
+		if stamp.ClaimOwner != "" || stamp.ApprovalState != "" {
+			t.Fatalf("non-object send %s not empty: %+v", raw, stamp)
+		}
+	}
+
+	raw := []byte(`{"v":"1","idempotencyKey":7,"actor":"staff",` +
+		`"approvalState":{},"claimOwner":123,` +
+		`"claimUntil":"2999-01-01T00:00:00.000Z","outcome":5,` +
+		`"parts":[123,null,true,"text:0",{"index":"1"},` +
+		`{"index":1,"externalId":5,"key":7},` +
+		`{"index":2,"externalId":"e2","key":"text:2"}],` +
+		`"futureField":{"x":1}}`)
+	var stamp SendStamp
+	if err := json.Unmarshal(raw, &stamp); err != nil {
+		t.Fatalf("malformed-shape stamp must decode: %v", err)
+	}
+	if stamp.ClaimOwner != "" || stamp.Actor.Kind != "" ||
+		stamp.Outcome != "" || stamp.IdempotencyKey != "" {
+		t.Fatalf("malformed fields not dropped: %+v", stamp)
+	}
+	if stamp.ApprovalState != ApprovalPending {
+		t.Fatalf("malformed approval = %q, want pending (held)",
+			stamp.ApprovalState)
+	}
+	if len(stamp.Parts) != 3 || stamp.Parts[0].Key != "text:0" ||
+		stamp.Parts[1].Index != 1 || stamp.Parts[1].ExternalID != "" ||
+		stamp.Parts[2].Index != 2 || stamp.Parts[2].Key != "text:2" {
+		t.Fatalf("parts not sanitized: %+v", stamp.Parts)
+	}
+	out, err := json.Marshal(stamp)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(out), `"futureField":{"x":1}`) ||
+		strings.Contains(string(out), `"claimOwner"`) {
+		t.Fatalf("rewrite wrong: %s", out)
+	}
+
+	// Valid actor with junk userId: kind kept, userId dropped.
+	raw = []byte(`{"actor":{"kind":"ai","userId":9},` +
+		`"approvalState":null,"parts":"text:0"}`)
+	if err := json.Unmarshal(raw, &stamp); err != nil {
+		t.Fatal(err)
+	}
+	if stamp.Actor.Kind != ActorAI || stamp.Actor.UserID != nil ||
+		stamp.ApprovalState != "" || len(stamp.Parts) != 0 {
+		t.Fatalf("actor/approval/parts sanitize wrong: %+v", stamp)
+	}
+}

@@ -289,3 +289,28 @@ DO NOTHING / UPDATE..RETURNING / explicit DEFAULT-null.
 `generate.py --check` clean (153/44/6). Scratch proof is not staging
 proof; per-DB sign-off still owed, no live DDL, no push in this
 batch.
+
+## Proof update (packet 48H, scratch only)
+
+Verify/preflight widened again in `generate.py` (only `verify-*.sql`
++ `preflight-*.sql` regenerated; apply/rollback SQL byte-identical):
+actual previously covered only public expected tables (plus `*_touch`
+anywhere in public), so a rogue trigger on a non-expected table or
+in another schema whose function UPDATEs an expected table resetting
+`updatedAt` was invisible; rewrite rules were likewise expected-table
+only. Actual now covers every non-internal trigger in every schema
+and every non-system rewrite rule, with expected/guard matching
+pinned to `public` explicitly (an other-schema table with the
+expected name cannot satisfy missing). Measured history fits exactly:
+backend 242 triggers = 240 `tenant_id_guard` + 2 Order writers, all
+exact-shape allowlisted; platform/auth 0. Golden expanded
+174 → **189/189 pass**: planted cross-table and other-schema rogue
+triggers each fail verify + block preflight (+ restore clean),
+backend FK ON DELETE SET NULL cascade / MERGE not-matched INSERT
+untouched / UPSERT DO UPDATE WHERE-false pinned semantics (SET
+skipped but BEFORE UPDATE trigger still fires and its stamp
+persists — measured, not assumed), platform CTE / updatable-view /
+savepoint-rollback, auth multi-row / INSERT..SELECT / updatable-view.
+`generate.py --check` clean (153/44/6). Scratch proof is not staging
+proof; per-DB sign-off still owed, no live DDL, no push in this
+batch.

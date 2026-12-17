@@ -30,14 +30,14 @@ const TENANT = '11111111-2222-4333-8444-555555555555';
 describe('companions applied to env surfaces (all OFF)', () => {
   it('compose contains the rendered block verbatim, empty defaults', () => {
     expect(read('docker-compose.yml')).toContain(
-      renderComposeCompanions().split('\n').slice(0, 186).join('\n'),
+      renderComposeCompanions().split('\n').slice(0, 204).join('\n'),
     ); // packet47-G +18 pending coordinator surface append
   });
 
   it('both .env.example contain the rendered block verbatim', () => {
     for (const rel of ['.env.example', 'apps/backend/.env.example']) {
       expect(read(rel)).toContain(
-        renderEnvExampleCompanions().split('\n').slice(0, 186).join('\n'),
+        renderEnvExampleCompanions().split('\n').slice(0, 204).join('\n'),
       );
     }
   });
@@ -48,14 +48,14 @@ describe('companions applied to env surfaces (all OFF)', () => {
     };
     const names = stack.env.map((e) => e.name);
     expect(new Set(names).size).toBe(names.length);
-    for (const entry of renderPortainerCompanions().slice(0, 186)) {
+    for (const entry of renderPortainerCompanions().slice(0, 186)) { // 47G portainer append {name,value}, present empty
       const found = stack.env.find((e) => e.name === entry.name);
       expect(found).toEqual(entry);
     }
     // Contiguous block right after the 9 globals.
     const start = names.indexOf('DRIZZLE_SHADOW_DIFF_LOG_LIMIT') + 1;
     expect(names.slice(start, start + 186)).toEqual(
-      allShadowCompanionEnvNames().slice(0, 186), // packet47-G +18 pending coordinator
+      allShadowCompanionEnvNames().slice(0, 186), // 47G portainer names appended at end, not contiguous
     );
   });
 

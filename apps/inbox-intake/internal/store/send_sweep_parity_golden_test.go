@@ -349,3 +349,93 @@ func TestPostgresSendSweepParity(t *testing.T) {
 		t.Fatalf("markFailed liveValid applied=%v err=%v, want fenced", applied, err)
 	}
 }
+
+// Packet48-D malformed-stamp-SHAPE parity (Node
+// packet48d golden identical semantics): non-object send,
+// numeric claimOwner, object/number approvalState,
+// numeric nextAttemptAt, junk actor. Malformed = absent,
+// except present-but-malformed approval = held. Claim
+// heals instead of decode-wedging; 16 claims -> 1 winner.
+func TestPostgresSendStampShapeParity(t *testing.T) {
+	c := pgtest.Provision(t)
+	s := openPG(t, c)
+	ctx := context.Background()
+	convID, sendGarbage := seedQueuedSend(t, s, c.TenantA, pgtest.ConnMessengerA)
+	ownerNum := seedQueuedExtra(t, s, c.TenantA, convID, "client-owner-num")
+	approvalObj := seedQueuedExtra(t, s, c.TenantA, convID, "client-approval-obj")
+	approvalNum := seedQueuedExtra(t, s, c.TenantA, convID, "client-approval-num")
+	approvalNull := seedQueuedExtra(t, s, c.TenantA, convID, "client-approval-null")
+	deferNum := seedQueuedExtra(t, s, c.TenantA, convID, "client-defer-num")
+	actorJunk := seedQueuedExtra(t, s, c.TenantA, convID, "client-actor-junk")
+	liveValid := seedQueuedExtra(t, s, c.TenantA, convID, "client-live-valid")
+
+	adminAge(t, c, c.TenantA, sendGarbage, 900, 0, "QUEUED", "OUTBOUND")
+	adminAge(t, c, c.TenantA, ownerNum, 850, 0, "QUEUED", "OUTBOUND")
+	adminAge(t, c, c.TenantA, approvalObj, 800, 0, "QUEUED", "OUTBOUND")
+	adminAge(t, c, c.TenantA, approvalNum, 750, 0, "QUEUED", "OUTBOUND")
+	adminAge(t, c, c.TenantA, approvalNull, 700, 0, "QUEUED", "OUTBOUND")
+	adminAge(t, c, c.TenantA, deferNum, 650, 0, "QUEUED", "OUTBOUND")
+	adminAge(t, c, c.TenantA, actorJunk, 600, 0, "QUEUED", "OUTBOUND")
+	adminAge(t, c, c.TenantA, liveValid, 3600, 0, "QUEUED", "OUTBOUND")
+	adminSetSendStamp(t, c, c.TenantA, sendGarbage, `"garbage"`)
+	adminSetSendStamp(t, c, c.TenantA, ownerNum,
+		`{"approvalState":"approved","claimOwner":123,"claimUntil":"2999-01-01T00:00:00.000Z"}`)
+	adminSetSendStamp(t, c, c.TenantA, approvalObj, `{"approvalState":{}}`)
+	adminSetSendStamp(t, c, c.TenantA, approvalNum, `{"approvalState":123}`)
+	adminSetSendStamp(t, c, c.TenantA, approvalNull, `{"approvalState":null}`)
+	adminSetSendStamp(t, c, c.TenantA, deferNum,
+		`{"approvalState":"approved","nextAttemptAt":12345}`)
+	adminSetSendStamp(t, c, c.TenantA, actorJunk,
+		`{"approvalState":"approved","actor":{"kind":7,"userId":9}}`)
+	adminSetSendStamp(t, c, c.TenantA, liveValid,
+		`{"approvalState":"approved","claimOwner":"node:live","claimUntil":"2999-01-01T00:00:00.000Z"}`)
+
+	rows, err := s.StuckQueued(ctx, c.TenantA, 0, 0)
+	if err != nil || len(rows) != 5 ||
+		rows[0].ID != sendGarbage || rows[1].ID != ownerNum ||
+		rows[2].ID != approvalNull || rows[3].ID != deferNum ||
+		rows[4].ID != actorJunk {
+		t.Fatalf("shape stuck = %+v %v, want [garbage ownerNum approvalNull deferNum actorJunk]", rows, err)
+	}
+	if rows[4].ActorKind != "" || rows[4].ActorUserID != nil {
+		t.Fatalf("actor junk projected verbatim: %+v", rows[4])
+	}
+	if n, err := s.StuckHeldApprovalCount(ctx, c.TenantA, 0); err != nil || n != 2 {
+		t.Fatalf("held = %d %v, want 2 (object+number approval)", n, err)
+	}
+	if applied, err := s.MarkSendFailed(ctx, c.TenantA, ownerNum, "dead stamp", false); err != nil || !applied {
+		t.Fatalf("markFailed ownerNum applied=%v err=%v", applied, err)
+	}
+	if applied, err := s.MarkSendFailed(ctx, c.TenantA, liveValid, "stale", false); err != nil || applied {
+		t.Fatalf("markFailed liveValid applied=%v err=%v, want fenced", applied, err)
+	}
+
+	// 16 parallel claims on the non-object-send row -> 1
+	// winner, stamp healed (pre-fix: decode error wedge).
+	outcomes := make([]ClaimOutcome, 16)
+	var wg sync.WaitGroup
+	for i := range outcomes {
+		wg.Add(1)
+		go func(i int) {
+			defer wg.Done()
+			_, outcome, err := s.ClaimSend(ctx, c.TenantA, sendGarbage,
+				claimStamp(fmt.Sprintf("go:p48-%d", i)))
+			if err != nil {
+				t.Errorf("p48 claim %d: %v", i, err)
+			}
+			outcomes[i] = outcome
+		}(i)
+	}
+	wg.Wait()
+	wins := 0
+	for _, o := range outcomes {
+		if o == ClaimWon {
+			wins++
+		} else if o != ClaimAlreadyClaimed {
+			t.Errorf("p48 loser outcome = %s", o)
+		}
+	}
+	if wins != 1 {
+		t.Fatalf("p48 claim wins = %d, want exactly 1", wins)
+	}
+}

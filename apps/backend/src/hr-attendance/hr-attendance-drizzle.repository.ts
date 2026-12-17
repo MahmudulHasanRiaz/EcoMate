@@ -28,7 +28,10 @@ import type { DatabaseService } from '../database/database.service';
  *   live shift metrics via ShiftService (Prisma) — pinned with
  *   the writes they serve.
  * - history: unbounded nested days/sessions/breaks for one
- *   employee — no page bound, outside this batch.
+ *   employee — converted packet48-B as its own closure
+ *   ('hr-attendance.history', see
+ *   hr-attendance-history-drizzle.repository.ts); still NOT
+ *   served by 'hr-attendance.reads'.
  * - dailyOverview (groupBy/aggregate tiles): converted
  *   packet46-B as its own closure
  *   ('hr-attendance.daily-overview', see

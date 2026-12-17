@@ -1046,3 +1046,143 @@ test('47F state exact attrs/windows, evidence shape, prd<N>/offset bounds', asyn
   assert.throws(() => checkEvidencePath(sub), /not a regular file/);
   assert.throws(() => checkStatePath(sub), /not a regular file/);
 });
+
+test('48F get-session/sign-out session-cookie divergence refused', async () => {
+  // BA get-session legitimately re-sets session_data (cache
+  // refresh, Max-Age=300) and, on sliding refresh, session_token
+  // with the SAME value (Max-Age=604800). 47 F refused only a
+  // CLEARING entry: a rotated token value, a short-lived or
+  // Path-scoped re-set, a live dont_remember, or a chunked
+  // session_data all passed while a real browser jar diverged
+  // from the cookie the harness replays. Bare-null / sign-out
+  // carrying a LIVE session cookie likewise faked dead/revoked
+  // while the browser held an untracked live session.
+  const tokenAttrs = 'Max-Age=604800; Path=/; HttpOnly; Secure; SameSite=Lax';
+  const dataAttrs = 'Max-Age=300; Path=/; HttpOnly; Secure; SameSite=Lax';
+  const diverging: [string, RegExp][] = [
+    [`__Secure-better-auth.session_token=token-9.sig; ${tokenAttrs}`, /different session_token/],
+    ['__Secure-better-auth.session_token=token-1.sig; Max-Age=60; Path=/; HttpOnly; Secure; SameSite=Lax', /Max-Age=60 is not the configured/],
+    ['__Secure-better-auth.session_token=token-1.sig; Max-Age=604800; Path=/api; HttpOnly; Secure; SameSite=Lax', /Path is not \//],
+    ['__Secure-better-auth.dont_remember=true; Path=/; HttpOnly; Secure; SameSite=Lax', /dont_remember/],
+    [`__Secure-better-auth.session_data.0=chunk; ${dataAttrs}`, /chunked/],
+    [`__Secure-better-auth.session_data=cache2; Max-Age=604800; Path=/; HttpOnly; Secure; SameSite=Lax`, /session_data cookie Max-Age=604800 is not the configured 300s/],
+  ];
+  for (const [setCookie, want] of diverging) {
+    const { fetchFn, sessions } = mockFetch();
+    const m = memIo();
+    await runPhase('baseline-prisma', baseEnv('prisma', -60_000), fetchFn, m.io, { nowMs: NOW });
+    const wrapped = (async (input: string, init?: RequestInit) => {
+      const res = await fetchFn(input, init);
+      if (String(input).includes('/get-session') && res.status === 200) {
+        const headers = new Headers(res.headers);
+        headers.append('set-cookie', setCookie);
+        return new Response(await res.text(), { status: 200, headers });
+      }
+      return res;
+    }) as typeof fetch;
+    await assert.rejects(
+      runPhase('cleanup', baseEnv('prisma'), wrapped, m.io, { nowMs: NOW }),
+      want,
+    );
+    assert.ok(m.get(), 'state kept on diverging get-session cookie');
+    assert.equal(sessions.size, 1, 'session not falsely handled');
+  }
+  // Duplicate session_data refresh entries: browser last-wins,
+  // replay ambiguous.
+  {
+    const { fetchFn } = mockFetch();
+    const m = memIo();
+    await runPhase('baseline-prisma', baseEnv('prisma', -60_000), fetchFn, m.io, { nowMs: NOW });
+    const wrapped = (async (input: string, init?: RequestInit) => {
+      const res = await fetchFn(input, init);
+      if (String(input).includes('/get-session') && res.status === 200) {
+        const headers = new Headers(res.headers);
+        headers.append('set-cookie', `__Secure-better-auth.session_data=cacheA; ${dataAttrs}`);
+        headers.append('set-cookie', `__Secure-better-auth.session_data=cacheB; ${dataAttrs}`);
+        return new Response(await res.text(), { status: 200, headers });
+      }
+      return res;
+    }) as typeof fetch;
+    await assert.rejects(
+      runPhase('cleanup', baseEnv('prisma'), wrapped, m.io, { nowMs: NOW }),
+      /duplicate session cookies/,
+    );
+    assert.ok(m.get(), 'state kept on duplicate refresh cookies');
+  }
+  // Bare-null while setting a LIVE session cookie is not
+  // already-dead: state must not be deleted.
+  {
+    const { fetchFn, sessions } = mockFetch();
+    const m = memIo();
+    await runPhase('baseline-prisma', baseEnv('prisma', -60_000), fetchFn, m.io, { nowMs: NOW });
+    sessions.clear();
+    const wrapped = (async (input: string, init?: RequestInit) => {
+      if (String(input).includes('/get-session')) {
+        const headers = new Headers({ 'content-type': 'application/json' });
+        headers.append(
+          'set-cookie',
+          `__Secure-better-auth.session_token=token-9.sig; ${tokenAttrs}`,
+        );
+        return new Response('null', { status: 200, headers });
+      }
+      return fetchFn(input, init);
+    }) as typeof fetch;
+    await assert.rejects(
+      runPhase('cleanup', baseEnv('prisma'), wrapped, m.io, { nowMs: NOW }),
+      /unresolved while setting a live session cookie; state kept/,
+    );
+    assert.ok(m.get(), 'state kept: bare-null + live set is not dead');
+  }
+  // Sign-out success while setting a LIVE (rotated) session
+  // cookie: old session revokes, browser holds an untracked new
+  // one — cleanup must keep state, not print PASS.
+  {
+    const { fetchFn, sessions } = mockFetch();
+    const m = memIo();
+    await runPhase('baseline-prisma', baseEnv('prisma', -60_000), fetchFn, m.io, { nowMs: NOW });
+    const wrapped = (async (input: string, init?: RequestInit) => {
+      const res = await fetchFn(input, init);
+      if (String(input).includes('/sign-out')) {
+        const headers = new Headers(res.headers);
+        headers.append(
+          'set-cookie',
+          `__Secure-better-auth.session_token=token-9.sig; ${tokenAttrs}`,
+        );
+        return new Response(await res.text(), { status: 200, headers });
+      }
+      return res;
+    }) as typeof fetch;
+    await assert.rejects(
+      runPhase('cleanup', baseEnv('prisma'), wrapped, m.io, { nowMs: NOW }),
+      /sign-out set a live session cookie; state kept/,
+    );
+    assert.ok(m.get(), 'state kept after live-setting sign-out');
+    assert.equal(sessions.size, 0, 'old session did revoke server-side');
+  }
+  // Positive control: BA's real refresh shape — same token pair
+  // re-set + fresh session_data cache — still passes cleanup.
+  {
+    const { fetchFn, sessions } = mockFetch();
+    const m = memIo();
+    await runPhase('baseline-prisma', baseEnv('prisma', -60_000), fetchFn, m.io, { nowMs: NOW });
+    const wrapped = (async (input: string, init?: RequestInit) => {
+      const res = await fetchFn(input, init);
+      if (String(input).includes('/get-session') && res.status === 200 && (await res.clone().text()) !== 'null') {
+        const headers = new Headers(res.headers);
+        headers.append(
+          'set-cookie',
+          `__Secure-better-auth.session_token=token-1.sig; ${tokenAttrs}`,
+        );
+        headers.append(
+          'set-cookie',
+          `__Secure-better-auth.session_data=cacheFresh; ${dataAttrs}`,
+        );
+        return new Response(await res.text(), { status: 200, headers });
+      }
+      return res;
+    }) as typeof fetch;
+    const out = await runPhase('cleanup', baseEnv('prisma'), wrapped, m.io, { nowMs: NOW });
+    assert.match(out, /PASS cleanup.*revocation verified/);
+    assert.equal(sessions.size, 0);
+  }
+});

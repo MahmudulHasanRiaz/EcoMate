@@ -3,6 +3,7 @@ import { CodMismatchService } from './cod-mismatch.service';
 import { CodMismatchController } from './cod-mismatch.controller';
 import { DatabaseModule } from '../database/database.module';
 import { ClosureFlagsModule } from '../database/flags';
+import { ShadowModule } from '../database/shadow';
 
 /**
  * DatabaseModule + ClosureFlagsModule imported for the
@@ -10,7 +11,7 @@ import { ClosureFlagsModule } from '../database/flags';
  * packet16-H). Safe while off: lazy pool, fail-to-Prisma.
  */
 @Module({
-  imports: [DatabaseModule, ClosureFlagsModule],
+  imports: [DatabaseModule, ClosureFlagsModule, ShadowModule],
   controllers: [CodMismatchController],
   providers: [CodMismatchService],
   exports: [CodMismatchService],

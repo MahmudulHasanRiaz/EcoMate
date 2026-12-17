@@ -16,6 +16,11 @@ import {
   type ClosureFlagsService,
   type ClosureKey,
 } from '../database/flags';
+import {
+  SHADOW_COMPARE,
+  shadowReadOrNull,
+  type ShadowCompareService,
+} from '../database/shadow';
 import { getTenantContext, requireTenantId } from '../tenancy/tenant-context';
 import { AccountsDrizzleRepository } from './accounts-drizzle.repository';
 
@@ -32,6 +37,9 @@ export class AccountsService {
     @Optional()
     @Inject(CLOSURE_FLAGS)
     private flags?: ClosureFlagsService,
+    @Optional()
+    @Inject(SHADOW_COMPARE)
+    private shadow?: ShadowCompareService,
   ) {
     this.drizzleReads = database
       ? new AccountsDrizzleRepository(database)
@@ -146,11 +154,25 @@ export class AccountsService {
     const where: any = {};
     if (type) where.type = type;
 
-    return this.prisma.account.findMany({
-      where,
-      include: { children: true },
-      orderBy: { code: 'asc' },
-    });
+    // Packet48-G shadow dual-read (accounts.reads), OFF default;
+    // account writes are never shadowed/dual-executed.
+    const prismaRead = () =>
+      this.prisma.account.findMany({
+        where,
+        include: { children: true },
+        orderBy: { code: 'asc' },
+      });
+    const repo = this.drizzleReads;
+    const tenantId = getTenantContext()?.tenantId;
+    return (
+      shadowReadOrNull(
+        this.shadow,
+        'accounts.reads',
+        tenantId,
+        prismaRead,
+        repo && tenantId ? () => repo.findAll(tenantId, type) : null,
+      ) ?? prismaRead()
+    );
   }
 
   async findOne(id: string) {
@@ -161,7 +183,25 @@ export class AccountsService {
         throw new NotFoundException(`Account with ID ${id} not found`);
       return account;
     }
-    return this.prismaFindOne(id);
+    // Packet48-G: compare raw row/null; NotFound after, write
+    // loaders keep prismaFindOne (never shadowed).
+    const prismaRead = () =>
+      this.prisma.account.findFirst({
+        where: { id },
+        include: { children: true },
+      });
+    const repo = this.drizzleReads;
+    const tenantId = getTenantContext()?.tenantId;
+    const account = await (shadowReadOrNull(
+      this.shadow,
+      'accounts.reads',
+      tenantId,
+      prismaRead,
+      repo && tenantId ? () => repo.findOne(tenantId, id) : null,
+    ) ?? prismaRead());
+    if (!account)
+      throw new NotFoundException(`Account with ID ${id} not found`);
+    return account;
   }
 
   /**
@@ -279,11 +319,21 @@ export class AccountsService {
 
   async getChartOfAccounts() {
     const drizzle = this.drizzleRead();
+    const prismaRead = () =>
+      this.prisma.account.findMany({
+        orderBy: [{ type: 'asc' }, { code: 'asc' }],
+      });
+    const repo = this.drizzleReads;
+    const tenantId = getTenantContext()?.tenantId;
     const allAccounts: any[] = drizzle
       ? await drizzle.repository.findAllForChart(drizzle.tenantId)
-      : await this.prisma.account.findMany({
-          orderBy: [{ type: 'asc' }, { code: 'asc' }],
-        });
+      : await (shadowReadOrNull(
+          this.shadow,
+          'accounts.reads',
+          tenantId,
+          prismaRead,
+          repo && tenantId ? () => repo.findAllForChart(tenantId) : null,
+        ) ?? prismaRead());
 
     const map = new Map<string, any>();
     const roots: any[] = [];

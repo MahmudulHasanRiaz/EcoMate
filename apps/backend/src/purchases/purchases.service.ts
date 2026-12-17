@@ -22,6 +22,11 @@ import {
   type ClosureFlagsService,
   type ClosureKey,
 } from '../database/flags';
+import {
+  SHADOW_COMPARE,
+  shadowReadOrNull,
+  type ShadowCompareService,
+} from '../database/shadow';
 import { getTenantContext, requireTenantId } from '../tenancy/tenant-context';
 import { PurchasesDrizzleRepository } from './purchases-drizzle.repository';
 import { CacheService } from '../cache/cache.service';
@@ -47,6 +52,9 @@ export class PurchasesService {
     // @Optional appended so manual constructions keep working.
     @Optional() private cache?: CacheService,
     @Optional() private stockStatus?: StockStatusSyncService,
+    @Optional()
+    @Inject(SHADOW_COMPARE)
+    private shadow?: ShadowCompareService,
   ) {
     this.drizzleReads = database
       ? new PurchasesDrizzleRepository(database)
@@ -403,8 +411,11 @@ export class PurchasesService {
       ];
     }
 
-    const [data, total] = await Promise.all([
-      this.prisma.purchase.findMany({
+    // Packet48-G shadow dual-read (assembled page compared);
+    // purchase create/GRN/stock legs never dual-execute.
+    const prismaRead = async () => {
+      const [data, total] = await Promise.all([
+        this.prisma.purchase.findMany({
         where,
         skip: (page - 1) * perPage,
         take: perPage,
@@ -424,18 +435,49 @@ export class PurchasesService {
           grns: { select: { id: true } },
         },
       }),
-      this.prisma.purchase.count({ where }),
-    ]);
-
-    return {
-      data,
-      meta: {
-        total,
-        page,
-        perPage,
-        totalPages: Math.ceil(total / perPage),
-      },
+        this.prisma.purchase.count({ where }),
+      ]);
+      return {
+        data,
+        meta: {
+          total,
+          page,
+          perPage,
+          totalPages: Math.ceil(total / perPage),
+        },
+      };
     };
+    const repo = this.drizzleReads;
+    const tenantId = getTenantContext()?.tenantId;
+    return (
+      shadowReadOrNull(
+        this.shadow,
+        'purchases.reads',
+        tenantId,
+        prismaRead,
+        repo && tenantId
+          ? async () => {
+              const { data, total } = await repo.findAll(
+                tenantId,
+                page,
+                perPage,
+                status,
+                supplierId,
+                search,
+              );
+              return {
+                data,
+                meta: {
+                  total,
+                  page,
+                  perPage,
+                  totalPages: Math.ceil(total / perPage),
+                },
+              };
+            }
+          : null,
+      ) ?? prismaRead()
+    );
   }
 
   async findOne(id: string) {
@@ -447,29 +489,40 @@ export class PurchasesService {
       }
       return { ...purchase, summary: this.buildSummary(purchase) };
     }
-    const purchase = await this.prisma.purchase.findFirst({
-      where: { id },
-      include: {
-        supplier: true,
-        items: {
-          include: {
-            product: true,
-            variant: true,
+    // Packet48-G: compare pre-summary row/null; summary after.
+    const prismaRead = () =>
+      this.prisma.purchase.findFirst({
+        where: { id },
+        include: {
+          supplier: true,
+          items: {
+            include: {
+              product: true,
+              variant: true,
+            },
+          },
+          costingLots: true,
+          grns: {
+            include: {
+              items: true,
+            },
+            orderBy: { createdAt: 'desc' },
+          },
+          events: {
+            orderBy: { createdAt: 'desc' },
+            take: 100,
           },
         },
-        costingLots: true,
-        grns: {
-          include: {
-            items: true,
-          },
-          orderBy: { createdAt: 'desc' },
-        },
-        events: {
-          orderBy: { createdAt: 'desc' },
-          take: 100,
-        },
-      },
-    });
+      });
+    const repo = this.drizzleReads;
+    const tenantId = getTenantContext()?.tenantId;
+    const purchase = await (shadowReadOrNull(
+      this.shadow,
+      'purchases.reads',
+      tenantId,
+      prismaRead,
+      repo && tenantId ? () => repo.findOne(tenantId, id) : null,
+    ) ?? prismaRead());
 
     if (!purchase) {
       throw new NotFoundException(`Purchase with ID ${id} not found`);

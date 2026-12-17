@@ -16,6 +16,11 @@ import {
   type ClosureFlagsService,
   type ClosureKey,
 } from '../database/flags';
+import {
+  SHADOW_COMPARE,
+  shadowReadOrNull,
+  type ShadowCompareService,
+} from '../database/shadow';
 import { getTenantContext, requireTenantId } from '../tenancy/tenant-context';
 import { FinancialPeriodsDrizzleRepository } from './financial-periods-drizzle.repository';
 
@@ -47,6 +52,9 @@ export class FinancialPeriodsService {
     @Optional()
     @Inject(CLOSURE_FLAGS)
     private flags?: ClosureFlagsService,
+    @Optional()
+    @Inject(SHADOW_COMPARE)
+    private shadow?: ShadowCompareService,
   ) {
     this.drizzleReads = database
       ? new FinancialPeriodsDrizzleRepository(database)
@@ -154,18 +162,39 @@ export class FinancialPeriodsService {
     if (drizzle) {
       return drizzle.repository.listPeriods(drizzle.tenantId);
     }
-    return this.prisma.financialPeriod.findMany({
-      orderBy: { startDate: 'desc' },
-    });
+    // Packet48-G shadow dual-read; period writes/close/open excluded.
+    const prismaRead = () =>
+      this.prisma.financialPeriod.findMany({
+        orderBy: { startDate: 'desc' },
+      });
+    const repo = this.drizzleReads;
+    const tenantId = getTenantContext()?.tenantId;
+    return (
+      shadowReadOrNull(
+        this.shadow,
+        'financial-periods.reads',
+        tenantId,
+        prismaRead,
+        repo && tenantId ? () => repo.listPeriods(tenantId) : null,
+      ) ?? prismaRead()
+    );
   }
 
   async findOne(id: string) {
     const drizzle = this.drizzleRead();
+    const prismaRead = () =>
+      this.prisma.financialPeriod.findFirst({ where: { id } });
+    const repo = this.drizzleReads;
+    const tenantId = getTenantContext()?.tenantId;
     const period = drizzle
       ? await drizzle.repository.findPeriod(drizzle.tenantId, id)
-      : await this.prisma.financialPeriod.findFirst({
-          where: { id },
-        });
+      : await (shadowReadOrNull(
+          this.shadow,
+          'financial-periods.reads',
+          tenantId,
+          prismaRead,
+          repo && tenantId ? () => repo.findPeriod(tenantId, id) : null,
+        ) ?? prismaRead());
 
     if (!period) {
       throw new NotFoundException(`Financial period with ID ${id} not found`);

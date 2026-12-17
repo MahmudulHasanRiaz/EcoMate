@@ -44,6 +44,16 @@ import (
 // sweep leg for the tenant. Domain stamp decode likewise
 // drops unparseable claimUntil/nextAttemptAt/updatedAt
 // instead of wedging the claim forever.
+//
+// Packet48-D malformed-stamp-SHAPE parity (Node identical,
+// flag OFF, Go 0 live): jsonb_typeof='string' guards on
+// claimOwner (123 read as live lease '123' in SQL),
+// approvalState ({} / [] read as NULL = eligible, held
+// seam bypass; present-but-malformed is now held), and
+// nextAttemptAt (12345 is a valid far-future timestamptz
+// via ->>); actor projections type-guarded; merge bases
+// require JSON objects. Domain stamp decode sanitizes
+// the same shapes instead of erroring/wedging the claim.
 
 // StuckQueuedSeconds is D4=A: QUEUED older than this with no
 // live claim is stuck (Node INBOX_STUCK_QUEUED_SECONDS).
@@ -121,13 +131,21 @@ type SweepStore interface {
 }
 
 // approvalEligibleSQL / notDeferredSQL are Node
-// APPROVAL_ELIGIBLE / NOT_DEFERRED verbatim (Packet46-D).
+// APPROVAL_ELIGIBLE / NOT_DEFERRED verbatim (Packet46-D,
+// Packet48-D type guards: present-but-malformed
+// approvalState is held, non-string nextAttemptAt is not
+// a deferral).
 const approvalEligibleSQL = `(
-	COALESCE(m.metadata -> 'send' ->> 'approvalState', '') IN ('', 'approved')
+	(m.metadata -> 'send' -> 'approvalState') IS NULL
+	OR jsonb_typeof(m.metadata -> 'send' -> 'approvalState') = 'null'
+	OR (jsonb_typeof(m.metadata -> 'send' -> 'approvalState') = 'string'
+		AND COALESCE(m.metadata -> 'send' ->> 'approvalState', '')
+			IN ('', 'approved'))
 )`
 
 const notDeferredSQL = `NOT (
-	COALESCE(m.metadata -> 'send' ->> 'nextAttemptAt', '') <> ''
+	jsonb_typeof(m.metadata -> 'send' -> 'nextAttemptAt') = 'string'
+	AND COALESCE(m.metadata -> 'send' ->> 'nextAttemptAt', '') <> ''
 	AND pg_input_is_valid(
 		m.metadata -> 'send' ->> 'nextAttemptAt', 'timestamptz')
 	AND (m.metadata -> 'send' ->> 'nextAttemptAt')::timestamptz > now()
@@ -137,13 +155,24 @@ const notDeferredSQL = `NOT (
 // Packet47-D: pg_input_is_valid guard — a malformed
 // claimUntil is not a live lease, never a cast error
 // poisoning the tenant sweep / markFailed legs.
+// Packet48-D: claimOwner must be a JSON string.
 const liveClaimSQL = `(
-	COALESCE(m.metadata -> 'send' ->> 'claimOwner', '') <> ''
+	jsonb_typeof(m.metadata -> 'send' -> 'claimOwner') = 'string'
+	AND COALESCE(m.metadata -> 'send' ->> 'claimOwner', '') <> ''
 	AND (m.metadata -> 'send' ->> 'claimUntil') IS NOT NULL
 	AND pg_input_is_valid(
 		m.metadata -> 'send' ->> 'claimUntil', 'timestamptz')
 	AND (m.metadata -> 'send' ->> 'claimUntil')::timestamptz > now()
 )`
+
+// Packet48-D merge bases (Node METADATA_BASE/SEND_BASE
+// verbatim): non-object metadata/send = empty object, so
+// a stamp merge never buries the stamp inside an array.
+const metadataBaseSQL = `(CASE WHEN jsonb_typeof(m.metadata) = 'object'
+	THEN m.metadata ELSE '{}'::jsonb END)`
+
+const sendBaseSQL = `(CASE WHEN jsonb_typeof(m.metadata -> 'send') = 'object'
+	THEN m.metadata -> 'send' ELSE '{}'::jsonb END)`
 
 func stuckDefaults(olderThanSeconds, limit int) (int, int) {
 	if olderThanSeconds <= 0 {
@@ -166,9 +195,12 @@ func (s *PostgresStore) StuckQueued(ctx context.Context, tenantID string, olderT
 		SELECT m.id, m."senderUserId", m.attempts,
 			extract(epoch FROM ((now() AT TIME ZONE 'UTC') - m."createdAt"))::int
 			AS "ageSeconds",
-			COALESCE(m.metadata -> 'send' -> 'actor' ->> 'kind', ''),
-			m.metadata -> 'send' -> 'actor' ->> 'userId',
-			COALESCE(m.metadata -> 'send' ->> 'approvalState', '')
+			(CASE WHEN jsonb_typeof(m.metadata -> 'send' -> 'actor' -> 'kind') = 'string'
+				THEN COALESCE(m.metadata -> 'send' -> 'actor' ->> 'kind', '') ELSE '' END),
+			(CASE WHEN jsonb_typeof(m.metadata -> 'send' -> 'actor' -> 'userId') = 'string'
+				THEN m.metadata -> 'send' -> 'actor' ->> 'userId' END),
+			(CASE WHEN jsonb_typeof(m.metadata -> 'send' -> 'approvalState') = 'string'
+				THEN COALESCE(m.metadata -> 'send' ->> 'approvalState', '') ELSE '' END)
 			FROM "InboxMessage" m
 		WHERE m.tenant_id = $1::uuid AND m.direction = 'OUTBOUND'
 			AND m.status = 'QUEUED'
@@ -270,9 +302,9 @@ func (s *PostgresStore) MarkSendFailed(ctx context.Context, tenantID, messageID,
 			"lastError" = $3,
 			attempts = m.attempts + CASE WHEN $4 THEN 1 ELSE 0 END,
 			metadata = jsonb_set(
-				COALESCE(m.metadata, '{}'::jsonb) ||
+				`+metadataBaseSQL+` ||
 				jsonb_build_object('send',
-					COALESCE(m.metadata -> 'send', '{}'::jsonb) || $5::jsonb),
+					`+sendBaseSQL+` || $5::jsonb),
 				'{send,updatedAt}', to_jsonb(now())),
 			"updatedAt" = (now() AT TIME ZONE 'UTC')
 		WHERE m.tenant_id = $1::uuid AND m.id = $2

@@ -485,7 +485,8 @@ describe('packet45-D sweep actor/approval parity (Go Packet44-D)', () => {
       .find(
         (t: string) =>
           t.includes('count(*)') &&
-          t.includes("NOT (\n  COALESCE") &&
+          // Packet48-D: type-guarded APPROVAL_ELIGIBLE.
+          t.includes("jsonb_typeof(m.metadata -> 'send' -> 'approvalState')") &&
           t.includes("IN ('', 'approved')"),
       );
     expect(heldSql).toBeDefined();

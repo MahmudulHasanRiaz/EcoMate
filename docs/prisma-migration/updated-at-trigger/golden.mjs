@@ -25,6 +25,13 @@
 // wrong-body-function triggers must fail both (all passed before);
 // behaviour adds MERGE + UPSERT-explicit (backend), TZ/UPSERT/no-op
 // (platform), explicit/UPSERT (auth).
+// Packet 48H: verify/preflight actual covers EVERY non-internal
+// trigger in every schema (a rogue trigger on a non-expected table
+// or in another schema resetting updatedAt was invisible), expected
+// matching pinned to public; planted cross-table + other-schema
+// rogue triggers; behaviour adds FK SET NULL cascade, MERGE
+// not-matched INSERT, UPSERT WHERE-false (backend), CTE/view/
+// savepoint (platform), multi-row/INSERT..SELECT/view (auth).
 // Packet 47H: guard-function parallel/leakproof/strict shape pinned
 // (touch shape had it, guard allowlist did not), expected-table
 // relkind pinned (a view carrying the expected name/column passed
@@ -448,6 +455,53 @@ async function plantedBlockers(db, app, table) {
         `SELECT name, "updatedAt"::text AS u FROM "Department" WHERE id='d1'`);
       ok('backend savepoint rollback reverts stamp and write',
         rolled.name !== 'rolled-back' && rolled.u.startsWith('2019-06-01'), rolled);
+
+      // 48H: FK ON DELETE SET NULL writes the child -- stamp advances.
+      await db.exec(`CREATE TABLE public.p48_parent (id text PRIMARY KEY);
+                     CREATE TABLE public.p48_child (
+                       id text PRIMARY KEY,
+                       parent_id text REFERENCES public.p48_parent(id)
+                         ON DELETE SET NULL,
+                       "updatedAt" timestamp(3) NOT NULL);
+                     CREATE TRIGGER updated_at_touch BEFORE UPDATE
+                       ON public.p48_child FOR EACH ROW
+                       EXECUTE FUNCTION public.touch_updated_at();
+                     INSERT INTO public.p48_parent VALUES ('p1');
+                     INSERT INTO public.p48_child
+                       VALUES ('c1', 'p1', '2020-01-01 00:00:00');`);
+      await db.query(`DELETE FROM public.p48_parent WHERE id='p1'`);
+      const nulled = await one(db,
+        `SELECT parent_id, "updatedAt"::text AS u FROM public.p48_child WHERE id='c1'`);
+      await db.exec('DROP TABLE public.p48_child; DROP TABLE public.p48_parent');
+      ok('backend FK ON DELETE SET NULL stamps child updatedAt',
+        nulled.parent_id === null && !nulled.u.startsWith('2020'), nulled);
+
+      // 48H: MERGE WHEN NOT MATCHED INSERT is an INSERT -- explicit
+      // updatedAt kept untouched.
+      await db.query(
+        `MERGE INTO "Department" d
+         USING (VALUES ('d9', $1::uuid, 'I', 'i')) AS s(id, tenant_id, name, slug)
+         ON d.id = s.id
+         WHEN NOT MATCHED THEN INSERT (tenant_id, id, name, slug, "updatedAt")
+           VALUES (s.tenant_id, s.id, s.name, s.slug, '2020-01-01 00:00:00')`, [T]);
+      const mergeIns = await one(db,
+        `SELECT "updatedAt"::text AS u FROM "Department" WHERE id='d9'`);
+      ok('backend MERGE not-matched INSERT untouched (explicit kept)',
+        mergeIns.u.startsWith('2020-01-01'), mergeIns);
+
+      // 48H pinned semantics (measured): UPSERT DO UPDATE ... WHERE
+      // false skips the SET, but the BEFORE UPDATE trigger still
+      // fires and its stamp persists -- name preserved, stamp moves.
+      await db.query(`UPDATE "Department" SET "updatedAt"='2019-06-01 00:00:00' WHERE id='d1'`);
+      await db.query(
+        `INSERT INTO "Department"(tenant_id,id,name,slug,"updatedAt")
+         VALUES ($1,'d1','nope','a','2020-01-01 00:00:00')
+         ON CONFLICT (id) DO UPDATE SET name=EXCLUDED.name WHERE false`, [T]);
+      const whereFalse = await one(db,
+        `SELECT name, "updatedAt"::text AS u FROM "Department" WHERE id='d1'`);
+      ok('backend UPSERT DO UPDATE WHERE false: SET skipped, stamp fires (pinned)',
+        whereFalse.name !== 'nope' && !whereFalse.u.startsWith('2019'),
+        whereFalse);
     },
   });
 
@@ -599,6 +653,29 @@ async function plantedBlockers(db, app, table) {
     ['replica-only trigger', `
        ALTER TABLE public."Department"
          ENABLE REPLICA TRIGGER updated_at_touch;`, null, true],
+    // 48H: rogue trigger on a NON-expected table / in another schema
+    // (actual previously covered public expected tables only).
+    ['cross-table rogue trigger', `
+       CREATE TABLE public.p48_rogue_src (id text PRIMARY KEY);
+       CREATE FUNCTION public.zzz_cross() RETURNS trigger
+         LANGUAGE plpgsql AS $$
+         BEGIN
+           UPDATE public."Department"
+           SET "updatedAt" = '2000-01-01 00:00:00';
+           RETURN NEW;
+         END; $$;
+       CREATE TRIGGER zzz_cross BEFORE UPDATE ON public.p48_rogue_src
+         FOR EACH ROW EXECUTE FUNCTION public.zzz_cross();`,
+     `DROP TABLE public.p48_rogue_src;
+      DROP FUNCTION public.zzz_cross();`, false],
+    ['other-schema rogue trigger', `
+       CREATE SCHEMA rogue48;
+       CREATE TABLE rogue48.src (id text PRIMARY KEY);
+       CREATE FUNCTION rogue48.zzz() RETURNS trigger
+         LANGUAGE plpgsql AS $$ BEGIN RETURN NEW; END; $$;
+       CREATE TRIGGER zzz BEFORE UPDATE ON rogue48.src
+         FOR EACH ROW EXECUTE FUNCTION rogue48.zzz();`,
+     'DROP SCHEMA rogue48 CASCADE', false],
     ['event trigger', `
        CREATE FUNCTION public.zzz_evt() RETURNS event_trigger
          LANGUAGE plpgsql AS $$ BEGIN END; $$;
@@ -901,6 +978,44 @@ async function plantedBlockers(db, app, table) {
          WHERE key='p47h-copy'`)).u;
       ok('platform INSERT..SELECT untouched (explicit value kept)',
         pInsSel.startsWith('2020-01-01'), pInsSel);
+
+      // 48H: CTE UPDATE, updatable-view UPDATE, savepoint rollback
+      // (backend pins before).
+      await db.query(
+        `UPDATE "PlatformSetting" SET "updatedAt"='2019-06-01 00:00:00'
+         WHERE key='p37h'`);
+      await db.query(
+        `WITH u AS (UPDATE "PlatformSetting" SET value='{"c":1}'
+                    WHERE key='p37h' RETURNING key)
+         SELECT count(*) FROM u`);
+      const pCte = (await one(db,
+        `SELECT "updatedAt"::text AS u FROM "PlatformSetting" WHERE key='p37h'`)).u;
+      ok('platform CTE UPDATE stamps updatedAt', !pCte.startsWith('2019'), pCte);
+      await db.query(
+        `UPDATE "PlatformSetting" SET "updatedAt"='2019-06-01 00:00:00'
+         WHERE key='p37h'`);
+      await db.exec(
+        `CREATE VIEW public.p48_setting_v AS SELECT * FROM public."PlatformSetting"`);
+      await db.query(
+        `UPDATE public.p48_setting_v SET value='{"c":2}' WHERE key='p37h'`);
+      await db.exec('DROP VIEW public.p48_setting_v');
+      const pView = (await one(db,
+        `SELECT "updatedAt"::text AS u FROM "PlatformSetting" WHERE key='p37h'`)).u;
+      ok('platform UPDATE via updatable view stamps base row',
+        !pView.startsWith('2019'), pView);
+      await db.query(
+        `UPDATE "PlatformSetting" SET "updatedAt"='2019-06-01 00:00:00'
+         WHERE key='p37h'`);
+      await db.exec('BEGIN');
+      await db.exec('SAVEPOINT p48');
+      await db.query(
+        `UPDATE "PlatformSetting" SET value='{"c":3}' WHERE key='p37h'`);
+      await db.exec('ROLLBACK TO SAVEPOINT p48');
+      await db.exec('COMMIT');
+      const pRolled = (await one(db,
+        `SELECT "updatedAt"::text AS u FROM "PlatformSetting" WHERE key='p37h'`)).u;
+      ok('platform savepoint rollback reverts stamp',
+        pRolled.startsWith('2019-06-01'), pRolled);
     },
   });
   await plantedBlockers(db, 'platform-api', '"PlatformSetting"');
@@ -1108,6 +1223,48 @@ async function plantedBlockers(db, app, table) {
          WHERE id='or37h'`);
       ok('auth explicit DEFAULT on nullable updatedAt preserved as NULL',
         aDefault.is_null === true, aDefault);
+
+      // 48H: multi-row stamp, INSERT..SELECT explicit kept,
+      // updatable-view stamp (backend/platform pins before).
+      await db.query(
+        `INSERT INTO login_lockout(email,"failedAttempts","updatedAt")
+         VALUES ('p48h@example.com',1,'2020-01-01 00:00:00')`);
+      await db.query(
+        `UPDATE login_lockout SET "updatedAt"='2020-06-01 00:00:00'
+         WHERE email IN ('p37h@example.com','p48h@example.com')`);
+      await db.query(
+        `UPDATE login_lockout SET "failedAttempts"="failedAttempts"+1
+         WHERE email IN ('p37h@example.com','p48h@example.com')`);
+      const aMulti = (await db.query(
+        `SELECT "updatedAt"::text AS u FROM login_lockout
+         WHERE email IN ('p37h@example.com','p48h@example.com')
+         ORDER BY email`)).rows;
+      ok('auth multi-row update stamps every row',
+        aMulti.every((r) => !r.u.startsWith('2020')), aMulti);
+      await db.query(
+        `INSERT INTO login_lockout(email,"failedAttempts","updatedAt")
+         SELECT 'p48h-copy@example.com', "failedAttempts",
+                '2020-01-01 00:00:00'
+         FROM login_lockout WHERE email='p37h@example.com'`);
+      const aInsSel = (await one(db,
+        `SELECT "updatedAt"::text AS u FROM login_lockout
+         WHERE email='p48h-copy@example.com'`)).u;
+      ok('auth INSERT..SELECT untouched (explicit value kept)',
+        aInsSel.startsWith('2020-01-01'), aInsSel);
+      await db.query(
+        `UPDATE login_lockout SET "updatedAt"='2019-06-01 00:00:00'
+         WHERE email='p37h@example.com'`);
+      await db.exec(
+        `CREATE VIEW public.p48_lockout_v AS SELECT * FROM public.login_lockout`);
+      await db.query(
+        `UPDATE public.p48_lockout_v SET "failedAttempts"=11
+         WHERE email='p37h@example.com'`);
+      await db.exec('DROP VIEW public.p48_lockout_v');
+      const aView = (await one(db,
+        `SELECT "updatedAt"::text AS u FROM login_lockout
+         WHERE email='p37h@example.com'`)).u;
+      ok('auth UPDATE via updatable view stamps base row',
+        !aView.startsWith('2019'), aView);
     },
   });
   await plantedBlockers(db, 'auth-service', 'login_lockout');

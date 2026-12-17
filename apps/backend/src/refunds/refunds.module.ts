@@ -7,6 +7,7 @@ import { RefundPermissionGuard } from './refund-permission.guard';
 import { AccountingModule } from '../accounting/accounting.module';
 import { DatabaseModule } from '../database/database.module';
 import { ClosureFlagsModule } from '../database/flags';
+import { ShadowModule } from '../database/shadow';
 
 @Module({
   // DatabaseModule + ClosureFlagsModule: 'refunds.reads' dual-path
@@ -17,6 +18,7 @@ import { ClosureFlagsModule } from '../database/flags';
     AccountingModule,
     DatabaseModule,
     ClosureFlagsModule,
+    ShadowModule,
   ],
   controllers: [RefundsController],
   providers: [RefundsService, RefundPermissionGuard],

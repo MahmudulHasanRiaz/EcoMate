@@ -5162,6 +5162,22 @@
       "value": ""
     },
     {
+      "name": "DRIZZLE_CLOSURE_HR_ATTENDANCE_HISTORY",
+      "value": ""
+    },
+    {
+      "name": "DRIZZLE_CLOSURE_HR_ATTENDANCE_HISTORY_TENANTS",
+      "value": ""
+    },
+    {
+      "name": "DRIZZLE_CLOSURE_COURIER_MANAGER_WEBHOOK_STATUS_PRESENCE",
+      "value": ""
+    },
+    {
+      "name": "DRIZZLE_CLOSURE_COURIER_MANAGER_WEBHOOK_STATUS_PRESENCE_TENANTS",
+      "value": ""
+    },
+    {
       "name": "DRIZZLE_SHADOW_CLOSURE_BLOCK_SETTINGS_READS",
       "value": ""
     },
@@ -5231,6 +5247,78 @@
     },
     {
       "name": "DRIZZLE_SHADOW_CLOSURE_EXPENSES_READS_SAMPLE_RATE",
+      "value": ""
+    },
+    {
+      "name": "DRIZZLE_SHADOW_CLOSURE_ACCOUNTS_READS",
+      "value": ""
+    },
+    {
+      "name": "DRIZZLE_SHADOW_CLOSURE_ACCOUNTS_READS_TENANTS",
+      "value": ""
+    },
+    {
+      "name": "DRIZZLE_SHADOW_CLOSURE_ACCOUNTS_READS_SAMPLE_RATE",
+      "value": ""
+    },
+    {
+      "name": "DRIZZLE_SHADOW_CLOSURE_FINANCIAL_PERIODS_READS",
+      "value": ""
+    },
+    {
+      "name": "DRIZZLE_SHADOW_CLOSURE_FINANCIAL_PERIODS_READS_TENANTS",
+      "value": ""
+    },
+    {
+      "name": "DRIZZLE_SHADOW_CLOSURE_FINANCIAL_PERIODS_READS_SAMPLE_RATE",
+      "value": ""
+    },
+    {
+      "name": "DRIZZLE_SHADOW_CLOSURE_OPENING_BALANCES_READS",
+      "value": ""
+    },
+    {
+      "name": "DRIZZLE_SHADOW_CLOSURE_OPENING_BALANCES_READS_TENANTS",
+      "value": ""
+    },
+    {
+      "name": "DRIZZLE_SHADOW_CLOSURE_OPENING_BALANCES_READS_SAMPLE_RATE",
+      "value": ""
+    },
+    {
+      "name": "DRIZZLE_SHADOW_CLOSURE_COD_MISMATCH_READS",
+      "value": ""
+    },
+    {
+      "name": "DRIZZLE_SHADOW_CLOSURE_COD_MISMATCH_READS_TENANTS",
+      "value": ""
+    },
+    {
+      "name": "DRIZZLE_SHADOW_CLOSURE_COD_MISMATCH_READS_SAMPLE_RATE",
+      "value": ""
+    },
+    {
+      "name": "DRIZZLE_SHADOW_CLOSURE_REFUNDS_READS",
+      "value": ""
+    },
+    {
+      "name": "DRIZZLE_SHADOW_CLOSURE_REFUNDS_READS_TENANTS",
+      "value": ""
+    },
+    {
+      "name": "DRIZZLE_SHADOW_CLOSURE_REFUNDS_READS_SAMPLE_RATE",
+      "value": ""
+    },
+    {
+      "name": "DRIZZLE_SHADOW_CLOSURE_PURCHASES_READS",
+      "value": ""
+    },
+    {
+      "name": "DRIZZLE_SHADOW_CLOSURE_PURCHASES_READS_TENANTS",
+      "value": ""
+    },
+    {
+      "name": "DRIZZLE_SHADOW_CLOSURE_PURCHASES_READS_SAMPLE_RATE",
       "value": ""
     }
   ]

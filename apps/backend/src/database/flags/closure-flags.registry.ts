@@ -1947,6 +1947,21 @@ export const CLOSURE_REGISTRY = {
       'storage.config-presence dual-path (packet47, pure parameterized SQL withTenant explicit tenant_id, storage config presence-only secret never selected, flag OFF fail-to-Prisma) served by Drizzle instead of Prisma.',
     expiry: 'Remove with the storage.config-presence Prisma path at L3.',
   },
+  'hr-attendance.history': {
+    owner: 'drizzle-migration',
+    packetId: 'packet48',
+    description:
+      'hr-attendance.history dual-path (packet48, pure parameterized SQL withTenant explicit tenant_id, parent-first days/sessions/breaks in one read-only tx, flag OFF fail-to-Prisma) served by Drizzle instead of Prisma.',
+    expiry: 'Remove with the hr-attendance.history Prisma path at L3.',
+  },
+  'courier-manager.webhook-status-presence': {
+    owner: 'drizzle-migration',
+    packetId: 'packet48',
+    description:
+      'courier-manager.webhook-status-presence dual-path (packet48, pure parameterized SQL withTenant explicit tenant_id, webhook secret presence-only never selected, flag OFF fail-to-Prisma) served by Drizzle instead of Prisma.',
+    expiry:
+      'Remove with the courier-manager.webhook-status-presence Prisma path at L3.',
+  },
 } as const satisfies Record<string, ClosureDefinition>;
 
 export type ClosureKey = keyof typeof CLOSURE_REGISTRY;

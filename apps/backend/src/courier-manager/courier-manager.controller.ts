@@ -13,6 +13,10 @@ import {
   selectCourierLegacyCredentialSecret,
   type LegacyCredentialSecretField,
 } from './courier-legacy-credential-secret-drizzle.repository';
+import {
+  CourierWebhookStatusPresenceDrizzleRepository,
+  selectCourierWebhookStatusPresence,
+} from './courier-webhook-status-presence-drizzle.repository';
 import { CourierManagerService } from './courier-manager.service';
 import { CourierTrackingService } from './courier-tracking.service';
 import { CourierWebhookService } from './courier-webhook.service';
@@ -58,10 +62,14 @@ export class CourierManagerController {
     this.drizzleLegacyCredentialRepo = database
       ? new CourierLegacyCredentialSecretDrizzleRepository(database)
       : undefined;
+    this.drizzleWebhookStatusPresenceRepo = database
+      ? new CourierWebhookStatusPresenceDrizzleRepository(database)
+      : undefined;
   }
 
   private readonly drizzleRepo?: CourierManagerDrizzleRepository;
   private readonly drizzleLegacyCredentialRepo?: CourierLegacyCredentialSecretDrizzleRepository;
+  private readonly drizzleWebhookStatusPresenceRepo?: CourierWebhookStatusPresenceDrizzleRepository;
 
   private drizzle() {
     return selectCourierManagerDrizzle(this.drizzleRepo, this.flags);
@@ -78,6 +86,21 @@ export class CourierManagerController {
   private drizzleLegacyCredentialSecret() {
     return selectCourierLegacyCredentialSecret(
       this.drizzleLegacyCredentialRepo,
+      this.flags,
+    );
+  }
+
+  /**
+   * Packet48-C 'courier-manager.webhook-status-presence'
+   * selector (flag OFF): webhook-status legacy leg reads
+   * presence booleans only; the webhookSecret value never
+   * leaves PostgreSQL on this path. Steadfast-set leg +
+   * RedX env fallback stay shared below. Reveal +
+   * generate-webhook-secret stay Prisma.
+   */
+  private drizzleWebhookStatusPresence() {
+    return selectCourierWebhookStatusPresence(
+      this.drizzleWebhookStatusPresenceRepo,
       this.flags,
     );
   }
@@ -854,12 +877,24 @@ export class CourierManagerController {
     // Task 4 settings banner: which couriers accept webhooks WITHOUT
     // signature verification (no token configured). RedX also honors the
     // per-env REDX_WEBHOOK_SECRET fallback.
-    const creds = await this.prisma.courierCredentials.findMany({
-      select: { courier: true, webhookSecret: true },
-    });
-    const hasSecret = new Map(
-      creds.map((c) => [c.courier, !!c.webhookSecret?.trim()]),
-    );
+    // Packet48-C (flag OFF): flag ON reads presence booleans
+    // computed in SQL; the secret value is never selected.
+    const presence = this.drizzleWebhookStatusPresence();
+    const hasSecret = presence
+      ? new Map(
+          (
+            await presence.repository.webhookSecretPresence(
+              presence.tenantId,
+            )
+          ).map((r) => [r.courier, r.hasSecret] as const),
+        )
+      : new Map(
+          (
+            await this.prisma.courierCredentials.findMany({
+              select: { courier: true, webhookSecret: true },
+            })
+          ).map((c) => [c.courier, !!c.webhookSecret?.trim()] as const),
+        );
     const redxEnv = !!process.env['REDX_WEBHOOK_SECRET']?.trim();
     // Task 8: steadfast counts as configured when the legacy secret OR any
     // credential set carries a webhook token.

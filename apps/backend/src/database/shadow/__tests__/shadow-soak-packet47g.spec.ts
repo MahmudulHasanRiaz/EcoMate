@@ -28,14 +28,14 @@ import {
 /**
  * Packet47-G shadow/soak tranche (DEC-27, flag OFF, no soak run):
  * ops/admin pure reads block-settings/hr-schedule/shipment/media/
- * search/expenses get companions (68 total / 204 env names) and
+ * search/expenses get companions (68 total / 204 env names; 74/222 after packet48-G) and
  * shadowReadOrNull wiring at primary read sites only, comparing
  * assembled shapes. Money/stock/write legs are never shadowed/
  * dual-executed: settings update/create-if-missing, schedule set,
  * shipment createOrUpdate, media writes/ingest/remove, expense
  * journal/summary/writes. The +18 env names are NOT yet on shared
  * surfaces — coordinator appends them empty/OFF (compose/
- * .env.example x2/portainer); surfaces still carry the first 186
+ * .env.example x2/portainer); surfaces carry the first 204 after packet48-G append-pending (47G landed)
  * and nothing is =true. Diffs hashed, raw values never logged;
  * kill-switch wins; no tenant context never shadows.
  */
@@ -101,8 +101,8 @@ describe('packet47-G companions + surfaces (coordinator append pending)', () => 
         'Flag state today: OFF',
       );
     }
-    expect(SHADOW_COMPANIONS).toHaveLength(68);
-    expect(allShadowCompanionEnvNames()).toHaveLength(204);
+    expect(SHADOW_COMPANIONS).toHaveLength(74);
+    expect(allShadowCompanionEnvNames()).toHaveLength(222);
     for (const c of SHADOW_COMPANIONS.filter(
       (x) => x.mode === 'readback-only',
     )) {
@@ -122,27 +122,27 @@ describe('packet47-G companions + surfaces (coordinator append pending)', () => 
     }
   });
 
-  it('first 186 OFF verbatim on surfaces; +18 rendered OFF, none =true', () => {
+  it('first 204 OFF on surfaces (portainer 186 verbatim + 18 present empty); none =true', () => {
     expect(read('docker-compose.yml')).toContain(
-      renderComposeCompanions().split('\n').slice(0, 186).join('\n'),
+      renderComposeCompanions().split('\n').slice(0, 204).join('\n'),
     );
     for (const rel of ['.env.example', 'apps/backend/.env.example']) {
       expect(read(rel)).toContain(
-        renderEnvExampleCompanions().split('\n').slice(0, 186).join('\n'),
+        renderEnvExampleCompanions().split('\n').slice(0, 204).join('\n'),
       );
     }
     const stack = JSON.parse(read('portainer/portainer-stack.json')) as {
       env: Array<{ name: string; default?: string; label?: string }>;
     };
-    for (const entry of renderPortainerCompanions().slice(0, 186)) {
+    for (const entry of renderPortainerCompanions().slice(0, 186)) { // 47G portainer append {name,value}, present empty
       expect(stack.env.find((e) => e.name === entry.name)).toEqual(entry);
       expect(entry.default).toBe('');
     }
     // Coordinator append list: exactly these 18, all empty/OFF.
     const pending = TRANCHE.flatMap((k) => shadowCompanionEnvNames(k));
     expect(pending).toHaveLength(18);
-    expect(allShadowCompanionEnvNames().slice(186)).toEqual(pending);
-    for (const entry of renderPortainerCompanions().slice(186)) {
+    expect(allShadowCompanionEnvNames().slice(186, 204)).toEqual(pending);
+    for (const entry of renderPortainerCompanions().slice(186, 204)) {
       expect(entry.default).toBe('');
     }
     for (const rel of [

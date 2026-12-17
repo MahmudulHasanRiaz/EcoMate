@@ -629,3 +629,48 @@ test('47H planted: operator/cast/opclass residuals, immediate/typed diffs', () =
   ]);
   assert.ok(ctor.diffs.some((d) => d.includes('table missing in schema: constructor')));
 });
+
+// --- Packet 48 batch H: new-section residuals, non-table objects ---
+test('48H planted: database/transform/text-search + matview objects residual', () => {
+  const withResiduals = [...CATALOG,
+    { section: 'databases', key: 'postgres',
+      definition: 'owner=postgres encoding=UTF8 settings=' },
+    { section: 'transforms', key: 'public."Status"/plpgsql',
+      definition: 'fromsql=- tosql=-' },
+    { section: 'text_search', key: 'dict:public.rogue_dict',
+      definition: 'owner=postgres template=pg_catalog.simple options=' },
+    // Matview + its index: only the view name was enumerated before.
+    { section: 'tables', key: 'public.brand_mv',
+      definition: 'm owner=postgres rls=false force=false viewdef_md5=abc ispopulated=true acl=' },
+    { section: 'indexes', key: 'public.brand_mv_id_idx',
+      definition: 'CREATE INDEX "brand_mv_id_idx" ON public."brand_mv" USING btree (id) valid=true ready=true' },
+    // Partitioned parent: partkey enumerated, relkind diff named.
+    { section: 'tables', key: 'public.events_p',
+      definition: 'p owner=postgres rls=false force=false partkey=RANGE (created_at) acl=' },
+  ];
+  const res = diffSchemaCatalog(fixtureDesc(), withResiduals);
+  assert.equal(res.residuals.databases.length, 1);
+  assert.equal(res.residuals.transforms.length, 1);
+  assert.equal(res.residuals.textSearch.length, 1);
+  assert.ok(res.residuals.nonTableObjects
+    .some((o) => o.includes('index brand_mv_id_idx on brand_mv (m)')));
+  assert.ok(res.residuals.nonTableObjects
+    .some((o) => o.includes('partkey events_p RANGE (created_at) (p)')));
+  assert.ok(res.diffs.some((d) => d.includes('events_p: relkind=p')));
+  assert.ok(!res.diffs.some((d) => d.includes('unknown catalog section')));
+  // Policy role order + json/array default spellings are not diffs.
+  const desc = fixtureDesc();
+  desc.tables.Brand.policies[0].roles = ['zeta', 'alpha'];
+  const roleCatalog = CATALOG.map((r) =>
+    r.key === 'public.Brand.tenant_isolation'
+      ? { ...r, definition: r.definition.replace(
+          'roles=public', 'roles=["alpha", "zeta"]') }
+      : r);
+  assert.deepEqual(diffSchemaCatalog(desc, roleCatalog).diffs, []);
+  assert.equal(canonicalDefault("'[]'::jsonb"), canonicalDefault([]));
+  assert.equal(canonicalDefault("'{}'::json"), canonicalDefault({}));
+  assert.equal(canonicalDefault("ARRAY['a', 'b']::text[]"),
+    canonicalDefault(['a', 'b']));
+  assert.equal(canonicalDefault('ARRAY[1, 2]::integer[]'),
+    canonicalDefault([1, 2]));
+});

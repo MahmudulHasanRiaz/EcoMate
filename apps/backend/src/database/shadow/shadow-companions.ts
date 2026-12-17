@@ -71,7 +71,17 @@ import {
  * createOrUpdate, media writes/ingest/remove, expense journal/
  * summary) are NOT shadowed; search is read-only. The +18 env
  * names are reported to the packet47 coordinator for the shared
- * surfaces (append empty/OFF); until then surfaces carry 186.
+ * surfaces (append empty/OFF); packet47 integration appended
+ * them (surfaces carry 204). Packet48-G adds the finance/ops
+ * tranche (accounts/financial-periods/opening-balances/
+ * cod-mismatch/refunds/purchases pure reads), same wiring —
+ * 74 companions / 222 env names, OFF. Their money/write legs
+ * (account/period writes + close/open, set-balance, COD
+ * resolve/recompute, refund create/approve/cancel, purchase
+ * create/GRN/stock) are NOT shadowed/dual-executed. The +18
+ * env names are reported to the packet48 coordinator for the
+ * shared surfaces (append empty/OFF); until then surfaces
+ * carry 204.
  * Remaining read
  * closures stay sampled cohort-flip until their tranche;
  * money/stock writes stay readback-only, never dual-executed.
@@ -241,6 +251,29 @@ export const SHADOW_COMPANIONS: readonly ShadowCompanion[] = [
   dual(
     'expenses.reads',
     'expense list/detail (journal/summary/writes excluded)',
+  ),
+  // Packet48-G tranche: finance/ops pure reads (assembled shapes
+  // compared; money/write legs excluded, see header).
+  dual('accounts.reads', 'account list/detail/chart (writes excluded)'),
+  dual(
+    'financial-periods.reads',
+    'period list/detail (create/close/open excluded)',
+  ),
+  dual(
+    'opening-balances.reads',
+    'opening balances by period (set-balance excluded)',
+  ),
+  dual(
+    'cod-mismatch.reads',
+    'COD mismatch alerts by order (resolve/recompute excluded)',
+  ),
+  dual(
+    'refunds.reads',
+    'refund list/detail (create/approve/cancel excluded)',
+  ),
+  dual(
+    'purchases.reads',
+    'purchase list/detail (create/GRN/stock excluded)',
   ),
 ];
 

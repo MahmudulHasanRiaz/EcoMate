@@ -131,7 +131,9 @@ import type { SaasSmsSettings } from '../sms-balance/sms-balance.utils';
  *   dual-path when identity threaded.
  *   Remaining caller-tx primitive nextInvoiceNumber
  *   (pricing/provisioning/tenants/offers txs): SQL form
- *   exists here only as an in-closure step, never split-tx.
+ *   exists here only as an in-closure step, never split-tx;
+ *   Packet48-E serialises it per month (advisory xact lock)
+ *   inside every SQL whole-op that numbers an invoice.
  *
  * Money (DEC-13): exact bignumber.js end-to-end. DTO numbers
  * enter via shortest round-trip decimal text, rounded ONCE
@@ -151,8 +153,10 @@ import type { SaasSmsSettings } from '../sms-balance/sms-balance.utils';
  * into two deposit invoices), invoice row FOR UPDATE in
  * applyPaidDeposit (metadata flag + held increment exactly
  * once). Invoice numbering keeps Prisma's count+candidate
- * shape and unique-constraint backstop (collision fails the tx,
- * same as Prisma; no silent renumber).
+ * shape and unique-constraint backstop, Packet48-E adds a
+ * per-month advisory xact lock so concurrent SQL creators get
+ * consecutive numbers instead of one P2002 collision (no
+ * silent renumber; Prisma caller-tx legs unchanged).
  */
 
 export const BILLING_MONEY_CLOSURE = 'billing.money' as const;
@@ -442,7 +446,22 @@ export async function createOpenCreditNoteRow(
 
 // ── invoice primitives (in-closure steps only, see header) ──────────
 
-/** InvoiceService.nextInvoiceNumber shape: count + candidate probe. */
+/**
+ * InvoiceService.nextInvoiceNumber shape: count + candidate probe.
+ * Packet48-E deepening (last caller-tx primitive in the census):
+ * a per-month pg_advisory_xact_lock serialises numbering across
+ * concurrent whole-ops (standalone createInvoice/applyDiscount
+ * companions, billing createInvoice, deposit, ensurePurchase) —
+ * the lock is held to COMMIT, so the count below always includes
+ * every previously numbered invoice and two concurrent creators
+ * get consecutive numbers instead of colliding on the unique
+ * constraint (Prisma raced count+probe into a P2002 for one of
+ * them; stronger, same numbers otherwise, unique constraint stays
+ * the backstop). Lock order: numbering is always the last lock
+ * taken (after tenant/signup advisory locks, row FOR UPDATEs), so
+ * no lock-order inversion. Caller-tx Prisma legs keep the Prisma
+ * primitive byte-identical — never split across pools.
+ */
 async function nextInvoiceNumberSql(
   tx: PlatformTx,
   now: Date,
@@ -450,6 +469,9 @@ async function nextInvoiceNumberSql(
   const prefix = `INV-${String(now.getFullYear()).slice(2)}${String(
     now.getMonth() + 1,
   ).padStart(2, '0')}-`;
+  await query(tx, 'SELECT pg_advisory_xact_lock(hashtext($1))', [
+    `billing-invoice-number:${prefix}`,
+  ]);
   const monthStart = new Date(now.getFullYear(), now.getMonth(), 1);
   const monthEnd = new Date(now.getFullYear(), now.getMonth() + 1, 1);
   const counts = await query<{ count: string }>(

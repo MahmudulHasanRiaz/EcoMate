@@ -36,10 +36,11 @@ import {
  * the production selection logic, not a stub.
  *
  * Scope under test: ONLY findAll/listAdjustments flip. Writes +
- * internal checks, getSettings/getDayState, history and report
- * (overtime/payroll-adjacent) stay on Prisma even with the
- * closure enabled — asserted below; dailyOverview (packet46-B,
- * own closure, not enabled here) likewise stays Prisma. The
+ * internal checks and getSettings/getDayState stay on Prisma
+ * even with the closure enabled — asserted below; dailyOverview
+ * (packet46-B), report (packet47-B) and history (packet48-B)
+ * likewise stay Prisma because their own closures are not
+ * enabled here. The
  * employee name attach (loadProfileDisplays via Prisma) and
  * missingCheckout derivation run on both paths.
  *
@@ -248,6 +249,18 @@ const REGISTERED = {
   // instead of UnknownClosureError; shipped registry entry is
   // coordinator-owned at integration.
   'hr-attendance.daily-overview': {
+    owner: 'drizzle-migration',
+    description: 't',
+    expiry: 't',
+  },
+  // Packet47-B/48-B keys, same reason: report/history stay
+  // Prisma here because their own closures are not enabled.
+  'hr-attendance.report': {
+    owner: 'drizzle-migration',
+    description: 't',
+    expiry: 't',
+  },
+  'hr-attendance.history': {
     owner: 'drizzle-migration',
     description: 't',
     expiry: 't',

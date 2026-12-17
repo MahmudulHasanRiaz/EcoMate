@@ -334,6 +334,8 @@ describe('ClosureFlagsService (PLAN-v3 §9.8, fail-to-Prisma)', () => {
       'courier-manager.legacy-credential-secret',
       'hr-attendance.report',
       'storage.config-presence',
+      'hr-attendance.history',
+      'courier-manager.webhook-status-presence',
       ].map((key) => ({
         key,
         configuredEnabled: false,
@@ -496,7 +498,7 @@ describe('ClosureFlagsService (PLAN-v3 §9.8, fail-to-Prisma)', () => {
       DRIZZLE_CLOSURES: 'departments.reads',
       DRIZZLE_CLOSURE_DEPARTMENTS_READS_TENANTS: TENANT_A,
     });
-    expect(audit).toHaveLength(295);
+    expect(audit).toHaveLength(297);
     expect(JSON.parse(audit[0])).toEqual({
       event: 'drizzle.closure_flag',
       key: 'departments.reads',
@@ -802,6 +804,8 @@ describe('ClosureFlagsService (PLAN-v3 §9.8, fail-to-Prisma)', () => {
       'courier-manager.legacy-credential-secret',
       'hr-attendance.report',
       'storage.config-presence',
+      'hr-attendance.history',
+      'courier-manager.webhook-status-presence',
       ].map((key) => ({
         event: 'drizzle.closure_flag',
         key,

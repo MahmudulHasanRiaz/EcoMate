@@ -9,6 +9,7 @@ import {
   createOpenCreditNoteRow,
   enableTrustedRow,
   monthEndTopUpRow,
+  nextInvoiceNumberRow,
   runBillingMoney,
 } from './billing.money.drizzle';
 
@@ -354,5 +355,18 @@ describe('applyPaidInvoiceEffectsWholeOpRow (Packet47-E)', () => {
     });
     const held = calls.find((c) => c.text.includes('"PostpaidGrant"'));
     expect(held?.params[0]).toBe('100.01');
+  });
+});
+
+describe('nextInvoiceNumberRow (Packet48-E)', () => {
+  it('per-month advisory xact lock precedes count + candidate probe', async () => {
+    const { tx, calls } = fakeTx([[], [{ count: '2' }], []]);
+    await expect(
+      nextInvoiceNumberRow(tx, new Date(2026, 11, 18)),
+    ).resolves.toBe('INV-2612-0003');
+    expect(calls[0].text).toContain('pg_advisory_xact_lock(hashtext($1))');
+    expect(calls[0].params).toEqual(['billing-invoice-number:INV-2612-']);
+    expect(calls[1].text).toContain('count(*)::text');
+    expect(calls[2].params).toEqual(['INV-2612-0003']);
   });
 });

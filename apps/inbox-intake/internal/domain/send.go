@@ -1,7 +1,9 @@
 package domain
 
 import (
+	"bytes"
 	"encoding/json"
+	"math"
 	"time"
 )
 
@@ -53,21 +55,55 @@ type SendPartRecord struct {
 // so PartsDone must not count it as a delivered leading part
 // — Go may re-send that part (bounded duplicate), but the
 // stamp no longer fails decode and wedges the claim.
+//
+// Packet48-D: a garbage entry (number/bool/null, record
+// with non-integer/negative index) decodes as Index=-2
+// (invalid, dropped by stamp decode) instead of erroring —
+// Node part readers filter such entries, Go must not wedge
+// the claim on them. Non-string externalId/key drop to "".
 func (r *SendPartRecord) UnmarshalJSON(raw []byte) error {
 	var legacy string
-	if err := json.Unmarshal(raw, &legacy); err == nil {
+	if err := json.Unmarshal(raw, &legacy); err == nil && legacy != "" {
 		r.Index = -1
 		r.ExternalID = ""
 		r.Key = legacy
 		return nil
 	}
-	type record SendPartRecord
-	var decoded record
-	if err := json.Unmarshal(raw, &decoded); err != nil {
-		return err
+	var fields map[string]json.RawMessage
+	if err := json.Unmarshal(raw, &fields); err != nil {
+		*r = SendPartRecord{Index: -2}
+		return nil
 	}
-	*r = SendPartRecord(decoded)
+	index, ok := stampInt(fields["index"])
+	if !ok || index < 0 {
+		*r = SendPartRecord{Index: -2}
+		return nil
+	}
+	r.Index = index
+	r.ExternalID, _ = stampString(fields["externalId"])
+	r.Key, _ = stampString(fields["key"])
 	return nil
+}
+
+// stampString decodes a JSON string field; ok=false for
+// absent/null/non-string (Packet48-D malformed = absent).
+func stampString(raw json.RawMessage) (string, bool) {
+	var text string
+	if err := json.Unmarshal(raw, &text); err != nil {
+		return "", false
+	}
+	return text, true
+}
+
+// stampInt decodes a JSON integral number (1 and 1.0 both,
+// Node Number.isInteger parity).
+func stampInt(raw json.RawMessage) (int, bool) {
+	var num float64
+	if err := json.Unmarshal(raw, &num); err != nil ||
+		num != math.Trunc(num) || math.IsInf(num, 0) {
+		return 0, false
+	}
+	return int(num), true
 }
 
 // MarshalJSON writes a legacy key-only entry back as the
@@ -167,7 +203,23 @@ func parseStampTime(raw json.RawMessage) (t *time.Time, ok bool) {
 // (Node claim deletes it and proceeds). A parseable time
 // in any stampTimeLayouts spelling is preserved, so a
 // genuinely live lease still fences.
+//
+// Packet48-D: same rule for stamp SHAPE (Node claim/sweep
+// parity). A non-object send ("garbage"/123/[]/true)
+// decodes as no stamp; malformed known fields decode as
+// absent — non-string claimOwner is not a live owner,
+// non-object actor / non-string kind is no actor (claim
+// falls back to staff), non-array parts / garbage entries
+// drop — EXCEPT present-but-malformed approvalState,
+// which decodes as pending (held): approval is never
+// forged from corruption, matching the sweep SQL type
+// guard both engines. Unknown keys still survive in Extra.
 func (s *SendStamp) UnmarshalJSON(raw []byte) error {
+	trimmed := bytes.TrimSpace(raw)
+	if len(trimmed) == 0 || trimmed[0] != '{' {
+		*s = SendStamp{}
+		return nil
+	}
 	var all map[string]json.RawMessage
 	if err := json.Unmarshal(raw, &all); err != nil {
 		return err
@@ -183,6 +235,64 @@ func (s *SendStamp) UnmarshalJSON(raw []byte) error {
 			delete(all, key)
 		}
 	}
+	// Packet48-D field-shape sanitization: rewrite or drop
+	// every known field the strict decoder would choke on.
+	if value, present := all["v"]; present {
+		if version, ok := stampInt(value); ok {
+			rawVersion, _ := json.Marshal(version)
+			all["v"] = rawVersion
+		} else {
+			delete(all, "v")
+		}
+	}
+	for _, key := range []string{
+		"idempotencyKey", "claimOwner", "outcome", "reason",
+	} {
+		if value, present := all[key]; present {
+			if _, ok := stampString(value); !ok {
+				delete(all, key)
+			}
+		}
+	}
+	if value, present := all["approvalState"]; present {
+		if _, ok := stampString(value); !ok &&
+			string(bytes.TrimSpace(value)) != "null" {
+			// Held, never approved-by-corruption.
+			all["approvalState"] = json.RawMessage(
+				`"` + ApprovalPending + `"`)
+		} else if !ok {
+			delete(all, "approvalState")
+		}
+	}
+	if value, present := all["actor"]; present {
+		var actor map[string]json.RawMessage
+		kind, kindOK := "", false
+		if err := json.Unmarshal(value, &actor); err == nil {
+			kind, kindOK = stampString(actor["kind"])
+		}
+		if !kindOK || kind == "" {
+			delete(all, "actor")
+		} else {
+			clean := map[string]json.RawMessage{
+				"kind": actor["kind"],
+			}
+			if userID, ok := stampString(actor["userId"]); ok {
+				rawID, _ := json.Marshal(userID)
+				clean["userId"] = rawID
+			}
+			rawActor, err := json.Marshal(clean)
+			if err != nil {
+				return err
+			}
+			all["actor"] = rawActor
+		}
+	}
+	if value, present := all["parts"]; present {
+		var entries []json.RawMessage
+		if err := json.Unmarshal(value, &entries); err != nil {
+			delete(all, "parts")
+		}
+	}
 	sanitized, err := json.Marshal(all)
 	if err != nil {
 		return err
@@ -193,6 +303,16 @@ func (s *SendStamp) UnmarshalJSON(raw []byte) error {
 		return err
 	}
 	*s = SendStamp(decoded)
+	// Drop garbage part entries (Index=-2 sentinel).
+	if len(s.Parts) > 0 {
+		kept := s.Parts[:0]
+		for _, part := range s.Parts {
+			if part.Index >= -1 {
+				kept = append(kept, part)
+			}
+		}
+		s.Parts = kept
+	}
 	s.ClaimUntil = times["claimUntil"]
 	s.NextAttemptAt = times["nextAttemptAt"]
 	s.UpdatedAt = times["updatedAt"]

@@ -12,6 +12,11 @@ import {
   type ClosureFlagsService,
   type ClosureKey,
 } from '../database/flags';
+import {
+  SHADOW_COMPARE,
+  shadowReadOrNull,
+  type ShadowCompareService,
+} from '../database/shadow';
 import { getTenantContext, requireTenantId } from '../tenancy/tenant-context';
 import {
   CodMismatchDrizzleRepository,
@@ -40,6 +45,9 @@ export class CodMismatchService {
     @Optional()
     @Inject(CLOSURE_FLAGS)
     private flags?: ClosureFlagsService,
+    @Optional()
+    @Inject(SHADOW_COMPARE)
+    private shadow?: ShadowCompareService,
   ) {
     this.drizzleReads = database
       ? new CodMismatchDrizzleRepository(database)
@@ -236,10 +244,23 @@ export class CodMismatchService {
     if (drizzle) {
       return drizzle.repository.listForOrder(drizzle.tenantId, orderId);
     }
-    return this.prisma.codMismatchAlert.findMany({
-      where: { orderId },
-      orderBy: { createdAt: 'desc' },
-    });
+    // Packet48-G shadow dual-read; resolve/recompute excluded.
+    const prismaRead = () =>
+      this.prisma.codMismatchAlert.findMany({
+        where: { orderId },
+        orderBy: { createdAt: 'desc' },
+      });
+    const repo = this.drizzleReads;
+    const tenantId = getTenantContext()?.tenantId;
+    return (
+      shadowReadOrNull(
+        this.shadow,
+        'cod-mismatch.reads',
+        tenantId,
+        prismaRead,
+        repo && tenantId ? () => repo.listForOrder(tenantId, orderId) : null,
+      ) ?? prismaRead()
+    );
   }
 
   async resolve(alertId: string, userId: string, orderId?: string) {

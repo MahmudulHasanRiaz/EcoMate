@@ -14,6 +14,11 @@ import {
   type ClosureFlagsService,
   type ClosureKey,
 } from '../database/flags';
+import {
+  SHADOW_COMPARE,
+  shadowReadOrNull,
+  type ShadowCompareService,
+} from '../database/shadow';
 import { getTenantContext, requireTenantId } from '../tenancy/tenant-context';
 import { OpeningBalancesDrizzleRepository } from './opening-balances-drizzle.repository';
 
@@ -30,6 +35,9 @@ export class OpeningBalancesService {
     @Optional()
     @Inject(CLOSURE_FLAGS)
     private flags?: ClosureFlagsService,
+    @Optional()
+    @Inject(SHADOW_COMPARE)
+    private shadow?: ShadowCompareService,
   ) {
     this.drizzleReads = database
       ? new OpeningBalancesDrizzleRepository(database)
@@ -152,9 +160,22 @@ export class OpeningBalancesService {
     if (drizzle) {
       return drizzle.repository.getBalances(drizzle.tenantId, periodId);
     }
-    return this.prisma.openingBalance.findMany({
-      where: { periodId },
-      include: { account: { select: { id: true, name: true, code: true } } },
-    });
+    // Packet48-G shadow dual-read; set-balance money leg excluded.
+    const prismaRead = () =>
+      this.prisma.openingBalance.findMany({
+        where: { periodId },
+        include: { account: { select: { id: true, name: true, code: true } } },
+      });
+    const repo = this.drizzleReads;
+    const tenantId = getTenantContext()?.tenantId;
+    return (
+      shadowReadOrNull(
+        this.shadow,
+        'opening-balances.reads',
+        tenantId,
+        prismaRead,
+        repo && tenantId ? () => repo.getBalances(tenantId, periodId) : null,
+      ) ?? prismaRead()
+    );
   }
 }

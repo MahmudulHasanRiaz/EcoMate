@@ -65,6 +65,15 @@
  * ECOMATE_DRIZZLE_KIT_ADOPTION=<app>), carry no dbCredentials, and
  * are wired into no CI/staging/main job. Adoption still NOT-READY
  * exit 3 everywhere: journal + drizzle-kit@0.31.11 remain Boss-gated.
+ * Packet 48 batch H: index-drift replay tracks SET SCHEMA moves and
+ * DROP SCHEMA (a moved/dropped-schema index stayed live), ONLY-form
+ * renames, and scanRoot fails on migration-folder holes / model-less
+ * schemas (vacuous pass); catalog queries dump partition keys,
+ * databases (+ per-database/role settings), transforms, text-search
+ * objects, opclass key types, statistics targets, FDW column options,
+ * type defined/delim/preferred and extension config tables (all
+ * invisible before); scratch-pg status is fail when RLS violations
+ * exist (was pass with violations listed). Adoption NOT-READY.
  * Packet 47 batch H: index-drift replay uses PostgreSQL identifier
  * semantics (schema-qualified create/drop in another schema counted
  * as public, unquoted DROP INDEX case-folding was ignored so the
@@ -354,6 +363,12 @@ export function parseMigrationIndexes(sqlTexts) {
   // dropped and recreated without it false-passed). 47H: owner is
   // schema-qualified (`public.<table>`).
   const owner = new Map();
+  // 48H: non-public indexes/constraints are tracked too (key
+  // `<schema>.<name>` -> owner table), so a later SET SCHEMA public
+  // brings the object into the live set and SET SCHEMA away removes
+  // it -- both directions were invisible (moved-away stayed live:
+  // false pass; moved-in stayed missing).
+  const away = new Map();
   const events = [];
   for (const sql of sqlTexts) {
     const clean = stripSqlNoise(sql);
@@ -388,12 +403,22 @@ export function parseMigrationIndexes(sqlTexts) {
     scan(new RegExp(
       String.raw`ALTER INDEX\s+(?:IF EXISTS\s+)?${QUAL_IDENT}\s+RENAME TO\s+${IDENT}`, 'gi'),
     'rename-index');
+    // 48H: ONLY-form renames were invisible (regex had no ONLY).
     scan(new RegExp(
-      String.raw`ALTER TABLE\s+(?:IF EXISTS\s+)?${QUAL_IDENT}\s+RENAME CONSTRAINT\s+${IDENT}\s+TO\s+${IDENT}`, 'gi'),
+      String.raw`ALTER TABLE\s+(?:IF EXISTS\s+)?(?:ONLY\s+)?${QUAL_IDENT}\s+RENAME CONSTRAINT\s+${IDENT}\s+TO\s+${IDENT}`, 'gi'),
     'rename-constraint');
     scan(new RegExp(
-      String.raw`ALTER TABLE\s+(?:IF EXISTS\s+)?${QUAL_IDENT}\s+RENAME TO\s+${IDENT}`, 'gi'),
+      String.raw`ALTER TABLE\s+(?:IF EXISTS\s+)?(?:ONLY\s+)?${QUAL_IDENT}\s+RENAME TO\s+${IDENT}`, 'gi'),
     'rename-table');
+    scan(new RegExp(
+      String.raw`ALTER INDEX\s+(?:IF EXISTS\s+)?${QUAL_IDENT}\s+SET SCHEMA\s+${IDENT}`, 'gi'),
+    'index-set-schema');
+    scan(new RegExp(
+      String.raw`ALTER TABLE\s+(?:IF EXISTS\s+)?(?:ONLY\s+)?${QUAL_IDENT}\s+SET SCHEMA\s+${IDENT}`, 'gi'),
+    'table-set-schema');
+    scan(new RegExp(
+      String.raw`DROP SCHEMA\s+(?:IF EXISTS\s+)?${QUAL_IDENT}(?:\s*,\s*${QUAL_IDENT})*`, 'gi'),
+    'drop-schema');
     scan(new RegExp(
       String.raw`DROP TABLE\s+(?:IF EXISTS\s+)?${QUAL_IDENT}(?:\s*,\s*${QUAL_IDENT})*`, 'gi'),
     'drop-table');
@@ -414,17 +439,25 @@ export function parseMigrationIndexes(sqlTexts) {
         const tbl = qualParts(m, 5);
         const tblSchema = tbl.schema ?? 'public';
         // Index lives in its table's schema unless explicitly qualified.
-        if (idx.name && (idx.schema ?? tblSchema) === 'public') {
+        const idxSchema = idx.schema ?? tblSchema;
+        if (idx.name && idxSchema === 'public') {
           live.add(idx.name); dropped.delete(idx.name);
           if (tbl.name) owner.set(idx.name, `${tblSchema}.${tbl.name}`);
+        } else if (idx.name) {
+          away.set(`${idxSchema}.${idx.name}`,
+            tbl.name ? `${tblSchema}.${tbl.name}` : null);
         }
       } else if (kind === 'drop-index') {
         const list = m[0].replace(
           /^DROP INDEX\s+(?:CONCURRENTLY\s+)?(?:IF EXISTS\s+)?/i, '');
         for (const mm of list.matchAll(new RegExp(QUAL_IDENT, 'g'))) {
           const { schema, name } = qualParts(mm, 1);
-          if (!name || (schema ?? 'public') !== 'public') continue;
+          if (!name) continue;
           if (name === 'cascade' || name === 'restrict') continue;
+          if ((schema ?? 'public') !== 'public') {
+            away.delete(`${schema}.${name}`);
+            continue;
+          }
           live.delete(name);
           owner.delete(name);
           dropped.add(name);
@@ -432,26 +465,42 @@ export function parseMigrationIndexes(sqlTexts) {
       } else if (kind === 'add-constraint' || kind === 'create-table-constraint') {
         const tbl = qualParts(m, 1);
         const name = identAt(m, 5);
-        if ((tbl.schema ?? 'public') !== 'public') continue;
+        if ((tbl.schema ?? 'public') !== 'public') {
+          away.set(`${tbl.schema}.${name}`, `${tbl.schema}.${tbl.name}`);
+          continue;
+        }
         live.add(name); dropped.delete(name);
         owner.set(name, `public.${tbl.name}`);
       } else if (kind === 'add-constraint-bare') {
         const ctx = alterContext(at);
-        if (ctx && ctx.schema !== 'public') continue;
         const name = identAt(m, 1);
+        if (ctx && ctx.schema !== 'public') {
+          away.set(`${ctx.schema}.${name}`, `${ctx.schema}.${ctx.table}`);
+          continue;
+        }
         live.add(name); dropped.delete(name);
         if (ctx) owner.set(name, `public.${ctx.table}`);
       } else if (kind === 'drop') {
         const ctx = alterContext(at);
-        if (ctx && ctx.schema !== 'public') continue;
         const name = identAt(m, 1);
+        if (ctx && ctx.schema !== 'public') {
+          away.delete(`${ctx.schema}.${name}`);
+          continue;
+        }
         live.delete(name);
         owner.delete(name);
         dropped.add(name);
       } else if (kind === 'rename-index') {
         const from = qualParts(m, 1);
-        if ((from.schema ?? 'public') !== 'public') continue;
         const to = identAt(m, 5);
+        if ((from.schema ?? 'public') !== 'public') {
+          const key = `${from.schema}.${from.name}`;
+          if (away.has(key)) {
+            away.set(`${from.schema}.${to}`, away.get(key));
+            away.delete(key);
+          }
+          continue;
+        }
         if (live.delete(from.name)) {
           live.add(to);
           if (owner.has(from.name)) {
@@ -461,8 +510,15 @@ export function parseMigrationIndexes(sqlTexts) {
         dropped.delete(to);
       } else if (kind === 'rename-constraint') {
         const tbl = qualParts(m, 1);
-        if ((tbl.schema ?? 'public') !== 'public') continue;
         const from = identAt(m, 5); const to = identAt(m, 7);
+        if ((tbl.schema ?? 'public') !== 'public') {
+          const key = `${tbl.schema}.${from}`;
+          if (away.has(key)) {
+            away.set(`${tbl.schema}.${to}`, away.get(key));
+            away.delete(key);
+          }
+          continue;
+        }
         if (live.delete(from)) {
           live.add(to);
           if (owner.has(from)) { owner.set(to, owner.get(from)); owner.delete(from); }
@@ -474,6 +530,9 @@ export function parseMigrationIndexes(sqlTexts) {
         const to = identAt(m, 5);
         for (const [idx, table] of owner) {
           if (table === `${schema}.${tbl.name}`) owner.set(idx, `${schema}.${to}`);
+        }
+        for (const [key, table] of away) {
+          if (table === `${schema}.${tbl.name}`) away.set(key, `${schema}.${to}`);
         }
       } else if (kind === 'drop-table') {
         const list = m[0].replace(
@@ -487,6 +546,72 @@ export function parseMigrationIndexes(sqlTexts) {
             live.delete(idx);
             owner.delete(idx);
             dropped.add(idx);
+          }
+        }
+        for (const [key, table] of [...away]) {
+          if (tables.includes(table)) away.delete(key);
+        }
+      } else if (kind === 'index-set-schema') {
+        const from = qualParts(m, 1);
+        const fromSchema = from.schema ?? 'public';
+        const toSchema = identAt(m, 5);
+        if (fromSchema === toSchema) continue;
+        if (fromSchema === 'public') {
+          if (live.delete(from.name)) {
+            away.set(`${toSchema}.${from.name}`, owner.get(from.name) ?? null);
+            owner.delete(from.name);
+            dropped.add(from.name);
+          }
+        } else {
+          const key = `${fromSchema}.${from.name}`;
+          const own = away.get(key);
+          away.delete(key);
+          if (toSchema === 'public') {
+            live.add(from.name); dropped.delete(from.name);
+            if (own) owner.set(from.name, own);
+          } else away.set(`${toSchema}.${from.name}`, own ?? null);
+        }
+      } else if (kind === 'table-set-schema') {
+        const tbl = qualParts(m, 1);
+        const fromSchema = tbl.schema ?? 'public';
+        const toSchema = identAt(m, 5);
+        if (fromSchema === toSchema) continue;
+        const fromOwner = `${fromSchema}.${tbl.name}`;
+        const toOwner = `${toSchema}.${tbl.name}`;
+        if (fromSchema === 'public') {
+          for (const [idx, table] of [...owner]) {
+            if (table !== fromOwner) continue;
+            live.delete(idx); owner.delete(idx); dropped.add(idx);
+            away.set(`${toSchema}.${idx}`, toOwner);
+          }
+        } else if (toSchema === 'public') {
+          for (const [key, table] of [...away]) {
+            if (table !== fromOwner) continue;
+            const idx = key.slice(fromSchema.length + 1);
+            away.delete(key);
+            live.add(idx); dropped.delete(idx); owner.set(idx, toOwner);
+          }
+        } else {
+          for (const [key, table] of [...away]) {
+            if (table !== fromOwner) continue;
+            const idx = key.slice(fromSchema.length + 1);
+            away.delete(key);
+            away.set(`${toSchema}.${idx}`, toOwner);
+          }
+        }
+      } else if (kind === 'drop-schema') {
+        // 48H: DROP SCHEMA public CASCADE removed every live index
+        // invisibly -- declared indexes stayed "created" forever.
+        const list = m[0].replace(/^DROP SCHEMA\s+(?:IF EXISTS\s+)?/i, '');
+        for (const mm of list.matchAll(new RegExp(QUAL_IDENT, 'g'))) {
+          const { name } = qualParts(mm, 1);
+          if (!name || name === 'cascade' || name === 'restrict') continue;
+          if (name === 'public') {
+            for (const idx of live) dropped.add(idx);
+            live.clear(); owner.clear();
+          }
+          for (const key of [...away.keys()]) {
+            if (key.startsWith(`${name}.`)) away.delete(key);
           }
         }
       }
@@ -579,13 +704,35 @@ export function scanRoot(root, allowlist = [], now = new Date()) {
       continue;
     }
     const migDir = join(root, 'apps', app, 'prisma', 'migrations');
+    // 48H: a migration folder without migration.sql was silently
+    // skipped here (scratch-pg fixed in 47H, scanRoot had not), a
+    // missing migrations dir read as empty history, and a model-less
+    // (emptied/truncated) schema declared 0 indexes -- all vacuous
+    // passes. Fail closed with the hole named.
+    if (!existsSync(migDir)) {
+      report.failures.push(
+        `index-drift ${app}: prisma migrations dir missing at apps/${app}/prisma/migrations`);
+    } else {
+      for (const entry of readdirSync(migDir, { withFileTypes: true })) {
+        if (entry.isDirectory()
+            && !existsSync(join(migDir, entry.name, 'migration.sql'))) {
+          report.failures.push(
+            `index-drift ${app}: migration folder without migration.sql: ${entry.name}`);
+        }
+      }
+    }
+    const schemaText = readFileSync(schemaPath, 'utf8');
+    if (!/^model\s+\w+\s*\{/m.test(stripPrismaComments(schemaText))) {
+      report.failures.push(
+        `index-drift ${app}: prisma schema declares no models (empty/truncated?)`);
+    }
     const sqlTexts = existsSync(migDir)
       ? readdirSync(migDir)
           .sort()
           .filter((d) => existsSync(join(migDir, d, 'migration.sql')))
           .map((d) => readFileSync(join(migDir, d, 'migration.sql'), 'utf8'))
       : [];
-    const drift = indexDrift(readFileSync(schemaPath, 'utf8'), sqlTexts);
+    const drift = indexDrift(schemaText, sqlTexts);
     const { remaining, suppressed, failures } = applyAllowlist(
       drift.missing,
       allowlist,
@@ -615,7 +762,11 @@ export const CATALOG_QUERIES = {
                                   WHERE oid = extnamespace)
       -- 45H: extension owner change diffed equal before.
       || ' owner=' || pg_get_userbyid(extowner)
-      || ' relocatable=' || extrelocatable::text AS definition
+      || ' relocatable=' || extrelocatable::text
+      -- 48H: extension config-table list diffed equal before.
+      || ' config=' || coalesce((SELECT string_agg(c.relname, ','
+           ORDER BY c.relname) FROM pg_class c
+           WHERE c.oid = ANY (extconfig)), '') AS definition
     FROM pg_extension ORDER BY extname`,
   schemas: `SELECT 'schemas' AS section, nspname AS key,
     'owner=' || pg_get_userbyid(nspowner)
@@ -663,6 +814,9 @@ export const CATALOG_QUERIES = {
       || ' oftype=' || coalesce((SELECT tn.nspname || '.' || tt.typname
            FROM pg_type tt JOIN pg_namespace tn ON tn.oid = tt.typnamespace
            WHERE tt.oid = c.reloftype), '')
+      -- 48H: partition KEY definition was invisible (a RANGE vs LIST
+      -- partitioned parent with the same children diffed equal).
+      || ' partkey=' || coalesce(pg_get_partkeydef(c.oid), '')
       || ' acl=' || coalesce(c.relacl::text, '') AS definition
     FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace
     WHERE n.nspname NOT IN ('pg_catalog', 'information_schema')
@@ -683,6 +837,8 @@ export const CATALOG_QUERIES = {
       -- 45H: statistics target / per-column options diffed equal.
       || ' stattarg=' || coalesce(a.attstattarget::text, '-1')
       || ' options=' || coalesce(a.attoptions::text, '')
+      -- 48H: foreign-table column FDW options diffed equal before.
+      || ' fdwoptions=' || coalesce(a.attfdwoptions::text, '')
       || ' acl=' || coalesce(a.attacl::text, '') AS definition
     FROM pg_attribute a
     JOIN pg_class c ON c.oid = a.attrelid
@@ -889,6 +1045,11 @@ export const CATALOG_QUERIES = {
            (SELECT collname FROM pg_collation WHERE oid = t.typcollation
               AND oid <> 100), 'default')
       || ' storage=' || t.typstorage::text
+      -- 48H: shell (undefined) type, array delimiter and preferred
+      -- category flag diffed equal before.
+      || ' defined=' || t.typisdefined::text
+      || ' delim=' || t.typdelim::text
+      || ' preferred=' || t.typispreferred::text
       || ' acl=' || coalesce(t.typacl::text, '')
       AS definition
     FROM pg_type t JOIN pg_namespace n ON n.oid = t.typnamespace
@@ -942,6 +1103,8 @@ export const CATALOG_QUERIES = {
     'table=' || tn.nspname || '.' || tc.relname
       || ' owner=' || pg_get_userbyid(st.stxowner)
       || ' kinds=' || st.stxkind::text
+      -- 48H: extended-statistics target diffed equal before.
+      || ' stattarg=' || coalesce(st.stxstattarget::text, '-1')
       || ' cols=' || st.stxkeys::text
       || ' exprs=' || coalesce(pg_get_expr(st.stxexprs, st.stxrelid), '')
       AS definition
@@ -1018,6 +1181,8 @@ export const CATALOG_QUERIES = {
       || format_type(oc.opcintype, NULL) || ')' AS key,
     'owner=' || pg_get_userbyid(oc.opcowner)
       || ' default=' || oc.opcdefault::text
+      -- 48H: opclass storage (key) type diffed equal before.
+      || ' keytype=' || format_type(oc.opckeytype, NULL)
       || ' family=' || fn.nspname || '.' || f.opfname
       || ' members=' || coalesce((SELECT string_agg(member, ',' ORDER BY member)
            FROM (SELECT 'op' || ao.amopstrategy::text || ':'
@@ -1039,6 +1204,90 @@ export const CATALOG_QUERIES = {
     JOIN pg_opfamily f ON f.oid = oc.opcfamily
     JOIN pg_namespace fn ON fn.oid = f.opfnamespace
     WHERE n.nspname NOT IN ('pg_catalog', 'information_schema', 'pg_toast')
+    ORDER BY 2`,
+  // 48H: databases themselves had no section -- ALTER DATABASE owner/
+  // ACL/connlimit/allowconn and per-database or per-role-in-database
+  // SET settings (pg_db_role_setting) were invisible. Connection
+  // strings are not stored here; settings values are GUC assignments.
+  databases: `SELECT 'databases' AS section, d.datname AS key,
+    'owner=' || pg_get_userbyid(d.datdba)
+      || ' encoding=' || pg_encoding_to_char(d.encoding)
+      || ' collate=' || d.datcollate || ' ctype=' || d.datctype
+      || ' tablespace=' || (SELECT spcname FROM pg_tablespace
+                              WHERE oid = d.dattablespace)
+      || ' allowconn=' || d.datallowconn::text
+      || ' istemplate=' || d.datistemplate::text
+      || ' connlimit=' || d.datconnlimit::text
+      || ' acl=' || coalesce(d.datacl::text, '')
+      || ' settings=' || coalesce((SELECT string_agg(
+           pg_get_userbyid(s.setrole) || '=' || s.setconfig::text, ';'
+           ORDER BY pg_get_userbyid(s.setrole))
+           FROM pg_db_role_setting s WHERE s.setdatabase = d.oid), '')
+      AS definition
+    FROM pg_database d ORDER BY 2`,
+  // 48H: CREATE TRANSFORM objects had no section (only the function
+  // protrftypes list was dumped, without from/to SQL functions).
+  transforms: `SELECT 'transforms' AS section,
+    n.nspname || '.' || t.typname || '/' || l.lanname AS key,
+    'fromsql=' || tr.trffromsql::regproc::text
+      || ' tosql=' || tr.trftosql::regproc::text AS definition
+    FROM pg_transform tr
+    JOIN pg_type t ON t.oid = tr.trftype
+    JOIN pg_namespace n ON n.oid = t.typnamespace
+    JOIN pg_language l ON l.oid = tr.trflang
+    WHERE n.nspname NOT IN ('pg_catalog', 'information_schema')
+    ORDER BY 2`,
+  // 48H: text-search configs/dictionaries/parsers/templates had no
+  // section -- a rogue dictionary or remapped config was invisible.
+  text_search: `SELECT 'text_search' AS section,
+      'config:' || n.nspname || '.' || c.cfgname AS key,
+      'owner=' || pg_get_userbyid(c.cfgowner)
+        || ' parser=' || (SELECT pn.nspname || '.' || p.prsname
+             FROM pg_ts_parser p
+             JOIN pg_namespace pn ON pn.oid = p.prsnamespace
+             WHERE p.oid = c.cfgparser)
+        || ' mappings=' || coalesce((SELECT string_agg(
+             m.maptokentype::text || ':' || dn.nspname || '.' || d.dictname
+               || '#' || m.mapseqno::text, ','
+             ORDER BY m.maptokentype, m.mapseqno)
+             FROM pg_ts_config_map m
+             JOIN pg_ts_dict d ON d.oid = m.mapdict
+             JOIN pg_namespace dn ON dn.oid = d.dictnamespace
+             WHERE m.mapcfg = c.oid), '') AS definition
+      FROM pg_ts_config c
+      JOIN pg_namespace n ON n.oid = c.cfgnamespace
+      WHERE n.nspname NOT IN ('pg_catalog', 'information_schema', 'pg_toast')
+    UNION ALL
+    SELECT 'text_search',
+      'dict:' || n.nspname || '.' || d.dictname,
+      'owner=' || pg_get_userbyid(d.dictowner)
+        || ' template=' || (SELECT tn.nspname || '.' || t.tmplname
+             FROM pg_ts_template t
+             JOIN pg_namespace tn ON tn.oid = t.tmplnamespace
+             WHERE t.oid = d.dicttemplate)
+        || ' options=' || coalesce(d.dictinitoption, '')
+      FROM pg_ts_dict d
+      JOIN pg_namespace n ON n.oid = d.dictnamespace
+      WHERE n.nspname NOT IN ('pg_catalog', 'information_schema', 'pg_toast')
+    UNION ALL
+    SELECT 'text_search',
+      'parser:' || n.nspname || '.' || p.prsname,
+      'start=' || p.prsstart::regproc::text
+        || ' gettoken=' || p.prstoken::regproc::text
+        || ' end=' || p.prsend::regproc::text
+        || ' headline=' || p.prsheadline::regproc::text
+        || ' lextypes=' || p.prslextype::regproc::text
+      FROM pg_ts_parser p
+      JOIN pg_namespace n ON n.oid = p.prsnamespace
+      WHERE n.nspname NOT IN ('pg_catalog', 'information_schema', 'pg_toast')
+    UNION ALL
+    SELECT 'text_search',
+      'template:' || n.nspname || '.' || t.tmplname,
+      'init=' || t.tmplinit::regproc::text
+        || ' lexize=' || t.tmpllexize::regproc::text
+      FROM pg_ts_template t
+      JOIN pg_namespace n ON n.oid = t.tmplnamespace
+      WHERE n.nspname NOT IN ('pg_catalog', 'information_schema', 'pg_toast')
     ORDER BY 2`,
 };
 
@@ -1860,15 +2109,18 @@ export async function scratchPg(root, app, opts = {}) {
       }
     }
     rows.sort((a, b) => `${a.section}\0${a.key}`.localeCompare(`${b.section}\0${b.key}`));
+    const violations = rlsViolations(rows);
     return {
-      status: failures.length ? 'fail' : 'pass',
+      // 48H: status was 'pass' with RLS violations listed -- an API
+      // consumer checking status alone false-passed a weakened policy.
+      status: failures.length || violations.length ? 'fail' : 'pass',
       app,
       version,
       migrations: migrations.length,
       applied,
       failures,
       rows,
-      rlsViolations: rlsViolations(rows),
+      rlsViolations: violations,
     };
   } finally {
     await db.close().catch(() => {});

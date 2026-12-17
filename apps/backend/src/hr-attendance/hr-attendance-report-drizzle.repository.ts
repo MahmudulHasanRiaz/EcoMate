@@ -51,9 +51,10 @@ import { getTenantContext } from '../tenancy/tenant-context';
  * this day) is excluded instead of surfacing through Prisma's
  * id-only relation filter; flag OFF keeps today's behaviour.
  *
- * REFUSED / still pinned Prisma: history (unbounded nested),
- * getSettings/effectiveMethod/getDayState (write gates + shift
- * metrics), runDayTx state machine (exactly-once punches).
+ * REFUSED / still pinned Prisma: getSettings/effectiveMethod/
+ * getDayState (write gates + shift metrics), runDayTx state
+ * machine (exactly-once punches). history (unbounded nested)
+ * converted packet48-B as 'hr-attendance.history'.
  *
  * Context rule (hr-attendance.daily-overview pattern): engage
  * only with an ALS tenant context — the Prisma legs predicate

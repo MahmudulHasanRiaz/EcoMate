@@ -219,14 +219,14 @@ GUARD_FN_OK = """EXISTS (SELECT 1 FROM pg_language l
           AND p.prorettype = 'pg_catalog.trigger'::regtype
           AND p.proargtypes::text = '' AND p.prokind = 'f'
           AND p.proconfig IS NULL"""
-GUARD_OK = f"""(t.tgname = 'tenant_id_guard'
+GUARD_OK = f"""(n.nspname = 'public' AND t.tgname = 'tenant_id_guard'
           AND p.proname = 'enforce_tenant_id' AND fn.nspname = 'public'
           AND md5(p.prosrc) = '859f21b23cd507367a2d6f5e7a9baa09'
           AND {GUARD_FN_OK}
           AND t.tgenabled = 'O' AND (t.tgtype & 23) = 23
           AND (t.tgtype & 104) = 0 AND t.tgattr::text = ''
           AND t.tgqual IS NULL AND t.tgnargs = 0 AND t.tgconstraint = 0)
-         OR (c.relname = 'Order'
+         OR (n.nspname = 'public' AND c.relname = 'Order'
           AND t.tgname = 'order_status_transition_writer_insert'
           AND p.proname = 'order_status_transition_writer'
           AND md5(p.prosrc) = '2726afc7e5da77dc91de23af8c4c34db'
@@ -234,7 +234,7 @@ GUARD_OK = f"""(t.tgname = 'tenant_id_guard'
           AND fn.nspname = 'public' AND t.tgenabled = 'O'
           AND t.tgtype = 5 AND t.tgattr::text = ''
           AND t.tgqual IS NULL AND t.tgnargs = 0 AND t.tgconstraint = 0)
-         OR (c.relname = 'Order'
+         OR (n.nspname = 'public' AND c.relname = 'Order'
           AND t.tgname = 'order_status_transition_writer_update'
           AND p.proname = 'order_status_transition_writer'
           AND md5(p.prosrc) = '2726afc7e5da77dc91de23af8c4c34db'
@@ -246,9 +246,17 @@ GUARD_OK = f"""(t.tgname = 'tenant_id_guard'
                       WHERE a.attrelid = t.tgrelid
                         AND a.attname = 'statusId'
                         AND t.tgattr::text = a.attnum::text))"""
-ACTUAL_WHERE = """n.nspname = 'public' AND NOT t.tgisinternal
-    AND (t.tgname LIKE '%\\_touch'
-         OR c.relname IN (SELECT relname FROM expected))"""
+# 48H: actual previously covered only public expected tables (plus
+# *_touch anywhere in public), so a rogue trigger on a NON-expected
+# table (or in another schema) whose function UPDATEs an expected
+# table resetting updatedAt was invisible to verify/preflight.
+# Actual now covers every non-internal trigger in every schema;
+# expected/guard matching is pinned to public explicitly (an
+# other-schema table with the expected name must not satisfy
+# missing), and anything else is adjudicate-first extra/blocker.
+# Measured history: backend 242 triggers = 240 tenant_id_guard +
+# 2 Order writers, all exact-shape allowlisted; platform/auth 0.
+ACTUAL_WHERE = "NOT t.tgisinternal"
 EVENT_TRIGGER_COUNT = "(SELECT count(*) FROM pg_event_trigger)"
 GENERATED_COUNT = """(SELECT count(*) FROM expected e
       JOIN pg_class c ON c.relname = e.relname AND c.relkind IN ('r', 'p')
@@ -297,8 +305,8 @@ FUNCTION_SHAPE_COUNT = """(SELECT count(*) FROM fn_expected f
 RULE_COUNT = """(SELECT count(*) FROM pg_rewrite rw
       JOIN pg_class c ON c.oid = rw.ev_class
       JOIN pg_namespace n ON n.oid = c.relnamespace
-      WHERE n.nspname = 'public' AND rw.rulename <> '_RETURN'
-        AND c.relname IN (SELECT relname FROM expected))"""
+      WHERE rw.rulename <> '_RETURN'
+        AND n.nspname NOT IN ('pg_catalog', 'information_schema'))"""
 
 
 def render_verify(app, rows):
@@ -333,7 +341,7 @@ def render_verify(app, rows):
 WITH expected(relname, attname, expected_type, expected_default, expected_notnull, tgname, fnname) AS (VALUES {expected}),
 {fn_expected_cte(rows)},
 actual AS (
-  SELECT c.relname, t.tgname, p.proname,
+  SELECT n.nspname AS schema, c.relname, t.tgname, p.proname,
          ({SHAPE_OK}) AS shape_ok,
          ({GUARD_OK}) AS guard_ok
   FROM pg_trigger t
@@ -346,13 +354,15 @@ actual AS (
 SELECT
   (SELECT count(*) FROM expected e
     WHERE NOT EXISTS (SELECT 1 FROM actual a
-                      WHERE a.relname = e.relname AND a.tgname = e.tgname
+                      WHERE a.schema = 'public' AND a.relname = e.relname
+                        AND a.tgname = e.tgname
                         AND a.proname = e.fnname AND a.shape_ok)
   ) AS missing,
   (SELECT count(*) FROM actual a
     WHERE NOT a.guard_ok
       AND NOT EXISTS (SELECT 1 FROM expected e
-                      WHERE e.relname = a.relname AND e.tgname = a.tgname
+                      WHERE a.schema = 'public' AND e.relname = a.relname
+                        AND e.tgname = a.tgname
                         AND e.fnname = a.proname AND a.shape_ok)
   ) + {RULE_COUNT} + {EVENT_TRIGGER_COUNT} + {COLUMN_SHAPE_COUNT}
     + {FUNCTION_SHAPE_COUNT} AS extra;
@@ -388,7 +398,7 @@ WITH expected(relname, attname, expected_type, expected_default, expected_notnul
 ),
 {fn_expected_cte(rows)},
 actual AS (
-  SELECT c.relname, t.tgname, p.proname,
+  SELECT n.nspname AS schema, c.relname, t.tgname, p.proname,
          ({SHAPE_OK}) AS shape_ok,
          ({GUARD_OK}) AS guard_ok
   FROM pg_trigger t
@@ -415,18 +425,21 @@ counts AS (
       WHERE format_type(a.atttypid, a.atttypmod) <> e.expected_type
     ) AS type_mismatches,
     (SELECT count(*) FROM expected e
-      JOIN actual a ON a.relname = e.relname AND a.tgname = e.tgname
+      JOIN actual a ON a.schema = 'public' AND a.relname = e.relname
+        AND a.tgname = e.tgname
       WHERE a.proname = e.fnname AND a.shape_ok
     ) AS existing_expected_triggers,
     (SELECT count(*) FROM expected e
-      JOIN actual a ON a.relname = e.relname AND a.tgname = e.tgname
+      JOIN actual a ON a.schema = 'public' AND a.relname = e.relname
+        AND a.tgname = e.tgname
       WHERE NOT (a.proname = e.fnname AND a.shape_ok)
     ) AS conflicting_triggers,
     (SELECT count(*) FROM actual a
       WHERE NOT a.guard_ok
         AND NOT EXISTS (
         SELECT 1 FROM expected e
-        WHERE e.relname = a.relname AND e.tgname = a.tgname)
+        WHERE a.schema = 'public' AND e.relname = a.relname
+          AND e.tgname = a.tgname)
     ) AS unexpected_touch_triggers,
     (SELECT count(*) FROM expected e
       JOIN pg_class c ON c.relname = e.relname AND c.relkind IN ('r', 'p')

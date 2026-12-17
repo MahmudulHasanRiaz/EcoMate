@@ -27,6 +27,11 @@
  * triggers, index INCLUDE columns (no drizzle-orm 0.45 builder), views,
  * sequences, non-public schemas/tables/enums, functions, extensions,
  * schemas, roles/role memberships, default ACLs, table/column ACLs.
+ * Packet 48 batch H: databases/transforms/text_search sections
+ * residual-enumerated (creating one was invisible); objects on
+ * non-table relkinds (matview index/policy/check/FK/unique) residual-
+ * enumerated (only the view name was listed); policy role order and
+ * json/array default spellings canonicalise (false diffs).
  * Packet 47 batch H: operators/casts/opclasses sections residual-
  * enumerated (creating one was invisible); index primary/exclusion/
  * immediate/replident flags and typed-table oftype diff/residual
@@ -167,11 +172,36 @@ export function canonicalDefault(value) {
     return `num:${canonicalNumeric(s)}`;
   }
   if (s === 'ARRAY[]::text[]' || s === "'{}'::text[]") return 'empty-array';
+  // 48H: ARRAY[...] literal defaults vs schema JS array defaults, and
+  // '[]'::jsonb / '{}'::json spellings, false-diffed before.
+  const arr = s.match(/^ARRAY\[(.*?)\](?:::[\w"]+(?:\[\])?)?$/);
+  if (arr) {
+    const items = arr[1].trim() === '' ? [] : arr[1].split(',').map((raw) => {
+      const item = raw.trim();
+      const q = item.match(/^'((?:[^']|'')*)'(?:::[\w"]+)?$/);
+      if (q) return q[1].replace(/''/g, "'");
+      if (/^(true|false)$/.test(item)) return item === 'true';
+      if (/^[+-]?(\d+(\.\d*)?|\.\d+)$/.test(item)) return Number(item);
+      return null;
+    });
+    if (!items.includes(null)) {
+      return items.length ? `array:${stableStringify(items)}` : 'empty-array';
+    }
+  }
   const lit = s.match(/^'((?:[^']|'')*)'(?:::[\w"]+(?:\[\])?)?$/);
   if (lit) {
     const v = lit[1].replace(/''/g, "'");
-    if (s.endsWith('::jsonb')) {
-      try { return `json:${stableStringify(JSON.parse(v))}`; } catch { /* fall through */ }
+    if (s.endsWith('::jsonb') || s.endsWith('::json')) {
+      try {
+        const parsed = JSON.parse(v);
+        // Schema JS array defaults canonicalise as array:/empty-array
+        // regardless of column type (type itself diffs separately).
+        if (Array.isArray(parsed)) {
+          return parsed.length
+            ? `array:${stableStringify(parsed)}` : 'empty-array';
+        }
+        return `json:${stableStringify(parsed)}`;
+      } catch { /* fall through */ }
     }
     return `str:${v}`;
   }
@@ -376,6 +406,7 @@ export function diffSchemaCatalog(desc, catalogRows, app = 'backend') {
     indexShapeDetails: [], constraintShapeDetails: [],
     rules: [], collations: [], enumDetails: catalog.enumDetails ?? [],
     operators: [], casts: [], opclasses: [],
+    databases: [], transforms: [], textSearch: [], nonTableObjects: [],
   };
   // 43H: every catalog section is diffed, residual-enumerated, or a
   // named diff -- an unknown/ignored section previously false-passed.
@@ -385,6 +416,7 @@ export function diffSchemaCatalog(desc, catalogRows, app = 'backend') {
     'role_members', 'default_acl', 'types', 'event_triggers',
     'publications', 'statistics', 'rules', 'collations',
     'operators', 'casts', 'opclasses',
+    'databases', 'transforms', 'text_search',
   ]);
   for (const row of catalogRows) {
     if (!KNOWN_SECTIONS.has(row.section)) {
@@ -444,6 +476,15 @@ export function diffSchemaCatalog(desc, catalogRows, app = 'backend') {
     if (row.section === 'opclasses') {
       residuals.opclasses.push(`${row.key} = ${row.definition}`);
     }
+    if (row.section === 'databases') {
+      residuals.databases.push(`${row.key} = ${row.definition}`);
+    }
+    if (row.section === 'transforms') {
+      residuals.transforms.push(`${row.key} = ${row.definition}`);
+    }
+    if (row.section === 'text_search') {
+      residuals.textSearch.push(`${row.key} = ${row.definition}`);
+    }
     // 45H: parseCatalog skips non-public rows; columns/constraints/
     // indexes/policies in another schema were invisible here (only
     // the table/enum was residual-enumerated).
@@ -472,6 +513,34 @@ export function diffSchemaCatalog(desc, catalogRows, app = 'backend') {
         `table ${name}: relkind=${t.relkind} not expressible in Gate A schema description`);
     }
     if (t.force) residuals.forceRlsTables += 1;
+    // 48H: indexes/policies/checks/FKs/uniques on a matview, foreign
+    // or partitioned table were attached by parseCatalog and then
+    // never diffed or enumerated (only the view name was listed).
+    if (t.relkind !== 'r') {
+      for (const idx of t.indexes) {
+        residuals.nonTableObjects.push(
+          `index ${idx.name} on ${name} (${t.relkind})`);
+      }
+      for (const pol of t.policyDetails) {
+        residuals.nonTableObjects.push(
+          `policy ${name}.${pol.name} (${t.relkind})`);
+      }
+      for (const chk of t.checks) {
+        residuals.nonTableObjects.push(
+          `check ${name}.${chk.name} (${t.relkind})`);
+      }
+      for (const fk of t.fks) {
+        residuals.nonTableObjects.push(`fk ${name}.${fk.name} (${t.relkind})`);
+      }
+      for (const uq of t.uniques) {
+        residuals.nonTableObjects.push(
+          `unique ${name}.${uq.name} (${t.relkind})`);
+      }
+      if (t.partkey) {
+        residuals.nonTableObjects.push(
+          `partkey ${name} ${t.partkey} (${t.relkind})`);
+      }
+    }
     // 45H: parsed-then-dropped table shape. Non-default persistence/
     // replica-identity/reloptions/partition-attachment is not
     // expressible in the schema description -> named diff (measured
@@ -580,10 +649,12 @@ export function diffSchemaCatalog(desc, catalogRows, app = 'backend') {
           'not expressible in Gate A schema description');
       }
       if (col.storage === 'e'
-          || (col.stattarg && col.stattarg !== '-1') || col.options) {
+          || (col.stattarg && col.stattarg !== '-1') || col.options
+          || col.fdwOptions) {
         residuals.columnShapeDetails.push(
           `${name}.${col.name} storage=${col.storage ?? ''} ` +
-          `stattarg=${col.stattarg ?? ''} options=${col.options ?? ''}`);
+          `stattarg=${col.stattarg ?? ''} options=${col.options ?? ''} ` +
+          `fdwoptions=${col.fdwOptions ?? ''}`);
       }
       if (col.collation && col.collation !== 'default') {
         diffs.push(
@@ -755,14 +826,19 @@ export function diffSchemaCatalog(desc, catalogRows, app = 'backend') {
         diffs.push(`${name}: CHECK extra in schema: ${chk.name}`);
       }
     }
-    const catPolicies = cat.policyDetails.map((pol) => ({
+    // 48H: catalog roles aggregate by role OID, schema roles in
+    // written order -- same set in another order false-diffed.
+    const sortRoles = (pol) => ({ ...pol, roles: [...pol.roles].sort() });
+    const catPolicies = cat.policyDetails.map((pol) => sortRoles({
       ...pol,
       qual: canonicalPolicyExpr(pol.qual),
       check: canonicalPolicyExpr(pol.check),
     })).sort((a, b) => a.name.localeCompare(b.name));
-    if (JSON.stringify(sch.policies) !== JSON.stringify(catPolicies)) {
+    const schPolicies = sch.policies.map(sortRoles)
+      .sort((a, b) => a.name.localeCompare(b.name));
+    if (JSON.stringify(schPolicies) !== JSON.stringify(catPolicies)) {
       diffs.push(
-        `${name}: policies schema=${JSON.stringify(sch.policies)} ` +
+        `${name}: policies schema=${JSON.stringify(schPolicies)} ` +
         `catalog=${JSON.stringify(catPolicies)}`,
       );
     }
@@ -804,6 +880,10 @@ export function diffSchemaCatalog(desc, catalogRows, app = 'backend') {
   residuals.operators.sort();
   residuals.casts.sort();
   residuals.opclasses.sort();
+  residuals.databases.sort();
+  residuals.transforms.sort();
+  residuals.textSearch.sort();
+  residuals.nonTableObjects.sort();
   const intentional = new Set(INTENTIONAL_DIFFS[app] ?? []);
   residuals.intentionalDiffs = diffs.filter((d) => intentional.has(d)).sort();
   // Stale allowlist entries are themselves a failure: if history/schema
@@ -908,6 +988,10 @@ export function main(argv = process.argv.slice(2)) {
     `rules=${residuals.rules.length} collations=${residuals.collations.length} ` +
     `operators=${residuals.operators.length} casts=${residuals.casts.length} ` +
     `opclasses=${residuals.opclasses.length} ` +
+    `databases=${residuals.databases.length} ` +
+    `transforms=${residuals.transforms.length} ` +
+    `text-search=${residuals.textSearch.length} ` +
+    `non-table-objects=${residuals.nonTableObjects.length} ` +
     `enum-owner-acl=${residuals.enumDetails.length}`,
   );
   for (const d of residuals.intentionalDiffs ?? []) console.log(` - intentional (allowlisted exact): ${d}`);

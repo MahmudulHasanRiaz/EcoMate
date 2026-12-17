@@ -25,7 +25,7 @@ BEGIN
 END;
 ')),
 actual AS (
-  SELECT c.relname, t.tgname, p.proname,
+  SELECT n.nspname AS schema, c.relname, t.tgname, p.proname,
          (t.tgenabled = 'O' AND (t.tgtype & 19) = 19
           AND (t.tgtype & 108) = 0 AND t.tgattr::text = ''
           AND t.tgqual IS NULL AND t.tgnargs = 0 AND t.tgconstraint = 0
@@ -41,7 +41,7 @@ actual AS (
                         AND NOT p.proleakproof AND NOT p.proisstrict
                         AND p.proconfig
                             = ARRAY['search_path=pg_catalog, public'])) AS shape_ok,
-         ((t.tgname = 'tenant_id_guard'
+         ((n.nspname = 'public' AND t.tgname = 'tenant_id_guard'
           AND p.proname = 'enforce_tenant_id' AND fn.nspname = 'public'
           AND md5(p.prosrc) = '859f21b23cd507367a2d6f5e7a9baa09'
           AND EXISTS (SELECT 1 FROM pg_language l
@@ -55,7 +55,7 @@ actual AS (
           AND t.tgenabled = 'O' AND (t.tgtype & 23) = 23
           AND (t.tgtype & 104) = 0 AND t.tgattr::text = ''
           AND t.tgqual IS NULL AND t.tgnargs = 0 AND t.tgconstraint = 0)
-         OR (c.relname = 'Order'
+         OR (n.nspname = 'public' AND c.relname = 'Order'
           AND t.tgname = 'order_status_transition_writer_insert'
           AND p.proname = 'order_status_transition_writer'
           AND md5(p.prosrc) = '2726afc7e5da77dc91de23af8c4c34db'
@@ -70,7 +70,7 @@ actual AS (
           AND fn.nspname = 'public' AND t.tgenabled = 'O'
           AND t.tgtype = 5 AND t.tgattr::text = ''
           AND t.tgqual IS NULL AND t.tgnargs = 0 AND t.tgconstraint = 0)
-         OR (c.relname = 'Order'
+         OR (n.nspname = 'public' AND c.relname = 'Order'
           AND t.tgname = 'order_status_transition_writer_update'
           AND p.proname = 'order_status_transition_writer'
           AND md5(p.prosrc) = '2726afc7e5da77dc91de23af8c4c34db'
@@ -94,26 +94,26 @@ actual AS (
   JOIN pg_namespace n ON n.oid = c.relnamespace
   JOIN pg_proc p ON p.oid = t.tgfoid
   JOIN pg_namespace fn ON fn.oid = p.pronamespace
-  WHERE n.nspname = 'public' AND NOT t.tgisinternal
-    AND (t.tgname LIKE '%\_touch'
-         OR c.relname IN (SELECT relname FROM expected))
+  WHERE NOT t.tgisinternal
 )
 SELECT
   (SELECT count(*) FROM expected e
     WHERE NOT EXISTS (SELECT 1 FROM actual a
-                      WHERE a.relname = e.relname AND a.tgname = e.tgname
+                      WHERE a.schema = 'public' AND a.relname = e.relname
+                        AND a.tgname = e.tgname
                         AND a.proname = e.fnname AND a.shape_ok)
   ) AS missing,
   (SELECT count(*) FROM actual a
     WHERE NOT a.guard_ok
       AND NOT EXISTS (SELECT 1 FROM expected e
-                      WHERE e.relname = a.relname AND e.tgname = a.tgname
+                      WHERE a.schema = 'public' AND e.relname = a.relname
+                        AND e.tgname = a.tgname
                         AND e.fnname = a.proname AND a.shape_ok)
   ) + (SELECT count(*) FROM pg_rewrite rw
       JOIN pg_class c ON c.oid = rw.ev_class
       JOIN pg_namespace n ON n.oid = c.relnamespace
-      WHERE n.nspname = 'public' AND rw.rulename <> '_RETURN'
-        AND c.relname IN (SELECT relname FROM expected)) + (SELECT count(*) FROM pg_event_trigger) + (SELECT count(*) FROM expected e
+      WHERE rw.rulename <> '_RETURN'
+        AND n.nspname NOT IN ('pg_catalog', 'information_schema')) + (SELECT count(*) FROM pg_event_trigger) + (SELECT count(*) FROM expected e
       WHERE NOT EXISTS (
         SELECT 1 FROM pg_attribute a
         JOIN pg_class c ON c.oid = a.attrelid AND c.relkind IN ('r', 'p')

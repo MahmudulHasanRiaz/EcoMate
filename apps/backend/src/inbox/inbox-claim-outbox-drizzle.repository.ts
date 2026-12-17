@@ -125,6 +125,28 @@ import {
  * strict time.Time JSON wedged the claim forever on a row
  * Packet46-D had just made sweepable).
  *
+ * Packet48-D malformed-stamp-SHAPE parity (Node + standalone
+ * Go, flag OFF): the same poison one layer up. A non-object
+ * metadata.send ("garbage"/123/[]), non-object actor,
+ * non-array/garbage-entry parts, or non-string
+ * v/idempotencyKey/claimOwner/approvalState/outcome/reason
+ * wedged Go stamp decode forever (claim error, attempts
+ * never move, sweep re-enqueues into the same error), while
+ * Node healed it in claimSend — except claimOwner=123 read
+ * as a LIVE lease in SQL (->> '123', JS check said not
+ * live: claim fenced until expiry) and approvalState={}
+ * read as eligible in the sweep (->> NULL), bypassing the
+ * held-approval seam. Canonical both engines: malformed
+ * field = absent, EXCEPT present-but-malformed
+ * approvalState = held (normalized 'pending' on claim
+ * rewrite; never forge approval). SQL type guards
+ * (jsonb_typeof='string') on claimOwner/approvalState/
+ * nextAttemptAt + actor projections; claim stamp rewrite
+ * sanitizes actor/approval/parts; metadata/send merge
+ * bases require jsonb objects (array metadata || stamp
+ * otherwise buries the stamp inside an array). Go decode
+ * drops/sanitizes identically instead of erroring.
+ *
  * Tenant isolation: withTenant GUC + FORCE RLS AND explicit
  * tenant_id = $1 on every statement; cross-tenant id claims
  * as not_found. SQL-first parameterized pure SQL on tx.query;
@@ -322,14 +344,79 @@ function stampPatch(patch: Stamp): string {
   return JSON.stringify(patch);
 }
 
+/**
+ * Packet48-D claim-stamp sanitization (Go stamp decode
+ * verbatim): malformed known fields are absent, never
+ * preserved into the healed stamp — actor must be an
+ * object with a string kind (userId string/null only),
+ * approvalState a string (present-but-malformed = held
+ * 'pending', never forged approval), parts an array of
+ * legacy string keys / {index>=0 int, externalId, key?}
+ * records (garbage entries dropped, order preserved).
+ * Unknown stamp keys survive (Go Extra parity).
+ */
+function sanitizeStampActor(
+  actor: unknown,
+  senderUserId: string | null,
+): Stamp {
+  const record = asRecord(actor);
+  if (typeof record.kind === 'string' && record.kind !== '') {
+    return {
+      kind: record.kind,
+      ...(typeof record.userId === 'string' || record.userId === null
+        ? { userId: record.userId }
+        : {}),
+    };
+  }
+  return senderUserId
+    ? { kind: 'staff', userId: senderUserId }
+    : { kind: 'staff' };
+}
+
+function sanitizeStampApproval(approvalState: unknown): string {
+  if (typeof approvalState === 'string') return approvalState;
+  if (approvalState === undefined || approvalState === null) {
+    return 'approved';
+  }
+  return 'pending';
+}
+
+function sanitizeStampParts(parts: unknown): unknown[] | undefined {
+  if (!Array.isArray(parts)) return undefined;
+  const kept: unknown[] = [];
+  for (const part of parts as unknown[]) {
+    if (typeof part === 'string' && part !== '') {
+      kept.push(part);
+    } else if (part && typeof part === 'object' && !Array.isArray(part)) {
+      const record = part as Record<string, unknown>;
+      if (!Number.isInteger(record.index) || (record.index as number) < 0) {
+        continue;
+      }
+      kept.push({
+        index: record.index,
+        externalId:
+          typeof record.externalId === 'string' ? record.externalId : '',
+        ...(typeof record.key === 'string' && record.key
+          ? { key: record.key }
+          : {}),
+      });
+    }
+  }
+  return kept;
+}
+
 const OWNER_FENCE = `m.metadata -> 'send' ->> 'claimOwner' = $3`;
 /**
  * Packet47-D: pg_input_is_valid guard — a malformed
  * claimUntil is not a live lease (claimSend JS parity),
  * never a cast error poisoning claim/sweep/fail legs.
+ * Packet48-D: claimOwner must be a JSON string — 123/true
+ * read as '123'/'true' via ->> and fenced the row as a
+ * live lease the JS check (typeof string) said was dead.
  */
 const LIVE_CLAIM = `(
-  COALESCE(m.metadata -> 'send' ->> 'claimOwner', '') <> ''
+  jsonb_typeof(m.metadata -> 'send' -> 'claimOwner') = 'string'
+  AND COALESCE(m.metadata -> 'send' ->> 'claimOwner', '') <> ''
   AND (m.metadata -> 'send' ->> 'claimUntil') IS NOT NULL
   AND pg_input_is_valid(
     m.metadata -> 'send' ->> 'claimUntil', 'timestamptz')
@@ -339,26 +426,48 @@ const LIVE_CLAIM = `(
  * Packet46-D sweep eligibility (Go send_sweep.go verbatim):
  * only unstamped/approved rows may be relayed; a stamped
  * pending/rejected row is held (count leg, alert-only).
+ * Packet48-D: present-but-malformed approvalState (123,
+ * true, {}, []) is held too — {} / [] read as NULL via ->>
+ * and bypassed the held seam as if unstamped. Absent/null
+ * stays unstamped-eligible; never forge approval.
  */
 const APPROVAL_ELIGIBLE = `(
-  COALESCE(m.metadata -> 'send' ->> 'approvalState', '') IN ('', 'approved')
+  (m.metadata -> 'send' -> 'approvalState') IS NULL
+  OR jsonb_typeof(m.metadata -> 'send' -> 'approvalState') = 'null'
+  OR (jsonb_typeof(m.metadata -> 'send' -> 'approvalState') = 'string'
+    AND COALESCE(m.metadata -> 'send' ->> 'approvalState', '')
+      IN ('', 'approved'))
 )`;
 /**
  * Packet46-D: a future nextAttemptAt (Go backoff stamp) is
  * not stuck yet — relaying it defeats D8 retry timing.
  * pg_input_is_valid (PG16+) keeps a malformed stamp from
  * cast-poisoning the tenant sweep; malformed = sweepable.
+ * Packet48-D: non-string nextAttemptAt is malformed too
+ * (12345 ->> '12345' is a valid far-future timestamptz and
+ * deferred the row effectively forever; Go decode drops
+ * it, so the sweep must not defer on it either).
  */
 const NOT_DEFERRED = `NOT (
-  COALESCE(m.metadata -> 'send' ->> 'nextAttemptAt', '') <> ''
+  jsonb_typeof(m.metadata -> 'send' -> 'nextAttemptAt') = 'string'
+  AND COALESCE(m.metadata -> 'send' ->> 'nextAttemptAt', '') <> ''
   AND pg_input_is_valid(
     m.metadata -> 'send' ->> 'nextAttemptAt', 'timestamptz')
   AND (m.metadata -> 'send' ->> 'nextAttemptAt')::timestamptz > now()
 )`;
+/**
+ * Packet48-D merge bases: metadata/send must be JSON
+ * objects — array/scalar metadata || stamp object buries
+ * the stamp inside an array where no fence can read it.
+ * Non-object base = empty object (malformed = absent).
+ */
+const METADATA_BASE = `(CASE WHEN jsonb_typeof(m.metadata) = 'object'
+  THEN m.metadata ELSE '{}'::jsonb END)`;
+const SEND_BASE = `(CASE WHEN jsonb_typeof(m.metadata -> 'send') = 'object'
+  THEN m.metadata -> 'send' ELSE '{}'::jsonb END)`;
 const MERGE_STAMP = `metadata = jsonb_set(
-  COALESCE(m.metadata, '{}'::jsonb) ||
-  jsonb_build_object('send',
-    COALESCE(m.metadata -> 'send', '{}'::jsonb) || $STAMP::jsonb),
+  ${METADATA_BASE} ||
+  jsonb_build_object('send', ${SEND_BASE} || $STAMP::jsonb),
   '{send,updatedAt}', to_jsonb(now()))`;
 
 export class InboxClaimOutboxDrizzleRepository {
@@ -424,22 +533,24 @@ export class InboxClaimOutboxDrizzleRepository {
         );
         if (!convRows.length) return { outcome: 'not_found' as const };
         const now = dbNow;
+        const parts = sanitizeStampParts(send.parts);
         const stamp: Stamp = {
           ...send,
           v: 1,
           idempotencyKey: `inbox-send-${messageId}`,
-          actor:
-            send.actor ??
-            (message.senderUserId
-              ? { kind: 'staff', userId: message.senderUserId }
-              : { kind: 'staff' }),
-          approvalState: send.approvalState ?? 'approved',
+          // Packet48-D: malformed actor/approval/parts heal
+          // to the canonical shape (Go decode parity) instead
+          // of being preserved verbatim into the new stamp.
+          actor: sanitizeStampActor(send.actor, message.senderUserId),
+          approvalState: sanitizeStampApproval(send.approvalState),
+          ...(parts ? { parts } : {}),
           claimOwner: owner,
           claimUntil: new Date(
             now.getTime() + leaseSeconds * 1000,
           ).toISOString(),
           updatedAt: now.toISOString(),
         };
+        if (!parts) delete stamp.parts;
         delete stamp.outcome;
         delete stamp.reason;
         delete stamp.nextAttemptAt;
@@ -448,7 +559,7 @@ export class InboxClaimOutboxDrizzleRepository {
         // evaluated on the DB clock. 0 rows = lost the race.
         const claimedRows = await tx.query(
           `UPDATE "InboxMessage" m SET ` +
-            `metadata = COALESCE(m.metadata, '{}'::jsonb) || ` +
+            `metadata = ${METADATA_BASE} || ` +
             `jsonb_build_object('send', $3::jsonb), ` +
             `"updatedAt" = ${NOW_UTC} ` +
             `WHERE m.tenant_id = $1 AND m.id = $2 ` +
@@ -495,9 +606,9 @@ export class InboxClaimOutboxDrizzleRepository {
           `UPDATE "InboxMessage" m SET ` +
             `"externalMessageId" = COALESCE($4, m."externalMessageId"), ` +
             `metadata = jsonb_set(jsonb_set(` +
-            `COALESCE(m.metadata, '{}'::jsonb) || ` +
+            `${METADATA_BASE} || ` +
             `jsonb_build_object('send', ` +
-            `COALESCE(m.metadata -> 'send', '{}'::jsonb) || $5::jsonb), ` +
+            `${SEND_BASE} || $5::jsonb), ` +
             `'{send,claimUntil}', ` +
             `to_jsonb(now() + make_interval(secs => $6))), ` +
             `'{send,updatedAt}', to_jsonb(now())), ` +
@@ -662,11 +773,16 @@ export class InboxClaimOutboxDrizzleRepository {
           `SELECT m.id, m."senderUserId", m.attempts, ` +
             `extract(epoch FROM (${NOW_UTC} - m."createdAt"))::int ` +
             `AS "ageSeconds", ` +
-            `COALESCE(m.metadata -> 'send' -> 'actor' ->> 'kind', '') ` +
+            // Packet48-D: non-string stamp fields project as
+            // absent (kind=7 must not surface as actor '7').
+            `(CASE WHEN jsonb_typeof(m.metadata -> 'send' -> 'actor' -> 'kind') = 'string' ` +
+            `THEN COALESCE(m.metadata -> 'send' -> 'actor' ->> 'kind', '') ELSE '' END) ` +
             `AS "actorKind", ` +
-            `m.metadata -> 'send' -> 'actor' ->> 'userId' ` +
+            `(CASE WHEN jsonb_typeof(m.metadata -> 'send' -> 'actor' -> 'userId') = 'string' ` +
+            `THEN m.metadata -> 'send' -> 'actor' ->> 'userId' END) ` +
             `AS "actorUserId", ` +
-            `COALESCE(m.metadata -> 'send' ->> 'approvalState', '') ` +
+            `(CASE WHEN jsonb_typeof(m.metadata -> 'send' -> 'approvalState') = 'string' ` +
+            `THEN COALESCE(m.metadata -> 'send' ->> 'approvalState', '') ELSE '' END) ` +
             `AS "approvalState" FROM "InboxMessage" m ` +
             `WHERE m.tenant_id = $1 AND m.direction = 'OUTBOUND' ` +
             `AND m.status = 'QUEUED' ` +
@@ -1047,7 +1163,7 @@ export class InboxClaimOutboxDrizzleRepository {
       async (tx) => {
         const rows = await tx.query(
           `UPDATE "InboxMessage" m SET ` +
-            `metadata = COALESCE(m.metadata, '{}'::jsonb) || ` +
+            `metadata = ${METADATA_BASE} || ` +
             `jsonb_build_object('quoteDelivered', false), ` +
             `"updatedAt" = ${NOW_UTC} ` +
             `WHERE m.tenant_id = $1 AND m.id = $2 RETURNING m.id`,
