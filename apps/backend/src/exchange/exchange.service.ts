@@ -27,6 +27,10 @@ import {
   selectExchangeDisplayId,
   selectExchangeReads,
 } from './exchange-drizzle.repository';
+import {
+  ExchangeCreateDrizzleRepository,
+  selectExchangeCreate,
+} from './exchange-create-drizzle.repository';
 
 export interface ExchangeActor {
   userId: string;
@@ -99,6 +103,7 @@ export interface ExchangeSettlement {
 export class ExchangeService {
   private readonly logger = new Logger(ExchangeService.name);
   private readonly drizzleReads?: ExchangeDrizzleRepository;
+  private readonly drizzleCreate?: ExchangeCreateDrizzleRepository;
 
   constructor(
     private readonly prisma: PrismaService,
@@ -116,6 +121,9 @@ export class ExchangeService {
   ) {
     this.drizzleReads = database
       ? new ExchangeDrizzleRepository(database)
+      : undefined;
+    this.drizzleCreate = database
+      ? new ExchangeCreateDrizzleRepository(database)
       : undefined;
   }
 
@@ -146,8 +154,11 @@ export class ExchangeService {
    * return leg, original status+timeline update. Converting
    * needs SQL leaves for applyStock/verify + returns.create +
    * settle in the same tx; converting any leg alone splits
-   * exactly-once credit/stock across pools. Unblocks after
-   * orders-create owning closure lands those leaves.
+   * exactly-once credit/stock across pools. Packet28-B:
+   * 'exchange.create' converts the whole tx (reserve/verify +
+   * returns.create SQL InTx leaves landed); see
+   * exchange-create-drizzle.repository.ts. Pre-tx logic and
+   * post-commit legs stay shared; flag OFF byte-identical.
    * Enabled but unwired throws rather than silently serving
    * Prisma.
    */
@@ -636,6 +647,67 @@ export class ExchangeService {
         : null;
 
     try {
+      // Packet28-B ('exchange.create', flag-off): whole settlement
+      // tx in one withTenant money tx. Pre-tx logic above and
+      // post-commit legs below are shared on both paths.
+      const drizzleCreate = selectExchangeCreate(this.flags, this.drizzleCreate);
+      if (drizzleCreate) {
+        const outcome = await drizzleCreate.repository.createExchange(
+          drizzleCreate.tenantId,
+          {
+            original: {
+              id: original.id,
+              displayId: original.displayId,
+              statusName: original.status.name,
+              customerId: original.customerId,
+              customerEmail: original.customerEmail,
+              customerPhone: original.customerPhone,
+              customerFirstName: original.customerFirstName,
+              customerLastName: original.customerLastName,
+              customerCity: original.customerCity,
+              customerState: original.customerState,
+              customerZip: original.customerZip,
+              customerCountry: original.customerCountry,
+              guestName: original.guestName,
+              guestPhone: original.guestPhone,
+              shippingAddress: original.shippingAddress,
+            },
+            mode,
+            displayId,
+            items: dto.items.map((i) => ({
+              productId: i.productId,
+              variantId: i.variantId ?? null,
+              quantity: i.quantity,
+              price: i.price,
+            })),
+            shipping,
+            discount,
+            discountType,
+            subtotal,
+            total,
+            paymentOptionType: dto.paymentOptionType ?? 'CASH_ON_DELIVERY',
+            customerNotes: dto.customerNotes ?? null,
+            officeNotes: dto.officeNotes ?? null,
+            actor,
+            nowIso: now,
+            paidConfirmed,
+            paidAdjustmentReason,
+            returningItems: returningItems as unknown[],
+            returnReason: dto.returnReason ?? null,
+            resolveStockDecision: (m, op, im, sync) =>
+              this.ordersService.resolveStockDecision(m, op, im, sync),
+          },
+        );
+        this.emitStatusChanged(outcome.exchangeId, outcome.exchangeDisplayId, 'Confirmed');
+        this.emitStatusChanged(original.id, original.displayId, 'Return Pending');
+        this.invalidateAnalytics();
+        return {
+          exchange: await this.findById(outcome.exchangeId),
+          settlement: outcome.settlement,
+          mode,
+          returnRecord: outcome.returnRecord,
+        };
+      }
       const result = await this.prisma.$transaction(async (tx) => {
         // Money-integrity atomic guard: lock the ORIGINAL order row for
         // the whole transaction. Concurrent exchanges against the same

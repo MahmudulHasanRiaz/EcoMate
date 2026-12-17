@@ -12,6 +12,7 @@ import { CLOSURE_FLAGS, type ClosureFlagsService } from '../database/flags';
 import {
   CombosDrizzleRepository,
   selectCombosReads,
+  selectCombosStockGuard,
   selectCombosWrites,
 } from './combos-drizzle.repository';
 import { PrismaService } from '../prisma/prisma.service';
@@ -326,6 +327,12 @@ export class CombosService {
   private async validateComboItems(
     items: { productId: string; variantId?: string; quantity: number }[],
   ) {
+    // Packet28 'combos.stock-guard' (flag OFF): whole guard one
+    // read-only tx; Prisma guard below is the fallback.
+    const drizzle = selectCombosStockGuard(this.flags, this.drizzleReads);
+    if (drizzle) {
+      return drizzle.repository.validateComboItems(drizzle.tenantId, items);
+    }
     const productIds = [...new Set(items.map((i) => i.productId))];
     const products = await this.prisma.product.findMany({
       where: { id: { in: productIds } },
@@ -479,53 +486,53 @@ export class CombosService {
             throw e;
           })
       : await this.prisma.combo.create({
-      data: {
-        name: dto.name,
-        slug: dto.slug,
-        description: dto.description,
-        shortDesc: dto.shortDesc,
-        basePrice: dto.basePrice,
-        salePrice: dto.salePrice,
-        image: dto.image,
-        images: (dto.images || []) as any,
-        categoryId: dto.categoryId,
-        tags: dto.tags as any,
-        seoMeta: dto.seoMeta,
-        isFeatured: dto.isFeatured || false,
-        isActive: dto.isActive ?? true,
-        startDate: dto.startDate
-          ? this.parseDate(dto.startDate, 'startDate')
-          : undefined,
-        endDate: dto.endDate
-          ? this.parseDate(dto.endDate, 'endDate')
-          : undefined,
-        items: {
-          create: dto.items.map((item) => ({
-            productId: item.productId,
-            variantId: item.variantId,
-            quantity: item.quantity,
-            price: item.price,
-          })),
-        },
-      },
-      include: {
-        category: true,
-        items: {
+          data: {
+            name: dto.name,
+            slug: dto.slug,
+            description: dto.description,
+            shortDesc: dto.shortDesc,
+            basePrice: dto.basePrice,
+            salePrice: dto.salePrice,
+            image: dto.image,
+            images: (dto.images || []) as any,
+            categoryId: dto.categoryId,
+            tags: dto.tags as any,
+            seoMeta: dto.seoMeta,
+            isFeatured: dto.isFeatured || false,
+            isActive: dto.isActive ?? true,
+            startDate: dto.startDate
+              ? this.parseDate(dto.startDate, 'startDate')
+              : undefined,
+            endDate: dto.endDate
+              ? this.parseDate(dto.endDate, 'endDate')
+              : undefined,
+            items: {
+              create: dto.items.map((item) => ({
+                productId: item.productId,
+                variantId: item.variantId,
+                quantity: item.quantity,
+                price: item.price,
+              })),
+            },
+          },
           include: {
-            product: {
-              select: {
-                id: true,
-                name: true,
-                slug: true,
-                images: true,
-                basePrice: true,
+            category: true,
+            items: {
+              include: {
+                product: {
+                  select: {
+                    id: true,
+                    name: true,
+                    slug: true,
+                    images: true,
+                    basePrice: true,
+                  },
+                },
+                variant: { select: { id: true, sku: true, price: true } },
               },
             },
-            variant: { select: { id: true, sku: true, price: true } },
           },
-        },
-      },
-      });
+        });
 
     const allUrls = [...(dto.image ? [dto.image] : []), ...(dto.images || [])];
     if (allUrls.length) {
@@ -606,11 +613,7 @@ export class CombosService {
     if (dto.items) {
       await this.validateComboItems(dto.items);
       if (drizzle) {
-        await drizzle.repository.replaceItems(
-          drizzle.tenantId,
-          id,
-          dto.items,
-        );
+        await drizzle.repository.replaceItems(drizzle.tenantId, id, dto.items);
       } else {
         await this.prisma.comboItem.deleteMany({ where: { comboId: id } });
         await this.prisma.comboItem.createMany({
@@ -661,9 +664,7 @@ export class CombosService {
       );
       if (!combo) {
         // findFirstOrThrow parity: P2025 surfaces uncaught.
-        const err = new Error(
-          'No Combo found',
-        ) as Error & { code: string };
+        const err = new Error('No Combo found') as Error & { code: string };
         err.code = 'P2025';
         throw err;
       }

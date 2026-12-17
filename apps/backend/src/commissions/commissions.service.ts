@@ -13,6 +13,7 @@ import { DATABASE_SERVICE } from '../database/database.module';
 import type { DatabaseService } from '../database/database.service';
 import { CLOSURE_FLAGS, type ClosureFlagsService } from '../database/flags';
 import {
+  commissionsDrizzleDeleteRule,
   commissionsDrizzleRead,
   commissionsDrizzleWrite,
 } from './commissions-drizzle.repository';
@@ -146,6 +147,11 @@ export class CommissionsService {
   }
 
   async deleteRule(id: string) {
+    // Packet28 'commissions.delete-rule' (flag OFF).
+    const drizzle = commissionsDrizzleDeleteRule(this.database, this.flags);
+    if (drizzle) {
+      return drizzle.repository.deleteLegacyRule(drizzle.tenantId, id);
+    }
     const existing = await this.prisma.commissionRule.findFirst({
       where: { id },
     });
@@ -381,10 +387,12 @@ export class CommissionsService {
     const drizzle = commissionsEngineDrizzle(this.database, this.flags);
     try {
       earnings = drizzle
-        ? (await drizzle.repository.approvedEarningIds(
-            drizzle.tenantId,
-            orderId,
-          )).map((id) => ({ id }))
+        ? (
+            await drizzle.repository.approvedEarningIds(
+              drizzle.tenantId,
+              orderId,
+            )
+          ).map((id) => ({ id }))
         : await this.prisma.commissionEarning.findMany({
             where: { orderId, status: LedgerStatus.approved },
             select: { id: true },

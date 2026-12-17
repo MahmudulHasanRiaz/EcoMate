@@ -12,6 +12,7 @@ const TENANT_ID = '11111111-2222-4333-8444-555555555555';
 const REGISTRY = {
   'channel-entities.reads': { owner: 'd', description: 't', expiry: 't' },
   'channel-entities.writes': { owner: 'd', description: 't', expiry: 't' },
+  'channel-entities.day-close': { owner: 'd', description: 't', expiry: 't' },
 };
 const D = new Date('2026-12-01T10:00:00.000Z');
 const entityRow = {
@@ -318,7 +319,7 @@ describe('channel-entities.writes closure', () => {
     ).resolves.toBeUndefined();
   });
 
-  it('23505 race -> P2002 raw; dayClose stays Prisma-pinned when writes on', async () => {
+  it('23505 race -> P2002 raw; dayClose stays Prisma when writes on but day-close flag off (packet28)', async () => {
     const race = makeDatabase((text) => {
       if (text.startsWith('INSERT'))
         throw Object.assign(new Error('x'), { code: '23505' });

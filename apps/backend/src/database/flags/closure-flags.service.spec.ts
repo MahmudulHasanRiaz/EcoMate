@@ -243,6 +243,17 @@ describe('ClosureFlagsService (PLAN-v3 §9.8, fail-to-Prisma)', () => {
         'settings.reads',
         'cache-purge.reads',
         'stores.sync-exactly-once',
+        'orders.cancel-return-stock',
+        'security-dashboard.aggregator',
+        'cod-mismatch.recompute',
+        'channel-entities.day-close',
+        'commissions.delete-rule',
+        'combos.stock-guard',
+        'import.ensure-statuses',
+        'provisioning.tenant-bootstrap',
+        'inbox.claim-outbox',
+        'exchange.create',
+        'checkout-leads.convert',
       ].map((key) => ({
         key,
         configuredEnabled: false,
@@ -405,7 +416,7 @@ describe('ClosureFlagsService (PLAN-v3 §9.8, fail-to-Prisma)', () => {
       DRIZZLE_CLOSURES: 'departments.reads',
       DRIZZLE_CLOSURE_DEPARTMENTS_READS_TENANTS: TENANT_A,
     });
-    expect(audit).toHaveLength(204);
+    expect(audit).toHaveLength(215);
     expect(JSON.parse(audit[0])).toEqual({
       event: 'drizzle.closure_flag',
       key: 'departments.reads',
@@ -620,6 +631,17 @@ describe('ClosureFlagsService (PLAN-v3 §9.8, fail-to-Prisma)', () => {
         'settings.reads',
         'cache-purge.reads',
         'stores.sync-exactly-once',
+        'orders.cancel-return-stock',
+        'security-dashboard.aggregator',
+        'cod-mismatch.recompute',
+        'channel-entities.day-close',
+        'commissions.delete-rule',
+        'combos.stock-guard',
+        'import.ensure-statuses',
+        'provisioning.tenant-bootstrap',
+        'inbox.claim-outbox',
+        'exchange.create',
+        'checkout-leads.convert',
       ].map((key) => ({
         event: 'drizzle.closure_flag',
         key,

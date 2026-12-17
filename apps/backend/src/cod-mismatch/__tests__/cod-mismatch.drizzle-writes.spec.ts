@@ -13,6 +13,7 @@ const TENANT_ID = '11111111-2222-4333-8444-555555555555';
 const REGISTRY = {
   'cod-mismatch.reads': { owner: 'd', description: 't', expiry: 't' },
   'cod-mismatch.writes': { owner: 'd', description: 't', expiry: 't' },
+  'cod-mismatch.recompute': { owner: 'd', description: 't', expiry: 't' },
 };
 const makeFlags = (env: Record<string, string>) =>
   new ClosureFlagsService({
@@ -147,7 +148,7 @@ describe('cod-mismatch.writes dual-path', () => {
     ).rejects.toMatchObject({ code: 'P2025' });
   });
 
-  it('flag on: recompute stays Prisma pinned (money computation)', async () => {
+  it('writes on, recompute flag off: recompute stays Prisma (packet28)', async () => {
     const prisma = makePrisma();
     prisma.order.findFirst.mockResolvedValue(null);
     const { database, withTenant } = makeDatabase(happy);

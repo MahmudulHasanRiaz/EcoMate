@@ -42,7 +42,10 @@ import { getTenantContext, requireTenantId } from '../tenancy/tenant-context';
  * throws RefundsTargetCancelledPinnedError before any write and
  * the service falls through to the Prisma pinned path (stock
  * release leg). cancelToo stays pinned (release + dispatch-
- * cancel apply + external courier prepare).
+ * cancel apply + external courier prepare). Packet28-B census:
+ * refused again — restore leaf landing in a parallel batch,
+ * dispatch apply twin + createRefundTx cancel mode still
+ * missing; see refunds.service.ts create() census.
  * Post-commit legs stay where they are on both paths:
  * analytics/COD invalidation and the payment-journal mirror
  * (own 'accounting.journal-posting' closure, after commit).

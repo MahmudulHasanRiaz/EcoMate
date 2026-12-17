@@ -12,6 +12,10 @@ import {
 } from '../database/flags';
 import { CheckoutLeadsDrizzleRepository } from './checkout-leads-drizzle.repository';
 import {
+  CheckoutLeadsConvertDrizzleRepository,
+  selectCheckoutLeadsConvert,
+} from './checkout-leads-convert-drizzle.repository';
+import {
   Injectable,
   NotFoundException,
   BadRequestException,
@@ -47,6 +51,7 @@ import { OrdersService } from '../orders/orders.service';
 export class CheckoutLeadsService {
   private readonly logger = new Logger(CheckoutLeadsService.name);
   private readonly drizzleReads?: CheckoutLeadsDrizzleRepository;
+  private readonly drizzleConvert?: CheckoutLeadsConvertDrizzleRepository;
 
   constructor(
     private readonly prisma: PrismaService,
@@ -73,6 +78,9 @@ export class CheckoutLeadsService {
   ) {
     this.drizzleReads = database
       ? new CheckoutLeadsDrizzleRepository(database)
+      : undefined;
+    this.drizzleConvert = database
+      ? new CheckoutLeadsConvertDrizzleRepository(database)
       : undefined;
   }
 
@@ -771,6 +779,173 @@ private async resolveCanonicalLead(
 
     let fullOrder: any = null;
 
+    // Packet28-B ('checkout-leads.convert', flag-off): whole
+    // conversion tx in one withTenant money tx, lead claimed
+    // exactly-once. Canonical-channel + tracking config are
+    // precomputed read-only legs on this path only (packet26-B
+    // pattern); post-commit journal + return read shared below.
+    const drizzleConvert = selectCheckoutLeadsConvert(
+      this.flags,
+      this.drizzleConvert,
+    );
+    if (drizzleConvert) {
+      const canonical = await this.resolveCanonicalLead(overrides, userId);
+      const configSnapshot =
+        await this.trackingSettings.buildConfigSnapshot();
+      const resolved = resolveChannels({
+        salesChannel: overrides?.salesChannel || 'OFFLINE',
+        source: null,
+        sourcePlatform: overrides?.sourcePlatform || 'PHONE',
+        sourceType: overrides?.sourceType || 'CALL',
+        sourceEntity: overrides?.sourceEntity || null,
+      });
+      const recognition = recognitionPatchFromTimeline([
+        { status: initialStatus.name, timestamp: new Date().toISOString() },
+      ]);
+      const { orderId } = await drizzleConvert.repository.convertLead(
+        drizzleConvert.tenantId,
+        {
+          leadId: id,
+          leadDisplayId: lead.displayId ?? null,
+          leadEmail: lead.email ?? null,
+          leadCtxId: lead.ctxId ?? null,
+          userId,
+          userName,
+          displayId,
+          initialStatus: { id: initialStatus.id, name: initialStatus.name },
+          items,
+          resolvedCustomerId,
+          shippingCharge,
+          discountAmount,
+          discountType,
+          shippingAddress,
+          billingAddress:
+            typeof overrides?.billingAddress === 'object' &&
+            overrides.billingAddress
+              ? overrides.billingAddress
+              : {},
+          canonical: {
+            channel: (canonical.channel as string | null) ?? null,
+            channelEntity: (canonical.channelEntity as string | null) ?? null,
+            sourceSlug: (canonical.sourceSlug as string | null) ?? null,
+            acquisitionType:
+              (canonical.acquisitionType as string | null) ?? null,
+            channelMappedAt: canonical.channelMappedAt as Date,
+          },
+          customerNotes: overrides?.customerNotes ?? null,
+          officeNotes: overrides?.officeNotes ?? null,
+          guestName: guestName ?? null,
+          guestPhone: guestPhone ?? null,
+          salesChannel: (overrides?.salesChannel || 'OFFLINE') as string,
+          sourcePlatform: overrides?.sourcePlatform || 'PHONE',
+          sourceType: overrides?.sourceType || 'CALL',
+          sourceEntity: overrides?.sourceEntity || null,
+          salesChannelType: resolved.salesChannelType,
+          marketingChannel: resolved.marketingChannel,
+          attributionSnapshot,
+          paymentOptionType:
+            overrides?.paymentMode === 'cod'
+              ? 'CASH_ON_DELIVERY'
+              : overrides?.paymentMode === 'partial'
+                ? 'PARTIAL_PAYMENT'
+                : overrides?.paymentMode === 'full'
+                  ? 'FULL_PAYMENT'
+                  : null,
+          partialAmount:
+            overrides?.paymentMode === 'partial'
+              ? (overrides.partialAmount ?? null)
+              : null,
+          paymentMethod: pm ?? null,
+          paymentMode: overrides?.paymentMode ?? null,
+          accountId: overrides?.accountId ?? null,
+          recognition: {
+            firstDeliveredAt: recognition.firstDeliveredAt ?? null,
+            revenueDate: recognition.revenueDate ?? null,
+            revenueDateSource: recognition.revenueDateSource ?? null,
+          },
+          resolveStockDecision: (m, op, im, sync) =>
+            this.ordersService.resolveStockDecision(m, op, im, sync),
+          buildCapture: async (order) => {
+            // Mirrors fireOfflinePurchase field precedence exactly.
+            let email = '';
+            let phone = '';
+            let firstName = '';
+            let lastName = '';
+            if (order.customer) {
+              email = order.customer.email || '';
+              firstName = order.customer.name || '';
+              phone = order.customer.phone || '';
+            }
+            if (!phone) phone = order.guestPhone || '';
+            if (!firstName) firstName = order.guestName || '';
+            return {
+              eventId: `purchase_${order.id}`,
+              eventType: 'Purchase',
+              orderId: order.displayId || order.id,
+              ctxId: order.trackingSessionId || undefined,
+              eventTime: Math.floor(
+                new Date(order.createdAt).getTime() / 1000,
+              ),
+              actionSource: resolveActionSource({
+                sourcePlatform: overrides?.sourcePlatform || 'PHONE',
+                sourceType: overrides?.sourceType || 'CALL',
+                salesChannel: overrides?.salesChannel || 'OFFLINE',
+              } as never),
+              payload: {
+                triggerMode: 'offline',
+                value: order.total,
+                currency: (configSnapshot as any).currency || 'BDT',
+                content_ids: order.items.map(
+                  (i) => i.productId || i.comboId || '',
+                ),
+                content_type: 'product',
+                contents: order.items.map((i) => ({
+                  id: i.productId || i.comboId || '',
+                  quantity: i.quantity,
+                  item_price: Number(i.price),
+                })),
+                num_items: order.items.reduce(
+                  (sum, i) => sum + (i.quantity || 0),
+                  0,
+                ),
+                customerId: resolvedCustomerId ?? undefined,
+                orderId: order.id,
+                customer: {
+                  email: email || undefined,
+                  phone: phone || undefined,
+                  firstName: firstName || undefined,
+                  lastName: lastName || undefined,
+                  country: 'BD',
+                },
+              } as never,
+              configSnapshot,
+            };
+          },
+          onCaptureError: (err) => {
+            this.logger.error('Failed to fire offline purchase:', err);
+          },
+        },
+      );
+      fullOrder = await this.prisma.order.findFirst({
+        where: { id: orderId },
+        include: {
+          customer: true,
+          status: true,
+          items: {
+            include: {
+              product: {
+                select: {
+                  id: true,
+                  name: true,
+                  category: { select: { name: true } },
+                },
+              },
+              combo: { select: { id: true, name: true } },
+            },
+          },
+        },
+      });
+    } else {
     await this.prisma.$transaction(async (tx) => {
       // Chunk 1, Piece A: initial timeline built once so the recognition
       // columns stamp from the exact same entries. initialStatus is the
@@ -1057,6 +1232,7 @@ private async resolveCanonicalLead(
         await this.fireOfflinePurchase(fullOrder, tx);
       }
     });
+    }
 
     // Phase 2: a conversion can record a receipt (the PGW branch settles PAID
     // immediately). Post each paid row's journal — idempotent, and a

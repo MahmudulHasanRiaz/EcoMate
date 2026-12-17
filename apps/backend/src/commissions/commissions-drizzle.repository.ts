@@ -29,8 +29,11 @@ import type { ProfileDisplay } from '../common/identity/profile-display';
  *
  * EXCLUSIONS — stay on Prisma pinned: commission engine
  * recordTransition/qualify/reconcileThresholdCounters (money
- * crediting + counter writes), rules preview/get, legacy
- * deleteRule (FK-cascades earning money rows),
+ * crediting + counter writes), rules preview/get. Packet28
+ * 'commissions.delete-rule' (flag OFF): legacy deleteRule
+ * whole closure one tx (guard FOR UPDATE + tenant-predicated
+ * DELETE; CommissionEarning money rows FK-cascade in the
+ * same tx exactly as on Prisma — no amount is computed).
  * reverseEarning/reverseForOrder/processOrderCommissions +
  * confirmed-status resolution (feeds money writes).
  * Writes (packet20f, 'commissions.writes', flag OFF): rule
@@ -791,6 +794,26 @@ export class CommissionsDrizzleRepository {
   // without excluding self (active-rule update conflicts on
   // both paths — pre-existing Prisma-path behaviour).
 
+  /** deleteRule leg (packet28): guard + delete, one tx. */
+  async deleteLegacyRule(tenantId: string, id: string) {
+    return this.write(tenantId, async (tx) => {
+      const existing = await tx.query(
+        `SELECT id FROM "CommissionRule" ` +
+          `WHERE tenant_id = $1 AND id = $2 LIMIT 1 FOR UPDATE`,
+        [tenantId, id],
+      );
+      if (!existing[0])
+        throw new NotFoundException('Commission rule not found');
+      const deleted = await tx.query(
+        `DELETE FROM "CommissionRule" ` +
+          `WHERE tenant_id = $1 AND id = $2 RETURNING id`,
+        [tenantId, id],
+      );
+      if (!deleted[0]) throw new NotFoundException('Commission rule not found');
+      return { success: true, id };
+    });
+  }
+
   private write<T>(tenantId: string, fn: (tx: Tx) => Promise<T>): Promise<T> {
     return this.database.withTenant(tenantId, fn as never, WRITE_OPTIONS);
   }
@@ -1360,6 +1383,30 @@ export function commissionsDrizzleWrite(
   if (!database) {
     throw new Error(
       'Closure "commissions.writes" is enabled but ' +
+        'DatabaseService is not wired into CommissionsModule; ' +
+        'refusing to silently fall back to Prisma',
+    );
+  }
+  return {
+    repository: new CommissionsDrizzleRepository(database),
+    tenantId: requireTenantId(),
+  };
+}
+
+/** Packet28 selection: 'commissions.delete-rule' (flag OFF). */
+export function commissionsDrizzleDeleteRule(
+  database: DatabaseService | undefined,
+  flags: ClosureFlagsService | undefined,
+): { repository: CommissionsDrizzleRepository; tenantId: string } | null {
+  if (!flags) return null;
+  const tenantId = getTenantContext()?.tenantId;
+  if (
+    !flags.isClosureEnabled('commissions.delete-rule' as ClosureKey, tenantId)
+  )
+    return null;
+  if (!database) {
+    throw new Error(
+      'Closure "commissions.delete-rule" is enabled but ' +
         'DatabaseService is not wired into CommissionsModule; ' +
         'refusing to silently fall back to Prisma',
     );

@@ -146,6 +146,10 @@ import {
   selectOrdersCreate,
 } from './orders-create-drizzle.repository';
 import type { TrackingCaptureInput } from '../tracking/tracking-capture-drizzle.repository';
+import {
+  CancelReturnStockDrizzleRepository,
+  selectCancelReturnStock,
+} from '../stock/cancel-return-stock-drizzle.repository';
 
 // Order-status transition rules live in one place — the runtime gate and the
 // seed share the same map (see order-transitions.ts for the Partial rule).
@@ -524,10 +528,14 @@ export class OrdersService {
     this.drizzleCreate = database
       ? new OrdersCreateDrizzleRepository(database)
       : undefined;
+    this.drizzleCancelReturn = database
+      ? new CancelReturnStockDrizzleRepository(database)
+      : undefined;
   }
 
   private readonly drizzleReads?: OrdersDrizzleRepository;
   private readonly drizzleCreate?: OrdersCreateDrizzleRepository;
+  private readonly drizzleCancelReturn?: CancelReturnStockDrizzleRepository;
 
   /**
    * Dual-path read selection (packet10, products pattern):
@@ -611,6 +619,17 @@ export class OrdersService {
    */
   private drizzleCreateSelection() {
     return selectOrdersCreate(this.flags, this.drizzleCreate);
+  }
+
+  /**
+   * Packet28-A 'orders.cancel-return-stock' owning closure
+   * (flag OFF): trash pre-dispatch whole tx only here;
+   * dispatch-cancel + reconciliation heal select the same
+   * key in their services. Other cancel/return callers stay
+   * Prisma-pinned (repository header census).
+   */
+  private drizzleCancelReturnSelection() {
+    return selectCancelReturnStock(this.flags, this.drizzleCancelReturn);
   }
 
   /**
@@ -782,6 +801,25 @@ export class OrdersService {
       reference,
       tx,
       options,
+    );
+  }
+
+  /**
+   * Packet28-B: pure StockRouter decision for SQL InTx reserve/verify
+   * leaves (exchange.create / checkout-leads.convert owning closures
+   * bind this exactly as orders.create binds it, packet26-D).
+   */
+  resolveStockDecision(
+    availabilityMode: string | null | undefined,
+    opType: string,
+    imEnabled: boolean,
+    syncManagedStock?: boolean,
+  ) {
+    return this.stockRouter.resolve(
+      availabilityMode,
+      opType,
+      imEnabled,
+      syncManagedStock,
     );
   }
 
@@ -8391,7 +8429,24 @@ export class OrdersService {
     ];
 
     const dwTrash = goodsAlreadyLeft ? this.drizzleWrite() : null;
-    if (dwTrash) {
+    const dwCancelReturn = goodsAlreadyLeft
+      ? null
+      : this.drizzleCancelReturnSelection();
+    if (dwCancelReturn) {
+      // Packet28-A whole tx: trashedAt claim + timeline/
+      // recognition + restoreForOrder leaf, one pool.
+      await dwCancelReturn.repository.trashOrderCancelReturn(
+        dwCancelReturn.tenantId,
+        {
+          orderId,
+          timeline,
+          recognition: recognitionPatchFromTimeline(timeline),
+          performedBy,
+        },
+      );
+      // Post-commit (Prisma invalidated inside the tx).
+      await this.cache?.invalidateByPrefix('product:');
+    } else if (dwTrash) {
       // Goods-left branch: single order update, no stock
       // release (pre-dispatch branch below stays Prisma).
       await dwTrash.repository.trashOrderWrite(

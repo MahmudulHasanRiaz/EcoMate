@@ -197,9 +197,23 @@ export class RefundsService {
     // (packet23-A stock leaf covers operate/reserve/deduct/FIFO
     // primitives, not the cycle/settled-claim restore closure);
     // converting here would fork stock truth and split
-    // exactly-once release from the refund tx. Unblocks when
-    // stock owns a SQL restoreForOrder leaf + dispatch-cancel
-    // apply converts with its owning closure.
+    // exactly-once release from the refund tx. Packet28-B census
+    // REFUSED again: a restoreForOrder SQL leaf is landing in a
+    // parallel packet28 batch (orders.cancel-return-stock) but is
+    // not integrated/approved in this batch, dispatch-cancel
+    // apply() has no SQL twin yet (1 updateMany/outcome + timeline
+    // append — small, but its plan/outcomes are produced by
+    // prepare()'s external courier push, which must stay pre-tx),
+    // and createRefundTx hard-refuses active dispatches +
+    // Cancelled targets by design. Converting cancelToo here
+    // would couple this closure to an unintegrated leaf and fork
+    // the dispatch guard. Unblocks when: (1) restoreForOrderInTx
+    // is integrated + golden-proven, (2) dispatch-cancel apply
+    // gains an InTx twin joining the refund tx, (3) createRefundTx
+    // gains a cancel mode (full-coverage cap re-check under the
+    // order lock, Cancelled status + REFUNDED + timeline entries,
+    // release + dispatch apply in that order). targetStatusId=
+    // Cancelled unblocks with (1)+(3) only (no dispatch leg).
     if (!dto.cancelToo && dto.targetStatusId) {
       const drizzle = selectRefundsCreateTargetStatus(
         this.flags,

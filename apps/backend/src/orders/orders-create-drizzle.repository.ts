@@ -41,7 +41,6 @@ import {
   resolvePaymentAccountIdInTx,
 } from '../payments/payment-account-drizzle';
 import {
-  hasExistingPhysicalReservationInTx,
   isInventoryManagementEnabledInTx,
   physicalAvailabilityByWarehouseInTx,
 } from '../stock/stock-read-drizzle';
@@ -50,6 +49,13 @@ import {
   reserveAllocatedInTx,
 } from '../stock/stock-write-drizzle.repository';
 import type { StockEngineDecision } from '../stock/stock-router.service';
+import {
+  choosePhysicalWarehouseExact,
+  ensureActiveCycleInTx,
+  reserveLineInTx,
+} from '../stock/reserve-line-drizzle';
+
+export { choosePhysicalWarehouseExact };
 
 /**
  * Packet26-D — orders.create OWNING closure, dual-path flag OFF
@@ -328,17 +334,6 @@ export function computeCouponPercentageExact(
   return { percent, monetary };
 }
 
-/** choosePhysicalWarehouse twin (pure; preferred warehouse first). */
-export function choosePhysicalWarehouseExact(
-  byWarehouse: Map<string, number>,
-  preferredWarehouseId: string | null | undefined,
-  quantity: number,
-): string | null {
-  const candidates = [...byWarehouse.keys()].sort((a, b) =>
-    a === preferredWarehouseId ? -1 : b === preferredWarehouseId ? 1 : 0,
-  );
-  return candidates.find((w) => (byWarehouse.get(w) ?? 0) >= quantity) ?? null;
-}
 
 /** OrderCreateInternal fields the tx consumes (service-owned type). */
 export interface OrdersCreateInternal {
@@ -2015,24 +2010,12 @@ export class OrdersCreateDrizzleRepository {
     tenantId: string,
     orderId: string,
   ): Promise<string> {
-    const existing = await tx.query(
-      `SELECT osc.id FROM "OrderStockCycle" osc
-       WHERE osc.tenant_id = $1 AND osc."orderId" = $2
-         AND osc.status = 'ACTIVE' LIMIT 1`,
-      [tenantId, orderId],
-    );
-    if (existing[0]) return existing[0].id as string;
-    const cycleId = randomUUID();
-    await tx.query(
-      `INSERT INTO "OrderStockCycle" (tenant_id, id, "orderId", status,
-         "createdAt", "updatedAt")
-       VALUES ($1,$2,$3,'ACTIVE',${NOW_UTC},${NOW_UTC})`,
-      [tenantId, cycleId, orderId],
-    );
-    return cycleId;
+    return ensureActiveCycleInTx(tx, tenantId, orderId);
   }
 
-  /** resolveAndApplyStock('reserve') SQL twin (create path only). */
+  /** resolveAndApplyStock('reserve') SQL twin (create path only).
+   * Packet28-B: delegates to the shared stock/reserve-line leaf
+   * (exchange.create / checkout-leads.convert join the same twin). */
   private async resolveReserveInTx(
     tx: Tx,
     tenantId: string,
@@ -2046,92 +2029,7 @@ export class OrdersCreateDrizzleRepository {
       orderItemId: string;
     },
   ): Promise<void> {
-    if (!params.productId) return;
-    const productRows = await tx.query(
-      `SELECT p."availabilityMode"::text AS "availabilityMode",
-              p."warehouseId", p."syncManagedStock"
-       FROM "Product" p WHERE p.tenant_id = $1 AND p.id = $2 LIMIT 1`,
-      [tenantId, params.productId],
-    );
-    const product = productRows[0];
-    const imEnabled = await isInventoryManagementEnabledInTx(tx, tenantId);
-    const decision = ctx.deps.resolveStockDecision(
-      product?.availabilityMode as string | undefined,
-      'reserve',
-      imEnabled,
-      (product?.syncManagedStock as boolean | null) ?? undefined,
-    );
-    let wh = (product?.warehouseId as string | null) ?? undefined;
-    if (!wh && decision.pi !== 'skip') {
-      const firstStock = await tx.query(
-        `SELECT pi."warehouseId" FROM "PhysicalInventory" pi
-         WHERE pi.tenant_id = $1 AND pi."productId" = $2
-           AND pi."variantId" IS NOT DISTINCT FROM $3
-         ORDER BY pi.id ASC LIMIT 1`,
-        [tenantId, params.productId, params.variantId || null],
-      );
-      if (firstStock[0]) wh = firstStock[0].warehouseId as string;
-    }
-    if (decision.ms !== 'skip') {
-      const shouldApplyMs =
-        !decision.msConditionalOnSync || product?.syncManagedStock;
-      if (shouldApplyMs) {
-        await operateManagedInTx(tx, tenantId, decision.ms as 'reserve', {
-          productId: params.productId,
-          variantId: params.variantId || undefined,
-          quantity: params.quantity,
-          reference: params.reference,
-          performedBy: undefined,
-        });
-        if (decision.ms === 'reserve')
-          await tx.query(
-            `UPDATE "OrderItem" oi SET "managedStockReserved" = true
-             WHERE oi.tenant_id = $1 AND oi.id = $2`,
-            [tenantId, params.orderItemId],
-          );
-      }
-    }
-    if (decision.pi === 'allocate') {
-      const cycleId = await this.ensureActiveCycle(tx, tenantId, params.orderId);
-      const alreadyReserved = await hasExistingPhysicalReservationInTx(
-        tx,
-        tenantId,
-        params.orderId,
-        params.orderItemId,
-        undefined,
-        cycleId,
-      );
-      if (!alreadyReserved) {
-        const availability = await physicalAvailabilityByWarehouseInTx(
-          tx,
-          tenantId,
-          params.productId,
-          params.variantId,
-        );
-        if (availability.rowCount === 0)
-          throw new BadRequestException(
-            `Insufficient physical stock. No physical inventory record found.`,
-          );
-        const chosen = choosePhysicalWarehouseExact(
-          availability.byWarehouse,
-          wh,
-          params.quantity,
-        );
-        if (!chosen)
-          throw new BadRequestException(
-            `Insufficient physical stock. Available: ${availability.totalAvailable}, needed: ${params.quantity}.`,
-          );
-        await reserveAllocatedInTx(tx, tenantId, {
-          orderId: params.orderId,
-          cycleId,
-          orderItemId: params.orderItemId,
-          productId: params.productId,
-          variantId: params.variantId ?? undefined,
-          warehouseId: chosen,
-          quantity: params.quantity,
-        });
-      }
-    }
+    return reserveLineInTx(tx, tenantId, ctx.deps.resolveStockDecision, params);
   }
 }
 

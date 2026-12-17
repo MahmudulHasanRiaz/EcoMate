@@ -272,8 +272,7 @@ export const CLOSURE_REGISTRY = {
   },
   'stores.reads': {
     owner: 'drizzle-migration',
-    description:
-      'Stores module closures served by Drizzle instead of Prisma.',
+    description: 'Stores module closures served by Drizzle instead of Prisma.',
     expiry: 'Remove with the stores Prisma path at L3.',
   },
   'marketing.reads': {
@@ -284,26 +283,22 @@ export const CLOSURE_REGISTRY = {
   },
   'inbox.reads': {
     owner: 'drizzle-migration',
-    description:
-      'Inbox module closures served by Drizzle instead of Prisma.',
+    description: 'Inbox module closures served by Drizzle instead of Prisma.',
     expiry: 'Remove with the inbox Prisma path at L3.',
   },
   'orders.reads': {
     owner: 'drizzle-migration',
-    description:
-      'Orders module closures served by Drizzle instead of Prisma.',
+    description: 'Orders module closures served by Drizzle instead of Prisma.',
     expiry: 'Remove with the orders Prisma path at L3.',
   },
   'stock.reads': {
     owner: 'drizzle-migration',
-    description:
-      'Stock module closures served by Drizzle instead of Prisma.',
+    description: 'Stock module closures served by Drizzle instead of Prisma.',
     expiry: 'Remove with the stock Prisma path at L3.',
   },
   'pos.reads': {
     owner: 'drizzle-migration',
-    description:
-      'POS module closures served by Drizzle instead of Prisma.',
+    description: 'POS module closures served by Drizzle instead of Prisma.',
     expiry: 'Remove with the pos Prisma path at L3.',
   },
   'accounting.reads': {
@@ -314,8 +309,7 @@ export const CLOSURE_REGISTRY = {
   },
   'payroll.reads': {
     owner: 'drizzle-migration',
-    description:
-      'Payroll module closures served by Drizzle instead of Prisma.',
+    description: 'Payroll module closures served by Drizzle instead of Prisma.',
     expiry: 'Remove with the payroll Prisma path at L3.',
   },
   'business-analytics.reads': {
@@ -344,26 +338,22 @@ export const CLOSURE_REGISTRY = {
   },
   'combos.reads': {
     owner: 'drizzle-migration',
-    description:
-      'combos module closures served by Drizzle instead of Prisma.',
+    description: 'combos module closures served by Drizzle instead of Prisma.',
     expiry: 'Remove with the combos Prisma path at L3.',
   },
   'packing.reads': {
     owner: 'drizzle-migration',
-    description:
-      'packing module closures served by Drizzle instead of Prisma.',
+    description: 'packing module closures served by Drizzle instead of Prisma.',
     expiry: 'Remove with the packing Prisma path at L3.',
   },
   'scanner.reads': {
     owner: 'drizzle-migration',
-    description:
-      'scanner module closures served by Drizzle instead of Prisma.',
+    description: 'scanner module closures served by Drizzle instead of Prisma.',
     expiry: 'Remove with the scanner Prisma path at L3.',
   },
   'search.reads': {
     owner: 'drizzle-migration',
-    description:
-      'search module closures served by Drizzle instead of Prisma.',
+    description: 'search module closures served by Drizzle instead of Prisma.',
     expiry: 'Remove with the search Prisma path at L3.',
   },
   'analytics.reads': {
@@ -380,14 +370,12 @@ export const CLOSURE_REGISTRY = {
   },
   'import.reads': {
     owner: 'drizzle-migration',
-    description:
-      'import module closures served by Drizzle instead of Prisma.',
+    description: 'import module closures served by Drizzle instead of Prisma.',
     expiry: 'Remove with the import Prisma path at L3.',
   },
   'rtn.reads': {
     owner: 'drizzle-migration',
-    description:
-      'rtn module closures served by Drizzle instead of Prisma.',
+    description: 'rtn module closures served by Drizzle instead of Prisma.',
     expiry: 'Remove with the rtn Prisma path at L3.',
   },
   'system-settings.reads': {
@@ -422,8 +410,7 @@ export const CLOSURE_REGISTRY = {
   },
   'feed.reads': {
     owner: 'drizzle-migration',
-    description:
-      'feed module closures served by Drizzle instead of Prisma.',
+    description: 'feed module closures served by Drizzle instead of Prisma.',
     expiry: 'Remove with the feed Prisma path at L3.',
   },
   'dispatch.reads': {
@@ -446,14 +433,12 @@ export const CLOSURE_REGISTRY = {
   },
   'backup.reads': {
     owner: 'drizzle-migration',
-    description:
-      'backup module closures served by Drizzle instead of Prisma.',
+    description: 'backup module closures served by Drizzle instead of Prisma.',
     expiry: 'Remove with the backup Prisma path at L3.',
   },
   'users.reads': {
     owner: 'drizzle-migration',
-    description:
-      'users module closures served by Drizzle instead of Prisma.',
+    description: 'users module closures served by Drizzle instead of Prisma.',
     expiry: 'Remove with the users Prisma path at L3.',
   },
   'feature-flags.reads': {
@@ -1193,7 +1178,8 @@ export const CLOSURE_REGISTRY = {
     description:
       'courier-settlement.accounting-posting harder stock/orders closure (packet23, exact-money where money) served by Drizzle instead of Prisma.',
     requires: ['accounting.journal-posting'],
-    expiry: 'Remove with the courier-settlement.accounting-posting Prisma path at L3.',
+    expiry:
+      'Remove with the courier-settlement.accounting-posting Prisma path at L3.',
   },
   'returns.create-adjust': {
     owner: 'drizzle-migration',
@@ -1257,7 +1243,8 @@ export const CLOSURE_REGISTRY = {
     description:
       'courier-settlement.import-commit exactly-once owning closure (packet24, whole-tx, exact-money) served by Drizzle instead of Prisma.',
     requires: ['customer-credit.grant-spend', 'courier-settlement.writes'],
-    expiry: 'Remove with the courier-settlement.import-commit Prisma path at L3.',
+    expiry:
+      'Remove with the courier-settlement.import-commit Prisma path at L3.',
   },
   'refunds.create-target-status': {
     owner: 'drizzle-migration',
@@ -1316,13 +1303,90 @@ export const CLOSURE_REGISTRY = {
       'stores.sync-exactly-once sync-run/webhook-failure/retry ledger whole-method closures (packet27, atomic deliveryKey upsert tenant-guarded, context-less legs stay Prisma) served by Drizzle instead of Prisma.',
     expiry: 'Remove with the stores.sync-exactly-once Prisma path at L3.',
   },
+  'orders.cancel-return-stock': {
+    owner: 'drizzle-migration',
+    packetId: 'packet28',
+    description:
+      'orders.cancel-return-stock restoreForOrder SQL leaf + trash/dispatch-cancel/heal whole-tx owning closures (packet28, order-row lock + conditional flag/reservation claims exactly-once, context-less legs stay Prisma) served by Drizzle instead of Prisma.',
+    expiry: 'Remove with the orders.cancel-return-stock Prisma path at L3.',
+  },
+  'security-dashboard.aggregator': {
+    owner: 'drizzle-migration',
+    packetId: 'packet28',
+    description:
+      'security-dashboard aggregator recalc/cleanup whole methods (packet28, atomic delete+reinsert, bound-parameter raw, tenant-predicated batches) served by Drizzle instead of Prisma.',
+    expiry: 'Remove with the security-dashboard.aggregator Prisma path at L3.',
+  },
+  'cod-mismatch.recompute': {
+    owner: 'drizzle-migration',
+    packetId: 'packet28',
+    description:
+      'cod-mismatch recompute whole-method (packet28, exact bignumber due, one tx, order row lock) served by Drizzle instead of Prisma.',
+    expiry: 'Remove with the cod-mismatch.recompute Prisma path at L3.',
+  },
+  'channel-entities.day-close': {
+    owner: 'drizzle-migration',
+    packetId: 'packet28',
+    description:
+      'channel-entities dayClose whole closure (packet28, exact SQL-numeric expectedBalance, one tx) served by Drizzle instead of Prisma.',
+    expiry: 'Remove with the channel-entities.day-close Prisma path at L3.',
+  },
+  'commissions.delete-rule': {
+    owner: 'drizzle-migration',
+    packetId: 'packet28',
+    description:
+      'commissions legacy deleteRule whole closure (packet28, guard+delete one tx, FK cascade earnings) served by Drizzle instead of Prisma.',
+    expiry: 'Remove with the commissions.delete-rule Prisma path at L3.',
+  },
+  'combos.stock-guard': {
+    owner: 'drizzle-migration',
+    packetId: 'packet28',
+    description:
+      'combos validateComboItems stock guard (packet28, one read-only tx, advisory) served by Drizzle instead of Prisma.',
+    expiry: 'Remove with the combos.stock-guard Prisma path at L3.',
+  },
+  'import.ensure-statuses': {
+    owner: 'drizzle-migration',
+    packetId: 'packet28',
+    description:
+      'import ensureStatuses config leg (packet28, one tx, ON CONFLICT hardening) served by Drizzle instead of Prisma.',
+    expiry: 'Remove with the import.ensure-statuses Prisma path at L3.',
+  },
+  'provisioning.tenant-bootstrap': {
+    owner: 'drizzle-migration',
+    packetId: 'packet28',
+    description:
+      'provisioning.tenant-bootstrap exactly-once whole-op closure (packet28, bootstrap+rollback advisory-locked single tx, owner-reset read, secret legs never selected, CMS template leg pinned Prisma) served by Drizzle instead of Prisma.',
+    expiry: 'Remove with the provisioning.tenant-bootstrap Prisma path at L3.',
+  },
+  'inbox.claim-outbox': {
+    owner: 'drizzle-migration',
+    packetId: 'packet28',
+    description:
+      'inbox.claim-outbox atomic QUEUED claim + owner-fenced send ledger legs (packet28, Go-compatible metadata.send stamp, no external call in tx, secret/window/provider legs stay Prisma) served by Drizzle instead of Prisma.',
+    expiry: 'Remove with the inbox.claim-outbox Prisma path at L3.',
+  },
+  'exchange.create': {
+    owner: 'drizzle-migration',
+    packetId: 'packet28',
+    description:
+      'exchange.create createFromOrder exactly-once owning closure (packet28, whole-tx settlement+reserve/verify+return leg, exact bignumber, original row FOR UPDATE) served by Drizzle instead of Prisma.',
+    expiry: 'Remove with the exchange.create Prisma path at L3.',
+  },
+  'checkout-leads.convert': {
+    owner: 'drizzle-migration',
+    packetId: 'packet28',
+    description:
+      'checkout-leads.convert convertToOrder exactly-once owning closure (packet28, whole-tx claim-first lead conversion, exact bignumber, savepoint offline Purchase capture) served by Drizzle instead of Prisma.',
+    requires: ['tracking.capture'],
+    expiry: 'Remove with the checkout-leads.convert Prisma path at L3.',
+  },
 } as const satisfies Record<string, ClosureDefinition>;
 
 export type ClosureKey = keyof typeof CLOSURE_REGISTRY;
 
 /** `<segment>.<segment>[.<segment>...]`, lower-case, hyphen allowed. */
-export const CLOSURE_KEY_PATTERN =
-  /^[a-z][a-z0-9-]*(\.[a-z][a-z0-9-]*)+$/;
+export const CLOSURE_KEY_PATTERN = /^[a-z][a-z0-9-]*(\.[a-z][a-z0-9-]*)+$/;
 
 /** departments.reads -> DRIZZLE_CLOSURE_DEPARTMENTS_READS */
 export function closureOverrideEnvName(key: string): string {

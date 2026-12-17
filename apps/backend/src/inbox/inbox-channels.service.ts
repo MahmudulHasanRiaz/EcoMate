@@ -41,6 +41,10 @@ import {
   inboxDrizzleWrite,
   inboxDrizzleWriteFor,
 } from './inbox-drizzle.repository';
+import {
+  InboxClaimOutboxDrizzleRepository,
+  inboxClaimOutbox,
+} from './inbox-claim-outbox-drizzle.repository';
 import { TenantEntitlementsService } from '../tenancy/tenant-entitlements.service';
 import { EncryptionService } from '../common/utils/encryption';
 import { normalizePhone, phoneVariants } from '../common/utils/phone-utils';
@@ -234,6 +238,7 @@ export function voiceSendError(
 export class InboxChannelsService {
   private readonly logger = new Logger(InboxChannelsService.name);
   private readonly drizzleReads?: InboxDrizzleRepository;
+  private readonly drizzleClaimRepo?: InboxClaimOutboxDrizzleRepository;
   /** Next allowed webhook-resubscribe heal time per connection id
    * (in-process throttle; see healMetaWebhookSubscriptions). */
   private readonly webhookHealAttempts = new Map<string, number>();
@@ -270,6 +275,9 @@ export class InboxChannelsService {
   ) {
     this.drizzleReads = database
       ? new InboxDrizzleRepository(database)
+      : undefined;
+    this.drizzleClaimRepo = database
+      ? new InboxClaimOutboxDrizzleRepository(database)
       : undefined;
   }
 
@@ -309,6 +317,17 @@ export class InboxChannelsService {
 
   private drizzleWriteFor(tenantId: string) {
     return inboxDrizzleWriteFor(this.drizzleReads, this.flags, tenantId);
+  }
+
+  /**
+   * Dual-path claim selection (packet28-D): 'inbox.claim-outbox'
+   * only — atomic QUEUED claim + owner-fenced send ledger legs.
+   * Flag OFF is today's Prisma attemptSend/markFailed exactly;
+   * connection/token/window/provider legs stay Prisma either
+   * way. See inbox-claim-outbox-drizzle.repository.ts header.
+   */
+  private drizzleClaim() {
+    return inboxClaimOutbox(this.drizzleClaimRepo, this.flags);
   }
 
   /** attachSenderNames on whichever path is selected. */
@@ -1520,12 +1539,37 @@ window.fbAsyncInit=function(){
    */
   async attemptSend(messageId: string): Promise<boolean> {
     const tenantId = requireTenantId();
-    const message = await this.prisma.inboxMessage.findFirst({
-      where: { tenantId, id: messageId },
-      include: { conversation: true },
-    });
-    if (!message || message.status !== 'QUEUED') return true;
-    const conversation = message.conversation;
+    // Packet28-D claim leg: flag-ON, exactly one worker claims
+    // the QUEUED row (tx commits before any external call);
+    // losers no-op. Flag OFF: today's read-then-send Prisma leg.
+    const claim = this.drizzleClaim();
+    const owner = claim ? `node:${randomUUID()}` : null;
+    let message;
+    let conversation;
+    if (claim && owner) {
+      const claimed = await claim.repository.claimSend(
+        claim.tenantId,
+        messageId,
+        owner,
+      );
+      if (
+        claimed.outcome !== 'claimed' ||
+        !claimed.message ||
+        !claimed.conversation
+      ) {
+        return true;
+      }
+      message = claimed.message;
+      conversation = claimed.conversation;
+    } else {
+      const found = await this.prisma.inboxMessage.findFirst({
+        where: { tenantId, id: messageId },
+        include: { conversation: true },
+      });
+      if (!found || found.status !== 'QUEUED') return true;
+      message = found;
+      conversation = found.conversation;
+    }
     const channel = conversation.channel as InboxChannel;
     if (
       (INBOX_CHANNELS as readonly string[]).includes(channel) &&
@@ -1534,16 +1578,26 @@ window.fbAsyncInit=function(){
       await this.markFailed(
         message.id,
         `Feature "${INBOX_CHANNEL_FEATURES[channel]}" is not included in your plan`,
+        owner ?? undefined,
       );
       return true;
     }
     if (channel === 'WEBSITE') {
       // Website chat delivers through the database; a QUEUED website
       // row (auto-reply heal path) is simply SENT.
-      const sent = await this.prisma.inboxMessage.update({
-        where: { id: message.id },
-        data: { status: 'SENT', attempts: { increment: 1 }, lastError: null },
-      });
+      const sent =
+        claim && owner
+          ? await claim.repository.completeSend(
+              claim.tenantId,
+              message.id,
+              owner,
+              message.externalMessageId,
+            )
+          : await this.prisma.inboxMessage.update({
+              where: { id: message.id },
+              data: { status: 'SENT', attempts: { increment: 1 }, lastError: null },
+            });
+      if (!sent) return true; // claim lost; new owner finalizes
       this.events.publishMessage({ tenantId, channel, message: await this.named(tenantId, sent) });
       return true;
     }
@@ -1551,14 +1605,14 @@ window.fbAsyncInit=function(){
       where: { tenantId, id: conversation.connectionId },
     });
     if (!connection || connection.status !== 'CONNECTED' || !connection.accessTokenEnc || !connection.externalAccountId) {
-      await this.markFailed(message.id, 'Channel is not connected');
+      await this.markFailed(message.id, 'Channel is not connected', owner ?? undefined);
       return true;
     }
     const metadata = asRecord(message.metadata);
     const template = asRecord(metadata.template ?? metadata.whatsappTemplate);
     const hasTemplate = Boolean(template.name);
     if (hasTemplate && channel !== 'WHATSAPP') {
-      await this.markFailed(message.id, 'Template messages are only supported on WhatsApp');
+      await this.markFailed(message.id, 'Template messages are only supported on WhatsApp', owner ?? undefined);
       return true;
     }
     // Messaging-window gate (fail-clear, no provider call, no attempt
@@ -1570,7 +1624,7 @@ window.fbAsyncInit=function(){
     if (!hasTemplate) {
       const window = await this.messagingWindow(tenantId, conversation.id, channel, message, metadata);
       if (window.error) {
-        await this.markFailed(message.id, window.error);
+        await this.markFailed(message.id, window.error, owner ?? undefined);
         return true;
       }
       humanAgent = window.humanAgent;
@@ -1580,14 +1634,14 @@ window.fbAsyncInit=function(){
     try {
       token = this.encryption.decrypt(connection.accessTokenEnc);
     } catch {
-      await this.markFailed(message.id, 'Channel token cannot be decrypted; reconnect the channel');
+      await this.markFailed(message.id, 'Channel token cannot be decrypted; reconnect the channel', owner ?? undefined);
       return true;
     }
     try {
       token = await this.freshToken(apps, connection, channel, token);
       const parts = await this.buildSendParts(tenantId, channel, message, metadata, humanAgent);
       if (!parts.length) {
-        await this.markFailed(message.id, 'Message has no deliverable content');
+        await this.markFailed(message.id, 'Message has no deliverable content', owner ?? undefined);
         return true;
       }
       const done = new Set<string>(
@@ -1602,23 +1656,55 @@ window.fbAsyncInit=function(){
         done.add(part.key);
         // Persist progress per part: a retry never re-sends a
         // delivered part (at most the in-flight part can duplicate).
-        await this.prisma.inboxMessage.update({
-          where: { id: message.id },
-          data: {
-            externalMessageId: externalId || message.externalMessageId,
-            metadata: { ...metadata, send: { parts: [...done] } } as never,
-          },
-        });
+        if (claim && owner) {
+          const applied = await claim.repository.recordPartProgress(
+            claim.tenantId,
+            message.id,
+            owner,
+            [...done],
+            externalId || message.externalMessageId,
+          );
+          if (!applied) {
+            // Fenced out (lease reclaimed): stop sending; the
+            // new owner resumes from persisted parts.
+            this.logger.warn(
+              `Inbox send claim lost for message ${message.id}; stopping`,
+            );
+            return true;
+          }
+        } else {
+          await this.prisma.inboxMessage.update({
+            where: { id: message.id },
+            data: {
+              externalMessageId: externalId || message.externalMessageId,
+              metadata: { ...metadata, send: { parts: [...done] } } as never,
+            },
+          });
+        }
       }
-      const sent = await this.prisma.inboxMessage.update({
-        where: { id: message.id },
-        data: {
-          status: 'SENT',
-          externalMessageId: externalId || message.externalMessageId,
-          attempts: { increment: 1 },
-          lastError: null,
-        },
-      });
+      const sent =
+        claim && owner
+          ? await claim.repository.completeSend(
+              claim.tenantId,
+              message.id,
+              owner,
+              externalId || message.externalMessageId,
+            )
+          : await this.prisma.inboxMessage.update({
+              where: { id: message.id },
+              data: {
+                status: 'SENT',
+                externalMessageId: externalId || message.externalMessageId,
+                attempts: { increment: 1 },
+                lastError: null,
+              },
+            });
+      if (!sent) {
+        this.logger.warn(
+          `Inbox send claim lost at finalize for message ${message.id}`,
+        );
+        return true;
+      }
       this.events.publishMessage({ tenantId, channel, message: await this.named(tenantId, sent) });
       return true;
     } catch (error) {
@@ -1626,13 +1712,36 @@ window.fbAsyncInit=function(){
         error instanceof ProviderError
           ? error
           : new ProviderError(error instanceof Error ? error.message : String(error), 0, true);
-      await this.prisma.inboxMessage.update({
-        where: { id: message.id },
-        data: { attempts: { increment: 1 }, lastError: providerError.message },
-      });
-      if (!providerError.retryable) {
-        await this.markFailed(message.id, providerError.message);
-        return true;
+      if (claim && owner) {
+        // Attempts+1 exactly once either way (today's parity):
+        // retryable releases the claim for BullMQ backoff,
+        // terminal fails under the owner.
+        if (providerError.retryable) {
+          await claim.repository.releaseForRetry(
+            claim.tenantId,
+            message.id,
+            owner,
+            providerError.message,
+          );
+        } else {
+          await claim.repository.failSend(
+            claim.tenantId,
+            message.id,
+            owner,
+            providerError.message,
+            true,
+          );
+          return true;
+        }
+      } else {
+        await this.prisma.inboxMessage.update({
+          where: { id: message.id },
+          data: { attempts: { increment: 1 }, lastError: providerError.message },
+        });
+        if (!providerError.retryable) {
+          await this.markFailed(message.id, providerError.message);
+          return true;
+        }
       }
       throw providerError;
     }
@@ -2596,7 +2705,21 @@ window.fbAsyncInit=function(){
     return { ok: true, channel, action, targetAppId: targetAppId ?? null, providerDelivered: true };
   }
 
-  async markFailed(messageId: string, reason: string) {
+  async markFailed(messageId: string, reason: string, owner?: string) {
+    const claim = this.drizzleClaim();
+    if (claim) {
+      // Owner-fenced when called from a claimed attemptSend;
+      // ownerless (processor exhausted-retry) flips only rows
+      // with no live claim, tenant-scoped.
+      await claim.repository.failSend(
+        claim.tenantId,
+        messageId,
+        owner ?? null,
+        reason,
+        false,
+      );
+      return;
+    }
     await this.prisma.inboxMessage.updateMany({
       where: { id: messageId, status: 'QUEUED' },
       data: { status: 'FAILED', lastError: reason },

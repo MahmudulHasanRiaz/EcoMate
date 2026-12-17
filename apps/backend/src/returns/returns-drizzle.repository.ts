@@ -382,6 +382,488 @@ export interface ReturnListFilters {
   limit: number;
 }
 
+
+/** ReturnCounter mint leaf (packet23-D body, packet28-B extract). */
+export async function mintReturnDisplayIdInTx(
+  tx: Tx,
+  tenantId: string,
+): Promise<string> {
+  const { year, month, day } = dhakaDateParts();
+  const dateStr =
+    `${String(year).slice(2)}${String(month).padStart(2, '0')}` +
+    `${String(day).padStart(2, '0')}`;
+  const rows = await tx.query(
+    `INSERT INTO "ReturnCounter" AS c (tenant_id, date, seq) ` +
+      `VALUES ($1, $2, 1) ` +
+      `ON CONFLICT (tenant_id, date) DO UPDATE SET seq = c.seq + 1 ` +
+      `RETURNING c.seq`,
+    [tenantId, dateStr],
+  );
+  return `RTN-${dateStr}-${String(rows[0].seq).padStart(4, '0')}`;
+}
+
+/**
+ * Packet28-B — createReturn SQL InTx leaf, JOINING the caller's
+ * TenantTx (exchange.create Return(EXCHANGE) leg). No closure key
+ * of its own: the owning closure's flag governs; the standalone
+ * 'returns.create-adjust' form below delegates here, so both
+ * shapes run one engine. NOTE for exchange: the order row is
+ * locked FOR UPDATE here — the exchange tx already holds that
+ * lock (same tx, re-entrant), and the 60s duplicate guard +
+ * guard eligibility run exactly as standalone create.
+ */
+export async function createReturnInTx(
+  tx: Tx,
+  tenantId: string,
+  input: CreateReturnMoneyInput,
+): Promise<CreateReturnOutcome> {
+  const shippingAdjustment = input.shippingAdjustment ?? 0;
+  const discountAdjustment = input.discountAdjustment ?? 0;
+  const hasAdjustments =
+    shippingAdjustment !== 0 || discountAdjustment !== 0;
+  try {
+    const orderRows = await tx.query(
+      `SELECT o.id, o."displayId", o."statusId", o."trashedAt", ` +
+        `o.subtotal::text AS subtotal, ` +
+        `o."shippingCharge"::text AS "shippingCharge", ` +
+        `o.discount::text AS discount, o."discountType", ` +
+        `s.name AS "statusName" ` +
+        `FROM "Order" o ` +
+        `LEFT JOIN "OrderStatus" s ON s.id = o."statusId" ` +
+        `AND s.tenant_id = $1 ` +
+        `WHERE o.tenant_id = $1 AND o.id = $2 FOR UPDATE OF o`,
+      [tenantId, input.orderId],
+    );
+    const order = orderRows[0];
+    if (!order || order.trashedAt) {
+      throw new NotFoundException(`Order not found: ${input.orderId}`);
+    }
+    if (!['FULL', 'PARTIAL', 'EXCHANGE'].includes(input.type)) {
+      throw new BadRequestException(
+        `Invalid return type: ${input.type}`,
+      );
+    }
+    const source = input.source ?? 'STAFF';
+    if (!['STAFF', 'COURIER', 'EXCHANGE'].includes(source)) {
+      throw new BadRequestException(
+        `Invalid return source: ${input.source}`,
+      );
+    }
+    if (source !== 'COURIER') {
+      assertNoManualLines([], (input.items ?? []) as never[]);
+    }
+    const items = validateReturnItemsShape(input.items ?? []);
+    const orderItems = await tx.query(
+      `SELECT oi.quantity, oi."productId", oi."variantId", ` +
+        `oi.customization, oi."isManual", oi."manualName", ` +
+        `p.name AS "productName" ` +
+        `FROM "OrderItem" oi ` +
+        `LEFT JOIN "Product" p ON p.id = oi."productId" ` +
+        `AND p.tenant_id = $1 ` +
+        `WHERE oi.tenant_id = $1 AND oi."orderId" = $2 ` +
+        `ORDER BY oi.id ASC`,
+      [tenantId, input.orderId],
+    );
+    const guardItems = orderItems.map((r) => ({
+      quantity: r.quantity,
+      productId: r.productId,
+      variantId: r.variantId,
+      customization: r.customization,
+      isManual: r.isManual,
+      manualName: r.manualName,
+      product:
+        r.productName == null ? null : { name: r.productName },
+    }));
+    if (source !== 'COURIER') {
+      assertNoCustomizedLines(
+        guardItems as never[],
+        items as never[],
+        hasCustomization,
+      );
+      assertNoManualLines(guardItems as never[], items as never[]);
+    }
+
+    // Shared eligibility guard (assertReturnEligible parity).
+    if (input.type !== 'EXCHANGE') {
+      const statusName = order.statusName as string | null;
+      if (!RETURN_ELIGIBLE_STATUSES.includes(statusName as string)) {
+        throw new BadRequestException(
+          `Order is not eligible for return (current: ${statusName ?? 'unknown'}). ` +
+            `Returns can only be created from ${RETURN_ELIGIBLE_STATUSES.join(', ')} orders.`,
+        );
+      }
+      const active = await tx.query(
+        `SELECT r.id, r."displayId", r.type::text AS type, r.items ` +
+          `FROM "Return" r WHERE r.tenant_id = $1 ` +
+          `AND r."orderId" = $2 AND r.status::text <> 'CLOSED' ` +
+          `ORDER BY r."createdAt" DESC, r.id ASC`,
+        [tenantId, input.orderId],
+      );
+      if (input.type === 'FULL' && active.length > 0) {
+        throw new BadRequestException(
+          `Order already has an active return ${active[0].displayId ?? active[0].id}; ` +
+            `close or cancel it first.`,
+        );
+      }
+      if (input.type === 'PARTIAL') {
+        const activeFull = active.find((r) => r.type === 'FULL');
+        if (activeFull) {
+          throw new BadRequestException(
+            `Order already has an active return ${activeFull.displayId ?? activeFull.id}; ` +
+              `close or cancel it first.`,
+          );
+        }
+        if (items.length === 0) {
+          throw new BadRequestException(
+            'Select at least one product to return.',
+          );
+        }
+        const keyOf = (p: string, v?: string | null) =>
+          `${p}::${v ?? ''}`;
+        const orderedQty = new Map<string, number>();
+        for (const line of guardItems) {
+          if (!line.productId) continue;
+          const k = keyOf(
+            line.productId as string,
+            line.variantId as string | null,
+          );
+          orderedQty.set(
+            k,
+            (orderedQty.get(k) ?? 0) + Number(line.quantity ?? 0),
+          );
+        }
+        const returnedQty = new Map<string, number>();
+        for (const row of active) {
+          const rowItems = Array.isArray(row.items) ? row.items : [];
+          for (const it of rowItems as GuardReturnItem[]) {
+            if (!it?.productId) continue;
+            const k = keyOf(it.productId, it.variantId ?? null);
+            returnedQty.set(
+              k,
+              (returnedQty.get(k) ?? 0) +
+                Math.max(0, Math.floor(Number(it.quantity ?? 0))),
+            );
+          }
+        }
+        const fullyReturned =
+          orderedQty.size > 0 &&
+          [...orderedQty.entries()].every(
+            ([k, ordered]) => (returnedQty.get(k) ?? 0) >= ordered,
+          );
+        if (fullyReturned) {
+          throw new BadRequestException('Nothing left to return.');
+        }
+        const names = new Map<string, string>();
+        const nameRows = await tx.query(
+          `SELECT id, name FROM "Product" ` +
+            `WHERE tenant_id = $1 AND id = ANY($2)`,
+          [tenantId, items.map((i) => i.productId)],
+        );
+        for (const r of nameRows)
+          if (r.id)
+            names.set(
+              r.id as string,
+              (r.name as string) ?? (r.id as string),
+            );
+        for (const it of items) {
+          const k = keyOf(it.productId, it.variantId ?? null);
+          const left =
+            (orderedQty.get(k) ?? 0) - (returnedQty.get(k) ?? 0);
+          if (it.quantity > left) {
+            throw new BadRequestException(
+              `Only ${Math.max(0, left)} left to return for ${names.get(it.productId) ?? it.productId}.`,
+            );
+          }
+        }
+      }
+    }
+
+    // 60s duplicate guard, DB-clock window (parity).
+    const recent = await tx.query(
+      `SELECT r.id, r."displayId", r.type::text AS type, r.items, ` +
+        `(r."createdAt" AT TIME ZONE 'UTC') AS "createdAt" ` +
+        `FROM "Return" r WHERE r.tenant_id = $1 ` +
+        `AND r."orderId" = $2 AND r.type::text = $3 ` +
+        `AND r."createdAt" >= ${NOW_UTC} - INTERVAL '60 seconds' ` +
+        `ORDER BY r."createdAt" DESC, r.id ASC`,
+      [tenantId, input.orderId, input.type],
+    );
+    const wanted = canonicalReturnKey(input.orderId, input.type, items);
+    for (const row of recent) {
+      const rowItems = (
+        Array.isArray(row.items) ? row.items : []
+      ) as GuardReturnItem[];
+      if (
+        canonicalReturnKey(
+          input.orderId,
+          (row.type as string) ?? input.type,
+          rowItems,
+        ) === wanted
+      ) {
+        throw new ConflictException(
+          `Duplicate return request — ${row.displayId ?? row.id} ` +
+            `with the same items was created less than a minute ago.`,
+        );
+      }
+    }
+
+    const displayId = await mintReturnDisplayIdInTx(tx, tenantId);
+
+    // Exact-money partial adjustments (resolvePartialAdjustments
+    // parity; adjustment inputs are DTO numbers — String()
+    // shortest-repr into bignumber, stored fields exact ::text).
+    const fmt = (v: string) => moneyToString(roundMoney(v));
+    const signedFmt = (n: number) =>
+      `${n > 0 ? '+' : ''}${fmt(String(n))}`;
+    let adjustment: {
+      newShipping: string;
+      newDiscount: string;
+      newTotal: string;
+      entries: unknown[];
+    } | null = null;
+    if (hasAdjustments) {
+      if (input.type !== 'PARTIAL') {
+        throw new BadRequestException(
+          'Billing adjustments are only supported on partial returns.',
+        );
+      }
+      const shipping = order.shippingCharge as string;
+      const discount = order.discount as string;
+      const subtotal = order.subtotal as string;
+      const discountType =
+        order.discountType === 'percentage' ? 'percentage' : 'flat';
+      const newShipping = roundMoney(
+        addMoney(shipping, String(shippingAdjustment)),
+      );
+      const newDiscount = roundMoney(
+        addMoney(discount, String(discountAdjustment)),
+      );
+      if (newShipping.isNegative()) {
+        throw new BadRequestException(
+          `Shipping charge cannot go below 0 — currently ${fmt(shipping)}, adjustment ${signedFmt(shippingAdjustment)} leaves ${fmt(newShipping.toString())}.`,
+        );
+      }
+      if (newDiscount.isNegative()) {
+        throw new BadRequestException(
+          `Discount cannot go below 0 — currently ${fmt(discount)}, adjustment ${signedFmt(discountAdjustment)} leaves ${fmt(newDiscount.toString())}.`,
+        );
+      }
+      const effectiveDiscount =
+        discountType === 'percentage'
+          ? divMoney(mulMoney(subtotal, newDiscount), '100')
+          : newDiscount;
+      const rawTotal = subMoney(
+        addMoney(subtotal, newShipping),
+        effectiveDiscount,
+      );
+      if (rawTotal.isNegative()) {
+        throw new BadRequestException(
+          `Order total cannot go negative — subtotal ${fmt(subtotal)} + shipping ${fmt(newShipping.toString())} − discount ${fmt(effectiveDiscount.toString())} = ${fmt(rawTotal.toString())}. Reduce the adjustments and try again.`,
+        );
+      }
+      const by = input.performedBy ?? 'staff';
+      const timestamp = new Date().toISOString();
+      const entries: unknown[] = [];
+      if (shippingAdjustment !== 0) {
+        entries.push({
+          type: 'shipping',
+          visibility: 'public',
+          timestamp,
+          oldValue: Number(money(shipping).toString()),
+          newValue: Number(newShipping.toString()),
+          note: `Shipping charge ${signedFmt(shippingAdjustment)} by ${by} during partial return ${displayId}`,
+          performedBy: by,
+        });
+      }
+      if (discountAdjustment !== 0) {
+        entries.push({
+          type: 'discount',
+          visibility: 'public',
+          timestamp,
+          oldValue: Number(money(discount).toString()),
+          newValue: Number(newDiscount.toString()),
+          ...(discountType === 'percentage' ? { discountType } : {}),
+          note: `Discount ${signedFmt(discountAdjustment)} by ${by} during partial return ${displayId}`,
+          performedBy: by,
+        });
+      }
+      adjustment = {
+        newShipping: newShipping.toString(),
+        newDiscount: newDiscount.toString(),
+        newTotal: roundMoney(rawTotal).toString(),
+        entries,
+      };
+    }
+
+    // Mark-original-delivered decision (parity).
+    let decision: {
+      entry: unknown;
+      statusId?: string;
+      markedDelivered: boolean;
+    } | null = null;
+    if (
+      input.markOriginalDelivered !== undefined &&
+      input.type !== 'PARTIAL'
+    ) {
+      throw new BadRequestException(
+        'Marking the original order as delivered is only supported on partial returns.',
+      );
+    }
+    if (input.type === 'PARTIAL') {
+      const by = input.performedBy ?? 'staff';
+      const timestamp = new Date().toISOString();
+      const orderUnits = guardItems
+        .filter((item) => !item.isManual)
+        .reduce(
+          (sum, item) => sum + (Number(item.quantity) || 0),
+          0,
+        );
+      const returnUnits = (input.items ?? []).reduce(
+        (sum: number, item) =>
+          sum + (Number((item as GuardReturnItem)?.quantity) || 0),
+        0,
+      );
+      const coversEveryItem =
+        orderUnits > 0 && returnUnits >= orderUnits;
+      if (coversEveryItem) {
+        if (input.markOriginalDelivered === true) {
+          throw new BadRequestException(
+            'This return covers all items — it cannot mark the original order as Delivered.',
+          );
+        }
+        decision = {
+          markedDelivered: false,
+          entry: {
+            type: 'status',
+            visibility: 'public',
+            timestamp,
+            note: `Delivered-marking skipped — this return covers all items (partial return ${displayId} by ${by})`,
+            performedBy: by,
+          },
+        };
+      } else if (!(input.markOriginalDelivered ?? true)) {
+        decision = {
+          markedDelivered: false,
+          entry: {
+            type: 'status',
+            visibility: 'public',
+            timestamp,
+            note: `Order left for courier status updates on partial return ${displayId} by ${by}`,
+            performedBy: by,
+          },
+        };
+      } else {
+        const deliveredRows = await tx.query(
+          `SELECT id FROM "OrderStatus" ` +
+            `WHERE tenant_id = $1 AND name = 'Delivered' ` +
+            `ORDER BY id ASC LIMIT 1`,
+          [tenantId],
+        );
+        if (!deliveredRows.length) {
+          throw new BadRequestException(
+            'Order status configuration is incomplete',
+          );
+        }
+        const deliveredId = deliveredRows[0].id as string;
+        decision = {
+          markedDelivered: true,
+          entry: {
+            type: 'status',
+            visibility: 'public',
+            timestamp,
+            oldValue: (order.statusName as string | null) ?? null,
+            newValue: 'Delivered',
+            note: `Original order marked Delivered on partial return ${displayId} by ${by}`,
+            performedBy: by,
+          },
+          ...(order.statusId !== deliveredId
+            ? { statusId: deliveredId }
+            : {}),
+        };
+      }
+    }
+
+    const inserted = await tx.query(
+      `INSERT INTO "Return" AS r (tenant_id, id, "orderId", ` +
+        `"displayId", type, status, items, reason, source, ` +
+        `courier, "createdBy", "courierReturnId", "courierStatus", ` +
+        `"exchangeOrderId", "createdAt", "updatedAt") VALUES ` +
+        `($1, gen_random_uuid()::text, $2, $3, $4::"ReturnType", ` +
+        `'REQUESTED'::"ReturnStatus", $5::jsonb, $6, ` +
+        `$7::"ReturnSource", $8, $9, $10, $11, $12, ` +
+        `${NOW_UTC}, ${NOW_UTC}) RETURNING ${RETURN_COLS('r')}`,
+      [
+        tenantId,
+        input.orderId,
+        displayId,
+        input.type,
+        JSON.stringify(items),
+        input.reason ?? null,
+        source,
+        input.courier ?? null,
+        input.performedBy ?? null,
+        input.courierReturnId ?? null,
+        input.courierStatus ?? null,
+        input.exchangeOrderId ?? null,
+      ],
+    );
+    const ret = mapReturn(inserted[0]);
+
+    if (adjustment || decision?.statusId) {
+      const params: unknown[] = [tenantId, input.orderId];
+      const sets: string[] = [];
+      if (adjustment) {
+        params.push(
+          adjustment.newShipping,
+          adjustment.newDiscount,
+          adjustment.newTotal,
+        );
+        sets.push(
+          `"shippingCharge" = $${params.length - 2}::numeric`,
+          `discount = $${params.length - 1}::numeric`,
+          `total = $${params.length}::numeric`,
+        );
+      }
+      if (decision?.statusId) {
+        params.push(decision.statusId);
+        sets.push(`"statusId" = $${params.length}`);
+      }
+      sets.push(`"updatedAt" = ${NOW_UTC}`);
+      const updated = await tx.query(
+        `UPDATE "Order" AS o SET ${sets.join(', ')} ` +
+          `WHERE o.tenant_id = $1 AND o.id = $2 RETURNING o.id`,
+        params,
+      );
+      if (!updated.length)
+        throw codedErrorRet('P2025', 'Record to update not found (Order)');
+    }
+    const timelineEntries = [
+      ...(adjustment?.entries ?? []),
+      ...(decision ? [decision.entry] : []),
+    ];
+    if (timelineEntries.length) {
+      await tx.query(
+        `UPDATE "Order" AS o SET timeline = ` +
+          `COALESCE(o.timeline, '[]'::jsonb) || $3::jsonb, ` +
+          `"updatedAt" = ${NOW_UTC} ` +
+          `WHERE o.tenant_id = $1 AND o.id = $2 RETURNING o.id`,
+        [tenantId, input.orderId, JSON.stringify(timelineEntries)],
+      );
+    }
+    return {
+      ret,
+      displayId,
+      orderDisplayId: (order.displayId as string | null) ?? null,
+      hasAdjustments,
+      shippingAdjustment,
+      discountAdjustment,
+      markedDelivered: decision ? decision.markedDelivered : null,
+    };
+  } catch (err) {
+    rethrowMappedRet(err);
+  }
+}
+
 export class ReturnsDrizzleRepository {
   constructor(private readonly database: Pick<DatabaseService, 'withTenant'>) {}
 
@@ -632,18 +1114,7 @@ export class ReturnsDrizzleRepository {
     tx: Tx,
     tenantId: string,
   ): Promise<string> {
-    const { year, month, day } = dhakaDateParts();
-    const dateStr =
-      `${String(year).slice(2)}${String(month).padStart(2, '0')}` +
-      `${String(day).padStart(2, '0')}`;
-    const rows = await tx.query(
-      `INSERT INTO "ReturnCounter" AS c (tenant_id, date, seq) ` +
-        `VALUES ($1, $2, 1) ` +
-        `ON CONFLICT (tenant_id, date) DO UPDATE SET seq = c.seq + 1 ` +
-        `RETURNING c.seq`,
-      [tenantId, dateStr],
-    );
-    return `RTN-${dateStr}-${String(rows[0].seq).padStart(4, '0')}`;
+    return mintReturnDisplayIdInTx(tx, tenantId);
   }
 
   /**
@@ -655,455 +1126,9 @@ export class ReturnsDrizzleRepository {
     tenantId: string,
     input: CreateReturnMoneyInput,
   ): Promise<CreateReturnOutcome> {
-    const shippingAdjustment = input.shippingAdjustment ?? 0;
-    const discountAdjustment = input.discountAdjustment ?? 0;
-    const hasAdjustments =
-      shippingAdjustment !== 0 || discountAdjustment !== 0;
     return this.database.withTenant(
       tenantId,
-      async (tx) => {
-        try {
-          const orderRows = await tx.query(
-            `SELECT o.id, o."displayId", o."statusId", o."trashedAt", ` +
-              `o.subtotal::text AS subtotal, ` +
-              `o."shippingCharge"::text AS "shippingCharge", ` +
-              `o.discount::text AS discount, o."discountType", ` +
-              `s.name AS "statusName" ` +
-              `FROM "Order" o ` +
-              `LEFT JOIN "OrderStatus" s ON s.id = o."statusId" ` +
-              `AND s.tenant_id = $1 ` +
-              `WHERE o.tenant_id = $1 AND o.id = $2 FOR UPDATE OF o`,
-            [tenantId, input.orderId],
-          );
-          const order = orderRows[0];
-          if (!order || order.trashedAt) {
-            throw new NotFoundException(`Order not found: ${input.orderId}`);
-          }
-          if (!['FULL', 'PARTIAL', 'EXCHANGE'].includes(input.type)) {
-            throw new BadRequestException(
-              `Invalid return type: ${input.type}`,
-            );
-          }
-          const source = input.source ?? 'STAFF';
-          if (!['STAFF', 'COURIER', 'EXCHANGE'].includes(source)) {
-            throw new BadRequestException(
-              `Invalid return source: ${input.source}`,
-            );
-          }
-          if (source !== 'COURIER') {
-            assertNoManualLines([], (input.items ?? []) as never[]);
-          }
-          const items = validateReturnItemsShape(input.items ?? []);
-          const orderItems = await tx.query(
-            `SELECT oi.quantity, oi."productId", oi."variantId", ` +
-              `oi.customization, oi."isManual", oi."manualName", ` +
-              `p.name AS "productName" ` +
-              `FROM "OrderItem" oi ` +
-              `LEFT JOIN "Product" p ON p.id = oi."productId" ` +
-              `AND p.tenant_id = $1 ` +
-              `WHERE oi.tenant_id = $1 AND oi."orderId" = $2 ` +
-              `ORDER BY oi.id ASC`,
-            [tenantId, input.orderId],
-          );
-          const guardItems = orderItems.map((r) => ({
-            quantity: r.quantity,
-            productId: r.productId,
-            variantId: r.variantId,
-            customization: r.customization,
-            isManual: r.isManual,
-            manualName: r.manualName,
-            product:
-              r.productName == null ? null : { name: r.productName },
-          }));
-          if (source !== 'COURIER') {
-            assertNoCustomizedLines(
-              guardItems as never[],
-              items as never[],
-              hasCustomization,
-            );
-            assertNoManualLines(guardItems as never[], items as never[]);
-          }
-
-          // Shared eligibility guard (assertReturnEligible parity).
-          if (input.type !== 'EXCHANGE') {
-            const statusName = order.statusName as string | null;
-            if (!RETURN_ELIGIBLE_STATUSES.includes(statusName as string)) {
-              throw new BadRequestException(
-                `Order is not eligible for return (current: ${statusName ?? 'unknown'}). ` +
-                  `Returns can only be created from ${RETURN_ELIGIBLE_STATUSES.join(', ')} orders.`,
-              );
-            }
-            const active = await tx.query(
-              `SELECT r.id, r."displayId", r.type::text AS type, r.items ` +
-                `FROM "Return" r WHERE r.tenant_id = $1 ` +
-                `AND r."orderId" = $2 AND r.status::text <> 'CLOSED' ` +
-                `ORDER BY r."createdAt" DESC, r.id ASC`,
-              [tenantId, input.orderId],
-            );
-            if (input.type === 'FULL' && active.length > 0) {
-              throw new BadRequestException(
-                `Order already has an active return ${active[0].displayId ?? active[0].id}; ` +
-                  `close or cancel it first.`,
-              );
-            }
-            if (input.type === 'PARTIAL') {
-              const activeFull = active.find((r) => r.type === 'FULL');
-              if (activeFull) {
-                throw new BadRequestException(
-                  `Order already has an active return ${activeFull.displayId ?? activeFull.id}; ` +
-                    `close or cancel it first.`,
-                );
-              }
-              if (items.length === 0) {
-                throw new BadRequestException(
-                  'Select at least one product to return.',
-                );
-              }
-              const keyOf = (p: string, v?: string | null) =>
-                `${p}::${v ?? ''}`;
-              const orderedQty = new Map<string, number>();
-              for (const line of guardItems) {
-                if (!line.productId) continue;
-                const k = keyOf(
-                  line.productId as string,
-                  line.variantId as string | null,
-                );
-                orderedQty.set(
-                  k,
-                  (orderedQty.get(k) ?? 0) + Number(line.quantity ?? 0),
-                );
-              }
-              const returnedQty = new Map<string, number>();
-              for (const row of active) {
-                const rowItems = Array.isArray(row.items) ? row.items : [];
-                for (const it of rowItems as GuardReturnItem[]) {
-                  if (!it?.productId) continue;
-                  const k = keyOf(it.productId, it.variantId ?? null);
-                  returnedQty.set(
-                    k,
-                    (returnedQty.get(k) ?? 0) +
-                      Math.max(0, Math.floor(Number(it.quantity ?? 0))),
-                  );
-                }
-              }
-              const fullyReturned =
-                orderedQty.size > 0 &&
-                [...orderedQty.entries()].every(
-                  ([k, ordered]) => (returnedQty.get(k) ?? 0) >= ordered,
-                );
-              if (fullyReturned) {
-                throw new BadRequestException('Nothing left to return.');
-              }
-              const names = new Map<string, string>();
-              const nameRows = await tx.query(
-                `SELECT id, name FROM "Product" ` +
-                  `WHERE tenant_id = $1 AND id = ANY($2)`,
-                [tenantId, items.map((i) => i.productId)],
-              );
-              for (const r of nameRows)
-                if (r.id)
-                  names.set(
-                    r.id as string,
-                    (r.name as string) ?? (r.id as string),
-                  );
-              for (const it of items) {
-                const k = keyOf(it.productId, it.variantId ?? null);
-                const left =
-                  (orderedQty.get(k) ?? 0) - (returnedQty.get(k) ?? 0);
-                if (it.quantity > left) {
-                  throw new BadRequestException(
-                    `Only ${Math.max(0, left)} left to return for ${names.get(it.productId) ?? it.productId}.`,
-                  );
-                }
-              }
-            }
-          }
-
-          // 60s duplicate guard, DB-clock window (parity).
-          const recent = await tx.query(
-            `SELECT r.id, r."displayId", r.type::text AS type, r.items, ` +
-              `(r."createdAt" AT TIME ZONE 'UTC') AS "createdAt" ` +
-              `FROM "Return" r WHERE r.tenant_id = $1 ` +
-              `AND r."orderId" = $2 AND r.type::text = $3 ` +
-              `AND r."createdAt" >= ${NOW_UTC} - INTERVAL '60 seconds' ` +
-              `ORDER BY r."createdAt" DESC, r.id ASC`,
-            [tenantId, input.orderId, input.type],
-          );
-          const wanted = canonicalReturnKey(input.orderId, input.type, items);
-          for (const row of recent) {
-            const rowItems = (
-              Array.isArray(row.items) ? row.items : []
-            ) as GuardReturnItem[];
-            if (
-              canonicalReturnKey(
-                input.orderId,
-                (row.type as string) ?? input.type,
-                rowItems,
-              ) === wanted
-            ) {
-              throw new ConflictException(
-                `Duplicate return request — ${row.displayId ?? row.id} ` +
-                  `with the same items was created less than a minute ago.`,
-              );
-            }
-          }
-
-          const displayId = await this.mintReturnDisplayId(tx, tenantId);
-
-          // Exact-money partial adjustments (resolvePartialAdjustments
-          // parity; adjustment inputs are DTO numbers — String()
-          // shortest-repr into bignumber, stored fields exact ::text).
-          const fmt = (v: string) => moneyToString(roundMoney(v));
-          const signedFmt = (n: number) =>
-            `${n > 0 ? '+' : ''}${fmt(String(n))}`;
-          let adjustment: {
-            newShipping: string;
-            newDiscount: string;
-            newTotal: string;
-            entries: unknown[];
-          } | null = null;
-          if (hasAdjustments) {
-            if (input.type !== 'PARTIAL') {
-              throw new BadRequestException(
-                'Billing adjustments are only supported on partial returns.',
-              );
-            }
-            const shipping = order.shippingCharge as string;
-            const discount = order.discount as string;
-            const subtotal = order.subtotal as string;
-            const discountType =
-              order.discountType === 'percentage' ? 'percentage' : 'flat';
-            const newShipping = roundMoney(
-              addMoney(shipping, String(shippingAdjustment)),
-            );
-            const newDiscount = roundMoney(
-              addMoney(discount, String(discountAdjustment)),
-            );
-            if (newShipping.isNegative()) {
-              throw new BadRequestException(
-                `Shipping charge cannot go below 0 — currently ${fmt(shipping)}, adjustment ${signedFmt(shippingAdjustment)} leaves ${fmt(newShipping.toString())}.`,
-              );
-            }
-            if (newDiscount.isNegative()) {
-              throw new BadRequestException(
-                `Discount cannot go below 0 — currently ${fmt(discount)}, adjustment ${signedFmt(discountAdjustment)} leaves ${fmt(newDiscount.toString())}.`,
-              );
-            }
-            const effectiveDiscount =
-              discountType === 'percentage'
-                ? divMoney(mulMoney(subtotal, newDiscount), '100')
-                : newDiscount;
-            const rawTotal = subMoney(
-              addMoney(subtotal, newShipping),
-              effectiveDiscount,
-            );
-            if (rawTotal.isNegative()) {
-              throw new BadRequestException(
-                `Order total cannot go negative — subtotal ${fmt(subtotal)} + shipping ${fmt(newShipping.toString())} − discount ${fmt(effectiveDiscount.toString())} = ${fmt(rawTotal.toString())}. Reduce the adjustments and try again.`,
-              );
-            }
-            const by = input.performedBy ?? 'staff';
-            const timestamp = new Date().toISOString();
-            const entries: unknown[] = [];
-            if (shippingAdjustment !== 0) {
-              entries.push({
-                type: 'shipping',
-                visibility: 'public',
-                timestamp,
-                oldValue: Number(money(shipping).toString()),
-                newValue: Number(newShipping.toString()),
-                note: `Shipping charge ${signedFmt(shippingAdjustment)} by ${by} during partial return ${displayId}`,
-                performedBy: by,
-              });
-            }
-            if (discountAdjustment !== 0) {
-              entries.push({
-                type: 'discount',
-                visibility: 'public',
-                timestamp,
-                oldValue: Number(money(discount).toString()),
-                newValue: Number(newDiscount.toString()),
-                ...(discountType === 'percentage' ? { discountType } : {}),
-                note: `Discount ${signedFmt(discountAdjustment)} by ${by} during partial return ${displayId}`,
-                performedBy: by,
-              });
-            }
-            adjustment = {
-              newShipping: newShipping.toString(),
-              newDiscount: newDiscount.toString(),
-              newTotal: roundMoney(rawTotal).toString(),
-              entries,
-            };
-          }
-
-          // Mark-original-delivered decision (parity).
-          let decision: {
-            entry: unknown;
-            statusId?: string;
-            markedDelivered: boolean;
-          } | null = null;
-          if (
-            input.markOriginalDelivered !== undefined &&
-            input.type !== 'PARTIAL'
-          ) {
-            throw new BadRequestException(
-              'Marking the original order as delivered is only supported on partial returns.',
-            );
-          }
-          if (input.type === 'PARTIAL') {
-            const by = input.performedBy ?? 'staff';
-            const timestamp = new Date().toISOString();
-            const orderUnits = guardItems
-              .filter((item) => !item.isManual)
-              .reduce(
-                (sum, item) => sum + (Number(item.quantity) || 0),
-                0,
-              );
-            const returnUnits = (input.items ?? []).reduce(
-              (sum: number, item) =>
-                sum + (Number((item as GuardReturnItem)?.quantity) || 0),
-              0,
-            );
-            const coversEveryItem =
-              orderUnits > 0 && returnUnits >= orderUnits;
-            if (coversEveryItem) {
-              if (input.markOriginalDelivered === true) {
-                throw new BadRequestException(
-                  'This return covers all items — it cannot mark the original order as Delivered.',
-                );
-              }
-              decision = {
-                markedDelivered: false,
-                entry: {
-                  type: 'status',
-                  visibility: 'public',
-                  timestamp,
-                  note: `Delivered-marking skipped — this return covers all items (partial return ${displayId} by ${by})`,
-                  performedBy: by,
-                },
-              };
-            } else if (!(input.markOriginalDelivered ?? true)) {
-              decision = {
-                markedDelivered: false,
-                entry: {
-                  type: 'status',
-                  visibility: 'public',
-                  timestamp,
-                  note: `Order left for courier status updates on partial return ${displayId} by ${by}`,
-                  performedBy: by,
-                },
-              };
-            } else {
-              const deliveredRows = await tx.query(
-                `SELECT id FROM "OrderStatus" ` +
-                  `WHERE tenant_id = $1 AND name = 'Delivered' ` +
-                  `ORDER BY id ASC LIMIT 1`,
-                [tenantId],
-              );
-              if (!deliveredRows.length) {
-                throw new BadRequestException(
-                  'Order status configuration is incomplete',
-                );
-              }
-              const deliveredId = deliveredRows[0].id as string;
-              decision = {
-                markedDelivered: true,
-                entry: {
-                  type: 'status',
-                  visibility: 'public',
-                  timestamp,
-                  oldValue: (order.statusName as string | null) ?? null,
-                  newValue: 'Delivered',
-                  note: `Original order marked Delivered on partial return ${displayId} by ${by}`,
-                  performedBy: by,
-                },
-                ...(order.statusId !== deliveredId
-                  ? { statusId: deliveredId }
-                  : {}),
-              };
-            }
-          }
-
-          const inserted = await tx.query(
-            `INSERT INTO "Return" AS r (tenant_id, id, "orderId", ` +
-              `"displayId", type, status, items, reason, source, ` +
-              `courier, "createdBy", "courierReturnId", "courierStatus", ` +
-              `"exchangeOrderId", "createdAt", "updatedAt") VALUES ` +
-              `($1, gen_random_uuid()::text, $2, $3, $4::"ReturnType", ` +
-              `'REQUESTED'::"ReturnStatus", $5::jsonb, $6, ` +
-              `$7::"ReturnSource", $8, $9, $10, $11, $12, ` +
-              `${NOW_UTC}, ${NOW_UTC}) RETURNING ${RETURN_COLS('r')}`,
-            [
-              tenantId,
-              input.orderId,
-              displayId,
-              input.type,
-              JSON.stringify(items),
-              input.reason ?? null,
-              source,
-              input.courier ?? null,
-              input.performedBy ?? null,
-              input.courierReturnId ?? null,
-              input.courierStatus ?? null,
-              input.exchangeOrderId ?? null,
-            ],
-          );
-          const ret = mapReturn(inserted[0]);
-
-          if (adjustment || decision?.statusId) {
-            const params: unknown[] = [tenantId, input.orderId];
-            const sets: string[] = [];
-            if (adjustment) {
-              params.push(
-                adjustment.newShipping,
-                adjustment.newDiscount,
-                adjustment.newTotal,
-              );
-              sets.push(
-                `"shippingCharge" = $${params.length - 2}::numeric`,
-                `discount = $${params.length - 1}::numeric`,
-                `total = $${params.length}::numeric`,
-              );
-            }
-            if (decision?.statusId) {
-              params.push(decision.statusId);
-              sets.push(`"statusId" = $${params.length}`);
-            }
-            sets.push(`"updatedAt" = ${NOW_UTC}`);
-            const updated = await tx.query(
-              `UPDATE "Order" AS o SET ${sets.join(', ')} ` +
-                `WHERE o.tenant_id = $1 AND o.id = $2 RETURNING o.id`,
-              params,
-            );
-            if (!updated.length)
-              throw codedErrorRet('P2025', 'Record to update not found (Order)');
-          }
-          const timelineEntries = [
-            ...(adjustment?.entries ?? []),
-            ...(decision ? [decision.entry] : []),
-          ];
-          if (timelineEntries.length) {
-            await tx.query(
-              `UPDATE "Order" AS o SET timeline = ` +
-                `COALESCE(o.timeline, '[]'::jsonb) || $3::jsonb, ` +
-                `"updatedAt" = ${NOW_UTC} ` +
-                `WHERE o.tenant_id = $1 AND o.id = $2 RETURNING o.id`,
-              [tenantId, input.orderId, JSON.stringify(timelineEntries)],
-            );
-          }
-          return {
-            ret,
-            displayId,
-            orderDisplayId: (order.displayId as string | null) ?? null,
-            hasAdjustments,
-            shippingAdjustment,
-            discountAdjustment,
-            markedDelivered: decision ? decision.markedDelivered : null,
-          };
-        } catch (err) {
-          rethrowMappedRet(err);
-        }
-      },
+      (tx) => createReturnInTx(tx, tenantId, input),
       MONEY_OPTIONS,
     );
   }

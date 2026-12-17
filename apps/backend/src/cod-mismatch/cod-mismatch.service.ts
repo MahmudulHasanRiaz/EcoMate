@@ -13,7 +13,10 @@ import {
   type ClosureKey,
 } from '../database/flags';
 import { getTenantContext, requireTenantId } from '../tenancy/tenant-context';
-import { CodMismatchDrizzleRepository } from './cod-mismatch-drizzle.repository';
+import {
+  CodMismatchDrizzleRepository,
+  selectCodMismatchRecompute,
+} from './cod-mismatch-drizzle.repository';
 import { deriveOrderDue } from '../common/finance/order-due';
 import {
   receivedReturnValue,
@@ -113,6 +116,13 @@ export class CodMismatchService {
    * from every collectable-affecting mutation (Task 4). Returns alerts
    * raised/refreshed in this run. */
   async recompute(orderId: string) {
+    // Packet28 'cod-mismatch.recompute' (flag OFF): whole-method
+    // exact-bignumber twin in one tx; Prisma float path below is
+    // the fallback until flip.
+    const drizzle = selectCodMismatchRecompute(this.flags, this.drizzleReads);
+    if (drizzle) {
+      return drizzle.repository.recompute(drizzle.tenantId, orderId);
+    }
     const order = await this.prisma.order.findFirst({
       where: { id: orderId },
       include: {

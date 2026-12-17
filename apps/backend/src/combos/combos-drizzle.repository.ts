@@ -1,4 +1,5 @@
 import { randomUUID } from 'node:crypto';
+import { BadRequestException, NotFoundException } from '@nestjs/common';
 import { Prisma } from '@prisma/client';
 import type { DatabaseService } from '../database/database.service';
 import type { ClosureFlagsService, ClosureKey } from '../database/flags';
@@ -15,8 +16,12 @@ import { getTenantContext, requireTenantId } from '../tenancy/tenant-context';
  * exactly (slug guard -> stock validation -> write; update ->
  * validate -> replace items) so error precedence matches Prisma.
  *
- * EXCLUSIONS — pinned Prisma: validateComboItems stock-guard
- * reads (stock surface) and MediaService sync/detach (external
+ * Packet28 'combos.stock-guard' (flag OFF): validateComboItems
+ * whole guard in ONE read-only withTenant tx (product+variant
+ * stock counters, inventory_enabled setting, physical levels;
+ * exact service branch semantics/messages; advisory guard —
+ * no reservation, same as Prisma). EXCLUSIONS — pinned
+ * Prisma: MediaService sync/detach (external
  * download + media-attachment writes; never atomic with the combo
  * row on the Prisma path either). Money: basePrice/salePrice/item
  * price are Decimal(10,2) pass-through only — bound as exact
@@ -309,6 +314,138 @@ function escapeLike(value: string): string {
 
 export class CombosDrizzleRepository {
   constructor(private readonly database: Pick<DatabaseService, 'withTenant'>) {}
+
+  /** validateComboItems leg (packet28): stock guard reads. */
+  async validateComboItems(
+    tenantId: string,
+    items: { productId: string; variantId?: string; quantity: number }[],
+  ): Promise<void> {
+    return this.database.withTenant(
+      tenantId,
+      async (tx) => {
+        const productIds = [...new Set(items.map((i) => i.productId))];
+        const products = await tx.query(
+          `SELECT id, name, "availabilityMode"::text AS "availabilityMode", ` +
+            `stock AS "managedStockQuantity", "reservedStock", "manageStock" ` +
+            `FROM "Product" WHERE tenant_id = $1 AND id = ANY($2)`,
+          [tenantId, productIds],
+        );
+        const variants = productIds.length
+          ? await tx.query(
+              `SELECT id, "productId", stock AS "managedStockQuantity", ` +
+                `"reservedStock" FROM "ProductVariant" ` +
+                `WHERE tenant_id = $1 AND "productId" = ANY($2)`,
+              [tenantId, productIds],
+            )
+          : [];
+        const variantsByProduct = new Map<string, Row[]>();
+        for (const v of variants) {
+          const list = variantsByProduct.get(v.productId as string) ?? [];
+          list.push(v);
+          variantsByProduct.set(v.productId as string, list);
+        }
+        const productMap = new Map(
+          products.map((prod) => [
+            prod.id as string,
+            {
+              ...prod,
+              variants: variantsByProduct.get(prod.id as string) ?? [],
+            },
+          ]),
+        );
+        const setting = await tx.query(
+          `SELECT value FROM "SystemSetting" ` +
+            `WHERE tenant_id = $1 AND key = 'inventory_enabled' LIMIT 1`,
+          [tenantId],
+        );
+        const imEnabled = setting[0]?.value === 'true';
+        const icProductIds = products
+          .filter((prod) => prod.availabilityMode === 'INVENTORY_CONTROLLED')
+          .map((prod) => prod.id as string);
+        const physicalByProduct = new Map<string, number>();
+        const physicalByVariant = new Map<string, number>();
+        if (imEnabled && icProductIds.length > 0) {
+          const rows = await tx.query(
+            `SELECT "productId", "variantId", quantity, "reservedQuantity" ` +
+              `FROM "PhysicalInventory" ` +
+              `WHERE tenant_id = $1 AND "productId" = ANY($2)`,
+            [tenantId, icProductIds],
+          );
+          for (const row of rows) {
+            const available = Math.max(
+              0,
+              (row.quantity as number) - (row.reservedQuantity as number),
+            );
+            physicalByProduct.set(
+              row.productId as string,
+              (physicalByProduct.get(row.productId as string) ?? 0) + available,
+            );
+            if (row.variantId) {
+              physicalByVariant.set(
+                row.variantId as string,
+                (physicalByVariant.get(row.variantId as string) ?? 0) +
+                  available,
+              );
+            }
+          }
+        }
+        for (const item of items) {
+          const product = productMap.get(item.productId) as
+            (Row & { variants: Row[] }) | undefined;
+          if (!product)
+            throw new NotFoundException(`Product ${item.productId} not found`);
+          if (item.variantId) {
+            const hasVariant = product.variants.some(
+              (v) => v.id === item.variantId,
+            );
+            if (!hasVariant)
+              throw new BadRequestException(
+                `Variant ${item.variantId} does not belong to product ${item.productId}`,
+              );
+          }
+          const mode =
+            (product.availabilityMode as string | null) ?? 'MANAGED_STOCK';
+          if (mode === 'ALWAYS_IN_STOCK') continue;
+          if (mode === 'ALWAYS_OUT_OF_STOCK') {
+            throw new BadRequestException(
+              `Product "${product.name}" is always out of stock and cannot be added to a combo`,
+            );
+          }
+          if (mode === 'INVENTORY_CONTROLLED') {
+            if (!imEnabled) {
+              throw new BadRequestException(
+                `Product "${product.name}" is stocked in physical inventory, but Inventory Management is disabled — it cannot be added to a combo`,
+              );
+            }
+            const available = item.variantId
+              ? (physicalByVariant.get(item.variantId) ?? 0)
+              : (physicalByProduct.get(item.productId) ?? 0);
+            if (item.quantity > available) {
+              throw new BadRequestException(
+                `Insufficient stock for product "${product.name}"`,
+              );
+            }
+            continue;
+          }
+          if (!product.manageStock) continue;
+          const variant = item.variantId
+            ? product.variants.find((v) => v.id === item.variantId)
+            : undefined;
+          const available = variant
+            ? (variant.managedStockQuantity as number) -
+              ((variant.reservedStock as number | null) ?? 0)
+            : (product.managedStockQuantity as number) -
+              ((product.reservedStock as number | null) ?? 0);
+          if (item.quantity > available) {
+            throw new BadRequestException(
+              `Insufficient stock for product "${product.name}"`,
+            );
+          }
+        }
+      },
+      READ_OPTIONS,
+    );
+  }
 
   /** Shared filter WHERE; params[0] is tenantId, binds append. */
   private filterWhere(filters: ComboListFilters, params: unknown[]): string {
@@ -724,8 +861,7 @@ export class CombosDrizzleRepository {
             ...mapRow(r, ITEM),
             product:
               r['p__id'] == null ? null : mapRow(r, PRODUCT_CREATE, 'p__'),
-            variant:
-              r['v__id'] == null ? null : mapRow(r, VARIANT_LIST, 'v__'),
+            variant: r['v__id'] == null ? null : mapRow(r, VARIANT_LIST, 'v__'),
           })),
         };
       },
@@ -767,9 +903,13 @@ export class CombosDrizzleRepository {
             sets.push(`${column} = ${bind(input[key])}`);
         }
         if (input.basePrice !== undefined)
-          sets.push(`"basePrice" = ${bind(decParam(input.basePrice))}::numeric`);
+          sets.push(
+            `"basePrice" = ${bind(decParam(input.basePrice))}::numeric`,
+          );
         if (input.salePrice !== undefined)
-          sets.push(`"salePrice" = ${bind(decParam(input.salePrice))}::numeric`);
+          sets.push(
+            `"salePrice" = ${bind(decParam(input.salePrice))}::numeric`,
+          );
         const jsonFields: Array<[keyof ComboWriteInput, string]> = [
           ['images', 'images'],
           ['tags', 'tags'],
@@ -875,4 +1015,23 @@ export class CombosDrizzleRepository {
       WRITE_OPTIONS,
     );
   }
+}
+
+/** Packet28 selection: 'combos.stock-guard' (flag OFF). */
+export function selectCombosStockGuard(
+  flags: ClosureFlagsService | undefined,
+  repository: CombosDrizzleRepository | undefined,
+): { repository: CombosDrizzleRepository; tenantId: string } | null {
+  if (!flags) return null;
+  const tenantId = getTenantContext()?.tenantId;
+  if (!flags.isClosureEnabled('combos.stock-guard' as ClosureKey, tenantId))
+    return null;
+  if (!repository) {
+    throw new Error(
+      'Closure "combos.stock-guard" is enabled but DatabaseService ' +
+        'is not wired into CombosModule; refusing to silently ' +
+        'fall back to Prisma',
+    );
+  }
+  return { repository, tenantId: requireTenantId() };
 }

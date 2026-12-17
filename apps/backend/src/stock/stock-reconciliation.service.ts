@@ -21,6 +21,11 @@ import {
   StockDrizzleRepository,
   selectStockReads,
 } from './stock-drizzle.repository';
+import {
+  CancelReturnStockDrizzleRepository,
+  selectCancelReturnStock,
+} from './cancel-return-stock-drizzle.repository';
+import { CacheService } from '../cache/cache.service';
 
 export type InventoryVerifyScope = 'MANAGED' | 'WAREHOUSE' | 'BIN';
 
@@ -118,6 +123,7 @@ export interface HealAllResult {
 export class StockReconciliationService implements OnApplicationBootstrap {
   private readonly logger = new Logger(StockReconciliationService.name);
   private readonly drizzleReads?: StockDrizzleRepository;
+  private readonly drizzleCancelReturn?: CancelReturnStockDrizzleRepository;
 
   constructor(
     private readonly prisma: PrismaService,
@@ -134,9 +140,16 @@ export class StockReconciliationService implements OnApplicationBootstrap {
     @Optional()
     @Inject(CLOSURE_FLAGS)
     private flags?: ClosureFlagsService,
+    // Packet28-A post-commit product-cache invalidation for
+    // the SQL heal closure (global CacheModule; optional so
+    // manual constructions stay Prisma).
+    @Optional() private readonly cache?: CacheService,
   ) {
     this.drizzleReads = database
       ? new StockDrizzleRepository(database)
+      : undefined;
+    this.drizzleCancelReturn = database
+      ? new CancelReturnStockDrizzleRepository(database)
       : undefined;
   }
 
@@ -315,6 +328,26 @@ export class StockReconciliationService implements OnApplicationBootstrap {
       return 'noop';
     }
     if (['Cancelled', 'Returned'].includes(status)) {
+      const dwCancelReturn = selectCancelReturnStock(
+        this.flags,
+        this.drizzleCancelReturn,
+      );
+      if (dwCancelReturn) {
+        // Packet28-A 'orders.cancel-return-stock' whole tx
+        // (flag OFF): order lock + pending probe +
+        // restoreForOrder leaf, one pool.
+        const moved =
+          await dwCancelReturn.repository.healCancelledReturned(
+            dwCancelReturn.tenantId,
+            {
+              orderId,
+              referencePrefix: status === 'Returned' ? 'return' : 'cancel',
+            },
+          );
+        // Post-commit (Prisma invalidated inside the tx).
+        await this.cache?.invalidateByPrefix('product:');
+        return moved ? 'restored' : 'noop';
+      }
       const moved = await this.prisma.$transaction(async (tx) => {
         const prefix = status === 'Returned' ? 'return' : 'cancel';
         // restoreForOrder returns void, so probe for pending restore work

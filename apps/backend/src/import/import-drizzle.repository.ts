@@ -1,5 +1,6 @@
+import { randomUUID } from 'node:crypto';
 import type { DatabaseService } from '../database/database.service';
-import type { ClosureFlagsService } from '../database/flags';
+import type { ClosureFlagsService, ClosureKey } from '../database/flags';
 import { getTenantContext, requireTenantId } from '../tenancy/tenant-context';
 
 /**
@@ -24,9 +25,12 @@ import { getTenantContext, requireTenantId } from '../tenancy/tenant-context';
  *    attribute/order creation and update, stock levelling, money
  *    fields on imported orders). Packet20i write census: 19 sites
  *    (import.service 16, order-import $transaction order+items 2,
- *    ensureStatuses orderStatus.create 1) — ALL pinned import
- *    execution/stock/money/exactly-once; no SAFE config/status
- *    leg exists, no 'import.writes' closure.
+ *    ensureStatuses orderStatus.create 1). Packet28
+ *    'import.ensure-statuses' (flag OFF) converts ONLY
+ *    ensureStatuses (config/status leg, whole closure one tx,
+ *    ON CONFLICT (tenant_id,name) race hardening vs Prisma
+ *    P2002); the other 18 write sites stay pinned import
+ *    execution/stock/money/exactly-once, no 'import.writes'.
  * What converts is exactly the read-only preload that runs BEFORE
  * any row is written: product-import cache preload (8 Prisma sites:
  * category/tag/brand/attribute+values/media/product/variant
@@ -306,8 +310,63 @@ const READ_OPTIONS = {
   operationClass: 'read',
 } as const;
 
+const WRITE_OPTIONS = {
+  accessMode: 'read-write',
+  operationClass: 'write',
+} as const;
+
 export class ImportDrizzleRepository {
   constructor(private readonly database: Pick<DatabaseService, 'withTenant'>) {}
+
+  /**
+   * ensureStatuses leg (packet28): existing statuses +
+   * create-missing in ONE read-write tx. Returns name->id for
+   * every status plus the names actually created (service
+   * logs them, Prisma parity).
+   */
+  async ensureStatuses(
+    tenantId: string,
+    wanted: { name: string; color: string }[],
+  ): Promise<{ nameToId: Map<string, string>; created: string[] }> {
+    return this.database.withTenant(
+      tenantId,
+      async (tx) => {
+        const existing = await tx.query(
+          `SELECT id, name FROM "OrderStatus" WHERE tenant_id = $1`,
+          [tenantId],
+        );
+        const nameToId = new Map(
+          existing.map((row) => [row.name as string, row.id as string]),
+        );
+        const created: string[] = [];
+        const nowIso = new Date().toISOString();
+        for (const { name, color } of wanted) {
+          if (nameToId.has(name)) continue;
+          const rows = await tx.query(
+            `INSERT INTO "OrderStatus" (tenant_id, id, name, color, ` +
+              `"nextStatuses", "isInitial", "isFinal", "sortOrder", ` +
+              `"createdAt") VALUES ($1, $2, $3, $4, '[]'::jsonb, ` +
+              `false, false, 0, ($5::timestamptz AT TIME ZONE 'UTC')) ` +
+              `ON CONFLICT (tenant_id, name) DO NOTHING RETURNING id`,
+            [tenantId, randomUUID(), name, color, nowIso],
+          );
+          if (rows[0]) {
+            nameToId.set(name, rows[0].id as string);
+            created.push(name);
+          } else {
+            const winner = await tx.query(
+              `SELECT id FROM "OrderStatus" ` +
+                `WHERE tenant_id = $1 AND name = $2 LIMIT 1`,
+              [tenantId, name],
+            );
+            if (winner[0]) nameToId.set(name, winner[0].id as string);
+          }
+        }
+        return { nameToId, created };
+      },
+      WRITE_OPTIONS,
+    );
+  }
 
   /**
    * Product-import cache preload in ONE read-only tenant
@@ -561,6 +620,25 @@ export function selectImportDrizzleRead(
       'Closure "import.reads" is enabled but DatabaseService ' +
         'is not wired into ImportModule; refusing to silently ' +
         'fall back to Prisma',
+    );
+  }
+  return { repository, tenantId: requireTenantId() };
+}
+
+/** Packet28 selection: 'import.ensure-statuses' (flag OFF). */
+export function selectImportEnsureStatuses(
+  flags: ClosureFlagsService | undefined,
+  repository: ImportDrizzleRepository | undefined,
+): ImportDrizzleRead | null {
+  if (!flags) return null;
+  const tenantId = getTenantContext()?.tenantId;
+  if (!flags.isClosureEnabled('import.ensure-statuses' as ClosureKey, tenantId))
+    return null;
+  if (!repository) {
+    throw new Error(
+      'Closure "import.ensure-statuses" is enabled but ' +
+        'DatabaseService is not wired into ImportModule; refusing ' +
+        'to silently fall back to Prisma',
     );
   }
   return { repository, tenantId: requireTenantId() };

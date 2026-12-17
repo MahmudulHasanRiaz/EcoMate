@@ -47,6 +47,17 @@ function stockKeyOf(productId: string, variantId?: string | null): string {
  * stock-reconciliation heal. A whole restoreForOrder SQL leaf
  * is its own packet; converting a leg here splits exactly-once
  * release/restore from the owning closure.
+ *
+ * Packet28-A: that leaf now exists
+ * (cancel-return-stock-drizzle.repository.ts restoreForOrderInTx,
+ * key 'orders.cancel-return-stock', flag OFF) with three whole-tx
+ * owning closures wired (orders trash pre-dispatch, dispatch
+ * sync-Cancelled, reconciliation heal Cancelled/Returned).
+ * This Prisma service remains the flag-OFF path and the pinned
+ * path for every other caller (orders updateStatus/
+ * cancelByCustomer/bulk, refunds, rtn, returns item-level,
+ * damageWriteOff, holdReservationForReturnPending) until their
+ * owning closures convert onto the leaf.
  */
 @Injectable()
 export class CancelReturnStockService {

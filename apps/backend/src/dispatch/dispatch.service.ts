@@ -47,6 +47,10 @@ import {
   selectDispatchReads,
   selectDispatchWrites,
 } from './dispatch-drizzle.repository';
+import {
+  CancelReturnStockDrizzleRepository,
+  selectCancelReturnStock,
+} from '../stock/cancel-return-stock-drizzle.repository';
 
 // Actors that represent automated processes rather than a logged-in staff
 // member. They must never move an order that is already 'Partial'.
@@ -174,6 +178,7 @@ export interface DispatchSyncSummary {
 export class DispatchService {
   private readonly logger = new Logger(DispatchService.name);
   private readonly drizzleReads?: DispatchDrizzleRepository;
+  private readonly drizzleCancelReturn?: CancelReturnStockDrizzleRepository;
 
   constructor(
     private readonly prisma: PrismaService,
@@ -205,6 +210,9 @@ export class DispatchService {
   ) {
     this.drizzleReads = database
       ? new DispatchDrizzleRepository(database)
+      : undefined;
+    this.drizzleCancelReturn = database
+      ? new CancelReturnStockDrizzleRepository(database)
       : undefined;
   }
 
@@ -813,7 +821,29 @@ export class DispatchService {
       },
     ];
 
-    if (targetName === 'Cancelled') {
+    const dwCancelReturn =
+      targetName === 'Cancelled'
+        ? selectCancelReturnStock(this.flags, this.drizzleCancelReturn)
+        : null;
+    if (dwCancelReturn) {
+      // Packet28-A 'orders.cancel-return-stock' whole tx
+      // (flag OFF): actor GUCs + status claim + timeline/
+      // recognition + restoreForOrder leaf, one pool.
+      await dwCancelReturn.repository.dispatchCancelOrder(
+        dwCancelReturn.tenantId,
+        {
+          orderId,
+          statusId: targetStatus.id,
+          timeline,
+          recognition: recognitionPatchFromTimeline(timeline),
+          performedBy,
+          actorType: transitionActorTypeFor(performedBy),
+          note: `Sync from dispatch (${dispatchStatus})`,
+        },
+      );
+      // Post-commit (Prisma invalidated inside the tx).
+      await this.cache?.invalidateByPrefix('product:');
+    } else if (targetName === 'Cancelled') {
       // A dispatch-driven cancel is an order-cancel entry point: the status
       // write and the shared managed+physical release commit atomically.
       await this.prisma.$transaction(async (tx) => {

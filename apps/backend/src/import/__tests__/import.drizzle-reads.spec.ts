@@ -49,6 +49,11 @@ const REGISTERED = {
       'Import module preload read closures served by Drizzle instead of Prisma.',
     expiry: 'Remove with the import Prisma preload read path at L3.',
   },
+  'import.ensure-statuses': {
+    owner: 'drizzle-migration',
+    description: 'test',
+    expiry: 'test',
+  },
 };
 
 function makeFlags(env: Record<string, string>): ClosureFlagsService {
@@ -633,7 +638,8 @@ describe('OrderImportService batch-preload selection', () => {
     const result = await inTenant(() => service.importFromCsv(ordersCsv(51)));
 
     expect(result.summary.ordersSkipped).toBe(51);
-    expect(spy).toHaveBeenCalledTimes(1);
+    // packet28: ensure-statuses evaluated once + preload reads once.
+    expect(spy).toHaveBeenCalledTimes(2);
     expect(withTenant).toHaveBeenCalledTimes(2);
   });
 });
@@ -642,9 +648,11 @@ describe('pinned Prisma surface (source)', () => {
   const read = (rel: string) =>
     fs.readFileSync(path.join(__dirname, rel), 'utf8');
 
-  it('repository is read-only pure SQL: no writes, no raw-unsafe', () => {
+  it('repository writes only ensureStatuses OrderStatus insert (packet28), no raw-unsafe', () => {
     const repo = read('../import-drizzle.repository.ts');
-    expect(repo).not.toMatch(/\b(INSERT INTO|UPDATE\s+"|DELETE FROM)\b/);
+    expect(repo).toMatch(/INSERT INTO "OrderStatus"/);
+    expect(repo).not.toMatch(/INSERT INTO "(?!OrderStatus)/);
+    expect(repo).not.toMatch(/\b(UPDATE\s+"|DELETE FROM)\b/);
     expect(repo).not.toContain('$queryRawUnsafe');
     expect(repo).not.toContain('sql.raw');
     expect(repo).not.toContain('withPlatform');

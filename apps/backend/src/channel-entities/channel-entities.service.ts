@@ -11,6 +11,7 @@ import { CLOSURE_FLAGS, type ClosureFlagsService } from '../database/flags';
 import {
   ChannelEntitiesDrizzleRepository,
   selectChannelEntitiesReads,
+  selectChannelEntitiesDayClose,
   selectChannelEntitiesWrites,
 } from './channel-entities-drizzle.repository';
 import { UnknownClosureError } from '../database/flags';
@@ -965,10 +966,32 @@ export class ChannelEntitiesService {
   }
   /**
    * Close every still-open session opened that day; returns the Z
-   * report. PINNED Prisma (packet18-D): expectedBalance money
-   * arithmetic over paid order totals — never split across pools.
+   * report. Packet28 dual-path above; Prisma float loop below is
+   * the fallback — never split across pools.
    */
   async dayClose(showroomId: string, dto: DayCloseDto) {
+    // Packet28 'channel-entities.day-close' (flag OFF): whole
+    // closure one tx, exact SQL-numeric expectedBalance; the
+    // Z report re-read below is the existing reads path.
+    const drizzle = selectChannelEntitiesDayClose(
+      this.flags,
+      this.drizzleReads,
+    );
+    if (drizzle) {
+      const day = dto.date ? dhakaDayRange(dto.date).start! : startOfDhakaDay();
+      const next = new Date(day.getTime() + 86400000);
+      const closedSessions = await drizzle.repository.dayClose(
+        drizzle.tenantId,
+        showroomId,
+        day,
+        next,
+        dto,
+      );
+      return {
+        closedSessions,
+        z: await this.dayCloseReport(showroomId, dto.date),
+      };
+    }
     const z = await this.dayCloseReport(showroomId, dto.date);
     const open = z.sessions.filter((s) => s.status === 'open');
     for (const s of open) {

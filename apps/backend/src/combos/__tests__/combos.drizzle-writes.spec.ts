@@ -38,7 +38,7 @@ const comboRow = {
   'cat__id': null,
 };
 const REGISTRY = Object.fromEntries(
-  ['combos.reads', 'combos.writes'].map((k) => [
+  ['combos.reads', 'combos.writes', 'combos.stock-guard'].map((k) => [
     k,
     { owner: 'drizzle-migration', description: 'test', expiry: 'test' },
   ]),

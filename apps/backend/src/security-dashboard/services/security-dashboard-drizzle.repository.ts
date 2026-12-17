@@ -25,11 +25,17 @@ import {
  * tenant_id never selected; phone/session/browserTrust/metadata
  * only in event detail, as today (no PII widening).
  *
- * EXCLUSIONS — stay on Prisma: updateRetentionPolicy upsert
- * (write), EventAggregatorService (deleteMany/$executeRawUnsafe
- * rollups + retention findMany inside that write closure),
- * RetentionCleanupService, SecurityEventProcessor dedup read
- * inside its write tx, emitter writes.
+ * Packet20e converted ingest + retention-policy upsert.
+ * Packet28 'security-dashboard.aggregator' (flag OFF):
+ * EventAggregatorService whole methods — recalculateHourly/
+ * Daily delete+reinsert folded into ONE tx each (Prisma legs
+ * were separate: a failed insert lost the aggregates; raw
+ * Unsafe becomes bound-parameter SQL with explicit tenant_id
+ * predicate), cleanExpiredEvents legs (policy read, batched
+ * SKIP-LOCKED deletes with explicit tenant predicate the raw
+ * Prisma lacked, stale-aggregate deletes) while the service
+ * keeps restore-gate checks + batch/yield orchestration
+ * between batches exactly. EXCLUSIONS — emitter writes.
  *
  * SQL-first: parameterized pure SQL on tx.query; dynamic filters
  * only add fixed fragments + bound params (actorType arrives
@@ -592,4 +598,191 @@ export class SecurityDashboardDrizzleRepository {
       WRITE_OPTIONS,
     );
   }
+
+  // ── Aggregator (packet28, 'security-dashboard.aggregator') ──
+
+  /** recalculateHourly: delete range + reinsert, ONE tx. */
+  async recalculateHourly(
+    tenantId: string,
+    from: Date,
+    to: Date,
+  ): Promise<number> {
+    return this.database.withTenant(
+      tenantId,
+      async (tx) => {
+        await tx.query(
+          `DELETE FROM "SecurityEventHourly" WHERE tenant_id = $1 ` +
+            `AND bucket >= $2::timestamptz AND bucket <= $3::timestamptz`,
+          [tenantId, from.toISOString(), to.toISOString()],
+        );
+        const rows = await tx.query(
+          `INSERT INTO "SecurityEventHourly" (id, tenant_id, tenant, ` +
+            `bucket, "eventType", severity, category, count, "updatedAt") ` +
+            `SELECT gen_random_uuid()::text, tenant_id, tenant, ` +
+            `date_trunc('hour', "timestamp" AT TIME ZONE 'Asia/Dhaka') ` +
+            `AT TIME ZONE 'Asia/Dhaka', "eventType", severity, category, ` +
+            `COUNT(*)::int, NOW() FROM "SecurityEvent" ` +
+            `WHERE "timestamp" >= $2::timestamptz ` +
+            `AND "timestamp" <= $3::timestamptz AND tenant_id = $1 ` +
+            `GROUP BY tenant_id, tenant, ` +
+            `date_trunc('hour', "timestamp" AT TIME ZONE 'Asia/Dhaka') ` +
+            `AT TIME ZONE 'Asia/Dhaka', "eventType", severity, category ` +
+            `ON CONFLICT (tenant_id, tenant, bucket, "eventType", ` +
+            `severity, category) DO UPDATE SET count = EXCLUDED.count, ` +
+            `"updatedAt" = NOW() RETURNING id`,
+          [tenantId, from.toISOString(), to.toISOString()],
+        );
+        return rows.length;
+      },
+      WRITE_OPTIONS,
+    );
+  }
+
+  /** recalculateDaily: delete range + reinsert, ONE tx. */
+  async recalculateDaily(
+    tenantId: string,
+    from: Date,
+    to: Date,
+  ): Promise<number> {
+    return this.database.withTenant(
+      tenantId,
+      async (tx) => {
+        await tx.query(
+          `DELETE FROM "SecurityEventDaily" WHERE tenant_id = $1 ` +
+            `AND date >= $2::date AND date <= $3::date`,
+          [
+            tenantId,
+            from.toISOString().slice(0, 10),
+            to.toISOString().slice(0, 10),
+          ],
+        );
+        const rows = await tx.query(
+          `INSERT INTO "SecurityEventDaily" (id, tenant_id, tenant, ` +
+            `date, "eventType", severity, category, count, "updatedAt") ` +
+            `SELECT gen_random_uuid()::text, tenant_id, tenant, ` +
+            `date_trunc('day', "timestamp" AT TIME ZONE 'Asia/Dhaka')::date, ` +
+            `"eventType", severity, category, COUNT(*)::int, NOW() ` +
+            `FROM "SecurityEvent" ` +
+            `WHERE "timestamp" >= $2::timestamptz ` +
+            `AND "timestamp" <= $3::timestamptz AND tenant_id = $1 ` +
+            `GROUP BY tenant_id, tenant, ` +
+            `date_trunc('day', "timestamp" AT TIME ZONE 'Asia/Dhaka')::date, ` +
+            `"eventType", severity, category ` +
+            `ON CONFLICT (tenant_id, tenant, date, "eventType", ` +
+            `severity, category) DO UPDATE SET count = EXCLUDED.count, ` +
+            `"updatedAt" = NOW() RETURNING id`,
+          [tenantId, from.toISOString(), to.toISOString()],
+        );
+        return rows.length;
+      },
+      WRITE_OPTIONS,
+    );
+  }
+
+  /** Retention policies for cleanExpiredEvents. */
+  async retentionPolicies(tenantId: string) {
+    return this.database.withTenant(
+      tenantId,
+      async (tx) =>
+        tx.query(
+          `SELECT category::text AS category, ` +
+            `severity::text AS severity, "retentionDays", ` +
+            `"criticalRetentionDays" FROM "SecurityRetentionPolicy" ` +
+            `WHERE tenant_id = $1`,
+          [tenantId],
+        ),
+      READ_OPTIONS,
+    );
+  }
+
+  /**
+   * One batched expired-event delete (LIMIT 1000 SKIP LOCKED),
+   * its own tx — the service re-checks the restore gate and
+   * yields between batches exactly as on Prisma. Explicit
+   * tenant predicate added (Prisma raw relied on RLS alone).
+   */
+  async deleteExpiredBatch(
+    tenantId: string,
+    cutoff: Date,
+    category: string,
+    severity: string,
+    retentionOverride: boolean,
+  ): Promise<number> {
+    return this.database.withTenant(
+      tenantId,
+      async (tx) => {
+        const rows = await tx.query(
+          `DELETE FROM "SecurityEvent" WHERE tenant_id = $1 AND id IN (` +
+            `SELECT id FROM "SecurityEvent" WHERE tenant_id = $1 ` +
+            `AND "createdAt" < $2::timestamptz ` +
+            `AND category::text = $3 AND severity::text = $4 ` +
+            `AND "retentionOverride" = $5 LIMIT 1000 ` +
+            `FOR UPDATE SKIP LOCKED) RETURNING id`,
+          [
+            tenantId,
+            cutoff.toISOString(),
+            category,
+            severity,
+            retentionOverride,
+          ],
+        );
+        return rows.length;
+      },
+      WRITE_OPTIONS,
+    );
+  }
+
+  /** One stale-aggregate delete leg (kind allowlisted). */
+  async deleteStaleAggregates(
+    tenantId: string,
+    kind: 'hourly' | 'daily' | 'blockDaily',
+    cutoff: Date,
+  ): Promise<void> {
+    const sql = {
+      hourly:
+        `DELETE FROM "SecurityEventHourly" WHERE tenant_id = $1 ` +
+        `AND bucket < $2::timestamptz`,
+      daily:
+        `DELETE FROM "SecurityEventDaily" WHERE tenant_id = $1 ` +
+        `AND date < $2::date`,
+      blockDaily:
+        `DELETE FROM "SecurityBlockDaily" WHERE tenant_id = $1 ` +
+        `AND date < $2::date`,
+    }[kind];
+    const bound =
+      kind === 'hourly'
+        ? cutoff.toISOString()
+        : cutoff.toISOString().slice(0, 10);
+    return this.database.withTenant(
+      tenantId,
+      async (tx) => {
+        await tx.query(sql, [tenantId, bound]);
+      },
+      WRITE_OPTIONS,
+    );
+  }
+}
+
+/** Packet28 selection: 'security-dashboard.aggregator' (flag OFF). */
+export function selectSecurityAggregator(
+  flags: ClosureFlagsService | undefined,
+  repository: SecurityDashboardDrizzleRepository | undefined,
+): { repository: SecurityDashboardDrizzleRepository; tenantId: string } | null {
+  if (!flags) return null;
+  const tenantId = getTenantContext()?.tenantId;
+  if (
+    !flags.isClosureEnabled(
+      'security-dashboard.aggregator' as ClosureKey,
+      tenantId,
+    )
+  )
+    return null;
+  if (!repository) {
+    throw new Error(
+      'Closure "security-dashboard.aggregator" is enabled but ' +
+        'DatabaseService is not wired into SecurityDashboardModule; ' +
+        'refusing to silently fall back to Prisma',
+    );
+  }
+  return { repository, tenantId: requireTenantId() };
 }

@@ -20,9 +20,17 @@ import { getTenantContext, requireTenantId } from '../tenancy/tenant-context';
  * create/update/remove, showroom create(convert-or-create)/
  * update/remove, assignStaff upsert, removeStaff, terminal
  * create/update/remove/heartbeat — each ONE read-write withTenant
- * tx folding its guard reads in. PINNED Prisma: dayClose (money
- * arithmetic: expectedBalance = opening + paid order totals,
- * closingBalance) incl. its per-session aggregate; memberRoles
+ * tx folding its guard reads in. Packet28
+ * 'channel-entities.day-close' (flag OFF): dayClose whole
+ * closure in ONE tx — showroom guard + open sessions FOR
+ * UPDATE + per-session expectedBalance computed in exact
+ * SQL numeric (openingBalance + SUM(PAID order totals),
+ * Decimal(10,2) end-to-end, no float) + conditional
+ * status='open' close. Prisma loop was non-atomic (partial
+ * close on error) and float (Number(opening)+Number(sum));
+ * atomicity + exactness are documented hardenings.
+ * closingBalance DTO number enters via shortest decimal
+ * string -> ::numeric (non-finite rejected). memberRoles
  * central-auth HTTP and profile-picture backfill stay in the
  * service outside any tx. The report guard below is a separate
  * read-only entry point. No secret/credential column is selected
@@ -963,6 +971,74 @@ export class ChannelEntitiesDrizzleRepository {
   // HTTP) and profile-picture backfill stay in the service, outside
   // any tx. No secret/token column is selected or written.
 
+  /**
+   * dayClose leg (packet28): close every still-open session
+   * opened in [day, next); returns closed count. The Z report
+   * re-read stays in the service (existing reads closure).
+   */
+  async dayClose(
+    tenantId: string,
+    showroomId: string,
+    day: Date,
+    next: Date,
+    dto: { closingBalance?: number; notes?: string },
+  ): Promise<number> {
+    if (
+      dto.closingBalance !== undefined &&
+      !Number.isFinite(dto.closingBalance)
+    ) {
+      throw new BadRequestException('closingBalance must be a finite number');
+    }
+    return this.database.withTenant(
+      tenantId,
+      async (tx) => {
+        const guard = await tx.query(
+          `SELECT id FROM "Warehouse" WHERE tenant_id = $1 AND id = $2 ` +
+            `AND type::text = 'showroom' LIMIT 1`,
+          [tenantId, showroomId],
+        );
+        if (!guard[0]) throw new NotFoundException('Showroom not found');
+        const sessions = await tx.query(
+          `SELECT id FROM "PosSession" WHERE tenant_id = $1 ` +
+            `AND "showroomId" = $2 AND status::text = 'open' ` +
+            `AND "openedAt" >= ($3::timestamptz AT TIME ZONE 'UTC') ` +
+            `AND "openedAt" < ($4::timestamptz AT TIME ZONE 'UTC') ` +
+            `ORDER BY id ASC FOR UPDATE`,
+          [tenantId, showroomId, day.toISOString(), next.toISOString()],
+        );
+        const nowIso = new Date().toISOString();
+        let closed = 0;
+        for (const session of sessions) {
+          const params: unknown[] = [tenantId, session.id, nowIso];
+          let extra = '';
+          if (dto.closingBalance !== undefined) {
+            params.push(String(dto.closingBalance));
+            extra += `, "closingBalance" = $${params.length}::numeric`;
+          }
+          if (dto.notes) {
+            params.push(dto.notes);
+            extra += `, notes = $${params.length}`;
+          }
+          const rows = await tx.query(
+            `UPDATE "PosSession" SET status = 'closed', ` +
+              `"closedAt" = ($3::timestamptz AT TIME ZONE 'UTC'), ` +
+              `"expectedBalance" = "openingBalance" + COALESCE((` +
+              `SELECT SUM(o.total) FROM "Order" o ` +
+              `WHERE o.tenant_id = $1 AND o."posSessionId" = $2 ` +
+              `AND o."paymentStatus"::text = 'PAID'), 0), ` +
+              `"updatedAt" = ($3::timestamptz AT TIME ZONE 'UTC')${extra} ` +
+              `WHERE tenant_id = $1 AND id = $2 AND status::text = 'open' ` +
+              `RETURNING id`,
+            params,
+          );
+          closed += rows.length;
+        }
+        return closed;
+      },
+      WRITE_OPTIONS,
+    );
+  }
+
   /** Fail-soft default Phone Call entity (service catches). */
   async ensureDefaultPhoneEntity(tenantId: string): Promise<void> {
     return this.database.withTenant(
@@ -1330,4 +1406,28 @@ export class ChannelEntitiesDrizzleRepository {
       WRITE_OPTIONS,
     );
   }
+}
+
+/** Packet28 selection: 'channel-entities.day-close' (flag OFF). */
+export function selectChannelEntitiesDayClose(
+  flags: ClosureFlagsService | undefined,
+  repository: ChannelEntitiesDrizzleRepository | undefined,
+): { repository: ChannelEntitiesDrizzleRepository; tenantId: string } | null {
+  if (!flags) return null;
+  const tenantId = getTenantContext()?.tenantId;
+  if (
+    !flags.isClosureEnabled(
+      'channel-entities.day-close' as ClosureKey,
+      tenantId,
+    )
+  )
+    return null;
+  if (!repository) {
+    throw new Error(
+      'Closure "channel-entities.day-close" is enabled but ' +
+        'DatabaseService is not wired into ChannelEntitiesModule; ' +
+        'refusing to silently fall back to Prisma',
+    );
+  }
+  return { repository, tenantId: requireTenantId() };
 }

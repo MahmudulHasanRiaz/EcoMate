@@ -7,13 +7,11 @@ import {
 } from '@nestjs/common';
 import { DATABASE_SERVICE } from '../database/database.module';
 import type { DatabaseService } from '../database/database.service';
-import {
-  CLOSURE_FLAGS,
-  type ClosureFlagsService,
-} from '../database/flags';
+import { CLOSURE_FLAGS, type ClosureFlagsService } from '../database/flags';
 import {
   ImportDrizzleRepository,
   selectImportDrizzleRead,
+  selectImportEnsureStatuses,
   type ImportDrizzleRead,
 } from './import-drizzle.repository';
 import { CentralAuthClient } from '../auth/central-auth.client';
@@ -479,7 +477,8 @@ export class OrderImportService {
         // which match timeline status 'Returned') dates the return.
         // Other rows keep the raw Woo status (e.g. 'COMPLETED' stays
         // unrecognised by design — see recognitionPatch note below).
-        status: row.status === 'refunded' ? 'Returned' : row.status.toUpperCase(),
+        status:
+          row.status === 'refunded' ? 'Returned' : row.status.toUpperCase(),
         timestamp: orderDate.toISOString(),
         note: `Imported from WooCommerce (Order #${row.orderId})`,
         type: 'import',
@@ -518,8 +517,12 @@ export class OrderImportService {
           // Order-time customer snapshot for imported orders
           customerEmail: row.billingEmail || null,
           customerPhone: row.billingPhone || null,
-          customerFirstName: row.shippingFirstName || customerName?.split(' ')[0] || null,
-          customerLastName: row.shippingLastName || customerName?.split(' ').slice(1).join(' ') || null,
+          customerFirstName:
+            row.shippingFirstName || customerName?.split(' ')[0] || null,
+          customerLastName:
+            row.shippingLastName ||
+            customerName?.split(' ').slice(1).join(' ') ||
+            null,
           customerCity: row.shippingCity || null,
           customerState: row.shippingState || null,
           customerZip: row.shippingPostcode || null,
@@ -738,24 +741,43 @@ export class OrderImportService {
   }
 
   private async ensureStatuses(): Promise<Map<string, string>> {
-    const existing = await this.prisma.orderStatus.findMany({
-      select: { id: true, name: true },
-    });
-    const nameToId = new Map(existing.map((s) => [s.name, s.id]));
+    // Packet28 'import.ensure-statuses' (flag OFF): whole
+    // closure one tx; Prisma legs below are the fallback.
+    const drizzle = selectImportEnsureStatuses(this.flags, this.drizzleReads);
+    let nameToId: Map<string, string>;
+    if (drizzle) {
+      const wanted = [...new Set(Object.values(STATUS_MAP))].map((name) => ({
+        name,
+        color: this.getStatusColor(name),
+      }));
+      const result = await drizzle.repository.ensureStatuses(
+        drizzle.tenantId,
+        wanted,
+      );
+      nameToId = result.nameToId;
+      for (const name of result.created) {
+        this.logger.log(`Created missing status: ${name}`);
+      }
+    } else {
+      const existing = await this.prisma.orderStatus.findMany({
+        select: { id: true, name: true },
+      });
+      nameToId = new Map(existing.map((s) => [s.name, s.id]));
 
-    for (const wcStatus of Object.keys(STATUS_MAP)) {
-      const localName = STATUS_MAP[wcStatus];
-      if (!nameToId.has(localName)) {
-        const created = await this.prisma.orderStatus.create({
-          data: {
-            name: localName,
-            color: this.getStatusColor(localName),
-            sortOrder: 0,
-            nextStatuses: [],
-          },
-        });
-        nameToId.set(localName, created.id);
-        this.logger.log(`Created missing status: ${localName}`);
+      for (const wcStatus of Object.keys(STATUS_MAP)) {
+        const localName = STATUS_MAP[wcStatus];
+        if (!nameToId.has(localName)) {
+          const created = await this.prisma.orderStatus.create({
+            data: {
+              name: localName,
+              color: this.getStatusColor(localName),
+              sortOrder: 0,
+              nextStatuses: [],
+            },
+          });
+          nameToId.set(localName, created.id);
+          this.logger.log(`Created missing status: ${localName}`);
+        }
       }
     }
 
