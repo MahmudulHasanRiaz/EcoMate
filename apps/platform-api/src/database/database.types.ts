@@ -407,6 +407,7 @@ export const PLATFORM_PURPOSE_SYSTEM_JOBS: Readonly<
   'internal.write': ['internal-service'],
   'ad-dispatch.write': ['ad-dispatch'],
   'billing.money': [
+    'billing-renewal-invoices',
     'billing-trusted-month-end',
     'billing.offer-tenant-redeem',
     'billing.trusted-deposit-sweep',
@@ -479,6 +480,7 @@ export const PLATFORM_PURPOSE_SYSTEM_JOBS: Readonly<
   'tenants.lifecycle.write': [
     'billing-grace-suspend',
     'billing-trial-expiry',
+    'tenant-purge',
     'tenant-status',
   ],
   'plans.public-read': ['public-add-ons', 'public-plans'],

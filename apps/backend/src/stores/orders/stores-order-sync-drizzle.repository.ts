@@ -27,12 +27,19 @@ import { getTenantContext } from '../../tenancy/tenant-context';
  * whole-tx closure is COMPOSED via its existing selection,
  * never duplicated here. External calls stay OUTSIDE any
  * tx exactly as today. Each converted cluster is one
- * withTenant tx. Post-create legs (mapping, snapshot,
- * bridge extras, issues, hold push) cannot join the
- * orders.create tx without a tx-composable leaf export
- * from orders-create-drizzle.repository.ts (out of scope
- * C) — pinned: boundaries match Prisma autocommits, so
- * flag-ON is never less atomic than today.
+ * withTenant tx. Packet32-B: post-create legs (bridge
+ * extras, mapping, attribution snapshot) join the
+ * orders.create tx via its tx-composable postCreateLeaf
+ * (ingestPostCreateInTx below) under this same
+ * 'stores.order-ingest' key (flag OFF; requires
+ * orders.create, so the leaf always lands on the Drizzle
+ * create tx). Mapping failure now rolls the order back
+ * with it (P2002 race net reconciles the loser — no
+ * orphan order, exactly-once hardening); bridge extras +
+ * attribution stay best-effort via SAVEPOINT isolation
+ * (BR-13: never fail the ingest). Issues/run-item
+ * (SyncRun closure), Purchase fire and hold push stay
+ * post-commit exactly as today.
  *
  * SECRETS: no credential/token column is ever selected,
  * inserted or logged. Store reads select id/kind/name/
@@ -270,7 +277,13 @@ export class StoresOrderSyncDrizzleRepository {
               `VALUES ($1, $2, $3, $4, $5, ${NOW_UTC}, ${NOW_UTC}) ` +
               `ON CONFLICT ("storeId", "externalStatus") DO NOTHING ` +
               `RETURNING s.id`,
-            [tenantId, randomUUID(), storeId, e.externalStatus, e.internalStatusName],
+            [
+              tenantId,
+              randomUUID(),
+              storeId,
+              e.externalStatus,
+              e.internalStatusName,
+            ],
           );
           seeded += rows.length;
         }
@@ -344,7 +357,8 @@ export class StoresOrderSyncDrizzleRepository {
           `ORDER BY id LIMIT 1`,
         [tenantId, sku],
       );
-      if (product[0]) return { productId: String(product[0].id), resolved: true };
+      if (product[0])
+        return { productId: String(product[0].id), resolved: true };
       return { resolved: false };
     });
   }
@@ -376,7 +390,8 @@ export class StoresOrderSyncDrizzleRepository {
       );
       const firstBySku = (rows: Row[]) => {
         const m = new Map<string, Row>();
-        for (const r of rows) if (!m.has(String(r.sku))) m.set(String(r.sku), r);
+        for (const r of rows)
+          if (!m.has(String(r.sku))) m.set(String(r.sku), r);
         return m;
       };
       const mappingBySku = firstBySku(mappings);
@@ -403,7 +418,10 @@ export class StoresOrderSyncDrizzleRepository {
         }
         const product = productBySku.get(sku);
         if (product) {
-          resolutions.set(sku, { productId: String(product.id), resolved: true });
+          resolutions.set(sku, {
+            productId: String(product.id),
+            resolved: true,
+          });
           continue;
         }
         resolutions.set(sku, { resolved: false });
@@ -445,7 +463,10 @@ export class StoresOrderSyncDrizzleRepository {
           ],
         );
         if (!rows[0]) {
-          throw codedError('P2002', 'Unique constraint failed (StoreSkuMapping)');
+          throw codedError(
+            'P2002',
+            'Unique constraint failed (StoreSkuMapping)',
+          );
         }
         const row = rows[0];
         return {
@@ -606,31 +627,46 @@ export class StoresOrderSyncDrizzleRepository {
       externalUpdatedAt: Date | null;
     },
   ): Promise<void> {
-    return this.write(tenantId, async (tx) => {
-      try {
-        await tx.query(
-          `INSERT INTO "StoreOrderMapping" AS m ` +
-            `(tenant_id, id, "storeId", "externalOrderId", "orderId", ` +
-            `"lastExternalStatus", "externalUpdatedAt", ` +
-            `"createdAt", "updatedAt") ` +
-            `VALUES ($1, $2, $3, $4, $5, $6, ` +
-            `($7::timestamptz AT TIME ZONE 'UTC'), ${NOW_UTC}, ${NOW_UTC})`,
-          [
-            tenantId,
-            randomUUID(),
-            input.storeId,
-            input.externalOrderId,
-            input.orderId,
-            input.lastExternalStatus,
-            input.externalUpdatedAt
-              ? input.externalUpdatedAt.toISOString()
-              : null,
-          ],
-        );
-      } catch (err) {
-        rethrowMapped(err, 'StoreOrderMapping');
-      }
-    });
+    return this.write(tenantId, (tx) =>
+      this.createOrderMappingInTx(tx, tenantId, input),
+    );
+  }
+
+  /** Tx-composable twin (packet32-B leaf); P2002 propagates. */
+  async createOrderMappingInTx(
+    tx: Tx,
+    tenantId: string,
+    input: {
+      storeId: string;
+      externalOrderId: string;
+      orderId: string;
+      lastExternalStatus: string;
+      externalUpdatedAt: Date | null;
+    },
+  ): Promise<void> {
+    try {
+      await tx.query(
+        `INSERT INTO "StoreOrderMapping" AS m ` +
+          `(tenant_id, id, "storeId", "externalOrderId", "orderId", ` +
+          `"lastExternalStatus", "externalUpdatedAt", ` +
+          `"createdAt", "updatedAt") ` +
+          `VALUES ($1, $2, $3, $4, $5, $6, ` +
+          `($7::timestamptz AT TIME ZONE 'UTC'), ${NOW_UTC}, ${NOW_UTC})`,
+        [
+          tenantId,
+          randomUUID(),
+          input.storeId,
+          input.externalOrderId,
+          input.orderId,
+          input.lastExternalStatus,
+          input.externalUpdatedAt
+            ? input.externalUpdatedAt.toISOString()
+            : null,
+        ],
+      );
+    } catch (err) {
+      rethrowMapped(err, 'StoreOrderMapping');
+    }
   }
 
   /** Existing-order mirror refresh (BR-17: mirror only). */
@@ -713,24 +749,38 @@ export class StoresOrderSyncDrizzleRepository {
       payload: Record<string, unknown>;
     },
   ): Promise<boolean> {
-    return this.write(tenantId, async (tx) => {
-      const rows = await tx.query(
-        `INSERT INTO "TrackingSnapshot" AS t ` +
-          `(tenant_id, id, "eventId", "eventType", "orderId", ` +
-          `"eventTime", "actionSource", payload, "createdAt") ` +
-          `VALUES ($1, $2, $3, 'AttributionIntake', $4, $5, 'website', ` +
-          `$6::jsonb, ${NOW_UTC}) ON CONFLICT DO NOTHING RETURNING t.id`,
-        [
-          tenantId,
-          randomUUID(),
-          input.eventId,
-          input.orderId,
-          String(input.eventTimeSeconds),
-          JSON.stringify(input.payload),
-        ],
-      );
-      return rows.length > 0;
-    });
+    return this.write(tenantId, (tx) =>
+      this.createAttributionSnapshotInTx(tx, tenantId, input),
+    );
+  }
+
+  /** Tx-composable twin (packet32-B leaf). */
+  async createAttributionSnapshotInTx(
+    tx: Tx,
+    tenantId: string,
+    input: {
+      eventId: string;
+      orderId: string;
+      eventTimeSeconds: number;
+      payload: Record<string, unknown>;
+    },
+  ): Promise<boolean> {
+    const rows = await tx.query(
+      `INSERT INTO "TrackingSnapshot" AS t ` +
+        `(tenant_id, id, "eventId", "eventType", "orderId", ` +
+        `"eventTime", "actionSource", payload, "createdAt") ` +
+        `VALUES ($1, $2, $3, 'AttributionIntake', $4, $5, 'website', ` +
+        `$6::jsonb, ${NOW_UTC}) ON CONFLICT DO NOTHING RETURNING t.id`,
+      [
+        tenantId,
+        randomUUID(),
+        input.eventId,
+        input.orderId,
+        String(input.eventTimeSeconds),
+        JSON.stringify(input.payload),
+      ],
+    );
+    return rows.length > 0;
   }
 
   // ── Ingest: bridge extras (exact money) ──────────────────────
@@ -770,58 +820,197 @@ export class StoresOrderSyncDrizzleRepository {
       discountTotal: string | null;
       proofPatch: Record<string, unknown> | null;
     },
-  ): Promise<{ appliedDiscount: string | null }> {
-    return this.write(tenantId, async (tx) => {
-      try {
-        const sets: string[] = [];
-        const params: unknown[] = [tenantId, orderId];
-        if (input.discountTotal !== null) {
-          // Validate exactness before binding (never float).
-          const reported = new BigNumber(input.discountTotal);
-          if (!reported.isFinite() || reported.isLessThanOrEqualTo(0)) {
-            throw new Error('discountTotal must be a positive exact decimal');
-          }
-          params.push(reported.toFixed());
-          const p = `$${params.length}`;
-          sets.push(
-            `discount = CASE WHEN total > 0 THEN LEAST(${p}::numeric, total) ` +
-              `ELSE discount END`,
-            `"discountType" = CASE WHEN total > 0 THEN 'flat' ` +
-              `ELSE "discountType" END`,
-            `total = CASE WHEN total > 0 THEN ` +
-              `GREATEST(0::numeric, total - LEAST(${p}::numeric, total)) ` +
-              `ELSE total END`,
-          );
+  ): Promise<{
+    appliedDiscount: string | null;
+    total: string | null;
+    paymentProof: unknown;
+  }> {
+    return this.write(tenantId, (tx) =>
+      this.applyBridgeExtrasInTx(tx, tenantId, orderId, input),
+    );
+  }
+
+  /** Tx-composable twin (packet32-B leaf). */
+  async applyBridgeExtrasInTx(
+    tx: Tx,
+    tenantId: string,
+    orderId: string,
+    input: {
+      discountTotal: string | null;
+      proofPatch: Record<string, unknown> | null;
+    },
+  ): Promise<{
+    appliedDiscount: string | null;
+    total: string | null;
+    paymentProof: unknown;
+  }> {
+    try {
+      const sets: string[] = [];
+      const params: unknown[] = [tenantId, orderId];
+      if (input.discountTotal !== null) {
+        // Validate exactness before binding (never float).
+        const reported = new BigNumber(input.discountTotal);
+        if (!reported.isFinite() || reported.isLessThanOrEqualTo(0)) {
+          throw new Error('discountTotal must be a positive exact decimal');
         }
-        if (input.proofPatch !== null) {
-          params.push(JSON.stringify(input.proofPatch));
-          const p = `$${params.length}`;
-          sets.push(
-            `"paymentProof" = (CASE WHEN jsonb_typeof("paymentProof") = 'object' ` +
-              `THEN "paymentProof" ELSE '{}'::jsonb END) || ${p}::jsonb`,
-          );
-        }
-        if (sets.length === 0) return { appliedDiscount: null };
-        sets.push(`"updatedAt" = ${NOW_UTC}`);
-        const rows = await tx.query(
-          `UPDATE "Order" SET ${sets.join(', ')} ` +
-            `WHERE tenant_id = $1 AND id = $2 ` +
-            `RETURNING discount::text AS discount, total::text AS total`,
-          params,
+        params.push(reported.toFixed());
+        const p = `$${params.length}`;
+        sets.push(
+          `discount = CASE WHEN total > 0 THEN LEAST(${p}::numeric, total) ` +
+            `ELSE discount END`,
+          `"discountType" = CASE WHEN total > 0 THEN 'flat' ` +
+            `ELSE "discountType" END`,
+          `total = CASE WHEN total > 0 THEN ` +
+            `GREATEST(0::numeric, total - LEAST(${p}::numeric, total)) ` +
+            `ELSE total END`,
         );
-        if (!rows[0]) {
-          throw codedError('P2025', 'Record to update not found (Order)');
-        }
-        return {
-          appliedDiscount:
-            input.discountTotal !== null
-              ? new BigNumber(String(rows[0].discount)).toFixed()
-              : null,
-        };
-      } catch (err) {
-        rethrowMapped(err, 'Order');
       }
+      if (input.proofPatch !== null) {
+        params.push(JSON.stringify(input.proofPatch));
+        const p = `$${params.length}`;
+        sets.push(
+          `"paymentProof" = (CASE WHEN jsonb_typeof("paymentProof") = 'object' ` +
+            `THEN "paymentProof" ELSE '{}'::jsonb END) || ${p}::jsonb`,
+        );
+      }
+      if (sets.length === 0) {
+        return { appliedDiscount: null, total: null, paymentProof: null };
+      }
+      sets.push(`"updatedAt" = ${NOW_UTC}`);
+      const rows = await tx.query(
+        `UPDATE "Order" SET ${sets.join(', ')} ` +
+          `WHERE tenant_id = $1 AND id = $2 ` +
+          `RETURNING discount::text AS discount, total::text AS total, ` +
+          `"paymentProof"`,
+        params,
+      );
+      if (!rows[0]) {
+        throw codedError('P2025', 'Record to update not found (Order)');
+      }
+      return {
+        appliedDiscount:
+          input.discountTotal !== null
+            ? new BigNumber(String(rows[0].discount)).toFixed()
+            : null,
+        total: String(rows[0].total),
+        paymentProof: rows[0].paymentProof ?? null,
+      };
+    } catch (err) {
+      rethrowMapped(err, 'Order');
+    }
+  }
+
+  /**
+   * Best-effort leg isolation inside a caller tx: a PG error
+   * rolls back to the savepoint (tx survives), a JS error
+   * just releases it. Fixed savepoint names only (internal
+   * constants, never caller input).
+   */
+  private async savepointLeg<T>(
+    tx: Tx,
+    name: 'ingest_bridge_extras' | 'ingest_attribution',
+    run: () => Promise<T>,
+  ): Promise<{ value: T | null; error: string | null }> {
+    await tx.query(`SAVEPOINT ${name}`);
+    try {
+      const value = await run();
+      await tx.query(`RELEASE SAVEPOINT ${name}`);
+      return { value, error: null };
+    } catch (err) {
+      try {
+        await tx.query(`ROLLBACK TO SAVEPOINT ${name}`);
+        await tx.query(`RELEASE SAVEPOINT ${name}`);
+      } catch {
+        // Savepoint absent: the caller tx is already aborted;
+        // surface the original error, never swallow it.
+        throw err;
+      }
+      return {
+        value: null,
+        error: err instanceof Error ? err.message : String(err),
+      };
+    }
+  }
+
+  /**
+   * Packet32-B post-create leaf: bridge extras + mapping +
+   * attribution snapshot inside the orders.create tx, in
+   * today's leg order. Bridge/attribution are best-effort
+   * (savepoint-isolated, error returned for caller logging);
+   * mapping propagates (P2002 rolls the whole create back,
+   * ingest race net reconciles). No external calls, no
+   * credential columns — order row fields only.
+   */
+  async ingestPostCreateInTx(
+    tx: {
+      query: (text: string, params?: unknown[]) => Promise<Row[]>;
+    },
+    tenantId: string,
+    input: {
+      orderId: string;
+      storeId: string;
+      externalOrderId: string;
+      lastExternalStatus: string;
+      externalUpdatedAt: Date | null;
+      bridge: {
+        discountTotal: string | null;
+        proofPatch: Record<string, unknown> | null;
+      } | null;
+      attribution: {
+        eventId: string;
+        eventTimeSeconds: number;
+        payload: Record<string, unknown>;
+      } | null;
+    },
+  ): Promise<{
+    appliedDiscount: string | null;
+    total: string | null;
+    paymentProof: unknown;
+    bridgeError: string | null;
+    attributionError: string | null;
+  }> {
+    const t = tx as Tx;
+    let bridgeError: string | null = null;
+    let attributionError: string | null = null;
+    let appliedDiscount: string | null = null;
+    let total: string | null = null;
+    let paymentProof: unknown = null;
+    if (input.bridge) {
+      const leg = await this.savepointLeg(t, 'ingest_bridge_extras', () =>
+        this.applyBridgeExtrasInTx(t, tenantId, input.orderId, input.bridge!),
+      );
+      bridgeError = leg.error;
+      if (leg.value) {
+        appliedDiscount = leg.value.appliedDiscount;
+        total = leg.value.total;
+        paymentProof = leg.value.paymentProof;
+      }
+    }
+    await this.createOrderMappingInTx(t, tenantId, {
+      storeId: input.storeId,
+      externalOrderId: input.externalOrderId,
+      orderId: input.orderId,
+      lastExternalStatus: input.lastExternalStatus,
+      externalUpdatedAt: input.externalUpdatedAt,
     });
+    if (input.attribution) {
+      const leg = await this.savepointLeg(t, 'ingest_attribution', () =>
+        this.createAttributionSnapshotInTx(t, tenantId, {
+          eventId: input.attribution!.eventId,
+          orderId: input.orderId,
+          eventTimeSeconds: input.attribution!.eventTimeSeconds,
+          payload: input.attribution!.payload,
+        }),
+      );
+      attributionError = leg.error;
+    }
+    return {
+      appliedDiscount,
+      total,
+      paymentProof,
+      bridgeError,
+      attributionError,
+    };
   }
 
   // ── Push ─────────────────────────────────────────────────────

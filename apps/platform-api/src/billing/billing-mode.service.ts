@@ -472,7 +472,7 @@ export class BillingModeService {
         },
         actorId,
       );
-      if (invoice.status === 'PAID') {
+      if (invoice!.status === 'PAID') {
         // Settled at creation (open credit covered it): the deposit
         // is held from this moment.
         await this.prisma.$transaction((tx: any) =>

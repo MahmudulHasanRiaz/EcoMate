@@ -1,8 +1,8 @@
-// Better Auth adapter wiring seam — packet 27 batch C, flag-OFF prep,
-// UNWIRED. src/auth.ts buildInstance still hardcodes
-// prismaAdapter(prisma, { provider: 'postgresql' }); the auth-tier
-// wiring change replaces that one line with selectAuthDatabaseAdapter
-// and is deliberately not done here (no live auth change in prep).
+// Better Auth adapter wiring seam — packet 27 batch C prep, WIRED
+// packet 32 batch C: src/auth.ts buildInstance selects through
+// selectAuthDatabaseAdapter with a per-process flag snapshot.
+// Default OFF = Prisma adapter, zero functional change; no flag has
+// been turned ON anywhere (staging proof owed first, DEC-4/DEC-18).
 //
 // Selection semantics:
 //  - Flag OFF / garbled / master OFF -> Prisma adapter (fail-to-Prisma,

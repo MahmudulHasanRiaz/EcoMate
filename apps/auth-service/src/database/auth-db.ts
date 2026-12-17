@@ -7,7 +7,8 @@
 // only (a) the constructed BA adapter, (b) closure execution via
 // withDrizzle() for the service-table dual-path closures in this
 // package, and (c) a parameterized rawQuery() escape hatch with the
-// raw-now() ban enforced. Nothing in the live path imports this yet.
+// raw-now() ban enforced. Wired packet 32 batch C via src/auth.ts
+// only when the adapter flag is ON; OFF it is never constructed.
 //
 // Lazy + flag-gated: constructing AuthDrizzleDb opens nothing. The
 // pool is created on first use and only when the master flag is on —

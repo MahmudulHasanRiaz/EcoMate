@@ -1,13 +1,13 @@
 // Auth Drizzle closure flags (DEC-4/DEC-18 adapter spike prep,
 // packet 27 batch C).
 //
-// Flag-OFF prep only: nothing in the live auth path reads this yet.
-// The Better Auth adapter swap lands as closure `auth.adapter` in the
-// auth tier, after backend/platform cutover gates; the service-owned
-// tables (social_handoff / impersonation_handoff / login_lockout)
-// land as their own closures so each can flip and roll back alone.
-// Until then the Prisma adapter + Prisma delegates remain the only
-// live path and boot is unchanged.
+// Packet 32 batch C wired closure `auth.adapter` into src/auth.ts
+// (default OFF, fail-to-Prisma, restart-bound snapshot). The
+// service-owned table closures (social_handoff /
+// impersonation_handoff / login_lockout) remain prep-only, unwired,
+// so each can flip and roll back alone later. Until a flag is
+// deliberately turned ON (staging proof first), the Prisma adapter
+// + Prisma delegates remain the only live path.
 //
 // Semantics mirror backend/platform registries: exact-string "true"
 // enables, anything else (unset/garbled) fails to Prisma. No tenant

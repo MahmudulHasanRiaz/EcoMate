@@ -1,14 +1,24 @@
 import {
   BadRequestException,
   HttpException,
+  Inject,
   Injectable,
   Logger,
+  Optional,
   ServiceUnavailableException,
 } from '@nestjs/common';
 import * as nodemailer from 'nodemailer';
 import { EncryptionService } from '../common/utils/encryption';
 import { PrismaService } from '../prisma/prisma.service';
 import { correlationHeaders } from '../common/middleware/correlation-id.middleware';
+import { DATABASE_SERVICE } from '../database/database.module';
+import type { DatabaseService } from '../database/database.service';
+import { CLOSURE_FLAGS, type ClosureFlagsService } from '../database/flags';
+import {
+  SmtpSettingsDrizzleRepository,
+  smtpSettingsSecret,
+  type SmtpConfigRow,
+} from './smtp-settings-drizzle.repository';
 
 const FETCH_TIMEOUT_MS = 10_000;
 
@@ -105,7 +115,24 @@ export class SmtpSettingsService {
   constructor(
     private readonly prisma: PrismaService,
     private readonly encryption: EncryptionService,
-  ) {}
+    // Packet32-E dual-path ('smtp-settings.secret', flag OFF):
+    // trailing @Optional so manual unit constructions keep working
+    // on Prisma; SmtpSettingsModule wires both in production.
+    @Optional() @Inject(DATABASE_SERVICE) database?: DatabaseService,
+    @Optional()
+    @Inject(CLOSURE_FLAGS)
+    private readonly flags?: ClosureFlagsService,
+  ) {
+    this.drizzle = database
+      ? new SmtpSettingsDrizzleRepository(database)
+      : undefined;
+  }
+
+  private readonly drizzle?: SmtpSettingsDrizzleRepository;
+
+  private drizzleSecret(tenantId: string) {
+    return smtpSettingsSecret(this.flags, this.drizzle, tenantId);
+  }
 
   // ── Resolution + lazy legacy migration (§9.2) ────────────────────────
 
@@ -119,38 +146,47 @@ export class SmtpSettingsService {
    * remains. The other legacy keys stay until the manual cleanup (§9.2).
    */
   async resolve(tenantId: string): Promise<ResolvedSmtpConfig> {
-    let row = await this.prisma.smtpConfig.findUnique({
-      where: { tenantId },
-    });
+    const drizzle = this.drizzleSecret(tenantId);
+    let row: SmtpConfigRow | null = drizzle
+      ? await drizzle.repository.findConfig(drizzle.tenantId)
+      : await this.prisma.smtpConfig.findUnique({
+          where: { tenantId },
+        });
     if (!row) {
       row = await this.createFromLegacyOrDefault(tenantId);
     } else if (!row.passwordEncrypted) {
       row = (await this.migrateLegacyPassword(tenantId, row)) ?? row;
     }
-    return this.toResolved(row);
+    return this.toResolved(row as SmtpConfigRow);
   }
 
   private async createFromLegacyOrDefault(tenantId: string) {
     const legacy = await this.readLegacyKeys(tenantId);
     if (legacy['smtp_host']) {
       const port = parsePort(legacy['smtp_port']);
-      const created = await this.prisma.smtpConfig.create({
-        data: {
-          tenantId,
-          mode: 'BYO',
-          host: legacy['smtp_host'],
-          port,
-          username: legacy['smtp_user'] ?? null,
-          // Legacy rows had no encryption field: port 465 was implicit
-          // TLS in the old processor (secure: port === '465').
-          encryption: port === 465 ? 'SSL' : 'STARTTLS',
-          fromEmail: legacy['smtp_from_email'] ?? null,
-          fromName: legacy['smtp_from_name'] ?? null,
-        },
-      });
+      const data = {
+        mode: 'BYO' as const,
+        host: legacy['smtp_host'],
+        port,
+        username: legacy['smtp_user'] ?? null,
+        // Legacy rows had no encryption field: port 465 was implicit
+        // TLS in the old processor (secure: port === '465').
+        encryption: (port === 465 ? 'SSL' : 'STARTTLS') as SmtpEncryption,
+        fromEmail: legacy['smtp_from_email'] ?? null,
+        fromName: legacy['smtp_from_name'] ?? null,
+      };
+      const drizzle = this.drizzleSecret(tenantId);
+      const created = drizzle
+        ? await drizzle.repository.createConfig(drizzle.tenantId, data)
+        : await this.prisma.smtpConfig.create({
+            data: { tenantId, ...data },
+          });
       return (await this.migrateLegacyPassword(tenantId, created)) ?? created;
     }
-    return this.prisma.smtpConfig.create({ data: { tenantId } });
+    const drizzle = this.drizzleSecret(tenantId);
+    return drizzle
+      ? drizzle.repository.createConfig(drizzle.tenantId, {})
+      : this.prisma.smtpConfig.create({ data: { tenantId } });
   }
 
   /**
@@ -164,23 +200,38 @@ export class SmtpSettingsService {
     row: { passwordEncrypted: string | null },
   ) {
     if (row.passwordEncrypted) return null;
-    const legacy = await this.prisma.systemSetting.findUnique({
-      where: { tenantId_key: { tenantId, key: 'smtp_pass' } },
-    });
-    if (!legacy?.value) return null;
+    const drizzle = this.drizzleSecret(tenantId);
+    const legacyValue = drizzle
+      ? await drizzle.repository.legacyPassword(drizzle.tenantId)
+      : (
+          await this.prisma.systemSetting.findUnique({
+            where: { tenantId_key: { tenantId, key: 'smtp_pass' } },
+          })
+        )?.value;
+    if (!legacyValue) return null;
     if (!this.encryption.isConfigured()) {
       this.logger.error(
         `Cannot migrate legacy smtp_pass for tenant ${tenantId}: APP_ENCRYPTION_KEY is not configured. The plaintext key stays until a key is configured.`,
       );
       return null;
     }
-    const updated = await this.prisma.smtpConfig.update({
-      where: { tenantId },
-      data: { passwordEncrypted: this.encryption.encrypt(legacy.value) },
-    });
-    await this.prisma.systemSetting.delete({
-      where: { tenantId_key: { tenantId, key: 'smtp_pass' } },
-    });
+    const passwordEncrypted = this.encryption.encrypt(legacyValue);
+    let updated;
+    if (drizzle) {
+      // One tx: conditional ciphertext write + plaintext delete.
+      updated = await drizzle.repository.applyLegacyPasswordMigration(
+        drizzle.tenantId,
+        passwordEncrypted,
+      );
+    } else {
+      updated = await this.prisma.smtpConfig.update({
+        where: { tenantId },
+        data: { passwordEncrypted },
+      });
+      await this.prisma.systemSetting.delete({
+        where: { tenantId_key: { tenantId, key: 'smtp_pass' } },
+      });
+    }
     this.logger.log(
       `Migrated legacy plaintext smtp_pass for tenant ${tenantId} to encrypted storage`,
     );
@@ -190,6 +241,10 @@ export class SmtpSettingsService {
   private async readLegacyKeys(
     tenantId: string,
   ): Promise<Record<string, string>> {
+    const drizzle = this.drizzleSecret(tenantId);
+    if (drizzle) {
+      return drizzle.repository.legacyKeys(drizzle.tenantId, LEGACY_SMTP_KEYS);
+    }
     const settings = await this.prisma.systemSetting.findMany({
       where: { tenantId, key: { in: [...LEGACY_SMTP_KEYS] } },
     });
@@ -384,18 +439,27 @@ export class SmtpSettingsService {
       await this.verifyTransport(candidate);
     }
 
-    const updated = await this.prisma.smtpConfig.upsert({
-      where: { tenantId },
-      create: {
-        tenantId,
-        ...next,
-        passwordEncrypted: passwordEncrypted ?? null,
-      },
-      update: {
-        ...next,
-        ...(passwordEncrypted !== undefined ? { passwordEncrypted } : {}),
-      },
-    });
+    const drizzle = this.drizzleSecret(tenantId);
+    const updated = drizzle
+      ? await drizzle.repository.upsertConfig(
+          drizzle.tenantId,
+          next,
+          passwordEncrypted,
+        )
+      : await this.prisma.smtpConfig.upsert({
+          where: { tenantId },
+          create: {
+            tenantId,
+            ...next,
+            passwordEncrypted: passwordEncrypted ?? null,
+          },
+          update: {
+            ...next,
+            ...(passwordEncrypted !== undefined
+              ? { passwordEncrypted }
+              : {}),
+          },
+        });
     return this.toPublic(this.toResolved(updated));
   }
 

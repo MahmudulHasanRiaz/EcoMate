@@ -10,8 +10,13 @@ import {
   type PlatformTx,
 } from "../database";
 import {
+  DOMAIN_COLUMNS,
+  SUBSCRIPTION_COLUMNS,
   TENANT_COLUMNS,
+  mapDomain,
+  mapSubscription,
   mapTenant,
+  planVersionById,
   subscriptionByTenantId,
   tenantById,
   type TenantRow,
@@ -335,4 +340,240 @@ export function assertTenantStatus(status: string): void {
   if (!known.includes(status)) {
     throw new BadRequestException(`Unknown tenant status: ${status}`);
   }
+}
+
+// ── Packet32-D: tenants create + purge deletes (pinned 5) ─────────
+/**
+ * TenantsService.create tenant/domain/subscription insert and
+ * TenantLifecycleService.purgeTenant's three deletes, as
+ * PlatformTx whole-ops under the EXISTING tenants.lifecycle
+ * closure/purpose (operator roles SUPERADMIN/BILLING/SUPPORT =
+ * create controller roles; purge operator SUPERADMIN).
+ * Create: one tx (Prisma nested create was one tx), D1 audit
+ * tenant.create in-tx via descriptor; free email/SMS grants +
+ * provisioning stay post-commit external legs, exactly as today.
+ * The synthetic VERIFIED signup insert carries passwordHash, so
+ * it is NOT here: it converts under signup.secret
+ * (insertSignupRow, job signup-create) as its own commit —
+ * same atomicity as Prisma (tenant and signup were separate
+ * commits). Secrets never selected: domain verificationToken
+ * returns null (tenants.reads divergence, same shape).
+ * Purge: export + tenant-backend purge fetch stay BEFORE/outside
+ * (failed export aborts, unchanged); only the final platform
+ * deletes move into one tx with the D1 tenant.purge audit.
+ * Audit descriptor tenantId is null: today audit.record runs
+ * before tenant.delete and AuditLog.tenantId is ON DELETE SET
+ * NULL, so the surviving row already ends tenantId NULL;
+ * entityId + after.slug carry identity. Sweep (no operator)
+ * stays Prisma until coordinator registers system job
+ * 'tenant-purge' for tenants.lifecycle.write (guard in service).
+ */
+
+export interface CreateTenantRowInput {
+  /** Pre-generated so caller context/audit can name it. */
+  id?: string;
+  slug: string;
+  name: string;
+  ownerEmail: string;
+  ownerPhone?: string | null;
+  status: string;
+  planVersionId?: string | null;
+  trialEndsAt: Date;
+  currentPeriodStart: Date | null;
+  currentPeriodEnd: Date | null;
+  /** Full host, e.g. slug.primaryDomain. */
+  host: string;
+  baseDomain: string;
+  subscription?: {
+    planVersionId: string;
+    currentPeriodStart: Date;
+    currentPeriodEnd: Date;
+    trialEndsAt: Date;
+    freePeriodsRemaining: number;
+    entitlementsSnapshot: Record<string, unknown>;
+  } | null;
+  now?: Date;
+}
+
+function shapeUnique(err: unknown): unknown {
+  if (!err || typeof err !== "object") return err;
+  const code = (err as { code?: unknown }).code;
+  if (code !== "23505" && code !== "23503") return err;
+  const shaped = new Error(
+    code === "23505"
+      ? "Unique constraint failed"
+      : "Foreign key constraint failed",
+  ) as Error & { code: string; meta: { target?: string } };
+  shaped.code = code === "23505" ? "P2002" : "P2003";
+  const constraint = (err as { constraint?: unknown }).constraint;
+  shaped.meta = typeof constraint === "string" ? { target: constraint } : {};
+  return shaped;
+}
+
+export async function createTenantRow(
+  tx: PlatformTx,
+  input: CreateTenantRowInput,
+): Promise<Record<string, unknown>> {
+  const now = input.now ?? new Date();
+  const nowWall = wallTime(now);
+  try {
+    const tenantId = input.id ?? randomUUID();
+    const tenantRows = await tx.query(
+      'INSERT INTO "Tenant" AS t (id, slug, name, status, "isSystem", ' +
+        '"ownerEmail", "ownerPhone", "mediaRetentionDays", ' +
+        '"planVersionId", "trialEndsAt", "currentPeriodStart", ' +
+        '"currentPeriodEnd", "graceEndsAt", "suspendedAt", "deletedAt", ' +
+        '"createdAt", "updatedAt") VALUES ($1,$2,$3,$4::"TenantStatus",' +
+        'false,$5,$6,NULL,$7,$8::timestamp,$9::timestamp,$10::timestamp,' +
+        `NULL,NULL,NULL,$11::timestamp,$11::timestamp) RETURNING ${TENANT_COLUMNS}`,
+      [
+        tenantId,
+        input.slug,
+        input.name,
+        input.status,
+        input.ownerEmail,
+        input.ownerPhone ?? null,
+        input.planVersionId ?? null,
+        wallTime(input.trialEndsAt),
+        input.currentPeriodStart ? wallTime(input.currentPeriodStart) : null,
+        input.currentPeriodEnd ? wallTime(input.currentPeriodEnd) : null,
+        nowWall,
+      ],
+    );
+    const tenant = mapTenant(tenantRows[0]);
+    const domainRows = await tx.query(
+      'INSERT INTO "TenantDomain" AS d (id, "tenantId", host, type, ' +
+        '"baseDomain", "isPrimary", role, "isApex", "makePrimaryOnVerify", ' +
+        '"verificationToken", status, "tlsStatus", "verifiedAt", ' +
+        '"lastCheckedAt", "createdAt", "updatedAt") VALUES ' +
+        '($1,$2,$3,$4::"TenantDomainType",$5,true,' +
+        '$6::"TenantDomainRole",false,false,NULL,' +
+        `$7::"TenantDomainStatus",NULL,NULL,NULL,$8::timestamp,` +
+        `$8::timestamp) RETURNING ${DOMAIN_COLUMNS}`,
+      [
+        randomUUID(),
+        tenantId,
+        input.host,
+        "SUBDOMAIN",
+        input.baseDomain,
+        "STANDARD",
+        "PENDING",
+        nowWall,
+      ],
+    );
+    let subscription: Record<string, unknown> | null = null;
+    if (input.subscription) {
+      const sub = input.subscription;
+      const subRows = await tx.query(
+        'INSERT INTO "Subscription" AS s (id, "tenantId", ' +
+          '"planVersionId", status, "startedAt", "currentPeriodStart", ' +
+          '"currentPeriodEnd", "trialEndsAt", "cancelAtPeriodEnd", ' +
+          '"canceledAt", "endedAt", "pendingPlanVersionId", ' +
+          '"pendingPlanEffectiveAt", "entitlementsSnapshot", ' +
+          '"freePeriodsRemaining", "createdAt", "updatedAt") VALUES ' +
+          '($1,$2,$3,$4::"SubscriptionStatus",$5::timestamp,' +
+          '$6::timestamp,$7::timestamp,$8::timestamp,false,NULL,NULL,' +
+          `NULL,NULL,$9::jsonb,$10,$5::timestamp,$5::timestamp) ` +
+          `RETURNING ${SUBSCRIPTION_COLUMNS}`,
+        [
+          randomUUID(),
+          tenantId,
+          sub.planVersionId,
+          "TRIAL",
+          nowWall,
+          wallTime(sub.currentPeriodStart),
+          wallTime(sub.currentPeriodEnd),
+          wallTime(sub.trialEndsAt),
+          JSON.stringify(sub.entitlementsSnapshot),
+          sub.freePeriodsRemaining,
+        ],
+      );
+      subscription = mapSubscription(subRows[0]);
+    }
+    const planVersion = input.planVersionId
+      ? await planVersionById(tx, input.planVersionId)
+      : null;
+    return {
+      ...tenant,
+      domains: [mapDomain(domainRows[0])],
+      planVersion,
+      subscription,
+    };
+  } catch (err) {
+    throw shapeUnique(err);
+  }
+}
+
+export function createTenantAuditDescriptor(
+  tenant: Record<string, unknown>,
+): PlatformAuditDescriptor {
+  return {
+    action: "tenant.create",
+    entity: "Tenant",
+    entityId: tenant.id as string,
+    tenantId: tenant.id as string,
+    after: {
+      slug: tenant.slug as string,
+      name: tenant.name as string,
+      status: tenant.status as string,
+    },
+  };
+}
+
+export interface PurgeTenantRowsResult {
+  tenantId: string;
+  slug: string;
+  signupRequestsDeleted: number;
+  externalStoreBindingsDeleted: number;
+}
+
+/**
+ * Final platform deletes of a purge, one tx. Re-guards under
+ * FOR UPDATE: tenant must still exist, be DELETED, and be past
+ * the retention cutoff the caller computed; otherwise throws
+ * BadRequest (concurrent purge winner already removed it ->
+ * NotFound). Signup rows delete by slug (orphan, credential
+ * material must not outlive the tenant; never selected),
+ * bindings by tenantId (count for audit), then the tenant row
+ * (cascades domains/subscription/jobs as Prisma delete did).
+ */
+export async function purgeTenantRows(
+  tx: PlatformTx,
+  input: { tenantId: string; slug: string; cutoff: Date },
+): Promise<PurgeTenantRowsResult> {
+  const locked = await tx.query<{ slug: string; status: string; deletedAt: unknown }>(
+    'SELECT slug, status::text AS status, ' +
+      '("deletedAt" AT TIME ZONE \'UTC\') AS "deletedAt" ' +
+      'FROM "Tenant" WHERE id = $1 FOR UPDATE',
+    [input.tenantId],
+  );
+  if (locked.length === 0) throw new NotFoundException("Tenant not found");
+  const row = locked[0];
+  const deletedAt =
+    row.deletedAt instanceof Date
+      ? row.deletedAt
+      : row.deletedAt
+        ? new Date(String(row.deletedAt))
+        : null;
+  if (row.status !== "DELETED" || !deletedAt || deletedAt > input.cutoff) {
+    throw new BadRequestException("Retention window is still open");
+  }
+  const signups = await tx.query(
+    'DELETE FROM "SignupRequest" WHERE slug = $1 RETURNING id',
+    [row.slug],
+  );
+  const bindings = await tx.query(
+    'DELETE FROM "TenantExternalStoreBinding" WHERE "tenantId" = $1 ' +
+      "RETURNING \"storeId\"",
+    [input.tenantId],
+  );
+  await tx.query('DELETE FROM "Tenant" WHERE id = $1 RETURNING id', [
+    input.tenantId,
+  ]);
+  return {
+    tenantId: input.tenantId,
+    slug: row.slug,
+    signupRequestsDeleted: signups.length,
+    externalStoreBindingsDeleted: bindings.length,
+  };
 }

@@ -1564,6 +1564,27 @@ export const CLOSURE_REGISTRY = {
       'stores distribution-bulk pre-reads (packet31, per-row writes stay stores.writes) served by Drizzle instead of Prisma.',
     expiry: 'Remove with the stores.distribution-bulk Prisma path at L3.',
   },
+  'smtp-settings.secret': {
+    owner: 'drizzle-migration',
+    packetId: 'packet32',
+    description:
+      'smtp-settings secret closure (packet32, ciphertext only, legacy migration whole tx) served by Drizzle instead of Prisma.',
+    expiry: 'Remove with the smtp-settings.secret Prisma path at L3.',
+  },
+  'storage.external-config': {
+    owner: 'drizzle-migration',
+    packetId: 'packet32',
+    description:
+      'storage external-config closure (packet32, config snapshot reads, deletes outside tx) served by Drizzle instead of Prisma.',
+    expiry: 'Remove with the storage.external-config Prisma path at L3.',
+  },
+  'auth-settings.secret': {
+    owner: 'drizzle-migration',
+    packetId: 'packet32',
+    description:
+      'auth-settings secret closure (packet32, ciphertext only) served by Drizzle instead of Prisma.',
+    expiry: 'Remove with the auth-settings.secret Prisma path at L3.',
+  },
 } as const satisfies Record<string, ClosureDefinition>;
 
 export type ClosureKey = keyof typeof CLOSURE_REGISTRY;

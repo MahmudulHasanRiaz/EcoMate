@@ -32,9 +32,7 @@ const REGISTRY = Object.fromEntries(
       owner: 'drizzle-migration',
       description: 't',
       expiry: 't',
-      ...(k === 'stores.order-ingest'
-        ? { requires: ['orders.create'] }
-        : {}),
+      ...(k === 'stores.order-ingest' ? { requires: ['orders.create'] } : {}),
       ...(k === 'orders.create'
         ? { requires: ['discounts.evaluate', 'tracking.capture'] }
         : {}),
@@ -78,9 +76,7 @@ describe('packet31c selectors', () => {
     expect(storesOrderIngest(undefined, repo)).toBeNull();
     await inTenant(async () => {
       expect(storesOrderPush(flags(false), repo)).toBeNull();
-      expect(storesOrderReconcile(flags(true), repo)?.tenantId).toBe(
-        TENANT_ID,
-      );
+      expect(storesOrderReconcile(flags(true), repo)?.tenantId).toBe(TENANT_ID);
       expect(storesOrderIngest(flags(true), repo)?.tenantId).toBe(TENANT_ID);
     });
     // Context-less legs stay Prisma even flag-ON.
@@ -106,8 +102,17 @@ describe('packet31c SQL-first / secrets pins', () => {
     expect(src).not.toMatch(/sql\.raw|db\.query|new Pool/);
     const queries = src.match(/tx\.query\(/g) ?? [];
     const predicates = src.match(/tenant_id = \$1/g) ?? [];
+    // Packet32-B: SAVEPOINT control queries touch no table and
+    // carry no tenant predicate by construction; exempt exactly
+    // those, every data query stays predicated.
+    const savepoints =
+      src.match(
+        /tx\.query\(`(SAVEPOINT|RELEASE SAVEPOINT|ROLLBACK TO SAVEPOINT)/g,
+      ) ?? [];
     expect(queries.length).toBeGreaterThanOrEqual(20);
-    expect(predicates.length).toBeGreaterThanOrEqual(queries.length - 2);
+    expect(predicates.length).toBeGreaterThanOrEqual(
+      queries.length - 2 - savepoints.length,
+    );
   });
 
   it('never selects credential/token/settings wholesale', () => {
@@ -148,10 +153,7 @@ describe('packet31c repository legs (mock tx)', () => {
   });
 
   it('resolveSku precedence: mapping, then variant, then product', async () => {
-    const byCall = [
-      [],
-      [{ id: 'v1', productId: 'p1' }],
-    ];
+    const byCall = [[], [{ id: 'v1', productId: 'p1' }]];
     let i = 0;
     const { database } = makeDatabase(() => byCall[i++] ?? []);
     const repo = new StoresOrderSyncDrizzleRepository(database as never);
@@ -189,9 +191,9 @@ describe('packet31c repository legs (mock tx)', () => {
     const missing = new StoresOrderSyncDrizzleRepository(
       makeDatabase(() => []).database as never,
     );
-    await expect(missing.markPushed(TENANT_ID, 'gone', 'on-hold')).rejects.toMatchObject(
-      { code: 'P2025' },
-    );
+    await expect(
+      missing.markPushed(TENANT_ID, 'gone', 'on-hold'),
+    ).rejects.toMatchObject({ code: 'P2025' });
   });
 
   it('applyBridgeExtras binds exact decimal string, never float math', async () => {

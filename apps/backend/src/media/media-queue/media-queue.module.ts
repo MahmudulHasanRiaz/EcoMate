@@ -5,9 +5,16 @@ import { StorageService } from '../../storage/storage.service';
 import { MediaQueueService } from './media-queue.service';
 import { MediaQueueProcessor } from './media-queue.processor';
 import { processorsEnabled } from '../../common/worker-mode';
+import { DatabaseModule } from '../../database/database.module';
+import { ClosureFlagsModule } from '../../database/flags';
 
 @Module({
-  imports: [BullModule.registerQueue({ name: 'media' }), PrismaModule],
+  imports: [
+    BullModule.registerQueue({ name: 'media' }),
+    PrismaModule,
+    DatabaseModule,
+    ClosureFlagsModule,
+  ],
   providers: [
     MediaQueueService,
     // Worker split (WORKER_MODE): the processor runs only in `worker`/`all`

@@ -2479,3 +2479,309 @@ export async function ensurePurchaseInvoiceRow(
     effects,
   };
 }
+
+// ── Packet32-D: caller-tx primitives as PlatformTx leaves ──────────
+/**
+ * The recount-pinned billing primitives (settleInvoice 2,
+ * applyOpenCredit 4, nextInvoiceNumber 2, applyDiscount 2,
+ * createInvoice 1, recordRedemption 2, trustedGrant 1,
+ * unpaidDepositDue 1, applyPaidDeposit 3, applyPaidInvoiceEffects
+ * 3, applyOneTimePurchaseEffect 8) already had SQL forms inside
+ * converted whole-ops. Exporting them as PlatformTx leaves makes
+ * them composable in a CALLER's SQL tx (never split across Prisma
+ * + Drizzle): a converted caller composes the leaf; a Prisma
+ * caller-tx keeps the Prisma primitive byte-identical. Standalone
+ * (no caller tx) InvoiceService.createInvoice/applyDiscount wire
+ * dual-path below via createInvoiceGeneralRow/applyDiscountRow
+ * when the caller threads an identity (operator or a registered
+ * billing.money system job; registration-guarded, flag OFF).
+ * Leaves open no pool, hold no flag/identity logic, and never
+ * fall back to Prisma; the caller owns the D1 audit descriptor.
+ * Money exact (DEC-13 bignumber text, HALF_UP once per boundary).
+ */
+
+export const nextInvoiceNumberRow = nextInvoiceNumberSql;
+
+export async function applyOpenCreditRow(
+  tx: PlatformTx,
+  tenantId: string,
+  invoiceId: string,
+): Promise<{ applied: number }> {
+  const { appliedText } = await applyOpenCreditSql(tx, tenantId, invoiceId);
+  return { applied: Number(appliedText) };
+}
+
+export async function settleInvoiceRow(
+  tx: PlatformTx,
+  invoiceId: string,
+  now: Date,
+): Promise<{
+  paidAmount: number;
+  creditAmount: number;
+  remaining: number;
+  status: string;
+  total: number;
+}> {
+  const settled = await settleInvoiceSql(tx, invoiceId, now);
+  return {
+    paidAmount: Number(settled.paidText),
+    creditAmount: Number(settled.creditText),
+    remaining: Number(settled.remainingText),
+    status: settled.status,
+    total: Number(settled.totalText),
+  };
+}
+
+/** trustedGrant PlatformTx leaf (alias of the internal row read). */
+export const trustedGrantLeaf = trustedGrantRow;
+
+export async function unpaidDepositDueRow(
+  tx: PlatformTx,
+  tenantId: string,
+): Promise<number> {
+  return Number(await unpaidDepositDueSql(tx, tenantId));
+}
+
+export async function applyPaidDepositRow(
+  tx: PlatformTx,
+  invoiceId: string,
+  missing: MissingGrantApply[] = [],
+): Promise<number> {
+  return Number(await applyPaidDepositSql(tx, invoiceId, missing));
+}
+
+export const applyOneTimePurchaseEffectRow = applyOneTimePurchaseEffectSql;
+
+export interface ApplyDiscountRowResult {
+  invoice: BillingRow;
+  tenantId: string;
+  discountBefore: number;
+  totalBefore: number;
+  discountAfter: number;
+  totalAfter: number;
+}
+
+/**
+ * InvoiceService.applyDiscount PlatformTx form: OPEN-only,
+ * no payments/applied credit, discount within subtotal,
+ * non-taxable trusted-deposit portion kept out of the tax base.
+ * Row locked FOR UPDATE (Prisma read-then-update unlocked;
+ * stronger, same outcomes). Audit is the caller's descriptor
+ * (billing.invoice.discount; before/after from this result).
+ */
+export async function applyDiscountRow(
+  tx: PlatformTx,
+  input: {
+    invoiceId: string;
+    discount: number;
+    tax: { ratePercent: number; inclusive: boolean };
+    now?: Date;
+  },
+): Promise<ApplyDiscountRowResult> {
+  const now = input.now ?? new Date();
+  const rows = await query<Record<string, unknown>>(
+    tx,
+    `SELECT ${returning(INVOICE_COLS)} FROM "Invoice" ` +
+      'WHERE id = $1 LIMIT 1 FOR UPDATE',
+    [input.invoiceId],
+  );
+  if (rows.length === 0) throw new NotFoundException('Invoice not found');
+  const invoice = mapRow(INVOICE_COLS, rows[0]) as BillingRow;
+  if (invoice.status !== 'OPEN') {
+    throw new BadRequestException('Discounts apply only to OPEN invoices');
+  }
+  const legs = await query<{ payments: string; credits: string }>(
+    tx,
+    'SELECT (SELECT COUNT(*)::text FROM "Payment" WHERE "invoiceId" = $1) ' +
+      'AS payments, (SELECT COUNT(*)::text FROM "CreditNote" ' +
+      'WHERE "appliedInvoiceId" = $1) AS credits',
+    [input.invoiceId],
+  );
+  if (Number(legs[0].payments) > 0 || Number(legs[0].credits) > 0) {
+    throw new BadRequestException(
+      'Invoice already has payments or applied credit — the discount cannot be changed',
+    );
+  }
+  const subtotalText = text2(bn(String(invoice.subtotal)));
+  const discountText = text2(bn(moneyText(input.discount)));
+  if (bn(discountText).isLessThan(0) || bn(discountText).isGreaterThan(subtotalText)) {
+    throw new BadRequestException(
+      'Discount must be between 0 and the invoice subtotal',
+    );
+  }
+  const meta = (invoice.metadata ?? {}) as Record<string, unknown>;
+  const nonTaxableText = metadataMoneyText(meta.trustedDepositAmount);
+  const taxableText = max0Text(
+    bn(subtotalText).minus(discountText).minus(nonTaxableText),
+  );
+  const taxText = input.tax.inclusive
+    ? '0.00'
+    : text2(bn(taxableText).times(String(input.tax.ratePercent)).dividedBy(100));
+  const totalText = text2(bn(subtotalText).minus(discountText).plus(taxText));
+  const updatedRows = await query<Record<string, unknown>>(
+    tx,
+    'UPDATE "Invoice" SET discount = $1::numeric, tax = $2::numeric, ' +
+      'total = $3::numeric, "updatedAt" = $4::timestamp ' +
+      'WHERE id = $5 AND status = $6::"InvoiceStatus" ' +
+      `RETURNING ${returning(INVOICE_COLS)}`,
+    [discountText, taxText, totalText, wallTime(now), input.invoiceId, 'OPEN'],
+  );
+  if (updatedRows.length === 0) {
+    throw new BadRequestException('Discounts apply only to OPEN invoices');
+  }
+  return {
+    invoice: mapRow(INVOICE_COLS, updatedRows[0]) as BillingRow,
+    tenantId: invoice.tenantId as string,
+    discountBefore: Number(invoice.discount),
+    totalBefore: Number(invoice.total),
+    discountAfter: Number(discountText),
+    totalAfter: Number(totalText),
+  };
+}
+
+export interface CreateInvoiceGeneralInput {
+  tenantId: string;
+  subscriptionId?: string;
+  lines: Array<{ description: string; quantity?: number; unitPrice: number }>;
+  discount?: number;
+  nonTaxableAmount?: number;
+  taxRatePercent?: number;
+  dueAt?: Date;
+  periodStart?: Date;
+  periodEnd?: Date;
+  notes?: string;
+  applyCredit?: boolean;
+  kind?: 'SUBSCRIPTION' | 'ONE_TIME' | 'METERED' | 'MANUAL' | 'TOPUP';
+  metadata?: Record<string, unknown>;
+  /** SettingsService.getTax() snapshot (Prisma read it in-op). */
+  tax: { ratePercent: number; inclusive: boolean };
+  now?: Date;
+}
+
+/**
+ * InvoiceService.createInvoice general PlatformTx form (the
+ * standalone/no-caller-tx shape createInvoiceRow deliberately
+ * did not cover: own kind/metadata/nonTaxable/applyCredit).
+ * Parity: tenant check, line validation, exact subtotal/
+ * discount/tax/total, numbering, invoice+lines, open-credit
+ * spend/split (unless applyCredit=false), settle, Prisma merge
+ * {...created, ...settled}. NO paid effects — Prisma
+ * createInvoice never ran them; callers compose
+ * applyPaidInvoiceEffectsRow in the same tx when PAID.
+ */
+export async function createInvoiceGeneralRow(
+  tx: PlatformTx,
+  input: CreateInvoiceGeneralInput,
+): Promise<BillingRow> {
+  if (!input.lines?.length) {
+    throw new BadRequestException('An invoice needs at least one line');
+  }
+  const tenants = await query<{ id: string }>(
+    tx,
+    'SELECT id FROM "Tenant" WHERE id = $1 LIMIT 1',
+    [input.tenantId],
+  );
+  if (!tenants[0]) throw new NotFoundException('Tenant not found');
+  const lines = input.lines.map((line) => {
+    const quantity = Math.max(1, Math.floor(line.quantity ?? 1));
+    const unitPriceText = moneyText(line.unitPrice);
+    if (bn(unitPriceText).isLessThan(0)) {
+      throw new BadRequestException('Line prices cannot be negative');
+    }
+    return {
+      description: line.description.trim(),
+      quantity,
+      unitPriceText,
+      amountText: text2(bn(unitPriceText).times(quantity)),
+    };
+  });
+  const subtotalText = text2(
+    lines.reduce((sum, line) => sum.plus(line.amountText), bn('0')),
+  );
+  const discountText = max0Text(bn(moneyText(input.discount ?? 0)));
+  if (bn(discountText).isGreaterThan(subtotalText)) {
+    throw new BadRequestException('Discount cannot exceed the subtotal');
+  }
+  const nonTaxableText = max0Text(bn(moneyText(input.nonTaxableAmount ?? 0)));
+  const taxableText = max0Text(
+    bn(subtotalText).minus(discountText).minus(nonTaxableText),
+  );
+  const rate = input.taxRatePercent ?? input.tax.ratePercent;
+  if (typeof rate !== 'number' || !Number.isFinite(rate)) {
+    throw new BadRequestException('Tax rate must be a finite number');
+  }
+  const taxText = input.tax.inclusive
+    ? '0.00'
+    : text2(bn(taxableText).times(bn(String(rate))).dividedBy(100));
+  const totalText = text2(bn(subtotalText).minus(discountText).plus(taxText));
+  if (bn(totalText).isLessThan(0)) {
+    throw new BadRequestException('Invoice total cannot be negative');
+  }
+  const now = input.now ?? new Date();
+  const dueAt = input.dueAt ?? new Date(now.getTime() + 7 * 86_400_000);
+  const number = await nextInvoiceNumberSql(tx, now);
+  const invoiceId = randomUUID();
+  const rows = await query<Record<string, unknown>>(
+    tx,
+    'INSERT INTO "Invoice" ("id", "tenantId", "subscriptionId", "number", ' +
+      '"status", "subtotal", "discount", "tax", "total", "currency", ' +
+      '"dueAt", "paidAt", "periodStart", "periodEnd", "notes", "kind", ' +
+      '"metadata", "createdAt", "updatedAt") VALUES ($1, $2, $3, $4, ' +
+      '$5::"InvoiceStatus", $6::numeric, $7::numeric, $8::numeric, ' +
+      '$9::numeric, $10, $11::timestamp, NULL, $12::timestamp, ' +
+      '$13::timestamp, $14, $15::"InvoiceKind", $16::jsonb, ' +
+      `$17::timestamp, $17::timestamp) RETURNING ${returning(INVOICE_COLS)}`,
+    [
+      invoiceId,
+      input.tenantId,
+      input.subscriptionId ?? null,
+      number,
+      'OPEN',
+      subtotalText,
+      discountText,
+      taxText,
+      totalText,
+      'BDT',
+      wallTime(dueAt),
+      input.periodStart ? wallTime(input.periodStart) : null,
+      input.periodEnd ? wallTime(input.periodEnd) : null,
+      input.notes ?? null,
+      input.kind ?? 'MANUAL',
+      JSON.stringify(input.metadata ?? {}),
+      wallTime(now),
+    ],
+  );
+  const invoice = mapRow(INVOICE_COLS, rows[0]) as BillingRow;
+  const lineRows: BillingRow[] = [];
+  for (const line of lines) {
+    const inserted = await query<Record<string, unknown>>(
+      tx,
+      'INSERT INTO "InvoiceLine" ("id", "invoiceId", "description", ' +
+        '"quantity", "unitPrice", "amount") VALUES ' +
+        `($1, $2, $3, $4, $5::numeric, $6::numeric) ` +
+        `RETURNING ${returning(INVOICE_LINE_COLS)}`,
+      [
+        randomUUID(),
+        invoiceId,
+        line.description,
+        line.quantity,
+        line.unitPriceText,
+        line.amountText,
+      ],
+    );
+    lineRows.push(mapRow(INVOICE_LINE_COLS, inserted[0]) as BillingRow);
+  }
+  invoice.lines = lineRows;
+  if (input.applyCredit !== false && bn(totalText).isGreaterThan(0)) {
+    await applyOpenCreditSql(tx, input.tenantId, invoiceId);
+  }
+  const settled = await settleInvoiceSql(tx, invoiceId, now);
+  return {
+    ...invoice,
+    paidAmount: Number(settled.paidText),
+    creditAmount: Number(settled.creditText),
+    remaining: Number(settled.remainingText),
+    status: settled.status,
+    total: Number(settled.totalText),
+  };
+}

@@ -63,13 +63,23 @@ import { getTenantContext } from '../tenancy/tenant-context';
  *   variantId, attribute values by id).
  *
  * SECRETS: no credential/token column is ever selected,
- * inserted or logged; Store/StoreCredential are never read
- * here. Pinned Prisma legs (both services): requireStore /
- * requireImportableStore full-row + storeWithSecrets
- * credential read, loadProduct / link-target deep-include
- * product reads, catalog annotate + confirm/batch/retry/
- * summary SyncRun management, listSkips (stores.reads),
- * import-images processor product update.
+ * inserted or logged; StoreCredential is never read here.
+ * Packet32-A converted catalog annotate + SyncRun
+ * management + import-images update. Packet32-B:
+ * requireStore + loadProduct deep-include
+ * converted under this same 'stores.product-sync' key
+ * (flag OFF): Store reads select non-secret scalars only,
+ * settings reconstructed from the baseUrl/shop/
+ * mediaProbeUrl subkeys (never whole settings, never
+ * identityFingerprint); loadProduct is parent-first +
+ * tenant-predicated IN legs in ONE read tx, decimals as
+ * canonical exact strings (String() parity with
+ * Prisma.Decimal, hash-identical), deterministic variant
+ * order (sortOrder, createdAt, id — Prisma include order
+ * was unspecified). Pinned Prisma legs remaining:
+ * requireImportableStore + storeWithSecrets credential
+ * read, link-target deep-include, listSkips
+ * (stores.reads).
  *
  * Context-less callers stay Prisma even flag-ON: selectors
  * return null with no tenant context; enabled-but-unwired
@@ -131,12 +141,11 @@ function rethrowMapped(err: unknown, table: string): never {
   const code = (err as { code?: string })?.code;
   if (code === 'P2025' || code === 'P2002') throw err;
   if (code === '23505') {
-    throw codedError(
-      'P2002',
-      `Unique constraint failed (${table})`,
-      err,
-      { target: targetFromConstraint((err as { constraint?: unknown })?.constraint) },
-    );
+    throw codedError('P2002', `Unique constraint failed (${table})`, err, {
+      target: targetFromConstraint(
+        (err as { constraint?: unknown })?.constraint,
+      ),
+    });
   }
   if (code === '23503') {
     throw codedError('P2003', `Foreign key constraint failed (${table})`, err);
@@ -245,7 +254,8 @@ const SKIP_COLS =
 function mapDates(row: Row, keys: string[]): Row {
   const out = { ...row };
   for (const key of keys) {
-    if (out[key] !== null && out[key] !== undefined) out[key] = toDate(out[key]);
+    if (out[key] !== null && out[key] !== undefined)
+      out[key] = toDate(out[key]);
   }
   return out;
 }
@@ -463,6 +473,241 @@ export class StoresProductSyncDrizzleRepository {
   }
 
   // ── ProductSyncService legs ──────────────────────────────────
+
+  /**
+   * Packet32-B requireStore twin: non-secret Store scalars
+   * only; settings rebuilt from named subkeys, the identity
+   * fingerprint column is never selected. Null = missing or
+   * other-tenant (caller throws the same 404 as Prisma).
+   */
+  async requireStoreRow(
+    tenantId: string,
+    storeId: string,
+  ): Promise<Row | null> {
+    return this.read(tenantId, async (tx) => {
+      const rows = await tx.query(
+        `SELECT tenant_id AS "tenantId", id, kind::text AS kind, name, ` +
+          `"logoUrl", "domainNormalised", "providerStoreId", ` +
+          `status::text AS status, "healthState"::text AS "healthState", ` +
+          `"autoSyncEnabled", ` +
+          `(settings -> 'baseUrl') AS "baseUrl", ` +
+          `(settings -> 'shop') AS "shop", ` +
+          `(settings -> 'mediaProbeUrl') AS "mediaProbeUrl", ` +
+          `"pluginVersion", capabilities, ` +
+          `("lastSyncAt" AT TIME ZONE 'UTC') AS "lastSyncAt", ` +
+          `("lastHealthCheckAt" AT TIME ZONE 'UTC') AS "lastHealthCheckAt", ` +
+          `"lastError", ` +
+          `("createdAt" AT TIME ZONE 'UTC') AS "createdAt", ` +
+          `("updatedAt" AT TIME ZONE 'UTC') AS "updatedAt" ` +
+          `FROM "Store" WHERE tenant_id = $1 AND id = $2`,
+        [tenantId, storeId],
+      );
+      if (!rows[0]) return null;
+      const { baseUrl, shop, mediaProbeUrl, ...rest } = rows[0];
+      const settings: Record<string, unknown> = {};
+      if (baseUrl !== null && baseUrl !== undefined) {
+        settings.baseUrl = baseUrl;
+      }
+      if (shop !== null && shop !== undefined) settings.shop = shop;
+      if (mediaProbeUrl !== null && mediaProbeUrl !== undefined) {
+        settings.mediaProbeUrl = mediaProbeUrl;
+      }
+      return {
+        ...mapDates(rest, [
+          'lastSyncAt',
+          'lastHealthCheckAt',
+          'createdAt',
+          'updatedAt',
+        ]),
+        settings,
+      };
+    });
+  }
+
+  /**
+   * Packet32-B loadProduct deep-include twin: product +
+   * variants(+attributeValues) + brand + productTags +
+   * sizeChart + category{sizeChart} +
+   * productCategories{category{sizeChart}} in ONE read tx
+   * (snapshot-consistent; Prisma include was several
+   * queries). Every leg tenant-predicated; a product owned
+   * by another tenant reads null (caller 404, no leak).
+   * Decimal columns return canonical exact strings.
+   */
+  async loadProductDeep(
+    tenantId: string,
+    productId: string,
+  ): Promise<Row | null> {
+    return this.read(tenantId, async (tx) => {
+      const chartCols = (alias: string, prefix: string) =>
+        `${alias}.tenant_id AS "${prefix}tenantId", ` +
+        `${alias}.id AS "${prefix}id", ${alias}.name AS "${prefix}name", ` +
+        `${alias}.description AS "${prefix}description", ` +
+        `${alias}.image AS "${prefix}image", ` +
+        `${alias}."tableData" AS "${prefix}tableData", ` +
+        `${alias}."isActive" AS "${prefix}isActive", ` +
+        `(${alias}."createdAt" AT TIME ZONE 'UTC') AS "${prefix}createdAt", ` +
+        `(${alias}."updatedAt" AT TIME ZONE 'UTC') AS "${prefix}updatedAt"`;
+      const mapChart = (row: Row, prefix: string): Row | null => {
+        if (row[`${prefix}id`] === null || row[`${prefix}id`] === undefined) {
+          return null;
+        }
+        const out: Row = {};
+        for (const key of [
+          'tenantId',
+          'id',
+          'name',
+          'description',
+          'image',
+          'tableData',
+          'isActive',
+          'createdAt',
+          'updatedAt',
+        ]) {
+          out[key] = row[`${prefix}${key}`] ?? null;
+        }
+        return mapDates(out, ['createdAt', 'updatedAt']);
+      };
+
+      const productRows = await tx.query(
+        `SELECT tenant_id AS "tenantId", id, name, slug, type, ` +
+          `description, "shortDesc", "basePrice"::text AS "basePrice", ` +
+          `"salePrice"::text AS "salePrice", ` +
+          `"effectivePrice"::text AS "effectivePrice", sku, ` +
+          `stock AS "managedStockQuantity", "lowStockQty", "weightGram", ` +
+          `customizations, "availabilityMode"::text AS "availabilityMode", ` +
+          `"standardCost"::text AS "standardCost", "categoryId", tags, ` +
+          `images, "seoMeta", "isFeatured", "isActive", status, ` +
+          `"manageStock", "syncManagedStock", ` +
+          `("createdAt" AT TIME ZONE 'UTC') AS "createdAt", ` +
+          `("updatedAt" AT TIME ZONE 'UTC') AS "updatedAt", "brandId", ` +
+          `"reservedStock", "warehouseId", "defaultBinLocationId", ` +
+          `"sizeChartId", "videoUrl", "detailRows", "descriptionSections" ` +
+          `FROM "Product" WHERE tenant_id = $1 AND id = $2`,
+        [tenantId, productId],
+      );
+      if (!productRows[0]) return null;
+      const product: Row = {
+        ...mapDates(productRows[0], ['createdAt', 'updatedAt']),
+        basePrice: moneyCanonical(productRows[0].basePrice),
+        salePrice: moneyCanonical(productRows[0].salePrice),
+        effectivePrice: moneyCanonical(productRows[0].effectivePrice),
+        standardCost: moneyCanonical(productRows[0].standardCost),
+      };
+
+      const variantRows = await tx.query(
+        `SELECT tenant_id AS "tenantId", id, "productId", sku, ` +
+          `"sortOrder", price::text AS price, ` +
+          `"salePrice"::text AS "salePrice", ` +
+          `stock AS "managedStockQuantity", ` +
+          `"standardCost"::text AS "standardCost", image, images, ` +
+          `"isActive", ("createdAt" AT TIME ZONE 'UTC') AS "createdAt", ` +
+          `("updatedAt" AT TIME ZONE 'UTC') AS "updatedAt", ` +
+          `"reservedStock", "warehouseId", "binLocationId" ` +
+          `FROM "ProductVariant" ` +
+          `WHERE tenant_id = $1 AND "productId" = $2 ` +
+          `ORDER BY "sortOrder" ASC, "createdAt" ASC, id ASC`,
+        [tenantId, productId],
+      );
+      const variants: Row[] = variantRows.map((r) => ({
+        ...mapDates(r, ['createdAt', 'updatedAt']),
+        price: moneyCanonical(r.price),
+        salePrice: moneyCanonical(r.salePrice),
+        standardCost: moneyCanonical(r.standardCost),
+        attributeValues: [] as Row[],
+      }));
+      if (variants.length > 0) {
+        const avRows = await tx.query(
+          `SELECT tenant_id AS "tenantId", id, "variantId", ` +
+            `"attributeValueId" FROM "ProductVariantAttributeValue" ` +
+            `WHERE tenant_id = $1 AND "variantId" = ANY($2::text[]) ` +
+            `ORDER BY id ASC`,
+          [tenantId, variants.map((v) => v.id as string)],
+        );
+        const byVariant = new Map(
+          variants.map((v) => [v.id as string, v.attributeValues as Row[]]),
+        );
+        for (const av of avRows) {
+          byVariant.get(av.variantId as string)?.push(av);
+        }
+      }
+
+      let brand: Row | null = null;
+      if (product.brandId) {
+        const brandRows = await tx.query(
+          `SELECT tenant_id AS "tenantId", id, name, slug, logo, ` +
+            `"isActive", ("createdAt" AT TIME ZONE 'UTC') AS "createdAt", ` +
+            `("updatedAt" AT TIME ZONE 'UTC') AS "updatedAt" ` +
+            `FROM "Brand" WHERE tenant_id = $1 AND id = $2`,
+          [tenantId, product.brandId],
+        );
+        brand = brandRows[0]
+          ? mapDates(brandRows[0], ['createdAt', 'updatedAt'])
+          : null;
+      }
+
+      const productTags = await tx.query(
+        `SELECT tenant_id AS "tenantId", "productId", "tagId" ` +
+          `FROM "ProductTag" WHERE tenant_id = $1 AND "productId" = $2 ` +
+          `ORDER BY "tagId" ASC`,
+        [tenantId, productId],
+      );
+
+      let sizeChart: Row | null = null;
+      if (product.sizeChartId) {
+        const chartRows = await tx.query(
+          `SELECT ${chartCols('sc', '')} FROM "SizeChart" sc ` +
+            `WHERE sc.tenant_id = $1 AND sc.id = $2`,
+          [tenantId, product.sizeChartId],
+        );
+        sizeChart = chartRows[0] ? mapChart(chartRows[0], '') : null;
+      }
+
+      let category: Row | null = null;
+      if (product.categoryId) {
+        const catRows = await tx.query(
+          `SELECT c.id AS "catId", ${chartCols('sc', 'sc_')} ` +
+            `FROM "Category" c ` +
+            `LEFT JOIN "SizeChart" sc ON sc.id = c."sizeChartId" ` +
+            `AND sc.tenant_id = $1 ` +
+            `WHERE c.tenant_id = $1 AND c.id = $2`,
+          [tenantId, product.categoryId],
+        );
+        category = catRows[0]
+          ? { sizeChart: mapChart(catRows[0], 'sc_') }
+          : null;
+      }
+
+      const pcRows = await tx.query(
+        `SELECT pc.tenant_id AS "tenantId", pc."productId", ` +
+          `pc."categoryId", ${chartCols('sc', 'sc_')} ` +
+          `FROM "ProductCategory" pc ` +
+          `LEFT JOIN "Category" c ON c.id = pc."categoryId" ` +
+          `AND c.tenant_id = $1 ` +
+          `LEFT JOIN "SizeChart" sc ON sc.id = c."sizeChartId" ` +
+          `AND sc.tenant_id = $1 ` +
+          `WHERE pc.tenant_id = $1 AND pc."productId" = $2 ` +
+          `ORDER BY pc."categoryId" ASC`,
+        [tenantId, productId],
+      );
+      const productCategories = pcRows.map((r) => ({
+        tenantId: r.tenantId,
+        productId: r.productId,
+        categoryId: r.categoryId,
+        category: { sizeChart: mapChart(r, 'sc_') },
+      }));
+
+      return {
+        ...product,
+        variants,
+        brand,
+        productTags,
+        sizeChart,
+        category,
+        productCategories,
+      };
+    });
+  }
 
   async productMapping(
     tenantId: string,
@@ -767,7 +1012,9 @@ export class StoresProductSyncDrizzleRepository {
   async attributeValueNames(
     tenantId: string,
     ids: string[],
-  ): Promise<Array<{ id: string; value: string; attributeName: string | null }>> {
+  ): Promise<
+    Array<{ id: string; value: string; attributeName: string | null }>
+  > {
     if (ids.length === 0) return [];
     return this.read(tenantId, async (tx) => {
       const rows = await tx.query(
@@ -1072,6 +1319,319 @@ export class StoresProductSyncDrizzleRepository {
         `AND "attributeId" = $2 AND value = $3`,
       [tenantId, attributeId, value],
     );
+  }
+
+  // ── Packet32-A: SyncRun / product-import management ─────────
+  // Formerly pinned legs (catalog annotate, confirm/batch/
+  // retry/summary SyncRun management, import-images product
+  // update), same 'stores.product-import' closure, flag OFF.
+  // No money column is selected here (catalog prices stay
+  // provider numbers in the service, unchanged); no credential
+  // column is ever selected. Deterministic tiebreakers where
+  // Prisma order was unspecified (documented per method).
+  // bump* are ONE atomic jsonb increment (Prisma path is
+  // read-modify-write under the store lock): concurrent bumps
+  // cannot lose a delta, and unrelated metadata keys are
+  // preserved instead of dropped — flag-ON hardening.
+
+  /** fetchCatalog: last batch import start for the store. */
+  async importLastStartedAt(
+    tenantId: string,
+    storeId: string,
+  ): Promise<Date | null> {
+    return this.read(tenantId, async (tx) => {
+      const rows = await tx.query(
+        `SELECT ("startedAt" AT TIME ZONE 'UTC') AS "startedAt" ` +
+          `FROM "SyncRun" WHERE tenant_id = $1 AND "storeId" = $2 ` +
+          `AND scope = 'PRODUCT_IMPORT'::"SyncRunScope" ` +
+          `AND "parentRunId" IS NULL ` +
+          `ORDER BY "startedAt" DESC, id DESC LIMIT 1`,
+        [tenantId, storeId],
+      );
+      return rows[0] ? toDate(rows[0].startedAt) : null;
+    });
+  }
+
+  /**
+   * annotateCatalogRows: all six legs in ONE read-only tenant
+   * tx (snapshot-consistent tightening vs six autocommits).
+   * Name pool keeps Prisma take:50 with id tiebreaker;
+   * contains-insensitive = ILIKE with %/_/\ escaped.
+   */
+  async catalogAnnotateRows(
+    tenantId: string,
+    storeId: string,
+    remoteIds: string[],
+    skuCandidates: string[],
+    firstWords: string[],
+  ): Promise<{
+    mappings: Array<{ externalId: string; productId: string }>;
+    skips: Array<{ externalId: string; note: string | null; skippedAt: Date }>;
+    linkedProducts: Array<{ id: string; name: string; sku: string | null }>;
+    skuProducts: Array<{ id: string; name: string; sku: string | null }>;
+    skuVariants: Array<{
+      sku: string;
+      productId: string;
+      product: { id: string; name: string; sku: string | null } | null;
+    }>;
+    namePool: Array<{ id: string; name: string; sku: string | null }>;
+  }> {
+    return this.read(tenantId, async (tx) => {
+      const mappings = (await tx.query(
+        `SELECT "externalId", "productId" FROM "StoreProductMapping" ` +
+          `WHERE tenant_id = $1 AND "storeId" = $2 ` +
+          `AND "externalId" = ANY($3::text[]) ORDER BY "externalId", id`,
+        [tenantId, storeId, remoteIds],
+      )) as Array<{ externalId: string; productId: string }>;
+      const skipRows = await tx.query(
+        `SELECT "externalId", note, ` +
+          `("skippedAt" AT TIME ZONE 'UTC') AS "skippedAt" ` +
+          `FROM "StoreProductImportSkip" WHERE tenant_id = $1 ` +
+          `AND "storeId" = $2 AND "externalId" = ANY($3::text[]) ` +
+          `ORDER BY "externalId", id`,
+        [tenantId, storeId, remoteIds],
+      );
+      const skips = skipRows.map((r) => ({
+        externalId: String(r.externalId),
+        note: (r.note as string | null) ?? null,
+        skippedAt: toDate(r.skippedAt),
+      }));
+      const linkedProducts =
+        mappings.length > 0
+          ? ((await tx.query(
+              `SELECT id, name, sku FROM "Product" WHERE tenant_id = $1 ` +
+                `AND id = ANY($2::text[]) ORDER BY id`,
+              [tenantId, mappings.map((m) => m.productId)],
+            )) as Array<{ id: string; name: string; sku: string | null }>)
+          : [];
+      let skuProducts: Array<{ id: string; name: string; sku: string | null }> =
+        [];
+      let skuVariants: Array<{
+        sku: string;
+        productId: string;
+        product: { id: string; name: string; sku: string | null } | null;
+      }> = [];
+      if (skuCandidates.length > 0) {
+        skuProducts = (await tx.query(
+          `SELECT id, name, sku FROM "Product" WHERE tenant_id = $1 ` +
+            `AND sku = ANY($2::text[]) ORDER BY id`,
+          [tenantId, skuCandidates],
+        )) as typeof skuProducts;
+        const variantRows = await tx.query(
+          `SELECT v.sku AS sku, v."productId" AS "productId", ` +
+            `p.id AS "pId", p.name AS "pName", p.sku AS "pSku" ` +
+            `FROM "ProductVariant" v ` +
+            `LEFT JOIN "Product" p ON p.tenant_id = $1 AND p.id = v."productId" ` +
+            `WHERE v.tenant_id = $1 AND v.sku = ANY($2::text[]) ` +
+            `ORDER BY v.sku, v.id`,
+          [tenantId, skuCandidates],
+        );
+        skuVariants = variantRows.map((r) => ({
+          sku: String(r.sku),
+          productId: String(r.productId),
+          product: r.pId
+            ? {
+                id: String(r.pId),
+                name: String(r.pName),
+                sku: (r.pSku as string | null) ?? null,
+              }
+            : null,
+        }));
+      }
+      const namePool =
+        firstWords.length > 0
+          ? ((await tx.query(
+              `SELECT id, name, sku FROM "Product" WHERE tenant_id = $1 ` +
+                `AND name ILIKE ANY($2::text[]) ORDER BY id LIMIT 50`,
+              [
+                tenantId,
+                firstWords.map((w) => `%${w.replace(/[\\%_]/g, '\\$&')}%`),
+              ],
+            )) as Array<{ id: string; name: string; sku: string | null }>)
+          : [];
+      return {
+        mappings,
+        skips,
+        linkedProducts,
+        skuProducts,
+        skuVariants,
+        namePool,
+      };
+    });
+  }
+
+  /** startImport: which link-target product ids exist. */
+  async importLinkTargetIds(
+    tenantId: string,
+    productIds: string[],
+  ): Promise<string[]> {
+    if (productIds.length === 0) return [];
+    return this.read(tenantId, async (tx) => {
+      const rows = await tx.query(
+        `SELECT id FROM "Product" WHERE tenant_id = $1 ` +
+          `AND id = ANY($2::text[]) ORDER BY id`,
+        [tenantId, productIds],
+      );
+      return rows.map((r) => String(r.id));
+    });
+  }
+
+  /** startImport idempotency: earliest batch with this key. */
+  async importIdempotentRunId(
+    tenantId: string,
+    storeId: string,
+    idempotencyKey: string,
+  ): Promise<string | null> {
+    return this.read(tenantId, async (tx) => {
+      const rows = await tx.query(
+        `SELECT id FROM "SyncRun" WHERE tenant_id = $1 ` +
+          `AND "storeId" = $2 AND scope = 'PRODUCT_IMPORT'::"SyncRunScope" ` +
+          `AND "parentRunId" IS NULL ` +
+          `AND metadata->'import'->>'idempotencyKey' = $3 ` +
+          `ORDER BY "startedAt" ASC, id ASC LIMIT 1`,
+        [tenantId, storeId, idempotencyKey],
+      );
+      return rows[0] ? String(rows[0].id) : null;
+    });
+  }
+
+  /** Full SyncRun row (getBatchRun / retry batch), or null. */
+  async syncRunById(tenantId: string, id: string): Promise<Row | null> {
+    return this.read(tenantId, async (tx) => {
+      const rows = await tx.query(
+        `SELECT tenant_id AS "tenantId", id, scope::text AS scope, ` +
+          `status::text AS status, "triggerType"::text AS "triggerType", ` +
+          `"storeId", "initiatedById", "windowDays", "wideningReason", ` +
+          `"createdCount", "updatedCount", "skippedCount", "failedCount", ` +
+          `"totalCount", "correlationId", "errorCategory", "parentRunId", ` +
+          `metadata, ("startedAt" AT TIME ZONE 'UTC') AS "startedAt", ` +
+          `("finishedAt" AT TIME ZONE 'UTC') AS "finishedAt", ` +
+          `("createdAt" AT TIME ZONE 'UTC') AS "createdAt" ` +
+          `FROM "SyncRun" WHERE tenant_id = $1 AND id = $2 LIMIT 1`,
+        [tenantId, id],
+      );
+      return rows[0]
+        ? mapDates(rows[0], ['startedAt', 'finishedAt', 'createdAt'])
+        : null;
+    });
+  }
+
+  /** startImport/retry: stamp totalCount (P2025 if missing). */
+  async setSyncRunTotalCount(
+    tenantId: string,
+    id: string,
+    totalCount: number,
+  ): Promise<void> {
+    return this.write(tenantId, async (tx) => {
+      try {
+        const rows = await tx.query(
+          `UPDATE "SyncRun" AS r SET "totalCount" = $3 ` +
+            `WHERE r.tenant_id = $1 AND r.id = $2 RETURNING r.id`,
+          [tenantId, id, totalCount],
+        );
+        if (!rows[0]) {
+          throw codedError('P2025', 'Record to update not found (SyncRun)');
+        }
+      } catch (err) {
+        rethrowMapped(err, 'SyncRun');
+      }
+    });
+  }
+
+  /** retryFailedImport: FAILED items' external ids, in order. */
+  async failedImportExternalIds(
+    tenantId: string,
+    childRunIds: string[],
+  ): Promise<Array<string | null>> {
+    if (childRunIds.length === 0) return [];
+    return this.read(tenantId, async (tx) => {
+      const rows = await tx.query(
+        `SELECT "externalObjectId" FROM "SyncRunItem" ` +
+          `WHERE tenant_id = $1 AND "runId" = ANY($2::text[]) ` +
+          `AND status = 'FAILED'::"SyncItemStatus" ` +
+          `ORDER BY "createdAt", id`,
+        [tenantId, childRunIds],
+      );
+      return rows.map((r) => (r.externalObjectId as string | null) ?? null);
+    });
+  }
+
+  /** Atomic imageJobsTotal increment; no import meta = no-op. */
+  async bumpImageJobsTotal(
+    tenantId: string,
+    batchRunId: string,
+    delta: number,
+  ): Promise<void> {
+    return this.write(tenantId, async (tx) => {
+      await tx.query(
+        `UPDATE "SyncRun" AS r SET metadata = jsonb_set(` +
+          `r.metadata, '{import,imageJobsTotal}', to_jsonb(` +
+          `(CASE WHEN jsonb_typeof(r.metadata->'import'->'imageJobsTotal') = 'number' ` +
+          `THEN (r.metadata->'import'->>'imageJobsTotal')::numeric ELSE 0 END) ` +
+          `+ $3::numeric), true) ` +
+          `WHERE r.tenant_id = $1 AND r.id = $2 ` +
+          `AND jsonb_typeof(r.metadata->'import') = 'object'`,
+        [tenantId, batchRunId, delta],
+      );
+    });
+  }
+
+  /** Atomic summary increment; no import meta = no-op. */
+  async bumpImportSummary(
+    tenantId: string,
+    batchRunId: string,
+    delta: {
+      variantsImported: number;
+      categoriesCreated: number;
+      categoriesReused: number;
+    },
+  ): Promise<void> {
+    const num = (key: string, param: string) =>
+      `(CASE WHEN jsonb_typeof(r.metadata->'import'->'summary'->'${key}') = 'number' ` +
+      `THEN (r.metadata->'import'->'summary'->>'${key}')::numeric ELSE 0 END) ` +
+      `+ ${param}::numeric`;
+    return this.write(tenantId, async (tx) => {
+      await tx.query(
+        `UPDATE "SyncRun" AS r SET metadata = r.metadata || ` +
+          `jsonb_build_object('import', (r.metadata->'import') || ` +
+          `jsonb_build_object('summary', jsonb_build_object(` +
+          `'variantsImported', ${num('variantsImported', '$3')}, ` +
+          `'categoriesCreated', ${num('categoriesCreated', '$4')}, ` +
+          `'categoriesReused', ${num('categoriesReused', '$5')}))) ` +
+          `WHERE r.tenant_id = $1 AND r.id = $2 ` +
+          `AND jsonb_typeof(r.metadata->'import') = 'object'`,
+        [
+          tenantId,
+          batchRunId,
+          delta.variantsImported,
+          delta.categoriesCreated,
+          delta.categoriesReused,
+        ],
+      );
+    });
+  }
+
+  /** Import-images processor: attach downloaded image urls. */
+  async setProductImages(
+    tenantId: string,
+    productId: string,
+    urls: string[],
+  ): Promise<void> {
+    return this.write(tenantId, async (tx) => {
+      try {
+        const rows = await tx.query(
+          `UPDATE "Product" AS p SET images = $3::jsonb, ` +
+            `"updatedAt" = ${NOW_UTC} ` +
+            `WHERE p.tenant_id = $1 AND p.id = $2 RETURNING p.id`,
+          [tenantId, productId, JSON.stringify(urls)],
+        );
+        if (!rows[0]) {
+          throw codedError('P2025', 'Record to update not found (Product)');
+        }
+      } catch (err) {
+        rethrowMapped(err, 'Product');
+      }
+    });
   }
 
   // ── Import owning whole-tx closures ──────────────────────────

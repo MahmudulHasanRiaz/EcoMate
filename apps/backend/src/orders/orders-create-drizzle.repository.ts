@@ -178,48 +178,68 @@ function mapRow(row: Row, spec: readonly Col[], prefix = ''): Row {
 
 // Scalar specs mirror the Prisma models (orders-drizzle pattern).
 const ORDER: Col[] = [
-  ['tenantId', 'tenant_id', 'v'], ['id', 'id', 'v'],
-  ['displayId', 'displayId', 'v'], ['kind', 'kind', 'e'],
+  ['tenantId', 'tenant_id', 'v'],
+  ['id', 'id', 'v'],
+  ['displayId', 'displayId', 'v'],
+  ['kind', 'kind', 'e'],
   ['returnOfOrderId', 'returnOfOrderId', 'v'],
   ['exchangeOfOrderId', 'exchangeOfOrderId', 'v'],
-  ['exchangeScope', 'exchangeScope', 'v'], ['returnedAt', 'returnedAt', 'T'],
+  ['exchangeScope', 'exchangeScope', 'v'],
+  ['returnedAt', 'returnedAt', 'T'],
   ['firstDeliveredAt', 'firstDeliveredAt', 'T'],
   ['revenueDate', 'revenueDate', 'T'],
   ['revenueDateSource', 'revenueDateSource', 'v'],
-  ['stockRestored', 'stockRestored', 'v'], ['customerId', 'customerId', 'v'],
-  ['statusId', 'statusId', 'v'], ['subtotal', 'subtotal', 'd'],
-  ['shippingCharge', 'shippingCharge', 'd'], ['discount', 'discount', 'd'],
-  ['discountType', 'discountType', 'v'], ['autoDiscount', 'autoDiscount', 'd'],
+  ['stockRestored', 'stockRestored', 'v'],
+  ['customerId', 'customerId', 'v'],
+  ['statusId', 'statusId', 'v'],
+  ['subtotal', 'subtotal', 'd'],
+  ['shippingCharge', 'shippingCharge', 'd'],
+  ['discount', 'discount', 'd'],
+  ['discountType', 'discountType', 'v'],
+  ['autoDiscount', 'autoDiscount', 'd'],
   ['autoDiscountBreakdown', 'autoDiscountBreakdown', 'j'],
-  ['total', 'total', 'd'], ['shippingAddress', 'shippingAddress', 'j'],
+  ['total', 'total', 'd'],
+  ['shippingAddress', 'shippingAddress', 'j'],
   ['billingAddress', 'billingAddress', 'j'],
-  ['customerNotes', 'customerNotes', 'v'], ['officeNotes', 'officeNotes', 'v'],
+  ['customerNotes', 'customerNotes', 'v'],
+  ['officeNotes', 'officeNotes', 'v'],
   ['courierService', 'courierService', 'e'],
   ['courierConsignmentId', 'courierConsignmentId', 'v'],
   ['courierTrackingCode', 'courierTrackingCode', 'v'],
   ['courierStatus', 'courierStatus', 'v'],
-  ['assignedToId', 'assignedToId', 'v'], ['assignedAt', 'assignedAt', 'T'],
-  ['timeline', 'timeline', 'j'], ['createdAt', 'createdAt', 't'],
-  ['updatedAt', 'updatedAt', 't'], ['guestName', 'guestName', 'v'],
-  ['guestPhone', 'guestPhone', 'v'], ['secondaryPhone', 'secondaryPhone', 'v'],
+  ['assignedToId', 'assignedToId', 'v'],
+  ['assignedAt', 'assignedAt', 'T'],
+  ['timeline', 'timeline', 'j'],
+  ['createdAt', 'createdAt', 't'],
+  ['updatedAt', 'updatedAt', 't'],
+  ['guestName', 'guestName', 'v'],
+  ['guestPhone', 'guestPhone', 'v'],
+  ['secondaryPhone', 'secondaryPhone', 'v'],
   ['customerEmail', 'customerEmail', 'v'],
   ['customerPhone', 'customerPhone', 'v'],
   ['customerFirstName', 'customerFirstName', 'v'],
   ['customerLastName', 'customerLastName', 'v'],
   ['customerCity', 'customerCity', 'v'],
-  ['customerState', 'customerState', 'v'], ['customerZip', 'customerZip', 'v'],
+  ['customerState', 'customerState', 'v'],
+  ['customerZip', 'customerZip', 'v'],
   ['customerCountry', 'customerCountry', 'v'],
-  ['paymentOptionType', 'paymentOptionType', 'e'], ['source', 'source', 'e'],
+  ['paymentOptionType', 'paymentOptionType', 'e'],
+  ['source', 'source', 'e'],
   ['salesChannel', 'salesChannel', 'e'],
-  ['sourcePlatform', 'sourcePlatform', 'v'], ['sourceType', 'sourceType', 'v'],
-  ['sourceEntity', 'sourceEntity', 'v'], ['channel', 'channel', 'e'],
-  ['channelEntity', 'channelEntity', 'v'], ['sourceSlug', 'sourceSlug', 'v'],
+  ['sourcePlatform', 'sourcePlatform', 'v'],
+  ['sourceType', 'sourceType', 'v'],
+  ['sourceEntity', 'sourceEntity', 'v'],
+  ['channel', 'channel', 'e'],
+  ['channelEntity', 'channelEntity', 'v'],
+  ['sourceSlug', 'sourceSlug', 'v'],
   ['acquisitionType', 'acquisitionType', 'e'],
   ['channelMappedAt', 'channelMappedAt', 'T'],
   ['posSessionId', 'posSessionId', 'v'],
   ['idempotencyKey', 'idempotencyKey', 'v'],
-  ['paymentStatus', 'paymentStatus', 'e'], ['paymentProof', 'paymentProof', 'j'],
-  ['partialAmount', 'partialAmount', 'D'], ['viewToken', 'viewToken', 'v'],
+  ['paymentStatus', 'paymentStatus', 'e'],
+  ['paymentProof', 'paymentProof', 'j'],
+  ['partialAmount', 'partialAmount', 'D'],
+  ['viewToken', 'viewToken', 'v'],
   ['trackingSessionId', 'trackingSessionId', 'v'],
   ['selectedShippingOptionId', 'selectedShippingOptionId', 'v'],
   ['shippingChargeOverridden', 'shippingChargeOverridden', 'v'],
@@ -230,22 +250,35 @@ const ORDER: Col[] = [
   ['settlementStatus', 'settlementStatus', 'v'],
   ['settlementDelta', 'settlementDelta', 'D'],
   ['settlementSettledAt', 'settlementSettledAt', 'T'],
-  ['ipAddress', 'ipAddress', 'v'], ['userAgent', 'userAgent', 'v'],
+  ['ipAddress', 'ipAddress', 'v'],
+  ['userAgent', 'userAgent', 'v'],
   ['attribution', 'attribution', 'j'],
   ['salesChannelType', 'salesChannelType', 'e'],
-  ['showroomId', 'showroomId', 'v'], ['marketingChannel', 'marketingChannel', 'e'],
-  ['storeId', 'storeId', 'v'], ['externalOrderId', 'externalOrderId', 'v'],
-  ['ingestFlags', 'ingestFlags', 'v'], ['storeMetadata', 'storeMetadata', 'j'],
+  ['showroomId', 'showroomId', 'v'],
+  ['marketingChannel', 'marketingChannel', 'e'],
+  ['storeId', 'storeId', 'v'],
+  ['externalOrderId', 'externalOrderId', 'v'],
+  ['ingestFlags', 'ingestFlags', 'v'],
+  ['storeMetadata', 'storeMetadata', 'j'],
 ];
 const ORDER_ITEM: Col[] = [
-  ['tenantId', 'tenant_id', 'v'], ['id', 'id', 'v'], ['orderId', 'orderId', 'v'],
-  ['productId', 'productId', 'v'], ['variantId', 'variantId', 'v'],
-  ['comboId', 'comboId', 'v'], ['comboSelection', 'comboSelection', 'j'],
-  ['customization', 'customization', 'j'], ['addonAmount', 'addonAmount', 'D'],
-  ['addonCostAmount', 'addonCostAmount', 'D'], ['quantity', 'quantity', 'v'],
-  ['price', 'price', 'd'], ['costSnapshot', 'costSnapshot', 'D'],
-  ['costType', 'costType', 'v'], ['isManual', 'isManual', 'v'],
-  ['manualName', 'manualName', 'v'], ['skuSnapshot', 'skuSnapshot', 'v'],
+  ['tenantId', 'tenant_id', 'v'],
+  ['id', 'id', 'v'],
+  ['orderId', 'orderId', 'v'],
+  ['productId', 'productId', 'v'],
+  ['variantId', 'variantId', 'v'],
+  ['comboId', 'comboId', 'v'],
+  ['comboSelection', 'comboSelection', 'j'],
+  ['customization', 'customization', 'j'],
+  ['addonAmount', 'addonAmount', 'D'],
+  ['addonCostAmount', 'addonCostAmount', 'D'],
+  ['quantity', 'quantity', 'v'],
+  ['price', 'price', 'd'],
+  ['costSnapshot', 'costSnapshot', 'D'],
+  ['costType', 'costType', 'v'],
+  ['isManual', 'isManual', 'v'],
+  ['manualName', 'manualName', 'v'],
+  ['skuSnapshot', 'skuSnapshot', 'v'],
   ['managedStockReserved', 'managedStockReserved', 'v'],
   ['managedStockDeducted', 'managedStockDeducted', 'v'],
   ['sourceWarehouseId', 'sourceWarehouseId', 'v'],
@@ -253,16 +286,26 @@ const ORDER_ITEM: Col[] = [
   ['createdAt', 'createdAt', 't'],
 ];
 const PAYMENT: Col[] = [
-  ['tenantId', 'tenant_id', 'v'], ['id', 'id', 'v'], ['orderId', 'orderId', 'v'],
-  ['gatewayCode', 'gatewayCode', 'v'], ['accountId', 'accountId', 'v'],
-  ['amount', 'amount', 'd'], ['transactionId', 'transactionId', 'v'],
+  ['tenantId', 'tenant_id', 'v'],
+  ['id', 'id', 'v'],
+  ['orderId', 'orderId', 'v'],
+  ['gatewayCode', 'gatewayCode', 'v'],
+  ['accountId', 'accountId', 'v'],
+  ['amount', 'amount', 'd'],
+  ['transactionId', 'transactionId', 'v'],
   ['providerPaymentId', 'providerPaymentId', 'v'],
-  ['screenshot', 'screenshot', 'v'], ['account', 'account', 'v'],
-  ['recordedBy', 'recordedBy', 'v'], ['submittedBy', 'submittedBy', 'v'],
-  ['recordedAt', 'recordedAt', 't'], ['status', 'status', 'e'],
-  ['verifiedBy', 'verifiedBy', 'v'], ['verifiedAt', 'verifiedAt', 'T'],
-  ['verificationSource', 'verificationSource', 'v'], ['notes', 'notes', 'v'],
-  ['feeAmount', 'feeAmount', 'D'], ['sourceOrderId', 'sourceOrderId', 'v'],
+  ['screenshot', 'screenshot', 'v'],
+  ['account', 'account', 'v'],
+  ['recordedBy', 'recordedBy', 'v'],
+  ['submittedBy', 'submittedBy', 'v'],
+  ['recordedAt', 'recordedAt', 't'],
+  ['status', 'status', 'e'],
+  ['verifiedBy', 'verifiedBy', 'v'],
+  ['verifiedAt', 'verifiedAt', 'T'],
+  ['verificationSource', 'verificationSource', 'v'],
+  ['notes', 'notes', 'v'],
+  ['feeAmount', 'feeAmount', 'D'],
+  ['sourceOrderId', 'sourceOrderId', 'v'],
   ['appliedCreditAmount', 'appliedCreditAmount', 'D'],
   ['sourcePaymentId', 'sourcePaymentId', 'v'],
   ['journalEntryId', 'journalEntryId', 'v'],
@@ -270,10 +313,15 @@ const PAYMENT: Col[] = [
   ['createdAt', 'createdAt', 't'],
 ];
 const ORDER_STATUS: Col[] = [
-  ['tenantId', 'tenant_id', 'v'], ['id', 'id', 'v'], ['name', 'name', 'v'],
-  ['color', 'color', 'v'], ['nextStatuses', 'nextStatuses', 'j'],
-  ['isInitial', 'isInitial', 'v'], ['isFinal', 'isFinal', 'v'],
-  ['sortOrder', 'sortOrder', 'v'], ['createdAt', 'createdAt', 't'],
+  ['tenantId', 'tenant_id', 'v'],
+  ['id', 'id', 'v'],
+  ['name', 'name', 'v'],
+  ['color', 'color', 'v'],
+  ['nextStatuses', 'nextStatuses', 'j'],
+  ['isInitial', 'isInitial', 'v'],
+  ['isFinal', 'isFinal', 'v'],
+  ['sortOrder', 'sortOrder', 'v'],
+  ['createdAt', 'createdAt', 't'],
 ];
 
 const exactNum = (n: number): MoneyValue => {
@@ -334,7 +382,6 @@ export function computeCouponPercentageExact(
   return { percent, monetary };
 }
 
-
 /** OrderCreateInternal fields the tx consumes (service-owned type). */
 export interface OrdersCreateInternal {
   ingest?: 'external_store';
@@ -349,7 +396,26 @@ export interface OrdersCreateInternal {
   externalPaymentStatus?: string | null;
 }
 
+/**
+ * Packet32-B tx-composable post-create leaf: runs INSIDE
+ * this create tx, after every create leg (incl. tracking
+ * capture), before COMMIT. The leaf owns its failure
+ * semantics (best-effort legs savepoint-isolate themselves;
+ * a propagating error rolls the whole order back). Only
+ * the Drizzle path runs it — OrdersService.create refuses
+ * a leaf on the Prisma path instead of silently dropping
+ * it, so callers dual-path the same legs post-commit there.
+ * No external calls inside the leaf (tx stays short).
+ */
+export type OrdersCreatePostCreateLeaf = (
+  tx: { query: (text: string, params?: unknown[]) => Promise<Row[]> },
+  tenantId: string,
+  order: Row,
+) => Promise<void>;
+
 export interface OrdersCreateDeps {
+  /** Packet32-B post-create leaf (see type above). */
+  postCreateLeaf?: OrdersCreatePostCreateLeaf;
   /**
    * DiscountsService.evaluateForCartDrizzle bound (entitlement
    * gate inside); undefined = discounts unwired, skip exactly as
@@ -867,7 +933,13 @@ export class OrdersCreateDrizzleRepository {
       resolvedCustomizations.get(index)?.addonAmount ?? ZERO;
     const computedSubtotal = items.reduce(
       (s, item, index) =>
-        addMoney(s, addMoney(mulMoney(priceExact[index], money(String(item.quantity))), addonOf(index))),
+        addMoney(
+          s,
+          addMoney(
+            mulMoney(priceExact[index], money(String(item.quantity))),
+            addonOf(index),
+          ),
+        ),
       ZERO,
     );
 
@@ -877,7 +949,12 @@ export class OrdersCreateDrizzleRepository {
        WHERE s.tenant_id = $1 AND s.key = ANY($2::text[])`,
       [
         tenantId,
-        ['shipping_mode', 'delivery_charge', 'free_delivery_min', 'district_charges'],
+        [
+          'shipping_mode',
+          'delivery_charge',
+          'free_delivery_min',
+          'district_charges',
+        ],
       ],
     );
     const settings = new Map(
@@ -1062,7 +1139,10 @@ export class OrdersCreateDrizzleRepository {
         }));
       }
     }
-    const discountBase = maxMoney(ZERO, subMoney(subtotal, autoDiscountMonetary));
+    const discountBase = maxMoney(
+      ZERO,
+      subMoney(subtotal, autoDiscountMonetary),
+    );
 
     // Legs 10-12: coupon lock (tenant predicate) + cap + maths,
     // or staff manual discount.
@@ -1115,9 +1195,7 @@ export class OrdersCreateDrizzleRepository {
            WHERE cu.tenant_id = $1 AND cu."couponId" = $2 AND cu."userId" = $3`,
           [tenantId, couponRow.id, couponCustomerKey],
         );
-        if (
-          Number(countRows[0].n) >= (couponRow.maxUsesPerCustomer as number)
-        )
+        if (Number(countRows[0].n) >= (couponRow.maxUsesPerCustomer as number))
           throw new BadRequestException(
             'Per-customer usage limit reached for this coupon',
           );
@@ -1145,7 +1223,8 @@ export class OrdersCreateDrizzleRepository {
       ctx.isStaffCreate
     ) {
       const discVal = exactNum(Number(dto.discount));
-      const discType = dto.discountType === 'percentage' ? 'percentage' : 'flat';
+      const discType =
+        dto.discountType === 'percentage' ? 'percentage' : 'flat';
       effectiveDiscountType = discType;
       if (discType === 'percentage') {
         effectiveDiscount = minMoney(money('100'), maxMoney(ZERO, discVal));
@@ -1164,7 +1243,10 @@ export class OrdersCreateDrizzleRepository {
     const finalTotal = maxMoney(
       ZERO,
       subMoney(
-        subMoney(addMoney(finalSubtotal, finalShippingCharge), autoDiscountMonetary),
+        subMoney(
+          addMoney(finalSubtotal, finalShippingCharge),
+          autoDiscountMonetary,
+        ),
         effectiveDiscountMonetary,
       ),
     );
@@ -1190,7 +1272,10 @@ export class OrdersCreateDrizzleRepository {
         ? (dto.shippingAddress as Record<string, unknown>)
         : {};
     const orderTimeEmail =
-      dto.guestEmail || ctx.linkedCustomer?.email || ctx.orderActor?.email || null;
+      dto.guestEmail ||
+      ctx.linkedCustomer?.email ||
+      ctx.orderActor?.email ||
+      null;
     const orderTimePhone =
       dto.guestPhone ||
       ctx.linkedCustomer?.phoneNumber ||
@@ -1289,7 +1374,11 @@ export class OrdersCreateDrizzleRepository {
       resolvedShowroomId = (warehouse[0]?.id as string | undefined) ?? null;
     }
 
-    if (ctx.allowStockShortfall && !ctx.bornTerminal && stockShortfalls.length > 0) {
+    if (
+      ctx.allowStockShortfall &&
+      !ctx.bornTerminal &&
+      stockShortfalls.length > 0
+    ) {
       ingestFlags.push('STOCK_SHORTFALL');
       for (const msg of stockShortfalls)
         ingestNotes.push(`Stock shortfall (order kept): ${msg}`);
@@ -1378,15 +1467,23 @@ export class OrdersCreateDrizzleRepository {
          $58::timestamp,$59::timestamp,$60,'{}'::jsonb,${NOW_UTC},${NOW_UTC})
        RETURNING ${colsSql('o', ORDER)}`,
       [
-        tenantId, orderId, displayId, dto.customerId ?? null,
-        ctx.initialStatus.id, persist(finalSubtotal),
-        persist(finalShippingCharge), isShippingOverridden,
-        dto.selectedShippingOptionId || null, persist(effectiveDiscount),
-        effectiveDiscountType, persist(autoDiscountMonetary),
+        tenantId,
+        orderId,
+        displayId,
+        dto.customerId ?? null,
+        ctx.initialStatus.id,
+        persist(finalSubtotal),
+        persist(finalShippingCharge),
+        isShippingOverridden,
+        dto.selectedShippingOptionId || null,
+        persist(effectiveDiscount),
+        effectiveDiscountType,
+        persist(autoDiscountMonetary),
         autoDiscountBreakdown === null
           ? null
           : JSON.stringify(autoDiscountBreakdown),
-        persist(finalTotal), randomUUID(),
+        persist(finalTotal),
+        randomUUID(),
         JSON.stringify({
           ...(typeof dto.shippingAddress === 'object' && dto.shippingAddress
             ? dto.shippingAddress
@@ -1395,16 +1492,22 @@ export class OrdersCreateDrizzleRepository {
           thana: dto.thana,
           division: resolveDivision(dto.district) ?? undefined,
         }),
-        dto.customerNotes ?? null, ctx.resolvedOfficeNotes,
+        dto.customerNotes ?? null,
+        ctx.resolvedOfficeNotes,
         JSON.stringify(
           typeof dto.billingAddress === 'object' && dto.billingAddress
             ? dto.billingAddress
             : {},
         ),
-        ctx.isStaffCreate ? 'MANUAL' : 'ECOMMERCE', resolvedSalesChannel,
-        resolvedSourcePlatform, resolvedSourceType, dto.sourceEntity || null,
-        ctx.canonical.channel, ctx.canonical.channelEntity,
-        ctx.canonical.sourceSlug, ctx.canonical.acquisitionType,
+        ctx.isStaffCreate ? 'MANUAL' : 'ECOMMERCE',
+        resolvedSalesChannel,
+        resolvedSourcePlatform,
+        resolvedSourceType,
+        dto.sourceEntity || null,
+        ctx.canonical.channel,
+        ctx.canonical.channelEntity,
+        ctx.canonical.sourceSlug,
+        ctx.canonical.acquisitionType,
         ctx.isExternalIngest ? (ctx.internal?.idempotencyKey ?? null) : null,
         ctx.isExternalIngest ? (ctx.internal?.storeId ?? null) : null,
         ctx.isExternalIngest ? (ctx.internal?.externalOrderId ?? null) : null,
@@ -1412,16 +1515,27 @@ export class OrdersCreateDrizzleRepository {
         ctx.isExternalIngest && ctx.internal?.storeMetadata != null
           ? JSON.stringify(ctx.internal.storeMetadata)
           : null,
-        resolvedChannels.salesChannelType, resolvedShowroomId,
-        resolvedChannels.marketingChannel, dto.trackingSessionId ?? null,
-        ctx.clientIp || null, ctx.userAgent || null,
+        resolvedChannels.salesChannelType,
+        resolvedShowroomId,
+        resolvedChannels.marketingChannel,
+        dto.trackingSessionId ?? null,
+        ctx.clientIp || null,
+        ctx.userAgent || null,
         attributionSnapshot == null
           ? null
           : JSON.stringify(attributionSnapshot),
-        dto.guestName ?? null, dto.guestPhone ?? null,
-        dto.secondaryPhone ?? null, orderTimeEmail, orderTimePhone,
-        orderTimeFirstName, orderTimeLastName, orderTimeCity, orderTimeState,
-        orderTimeZip, orderTimeCountry, dto.paymentOptionType ?? null,
+        dto.guestName ?? null,
+        dto.guestPhone ?? null,
+        dto.secondaryPhone ?? null,
+        orderTimeEmail,
+        orderTimePhone,
+        orderTimeFirstName,
+        orderTimeLastName,
+        orderTimeCity,
+        orderTimeState,
+        orderTimeZip,
+        orderTimeCountry,
+        dto.paymentOptionType ?? null,
         paymentStatus,
         shippingCost === null ? null : persist(shippingCost),
         shippingCost === null ? null : (dto.shippingCostSource ?? 'manual'),
@@ -1458,7 +1572,9 @@ export class OrdersCreateDrizzleRepository {
            ${NOW_UTC})
          RETURNING ${colsSql('oi', ORDER_ITEM)}`,
         [
-          tenantId, itemIds[index], orderId,
+          tenantId,
+          itemIds[index],
+          orderId,
           item.isManual ? null : (item.productId ?? null),
           item.isManual ? null : (item.variantId ?? null),
           item.isManual ? null : (item.comboId ?? null),
@@ -1469,16 +1585,16 @@ export class OrdersCreateDrizzleRepository {
             ? null
             : JSON.stringify(resolved.snapshot),
           item.isManual || !resolved ? null : persist(resolved.addonAmount),
-          item.isManual || !resolved
-            ? null
-            : persist(resolved.addonCostAmount),
-          item.quantity, persist(priceExact[index]),
+          item.isManual || !resolved ? null : persist(resolved.addonCostAmount),
+          item.quantity,
+          persist(priceExact[index]),
           manualCost === null ? null : persist(manualCost.costSnapshot),
-          manualCost?.costType ?? null, item.isManual ?? false,
+          manualCost?.costType ?? null,
+          item.isManual ?? false,
           item.isManual ? (item.manualName ?? '').trim() : null,
           item.isManual
             ? null
-            : ((item as { skuSnapshot?: string }).skuSnapshot || null),
+            : (item as { skuSnapshot?: string }).skuSnapshot || null,
         ],
       );
       createdItems.push(mapRow(rows[0], ORDER_ITEM));
@@ -1592,11 +1708,10 @@ export class OrdersCreateDrizzleRepository {
       const gateway = dto.gatewayCode
         ? await requireConfiguredGatewayInTx(tx, tenantId, dto.gatewayCode)
         : await findConfiguredGatewayInTx(tx, tenantId, advanceGateway);
-      const advanceAccountId = await resolvePaymentAccountIdInTx(
-        tx,
-        tenantId,
-        { accountId: dto.accountId, gatewayAccountId: gateway?.accountId },
-      );
+      const advanceAccountId = await resolvePaymentAccountIdInTx(tx, tenantId, {
+        accountId: dto.accountId,
+        gatewayAccountId: gateway?.accountId,
+      });
       await tx.query(
         `INSERT INTO "Payment" (tenant_id, id, "orderId", "gatewayCode",
            amount, "accountId", status, "verifiedAt", "verifiedBy", notes,
@@ -1605,8 +1720,12 @@ export class OrdersCreateDrizzleRepository {
            ${NOW_UTC},$7,'Advance payment collected during order creation',
            ${NOW_UTC},${NOW_UTC})`,
         [
-          tenantId, randomUUID(), orderId, advanceGateway,
-          persist(exactNum(dto.partialAmount)), advanceAccountId,
+          tenantId,
+          randomUUID(),
+          orderId,
+          advanceGateway,
+          persist(exactNum(dto.partialAmount)),
+          advanceAccountId,
           ctx.userId ?? null,
         ],
       );
@@ -1615,8 +1734,7 @@ export class OrdersCreateDrizzleRepository {
     // Leg 20: checkoutLead CONVERTED by phone (unbounded; order
     // preserved exactly — second write wins for phone-matched).
     const phoneToClose =
-      dto.guestPhone ||
-      (created.customer as Row | null)?.phone;
+      dto.guestPhone || (created.customer as Row | null)?.phone;
     if (phoneToClose)
       await tx.query(
         `UPDATE "CheckoutLead" cl
@@ -1641,7 +1759,10 @@ export class OrdersCreateDrizzleRepository {
            "userId", discount, "usedAt")
          VALUES ($1,$2,$3,$4,$5,$6::numeric,${NOW_UTC})`,
         [
-          tenantId, randomUUID(), couponRow.id, orderId,
+          tenantId,
+          randomUUID(),
+          couponRow.id,
+          orderId,
           dto.customerId ||
             (dto.guestPhone && normalizePhone(dto.guestPhone)
               ? `guest:${normalizePhone(dto.guestPhone)}`
@@ -1695,8 +1816,14 @@ export class OrdersCreateDrizzleRepository {
                "managedStockDeducted", "createdAt", "updatedAt")
              VALUES ($1,$2,$3,$4,$5,$6,$7,$8,false,false,${NOW_UTC},${NOW_UTC})`,
             [
-              tenantId, snapshotId, createdItem.id, ci.id, ci.productId,
-              resolvedVariantId, unitQty, totalQty,
+              tenantId,
+              snapshotId,
+              createdItem.id,
+              ci.id,
+              ci.productId,
+              resolvedVariantId,
+              unitQty,
+              totalQty,
             ],
           );
           if (
@@ -1748,13 +1875,12 @@ export class OrdersCreateDrizzleRepository {
                   tenantId,
                   orderId,
                 );
-                const availability =
-                  await physicalAvailabilityByWarehouseInTx(
-                    tx,
-                    tenantId,
-                    ci.productId as string,
-                    resolvedVariantId,
-                  );
+                const availability = await physicalAvailabilityByWarehouseInTx(
+                  tx,
+                  tenantId,
+                  ci.productId as string,
+                  resolvedVariantId,
+                );
                 const chosenWh = choosePhysicalWarehouseExact(
                   availability.byWarehouse,
                   ci.warehouseId as string | null,
@@ -1835,7 +1961,10 @@ export class OrdersCreateDrizzleRepository {
                "updatedAt" = ${NOW_UTC}
            WHERE o.tenant_id = $1 AND o.id = $2`,
           [
-            tenantId, orderId, lateFlags, JSON.stringify(nextTimeline),
+            tenantId,
+            orderId,
+            lateFlags,
+            JSON.stringify(nextTimeline),
             wallTime(lateRecognition.firstDeliveredAt),
             wallTime(lateRecognition.revenueDate),
             lateRecognition.revenueDateSource ?? null,
@@ -1853,7 +1982,8 @@ export class OrdersCreateDrizzleRepository {
          WHERE cp.tenant_id = $1 AND cp.id = $2
            AND (cp."lastOrderAt" IS NULL OR cp."lastOrderAt" < $3::timestamp)`,
         [
-          tenantId, created.customerId,
+          tenantId,
+          created.customerId,
           (created.createdAt as Date).toISOString().replace('Z', ''),
           ctx.clientIp || null,
         ],
@@ -1885,8 +2015,12 @@ export class OrdersCreateDrizzleRepository {
     // Prisma orderWithItems shape: order scalars + items +
     // payments only (no customer/status include) — tracking
     // payload fallbacks read exactly that shape.
-    const { customer: _customer, status: _status, items: _items, ...orderScalars } =
-      created;
+    const {
+      customer: _customer,
+      status: _status,
+      items: _items,
+      ...orderScalars
+    } = created;
     const orderWithItems: Row = {
       ...orderScalars,
       items: createdItems.map((i) => {
@@ -1965,6 +2099,13 @@ export class OrdersCreateDrizzleRepository {
           err instanceof Error ? err.stack : String(err),
         );
       }
+    }
+
+    // Packet32-B: caller post-create leaf joins THIS tx
+    // (store-order ingest mapping/extras/snapshot). Last leg
+    // before COMMIT; errors propagate per leaf contract.
+    if (deps.postCreateLeaf) {
+      await deps.postCreateLeaf(tx, tenantId, created);
     }
 
     return created;

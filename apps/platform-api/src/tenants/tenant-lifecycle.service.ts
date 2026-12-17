@@ -45,6 +45,11 @@ import {
 } from "../database";
 import { purgeDueTenantsRow, tenantById } from "./tenants.drizzle";
 import {
+  purgeTenantRows,
+  runTenantsLifecycle,
+  tenantsLifecycleEnabled,
+} from "./tenants.lifecycle.drizzle";
+import {
   restoreTenant,
   softDeleteTenant,
   tenantLifecycleState,
@@ -770,7 +775,7 @@ export class TenantLifecycleService implements OnModuleInit, OnModuleDestroy {
         `Retention window is still open until ${purgeAfter(tenant.deletedAt).toISOString()}`,
       );
     }
-    return this.purgeTenant(tenant, actorId);
+    return this.purgeTenant(tenant, actorId, actor);
   }
 
   async runPurgeSweep(now = Date.now()) {
@@ -854,6 +859,7 @@ export class TenantLifecycleService implements OnModuleInit, OnModuleDestroy {
       deletedAt: Date | null;
     },
     actorId?: string,
+    actor?: TenantActor,
   ) {
     if (tenant.status !== "DELETED" || !tenant.deletedAt) {
       throw new BadRequestException("Tenant must be soft-deleted before purge");
@@ -917,6 +923,70 @@ export class TenantLifecycleService implements OnModuleInit, OnModuleDestroy {
     // (the request's link to the tenant); the export already ran, and the
     // request's credential material (password/token hashes) must not
     // outlive the tenant. The provisioning job cascades with the tenant row.
+    // Packet32-D dual-path (tenants.lifecycle; flag OFF = Prisma
+    // byte-identical below): final platform deletes in one tx
+    // with D1 tenant.purge audit in-tx. Operator purgeNow only;
+    // sweep stays Prisma until coordinator registers system job
+    // 'tenant-purge' for tenants.lifecycle.write (guard below).
+    // Export + backend purge above already ran outside the tx.
+    const lifecycleDeps = {
+      platformDb: this.platformDb,
+      closureFlags: this.closureFlags,
+    };
+    const purgeJobRegistered = (
+      PLATFORM_PURPOSE_SYSTEM_JOBS["tenants.lifecycle.write"] as readonly string[]
+    ).includes("tenant-purge");
+    if (
+      tenantsLifecycleEnabled(lifecycleDeps) &&
+      ((actor?.id && actor?.role) || purgeJobRegistered)
+    ) {
+      const cutoff = new Date(Date.now() - retentionDays() * 86_400_000);
+      const result = await runTenantsLifecycle(
+        lifecycleDeps,
+        { actor, job: "tenant-purge", tenantId: tenant.id },
+        (r: {
+          signupRequestsDeleted: number;
+          externalStoreBindingsDeleted: number;
+        }) => ({
+          action: "tenant.purge",
+          entity: "Tenant",
+          entityId: tenant.id,
+          // Surviving Prisma audit row ends tenantId NULL
+          // (ON DELETE SET NULL); match that end state.
+          tenantId: null,
+          after: {
+            slug: tenant.slug,
+            exportPath: exported.path,
+            deletedRows,
+            mediaDeletedFiles,
+            mediaFailedFiles,
+            jobsRemoved,
+            signupRequestsDeleted: r.signupRequestsDeleted,
+            externalStoreBindingsDeleted: r.externalStoreBindingsDeleted,
+          },
+        }),
+        (tx) =>
+          purgeTenantRows(tx, {
+            tenantId: tenant.id,
+            slug: tenant.slug,
+            cutoff,
+          }),
+      );
+      await this.notifyBackendRegistryRefresh(secret, tenant.slug);
+      return {
+        tenantId: tenant.id,
+        slug: tenant.slug,
+        exportPath: exported.path,
+        exportFilename: exported.filename,
+        deletedRows,
+        mediaDeletedFiles,
+        mediaFailedFiles,
+        jobsRemoved,
+        signupRequestsDeleted: result.signupRequestsDeleted,
+        externalStoreBindingsDeleted: result.externalStoreBindingsDeleted,
+        purgedAt: new Date().toISOString(),
+      };
+    }
     const signupRequestsDeleted = await this.prisma.signupRequest.deleteMany({
       where: { slug: tenant.slug },
     });

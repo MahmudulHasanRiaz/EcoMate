@@ -566,6 +566,11 @@ export class BillingJobsService implements OnModuleInit, OnModuleDestroy {
       dueAt: input.dueAt,
       periodStart: input.periodStart,
       periodEnd: input.periodEnd,
+    }, undefined, undefined, {
+      // Packet32-D: standalone createInvoice dual-path identity;
+      // registration-guarded until coordinator adds
+      // 'billing-renewal-invoices' to billing.money system jobs.
+      systemJob: 'billing-renewal-invoices',
     });
     await this.sendInvoiceMail({
       to: input.tenant.ownerEmail,

@@ -17,7 +17,7 @@
  * child run as FAILED:IMPORT_DISABLED so the batch cannot hang RUNNING.
  */
 import { Processor } from '@nestjs/bullmq';
-import { Logger, Optional } from '@nestjs/common';
+import { Inject, Logger, Optional } from '@nestjs/common';
 import { Job } from 'bullmq';
 import { PrismaService } from '../../prisma/prisma.service';
 import { TenantRegistryService } from '../../tenancy/tenant-registry.service';
@@ -32,6 +32,13 @@ import {
   type ImportBatchMetadata,
   type ImportRunContext,
 } from './store-product-import.service';
+import { DATABASE_SERVICE } from '../../database/database.module';
+import type { DatabaseService } from '../../database/database.service';
+import { CLOSURE_FLAGS, type ClosureFlagsService } from '../../database/flags';
+import {
+  StoresProductSyncDrizzleRepository,
+  storesProductImport,
+} from '../stores-product-sync-drizzle.repository';
 import { SyncQueuesService } from './sync-queues.service';
 import { SyncRunService } from './sync-run.service';
 
@@ -396,9 +403,20 @@ export class StoreProductImportImagesProcessor extends TenantWorkerHost {
     private readonly runs: SyncRunService,
     private readonly queues: SyncQueuesService,
     @Optional() tenantRegistry?: TenantRegistryService,
+    // Packet32-A ('stores.product-import', flag OFF): product
+    // images update dual-path. Trailing @Optional.
+    @Optional() @Inject(DATABASE_SERVICE) database?: DatabaseService,
+    @Optional()
+    @Inject(CLOSURE_FLAGS)
+    private flags?: ClosureFlagsService,
   ) {
     super(tenantRegistry);
+    this.drizzleImportRepo = database
+      ? new StoresProductSyncDrizzleRepository(database)
+      : undefined;
   }
+
+  private readonly drizzleImportRepo?: StoresProductSyncDrizzleRepository;
 
   protected async handle(job: Job): Promise<unknown> {
     const data = job.data as ImportImagesJobData;
@@ -440,10 +458,15 @@ export class StoreProductImportImagesProcessor extends TenantWorkerHost {
       if (succeeded.length > 0) {
         try {
           const urls = await this.media.syncEntityImages('product', data.productId, succeeded);
-          await this.prisma.product.update({
-            where: { id: data.productId },
-            data: { images: urls },
-          });
+          const d = storesProductImport(this.flags, this.drizzleImportRepo);
+          if (d) {
+            await d.repository.setProductImages(d.tenantId, data.productId, urls);
+          } else {
+            await this.prisma.product.update({
+              where: { id: data.productId },
+              data: { images: urls },
+            });
+          }
         } catch (err) {
           this.logger.warn(
             `attaching images failed for product ${data.productId}: ${(err as Error)?.message ?? err}`,

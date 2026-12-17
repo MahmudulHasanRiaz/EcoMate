@@ -21,8 +21,11 @@
 // live instance, so server.ts keeps one reference for the process
 // lifetime and every swap is invisible to callers.
 import { betterAuth } from 'better-auth';
-import { prismaAdapter } from 'better-auth/adapters/prisma';
 import { buildAuthOptions } from './auth-options.js';
+import { selectAuthDatabaseAdapter } from './database/adapter-seam.js';
+import { AuthDrizzleDb } from './database/auth-db.js';
+import { readAuthDrizzleFlags, useDrizzleAuthAdapter } from './database/flags.js';
+import { logger } from './logger.js';
 import type { AuthServiceConfig } from './config.js';
 import { getPrisma } from './prisma.js';
 import { createMailer } from './mailer.js';
@@ -48,6 +51,8 @@ export async function createAuth(config: AuthServiceConfig): Promise<{
   config: AuthServiceConfig;
   registry: ReturnType<typeof createTenantRegistry>;
   oauthRefresher: OAuthSettingsRefresher;
+  /** Scoped Drizzle pool facade; null while the adapter flag is OFF. */
+  authDb: AuthDrizzleDb | null;
 }> {
   const prisma = getPrisma(config);
   const mailer = createMailer(config);
@@ -88,11 +93,41 @@ export async function createAuth(config: AuthServiceConfig): Promise<{
     },
   );
 
+  // Drizzle adapter dual-path (packet 32 batch C, closure
+  // `auth.adapter`, flag OFF by default): the choice is snapshotted
+  // ONCE per process so OAuth-refresher rebuilds can never split BA
+  // ops across adapters; flipping is env change + restart (rollback
+  // = flag off + restart, same tables/rows/ids, sessions survive —
+  // staging proof owed before any production flip, DEC-4/DEC-18).
+  // OFF: authDb stays null, the seam returns the exact Prisma
+  // adapter as before, and no Drizzle pool is created (0 new
+  // connections). ON: AuthDrizzleDb is constructed here but its pool
+  // stays lazy until the adapter first queries; direct Prisma
+  // delegates (76 src sites) are unaffected either way.
+  const drizzleAdapterOn = useDrizzleAuthAdapter();
+  const authDb = drizzleAdapterOn
+    ? new AuthDrizzleDb({ connectionString: config.authDbUrl })
+    : null;
+  const adapterEnv = drizzleAdapterOn
+    ? {
+        AUTH_DRIZZLE_DATABASE_ENABLED: 'true',
+        AUTH_DRIZZLE_CLOSURE_AUTH_ADAPTER: 'true',
+      }
+    : {};
+  logger.info('auth.database.adapter', {
+    adapter: drizzleAdapterOn ? 'drizzle' : 'prisma',
+    closures: readAuthDrizzleFlags().closures,
+  });
+
   const buildInstance = (socialResolved: OAuthSettingsResolved) =>
     betterAuth(
       buildAuthOptions({
         config: { ...config, social: socialResolved },
-        database: prismaAdapter(prisma, { provider: 'postgresql' }),
+        database: selectAuthDatabaseAdapter({
+          prisma,
+          authDb,
+          env: adapterEnv,
+        }),
         mailer,
         smsSender,
         prisma,
@@ -130,5 +165,5 @@ export async function createAuth(config: AuthServiceConfig): Promise<{
     initialSocial: social,
   });
 
-  return { auth, prisma, mailer, smsSender, config, registry, oauthRefresher };
+  return { auth, prisma, mailer, smsSender, config, registry, oauthRefresher, authDb };
 }

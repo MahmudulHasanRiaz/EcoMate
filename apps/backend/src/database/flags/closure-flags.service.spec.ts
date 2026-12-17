@@ -280,6 +280,9 @@ describe('ClosureFlagsService (PLAN-v3 §9.8, fail-to-Prisma)', () => {
         'stores.credentials',
         'stores.bridge-config-push',
         'stores.distribution-bulk',
+        'smtp-settings.secret',
+        'storage.external-config',
+        'auth-settings.secret',
       ].map((key) => ({
         key,
         configuredEnabled: false,
@@ -442,7 +445,7 @@ describe('ClosureFlagsService (PLAN-v3 §9.8, fail-to-Prisma)', () => {
       DRIZZLE_CLOSURES: 'departments.reads',
       DRIZZLE_CLOSURE_DEPARTMENTS_READS_TENANTS: TENANT_A,
     });
-    expect(audit).toHaveLength(241);
+    expect(audit).toHaveLength(244);
     expect(JSON.parse(audit[0])).toEqual({
       event: 'drizzle.closure_flag',
       key: 'departments.reads',
@@ -694,6 +697,9 @@ describe('ClosureFlagsService (PLAN-v3 §9.8, fail-to-Prisma)', () => {
         'stores.credentials',
         'stores.bridge-config-push',
         'stores.distribution-bulk',
+        'smtp-settings.secret',
+        'storage.external-config',
+        'auth-settings.secret',
       ].map((key) => ({
         event: 'drizzle.closure_flag',
         key,

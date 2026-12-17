@@ -9,7 +9,7 @@ import { socialHandoffSweeper } from './social-handoff.js';
 import { logger } from './logger.js';
 
 const config = loadConfig();
-const { auth, prisma, registry } = await createAuth(config);
+const { auth, prisma, registry, authDb } = await createAuth(config);
 const server = createServer({ auth, prisma, config, registry });
 
 // Prime the tenant-registry snapshot at boot (best-effort): a newly
@@ -52,7 +52,11 @@ server.listen(config.port, config.host, () => {
 function shutdown(signal: string): void {
   logger.info('auth-service.shutdown', { signal });
   server.close(() => {
-    void closePrisma().finally(() => process.exit(0));
+    // authDb is null while the Drizzle adapter flag is OFF; close()
+    // is a no-op if its lazy pool was never created.
+    void Promise.allSettled([closePrisma(), authDb?.close()]).finally(() =>
+      process.exit(0),
+    );
   });
   // Drain in-flight requests, but do not let idle keep-alive
   // sockets (72s timeout) hold shutdown open.

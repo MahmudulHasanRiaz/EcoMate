@@ -29,6 +29,8 @@ import {
   SettingsService,
 } from "../settings/settings.service";
 import { formatDhakaDate } from "../usage/usage.limits";
+import { randomUUID } from "node:crypto";
+import { insertSignupRow } from "../signup/signup.secret.drizzle";
 import { CancelTenantDto } from "./dto/cancel-tenant.dto";
 import { ChangePlanDto } from "./dto/change-plan.dto";
 import { CreateTenantDto } from "./dto/create-tenant.dto";
@@ -45,6 +47,7 @@ import {
   PLATFORM_CLOSURE_REGISTRY,
   PlatformDatabaseService,
   mintOperatorContext,
+  mintSystemContext,
   type PlatformClosureKey,
   type PlatformPurpose,
   type PlatformRole,
@@ -71,6 +74,8 @@ import {
   type ChangePlanRowResult,
 } from "./tenants.money.drizzle";
 import {
+  createTenantAuditDescriptor,
+  createTenantRow,
   insertUpdateTenantStatusAudit,
   runTenantsLifecycle,
   tenantsLifecycleEnabled,
@@ -352,7 +357,86 @@ export class TenantsService {
         ? "TRIAL"
         : "PENDING_VERIFICATION";
 
-    const tenant = await this.prisma.tenant.create({
+    // Packet32-D dual-path (tenants.lifecycle; flag OFF or no
+    // operator actor = Prisma byte-identical below). Tenant +
+    // domain + subscription in one tx, D1 tenant.create audit
+    // in-tx; grants/provisioning post-commit as today.
+    const lifecycleDeps = {
+      platformDb: this.platformDb,
+      closureFlags: this.closureFlags,
+    };
+    const newTenantId = randomUUID();
+    const tenant: any =
+      actor?.id && actor?.role && tenantsLifecycleEnabled(lifecycleDeps)
+        ? await runTenantsLifecycle(
+            lifecycleDeps,
+            { actor, tenantId: newTenantId },
+            (t: Record<string, unknown>) => createTenantAuditDescriptor(t),
+            (tx) =>
+              createTenantRow(tx, {
+                id: newTenantId,
+                slug,
+                name: dto.name,
+                ownerEmail: dto.ownerEmail.trim().toLowerCase(),
+                ownerPhone: dto.ownerPhone,
+                status,
+                planVersionId: planVersion?.id ?? null,
+                trialEndsAt,
+                currentPeriodStart: planVersion ? now : null,
+                currentPeriodEnd: planVersion ? trialEndsAt : null,
+                host: `${slug}.${primaryDomain}`,
+                baseDomain: primaryDomain,
+                subscription: planVersion
+                  ? {
+                      planVersionId: planVersion.id,
+                      currentPeriodStart: now,
+                      currentPeriodEnd: trialEndsAt,
+                      trialEndsAt,
+                      freePeriodsRemaining:
+                        parsePricingDocument(planVersion.pricing)
+                          .freeMonths ?? 0,
+                      entitlementsSnapshot: {
+                        features: planVersion.features,
+                        limits: planVersion.limits,
+                        trialEndsAt: trialEndsAt.toISOString(),
+                      },
+                    }
+                  : null,
+                now,
+              }),
+          )
+        : await this.prismaCreateTenant(
+            dto,
+            slug,
+            status,
+            planVersion,
+            trialEndsAt,
+            primaryDomain,
+            now,
+          );
+    if (!(actor?.id && actor?.role && tenantsLifecycleEnabled(lifecycleDeps))) {
+      await this.audit.record({
+        actorId,
+        tenantId: tenant.id,
+        action: "tenant.create",
+        entity: "Tenant",
+        entityId: tenant.id,
+        after: { slug, name: tenant.name, status: tenant.status },
+      });
+    }
+    return this.afterTenantCreate(tenant, dto, slug, shouldProvision, actorId, actor, now);
+  }
+
+  private async prismaCreateTenant(
+    dto: CreateTenantDto,
+    slug: string,
+    status: string,
+    planVersion: any,
+    trialEndsAt: Date,
+    primaryDomain: string,
+    now: Date,
+  ) {
+    return this.prisma.tenant.create({
       data: {
         slug,
         name: dto.name,
@@ -403,16 +487,17 @@ export class TenantsService {
         subscription: true,
       },
     });
+  }
 
-    await this.audit.record({
-      actorId,
-      tenantId: tenant.id,
-      action: "tenant.create",
-      entity: "Tenant",
-      entityId: tenant.id,
-      after: { slug, name: tenant.name, status: tenant.status },
-    });
-
+  private async afterTenantCreate(
+    tenant: any,
+    dto: CreateTenantDto,
+    slug: string,
+    shouldProvision: boolean,
+    actorId: string | undefined,
+    actor: TenantActor | undefined,
+    now: Date,
+  ) {
     // Free email starter grant (§6): once per tenant, idempotent — the
     // provisioning run calls the same grant, so a tenant created with a
     // password is granted here and the provisioning call is a no-op.
@@ -450,17 +535,62 @@ export class TenantsService {
     // The welcome email is best-effort inside run() — provisioning still
     // succeeds when SMTP is unconfigured.
     const passwordHash = await bcrypt.hash(dto.ownerPassword as string, 12);
-    const signup = await this.prisma.signupRequest.create({
-      data: {
-        tenantName: tenant.name,
-        slug,
-        ownerEmail: tenant.ownerEmail,
-        ownerPhone: tenant.ownerPhone ?? null,
-        passwordHash,
-        status: "VERIFIED",
-        verifiedAt: now,
-      },
-    });
+    // Packet32-D: synthetic VERIFIED signup carries passwordHash,
+    // so it converts under signup.secret (job signup-create,
+    // D1 presence-only audit), never tenants.lifecycle. Separate
+    // commit, same atomicity as Prisma. Flag OFF = Prisma.
+    const signup: { id: string } =
+      this.platformDb &&
+      this.closureFlags &&
+      "signup.secret" in PLATFORM_CLOSURE_REGISTRY &&
+      this.closureFlags.isEnabled("signup.secret" as PlatformClosureKey)
+        ? await this.platformDb.withPlatform(
+            mintSystemContext({
+              job: "signup-create",
+              purpose: "signup.secret.write" as PlatformPurpose,
+              operationClass: "write",
+            }),
+            (tx) =>
+              insertSignupRow(tx, {
+                tenantName: tenant.name,
+                slug,
+                ownerEmail: tenant.ownerEmail,
+                ownerPhone: tenant.ownerPhone ?? null,
+                intent: "trial",
+                planSlug: null,
+                billingMonths: null,
+                modules: [],
+                couponCode: null,
+                passwordHash,
+                status: "VERIFIED",
+                verificationTokenHash: null,
+                verificationExpiresAt: null,
+                verifiedAt: now,
+                ipAddress: null,
+                userAgent: null,
+                now,
+              }),
+            {
+              audit: (r: { id: string }) => ({
+                action: "signup.create",
+                entity: "SignupRequest",
+                entityId: r.id,
+                tenantId: tenant.id,
+                after: { slug, status: "VERIFIED", synthetic: true },
+              }),
+            },
+          )
+        : await this.prisma.signupRequest.create({
+            data: {
+              tenantName: tenant.name,
+              slug,
+              ownerEmail: tenant.ownerEmail,
+              ownerPhone: tenant.ownerPhone ?? null,
+              passwordHash,
+              status: "VERIFIED",
+              verifiedAt: now,
+            },
+          });
     const job = await this.provisioning.startForSignup(
       signup.id,
       dto.ownerPassword,

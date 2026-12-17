@@ -159,7 +159,7 @@ export function mapTenant(row: Record<string, unknown>): TenantRow {
 
 // verificationToken deliberately absent from the SELECT (see header);
 // the mapper emits it as null to hold the Prisma key shape.
-const DOMAIN_COLUMNS = columns(
+export const DOMAIN_COLUMNS = columns(
   "d.",
   [
     "id",
@@ -177,7 +177,7 @@ const DOMAIN_COLUMNS = columns(
   ["verifiedAt", "lastCheckedAt", "createdAt", "updatedAt"],
 );
 
-function mapDomain(row: Record<string, unknown>): Record<string, unknown> {
+export function mapDomain(row: Record<string, unknown>): Record<string, unknown> {
   return {
     id: row.id,
     tenantId: row.tenantId,
@@ -198,7 +198,7 @@ function mapDomain(row: Record<string, unknown>): Record<string, unknown> {
   };
 }
 
-const PLAN_VERSION_COLUMNS = columns(
+export const PLAN_VERSION_COLUMNS = columns(
   "pv.",
   [
     "id",
@@ -218,7 +218,7 @@ const PLAN_VERSION_COLUMNS = columns(
   ["effectiveFrom", "archivedAt", "createdAt", "updatedAt"],
 );
 
-function mapPlanVersion(row: Record<string, unknown>): Record<string, unknown> {
+export function mapPlanVersion(row: Record<string, unknown>): Record<string, unknown> {
   return {
     id: row.id,
     planId: row.planId,
@@ -240,7 +240,7 @@ function mapPlanVersion(row: Record<string, unknown>): Record<string, unknown> {
   };
 }
 
-const SUBSCRIPTION_COLUMNS = columns(
+export const SUBSCRIPTION_COLUMNS = columns(
   "s.",
   [
     "id",
@@ -265,7 +265,7 @@ const SUBSCRIPTION_COLUMNS = columns(
   ],
 );
 
-function mapSubscription(
+export function mapSubscription(
   row: Record<string, unknown>,
 ): Record<string, unknown> {
   return {

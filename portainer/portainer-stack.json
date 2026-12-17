@@ -3640,6 +3640,36 @@
     },
     {
       "default": "",
+      "label": "Closure flag smtp-settings.secret (packet32, empty = off/fail-to-Prisma)",
+      "name": "DRIZZLE_CLOSURE_SMTP_SETTINGS_SECRET"
+    },
+    {
+      "default": "",
+      "label": "Tenant-cohort allowlist for smtp-settings.secret (comma-separated tenant UUIDs; empty/* = all tenants)",
+      "name": "DRIZZLE_CLOSURE_SMTP_SETTINGS_SECRET_TENANTS"
+    },
+    {
+      "default": "",
+      "label": "Closure flag storage.external-config (packet32, empty = off/fail-to-Prisma)",
+      "name": "DRIZZLE_CLOSURE_STORAGE_EXTERNAL_CONFIG"
+    },
+    {
+      "default": "",
+      "label": "Tenant-cohort allowlist for storage.external-config (comma-separated tenant UUIDs; empty/* = all tenants)",
+      "name": "DRIZZLE_CLOSURE_STORAGE_EXTERNAL_CONFIG_TENANTS"
+    },
+    {
+      "default": "",
+      "label": "Closure flag auth-settings.secret (packet32, empty = off/fail-to-Prisma)",
+      "name": "DRIZZLE_CLOSURE_AUTH_SETTINGS_SECRET"
+    },
+    {
+      "default": "",
+      "label": "Tenant-cohort allowlist for auth-settings.secret (comma-separated tenant UUIDs; empty/* = all tenants)",
+      "name": "DRIZZLE_CLOSURE_AUTH_SETTINGS_SECRET_TENANTS"
+    },
+    {
+      "default": "",
       "label": "Closure flag exchange.create (packet28, empty = off/fail-to-Prisma)",
       "name": "DRIZZLE_CLOSURE_EXCHANGE_CREATE"
     },
@@ -3662,6 +3692,12 @@
       "default": "",
       "label": "Auth Drizzle flag AUTH_DRIZZLE_DATABASE_ENABLED (packet27 prep, empty = off/fail-to-Prisma)",
       "name": "AUTH_DRIZZLE_DATABASE_ENABLED"
+    },
+
+    {
+      "default": "",
+      "label": "Auth Drizzle pool max AUTH_DRIZZLE_POOL_MAX (packet32 wired, empty = default 4)",
+      "name": "AUTH_DRIZZLE_POOL_MAX"
     },
     {
       "default": "",

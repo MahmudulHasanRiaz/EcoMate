@@ -9,6 +9,7 @@ import { AuditService } from '../common/audit.service';
 import { PlatformPrismaService } from '../prisma/prisma.service';
 import { SettingsService } from '../settings/settings.service';
 import {
+  PLATFORM_PURPOSE_SYSTEM_JOBS,
   ClosureFlagsService,
   InjectClosureFlags,
   InjectPlatformDatabase,
@@ -21,6 +22,13 @@ import {
   type BillingActor,
   type BillingReadDeps,
 } from './billing.drizzle';
+import {
+  applyDiscountRow,
+  billingMoneyEnabled,
+  createInvoiceGeneralRow,
+  runBillingMoney,
+  type BillingMoneyIdentity,
+} from './billing.money.drizzle';
 
 export interface InvoiceLineInput {
   description: string;
@@ -96,6 +104,28 @@ export class InvoiceService {
 
   private readDeps(): BillingReadDeps {
     return { platformDb: this.platformDb, closureFlags: this.closureFlags };
+  }
+
+  /**
+   * Packet32-D: standalone (no caller tx) dual-path gate. Caller
+   * must thread an identity: operator actor, or a system job
+   * already registered for billing.money (registration-guarded —
+   * unregistered jobs keep Prisma, never a mint throw). Caller-tx
+   * legs always keep the Prisma primitive (never split a tx);
+   * converted SQL callers compose the PlatformTx leaves in
+   * billing.money.drizzle directly.
+   */
+  private moneyIdentity(
+    identity?: BillingMoneyIdentity,
+  ): BillingMoneyIdentity | null {
+    if (!identity || !billingMoneyEnabled(this.readDeps())) return null;
+    if ('systemJob' in identity) {
+      const jobs = PLATFORM_PURPOSE_SYSTEM_JOBS[
+        'billing.money'
+      ] as readonly string[];
+      return jobs.includes(identity.systemJob) ? identity : null;
+    }
+    return identity.actor?.id && identity.actor?.role ? identity : null;
   }
 
   /** Amount still owed on an invoice: total minus payments minus applied credit. */
@@ -282,7 +312,30 @@ export class InvoiceService {
     discount: number,
     actorId?: string,
     tx?: Tx,
+    identity?: BillingMoneyIdentity,
   ) {
+    const money = tx ? null : this.moneyIdentity(identity);
+    if (money) {
+      const result = await runBillingMoney(
+        this.readDeps(),
+        money,
+        (r: Awaited<ReturnType<typeof applyDiscountRow>>) => ({
+          action: 'billing.invoice.discount',
+          entity: 'Invoice',
+          entityId: invoiceId,
+          tenantId: r.tenantId,
+          before: { discount: r.discountBefore, total: r.totalBefore },
+          after: { discount: r.discountAfter, total: r.totalAfter },
+        }),
+        (sqlTx) =>
+          applyDiscountRow(sqlTx, {
+            invoiceId,
+            discount,
+            tax: this.settings.getTax(),
+          }),
+      );
+      return result.invoice as any;
+    }
     const client = tx ?? (this.prisma as unknown as Tx);
     const invoice = await client.invoice.findUnique({
       where: { id: invoiceId },
@@ -358,7 +411,36 @@ export class InvoiceService {
    * audit written here would survive a caller rollback and claim an
    * invoice exists that does not.
    */
-  async createInvoice(input: CreateInvoiceInput, actorId?: string, tx?: Tx) {
+  async createInvoice(
+    input: CreateInvoiceInput,
+    actorId?: string,
+    tx?: Tx,
+    identity?: BillingMoneyIdentity,
+  ): Promise<any> {
+    const money = tx ? null : this.moneyIdentity(identity);
+    if (money) {
+      return runBillingMoney(
+        this.readDeps(),
+        money,
+        (invoice: Record<string, any>) => ({
+          action: 'billing.invoice.create',
+          entity: 'Invoice',
+          entityId: invoice.id as string,
+          tenantId: input.tenantId,
+          after: {
+            number: invoice.number,
+            total: invoice.total,
+            status: invoice.status,
+            kind: invoice.kind,
+          },
+        }),
+        (sqlTx) =>
+          createInvoiceGeneralRow(sqlTx, {
+            ...input,
+            tax: this.settings.getTax(),
+          }),
+      ) as Promise<any>;
+    }
     if (!input.lines?.length) {
       throw new BadRequestException('An invoice needs at least one line');
     }

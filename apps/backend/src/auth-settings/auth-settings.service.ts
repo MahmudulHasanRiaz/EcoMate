@@ -1,5 +1,12 @@
 import { tenantCompound } from '../tenancy/tenant-context';
-import { Injectable } from '@nestjs/common';
+import { Inject, Injectable, Optional } from '@nestjs/common';
+import { DATABASE_SERVICE } from '../database/database.module';
+import type { DatabaseService } from '../database/database.service';
+import { CLOSURE_FLAGS, type ClosureFlagsService } from '../database/flags';
+import {
+  AuthSettingsDrizzleRepository,
+  authSettingsSecret,
+} from './auth-settings-drizzle.repository';
 import { PrismaService } from '../prisma/prisma.service';
 import * as crypto from 'crypto';
 
@@ -13,10 +20,26 @@ function getEncryptionKey(): Buffer {
 
 @Injectable()
 export class AuthSettingsService {
-  constructor(private prisma: PrismaService) {}
+  constructor(
+    private prisma: PrismaService,
+    // Packet32-E dual-path ('auth-settings.secret', flag OFF).
+    @Optional() @Inject(DATABASE_SERVICE) database?: DatabaseService,
+    @Optional()
+    @Inject(CLOSURE_FLAGS)
+    private readonly flags?: ClosureFlagsService,
+  ) {
+    this.drizzle = database
+      ? new AuthSettingsDrizzleRepository(database)
+      : undefined;
+  }
+
+  private readonly drizzle?: AuthSettingsDrizzleRepository;
 
   async findAll() {
-    const settings = await this.prisma.authSettings.findMany();
+    const drizzle = authSettingsSecret(this.flags, this.drizzle);
+    const settings = drizzle
+      ? await drizzle.repository.listSettings(drizzle.tenantId)
+      : await this.prisma.authSettings.findMany();
     return settings.map((s) => ({
       ...s,
       clientId: this.decrypt(s.clientId),
@@ -35,6 +58,14 @@ export class AuthSettingsService {
     if (data.clientSecret !== undefined)
       updateData.clientSecret = this.encrypt(data.clientSecret);
 
+    const drizzle = authSettingsSecret(this.flags, this.drizzle);
+    if (drizzle) {
+      return drizzle.repository.upsertSetting(
+        drizzle.tenantId,
+        providerName,
+        updateData,
+      );
+    }
     return this.prisma.authSettings.upsert({
       where: { tenantId_providerName: tenantCompound({  providerName  }) },
       create: { providerName, ...updateData },
