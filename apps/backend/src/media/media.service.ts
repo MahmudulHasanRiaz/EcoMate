@@ -26,6 +26,13 @@ import {
   SecureFetcher,
   defaultHttpTransport,
 } from '../images/secure-fetcher';
+import { DATABASE_SERVICE } from '../database/database.module';
+import type { DatabaseService } from '../database/database.service';
+import {
+  CLOSURE_FLAGS,
+  type ClosureFlagsService,
+} from '../database/flags';
+import { MediaDrizzleRepository } from './media-drizzle.repository';
 import { defaultDns } from '../images/ip-classifier';
 
 const REMOTE_INGEST_MAX_BYTES = 25 * 1024 * 1024;
@@ -45,7 +52,15 @@ function isLocalUrl(url: string): boolean {
 export class MediaService {
   private readonly logger = new Logger(MediaService.name);
   private readonly secureFetcher: SecureFetcher;
+  private readonly drizzleReads?: MediaDrizzleRepository;
 
+  /**
+   * DatabaseService and ClosureFlagsService are optional (appended
+   * after the existing params) so existing tests and any boot
+   * without those modules keep working on the Prisma path
+   * (fail-to-Prisma). MediaModule imports both; construction never
+   * connects (lazy pool), so flag-off boot is unchanged.
+   */
   constructor(
     private readonly prisma: PrismaService,
     private readonly storage: StorageService,
@@ -53,12 +68,57 @@ export class MediaService {
     @Optional()
     @Inject(SecureFetcher)
     secureFetcher?: SecureFetcher,
+    @Optional() @Inject(DATABASE_SERVICE) database?: DatabaseService,
+    @Optional()
+    @Inject(CLOSURE_FLAGS)
+    private flags?: ClosureFlagsService,
   ) {
+    this.drizzleReads = database
+      ? new MediaDrizzleRepository(database)
+      : undefined;
     // Default: the shared DNS-pinned fetcher. Tests inject a mock; the
     // module does not register SecureFetcher as a provider, so @Optional
     // resolves to undefined in production and this default applies.
     this.secureFetcher =
       secureFetcher ?? new SecureFetcher(defaultDns, defaultHttpTransport);
+  }
+
+  /**
+   * Dual-path read selection (packet8 batch B, hr-leave pattern):
+   * the closure-flag system is the only enable path — 'media.reads'
+   * via DRIZZLE_CLOSURES / DRIZZLE_CLOSURE_MEDIA_READS (+ optional
+   * tenant cohort), gated by the DRIZZLE_DATABASE_ENABLED master
+   * switch. Anything else — flags unwired, default off, master
+   * off, cohort mismatch — is the Prisma path. Rollback is flipping
+   * the closure flag off.
+   *
+   * Scope is the pure list/detail reads ONLY (findAll/findOne;
+   * listForOperator/detailForOperator delegate to them). Uploads,
+   * writes, storage, folder reads/writes, getAttachments and the
+   * resolver stay on Prisma. See media-drizzle.repository.ts header.
+   *
+   * findAll/findOne already requireTenantId() on the Prisma path,
+   * so the validated tenantId is in hand for the cohort check.
+   * Enabled but no DatabaseService wired is a misconfiguration and
+   * throws — silently serving Prisma would mask it, and a Drizzle
+   * error likewise surfaces instead of falling back.
+   *
+   * The 'media.reads' registry entry + env companions land in the
+   * packet8 integration packet (not touched here); defaults off
+   * (fail-to-Prisma) until then.
+   */
+  private drizzleRead(tenantId: string): MediaDrizzleRepository | null {
+    if (!this.flags?.isClosureEnabled('media.reads', tenantId)) {
+      return null;
+    }
+    if (!this.drizzleReads) {
+      throw new Error(
+        'Closure "media.reads" is enabled but DatabaseService ' +
+          'is not wired into MediaModule; refusing to silently ' +
+          'fall back to Prisma',
+      );
+    }
+    return this.drizzleReads;
   }
 
   /**
@@ -92,6 +152,17 @@ export class MediaService {
       100,
       Math.max(1, Math.floor(query.perPage ?? 24) || 24),
     );
+    const drizzle = this.drizzleRead(tenantId);
+    if (drizzle) {
+      const result = await drizzle.findAll(tenantId, page, perPage, query);
+      return {
+        data: result.data.map((row) => ({
+          ...row,
+          category: categoryOfMedia(row.folder, row.attachments),
+        })),
+        meta: result.meta,
+      };
+    }
     const where: any = { tenantId };
     if (query.search)
       where.filename = { contains: query.search, mode: 'insensitive' };
@@ -186,10 +257,16 @@ export class MediaService {
 
   async findOne(id: string) {
     const tenantId = requireTenantId();
-    const media = await this.prisma.media.findFirst({
-      where: { id, tenantId },
-      include: { attachments: true, _count: { select: { attachments: true } } },
-    });
+    const drizzle = this.drizzleRead(tenantId);
+    const media = drizzle
+      ? await drizzle.findOne(tenantId, id)
+      : await this.prisma.media.findFirst({
+          where: { id, tenantId },
+          include: {
+            attachments: true,
+            _count: { select: { attachments: true } },
+          },
+        });
     if (!media) throw new NotFoundException('Media not found');
     return {
       ...media,

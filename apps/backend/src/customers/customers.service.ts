@@ -10,9 +10,30 @@ import { ConfigService } from '@nestjs/config';
 import { PrismaService } from '../prisma/prisma.service';
 import { normalizePhone, phoneVariants } from '../common/utils/phone-utils';
 import { CentralAuthClient } from '../auth/central-auth.client';
+import { getTenantContext, requireTenantId } from '../tenancy/tenant-context';
+import { DATABASE_SERVICE } from '../database/database.module';
+import type { DatabaseService } from '../database/database.service';
+import {
+  CLOSURE_FLAGS,
+  type ClosureFlagsService,
+  type ClosureKey,
+} from '../database/flags';
+import {
+  CustomersDrizzleRepository,
+  type CustomerSearchPlan,
+} from './customers-drizzle.repository';
 
 @Injectable()
 export class CustomersService {
+  private readonly drizzleReads?: CustomersDrizzleRepository;
+
+  /**
+   * DatabaseService and ClosureFlagsService are optional (appended
+   * after the existing params) so existing tests and any boot
+   * without those modules keep working on the Prisma path
+   * (fail-to-Prisma). CustomersModule imports both; construction
+   * never connects (lazy pool), so flag-off boot is unchanged.
+   */
   constructor(
     private readonly prisma: PrismaService,
     @Inject(ConfigService) private config: ConfigService,
@@ -20,7 +41,98 @@ export class CustomersService {
     // construct the service by hand keep working.
     @Optional()
     private readonly centralAuth?: CentralAuthClient,
-  ) {}
+    @Optional() @Inject(DATABASE_SERVICE) database?: DatabaseService,
+    @Optional()
+    @Inject(CLOSURE_FLAGS)
+    private flags?: ClosureFlagsService,
+  ) {
+    this.drizzleReads = database
+      ? new CustomersDrizzleRepository(database)
+      : undefined;
+  }
+
+  /**
+   * Dual-path read selection (packet8 batch A, hr-leave pattern):
+   * the closure-flag system is the only enable path —
+   * 'customers.reads' via DRIZZLE_CLOSURES /
+   * DRIZZLE_CLOSURE_CUSTOMERS_READS (+ optional tenant cohort),
+   * gated by the DRIZZLE_DATABASE_ENABLED master switch. Anything
+   * else — flags unwired, default off, master off, cohort
+   * mismatch — is the Prisma path. Rollback is flipping the
+   * closure flag off.
+   *
+   * Scope is the lowest-risk profile reads ONLY: findAll in full
+   * and findOne's initial profile header. findOne's money
+   * aggregate/stats/recent orders, getOrderSummary, all writes
+   * (block/unblock, findOrCreateCustomer, linkPhones) and their
+   * internal checks stay on Prisma even with the closure enabled.
+   * See customers-drizzle.repository.ts header.
+   *
+   * The cohort check uses the tenant from request context when one
+   * is present (cohort configured + no tenant = off, per
+   * closure-flag semantics); requireTenantId() runs only once
+   * Drizzle is selected, for the query itself, so the Prisma path
+   * never gains a tenant-context requirement it did not have.
+   * Enabled but no DatabaseService wired is a misconfiguration and
+   * throws — silently serving Prisma would mask it, and a Drizzle
+   * error likewise surfaces instead of falling back.
+   *
+   * The 'customers.reads' registry entry + env companions land in
+   * the packet8 integration packet (not touched here; the cast
+   * below goes away then); defaults off (fail-to-Prisma) until
+   * then.
+   */
+  private drizzleRead(): {
+    repository: CustomersDrizzleRepository;
+    tenantId: string;
+  } | null {
+    const tenantId = getTenantContext()?.tenantId;
+    if (
+      !this.flags?.isClosureEnabled('customers.reads', tenantId)
+    ) {
+      return null;
+    }
+    if (!this.drizzleReads) {
+      throw new Error(
+        'Closure "customers.reads" is enabled but DatabaseService ' +
+          'is not wired into CustomersModule; refusing to silently ' +
+          'fall back to Prisma',
+      );
+    }
+    return { repository: this.drizzleReads, tenantId: requireTenantId() };
+  }
+
+  /**
+   * What a findAll search string means, computed once for both
+   * paths so they can never disagree: exact phone (all stored
+   * forms) or partial phone fragment, never both.
+   */
+  private customerSearchPlan(search: string): CustomerSearchPlan {
+    const normalizedPhone = normalizePhone(search);
+    if (normalizedPhone) {
+      // Legacy rows store the number as +880…, 880… or 01… — an exact
+      // match on the normalised form alone silently misses them
+      // (phoneVariants exists for exactly this). Same for link rows.
+      return {
+        search,
+        variants: phoneVariants(normalizedPhone),
+        partialDigits: null,
+      };
+    }
+    // Partial phone search: a phone-shaped fragment (digits with
+    // optional +/spaces/dashes, 4+ digits) must match the stored
+    // number and linked numbers by substring. The digit fragment is
+    // a substring of every stored form for the common cases
+    // ('01712' ⊂ '+8801712…', '171234' ⊂ all three forms), so one
+    // contains covers primary + legacy forms. Without this, typing
+    // a partial number in the customers search returned nothing.
+    const digits = search.replace(/[^\d]/g, '');
+    const partialDigits =
+      digits.length >= 4 && /^[\d+\-\s()]+$/.test(search.trim())
+        ? digits
+        : null;
+    return { search, variants: null, partialDigits };
+  }
 
   /**
    * True when the central user id holds an org membership in this
@@ -98,6 +210,17 @@ export class CustomersService {
     // by membership (the profile stores no role any more); profile rows
     // with no central id (guest checkouts) are customers by definition.
     const memberIds = await this.orgMemberIds();
+    const plan = query.search ? this.customerSearchPlan(query.search) : null;
+    const drizzle = this.drizzleRead();
+    if (drizzle) {
+      return drizzle.repository.findAll(
+        drizzle.tenantId,
+        page,
+        perPage,
+        memberIds,
+        plan,
+      );
+    }
     const where: any = {
       AND: [
         {
@@ -109,49 +232,34 @@ export class CustomersService {
       ],
     };
 
-    if (query.search) {
-      const normalizedPhone = normalizePhone(query.search);
+    if (plan) {
       const searchOr: any[] = [
-        { firstName: { contains: query.search, mode: 'insensitive' } },
-        { lastName: { contains: query.search, mode: 'insensitive' } },
-        { email: { contains: query.search, mode: 'insensitive' } },
+        { firstName: { contains: plan.search, mode: 'insensitive' } },
+        { lastName: { contains: plan.search, mode: 'insensitive' } },
+        { email: { contains: plan.search, mode: 'insensitive' } },
       ];
-      if (normalizedPhone) {
-        // Legacy rows store the number as +880…, 880… or 01… — an exact
-        // match on the normalised form alone silently misses them
-        // (phoneVariants exists for exactly this). Same for link rows.
-        const variants = phoneVariants(normalizedPhone);
-        searchOr.push({ phoneNumber: { in: variants } });
+      if (plan.variants) {
+        searchOr.push({ phoneNumber: { in: plan.variants } });
         // Typing ANY linked number (primary or secondary) must surface the
         // same customer: link-table ids join the OR. userProfile.id and
         // customerProfile.id share the same value by construction.
         const linked = await this.prisma.customerPhone.findMany({
-          where: { phone: { in: variants } },
+          where: { phone: { in: plan.variants } },
           select: { customerProfileId: true },
         });
         if (linked.length > 0) {
           searchOr.push({ id: { in: linked.map((l) => l.customerProfileId) } });
         }
-      } else {
-        // Partial phone search: a phone-shaped fragment (digits with
-        // optional +/spaces/dashes, 4+ digits) must match the stored
-        // number and linked numbers by substring. The digit fragment is
-        // a substring of every stored form for the common cases
-        // ('01712' ⊂ '+8801712…', '171234' ⊂ all three forms), so one
-        // contains covers primary + legacy forms. Without this, typing
-        // a partial number in the customers search returned nothing.
-        const digits = query.search.replace(/[^\d]/g, '');
-        if (digits.length >= 4 && /^[\d+\-\s()]+$/.test(query.search.trim())) {
-          searchOr.push({ phoneNumber: { contains: digits } });
-          const linked = await this.prisma.customerPhone.findMany({
-            where: { phone: { contains: digits } },
-            select: { customerProfileId: true },
+      } else if (plan.partialDigits) {
+        searchOr.push({ phoneNumber: { contains: plan.partialDigits } });
+        const linked = await this.prisma.customerPhone.findMany({
+          where: { phone: { contains: plan.partialDigits } },
+          select: { customerProfileId: true },
+        });
+        if (linked.length > 0) {
+          searchOr.push({
+            id: { in: linked.map((l) => l.customerProfileId) },
           });
-          if (linked.length > 0) {
-            searchOr.push({
-              id: { in: linked.map((l) => l.customerProfileId) },
-            });
-          }
         }
       }
       where.AND.push({ OR: searchOr });
@@ -219,21 +327,29 @@ export class CustomersService {
   }
 
   async findOne(id: string) {
-    const user = await this.prisma.userProfile.findFirst({
-      where: { id },
-      select: {
-        id: true,
-        firstName: true,
-        lastName: true,
-        username: true,
-        email: true,
-        phoneNumber: true,
-        betterAuthUserId: true,
-        status: true,
-        createdAt: true,
-        updatedAt: true,
-      },
-    });
+    // Only this header lookup flips with 'customers.reads'; the
+    // org-member check and everything below (money aggregate,
+    // orders, phones/IPs + block state, addresses, stats) stay on
+    // Prisma on both paths. Null here (or org member below) is
+    // the controller's 404, identically on both paths.
+    const drizzle = this.drizzleRead();
+    const user = drizzle
+      ? await drizzle.repository.findOneProfile(drizzle.tenantId, id)
+      : await this.prisma.userProfile.findFirst({
+          where: { id },
+          select: {
+            id: true,
+            firstName: true,
+            lastName: true,
+            username: true,
+            email: true,
+            phoneNumber: true,
+            betterAuthUserId: true,
+            status: true,
+            createdAt: true,
+            updatedAt: true,
+          },
+        });
     if (!user) return null;
     if (await this.isOrgMember(user.betterAuthUserId)) return null;
 

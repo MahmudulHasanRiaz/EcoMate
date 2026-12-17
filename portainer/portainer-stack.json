@@ -1132,6 +1132,46 @@
       "default": "",
       "label": "Tenant-cohort allowlist for hr-shifts.reads (comma-separated tenant UUIDs; empty/* = all tenants)",
       "name": "DRIZZLE_CLOSURE_HR_SHIFTS_READS_TENANTS"
+    },
+    {
+      "default": "",
+      "label": "Closure flag customers.reads (empty/off = Prisma; on/true/1 = Drizzle)",
+      "name": "DRIZZLE_CLOSURE_CUSTOMERS_READS"
+    },
+    {
+      "default": "",
+      "label": "Tenant-cohort allowlist for customers.reads (comma-separated tenant UUIDs; empty/* = all tenants)",
+      "name": "DRIZZLE_CLOSURE_CUSTOMERS_READS_TENANTS"
+    },
+    {
+      "default": "",
+      "label": "Closure flag media.reads (empty/off = Prisma; on/true/1 = Drizzle)",
+      "name": "DRIZZLE_CLOSURE_MEDIA_READS"
+    },
+    {
+      "default": "",
+      "label": "Tenant-cohort allowlist for media.reads (comma-separated tenant UUIDs; empty/* = all tenants)",
+      "name": "DRIZZLE_CLOSURE_MEDIA_READS_TENANTS"
+    },
+    {
+      "default": "",
+      "label": "Closure flag hr-attendance.reads (empty/off = Prisma; on/true/1 = Drizzle)",
+      "name": "DRIZZLE_CLOSURE_HR_ATTENDANCE_READS"
+    },
+    {
+      "default": "",
+      "label": "Tenant-cohort allowlist for hr-attendance.reads (comma-separated tenant UUIDs; empty/* = all tenants)",
+      "name": "DRIZZLE_CLOSURE_HR_ATTENDANCE_READS_TENANTS"
+    },
+    {
+      "default": "",
+      "label": "Closure flag checkout-leads.reads (empty/off = Prisma; on/true/1 = Drizzle)",
+      "name": "DRIZZLE_CLOSURE_CHECKOUT_LEADS_READS"
+    },
+    {
+      "default": "",
+      "label": "Tenant-cohort allowlist for checkout-leads.reads (comma-separated tenant UUIDs; empty/* = all tenants)",
+      "name": "DRIZZLE_CLOSURE_CHECKOUT_LEADS_READS_TENANTS"
     }
   ]
 }

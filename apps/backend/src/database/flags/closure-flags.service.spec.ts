@@ -68,6 +68,10 @@ describe('ClosureFlagsService (PLAN-v3 §9.8, fail-to-Prisma)', () => {
         'hr-leave.reads',
         'addresses.reads',
         'hr-shifts.reads',
+        'customers.reads',
+        'media.reads',
+        'hr-attendance.reads',
+        'checkout-leads.reads',
       ].map((key) => ({
         key,
         configuredEnabled: false,
@@ -230,7 +234,7 @@ describe('ClosureFlagsService (PLAN-v3 §9.8, fail-to-Prisma)', () => {
       DRIZZLE_CLOSURES: 'departments.reads',
       DRIZZLE_CLOSURE_DEPARTMENTS_READS_TENANTS: TENANT_A,
     });
-    expect(audit).toHaveLength(29);
+    expect(audit).toHaveLength(33);
     expect(JSON.parse(audit[0])).toEqual({
       event: 'drizzle.closure_flag',
       key: 'departments.reads',
@@ -270,6 +274,10 @@ describe('ClosureFlagsService (PLAN-v3 §9.8, fail-to-Prisma)', () => {
         'hr-leave.reads',
         'addresses.reads',
         'hr-shifts.reads',
+        'customers.reads',
+        'media.reads',
+        'hr-attendance.reads',
+        'checkout-leads.reads',
       ].map((key) => ({
         event: 'drizzle.closure_flag',
         key,

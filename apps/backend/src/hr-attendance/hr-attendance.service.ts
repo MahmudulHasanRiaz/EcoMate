@@ -1,8 +1,10 @@
 import {
+  Inject,
   Injectable,
   NotFoundException,
   BadRequestException,
   ConflictException,
+  Optional,
 } from '@nestjs/common';
 import { Prisma, AttendanceStatus } from '@prisma/client';
 import { PrismaService } from '../prisma/prisma.service';
@@ -17,6 +19,17 @@ import {
   dhakaRangeForToday,
 } from './attendance-date';
 import { loadProfileDisplays } from '../common/identity/profile-display';
+import {
+  getTenantContext,
+  requireTenantId,
+} from '../tenancy/tenant-context';
+import { DATABASE_SERVICE } from '../database/database.module';
+import type { DatabaseService } from '../database/database.service';
+import {
+  CLOSURE_FLAGS,
+  type ClosureFlagsService,
+} from '../database/flags';
+import { HrAttendanceDrizzleRepository } from './hr-attendance-drizzle.repository';
 
 const DAY_INCLUDE = {
   sessions: { include: { breaks: true }, orderBy: { checkInAt: 'asc' as const } },
@@ -47,10 +60,77 @@ const EMPLOYEE_SELECT = {
 
 @Injectable()
 export class HrAttendanceService {
+  private readonly drizzleReads?: HrAttendanceDrizzleRepository;
+
+  /**
+   * DatabaseService and ClosureFlagsService are optional (appended
+   * after the existing params) so existing tests and any boot
+   * without those modules keep working on the Prisma path
+   * (fail-to-Prisma). HrAttendanceModule imports both;
+   * construction never connects (lazy pool), so flag-off boot is
+   * unchanged.
+   */
   constructor(
     private prisma: PrismaService,
     private shifts: ShiftService,
-  ) {}
+    @Optional() @Inject(DATABASE_SERVICE) database?: DatabaseService,
+    @Optional()
+    @Inject(CLOSURE_FLAGS)
+    private flags?: ClosureFlagsService,
+  ) {
+    this.drizzleReads = database
+      ? new HrAttendanceDrizzleRepository(database)
+      : undefined;
+  }
+
+  /**
+   * Dual-path read selection (packet8 batch C, hr-leave pattern):
+   * the closure-flag system is the only enable path —
+   * 'hr-attendance.reads' via DRIZZLE_CLOSURES /
+   * DRIZZLE_CLOSURE_HR_ATTENDANCE_READS (+ optional tenant
+   * cohort), gated by the DRIZZLE_DATABASE_ENABLED master switch.
+   * Anything else — flags unwired, default off, master off,
+   * cohort mismatch — is the Prisma path. Rollback is flipping
+   * the closure flag off.
+   *
+   * Scope is the two bounded paginated list reads ONLY (findAll/
+   * listAdjustments). All writes + internal checks,
+   * getSettings/effectiveMethod/getDayState (write gates + shift
+   * metrics), history (unbounded), dailyOverview (aggregate) and
+   * report (overtime/payroll-adjacent rollup) stay on Prisma.
+   * See hr-attendance-drizzle.repository.ts header.
+   *
+   * The cohort check uses the tenant from request context when
+   * one is present (cohort configured + no tenant = off, per
+   * closure-flag semantics); requireTenantId() runs only once
+   * Drizzle is selected, for the query itself, so the Prisma
+   * path never gains a tenant-context requirement it did not
+   * have. Enabled but no DatabaseService wired is a
+   * misconfiguration and throws — silently serving Prisma would
+   * mask it, and a Drizzle error likewise surfaces instead of
+   * falling back.
+   *
+   * The 'hr-attendance.reads' registry entry + env companions
+   * land in the packet8 integration packet (not touched here);
+   * defaults off (fail-to-Prisma) until then.
+   */
+  private drizzleRead(): {
+    repository: HrAttendanceDrizzleRepository;
+    tenantId: string;
+  } | null {
+    const tenantId = getTenantContext()?.tenantId;
+    if (!this.flags?.isClosureEnabled('hr-attendance.reads', tenantId)) {
+      return null;
+    }
+    if (!this.drizzleReads) {
+      throw new Error(
+        'Closure "hr-attendance.reads" is enabled but DatabaseService ' +
+          'is not wired into HrAttendanceModule; refusing to silently ' +
+          'fall back to Prisma',
+      );
+    }
+    return { repository: this.drizzleReads, tenantId: requireTenantId() };
+  }
 
   /**
    * The admin attendance lists read `employee.betterAuthUser.name`.
@@ -849,6 +929,16 @@ export class HrAttendanceService {
   async listAdjustments(employeeId?: string, page = 1, perPage = 20) {
     page = Math.max(1, page);
     perPage = Math.max(1, Math.min(100, perPage));
+    const drizzle = this.drizzleRead();
+    if (drizzle) {
+      const { data, meta } = await drizzle.repository.listAdjustments(
+        drizzle.tenantId,
+        page,
+        perPage,
+        employeeId,
+      );
+      return { data: await this.withEmployeeNames(data), meta };
+    }
     const where: Prisma.AttendanceAdjustmentWhereInput = employeeId
       ? { employeeId }
       : {};
@@ -893,16 +983,50 @@ export class HrAttendanceService {
   ) {
     page = Math.max(1, page);
     perPage = Math.max(1, Math.min(100, perPage));
+    // Date bounds resolve before path selection so an invalid
+    // date throws the identical BadRequest on both paths.
+    let dateGte: Date | undefined;
+    let dateLte: Date | undefined;
+    let dateLt: Date | undefined;
+    if (filter.from || filter.to) {
+      if (filter.from) dateGte = this.resolveDate(filter.from);
+      if (filter.to) dateLte = this.resolveDate(filter.to);
+    } else if (filter.date) {
+      dateGte = this.resolveDate(filter.date);
+      dateLt = new Date(dateGte.getTime() + 86400000);
+    }
+    const drizzle = this.drizzleRead();
+    if (drizzle) {
+      const { data, meta } = await drizzle.repository.findAll(
+        drizzle.tenantId,
+        page,
+        perPage,
+        {
+          employeeId: filter.employeeId,
+          status: filter.status,
+          departmentId: filter.departmentId,
+          dateGte,
+          dateLte,
+          dateLt,
+        },
+      );
+      return {
+        data: (await this.withEmployeeNames(data)).map((row) => ({
+          ...row,
+          missingCheckout: this.missingCheckoutOf(row.sessions),
+        })),
+        meta,
+      };
+    }
     const where: Prisma.AttendanceDayWhereInput = {};
     if (filter.employeeId) where.employeeId = filter.employeeId;
     if (filter.status) where.status = filter.status as AttendanceStatus;
     if (filter.from || filter.to) {
       where.date = {};
-      if (filter.from) (where.date as any).gte = this.resolveDate(filter.from);
-      if (filter.to) (where.date as any).lte = this.resolveDate(filter.to);
+      if (dateGte) (where.date as any).gte = dateGte;
+      if (dateLte) (where.date as any).lte = dateLte;
     } else if (filter.date) {
-      const start = this.resolveDate(filter.date);
-      where.date = { gte: start, lt: new Date(start.getTime() + 86400000) };
+      where.date = { gte: dateGte, lt: dateLt };
     }
     if (filter.departmentId) {
       where.employee = { departmentId: filter.departmentId };

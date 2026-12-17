@@ -1,0 +1,546 @@
+import type { DatabaseService } from '../database/database.service';
+import { LEAD_STATUS } from './checkout-lead.constants';
+
+/**
+ * Drizzle read path for checkout leads (packet8 batch D, dual-path
+ * flag-off, hr-leave pattern). Covers ONLY the pure reads:
+ * findAll (list + count + convertedOrder lookup), findOne (detail
+ * + convertedOrder lookup; the service keeps the 404) and
+ * getSummary (per-status counts).
+ *
+ * Suitability vs the combos fallback: CheckoutLead.status is plain
+ * TEXT (no enum cast trap), there is no Decimal/money column, and
+ * the only joins are three UserProfile name selects plus an Order
+ * id/displayId lookup. Combos reads carry cursor pagination and
+ * nested combo-item/product joins, so checkout-leads is the
+ * lower-risk closure; combos stays for its own batch.
+ *
+ * EXCLUSIONS — deliberately NOT converted, stay on Prisma pinned:
+ * - upsert (public capture), updateStatus, assign, bulkAssign,
+ *   bulkStatus and convertToOrder: writes. Their internal lead
+ *   load goes through the service's private Prisma findOne, never
+ *   this repository — a write closure must never split across
+ *   pools, and conversion (order/stock/payment/journal/tracking)
+ *   is untouched by this batch.
+ * - The tracking Lead/Purchase capture reads inside upsert/
+ *   convertToOrder stay Prisma with their write closures.
+ *
+ * PII pinning: name/phone/email/address/items/payload are returned
+ * byte-for-byte as the Prisma path returns them — no masking, no
+ * widening, no extra column. Search terms (which are themselves
+ * PII: name/phone/email fragments) travel only as bound
+ * parameters, never interpolated into SQL text and never logged.
+ * The tenant predicate + RLS bound every row; the role-gated
+ * controller surface is unchanged.
+ *
+ * Why parameterized pure SQL on tx.query instead of the Drizzle
+ * query builder: Boss's SQL-first principle (DECISIONS.md,
+ * PLAN-v3 §1.5) — $1-placeholder SQL is the shared truth a future
+ * Rust/SQLx service reuses verbatim, and it gives exact control
+ * over the shape traps here: the tenant_id -> tenantId alias,
+ * TIMESTAMP(3) without time zone (pg would otherwise parse in the
+ * process time zone; `AT TIME ZONE 'UTC'` reproduces Prisma's
+ * wall-time-as-UTC reading on any host TZ), JSONB passthrough
+ * (pg parses to the same JS values Prisma returns; a SQL NULL and
+ * a JSON 'null' both read back as JS null, as on the Prisma
+ * path), and the prefixed UserProfile include joins. There is no
+ * database/schema/checkout-leads*.ts yet, so the row types below
+ * are declared here in Prisma model order; they must be checked
+ * against that schema file when the integration packet adds it
+ * (golden proof, DEC-22).
+ *
+ * Sort safety: the Prisma path passes query.sort straight into
+ * orderBy, so any CheckoutLead scalar is sortable and anything
+ * else is a Prisma validation error. SQL identifiers cannot be
+ * bound, so sort resolves through the fixed SORT_COLUMNS
+ * whitelist (every scalar, fixed identifier) and direction
+ * through asc/desc only; an unknown sort/direction throws here
+ * where Prisma throws its validation error — the error shape
+ * differs on that invalid-input corner, pinned for the golden
+ * corpus. NULL ordering is explicit and matches the Postgres
+ * default Prisma inherits: ASC NULLS LAST, DESC NULLS FIRST.
+ * One deliberate deviation: `id` tiebreaker (same direction)
+ * inside previously-unspecified sort-tie order, keeping
+ * pagination stable across pages.
+ *
+ * Search semantics mirror Prisma exactly: name/email
+ * case-insensitive contains (ILIKE), phone plain contains
+ * (LIKE) on the service-normalised number, OR-combined; LIKE
+ * wildcards in the term are escaped (% _ \) with ESCAPE '\' so a
+ * term can never widen the match. status equality is plain text
+ * (no cast); assignedToId 'unassigned' is IS NULL (service
+ * translates), any other value equality.
+ *
+ * Tenant isolation is defence-in-depth: withTenant sets the
+ * tx-local app.tenant_id GUC (RLS FORCE + tenant_isolation policy
+ * on "CheckoutLead", migration 0002) AND every query — main,
+ * joins, count, summary, convertedOrder lookup — carries an
+ * explicit tenant_id = $1 predicate, so a cross-tenant FK target
+ * can never surface through an include. The tenantId argument
+ * must come from requireTenantId() (validated request context),
+ * never from request input. Note the Prisma path has no tenant
+ * filter in the query itself — it relies on RLS alone; the
+ * explicit predicate here only narrows to the same rows.
+ *
+ * Failure contract: errors surface to the caller. There is no
+ * silent fallback to Prisma on a Drizzle error — flipping the
+ * 'checkout-leads.reads' closure flag off is the rollback.
+ * Selection lives in CheckoutLeadsService via ClosureFlagsService;
+ * this repository is flag-agnostic.
+ */
+
+/** UserProfile select of the include joins, in select order. */
+export interface LeadUserRow {
+  id: string;
+  firstName: string;
+  lastName: string;
+}
+
+/** CheckoutLead scalars in Prisma model order. */
+export interface CheckoutLeadRow {
+  tenantId: string;
+  id: string;
+  displayId: string | null;
+  phone: string | null;
+  name: string | null;
+  email: string | null;
+  address: unknown;
+  items: unknown;
+  payload: unknown;
+  paymentMethod: string | null;
+  status: string;
+  fingerprint: string | null;
+  ctxId: string | null;
+  occurrences: number;
+  firstSeenAt: Date;
+  lastSeenAt: Date;
+  assignedToId: string | null;
+  assignedById: string | null;
+  assignedAt: Date | null;
+  convertedAt: Date | null;
+  convertedById: string | null;
+  convertedOrderId: string | null;
+  createdAt: Date;
+  updatedAt: Date;
+}
+
+/** findAll row: scalars, then includes in declaration order. */
+export interface CheckoutLeadListRow extends CheckoutLeadRow {
+  assignedTo: LeadUserRow | null;
+  convertedBy: LeadUserRow | null;
+  convertedOrder: { id: string; displayId: string } | null;
+}
+
+/** findOne row: scalars, then includes in declaration order. */
+export interface CheckoutLeadDetailRow extends CheckoutLeadRow {
+  assignedTo: LeadUserRow | null;
+  assignedBy: LeadUserRow | null;
+  convertedBy: LeadUserRow | null;
+  convertedOrder: { id: string; displayId: string } | null;
+}
+
+export interface CheckoutLeadSummary {
+  pending: number;
+  converted: number;
+  superseded: number;
+  dismissed: number;
+  notConverted: number;
+  deleted: number;
+  total: number;
+}
+
+/**
+ * Sort whitelist: every CheckoutLead scalar -> fixed SQL
+ * identifier for alias `l`. Anything outside this map throws
+ * (Prisma validation-error corner, see header).
+ */
+const SORT_COLUMNS: Record<string, string> = {
+  tenantId: 'l.tenant_id',
+  id: 'l.id',
+  displayId: 'l."displayId"',
+  phone: 'l.phone',
+  name: 'l.name',
+  email: 'l.email',
+  address: 'l.address',
+  items: 'l.items',
+  payload: 'l.payload',
+  paymentMethod: 'l."paymentMethod"',
+  status: 'l.status',
+  fingerprint: 'l.fingerprint',
+  ctxId: 'l."ctxId"',
+  occurrences: 'l.occurrences',
+  firstSeenAt: 'l."firstSeenAt"',
+  lastSeenAt: 'l."lastSeenAt"',
+  assignedToId: 'l."assignedToId"',
+  assignedById: 'l."assignedById"',
+  assignedAt: 'l."assignedAt"',
+  convertedAt: 'l."convertedAt"',
+  convertedById: 'l."convertedById"',
+  convertedOrderId: 'l."convertedOrderId"',
+  createdAt: 'l."createdAt"',
+  updatedAt: 'l."updatedAt"',
+};
+
+const LEAD_COLUMNS = [
+  'l.tenant_id AS "tenantId"',
+  'l.id',
+  'l."displayId"',
+  'l.phone',
+  'l.name',
+  'l.email',
+  'l.address',
+  'l.items',
+  'l.payload',
+  'l."paymentMethod"',
+  'l.status',
+  'l.fingerprint',
+  'l."ctxId"',
+  'l.occurrences',
+  `(l."firstSeenAt" AT TIME ZONE 'UTC') AS "firstSeenAt"`,
+  `(l."lastSeenAt" AT TIME ZONE 'UTC') AS "lastSeenAt"`,
+  'l."assignedToId"',
+  'l."assignedById"',
+  `(l."assignedAt" AT TIME ZONE 'UTC') AS "assignedAt"`,
+  `(l."convertedAt" AT TIME ZONE 'UTC') AS "convertedAt"`,
+  'l."convertedById"',
+  'l."convertedOrderId"',
+  `(l."createdAt" AT TIME ZONE 'UTC') AS "createdAt"`,
+  `(l."updatedAt" AT TIME ZONE 'UTC') AS "updatedAt"`,
+].join(', ');
+
+function userColumns(alias: string, prefix: string): string {
+  return [
+    `${alias}.id AS "${prefix}__id"`,
+    `${alias}."firstName" AS "${prefix}__firstName"`,
+    `${alias}."lastName" AS "${prefix}__lastName"`,
+  ].join(', ');
+}
+
+function userJoin(alias: string, fk: string): string {
+  return (
+    `LEFT JOIN "User" ${alias} ` +
+    `ON ${alias}.id = l."${fk}" AND ${alias}.tenant_id = $1`
+  );
+}
+
+function toDate(value: unknown): Date {
+  // pg returns a Date for timestamptz; a string can only arrive from a
+  // fake or a future driver change — normalise so callers always get
+  // the Date objects Prisma returns, never strings.
+  return value instanceof Date ? value : new Date(value as string);
+}
+
+function toNullableDate(value: unknown): Date | null {
+  return value === null || value === undefined ? null : toDate(value);
+}
+
+function mapLead(row: Record<string, unknown>): CheckoutLeadRow {
+  return {
+    tenantId: row.tenantId as string,
+    id: row.id as string,
+    displayId: row.displayId as string | null,
+    phone: row.phone as string | null,
+    name: row.name as string | null,
+    email: row.email as string | null,
+    address: row.address ?? null,
+    items: row.items ?? null,
+    payload: row.payload ?? null,
+    paymentMethod: row.paymentMethod as string | null,
+    status: row.status as string,
+    fingerprint: row.fingerprint as string | null,
+    ctxId: row.ctxId as string | null,
+    occurrences: row.occurrences as number,
+    firstSeenAt: toDate(row.firstSeenAt),
+    lastSeenAt: toDate(row.lastSeenAt),
+    assignedToId: row.assignedToId as string | null,
+    assignedById: row.assignedById as string | null,
+    assignedAt: toNullableDate(row.assignedAt),
+    convertedAt: toNullableDate(row.convertedAt),
+    convertedById: row.convertedById as string | null,
+    convertedOrderId: row.convertedOrderId as string | null,
+    createdAt: toDate(row.createdAt),
+    updatedAt: toDate(row.updatedAt),
+  };
+}
+
+function mapUser(
+  row: Record<string, unknown>,
+  prefix: string,
+): LeadUserRow | null {
+  if (row[`${prefix}__id`] === null || row[`${prefix}__id`] === undefined) {
+    return null;
+  }
+  return {
+    id: row[`${prefix}__id`] as string,
+    firstName: row[`${prefix}__firstName`] as string,
+    lastName: row[`${prefix}__lastName`] as string,
+  };
+}
+
+/** Map one raw findAll row to the exact Prisma + convertedOrder shape. */
+export function mapCheckoutLeadListRow(
+  row: Record<string, unknown>,
+  convertedOrder: { id: string; displayId: string } | null,
+): CheckoutLeadListRow {
+  return {
+    ...mapLead(row),
+    assignedTo: mapUser(row, 'assignedTo'),
+    convertedBy: mapUser(row, 'convertedBy'),
+    convertedOrder,
+  };
+}
+
+/** Map one raw findOne row to the exact Prisma + convertedOrder shape. */
+export function mapCheckoutLeadDetailRow(
+  row: Record<string, unknown>,
+  convertedOrder: { id: string; displayId: string } | null,
+): CheckoutLeadDetailRow {
+  return {
+    ...mapLead(row),
+    assignedTo: mapUser(row, 'assignedTo'),
+    assignedBy: mapUser(row, 'assignedBy'),
+    convertedBy: mapUser(row, 'convertedBy'),
+    convertedOrder,
+  };
+}
+
+/** Escape LIKE/ILIKE wildcards so a search term matches literally. */
+function likePattern(term: string): string {
+  return `%${term.replace(/[\\%_]/g, '\\$&')}%`;
+}
+
+const READ_OPTIONS = {
+  accessMode: 'read-only',
+  operationClass: 'read',
+} as const;
+
+export interface FindAllParams {
+  page: number;
+  perPage: number;
+  /** Raw search term for name/email; undefined = no search. */
+  search?: string;
+  /** Service-normalised phone term (normalizePhone(search) || search). */
+  phoneSearch?: string;
+  status?: string;
+  /** undefined = no filter, null = unassigned (IS NULL). */
+  assignedToId?: string | null;
+  sort: string;
+  order: string;
+}
+
+export class CheckoutLeadsDrizzleRepository {
+  constructor(private readonly database: Pick<DatabaseService, 'withTenant'>) {}
+
+  /**
+   * Paginated leads in one read-only tenant transaction. Mirrors
+   * the Prisma findAll exactly: same search/status/assignedTo
+   * filters (already normalised by the service, identically on
+   * both paths), same include (assignedTo/convertedBy name
+   * selects), same convertedOrder attach (Order id/displayId by
+   * convertedOrderId, null when absent/unmatched), same
+   * { data, meta } shape. Data + count + order lookup run in one
+   * transaction (Prisma runs them as separate pooled queries; one
+   * snapshot can only be more consistent).
+   */
+  async findAll(
+    tenantId: string,
+    query: FindAllParams,
+  ): Promise<{
+    data: CheckoutLeadListRow[];
+    meta: { total: number; page: number; perPage: number; totalPages: number };
+  }> {
+    const sortColumn = SORT_COLUMNS[query.sort];
+    if (!sortColumn) {
+      throw new Error(`Unknown checkout-lead sort field: ${query.sort}`);
+    }
+    if (query.order !== 'asc' && query.order !== 'desc') {
+      throw new Error(`Unknown checkout-lead sort order: ${query.order}`);
+    }
+    const direction = query.order === 'asc' ? 'ASC' : 'DESC';
+    const nulls = query.order === 'asc' ? 'NULLS LAST' : 'NULLS FIRST';
+
+    return this.database.withTenant(
+      tenantId,
+      async (tx) => {
+        const params: unknown[] = [tenantId];
+        const where = ['l.tenant_id = $1'];
+        const bind = (value: unknown): string => {
+          params.push(value);
+          return `$${params.length}`;
+        };
+        if (query.search) {
+          const namePat = bind(likePattern(query.search));
+          const phonePat = bind(likePattern(query.phoneSearch ?? query.search));
+          const emailPat = bind(likePattern(query.search));
+          where.push(
+            `(l.name ILIKE ${namePat} ESCAPE '\\' OR ` +
+              `l.phone LIKE ${phonePat} ESCAPE '\\' OR ` +
+              `l.email ILIKE ${emailPat} ESCAPE '\\')`,
+          );
+        }
+        if (query.status) where.push(`l.status = ${bind(query.status)}`);
+        if (query.assignedToId === null) {
+          where.push('l."assignedToId" IS NULL');
+        } else if (query.assignedToId !== undefined) {
+          where.push(`l."assignedToId" = ${bind(query.assignedToId)}`);
+        }
+        const whereSql = where.join(' AND ');
+
+        const rows = await tx.query(
+          `SELECT ${LEAD_COLUMNS}, ` +
+            `${userColumns('at', 'assignedTo')}, ` +
+            `${userColumns('cb', 'convertedBy')} ` +
+            `FROM "CheckoutLead" l ` +
+            `${userJoin('at', 'assignedToId')} ` +
+            `${userJoin('cb', 'convertedById')} ` +
+            `WHERE ${whereSql} ` +
+            `ORDER BY ${sortColumn} ${direction} ${nulls}, l.id ${direction} ` +
+            `LIMIT $${params.length + 1} OFFSET $${params.length + 2}`,
+          [...params, query.perPage, (query.page - 1) * query.perPage],
+        );
+
+        // count(*) is bigint; ::text pins the wire type and Number()
+        // restores the JS number Prisma's count returns (exact to
+        // 2^53, far beyond any lead count). Count needs no join:
+        // filters touch only CheckoutLead columns.
+        const countRows = await tx.query(
+          `SELECT count(*)::text AS total FROM "CheckoutLead" l ` +
+            `WHERE ${whereSql}`,
+          params,
+        );
+        const total = Number(countRows[0]?.total ?? 0);
+
+        const orderIds = rows
+          .map((r) => r.convertedOrderId as string | null)
+          .filter(Boolean) as string[];
+        const orderMap = new Map<string, { id: string; displayId: string }>();
+        if (orderIds.length > 0) {
+          const orders = await tx.query(
+            `SELECT o.id, o."displayId" FROM "Order" o ` +
+              `WHERE o.tenant_id = $1 AND o.id = ANY($2::text[])`,
+            [tenantId, orderIds],
+          );
+          for (const o of orders) {
+            orderMap.set(o.id as string, {
+              id: o.id as string,
+              displayId: o.displayId as string,
+            });
+          }
+        }
+
+        return {
+          data: rows.map((r) =>
+            mapCheckoutLeadListRow(
+              r,
+              r.convertedOrderId
+                ? orderMap.get(r.convertedOrderId as string) || null
+                : null,
+            ),
+          ),
+          meta: {
+            total,
+            page: query.page,
+            perPage: query.perPage,
+            totalPages: Math.ceil(total / query.perPage),
+          },
+        };
+      },
+      READ_OPTIONS,
+    );
+  }
+
+  /**
+   * One lead by id in one read-only tenant transaction, or null
+   * when absent/cross-tenant (the service throws the exact 404,
+   * identically on both paths). Mirrors the Prisma findOne
+   * include (assignedTo/assignedBy/convertedBy name selects) and
+   * convertedOrder attach.
+   */
+  async findOne(
+    tenantId: string,
+    id: string,
+  ): Promise<CheckoutLeadDetailRow | null> {
+    return this.database.withTenant(
+      tenantId,
+      async (tx) => {
+        const rows = await tx.query(
+          `SELECT ${LEAD_COLUMNS}, ` +
+            `${userColumns('at', 'assignedTo')}, ` +
+            `${userColumns('ab', 'assignedBy')}, ` +
+            `${userColumns('cb', 'convertedBy')} ` +
+            `FROM "CheckoutLead" l ` +
+            `${userJoin('at', 'assignedToId')} ` +
+            `${userJoin('ab', 'assignedById')} ` +
+            `${userJoin('cb', 'convertedById')} ` +
+            `WHERE l.tenant_id = $1 AND l.id = $2`,
+          [tenantId, id],
+        );
+        if (rows.length === 0) return null;
+        const row = rows[0];
+
+        let convertedOrder: { id: string; displayId: string } | null = null;
+        if (row.convertedOrderId) {
+          const orders = await tx.query(
+            `SELECT o.id, o."displayId" FROM "Order" o ` +
+              `WHERE o.tenant_id = $1 AND o.id = $2`,
+            [tenantId, row.convertedOrderId],
+          );
+          if (orders.length > 0) {
+            convertedOrder = {
+              id: orders[0].id as string,
+              displayId: orders[0].displayId as string,
+            };
+          }
+        }
+        return mapCheckoutLeadDetailRow(row, convertedOrder);
+      },
+      READ_OPTIONS,
+    );
+  }
+
+  /**
+   * Per-status counts in one read-only tenant transaction.
+   * Mirrors the Prisma getSummary exactly: the five LEAD_STATUS
+   * buckets (unknown statuses excluded from every bucket and
+   * from total), dismissed/notConverted alias pair, total = sum
+   * of the five. One GROUP BY replaces Prisma's five counts.
+   */
+  async getSummary(tenantId: string): Promise<CheckoutLeadSummary> {
+    return this.database.withTenant(
+      tenantId,
+      async (tx) => {
+        const statuses = [
+          LEAD_STATUS.PENDING,
+          LEAD_STATUS.CONVERTED,
+          LEAD_STATUS.SUPERSEDED,
+          LEAD_STATUS.NOT_CONVERTED,
+          LEAD_STATUS.DELETED,
+        ];
+        const rows = await tx.query(
+          `SELECT l.status, count(*)::text AS total FROM "CheckoutLead" l ` +
+            `WHERE l.tenant_id = $1 AND l.status = ANY($2::text[]) ` +
+            `GROUP BY l.status`,
+          [tenantId, statuses],
+        );
+        const byStatus = new Map<string, number>(
+          rows.map((r) => [r.status as string, Number(r.total ?? 0)]),
+        );
+        const pending = byStatus.get(LEAD_STATUS.PENDING) ?? 0;
+        const converted = byStatus.get(LEAD_STATUS.CONVERTED) ?? 0;
+        const superseded = byStatus.get(LEAD_STATUS.SUPERSEDED) ?? 0;
+        const dismissed = byStatus.get(LEAD_STATUS.NOT_CONVERTED) ?? 0;
+        const deleted = byStatus.get(LEAD_STATUS.DELETED) ?? 0;
+        return {
+          pending,
+          converted,
+          superseded,
+          dismissed,
+          notConverted: dismissed,
+          deleted,
+          total: pending + converted + superseded + dismissed + deleted,
+        };
+      },
+      READ_OPTIONS,
+    );
+  }
+}
