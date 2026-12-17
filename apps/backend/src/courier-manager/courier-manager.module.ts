@@ -16,12 +16,26 @@ import { WebhookRawBodyCapture } from './webhook-raw-body';
 import { WebhookRateLimitCaptureMiddleware } from './webhook-rate-limit-capture.middleware';
 import { OrdersModule } from '../orders/orders.module';
 import { ReturnsModule } from '../returns/returns.module';
+import { DatabaseModule } from '../database/database.module';
+import { ClosureFlagsModule } from '../database/flags';
 
 @Module({
   controllers: [CourierManagerController, CourierWebhookController, CourierCustomerHistoryController],
   providers: [CourierManagerService, CourierWebhookService, CourierWebhookConsumerService, CourierTrackingService, CourierTokenService, CourierCustomerHistoryService, WebhookAttemptService, WebhookRateLimitCaptureMiddleware, WebhookRawBodyCapture, EncryptionService, SteadfastCredentialSetsService, CourierAccountsService],
   exports: [CourierManagerService, CourierWebhookService, CourierWebhookConsumerService, CourierTrackingService, CourierCustomerHistoryService, WebhookAttemptService, SteadfastCredentialSetsService, CourierAccountsService],
-  imports: [forwardRef(() => OrdersModule), ReturnsModule],
+  // DatabaseModule + ClosureFlagsModule: 'courier-manager.reads'
+  // dual-path (packet9 batch B). Safe while flag off: pool is lazy,
+  // first withTenant only when closure enabled. Registry entry +
+  // DRIZZLE_CLOSURE_COURIER_MANAGER_READS (+_TENANTS) companions in
+  // docker-compose.yml, .env.example, apps/backend/.env.example and
+  // portainer/portainer-stack.json land in the integration packet;
+  // defaults off (fail-to-Prisma).
+  imports: [
+    forwardRef(() => OrdersModule),
+    ReturnsModule,
+    DatabaseModule,
+    ClosureFlagsModule,
+  ],
 })
 export class CourierManagerModule implements NestModule {
   configure(consumer: MiddlewareConsumer) {

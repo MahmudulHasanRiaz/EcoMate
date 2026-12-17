@@ -1,8 +1,10 @@
 import {
   BadRequestException,
   ConflictException,
+  Inject,
   Injectable,
   NotFoundException,
+  Optional,
 } from '@nestjs/common';
 import { Prisma, PrismaClient } from '@prisma/client';
 import * as net from 'net';
@@ -12,6 +14,15 @@ import { HrAttendanceService } from '../hr-attendance/hr-attendance.service';
 import { CreateAttendanceDeviceDto } from './dto/create-attendance-device.dto';
 import { CreateDeviceMappingDto } from './dto/create-device-mapping.dto';
 import { loadProfileDisplays } from '../common/identity/profile-display';
+import { DATABASE_SERVICE } from '../database/database.module';
+import type { DatabaseService } from '../database/database.service';
+import {
+  CLOSURE_FLAGS,
+  type ClosureFlagsService,
+  type ClosureKey,
+} from '../database/flags';
+import { getTenantContext, requireTenantId } from '../tenancy/tenant-context';
+import { AttendanceDevicesDrizzleRepository } from './attendance-devices-drizzle.repository';
 
 type DeviceWhereUniqueInput = Prisma.AttendanceDeviceWhereUniqueInput;
 
@@ -34,7 +45,13 @@ const DEVICE_SAFE_SELECT = {
   updatedAt: true,
 } satisfies Prisma.AttendanceDeviceSelect;
 
-const EVENT_TYPES = ['CHECK_IN', 'CHECK_OUT', 'BREAK_START', 'BREAK_END', 'PUNCH'];
+const EVENT_TYPES = [
+  'CHECK_IN',
+  'CHECK_OUT',
+  'BREAK_START',
+  'BREAK_END',
+  'PUNCH',
+];
 
 const CSV_HEADER = 'deviceEmployeeId,eventType,occurredAt';
 
@@ -57,14 +74,89 @@ type IngestCounters = {
 @Injectable()
 export class AttendanceDevicesService {
   private readonly probeTimeoutMs = 3000;
+  private readonly drizzleCrud?: AttendanceDevicesDrizzleRepository;
 
+  /**
+   * DatabaseService and ClosureFlagsService are optional (appended
+   * after the existing params) so existing tests and any boot
+   * without those modules keep working on the Prisma path
+   * (fail-to-Prisma). AttendanceDevicesModule imports both;
+   * construction never connects (lazy pool), so flag-off boot is
+   * unchanged.
+   */
   constructor(
     private readonly prisma: PrismaService,
     private readonly encryption: EncryptionService,
     private readonly hrAttendance: HrAttendanceService,
-  ) {}
+    @Optional() @Inject(DATABASE_SERVICE) database?: DatabaseService,
+    @Optional()
+    @Inject(CLOSURE_FLAGS)
+    private flags?: ClosureFlagsService,
+  ) {
+    this.drizzleCrud = database
+      ? new AttendanceDevicesDrizzleRepository(database)
+      : undefined;
+  }
+
+  /**
+   * Dual-path selection (packet9 batch D, settings.writes pattern):
+   * the closure-flag system is the only enable path —
+   * 'attendance-devices.crud' via DRIZZLE_CLOSURES /
+   * DRIZZLE_CLOSURE_ATTENDANCE_DEVICES_CRUD (+ optional tenant
+   * cohort), gated by the DRIZZLE_DATABASE_ENABLED master switch.
+   * Anything else — flags unwired, default off, master off, cohort
+   * mismatch — is the Prisma path. Rollback is flipping the closure
+   * flag off. Evaluated once per operation, never per query.
+   *
+   * Scope: device/mapping/event-list CRUD + settings (see the
+   * repository header). ingestEvents stays on Prisma even with the
+   * closure enabled — its PROCESSED leg writes through
+   * HrAttendanceService, and splitting that operation across pools
+   * is banned (PLAN-v3 §3.6).
+   *
+   * The cohort check uses the tenant from request context when one
+   * is present; requireTenantId() runs only once Drizzle is
+   * selected, so the Prisma path never gains a tenant-context
+   * requirement it did not have. Enabled but no DatabaseService
+   * wired throws instead of silently serving Prisma; a Drizzle
+   * error likewise surfaces instead of falling back.
+   *
+   * The 'attendance-devices.crud' registry entry + env companions
+   * land in the packet9 integration packet (not touched here; the
+   * cast below goes away then); defaults off until then. The
+   * flags-unwired short-circuit runs before getTenantContext() so
+   * hand-constructed instances never touch tenant context on the
+   * Prisma path.
+   */
+  private drizzle(): {
+    repository: AttendanceDevicesDrizzleRepository;
+    tenantId: string;
+  } | null {
+    if (!this.flags) return null;
+    const tenantId = getTenantContext()?.tenantId;
+    if (
+      !this.flags.isClosureEnabled(
+        'attendance-devices.crud' as ClosureKey,
+        tenantId,
+      )
+    ) {
+      return null;
+    }
+    if (!this.drizzleCrud) {
+      throw new Error(
+        'Closure "attendance-devices.crud" is enabled but ' +
+          'DatabaseService is not wired into AttendanceDevicesModule; ' +
+          'refusing to silently fall back to Prisma',
+      );
+    }
+    return { repository: this.drizzleCrud, tenantId: requireTenantId() };
+  }
 
   async listDevices() {
+    const drizzle = this.drizzle();
+    if (drizzle) {
+      return drizzle.repository.listDevices(drizzle.tenantId);
+    }
     const devices = await this.prisma.attendanceDevice.findMany({
       select: {
         ...DEVICE_SAFE_SELECT,
@@ -89,15 +181,18 @@ export class AttendanceDevicesService {
       if (row.deviceId) countMap.set(row.deviceId, row._count.id);
     }
 
-    return (devices as Array<
-        Record<string, unknown> & { credentialsEncrypted?: unknown; _count: { mappings: number } }
-      >).map(
-        ({ _count, credentialsEncrypted: _omit, ...device }) => ({
-          ...device,
-          mappingCount: _count.mappings,
-          unmappedEventCount: countMap.get((device as any).id) ?? 0,
-        }),
-      );
+    return (
+      devices as Array<
+        Record<string, unknown> & {
+          credentialsEncrypted?: unknown;
+          _count: { mappings: number };
+        }
+      >
+    ).map(({ _count, credentialsEncrypted: _omit, ...device }) => ({
+      ...device,
+      mappingCount: _count.mappings,
+      unmappedEventCount: countMap.get((device as any).id) ?? 0,
+    }));
   }
 
   async createDevice(dto: CreateAttendanceDeviceDto, actorId?: string) {
@@ -119,20 +214,57 @@ export class AttendanceDevicesService {
         dto.credentialsEncrypted,
       );
     }
-    const created = await this.prisma.attendanceDevice.create({ data });
+    const drizzle = this.drizzle();
+    const created = drizzle
+      ? await drizzle.repository.createDevice(drizzle.tenantId, {
+          name: data.name,
+          deviceType: data.deviceType,
+          vendor: data.vendor as string | undefined,
+          identifier: data.identifier as string | undefined,
+          location: data.location as string | undefined,
+          connectionMethod: data.connectionMethod as string,
+          host: data.host as string | undefined,
+          port: data.port as number | undefined,
+          enabled: data.enabled as boolean | undefined,
+          syncStatus: data.syncStatus as string,
+          credentialsEncrypted: data.credentialsEncrypted as string | undefined,
+          createdById: data.createdById as string | undefined,
+        })
+      : await this.prisma.attendanceDevice.create({ data });
     const { credentialsEncrypted: _omit, ...safe } = created as any;
     return safe;
   }
 
   async updateDevice(id: string, dto: Record<string, any>) {
+    const drizzle = this.drizzle();
+    if (drizzle) {
+      const {
+        syncStatus: _omitStatus,
+        credentialsEncrypted: _omitCreds,
+        ...rest
+      } = dto as any;
+      const updated = await drizzle.repository.updateDevice(
+        drizzle.tenantId,
+        id,
+        rest,
+      );
+      if (!updated) {
+        throw new NotFoundException('Attendance device not found');
+      }
+      const { credentialsEncrypted: _omit, ...safe } = updated as any;
+      return safe;
+    }
     const existing = await this.prisma.attendanceDevice.findFirst({
       where: { id },
     });
     if (!existing) {
       throw new NotFoundException('Attendance device not found');
     }
-    const { syncStatus: _omitStatus, credentialsEncrypted: _omitCreds, ...rest } =
-      dto as any;
+    const {
+      syncStatus: _omitStatus,
+      credentialsEncrypted: _omitCreds,
+      ...rest
+    } = dto as any;
     const updated = await this.prisma.attendanceDevice.update({
       where: { id },
       data: rest,
@@ -142,6 +274,17 @@ export class AttendanceDevicesService {
   }
 
   async deleteDevice(id: string) {
+    const drizzle = this.drizzle();
+    if (drizzle) {
+      const deleted = await drizzle.repository.deleteDevice(
+        drizzle.tenantId,
+        id,
+      );
+      if (!deleted) {
+        throw new NotFoundException('Attendance device not found');
+      }
+      return deleted;
+    }
     const existing = await this.prisma.attendanceDevice.findFirst({
       where: { id },
     });
@@ -152,7 +295,8 @@ export class AttendanceDevicesService {
   }
 
   async testConnection(id: string) {
-    const device = await this.requireDevice(id);
+    const drizzle = this.drizzle();
+    const device = await this.requireDevice(id, drizzle);
     if (!device.host || !device.port) {
       throw new BadRequestException(
         'Device must have host and port configured before testing the connection.',
@@ -162,66 +306,93 @@ export class AttendanceDevicesService {
       await this.probeTcp(device.host, device.port);
     } catch (err: any) {
       const error = err?.message ?? 'Connection failed';
-      await this.prisma.attendanceDevice.update({
-        where: { id },
-        data: { syncStatus: 'DISCONNECTED', lastSyncError: error },
+      await this.writeSyncState(id, drizzle, {
+        syncStatus: 'DISCONNECTED',
+        lastSyncError: error,
       });
       return { syncStatus: 'DISCONNECTED', error };
     }
-    await this.prisma.attendanceDevice.update({
-      where: { id },
-      data: { syncStatus: 'CONNECTED', lastSyncError: null },
+    await this.writeSyncState(id, drizzle, {
+      syncStatus: 'CONNECTED',
+      lastSyncError: null,
     });
     return { syncStatus: 'CONNECTED', lastSyncAt: device.lastSyncAt };
   }
 
   async syncDevice(id: string) {
-    const device = await this.requireDevice(id);
+    const drizzle = this.drizzle();
+    const device = await this.requireDevice(id, drizzle);
     if (!device.host || !device.port) {
       throw new BadRequestException(
         'Device must have host and port configured before syncing.',
       );
     }
-    await this.prisma.attendanceDevice.update({
-      where: { id },
-      data: { syncStatus: 'SYNCING', lastSyncError: null },
+    await this.writeSyncState(id, drizzle, {
+      syncStatus: 'SYNCING',
+      lastSyncError: null,
     });
     try {
       await this.probeTcp(device.host, device.port);
     } catch (err: any) {
       const error = err?.message ?? 'Connection failed';
-      await this.prisma.attendanceDevice.update({
-        where: { id },
-        data: { syncStatus: 'FAILED', lastSyncError: error },
+      await this.writeSyncState(id, drizzle, {
+        syncStatus: 'FAILED',
+        lastSyncError: error,
       });
       return { syncStatus: 'FAILED', error };
     }
     const lastSyncAt = new Date(Date.now());
-    await this.prisma.attendanceDevice.update({
-      where: { id },
-      data: { syncStatus: 'CONNECTED', lastSyncAt },
+    await this.writeSyncState(id, drizzle, {
+      syncStatus: 'CONNECTED',
+      lastSyncAt,
     });
     return { syncStatus: 'CONNECTED', lastSyncAt };
   }
 
   async listMappings(deviceId: string) {
-    await this.requireDevice(deviceId);
-    const mappings = await this.prisma.deviceEmployeeMapping.findMany({
-      where: { deviceId },
-      include: {
-        employee: {
-          select: { employeeId: true, betterAuthUserId: true },
+    const drizzle = this.drizzle();
+    let mappings: any[];
+    let displays: Map<string, { name: string }>;
+    if (drizzle) {
+      const result = await drizzle.repository.listMappings(
+        drizzle.tenantId,
+        deviceId,
+      );
+      if (!result) {
+        throw new NotFoundException('Attendance device not found');
+      }
+      mappings = result.mappings;
+      displays = new Map(
+        result.profiles
+          .filter((row) => row.betterAuthUserId)
+          .map((row) => [
+            row.betterAuthUserId as string,
+            {
+              name: `${row.firstName ?? ''} ${row.lastName ?? ''}`.trim(),
+            },
+          ]),
+      );
+    } else {
+      await this.requireDevice(deviceId);
+      mappings = await this.prisma.deviceEmployeeMapping.findMany({
+        where: { deviceId },
+        include: {
+          employee: {
+            select: { employeeId: true, betterAuthUserId: true },
+          },
         },
-      },
-      orderBy: { createdAt: 'desc' },
-    });
-    // Names live on UserProfile now — re-attach the
-    // `employee.betterAuthUser.name` shape the admin device page reads
-    // (tenant BA row deleted).
-    const displays = await loadProfileDisplays(
-      this.prisma,
-      mappings.map((m) => m.employee?.betterAuthUserId).filter(Boolean) as string[],
-    );
+        orderBy: { createdAt: 'desc' },
+      });
+      // Names live on UserProfile now — re-attach the
+      // `employee.betterAuthUser.name` shape the admin device page reads
+      // (tenant BA row deleted).
+      displays = await loadProfileDisplays(
+        this.prisma,
+        mappings
+          .map((m) => m.employee?.betterAuthUserId)
+          .filter(Boolean) as string[],
+      );
+    }
     return mappings.map((m: any) => ({
       ...m,
       employee: m.employee
@@ -236,6 +407,46 @@ export class AttendanceDevicesService {
   }
 
   async createMapping(deviceId: string, dto: CreateDeviceMappingDto) {
+    const drizzle = this.drizzle();
+    if (drizzle) {
+      try {
+        const outcome = await drizzle.repository.createMapping(
+          drizzle.tenantId,
+          deviceId,
+          dto.employeeId,
+          dto.deviceEmployeeId,
+        );
+        switch (outcome.kind) {
+          case 'created':
+            return outcome.mapping;
+          case 'device-not-found':
+            throw new NotFoundException('Attendance device not found');
+          case 'employee-not-found':
+            throw new NotFoundException('Employee not found');
+          case 'none-method':
+            throw new BadRequestException(
+              'NONE method employees cannot be mapped to devices.',
+            );
+          case 'conflict-device-employee':
+            throw new ConflictException(
+              'This device employee ID is already mapped to an employee.',
+            );
+          case 'conflict-employee':
+            throw new ConflictException(
+              'This employee is already mapped to this device.',
+            );
+        }
+      } catch (err: any) {
+        // Unique-index race past the in-tx pre-checks: SQLSTATE
+        // 23505 is the Drizzle-path twin of Prisma's P2002 below.
+        if (err?.code === '23505') {
+          throw new ConflictException(
+            'A mapping with the same device employee ID or employee already exists for this device.',
+          );
+        }
+        throw err;
+      }
+    }
     await this.requireDevice(deviceId);
     const employee = await this.prisma.employee.findFirst({
       where: { id: dto.employeeId },
@@ -287,6 +498,18 @@ export class AttendanceDevicesService {
   }
 
   async deleteMapping(deviceId: string, mappingId: string) {
+    const drizzle = this.drizzle();
+    if (drizzle) {
+      const deleted = await drizzle.repository.deleteMapping(
+        drizzle.tenantId,
+        deviceId,
+        mappingId,
+      );
+      if (!deleted) {
+        throw new NotFoundException('Device mapping not found');
+      }
+      return { deleted: true };
+    }
     const res = await this.prisma.deviceEmployeeMapping.deleteMany({
       where: { id: mappingId, deviceId },
     });
@@ -319,7 +542,10 @@ export class AttendanceDevicesService {
       }
       const mapping = await this.prisma.deviceEmployeeMapping.findFirst({
         where: { deviceId, deviceEmployeeId: event.deviceEmployeeId },
-        select: { employeeId: true, employee: { select: { attendanceMethod: true } } },
+        select: {
+          employeeId: true,
+          employee: { select: { attendanceMethod: true } },
+        },
       });
       if (!mapping) {
         const parked = await this.persistRaw(
@@ -391,15 +617,29 @@ export class AttendanceDevicesService {
     return counters;
   }
 
-  async listEvents(
-    deviceId: string,
-    status?: string,
-    page = 1,
-    perPage = 50,
-  ) {
-    await this.requireDevice(deviceId);
+  async listEvents(deviceId: string, status?: string, page = 1, perPage = 50) {
     const safePerPage = Math.min(Math.max(perPage, 1), 100);
     const safePage = Math.max(page, 1);
+    const drizzle = this.drizzle();
+    if (drizzle) {
+      const result = await drizzle.repository.listEvents(
+        drizzle.tenantId,
+        deviceId,
+        status,
+        (safePage - 1) * safePerPage,
+        safePerPage,
+      );
+      if (!result) {
+        throw new NotFoundException('Attendance device not found');
+      }
+      return {
+        items: result.items,
+        total: result.total,
+        page: safePage,
+        perPage: safePerPage,
+      };
+    }
+    await this.requireDevice(deviceId);
     const where: Prisma.RawAttendanceEventWhereInput = { deviceId };
     if (status) where.status = status as any;
     const [items, total] = await Promise.all([
@@ -418,14 +658,45 @@ export class AttendanceDevicesService {
   // Internals
   // ------------------------------------------------------------------
 
-  private async requireDevice(id: string) {
-    const device = await this.prisma.attendanceDevice.findFirst({
-      where: { id },
-    });
+  private async requireDevice(
+    id: string,
+    drizzle?: ReturnType<AttendanceDevicesService['drizzle']>,
+  ) {
+    // No selection passed (ingestEvents) = Prisma, always: ingest is
+    // outside this closure (see drizzle() doc).
+    const device = drizzle
+      ? await drizzle.repository.findDevice(drizzle.tenantId, id)
+      : await this.prisma.attendanceDevice.findFirst({
+          where: { id },
+        });
     if (!device) {
       throw new NotFoundException('Attendance device not found');
     }
     return device;
+  }
+
+  /**
+   * testConnection/syncDevice status write on the selected path.
+   * The TCP probe runs between the device read and this write,
+   * outside any transaction, on both paths.
+   */
+  private async writeSyncState(
+    id: string,
+    drizzle: ReturnType<AttendanceDevicesService['drizzle']>,
+    fields: {
+      syncStatus: string;
+      lastSyncError?: string | null;
+      lastSyncAt?: Date;
+    },
+  ) {
+    if (drizzle) {
+      await drizzle.repository.updateSyncState(drizzle.tenantId, id, fields);
+    } else {
+      await this.prisma.attendanceDevice.update({
+        where: { id },
+        data: fields as any,
+      });
+    }
   }
 
   private probeTcp(host: string, port: number): Promise<void> {
@@ -452,9 +723,10 @@ export class AttendanceDevicesService {
     return `${deviceId}:${event.deviceEmployeeId}:${event.occurredAtMs}`;
   }
 
-  private parseEvents(
-    body: { events?: any[] } | string,
-  ): { events: ParsedEvent[]; malformed: number } {
+  private parseEvents(body: { events?: any[] } | string): {
+    events: ParsedEvent[];
+    malformed: number;
+  } {
     if (typeof body === 'string') {
       return this.parseCsv(body);
     }

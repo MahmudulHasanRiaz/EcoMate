@@ -6,10 +6,18 @@ import {
   Logger,
   NotFoundException,
   Optional,
+  Inject,
 } from '@nestjs/common';
 import { PrismaService } from '../prisma/prisma.service';
 import { EncryptionService } from '../common/utils/encryption';
 import { TenantEntitlementsService } from '../tenancy/tenant-entitlements.service';
+import { DATABASE_SERVICE } from '../database/database.module';
+import type { DatabaseService } from '../database/database.service';
+import { CLOSURE_FLAGS, type ClosureFlagsService } from '../database/flags';
+import {
+  CourierManagerDrizzleRepository,
+  selectCourierManagerDrizzle,
+} from './courier-manager-drizzle.repository';
 
 /**
  * Multiple Courier Accounts (Boss, 2026-12-09) — backend slice.
@@ -262,12 +270,32 @@ export function defaultStoreShopId(
 export class CourierAccountsService {
   private readonly logger = new Logger(CourierAccountsService.name);
 
+  private readonly drizzleRepo?: CourierManagerDrizzleRepository;
+
+  /**
+   * DatabaseService/ClosureFlagsService optional (appended),
+   * fail-to-Prisma. 'courier-manager.reads' covers ONLY channel
+   * assignments here; account CRUD/decrypt/resolve (secrets) stay
+   * Prisma on both paths. See courier-manager-drizzle.repository.ts.
+   */
   constructor(
     private readonly prisma: PrismaService,
     private readonly encryption: EncryptionService,
     @Optional()
     private readonly entitlements?: TenantEntitlementsService,
-  ) {}
+    @Optional() @Inject(DATABASE_SERVICE) database?: DatabaseService,
+    @Optional()
+    @Inject(CLOSURE_FLAGS)
+    private flags?: ClosureFlagsService,
+  ) {
+    this.drizzleRepo = database
+      ? new CourierManagerDrizzleRepository(database)
+      : undefined;
+  }
+
+  private drizzle() {
+    return selectCourierManagerDrizzle(this.drizzleRepo, this.flags);
+  }
 
   private get accounts(): any {
     return (this.prisma as any).courierCredentialSet;
@@ -681,6 +709,14 @@ export class CourierAccountsService {
   async listAssignments(
     courier?: string,
   ): Promise<CourierChannelAssignmentView[]> {
+    const drizzle = this.drizzle();
+    if (drizzle) {
+      const rows = await drizzle.repository.listAssignments(
+        drizzle.tenantId,
+        courier ? this.assertCourier(courier) : undefined,
+      );
+      return rows.map((r) => this.toAssignment(r));
+    }
     if (typeof this.assignments?.findMany !== 'function') return [];
     const rows =
       (await this.assignments.findMany({
@@ -741,6 +777,26 @@ export class CourierAccountsService {
     const channelRefId = cleanString(input.channelRefId);
     if (!channelRefId)
       throw new BadRequestException('channelRefId is required');
+    const drizzle = this.drizzle();
+    if (drizzle) {
+      // Validation/error order identical to Prisma below: the
+      // separate-ID clean is lazy, run by the repo after its
+      // in-tx account assert.
+      const row = await drizzle.repository.createAssignment(
+        drizzle.tenantId,
+        {
+          courier,
+          accountId: input.accountId,
+          channelKind,
+          channelRefId,
+          channelName: cleanString(input.channelName) || null,
+          separateStoreShopId: () =>
+            this.cleanSeparateId(courier, input.separateStoreShopId),
+        },
+        opts?.replace === true,
+      );
+      return this.toAssignment(row);
+    }
     await this.assertAssignableAccount(courier, input.accountId);
     const separateStoreShopId = this.cleanSeparateId(
       courier,
@@ -780,6 +836,31 @@ export class CourierAccountsService {
       separateStoreShopId?: string | null;
     },
   ): Promise<CourierChannelAssignmentView> {
+    const drizzle = this.drizzle();
+    if (drizzle) {
+      const row = await drizzle.repository.updateAssignment(
+        drizzle.tenantId,
+        id,
+        (existing) => ({
+          ...(input.accountId !== undefined
+            ? { accountId: input.accountId }
+            : {}),
+          ...(input.channelName !== undefined
+            ? { channelName: cleanString(input.channelName) || null }
+            : {}),
+          ...(input.separateStoreShopId !== undefined
+            ? {
+                separateStoreShopId: () =>
+                  this.cleanSeparateId(
+                    existing.courier,
+                    input.separateStoreShopId,
+                  ),
+              }
+            : {}),
+        }),
+      );
+      return this.toAssignment(row);
+    }
     const row = await this.assignments.findFirst({ where: { id } });
     if (!row) throw new NotFoundException('Channel assignment not found');
     const data: Record<string, unknown> = {};
@@ -799,6 +880,10 @@ export class CourierAccountsService {
   }
 
   async deleteAssignment(id: string): Promise<{ deleted: boolean }> {
+    const drizzle = this.drizzle();
+    if (drizzle) {
+      return drizzle.repository.deleteAssignment(drizzle.tenantId, id);
+    }
     const row = await this.assignments.findFirst({ where: { id } });
     if (!row) throw new NotFoundException('Channel assignment not found');
     await this.assignments.delete({ where: { id } });

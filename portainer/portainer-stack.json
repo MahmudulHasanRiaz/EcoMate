@@ -1172,6 +1172,56 @@
       "default": "",
       "label": "Tenant-cohort allowlist for checkout-leads.reads (comma-separated tenant UUIDs; empty/* = all tenants)",
       "name": "DRIZZLE_CLOSURE_CHECKOUT_LEADS_READS_TENANTS"
+    },
+    {
+      "default": "",
+      "label": "Closure flag tracking.reads (empty/off = Prisma; on/true/1 = Drizzle)",
+      "name": "DRIZZLE_CLOSURE_TRACKING_READS"
+    },
+    {
+      "default": "",
+      "label": "Tenant-cohort allowlist for tracking.reads (comma-separated tenant UUIDs; empty/* = all tenants)",
+      "name": "DRIZZLE_CLOSURE_TRACKING_READS_TENANTS"
+    },
+    {
+      "default": "",
+      "label": "Closure flag courier-manager.reads (empty/off = Prisma; on/true/1 = Drizzle)",
+      "name": "DRIZZLE_CLOSURE_COURIER_MANAGER_READS"
+    },
+    {
+      "default": "",
+      "label": "Tenant-cohort allowlist for courier-manager.reads (comma-separated tenant UUIDs; empty/* = all tenants)",
+      "name": "DRIZZLE_CLOSURE_COURIER_MANAGER_READS_TENANTS"
+    },
+    {
+      "default": "",
+      "label": "Closure flag products.reads (empty/off = Prisma; on/true/1 = Drizzle)",
+      "name": "DRIZZLE_CLOSURE_PRODUCTS_READS"
+    },
+    {
+      "default": "",
+      "label": "Tenant-cohort allowlist for products.reads (comma-separated tenant UUIDs; empty/* = all tenants)",
+      "name": "DRIZZLE_CLOSURE_PRODUCTS_READS_TENANTS"
+    },
+    {
+      "default": "",
+      "label": "Closure flag blocked-entries.crud (empty/off = Prisma; on/true/1 = Drizzle)",
+      "name": "DRIZZLE_CLOSURE_BLOCKED_ENTRIES_CRUD"
+    },
+    {
+      "default": "",
+      "label": "Tenant-cohort allowlist for blocked-entries.crud (comma-separated tenant UUIDs; empty/* = all tenants)",
+      "name": "DRIZZLE_CLOSURE_BLOCKED_ENTRIES_CRUD_TENANTS"
+    },
+    {
+      "default": "",
+      "label": "Closure flag attendance-devices.crud (empty/off = Prisma; on/true/1 = Drizzle)",
+      "name": "DRIZZLE_CLOSURE_ATTENDANCE_DEVICES_CRUD"
+    },
+    {
+      "default": "",
+      "label": "Tenant-cohort allowlist for attendance-devices.crud (comma-separated tenant UUIDs; empty/* = all tenants)",
+      "name": "DRIZZLE_CLOSURE_ATTENDANCE_DEVICES_CRUD_TENANTS"
     }
   ]
 }

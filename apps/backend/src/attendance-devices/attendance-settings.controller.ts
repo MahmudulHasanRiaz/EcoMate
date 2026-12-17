@@ -22,10 +22,7 @@ export class AttendanceSettingsController {
 
   @Patch('attendance/settings')
   @PermissionsAny('manage_hr_settings')
-  update(
-    @Body() dto: UpdateAttendanceSettingsDto,
-    @CurrentUser() user?: any,
-  ) {
+  update(@Body() dto: UpdateAttendanceSettingsDto, @CurrentUser() user?: any) {
     return this.attendanceSettingsService.updateSettings(
       dto.mode,
       user?.userId ?? user?.id,

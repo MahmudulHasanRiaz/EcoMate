@@ -1,7 +1,12 @@
-import { tenantCompound } from '../tenancy/tenant-context';
+import {
+  getTenantContext,
+  requireTenantId,
+  tenantCompound,
+} from '../tenancy/tenant-context';
 import { runPerTenant } from '../tenancy/tenant-job';
 import { TenantRegistryService } from '../tenancy/tenant-registry.service';
 import {
+  Inject,
   Injectable,
   OnModuleInit,
   OnModuleDestroy,
@@ -11,6 +16,14 @@ import {
   Optional,
 } from '@nestjs/common';
 import { PrismaService } from '../prisma/prisma.service';
+import { DATABASE_SERVICE } from '../database/database.module';
+import type { DatabaseService } from '../database/database.service';
+import {
+  CLOSURE_FLAGS,
+  type ClosureFlagsService,
+  type ClosureKey,
+} from '../database/flags';
+import { BlockedEntriesDrizzleRepository } from './blocked-entries-drizzle.repository';
 import { normalizePhone } from '../common/utils/phone-utils';
 import { schedulersEnabled } from '../common/worker-mode';
 
@@ -18,12 +31,78 @@ import { schedulersEnabled } from '../common/worker-mode';
 export class BlockedEntriesService implements OnModuleInit, OnModuleDestroy {
   private readonly logger = new Logger(BlockedEntriesService.name);
   private expireInterval: ReturnType<typeof setInterval>;
+  private readonly drizzleCrud?: BlockedEntriesDrizzleRepository;
 
+  /**
+   * DatabaseService and ClosureFlagsService are optional (appended
+   * after the existing params) so existing tests and any boot
+   * without those modules keep working on the Prisma path
+   * (fail-to-Prisma). BlockedEntriesModule imports both; construction
+   * never connects (lazy pool), so flag-off boot is unchanged.
+   */
   constructor(
     private readonly prisma: PrismaService,
     @Optional()
     private readonly tenantRegistry?: TenantRegistryService,
-  ) {}
+    @Optional() @Inject(DATABASE_SERVICE) database?: DatabaseService,
+    @Optional()
+    @Inject(CLOSURE_FLAGS)
+    private flags?: ClosureFlagsService,
+  ) {
+    this.drizzleCrud = database
+      ? new BlockedEntriesDrizzleRepository(database)
+      : undefined;
+  }
+
+  /**
+   * Dual-path selection (packet9 batch D, settings.writes pattern):
+   * the closure-flag system is the only enable path —
+   * 'blocked-entries.crud' via DRIZZLE_CLOSURES /
+   * DRIZZLE_CLOSURE_BLOCKED_ENTRIES_CRUD (+ optional tenant cohort),
+   * gated by the DRIZZLE_DATABASE_ENABLED master switch. Anything
+   * else — flags unwired, default off, master off, cohort mismatch —
+   * is the Prisma path. Rollback is flipping the closure flag off.
+   * Evaluated once per operation, never per query.
+   *
+   * The cohort check uses the tenant from request/job context when
+   * one is present (cohort configured + no tenant = off, per
+   * closure-flag semantics); requireTenantId() runs only once
+   * Drizzle is selected, so the Prisma path never gains a
+   * tenant-context requirement it did not have. Enabled but no
+   * DatabaseService wired is a misconfiguration and throws —
+   * silently serving Prisma would mask it, and a Drizzle error
+   * likewise surfaces instead of falling back.
+   *
+   * The 'blocked-entries.crud' registry entry + env companions land
+   * in the packet9 integration packet (not touched here; the cast
+   * below goes away then); defaults off (fail-to-Prisma) until then.
+   * The flags-unwired short-circuit runs before getTenantContext()
+   * so hand-constructed instances (unit tests) never touch tenant
+   * context on the Prisma path.
+   */
+  private drizzle(): {
+    repository: BlockedEntriesDrizzleRepository;
+    tenantId: string;
+  } | null {
+    if (!this.flags) return null;
+    const tenantId = getTenantContext()?.tenantId;
+    if (
+      !this.flags.isClosureEnabled(
+        'blocked-entries.crud' as ClosureKey,
+        tenantId,
+      )
+    ) {
+      return null;
+    }
+    if (!this.drizzleCrud) {
+      throw new Error(
+        'Closure "blocked-entries.crud" is enabled but ' +
+          'DatabaseService is not wired into BlockedEntriesModule; ' +
+          'refusing to silently fall back to Prisma',
+      );
+    }
+    return { repository: this.drizzleCrud, tenantId: requireTenantId() };
+  }
 
   onModuleInit() {
     // Worker split (WORKER_MODE): the lazy-expire sweep is scheduler work
@@ -60,16 +139,26 @@ export class BlockedEntriesService implements OnModuleInit, OnModuleDestroy {
       phoneWhere.id = '__none__';
     }
 
-    const [ipBlocks, phoneBlocks] = await Promise.all([
-      this.prisma.blockedIp.findMany({
-        where: ipWhere,
-        orderBy: { blockedAt: 'desc' },
-      }),
-      this.prisma.blockedPhone.findMany({
-        where: phoneWhere,
-        orderBy: { blockedAt: 'desc' },
-      }),
-    ]);
+    const drizzle = this.drizzle();
+    const { ipBlocks, phoneBlocks } = drizzle
+      ? await drizzle.repository.listEntries(
+          drizzle.tenantId,
+          ipWhere.id === undefined,
+          phoneWhere.id === undefined,
+        )
+      : await (async () => {
+          const [ip, phone] = await Promise.all([
+            this.prisma.blockedIp.findMany({
+              where: ipWhere,
+              orderBy: { blockedAt: 'desc' },
+            }),
+            this.prisma.blockedPhone.findMany({
+              where: phoneWhere,
+              orderBy: { blockedAt: 'desc' },
+            }),
+          ]);
+          return { ipBlocks: ip, phoneBlocks: phone };
+        })();
 
     let entries = [
       ...ipBlocks.map((b) => ({
@@ -124,13 +213,29 @@ export class BlockedEntriesService implements OnModuleInit, OnModuleDestroy {
 
     const blockType = dto.blockType || 'order';
 
+    const drizzle = this.drizzle();
+    if (drizzle) {
+      return dto.type === 'ip'
+        ? drizzle.repository.createIpBlock(drizzle.tenantId, {
+            ip: dto.value,
+            blockType,
+            reason: dto.reason,
+            blockedBy: dto.blockedBy,
+          })
+        : drizzle.repository.createPhoneBlock(drizzle.tenantId, {
+            phone: normalizePhone(dto.value) || dto.value,
+            reason: dto.reason,
+            blockedBy: dto.blockedBy,
+          });
+    }
+
     if (dto.type === 'ip') {
       const existing = await this.prisma.blockedIp.findFirst({
         where: { ip: dto.value },
       });
       if (existing && existing.isActive) {
         return this.prisma.blockedIp.update({
-          where: { tenantId_ip: tenantCompound({  ip: dto.value  }) },
+          where: { tenantId_ip: tenantCompound({ ip: dto.value }) },
           data: {
             blockType: blockType === 'full' ? 'full' : existing.blockType,
             reason: dto.reason ?? existing.reason,
@@ -142,7 +247,7 @@ export class BlockedEntriesService implements OnModuleInit, OnModuleDestroy {
         });
       }
       return this.prisma.blockedIp.upsert({
-        where: { tenantId_ip: tenantCompound({  ip: dto.value  }) },
+        where: { tenantId_ip: tenantCompound({ ip: dto.value }) },
         update: {
           blockType,
           reason: dto.reason,
@@ -165,7 +270,7 @@ export class BlockedEntriesService implements OnModuleInit, OnModuleDestroy {
       });
       if (existing && existing.isActive) {
         return this.prisma.blockedPhone.update({
-          where: { tenantId_phone: tenantCompound({  phone  }) },
+          where: { tenantId_phone: tenantCompound({ phone }) },
           data: {
             reason: dto.reason ?? existing.reason,
             blockedBy: dto.blockedBy ?? existing.blockedBy,
@@ -178,7 +283,7 @@ export class BlockedEntriesService implements OnModuleInit, OnModuleDestroy {
         });
       }
       return this.prisma.blockedPhone.upsert({
-        where: { tenantId_phone: tenantCompound({  phone  }) },
+        where: { tenantId_phone: tenantCompound({ phone }) },
         update: {
           reason: dto.reason,
           blockedBy: dto.blockedBy,
@@ -200,6 +305,20 @@ export class BlockedEntriesService implements OnModuleInit, OnModuleDestroy {
   ) {
     const expiresAt = new Date(Date.now() + durationMinutes * 60_000);
 
+    const drizzle = this.drizzle();
+    if (drizzle) {
+      return type === 'ip'
+        ? drizzle.repository.createAutoIpBlock(drizzle.tenantId, {
+            ip: value,
+            blockType,
+            expiresAt,
+          })
+        : drizzle.repository.createAutoPhoneBlock(drizzle.tenantId, {
+            phone: normalizePhone(value) || value,
+            expiresAt,
+          });
+    }
+
     if (type === 'ip') {
       const existing = await this.prisma.blockedIp.findFirst({
         where: { ip: value },
@@ -207,7 +326,7 @@ export class BlockedEntriesService implements OnModuleInit, OnModuleDestroy {
       if (existing?.whitelisted) return null;
       if (existing && existing.isActive) {
         return this.prisma.blockedIp.update({
-          where: { tenantId_ip: tenantCompound({  ip: value  }) },
+          where: { tenantId_ip: tenantCompound({ ip: value }) },
           data: {
             blockType: blockType === 'full' ? 'full' : existing.blockType,
             autoBlocked: true,
@@ -218,7 +337,7 @@ export class BlockedEntriesService implements OnModuleInit, OnModuleDestroy {
         });
       }
       return this.prisma.blockedIp.upsert({
-        where: { tenantId_ip: tenantCompound({  ip: value  }) },
+        where: { tenantId_ip: tenantCompound({ ip: value }) },
         update: {
           blockType,
           autoBlocked: true,
@@ -236,7 +355,7 @@ export class BlockedEntriesService implements OnModuleInit, OnModuleDestroy {
       if (existing?.whitelisted) return null;
       if (existing && existing.isActive) {
         return this.prisma.blockedPhone.update({
-          where: { tenantId_phone: tenantCompound({  phone  }) },
+          where: { tenantId_phone: tenantCompound({ phone }) },
           data: {
             autoBlocked: true,
             expiresAt,
@@ -246,7 +365,7 @@ export class BlockedEntriesService implements OnModuleInit, OnModuleDestroy {
         });
       }
       return this.prisma.blockedPhone.upsert({
-        where: { tenantId_phone: tenantCompound({  phone  }) },
+        where: { tenantId_phone: tenantCompound({ phone }) },
         update: {
           autoBlocked: true,
           expiresAt,
@@ -259,6 +378,22 @@ export class BlockedEntriesService implements OnModuleInit, OnModuleDestroy {
   }
 
   async unblock(type: string, id: string) {
+    const drizzle = this.drizzle();
+    if (drizzle && (type === 'ip' || type === 'phone')) {
+      const found = await drizzle.repository.unblock(
+        drizzle.tenantId,
+        type,
+        id,
+      );
+      if (!found) {
+        throw new NotFoundException(
+          type === 'ip'
+            ? `Blocked IP ${id} not found`
+            : `Blocked phone ${id} not found`,
+        );
+      }
+      return;
+    }
     if (type === 'ip') {
       const entry = await this.prisma.blockedIp.findFirst({ where: { id } });
       if (!entry) throw new NotFoundException(`Blocked IP ${id} not found`);
@@ -283,6 +418,22 @@ export class BlockedEntriesService implements OnModuleInit, OnModuleDestroy {
   }
 
   async toggleWhitelist(type: string, id: string) {
+    const drizzle = this.drizzle();
+    if (drizzle && (type === 'ip' || type === 'phone')) {
+      const found = await drizzle.repository.toggleWhitelist(
+        drizzle.tenantId,
+        type,
+        id,
+      );
+      if (!found) {
+        throw new NotFoundException(
+          type === 'ip'
+            ? `Blocked IP ${id} not found`
+            : `Blocked phone ${id} not found`,
+        );
+      }
+      return;
+    }
     if (type === 'ip') {
       const entry = await this.prisma.blockedIp.findFirst({ where: { id } });
       if (!entry) throw new NotFoundException(`Blocked IP ${id} not found`);
@@ -307,6 +458,15 @@ export class BlockedEntriesService implements OnModuleInit, OnModuleDestroy {
   }
 
   async findFullBlockedIp(ip: string) {
+    const drizzle = this.drizzle();
+    if (drizzle) {
+      return drizzle.repository.findLiveBlockedIp(
+        drizzle.tenantId,
+        ip,
+        'full',
+        new Date(),
+      );
+    }
     return this.prisma.blockedIp.findFirst({
       where: {
         ip,
@@ -319,6 +479,15 @@ export class BlockedEntriesService implements OnModuleInit, OnModuleDestroy {
   }
 
   async findOrderBlockedIp(ip: string) {
+    const drizzle = this.drizzle();
+    if (drizzle) {
+      return drizzle.repository.findLiveBlockedIp(
+        drizzle.tenantId,
+        ip,
+        'order',
+        new Date(),
+      );
+    }
     return this.prisma.blockedIp.findFirst({
       where: {
         ip,
@@ -333,6 +502,14 @@ export class BlockedEntriesService implements OnModuleInit, OnModuleDestroy {
   async findBlockedPhone(phone: string) {
     const normalized = normalizePhone(phone);
     if (!normalized) return null;
+    const drizzle = this.drizzle();
+    if (drizzle) {
+      return drizzle.repository.findLiveBlockedPhone(
+        drizzle.tenantId,
+        normalized,
+        new Date(),
+      );
+    }
     return this.prisma.blockedPhone.findFirst({
       where: {
         phone: normalized,
@@ -358,6 +535,8 @@ export class BlockedEntriesService implements OnModuleInit, OnModuleDestroy {
    * scopes the read to the caller's tenant; the bridge controller
    * enters that context before config() runs. Adding a hand-rolled
    * tenant filter here would diverge from findBlockedPhone/findAll.
+   * (The Drizzle leg carries tenant_id = $1 explicitly, as every
+   * converted query does — same row set, defence in depth.)
    *
    * Returns at most `limit` distinct canonical numbers
    * (normalizePhone form). Stored legacy formats collapse via
@@ -373,22 +552,30 @@ export class BlockedEntriesService implements OnModuleInit, OnModuleDestroy {
     const cap = Math.floor(limit);
     if (!Number.isFinite(cap) || cap <= 0) return [];
     const now = new Date();
+    const drizzle = this.drizzle();
     const phones = new Set<string>();
     let skip = 0;
     while (phones.size < cap) {
       const take = cap - phones.size;
-      const rows = await this.prisma.blockedPhone.findMany({
-        where: {
-          isActive: true,
-          whitelisted: false,
-          autoBlocked: false,
-          OR: [{ expiresAt: null }, { expiresAt: { gt: now } }],
-        },
-        select: { phone: true },
-        orderBy: { phone: 'asc' },
-        skip,
-        take,
-      });
+      const rows = drizzle
+        ? await drizzle.repository.listBlockedPhonePage(
+            drizzle.tenantId,
+            now,
+            skip,
+            take,
+          )
+        : await this.prisma.blockedPhone.findMany({
+            where: {
+              isActive: true,
+              whitelisted: false,
+              autoBlocked: false,
+              OR: [{ expiresAt: null }, { expiresAt: { gt: now } }],
+            },
+            select: { phone: true },
+            orderBy: { phone: 'asc' },
+            skip,
+            take,
+          });
       if (rows.length === 0) break;
       skip += rows.length;
       for (const row of rows) {
@@ -408,6 +595,14 @@ export class BlockedEntriesService implements OnModuleInit, OnModuleDestroy {
     const normalized = normalizePhone(phone);
     if (!normalized) return 0;
     const since = new Date(Date.now() - windowMinutes * 60_000);
+    const drizzle = this.drizzle();
+    if (drizzle) {
+      return drizzle.repository.countPhoneOrders(
+        drizzle.tenantId,
+        normalized,
+        since,
+      );
+    }
     return this.prisma.order.count({
       where: {
         createdAt: { gte: since },
@@ -422,17 +617,29 @@ export class BlockedEntriesService implements OnModuleInit, OnModuleDestroy {
       if (await this.prisma.isRestoreWriteBlocked()) return;
 
       const now = new Date();
-      await this.prisma.blockedIp.updateMany({
-        where: { isActive: true, expiresAt: { lte: now } },
-        data: { isActive: false },
-      });
+      // Selection per tenant, inside runPerTenant's context; the
+      // restore-write checks stay on Prisma on both paths and keep
+      // their exact positions between the two expire legs.
+      const drizzle = this.drizzle();
+      if (drizzle) {
+        await drizzle.repository.expireIps(drizzle.tenantId, now);
+      } else {
+        await this.prisma.blockedIp.updateMany({
+          where: { isActive: true, expiresAt: { lte: now } },
+          data: { isActive: false },
+        });
+      }
 
       if (await this.prisma.isRestoreWriteBlocked()) return;
 
-      await this.prisma.blockedPhone.updateMany({
-        where: { isActive: true, expiresAt: { lte: now } },
-        data: { isActive: false },
-      });
+      if (drizzle) {
+        await drizzle.repository.expirePhones(drizzle.tenantId, now);
+      } else {
+        await this.prisma.blockedPhone.updateMany({
+          where: { isActive: true, expiresAt: { lte: now } },
+          data: { isActive: false },
+        });
+      }
     });
   }
 }

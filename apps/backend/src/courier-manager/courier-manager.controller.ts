@@ -1,5 +1,12 @@
 import { tenantCompound } from '../tenancy/tenant-context';
-import { Controller, Get, Post, Put, Patch, Delete, Body, Param, Query, Optional, NotFoundException, ForbiddenException } from '@nestjs/common';
+import { Controller, Get, Post, Put, Patch, Delete, Body, Param, Query, Optional, Inject, NotFoundException, ForbiddenException } from '@nestjs/common';
+import { DATABASE_SERVICE } from '../database/database.module';
+import type { DatabaseService } from '../database/database.service';
+import { CLOSURE_FLAGS, type ClosureFlagsService } from '../database/flags';
+import {
+  CourierManagerDrizzleRepository,
+  selectCourierManagerDrizzle,
+} from './courier-manager-drizzle.repository';
 import { CourierManagerService } from './courier-manager.service';
 import { CourierTrackingService } from './courier-tracking.service';
 import { CourierWebhookService } from './courier-webhook.service';
@@ -30,7 +37,24 @@ export class CourierManagerController {
     // _redx / _carrybee micro features). Global module in the app;
     // optional so unit constructions keep working.
     @Optional() private readonly featureFlags?: FeatureFlagsService,
-  ) {}
+    // 'courier-manager.reads' dual-path (default-note only here;
+    // credential routes stay Prisma). Optional/appended,
+    // fail-to-Prisma. See courier-manager-drizzle.repository.ts.
+    @Optional() @Inject(DATABASE_SERVICE) database?: DatabaseService,
+    @Optional()
+    @Inject(CLOSURE_FLAGS)
+    private flags?: ClosureFlagsService,
+  ) {
+    this.drizzleRepo = database
+      ? new CourierManagerDrizzleRepository(database)
+      : undefined;
+  }
+
+  private readonly drizzleRepo?: CourierManagerDrizzleRepository;
+
+  private drizzle() {
+    return selectCourierManagerDrizzle(this.drizzleRepo, this.flags);
+  }
 
   /** Feature key per courier provider; unknown couriers stay under admin_courier only. */
   private courierFeature(courier: string): string | null {
@@ -184,6 +208,13 @@ export class CourierManagerController {
 
   @Get('default-note')
   async getDefaultNote() {
+    const drizzle = this.drizzle();
+    if (drizzle) {
+      const value = await drizzle.repository.systemSettingValue(
+        drizzle.tenantId, 'default_office_note',
+      );
+      return { note: value || '' };
+    }
     const setting = await this.prisma.systemSetting.findFirst({
       where: { key: 'default_office_note' },
     });
@@ -192,6 +223,13 @@ export class CourierManagerController {
 
   @Put('default-note')
   async setDefaultNote(@Body() dto: { note: string }) {
+    const drizzle = this.drizzle();
+    if (drizzle) {
+      await drizzle.repository.upsertSystemSetting(
+        drizzle.tenantId, 'default_office_note', dto.note || '',
+      );
+      return { note: dto.note || '' };
+    }
     await this.prisma.systemSetting.upsert({
       where: { tenantId_key: tenantCompound({  key: 'default_office_note'  }) },
       create: { key: 'default_office_note', value: dto.note || '' },
