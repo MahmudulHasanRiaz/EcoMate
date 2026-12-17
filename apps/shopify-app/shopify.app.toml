@@ -18,7 +18,7 @@
 name = "EcoMate"
 handle = "ecomate"
 client_id = "PLACEHOLDER_CLIENT_ID"
-application_url = "https://PLACEHOLDER_APP_HOST"
+application_url = "https://shopifyapp.commercians.com"
 embedded = true
 
 [access_scopes]
@@ -50,7 +50,7 @@ embedded = true
 scopes = "read_orders,read_draft_orders,write_draft_orders,read_products,read_checkouts,write_pixels,read_customer_events,read_script_tags"
 
 [auth]
-redirect_urls = ["https://PLACEHOLDER_APP_HOST/auth/callback"]
+redirect_urls = ["https://shopifyapp.commercians.com/auth/callback"]
 
 [webhooks]
 api_version = "2025-10"
@@ -61,11 +61,11 @@ api_version = "2025-10"
 # only; checkouts/* feeds incomplete capture.
 [[webhooks.subscriptions]]
 topics = ["orders/create", "checkouts/create", "checkouts/update", "app/uninstalled"]
-uri = "https://PLACEHOLDER_APP_HOST/webhooks"
+uri = "https://shopifyapp.commercians.com/webhooks"
 
 [[webhooks.subscriptions]]
 topics = ["customers/data_request", "customers/redact", "shop/redact"]
-uri = "https://PLACEHOLDER_APP_HOST/webhooks"
+uri = "https://shopifyapp.commercians.com/webhooks"
 compliance_topics = ["customers/data_request", "customers/redact", "shop/redact"]
 
 
@@ -74,6 +74,6 @@ compliance_topics = ["customers/data_request", "customers/redact", "shop/redact"
 # Merchant may rename prefix/subpath in admin; theme endpoint setting
 # (Theme settings -> Order tracking endpoint) must match the result.
 [app_proxy]
-url = "https://PLACEHOLDER_APP_HOST/proxy"
+url = "https://shopifyapp.commercians.com/proxy"
 prefix = "apps"
 subpath = "ecomate"

@@ -70,6 +70,7 @@ export const SERVICE_TAG_VARS = {
   // Go SSE fanout sidecar: own image/tag; stack runs 0 replicas (dark)
   // until REALTIME_FANOUT_REPLICAS is raised in the stack env.
   'realtime-fanout': 'REALTIME_FANOUT_IMAGE_TAG',
+  'shopify-app': 'SHOPIFY_APP_IMAGE_TAG',
 };
 
 const SHA_TAG = /^[0-9a-f]{7,40}$/;

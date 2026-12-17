@@ -2,8 +2,9 @@
 
 Why Boss sees no COD popup yet: the popup is not in the theme. It ships
 inside this app's theme app extension, and nothing of this app is deployed:
-`shopify.app.toml` still has placeholder client ID/host, the app server has
-no running host, and no extension version has been released to the test
+`shopify.app.toml` still has a placeholder client ID (host is set:
+`shopifyapp.commercians.com`), the app server is not running yet, and no
+extension version has been released to the test
 store. The theme's "Order now (COD)" button currently just goes to
 `/checkout`. All four pieces below must land before the popup can appear.
 
@@ -13,23 +14,33 @@ The app server is a **separate small service**, not part of the EcoMate
 backend API: it holds per-shop Shopify tokens in its own encrypted registry
 file, serves public storefront endpoints (`/api/cod/*`) with open CORS, and
 must stay reachable even when a tenant API is down (fail-open guards).
-Run it as its own container next to the staging stack on the same VPS,
-behind Caddy, e.g. `https://shopify-app.staging.em.commercians.com`
-(production later: its own host, separate registry + key). Registry file
-on a persistent volume; `SHOP_REGISTRY_KEY` backed up separately.
+Run it as its own container in the staging stack on the same VPS
+(`shopify-app` service in the root `docker-compose.yml`, dark at
+0 replicas until `SHOPIFY_APP_REPLICAS=1`), behind the production edge
+Caddy at `https://shopifyapp.commercians.com` (Boss 2026-12-17; route in
+`portainer/Caddyfile` to the `staging-shopify-app` edge alias — the prod
+edge is the sole 80/443 owner and already serves the staging hosts).
+Production later: its own host, separate registry + key. Registry file
+on the `shopify-app-data` volume; `SHOP_REGISTRY_KEY` backed up separately.
 
 ## Order of operations
 
-1. **App server host first.** Build `apps/shopify-app/Dockerfile`, run it
-   in the staging stack with env from `.env.example` (real values only in
-   Portainer env, never in git): `APP_URL`, `SHOPIFY_API_KEY`,
-   `SHOPIFY_API_SECRET`, `SHOP_REGISTRY_KEY`, `SHOP_REGISTRY_FILE` on a
-   volume. Verify `GET /api/cod/districts` answers 200 over HTTPS.
+1. **App server host first.** DNS: `shopifyapp.commercians.com` A record
+   to the VPS (same IP as `console.em.commercians.com`), DNS-only/grey
+   cloud so Caddy can issue the cert. Build via Build Images workflow
+   (`shopify-app` + `caddy` toggles, github runner), then in the staging
+   stack env (Portainer only, never git) set `SHOPIFY_APP_REPLICAS=1`,
+   `SHOP_REGISTRY_KEY` (32-byte base64/hex, generated + backed up by
+   Boss), `SHOPIFY_API_KEY`, `SHOPIFY_API_SECRET`; deploy with Deploy SaaS
+   (staging, services `shopify-app,caddy`). The caddy image must also roll
+   on the production edge stack for the new host route to serve. Verify
+   `GET https://shopifyapp.commercians.com/health` and
+   `GET /api/cod/districts` answer 200 over HTTPS.
 2. **Link the real app.** The Dev Dashboard app "EcoMate" already exists
    (custom distribution, installed on ecomate-test). Reuse it for staging
-   proof: put its real client ID + the app-server host into
-   `shopify.app.toml` (`client_id`, `application_url`, redirect URL,
-   webhook URIs). The public App Store app later gets its own linked
+   proof: put its real client ID into `shopify.app.toml` (`client_id`;
+   `application_url`, redirect URL and webhook URIs already point at
+   `shopifyapp.commercians.com`). The public App Store app later gets its own linked
    config (`shopify app config link` writes `shopify.app.<name>.toml`);
    same code, separate identity.
 3. **Deploy extensions with Shopify CLI** from `apps/shopify-app`:
@@ -75,4 +86,5 @@ on a persistent volume; `SHOP_REGISTRY_KEY` backed up separately.
 - Approving the app permission update on ecomate-test.
 - Public App Store review + protected customer data approval (later,
   for public distribution; not needed for the staging test-store proof).
-- DNS record if a new app-server hostname is chosen.
+- DNS record `shopifyapp.commercians.com` (A, VPS IP, DNS-only) and
+  generating/backing up `SHOP_REGISTRY_KEY` into the staging stack env.
