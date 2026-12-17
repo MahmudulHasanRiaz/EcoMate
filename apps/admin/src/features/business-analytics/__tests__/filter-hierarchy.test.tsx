@@ -34,6 +34,7 @@ describe('analytics filter hierarchy (Boss 2026-12-17)', () => {
   })
   it('Website shows Website + Platform', async () => {
     const screen = await renderBar({ channel: 'WEBSITE' })
-    await expect.element(screen.getByText('Platform')).toBeInTheDocument()
+    // exact: 'Platform' label vs 'All platforms' placeholder substring match.
+    await expect.element(screen.getByText('Platform', { exact: true })).toBeInTheDocument()
   })
 })
