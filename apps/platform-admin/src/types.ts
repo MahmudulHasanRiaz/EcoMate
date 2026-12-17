@@ -1318,8 +1318,33 @@ export interface Lead {
   followUpAt?: string | null;
   /** Operator-only working notes (Batch 2, item 12). */
   internalNotes?: string | null;
+  /** Claim lock holder (D5): operator working this lead right now.
+   * Id + name only; null/absent or past claimExpiresAt = unclaimed. */
+  claimedById?: string | null;
+  claimedBy?: { id: string; name: string } | null;
+  claimedAt?: string | null;
+  claimExpiresAt?: string | null;
   createdAt: string;
   updatedAt: string;
+}
+
+/** One pending Notify request (D5), visible to the claim holder. */
+export interface LeadClaimRequest {
+  id: string;
+  requestedById: string;
+  requestedByName: string;
+  createdAt: string;
+}
+
+/** Claim state from POST /leads/:id/claim, heartbeat, force-open and
+ * GET /leads/:id/claim (D5). */
+export interface LeadClaimState {
+  claimedById: string | null;
+  holderName: string | null;
+  claimedAt: string | null;
+  claimExpiresAt: string | null;
+  isHolder: boolean;
+  pendingRequests: LeadClaimRequest[];
 }
 
 /** One row of the GET /leads/assignees roster (Batch 2, item 12). */

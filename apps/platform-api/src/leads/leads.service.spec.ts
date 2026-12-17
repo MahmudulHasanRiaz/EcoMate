@@ -6,9 +6,23 @@ import { LeadsService } from './leads.service';
 
 function makeService(overrides: Record<string, any> = {}) {
   const prisma: any = {
+    // Array form (list) and callback form (claim/convert tx, D5).
     $transaction: jest
       .fn()
-      .mockImplementation(async (ops: any[]) => Promise.all(ops)),
+      .mockImplementation(async (ops: any) =>
+        typeof ops === 'function' ? ops(prisma) : Promise.all(ops),
+      ),
+    $queryRaw: jest.fn().mockResolvedValue([]),
+    auditLog: { create: jest.fn().mockResolvedValue({ id: 'audit-1' }) },
+    leadClaimRequest: {
+      findMany: jest.fn().mockResolvedValue([]),
+      findFirst: jest.fn().mockResolvedValue(null),
+      create: jest.fn().mockResolvedValue({ id: 'req-1' }),
+      updateMany: jest.fn().mockResolvedValue({ count: 0 }),
+    },
+    platformUser: {
+      findUnique: jest.fn().mockResolvedValue({ name: 'Ops One' }),
+    },
     lead: {
       create: jest.fn().mockImplementation(async ({ data }: any) => ({
         id: 'lead-1',
@@ -387,6 +401,7 @@ describe('LeadsService — admin reads and triage', () => {
         include: {
           convertedTenant: { select: { id: true, name: true, slug: true } },
           assignedTo: { select: { id: true, name: true, email: true } },
+          claimedBy: { select: { id: true, name: true } },
         },
       }),
     );
@@ -567,10 +582,22 @@ describe('LeadsService.toCsv formula injection', () => {
 describe('LeadsService — convert (C1)', () => {
   function convertedMocks() {
     const { service, prisma, audit } = makeService();
+    // Convert runs in a tx (D5): SELECT ... FOR UPDATE, then the
+    // conditional UPDATE ... WHERE convertedTenantId IS NULL.
+    prisma.$queryRaw
+      .mockResolvedValueOnce([
+        {
+          status: 'QUALIFIED',
+          convertedTenantId: null,
+          claimedById: null,
+          claimExpiresAt: null,
+        },
+      ])
+      .mockResolvedValueOnce([{ id: 'lead-1' }]);
     prisma.lead.findUnique.mockResolvedValue({
       id: 'lead-1',
-      status: 'QUALIFIED',
-      convertedTenantId: null,
+      status: 'WON',
+      convertedTenantId: 'tenant-1',
     });
     prisma.tenant.findUnique.mockResolvedValue({
       id: 'tenant-1',
@@ -580,22 +607,17 @@ describe('LeadsService — convert (C1)', () => {
     return { service, prisma, audit };
   }
 
-  it('links the lead, marks it WON and audits the conversion', async () => {
-    const { service, prisma, audit } = convertedMocks();
+  it('links the lead, marks it WON and audits the conversion in-tx', async () => {
+    const { service, prisma } = convertedMocks();
     const result = await service.convert(
       'lead-1',
       { tenantId: 'tenant-1' },
       'user-1',
     );
-    expect(prisma.lead.update).toHaveBeenCalledWith(
-      expect.objectContaining({
-        where: { id: 'lead-1' },
-        data: { convertedTenantId: 'tenant-1', status: 'WON' },
-      }),
-    );
     expect(result.status).toBe('WON');
-    expect(audit.record).toHaveBeenCalledWith(
-      expect.objectContaining({
+    // Audit is written via the tx client (fail-closed), not AuditService.
+    expect(prisma.auditLog.create).toHaveBeenCalledWith({
+      data: expect.objectContaining({
         actorId: 'user-1',
         action: 'lead.converted',
         entity: 'Lead',
@@ -604,34 +626,62 @@ describe('LeadsService — convert (C1)', () => {
         before: { status: 'QUALIFIED', convertedTenantId: null },
         after: { status: 'WON', convertedTenantId: 'tenant-1' },
       }),
-    );
+    });
   });
 
   it('409s when the lead is already converted', async () => {
-    const { service, prisma, audit } = makeService();
-    prisma.lead.findUnique.mockResolvedValue({
-      id: 'lead-1',
-      status: 'WON',
-      convertedTenantId: 'tenant-1',
+    const { service, prisma } = makeService();
+    prisma.tenant.findUnique.mockResolvedValue({
+      id: 'tenant-2',
+      name: 'Other',
+      slug: 'other',
     });
+    prisma.$queryRaw.mockResolvedValueOnce([
+      {
+        status: 'WON',
+        convertedTenantId: 'tenant-1',
+        claimedById: null,
+        claimExpiresAt: null,
+      },
+    ]);
     await expect(
       service.convert('lead-1', { tenantId: 'tenant-2' }, 'user-1'),
     ).rejects.toMatchObject({ status: 409 });
-    expect(prisma.lead.update).not.toHaveBeenCalled();
-    expect(audit.record).not.toHaveBeenCalled();
+    expect(prisma.auditLog.create).not.toHaveBeenCalled();
+  });
+
+  it('409s when another operator holds the claim', async () => {
+    const { service, prisma } = makeService();
+    prisma.tenant.findUnique.mockResolvedValue({
+      id: 'tenant-1',
+      name: 'Ayesha Store',
+      slug: 'ayesha-store',
+    });
+    prisma.$queryRaw.mockResolvedValueOnce([
+      {
+        status: 'QUALIFIED',
+        convertedTenantId: null,
+        claimedById: 'user-2',
+        claimExpiresAt: new Date(Date.now() + 60_000),
+      },
+    ]);
+    await expect(
+      service.convert('lead-1', { tenantId: 'tenant-1' }, 'user-1'),
+    ).rejects.toMatchObject({ status: 409 });
+    expect(prisma.auditLog.create).not.toHaveBeenCalled();
   });
 
   it('404s for an unknown lead or tenant', async () => {
     const { service, prisma } = makeService();
-    prisma.lead.findUnique.mockResolvedValue(null);
+    prisma.tenant.findUnique.mockResolvedValue({
+      id: 'tenant-1',
+      name: 'Ayesha Store',
+      slug: 'ayesha-store',
+    });
+    prisma.$queryRaw.mockResolvedValueOnce([]);
     await expect(
       service.convert('missing', { tenantId: 'tenant-1' }, 'user-1'),
     ).rejects.toThrow('Lead not found');
-    prisma.lead.findUnique.mockResolvedValue({
-      id: 'lead-1',
-      status: 'NEW',
-      convertedTenantId: null,
-    });
     prisma.tenant.findUnique.mockResolvedValue(null);
     await expect(
       service.convert('lead-1', { tenantId: 'missing' }, 'user-1'),
