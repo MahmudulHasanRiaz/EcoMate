@@ -121,6 +121,13 @@ const ALIAS: Col[] = [
   ['createdBy'], ['lastUsedAt', undefined, 'date'],
   ['createdAt', undefined, 'date'], ['updatedAt', undefined, 'date'],
 ];
+const ACCOUNT: Col[] = [
+  ['tenantId', '@.tenant_id'], ['id'], ['code'], ['name'],
+  ['type', '@.type::text'], ['parentId'], ['description'],
+  ['isActive'], ['isGroup'], ['isSystem'], ['createdBy'],
+  ['updatedBy'], ['createdAt', undefined, 'date'],
+  ['updatedAt', undefined, 'date'],
+];
 const EXCEPTION_FULL: Col[] = [
   ['tenantId', '@.tenant_id'], ['id'], ['invoiceId'], ['rowId'],
   ['orderId'], ['dispatchId'], ['ruleId'], ['severity'], ['status'],
@@ -1328,6 +1335,110 @@ export class CourierSettlementDrizzleRepository {
     });
   }
 
+  // ── Packet36-A residue ─────────────────────────────────────
+  /** settings raw(): exact-key SystemSetting value, never logged. */
+  async settingValue(tenantId: string, key: string): Promise<string | null> {
+    return this.read(tenantId, async (tx) => {
+      const rows = await tx.query(
+        `SELECT value FROM "SystemSetting" ` +
+          `WHERE tenant_id = $1 AND key = $2 LIMIT 1`,
+        [tenantId, key],
+      );
+      return (rows[0]?.value as string | undefined) ?? null;
+    });
+  }
+
+  /** settings cashAccountId(): configured account by id, full row. */
+  async accountById(tenantId: string, id: string) {
+    return this.read(tenantId, async (tx) => {
+      const rows = await tx.query(
+        `SELECT ${cols('a', ACCOUNT)} FROM "Account" a ` +
+          `WHERE a.tenant_id = $1 AND a.id = $2 LIMIT 1`,
+        [tenantId, id],
+      );
+      return rows[0] ? mapRow(rows[0], ACCOUNT) : null;
+    });
+  }
+
+  /**
+   * settings ensureAccount(): find-by-code + lazy create in ONE
+   * write tx. Race hardening pinned: ON CONFLICT (tenant_id, code)
+   * DO NOTHING + re-select adopts the winner (Prisma path could
+   * P2002 on a concurrent first use); never remaps an existing row.
+   */
+  async ensureAccount(
+    tenantId: string,
+    code: string,
+    name: string,
+    type: string,
+  ): Promise<{ account: any; created: boolean }> {
+    return this.write(tenantId, async (tx) => {
+      const existingRows = await tx.query(
+        `SELECT ${cols('a', ACCOUNT)} FROM "Account" a ` +
+          `WHERE a.tenant_id = $1 AND a.code = $2 LIMIT 1`,
+        [tenantId, code],
+      );
+      if (existingRows[0]) {
+        return { account: mapRow(existingRows[0], ACCOUNT), created: false };
+      }
+      try {
+        const rows = await tx.query(
+          `INSERT INTO "Account" (tenant_id, id, code, name, type, ` +
+            `"isGroup", "createdAt", "updatedAt") ` +
+            `VALUES ($1, $2, $3, $4, $5::"AccountType", false, ` +
+            `${NOW_UTC}, ${NOW_UTC}) ` +
+            `ON CONFLICT (tenant_id, code) DO NOTHING ` +
+            `RETURNING ${ret('Account', ACCOUNT)}`,
+          [tenantId, randomUUID(), code, name, type],
+        );
+        if (rows[0]) return { account: mapRow(rows[0], ACCOUNT), created: true };
+      } catch (err) {
+        rethrowMapped(err);
+      }
+      const winnerRows = await tx.query(
+        `SELECT ${cols('a', ACCOUNT)} FROM "Account" a ` +
+          `WHERE a.tenant_id = $1 AND a.code = $2 LIMIT 1`,
+        [tenantId, code],
+      );
+      if (!winnerRows[0]) {
+        throw codedError('P2025', 'Record to update not found (Account)');
+      }
+      return { account: mapRow(winnerRows[0], ACCOUNT), created: false };
+    });
+  }
+
+  /**
+   * cost-projection project(): standalone read only. Charges
+   * ::text -> Prisma.Decimal exact; the service's num()/pure
+   * projectOrderCost shaping is shared verbatim on both paths
+   * (writeBack/writeBackMany caller-tx legs untouched).
+   */
+  async costProjectionRows(tenantId: string, orderId: string) {
+    return this.read(tenantId, async (tx) => {
+      const rows = await tx.query(
+        `SELECT i.state::text AS "invoiceState", ` +
+          `r."rowClass"::text AS "rowClass", r."orderId", ` +
+          `r."supersededByRowId", ` +
+          `r."effectiveCharges"::text AS "effectiveCharges", ` +
+          `r."declaredCharges"::text AS "declaredCharges" ` +
+          `FROM "CourierSettlementRow" r ` +
+          `JOIN "CourierSettlementInvoice" i ON i.id = r."invoiceId" ` +
+          `AND i.tenant_id = $1 ` +
+          `WHERE r.tenant_id = $1 AND r."orderId" = $2 ` +
+          `ORDER BY r.id ASC`,
+        [tenantId, orderId],
+      );
+      return rows.map((r) => ({
+        invoiceState: r.invoiceState as string,
+        rowClass: r.rowClass as string,
+        orderId: r.orderId as string | null,
+        supersededByRowId: r.supersededByRowId as string | null,
+        effectiveCharges: decOrNull(r.effectiveCharges),
+        declaredCharges: decOrNull(r.declaredCharges),
+      }));
+    });
+  }
+
 }
 
 /**
@@ -1384,3 +1495,45 @@ export function courierSettlementDrizzleWrite(
     tenantId: requireTenantId(),
   };
 }
+
+/**
+ * Packet36-A residue selection (proposed keys, flag OFF until
+ * coordinator registers them + env companions; ClosureKey casts
+ * go away then). Context-less callers stay Prisma (packet32-E /
+ * packet34-A pattern); enabled-but-unwired throws.
+ */
+function courierSettlementDrizzlePacket36(
+  key: string,
+  database: DatabaseService | undefined,
+  flags: ClosureFlagsService | undefined,
+): { repository: CourierSettlementDrizzleRepository; tenantId: string } | null {
+  if (!flags) return null;
+  const tenantId = getTenantContext()?.tenantId;
+  if (!tenantId) return null;
+  if (!flags.isClosureEnabled(key as ClosureKey, tenantId)) return null;
+  if (!database) {
+    throw new Error(
+      `Closure "${key}" is enabled but DatabaseService is not wired ` +
+        'into CourierSettlementModule; refusing to silently fall back to Prisma',
+    );
+  }
+  return {
+    repository: new CourierSettlementDrizzleRepository(database),
+    tenantId,
+  };
+}
+
+export const courierSettlementDrizzleSettings = (
+  database: DatabaseService | undefined,
+  flags: ClosureFlagsService | undefined,
+) => courierSettlementDrizzlePacket36('courier-settlement.settings', database, flags);
+
+export const courierSettlementDrizzleCostProject = (
+  database: DatabaseService | undefined,
+  flags: ClosureFlagsService | undefined,
+) =>
+  courierSettlementDrizzlePacket36(
+    'courier-settlement.cost-project',
+    database,
+    flags,
+  );

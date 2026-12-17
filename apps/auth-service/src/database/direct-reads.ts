@@ -18,10 +18,9 @@
 //  - Insensitive email = ILIKE with % _ \ escaped (PLAN §4.6), matching
 //    Prisma mode:'insensitive' equals (not a pattern match).
 // Packet 35 D wired the internal-route reads + guarded whole-op
-// writes in internal-ops.ts (reads ride this closure). Remaining
-// top-level delegates (28): internal create/update tx closures
-// (17) + org-limits (11) — tx closures must convert whole, never
-// leaf-split across pools.
+// writes in internal-ops.ts (reads ride this closure). Packet 36 D
+// converted the last 28 top-level delegates whole-op (internal
+// create/update 17, org-limits 11 in org-ops.ts); census pin 0.
 import { and, asc, eq, ilike } from 'drizzle-orm';
 import {
   member,

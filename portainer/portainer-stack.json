@@ -3962,6 +3962,58 @@
       "default": "",
       "label": "Auth Drizzle flag AUTH_DRIZZLE_CLOSURE_AUTH_INTERNAL_WRITES (packet35, empty = off/fail-to-Prisma)",
       "name": "AUTH_DRIZZLE_CLOSURE_AUTH_INTERNAL_WRITES"
+    },
+    {
+      "name": "DRIZZLE_CLOSURE_COURIER_SETTLEMENT_SETTINGS",
+      "value": ""
+    },
+    {
+      "name": "DRIZZLE_CLOSURE_COURIER_SETTLEMENT_SETTINGS_TENANTS",
+      "value": ""
+    },
+    {
+      "name": "DRIZZLE_CLOSURE_COURIER_SETTLEMENT_COST_PROJECT",
+      "value": ""
+    },
+    {
+      "name": "DRIZZLE_CLOSURE_COURIER_SETTLEMENT_COST_PROJECT_TENANTS",
+      "value": ""
+    },
+    {
+      "name": "DRIZZLE_CLOSURE_MEDIA_QUEUE_SCANS",
+      "value": ""
+    },
+    {
+      "name": "DRIZZLE_CLOSURE_MEDIA_QUEUE_SCANS_TENANTS",
+      "value": ""
+    },
+    {
+      "name": "DRIZZLE_CLOSURE_ORDERS_OTHERS_READ",
+      "value": ""
+    },
+    {
+      "name": "DRIZZLE_CLOSURE_ORDERS_OTHERS_READ_TENANTS",
+      "value": ""
+    },
+    {
+      "name": "DRIZZLE_CLOSURE_INBOX_RESIDUE_OPS",
+      "value": ""
+    },
+    {
+      "name": "DRIZZLE_CLOSURE_INBOX_RESIDUE_OPS_TENANTS",
+      "value": ""
+    },
+    {
+      "name": "DRIZZLE_CLOSURE_INBOX_MEDIA_RETENTION",
+      "value": ""
+    },
+    {
+      "name": "DRIZZLE_CLOSURE_INBOX_MEDIA_RETENTION_TENANTS",
+      "value": ""
+    },
+    {
+      "name": "AUTH_DRIZZLE_CLOSURE_AUTH_ORG_LIMITS",
+      "value": ""
     }
   ]
 }

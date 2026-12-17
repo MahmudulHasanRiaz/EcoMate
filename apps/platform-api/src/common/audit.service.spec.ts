@@ -70,7 +70,7 @@ describe('AuditService (Packet33-C dual-path guard)', () => {
     });
   });
 
-  it('Packet35-D: ip/userAgent records engage SQL via ctx (facade binds ctx.ip/userAgent)', async () => {
+  it('Packet36-C: ip/userAgent records dual-path, riding the minted ctx (never the descriptor)', async () => {
     const { service, create, withPlatform } = make(true);
     await service.record({
       actorId: OP,
@@ -82,15 +82,16 @@ describe('AuditService (Packet33-C dual-path guard)', () => {
     });
     expect(create).not.toHaveBeenCalled();
     expect(withPlatform).toHaveBeenCalledTimes(1);
-    const ctx = withPlatform.mock.calls[0][0];
+    const [ctx, , opts] = withPlatform.mock.calls[0];
     expect(ctx.ip).toBe('203.0.113.7');
     expect(ctx.userAgent).toBe('test-agent');
-    const audit = withPlatform.mock.calls[0][2].audit;
-    expect(audit).not.toHaveProperty('ip');
-    expect(audit).not.toHaveProperty('userAgent');
+    expect(ctx.identity).toEqual({ kind: 'system', job: 'audit-record' });
+    expect(opts.audit).not.toHaveProperty('ip');
+    expect(opts.audit).not.toHaveProperty('userAgent');
+    expect(opts.audit).toMatchObject({ actorId: OP, action: 'auth.login' });
   });
 
-  it('Packet35-D: ip/userAgent records stay Prisma while flag is off', async () => {
+  it('Packet36-C: ip/userAgent records stay Prisma while flag is off (parity)', async () => {
     const { service, create, withPlatform } = make(false);
     await service.record({
       actorId: OP,

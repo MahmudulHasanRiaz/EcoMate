@@ -67,6 +67,10 @@ export interface MintSystemContextInput {
   purpose: PlatformPurpose;
   operationClass?: OperationClass;
   tenantIds?: readonly string[];
+  /** Audit attribution only (Packet36-C): ip/userAgent ride the
+   * minted ctx into the facade AuditLog insert, exactly as the
+   * operator/public-capture minters already carry them. They are
+   * never identity — job + purpose allowlist still gate the mint. */
   ip?: string;
   userAgent?: string;
 }

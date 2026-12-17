@@ -124,3 +124,27 @@ scripts on three half-migrated clients.
    `betterAuthUser`/`betterAuthAccount`, `UserProfile` shape drifted)
    — re-running any of them first needs repair + rehearsal, which is
    exactly the cost conversion would also pay. Retire stands.
+
+## Packet 36 batch D update (2026-12-18): recount + retire prep
+
+Recount verified unchanged: **56 delegate sites** (01:24, 02:12,
+03:9 +1 `$transaction` +1 `$executeRawUnsafe`, 04:5, 05:4, 05b:2;
+05c/seed/verify/lib pure or HTTP-only; naive grep 60 minus 3 crypto
+`decipher.update` and 1 `cookies.delete`). Retire-at-DEC-26 stands;
+no conversion, no new sites. Retire prep checklist for coordinator:
+(1) Boss confirms no 05/05b phone backfill re-run owed; (2) archive
+`scripts/` + `tests/migration-scripts.test.ts` to tag/branch before
+deletion; (3) delete with auth Prisma client + `scripts/tsconfig.json`
+in the DEC-26 change; (4) if a re-run is owed, repair first (tenant
+client drift noted above) and convert only the auth legs of the
+owed script then.
+
+Same batch: last 28 top-level `src/` delegates converted dual-path
+flag-OFF — internal create/update whole-ops 17 under
+`auth.internal-writes`, org-limits count/provision 11 under new
+closure `auth.org-limits` (env companion
+`AUTH_DRIZZLE_CLOSURE_AUTH_ORG_LIMITS` owed in compose/.env.example/
+portainer by coordinator; list-form `AUTH_DRIZZLE_CLOSURES` works
+without it). Census pin now 0 top-level delegates; Prisma legs live
+only in `src/database/*` closures, the adapter seam, and the
+`/health` OFF leg (adapter ON probes the Drizzle pool).

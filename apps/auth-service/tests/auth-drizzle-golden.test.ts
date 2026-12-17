@@ -51,6 +51,8 @@ import {
   type DirectReadsPrisma,
 } from '../src/database/direct-reads.js';
 import {
+  createInternalUser,
+  createInternalUserSql,
   deleteInternalUserSql,
   findAccountId,
   findMembershipRole,
@@ -62,8 +64,15 @@ import {
   revokeUserSessionSql,
   searchInternalUsers,
   syncUserRoleSql,
+  updateInternalUser,
+  updateInternalUserSql,
   type InternalOpsPrisma,
 } from '../src/database/internal-ops.js';
+import {
+  countUserOrganizationsOp,
+  provisionOrganizationOp,
+  type OrgOpsPrisma,
+} from '../src/database/org-ops.js';
 
 const ENABLED = process.env.AUTH_DRIZZLE_GOLDEN === '1';
 let checks = 0;
@@ -91,7 +100,7 @@ test(
     const envOn = {
       AUTH_DRIZZLE_DATABASE_ENABLED: 'true',
       AUTH_DRIZZLE_CLOSURES:
-        'auth.adapter,auth.social-handoff,auth.impersonation-handoff,auth.login-lockout,auth.direct-reads',
+        'auth.adapter,auth.social-handoff,auth.impersonation-handoff,auth.login-lockout,auth.direct-reads,auth.internal-writes,auth.org-limits',
     };
     let authDb: AuthDrizzleDb | null = null;
     try {
@@ -590,6 +599,161 @@ test(
               + (SELECT count(*) FROM "member" WHERE "userId" = 'p35-user') AS n`,
       );
       eq(p35Left.rows[0].n, '0', 'delete user cascades session/account/member');
+
+      // --- Packet 36 D residue: org-limits + internal create/update --
+      // Dispatch ON via envOn closures (prisma null proves no Prisma
+      // leg is touched). uid/org from BA flows above.
+      const p36Now = new Date('2026-12-18T00:30:00.000Z');
+      const orgDeps = {
+        prisma: null as unknown as OrgOpsPrisma,
+        authDb,
+        env: envOn,
+      };
+      const beforeCount = await countUserOrganizationsOp(orgDeps, uid);
+      check(beforeCount >= 1, 'org count sql >=1');
+      const provisioned = await provisionOrganizationOp(
+        orgDeps,
+        { userId: uid, name: 'P36 Org', slug: 'p36-org', organizationId: 'p36-org-id' },
+        async () => 1000,
+        () => new Error('limit'),
+      );
+      eq(provisioned, { id: 'p36-org-id', name: 'P36 Org', slug: 'p36-org' }, 'provision create sql');
+      eq(await countUserOrganizationsOp(orgDeps, uid), beforeCount + 1, 'org count increments');
+      // Idempotent repair: same id+slug, owner exists -> same result.
+      eq(
+        await provisionOrganizationOp(
+          orgDeps,
+          { userId: uid, name: 'P36 Org', slug: 'p36-org', organizationId: 'p36-org-id' },
+          async () => 1,
+          () => new Error('limit'),
+        ),
+        provisioned,
+        'provision repair idempotent sql',
+      );
+      // Slug conflict + user miss + limit.
+      await assert.rejects(
+        provisionOrganizationOp(orgDeps, { userId: uid, name: 'X', slug: 'p36-org' }, async () => 1000, () => new Error('limit')),
+        (err: Error & { code?: string }) => err.code === 'ORGANIZATION_ALREADY_EXISTS',
+      );
+      checks += 1;
+      await assert.rejects(
+        provisionOrganizationOp(orgDeps, { userId: 'no-such', name: 'X', slug: 'p36-x' }, async () => 1000, () => new Error('limit')),
+        (err: Error & { code?: string }) => err.code === 'USER_NOT_FOUND',
+      );
+      checks += 1;
+      await assert.rejects(
+        provisionOrganizationOp(orgDeps, { userId: uid, name: 'X', slug: 'p36-y' }, async () => 1, () => new Error('ORG_LIMIT')),
+        /ORG_LIMIT/,
+      );
+      checks += 1;
+      const p36OrgRow = await authDb.rawQuery<{ createdAt: Date }>(
+        'SELECT "createdAt" FROM "organization" WHERE id = $1', ['p36-org-id'],
+      );
+      check(p36OrgRow.rows[0].createdAt instanceof Date, 'provision createdAt date shape');
+
+      // Internal create whole-op SQL (dispatch ON).
+      const createdRes = await createInternalUser(opsDeps, {
+        name: 'P36 User',
+        email: 'p36@example.test',
+        emailVerified: true,
+        password: 'secret123',
+        organizationId: 'p36-org-id',
+        orgRole: 'cashier',
+        membershipLimit: 100,
+        hashPassword: async () => 'P36-HASH-SENTINEL',
+      });
+      eq(createdRes.kind, 'created', 'internal create sql kind');
+      const p36Uid = createdRes.kind === 'created' ? createdRes.user.id : '';
+      check(!JSON.stringify(createdRes).includes('P36-HASH-SENTINEL'), 'create hash sentinel absent');
+      eq(
+        await createInternalUser(opsDeps, {
+          name: 'Dup', email: 'p36@example.test', emailVerified: true,
+          membershipLimit: 100, hashPassword: async () => 'h',
+        }),
+        { kind: 'email_exists' },
+        'internal create dup email 23505 normalised',
+      );
+      eq(
+        (await createInternalUserSql(authDb, {
+          name: 'NoOrg', email: 'p36-noorg@example.test', emailVerified: true,
+          organizationId: 'no-such-org', orgRole: 'cashier', membershipLimit: 100,
+          hashPassword: async () => 'h',
+        }, undefined, p36Now)).kind,
+        'organization_not_found',
+        'internal create org miss sql',
+      );
+      eq(
+        (await createInternalUserSql(authDb, {
+          name: 'Full', email: 'p36-full@example.test', emailVerified: true,
+          organizationId: 'p36-org-id', orgRole: 'cashier', membershipLimit: 1,
+          hashPassword: async () => 'h',
+        }, undefined, p36Now)).kind,
+        'organization_member_limit',
+        'internal create member limit sql',
+      );
+      const p36Rows = await authDb.rawQuery<{ createdAt: Date; updatedAt: Date; role: string }>(
+        `SELECT u."createdAt", u."updatedAt", m.role FROM "user" u
+         JOIN "member" m ON m."userId" = u.id WHERE u.id = $1`, [p36Uid],
+      );
+      eq(p36Rows.rows[0].role, 'cashier', 'internal create member role');
+      check(p36Rows.rows[0].createdAt instanceof Date, 'internal create createdAt UTC date');
+
+      // Internal update whole-op SQL (dispatch ON): rename + password
+      // rotate (existing credential) + role change, then membership
+      // removal, clash, misses, member-limit rollback.
+      const updRes = await updateInternalUser(opsDeps, {
+        userId: p36Uid, name: 'P36 Renamed', password: 'secret456',
+        organizationId: 'p36-org-id', orgRole: 'admin', membershipLimit: 100,
+        hashPassword: async () => 'P36-HASH-2',
+      });
+      eq(updRes.kind, 'updated', 'internal update sql kind');
+      eq(updRes.kind === 'updated' ? updRes.user.name : '', 'P36 Renamed', 'internal update name');
+      check(!JSON.stringify(updRes).includes('P36-HASH-2'), 'update hash sentinel absent');
+      eq(
+        await updateInternalUser(opsDeps, {
+          userId: p36Uid, email: 'p36@example.test', membershipLimit: 100,
+          hashPassword: async () => 'h',
+        }).then((r) => r.kind),
+        'updated',
+        'internal update same email no clash',
+      );
+      eq(
+        (await updateInternalUserSql(authDb, {
+          userId: 'no-such', membershipLimit: 100, hashPassword: async () => 'h',
+        }, undefined, p36Now)).kind,
+        'user_not_found',
+        'internal update user miss sql',
+      );
+      eq(
+        (await updateInternalUserSql(authDb, {
+          userId: p36Uid, organizationId: 'no-such-org', orgRole: 'admin',
+          membershipLimit: 100, hashPassword: async () => 'h',
+        }, undefined, p36Now)).kind,
+        'organization_not_found',
+        'internal update org miss sql',
+      );
+      // Member-limit on new membership rolls back the name change too.
+      const rollbackRes = await updateInternalUserSql(authDb, {
+        userId: p36Uid, name: 'Should Rollback', organizationId: org!.id,
+        orgRole: 'cashier', membershipLimit: 1, hashPassword: async () => 'h',
+      }, undefined, p36Now);
+      eq(rollbackRes.kind, 'organization_member_limit', 'internal update member limit sql');
+      const nameRow = await authDb.rawQuery<{ name: string }>(
+        'SELECT name FROM "user" WHERE id = $1', [p36Uid],
+      );
+      eq(nameRow.rows[0].name, 'P36 Renamed', 'member-limit tx rollback keeps name');
+      eq(
+        (await updateInternalUser(opsDeps, {
+          userId: p36Uid, organizationId: 'p36-org-id', orgRole: null,
+          membershipLimit: 100, hashPassword: async () => 'h',
+        })).kind,
+        'updated',
+        'internal update membership removal sql',
+      );
+      eq(await countUserOrganizationsOp(orgDeps, p36Uid), 0, 'membership removed count 0');
+      await authDb.rawQuery('DELETE FROM "user" WHERE id = $1', [p36Uid]);
+      await authDb.rawQuery('DELETE FROM "organization" WHERE id = $1', ['p36-org-id']);
+
 
       // --- Cascade + pool stats ---------------------------------------
       await authDb.rawQuery('DELETE FROM "user" WHERE email = $1', [email]);

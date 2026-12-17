@@ -4,9 +4,13 @@
 // for the order — including when the result is 0. The previous value/source is
 // recorded on the order timeline and activity so the override is visible.
 
-import { Injectable, Logger } from '@nestjs/common';
+import { Inject, Injectable, Logger, Optional } from '@nestjs/common';
 import type { Prisma } from '@prisma/client';
 import { PrismaService } from '../prisma/prisma.service';
+import { DATABASE_SERVICE } from '../database/database.module';
+import type { DatabaseService } from '../database/database.service';
+import { CLOSURE_FLAGS, type ClosureFlagsService } from '../database/flags';
+import { courierSettlementDrizzleCostProject } from './courier-settlement-drizzle.repository';
 import { projectOrderCost, shippingCostWrite } from './cost-projection';
 import { FINALIZED_INVOICE_STATES } from './cost-projection';
 
@@ -27,10 +31,38 @@ export interface WriteBackResult {
 export class CourierSettlementCostService {
   private readonly logger = new Logger(CourierSettlementCostService.name);
 
-  constructor(private readonly prisma: PrismaService) {}
+  constructor(
+    private readonly prisma: PrismaService,
+    @Optional() @Inject(DATABASE_SERVICE) private database?: DatabaseService,
+    @Optional() @Inject(CLOSURE_FLAGS) private flags?: ClosureFlagsService,
+  ) {}
 
   /** Compute the projection for an order from all finalized contributing rows. */
   async project(orderId: string) {
+    // Packet36-A 'courier-settlement.cost-project' (flag OFF =
+    // Prisma): standalone projection read only; writeBack legs
+    // (caller-tx in finalize, money repo twin) untouched.
+    const drizzle = courierSettlementDrizzleCostProject(
+      this.database,
+      this.flags,
+    );
+    if (drizzle) {
+      const rows = await drizzle.repository.costProjectionRows(
+        drizzle.tenantId,
+        orderId,
+      );
+      return projectOrderCost(
+        orderId,
+        rows.map((r) => ({
+          invoiceState: r.invoiceState,
+          rowClass: r.rowClass,
+          orderId: r.orderId,
+          supersededByRowId: r.supersededByRowId,
+          effectiveCharges: num(r.effectiveCharges),
+          declaredCharges: num(r.declaredCharges),
+        })),
+      );
+    }
     const rows = await this.prisma.courierSettlementRow.findMany({
       where: { orderId },
       select: {

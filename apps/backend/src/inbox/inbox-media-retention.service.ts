@@ -1,4 +1,5 @@
 import {
+  Inject,
   Injectable,
   Logger,
   OnModuleDestroy,
@@ -24,6 +25,16 @@ import {
   mediaKeyBelongsToTenant,
 } from './inbox-media-retention';
 import { PlatformRetentionClient } from './platform-retention.client';
+import { DATABASE_SERVICE } from '../database/database.module';
+import type { DatabaseService } from '../database/database.service';
+import {
+  CLOSURE_FLAGS,
+  type ClosureFlagsService,
+} from '../database/flags';
+import {
+  InboxResidueDrizzleRepository,
+  inboxMediaRetentionFor,
+} from './inbox-residue-drizzle.repository';
 import { StorageService } from '../storage/storage.service';
 import { storageKeyFromUrl } from '../storage/storage-keys';
 
@@ -93,6 +104,7 @@ export class InboxMediaRetentionService
   implements OnModuleInit, OnModuleDestroy
 {
   private readonly logger = new Logger(InboxMediaRetentionService.name);
+  private readonly drizzleResidueRepo?: InboxResidueDrizzleRepository;
   private readonly enabled: boolean;
   private timer: NodeJS.Timeout | null = null;
 
@@ -109,11 +121,30 @@ export class InboxMediaRetentionService
     // InboxModule registers StorageService, so production has it.
     @Optional()
     private readonly storage?: StorageService,
+    // Packet36-B dual-path (appended, fail-to-Prisma):
+    // 'inbox.media-retention' legs in
+    // inbox-residue-drizzle.repository.ts. InboxModule
+    // imports DatabaseModule + ClosureFlagsModule.
+    @Optional() @Inject(DATABASE_SERVICE) database?: DatabaseService,
+    @Optional()
+    @Inject(CLOSURE_FLAGS)
+    private flags?: ClosureFlagsService,
   ) {
+    this.drizzleResidueRepo = database
+      ? new InboxResidueDrizzleRepository(database)
+      : undefined;
     this.enabled =
       String(
         config.get<string>('INBOX_MEDIA_RETENTION_ENABLED') ?? 'true',
       ).toLowerCase() !== 'false';
+  }
+
+  private drizzleRetention(tenantId: string) {
+    return inboxMediaRetentionFor(
+      this.drizzleResidueRepo,
+      this.flags,
+      tenantId,
+    );
   }
 
   /** Run one sweep across every ACTIVE tenant. `now` is injectable for tests. */
@@ -243,8 +274,17 @@ export class InboxMediaRetentionService
     const cutoff = inboxMediaCutoff(days, now);
     let total = 0;
     let cursor = '';
+    const retention = this.drizzleRetention(tenantId);
     while (true) {
-      const rows = await this.prisma.$queryRawUnsafe<Array<{ id: string }>>(
+      const rows = retention
+        ? await retention.repository.expireMediaBatch(
+            retention.tenantId,
+            cutoff.toISOString(),
+            now.toISOString(),
+            cursor,
+            INBOX_MEDIA_RETENTION_BATCH_SIZE,
+          )
+        : await this.prisma.$queryRawUnsafe<Array<{ id: string }>>(
         `UPDATE "InboxMessage"
          SET metadata = CASE
                WHEN (metadata - 'attachment') = '{}'::jsonb THEN NULL
@@ -275,7 +315,7 @@ export class InboxMediaRetentionService
         now.toISOString(),
         cursor,
         INBOX_MEDIA_RETENTION_BATCH_SIZE,
-      );
+        );
       total += rows.length;
       // Stop only on an empty batch: a short batch can also mean a
       // concurrent run expired part of the subquery range, with more
@@ -315,7 +355,7 @@ export class InboxMediaRetentionService
       );
       return counts;
     }
-    const r2Base = await this.r2PublicBase();
+    const r2Base = await this.r2PublicBase(tenantId);
     let examined = 0;
     let cursorCreatedAt = '1970-01-01T00:00:00.000Z';
     let cursorId = '';
@@ -330,14 +370,23 @@ export class InboxMediaRetentionService
       );
       let page: ChatMediaCandidate[];
       try {
-        page = await this.prisma.$queryRawUnsafe<ChatMediaCandidate[]>(
-          MEDIA_CANDIDATE_SQL,
-          tenantId,
-          cutoff.toISOString(),
-          cursorCreatedAt,
-          cursorId,
-          pageSize,
-        );
+        const retention = this.drizzleRetention(tenantId);
+        page = retention
+          ? await retention.repository.mediaCandidatePage(
+              retention.tenantId,
+              cutoff.toISOString(),
+              cursorCreatedAt,
+              cursorId,
+              pageSize,
+            )
+          : await this.prisma.$queryRawUnsafe<ChatMediaCandidate[]>(
+              MEDIA_CANDIDATE_SQL,
+              tenantId,
+              cutoff.toISOString(),
+              cursorCreatedAt,
+              cursorId,
+              pageSize,
+            );
       } catch (err) {
         // Uncertain candidate set: delete nothing this sweep.
         this.logger.warn(
@@ -375,13 +424,21 @@ export class InboxMediaRetentionService
 
       let referenced: Set<string>;
       try {
-        const rows = await this.prisma.$queryRawUnsafe<Array<{ id: string }>>(
-          MEDIA_REFERENCED_SQL,
-          tenantId,
-          eligible.map((row) => row.id),
-          eligible.map((row) => row.url),
-          eligible.map((row) => row.filename),
-        );
+        const retention = this.drizzleRetention(tenantId);
+        const rows = retention
+          ? await retention.repository.mediaReferencedIds(
+              retention.tenantId,
+              eligible.map((row) => row.id),
+              eligible.map((row) => row.url),
+              eligible.map((row) => row.filename),
+            )
+          : await this.prisma.$queryRawUnsafe<Array<{ id: string }>>(
+              MEDIA_REFERENCED_SQL,
+              tenantId,
+              eligible.map((row) => row.id),
+              eligible.map((row) => row.url),
+              eligible.map((row) => row.filename),
+            );
         referenced = new Set(rows.map((row) => row.id));
       } catch (err) {
         // Uncertain reference state: keep every candidate in the page.
@@ -492,18 +549,28 @@ export class InboxMediaRetentionService
       if (key !== row.filename) await storage.delete(key);
     }
     await storage.delete(row.filename);
-    await this.prisma.media.deleteMany({
-      where: { id: row.id, tenantId },
-    });
+    const retention = this.drizzleRetention(tenantId);
+    if (retention) {
+      await retention.repository.deleteMediaRow(retention.tenantId, row.id);
+    } else {
+      await this.prisma.media.deleteMany({
+        where: { id: row.id, tenantId },
+      });
+    }
   }
 
   /** Legacy R2 public base for parsing old derivative manifest URLs. */
-  private async r2PublicBase(): Promise<string | null> {
+  private async r2PublicBase(tenantId: string): Promise<string | null> {
     try {
-      const row = await this.prisma.systemSetting.findFirst({
-        where: { key: 'storage_r2_public_url' },
-      });
-      if (row?.value) return row.value.replace(/\/$/, '') + '/';
+      const retention = this.drizzleRetention(tenantId);
+      const value = retention
+        ? await retention.repository.r2PublicBaseValue(retention.tenantId)
+        : (
+            await this.prisma.systemSetting.findFirst({
+              where: { key: 'storage_r2_public_url' },
+            })
+          )?.value;
+      if (value) return value.replace(/\/$/, '') + '/';
     } catch {
       // Parse aid only; /api/files and /uploads manifest URLs resolve
       // without it. A lookup failure must not block deletion.

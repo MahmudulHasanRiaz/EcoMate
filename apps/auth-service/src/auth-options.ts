@@ -766,11 +766,15 @@ export function buildAuthOptions(deps: {
         // function form blocks when the awaited return is truthy; the
         // scaffold's "reads inverted — untested" comment was wrong).
         // Shared with the provisioning path via src/org-limits.ts.
-        organizationLimit: makeOrganizationLimitChecker(prisma, {
-          platformApiUrl: config.platformApiUrl,
-          internalSecret: config.internalServiceSecret,
-          fallback: config.organizationLimit,
-        }),
+        organizationLimit: makeOrganizationLimitChecker(
+          prisma,
+          {
+            platformApiUrl: config.platformApiUrl,
+            internalSecret: config.internalServiceSecret,
+            fallback: config.organizationLimit,
+          },
+          serviceTables,
+        ),
         // Staff only are members (D4=A); 100 is plenty. Default, explicit.
         membershipLimit: config.membershipLimit,
         allowUserToCreateOrganization: false,

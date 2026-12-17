@@ -3,7 +3,6 @@ import {
   ForbiddenException,
   Injectable,
   Logger,
-  NotFoundException,
   Optional,
   UnauthorizedException,
 } from '@nestjs/common';
@@ -213,8 +212,23 @@ export class MfaService {
   }
 
   private async loadUser(userId: string) {
+    // Packet36-C secret-strict: Prisma-fallback shared leg selects
+    // only the fields its callers use — passwordHash and every
+    // other column never leave the DB on this leg. (SQL whole-ops
+    // re-read secret state in-tx under auth.mfa.secrets; this leg
+    // is reached only flag-OFF / no-actor, byte-identical wire.)
     const user = await this.prisma.platformUser.findUnique({
       where: { id: userId },
+      select: {
+        id: true,
+        email: true,
+        role: true,
+        status: true,
+        mfaEnabledAt: true,
+        mfaSecret: true,
+        mfaPendingSecret: true,
+        mfaRecoveryCodes: true,
+      },
     });
     if (!user || user.status !== 'ACTIVE') {
       throw new UnauthorizedException('Platform account is not active');
@@ -723,15 +737,6 @@ export class MfaService {
         data: { revokedAt: new Date() },
       }),
     ]);
-  }
-
-  /** Load a user for the MFA reset flow (throws 404 when missing). */
-  async requireUser(userId: string) {
-    const user = await this.prisma.platformUser.findUnique({
-      where: { id: userId },
-    });
-    if (!user) throw new NotFoundException('Platform user not found');
-    return user;
   }
 
   /**

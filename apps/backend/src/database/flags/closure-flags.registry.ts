@@ -1711,6 +1711,48 @@ export const CLOSURE_REGISTRY = {
       'inbox.thread-mutate dual-path (packet35, pure parameterized SQL withTenant explicit tenant_id, flag OFF fail-to-Prisma) served by Drizzle instead of Prisma.',
     expiry: 'Remove with the inbox.thread-mutate Prisma path at L3.',
   },
+  'courier-settlement.settings': {
+    owner: 'drizzle-migration',
+    packetId: 'packet36',
+    description:
+      'courier-settlement.settings dual-path (packet36, pure parameterized SQL withTenant explicit tenant_id, flag OFF fail-to-Prisma) served by Drizzle instead of Prisma.',
+    expiry: 'Remove with the courier-settlement.settings Prisma path at L3.',
+  },
+  'courier-settlement.cost-project': {
+    owner: 'drizzle-migration',
+    packetId: 'packet36',
+    description:
+      'courier-settlement.cost-project dual-path (packet36, pure parameterized SQL withTenant explicit tenant_id, flag OFF fail-to-Prisma) served by Drizzle instead of Prisma.',
+    expiry: 'Remove with the courier-settlement.cost-project Prisma path at L3.',
+  },
+  'media.queue-scans': {
+    owner: 'drizzle-migration',
+    packetId: 'packet36',
+    description:
+      'media.queue-scans dual-path (packet36, pure parameterized SQL withTenant explicit tenant_id, flag OFF fail-to-Prisma) served by Drizzle instead of Prisma.',
+    expiry: 'Remove with the media.queue-scans Prisma path at L3.',
+  },
+  'orders.others-read': {
+    owner: 'drizzle-migration',
+    packetId: 'packet36',
+    description:
+      'orders.others-read dual-path (packet36, pure parameterized SQL withTenant explicit tenant_id, flag OFF fail-to-Prisma) served by Drizzle instead of Prisma.',
+    expiry: 'Remove with the orders.others-read Prisma path at L3.',
+  },
+  'inbox.residue-ops': {
+    owner: 'drizzle-migration',
+    packetId: 'packet36',
+    description:
+      'inbox.residue-ops dual-path (packet36, pure parameterized SQL withTenant explicit tenant_id, flag OFF fail-to-Prisma) served by Drizzle instead of Prisma.',
+    expiry: 'Remove with the inbox.residue-ops Prisma path at L3.',
+  },
+  'inbox.media-retention': {
+    owner: 'drizzle-migration',
+    packetId: 'packet36',
+    description:
+      'inbox.media-retention dual-path (packet36, pure parameterized SQL withTenant explicit tenant_id, flag OFF fail-to-Prisma) served by Drizzle instead of Prisma.',
+    expiry: 'Remove with the inbox.media-retention Prisma path at L3.',
+  },
 } as const satisfies Record<string, ClosureDefinition>;
 
 export type ClosureKey = keyof typeof CLOSURE_REGISTRY;

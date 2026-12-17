@@ -62,6 +62,7 @@ import {
   findUserByEmailInsensitive,
   findUserIdByEmailInsensitive,
 } from './database/direct-reads.js';
+import { useDrizzleAuthClosure } from './database/flags.js';
 
 export type AuthInstance = ReturnType<typeof betterAuth>;
 
@@ -311,7 +312,19 @@ export function createServer(deps: ServerDeps): http.Server {
       // --- Non-auth operational endpoints -------------------------------
       if (pathname === '/health' && method === 'GET') {
         try {
-          await prisma.$queryRaw`SELECT 1`;
+          // Packet 36 D: probe the live BA database path. Adapter
+          // closure ON -> scoped Drizzle pool SELECT 1 (fail closed
+          // 503 if unwired); OFF -> exact Prisma $queryRaw as before.
+          if (useDrizzleAuthClosure('auth.adapter', serviceTables?.env)) {
+            if (!serviceTables?.authDb) {
+              throw new Error(
+                'auth.adapter flag is ON but no AuthDrizzleDb was supplied',
+              );
+            }
+            await serviceTables.authDb.rawQuery('SELECT 1');
+          } else {
+            await prisma.$queryRaw`SELECT 1`;
+          }
           sendJson(200, { status: 'ok', db: 'ok' });
         } catch (err) {
           logger.error('health.db_unreachable', {

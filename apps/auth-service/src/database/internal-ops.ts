@@ -27,8 +27,9 @@
 // The *Sql legs are exported for golden proof against real PG
 // before registration; production dispatch never reaches them
 // while unregistered.
-import { and, asc, desc, eq, ilike, or } from 'drizzle-orm';
-import { account, member, session, twoFactor, user } from './schema.js';
+import { randomUUID } from 'node:crypto';
+import { and, asc, count, desc, eq, ilike, or } from 'drizzle-orm';
+import { account, member, organization, session, twoFactor, user } from './schema.js';
 import type { AuthDrizzleDb } from './auth-db.js';
 import { escapeIlikeEquals } from './direct-reads.js';
 import {
@@ -50,13 +51,33 @@ export interface InternalSessionRow {
   expiresAt: Date;
 }
 
+/** Public-shape user fields the internal create/update ops return. */
+export interface InternalUserRow {
+  id: string;
+  name: string;
+  email: string;
+  emailVerified: boolean;
+  role: string | null;
+  platformRole: string | null;
+  createdAt: Date;
+}
+
 /** Structural Prisma surface (real PrismaClient satisfies this). */
 export interface InternalOpsPrisma {
   user: {
     findUnique(args: {
-      where: { id: string };
+      where: { id: string } | { email: string };
       select?: { id: true };
-    }): Promise<{ id: string } | null>;
+    }): Promise<InternalUserRow | { id: string } | null>;
+    create(args: {
+      data: {
+        id: string;
+        name: string;
+        email: string;
+        emailVerified: boolean;
+        role: string;
+      };
+    }): Promise<InternalUserRow>;
     findMany(args: {
       where: {
         OR: [
@@ -72,8 +93,9 @@ export interface InternalOpsPrisma {
       where: { id: string };
       data:
         | { platformRole: string; role: string }
-        | { twoFactorEnabled: false };
-    }): Promise<unknown>;
+        | { twoFactorEnabled: false }
+        | { name?: string; email?: string; emailVerified?: boolean };
+    }): Promise<InternalUserRow>;
     delete(args: { where: { id: string } }): Promise<unknown>;
   };
   session: {
@@ -99,10 +121,27 @@ export interface InternalOpsPrisma {
     }): Promise<{ count: number }>;
   };
   member: {
+    count(args: { where: { organizationId: string } }): Promise<number>;
     findFirst(args: {
       where: { organizationId: string; userId: string };
-      select: { role: true };
-    }): Promise<{ role: string } | null>;
+      select?: { role: true };
+    }): Promise<{ id: string; role: string } | { role: string } | null>;
+    create(args: {
+      data: {
+        id: string;
+        organizationId: string;
+        userId: string;
+        role: string;
+        createdAt: Date;
+      };
+    }): Promise<unknown>;
+    update(args: {
+      where: { id: string };
+      data: { role: string };
+    }): Promise<unknown>;
+    deleteMany(args: {
+      where: { organizationId: string; userId: string };
+    }): Promise<{ count: number }>;
     findMany(args: {
       where: { organizationId: string };
       select: { userId: true; role: true };
@@ -112,9 +151,35 @@ export interface InternalOpsPrisma {
   account: {
     findFirst(args: {
       where: { userId: string; providerId: string };
-      select: { accountId: true };
-    }): Promise<{ accountId: string } | null>;
+      select?: { accountId: true };
+    }): Promise<{ id: string; accountId: string } | { accountId: string } | null>;
+    create(args: {
+      data: {
+        id: string;
+        accountId: string;
+        providerId: string;
+        userId: string;
+        password: string;
+      };
+    }): Promise<unknown>;
+    update(args: {
+      where: { id: string };
+      data: { password: string };
+    }): Promise<unknown>;
   };
+  organization: {
+    findUnique(args: {
+      where: { id: string };
+      select: { id: true };
+    }): Promise<{ id: string } | null>;
+  };
+  $transaction<T>(
+    fn: (tx: {
+      user: InternalOpsPrisma['user'];
+      account: InternalOpsPrisma['account'];
+      member: InternalOpsPrisma['member'];
+    }) => Promise<T>,
+  ): Promise<T>;
   twoFactor: {
     deleteMany(args: {
       where: { userId: string };
@@ -544,4 +609,491 @@ export async function revokeUserSession(
     return 'ok';
   }
   return revokeUserSessionSql(authDb, userId, sessionId);
+}
+
+// ---------------------------------------------------------------------------
+// Internal user create/update whole-ops (packet 36 batch D,
+// auth.internal-writes). The last 17 top-level delegates: org/member
+// pre-checks + user/account/member tx writes. OFF = exact Prisma
+// delegate calls/sequences the handlers issued (incl. hashPassword
+// invoked inside the tx at the same point). ON = pre-checks and
+// writes in ONE tx (strictly stronger; member-limit count and
+// email-clash check can no longer race the write), password hashed
+// BEFORE the tx (no CPU-heavy/external work inside), createdAt/
+// updatedAt bound explicitly (Prisma @default(now)/@updatedAt are
+// client-side; one shared `now` per op — Prisma stamps each row
+// separately within ~1ms, pinned). Unique violations normalise to
+// the email_exists result on both paths (Prisma P2002 / PG 23505
+// under DrizzleQueryError.cause; any unique, as today). Password
+// hashes are write-only here, never selected/returned.
+// ---------------------------------------------------------------------------
+
+export interface CreateInternalUserInput {
+  name: string;
+  email: string;
+  emailVerified: boolean;
+  /** Plaintext, hashed via the callback; never logged/returned. */
+  password?: string;
+  organizationId?: string;
+  orgRole?: string;
+  membershipLimit: number;
+  hashPassword: (password: string) => Promise<string>;
+}
+
+export type CreateInternalUserResult =
+  | { kind: 'created'; user: InternalUserRow }
+  | { kind: 'organization_not_found' }
+  | { kind: 'organization_member_limit' }
+  | { kind: 'email_exists' };
+
+export interface UpdateInternalUserInput {
+  userId: string;
+  name?: string;
+  email?: string;
+  password?: string;
+  emailVerified?: boolean;
+  organizationId?: string;
+  /** null removes the membership; undefined leaves it untouched. */
+  orgRole?: string | null;
+  membershipLimit: number;
+  hashPassword: (password: string) => Promise<string>;
+}
+
+export type UpdateInternalUserResult =
+  | { kind: 'updated'; user: InternalUserRow }
+  | { kind: 'user_not_found' }
+  | { kind: 'organization_not_found' }
+  | { kind: 'organization_member_limit' }
+  | { kind: 'email_exists' };
+
+function isUniqueViolation(err: unknown): boolean {
+  if (!err || typeof err !== 'object') return false;
+  const code = (err as { code?: unknown }).code;
+  if (code === 'P2002' || code === '23505') return true;
+  const cause = (err as { cause?: unknown }).cause;
+  return (
+    !!cause &&
+    typeof cause === 'object' &&
+    (cause as { code?: unknown }).code === '23505'
+  );
+}
+
+const MEMBER_LIMIT = 'ORG_MEMBER_LIMIT';
+
+export async function createInternalUser(
+  deps: InternalOpsDeps,
+  input: CreateInternalUserInput,
+): Promise<CreateInternalUserResult> {
+  const authDb = writesDbOrNull(deps);
+  try {
+    if (!authDb) return await createInternalUserPrisma(deps.prisma, input);
+    const passwordHash =
+      input.password !== undefined
+        ? await input.hashPassword(input.password)
+        : undefined;
+    return await createInternalUserSql(authDb, input, passwordHash);
+  } catch (err) {
+    if (isUniqueViolation(err)) return { kind: 'email_exists' };
+    throw err;
+  }
+}
+
+async function createInternalUserPrisma(
+  prisma: InternalOpsPrisma,
+  input: CreateInternalUserInput,
+): Promise<CreateInternalUserResult> {
+  if (input.organizationId !== undefined) {
+    const org = await prisma.organization.findUnique({
+      where: { id: input.organizationId },
+      select: { id: true },
+    });
+    if (!org) return { kind: 'organization_not_found' };
+    const memberCount = await prisma.member.count({
+      where: { organizationId: input.organizationId },
+    });
+    if (memberCount >= input.membershipLimit) {
+      return { kind: 'organization_member_limit' };
+    }
+  }
+  const created = await prisma.$transaction(async (tx) => {
+    const createdUser = await tx.user.create({
+      data: {
+        id: randomUUID(),
+        name: input.name,
+        email: input.email,
+        emailVerified: input.emailVerified,
+        role: 'user',
+      },
+    });
+    if (input.password !== undefined) {
+      await tx.account.create({
+        data: {
+          id: `acc_${randomUUID()}`,
+          accountId: createdUser.id,
+          providerId: 'credential',
+          userId: createdUser.id,
+          password: await input.hashPassword(input.password),
+        },
+      });
+    }
+    if (input.organizationId !== undefined) {
+      await tx.member.create({
+        data: {
+          id: `mem_${randomUUID()}`,
+          organizationId: input.organizationId,
+          userId: createdUser.id,
+          role: input.orgRole as string,
+          createdAt: new Date(),
+        },
+      });
+    }
+    return createdUser;
+  });
+  return { kind: 'created', user: created };
+}
+
+/** SQL leg, exported for golden proof against real PG. */
+export async function createInternalUserSql(
+  authDb: AuthDrizzleDb,
+  input: CreateInternalUserInput,
+  passwordHash: string | undefined,
+  now: Date = new Date(),
+): Promise<CreateInternalUserResult> {
+  return authDb.withDrizzle(async (db) =>
+    db.transaction(async (tx) => {
+      if (input.organizationId !== undefined) {
+        const [org] = await tx
+          .select({ id: organization.id })
+          .from(organization)
+          .where(eq(organization.id, input.organizationId))
+          .limit(1)
+          .for('update');
+        if (!org) return { kind: 'organization_not_found' } as const;
+        const [row] = await tx
+          .select({ n: count() })
+          .from(member)
+          .where(eq(member.organizationId, input.organizationId));
+        if ((row?.n ?? 0) >= input.membershipLimit) {
+          return { kind: 'organization_member_limit' } as const;
+        }
+      }
+      const [createdUser] = await tx
+        .insert(user)
+        .values({
+          id: randomUUID(),
+          name: input.name,
+          email: input.email,
+          emailVerified: input.emailVerified,
+          role: 'user',
+          createdAt: now,
+          updatedAt: now,
+        })
+        .returning({
+          id: user.id,
+          name: user.name,
+          email: user.email,
+          emailVerified: user.emailVerified,
+          role: user.role,
+          platformRole: user.platformRole,
+          createdAt: user.createdAt,
+        });
+      const created = createdUser as InternalUserRow;
+      if (passwordHash !== undefined) {
+        await tx.insert(account).values({
+          id: `acc_${randomUUID()}`,
+          accountId: created.id,
+          providerId: 'credential',
+          userId: created.id,
+          password: passwordHash,
+          createdAt: now,
+          updatedAt: now,
+        });
+      }
+      if (input.organizationId !== undefined) {
+        await tx.insert(member).values({
+          id: `mem_${randomUUID()}`,
+          organizationId: input.organizationId,
+          userId: created.id,
+          role: input.orgRole as string,
+          createdAt: now,
+        });
+      }
+      return { kind: 'created', user: created } as const;
+    }),
+  );
+}
+
+export async function updateInternalUser(
+  deps: InternalOpsDeps,
+  input: UpdateInternalUserInput,
+): Promise<UpdateInternalUserResult> {
+  const authDb = writesDbOrNull(deps);
+  try {
+    if (!authDb) return await updateInternalUserPrisma(deps.prisma, input);
+    const passwordHash =
+      input.password !== undefined
+        ? await input.hashPassword(input.password)
+        : undefined;
+    return await updateInternalUserSql(authDb, input, passwordHash);
+  } catch (err) {
+    if (
+      err &&
+      typeof err === 'object' &&
+      (err as { code?: unknown }).code === MEMBER_LIMIT
+    ) {
+      return { kind: 'organization_member_limit' };
+    }
+    if (isUniqueViolation(err)) return { kind: 'email_exists' };
+    throw err;
+  }
+}
+
+async function updateInternalUserPrisma(
+  prisma: InternalOpsPrisma,
+  input: UpdateInternalUserInput,
+): Promise<UpdateInternalUserResult> {
+  const existing = (await prisma.user.findUnique({
+    where: { id: input.userId },
+  })) as InternalUserRow | null;
+  if (!existing) return { kind: 'user_not_found' };
+  if (input.email && input.email !== existing.email) {
+    const clash = await prisma.user.findUnique({
+      where: { email: input.email },
+    });
+    if (clash) return { kind: 'email_exists' };
+  }
+  if (input.organizationId !== undefined) {
+    const org = await prisma.organization.findUnique({
+      where: { id: input.organizationId },
+      select: { id: true },
+    });
+    if (!org) return { kind: 'organization_not_found' };
+  }
+  const updated = await prisma.$transaction(async (tx) => {
+    const userData: { name?: string; email?: string; emailVerified?: boolean } =
+      {};
+    if (input.name !== undefined) userData.name = input.name;
+    if (input.email !== undefined) userData.email = input.email;
+    if (input.emailVerified !== undefined) {
+      userData.emailVerified = input.emailVerified;
+    }
+    const updatedUser =
+      Object.keys(userData).length > 0
+        ? await tx.user.update({ where: { id: input.userId }, data: userData })
+        : existing;
+    if (input.password !== undefined) {
+      const hashed = await input.hashPassword(input.password);
+      const existingAccount = (await tx.account.findFirst({
+        where: { userId: input.userId, providerId: 'credential' },
+      })) as { id: string } | null;
+      if (existingAccount) {
+        await tx.account.update({
+          where: { id: existingAccount.id },
+          data: { password: hashed },
+        });
+      } else {
+        await tx.account.create({
+          data: {
+            id: `acc_${randomUUID()}`,
+            accountId: input.userId,
+            providerId: 'credential',
+            userId: input.userId,
+            password: hashed,
+          },
+        });
+      }
+    }
+    if (input.organizationId !== undefined) {
+      const orgId = input.organizationId;
+      if (input.orgRole === null) {
+        await tx.member.deleteMany({
+          where: { organizationId: orgId, userId: input.userId },
+        });
+      } else {
+        const existingMember = (await tx.member.findFirst({
+          where: { organizationId: orgId, userId: input.userId },
+        })) as { id: string } | null;
+        if (existingMember) {
+          await tx.member.update({
+            where: { id: existingMember.id },
+            data: { role: input.orgRole as string },
+          });
+        } else {
+          const memberCount = await tx.member.count({
+            where: { organizationId: orgId },
+          });
+          if (memberCount >= input.membershipLimit) {
+            throw Object.assign(new Error('organization_member_limit'), {
+              code: MEMBER_LIMIT,
+            });
+          }
+          await tx.member.create({
+            data: {
+              id: `mem_${randomUUID()}`,
+              organizationId: orgId,
+              userId: input.userId,
+              role: input.orgRole as string,
+              createdAt: new Date(),
+            },
+          });
+        }
+      }
+    }
+    return updatedUser;
+  });
+  return { kind: 'updated', user: updated };
+}
+
+/** SQL leg, exported for golden proof against real PG. */
+export async function updateInternalUserSql(
+  authDb: AuthDrizzleDb,
+  input: UpdateInternalUserInput,
+  passwordHash: string | undefined,
+  now: Date = new Date(),
+): Promise<UpdateInternalUserResult> {
+  const userCols = {
+    id: user.id,
+    name: user.name,
+    email: user.email,
+    emailVerified: user.emailVerified,
+    role: user.role,
+    platformRole: user.platformRole,
+    createdAt: user.createdAt,
+  };
+  try {
+    return await authDb.withDrizzle(async (db) =>
+      db.transaction(async (tx) => {
+        const [existing] = await tx
+          .select(userCols)
+        .from(user)
+        .where(eq(user.id, input.userId))
+        .limit(1)
+        .for('update');
+      if (!existing) return { kind: 'user_not_found' } as const;
+      if (input.email && input.email !== existing.email) {
+        const [clash] = await tx
+          .select({ id: user.id })
+          .from(user)
+          .where(eq(user.email, input.email))
+          .limit(1);
+        if (clash) return { kind: 'email_exists' } as const;
+      }
+      if (input.organizationId !== undefined) {
+        const [org] = await tx
+          .select({ id: organization.id })
+          .from(organization)
+          .where(eq(organization.id, input.organizationId))
+          .limit(1)
+          .for('update');
+        if (!org) return { kind: 'organization_not_found' } as const;
+      }
+      const userData: {
+        name?: string;
+        email?: string;
+        emailVerified?: boolean;
+      } = {};
+      if (input.name !== undefined) userData.name = input.name;
+      if (input.email !== undefined) userData.email = input.email;
+      if (input.emailVerified !== undefined) {
+        userData.emailVerified = input.emailVerified;
+      }
+      let updatedUser = existing as InternalUserRow;
+      if (Object.keys(userData).length > 0) {
+        const [row] = await tx
+          .update(user)
+          .set({ ...userData, updatedAt: now })
+          .where(eq(user.id, input.userId))
+          .returning(userCols);
+        updatedUser = row as InternalUserRow;
+      }
+      if (passwordHash !== undefined) {
+        const [existingAccount] = await tx
+          .select({ id: account.id })
+          .from(account)
+          .where(
+            and(
+              eq(account.userId, input.userId),
+              eq(account.providerId, 'credential'),
+            ),
+          )
+          .limit(1);
+        if (existingAccount) {
+          await tx
+            .update(account)
+            .set({ password: passwordHash, updatedAt: now })
+            .where(eq(account.id, existingAccount.id));
+        } else {
+          await tx.insert(account).values({
+            id: `acc_${randomUUID()}`,
+            accountId: input.userId,
+            providerId: 'credential',
+            userId: input.userId,
+            password: passwordHash,
+            createdAt: now,
+            updatedAt: now,
+          });
+        }
+      }
+      if (input.organizationId !== undefined) {
+        const orgId = input.organizationId;
+        if (input.orgRole === null) {
+          await tx
+            .delete(member)
+            .where(
+              and(
+                eq(member.organizationId, orgId),
+                eq(member.userId, input.userId),
+              ),
+            );
+        } else {
+          const [existingMember] = await tx
+            .select({ id: member.id })
+            .from(member)
+            .where(
+              and(
+                eq(member.organizationId, orgId),
+                eq(member.userId, input.userId),
+              ),
+            )
+            .limit(1);
+          if (existingMember) {
+            await tx
+              .update(member)
+              .set({ role: input.orgRole as string })
+              .where(eq(member.id, existingMember.id));
+          } else {
+            const [row] = await tx
+              .select({ n: count() })
+              .from(member)
+              .where(eq(member.organizationId, orgId));
+            if ((row?.n ?? 0) >= input.membershipLimit) {
+              throw Object.assign(new Error('organization_member_limit'), {
+                code: MEMBER_LIMIT,
+              });
+            }
+            await tx.insert(member).values({
+              id: `mem_${randomUUID()}`,
+              organizationId: orgId,
+              userId: input.userId,
+              role: input.orgRole as string,
+              createdAt: now,
+            });
+          }
+        }
+      }
+        return { kind: 'updated', user: updatedUser } as const;
+      }),
+    );
+  } catch (err) {
+    // Member-limit throw inside the tx rolls back user/account
+    // writes (as Prisma $transaction does); surface as result kind.
+    if (
+      err &&
+      typeof err === 'object' &&
+      (err as { code?: unknown }).code === MEMBER_LIMIT
+    ) {
+      return { kind: 'organization_member_limit' };
+    }
+    throw err;
+  }
 }

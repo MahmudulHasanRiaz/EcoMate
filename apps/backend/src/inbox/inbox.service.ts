@@ -37,6 +37,10 @@ import {
   InboxThreadMutateDrizzleRepository,
   inboxThreadMutate,
 } from './inbox-thread-mutate-drizzle.repository';
+import {
+  InboxResidueDrizzleRepository,
+  inboxResidue,
+} from './inbox-residue-drizzle.repository';
 import { normalizePhone, phoneVariants } from '../common/utils/phone-utils';
 import { addressFingerprint } from '../customers/customer-address.util';
 import {
@@ -155,6 +159,7 @@ function parseCollectBirthday(value: string): string | null {
 export class InboxService {
   private readonly drizzleReads?: InboxDrizzleRepository;
   private readonly drizzleThreadRepo?: InboxThreadMutateDrizzleRepository;
+  private readonly drizzleResidueRepo?: InboxResidueDrizzleRepository;
 
   constructor(
     private readonly prisma: PrismaService,
@@ -183,6 +188,9 @@ export class InboxService {
       : undefined;
     this.drizzleThreadRepo = database
       ? new InboxThreadMutateDrizzleRepository(database)
+      : undefined;
+    this.drizzleResidueRepo = database
+      ? new InboxResidueDrizzleRepository(database)
       : undefined;
   }
 
@@ -228,6 +236,18 @@ export class InboxService {
    */
   private drizzleThread() {
     return inboxThreadMutate(this.drizzleThreadRepo, this.flags);
+  }
+
+  /**
+   * Dual-path residue selection (packet36-B, D-safe):
+   * 'inbox.residue-ops' only — startConversation pre-send
+   * whole-op, postMessage guards + quote snapshot,
+   * resolveCustomerProfile. No D1-D8/send/provider leg;
+   * flag OFF is today's Prisma path exactly. See
+   * inbox-residue-drizzle.repository.ts header.
+   */
+  private drizzleResidue() {
+    return inboxResidue(this.drizzleResidueRepo, this.flags);
   }
 
   /** attachSenderNames on whichever path is selected. */
@@ -1226,6 +1246,23 @@ export class InboxService {
     if (!/^8801[3-9]\d{8}$/.test(digits) && !/^[1-9]\d{7,14}$/.test(digits)) {
       throw new BadRequestException('Enter a valid phone number, e.g. 01XXXXXXXXX');
     }
+    // Packet36-B: pre-send legs whole under 'inbox.residue-ops'
+    // (connection resolve + find-or-create/reopen, one tx);
+    // postMessage below is unchanged either way.
+    const residue = this.drizzleResidue();
+    let conversation: { id: string; status: string } | null;
+    if (residue) {
+      conversation = await residue.repository.startWhatsAppConversation(
+        residue.tenantId,
+        {
+          digits,
+          customerName: dto.customerName?.trim() || null,
+          userId: userId ?? null,
+          connectionId: dto.connectionId,
+        },
+      );
+      if (!conversation) throw new ConflictException('WhatsApp is not connected for this tenant; connect it first.');
+    } else {
     const connection = await this.prisma.inboxChannelConnection.findFirst({
       where: { tenantId, channel: 'WHATSAPP', status: 'CONNECTED', ...(dto.connectionId ? { id: dto.connectionId } : {}) },
       orderBy: { createdAt: 'asc' },
@@ -1236,7 +1273,7 @@ export class InboxService {
     // RLS + tenant_id_guard trigger on InboxConversation and surfaced
     // as a bare 500 on this staff path. Plain find/create/update is
     // the same pattern the rest of the staff surface uses.
-    let conversation = await this.prisma.inboxConversation.findFirst({
+    conversation = await this.prisma.inboxConversation.findFirst({
       where: { tenantId, connectionId: connection.id, externalThreadId: digits },
     });
     if (!conversation) {
@@ -1248,6 +1285,7 @@ export class InboxService {
         where: { id: conversation.id },
         data: { status: 'OPEN', ...(dto.customerName?.trim() ? { customerName: dto.customerName.trim() } : {}) },
       });
+    }
     }
     const templateName = dto.templateName?.trim() || 'hello_world';
     const message = await this.postMessage(conversation.id, {
@@ -1286,9 +1324,12 @@ export class InboxService {
     if (dto.direction === 'INTERNAL_NOTE' && (attachment || catalog || quickReplies || template)) {
       throw new BadRequestException('Internal notes are text only');
     }
-    const conversation = await this.prisma.inboxConversation.findFirst({
-      where: { tenantId, id },
-    });
+    const residue = this.drizzleResidue();
+    const conversation = residue
+      ? await residue.repository.conversationGuard(residue.tenantId, id)
+      : await this.prisma.inboxConversation.findFirst({
+          where: { tenantId, id },
+        });
     if (!conversation) throw new NotFoundException('Conversation not found');
     // Per-channel micro add-on: an outbound reply uses the channel, an
     // internal note does not. (In the app the channels service is
@@ -1317,10 +1358,15 @@ export class InboxService {
           // the send: reject with the same clear reason as a fresh
           // reply instead of enqueueing into a dead channel.
           if (conversation.channel !== 'WEBSITE') {
-            const conn = await this.prisma.inboxChannelConnection.findFirst({
-              where: { tenantId, id: conversation.connectionId },
-              select: { status: true },
-            });
+            const conn = residue
+              ? await residue.repository.connectionStatus(
+                  residue.tenantId,
+                  conversation.connectionId,
+                )
+              : await this.prisma.inboxChannelConnection.findFirst({
+                  where: { tenantId, id: conversation.connectionId },
+                  select: { status: true },
+                });
             if (!conn || conn.status !== 'CONNECTED') {
               throw new ConflictException(
                 this.disconnectedReplyMessage(conversation.channel),
@@ -1337,10 +1383,14 @@ export class InboxService {
     if (dto.direction === 'INTERNAL_NOTE') {
       status = 'RECORDED';
     } else {
-      const connection =
-        await this.prisma.inboxChannelConnection.findFirst({
-          where: { tenantId, id: conversation.connectionId },
-        });
+      const connection = residue
+        ? await residue.repository.connectionStatus(
+            residue.tenantId,
+            conversation.connectionId,
+          )
+        : await this.prisma.inboxChannelConnection.findFirst({
+            where: { tenantId, id: conversation.connectionId },
+          });
       const websiteOk =
         conversation.channel === 'WEBSITE' && this.channels
           ? await this.channels.websiteChatEnabled(tenantId)
@@ -1365,12 +1415,18 @@ export class InboxService {
 
     // Reply quote: resolved + snapshotted atomically with the message.
     // A note may quote anything; a public reply may never quote a note.
-    const quote = await resolveQuote(this.prisma as never, {
-      tenantId,
-      conversationId: id,
-      replyToMessageId: dto.replyToMessageId,
-      publicMessage: dto.direction === 'OUTBOUND',
-    });
+    const quote = residue
+      ? await residue.repository.resolveQuote(residue.tenantId, {
+          conversationId: id,
+          replyToMessageId: dto.replyToMessageId,
+          publicMessage: dto.direction === 'OUTBOUND',
+        })
+      : await resolveQuote(this.prisma as never, {
+          tenantId,
+          conversationId: id,
+          replyToMessageId: dto.replyToMessageId,
+          publicMessage: dto.direction === 'OUTBOUND',
+        });
 
     const metadata = contentMetadata({
       clientMessageId,
@@ -2646,6 +2702,14 @@ export class InboxService {
     const variants = conversation.customerPhone
       ? phoneVariants(conversation.customerPhone)
       : [];
+    const residue = this.drizzleResidue();
+    if (residue) {
+      return residue.repository.resolveCustomerProfile(
+        residue.tenantId,
+        conversation.customerId,
+        variants,
+      );
+    }
     let profile: { id: string; name: string; phone: string; email?: string | null; dateOfBirth?: Date | null; company?: string | null } | null = null;
     if (conversation.customerId) {
       profile = await this.prisma.customerProfile.findFirst({

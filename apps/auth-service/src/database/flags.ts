@@ -24,6 +24,12 @@ export const AUTH_DRIZZLE_CLOSURES = [
   // portainer by coordinator (not edited in batch E).
   'auth.direct-reads',
   'auth.internal-writes',
+  // Packet 36 batch D: org-limits count + provisionOrganization
+  // whole-op (src/org-limits.ts via database/org-ops.ts). Env
+  // companion AUTH_DRIZZLE_CLOSURE_AUTH_ORG_LIMITS owed in compose/
+  // .env.example/portainer by coordinator (shared files not edited
+  // in batch D); AUTH_DRIZZLE_CLOSURES list form works without it.
+  'auth.org-limits',
 ] as const;
 export type AuthDrizzleClosure = (typeof AUTH_DRIZZLE_CLOSURES)[number];
 
@@ -35,6 +41,7 @@ const CLOSURE_ENV_KEYS: Record<AuthDrizzleClosure, string> = {
   'auth.login-lockout': 'AUTH_DRIZZLE_CLOSURE_AUTH_LOGIN_LOCKOUT',
   'auth.direct-reads': 'AUTH_DRIZZLE_CLOSURE_AUTH_DIRECT_READS',
   'auth.internal-writes': 'AUTH_DRIZZLE_CLOSURE_AUTH_INTERNAL_WRITES',
+  'auth.org-limits': 'AUTH_DRIZZLE_CLOSURE_AUTH_ORG_LIMITS',
 };
 
 export interface AuthDrizzleFlags {
