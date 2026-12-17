@@ -143,7 +143,7 @@ export class TenantsController {
     @Param("id", ParseUUIDPipe) id: string,
     @CurrentPlatformUser() user?: { id: string; role: string },
   ) {
-    return this.lifecycle.resetOwnerPassword(id, user?.id);
+    return this.lifecycle.resetOwnerPassword(id, user?.id, user);
   }
 
   @Post(":id/purge")
@@ -152,7 +152,7 @@ export class TenantsController {
     @Param("id", ParseUUIDPipe) id: string,
     @CurrentPlatformUser() user?: { id: string; role: string },
   ) {
-    return this.lifecycle.purgeNow(id, user?.id);
+    return this.lifecycle.purgeNow(id, user?.id, user);
   }
 
   @Get(":id")

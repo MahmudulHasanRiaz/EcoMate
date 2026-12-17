@@ -1,10 +1,17 @@
-import { Injectable } from '@nestjs/common';
+import { Inject, Injectable, Optional } from '@nestjs/common';
 import { PrismaService } from '../prisma/prisma.service';
+import { DATABASE_SERVICE } from '../database/database.module';
+import type { DatabaseService } from '../database/database.service';
+import { CLOSURE_FLAGS, type ClosureFlagsService } from '../database/flags';
+import { getTenantContext } from '../tenancy/tenant-context';
+import { HrDrizzleRepository, selectHrReads } from './hr-drizzle.repository';
 import { dhakaToday, dhakaStartOfDay } from '../hr-attendance/attendance-date';
 import { OrderStaffPerformanceService } from '../orders/order-staff-performance.service';
 import { loadProfileDisplays } from '../common/identity/profile-display';
 
-const toNumber = (value: { toString(): string } | null | undefined): number =>
+const toNumber = (
+  value: { toString(): string } | string | null | undefined,
+): number =>
   value ? Number(value) : 0;
 
 @Injectable()
@@ -17,7 +24,15 @@ export class HrService {
     // 'ASSIGNED'/'STATUS_CHANGED', which no code path has ever written, so
     // every number rendered as a silent 0.
     private readonly staffPerformance: OrderStaffPerformanceService,
-  ) {}
+    // Drizzle read path (packet27-A, 'hr.reads', flag-off).
+    @Optional() @Inject(DATABASE_SERVICE) database?: DatabaseService,
+    @Optional() @Inject(CLOSURE_FLAGS) private flags?: ClosureFlagsService,
+  ) {
+    this.drizzleReads = database
+      ? new HrDrizzleRepository(database)
+      : undefined;
+  }
+  private readonly drizzleReads?: HrDrizzleRepository;
 
   /**
    * HR dashboard payload.
@@ -37,6 +52,21 @@ export class HrService {
     const todayStr = dhakaToday(now);
     const todayDate = dhakaStartOfDay(todayStr);
 
+    // packet27-A dual-path ('hr.reads', flag OFF): all 16 delegate
+    // legs in one read-only withTenant tx, or the Prisma legs below.
+    const drizzle = selectHrReads(
+      this.flags,
+      this.drizzleReads,
+      getTenantContext()?.tenantId,
+    );
+    const legs = drizzle
+      ? await drizzle.repository.overviewLegs(drizzle.tenantId, {
+          monthStart,
+          todayDate,
+          yesterdayDate: new Date(todayDate.getTime() - 86400000),
+          now,
+        })
+      : null;
     const [
       employeeCounts,
       pendingApprovals,
@@ -44,18 +74,31 @@ export class HrService {
       lastPeriodPayslip,
       payable,
       recentPayments,
-      // Attendance today
       attendanceToday,
       attendanceTotals,
-      // Live session states — AttendanceSession with no checkOutAt = active
       activeSessions,
-      // Pending leaves
       pendingLeaves,
-      // Tasks KPIs
       tasksCreatedToday,
       tasksCompletedToday,
       tasksPending,
-    ] = await Promise.all([
+    ] = legs
+      ? [
+          legs.employeeCounts,
+          legs.pendingApprovals,
+          legs.paidThisMonth,
+          legs.lastPeriodPayslip,
+          legs.payable,
+          legs.recentPayments,
+          legs.attendanceToday,
+          legs.attendanceTotals,
+          legs.activeSessions,
+          legs.pendingLeaves,
+          legs.tasksCreatedToday,
+          legs.tasksCompletedToday,
+          legs.tasksPending,
+        ]
+      : await Promise.all([
+
       this.prisma.employee.groupBy({ by: ['status'], _count: { _all: true } }),
       this.prisma.payslip.count({ where: { status: { in: ['draft', 'reviewed'] } } }),
       this.prisma.payslip.aggregate({
@@ -115,7 +158,7 @@ export class HrService {
         where: { status: 'done', updatedAt: { gte: todayDate, lt: new Date(todayDate.getTime() + 86400000) } },
       }),
       this.prisma.task.count({ where: { status: { notIn: ['done', 'canceled'] } } }),
-    ]);
+            ]);
 
     const total = employeeCounts.reduce((sum, row) => sum + row._count._all, 0);
     const byStatus = (name: string) =>
@@ -125,11 +168,19 @@ export class HrService {
     let lastPeriodNet = 0;
     if (lastPeriodPayslip?.periodKey) {
       lastPeriodKey = lastPeriodPayslip.periodKey;
-      const lastPeriodSum = await this.prisma.payslip.aggregate({
-        where: { periodKey: lastPeriodKey, status: { in: ['paid', 'approved'] } },
-        _sum: { netPay: true },
-      });
-      lastPeriodNet = toNumber(lastPeriodSum._sum.netPay);
+      lastPeriodNet = legs
+        ? toNumber(legs.lastPeriodNetSum)
+        : toNumber(
+            (
+              await this.prisma.payslip.aggregate({
+                where: {
+                  periodKey: lastPeriodKey,
+                  status: { in: ['paid', 'approved'] },
+                },
+                _sum: { netPay: true },
+              })
+            )._sum.netPay,
+          );
     }
 
     // Attendance: status counts for today
@@ -148,9 +199,11 @@ export class HrService {
 
     // Missing checkout: sessions from yesterday that still have no checkout
     const yesterdayDate = new Date(todayDate.getTime() - 86400000);
-    const missingCheckout = await this.prisma.attendanceSession.count({
-      where: { day: { date: yesterdayDate }, checkOutAt: null },
-    });
+    const missingCheckout = legs
+      ? legs.missingCheckout
+      : await this.prisma.attendanceSession.count({
+          where: { day: { date: yesterdayDate }, checkOutAt: null },
+        });
 
     // Order operations KPIs for this month.
     //
@@ -278,12 +331,14 @@ export class HrService {
       exceptions: {
         missingCheckout,
         pendingLeaveRequests: pendingLeaves,
-        overdueTasksTotal: await this.prisma.task.count({
-          where: {
-            status: { notIn: ['done', 'canceled'] },
-            dueDate: { lt: now },
-          },
-        }),
+        overdueTasksTotal: legs
+          ? legs.overdueTasksTotal
+          : await this.prisma.task.count({
+              where: {
+                status: { notIn: ['done', 'canceled'] },
+                dueDate: { lt: now },
+              },
+            }),
       },
     };
   }

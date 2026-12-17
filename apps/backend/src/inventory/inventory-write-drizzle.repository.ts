@@ -676,7 +676,7 @@ async function loadTransferRequestInTx(
   if (r.requestedBy) {
     const userRows = await tx.query(
       `SELECT u.id, u."firstName" AS "firstName", u."lastName" AS "lastName", u.email
-       FROM "UserProfile" u WHERE u.tenant_id = $1 AND u.id = $2 LIMIT 1`,
+       FROM "User" u WHERE u.tenant_id = $1 AND u.id = $2 LIMIT 1`,
       [tenantId, r.requestedBy],
     );
     requestedByUser = userRows.length

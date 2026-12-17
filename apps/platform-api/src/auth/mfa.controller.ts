@@ -123,9 +123,9 @@ export class MfaController {
   @UseGuards(LegacyAuthOnlyGuard)
   async challenge(@Body() dto: MfaChallengeDto, @Req() req: any) {
     const userId = await this.auth.verifyMfaToken(dto.mfaToken);
-    const user = await this.prisma.platformUser.findUnique({
-      where: { id: userId },
-    });
+    // Packet27-B: dual-path challenge read (auth.mfa.secrets;
+    // Prisma full-row until the purpose/job register + flag ON).
+    const user = await this.mfa.challengeUser(userId);
     if (!user || user.status !== 'ACTIVE' || !user.mfaEnabledAt) {
       throw new UnauthorizedException('MFA is not enabled for this account');
     }
@@ -133,8 +133,7 @@ export class MfaController {
     const meta = requestMeta(req);
     // Actor minted only after mfaToken verification above —
     // recovery-code consume runs under auth.mfa.secret.write
-    // with the account itself as audit actor (P12-B). The
-    // full-row user read stays pinned (batch A login legs).
+    // with the account itself as audit actor (P12-B).
     const ok = await this.mfa.verifyLoginCode(user, dto.code, {
       id: user.id,
       role: user.role,

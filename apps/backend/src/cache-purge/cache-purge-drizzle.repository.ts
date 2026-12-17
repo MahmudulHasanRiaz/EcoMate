@@ -11,9 +11,10 @@ import type { ClosureFlagsService, ClosureKey } from '../database/flags';
  * repository refuses any other key), and no exactly-once
  * semantics: a repeated bump simply stores a newer version,
  * exactly as on Prisma. Every other purge layer (backend
- * cache, Cloudflare, storefront revalidation) and the
- * storefront_url / getCacheVersion reads stay where they are;
- * they were never atomic with the bump on Prisma, so no
+ * cache, Cloudflare, storefront revalidation) stay where they
+ * are; packet27-A converts the storefront_url / getCacheVersion
+ * reads under new closure 'cache-purge.reads' (allowlisted keys
+ * only). They were never atomic with the bump on Prisma, so no
  * closure splits across pools.
  *
  * Parameterized pure SQL on tx.query (SQL-first, DEC-1): $1 is
@@ -73,6 +74,34 @@ export function selectCachePurgeWrites(
   }
   return { repository, tenantId };
 }
+
+/** Packet27-A read selection ('cache-purge.reads', flag OFF). */
+export function selectCachePurgeReads(
+  flags: ClosureFlagsService | undefined,
+  repository: CachePurgeDrizzleRepository | undefined,
+  tenantId: string | undefined,
+): { repository: CachePurgeDrizzleRepository; tenantId: string } | null {
+  if (!flags || !tenantId) return null;
+  if (!flags.isClosureEnabled('cache-purge.reads' as ClosureKey, tenantId)) {
+    return null;
+  }
+  if (!repository) {
+    throw new Error(
+      'Closure "cache-purge.reads" is enabled but DatabaseService ' +
+        'is not wired into CachePurgeModule; refusing to silently ' +
+        'fall back to Prisma',
+    );
+  }
+  return { repository, tenantId };
+}
+
+const READ_OPTIONS = {
+  accessMode: 'read-only',
+  operationClass: 'read',
+} as const;
+
+/** Non-secret SystemSetting keys this repository may read. */
+const READABLE_KEYS = new Set(['cache_version', 'storefront_url']);
 
 export class CachePurgeDrizzleRepository {
   constructor(private readonly database: Pick<DatabaseService, 'withTenant'>) {}
@@ -143,5 +172,36 @@ export class CachePurgeDrizzleRepository {
       }
       throw error;
     }
+  }
+
+  /**
+   * Packet27-A ('cache-purge.reads'): one SystemSetting value
+   * read, tenant-predicated, allowlisted non-secret keys only.
+   * Mirrors prisma.systemSetting.findFirst({ where: { key } })
+   * value-or-null shape used by getCacheVersion /
+   * resolveStorefrontUrl.
+   */
+  async getSettingValue(
+    tenantId: string,
+    key: string,
+  ): Promise<string | null> {
+    if (!READABLE_KEYS.has(key)) {
+      throw new Error(
+        `cache-purge.reads getSettingValue: refusing ` +
+          `SystemSetting key "${key}" (allowlist only)`,
+      );
+    }
+    return this.database.withTenant(
+      tenantId,
+      async (tx) => {
+        const rows = await tx.query<{ value: string }>(
+          `SELECT ss.value AS value FROM "SystemSetting" AS ss ` +
+            `WHERE ss.tenant_id = $1 AND ss.key = $2 LIMIT 1`,
+          [tenantId, key],
+        );
+        return rows[0]?.value ?? null;
+      },
+      READ_OPTIONS,
+    );
   }
 }

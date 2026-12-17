@@ -118,6 +118,9 @@ export const PLATFORM_PURPOSES = [
   'domains.secret.read',
   'domains.secret.write',
   'console-inbox.write',
+  // Packet27 residue purposes: system-only exact jobs.
+  'auth.mfa.challenge.read',
+  'tenants.public-read',
 ] as const;
 
 export type PlatformPurpose = (typeof PLATFORM_PURPOSES)[number];
@@ -183,7 +186,7 @@ export const PLATFORM_PURPOSE_ROLES: Readonly<
   'client-reviews.write': ['SUPERADMIN', 'BILLING'],
   'landing.write': ['SUPERADMIN', 'BILLING'],
   'media.write': ['SUPERADMIN', 'BILLING'],
-  'external-stores.write': [],
+  'external-stores.write': ['SUPERADMIN'],
   'domains.write': ['SUPERADMIN', 'BILLING', 'SUPPORT'],
   'features.write': ['SUPERADMIN', 'BILLING'],
   'settings.write': ['SUPERADMIN'],
@@ -245,6 +248,8 @@ export const PLATFORM_PURPOSE_ROLES: Readonly<
   'domains.secret.read': [],
   'domains.secret.write': ['SUPERADMIN', 'BILLING', 'SUPPORT'],
   'console-inbox.write': [],
+  'auth.mfa.challenge.read': [],
+  'tenants.public-read': [],
 };
 
 /**
@@ -277,6 +282,7 @@ export const PLATFORM_SECRET_PURPOSES: ReadonlySet<PlatformPurpose> =
     'settings.secret.write',
     'domains.secret.read',
     'domains.secret.write',
+    'auth.mfa.challenge.read',
   ]);
 
 /**
@@ -305,7 +311,7 @@ export const PLATFORM_PURPOSE_SYSTEM_JOBS: Readonly<
   'leads.write': [],
   'leads.export': [],
   'leads.public-capture': [],
-  'tenants.read': [],
+  'tenants.read': ['tenant-purge-sweep'],
   'plans.read': [],
   'billing.read': [
     'billing.quote-expire-list',
@@ -507,6 +513,8 @@ export const PLATFORM_PURPOSE_SYSTEM_JOBS: Readonly<
   'domains.secret.read': ['domain-verification', 'internal-domains'],
   'domains.secret.write': ['domain-verification', 'internal-domains'],
   'console-inbox.write': ['console-inbox-ensure'],
+  'auth.mfa.challenge.read': ['auth-mfa-challenge'],
+  'tenants.public-read': ['public-tenant-host'],
 };
 
 export type OperationClass = 'read' | 'write' | 'money';
@@ -605,6 +613,8 @@ export const PLATFORM_PURPOSE_DEFAULT_OPERATION_CLASS: Readonly<
   'domains.secret.read': 'read',
   'domains.secret.write': 'write',
   'console-inbox.write': 'write',
+  'auth.mfa.challenge.read': 'read',
+  'tenants.public-read': 'read',
 };
 
 /** Pre-auth public-capture surfaces (design §3, D2). Each source has

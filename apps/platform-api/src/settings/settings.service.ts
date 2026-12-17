@@ -2884,35 +2884,51 @@ export class SettingsService implements OnModuleInit {
       }
       value = next;
     }
-    if (this.secretWritesEnabledFor(key) && writeCtx) {
-      // P12-C secret write: operator identity + audit context
-      // required (controller threads it; settings.secret.write
-      // has no system job registered, so the lazy plaintext
-      // re-encryption migration — no writeCtx — stays Prisma
-      // until the coordinator registers a migrate job; see
-      // P12-C report). Audit after is presence only.
-      if (!writeCtx.actor?.id || !writeCtx.actor.role) {
+    if (this.secretWritesEnabledFor(key)) {
+      // P12-C secret write, Packet27-B migrate leg wired:
+      // operator updates carry writeCtx (controller threads it);
+      // the lazy plaintext re-encryption migration (no writeCtx,
+      // read*Stored boot/reload legs) mints the registered
+      // SYSTEM job 'settings-migrate' for purpose
+      // settings.secret.write. Audit after is presence only —
+      // the stored value never enters the audit payload. The
+      // migrate leg gains one SYSTEM audit row vs Prisma's
+      // unaudited store (D1).
+      if (writeCtx && (!writeCtx.actor?.id || !writeCtx.actor.role)) {
         throw new BadRequestException(
           'Operator identity with role is required for this write',
         );
       }
-      const ctx = mintOperatorContext({
-        operatorId: writeCtx.actor.id,
-        role: writeCtx.actor.role as PlatformRole,
-        purpose: 'settings.secret.write' as PlatformPurpose,
-        operationClass: 'write',
-      });
+      const ctx = writeCtx
+        ? mintOperatorContext({
+            operatorId: writeCtx.actor!.id,
+            role: writeCtx.actor!.role as PlatformRole,
+            purpose: 'settings.secret.write' as PlatformPurpose,
+            operationClass: 'write',
+          })
+        : mintSystemContext({
+            job: 'settings-migrate',
+            purpose: 'settings.secret.write' as PlatformPurpose,
+            operationClass: 'write',
+          });
       await this.platformDb!.withPlatform(
         ctx,
         (tx) => upsertSecretSetting(tx, key, value, new Date()),
         {
-          audit: {
-            action: writeCtx.action,
-            entity: 'PlatformSetting',
-            entityId: writeCtx.entityId,
-            before: writeCtx.before,
-            after: writeCtx.after ?? { key, updated: true },
-          },
+          audit: writeCtx
+            ? {
+                action: writeCtx.action,
+                entity: 'PlatformSetting',
+                entityId: writeCtx.entityId,
+                before: writeCtx.before,
+                after: writeCtx.after ?? { key, updated: true },
+              }
+            : {
+                action: 'settings.secret.reencrypted',
+                entity: 'PlatformSetting',
+                entityId: key,
+                after: { key, updated: true },
+              },
         },
       );
       return;

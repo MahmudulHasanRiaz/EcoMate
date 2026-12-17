@@ -35,13 +35,15 @@ import {
   InjectClosureFlags,
   InjectPlatformDatabase,
   PLATFORM_CLOSURE_REGISTRY,
+  PLATFORM_PURPOSE_SYSTEM_JOBS,
   PlatformDatabaseService,
   mintOperatorContext,
+  mintSystemContext,
   type PlatformClosureKey,
   type PlatformPurpose,
   type PlatformRole,
 } from "../database";
-import { tenantById } from "./tenants.drizzle";
+import { purgeDueTenantsRow, tenantById } from "./tenants.drizzle";
 import {
   restoreTenant,
   softDeleteTenant,
@@ -322,8 +324,15 @@ export class TenantLifecycleService implements OnModuleInit, OnModuleDestroy {
    * Triggers the tenant's existing OTP reset for the owner. The platform never
    * sets or receives a password.
    */
-  async resetOwnerPassword(id: string, actorId?: string) {
-    const tenant = await this.prisma.tenant.findUnique({ where: { id } });
+  async resetOwnerPassword(
+    id: string,
+    actorId?: string,
+    actor?: TenantActor,
+  ) {
+    // Packet27-B guard read dual-path (tenants.reads, operator
+    // threaded from controller); external reset fetch + secret
+    // stay outside any tx, unchanged.
+    const tenant = await this.readTenant(id, actor);
     if (!tenant) throw new NotFoundException("Tenant not found");
 
     const secret = process.env.INTERNAL_SERVICE_SECRET;
@@ -748,8 +757,10 @@ export class TenantLifecycleService implements OnModuleInit, OnModuleDestroy {
     return { deleted, bytesFreed };
   }
 
-  async purgeNow(id: string, actorId?: string) {
-    const tenant = await this.prisma.tenant.findUnique({ where: { id } });
+  async purgeNow(id: string, actorId?: string, actor?: TenantActor) {
+    // Packet27-B guard read dual-path (tenants.reads); purge
+    // deletes/export/external fetch stay pinned (destructive).
+    const tenant = await this.readTenant(id, actor);
     if (!tenant) throw new NotFoundException("Tenant not found");
     if (tenant.status !== "DELETED" || !tenant.deletedAt) {
       throw new BadRequestException("Tenant must be soft-deleted before purge");
@@ -773,12 +784,34 @@ export class TenantLifecycleService implements OnModuleInit, OnModuleDestroy {
       return { deleted: 0, bytesFreed: 0 };
     });
     const cutoff = new Date(now - retentionDays() * 86_400_000);
-    const due = await this.prisma.tenant.findMany({
-      // isSystem: the console-inbox system tenant is never purged.
-      where: { status: "DELETED", deletedAt: { lte: cutoff }, isSystem: false },
-      orderBy: { deletedAt: "asc" },
-      take: 25,
-    });
+    // Packet27-B due-scan dual-path (tenants.reads SYSTEM job
+    // 'tenant-purge-sweep'; COORDINATOR adds the job to
+    // PLATFORM_PURPOSE_SYSTEM_JOBS['tenants.read'] — guard keeps
+    // Prisma until then). Purge execution stays pinned.
+    const due =
+      this.platformDb &&
+      this.closureFlags?.isEnabled("tenants.reads") &&
+      (
+        PLATFORM_PURPOSE_SYSTEM_JOBS["tenants.read"] as readonly string[]
+      ).includes("tenant-purge-sweep")
+        ? await this.platformDb.withPlatform(
+            mintSystemContext({
+              job: "tenant-purge-sweep",
+              purpose: "tenants.read",
+              operationClass: "read",
+            }),
+            (tx) => purgeDueTenantsRow(tx, cutoff),
+          )
+        : await this.prisma.tenant.findMany({
+            // isSystem: the console-inbox system tenant is never purged.
+            where: {
+              status: "DELETED",
+              deletedAt: { lte: cutoff },
+              isSystem: false,
+            },
+            orderBy: { deletedAt: "asc" },
+            take: 25,
+          });
 
     let purged = 0;
     let failed = 0;

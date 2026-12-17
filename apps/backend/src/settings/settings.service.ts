@@ -2,7 +2,11 @@ import { Inject, Injectable, Optional } from '@nestjs/common';
 import { PrismaService } from '../prisma/prisma.service';
 import { DATABASE_SERVICE } from '../database/database.module';
 import type { DatabaseService } from '../database/database.service';
-import { CLOSURE_FLAGS, type ClosureFlagsService } from '../database/flags';
+import {
+  CLOSURE_FLAGS,
+  type ClosureFlagsService,
+  type ClosureKey,
+} from '../database/flags';
 import { getTenantContext, requireTenantId } from '../tenancy/tenant-context';
 import { SettingsDrizzleRepository } from './settings-drizzle.repository';
 import { UpdateProfileDto } from './dto/update-profile.dto';
@@ -74,10 +78,37 @@ export class SettingsService {
     return { repository: this.drizzleWrites, tenantId: requireTenantId() };
   }
 
+  /** Packet27-A dual-path read selection ('settings.reads', flag OFF). */
+  private drizzleRead(): {
+    repository: SettingsDrizzleRepository;
+    tenantId: string;
+  } | null {
+    const tenantId = getTenantContext()?.tenantId;
+    if (
+      !this.flags?.isClosureEnabled('settings.reads' as ClosureKey, tenantId)
+    ) {
+      return null;
+    }
+    if (!this.drizzleWrites) {
+      throw new Error(
+        'Closure "settings.reads" is enabled but DatabaseService ' +
+          'is not wired into SettingsModule; refusing to silently ' +
+          'fall back to Prisma',
+      );
+    }
+    return { repository: this.drizzleWrites, tenantId: requireTenantId() };
+  }
+
   async getSettings(userId: string) {
-    let settings = await this.prisma.userSettings.findFirst({
-      where: { userId },
-    });
+    const drizzle = this.drizzleRead();
+    const legs = drizzle
+      ? await drizzle.repository.getSettingsLegs(drizzle.tenantId, userId)
+      : null;
+    let settings = legs
+      ? legs.settings
+      : await this.prisma.userSettings.findFirst({
+          where: { userId },
+        });
 
     if (!settings) {
       settings = await this.prisma.userSettings.create({
@@ -92,10 +123,12 @@ export class SettingsService {
     // required there), so the form shows the operator's real identity.
     // An explicitly saved UserSettings value still wins. Bio has no
     // account-level source and stays empty until set.
-    const account = await this.prisma.userProfile.findFirst({
-      where: { id: userId },
-      select: { username: true, email: true },
-    });
+    const account = legs
+      ? legs.account
+      : await this.prisma.userProfile.findFirst({
+          where: { id: userId },
+          select: { username: true, email: true },
+        });
 
     return {
       profile: {

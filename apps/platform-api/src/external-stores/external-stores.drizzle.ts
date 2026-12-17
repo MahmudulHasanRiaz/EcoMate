@@ -356,3 +356,34 @@ export async function forceUnbindPreReadRow(
       tenants.length === 0 ? null : (tenants[0].slug as string),
   };
 }
+
+/**
+ * Packet27-B forceUnbind delete leg: conditional DELETE scoped to
+ * the pre-read tenant (defence in depth — a binding re-claimed by
+ * another tenant between release and delete is never deleted).
+ * Returns the deleted guard fields for the D1 audit before-shape;
+ * identityFingerprint is never selected. Null = already gone /
+ * tenant mismatch (caller synthesises the Prisma-era outcome).
+ */
+export async function deleteBindingRow(
+  tx: PlatformTx,
+  tenantId: string,
+  storeId: string,
+): Promise<{
+  provider: string;
+  domainNormalised: string | null;
+  status: string;
+} | null> {
+  const rows = await tx.query(
+    'DELETE FROM "TenantExternalStoreBinding" ' +
+      'WHERE "storeId" = $1 AND "tenantId" = $2 ' +
+      'RETURNING provider, "domainNormalised", status',
+    [storeId, tenantId],
+  );
+  if (rows.length === 0) return null;
+  return {
+    provider: rows[0].provider as string,
+    domainNormalised: rows[0].domainNormalised as string | null,
+    status: rows[0].status as string,
+  };
+}

@@ -40,6 +40,10 @@ import {
   StoresWritesDrizzleRepository,
   storesDrizzleWrite,
 } from '../stores-writes-drizzle.repository';
+import {
+  StoresSyncExactlyOnceDrizzleRepository,
+  storesSyncExactlyOnce,
+} from '../stores-sync-exactly-once-drizzle.repository';
 import { getTenantContext } from '../../tenancy/tenant-context';
 import { SyncRunService } from '../sync/sync-run.service';
 import { SyncQueuesService } from '../sync/sync-queues.service';
@@ -123,16 +127,31 @@ export class WebhookFailuresService {
     this.drizzleWrites = database
       ? new StoresWritesDrizzleRepository(database)
       : undefined;
+    this.drizzleSync = database
+      ? new StoresSyncExactlyOnceDrizzleRepository(database)
+      : undefined;
   }
 
   private readonly drizzleReads?: StoresDrizzleRepository;
   private readonly drizzleWrites?: StoresWritesDrizzleRepository;
+  private readonly drizzleSync?: StoresSyncExactlyOnceDrizzleRepository;
 
   /** Packet19a ('stores.writes', flag OFF): ignore + day-bucket
-   * record only. Delivery-keyed record/resolve + replay stay
-   * Prisma — sync exactly-once (see writes repository header). */
+   * record only. Delivery-keyed record/resolve + replay
+   * convert under packet27-D 'stores.sync-exactly-once'. */
   private drizzleWrite() {
     return storesDrizzleWrite(this.flags, this.drizzleWrites);
+  }
+
+  /**
+   * Packet27-D ('stores.sync-exactly-once', flag OFF):
+   * delivery-keyed record/resolve + replay pre-read convert
+   * whole-method (atomic upsert / one-tx resolve); replay
+   * enqueue stays post-read external, begin/finish convert
+   * with SyncRunService. Context-less intake stays Prisma.
+   */
+  private drizzleSyncOnce() {
+    return storesSyncExactlyOnce(this.flags, this.drizzleSync);
   }
 
   /**
@@ -212,9 +231,12 @@ export class WebhookFailuresService {
     storeId: string,
     actorId?: string,
   ): Promise<{ replayed: boolean; runId: string; jobId: string }> {
-    const row: any = await this.prisma.storeWebhookFailure.findUnique({
-      where: { id: failureId },
-    });
+    const drizzle = this.drizzleSyncOnce();
+    const row: any = drizzle
+      ? await drizzle.repository.webhookFailureById(drizzle.tenantId, failureId)
+      : await this.prisma.storeWebhookFailure.findUnique({
+          where: { id: failureId },
+        });
     if (!row || row.storeId !== storeId) {
       throw new NotFoundException('Webhook failure not found');
     }
@@ -286,9 +308,13 @@ export class WebhookFailuresService {
    * (the processor calls this after the re-fetch). Returns true when
    * the row flipped to RESOLVED.
    */
-  // PINNED Prisma (packet19a): verified replay resolution is
-  // sync exactly-once — excluded from 'stores.writes'.
   async resolveReplay(failureId: string, storeId: string, externalOrderId: string): Promise<boolean> {
+    const drizzle = this.drizzleSyncOnce();
+    if (drizzle) {
+      return drizzle.repository.resolveReplayFailure(
+        drizzle.tenantId, failureId, storeId, externalOrderId,
+      );
+    }
     const mapping = await this.prisma.storeOrderMapping.findUnique({
       where: { storeId_externalOrderId: { storeId, externalOrderId } },
     });
@@ -304,8 +330,13 @@ export class WebhookFailuresService {
    * Resolve any OPEN row for a delivery whose ingest eventually
    * succeeded (BullMQ retry). Returns the number of rows resolved.
    */
-  // PINNED Prisma (packet19a): delivery-key exactly-once.
   async resolveByDeliveryKey(deliveryKey: string): Promise<number> {
+    const drizzle = this.drizzleSyncOnce();
+    if (drizzle) {
+      return drizzle.repository.resolveFailuresByDeliveryKey(
+        drizzle.tenantId, deliveryKey,
+      );
+    }
     const res = await this.prisma.storeWebhookFailure.updateMany({
       where: { deliveryKey, status: 'OPEN' as any },
       data: { status: 'RESOLVED' as any, resolvedAt: new Date() },
@@ -345,10 +376,18 @@ export class WebhookFailuresService {
     };
   }
 
-  // PINNED Prisma (packet19a): deliveryKey dedupe/occurrences
-  // is the exactly-once record — excluded from 'stores.writes'.
   private async recordByDeliveryKey(input: FailurePayloadInput): Promise<unknown> {
     const deliveryKey = input.deliveryKey as string;
+    const drizzle = this.drizzleSyncOnce();
+    if (drizzle) {
+      return drizzle.repository.recordFailureByDeliveryKey(drizzle.tenantId, {
+        storeId: input.storeId ?? null,
+        deliveryKey,
+        topic: input.topic ?? null,
+        reason: input.reason,
+        payload: input.payload ?? null,
+      });
+    }
     const existing: any = await this.prisma.storeWebhookFailure.findUnique({
       where: { deliveryKey },
     });

@@ -7,6 +7,7 @@ import type { DatabaseService } from '../database/database.service';
 import { CLOSURE_FLAGS, type ClosureFlagsService } from '../database/flags';
 import {
   CachePurgeDrizzleRepository,
+  selectCachePurgeReads,
   selectCachePurgeWrites,
 } from './cache-purge-drizzle.repository';
 
@@ -160,6 +161,19 @@ export class CachePurgeService {
 
   /** Current cache version, or null when no purge has ever run. */
   async getCacheVersion(): Promise<{ version: string | null }> {
+    const drizzle = selectCachePurgeReads(
+      this.flags,
+      this.drizzleWrites,
+      this.currentTenantId(),
+    );
+    if (drizzle) {
+      return {
+        version: await drizzle.repository.getSettingValue(
+          drizzle.tenantId,
+          CACHE_VERSION_KEY,
+        ),
+      };
+    }
     const row = await this.prisma.systemSetting.findFirst({
       where: { key: CACHE_VERSION_KEY },
     });
@@ -489,9 +503,22 @@ export class CachePurgeService {
     // outcome honestly.
     let stored: { value: string } | null = null;
     try {
-      stored = await this.prisma.systemSetting.findFirst({
-        where: { key: 'storefront_url' },
-      });
+      const drizzle = selectCachePurgeReads(
+        this.flags,
+        this.drizzleWrites,
+        this.currentTenantId(),
+      );
+      if (drizzle) {
+        const value = await drizzle.repository.getSettingValue(
+          drizzle.tenantId,
+          'storefront_url',
+        );
+        stored = value === null ? null : { value };
+      } else {
+        stored = await this.prisma.systemSetting.findFirst({
+          where: { key: 'storefront_url' },
+        });
+      }
     } catch (error) {
       this.logger.warn(
         `Could not read storefront_url setting, falling back to env: ${safeMessage(error)}`,

@@ -249,3 +249,62 @@ export async function clearMfaSecretState(
     [userId, now],
   );
 }
+
+/**
+ * Packet27-B MFA challenge user read (login second step). The
+ * controller's full-row Prisma read, narrowed to exactly the
+ * columns the challenge flow consumes: status/mfaEnabledAt
+ * guard, lockout fields (assertNotLocked/recordFailedLogin),
+ * role (actor mint after mfaToken verification), and the
+ * encrypted mfaSecret + recovery-code HASHES verifyLoginCode
+ * checks app-side. passwordHash/mfaPendingSecret are never
+ * selected. Identity: SYSTEM job 'auth-mfa-challenge' under
+ * purpose 'auth.mfa.challenge.read' — minted only AFTER
+ * verifyMfaToken proves the subject (guard-identity
+ * precedent); COORDINATOR registers purpose (roles [],
+ * system jobs ['auth-mfa-challenge'], default 'read',
+ * classes ['read'], secret-purpose list) before flag ON;
+ * the service guard keeps Prisma until then.
+ */
+export interface MfaChallengeUser {
+  id: string;
+  role: string;
+  status: string;
+  mfaEnabledAt: Date | null;
+  lockedUntil: Date | null;
+  failedLoginCount: number | null;
+  mfaSecret: string | null;
+  mfaRecoveryCodes: string[];
+}
+
+export async function mfaChallengeUserRow(
+  tx: PlatformTx,
+  userId: string,
+): Promise<MfaChallengeUser | null> {
+  const rows = await tx.query(
+    'SELECT id, role::text AS role, status::text AS status, ' +
+      '("mfaEnabledAt" AT TIME ZONE \'UTC\') AS "mfaEnabledAt", ' +
+      '("lockedUntil" AT TIME ZONE \'UTC\') AS "lockedUntil", ' +
+      '"failedLoginCount", "mfaSecret", "mfaRecoveryCodes" ' +
+      'FROM "PlatformUser" WHERE id = $1',
+    [userId],
+  );
+  if (rows.length === 0) return null;
+  const row = rows[0];
+  const asDate = (v: unknown): Date | null =>
+    v === null || v === undefined
+      ? null
+      : v instanceof Date
+        ? v
+        : new Date(v as string);
+  return {
+    id: row.id as string,
+    role: row.role as string,
+    status: row.status as string,
+    mfaEnabledAt: asDate(row.mfaEnabledAt),
+    lockedUntil: asDate(row.lockedUntil),
+    failedLoginCount: row.failedLoginCount as number | null,
+    mfaSecret: row.mfaSecret as string | null,
+    mfaRecoveryCodes: (row.mfaRecoveryCodes as string[] | null) ?? [],
+  };
+}

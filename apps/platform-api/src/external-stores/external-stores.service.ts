@@ -14,6 +14,7 @@ import {
   InjectClosureFlags,
   InjectPlatformDatabase,
   PLATFORM_CLOSURE_REGISTRY,
+  PLATFORM_PURPOSE_ROLES,
   PlatformDatabaseService,
   mintOperatorContext,
   mintSystemContext,
@@ -31,6 +32,7 @@ import type { SettableBindingStatus } from "./dto/update-binding-status.dto";
 import { correlationHeaders } from "../observability/request-context";
 import {
   bindingByStoreId,
+  deleteBindingRow,
   deletePendingBinding,
   ExpireGateEmpty,
   expirePendingBindings as expirePendingBindingsSql,
@@ -517,11 +519,21 @@ export class ExternalStoresService implements OnModuleInit, OnModuleDestroy {
   }
 
   /**
-   * P11-B: pre-read leg dual-path (external-stores.reads,
-   * operator-conditional). Delete+audit PINNED on Prisma:
-   * external tenant-backend fetch + INTERNAL_SERVICE_SECRET runs
-   * before the delete (never inside a tx) and the writes purpose
-   * is system-only, so SQL would lose SUPERADMIN attribution.
+   * P11-B pre-read leg dual-path (external-stores.reads,
+   * operator-conditional). Packet27-B delete+audit leg:
+   * external tenant-backend fetch + INTERNAL_SERVICE_SECRET
+   * still runs before the delete (never inside a tx); the
+   * delete + D1 audit then commit in one withPlatform tx
+   * under the operator identity (SUPERADMIN attribution
+   * preserved). COORDINATOR: add 'SUPERADMIN' to
+   * PLATFORM_PURPOSE_ROLES['external-stores.write'] (today
+   * system-only []); until that lands the role-registration
+   * guard below keeps this leg on Prisma even with
+   * external-stores.writes ON — fail-to-Prisma, never a mint
+   * throw. Divergence: Prisma delete+audit were two steps
+   * (audit fail-open after delete); SQL is atomic fail-closed,
+   * and a binding gone/re-claimed between release and delete
+   * answers the generic 404 instead of Prisma's P2025 500.
    *
    * Operator force-unbind (console): releases the store's identity on
    * BOTH sides, freeing the fingerprint for another tenant (§8.2.2).
@@ -566,6 +578,46 @@ export class ExternalStoresService implements OnModuleInit, OnModuleDestroy {
       throw new NotFoundException(BINDING_NOT_FOUND);
     }
     await this.releaseTenantStoreIdentity(tenantId, storeId, tenantSlug);
+    if (
+      this.writesEnabled() &&
+      actor?.id &&
+      actor?.role &&
+      (PLATFORM_PURPOSE_ROLES[WRITE_PURPOSE] as readonly string[]).includes(
+        actor.role,
+      )
+    ) {
+      const deleted = await this.platformDb!.withPlatform(
+        mintOperatorContext({
+          operatorId: actor.id,
+          role: actor.role as PlatformRole,
+          purpose: WRITE_PURPOSE,
+          operationClass: "write",
+          tenantIds: [tenantId],
+        }),
+        async (tx) => {
+          const row = await deleteBindingRow(tx, tenantId, storeId);
+          // Throw inside the tx: rollback, no audit row for a
+          // no-op delete (D1 — audit only with the mutation).
+          if (!row) throw new NotFoundException(BINDING_NOT_FOUND);
+          return row;
+        },
+        {
+          audit: (row) => ({
+            tenantId,
+            action: "tenant.external_store.unbind",
+            entity: "TenantExternalStoreBinding",
+            entityId: storeId,
+            before: {
+              provider: row.provider,
+              domainNormalised: row.domainNormalised,
+              status: row.status,
+            },
+          }),
+        },
+      );
+      void deleted;
+      return { unbound: true, storeId };
+    }
     await this.prisma.tenantExternalStoreBinding.delete({
       where: { storeId },
     });

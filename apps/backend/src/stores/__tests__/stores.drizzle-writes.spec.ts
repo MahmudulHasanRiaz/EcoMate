@@ -15,16 +15,22 @@ import { SyncOpsController } from '../sync/sync-ops.controller';
  * embedded-PG proof: test/golden/
  * packet19a-stores-writes.golden.spec.ts (DEC-22).
  *
- * PINNED Prisma (asserted below): StoreCredential create
- * (token/credential), delivery-keyed webhook-failure
- * record/resolve + replay (sync exactly-once), SyncRun
- * begin/finish + attempts, product/stock/category sync,
- * order ingest/push. No stock/money write is converted.
+ * PINNED Prisma under 'stores.writes' (asserted below):
+ * StoreCredential create (token/credential), product/stock/
+ * category sync, order ingest/push. Delivery-keyed failure
+ * record/resolve + SyncRun lifecycle converted separately
+ * under packet27-D 'stores.sync-exactly-once' (flag OFF
+ * here). No stock/money write is converted.
  */
 const TENANT_ID = '11111111-2222-4333-8444-555555555555';
 const REGISTRY = {
   'stores.reads': { owner: 'drizzle-migration', description: 't', expiry: 't' },
   'stores.writes': {
+    owner: 'drizzle-migration',
+    description: 't',
+    expiry: 't',
+  },
+  'stores.sync-exactly-once': {
     owner: 'drizzle-migration',
     description: 't',
     expiry: 't',

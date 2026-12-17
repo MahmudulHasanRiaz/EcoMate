@@ -143,7 +143,7 @@ describe('PLATFORM_PURPOSE_SYSTEM_JOBS (P12-D)', () => {
         purpose: 'users.password.write',
       }),
     ).toThrow(PlatformPurposeMismatchError);
-    expect(PLATFORM_SECRET_PURPOSES.size).toBe(18);
+    expect(PLATFORM_SECRET_PURPOSES.size).toBe(19); // +auth.mfa.challenge.read packet27
   });
 
   it('secret operation classes are strict single-class', () => {

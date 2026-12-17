@@ -15,8 +15,11 @@ import {
   ClosureFlagsService,
   InjectClosureFlags,
   InjectPlatformDatabase,
+  PLATFORM_PURPOSES,
+  PLATFORM_PURPOSE_SYSTEM_JOBS,
   PlatformDatabaseService,
   mintOperatorContext,
+  mintSystemContext,
   type PlatformAuditDescriptor,
   type PlatformClosureKey,
   type PlatformPurpose,
@@ -42,6 +45,7 @@ import {
   activateMfaSecret,
   clearMfaSecretState,
   consumeMfaRecoveryCode,
+  mfaChallengeUserRow,
   readMfaSecretState,
   regenerateMfaRecoveryCodes,
   setupMfaPendingSecret,
@@ -172,6 +176,40 @@ export class MfaService {
     return this.secretsEnabled() && actor?.id && actor?.role
       ? actor
       : undefined;
+  }
+
+  /**
+   * Packet27-B challenge user read: SQL under auth.mfa.secrets
+   * when the coordinator-registered purpose/job exist (guard
+   * below — fail-to-Prisma until then, never a mint throw);
+   * Prisma full-row byte-identical otherwise. Caller
+   * (MfaController.challenge) has already verified the
+   * mfaToken, so the SYSTEM identity is minted after proof of
+   * subject, never from request data.
+   */
+  async challengeUser(userId: string) {
+    const purpose = 'auth.mfa.challenge.read' as PlatformPurpose;
+    if (
+      this.secretsEnabled() &&
+      (PLATFORM_PURPOSES as readonly string[]).includes(purpose) &&
+      (
+        PLATFORM_PURPOSE_SYSTEM_JOBS[purpose] as
+          | readonly string[]
+          | undefined
+      )?.includes('auth-mfa-challenge')
+    ) {
+      return this.platformDb!.withPlatform(
+        mintSystemContext({
+          job: 'auth-mfa-challenge',
+          purpose,
+          operationClass: 'read',
+        }),
+        (tx) => mfaChallengeUserRow(tx, userId),
+      );
+    }
+    return this.prisma.platformUser.findUnique({
+      where: { id: userId },
+    });
   }
 
   private async loadUser(userId: string) {

@@ -76,6 +76,11 @@ function makeDatabase(rows: Record<string, unknown>[] = [rawRow]) {
 }
 
 const REGISTRY_WITH_SETTINGS_WRITES = {
+  'settings.reads': {
+    owner: 'drizzle-migration',
+    description: 'settings.reads fixture (packet27).',
+    expiry: 'Remove with the settings.reads Prisma path at L3.',
+  },
   'settings.writes': {
     owner: 'drizzle-migration',
     description: 'test registry entry',

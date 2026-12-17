@@ -9,9 +9,10 @@ import type { UserSettingsRow } from '../database/schema/user-settings';
  * four preference upserts (updateProfile / updateAccount /
  * updateAppearance / updateNotifications — plain string/boolean
  * preference columns, no money/stock/secret/exactly-once surface;
- * upsertPreferences below). getSettings' create-if-missing leg and
- * every read stay on Prisma; a logical operation never splits
- * writes across the two pools (PLAN-v3 §3.6).
+ * upsertPreferences below). Packet27-A adds getSettings whole
+ * under new closure 'settings.reads' (findFirst + create-if-
+ * missing + UserProfile fallback read, ONE read-write tx — the
+ * create leg never splits from its reads).
  *
  * Why parameterized pure SQL on tx.query instead of the Drizzle query
  * builder: Boss's SQL-first principle (DECISIONS.md, PLAN-v3 §1.5) —
@@ -300,6 +301,100 @@ export class SettingsDrizzleRepository {
           );
         }
         return mapUserSettingsRow(rows[0]);
+      },
+      { accessMode: 'read-write', operationClass: 'write' },
+    );
+  }
+
+  /**
+   * Packet27-A ('settings.reads'): getSettings legs in ONE
+   * read-write tx — UserSettings findFirst by userId, create-if-
+   * missing (DB defaults, app-generated id), UserProfile
+   * username/email fallback read. Create race: Prisma's
+   * find-then-create races to P2002 on the ("userId") unique;
+   * here INSERT ... ON CONFLICT ("userId") DO NOTHING then
+   * re-select tenant-predicated, so a same-tenant race returns
+   * the winner's row (hardening, pinned) and a cross-tenant
+   * conflicting row yields no visible row -> coded P2002, the
+   * Prisma error shape. FK to UserProfile: missing profile ->
+   * 23503 mapped to coded P2003 (Prisma create parity).
+   */
+  async getSettingsLegs(
+    tenantId: string,
+    userId: string,
+  ): Promise<{
+    settings: UserSettingsRow;
+    account: { username: string; email: string } | null;
+  }> {
+    return this.database.withTenant(
+      tenantId,
+      async (tx) => {
+        let rows = await tx.query(
+          `SELECT ${USER_SETTINGS_COLUMNS} FROM "UserSettings" ` +
+            `WHERE tenant_id = $1 AND "userId" = $2 LIMIT 1`,
+          [tenantId, userId],
+        );
+        if (rows.length === 0) {
+          try {
+            rows = await tx.query(
+              `INSERT INTO "UserSettings" AS us ` +
+                `(tenant_id, id, "userId", "createdAt", "updatedAt") ` +
+                `VALUES ($1, $2, $3, (now() AT TIME ZONE 'UTC'), ` +
+                `(now() AT TIME ZONE 'UTC')) ` +
+                `ON CONFLICT ("userId") DO NOTHING ` +
+                `RETURNING ${USER_SETTINGS_COLUMNS.split(', ')
+                  .map((c) =>
+                    c.startsWith('(') ? c.replace('("', '(us."') : `us.${c}`,
+                  )
+                  .join(', ')}`,
+              [tenantId, randomUUID(), userId],
+            );
+          } catch (err) {
+            const code = (err as { code?: string })?.code;
+            if (code === '23503') {
+              const e = new Error(
+                'Foreign key constraint failed (UserSettings)',
+              ) as Error & { code: string };
+              e.code = 'P2003';
+              throw e;
+            }
+            if (code === '42501') {
+              const e = new Error(
+                'Unique constraint failed (UserSettings.userId)',
+              ) as Error & { code: string };
+              e.code = 'P2002';
+              throw e;
+            }
+            throw err;
+          }
+          if (rows.length === 0) {
+            rows = await tx.query(
+              `SELECT ${USER_SETTINGS_COLUMNS} FROM "UserSettings" ` +
+                `WHERE tenant_id = $1 AND "userId" = $2 LIMIT 1`,
+              [tenantId, userId],
+            );
+          }
+          if (rows.length === 0) {
+            const e = new Error(
+              'Unique constraint failed (UserSettings.userId)',
+            ) as Error & { code: string };
+            e.code = 'P2002';
+            throw e;
+          }
+        }
+        const accountRows = await tx.query<{
+          username: string;
+          email: string;
+        }>(
+          `SELECT up.username AS username, up.email AS email ` +
+            `FROM "User" AS up ` +
+            `WHERE up.tenant_id = $1 AND up.id = $2 LIMIT 1`,
+          [tenantId, userId],
+        );
+        return {
+          settings: mapUserSettingsRow(rows[0]),
+          account: accountRows[0] ?? null,
+        };
       },
       { accessMode: 'read-write', operationClass: 'write' },
     );

@@ -658,3 +658,72 @@ export async function subscriptionByTenantId(
   );
   return rows.length > 0 ? mapSubscription(rows[0]) : null;
 }
+
+/**
+ * Packet27-B public tenant-host lookup (GET /public/tenants/:id/host):
+ * tenant identity + primary-first usable domain host in one read
+ * tx. No PII (id/slug/name/host are public DNS info);
+ * verificationToken never selected. Null tenant / null host =
+ * the controller's two 404s, in Prisma order. Domain order:
+ * isPrimary DESC, createdAt ASC, id ASC tiebreaker (Prisma left
+ * same-instant order unspecified).
+ */
+export async function publicTenantHostRow(
+  tx: PlatformTx,
+  tenantId: string,
+): Promise<{
+  tenant: { id: string; slug: string; name: string } | null;
+  host: string | null;
+}> {
+  const tenants = await tx.query(
+    'SELECT id, slug, name FROM "Tenant" WHERE id = $1 LIMIT 1',
+    [tenantId],
+  );
+  if (tenants.length === 0) return { tenant: null, host: null };
+  const domains = await tx.query(
+    'SELECT host FROM "TenantDomain" WHERE "tenantId" = $1 ' +
+      "AND status IN ('VERIFIED', 'ACTIVE') " +
+      'ORDER BY "isPrimary" DESC, "createdAt" ASC, id ASC LIMIT 1',
+    [tenantId],
+  );
+  return {
+    tenant: {
+      id: tenants[0].id as string,
+      slug: tenants[0].slug as string,
+      name: tenants[0].name as string,
+    },
+    host: domains.length === 0 ? null : (domains[0].host as string),
+  };
+}
+
+/**
+ * Packet27-B purge-sweep due scan: soft-deleted tenants past the
+ * retention cutoff, oldest first, bounded 25 (Prisma parity;
+ * system tenant never purged). Guard fields only — the purge
+ * itself (export + external fetch + deletes) stays pinned.
+ */
+export async function purgeDueTenantsRow(
+  tx: PlatformTx,
+  cutoff: Date,
+): Promise<
+  Array<{ id: string; slug: string; status: string; deletedAt: Date | null }>
+> {
+  const rows = await tx.query(
+    'SELECT id, slug, status::text AS status, ' +
+      '("deletedAt" AT TIME ZONE \'UTC\') AS "deletedAt" FROM "Tenant" ' +
+      "WHERE status = 'DELETED' AND \"deletedAt\" <= $1 " +
+      'AND "isSystem" = false ORDER BY "deletedAt" ASC, id ASC LIMIT 25',
+    [cutoff.toISOString().replace(/Z$/, '')],
+  );
+  return rows.map((row) => ({
+    id: row.id as string,
+    slug: row.slug as string,
+    status: row.status as string,
+    deletedAt:
+      row.deletedAt === null || row.deletedAt === undefined
+        ? null
+        : row.deletedAt instanceof Date
+          ? row.deletedAt
+          : new Date(row.deletedAt as string),
+  }));
+}

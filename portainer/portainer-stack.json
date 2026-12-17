@@ -3247,6 +3247,76 @@
       "default": "",
       "label": "Tenant-cohort allowlist for orders.create (comma-separated tenant UUIDs; empty/* = all tenants)",
       "name": "DRIZZLE_CLOSURE_ORDERS_CREATE_TENANTS"
+    },
+    {
+      "default": "",
+      "label": "Closure flag hr.reads (packet27, empty = off/fail-to-Prisma)",
+      "name": "DRIZZLE_CLOSURE_HR_READS"
+    },
+    {
+      "default": "",
+      "label": "Tenant-cohort allowlist for hr.reads (comma-separated tenant UUIDs; empty/* = all tenants)",
+      "name": "DRIZZLE_CLOSURE_HR_READS_TENANTS"
+    },
+    {
+      "default": "",
+      "label": "Closure flag settings.reads (packet27, empty = off/fail-to-Prisma)",
+      "name": "DRIZZLE_CLOSURE_SETTINGS_READS"
+    },
+    {
+      "default": "",
+      "label": "Tenant-cohort allowlist for settings.reads (comma-separated tenant UUIDs; empty/* = all tenants)",
+      "name": "DRIZZLE_CLOSURE_SETTINGS_READS_TENANTS"
+    },
+    {
+      "default": "",
+      "label": "Closure flag cache-purge.reads (packet27, empty = off/fail-to-Prisma)",
+      "name": "DRIZZLE_CLOSURE_CACHE_PURGE_READS"
+    },
+    {
+      "default": "",
+      "label": "Tenant-cohort allowlist for cache-purge.reads (comma-separated tenant UUIDs; empty/* = all tenants)",
+      "name": "DRIZZLE_CLOSURE_CACHE_PURGE_READS_TENANTS"
+    },
+    {
+      "default": "",
+      "label": "Closure flag stores.sync-exactly-once (packet27, empty = off/fail-to-Prisma)",
+      "name": "DRIZZLE_CLOSURE_STORES_SYNC_EXACTLY_ONCE"
+    },
+    {
+      "default": "",
+      "label": "Tenant-cohort allowlist for stores.sync-exactly-once (comma-separated tenant UUIDs; empty/* = all tenants)",
+      "name": "DRIZZLE_CLOSURE_STORES_SYNC_EXACTLY_ONCE_TENANTS"
+    },
+    {
+      "default": "",
+      "label": "Auth Drizzle flag AUTH_DRIZZLE_DATABASE_ENABLED (packet27 prep, empty = off/fail-to-Prisma)",
+      "name": "AUTH_DRIZZLE_DATABASE_ENABLED"
+    },
+    {
+      "default": "",
+      "label": "Auth Drizzle flag AUTH_DRIZZLE_CLOSURES (packet27 prep, empty = off/fail-to-Prisma)",
+      "name": "AUTH_DRIZZLE_CLOSURES"
+    },
+    {
+      "default": "",
+      "label": "Auth Drizzle flag AUTH_DRIZZLE_CLOSURE_AUTH_ADAPTER (packet27 prep, empty = off/fail-to-Prisma)",
+      "name": "AUTH_DRIZZLE_CLOSURE_AUTH_ADAPTER"
+    },
+    {
+      "default": "",
+      "label": "Auth Drizzle flag AUTH_DRIZZLE_CLOSURE_AUTH_SOCIAL_HANDOFF (packet27 prep, empty = off/fail-to-Prisma)",
+      "name": "AUTH_DRIZZLE_CLOSURE_AUTH_SOCIAL_HANDOFF"
+    },
+    {
+      "default": "",
+      "label": "Auth Drizzle flag AUTH_DRIZZLE_CLOSURE_AUTH_IMPERSONATION_HANDOFF (packet27 prep, empty = off/fail-to-Prisma)",
+      "name": "AUTH_DRIZZLE_CLOSURE_AUTH_IMPERSONATION_HANDOFF"
+    },
+    {
+      "default": "",
+      "label": "Auth Drizzle flag AUTH_DRIZZLE_CLOSURE_AUTH_LOGIN_LOCKOUT (packet27 prep, empty = off/fail-to-Prisma)",
+      "name": "AUTH_DRIZZLE_CLOSURE_AUTH_LOGIN_LOCKOUT"
     }
   ]
 }

@@ -320,7 +320,7 @@ export class InventoryDrizzleRepository {
         const usersById = new Map<string, Row>();
         if (requesterIds.length > 0) {
           const userRows = await tx.query(
-            `SELECT id, "firstName", "lastName", email FROM "UserProfile" ` +
+            `SELECT id, "firstName", "lastName", email FROM "User" ` +
               `WHERE tenant_id = $1 AND id = ANY($2)`,
             [tenantId, requesterIds],
           );
@@ -442,7 +442,7 @@ export class InventoryDrizzleRepository {
           const userRows = await tx.query(
             `SELECT u.id, u."firstName" AS "firstName", ` +
               `u."lastName" AS "lastName", u.email ` +
-              `FROM "UserProfile" u WHERE u.tenant_id = $1 AND u.id = $2 LIMIT 1`,
+              `FROM "User" u WHERE u.tenant_id = $1 AND u.id = $2 LIMIT 1`,
             [tenantId, r.requestedBy],
           );
           requestedByUser = userRows.length

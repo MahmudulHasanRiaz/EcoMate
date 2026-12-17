@@ -1288,6 +1288,34 @@ export const CLOSURE_REGISTRY = {
     requires: ['discounts.evaluate', 'tracking.capture'],
     expiry: 'Remove with the orders.create Prisma path at L3.',
   },
+  'hr.reads': {
+    owner: 'drizzle-migration',
+    packetId: 'packet27',
+    description:
+      'hr.reads HrService.getOverview 16 read legs in one read-only withTenant tx (packet27, exact ::text netPay sums) served by Drizzle instead of Prisma.',
+    expiry: 'Remove with the hr.reads Prisma path at L3.',
+  },
+  'settings.reads': {
+    owner: 'drizzle-migration',
+    packetId: 'packet27',
+    description:
+      'settings.reads getSettings whole closure incl. create-if-missing (packet27, ON CONFLICT hardening, coded P2002/P2003) served by Drizzle instead of Prisma.',
+    expiry: 'Remove with the settings.reads Prisma path at L3.',
+  },
+  'cache-purge.reads': {
+    owner: 'drizzle-migration',
+    packetId: 'packet27',
+    description:
+      'cache-purge.reads allowlisted non-secret key reads (packet27) served by Drizzle instead of Prisma.',
+    expiry: 'Remove with the cache-purge.reads Prisma path at L3.',
+  },
+  'stores.sync-exactly-once': {
+    owner: 'drizzle-migration',
+    packetId: 'packet27',
+    description:
+      'stores.sync-exactly-once sync-run/webhook-failure/retry ledger whole-method closures (packet27, atomic deliveryKey upsert tenant-guarded, context-less legs stay Prisma) served by Drizzle instead of Prisma.',
+    expiry: 'Remove with the stores.sync-exactly-once Prisma path at L3.',
+  },
 } as const satisfies Record<string, ClosureDefinition>;
 
 export type ClosureKey = keyof typeof CLOSURE_REGISTRY;
