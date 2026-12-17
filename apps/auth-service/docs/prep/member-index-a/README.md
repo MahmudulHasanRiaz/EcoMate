@@ -77,6 +77,11 @@ Boss/coordinator approval + staging first before any step below.
 - Packet 37 F: `tests/auth-member-index-adjudication-golden.test.ts`
   19 checks both TZ (A vs B equivalence, plan switch, duplicates,
   TIMESTAMP(3) wall-UTC).
+- Packet 39 E: same golden hardened — exact `pg_get_indexdef`,
+  btree/non-partial/ready, duplicate insert after composite,
+  parameterized plan, README pre-check queries verbatim in scratch,
+  apply→rollback→re-apply→rollback cycle, FK count unchanged;
+  unit pins single-statement prep files + README companions.
 - Packet 38 F: `tests/auth-member-index-a-prep-golden.test.ts`
   applies `migration.sql` + `rollback.sql` from this folder
   verbatim in embedded-PG scratch, both TZ; unit guards pin that

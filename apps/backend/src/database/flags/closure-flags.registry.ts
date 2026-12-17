@@ -867,12 +867,6 @@ export const CLOSURE_REGISTRY = {
       'orders module writes closures (packet19, writes only) served by Drizzle instead of Prisma.',
     expiry: 'Remove with the orders Prisma write path at L3.',
   },
-  'users.writes': {
-    owner: 'drizzle-migration',
-    description:
-      'users module writes closures (packet20, writes only) served by Drizzle instead of Prisma.',
-    expiry: 'Remove with the users Prisma write path at L3.',
-  },
   'gateways.writes': {
     owner: 'drizzle-migration',
     description:
@@ -1829,6 +1823,20 @@ export const CLOSURE_REGISTRY = {
     description:
       'gateways.pgw-claim dual-path (packet38, pure parameterized SQL withTenant explicit tenant_id, flag OFF fail-to-Prisma) served by Drizzle instead of Prisma.',
     expiry: 'Remove with the gateways.pgw-claim Prisma path at L3.',
+  },
+  'tracking.dispatcher': {
+    owner: 'drizzle-migration',
+    packetId: 'packet39',
+    description:
+      'tracking.dispatcher dual-path (packet39, pure parameterized SQL withTenant explicit tenant_id, flag OFF fail-to-Prisma) served by Drizzle instead of Prisma.',
+    expiry: 'Remove with the tracking.dispatcher Prisma path at L3.',
+  },
+  'tracking.eligibility-gate': {
+    owner: 'drizzle-migration',
+    packetId: 'packet39',
+    description:
+      'tracking.eligibility-gate dual-path (packet39, pure parameterized SQL withTenant explicit tenant_id, flag OFF fail-to-Prisma) served by Drizzle instead of Prisma.',
+    expiry: 'Remove with the tracking.eligibility-gate Prisma path at L3.',
   },
 } as const satisfies Record<string, ClosureDefinition>;
 

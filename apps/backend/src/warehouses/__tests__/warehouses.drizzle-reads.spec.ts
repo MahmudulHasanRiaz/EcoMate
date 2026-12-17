@@ -154,7 +154,7 @@ function inTenant<T>(fn: () => Promise<T>): Promise<T> {
 }
 
 describe('warehouse schema matches the live tables', () => {
-  it('Warehouse table/columns exact (baseline + logoUrl/hours migration)', () => {
+  it('Warehouse table/columns exact (physical order: logoUrl/hours appended last, Packet 39D catalog)', () => {
     const config = getTableConfig(warehouse);
     expect(config.name).toBe('Warehouse');
     expect(config.columns.map((c) => c.name)).toEqual([
@@ -168,11 +168,11 @@ describe('warehouse schema matches the live tables', () => {
       'country',
       'phone',
       'email',
-      'logoUrl',
-      'hours',
       'isActive',
       'createdAt',
       'updatedAt',
+      'logoUrl',
+      'hours',
     ]);
     expect(config.columns.map((c) => c.notNull)).toEqual([
       true,
@@ -185,11 +185,11 @@ describe('warehouse schema matches the live tables', () => {
       true,
       false,
       false,
+      true,
+      true,
+      true,
       false,
       false,
-      true,
-      true,
-      true,
     ]);
     expect(warehouseType.enumValues).toEqual(['main', 'showroom', 'storage']);
   });

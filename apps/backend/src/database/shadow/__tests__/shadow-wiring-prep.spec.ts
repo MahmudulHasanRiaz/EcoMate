@@ -11,17 +11,16 @@ import {
 import { ShadowCompareService } from '../shadow.service';
 
 /**
- * Packet37-I wiring prep pins (DEC-27, CUTOVER-GATES §4/C1).
- * The harness stays UNWIRED and OFF: these tests pin (a) no live
- * module imports it, (b) the 9 global DRIZZLE_SHADOW_* companions
- * exist empty/OFF in all four env surfaces, (c) the per-closure
- * shadow companions do NOT exist yet — tenant-cohort shadow is
- * therefore not expressible via compose today, only the
- * all-tenants DRIZZLE_SHADOW_CLOSURES list; the Boss-gated wiring
- * packet must add DRIZZLE_SHADOW_CLOSURE_<KEY>(+_TENANTS
- * +_SAMPLE_RATE) for the chosen closure(s) and update pin (c),
- * and (d) the OFF path is zero-overhead: identity result/error,
- * no clock, no rng, no metrics, no audit/diff, no shadow thunk.
+ * Packet37-I wiring prep pins (DEC-27, CUTOVER-GATES §4/C1),
+ * updated packet39-C (shadow apply): (a) only the departments
+ * module/service import the harness (first soak candidate), (b) the
+ * 9 global DRIZZLE_SHADOW_* companions exist empty/OFF in all four
+ * env surfaces, (c) the 93 per-closure companions
+ * (31 closures x override/cohort/sample-rate) exist empty/OFF in
+ * all four surfaces — tenant-cohort shadow is now expressible via
+ * compose/portainer, defaults still OFF — and (d) the OFF path is
+ * zero-overhead: identity result/error, no clock, no rng, no
+ * metrics, no audit/diff, no shadow thunk.
  */
 
 const ROOT = path.resolve(__dirname, '..', '..', '..', '..', '..', '..');
@@ -52,21 +51,26 @@ function walkTs(dir: string, out: string[] = []): string[] {
 const read = (rel: string): string =>
   fs.readFileSync(path.join(ROOT, rel), 'utf8');
 
-describe('shadow harness is unwired (packet37-I pin)', () => {
-  it('no backend source outside database/shadow references it', () => {
+describe('shadow harness wiring scope (packet39-C)', () => {
+  it('only departments service/module reference it outside database/shadow', () => {
     const offenders: string[] = [];
     for (const file of walkTs(SRC)) {
       if (file.startsWith(SHADOW_DIR + path.sep)) continue;
+      if (file.includes(`${path.sep}__tests__${path.sep}`)) continue;
+      if (file.endsWith('.spec.ts')) continue;
       const src = fs.readFileSync(file, 'utf8');
       if (
-        /ShadowModule|SHADOW_COMPARE|ShadowCompareService|database\/shadow|\.runRead\(/.test(
+        /ShadowModule|SHADOW_COMPARE|ShadowCompareService|database\/shadow|\.runRead\(|\.runReadback\(/.test(
           src,
         )
       ) {
         offenders.push(path.relative(ROOT, file));
       }
     }
-    expect(offenders).toEqual([]);
+    expect(offenders.sort()).toEqual([
+      'apps/backend/src/departments/departments.module.ts',
+      'apps/backend/src/departments/departments.service.ts',
+    ]);
   });
 
   it('departments.reads (first soak candidate) is a registered closure', () => {
@@ -111,19 +115,25 @@ describe('shadow env companions (OFF everywhere)', () => {
     }
   });
 
-  it('PINNED GAP: no per-closure shadow companion in any env surface yet', () => {
-    // Cohort-scoped shadow (CUTOVER-GATES C-G1: one test tenant)
-    // needs DRIZZLE_SHADOW_CLOSURE_<KEY>_TENANTS passed through.
-    // Until the wiring packet adds it, only the all-tenants
-    // DRIZZLE_SHADOW_CLOSURES list is expressible via compose.
+  it('93 per-closure companions present OFF in every env surface (packet39-C)', () => {
+    // Cohort-scoped shadow (CUTOVER-GATES C-G1: one test tenant) is
+    // now expressible: DRIZZLE_SHADOW_CLOSURE_<KEY>(+_TENANTS
+    // +_SAMPLE_RATE) for the 31 manifest closures, empty = OFF.
     for (const rel of [
       'docker-compose.yml',
       '.env.example',
       'apps/backend/.env.example',
       'portainer/portainer-stack.json',
     ]) {
-      expect(read(rel)).not.toContain('DRIZZLE_SHADOW_CLOSURE_');
+      const distinct = new Set(
+        read(rel).match(/DRIZZLE_SHADOW_CLOSURE_[A-Z0-9_]+/g) ?? [],
+      );
+      expect(distinct.size).toBe(93);
     }
+    expect(read('docker-compose.yml')).toContain(
+      'DRIZZLE_SHADOW_CLOSURE_DEPARTMENTS_READS_TENANTS: ' +
+        '${DRIZZLE_SHADOW_CLOSURE_DEPARTMENTS_READS_TENANTS:-}',
+    );
   });
 });
 

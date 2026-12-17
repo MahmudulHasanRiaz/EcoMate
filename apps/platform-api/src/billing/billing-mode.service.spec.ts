@@ -174,6 +174,10 @@ describe('BillingModeService — trusted postpaid security deposit', () => {
         }),
       }),
       'op-1',
+      undefined,
+      // Packet39-F: standalone identity threaded (actor undefined
+      // here — enableTrusted called without the actor param).
+      { actor: undefined },
     );
     expect(invoices.createInvoice.mock.calls[0][0].subscriptionId).toBeUndefined();
     expect(result.status).toMatchObject({

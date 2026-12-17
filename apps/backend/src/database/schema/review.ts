@@ -1,6 +1,7 @@
 import { sql } from 'drizzle-orm';
 import {
   boolean,
+  foreignKey,
   index,
   integer,
   pgPolicy,
@@ -9,6 +10,7 @@ import {
   timestamp,
   uuid,
 } from 'drizzle-orm/pg-core';
+import { product } from './gate-a-tables-p-s';
 
 /**
  * Drizzle schema for the existing "reviews" table — a faithful
@@ -75,6 +77,13 @@ export const review = pgTable(
       table.tenantId,
       table.productId,
     ),
+    foreignKey({
+      name: 'reviews_productId_fkey',
+      columns: [table.productId],
+      foreignColumns: [product.id],
+    })
+      .onDelete('cascade')
+      .onUpdate('cascade'),
     pgPolicy('tenant_isolation', {
       using: sql`tenant_id = (NULLIF(current_setting('app.tenant_id', true), ''))::uuid`,
       withCheck: sql`tenant_id = (NULLIF(current_setting('app.tenant_id', true), ''))::uuid`,

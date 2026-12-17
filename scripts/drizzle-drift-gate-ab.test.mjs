@@ -394,7 +394,8 @@ export const tag = pgTable('Tag', {
   assert.deepEqual(cov.missingColumns, ['Tag.note']);
   assert.deepEqual(cov.extraColumns, ['Tag.ghost']);
   assert.ok(cov.mismatches.some((m) => m.includes('Tag.name')));
-  assert.ok(cov.mismatches.some((m) => m.includes('Tag.labels'))); // list is nullable
+  // List nullability is history-dependent (Packet 39D): not flagged here.
+  assert.ok(!cov.mismatches.some((m) => m.includes('Tag.labels')));
   assert.ok(!cov.mismatches.some((m) => m.includes('tenant_id')));
 });
 

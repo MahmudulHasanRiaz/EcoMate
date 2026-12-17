@@ -101,6 +101,9 @@ CREATE TABLE "Lead" (
     "utmSource" TEXT,
     "utmCampaign" TEXT,
     "assignedToId" TEXT,
+    "claimedById" TEXT,
+    "claimedAt" TIMESTAMP(3),
+    "claimExpiresAt" TIMESTAMP(3),
     "followUpAt" TIMESTAMP(3),
     "internalNotes" TEXT,
     "convertedTenantId" TEXT,
@@ -117,6 +120,9 @@ CREATE TABLE "Lead" (
     CONSTRAINT "Lead_pkey" PRIMARY KEY ("id"),
     CONSTRAINT "Lead_assignedToId_fkey"
         FOREIGN KEY ("assignedToId") REFERENCES "PlatformUser"("id")
+        ON DELETE SET NULL ON UPDATE CASCADE,
+    CONSTRAINT "Lead_claimedById_fkey"
+        FOREIGN KEY ("claimedById") REFERENCES "PlatformUser"("id")
         ON DELETE SET NULL ON UPDATE CASCADE,
     CONSTRAINT "Lead_convertedTenantId_fkey"
         FOREIGN KEY ("convertedTenantId") REFERENCES "Tenant"("id")

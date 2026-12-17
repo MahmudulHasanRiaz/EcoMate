@@ -18,11 +18,10 @@ import {
 import { ShadowCompareService } from '../shadow.service';
 
 /**
- * Packet38-G shadow wiring C1 prep pins (DEC-27, CUTOVER-GATES C1).
- * Money/stock + high-traffic companions exist as a manifest with
- * renderers; shared env surfaces + registry are NOT edited here
- * (coordinator integration applies the rendered OFF lines to all
- * four surfaces and updates the packet37-I pinned-gap test).
+ * Packet38-G shadow wiring C1 pins (DEC-27, CUTOVER-GATES C1),
+ * applied packet39-C: the rendered OFF lines now live on all four
+ * shared env surfaces (exact-surface pins in
+ * shadow-packet39c-apply.spec.ts).
  * Pins: registry truth, no env-name collision, write closures never
  * dual-eligible, OFF zero-overhead per dual-read key, cohort/sample
  * config expressible per companion, diffs hashed-only (money/PII
@@ -136,14 +135,17 @@ describe('rendered companions are OFF by default', () => {
     expect(ordersCreate?.label).toContain('never dual-execute');
   });
 
-  it('shared surfaces untouched by this prep (coordinator applies)', () => {
+  it('shared surfaces carry all 93 companions (packet39-C apply)', () => {
     for (const rel of [
       'docker-compose.yml',
       '.env.example',
       'apps/backend/.env.example',
       'portainer/portainer-stack.json',
     ]) {
-      expect(read(rel)).not.toContain('DRIZZLE_SHADOW_CLOSURE_');
+      const distinct = new Set(
+        read(rel).match(/DRIZZLE_SHADOW_CLOSURE_[A-Z0-9_]+/g) ?? [],
+      );
+      expect(distinct.size).toBe(93);
     }
   });
 });

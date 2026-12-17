@@ -47,6 +47,15 @@
  *    apps/backend/src/database/schema/gate-a-pilot.ts. Defaults, FKs,
  *    indexes, RLS/FORCE and triggers remain adoption-diff (Gate B)
  *    territory — column coverage is a floor, not a pass.
+ * Packet 39 batch D: backend Gate A schema expanded to full 242/242
+ * tables, 3093/3093 columns, 88/88 enums (generated gate-a-tables-*.ts
+ * + gate-a-enums.ts via scripts/generate-gate-a-schema.mjs) and proven
+ * equal to the scratch-PG migration-history catalog by
+ * scripts/drizzle-gate-a-verify.mjs (indexes/FKs/CHECKs/policies too;
+ * FORCE/triggers/INCLUDE/view residuals enumerated there). Gate A
+ * adoption still NOT-READY: drizzle.config + journal + drizzle-kit
+ * remain missing/Boss-gated per DB. List-column nullability is
+ * history-dependent (see parsePrismaColumns).
  * Exit codes: 0 pass, 1 diff/failure, 2 usage, 3 not-ready.
  */
 import { execFileSync } from 'node:child_process';
@@ -447,8 +456,12 @@ export function parsePrismaColumns(schemaText) {
         type,
         isEnum: enumNames.has(type),
         list: Boolean(list),
-        // Prisma list columns are nullable in PostgreSQL.
-        nullable: Boolean(optional) || Boolean(list),
+        // List nullability is history-dependent, not Prisma-derivable:
+        // Prisma-created String[] columns are nullable, but manual-SQL
+        // ones are NOT NULL DEFAULT '{}' (measured Packet 39D: 4 of 12
+        // backend list columns). null = unknown, skip the check; the
+        // catalog verifier (drizzle-gate-a-verify) checks it exactly.
+        nullable: list ? null : Boolean(optional),
         dbType: rest.match(/@db\.(\w+)/)?.[1] ?? null,
       });
     }
@@ -638,11 +651,11 @@ export function columnCoverage(prismaByTable, drizzleByTable) {
         mismatches.push(`${table}.${col.column}: list=${col.list} but array=${hit.array}`);
       }
       const drizzleNotNull = hit.notNull || hit.primaryKey;
-      if (!col.nullable && !drizzleNotNull) {
+      if (col.nullable === false && !drizzleNotNull) {
         mismatches.push(`${table}.${col.column}: Prisma required but Drizzle nullable`);
       }
-      if (col.nullable && drizzleNotNull) {
-        mismatches.push(`${table}.${col.column}: Prisma nullable/list but Drizzle notNull`);
+      if (col.nullable === true && drizzleNotNull) {
+        mismatches.push(`${table}.${col.column}: Prisma nullable but Drizzle notNull`);
       }
     }
     const prismaNames = new Set(cols.map((c) => c.column));
@@ -945,8 +958,14 @@ export async function scratchPg(root, app, opts = {}) {
     const spec = opts.pglite ?? '@electric-sql/pglite';
     ({ PGlite } = await import(spec));
     try {
+      // Bare specifier: resolve to its dist/index.js first, otherwise the
+      // contrib path below is not a valid specifier and pg_trgm silently
+      // drops out (measured Packet 39D: baseline failed 0A000).
+      const resolved = spec.startsWith('@')
+        ? new URL(import.meta.resolve(spec)).pathname
+        : spec;
       ({ pg_trgm: pgTrgm } = await import(
-        opts.pgliteContrib ?? `${spec.replace(/\/dist\/index\.js$/, '')}/dist/contrib/pg_trgm.js`
+        opts.pgliteContrib ?? `${resolved.replace(/\/dist\/index\.js$/, '')}/dist/contrib/pg_trgm.js`
       ));
     } catch {
       pgTrgm = undefined; // backend baseline will fail loudly on pg_trgm

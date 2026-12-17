@@ -14,15 +14,15 @@ import {
  * does — so cohort-scoped shadow (C-G1: ONE closure, ONE staging test
  * tenant) is not expressible via compose/portainer today.
  *
- * This manifest is the wiring prep for the C1 scope Boss approved in
- * the checklist recommendation: money/stock + high-traffic closures
- * get the automated harness; low-traffic reads keep sampled canonical
- * comparison and need no companions. It deliberately does NOT edit
- * the shared surfaces (docker-compose.yml, both .env.example,
- * portainer/portainer-stack.json, closure-flags.registry.ts) — the
- * coordinator applies the rendered lines below to all four surfaces
- * in the integration change (change-completeness), all defaults
- * empty/OFF, and updates the packet37-I pinned-gap test then.
+ * This manifest is the C1 scope Boss approved in the checklist
+ * recommendation: money/stock + high-traffic closures get the
+ * automated harness; low-traffic reads keep sampled canonical
+ * comparison and need no companions. Packet39-C applied the
+ * rendered lines below to all four shared surfaces
+ * (docker-compose.yml, both .env.example,
+ * portainer/portainer-stack.json), all defaults empty/OFF, wired
+ * departments.reads through runRead(), and added the readback-only
+ * runReadback() path for money/stock writes.
  *
  * Modes — the safety line of this packet:
  * - 'dual-read': read closure. ShadowCompareService.runRead() may
@@ -35,9 +35,8 @@ import {
  *   golden + staging test-tenant cohort flip (SOAK-RUNBOOK §2) with
  *   sampled read-back comparison through a dual-read companion.
  *
- * Nothing imports this module from live code; OFF state is unchanged
- * and zero-overhead (static data, no env read, no allocation at
- * request time). No flag is turned ON by this prep.
+ * OFF state is unchanged and zero-overhead (static data, no env
+ * read, no allocation at request time). No flag is turned ON.
  */
 
 export type ShadowCompanionMode = 'dual-read' | 'readback-only';
@@ -156,9 +155,10 @@ export function allShadowCompanionEnvNames(): readonly string[] {
 }
 
 /**
- * Renderers for the coordinator integration change. Every default is
- * empty (= OFF / unset); applying them changes no behaviour until an
- * operator sets values on staging under the DEC-27 runbook.
+ * Renderers for the shared env surfaces (applied packet39-C; tests
+ * pin the surfaces to these renderers exactly). Every default is
+ * empty (= OFF / unset); no behaviour change until an operator sets
+ * values on staging under the DEC-27 runbook.
  */
 
 /** docker-compose.yml tenant-api environment lines (6-space indent). */

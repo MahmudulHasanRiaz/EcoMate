@@ -545,7 +545,10 @@ export class LeadsService {
           }),
       );
       return {
-        data,
+        // Packet39-F: expired-claim masking parity with the Prisma
+        // branch below (presentLead) — the SQL rows now carry the
+        // claim fields, so a stale holder must not render as live.
+        data: data.map((lead: any) => this.presentLead(lead)),
         meta: {
           page,
           limit,
@@ -675,7 +678,7 @@ export class LeadsService {
         (tx) => detailLead(tx, id),
       );
       if (!lead) throw new NotFoundException('Lead not found');
-      return lead;
+      return this.presentLead(lead);
     }
     const lead = await this.prisma.lead.findUnique({
       where: { id },

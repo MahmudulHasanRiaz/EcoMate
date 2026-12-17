@@ -31,7 +31,7 @@ export AUTH_STAGING_PROOF_EMAIL=<dedicated staging proof account>
 export AUTH_STAGING_PROOF_PASSWORD=<from vault, never commit>
 # Paste the CURRENT process boot line each phase (attestation only;
 # /health does not expose the adapter — harness labels it as such):
-export AUTH_STAGING_ADAPTER_LOG_LINE='{"msg":"auth.database.adapter","adapter":"prisma","closures":{"auth.adapter":false,...}}'
+export AUTH_STAGING_ADAPTER_LOG_LINE='<full logger line: {"ts":...,"level":"info","service":"auth-service","msg":"auth.database.adapter","adapter":"prisma","closures":{all 7, auth.adapter:false, others:false}}>'
 node --import tsx proof/staging-session-preservation.ts baseline-prisma
 # operator: set AUTH_DRIZZLE_DATABASE_ENABLED=true +
 # AUTH_DRIZZLE_CLOSURE_AUTH_ADAPTER=true in STAGING env, restart auth
@@ -42,7 +42,17 @@ node --import tsx proof/staging-session-preservation.ts verify-rollback
 node --import tsx proof/staging-session-preservation.ts cleanup
 ```
 
-Assertions: /health 200 each phase; pre-flip cookie resolves same
+Packet 39 E hardening: boot line must be the full fresh (<=24h)
+logger line naming exactly the 7 closures with every non-adapter
+closure OFF; boot ts must strictly increase between phases (real
+restart proof, stale-line replay refused); prod-shaped host
+refused; tampered-cookie negative control each verify phase;
+cleanup proves revocation (cookie unresolved after sign-out) or
+labels already-dead; state shape/age validated, atomic 0600 write,
+symlink refused; sign-in email identity checked; 15s fetch timeout;
+embedded golden now mirrors prod cookieCache/updateAge/freshAge
+and forces disableCookieCache on every preservation read.
+Assertions: /health 200 + db ok each phase; pre-flip cookie resolves same
 token SHA-256 + same user + exact same expiry after flip and after
 rollback; fresh Drizzle sign-in token differs from baseline (proves
 rollback direction); phase order/host enforced; secrets never printed

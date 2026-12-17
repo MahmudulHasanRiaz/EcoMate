@@ -14,6 +14,10 @@ import {
   type ClosureKey,
 } from '../database/flags';
 import {
+  SHADOW_COMPARE,
+  type ShadowCompareService,
+} from '../database/shadow';
+import {
   getTenantContext,
   requireTenantId,
 } from '../tenancy/tenant-context';
@@ -37,6 +41,8 @@ export class DepartmentsService {
     @Optional() @Inject(DATABASE_SERVICE) database?: DatabaseService,
     @Optional() @Inject(CLOSURE_FLAGS)
     private flags?: ClosureFlagsService,
+    @Optional() @Inject(SHADOW_COMPARE)
+    private shadow?: ShadowCompareService,
   ) {
     this.drizzleReads = database
       ? new DepartmentsDrizzleRepository(database)
@@ -113,6 +119,34 @@ export class DepartmentsService {
     return { repository: this.drizzleReads, tenantId: requireTenantId() };
   }
 
+  /**
+   * DEC-27 shadow dual-read (packet39-C): departments.reads is the
+   * first soak candidate. Only reached on the Prisma live path
+   * (closure flag OFF); Prisma result/error is the caller's exactly,
+   * Drizzle runs detached for hashed-diff comparison only. Returns
+   * null — caller runs Prisma directly, zero shadow overhead — when
+   * shadow is unwired/OFF (shipped state), no Drizzle repository is
+   * wired, or there is no tenant context to scope the shadow read.
+   */
+  private shadowRead<T>(
+    prisma: () => Promise<T>,
+    drizzle: (
+      repository: DepartmentsDrizzleRepository,
+      tenantId: string,
+    ) => Promise<T>,
+  ): Promise<T> | null {
+    if (!this.shadow?.anyEnabled || !this.drizzleReads) return null;
+    const tenantId = getTenantContext()?.tenantId;
+    if (!tenantId) return null;
+    const repository = this.drizzleReads;
+    return this.shadow.runRead({
+      key: 'departments.reads',
+      tenantId,
+      prisma,
+      drizzle: () => drizzle(repository, tenantId),
+    });
+  }
+
   private slugify(name: string) {
     return name.toLowerCase().replace(/\s+/g, '-');
   }
@@ -133,16 +167,24 @@ export class DepartmentsService {
     } else {
       const where: any = {};
       if (isActive !== undefined) where.isActive = isActive;
-
-      [data, total] = await Promise.all([
-        this.prisma.department.findMany({
-          where,
-          skip: (page - 1) * perPage,
-          take: perPage,
-          orderBy: { createdAt: 'desc' },
-        }),
-        this.prisma.department.count({ where }),
-      ]);
+      const prismaRead = async (): Promise<{
+        data: unknown[];
+        total: number;
+      }> => {
+        const [rows, count] = await Promise.all([
+          this.prisma.department.findMany({
+            where,
+            skip: (page - 1) * perPage,
+            take: perPage,
+            orderBy: { createdAt: 'desc' },
+          }),
+          this.prisma.department.count({ where }),
+        ]);
+        return { data: rows, total: count };
+      };
+      ({ data, total } = await (this.shadowRead(prismaRead, (repo, tenantId) =>
+        repo.findAll(tenantId, page, perPage, isActive),
+      ) ?? prismaRead()));
     }
 
     return {
@@ -153,11 +195,15 @@ export class DepartmentsService {
 
   async findOne(id: string) {
     const drizzle = this.drizzleRead();
+    const prismaRead = () =>
+      this.prisma.department.findFirst({
+        where: { id },
+      });
     const department = drizzle
       ? await drizzle.repository.findOne(drizzle.tenantId, id)
-      : await this.prisma.department.findFirst({
-          where: { id },
-        });
+      : await (this.shadowRead(prismaRead, (repo, tenantId) =>
+          repo.findOne(tenantId, id),
+        ) ?? prismaRead());
     if (!department) throw new NotFoundException('Department not found');
     return department;
   }

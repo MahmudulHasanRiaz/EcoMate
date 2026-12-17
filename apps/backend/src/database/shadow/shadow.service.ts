@@ -13,6 +13,7 @@ import {
   type ShadowConfig,
   type ShadowConfigOptions,
 } from './shadow-config';
+import { shadowCompanionFor } from './shadow-companions';
 import {
   ShadowMetrics,
   soakVerdict,
@@ -39,6 +40,15 @@ import {
  * timing, no allocation beyond the caller's options object, no
  * shadow call, no log line. Nothing imports this module yet;
  * coordinator wiring is a separate, Boss-gated step.
+ *
+ * Packet39-C wiring: runRead() dual-executes ONLY manifest
+ * 'dual-read' closures (shadow-companions.ts). A money/stock
+ * 'readback-only' key — or a key outside the manifest — passed to
+ * runRead() runs the Prisma thunk only; the Drizzle thunk is never
+ * invoked, in any env state, so a miswired call site cannot
+ * double-execute a write. Money/stock soak uses runReadback():
+ * the write has already committed exactly once on the live path,
+ * and only read-back queries are compared (hashed diffs).
  *
  * Live-path protection while shadowing: the shadow run is DETACHED
  * by default (caller latency = Prisma latency only), bounded by a
@@ -77,6 +87,20 @@ export interface ShadowRunOptions<T> {
    * tests). Default false: detached, zero added caller latency.
    * The Prisma result is returned either way.
    */
+  awaitShadow?: boolean;
+}
+
+export interface ShadowReadbackOptions<T, R> {
+  /** Manifest 'readback-only' (money/stock write) closure key. */
+  key: ClosureKey;
+  tenantId?: string;
+  /** Already-committed live write result; returned by identity. */
+  result: T;
+  /** Read-back of the committed state via Prisma. Read only. */
+  prismaReadback: () => Promise<R>;
+  /** Same read-back via Drizzle. Read only — never a write thunk. */
+  drizzleReadback: () => Promise<R>;
+  compare?: CompareOptions;
   awaitShadow?: boolean;
 }
 
@@ -217,6 +241,23 @@ export class ShadowCompareService {
     // counters, no shadow thunk call, no log.
     if (!this.anyEnabled) return options.prisma();
 
+    // Safety line (packet39-C): only manifest dual-read closures may
+    // dual-execute. Money/stock readback-only keys and keys outside
+    // the manifest run live truth only — the Drizzle thunk is never
+    // invoked, even if an operator shadow-enabled the key.
+    const companion = shadowCompanionFor(options.key);
+    if (!companion || companion.mode !== 'dual-read') {
+      this.#audit(
+        JSON.stringify({
+          event: 'drizzle.shadow_blocked',
+          key: options.key,
+          mode: companion?.mode ?? 'no-companion',
+          reason: 'runRead is dual-read only; use runReadback for writes',
+        }),
+      );
+      return options.prisma();
+    }
+
     const closure = isShadowConfiguredFor(
       this.#config,
       options.key,
@@ -266,13 +307,102 @@ export class ShadowCompareService {
     return prismaResult;
   }
 
+  /**
+   * Readback-only comparison for money/stock WRITE closures
+   * (packet39-C). The write itself is never passed in and never
+   * re-executed: `result` is the already-committed live outcome,
+   * returned by identity in every mode. When shadow is configured
+   * for the key/cohort and the sample draw hits, the two read-back
+   * queries run detached (bounded, timed out, hashed diffs only);
+   * a readback error/diff can never fail or alter the committed
+   * result. Unlike runRead, a flipped-ON closure still compares —
+   * post-flip readback is the money/stock soak. OFF (shipped
+   * state): identity return, neither readback is called.
+   */
+  async runReadback<T, R>(options: ShadowReadbackOptions<T, R>): Promise<T> {
+    const companion = shadowCompanionFor(options.key);
+    if (
+      !companion ||
+      companion.mode !== 'readback-only' ||
+      !this.anyEnabled
+    ) {
+      return options.result;
+    }
+    const closure = isShadowConfiguredFor(
+      this.#config,
+      options.key,
+      options.tenantId,
+    );
+    if (!closure) return options.result;
+
+    this.#metrics.recordRun(options.key);
+    // Sample before any readback load: a sampled-out write pays no
+    // extra queries at all.
+    if (this.#rng() >= closure.sampleRate) {
+      this.#metrics.recordSampledOut(options.key);
+      return options.result;
+    }
+    if (this.#inFlight >= this.#config.maxConcurrent) {
+      this.#metrics.recordDroppedConcurrency(options.key);
+      return options.result;
+    }
+
+    const task = this.#runReadback(options, closure.sampleRate);
+    if (options.awaitShadow) {
+      await task;
+    } else {
+      this.#pending.add(task);
+      void task.finally(() => this.#pending.delete(task));
+    }
+    return options.result;
+  }
+
+  async #runReadback<T, R>(
+    options: ShadowReadbackOptions<T, R>,
+    sampleRate: number,
+  ): Promise<void> {
+    this.#inFlight += 1;
+    try {
+      const prismaStart = this.#now();
+      let prismaResult: R;
+      try {
+        prismaResult = await this.#withTimeout(options.prismaReadback());
+      } catch (error) {
+        this.#metrics.recordPrismaError(options.key, error);
+        this.#metrics.recordPrismaLatency(
+          options.key,
+          this.#now() - prismaStart,
+        );
+        return;
+      }
+      const prismaMs = this.#now() - prismaStart;
+      this.#metrics.recordPrismaLatency(options.key, prismaMs);
+      await this.#runShadow(
+        {
+          key: options.key,
+          tenantId: options.tenantId,
+          prisma: async () => prismaResult,
+          drizzle: options.drizzleReadback,
+          compare: options.compare,
+        },
+        prismaResult,
+        prismaMs,
+        sampleRate,
+        false,
+      );
+    } finally {
+      this.#inFlight -= 1;
+    }
+  }
+
   async #runShadow<T>(
     options: ShadowRunOptions<T>,
     prismaResult: T,
     prismaMs: number,
     sampleRate: number,
+    countInFlight = true,
   ): Promise<void> {
-    this.#inFlight += 1;
+    if (countInFlight) this.#inFlight += 1;
     this.#metrics.recordShadowRun(options.key);
     const shadowStart = this.#now();
     try {
@@ -306,7 +436,7 @@ export class ShadowCompareService {
       }
       this.#maybeAutoKill();
     } finally {
-      this.#inFlight -= 1;
+      if (countInFlight) this.#inFlight -= 1;
     }
   }
 

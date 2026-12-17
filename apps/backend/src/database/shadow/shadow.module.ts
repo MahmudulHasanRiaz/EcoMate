@@ -7,13 +7,12 @@ import {
 import { ShadowCompareService } from './shadow.service';
 
 /**
- * Shadow/soak DI (DEC-27, packet33-A). Deliberately NOT imported into
- * app.module or any feature module yet — same stance as
- * ClosureFlagsModule/DatabaseModule. Coordinator wiring (Boss-gated,
- * with the proposed DRIZZLE_SHADOW_* env pass-throughs) imports this
- * module into the first shadowed feature module; construction only
- * parses env and cannot fail in production (garbled config warns and
- * stays OFF; a garbled kill-switch fails killed).
+ * Shadow/soak DI (DEC-27, packet33-A). Packet39-C imports this into
+ * DepartmentsModule (first soak candidate, departments.reads);
+ * construction only parses env and cannot fail in production
+ * (garbled config warns and stays OFF; a garbled kill-switch fails
+ * killed). All companion defaults are empty/OFF, so importing it
+ * changes no behaviour until an operator enables shadow on staging.
  */
 export const SHADOW_COMPARE = Symbol('SHADOW_COMPARE');
 

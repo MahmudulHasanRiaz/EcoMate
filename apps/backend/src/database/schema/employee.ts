@@ -15,6 +15,7 @@ import {
 import type { Prisma } from '@prisma/client';
 import { department } from './department';
 import { designation } from './designation';
+import { accessPreset } from './gate-a-pilot';
 
 /**
  * Drizzle schema for the existing "Employee", "EmployeeBankAccount"
@@ -257,6 +258,13 @@ export const employee = pgTable(
       name: 'Employee_designationId_fkey',
       columns: [table.designationId],
       foreignColumns: [designation.id],
+    })
+      .onDelete('set null')
+      .onUpdate('cascade'),
+    foreignKey({
+      name: 'Employee_accessPresetId_fkey',
+      columns: [table.accessPresetId],
+      foreignColumns: [accessPreset.id],
     })
       .onDelete('set null')
       .onUpdate('cascade'),

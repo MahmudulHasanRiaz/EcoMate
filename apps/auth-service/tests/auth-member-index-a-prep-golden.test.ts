@@ -1,4 +1,9 @@
-// Packet 38 batch F: Member index recommendation A prep proof.
+// Packet 38 batch F Member index A prep proof, verification
+// hardened packet 39 batch E: single-statement prep files, exact
+// pg_get_indexdef/btree/non-partial catalog, duplicate insert AFTER
+// composite (functional non-unique), parameterized plan, README
+// staging pre-check queries executed verbatim in scratch,
+// apply->rollback->re-apply->rollback cycle, FKs unchanged.
 //
 // The prep migration/rollback live in docs/prep/member-index-a/ --
 // deliberately NOT under prisma/migrations/, because startup.sh runs
@@ -46,6 +51,40 @@ test('member A prep is unapplied: no live migration, pins intact', () => {
     rollbackSql.includes(`DROP INDEX "${COMPOSITE}";`),
     'prep rollback statement exact',
   );
+  const rollbackStmts = rollbackSql
+    .split('\n')
+    .filter((l) => !l.trimStart().startsWith('--'))
+    .join('\n');
+  assert.ok(
+    !/CONCURRENTLY|IF EXISTS/.test(rollbackStmts),
+    'rollback plain form only (no masking a changed live shape)',
+  );
+  // Exactly one statement per prep file; no UNIQUE anywhere.
+  for (const [label, stmts] of [
+    ['migration', statements],
+    ['rollback', rollbackStmts],
+  ] as const) {
+    assert.equal(
+      stmts.split(';').filter((s) => s.trim()).length,
+      1,
+      `${label}.sql single statement`,
+    );
+    assert.ok(!/\bUNIQUE\b/i.test(stmts), `${label}.sql non-unique`);
+  }
+  // README carries the staging pre-check + every apply companion, so
+  // the coordinator sequence cannot silently lose a step.
+  const readme = readFileSync(join(PREP_DIR, 'README.md'), 'utf8');
+  for (const needle of [
+    'pg_indexes',
+    'pg_total_relation_size',
+    'prisma migrate status',
+    'src/database/schema.ts',
+    'scripts/drizzle-drift-allowlist.json',
+    'auth-member-index-a-prep-golden',
+    'never edit the applied migration',
+  ]) {
+    assert.ok(readme.includes(needle), `README mentions ${needle}`);
+  }
 
   // Nothing under prisma/migrations/ creates the composite yet.
   const migrationsDir = join(process.cwd(), 'prisma', 'migrations');
@@ -74,6 +113,30 @@ test('member A prep is unapplied: no live migration, pins intact', () => {
     (e) => e.app === 'auth-service' && e.name === COMPOSITE,
   );
   assert.equal(entry?.expires, '2027-02-01', 'allowlist entry untouched');
+  assert.equal(
+    (entry as { owner?: string })?.owner,
+    'Boss/coordinator',
+    'allowlist owner untouched',
+  );
+  // Prisma Member declares exactly the 3 indexes A reconciles, and
+  // the newest migration is the one README orders A after.
+  const memberBlock = prismaSchema.slice(
+    prismaSchema.indexOf('model Member'),
+    prismaSchema.indexOf('model Invitation'),
+  );
+  assert.deepEqual(
+    [...memberBlock.matchAll(/@@index\(\[([^\]]+)\]\)/g)].map((m) => m[1]),
+    ['organizationId', 'userId', 'organizationId, userId'],
+    'member @@index declarations exact',
+  );
+  const migrationDirs = readdirSync(migrationsDir)
+    .filter((d) => /^\d/.test(d))
+    .sort();
+  assert.equal(
+    migrationDirs[migrationDirs.length - 1],
+    '20261209090000_auth_index_hygiene',
+    'README apply ordering anchor is still the latest migration',
+  );
 });
 
 test(
@@ -184,6 +247,74 @@ test(
       await owner.query('RESET enable_seqscan');
       check(plan.includes(COMPOSITE), 'plan uses composite after A');
 
+      // Exact catalog definition: btree, non-partial, ready.
+      const def = (
+        await owner.query<{
+          def: string; amname: string; indpred: string | null; indisready: boolean;
+        }>(
+          `SELECT pg_get_indexdef(c.oid) AS def, am.amname,
+                  x.indpred::text AS indpred, x.indisready
+             FROM pg_class c
+             JOIN pg_index x ON x.indexrelid = c.oid
+             JOIN pg_am am ON am.oid = c.relam
+            WHERE c.relname = $1`,
+          [COMPOSITE],
+        )
+      ).rows[0];
+      eq(
+        def.def,
+        `CREATE INDEX "${COMPOSITE}" ON public.member USING btree ("organizationId", "userId")`,
+        'pg_get_indexdef exact',
+      );
+      eq(def.amname, 'btree', 'btree access method');
+      eq(def.indpred, null, 'non-partial index');
+      eq(def.indisready, true, 'index ready for inserts');
+      // Functional non-unique: a third duplicate pair inserts fine
+      // AFTER the composite exists (not just indisunique=false).
+      await owner.query(
+        `INSERT INTO "member" (id, "organizationId", "userId", role, "createdAt")
+         VALUES ('dup-c', 'o1', 'u1', 'member', TIMESTAMP '2026-12-17 06:30:00.123')`,
+      );
+      eq((await lookup()).length, 3, 'duplicate insert allowed after A');
+      await owner.query(`DELETE FROM "member" WHERE id = 'dup-c'`);
+      // Parameterized hot shape (the real lookup form) uses it too.
+      await owner.query('SET enable_seqscan = off');
+      const paramPlan = (
+        await owner.query<{ 'QUERY PLAN': string }>(
+          `EXPLAIN SELECT id, role FROM "member"
+            WHERE "organizationId" = $1 AND "userId" = $2`,
+          ['o1', 'u1'],
+        )
+      ).rows.map((x) => x['QUERY PLAN']).join('\n');
+      await owner.query('RESET enable_seqscan');
+      check(paramPlan.includes(COMPOSITE), 'parameterized plan uses composite');
+      // README staging pre-check queries, verbatim shape, in scratch.
+      const precheck = (
+        await owner.query<{ indexname: string }>(
+          `SELECT indexname, indexdef FROM pg_indexes
+            WHERE schemaname = 'public' AND tablename = 'member'
+            ORDER BY indexname`,
+        )
+      ).rows.map((r) => r.indexname);
+      check(precheck.includes(COMPOSITE), 'README pre-check sees composite');
+      const size = (
+        await owner.query<{ member_rows: string; size: string }>(
+          `SELECT count(*) AS member_rows,
+                  pg_size_pretty(pg_total_relation_size('"member"')) AS size
+             FROM "member"`,
+        )
+      ).rows[0];
+      eq(size.member_rows, '2', 'README pre-check row count');
+      check(size.size.length > 0, 'README pre-check size reported');
+      // FKs untouched by A.
+      const fks = (
+        await owner.query<{ n: string }>(
+          `SELECT count(*) AS n FROM pg_constraint
+            WHERE conrelid = '"member"'::regclass AND contype = 'f'`,
+        )
+      ).rows[0];
+      eq(fks.n, '2', 'member FK count unchanged (org + user)');
+
       // TZ contract both process TZ: TIMESTAMP(3) wall-UTC via pool.
       authDb = new AuthDrizzleDb({
         connectionString: golden.appUrl,
@@ -210,6 +341,19 @@ test(
         'rollback returns exact baseline catalog',
       );
       eq(await lookup(), rowsBefore, 'lookup rows identical after rollback');
+      // Full cycle: re-apply verbatim, roll back verbatim again —
+      // prep is repeatable, no state left behind either way.
+      await owner.query(readFileSync(join(PREP_DIR, 'migration.sql'), 'utf8'));
+      check(
+        (await memberIndexes()).some((r) => r.indexname === COMPOSITE),
+        're-apply recreates composite',
+      );
+      await owner.query(readFileSync(join(PREP_DIR, 'rollback.sql'), 'utf8'));
+      eq(
+        (await memberIndexes()).map((r) => r.indexname),
+        baseline.map((r) => r.indexname),
+        'second rollback returns exact baseline',
+      );
 
       console.log(
         `MEMBER INDEX A PREP GOLDEN PASS checks=${checks} ` +

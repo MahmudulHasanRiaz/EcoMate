@@ -1,9 +1,10 @@
-// Packet 37 batch F: staging session-preservation proof harness.
+// Packet 37 batch F staging session-preservation proof harness,
+// hardened packet 39 batch E.
 //
 // PREP ONLY. This file changes no flags, restarts nothing and touches
-// no database directly. An operator runs it three times against the
-// STAGING auth host, flipping/rolling back the env + restarting auth
-// BETWEEN phases (see docs/DRIZZLE-P37F-AUTH-PROOF.md):
+// no database directly. An operator runs it against the STAGING auth
+// host, flipping/rolling back the env + restarting auth BETWEEN
+// phases (see docs/DRIZZLE-P37F-AUTH-PROOF.md):
 //
 //   baseline-prisma   flags OFF (exact Prisma path): sign in, save the
 //                     minted cookie + token hash + expiry to a 0600
@@ -12,22 +13,47 @@
 //                     SAME cookie must resolve the SAME token/expiry
 //                     with disableCookieCache=true (forces the DB read;
 //                     the 300s compact cookie cache must not be what
-//                     "proves" preservation), then a fresh sign-in
-//                     mints the Drizzle-side cookie for rollback.
+//                     "proves" preservation), a tampered cookie must
+//                     NOT resolve (negative control), then a fresh
+//                     sign-in mints the Drizzle-side cookie.
 //   verify-rollback   after flag OFF + restart: the Drizzle-minted
-//                     cookie resolves the same token/expiry on Prisma.
-//   cleanup           sign out with the saved cookie, delete state.
+//                     cookie resolves the same token/expiry on Prisma,
+//                     tampered cookie again rejected.
+//   cleanup           sign out, prove the cookie no longer resolves
+//                     (revocation proof), delete state. Already-dead
+//                     session: state still deleted, labelled as such.
 //
-// Fail-closed guards: exact confirm string, exact allowlisted host,
-// https (http only for localhost rehearsal), no URL credentials/query,
-// operator-supplied boot-log line whose adapter matches the phase
-// (attestation, labelled as such in output — /health does not expose
-// the adapter, so this harness never claims to observe it directly).
-// Secrets (password, cookie, token) are never printed; only SHA-256
-// prefixes. The state file DOES contain the live cookie: 0600,
-// delete via cleanup, never commit/share it.
-import { createHash } from 'node:crypto';
-import { readFileSync, rmSync, writeFileSync } from 'node:fs';
+// Fail-closed guards (39 E hardening over 37 F):
+//  - exact confirm string, exact allowlisted host, https (http only
+//    localhost), no URL credentials/query/path, prod-shaped host
+//    refused even if allowlisted;
+//  - boot-log attestation must be a full logger line (ts/level/
+//    service/msg), fresh (<=24h, <=5min future), adapter matches the
+//    phase, closures object is EXACTLY the 7 known closures with
+//    auth.adapter as expected and every other closure OFF (one
+//    closure at a time — an unrelated closure ON confounds proof);
+//  - boot ts must strictly increase between phases, proving a real
+//    restart happened (a replayed stale boot line cannot pass);
+//  - state shape validated (hashes, phase, timestamps, cookie name),
+//    state age < 1d updateAge window and expiry in future at verify;
+//  - sign-in identity checked against the proof email; only
+//    session_token/session_data cookies are kept, exactly one token;
+//  - every fetch times out (15s); /health must report db ok;
+//  - state write is atomic (tmp 0600 + rename + chmod), symlink
+//    state path refused; secrets never printed (SHA-256 prefixes).
+// The state file DOES contain the live cookie: 0600, delete via
+// cleanup, never commit/share it. Adapter remains attested, never
+// claimed as directly observed (/health does not expose it).
+import { createHash, randomBytes } from 'node:crypto';
+import {
+  chmodSync,
+  lstatSync,
+  readFileSync,
+  renameSync,
+  rmSync,
+  writeFileSync,
+} from 'node:fs';
+import { dirname, join } from 'node:path';
 import { pathToFileURL } from 'node:url';
 
 export const CONFIRM = 'staging-session-preservation';
@@ -46,11 +72,29 @@ export interface ProofState {
   userIdSha256: string;
   expiresAt: string;
   mintedAt: string;
+  /** Boot-log ts of the process that minted/verified this state. */
+  bootTs: string;
 }
 
 export interface HarnessEnv {
   [key: string]: string | undefined;
 }
+
+/** The 7 auth closures (src/database/flags.ts); boot line must name all. */
+export const KNOWN_CLOSURES = [
+  'auth.adapter',
+  'auth.social-handoff',
+  'auth.impersonation-handoff',
+  'auth.login-lockout',
+  'auth.direct-reads',
+  'auth.internal-writes',
+  'auth.org-limits',
+] as const;
+
+const MAX_BOOT_AGE_MS = 24 * 60 * 60 * 1000;
+const MAX_CLOCK_SKEW_MS = 5 * 60 * 1000;
+const UPDATE_AGE_MS = 24 * 60 * 60 * 1000; // auth-options updateAge 1d
+const FETCH_TIMEOUT_MS = 15_000;
 
 const sha256 = (v: string): string =>
   createHash('sha256').update(v).digest('hex');
@@ -61,8 +105,17 @@ export function expectedAdapter(phase: Phase): 'prisma' | 'drizzle' | null {
   return null;
 }
 
+export interface ValidatedEnv {
+  url: URL;
+  bootTs: string | null;
+}
+
 /** Validate every guard; throws with an operator-actionable message. */
-export function validateEnv(env: HarnessEnv, phase: Phase): URL {
+export function validateEnvDetailed(
+  env: HarnessEnv,
+  phase: Phase,
+  nowMs: number = Date.now(),
+): ValidatedEnv {
   if (env.AUTH_STAGING_PROOF_CONFIRM !== CONFIRM) {
     throw new Error(`set AUTH_STAGING_PROOF_CONFIRM=${CONFIRM} to run`);
   }
@@ -83,39 +136,105 @@ export function validateEnv(env: HarnessEnv, phase: Phase): URL {
   if (url.host !== allowed) {
     throw new Error(`host ${url.host} != AUTH_STAGING_ALLOWED_HOST ${allowed}`);
   }
+  if (!isLocal && /(^|[.-])prod(uction)?([.-]|$)/i.test(url.hostname)) {
+    throw new Error(`host ${url.hostname} looks like production; staging proof only`);
+  }
   const adapter = expectedAdapter(phase);
-  if (adapter) {
-    const line = env.AUTH_STAGING_ADAPTER_LOG_LINE;
-    if (!line) {
+  if (!adapter) return { url, bootTs: null };
+  const line = env.AUTH_STAGING_ADAPTER_LOG_LINE;
+  if (!line) {
+    throw new Error(
+      'AUTH_STAGING_ADAPTER_LOG_LINE is required: paste the full auth.database.adapter boot log line from the CURRENT staging process',
+    );
+  }
+  let parsed: Record<string, unknown>;
+  try {
+    parsed = JSON.parse(line) as Record<string, unknown>;
+  } catch {
+    throw new Error('AUTH_STAGING_ADAPTER_LOG_LINE is not JSON');
+  }
+  if (parsed.msg !== 'auth.database.adapter') {
+    throw new Error('boot log line msg != auth.database.adapter');
+  }
+  if (parsed.service !== 'auth-service' || parsed.level !== 'info') {
+    throw new Error('boot log line must be the full logger line (service=auth-service, level=info)');
+  }
+  const ts = typeof parsed.ts === 'string' ? Date.parse(parsed.ts) : NaN;
+  if (!Number.isFinite(ts)) {
+    throw new Error('boot log line ts missing/unparseable; paste the full logger line');
+  }
+  if (ts - nowMs > MAX_CLOCK_SKEW_MS) {
+    throw new Error('boot log ts is in the future; wrong line or clock skew');
+  }
+  if (nowMs - ts > MAX_BOOT_AGE_MS) {
+    throw new Error('boot log ts older than 24h; restart auth and paste the current boot line');
+  }
+  if (parsed.adapter !== adapter) {
+    throw new Error(
+      `boot log adapter=${String(parsed.adapter)} but phase ${phase} requires ${adapter}; flip/restart first`,
+    );
+  }
+  const closures = parsed.closures as Record<string, unknown> | undefined;
+  if (!closures || typeof closures !== 'object') {
+    throw new Error('boot log closures missing');
+  }
+  const names = Object.keys(closures).sort();
+  if (JSON.stringify(names) !== JSON.stringify([...KNOWN_CLOSURES].sort())) {
+    throw new Error(
+      `boot log closures must be exactly the 7 known closures, got ${names.join(',')}`,
+    );
+  }
+  for (const name of KNOWN_CLOSURES) {
+    const want = name === 'auth.adapter' && adapter === 'drizzle';
+    if (closures[name] !== want) {
       throw new Error(
-        'AUTH_STAGING_ADAPTER_LOG_LINE is required: paste the auth.database.adapter boot log line from the CURRENT staging process',
+        `boot log closures["${name}"]=${String(closures[name])}, want ${want}; one closure at a time, adapter proof requires all others OFF`,
       );
-    }
-    let parsed: Record<string, unknown>;
-    try {
-      parsed = JSON.parse(line) as Record<string, unknown>;
-    } catch {
-      throw new Error('AUTH_STAGING_ADAPTER_LOG_LINE is not JSON');
-    }
-    if (parsed.msg !== 'auth.database.adapter') {
-      throw new Error('boot log line msg != auth.database.adapter');
-    }
-    if (parsed.adapter !== adapter) {
-      throw new Error(
-        `boot log adapter=${String(parsed.adapter)} but phase ${phase} requires ${adapter}; flip/restart first`,
-      );
-    }
-    const closures = parsed.closures as Record<string, unknown> | undefined;
-    if (!closures || closures['auth.adapter'] !== (adapter === 'drizzle')) {
-      throw new Error('boot log closures["auth.adapter"] does not match phase');
     }
   }
-  return url;
+  return { url, bootTs: new Date(ts).toISOString() };
+}
+
+export function validateEnv(env: HarnessEnv, phase: Phase, nowMs?: number): URL {
+  return validateEnvDetailed(env, phase, nowMs).url;
+}
+
+const PHASES: Phase[] = [
+  'baseline-prisma',
+  'verify-drizzle',
+  'verify-rollback',
+  'cleanup',
+];
+
+/** Strict state shape; a corrupted/hand-edited state fails closed. */
+export function parseState(raw: unknown): ProofState {
+  const s = raw as Partial<ProofState> | null;
+  if (!s || typeof s !== 'object') throw new Error('state file is not an object');
+  if (s.version !== 1) throw new Error('state version != 1; re-run baseline');
+  if (!s.host || typeof s.host !== 'string') throw new Error('state host missing');
+  if (!s.phase || !PHASES.includes(s.phase)) throw new Error('state phase invalid');
+  if (!s.cookie || !/(^|;\s*)[^=;]*session_token=[^;]+/.test(s.cookie)) {
+    throw new Error('state cookie has no session_token');
+  }
+  for (const k of ['tokenSha256', 'userIdSha256'] as const) {
+    if (!/^[0-9a-f]{64}$/.test(s[k] ?? '')) throw new Error(`state ${k} malformed`);
+  }
+  for (const k of ['expiresAt', 'mintedAt', 'bootTs'] as const) {
+    if (!s[k] || !Number.isFinite(Date.parse(s[k]))) {
+      throw new Error(`state ${k} missing/unparseable; re-run baseline`);
+    }
+  }
+  if (Date.parse(s.mintedAt!) >= Date.parse(s.expiresAt!)) {
+    throw new Error('state mintedAt >= expiresAt; re-run baseline');
+  }
+  return s as ProofState;
 }
 
 interface SessionBody {
   session?: { token?: string; expiresAt?: string; userId?: string };
   user?: { id?: string; email?: string };
+  status?: string;
+  db?: string;
 }
 
 type FetchFn = typeof fetch;
@@ -131,12 +250,21 @@ async function call(
     'content-type': 'application/json',
   };
   if (init.cookie) headers.cookie = init.cookie;
-  const res = await fetchFn(`${url.origin}${path}`, {
-    method: init.method ?? (init.body !== undefined ? 'POST' : 'GET'),
-    headers,
-    body: init.body !== undefined ? JSON.stringify(init.body) : undefined,
-    redirect: 'manual',
-  });
+  let res: Response;
+  try {
+    res = await fetchFn(`${url.origin}${path}`, {
+      method: init.method ?? (init.body !== undefined ? 'POST' : 'GET'),
+      headers,
+      body: init.body !== undefined ? JSON.stringify(init.body) : undefined,
+      redirect: 'manual',
+      signal: AbortSignal.timeout(FETCH_TIMEOUT_MS),
+    });
+  } catch (err) {
+    // Never echo headers/cookie/password into the error.
+    throw new Error(
+      `request ${path.split('?')[0]} failed (${err instanceof Error ? err.name : 'error'}); staging unreachable or timed out`,
+    );
+  }
   const text = await res.text();
   let json: SessionBody | null = null;
   try {
@@ -147,50 +275,103 @@ async function call(
   return { status: res.status, json, setCookie: res.headers.getSetCookie?.() ?? [] };
 }
 
+/** Keep only BA session cookies; exactly one session_token required. */
 function cookiePair(setCookie: string[]): string {
   const pairs = setCookie
     .map((sc) => sc.split(';')[0].trim())
-    .filter((p) => p.includes('=') && !p.endsWith('='));
-  if (!pairs.some((p) => p.includes('session'))) {
-    throw new Error('sign-in returned no session cookie');
+    .filter((p) => {
+      const eq = p.indexOf('=');
+      if (eq <= 0 || eq === p.length - 1) return false;
+      return /session_(token|data)$/.test(p.slice(0, eq));
+    });
+  const tokens = pairs.filter((p) => /session_token=/.test(p));
+  if (tokens.length !== 1) {
+    throw new Error(`sign-in returned ${tokens.length} session_token cookies, want exactly 1`);
   }
   return pairs.join('; ');
 }
 
 async function health(fetchFn: FetchFn, url: URL): Promise<void> {
   const r = await call(fetchFn, url, '/health');
-  if (r.status !== 200) throw new Error(`/health status ${r.status}, expected 200`);
+  if (r.status !== 200 || r.json?.status !== 'ok' || r.json?.db !== 'ok') {
+    throw new Error(`/health status ${r.status} db=${String(r.json?.db)}, expected 200 ok/ok`);
+  }
 }
 
-/** DB-forced session read: cookie cache must not mask a broken swap. */
-async function getSession(
+interface ResolvedSession {
+  token: string;
+  expiresAt: string;
+  userId: string;
+  email: string | null;
+}
+
+/** DB-forced session read; null when unresolved (200-null or 401). */
+async function getSessionRaw(
   fetchFn: FetchFn,
   url: URL,
   cookie: string,
-): Promise<{ token: string; expiresAt: string; userId: string }> {
+): Promise<ResolvedSession | null> {
   const r = await call(
     fetchFn,
     url,
     '/api/better-auth/get-session?disableCookieCache=true',
     { cookie },
   );
+  if (r.status === 401) return null;
   const token = r.json?.session?.token;
+  if (r.status === 200 && !token) return null;
   const expiresAt = r.json?.session?.expiresAt;
   const userId = r.json?.user?.id ?? r.json?.session?.userId;
   if (r.status !== 200 || !token || !expiresAt || !userId) {
     throw new Error(`get-session (disableCookieCache) status ${r.status}, session unresolved`);
   }
-  return { token, expiresAt: new Date(expiresAt).toISOString(), userId };
+  const expMs = Date.parse(expiresAt);
+  if (!Number.isFinite(expMs)) throw new Error('get-session expiresAt unparseable');
+  return {
+    token,
+    expiresAt: new Date(expMs).toISOString(),
+    userId,
+    email: r.json?.user?.email ?? null,
+  };
+}
+
+async function getSession(
+  fetchFn: FetchFn,
+  url: URL,
+  cookie: string,
+): Promise<ResolvedSession> {
+  const s = await getSessionRaw(fetchFn, url, cookie);
+  if (!s) throw new Error('get-session (disableCookieCache): session unresolved');
+  return s;
+}
+
+/** Negative control: a tampered session_token must never resolve. */
+async function assertTamperedRejected(
+  fetchFn: FetchFn,
+  url: URL,
+  cookie: string,
+): Promise<void> {
+  const tampered = cookie.replace(
+    /(session_token=)([^;]+)/,
+    (_m, prefix: string, value: string) =>
+      prefix + value.slice(0, -1) + (value.endsWith('A') ? 'B' : 'A'),
+  );
+  if (tampered === cookie) throw new Error('could not tamper cookie for negative control');
+  const s = await getSessionRaw(fetchFn, url, tampered);
+  if (s) {
+    throw new Error('tampered cookie resolved a session — preservation proof INVALID');
+  }
 }
 
 async function signIn(
   fetchFn: FetchFn,
   url: URL,
   env: HarnessEnv,
+  bootTs: string,
 ): Promise<ProofState> {
-  const email = env.AUTH_STAGING_PROOF_EMAIL;
+  const email = env.AUTH_STAGING_PROOF_EMAIL?.trim();
   const password = env.AUTH_STAGING_PROOF_PASSWORD;
-  if (!email || !password) {
+  if (!email || !email.includes('@') || !password) {
     throw new Error('AUTH_STAGING_PROOF_EMAIL/PASSWORD required (dedicated staging proof account)');
   }
   const r = await call(fetchFn, url, '/api/better-auth/sign-in/email', {
@@ -199,6 +380,9 @@ async function signIn(
   if (r.status !== 200) throw new Error(`sign-in status ${r.status}, expected 200`);
   const cookie = cookiePair(r.setCookie);
   const s = await getSession(fetchFn, url, cookie);
+  if (!s.email || s.email.toLowerCase() !== email.toLowerCase()) {
+    throw new Error('sign-in session email does not match AUTH_STAGING_PROOF_EMAIL');
+  }
   return {
     version: 1,
     host: url.host,
@@ -208,10 +392,11 @@ async function signIn(
     userIdSha256: sha256(s.userId),
     expiresAt: s.expiresAt,
     mintedAt: new Date().toISOString(),
+    bootTs,
   };
 }
 
-function assertPreserved(state: ProofState, s: { token: string; expiresAt: string; userId: string }): void {
+function assertPreserved(state: ProofState, s: ResolvedSession): void {
   if (sha256(s.token) !== state.tokenSha256) {
     throw new Error('session token changed across flip/restart — preservation FAILED');
   }
@@ -228,6 +413,17 @@ function assertPreserved(state: ProofState, s: { token: string; expiresAt: strin
   }
 }
 
+function assertStateFresh(state: ProofState, nowMs: number): void {
+  if (nowMs >= Date.parse(state.expiresAt)) {
+    throw new Error('saved session already expired; re-run from baseline');
+  }
+  if (nowMs - Date.parse(state.mintedAt) >= UPDATE_AGE_MS) {
+    throw new Error(
+      'saved session older than 1d updateAge window; expiry may slide, re-run from baseline',
+    );
+  }
+}
+
 export async function runPhase(
   phase: Phase,
   env: HarnessEnv,
@@ -237,59 +433,106 @@ export async function runPhase(
     writeState: (s: ProofState) => void;
     deleteState: () => void;
   },
+  opts: { nowMs?: number } = {},
 ): Promise<string> {
-  const url = validateEnv(env, phase);
+  const nowMs = opts.nowMs ?? Date.now();
+  const { url, bootTs } = validateEnvDetailed(env, phase, nowMs);
   await health(fetchFn, url);
   if (phase === 'baseline-prisma') {
-    const state = await signIn(fetchFn, url, env);
+    const state = await signIn(fetchFn, url, env, bootTs!);
     io.writeState(state);
-    return `PASS baseline-prisma host=${url.host} adapter=prisma(attested) tokenSha256=${state.tokenSha256.slice(0, 12)} expiresAt=${state.expiresAt}`;
+    return `PASS baseline-prisma host=${url.host} adapter=prisma(attested,boot=${bootTs}) tokenSha256=${state.tokenSha256.slice(0, 12)} expiresAt=${state.expiresAt}`;
   }
-  const state = io.readState();
-  if (state.version !== 1 || state.host !== url.host) {
-    throw new Error('state file host/version mismatch — re-run baseline on this host');
+  const state = parseState(io.readState());
+  if (state.host !== url.host) {
+    throw new Error('state file host mismatch — re-run baseline on this host');
   }
   if (phase === 'cleanup') {
+    const before = await getSessionRaw(fetchFn, url, state.cookie);
+    if (!before) {
+      io.deleteState();
+      return `PASS cleanup host=${url.host} session already unresolved (expired/revoked), state deleted`;
+    }
     const r = await call(fetchFn, url, '/api/better-auth/sign-out', {
       body: {},
       cookie: state.cookie,
     });
-    if (r.status !== 200) throw new Error(`sign-out status ${r.status}, expected 200`);
+    if (r.status !== 200) {
+      throw new Error(`sign-out status ${r.status}, expected 200; state kept for retry`);
+    }
+    const after = await getSessionRaw(fetchFn, url, state.cookie);
+    if (after) {
+      throw new Error('session still resolves after sign-out — revocation FAILED, state kept');
+    }
     io.deleteState();
-    return `PASS cleanup host=${url.host} session signed out, state deleted`;
+    return `PASS cleanup host=${url.host} session signed out + revocation verified, state deleted`;
   }
   const wantPrev = phase === 'verify-drizzle' ? 'baseline-prisma' : 'verify-drizzle';
   if (state.phase !== wantPrev) {
     throw new Error(`state phase=${state.phase}, expected ${wantPrev}; phases out of order`);
   }
+  if (Date.parse(bootTs!) <= Date.parse(state.bootTs)) {
+    throw new Error(
+      `boot ts ${bootTs} not after previous phase boot ts ${state.bootTs}; restart auth after the flip and paste the NEW boot line`,
+    );
+  }
+  assertStateFresh(state, nowMs);
   // The preservation assertion FIRST, with the pre-flip cookie.
   const s = await getSession(fetchFn, url, state.cookie);
   assertPreserved(state, s);
+  await assertTamperedRejected(fetchFn, url, state.cookie);
   if (phase === 'verify-rollback') {
-    const next = { ...state, phase };
-    io.writeState(next);
-    return `PASS verify-rollback host=${url.host} adapter=prisma(attested) tokenSha256=${state.tokenSha256.slice(0, 12)} expiresAt=${state.expiresAt} (Drizzle-minted session survived rollback)`;
+    io.writeState({ ...state, phase, bootTs: bootTs! });
+    return `PASS verify-rollback host=${url.host} adapter=prisma(attested,boot=${bootTs}) tokenSha256=${state.tokenSha256.slice(0, 12)} expiresAt=${state.expiresAt} tampered=rejected (Drizzle-minted session survived rollback)`;
   }
   // verify-drizzle: mint the Drizzle-side session rollback must keep.
-  const fresh = await signIn(fetchFn, url, env);
+  const fresh = await signIn(fetchFn, url, env, bootTs!);
   if (fresh.tokenSha256 === state.tokenSha256) {
     throw new Error('fresh sign-in reused the baseline token — cannot prove rollback direction');
   }
+  if (fresh.userIdSha256 !== state.userIdSha256) {
+    throw new Error('fresh sign-in user differs from baseline user');
+  }
   io.writeState({ ...fresh, phase });
-  return `PASS verify-drizzle host=${url.host} adapter=drizzle(attested) preservedTokenSha256=${state.tokenSha256.slice(0, 12)} expiresAt=${state.expiresAt} newTokenSha256=${fresh.tokenSha256.slice(0, 12)}`;
+  return `PASS verify-drizzle host=${url.host} adapter=drizzle(attested,boot=${bootTs}) preservedTokenSha256=${state.tokenSha256.slice(0, 12)} expiresAt=${state.expiresAt} newTokenSha256=${fresh.tokenSha256.slice(0, 12)} tampered=rejected`;
+}
+
+/** Atomic 0600 state write; refuses a symlinked state path. */
+export function writeStateFile(statePath: string, s: ProofState): void {
+  try {
+    if (lstatSync(statePath).isSymbolicLink()) {
+      throw new Error('state path is a symlink; refusing to write live cookie through it');
+    }
+  } catch (err) {
+    if ((err as NodeJS.ErrnoException).code !== 'ENOENT') throw err;
+  }
+  const tmp = join(
+    dirname(statePath),
+    `.p39e-state-${randomBytes(6).toString('hex')}.tmp`,
+  );
+  writeFileSync(tmp, JSON.stringify(s), { mode: 0o600, flag: 'wx' });
+  chmodSync(tmp, 0o600);
+  renameSync(tmp, statePath);
+  chmodSync(statePath, 0o600);
+}
+
+export function readStateFile(statePath: string): ProofState {
+  if (lstatSync(statePath).isSymbolicLink()) {
+    throw new Error('state path is a symlink; refusing to read it');
+  }
+  return parseState(JSON.parse(readFileSync(statePath, 'utf8')) as unknown);
 }
 
 async function main(): Promise<void> {
   const phase = process.argv[2] as Phase | undefined;
-  const phases: Phase[] = ['baseline-prisma', 'verify-drizzle', 'verify-rollback', 'cleanup'];
-  if (!phase || !phases.includes(phase)) {
-    throw new Error(`usage: staging-session-preservation <${phases.join('|')}>`);
+  if (!phase || !PHASES.includes(phase)) {
+    throw new Error(`usage: staging-session-preservation <${PHASES.join('|')}>`);
   }
   const statePath = process.env.AUTH_STAGING_PROOF_STATE;
   if (!statePath) throw new Error('AUTH_STAGING_PROOF_STATE is required (0600 state file path)');
   const out = await runPhase(phase, process.env, fetch, {
-    readState: () => JSON.parse(readFileSync(statePath, 'utf8')) as ProofState,
-    writeState: (s) => writeFileSync(statePath, JSON.stringify(s), { mode: 0o600 }),
+    readState: () => readStateFile(statePath),
+    writeState: (s) => writeStateFile(statePath, s),
     deleteState: () => rmSync(statePath, { force: true }),
   });
   console.log(out);

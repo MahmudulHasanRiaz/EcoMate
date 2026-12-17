@@ -1,6 +1,7 @@
 import { sql } from 'drizzle-orm';
 import {
   boolean,
+  foreignKey,
   index,
   pgPolicy,
   pgTable,
@@ -9,6 +10,7 @@ import {
   uniqueIndex,
   uuid,
 } from 'drizzle-orm/pg-core';
+import { userProfile } from './gate-a-tables-t-z';
 
 /**
  * Drizzle schema for the existing "UserSettings" table — a faithful
@@ -37,9 +39,8 @@ import {
  *   default — Prisma @updatedAt is client-side), PK on id, unique index
  *   UserSettings_userId_key on ("userId") alone — NOT tenant-scoped —
  *   index UserSettings_tenant_id_idx, FK UserSettings_userId_fkey
- *   ("userId") REFERENCES "User"("id") ON DELETE/UPDATE CASCADE. The FK
- *   is documented here, not declared: its target table is not converted
- *   yet, and this file must not invent a partial description of it.
+ *   ("userId") REFERENCES "User"("id") ON DELETE/UPDATE CASCADE.
+ *   Declared below since Packet 39D generated the target table schema.
  * - prisma/migrations/0002_rls_and_tenant_guards/migration.sql:
  *   ENABLE + FORCE ROW LEVEL SECURITY, policy tenant_isolation
  *   USING/WITH CHECK tenant_id = (NULLIF(current_setting(
@@ -103,6 +104,13 @@ export const userSettings = pgTable(
   (table) => [
     uniqueIndex('UserSettings_userId_key').on(table.userId),
     index('UserSettings_tenant_id_idx').on(table.tenantId),
+    foreignKey({
+      name: 'UserSettings_userId_fkey',
+      columns: [table.userId],
+      foreignColumns: [userProfile.id],
+    })
+      .onDelete('cascade')
+      .onUpdate('cascade'),
     pgPolicy('tenant_isolation', {
       using: sql`tenant_id = (NULLIF(current_setting('app.tenant_id', true), ''))::uuid`,
       withCheck: sql`tenant_id = (NULLIF(current_setting('app.tenant_id', true), ''))::uuid`,

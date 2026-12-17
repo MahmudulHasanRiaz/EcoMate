@@ -1,6 +1,7 @@
 import { Module } from '@nestjs/common';
 import { DatabaseModule } from '../database/database.module';
 import { ClosureFlagsModule } from '../database/flags';
+import { ShadowModule } from '../database/shadow';
 import { DepartmentsController } from './departments.controller';
 import { DepartmentsService } from './departments.service';
 
@@ -16,10 +17,12 @@ import { DepartmentsService } from './departments.service';
  * DRIZZLE_CLOSURE_DEPARTMENTS_READS(+_TENANTS) / TENANT_DB_* still
  * need companion entries in docker-compose.yml, .env.example and
  * portainer-stack.json before the flag is turned on anywhere
- * (change-completeness rule).
+ * (change-completeness rule). Packet39-C also imports ShadowModule:
+ * departments.reads is the first DEC-27 soak candidate, dual-read
+ * shadow companions applied empty/OFF everywhere.
  */
 @Module({
-  imports: [DatabaseModule, ClosureFlagsModule],
+  imports: [DatabaseModule, ClosureFlagsModule, ShadowModule],
   controllers: [DepartmentsController],
   providers: [DepartmentsService],
   exports: [DepartmentsService],

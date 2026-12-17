@@ -11,6 +11,7 @@ import {
   uniqueIndex,
   uuid,
 } from 'drizzle-orm/pg-core';
+import { sizeChart } from './gate-a-tables-p-s';
 
 /**
  * Drizzle schema for the existing "Category" table — a faithful
@@ -93,6 +94,13 @@ export const category = pgTable(
       columns: [table.parentId],
       foreignColumns: [table.id],
       name: 'Category_parentId_fkey',
+    })
+      .onDelete('set null')
+      .onUpdate('cascade'),
+    foreignKey({
+      columns: [table.sizeChartId],
+      foreignColumns: [sizeChart.id],
+      name: 'Category_sizeChartId_fkey',
     })
       .onDelete('set null')
       .onUpdate('cascade'),

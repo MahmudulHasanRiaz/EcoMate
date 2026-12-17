@@ -1,10 +1,11 @@
 /**
- * DEC-27 shadow/soak harness (packet33-A), flag OFF, not wired into
- * any live module. Coordinator integrates: import ShadowModule into
- * the first shadowed feature module, add the proposed
- * DRIZZLE_SHADOW_* env pass-throughs (see shadow-config.ts), and call
- * runRead() from read closures with both path thunks. No registry
- * entry is needed — shadow state keys off existing ClosureKeys.
+ * DEC-27 shadow/soak harness (packet33-A), flag OFF. Packet39-C
+ * applied the 31-closure companions (93 env names, empty/OFF) to
+ * compose/.env.example/portainer and wired the first soak candidate
+ * (departments.reads, dual-read) through runRead(); money/stock
+ * closures are readback-only via runReadback() and can never be
+ * dual-executed. No registry entry is needed — shadow state keys
+ * off existing ClosureKeys.
  */
 export {
   canonicalize,
@@ -41,6 +42,7 @@ export { ShadowCompareService } from './shadow.service';
 export type {
   KillSwitchState,
   ShadowDiffEvent,
+  ShadowReadbackOptions,
   ShadowRunOptions,
   ShadowServiceOptions,
 } from './shadow.service';

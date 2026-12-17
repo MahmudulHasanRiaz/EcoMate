@@ -1,4 +1,9 @@
-// Packet 33 batch D: session-preservation proof harness (prep).
+// Packet 33 batch D session-preservation proof, hardened 39 E:
+// prod session config mirrored (cookieCache compact 300s, updateAge
+// 1d, freshAge 1d), every preservation read forces
+// disableCookieCache (cache cookie present yet bypassed), tampered
+// cookie rejected, flip-flop idempotent, rollback expiry + reverse
+// credential sign-in, revocation cross-path, expired handoff.
 //
 // The DEC-4/DEC-18 flip gate: a session minted under one adapter
 // must survive flag flip + restart under the other, both ways,
@@ -95,8 +100,24 @@ test(
               platformRole: { type: 'string', required: false, input: false },
             },
           },
-          session: { expiresIn: 60 * 60 * 24 * 7 },
+          // Mirror prod auth-options session config exactly, so the
+          // cookie cache that could mask a broken swap is present.
+          session: {
+            expiresIn: 60 * 60 * 24 * 7,
+            updateAge: 60 * 60 * 24,
+            freshAge: 60 * 60 * 24,
+            cookieCache: { enabled: true, maxAge: 300, strategy: 'compact' },
+          },
         });
+
+      // DB-forced read: disableCookieCache, as the staging harness
+      // does. A plain read inside 300s may resolve from the signed
+      // session_data cookie and prove nothing about the adapter.
+      const getDbSession = (auth: ReturnType<typeof build>, cookie: string) =>
+        auth.api.getSession({
+          headers: new Headers({ cookie }),
+          query: { disableCookieCache: 'true' },
+        } as never);
 
       const email = 'preserve@example.test';
       const password = 'preserve-password-123';
@@ -108,10 +129,12 @@ test(
         returnHeaders: true,
       });
       const cookie1 = signUp.headers.get('set-cookie') ?? '';
-      check(cookie1.includes('session'), 'prisma sign-up mints session cookie');
-      const s1 = await prismaAuth.api.getSession({
-        headers: new Headers({ cookie: cookie1 }),
-      });
+      check(cookie1.includes('session_token'), 'prisma sign-up mints session cookie');
+      check(
+        cookie1.includes('session_data'),
+        'cookie-cache cookie present (bypass below is meaningful)',
+      );
+      const s1 = await getDbSession(prismaAuth, cookie1);
       eq(s1?.user.email, email, 'prisma getSession round-trip');
       const token1 = s1!.session.token;
       const expiry1 = new Date(s1!.session.expiresAt).toISOString();
@@ -119,9 +142,7 @@ test(
       // 2. Flip ON + "restart" (fresh instance, Drizzle adapter):
       //    the SAME cookie must resolve the SAME session row.
       const drizzleAuth = build(ENV_ON);
-      const s2 = await drizzleAuth.api.getSession({
-        headers: new Headers({ cookie: cookie1 }),
-      });
+      const s2 = await getDbSession(drizzleAuth, cookie1);
       eq(s2?.user.email, email, 'drizzle reads prisma-minted session');
       eq(s2?.session.token, token1, 'same session token after flip ON');
       eq(
@@ -130,24 +151,67 @@ test(
         'same expiry after flip ON (no TZ shift)',
       );
 
+      // 2b. Negative control: tampered cookie resolves nothing
+      //     under Drizzle (DB-forced), so 2. is not a cache/public
+      //     false positive.
+      const tampered = cookie1.replace(
+        /(session_token=)([^;]+)/,
+        (_m, pre: string, v: string) =>
+          pre + v.slice(0, -1) + (v.endsWith('A') ? 'B' : 'A'),
+      );
+      eq(
+        await getDbSession(drizzleAuth, tampered),
+        null,
+        'tampered cookie rejected under drizzle',
+      );
+
       // 3. Mint under Drizzle, roll back OFF, same cookie resolves.
       const signIn = await drizzleAuth.api.signInEmail({
         body: { email, password },
         returnHeaders: true,
       });
       const cookie2 = signIn.headers.get('set-cookie') ?? '';
-      check(cookie2.includes('session'), 'drizzle sign-in mints session cookie');
-      const s3 = await build({}).api.getSession({
-        headers: new Headers({ cookie: cookie2 }),
-      });
+      check(cookie2.includes('session_token'), 'drizzle sign-in mints session cookie');
+      const expiry2 = new Date(
+        (await getDbSession(drizzleAuth, cookie2))!.session.expiresAt,
+      ).toISOString();
+      const rollbackAuth = build({});
+      const s3 = await getDbSession(rollbackAuth, cookie2);
       eq(s3?.user.email, email, 'prisma reads drizzle-minted session (rollback)');
       eq(s3?.session.token, signIn.response.token, 'same token after rollback');
+      eq(
+        new Date(s3!.session.expiresAt).toISOString(),
+        expiry2,
+        'same expiry after rollback (no TZ shift)',
+      );
+      // Reverse credential path: Prisma sign-in against the account
+      // row Drizzle just authenticated, then flip ON again — both
+      // pre-existing cookies still resolve (flip-flop idempotent).
+      const signInP = await rollbackAuth.api.signInEmail({
+        body: { email, password },
+        returnHeaders: true,
+      });
+      check(
+        (signInP.headers.get('set-cookie') ?? '').includes('session_token'),
+        'prisma sign-in after rollback mints session',
+      );
+      const flip2 = build(ENV_ON);
+      eq(
+        (await getDbSession(flip2, cookie1))?.session.token,
+        token1,
+        'cookie1 survives second flip ON',
+      );
+      eq(
+        (await getDbSession(flip2, cookie2))?.session.token,
+        signIn.response.token,
+        'cookie2 survives second flip ON',
+      );
 
       // 4. Row-level truth: exactly the minted rows, expiry wall-UTC.
       const rows = await authDb.rawQuery<{ token: string; expiresAt: Date }>(
         'SELECT token, "expiresAt" FROM "session" ORDER BY "createdAt"',
       );
-      eq(rows.rows.length, 2, 'two session rows, none duplicated by flips');
+      eq(rows.rows.length, 3, 'three session rows, none duplicated by flips');
       eq(rows.rows[0].token, token1, 'stored token unchanged');
       eq(rows.rows[0].expiresAt.toISOString(), expiry1, 'stored expiry = UTC wall');
 
@@ -194,6 +258,38 @@ test(
         })).count,
         0,
         'cross-path replay rejected',
+      );
+
+      // 6. Expired handoff claims 0 on both paths; revocation
+      //    cross-path: sign out cookie2 under Prisma, DB-forced
+      //    read under Drizzle must then resolve nothing.
+      await createSocialHandoff(prismaDeps, {
+        ...base,
+        codeHash: 'f'.repeat(64),
+        expiresAt: new Date(Date.now() - 60_000),
+      });
+      eq(
+        (await claimSocialHandoff(drizzleDeps, {
+          codeHash: 'f'.repeat(64),
+          now: new Date(),
+          consumedIp: null,
+          consumedUserAgent: null,
+        })).count,
+        0,
+        'expired handoff claim rejected (drizzle)',
+      );
+      await rollbackAuth.api.signOut({
+        headers: new Headers({ cookie: cookie2 }),
+      } as never);
+      eq(
+        await getDbSession(drizzleAuth, cookie2),
+        null,
+        'prisma sign-out revokes session for drizzle read',
+      );
+      eq(
+        (await getDbSession(drizzleAuth, cookie1))?.session.token,
+        token1,
+        'revocation is per-session, cookie1 untouched',
       );
 
       console.log(

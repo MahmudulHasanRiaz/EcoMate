@@ -11,6 +11,8 @@ import {
   uniqueIndex,
   uuid,
 } from 'drizzle-orm/pg-core';
+import { rack, shelf } from './gate-a-tables-p-s';
+import { zone } from './gate-a-tables-t-z';
 
 /**
  * Drizzle schema for the existing "Warehouse" and "BinLocation"
@@ -102,13 +104,15 @@ export const warehouse = pgTable(
     country: text('country').notNull().default('Bangladesh'),
     phone: text('phone'),
     email: text('email'),
-    logoUrl: text('logoUrl'),
-    hours: text('hours'),
     isActive: boolean('isActive').notNull().default(true),
     createdAt: timestamp('createdAt', { precision: 3 })
       .notNull()
       .default(sql`CURRENT_TIMESTAMP`),
     updatedAt: timestamp('updatedAt', { precision: 3 }).notNull(),
+    // Appended by later migration: physically last (Packet 39D catalog
+    // verifier; Prisma lists them before isActive).
+    logoUrl: text('logoUrl'),
+    hours: text('hours'),
   },
   (table) => [
     index('Warehouse_tenant_id_isActive_idx').on(
@@ -160,6 +164,27 @@ export const binLocation = pgTable(
       table.warehouseId,
       table.code,
     ),
+    foreignKey({
+      name: 'BinLocation_zoneId_fkey',
+      columns: [table.zoneId],
+      foreignColumns: [zone.id],
+    })
+      .onDelete('set null')
+      .onUpdate('cascade'),
+    foreignKey({
+      name: 'BinLocation_rackId_fkey',
+      columns: [table.rackId],
+      foreignColumns: [rack.id],
+    })
+      .onDelete('set null')
+      .onUpdate('cascade'),
+    foreignKey({
+      name: 'BinLocation_shelfId_fkey',
+      columns: [table.shelfId],
+      foreignColumns: [shelf.id],
+    })
+      .onDelete('set null')
+      .onUpdate('cascade'),
     foreignKey({
       name: 'BinLocation_warehouseId_fkey',
       columns: [table.warehouseId],

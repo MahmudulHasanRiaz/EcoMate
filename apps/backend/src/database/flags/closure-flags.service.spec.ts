@@ -179,7 +179,6 @@ describe('ClosureFlagsService (PLAN-v3 §9.8, fail-to-Prisma)', () => {
         'courier-settlement.writes',
         'courier-manager.writes',
         'orders.writes',
-        'users.writes',
         'gateways.writes',
         'accounts.writes',
         'feed.writes',
@@ -318,6 +317,8 @@ describe('ClosureFlagsService (PLAN-v3 §9.8, fail-to-Prisma)', () => {
         'marketing.oauth-secret',
         'marketing.webhook-secret',
         'gateways.pgw-claim',
+        'tracking.dispatcher',
+        'tracking.eligibility-gate',
       ].map((key) => ({
         key,
         configuredEnabled: false,
@@ -480,7 +481,7 @@ describe('ClosureFlagsService (PLAN-v3 §9.8, fail-to-Prisma)', () => {
       DRIZZLE_CLOSURES: 'departments.reads',
       DRIZZLE_CLOSURE_DEPARTMENTS_READS_TENANTS: TENANT_A,
     });
-    expect(audit).toHaveLength(279);
+    expect(audit).toHaveLength(280);
     expect(JSON.parse(audit[0])).toEqual({
       event: 'drizzle.closure_flag',
       key: 'departments.reads',
@@ -631,7 +632,6 @@ describe('ClosureFlagsService (PLAN-v3 §9.8, fail-to-Prisma)', () => {
         'courier-settlement.writes',
         'courier-manager.writes',
         'orders.writes',
-        'users.writes',
         'gateways.writes',
         'accounts.writes',
         'feed.writes',
@@ -770,6 +770,8 @@ describe('ClosureFlagsService (PLAN-v3 §9.8, fail-to-Prisma)', () => {
         'marketing.oauth-secret',
         'marketing.webhook-secret',
         'gateways.pgw-claim',
+        'tracking.dispatcher',
+        'tracking.eligibility-gate',
       ].map((key) => ({
         event: 'drizzle.closure_flag',
         key,

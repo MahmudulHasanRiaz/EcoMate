@@ -471,6 +471,14 @@ export class BillingModeService {
             'Security deposit for trusted postpaid billing. Held, not revenue: it always equals your highest monthly bill and is refundable on closure after all dues are settled.',
         },
         actorId,
+        undefined,
+        // Packet39-F census: last standalone createInvoice without
+        // a dual-path identity. This Prisma fallback branch runs
+        // only while billing.money is OFF (identity then ignored,
+        // byte-identical); threading { actor } keeps every
+        // standalone leg identity-complete if the gate ever moves.
+        // Actorless keeps Prisma — never SYSTEM on operator money.
+        { actor },
       );
       if (invoice!.status === 'PAID') {
         // Settled at creation (open credit covered it): the deposit

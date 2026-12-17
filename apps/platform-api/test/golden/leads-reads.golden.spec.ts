@@ -88,6 +88,9 @@ function leadShape(over: Row): Row {
     utmSource: null,
     utmCampaign: null,
     assignedToId: null,
+    claimedById: null,
+    claimedAt: null,
+    claimExpiresAt: null,
     followUpAt: null,
     internalNotes: null,
     convertedTenantId: null,
@@ -104,7 +107,7 @@ function leadShape(over: Row): Row {
   };
 }
 
-const JOIN_NONE = { convertedTenant: null, assignedTo: null };
+const JOIN_NONE = { convertedTenant: null, assignedTo: null, claimedBy: null };
 const JOIN_TENANT_1 = {
   convertedTenant: { id: TENANT_1, name: 'পাঞ্জাবি ক্লাব', slug: 'panjabi-club' },
 };

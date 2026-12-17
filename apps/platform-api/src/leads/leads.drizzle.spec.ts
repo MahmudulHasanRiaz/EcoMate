@@ -45,6 +45,9 @@ const RAW_LEAD: Record<string, unknown> = {
   utmSource: null,
   utmCampaign: null,
   assignedToId: null,
+  claimedById: null,
+  claimedAt: null,
+  claimExpiresAt: null,
   followUpAt: null,
   internalNotes: null,
   convertedTenantId: null,
@@ -64,6 +67,8 @@ const RAW_LEAD: Record<string, unknown> = {
   assignedTo_id: null,
   assignedTo_name: null,
   assignedTo_email: null,
+  claimedBy_id: null,
+  claimedBy_name: null,
 };
 
 const SECRET_COLUMNS = [
@@ -91,6 +96,19 @@ describe('listLeads', () => {
     expect(calls[0].text).toContain('FROM "Lead" l');
     expect(calls[0].text).toContain('LEFT JOIN "Tenant" t');
     expect(calls[0].text).toContain('LEFT JOIN "PlatformUser" u');
+    // Packet39-F claim fields: scalars + claimedBy id/name only.
+    expect(calls[0].text).toContain('l."claimedById"');
+    expect(calls[0].text).toContain(
+      '(l."claimedAt" AT TIME ZONE \'UTC\') AS "claimedAt"',
+    );
+    expect(calls[0].text).toContain(
+      '(l."claimExpiresAt" AT TIME ZONE \'UTC\') AS "claimExpiresAt"',
+    );
+    expect(calls[0].text).toContain(
+      'LEFT JOIN "PlatformUser" cb ON cb.id = l."claimedById"',
+    );
+    expect(calls[0].text).toContain('cb.id AS "claimedBy_id"');
+    expect(calls[0].text).not.toContain('cb.email');
     expect(calls[0].text).toContain(
       'ORDER BY l."createdAt" DESC, l.id DESC LIMIT $1 OFFSET $2',
     );
@@ -116,10 +134,15 @@ describe('listLeads', () => {
     expect(data[0].followUpAt).toBeNull();
     expect(data[0].convertedTenant).toBeNull();
     expect(data[0].assignedTo).toBeNull();
+    expect(data[0].claimedBy).toBeNull();
+    expect(data[0].claimedById).toBeNull();
+    expect(data[0].claimedAt).toBeNull();
+    expect(data[0].claimExpiresAt).toBeNull();
     // Prisma key order: scalars in model order, relations last.
-    expect(Object.keys(data[0]).slice(-2)).toEqual([
+    expect(Object.keys(data[0]).slice(-3)).toEqual([
       'convertedTenant',
       'assignedTo',
+      'claimedBy',
     ]);
   });
 
@@ -134,6 +157,11 @@ describe('listLeads', () => {
       assignedTo_id: 'user-1',
       assignedTo_name: 'Operator',
       assignedTo_email: 'op@example.com',
+      claimedById: 'user-2',
+      claimedAt: '2026-12-17 12:00:00.000',
+      claimExpiresAt: new Date('2026-12-17T12:01:30.000Z'),
+      claimedBy_id: 'user-2',
+      claimedBy_name: 'Holder',
     };
     const { tx } = fakeTx([[joined], [{ total: '1' }]]);
     const { data } = await listLeads(tx, { page: 1, limit: 20 });
@@ -147,6 +175,15 @@ describe('listLeads', () => {
       name: 'Operator',
       email: 'op@example.com',
     });
+    // Claim holder: id + name ONLY, dates as Date (UTC wall time).
+    expect(data[0].claimedBy).toEqual({ id: 'user-2', name: 'Holder' });
+    expect(data[0].claimedById).toBe('user-2');
+    expect(data[0].claimedAt?.toISOString()).toBe(
+      '2026-12-17T12:00:00.000Z',
+    );
+    expect(data[0].claimExpiresAt?.toISOString()).toBe(
+      '2026-12-17T12:01:30.000Z',
+    );
   });
 
   it('escapes ILIKE wildcards and reuses one bound pattern', async () => {
@@ -278,6 +315,10 @@ describe('exportLeadRows', () => {
     expect(result.rows).toHaveLength(2);
     expect(result.truncated).toBe(true);
     expect(result.rows[0]).not.toHaveProperty('convertedTenant');
+    expect(result.rows[0]).not.toHaveProperty('claimedBy');
+    // Export scalars include claim fields (Prisma no-include shape).
+    expect(calls[0].text).toContain('l."claimedById"');
+    expect(result.rows[0].claimedById).toBeNull();
     expect(result.rows[0].createdAt).toBeInstanceOf(Date);
     expectNoSecrets(calls);
   });

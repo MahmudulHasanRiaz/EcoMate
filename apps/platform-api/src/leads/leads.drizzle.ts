@@ -18,7 +18,14 @@ import type { PlatformTx } from '../database';
  * the Prisma names verbatim: "Lead", "PlatformUser", "Tenant",
  * "LeadStatus", "PlatformUserRole"). convertedTenant {id,name,slug}
  * and assignedTo {id,name,email} via LEFT JOIN + row mapping, null
- * when absent. PlatformUser secret columns (password hash, MFA
+ * when absent. Packet39-F: claim scalars (claimedById/claimedAt/
+ * claimExpiresAt, D5) + claimedBy {id,name} ONLY (no email — the
+ * LEAD_DETAIL_INCLUDE shape) via a second PlatformUser LEFT JOIN;
+ * without them a leads.reads flip would silently drop the live
+ * holder and break presentLead expired-claim masking. Export rows
+ * carry the claim scalars too (Prisma exportRows has no include,
+ * so scalars only, no claimedBy). PlatformUser secret columns
+ * (password hash, MFA
  * secrets/recovery codes) are never selected.
  *
  * Dates: Lead DateTime columns are timestamp(3) without time zone,
@@ -86,6 +93,9 @@ export interface LeadRow {
   utmSource: string | null;
   utmCampaign: string | null;
   assignedToId: string | null;
+  claimedById: string | null;
+  claimedAt: Date | null;
+  claimExpiresAt: Date | null;
   followUpAt: Date | null;
   internalNotes: string | null;
   convertedTenantId: string | null;
@@ -104,6 +114,7 @@ export interface LeadRow {
 export interface LeadDetailRow extends LeadRow {
   convertedTenant: { id: string; name: string; slug: string } | null;
   assignedTo: { id: string; name: string; email: string } | null;
+  claimedBy: { id: string; name: string } | null;
 }
 
 export interface LeadAssigneeRow {
@@ -145,6 +156,9 @@ function leadColumns(prefix: string): string {
     c('utmSource'),
     c('utmCampaign'),
     c('assignedToId'),
+    c('claimedById'),
+    d('claimedAt'),
+    d('claimExpiresAt'),
     d('followUpAt'),
     c('internalNotes'),
     c('convertedTenantId'),
@@ -165,11 +179,13 @@ const LEAD_DETAIL_COLUMNS =
   't.id AS "convertedTenant_id", t.name AS "convertedTenant_name", ' +
   't.slug AS "convertedTenant_slug", ' +
   'u.id AS "assignedTo_id", u.name AS "assignedTo_name", ' +
-  'u.email AS "assignedTo_email"';
+  'u.email AS "assignedTo_email", ' +
+  'cb.id AS "claimedBy_id", cb.name AS "claimedBy_name"';
 
 const LEAD_DETAIL_JOINS =
   'LEFT JOIN "Tenant" t ON t.id = l."convertedTenantId" ' +
-  'LEFT JOIN "PlatformUser" u ON u.id = l."assignedToId"';
+  'LEFT JOIN "PlatformUser" u ON u.id = l."assignedToId" ' +
+  'LEFT JOIN "PlatformUser" cb ON cb.id = l."claimedById"';
 
 function toDate(value: unknown): Date {
   if (value instanceof Date) return value;
@@ -201,6 +217,9 @@ function mapLeadRow(row: Record<string, unknown>): LeadRow {
     utmSource: row.utmSource as string | null,
     utmCampaign: row.utmCampaign as string | null,
     assignedToId: row.assignedToId as string | null,
+    claimedById: row.claimedById as string | null,
+    claimedAt: toDateOrNull(row.claimedAt),
+    claimExpiresAt: toDateOrNull(row.claimExpiresAt),
     followUpAt: toDateOrNull(row.followUpAt),
     internalNotes: row.internalNotes as string | null,
     convertedTenantId: row.convertedTenantId as string | null,
@@ -234,6 +253,13 @@ function mapLeadDetailRow(row: Record<string, unknown>): LeadDetailRow {
             id: row.assignedTo_id as string,
             name: row.assignedTo_name as string,
             email: row.assignedTo_email as string,
+          },
+    claimedBy:
+      row.claimedBy_id === null || row.claimedBy_id === undefined
+        ? null
+        : {
+            id: row.claimedBy_id as string,
+            name: row.claimedBy_name as string,
           },
   };
 }

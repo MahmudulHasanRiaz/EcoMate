@@ -11,8 +11,12 @@
  * are NOT gated by this policy because they occur before the order exists.
  */
 
-import { Injectable, Logger } from '@nestjs/common';
+import { Inject, Injectable, Logger, Optional } from '@nestjs/common';
 import { PrismaService } from '../prisma/prisma.service';
+import { DATABASE_SERVICE } from '../database/database.module';
+import type { DatabaseService } from '../database/database.service';
+import type { ClosureFlagsService } from '../database/flags';
+import { trackingDrizzleEligibilityGate } from './tracking-dispatcher-drizzle.repository';
 import {
   OrderSourcePolicyService,
   resolveOrderSourceCategory,
@@ -81,6 +85,9 @@ export class TrackingEligibilityGate {
   constructor(
     private readonly prisma: PrismaService,
     private readonly sourcePolicy: OrderSourcePolicyService,
+    // Packet39-B 'tracking.eligibility-gate' dual-path (flag OFF).
+    @Optional() @Inject(DATABASE_SERVICE) private readonly database?: DatabaseService,
+    @Optional() private readonly flags?: ClosureFlagsService,
   ) {}
 
   /**
@@ -120,7 +127,10 @@ export class TrackingEligibilityGate {
 
     // Fetch order metadata for source classification (P8: canonical
     // columns ride along for the dual-read policy; legacy set unchanged).
-    const order = await this.prisma.order.findFirst({
+    const d = trackingDrizzleEligibilityGate(this.database, this.flags);
+    const order = d
+      ? await d.repository.eligibilityOrder(d.tenantId, orderId)
+      : await this.prisma.order.findFirst({
       where: { id: orderId },
       select: {
         id: true,
