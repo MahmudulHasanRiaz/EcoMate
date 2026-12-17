@@ -65,6 +65,20 @@
  * ECOMATE_DRIZZLE_KIT_ADOPTION=<app>), carry no dbCredentials, and
  * are wired into no CI/staging/main job. Adoption still NOT-READY
  * exit 3 everywhere: journal + drizzle-kit@0.31.11 remain Boss-gated.
+ * Packet 45 batch H: catalog canonicalisation is literal-aware
+ * (whitespace collapse + reviewed rewrites previously rewrote string
+ * literals, so 'a  b' == 'a b' and a literal 'CURRENT_TIMESTAMP'
+ * became now()), stale allowlist entries fail (an entry suppressing
+ * nothing would silently suppress the diff's return until expiry),
+ * index-drift strips dollar-quoted bodies / nested block comments /
+ * E-strings with a scanner (CREATE INDEX text inside a function body
+ * counted as creation) and DROP TABLE removes the table's indexes
+ * from the live set (dropped-table indexes counted present), and
+ * catalog queries dump extension/event-trigger/type owners, table
+ * tablespace/partition shape, index clustered/tablespace/persistence,
+ * column statistics target/options, constraint NO INHERIT/inheritance,
+ * trigger transition tables, sequence owned-by, publications and
+ * extended statistics (all invisible before). Adoption NOT-READY.
  * Packet 44 batch H: allowlist expiry is strict (an unparseable
  * expires date suppressed catalog diffs forever -- Invalid Date
  * comparisons are all false), index-drift tracks the LIVE index set
@@ -180,12 +194,77 @@ export function parsePrismaIndexes(schemaText) {
   return declared;
 }
 
-/** Strip SQL comments + string literals so planted text cannot fake DDL. */
+/**
+ * Strip SQL comments + string literals so planted text cannot fake DDL.
+ * 45H scanner, not regex: PostgreSQL block comments NEST (the old
+ * regex ended at the first *​/, so `/* /* *​/ CREATE INDEX x ... *​/`
+ * counted a commented index as created), function/DO bodies are
+ * dollar-quoted (CREATE INDEX text inside $$...$$ counted), and
+ * E'...' strings take backslash escapes (E'it\'s CREATE INDEX ...'
+ * ended the literal early). Quoted identifiers are kept (index/table
+ * names live there); "" inside them is an escaped quote.
+ */
 function stripSqlNoise(sql) {
-  return sql
-    .replace(/\/\*[\s\S]*?\*\//g, ' ')
-    .replace(/--[^\n]*/g, ' ')
-    .replace(/'(?:[^']|'')*'/g, "''");
+  let out = '';
+  let i = 0;
+  while (i < sql.length) {
+    const ch = sql[i];
+    const next = sql[i + 1] ?? '';
+    if (ch === '-' && next === '-') {
+      while (i < sql.length && sql[i] !== '\n') i += 1;
+      out += ' ';
+    } else if (ch === '/' && next === '*') {
+      let depth = 1;
+      i += 2;
+      while (i < sql.length && depth > 0) {
+        if (sql[i] === '/' && sql[i + 1] === '*') { depth += 1; i += 2; }
+        else if (sql[i] === '*' && sql[i + 1] === '/') { depth -= 1; i += 2; }
+        else i += 1;
+      }
+      out += ' ';
+    } else if (ch === '"') {
+      // Quoted identifier: keep verbatim (names are parsed from it).
+      out += ch;
+      i += 1;
+      while (i < sql.length) {
+        out += sql[i];
+        if (sql[i] === '"') {
+          if (sql[i + 1] === '"') { out += '"'; i += 2; continue; }
+          i += 1;
+          break;
+        }
+        i += 1;
+      }
+    } else if (ch === "'" || ((ch === 'E' || ch === 'e') && next === "'")) {
+      const escape = ch !== "'";
+      if (escape) i += 1; // consume E, loop below consumes the quote
+      i += 1;
+      while (i < sql.length) {
+        if (escape && sql[i] === '\\') { i += 2; continue; }
+        if (sql[i] === "'") {
+          if (sql[i + 1] === "'") { i += 2; continue; }
+          i += 1;
+          break;
+        }
+        i += 1;
+      }
+      out += "''";
+    } else if (ch === '$') {
+      const tag = sql.slice(i).match(/^\$[A-Za-z_][A-Za-z0-9_]*\$|^\$\$/)?.[0];
+      if (tag) {
+        const end = sql.indexOf(tag, i + tag.length);
+        i = end === -1 ? sql.length : end + tag.length;
+        out += "''";
+      } else {
+        out += ch;
+        i += 1;
+      }
+    } else {
+      out += ch;
+      i += 1;
+    }
+  }
+  return out;
 }
 
 const IDENT = String.raw`(?:"([^"]+)"|([A-Za-z_]\w*))`;
@@ -205,6 +284,12 @@ const identName = (m, off) => m[off] ?? m[off + 1];
 export function parseMigrationIndexes(sqlTexts) {
   const live = new Set();
   const dropped = new Set();
+  // 45H: owner table per live index/constraint, so DROP TABLE removes
+  // its indexes from the live set (previously a dropped table's
+  // indexes counted as present forever -- declared index on a table
+  // dropped and recreated without it false-passed). Name-only live
+  // set is unchanged; owner is best-effort from ON / ALTER TABLE.
+  const owner = new Map();
   const events = [];
   for (const sql of sqlTexts) {
     const clean = stripSqlNoise(sql);
@@ -212,10 +297,18 @@ export function parseMigrationIndexes(sqlTexts) {
       for (const m of clean.matchAll(re)) events.push({ at: m.index, kind, m });
     };
     scan(new RegExp(
-      String.raw`CREATE\s+(?:UNIQUE\s+)?INDEX\s+(?:CONCURRENTLY\s+)?(?:IF NOT EXISTS\s+)?${QUAL_IDENT}`, 'gi'),
+      String.raw`CREATE\s+(?:UNIQUE\s+)?INDEX\s+(?:CONCURRENTLY\s+)?(?:IF NOT EXISTS\s+)?${QUAL_IDENT}(?:\s+ON\s+(?:ONLY\s+)?${QUAL_IDENT})?`, 'gi'),
     'create');
     scan(new RegExp(
-      String.raw`ADD CONSTRAINT\s+${IDENT}\s+UNIQUE`, 'gi'), 'add-constraint');
+      String.raw`ALTER TABLE\s+(?:IF EXISTS\s+)?(?:ONLY\s+)?${QUAL_IDENT}\s+ADD CONSTRAINT\s+${IDENT}\s+UNIQUE`, 'gi'),
+    'add-constraint');
+    // Multi-action ALTER TABLE: later ADD CONSTRAINT has no table prefix.
+    scan(new RegExp(
+      String.raw`ADD CONSTRAINT\s+${IDENT}\s+UNIQUE`, 'gi'), 'add-constraint-bare');
+    // Inline table constraint: CREATE TABLE m (..., CONSTRAINT x UNIQUE(..))
+    scan(new RegExp(
+      String.raw`CREATE\s+(?:UNLOGGED\s+|TEMP(?:ORARY)?\s+)?TABLE\s+(?:IF NOT EXISTS\s+)?${QUAL_IDENT}\s*\((?:[^();]|\([^()]*\))*?\bCONSTRAINT\s+${IDENT}\s+UNIQUE`, 'gi'),
+    'create-table-constraint');
     scan(new RegExp(
       String.raw`DROP INDEX\s+(?:CONCURRENTLY\s+)?(?:IF EXISTS\s+)?${QUAL_IDENT}`, 'gi'),
     'drop');
@@ -227,27 +320,69 @@ export function parseMigrationIndexes(sqlTexts) {
     scan(new RegExp(
       String.raw`ALTER TABLE\s+(?:IF EXISTS\s+)?${QUAL_IDENT}\s+RENAME CONSTRAINT\s+${IDENT}\s+TO\s+${IDENT}`, 'gi'),
     'rename-constraint');
+    scan(new RegExp(
+      String.raw`ALTER TABLE\s+(?:IF EXISTS\s+)?${QUAL_IDENT}\s+RENAME TO\s+${IDENT}`, 'gi'),
+    'rename-table');
+    scan(new RegExp(
+      String.raw`DROP TABLE\s+(?:IF EXISTS\s+)?${QUAL_IDENT}(?:\s*,\s*${QUAL_IDENT})*`, 'gi'),
+    'drop-table');
     events.sort((a, b) => a.at - b.at);
     for (const { kind, m } of events.splice(0)) {
       if (kind === 'create') {
-        // groups: [schemaQ, schemaU, nameQ, nameU]
+        // groups: [schemaQ, schemaU, nameQ, nameU, tblSchemaQ/U, tblQ, tblU]
         const name = identName(m, 3);
         live.add(name); dropped.delete(name);
+        const table = identName(m, 7);
+        if (table) owner.set(name, table);
       } else if (kind === 'add-constraint') {
+        // groups: [tblSchemaQ, tblSchemaU, tblQ, tblU, nameQ, nameU]
+        const name = identName(m, 5);
+        live.add(name); dropped.delete(name);
+        owner.set(name, identName(m, 3));
+      } else if (kind === 'add-constraint-bare') {
         const name = identName(m, 1);
         live.add(name); dropped.delete(name);
+      } else if (kind === 'create-table-constraint') {
+        const name = identName(m, 5);
+        live.add(name); dropped.delete(name);
+        owner.set(name, identName(m, 3));
       } else if (kind === 'drop') {
         const name = identName(m, m.length > 4 ? 3 : 1);
-        if (live.delete(name)) dropped.add(name);
-        else dropped.add(name);
+        live.delete(name);
+        owner.delete(name);
+        dropped.add(name);
       } else if (kind === 'rename-index') {
         const from = identName(m, 3); const to = identName(m, 5);
-        if (live.delete(from)) live.add(to);
+        if (live.delete(from)) {
+          live.add(to);
+          if (owner.has(from)) { owner.set(to, owner.get(from)); owner.delete(from); }
+        }
         dropped.delete(to);
       } else if (kind === 'rename-constraint') {
         const from = identName(m, 5); const to = identName(m, 7);
-        if (live.delete(from)) live.add(to);
+        if (live.delete(from)) {
+          live.add(to);
+          if (owner.has(from)) { owner.set(to, owner.get(from)); owner.delete(from); }
+        }
         dropped.delete(to);
+      } else if (kind === 'rename-table') {
+        const from = identName(m, 3); const to = identName(m, 5);
+        for (const [idx, table] of owner) {
+          if (table === from) owner.set(idx, to);
+        }
+      } else if (kind === 'drop-table') {
+        // Every QUAL_IDENT in the matched list is a dropped table;
+        // re-parse names from the match text (group count varies).
+        const tables = [...m[0].matchAll(new RegExp(QUAL_IDENT, 'g'))]
+          .map((mm) => identName(mm, 3))
+          .filter((t) => t && !/^(drop|table|if|exists)$/i.test(t));
+        for (const [idx, table] of [...owner]) {
+          if (tables.includes(table)) {
+            live.delete(idx);
+            owner.delete(idx);
+            dropped.add(idx);
+          }
+        }
       }
     }
   }
@@ -298,6 +433,18 @@ export function applyAllowlist(missing, allowlist, app, now = new Date()) {
     );
     (hit ? suppressed : remaining).push(item);
   }
+  // 45H stale-entry fail-closed: a valid entry for this app that
+  // suppresses nothing (drift fixed, or name typo'd) previously sat
+  // silent until expiry -- and would silently suppress the diff if
+  // it returned. Entries for other apps are not this call's to judge
+  // (scanRoot passes the whole file per app).
+  for (const entry of valid) {
+    if (entry.app && entry.app !== app) continue;
+    if (!suppressed.some((item) => item.name === entry.name)) {
+      failures.push(
+        `allowlist stale (suppresses nothing, remove it): ${entry.app ?? '*'} ${entry.name}`);
+    }
+  }
   return { remaining, suppressed, failures };
 }
 
@@ -341,6 +488,8 @@ export const CATALOG_QUERIES = {
   extensions: `SELECT 'extensions' AS section, extname AS key,
     extversion || ' schema=' || (SELECT nspname FROM pg_namespace
                                   WHERE oid = extnamespace)
+      -- 45H: extension owner change diffed equal before.
+      || ' owner=' || pg_get_userbyid(extowner)
       || ' relocatable=' || extrelocatable::text AS definition
     FROM pg_extension ORDER BY extname`,
   schemas: `SELECT 'schemas' AS section, nspname AS key,
@@ -366,6 +515,21 @@ export const CATALOG_QUERIES = {
            || s.increment_by || ',' || s.cycle || ',' || s.cache_size
            FROM pg_sequences s
            WHERE s.schemaname = n.nspname AND s.sequencename = c.relname), '')
+      -- 45H: tablespace, partition attachment/bound and sequence
+      -- OWNED BY all diffed equal before (ATTACH PARTITION invisible).
+      || ' tablespace=' || coalesce(
+           (SELECT spcname FROM pg_tablespace WHERE oid = c.reltablespace),
+           'pg_default')
+      || ' ispartition=' || c.relispartition::text
+      || ' partbound=' || coalesce(pg_get_expr(c.relpartbound, c.oid), '')
+      || ' seq_ownedby=' || coalesce((SELECT tn.nspname || '.' || tc.relname
+           || '.' || a.attname
+           FROM pg_depend d
+           JOIN pg_class tc ON tc.oid = d.refobjid
+           JOIN pg_namespace tn ON tn.oid = tc.relnamespace
+           JOIN pg_attribute a ON a.attrelid = tc.oid AND a.attnum = d.refobjsubid
+           WHERE d.objid = c.oid AND d.classid = 'pg_class'::regclass
+             AND d.deptype IN ('a', 'i')), '')
       || ' acl=' || coalesce(c.relacl::text, '') AS definition
     FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace
     WHERE n.nspname NOT IN ('pg_catalog', 'information_schema')
@@ -383,6 +547,9 @@ export const CATALOG_QUERIES = {
       -- 44H: storage/compression strategy diffed equal before.
       || ' storage=' || a.attstorage::text
       || ' compression=' || coalesce(nullif(a.attcompression::text, ''), 'default')
+      -- 45H: statistics target / per-column options diffed equal.
+      || ' stattarg=' || coalesce(a.attstattarget::text, '-1')
+      || ' options=' || coalesce(a.attoptions::text, '')
       || ' acl=' || coalesce(a.attacl::text, '') AS definition
     FROM pg_attribute a
     JOIN pg_class c ON c.oid = a.attrelid
@@ -396,7 +563,13 @@ export const CATALOG_QUERIES = {
     n.nspname || '.' || t.relname || '.' || con.conname AS key,
     pg_get_constraintdef(con.oid) || ' validated=' || con.convalidated::text
       || ' deferrable=' || con.condeferrable::text
-      || ' deferred=' || con.condeferred::text AS definition
+      || ' deferred=' || con.condeferred::text
+      -- 45H: CHECK NO INHERIT + inheritance/partition-clone shape
+      -- (pg_get_constraintdef omits all of these).
+      || ' noinherit=' || con.connoinherit::text
+      || ' local=' || con.conislocal::text
+      || ' inhcount=' || con.coninhcount::text
+      || ' parent=' || (con.conparentid <> 0)::text AS definition
     FROM pg_constraint con
     JOIN pg_class t ON t.oid = con.conrelid
     JOIN pg_namespace n ON n.oid = t.relnamespace
@@ -405,7 +578,15 @@ export const CATALOG_QUERIES = {
   indexes: `SELECT 'indexes' AS section,
     n.nspname || '.' || ic.relname AS key,
     pg_get_indexdef(i.indexrelid)
-      || ' valid=' || i.indisvalid::text || ' ready=' || i.indisready::text AS definition
+      || ' valid=' || i.indisvalid::text || ' ready=' || i.indisready::text
+      -- 45H: CLUSTER ON choice, index tablespace/persistence and
+      -- storage params diffed equal before (indexdef omits clustered).
+      || ' clustered=' || i.indisclustered::text
+      || ' tablespace=' || coalesce(
+           (SELECT spcname FROM pg_tablespace WHERE oid = ic.reltablespace),
+           'pg_default')
+      || ' persistence=' || ic.relpersistence::text
+      || ' reloptions=' || coalesce(ic.reloptions::text, '') AS definition
     FROM pg_index i
     JOIN pg_class ic ON ic.oid = i.indexrelid
     JOIN pg_namespace n ON n.oid = ic.relnamespace
@@ -437,7 +618,11 @@ export const CATALOG_QUERIES = {
     n.nspname || '.' || c.relname || '.' || t.tgname AS key,
     pg_get_triggerdef(t.oid)
       || ' enabled=' || t.tgenabled::text
-      || ' args=' || t.tgnargs::text AS definition
+      || ' args=' || t.tgnargs::text
+      -- 45H: partition-clone parent + transition table names.
+      || ' parent=' || (t.tgparentid <> 0)::text
+      || ' oldtable=' || coalesce(t.tgoldtable, '')
+      || ' newtable=' || coalesce(t.tgnewtable, '') AS definition
     FROM pg_trigger t
     JOIN pg_class c ON c.oid = t.tgrelid
     JOIN pg_namespace n ON n.oid = c.relnamespace
@@ -459,6 +644,12 @@ export const CATALOG_QUERIES = {
       || ' leakproof=' || p.proleakproof::text
       || ' cost=' || p.procost::text || ' rows=' || p.prorows::text
       || ' argdefs=' || pg_get_function_arguments(p.oid)
+      -- 45H: planner support / transform functions diffed equal.
+      || ' support=' || coalesce(
+           (SELECT n2.nspname || '.' || p2.proname FROM pg_proc p2
+            JOIN pg_namespace n2 ON n2.oid = p2.pronamespace
+            WHERE p2.oid = p.prosupport), '')
+      || ' transform=' || coalesce(p.protrftypes::text, '')
       || ' config=' || coalesce(p.proconfig::text, '')
       || ' acl=' || coalesce(p.proacl::text, '')
       || ' src_md5=' || md5(p.prosrc) AS definition
@@ -505,6 +696,13 @@ export const CATALOG_QUERIES = {
       || ' constraints=' || coalesce((SELECT string_agg(
            pg_get_constraintdef(con.oid), ';' ORDER BY con.conname)
            FROM pg_constraint con WHERE con.contypid = t.oid), '')
+      -- 45H: domain/range owner, ACL, collation, storage.
+      || ' owner=' || pg_get_userbyid(t.typowner)
+      || ' collation=' || coalesce(
+           (SELECT collname FROM pg_collation WHERE oid = t.typcollation
+              AND oid <> 100), 'default')
+      || ' storage=' || t.typstorage::text
+      || ' acl=' || coalesce(t.typacl::text, '')
       AS definition
     FROM pg_type t JOIN pg_namespace n ON n.oid = t.typnamespace
     WHERE n.nspname NOT IN ('pg_catalog', 'information_schema', 'pg_toast')
@@ -512,11 +710,47 @@ export const CATALOG_QUERIES = {
     ORDER BY 2`,
   event_triggers: `SELECT 'event_triggers' AS section, evtname AS key,
     evtevent || ' enabled=' || evtenabled::text
+      || ' owner=' || pg_get_userbyid(evtowner)
       || ' function=' || (SELECT n.nspname || '.' || p.proname
            FROM pg_proc p JOIN pg_namespace n ON n.oid = p.pronamespace
            WHERE p.oid = evtfoid)
       || ' tags=' || coalesce(evttags::text, '') AS definition
     FROM pg_event_trigger ORDER BY 2`,
+  // 45H: logical-replication publications (incl. table list/row
+  // filters) and extended statistics had no section at all -- adding
+  // one was invisible. Subscriptions/FDW user mappings deliberately
+  // excluded: definitions carry connection strings (secrets).
+  publications: `SELECT 'publications' AS section, pubname AS key,
+    'owner=' || pg_get_userbyid(pubowner)
+      || ' all=' || puballtables::text
+      || ' insert=' || pubinsert::text || ' update=' || pubupdate::text
+      || ' delete=' || pubdelete::text || ' truncate=' || pubtruncate::text
+      || ' viaroot=' || pubviaroot::text
+      || ' tables=' || coalesce((SELECT string_agg(
+           tn.nspname || '.' || tc.relname
+           || coalesce(' rowfilter=' || pg_get_expr(pr.prqual, pr.prrelid), '')
+           || coalesce(' cols=' || pr.prattrs::text, ''),
+           ',' ORDER BY tn.nspname, tc.relname)
+           FROM pg_publication_rel pr
+           JOIN pg_class tc ON tc.oid = pr.prrelid
+           JOIN pg_namespace tn ON tn.oid = tc.relnamespace
+           WHERE pr.prpubid = pub.oid), '')
+      AS definition
+    FROM pg_publication pub ORDER BY 2`,
+  statistics: `SELECT 'statistics' AS section,
+    n.nspname || '.' || st.stxname AS key,
+    'table=' || tn.nspname || '.' || tc.relname
+      || ' owner=' || pg_get_userbyid(st.stxowner)
+      || ' kinds=' || st.stxkind::text
+      || ' cols=' || st.stxkeys::text
+      || ' exprs=' || coalesce(pg_get_expr(st.stxexprs, st.stxrelid), '')
+      AS definition
+    FROM pg_statistic_ext st
+    JOIN pg_namespace n ON n.oid = st.stxnamespace
+    JOIN pg_class tc ON tc.oid = st.stxrelid
+    JOIN pg_namespace tn ON tn.oid = tc.relnamespace
+    WHERE n.nspname NOT IN ('pg_catalog', 'information_schema')
+    ORDER BY 2`,
 };
 
 export function catalogSql() {
@@ -526,17 +760,37 @@ export function catalogSql() {
 }
 
 // Reviewed equivalence rewrites only (design §4.3) — no free-for-all.
-const REWRITES = [
-  [/\bCURRENT_TIMESTAMP\b/g, 'now()'],
-  [/'\{\}'::text\[\]/g, 'ARRAY[]::text[]'],
-  [/'\{\}'::jsonb/g, "'{}'"],
+// 45H: CURRENT_TIMESTAMP rewrites outside literals only (a literal
+// 'CURRENT_TIMESTAMP' is data); the '{}' forms are whole literal+cast
+// tokens, boundary-guarded so the same text inside a larger literal
+// (''{}''::jsonb) is not rewritten.
+const REWRITES_OUTSIDE = [[/\bCURRENT_TIMESTAMP\b/g, 'now()']];
+const REWRITES_TOKEN = [
+  [/(?<!')'\{\}'::text\[\](?!')/g, 'ARRAY[]::text[]'],
+  [/(?<!')'\{\}'::jsonb(?!')/g, "'{}'"],
 ];
+
+// 45H literal-aware: whitespace collapse + reviewed rewrites apply
+// OUTSIDE string literals only. Previously 'a  b' canonicalised to
+// 'a b' and a literal 'CURRENT_TIMESTAMP' / '{}'::jsonb text was
+// rewritten, so a CHECK/default/policy literal change diffed equal
+// (the verifier got this fix in 44H; catalog-diff had not).
+const mapOutsideLiterals = (s, fn) => String(s)
+  .split(/('(?:[^']|'')*')/)
+  .map((part, i) => (i % 2 ? part : fn(part)))
+  .join('');
 
 export function canonicalizeCatalog(rows) {
   const map = new Map();
   for (const row of rows) {
-    let definition = String(row.definition ?? '').replace(/\s+/g, ' ').trim();
-    for (const [re, to] of REWRITES) definition = definition.replace(re, to);
+    let definition = mapOutsideLiterals(
+      String(row.definition ?? ''), (p) => p.replace(/\s+/g, ' ')).trim();
+    for (const [re, to] of REWRITES_OUTSIDE) {
+      definition = mapOutsideLiterals(definition, (p) => p.replace(re, to));
+    }
+    for (const [re, to] of REWRITES_TOKEN) {
+      definition = definition.replace(re, to);
+    }
     const id = `${row.section}\u0000${row.key}`;
     // 42H fail-closed: a duplicate section+key previously overwrote
     // silently, hiding one of the two definitions from catalog-diff.
@@ -577,12 +831,19 @@ export function diffCatalog(rowsA, rowsB, allowlist = [], now = new Date()) {
   // 44H: an entry may pin kind/from/to; a pinned entry suppresses only
   // that exact diff, so an allowlisted object cannot drift further
   // under the same entry until expiry.
-  const remaining = diffs.filter(
-    (d) => !valid.some((e) => e.section === d.section && e.key === d.key
-      && (e.kind === undefined || e.kind === d.kind)
-      && (e.from === undefined || e.from === d.from)
-      && (e.to === undefined || e.to === d.to)),
-  );
+  const matches = (e, d) => e.section === d.section && e.key === d.key
+    && (e.kind === undefined || e.kind === d.kind)
+    && (e.from === undefined || e.from === d.from)
+    && (e.to === undefined || e.to === d.to);
+  const remaining = diffs.filter((d) => !valid.some((e) => matches(e, d)));
+  // 45H stale-entry fail-closed (same rule as applyAllowlist): a valid
+  // entry matching no diff would silently suppress its return.
+  for (const entry of valid) {
+    if (!diffs.some((d) => matches(entry, d))) {
+      failures.push(
+        `allowlist stale (suppresses nothing, remove it): ${entry.section} ${entry.key}`);
+    }
+  }
   return { diffs, remaining, failures };
 }
 

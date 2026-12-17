@@ -17,10 +17,12 @@ import type { DatabaseService } from '../database/database.service';
  * cancelRequest, each one read-write withTenant tx folding its
  * pre-checks in (see write section below).
  *
- * EXCLUSIONS — deliberately NOT converted, stay on Prisma:
- * - leaveBalances (aggregate per type) and leaveCalendar: reads,
- *   but outside this batch's enumerated scope; they stay Prisma
- *   until their own closure.
+ * EXCLUSIONS — deliberately NOT converted here:
+ * - leaveBalances (aggregate per type) and leaveCalendar:
+ *   converted packet45-B as their own closure
+ *   'hr-leave.balances-calendar' (flag OFF,
+ *   hr-leave-balances-calendar-drizzle.repository.ts), not
+ *   served by 'hr-leave.reads'/'hr-leave.writes'.
  * - The `employee.betterAuthUser.name` compatibility shape is
  *   still assembled by HrLeaveService via loadProfileDisplays
  *   (UserProfile via Prisma) on BOTH paths, unchanged (employees

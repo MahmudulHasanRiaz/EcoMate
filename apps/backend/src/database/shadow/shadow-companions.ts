@@ -49,7 +49,12 @@ import {
  * wiring — 50 companions / 150 env names, OFF. Their money/
  * stock legs (coupon validate/apply, discount evaluate,
  * customer money aggregate, combo stock-guard, notification
- * send, address writes) are NOT shadowed. Remaining read
+ * send, address writes) are NOT shadowed. Packet45-G adds the
+ * admin/ops tranche (designations/expense-categories/
+ * access-presets/campaigns/sales-channel/tasks pure reads),
+ * same wiring — 56 companions / 168 env names, OFF. Their
+ * write/money legs (expense money, campaign send, task timer,
+ * source-platform seed writes) are NOT shadowed. Remaining read
  * closures stay sampled cohort-flip until their tranche;
  * money/stock writes stay readback-only, never dual-executed.
  *
@@ -152,6 +157,13 @@ export const SHADOW_COMPANIONS: readonly ShadowCompanion[] = [
   dual('discounts.reads', 'discount admin list/detail (evaluate excluded)'),
   dual('combos.reads', 'combo list/detail (stock-guard excluded)'),
   dual('notifications.reads', 'notification settings/log lists (send excluded)'),
+  // Packet45-G tranche: admin/ops pure reads.
+  dual('designations.reads', 'designation list/detail (HR adjunct)'),
+  dual('expense-categories.reads', 'expense category list/detail (expense money excluded)'),
+  dual('access-presets.reads', 'access preset list/detail'),
+  dual('campaigns.reads', 'campaign/template admin reads (send excluded)'),
+  dual('sales-channel.reads', 'source platform registry + website entity reads'),
+  dual('tasks.reads', 'task list/detail (timer/writes excluded)'),
 ];
 
 const BY_KEY: ReadonlyMap<string, ShadowCompanion> = new Map(

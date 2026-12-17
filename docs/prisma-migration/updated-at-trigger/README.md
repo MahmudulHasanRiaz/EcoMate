@@ -214,3 +214,31 @@ preserves row+stamp, platform replica-mode preserve, auth TZ stamp
 + explicit NULL-to-NULL re-stamp pin. `generate.py --check` clean
 (153/44/6). Scratch proof is not staging proof; per-DB sign-off
 still owed, no live DDL, no push in this batch.
+
+## Proof update (packet 45H, scratch only)
+
+Verify/preflight hardened again in `generate.py` (only `verify-*.sql`
++ `preflight-*.sql` regenerated; apply/rollback SQL byte-identical):
+the allowlisted guard/writer triggers were matched by name only, so
+replacing `enforce_tenant_id`'s body (tenant check gone, `updatedAt`
+resettable) or `order_status_transition_writer`'s body passed verify
+0/0 and preflight blockers=0 — bodies are now pinned by
+`md5(prosrc)` measured from migration history plus plpgsql /
+non-secdef / volatile / no proconfig (a differing staging body blocks
+preflight for adjudication). Verify also inspected triggers only:
+dropping/renaming/retyping the expected column or planting a
+`DEFAULT` left verify 0/0 while stamped UPDATEs error or INSERT
+semantics change — verify expected now carries type + default
+(`@default(now())` columns accept `CURRENT_TIMESTAMP`/`now()`,
+measured 4 backend; all others must have no default) and extra
+counts column-shape mismatches; preflight gains `default_mismatches`
+in blockers. Golden expanded 126 → **143/143 pass**: guard + writer
+body replacement each fail verify + block preflight (+ restore
+clean), backend DEFAULT plant + dropped-column plant each fail
+verify + block preflight (+ restore clean; the 44H generated-column
+restore no longer leaves a `DEFAULT CURRENT_TIMESTAMP` behind),
+platform/auth DEFAULT plants, backend CTE-UPDATE / platform
+UPDATE..RETURNING / auth UPDATE..FROM stamp pins.
+`generate.py --check` clean (153/44/6). Scratch proof is not staging
+proof; per-DB sign-off still owed, no live DDL, no push in this
+batch.

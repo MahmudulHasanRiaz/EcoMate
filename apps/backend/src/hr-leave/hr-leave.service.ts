@@ -22,10 +22,15 @@ import {
   type ClosureKey,
 } from '../database/flags';
 import { HrLeaveDrizzleRepository } from './hr-leave-drizzle.repository';
+import {
+  HrLeaveBalancesCalendarDrizzleRepository,
+  selectHrLeaveBalancesCalendar,
+} from './hr-leave-balances-calendar-drizzle.repository';
 
 @Injectable()
 export class HrLeaveService {
   private readonly drizzleReads?: HrLeaveDrizzleRepository;
+  private readonly balancesCalendarRepo?: HrLeaveBalancesCalendarDrizzleRepository;
 
   /**
    * DatabaseService and ClosureFlagsService are optional (appended
@@ -44,6 +49,9 @@ export class HrLeaveService {
     this.drizzleReads = database
       ? new HrLeaveDrizzleRepository(database)
       : undefined;
+    this.balancesCalendarRepo = database
+      ? new HrLeaveBalancesCalendarDrizzleRepository(database)
+      : undefined;
   }
 
   /**
@@ -58,8 +66,10 @@ export class HrLeaveService {
    * Scope is the pure list reads ONLY (listTypes/listRequests;
    * no detail read exists). Type/request writes and their
    * internal checks (name/code conflicts, overlap guard,
-   * loadPending), leaveBalances and leaveCalendar stay on Prisma.
-   * See hr-leave-drizzle.repository.ts header.
+   * loadPending) stay on Prisma under this flag;
+   * leaveBalances + leaveCalendar are
+   * 'hr-leave.balances-calendar' (packet45-B, whole-op, flag
+   * OFF). See hr-leave-drizzle.repository.ts header.
    *
    * The cohort check uses the tenant from request context when one
    * is present (cohort configured + no tenant = off, per
@@ -102,7 +112,8 @@ export class HrLeaveService {
    * ClosureKey cast goes away then) — until registered,
    * production warns + fails to Prisma. Flags-unwired
    * short-circuits before tenant context is touched.
-   * leaveBalances/leaveCalendar stay Prisma (reads, own closure).
+   * leaveBalances/leaveCalendar are not served by this flag
+   * ('hr-leave.balances-calendar', packet45-B).
    */
   private drizzleWrite(): {
     repository: HrLeaveDrizzleRepository;
@@ -546,6 +557,24 @@ export class HrLeaveService {
   }
 
   async leaveBalances(employeeId: string) {
+    // Packet45-B 'hr-leave.balances-calendar' (flag OFF):
+    // employee check + active types + approved-days aggregate
+    // in ONE read-only tx; same year bounds as the Prisma leg.
+    const drizzle = selectHrLeaveBalancesCalendar(
+      this.flags,
+      this.balancesCalendarRepo,
+    );
+    if (drizzle) {
+      const year = new Date().getFullYear();
+      const balances = await drizzle.repository.leaveBalances(
+        drizzle.tenantId,
+        employeeId,
+        new Date(Date.UTC(year, 0, 1, 0, 0, 0, 0)),
+        new Date(Date.UTC(year, 11, 31, 23, 59, 59, 999)),
+      );
+      if (!balances) throw new NotFoundException('Employee not found');
+      return balances;
+    }
     const employee = await this.prisma.employee.findFirst({
       where: { id: employeeId },
     });
@@ -598,6 +627,33 @@ export class HrLeaveService {
       month?: number;
     } = {},
   ) {
+    // Packet45-B 'hr-leave.balances-calendar' (flag OFF): same
+    // approved-only filter + UTC window bounds as the Prisma
+    // leg below, one read-only tx.
+    const drizzle = selectHrLeaveBalancesCalendar(
+      this.flags,
+      this.balancesCalendarRepo,
+    );
+    if (drizzle) {
+      let start: Date | undefined;
+      let endExclusive: Date | undefined;
+      if (filter.year !== undefined) {
+        const y = filter.year;
+        if (filter.month !== undefined) {
+          const m = filter.month - 1;
+          start = new Date(Date.UTC(y, m, 1, 0, 0, 0, 0));
+          endExclusive = new Date(Date.UTC(y, m + 1, 1, 0, 0, 0, 0));
+        } else {
+          start = new Date(Date.UTC(y, 0, 1, 0, 0, 0, 0));
+          endExclusive = new Date(Date.UTC(y + 1, 0, 1, 0, 0, 0, 0));
+        }
+      }
+      return drizzle.repository.leaveCalendar(drizzle.tenantId, {
+        employeeId: filter.employeeId,
+        start,
+        endExclusive,
+      });
+    }
     const where: Prisma.LeaveRequestWhereInput = { status: 'approved' };
     if (filter.employeeId) where.employeeId = filter.employeeId;
     if (filter.year !== undefined) {

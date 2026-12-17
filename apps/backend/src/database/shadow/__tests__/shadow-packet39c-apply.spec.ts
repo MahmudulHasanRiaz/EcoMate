@@ -50,7 +50,7 @@ describe('companions applied to env surfaces (all OFF)', () => {
     }
     // Contiguous block right after the 9 globals.
     const start = names.indexOf('DRIZZLE_SHADOW_DIFF_LOG_LIMIT') + 1;
-    expect(names.slice(start, start + 150)).toEqual(
+    expect(names.slice(start, start + 168)).toEqual(
       allShadowCompanionEnvNames(),
     );
   });

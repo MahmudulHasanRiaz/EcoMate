@@ -108,7 +108,9 @@ import type { SaasSmsSettings } from '../sms-balance/sms-balance.utils';
  * PINNED PRISMA (remaining census sites):
  * - OffersService.recordRedemption remaining caller-tx sites
  *   (tenants Prisma tx; provisioning converted P11, jobs
- *   standalone renewal redemption converted Packet34-D).
+ *   standalone renewal redemption Packet34-D inline dual-path
+ *   promoted to the OffersService standalone whole-op
+ *   Packet45-E below, jobs delegates).
  * - QuotesService.accept: CONVERTED P9-C (acceptQuoteRow
  *   below, same billing.money closure — pricing override legs
  *   run on this tx via pricing.writes forms, plan change via
@@ -119,12 +121,13 @@ import type { SaasSmsSettings } from '../sms-balance/sms-balance.utils';
  *   forms run inside enableTrusted/monthEndTopUp/getTrustedStatus.
  * - Standalone InvoiceService.createInvoice/applyDiscount
  *   (Packet32-D), settleInvoice (Packet42-E whole-op below),
- *   applyOpenCredit (Packet43-E whole-op below) and
+ *   applyOpenCredit (Packet43-E whole-op below),
  *   BillingModeService.applyPaidDeposit (Packet44-E whole-op
- *   below) dual-path when identity threaded. Remaining
- *   caller-tx primitives nextInvoiceNumber/recordRedemption
- *   (pricing/provisioning/tenants/offers txs): SQL forms
- *   exist here only as in-closure steps, never split-tx.
+ *   below) and OffersService.recordRedemption (Packet45-E
+ *   whole-op below) dual-path when identity threaded.
+ *   Remaining caller-tx primitive nextInvoiceNumber
+ *   (pricing/provisioning/tenants/offers txs): SQL form
+ *   exists here only as an in-closure step, never split-tx.
  *
  * Money (DEC-13): exact bignumber.js end-to-end. DTO numbers
  * enter via shortest round-trip decimal text, rounded ONCE
@@ -2269,6 +2272,57 @@ export async function recordRedemptionRow(
       'This coupon has reached its redemption limit',
     );
   }
+}
+
+export interface RecordRedemptionWholeOpResult {
+  couponId: string;
+  tenantId: string;
+  invoiceId: string | null;
+  /** Coupon code read in-tx (audit descriptor source of truth). */
+  code: string;
+}
+
+/**
+ * Packet45-E: OffersService.recordRedemption standalone whole-op
+ * (caller-tx leaf promoted, applyPaidDeposit Packet44-E pattern;
+ * jobs' Packet34-D inline dual-path delegates here). Coupon row
+ * FOR UPDATE serialises same-coupon redemptions so the cap check
+ * in recordRedemptionRow is exact under concurrency (Prisma
+ * standalone leg incremented unconditionally); redemption row +
+ * cap-conditional counter + caller's D1 audit descriptor
+ * (billing.offer.redeemed) commit or roll back together —
+ * duplicate (couponId, tenantId) unique violation and cap
+ * refusal both roll back with no audit row and no counter move
+ * (audit in-tx fail-closed, exactly-once). Missing coupon 404s
+ * pre-insert (Prisma leg FK/P2025-failed; stronger, pinned).
+ * Existing billing.money closure/purpose only (flag OFF, money
+ * class, operator or registered system job identity by the
+ * caller); only the coupon code column is selected — no secret
+ * columns. Caller-tx legs keep the Prisma primitive; converted
+ * SQL callers compose recordRedemptionRow.
+ */
+export async function recordRedemptionWholeOpRow(
+  tx: PlatformTx,
+  input: {
+    couponId: string;
+    tenantId: string;
+    invoiceId: string | null;
+    now: Date;
+  },
+): Promise<RecordRedemptionWholeOpResult> {
+  const rows = await query<{ code: string }>(
+    tx,
+    'SELECT code FROM "Coupon" WHERE id = $1 LIMIT 1 FOR UPDATE',
+    [input.couponId],
+  );
+  if (rows.length === 0) throw new NotFoundException('Coupon not found');
+  await recordRedemptionRow(tx, input);
+  return {
+    couponId: input.couponId,
+    tenantId: input.tenantId,
+    invoiceId: input.invoiceId,
+    code: rows[0].code,
+  };
 }
 
 export interface EnsurePurchaseInvoiceInput {

@@ -14,6 +14,11 @@ import {
   type ClosureFlagsService,
   type ClosureKey,
 } from '../database/flags';
+import {
+  SHADOW_COMPARE,
+  shadowReadOrNull,
+  type ShadowCompareService,
+} from '../database/shadow';
 
 /** Packet16-I; registry/env entry lands at integration (cast goes then). */
 const TASKS_WRITES = 'tasks.writes' as ClosureKey;
@@ -62,6 +67,9 @@ export class TasksService {
     @Optional()
     @Inject(CLOSURE_FLAGS)
     private flags?: ClosureFlagsService,
+    @Optional()
+    @Inject(SHADOW_COMPARE)
+    private shadow?: ShadowCompareService,
   ) {
     this.drizzleRepo = database
       ? new TasksDrizzleRepository(database)
@@ -307,20 +315,51 @@ export class TasksService {
       };
     }
 
-    const [tasks, total] = await Promise.all([
-      this.prisma.task.findMany({
-        where,
-        skip,
-        take: perPage,
-        orderBy,
-        include: TASK_INCLUDE,
-      }),
-      this.prisma.task.count({ where }),
-    ]);
-
+    // Packet45-G shadow dual-read (tasks.reads), OFF default;
+    // timer/time-entry writes are never shadowed/dual-executed.
+    // Raw rows compared pre-attach (identity attach is Prisma-side
+    // on both paths, unchanged).
+    const prismaRead = async () => {
+      const [tasks, total] = await Promise.all([
+        this.prisma.task.findMany({
+          where,
+          skip,
+          take: perPage,
+          orderBy,
+          include: TASK_INCLUDE,
+        }),
+        this.prisma.task.count({ where }),
+      ]);
+      return {
+        data: tasks,
+        meta: { total, page, perPage, totalPages: Math.ceil(total / perPage) },
+      };
+    };
+    const repo = this.drizzleRepo;
+    const tenantId = getTenantContext()?.tenantId;
+    const result = await (shadowReadOrNull(
+      this.shadow,
+      'tasks.reads',
+      tenantId,
+      prismaRead,
+      repo && tenantId
+        ? () =>
+            repo.findAll(tenantId, {
+              page,
+              perPage,
+              search: query.search,
+              status: query.status,
+              label: query.label,
+              priority: query.priority,
+              assignedEmployeeId: query.assignedEmployeeId,
+              sort: sortField,
+              order: sortOrder,
+            })
+        : null,
+    ) ?? prismaRead());
     return {
-      data: await this.attachTaskIdentities(tasks),
-      meta: { total, page, perPage, totalPages: Math.ceil(total / perPage) },
+      data: await this.attachTaskIdentities(result.data),
+      meta: result.meta,
     };
   }
 
@@ -332,25 +371,35 @@ export class TasksService {
       return this.attachTaskIdentity(task);
     }
 
-    const task = await this.prisma.task.findFirst({
-      where: { id },
-      include: {
-        ...TASK_INCLUDE,
-        timeEntries: {
-          orderBy: { startedAt: 'desc' },
-          take: 20,
-          include: {
-            employee: {
-              select: {
-                id: true,
-                employeeId: true,
-                betterAuthUserId: true,
+    const prismaRead = () =>
+      this.prisma.task.findFirst({
+        where: { id },
+        include: {
+          ...TASK_INCLUDE,
+          timeEntries: {
+            orderBy: { startedAt: 'desc' },
+            take: 20,
+            include: {
+              employee: {
+                select: {
+                  id: true,
+                  employeeId: true,
+                  betterAuthUserId: true,
+                },
               },
             },
           },
         },
-      },
-    });
+      });
+    const repo = this.drizzleRepo;
+    const tenantId = getTenantContext()?.tenantId;
+    const task = await (shadowReadOrNull(
+      this.shadow,
+      'tasks.reads',
+      tenantId,
+      prismaRead,
+      repo && tenantId ? () => repo.findOne(tenantId, id) : null,
+    ) ?? prismaRead());
 
     if (!task) throw new NotFoundException('Task not found');
     return this.attachTaskIdentity(task);

@@ -189,6 +189,14 @@ const REGISTERED = {
     description: 'packet17-F write closure (off in read tests).',
     expiry: 'Remove with the hr-leave Prisma write path at L3.',
   },
+  // Packet45-B: leaveBalances/leaveCalendar probe this closure
+  // (off here, so the exclusion assertions below still prove
+  // reads alone never flips them).
+  'hr-leave.balances-calendar': {
+    owner: 'drizzle-migration',
+    description: 'packet45-B balances-calendar closure (off in read tests).',
+    expiry: 'Remove with the hr-leave Prisma balances/calendar path at L3.',
+  },
 };
 
 function makeFlags(env: Record<string, string>): ClosureFlagsService {

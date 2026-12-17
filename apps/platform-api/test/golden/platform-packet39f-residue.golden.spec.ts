@@ -285,15 +285,26 @@ describe('billing caller-tx remaining census (source pin)', () => {
     expect(txBound).toHaveLength(5);
   });
 
-  it('recordRedemption/applyPaidDeposit/applyDiscount: all caller-tx', () => {
+  it('recordRedemption/applyPaidDeposit/applyDiscount: caller-tx + standalone whole-ops', () => {
     // SQL leaves exist (recordRedemptionRow / applyPaidDepositRow /
     // applyDiscountRow, Packet32-D); Prisma legs only inside a
     // caller-owned Prisma tx — never split across pools.
-    expect(calls('recordRedemption')).toHaveLength(4);
-    expect(calls('applyPaidDeposit')).toHaveLength(4);
+    // Packet44-E/45-E promoted the jobs standalone legs to
+    // tx=null whole-ops with threaded identity (one each); the
+    // ptx legs are the services' own Prisma-fallback recursion.
+    const txBound = (text: string) =>
+      isTxBound(text) || text.includes('(ptx,');
+    const standalone = (name: string) =>
+      calls(name).filter((c) => !txBound(c.text));
+    expect(calls('recordRedemption')).toHaveLength(5);
+    expect(calls('applyPaidDeposit')).toHaveLength(5);
     expect(calls('applyDiscount')).toHaveLength(1);
-    for (const name of ['recordRedemption', 'applyPaidDeposit', 'applyDiscount']) {
-      for (const c of calls(name)) expect(isTxBound(c.text)).toBe(true);
+    expect(standalone('applyDiscount')).toHaveLength(0);
+    for (const name of ['recordRedemption', 'applyPaidDeposit']) {
+      const legs = standalone(name);
+      expect(legs).toHaveLength(1);
+      expect(legs[0].file).toBe('jobs/billing-jobs.service.ts');
+      expect(hasIdentity(legs[0].text)).toBe(true);
     }
   });
 });

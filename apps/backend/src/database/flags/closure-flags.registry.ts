@@ -1903,6 +1903,21 @@ export const CLOSURE_REGISTRY = {
       'hr-shifts.rotation-resolution dual-path (packet44, pure parameterized SQL withTenant explicit tenant_id, whole getRotation+resolveFor ops in one read-only tx each, flag OFF fail-to-Prisma) served by Drizzle instead of Prisma.',
     expiry: 'Remove with the hr-shifts.rotation-resolution Prisma path at L3.',
   },
+  'hr-leave.balances-calendar': {
+    owner: 'drizzle-migration',
+    packetId: 'packet45',
+    description:
+      'hr-leave.balances-calendar dual-path (packet45, pure parameterized SQL withTenant explicit tenant_id, whole leaveBalances+leaveCalendar ops in one read-only tx each, flag OFF fail-to-Prisma) served by Drizzle instead of Prisma.',
+    expiry: 'Remove with the hr-leave.balances-calendar Prisma path at L3.',
+  },
+  'system-settings.tracking-destination-secret': {
+    owner: 'drizzle-migration',
+    packetId: 'packet45',
+    description:
+      'system-settings.tracking-destination-secret dual-path (packet45, pure parameterized SQL withTenant explicit tenant_id, destination tokens presence/write-only keep-stored merge in SQL never selected, flag OFF fail-to-Prisma) served by Drizzle instead of Prisma.',
+    expiry:
+      'Remove with the system-settings.tracking-destination-secret Prisma path at L3.',
+  },
 } as const satisfies Record<string, ClosureDefinition>;
 
 export type ClosureKey = keyof typeof CLOSURE_REGISTRY;

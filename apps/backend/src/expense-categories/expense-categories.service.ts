@@ -15,6 +15,11 @@ import {
   type ClosureFlagsService,
   type ClosureKey,
 } from '../database/flags';
+import {
+  SHADOW_COMPARE,
+  shadowReadOrNull,
+  type ShadowCompareService,
+} from '../database/shadow';
 import { getTenantContext, requireTenantId } from '../tenancy/tenant-context';
 import { ExpenseCategoriesDrizzleRepository } from './expense-categories-drizzle.repository';
 import {
@@ -41,6 +46,9 @@ export class ExpenseCategoriesService {
     @Optional()
     @Inject(CLOSURE_FLAGS)
     private flags?: ClosureFlagsService,
+    @Optional()
+    @Inject(SHADOW_COMPARE)
+    private shadow?: ShadowCompareService,
   ) {
     this.drizzleRepo = database
       ? new ExpenseCategoriesDrizzleRepository(database)
@@ -216,20 +224,44 @@ export class ExpenseCategoriesService {
     if (drizzle) {
       return drizzle.repository.findAll(drizzle.tenantId);
     }
-    return this.prisma.expenseCategory.findMany({
-      orderBy: { sortOrder: 'asc' },
-      include: this.include,
-    });
+    // Packet45-G shadow dual-read (expense-categories.reads), OFF
+    // default; expense money paths are never shadowed/dual-executed.
+    const prismaRead = () =>
+      this.prisma.expenseCategory.findMany({
+        orderBy: { sortOrder: 'asc' },
+        include: this.include,
+      });
+    const repo = this.drizzleRepo;
+    const tenantId = getTenantContext()?.tenantId;
+    return (
+      shadowReadOrNull(
+        this.shadow,
+        'expense-categories.reads',
+        tenantId,
+        prismaRead,
+        repo && tenantId ? () => repo.findAll(tenantId) : null,
+      ) ?? prismaRead()
+    );
   }
 
   async findOne(id: string) {
     const drizzle = this.drizzleRead();
+    const prismaRead = () =>
+      this.prisma.expenseCategory.findFirst({
+        where: { id },
+        include: this.include,
+      });
+    const repo = this.drizzleRepo;
+    const tenantId = getTenantContext()?.tenantId;
     const cat = drizzle
       ? await drizzle.repository.findOne(drizzle.tenantId, id)
-      : await this.prisma.expenseCategory.findFirst({
-          where: { id },
-          include: this.include,
-        });
+      : await (shadowReadOrNull(
+          this.shadow,
+          'expense-categories.reads',
+          tenantId,
+          prismaRead,
+          repo && tenantId ? () => repo.findOne(tenantId, id) : null,
+        ) ?? prismaRead());
     if (!cat) throw new NotFoundException(`Expense category ${id} not found`);
     return cat;
   }

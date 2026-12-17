@@ -25,10 +25,13 @@ export const GO_SEND_DEDUPE_PREFIX = 'inbox:send:enqueued:';
 /** 24h, BullMQ jobId parity (SENDS.md). */
 export const GO_SEND_DEDUPE_TTL_SECONDS = 24 * 60 * 60;
 
+/** Go domain actor kinds (SENDS.md §2.5 seam). */
+export type GoSendActorKind = 'staff' | 'ai' | 'system' | 'customer';
+
 export interface GoSendJob {
   tenantId: string;
   messageId: string;
-  actor: { kind: 'staff'; userId: string };
+  actor: { kind: GoSendActorKind; userId: string };
   approvalState: 'approved';
   idempotencyKey: string;
   attempt: 1;
@@ -57,12 +60,23 @@ export function buildGoSendJob(input: {
   tenantId: string;
   messageId: string;
   userId?: string;
+  /**
+   * Packet45-D sweep parity (Go Packet44-D): original stamp
+   * actor for a swept row. Omitted = create-path staff send.
+   * approvalState stays 'approved' — the sweep holds
+   * pending/rejected rows and never enqueues them, so an
+   * enqueued job is approved or never-stamped (staff
+   * default), exactly like Go sendqueue.NewJob.
+   */
+  actor?: { kind: GoSendActorKind; userId?: string | null };
   now?: Date;
 }): GoSendJob {
   return {
     tenantId: input.tenantId,
     messageId: input.messageId,
-    actor: { kind: 'staff', userId: input.userId ?? '' },
+    actor: input.actor
+      ? { kind: input.actor.kind, userId: input.actor.userId ?? '' }
+      : { kind: 'staff', userId: input.userId ?? '' },
     approvalState: 'approved',
     idempotencyKey: `inbox-send-${input.messageId}`,
     attempt: 1,
@@ -159,6 +173,7 @@ export class InboxSendEnqueueService {
     tenantId: string;
     messageId: string;
     userId?: string;
+    actor?: { kind: GoSendActorKind; userId?: string | null };
   }): Promise<{ enqueued: boolean }> {
     const redis = this.ensureRedis();
     if (!redis) {

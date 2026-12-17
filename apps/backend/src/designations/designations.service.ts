@@ -13,6 +13,11 @@ import {
   type ClosureFlagsService,
   type ClosureKey,
 } from '../database/flags';
+import {
+  SHADOW_COMPARE,
+  shadowReadOrNull,
+  type ShadowCompareService,
+} from '../database/shadow';
 import { getTenantContext, requireTenantId } from '../tenancy/tenant-context';
 import { DesignationsDrizzleRepository } from './designations-drizzle.repository';
 import { CreateDesignationDto } from './dto/create-designation.dto';
@@ -35,6 +40,9 @@ export class DesignationsService {
     @Optional()
     @Inject(CLOSURE_FLAGS)
     private flags?: ClosureFlagsService,
+    @Optional()
+    @Inject(SHADOW_COMPARE)
+    private shadow?: ShadowCompareService,
   ) {
     this.drizzleRepo = database
       ? new DesignationsDrizzleRepository(database)
@@ -122,18 +130,38 @@ export class DesignationsService {
     if (drizzle) {
       return drizzle.repository.findAll(drizzle.tenantId);
     }
-    return this.prisma.designation.findMany({
-      orderBy: { level: 'asc' },
-    });
+    // Packet45-G shadow dual-read (designations.reads), OFF default;
+    // designation writes are never shadowed/dual-executed.
+    const prismaRead = () =>
+      this.prisma.designation.findMany({ orderBy: { level: 'asc' } });
+    const repo = this.drizzleRepo;
+    const tenantId = getTenantContext()?.tenantId;
+    return (
+      shadowReadOrNull(
+        this.shadow,
+        'designations.reads',
+        tenantId,
+        prismaRead,
+        repo && tenantId ? () => repo.findAll(tenantId) : null,
+      ) ?? prismaRead()
+    );
   }
 
   async findOne(id: string) {
     const drizzle = this.drizzleRead();
+    const prismaRead = () =>
+      this.prisma.designation.findFirst({ where: { id } });
+    const repo = this.drizzleRepo;
+    const tenantId = getTenantContext()?.tenantId;
     const designation = drizzle
       ? await drizzle.repository.findOne(drizzle.tenantId, id)
-      : await this.prisma.designation.findFirst({
-          where: { id },
-        });
+      : await (shadowReadOrNull(
+          this.shadow,
+          'designations.reads',
+          tenantId,
+          prismaRead,
+          repo && tenantId ? () => repo.findOne(tenantId, id) : null,
+        ) ?? prismaRead());
     if (!designation) throw new NotFoundException('Designation not found');
     return designation;
   }

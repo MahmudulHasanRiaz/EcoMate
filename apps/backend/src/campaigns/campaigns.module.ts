@@ -4,6 +4,7 @@ import { CampaignsService } from './campaigns.service';
 import { EmailQueueModule } from '../queue/email-queue/email-queue.module';
 import { DatabaseModule } from '../database/database.module';
 import { ClosureFlagsModule } from '../database/flags';
+import { ShadowModule } from '../database/shadow';
 
 /**
  * DatabaseModule + ClosureFlagsModule are imported for the
@@ -23,7 +24,7 @@ import { ClosureFlagsModule } from '../database/flags';
  * module-boot time in tests.
  */
 @Module({
-  imports: [EmailQueueModule, DatabaseModule, ClosureFlagsModule],
+  imports: [EmailQueueModule, DatabaseModule, ClosureFlagsModule, ShadowModule],
   controllers: [CampaignsController],
   providers: [CampaignsService],
 })

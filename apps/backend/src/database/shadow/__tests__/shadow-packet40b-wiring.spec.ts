@@ -63,7 +63,7 @@ const databaseWith = (
   return { database: { withTenant } as never, withTenant };
 };
 
-describe('wiring census: all 29 dual-read closures, no money/stock site', () => {
+describe('wiring census: all 35 dual-read closures, no money/stock site', () => {
   const sites: Record<string, string[]> = {
     'departments.reads': ['departments/departments.service.ts'],
     'products.reads': ['products/products.service.ts'],
@@ -94,6 +94,17 @@ describe('wiring census: all 29 dual-read closures, no money/stock site', () => 
     'discounts.reads': ['discounts/discounts.service.ts'],
     'combos.reads': ['combos/combos.service.ts'],
     'notifications.reads': ['notifications/notifications.service.ts'],
+    'designations.reads': ['designations/designations.service.ts'],
+    'expense-categories.reads': [
+      'expense-categories/expense-categories.service.ts',
+    ],
+    'access-presets.reads': ['access-presets/access-presets.service.ts'],
+    'campaigns.reads': ['campaigns/campaigns.service.ts'],
+    'sales-channel.reads': [
+      'sales-channel/source-platforms.service.ts',
+      'sales-channel/sales-channel.service.ts',
+    ],
+    'tasks.reads': ['tasks/tasks.service.ts'],
   };
 
   it('every dual-read companion key is wired at a call site', () => {
@@ -156,6 +167,12 @@ describe('wiring census: all 29 dual-read closures, no money/stock site', () => 
       'discounts/discounts.module.ts',
       'combos/combos.module.ts',
       'notifications/notifications.module.ts',
+      'designations/designations.module.ts',
+      'expense-categories/expense-categories.module.ts',
+      'access-presets/access-presets.module.ts',
+      'campaigns/campaigns.module.ts',
+      'sales-channel/sales-channel.module.ts',
+      'tasks/tasks.module.ts',
     ]) {
       expect(read(mod)).toContain('ShadowModule');
     }

@@ -99,8 +99,8 @@ describe('packet44-G companions + surfaces', () => {
         'Flag state today: OFF',
       );
     }
-    expect(SHADOW_COMPANIONS).toHaveLength(50);
-    expect(allShadowCompanionEnvNames()).toHaveLength(150);
+    expect(SHADOW_COMPANIONS).toHaveLength(56);
+    expect(allShadowCompanionEnvNames()).toHaveLength(168);
     for (const c of SHADOW_COMPANIONS.filter(
       (x) => x.mode === 'readback-only',
     )) {
@@ -116,7 +116,7 @@ describe('packet44-G companions + surfaces', () => {
     }
   });
 
-  it('150 companions OFF verbatim on all four surfaces', () => {
+  it('168 companions OFF verbatim on all four surfaces', () => {
     expect(read('docker-compose.yml')).toContain(renderComposeCompanions());
     for (const rel of ['.env.example', 'apps/backend/.env.example']) {
       expect(read(rel)).toContain(renderEnvExampleCompanions());

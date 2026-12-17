@@ -27,6 +27,16 @@
  * triggers, index INCLUDE columns (no drizzle-orm 0.45 builder), views,
  * sequences, non-public schemas/tables/enums, functions, extensions,
  * schemas, roles/role memberships, default ACLs, table/column ACLs.
+ * Packet 45 batch H: table persistence/reloptions/replident and
+ * column storage/compression were parsed (44H) then dropped here --
+ * an unlogged table, REPLICA IDENTITY FULL, fillfactor or lz4 column
+ * verified clean with no residual; non-default values are now named
+ * diffs (schema cannot express them, like collation) and owner/
+ * tablespace/statistics-target/index-storage/constraint-inheritance
+ * details are residual-enumerated. Non-public columns/constraints/
+ * indexes/policies were silently skipped by parseCatalog and unseen
+ * here; now residual-enumerated. Publications/statistics sections
+ * residual-enumerated.
  * Packet 44 batch H: types/event_triggers sections residual-enumerated
  * (creating a domain/event trigger was invisible), viewdef/sequence/
  * persistence details in residuals, schema index reusing the PK index
@@ -330,6 +340,9 @@ export function diffSchemaCatalog(desc, catalogRows, app = 'backend') {
     extensions: [], schemas: [], roles: [], roleMembers: [],
     defaultAcls: [], tableAclDetails: [], columnAclDetails: [],
     types: [], eventTriggers: [],
+    publications: [], statistics: [], nonPublicObjects: [],
+    tableShapeDetails: [], columnShapeDetails: [],
+    indexShapeDetails: [], constraintShapeDetails: [],
   };
   // 43H: every catalog section is diffed, residual-enumerated, or a
   // named diff -- an unknown/ignored section previously false-passed.
@@ -337,6 +350,7 @@ export function diffSchemaCatalog(desc, catalogRows, app = 'backend') {
     'tables', 'columns', 'constraints', 'indexes', 'enums', 'policies',
     'triggers', 'functions', 'extensions', 'schemas', 'roles',
     'role_members', 'default_acl', 'types', 'event_triggers',
+    'publications', 'statistics',
   ]);
   for (const row of catalogRows) {
     if (!KNOWN_SECTIONS.has(row.section)) {
@@ -375,6 +389,19 @@ export function diffSchemaCatalog(desc, catalogRows, app = 'backend') {
     if (row.section === 'event_triggers') {
       residuals.eventTriggers.push(`${row.key} = ${row.definition}`);
     }
+    if (row.section === 'publications') {
+      residuals.publications.push(`${row.key} = ${row.definition}`);
+    }
+    if (row.section === 'statistics') {
+      residuals.statistics.push(`${row.key} = ${row.definition}`);
+    }
+    // 45H: parseCatalog skips non-public rows; columns/constraints/
+    // indexes/policies in another schema were invisible here (only
+    // the table/enum was residual-enumerated).
+    if (['columns', 'constraints', 'indexes', 'policies'].includes(row.section)
+        && !row.key.startsWith('public.')) {
+      residuals.nonPublicObjects.push(`${row.section} ${row.key}`);
+    }
   }
   const catTables = new Map(
     [...catalog.tables].filter(([, t]) => t.relkind === 'r'),
@@ -386,7 +413,8 @@ export function diffSchemaCatalog(desc, catalogRows, app = 'backend') {
         `${name} owner=${t.owner} viewdef_md5=${t.viewdefMd5 ?? ''} acl=${t.acl}`);
     } else if (t.relkind === 'S') {
       residuals.sequences.push(
-        `${name} owner=${t.owner} seq=${t.seq ?? ''} acl=${t.acl}`);
+        `${name} owner=${t.owner} seq=${t.seq ?? ''} ` +
+        `ownedby=${t.seqOwnedBy ?? ''} acl=${t.acl}`);
     } else if (t.relkind !== 'r') {
       // 43H: partitioned/foreign/other relkinds were silently ignored
       // (columns never diffed) -- Gate A schema cannot express them.
@@ -394,6 +422,29 @@ export function diffSchemaCatalog(desc, catalogRows, app = 'backend') {
         `table ${name}: relkind=${t.relkind} not expressible in Gate A schema description`);
     }
     if (t.force) residuals.forceRlsTables += 1;
+    // 45H: parsed-then-dropped table shape. Non-default persistence/
+    // replica-identity/reloptions/partition-attachment is not
+    // expressible in the schema description -> named diff (measured
+    // real catalogs: all p/d/empty/not-partition, so no false diff);
+    // owner/tablespace are SQL-owned residuals with details.
+    if (t.relkind === 'r') {
+      if (t.persistence && t.persistence !== 'p') {
+        diffs.push(`${name}: persistence catalog=${t.persistence} not expressible in Gate A schema description`);
+      }
+      if (t.replident && t.replident !== 'd') {
+        diffs.push(`${name}: replident catalog=${t.replident} not expressible in Gate A schema description`);
+      }
+      if (t.reloptions) {
+        diffs.push(`${name}: reloptions catalog=${t.reloptions} not expressible in Gate A schema description`);
+      }
+      if (t.isPartition) {
+        diffs.push(`${name}: attached partition (partbound=${t.partbound ?? ''}) not expressible in Gate A schema description`);
+      }
+      if (t.owner || (t.tablespace && t.tablespace !== 'pg_default')) {
+        residuals.tableShapeDetails.push(
+          `${name} owner=${t.owner ?? ''} tablespace=${t.tablespace ?? ''}`);
+      }
+    }
     if (t.acl) residuals.tableAclDetails.push(`${name} acl=${t.acl}`);
     for (const col of t.columns) {
       if (col.acl) residuals.columnAclDetails.push(`${name}.${col.name} acl=${col.acl}`);
@@ -466,6 +517,21 @@ export function diffSchemaCatalog(desc, catalogRows, app = 'backend') {
       if (hit.notNull !== col.notNull) {
         diffs.push(`${name}.${col.name}: notNull schema=${hit.notNull} catalog=${col.notNull}`);
       }
+      // 45H: column compression/storage/statistics shape was parsed
+      // then dropped. Compression is explicit-only -> diff; storage
+      // 'e' (external) is never a type default -> residual detail;
+      // stattarg/options are SQL-owned tuning -> residual detail.
+      if (col.compression && col.compression !== 'default') {
+        diffs.push(
+          `${name}.${col.name}: compression catalog=${col.compression} ` +
+          'not expressible in Gate A schema description');
+      }
+      if (col.storage === 'e'
+          || (col.stattarg && col.stattarg !== '-1') || col.options) {
+        residuals.columnShapeDetails.push(
+          `${name}.${col.name} storage=${col.storage ?? ''} ` +
+          `stattarg=${col.stattarg ?? ''} options=${col.options ?? ''}`);
+      }
       if (col.collation && col.collation !== 'default') {
         diffs.push(
           `${name}.${col.name}: collation catalog=${col.collation} ` +
@@ -507,6 +573,19 @@ export function diffSchemaCatalog(desc, catalogRows, app = 'backend') {
           `deferrable=${flag.deferrable} deferred=${flag.deferred} not in schema description`,
         );
       }
+      // 45H: CHECK NO INHERIT not expressible -> diff; inheritance/
+      // partition-clone shape residual-enumerated. (PG sets
+      // connoinherit=true on every PK/FK/UNIQUE -- only CHECK can
+      // inherit, measured 540 false diffs before this guard.)
+      if (flag.noInherit && cat.checks.some((c) => c.name === flag.name)) {
+        diffs.push(
+          `${name}: constraint ${flag.name} noinherit=true not in schema description`);
+      }
+      if (flag.local === false || flag.inhCount > 0 || flag.parent) {
+        residuals.constraintShapeDetails.push(
+          `${name}.${flag.name} local=${flag.local} ` +
+          `inhcount=${flag.inhCount} parent=${flag.parent}`);
+      }
     }
     const schUq = new Map(sch.uniques.map((u) => [u.name, u]));
     for (const uq of cat.uniques) {
@@ -537,6 +616,14 @@ export function diffSchemaCatalog(desc, catalogRows, app = 'backend') {
       }
       const catWhere = idx.where ? stripOuterParens(idx.where) : null;
       if (hit.where !== catWhere) diffs.push(`${idx.name}: where schema=${hit.where} catalog=${catWhere}`);
+      // 45H: clustered/tablespace/persistence/reloptions residual.
+      if (idx.clustered || (idx.tablespace && idx.tablespace !== 'pg_default')
+          || (idx.persistence && idx.persistence !== 'p') || idx.reloptions) {
+        residuals.indexShapeDetails.push(
+          `${idx.name} clustered=${idx.clustered} ` +
+          `tablespace=${idx.tablespace ?? ''} ` +
+          `persistence=${idx.persistence ?? ''} reloptions=${idx.reloptions ?? ''}`);
+      }
     }
     for (const idx of sch.indexes) {
       // 44H: a schema index reusing the PK index name matched the
@@ -615,6 +702,13 @@ export function diffSchemaCatalog(desc, catalogRows, app = 'backend') {
   residuals.columnAclDetails.sort();
   residuals.types.sort();
   residuals.eventTriggers.sort();
+  residuals.publications.sort();
+  residuals.statistics.sort();
+  residuals.nonPublicObjects.sort();
+  residuals.tableShapeDetails.sort();
+  residuals.columnShapeDetails.sort();
+  residuals.indexShapeDetails.sort();
+  residuals.constraintShapeDetails.sort();
   const intentional = new Set(INTENTIONAL_DIFFS[app] ?? []);
   residuals.intentionalDiffs = diffs.filter((d) => intentional.has(d)).sort();
   // Stale allowlist entries are themselves a failure: if history/schema
@@ -709,7 +803,13 @@ export function main(argv = process.argv.slice(2)) {
     `functions=${residuals.functions} extensions=[${residuals.extensions.join(', ')}] ` +
     `schemas=[${residuals.schemas.join(', ')}] roles=${residuals.roles.length} ` +
     `role-members=${residuals.roleMembers.length} default-acls=${residuals.defaultAcls.length} ` +
-    `table-acls=${residuals.tableAclDetails.length} column-acls=${residuals.columnAclDetails.length}`,
+    `table-acls=${residuals.tableAclDetails.length} column-acls=${residuals.columnAclDetails.length} ` +
+    `publications=${residuals.publications.length} statistics=${residuals.statistics.length} ` +
+    `non-public-objects=${residuals.nonPublicObjects.length} ` +
+    `table-shape=${residuals.tableShapeDetails.length} ` +
+    `column-shape=${residuals.columnShapeDetails.length} ` +
+    `index-shape=${residuals.indexShapeDetails.length} ` +
+    `constraint-shape=${residuals.constraintShapeDetails.length}`,
   );
   for (const d of residuals.intentionalDiffs ?? []) console.log(` - intentional (allowlisted exact): ${d}`);
   for (const d of diffs.slice(0, 100)) console.error(` - DIFF ${d}`);

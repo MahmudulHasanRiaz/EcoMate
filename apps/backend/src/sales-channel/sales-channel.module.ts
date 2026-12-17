@@ -2,6 +2,7 @@ import { Module } from '@nestjs/common';
 import { PrismaModule } from '../prisma/prisma.module';
 import { DatabaseModule } from '../database/database.module';
 import { ClosureFlagsModule } from '../database/flags';
+import { ShadowModule } from '../database/shadow';
 import { SalesChannelController } from './sales-channel.controller';
 import { SalesChannelService } from './sales-channel.service';
 import { SourcePlatformsService } from './source-platforms.service';
@@ -21,7 +22,7 @@ import { SourcePlatformsService } from './source-platforms.service';
  * (change-completeness rule); defaults are off (fail-to-Prisma).
  */
 @Module({
-  imports: [PrismaModule, DatabaseModule, ClosureFlagsModule],
+  imports: [PrismaModule, DatabaseModule, ClosureFlagsModule, ShadowModule],
   controllers: [SalesChannelController],
   providers: [SalesChannelService, SourcePlatformsService],
   exports: [SalesChannelService, SourcePlatformsService],

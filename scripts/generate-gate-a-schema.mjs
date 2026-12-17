@@ -34,6 +34,10 @@
  * qual/check, constraints carry validated/deferrable/deferred, UNIQUE
  * constraints parse instead of throwing, columns carry identity/
  * generated. The verifier diffs all of these; none is stripped silently.
+ * Packet 45 batch H: tables carry tablespace/ispartition/partbound/
+ * seq-owned-by, columns stattarg/options, constraints NO INHERIT/
+ * inheritance flags, indexes clustered/tablespace/persistence/
+ * reloptions -- parsed for the verifier, never stripped.
  * Packet 44 batch H: tables carry persistence/reloptions/replident/
  * viewdef_md5/seq params, columns storage/compression -- parsed and
  * residual-enumerated by the verifier, never stripped.
@@ -152,12 +156,17 @@ export function parseCatalog(rows) {
       t.replident = row.definition.match(/ replident=(\S+)/)?.[1] ?? null;
       t.viewdefMd5 = row.definition.match(/ viewdef_md5=(\S*)/)?.[1] ?? null;
       t.seq = row.definition.match(/ seq=(\S*)/)?.[1] ?? null;
+      // 45H fields (absent in pre-45H fixtures -> null, verifier skips).
+      t.tablespace = row.definition.match(/ tablespace=(\S+)/)?.[1] ?? null;
+      t.isPartition = / ispartition=true/.test(row.definition);
+      t.partbound = row.definition.match(/ partbound=(.*?) seq_ownedby=/)?.[1] ?? null;
+      t.seqOwnedBy = row.definition.match(/ seq_ownedby=(\S*)/)?.[1] ?? null;
       t.acl = row.definition.match(/ acl=(.*)$/)?.[1] ?? null;
     } else if (row.section === 'columns') {
       const idx = rest.lastIndexOf('.');
       const t = get(rest.slice(0, idx));
       const m = row.definition.match(
-        /^(\d+) (.+?) notnull=(true|false) default=(.*?) identity=(\S*) generated=(\S*)(?: collation=(\S+))?(?: storage=(\S+))?(?: compression=(\S+))?(?: acl=(.*))?$/,
+        /^(\d+) (.+?) notnull=(true|false) default=(.*?) identity=(\S*) generated=(\S*)(?: collation=(\S+))?(?: storage=(\S+))?(?: compression=(\S+))?(?: stattarg=(\S+))?(?: options=(\S*))?(?: acl=(.*))?$/,
       );
       if (!m) throw new Error(`unparsed catalog column ${row.key}: ${row.definition}`);
       t.columns.push({
@@ -171,14 +180,16 @@ export function parseCatalog(rows) {
         collation: m[7] ?? 'default',
         storage: m[8] ?? null,
         compression: m[9] ?? null,
-        acl: m[10] ?? null,
+        stattarg: m[10] ?? null,
+        options: m[11] ?? null,
+        acl: m[12] ?? null,
       });
     } else if (row.section === 'constraints') {
       const idx = rest.lastIndexOf('.');
       const t = get(rest.slice(0, idx));
       const name = rest.slice(idx + 1);
       const flagMatch = row.definition.match(
-        / validated=(true|false) deferrable=(true|false)(?: deferred=(true|false))?$/,
+        / validated=(true|false) deferrable=(true|false)(?: deferred=(true|false))?(?: noinherit=(true|false) local=(true|false) inhcount=(\d+) parent=(true|false))?$/,
       );
       if (!flagMatch) throw new Error(`constraint without flags ${row.key}: ${row.definition}`);
       t.constraintFlags.push({
@@ -186,6 +197,11 @@ export function parseCatalog(rows) {
         validated: flagMatch[1] === 'true',
         deferrable: flagMatch[2] === 'true',
         deferred: flagMatch[3] === 'true',
+        // 45H: absent in pre-45H fixtures -> defaults, verifier skips.
+        noInherit: flagMatch[4] === 'true',
+        local: flagMatch[5] !== 'false',
+        inhCount: Number(flagMatch[6] ?? 0),
+        parent: flagMatch[7] === 'true',
       });
       const def = row.definition.slice(0, flagMatch.index);
       if (def.startsWith('PRIMARY KEY')) {
@@ -246,7 +262,9 @@ export function parseCatalog(rows) {
           nulls: em[5] ? em[5].toLowerCase() : order === 'desc' ? 'first' : 'last',
         };
       });
-      const validMatch = row.definition.match(/ valid=(true|false) ready=(true|false)$/);
+      const validMatch = row.definition.match(
+        / valid=(true|false) ready=(true|false)(?: clustered=(true|false) tablespace=(\S+) persistence=(\S+) reloptions=(\S*))?$/,
+      );
       t.indexes.push({
         name: m[2] ?? m[3],
         unique: Boolean(m[1]),
@@ -258,6 +276,11 @@ export function parseCatalog(rows) {
         where: m[11] ?? null,
         valid: validMatch ? validMatch[1] === 'true' : null,
         ready: validMatch ? validMatch[2] === 'true' : null,
+        // 45H fields (absent in pre-45H fixtures -> null).
+        clustered: validMatch?.[3] === undefined ? null : validMatch[3] === 'true',
+        tablespace: validMatch?.[4] ?? null,
+        persistence: validMatch?.[5] ?? null,
+        reloptions: validMatch?.[6] ?? null,
       });
     } else if (row.section === 'policies') {
       const idx = rest.lastIndexOf('.');

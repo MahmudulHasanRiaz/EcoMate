@@ -34,6 +34,14 @@
  * provider budget. Alert text carries counts/ages only —
  * no body, no customer data. OpsAlertsService throttles
  * per kind (15m) and never throws.
+ *
+ * Packet45-D actor/approval parity (Go Packet44-D): the
+ * sweep re-enqueues under the row's ORIGINAL stamp actor,
+ * never forging staff/approved. A stamped pending/rejected
+ * row (AI draft awaiting human approval) is held
+ * alert-only on BOTH targets — BullMQ attemptSend has no
+ * approval gate, so holding here is the only fence on that
+ * leg; only a human approval re-enqueue may flip it.
  */
 import {
   Inject,
@@ -58,7 +66,10 @@ import {
   InboxClaimOutboxDrizzleRepository,
   inboxClaimOutboxFor,
 } from './inbox-claim-outbox-drizzle.repository';
-import { InboxSendEnqueueService } from './inbox-send-enqueue';
+import {
+  InboxSendEnqueueService,
+  type GoSendActorKind,
+} from './inbox-send-enqueue';
 
 /** Tick cadence; the 5m threshold is the stuck age (D4). */
 export const INBOX_STUCK_SWEEP_INTERVAL_MS = 60_000;
@@ -76,6 +87,12 @@ export interface InboxStuckSweepSummary {
   alreadyQueued: number;
   /** Exhausted-but-QUEUED rows (alert-only, D8). */
   exhausted: number;
+  /**
+   * Stuck rows whose stamp approval is pending/rejected
+   * (Packet45-D, Go HeldApproval parity): alert-only like
+   * exhausted, never re-enqueued on either target.
+   */
+  heldApproval: number;
   oldestAgeSeconds: number;
   errors: string[];
 }
@@ -155,6 +172,7 @@ export class InboxStuckSendSweepService
       reenqueued: 0,
       alreadyQueued: 0,
       exhausted: 0,
+      heldApproval: 0,
       oldestAgeSeconds: 0,
       errors: [],
     };
@@ -180,6 +198,7 @@ export class InboxStuckSendSweepService
     if (
       summary.reenqueued > 0 ||
       summary.exhausted > 0 ||
+      summary.heldApproval > 0 ||
       summary.errors.length > 0
     ) {
       this.logger.warn(
@@ -187,6 +206,7 @@ export class InboxStuckSendSweepService
           `reenqueued=${summary.reenqueued} ` +
           `alreadyQueued=${summary.alreadyQueued} ` +
           `exhausted=${summary.exhausted} ` +
+          `heldApproval=${summary.heldApproval} ` +
           `oldestAgeSeconds=${summary.oldestAgeSeconds} ` +
           `tenants=${summary.tenantsSwept} errors=${summary.errors.length}`,
       );
@@ -195,14 +215,15 @@ export class InboxStuckSendSweepService
           kind: 'inbox-stuck-queued',
           subject:
             `Inbox stuck QUEUED sends: ${summary.reenqueued} re-enqueued, ` +
-            `${summary.exhausted} exhausted`,
+            `${summary.exhausted} exhausted, ${summary.heldApproval} held-approval`,
           text:
             `Stuck-QUEUED sweep (>${INBOX_STUCK_QUEUED_SECONDS}s, no live claim) ` +
             `across ${summary.tenantsSwept} tenant(s): ` +
             `${summary.stuck} stuck, ${summary.reenqueued} re-enqueued to the ` +
             `tenant's single send target, ${summary.alreadyQueued} already ` +
             `queued, ${summary.exhausted} exhausted-but-QUEUED (alert-only, ` +
-            `retry budget spent), oldest age ${summary.oldestAgeSeconds}s, ` +
+            `retry budget spent), ${summary.heldApproval} held for approval ` +
+            `(alert-only, pending/rejected stamp), oldest age ${summary.oldestAgeSeconds}s, ` +
             `${summary.errors.length} tenant error(s). ` +
             `Rows stay QUEUED (no SENDING state); BullMQ/Go retry timing unchanged.`,
         })
@@ -242,12 +263,29 @@ export class InboxStuckSendSweepService
         summary.oldestAgeSeconds,
         row.ageSeconds,
       );
+      // Packet45-D approval seam (Go parity): a stamped
+      // pending/rejected row is held, never swept as
+      // approved — on either target.
+      if (row.approvalState !== '' && row.approvalState !== 'approved') {
+        summary.heldApproval += 1;
+        continue;
+      }
+      // Original actor from the stamp (ai/system/staff);
+      // never-claimed rows default staff from senderUserId
+      // (Go sweeper / buildGoSendJob parity). Unknown kinds
+      // fall back to staff, never propagate junk.
+      const actor: { kind: GoSendActorKind; userId: string | null } =
+        row.actorKind === 'staff' ||
+        row.actorKind === 'ai' ||
+        row.actorKind === 'system' ||
+        row.actorKind === 'customer'
+          ? { kind: row.actorKind, userId: row.actorUserId }
+          : { kind: 'staff', userId: row.senderUserId };
+      if (actor.userId === null && actor.kind === 'staff') {
+        actor.userId = row.senderUserId;
+      }
       try {
-        const outcome = await this.reenqueue(
-          tenantId,
-          row.id,
-          row.senderUserId ?? undefined,
-        );
+        const outcome = await this.reenqueue(tenantId, row.id, actor);
         if (outcome === 'reenqueued') summary.reenqueued += 1;
         else summary.alreadyQueued += 1;
       } catch (error) {
@@ -264,18 +302,21 @@ export class InboxStuckSendSweepService
 
   /**
    * Re-enqueue to exactly ONE target (SENDS.md rule 1).
-   * Go tenants: sweep-only force re-enqueue. BullMQ: same
-   * jobId + D8 retry opts; a retained completed/failed job
-   * is removed first (re-adding its id would no-op), a
-   * waiting/delayed/active job is already queued.
+   * Go tenants: sweep-only force re-enqueue under the
+   * original stamp actor. BullMQ: same jobId + D8 retry
+   * opts (job carries no actor — claimSend preserves the
+   * stamp actor/approval, and held rows never reach here);
+   * a retained completed/failed job is removed first
+   * (re-adding its id would no-op), a waiting/delayed/
+   * active job is already queued.
    */
   private async reenqueue(
     tenantId: string,
     messageId: string,
-    userId?: string,
+    actor: { kind: GoSendActorKind; userId: string | null },
   ): Promise<'reenqueued' | 'already-queued'> {
     if (this.sendEnqueue?.usesGoSender(tenantId)) {
-      await this.sendEnqueue.reenqueueGoSend({ tenantId, messageId, userId });
+      await this.sendEnqueue.reenqueueGoSend({ tenantId, messageId, actor });
       return 'reenqueued';
     }
     if (!this.sendQueue) {

@@ -108,7 +108,11 @@ exactly BA's session-less shape (200 + bare JSON `null`) — a 401, a
 kept, never counts as tamper-rejection / already-dead / revoked; an
 already-expired sign-in mint is refused before any state is written
 (44 F: so is a mint expiring beyond the 7d session-config window,
-and either mint is self-revoked). State and evidence paths must be
+and either mint is self-revoked; 45 F: expiry is pinned both sides
+of the 7d window, a non-200 sign-in carrying a session cookie is
+self-revoked too, every kept cookie must carry the configured
+HttpOnly/Secure/Path=/ /SameSite=Lax/host-only attrs, and the boot
+line must be exactly the 6 logger-written keys). State and evidence paths must be
 different files. If an evidence-append failure
 ever prints `do NOT re-run this phase`, the phase work already
 succeeded and state advanced: fix the evidence path and file the
@@ -130,6 +134,7 @@ PASS line manually; re-running is out-of-order by design.
 | verify-drizzle FAIL (baseline sign-out/revocation) | preservation passed but the Prisma-minted session could not be revoked under Drizzle | state kept, nothing fresh minted; fix sign-out path, re-run verify-drizzle as-is |
 | verify-drizzle FAIL after `baseline session already revoked` | fresh mint/check/write failed after baseline revocation (fresh mint self-revoked) | run cleanup to clear the dead-baseline state, roll back, root-cause, re-run from baseline |
 | any FAIL (`WARNING minted session could NOT be proven revoked`) | a failed mint may still be live and untracked | revoke the proof account's sessions via internal ops before re-running anything |
+| baseline/verify FAIL (cookie attrs / short-of-7d / body-token / mixed identity) | mint does not match the configured session policy, or the response mixed two sessions | mint self-revoked (sign-out attempted even when unprovable); fix staging cookie/session config, re-run from baseline |
 | any FAIL (not private / group-world-accessible) | state/evidence dir not 0700 or file not 0600 | `chmod 700` dir / `chmod 600` file, re-run the same phase (nothing was minted) |
 
 Any FAIL: never weaken an assertion to pass, never edit the state file,

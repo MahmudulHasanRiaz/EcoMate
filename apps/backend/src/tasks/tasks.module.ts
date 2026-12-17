@@ -1,6 +1,7 @@
 import { Module } from '@nestjs/common';
 import { DatabaseModule } from '../database/database.module';
 import { ClosureFlagsModule } from '../database/flags';
+import { ShadowModule } from '../database/shadow';
 import { TasksController } from './tasks.controller';
 import { TasksService } from './tasks.service';
 
@@ -19,7 +20,7 @@ import { TasksService } from './tasks.service';
  * (change-completeness rule); defaults are off (fail-to-Prisma).
  */
 @Module({
-  imports: [DatabaseModule, ClosureFlagsModule],
+  imports: [DatabaseModule, ClosureFlagsModule, ShadowModule],
   controllers: [TasksController],
   providers: [TasksService],
   exports: [TasksService],

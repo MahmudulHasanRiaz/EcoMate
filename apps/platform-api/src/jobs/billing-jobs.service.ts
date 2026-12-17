@@ -14,14 +14,8 @@ import {
   ClosureFlagsService,
   InjectClosureFlags,
   InjectPlatformDatabase,
-  PLATFORM_PURPOSE_SYSTEM_JOBS,
   PlatformDatabaseService,
 } from '../database';
-import {
-  billingMoneyEnabled,
-  recordRedemptionRow,
-  runBillingMoney,
-} from '../billing/billing.money.drizzle';
 import {
   ceilingSubscriptions,
   cancelDueSubscriptions,
@@ -213,26 +207,14 @@ export class BillingJobsService implements OnModuleInit, OnModuleDestroy {
   }
 
   /**
-   * Packet34-D: standalone billing caller-tx legs that still ran
-   * Prisma with every flag ON (renewal coupon redemption +
-   * metered-roll paid-deposit apply). Both compose the packet32-D
-   * PlatformTx leaves under billing.money with an already-
-   * registered exact system job; registration-guarded so an
-   * unregistered job keeps Prisma, never a mint throw. D1 audit
-   * in-tx fail-closed (redemption: same action/fields as the
-   * Prisma post-commit record, actor SYSTEM+NULL vs PLATFORM+NULL;
-   * deposit: +1 audit row only when money actually applies —
-   * a no-op rolls back via NoDepositApplyError, no audit).
+   * Packet34-D standalone legs, now single whole-ops in their
+   * owning services: renewal coupon redemption Packet45-E in
+   * OffersService.recordRedemption, metered-roll paid-deposit
+   * apply Packet44-E in BillingModeService.applyPaidDeposit
+   * (below). Both billing.money dual-path, D1 audit in-tx
+   * fail-closed, flag OFF = Prisma $transaction + post-commit
+   * audit with the exact Packet34-D shape.
    */
-  private billingMoneyJobEnabled(job: string): boolean {
-    return !!(
-      billingMoneyEnabled(this.jobsDeps()) &&
-      (
-        PLATFORM_PURPOSE_SYSTEM_JOBS['billing.money'] as readonly string[]
-      ).includes(job)
-    );
-  }
-
   private async recordRenewalRedemption(input: {
     couponId: string;
     couponCode: string;
@@ -241,52 +223,20 @@ export class BillingJobsService implements OnModuleInit, OnModuleDestroy {
     discount: number;
     invoiceStatus?: string;
   }): Promise<void> {
-    if (this.billingMoneyJobEnabled('billing-renewal-invoices')) {
-      await runBillingMoney(
-        this.jobsDeps(),
-        { systemJob: 'billing-renewal-invoices' },
-        {
-          tenantId: input.tenantId,
-          action: 'billing.offer.redeemed',
-          entity: 'Coupon',
-          entityId: input.couponId,
-          after: {
-            code: input.couponCode,
-            invoiceId: input.invoiceId,
-            discount: input.discount,
-            invoiceStatus: input.invoiceStatus,
-          },
+    await this.offers!.recordRedemption(
+      null,
+      input.couponId,
+      input.tenantId,
+      input.invoiceId,
+      {
+        identity: { systemJob: 'billing-renewal-invoices' },
+        audit: {
+          code: input.couponCode,
+          discount: input.discount,
+          invoiceStatus: input.invoiceStatus,
         },
-        (tx) =>
-          recordRedemptionRow(tx, {
-            couponId: input.couponId,
-            tenantId: input.tenantId,
-            invoiceId: input.invoiceId,
-            now: new Date(),
-          }),
-      );
-      return;
-    }
-    await this.prisma.$transaction(async (tx) => {
-      await this.offers!.recordRedemption(
-        tx,
-        input.couponId,
-        input.tenantId,
-        input.invoiceId,
-      );
-    });
-    await this.audit.record({
-      tenantId: input.tenantId,
-      action: 'billing.offer.redeemed',
-      entity: 'Coupon',
-      entityId: input.couponId,
-      after: {
-        code: input.couponCode,
-        invoiceId: input.invoiceId,
-        discount: input.discount,
-        invoiceStatus: input.invoiceStatus,
       },
-    });
+    );
   }
 
   private async applyPaidDepositStandalone(

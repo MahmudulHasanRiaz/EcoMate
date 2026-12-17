@@ -174,6 +174,9 @@ describeGolden('packet37-B inbox sweep+parts golden', () => {
         claimOwner: 'node:dead',
         claimUntil: new Date(Date.now() - 60_000).toISOString(),
         parts: [{ index: 0, externalId: 'ext-0' }],
+        // Packet45-D: stamp actor/approval surfaced verbatim.
+        actor: { kind: 'system' },
+        approvalState: 'approved',
       },
     };
     await seed(TENANT_A, 'stuck-oldest', { ageSeconds: 3600 });
@@ -203,6 +206,19 @@ describeGolden('packet37-B inbox sweep+parts golden', () => {
     expect(stuck[0].ageSeconds).toBeGreaterThanOrEqual(3595);
     expect(stuck[0].senderUserId).toBe('user-1');
     expect(stuck[2].attempts).toBe(4);
+    // Packet45-D (Go Packet44-D parity): never-stamped row
+    // surfaces ''/null; stamped row surfaces its original
+    // actor/approval so the sweep cannot forge staff.
+    expect(stuck[0]).toMatchObject({
+      actorKind: '',
+      actorUserId: null,
+      approvalState: '',
+    });
+    expect(stuck[1]).toMatchObject({
+      actorKind: 'system',
+      actorUserId: null,
+      approvalState: 'approved',
+    });
     // Exhausted-but-QUEUED: alert-only count, live claim excluded.
     expect(await repo.stuckExhaustedCount(TENANT_A)).toBe(1);
     // Limit bounds the relay batch.

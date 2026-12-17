@@ -16,6 +16,11 @@ import {
   type ClosureFlagsService,
   type ClosureKey,
 } from '../database/flags';
+import {
+  SHADOW_COMPARE,
+  shadowReadOrNull,
+  type ShadowCompareService,
+} from '../database/shadow';
 import { getTenantContext, requireTenantId } from '../tenancy/tenant-context';
 import {
   SOURCE_PLATFORM_SEEDS,
@@ -47,6 +52,9 @@ export class SourcePlatformsService {
     @Optional()
     @Inject(CLOSURE_FLAGS)
     private flags?: ClosureFlagsService,
+    @Optional()
+    @Inject(SHADOW_COMPARE)
+    private shadow?: ShadowCompareService,
   ) {
     this.drizzleReads = database
       ? new SalesChannelDrizzleRepository(database)
@@ -163,16 +171,32 @@ export class SourcePlatformsService {
     if (drizzle) {
       return drizzle.repository.listAll(drizzle.tenantId);
     }
-    const rows = await this.prisma.sourcePlatform.findMany({
-      where: { enabled: true },
-      orderBy: [{ sortOrder: 'asc' }, { displayName: 'asc' }],
-    });
-    return rows.map((r) => ({
-      slug: r.slug,
-      displayName: r.displayName,
-      enabled: r.enabled,
-      capabilities: r.capabilities,
-    }));
+    // Packet45-G shadow dual-read (sales-channel.reads), OFF
+    // default; ensureDefaults seed write above runs once on the
+    // live path only, never dual-executed by the shadow thunk.
+    const prismaRead = async (): Promise<SourcePlatformView[]> => {
+      const rows = await this.prisma.sourcePlatform.findMany({
+        where: { enabled: true },
+        orderBy: [{ sortOrder: 'asc' }, { displayName: 'asc' }],
+      });
+      return rows.map((r) => ({
+        slug: r.slug,
+        displayName: r.displayName,
+        enabled: r.enabled,
+        capabilities: r.capabilities,
+      }));
+    };
+    const repo = this.drizzleReads;
+    const tenantId = getTenantContext()?.tenantId;
+    return (
+      shadowReadOrNull(
+        this.shadow,
+        'sales-channel.reads',
+        tenantId,
+        prismaRead,
+        repo && tenantId ? () => repo.listAll(tenantId) : null,
+      ) ?? prismaRead()
+    );
   }
 
   /**
@@ -188,19 +212,38 @@ export class SourcePlatformsService {
     if (drizzle) {
       return drizzle.repository.listByCapability(drizzle.tenantId, capability);
     }
-    const rows = await this.prisma.sourcePlatform.findMany({
-      where: { enabled: true, capabilities: { has: capability } },
-      orderBy: [{ sortOrder: 'asc' }, { displayName: 'asc' }],
-    });
-    return rows.map((r) => ({
-      slug: r.slug,
-      displayName: r.displayName,
-      enabled: r.enabled,
-      capabilities: r.capabilities,
-    }));
+    const prismaRead = async (): Promise<SourcePlatformView[]> => {
+      const rows = await this.prisma.sourcePlatform.findMany({
+        where: { enabled: true, capabilities: { has: capability } },
+        orderBy: [{ sortOrder: 'asc' }, { displayName: 'asc' }],
+      });
+      return rows.map((r) => ({
+        slug: r.slug,
+        displayName: r.displayName,
+        enabled: r.enabled,
+        capabilities: r.capabilities,
+      }));
+    };
+    const repo = this.drizzleReads;
+    const tenantId = getTenantContext()?.tenantId;
+    return (
+      shadowReadOrNull(
+        this.shadow,
+        'sales-channel.reads',
+        tenantId,
+        prismaRead,
+        repo && tenantId
+          ? () => repo.listByCapability(tenantId, capability)
+          : null,
+      ) ?? prismaRead()
+    );
   }
 
-  /** Every known slug → used by the validator so it stays offline-testable. */
+  /**
+   * Every known slug → used by the validator so it stays offline-testable.
+   * Packet45-G: deliberately NOT shadowed — a Set canonicalises to {}
+   * in shadow-compare, which would report a false zero-diff.
+   */
   async slugSet(): Promise<Set<string>> {
     const drizzle = this.drizzleRead();
     if (drizzle) {
@@ -217,11 +260,24 @@ export class SourcePlatformsService {
     if (drizzle) {
       return drizzle.repository.capabilitiesFor(drizzle.tenantId, slug);
     }
-    const row = await this.prisma.sourcePlatform.findFirst({
-      where: { slug },
-      select: { capabilities: true, enabled: true },
-    });
-    if (!row || !row.enabled) return null;
-    return row.capabilities;
+    const prismaRead = async (): Promise<string[] | null> => {
+      const row = await this.prisma.sourcePlatform.findFirst({
+        where: { slug },
+        select: { capabilities: true, enabled: true },
+      });
+      if (!row || !row.enabled) return null;
+      return row.capabilities;
+    };
+    const repo = this.drizzleReads;
+    const tenantId = getTenantContext()?.tenantId;
+    return (
+      shadowReadOrNull(
+        this.shadow,
+        'sales-channel.reads',
+        tenantId,
+        prismaRead,
+        repo && tenantId ? () => repo.capabilitiesFor(tenantId, slug) : null,
+      ) ?? prismaRead()
+    );
   }
 }

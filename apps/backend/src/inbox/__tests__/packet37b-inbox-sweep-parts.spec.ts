@@ -3,6 +3,7 @@ import { runWithTenant } from '../../tenancy/tenant-context';
 import { parseInboxChannelApps } from '../channel-apps.client';
 import { InboxChannelsService } from '../inbox-channels.service';
 import {
+  buildGoSendJob,
   GO_SEND_REENQUEUE_LUA,
   InboxSendEnqueueService,
 } from '../inbox-send-enqueue';
@@ -270,10 +271,11 @@ describe('packet37-B D4 sweep', () => {
     });
     const summary = await svc.runSweep();
     expect(summary.reenqueued).toBe(1);
+    // Packet45-D: unstamped row defaults staff/senderUserId.
     expect(sendEnqueue.reenqueueGoSend).toHaveBeenCalledWith({
       tenantId: TENANT_ID,
       messageId: 'm1',
-      userId: 'u1',
+      actor: { kind: 'staff', userId: 'u1' },
     });
     expect(sendEnqueue.enqueueGoSend).not.toHaveBeenCalled();
     expect(queue.add).not.toHaveBeenCalled();
@@ -323,6 +325,176 @@ describe('packet37-B D4 sweep', () => {
       idempotencyKey: 'inbox-send-m1',
       approvalState: 'approved',
     });
+  });
+});
+
+describe('packet45-D sweep actor/approval parity (Go Packet44-D)', () => {
+  // Same harness shape as packet37-B D4 above.
+  function makeSweep(opts: {
+    rows?: Array<Record<string, unknown>>;
+    queue?: unknown;
+    sendEnqueue?: unknown;
+  }) {
+    const query = jest.fn(async (text: string) =>
+      text.includes('count(*)') ? [{ n: 0 }] : (opts.rows ?? []),
+    );
+    const withTenant = jest.fn(async (_t: string, fn: never) =>
+      (fn as (tx: { query: typeof query }) => Promise<unknown>)({ query }),
+    );
+    const alerts = { sendAlert: jest.fn().mockResolvedValue({ sent: true }) };
+    const registry = {
+      list: () => [{ id: TENANT_ID, slug: 'test', status: 'ACTIVE' }],
+    };
+    const svc = new InboxStuckSendSweepService(
+      registry as never,
+      opts.sendEnqueue as never,
+      opts.queue as never,
+      alerts as never,
+      { withTenant } as never,
+      enabled(),
+    );
+    return { svc, alerts, query };
+  }
+  const stamped = (
+    id: string,
+    actorKind: string,
+    approvalState: string,
+    actorUserId: string | null = null,
+  ) => ({
+    id,
+    senderUserId: null,
+    attempts: 0,
+    ageSeconds: 600,
+    actorKind,
+    actorUserId,
+    approvalState,
+  });
+
+  it('Go target: pending AI held, approved ai/system keep actor', async () => {
+    const queue = { add: jest.fn(), getJob: jest.fn() };
+    const sendEnqueue = {
+      usesGoSender: () => true,
+      reenqueueGoSend: jest.fn().mockResolvedValue({ enqueued: true }),
+    };
+    const { svc, alerts } = makeSweep({
+      rows: [
+        stamped('pending', 'ai', 'pending'),
+        stamped('rejected', 'ai', 'rejected'),
+        stamped('ai-ok', 'ai', 'approved'),
+        stamped('sys-ok', 'system', 'approved'),
+        stamped('staff-ok', 'staff', 'approved', 'u9'),
+      ],
+      queue,
+      sendEnqueue,
+    });
+    const summary = await svc.runSweep();
+    expect(summary).toMatchObject({
+      stuck: 5,
+      heldApproval: 2,
+      reenqueued: 3,
+      exhausted: 0,
+    });
+    expect(
+      sendEnqueue.reenqueueGoSend.mock.calls.map(
+        (c: Array<Record<string, unknown>>) => [c[0].messageId, c[0].actor],
+      ),
+    ).toEqual([
+      ['ai-ok', { kind: 'ai', userId: null }],
+      ['sys-ok', { kind: 'system', userId: null }],
+      ['staff-ok', { kind: 'staff', userId: 'u9' }],
+    ]);
+    expect(queue.add).not.toHaveBeenCalled();
+    expect(alerts.sendAlert).toHaveBeenCalledTimes(1);
+    expect(alerts.sendAlert.mock.calls[0][0].subject).toContain(
+      '2 held-approval',
+    );
+  });
+
+  it('BullMQ target: pending held too (attemptSend has no approval gate)', async () => {
+    const queue = {
+      add: jest.fn().mockResolvedValue({}),
+      getJob: jest.fn().mockResolvedValue(undefined),
+    };
+    const { svc } = makeSweep({
+      rows: [
+        stamped('pending', 'ai', 'pending'),
+        { id: 'plain', senderUserId: 'u1', attempts: 0, ageSeconds: 600 },
+      ],
+      queue,
+      sendEnqueue: { usesGoSender: () => false },
+    });
+    const summary = await svc.runSweep();
+    expect(summary).toMatchObject({ stuck: 2, heldApproval: 1, reenqueued: 1 });
+    expect(queue.add).toHaveBeenCalledTimes(1);
+    expect(queue.add.mock.calls[0][1]).toEqual({
+      tenantId: TENANT_ID,
+      messageId: 'plain',
+    });
+  });
+
+  it('unknown actor kind falls back staff/sender; staff stamp w/o userId backfills sender', async () => {
+    const sendEnqueue = {
+      usesGoSender: () => true,
+      reenqueueGoSend: jest.fn().mockResolvedValue({ enqueued: true }),
+    };
+    const { svc } = makeSweep({
+      rows: [
+        { ...stamped('junk', 'robot', 'approved'), senderUserId: 'u2' },
+        { ...stamped('staff-nouser', 'staff', 'approved'), senderUserId: 'u3' },
+      ],
+      sendEnqueue,
+    });
+    await svc.runSweep();
+    expect(
+      sendEnqueue.reenqueueGoSend.mock.calls.map(
+        (c: Array<Record<string, unknown>>) => c[0].actor,
+      ),
+    ).toEqual([
+      { kind: 'staff', userId: 'u2' },
+      { kind: 'staff', userId: 'u3' },
+    ]);
+  });
+
+  it('stuckQueued SQL surfaces stamp actor/approval (Go verbatim)', async () => {
+    const { svc, query } = makeSweep({
+      rows: [stamped('m1', 'ai', 'approved')],
+      sendEnqueue: {
+        usesGoSender: () => true,
+        reenqueueGoSend: jest.fn().mockResolvedValue({ enqueued: true }),
+      },
+    });
+    await svc.runSweep();
+    const sql = query.mock.calls
+      .map((c: Array<unknown>) => String(c[0]))
+      .find((t: string) => t.includes('ageSeconds'));
+    expect(sql).toContain(
+      "COALESCE(m.metadata -> 'send' -> 'actor' ->> 'kind', '')",
+    );
+    expect(sql).toContain("m.metadata -> 'send' -> 'actor' ->> 'userId'");
+    expect(sql).toContain(
+      "COALESCE(m.metadata -> 'send' ->> 'approvalState', '')",
+    );
+  });
+
+  it('buildGoSendJob carries swept actor; create path stays staff', () => {
+    const now = new Date('2026-12-18T00:00:00Z');
+    expect(
+      buildGoSendJob({
+        tenantId: TENANT_ID,
+        messageId: 'm1',
+        actor: { kind: 'ai', userId: null },
+        now,
+      }),
+    ).toMatchObject({
+      actor: { kind: 'ai', userId: '' },
+      approvalState: 'approved',
+      idempotencyKey: 'inbox-send-m1',
+      attempt: 1,
+    });
+    expect(
+      buildGoSendJob({ tenantId: TENANT_ID, messageId: 'm2', userId: 'u1', now })
+        .actor,
+    ).toEqual({ kind: 'staff', userId: 'u1' });
   });
 });
 

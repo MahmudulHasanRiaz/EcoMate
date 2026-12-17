@@ -485,3 +485,54 @@ test('44H planted: pk-name index, tenant fallback, literal ::text/spaces fail', 
   assert.equal(res.residuals.types.length, 1);
   assert.equal(res.residuals.eventTriggers.length, 1);
 });
+
+// --- Packet 45 batch H: parsed-then-dropped shape, non-public objects
+test('45H planted: unlogged/replident/reloptions/compression/noinherit fail', () => {
+  const mutateTable = (extra) => CATALOG.map((r) => r.key === 'public.Brand'
+    ? { ...r, definition: `r owner=postgres rls=true force=true ${extra} acl=` } : r);
+  // Each verified clean with no residual before (parsed, then dropped).
+  for (const [extra, needle] of [
+    ['persistence=u replident=d reloptions=', 'persistence catalog=u'],
+    ['persistence=p replident=f reloptions=', 'replident catalog=f'],
+    ['persistence=p replident=d reloptions={fillfactor=70}', 'reloptions catalog='],
+    ['persistence=p replident=d reloptions= tablespace=pg_default ispartition=true partbound=FOR VALUES IN (1) seq_ownedby=', 'attached partition'],
+  ]) {
+    assert.ok(diffSchemaCatalog(fixtureDesc(), mutateTable(extra)).diffs
+      .some((d) => d.includes(needle)), extra);
+  }
+  // Owner/tablespace are residuals with details, not diffs/hidden.
+  const owned = diffSchemaCatalog(fixtureDesc(), mutateTable(
+    'persistence=p replident=d reloptions= tablespace=fast_ssd ispartition=false partbound= seq_ownedby='));
+  assert.deepEqual(owned.diffs, []);
+  assert.ok(owned.residuals.tableShapeDetails
+    .some((d) => d.includes('Brand owner=postgres tablespace=fast_ssd')));
+  // Column compression explicit-only -> diff; stattarg -> residual.
+  const compressed = CATALOG.map((r) => r.key === 'public.Brand.name'
+    ? { ...r, definition: r.definition.replace(' acl=',
+      ' collation=default storage=x compression=lz4 stattarg=-1 options= acl=') } : r);
+  assert.ok(diffSchemaCatalog(fixtureDesc(), compressed).diffs
+    .some((d) => d.includes('compression catalog=lz4')));
+  const stattarg = CATALOG.map((r) => r.key === 'public.Brand.name'
+    ? { ...r, definition: r.definition.replace(' acl=',
+      ' collation=default storage=e compression=default stattarg=1000 options= acl=') } : r);
+  const stattargRes = diffSchemaCatalog(fixtureDesc(), stattarg);
+  assert.deepEqual(stattargRes.diffs, []);
+  assert.equal(stattargRes.residuals.columnShapeDetails.length, 1);
+  // CHECK NO INHERIT -> diff (constraintdef omits it).
+  const noInherit = CATALOG.map((r) => r.key === 'public.Product.Product_status_check'
+    ? { ...r, definition: `${r.definition} deferred=false noinherit=true local=true inhcount=0 parent=false` } : r);
+  assert.ok(diffSchemaCatalog(fixtureDesc(), noInherit).diffs
+    .some((d) => d.includes('noinherit=true')));
+  // Non-public objects + publications/statistics: residuals, not hidden.
+  const withResiduals = [...CATALOG,
+    { section: 'indexes', key: 'other.Brand_shadow_idx', definition: 'CREATE INDEX x' },
+    { section: 'constraints', key: 'other.Brand.Brand_pkey', definition: 'PRIMARY KEY (id) validated=true deferrable=false' },
+    { section: 'publications', key: 'pub1', definition: 'owner=postgres all=false tables=public.Brand' },
+    { section: 'statistics', key: 'public.brand_stat', definition: 'table=public.Brand kinds={d}' },
+  ];
+  const res = diffSchemaCatalog(fixtureDesc(), withResiduals);
+  assert.deepEqual(res.diffs, []);
+  assert.equal(res.residuals.nonPublicObjects.length, 2);
+  assert.equal(res.residuals.publications.length, 1);
+  assert.equal(res.residuals.statistics.length, 1);
+});

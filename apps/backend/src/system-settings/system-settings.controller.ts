@@ -79,6 +79,10 @@ import {
   SystemSettingsSecretWriteDrizzleRepository,
   systemSettingsDrizzleSecretWrite,
 } from './system-settings-secret-write-drizzle.repository';
+import {
+  SystemSettingsTrackingDestinationSecretDrizzleRepository,
+  systemSettingsDrizzleTrackingDestinationSecret,
+} from './system-settings-tracking-destination-secret-drizzle.repository';
 
 interface HeroSlide {
   image: string;
@@ -413,11 +417,17 @@ export class SystemSettingsController {
     this.drizzleSecretWriteRepo = database
       ? new SystemSettingsSecretWriteDrizzleRepository(database)
       : undefined;
+    this.drizzleTrackingDestinationSecretRepo = database
+      ? new SystemSettingsTrackingDestinationSecretDrizzleRepository(
+          database,
+        )
+      : undefined;
   }
 
   private readonly drizzleReads?: SystemSettingsDrizzleRepository;
   private readonly drizzleSecretPresenceRepo?: SystemSettingsSecretPresenceDrizzleRepository;
   private readonly drizzleSecretWriteRepo?: SystemSettingsSecretWriteDrizzleRepository;
+  private readonly drizzleTrackingDestinationSecretRepo?: SystemSettingsTrackingDestinationSecretDrizzleRepository;
 
   /**
    * Packet43-C 'system-settings.secret-presence' selector (flag
@@ -444,6 +454,22 @@ export class SystemSettingsController {
     return systemSettingsDrizzleSecretWrite(
       this.flags,
       this.drizzleSecretWriteRepo,
+    );
+  }
+
+  /**
+   * Packet45-C 'system-settings.tracking-destination-secret'
+   * selector (flag OFF): tracking_meta_destinations set()
+   * leg — presence-only stored-token read, keep-stored merge
+   * in SQL, stored tokens never leave PostgreSQL on this
+   * path (see repository header). Context-less / flag-off =
+   * Prisma merge leg. Resolved only for that key so other
+   * writes never gain a tenant-context requirement.
+   */
+  private drizzleTrackingDestinationSecret() {
+    return systemSettingsDrizzleTrackingDestinationSecret(
+      this.flags,
+      this.drizzleTrackingDestinationSecretRepo,
     );
   }
 
@@ -1942,6 +1968,16 @@ export class SystemSettingsController {
     // change. An empty submitted token therefore means "keep the stored one" — it
     // must never wipe a working credential. A destination id that does not yet
     // exist with an empty token is a real validation error (reported below).
+    // Packet45-C: on the tracking-destination-secret path the
+    // stored-token merge + validation run inside the
+    // repository tx at the final upsert leg (presence-only
+    // read, merge in SQL); only the JSON parse happens here.
+    // Flag OFF / context-less = Prisma merge below, verbatim.
+    const trackingDestinationSecret =
+      key === 'tracking_meta_destinations'
+        ? this.drizzleTrackingDestinationSecret()
+        : null;
+    let trackingDestinationParsed: unknown;
     if (key === 'tracking_meta_destinations') {
       // An empty value is a legitimate "no destinations configured" state — the
       // resolver falls back to the legacy single-pixel settings. Only a non-empty
@@ -1957,7 +1993,9 @@ export class SystemSettingsController {
             'tracking_meta_destinations must be valid JSON',
           );
         }
-
+        if (trackingDestinationSecret) {
+          trackingDestinationParsed = parsed;
+        } else {
         const stored = await this.prisma.systemSetting.findFirst({
           where: { key },
         });
@@ -1987,6 +2025,7 @@ export class SystemSettingsController {
           throw new BadRequestException(result.errors.join('; '));
         }
         value = JSON.stringify(result.value);
+        }
       }
     }
 
@@ -2153,16 +2192,67 @@ export class SystemSettingsController {
     // Packet20i: non-secret config leg may run on Drizzle
     // ('system-settings.writes'); packet44-C secret keys run
     // write-only on 'system-settings.secret-write' (selection
-    // resolved above, secret keys only);
-    // tracking_meta_destinations (embedded tokens) stays
-    // Prisma. The secret-write response value is redacted
-    // (repository header) — never the submitted/stored secret.
+    // resolved above, secret keys only); packet45-C
+    // tracking_meta_destinations runs presence/write-only on
+    // 'system-settings.tracking-destination-secret'. Both
+    // secret response values are redacted (repository
+    // headers) — never the submitted/stored secret.
     const drizzleWrite =
       !isSecretSettingKey(key) && key !== 'tracking_meta_destinations'
         ? this.drizzleWrite()
         : null;
     let responseValue = value;
-    if (secretWrite) {
+    if (trackingDestinationSecret) {
+      await trackingDestinationSecret.repository.upsertTrackingDestinations(
+        trackingDestinationSecret.tenantId,
+        (presenceIds) => {
+          if (value === '') return { value: '', keepTokenIds: [] };
+          // Empty submitted token + stored token present =
+          // keep-stored: a placeholder satisfies the
+          // validator's presence check; the real token is
+          // merged in SQL and never reaches JS.
+          const keepTokenIds: string[] = [];
+          let parsed = trackingDestinationParsed;
+          if (Array.isArray(parsed)) {
+            parsed = parsed.map((raw) => {
+              if (!raw || typeof raw !== 'object') return raw;
+              const entry = { ...(raw as Record<string, unknown>) };
+              const id = typeof entry.id === 'string' ? entry.id : '';
+              const submittedToken =
+                typeof entry.accessToken === 'string'
+                  ? entry.accessToken
+                  : '';
+              if (!submittedToken && presenceIds.has(id)) {
+                keepTokenIds.push(id);
+                entry.accessToken = '__keep_stored__';
+              }
+              return entry;
+            });
+          }
+          const result = validateMetaDestinations(parsed);
+          if (!result.ok) {
+            throw new BadRequestException(result.errors.join('; '));
+          }
+          const keep = new Set(keepTokenIds);
+          responseValue = JSON.stringify(
+            result.value.map((d) => ({
+              ...d,
+              accessToken: '',
+              hasAccessToken: !!d.accessToken,
+            })),
+          );
+          return {
+            value: JSON.stringify(
+              result.value.map((d) =>
+                keep.has(d.id) ? { ...d, accessToken: '' } : d,
+              ),
+            ),
+            keepTokenIds,
+          };
+        },
+      );
+      if (value === '') responseValue = '';
+    } else if (secretWrite) {
       const { present } =
         await secretWrite.repository.upsertSecretSetting(
           secretWrite.tenantId,

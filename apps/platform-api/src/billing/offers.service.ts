@@ -11,6 +11,7 @@ import {
   ClosureFlagsService,
   InjectClosureFlags,
   InjectPlatformDatabase,
+  PLATFORM_PURPOSE_SYSTEM_JOBS,
   PlatformDatabaseService,
 } from '../database';
 import {
@@ -24,6 +25,7 @@ import {
 import {
   billingWritesEnabled,
   createCouponRow,
+  moneyText,
   runBillingWrite,
 } from './billing.writes.drizzle';
 import { BillingService } from './billing.service';
@@ -31,7 +33,10 @@ import { SettingsService } from '../settings/settings.service';
 import {
   applyOfferToInvoiceRow,
   billingMoneyEnabled,
+  recordRedemptionWholeOpRow,
   runBillingMoney,
+  type BillingMoneyIdentity,
+  type RecordRedemptionWholeOpResult,
 } from './billing.money.drizzle';
 import { InvoiceService } from './invoice.service';
 
@@ -71,6 +76,18 @@ function round2(value: number): number {
   return Math.round((value + Number.EPSILON) * 100) / 100;
 }
 
+/**
+ * Packet45-E standalone recordRedemption options: dual-path
+ * identity plus the audit fields only the caller knows
+ * (discount granted, invoice status after creation). Code is
+ * read in-tx on the SQL path; the Prisma path uses audit.code
+ * (jobs always threads it — exact Packet34-D audit shape).
+ */
+export interface RecordRedemptionStandaloneOptions {
+  identity?: BillingMoneyIdentity;
+  audit?: { code?: string; discount?: number; invoiceStatus?: string };
+}
+
 @Injectable()
 export class OffersService {
   constructor(
@@ -97,6 +114,25 @@ export class OffersService {
 
   private readDeps(): BillingReadDeps {
     return { platformDb: this.platformDb, closureFlags: this.closureFlags };
+  }
+
+  /**
+   * Packet45-E: standalone (no caller tx) dual-path gate, same
+   * registration guard as InvoiceService.moneyIdentity — operator
+   * actor, or a system job already registered for billing.money
+   * (unregistered jobs keep Prisma, never a mint throw).
+   */
+  private moneyIdentity(
+    identity?: BillingMoneyIdentity,
+  ): BillingMoneyIdentity | null {
+    if (!identity || !billingMoneyEnabled(this.readDeps())) return null;
+    if ('systemJob' in identity) {
+      const jobs = PLATFORM_PURPOSE_SYSTEM_JOBS[
+        'billing.money'
+      ] as readonly string[];
+      return jobs.includes(identity.systemJob) ? identity : null;
+    }
+    return identity.actor?.id && identity.actor?.role ? identity : null;
   }
 
   async listOffers(activeOnly = false, actor?: BillingActor) {
@@ -298,13 +334,80 @@ export class OffersService {
    * creation / plan change): redemption row + counter increment.
    * The (couponId, tenantId) unique constraint is the backstop
    * against double redemption under concurrency.
+   *
+   * Packet45-E standalone whole-op (tx=null): billing.money
+   * dual-path when identity threaded + flag ON (coupon FOR
+   * UPDATE + cap-conditional counter + D1 audit in-tx
+   * fail-closed; duplicate/cap refusal rolls back, no audit);
+   * flag OFF / no identity = Prisma $transaction + post-commit
+   * audit, exact Packet34-D jobs shape. Caller-tx legs (tx
+   * non-null, e.g. applyToInvoice/tenants/provisioning) keep
+   * the Prisma primitive byte-identical — never split across
+   * pools; converted SQL callers compose recordRedemptionRow.
+   * Audit discount is exact bignumber HALF_UP 2dp once
+   * (moneyText) on both standalone paths — Prisma jobs leg
+   * passed the raw number (invalid-input-only divergence).
    */
   async recordRedemption(
-    tx: any,
+    tx: any | null,
     couponId: string,
     tenantId: string,
     invoiceId: string | null,
+    standalone?: RecordRedemptionStandaloneOptions,
   ) {
+    if (!tx) {
+      const discount =
+        standalone?.audit?.discount === undefined
+          ? undefined
+          : Number(moneyText(standalone.audit.discount));
+      const money = this.moneyIdentity(standalone?.identity);
+      if (money) {
+        await runBillingMoney(
+          this.readDeps(),
+          money,
+          (r: RecordRedemptionWholeOpResult) => ({
+            tenantId,
+            action: 'billing.offer.redeemed',
+            entity: 'Coupon',
+            entityId: couponId,
+            after: {
+              code: standalone?.audit?.code ?? r.code,
+              invoiceId,
+              discount,
+              invoiceStatus: standalone?.audit?.invoiceStatus,
+            },
+          }),
+          (sqlTx) =>
+            recordRedemptionWholeOpRow(sqlTx, {
+              couponId,
+              tenantId,
+              invoiceId,
+              now: new Date(),
+            }),
+        );
+        return;
+      }
+      await this.prisma.$transaction(async (ptx: any) => {
+        await this.recordRedemption(ptx, couponId, tenantId, invoiceId);
+      });
+      await this.audit.record({
+        actorId:
+          standalone?.identity && 'actor' in standalone.identity
+            ? standalone.identity.actor?.id
+            : undefined,
+        tenantId,
+        action: 'billing.offer.redeemed',
+        entity: 'Coupon',
+        entityId: couponId,
+        after: {
+          code: standalone?.audit?.code,
+          invoiceId,
+          discount,
+          invoiceStatus: standalone?.audit?.invoiceStatus,
+        },
+      });
+      return;
+    }
     await tx.couponRedemption.create({
       data: { couponId, tenantId, invoiceId },
     });

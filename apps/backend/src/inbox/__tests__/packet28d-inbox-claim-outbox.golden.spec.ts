@@ -8,7 +8,7 @@ import { InboxClaimOutboxDrizzleRepository } from '../inbox-claim-outbox-drizzle
 /**
  * Golden embedded-PG proof, packet28-D 'inbox.claim-outbox'
  * (DEC-22, flag OFF in prod): atomic QUEUED claim concurrency
- * (8 parallel -> exactly one winner), owner fencing, lease
+ * (16 parallel -> exactly one winner, Packet45-D Go parity), owner fencing, lease
  * expiry reclaim, release/fail/complete ledger parity vs the
  * Prisma markFailed leg, tenant isolation. Pinned divergences:
  * claim stamp, already-claimed no-op, markFailed tenant
@@ -153,10 +153,10 @@ describeGolden('packet28-D inbox claim/outbox golden', () => {
     await golden?.stop();
   });
 
-  it('concurrency claim: 8 parallel -> exactly one winner, stamp Go-shaped', async () => {
+  it('concurrency claim: 16 parallel -> exactly one winner, stamp Go-shaped', async () => {
     await seed(TENANT_B, 'msg-race');
     const results = await Promise.all(
-      Array.from({ length: 8 }, (_, i) =>
+      Array.from({ length: 16 }, (_, i) =>
         repo.claimSend(TENANT_B, 'msg-race', `node:w${i}`),
       ),
     );
@@ -164,7 +164,7 @@ describeGolden('packet28-D inbox claim/outbox golden', () => {
     expect(winners).toHaveLength(1);
     expect(
       results.filter((r) => r.outcome === 'already_claimed'),
-    ).toHaveLength(7);
+    ).toHaveLength(15);
     const stamp = (winners[0].message?.metadata as never as Record<string, unknown>)
       .send as Record<string, unknown>;
     expect(stamp).toMatchObject({

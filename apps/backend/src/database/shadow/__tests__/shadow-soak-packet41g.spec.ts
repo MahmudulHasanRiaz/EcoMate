@@ -74,11 +74,11 @@ describe('packet41-G pos.customer-lookup-create companion', () => {
       'DRIZZLE_SHADOW_CLOSURE_POS_CUSTOMER_LOOKUP_CREATE_TENANTS',
       'DRIZZLE_SHADOW_CLOSURE_POS_CUSTOMER_LOOKUP_CREATE_SAMPLE_RATE',
     ]);
-    expect(SHADOW_COMPANIONS).toHaveLength(50); // +6 packet44-G
-    expect(allShadowCompanionEnvNames()).toHaveLength(150);
+    expect(SHADOW_COMPANIONS).toHaveLength(56); // +6 packet45-G
+    expect(allShadowCompanionEnvNames()).toHaveLength(168);
   });
 
-  it('150 companions OFF verbatim on all four surfaces', () => {
+  it('168 companions OFF verbatim on all four surfaces', () => {
     expect(read('docker-compose.yml')).toContain(renderComposeCompanions());
     for (const rel of ['.env.example', 'apps/backend/.env.example']) {
       expect(read(rel)).toContain(renderEnvExampleCompanions());

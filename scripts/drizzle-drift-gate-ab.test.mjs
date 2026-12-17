@@ -642,3 +642,88 @@ test('44H planted: created-then-dropped index is missing; comment cannot create'
     assert.ok(sql.includes(needle), `catalog SQL missing ${needle}`);
   }
 });
+
+// --- Packet 45 batch H: literal fidelity, stale allowlist, SQL scanner
+test('45H planted: literal whitespace/CURRENT_TIMESTAMP differ; stale allowlist fails', () => {
+  const row = (definition) => [{ section: 'checks', key: 'public.T.c', definition }];
+  // Whitespace inside a literal is data (collapsed equal before).
+  assert.equal(diffCatalog(
+    row("CHECK ((x <> 'a  b'::text))"), row("CHECK ((x <> 'a b'::text))"),
+  ).remaining.length, 1);
+  // A literal 'CURRENT_TIMESTAMP' is not the now() function.
+  assert.equal(diffCatalog(
+    row("default='CURRENT_TIMESTAMP'::text"), row("default='now()'::text"),
+  ).remaining.length, 1);
+  // Reviewed equivalences still canonicalise outside literals.
+  assert.deepEqual(diffCatalog(
+    row('default=CURRENT_TIMESTAMP'), row('default=now()')).remaining, []);
+  assert.deepEqual(diffCatalog(
+    row("default='{}'::jsonb"), row("default='{}'")).remaining, []);
+  assert.deepEqual(diffCatalog(
+    row("default='{}'::text[]"), row('default=ARRAY[]::text[]')).remaining, []);
+  // The same token text inside a larger literal is data, not a cast.
+  assert.equal(diffCatalog(
+    row("default='x ''{}''::jsonb y'::text"),
+    row("default='x ''{}'' y'::text"),
+  ).remaining.length, 1);
+  // Stale allowlist entry (diff fixed / typo) fails, never silent.
+  const stale = diffCatalog(row('r'), row('r'), [{
+    section: 'checks', key: 'public.T.c', reason: 'r', owner: 'o',
+    expires: '2999-01-01',
+  }]);
+  assert.equal(stale.remaining.length, 0);
+  assert.ok(stale.failures.some((f) => f.includes('stale')));
+  const staleIndex = applyAllowlist([], [{
+    app: 'backend', name: 'gone_idx', reason: 'r', owner: 'o',
+    expires: '2999-01-01',
+  }], 'backend');
+  assert.ok(staleIndex.failures.some((f) => f.includes('stale')));
+  // Other-app entries are not judged by this app's call (scanRoot).
+  const otherApp = applyAllowlist([], [{
+    app: 'auth-service', name: 'gone_idx', reason: 'r', owner: 'o',
+    expires: '2999-01-01',
+  }], 'backend');
+  assert.deepEqual(otherApp.failures, []);
+});
+
+test('45H planted: dollar-quote/nested-comment cannot create; DROP TABLE kills indexes', () => {
+  const schema = 'model M {\n  id String @id\n  @@index([id])\n  @@map("m")\n}';
+  // CREATE INDEX inside a function body / nested comment / E-string
+  // is text, not DDL (each counted as creation before).
+  for (const fake of [
+    'CREATE FUNCTION f() RETURNS void LANGUAGE plpgsql AS $$ BEGIN CREATE INDEX "m_id_idx" ON m(id); END; $$;',
+    '/* outer /* inner */ CREATE INDEX "m_id_idx" ON m(id); */',
+    String.raw`SELECT E'it\'s CREATE INDEX "m_id_idx" ON m(id)';`,
+    'DO $body$ BEGIN EXECUTE \'CREATE INDEX "m_id_idx" ON m(id)\'; END $body$;',
+  ]) {
+    assert.deepEqual(indexDrift(schema, [fake]).missing.map((x) => x.name),
+      ['m_id_idx'], fake);
+  }
+  // Created, then its table dropped: no longer present.
+  assert.deepEqual(indexDrift(schema, [
+    'CREATE INDEX "m_id_idx" ON public.m(id);',
+    'DROP TABLE IF EXISTS public.m;',
+  ]).missing.map((x) => x.name), ['m_id_idx']);
+  // Drop + recreate without the index stays missing; with it, live.
+  assert.deepEqual(indexDrift(schema, [
+    'CREATE INDEX "m_id_idx" ON m(id); DROP TABLE m; CREATE TABLE m (id text);',
+  ]).missing.map((x) => x.name), ['m_id_idx']);
+  assert.deepEqual(indexDrift(schema, [
+    'CREATE TABLE m (id text, CONSTRAINT "m_id_idx" UNIQUE(id));',
+  ]).missing, []);
+  // Table rename moves ownership; dropping the new name kills it.
+  assert.deepEqual(indexDrift(schema, [
+    'CREATE INDEX "m_id_idx" ON m(id); ALTER TABLE m RENAME TO m2;',
+    'DROP TABLE m2;',
+  ]).missing.map((x) => x.name), ['m_id_idx']);
+  // Catalog surface needles: owners/tablespace/partition/publications.
+  const sql = catalogSql();
+  for (const needle of [
+    'extowner', 'evtowner', 'typowner', 'reltablespace',
+    'relispartition', 'relpartbound', 'attstattarget', 'attoptions',
+    'connoinherit', 'indisclustered', 'tgoldtable', 'prosupport',
+    'pg_publication', 'pg_statistic_ext', 'seq_ownedby',
+  ]) {
+    assert.ok(sql.includes(needle), `catalog SQL missing ${needle}`);
+  }
+});

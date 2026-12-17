@@ -20,6 +20,11 @@ import {
   CLOSURE_FLAGS,
   type ClosureFlagsService,
 } from '../database/flags';
+import {
+  SHADOW_COMPARE,
+  shadowReadOrNull,
+  type ShadowCompareService,
+} from '../database/shadow';
 import { getTenantContext, requireTenantId } from '../tenancy/tenant-context';
 import { SourcePlatformsService } from './source-platforms.service';
 import { SalesChannelDrizzleRepository } from './sales-channel-drizzle.repository';
@@ -62,6 +67,9 @@ export class SalesChannelService {
     @Optional()
     @Inject(CLOSURE_FLAGS)
     private flags?: ClosureFlagsService,
+    @Optional()
+    @Inject(SHADOW_COMPARE)
+    private shadow?: ShadowCompareService,
   ) {
     this.drizzleReads = database
       ? new SalesChannelDrizzleRepository(database)
@@ -119,13 +127,25 @@ export class SalesChannelService {
    */
   async resolveWebsiteEntity(): Promise<string | null> {
     const drizzle = this.drizzleRead();
+    // Packet45-G shadow dual-read (sales-channel.reads), OFF
+    // default; normalised null so missing-row shapes compare equal.
+    const prismaRead = async (): Promise<string | null> =>
+      (
+        await this.prisma.systemSetting.findFirst({
+          where: { key: 'storefront_url' },
+        })
+      )?.value ?? null;
+    const repo = this.drizzleReads;
+    const tenantId = getTenantContext()?.tenantId;
     const settingValue = drizzle
       ? await drizzle.repository.findStorefrontUrl(drizzle.tenantId)
-      : (
-          await this.prisma.systemSetting.findFirst({
-            where: { key: 'storefront_url' },
-          })
-        )?.value;
+      : await (shadowReadOrNull(
+          this.shadow,
+          'sales-channel.reads',
+          tenantId,
+          prismaRead,
+          repo && tenantId ? () => repo.findStorefrontUrl(tenantId) : null,
+        ) ?? prismaRead());
     const candidate =
       settingValue ||
       process.env.APP_URL ||

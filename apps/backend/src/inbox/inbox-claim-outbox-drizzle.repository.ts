@@ -125,6 +125,21 @@ export interface InboxStuckQueuedRow {
   id: string;
   senderUserId: string | null;
   attempts: number;
+  /**
+   * Packet45-D actor/approval stamp fields (Go
+   * StuckQueuedRow parity, Packet44-D): the row's existing
+   * metadata.send stamp verbatim (''/null when never
+   * claimed — lost enqueue at create). The sweep must
+   * re-enqueue under the ORIGINAL actor/approval, never
+   * forge staff/approved: a pending/rejected AI draft
+   * (actor=ai, approvalState=pending) stuck >5m would
+   * otherwise be swept as staff-approved and reach a
+   * provider with no human approval, and a system
+   * auto-reply would be misattributed to staff.
+   */
+  actorKind: string;
+  actorUserId: string | null;
+  approvalState: string;
   /** Seconds since createdAt (wall-as-UTC), for alerting. */
   ageSeconds: number;
 }
@@ -586,7 +601,13 @@ export class InboxClaimOutboxDrizzleRepository {
         const rows = await tx.query(
           `SELECT m.id, m."senderUserId", m.attempts, ` +
             `extract(epoch FROM (${NOW_UTC} - m."createdAt"))::int ` +
-            `AS "ageSeconds" FROM "InboxMessage" m ` +
+            `AS "ageSeconds", ` +
+            `COALESCE(m.metadata -> 'send' -> 'actor' ->> 'kind', '') ` +
+            `AS "actorKind", ` +
+            `m.metadata -> 'send' -> 'actor' ->> 'userId' ` +
+            `AS "actorUserId", ` +
+            `COALESCE(m.metadata -> 'send' ->> 'approvalState', '') ` +
+            `AS "approvalState" FROM "InboxMessage" m ` +
             `WHERE m.tenant_id = $1 AND m.direction = 'OUTBOUND' ` +
             `AND m.status = 'QUEUED' ` +
             `AND m."createdAt" < (${NOW_UTC} - make_interval(secs => $2)) ` +
@@ -599,6 +620,11 @@ export class InboxClaimOutboxDrizzleRepository {
           senderUserId:
             typeof row.senderUserId === 'string' ? row.senderUserId : null,
           attempts: Number(row.attempts),
+          actorKind: typeof row.actorKind === 'string' ? row.actorKind : '',
+          actorUserId:
+            typeof row.actorUserId === 'string' ? row.actorUserId : null,
+          approvalState:
+            typeof row.approvalState === 'string' ? row.approvalState : '',
           ageSeconds: Number(row.ageSeconds),
         }));
       },

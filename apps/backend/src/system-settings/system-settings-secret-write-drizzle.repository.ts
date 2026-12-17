@@ -46,9 +46,10 @@ import { getTenantContext } from '../tenancy/tenant-context';
  *   query here; Prisma raises its validation error after
  *   earlier smtp keys may already have saved. Error shape /
  *   partial-write divergence only.
- * PINNED on Prisma: tracking_meta_destinations set() merge
- * (validation needs per-destination token presence; separate
- * slice), testSmtp + getStorefrontConfig dump (need the real
+ * tracking_meta_destinations set() merge converts
+ * presence/write-only in packet45-C
+ * ('system-settings.tracking-destination-secret').
+ * PINNED on Prisma: testSmtp + getStorefrontConfig dump (need the real
  * secret internally for the provider call), getStorageConfig
  * (storage.external-config already serves its config read),
  * footer-migration upsert.

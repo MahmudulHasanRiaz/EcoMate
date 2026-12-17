@@ -22,10 +22,15 @@ const REGISTRY = {
     description: 't',
     expiry: 't',
   },
-  // Packet44-C: registered (flag stays OFF here — DRIZZLE_CLOSURES
-  // names only writes) so secret legs resolve to Prisma, not
-  // UnknownClosureError.
+  // Packet44-C/45-C: registered (flags stay OFF here —
+  // DRIZZLE_CLOSURES names only writes) so secret legs
+  // resolve to Prisma, not UnknownClosureError.
   'system-settings.secret-write': {
+    owner: 'drizzle-migration',
+    description: 't',
+    expiry: 't',
+  },
+  'system-settings.tracking-destination-secret': {
     owner: 'drizzle-migration',
     description: 't',
     expiry: 't',

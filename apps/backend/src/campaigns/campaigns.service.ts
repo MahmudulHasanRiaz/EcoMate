@@ -13,6 +13,11 @@ import {
   type ClosureFlagsService,
   type ClosureKey,
 } from '../database/flags';
+import {
+  SHADOW_COMPARE,
+  shadowReadOrNull,
+  type ShadowCompareService,
+} from '../database/shadow';
 import { getTenantContext, requireTenantId } from '../tenancy/tenant-context';
 import { CampaignsDrizzleRepository } from './campaigns-drizzle.repository';
 import { CampaignsSendDrizzleRepository } from './campaigns-send-drizzle.repository';
@@ -41,6 +46,9 @@ export class CampaignsService {
     @Optional()
     @Inject(CLOSURE_FLAGS)
     private flags?: ClosureFlagsService,
+    @Optional()
+    @Inject(SHADOW_COMPARE)
+    private shadow?: ShadowCompareService,
   ) {
     this.drizzleReads = database
       ? new CampaignsDrizzleRepository(database)
@@ -206,18 +214,40 @@ export class CampaignsService {
     if (drizzle) {
       return drizzle.repository.findAllTemplates(drizzle.tenantId);
     }
-    return this.prisma.emailTemplate.findMany({
-      orderBy: { createdAt: 'desc' },
-    });
+    // Packet45-G shadow dual-read (campaigns.reads), OFF default;
+    // campaign send/writes are never shadowed/dual-executed.
+    const prismaRead = () =>
+      this.prisma.emailTemplate.findMany({
+        orderBy: { createdAt: 'desc' },
+      });
+    const repo = this.drizzleReads;
+    const tenantId = getTenantContext()?.tenantId;
+    return (
+      shadowReadOrNull(
+        this.shadow,
+        'campaigns.reads',
+        tenantId,
+        prismaRead,
+        repo && tenantId ? () => repo.findAllTemplates(tenantId) : null,
+      ) ?? prismaRead()
+    );
   }
 
   async findTemplate(id: string) {
     const drizzle = this.drizzleRead();
+    const prismaRead = () =>
+      this.prisma.emailTemplate.findFirst({ where: { id } });
+    const repo = this.drizzleReads;
+    const tenantId = getTenantContext()?.tenantId;
     const template = drizzle
       ? await drizzle.repository.findTemplate(drizzle.tenantId, id)
-      : await this.prisma.emailTemplate.findFirst({
-          where: { id },
-        });
+      : await (shadowReadOrNull(
+          this.shadow,
+          'campaigns.reads',
+          tenantId,
+          prismaRead,
+          repo && tenantId ? () => repo.findTemplate(tenantId, id) : null,
+        ) ?? prismaRead());
     if (!template) throw new NotFoundException('Template not found');
     return template;
   }
@@ -288,30 +318,55 @@ export class CampaignsService {
     const where: any = {};
     if (status) where.status = status;
 
-    const [data, total] = await Promise.all([
-      this.prisma.emailCampaign.findMany({
-        where,
-        skip: (page - 1) * perPage,
-        take: perPage,
-        orderBy: { createdAt: 'desc' },
-        include: { template: { select: { id: true, name: true } } },
-      }),
-      this.prisma.emailCampaign.count({ where }),
-    ]);
-    return {
-      data,
-      meta: { total, page, perPage, totalPages: Math.ceil(total / perPage) },
+    const prismaRead = async () => {
+      const [data, total] = await Promise.all([
+        this.prisma.emailCampaign.findMany({
+          where,
+          skip: (page - 1) * perPage,
+          take: perPage,
+          orderBy: { createdAt: 'desc' },
+          include: { template: { select: { id: true, name: true } } },
+        }),
+        this.prisma.emailCampaign.count({ where }),
+      ]);
+      return {
+        data,
+        meta: { total, page, perPage, totalPages: Math.ceil(total / perPage) },
+      };
     };
+    const repo = this.drizzleReads;
+    const tenantId = getTenantContext()?.tenantId;
+    return (
+      shadowReadOrNull(
+        this.shadow,
+        'campaigns.reads',
+        tenantId,
+        prismaRead,
+        repo && tenantId
+          ? () => repo.findAll(tenantId, page, perPage, status)
+          : null,
+      ) ?? prismaRead()
+    );
   }
 
   async findOne(id: string) {
     const drizzle = this.drizzleRead();
+    const prismaRead = () =>
+      this.prisma.emailCampaign.findFirst({
+        where: { id },
+        include: { template: true },
+      });
+    const repo = this.drizzleReads;
+    const tenantId = getTenantContext()?.tenantId;
     const campaign = drizzle
       ? await drizzle.repository.findOne(drizzle.tenantId, id)
-      : await this.prisma.emailCampaign.findFirst({
-          where: { id },
-          include: { template: true },
-        });
+      : await (shadowReadOrNull(
+          this.shadow,
+          'campaigns.reads',
+          tenantId,
+          prismaRead,
+          repo && tenantId ? () => repo.findOne(tenantId, id) : null,
+        ) ?? prismaRead());
     if (!campaign) throw new NotFoundException('Campaign not found');
     return campaign;
   }

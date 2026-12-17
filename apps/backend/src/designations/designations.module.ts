@@ -1,6 +1,7 @@
 import { Module } from '@nestjs/common';
 import { DatabaseModule } from '../database/database.module';
 import { ClosureFlagsModule } from '../database/flags';
+import { ShadowModule } from '../database/shadow';
 import { DesignationsController } from './designations.controller';
 import { DesignationsService } from './designations.service';
 
@@ -20,7 +21,7 @@ import { DesignationsService } from './designations.service';
  * defaults are off (fail-to-Prisma).
  */
 @Module({
-  imports: [DatabaseModule, ClosureFlagsModule],
+  imports: [DatabaseModule, ClosureFlagsModule, ShadowModule],
   controllers: [DesignationsController],
   providers: [DesignationsService],
   exports: [DesignationsService],

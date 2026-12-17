@@ -46,9 +46,9 @@ type StuckQueuedRow struct {
 	// would otherwise be swept as staff-approved and reach
 	// a provider with no human approval, and a system
 	// auto-reply would be misattributed to staff. Node's
-	// sweep still forges staff/approved (buildGoSendJob) —
-	// pinned divergence, Node leg owed the same fix before
-	// any AI-pending row can exist on a swept tenant.
+	// sweep got the identical fix in Packet45-D
+	// (stuckQueued actor/approval + heldApproval hold on
+	// both targets) — parity closed, flag still OFF.
 	ActorKind     string
 	ActorUserID   *string
 	ApprovalState string

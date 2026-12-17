@@ -333,3 +333,70 @@ Generator regeneration byte-stable (backend+platform, discrepancies
 `generate-diff` and `adoption-report` still exit **3 NOT-READY**
 (journal + drizzle-kit Boss-gated) — hardening is not adoption, no
 push in this batch.
+
+## Packet 45 batch H — literal/stale-allowlist/scanner/shape closure (still NOT-READY)
+
+More false-pass paths found and closed, measured on fresh scratch
+catalogs (PGlite PG17.5; rows unchanged backend 5,548 / platform
+1,280 / auth 194 — publications/statistics sections empty in scratch,
+definitions richer):
+
+1. **Catalog canonicalisation rewrote literals.** Whitespace collapse
+   and the reviewed rewrites applied inside string literals, so a
+   CHECK/default/policy literal `'a  b'` diffed equal to `'a b'` and
+   a literal `'CURRENT_TIMESTAMP'` became `now()` (the verifier got
+   quote-awareness in 44H; catalog-diff had not). Collapse/rewrites
+   are literal-aware now; the `'{}'::jsonb`/`'{}'::text[]` token
+   rewrites are boundary-guarded so the same text inside a larger
+   literal is data.
+2. **Stale allowlist entries were silent.** A valid entry suppressing
+   nothing (drift fixed, or name typo'd) sat until expiry — and would
+   silently suppress the diff if it returned. `diffCatalog` and
+   `applyAllowlist` now fail stale entries (other-app entries are not
+   judged per-app; scanRoot passes the whole file).
+3. **Index-drift noise stripping was regex-grade.** PostgreSQL block
+   comments nest (`/* /* */ CREATE INDEX … */` counted as creation),
+   function/DO bodies are dollar-quoted (CREATE INDEX text inside
+   `$$…$$` counted), and `E'…\'…'` escapes ended literals early — a
+   scanner replaces the regexes. DROP TABLE now removes the table's
+   indexes from the live set (owner tracked from `ON`/`ALTER TABLE`,
+   table renames move ownership, inline `CONSTRAINT … UNIQUE` in
+   CREATE TABLE counts): real-repo scan backend created-in-history
+   788 → 775, sql-only 25 → 12 (13 dead indexes of dropped tables),
+   missing unchanged = the same 3 allowlisted names (backend
+   765 declared, platform 147/155, auth 24/23), remaining 0.
+4. **Invisible catalog surface.** Extension/event-trigger/domain
+   owners (+ domain ACL/collation/storage), table tablespace /
+   partition attachment+bound / sequence OWNED BY, column statistics
+   target/options, constraint NO INHERIT + inheritance/partition
+   clone, index clustered/tablespace/persistence/reloptions, trigger
+   transition tables, function support/transform types, and whole
+   publications (table list/row filters/column lists) + extended
+   statistics sections all diffed equal or had no section.
+   Subscriptions/FDW user mappings deliberately excluded (connection
+   strings are secrets).
+5. **Verifier parsed-then-dropped shape.** 44H parsed table
+   persistence/reloptions/replident and column storage/compression,
+   then the verifier dropped them — an unlogged table, REPLICA
+   IDENTITY FULL, fillfactor or lz4 column verified clean with no
+   residual, despite the 44H doc claim. Non-default
+   persistence/replident/reloptions/attached-partition/compression
+   and CHECK NO INHERIT are named diffs now (measured real catalogs
+   all default; `connoinherit=true` on PK/FK is PG-normal and guarded
+   to CHECK only after 540 measured false diffs); owner/tablespace/
+   statistics-target/index-storage/constraint-inheritance are
+   residual details; non-public columns/constraints/indexes/policies
+   (silently skipped by parseCatalog) are residual-enumerated, as are
+   publications/statistics. `attstattarget` NULL = default in PG17
+   (coalesced; uncoalesced it NULLed every column definition).
+
+Proof: planted tests 42 → 45. Verify OK all three DBs (backend
+242/242 tables, 3093/3093 cols, indexes 775/775, FKs 298/298, CHECKs
+6/6, policies 240/240, enums 88/88; platform 65/65, 771/771, 155/155,
+89/89, 3/3, 41/41; auth 12/12, 101/101, 9 exact intentional diffs).
+Generator output identical on packet-44 vs packet-45 catalogs
+(backend+platform, discrepancies []). Drift check OK (289 backend +
+78 platform closures), index-drift strict OK.
+`generate-diff` and `adoption-report` still exit **3 NOT-READY**
+(journal + drizzle-kit Boss-gated) — hardening is not adoption, no
+push in this batch.

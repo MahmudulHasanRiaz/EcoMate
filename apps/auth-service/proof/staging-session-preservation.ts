@@ -17,7 +17,14 @@
 // fresh mint; a mint that fails validation / state-write is
 // self-revoked before the error propagates; mint expiry pinned to
 // the 7d session config window; state exact key set; state and
-// evidence paths must differ). Runbook:
+// evidence paths must differ) + packet 45 batch F (a non-200
+// sign-in that still carries a session_token cookie self-revokes —
+// 44 F only revoked after a 200; mint expiry pinned both sides of
+// the 7d window; sign-in body token must match the resolved
+// session; every kept cookie pinned to the configured attrs
+// HttpOnly/Secure(https)/Path=/ /SameSite=Lax/host-only, session_data
+// included; boot line exact key set; get-session user.id vs
+// session.userId disagreement fails closed). Runbook:
 // docs/STAGING-SESSION-PRESERVATION-RUNBOOK.md.
 //
 // PREP ONLY. This file changes no flags, restarts nothing and touches
@@ -250,6 +257,15 @@ export function validateEnvDetailed(
   } catch {
     throw new Error('AUTH_STAGING_ADAPTER_LOG_LINE is not JSON');
   }
+  // 45 F: logger emits exactly these 6 keys (src/logger.ts +
+  // src/auth.ts); a pasted line with smuggled extra fields is not
+  // the real boot line.
+  const BOOT_KEYS = ['adapter', 'closures', 'level', 'msg', 'service', 'ts'];
+  if (
+    JSON.stringify(Object.keys(parsed).sort()) !== JSON.stringify(BOOT_KEYS)
+  ) {
+    throw new Error('boot log line keys are not exactly the logger-written set; paste the full logger line');
+  }
   if (parsed.msg !== 'auth.database.adapter') {
     throw new Error('boot log line msg != auth.database.adapter');
   }
@@ -384,6 +400,8 @@ export function parseState(raw: unknown): ProofState {
 }
 
 interface SessionBody {
+  /** Sign-in response body token (must match the resolved session). */
+  token?: string;
   session?: { token?: string; expiresAt?: string; userId?: string };
   user?: { id?: string; email?: string };
   status?: string;
@@ -477,12 +495,29 @@ function cookiePair(
   if (new Set(kept.map((k) => k.name)).size !== kept.length) {
     throw new Error('sign-in returned duplicate session cookies; refusing proof');
   }
-  const tokenAttrs = tokens[0].attrs;
-  if (!tokenAttrs.includes('httponly')) {
-    throw new Error('session_token cookie missing HttpOnly; refusing proof');
-  }
-  if (url.protocol === 'https:' && !tokenAttrs.includes('secure')) {
-    throw new Error('session_token cookie missing Secure on https; refusing proof');
+  // 45 F: pin EVERY kept cookie (session_data included) to the
+  // configured attrs (auth-options: useSecureCookies, sameSite lax,
+  // httpOnly, secure, crossSubDomainCookies OFF = host-only, BA
+  // default Path=/). The flip comparison only proves attrs did not
+  // CHANGE; a baseline mint already carrying Path=/api, a Domain=
+  // scope or SameSite=None would pass both phases while a real
+  // browser never sends that cookie the way the harness replays it.
+  for (const k of kept) {
+    if (!k.attrs.includes('httponly')) {
+      throw new Error(`${k.name} cookie missing HttpOnly; refusing proof`);
+    }
+    if (url.protocol === 'https:' && !k.attrs.includes('secure')) {
+      throw new Error(`${k.name} cookie missing Secure on https; refusing proof`);
+    }
+    if (!k.attrs.includes('path=/')) {
+      throw new Error(`${k.name} cookie Path is not /; refusing proof`);
+    }
+    if (!k.attrs.includes('samesite=lax')) {
+      throw new Error(`${k.name} cookie SameSite is not Lax; refusing proof`);
+    }
+    if (k.attrs.some((a) => a.startsWith('domain='))) {
+      throw new Error(`${k.name} cookie carries a Domain scope (config is host-only); refusing proof`);
+    }
   }
   const cookieAttrs = kept
     .map((k) => `${k.name}[${k.attrs.join(';')}]`)
@@ -528,6 +563,18 @@ async function getSessionRaw(
   if (r.status === 200 && r.bareNull) return null;
   const token = r.json?.session?.token;
   const expiresAt = r.json?.session?.expiresAt;
+  // 45 F: user.id and session.userId disagreeing is a malformed/
+  // mixed response; silently preferring user.id could pin the
+  // wrong identity into state or pass cleanup's identity check.
+  if (
+    r.json?.user?.id &&
+    r.json?.session?.userId &&
+    r.json.user.id !== r.json.session.userId
+  ) {
+    throw new Error(
+      'get-session user.id != session.userId (mixed identity response); state kept',
+    );
+  }
   const userId = r.json?.user?.id ?? r.json?.session?.userId;
   if (r.status !== 200 || !token || !expiresAt || !userId) {
     throw new Error(
@@ -611,7 +658,19 @@ async function revokeMinted(
         await signOutAndProveRevoked(fetchFn, url, cookie, 'minted');
       }
     } catch {
+      // 45 F: the pre-check itself can throw (e.g. mixed-identity
+      // get-session) while the session is live — still attempt the
+      // sign-out so the mint is killed server-side, even though
+      // revocation then cannot be proven and the WARNING stands.
       proven = false;
+      try {
+        await call(fetchFn, url, '/api/better-auth/sign-out', {
+          body: {},
+          cookie,
+        });
+      } catch {
+        // Best effort only; WARNING already tells the operator.
+      }
     }
   }
   return proven;
@@ -649,13 +708,28 @@ async function signIn(
   const r = await call(fetchFn, url, '/api/better-auth/sign-in/email', {
     body: { email, password },
   });
-  if (r.status !== 200) throw new Error(`sign-in status ${r.status}, expected 200`);
+  if (r.status !== 200) {
+    // 45 F: a non-200 sign-in can still carry a minted
+    // session_token cookie (error after session creation, proxy
+    // rewriting the status, redirect shape). 44 F self-revocation
+    // only ran after a 200, so this orphaned a live session.
+    const cookies = revocableCookies(r.setCookie);
+    if (cookies.length === 0) {
+      throw new Error(`sign-in status ${r.status}, expected 200`);
+    }
+    const proven = await revokeMinted(fetchFn, url, cookies);
+    throw new Error(
+      `sign-in status ${r.status}, expected 200, but it carried a session cookie${revokeNote(proven)}`,
+    );
+  }
   // 44 F: from here a session may exist server-side; any validation
   // failure must self-revoke it before propagating, or each failed
   // phase orphans a live session (duplicate-cookie / missing-Secure
   // / email-mismatch / expired-mint paths all used to).
   try {
-    return await validateMint(fetchFn, url, bootTs, nowMs, email, r.setCookie);
+    return await validateMint(
+      fetchFn, url, bootTs, nowMs, email, r.setCookie, r.json?.token,
+    );
   } catch (err) {
     const cookies = revocableCookies(r.setCookie);
     if (cookies.length === 0) throw err; // e.g. 2FA redirect: no mint
@@ -673,9 +747,16 @@ async function validateMint(
   nowMs: number,
   email: string,
   setCookie: string[],
+  bodyToken: string | undefined,
 ): Promise<ProofState> {
   const { cookie, cookieAttrs } = cookiePair(setCookie, url);
   const s = await getSession(fetchFn, url, cookie);
+  // 45 F: the sign-in body token and the cookie-resolved session
+  // must be the same session; a mismatch means the response mixed
+  // two sessions and state would pin the wrong one.
+  if (bodyToken !== undefined && bodyToken !== s.token) {
+    throw new Error('sign-in body token does not match the cookie-resolved session token');
+  }
   if (!s.email || s.email.toLowerCase() !== email.toLowerCase()) {
     throw new Error('sign-in session email does not match AUTH_STAGING_PROOF_EMAIL');
   }
@@ -692,6 +773,14 @@ async function validateMint(
   if (Date.parse(s.expiresAt) > nowMs + SESSION_EXPIRES_IN_MS + MINT_EXPIRY_MARGIN_MS) {
     throw new Error(
       `sign-in minted a session expiring ${s.expiresAt}, beyond the 7d session config window; refusing proof, no state written`,
+    );
+  }
+  // 45 F: lower bound too — a fresh mint expiring well short of
+  // 7d is a different session policy than the one under proof (or
+  // a slid/adopted old session), and would die mid-sequence.
+  if (Date.parse(s.expiresAt) < nowMs + SESSION_EXPIRES_IN_MS - MINT_EXPIRY_MARGIN_MS) {
+    throw new Error(
+      `sign-in minted a session expiring ${s.expiresAt}, short of the 7d session config window; refusing proof, no state written`,
     );
   }
   return {

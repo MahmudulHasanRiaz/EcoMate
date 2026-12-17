@@ -11,10 +11,11 @@
 -- trigger args. Extra also counts ANY other trigger on an expected
 -- table, any timing/event/level (tenant_id_guard exact shape
 -- allowlisted), any rewrite rule on an expected table, any event
--- trigger, and any generated/identity expected column. A disabled/
+-- trigger, and any expected column missing/mistyped/with a wrong
+-- DEFAULT or generated/identity (45H). A disabled/
 -- wrong-function/AFTER/conditional touch trigger counts as both
 -- missing and extra.
-WITH expected(relname, attname, tgname, fnname) AS (VALUES ('PlatformUser', 'updatedAt', 'updated_at_touch', 'touch_updated_at'), ('Tenant', 'updatedAt', 'updated_at_touch', 'touch_updated_at'), ('TenantDomain', 'updatedAt', 'updated_at_touch', 'touch_updated_at'), ('TenantExternalStoreBinding', 'updatedAt', 'updated_at_touch', 'touch_updated_at'), ('SignupRequest', 'updatedAt', 'updated_at_touch', 'touch_updated_at'), ('Feature', 'updatedAt', 'updated_at_touch', 'touch_updated_at'), ('Plan', 'updatedAt', 'updated_at_touch', 'touch_updated_at'), ('PlanVersion', 'updatedAt', 'updated_at_touch', 'touch_updated_at'), ('CommercialConfig', 'updatedAt', 'updated_at_touch', 'touch_updated_at'), ('RateCard', 'updatedAt', 'updated_at_touch', 'touch_updated_at'), ('RateCardEntry', 'updatedAt', 'updated_at_touch', 'touch_updated_at'), ('ProviderPrice', 'updatedAt', 'updated_at_touch', 'touch_updated_at'), ('VendorInvoice', 'updatedAt', 'updated_at_touch', 'touch_updated_at'), ('PlanChangeRequest', 'updatedAt', 'updated_at_touch', 'touch_updated_at'), ('PostpaidGrant', 'updatedAt', 'updated_at_touch', 'touch_updated_at'), ('HeldLimitSnapshot', 'updatedAt', 'updated_at_touch', 'touch_updated_at'), ('Quote', 'updatedAt', 'updated_at_touch', 'touch_updated_at'), ('RefundRequest', 'updatedAt', 'updated_at_touch', 'touch_updated_at'), ('PrepaidDeposit', 'updatedAt', 'updated_at_touch', 'touch_updated_at'), ('Subscription', 'updatedAt', 'updated_at_touch', 'touch_updated_at'), ('AddOn', 'updatedAt', 'updated_at_touch', 'touch_updated_at'), ('Invoice', 'updatedAt', 'updated_at_touch', 'touch_updated_at'), ('PaymentMethod', 'updatedAt', 'updated_at_touch', 'touch_updated_at'), ('PaymentProof', 'updatedAt', 'updated_at_touch', 'touch_updated_at'), ('Coupon', 'updatedAt', 'updated_at_touch', 'touch_updated_at'), ('UsageDaily', 'updatedAt', 'updated_at_touch', 'touch_updated_at'), ('TenantLimitOverride', 'updatedAt', 'updated_at_touch', 'touch_updated_at'), ('ProvisioningJob', 'updatedAt', 'updated_at_touch', 'touch_updated_at'), ('PlatformSetting', 'updatedAt', 'updated_at_touch', 'touch_updated_at'), ('Lead', 'updatedAt', 'updated_at_touch', 'touch_updated_at'), ('AdDispatch', 'updatedAt', 'updated_at_touch', 'touch_updated_at'), ('LandingContent', 'updatedAt', 'updated_at_touch', 'touch_updated_at'), ('CaseStudy', 'updatedAt', 'updated_at_touch', 'touch_updated_at'), ('ClientReview', 'updatedAt', 'updated_at_touch', 'touch_updated_at'), ('MediaAsset', 'updatedAt', 'updated_at_touch', 'touch_updated_at'), ('TenantPricingOverride', 'updatedAt', 'updated_at_touch', 'touch_updated_at'), ('TenantPurchase', 'updatedAt', 'updated_at_touch', 'touch_updated_at'), ('TenantBlockingOverride', 'updatedAt', 'updated_at_touch', 'touch_updated_at'), ('TenantEmailAccount', 'updatedAt', 'updated_at_touch', 'touch_updated_at'), ('TenantSmsAccount', 'updatedAt', 'updated_at_touch', 'touch_updated_at'), ('BlogPost', 'updatedAt', 'updated_at_touch', 'touch_updated_at'), ('BlogCategory', 'updatedAt', 'updated_at_touch', 'touch_updated_at'), ('BlogTag', 'updatedAt', 'updated_at_touch', 'touch_updated_at'), ('InboxAccountBinding', 'updatedAt', 'updated_at_touch', 'touch_updated_at')),
+WITH expected(relname, attname, expected_type, expected_default, tgname, fnname) AS (VALUES ('PlatformUser', 'updatedAt', 'timestamp(3) without time zone', '', 'updated_at_touch', 'touch_updated_at'), ('Tenant', 'updatedAt', 'timestamp(3) without time zone', '', 'updated_at_touch', 'touch_updated_at'), ('TenantDomain', 'updatedAt', 'timestamp(3) without time zone', '', 'updated_at_touch', 'touch_updated_at'), ('TenantExternalStoreBinding', 'updatedAt', 'timestamp(3) without time zone', '', 'updated_at_touch', 'touch_updated_at'), ('SignupRequest', 'updatedAt', 'timestamp(3) without time zone', '', 'updated_at_touch', 'touch_updated_at'), ('Feature', 'updatedAt', 'timestamp(3) without time zone', '', 'updated_at_touch', 'touch_updated_at'), ('Plan', 'updatedAt', 'timestamp(3) without time zone', '', 'updated_at_touch', 'touch_updated_at'), ('PlanVersion', 'updatedAt', 'timestamp(3) without time zone', '', 'updated_at_touch', 'touch_updated_at'), ('CommercialConfig', 'updatedAt', 'timestamp(3) without time zone', '', 'updated_at_touch', 'touch_updated_at'), ('RateCard', 'updatedAt', 'timestamp(3) without time zone', '', 'updated_at_touch', 'touch_updated_at'), ('RateCardEntry', 'updatedAt', 'timestamp(3) without time zone', '', 'updated_at_touch', 'touch_updated_at'), ('ProviderPrice', 'updatedAt', 'timestamp(3) without time zone', '', 'updated_at_touch', 'touch_updated_at'), ('VendorInvoice', 'updatedAt', 'timestamp(3) without time zone', '', 'updated_at_touch', 'touch_updated_at'), ('PlanChangeRequest', 'updatedAt', 'timestamp(3) without time zone', '', 'updated_at_touch', 'touch_updated_at'), ('PostpaidGrant', 'updatedAt', 'timestamp(3) without time zone', '', 'updated_at_touch', 'touch_updated_at'), ('HeldLimitSnapshot', 'updatedAt', 'timestamp(3) without time zone', '', 'updated_at_touch', 'touch_updated_at'), ('Quote', 'updatedAt', 'timestamp(3) without time zone', '', 'updated_at_touch', 'touch_updated_at'), ('RefundRequest', 'updatedAt', 'timestamp(3) without time zone', '', 'updated_at_touch', 'touch_updated_at'), ('PrepaidDeposit', 'updatedAt', 'timestamp(3) without time zone', '', 'updated_at_touch', 'touch_updated_at'), ('Subscription', 'updatedAt', 'timestamp(3) without time zone', '', 'updated_at_touch', 'touch_updated_at'), ('AddOn', 'updatedAt', 'timestamp(3) without time zone', '', 'updated_at_touch', 'touch_updated_at'), ('Invoice', 'updatedAt', 'timestamp(3) without time zone', '', 'updated_at_touch', 'touch_updated_at'), ('PaymentMethod', 'updatedAt', 'timestamp(3) without time zone', '', 'updated_at_touch', 'touch_updated_at'), ('PaymentProof', 'updatedAt', 'timestamp(3) without time zone', '', 'updated_at_touch', 'touch_updated_at'), ('Coupon', 'updatedAt', 'timestamp(3) without time zone', '', 'updated_at_touch', 'touch_updated_at'), ('UsageDaily', 'updatedAt', 'timestamp(3) without time zone', '', 'updated_at_touch', 'touch_updated_at'), ('TenantLimitOverride', 'updatedAt', 'timestamp(3) without time zone', '', 'updated_at_touch', 'touch_updated_at'), ('ProvisioningJob', 'updatedAt', 'timestamp(3) without time zone', '', 'updated_at_touch', 'touch_updated_at'), ('PlatformSetting', 'updatedAt', 'timestamp(3) without time zone', '', 'updated_at_touch', 'touch_updated_at'), ('Lead', 'updatedAt', 'timestamp(3) without time zone', '', 'updated_at_touch', 'touch_updated_at'), ('AdDispatch', 'updatedAt', 'timestamp(3) without time zone', '', 'updated_at_touch', 'touch_updated_at'), ('LandingContent', 'updatedAt', 'timestamp(3) without time zone', '', 'updated_at_touch', 'touch_updated_at'), ('CaseStudy', 'updatedAt', 'timestamp(3) without time zone', '', 'updated_at_touch', 'touch_updated_at'), ('ClientReview', 'updatedAt', 'timestamp(3) without time zone', '', 'updated_at_touch', 'touch_updated_at'), ('MediaAsset', 'updatedAt', 'timestamp(3) without time zone', '', 'updated_at_touch', 'touch_updated_at'), ('TenantPricingOverride', 'updatedAt', 'timestamp(3) without time zone', '', 'updated_at_touch', 'touch_updated_at'), ('TenantPurchase', 'updatedAt', 'timestamp(3) without time zone', '', 'updated_at_touch', 'touch_updated_at'), ('TenantBlockingOverride', 'updatedAt', 'timestamp(3) without time zone', '', 'updated_at_touch', 'touch_updated_at'), ('TenantEmailAccount', 'updatedAt', 'timestamp(3) without time zone', '', 'updated_at_touch', 'touch_updated_at'), ('TenantSmsAccount', 'updatedAt', 'timestamp(3) without time zone', '', 'updated_at_touch', 'touch_updated_at'), ('BlogPost', 'updatedAt', 'timestamp(3) without time zone', '', 'updated_at_touch', 'touch_updated_at'), ('BlogCategory', 'updatedAt', 'timestamp(3) without time zone', '', 'updated_at_touch', 'touch_updated_at'), ('BlogTag', 'updatedAt', 'timestamp(3) without time zone', '', 'updated_at_touch', 'touch_updated_at'), ('InboxAccountBinding', 'updatedAt', 'timestamp(3) without time zone', '', 'updated_at_touch', 'touch_updated_at')),
 fn_expected(fnname, expected_src) AS (VALUES ('touch_updated_at', '
 BEGIN
   IF NEW."updatedAt" IS NOT DISTINCT FROM OLD."updatedAt" THEN
@@ -40,18 +41,33 @@ actual AS (
                             = ARRAY['search_path=pg_catalog, public'])) AS shape_ok,
          ((t.tgname = 'tenant_id_guard'
           AND p.proname = 'enforce_tenant_id' AND fn.nspname = 'public'
+          AND md5(p.prosrc) = '859f21b23cd507367a2d6f5e7a9baa09'
+          AND EXISTS (SELECT 1 FROM pg_language l
+                      WHERE l.oid = p.prolang AND l.lanname = 'plpgsql')
+          AND NOT p.prosecdef AND p.provolatile = 'v'
+          AND p.proconfig IS NULL
           AND t.tgenabled = 'O' AND (t.tgtype & 23) = 23
           AND (t.tgtype & 104) = 0 AND t.tgattr::text = ''
           AND t.tgqual IS NULL AND t.tgnargs = 0 AND t.tgconstraint = 0)
          OR (c.relname = 'Order'
           AND t.tgname = 'order_status_transition_writer_insert'
           AND p.proname = 'order_status_transition_writer'
+          AND md5(p.prosrc) = '2726afc7e5da77dc91de23af8c4c34db'
+          AND EXISTS (SELECT 1 FROM pg_language l
+                      WHERE l.oid = p.prolang AND l.lanname = 'plpgsql')
+          AND NOT p.prosecdef AND p.provolatile = 'v'
+          AND p.proconfig IS NULL
           AND fn.nspname = 'public' AND t.tgenabled = 'O'
           AND t.tgtype = 5 AND t.tgattr::text = ''
           AND t.tgqual IS NULL AND t.tgnargs = 0 AND t.tgconstraint = 0)
          OR (c.relname = 'Order'
           AND t.tgname = 'order_status_transition_writer_update'
           AND p.proname = 'order_status_transition_writer'
+          AND md5(p.prosrc) = '2726afc7e5da77dc91de23af8c4c34db'
+          AND EXISTS (SELECT 1 FROM pg_language l
+                      WHERE l.oid = p.prolang AND l.lanname = 'plpgsql')
+          AND NOT p.prosecdef AND p.provolatile = 'v'
+          AND p.proconfig IS NULL
           AND fn.nspname = 'public' AND t.tgenabled = 'O'
           AND t.tgtype = 17 AND t.tgqual IS NULL
           AND t.tgnargs = 0 AND t.tgconstraint = 0
@@ -84,7 +100,18 @@ SELECT
       JOIN pg_namespace n ON n.oid = c.relnamespace
       WHERE n.nspname = 'public' AND rw.rulename <> '_RETURN'
         AND c.relname IN (SELECT relname FROM expected)) + (SELECT count(*) FROM pg_event_trigger) + (SELECT count(*) FROM expected e
-      JOIN pg_class c ON c.relname = e.relname
-      JOIN pg_namespace n ON n.oid = c.relnamespace AND n.nspname = 'public'
-      JOIN pg_attribute a ON a.attrelid = c.oid AND a.attname = e.attname
-      WHERE a.attgenerated <> '' OR a.attidentity <> '') AS extra;
+      WHERE NOT EXISTS (
+        SELECT 1 FROM pg_attribute a
+        JOIN pg_class c ON c.oid = a.attrelid
+        JOIN pg_namespace n ON n.oid = c.relnamespace
+          AND n.nspname = 'public'
+        LEFT JOIN pg_attrdef d ON d.adrelid = a.attrelid
+          AND d.adnum = a.attnum
+        WHERE c.relname = e.relname AND a.attname = e.attname
+          AND a.attnum > 0 AND NOT a.attisdropped
+          AND format_type(a.atttypid, a.atttypmod) = e.expected_type
+          AND a.attgenerated = '' AND a.attidentity = ''
+          AND CASE WHEN e.expected_default = ''
+        THEN coalesce(pg_get_expr(d.adbin, d.adrelid), '') = ''
+        ELSE coalesce(pg_get_expr(d.adbin, d.adrelid), '')
+             IN ('CURRENT_TIMESTAMP', 'now()') END)) AS extra;

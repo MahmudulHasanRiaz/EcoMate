@@ -25,6 +25,11 @@
 // wrong-body-function triggers must fail both (all passed before);
 // behaviour adds MERGE + UPSERT-explicit (backend), TZ/UPSERT/no-op
 // (platform), explicit/UPSERT (auth).
+// Packet 45H: planted guard/writer function-body replacement (name-
+// only allowlist passed it), planted DEFAULT / dropped expected
+// column (verify inspected triggers only), per-DB default plants;
+// behaviour adds CTE-UPDATE (backend), UPDATE..RETURNING (platform),
+// UPDATE..FROM (auth) stamp pins.
 // Packet 44H: planted BEFORE INSERT / AFTER statement / BEFORE DELETE /
 // constraint triggers on an expected table, an event trigger and a
 // generated expected column must fail verify + block preflight (all
@@ -351,6 +356,18 @@ async function plantedBlockers(db, app, table) {
       ok('backend ON CONFLICT DO NOTHING preserves row + stamp',
         doNothing.name === 'replica-apply' &&
           doNothing.u.startsWith('2019-06-01'), doNothing);
+
+      // 45H: data-modifying CTE UPDATE is another raw-writer path.
+      await db.query(
+        `UPDATE "Department" SET "updatedAt"='2019-06-01 00:00:00' WHERE id='d1'`);
+      await db.query(
+        `WITH u AS (UPDATE "Department" SET name='cte-update'
+                    WHERE id='d1' RETURNING id)
+         SELECT count(*) FROM u`);
+      const cteRow = await one(db,
+        `SELECT name, "updatedAt"::text AS u FROM "Department" WHERE id='d1'`);
+      ok('backend CTE UPDATE stamps updatedAt',
+        cteRow.name === 'cte-update' && !cteRow.u.startsWith('2019'), cteRow);
     },
   });
 
@@ -537,10 +554,66 @@ async function plantedBlockers(db, app, table) {
     Number(genPre.generated_columns) === 1 && Number(genPre.blockers) >= 1, genPre);
   await db.exec(`ALTER TABLE public."Department" DROP COLUMN "updatedAt";
                  ALTER TABLE public."Department" ADD COLUMN "updatedAt"
-                   timestamp(3) NOT NULL DEFAULT CURRENT_TIMESTAMP;`);
+                   timestamp(3) NOT NULL DEFAULT CURRENT_TIMESTAMP;
+                 ALTER TABLE public."Department"
+                   ALTER COLUMN "updatedAt" DROP DEFAULT;`);
   const genClean = await one(db, sql('verify-backend.sql'));
   ok('backend verify clean after generated column restore',
     Number(genClean.missing) === 0 && Number(genClean.extra) === 0, genClean);
+
+  // 45H planted: allowlisted guard/writer function BODIES replaced --
+  // name-only allowlist passed both (tenant check / transition writer
+  // silently gone, updatedAt resettable by the guard). Restore from
+  // the fetched original prosrc.
+  for (const fn of ['enforce_tenant_id', 'order_status_transition_writer']) {
+    const orig = (await one(db,
+      `SELECT prosrc FROM pg_proc WHERE proname=$1
+        AND pronamespace='public'::regnamespace`, [fn])).prosrc;
+    await db.exec(`CREATE OR REPLACE FUNCTION public.${fn}() RETURNS trigger
+                     LANGUAGE plpgsql AS $$ BEGIN RETURN NEW; END; $$;`);
+    const v = await one(db, sql('verify-backend.sql'));
+    ok(`backend verify planted ${fn} body replacement fails`,
+      Number(v.extra) >= 1 && Number(v.missing) === 0, v);
+    const pre = await one(db, sql('preflight-backend.sql'));
+    ok(`backend preflight planted ${fn} body replacement blocks`,
+      Number(pre.blockers) >= 1, pre);
+    await db.exec(`CREATE OR REPLACE FUNCTION public.${fn}() RETURNS trigger
+                     LANGUAGE plpgsql AS $orig$${orig}$orig$;`);
+  }
+  const guardClean = await one(db, sql('verify-backend.sql'));
+  ok('backend verify clean after guard/writer body restore',
+    Number(guardClean.missing) === 0 && Number(guardClean.extra) === 0,
+    guardClean);
+
+  // 45H planted: DEFAULT on expected column + dropped expected
+  // column -- verify inspected triggers only, both passed 0/0.
+  await db.exec(`ALTER TABLE public."Department"
+                   ALTER COLUMN "updatedAt" SET DEFAULT '2000-01-01';`);
+  const defVerify = await one(db, sql('verify-backend.sql'));
+  ok('backend verify planted updatedAt DEFAULT fails',
+    Number(defVerify.extra) >= 1 && Number(defVerify.missing) === 0, defVerify);
+  const defPre = await one(db, sql('preflight-backend.sql'));
+  ok('backend preflight planted updatedAt DEFAULT blocks',
+    Number(defPre.default_mismatches) === 1 && Number(defPre.blockers) >= 1,
+    defPre);
+  await db.exec(`ALTER TABLE public."Department"
+                   ALTER COLUMN "updatedAt" DROP DEFAULT;
+                 ALTER TABLE public."Department" DROP COLUMN "updatedAt";`);
+  const dropVerify = await one(db, sql('verify-backend.sql'));
+  ok('backend verify planted dropped updatedAt column fails',
+    Number(dropVerify.extra) >= 1 && Number(dropVerify.missing) === 0,
+    dropVerify);
+  const dropPre = await one(db, sql('preflight-backend.sql'));
+  ok('backend preflight planted dropped updatedAt column blocks',
+    Number(dropPre.missing_columns) === 1 && Number(dropPre.blockers) >= 1,
+    dropPre);
+  await db.exec(`ALTER TABLE public."Department" ADD COLUMN "updatedAt"
+                   timestamp(3) NOT NULL DEFAULT CURRENT_TIMESTAMP;
+                 ALTER TABLE public."Department"
+                   ALTER COLUMN "updatedAt" DROP DEFAULT;`);
+  const colClean = await one(db, sql('verify-backend.sql'));
+  ok('backend verify clean after column default/drop restore',
+    Number(colClean.missing) === 0 && Number(colClean.extra) === 0, colClean);
 
   await db.exec(sql('99-rollback-backend.sql'));
   const left = await one(db,
@@ -628,9 +701,32 @@ async function plantedBlockers(db, app, table) {
         `SELECT "updatedAt"::text AS u FROM "PlatformSetting" WHERE key='p37h'`)).u;
       ok('platform replica-mode UPDATE preserves source updatedAt (pinned)',
         pReplica.startsWith('2019-06-01'), pReplica);
+
+      // 45H: UPDATE..RETURNING exposes the stamped value to the writer.
+      await db.query(
+        `UPDATE "PlatformSetting" SET "updatedAt"='2019-06-01 00:00:00'
+         WHERE key='p37h'`);
+      const pReturning = await one(db,
+        `UPDATE "PlatformSetting" SET value='{"a":9}' WHERE key='p37h'
+         RETURNING "updatedAt"::text AS u`);
+      ok('platform UPDATE..RETURNING returns stamped updatedAt',
+        !pReturning.u.startsWith('2019'), pReturning);
     },
   });
   await plantedBlockers(db, 'platform-api', '"PlatformSetting"');
+  // 45H planted DEFAULT on expected column (post-rollback state:
+  // verify missing=44, extra must still count the column shape).
+  await db.exec(`ALTER TABLE public."PlatformSetting"
+                   ALTER COLUMN "updatedAt" SET DEFAULT '2000-01-01';`);
+  const pDefVerify = await one(db, sql('verify-platform-api.sql'));
+  ok('platform verify planted updatedAt DEFAULT fails',
+    Number(pDefVerify.extra) >= 1, pDefVerify);
+  const pDefPre = await one(db, sql('preflight-platform-api.sql'));
+  ok('platform preflight planted updatedAt DEFAULT blocks',
+    Number(pDefPre.default_mismatches) === 1 && Number(pDefPre.blockers) >= 1,
+    pDefPre);
+  await db.exec(`ALTER TABLE public."PlatformSetting"
+                   ALTER COLUMN "updatedAt" DROP DEFAULT;`);
   await db.close();
 }
 
@@ -730,9 +826,35 @@ async function plantedBlockers(db, app, table) {
       ok('auth raw UPDATE stamps UTC wall time despite session TZ Asia/Dhaka',
         aDrift < 120, { aStamp, aDrift });
       await db.exec(`SET TIME ZONE 'UTC'`);
+
+      // 45H: UPDATE..FROM join is another raw-writer path.
+      await db.query(
+        `UPDATE login_lockout SET "updatedAt"='2019-06-01 00:00:00'
+         WHERE email='p37h@example.com'`);
+      await db.query(
+        `UPDATE login_lockout l SET "failedAttempts"=s.n
+         FROM (VALUES ('p37h@example.com', 6)) AS s(email, n)
+         WHERE l.email = s.email`);
+      const aFrom = await one(db,
+        `SELECT "updatedAt"::text AS u FROM login_lockout
+         WHERE email='p37h@example.com'`);
+      ok('auth UPDATE..FROM stamps updatedAt',
+        !aFrom.u.startsWith('2019'), aFrom);
     },
   });
   await plantedBlockers(db, 'auth-service', 'login_lockout');
+  // 45H planted DEFAULT on expected column (post-rollback state).
+  await db.exec(`ALTER TABLE public.login_lockout
+                   ALTER COLUMN "updatedAt" SET DEFAULT '2000-01-01';`);
+  const aDefVerify = await one(db, sql('verify-auth-service.sql'));
+  ok('auth verify planted updatedAt DEFAULT fails',
+    Number(aDefVerify.extra) >= 1, aDefVerify);
+  const aDefPre = await one(db, sql('preflight-auth-service.sql'));
+  ok('auth preflight planted updatedAt DEFAULT blocks',
+    Number(aDefPre.default_mismatches) === 1 && Number(aDefPre.blockers) >= 1,
+    aDefPre);
+  await db.exec(`ALTER TABLE public.login_lockout
+                   ALTER COLUMN "updatedAt" DROP DEFAULT;`);
   await db.close();
 }
 

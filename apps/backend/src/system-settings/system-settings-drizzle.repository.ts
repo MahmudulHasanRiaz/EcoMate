@@ -40,8 +40,10 @@ import type { DatabaseService } from '../database/database.service';
  *   updateSmtpSettings convert write-only under
  *   'system-settings.secret-write' (packet44-C, separate
  *   repository — this one still refuses secret keys);
- *   tracking_meta_destinations (embedded access tokens +
- *   merge read) and loadFooterState's one-time
+ *   tracking_meta_destinations (embedded access tokens)
+ *   converts presence/write-only in packet45-C
+ *   ('system-settings.tracking-destination-secret',
+ *   separate repository); loadFooterState's one-time
  *   footer-migration upsert (exactly-once write-in-read,
  *   best-effort) stay Prisma.
  *

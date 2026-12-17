@@ -137,6 +137,10 @@ function mockFetch(
     signOutRevokes?: boolean;
     dropSecureAfterFirst?: boolean;
     mintExpiresAt?: string;
+    signInStatus?: number;
+    mintAttrs?: string | string[];
+    bodyToken?: string;
+    sessionUserId?: string;
   } = {},
 ) {
   let signIns = 0;
@@ -156,12 +160,18 @@ function mockFetch(
           opts.mintExpiresAt ??
           new Date(NOW + 7 * 24 * 3600_000).toISOString(),
       });
-      return new Response(JSON.stringify({ token }), {
-        status: 200,
-        headers: {
-          'content-type': 'application/json',
-          'set-cookie': `better-auth.session_token=${token}.sig; Path=/; HttpOnly; Path=/; HttpOnly${opts.dropSecureAfterFirst && signIns > 1 ? '' : '; Secure'}; SameSite=Lax`,
-        },
+      const headers = new Headers({ 'content-type': 'application/json' });
+      for (const sc of Array.isArray(opts.mintAttrs)
+        ? opts.mintAttrs
+        : [
+            opts.mintAttrs ??
+              `better-auth.session_token=${token}.sig; Path=/; HttpOnly; Path=/; HttpOnly${opts.dropSecureAfterFirst && signIns > 1 ? '' : '; Secure'}; SameSite=Lax`,
+          ]) {
+        headers.append('set-cookie', sc);
+      }
+      return new Response(JSON.stringify({ token: opts.bodyToken ?? token }), {
+        status: opts.signInStatus ?? 200,
+        headers,
       });
     }
     if (path.startsWith('/api/better-auth/get-session')) {
@@ -169,7 +179,11 @@ function mockFetch(
       const s = sessions.get(headers.cookie ?? '');
       if (!s) return Response.json(null, { status: 200 });
       return Response.json({
-        session: { token: s.token, expiresAt: s.expiresAt, userId: 'u1' },
+        session: {
+          token: s.token,
+          expiresAt: s.expiresAt,
+          userId: opts.sessionUserId ?? 'u1',
+        },
         user: { id: 'u1', email: 'proof@example.test' },
       });
     }
@@ -619,4 +633,74 @@ test('44F verify-drizzle baseline revocation failure keeps state, retryable', as
   const out = await runPhase('verify-drizzle', baseEnv('drizzle', -60_000), fetchFn, m.io, { nowMs: NOW });
   assert.match(out, /PASS verify-drizzle/);
   assert.equal(sessions.size, 1, 'only fresh mint live after retry');
+});
+
+test('45F non-200 sign-in carrying a session cookie self-revokes', async () => {
+  for (const status of [500, 302]) {
+    const bad = mockFetch({ signInStatus: status });
+    const m = memIo();
+    await assert.rejects(
+      runPhase('baseline-prisma', baseEnv('prisma', -60_000), bad.fetchFn, m.io, { nowMs: NOW }),
+      /carried a session cookie; minted session revoked/,
+    );
+    assert.equal(m.get(), null);
+    assert.equal(bad.sessions.size, 0, `status ${status} mint not orphaned`);
+  }
+  // Body token != cookie-resolved session token: mixed response.
+  const mixed = mockFetch({ bodyToken: 'token-other' });
+  const m2 = memIo();
+  await assert.rejects(
+    runPhase('baseline-prisma', baseEnv('prisma', -60_000), mixed.fetchFn, m2.io, { nowMs: NOW }),
+    /body token does not match.*minted session revoked/,
+  );
+  assert.equal(mixed.sessions.size, 0);
+  // Short-of-7d mint expiry: different session policy, refused.
+  const short = mockFetch({
+    mintExpiresAt: new Date(NOW + 24 * 3600_000).toISOString(),
+  });
+  const m3 = memIo();
+  await assert.rejects(
+    runPhase('baseline-prisma', baseEnv('prisma', -60_000), short.fetchFn, m3.io, { nowMs: NOW }),
+    /short of the 7d session config window.*minted session revoked/,
+  );
+  assert.equal(short.sessions.size, 0);
+});
+
+test('45F cookie attrs pinned to config at mint, session_data too', async () => {
+  const cases: [string | string[], RegExp][] = [
+    ['better-auth.session_token=token-1.sig; Path=/api; HttpOnly; Secure; SameSite=Lax', /Path is not \//],
+    ['better-auth.session_token=token-1.sig; Path=/; HttpOnly; Secure; SameSite=None', /SameSite is not Lax/],
+    ['better-auth.session_token=token-1.sig; Path=/; HttpOnly; Secure; SameSite=Lax; Domain=example.test', /Domain scope/],
+    // session_data without Secure used to pass (only token checked).
+    [['better-auth.session_token=token-1.sig; Path=/; HttpOnly; Secure; SameSite=Lax', 'better-auth.session_data=cache; Path=/; HttpOnly; SameSite=Lax'], /session_data cookie missing Secure/],
+  ];
+  for (const [mintAttrs, want] of cases) {
+    const bad = mockFetch({ mintAttrs });
+    const m = memIo();
+    await assert.rejects(
+      runPhase('baseline-prisma', baseEnv('prisma', -60_000), bad.fetchFn, m.io, { nowMs: NOW }),
+      want,
+    );
+    assert.equal(m.get(), null);
+    assert.equal(bad.sessions.size, 0, 'bad-attrs mint revoked');
+  }
+});
+
+test('45F boot line exact keys + mixed get-session identity fails', async () => {
+  const line = JSON.parse(baseEnv('prisma').AUTH_STAGING_ADAPTER_LOG_LINE);
+  assert.throws(
+    () => validateEnv(
+      { ...baseEnv('prisma'), AUTH_STAGING_ADAPTER_LOG_LINE: JSON.stringify({ ...line, pid: 123 }) },
+      'baseline-prisma', NOW),
+    /not exactly the logger-written set/,
+  );
+  const mixed = mockFetch({ sessionUserId: 'u2' });
+  const m = memIo();
+  await assert.rejects(
+    runPhase('baseline-prisma', baseEnv('prisma', -60_000), mixed.fetchFn, m.io, { nowMs: NOW }),
+    /user\.id != session\.userId.*WARNING minted session could NOT be proven revoked/,
+  );
+  assert.equal(m.get(), null);
+  // Sign-out still attempted despite the unprovable pre-check.
+  assert.equal(mixed.sessions.size, 0);
 });

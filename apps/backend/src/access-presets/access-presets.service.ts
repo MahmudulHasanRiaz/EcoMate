@@ -14,6 +14,11 @@ import {
   type ClosureFlagsService,
   type ClosureKey,
 } from '../database/flags';
+import {
+  SHADOW_COMPARE,
+  shadowReadOrNull,
+  type ShadowCompareService,
+} from '../database/shadow';
 import { getTenantContext, requireTenantId } from '../tenancy/tenant-context';
 import { AccessPresetsDrizzleRepository } from './access-presets-drizzle.repository';
 import { PermissionsService } from '../permissions/permissions.service';
@@ -38,6 +43,9 @@ export class AccessPresetsService {
     @Optional()
     @Inject(CLOSURE_FLAGS)
     private flags?: ClosureFlagsService,
+    @Optional()
+    @Inject(SHADOW_COMPARE)
+    private shadow?: ShadowCompareService,
   ) {
     this.drizzleReads = database
       ? new AccessPresetsDrizzleRepository(database)
@@ -143,34 +151,58 @@ export class AccessPresetsService {
         }
       : {};
 
-    const [data, total] = await Promise.all([
-      this.prisma.accessPreset.findMany({
-        where,
-        skip: (page - 1) * perPage,
-        take: perPage,
-        orderBy: { createdAt: 'desc' },
-      }),
-      this.prisma.accessPreset.count({ where }),
-    ]);
-
-    return {
-      data,
-      meta: {
-        total,
-        page,
-        perPage,
-        totalPages: Math.ceil(total / perPage),
-      },
+    // Packet45-G shadow dual-read (access-presets.reads), OFF
+    // default; preset writes are never shadowed/dual-executed.
+    const prismaRead = async () => {
+      const [data, total] = await Promise.all([
+        this.prisma.accessPreset.findMany({
+          where,
+          skip: (page - 1) * perPage,
+          take: perPage,
+          orderBy: { createdAt: 'desc' },
+        }),
+        this.prisma.accessPreset.count({ where }),
+      ]);
+      return {
+        data,
+        meta: {
+          total,
+          page,
+          perPage,
+          totalPages: Math.ceil(total / perPage),
+        },
+      };
     };
+    const repo = this.drizzleReads;
+    const tenantId = getTenantContext()?.tenantId;
+    return (
+      shadowReadOrNull(
+        this.shadow,
+        'access-presets.reads',
+        tenantId,
+        prismaRead,
+        repo && tenantId
+          ? () => repo.findAll(tenantId, page, perPage, search)
+          : null,
+      ) ?? prismaRead()
+    );
   }
 
   async findOne(id: string) {
     const drizzle = this.drizzleRead();
+    const prismaRead = () =>
+      this.prisma.accessPreset.findFirst({ where: { id } });
+    const repo = this.drizzleReads;
+    const tenantId = getTenantContext()?.tenantId;
     const preset = drizzle
       ? await drizzle.repository.findOne(drizzle.tenantId, id)
-      : await this.prisma.accessPreset.findFirst({
-          where: { id },
-        });
+      : await (shadowReadOrNull(
+          this.shadow,
+          'access-presets.reads',
+          tenantId,
+          prismaRead,
+          repo && tenantId ? () => repo.findOne(tenantId, id) : null,
+        ) ?? prismaRead());
     if (!preset) throw new NotFoundException('Access preset not found');
     return preset;
   }
