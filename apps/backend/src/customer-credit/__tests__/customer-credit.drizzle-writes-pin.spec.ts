@@ -3,11 +3,13 @@ import { runWithTenant } from '../../tenancy/tenant-context';
 import { CustomerCreditService } from '../customer-credit.service';
 
 /**
- * Packet20h pin: customer-credit has ZERO safe write sites.
- * grantFromOverpayment runs inside the caller's payment tx;
- * applyCredit is balance + payment exactly-once under row locks.
- * No 'customer-credit.writes' closure exists, so even a
- * hypothetical writes flag must not route either to Drizzle.
+ * Packet20h pin, updated packet22-A: no coarse
+ * 'customer-credit.writes' closure exists — money routes only
+ * via granular 'customer-credit.grant-spend' (not enabled
+ * here), so a hypothetical writes flag must not route
+ * applyCredit/grant to Drizzle. The Prisma grant leg inside
+ * caller txs (payments Prisma path, courier-settlement
+ * import) stays pinned.
  */
 const TENANT_ID = '11111111-2222-4333-8444-555555555555';
 
@@ -26,6 +28,13 @@ describe('customer-credit writes pin (packet20h)', () => {
       } as NodeJS.ProcessEnv,
       registry: {
         'customer-credit.writes': { owner: 'd', description: 't', expiry: 't' },
+        // packet22-A granular money closure (registered at
+        // integration); NOT enabled here, so the pin holds.
+        'customer-credit.grant-spend': {
+          owner: 'd',
+          description: 't',
+          expiry: 't',
+        },
       } as never,
       auditLog: () => {},
       warnLog: () => {},

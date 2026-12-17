@@ -26,6 +26,7 @@ import type { DatabaseService } from '../database/database.service';
 import { CLOSURE_FLAGS, type ClosureFlagsService } from '../database/flags';
 import {
   RefundsDrizzleRepository,
+  selectRefundsCreateApprove,
   selectRefundsReads,
   selectRefundsWrites,
 } from './refunds-drizzle.repository';
@@ -174,6 +175,24 @@ export class RefundsService {
   }
 
   async create(dto: CreateRefundDto, recordedBy?: string, actorEmail?: string) {
+    // Packet22-B money closure ('refunds.create-approve', flag-off):
+    // plain create only. cancelToo (stock/dispatch-cancel Prisma-tx
+    // legs + external courier prepare) and targetStatusId
+    // (post-commit status leg, Cancelled runs stock release) are
+    // REFUSED legs — pinned to Prisma even with the flag on.
+    if (!dto.cancelToo && !dto.targetStatusId) {
+      const drizzle = selectRefundsCreateApprove(this.flags, this.drizzleReads);
+      if (drizzle) {
+        const { refund, mirrors } = await drizzle.repository.createRefund(
+          drizzle.tenantId,
+          dto,
+          recordedBy,
+          actorEmail,
+        );
+        await this.afterRefundCreate(dto.orderId, mirrors);
+        return refund;
+      }
+    }
     const order = await this.prisma.order.findFirst({
       where: { id: dto.orderId },
       select: { id: true, total: true, kind: true, timeline: true },
@@ -593,9 +612,18 @@ export class RefundsService {
       }
     }
 
+    await this.afterRefundCreate(dto.orderId, refundMirrors);
+    return refund;
+  }
+
+  /** Post-commit legs, identical on both paths (never in the tx). */
+  private async afterRefundCreate(
+    orderId: string,
+    refundMirrors: { paymentId: string; sourcePaymentId: string | null }[],
+  ): Promise<void> {
     await this.invalidateAnalytics();
     // Refund changes the outstanding collectable (Feature A, resilient).
-    await this.refreshCodAlert(dto.orderId);
+    await this.refreshCodAlert(orderId);
     // Phase 2: post each refund's journal — the mirror image of the original
     // receipt, on the original's contra account (see PaymentJournalService).
     for (const mirror of refundMirrors) {
@@ -604,7 +632,6 @@ export class RefundsService {
         mirror.sourcePaymentId,
       );
     }
-    return refund;
   }
 
   /**
@@ -721,6 +748,26 @@ export class RefundsService {
     processedBy: string,
     performedBy?: string,
   ) {
+    // Packet22-B: approved/completed transitions are the money
+    // closure; the repository re-checks not-found, the dispatch
+    // guard and transition validity under the row lock, so no
+    // Prisma pre-read may precede it. Rejected transitions keep
+    // the existing flow below (pending->rejected is the separate
+    // 'refunds.writes' safe leg; approved->rejected stays pinned).
+    if (dto.status === 'approved' || dto.status === 'completed') {
+      const drizzle = selectRefundsCreateApprove(this.flags, this.drizzleReads);
+      if (drizzle) {
+        const updated = await drizzle.repository.transitionRefund(
+          drizzle.tenantId,
+          id,
+          dto.status,
+          processedBy,
+          dto.notes,
+        );
+        await this.invalidateAnalytics();
+        return updated;
+      }
+    }
     const refund = await this.prisma.refund.findFirst({ where: { id } });
     if (!refund) throw new NotFoundException('Refund not found');
 

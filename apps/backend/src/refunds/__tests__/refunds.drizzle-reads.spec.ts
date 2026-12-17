@@ -21,6 +21,12 @@ const REGISTERED = {
     description: 'Refunds module read closures served by Drizzle.',
     expiry: 'Remove with the Prisma read path at L3.',
   },
+  // Packet22-B: selector resolves here; flag stays off in this suite.
+  'refunds.create-approve': {
+    owner: 'drizzle-migration',
+    description: 'Refunds create/approve money closure.',
+    expiry: 'Remove with the Prisma money path at L3.',
+  },
 };
 
 function makeFlags(env: Record<string, string>) {

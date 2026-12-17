@@ -12,6 +12,7 @@ import type { DatabaseService } from '../database/database.service';
 import {
   CLOSURE_FLAGS,
   type ClosureFlagsService,
+  type ClosureKey,
 } from '../database/flags';
 import { getTenantContext, requireTenantId } from '../tenancy/tenant-context';
 import { OpeningBalancesDrizzleRepository } from './opening-balances-drizzle.repository';
@@ -63,6 +64,30 @@ export class OpeningBalancesService {
     return { repository: this.drizzleReads, tenantId: requireTenantId() };
   }
 
+  /**
+   * Packet22-A money closure selection:
+   * 'opening-balances.set-balance' (granular; coordinator
+   * registers it + env companions at integration — unknown
+   * keys never enable, so this is fail-to-Prisma until then).
+   * Enabled but unwired throws, never silent Prisma.
+   */
+  private drizzleSetBalance(): {
+    repository: OpeningBalancesDrizzleRepository;
+    tenantId: string;
+  } | null {
+    const tenantId = getTenantContext()?.tenantId;
+    const key = 'opening-balances.set-balance' as ClosureKey;
+    if (!this.flags?.isClosureEnabled(key, tenantId)) return null;
+    if (!this.drizzleReads) {
+      throw new Error(
+        'Closure "opening-balances.set-balance" is enabled but ' +
+          'DatabaseService is not wired into OpeningBalancesModule; ' +
+          'refusing to silently fall back to Prisma',
+      );
+    }
+    return { repository: this.drizzleReads, tenantId: requireTenantId() };
+  }
+
   async setBalance(dto: SetOpeningBalanceDto) {
     if (dto.debit > 0 && dto.credit > 0) {
       throw new BadRequestException(
@@ -74,6 +99,11 @@ export class OpeningBalancesService {
       throw new BadRequestException(
         'Opening balance must have either debit or credit',
       );
+    }
+
+    const drizzle = this.drizzleSetBalance();
+    if (drizzle) {
+      return drizzle.repository.setBalance(drizzle.tenantId, dto);
     }
 
     const [account, period] = await Promise.all([

@@ -11,8 +11,10 @@ import type { DatabaseService } from '../database/database.service';
 import { CLOSURE_FLAGS, type ClosureFlagsService } from '../database/flags';
 import {
   PayrollDrizzleRepository,
+  selectPayrollMoney,
   selectPayrollReads,
   selectPayrollWrites,
+  type PayrollMoneyKey,
   type PayslipSummaryRaw,
 } from './payroll-drizzle.repository';
 import { PrismaService } from '../prisma/prisma.service';
@@ -46,6 +48,11 @@ export class PayrollService {
   private drizzleWrite() {
     return selectPayrollWrites(this.flags, this.drizzleReads);
   }
+  // packet22-C granular money keys (flag OFF; registry/env are the
+  // coordinator's). Never extend 'payroll.writes' with money legs.
+  private drizzleMoney(key: PayrollMoneyKey) {
+    return selectPayrollMoney(this.flags, this.drizzleReads, key);
+  }
 
   /**
    * Salary cost excludes commission lines: commissions post their own expense
@@ -78,6 +85,10 @@ export class PayrollService {
   }
 
   async setSalaryStructure(dto: SetSalaryStructureDto, actorId?: string) {
+    const dm = this.drizzleMoney('payroll.salary-structure');
+    if (dm) {
+      return dm.repository.setSalaryStructureMoney(dm.tenantId, dto, actorId);
+    }
     const employee = await this.prisma.employee.findFirst({
       where: { id: dto.employeeId },
     });
@@ -195,6 +206,17 @@ export class PayrollService {
       Number.isNaN(periodEnd.getTime())
     )
       throw new BadRequestException('A payslip period is required');
+
+    const dm = this.drizzleMoney('payroll.generate-pay');
+    if (dm) {
+      return dm.repository.generatePayslipMoney(
+        dm.tenantId,
+        employeeId,
+        periodStart,
+        periodEnd,
+        this.computePeriodKey(periodStart),
+      );
+    }
 
     const employee = await this.prisma.employee.findFirst({
       where: { id: employeeId },
@@ -621,6 +643,8 @@ export class PayrollService {
   }
 
   async approvePayslip(id: string) {
+    const dm = this.drizzleMoney('payroll.finalize');
+    if (dm) return dm.repository.approvePayslipMoney(dm.tenantId, id);
     const payslip = await this.prisma.payslip.findFirst({ where: { id } });
     if (!payslip)
       throw new NotFoundException(`Payslip with ID ${id} not found`);
@@ -684,6 +708,12 @@ export class PayrollService {
           actorId,
           new Date(),
         );
+      }
+    }
+    if (status === 'approved' || status === 'cancelled') {
+      const dm = this.drizzleMoney('payroll.finalize');
+      if (dm) {
+        return dm.repository.setStatusMoney(dm.tenantId, id, status, actorId);
       }
     }
     const payslip = await this.prisma.payslip.findFirst({ where: { id } });

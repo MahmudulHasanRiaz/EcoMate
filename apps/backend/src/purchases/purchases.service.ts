@@ -63,8 +63,8 @@ export class PurchasesService {
    * (registry/env companions land in parent integration; cast
    * until then, default OFF = Prisma). Covers ONLY update with
    * items absent (supplier/dates/notes config) + remove.
-   * Items-bearing update (money), create, GRN, shortClose and
-   * cancel are PINNED on Prisma even with the flag on.
+   * GRN, shortClose and cancel are PINNED on Prisma even with
+   * the flag on (stock tx closure; see drizzleCreate).
    */
   private drizzleWrite(): {
     repository: PurchasesDrizzleRepository;
@@ -77,6 +77,34 @@ export class PurchasesService {
     if (!this.drizzleReads)
       throw new Error(
         'Closure "purchases.writes" is enabled but DatabaseService ' +
+          'is not wired; refusing to silently fall back to Prisma',
+      );
+    return { repository: this.drizzleReads, tenantId: requireTenantId() };
+  }
+
+  /**
+   * Money dual-path selection (packet22 batch E): granular
+   * 'purchases.create' (registry/env companions land in parent
+   * integration; cast until then, default OFF = Prisma
+   * identical). Covers create() + items-bearing update() totals
+   * only — never the coarse 'purchases.writes' cohort. GRN
+   * stock/FIFO legs REFUSED: StockService.operate/addPhysical
+   * join the Prisma tx and StockRouter reads outside it, so a
+   * Drizzle GRN would split the Serializable exactly-once
+   * closure across pools; createGrn/shortClose/cancel stay
+   * Prisma-pinned with Serializable + P2034 retry untouched.
+   */
+  private drizzleCreate(): {
+    repository: PurchasesDrizzleRepository;
+    tenantId: string;
+  } | null {
+    if (!this.flags) return null;
+    const tenantId = getTenantContext()?.tenantId;
+    if (!this.flags.isClosureEnabled('purchases.create' as ClosureKey, tenantId))
+      return null;
+    if (!this.drizzleReads)
+      throw new Error(
+        'Closure "purchases.create" is enabled but DatabaseService ' +
           'is not wired; refusing to silently fall back to Prisma',
       );
     return { repository: this.drizzleReads, tenantId: requireTenantId() };
@@ -184,6 +212,16 @@ export class PurchasesService {
     const notesWithRef = vendorRef
       ? `Vendor Ref: ${vendorRef}\n${dto.notes || ''}`
       : dto.notes || '';
+
+    const drizzle = this.drizzleCreate();
+    if (drizzle)
+      return drizzle.repository.createPurchase(drizzle.tenantId, {
+        supplierId: dto.supplierId,
+        notes: notesWithRef,
+        orderDate: dto.orderDate,
+        expectedDate: dto.expectedDate,
+        items: dto.items,
+      });
 
     return this.prisma.$transaction(async (tx) => {
       await this.validateSupplier(dto.supplierId, tx);
@@ -372,7 +410,19 @@ export class PurchasesService {
   }
 
   async update(id: string, dto: UpdatePurchaseDto) {
-    // Money leg (items/totals) never leaves Prisma (packet20h PIN).
+    // Money leg (items/totals): granular 'purchases.create'
+    // (packet22E); config leg stays on 'purchases.writes'.
+    if (dto.items !== undefined) {
+      const drizzle = this.drizzleCreate();
+      if (drizzle)
+        return drizzle.repository.updatePurchaseItems(drizzle.tenantId, id, {
+          supplierId: dto.supplierId,
+          orderDate: dto.orderDate,
+          expectedDate: dto.expectedDate,
+          notes: dto.notes,
+          items: dto.items,
+        });
+    }
     if (dto.items === undefined) {
       const drizzle = this.drizzleWrite();
       if (drizzle)

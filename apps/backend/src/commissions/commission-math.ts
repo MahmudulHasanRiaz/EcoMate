@@ -1,5 +1,12 @@
 import { Prisma } from '@prisma/client';
 import type { CommissionAmountType } from '@prisma/client';
+import {
+  divMoney,
+  money,
+  moneyToString,
+  mulMoney,
+  roundMoney,
+} from '../common/finance/money';
 
 export type ThresholdPeriod = 'daily' | 'weekly' | 'monthly' | 'yearly';
 
@@ -102,6 +109,64 @@ export function calculateCommission(
   if (amount.lte(0)) return null;
 
   return { amount, sourceAmount, capApplied };
+}
+
+export interface RuleMoneyLike {
+  amountType: CommissionAmountType;
+  /** Exact decimal strings (pg numeric ::text); JS numbers refused. */
+  amount: string;
+  valueBasis: string;
+  minOrderAmount: string | null;
+  capPerOrder: string | null;
+}
+
+export interface CalculationResultMoney {
+  /** Rounded once, HALF_UP 2dp — the persist boundary. */
+  amount: string;
+  sourceAmount: string;
+  capApplied: boolean;
+}
+
+/**
+ * bignumber.js twin of calculateCommission (DEC-13, packet22-D
+ * 'commissions.engine'). Same order of operations: basis -> min
+ * gate -> fixed | percent (mul exact, divMoney pins 20 sig digits
+ * HALF_UP = Prisma.Decimal division) -> cap -> ONE roundMoney
+ * HALF_UP 2dp -> <= 0 null. In Decimal(10,2) column ranges the
+ * intermediate product is < 20 significant digits, so results are
+ * byte-identical to the Prisma.Decimal path; beyond that range
+ * Prisma.Decimal silently rounds the product to 20 sig digits
+ * while this stays exact — pinned divergence, exact wins.
+ */
+export function calculateCommissionMoney(
+  rule: RuleMoneyLike,
+  order: { total: string; subtotal: string },
+): CalculationResultMoney | null {
+  const sourceAmount = money(
+    rule.valueBasis === 'subtotal' ? order.subtotal : order.total,
+  );
+  if (rule.minOrderAmount !== null) {
+    if (sourceAmount.lt(money(rule.minOrderAmount))) return null;
+  }
+  let amount =
+    rule.amountType === 'fixed'
+      ? money(rule.amount)
+      : divMoney(mulMoney(sourceAmount, rule.amount), '100');
+  let capApplied = false;
+  if (rule.capPerOrder !== null) {
+    const cap = money(rule.capPerOrder);
+    if (amount.gt(cap)) {
+      amount = cap;
+      capApplied = true;
+    }
+  }
+  const rounded = roundMoney(amount);
+  if (rounded.lte(0)) return null;
+  return {
+    amount: moneyToString(rounded),
+    sourceAmount: moneyToString(sourceAmount),
+    capApplied,
+  };
 }
 
 /**

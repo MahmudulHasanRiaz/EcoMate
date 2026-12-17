@@ -10,6 +10,7 @@ import type { DatabaseService } from '../database/database.service';
 import { CLOSURE_FLAGS, type ClosureFlagsService } from '../database/flags';
 import {
   PayrollDrizzleRepository,
+  selectPayrollMoney,
   selectPayrollReads,
 } from '../payroll/payroll-drizzle.repository';
 import { PrismaService } from '../prisma/prisma.service';
@@ -33,6 +34,10 @@ export class HrLedgersService {
   private drizzleRead() {
     return selectPayrollReads(this.flags, this.drizzleReads);
   }
+  // packet22-C 'payroll.ledger' (flag OFF; registry/env coordinator's).
+  private drizzleMoney() {
+    return selectPayrollMoney(this.flags, this.drizzleReads, 'payroll.ledger');
+  }
 
   private async ensureEmployee(employeeId: string) {
     const employee = await this.prisma.employee.findFirst({
@@ -50,6 +55,15 @@ export class HrLedgersService {
   }
 
   async createEarning(dto: CreateEarningDto, actorId?: string) {
+    const dm = this.drizzleMoney();
+    if (dm) {
+      return dm.repository.createLedgerMoney(
+        dm.tenantId,
+        'earning',
+        dto,
+        actorId,
+      );
+    }
     await this.ensureEmployee(dto.employeeId);
     return this.prisma.employeeEarning.create({
       data: {
@@ -102,6 +116,15 @@ export class HrLedgersService {
   }
 
   async approveEarning(id: string, actorId?: string) {
+    const dm = this.drizzleMoney();
+    if (dm) {
+      return dm.repository.approveLedgerMoney(
+        dm.tenantId,
+        'earning',
+        id,
+        actorId,
+      );
+    }
     const row = await this.prisma.employeeEarning.findFirst({ where: { id } });
     if (!row) throw new NotFoundException('Earning not found');
     if (row.status !== LedgerStatus.draft)
@@ -119,6 +142,15 @@ export class HrLedgersService {
   }
 
   async createDeduction(dto: CreateDeductionDto, actorId?: string) {
+    const dm = this.drizzleMoney();
+    if (dm) {
+      return dm.repository.createLedgerMoney(
+        dm.tenantId,
+        'deduction',
+        dto,
+        actorId,
+      );
+    }
     await this.ensureEmployee(dto.employeeId);
     return this.prisma.employeeDeduction.create({
       data: {
@@ -171,6 +203,15 @@ export class HrLedgersService {
   }
 
   async approveDeduction(id: string, actorId?: string) {
+    const dm = this.drizzleMoney();
+    if (dm) {
+      return dm.repository.approveLedgerMoney(
+        dm.tenantId,
+        'deduction',
+        id,
+        actorId,
+      );
+    }
     const row = await this.prisma.employeeDeduction.findFirst({
       where: { id },
     });

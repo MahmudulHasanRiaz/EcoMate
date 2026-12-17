@@ -9,8 +9,23 @@ import { RefundsService } from '../refunds.service';
  */
 const TENANT_ID = '11111111-2222-4333-8444-555555555555';
 const REGISTRY = {
-  'refunds.reads': { owner: 'drizzle-migration', description: 't', expiry: 't' },
-  'refunds.writes': { owner: 'drizzle-migration', description: 't', expiry: 't' },
+  'refunds.reads': {
+    owner: 'drizzle-migration',
+    description: 't',
+    expiry: 't',
+  },
+  'refunds.writes': {
+    owner: 'drizzle-migration',
+    description: 't',
+    expiry: 't',
+  },
+  // Packet22-B: registered here so the create-approve selector
+  // resolves (flag stays off in this suite).
+  'refunds.create-approve': {
+    owner: 'drizzle-migration',
+    description: 't',
+    expiry: 't',
+  },
 };
 const makeFlags = (on: boolean) =>
   new ClosureFlagsService({
@@ -66,7 +81,12 @@ function makeHarness(on: boolean, status = 'pending') {
     refund: {
       findFirst: jest
         .fn()
-        .mockResolvedValue({ id: 'ref-1', orderId: 'ord-1', status, notes: 'old' }),
+        .mockResolvedValue({
+          id: 'ref-1',
+          orderId: 'ord-1',
+          status,
+          notes: 'old',
+        }),
     },
     dispatch: { findFirst: jest.fn().mockResolvedValue(null) },
     $transaction: jest.fn(async () => ({ id: 'ref-1', status: 'approved' })),
@@ -96,11 +116,15 @@ describe('refunds.writes dual-path (packet20g)', () => {
     expect(calls[0].params).toEqual([TENANT_ID, 'ref-1', 'user-1', 'no']);
     expect(out.status).toBe('rejected');
     expect(out.order).toEqual({ id: 'ord-1', displayId: 'ORD-1' });
-    expect(out.processor).toEqual({ id: 'user-1', firstName: 'A', lastName: 'B' });
+    expect(out.processor).toEqual({
+      id: 'user-1',
+      firstName: 'A',
+      lastName: 'B',
+    });
     expect(out.amount.toString()).toBe('500');
   });
 
-  it('flag on: pending->approved stays Prisma pinned (money)', async () => {
+  it('flag on (writes only): pending->approved stays Prisma (create-approve off)', async () => {
     const { svc, prisma, calls } = makeHarness(true);
     await inTenant(() =>
       svc.updateStatus('ref-1', { status: 'approved' }, 'user-1'),

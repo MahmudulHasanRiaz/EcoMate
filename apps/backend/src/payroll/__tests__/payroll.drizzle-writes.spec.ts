@@ -8,6 +8,8 @@ const TENANT_ID = '11111111-2222-4333-8444-555555555555';
 const CREATED = new Date('2026-12-01T10:00:00.000Z');
 const REGISTRY = {
   'payroll.writes': { owner: 't', description: 't', expiry: 't' },
+  // packet22-C granular money keys (checked on approved/cancelled).
+  'payroll.finalize': { owner: 't', description: 't', expiry: 't' },
 };
 function makeFlags(env: Record<string, string>) {
   return new ClosureFlagsService({

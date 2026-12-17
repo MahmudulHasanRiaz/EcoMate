@@ -540,6 +540,126 @@
     },
     {
       "default": "",
+      "label": "Closure flag override for opening-balances.set-balance (empty = off, fail-to-Prisma)",
+      "name": "DRIZZLE_CLOSURE_OPENING_BALANCES_SET_BALANCE"
+    },
+    {
+      "default": "",
+      "label": "Tenant-cohort allowlist for opening-balances.set-balance (comma-separated tenant UUIDs; empty/* = all tenants)",
+      "name": "DRIZZLE_CLOSURE_OPENING_BALANCES_SET_BALANCE_TENANTS"
+    },
+    {
+      "default": "",
+      "label": "Closure flag override for customer-credit.grant-spend (empty = off, fail-to-Prisma)",
+      "name": "DRIZZLE_CLOSURE_CUSTOMER_CREDIT_GRANT_SPEND"
+    },
+    {
+      "default": "",
+      "label": "Tenant-cohort allowlist for customer-credit.grant-spend (comma-separated tenant UUIDs; empty/* = all tenants)",
+      "name": "DRIZZLE_CLOSURE_CUSTOMER_CREDIT_GRANT_SPEND_TENANTS"
+    },
+    {
+      "default": "",
+      "label": "Closure flag override for payments.create-verify (empty = off, fail-to-Prisma)",
+      "name": "DRIZZLE_CLOSURE_PAYMENTS_CREATE_VERIFY"
+    },
+    {
+      "default": "",
+      "label": "Tenant-cohort allowlist for payments.create-verify (comma-separated tenant UUIDs; empty/* = all tenants)",
+      "name": "DRIZZLE_CLOSURE_PAYMENTS_CREATE_VERIFY_TENANTS"
+    },
+    {
+      "default": "",
+      "label": "Closure flag override for refunds.create-approve (empty = off, fail-to-Prisma)",
+      "name": "DRIZZLE_CLOSURE_REFUNDS_CREATE_APPROVE"
+    },
+    {
+      "default": "",
+      "label": "Tenant-cohort allowlist for refunds.create-approve (comma-separated tenant UUIDs; empty/* = all tenants)",
+      "name": "DRIZZLE_CLOSURE_REFUNDS_CREATE_APPROVE_TENANTS"
+    },
+    {
+      "default": "",
+      "label": "Closure flag override for accounting.journal-posting (empty = off, fail-to-Prisma)",
+      "name": "DRIZZLE_CLOSURE_ACCOUNTING_JOURNAL_POSTING"
+    },
+    {
+      "default": "",
+      "label": "Tenant-cohort allowlist for accounting.journal-posting (comma-separated tenant UUIDs; empty/* = all tenants)",
+      "name": "DRIZZLE_CLOSURE_ACCOUNTING_JOURNAL_POSTING_TENANTS"
+    },
+    {
+      "default": "",
+      "label": "Closure flag override for payroll.generate-pay (empty = off, fail-to-Prisma)",
+      "name": "DRIZZLE_CLOSURE_PAYROLL_GENERATE_PAY"
+    },
+    {
+      "default": "",
+      "label": "Tenant-cohort allowlist for payroll.generate-pay (comma-separated tenant UUIDs; empty/* = all tenants)",
+      "name": "DRIZZLE_CLOSURE_PAYROLL_GENERATE_PAY_TENANTS"
+    },
+    {
+      "default": "",
+      "label": "Closure flag override for payroll.salary-structure (empty = off, fail-to-Prisma)",
+      "name": "DRIZZLE_CLOSURE_PAYROLL_SALARY_STRUCTURE"
+    },
+    {
+      "default": "",
+      "label": "Tenant-cohort allowlist for payroll.salary-structure (comma-separated tenant UUIDs; empty/* = all tenants)",
+      "name": "DRIZZLE_CLOSURE_PAYROLL_SALARY_STRUCTURE_TENANTS"
+    },
+    {
+      "default": "",
+      "label": "Closure flag override for payroll.payment (empty = off, fail-to-Prisma)",
+      "name": "DRIZZLE_CLOSURE_PAYROLL_PAYMENT"
+    },
+    {
+      "default": "",
+      "label": "Tenant-cohort allowlist for payroll.payment (comma-separated tenant UUIDs; empty/* = all tenants)",
+      "name": "DRIZZLE_CLOSURE_PAYROLL_PAYMENT_TENANTS"
+    },
+    {
+      "default": "",
+      "label": "Closure flag override for payroll.ledger (empty = off, fail-to-Prisma)",
+      "name": "DRIZZLE_CLOSURE_PAYROLL_LEDGER"
+    },
+    {
+      "default": "",
+      "label": "Tenant-cohort allowlist for payroll.ledger (comma-separated tenant UUIDs; empty/* = all tenants)",
+      "name": "DRIZZLE_CLOSURE_PAYROLL_LEDGER_TENANTS"
+    },
+    {
+      "default": "",
+      "label": "Closure flag override for payroll.finalize (empty = off, fail-to-Prisma)",
+      "name": "DRIZZLE_CLOSURE_PAYROLL_FINALIZE"
+    },
+    {
+      "default": "",
+      "label": "Tenant-cohort allowlist for payroll.finalize (comma-separated tenant UUIDs; empty/* = all tenants)",
+      "name": "DRIZZLE_CLOSURE_PAYROLL_FINALIZE_TENANTS"
+    },
+    {
+      "default": "",
+      "label": "Closure flag override for commissions.engine (empty = off, fail-to-Prisma)",
+      "name": "DRIZZLE_CLOSURE_COMMISSIONS_ENGINE"
+    },
+    {
+      "default": "",
+      "label": "Tenant-cohort allowlist for commissions.engine (comma-separated tenant UUIDs; empty/* = all tenants)",
+      "name": "DRIZZLE_CLOSURE_COMMISSIONS_ENGINE_TENANTS"
+    },
+    {
+      "default": "",
+      "label": "Closure flag override for purchases.create (empty = off, fail-to-Prisma)",
+      "name": "DRIZZLE_CLOSURE_PURCHASES_CREATE"
+    },
+    {
+      "default": "",
+      "label": "Tenant-cohort allowlist for purchases.create (comma-separated tenant UUIDs; empty/* = all tenants)",
+      "name": "DRIZZLE_CLOSURE_PURCHASES_CREATE_TENANTS"
+    },
+    {
+      "default": "",
       "label": "Per-closure override for attributes.reads (true/false; empty = DRIZZLE_CLOSURES list decides)",
       "name": "DRIZZLE_CLOSURE_ATTRIBUTES_READS"
     },

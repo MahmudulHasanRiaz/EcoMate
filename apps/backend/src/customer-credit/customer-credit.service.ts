@@ -15,6 +15,7 @@ import type { DatabaseService } from '../database/database.service';
 import {
   CLOSURE_FLAGS,
   type ClosureFlagsService,
+  type ClosureKey,
 } from '../database/flags';
 import { getTenantContext, requireTenantId } from '../tenancy/tenant-context';
 import { CustomerCreditDrizzleRepository } from './customer-credit-drizzle.repository';
@@ -82,9 +83,9 @@ export class CustomerCreditService {
    * DRIZZLE_CLOSURE_CUSTOMER_CREDIT_READS (+ cohort), gated by
    * DRIZZLE_DATABASE_ENABLED. Anything else is Prisma; rollback
    * is flipping the flag off. Pure reads only (balance,
-   * getProfile); grant/apply stay Prisma pinned incl. locks and
-   * balance re-reads. Enabled but unwired throws rather than
-   * silently serving Prisma.
+   * getProfile); grant/apply are the packet22-A money closure
+   * 'customer-credit.grant-spend' below. Enabled but unwired
+   * throws rather than silently serving Prisma.
    */
   private drizzleRead(): {
     repository: CustomerCreditDrizzleRepository;
@@ -102,6 +103,61 @@ export class CustomerCreditService {
       );
     }
     return { repository: this.drizzleReads, tenantId: requireTenantId() };
+  }
+
+  /**
+   * Packet22-A money closure selection:
+   * 'customer-credit.grant-spend' (granular; coordinator
+   * registers it + env companions at integration — unknown
+   * keys never enable, fail-to-Prisma until then). Governs
+   * applyCredit here; the grant leg converts only inside a
+   * converted payments tx (payments.create-verify requires
+   * this closure) — the Prisma grantFromOverpayment below
+   * stays for Prisma-path payments and courier-settlement
+   * import, whose txs must never split across pools.
+   */
+  private drizzleGrantSpend(): {
+    repository: CustomerCreditDrizzleRepository;
+    tenantId: string;
+  } | null {
+    const tenantId = getTenantContext()?.tenantId;
+    const key = 'customer-credit.grant-spend' as ClosureKey;
+    if (!this.flags?.isClosureEnabled(key, tenantId)) return null;
+    if (!this.drizzleReads) {
+      throw new Error(
+        'Closure "customer-credit.grant-spend" is enabled but ' +
+          'DatabaseService is not wired into CustomerCreditModule; ' +
+          'refusing to silently fall back to Prisma',
+      );
+    }
+    return { repository: this.drizzleReads, tenantId: requireTenantId() };
+  }
+
+  /**
+   * Exact-money grant joining a converted payments TenantTx
+   * (packet22-A). Called only from PaymentsService's Drizzle
+   * create/verify branch; amounts are exact decimal text.
+   */
+  async grantFromOverpaymentDrizzle(
+    tx: { query: (sql: string, params?: unknown[]) => Promise<any[]> },
+    tenantId: string,
+    args: {
+      customerId: string;
+      orderId: string;
+      paymentId: string;
+      orderTotal: string;
+      paidBefore: string;
+      newAmount: string;
+      isPaid: boolean;
+    },
+  ) {
+    if (!this.drizzleReads) {
+      throw new Error(
+        'grantFromOverpaymentDrizzle called but DatabaseService is ' +
+          'not wired into CustomerCreditModule',
+      );
+    }
+    return this.drizzleReads.grantInTx(tx, tenantId, args);
   }
 
   /**
@@ -181,6 +237,18 @@ export class CustomerCreditService {
     const requested = Number(amount);
     if (isNaN(requested) || requested <= 0) {
       throw new BadRequestException('Credit amount must be a positive number');
+    }
+    const drizzle = this.drizzleGrantSpend();
+    if (drizzle) {
+      const result = await drizzle.repository.applyCredit(
+        drizzle.tenantId,
+        orderId,
+        amount,
+        userId,
+      );
+      await this.invalidateAnalytics();
+      await this.refreshCodAlert(orderId);
+      return result;
     }
     const result = await this.prisma.$transaction(async (tx) => {
       // Lock the order row first (same lock payments.create/verify take,

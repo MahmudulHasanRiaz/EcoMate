@@ -11,6 +11,7 @@ import type { DatabaseService } from '../database/database.service';
 import { CLOSURE_FLAGS, type ClosureFlagsService } from '../database/flags';
 import {
   AccountingDrizzleRepository,
+  selectAccountingJournalPosting,
   selectAccountingReads,
 } from './accounting-drizzle.repository';
 import { PrismaService } from '../prisma/prisma.service';
@@ -33,8 +34,16 @@ export class AccountingService {
   private drizzleRead() {
     return selectAccountingReads(this.flags, this.drizzleReads);
   }
+  /** Packet22-B money closure ('accounting.journal-posting', flag-off). */
+  private drizzleJournal() {
+    return selectAccountingJournalPosting(this.flags, this.drizzleReads);
+  }
 
   async createEntry(dto: CreateJournalEntryDto, userId?: string) {
+    const drizzle = this.drizzleJournal();
+    if (drizzle) {
+      return drizzle.repository.createEntry(drizzle.tenantId, dto, userId);
+    }
     if (!dto.lines || dto.lines.length === 0) {
       throw new BadRequestException(
         'Journal entry must have at least one line',
@@ -192,6 +201,10 @@ export class AccountingService {
   }
 
   async deleteEntry(id: string) {
+    const drizzle = this.drizzleJournal();
+    if (drizzle) {
+      return drizzle.repository.deleteEntry(drizzle.tenantId, id);
+    }
     const entry = await this.prisma.journalEntry.findFirst({ where: { id } });
     if (!entry)
       throw new NotFoundException(`Journal entry with ID ${id} not found`);

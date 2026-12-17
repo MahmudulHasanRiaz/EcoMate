@@ -24,7 +24,7 @@
 //     AFTER the payment's own transaction has committed, and every one of them
 //     returns an outcome instead of throwing.
 
-import { Injectable, Logger } from '@nestjs/common';
+import { Inject, Injectable, Logger, Optional } from '@nestjs/common';
 import { AccountType, PaymentStatus, Prisma } from '@prisma/client';
 import { PrismaService } from '../prisma/prisma.service';
 import { AccountingService } from './accounting.service';
@@ -47,6 +47,13 @@ import {
   SUPPLIER_PAYABLE_ACCOUNT_NAME,
   SUPPLIER_PAYMENT_REFERENCE_PREFIX,
 } from './payment-journal.constants';
+import { DATABASE_SERVICE } from '../database/database.module';
+import type { DatabaseService } from '../database/database.service';
+import { CLOSURE_FLAGS, type ClosureFlagsService } from '../database/flags';
+import {
+  AccountingDrizzleRepository,
+  selectAccountingJournalPosting,
+} from './accounting-drizzle.repository';
 import {
   JournalAccountKey,
   JournalLeg,
@@ -141,13 +148,33 @@ function dhakaEntryDate(d: Date): Date {
 export class PaymentJournalService {
   private readonly logger = new Logger(PaymentJournalService.name);
 
+  private readonly drizzleJournalRepo?: AccountingDrizzleRepository;
+
   constructor(
     private readonly prisma: PrismaService,
     private readonly accounting: AccountingService,
     private readonly periods: FinancialPeriodsService,
-  ) {}
+    // Optional (appended last): 'accounting.journal-posting'
+    // dual-path (packet22-B, flag-off). Unwired = Prisma.
+    @Optional() @Inject(DATABASE_SERVICE) database?: DatabaseService,
+    @Optional()
+    @Inject(CLOSURE_FLAGS)
+    private flags?: ClosureFlagsService,
+  ) {
+    this.drizzleJournalRepo = database
+      ? new AccountingDrizzleRepository(database)
+      : undefined;
+  }
 
-  /** Same gate the settlement uses: `SystemSetting.accounting_enabled`. */
+  private drizzleJournal() {
+    return selectAccountingJournalPosting(this.flags, this.drizzleJournalRepo);
+  }
+
+  /**
+   * Same gate the settlement uses: `SystemSetting.accounting_enabled`.
+   * Standalone gate read stays Prisma pinned; the Drizzle posters
+   * read the setting inside their own tx.
+   */
   async isEnabled(): Promise<boolean> {
     try {
       const row = await this.prisma.systemSetting.findFirst({
@@ -171,6 +198,14 @@ export class PaymentJournalService {
     opts: { dryRun?: boolean } = {},
   ): Promise<PaymentJournalOutcome> {
     const dryRun = opts.dryRun === true;
+    const drizzle = this.drizzleJournal();
+    if (drizzle) {
+      return this.guard(`order payment ${paymentId}`, () =>
+        drizzle.repository.postOrderPayment(drizzle.tenantId, paymentId, {
+          dryRun,
+        }),
+      );
+    }
     return this.guard(`order payment ${paymentId}`, async () => {
       const payment = await this.prisma.payment.findFirst({
         where: { id: paymentId },
@@ -244,6 +279,15 @@ export class PaymentJournalService {
     refundPaymentId: string,
     sourcePaymentId?: string | null,
   ): Promise<PaymentJournalOutcome> {
+    const drizzle = this.drizzleJournal();
+    if (drizzle) {
+      return this.guard(`refund mirror ${refundPaymentId}`, () =>
+        drizzle.repository.postOrderPayment(drizzle.tenantId, refundPaymentId, {
+          refundMirror: true,
+          sourcePaymentId,
+        }),
+      );
+    }
     return this.guard(`refund mirror ${refundPaymentId}`, async () => {
       const payment = await this.prisma.payment.findFirst({
         where: { id: refundPaymentId },
@@ -313,6 +357,14 @@ export class PaymentJournalService {
     opts: { dryRun?: boolean } = {},
   ): Promise<PaymentJournalOutcome> {
     const dryRun = opts.dryRun === true;
+    const drizzle = this.drizzleJournal();
+    if (drizzle) {
+      return this.guard(`payroll payment ${paymentId}`, () =>
+        drizzle.repository.postPayrollPayment(drizzle.tenantId, paymentId, {
+          dryRun,
+        }),
+      );
+    }
     return this.guard(`payroll payment ${paymentId}`, async () => {
       const payment = await this.prisma.payrollPayment.findFirst({
         where: { id: paymentId },
@@ -330,10 +382,12 @@ export class PaymentJournalService {
       if (dryRun) return wouldPost();
 
       return this.withAnchorLock('PayrollPayment', paymentId, async (tx) => {
-        const fresh = await this.anchorDelegate(tx, 'PayrollPayment').findFirst({
-          where: { id: paymentId },
-          select: { journalEntryId: true },
-        });
+        const fresh = await this.anchorDelegate(tx, 'PayrollPayment').findFirst(
+          {
+            where: { id: paymentId },
+            select: { journalEntryId: true },
+          },
+        );
         if (!fresh) return skip('payment_not_found');
         if (fresh.journalEntryId) return adopted(fresh.journalEntryId);
 
@@ -380,6 +434,14 @@ export class PaymentJournalService {
     opts: { dryRun?: boolean } = {},
   ): Promise<PaymentJournalOutcome> {
     const dryRun = opts.dryRun === true;
+    const drizzle = this.drizzleJournal();
+    if (drizzle) {
+      return this.guard(`supplier payment ${paymentId}`, () =>
+        drizzle.repository.postSupplierPayment(drizzle.tenantId, paymentId, {
+          dryRun,
+        }),
+      );
+    }
     return this.guard(`supplier payment ${paymentId}`, async () => {
       const payment = await this.prisma.supplierPayment.findFirst({
         where: { id: paymentId },
@@ -468,6 +530,9 @@ export class PaymentJournalService {
    * (COD, not recorded, accounting disabled, zero amount…), writing nothing —
    * then again with a bounded `limit`. COD receipts are scanned and reported,
    * never posted (the settlement owns that leg).
+   *
+   * The scan reads below stay Prisma pinned (packet22-B refused
+   * leg); each poster dual-paths on 'accounting.journal-posting'.
    *
    * Scope: payroll payments, supplier payments and RECEIPT rows (positive
    * amounts). Negative rows are refunds, whose mirror needs the original
@@ -612,6 +677,18 @@ export class PaymentJournalService {
     referencePrefix: string,
     reason: string,
   ): Promise<PaymentJournalOutcome> {
+    const drizzle = this.drizzleJournal();
+    if (drizzle) {
+      return this.guard(`reversal of ${table} ${id}`, () =>
+        drizzle.repository.reverseAnchored(
+          drizzle.tenantId,
+          table,
+          id,
+          referencePrefix,
+          reason,
+        ),
+      );
+    }
     return this.guard(`reversal of ${table} ${id}`, async () => {
       const row = await this.anchorDelegate(this.prisma, table).findFirst({
         where: { id },

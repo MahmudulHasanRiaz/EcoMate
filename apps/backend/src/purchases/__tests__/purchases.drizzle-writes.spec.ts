@@ -18,6 +18,9 @@ const TENANT_ID = '11111111-2222-4333-8444-555555555555';
 const REGISTRY = {
   'purchases.reads': { owner: 'd', description: 't', expiry: 't' },
   'purchases.writes': { owner: 'd', description: 't', expiry: 't' },
+  // packet22E: money key registered here so the writes-only PIN
+  // below proves granular separation (create key OFF = Prisma).
+  'purchases.create': { owner: 'd', description: 't', expiry: 't' },
 };
 const purchaseRow = {
   tenantId: TENANT_ID, id: 'po-1', supplierId: 'sup-1',
@@ -159,7 +162,7 @@ describe('PurchasesService writes closure (packet20h)', () => {
       .rejects.toThrow('Cannot delete purchase with existing GRNs. Cancel it instead.');
   });
 
-  it('PIN flag ON: items update/create/GRN/shortClose/cancel stay Prisma', async () => {
+  it('PIN writes-only ON: items update/create (purchases.create OFF) + GRN/shortClose/cancel stay Prisma', async () => {
     const prisma = makePrisma();
     const { database, withTenant } = makeDatabase(happy);
     const svc = makeService(prisma, database, enabled());

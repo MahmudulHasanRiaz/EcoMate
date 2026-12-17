@@ -199,6 +199,18 @@ describe('ClosureFlagsService (PLAN-v3 §9.8, fail-to-Prisma)', () => {
         'system-settings.writes',
         'business-analytics.writes',
         'cache-purge.writes',
+        'opening-balances.set-balance',
+        'customer-credit.grant-spend',
+        'payments.create-verify',
+        'refunds.create-approve',
+        'accounting.journal-posting',
+        'payroll.generate-pay',
+        'payroll.salary-structure',
+        'payroll.payment',
+        'payroll.ledger',
+        'payroll.finalize',
+        'commissions.engine',
+        'purchases.create',
       ].map((key) => ({
         key,
         configuredEnabled: false,
@@ -361,7 +373,7 @@ describe('ClosureFlagsService (PLAN-v3 §9.8, fail-to-Prisma)', () => {
       DRIZZLE_CLOSURES: 'departments.reads',
       DRIZZLE_CLOSURE_DEPARTMENTS_READS_TENANTS: TENANT_A,
     });
-    expect(audit).toHaveLength(160);
+    expect(audit).toHaveLength(172);
     expect(JSON.parse(audit[0])).toEqual({
       event: 'drizzle.closure_flag',
       key: 'departments.reads',
@@ -532,6 +544,18 @@ describe('ClosureFlagsService (PLAN-v3 §9.8, fail-to-Prisma)', () => {
         'system-settings.writes',
         'business-analytics.writes',
         'cache-purge.writes',
+        'opening-balances.set-balance',
+        'customer-credit.grant-spend',
+        'payments.create-verify',
+        'refunds.create-approve',
+        'accounting.journal-posting',
+        'payroll.generate-pay',
+        'payroll.salary-structure',
+        'payroll.payment',
+        'payroll.ledger',
+        'payroll.finalize',
+        'commissions.engine',
+        'purchases.create',
       ].map((key) => ({
         event: 'drizzle.closure_flag',
         key,

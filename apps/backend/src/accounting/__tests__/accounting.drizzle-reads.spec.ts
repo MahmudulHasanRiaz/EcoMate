@@ -24,6 +24,12 @@ const REGISTERED = {
     description: 'Accounting read closures served by Drizzle.',
     expiry: 'Remove with the accounting Prisma read path at L3.',
   },
+  // Packet22-B: selector resolves here; flag stays off in this suite.
+  'accounting.journal-posting': {
+    owner: 'drizzle-migration',
+    description: 'Accounting journal-posting money closure.',
+    expiry: 'Remove with the Prisma journal path at L3.',
+  },
 };
 function makeFlags(env: Record<string, string>) {
   return new ClosureFlagsService({

@@ -1,9 +1,18 @@
 import { randomUUID } from 'node:crypto';
 import {
+  BadRequestException,
   ConflictException,
   NotFoundException,
 } from '@nestjs/common';
 import { Prisma } from '@prisma/client';
+import {
+  addMoney,
+  divMoney,
+  money,
+  moneyToString,
+  roundMoney,
+  type MoneyValue,
+} from '../common/finance/money';
 import type { DatabaseService } from '../database/database.service';
 import {
   mapProductRow,
@@ -25,13 +34,39 @@ import { mapSupplierRow } from '../suppliers/suppliers-drizzle.repository';
  *
  * packet20h writes ('purchases.writes', flag OFF): ONLY the
  * config leg of update (supplier/dates/notes, items absent) and
- * remove (no-GRN delete). Items-bearing update stays Prisma
- * (money totals), as do ALL money/stock writes — create,
- * createGrn/createGrnTx (stock posting + FIFO costing lots +
- * supplier balance), shortClose, cancel,
- * recomputeStatus, findOneTx (read inside write tx closures; never
- * split a write closure across pools), number generators,
- * validateSupplier (create-path read).
+ * remove (no-GRN delete).
+ *
+ * packet22 batch E money ('purchases.create', granular key, flag
+ * OFF — registry/env companions land in parent integration, never
+ * extend coarse 'purchases.writes'): create() whole closure
+ * (supplier/product/variant validation, PO counter mint, purchase
+ * + items + 'created' event) and items-bearing update() whole
+ * closure (GRN-lock/cancelled guards, validation, item replace,
+ * totals, status reset, 'updated' event). Exact bignumber money
+ * (DEC-13): DTO totalBill is a JS number at the edge, read via
+ * String(totalBill) (shortest round-trip decimal the JSON carried,
+ * never money(number)); unitPrice = roundMoney(divMoney(total,
+ * qty)) rounding ONCE at persist; totalPrice/totalBill =
+ * roundMoney(total); subtotal/total = roundMoney(exact sum).
+ * PINNED exact divergences vs Prisma float path (golden-proven):
+ * totalBill 1.005 qty 3 -> unitPrice 0.34 exact vs 0.33 float
+ * (0.33499999999999996); 'created' event message/data subtotal
+ * exact (0.3) vs float string (0.30000000000000004). All other
+ * money zero-diff at column scale.
+ * Foundation leaves (tx-scoped, caller owns the tx):
+ * mintNumberInTx (PO/GRN/LOT share ONE per-date counter exactly
+ * as Prisma generateNumber; atomic ON CONFLICT increment;
+ * [tenant_id, referenceNo] unique is the exactly-once backstop,
+ * 23505 -> P2002) and recomputeStatusInTx (disposition gate).
+ * REFUSED/PINNED on Prisma even with the flag on:
+ * createGrn/createGrnTx — stock legs call StockService.operate/
+ * addPhysical with the Prisma tx and StockRouter reads settings
+ * outside it; converting GRN alone would split the Serializable
+ * stock/FIFO/supplier-balance closure across pools (exactly-once
+ * unsafe). Its Serializable isolation + P2034 retry + clientKey
+ * replay stay untouched. shortClose/cancel likewise pinned
+ * (their recomputeStatus leg must not split their Prisma tx);
+ * findOneTx, buildSummary Number() display math unchanged.
  *
  * SQL-first parameterized pure SQL, tenant_id = $1 on every table,
  * read-only withTenant tx. Decimals ::text -> Prisma.Decimal exact
@@ -61,18 +96,73 @@ const WRITE_OPTIONS = {
 
 const NOW_UTC = `(now() AT TIME ZONE 'UTC')`;
 
-/** 23503 -> P2003 (Prisma shape); else raw. */
+/** 23505 -> P2002, 23503 -> P2003 (Prisma shapes); else raw. */
 function rethrowPgAsPrisma(err: unknown): never {
-  if ((err as { code?: string })?.code === '23503') {
-    const e = new Error('Foreign key constraint failed (Purchase)') as Error & {
-      code: string;
-      cause?: unknown;
-    };
-    e.code = 'P2003';
+  const code = (err as { code?: string })?.code;
+  if (code === '23505' || code === '23503') {
+    const e = new Error(
+      code === '23505'
+        ? 'Unique constraint failed (Purchase tenant/referenceNo)'
+        : 'Foreign key constraint failed (Purchase)',
+    ) as Error & { code: string; cause?: unknown };
+    e.code = code === '23505' ? 'P2002' : 'P2003';
     e.cause = err;
     throw e;
   }
   throw err;
+}
+
+export interface PurchaseItemMoneyInput {
+  productId: string;
+  variantId?: string;
+  quantity: number;
+  /** JS number at the DTO edge; exact decimal via String(). */
+  totalBill: number;
+}
+
+export interface CreatePurchaseMoneyInput {
+  supplierId: string;
+  /** Vendor-ref-prefixed notes, composed by the service. */
+  notes: string;
+  orderDate?: string;
+  expectedDate?: string;
+  items: PurchaseItemMoneyInput[];
+}
+
+export interface UpdatePurchaseItemsInput {
+  supplierId?: string;
+  orderDate?: string;
+  expectedDate?: string;
+  notes?: string;
+  items: PurchaseItemMoneyInput[];
+}
+
+/** Exact line money: division unrounded, roundMoney once (2dp). */
+function lineMoney(item: PurchaseItemMoneyInput): {
+  unitPrice: string;
+  total: string;
+  exactTotal: MoneyValue;
+} {
+  const exactTotal = money(String(item.totalBill));
+  return {
+    unitPrice: moneyToString(
+      roundMoney(divMoney(exactTotal, String(item.quantity))),
+    ),
+    total: moneyToString(roundMoney(exactTotal)),
+    exactTotal,
+  };
+}
+
+/** Exact subtotal: sum unrounded, roundMoney once at persist. */
+function subtotalMoney(items: PurchaseItemMoneyInput[]): {
+  exact: MoneyValue;
+  persisted: string;
+} {
+  const exact = items.reduce(
+    (sum, item) => addMoney(sum, money(String(item.totalBill))),
+    money('0'),
+  );
+  return { exact, persisted: moneyToString(roundMoney(exact)) };
 }
 
 export interface UpdatePurchaseConfigInput {
@@ -749,6 +839,359 @@ export class PurchasesDrizzleRepository {
           if (err instanceof NotFoundException) throw err;
           rethrowPgAsPrisma(err);
         }
+      },
+      WRITE_OPTIONS,
+    );
+  }
+
+  // ---- packet22 batch E money legs ('purchases.create') ----
+
+  /**
+   * Number mint leaf (PO/GRN/LOT): ONE shared per-date counter,
+   * Dhaka business date, atomic upsert+increment in the caller's
+   * tx — identical semantics to Prisma generateNumber(tx). The
+   * non-tx legacy findFirst path is NOT ported (no caller needs
+   * it; check-then-mint would break exactly-once).
+   */
+  async mintNumberInTx(
+    tx: Tx,
+    tenantId: string,
+    prefix: 'PO' | 'GRN' | 'LOT',
+  ): Promise<string> {
+    const now = new Date(Date.now() + 6 * 60 * 60 * 1000);
+    const yy = String(now.getUTCFullYear()).slice(2);
+    const mm = String(now.getUTCMonth() + 1).padStart(2, '0');
+    const dd = String(now.getUTCDate()).padStart(2, '0');
+    const rows = await tx.query(
+      `INSERT INTO "PurchaseCounter" (tenant_id, date, seq) ` +
+        `VALUES ($1, $2, 1) ` +
+        `ON CONFLICT (tenant_id, date) DO UPDATE ` +
+        `SET seq = "PurchaseCounter".seq + 1 RETURNING seq`,
+      [tenantId, `${yy}${mm}${dd}`],
+    );
+    return `${prefix}-${yy}${mm}${dd}-${String(rows[0].seq).padStart(4, '0')}`;
+  }
+
+  /**
+   * Disposition-gate leaf: identical done/partial logic to Prisma
+   * recomputeStatus, one aggregate query, explicit tenant_id on
+   * both tables. Callers (GRN/shortClose/cancel) stay Prisma-
+   * pinned until their whole tx closure converts; this leaf must
+   * only run inside a converted caller's withTenant tx.
+   */
+  async recomputeStatusInTx(
+    tx: Tx,
+    tenantId: string,
+    purchaseId: string,
+    fallback: string,
+  ): Promise<string> {
+    const rows = await tx.query(
+      `SELECT i.quantity, i."shortClosedQty", ` +
+        `COALESCE(SUM(g."receivedQty"), 0)::int AS received, ` +
+        `COALESCE(SUM(g."acceptedQty"), 0)::int AS accepted, ` +
+        `COALESCE(SUM(g."rejectedQty"), 0)::int AS rejected ` +
+        `FROM "PurchaseItem" i ` +
+        `LEFT JOIN "GoodsReceiptNoteItem" g ` +
+        `ON g."purchaseItemId" = i.id AND g.tenant_id = $1 ` +
+        `WHERE i.tenant_id = $1 AND i."purchaseId" = $2 ` +
+        `GROUP BY i.id, i.quantity, i."shortClosedQty"`,
+      [tenantId, purchaseId],
+    );
+    if (rows.length === 0) return fallback;
+    const done = (r: Row) =>
+      Number(r.accepted) + Number(r.rejected) +
+        Number(r.shortClosedQty || 0) >=
+      Number(r.quantity);
+    if (rows.every(done)) return 'received';
+    if (
+      rows.some(
+        (r) => Number(r.received) > 0 || Number(r.shortClosedQty || 0) > 0,
+      )
+    )
+      return 'partially_received';
+    return fallback;
+  }
+
+  private async validateSupplierInTx(
+    tx: Tx,
+    tenantId: string,
+    supplierId: string,
+  ): Promise<void> {
+    const rows = await tx.query(
+      `SELECT s.id FROM "Supplier" s ` +
+        `WHERE s.tenant_id = $1 AND s.id = $2 LIMIT 1`,
+      [tenantId, supplierId],
+    );
+    if (rows.length === 0)
+      throw new NotFoundException(`Supplier with ID ${supplierId} not found`);
+  }
+
+  /** Product/variant validation, exact Prisma order + messages. */
+  private async validateItemsInTx(
+    tx: Tx,
+    tenantId: string,
+    items: PurchaseItemMoneyInput[],
+  ): Promise<void> {
+    for (const item of items) {
+      const products = await tx.query(
+        `SELECT p.id, p.type FROM "Product" p ` +
+          `WHERE p.tenant_id = $1 AND p.id = $2 LIMIT 1`,
+        [tenantId, item.productId],
+      );
+      if (products.length === 0)
+        throw new BadRequestException(`Product ${item.productId} not found`);
+      if (item.variantId) {
+        const variants = await tx.query(
+          `SELECT v.id, v."productId" FROM "ProductVariant" v ` +
+            `WHERE v.tenant_id = $1 AND v.id = $2 LIMIT 1`,
+          [tenantId, item.variantId],
+        );
+        if (
+          variants.length === 0 ||
+          variants[0].productId !== item.productId
+        )
+          throw new BadRequestException(
+            `Variant ${item.variantId} does not belong to product ${item.productId}`,
+          );
+      } else if (products[0].type === 'variable') {
+        throw new BadRequestException(
+          `Product ${item.productId} is variable — select a variant`,
+        );
+      }
+    }
+  }
+
+  private async insertEventInTx(
+    tx: Tx,
+    tenantId: string,
+    purchaseId: string,
+    type: string,
+    message: string,
+    data: Record<string, unknown>,
+  ): Promise<void> {
+    await tx.query(
+      `INSERT INTO "PurchaseEvent" AS e ` +
+        `(tenant_id, id, "purchaseId", type, message, data, ` +
+        `"performedBy", "createdAt") ` +
+        `VALUES ($1, $2, $3, $4, $5, $6::jsonb, NULL, ${NOW_UTC}) ` +
+        `RETURNING e.id AS "id"`,
+      [tenantId, randomUUID(), purchaseId, type, message, JSON.stringify(data)],
+    );
+  }
+
+  private async insertItemsInTx(
+    tx: Tx,
+    tenantId: string,
+    purchaseId: string,
+    items: PurchaseItemMoneyInput[],
+  ): Promise<Row[]> {
+    const inserted: Row[] = [];
+    for (const item of items) {
+      const line = lineMoney(item);
+      const rows = await tx.query(
+        `INSERT INTO "PurchaseItem" AS i ` +
+          `(tenant_id, id, "purchaseId", "productId", "variantId", ` +
+          `description, quantity, "unitPrice", "totalPrice", ` +
+          `"totalBill", "receivedQty", "shortClosedQty", ` +
+          `"shortCloseReason") ` +
+          `VALUES ($1, $2, $3, $4, $5, NULL, $6, $7::numeric, ` +
+          `$8::numeric, $8::numeric, 0, 0, NULL) ` +
+          `RETURNING ${ITEM_COLS('i')}`,
+        [
+          tenantId, randomUUID(), purchaseId, item.productId,
+          item.variantId ?? null, item.quantity, line.unitPrice, line.total,
+        ],
+      );
+      inserted.push(mapItem(rows[0]));
+    }
+    return inserted;
+  }
+
+  /**
+   * packet22E create leg: supplier 404 -> items-empty 400 ->
+   * product/variant 400s -> counter mint -> purchase + items
+   * (input order) + 'created' event, ONE read-committed tx
+   * (Prisma default; Serializable is GRN-only, pinned). Return
+   * shape = Prisma include { supplier, items }.
+   */
+  async createPurchase(
+    tenantId: string,
+    input: CreatePurchaseMoneyInput,
+  ): Promise<Row> {
+    return this.database.withTenant(
+      tenantId,
+      async (tx) => {
+        await this.validateSupplierInTx(tx, tenantId, input.supplierId);
+        if (!input.items || input.items.length === 0)
+          throw new BadRequestException('At least one item is required');
+        await this.validateItemsInTx(tx, tenantId, input.items);
+        const poNumber = await this.mintNumberInTx(tx, tenantId, 'PO');
+        const subtotal = subtotalMoney(input.items);
+        const purchaseId = randomUUID();
+        let created: Row;
+        try {
+          const params: unknown[] = [
+            tenantId, purchaseId, input.supplierId, poNumber,
+          ];
+          const bind = (v: unknown) => {
+            params.push(v);
+            return `$${params.length}`;
+          };
+          const orderDateSql = input.orderDate
+            ? `(${bind(new Date(input.orderDate).toISOString())}::timestamptz AT TIME ZONE 'UTC')`
+            : NOW_UTC;
+          const expectedDateSql = input.expectedDate
+            ? `(${bind(new Date(input.expectedDate).toISOString())}::timestamptz AT TIME ZONE 'UTC')`
+            : 'NULL';
+          const sub = bind(subtotal.persisted);
+          const notes = bind(input.notes);
+          const rows = await tx.query(
+            `INSERT INTO "Purchase" AS pu ` +
+              `(tenant_id, id, "supplierId", "referenceNo", "orderDate", ` +
+              `"expectedDate", status, subtotal, "taxAmount", discount, ` +
+              `total, "paidAmount", notes, "createdBy", "createdAt", ` +
+              `"updatedAt") VALUES ($1, $2, $3, $4, ${orderDateSql}, ` +
+              `${expectedDateSql}, 'ordered', ${sub}::numeric, 0, 0, ` +
+              `${sub}::numeric, 0, ${notes}, NULL, ${NOW_UTC}, ` +
+              `${NOW_UTC}) RETURNING ${PURCHASE_COLS('pu')}`,
+            params,
+          );
+          created = mapPurchase(rows[0]);
+        } catch (err) {
+          rethrowPgAsPrisma(err);
+        }
+        let items: Row[];
+        try {
+          items = await this.insertItemsInTx(
+            tx, tenantId, purchaseId, input.items,
+          );
+        } catch (err) {
+          rethrowPgAsPrisma(err);
+        }
+        await this.insertEventInTx(
+          tx, tenantId, purchaseId, 'created',
+          `Purchase order ${poNumber} created (${input.items.length} item(s), ৳${moneyToString(subtotal.exact)})`,
+          {
+            items: input.items.length,
+            subtotal: Number(moneyToString(subtotal.exact)),
+          },
+        );
+        return {
+          ...created!,
+          supplier: await this.supplierFor(tx, tenantId, input.supplierId),
+          items: items!,
+        };
+      },
+      WRITE_OPTIONS,
+    );
+  }
+
+  /**
+   * packet22E items-update leg: 404 -> GRN-lock 409 -> cancelled
+   * 409 -> supplier 404 -> items-empty/product/variant 400s ->
+   * delete + re-insert items -> totals/status='ordered' update
+   * -> 'updated' event, ONE tx (status read inside tx; Prisma
+   * pre-read it outside — hardening, guard messages identical).
+   * Return shape = Prisma include { supplier, items, grns }.
+   */
+  async updatePurchaseItems(
+    tenantId: string,
+    id: string,
+    input: UpdatePurchaseItemsInput,
+  ): Promise<Row> {
+    return this.database.withTenant(
+      tenantId,
+      async (tx) => {
+        const current = await tx.query(
+          `SELECT pu.id, pu.status::text AS status FROM "Purchase" pu ` +
+            `WHERE pu.tenant_id = $1 AND pu.id = $2 LIMIT 1`,
+          [tenantId, id],
+        );
+        if (current.length === 0)
+          throw new NotFoundException(`Purchase with ID ${id} not found`);
+        const grnRows = await tx.query(
+          `SELECT count(*)::int AS count FROM "GoodsReceiptNote" g ` +
+            `WHERE g.tenant_id = $1 AND g."purchaseId" = $2`,
+          [tenantId, id],
+        );
+        if (Number(grnRows[0].count) > 0)
+          throw new ConflictException(
+            'Only notes can be updated after goods have been received',
+          );
+        if (current[0].status === 'cancelled')
+          throw new ConflictException(
+            'Cancelled purchases are read-only except notes',
+          );
+        if (input.supplierId !== undefined)
+          await this.validateSupplierInTx(tx, tenantId, input.supplierId);
+        if (!input.items || input.items.length === 0)
+          throw new BadRequestException('At least one item is required');
+        await this.validateItemsInTx(tx, tenantId, input.items);
+
+        await tx.query(
+          `DELETE FROM "PurchaseItem" i ` +
+            `WHERE i.tenant_id = $1 AND i."purchaseId" = $2 ` +
+            `RETURNING i.id AS "id"`,
+          [tenantId, id],
+        );
+        let items: Row[];
+        try {
+          items = await this.insertItemsInTx(tx, tenantId, id, input.items);
+        } catch (err) {
+          rethrowPgAsPrisma(err);
+        }
+        const subtotal = subtotalMoney(input.items);
+        const sets: string[] = [];
+        const params: unknown[] = [tenantId, id];
+        const bind = (v: unknown) => {
+          params.push(v);
+          return `$${params.length}`;
+        };
+        if (input.supplierId !== undefined)
+          sets.push(`"supplierId" = ${bind(input.supplierId)}`);
+        if (input.orderDate !== undefined)
+          sets.push(
+            `"orderDate" = (${bind(new Date(input.orderDate).toISOString())}::timestamptz AT TIME ZONE 'UTC')`,
+          );
+        if (input.expectedDate !== undefined)
+          sets.push(
+            `"expectedDate" = (${bind(new Date(input.expectedDate).toISOString())}::timestamptz AT TIME ZONE 'UTC')`,
+          );
+        if (input.notes !== undefined) sets.push(`notes = ${bind(input.notes)}`);
+        const sub = bind(subtotal.persisted);
+        sets.push(`subtotal = ${sub}::numeric`, `total = ${sub}::numeric`);
+        sets.push(`status = 'ordered'`, `"updatedAt" = ${NOW_UTC}`);
+        let updated: Row;
+        try {
+          const rows = await tx.query(
+            `UPDATE "Purchase" AS pu SET ${sets.join(', ')} ` +
+              `WHERE pu.tenant_id = $1 AND pu.id = $2 ` +
+              `RETURNING ${PURCHASE_COLS('pu')}`,
+            params,
+          );
+          if (rows.length === 0)
+            throw new NotFoundException(`Purchase with ID ${id} not found`);
+          updated = mapPurchase(rows[0]);
+        } catch (err) {
+          if (err instanceof NotFoundException) throw err;
+          rethrowPgAsPrisma(err);
+        }
+        await this.insertEventInTx(
+          tx, tenantId, id, 'updated', 'Purchase order updated', {},
+        );
+        const grnList = await tx.query(
+          `SELECT ${GRN_COLS('g')} FROM "GoodsReceiptNote" g ` +
+            `WHERE g.tenant_id = $1 AND g."purchaseId" = $2 ORDER BY g.id ASC`,
+          [tenantId, id],
+        );
+        return {
+          ...updated!,
+          supplier: await this.supplierFor(
+            tx, tenantId, updated!.supplierId as string,
+          ),
+          items: items!,
+          grns: grnList.map(mapGrn),
+        };
       },
       WRITE_OPTIONS,
     );

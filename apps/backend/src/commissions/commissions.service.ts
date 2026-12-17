@@ -16,6 +16,7 @@ import {
   commissionsDrizzleRead,
   commissionsDrizzleWrite,
 } from './commissions-drizzle.repository';
+import { commissionsEngineDrizzle } from './commission-engine-drizzle.repository';
 
 import { CompensationExpenseService } from '../expenses/compensation-expense.service';
 import { CreateCommissionRuleDto } from './dto/create-commission-rule.dto';
@@ -271,6 +272,18 @@ export class CommissionsService {
     if (!dto.reason?.trim()) {
       throw new BadRequestException('reason is required');
     }
+    // packet22-D 'commissions.engine' (flag OFF).
+    const drizzle = commissionsEngineDrizzle(this.database, this.flags);
+    if (drizzle) {
+      const { reversal, warnings } = await drizzle.repository.reverseEarning(
+        drizzle.tenantId,
+        earningId,
+        dto,
+        actorId,
+      );
+      for (const warning of warnings) this.logger.error(warning);
+      return reversal;
+    }
     const earning = await this.prisma.commissionEarning.findFirst({
       where: { id: earningId },
     });
@@ -365,11 +378,17 @@ export class CommissionsService {
     reason = 'Order reversed',
   ): Promise<{ reversed: number; already: number }> {
     let earnings: { id: string }[] = [];
+    const drizzle = commissionsEngineDrizzle(this.database, this.flags);
     try {
-      earnings = await this.prisma.commissionEarning.findMany({
-        where: { orderId, status: LedgerStatus.approved },
-        select: { id: true },
-      });
+      earnings = drizzle
+        ? (await drizzle.repository.approvedEarningIds(
+            drizzle.tenantId,
+            orderId,
+          )).map((id) => ({ id }))
+        : await this.prisma.commissionEarning.findMany({
+            where: { orderId, status: LedgerStatus.approved },
+            select: { id: true },
+          });
     } catch (err) {
       this.logger.warn(
         `Commission reversal lookup failed for order ${orderId}:`,
@@ -409,7 +428,19 @@ export class CommissionsService {
   // rule because of the unique (orderId, ruleId) constraint + skipDuplicates.
   // Errors are swallowed (logged) so order hooks never break the order flow.
   async processOrderCommissions(orderId: string): Promise<number> {
+    // packet22-D 'commissions.engine' (flag OFF). Selector outside
+    // the swallow-all try: enabled-but-unwired must throw, not 0.
+    const drizzle = commissionsEngineDrizzle(this.database, this.flags);
     try {
+      if (drizzle) {
+        const { count, warnings } =
+          await drizzle.repository.processOrderCommissions(
+            drizzle.tenantId,
+            orderId,
+          );
+        for (const warning of warnings) this.logger.error(warning);
+        return count;
+      }
       const order = await this.prisma.order.findFirst({
         where: { id: orderId },
       });

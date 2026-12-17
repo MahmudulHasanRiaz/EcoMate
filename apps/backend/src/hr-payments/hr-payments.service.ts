@@ -10,6 +10,7 @@ import type { DatabaseService } from '../database/database.service';
 import { CLOSURE_FLAGS, type ClosureFlagsService } from '../database/flags';
 import {
   PayrollDrizzleRepository,
+  selectPayrollMoney,
   selectPayrollReads,
 } from '../payroll/payroll-drizzle.repository';
 import { PrismaService } from '../prisma/prisma.service';
@@ -40,8 +41,23 @@ export class HrPaymentsService {
   private drizzleRead() {
     return selectPayrollReads(this.flags, this.drizzleReads);
   }
+  // packet22-C 'payroll.payment' (flag OFF; registry/env coordinator's).
+  private drizzleMoney() {
+    return selectPayrollMoney(this.flags, this.drizzleReads, 'payroll.payment');
+  }
 
   async createPayment(dto: CreatePaymentInput, actorId?: string) {
+    const dm = this.drizzleMoney();
+    if (dm) {
+      const result = await dm.repository.createPaymentMoney(
+        dm.tenantId,
+        dto,
+        actorId,
+      );
+      // Journal leg stays post-commit + idempotent, as on Prisma path.
+      await this.paymentJournal?.tryPostPayrollPayment(result.payment.id);
+      return result;
+    }
     const payslip = await this.prisma.payslip.findFirst({
       where: { id: dto.payslipId },
     });
@@ -143,6 +159,21 @@ export class HrPaymentsService {
   ) {
     if (!reason?.trim()) {
       throw new BadRequestException('reason is required to void a payment');
+    }
+    const dm = this.drizzleMoney();
+    if (dm) {
+      const result = await dm.repository.voidPaymentMoney(
+        dm.tenantId,
+        payslipId,
+        paymentId,
+        reason.trim(),
+        actorId,
+      );
+      await this.paymentJournal?.tryReversePayrollPayment(
+        result.payment.id,
+        `payroll payment voided: ${reason.trim()}`,
+      );
+      return result;
     }
 
     const payslip = await this.prisma.payslip.findFirst({

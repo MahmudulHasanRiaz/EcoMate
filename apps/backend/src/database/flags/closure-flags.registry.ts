@@ -1002,6 +1002,91 @@ export const CLOSURE_REGISTRY = {
       'cache-purge module writes closure (packet21-D cache_version bump only) served by Drizzle instead of Prisma.',
     expiry: 'Remove with the cache-purge Prisma write path at L3.',
   },
+  'opening-balances.set-balance': {
+    owner: 'drizzle-migration',
+    packetId: 'packet22',
+    description:
+      'opening-balances set-balance money closure (packet22, exact-money) served by Drizzle instead of Prisma.',
+    expiry: 'Remove with the opening-balances Prisma set-balance path at L3.',
+  },
+  'customer-credit.grant-spend': {
+    owner: 'drizzle-migration',
+    packetId: 'packet22',
+    description:
+      'customer-credit grant-spend money closure (packet22, exact-money) served by Drizzle instead of Prisma.',
+    expiry: 'Remove with the customer-credit Prisma grant/apply path at L3.',
+  },
+  'payments.create-verify': {
+    owner: 'drizzle-migration',
+    packetId: 'packet22',
+    description:
+      'payments create-verify money closure (packet22, exact-money) served by Drizzle instead of Prisma.',
+    requires: ['customer-credit.grant-spend'],
+    expiry: 'Remove with the payments Prisma create/verify path at L3.',
+  },
+  'refunds.create-approve': {
+    owner: 'drizzle-migration',
+    packetId: 'packet22',
+    description:
+      'Refunds create/approve/complete money closure (packet22) served by Drizzle instead of Prisma.',
+    expiry: 'Remove with the refunds Prisma money path at L3.',
+  },
+  'accounting.journal-posting': {
+    owner: 'drizzle-migration',
+    packetId: 'packet22',
+    description:
+      'Accounting journal-posting money closure (packet22: createEntry/deleteEntry + payment-journal posters) served by Drizzle instead of Prisma.',
+    expiry: 'Remove with the accounting Prisma journal path at L3.',
+  },
+  'payroll.generate-pay': {
+    owner: 'drizzle-migration',
+    packetId: 'packet22',
+    description:
+      'payroll generate-pay money closure (packet22, exact-money) served by Drizzle instead of Prisma.',
+    expiry: 'Remove with the payroll Prisma generate path at L3.',
+  },
+  'payroll.salary-structure': {
+    owner: 'drizzle-migration',
+    packetId: 'packet22',
+    description:
+      'payroll salary-structure money closure (packet22, exact-money) served by Drizzle instead of Prisma.',
+    expiry: 'Remove with the payroll Prisma salary-structure path at L3.',
+  },
+  'payroll.payment': {
+    owner: 'drizzle-migration',
+    packetId: 'packet22',
+    description:
+      'payroll payment money closure (packet22, exact-money) served by Drizzle instead of Prisma.',
+    expiry: 'Remove with the payroll Prisma payment path at L3.',
+  },
+  'payroll.ledger': {
+    owner: 'drizzle-migration',
+    packetId: 'packet22',
+    description:
+      'payroll ledger money closure (packet22, exact-money) served by Drizzle instead of Prisma.',
+    expiry: 'Remove with the payroll Prisma ledger path at L3.',
+  },
+  'payroll.finalize': {
+    owner: 'drizzle-migration',
+    packetId: 'packet22',
+    description:
+      'payroll finalize money closure (packet22, exact-money) served by Drizzle instead of Prisma.',
+    expiry: 'Remove with the payroll Prisma finalize path at L3.',
+  },
+  'commissions.engine': {
+    owner: 'drizzle-migration',
+    packetId: 'packet22',
+    description:
+      'commissions engine money closures (packet22, recordTransition/qualify/reconcile + legacy earning/reversal create; deleteRule pinned) served by Drizzle instead of Prisma.',
+    expiry: 'Remove with the commissions Prisma engine path at L3.',
+  },
+  'purchases.create': {
+    owner: 'drizzle-migration',
+    packetId: 'packet22',
+    description:
+      'purchases money closure (packet22, create + items-bearing update totals, counter mint; GRN stock legs pinned) served by Drizzle instead of Prisma.',
+    expiry: 'Remove with the purchases Prisma create path at L3.',
+  },
 } as const satisfies Record<string, ClosureDefinition>;
 
 export type ClosureKey = keyof typeof CLOSURE_REGISTRY;

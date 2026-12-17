@@ -15,6 +15,12 @@ import { OpeningBalancesService } from '../opening-balances.service';
 const TENANT_ID = '11111111-2222-4333-8444-555555555555';
 
 const REGISTERED = {
+  // packet22-A money closure (registered at integration).
+  'opening-balances.set-balance': {
+    owner: 'drizzle-migration',
+    description: 'Opening-balances set-balance money closure.',
+    expiry: 'Remove with the Prisma path at L3.',
+  },
   'opening-balances.reads': {
     owner: 'drizzle-migration',
     description: 'Opening-balances read closures served by Drizzle.',
