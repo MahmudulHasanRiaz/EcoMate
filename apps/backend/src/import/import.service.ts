@@ -1,10 +1,21 @@
 import { tenantCompound } from '../tenancy/tenant-context';
 import {
+  Inject,
   Injectable,
   Logger,
   BadRequestException,
   Optional,
 } from '@nestjs/common';
+import { DATABASE_SERVICE } from '../database/database.module';
+import type { DatabaseService } from '../database/database.service';
+import {
+  CLOSURE_FLAGS,
+  type ClosureFlagsService,
+} from '../database/flags';
+import {
+  ImportDrizzleRepository,
+  selectImportDrizzleRead,
+} from './import-drizzle.repository';
 import { PrismaService } from '../prisma/prisma.service';
 import { MediaService } from '../media/media.service';
 import { CacheService } from '../cache/cache.service';
@@ -42,6 +53,7 @@ interface CachedAttribute {
 @Injectable()
 export class ImportService {
   private readonly logger = new Logger(ImportService.name);
+  private readonly drizzleReads?: ImportDrizzleRepository;
 
   constructor(
     private readonly prisma: PrismaService,
@@ -68,7 +80,20 @@ export class ImportService {
     // here per new product. Optional for unit constructions; wired via
     // EntitlementsModule in ImportModule.
     @Optional() private readonly limits?: TenantLimitsService,
-  ) {}
+    // Dual-path preload reads (packet13-A): optional so existing
+    // tests and any boot without those modules keep working on the
+    // Prisma path (fail-to-Prisma). ImportModule imports both;
+    // construction never connects (lazy pool), so flag-off boot is
+    // unchanged. See import-drizzle.repository.ts for scope.
+    @Optional() @Inject(DATABASE_SERVICE) database?: DatabaseService,
+    @Optional()
+    @Inject(CLOSURE_FLAGS)
+    private readonly flags?: ClosureFlagsService,
+  ) {
+    this.drizzleReads = database
+      ? new ImportDrizzleRepository(database)
+      : undefined;
+  }
 
   /**
    * P5 §8.4 change notification — post-commit, never propagates, never
@@ -222,8 +247,20 @@ export class ImportService {
     // --- Preload Caches to avoid DB lookups inside loops ---
     this.logger.log('Preloading DB tables into local cache maps...');
 
+    // Dual-path preload (packet13-A): flag evaluated ONCE for this
+    // import operation, after the dry-run return (dry runs read
+    // nothing). Enabled = all eight preload reads below come from
+    // one read-only Drizzle transaction; anything else is the exact
+    // Prisma sequence. Job execution, stock and writes stay Prisma.
+    const drizzle = selectImportDrizzleRead(this.flags, this.drizzleReads);
+    const preload = drizzle
+      ? await drizzle.repository.preloadProductImport(drizzle.tenantId)
+      : null;
+
     // 1. Categories
-    const categories = await this.prisma.category.findMany();
+    const categories = preload
+      ? preload.categories
+      : await this.prisma.category.findMany();
     const categoryMap = new Map(categories.map((c) => [c.id, c]));
     const getCategoryPath = (catId: string | null): string => {
       if (!catId) return '';
@@ -244,17 +281,21 @@ export class ImportService {
     }
 
     // 2. Tags
-    const tags = await this.prisma.tag.findMany();
+    const tags = preload ? preload.tags : await this.prisma.tag.findMany();
     const tagCache = new Map(tags.map((t) => [t.slug, t.id]));
 
     // 2.5. Brands
-    const brands = await this.prisma.brand.findMany();
+    const brands = preload
+      ? preload.brands
+      : await this.prisma.brand.findMany();
     const brandCache = new Map(brands.map((b) => [b.slug, b.id]));
 
     // 3. Attributes and values
-    const attributes = await this.prisma.attribute.findMany({
-      include: { values: true },
-    });
+    const attributes = preload
+      ? preload.attributes
+      : await this.prisma.attribute.findMany({
+          include: { values: true },
+        });
     const attributeCache = new Map<string, CachedAttribute>();
     for (const attr of attributes) {
       const valMap = new Map<string, string>();
@@ -268,10 +309,12 @@ export class ImportService {
     }
 
     // 4. Media URLs
-    const mediaItems = await this.prisma.media.findMany({
-      where: { sourceUrl: { not: null } },
-      select: { sourceUrl: true, url: true },
-    });
+    const mediaItems = preload
+      ? preload.mediaItems
+      : await this.prisma.media.findMany({
+          where: { sourceUrl: { not: null } },
+          select: { sourceUrl: true, url: true },
+        });
     const mediaCache = new Map<string, string>();
     for (const m of mediaItems) {
       if (m.sourceUrl) {
@@ -280,9 +323,11 @@ export class ImportService {
     }
 
     // 5. Products (SKUs and Slugs)
-    const dbProducts = await this.prisma.product.findMany({
-      select: { id: true, sku: true, slug: true, availabilityMode: true },
-    });
+    const dbProducts = preload
+      ? preload.dbProducts
+      : await this.prisma.product.findMany({
+          select: { id: true, sku: true, slug: true, availabilityMode: true },
+        });
     const productCache = new Map<string, string>();
     const productModeBySku = new Map<string, string>();
     const slugSet = new Set<string>();
@@ -298,9 +343,11 @@ export class ImportService {
     }
 
     // 6. Variants
-    const dbVariants = await this.prisma.productVariant.findMany({
-      select: { id: true, sku: true },
-    });
+    const dbVariants = preload
+      ? preload.dbVariants
+      : await this.prisma.productVariant.findMany({
+          select: { id: true, sku: true },
+        });
     const variantCache = new Map<string, string>();
     for (const v of dbVariants) {
       if (v.sku) variantCache.set(v.sku.trim(), v.id);
@@ -308,9 +355,11 @@ export class ImportService {
 
     this.logger.log('Caching completed. Starting import processing...');
 
-    const maxSortOrderResult = await this.prisma.category.aggregate({
-      _max: { sortOrder: true },
-    });
+    const maxSortOrderResult = preload
+      ? preload.maxSortOrderResult
+      : await this.prisma.category.aggregate({
+          _max: { sortOrder: true },
+        });
     const sortOrderObj = {
       value: (maxSortOrderResult._max.sortOrder ?? 0) + 1,
     };

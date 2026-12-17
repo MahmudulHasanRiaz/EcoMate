@@ -1,4 +1,5 @@
 import {
+  Inject,
   Injectable,
   Logger,
   NotFoundException,
@@ -7,6 +8,13 @@ import {
   Optional,
 } from '@nestjs/common';
 import { PrismaService } from '../prisma/prisma.service';
+import { DATABASE_SERVICE } from '../database/database.module';
+import type { DatabaseService } from '../database/database.service';
+import { CLOSURE_FLAGS, type ClosureFlagsService } from '../database/flags';
+import {
+  MarketingDrizzleRepository,
+  marketingDrizzleRead,
+} from './marketing-drizzle.repository';
 import { EncryptionService } from '../common/utils/encryption';
 import { MarketingPlatformsService } from './marketing-platforms.service';
 import { ProviderAdapterFactory } from './provider-factory';
@@ -46,7 +54,25 @@ export class MarketingConnectionsService {
     @Optional() private oauthApps?: MarketingOAuthAppsClient,
     // Per-provider micro add-on gate; global TenancyModule in the app.
     @Optional() private entitlements?: TenantEntitlementsService,
-  ) {}
+    // Drizzle read path (packet13f, 'marketing.reads'): pure-read
+    // cluster only; create/update/disconnect/token refresh and
+    // every provider call stay Prisma. Token columns are never
+    // selected on the Drizzle path.
+    @Optional() @Inject(DATABASE_SERVICE) database?: DatabaseService,
+    @Optional()
+    @Inject(CLOSURE_FLAGS)
+    private flags?: ClosureFlagsService,
+  ) {
+    this.drizzleReads = database
+      ? new MarketingDrizzleRepository(database)
+      : undefined;
+  }
+
+  private readonly drizzleReads?: MarketingDrizzleRepository;
+
+  private drizzleRead() {
+    return marketingDrizzleRead(this.flags, this.drizzleReads);
+  }
 
   async create(dto: CreateConnectionDto, userId?: string) {
     await this.platforms.ensureDefaults();
@@ -118,14 +144,19 @@ export class MarketingConnectionsService {
    * ?includeDisconnected=true).
    */
   async list(includeDisconnected = false) {
-    const connections = await this.prisma.marketingConnection.findMany({
+    const drizzle = this.drizzleRead();
+    const connections: any[] = drizzle
+      ? await drizzle.repository.connectionsList(
+          drizzle.tenantId, includeDisconnected,
+        )
+      : await this.prisma.marketingConnection.findMany({
       where: includeDisconnected ? {} : { status: { not: 'disconnected' } },
       orderBy: { createdAt: 'desc' },
-      include: {
-        platform: true,
-        _count: { select: { adAccounts: true } },
-      },
-    });
+        include: {
+          platform: true,
+          _count: { select: { adAccounts: true } },
+        },
+      });
     return connections.map((c) => {
       const { accessTokenEnc, refreshTokenEnc, ...rest } = c as any;
       // Admin remove semantics: canDelete mirrors remove() exactly —
@@ -137,10 +168,13 @@ export class MarketingConnectionsService {
   }
 
   async findOne(id: string) {
-    const connection = await this.prisma.marketingConnection.findFirst({
-      where: { id },
-      include: { platform: true, adAccounts: true },
-    });
+    const drizzle = this.drizzleRead();
+    const connection = drizzle
+      ? await drizzle.repository.connectionDetail(drizzle.tenantId, id)
+      : await this.prisma.marketingConnection.findFirst({
+          where: { id },
+          include: { platform: true, adAccounts: true },
+        });
     if (!connection) throw new NotFoundException('Connection not found');
     return this.sanitize(connection as any);
   }
@@ -540,7 +574,13 @@ export class MarketingConnectionsService {
     perPage = Math.min(100, Math.max(1, Math.floor(perPage) || 20));
     const where: any = includeInactive ? {} : { isActive: true };
     if (connectionId) where.connectionId = connectionId;
-    const [data, total] = await Promise.all([
+    const drizzle = this.drizzleRead();
+    const { data, total } = drizzle
+      ? await drizzle.repository.adAccountsPage(
+          drizzle.tenantId, page, perPage, connectionId, includeInactive,
+        )
+      : await (async () => {
+          const [data, total] = await Promise.all([
       this.prisma.adAccount.findMany({
         where,
         include: {
@@ -564,8 +604,10 @@ export class MarketingConnectionsService {
         skip: (page - 1) * perPage,
         take: perPage,
       }),
-      this.prisma.adAccount.count({ where }),
-    ]);
+            this.prisma.adAccount.count({ where }),
+          ]);
+          return { data, total };
+        })();
     return {
       // hasActivity/canDelete mirror removeAdAccount(): insights and
       // assignments imply a campaign row, so campaign/funding/payment
@@ -585,7 +627,10 @@ export class MarketingConnectionsService {
   }
 
   async getAdAccount(id: string) {
-    const adAccount = await this.prisma.adAccount.findFirst({
+    const drizzle = this.drizzleRead();
+    const adAccount = drizzle
+      ? await drizzle.repository.adAccountDetail(drizzle.tenantId, id)
+      : await this.prisma.adAccount.findFirst({
       where: { id },
       include: {
         connection: {
@@ -634,8 +679,14 @@ export class MarketingConnectionsService {
         where.OR = searchOr;
       }
     }
-    const [data, total] = await Promise.all([
-      this.prisma.marketingCampaign.findMany({
+    const drizzle = this.drizzleRead();
+    const { data, total } = drizzle
+      ? await drizzle.repository.campaignsPage(drizzle.tenantId, page, perPage, {
+          adAccountId, status, search,
+        })
+      : await (async () => {
+          const [data, total] = await Promise.all([
+            this.prisma.marketingCampaign.findMany({
         where,
         include: {
           adAccount: { select: { id: true, name: true, providerAccountId: true } },
@@ -645,8 +696,10 @@ export class MarketingConnectionsService {
         skip: (page - 1) * perPage,
         take: perPage,
       }),
-      this.prisma.marketingCampaign.count({ where }),
-    ]);
+            this.prisma.marketingCampaign.count({ where }),
+          ]);
+          return { data, total };
+        })();
     // Admin contract: with a date range, each campaign carries spend
     // aggregates + product assignment/suggestion for that range.
     // Without a range the payload is exactly as before.
@@ -664,7 +717,10 @@ export class MarketingConnectionsService {
   }
 
   async getCampaign(id: string, fromDate?: string, toDate?: string) {
-    const campaign = await this.prisma.marketingCampaign.findFirst({
+    const drizzle = this.drizzleRead();
+    const campaign: any = drizzle
+      ? await drizzle.repository.campaignDetail(drizzle.tenantId, id)
+      : await this.prisma.marketingCampaign.findFirst({
       where: { id },
       include: {
         adAccount: {
@@ -727,22 +783,27 @@ export class MarketingConnectionsService {
     const fkKey =
       level === 'campaign' ? 'campaignId' : level === 'adset' ? 'adSetId' : 'adId';
 
+    const drizzle = this.drizzleRead();
     const [assignments, spendById] = await Promise.all([
-      this.prisma.marketingProductAssignment.findMany({
-        where: { level, [fkKey]: { in: ids } },
-        orderBy: { createdAt: 'asc' },
-      }),
+      drizzle
+        ? drizzle.repository.entityAssignments(drizzle.tenantId, level, ids)
+        : this.prisma.marketingProductAssignment.findMany({
+            where: { level, [fkKey]: { in: ids } },
+            orderBy: { createdAt: 'asc' },
+          }),
       fromDate || toDate
         ? this.spendAggregates(level, ids, fromDate, toDate)
         : Promise.resolve(new Map<string, any>()),
     ]);
 
     const productIds = [...new Set(assignments.map((a: any) => a.productId))];
-    const products = productIds.length
-      ? await this.prisma.product.findMany({
-          where: { id: { in: productIds } },
-          select: { id: true, name: true },
-        })
+    const products: any[] = productIds.length
+      ? drizzle
+        ? await drizzle.repository.productNamesByIds(drizzle.tenantId, productIds)
+        : await this.prisma.product.findMany({
+            where: { id: { in: productIds } },
+            select: { id: true, name: true },
+          })
       : [];
     const productById = new Map(products.map((x: any) => [x.id, x]));
     const assignmentsByEntity = new Map<string, any[]>();
@@ -803,17 +864,26 @@ export class MarketingConnectionsService {
     where.date = {};
     if (fromDate) where.date.gte = new Date(`${fromDate}T00:00:00Z`);
     if (toDate) where.date.lte = new Date(`${toDate}T00:00:00Z`);
-    const model: any =
-      level === 'campaign'
-        ? this.prisma.marketingCampaignInsight
-        : level === 'adset'
-          ? this.prisma.marketingAdSetInsight
-          : this.prisma.marketingAdInsight;
-    const grouped = await model.groupBy({
-      by: [fkKey],
-      where,
-      _sum: { spend: true, impressions: true, clicks: true, purchases: true },
-    });
+    const drizzle = this.drizzleRead();
+    const grouped = drizzle
+      ? (
+          await drizzle.repository.entitySpendAggregates(
+            drizzle.tenantId, level, ids, fromDate, toDate,
+          )
+        ).map((g) => ({ [fkKey]: g.entityId, _sum: g._sum }))
+      : await (async () => {
+          const model: any =
+            level === 'campaign'
+              ? this.prisma.marketingCampaignInsight
+              : level === 'adset'
+                ? this.prisma.marketingAdSetInsight
+                : this.prisma.marketingAdInsight;
+          return model.groupBy({
+            by: [fkKey],
+            where,
+            _sum: { spend: true, impressions: true, clicks: true, purchases: true },
+          });
+        })();
     return new Map(
       grouped.map((g: any) => [
         g[fkKey],
@@ -830,10 +900,13 @@ export class MarketingConnectionsService {
   private async suggestForEntities(
     entities: any[],
   ): Promise<Map<string, any>> {
-    const products = await this.prisma.product.findMany({
-      select: { id: true, name: true, slug: true },
-      take: 5000,
-    });
+    const drizzle = this.drizzleRead();
+    const products: any[] = drizzle
+      ? await drizzle.repository.productSlugScan(drizzle.tenantId)
+      : await this.prisma.product.findMany({
+          select: { id: true, name: true, slug: true },
+          take: 5000,
+        });
     const norm = (v: string) => v.toLowerCase().replace(/[^a-z0-9]+/g, '-');
     const out = new Map<string, any>();
     for (const e of entities) {
@@ -894,16 +967,27 @@ export class MarketingConnectionsService {
       if (fromDate) where.date.gte = new Date(`${fromDate}T00:00:00Z`);
       if (toDate) where.date.lte = new Date(`${toDate}T23:59:59Z`);
     }
-    const [data, total] = await Promise.all([
-      this.prisma.marketingCampaignInsight.findMany({
+    const drizzle = this.drizzleRead();
+    const { data, total } = drizzle
+      ? await drizzle.repository.insightsPage(
+          drizzle.tenantId,
+          { campaignId, adAccountId, fromDate, toDate },
+          page,
+          perPage,
+        )
+      : await (async () => {
+          const [data, total] = await Promise.all([
+            this.prisma.marketingCampaignInsight.findMany({
         where,
         include: { campaign: { select: { id: true, name: true } } },
         orderBy: [{ date: 'desc' }],
         skip: (page - 1) * perPage,
         take: perPage,
       }),
-      this.prisma.marketingCampaignInsight.count({ where }),
-    ]);
+            this.prisma.marketingCampaignInsight.count({ where }),
+          ]);
+          return { data, total };
+        })();
     return {
       data,
       total,
@@ -915,14 +999,20 @@ export class MarketingConnectionsService {
 
   async listAudit(page = 1, perPage = 20) {
     perPage = Math.min(100, Math.max(1, Math.floor(perPage) || 20));
-    const [data, total] = await Promise.all([
-      this.prisma.marketingAuditLog.findMany({
-        orderBy: { createdAt: 'desc' },
-        skip: (page - 1) * perPage,
-        take: perPage,
-      }),
-      this.prisma.marketingAuditLog.count(),
-    ]);
+    const drizzle = this.drizzleRead();
+    const { data, total } = drizzle
+      ? await drizzle.repository.auditPage(drizzle.tenantId, page, perPage)
+      : await (async () => {
+          const [data, total] = await Promise.all([
+            this.prisma.marketingAuditLog.findMany({
+              orderBy: { createdAt: 'desc' },
+              skip: (page - 1) * perPage,
+              take: perPage,
+            }),
+            this.prisma.marketingAuditLog.count(),
+          ]);
+          return { data, total };
+        })();
     return {
       data,
       total,

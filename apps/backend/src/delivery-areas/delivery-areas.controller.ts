@@ -1,18 +1,65 @@
-import { Controller, Get, Param, NotFoundException } from '@nestjs/common';
+import {
+  Controller,
+  Get,
+  Inject,
+  Optional,
+  Param,
+  NotFoundException,
+} from '@nestjs/common';
 import { PrismaService } from '../prisma/prisma.service';
 import { CacheService } from '../cache/cache.service';
 import { Public } from '../common/decorators/public.decorator';
 import { BD_DISTRICTS } from './data/bd-districts';
+import { DATABASE_SERVICE } from '../database/database.module';
+import type { DatabaseService } from '../database/database.service';
+import { CLOSURE_FLAGS, type ClosureFlagsService } from '../database/flags';
+import { getTenantContext, requireTenantId } from '../tenancy/tenant-context';
+import { DeliveryAreasDrizzleRepository } from './delivery-areas-drizzle.repository';
 
 const CHARGES_CACHE_KEY = 'delivery_areas:district_charges';
 const CHARGES_CACHE_TTL = 600_000;
 
 @Controller('delivery-areas')
 export class DeliveryAreasController {
+  private readonly drizzleReads?: DeliveryAreasDrizzleRepository;
+
   constructor(
     private readonly prisma: PrismaService,
     private readonly cache: CacheService,
-  ) {}
+    @Optional() @Inject(DATABASE_SERVICE) database?: DatabaseService,
+    @Optional()
+    @Inject(CLOSURE_FLAGS)
+    private flags?: ClosureFlagsService,
+  ) {
+    this.drizzleReads = database
+      ? new DeliveryAreasDrizzleRepository(database)
+      : undefined;
+  }
+
+  /**
+   * Dual-path selection (packet13e, tags pattern): 'delivery-areas.reads'
+   * via closure flags only, fail-to-Prisma otherwise. Enabled but
+   * DatabaseService unwired throws (caught by getCachedCharges' existing
+   * catch-all -> {} charges, same as a Prisma failure there).
+   * Registry entry + env companions land in the integration packet.
+   */
+  private drizzleRead(): {
+    repository: DeliveryAreasDrizzleRepository;
+    tenantId: string;
+  } | null {
+    const tenantId = getTenantContext()?.tenantId;
+    if (!this.flags?.isClosureEnabled('delivery-areas.reads', tenantId)) {
+      return null;
+    }
+    if (!this.drizzleReads) {
+      throw new Error(
+        'Closure "delivery-areas.reads" is enabled but DatabaseService ' +
+          'is not wired into DeliveryAreasModule; refusing to silently ' +
+          'fall back to Prisma',
+      );
+    }
+    return { repository: this.drizzleReads, tenantId: requireTenantId() };
+  }
 
   @Public()
   @Get('districts')
@@ -33,9 +80,15 @@ export class DeliveryAreasController {
     if (cached) return cached;
 
     try {
-      const chargesRaw = await this.prisma.systemSetting.findFirst({
-        where: { key: 'district_charges' },
-      });
+      const drizzle = this.drizzleRead();
+      const chargesRaw = drizzle
+        ? await drizzle.repository.settingByKey(
+            drizzle.tenantId,
+            'district_charges',
+          )
+        : await this.prisma.systemSetting.findFirst({
+            where: { key: 'district_charges' },
+          });
       const charges: Record<string, number> = {};
       if (chargesRaw) {
         Object.assign(charges, JSON.parse(chargesRaw.value));

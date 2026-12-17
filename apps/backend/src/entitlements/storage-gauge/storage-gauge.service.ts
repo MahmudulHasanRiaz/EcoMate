@@ -1,4 +1,4 @@
-import { Injectable, Logger } from '@nestjs/common';
+import { Inject, Injectable, Logger, Optional } from '@nestjs/common';
 import { PrismaService } from '../../prisma/prisma.service';
 import { runWithTenant } from '../../tenancy/tenant-context';
 import {
@@ -7,6 +7,13 @@ import {
   startOfDhakaMonth,
 } from '../../common/utils/dhaka-time';
 import type { UsageWindow } from '../tenant-limits.service';
+import { DATABASE_SERVICE } from '../../database/database.module';
+import type { DatabaseService } from '../../database/database.service';
+import { CLOSURE_FLAGS, type ClosureFlagsService } from '../../database/flags';
+import {
+  EntitlementsDrizzleRepository,
+  selectEntitlementsReads,
+} from '../entitlements-drizzle.repository';
 
 /**
  * Storage-period meter — U4 (v2.1 §4.5a).
@@ -55,8 +62,26 @@ export interface StorageGbMonths {
 @Injectable()
 export class StorageGaugeService {
   private readonly logger = new Logger(StorageGaugeService.name);
+  private readonly drizzleReads?: EntitlementsDrizzleRepository;
 
-  constructor(private readonly prisma: PrismaService) {}
+  /**
+   * Optional DatabaseService/ClosureFlagsService: flag-off and
+   * existing specs keep the Prisma path (fail-to-Prisma).
+   * recordDailyGauge is a write closure and stays Prisma-pinned;
+   * only getStorageGbMonths reads are dual-path
+   * ('entitlements.reads', packet13-C).
+   */
+  constructor(
+    private readonly prisma: PrismaService,
+    @Optional() @Inject(DATABASE_SERVICE) database?: DatabaseService,
+    @Optional()
+    @Inject(CLOSURE_FLAGS)
+    private flags?: ClosureFlagsService,
+  ) {
+    this.drizzleReads = database
+      ? new EntitlementsDrizzleRepository(database)
+      : undefined;
+  }
 
   /**
    * Record (or re-record) one day's gauge: the tenant's total stored
@@ -93,6 +118,38 @@ export class StorageGaugeService {
   /** Average stored GB over the window (default: current Dhaka month). */
   async getStorageGbMonths(window?: UsageWindow): Promise<StorageGbMonths> {
     const { from, to } = storageWindowRange(window);
+    const drizzle = selectEntitlementsReads(this.flags, this.drizzleReads);
+    if (drizzle) {
+      const windowDays = Math.max(
+        1,
+        Math.round((to.getTime() - from.getTime()) / 86_400_000),
+      );
+      const aggregate = await drizzle.repository.storageGaugeAggregate(
+        drizzle.tenantId,
+        from,
+        to,
+      );
+      if (aggregate.gaugeDays === 0) {
+        const bytes = await drizzle.repository.mediaBytes(drizzle.tenantId);
+        return {
+          gbMonths: bytes / BYTES_PER_GB,
+          gaugeDays: 0,
+          windowDays,
+          fallbackUsed: true,
+          from,
+          to,
+        };
+      }
+      const avgBytes = Number(aggregate.totalBytes) / aggregate.gaugeDays;
+      return {
+        gbMonths: avgBytes / BYTES_PER_GB,
+        gaugeDays: aggregate.gaugeDays,
+        windowDays,
+        fallbackUsed: false,
+        from,
+        to,
+      };
+    }
     const rows = await this.prisma.storageDailyGauge.findMany({
       where: { date: { gte: from, lt: to } },
       select: { bytes: true },

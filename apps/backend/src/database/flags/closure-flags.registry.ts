@@ -378,6 +378,54 @@ export const CLOSURE_REGISTRY = {
       'security-dashboard module closures served by Drizzle instead of Prisma.',
     expiry: 'Remove with the security-dashboard Prisma path at L3.',
   },
+  'import.reads': {
+    owner: 'drizzle-migration',
+    description:
+      'import module closures served by Drizzle instead of Prisma.',
+    expiry: 'Remove with the import Prisma path at L3.',
+  },
+  'rtn.reads': {
+    owner: 'drizzle-migration',
+    description:
+      'rtn module closures served by Drizzle instead of Prisma.',
+    expiry: 'Remove with the rtn Prisma path at L3.',
+  },
+  'system-settings.reads': {
+    owner: 'drizzle-migration',
+    description:
+      'system-settings module closures served by Drizzle instead of Prisma.',
+    expiry: 'Remove with the system-settings Prisma path at L3.',
+  },
+  'entitlements.reads': {
+    owner: 'drizzle-migration',
+    description:
+      'entitlements module closures served by Drizzle instead of Prisma.',
+    expiry: 'Remove with the entitlements Prisma path at L3.',
+  },
+  'job-applications.reads': {
+    owner: 'drizzle-migration',
+    description:
+      'job-applications module closures served by Drizzle instead of Prisma.',
+    expiry: 'Remove with the job-applications Prisma path at L3.',
+  },
+  'hr-self-service.reads': {
+    owner: 'drizzle-migration',
+    description:
+      'hr-self-service module closures served by Drizzle instead of Prisma.',
+    expiry: 'Remove with the hr-self-service Prisma path at L3.',
+  },
+  'delivery-areas.reads': {
+    owner: 'drizzle-migration',
+    description:
+      'delivery-areas module closures served by Drizzle instead of Prisma.',
+    expiry: 'Remove with the delivery-areas Prisma path at L3.',
+  },
+  'feed.reads': {
+    owner: 'drizzle-migration',
+    description:
+      'feed module closures served by Drizzle instead of Prisma.',
+    expiry: 'Remove with the feed Prisma path at L3.',
+  },
 } as const satisfies Record<string, ClosureDefinition>;
 
 export type ClosureKey = keyof typeof CLOSURE_REGISTRY;

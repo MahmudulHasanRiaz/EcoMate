@@ -1,5 +1,8 @@
+import { Prisma } from '@prisma/client';
 import type { DatabaseService } from '../database/database.service';
 import type { TenantTx } from '../database/database.types';
+import type { ClosureFlagsService, ClosureKey } from '../database/flags';
+import { getTenantContext, requireTenantId } from '../tenancy/tenant-context';
 import {
   mapProductRow,
   mapVariantRow,
@@ -96,6 +99,22 @@ import {
  * Golden/equivalence proof (DEC-22) is owed before
  * 'stores.reads' is enabled anywhere; flag-off is the
  * containment until then.
+ *
+ * Packet13f extension (same 'stores.reads' key, flag OFF):
+ * +30 safe pure-read sites — StoresService syncStates /
+ * storeProducts / orderSyncRows / health (11; list/detail stay
+ * Prisma: lazy NATIVE ensure + provider probes are
+ * write-adjacent), DistributionService getAvailability /
+ * listRules (8; writes/bulk/ruleMatched sweep stay Prisma),
+ * WebhookFailuresService.listFailures (2; replay/ignore stay),
+ * StoreWebhookHealthService.getHealth (9; evaluateAndAlert
+ * issue upsert stays Prisma, fire-and-forget from controller).
+ * Store reads select only id/kind/name/status/healthState/
+ * lastHealthCheckAt — settings/capabilities/
+ * identityFingerprint/credentials never selected. Product
+ * basePrice/salePrice pinned ::text -> Prisma.Decimal exact.
+ * Webhook-failure payload is the sanitized allowlist JSONB
+ * (J-11) passed through exactly as Prisma returns it.
  */
 
 type Row = Record<string, unknown>;
@@ -105,6 +124,36 @@ const READ_OPTIONS = {
   accessMode: 'read-only',
   operationClass: 'read',
 } as const;
+
+/**
+ * Dual-path selection shared by the packet13f stores services
+ * (marketingDrizzleRead pattern): 'stores.reads' closure flag
+ * is the only enable path; anything else is Prisma. Enabled
+ * but no DatabaseService wired throws (never silent fallback).
+ * Registry/env companions are coordinator-owned (not touched).
+ */
+export function storesDrizzleRead(
+  flags: ClosureFlagsService | undefined,
+  repository: StoresDrizzleRepository | undefined,
+): { repository: StoresDrizzleRepository; tenantId: string } | null {
+  const tenantId = getTenantContext()?.tenantId;
+  if (!flags?.isClosureEnabled('stores.reads' as ClosureKey, tenantId)) {
+    return null;
+  }
+  if (!repository) {
+    throw new Error(
+      'Closure "stores.reads" is enabled but DatabaseService ' +
+        'is not wired into StoresModule; refusing to silently ' +
+        'fall back to Prisma',
+    );
+  }
+  return { repository, tenantId: requireTenantId() };
+}
+
+/** ILIKE pattern for Prisma contains+insensitive (escape %_\). */
+function ilikeContains(value: string): string {
+  return `%${value.replace(/[\\%_]/g, (c) => `\\${c}`)}%`;
+}
 
 function toDate(value: unknown): Date {
   return value instanceof Date ? value : new Date(value as string);
@@ -338,6 +387,34 @@ const VARIANT_COLS = [
   'v."warehouseId"',
   'v."binLocationId"',
 ].join(', ');
+
+/** StoreWebhookFailure scalars in Prisma model order. */
+const WEBHOOK_FAILURE_COLS: readonly ColSpec[] = [
+  TENANT,
+  plainCol('id'),
+  plainCol('storeId'),
+  plainCol('deliveryKey'),
+  plainCol('topic'),
+  plainCol('reason'),
+  enumCol('status'),
+  plainCol('payload'),
+  plainCol('occurrences'),
+  dateCol('firstSeenAt'),
+  dateCol('lastSeenAt'),
+  dateCol('resolvedAt'),
+];
+
+/** StoreAvailabilityRule scalars in Prisma model order. */
+const AVAILABILITY_RULE_COLS: readonly ColSpec[] = [
+  TENANT,
+  plainCol('id'),
+  plainCol('storeId'),
+  plainCol('categoryId'),
+  plainCol('available'),
+  plainCol('inheritFromParent'),
+  dateCol('createdAt'),
+  dateCol('updatedAt'),
+];
 
 /** runsList filters, normalised by the controller identically
  * for both paths (page/perPage/take arithmetic stays there). */
@@ -922,6 +999,506 @@ export class StoresDrizzleRepository {
         [tenantId],
       );
       return rows.length ? mapRow(rows[0], SYNC_RUN_COLS) : null;
+    });
+  }
+
+  // ── Packet13f: StoresService read cluster ────────────────────
+
+  /** requireStore existence for the pure-read methods only
+   * (write callers keep the full Prisma row). Selects id only. */
+  async storeExists(tenantId: string, id: string): Promise<boolean> {
+    return this.read(tenantId, async (tx) => {
+      const rows = await tx.query(
+        'SELECT s.id FROM "Store" s WHERE s.tenant_id = $1 AND s.id = $2 LIMIT 1',
+        [tenantId, id],
+      );
+      return rows.length > 0;
+    });
+  }
+
+  /** productSyncStates inputs: assigned-available, mapped,
+   * latest-5000 sync items (createdAt desc, id tiebreaker). */
+  async productSyncStateInputs(
+    tenantId: string,
+    storeId: string,
+  ): Promise<{ assignments: Row[]; mappings: Row[]; items: Row[] }> {
+    return this.read(tenantId, async (tx) => {
+      const assignments = await tx.query(
+        'SELECT a."productId" FROM "ProductStoreAssignment" a ' +
+          'WHERE a.tenant_id = $1 AND a."storeId" = $2 AND a.available = true',
+        [tenantId, storeId],
+      );
+      const mappings = await tx.query(
+        'SELECT m."productId" FROM "StoreProductMapping" m ' +
+          'WHERE m.tenant_id = $1 AND m."storeId" = $2',
+        [tenantId, storeId],
+      );
+      const items = await tx.query(
+        'SELECT i."productId", i.status::text AS status, i.reason ' +
+          'FROM "SyncRunItem" i ' +
+          'WHERE i.tenant_id = $1 AND i."storeId" = $2 ' +
+          'AND i."productId" IS NOT NULL ' +
+          'ORDER BY i."createdAt" DESC, i.id DESC LIMIT 5000',
+        [tenantId, storeId],
+      );
+      return {
+        assignments: assignments.map((r) => ({ productId: r.productId })),
+        mappings: mappings.map((r) => ({ productId: r.productId })),
+        items: items.map((r) => ({
+          productId: r.productId,
+          status: r.status,
+          reason: r.reason ?? null,
+        })),
+      };
+    });
+  }
+
+  /** openOrderFailures inputs: OPEN failure rows (full Prisma
+   * shape) + ingested external order ids for the candidates.
+   * The dedupe/filter shaping stays in the service; the
+   * ingested lookup needs the candidate ids, so the service
+   * passes them back via ingestedExternalOrderIds. */
+  async openWebhookFailures(tenantId: string, storeId: string): Promise<Row[]> {
+    return this.read(tenantId, async (tx) => {
+      const rows = await tx.query(
+        `SELECT ${colList('f', WEBHOOK_FAILURE_COLS)} ` +
+          'FROM "StoreWebhookFailure" f ' +
+          `WHERE f.tenant_id = $1 AND f."storeId" = $2 AND f.status = 'OPEN' ` +
+          'ORDER BY f."lastSeenAt" DESC, f.id DESC',
+        [tenantId, storeId],
+      );
+      return rows.map((r) => mapRow(r, WEBHOOK_FAILURE_COLS));
+    });
+  }
+
+  async ingestedExternalOrderIds(
+    tenantId: string,
+    storeId: string,
+    externalIds: string[],
+  ): Promise<string[]> {
+    return this.read(tenantId, async (tx) => {
+      const rows = await tx.query(
+        'SELECT m."externalOrderId" FROM "StoreOrderMapping" m ' +
+          'WHERE m.tenant_id = $1 AND m."storeId" = $2 ' +
+          'AND m."externalOrderId" = ANY($3::text[])',
+        [tenantId, storeId, externalIds],
+      );
+      return rows.map((r) => String(r.externalOrderId));
+    });
+  }
+
+  /** syncStates counts: synced orders + pending order attempts. */
+  async syncStateCounts(
+    tenantId: string,
+    storeId: string,
+  ): Promise<{ orderTotal: number; orderPending: number }> {
+    return this.read(tenantId, async (tx) => {
+      const orders = await tx.query(
+        'SELECT count(*)::int AS total FROM "Order" o ' +
+          'WHERE o.tenant_id = $1 AND o."storeId" = $2 ' +
+          'AND o."externalOrderId" IS NOT NULL AND o."trashedAt" IS NULL',
+        [tenantId, storeId],
+      );
+      const attempts = await tx.query(
+        'SELECT count(*)::int AS total FROM "SyncAttempt" a ' +
+          'WHERE a.tenant_id = $1 AND a."storeId" = $2 ' +
+          `AND a."objectType" = 'ORDER' AND a.status = 'PENDING'`,
+        [tenantId, storeId],
+      );
+      return {
+        orderTotal: orders[0].total as number,
+        orderPending: attempts[0].total as number,
+      };
+    });
+  }
+
+  /** storeProducts product select (Decimal ::text exact);
+   * search = Prisma contains+insensitive on name OR sku. */
+  async storeTabProducts(
+    tenantId: string,
+    ids: string[],
+    search: string,
+  ): Promise<Row[]> {
+    return this.read(tenantId, async (tx) => {
+      const params: unknown[] = [tenantId, ids];
+      let searchClause = '';
+      if (search) {
+        params.push(ilikeContains(search));
+        searchClause =
+          ` AND (p.name ILIKE $${params.length} ESCAPE '\\' ` +
+          `OR p.sku ILIKE $${params.length} ESCAPE '\\')`;
+      }
+      const rows = await tx.query(
+        'SELECT p.id, p.name, p.sku, p.status, p."isActive", ' +
+          'p."basePrice"::text AS "basePrice", ' +
+          'p."salePrice"::text AS "salePrice" FROM "Product" p ' +
+          'WHERE p.tenant_id = $1 AND p.id = ANY($2::text[])' +
+          searchClause,
+        params,
+      );
+      return rows.map((r) => ({
+        id: r.id,
+        name: r.name,
+        sku: r.sku ?? null,
+        status: r.status,
+        isActive: r.isActive,
+        basePrice: new Prisma.Decimal(r.basePrice as string),
+        salePrice:
+          r.salePrice == null
+            ? null
+            : new Prisma.Decimal(r.salePrice as string),
+      }));
+    });
+  }
+
+  /** orderSyncRows pending branch: PENDING ORDER attempts full. */
+  async pendingOrderAttempts(tenantId: string, storeId: string): Promise<Row[]> {
+    return this.read(tenantId, async (tx) => {
+      const rows = await tx.query(
+        `SELECT ${colList('a', SYNC_ATTEMPT_COLS)} FROM "SyncAttempt" a ` +
+          'WHERE a.tenant_id = $1 AND a."storeId" = $2 ' +
+          `AND a."objectType" = 'ORDER' AND a.status = 'PENDING' ` +
+          'ORDER BY a."createdAt" DESC, a.id DESC',
+        [tenantId, storeId],
+      );
+      return rows.map((r) => mapRow(r, SYNC_ATTEMPT_COLS));
+    });
+  }
+
+  /** health(): latest StoreHealthCheck full row, or null. */
+  async latestStoreHealthCheck(
+    tenantId: string,
+    storeId: string,
+  ): Promise<Row | null> {
+    return this.read(tenantId, async (tx) => {
+      const rows = await tx.query(
+        `SELECT ${colList('h', HEALTH_CHECK_COLS)} ` +
+          'FROM "StoreHealthCheck" h ' +
+          'WHERE h.tenant_id = $1 AND h."storeId" = $2 ' +
+          'ORDER BY h."checkedAt" DESC, h.id DESC LIMIT 1',
+        [tenantId, storeId],
+      );
+      return rows.length ? mapRow(rows[0], HEALTH_CHECK_COLS) : null;
+    });
+  }
+
+  // ── Packet13f: DistributionService reads ─────────────────────
+
+  /** getAvailability inputs. Product select-only (status/
+   * isActive/categoryId + productCategories); stores select
+   * id/kind/name only — never settings/secrets. */
+  async availabilityInputs(
+    tenantId: string,
+    productId: string,
+  ): Promise<{
+    product: Row | null;
+    stores: Row[];
+    assignments: Row[];
+    rules: Row[];
+    categories: Row[];
+  }> {
+    return this.read(tenantId, async (tx) => {
+      const products = await tx.query(
+        'SELECT p.id, p.status, p."isActive", p."categoryId" ' +
+          'FROM "Product" p WHERE p.tenant_id = $1 AND p.id = $2 LIMIT 1',
+        [tenantId, productId],
+      );
+      if (!products.length) {
+        return { product: null, stores: [], assignments: [], rules: [], categories: [] };
+      }
+      const productCategories = await tx.query(
+        'SELECT pc."categoryId" FROM "ProductCategory" pc ' +
+          'WHERE pc.tenant_id = $1 AND pc."productId" = $2',
+        [tenantId, productId],
+      );
+      const stores = await tx.query(
+        'SELECT s.id, s.kind::text AS kind, s.name FROM "Store" s ' +
+          'WHERE s.tenant_id = $1 ORDER BY s."createdAt" ASC, s.id ASC',
+        [tenantId],
+      );
+      const assignments = await tx.query(
+        'SELECT a."storeId", a.available FROM "ProductStoreAssignment" a ' +
+          'WHERE a.tenant_id = $1 AND a."productId" = $2',
+        [tenantId, productId],
+      );
+      const rules = stores.length
+        ? await tx.query(
+            `SELECT ${colList('r', AVAILABILITY_RULE_COLS)} ` +
+              'FROM "StoreAvailabilityRule" r ' +
+              'WHERE r.tenant_id = $1 AND r."storeId" = ANY($2::text[])',
+            [tenantId, stores.map((s) => s.id as string)],
+          )
+        : [];
+      const categories = await tx.query(
+        'SELECT c.id, c."parentId" FROM "Category" c WHERE c.tenant_id = $1',
+        [tenantId],
+      );
+      const p = products[0];
+      return {
+        product: {
+          id: p.id,
+          status: p.status,
+          isActive: p.isActive,
+          categoryId: p.categoryId ?? null,
+          productCategories: productCategories.map((r) => ({
+            categoryId: r.categoryId,
+          })),
+        },
+        stores: stores.map((r) => ({ id: r.id, kind: r.kind, name: r.name })),
+        assignments: assignments.map((r) => ({
+          storeId: r.storeId,
+          available: r.available,
+        })),
+        rules: rules.map((r) => mapRow(r, AVAILABILITY_RULE_COLS)),
+        categories: categories.map((r) => ({
+          id: r.id,
+          parentId: r.parentId ?? null,
+        })),
+      };
+    });
+  }
+
+  /** listRules inputs: optional store kind gate (id/kind only),
+   * rules (createdAt asc), category id/name/slug/parentId. */
+  async availabilityRulesInputs(
+    tenantId: string,
+    storeId: string | undefined,
+  ): Promise<{ storeKind: string | null; rules: Row[]; categories: Row[] }> {
+    return this.read(tenantId, async (tx) => {
+      let storeKind: string | null = null;
+      if (storeId) {
+        const stores = await tx.query(
+          'SELECT s.kind::text AS kind FROM "Store" s ' +
+            'WHERE s.tenant_id = $1 AND s.id = $2 LIMIT 1',
+          [tenantId, storeId],
+        );
+        if (!stores.length) return { storeKind: null, rules: [], categories: [] };
+        storeKind = stores[0].kind as string;
+        if (storeKind === 'NATIVE') {
+          return { storeKind, rules: [], categories: [] };
+        }
+      }
+      const params: unknown[] = [tenantId];
+      let where = 'r.tenant_id = $1';
+      if (storeId) {
+        params.push(storeId);
+        where += ` AND r."storeId" = $${params.length}`;
+      }
+      const rules = await tx.query(
+        `SELECT ${colList('r', AVAILABILITY_RULE_COLS)} ` +
+          `FROM "StoreAvailabilityRule" r WHERE ${where} ` +
+          'ORDER BY r."createdAt" ASC, r.id ASC',
+        params,
+      );
+      const categories = await tx.query(
+        'SELECT c.id, c.name, c.slug, c."parentId" FROM "Category" c ' +
+          'WHERE c.tenant_id = $1',
+        [tenantId],
+      );
+      return {
+        storeKind,
+        rules: rules.map((r) => mapRow(r, AVAILABILITY_RULE_COLS)),
+        categories: categories.map((r) => ({
+          id: r.id,
+          name: r.name,
+          slug: r.slug,
+          parentId: r.parentId ?? null,
+        })),
+      };
+    });
+  }
+
+  // ── Packet13f: WebhookFailuresService.listFailures ───────────
+
+  async webhookFailuresPage(
+    tenantId: string,
+    storeId: string,
+    status: string | undefined,
+    skip: number,
+    take: number,
+  ): Promise<{ data: Row[]; total: number }> {
+    return this.read(tenantId, async (tx) => {
+      const params: unknown[] = [tenantId, storeId];
+      let where = 'f.tenant_id = $1 AND f."storeId" = $2';
+      if (status) {
+        params.push(status);
+        where += ` AND f.status = $${params.length}`;
+      }
+      const countRows = await tx.query(
+        `SELECT count(*)::int AS total FROM "StoreWebhookFailure" f WHERE ${where}`,
+        params,
+      );
+      const rows = await tx.query(
+        `SELECT ${colList('f', WEBHOOK_FAILURE_COLS)} ` +
+          `FROM "StoreWebhookFailure" f WHERE ${where} ` +
+          'ORDER BY f."lastSeenAt" DESC, f.id DESC ' +
+          `LIMIT $${params.length + 1} OFFSET $${params.length + 2}`,
+        [...params, take, skip],
+      );
+      return {
+        data: rows.map((r) => mapRow(r, WEBHOOK_FAILURE_COLS)),
+        total: countRows[0].total as number,
+      };
+    });
+  }
+
+  // ── Packet13f: StoreWebhookHealthService.getHealth ───────────
+
+  /** All getHealth inputs in one read-only tx. Store select-only
+   * (name/kind/status/healthState/lastHealthCheckAt). Date
+   * bounds bound as ISO text, naive-UTC comparison exactly as
+   * Prisma's DateTime filter on TIMESTAMP(3). */
+  async webhookHealthInputs(
+    tenantId: string,
+    storeId: string,
+    oneHourAgo: Date,
+    oneDayAgo: Date,
+    issueCodes: readonly string[],
+  ): Promise<{
+    store: Row | null;
+    deliveriesLastHour: number;
+    deliveriesLast24h: number;
+    lastDelivery: Row | null;
+    runsLastHour: Row[];
+    lastRun: Row | null;
+    openIssues: Row[];
+    intakeFailures24h: number;
+    lastIntakeFailure: Row | null;
+  }> {
+    return this.read(tenantId, async (tx) => {
+      const stores = await tx.query(
+        'SELECT s.name, s.kind::text AS kind, s.status::text AS status, ' +
+          's."healthState"::text AS "healthState", ' +
+          `(s."lastHealthCheckAt" AT TIME ZONE 'UTC') AS "lastHealthCheckAt" ` +
+          'FROM "Store" s WHERE s.tenant_id = $1 AND s.id = $2 LIMIT 1',
+        [tenantId, storeId],
+      );
+      const empty = {
+        store: null,
+        deliveriesLastHour: 0,
+        deliveriesLast24h: 0,
+        lastDelivery: null,
+        runsLastHour: [],
+        lastRun: null,
+        openIssues: [],
+        intakeFailures24h: 0,
+        lastIntakeFailure: null,
+      };
+      if (!stores.length) return empty;
+      const bound = (d: Date) => d.toISOString();
+      const deliveryCount = async (since: Date) => {
+        const rows = await tx.query(
+          'SELECT count(*)::int AS total FROM "StoreWebhookDelivery" d ' +
+            'WHERE d.tenant_id = $1 AND d."storeId" = $2 ' +
+            `AND d."firstSeenAt" >= ($3::timestamptz AT TIME ZONE 'UTC')`,
+          [tenantId, storeId, bound(since)],
+        );
+        return rows[0].total as number;
+      };
+      const deliveriesLastHour = await deliveryCount(oneHourAgo);
+      const deliveriesLast24h = await deliveryCount(oneDayAgo);
+      const lastDeliveryRows = await tx.query(
+        'SELECT ' +
+          `(d."firstSeenAt" AT TIME ZONE 'UTC') AS "firstSeenAt", d.topic ` +
+          'FROM "StoreWebhookDelivery" d ' +
+          'WHERE d.tenant_id = $1 AND d."storeId" = $2 ' +
+          'ORDER BY d."firstSeenAt" DESC, d.id DESC LIMIT 1',
+        [tenantId, storeId],
+      );
+      const runsLastHour = await tx.query(
+        'SELECT r."createdCount", r."updatedCount", r."skippedCount", ' +
+          'r."failedCount" FROM "SyncRun" r ' +
+          'WHERE r.tenant_id = $1 AND r."storeId" = $2 ' +
+          `AND r.scope = 'ORDER_INGEST' ` +
+          `AND r."startedAt" >= ($3::timestamptz AT TIME ZONE 'UTC')`,
+        [tenantId, storeId, bound(oneHourAgo)],
+      );
+      const lastRunRows = await tx.query(
+        'SELECT r.id, r.status::text AS status, ' +
+          `(r."startedAt" AT TIME ZONE 'UTC') AS "startedAt", ` +
+          `(r."finishedAt" AT TIME ZONE 'UTC') AS "finishedAt", ` +
+          'r."failedCount" FROM "SyncRun" r ' +
+          'WHERE r.tenant_id = $1 AND r."storeId" = $2 ' +
+          `AND r.scope = 'ORDER_INGEST' ` +
+          'ORDER BY r."startedAt" DESC, r.id DESC LIMIT 1',
+        [tenantId, storeId],
+      );
+      const openIssues = await tx.query(
+        'SELECT x.code, x.message, x.occurrences, ' +
+          `(x."lastSeenAt" AT TIME ZONE 'UTC') AS "lastSeenAt" ` +
+          'FROM "StoreSyncIssue" x ' +
+          'WHERE x.tenant_id = $1 AND x."storeId" = $2 ' +
+          `AND x.status = 'OPEN' AND (x.code = ANY($3::text[]) ` +
+          `OR x.code LIKE 'WEBHOOK%' ESCAPE '\\') ` +
+          'ORDER BY x."lastSeenAt" DESC, x.id DESC LIMIT 5',
+        [tenantId, storeId, [...issueCodes]],
+      );
+      const intakeCountRows = await tx.query(
+        'SELECT count(*)::int AS total FROM "StoreWebhookFailure" f ' +
+          'WHERE f.tenant_id = $1 AND f."storeId" = $2 ' +
+          `AND f.status = 'OPEN' ` +
+          `AND f."lastSeenAt" >= ($3::timestamptz AT TIME ZONE 'UTC')`,
+        [tenantId, storeId, bound(oneDayAgo)],
+      );
+      const lastIntakeRows = await tx.query(
+        'SELECT ' +
+          `(f."lastSeenAt" AT TIME ZONE 'UTC') AS "lastSeenAt", f.reason ` +
+          'FROM "StoreWebhookFailure" f ' +
+          'WHERE f.tenant_id = $1 AND f."storeId" = $2 ' +
+          `AND f.status = 'OPEN' ` +
+          'ORDER BY f."lastSeenAt" DESC, f.id DESC LIMIT 1',
+        [tenantId, storeId],
+      );
+      const st = stores[0];
+      return {
+        store: {
+          name: st.name,
+          kind: st.kind,
+          status: st.status,
+          healthState: st.healthState,
+          lastHealthCheckAt:
+            st.lastHealthCheckAt == null ? null : toDate(st.lastHealthCheckAt),
+        },
+        deliveriesLastHour,
+        deliveriesLast24h,
+        lastDelivery: lastDeliveryRows.length
+          ? {
+              firstSeenAt: toDate(lastDeliveryRows[0].firstSeenAt),
+              topic: lastDeliveryRows[0].topic ?? null,
+            }
+          : null,
+        runsLastHour: runsLastHour.map((r) => ({
+          createdCount: r.createdCount,
+          updatedCount: r.updatedCount,
+          skippedCount: r.skippedCount,
+          failedCount: r.failedCount,
+        })),
+        lastRun: lastRunRows.length
+          ? {
+              id: lastRunRows[0].id,
+              status: lastRunRows[0].status,
+              startedAt: toDate(lastRunRows[0].startedAt),
+              finishedAt:
+                lastRunRows[0].finishedAt == null
+                  ? null
+                  : toDate(lastRunRows[0].finishedAt),
+              failedCount: lastRunRows[0].failedCount,
+            }
+          : null,
+        openIssues: openIssues.map((r) => ({
+          code: r.code,
+          message: r.message,
+          occurrences: r.occurrences,
+          lastSeenAt: toDate(r.lastSeenAt),
+        })),
+        intakeFailures24h: intakeCountRows[0].total as number,
+        lastIntakeFailure: lastIntakeRows.length
+          ? {
+              lastSeenAt: toDate(lastIntakeRows[0].lastSeenAt),
+              reason: lastIntakeRows[0].reason,
+            }
+          : null,
+      };
     });
   }
 }

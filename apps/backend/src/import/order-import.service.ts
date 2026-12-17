@@ -1,4 +1,21 @@
-import { Injectable, Logger, BadRequestException, Optional } from '@nestjs/common';
+import {
+  Inject,
+  Injectable,
+  Logger,
+  BadRequestException,
+  Optional,
+} from '@nestjs/common';
+import { DATABASE_SERVICE } from '../database/database.module';
+import type { DatabaseService } from '../database/database.service';
+import {
+  CLOSURE_FLAGS,
+  type ClosureFlagsService,
+} from '../database/flags';
+import {
+  ImportDrizzleRepository,
+  selectImportDrizzleRead,
+  type ImportDrizzleRead,
+} from './import-drizzle.repository';
 import { CentralAuthClient } from '../auth/central-auth.client';
 import { PrismaService } from '../prisma/prisma.service';
 import { CustomersService } from '../customers/customers.service';
@@ -36,6 +53,7 @@ interface RawOrderRow {
 @Injectable()
 export class OrderImportService {
   private readonly logger = new Logger(OrderImportService.name);
+  private readonly drizzleReads?: ImportDrizzleRepository;
 
   constructor(
     private readonly prisma: PrismaService,
@@ -44,7 +62,20 @@ export class OrderImportService {
     // org membership — the phone lookup excludes members.
     @Optional()
     private readonly centralAuth?: CentralAuthClient,
-  ) {}
+    // Dual-path batch-preload reads (packet13-A): optional so
+    // existing tests keep working on the Prisma path
+    // (fail-to-Prisma). ImportModule imports both modules;
+    // construction never connects (lazy pool). See
+    // import-drizzle.repository.ts for scope.
+    @Optional() @Inject(DATABASE_SERVICE) database?: DatabaseService,
+    @Optional()
+    @Inject(CLOSURE_FLAGS)
+    private readonly flags?: ClosureFlagsService,
+  ) {
+    this.drizzleReads = database
+      ? new ImportDrizzleRepository(database)
+      : undefined;
+  }
 
   async importFromCsv(
     csvContent: string,
@@ -115,12 +146,21 @@ export class OrderImportService {
     const statusCache = await this.ensureStatuses();
 
     let processedCount = 0;
+    // Dual-path batch preload (packet13-A): flag evaluated ONCE for
+    // this import operation (lazily, on the first batch, so an
+    // empty import evaluates nothing) and reused for every batch —
+    // one operation, one path. ensureStatuses, idempotency checks,
+    // customer creation and order writes stay Prisma.
+    let drizzle: ImportDrizzleRead | null | undefined;
     // Process orders sequentially in batches to preserve order sequence and prevent race conditions
     for (let i = 0; i < rows.length; i += BATCH_SIZE) {
       const batch = rows.slice(i, i + BATCH_SIZE);
+      if (drizzle === undefined) {
+        drizzle = selectImportDrizzleRead(this.flags, this.drizzleReads);
+      }
 
       const { variantSkuMap, productSkuMap, productNameMap, customerPhoneMap } =
-        await this.preloadBatchEntities(batch);
+        await this.preloadBatchEntities(batch, drizzle);
 
       await this.processBatch(
         batch,
@@ -145,7 +185,10 @@ export class OrderImportService {
     return { summary, errors: allErrors };
   }
 
-  private async preloadBatchEntities(batch: OrderImportRow[]) {
+  private async preloadBatchEntities(
+    batch: OrderImportRow[],
+    drizzle: ImportDrizzleRead | null = null,
+  ) {
     const itemSkus = new Set<string>();
     const itemNames = new Set<string>();
 
@@ -181,36 +224,55 @@ export class OrderImportService {
     const nameList = Array.from(itemNames);
     const phoneList = Array.from(phones);
 
+    const preloaded = drizzle
+      ? await drizzle.repository.preloadOrderBatch(
+          drizzle.tenantId,
+          skuList,
+          nameList,
+          phoneList,
+        )
+      : null;
+
     const [dbProducts, dbVariants, dbCustomers] = await Promise.all([
-      skuList.length > 0 || nameList.length > 0
-        ? this.prisma.product.findMany({
-            where: {
-              OR: [
-                skuList.length > 0
-                  ? { sku: { in: skuList, mode: 'insensitive' } }
-                  : {},
-                nameList.length > 0
-                  ? { name: { in: nameList, mode: 'insensitive' } }
-                  : {},
-              ].filter((cond) => Object.keys(cond).length > 0) as any,
-            },
-            select: { id: true, name: true, sku: true },
-          })
-        : [],
-      skuList.length > 0
-        ? this.prisma.productVariant.findMany({
-            where: {
-              sku: { in: skuList, mode: 'insensitive' },
-            },
-            select: { id: true, productId: true, sku: true },
-          })
-        : [],
-      phoneList.length > 0
-        ? this.prisma.userProfile.findMany({
-            where: { phoneNumber: { in: phoneList } },
-            select: { id: true, phoneNumber: true, betterAuthUserId: true },
-          })
-        : [] as { id: string; phoneNumber: string | null; betterAuthUserId: string | null }[],
+      preloaded
+        ? preloaded.dbProducts
+        : skuList.length > 0 || nameList.length > 0
+          ? this.prisma.product.findMany({
+              where: {
+                OR: [
+                  skuList.length > 0
+                    ? { sku: { in: skuList, mode: 'insensitive' } }
+                    : {},
+                  nameList.length > 0
+                    ? { name: { in: nameList, mode: 'insensitive' } }
+                    : {},
+                ].filter((cond) => Object.keys(cond).length > 0) as any,
+              },
+              select: { id: true, name: true, sku: true },
+            })
+          : [],
+      preloaded
+        ? preloaded.dbVariants
+        : skuList.length > 0
+          ? this.prisma.productVariant.findMany({
+              where: {
+                sku: { in: skuList, mode: 'insensitive' },
+              },
+              select: { id: true, productId: true, sku: true },
+            })
+          : [],
+      preloaded
+        ? preloaded.dbCustomers
+        : phoneList.length > 0
+          ? this.prisma.userProfile.findMany({
+              where: { phoneNumber: { in: phoneList } },
+              select: { id: true, phoneNumber: true, betterAuthUserId: true },
+            })
+          : ([] as {
+              id: string;
+              phoneNumber: string | null;
+              betterAuthUserId: string | null;
+            }[]),
     ]);
 
     const variantSkuMap = new Map<string, { id: string; productId: string }>();

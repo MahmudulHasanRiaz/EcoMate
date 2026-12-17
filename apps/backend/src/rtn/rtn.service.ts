@@ -1,9 +1,11 @@
 import {
   BadRequestException,
   ConflictException,
+  Inject,
   Injectable,
   Logger,
   NotFoundException,
+  Optional,
 } from '@nestjs/common';
 import { PrismaService } from '../prisma/prisma.service';
 import { OrdersService } from '../orders/orders.service';
@@ -15,7 +17,15 @@ import { StockService } from '../stock/stock.service';
 import { CacheService } from '../cache/cache.service';
 import { Prisma } from '@prisma/client';
 import { CreateReturnOrderDto } from './dto/create-return-order.dto';
-import { generateReturnDisplayId, resolveReceivedById } from '../returns/return-guard';
+import {
+  generateReturnDisplayId,
+  resolveReceivedById,
+} from '../returns/return-guard';
+import { DATABASE_SERVICE } from '../database/database.module';
+import type { DatabaseService } from '../database/database.service';
+import { CLOSURE_FLAGS, type ClosureFlagsService } from '../database/flags';
+import { getTenantContext, requireTenantId } from '../tenancy/tenant-context';
+import { RtnDrizzleRepository } from './rtn-drizzle.repository';
 
 export interface RtnActor {
   userId: string;
@@ -74,7 +84,15 @@ export interface FinalizeReturnResult {
 @Injectable()
 export class RtnService {
   private readonly logger = new Logger(RtnService.name);
+  private readonly drizzleReads?: RtnDrizzleRepository;
 
+  /**
+   * DatabaseService and ClosureFlagsService are optional so
+   * existing tests and any boot without those modules keep
+   * working on the Prisma path (fail-to-Prisma). RtnModule
+   * imports both; construction never connects (lazy pool),
+   * so flag-off boot is unchanged.
+   */
   constructor(
     private readonly prisma: PrismaService,
     private readonly ordersService: OrdersService,
@@ -83,21 +101,80 @@ export class RtnService {
     private readonly cancelReturnStock: CancelReturnStockService,
     private readonly stockService: StockService,
     private readonly cache: CacheService,
-  ) {}
+    @Optional() @Inject(DATABASE_SERVICE) database?: DatabaseService,
+    @Optional()
+    @Inject(CLOSURE_FLAGS)
+    private flags?: ClosureFlagsService,
+  ) {
+    this.drizzleReads = database
+      ? new RtnDrizzleRepository(database)
+      : undefined;
+  }
+
+  /**
+   * Dual-path read selection (packet13-B, tags pattern): the
+   * closure-flag system is the only enable path — 'rtn.reads'
+   * via DRIZZLE_CLOSURES / DRIZZLE_CLOSURE_RTN_READS
+   * (+ optional tenant cohort), gated by the
+   * DRIZZLE_DATABASE_ENABLED master switch. Anything else —
+   * flags unwired, default off, master off, cohort mismatch
+   * — is the Prisma path. Rollback is flipping the closure
+   * flag off.
+   *
+   * The cohort check uses the tenant from request context
+   * when one is present (cohort configured + no tenant =
+   * off, per closure-flag semantics); requireTenantId()
+   * runs only once Drizzle is selected, for the query
+   * itself, so the Prisma path never gains a tenant-context
+   * requirement it did not have. Enabled but no
+   * DatabaseService wired is a misconfiguration and throws —
+   * silently serving Prisma would mask it, and a Drizzle
+   * error likewise surfaces instead of falling back. Writes
+   * (and every read inside a write transaction) stay on
+   * Prisma; see rtn-drizzle.repository.ts for the slice.
+   *
+   * 'rtn.reads' registry entry + env companions land in the
+   * coordinator integration packet; defaults off.
+   */
+  private drizzleRead(): {
+    repository: RtnDrizzleRepository;
+    tenantId: string;
+  } | null {
+    const tenantId = getTenantContext()?.tenantId;
+    if (!this.flags?.isClosureEnabled('rtn.reads', tenantId)) {
+      return null;
+    }
+    if (!this.drizzleReads) {
+      throw new Error(
+        'Closure "rtn.reads" is enabled but DatabaseService ' +
+          'is not wired into RtnModule; refusing to silently ' +
+          'fall back to Prisma',
+      );
+    }
+    return { repository: this.drizzleReads, tenantId: requireTenantId() };
+  }
 
   // ---------------------------------------------------------------------------
   // Queries
   // ---------------------------------------------------------------------------
 
-  async findForOriginalOrder(originalOrderId: string): Promise<RtnOrderPreview | null> {
+  async findForOriginalOrder(
+    originalOrderId: string,
+  ): Promise<RtnOrderPreview | null> {
     // The OPEN return order — the one still awaiting physical receipt. A
     // Returned RTN no longer blocks a fresh split, so the latest row is not
     // necessarily the relevant one.
-    const rtn = await this.prisma.order.findFirst({
-      where: { returnOfOrderId: originalOrderId, returnedAt: null },
-      include: { status: true, _count: { select: { items: true } } },
-      orderBy: { createdAt: 'desc' },
-    });
+    const drizzle = this.drizzleRead();
+    const rtn = drizzle
+      ? await drizzle.repository.findForOriginalOrder(
+          drizzle.tenantId,
+          originalOrderId,
+        )
+      : await this.prisma.order.findFirst({
+          where: { returnOfOrderId: originalOrderId, returnedAt: null },
+          include: { status: true, _count: { select: { items: true } } },
+          orderBy: { createdAt: 'desc' },
+        });
     if (!rtn) return null;
     return {
       id: rtn.id,
@@ -109,11 +186,17 @@ export class RtnService {
 
   /** Every return order ever raised against an original, newest first. */
   async findAllForOriginalOrder(originalOrderId: string) {
-    const rows = await this.prisma.order.findMany({
-      where: { returnOfOrderId: originalOrderId },
-      include: { status: true, _count: { select: { items: true } } },
-      orderBy: { createdAt: 'desc' },
-    });
+    const drizzle = this.drizzleRead();
+    const rows = drizzle
+      ? await drizzle.repository.findAllForOriginalOrder(
+          drizzle.tenantId,
+          originalOrderId,
+        )
+      : await this.prisma.order.findMany({
+          where: { returnOfOrderId: originalOrderId },
+          include: { status: true, _count: { select: { items: true } } },
+          orderBy: { createdAt: 'desc' },
+        });
     return rows.map((r) => ({
       id: r.id,
       displayId: r.displayId,
@@ -125,22 +208,28 @@ export class RtnService {
   }
 
   async findById(id: string) {
-    const rtn = await this.prisma.order.findFirst({
-      where: { id },
-      include: {
-        status: true,
-        returnOfOrder: { include: { status: true } },
-        items: {
+    const drizzle = this.drizzleRead();
+    const rtn = drizzle
+      ? await drizzle.repository.findById(drizzle.tenantId, id)
+      : await this.prisma.order.findFirst({
+          where: { id },
           include: {
-            product: { select: { id: true, name: true, sku: true, images: true } },
-            variant: { select: { id: true, sku: true } },
-            combo: { select: { id: true, name: true } },
+            status: true,
+            returnOfOrder: { include: { status: true } },
+            items: {
+              include: {
+                product: {
+                  select: { id: true, name: true, sku: true, images: true },
+                },
+                variant: { select: { id: true, sku: true } },
+                combo: { select: { id: true, name: true } },
+              },
+              orderBy: { createdAt: 'asc' },
+            },
           },
-          orderBy: { createdAt: 'asc' },
-        },
-      },
-    });
-    if (!rtn || rtn.trashedAt) throw new NotFoundException('Return order not found');
+        });
+    if (!rtn || rtn.trashedAt)
+      throw new NotFoundException('Return order not found');
     return rtn;
   }
 
@@ -173,7 +262,9 @@ export class RtnService {
       }
       seen.add(item.orderItemId);
       if (!Number.isInteger(item.quantity) || item.quantity <= 0) {
-        throw new BadRequestException('Return quantity must be a positive whole number.');
+        throw new BadRequestException(
+          'Return quantity must be a positive whole number.',
+        );
       }
     }
 
@@ -202,7 +293,9 @@ export class RtnService {
       throw new NotFoundException('Order not found');
     }
     if (original.kind === 'RETURN') {
-      throw new BadRequestException('A Return Order cannot be created from another Return Order.');
+      throw new BadRequestException(
+        'A Return Order cannot be created from another Return Order.',
+      );
     }
 
     // One original → at most one OPEN RTN. A Returned RTN frees the original for
@@ -247,9 +340,11 @@ export class RtnService {
     // gets exactly today's behaviour. These values are applied ONLY to the
     // original; the RTN is created with zero shipping and zero discount so the
     // money exists in exactly one place (§3, §6).
-    const adjShipping = dto.adjustOriginalShippingCharge ?? Number(original.shippingCharge);
+    const adjShipping =
+      dto.adjustOriginalShippingCharge ?? Number(original.shippingCharge);
     const adjDiscount = dto.adjustOriginalDiscount ?? Number(original.discount);
-    const adjDiscountType = dto.adjustOriginalDiscountType ?? original.discountType ?? 'flat';
+    const adjDiscountType =
+      dto.adjustOriginalDiscountType ?? original.discountType ?? 'flat';
 
     if (adjShipping < 0) {
       throw new BadRequestException('Shipping charge cannot be negative.');
@@ -283,7 +378,8 @@ export class RtnService {
           where: { id: originalOrderId },
           include: { status: true },
         });
-        if (!fresh || fresh.trashedAt) throw new NotFoundException('Order not found');
+        if (!fresh || fresh.trashedAt)
+          throw new NotFoundException('Order not found');
         if (fresh.status.name !== 'Partial') {
           throw new ConflictException(
             'This order is no longer Partial — it may already have been resolved.',
@@ -407,7 +503,10 @@ export class RtnService {
         for (const item of original.items) {
           const found = lines.find((l) => l.line.orderItemId === item.id);
           if (!found) {
-            remainingItems.push({ price: Number(item.price), quantity: item.quantity });
+            remainingItems.push({
+              price: Number(item.price),
+              quantity: item.quantity,
+            });
             continue;
           }
           const { line } = found;
@@ -611,7 +710,9 @@ export class RtnService {
       throw new NotFoundException('Order not found');
     }
     if (order.kind === 'RETURN') {
-      throw new BadRequestException('A Return Order dispatch cannot be finalized as a sale return.');
+      throw new BadRequestException(
+        'A Return Order dispatch cannot be finalized as a sale return.',
+      );
     }
 
     const rtn = await this.prisma.order.findFirst({
@@ -661,9 +762,18 @@ export class RtnService {
             status: dispatch.status,
             oldStatus: dispatch.status,
           },
-          order: { id: order.id, displayId: order.displayId, status: order.status.name },
+          order: {
+            id: order.id,
+            displayId: order.displayId,
+            status: order.status.name,
+          },
           rtn: rtn
-            ? { id: rtn.id, displayId: rtn.displayId, status: rtn.status.name, itemCount: 0 }
+            ? {
+                id: rtn.id,
+                displayId: rtn.displayId,
+                status: rtn.status.name,
+                itemCount: 0,
+              }
             : null,
           restoredItems: [],
         };
@@ -684,7 +794,9 @@ export class RtnService {
       if (claim.count === 0) {
         // Lost the race — another actor finalized concurrently. Reload and
         // report the settled state without mutating anything.
-        const current = await tx.dispatch.findFirst({ where: { id: dispatch.id } });
+        const current = await tx.dispatch.findFirst({
+          where: { id: dispatch.id },
+        });
         const freshOrder = await tx.order.findFirst({
           where: { id: dispatchOrderId },
           include: { status: true },
@@ -700,8 +812,11 @@ export class RtnService {
 
       if (partialResolved && rtn) {
         // ---- Partial return: RTN Return Pending → Returned + exact stock ----
-        const returned = await tx.orderStatus.findFirst({ where: { name: 'Returned' } });
-        if (!returned) throw new Error('Order status configuration is incomplete');
+        const returned = await tx.orderStatus.findFirst({
+          where: { name: 'Returned' },
+        });
+        if (!returned)
+          throw new Error('Order status configuration is incomplete');
 
         const rtnFull = await tx.order.findFirst({
           where: { id: rtn.id },
@@ -711,7 +826,9 @@ export class RtnService {
           },
         });
         if (!rtnFull || rtnFull.status.name !== 'Return Pending') {
-          throw new BadRequestException('The Return Order is not in a returnable state.');
+          throw new BadRequestException(
+            'The Return Order is not in a returnable state.',
+          );
         }
 
         const damageByKey = this.buildDamageMap(items, rtnFull.items);
@@ -727,13 +844,17 @@ export class RtnService {
           });
         }
 
-        const restoreResult = await this.cancelReturnStock.restoreForReturnOrder({
-          rtnOrderId: rtn.id,
-          performedBy: actor.email,
-          tx,
-          damageByKey,
-        });
-        if (!restoreResult?.restored && !(restoreResult as any)?.alreadyRestored) {
+        const restoreResult =
+          await this.cancelReturnStock.restoreForReturnOrder({
+            rtnOrderId: rtn.id,
+            performedBy: actor.email,
+            tx,
+            damageByKey,
+          });
+        if (
+          !restoreResult?.restored &&
+          !(restoreResult as any)?.alreadyRestored
+        ) {
           // HONEST SETTLEMENT (audit item 7): a required stock leg could
           // not run (no warehouse resolvable, reservation missing,
           // allocations short). Fail the finalize — the transaction rolls
@@ -763,7 +884,10 @@ export class RtnService {
         await appendOrderTimeline(tx, rtn.id, [rtnTimelineEntry]);
 
         // Audit entry on the ORIGINAL order — it stays Delivered.
-        const original = await tx.order.findFirst({ where: { id: order.id }, include: { status: true } });
+        const original = await tx.order.findFirst({
+          where: { id: order.id },
+          include: { status: true },
+        });
         if (original) {
           await appendOrderTimeline(tx, order.id, [
             {
@@ -801,8 +925,11 @@ export class RtnService {
       }
 
       // ---- Full return: original → Returned + restoreForOrder ---------------
-      const returned = await tx.orderStatus.findFirst({ where: { name: 'Returned' } });
-      if (!returned) throw new Error('Order status configuration is incomplete');
+      const returned = await tx.orderStatus.findFirst({
+        where: { name: 'Returned' },
+      });
+      if (!returned)
+        throw new Error('Order status configuration is incomplete');
 
       // Heal path: order never reached Return Pending (dispatch advanced
       // without the order). Step it through first so the audit trail shows
@@ -812,7 +939,8 @@ export class RtnService {
         const returnPending = await tx.orderStatus.findFirst({
           where: { name: 'Return Pending' },
         });
-        if (!returnPending) throw new Error('Order status configuration is incomplete');
+        if (!returnPending)
+          throw new Error('Order status configuration is incomplete');
         await tx.order.update({
           where: { id: order.id },
           data: { statusId: returnPending.id },
@@ -858,7 +986,8 @@ export class RtnService {
           orderId: order.id,
           items: fullItems.map((it) => {
             const damaged =
-              damageByKey.get(`${it.productId ?? ''}::${it.variantId ?? ''}`) ?? 0;
+              damageByKey.get(`${it.productId ?? ''}::${it.variantId ?? ''}`) ??
+              0;
             return {
               productId: it.productId ?? '',
               variantId: it.variantId,
@@ -903,7 +1032,8 @@ export class RtnService {
 
       for (const item of fullItems) {
         const damaged =
-          damageByKey.get(`${item.productId ?? ''}::${item.variantId ?? ''}`) ?? 0;
+          damageByKey.get(`${item.productId ?? ''}::${item.variantId ?? ''}`) ??
+          0;
         restoredItems.push({
           productId: item.productId ?? '',
           variantId: item.variantId,
@@ -912,7 +1042,13 @@ export class RtnService {
         });
       }
 
-      return { raced: false, rtnDisplayId: null, rtnStatus: null, orderStatus: 'Returned', restoredItems };
+      return {
+        raced: false,
+        rtnDisplayId: null,
+        rtnStatus: null,
+        orderStatus: 'Returned',
+        restoredItems,
+      };
     });
 
     // Lost the race — report the settled state idempotently.
@@ -932,7 +1068,12 @@ export class RtnService {
           status: (result as any).orderStatus,
         },
         rtn: rtn
-          ? { id: rtn.id, displayId: rtn.displayId, status: rtn.status.name, itemCount: 0 }
+          ? {
+              id: rtn.id,
+              displayId: rtn.displayId,
+              status: rtn.status.name,
+              itemCount: 0,
+            }
           : null,
         restoredItems: [],
       };
@@ -948,8 +1089,13 @@ export class RtnService {
         }
       : null;
 
-    this.emitStatusChanged(order.id, order.displayId, (result as any).orderStatus);
-    if (rtnPreview) this.emitStatusChanged(rtnPreview.id, rtnPreview.displayId, 'Returned');
+    this.emitStatusChanged(
+      order.id,
+      order.displayId,
+      (result as any).orderStatus,
+    );
+    if (rtnPreview)
+      this.emitStatusChanged(rtnPreview.id, rtnPreview.displayId, 'Returned');
     this.invalidateAnalytics();
 
     return {
@@ -961,7 +1107,11 @@ export class RtnService {
         status: 'RETURNED',
         oldStatus: dispatch.status,
       },
-      order: { id: order.id, displayId: order.displayId, status: (result as any).orderStatus },
+      order: {
+        id: order.id,
+        displayId: order.displayId,
+        status: (result as any).orderStatus,
+      },
       rtn: rtnPreview,
       restoredItems,
     };
@@ -1028,8 +1178,15 @@ export class RtnService {
       now: string;
     },
   ): Promise<{ id: string }> {
-    const { orderId, dispatch, type, settlementItems, damageByKey, actor, now } =
-      input;
+    const {
+      orderId,
+      dispatch,
+      type,
+      settlementItems,
+      damageByKey,
+      actor,
+      now,
+    } = input;
     const existing = await tx.return.findFirst({
       where: {
         orderId,
@@ -1055,10 +1212,7 @@ export class RtnService {
       : [];
     const rows = settlementItems.map((it) => {
       const key = `${it.productId ?? ''}::${it.variantId ?? ''}`;
-      const damaged = Math.min(
-        it.quantity,
-        damageByKey.get(key) ?? 0,
-      );
+      const damaged = Math.min(it.quantity, damageByKey.get(key) ?? 0);
       const prev = previousRows.find(
         (r) => `${r?.productId ?? ''}::${r?.variantId ?? ''}` === key,
       );
@@ -1221,7 +1375,8 @@ export class RtnService {
 
   private async releaseManagedHold(
     tx: Prisma.TransactionClient,
-    product: { availabilityMode: string; manageStock: boolean } | null | undefined,
+    product:
+      { availabilityMode: string; manageStock: boolean } | null | undefined,
     productId: string,
     variantId: string | null,
     quantity: number,
@@ -1251,7 +1406,11 @@ export class RtnService {
     }
   }
 
-  private emitStatusChanged(orderId: string, displayId: string, statusName: string) {
+  private emitStatusChanged(
+    orderId: string,
+    displayId: string,
+    statusName: string,
+  ) {
     try {
       this.events.emit({
         type: 'order.status_changed',

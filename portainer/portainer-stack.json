@@ -1402,6 +1402,85 @@
       "default": "",
       "label": "Tenant-cohort allowlist for security-dashboard.reads (comma-separated tenant UUIDs; empty/* = all tenants)",
       "name": "DRIZZLE_CLOSURE_SECURITY_DASHBOARD_READS_TENANTS"
+    }    ,{
+      "default": "",
+      "label": "Closure flag override for import.reads (empty = off, fail-to-Prisma)",
+      "name": "DRIZZLE_CLOSURE_IMPORT_READS"
+    },
+    {
+      "default": "",
+      "label": "Tenant-cohort allowlist for import.reads (comma-separated tenant UUIDs; empty/* = all tenants)",
+      "name": "DRIZZLE_CLOSURE_IMPORT_READS_TENANTS"
+    }
+    ,{
+      "default": "",
+      "label": "Closure flag override for rtn.reads (empty = off, fail-to-Prisma)",
+      "name": "DRIZZLE_CLOSURE_RTN_READS"
+    },
+    {
+      "default": "",
+      "label": "Tenant-cohort allowlist for rtn.reads (comma-separated tenant UUIDs; empty/* = all tenants)",
+      "name": "DRIZZLE_CLOSURE_RTN_READS_TENANTS"
+    }
+    ,{
+      "default": "",
+      "label": "Closure flag override for system-settings.reads (empty = off, fail-to-Prisma)",
+      "name": "DRIZZLE_CLOSURE_SYSTEM_SETTINGS_READS"
+    },
+    {
+      "default": "",
+      "label": "Tenant-cohort allowlist for system-settings.reads (comma-separated tenant UUIDs; empty/* = all tenants)",
+      "name": "DRIZZLE_CLOSURE_SYSTEM_SETTINGS_READS_TENANTS"
+    }
+    ,{
+      "default": "",
+      "label": "Closure flag override for entitlements.reads (empty = off, fail-to-Prisma)",
+      "name": "DRIZZLE_CLOSURE_ENTITLEMENTS_READS"
+    },
+    {
+      "default": "",
+      "label": "Tenant-cohort allowlist for entitlements.reads (comma-separated tenant UUIDs; empty/* = all tenants)",
+      "name": "DRIZZLE_CLOSURE_ENTITLEMENTS_READS_TENANTS"
+    }
+    ,{
+      "default": "",
+      "label": "Closure flag override for job-applications.reads (empty = off, fail-to-Prisma)",
+      "name": "DRIZZLE_CLOSURE_JOB_APPLICATIONS_READS"
+    },
+    {
+      "default": "",
+      "label": "Tenant-cohort allowlist for job-applications.reads (comma-separated tenant UUIDs; empty/* = all tenants)",
+      "name": "DRIZZLE_CLOSURE_JOB_APPLICATIONS_READS_TENANTS"
+    }
+    ,{
+      "default": "",
+      "label": "Closure flag override for hr-self-service.reads (empty = off, fail-to-Prisma)",
+      "name": "DRIZZLE_CLOSURE_HR_SELF_SERVICE_READS"
+    },
+    {
+      "default": "",
+      "label": "Tenant-cohort allowlist for hr-self-service.reads (comma-separated tenant UUIDs; empty/* = all tenants)",
+      "name": "DRIZZLE_CLOSURE_HR_SELF_SERVICE_READS_TENANTS"
+    }
+    ,{
+      "default": "",
+      "label": "Closure flag override for delivery-areas.reads (empty = off, fail-to-Prisma)",
+      "name": "DRIZZLE_CLOSURE_DELIVERY_AREAS_READS"
+    },
+    {
+      "default": "",
+      "label": "Tenant-cohort allowlist for delivery-areas.reads (comma-separated tenant UUIDs; empty/* = all tenants)",
+      "name": "DRIZZLE_CLOSURE_DELIVERY_AREAS_READS_TENANTS"
+    }
+    ,{
+      "default": "",
+      "label": "Closure flag override for feed.reads (empty = off, fail-to-Prisma)",
+      "name": "DRIZZLE_CLOSURE_FEED_READS"
+    },
+    {
+      "default": "",
+      "label": "Tenant-cohort allowlist for feed.reads (comma-separated tenant UUIDs; empty/* = all tenants)",
+      "name": "DRIZZLE_CLOSURE_FEED_READS_TENANTS"
     }
   ]
 }

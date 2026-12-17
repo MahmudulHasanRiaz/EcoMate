@@ -21,12 +21,21 @@
  */
 import {
   ConflictException,
+  Inject,
   Injectable,
   Logger,
   NotFoundException,
+  Optional,
   ServiceUnavailableException,
 } from '@nestjs/common';
 import { PrismaService } from '../../prisma/prisma.service';
+import { DATABASE_SERVICE } from '../../database/database.module';
+import type { DatabaseService } from '../../database/database.service';
+import { CLOSURE_FLAGS, type ClosureFlagsService } from '../../database/flags';
+import {
+  StoresDrizzleRepository,
+  storesDrizzleRead,
+} from '../stores-drizzle.repository';
 import { SyncRunService } from '../sync/sync-run.service';
 import { SyncQueuesService } from '../sync/sync-queues.service';
 import { WEBHOOK_PRIORITY } from '../sync/webhook-priority';
@@ -96,7 +105,19 @@ export class WebhookFailuresService {
     private readonly prisma: PrismaService,
     private readonly runs: SyncRunService,
     private readonly queues: SyncQueuesService,
-  ) {}
+    // Drizzle read path (packet13f, 'stores.reads'): listFailures
+    // only; record/replay/ignore stay Prisma.
+    @Optional() @Inject(DATABASE_SERVICE) database?: DatabaseService,
+    @Optional()
+    @Inject(CLOSURE_FLAGS)
+    private flags?: ClosureFlagsService,
+  ) {
+    this.drizzleReads = database
+      ? new StoresDrizzleRepository(database)
+      : undefined;
+  }
+
+  private readonly drizzleReads?: StoresDrizzleRepository;
 
   /**
    * Record a failure (upsert). Delivery-keyed rows bump `occurrences`
@@ -139,15 +160,23 @@ export class WebhookFailuresService {
       ? (opts.status as 'OPEN' | 'RESOLVED' | 'IGNORED')
       : undefined;
     const where: Record<string, unknown> = { storeId, ...(status ? { status } : {}) };
-    const [total, data] = await Promise.all([
-      this.prisma.storeWebhookFailure.count({ where: where as any }),
-      this.prisma.storeWebhookFailure.findMany({
-        where: where as any,
-        orderBy: { lastSeenAt: 'desc' },
-        skip: (page - 1) * limit,
-        take: limit,
-      }),
-    ]);
+    const drizzle = storesDrizzleRead(this.flags, this.drizzleReads);
+    const { total, data } = drizzle
+      ? await drizzle.repository.webhookFailuresPage(
+          drizzle.tenantId, storeId, status, (page - 1) * limit, limit,
+        )
+      : await (async () => {
+          const [total, data] = await Promise.all([
+            this.prisma.storeWebhookFailure.count({ where: where as any }),
+            this.prisma.storeWebhookFailure.findMany({
+              where: where as any,
+              orderBy: { lastSeenAt: 'desc' },
+              skip: (page - 1) * limit,
+              take: limit,
+            }),
+          ]);
+          return { total, data };
+        })();
     return {
       data: data as unknown[],
       meta: { page, limit, total, totalPages: Math.max(1, Math.ceil(total / limit)) },

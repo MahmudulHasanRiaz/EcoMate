@@ -358,6 +358,27 @@ export class MarketingEntitiesService {
   }
 
   async listAssignments(level: MarketingEntityLevel, id: string) {
+    const drizzle = this.drizzleRead();
+    if (drizzle) {
+      // Secret-free entity existence check (packet13f): the
+      // Prisma loadEntity joins the token-bearing connection,
+      // which a pure read must never select.
+      const entity = await drizzle.repository.entityRead(
+        drizzle.tenantId, level, id,
+      );
+      if (!entity) {
+        throw new NotFoundException(
+          level === 'campaign'
+            ? 'Campaign not found'
+            : level === 'adset'
+              ? 'Ad set not found'
+              : 'Ad not found',
+        );
+      }
+      return drizzle.repository.assignmentsWithProductNames(
+        drizzle.tenantId, level, id,
+      );
+    }
     await this.loadEntity(level, id);
     const rows = await this.prisma.marketingProductAssignment.findMany({
       where: { level, ...this.entityFk(level, id) },
@@ -552,14 +573,33 @@ export class MarketingEntitiesService {
    * products are excluded. Suggestions are NOT applied here.
    */
   async suggestProducts(level: MarketingEntityLevel, id: string) {
-    const entity = await this.loadEntity(level, id);
+    const drizzle = this.drizzleRead();
+    const entity: { name: string; landingUrl?: string | null } = drizzle
+      ? await (async () => {
+          const read = await drizzle.repository.entityRead(
+            drizzle.tenantId, level, id,
+          );
+          if (!read) {
+            throw new NotFoundException(
+              level === 'campaign'
+                ? 'Campaign not found'
+                : level === 'adset'
+                  ? 'Ad set not found'
+                  : 'Ad not found',
+            );
+          }
+          return read;
+        })()
+      : await this.loadEntity(level, id);
     const assigned = new Set(
       (await this.listAssignments(level, id)).map((a: any) => a.productId),
     );
-    const products = await this.prisma.product.findMany({
-      select: { id: true, name: true, slug: true },
-      take: 5000,
-    });
+    const products: any[] = drizzle
+      ? await drizzle.repository.productSlugScan(drizzle.tenantId)
+      : await this.prisma.product.findMany({
+          select: { id: true, name: true, slug: true },
+          take: 5000,
+        });
     const suggestions = new Map<
       string,
       {
@@ -607,19 +647,28 @@ export class MarketingEntitiesService {
         : level === 'adset'
           ? { adSetId: id }
           : { adId: id };
-    const attributions = await this.prisma.orderAttribution.findMany({
-      where: attributionWhere,
-      select: { orderId: true },
-      take: 500,
-    });
+    const mix = drizzle
+      ? await drizzle.repository.attributionMixInputs(
+          drizzle.tenantId, level, id,
+        )
+      : null;
+    const attributions = mix
+      ? mix.orderIds.map((orderId) => ({ orderId }))
+      : await this.prisma.orderAttribution.findMany({
+          where: attributionWhere,
+          select: { orderId: true },
+          take: 500,
+        });
     if (attributions.length >= 3) {
-      const items = await this.prisma.orderItem.findMany({
-        where: {
-          orderId: { in: attributions.map((a) => a.orderId) },
-          productId: { not: null },
-        },
-        select: { productId: true },
-      });
+      const items = mix
+        ? mix.itemProductIds.map((productId) => ({ productId }))
+        : await this.prisma.orderItem.findMany({
+            where: {
+              orderId: { in: attributions.map((a) => a.orderId) },
+              productId: { not: null },
+            },
+            select: { productId: true },
+          });
       const counts = new Map<string, number>();
       for (const item of items) {
         if (item.productId) {

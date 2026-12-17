@@ -1,8 +1,10 @@
 import {
   BadRequestException,
   ForbiddenException,
+  Inject,
   Injectable,
   NotFoundException,
+  Optional,
 } from '@nestjs/common';
 import { FeatureFlagsService } from '@ecomate/feature-flags';
 import { Readable } from 'stream';
@@ -16,6 +18,14 @@ import {
   sanitizeCvOriginalName,
   validateCvBuffer,
 } from './cv-file';
+import { DATABASE_SERVICE } from '../database/database.module';
+import type { DatabaseService } from '../database/database.service';
+import {
+  CLOSURE_FLAGS,
+  type ClosureFlagsService,
+} from '../database/flags';
+import { getTenantContext, requireTenantId } from '../tenancy/tenant-context';
+import { JobApplicationsDrizzleRepository } from './job-applications-drizzle.repository';
 import { ApplyJobDto } from './dto/apply-job.dto';
 import { UpdateJobApplicationDto } from './dto/update-job-application.dto';
 
@@ -43,11 +53,60 @@ function toPerPage(value?: string): number {
 
 @Injectable()
 export class JobApplicationsService {
+  private readonly drizzleReads?: JobApplicationsDrizzleRepository;
+
   constructor(
     private readonly prisma: PrismaService,
     private readonly storage: StorageService,
     private readonly featureFlags: FeatureFlagsService,
-  ) {}
+    // Optional (appended last) so existing tests/boot without the
+    // database modules keep working on Prisma (fail-to-Prisma);
+    // construction never connects (lazy pool).
+    @Optional() @Inject(DATABASE_SERVICE) database?: DatabaseService,
+    @Optional()
+    @Inject(CLOSURE_FLAGS)
+    private flags?: ClosureFlagsService,
+  ) {
+    this.drizzleReads = database
+      ? new JobApplicationsDrizzleRepository(database)
+      : undefined;
+  }
+
+  /**
+   * Dual-path read selection (packet13-D, tags pattern):
+   * 'job-applications.reads' via DRIZZLE_CLOSURES /
+   * DRIZZLE_CLOSURE_JOB_APPLICATIONS_READS (+ cohort), gated by
+   * DRIZZLE_DATABASE_ENABLED. Anything else is Prisma; rollback
+   * is flipping the flag off. Pure reads only
+   * (listAdmin/findAdmin/downloadCv metadata); apply/update/
+   * deleteCv stay Prisma pinned incl. internal loads. The
+   * registry entry + env companions land in the integration
+   * packet; until then the key is unknown to the shipped
+   * registry and this fails to Prisma. Enabled but unwired
+   * throws rather than silently serving Prisma.
+   */
+  private drizzleRead(): {
+    repository: JobApplicationsDrizzleRepository;
+    tenantId: string;
+  } | null {
+    const tenantId = getTenantContext()?.tenantId;
+    if (
+      !this.flags?.isClosureEnabled(
+        'job-applications.reads',
+        tenantId,
+      )
+    ) {
+      return null;
+    }
+    if (!this.drizzleReads) {
+      throw new Error(
+        'Closure "job-applications.reads" is enabled but ' +
+          'DatabaseService is not wired into JobApplicationsModule; ' +
+          'refusing to silently fall back to Prisma',
+      );
+    }
+    return { repository: this.drizzleReads, tenantId: requireTenantId() };
+  }
 
   // ── Public apply ────────────────────────────────────────────────────────
   // The feature gate is enforced HERE, server-side: the storefront's flag
@@ -131,6 +190,15 @@ export class JobApplicationsService {
     assertCareersFeature(this.featureFlags);
     const page = toPage(query.page);
     const perPage = toPerPage(query.perPage);
+    const drizzle = this.drizzleRead();
+    if (drizzle) {
+      return drizzle.repository.listAdmin(drizzle.tenantId, {
+        jobId: query.jobId,
+        status: query.status,
+        page,
+        perPage,
+      });
+    }
     const where: Record<string, unknown> = {};
     if (query.jobId) where.jobPostingId = query.jobId;
     if (query.status) where.status = query.status;
@@ -155,6 +223,15 @@ export class JobApplicationsService {
 
   async findAdmin(id: string) {
     assertCareersFeature(this.featureFlags);
+    const drizzle = this.drizzleRead();
+    if (drizzle) {
+      const application = await drizzle.repository.findAdmin(
+        drizzle.tenantId,
+        id,
+      );
+      if (!application) throw new NotFoundException('Application not found');
+      return application;
+    }
     const application = await this.prisma.jobApplication.findFirst({
       where: { id },
       include: {
@@ -250,10 +327,13 @@ export class JobApplicationsService {
     mimeType: string;
   }> {
     assertCareersFeature(this.featureFlags);
-    const application = await this.prisma.jobApplication.findFirst({
-      where: { id },
-      select: { cvUrl: true, cvOriginalName: true },
-    });
+    const drizzle = this.drizzleRead();
+    const application = drizzle
+      ? await drizzle.repository.findCvMeta(drizzle.tenantId, id)
+      : await this.prisma.jobApplication.findFirst({
+          where: { id },
+          select: { cvUrl: true, cvOriginalName: true },
+        });
     if (!application) throw new NotFoundException('Application not found');
     if (!application.cvUrl) {
       throw new NotFoundException('CV not available for this application');

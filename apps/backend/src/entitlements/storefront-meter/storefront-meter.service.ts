@@ -1,8 +1,10 @@
 import {
+  Inject,
   Injectable,
   Logger,
   OnModuleDestroy,
   OnModuleInit,
+  Optional,
 } from '@nestjs/common';
 import {
   EMPTY_SWU_COUNTERS,
@@ -20,6 +22,13 @@ import { runWithTenant } from '../../tenancy/tenant-context';
 import { PrismaService } from '../../prisma/prisma.service';
 import { UsageWindow } from '../tenant-limits.service';
 import { SwuCounterField } from './storefront-meter.classify';
+import { DATABASE_SERVICE } from '../../database/database.module';
+import type { DatabaseService } from '../../database/database.service';
+import { CLOSURE_FLAGS, type ClosureFlagsService } from '../../database/flags';
+import {
+  EntitlementsDrizzleRepository,
+  selectEntitlementsReads,
+} from '../entitlements-drizzle.repository';
 
 /**
  * SWU meter service — the backend half of the SWU counting point
@@ -94,8 +103,26 @@ export class StorefrontMeterService implements OnModuleInit, OnModuleDestroy {
   /** In-memory buckets, keyed `${tenantId}|${YYYY-MM-DD Dhaka}`. */
   private readonly buckets = new Map<BucketKey, SwuCounters>();
   private flushTimer: NodeJS.Timeout | null = null;
+  private readonly drizzleReads?: EntitlementsDrizzleRepository;
 
-  constructor(private readonly prisma: PrismaService) {}
+  /**
+   * Optional DatabaseService/ClosureFlagsService: flag-off and
+   * existing specs keep the Prisma path (fail-to-Prisma). The
+   * flush increment-upsert is a write closure and stays
+   * Prisma-pinned; only getSwuUsage reads are dual-path
+   * ('entitlements.reads', packet13-C).
+   */
+  constructor(
+    private readonly prisma: PrismaService,
+    @Optional() @Inject(DATABASE_SERVICE) database?: DatabaseService,
+    @Optional()
+    @Inject(CLOSURE_FLAGS)
+    private flags?: ClosureFlagsService,
+  ) {
+    this.drizzleReads = database
+      ? new EntitlementsDrizzleRepository(database)
+      : undefined;
+  }
 
   onModuleInit(): void {
     if (process.env.NODE_ENV === 'test') return;
@@ -199,9 +226,7 @@ export class StorefrontMeterService implements OnModuleInit, OnModuleDestroy {
           `SWU flush failed for tenant ${tenantId} on ${date}: ${error instanceof Error ? error.message : String(error)}`,
         );
         const existing = this.buckets.get(key) ?? { ...EMPTY_SWU_COUNTERS };
-        for (const field of Object.keys(counters) as Array<
-          keyof SwuCounters
-        >) {
+        for (const field of Object.keys(counters) as Array<keyof SwuCounters>) {
           existing[field] += counters[field];
         }
         this.buckets.set(key, existing);
@@ -230,6 +255,24 @@ export class StorefrontMeterService implements OnModuleInit, OnModuleDestroy {
     const range = dhakaDayRange(window);
     const from = range.from;
     const to = range.to;
+    const drizzle = selectEntitlementsReads(this.flags, this.drizzleReads);
+    if (drizzle) {
+      const counters: SwuCounters = {
+        ...EMPTY_SWU_COUNTERS,
+        ...(await drizzle.repository.swuCounterSums(
+          drizzle.tenantId,
+          from,
+          to ?? null,
+        )),
+      };
+      return {
+        counters,
+        swu: computeSwu(counters, SWU_WEIGHTS),
+        weightsVersion: SWU_WEIGHTS_VERSION,
+        from,
+        to: window?.to ?? new Date(),
+      };
+    }
     const rows = await this.prisma.swuDailyCounter.findMany({
       where: {
         date: to ? { gte: from, lt: to } : { gte: from },

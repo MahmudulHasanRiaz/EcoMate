@@ -116,8 +116,14 @@ export class MarketingFundingService {
     perPage = Math.min(100, Math.max(1, Math.floor(perPage) || 20));
     const where: any = {};
     if (adAccountId) where.adAccountId = adAccountId;
-    const [data, total] = await Promise.all([
-      this.prisma.marketingFundingEntry.findMany({
+    const drizzle = this.drizzleRead();
+    const { data, total } = drizzle
+      ? await drizzle.repository.fundingEntriesPage(
+          drizzle.tenantId, page, perPage, adAccountId,
+        )
+      : await (async () => {
+          const [data, total] = await Promise.all([
+            this.prisma.marketingFundingEntry.findMany({
         where,
         include: {
           adAccount: true,
@@ -127,8 +133,10 @@ export class MarketingFundingService {
         skip: (page - 1) * perPage,
         take: perPage,
       }),
-      this.prisma.marketingFundingEntry.count({ where }),
-    ]);
+            this.prisma.marketingFundingEntry.count({ where }),
+          ]);
+          return { data, total };
+        })();
     return {
       data,
       total,

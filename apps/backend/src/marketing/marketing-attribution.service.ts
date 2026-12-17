@@ -553,14 +553,23 @@ export class MarketingAttributionService {
   /** SystemSetting key holding the operator-defined utm value → campaign map. */
   static readonly CAMPAIGN_ALIAS_KEY = 'marketing_campaign_aliases';
 
-  /** Raw alias map: lowercased utm/source value → campaign id. */
+  /** Raw alias map: lowercased utm/source value → campaign id.
+   * Prisma path (matchCampaign/capture write closure stays
+   * Prisma); listCampaignAliases uses the key-pinned Drizzle
+   * read when the closure is enabled. */
   private async campaignAliases(): Promise<Record<string, string>> {
     const setting = await this.prisma.systemSetting.findFirst({
       where: { key: MarketingAttributionService.CAMPAIGN_ALIAS_KEY },
     });
-    if (!setting?.value) return {};
+    return this.parseCampaignAliases(setting?.value);
+  }
+
+  private parseCampaignAliases(
+    value: string | null | undefined,
+  ): Record<string, string> {
+    if (!value) return {};
     try {
-      const parsed = JSON.parse(setting.value);
+      const parsed = JSON.parse(value);
       if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed))
         return {};
       const out: Record<string, string> = {};
@@ -583,13 +592,20 @@ export class MarketingAttributionService {
   async listCampaignAliases(): Promise<
     Array<{ utmValue: string; campaignId: string; campaignName: string | null }>
   > {
-    const map = await this.campaignAliases();
+    const drizzle = this.drizzleRead();
+    const map = drizzle
+      ? this.parseCampaignAliases(
+          await drizzle.repository.campaignAliasSettingValue(drizzle.tenantId),
+        )
+      : await this.campaignAliases();
     const ids = [...new Set(Object.values(map))];
     if (!ids.length) return [];
-    const campaigns = await this.prisma.marketingCampaign.findMany({
-      where: { id: { in: ids } },
-      select: { id: true, name: true },
-    });
+    const campaigns: any[] = drizzle
+      ? await drizzle.repository.campaignNamesByIds(drizzle.tenantId, ids)
+      : await this.prisma.marketingCampaign.findMany({
+          where: { id: { in: ids } },
+          select: { id: true, name: true },
+        });
     const nameById = new Map(campaigns.map((c) => [c.id, c.name]));
     return Object.entries(map)
       .map(([utmValue, campaignId]) => ({

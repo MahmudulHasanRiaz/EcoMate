@@ -11,12 +11,21 @@
  */
 import {
   BadRequestException,
+  Inject,
   Injectable,
   Logger,
   NotFoundException,
+  Optional,
 } from '@nestjs/common';
 import { randomUUID } from 'crypto';
 import { PrismaService } from '../../prisma/prisma.service';
+import { DATABASE_SERVICE } from '../../database/database.module';
+import type { DatabaseService } from '../../database/database.service';
+import { CLOSURE_FLAGS, type ClosureFlagsService } from '../../database/flags';
+import {
+  StoresDrizzleRepository,
+  storesDrizzleRead,
+} from '../stores-drizzle.repository';
 import { StoreAvailabilityService } from './store-availability.service';
 
 export const BULK_BG_THRESHOLD = 50;
@@ -77,21 +86,58 @@ export class DistributionService {
   constructor(
     private readonly prisma: PrismaService,
     private readonly availability: StoreAvailabilityService,
-  ) {}
+    // Drizzle read path (packet13f, 'stores.reads'): getAvailability
+    // + listRules only; every write/bulk/sweep stays Prisma.
+    @Optional() @Inject(DATABASE_SERVICE) database?: DatabaseService,
+    @Optional()
+    @Inject(CLOSURE_FLAGS)
+    private flags?: ClosureFlagsService,
+  ) {
+    this.drizzleReads = database
+      ? new StoresDrizzleRepository(database)
+      : undefined;
+  }
+
+  private readonly drizzleReads?: StoresDrizzleRepository;
+
+  private drizzleRead() {
+    return storesDrizzleRead(this.flags, this.drizzleReads);
+  }
 
   // ── Resolved view ────────────────────────────────────────────────
 
   async getAvailability(productId: string): Promise<ProductAvailabilityView> {
-    const product = await this.requireProduct(productId);
+    const drizzle = this.drizzleRead();
+    let product: any;
+    let stores: any[];
+    let assignments: any[];
+    let rules: any[];
+    let parentOf: Map<string, string | null>;
+    if (drizzle) {
+      const inputs = await drizzle.repository.availabilityInputs(
+        drizzle.tenantId, productId,
+      );
+      if (!inputs.product) throw new NotFoundException('Product not found');
+      product = inputs.product;
+      stores = inputs.stores;
+      assignments = inputs.assignments;
+      rules = inputs.rules;
+      parentOf = new Map(
+        inputs.categories.map((c: any) => [c.id, c.parentId]),
+      );
+    } else {
+      product = await this.requireProduct(productId);
+      stores = await this.prisma.store.findMany({ orderBy: { createdAt: 'asc' } });
+      assignments = await this.prisma.productStoreAssignment.findMany({
+        where: { productId },
+      });
+      rules = await this.prisma.storeAvailabilityRule.findMany({
+        where: { storeId: { in: stores.map((s) => s.id) } },
+      });
+      parentOf = await this.categoryParentMap();
+    }
     const globalActive = product.status === 'active' && product.isActive === true;
-    const stores = await this.prisma.store.findMany({ orderBy: { createdAt: 'asc' } });
-    const assignments = await this.prisma.productStoreAssignment.findMany({
-      where: { productId },
-    });
     const overrideByStore = new Map(assignments.map((a) => [a.storeId, a.available]));
-    const rules = await this.prisma.storeAvailabilityRule.findMany({
-      where: { storeId: { in: stores.map((s) => s.id) } },
-    });
     const rulesByStore = new Map<string, RuleRecord[]>();
     for (const r of rules) {
       const list = rulesByStore.get(r.storeId) ?? [];
@@ -102,7 +148,6 @@ export class DistributionService {
       });
       rulesByStore.set(r.storeId, list);
     }
-    const parentOf = await this.categoryParentMap();
     const directCategories = this.directCategories(product);
 
     const view: StoreAvailabilityRow[] = stores.map((store) => {
@@ -315,20 +360,35 @@ export class DistributionService {
   // ── Category rules ───────────────────────────────────────────────
 
   async listRules(storeId?: string) {
-    let storeFilter: { storeId: string } | Record<string, never> = {};
-    if (storeId) {
-      const store = await this.requireStore(storeId);
+    const drizzle = this.drizzleRead();
+    let rules: any[];
+    let categories: any[];
+    if (drizzle) {
+      const inputs = await drizzle.repository.availabilityRulesInputs(
+        drizzle.tenantId, storeId,
+      );
+      if (storeId && inputs.storeKind === null) {
+        throw new NotFoundException('Store not found');
+      }
       // Reads are truthful: NATIVE can hold no rules — return [] (writes 400).
-      if (store.kind === 'NATIVE') return [];
-      storeFilter = { storeId };
+      if (inputs.storeKind === 'NATIVE') return [];
+      rules = inputs.rules;
+      categories = inputs.categories;
+    } else {
+      let storeFilter: { storeId: string } | Record<string, never> = {};
+      if (storeId) {
+        const store = await this.requireStore(storeId);
+        if (store.kind === 'NATIVE') return [];
+        storeFilter = { storeId };
+      }
+      [rules, categories] = await Promise.all([
+        this.prisma.storeAvailabilityRule.findMany({
+          where: storeFilter,
+          orderBy: { createdAt: 'asc' },
+        }),
+        this.prisma.category.findMany({ select: { id: true, name: true, slug: true, parentId: true } }),
+      ]);
     }
-    const [rules, categories] = await Promise.all([
-      this.prisma.storeAvailabilityRule.findMany({
-        where: storeFilter,
-        orderBy: { createdAt: 'asc' },
-      }),
-      this.prisma.category.findMany({ select: { id: true, name: true, slug: true, parentId: true } }),
-    ]);
     const byId = new Map(categories.map((c) => [c.id, c]));
     return rules.map((r) => ({
       storeId: r.storeId,
