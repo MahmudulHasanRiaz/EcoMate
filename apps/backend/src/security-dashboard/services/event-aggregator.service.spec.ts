@@ -50,11 +50,12 @@ describe('EventAggregatorService', () => {
     expect(executedRaw).toHaveLength(1);
     const sql = executedRaw[0];
     const selectExpr = `date_trunc('hour', "timestamp" AT TIME ZONE 'Asia/Dhaka') AT TIME ZONE 'Asia/Dhaka' as bucket`;
-    const groupExpr = `GROUP BY "tenant", date_trunc('hour', "timestamp" AT TIME ZONE 'Asia/Dhaka') AT TIME ZONE 'Asia/Dhaka', "eventType", "severity", "category"`;
+    const groupExpr = `GROUP BY "tenant_id", "tenant", date_trunc('hour', "timestamp" AT TIME ZONE 'Asia/Dhaka') AT TIME ZONE 'Asia/Dhaka', "eventType", "severity", "category"`;
     expect(sql).toContain(selectExpr);
     expect(sql).toContain(groupExpr);
     // Never group by the naive UTC expression — SELECT and GROUP BY must agree.
     expect(sql).not.toContain(`GROUP BY "tenant", date_trunc('hour', "timestamp")`);
+    expect(sql).toContain('ON CONFLICT ("tenant_id", "tenant", "bucket"');
     expect(prisma.$executeRawUnsafe).toHaveBeenCalledWith(expect.any(String), from.toISOString(), to.toISOString());
   });
 
@@ -66,8 +67,9 @@ describe('EventAggregatorService', () => {
     expect(executedRaw).toHaveLength(1);
     const sql = executedRaw[0];
     expect(sql).toContain(`date_trunc('day', "timestamp" AT TIME ZONE 'Asia/Dhaka')::date as day`);
-    expect(sql).toContain(`GROUP BY "tenant", date_trunc('day', "timestamp" AT TIME ZONE 'Asia/Dhaka')::date, "eventType", "severity", "category"`);
+    expect(sql).toContain(`GROUP BY "tenant_id", "tenant", date_trunc('day', "timestamp" AT TIME ZONE 'Asia/Dhaka')::date, "eventType", "severity", "category"`);
     expect(sql).not.toContain(`GROUP BY "tenant", date_trunc('day', "timestamp")`);
+    expect(sql).toContain('ON CONFLICT ("tenant_id", "tenant", "date"');
   });
 
   it('cleanExpiredEvents removes stale aggregates past the cutoff', async () => {

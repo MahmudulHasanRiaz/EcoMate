@@ -2901,7 +2901,7 @@ model SecurityEventHourly {
   count     Int                   @default(0)
   updatedAt DateTime              @updatedAt @db.Timestamptz(6)
 
-  @@unique([tenant, bucket, eventType, severity, category], map: "SecurityEventHourly_tenant_bucket_eventType_severity_cate_key")
+  @@unique([tenantId, tenant, bucket, eventType, severity, category], map: "SecurityEventHourly_tenant_id_tenant_bucket_eventType_sev_key")
   @@index([tenantId, tenant, bucket])
   @@index([tenantId, tenant, bucket, severity])
 }
@@ -2918,7 +2918,7 @@ model SecurityEventDaily {
   count     Int                   @default(0)
   updatedAt DateTime              @updatedAt @db.Timestamptz(6)
 
-  @@unique([tenant, date, eventType, severity, category], map: "SecurityEventDaily_tenant_date_eventType_severity_categor_key")
+  @@unique([tenantId, tenant, date, eventType, severity, category], map: "SecurityEventDaily_tenant_id_tenant_date_eventType_severit_key")
   @@index([tenantId, tenant, date])
   @@index([tenantId, tenant, date, severity])
 }
@@ -2934,7 +2934,7 @@ model SecurityBlockDaily {
   count     Int      @default(0)
   updatedAt DateTime @updatedAt @db.Timestamptz(6)
 
-  @@unique([tenant, date, blockSource, targetType])
+  @@unique([tenantId, tenant, date, blockSource, targetType], map: "SecurityBlockDaily_tenant_id_tenant_date_blockSource_targ_key")
   @@index([tenantId, tenant, date])
 }
 
