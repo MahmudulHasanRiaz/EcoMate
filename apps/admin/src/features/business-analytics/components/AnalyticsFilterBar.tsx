@@ -4,7 +4,11 @@ import { useState } from 'react'
 import { useQuery } from '@tanstack/react-query'
 import { Calendar as CalendarIcon, ChevronDown, X } from 'lucide-react'
 import { Button } from '@/components/ui/button'
-import { CHANNEL_OPTIONS, ACQUISITION_OPTIONS } from '@/features/orders/sales-channel-options'
+import { ACQUISITION_OPTIONS, normalizeSourcePlatforms, type SourcePlatformView } from '@/features/orders/sales-channel-options'
+import { channelEntitiesApi } from '@/features/channels/entities-api'
+import { storesApi } from '@/features/channels/api'
+import { apiClient } from '@/lib/api-client'
+import { useAdminLanguage } from '@/lib/language'
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from '@/components/ui/collapsible'
 import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover'
 import { Calendar as CalendarComponent } from '@/components/ui/calendar'
@@ -22,7 +26,15 @@ const SOURCES = ['POS', 'ECOMMERCE', 'MANUAL']
 // The canonical Channel list comes from the shared vocabulary instead of a
 // second hand-maintained copy of the enum.
 const SALES_CHANNELS = ['CALL', 'FACEBOOK', 'INSTAGRAM', 'TIKTOK', 'MESSENGER', 'WHATSAPP', 'THREADS', 'WALK_IN', 'WEBSITE', 'OFFLINE', 'POS', 'OTHER']
-const CANONICAL_CHANNELS = CHANNEL_OPTIONS.map((c) => ({ value: c.value, label: c.label }))
+// Boss hierarchy (2026-12-17): Channel first — Website / POS / Messaging
+// (Phone Call retained last), then the channel-dependent source, then
+// platform, then acquisition.
+const CANONICAL_CHANNELS = [
+  { value: 'WEBSITE', label: 'Website', labelBn: 'ওয়েবসাইট' },
+  { value: 'POS', label: 'POS', labelBn: 'পিওএস' },
+  { value: 'MESSAGING', label: 'Messaging', labelBn: 'মেসেজিং' },
+  { value: 'PHONE_CALL', label: 'Phone Call', labelBn: 'ফোন কল' },
+]
 const CANONICAL_SOURCES = ACQUISITION_OPTIONS.map((a) => ({ value: a.value, label: a.label }))
 const SEGMENTS = ['new', 'returning', 'vip']
 const OUTCOMES = ['delivered', 'returned', 'in_fulfilment', 'cancelled']
@@ -58,7 +70,7 @@ function DimSelect({
     <label className="flex min-w-0 flex-col justify-end gap-1 text-xs text-muted-foreground">
       <span className="leading-tight">{label}</span>
       <Select value={value ?? '__all'} disabled={disabled || loading} onValueChange={(v) => onPick(v === '__all' ? undefined : v)}>
-        <SelectTrigger className="tap-h h-10 w-full min-w-0 cursor-pointer text-xs sm:w-36">
+        <SelectTrigger className="tap-h h-10 w-full min-w-0 cursor-pointer rounded-[4px] text-xs sm:w-36">
           <SelectValue placeholder={loading ? 'Loading…' : placeholder} />
         </SelectTrigger>
         <SelectContent>
@@ -117,10 +129,49 @@ export function AnalyticsFilterBar({ value, onChange }: Props) {
     staleTime: 5 * 60_000,
   })
 
+  const bn = useAdminLanguage().language === 'bn'
+  const L = (en: string, bnText: string) => (bn ? bnText : en)
+  const { data: platforms } = useQuery({
+    queryKey: ['filter-bar-source-platforms'],
+    queryFn: () => apiClient.get<SourcePlatformView[]>('/sales-channel/sources').then((r) => normalizeSourcePlatforms(r.data)),
+    staleTime: 5 * 60_000,
+  })
+  const { data: msgEntities } = useQuery({
+    queryKey: ['filter-bar-msg-entities'],
+    queryFn: () => channelEntitiesApi.entities('MESSAGING'),
+    enabled: value.channel === 'MESSAGING',
+    staleTime: 5 * 60_000,
+  })
+  const { data: showrooms } = useQuery({
+    queryKey: ['filter-bar-showrooms'],
+    queryFn: () => channelEntitiesApi.showrooms(),
+    enabled: value.channel === 'POS',
+    staleTime: 5 * 60_000,
+  })
+  const { data: websites } = useQuery({
+    queryKey: ['filter-bar-websites'],
+    queryFn: () => storesApi.list(),
+    enabled: value.channel === 'WEBSITE',
+    staleTime: 5 * 60_000,
+  })
+  const platformOptions = (platforms ?? []).filter((p) => p.enabled !== false).map((p) => ({ value: p.slug, label: p.displayName }))
+  const entityOptions =
+    value.channel === 'WEBSITE'
+      ? (websites ?? []).map((w) => ({ value: w.domainNormalised || w.name, label: w.name }))
+      : value.channel === 'POS'
+        ? (showrooms ?? []).map((sh) => ({ value: sh.name, label: sh.name }))
+        : value.channel === 'MESSAGING'
+          ? (msgEntities ?? [])
+              .filter((e) => !value.sourceSlug || (e.platform ?? '').toLowerCase() === value.sourceSlug.toLowerCase())
+              .map((e) => ({ value: e.name, label: e.username ? `${e.name} (@${e.username})` : e.name }))
+          : []
+  const entityLabel =
+    value.channel === 'WEBSITE' ? L('Website', 'ওয়েবসাইট') : value.channel === 'POS' ? L('Showroom', 'শোরুম') : L('Page / Account', 'পেজ / অ্যাকাউন্ট')
+
   const presets = DATE_PRESETS.filter((p) => (PRESET_KEYS as readonly string[]).includes(p.key) && p.key !== 'custom')
-  const activeCount = [value.source, value.salesChannel, value.marketingSource, value.paymentMethod, value.categoryId, value.location, value.customerSegment, value.deliveryOutcome, value.collectionStatus].filter(Boolean).length
+  const activeCount = [value.channel, value.channelEntity, value.sourceSlug, value.acquisitionType, value.source, value.salesChannel, value.marketingSource, value.paymentMethod, value.categoryId, value.location, value.customerSegment, value.deliveryOutcome, value.collectionStatus].filter(Boolean).length
   // Secondary dims live behind "More filters" — their active count badges the trigger.
-  const hiddenActive = [value.collectionStatus, value.categoryId, value.marketingSource, value.paymentMethod, value.location].filter(Boolean).length
+  const hiddenActive = [value.source, value.collectionStatus, value.categoryId, value.marketingSource, value.paymentMethod, value.location].filter(Boolean).length
 
   return (
     <div data-testid="analytics-filter-bar" className="flex min-w-0 flex-col gap-2">
@@ -132,12 +183,12 @@ export function AnalyticsFilterBar({ value, onChange }: Props) {
           data-testid="analytics-preset-row"
           className="flex min-w-0 flex-1 items-center overflow-x-auto py-0.5 no-scrollbar"
         >
-          <div className="inline-flex min-h-9 shrink-0 flex-nowrap items-center gap-1 rounded-xl bg-muted p-1 text-muted-foreground border border-border/50 sm:gap-0">
+          <div className="inline-flex min-h-9 shrink-0 flex-nowrap items-center gap-1 rounded-[4px] bg-muted p-1 text-muted-foreground border border-border/50 sm:gap-0">
           {presets.map((p) => (
             <button
               key={p.key}
               onClick={() => set({ preset: p.key, startDate: undefined, endDate: undefined })}
-              className={`shrink-0 whitespace-nowrap rounded-lg px-2.5 py-1.5 min-h-8 cursor-pointer text-xs font-bold transition-all duration-200 sm:px-3 ${
+              className={`shrink-0 whitespace-nowrap rounded-[4px] px-2.5 py-1.5 min-h-8 cursor-pointer text-xs font-bold transition-all duration-200 sm:px-3 ${
                 value.preset === p.key ? 'bg-background text-foreground shadow-sm' : 'hover:bg-background/40 hover:text-foreground/90'
               }`}
             >
@@ -147,7 +198,7 @@ export function AnalyticsFilterBar({ value, onChange }: Props) {
           <Popover open={customOpen} onOpenChange={setCustomOpen}>
             <PopoverTrigger asChild>
               <button
-                className={`inline-flex shrink-0 items-center gap-1.5 whitespace-nowrap rounded-lg px-2.5 py-1.5 min-h-8 cursor-pointer text-xs font-bold transition-all duration-200 sm:px-3 ${
+                className={`inline-flex shrink-0 items-center gap-1.5 whitespace-nowrap rounded-[4px] px-2.5 py-1.5 min-h-8 cursor-pointer text-xs font-bold transition-all duration-200 sm:px-3 ${
                   value.preset === 'custom' ? 'bg-background text-foreground shadow-sm' : 'hover:bg-background/40 hover:text-foreground/90'
                 }`}
               >
@@ -207,10 +258,20 @@ export function AnalyticsFilterBar({ value, onChange }: Props) {
             boxes wrapping unevenly and overflowing; from sm up the
             original inline row. */}
         <div data-testid="analytics-filter-grid" className="grid grid-cols-2 gap-2 sm:flex sm:flex-wrap sm:items-end">
-          <DimSelect label="Source System" value={value.source} placeholder="All sources" options={SOURCES.map((s) => ({ value: s, label: s }))} onPick={(v) => set({ source: v })} />
-          {/* Canonical dimension — the four venues, no platform names mixed in. */}
-          <DimSelect label="Channel" value={value.channel} placeholder="All channels" options={CANONICAL_CHANNELS} onPick={(v) => set({ channel: v })} />
-          <DimSelect label="Acquisition" value={value.acquisitionType} placeholder="Any acquisition" options={CANONICAL_SOURCES} onPick={(v) => set({ acquisitionType: v })} />
+          {/* 1) Channel first (Boss hierarchy). Changing it clears the
+              dependent source + platform so stale combos never filter. */}
+          <DimSelect label={L('Channel', 'চ্যানেল')} value={value.channel} placeholder={L('All channels', 'সব চ্যানেল')} options={CANONICAL_CHANNELS.map((c) => ({ value: c.value, label: bn ? c.labelBn : c.label }))} onPick={(v) => set({ channel: v, channelEntity: undefined, sourceSlug: undefined })} />
+          {/* 2) Channel-dependent source: Website→websites, POS→showrooms,
+              Messaging→page/account (platform narrows it below). */}
+          {value.channel && value.channel !== 'PHONE_CALL' ? (
+            <DimSelect label={entityLabel} value={value.channelEntity} placeholder={L('All', 'সব')} options={entityOptions} onPick={(v) => set({ channelEntity: v })} />
+          ) : null}
+          {/* 3) Platform (Website + Messaging); POS has no platform. */}
+          {value.channel === 'WEBSITE' || value.channel === 'MESSAGING' ? (
+            <DimSelect label={L('Platform', 'প্ল্যাটফর্ম')} value={value.sourceSlug} placeholder={L('All platforms', 'সব প্ল্যাটফর্ম')} options={platformOptions} onPick={(v) => set({ sourceSlug: v, channelEntity: value.channel === 'MESSAGING' ? undefined : value.channelEntity })} />
+          ) : null}
+          {/* 4) Acquisition after source/platform. */}
+          <DimSelect label={L('Acquisition', 'অ্যাকুইজিশন')} value={value.acquisitionType} placeholder={L('Any acquisition', 'যেকোনো')} options={CANONICAL_SOURCES} onPick={(v) => set({ acquisitionType: v })} />
           <DimSelect label="Segment" value={value.customerSegment} placeholder="All segments" options={SEGMENTS.map((s) => ({ value: s, label: s }))} onPick={(v) => set({ customerSegment: v })} />
           <DimSelect label="Delivery Outcome" value={value.deliveryOutcome} placeholder="All outcomes" options={OUTCOMES.map((s) => ({ value: s, label: s }))} onPick={(v) => set({ deliveryOutcome: v })} />
           <CollapsibleTrigger asChild>
@@ -221,6 +282,7 @@ export function AnalyticsFilterBar({ value, onChange }: Props) {
           </CollapsibleTrigger>
         </div>
         <CollapsibleContent className="grid grid-cols-2 gap-2 sm:flex sm:flex-wrap sm:items-end">
+          <DimSelect label="Source System" value={value.source} placeholder="All sources" options={SOURCES.map((s) => ({ value: s, label: s }))} onPick={(v) => set({ source: v })} />
           {/* Legacy filter, still honoured by the backend but hidden by default. */}
           <DimSelect label="Sales Channel (legacy)" value={value.salesChannel} placeholder="All legacy channels" options={SALES_CHANNELS.map((s) => ({ value: s, label: s }))} onPick={(v) => set({ salesChannel: v })} />
           <DimSelect label="Collection" value={value.collectionStatus} placeholder="All" options={COLLECTION.map((s) => ({ value: s, label: s }))} onPick={(v) => set({ collectionStatus: v })} />

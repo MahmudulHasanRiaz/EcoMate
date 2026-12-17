@@ -17,12 +17,32 @@
  *  Gate B prep `catalog-diff a.json b.json`: canonicalise + diff two
  *    catalog dumps (rows {section,key,definition}) with allowlist
  *    discipline (reason+owner+expiry; expired entries fail).
- * NOT implemented: drizzle-kit generate-and-diff (no committed
- * per-domain schema+migration folder yet), scratch-PG apply, live
- * catalog fetch. Those land per adoption sequence §7, Boss-approved.
+ * Packet 35 batch E additions (still UNWIRED, dispatch/local only):
+ *  Gate A `generate-diff`: real scratch-copy generate-and-diff logic;
+ *    exits 3 NOT-READY listing exact missing prerequisites until
+ *    adoption (§7) commits drizzle.config + schema + migration folder
+ *    + exact-pinned drizzle-kit. Never fake-passes.
+ *  Gate B `scratch-pg`: applies Prisma migration history from empty
+ *    into scratch PostgreSQL (PGlite WASM + pg_trgm contrib), dumps
+ *    the canonical catalog, asserts tenant-table FORCE RLS + policy,
+ *    optionally diffs against a committed golden (--golden). Scratch
+ *    bootstrap owner/ACLs are not production posture; live catalog
+ *    fetch remains Boss-approved per DB and is NOT implemented.
+ * Exit codes: 0 pass, 1 diff/failure, 2 usage, 3 not-ready.
  */
-import { existsSync, readFileSync, readdirSync } from 'node:fs';
-import { join } from 'node:path';
+import { execFileSync } from 'node:child_process';
+import { createHash } from 'node:crypto';
+import {
+  cpSync,
+  existsSync,
+  mkdtempSync,
+  readFileSync,
+  readdirSync,
+  rmSync,
+  writeFileSync,
+} from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join, relative } from 'node:path';
 import { pathToFileURL } from 'node:url';
 
 export const APPS = ['backend', 'platform-api', 'auth-service'];
@@ -198,8 +218,8 @@ export const CATALOG_QUERIES = {
   extensions: `SELECT 'extensions' AS section, extname AS key,
     extversion AS definition FROM pg_extension ORDER BY extname`,
   tables: `SELECT 'tables' AS section, n.nspname || '.' || c.relname AS key,
-    c.relkind || ' owner=' || pg_get_userbyid(c.relowner)
-      || ' rls=' || c.relrowsecurity || ' force=' || c.relforcerowsecurity
+    c.relkind::text || ' owner=' || pg_get_userbyid(c.relowner)
+      || ' rls=' || c.relrowsecurity::text || ' force=' || c.relforcerowsecurity::text
       || ' acl=' || coalesce(c.relacl::text, '') AS definition
     FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace
     WHERE n.nspname NOT IN ('pg_catalog', 'information_schema')
@@ -208,21 +228,22 @@ export const CATALOG_QUERIES = {
   columns: `SELECT 'columns' AS section,
     n.nspname || '.' || c.relname || '.' || a.attname AS key,
     a.attnum || ' ' || format_type(a.atttypid, a.atttypmod)
-      || ' notnull=' || a.attnotnull
+      || ' notnull=' || a.attnotnull::text
       || ' default=' || coalesce(pg_get_expr(d.adbin, d.adrelid), '')
-      || ' identity=' || a.attidentity || ' generated=' || a.attgenerated
+      || ' identity=' || a.attidentity::text || ' generated=' || a.attgenerated::text
       || ' acl=' || coalesce(a.attacl::text, '') AS definition
     FROM pg_attribute a
     JOIN pg_class c ON c.oid = a.attrelid
     JOIN pg_namespace n ON n.oid = c.relnamespace
     LEFT JOIN pg_attrdef d ON d.adrelid = a.attrelid AND d.adnum = a.attnum
     WHERE a.attnum > 0 AND NOT a.attisdropped
+      AND c.relkind IN ('r', 'p', 'v', 'm')
       AND n.nspname NOT IN ('pg_catalog', 'information_schema')
     ORDER BY 2`,
   constraints: `SELECT 'constraints' AS section,
     n.nspname || '.' || t.relname || '.' || con.conname AS key,
-    pg_get_constraintdef(con.oid) || ' validated=' || con.convalidated
-      || ' deferrable=' || con.condeferrable AS definition
+    pg_get_constraintdef(con.oid) || ' validated=' || con.convalidated::text
+      || ' deferrable=' || con.condeferrable::text AS definition
     FROM pg_constraint con
     JOIN pg_class t ON t.oid = con.conrelid
     JOIN pg_namespace n ON n.oid = t.relnamespace
@@ -230,7 +251,7 @@ export const CATALOG_QUERIES = {
   indexes: `SELECT 'indexes' AS section,
     n.nspname || '.' || ic.relname AS key,
     pg_get_indexdef(i.indexrelid)
-      || ' valid=' || i.indisvalid || ' ready=' || i.indisready AS definition
+      || ' valid=' || i.indisvalid::text || ' ready=' || i.indisready::text AS definition
     FROM pg_index i
     JOIN pg_class ic ON ic.oid = i.indexrelid
     JOIN pg_namespace n ON n.oid = ic.relnamespace
@@ -241,7 +262,7 @@ export const CATALOG_QUERIES = {
     GROUP BY t.typname ORDER BY 2`,
   policies: `SELECT 'policies' AS section,
     n.nspname || '.' || c.relname || '.' || p.polname AS key,
-    p.polcmd || ' permissive=' || p.polpermissive
+    p.polcmd::text || ' permissive=' || p.polpermissive::text
       || ' roles=' || coalesce(
            (SELECT string_agg(pg_get_userbyid(r), ',' ORDER BY r)
             FROM unnest(p.polroles) AS r), 'public')
@@ -263,7 +284,7 @@ export const CATALOG_QUERIES = {
     n.nspname || '.' || p.proname || '(' ||
       pg_get_function_identity_arguments(p.oid) || ')' AS key,
     'owner=' || pg_get_userbyid(p.proowner)
-      || ' volatile=' || p.provolatile || ' secdef=' || p.prosecdef
+      || ' volatile=' || p.provolatile::text || ' secdef=' || p.prosecdef::text
       || ' config=' || coalesce(p.proconfig::text, '')
       || ' acl=' || coalesce(p.proacl::text, '')
       || ' src_md5=' || md5(p.prosrc) AS definition
@@ -271,12 +292,12 @@ export const CATALOG_QUERIES = {
     WHERE n.nspname NOT IN ('pg_catalog', 'information_schema')
     ORDER BY 2`,
   roles: `SELECT 'roles' AS section, rolname AS key,
-    'super=' || rolsuper || ' bypassrls=' || rolbypassrls
-      || ' login=' || rolcanlogin || ' createrole=' || rolcreaterole
+    'super=' || rolsuper::text || ' bypassrls=' || rolbypassrls::text
+      || ' login=' || rolcanlogin::text || ' createrole=' || rolcreaterole::text
       AS definition
     FROM pg_roles ORDER BY rolname`,
   default_acl: `SELECT 'default_acl' AS section,
-    pg_get_userbyid(d.defaclrole) || '.' || d.defaclobjtype AS key,
+    pg_get_userbyid(d.defaclrole) || '.' || d.defaclobjtype::text AS key,
     coalesce(d.defaclacl::text, '') AS definition
     FROM pg_default_acl d ORDER BY 2`,
 };
@@ -337,6 +358,251 @@ export function diffCatalog(rowsA, rowsB, allowlist = [], now = new Date()) {
 }
 
 // ---------------------------------------------------------------------------
+// Gate A: generate-and-diff (packet 35 batch E, UNWIRED prep)
+// ---------------------------------------------------------------------------
+//
+// Real logic, honest prerequisites: today no app has a drizzle.config,
+// a committed drizzle migration folder, or drizzle-kit in dependencies
+// (only drizzle-orm 0.45.4), so `generate-diff` exits 3 NOT-READY and
+// lists exactly what is missing per app — it never fake-passes. When
+// adoption (§7) lands config+schema+migrations+kit, the same command
+// copies the inputs to a scratch dir, runs `drizzle-kit generate`
+// there (never in the working tree), and fails on any new/changed/
+// removed file vs the committed migration folder. Config must use
+// relative schema/out paths inside the copied set; add inputs with
+// repeatable --copy=<relpath-from-app-dir>.
+
+export const EXPECTED_KIT_VERSION = '0.31.11'; // DEC-23 exact pin
+
+/** Map of relpath -> sha256 for every file under dir (sorted keys). */
+export function hashTree(dir, base = dir, out = {}) {
+  if (!existsSync(dir)) return out;
+  for (const entry of readdirSync(dir, { withFileTypes: true }).sort((a, b) =>
+    a.name.localeCompare(b.name),
+  )) {
+    const path = join(dir, entry.name);
+    if (entry.isDirectory()) hashTree(path, base, out);
+    else if (entry.isFile()) {
+      out[relative(base, path)] = createHash('sha256')
+        .update(readFileSync(path))
+        .digest('hex');
+    }
+  }
+  return out;
+}
+
+export function diffTrees(before, after) {
+  const added = Object.keys(after).filter((k) => !(k in before)).sort();
+  const removed = Object.keys(before).filter((k) => !(k in after)).sort();
+  const changed = Object.keys(before)
+    .filter((k) => k in after && before[k] !== after[k])
+    .sort();
+  return { added, removed, changed };
+}
+
+const CONFIG_NAMES = [
+  'drizzle.config.ts',
+  'drizzle.config.js',
+  'drizzle.config.mjs',
+  'drizzle.config.json',
+];
+
+/**
+ * Prerequisites for Gate A generate-diff in one app. `outDir` is the
+ * committed drizzle migration folder relative to the app dir.
+ */
+export function generateDiffPrereqs(root, app, { kit = null, outDir = 'drizzle' } = {}) {
+  const appDir = join(root, 'apps', app);
+  const missing = [];
+  const config = CONFIG_NAMES.find((name) => existsSync(join(appDir, name)));
+  if (!config) missing.push(`apps/${app}/drizzle.config.* (none committed)`);
+  const journal = join(appDir, outDir, 'meta', '_journal.json');
+  if (!existsSync(journal)) {
+    missing.push(`apps/${app}/${outDir}/meta/_journal.json (no committed drizzle migrations)`);
+  }
+  const kitPath =
+    kit ??
+    [join(root, 'node_modules', '.bin', 'drizzle-kit'),
+     join(appDir, 'node_modules', '.bin', 'drizzle-kit')].find((p) => existsSync(p)) ??
+    null;
+  if (!kitPath) {
+    missing.push(`drizzle-kit@${EXPECTED_KIT_VERSION} binary (not in dependencies; DEC-23 exact pin required)`);
+  }
+  return { app, appDir, config: config ?? null, outDir, kitPath, missing };
+}
+
+/**
+ * Run generate in a scratch copy and diff the migration folder.
+ * Returns {status:'not-ready'|'pass'|'diff'|'error', ...}.
+ * `runKit` is injectable for planted-violation tests.
+ */
+export function generateDiff(root, app, opts = {}) {
+  const pre = generateDiffPrereqs(root, app, opts);
+  if (pre.missing.length) return { status: 'not-ready', ...pre };
+  const runKit =
+    opts.runKit ??
+    ((kitPath, cwd) =>
+      execFileSync(kitPath, ['generate'], { cwd, encoding: 'utf8', timeout: 300_000 }));
+  const version = String(
+    (opts.kitVersion ?? (() => execFileSync(pre.kitPath, ['--version'], { encoding: 'utf8' })))(),
+  ).trim();
+  const expected = opts.expectedKitVersion ?? EXPECTED_KIT_VERSION;
+  if (!version.includes(expected)) {
+    return { status: 'error', ...pre, error: `drizzle-kit version "${version}" != pinned ${expected} (DEC-23)` };
+  }
+  const committed = hashTree(join(pre.appDir, pre.outDir));
+  const scratch = mkdtempSync(join(tmpdir(), `drift-gate-a-${app}-`));
+  try {
+    const scratchApp = join(scratch, 'app');
+    const inputs = [pre.config, pre.outDir, 'src/database/schema', ...(opts.copy ?? [])];
+    for (const rel of inputs) {
+      const src = join(pre.appDir, rel);
+      if (existsSync(src)) cpSync(src, join(scratchApp, rel), { recursive: true });
+    }
+    runKit(pre.kitPath, scratchApp);
+    const generated = hashTree(join(scratchApp, pre.outDir));
+    const diff = diffTrees(committed, generated);
+    const clean = !diff.added.length && !diff.removed.length && !diff.changed.length;
+    return { status: clean ? 'pass' : 'diff', ...pre, version, diff };
+  } catch (err) {
+    return { status: 'error', ...pre, error: String(err?.message ?? err).slice(0, 500) };
+  } finally {
+    rmSync(scratch, { recursive: true, force: true });
+  }
+}
+
+// ---------------------------------------------------------------------------
+// Gate B: scratch-PG apply + catalog dump (packet 35 batch E, UNWIRED)
+// ---------------------------------------------------------------------------
+//
+// Applies an app's Prisma migration history from empty into a scratch
+// PostgreSQL and dumps the canonical catalog (CATALOG_QUERIES) for
+// golden comparison. Engine: PGlite (real PostgreSQL WASM, pg_trgm
+// contrib) via --pglite=<path-to-@electric-sql/pglite> or the bare
+// specifier if installed; a real PG service container is the CI form
+// (design §4.1) — this runner is the local/dispatch prep form and
+// must not be described as staging/production catalog proof.
+// Semantics mirror `prisma migrate deploy`: migrations in name order,
+// one transaction per migration (multi-statement exec), stop at first
+// failure. --continue is report-only triage, never a gate pass.
+// Bootstrap roles are created NOBYPASSRLS so GRANTs resolve; the
+// migrator/owner is the scratch superuser, so owner/ACL rows in the
+// dump describe the scratch bootstrap, not production posture.
+
+export const BOOTSTRAP_ROLES = [
+  'ecomate_tenant_app',
+  'ecomate_app',
+  'ecomate_platform_app',
+  'auth_app',
+  'app',
+];
+
+export function listMigrations(root, app) {
+  const migDir = join(root, 'apps', app, 'prisma', 'migrations');
+  if (!existsSync(migDir)) return [];
+  return readdirSync(migDir)
+    .sort()
+    .filter((d) => existsSync(join(migDir, d, 'migration.sql')))
+    .map((d) => ({ name: d, sql: readFileSync(join(migDir, d, 'migration.sql'), 'utf8') }));
+}
+
+/**
+ * RLS assertion over catalog rows: every public table carrying a
+ * tenant_id column must have ENABLE+FORCE and a tenant_isolation
+ * policy. Returns violation strings (empty = pass).
+ */
+export function rlsViolations(rows) {
+  const tenantTables = new Set();
+  for (const row of rows) {
+    if (row.section !== 'columns') continue;
+    const m = row.key.match(/^public\.(.+)\.tenant_id$/);
+    if (m) tenantTables.add(m[1]);
+  }
+  const tables = new Map(
+    rows.filter((r) => r.section === 'tables').map((r) => [r.key, r.definition]),
+  );
+  const policies = new Set(
+    rows.filter((r) => r.section === 'policies').map((r) => r.key),
+  );
+  const violations = [];
+  for (const table of [...tenantTables].sort()) {
+    const def = tables.get(`public.${table}`) ?? '';
+    if (!/rls=true/.test(def)) violations.push(`${table}: RLS not ENABLED`);
+    if (!/force=true/.test(def)) violations.push(`${table}: RLS not FORCED`);
+    if (!policies.has(`public.${table}.tenant_isolation`)) {
+      violations.push(`${table}: no tenant_isolation policy`);
+    }
+  }
+  return violations;
+}
+
+export async function scratchPg(root, app, opts = {}) {
+  let PGlite;
+  let pgTrgm;
+  try {
+    const spec = opts.pglite ?? '@electric-sql/pglite';
+    ({ PGlite } = await import(spec));
+    try {
+      ({ pg_trgm: pgTrgm } = await import(
+        opts.pgliteContrib ?? `${spec.replace(/\/dist\/index\.js$/, '')}/dist/contrib/pg_trgm.js`
+      ));
+    } catch {
+      pgTrgm = undefined; // backend baseline will fail loudly on pg_trgm
+    }
+  } catch (err) {
+    return {
+      status: 'not-ready',
+      app,
+      missing: [`@electric-sql/pglite not resolvable (${String(err?.message ?? err).slice(0, 160)}); pass --pglite=<path>`],
+    };
+  }
+  const db = new PGlite(pgTrgm ? { extensions: { pg_trgm: pgTrgm } } : {});
+  try {
+    const version = (await db.query('SELECT version() AS v')).rows[0].v;
+    for (const role of BOOTSTRAP_ROLES) {
+      await db.exec(`CREATE ROLE ${role} LOGIN NOBYPASSRLS`);
+    }
+    const migrations = listMigrations(root, app);
+    const failures = [];
+    let applied = 0;
+    for (const migration of migrations) {
+      try {
+        await db.exec(migration.sql);
+        applied += 1;
+      } catch (err) {
+        failures.push({
+          name: migration.name,
+          code: err?.code ?? null,
+          message: String(err?.message ?? err).slice(0, 300),
+        });
+        try { await db.exec('ROLLBACK'); } catch { /* already aborted-clean */ }
+        if (!opts.continueOnError) break;
+      }
+    }
+    const rows = [];
+    for (const sql of Object.values(CATALOG_QUERIES)) {
+      const res = await db.query(sql);
+      for (const row of res.rows) {
+        rows.push({ section: row.section, key: row.key, definition: String(row.definition ?? '') });
+      }
+    }
+    rows.sort((a, b) => `${a.section}\0${a.key}`.localeCompare(`${b.section}\0${b.key}`));
+    return {
+      status: failures.length ? 'fail' : 'pass',
+      app,
+      version,
+      migrations: migrations.length,
+      applied,
+      failures,
+      rows,
+      rlsViolations: rlsViolations(rows),
+    };
+  } finally {
+    await db.close().catch(() => {});
+  }
+}
+
+// ---------------------------------------------------------------------------
 // CLI
 // ---------------------------------------------------------------------------
 
@@ -345,7 +611,7 @@ function argValue(argv, name, fallback) {
   return hit ? hit.slice(name.length + 3) : fallback;
 }
 
-export function main(argv = process.argv.slice(2)) {
+export async function main(argv = process.argv.slice(2)) {
   const [cmd, ...rest] = argv;
   if (cmd === 'catalog-sql') {
     console.log(catalogSql());
@@ -408,14 +674,94 @@ export function main(argv = process.argv.slice(2)) {
     }
     console.log(
       `index-drift: ${strict ? 'OK strict' : 'report only (use --strict to gate)'}; ` +
-        'Gate A generate-diff + Gate B scratch-PG NOT implemented (prep subset)',
+        'Gate A generate-diff + Gate B scratch-pg are separate unwired commands (packet 35E)',
     );
     return 0;
   }
-  console.error(`unknown command: ${cmd} (index-drift | catalog-sql | catalog-diff)`);
+  if (cmd === 'generate-diff') {
+    const root = argValue(rest, 'root', process.cwd());
+    const apps = argValue(rest, 'app', null)?.split(',') ?? APPS;
+    let code = 0;
+    for (const app of apps) {
+      const result = generateDiff(root, app, {
+        kit: argValue(rest, 'kit', null),
+        outDir: argValue(rest, 'out', 'drizzle'),
+        copy: rest.filter((a) => a.startsWith('--copy=')).map((a) => a.slice(7)),
+      });
+      if (result.status === 'not-ready') {
+        console.log(`generate-diff ${app}: NOT-READY (Gate A adoption incomplete)`);
+        for (const m of result.missing) console.log(` - missing: ${m}`);
+        if (code === 0) code = 3;
+      } else if (result.status === 'pass') {
+        console.log(`generate-diff ${app}: OK (kit ${result.version}, no new migration)`);
+      } else if (result.status === 'diff') {
+        console.error(`generate-diff ${app}: DRIFT schema change without committed migration`);
+        for (const k of result.diff.added) console.error(` - added ${k}`);
+        for (const k of result.diff.changed) console.error(` - changed ${k}`);
+        for (const k of result.diff.removed) console.error(` - removed ${k}`);
+        code = 1;
+      } else {
+        console.error(`generate-diff ${app}: ERROR ${result.error}`);
+        code = 1;
+      }
+    }
+    return code;
+  }
+  if (cmd === 'scratch-pg') {
+    const root = argValue(rest, 'root', process.cwd());
+    const apps = argValue(rest, 'app', null)?.split(',') ?? APPS;
+    const goldenPath = argValue(rest, 'golden', null);
+    const outPath = argValue(rest, 'out', null);
+    let code = 0;
+    for (const app of apps) {
+      const result = await scratchPg(root, app, {
+        pglite: argValue(rest, 'pglite', null) ?? undefined,
+        continueOnError: rest.includes('--continue'),
+      });
+      if (result.status === 'not-ready') {
+        console.log(`scratch-pg ${app}: NOT-READY`);
+        for (const m of result.missing) console.log(` - missing: ${m}`);
+        if (code === 0) code = 3;
+        continue;
+      }
+      console.log(
+        `scratch-pg ${app}: ${result.applied}/${result.migrations} migrations applied ` +
+          `(${result.version.split(' on ')[0]}), catalog rows=${result.rows.length}, ` +
+          `rls-violations=${result.rlsViolations.length}`,
+      );
+      for (const f of result.failures) {
+        console.error(` - FAILED ${f.name} [${f.code ?? '?'}] ${f.message}`);
+      }
+      for (const v of result.rlsViolations) console.error(` - RLS ${v}`);
+      if (result.failures.length || result.rlsViolations.length) code = 1;
+      if (outPath) {
+        const target = apps.length > 1 ? outPath.replace(/\.json$/, `-${app}.json`) : outPath;
+        writeFileSync(target, JSON.stringify(result.rows, null, 1) + '\n');
+        console.log(`scratch-pg ${app}: catalog written ${target}`);
+      }
+      if (goldenPath) {
+        const golden = JSON.parse(readFileSync(goldenPath, 'utf8'));
+        const { remaining, failures } = diffCatalog(golden, result.rows);
+        for (const f of failures) console.error(` - ${f}`);
+        for (const d of remaining.slice(0, 50)) {
+          console.error(` - golden ${d.kind} ${d.section} ${d.key}`);
+        }
+        if (remaining.length || failures.length) {
+          console.error(`scratch-pg ${app}: golden diff ${remaining.length} row(s)`);
+          code = 1;
+        } else {
+          console.log(`scratch-pg ${app}: golden OK (${golden.length} rows)`);
+        }
+      }
+    }
+    return code;
+  }
+  console.error(
+    `unknown command: ${cmd} (index-drift | catalog-sql | catalog-diff | generate-diff | scratch-pg)`,
+  );
   return 2;
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
-  process.exit(main());
+  process.exit(await main());
 }

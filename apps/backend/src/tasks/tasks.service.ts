@@ -138,6 +138,30 @@ export class TasksService {
     return { repository: this.drizzleRepo, tenantId: requireTenantId() };
   }
 
+
+  /**
+   * Packet35-B dual-path selection for 'tasks.timer' /
+   * 'tasks.reports' (flags OFF until coordinator registers them +
+   * env companions; ClosureKey cast goes away then).
+   * Context-less callers stay Prisma (packet32-E pattern);
+   * enabled-but-unwired throws, never silently falls back.
+   */
+  private drizzlePacket35(key: 'tasks.timer' | 'tasks.reports') {
+    if (!this.flags) return null;
+    const tenantId = getTenantContext()?.tenantId;
+    if (!tenantId) return null;
+    if (!this.flags.isClosureEnabled(key as ClosureKey, tenantId)) {
+      return null;
+    }
+    if (!this.drizzleRepo) {
+      throw new Error(
+        `Closure "${key}" is enabled but DatabaseService is not ` +
+          'wired into TasksModule; refusing to silently fall back to Prisma',
+      );
+    }
+    return { repository: this.drizzleRepo, tenantId };
+  }
+
   /** P2025 from the write repo = the Prisma-path NotFound. */
   private async mapWriteNotFound<T>(fn: () => Promise<T>): Promise<T> {
     try { return await fn(); } catch (err: any) {
@@ -438,6 +462,10 @@ export class TasksService {
 
   /** Start a new timer session for an employee on a task */
   async startTimer(taskId: string, dto: StartTaskTimerDto) {
+    const drizzle = this.drizzlePacket35('tasks.timer');
+    if (drizzle) {
+      return drizzle.repository.startTimer(drizzle.tenantId, taskId, dto);
+    }
     const task = await this.prisma.task.findFirst({ where: { id: taskId } });
     if (!task) throw new NotFoundException('Task not found');
 
@@ -489,6 +517,10 @@ export class TasksService {
 
   /** Pause an active timer — records elapsed seconds so far */
   async pauseTimer(taskId: string, dto: { employeeId: string; notes?: string }) {
+    const drizzle = this.drizzlePacket35('tasks.timer');
+    if (drizzle) {
+      return drizzle.repository.pauseTimer(drizzle.tenantId, taskId, dto);
+    }
     const entry = await this.prisma.taskTimeEntry.findFirst({
       where: { taskId, employeeId: dto.employeeId, status: 'active' },
     });
@@ -513,6 +545,10 @@ export class TasksService {
 
   /** Resume a paused timer — creates a new active entry */
   async resumeTimer(taskId: string, dto: { employeeId: string; notes?: string }) {
+    const drizzle = this.drizzlePacket35('tasks.timer');
+    if (drizzle) {
+      return drizzle.repository.resumeTimer(drizzle.tenantId, taskId, dto);
+    }
     const paused = await this.prisma.taskTimeEntry.findFirst({
       where: { taskId, employeeId: dto.employeeId, status: 'paused' },
       orderBy: { startedAt: 'desc' },
@@ -551,6 +587,10 @@ export class TasksService {
 
   /** Stop an active timer and optionally mark task as done */
   async stopTimer(taskId: string, dto: StopTaskTimerDto) {
+    const drizzle = this.drizzlePacket35('tasks.timer');
+    if (drizzle) {
+      return drizzle.repository.stopTimer(drizzle.tenantId, taskId, dto);
+    }
     const entry = await this.prisma.taskTimeEntry.findFirst({
       where: { taskId, employeeId: dto.employeeId, status: 'active' },
     });
@@ -580,12 +620,19 @@ export class TasksService {
 
   /** Manually log time for a task */
   async logTime(taskId: string, dto: LogTaskTimeDto) {
-    const task = await this.prisma.task.findFirst({ where: { id: taskId } });
-    if (!task) throw new NotFoundException('Task not found');
-
     const durationSec = dto.durationMinutes * 60;
     const startedAt = dto.startedAt ? new Date(dto.startedAt) : new Date(Date.now() - durationSec * 1000);
     const endedAt = new Date(startedAt.getTime() + durationSec * 1000);
+
+    const drizzle = this.drizzlePacket35('tasks.timer');
+    if (drizzle) {
+      return drizzle.repository.logTime(drizzle.tenantId, taskId, {
+        employeeId: dto.employeeId, durationSec, startedAt, endedAt,
+        notes: dto.notes,
+      });
+    }
+    const task = await this.prisma.task.findFirst({ where: { id: taskId } });
+    if (!task) throw new NotFoundException('Task not found');
 
     const entry = await this.prisma.taskTimeEntry.create({
       data: {
@@ -607,10 +654,21 @@ export class TasksService {
   /** Get time entries for a task */
   async getTimeEntries(taskId: string, page = 1, perPage = 20) {
     perPage = Math.min(100, Math.max(1, Math.floor(perPage) || 20));
+    const drizzle = this.drizzlePacket35('tasks.reports');
+    let entries: any[];
+    let total: number;
+    if (drizzle) {
+      const result = await drizzle.repository.timeEntriesPage(
+        drizzle.tenantId, taskId, page, perPage,
+      );
+      if (!result) throw new NotFoundException('Task not found');
+      entries = result.entries;
+      total = result.total;
+    } else {
     const task = await this.prisma.task.findFirst({ where: { id: taskId } });
     if (!task) throw new NotFoundException('Task not found');
 
-    const [entries, total] = await Promise.all([
+    [entries, total] = await Promise.all([
       this.prisma.taskTimeEntry.findMany({
         where: { taskId },
         orderBy: { startedAt: 'desc' },
@@ -628,6 +686,7 @@ export class TasksService {
       }),
       this.prisma.taskTimeEntry.count({ where: { taskId } }),
     ]);
+    }
 
     // Names live on UserProfile now (tenant BA row deleted).
     const displays = await loadProfileDisplays(
@@ -675,11 +734,35 @@ export class TasksService {
       ? new Date(dhakaStartOfDay(query.to).getTime() + 86400000)
       : new Date(now.getTime() + 86400000);
 
+    // Packet35-B 'tasks.reports': inputs from SQL repo or Prisma
+    // twin; row/summary shaping below is shared verbatim. Note
+    // empIds is the current page on BOTH paths (totals comment
+    // below overstates; behaviour preserved, see repo header).
+    const drizzle = this.drizzlePacket35('tasks.reports');
+    let employees: any[];
+    let totalEmployees: number;
+    let assignedTasks: any[];
+    let completedTasks: any[];
+    let timeEntries: any[];
+    if (drizzle) {
+      const inputs = await drizzle.repository.productivityInputs(
+        drizzle.tenantId,
+        {
+          startDate, endDate, departmentId: query.departmentId,
+          employeeId: query.employeeId, page, perPage,
+        },
+      );
+      employees = inputs.employees;
+      totalEmployees = inputs.totalEmployees;
+      assignedTasks = inputs.assignedTasks;
+      completedTasks = inputs.completedTasks;
+      timeEntries = inputs.timeEntries;
+    } else {
     const empWhere: any = { status: 'active' };
     if (query.employeeId) empWhere.id = query.employeeId;
     if (query.departmentId) empWhere.departmentId = query.departmentId;
 
-    const [employees, totalEmployees] = await Promise.all([
+    [employees, totalEmployees] = await Promise.all([
       this.prisma.employee.findMany({
         where: empWhere,
         include: {
@@ -694,15 +777,10 @@ export class TasksService {
       this.prisma.employee.count({ where: empWhere }),
     ]);
 
-    const displays = await loadProfileDisplays(
-      this.prisma,
-      employees.map((e) => e.betterAuthUserId),
-    );
-
     const empIds = employees.map((e) => e.id);
 
     // Tasks assigned in range
-    const [assignedTasks, completedTasks, timeEntries] = await Promise.all([
+    [assignedTasks, completedTasks, timeEntries] = await Promise.all([
       this.prisma.task.groupBy({
         by: ['assignedEmployeeId'],
         where: {
@@ -736,6 +814,12 @@ export class TasksService {
         _avg: { durationSec: true },
       }),
     ]);
+    }
+
+    const displays = await loadProfileDisplays(
+      this.prisma,
+      employees.map((e) => e.betterAuthUserId),
+    );
 
     const assignedMap = new Map(assignedTasks.map((r) => [r.assignedEmployeeId, r._count._all]));
     const completedMap = new Map(completedTasks.map((r) => [r.assignedEmployeeId, r._count._all]));
@@ -820,6 +904,17 @@ export class TasksService {
     const page = query.page && query.page > 0 ? Number(query.page) : 1;
     const perPage = Math.min(100, Math.max(1, Math.floor(Number(query.perPage)) || 20));
 
+    const drizzle = this.drizzlePacket35('tasks.reports');
+    if (drizzle && employeeId) {
+      const result = await drizzle.repository.findAll(drizzle.tenantId, {
+        page, perPage, status: query.status,
+        assignedEmployeeId: employeeId, sort: 'createdAt', order: 'desc',
+      });
+      return {
+        data: await this.attachTaskIdentities(result.data),
+        meta: result.meta,
+      };
+    }
     const where: any = { assignedEmployeeId: employeeId };
     if (query.status) where.status = query.status;
 

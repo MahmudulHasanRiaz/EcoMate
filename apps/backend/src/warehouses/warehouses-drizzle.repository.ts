@@ -64,11 +64,16 @@ import type {
  * shelf. id app-generated; createdAt=updatedAt=(now() AT TIME ZONE
  * 'UTC') on insert (BinLocation has no updatedAt); updatedAt bumped
  * on update incl. empty-data; undefined stripped, explicit null
- * binds NULL. PINNED on Prisma (stock-adjacent, test-pinned):
- * updateBinLocation (warehouse move of a bin that stock rows may
- * reference) and deleteBinLocation (physical-inventory /
- * reservation-allocation guards) — no stock quantity is written by
- * any converted method.
+ * binds NULL. Packet35-B 'warehouses.bin-manage' converts the
+ * formerly pinned updateBinLocation (warehouse move) and
+ * deleteBinLocation (physical-inventory / reservation-allocation
+ * / product / variant guards), each whole op one withTenant tx,
+ * bin row FOR UPDATE (hardening: guard+write atomic vs a
+ * concurrent bin edit; stock inserts still FK-race exactly as
+ * Prisma). No stock quantity is written. Flag OFF, fail-to-Prisma;
+ * registry + env companions coordinator-owned. Combo-component
+ * reservation allocations are NOT guard-checked, exactly as the
+ * Prisma twin (FK error surfaces if present).
  *
  * Packet14-E expansion (same 'warehouses.reads' closure): findAllBins,
  * listBinLocations, listZones/listRacks/listShelves (parent-first IN
@@ -1289,6 +1294,212 @@ export class WarehousesDrizzleRepository {
         }
         return mapShelfRow(rows[0]);
       } catch (err) {
+        rethrowMapped(err);
+      }
+    }, WRITE_OPTIONS);
+  }
+
+  // ── bin manage ('warehouses.bin-manage', packet35-B) ───────────
+
+  /**
+   * updateBinLocation whole op: bin FOR UPDATE -> move target ->
+   * duplicate code in end warehouse -> hierarchy validation
+   * (moving: DTO hierarchy must belong to target; staying:
+   * '' clears, zone/rack change cascades clear) -> UPDATE.
+   * Messages/order byte-identical to the Prisma twin. Non-moving
+   * hierarchy ids are NOT existence-checked, as Prisma (FK error
+   * surfaces as P2003 here, P2003 there).
+   */
+  async updateBinLocation(
+    tenantId: string,
+    binId: string,
+    dto: {
+      code?: string; warehouseId?: string; zoneId?: string;
+      rackId?: string; shelfId?: string; isActive?: boolean;
+    },
+  ): Promise<BinLocationRow> {
+    return this.database.withTenant(tenantId, async (tx) => {
+      const bins = await tx.query(
+        `SELECT ${BIN_LOCATION_COLUMNS} FROM "BinLocation" b ` +
+          `WHERE b.tenant_id = $1 AND b.id = $2 LIMIT 1 FOR UPDATE`,
+        [tenantId, binId],
+      );
+      if (!bins[0]) throw new NotFoundException('Bin location not found');
+      const bin = mapBinLocationRow(bins[0]);
+      const moving = !!dto.warehouseId && dto.warehouseId !== bin.warehouseId;
+      const targetWarehouseId = moving ? dto.warehouseId! : bin.warehouseId;
+      if (moving) {
+        const target = await tx.query(
+          `SELECT id FROM "Warehouse" WHERE tenant_id = $1 AND id = $2 LIMIT 1`,
+          [tenantId, targetWarehouseId],
+        );
+        if (!target[0]) {
+          throw new NotFoundException('Target warehouse not found');
+        }
+      }
+      const nextCode = dto.code ?? bin.code;
+      if ((dto.code && dto.code !== bin.code) || moving) {
+        const dup = await tx.query(
+          `SELECT id FROM "BinLocation" WHERE tenant_id = $1 ` +
+            `AND "warehouseId" = $2 AND code = $3 LIMIT 1`,
+          [tenantId, targetWarehouseId, nextCode],
+        );
+        if (dup[0] && dup[0].id !== binId) {
+          throw new ConflictException('Bin code already in use');
+        }
+      }
+      let zoneId: string | null;
+      let rackId: string | null;
+      let shelfId: string | null;
+      if (moving) {
+        zoneId = dto.zoneId || null;
+        rackId = dto.rackId || null;
+        shelfId = dto.shelfId || null;
+        if (zoneId) {
+          const zone = await tx.query(
+            `SELECT "warehouseId" FROM "Zone" ` +
+              `WHERE tenant_id = $1 AND id = $2 LIMIT 1`,
+            [tenantId, zoneId],
+          );
+          if (!zone[0] || zone[0].warehouseId !== targetWarehouseId) {
+            throw new ConflictException(
+              'Zone does not belong to the target warehouse',
+            );
+          }
+        }
+        if (rackId) {
+          const rack = await tx.query(
+            `SELECT r."zoneId", z."warehouseId" FROM "Rack" r ` +
+              `JOIN "Zone" z ON z.id = r."zoneId" AND z.tenant_id = $1 ` +
+              `WHERE r.tenant_id = $1 AND r.id = $2 LIMIT 1`,
+            [tenantId, rackId],
+          );
+          if (!rack[0] || rack[0].warehouseId !== targetWarehouseId) {
+            throw new ConflictException(
+              'Rack does not belong to the target warehouse',
+            );
+          }
+          if (zoneId && rack[0].zoneId !== zoneId) {
+            throw new ConflictException(
+              'Rack does not belong to the selected zone',
+            );
+          }
+        }
+        if (shelfId) {
+          const shelf = await tx.query(
+            `SELECT sh."rackId", r."zoneId", z."warehouseId" ` +
+              `FROM "Shelf" sh ` +
+              `JOIN "Rack" r ON r.id = sh."rackId" AND r.tenant_id = $1 ` +
+              `JOIN "Zone" z ON z.id = r."zoneId" AND z.tenant_id = $1 ` +
+              `WHERE sh.tenant_id = $1 AND sh.id = $2 LIMIT 1`,
+            [tenantId, shelfId],
+          );
+          if (!shelf[0] || shelf[0].warehouseId !== targetWarehouseId) {
+            throw new ConflictException(
+              'Shelf does not belong to the target warehouse',
+            );
+          }
+          if (rackId && shelf[0].rackId !== rackId) {
+            throw new ConflictException(
+              'Shelf does not belong to the selected rack',
+            );
+          }
+        }
+        if (shelfId && !rackId) {
+          throw new ConflictException('shelfId requires rackId');
+        }
+        if (rackId && !zoneId) {
+          throw new ConflictException('rackId requires zoneId');
+        }
+      } else {
+        zoneId = dto.zoneId !== undefined ? dto.zoneId || null : bin.zoneId;
+        rackId = dto.rackId !== undefined ? dto.rackId || null : bin.rackId;
+        shelfId =
+          dto.shelfId !== undefined ? dto.shelfId || null : bin.shelfId;
+        if (shelfId && !rackId) {
+          throw new ConflictException('shelfId requires rackId');
+        }
+        if (rackId && !zoneId) {
+          throw new ConflictException('rackId requires zoneId');
+        }
+        if (dto.zoneId !== undefined && dto.zoneId !== bin.zoneId) {
+          rackId = null;
+          shelfId = null;
+        }
+        if (dto.rackId !== undefined && dto.rackId !== bin.rackId) {
+          shelfId = null;
+        }
+      }
+      try {
+        const rows = await tx.query(
+          `UPDATE "BinLocation" AS b SET code = $3, ` +
+            `"warehouseId" = $4, "isActive" = $5, "zoneId" = $6, ` +
+            `"rackId" = $7, "shelfId" = $8 ` +
+            `WHERE b.tenant_id = $1 AND b.id = $2 ` +
+            `RETURNING ${BIN_LOCATION_COLUMNS}`,
+          [
+            tenantId, binId,
+            dto.code !== undefined ? dto.code : bin.code,
+            targetWarehouseId,
+            dto.isActive !== undefined ? dto.isActive : bin.isActive,
+            zoneId ?? null, rackId ?? null, shelfId ?? null,
+          ],
+        );
+        if (!rows[0]) throw new NotFoundException('Bin location not found');
+        return mapBinLocationRow(rows[0]);
+      } catch (err) {
+        if (err instanceof NotFoundException) throw err;
+        rethrowMapped(err);
+      }
+    }, WRITE_OPTIONS);
+  }
+
+  /**
+   * deleteBinLocation whole op: bin FOR UPDATE -> four guards in
+   * Prisma order (physical, reservation, product, variant) ->
+   * DELETE returning the row. Guard existence only; no stock
+   * quantity read or written.
+   */
+  async deleteBinLocation(
+    tenantId: string,
+    binId: string,
+  ): Promise<BinLocationRow> {
+    return this.database.withTenant(tenantId, async (tx) => {
+      const bins = await tx.query(
+        `SELECT ${BIN_LOCATION_COLUMNS} FROM "BinLocation" b ` +
+          `WHERE b.tenant_id = $1 AND b.id = $2 LIMIT 1 FOR UPDATE`,
+        [tenantId, binId],
+      );
+      if (!bins[0]) throw new NotFoundException('Bin location not found');
+      const guards: Array<[string, string, string]> = [
+        ['PhysicalInventory', 'binLocationId',
+          'Cannot delete bin location with physical inventory records'],
+        ['PhysicalReservationAllocation', 'binLocationId',
+          'Cannot delete bin location with active reservation allocations'],
+        ['Product', 'defaultBinLocationId',
+          'Cannot delete bin location set as default bin for products'],
+        ['ProductVariant', 'binLocationId',
+          'Cannot delete bin location set as bin for variants'],
+      ];
+      for (const [table, column, message] of guards) {
+        const rows = await tx.query(
+          `SELECT id FROM "${table}" WHERE tenant_id = $1 ` +
+            `AND "${column}" = $2 LIMIT 1`,
+          [tenantId, binId],
+        );
+        if (rows[0]) throw new ConflictException(message);
+      }
+      try {
+        const rows = await tx.query(
+          `DELETE FROM "BinLocation" AS b ` +
+            `WHERE b.tenant_id = $1 AND b.id = $2 ` +
+            `RETURNING ${BIN_LOCATION_COLUMNS}`,
+          [tenantId, binId],
+        );
+        if (!rows[0]) throw new NotFoundException('Bin location not found');
+        return mapBinLocationRow(rows[0]);
+      } catch (err) {
+        if (err instanceof NotFoundException) throw err;
         rethrowMapped(err);
       }
     }, WRITE_OPTIONS);

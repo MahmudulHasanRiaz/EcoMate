@@ -3915,8 +3915,53 @@
     },
     {
       "default": "",
+      "label": "Closure flag tasks.timer (packet35, empty = off/fail-to-Prisma)",
+      "name": "DRIZZLE_CLOSURE_TASKS_TIMER"
+    },
+    {
+      "default": "",
+      "label": "Closure flag tasks.timer_tenants (packet35, empty = off/fail-to-Prisma)",
+      "name": "DRIZZLE_CLOSURE_TASKS_TIMER_TENANTS"
+    },
+    {
+      "default": "",
+      "label": "Closure flag tasks.reports (packet35, empty = off/fail-to-Prisma)",
+      "name": "DRIZZLE_CLOSURE_TASKS_REPORTS"
+    },
+    {
+      "default": "",
+      "label": "Closure flag tasks.reports_tenants (packet35, empty = off/fail-to-Prisma)",
+      "name": "DRIZZLE_CLOSURE_TASKS_REPORTS_TENANTS"
+    },
+    {
+      "default": "",
+      "label": "Closure flag warehouses.bin-manage (packet35, empty = off/fail-to-Prisma)",
+      "name": "DRIZZLE_CLOSURE_WAREHOUSES_BIN_MANAGE"
+    },
+    {
+      "default": "",
+      "label": "Closure flag warehouses.bin-manage_tenants (packet35, empty = off/fail-to-Prisma)",
+      "name": "DRIZZLE_CLOSURE_WAREHOUSES_BIN_MANAGE_TENANTS"
+    },
+    {
+      "default": "",
+      "label": "Closure flag inbox.thread-mutate (packet35, empty = off/fail-to-Prisma)",
+      "name": "DRIZZLE_CLOSURE_INBOX_THREAD_MUTATE"
+    },
+    {
+      "default": "",
+      "label": "Closure flag inbox.thread-mutate_tenants (packet35, empty = off/fail-to-Prisma)",
+      "name": "DRIZZLE_CLOSURE_INBOX_THREAD_MUTATE_TENANTS"
+    },
+    {
+      "default": "",
       "label": "Auth Drizzle flag AUTH_DRIZZLE_CLOSURE_AUTH_DIRECT_READS (packet34, empty = off/fail-to-Prisma)",
       "name": "AUTH_DRIZZLE_CLOSURE_AUTH_DIRECT_READS"
+    },
+    {
+      "default": "",
+      "label": "Auth Drizzle flag AUTH_DRIZZLE_CLOSURE_AUTH_INTERNAL_WRITES (packet35, empty = off/fail-to-Prisma)",
+      "name": "AUTH_DRIZZLE_CLOSURE_AUTH_INTERNAL_WRITES"
     }
   ]
 }

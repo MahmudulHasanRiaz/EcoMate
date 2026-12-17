@@ -380,12 +380,12 @@ export function createServer(deps: ServerDeps): http.Server {
         const peerAddress = req.socket.remoteAddress;
         const internalReq = { body: jsonBody, headers, ip, requestId, query, peerAddress };
         if (pathname === '/internal/membership' && method === 'GET') {
-          const result = await handleGetMembership({ prisma, config }, internalReq);
+          const result = await handleGetMembership({ prisma, config, serviceTables }, internalReq);
           sendJson(result.status, result.json);
           return;
         }
         if (pathname === '/internal/memberships' && method === 'GET') {
-          const result = await handleListMemberships({ prisma, config }, internalReq);
+          const result = await handleListMemberships({ prisma, config, serviceTables }, internalReq);
           sendJson(result.status, result.json);
           return;
         }
@@ -394,7 +394,7 @@ export function createServer(deps: ServerDeps): http.Server {
         );
         if (userAccountMatch && method === 'GET') {
           const result = await handleGetUserAccount(
-            { prisma, config },
+            { prisma, config, serviceTables },
             {
               ...internalReq,
               params: { userId: decodeURIComponent(userAccountMatch[1]) },
@@ -406,7 +406,7 @@ export function createServer(deps: ServerDeps): http.Server {
         // Phase 3 user CRUD (tenant backend; internal secret).
         if (pathname === '/internal/users' && method === 'POST') {
           const result = await handleCreateInternalUser(
-            { prisma, config },
+            { prisma, config, serviceTables },
             internalReq,
           );
           sendJson(result.status, result.json);
@@ -414,7 +414,7 @@ export function createServer(deps: ServerDeps): http.Server {
         }
         if (pathname === '/internal/users/by-email' && method === 'GET') {
           const result = await handleGetInternalUserByEmail(
-            { prisma, config },
+            { prisma, config, serviceTables },
             internalReq,
           );
           sendJson(result.status, result.json);
@@ -422,7 +422,7 @@ export function createServer(deps: ServerDeps): http.Server {
         }
         if (pathname === '/internal/users/search' && method === 'GET') {
           const result = await handleSearchInternalUsers(
-            { prisma, config },
+            { prisma, config, serviceTables },
             internalReq,
           );
           sendJson(result.status, result.json);
@@ -435,7 +435,7 @@ export function createServer(deps: ServerDeps): http.Server {
         );
         if (sessionsMatch && method === 'GET') {
           const result = await handleListUserSessions(
-            { prisma, config },
+            { prisma, config, serviceTables },
             {
               ...internalReq,
               params: { userId: decodeURIComponent(sessionsMatch[1]) },
@@ -449,7 +449,7 @@ export function createServer(deps: ServerDeps): http.Server {
         );
         if (sessionMatch && method === 'DELETE') {
           const result = await handleRevokeUserSession(
-            { prisma, config },
+            { prisma, config, serviceTables },
             {
               ...internalReq,
               params: {
@@ -469,7 +469,7 @@ export function createServer(deps: ServerDeps): http.Server {
           };
           if (method === 'GET') {
             const result = await handleGetInternalUserById(
-              { prisma, config },
+              { prisma, config, serviceTables },
               userReq,
             );
             sendJson(result.status, result.json);
@@ -477,7 +477,7 @@ export function createServer(deps: ServerDeps): http.Server {
           }
           if (method === 'PATCH') {
             const result = await handleUpdateInternalUser(
-              { prisma, config },
+              { prisma, config, serviceTables },
               userReq,
             );
             sendJson(result.status, result.json);
@@ -485,7 +485,7 @@ export function createServer(deps: ServerDeps): http.Server {
           }
           if (method === 'DELETE') {
             const result = await handleDeleteInternalUser(
-              { prisma, config },
+              { prisma, config, serviceTables },
               userReq,
             );
             sendJson(result.status, result.json);
@@ -507,7 +507,7 @@ export function createServer(deps: ServerDeps): http.Server {
         }
         if (pathname === '/internal/users/role-sync') {
           const result = await handleRoleSync(
-            { prisma, config },
+            { prisma, config, serviceTables },
             { body: jsonBody, headers, requestId, peerAddress },
           );
           sendJson(result.status, result.json);
@@ -520,7 +520,7 @@ export function createServer(deps: ServerDeps): http.Server {
         );
         if (mfaResetMatch) {
           const result = await handleResetUserMfa(
-            { prisma, config },
+            { prisma, config, serviceTables },
             {
               body: jsonBody,
               headers,
@@ -537,7 +537,7 @@ export function createServer(deps: ServerDeps): http.Server {
         );
         if (revokeAllMatch) {
           const result = await handleRevokeAllUserSessions(
-            { prisma, config },
+            { prisma, config, serviceTables },
             {
               body: jsonBody,
               headers,
@@ -551,7 +551,7 @@ export function createServer(deps: ServerDeps): http.Server {
         }
         if (pathname === '/internal/organizations/provision') {
           const result = await handleProvisionOrganization(
-            { prisma, config },
+            { prisma, config, serviceTables },
             { body: jsonBody, headers, requestId, peerAddress },
           );
           sendJson(result.status, result.json);

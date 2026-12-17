@@ -13,6 +13,7 @@ import { WarehousesService } from '../warehouses.service';
 const TENANT_ID = '11111111-2222-4333-8444-555555555555';
 const REGISTRY = {
   'warehouses.reads': { owner: 'drizzle-migration', description: 't', expiry: 't' },
+  'warehouses.bin-manage': { owner: 'drizzle-migration', description: 'x', expiry: 'y' },
   'warehouses.writes': { owner: 'drizzle-migration', description: 't', expiry: 't' },
 };
 const dates = {

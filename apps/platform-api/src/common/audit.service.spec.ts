@@ -70,8 +70,28 @@ describe('AuditService (Packet33-C dual-path guard)', () => {
     });
   });
 
-  it('Packet34-D: ip/userAgent records stay Prisma until the coordinator ip/UA registration lands', async () => {
+  it('Packet35-D: ip/userAgent records engage SQL via ctx (facade binds ctx.ip/userAgent)', async () => {
     const { service, create, withPlatform } = make(true);
+    await service.record({
+      actorId: OP,
+      action: 'auth.login',
+      entity: 'PlatformUser',
+      entityId: OP,
+      ip: '203.0.113.7',
+      userAgent: 'test-agent',
+    });
+    expect(create).not.toHaveBeenCalled();
+    expect(withPlatform).toHaveBeenCalledTimes(1);
+    const ctx = withPlatform.mock.calls[0][0];
+    expect(ctx.ip).toBe('203.0.113.7');
+    expect(ctx.userAgent).toBe('test-agent');
+    const audit = withPlatform.mock.calls[0][2].audit;
+    expect(audit).not.toHaveProperty('ip');
+    expect(audit).not.toHaveProperty('userAgent');
+  });
+
+  it('Packet35-D: ip/userAgent records stay Prisma while flag is off', async () => {
+    const { service, create, withPlatform } = make(false);
     await service.record({
       actorId: OP,
       action: 'auth.login',

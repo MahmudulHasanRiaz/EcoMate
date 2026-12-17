@@ -9,6 +9,7 @@ import {
   PLATFORM_PURPOSE_SYSTEM_JOBS,
   PlatformDatabaseService,
   mintSystemContext,
+  type MintSystemContextInput,
   type PlatformClosureKey,
   type PlatformPurpose,
 } from '../database';
@@ -56,13 +57,16 @@ export interface AuditRecordInput {
  * (fail-to-Prisma, never a mint/override throw). A non-UUID
  * actorId (e.g. a job name) also stays Prisma: today it
  * FK-fails fail-open, and the facade override rightly rejects
- * it. Records carrying ip/userAgent: Packet34-D guarded leg —
- * the descriptor carries ip/userAgent and the path engages
- * only when the coordinator exports
- * PLATFORM_AUDIT_DESCRIPTOR_IP_UA_PURPOSES containing
- * 'audit.write' AND the facade binds descriptor ip/userAgent
- * into the AuditLog insert (shared files; until then Prisma,
- * dropping them would lose audit data). actorId absent
+ * it. Records carrying ip/userAgent (packet35-D): ip/UA ride the
+ * minted context, not the descriptor — the facade already binds
+ * ctx.ip/ctx.userAgent into the AuditLog insert
+ * (database.service #insertAudit). MintSystemContextInput does
+ * not declare ip/userAgent yet (shared context.ts; coordinator
+ * to add the two fields and drop the cast below), but mint()
+ * forwards them today, and record() VERIFIES the minted ctx
+ * carries them before engaging: if forwarding ever regresses,
+ * ip/UA records fall back to Prisma instead of silently losing
+ * audit data. actorId absent
  * records SYSTEM + NULL on the SQL path (Prisma: PLATFORM +
  * NULL — stated divergence).
  *
@@ -94,14 +98,6 @@ export class AuditService {
     if (input.actorId != null && !ACTOR_UUID_RE.test(input.actorId)) {
       return false;
     }
-    if (input.ip != null || input.userAgent != null) {
-      const ipUaPurposes = (
-        database as unknown as {
-          PLATFORM_AUDIT_DESCRIPTOR_IP_UA_PURPOSES?: ReadonlySet<string>;
-        }
-      ).PLATFORM_AUDIT_DESCRIPTOR_IP_UA_PURPOSES;
-      if (!ipUaPurposes?.has(AUDIT_WRITE_PURPOSE)) return false;
-    }
     const overridePurposes = (
       database as unknown as {
         PLATFORM_AUDIT_ACTOR_OVERRIDE_PURPOSES?: ReadonlySet<string>;
@@ -124,14 +120,27 @@ export class AuditService {
 
   async record(input: AuditRecordInput): Promise<void> {
     try {
-      if (this.sqlEnabled(input)) {
-        await this.platformDb!.withPlatform(
-          mintSystemContext({
+      const ctx = this.sqlEnabled(input)
+        ? mintSystemContext({
             job: AUDIT_RECORD_JOB,
             purpose: AUDIT_WRITE_PURPOSE,
             operationClass: 'write',
             tenantIds: input.tenantId ? [input.tenantId] : undefined,
-          }),
+            // Packet35-D: see header — cast until MintSystemContextInput
+            // declares ip/userAgent (coordinator shared edit).
+            ip: input.ip ?? undefined,
+            userAgent: input.userAgent ?? undefined,
+          })
+        : null;
+      // Engage only if the minted ctx provably carries ip/UA
+      // (facade binds ctx.ip/ctx.userAgent); else Prisma parity.
+      if (
+        ctx &&
+        (ctx.ip ?? null) === (input.ip ?? null) &&
+        (ctx.userAgent ?? null) === (input.userAgent ?? null)
+      ) {
+        await this.platformDb!.withPlatform(
+          ctx,
           async () => undefined,
           {
             audit: {
@@ -146,11 +155,8 @@ export class AuditService {
               // (Prisma Json null), not jsonb 'null'.
               before: input.before ?? undefined,
               after: input.after ?? undefined,
-              // Packet34-D: bound by the facade only once the
-              // coordinator registration above lands (guarded).
-              ip: input.ip ?? null,
-              userAgent: input.userAgent ?? null,
-            } as never,
+              // ip/userAgent ride ctx (packet35-D), never descriptor.
+            },
           },
         );
         return;

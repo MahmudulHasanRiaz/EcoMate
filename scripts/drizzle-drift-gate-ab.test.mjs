@@ -192,3 +192,104 @@ test('catalog-sql covers FORCE, policies, ACLs, triggers, enums', () => {
     assert.ok(sql.includes(needle), `catalog SQL missing ${needle}`);
   }
 });
+
+// --- Packet 35 batch E: generate-diff + scratch-pg helpers ---------------
+import { mkdtempSync, mkdirSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import {
+  diffTrees,
+  generateDiff,
+  generateDiffPrereqs,
+  hashTree,
+  listMigrations,
+  rlsViolations,
+} from './drizzle-drift-gate-ab.mjs';
+
+function fixtureApp() {
+  const root = mkdtempSync(join(tmpdir(), 'drift35e-'));
+  const app = join(root, 'apps', 'backend');
+  mkdirSync(join(app, 'drizzle', 'meta'), { recursive: true });
+  mkdirSync(join(app, 'src', 'database', 'schema'), { recursive: true });
+  writeFileSync(join(app, 'drizzle.config.ts'), 'export default {};');
+  writeFileSync(join(app, 'drizzle', 'meta', '_journal.json'), '{"entries":[]}');
+  writeFileSync(join(app, 'drizzle', '0000_init.sql'), 'CREATE TABLE t (id text);');
+  writeFileSync(join(app, 'src', 'database', 'schema', 't.ts'), 'export const t = 1;');
+  return root;
+}
+
+test('generate-diff: missing prerequisites are NOT-READY, never pass', () => {
+  const root = mkdtempSync(join(tmpdir(), 'drift35e-empty-'));
+  const pre = generateDiffPrereqs(root, 'backend');
+  assert.equal(pre.missing.length, 3);
+  const result = generateDiff(root, 'backend');
+  assert.equal(result.status, 'not-ready');
+});
+
+test('generate-diff planted: kit writing a new migration is DRIFT', () => {
+  const root = fixtureApp();
+  const result = generateDiff(root, 'backend', {
+    kit: '/fake/drizzle-kit',
+    kitVersion: () => 'drizzle-kit 0.31.11',
+    runKit: (kit, cwd) =>
+      writeFileSync(join(cwd, 'drizzle', '0001_new.sql'), 'ALTER TABLE t ADD c text;'),
+  });
+  assert.equal(result.status, 'diff');
+  assert.deepEqual(result.diff.added, ['0001_new.sql']);
+});
+
+test('generate-diff: no-op kit passes; wrong kit version errors (DEC-23)', () => {
+  const root = fixtureApp();
+  const ok = generateDiff(root, 'backend', {
+    kit: '/fake/drizzle-kit',
+    kitVersion: () => '0.31.11',
+    runKit: () => {},
+  });
+  assert.equal(ok.status, 'pass');
+  const bad = generateDiff(root, 'backend', {
+    kit: '/fake/drizzle-kit',
+    kitVersion: () => '1.0.0-rc.6',
+    runKit: () => {},
+  });
+  assert.equal(bad.status, 'error');
+  assert.match(bad.error, /DEC-23/);
+});
+
+test('hashTree/diffTrees: changed and removed files detected', () => {
+  const root = fixtureApp();
+  const before = hashTree(join(root, 'apps', 'backend', 'drizzle'));
+  writeFileSync(join(root, 'apps', 'backend', 'drizzle', '0000_init.sql'), 'changed');
+  const after = hashTree(join(root, 'apps', 'backend', 'drizzle'));
+  assert.deepEqual(diffTrees(before, after).changed, ['0000_init.sql']);
+  assert.deepEqual(diffTrees(after, {}).removed.sort(), [
+    '0000_init.sql',
+    'meta/_journal.json',
+  ]);
+});
+
+test('rlsViolations planted: unforced tenant table fails, forced passes', () => {
+  const rows = [
+    { section: 'columns', key: 'public.Order.tenant_id', definition: '1 uuid' },
+    { section: 'tables', key: 'public.Order', definition: 'r owner=x rls=true force=false acl=' },
+    { section: 'policies', key: 'public.Order.tenant_isolation', definition: 'ALL' },
+    { section: 'columns', key: 'public.Brand.tenant_id', definition: '1 uuid' },
+    { section: 'tables', key: 'public.Brand', definition: 'r owner=x rls=true force=true acl=' },
+    { section: 'policies', key: 'public.Brand.tenant_isolation', definition: 'ALL' },
+    { section: 'columns', key: 'public.MarketingPlatform.id', definition: '1 text' },
+  ];
+  assert.deepEqual(rlsViolations(rows), ['Order: RLS not FORCED']);
+});
+
+test('listMigrations: name order, only dirs with migration.sql', () => {
+  const root = mkdtempSync(join(tmpdir(), 'drift35e-mig-'));
+  const mig = join(root, 'apps', 'backend', 'prisma', 'migrations');
+  mkdirSync(join(mig, '0002_b'), { recursive: true });
+  mkdirSync(join(mig, '0001_a'), { recursive: true });
+  mkdirSync(join(mig, 'notes'), { recursive: true });
+  writeFileSync(join(mig, '0002_b', 'migration.sql'), 'SELECT 2;');
+  writeFileSync(join(mig, '0001_a', 'migration.sql'), 'SELECT 1;');
+  assert.deepEqual(
+    listMigrations(root, 'backend').map((m) => m.name),
+    ['0001_a', '0002_b'],
+  );
+});

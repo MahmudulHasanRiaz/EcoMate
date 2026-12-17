@@ -67,6 +67,8 @@ export interface MintSystemContextInput {
   purpose: PlatformPurpose;
   operationClass?: OperationClass;
   tenantIds?: readonly string[];
+  ip?: string;
+  userAgent?: string;
 }
 
 function mint(

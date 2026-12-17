@@ -1,4 +1,5 @@
 import { randomUUID } from 'node:crypto';
+import { BadRequestException, NotFoundException } from '@nestjs/common';
 import type { DatabaseService } from '../database/database.service';
 
 /**
@@ -8,15 +9,23 @@ import type { DatabaseService } from '../database/database.service';
  * create (incl. its generateDisplayId read, same tx), update,
  * remove, bulkDelete and bulkUpdate.
  *
- * EXCLUSIONS — deliberately NOT converted, stay on Prisma:
- * - every timer / time-entry mutation (start/pause/resume/stop/
- *   logTime) and recalcActualMinutes: a one-active-timer
- *   exactly-once state machine (partial unique index + elapsed
- *   computation), not plain CRUD; it gets its own closure/gate.
- *   A write closure must never split across pools.
- * - getTimeEntries, getEmployeeTaskList and getProductivityReport:
- *   separate read closures (aggregate/report semantics), not part
- *   of 'tasks.reads' in this batch.
+ * Packet35-B: 'tasks.timer' converts the timer/time-entry state
+ * machine (start/pause/resume/stop/logTime + recalcActualMinutes,
+ * each whole op one withTenant tx) and 'tasks.reports' converts
+ * getTimeEntries / getProductivityReport inputs /
+ * getEmployeeTaskList (via findAll). Flags OFF, fail-to-Prisma;
+ * registry + env companions coordinator-owned. Identity display
+ * attachment (loadProfileDisplays via Prisma) stays on BOTH paths,
+ * exactly as 'tasks.reads'. Pinned hardenings (flag-ON only):
+ * pause/stop lock the active entry FOR UPDATE so a concurrent
+ * second pause/stop gets the NotFound instead of overwriting
+ * durationSec (Prisma check-then-update double-succeeds);
+ * start locks the Task row so auto-assign cannot be overwritten
+ * by a concurrent start; resume latest-paused order pinned
+ * startedAt,id DESC (Prisma unspecified on ties); productivity
+ * totals keep the Prisma path's page-scoped empIds semantics
+ * verbatim (comment in service claims whole-set — behaviour,
+ * not comment, is preserved; fixing totals is a product call).
  *
  * Scope boundary (employees precedent): this repository returns the
  * Task row plus the Prisma includes (createdBy, assignedEmployee,
@@ -239,6 +248,26 @@ const TIME_ENTRY_COLUMNS = [
   'e."betterAuthUserId" AS "employee__betterAuthUserId"',
 ].join(', ');
 
+
+/** Scalar-only entry columns (timer mutations return no include). */
+const TIME_ENTRY_SCALAR_COLUMNS = [
+  'te.tenant_id AS "tenantId"', 'te.id', 'te."taskId"', 'te."employeeId"',
+  `(te."startedAt" AT TIME ZONE 'UTC') AS "startedAt"`,
+  `(te."endedAt" AT TIME ZONE 'UTC') AS "endedAt"`,
+  'te."durationSec"', 'te.status', 'te.notes', 'te.source',
+  `(te."createdAt" AT TIME ZONE 'UTC') AS "createdAt"`,
+  `(te."updatedAt" AT TIME ZONE 'UTC') AS "updatedAt"`,
+].join(', ');
+
+export type TaskTimeEntryScalarRow = Omit<TaskTimeEntryRow, 'employee'>;
+
+export function mapTaskTimeEntryScalarRow(
+  row: Record<string, unknown>,
+): TaskTimeEntryScalarRow {
+  const { employee: _employee, ...scalar } = mapTaskTimeEntryRow(row);
+  return scalar;
+}
+
 /** Prisma enum value -> DB label (only in_progress differs). */
 const STATUS_DB_LABEL: Record<string, string> = {
   backlog: 'backlog',
@@ -420,6 +449,89 @@ function rethrowUniqueAsP2002(err: unknown): never {
     throw mapped;
   }
   throw err;
+}
+
+
+type Tx = {
+  query: (
+    sql: string,
+    params?: unknown[],
+  ) => Promise<Record<string, unknown>[]>;
+};
+
+const wallTime = (d: Date): string => d.toISOString().replace('Z', '');
+
+/** 23505 on entry insert = lost one-active-timer race (Prisma P2002). */
+function rethrowTimerInsert(err: unknown): never {
+  const code = (err as { code?: string })?.code;
+  if (code === '23505') {
+    throw new BadRequestException(
+      'A timer is already running for this task. Pause or stop it first.',
+    );
+  }
+  if (code === '23503') {
+    const mapped = new Error(
+      'Foreign key constraint failed (TaskTimeEntry)',
+    ) as Error & { code: string; cause?: unknown };
+    mapped.code = 'P2003';
+    mapped.cause = err;
+    throw mapped;
+  }
+  throw err;
+}
+
+async function insertEntry(
+  tx: Tx,
+  tenantId: string,
+  input: {
+    taskId: string;
+    employeeId: string;
+    startedAt: Date;
+    endedAt: Date | null;
+    durationSec: number;
+    status: string;
+    source: string;
+    notes: string | null;
+  },
+): Promise<TaskTimeEntryScalarRow> {
+  try {
+    const rows = await tx.query(
+      `INSERT INTO "TaskTimeEntry" AS te (tenant_id, id, "taskId", ` +
+        `"employeeId", "startedAt", "endedAt", "durationSec", status, ` +
+        `notes, source, "createdAt", "updatedAt") VALUES ($1, $2, $3, ` +
+        `$4, ($5::timestamptz AT TIME ZONE 'UTC'), ` +
+        `($6::timestamptz AT TIME ZONE 'UTC'), $7, ` +
+        `$8::"TaskTimeEntryStatus", $9, $10, ` +
+        `(now() AT TIME ZONE 'UTC'), (now() AT TIME ZONE 'UTC')) ` +
+        `RETURNING ${TIME_ENTRY_SCALAR_COLUMNS}`,
+      [
+        tenantId, randomUUID(), input.taskId, input.employeeId,
+        input.startedAt.toISOString(),
+        input.endedAt ? input.endedAt.toISOString() : null,
+        input.durationSec, input.status, input.notes, input.source,
+      ],
+    );
+    return mapTaskTimeEntryScalarRow(rows[0]);
+  } catch (err) {
+    rethrowTimerInsert(err);
+  }
+}
+
+/** recalcActualMinutes in-tx: ceil(sum(completed+paused)/60). */
+async function recalcActualMinutes(
+  tx: Tx,
+  tenantId: string,
+  taskId: string,
+): Promise<void> {
+  const rows = await tx.query(
+    `UPDATE "Task" SET "actualMinutes" = CEIL(COALESCE((SELECT ` +
+      `SUM("durationSec") FROM "TaskTimeEntry" WHERE tenant_id = $1 ` +
+      `AND "taskId" = $2 AND status IN ('completed', 'paused')), 0) ` +
+      `/ 60.0)::int, "updatedAt" = (now() AT TIME ZONE 'UTC') ` +
+      `WHERE tenant_id = $1 AND id = $2 RETURNING id`,
+    [tenantId, taskId],
+  );
+  if (rows.length === 0) throw p2025('Task actualMinutes recalc');
 }
 
 export class TasksDrizzleRepository {
@@ -728,5 +840,341 @@ export class TasksDrizzleRepository {
           `AND id = ANY($2::text[]) RETURNING id`, params);
       return rows.length;
     }, WRITE_OPTIONS);
+  }
+
+  // ── timer ('tasks.timer', packet35-B) ──────────────────────────
+  // Whole op per method, one read-write withTenant tx, explicit
+  // tenant_id=$1 on every statement. Error messages/order mirror
+  // the Prisma twin. No secret column selected (Employee salary/
+  // bank/NID never touched; reports select display fields only).
+
+  async startTimer(
+    tenantId: string,
+    taskId: string,
+    dto: { employeeId: string; source?: string; notes?: string },
+  ): Promise<TaskTimeEntryScalarRow> {
+    return this.database.withTenant(tenantId, async (tx) => {
+      const tasks = await tx.query(
+        `SELECT id, "assignedEmployeeId", status::text AS status ` +
+          `FROM "Task" WHERE tenant_id = $1 AND id = $2 LIMIT 1 FOR UPDATE`,
+        [tenantId, taskId],
+      );
+      if (!tasks[0]) throw new NotFoundException('Task not found');
+      const existing = await tx.query(
+        `SELECT id FROM "TaskTimeEntry" WHERE tenant_id = $1 ` +
+          `AND "taskId" = $2 AND "employeeId" = $3 AND status = 'active' ` +
+          `LIMIT 1`,
+        [tenantId, taskId, dto.employeeId],
+      );
+      if (existing[0]) {
+        throw new BadRequestException(
+          'A timer is already running for this task. Pause or stop it first.',
+        );
+      }
+      const entry = await insertEntry(tx, tenantId, {
+        taskId, employeeId: dto.employeeId, startedAt: new Date(),
+        endedAt: null, durationSec: 0, status: 'active',
+        source: dto.source ?? 'manual', notes: dto.notes ?? null,
+      });
+      const assigned = tasks[0].assignedEmployeeId as string | null;
+      const status = tasks[0].status as string;
+      if (!assigned) {
+        await tx.query(
+          `UPDATE "Task" SET "assignedEmployeeId" = $3, ` +
+            `status = 'in progress'::"TaskStatus", ` +
+            `"updatedAt" = (now() AT TIME ZONE 'UTC') ` +
+            `WHERE tenant_id = $1 AND id = $2`,
+          [tenantId, taskId, dto.employeeId],
+        );
+      } else if (status === 'todo' || status === 'backlog') {
+        await tx.query(
+          `UPDATE "Task" SET status = 'in progress'::"TaskStatus", ` +
+            `"updatedAt" = (now() AT TIME ZONE 'UTC') ` +
+            `WHERE tenant_id = $1 AND id = $2`,
+          [tenantId, taskId],
+        );
+      }
+      return entry;
+    }, WRITE_OPTIONS);
+  }
+
+  private async finishActiveTimer(
+    tenantId: string,
+    taskId: string,
+    dto: { employeeId: string; notes?: string },
+    nextStatus: 'paused' | 'completed',
+    markDone: boolean,
+  ): Promise<TaskTimeEntryScalarRow> {
+    return this.database.withTenant(tenantId, async (tx) => {
+      const entries = await tx.query(
+        `SELECT ${TIME_ENTRY_SCALAR_COLUMNS} FROM "TaskTimeEntry" te ` +
+          `WHERE te.tenant_id = $1 AND te."taskId" = $2 ` +
+          `AND te."employeeId" = $3 AND te.status = 'active' ` +
+          `ORDER BY te."startedAt" ASC, te.id ASC LIMIT 1 FOR UPDATE`,
+        [tenantId, taskId, dto.employeeId],
+      );
+      if (!entries[0]) {
+        throw new NotFoundException(
+          'No active timer found for this task and employee.',
+        );
+      }
+      const entry = mapTaskTimeEntryScalarRow(entries[0]);
+      const now = new Date();
+      const elapsedSec = Math.floor(
+        (now.getTime() - entry.startedAt.getTime()) / 1000,
+      );
+      const rows = await tx.query(
+        `UPDATE "TaskTimeEntry" AS te SET ` +
+          `"endedAt" = ($3::timestamptz AT TIME ZONE 'UTC'), ` +
+          `"durationSec" = $4, status = $5::"TaskTimeEntryStatus", ` +
+          `notes = $6, "updatedAt" = (now() AT TIME ZONE 'UTC') ` +
+          `WHERE te.tenant_id = $1 AND te.id = $2 AND te.status = 'active' ` +
+          `RETURNING ${TIME_ENTRY_SCALAR_COLUMNS}`,
+        [
+          tenantId, entry.id, now.toISOString(), elapsedSec, nextStatus,
+          dto.notes ?? entry.notes,
+        ],
+      );
+      if (!rows[0]) {
+        throw new NotFoundException(
+          'No active timer found for this task and employee.',
+        );
+      }
+      await recalcActualMinutes(tx, tenantId, taskId);
+      if (markDone) {
+        await tx.query(
+          `UPDATE "Task" SET status = 'done'::"TaskStatus", ` +
+            `"updatedAt" = (now() AT TIME ZONE 'UTC') ` +
+            `WHERE tenant_id = $1 AND id = $2`,
+          [tenantId, taskId],
+        );
+      }
+      return mapTaskTimeEntryScalarRow(rows[0]);
+    }, WRITE_OPTIONS);
+  }
+
+  async pauseTimer(
+    tenantId: string, taskId: string,
+    dto: { employeeId: string; notes?: string },
+  ) {
+    return this.finishActiveTimer(tenantId, taskId, dto, 'paused', false);
+  }
+
+  async stopTimer(
+    tenantId: string, taskId: string,
+    dto: { employeeId: string; notes?: string; markDone?: boolean },
+  ) {
+    return this.finishActiveTimer(
+      tenantId, taskId, dto, 'completed', !!dto.markDone,
+    );
+  }
+
+  async resumeTimer(
+    tenantId: string, taskId: string,
+    dto: { employeeId: string; notes?: string },
+  ): Promise<TaskTimeEntryScalarRow> {
+    return this.database.withTenant(tenantId, async (tx) => {
+      const paused = await tx.query(
+        `SELECT source, notes FROM "TaskTimeEntry" ` +
+          `WHERE tenant_id = $1 AND "taskId" = $2 ` +
+          `AND "employeeId" = $3 AND status = 'paused' ` +
+          `ORDER BY "startedAt" DESC, id DESC LIMIT 1`,
+        [tenantId, taskId, dto.employeeId],
+      );
+      if (!paused[0]) {
+        throw new NotFoundException(
+          'No paused timer found for this task and employee.',
+        );
+      }
+      const active = await tx.query(
+        `SELECT id FROM "TaskTimeEntry" WHERE tenant_id = $1 ` +
+          `AND "taskId" = $2 AND "employeeId" = $3 AND status = 'active' ` +
+          `LIMIT 1`,
+        [tenantId, taskId, dto.employeeId],
+      );
+      if (active[0]) {
+        throw new BadRequestException(
+          'A timer is already running for this task. Pause or stop it first.',
+        );
+      }
+      return insertEntry(tx, tenantId, {
+        taskId, employeeId: dto.employeeId, startedAt: new Date(),
+        endedAt: null, durationSec: 0, status: 'active',
+        source: paused[0].source as string,
+        notes: dto.notes ?? (paused[0].notes as string | null),
+      });
+    }, WRITE_OPTIONS);
+  }
+
+  async logTime(
+    tenantId: string, taskId: string,
+    input: {
+      employeeId: string; durationSec: number;
+      startedAt: Date; endedAt: Date; notes?: string;
+    },
+  ): Promise<TaskTimeEntryScalarRow> {
+    return this.database.withTenant(tenantId, async (tx) => {
+      const tasks = await tx.query(
+        `SELECT id FROM "Task" WHERE tenant_id = $1 AND id = $2 LIMIT 1`,
+        [tenantId, taskId],
+      );
+      if (!tasks[0]) throw new NotFoundException('Task not found');
+      const entry = await insertEntry(tx, tenantId, {
+        taskId, employeeId: input.employeeId,
+        startedAt: input.startedAt, endedAt: input.endedAt,
+        durationSec: input.durationSec, status: 'completed',
+        source: 'manual', notes: input.notes ?? null,
+      });
+      await recalcActualMinutes(tx, tenantId, taskId);
+      return entry;
+    }, WRITE_OPTIONS);
+  }
+
+  // ── reports ('tasks.reports', packet35-B) ──────────────────────
+
+  /** getTimeEntries inputs; null = task missing (service 404s). */
+  async timeEntriesPage(
+    tenantId: string, taskId: string, page: number, perPage: number,
+  ): Promise<{ entries: TaskTimeEntryRow[]; total: number } | null> {
+    return this.database.withTenant(tenantId, async (tx) => {
+      const tasks = await tx.query(
+        `SELECT id FROM "Task" WHERE tenant_id = $1 AND id = $2 LIMIT 1`,
+        [tenantId, taskId],
+      );
+      if (!tasks[0]) return null;
+      const rows = await tx.query(
+        `SELECT ${TIME_ENTRY_COLUMNS} FROM "TaskTimeEntry" te ` +
+          `LEFT JOIN "Employee" e ON e.id = te."employeeId" ` +
+          `AND e.tenant_id = $1 ` +
+          `WHERE te.tenant_id = $1 AND te."taskId" = $2 ` +
+          `ORDER BY te."startedAt" DESC, te.id DESC ` +
+          `LIMIT $3 OFFSET $4`,
+        [tenantId, taskId, perPage, (page - 1) * perPage],
+      );
+      const count = await tx.query(
+        `SELECT count(*)::text AS total FROM "TaskTimeEntry" ` +
+          `WHERE tenant_id = $1 AND "taskId" = $2`,
+        [tenantId, taskId],
+      );
+      return {
+        entries: rows.map(mapTaskTimeEntryRow),
+        total: Number(count[0]?.total ?? 0),
+      };
+    }, READ_OPTIONS);
+  }
+
+  /**
+   * getProductivityReport inputs in one read-only snapshot.
+   * Employee select is display fields only — salary/bank/NID and
+   * other Employee scalars Prisma returned but the service never
+   * reads are NOT selected. Aggregates keep page-scoped empIds.
+   */
+  async productivityInputs(
+    tenantId: string,
+    input: {
+      startDate: Date; endDate: Date;
+      departmentId?: string; employeeId?: string;
+      page: number; perPage: number;
+    },
+  ) {
+    return this.database.withTenant(tenantId, async (tx) => {
+      const params: unknown[] = [tenantId];
+      const where = [`e.tenant_id = $1`, `e.status = 'active'`];
+      const bind = (v: unknown) => {
+        params.push(v);
+        return `$${params.length}`;
+      };
+      if (input.employeeId) where.push(`e.id = ${bind(input.employeeId)}`);
+      if (input.departmentId) {
+        where.push(`e."departmentId" = ${bind(input.departmentId)}`);
+      }
+      const whereSql = where.join(' AND ');
+      const employees = await tx.query(
+        `SELECT e.id, e."employeeId", e."betterAuthUserId", ` +
+          `e."profilePictureUrl", d.name AS "departmentName", ` +
+          `g.name AS "designationName" FROM "Employee" e ` +
+          `LEFT JOIN "Department" d ON d.id = e."departmentId" ` +
+          `AND d.tenant_id = $1 ` +
+          `LEFT JOIN "Designation" g ON g.id = e."designationId" ` +
+          `AND g.tenant_id = $1 WHERE ${whereSql} ` +
+          `ORDER BY e."createdAt" ASC, e.id ASC ` +
+          `LIMIT $${params.length + 1} OFFSET $${params.length + 2}`,
+        [...params, input.perPage, (input.page - 1) * input.perPage],
+      );
+      const count = await tx.query(
+        `SELECT count(*)::text AS total FROM "Employee" e ` +
+          `WHERE ${whereSql}`,
+        params,
+      );
+      const empIds = employees.map((e) => e.id as string);
+      const range = [wallTime(input.startDate), wallTime(input.endDate)];
+      const assigned = empIds.length
+        ? await tx.query(
+            `SELECT "assignedEmployeeId" AS id, count(*)::int AS n ` +
+              `FROM "Task" WHERE tenant_id = $1 ` +
+              `AND "assignedEmployeeId" = ANY($2::text[]) ` +
+              `AND "createdAt" >= $3::timestamp ` +
+              `AND "createdAt" < $4::timestamp ` +
+              `GROUP BY "assignedEmployeeId"`,
+            [tenantId, empIds, ...range],
+          )
+        : [];
+      const completed = empIds.length
+        ? await tx.query(
+            `SELECT "assignedEmployeeId" AS id, count(*)::int AS n ` +
+              `FROM "Task" WHERE tenant_id = $1 ` +
+              `AND "assignedEmployeeId" = ANY($2::text[]) ` +
+              `AND status = 'done'::"TaskStatus" ` +
+              `AND "updatedAt" >= $3::timestamp ` +
+              `AND "updatedAt" < $4::timestamp ` +
+              `GROUP BY "assignedEmployeeId"`,
+            [tenantId, empIds, ...range],
+          )
+        : [];
+      const time = empIds.length
+        ? await tx.query(
+            `SELECT "employeeId" AS id, ` +
+              `COALESCE(SUM("durationSec"), 0)::int AS "sumSec", ` +
+              `count(*)::int AS n, ` +
+              `COALESCE(AVG("durationSec"), 0)::float8 AS "avgSec" ` +
+              `FROM "TaskTimeEntry" WHERE tenant_id = $1 ` +
+              `AND "employeeId" = ANY($2::text[]) ` +
+              `AND status IN ('completed', 'paused') ` +
+              `AND "startedAt" >= $3::timestamp ` +
+              `AND "startedAt" < $4::timestamp ` +
+              `GROUP BY "employeeId"`,
+            [tenantId, empIds, ...range],
+          )
+        : [];
+      return {
+        employees: employees.map((e) => ({
+          id: e.id as string,
+          employeeId: e.employeeId as string,
+          betterAuthUserId: e.betterAuthUserId as string,
+          profilePictureUrl: e.profilePictureUrl as string | null,
+          department: e.departmentName
+            ? { name: e.departmentName as string }
+            : null,
+          designation: e.designationName
+            ? { name: e.designationName as string }
+            : null,
+        })),
+        totalEmployees: Number(count[0]?.total ?? 0),
+        assignedTasks: assigned.map((r) => ({
+          assignedEmployeeId: r.id as string,
+          _count: { _all: r.n as number },
+        })),
+        completedTasks: completed.map((r) => ({
+          assignedEmployeeId: r.id as string,
+          _count: { _all: r.n as number },
+        })),
+        timeEntries: time.map((r) => ({
+          employeeId: r.id as string,
+          _sum: { durationSec: r.sumSec as number },
+          _count: { _all: r.n as number },
+          _avg: { durationSec: r.avgSec as number },
+        })),
+      };
+    }, READ_OPTIONS);
   }
 }

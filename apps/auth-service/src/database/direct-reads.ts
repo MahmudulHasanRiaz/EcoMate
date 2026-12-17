@@ -17,9 +17,11 @@
 //    equivalence first; a tie is nondeterministic on both paths today.
 //  - Insensitive email = ILIKE with % _ \ escaped (PLAN §4.6), matching
 //    Prisma mode:'insensitive' equals (not a pattern match).
-// Remaining direct delegates (internal-routes/org-limits writes+tx,
-// 48 top-level sites) are NOT covered here: tx closures must convert
-// whole, never leaf-split across pools.
+// Packet 35 D wired the internal-route reads + guarded whole-op
+// writes in internal-ops.ts (reads ride this closure). Remaining
+// top-level delegates (28): internal create/update tx closures
+// (17) + org-limits (11) — tx closures must convert whole, never
+// leaf-split across pools.
 import { and, asc, eq, ilike } from 'drizzle-orm';
 import {
   member,

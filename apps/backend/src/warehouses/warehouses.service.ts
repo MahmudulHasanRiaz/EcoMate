@@ -133,6 +133,34 @@ export class WarehousesService {
     return { repository: this.drizzleReads, tenantId: requireTenantId() };
   }
 
+
+  /**
+   * Packet35-B 'warehouses.bin-manage' selection (flag OFF until
+   * coordinator registers it + env companions). Context-less
+   * callers stay Prisma; enabled-but-unwired throws.
+   */
+  private drizzleBinManage() {
+    if (!this.flags) return null;
+    const tenantId = getTenantContext()?.tenantId;
+    if (!tenantId) return null;
+    if (
+      !this.flags.isClosureEnabled(
+        'warehouses.bin-manage' as ClosureKey,
+        tenantId,
+      )
+    ) {
+      return null;
+    }
+    if (!this.drizzleReads) {
+      throw new Error(
+        'Closure "warehouses.bin-manage" is enabled but ' +
+          'DatabaseService is not wired into WarehousesModule; ' +
+          'refusing to silently fall back to Prisma',
+      );
+    }
+    return { repository: this.drizzleReads, tenantId };
+  }
+
   /** P2025 from a write leg -> the module's NotFound (Prisma parity). */
   private async writeOr404<T>(label: string, fn: () => Promise<T>): Promise<T> {
     try {
@@ -363,6 +391,12 @@ export class WarehousesService {
   // bin that physical-inventory/reservation rows may reference.
   // 'warehouses.writes' does NOT flip this method (test-pinned).
   async updateBinLocation(binId: string, dto: UpdateBinLocationDto) {
+    const drizzle = this.drizzleBinManage();
+    if (drizzle) {
+      return drizzle.repository.updateBinLocation(
+        drizzle.tenantId, binId, dto,
+      );
+    }
     const bin = await this.prisma.binLocation.findFirst({
       where: { id: binId },
     });
@@ -487,10 +521,13 @@ export class WarehousesService {
     });
   }
 
-  // PINNED on Prisma (packet18a): stock-adjacent delete guarded by
-  // physical-inventory / reservation-allocation reads.
-  // 'warehouses.writes' does NOT flip this method (test-pinned).
+  // Packet35-B: 'warehouses.bin-manage' flips this method;
+  // 'warehouses.writes' alone does NOT (test-pinned).
   async deleteBinLocation(binId: string) {
+    const drizzle = this.drizzleBinManage();
+    if (drizzle) {
+      return drizzle.repository.deleteBinLocation(drizzle.tenantId, binId);
+    }
     const bin = await this.prisma.binLocation.findFirst({
       where: { id: binId },
       include: {

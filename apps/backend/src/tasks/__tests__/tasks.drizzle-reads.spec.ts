@@ -176,6 +176,8 @@ function makeDatabase(responses: Record<string, unknown>[][] = [[rawTaskRow]]) {
 }
 
 const REGISTERED = {
+  'tasks.timer': { owner: 'drizzle-migration', description: 'x', expiry: 'y' },
+  'tasks.reports': { owner: 'drizzle-migration', description: 'x', expiry: 'y' },
   'tasks.writes': {
     owner: 'drizzle-migration',
     description: 'Packet16-I write closure (default off in read tests).',

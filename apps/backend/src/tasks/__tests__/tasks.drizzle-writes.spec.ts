@@ -50,6 +50,8 @@ function makeDb(queue: Record<string, unknown>[][]) {
 
 const REG = {
   'tasks.writes': { owner: 'drizzle-migration', description: 'x', expiry: 'y' },
+  'tasks.reports': { owner: 'drizzle-migration', description: 'x', expiry: 'y' },
+  'tasks.timer': { owner: 'drizzle-migration', description: 'x', expiry: 'y' },
 } as any;
 const flagsOn = () => new ClosureFlagsService({
   env: { DRIZZLE_DATABASE_ENABLED: 'true', DRIZZLE_CLOSURES: 'tasks.writes' } as any,

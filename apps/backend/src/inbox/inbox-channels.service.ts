@@ -50,6 +50,11 @@ import {
   inboxReactionRecord,
   inboxWebhookIngest,
 } from './inbox-webhook-drizzle.repository';
+import {
+  InboxThreadMutateDrizzleRepository,
+  inboxThreadMutate,
+  inboxThreadMutateFor,
+} from './inbox-thread-mutate-drizzle.repository';
 import { TenantEntitlementsService } from '../tenancy/tenant-entitlements.service';
 import { EncryptionService } from '../common/utils/encryption';
 import { normalizePhone, phoneVariants } from '../common/utils/phone-utils';
@@ -245,6 +250,7 @@ export class InboxChannelsService {
   private readonly drizzleReads?: InboxDrizzleRepository;
   private readonly drizzleClaimRepo?: InboxClaimOutboxDrizzleRepository;
   private readonly drizzleWebhookRepo?: InboxWebhookDrizzleRepository;
+  private readonly drizzleThreadRepo?: InboxThreadMutateDrizzleRepository;
   /** Next allowed webhook-resubscribe heal time per connection id
    * (in-process throttle; see healMetaWebhookSubscriptions). */
   private readonly webhookHealAttempts = new Map<string, number>();
@@ -287,6 +293,9 @@ export class InboxChannelsService {
       : undefined;
     this.drizzleWebhookRepo = database
       ? new InboxWebhookDrizzleRepository(database)
+      : undefined;
+    this.drizzleThreadRepo = database
+      ? new InboxThreadMutateDrizzleRepository(database)
       : undefined;
   }
 
@@ -357,6 +366,23 @@ export class InboxChannelsService {
 
   private drizzleReaction() {
     return inboxReactionRecord(this.drizzleWebhookRepo, this.flags);
+  }
+
+  /**
+   * Dual-path thread-mutation selection (packet35-C, D-safe):
+   * 'inbox.thread-mutate' whole-op legs (visitor edit/delete/
+   * mark-read, profile name, markSeen local stamp, scalar
+   * conversation/react-target reads, website ensure/start).
+   * No D1-D8 leg, no provider/token leg; flag OFF is today's
+   * Prisma path exactly. See
+   * inbox-thread-mutate-drizzle.repository.ts header.
+   */
+  private drizzleThread() {
+    return inboxThreadMutate(this.drizzleThreadRepo, this.flags);
+  }
+
+  private drizzleThreadFor(tenantId: string) {
+    return inboxThreadMutateFor(this.drizzleThreadRepo, this.flags, tenantId);
   }
 
   /** attachSenderNames on whichever path is selected. */
@@ -525,7 +551,7 @@ export class InboxChannelsService {
       // the next list shows the picture (Boss 2026-12-16:
       // conversations kept loading after disconnect).
       const backfill = this.profilePictures
-        .backfill(connections as never, apps)
+        .backfill(connections as never, apps, tenantId)
         .catch(() => new Map<string, string>());
       const pictures = await Promise.race([
         backfill,
@@ -962,7 +988,7 @@ export class InboxChannelsService {
       const url = connectionProfilePicture(connection.metadata);
       if (url) {
         await this.profilePictures
-          .applyToEntity(salesChannelEntityId, url)
+          .applyToEntity(salesChannelEntityId, url, null, tenantId)
           .catch(() => undefined);
       }
     }
@@ -1509,7 +1535,7 @@ window.fbAsyncInit=function(){
     });
     if (account.profilePictureUrl && salesChannelEntityId && this.profilePictures) {
       await this.profilePictures
-        .applyToEntity(salesChannelEntityId, account.profilePictureUrl)
+        .applyToEntity(salesChannelEntityId, account.profilePictureUrl, null, tenantId)
         .catch(() => undefined);
     }
     const claimed = await this.apps.claimBinding({
@@ -2403,9 +2429,12 @@ window.fbAsyncInit=function(){
   private async resolveConversation(ref: string | { id: string }) {
     const tenantId = requireTenantId();
     const id = typeof ref === 'string' ? ref : ref.id;
-    const conversation = await this.prisma.inboxConversation.findFirst({
-      where: { tenantId, id },
-    });
+    const thread = this.drizzleThreadFor(tenantId);
+    const conversation = thread
+      ? await thread.repository.conversationScalar(thread.tenantId, id)
+      : await this.prisma.inboxConversation.findFirst({
+          where: { tenantId, id },
+        });
     if (!conversation) throw new NotFoundException('Conversation not found');
     return { tenantId, conversation };
   }
@@ -2605,10 +2634,15 @@ window.fbAsyncInit=function(){
     const { tenantId, conversation } = await this.resolveConversation(conversationRef);
     const channel = conversation.channel as InboxChannel;
     const now = new Date();
-    await (this.prisma.inboxConversation.update as any)({
-      where: { id: conversation.id },
-      data: { unreadCount: 0, staffReadThroughAt: now },
-    });
+    const thread = this.drizzleThreadFor(tenantId);
+    if (thread) {
+      await thread.repository.markSeenWrite(thread.tenantId, conversation.id, now);
+    } else {
+      await (this.prisma.inboxConversation.update as any)({
+        where: { id: conversation.id },
+        data: { unreadCount: 0, staffReadThroughAt: now },
+      });
+    }
     let providerDelivered = channel === 'WEBSITE';
     let providerError: string | null = null;
     if (channel !== 'WEBSITE') {
@@ -3490,6 +3524,10 @@ window.fbAsyncInit=function(){
     if (!(await this.websiteChatEnabled(tenantId))) {
       throw new ForbiddenException('Website live chat is not available for this store');
     }
+    const thread = this.drizzleThreadFor(tenantId);
+    if (thread) {
+      return thread.repository.ensureWebsiteConnection(thread.tenantId);
+    }
     return this.prisma.inboxChannelConnection.upsert({
       where: {
         tenantId_channel_externalAccountId: {
@@ -3531,18 +3569,27 @@ window.fbAsyncInit=function(){
     const customerName =
       input.name?.trim().slice(0, 120) || known?.name || null;
     const visitorId = randomUUID();
-    const conversation = await this.prisma.inboxConversation.create({
-      data: {
-        tenantId,
-        connectionId: connection.id,
-        channel: 'WEBSITE',
-        externalThreadId: visitorId,
-        customerId: known?.customerId ?? null,
-        customerName,
-        customerPhone,
-        status: 'OPEN',
-      },
-    });
+    const thread = this.drizzleThreadFor(tenantId);
+    const conversation = thread
+      ? await thread.repository.createVisitorConversation(thread.tenantId, {
+          connectionId: connection.id,
+          externalThreadId: visitorId,
+          customerId: known?.customerId ?? null,
+          customerName,
+          customerPhone,
+        })
+      : await this.prisma.inboxConversation.create({
+          data: {
+            tenantId,
+            connectionId: connection.id,
+            channel: 'WEBSITE',
+            externalThreadId: visitorId,
+            customerId: known?.customerId ?? null,
+            customerName,
+            customerPhone,
+            status: 'OPEN',
+          },
+        });
     return {
       conversationId: conversation.id,
       visitorToken: signVisitorToken(tenantId, conversation.id, visitorId),
@@ -3646,6 +3693,15 @@ window.fbAsyncInit=function(){
     const conversation = await this.visitorConversation(conversationId, token);
     const customerName = input.name?.trim().slice(0, 120) || null;
     if (!customerName) return { ok: true, customerName: conversation.customerName ?? null };
+    const thread = this.drizzleThread();
+    if (thread) {
+      const name = await thread.repository.updateCustomerName(
+        thread.tenantId,
+        conversation.id,
+        customerName,
+      );
+      return { ok: true, customerName: name ?? customerName };
+    }
     const updated = await this.prisma.inboxConversation.update({
       where: { id: conversation.id },
       data: { customerName },
@@ -3663,9 +3719,16 @@ window.fbAsyncInit=function(){
     ) {
       throw new UnauthorizedException('Invalid visitor token');
     }
-    const conversation = await this.prisma.inboxConversation.findFirst({
-      where: { tenantId, id: conversationId, channel: 'WEBSITE' },
-    });
+    const thread = this.drizzleThreadFor(tenantId);
+    const conversation = thread
+      ? await thread.repository.conversationScalar(
+          thread.tenantId,
+          conversationId,
+          'WEBSITE',
+        )
+      : await this.prisma.inboxConversation.findFirst({
+          where: { tenantId, id: conversationId, channel: 'WEBSITE' },
+        });
     if (!conversation) throw new NotFoundException('Conversation not found');
     return conversation;
   }
@@ -3726,14 +3789,21 @@ window.fbAsyncInit=function(){
       throw new BadRequestException('emoji must be a single emoji');
     }
     const conversation = await this.visitorConversation(conversationId, token);
-    const message = await this.prisma.inboxMessage.findFirst({
-      where: {
-        tenantId,
-        conversationId: conversation.id,
-        id: messageId,
-        direction: { in: ['INBOUND', 'OUTBOUND'] },
-      },
-    });
+    const thread = this.drizzleThreadFor(tenantId);
+    const message = thread
+      ? await thread.repository.visitorReactTarget(
+          thread.tenantId,
+          conversation.id,
+          messageId,
+        )
+      : await this.prisma.inboxMessage.findFirst({
+          where: {
+            tenantId,
+            conversationId: conversation.id,
+            id: messageId,
+            direction: { in: ['INBOUND', 'OUTBOUND'] },
+          },
+        });
     if (!message) throw new NotFoundException('Message not found');
     if ((message as { deletedAt?: Date | null }).deletedAt) {
       throw new BadRequestException('Cannot react to a deleted message');
@@ -3786,16 +3856,28 @@ window.fbAsyncInit=function(){
     if ((message as { deletedAt?: Date | null }).deletedAt) {
       throw new BadRequestException('Deleted messages cannot be edited');
     }
-    const updated = await (this.prisma.inboxMessage.update as any)({
-      where: { id: message.id },
-      data: { body, editedAt: new Date() },
-    });
-    await this.refreshVisitorPreviewIfLatest(
-      tenantId,
-      conversation.id,
-      message.id,
-      body,
-    );
+    const thread = this.drizzleThreadFor(tenantId);
+    const updated = thread
+      ? await thread.repository.mutateMessage(thread.tenantId, {
+          conversationId: conversation.id,
+          messageId: message.id,
+          kind: 'edit',
+          body,
+          preview: body,
+          authorGuard: { kind: 'visitor' },
+        })
+      : await (this.prisma.inboxMessage.update as any)({
+          where: { id: message.id },
+          data: { body, editedAt: new Date() },
+        });
+    if (!thread) {
+      await this.refreshVisitorPreviewIfLatest(
+        tenantId,
+        conversation.id,
+        message.id,
+        body,
+      );
+    }
     return this.publishVisitorMessageUpdated(tenantId, updated);
   }
 
@@ -3816,16 +3898,28 @@ window.fbAsyncInit=function(){
         deletedAt: (message as { deletedAt: Date }).deletedAt.toISOString(),
       };
     }
-    const updated = await (this.prisma.inboxMessage.update as any)({
-      where: { id: message.id },
-      data: { body: '', deletedAt: new Date() },
-    });
-    await this.refreshVisitorPreviewIfLatest(
-      tenantId,
-      conversation.id,
-      message.id,
-      'Message deleted',
-    );
+    const thread = this.drizzleThreadFor(tenantId);
+    const updated = thread
+      ? await thread.repository.mutateMessage(thread.tenantId, {
+          conversationId: conversation.id,
+          messageId: message.id,
+          kind: 'delete',
+          body: '',
+          preview: 'Message deleted',
+          authorGuard: { kind: 'visitor' },
+        })
+      : await (this.prisma.inboxMessage.update as any)({
+          where: { id: message.id },
+          data: { body: '', deletedAt: new Date() },
+        });
+    if (!thread) {
+      await this.refreshVisitorPreviewIfLatest(
+        tenantId,
+        conversation.id,
+        message.id,
+        'Message deleted',
+      );
+    }
     return this.publishVisitorMessageUpdated(tenantId, updated);
   }
 
@@ -4400,6 +4494,23 @@ window.fbAsyncInit=function(){
   /** Visitor saw the thread: outbound website replies become READ. */
   async visitorMarkRead(conversationId: string) {
     const tenantId = requireTenantId();
+    const thread = this.drizzleThreadFor(tenantId);
+    if (thread) {
+      const latest = await thread.repository.visitorMarkRead(
+        thread.tenantId,
+        conversationId,
+      );
+      this.events.publish({
+        type: 'inbox.read',
+        tenantId,
+        conversationId,
+        channel: 'WEBSITE',
+        actor: 'visitor',
+        readThrough: latest ? `${latest.createdAt.toISOString()}|${latest.id}` : undefined,
+      });
+      this.events.publish({ type: 'inbox.updated', tenantId, conversationId, channel: 'WEBSITE' });
+      return { ok: true };
+    }
     const conversation = await this.prisma.inboxConversation.findFirst({
       where: { tenantId, id: conversationId, channel: 'WEBSITE' },
       select: { id: true },

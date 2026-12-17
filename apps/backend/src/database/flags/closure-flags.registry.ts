@@ -1683,6 +1683,34 @@ export const CLOSURE_REGISTRY = {
       'inbox.reaction-record inbox reaction atomic upsert/delete (packet34, pure parameterized SQL withTenant explicit tenant_id, flag OFF fail-to-Prisma) served by Drizzle instead of Prisma.',
     expiry: 'Remove with the inbox.reaction-record Prisma path at L3.',
   },
+  'tasks.timer': {
+    owner: 'drizzle-migration',
+    packetId: 'packet35',
+    description:
+      'tasks.timer dual-path (packet35, pure parameterized SQL withTenant explicit tenant_id, flag OFF fail-to-Prisma) served by Drizzle instead of Prisma.',
+    expiry: 'Remove with the tasks.timer Prisma path at L3.',
+  },
+  'tasks.reports': {
+    owner: 'drizzle-migration',
+    packetId: 'packet35',
+    description:
+      'tasks.reports dual-path (packet35, pure parameterized SQL withTenant explicit tenant_id, flag OFF fail-to-Prisma) served by Drizzle instead of Prisma.',
+    expiry: 'Remove with the tasks.reports Prisma path at L3.',
+  },
+  'warehouses.bin-manage': {
+    owner: 'drizzle-migration',
+    packetId: 'packet35',
+    description:
+      'warehouses.bin-manage dual-path (packet35, pure parameterized SQL withTenant explicit tenant_id, flag OFF fail-to-Prisma) served by Drizzle instead of Prisma.',
+    expiry: 'Remove with the warehouses.bin-manage Prisma path at L3.',
+  },
+  'inbox.thread-mutate': {
+    owner: 'drizzle-migration',
+    packetId: 'packet35',
+    description:
+      'inbox.thread-mutate dual-path (packet35, pure parameterized SQL withTenant explicit tenant_id, flag OFF fail-to-Prisma) served by Drizzle instead of Prisma.',
+    expiry: 'Remove with the inbox.thread-mutate Prisma path at L3.',
+  },
 } as const satisfies Record<string, ClosureDefinition>;
 
 export type ClosureKey = keyof typeof CLOSURE_REGISTRY;

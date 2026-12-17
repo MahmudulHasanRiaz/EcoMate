@@ -33,6 +33,10 @@ import {
   inboxDrizzleWrite,
   type ConversationListPlan,
 } from './inbox-drizzle.repository';
+import {
+  InboxThreadMutateDrizzleRepository,
+  inboxThreadMutate,
+} from './inbox-thread-mutate-drizzle.repository';
 import { normalizePhone, phoneVariants } from '../common/utils/phone-utils';
 import { addressFingerprint } from '../customers/customer-address.util';
 import {
@@ -150,6 +154,7 @@ function parseCollectBirthday(value: string): string | null {
 @Injectable()
 export class InboxService {
   private readonly drizzleReads?: InboxDrizzleRepository;
+  private readonly drizzleThreadRepo?: InboxThreadMutateDrizzleRepository;
 
   constructor(
     private readonly prisma: PrismaService,
@@ -175,6 +180,9 @@ export class InboxService {
   ) {
     this.drizzleReads = database
       ? new InboxDrizzleRepository(database)
+      : undefined;
+    this.drizzleThreadRepo = database
+      ? new InboxThreadMutateDrizzleRepository(database)
       : undefined;
   }
 
@@ -208,6 +216,18 @@ export class InboxService {
    */
   private drizzleWrite() {
     return inboxDrizzleWrite(this.drizzleReads, this.flags);
+  }
+
+  /**
+   * Dual-path thread-mutation selection (packet35-C, D-safe):
+   * 'inbox.thread-mutate' only — staff edit/delete whole-op
+   * (update + preview refresh atomic) and handover internal
+   * assign. No send/provider/claim leg; flag OFF is today's
+   * Prisma path exactly. See
+   * inbox-thread-mutate-drizzle.repository.ts header.
+   */
+  private drizzleThread() {
+    return inboxThreadMutate(this.drizzleThreadRepo, this.flags);
   }
 
   /** attachSenderNames on whichever path is selected. */
@@ -1619,11 +1639,23 @@ export class InboxService {
     if ((message as { deletedAt?: Date | null }).deletedAt) {
       throw new BadRequestException('Deleted messages cannot be edited');
     }
-    const updated = await this.prisma.inboxMessage.update({
-      where: { id: messageId },
-      data: { body, editedAt: new Date() } as never,
-    });
-    await this.refreshPreviewIfLatest(tenantId, conversationId, messageId, body);
+    const thread = this.drizzleThread();
+    const updated = thread
+      ? await thread.repository.mutateMessage(thread.tenantId, {
+          conversationId,
+          messageId,
+          kind: 'edit',
+          body,
+          preview: body,
+          authorGuard: { kind: 'staff', userId: userId as string },
+        })
+      : await this.prisma.inboxMessage.update({
+          where: { id: messageId },
+          data: { body, editedAt: new Date() } as never,
+        });
+    if (!thread) {
+      await this.refreshPreviewIfLatest(tenantId, conversationId, messageId, body);
+    }
     return this.publishMessageUpdated(
       tenantId,
       conversation.channel,
@@ -1661,16 +1693,28 @@ export class InboxService {
     if ((message as { deletedAt?: Date | null }).deletedAt) {
       throw new BadRequestException('Message is already deleted');
     }
-    const updated = await this.prisma.inboxMessage.update({
-      where: { id: messageId },
-      data: { body: '', deletedAt: new Date() } as never,
-    });
-    await this.refreshPreviewIfLatest(
-      tenantId,
-      conversationId,
-      messageId,
-      'Message deleted',
-    );
+    const thread = this.drizzleThread();
+    const updated = thread
+      ? await thread.repository.mutateMessage(thread.tenantId, {
+          conversationId,
+          messageId,
+          kind: 'delete',
+          body: '',
+          preview: 'Message deleted',
+          authorGuard: { kind: 'staff', userId: userId as string },
+        })
+      : await this.prisma.inboxMessage.update({
+          where: { id: messageId },
+          data: { body: '', deletedAt: new Date() } as never,
+        });
+    if (!thread) {
+      await this.refreshPreviewIfLatest(
+        tenantId,
+        conversationId,
+        messageId,
+        'Message deleted',
+      );
+    }
     return this.publishMessageUpdated(
       tenantId,
       conversation.channel,
@@ -1832,10 +1876,19 @@ export class InboxService {
         if (!user) throw new NotFoundException('Assignee not found');
       }
       assignedToUserId = dto.assignedToUserId ?? null;
-      await this.prisma.inboxConversation.update({
-        where: { id: conversationId },
-        data: { assignedToUserId },
-      });
+      const thread = this.drizzleThread();
+      if (thread) {
+        await thread.repository.assignConversation(
+          thread.tenantId,
+          conversationId,
+          assignedToUserId,
+        );
+      } else {
+        await this.prisma.inboxConversation.update({
+          where: { id: conversationId },
+          data: { assignedToUserId },
+        });
+      }
     }
     if (wantsAssign || !wantsProvider) {
       // Provider handover already audited + published in the seam.

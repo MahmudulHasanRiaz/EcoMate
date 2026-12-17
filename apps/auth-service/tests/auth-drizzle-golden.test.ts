@@ -50,6 +50,20 @@ import {
   findUserIdByPhone,
   type DirectReadsPrisma,
 } from '../src/database/direct-reads.js';
+import {
+  deleteInternalUserSql,
+  findAccountId,
+  findMembershipRole,
+  findUserIdById,
+  listMemberships,
+  listUserSessions,
+  resetUserMfaSql,
+  revokeAllUserSessionsSql,
+  revokeUserSessionSql,
+  searchInternalUsers,
+  syncUserRoleSql,
+  type InternalOpsPrisma,
+} from '../src/database/internal-ops.js';
 
 const ENABLED = process.env.AUTH_DRIZZLE_GOLDEN === '1';
 let checks = 0;
@@ -452,6 +466,130 @@ test(
         ownerMember?.id,
         'direct-read member id',
       );
+
+      // --- Internal ops (packet 35 D) ---------------------------------
+      // Reads ride auth.direct-reads; write SQL legs are proven here
+      // directly (dispatch stays Prisma until the proposed
+      // auth.internal-writes closure is registered). Secret
+      // sentinels must never appear in any returned shape.
+      const opsDeps = {
+        prisma: null as unknown as InternalOpsPrisma,
+        authDb,
+        env: envOn,
+      };
+      const p35Now = new Date('2026-12-17T12:00:00.000Z');
+      await authDb.rawQuery(
+        `INSERT INTO "user" (id, name, email, "emailVerified", "createdAt", "updatedAt", "twoFactorEnabled", role)
+         VALUES ($1, $2, $3, true, $4, $4, true, 'user')`,
+        ['p35-user', 'Packet35 %_ User', 'p35@example.test', p35Now],
+      );
+      await authDb.rawQuery(
+        `INSERT INTO "session" (id, "expiresAt", token, "createdAt", "updatedAt", "ipAddress", "userAgent", "userId")
+         VALUES ('p35-s1', $1, 'SENTINEL-SESSION-TOKEN-1', $2, $2, '203.0.113.9', 'golden-agent', 'p35-user'),
+                ('p35-s2', $1, 'SENTINEL-SESSION-TOKEN-2', $3, $3, NULL, NULL, 'p35-user')`,
+        [
+          new Date('2027-01-01T00:00:00.000Z'),
+          new Date('2026-12-17T10:00:00.000Z'),
+          new Date('2026-12-17T11:00:00.000Z'),
+        ],
+      );
+      await authDb.rawQuery(
+        `INSERT INTO "account" (id, "accountId", "providerId", "userId", password, "createdAt", "updatedAt")
+         VALUES ('p35-acc-fb', 'fb-12345', 'facebook', 'p35-user', NULL, $1, $1),
+                ('p35-acc-cred', 'p35-user', 'credential', 'p35-user', 'SENTINEL-PASSWORD-HASH', $1, $1)`,
+        [p35Now],
+      );
+      await authDb.rawQuery(
+        `INSERT INTO "twoFactor" (id, secret, "backupCodes", "userId")
+         VALUES ('p35-tf', 'SENTINEL-TOTP-SECRET', 'SENTINEL-BACKUP-CODES', 'p35-user')`,
+      );
+      await authDb.rawQuery(
+        `INSERT INTO "member" (id, "organizationId", "userId", role, "createdAt")
+         VALUES ('p35-mem', $1, 'p35-user', 'cashier', $2)`,
+        [org!.id, p35Now],
+      );
+      eq((await findUserIdById(opsDeps, 'p35-user'))?.id, 'p35-user', 'internal user id exists');
+      eq(await findUserIdById(opsDeps, 'no-such-user'), null, 'internal user id miss null');
+      const found = await searchInternalUsers(opsDeps, 'P35@EXAMPLE', 20);
+      eq(found.map((u) => u.id), ['p35-user'], 'internal search insensitive contains');
+      eq(
+        await searchInternalUsers(opsDeps, '%_', 20),
+        [{ id: 'p35-user', name: 'Packet35 %_ User', email: 'p35@example.test' }],
+        'internal search %_ literal, not pattern',
+      );
+      eq(await searchInternalUsers(opsDeps, 'zzz-no-match', 20), [], 'internal search miss empty');
+      const sessions = await listUserSessions(opsDeps, 'p35-user');
+      eq(sessions.map((s) => s.id), ['p35-s2', 'p35-s1'], 'internal sessions createdAt desc');
+      check(
+        !JSON.stringify(sessions).includes('SENTINEL-SESSION-TOKEN'),
+        'session token sentinel absent',
+      );
+      eq(sessions[1].ipAddress, '203.0.113.9', 'session ip parity');
+      eq(
+        (await findMembershipRole(opsDeps, org!.id, 'p35-user'))?.role,
+        'cashier',
+        'membership role',
+      );
+      eq(await findMembershipRole(opsDeps, org!.id, 'no-such'), null, 'membership miss null');
+      const memberships = await listMemberships(opsDeps, org!.id);
+      check(
+        memberships.some((m) => m.userId === 'p35-user' && m.role === 'cashier'),
+        'memberships list contains seeded member',
+      );
+      eq(
+        (await findAccountId(opsDeps, 'p35-user', 'facebook'))?.accountId,
+        'fb-12345',
+        'linked account id',
+      );
+      const cred = await findAccountId(opsDeps, 'p35-user', 'credential');
+      check(
+        !JSON.stringify(cred).includes('SENTINEL-PASSWORD-HASH'),
+        'password sentinel absent',
+      );
+      eq(await findAccountId(opsDeps, 'p35-user', 'google'), null, 'account miss null');
+      // Write SQL legs (guarded dispatch; proven directly).
+      eq(await syncUserRoleSql(authDb, 'p35-user', 'SUPPORT', 'operator', p35Now), true, 'role sync sql');
+      eq(await syncUserRoleSql(authDb, 'no-such-user', 'SUPPORT', 'operator', p35Now), false, 'role sync miss false');
+      const roleRow = await authDb.rawQuery<{ platformRole: string; role: string; updatedAt: Date }>(
+        'SELECT "platformRole", role, "updatedAt" FROM "user" WHERE id = $1',
+        ['p35-user'],
+      );
+      eq(roleRow.rows[0].platformRole, 'SUPPORT', 'role sync platformRole stored');
+      eq(roleRow.rows[0].role, 'operator', 'role sync BA role stored');
+      eq(roleRow.rows[0].updatedAt.toISOString(), p35Now.toISOString(), 'role sync updatedAt explicit UTC');
+      eq(await resetUserMfaSql(authDb, 'p35-user', p35Now), true, 'mfa reset sql');
+      eq(await resetUserMfaSql(authDb, 'no-such-user', p35Now), false, 'mfa reset miss false');
+      const tfLeft = await authDb.rawQuery<{ n: string; enabled: boolean }>(
+        `SELECT (SELECT count(*) FROM "twoFactor" WHERE "userId" = 'p35-user') AS n,
+                (SELECT "twoFactorEnabled" FROM "user" WHERE id = 'p35-user') AS enabled`,
+      );
+      eq(tfLeft.rows[0].n, '0', 'mfa reset deletes secret rows');
+      eq(tfLeft.rows[0].enabled, false, 'mfa reset clears flag atomically');
+      eq(
+        await revokeUserSessionSql(authDb, 'p35-user', 'p35-s1'),
+        'ok',
+        'revoke one sql',
+      );
+      eq(
+        await revokeUserSessionSql(authDb, 'p35-user', 'p35-s1'),
+        'session_not_found',
+        'revoke one replay session_not_found',
+      );
+      eq(
+        await revokeUserSessionSql(authDb, 'no-such-user', 'p35-s2'),
+        'user_not_found',
+        'revoke one user miss',
+      );
+      eq(await revokeAllUserSessionsSql(authDb, 'p35-user'), 1, 'revoke all count');
+      eq(await revokeAllUserSessionsSql(authDb, 'no-such-user'), null, 'revoke all user miss null');
+      eq(await deleteInternalUserSql(authDb, 'p35-user'), true, 'delete user sql');
+      eq(await deleteInternalUserSql(authDb, 'p35-user'), false, 'delete user replay false');
+      const p35Left = await authDb.rawQuery<{ n: string }>(
+        `SELECT (SELECT count(*) FROM "session" WHERE "userId" = 'p35-user')
+              + (SELECT count(*) FROM "account" WHERE "userId" = 'p35-user')
+              + (SELECT count(*) FROM "member" WHERE "userId" = 'p35-user') AS n`,
+      );
+      eq(p35Left.rows[0].n, '0', 'delete user cascades session/account/member');
 
       // --- Cascade + pool stats ---------------------------------------
       await authDb.rawQuery('DELETE FROM "user" WHERE email = $1', [email]);

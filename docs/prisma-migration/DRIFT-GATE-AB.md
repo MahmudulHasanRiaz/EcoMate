@@ -1,0 +1,94 @@
+# Drift Gate A/B — generate-diff + scratch-PG (Packet 35 batch E)
+
+**Unwired prep.** Nothing here runs in CI as a required gate, touches a live
+DB, or flips a flag. Design: `prisma-migration/schema-draft/DRIFT-CHECK-DESIGN.md`
+(review folder). Implementation: `scripts/drizzle-drift-gate-ab.mjs`
+(tests: `scripts/drizzle-drift-gate-ab.test.mjs`, planted violations).
+Exit codes everywhere: `0` pass, `1` diff/failure, `2` usage, `3` NOT-READY.
+
+## Commands
+
+```bash
+node --test scripts/drizzle-drift-gate-ab.test.mjs          # planted proof
+node scripts/drizzle-drift-check.mjs                        # pins/SQL-first/env
+node scripts/drizzle-drift-gate-ab.mjs index-drift --strict # Gate A prep (packet 34)
+node scripts/drizzle-drift-gate-ab.mjs generate-diff        # Gate A (below)
+node scripts/drizzle-drift-gate-ab.mjs scratch-pg \
+  --app=backend --pglite=<path-to-@electric-sql/pglite/dist/index.js> \
+  [--out=catalog.json] [--golden=catalog.json] [--continue]
+node scripts/drizzle-drift-gate-ab.mjs catalog-sql          # dump queries
+node scripts/drizzle-drift-gate-ab.mjs catalog-diff a.json b.json
+python3 docs/prisma-migration/updated-at-trigger/generate.py --check
+```
+
+## Gate A generate-diff — implemented, honestly NOT-READY
+
+Real logic: prerequisite check → copy config + schema + committed migration
+folder to a scratch dir → run exact-pinned `drizzle-kit generate` there
+(never in the working tree) → hash-diff the migration folder → any
+added/changed/removed file is DRIFT (schema change without migration).
+Kit version must equal the DEC-23 pin `0.31.11`; an RC kit is an error.
+
+Measured 2026-12-17 at packet-34 head: **exit 3 NOT-READY for all three
+apps**, missing exactly: `drizzle.config.*`, committed
+`drizzle/meta/_journal.json`, and the `drizzle-kit` binary (only
+`drizzle-orm@0.45.4` is in dependencies). That is the adoption sequence
+(design §7) not yet done — per-domain schema hand-review, custom-SQL
+migrations for FORCE/triggers/checks, then config + kit devDependency as
+its own Boss-approved packet. The gate must not be described as passing
+until it exits 0 on a real kit run; planted fake-kit tests prove the diff
+logic only.
+
+## Gate B scratch-pg — implemented and measured
+
+Applies an app's Prisma migration history from empty into scratch
+PostgreSQL (PGlite, real PG WASM, `pg_trgm` contrib), one transaction per
+migration, stop at first failure (`--continue` is report-only triage),
+bootstrap roles created `NOBYPASSRLS` so GRANTs resolve, then dumps the
+canonical catalog (tables/FORCE RLS, columns, constraints, indexes, enums,
+policies, triggers/functions, ACLs/roles, extensions) and asserts every
+public table with a `tenant_id` column has ENABLE+FORCE RLS and a
+`tenant_isolation` policy. `--golden` diffs against a committed catalog.
+
+Measured 2026-12-17 (PGlite PostgreSQL 17.5):
+
+| App | Migrations | Catalog rows | RLS violations | Result |
+|---|---|---|---|---|
+| backend | 66/66 | 6,060 | 0 (240 tenant tables) | PASS, golden re-run identical |
+| auth-service | 5/5 | 776 | 0 | PASS |
+| platform-api | 50/54 stop-mode, 53/54 `--continue` | 1,615 (continue) | 0 | FAIL — see finding |
+
+Two real defects found by first execution (packet-34 catalog SQL had never
+run against PostgreSQL): `"char" || text` ambiguity (42725) in 11 catalog
+expressions, and index `pg_attribute` rows polluting the columns section.
+Both fixed in this packet; the gate now executes end-to-end.
+
+**Finding (platform, Boss/coordinator call, not fixed here):**
+`20261214120000_payment_pending_status` does `ALTER TYPE ... ADD VALUE
+'PAYMENT_PENDING'` and uses the new value in UPDATEs in the same file —
+`55P04 unsafe use of new value` when applied as one transaction, exactly
+the repo enum rule. Applied-migration history must not be edited; how it
+was applied live (non-transactional path / resolve) needs confirming, and
+from-empty rebuilds (new staging, DR restore) will hit this. Options are a
+coordinator decision: document the non-tx apply path, or a forward
+corrective migration plus a rebuild runbook note. Scratch-PG stays red for
+platform until then — that is the gate working, not noise to allowlist.
+
+## Golden catalog — decision owed
+
+Backend catalog JSON is ~1.2 MB / 6,060 rows (sha256
+`897a32c809aa0e689ea27eb0c293f958a29c3dc0c1ebb66d57d8c4e815a39bb6` on
+PGlite PG17.5). Not committed in this packet: production/compose PostgreSQL
+is 16-alpine, and catalog deparse/role rows differ by major version, so a
+golden must be generated on the pinned CI engine (PG16 service container,
+design §4.1) with production-shaped owner/app roles — scratch bootstrap
+owner/ACL rows describe the scratch, not production posture. Coordinator
+decides golden commit + CI wiring (dispatch-only workflow exists;
+enabling as required gate is Boss-approved, staging/main untouched).
+
+## Soak link (DEC-27)
+
+Drift gates are preconditions, not soak: index-drift strict + scratch-PG
+catalog + generate-diff (once adopted) evidence belongs in the per-closure
+evidence packet (`SOAK-RUNBOOK-DEC27.md` §1/§3). No flag ON is authorised
+by anything in this document.

@@ -1,0 +1,40 @@
+import { describe, expect, it, vi } from 'vitest'
+import { render } from 'vitest-browser-react'
+import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
+import { AnalyticsFilterBar } from '../components/AnalyticsFilterBar'
+
+vi.mock('@/features/categories/api', () => ({ categoriesApi: { list: vi.fn().mockResolvedValue({ data: [] }) } }))
+vi.mock('@/features/channels/entities-api', () => ({
+  channelEntitiesApi: {
+    entities: vi.fn().mockResolvedValue([{ id: '1', channel: 'MESSAGING', platform: 'facebook', name: 'Page 1', username: 'page1', isActive: true }]),
+    showrooms: vi.fn().mockResolvedValue([{ id: 's1', name: 'Gulshan Showroom' }]),
+  },
+}))
+vi.mock('@/features/channels/api', () => ({ storesApi: { list: vi.fn().mockResolvedValue([{ id: 'w1', name: 'shop.example.com', domainNormalised: 'shop.example.com' }]) } }))
+vi.mock('@/lib/api-client', () => ({ apiClient: { get: vi.fn().mockResolvedValue({ data: [{ slug: 'facebook', displayName: 'Facebook', enabled: true, capabilities: [] }] }) } }))
+
+function renderBar(value: object) {
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } })
+  return render(<QueryClientProvider client={client}><AnalyticsFilterBar value={{ preset: 'today', ...value }} onChange={() => {}} /></QueryClientProvider>)
+}
+
+describe('analytics filter hierarchy (Boss 2026-12-17)', () => {
+  it('Channel first, then dependent source, platform, acquisition', async () => {
+    const screen = await renderBar({ channel: 'MESSAGING' })
+    const text = document.body.textContent ?? ''
+    expect(text.indexOf('Channel')).toBeLessThan(text.indexOf('Page / Account'))
+    expect(text.indexOf('Page / Account')).toBeLessThan(text.indexOf('Platform'))
+    expect(text.indexOf('Platform')).toBeLessThan(text.indexOf('Acquisition'))
+    await expect.element(screen.getByText('Page / Account')).toBeInTheDocument()
+  })
+  it('POS shows Showroom, no Platform', async () => {
+    const screen = await renderBar({ channel: 'POS' })
+    await expect.element(screen.getByText('Showroom')).toBeInTheDocument()
+    expect(document.body.textContent).not.toContain('All platforms')
+  })
+  it('Website shows Website + Platform', async () => {
+    const screen = await renderBar({ channel: 'WEBSITE' })
+    // exact: 'Platform' label vs 'All platforms' placeholder substring match.
+    await expect.element(screen.getByText('Platform', { exact: true })).toBeInTheDocument()
+  })
+})

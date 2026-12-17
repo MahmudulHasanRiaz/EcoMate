@@ -23,6 +23,7 @@ export const AUTH_DRIZZLE_CLOSURES = [
   // AUTH_DRIZZLE_CLOSURE_AUTH_DIRECT_READS owed in compose/.env/
   // portainer by coordinator (not edited in batch E).
   'auth.direct-reads',
+  'auth.internal-writes',
 ] as const;
 export type AuthDrizzleClosure = (typeof AUTH_DRIZZLE_CLOSURES)[number];
 
@@ -33,6 +34,7 @@ const CLOSURE_ENV_KEYS: Record<AuthDrizzleClosure, string> = {
     'AUTH_DRIZZLE_CLOSURE_AUTH_IMPERSONATION_HANDOFF',
   'auth.login-lockout': 'AUTH_DRIZZLE_CLOSURE_AUTH_LOGIN_LOCKOUT',
   'auth.direct-reads': 'AUTH_DRIZZLE_CLOSURE_AUTH_DIRECT_READS',
+  'auth.internal-writes': 'AUTH_DRIZZLE_CLOSURE_AUTH_INTERNAL_WRITES',
 };
 
 export interface AuthDrizzleFlags {
