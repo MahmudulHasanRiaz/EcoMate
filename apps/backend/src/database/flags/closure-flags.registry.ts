@@ -96,6 +96,30 @@ export const CLOSURE_REGISTRY = {
       'Employees module read slice served by Drizzle instead of Prisma.',
     expiry: 'Remove with the employees Prisma read path at L3.',
   },
+  'suppliers.reads': {
+    owner: 'drizzle-migration',
+    description:
+      'Suppliers module read closures served by Drizzle instead of Prisma.',
+    expiry: 'Remove with the suppliers Prisma read path at L3.',
+  },
+  'shipping.reads': {
+    owner: 'drizzle-migration',
+    description:
+      'Shipping module read closures served by Drizzle instead of Prisma.',
+    expiry: 'Remove with the shipping Prisma read path at L3.',
+  },
+  'cms-pages.reads': {
+    owner: 'drizzle-migration',
+    description:
+      'CMS pages module read closures served by Drizzle instead of Prisma.',
+    expiry: 'Remove with the cms-pages Prisma read path at L3.',
+  },
+  'tags.reads': {
+    owner: 'drizzle-migration',
+    description:
+      'Tags module read closures served by Drizzle instead of Prisma.',
+    expiry: 'Remove with the tags Prisma read path at L3.',
+  },
 } as const satisfies Record<string, ClosureDefinition>;
 
 export type ClosureKey = keyof typeof CLOSURE_REGISTRY;

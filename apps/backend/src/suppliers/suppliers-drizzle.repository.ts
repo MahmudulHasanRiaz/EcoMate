@@ -1,0 +1,429 @@
+import { Prisma } from '@prisma/client';
+import type { DatabaseService } from '../database/database.service';
+
+/**
+ * Drizzle read path for suppliers (packet3, dual-path flag-off,
+ * brands/employees pattern). Covers findAll + findOne reads only;
+ * create/update/remove/createPayment/getPayments/getPayment stay on
+ * Prisma (update/remove only inherit the flipped findOne existence /
+ * _count check — they were never atomic with it on the Prisma path
+ * either).
+ *
+ * Why parameterized pure SQL on tx.query instead of the Drizzle query
+ * builder: Boss's SQL-first principle (DECISIONS.md, PLAN-v3 §1.5) —
+ * $1-placeholder SQL is the shared truth a future Rust/SQLx service
+ * reuses verbatim, and it gives exact control over the shape traps
+ * in these tables: the tenant_id -> tenantId alias, TIMESTAMP(3)
+ * without time zone (pg would otherwise parse in the process time
+ * zone; `AT TIME ZONE 'UTC'` reproduces Prisma's wall-time-as-UTC
+ * reading on any host TZ), the Decimal money columns declared AFTER
+ * the timestamps in the Prisma model (key order), _count.purchases,
+ * and findOne's nested payments (take 10) with their invoices.
+ * There is no database/schema/supplier.ts pgTable yet, so the row
+ * types below are declared locally in exact Prisma model order;
+ * when the coordinator adds the pgTable, re-point them at its
+ * $inferSelect so this file cannot drift from it silently.
+ *
+ * DECIMAL / MONEY — prep-only, NOT finalised, golden proof owed
+ * (employees precedent): Supplier.totalPurchases/totalPaid/balance
+ * and SupplierPayment.amount are DECIMAL(14,2). node-pg returns
+ * numeric as a scale-preserving string ("1250.50"); returning that
+ * string would change the API (Prisma serialises its Decimal as
+ * "1250.5"), and Number() would route money through a float. So each
+ * numeric is pinned with ::text in SQL and mapped through
+ * `new Prisma.Decimal(value)` — the identical class Prisma itself
+ * returns, with identical JSON (scale normalised), toString and
+ * arithmetic surface, built from the exact decimal string, never a
+ * float. Unit tests prove that mapping/JSON equivalence locally;
+ * they do NOT prove wire equivalence against a real DB. That
+ * golden/equivalence proof (DEC-22) must pass on staging before
+ * 'suppliers.reads' is enabled anywhere. Flag-off is the containment
+ * until then; flipping it off is the rollback.
+ *
+ * _count.purchases is a correlated count subquery over "Purchase"
+ * in the same statement as the parent row (brands/categories
+ * precedent), never a LEFT JOIN + GROUP BY. The subquery carries
+ * its own tenant_id = $1 predicate: Prisma's _count runs under RLS
+ * on "Purchase", so a (corrupt) cross-tenant purchase pointing at
+ * this supplier is already invisible there — the explicit predicate
+ * only narrows to the same rows, defence-in-depth.
+ *
+ * Tenant isolation is defence-in-depth: withTenant sets the tx-local
+ * app.tenant_id GUC (RLS FORCE + tenant_isolation policy on
+ * "Supplier", "Purchase", "SupplierPayment",
+ * "SupplierPaymentInvoice") AND every query carries an explicit
+ * tenant_id = $1 predicate, so a cross-tenant FK target can never
+ * surface through the payments/invoices include. The tenantId
+ * argument must come from requireTenantId() (validated request
+ * context), never from request input. Note the Prisma path has NO
+ * tenant filter in the query itself — it relies on RLS alone; the
+ * explicit predicate here only narrows to the same rows.
+ *
+ * Failure contract: errors surface to the caller. There is no silent
+ * fallback to Prisma on a Drizzle error — flipping the
+ * 'suppliers.reads' closure flag off is the rollback. Selection
+ * lives in SuppliersService via ClosureFlagsService; this
+ * repository is flag-agnostic.
+ */
+
+/** Supplier scalars in Prisma model order (Decimals after timestamps). */
+export interface SupplierRow {
+  tenantId: string;
+  id: string;
+  name: string;
+  slug: string;
+  contactPerson: string | null;
+  email: string | null;
+  phone: string | null;
+  address: string | null;
+  city: string | null;
+  country: string;
+  taxId: string | null;
+  paymentTerms: string | null;
+  notes: string | null;
+  isActive: boolean;
+  createdAt: Date;
+  updatedAt: Date;
+  totalPurchases: Prisma.Decimal;
+  totalPaid: Prisma.Decimal;
+  balance: Prisma.Decimal;
+}
+
+/** findAll row: Prisma include { _count: { select: { purchases } } }. */
+export type SupplierWithCountRow = SupplierRow & {
+  _count: { purchases: number };
+};
+
+/** SupplierPaymentInvoice scalars in Prisma model order. */
+export interface SupplierPaymentInvoiceRow {
+  tenantId: string;
+  id: string;
+  paymentId: string;
+  invoiceNo: string;
+}
+
+/** SupplierPayment scalars in Prisma model order + invoices include. */
+export interface SupplierPaymentRow {
+  tenantId: string;
+  id: string;
+  supplierId: string;
+  amount: Prisma.Decimal;
+  paidAt: Date;
+  paymentMethod: string | null;
+  accountId: string | null;
+  reference: string | null;
+  notes: string | null;
+  journalEntryId: string | null;
+  reversalJournalEntryId: string | null;
+  createdAt: Date;
+  invoices: SupplierPaymentInvoiceRow[];
+}
+
+/**
+ * findOne row: Prisma include { _count: { select: { purchases } },
+ * payments: { take: 10, orderBy: createdAt desc,
+ * include: { invoices: true } } } — include key order preserved.
+ */
+export type SupplierDetailRow = SupplierRow & {
+  _count: { purchases: number };
+  payments: SupplierPaymentRow[];
+};
+
+/**
+ * Column list in Prisma model order, aliased to Prisma field names so
+ * the mapped object (and its JSON key order) matches a Prisma row
+ * exactly. Only tenant_id needs an alias; the rest are already the
+ * quoted camelCase column names from the baseline migration.
+ * Decimals pinned ::text so the wire type is the exact decimal
+ * string regardless of driver numeric parsing.
+ */
+const SUPPLIER_COLUMNS = [
+  's.tenant_id AS "tenantId"',
+  's.id',
+  's.name',
+  's.slug',
+  's."contactPerson"',
+  's.email',
+  's.phone',
+  's.address',
+  's.city',
+  's.country',
+  's."taxId"',
+  's."paymentTerms"',
+  's.notes',
+  's."isActive"',
+  `(s."createdAt" AT TIME ZONE 'UTC') AS "createdAt"`,
+  `(s."updatedAt" AT TIME ZONE 'UTC') AS "updatedAt"`,
+  's."totalPurchases"::text AS "totalPurchases"',
+  's."totalPaid"::text AS "totalPaid"',
+  's.balance::text AS balance',
+].join(', ');
+
+/**
+ * _count.purchases as a correlated subquery. count(*) is bigint;
+ * ::text pins the wire type and Number() restores the JS number
+ * Prisma's _count returns (exact to 2^53, far beyond any purchase
+ * count). $1 is the tenant id in both queries below.
+ */
+const PURCHASES_COUNT =
+  `(SELECT count(*)::text FROM "Purchase" p ` +
+  `WHERE p.tenant_id = $1 AND p."supplierId" = s.id) ` +
+  `AS "purchasesCount"`;
+
+const PAYMENT_COLUMNS = [
+  'tenant_id AS "tenantId"',
+  'id',
+  '"supplierId"',
+  'amount::text AS amount',
+  `("paidAt" AT TIME ZONE 'UTC') AS "paidAt"`,
+  '"paymentMethod"',
+  '"accountId"',
+  'reference',
+  'notes',
+  '"journalEntryId"',
+  '"reversalJournalEntryId"',
+  `("createdAt" AT TIME ZONE 'UTC') AS "createdAt"`,
+].join(', ');
+
+const INVOICE_COLUMNS = [
+  'tenant_id AS "tenantId"',
+  'id',
+  '"paymentId"',
+  '"invoiceNo"',
+].join(', ');
+
+function toDate(value: unknown): Date {
+  // pg returns a Date for timestamptz; a string can only arrive from a
+  // fake or a future driver change — normalise so callers always get
+  // the Date objects Prisma returns, never strings.
+  return value instanceof Date ? value : new Date(value as string);
+}
+
+/**
+ * Exact decimal string -> Prisma.Decimal (see money note in the
+ * header). A value that is already a Prisma.Decimal passes through;
+ * anything else (number included) is a contract breach and throws
+ * rather than silently routing money through a float.
+ */
+export function toPrismaDecimal(value: unknown): Prisma.Decimal {
+  if (value instanceof Prisma.Decimal) return value;
+  if (typeof value !== 'string') {
+    throw new Error(
+      `Expected DECIMAL wire value as string, got ${typeof value}; ` +
+        'refusing to map money through a non-string value',
+    );
+  }
+  return new Prisma.Decimal(value);
+}
+
+/** Map one raw tx.query row to the exact Prisma Supplier row shape. */
+export function mapSupplierRow(row: Record<string, unknown>): SupplierRow {
+  return {
+    tenantId: row.tenantId as string,
+    id: row.id as string,
+    name: row.name as string,
+    slug: row.slug as string,
+    contactPerson: row.contactPerson as string | null,
+    email: row.email as string | null,
+    phone: row.phone as string | null,
+    address: row.address as string | null,
+    city: row.city as string | null,
+    country: row.country as string,
+    taxId: row.taxId as string | null,
+    paymentTerms: row.paymentTerms as string | null,
+    notes: row.notes as string | null,
+    isActive: row.isActive as boolean,
+    createdAt: toDate(row.createdAt),
+    updatedAt: toDate(row.updatedAt),
+    totalPurchases: toPrismaDecimal(row.totalPurchases),
+    totalPaid: toPrismaDecimal(row.totalPaid),
+    balance: toPrismaDecimal(row.balance),
+  };
+}
+
+function mapSupplierWithCountRow(
+  row: Record<string, unknown>,
+): SupplierWithCountRow {
+  return {
+    ...mapSupplierRow(row),
+    _count: { purchases: Number(row.purchasesCount ?? 0) },
+  };
+}
+
+/** Map one raw row to the exact Prisma SupplierPaymentInvoice shape. */
+export function mapSupplierPaymentInvoiceRow(
+  row: Record<string, unknown>,
+): SupplierPaymentInvoiceRow {
+  return {
+    tenantId: row.tenantId as string,
+    id: row.id as string,
+    paymentId: row.paymentId as string,
+    invoiceNo: row.invoiceNo as string,
+  };
+}
+
+/** Map one raw row + its invoices to the Prisma SupplierPayment shape. */
+export function mapSupplierPaymentRow(
+  row: Record<string, unknown>,
+  invoices: SupplierPaymentInvoiceRow[],
+): SupplierPaymentRow {
+  return {
+    tenantId: row.tenantId as string,
+    id: row.id as string,
+    supplierId: row.supplierId as string,
+    amount: toPrismaDecimal(row.amount),
+    paidAt: toDate(row.paidAt),
+    paymentMethod: row.paymentMethod as string | null,
+    accountId: row.accountId as string | null,
+    reference: row.reference as string | null,
+    notes: row.notes as string | null,
+    journalEntryId: row.journalEntryId as string | null,
+    reversalJournalEntryId: row.reversalJournalEntryId as string | null,
+    createdAt: toDate(row.createdAt),
+    invoices,
+  };
+}
+
+const READ_OPTIONS = {
+  accessMode: 'read-only',
+  operationClass: 'read',
+} as const;
+
+export class SuppliersDrizzleRepository {
+  constructor(private readonly database: Pick<DatabaseService, 'withTenant'>) {}
+
+  /**
+   * Paginated list in one read-only tenant transaction. Mirrors the
+   * Prisma findAll exactly: optional isActive filter (activeOnly),
+   * _count.purchases, createdAt desc, same { data, meta } shape
+   * (page/perPage already normalised by the service, identically on
+   * both paths). Data + count run in one transaction (Prisma runs
+   * them as two pooled queries; one snapshot can only be more
+   * consistent). One deliberate deviation: `s.id DESC` tiebreaker
+   * (skill: every list ordering gets a unique tiebreaker; brands
+   * list shape) — it only orders rows whose createdAt ties, where
+   * Prisma's order is unspecified, and keeps pagination stable
+   * across pages.
+   */
+  async findAll(
+    tenantId: string,
+    activeOnly: boolean,
+    page: number,
+    perPage: number,
+  ): Promise<{
+    data: SupplierWithCountRow[];
+    meta: { total: number; page: number; perPage: number; totalPages: number };
+  }> {
+    return this.database.withTenant(
+      tenantId,
+      async (tx) => {
+        const params: unknown[] = [tenantId];
+        const where = ['s.tenant_id = $1'];
+        if (activeOnly) {
+          params.push(true);
+          where.push(`s."isActive" = $${params.length}`);
+        }
+        const whereSql = where.join(' AND ');
+
+        const rows = await tx.query(
+          `SELECT ${SUPPLIER_COLUMNS}, ${PURCHASES_COUNT} ` +
+            `FROM "Supplier" s WHERE ${whereSql} ` +
+            `ORDER BY s."createdAt" DESC, s.id DESC ` +
+            `LIMIT $${params.length + 1} OFFSET $${params.length + 2}`,
+          [...params, perPage, (page - 1) * perPage],
+        );
+
+        // count(*) is bigint; ::text pins the wire type and Number()
+        // restores the JS number Prisma's count returns (exact to
+        // 2^53, far beyond any supplier count).
+        const countRows = await tx.query(
+          `SELECT count(*)::text AS total FROM "Supplier" s ` +
+            `WHERE ${whereSql}`,
+          params,
+        );
+        const total = Number(countRows[0]?.total ?? 0);
+
+        return {
+          data: rows.map(mapSupplierWithCountRow),
+          meta: {
+            total,
+            page,
+            perPage,
+            totalPages: Math.ceil(total / perPage),
+          },
+        };
+      },
+      READ_OPTIONS,
+    );
+  }
+
+  /**
+   * Single supplier by id within the tenant, with _count.purchases
+   * and the latest 10 payments (createdAt desc, `id DESC` tiebreaker
+   * inside previously-unspecified tie order — brands deviation),
+   * each with its invoices (Prisma specifies no invoice order;
+   * `id ASC` pins a deterministic one, employees nested precedent),
+   * or null (service throws the identical 404). Wrong-tenant id =
+   * null, never an existence leak. Nested queries run only when the
+   * supplier exists, all in one read-only transaction; invoices for
+   * the (<=10) payments load in one bound-array query, grouped in
+   * memory preserving payment order — never one query per payment.
+   */
+  async findOne(
+    tenantId: string,
+    id: string,
+  ): Promise<SupplierDetailRow | null> {
+    return this.database.withTenant(
+      tenantId,
+      async (tx) => {
+        const rows = await tx.query(
+          `SELECT ${SUPPLIER_COLUMNS}, ${PURCHASES_COUNT} ` +
+            `FROM "Supplier" s ` +
+            `WHERE s.tenant_id = $1 AND s.id = $2 LIMIT 1`,
+          [tenantId, id],
+        );
+        if (rows.length === 0) return null;
+
+        const paymentRows = await tx.query(
+          `SELECT ${PAYMENT_COLUMNS} FROM "SupplierPayment" ` +
+            `WHERE tenant_id = $1 AND "supplierId" = $2 ` +
+            `ORDER BY "createdAt" DESC, id DESC LIMIT 10`,
+          [tenantId, id],
+        );
+
+        const invoicesByPayment = new Map<
+          string,
+          SupplierPaymentInvoiceRow[]
+        >();
+        if (paymentRows.length > 0) {
+          const invoiceRows = await tx.query(
+            `SELECT ${INVOICE_COLUMNS} FROM "SupplierPaymentInvoice" ` +
+              `WHERE tenant_id = $1 AND "paymentId" = ANY($2) ` +
+              `ORDER BY id ASC`,
+            [tenantId, paymentRows.map((row) => row.id as string)],
+          );
+          for (const invoiceRow of invoiceRows) {
+            const invoice = mapSupplierPaymentInvoiceRow(invoiceRow);
+            const list = invoicesByPayment.get(invoice.paymentId);
+            if (list) {
+              list.push(invoice);
+            } else {
+              invoicesByPayment.set(invoice.paymentId, [invoice]);
+            }
+          }
+        }
+
+        return {
+          ...mapSupplierWithCountRow(rows[0]),
+          payments: paymentRows.map((row) =>
+            mapSupplierPaymentRow(
+              row,
+              invoicesByPayment.get(row.id as string) ?? [],
+            ),
+          ),
+        };
+      },
+      READ_OPTIONS,
+    );
+  }
+}

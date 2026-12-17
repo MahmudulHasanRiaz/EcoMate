@@ -1,4 +1,5 @@
 import {
+  Inject,
   Injectable,
   NotFoundException,
   ConflictException,
@@ -6,6 +7,11 @@ import {
 } from '@nestjs/common';
 import { Prisma } from '@prisma/client';
 import { PrismaService } from '../prisma/prisma.service';
+import { DATABASE_SERVICE } from '../database/database.module';
+import type { DatabaseService } from '../database/database.service';
+import { CLOSURE_FLAGS, type ClosureFlagsService } from '../database/flags';
+import { getTenantContext, requireTenantId } from '../tenancy/tenant-context';
+import { SuppliersDrizzleRepository } from './suppliers-drizzle.repository';
 import { CreateSupplierDto } from './dto/create-supplier.dto';
 import { UpdateSupplierDto } from './dto/update-supplier.dto';
 import { CreatePaymentDto } from './dto/create-payment.dto';
@@ -17,12 +23,68 @@ import { PaymentJournalService } from '../accounting/payment-journal.service';
 
 @Injectable()
 export class SuppliersService {
+  private readonly drizzleReads?: SuppliersDrizzleRepository;
+
+  /**
+   * DatabaseService and ClosureFlagsService are optional so existing
+   * tests and any boot without those modules keep working on the
+   * Prisma path (fail-to-Prisma). SuppliersModule imports both;
+   * construction never connects (lazy pool), so flag-off boot is
+   * unchanged.
+   */
   constructor(
     private prisma: PrismaService,
     // Phase 2 — auto-journal for recorded supplier payments. Optional so the
     // existing unit tests that build the service without it keep working.
     @Optional() private readonly paymentJournal?: PaymentJournalService,
-  ) {}
+    @Optional() @Inject(DATABASE_SERVICE) database?: DatabaseService,
+    @Optional()
+    @Inject(CLOSURE_FLAGS)
+    private flags?: ClosureFlagsService,
+  ) {
+    this.drizzleReads = database
+      ? new SuppliersDrizzleRepository(database)
+      : undefined;
+  }
+
+  /**
+   * Dual-path read selection (packet3, brands pattern): the
+   * closure-flag system is the only enable path — 'suppliers.reads'
+   * via DRIZZLE_CLOSURES / DRIZZLE_CLOSURE_SUPPLIERS_READS
+   * (+ optional tenant cohort), gated by the DRIZZLE_DATABASE_ENABLED
+   * master switch. Anything else — flags unwired, default off, master
+   * off, cohort mismatch — is the Prisma path. Rollback is flipping
+   * the closure flag off.
+   *
+   * The cohort check uses the tenant from request context when one
+   * is present (cohort configured + no tenant = off, per closure-flag
+   * semantics); requireTenantId() runs only once Drizzle is selected,
+   * for the query itself, so the Prisma path never gains a tenant-
+   * context requirement it did not have. Enabled but no
+   * DatabaseService wired is a misconfiguration and throws — silently
+   * serving Prisma would mask it, and a Drizzle error likewise
+   * surfaces instead of falling back. Writes and payment reads stay
+   * on Prisma; update/remove only inherit the flipped existence /
+   * _count check via findOne (they were never atomic with it on the
+   * Prisma path either).
+   */
+  private drizzleRead(): {
+    repository: SuppliersDrizzleRepository;
+    tenantId: string;
+  } | null {
+    const tenantId = getTenantContext()?.tenantId;
+    if (!this.flags?.isClosureEnabled('suppliers.reads', tenantId)) {
+      return null;
+    }
+    if (!this.drizzleReads) {
+      throw new Error(
+        'Closure "suppliers.reads" is enabled but DatabaseService ' +
+          'is not wired into SuppliersModule; refusing to silently ' +
+          'fall back to Prisma',
+      );
+    }
+    return { repository: this.drizzleReads, tenantId: requireTenantId() };
+  }
 
   async create(createSupplierDto: CreateSupplierDto) {
     const existing = await this.prisma.supplier.findFirst({
@@ -40,6 +102,15 @@ export class SuppliersService {
 
   async findAll(activeOnly = false, page = 1, perPage = 20) {
     perPage = Math.min(100, Math.max(1, Math.floor(perPage) || 20));
+    const drizzle = this.drizzleRead();
+    if (drizzle) {
+      return drizzle.repository.findAll(
+        drizzle.tenantId,
+        activeOnly,
+        page,
+        perPage,
+      );
+    }
     const skip = (page - 1) * perPage;
     const where = activeOnly ? { isActive: true } : {};
 
@@ -70,21 +141,24 @@ export class SuppliersService {
   }
 
   async findOne(id: string) {
-    const supplier = await this.prisma.supplier.findFirst({
-      where: { id },
-      include: {
-        _count: {
-          select: { purchases: true },
-        },
-        payments: {
-          take: 10,
-          orderBy: { createdAt: 'desc' },
+    const drizzle = this.drizzleRead();
+    const supplier = drizzle
+      ? await drizzle.repository.findOne(drizzle.tenantId, id)
+      : await this.prisma.supplier.findFirst({
+          where: { id },
           include: {
-            invoices: true,
+            _count: {
+              select: { purchases: true },
+            },
+            payments: {
+              take: 10,
+              orderBy: { createdAt: 'desc' },
+              include: {
+                invoices: true,
+              },
+            },
           },
-        },
-      },
-    });
+        });
 
     if (!supplier) {
       throw new NotFoundException(`Supplier with ID ${id} not found`);
@@ -123,52 +197,54 @@ export class SuppliersService {
     const dateStr = `${now.getFullYear().toString().slice(-2)}${String(now.getMonth() + 1).padStart(2, '0')}${String(now.getDate()).padStart(2, '0')}`;
     const todayPrefix = `PINV-${dateStr}-`;
 
-    return this.prisma.$transaction(async (tx) => {
-      const lastTodayInvoice = await tx.supplierPaymentInvoice.findFirst({
-        where: { invoiceNo: { startsWith: todayPrefix } },
-        orderBy: { invoiceNo: 'desc' },
-      });
+    return this.prisma
+      .$transaction(async (tx) => {
+        const lastTodayInvoice = await tx.supplierPaymentInvoice.findFirst({
+          where: { invoiceNo: { startsWith: todayPrefix } },
+          orderBy: { invoiceNo: 'desc' },
+        });
 
-      let nextSeq = 1;
-      if (lastTodayInvoice) {
-        const parts = lastTodayInvoice.invoiceNo.split('-');
-        nextSeq = parseInt(parts[2], 10) + 1;
-      }
+        let nextSeq = 1;
+        if (lastTodayInvoice) {
+          const parts = lastTodayInvoice.invoiceNo.split('-');
+          nextSeq = parseInt(parts[2], 10) + 1;
+        }
 
-      const invoiceNo = `${todayPrefix}${String(nextSeq).padStart(4, '0')}`;
+        const invoiceNo = `${todayPrefix}${String(nextSeq).padStart(4, '0')}`;
 
-      const payment = await tx.supplierPayment.create({
-        data: {
-          supplierId,
-          amount: dto.amount,
-          paidAt: dto.paidAt ? new Date(dto.paidAt) : new Date(),
-          paymentMethod: dto.paymentMethod,
-          accountId,
-          reference: dto.reference,
-          notes: dto.notes,
-          invoices: {
-            create: { invoiceNo },
+        const payment = await tx.supplierPayment.create({
+          data: {
+            supplierId,
+            amount: dto.amount,
+            paidAt: dto.paidAt ? new Date(dto.paidAt) : new Date(),
+            paymentMethod: dto.paymentMethod,
+            accountId,
+            reference: dto.reference,
+            notes: dto.notes,
+            invoices: {
+              create: { invoiceNo },
+            },
           },
-        },
-        include: { invoices: true },
-      });
+          include: { invoices: true },
+        });
 
-      await tx.supplier.update({
-        where: { id: supplierId },
-        data: {
-          totalPaid: { increment: dto.amount },
-          balance: { decrement: dto.amount },
-        },
-      });
+        await tx.supplier.update({
+          where: { id: supplierId },
+          data: {
+            totalPaid: { increment: dto.amount },
+            balance: { decrement: dto.amount },
+          },
+        });
 
-      return payment;
-    }).then(async (payment) => {
-      // Phase 2: paying a supplier settles a payable — Dr the supplier payable
-      // leaf / Cr the mapped asset leaf the money left from. Posted AFTER the
-      // payment commits; idempotent, never fatal to the payment.
-      await this.paymentJournal?.tryPostSupplierPayment(payment.id);
-      return payment;
-    });
+        return payment;
+      })
+      .then(async (payment) => {
+        // Phase 2: paying a supplier settles a payable — Dr the supplier payable
+        // leaf / Cr the mapped asset leaf the money left from. Posted AFTER the
+        // payment commits; idempotent, never fatal to the payment.
+        await this.paymentJournal?.tryPostSupplierPayment(payment.id);
+        return payment;
+      });
   }
 
   async getPayments(supplierId: string, page: number, perPage: number) {
