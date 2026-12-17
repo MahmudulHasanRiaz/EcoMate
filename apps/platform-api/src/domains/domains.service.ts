@@ -21,7 +21,14 @@ import {
   ClosureFlagsService,
   InjectClosureFlags,
   InjectPlatformDatabase,
+  PLATFORM_CLOSURE_REGISTRY,
   PlatformDatabaseService,
+  mintOperatorContext,
+  mintSystemContext,
+  type PlatformClosureKey,
+  type PlatformPurpose,
+  type PlatformRole,
+  type PlatformTx,
 } from '../database';
 import { DnsLookupService } from './dns-lookup.service';
 import {
@@ -43,6 +50,12 @@ import {
   verifyDomainRow,
   type DomainWriteRow,
 } from './domains.drizzle';
+import {
+  domainTokenGuardRow,
+  domainTokenPage,
+  domainTokenRowsForTenant,
+  insertDomainRow,
+} from './domains.secret.drizzle';
 import { DomainsReads } from './domains-reads';
 import { DomainsWrites, type DomainWriteActor } from './domains-writes';
 import { DomainProbeService } from './domain-probe.service';
@@ -161,10 +174,10 @@ export class DomainsService {
     // (see domains.drizzle.ts header).
     @Optional()
     @InjectPlatformDatabase()
-    platformDb?: PlatformDatabaseService,
+    private readonly platformDb?: PlatformDatabaseService,
     @Optional()
     @InjectClosureFlags()
-    closureFlags?: ClosureFlagsService,
+    private readonly closureFlags?: ClosureFlagsService,
   ) {
     this.reads = new DomainsReads(platformDb, closureFlags);
     this.writes = new DomainsWrites(platformDb, closureFlags);
@@ -226,8 +239,104 @@ export class DomainsService {
       : this.reads.systemRead(job, sqlFn as never);
   }
 
+  /**
+   * P12-C domains.secret (Boss-approved secret design):
+   * token-bearing rows / verify guard / addDomain create under
+   * strict purposes domains.secret.read/.write (registered
+   * P12-D; closure unregistered — registry guard keeps
+   * Prisma). Token value never audited/logged. Legacy
+   * bare-string actor stays Prisma (no role to mint).
+   */
+  private secretEnabled(): boolean {
+    return !!(
+      this.platformDb &&
+      this.closureFlags &&
+      'domains.secret' in PLATFORM_CLOSURE_REGISTRY &&
+      this.closureFlags.isEnabled('domains.secret' as PlatformClosureKey)
+    );
+  }
+
+  private secretWriteCtx(
+    actor: DomainWriteActor,
+    tenantId: string,
+  ) {
+    if (typeof actor === 'string') {
+      throw new BadRequestException(
+        'Operator identity with role is required for this operation',
+      );
+    }
+    return actor
+      ? mintOperatorContext({
+          operatorId: actor.id,
+          role: actor.role as PlatformRole,
+          purpose: 'domains.secret.write' as PlatformPurpose,
+          operationClass: 'write',
+          tenantIds: [tenantId],
+        })
+      : mintSystemContext({
+          job: 'internal-domains',
+          purpose: 'domains.secret.write' as PlatformPurpose,
+          operationClass: 'write',
+          tenantIds: [tenantId],
+        });
+  }
+
+  /**
+   * Token read under domains.secret.read (registered P12-D:
+   * system-only, read operationClass, jobs internal-domains /
+   * domain-verification). Console surfaces reach here only
+   * after the controller guard authorised the operator; the
+   * read tx carries no audit descriptor (read class) — operator
+   * attribution for token disclosure needs coordinator lines
+   * (operator roles + audited-read class), see P12-C report.
+   */
+  private tokenRead<T>(
+    job: 'internal-domains' | 'domain-verification',
+    tenantId: string | undefined,
+    fn: (tx: PlatformTx) => Promise<T>,
+  ): Promise<T> {
+    return this.platformDb!.withPlatform(
+      mintSystemContext({
+        job,
+        purpose: 'domains.secret.read' as PlatformPurpose,
+        operationClass: 'read',
+        ...(tenantId ? { tenantIds: [tenantId] } : {}),
+      }),
+      fn,
+    );
+  }
+
+  /**
+   * setMain/setRedirect guard: token row when
+   * domains.secret is on (response keeps verificationToken —
+   * closes the P10-D token:null divergence), else the existing
+   * domains.reads guard / Prisma path.
+   */
+  private guardRowMaybeToken(
+    tenantId: string,
+    domainId: string,
+    actor?: DomainWriteActor,
+  ): Promise<any> {
+    if (this.secretEnabled() && typeof actor !== 'string') {
+      return this.tokenRead('internal-domains', tenantId, (tx) => domainTokenGuardRow(tx, tenantId, domainId));
+    }
+    return this.guardRead(
+      actor,
+      'internal-domains',
+      (tx) => domainGuardRow(tx, tenantId, domainId),
+      () =>
+        this.prisma.tenantDomain.findFirst({
+          where: { id: domainId, tenantId },
+        }),
+    );
+  }
+
   async list(tenantId: string, actor?: DomainWriteActor) {
     await this.requireTenant(tenantId, actor);
+    if (this.secretEnabled() && typeof actor !== 'string') {
+      const rows = await this.tokenRead('internal-domains', tenantId, (tx) => domainTokenRowsForTenant(tx, tenantId));
+      return this.withRedirectTargets(rows);
+    }
     const rows = await this.prisma.tenantDomain.findMany({
       where: { tenantId },
       orderBy: [{ isPrimary: 'desc' }, { createdAt: 'asc' }],
@@ -261,6 +370,40 @@ export class DomainsService {
         { tenant: { name: { contains: search, mode: 'insensitive' } } },
         { tenant: { slug: { contains: search, mode: 'insensitive' } } },
       ];
+    }
+
+    if (this.secretEnabled() && typeof actor !== 'string' && actor) {
+      // P12-C token page (console surface: operator identity
+      // required — no actor stays Prisma).
+      const pageResult = await this.tokenRead(
+        'internal-domains',
+        undefined,
+        (tx) =>
+          domainTokenPage(tx, {
+            status: where.status,
+            search: query.search?.trim() || undefined,
+            skip: (page - 1) * limit,
+            take: limit,
+          }),
+      );
+      const mainByTenant = new Map(
+        pageResult.primaries.map((row) => [row.tenantId, row.host]),
+      );
+      return {
+        data: pageResult.data.map((row) => ({
+          ...row,
+          redirectToHost:
+            row.role === 'REDIRECT'
+              ? (mainByTenant.get(row.tenantId) ?? null)
+              : null,
+        })),
+        meta: {
+          page,
+          limit,
+          total: pageResult.total,
+          totalPages: Math.ceil(pageResult.total / limit),
+        },
+      };
     }
 
     const [data, total] = await this.prisma.$transaction([
@@ -376,6 +519,40 @@ export class DomainsService {
     const isApex = type === 'CUSTOM' ? await this.detectApex(host) : false;
 
     try {
+      if (this.secretEnabled() && typeof actor !== 'string') {
+        // P12-C token-writing create, D1 audit in-tx (token
+        // never in the audit payload); enrichOne's redirect
+        // main-host lookup rides the same tx.
+        const domain = await this.platformDb!.withPlatform(
+          this.secretWriteCtx(actor, tenantId),
+          (tx) =>
+            insertDomainRow(tx, {
+              tenantId,
+              host,
+              type,
+              verificationToken,
+              role: purpose === 'REDIRECT' ? 'REDIRECT' : 'STANDARD',
+              isApex,
+              makePrimaryOnVerify: purpose === 'MAIN',
+              now: new Date(),
+            }),
+          {
+            audit: (row) => ({
+              action: 'tenant.domain.add',
+              entity: 'TenantDomain',
+              entityId: row.id,
+              tenantId,
+              after: { host, type, purpose, isApex },
+            }),
+          },
+        );
+        return {
+          domain,
+          dns: verificationToken
+            ? this.dnsInstructions(host, verificationToken, isApex)
+            : null,
+        };
+      }
       const domain = await this.prisma.tenantDomain.create({
         data: {
           tenantId,
@@ -418,9 +595,12 @@ export class DomainsService {
     domainId: string,
     actor?: DomainWriteActor,
   ): Promise<DomainVerificationResult> {
-    const domain = await this.prisma.tenantDomain.findFirst({
-      where: { id: domainId, tenantId },
-    });
+    const domain: any =
+      this.secretEnabled() && typeof actor !== 'string'
+        ? await this.tokenRead('domain-verification', tenantId, (tx) => domainTokenGuardRow(tx, tenantId, domainId))
+        : await this.prisma.tenantDomain.findFirst({
+            where: { id: domainId, tenantId },
+          });
     if (!domain) throw new NotFoundException('Domain not found');
 
     if (domain.type !== 'CUSTOM') {
@@ -704,15 +884,7 @@ export class DomainsService {
 
   /** Make a verified custom host (or the platform subdomain) the main host. */
   async setMain(tenantId: string, domainId: string, actor?: DomainWriteActor) {
-    const domain: any = await this.guardRead(
-      actor,
-      'internal-domains',
-      (tx) => domainGuardRow(tx, tenantId, domainId),
-      () =>
-        this.prisma.tenantDomain.findFirst({
-          where: { id: domainId, tenantId },
-        }),
-    );
+    const domain: any = await this.guardRowMaybeToken(tenantId, domainId, actor);
     if (!domain) throw new NotFoundException('Domain not found');
     if (domain.type === 'CUSTOM') {
       if (!VERIFIED_STATUSES.includes(domain.status)) {
@@ -771,15 +943,7 @@ export class DomainsService {
     enabled: boolean,
     actor?: DomainWriteActor,
   ) {
-    const domain: any = await this.guardRead(
-      actor,
-      'internal-domains',
-      (tx) => domainGuardRow(tx, tenantId, domainId),
-      () =>
-        this.prisma.tenantDomain.findFirst({
-          where: { id: domainId, tenantId },
-        }),
-    );
+    const domain: any = await this.guardRowMaybeToken(tenantId, domainId, actor);
     if (!domain) throw new NotFoundException('Domain not found');
     if (domain.type !== 'CUSTOM') {
       throw new BadRequestException(

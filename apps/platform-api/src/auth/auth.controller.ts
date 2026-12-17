@@ -110,18 +110,20 @@ export class AuthController {
   @HttpCode(200)
   @UseGuards(ConsoleAuthModeGuard)
   changePassword(
-    @CurrentPlatformUser() user: { id: string },
+    @CurrentPlatformUser() user: { id: string; role: string },
     @Body() dto: ChangePasswordDto,
     @Req() req: any,
   ) {
+    const actor = { id: user.id, role: user.role };
     if (this.mode.isCentralMode()) {
       return this.auth.changePasswordCentral(
         user.id,
         dto,
         req?.headers?.cookie,
         req?.headers?.host,
+        actor,
       );
     }
-    return this.auth.changePassword(user.id, dto);
+    return this.auth.changePassword(user.id, dto, actor);
   }
 }

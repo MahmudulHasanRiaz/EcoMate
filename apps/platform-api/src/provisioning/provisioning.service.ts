@@ -46,6 +46,7 @@ import {
   provisioningJobById,
   provisioningJobForSignup,
   provisioningJobWithTenant,
+  provisioningTenantById,
   stampProvisioningJobStep,
   tenantBySlugWithDomains,
   type TenantWithDomains,
@@ -59,6 +60,10 @@ class NoWrite<T = ProvisioningJobRow> extends Error {
   }
 }
 import { correlationHeaders } from '../observability/request-context';
+import {
+  provisioningSignupById,
+  provisioningSignupHashForRepair,
+} from './provisioning.secret.drizzle';
 import {
   buildPurchaseInvoice,
   ResolvedPurchase,
@@ -121,8 +126,16 @@ function apiBase(): string {
  * tenants.provisioning closure, system read) and
  * ensurePurchaseInvoice as a billing.money whole-op (SYSTEM job
  * identity, advisory-locked exactly-once; see
- * billing.money.drizzle.ts). PINNED: signup reads (passwordHash
- * secret leg), repairOwner (operator/secret/external).
+ * billing.money.drizzle.ts). Platform P12-C (Boss-approved
+ * secret design): signup reads in startForSignup/run and
+ * repairOwner's signup-hash read convert under a new
+ * provisioning.secret closure / 'provisioning.secret.read'
+ * purpose (registered P12-D; system jobs provisioning-bootstrap/
+ * -repair-owner; closure unregistered — registry guard keeps
+ * Prisma); repairOwner's tenant read + domain activation ride
+ * provisioning.secret.read/.write. The
+ * passwordHash feeds only the bootstrap fetch body, never
+ * logged/audited/returned; externals stay outside txs.
  * sweepStaleJobs uses the gated-audit policy (read gate; audit
  * only on a non-empty sweep).
  */
@@ -189,6 +202,35 @@ export class ProvisioningService implements OnModuleInit, OnModuleDestroy {
       purpose: 'provisioning.write' as PlatformPurpose,
       operationClass,
     });
+  }
+
+  private provisioningSecretEnabled(): boolean {
+    return !!(
+      this.platformDb &&
+      this.closureFlags &&
+      'provisioning.secret' in PLATFORM_CLOSURE_REGISTRY &&
+      this.closureFlags.isEnabled(
+        'provisioning.secret' as PlatformClosureKey,
+      )
+    );
+  }
+
+  private provisioningSecretCtx(job: string) {
+    return mintSystemContext({
+      job,
+      purpose: 'provisioning.secret.read' as PlatformPurpose,
+      operationClass: 'read',
+    });
+  }
+
+  /** P12-C signup read (passwordHash leg), dual-path. */
+  private async signupForProvisioning(signupId: string): Promise<any> {
+    return this.provisioningSecretEnabled()
+      ? this.platformDb!.withPlatform(
+          this.provisioningSecretCtx('provisioning-bootstrap'),
+          (tx) => provisioningSignupById(tx, signupId),
+        )
+      : this.prisma.signupRequest.findUnique({ where: { id: signupId } });
   }
 
   /** P11: catalogue re-resolution, dual-path (see header). */
@@ -314,9 +356,7 @@ export class ProvisioningService implements OnModuleInit, OnModuleDestroy {
   }
 
   async startForSignup(signupId: string, ownerPassword?: string) {
-    const signup = await this.prisma.signupRequest.findUnique({
-      where: { id: signupId },
-    });
+    const signup = await this.signupForProvisioning(signupId);
     if (!signup || signup.status !== 'VERIFIED') return null;
 
     const existingJob: any = this.provisioningEnabled()
@@ -464,9 +504,7 @@ export class ProvisioningService implements OnModuleInit, OnModuleDestroy {
     if (!job) return null;
 
     const signup = job.signupId
-      ? await this.prisma.signupRequest.findUnique({
-          where: { id: job.signupId },
-        })
+      ? await this.signupForProvisioning(job.signupId)
       : null;
     if (!signup) {
       return this.fail(jobId, 'Signup request is missing for this job');
@@ -740,9 +778,20 @@ export class ProvisioningService implements OnModuleInit, OnModuleDestroy {
    * central user, reactivate the domain, refresh registry, probe.
    */
   async repairOwner(tenantId: string, ownerPassword?: string) {
-    const tenant = await this.prisma.tenant.findUnique({
-      where: { id: tenantId },
-    });
+    // P12-C safe legs: tenant read + signup hash ride
+    // provisioning.secret.read, domain activation
+    // provisioning.secret.write (job provisioning-repair-owner).
+    // Central identity, bootstrap fetch, registry refresh and
+    // probe stay outside every tx. The operator audit row is
+    // the caller's (tenants.service), unchanged on both paths.
+    const tenant: any = this.provisioningSecretEnabled()
+      ? await this.platformDb!.withPlatform(
+          this.provisioningSecretCtx('provisioning-repair-owner'),
+          (tx) => provisioningTenantById(tx, tenantId),
+        )
+      : await this.prisma.tenant.findUnique({
+          where: { id: tenantId },
+        });
     if (!tenant) throw new ConflictException('Tenant not found');
     const secret = process.env.INTERNAL_SERVICE_SECRET;
     if (!secret) {
@@ -756,10 +805,20 @@ export class ProvisioningService implements OnModuleInit, OnModuleDestroy {
       ownerPassword,
       !!ownerPassword,
     );
-    const signup = await this.prisma.signupRequest.findFirst({
-      where: { slug: tenant.slug, ownerEmail: tenant.ownerEmail },
-      orderBy: { createdAt: 'desc' },
-    });
+    const signup = this.provisioningSecretEnabled()
+      ? await this.platformDb!.withPlatform(
+          this.provisioningSecretCtx('provisioning-repair-owner'),
+          (tx) =>
+            provisioningSignupHashForRepair(
+              tx,
+              tenant.slug,
+              tenant.ownerEmail,
+            ),
+        )
+      : await this.prisma.signupRequest.findFirst({
+          where: { slug: tenant.slug, ownerEmail: tenant.ownerEmail },
+          orderBy: { createdAt: 'desc' },
+        });
     const host = this.domainConfig.canonicalHost(tenant.slug);
     const response = await fetch(`${apiBase()}/internal/provisioning`, {
       method: 'POST',
@@ -790,10 +849,30 @@ export class ProvisioningService implements OnModuleInit, OnModuleDestroy {
         `tenant bootstrap HTTP ${response.status}${text ? `: ${text.slice(0, 300)}` : ''}`,
       );
     }
-    await this.prisma.tenantDomain.updateMany({
-      where: { tenantId: tenant.id, isPrimary: true },
-      data: { status: 'ACTIVE' },
-    });
+    if (this.provisioningSecretEnabled()) {
+      await this.platformDb!.withPlatform(
+        mintSystemContext({
+          job: 'provisioning-repair-owner',
+          purpose: 'provisioning.secret.write' as PlatformPurpose,
+          operationClass: 'write',
+        }),
+        (tx) => activatePrimaryDomain(tx, tenant.id, new Date()),
+        {
+          audit: (r) => ({
+            action: 'provisioning.domain_active',
+            entity: 'TenantDomain',
+            entityId: null,
+            tenantId: tenant.id,
+            after: { activated: r.activated, repair: true },
+          }),
+        },
+      );
+    } else {
+      await this.prisma.tenantDomain.updateMany({
+        where: { tenantId: tenant.id, isPrimary: true },
+        data: { status: 'ACTIVE' },
+      });
+    }
     await this.notifyBackendRegistryRefresh(secret, tenant.slug);
     await this.probeTenantReady(host);
     return { tenantId: tenant.id, slug: tenant.slug, ...identity, ready: true };

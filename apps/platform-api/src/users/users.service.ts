@@ -22,6 +22,7 @@ import {
   InjectPlatformDatabase,
   PlatformDatabaseService,
   mintOperatorContext,
+  mintSystemContext,
   type PlatformClosureKey,
   type PlatformPurpose,
   type PlatformRole,
@@ -40,6 +41,21 @@ import {
   revokePlatformUserInvite,
   updatePlatformUser,
 } from './users.writes.drizzle';
+import {
+  USERS_CREATE_WRITE_PURPOSE,
+  USERS_INVITE_ACCEPT_PURPOSE,
+  USERS_INVITE_WRITE_PURPOSE,
+  USERS_MFA_WRITE_PURPOSE,
+  USERS_PASSWORD_WRITE_PURPOSE,
+  USERS_SECRETS,
+  acceptPlatformUserInvite,
+  createPlatformUserInvite,
+  insertPlatformUser,
+  platformUserExistsByEmail,
+  platformUserExistsById,
+  readPlatformInviteForAccept,
+  resetPlatformUserPassword,
+} from './users.secrets.drizzle';
 import { AcceptInviteDto } from './dto/accept-invite.dto';
 import { CreateUserDto } from './dto/create-user.dto';
 import { InviteUserDto } from './dto/invite-user.dto';
@@ -125,6 +141,32 @@ export class UsersService {
     return !!(
       this.platformDb && this.closureFlags?.isEnabled(USERS_WRITES)
     );
+  }
+
+  private secretsEnabled(): boolean {
+    return !!(
+      this.platformDb && this.closureFlags?.isEnabled(USERS_SECRETS)
+    );
+  }
+
+  /** SQL secret path needs the flag AND a guard-authenticated actor. */
+  private secretActor(actor?: UsersActor): UsersActor | undefined {
+    return this.secretsEnabled() && actor?.id && actor?.role
+      ? actor
+      : undefined;
+  }
+
+  private secretCtx(
+    actor: UsersActor,
+    purpose: PlatformPurpose,
+    operationClass: 'read' | 'write',
+  ) {
+    return mintOperatorContext({
+      operatorId: actor.id,
+      role: actor.role as PlatformRole,
+      purpose,
+      operationClass,
+    });
   }
 
   private writeCtx(actor: UsersActor | undefined) {
@@ -279,13 +321,29 @@ export class UsersService {
     return user;
   }
 
-  async create(dto: CreateUserDto, actorId: string) {
+  async create(dto: CreateUserDto, actorId: string, actor?: UsersActor) {
     const email = dto.email.trim().toLowerCase();
-    const existing = await this.prisma.platformUser.findUnique({
-      where: { email },
-    });
-    if (existing) {
-      throw new ConflictException('A platform user with this email exists');
+    // users.secrets dual-path (P12-B, purpose
+    // users.create.write): existence decision read (id only)
+    // before the central create, passwordHash write-only bind
+    // on insert, D1 audit in-tx. Invalid enum stays on Prisma.
+    const secretActor =
+      USER_ROLES.includes(dto.role) ? this.secretActor(actor) : undefined;
+    if (secretActor) {
+      const exists = await this.platformDb!.withPlatform(
+        this.secretCtx(secretActor, USERS_CREATE_WRITE_PURPOSE, 'read'),
+        (tx) => platformUserExistsByEmail(tx, email),
+      );
+      if (exists) {
+        throw new ConflictException('A platform user with this email exists');
+      }
+    } else {
+      const existing = await this.prisma.platformUser.findUnique({
+        where: { email },
+      });
+      if (existing) {
+        throw new ConflictException('A platform user with this email exists');
+      }
     }
 
     // Central-ba mode: the central user is created FIRST (its id is
@@ -312,6 +370,29 @@ export class UsersService {
       }
     }
 
+    if (secretActor) {
+      // Hash before checkout — no CPU-heavy work inside the tx.
+      const passwordHash = await bcrypt.hash(dto.password, 12);
+      return this.platformDb!.withPlatform(
+        this.secretCtx(secretActor, USERS_CREATE_WRITE_PURPOSE, 'write'),
+        (tx) =>
+          insertPlatformUser(tx, {
+            id: centralId,
+            email,
+            name: dto.name.trim(),
+            role: dto.role,
+            passwordHash,
+          }),
+        {
+          audit: (user) => ({
+            action: 'users.create',
+            entity: 'PlatformUser',
+            entityId: user.id,
+            after: { email: user.email, name: user.name, role: user.role },
+          }),
+        },
+      );
+    }
     const user = await this.prisma.platformUser.create({
       data: {
         ...(centralId ? { id: centralId } : {}),
@@ -551,11 +632,25 @@ export class UsersService {
     return { success: true };
   }
 
-  async resetPassword(id: string, actorId: string) {
-    const current = await this.prisma.platformUser.findUnique({
-      where: { id },
-    });
-    if (!current) throw new NotFoundException('Platform user not found');
+  async resetPassword(id: string, actorId: string, actor?: UsersActor) {
+    // users.secrets dual-path (P12-B, purpose
+    // users.password.write): existence decision read (id
+    // only), central leg shared/unchanged, then hash replace
+    // + session revoke + D1 audit in one tx. The temporary
+    // password is returned once, never audited/logged.
+    const secretActor = this.secretActor(actor);
+    if (secretActor) {
+      const exists = await this.platformDb!.withPlatform(
+        this.secretCtx(secretActor, USERS_PASSWORD_WRITE_PURPOSE, 'read'),
+        (tx) => platformUserExistsById(tx, id),
+      );
+      if (!exists) throw new NotFoundException('Platform user not found');
+    } else {
+      const current = await this.prisma.platformUser.findUnique({
+        where: { id },
+      });
+      if (!current) throw new NotFoundException('Platform user not found');
+    }
     if (id === actorId) {
       throw new BadRequestException(
         'Use change-password for your own account',
@@ -576,6 +671,22 @@ export class UsersService {
       } catch (err) {
         throw this.centralError(err, 'reset password');
       }
+    }
+    if (secretActor) {
+      const passwordHash = await bcrypt.hash(temporaryPassword, 12);
+      await this.platformDb!.withPlatform(
+        this.secretCtx(secretActor, USERS_PASSWORD_WRITE_PURPOSE, 'write'),
+        (tx) => resetPlatformUserPassword(tx, { id, passwordHash }),
+        {
+          audit: {
+            action: 'users.password.reset',
+            entity: 'PlatformUser',
+            entityId: id,
+            after: { sessionsRevoked: true },
+          },
+        },
+      );
+      return { temporaryPassword };
     }
     await this.prisma.$transaction([
       this.prisma.platformUser.update({
@@ -615,11 +726,29 @@ export class UsersService {
    * the local `clearMfa` still runs so the legacy columns stay in sync
    * for a rollback.
    */
-  async resetMfa(id: string, actorId: string, dto: ResetMfaDto = {}) {
-    const current = await this.prisma.platformUser.findUnique({
-      where: { id },
-    });
-    if (!current) throw new NotFoundException('Platform user not found');
+  async resetMfa(
+    id: string,
+    actorId: string,
+    dto: ResetMfaDto = {},
+    actor?: UsersActor,
+  ) {
+    // users.secrets dual-path (P12-B, purpose users.mfa.write):
+    // existence decision read (id only), central leg shared,
+    // then MfaService.clearMfa SQL leg + users.mfa.reset audit
+    // in one tx (D1).
+    const secretActor = this.secretActor(actor);
+    if (secretActor) {
+      const exists = await this.platformDb!.withPlatform(
+        this.secretCtx(secretActor, USERS_MFA_WRITE_PURPOSE, 'read'),
+        (tx) => platformUserExistsById(tx, id),
+      );
+      if (!exists) throw new NotFoundException('Platform user not found');
+    } else {
+      const current = await this.prisma.platformUser.findUnique({
+        where: { id },
+      });
+      if (!current) throw new NotFoundException('Platform user not found');
+    }
     if (id === actorId) {
       throw new BadRequestException(
         'Use the MFA section on your own account page to manage your own MFA',
@@ -636,8 +765,25 @@ export class UsersService {
       }
     }
 
-    await this.mfa.clearMfa(id);
     const reason = dto.reason?.trim();
+    if (secretActor) {
+      await this.mfa.clearMfa(id, {
+        actor: secretActor,
+        purpose: USERS_MFA_WRITE_PURPOSE,
+        closure: USERS_SECRETS,
+        audit: {
+          action: 'users.mfa.reset',
+          entity: 'PlatformUser',
+          entityId: id,
+          after: {
+            sessionsRevoked: true,
+            ...(reason ? { reason } : {}),
+          },
+        },
+      });
+      return { success: true };
+    }
+    await this.mfa.clearMfa(id);
     await this.audit.record({
       actorId,
       action: 'users.mfa.reset',
@@ -861,31 +1007,70 @@ export class UsersService {
     return { success: true, revokedCount: count };
   }
 
-  async invite(dto: InviteUserDto, actorId: string) {
+  async invite(dto: InviteUserDto, actorId: string, actor?: UsersActor) {
     const email = dto.email.trim().toLowerCase();
-    const existing = await this.prisma.platformUser.findUnique({
-      where: { email },
-    });
-    if (existing) {
-      throw new ConflictException('A platform user with this email exists');
-    }
-
-    // Resend = replace the pending invite (one live invite per email).
-    await this.prisma.platformUserInvite.deleteMany({
-      where: { email, usedAt: null },
-    });
-
+    // users.secrets dual-path (P12-B, purpose
+    // users.invite.write): existence + pending-replace +
+    // insert + D1 audit in one tx, tokenHash write-only bind,
+    // mail dispatched after commit below (shared). The in-tx
+    // audit cannot carry delivered/deliveryError (known only
+    // post-send) — reported divergence; the wire shape keeps
+    // them. Invalid enum stays on Prisma.
+    const secretActor =
+      USER_ROLES.includes(dto.role) ? this.secretActor(actor) : undefined;
     const token = randomBytes(32).toString('hex');
-    const invite = await this.prisma.platformUserInvite.create({
-      data: {
-        email,
-        name: dto.name.trim(),
-        role: dto.role,
-        tokenHash: hashToken(token),
-        expiresAt: new Date(Date.now() + INVITE_TTL_MS),
-        createdById: actorId,
-      },
-    });
+    let invite: {
+      id: string;
+      email: string;
+      name: string;
+      role: string;
+      expiresAt: Date;
+    };
+    if (secretActor) {
+      invite = await this.platformDb!.withPlatform(
+        this.secretCtx(secretActor, USERS_INVITE_WRITE_PURPOSE, 'write'),
+        (tx) =>
+          createPlatformUserInvite(tx, {
+            email,
+            name: dto.name.trim(),
+            role: dto.role,
+            tokenHash: hashToken(token),
+            expiresAt: new Date(Date.now() + INVITE_TTL_MS),
+            createdById: actorId,
+          }),
+        {
+          audit: (row) => ({
+            action: 'users.invite',
+            entity: 'PlatformUserInvite',
+            entityId: row.id,
+            after: { email, name: row.name, role: row.role },
+          }),
+        },
+      );
+    } else {
+      const existing = await this.prisma.platformUser.findUnique({
+        where: { email },
+      });
+      if (existing) {
+        throw new ConflictException('A platform user with this email exists');
+      }
+
+      // Resend = replace the pending invite (one live invite per email).
+      await this.prisma.platformUserInvite.deleteMany({
+        where: { email, usedAt: null },
+      });
+
+      invite = await this.prisma.platformUserInvite.create({
+        data: {
+          email,
+          name: dto.name.trim(),
+          role: dto.role,
+          tokenHash: hashToken(token),
+          expiresAt: new Date(Date.now() + INVITE_TTL_MS),
+          createdById: actorId,
+        },
+      });
+    }
 
     const acceptUrl = `${this.adminBaseUrl()}/accept-invite?token=${token}`;
     let delivered = false;
@@ -911,7 +1096,7 @@ export class UsersService {
       );
     }
 
-    await this.audit.record({
+    if (!secretActor) await this.audit.record({
       actorId,
       action: 'users.invite',
       entity: 'PlatformUserInvite',
@@ -991,18 +1176,52 @@ export class UsersService {
   }
 
   async acceptInvite(dto: AcceptInviteDto) {
-    const invite = await this.prisma.platformUserInvite.findUnique({
-      where: { tokenHash: hashToken(dto.token) },
-    });
-    // One message for missing/used/expired — never leak which.
-    if (!invite || invite.usedAt || invite.expiresAt < new Date()) {
-      throw new BadRequestException('Invalid or expired invite');
-    }
-    const existing = await this.prisma.platformUser.findUnique({
-      where: { email: invite.email },
-    });
-    if (existing) {
-      throw new ConflictException('A platform user with this email exists');
+    // users.secrets dual-path (P12-B, purpose
+    // users.invite.accept, pre-auth system job 'invite-accept'):
+    // tokenHash WHERE-bind only on the decision read and the
+    // exactly-once claim; claim + user insert + D1 audit in
+    // one tx. The gated descriptor actorId override (secret
+    // purposes, P12-D) keeps Prisma's actorId = new user.
+    const tokenHash = hashToken(dto.token);
+    const sqlAccept = this.secretsEnabled();
+    let invite: {
+      id?: string;
+      email: string;
+      name: string;
+      role: CreateUserDto['role'];
+    };
+    if (sqlAccept) {
+      const row = await this.platformDb!.withPlatform(
+        mintSystemContext({
+          job: 'invite-accept',
+          purpose: USERS_INVITE_ACCEPT_PURPOSE,
+          operationClass: 'read',
+        }),
+        (tx) => readPlatformInviteForAccept(tx, tokenHash),
+      );
+      // One message for missing/used/expired — never leak which.
+      if (!row || row.used || row.expiresAt < new Date()) {
+        throw new BadRequestException('Invalid or expired invite');
+      }
+      if (row.userExists) {
+        throw new ConflictException('A platform user with this email exists');
+      }
+      invite = { ...row, role: row.role as CreateUserDto['role'] };
+    } else {
+      const row = await this.prisma.platformUserInvite.findUnique({
+        where: { tokenHash },
+      });
+      // One message for missing/used/expired — never leak which.
+      if (!row || row.usedAt || row.expiresAt < new Date()) {
+        throw new BadRequestException('Invalid or expired invite');
+      }
+      const existing = await this.prisma.platformUser.findUnique({
+        where: { email: row.email },
+      });
+      if (existing) {
+        throw new ConflictException('A platform user with this email exists');
+      }
+      invite = { ...row, role: row.role as CreateUserDto['role'] };
     }
 
     // Central-ba mode: the central user is created FIRST (its id is
@@ -1027,6 +1246,33 @@ export class UsersService {
       }
     }
 
+    if (sqlAccept) {
+      const passwordHash = await bcrypt.hash(dto.password, 12);
+      await this.platformDb!.withPlatform(
+        mintSystemContext({
+          job: 'invite-accept',
+          purpose: USERS_INVITE_ACCEPT_PURPOSE,
+          operationClass: 'write',
+        }),
+        (tx) =>
+          acceptPlatformUserInvite(tx, {
+            tokenHash,
+            centralId,
+            name: (dto.name ?? invite.name).trim(),
+            passwordHash,
+          }),
+        {
+          audit: (user) => ({
+            actorId: user.id,
+            action: 'users.invite.accept',
+            entity: 'PlatformUser',
+            entityId: user.id,
+            after: { email: user.email, role: user.role },
+          }),
+        },
+      );
+      return { success: true };
+    }
     const user = await this.prisma.$transaction(async (tx) => {
       const created = await tx.platformUser.create({
         data: {
@@ -1042,7 +1288,7 @@ export class UsersService {
         select: userSelect,
       });
       await tx.platformUserInvite.update({
-        where: { id: invite.id },
+        where: { id: invite.id! },
         data: { usedAt: new Date() },
       });
       return created;

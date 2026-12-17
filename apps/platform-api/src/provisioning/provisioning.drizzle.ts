@@ -511,3 +511,37 @@ export async function attachTrialAddOnsRow(
   }
   return { inserted };
 }
+
+/**
+ * repairOwner tenant read (P12-C safe leg, tenants.provisioning
+ * closure / provisioning.write read): safe columns only — the
+ * signup passwordHash leg rides provisioning.secret, central
+ * identity + bootstrap fetch + probe stay outside any tx.
+ */
+export async function provisioningTenantById(
+  tx: PlatformTx,
+  tenantId: string,
+): Promise<{
+  id: string;
+  slug: string;
+  name: string;
+  ownerEmail: string;
+  ownerPhone: string | null;
+  status: string;
+} | null> {
+  const rows = await tx.query(
+    'SELECT id, slug, name, "ownerEmail", "ownerPhone", status ' +
+      'FROM "Tenant" WHERE id = $1 LIMIT 1',
+    [tenantId],
+  );
+  if (rows.length === 0) return null;
+  const row = rows[0];
+  return {
+    id: String(row.id),
+    slug: String(row.slug),
+    name: String(row.name),
+    ownerEmail: String(row.ownerEmail),
+    ownerPhone: (row.ownerPhone as string | null) ?? null,
+    status: String(row.status),
+  };
+}

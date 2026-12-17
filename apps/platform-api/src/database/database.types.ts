@@ -94,6 +94,30 @@ export const PLATFORM_PURPOSES = [
   'tenants.lifecycle.write',
   'plans.public-read',
   'audit.export',
+  // P12-D secret purposes (P10-C design, Boss approved): one strict
+  // purpose per secret operation class, never a generic auth/secret
+  // purpose. System-only where the design says so (roles [] +
+  // PLATFORM_PURPOSE_SYSTEM_JOBS exact job); operator secret writes
+  // carry exactly the operator set the Prisma leg already gates.
+  'auth.identity.read',
+  'auth.credential.read',
+  'auth.login.write',
+  'auth.session.write',
+  'auth.password.write',
+  'auth.mfa.secret.write',
+  'users.password.write',
+  'users.mfa.write',
+  'users.create.write',
+  'users.invite.write',
+  'users.invite.accept',
+  'signup.secret.write',
+  'provisioning.secret.read',
+  'provisioning.secret.write',
+  'settings.secret.read',
+  'settings.secret.write',
+  'domains.secret.read',
+  'domains.secret.write',
+  'console-inbox.write',
 ] as const;
 
 export type PlatformPurpose = (typeof PLATFORM_PURPOSES)[number];
@@ -199,6 +223,290 @@ export const PLATFORM_PURPOSE_ROLES: Readonly<
   'plans.public-read': [],
   // Bulk PII export: SUPERADMIN/BILLING only (leads.export rule).
   'audit.export': ['SUPERADMIN', 'BILLING'],
+  // P12-D secret purposes: [] = system-only (exact job allowlist
+  // below); self-service secret writes allow every operator role
+  // with operator=self enforced in SQL vs the operator GUC at flip.
+  'auth.identity.read': [],
+  'auth.credential.read': [],
+  'auth.login.write': [],
+  'auth.session.write': [],
+  'auth.password.write': ['SUPERADMIN', 'BILLING', 'SUPPORT', 'READONLY'],
+  'auth.mfa.secret.write': ['SUPERADMIN', 'BILLING', 'SUPPORT', 'READONLY'],
+  'users.password.write': ['SUPERADMIN'],
+  'users.mfa.write': ['SUPERADMIN'],
+  'users.create.write': ['SUPERADMIN'],
+  'users.invite.write': ['SUPERADMIN'],
+  'users.invite.accept': [],
+  'signup.secret.write': [],
+  'provisioning.secret.read': [],
+  'provisioning.secret.write': [],
+  'settings.secret.read': ['SUPERADMIN'],
+  'settings.secret.write': ['SUPERADMIN'],
+  'domains.secret.read': [],
+  'domains.secret.write': ['SUPERADMIN', 'BILLING', 'SUPPORT'],
+  'console-inbox.write': [],
+};
+
+/**
+ * P12-D secret purposes (P10-C design): the only purposes whose
+ * closures may select/bind secret material (passwordHash, encrypted
+ * MFA secrets, tokenHash as WHERE-bind only, setting secret values,
+ * domain verificationToken, signup/provisioning passwordHash) and
+ * the only purposes allowed a gated audit actorId override (see
+ * PlatformAuditDescriptor.actorId). Every other purpose must keep
+ * secrets unselected/unbound — golden grant shape in
+ * database/platform-secret-role.sql.md is the DB-side mirror.
+ */
+export const PLATFORM_SECRET_PURPOSES: ReadonlySet<PlatformPurpose> =
+  new Set<PlatformPurpose>([
+    'auth.identity.read',
+    'auth.credential.read',
+    'auth.login.write',
+    'auth.session.write',
+    'auth.password.write',
+    'auth.mfa.secret.write',
+    'users.password.write',
+    'users.mfa.write',
+    'users.create.write',
+    'users.invite.write',
+    'users.invite.accept',
+    'signup.secret.write',
+    'provisioning.secret.read',
+    'provisioning.secret.write',
+    'settings.secret.read',
+    'settings.secret.write',
+    'domains.secret.read',
+    'domains.secret.write',
+  ]);
+
+/**
+ * Purpose -> exact system job names allowed to mint it (P12-D,
+ * fail-closed). Before this table any system job could mint any
+ * non-public-capture purpose; now a system mint whose job is not
+ * listed verbatim for the purpose throws at mint time, before
+ * checkout. Empty list = system identity may NEVER mint the purpose
+ * (operator-only or public-capture-only). No wildcards/prefixes:
+ * composed job names (`billing.read:<fn>`) are enumerated exactly.
+ * Every purpose MUST have an entry — adding a purpose without
+ * deciding its system jobs is a compile error, by design.
+ *
+ * Existing entries are the P12-D census of every production
+ * mintSystemContext caller (direct + helper-passed job literals).
+ * Golden/spec stand-in job names are deliberately NOT listed (no
+ * test backdoor in the production table); golden helpers must mint
+ * with a production job name for their purpose.
+ * Secret purposes list only their design jobs — a secret purpose
+ * minted by any other job (incl. another secret job) fails closed.
+ */
+export const PLATFORM_PURPOSE_SYSTEM_JOBS: Readonly<
+  Record<PlatformPurpose, readonly string[]>
+> = {
+  'leads.read': [],
+  'leads.write': [],
+  'leads.export': [],
+  'leads.public-capture': [],
+  'tenants.read': [],
+  'plans.read': [],
+  'billing.read': [
+    'billing.quote-expire-list',
+    'billing.read:coupons',
+    'billing.read:creditNotes',
+    'billing.read:depositsForConsole',
+    'billing.read:depositsForTenant',
+    'billing.read:getTrustedStatus',
+    'billing.read:invoiceBalance',
+    'billing.read:invoiceDetail',
+    'billing.read:invoices',
+    'billing.read:isPostpaid',
+    'billing.read:listGrants',
+    'billing.read:listOffers',
+    'billing.read:methods',
+    'billing.read:payments',
+    'billing.read:proofDetail',
+    'billing.read:proofQueue',
+    'billing.read:quoteGet',
+    'billing.read:quotesForConsole',
+    'billing.read:quotesForTenant',
+    'billing.read:refundsForConsole',
+    'billing.read:refundsForTenant',
+    'billing.read:subscriptions',
+    'billing.read:summary',
+    'billing.read:validateCoupon',
+  ],
+  'blog.read': ['public-blog'],
+  'landing-content.read': ['public-landing-content'],
+  'case-studies.read': ['public-case-studies'],
+  'client-reviews.read': ['public-client-reviews'],
+  'domains.read': [
+    'domain-probe',
+    'domain-recheck',
+    'domain-verification',
+    'domain-verification-poll',
+    'domains-admin',
+    'edge-redirect',
+    'internal-domains',
+    'tls-ask',
+  ],
+  'features.read': [],
+  'pricing.read': [],
+  'users.read': [],
+  'audit.read': [],
+  'search.read': [],
+  'media.read': ['media-storage', 'public-media', 'tenant-media'],
+  'usage.read': ['usage-refresh'],
+  'metrics.read': [],
+  'retention.read': ['internal-retention', 'media-retention-sweep'],
+  'plan-change-requests.read': ['internal-plan-change-requests'],
+  'external-stores.read': ['internal-external-stores'],
+  'internal.read': ['internal-service'],
+  'ad-dispatch.read': [],
+  'settings.read': ['settings-load'],
+  'config.read': ['domain-config-load'],
+  'email-balance.read': ['internal-email-balance'],
+  'sms-balance.read': ['internal-sms-balance'],
+  'blog.write': [],
+  'case-studies.write': [],
+  'client-reviews.write': [],
+  'landing.write': [],
+  'media.write': ['retention-cleanup'],
+  'external-stores.write': ['internal-external-stores'],
+  'domains.write': ['domain-verification', 'internal-domains'],
+  'features.write': [],
+  'settings.write': [],
+  'config.write': [],
+  'plans.write': [],
+  'plan-change-requests.write': ['internal-plan-change-requests'],
+  'billing.write': [
+    'billing.deposit-request',
+    'billing.proof-submit',
+    'billing.quote-expire',
+    'billing.refund-request',
+  ],
+  'tenants.write': [],
+  'pricing.write': [],
+  'pricing-config.write': [],
+  'usage.write': [],
+  'users.write': [],
+  'auth.write': [],
+  'jobs.write': [
+    'billing-cancel-at-period-end',
+    'billing-grace-suspend',
+    'billing-margin-alerts',
+    'billing-reminders',
+    'billing-renewal-invoices',
+    'billing-trial-expiry',
+    'email-balance-expiry',
+    'tls-health',
+  ],
+  'internal.write': ['internal-service'],
+  'ad-dispatch.write': ['ad-dispatch'],
+  'billing.money': [
+    'billing-trusted-month-end',
+    'billing.offer-tenant-redeem',
+    'billing.trusted-deposit-sweep',
+    'provisioning.purchase-invoice',
+  ],
+  'pricing.money': [
+    'ceiling-check',
+    'margin-fleet-read',
+    'margin-trend-read',
+    'max-held-read',
+    'max-held-snapshot-scan',
+    'pricing-fetch-period-usage',
+    'pricing-resolve-subscription',
+  ],
+  'pricing-config.money': [
+    'commercial-config-activate-due',
+    'rate-card-activate-due',
+  ],
+  'usage.balances': ['max-held-snapshot', 'usage-refresh'],
+  'email-balance.money': [
+    'email-balance-consume',
+    'email-balance-ensure-account',
+    'email-balance-expire',
+    'email-balance-free-grant',
+    'email-balance-reconcile',
+    'email-consume-duplicate',
+    'email-count-sends',
+    'email-low-balance-warn',
+    'email-record-saas-send',
+    'email-relay-guard',
+    'email-spendable-balance',
+    'internal-email-topup',
+  ],
+  'sms-balance.money': [
+    'internal-sms-topup',
+    'sms-availability',
+    'sms-consume',
+    'sms-consume-duplicate',
+    'sms-expire-lots',
+    'sms-expire-lots-scan',
+    'sms-free-grant',
+    'sms-low-balance-warn',
+    'sms-reconcile',
+    'sms-reconcile-scan',
+    'sms-record-saas-send',
+    'sms-refund',
+    'sms-relay-guard',
+    'sms-spendable-balance',
+  ],
+  'tenants.provisioning.write': [],
+  'plan-change-requests.money': ['internal-plan-change-requests'],
+  'signup.write': ['signup-expire-stale'],
+  'provisioning.write': ['provisioning'],
+  'jobs.read': [
+    'billing-cancel-at-period-end',
+    'billing-ceiling-check',
+    'billing-grace-suspend',
+    'billing-held-limit-snapshots',
+    'billing-margin-alerts',
+    'billing-ops-alert',
+    'billing-reminders',
+    'billing-renewal-invoices',
+    'billing-trial-expiry',
+    'email-balance-expiry',
+    'tls-health',
+  ],
+  'tenants.money': [],
+  'signup.public-capture': [],
+  'auth.read': [],
+  'tenants.lifecycle.write': [
+    'billing-grace-suspend',
+    'billing-trial-expiry',
+    'tenant-status',
+  ],
+  'plans.public-read': ['public-add-ons', 'public-plans'],
+  'audit.export': [],
+  // P12-D secret purposes — design jobs only, exact.
+  // One job per guard so a guard compromise cannot mint another
+  // guard's identity read; minted only AFTER JWT-signature /
+  // central-session verification (guard files).
+  'auth.identity.read': [
+    'auth-guard-central',
+    'auth-guard-legacy',
+    'auth-guard-mfa-pending',
+  ],
+  'auth.credential.read': ['auth-login'],
+  'auth.login.write': ['auth-login'],
+  'auth.session.write': ['auth-logout', 'auth-logout-central', 'auth-refresh'],
+  'auth.password.write': [],
+  'auth.mfa.secret.write': [],
+  'users.password.write': [],
+  'users.mfa.write': [],
+  'users.create.write': [],
+  'users.invite.write': [],
+  'users.invite.accept': ['invite-accept'],
+  'signup.secret.write': ['signup-create', 'signup-resend', 'signup-verify'],
+  'provisioning.secret.read': [
+    'provisioning-bootstrap',
+    'provisioning-repair-owner',
+  ],
+  'provisioning.secret.write': ['provisioning-repair-owner'],
+  'settings.secret.read': ['internal-settings-secret', 'own-tracking'],
+  'settings.secret.write': ['settings-migrate'],
+  'domains.secret.read': ['domain-verification', 'internal-domains'],
+  'domains.secret.write': ['domain-verification', 'internal-domains'],
+  'console-inbox.write': ['console-inbox-ensure'],
 };
 
 export type OperationClass = 'read' | 'write' | 'money';
@@ -278,6 +586,25 @@ export const PLATFORM_PURPOSE_DEFAULT_OPERATION_CLASS: Readonly<
   'tenants.lifecycle.write': 'write',
   'plans.public-read': 'read',
   'audit.export': 'read',
+  'auth.identity.read': 'read',
+  'auth.credential.read': 'read',
+  'auth.login.write': 'write',
+  'auth.session.write': 'write',
+  'auth.password.write': 'write',
+  'auth.mfa.secret.write': 'write',
+  'users.password.write': 'write',
+  'users.mfa.write': 'write',
+  'users.create.write': 'write',
+  'users.invite.write': 'write',
+  'users.invite.accept': 'write',
+  'signup.secret.write': 'write',
+  'provisioning.secret.read': 'read',
+  'provisioning.secret.write': 'write',
+  'settings.secret.read': 'read',
+  'settings.secret.write': 'write',
+  'domains.secret.read': 'read',
+  'domains.secret.write': 'write',
+  'console-inbox.write': 'write',
 };
 
 /** Pre-auth public-capture surfaces (design §3, D2). Each source has
@@ -328,6 +655,18 @@ export interface PlatformContext {
  * are derived from the context, never from the descriptor.
  */
 export interface PlatformAuditDescriptor {
+  /**
+   * Gated actor override (P12-D, P10-C open call): ONLY for
+   * PLATFORM_SECRET_PURPOSES under system identity, where the
+   * pre-auth flow acts on a known PlatformUser (failed/successful
+   * login, invite accept) and today's Prisma audit carries
+   * actorType PLATFORM + actorId=user. The facade rejects the
+   * override for every other purpose/identity (fail-closed) and
+   * validates UUID shape; actorType becomes PLATFORM. Without it,
+   * system/public-capture audits stay SYSTEM + actorId NULL.
+   * Never a secret value; presence/counts only in before/after.
+   */
+  actorId?: string;
   action: string;
   entity: string;
   entityId: string | null;

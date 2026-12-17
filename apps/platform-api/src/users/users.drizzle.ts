@@ -19,7 +19,9 @@ import type { PlatformTx } from '../database';
  * path selects id alone. Every other full-row findUnique in
  * UsersService is a write-adjacent pre-read (create/update/remove/
  * resetPassword/resetMfa/revokeSession/invite/revokeInvite/
- * acceptInvite, last-superadmin count) and stays pinned on Prisma.
+ * acceptInvite, last-superadmin count) — secret-op pre-reads
+ * converted in users.secrets.drizzle.ts (P12-B); the
+ * last-superadmin count stays pinned on Prisma.
  *
  * Shape contract: exact Prisma shapes of the reads replaced —
  * list/detail carry userSelect key order, invites carry their

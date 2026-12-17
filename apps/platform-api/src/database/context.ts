@@ -7,6 +7,7 @@ import {
   PLATFORM_PURPOSES,
   PLATFORM_PURPOSE_DEFAULT_OPERATION_CLASS,
   PLATFORM_PURPOSE_ROLES,
+  PLATFORM_PURPOSE_SYSTEM_JOBS,
   PLATFORM_ROLES,
   type OperationClass,
   type PlatformContext,
@@ -144,7 +145,9 @@ export function mintPublicCaptureContext(
  * System context for jobs/webhooks with a re-validated payload.
  * Cannot mint either public-capture purpose (that identity class is
  * public-controller-only) — each pre-auth surface gets its own
- * purpose, never a generic public/system write.
+ * purpose, never a generic public/system write. P12-D: the job
+ * name must be allowlisted verbatim for the purpose in
+ * PLATFORM_PURPOSE_SYSTEM_JOBS (fail-closed at mint time).
  */
 export function mintSystemContext(
   input: MintSystemContextInput,
@@ -258,6 +261,18 @@ export function assertValidPlatformContext(
             'purpose is public-controller-only (mintPublicCaptureContext)',
         );
       }
+      // P12-D fail-closed per-purpose system-job allowlist: exact
+      // job name only, no wildcards. An unlisted job (incl. a job
+      // allowlisted for a different purpose, and any job for an
+      // operator-only purpose) throws before checkout.
+      const allowedJobs = PLATFORM_PURPOSE_SYSTEM_JOBS[ctx.purpose];
+      if (!allowedJobs.includes(identity.job)) {
+        throw new PlatformPurposeMismatchError(
+          `System job ${JSON.stringify(identity.job)} may not mint ` +
+            `purpose "${ctx.purpose}" (allowed: ` +
+            `${allowedJobs.length ? allowedJobs.join(', ') : 'no system jobs'})`,
+        );
+      }
       return;
     }
     default:
@@ -348,6 +363,28 @@ function assertOperationClass(
     'plans.public-read': ['read'],
     // 'read' = plain rows; 'write' = audited export (leads.export).
     'audit.export': ['read', 'write'],
+    // P12-D secret purposes: strict single class each — a secret
+    // read never opens a read-write tx, a secret write never runs
+    // as an unaudited read.
+    'auth.identity.read': ['read'],
+    'auth.credential.read': ['read'],
+    'auth.login.write': ['write'],
+    'auth.session.write': ['read', 'write'],
+    'auth.password.write': ['read', 'write'],
+    'auth.mfa.secret.write': ['read', 'write'],
+    'users.password.write': ['read', 'write'],
+    'users.mfa.write': ['read', 'write'],
+    'users.create.write': ['read', 'write'],
+    'users.invite.write': ['read', 'write'],
+    'users.invite.accept': ['read', 'write'],
+    'signup.secret.write': ['read', 'write'],
+    'provisioning.secret.read': ['read'],
+    'provisioning.secret.write': ['write'],
+    'settings.secret.read': ['read'],
+    'settings.secret.write': ['read', 'write'],
+    'domains.secret.read': ['read'],
+    'domains.secret.write': ['read', 'write'],
+    'console-inbox.write': ['write'],
   };
   if (!allowed[purpose].includes(operationClass)) {
     throw new PlatformPurposeMismatchError(

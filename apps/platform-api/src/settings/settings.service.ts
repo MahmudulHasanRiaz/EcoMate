@@ -79,16 +79,22 @@ import {
   ClosureFlagsService,
   InjectClosureFlags,
   InjectPlatformDatabase,
+  PLATFORM_CLOSURE_REGISTRY,
   PlatformDatabaseService,
   mintOperatorContext,
   mintSystemContext,
+  type PlatformClosureKey,
+  type PlatformPurpose,
   type PlatformRole,
 } from '../database';
 import { PlatformPrismaService } from '../prisma/prisma.service';
 import {
   NON_SECRET_SETTING_KEYS,
+  SECRET_SETTING_KEYS,
   nonSecretSettingValue,
+  secretSettingValue,
   upsertNonSecretSetting,
+  upsertSecretSetting,
 } from './settings.drizzle';
 
 /**
@@ -627,6 +633,26 @@ export class SettingsService implements OnModuleInit {
     );
   }
 
+  /**
+   * P12-C settings.secret: secret-key read/write legs under
+   * strict purposes settings.secret.read/.write (unregistered —
+   * registry guard keeps Prisma until coordinator registers
+   * closure+purposes+env OFF). Audit payloads never carry the
+   * stored value (public before view / presence only).
+   */
+  private secretEnabled(): boolean {
+    return !!(
+      this.platformDb &&
+      this.closureFlags &&
+      'settings.secret' in PLATFORM_CLOSURE_REGISTRY &&
+      this.closureFlags.isEnabled('settings.secret' as PlatformClosureKey)
+    );
+  }
+
+  secretWritesEnabledFor(key: string): boolean {
+    return SECRET_SETTING_KEYS.has(key) && this.secretEnabled();
+  }
+
   async onModuleInit() {
     await this.loadAll();
   }
@@ -1066,7 +1092,7 @@ export class SettingsService implements OnModuleInit {
     pass?: string;
     from?: string;
     fromName?: string;
-  }): Promise<SmtpSettingsPublic> {
+  }, writeCtx?: SettingsWriteContext): Promise<SmtpSettingsPublic> {
     const stored = await this.readSmtpStored();
     const current: Partial<SmtpSettings> = isRecord(stored) ? stored : {};
     // Omit = keep the stored password; an explicit value replaces it.
@@ -1098,7 +1124,7 @@ export class SettingsService implements OnModuleInit {
       fromName,
     };
     this.validateSmtp(next);
-    await this.store('smtp', next);
+    await this.store('smtp', next, writeCtx);
     // The effective config may still come from env; reload to recompute it.
     await this.loadSmtp();
     this.logger.log(
@@ -1370,7 +1396,7 @@ export class SettingsService implements OnModuleInit {
     username?: string;
     senderId?: string;
     endpoint?: string;
-  }): Promise<SmsGatewayPublic> {
+  }, writeCtx?: SettingsWriteContext): Promise<SmsGatewayPublic> {
     const stored = await this.readSmsGatewayStored();
     const current: Partial<SmsGatewaySettings> = isRecord(stored)
       ? stored
@@ -1415,7 +1441,7 @@ export class SettingsService implements OnModuleInit {
       senderId,
       endpoint,
     };
-    await this.store('sms_gateway', next);
+    await this.store('sms_gateway', next, writeCtx);
     await this.loadSmsGateway();
     this.logger.log(
       `SMS gateway settings updated (provider: ${provider ?? 'none'})`,
@@ -1437,7 +1463,7 @@ export class SettingsService implements OnModuleInit {
     google?: Partial<OAuthProviderSettings>;
     github?: Partial<OAuthProviderSettings>;
     facebook?: Partial<OAuthProviderSettings>;
-  }): Promise<OAuthSettingsPublic> {
+  }, writeCtx?: SettingsWriteContext): Promise<OAuthSettingsPublic> {
     const stored = await this.readOAuthStored();
     const current: Partial<OAuthSettings> = isRecord(stored)
       ? (stored as Partial<OAuthSettings>)
@@ -1476,7 +1502,7 @@ export class SettingsService implements OnModuleInit {
       }
       next[provider] = { enabled, clientId, clientSecret };
     }
-    await this.store('oauth', next);
+    await this.store('oauth', next, writeCtx);
     await this.loadOAuth();
     this.logger.log('OAuth settings updated');
     return this.getOAuthPublic();
@@ -1493,6 +1519,7 @@ export class SettingsService implements OnModuleInit {
    */
   async updateShopifyOAuth(
     input: Partial<ShopifyOAuthSettings>,
+    writeCtx?: SettingsWriteContext,
   ): Promise<ShopifyOAuthSettingsPublic> {
     const stored = await this.readShopifyOAuthStored();
     const current: Partial<ShopifyOAuthSettings> = isRecord(stored)
@@ -1529,7 +1556,7 @@ export class SettingsService implements OnModuleInit {
       clientId,
       clientSecret,
     };
-    await this.store(SHOPIFY_OAUTH_SETTING_KEY, next);
+    await this.store(SHOPIFY_OAUTH_SETTING_KEY, next, writeCtx);
     await this.loadShopifyOAuth();
     this.logger.log('Shopify OAuth settings updated');
     return this.getShopifyOAuthPublic();
@@ -1547,7 +1574,7 @@ export class SettingsService implements OnModuleInit {
     meta?: Partial<InboxChannelAppsSettings['meta']>;
     whatsapp?: Partial<InboxChannelAppsSettings['whatsapp']>;
     tiktok?: Partial<InboxChannelAppsSettings['tiktok']>;
-  }): Promise<InboxChannelAppsSettingsPublic> {
+  }, writeCtx?: SettingsWriteContext): Promise<InboxChannelAppsSettingsPublic> {
     const stored = await this.readInboxChannelAppsStored();
     const current: Partial<InboxChannelAppsSettings> = isRecord(stored)
       ? (stored as Partial<InboxChannelAppsSettings>)
@@ -1641,7 +1668,7 @@ export class SettingsService implements OnModuleInit {
     };
     const validationError = validateInboxChannelApps(next);
     if (validationError) throw new BadRequestException(validationError);
-    await this.store(INBOX_CHANNEL_APPS_SETTING_KEY, next);
+    await this.store(INBOX_CHANNEL_APPS_SETTING_KEY, next, writeCtx);
     await this.loadInboxChannelApps();
     this.logger.log('Inbox channel app settings updated');
     return this.getInboxChannelAppsPublic();
@@ -1661,7 +1688,7 @@ export class SettingsService implements OnModuleInit {
     meta?: Partial<MarketingAttributionAppsSettings['meta']>;
     google?: Partial<MarketingAttributionAppsSettings['google']>;
     tiktok?: Partial<MarketingAttributionAppsSettings['tiktok']>;
-  }): Promise<MarketingAttributionAppsSettingsPublic> {
+  }, writeCtx?: SettingsWriteContext): Promise<MarketingAttributionAppsSettingsPublic> {
     const stored = await this.readMarketingAttributionAppsStored();
     const current: Partial<MarketingAttributionAppsSettings> = isRecord(
       stored,
@@ -1746,7 +1773,7 @@ export class SettingsService implements OnModuleInit {
     };
     const validationError = validateMarketingAttributionApps(next);
     if (validationError) throw new BadRequestException(validationError);
-    await this.store(MARKETING_ATTRIBUTION_APPS_SETTING_KEY, next);
+    await this.store(MARKETING_ATTRIBUTION_APPS_SETTING_KEY, next, writeCtx);
     await this.loadMarketingAttributionApps();
     this.logger.log('Marketing attribution app settings updated');
     return this.getMarketingAttributionAppsPublic();
@@ -1843,6 +1870,7 @@ export class SettingsService implements OnModuleInit {
       eventName?: string;
       enabled?: boolean;
     },
+    writeCtx?: SettingsWriteContext,
   ): Promise<AdPlatformSettingsPublic> {
     if (!isKnownAdPlatform(platformId)) {
       throw new BadRequestException(`Unknown ad platform: ${platformId}`);
@@ -1900,7 +1928,7 @@ export class SettingsService implements OnModuleInit {
     };
     const stored = this.getAdTrackingInternal();
     stored[platformId] = next;
-    await this.store('ad_tracking', stored);
+    await this.store('ad_tracking', stored, writeCtx);
     this.adTracking = stored;
     return this.getAdTracking()[platformId]!;
   }
@@ -2434,6 +2462,18 @@ export class SettingsService implements OnModuleInit {
 
   private async readStored(key: string): Promise<unknown> {
     try {
+      if (this.secretEnabled() && SECRET_SETTING_KEYS.has(key)) {
+        // P12-C boot/reload load path: system identity, strict
+        // secret purpose; decrypt-at-load stays in the callers.
+        return await this.platformDb!.withPlatform(
+          mintSystemContext({
+            job: 'internal-settings-secret',
+            purpose: 'settings.secret.read' as PlatformPurpose,
+            operationClass: 'read',
+          }),
+          (tx) => secretSettingValue(tx, key),
+        );
+      }
       if (this.readsEnabled() && NON_SECRET_SETTING_KEYS.has(key)) {
         // Boot/reload load path: no operator — system identity (D2).
         return await this.platformDb!.withPlatform(
@@ -2445,10 +2485,9 @@ export class SettingsService implements OnModuleInit {
           (tx) => nonSecretSettingValue(tx, key),
         );
       }
-      // PINNED Prisma for secret-bearing keys (smtp/sms_gateway/
-      // oauth/shopify_oauth/inbox_channel_apps/
-      // marketing_attribution_apps/ad_tracking): the SQL path must
-      // never select a secret value. See settings.drizzle.ts.
+      // Prisma fallback: secret-bearing keys when settings.secret
+      // is OFF/unregistered, and any unreviewed future key.
+      // See settings.drizzle.ts.
       const row = await this.prisma.platformSetting.findUnique({
         where: { key },
       });
@@ -2844,6 +2883,39 @@ export class SettingsService implements OnModuleInit {
         }
       }
       value = next;
+    }
+    if (this.secretWritesEnabledFor(key) && writeCtx) {
+      // P12-C secret write: operator identity + audit context
+      // required (controller threads it; settings.secret.write
+      // has no system job registered, so the lazy plaintext
+      // re-encryption migration — no writeCtx — stays Prisma
+      // until the coordinator registers a migrate job; see
+      // P12-C report). Audit after is presence only.
+      if (!writeCtx.actor?.id || !writeCtx.actor.role) {
+        throw new BadRequestException(
+          'Operator identity with role is required for this write',
+        );
+      }
+      const ctx = mintOperatorContext({
+        operatorId: writeCtx.actor.id,
+        role: writeCtx.actor.role as PlatformRole,
+        purpose: 'settings.secret.write' as PlatformPurpose,
+        operationClass: 'write',
+      });
+      await this.platformDb!.withPlatform(
+        ctx,
+        (tx) => upsertSecretSetting(tx, key, value, new Date()),
+        {
+          audit: {
+            action: writeCtx.action,
+            entity: 'PlatformSetting',
+            entityId: writeCtx.entityId,
+            before: writeCtx.before,
+            after: writeCtx.after ?? { key, updated: true },
+          },
+        },
+      );
+      return;
     }
     if (this.writesEnabledFor(key)) {
       // Fail closed: a non-secret write with the closure on must

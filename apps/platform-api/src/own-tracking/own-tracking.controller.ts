@@ -82,18 +82,25 @@ export class OwnTrackingSettingsController {
   @Roles('SUPERADMIN')
   async update(
     @Body() dto: UpdateOwnTrackingDto,
-    @CurrentPlatformUser() user?: { id: string },
+    @CurrentPlatformUser() user?: { id: string; role: string },
   ) {
     const before = this.tracking.getPublic();
-    const next = await this.tracking.update(dto);
-    await this.audit.record({
-      actorId: user?.id,
-      action: 'settings.own-tracking.update',
-      entity: 'PlatformSetting',
-      entityId: OWN_TRACKING_SETTING_KEY,
-      before,
-      after: next,
-    });
+    // P12-C: when settings.secret is on, the audit row
+    // lands in-tx (D1, public views only) and record() is skipped.
+    const ctx = this.tracking.secretWritesEnabled()
+      ? { actor: user, before }
+      : undefined;
+    const next = await this.tracking.update(dto, ctx);
+    if (!ctx) {
+      await this.audit.record({
+        actorId: user?.id,
+        action: 'settings.own-tracking.update',
+        entity: 'PlatformSetting',
+        entityId: OWN_TRACKING_SETTING_KEY,
+        before,
+        after: next,
+      });
+    }
     return next;
   }
 }

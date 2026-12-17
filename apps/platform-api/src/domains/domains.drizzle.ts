@@ -23,10 +23,12 @@ import type { PlatformTx } from '../database';
  * at the bottom: setMain/setRedirect/remove/recheck guards,
  * enrichOne main host, tenantForFeatureGate, requireTenant,
  * verify siblings, redirect count) under this same closure.
- * Still Prisma-pinned: list/listAll token-bearing rows, verify's
- * guard read (TXT comparison needs the token value), and
- * addDomain's token-writing create. The writes themselves are
- * domains.writes at the bottom (P4-D).
+ * Platform P12-C: list/listAll token-bearing rows, verify's
+ * guard read and addDomain's token-writing create convert
+ * under the separate domains.secret closure (see
+ * domains.secret.drizzle.ts) — this file still never selects
+ * the token. The writes themselves are domains.writes at the
+ * bottom (P4-D).
  *
  * Dates: timestamp(3) wall time = UTC (Prisma's reading);
  * `(col AT TIME ZONE 'UTC')` + mapper normalisation (leads
@@ -210,7 +212,7 @@ export interface DomainWriteRow {
   updatedAt: Date;
 }
 
-const DOMAIN_RETURNING =
+export const DOMAIN_RETURNING =
   'id, "tenantId", host, type, "baseDomain", "isPrimary", role, ' +
   '"isApex", "makePrimaryOnVerify", status, "tlsStatus", ' +
   '("verifiedAt" AT TIME ZONE \'UTC\') AS "verifiedAt", ' +
@@ -226,7 +228,7 @@ function toDomainDate(value: unknown): Date | null {
   return new Date(naive ? `${text.replace(' ', 'T')}Z` : text);
 }
 
-function mapDomainRow(row: Record<string, unknown>): DomainWriteRow {
+export function mapDomainRow(row: Record<string, unknown>): DomainWriteRow {
   return {
     id: row.id as string,
     tenantId: row.tenantId as string,

@@ -48,7 +48,6 @@ function maskPhone(to: string): string {
   return `${digits.slice(0, 5)}****${digits.slice(-3)}`;
 }
 
-
 @Controller('settings')
 @UseGuards(ConsoleAuthModeGuard, RolesGuard)
 export class SettingsController {
@@ -71,7 +70,11 @@ export class SettingsController {
     before: unknown,
     user?: { id: string; role: string },
   ): SettingsWriteContext | undefined {
-    return this.settings.writesEnabledFor(key)
+    // P12-C: secret keys ride settings.secret with the same
+    // in-tx audit contract (before = public view; the service
+    // writes presence-only after, never the stored value).
+    return this.settings.writesEnabledFor(key) ||
+      this.settings.secretWritesEnabledFor(key)
       ? { actor: user, action, entityId: key, before }
       : undefined;
   }
@@ -89,18 +92,21 @@ export class SettingsController {
     @CurrentPlatformUser() user?: { id: string; role: string },
   ) {
     const before = this.settings.getSmtpPublic();
-    const next = await this.settings.updateSmtp(dto);
+    const ctx = this.writeCtx('smtp', 'settings.smtp.update', before, user);
+    const next = await this.settings.updateSmtp(dto, ctx);
     // The mail transporter is lazy; drop the cached one so the next send
     // uses the new effective config.
     this.mail.refresh();
-    await this.audit.record({
-      actorId: user?.id,
-      action: 'settings.smtp.update',
-      entity: 'PlatformSetting',
-      entityId: 'smtp',
-      before,
-      after: next,
-    });
+    if (!ctx) {
+      await this.audit.record({
+        actorId: user?.id,
+        action: 'settings.smtp.update',
+        entity: 'PlatformSetting',
+        entityId: 'smtp',
+        before,
+        after: next,
+      });
+    }
     return next;
   }
 
@@ -141,7 +147,12 @@ export class SettingsController {
     @CurrentPlatformUser() user?: { id: string; role: string },
   ) {
     const before = this.settings.getTrialDefaults();
-    const ctx = this.writeCtx('trial_defaults', 'settings.trial.update', before, user);
+    const ctx = this.writeCtx(
+      'trial_defaults',
+      'settings.trial.update',
+      before,
+      user,
+    );
     const next = await this.settings.updateTrial(dto, ctx);
     if (!ctx) {
       await this.audit.record({
@@ -164,7 +175,12 @@ export class SettingsController {
     @CurrentPlatformUser() user?: { id: string; role: string },
   ) {
     const before = this.settings.getBillingSettings();
-    const ctx = this.writeCtx('billing_settings', 'settings.billing.update', before, user);
+    const ctx = this.writeCtx(
+      'billing_settings',
+      'settings.billing.update',
+      before,
+      user,
+    );
     const next = await this.settings.updateBillingSettings(dto, ctx);
     if (!ctx) {
       await this.audit.record({
@@ -208,7 +224,12 @@ export class SettingsController {
     @CurrentPlatformUser() user?: { id: string; role: string },
   ) {
     const before = this.settings.getBranding();
-    const ctx = this.writeCtx('branding', 'settings.branding.update', before, user);
+    const ctx = this.writeCtx(
+      'branding',
+      'settings.branding.update',
+      before,
+      user,
+    );
     const next = await this.settings.updateBranding(dto, ctx);
     if (!ctx) {
       await this.audit.record({
@@ -230,7 +251,12 @@ export class SettingsController {
     @CurrentPlatformUser() user?: { id: string; role: string },
   ) {
     const before = this.settings.getMaintenance();
-    const ctx = this.writeCtx('maintenance', 'settings.maintenance.update', before, user);
+    const ctx = this.writeCtx(
+      'maintenance',
+      'settings.maintenance.update',
+      before,
+      user,
+    );
     const next = await this.settings.updateMaintenance(dto, ctx);
     if (!ctx) {
       await this.audit.record({
@@ -252,7 +278,12 @@ export class SettingsController {
     @CurrentPlatformUser() user?: { id: string; role: string },
   ) {
     const before = this.settings.getLanding();
-    const ctx = this.writeCtx('landing', 'settings.landing.update', before, user);
+    const ctx = this.writeCtx(
+      'landing',
+      'settings.landing.update',
+      before,
+      user,
+    );
     const next = await this.settings.updateLanding(dto, ctx);
     if (!ctx) {
       await this.audit.record({
@@ -280,7 +311,12 @@ export class SettingsController {
     @CurrentPlatformUser() user?: { id: string; role: string },
   ) {
     const before = this.settings.getOrganizationLimit();
-    const ctx = this.writeCtx('organization_limit', 'settings.organization-limit.update', before, user);
+    const ctx = this.writeCtx(
+      'organization_limit',
+      'settings.organization-limit.update',
+      before,
+      user,
+    );
     const next = await this.settings.updateOrganizationLimit(dto.limit, ctx);
     if (!ctx) {
       await this.audit.record({
@@ -308,7 +344,12 @@ export class SettingsController {
     @CurrentPlatformUser() user?: { id: string; role: string },
   ) {
     const before = this.settings.getSaasSmtp();
-    const ctx = this.writeCtx('saas_smtp', 'settings.saas-smtp.update', before, user);
+    const ctx = this.writeCtx(
+      'saas_smtp',
+      'settings.saas-smtp.update',
+      before,
+      user,
+    );
     const next = await this.settings.updateSaasSmtp(dto, ctx);
     if (!ctx) {
       await this.audit.record({
@@ -340,15 +381,23 @@ export class SettingsController {
     @CurrentPlatformUser() user?: { id: string; role: string },
   ) {
     const before = this.settings.getSmsGatewayPublic();
-    const next = await this.settings.updateSmsGateway(dto);
-    await this.audit.record({
-      actorId: user?.id,
-      action: 'settings.sms-gateway.update',
-      entity: 'PlatformSetting',
-      entityId: 'sms_gateway',
+    const ctx = this.writeCtx(
+      'sms_gateway',
+      'settings.sms-gateway.update',
       before,
-      after: next,
-    });
+      user,
+    );
+    const next = await this.settings.updateSmsGateway(dto, ctx);
+    if (!ctx) {
+      await this.audit.record({
+        actorId: user?.id,
+        action: 'settings.sms-gateway.update',
+        entity: 'PlatformSetting',
+        entityId: 'sms_gateway',
+        before,
+        after: next,
+      });
+    }
     return next;
   }
 
@@ -371,15 +420,18 @@ export class SettingsController {
     @CurrentPlatformUser() user?: { id: string; role: string },
   ) {
     const before = this.settings.getOAuthPublic();
-    const next = await this.settings.updateOAuth(dto);
-    await this.audit.record({
-      actorId: user?.id,
-      action: 'settings.oauth.update',
-      entity: 'PlatformSetting',
-      entityId: 'oauth',
-      before,
-      after: next,
-    });
+    const ctx = this.writeCtx('oauth', 'settings.oauth.update', before, user);
+    const next = await this.settings.updateOAuth(dto, ctx);
+    if (!ctx) {
+      await this.audit.record({
+        actorId: user?.id,
+        action: 'settings.oauth.update',
+        entity: 'PlatformSetting',
+        entityId: 'oauth',
+        before,
+        after: next,
+      });
+    }
     return next;
   }
 
@@ -403,15 +455,23 @@ export class SettingsController {
     @CurrentPlatformUser() user?: { id: string; role: string },
   ) {
     const before = this.settings.getShopifyOAuthPublic();
-    const next = await this.settings.updateShopifyOAuth(dto);
-    await this.audit.record({
-      actorId: user?.id,
-      action: 'settings.shopify-oauth.update',
-      entity: 'PlatformSetting',
-      entityId: 'shopify_oauth',
+    const ctx = this.writeCtx(
+      'shopify_oauth',
+      'settings.shopify-oauth.update',
       before,
-      after: next,
-    });
+      user,
+    );
+    const next = await this.settings.updateShopifyOAuth(dto, ctx);
+    if (!ctx) {
+      await this.audit.record({
+        actorId: user?.id,
+        action: 'settings.shopify-oauth.update',
+        entity: 'PlatformSetting',
+        entityId: 'shopify_oauth',
+        before,
+        after: next,
+      });
+    }
     return next;
   }
 
@@ -434,15 +494,23 @@ export class SettingsController {
     @CurrentPlatformUser() user?: { id: string; role: string },
   ) {
     const before = this.settings.getInboxChannelAppsPublic();
-    const next = await this.settings.updateInboxChannelApps(dto);
-    await this.audit.record({
-      actorId: user?.id,
-      action: 'settings.inbox-channel-apps.update',
-      entity: 'PlatformSetting',
-      entityId: 'inbox_channel_apps',
+    const ctx = this.writeCtx(
+      'inbox_channel_apps',
+      'settings.inbox-channel-apps.update',
       before,
-      after: next,
-    });
+      user,
+    );
+    const next = await this.settings.updateInboxChannelApps(dto, ctx);
+    if (!ctx) {
+      await this.audit.record({
+        actorId: user?.id,
+        action: 'settings.inbox-channel-apps.update',
+        entity: 'PlatformSetting',
+        entityId: 'inbox_channel_apps',
+        before,
+        after: next,
+      });
+    }
     return next;
   }
 
@@ -466,15 +534,23 @@ export class SettingsController {
     @CurrentPlatformUser() user?: { id: string; role: string },
   ) {
     const before = this.settings.getMarketingAttributionAppsPublic();
-    const next = await this.settings.updateMarketingAttributionApps(dto);
-    await this.audit.record({
-      actorId: user?.id,
-      action: 'settings.marketing-attribution-apps.update',
-      entity: 'PlatformSetting',
-      entityId: 'marketing_attribution_apps',
+    const ctx = this.writeCtx(
+      'marketing_attribution_apps',
+      'settings.marketing-attribution-apps.update',
       before,
-      after: next,
-    });
+      user,
+    );
+    const next = await this.settings.updateMarketingAttributionApps(dto, ctx);
+    if (!ctx) {
+      await this.audit.record({
+        actorId: user?.id,
+        action: 'settings.marketing-attribution-apps.update',
+        entity: 'PlatformSetting',
+        entityId: 'marketing_attribution_apps',
+        before,
+        after: next,
+      });
+    }
     return next;
   }
 
@@ -542,7 +618,12 @@ export class SettingsController {
     @CurrentPlatformUser() user?: { id: string; role: string },
   ) {
     const before = this.settings.getSaasSms();
-    const ctx = this.writeCtx('saas_sms', 'settings.saas-sms.update', before, user);
+    const ctx = this.writeCtx(
+      'saas_sms',
+      'settings.saas-sms.update',
+      before,
+      user,
+    );
     const next = await this.settings.updateSaasSms(dto, ctx);
     if (!ctx) {
       await this.audit.record({
@@ -575,7 +656,12 @@ export class SettingsController {
     @CurrentPlatformUser() user?: { id: string; role: string },
   ) {
     const before = this.settings.getRetentionSettings();
-    const ctx = this.writeCtx('retention_settings', 'settings.retention.update', before, user);
+    const ctx = this.writeCtx(
+      'retention_settings',
+      'settings.retention.update',
+      before,
+      user,
+    );
     const next = await this.settings.updateRetentionSettings(dto, ctx);
     if (!ctx) {
       await this.audit.record({
@@ -609,15 +695,23 @@ export class SettingsController {
     @CurrentPlatformUser() user?: { id: string; role: string },
   ) {
     const before = this.settings.getAdTracking()[platform] ?? null;
-    const next = await this.settings.updateAdTracking(platform, dto);
-    await this.audit.record({
-      actorId: user?.id,
-      action: 'settings.ad-tracking.update',
-      entity: 'PlatformSetting',
-      entityId: 'ad_tracking',
+    const ctx = this.writeCtx(
+      'ad_tracking',
+      'settings.ad-tracking.update',
       before,
-      after: next,
-    });
+      user,
+    );
+    const next = await this.settings.updateAdTracking(platform, dto, ctx);
+    if (!ctx) {
+      await this.audit.record({
+        actorId: user?.id,
+        action: 'settings.ad-tracking.update',
+        entity: 'PlatformSetting',
+        entityId: 'ad_tracking',
+        before,
+        after: next,
+      });
+    }
     return next;
   }
 }

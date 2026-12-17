@@ -42,6 +42,7 @@ describe('UsersController', () => {
     expect(users.create).toHaveBeenCalledWith(
       { email: 'n@test.com' },
       'admin-1',
+      { id: 'admin-1', role: 'SUPERADMIN' },
     );
 
     await controller.update('u1', { name: 'X' } as any, ACTOR);
@@ -57,13 +58,19 @@ describe('UsersController', () => {
     });
 
     const reset = await controller.resetPassword('u1', ACTOR);
-    expect(users.resetPassword).toHaveBeenCalledWith('u1', 'admin-1');
+    expect(users.resetPassword).toHaveBeenCalledWith('u1', 'admin-1', {
+      id: 'admin-1',
+      role: 'SUPERADMIN',
+    });
     expect(reset.temporaryPassword).toBe('temp-123456789012');
 
     const mfaReset = await controller.resetMfa('u1', { reason: 'lost' } as any, ACTOR);
-    expect(users.resetMfa).toHaveBeenCalledWith('u1', 'admin-1', {
-      reason: 'lost',
-    });
+    expect(users.resetMfa).toHaveBeenCalledWith(
+      'u1',
+      'admin-1',
+      { reason: 'lost' },
+      { id: 'admin-1', role: 'SUPERADMIN' },
+    );
     expect(mfaReset).toEqual({ success: true });
   });
 
@@ -74,6 +81,7 @@ describe('UsersController', () => {
     expect(users.invite).toHaveBeenCalledWith(
       { email: 'i@test.com' },
       'admin-1',
+      { id: 'admin-1', role: 'SUPERADMIN' },
     );
 
     await controller.invites(ACTOR);

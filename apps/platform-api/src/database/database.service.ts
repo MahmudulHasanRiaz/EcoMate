@@ -20,6 +20,7 @@ import {
   PlatformAuditError,
   StaleTxError,
 } from './database.errors';
+import { PLATFORM_SECRET_PURPOSES } from './database.types';
 import type {
   PlatformAuditDescriptor,
   PlatformContext,
@@ -345,7 +346,10 @@ export class PlatformDatabaseService {
    * default (Prisma @default(uuid()) is client-side), so the id is
    * generated here; "createdAt" has DEFAULT CURRENT_TIMESTAMP.
    * actorType: operator -> PLATFORM, public-capture/system -> SYSTEM
-   * with actorId NULL (design §3/§4).
+   * with actorId NULL (design §3/§4). P12-D gated override: a
+   * secret-purpose system closure may pass descriptor.actorId
+   * (known PlatformUser, e.g. login) -> PLATFORM + that actorId,
+   * matching today's Prisma audit attribution; rejected elsewhere.
    */
   async #insertAudit(
     client: PgClientLike,
@@ -354,10 +358,15 @@ export class PlatformDatabaseService {
   ): Promise<void> {
     try {
       assertAuditDescriptor(descriptor);
+      assertAuditActorOverride(ctx, descriptor);
       await client.query(AUDIT_INSERT_SQL, [
         randomUUID(),
-        ctx.identity.kind === 'operator' ? 'PLATFORM' : 'SYSTEM',
-        ctx.identity.kind === 'operator' ? ctx.identity.operatorId : null,
+        ctx.identity.kind === 'operator' || descriptor.actorId
+          ? 'PLATFORM'
+          : 'SYSTEM',
+        ctx.identity.kind === 'operator'
+          ? ctx.identity.operatorId
+          : (descriptor.actorId ?? null),
         descriptor.tenantId ?? ctx.tenantIds?.[0] ?? null,
         descriptor.action,
         descriptor.entity,
@@ -453,6 +462,37 @@ function assertAuditShape<T>(
   }
   if (typeof audit !== 'function') {
     assertAuditDescriptor(audit);
+    assertAuditActorOverride(ctx, audit);
+  }
+}
+
+const AUDIT_ACTOR_UUID_RE =
+  /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+/**
+ * P12-D: descriptor.actorId is honoured ONLY for secret purposes
+ * under system identity (pre-auth flow acting on a known user).
+ * Any other use throws — an operator closure already carries its
+ * actor, and a non-secret system closure must stay SYSTEM/NULL so
+ * attribution cannot be forged by an ordinary job.
+ */
+function assertAuditActorOverride(
+  ctx: PlatformContext,
+  descriptor: PlatformAuditDescriptor,
+): void {
+  if (descriptor.actorId === undefined) return;
+  if (
+    ctx.identity.kind !== 'system' ||
+    !PLATFORM_SECRET_PURPOSES.has(ctx.purpose) ||
+    typeof descriptor.actorId !== 'string' ||
+    !AUDIT_ACTOR_UUID_RE.test(descriptor.actorId)
+  ) {
+    throw new InvalidPlatformContextError(
+      'Audit descriptor actorId override is allowed only for ' +
+        'secret purposes under system identity, as a PlatformUser ' +
+        `UUID (got purpose "${ctx.purpose}", identity ` +
+        `"${ctx.identity.kind}")`,
+    );
   }
 }
 

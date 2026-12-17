@@ -11,6 +11,17 @@ import { RedisRateLimitService } from '../common/rate-limit/redis-rate-limit.ser
 import { TenantRefreshService } from '../common/tenant-refresh.service';
 import { correlationHeaders } from '../observability/request-context';
 import { PlatformPrismaService } from '../prisma/prisma.service';
+import {
+  ClosureFlagsService,
+  InjectClosureFlags,
+  InjectPlatformDatabase,
+  PLATFORM_CLOSURE_REGISTRY,
+  PlatformDatabaseService,
+  mintSystemContext,
+  type PlatformClosureKey,
+  type PlatformPurpose,
+} from '../database';
+import { ensureSystemTenantRow } from './console-inbox.drizzle';
 
 /**
  * Console (sales & support) inbox — platform side.
@@ -127,7 +138,26 @@ export class ConsoleInboxService {
     // push; creation still works, the backend picks the tenant up on
     // its next registry poll.
     @Optional() private readonly refresh?: TenantRefreshService,
+    // P12-C console-inbox.writes dual-path (flag OFF/unregistered
+    // = Prisma below; lazy pool, construction never connects).
+    @Optional()
+    @InjectPlatformDatabase()
+    private readonly platformDb?: PlatformDatabaseService,
+    @Optional()
+    @InjectClosureFlags()
+    private readonly closureFlags?: ClosureFlagsService,
   ) {}
+
+  private ensureEnabled(): boolean {
+    return !!(
+      this.platformDb &&
+      this.closureFlags &&
+      'console-inbox.writes' in PLATFORM_CLOSURE_REGISTRY &&
+      this.closureFlags.isEnabled(
+        'console-inbox.writes' as PlatformClosureKey,
+      )
+    );
+  }
 
   /**
    * Idempotently ensure the system tenant exists and is ACTIVE.
@@ -150,11 +180,68 @@ export class ConsoleInboxService {
     id: string;
     slug: string;
   }> {
-    // PINNED Prisma (P3-D, no console-inbox.reads closure): the only
-    // DB read in this module is the ensure-system-tenant existence/
-    // status check guarding create/reactivate writes — a write
-    // closure, never split. Conversations live in the tenant
-    // backend and are proxied, not read here.
+    if (this.ensureEnabled()) {
+      // P12-C whole-op ensure (advisory-locked exactly-once,
+      // D1 audit only when created/reactivated — sentinel
+      // rollback on no-write/conflict). Refresh push post-commit.
+      let result;
+      try {
+        result = await this.platformDb!.withPlatform(
+          mintSystemContext({
+            job: 'console-inbox-ensure',
+            purpose: 'console-inbox.write' as PlatformPurpose,
+            operationClass: 'write',
+          }),
+          async (tx) => {
+            const ensured = await ensureSystemTenantRow(tx, {
+              slug: SYSTEM_TENANT_SLUG,
+              name: SYSTEM_TENANT_NAME,
+              ownerEmail: systemTenantOwnerEmail(),
+              now: new Date(),
+            });
+            if (!ensured.wrote) {
+              throw Object.assign(new Error('no write'), {
+                value: ensured,
+              });
+            }
+            return ensured;
+          },
+          {
+            audit: (ensured) => ({
+              action:
+                ensured.wrote === 'created'
+                  ? 'console-inbox.system-tenant.create'
+                  : 'console-inbox.system-tenant.reactivate',
+              entity: 'Tenant',
+              entityId: ensured.id,
+              tenantId: ensured.id,
+              after: { slug: ensured.slug, status: 'ACTIVE' },
+            }),
+          },
+        );
+      } catch (err) {
+        const value = (err as { value?: unknown })?.value;
+        if (!value || typeof value !== 'object') throw err;
+        result = value as typeof result;
+      }
+      if (result.conflict) {
+        throw new ConflictException(
+          `Tenant slug "${SYSTEM_TENANT_SLUG}" is already used by a non-system tenant; console inbox is unavailable until this is resolved`,
+        );
+      }
+      if (result.wrote === 'created') {
+        this.logger.log(
+          `Created system tenant ${result.id} (${SYSTEM_TENANT_SLUG}) for the console inbox`,
+        );
+        void this.refresh?.pushRefresh(SYSTEM_TENANT_SLUG);
+      } else if (result.wrote === 'reactivated') {
+        this.logger.warn(
+          `System tenant ${result.id} was ${result.previousStatus}; restored to ACTIVE`,
+        );
+        void this.refresh?.pushRefresh(SYSTEM_TENANT_SLUG);
+      }
+      return { id: result.id, slug: result.slug };
+    }
     const existing = await this.prisma.tenant.findUnique({
       where: { slug: SYSTEM_TENANT_SLUG },
       select: { id: true, slug: true, isSystem: true, status: true },

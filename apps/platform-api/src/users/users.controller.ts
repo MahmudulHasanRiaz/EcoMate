@@ -76,7 +76,7 @@ export class UsersController {
     @Body() dto: CreateUserDto,
     @CurrentPlatformUser() user: PlatformRequestUser,
   ) {
-    return this.users.create(dto, user.id);
+    return this.users.create(dto, user.id, { id: user.id, role: user.role });
   }
 
   @Patch(':id')
@@ -111,7 +111,7 @@ export class UsersController {
     @Param('id') id: string,
     @CurrentPlatformUser() user: PlatformRequestUser,
   ) {
-    return this.users.resetPassword(id, user.id);
+    return this.users.resetPassword(id, user.id, { id: user.id, role: user.role });
   }
 
   @Post(':id/mfa/reset')
@@ -123,7 +123,7 @@ export class UsersController {
     @Body() dto: ResetMfaDto,
     @CurrentPlatformUser() user: PlatformRequestUser,
   ) {
-    return this.users.resetMfa(id, user.id, dto ?? {});
+    return this.users.resetMfa(id, user.id, dto ?? {}, { id: user.id, role: user.role });
   }
 
   @Get(':id/sessions')
@@ -157,7 +157,7 @@ export class UsersController {
     @Body() dto: InviteUserDto,
     @CurrentPlatformUser() user: PlatformRequestUser,
   ) {
-    return this.users.invite(dto, user.id);
+    return this.users.invite(dto, user.id, { id: user.id, role: user.role });
   }
 
   @Delete('invites/:id')

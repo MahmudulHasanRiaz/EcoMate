@@ -17,11 +17,10 @@ import {
  * 'users.write', operationClass 'write' — no pool, no flag logic,
  * never falls back to Prisma. Parameterized pure SQL only.
  *
- * SAFE subset only. PINNED on Prisma (secret/password/MFA/
- * external-central ordering — never split, never select secrets):
- * create + acceptInvite (passwordHash write, central create first),
- * resetPassword, resetMfa (via MfaService.clearMfa), invite
- * (tokenHash write + mail send). This file never selects
+ * SAFE subset only. Secret legs (create/acceptInvite/
+ * resetPassword/resetMfa/invite) converted separately in
+ * users.secrets.drizzle.ts under strict purposes (P12-B).
+ * This file never selects
  * passwordHash / mfaSecret / mfaPendingSecret / mfaRecoveryCodes /
  * any tokenHash — pre-reads name only the safe columns the
  * guards/audit consume (the Prisma pre-reads were full-row; the

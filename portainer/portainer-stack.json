@@ -2899,6 +2899,61 @@
       "name": "PLATFORM_DRIZZLE_CLOSURE_AUDIT_EXPORT"
     },
     {
+      "default": "",
+      "label": "Platform auth.identity closure override (true/false, empty = unset)",
+      "name": "PLATFORM_DRIZZLE_CLOSURE_AUTH_IDENTITY"
+    },
+    {
+      "default": "",
+      "label": "Platform auth.login closure override (true/false, empty = unset)",
+      "name": "PLATFORM_DRIZZLE_CLOSURE_AUTH_LOGIN"
+    },
+    {
+      "default": "",
+      "label": "Platform auth.session closure override (true/false, empty = unset)",
+      "name": "PLATFORM_DRIZZLE_CLOSURE_AUTH_SESSION"
+    },
+    {
+      "default": "",
+      "label": "Platform auth.password closure override (true/false, empty = unset)",
+      "name": "PLATFORM_DRIZZLE_CLOSURE_AUTH_PASSWORD"
+    },
+    {
+      "default": "",
+      "label": "Platform auth.mfa.secrets closure override (true/false, empty = unset)",
+      "name": "PLATFORM_DRIZZLE_CLOSURE_AUTH_MFA_SECRETS"
+    },
+    {
+      "default": "",
+      "label": "Platform users.secrets closure override (true/false, empty = unset)",
+      "name": "PLATFORM_DRIZZLE_CLOSURE_USERS_SECRETS"
+    },
+    {
+      "default": "",
+      "label": "Platform signup.secret closure override (true/false, empty = unset)",
+      "name": "PLATFORM_DRIZZLE_CLOSURE_SIGNUP_SECRET"
+    },
+    {
+      "default": "",
+      "label": "Platform provisioning.secret closure override (true/false, empty = unset)",
+      "name": "PLATFORM_DRIZZLE_CLOSURE_PROVISIONING_SECRET"
+    },
+    {
+      "default": "",
+      "label": "Platform settings.secret closure override (true/false, empty = unset)",
+      "name": "PLATFORM_DRIZZLE_CLOSURE_SETTINGS_SECRET"
+    },
+    {
+      "default": "",
+      "label": "Platform domains.secret closure override (true/false, empty = unset)",
+      "name": "PLATFORM_DRIZZLE_CLOSURE_DOMAINS_SECRET"
+    },
+    {
+      "default": "",
+      "label": "Platform console-inbox.writes closure override (true/false, empty = unset)",
+      "name": "PLATFORM_DRIZZLE_CLOSURE_CONSOLE_INBOX_WRITES"
+    },
+    {
       "default": "5",
       "label": "Platform Drizzle pool max (coexistence 5, D7)",
       "name": "PLATFORM_DRIZZLE_POOL_MAX"

@@ -431,6 +431,72 @@ export const PLATFORM_CLOSURE_REGISTRY = {
       'audit bulk export rows (SUPERADMIN/BILLING, audited export row in-tx) served by Drizzle instead of Prisma (platform P10-D; flag OFF).',
     expiry: 'Remove with the audit export Prisma path at L3.',
   },
+  'auth.identity': {
+    owner: 'drizzle-migration',
+    description:
+      'auth guard identity reads (platform/central/mfa-pending guards; system identity minted after JWT/central verification, role/status from DB, secrets never selected) served by Drizzle instead of Prisma (platform P12-D; flag OFF, secret/session legs pinned).',
+    expiry: 'Remove with the auth guard Prisma identity path at L3.',
+  },
+  'auth.login': {
+    owner: 'drizzle-migration',
+    description:
+      'auth login secret legs (credential read, failed/success counters, lockout, refresh insert; strict auth.credential.read/auth.login.write purposes, audit in-tx, secrets never logged) dual-path (platform P12-A; flag OFF).',
+    expiry: 'Remove with the auth.login Prisma path at L3.',
+  },
+  'auth.session': {
+    owner: 'drizzle-migration',
+    description:
+      'auth session secret legs (refresh rotate exactly-once, logout, central local revoke; tokenHash WHERE-bind only, audit in-tx) dual-path (platform P12-A; flag OFF).',
+    expiry: 'Remove with the auth.session Prisma path at L3.',
+  },
+  'auth.password': {
+    owner: 'drizzle-migration',
+    description:
+      'auth password secret legs (self changePassword + central dual-write; operator=self in SQL, audit in-tx) dual-path (platform P12-A; flag OFF).',
+    expiry: 'Remove with the auth.password Prisma path at L3.',
+  },
+  'auth.mfa.secrets': {
+    owner: 'drizzle-migration',
+    description:
+      'auth MFA secret legs (setup/verify/recovery-consume/regenerate/disable; exactly-once consume, audit in-tx) dual-path (platform P12-B; flag OFF).',
+    expiry: 'Remove with the auth.mfa.secrets Prisma path at L3.',
+  },
+  'users.secrets': {
+    owner: 'drizzle-migration',
+    description:
+      'users secret legs (create/resetPassword/resetMfa/invite/acceptInvite; exactly-once accept, audit in-tx) dual-path (platform P12-B; flag OFF).',
+    expiry: 'Remove with the users.secrets Prisma path at L3.',
+  },
+  'signup.secret': {
+    owner: 'drizzle-migration',
+    description:
+      'signup secret legs (create/verify-claim/resend rotation; exactly-once, audit in-tx) dual-path (platform P12-C; flag OFF).',
+    expiry: 'Remove with the signup.secret Prisma path at L3.',
+  },
+  'provisioning.secret': {
+    owner: 'drizzle-migration',
+    description:
+      'provisioning secret legs (signup hash bootstrap read, repairOwner safe legs; audit in-tx) dual-path (platform P12-C; flag OFF).',
+    expiry: 'Remove with the provisioning.secret Prisma path at L3.',
+  },
+  'settings.secret': {
+    owner: 'drizzle-migration',
+    description:
+      'settings secret-key branch + own-tracking apiSecret (strict settings.secret purposes, presence-only audit) dual-path (platform P12-C; flag OFF).',
+    expiry: 'Remove with the settings.secret Prisma path at L3.',
+  },
+  'domains.secret': {
+    owner: 'drizzle-migration',
+    description:
+      'domains token rows/verify/addDomain (token wire-shape only, never logged/audited, audit in-tx) dual-path (platform P12-C; flag OFF).',
+    expiry: 'Remove with the domains.secret Prisma path at L3.',
+  },
+  'console-inbox.writes': {
+    owner: 'drizzle-migration',
+    description:
+      'console-inbox system-tenant ensure exactly-once whole-op, audit in-tx (platform P12-C; flag OFF).',
+    expiry: 'Remove with the console-inbox.writes Prisma path at L3.',
+  },
 } as const satisfies Record<string, ClosureDefinition>;
 
 /** Backend-shape alias for mechanical parity with the backend facade. */

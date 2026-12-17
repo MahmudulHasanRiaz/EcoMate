@@ -60,19 +60,22 @@ export class MfaController {
   @Post('setup')
   @HttpCode(200)
   @UseGuards(LegacyAuthOnlyGuard, MfaPendingGuard)
-  setup(@CurrentPlatformUser() user: { id: string }) {
-    return this.mfa.setup(user.id);
+  setup(@CurrentPlatformUser() user: { id: string; role: string }) {
+    return this.mfa.setup(user.id, { id: user.id, role: user.role });
   }
 
   @Post('verify')
   @HttpCode(200)
   @UseGuards(LegacyAuthOnlyGuard, MfaPendingGuard)
   async verify(
-    @CurrentPlatformUser() user: { id: string },
+    @CurrentPlatformUser() user: { id: string; role: string },
     @Body() dto: MfaCodeDto,
     @Req() req: any,
   ) {
-    const result = await this.mfa.verifySetup(user.id, dto.code);
+    const result = await this.mfa.verifySetup(user.id, dto.code, {
+      id: user.id,
+      role: user.role,
+    });
     if (!req?.mfaPending) return { enabled: true, ...result };
     // Mid-login enrollment: the user just proved the new secret, so the
     // login completes here with full session tokens.
@@ -87,20 +90,26 @@ export class MfaController {
   @HttpCode(200)
   @UseGuards(LegacyAuthOnlyGuard, ConsoleAuthModeGuard)
   disable(
-    @CurrentPlatformUser() user: { id: string },
+    @CurrentPlatformUser() user: { id: string; role: string },
     @Body() dto: MfaCodeDto,
   ) {
-    return this.mfa.disable(user.id, dto.code);
+    return this.mfa.disable(user.id, dto.code, {
+      id: user.id,
+      role: user.role,
+    });
   }
 
   @Post('recovery-codes')
   @HttpCode(200)
   @UseGuards(LegacyAuthOnlyGuard, ConsoleAuthModeGuard)
   regenerate(
-    @CurrentPlatformUser() user: { id: string },
+    @CurrentPlatformUser() user: { id: string; role: string },
     @Body() dto: MfaCodeDto,
   ) {
-    return this.mfa.regenerateRecoveryCodes(user.id, dto.code);
+    return this.mfa.regenerateRecoveryCodes(user.id, dto.code, {
+      id: user.id,
+      role: user.role,
+    });
   }
 
   /**
@@ -122,7 +131,14 @@ export class MfaController {
     }
     this.auth.assertNotLocked(user);
     const meta = requestMeta(req);
-    const ok = await this.mfa.verifyLoginCode(user, dto.code);
+    // Actor minted only after mfaToken verification above —
+    // recovery-code consume runs under auth.mfa.secret.write
+    // with the account itself as audit actor (P12-B). The
+    // full-row user read stays pinned (batch A login legs).
+    const ok = await this.mfa.verifyLoginCode(user, dto.code, {
+      id: user.id,
+      role: user.role,
+    });
     if (!ok) {
       await this.auth.recordFailedLogin(user, meta, 'mfa');
       throw new UnauthorizedException('Invalid verification code');
