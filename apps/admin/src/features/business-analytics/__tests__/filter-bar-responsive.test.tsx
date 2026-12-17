@@ -64,12 +64,14 @@ describe('AnalyticsFilterBar responsive', () => {
     // below; every trigger fills its cell and fits the half-width.
     expect(grid.className).toContain('grid-cols-2')
     const cells = [...grid.children] as HTMLElement[]
-    expect(cells.length).toBe(6) // 5 selects + More filters
+    // Hierarchy (Boss 2026-12-17): no channel chosen yet, so dependent
+    // source + Platform are hidden and Source System lives in More filters.
+    expect(cells.length).toBe(5) // 4 selects + More filters
     expect(Math.abs(cells[0].getBoundingClientRect().top - cells[1].getBoundingClientRect().top)).toBeLessThanOrEqual(1)
     expect(cells[2].getBoundingClientRect().top).toBeGreaterThan(cells[0].getBoundingClientRect().top + 4)
 
     const triggers = [...grid.querySelectorAll<HTMLElement>('[data-slot="select-trigger"]')]
-    expect(triggers.length).toBe(5)
+    expect(triggers.length).toBe(4)
     for (const trigger of triggers) {
       const w = trigger.getBoundingClientRect().width
       expect(w).toBeLessThanOrEqual((390 - 32 - 8) / 2 + 1)
@@ -77,7 +79,7 @@ describe('AnalyticsFilterBar responsive', () => {
       expect(trigger.className).toContain('w-full')
     }
     // Labels are present in full, not truncated away.
-    for (const label of ['Source System', 'Channel', 'Acquisition', 'Segment', 'Delivery Outcome']) {
+    for (const label of ['Channel', 'Acquisition', 'Segment', 'Delivery Outcome']) {
       await expect.element(screen.getByText(label, { exact: true })).toBeInTheDocument()
     }
   })
@@ -87,6 +89,8 @@ describe('AnalyticsFilterBar responsive', () => {
     const screen = await renderBar()
     await userEvent.click(screen.getByText(/More filters/))
     await expect.element(screen.getByText('Sales Channel (legacy)', { exact: true })).toBeInTheDocument()
+    // Source System moved here by the hierarchy change.
+    await expect.element(screen.getByText('Source System', { exact: true })).toBeInTheDocument()
 
     const bar = screen.container.querySelector<HTMLElement>('[data-testid="analytics-filter-bar"]')!
     expect(bar.scrollWidth).toBeLessThanOrEqual(bar.clientWidth + 1)
