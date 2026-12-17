@@ -271,6 +271,15 @@ describe('ClosureFlagsService (PLAN-v3 §9.8, fail-to-Prisma)', () => {
         'marketing.send-claim',
         'coupons.validate-apply',
         'checkout-leads.lead-create',
+        'stores.product-sync',
+        'stores.product-import',
+        'stores.stock-sync',
+        'stores.order-ingest',
+        'stores.order-push',
+        'stores.order-reconcile',
+        'stores.credentials',
+        'stores.bridge-config-push',
+        'stores.distribution-bulk',
       ].map((key) => ({
         key,
         configuredEnabled: false,
@@ -433,7 +442,7 @@ describe('ClosureFlagsService (PLAN-v3 §9.8, fail-to-Prisma)', () => {
       DRIZZLE_CLOSURES: 'departments.reads',
       DRIZZLE_CLOSURE_DEPARTMENTS_READS_TENANTS: TENANT_A,
     });
-    expect(audit).toHaveLength(232);
+    expect(audit).toHaveLength(241);
     expect(JSON.parse(audit[0])).toEqual({
       event: 'drizzle.closure_flag',
       key: 'departments.reads',
@@ -676,6 +685,15 @@ describe('ClosureFlagsService (PLAN-v3 §9.8, fail-to-Prisma)', () => {
         'marketing.send-claim',
         'coupons.validate-apply',
         'checkout-leads.lead-create',
+        'stores.product-sync',
+        'stores.product-import',
+        'stores.stock-sync',
+        'stores.order-ingest',
+        'stores.order-push',
+        'stores.order-reconcile',
+        'stores.credentials',
+        'stores.bridge-config-push',
+        'stores.distribution-bulk',
       ].map((key) => ({
         event: 'drizzle.closure_flag',
         key,

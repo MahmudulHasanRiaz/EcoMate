@@ -1500,6 +1500,70 @@ export const CLOSURE_REGISTRY = {
       'checkout-leads lead-create exactly-once closure (packet30, advisory fingerprint dedup + counter whole tx) served by Drizzle instead of Prisma.',
     expiry: 'Remove with the checkout-leads.lead-create Prisma path at L3.',
   },
+  'stores.product-sync': {
+    owner: 'drizzle-migration',
+    packetId: 'packet31',
+    description:
+      'stores product-sync owning closure (packet31, mapping/field-state/media whole tx, provider outside tx, secrets never selected) served by Drizzle instead of Prisma.',
+    expiry: 'Remove with the stores.product-sync Prisma path at L3.',
+  },
+  'stores.product-import': {
+    owner: 'drizzle-migration',
+    packetId: 'packet31',
+    description:
+      'stores product-import owning closure (packet31, LINK/CREATE/UNLINK whole tx, exact money, no-steal SKU anchor) served by Drizzle instead of Prisma.',
+    expiry: 'Remove with the stores.product-import Prisma path at L3.',
+  },
+  'stores.stock-sync': {
+    owner: 'drizzle-migration',
+    packetId: 'packet31',
+    description:
+      'stores stock-sync owning closure (packet31, exact stock sums, monotonic version bump, secrets never selected) served by Drizzle instead of Prisma.',
+    expiry: 'Remove with the stores.stock-sync Prisma path at L3.',
+  },
+  'stores.order-ingest': {
+    owner: 'drizzle-migration',
+    packetId: 'packet31',
+    description:
+      'stores order-ingest owning closure (packet31, composes orders.create, exactly-once mapping/snapshot, exact money) served by Drizzle instead of Prisma.',
+    requires: ['orders.create'],
+    expiry: 'Remove with the stores.order-ingest Prisma path at L3.',
+  },
+  'stores.order-push': {
+    owner: 'drizzle-migration',
+    packetId: 'packet31',
+    description:
+      'stores order-push closure (packet31, conditional pushed-status, provider outside tx, secrets never selected) served by Drizzle instead of Prisma.',
+    expiry: 'Remove with the stores.order-push Prisma path at L3.',
+  },
+  'stores.order-reconcile': {
+    owner: 'drizzle-migration',
+    packetId: 'packet31',
+    description:
+      'stores order-reconcile closure (packet31, tenant-predicated reconcile legs, exact money) served by Drizzle instead of Prisma.',
+    expiry: 'Remove with the stores.order-reconcile Prisma path at L3.',
+  },
+  'stores.credentials': {
+    owner: 'drizzle-migration',
+    packetId: 'packet31',
+    description:
+      'stores credentials secret closure (packet31, ciphertext only, sentinel-absence golden, narrower RETURNING) served by Drizzle instead of Prisma.',
+    expiry: 'Remove with the stores.credentials Prisma path at L3.',
+  },
+  'stores.bridge-config-push': {
+    owner: 'drizzle-migration',
+    packetId: 'packet31',
+    description:
+      'stores bridge-config-push reads (packet31, non-secret settings subkeys only, snapshot read tx) served by Drizzle instead of Prisma.',
+    expiry: 'Remove with the stores.bridge-config-push Prisma path at L3.',
+  },
+  'stores.distribution-bulk': {
+    owner: 'drizzle-migration',
+    packetId: 'packet31',
+    description:
+      'stores distribution-bulk pre-reads (packet31, per-row writes stay stores.writes) served by Drizzle instead of Prisma.',
+    expiry: 'Remove with the stores.distribution-bulk Prisma path at L3.',
+  },
 } as const satisfies Record<string, ClosureDefinition>;
 
 export type ClosureKey = keyof typeof CLOSURE_REGISTRY;

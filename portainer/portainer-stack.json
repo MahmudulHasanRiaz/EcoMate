@@ -3550,6 +3550,96 @@
     },
     {
       "default": "",
+      "label": "Closure flag stores.product-sync (packet31, empty = off/fail-to-Prisma)",
+      "name": "DRIZZLE_CLOSURE_STORES_PRODUCT_SYNC"
+    },
+    {
+      "default": "",
+      "label": "Tenant-cohort allowlist for stores.product-sync (comma-separated tenant UUIDs; empty/* = all tenants)",
+      "name": "DRIZZLE_CLOSURE_STORES_PRODUCT_SYNC_TENANTS"
+    },
+    {
+      "default": "",
+      "label": "Closure flag stores.product-import (packet31, empty = off/fail-to-Prisma)",
+      "name": "DRIZZLE_CLOSURE_STORES_PRODUCT_IMPORT"
+    },
+    {
+      "default": "",
+      "label": "Tenant-cohort allowlist for stores.product-import (comma-separated tenant UUIDs; empty/* = all tenants)",
+      "name": "DRIZZLE_CLOSURE_STORES_PRODUCT_IMPORT_TENANTS"
+    },
+    {
+      "default": "",
+      "label": "Closure flag stores.stock-sync (packet31, empty = off/fail-to-Prisma)",
+      "name": "DRIZZLE_CLOSURE_STORES_STOCK_SYNC"
+    },
+    {
+      "default": "",
+      "label": "Tenant-cohort allowlist for stores.stock-sync (comma-separated tenant UUIDs; empty/* = all tenants)",
+      "name": "DRIZZLE_CLOSURE_STORES_STOCK_SYNC_TENANTS"
+    },
+    {
+      "default": "",
+      "label": "Closure flag stores.order-ingest (packet31, empty = off/fail-to-Prisma)",
+      "name": "DRIZZLE_CLOSURE_STORES_ORDER_INGEST"
+    },
+    {
+      "default": "",
+      "label": "Tenant-cohort allowlist for stores.order-ingest (comma-separated tenant UUIDs; empty/* = all tenants)",
+      "name": "DRIZZLE_CLOSURE_STORES_ORDER_INGEST_TENANTS"
+    },
+    {
+      "default": "",
+      "label": "Closure flag stores.order-push (packet31, empty = off/fail-to-Prisma)",
+      "name": "DRIZZLE_CLOSURE_STORES_ORDER_PUSH"
+    },
+    {
+      "default": "",
+      "label": "Tenant-cohort allowlist for stores.order-push (comma-separated tenant UUIDs; empty/* = all tenants)",
+      "name": "DRIZZLE_CLOSURE_STORES_ORDER_PUSH_TENANTS"
+    },
+    {
+      "default": "",
+      "label": "Closure flag stores.order-reconcile (packet31, empty = off/fail-to-Prisma)",
+      "name": "DRIZZLE_CLOSURE_STORES_ORDER_RECONCILE"
+    },
+    {
+      "default": "",
+      "label": "Tenant-cohort allowlist for stores.order-reconcile (comma-separated tenant UUIDs; empty/* = all tenants)",
+      "name": "DRIZZLE_CLOSURE_STORES_ORDER_RECONCILE_TENANTS"
+    },
+    {
+      "default": "",
+      "label": "Closure flag stores.credentials (packet31, empty = off/fail-to-Prisma)",
+      "name": "DRIZZLE_CLOSURE_STORES_CREDENTIALS"
+    },
+    {
+      "default": "",
+      "label": "Tenant-cohort allowlist for stores.credentials (comma-separated tenant UUIDs; empty/* = all tenants)",
+      "name": "DRIZZLE_CLOSURE_STORES_CREDENTIALS_TENANTS"
+    },
+    {
+      "default": "",
+      "label": "Closure flag stores.bridge-config-push (packet31, empty = off/fail-to-Prisma)",
+      "name": "DRIZZLE_CLOSURE_STORES_BRIDGE_CONFIG_PUSH"
+    },
+    {
+      "default": "",
+      "label": "Tenant-cohort allowlist for stores.bridge-config-push (comma-separated tenant UUIDs; empty/* = all tenants)",
+      "name": "DRIZZLE_CLOSURE_STORES_BRIDGE_CONFIG_PUSH_TENANTS"
+    },
+    {
+      "default": "",
+      "label": "Closure flag stores.distribution-bulk (packet31, empty = off/fail-to-Prisma)",
+      "name": "DRIZZLE_CLOSURE_STORES_DISTRIBUTION_BULK"
+    },
+    {
+      "default": "",
+      "label": "Tenant-cohort allowlist for stores.distribution-bulk (comma-separated tenant UUIDs; empty/* = all tenants)",
+      "name": "DRIZZLE_CLOSURE_STORES_DISTRIBUTION_BULK_TENANTS"
+    },
+    {
+      "default": "",
       "label": "Closure flag exchange.create (packet28, empty = off/fail-to-Prisma)",
       "name": "DRIZZLE_CLOSURE_EXCHANGE_CREATE"
     },

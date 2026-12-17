@@ -31,6 +31,10 @@ import {
   storesDrizzleWrite,
 } from '../stores-writes-drizzle.repository';
 import { StoreAvailabilityService } from './store-availability.service';
+import {
+  StoresBridgeDistributionDrizzleRepository,
+  storesDistributionBulk,
+} from '../stores-bridge-distribution-drizzle.repository';
 
 export const BULK_BG_THRESHOLD = 50;
 export const DISABLE_ALL_CONFIRM = 'DISABLE';
@@ -103,6 +107,17 @@ export class DistributionService {
     this.drizzleWrites = database
       ? new StoresWritesDrizzleRepository(database)
       : undefined;
+    this.drizzleBulk = database
+      ? new StoresBridgeDistributionDrizzleRepository(database)
+      : undefined;
+  }
+
+  private readonly drizzleBulk?: StoresBridgeDistributionDrizzleRepository;
+
+  /** Packet31-E ('stores.distribution-bulk', flag OFF): bulk
+   * pre-reads only; per-row writes stay under 'stores.writes'. */
+  private drizzleBulkRead() {
+    return storesDistributionBulk(this.flags, this.drizzleBulk);
   }
 
   private readonly drizzleReads?: StoresDrizzleRepository;
@@ -329,13 +344,25 @@ export class DistributionService {
     action: 'all_on' | 'all_off',
     confirm?: string,
   ): Promise<BulkAvailabilityResult> {
-    await this.requireProduct(productId);
+    const bulk = this.drizzleBulkRead();
+    let stores: { id: string; kind: string }[];
+    if (bulk) {
+      const inputs = await bulk.repository.distributionBulkInputs(
+        bulk.tenantId, productId,
+      );
+      if (!inputs.productExists) {
+        throw new NotFoundException('Product not found');
+      }
+      stores = inputs.stores;
+    } else {
+      await this.requireProduct(productId);
+      stores = await this.prisma.store.findMany({ orderBy: { createdAt: 'asc' } });
+    }
     if (action === 'all_off' && confirm !== DISABLE_ALL_CONFIRM) {
       throw new BadRequestException(
         `Disable-all requires typed confirmation: pass confirm: '${DISABLE_ALL_CONFIRM}'`,
       );
     }
-    const stores = await this.prisma.store.findMany({ orderBy: { createdAt: 'asc' } });
     const external = stores.filter((s) => s.kind !== 'NATIVE');
     const excludedNativeCount = stores.length - external.length;
     const available = action === 'all_on';
@@ -401,7 +428,10 @@ export class DistributionService {
     const job = this.bulkJobs.get(jobId);
     if (!job) return;
     try {
-      const stores = await this.prisma.store.findMany({});
+      const bulk = this.drizzleBulkRead();
+      const stores = bulk
+        ? await bulk.repository.distributionStoreList(bulk.tenantId)
+        : await this.prisma.store.findMany({});
       const drizzle = this.drizzleWrite();
       for (const store of stores.filter((s) => s.kind !== 'NATIVE')) {
         try {

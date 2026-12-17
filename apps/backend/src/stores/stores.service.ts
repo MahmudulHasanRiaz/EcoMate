@@ -35,6 +35,10 @@ import {
   StoresWritesDrizzleRepository,
   storesDrizzleWrite,
 } from './stores-writes-drizzle.repository';
+import {
+  StoresCredentialsDrizzleRepository,
+  storesDrizzleCredentials,
+} from './stores-credentials-drizzle.repository';
 import { randomBytes, randomUUID } from 'crypto';
 import { PrismaService } from '../prisma/prisma.service';
 import { Prisma } from '@prisma/client';
@@ -158,10 +162,14 @@ export class StoresService implements OnModuleInit {
     this.drizzleWrites = database
       ? new StoresWritesDrizzleRepository(database)
       : undefined;
+    this.drizzleCredentials = database
+      ? new StoresCredentialsDrizzleRepository(database)
+      : undefined;
   }
 
   private readonly drizzleReads?: StoresDrizzleRepository;
   private readonly drizzleWrites?: StoresWritesDrizzleRepository;
+  private readonly drizzleCredentials?: StoresCredentialsDrizzleRepository;
 
   private drizzleRead() {
     return storesDrizzleRead(this.flags, this.drizzleReads);
@@ -173,6 +181,13 @@ export class StoresService implements OnModuleInit {
    * stores-writes-drizzle.repository.ts header). */
   private drizzleWrite() {
     return storesDrizzleWrite(this.flags, this.drizzleWrites);
+  }
+
+  /** Packet31-D credential selection ('stores.credentials', flag
+   *  OFF): encrypted-blob load/insert/count only, secret-strict
+   *  (see stores-credentials-drizzle.repository.ts header). */
+  private drizzleCredential() {
+    return storesDrizzleCredentials(this.flags, this.drizzleCredentials);
   }
 
   /** requireStore for pure-read methods: existence only on the
@@ -294,9 +309,14 @@ export class StoresService implements OnModuleInit {
     let store = await this.requireStore(id);
     if ((store as any).kind !== NATIVE_STORE_KIND
       && ((store as any).status === 'PENDING' || (store as any).status === 'CONNECTED')) {
-      const credCount = await this.prisma.storeCredential
-        ?.count?.({ where: { storeId: id } })
-        .catch(() => 0);
+      const credDrizzle = this.drizzleCredential();
+      const credCount = credDrizzle
+        ? await credDrizzle.repository
+            .credentialCount(credDrizzle.tenantId, id)
+            .catch(() => 0)
+        : await this.prisma.storeCredential
+            ?.count?.({ where: { storeId: id } })
+            .catch(() => 0);
       if (credCount > 0) {
         const row = { ...store, _count: { credentials: credCount } };
         const probed = (store as any).status === 'PENDING'
@@ -975,23 +995,33 @@ export class StoresService implements OnModuleInit {
     return { credentials: incoming, secretChanged: false };
   }
 
-  // PINNED Prisma (packet19a): credential/token columns are
-  // excluded from 'stores.writes' — this append-only encrypted
-  // row (connect/rotate/reconnect/secret-ensure/token rotation)
-  // never moves to the Drizzle path in this packet.
+  // Packet31-D: append-only encrypted row (connect/rotate/
+  // reconnect/secret-ensure/token rotation, incl. OAuth) moves
+  // under its own secret-strict 'stores.credentials' closure,
+  // flag OFF. Encryption stays here; only ciphertext binds.
   private async storeCredentialRow(storeId: string, credentials: Record<string, unknown>, actorId?: string) {
+    const credentialsEnc = this.encryption.encrypt(JSON.stringify(credentials));
+    const keyFingerprint = process.env.APP_ENCRYPTION_KEY
+      ? 'app-key'
+      : process.env.LICENSE_ENCRYPTION_KEY
+        ? 'license-key'
+        : 'default-key';
+    const drizzle = this.drizzleCredential();
+    if (drizzle) {
+      return drizzle.repository.insertCredential(drizzle.tenantId, {
+        storeId,
+        credentialsEnc,
+        keyFingerprint,
+        rotatedById: actorId,
+      });
+    }
     return this.prisma.storeCredential.create({
       data: {
         storeId,
-        credentialsEnc: this.encryption.encrypt(JSON.stringify(credentials)),
-        // SaaS §3.6: the key label follows the canonical key name
-        // (APP_ENCRYPTION_KEY; LICENSE_ENCRYPTION_KEY is the legacy
-        // fallback the EncryptionService still honours).
-        keyFingerprint: process.env.APP_ENCRYPTION_KEY
-          ? 'app-key'
-          : process.env.LICENSE_ENCRYPTION_KEY
-            ? 'license-key'
-            : 'default-key',
+        credentialsEnc,
+        // SaaS §3.6: key label follows the canonical key name
+        // (computed above, shared by both paths).
+        keyFingerprint,
         rotatedById: actorId,
       },
     });
@@ -1015,13 +1045,18 @@ export class StoresService implements OnModuleInit {
 
   /** Latest credential payload, decrypted. Server-side only — never returned by reads. */
   async loadSecrets(storeId: string): Promise<Record<string, unknown> | null> {
-    const row = await this.prisma.storeCredential.findFirst({
-      where: { storeId },
-      orderBy: { rotatedAt: 'desc' },
-    });
-    if (!row) return null;
+    const drizzle = this.drizzleCredential();
+    const credentialsEnc = drizzle
+      ? await drizzle.repository.latestCredentialEnc(drizzle.tenantId, storeId)
+      : (
+          await this.prisma.storeCredential.findFirst({
+            where: { storeId },
+            orderBy: { rotatedAt: 'desc' },
+          })
+        )?.credentialsEnc;
+    if (!credentialsEnc) return null;
     try {
-      return JSON.parse(this.encryption.decrypt(row.credentialsEnc));
+      return JSON.parse(this.encryption.decrypt(credentialsEnc));
     } catch {
       throw new BadRequestException('Stored credentials cannot be decrypted');
     }
