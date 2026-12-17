@@ -46,6 +46,14 @@ import type {
  * must not be treated as finalised until it does. Flag-off is the
  * containment until then; flipping it off is the rollback.
  *
+ * Packet14 expansion (same closure, flag still OFF): identity
+ * parts (UserProfile displays + UserPermissionOverride rows for
+ * attachIdentity/attachIdentities), listBankAccounts
+ * (existence + list), and searchBaUsers employed-id exclusion.
+ * Central-auth role resolution stays in the service; every
+ * write and write-internal read (create/update/remove, bank
+ * account mutations, delete guards) stays Prisma.
+ *
  * Scope boundary: this repository returns the Employee row plus the
  * Prisma includes (department/designation/accessPreset/reportingTo,
  * and for findOne bankAccounts/salaryStructures). The
@@ -537,5 +545,89 @@ export class EmployeesDrizzleRepository {
       },
       READ_OPTIONS,
     );
+  }
+
+  /**
+   * Packet14 identity parts: profile displays + permission
+   * overrides for central ids, in one read-only transaction.
+   * Exact selects: profile (betterAuthUserId, firstName,
+   * lastName, email — loadProfileDisplays shape), override full
+   * row in Prisma model order. Empty ids skip both queries,
+   * mirroring the Prisma path.
+   */
+  async identityParts(tenantId: string, centralIds: string[]) {
+    const ids = [...new Set(centralIds.filter(Boolean))];
+    return this.database.withTenant(tenantId, async (tx) => {
+      const profileRows = await tx.query(
+        'SELECT "betterAuthUserId", "firstName", "lastName", email ' +
+          'FROM "User" WHERE tenant_id = $1 ' +
+          'AND "betterAuthUserId" = ANY($2::text[])',
+        [tenantId, ids],
+      );
+      const overrideRows = await tx.query(
+        'SELECT tenant_id AS "tenantId", id, "betterAuthUserId", ' +
+          'override_permissions AS "overridePermissions", ' +
+          'denied_permissions AS "deniedPermissions", ' +
+          `("createdAt" AT TIME ZONE 'UTC') AS "createdAt", ` +
+          `("updatedAt" AT TIME ZONE 'UTC') AS "updatedAt" ` +
+          'FROM "user_permission_overrides" WHERE tenant_id = $1 ' +
+          'AND "betterAuthUserId" = ANY($2::text[])',
+        [tenantId, centralIds],
+      );
+      return {
+        profiles: profileRows.map((r) => ({
+          betterAuthUserId: r.betterAuthUserId as string | null,
+          firstName: r.firstName as string,
+          lastName: r.lastName as string,
+          email: r.email as string,
+        })),
+        overrides: overrideRows.map((r) => ({
+          tenantId: r.tenantId as string,
+          id: r.id as string,
+          betterAuthUserId: r.betterAuthUserId as string,
+          overridePermissions: r.overridePermissions as string[],
+          deniedPermissions: r.deniedPermissions as string[],
+          createdAt: toDate(r.createdAt),
+          updatedAt: toDate(r.updatedAt),
+        })),
+      };
+    }, READ_OPTIONS);
+  }
+
+  /**
+   * listBankAccounts: null when the employee does not exist in
+   * this tenant (service throws the identical 404), else the
+   * bank-account rows in Prisma order (isPrimary desc,
+   * createdAt asc; id asc tiebreaker inside unspecified ties).
+   */
+  async bankAccountsForEmployee(tenantId: string, employeeId: string) {
+    return this.database.withTenant(tenantId, async (tx) => {
+      const emp = await tx.query(
+        'SELECT id FROM "Employee" WHERE tenant_id = $1 AND id = $2 LIMIT 1',
+        [tenantId, employeeId],
+      );
+      if (emp.length === 0) return null;
+      const rows = await tx.query(
+        `SELECT ${BANK_ACCOUNT_COLUMNS} FROM "EmployeeBankAccount" ` +
+          'WHERE tenant_id = $1 AND "employeeId" = $2 ' +
+          'ORDER BY "isPrimary" DESC, "createdAt" ASC, id ASC',
+        [tenantId, employeeId],
+      );
+      return rows.map(mapEmployeeBankAccountRow);
+    }, READ_OPTIONS);
+  }
+
+  /** searchBaUsers: central ids already employed in this tenant. */
+  async employedCentralIds(tenantId: string, centralIds: string[]) {
+    return this.database.withTenant(tenantId, async (tx) => {
+      const rows = await tx.query(
+        'SELECT "betterAuthUserId" FROM "Employee" ' +
+          'WHERE tenant_id = $1 AND "betterAuthUserId" = ANY($2::text[])',
+        [tenantId, centralIds],
+      );
+      return rows.map((r) => ({
+        betterAuthUserId: r.betterAuthUserId as string,
+      }));
+    }, READ_OPTIONS);
   }
 }

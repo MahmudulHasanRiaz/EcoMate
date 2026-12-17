@@ -63,7 +63,7 @@ export class SuppliersService {
    * context requirement it did not have. Enabled but no
    * DatabaseService wired is a misconfiguration and throws — silently
    * serving Prisma would mask it, and a Drizzle error likewise
-   * surfaces instead of falling back. Writes and payment reads stay
+   * surfaces instead of falling back. Writes stay
    * on Prisma; update/remove only inherit the flipped existence /
    * _count check via findOne (they were never atomic with it on the
    * Prisma path either).
@@ -249,6 +249,15 @@ export class SuppliersService {
 
   async getPayments(supplierId: string, page: number, perPage: number) {
     perPage = Math.min(100, Math.max(1, Math.floor(perPage) || 20));
+    const drizzle = this.drizzleRead();
+    if (drizzle) {
+      const result = await drizzle.repository.getPayments(
+        drizzle.tenantId, supplierId, page, perPage);
+      if (!result) {
+        throw new NotFoundException(`Supplier with ID ${supplierId} not found`);
+      }
+      return result;
+    }
     const supplier = await this.prisma.supplier.findFirst({
       where: { id: supplierId },
     });
@@ -284,19 +293,22 @@ export class SuppliersService {
   }
 
   async getPayment(paymentId: string) {
-    const payment = await this.prisma.supplierPayment.findFirst({
-      where: { id: paymentId },
-      include: {
-        invoices: true,
-        supplier: {
-          select: {
-            id: true,
-            name: true,
-            slug: true,
+    const drizzle = this.drizzleRead();
+    const payment = drizzle
+      ? await drizzle.repository.getPayment(drizzle.tenantId, paymentId)
+      : await this.prisma.supplierPayment.findFirst({
+          where: { id: paymentId },
+          include: {
+            invoices: true,
+            supplier: {
+              select: {
+                id: true,
+                name: true,
+                slug: true,
+              },
+            },
           },
-        },
-      },
-    });
+        });
 
     if (!payment) {
       throw new NotFoundException(`Payment with ID ${paymentId} not found`);

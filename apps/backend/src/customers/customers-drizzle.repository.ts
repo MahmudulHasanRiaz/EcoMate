@@ -27,9 +27,15 @@ import type { DatabaseService } from '../database/database.service';
  *   orders) stay Prisma until their own money closure with
  *   Decimal golden proof (DEC-13/22). No Decimal column is read
  *   by this repository at all.
- * - getAddresses, getLinkedPhones, isPhoneBlocked,
- *   resolveCustomerIdByPhones: reads, but outside this batch's
- *   enumerated scope; they stay Prisma until their own closure.
+ * Packet14 expansion (same closure, flag still OFF): findOne's
+ * non-money extras (linked phones, live blocked phone/IP state,
+ * order IPs + profile lastOrderIp, address book, order statuses +
+ * delivered/cancelled counts), getLinkedPhones, isPhoneBlocked,
+ * resolveCustomerIdByPhones, getAddresses, CustomerAddressService
+ * .list, and getOrderSummary's customer resolution + statuses/
+ * counts. Money aggregate + recent orders (Decimal total) in
+ * findOne/getOrderSummary stay Prisma — no money aggregate and
+ * no Decimal column is read by this repository.
  * - Org-member exclusion is NOT a DB read: memberIds come from
  *   the central auth service (CustomersService.orgMemberIds,
  *   fail-soft []) on both paths and are bound here as a parameter.
@@ -177,6 +183,42 @@ export function mapCustomerProfileRow(
     updatedAt: toDate(row.updatedAt),
   };
 }
+
+
+/** CustomerAddress full row, Prisma model order (packet14). */
+export interface CustomerAddressRow {
+  tenantId: string; id: string; customerProfileId: string; type: string;
+  label: string | null; isDefault: boolean; fullName: string; phone: string;
+  addressLine: string; area: string | null; thana: string | null;
+  district: string | null; division: string | null;
+  postalCode: string | null; country: string;
+  normalizedHash: string | null; sourceOrderId: string | null;
+  createdAt: Date; updatedAt: Date;
+}
+export function mapCustomerAddressRow(row: Record<string, unknown>): CustomerAddressRow {
+  return {
+    tenantId: row.tenantId as string, id: row.id as string,
+    customerProfileId: row.customerProfileId as string,
+    type: row.type as string, label: row.label as string | null,
+    isDefault: row.isDefault as boolean, fullName: row.fullName as string,
+    phone: row.phone as string, addressLine: row.addressLine as string,
+    area: row.area as string | null, thana: row.thana as string | null,
+    district: row.district as string | null,
+    division: row.division as string | null,
+    postalCode: row.postalCode as string | null,
+    country: row.country as string,
+    normalizedHash: row.normalizedHash as string | null,
+    sourceOrderId: row.sourceOrderId as string | null,
+    createdAt: toDate(row.createdAt), updatedAt: toDate(row.updatedAt),
+  };
+}
+const ADDRESS_COLUMNS =
+  'tenant_id AS "tenantId", id, "customerProfileId", type::text AS type, ' +
+  'label, "isDefault", "fullName", phone, "addressLine", area, thana, ' +
+  'district, division, "postalCode", country, "normalizedHash", ' +
+  '"sourceOrderId", ' +
+  `("createdAt" AT TIME ZONE 'UTC') AS "createdAt", ` +
+  `("updatedAt" AT TIME ZONE 'UTC') AS "updatedAt"`;
 
 const READ_OPTIONS = {
   accessMode: 'read-only',
@@ -361,5 +403,210 @@ export class CustomersDrizzleRepository {
       },
       READ_OPTIONS,
     );
+  }
+
+  /** Packet14: getLinkedPhones parts (profile phone + link rows). */
+  async linkedPhoneParts(tenantId: string, customerProfileId: string) {
+    return this.database.withTenant(tenantId, async (tx) => {
+      const profile = await tx.query(
+        'SELECT phone FROM "CustomerProfile" ' +
+          'WHERE tenant_id = $1 AND id = $2 LIMIT 1',
+        [tenantId, customerProfileId],
+      );
+      const rows = await tx.query(
+        'SELECT phone, source FROM "CustomerPhone" ' +
+          'WHERE tenant_id = $1 AND "customerProfileId" = $2 ' +
+          'ORDER BY source ASC, "createdAt" ASC, id ASC',
+        [tenantId, customerProfileId],
+      );
+      return {
+        profilePhone: (profile[0]?.phone as string | undefined) ?? null,
+        rows: rows.map((r) => ({
+          phone: r.phone as string,
+          source: r.source as string,
+        })),
+      };
+    }, READ_OPTIONS);
+  }
+
+  /** Live blocked-phone rows for exact phones (findOne block state). */
+  async blockedPhones(tenantId: string, phones: string[], now: Date) {
+    return this.database.withTenant(tenantId, async (tx) => {
+      const rows = await tx.query(
+        'SELECT id, phone FROM "BlockedPhone" WHERE tenant_id = $1 ' +
+          'AND phone = ANY($2::text[]) AND "isActive" = true ' +
+          'AND whitelisted = false ' +
+          'AND ("expiresAt" IS NULL OR "expiresAt" > ' +
+          "($3::timestamptz AT TIME ZONE 'UTC'))",
+        [tenantId, phones, now.toISOString()],
+      );
+      return rows.map((r) => ({ id: r.id as string, phone: r.phone as string }));
+    }, READ_OPTIONS);
+  }
+
+  /** Order IPs for findOne (no money columns selected). */
+  async orderIpRows(tenantId: string, userId: string) {
+    return this.database.withTenant(tenantId, async (tx) => {
+      const rows = await tx.query(
+        'SELECT "ipAddress", ' +
+          `("createdAt" AT TIME ZONE 'UTC') AS "createdAt", "displayId" ` +
+          'FROM "Order" WHERE tenant_id = $1 AND "customerId" = $2 ' +
+          'AND "trashedAt" IS NULL AND "ipAddress" IS NOT NULL ' +
+          'ORDER BY "createdAt" DESC, id DESC LIMIT 200',
+        [tenantId, userId],
+      );
+      return rows.map((r) => ({
+        ipAddress: r.ipAddress as string | null,
+        createdAt: toDate(r.createdAt),
+        displayId: r.displayId as string,
+      }));
+    }, READ_OPTIONS);
+  }
+
+  async profileLastOrderIp(tenantId: string, userId: string) {
+    return this.database.withTenant(tenantId, async (tx) => {
+      const rows = await tx.query(
+        'SELECT "lastOrderIp" FROM "CustomerProfile" ' +
+          'WHERE tenant_id = $1 AND id = $2 LIMIT 1',
+        [tenantId, userId],
+      );
+      return rows.length
+        ? { lastOrderIp: rows[0].lastOrderIp as string | null }
+        : null;
+    }, READ_OPTIONS);
+  }
+
+  async blockedIps(tenantId: string, ips: string[], now: Date) {
+    return this.database.withTenant(tenantId, async (tx) => {
+      const rows = await tx.query(
+        'SELECT id, ip, reason FROM "BlockedIp" WHERE tenant_id = $1 ' +
+          'AND ip = ANY($2::text[]) AND "isActive" = true ' +
+          'AND whitelisted = false ' +
+          'AND ("expiresAt" IS NULL OR "expiresAt" > ' +
+          "($3::timestamptz AT TIME ZONE 'UTC'))",
+        [tenantId, ips, now.toISOString()],
+      );
+      return rows.map((r) => ({
+        id: r.id as string, ip: r.ip as string,
+        reason: r.reason as string | null,
+      }));
+    }, READ_OPTIONS);
+  }
+
+  /** Address book rows (findOne / getAddresses / address list). */
+  async customerAddresses(tenantId: string, customerProfileId: string) {
+    return this.database.withTenant(tenantId, async (tx) => {
+      const rows = await tx.query(
+        `SELECT ${ADDRESS_COLUMNS} FROM "CustomerAddress" ` +
+          'WHERE tenant_id = $1 AND "customerProfileId" = $2 ' +
+          'ORDER BY type ASC, "isDefault" DESC, "createdAt" ASC, id ASC',
+        [tenantId, customerProfileId],
+      );
+      return rows.map(mapCustomerAddressRow);
+    }, READ_OPTIONS);
+  }
+
+  async orderStatuses(tenantId: string) {
+    return this.database.withTenant(tenantId, async (tx) => {
+      const rows = await tx.query(
+        'SELECT id, name FROM "OrderStatus" WHERE tenant_id = $1',
+        [tenantId],
+      );
+      return rows.map((r) => ({ id: r.id as string, name: r.name as string }));
+    }, READ_OPTIONS);
+  }
+
+  /** SALE order count for a status set (count only, no money). */
+  async orderCountByStatuses(
+    tenantId: string, userId: string, statusIds: string[],
+  ) {
+    return this.database.withTenant(tenantId, async (tx) => {
+      const rows = await tx.query(
+        'SELECT count(*)::text AS total FROM "Order" ' +
+          'WHERE tenant_id = $1 AND "customerId" = $2 ' +
+          'AND "trashedAt" IS NULL AND kind = $3::"OrderKind" ' +
+          'AND "statusId" = ANY($4::text[])',
+        [tenantId, userId, 'SALE', statusIds],
+      );
+      return Number(rows[0]?.total ?? 0);
+    }, READ_OPTIONS);
+  }
+
+  /** isPhoneBlocked header (suspended profile by exact phone). */
+  async suspendedUserByPhone(tenantId: string, phone: string) {
+    return this.database.withTenant(tenantId, async (tx) => {
+      const rows = await tx.query(
+        'SELECT id, "betterAuthUserId" FROM "User" ' +
+          'WHERE tenant_id = $1 AND "phoneNumber" = $2 ' +
+          'AND status = $3::"UserStatus" LIMIT 1',
+        [tenantId, phone, 'suspended'],
+      );
+      return rows.length
+        ? {
+            id: rows[0].id as string,
+            betterAuthUserId: rows[0].betterAuthUserId as string | null,
+          }
+        : null;
+    }, READ_OPTIONS);
+  }
+
+  /** resolveCustomerIdByPhones link rows. */
+  async customerPhonesByPhones(tenantId: string, phones: string[]) {
+    return this.database.withTenant(tenantId, async (tx) => {
+      const rows = await tx.query(
+        'SELECT phone, "customerProfileId" FROM "CustomerPhone" ' +
+          'WHERE tenant_id = $1 AND phone = ANY($2::text[])',
+        [tenantId, phones],
+      );
+      return rows.map((r) => ({
+        phone: r.phone as string,
+        customerProfileId: r.customerProfileId as string,
+      }));
+    }, READ_OPTIONS);
+  }
+
+  /** getOrderSummary customer select by phone variants / by id. */
+  async summaryUser(
+    tenantId: string,
+    by: { variants: string[] } | { id: string },
+  ) {
+    return this.database.withTenant(tenantId, async (tx) => {
+      const rows =
+        'variants' in by
+          ? await tx.query(
+              'SELECT id, "firstName", "lastName", "phoneNumber", ' +
+                '"betterAuthUserId" FROM "User" WHERE tenant_id = $1 ' +
+                'AND "phoneNumber" = ANY($2::text[]) LIMIT 1',
+              [tenantId, by.variants],
+            )
+          : await tx.query(
+              'SELECT id, "firstName", "lastName", "phoneNumber", ' +
+                '"betterAuthUserId" FROM "User" WHERE tenant_id = $1 ' +
+                'AND id = $2 LIMIT 1',
+              [tenantId, by.id],
+            );
+      return rows.length
+        ? {
+            id: rows[0].id as string,
+            firstName: rows[0].firstName as string,
+            lastName: rows[0].lastName as string,
+            phoneNumber: rows[0].phoneNumber as string,
+            betterAuthUserId: rows[0].betterAuthUserId as string | null,
+          }
+        : null;
+    }, READ_OPTIONS);
+  }
+
+  async linkedCustomerIdByVariants(tenantId: string, variants: string[]) {
+    return this.database.withTenant(tenantId, async (tx) => {
+      const rows = await tx.query(
+        'SELECT "customerProfileId" FROM "CustomerPhone" ' +
+          'WHERE tenant_id = $1 AND phone = ANY($2::text[]) LIMIT 1',
+        [tenantId, variants],
+      );
+      return rows.length
+        ? { customerProfileId: rows[0].customerProfileId as string }
+        : null;
+    }, READ_OPTIONS);
   }
 }

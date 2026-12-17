@@ -37,6 +37,7 @@ import {
 import {
   InboxDrizzleRepository,
   inboxDrizzleRead,
+  inboxDrizzleReadFor,
 } from './inbox-drizzle.repository';
 import { TenantEntitlementsService } from '../tenancy/tenant-entitlements.service';
 import { EncryptionService } from '../common/utils/encryption';
@@ -273,8 +274,12 @@ export class InboxChannelsService {
   /**
    * Dual-path read selection (packet10, products pattern):
    * 'inbox.reads' closure only; anything else is Prisma.
-   * Scope here: listEntities, messagePage, messagesAfter and
-   * the stampAttachmentStatus media lookup ONLY. listChannels
+   * Scope here: listEntities, messagePage, messagesAfter, the
+   * stampAttachmentStatus media lookup, plus packet14 guard/
+   * display reads (assertEntityForChannel, messageReactions,
+   * single-message sender names, websiteChatEnabled
+   * status-only, visitorOwnMessage, lookupKnownVisitor).
+   * listChannels
    * stays Prisma (heal/backfill consume the encrypted token;
    * the repository never selects it) and every write/send/
    * webhook/OAuth read stays Prisma — see
@@ -282,6 +287,11 @@ export class InboxChannelsService {
    */
   private drizzleRead() {
     return inboxDrizzleRead(this.drizzleReads, this.flags);
+  }
+
+  /** Dual-path selection for reads keyed by a validated tenantId param. */
+  private drizzleReadFor(tenantId: string) {
+    return inboxDrizzleReadFor(this.drizzleReads, this.flags, tenantId);
   }
 
   /** attachSenderNames on whichever path is selected. */
@@ -303,8 +313,8 @@ export class InboxChannelsService {
     tenantId: string,
     message: T,
   ): Promise<T & { senderName: string | null; senderRole: string | null }> {
-    const [named] = await attachSenderNames(this.prisma as never, tenantId, [message]);
-    return named;
+    const [named] = await this.namedRows(tenantId, [message]);
+    return named as T & { senderName: string | null; senderRole: string | null };
   }
 
   // ── Feature dependency ─────────────────────────────────────────────
@@ -347,9 +357,12 @@ export class InboxChannelsService {
       !this.hasChannelFeature('WEBSITE')
     )
       return false;
-    const connection = await this.prisma.inboxChannelConnection.findFirst({
-      where: { tenantId, channel: 'WEBSITE' },
-    });
+    const drizzle = this.drizzleReadFor(tenantId);
+    const connection = drizzle
+      ? await drizzle.repository.websiteConnectionStatus(tenantId)
+      : await this.prisma.inboxChannelConnection.findFirst({
+          where: { tenantId, channel: 'WEBSITE' },
+        });
     // No row yet = default ON. Explicit DISCONNECTED = tenant turned off.
     return connection?.status !== 'DISCONNECTED';
   }
@@ -722,9 +735,12 @@ export class InboxChannelsService {
         'Website chat has no Sales Channels messaging entity',
       );
     }
-    const entity = await this.prisma.salesChannelEntity.findFirst({
-      where: { tenantId, id: entityId },
-    });
+    const drizzle = this.drizzleReadFor(tenantId);
+    const entity = drizzle
+      ? await drizzle.repository.entityRow(tenantId, entityId)
+      : await this.prisma.salesChannelEntity.findFirst({
+          where: { tenantId, id: entityId },
+        });
     if (!entity) throw new NotFoundException('Sales channel entity not found');
     if (entity.channel !== 'MESSAGING' || entity.platform !== platform) {
       throw new BadRequestException(
@@ -3230,53 +3246,66 @@ window.fbAsyncInit=function(){
     const clean = (value?: string | null) =>
       value?.trim().replace(/\s+/g, ' ').slice(0, 120) || null;
 
-    const linked = await this.prisma.customerPhone.findFirst({
-      where: { tenantId, phone: { in: variants } },
-      select: { customerProfile: { select: { id: true, name: true } } },
-    });
-    const linkedName = clean(linked?.customerProfile?.name);
-    if (linkedName) {
-      return { name: linkedName, customerId: linked!.customerProfile.id };
+    const drizzle = this.drizzleReadFor(tenantId);
+    let linked: { id: string; name: string } | null;
+    let profile: { id: string; name: string } | null;
+    let prior: { customerName: string | null; customerId: string | null } | null;
+    let order: {
+      customerId: string | null;
+      customerFirstName: string | null;
+      customerLastName: string | null;
+      guestName: string | null;
+    } | null;
+    if (drizzle) {
+      ({ linked, profile, prior, order } =
+        await drizzle.repository.knownVisitorRows(tenantId, variants));
+    } else {
+      const linkedRow = await this.prisma.customerPhone.findFirst({
+        where: { tenantId, phone: { in: variants } },
+        select: { customerProfile: { select: { id: true, name: true } } },
+      });
+      linked = linkedRow?.customerProfile ?? null;
+      profile = await this.prisma.customerProfile.findFirst({
+        where: { tenantId, phone: { in: variants } },
+        select: { id: true, name: true },
+      });
+      prior = await this.prisma.inboxConversation.findFirst({
+        where: {
+          tenantId,
+          customerPhone: { in: variants },
+          customerName: { not: null },
+        },
+        orderBy: { updatedAt: 'desc' },
+        select: { customerName: true, customerId: true },
+      });
+      order = await this.prisma.order.findFirst({
+        where: {
+          tenantId,
+          OR: [
+            { customerPhone: { in: variants } },
+            { guestPhone: { in: variants } },
+            { secondaryPhone: { in: variants } },
+          ],
+        },
+        orderBy: { createdAt: 'desc' },
+        select: {
+          customerId: true,
+          customerFirstName: true,
+          customerLastName: true,
+          guestName: true,
+        },
+      });
     }
-
-    const profile = await this.prisma.customerProfile.findFirst({
-      where: { tenantId, phone: { in: variants } },
-      select: { id: true, name: true },
-    });
+    const linkedName = clean(linked?.name);
+    if (linkedName) {
+      return { name: linkedName, customerId: linked!.id };
+    }
     const profileName = clean(profile?.name);
     if (profileName) return { name: profileName, customerId: profile!.id };
-
-    const prior = await this.prisma.inboxConversation.findFirst({
-      where: {
-        tenantId,
-        customerPhone: { in: variants },
-        customerName: { not: null },
-      },
-      orderBy: { updatedAt: 'desc' },
-      select: { customerName: true, customerId: true },
-    });
     const priorName = clean(prior?.customerName);
     if (priorName) {
       return { name: priorName, customerId: prior?.customerId ?? null };
     }
-
-    const order = await this.prisma.order.findFirst({
-      where: {
-        tenantId,
-        OR: [
-          { customerPhone: { in: variants } },
-          { guestPhone: { in: variants } },
-          { secondaryPhone: { in: variants } },
-        ],
-      },
-      orderBy: { createdAt: 'desc' },
-      select: {
-        customerId: true,
-        customerFirstName: true,
-        customerLastName: true,
-        guestName: true,
-      },
-    });
     const orderName = clean(
       [order?.customerFirstName, order?.customerLastName]
         .filter(Boolean)
@@ -3485,9 +3514,12 @@ window.fbAsyncInit=function(){
     conversationId: string,
     messageId: string,
   ) {
-    const message = await this.prisma.inboxMessage.findFirst({
-      where: { tenantId, conversationId, id: messageId },
-    });
+    const drizzle = this.drizzleReadFor(tenantId);
+    const message = drizzle
+      ? await drizzle.repository.messageRow(tenantId, conversationId, messageId)
+      : await this.prisma.inboxMessage.findFirst({
+          where: { tenantId, conversationId, id: messageId },
+        });
     if (!message || message.direction === 'INTERNAL_NOTE') {
       throw new NotFoundException('Message not found');
     }
@@ -3498,6 +3530,10 @@ window.fbAsyncInit=function(){
   }
 
   private async messageReactions(tenantId: string, messageId: string) {
+    const drizzle = this.drizzleReadFor(tenantId);
+    if (drizzle) {
+      return drizzle.repository.messageReactions(tenantId, messageId);
+    }
     const model = (this.prisma as any).inboxMessageReaction;
     if (!model?.findMany) return [];
     return model.findMany({

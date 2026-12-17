@@ -283,13 +283,38 @@ export class EmployeesService {
 
   /** One employee's identity parts, batched where the caller has many. */
   private async loadIdentityParts(centralIds: string[]) {
-    const [profiles, overrides, memberRoles] = await Promise.all([
-      loadProfileDisplays(this.prisma, centralIds),
-      centralIds.length
-        ? this.prisma.userPermissionOverride.findMany({
-            where: { betterAuthUserId: { in: centralIds } },
-          })
-        : Promise.resolve([] as UserPermissionOverride[]),
+    // Packet14: profile displays + overrides dual-path under
+    // 'employees.reads' (central role resolution unchanged).
+    const drizzle = this.drizzleRead();
+    const loadDb = async () => {
+      if (drizzle) {
+        const parts = await drizzle.repository.identityParts(
+          drizzle.tenantId,
+          centralIds,
+        );
+        const profiles = new Map<string, { centralUserId: string; name: string; email: string }>();
+        for (const row of parts.profiles) {
+          if (!row.betterAuthUserId) continue;
+          profiles.set(row.betterAuthUserId, {
+            centralUserId: row.betterAuthUserId,
+            name: `${row.firstName ?? ''} ${row.lastName ?? ''}`.trim(),
+            email: row.email ?? '',
+          });
+        }
+        return { profiles, overrides: parts.overrides as UserPermissionOverride[] };
+      }
+      const [profiles, overrides] = await Promise.all([
+        loadProfileDisplays(this.prisma, centralIds),
+        centralIds.length
+          ? this.prisma.userPermissionOverride.findMany({
+              where: { betterAuthUserId: { in: centralIds } },
+            })
+          : Promise.resolve([] as UserPermissionOverride[]),
+      ]);
+      return { profiles, overrides };
+    };
+    const [{ profiles, overrides }, memberRoles] = await Promise.all([
+      loadDb(),
       this.listMemberRolesSafe(),
     ]);
     return {
@@ -1408,6 +1433,15 @@ export class EmployeesService {
   // ---------- Bank accounts (sub-resource) ----------
 
   async listBankAccounts(employeeId: string) {
+    const drizzle = this.drizzleRead();
+    if (drizzle) {
+      const rows = await drizzle.repository.bankAccountsForEmployee(
+        drizzle.tenantId,
+        employeeId,
+      );
+      if (!rows) throw new NotFoundException('Employee not found');
+      return rows;
+    }
     await this.ensureEmployeeExists(employeeId);
     return this.prisma.employeeBankAccount.findMany({
       where: { employeeId },
@@ -1603,11 +1637,14 @@ export class EmployeesService {
     // any more; a non-member is a customer).
     const found = await this.requireCentralAuth().searchCentralUsers(query);
     const ids = found.map((u) => u.id);
+    const drizzle = this.drizzleRead();
     const [employed, memberRoles] = await Promise.all([
-      this.prisma.employee.findMany({
-        where: { betterAuthUserId: { in: ids } },
-        select: { betterAuthUserId: true },
-      }),
+      drizzle
+        ? drizzle.repository.employedCentralIds(drizzle.tenantId, ids)
+        : this.prisma.employee.findMany({
+            where: { betterAuthUserId: { in: ids } },
+            select: { betterAuthUserId: true },
+          }),
       this.listMemberRolesSafe(),
     ]);
     const employedIds = new Set(employed.map((e) => e.betterAuthUserId));

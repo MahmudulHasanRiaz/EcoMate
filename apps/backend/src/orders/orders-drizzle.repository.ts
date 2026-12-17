@@ -38,10 +38,18 @@ import { phoneSpellings } from './order-search';
  *   employee->profile resolution. Aggregation/cohort maths
  *   stays in OrderStaffPerformanceService, shared.
  *
+ * Packet14 expansion (same closure, flag still OFF): findOne
+ * deep detail (id + displayId fallback, customer/status/
+ * shipment/showroom/assignee, items+product(+category)/combo/
+ * variant(+product active variants + attribute chains),
+ * payments+verifier, dispatchLogs/dispatches, returnOf/
+ * returnOrders+status, received returns, editLock+user,
+ * exchangeOf+status+items+product/variant selects; Decimal
+ * exact ::text -> Prisma.Decimal) + legacy timeline-actor and
+ * payment-recorder user lookups. Phone-block states stay on
+ * BlockedEntriesService (other module) on both paths.
+ *
  * EXCLUSIONS — deliberately NOT converted, stay on Prisma:
- * - findOne detail (deep nested variant/product/returns/
- *   exchange include + legacy timeline-actor and payment-
- *   recorder resolution + phone-block states): next slice.
  * - Every write and every read inside a write closure:
  *   create/updateOrder/addNote/updateStatus/partial-return/
  *   payment proof+verify/addItem/removeItem/bulk status/
@@ -603,6 +611,41 @@ export interface OrderListPlan {
   dateFrom?: Date;
   dateTo?: Date;
 }
+
+
+/** findOne item product select (+ category name). */
+const DETAIL_PRODUCT_SPEC: ColSpec[] = [
+  ['id', 'id', 'v'], ['name', 'name', 'v'], ['sku', 'sku', 'v'],
+  ['images', 'images', 'j'], ['slug', 'slug', 'v'],
+  ['customizations', 'customizations', 'j'],
+];
+const COMBO_SELECT_SPEC: ColSpec[] = [
+  ['id', 'id', 'v'], ['name', 'name', 'v'],
+];
+/** exchangeOfOrder select (Decimal exact). */
+const EXCHANGE_ORDER_SPEC: ColSpec[] = [
+  ['id', 'id', 'v'], ['displayId', 'displayId', 'v'],
+  ['kind', 'kind', 'e'], ['subtotal', 'subtotal', 'd'],
+  ['shippingCharge', 'shippingCharge', 'd'],
+  ['discount', 'discount', 'd'], ['discountType', 'discountType', 'v'],
+  ['total', 'total', 'd'],
+];
+const STATUS_SELECT_SPEC: ColSpec[] = [
+  ['id', 'id', 'v'], ['name', 'name', 'v'], ['color', 'color', 'v'],
+];
+const EXCHANGE_ITEM_SPEC: ColSpec[] = [
+  ['productId', 'productId', 'v'], ['variantId', 'variantId', 'v'],
+  ['quantity', 'quantity', 'v'], ['price', 'price', 'd'],
+];
+const EXCHANGE_PRODUCT_SPEC: ColSpec[] = [
+  ['id', 'id', 'v'], ['name', 'name', 'v'], ['sku', 'sku', 'v'],
+  ['images', 'images', 'j'],
+];
+const EXCHANGE_VARIANT_SPEC: ColSpec[] = [
+  ['id', 'id', 'v'], ['sku', 'sku', 'v'], ['image', 'image', 'v'],
+  ['images', 'images', 'j'],
+];
+const RECEIVED_RETURN_STATUSES = ['RECEIVED', 'RESTOCKED', 'CLOSED'];
 
 export class OrdersDrizzleRepository {
   constructor(private readonly database: Pick<DatabaseService, 'withTenant'>) {}
@@ -1797,6 +1840,295 @@ export class OrdersDrizzleRepository {
             ? null
             : { name: row.cust__name, phone: row.cust__phone },
         staffEvents: latestByOrder.get(row.id as string) ?? [],
+      }));
+    });
+  }
+
+  /**
+   * Packet14 findOne deep detail, or null (service 404s for
+   * missing/trashed/unauthorised identically). UUID lookup then
+   * exact displayId fallback, same shape both. Parent-first
+   * bounded queries per level, every join/subquery tenant_id=$1.
+   * Unspecified Prisma orders stabilised: items/payments
+   * (createdAt,id), returnOrders/returns (createdAt,id), active
+   * variants (sortOrder,id), attribute values as variantsTx.
+   */
+  async findOneDetail(tenantId: string, id: string): Promise<Row | null> {
+    return this.read(tenantId, async (tx) => {
+      const headSql =
+        `SELECT ${colsSql('o', ORDER_SPEC)}, ` +
+        `${colsSql('c', CUSTOMER_SELECT_SPEC, 'cust__')}, ` +
+        `${colsSql('st', ORDER_STATUS_SPEC, 'status__')}, ` +
+        `${colsSql('w', SHOWROOM_SELECT_SPEC, 'show__')}, ` +
+        `${colsSql('u', USER_SELECT_SPEC, 'assignee__')}, ` +
+        `${colsSql('el', EDIT_LOCK_SPEC, 'lock__')}, ` +
+        `${colsSql('lu', LOCK_USER_SELECT_SPEC, 'lockuser__')}` +
+        ' FROM "Order" o' +
+        ' LEFT JOIN "CustomerProfile" c ON c.tenant_id = $1 AND c.id = o."customerId"' +
+        ' LEFT JOIN "OrderStatus" st ON st.tenant_id = $1 AND st.id = o."statusId"' +
+        ' LEFT JOIN "Warehouse" w ON w.tenant_id = $1 AND w.id = o."showroomId"' +
+        ' LEFT JOIN "User" u ON u.tenant_id = $1 AND u.id = o."assignedToId"' +
+        ' LEFT JOIN "OrderEditLock" el ON el.tenant_id = $1 AND el."orderId" = o.id' +
+        ' LEFT JOIN "User" lu ON lu.tenant_id = $1 AND lu.id = el."userId"';
+      let rows = await tx.query(
+        `${headSql} WHERE o.tenant_id = $1 AND o.id = $2 LIMIT 1`,
+        [tenantId, id],
+      );
+      if (rows.length === 0) {
+        rows = await tx.query(
+          `${headSql} WHERE o.tenant_id = $1 AND o."displayId" = $2 LIMIT 1`,
+          [tenantId, id],
+        );
+      }
+      if (rows.length === 0) return null;
+      const row = rows[0];
+      const orderId = row.id as string;
+
+      // Items + product(+category) + combo; variant attached below.
+      const itemRows = await tx.query(
+        `SELECT ${colsSql('i', ORDER_ITEM_SPEC)}, ` +
+          `${colsSql('p', DETAIL_PRODUCT_SPEC, 'prod__')}, ` +
+          'cat.name AS "cat__name", ' +
+          `${colsSql('cb', COMBO_SELECT_SPEC, 'combo__')}` +
+          ' FROM "OrderItem" i' +
+          ' LEFT JOIN "Product" p ON p.tenant_id = $1 AND p.id = i."productId"' +
+          ' LEFT JOIN "Category" cat ON cat.tenant_id = $1 AND cat.id = p."categoryId"' +
+          ' LEFT JOIN "Combo" cb ON cb.tenant_id = $1 AND cb.id = i."comboId"' +
+          ' WHERE i.tenant_id = $1 AND i."orderId" = $2' +
+          ' ORDER BY i."createdAt" ASC, i.id ASC',
+        [tenantId, orderId],
+      );
+      const variantIds = itemRows
+        .map((r) => r.variantId as string | null)
+        .filter((v): v is string => !!v);
+      const variants = await this.variantsTx(tx, tenantId, variantIds);
+      // variant.product { id, variants: active select + attr chain }
+      const variantProductIds = [
+        ...new Set(
+          [...variants.values()].map((v) => v.productId as string),
+        ),
+      ];
+      const activeByProduct = new Map<string, Row[]>();
+      if (variantProductIds.length > 0) {
+        const activeRows = await tx.query(
+          'SELECT id, "productId", image, images FROM "ProductVariant" ' +
+            'WHERE tenant_id = $1 AND "productId" = ANY($2::text[]) ' +
+            'AND "isActive" = true ORDER BY "sortOrder" ASC, id ASC',
+          [tenantId, variantProductIds],
+        );
+        const activeIds = activeRows.map((r) => r.id as string);
+        const avByVariant = new Map<string, Row[]>();
+        if (activeIds.length > 0) {
+          const avRows = await tx.query(
+            'SELECT pvav."variantId", av.value AS "av__value", ' +
+              'av."hexCode" AS "av__hexCode", a.name AS "a__name", ' +
+              'av.id AS "av__id", a.id AS "a__id" ' +
+              'FROM "ProductVariantAttributeValue" pvav' +
+              ' LEFT JOIN "AttributeValue" av' +
+              ' ON av.tenant_id = $1 AND av.id = pvav."attributeValueId"' +
+              ' LEFT JOIN "Attribute" a' +
+              ' ON a.tenant_id = $1 AND a.id = av."attributeId"' +
+              ' WHERE pvav.tenant_id = $1 AND pvav."variantId" = ANY($2::text[])' +
+              ' ORDER BY pvav."variantId" ASC, av."attributeId" ASC,' +
+              ' av."sortOrder" ASC, pvav.id ASC',
+            [tenantId, activeIds],
+          );
+          for (const r of avRows) {
+            const entry: Row = {
+              attributeValue:
+                r.av__id === null || r.av__id === undefined
+                  ? null
+                  : {
+                      value: r.av__value,
+                      hexCode: r.av__hexCode ?? null,
+                      attribute:
+                        r.a__id === null || r.a__id === undefined
+                          ? null
+                          : { name: r.a__name },
+                    },
+            };
+            const list = avByVariant.get(r.variantId as string) ?? [];
+            list.push(entry);
+            avByVariant.set(r.variantId as string, list);
+          }
+        }
+        for (const r of activeRows) {
+          const entry: Row = {
+            id: r.id,
+            image: r.image ?? null,
+            images: r.images ?? null,
+            attributeValues: avByVariant.get(r.id as string) ?? [],
+          };
+          const list = activeByProduct.get(r.productId as string) ?? [];
+          list.push(entry);
+          activeByProduct.set(r.productId as string, list);
+        }
+      }
+      for (const variant of variants.values()) {
+        // Prisma include order: scalars, product, attributeValues.
+        const { attributeValues, ...scalars } = variant;
+        const rebuilt: Row = {
+          ...scalars,
+          product: {
+            id: variant.productId,
+            variants: activeByProduct.get(variant.productId as string) ?? [],
+          },
+          attributeValues,
+        };
+        variants.set(variant.id as string, rebuilt);
+      }
+      const items = itemRows.map((r) => {
+        const item = mapSpecRow(r, ORDER_ITEM_SPEC);
+        const product = mapJoined(r, DETAIL_PRODUCT_SPEC, 'prod__');
+        if (product) {
+          product.category =
+            r.cat__name === null || r.cat__name === undefined
+              ? null
+              : { name: r.cat__name };
+        }
+        item.product = product;
+        item.combo = mapJoined(r, COMBO_SELECT_SPEC, 'combo__');
+        item.variant = r.variantId
+          ? (variants.get(r.variantId as string) ?? null)
+          : null;
+        return item;
+      });
+
+      const payments = await this.paymentsTx(tx, tenantId, [orderId], true);
+      const dispatchLogs = await this.dispatchLogsTx(tx, tenantId, [orderId]);
+      const dispatches = await this.dispatchesTx(tx, tenantId, [orderId]);
+      const shipments = await this.shipmentsTx(tx, tenantId, [orderId]);
+
+      // returnOfOrder / returnOrders: full order + status full.
+      const linkedSql =
+        `SELECT ${colsSql('o', ORDER_SPEC)}, ` +
+        `${colsSql('st', ORDER_STATUS_SPEC, 'status__')}` +
+        ' FROM "Order" o' +
+        ' LEFT JOIN "OrderStatus" st ON st.tenant_id = $1 AND st.id = o."statusId"';
+      const mapLinked = (r: Row): Row => ({
+        ...mapOrderRow(r),
+        status: mapJoined(r, ORDER_STATUS_SPEC, 'status__'),
+      });
+      let returnOfOrder: Row | null = null;
+      if (row.returnOfOrderId) {
+        const linked = await tx.query(
+          `${linkedSql} WHERE o.tenant_id = $1 AND o.id = $2 LIMIT 1`,
+          [tenantId, row.returnOfOrderId],
+        );
+        returnOfOrder = linked.length ? mapLinked(linked[0]) : null;
+      }
+      const returnOrderRows = await tx.query(
+        `${linkedSql} WHERE o.tenant_id = $1 AND o."returnOfOrderId" = $2` +
+          ' ORDER BY o."createdAt" ASC, o.id ASC',
+        [tenantId, orderId],
+      );
+
+      const returnRows = await tx.query(
+        'SELECT id, status::text AS status, ' +
+          `("receivedAt" AT TIME ZONE 'UTC') AS "receivedAt", items ` +
+          'FROM "Return" WHERE tenant_id = $1 AND "orderId" = $2 ' +
+          'AND status = ANY($3::"ReturnStatus"[]) ' +
+          'ORDER BY "createdAt" ASC, id ASC',
+        [tenantId, orderId, RECEIVED_RETURN_STATUSES],
+      );
+      const returns = returnRows.map((r) => ({
+        id: r.id,
+        status: r.status,
+        receivedAt:
+          r.receivedAt === null || r.receivedAt === undefined
+            ? null
+            : toDate(r.receivedAt),
+        items: r.items ?? null,
+      }));
+
+      // exchangeOfOrder select + status select + items selects.
+      let exchangeOfOrder: Row | null = null;
+      if (row.exchangeOfOrderId) {
+        const exRows = await tx.query(
+          `SELECT ${colsSql('o', EXCHANGE_ORDER_SPEC)}, ` +
+            `${colsSql('st', STATUS_SELECT_SPEC, 'status__')}` +
+            ' FROM "Order" o' +
+            ' LEFT JOIN "OrderStatus" st ON st.tenant_id = $1 AND st.id = o."statusId"' +
+            ' WHERE o.tenant_id = $1 AND o.id = $2 LIMIT 1',
+          [tenantId, row.exchangeOfOrderId],
+        );
+        if (exRows.length > 0) {
+          const exItemRows = await tx.query(
+            `SELECT ${colsSql('i', EXCHANGE_ITEM_SPEC)}, ` +
+              `${colsSql('p', EXCHANGE_PRODUCT_SPEC, 'prod__')}, ` +
+              `${colsSql('v', EXCHANGE_VARIANT_SPEC, 'var__')}` +
+              ' FROM "OrderItem" i' +
+              ' LEFT JOIN "Product" p ON p.tenant_id = $1 AND p.id = i."productId"' +
+              ' LEFT JOIN "ProductVariant" v ON v.tenant_id = $1 AND v.id = i."variantId"' +
+              ' WHERE i.tenant_id = $1 AND i."orderId" = $2' +
+              ' ORDER BY i."createdAt" ASC, i.id ASC',
+            [tenantId, row.exchangeOfOrderId],
+          );
+          exchangeOfOrder = {
+            ...mapSpecRow(exRows[0], EXCHANGE_ORDER_SPEC),
+            status: mapJoined(exRows[0], STATUS_SELECT_SPEC, 'status__'),
+            items: exItemRows.map((r) => ({
+              ...mapSpecRow(r, EXCHANGE_ITEM_SPEC),
+              product: mapJoined(r, EXCHANGE_PRODUCT_SPEC, 'prod__'),
+              variant: mapJoined(r, EXCHANGE_VARIANT_SPEC, 'var__'),
+            })),
+          };
+        }
+      }
+
+      const lock = mapJoined(row, EDIT_LOCK_SPEC, 'lock__');
+      if (lock) {
+        lock.user =
+          row.lockuser__firstName === null && row.lockuser__lastName === null
+            ? null
+            : {
+                firstName: row.lockuser__firstName ?? null,
+                lastName: row.lockuser__lastName ?? null,
+              };
+      }
+      return {
+        ...mapOrderRow(row),
+        customer: mapJoined(row, CUSTOMER_SELECT_SPEC, 'cust__'),
+        status: mapJoined(row, ORDER_STATUS_SPEC, 'status__'),
+        shipment: shipments.get(orderId) ?? null,
+        showroom: mapJoined(row, SHOWROOM_SELECT_SPEC, 'show__'),
+        assignee: mapJoined(row, USER_SELECT_SPEC, 'assignee__'),
+        items,
+        payments: payments.get(orderId) ?? [],
+        dispatchLogs: dispatchLogs.get(orderId) ?? [],
+        dispatches: dispatches.get(orderId) ?? [],
+        returnOfOrder,
+        returnOrders: returnOrderRows.map(mapLinked),
+        returns,
+        editLock: lock,
+        exchangeOfOrder,
+      };
+    });
+  }
+
+  /** Legacy timeline actors: id -> email select. */
+  async userEmailsByIds(tenantId: string, ids: string[]) {
+    return this.read(tenantId, async (tx) => {
+      const rows = await tx.query(
+        'SELECT id, email FROM "User" WHERE tenant_id = $1 AND id = ANY($2::text[])',
+        [tenantId, ids],
+      );
+      return rows.map((r) => ({ id: r.id as string, email: r.email as string }));
+    });
+  }
+
+  /** Payment recorders: id + name select. */
+  async userNamesByIds(tenantId: string, ids: string[]) {
+    return this.read(tenantId, async (tx) => {
+      const rows = await tx.query(
+        'SELECT id, "firstName", "lastName" FROM "User" ' +
+          'WHERE tenant_id = $1 AND id = ANY($2::text[])',
+        [tenantId, ids],
+      );
+      return rows.map((r) => ({
+        id: r.id as string,
+        firstName: r.firstName as string,
+        lastName: r.lastName as string,
       }));
     });
   }

@@ -48,6 +48,18 @@ import type {
  * tiebreaker is unreachable in practice; it keeps the ordering
  * total regardless.)
  *
+ * Packet14-E expansion (same 'warehouses.reads' closure): findAllBins,
+ * listBinLocations, listZones/listRacks/listShelves (parent-first IN
+ * assembly, never nested relational) and the zone/rack/shelf
+ * existence/duplicate guard reads inside create/update/delete.
+ * Guard reads were never atomic with their Prisma write (separate
+ * statements, READ COMMITTED, no lock held), so serving them from
+ * the read-only tenant tx changes no semantics; the write itself,
+ * bin move/delete guards (stock-adjacent) and warehouse slug guards
+ * stay on Prisma. Nested bins in hierarchy lists are full
+ * BinLocation rows (Prisma `bins: true`), order unspecified there;
+ * code/id order pins a deterministic one.
+ *
  * Failure contract: errors surface to the caller. There is no silent
  * fallback to Prisma on a Drizzle error — flipping the
  * 'warehouses.reads' closure flag off is the rollback. Selection
@@ -165,6 +177,81 @@ export type WarehouseDetailRow = WarehouseRow & {
   binLocations: BinLocationRow[];
 };
 
+
+/** Escape LIKE/ILIKE wildcards so a search term matches literally. */
+export function escapeWarehouseLike(value: string): string {
+  return value.replace(/[%_\\]/g, (c) => `\\${c}`);
+}
+
+export interface ZoneRow {
+  tenantId: string; id: string; warehouseId: string; name: string;
+  isActive: boolean; createdAt: Date; updatedAt: Date;
+}
+export interface RackRow {
+  tenantId: string; id: string; zoneId: string; name: string;
+  isActive: boolean; createdAt: Date; updatedAt: Date;
+}
+export interface ShelfRow {
+  tenantId: string; id: string; rackId: string; name: string;
+  isActive: boolean; createdAt: Date; updatedAt: Date;
+}
+
+const ZONE_COLUMNS = [
+  'tenant_id AS "tenantId"', 'id', '"warehouseId"', 'name', '"isActive"',
+  `("createdAt" AT TIME ZONE 'UTC') AS "createdAt"`,
+  `("updatedAt" AT TIME ZONE 'UTC') AS "updatedAt"`,
+].join(', ');
+const RACK_COLUMNS = [
+  'tenant_id AS "tenantId"', 'id', '"zoneId"', 'name', '"isActive"',
+  `("createdAt" AT TIME ZONE 'UTC') AS "createdAt"`,
+  `("updatedAt" AT TIME ZONE 'UTC') AS "updatedAt"`,
+].join(', ');
+const SHELF_COLUMNS = [
+  'tenant_id AS "tenantId"', 'id', '"rackId"', 'name', '"isActive"',
+  `("createdAt" AT TIME ZONE 'UTC') AS "createdAt"`,
+  `("updatedAt" AT TIME ZONE 'UTC') AS "updatedAt"`,
+].join(', ');
+
+function mapZoneRow(r: Record<string, unknown>): ZoneRow {
+  return { tenantId: r.tenantId as string, id: r.id as string,
+    warehouseId: r.warehouseId as string, name: r.name as string,
+    isActive: r.isActive as boolean, createdAt: toDate(r.createdAt),
+    updatedAt: toDate(r.updatedAt) };
+}
+function mapRackRow(r: Record<string, unknown>): RackRow {
+  return { tenantId: r.tenantId as string, id: r.id as string,
+    zoneId: r.zoneId as string, name: r.name as string,
+    isActive: r.isActive as boolean, createdAt: toDate(r.createdAt),
+    updatedAt: toDate(r.updatedAt) };
+}
+function mapShelfRow(r: Record<string, unknown>): ShelfRow {
+  return { tenantId: r.tenantId as string, id: r.id as string,
+    rackId: r.rackId as string, name: r.name as string,
+    isActive: r.isActive as boolean, createdAt: toDate(r.createdAt),
+    updatedAt: toDate(r.updatedAt) };
+}
+
+type Tx = { query: (sql: string, params?: unknown[]) => Promise<Record<string, unknown>[]> };
+
+async function binsFor(tx: Tx, tenantId: string, column: string, ids: string[]) {
+  if (!ids.length) return new Map<string, BinLocationRow[]>();
+  const rows = await tx.query(
+    `SELECT ${BIN_LOCATION_COLUMNS} FROM "BinLocation" b ` +
+      `WHERE b.tenant_id = $1 AND b."${column}" = ANY($2) ` +
+      `ORDER BY b.code ASC, b.id ASC`,
+    [tenantId, ids],
+  );
+  const by = new Map<string, BinLocationRow[]>();
+  for (const row of rows) {
+    const bin = mapBinLocationRow(row);
+    const key = bin[column as 'zoneId' | 'rackId' | 'shelfId'] as string;
+    const list = by.get(key) ?? [];
+    list.push(bin);
+    by.set(key, list);
+  }
+  return by;
+}
+
 const READ_OPTIONS = {
   accessMode: 'read-only',
   operationClass: 'read',
@@ -248,5 +335,269 @@ export class WarehousesDrizzleRepository {
       },
       READ_OPTIONS,
     );
+  }
+
+  /** findAllBins: filtered bins + warehouse/zone/rack/shelf {id,name}. */
+  async findAllBins(
+    tenantId: string,
+    filters: { warehouseId?: string; search?: string; isActive?: string;
+      zoneId?: string; rackId?: string; shelfId?: string },
+  ) {
+    return this.database.withTenant(tenantId, async (tx) => {
+      const params: unknown[] = [tenantId];
+      const where = ['b.tenant_id = $1'];
+      const eq = (col: string, v: unknown) => {
+        params.push(v); where.push(`b."${col}" = $${params.length}`);
+      };
+      if (filters.warehouseId) eq('warehouseId', filters.warehouseId);
+      if (filters.search) {
+        params.push(`%${escapeWarehouseLike(filters.search)}%`);
+        where.push(`b.code ILIKE $${params.length} ESCAPE '\\'`);
+      }
+      if (filters.isActive !== undefined) eq('isActive', filters.isActive === 'true');
+      if (filters.zoneId) eq('zoneId', filters.zoneId);
+      if (filters.rackId) eq('rackId', filters.rackId);
+      if (filters.shelfId) eq('shelfId', filters.shelfId);
+      const rows = await tx.query(
+        `SELECT ${BIN_LOCATION_COLUMNS}, ` +
+          `w.id AS "warehouse__id", w.name AS "warehouse__name", ` +
+          `z.id AS "zone__id", z.name AS "zone__name", ` +
+          `r.id AS "rack__id", r.name AS "rack__name", ` +
+          `sh.id AS "shelf__id", sh.name AS "shelf__name" ` +
+          `FROM "BinLocation" b ` +
+          `JOIN "Warehouse" w ON w.id = b."warehouseId" AND w.tenant_id = $1 ` +
+          `LEFT JOIN "Zone" z ON z.id = b."zoneId" AND z.tenant_id = $1 ` +
+          `LEFT JOIN "Rack" r ON r.id = b."rackId" AND r.tenant_id = $1 ` +
+          `LEFT JOIN "Shelf" sh ON sh.id = b."shelfId" AND sh.tenant_id = $1 ` +
+          `WHERE ${where.join(' AND ')} ORDER BY b.code ASC, b.id ASC`,
+        params,
+      );
+      const rel = (row: Record<string, unknown>, p: string) =>
+        row[`${p}__id`] == null ? null
+          : { id: row[`${p}__id`] as string, name: row[`${p}__name`] as string };
+      return rows.map((row) => ({
+        ...mapBinLocationRow(row),
+        warehouse: rel(row, 'warehouse'),
+        zone: rel(row, 'zone'),
+        rack: rel(row, 'rack'),
+        shelf: rel(row, 'shelf'),
+      }));
+    }, READ_OPTIONS);
+  }
+
+  /** listBinLocations: bins of one warehouse + zone/rack/shelf {id,name}. */
+  async listBinLocations(tenantId: string, warehouseId: string) {
+    return this.database.withTenant(tenantId, async (tx) => {
+      const rows = await tx.query(
+        `SELECT ${BIN_LOCATION_COLUMNS}, ` +
+          `z.id AS "zone__id", z.name AS "zone__name", ` +
+          `r.id AS "rack__id", r.name AS "rack__name", ` +
+          `sh.id AS "shelf__id", sh.name AS "shelf__name" ` +
+          `FROM "BinLocation" b ` +
+          `LEFT JOIN "Zone" z ON z.id = b."zoneId" AND z.tenant_id = $1 ` +
+          `LEFT JOIN "Rack" r ON r.id = b."rackId" AND r.tenant_id = $1 ` +
+          `LEFT JOIN "Shelf" sh ON sh.id = b."shelfId" AND sh.tenant_id = $1 ` +
+          `WHERE b.tenant_id = $1 AND b."warehouseId" = $2 ` +
+          `ORDER BY b.code ASC, b.id ASC`,
+        [tenantId, warehouseId],
+      );
+      const rel = (row: Record<string, unknown>, p: string) =>
+        row[`${p}__id`] == null ? null
+          : { id: row[`${p}__id`] as string, name: row[`${p}__name`] as string };
+      return rows.map((row) => ({
+        ...mapBinLocationRow(row),
+        zone: rel(row, 'zone'),
+        rack: rel(row, 'rack'),
+        shelf: rel(row, 'shelf'),
+      }));
+    }, READ_OPTIONS);
+  }
+
+  /** listZones: zones -> racks -> shelves -> bins, parent-first IN. */
+  async listZones(tenantId: string, warehouseId: string) {
+    return this.database.withTenant(tenantId, async (tx) => {
+      const zoneRows = await tx.query(
+        `SELECT ${ZONE_COLUMNS} FROM "Zone" WHERE tenant_id = $1 ` +
+          `AND "warehouseId" = $2 ORDER BY name ASC, id ASC`,
+        [tenantId, warehouseId],
+      );
+      const zones = zoneRows.map(mapZoneRow);
+      const rackRows = zones.length ? await tx.query(
+        `SELECT ${RACK_COLUMNS} FROM "Rack" WHERE tenant_id = $1 ` +
+          `AND "zoneId" = ANY($2) ORDER BY name ASC, id ASC`,
+        [tenantId, zones.map((z) => z.id)],
+      ) : [];
+      const racks = rackRows.map(mapRackRow);
+      const shelfRows = racks.length ? await tx.query(
+        `SELECT ${SHELF_COLUMNS} FROM "Shelf" WHERE tenant_id = $1 ` +
+          `AND "rackId" = ANY($2) ORDER BY name ASC, id ASC`,
+        [tenantId, racks.map((r) => r.id)],
+      ) : [];
+      const shelves = shelfRows.map(mapShelfRow);
+      const binsByShelf = await binsFor(tx, tenantId, 'shelfId', shelves.map((x) => x.id));
+      const shelvesByRack = new Map<string, unknown[]>();
+      for (const shelf of shelves) {
+        const list = shelvesByRack.get(shelf.rackId) ?? [];
+        list.push({ ...shelf, bins: binsByShelf.get(shelf.id) ?? [] });
+        shelvesByRack.set(shelf.rackId, list);
+      }
+      const racksByZone = new Map<string, unknown[]>();
+      for (const rack of racks) {
+        const list = racksByZone.get(rack.zoneId) ?? [];
+        list.push({ ...rack, shelves: shelvesByRack.get(rack.id) ?? [] });
+        racksByZone.set(rack.zoneId, list);
+      }
+      return zones.map((zone) => ({ ...zone, racks: racksByZone.get(zone.id) ?? [] }));
+    }, READ_OPTIONS);
+  }
+
+  /** listRacks: racks -> shelves -> bins, parent-first IN. */
+  async listRacks(tenantId: string, zoneId: string) {
+    return this.database.withTenant(tenantId, async (tx) => {
+      const rackRows = await tx.query(
+        `SELECT ${RACK_COLUMNS} FROM "Rack" WHERE tenant_id = $1 ` +
+          `AND "zoneId" = $2 ORDER BY name ASC, id ASC`,
+        [tenantId, zoneId],
+      );
+      const racks = rackRows.map(mapRackRow);
+      const shelfRows = racks.length ? await tx.query(
+        `SELECT ${SHELF_COLUMNS} FROM "Shelf" WHERE tenant_id = $1 ` +
+          `AND "rackId" = ANY($2) ORDER BY name ASC, id ASC`,
+        [tenantId, racks.map((r) => r.id)],
+      ) : [];
+      const shelves = shelfRows.map(mapShelfRow);
+      const binsByShelf = await binsFor(tx, tenantId, 'shelfId', shelves.map((x) => x.id));
+      const shelvesByRack = new Map<string, unknown[]>();
+      for (const shelf of shelves) {
+        const list = shelvesByRack.get(shelf.rackId) ?? [];
+        list.push({ ...shelf, bins: binsByShelf.get(shelf.id) ?? [] });
+        shelvesByRack.set(shelf.rackId, list);
+      }
+      return racks.map((rack) => ({ ...rack, shelves: shelvesByRack.get(rack.id) ?? [] }));
+    }, READ_OPTIONS);
+  }
+
+  /** listShelves: shelves -> bins, parent-first IN. */
+  async listShelves(tenantId: string, rackId: string) {
+    return this.database.withTenant(tenantId, async (tx) => {
+      const shelfRows = await tx.query(
+        `SELECT ${SHELF_COLUMNS} FROM "Shelf" WHERE tenant_id = $1 ` +
+          `AND "rackId" = $2 ORDER BY name ASC, id ASC`,
+        [tenantId, rackId],
+      );
+      const shelves = shelfRows.map(mapShelfRow);
+      const binsByShelf = await binsFor(tx, tenantId, 'shelfId', shelves.map((x) => x.id));
+      return shelves.map((shelf) => ({ ...shelf, bins: binsByShelf.get(shelf.id) ?? [] }));
+    }, READ_OPTIONS);
+  }
+
+  /* ── Hierarchy guard reads (packet14-E; writes stay Prisma) ── */
+
+  async zoneById(tenantId: string, id: string): Promise<ZoneRow | null> {
+    return this.database.withTenant(tenantId, async (tx) => {
+      const rows = await tx.query(
+        `SELECT ${ZONE_COLUMNS} FROM "Zone" WHERE tenant_id = $1 AND id = $2 LIMIT 1`,
+        [tenantId, id]);
+      return rows[0] ? mapZoneRow(rows[0]) : null;
+    }, READ_OPTIONS);
+  }
+
+  async zoneByWarehouseName(tenantId: string, warehouseId: string, name: string): Promise<ZoneRow | null> {
+    return this.database.withTenant(tenantId, async (tx) => {
+      const rows = await tx.query(
+        `SELECT ${ZONE_COLUMNS} FROM "Zone" WHERE tenant_id = $1 ` +
+          `AND "warehouseId" = $2 AND name = $3 LIMIT 1`,
+        [tenantId, warehouseId, name]);
+      return rows[0] ? mapZoneRow(rows[0]) : null;
+    }, READ_OPTIONS);
+  }
+
+  /** deleteZone guard shape: zone + racks/bins {id} lists. */
+  async zoneDeleteGuard(tenantId: string, id: string) {
+    return this.database.withTenant(tenantId, async (tx) => {
+      const rows = await tx.query(
+        `SELECT ${ZONE_COLUMNS} FROM "Zone" WHERE tenant_id = $1 AND id = $2 LIMIT 1`,
+        [tenantId, id]);
+      if (!rows[0]) return null;
+      const racks = await tx.query(
+        `SELECT id FROM "Rack" WHERE tenant_id = $1 AND "zoneId" = $2 ORDER BY id ASC`,
+        [tenantId, id]);
+      const bins = await tx.query(
+        `SELECT id FROM "BinLocation" WHERE tenant_id = $1 AND "zoneId" = $2 ORDER BY id ASC`,
+        [tenantId, id]);
+      return { ...mapZoneRow(rows[0]),
+        racks: racks.map((r) => ({ id: r.id as string })),
+        bins: bins.map((r) => ({ id: r.id as string })) };
+    }, READ_OPTIONS);
+  }
+
+  async rackById(tenantId: string, id: string): Promise<RackRow | null> {
+    return this.database.withTenant(tenantId, async (tx) => {
+      const rows = await tx.query(
+        `SELECT ${RACK_COLUMNS} FROM "Rack" WHERE tenant_id = $1 AND id = $2 LIMIT 1`,
+        [tenantId, id]);
+      return rows[0] ? mapRackRow(rows[0]) : null;
+    }, READ_OPTIONS);
+  }
+
+  async rackByZoneName(tenantId: string, zoneId: string, name: string): Promise<RackRow | null> {
+    return this.database.withTenant(tenantId, async (tx) => {
+      const rows = await tx.query(
+        `SELECT ${RACK_COLUMNS} FROM "Rack" WHERE tenant_id = $1 ` +
+          `AND "zoneId" = $2 AND name = $3 LIMIT 1`,
+        [tenantId, zoneId, name]);
+      return rows[0] ? mapRackRow(rows[0]) : null;
+    }, READ_OPTIONS);
+  }
+
+  async rackDeleteGuard(tenantId: string, id: string) {
+    return this.database.withTenant(tenantId, async (tx) => {
+      const rows = await tx.query(
+        `SELECT ${RACK_COLUMNS} FROM "Rack" WHERE tenant_id = $1 AND id = $2 LIMIT 1`,
+        [tenantId, id]);
+      if (!rows[0]) return null;
+      const shelves = await tx.query(
+        `SELECT id FROM "Shelf" WHERE tenant_id = $1 AND "rackId" = $2 ORDER BY id ASC`,
+        [tenantId, id]);
+      const bins = await tx.query(
+        `SELECT id FROM "BinLocation" WHERE tenant_id = $1 AND "rackId" = $2 ORDER BY id ASC`,
+        [tenantId, id]);
+      return { ...mapRackRow(rows[0]),
+        shelves: shelves.map((r) => ({ id: r.id as string })),
+        bins: bins.map((r) => ({ id: r.id as string })) };
+    }, READ_OPTIONS);
+  }
+
+  async shelfById(tenantId: string, id: string): Promise<ShelfRow | null> {
+    return this.database.withTenant(tenantId, async (tx) => {
+      const rows = await tx.query(
+        `SELECT ${SHELF_COLUMNS} FROM "Shelf" WHERE tenant_id = $1 AND id = $2 LIMIT 1`,
+        [tenantId, id]);
+      return rows[0] ? mapShelfRow(rows[0]) : null;
+    }, READ_OPTIONS);
+  }
+
+  async shelfByRackName(tenantId: string, rackId: string, name: string): Promise<ShelfRow | null> {
+    return this.database.withTenant(tenantId, async (tx) => {
+      const rows = await tx.query(
+        `SELECT ${SHELF_COLUMNS} FROM "Shelf" WHERE tenant_id = $1 ` +
+          `AND "rackId" = $2 AND name = $3 LIMIT 1`,
+        [tenantId, rackId, name]);
+      return rows[0] ? mapShelfRow(rows[0]) : null;
+    }, READ_OPTIONS);
+  }
+
+  async shelfDeleteGuard(tenantId: string, id: string) {
+    return this.database.withTenant(tenantId, async (tx) => {
+      const rows = await tx.query(
+        `SELECT ${SHELF_COLUMNS} FROM "Shelf" WHERE tenant_id = $1 AND id = $2 LIMIT 1`,
+        [tenantId, id]);
+      if (!rows[0]) return null;
+      const bins = await tx.query(
+        `SELECT id FROM "BinLocation" WHERE tenant_id = $1 AND "shelfId" = $2 ORDER BY id ASC`,
+        [tenantId, id]);
+      return { ...mapShelfRow(rows[0]),
+        bins: bins.map((r) => ({ id: r.id as string })) };
+    }, READ_OPTIONS);
   }
 }

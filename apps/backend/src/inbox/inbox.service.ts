@@ -182,11 +182,11 @@ export class InboxService {
    * 'inbox.reads' closure only; anything else is Prisma.
    * Scope is the safe pure-read cluster ONLY (overview,
    * conversation list/detail, thread pages, tags/saved
-   * replies/auto-reply rule lists, staff reads — see
+   * replies/auto-reply rule lists, staff reads; packet14 adds
+   * customerSummary + standalone guard/display reads — see
    * inbox-drizzle.repository.ts header for the full list and
-   * exclusions). Every write/send and every read inside a
-   * write closure stays on Prisma even with the closure
-   * enabled; customerSummary stays Prisma on both paths.
+   * exclusions). Every write/send itself stays on Prisma
+   * even with the closure enabled.
    * The 'inbox.reads' registry entry + env companions land
    * in the packet10 integration packet; defaults off
    * (fail-to-Prisma) until then.
@@ -876,10 +876,16 @@ export class InboxService {
         throw new BadRequestException('assignedToUserId is required for assign');
       }
       if (dto.assignedToUserId) {
-        const user = await this.prisma.userProfile.findFirst({
-          where: { tenantId, id: dto.assignedToUserId, status: 'active' },
-          select: { id: true },
-        });
+        const drizzle = this.drizzleRead();
+        const user = drizzle
+          ? await drizzle.repository.activeUserId(
+              tenantId,
+              dto.assignedToUserId,
+            )
+          : await this.prisma.userProfile.findFirst({
+              where: { tenantId, id: dto.assignedToUserId, status: 'active' },
+              select: { id: true },
+            });
         if (!user) throw new NotFoundException('Assignee not found');
       }
       data.assignedToUserId = dto.assignedToUserId;
@@ -904,8 +910,8 @@ export class InboxService {
   async getConversation(id: string) {
     const tenantId = requireTenantId();
     const drizzle = this.drizzleRead();
-    // customerSummary stays on Prisma on both paths (excluded
-    // cluster, see repository header); it needs the conversation
+    // customerSummary dual-path since packet14 (see repository
+    // header); it needs the conversation
     // row, so on the Drizzle path it starts after the detail read.
     let conversation: any;
     let messagesDesc: any[];
@@ -983,9 +989,12 @@ export class InboxService {
 
   async updateConversation(id: string, dto: UpdateConversationDto) {
     const tenantId = requireTenantId();
-    const existing = await this.prisma.inboxConversation.findFirst({
-      where: { tenantId, id },
-    });
+    const drizzle = this.drizzleRead();
+    const existing = drizzle
+      ? await drizzle.repository.conversationRow(tenantId, id)
+      : await this.prisma.inboxConversation.findFirst({
+          where: { tenantId, id },
+        });
     if (!existing) throw new NotFoundException('Conversation not found');
     if (
       dto.assignedToUserId === undefined &&
@@ -1093,9 +1102,12 @@ export class InboxService {
   ) {
     const tenantId = requireTenantId();
     await this.assertConversation(conversationId);
-    const message = await this.prisma.inboxMessage.findFirst({
-      where: { tenantId, conversationId, id: messageId },
-    });
+    const drizzle = this.drizzleRead();
+    const message = drizzle
+      ? await drizzle.repository.messageRow(tenantId, conversationId, messageId)
+      : await this.prisma.inboxMessage.findFirst({
+          where: { tenantId, conversationId, id: messageId },
+        });
     if (!message) throw new NotFoundException('Message not found');
     const metadata = asRecord(message.metadata);
     const attachment = asRecord(metadata.attachment);
@@ -1121,18 +1133,21 @@ export class InboxService {
       conversationId,
       channel: undefined,
     });
-    const [named] = await attachSenderNames(this.prisma as never, tenantId, [updated] as never);
+    const [named] = await this.namedRows(tenantId, [updated] as never);
     return realtimeMessage(named as never);
   }
 
   async assertConversation(id: string) {
     const tenantId = requireTenantId();
-    const conversation = await this.prisma.inboxConversation.findFirst({
-      where: { tenantId, id },
-      select: { id: true, channel: true },
-    });
-    if (!conversation) throw new NotFoundException('Conversation not found');
-    return conversation;
+    const drizzle = this.drizzleRead();
+    const row = drizzle
+      ? await drizzle.repository.conversationGuard(tenantId, id)
+      : await this.prisma.inboxConversation.findFirst({
+          where: { tenantId, id },
+          select: { id: true, channel: true },
+        });
+    if (!row) throw new NotFoundException('Conversation not found');
+    return { id: row.id, channel: row.channel };
   }
 
 
@@ -1403,14 +1418,24 @@ export class InboxService {
     conversationId: string,
     messageId: string,
   ) {
-    const conversation = await this.prisma.inboxConversation.findFirst({
-      where: { tenantId, id: conversationId },
-      select: { id: true, channel: true, lastMessagePreview: true },
-    });
-    if (!conversation) throw new NotFoundException('Conversation not found');
-    const message = await this.prisma.inboxMessage.findFirst({
-      where: { tenantId, conversationId, id: messageId },
-    });
+    const drizzle = this.drizzleRead();
+    const guard = drizzle
+      ? await drizzle.repository.conversationGuard(tenantId, conversationId)
+      : await this.prisma.inboxConversation.findFirst({
+          where: { tenantId, id: conversationId },
+          select: { id: true, channel: true, lastMessagePreview: true },
+        });
+    if (!guard) throw new NotFoundException('Conversation not found');
+    const conversation = {
+      id: guard.id,
+      channel: guard.channel,
+      lastMessagePreview: guard.lastMessagePreview,
+    };
+    const message = drizzle
+      ? await drizzle.repository.messageRow(tenantId, conversationId, messageId)
+      : await this.prisma.inboxMessage.findFirst({
+          where: { tenantId, conversationId, id: messageId },
+        });
     if (!message) throw new NotFoundException('Message not found');
     return { conversation, message };
   }
@@ -1749,10 +1774,16 @@ export class InboxService {
     let assignedToUserId: string | null | undefined;
     if (wantsAssign) {
       if (dto.assignedToUserId) {
-        const user = await this.prisma.userProfile.findFirst({
-          where: { tenantId, id: dto.assignedToUserId, status: 'active' },
-          select: { id: true },
-        });
+        const drizzle = this.drizzleRead();
+        const user = drizzle
+          ? await drizzle.repository.activeUserId(
+              tenantId,
+              dto.assignedToUserId,
+            )
+          : await this.prisma.userProfile.findFirst({
+              where: { tenantId, id: dto.assignedToUserId, status: 'active' },
+              select: { id: true },
+            });
         if (!user) throw new NotFoundException('Assignee not found');
       }
       assignedToUserId = dto.assignedToUserId ?? null;
@@ -1792,10 +1823,20 @@ export class InboxService {
    */
   async markCustomerRead(conversationId: string, at?: Date) {
     const tenantId = requireTenantId();
-    const conversation = await this.prisma.inboxConversation.findFirst({
-      where: { tenantId, id: conversationId },
-      select: { id: true, channel: true, customerReadThroughAt: true },
-    } as never);
+    const drizzle = this.drizzleRead();
+    const guard = drizzle
+      ? await drizzle.repository.conversationGuard(tenantId, conversationId)
+      : await this.prisma.inboxConversation.findFirst({
+          where: { tenantId, id: conversationId },
+          select: { id: true, channel: true, customerReadThroughAt: true },
+        } as never);
+    const conversation = guard
+      ? {
+          id: guard.id,
+          channel: guard.channel,
+          customerReadThroughAt: guard.customerReadThroughAt,
+        }
+      : null;
     if (!conversation) throw new NotFoundException('Conversation not found');
     const when = at ?? new Date();
     const current = (conversation as { customerReadThroughAt?: Date | null })
@@ -2031,10 +2072,13 @@ export class InboxService {
     const tenantId = requireTenantId();
     const name = dto.name?.trim();
     if (!name) throw new BadRequestException('name must not be empty');
-    const conversation = await this.prisma.inboxConversation.findFirst({
-      where: { tenantId, id },
-      select: { id: true },
-    });
+    const drizzle = this.drizzleRead();
+    const conversation = drizzle
+      ? await drizzle.repository.conversationGuard(tenantId, id)
+      : await this.prisma.inboxConversation.findFirst({
+          where: { tenantId, id },
+          select: { id: true },
+        });
     if (!conversation) throw new NotFoundException('Conversation not found');
 
     const tag = await this.prisma.inboxTag.upsert({
@@ -2139,10 +2183,13 @@ export class InboxService {
   }
 
   private async assertSavedReply(tenantId: string, id: string) {
-    const row = await this.prisma.inboxSavedReply.findFirst({
-      where: { tenantId, id },
-      select: { id: true },
-    });
+    const drizzle = this.drizzleRead();
+    const row = drizzle
+      ? await drizzle.repository.savedReplyId(tenantId, id)
+      : await this.prisma.inboxSavedReply.findFirst({
+          where: { tenantId, id },
+          select: { id: true },
+        });
     if (!row) throw new NotFoundException('Saved reply not found');
   }
 
@@ -2186,9 +2233,12 @@ export class InboxService {
 
   async updateAutoReplyRule(id: string, dto: UpdateAutoReplyRuleDto) {
     const tenantId = requireTenantId();
-    const existing = await this.prisma.inboxAutoReplyRule.findFirst({
-      where: { tenantId, id },
-    });
+    const drizzle = this.drizzleRead();
+    const existing = drizzle
+      ? await drizzle.repository.autoReplyRuleRow(tenantId, id)
+      : await this.prisma.inboxAutoReplyRule.findFirst({
+          where: { tenantId, id },
+        });
     if (!existing) throw new NotFoundException('Auto-reply rule not found');
     const data: Record<string, unknown> = {};
     if (dto.name !== undefined) {
@@ -2711,104 +2761,175 @@ export class InboxService {
     const variants = conversation.customerPhone
       ? phoneVariants(conversation.customerPhone)
       : [];
-    const profile = await this.resolveCustomerProfile(conversation);
+    // Packet14: customerSummary cluster dual-path. Both paths
+    // produce the exact Prisma shapes below; downstream
+    // aggregation/formatting is shared. The collect caller of
+    // resolveCustomerProfile stays Prisma (see repository).
+    const drizzle = this.drizzleRead();
+    let profile: Awaited<ReturnType<typeof this.resolveCustomerProfile>>;
+    let grouped: Array<{ statusId: string; _count: { _all: number } }>;
+    let recentOrders: Array<{
+      id: string;
+      displayId: string;
+      total: unknown;
+      paymentStatus: string;
+      createdAt: Date;
+      shippingAddress: unknown;
+      status: { name: string };
+    }>;
+    let addressRow: {
+      addressLine: string;
+      area: string | null;
+      thana: string | null;
+      district: string | null;
+    } | null;
+    let conversationRange: {
+      _min: { createdAt: Date | null };
+      _max: { createdAt: Date | null };
+      _count: { _all: number };
+    };
+    let statuses: Array<{ id: string; name: string }>;
+    let spentAgg: {
+      _sum: { total: unknown };
+      _min: { createdAt: Date | null };
+      _max: { createdAt: Date | null };
+    };
+    if (drizzle) {
+      const rows = await drizzle.repository.customerSummaryRows(
+        tenantId,
+        conversation.customerId,
+        variants,
+      );
+      if (!rows) {
+        return {
+          matched: false,
+          customer: null,
+          totalOrders: 0,
+          byStatus: {},
+          delivered: 0,
+          deliveredRatio: null,
+          returnedCancelledFailed: 0,
+          returnedCancelledFailedRatio: null,
+          recentOrders: [],
+          email: null,
+          dateOfBirth: null,
+          company: null,
+          address: null,
+          firstOrderAt: null,
+          lastOrderAt: null,
+          totalSpent: 0,
+          firstSeenAt: null,
+          lastSeenAt: null,
+          totalConversations: 0,
+        };
+      }
+      ({ profile, grouped, recentOrders, addressRow, conversationRange, statuses, spentAgg } = rows);
+    } else {
+      profile = await this.resolveCustomerProfile(conversation);
 
-    // Orders match by linked customer OR by phone in any order phone
-    // column, in any stored form. Guest orders (customerId null,
-    // guestPhone set) are included — that was the "0 orders" bug.
-    const orderWhere: Record<string, unknown> | null =
-      profile || variants.length
-        ? {
-            tenantId,
-            OR: [
-              ...(profile ? [{ customerId: profile.id }] : []),
-              ...(variants.length
-                ? [
-                    { customerPhone: { in: variants } },
-                    { guestPhone: { in: variants } },
-                    { secondaryPhone: { in: variants } },
-                  ]
-                : []),
-            ],
-          }
-        : null;
+      // Orders match by linked customer OR by phone in any order phone
+      // column, in any stored form. Guest orders (customerId null,
+      // guestPhone set) are included — that was the "0 orders" bug.
+      const orderWhere: Record<string, unknown> | null =
+        profile || variants.length
+          ? {
+              tenantId,
+              OR: [
+                ...(profile ? [{ customerId: profile.id }] : []),
+                ...(variants.length
+                  ? [
+                      { customerPhone: { in: variants } },
+                      { guestPhone: { in: variants } },
+                      { secondaryPhone: { in: variants } },
+                    ]
+                  : []),
+              ],
+            }
+          : null;
 
-    if (!orderWhere) {
-      return {
-        matched: false,
-        customer: null,
-        totalOrders: 0,
-        byStatus: {},
-        delivered: 0,
-        deliveredRatio: null,
-        returnedCancelledFailed: 0,
-        returnedCancelledFailedRatio: null,
-        recentOrders: [],
-        email: null,
-        dateOfBirth: null,
-        company: null,
-        address: null,
-        firstOrderAt: null,
-        lastOrderAt: null,
-        totalSpent: 0,
-        firstSeenAt: null,
-        lastSeenAt: null,
-        totalConversations: 0,
-      };
+      if (!orderWhere) {
+        return {
+          matched: false,
+          customer: null,
+          totalOrders: 0,
+          byStatus: {},
+          delivered: 0,
+          deliveredRatio: null,
+          returnedCancelledFailed: 0,
+          returnedCancelledFailedRatio: null,
+          recentOrders: [],
+          email: null,
+          dateOfBirth: null,
+          company: null,
+          address: null,
+          firstOrderAt: null,
+          lastOrderAt: null,
+          totalSpent: 0,
+          firstSeenAt: null,
+          lastSeenAt: null,
+          totalConversations: 0,
+        };
+      }
+
+      [grouped, recentOrders, addressRow, conversationRange] =
+          await Promise.all([
+          this.prisma.order.groupBy({
+            by: ['statusId'],
+            where: orderWhere as never,
+            _count: { _all: true },
+          }),
+          this.prisma.order.findMany({
+            where: orderWhere as never,
+            orderBy: { createdAt: 'desc' },
+            take: 10,
+            select: {
+              id: true,
+              displayId: true,
+              total: true,
+              paymentStatus: true,
+              createdAt: true,
+              shippingAddress: true,
+              status: { select: { name: true } },
+            },
+          }),
+          // Delivery address: default address book entry first, else the
+          // latest order's shipping snapshot. Never invented.
+          profile
+            ? this.prisma.customerAddress.findFirst({
+                where: { tenantId, customerProfileId: profile.id },
+                orderBy: [{ isDefault: 'desc' }, { createdAt: 'desc' }],
+                select: { addressLine: true, area: true, thana: true, district: true },
+              })
+            : Promise.resolve(null),
+          this.prisma.inboxConversation.aggregate({
+            where: {
+              tenantId,
+              ...(profile
+                ? { customerId: profile.id }
+                : variants.length
+                  ? { customerPhone: { in: variants } }
+                  : {}),
+            },
+            _min: { createdAt: true },
+            _max: { createdAt: true },
+            _count: { _all: true },
+          }),
+        ]);
+      const statusIds = grouped.map((g) => g.statusId);
+      statuses = statusIds.length
+        ? await this.prisma.orderStatus.findMany({
+            where: { tenantId, id: { in: statusIds } },
+            select: { id: true, name: true },
+          })
+        : [];
+      spentAgg = await this.prisma.order.aggregate({
+        where: orderWhere as never,
+        _sum: { total: true },
+        _min: { createdAt: true },
+        _max: { createdAt: true },
+      });
     }
 
-    const [grouped, recentOrders, addressRow, conversationRange] =
-      await Promise.all([
-        this.prisma.order.groupBy({
-          by: ['statusId'],
-          where: orderWhere as never,
-          _count: { _all: true },
-        }),
-        this.prisma.order.findMany({
-          where: orderWhere as never,
-          orderBy: { createdAt: 'desc' },
-          take: 10,
-          select: {
-            id: true,
-            displayId: true,
-            total: true,
-            paymentStatus: true,
-            createdAt: true,
-            shippingAddress: true,
-            status: { select: { name: true } },
-          },
-        }),
-        // Delivery address: default address book entry first, else the
-        // latest order's shipping snapshot. Never invented.
-        profile
-          ? this.prisma.customerAddress.findFirst({
-              where: { tenantId, customerProfileId: profile.id },
-              orderBy: [{ isDefault: 'desc' }, { createdAt: 'desc' }],
-              select: { addressLine: true, area: true, thana: true, district: true },
-            })
-          : Promise.resolve(null),
-        this.prisma.inboxConversation.aggregate({
-          where: {
-            tenantId,
-            ...(profile
-              ? { customerId: profile.id }
-              : variants.length
-                ? { customerPhone: { in: variants } }
-                : {}),
-          },
-          _min: { createdAt: true },
-          _max: { createdAt: true },
-          _count: { _all: true },
-        }),
-      ]);
-
-    const statusIds = grouped.map((g) => g.statusId);
-    const statuses = statusIds.length
-      ? await this.prisma.orderStatus.findMany({
-          where: { tenantId, id: { in: statusIds } },
-          select: { id: true, name: true },
-        })
-      : [];
     const nameById = new Map(statuses.map((s) => [s.id, s.name]));
 
     const byStatus: Record<string, number> = {};
@@ -2860,13 +2981,8 @@ export class InboxService {
           ])
         : null;
 
-    // Total spend across ALL matched orders (not just the recent 10).
-    const spentAgg = await this.prisma.order.aggregate({
-      where: orderWhere as never,
-      _sum: { total: true },
-      _min: { createdAt: true },
-      _max: { createdAt: true },
-    });
+    // Total spend across ALL matched orders (not just the recent
+    // 10) is in spentAgg from either path above.
 
     return {
       matched: profile !== null,

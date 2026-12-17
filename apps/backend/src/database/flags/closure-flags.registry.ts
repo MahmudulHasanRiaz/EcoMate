@@ -426,6 +426,18 @@ export const CLOSURE_REGISTRY = {
       'feed module closures served by Drizzle instead of Prisma.',
     expiry: 'Remove with the feed Prisma path at L3.',
   },
+  'dispatch.reads': {
+    owner: 'drizzle-migration',
+    description:
+      'dispatch module closures served by Drizzle instead of Prisma.',
+    expiry: 'Remove with the dispatch Prisma path at L3.',
+  },
+  'order-sms.reads': {
+    owner: 'drizzle-migration',
+    description:
+      'order-sms module closures served by Drizzle instead of Prisma.',
+    expiry: 'Remove with the order-sms Prisma path at L3.',
+  },
 } as const satisfies Record<string, ClosureDefinition>;
 
 export type ClosureKey = keyof typeof CLOSURE_REGISTRY;

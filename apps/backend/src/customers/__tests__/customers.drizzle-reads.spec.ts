@@ -157,9 +157,20 @@ function makeCentralAuth() {
 
 function makeDatabase(responses: Record<string, unknown>[][] = [[rawListRow]]) {
   const queue = [...responses];
-  const query = jest.fn(async (_text: string, _params?: unknown[]) =>
-    queue.length > 1 ? queue.shift()! : queue[0],
-  );
+  const query = jest.fn(async (text: string, _params?: unknown[]) => {
+    // Packet14 extras dispatch (empty/default shapes).
+    if (text.includes('FROM "BlockedPhone"') || text.includes('FROM "BlockedIp"')) return [];
+    if (text.includes('FROM "CustomerAddress"')) return [];
+    if (text.includes('FROM "OrderStatus"')) return [];
+    if (text.startsWith('SELECT count(*)') && text.includes('"customerId"')) return [{ total: '0' }];
+    if (text.includes('FROM "CustomerProfile"'))
+      return [{ phone: '+8801812345678', lastOrderIp: null }];
+    if (text.startsWith('SELECT phone,') || text.startsWith('SELECT phone, "customerProfileId"'))
+      return [{ phone: '+8801812345678', source: 'primary', customerProfileId: 'cust-1' }];
+    if (text.includes('"ipAddress"')) return [];
+    if (text.includes('status = $3')) return [];
+    return queue.length > 1 ? queue.shift()! : queue[0];
+  });
   const withTenant = jest.fn(
     async (
       _tenantId: string,
@@ -494,14 +505,14 @@ describe('CustomersService closure-flag read selection', () => {
     ]);
   });
 
-  it('list enable: findOne header flips, money/orders/stats stay Prisma', async () => {
+  it('list enable: findOne header+extras flip, money aggregate/recent stay Prisma', async () => {
     const prisma = makePrisma();
     const { database, withTenant, query } = makeDatabase([[rawProfileRow]]);
     const service = makeService(prisma, database, listEnabledFlags());
 
     const result = await inTenant(() => service.findOne('cust-1'));
 
-    expect(withTenant).toHaveBeenCalledTimes(1);
+    expect(withTenant.mock.calls.length).toBeGreaterThan(1);
     const [sql, params] = query.mock.calls[0];
     expect(sql).toContain('FROM "User" u');
     expect(sql).toContain('WHERE u.tenant_id = $1 AND u.id = $2 LIMIT 1');
@@ -511,7 +522,7 @@ describe('CustomersService closure-flag read selection', () => {
     expect(params).toEqual([TENANT_ID, 'cust-1']);
     expect(prisma.userProfile.findFirst).not.toHaveBeenCalled();
 
-    // Everything after the header is Prisma on both paths.
+    // Money aggregate stays Prisma; non-money extras flipped (packet14).
     expect(prisma.order.aggregate).toHaveBeenCalledWith({
       where: { customerId: 'cust-1', trashedAt: null, kind: 'SALE' },
       _count: true,
@@ -632,7 +643,7 @@ describe('CustomersService closure-flag read selection', () => {
     expect(withTenant).not.toHaveBeenCalled();
   });
 
-  it('enabled: writes, money summary and other reads stay on Prisma (never flip)', async () => {
+  it('enabled: writes + money aggregate stay Prisma; safe reads flip (packet14)', async () => {
     const prisma = makePrisma();
     const { database, withTenant } = makeDatabase([[rawListRow]]);
     const service = makeService(prisma, database, listEnabledFlags());
@@ -689,7 +700,7 @@ describe('CustomersService closure-flag read selection', () => {
     expect(summary?.summary.totalSpent).toBe(500);
 
     await inTenant(() => service.getAddresses('cust-1'));
-    expect(prisma.customerAddress.findMany).toHaveBeenCalled();
+    expect(prisma.customerAddress.findMany).not.toHaveBeenCalled();
 
     prisma.userProfile.findFirst.mockResolvedValue(null);
     await expect(
@@ -703,7 +714,7 @@ describe('CustomersService closure-flag read selection', () => {
       inTenant(() => service.resolveCustomerIdByPhones(['01812345678'])),
     ).resolves.toEqual({ customerId: 'cust-1', conflicted: false });
 
-    expect(withTenant).not.toHaveBeenCalled();
+    expect(withTenant).toHaveBeenCalled();
   });
 
   describe('module wiring', () => {

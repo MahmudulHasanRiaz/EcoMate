@@ -1,3 +1,4 @@
+import { Prisma } from '@prisma/client';
 import type { DatabaseService } from '../database/database.service';
 import type { TenantTx } from '../database/database.types';
 import type { ClosureFlagsService, ClosureKey } from '../database/flags';
@@ -6,8 +7,21 @@ import type { ResponseTimeStats } from './response-time-stats';
 
 /**
  * Drizzle read path for the Unified Inbox (packet10, dual-path
- * flag-off, products pattern). Covers the SAFE pure-read cluster
- * only — 35 Prisma sites:
+ * flag-off, products pattern). Packet10 covered the SAFE
+ * pure-read cluster — 35 Prisma sites. Packet14 extends the
+ * SAME 'inbox.reads' closure by 30 sites (65 total): the
+ * customerSummary cluster (9, Decimal ::text) plus standalone
+ * validation/existence/display reads that today run as
+ * separate non-transactional Prisma queries before a write
+ * (assignee/conversation/message/tag/saved-reply/auto-reply/
+ * entity guards, messageReactions, single-message sender
+ * names, websiteChatEnabled status-only, visitorOwnMessage,
+ * lookupKnownVisitor identity lookup). Converting only the
+ * read preserves today's race/atomicity exactly: no
+ * transaction spans read+write on the Prisma path either, no
+ * secret columns are selected, and no claim/lease/dedupe
+ * (exactly-once) read is touched. Writes/sends themselves
+ * stay Prisma. Packet10 list:
  * - InboxService.overview: 3 groupBy + aggregate + 4 counts.
  * - InboxService.listConversations: entity + connection
  *   validation reads, count, keyset list (tags + connection +
@@ -29,24 +43,26 @@ import type { ResponseTimeStats } from './response-time-stats';
  *
  * EXCLUSIONS — deliberately NOT converted, stay on Prisma:
  * - Every write, send, webhook ingest, OAuth/connect flow and
- *   every read inside a write/send closure (postMessage,
- *   react/edit/delete, handover, typing, markRead, bulk,
- *   updateConversation, tag/saved-reply/auto-reply writes and
- *   their existence checks, startConversation, collect,
- *   auto-reply matching, catalog resolve). No exactly-once,
- *   claim/lease or provider path is touched.
- * - listChannels / connectIntent / websiteChatEnabled: the
- *   connection rows feed webhook-heal + profile-picture
- *   backfill, which consume the encrypted provider token.
- *   This repository NEVER selects credentialRef /
- *   accessTokenEnc / refreshTokenEnc / scopes, so those reads
- *   cannot flip without splitting that internal contract.
- * - getConversation's customerSummary + resolveCustomerProfile
- *   (customer/order/address aggregates — money-adjacent ERP
- *   context, its own careful cluster) and the dashboard's
- *   fetchResponseTimeStats caller stay on Prisma on both
- *   paths, like media enrichment in products. getConversation
- *   is therefore not fully off Prisma when the flag is on.
+ *   every read that feeds a send/provider/exactly-once decision
+ *   (postMessage + catalog resolve, attemptSend/messagingWindow/
+ *   buildSendParts/latestInbound, auto-reply matching, ingest
+ *   dedupe/conversationByThread/findByClientMessageId,
+ *   startConversation reuse, collectFromMessage writes +
+ *   verify lookups, visitor-token resolution, connectIntent/
+ *   resolveEntityForAccount/link/disconnect connection rows).
+ *   Packet14 guard reads above are existence/display only.
+ * - listChannels / connectIntent: the connection rows feed
+ *   webhook-heal + profile-picture backfill, which consume the
+ *   encrypted provider token. This repository NEVER selects
+ *   credentialRef / accessTokenEnc / refreshTokenEnc / scopes,
+ *   so those reads cannot flip without splitting that
+ *   internal contract. (websiteChatEnabled flipped packet14
+ *   selecting status ONLY.)
+ * - resolveCustomerProfile's collect caller stays Prisma
+ *   (packet14 flips the same 3 profile queries only inside
+ *   customerSummaryRows) and the dashboard's
+ *   fetchResponseTimeStats caller stays Prisma (dashboard
+ *   module, outside inbox).
  * - Visitor-token conversation resolution, internal/support
  *   controller, media retention sweeps, events/presence.
  *
@@ -158,6 +174,31 @@ export function inboxDrizzleRead(
     );
   }
   return { repository, tenantId: requireTenantId() };
+}
+
+/**
+ * Selection for inbox reads whose tenantId arrives as a
+ * validated parameter (domain/context resolution upstream,
+ * e.g. websiteChatEnabled, messageReactions) rather than the
+ * ambient request context. Same flag, cohort checked against
+ * THAT tenant; never call with request-supplied tenant input.
+ */
+export function inboxDrizzleReadFor(
+  repository: InboxDrizzleRepository | undefined,
+  flags: ClosureFlagsService | undefined,
+  tenantId: string,
+): { repository: InboxDrizzleRepository; tenantId: string } | null {
+  if (!flags?.isClosureEnabled('inbox.reads' as ClosureKey, tenantId)) {
+    return null;
+  }
+  if (!repository) {
+    throw new Error(
+      'Closure "inbox.reads" is enabled but DatabaseService ' +
+        'is not wired into InboxModule; refusing to silently ' +
+        'fall back to Prisma',
+    );
+  }
+  return { repository, tenantId };
 }
 
 // ── Row shapes (Prisma model order) ─────────────────────────────
@@ -1490,6 +1531,500 @@ export class InboxDrizzleRepository {
           [tenantId, mediaIds],
         );
         return rows.map((r) => ({ id: r.id as string }));
+      },
+      READ_OPTIONS,
+    );
+  }
+
+  // ── Packet14 expansion (30 sites, same closure) ─────────────
+
+  /** Active assignee existence (bulkConversations + handover). */
+  async activeUserId(tenantId: string, userId: string) {
+    return this.database.withTenant(
+      tenantId,
+      async (tx) => {
+        const rows = await tx.query(
+          'SELECT u.id FROM "User" u ' +
+            'WHERE u.tenant_id = $1 AND u.id = $2 AND u.status = $3 LIMIT 1',
+          [tenantId, userId, 'active'],
+        );
+        return rows.length ? { id: rows[0].id as string } : null;
+      },
+      READ_OPTIONS,
+    );
+  }
+
+  /**
+   * Conversation guard superset (assertConversation,
+   * messageInConversation, addConversationTag,
+   * markCustomerRead); services project the exact Prisma
+   * select shape per caller.
+   */
+  async conversationGuard(tenantId: string, id: string) {
+    return this.database.withTenant(
+      tenantId,
+      async (tx) => {
+        const rows = await tx.query(
+          'SELECT c.id, c.channel, c."lastMessagePreview", ' +
+            `(c."customerReadThroughAt" AT TIME ZONE 'UTC') AS "customerReadThroughAt" ` +
+            'FROM "InboxConversation" c ' +
+            'WHERE c.tenant_id = $1 AND c.id = $2 LIMIT 1',
+          [tenantId, id],
+        );
+        if (!rows.length) return null;
+        const r = rows[0];
+        return {
+          id: r.id as string,
+          channel: r.channel as string,
+          lastMessagePreview: r.lastMessagePreview as string | null,
+          customerReadThroughAt: toDateOrNull(r.customerReadThroughAt),
+        };
+      },
+      READ_OPTIONS,
+    );
+  }
+
+  /** Full conversation scalar row (updateConversation existing). */
+  async conversationRow(tenantId: string, id: string) {
+    return this.database.withTenant(
+      tenantId,
+      async (tx) => {
+        const rows = await tx.query(
+          `SELECT ${CONVERSATION_COLUMNS} FROM "InboxConversation" c ` +
+            'WHERE c.tenant_id = $1 AND c.id = $2 LIMIT 1',
+          [tenantId, id],
+        );
+        if (!rows.length) return null;
+        const { connection: _connection, ...row } =
+          mapConversationRow(rows[0]);
+        return row;
+      },
+      READ_OPTIONS,
+    );
+  }
+
+  /**
+   * Full message row in one conversation
+   * (setMessageMediaStatus, messageInConversation,
+   * visitorOwnMessage).
+   */
+  async messageRow(
+    tenantId: string,
+    conversationId: string,
+    messageId: string,
+  ): Promise<InboxMessageRow | null> {
+    return this.database.withTenant(
+      tenantId,
+      async (tx) => {
+        const rows = await tx.query(
+          `SELECT ${MESSAGE_COLUMNS} FROM "InboxMessage" m ` +
+            'WHERE m.tenant_id = $1 AND m."conversationId" = $2 ' +
+            'AND m.id = $3 LIMIT 1',
+          [tenantId, conversationId, messageId],
+        );
+        return rows.length ? mapMessageRow(rows[0]) : null;
+      },
+      READ_OPTIONS,
+    );
+  }
+
+  /** Saved-reply existence (assertSavedReply). */
+  async savedReplyId(tenantId: string, id: string) {
+    return this.database.withTenant(
+      tenantId,
+      async (tx) => {
+        const rows = await tx.query(
+          'SELECT s.id FROM "InboxSavedReply" s ' +
+            'WHERE s.tenant_id = $1 AND s.id = $2 LIMIT 1',
+          [tenantId, id],
+        );
+        return rows.length ? { id: rows[0].id as string } : null;
+      },
+      READ_OPTIONS,
+    );
+  }
+
+  /** Full auto-reply rule row (updateAutoReplyRule existing). */
+  async autoReplyRuleRow(tenantId: string, id: string) {
+    return this.database.withTenant(
+      tenantId,
+      async (tx) => {
+        const rows = await tx.query(
+          'SELECT a.tenant_id AS "tenantId", a.id, a.name, ' +
+            'a."triggerKeywords", a."replyBody", a.channel, a."isEnabled", ' +
+            `(a."createdAt" AT TIME ZONE 'UTC') AS "createdAt", ` +
+            `(a."updatedAt" AT TIME ZONE 'UTC') AS "updatedAt" ` +
+            'FROM "InboxAutoReplyRule" a ' +
+            'WHERE a.tenant_id = $1 AND a.id = $2 LIMIT 1',
+          [tenantId, id],
+        );
+        if (!rows.length) return null;
+        const r = rows[0];
+        return {
+          tenantId: r.tenantId as string,
+          id: r.id as string,
+          name: r.name as string,
+          triggerKeywords: (r.triggerKeywords as string[]) ?? [],
+          replyBody: r.replyBody as string,
+          channel: r.channel as string | null,
+          isEnabled: r.isEnabled as boolean,
+          createdAt: toDate(r.createdAt),
+          updatedAt: toDate(r.updatedAt),
+        };
+      },
+      READ_OPTIONS,
+    );
+  }
+
+  /** Full sales-channel entity row (assertEntityForChannel). */
+  async entityRow(tenantId: string, id: string) {
+    return this.database.withTenant(
+      tenantId,
+      async (tx) => {
+        const rows = await tx.query(
+          'SELECT e.tenant_id AS "tenantId", e.id, e.channel, e.platform, ' +
+            'e.name, e.username, e.link, e.phone, e.address, e.note, ' +
+            'e."logoUrl", e.icon, e."isActive", e."sortOrder", ' +
+            `(e."createdAt" AT TIME ZONE 'UTC') AS "createdAt", ` +
+            `(e."updatedAt" AT TIME ZONE 'UTC') AS "updatedAt" ` +
+            'FROM "SalesChannelEntity" e ' +
+            'WHERE e.tenant_id = $1 AND e.id = $2 LIMIT 1',
+          [tenantId, id],
+        );
+        if (!rows.length) return null;
+        const r = rows[0];
+        return {
+          tenantId: r.tenantId as string,
+          id: r.id as string,
+          channel: r.channel as string,
+          platform: r.platform as string | null,
+          name: r.name as string,
+          username: r.username as string | null,
+          link: r.link as string | null,
+          phone: r.phone as string | null,
+          address: r.address as string | null,
+          note: r.note as string | null,
+          logoUrl: r.logoUrl as string | null,
+          icon: r.icon as string | null,
+          isActive: r.isActive as boolean,
+          sortOrder: r.sortOrder as number,
+          createdAt: toDate(r.createdAt),
+          updatedAt: toDate(r.updatedAt),
+        };
+      },
+      READ_OPTIONS,
+    );
+  }
+
+  /** Reactions for one message (messageReactions publish read). */
+  async messageReactions(tenantId: string, messageId: string) {
+    return this.database.withTenant(
+      tenantId,
+      async (tx) => {
+        const rows = await tx.query(
+          'SELECT r."messageId", r.emoji, r."actorType", r."actorKey", ' +
+            'r."actorUserId" FROM "InboxMessageReaction" r ' +
+            'WHERE r.tenant_id = $1 AND r."messageId" = $2 ' +
+            'ORDER BY r."createdAt" ASC, r.id ASC',
+          [tenantId, messageId],
+        );
+        return rows.map((r) => ({
+          messageId: r.messageId as string,
+          emoji: r.emoji as string,
+          actorType: r.actorType as string,
+          actorKey: r.actorKey as string,
+          actorUserId: r.actorUserId as string | null,
+        }));
+      },
+      READ_OPTIONS,
+    );
+  }
+
+  /**
+   * websiteChatEnabled: status ONLY — never credential/token/
+   * metadata columns. Prisma findFirst had no orderBy;
+   * stabilised oldest-first (the ensureWebsiteConnection row
+   * is the only WEBSITE row in practice).
+   */
+  async websiteConnectionStatus(tenantId: string) {
+    return this.database.withTenant(
+      tenantId,
+      async (tx) => {
+        const rows = await tx.query(
+          'SELECT conn.status FROM "InboxChannelConnection" conn ' +
+            'WHERE conn.tenant_id = $1 AND conn.channel = $2 ' +
+            'ORDER BY conn."createdAt" ASC, conn.id ASC LIMIT 1',
+          [tenantId, 'WEBSITE'],
+        );
+        return rows.length
+          ? { status: rows[0].status as string }
+          : null;
+      },
+      READ_OPTIONS,
+    );
+  }
+
+  /**
+   * lookupKnownVisitor's 4 sequential identity lookups in one
+   * read-only tx (fallback/clean logic stays in the service).
+   * findFirst order stabilised by id where Prisma had none.
+   */
+  async knownVisitorRows(tenantId: string, variants: string[]) {
+    return this.database.withTenant(
+      tenantId,
+      async (tx) => {
+        const linked = await tx.query(
+          'SELECT cp.id, cp.name FROM "CustomerPhone" ph ' +
+            'JOIN "CustomerProfile" cp ON cp.tenant_id = $1 ' +
+            'AND cp.id = ph."customerProfileId" ' +
+            'WHERE ph.tenant_id = $1 AND ph.phone = ANY($2::text[]) ' +
+            'ORDER BY cp.id ASC LIMIT 1',
+          [tenantId, variants],
+        );
+        const profile = await tx.query(
+          'SELECT cp.id, cp.name FROM "CustomerProfile" cp ' +
+            'WHERE cp.tenant_id = $1 AND cp.phone = ANY($2::text[]) ' +
+            'ORDER BY cp.id ASC LIMIT 1',
+          [tenantId, variants],
+        );
+        const prior = await tx.query(
+          'SELECT c."customerName", c."customerId" ' +
+            'FROM "InboxConversation" c ' +
+            'WHERE c.tenant_id = $1 AND c."customerPhone" = ANY($2::text[]) ' +
+            'AND c."customerName" IS NOT NULL ' +
+            'ORDER BY c."updatedAt" DESC, c.id DESC LIMIT 1',
+          [tenantId, variants],
+        );
+        const order = await tx.query(
+          'SELECT o."customerId", o."customerFirstName", ' +
+            'o."customerLastName", o."guestName" FROM "Order" o ' +
+            'WHERE o.tenant_id = $1 AND (o."customerPhone" = ANY($2::text[]) ' +
+            'OR o."guestPhone" = ANY($2::text[]) ' +
+            'OR o."secondaryPhone" = ANY($2::text[])) ' +
+            'ORDER BY o."createdAt" DESC, o.id DESC LIMIT 1',
+          [tenantId, variants],
+        );
+        const nameRow = (rows: Record<string, unknown>[]) =>
+          rows.length
+            ? {
+                id: rows[0].id as string,
+                name: rows[0].name as string,
+              }
+            : null;
+        return {
+          linked: nameRow(linked),
+          profile: nameRow(profile),
+          prior: prior.length
+            ? {
+                customerName: prior[0].customerName as string | null,
+                customerId: prior[0].customerId as string | null,
+              }
+            : null,
+          order: order.length
+            ? {
+                customerId: order[0].customerId as string | null,
+                customerFirstName: order[0].customerFirstName as
+                  | string
+                  | null,
+                customerLastName: order[0].customerLastName as
+                  | string
+                  | null,
+                guestName: order[0].guestName as string | null,
+              }
+            : null,
+        };
+      },
+      READ_OPTIONS,
+    );
+  }
+
+  /**
+   * customerSummary cluster (9 sites): profile resolution
+   * (by id / linked phone / primary phone — same queries as
+   * resolveCustomerProfile, whose collect caller stays
+   * Prisma), order groupBy + recent 10 + spent aggregate
+   * (Decimal total ::text -> Prisma.Decimal, exact shape),
+   * default address, conversation range, status names.
+   * Returns null when neither profile nor phone variants
+   * exist (the service's empty-summary branch). Recent-order
+   * ties stabilised by id DESC; no OFFSET anywhere.
+   */
+  async customerSummaryRows(
+    tenantId: string,
+    customerId: string | null,
+    variants: string[],
+  ) {
+    return this.database.withTenant(
+      tenantId,
+      async (tx) => {
+        const profileCols =
+          'cp.id, cp.name, cp.phone, cp.email, ' +
+          `(cp."dateOfBirth" AT TIME ZONE 'UTC') AS "dateOfBirth", cp.company`;
+        const mapProfile = (rows: Record<string, unknown>[]) =>
+          rows.length
+            ? {
+                id: rows[0].id as string,
+                name: rows[0].name as string,
+                phone: rows[0].phone as string,
+                email: rows[0].email as string | null,
+                dateOfBirth: toDateOrNull(rows[0].dateOfBirth),
+                company: rows[0].company as string | null,
+              }
+            : null;
+        let profile: ReturnType<typeof mapProfile> = null;
+        if (customerId) {
+          profile = mapProfile(
+            await tx.query(
+              `SELECT ${profileCols} FROM "CustomerProfile" cp ` +
+                'WHERE cp.tenant_id = $1 AND cp.id = $2 LIMIT 1',
+              [tenantId, customerId],
+            ),
+          );
+        }
+        if (!profile && variants.length) {
+          profile = mapProfile(
+            await tx.query(
+              `SELECT ${profileCols} FROM "CustomerPhone" ph ` +
+                'JOIN "CustomerProfile" cp ON cp.tenant_id = $1 ' +
+                'AND cp.id = ph."customerProfileId" ' +
+                'WHERE ph.tenant_id = $1 AND ph.phone = ANY($2::text[]) ' +
+                'ORDER BY cp.id ASC LIMIT 1',
+              [tenantId, variants],
+            ),
+          );
+          if (!profile) {
+            profile = mapProfile(
+              await tx.query(
+                `SELECT ${profileCols} FROM "CustomerProfile" cp ` +
+                  'WHERE cp.tenant_id = $1 AND cp.phone = ANY($2::text[]) ' +
+                  'ORDER BY cp.id ASC LIMIT 1',
+                [tenantId, variants],
+              ),
+            );
+          }
+        }
+        if (!profile && variants.length === 0) return null;
+
+        const params: unknown[] = [tenantId];
+        const ors: string[] = [];
+        if (profile) {
+          params.push(profile.id);
+          ors.push(`o."customerId" = $${params.length}`);
+        }
+        if (variants.length) {
+          params.push(variants);
+          const v = `$${params.length}::text[]`;
+          ors.push(
+            `o."customerPhone" = ANY(${v})`,
+            `o."guestPhone" = ANY(${v})`,
+            `o."secondaryPhone" = ANY(${v})`,
+          );
+        }
+        const orderWhere =
+          `o.tenant_id = $1 AND (${ors.join(' OR ')})`;
+
+        const groupedRows = await tx.query(
+          'SELECT o."statusId", count(*)::text AS total FROM "Order" o ' +
+            `WHERE ${orderWhere} GROUP BY o."statusId" ` +
+            'ORDER BY o."statusId" ASC',
+          params,
+        );
+        const recentRows = await tx.query(
+          'SELECT o.id, o."displayId", o.total::text AS total, ' +
+            'o."paymentStatus"::text AS "paymentStatus", ' +
+            `(o."createdAt" AT TIME ZONE 'UTC') AS "createdAt", ` +
+            'o."shippingAddress", st.name AS "statusName" ' +
+            'FROM "Order" o ' +
+            'LEFT JOIN "OrderStatus" st ON st.tenant_id = $1 ' +
+            'AND st.id = o."statusId" ' +
+            `WHERE ${orderWhere} ` +
+            'ORDER BY o."createdAt" DESC, o.id DESC LIMIT 10',
+          params,
+        );
+        const addressRows = profile
+          ? await tx.query(
+              'SELECT a."addressLine", a.area, a.thana, a.district ' +
+                'FROM "CustomerAddress" a ' +
+                'WHERE a.tenant_id = $1 AND a."customerProfileId" = $2 ' +
+                'ORDER BY a."isDefault" DESC, a."createdAt" DESC, a.id DESC ' +
+                'LIMIT 1',
+              [tenantId, profile.id],
+            )
+          : [];
+        const rangeRows = await tx.query(
+          'SELECT (min(c."createdAt") AT TIME ZONE \'UTC\') AS "minCreatedAt", ' +
+            '(max(c."createdAt") AT TIME ZONE \'UTC\') AS "maxCreatedAt", ' +
+            'count(*)::text AS total FROM "InboxConversation" c ' +
+            'WHERE c.tenant_id = $1' +
+            (profile
+              ? ' AND c."customerId" = $2'
+              : ' AND c."customerPhone" = ANY($2::text[])'),
+          [tenantId, profile ? profile.id : variants],
+        );
+        const statusIds = groupedRows.map((r) => r.statusId as string);
+        const statusRows = statusIds.length
+          ? await tx.query(
+              'SELECT st.id, st.name FROM "OrderStatus" st ' +
+                'WHERE st.tenant_id = $1 AND st.id = ANY($2::text[])',
+              [tenantId, statusIds],
+            )
+          : [];
+        const spentRows = await tx.query(
+          'SELECT sum(o.total)::text AS "sumTotal", ' +
+            '(min(o."createdAt") AT TIME ZONE \'UTC\') AS "minCreatedAt", ' +
+            '(max(o."createdAt") AT TIME ZONE \'UTC\') AS "maxCreatedAt" ' +
+            `FROM "Order" o WHERE ${orderWhere}`,
+          params,
+        );
+        const spent = spentRows[0] ?? {};
+        const range = rangeRows[0] ?? {};
+        return {
+          profile,
+          grouped: groupedRows.map((r) => ({
+            statusId: r.statusId as string,
+            _count: { _all: Number(r.total ?? 0) },
+          })),
+          recentOrders: recentRows.map((r) => ({
+            id: r.id as string,
+            displayId: r.displayId as string,
+            total: new Prisma.Decimal(r.total as string),
+            paymentStatus: r.paymentStatus as string,
+            createdAt: toDate(r.createdAt),
+            shippingAddress: r.shippingAddress ?? null,
+            // Corrupt cross-tenant/missing status reads as a
+            // null name, never another tenant's status name;
+            // Prisma include would 500 on a dangling FK, which
+            // cannot exist under the FK — stated deviation.
+            status: { name: (r.statusName as string | null) ?? 'Unknown' },
+          })),
+          addressRow: addressRows.length
+            ? {
+                addressLine: addressRows[0].addressLine as string,
+                area: addressRows[0].area as string | null,
+                thana: addressRows[0].thana as string | null,
+                district: addressRows[0].district as string | null,
+              }
+            : null,
+          conversationRange: {
+            _min: { createdAt: toDateOrNull(range.minCreatedAt) },
+            _max: { createdAt: toDateOrNull(range.maxCreatedAt) },
+            _count: { _all: Number(range.total ?? 0) },
+          },
+          statuses: statusRows.map((r) => ({
+            id: r.id as string,
+            name: r.name as string,
+          })),
+          spentAgg: {
+            _sum: {
+              total:
+                spent.sumTotal === null || spent.sumTotal === undefined
+                  ? null
+                  : new Prisma.Decimal(spent.sumTotal as string),
+            },
+            _min: { createdAt: toDateOrNull(spent.minCreatedAt) },
+            _max: { createdAt: toDateOrNull(spent.maxCreatedAt) },
+          },
+        };
       },
       READ_OPTIONS,
     );

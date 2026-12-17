@@ -10,7 +10,7 @@
  * match reuses the existing row; anything else becomes a new row. The book only
  * ever grows — a new order can never replace or remove an existing address.
  */
-import { Injectable } from '@nestjs/common';
+import { Inject, Injectable, Optional } from '@nestjs/common';
 import { PrismaService } from '../prisma/prisma.service';
 import type { Prisma } from '@prisma/client';
 import {
@@ -18,6 +18,11 @@ import {
   readAddressBlob,
   type AddressInput,
 } from './customer-address.util';
+import { DATABASE_SERVICE } from '../database/database.module';
+import type { DatabaseService } from '../database/database.service';
+import { CLOSURE_FLAGS, type ClosureFlagsService } from '../database/flags';
+import { getTenantContext, requireTenantId } from '../tenancy/tenant-context';
+import { CustomersDrizzleRepository } from './customers-drizzle.repository';
 
 export type CustomerAddressType = 'SHIPPING' | 'BILLING';
 
@@ -30,7 +35,17 @@ export interface SyncFromOrderInput {
 
 @Injectable()
 export class CustomerAddressService {
-  constructor(private readonly prisma: PrismaService) {}
+  private readonly drizzleReads?: CustomersDrizzleRepository;
+
+  constructor(
+    private readonly prisma: PrismaService,
+    @Optional() @Inject(DATABASE_SERVICE) database?: DatabaseService,
+    @Optional() @Inject(CLOSURE_FLAGS) private flags?: ClosureFlagsService,
+  ) {
+    this.drizzleReads = database
+      ? new CustomersDrizzleRepository(database)
+      : undefined;
+  }
 
   /**
    * Enrich the address book from an order. Safe to call for every order.
@@ -97,6 +112,23 @@ export class CustomerAddressService {
 
   /** Full address book, shipping first, default first within each role. */
   async list(customerProfileId: string) {
+    // Packet14: read-only list dual-paths under 'customers.reads';
+    // every write below (sync/setDefault/update/remove) and its
+    // internal checks stay Prisma — never split a write closure.
+    const tenantId = getTenantContext()?.tenantId;
+    if (this.flags?.isClosureEnabled('customers.reads', tenantId)) {
+      if (!this.drizzleReads) {
+        throw new Error(
+          'Closure "customers.reads" is enabled but DatabaseService ' +
+            'is not wired into CustomersModule; refusing to silently ' +
+            'fall back to Prisma',
+        );
+      }
+      return this.drizzleReads.customerAddresses(
+        requireTenantId(),
+        customerProfileId,
+      );
+    }
     return this.prisma.customerAddress.findMany({
       where: { customerProfileId },
       orderBy: [{ type: 'asc' }, { isDefault: 'desc' }, { createdAt: 'asc' }],

@@ -3,9 +3,11 @@ import type { DatabaseService } from '../database/database.service';
 
 /**
  * Drizzle read path for suppliers (packet3, dual-path flag-off,
- * brands/employees pattern). Covers findAll + findOne reads only;
- * create/update/remove/createPayment/getPayments/getPayment stay on
- * Prisma (update/remove only inherit the flipped findOne existence /
+ * brands/employees pattern). Covers findAll + findOne; packet14-E
+ * adds getPayments + getPayment (same payment/invoice Decimal
+ * passthrough findOne already serves — no money computation, no
+ * settlement). create/update/remove/createPayment stay on Prisma
+ * (update/remove only inherit the flipped findOne existence /
  * _count check — they were never atomic with it on the Prisma path
  * either).
  *
@@ -425,5 +427,85 @@ export class SuppliersDrizzleRepository {
       },
       READ_OPTIONS,
     );
+  }
+
+  /**
+   * getPayments (packet14-E): supplier existence + paginated payments
+   * with invoices + count, one read-only tx. Null = supplier missing
+   * (service throws identical 404). Payment order createdAt desc +
+   * id DESC tiebreaker; invoices id ASC (findOne precedent).
+   */
+  async getPayments(tenantId: string, supplierId: string, page: number, perPage: number) {
+    return this.database.withTenant(tenantId, async (tx) => {
+      const supplierRows = await tx.query(
+        `SELECT id FROM "Supplier" WHERE tenant_id = $1 AND id = $2 LIMIT 1`,
+        [tenantId, supplierId]);
+      if (supplierRows.length === 0) return null;
+      const paymentRows = await tx.query(
+        `SELECT ${PAYMENT_COLUMNS} FROM "SupplierPayment" ` +
+          `WHERE tenant_id = $1 AND "supplierId" = $2 ` +
+          `ORDER BY "createdAt" DESC, id DESC LIMIT $3 OFFSET $4`,
+        [tenantId, supplierId, perPage, (page - 1) * perPage]);
+      const countRows = await tx.query(
+        `SELECT count(*)::text AS total FROM "SupplierPayment" ` +
+          `WHERE tenant_id = $1 AND "supplierId" = $2`,
+        [tenantId, supplierId]);
+      const total = Number(countRows[0]?.total ?? 0);
+      const invoicesByPayment = new Map<string, SupplierPaymentInvoiceRow[]>();
+      if (paymentRows.length > 0) {
+        const invoiceRows = await tx.query(
+          `SELECT ${INVOICE_COLUMNS} FROM "SupplierPaymentInvoice" ` +
+            `WHERE tenant_id = $1 AND "paymentId" = ANY($2) ORDER BY id ASC`,
+          [tenantId, paymentRows.map((row) => row.id as string)]);
+        for (const invoiceRow of invoiceRows) {
+          const invoice = mapSupplierPaymentInvoiceRow(invoiceRow);
+          const list = invoicesByPayment.get(invoice.paymentId);
+          if (list) list.push(invoice);
+          else invoicesByPayment.set(invoice.paymentId, [invoice]);
+        }
+      }
+      return {
+        data: paymentRows.map((row) =>
+          mapSupplierPaymentRow(row, invoicesByPayment.get(row.id as string) ?? [])),
+        meta: { total, page, perPage, totalPages: Math.ceil(total / perPage) },
+      };
+    }, READ_OPTIONS);
+  }
+
+  /**
+   * getPayment (packet14-E): payment + invoices + supplier
+   * {id,name,slug}, or null (identical 404). Include key order
+   * invoices then supplier, as Prisma returns.
+   */
+  async getPayment(tenantId: string, paymentId: string) {
+    return this.database.withTenant(tenantId, async (tx) => {
+      const rows = await tx.query(
+        `SELECT p.tenant_id AS "tenantId", p.id, p."supplierId", ` +
+          `p.amount::text AS amount, ` +
+          `(p."paidAt" AT TIME ZONE 'UTC') AS "paidAt", ` +
+          `p."paymentMethod", p."accountId", p.reference, p.notes, ` +
+          `p."journalEntryId", p."reversalJournalEntryId", ` +
+          `(p."createdAt" AT TIME ZONE 'UTC') AS "createdAt", ` +
+          `s.id AS "supplier__id", s.name AS "supplier__name", ` +
+          `s.slug AS "supplier__slug" ` +
+          `FROM "SupplierPayment" p ` +
+          `JOIN "Supplier" s ON s.id = p."supplierId" AND s.tenant_id = $1 ` +
+          `WHERE p.tenant_id = $1 AND p.id = $2 LIMIT 1`,
+        [tenantId, paymentId]);
+      if (rows.length === 0) return null;
+      const invoiceRows = await tx.query(
+        `SELECT ${INVOICE_COLUMNS} FROM "SupplierPaymentInvoice" ` +
+          `WHERE tenant_id = $1 AND "paymentId" = $2 ORDER BY id ASC`,
+        [tenantId, paymentId]);
+      const row = rows[0];
+      return {
+        ...mapSupplierPaymentRow(row, invoiceRows.map(mapSupplierPaymentInvoiceRow)),
+        supplier: {
+          id: row['supplier__id'] as string,
+          name: row['supplier__name'] as string,
+          slug: row['supplier__slug'] as string,
+        },
+      };
+    }, READ_OPTIONS);
   }
 }

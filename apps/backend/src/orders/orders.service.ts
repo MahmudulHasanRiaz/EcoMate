@@ -1759,11 +1759,17 @@ export class OrdersService {
       },
     } satisfies Prisma.OrderInclude;
 
-    let order = await this.prisma.order.findUnique({
-      where: { id },
-      include,
-    });
-    if (!order) {
+    // Packet14: deep detail dual-paths under 'orders.reads'
+    // (id + displayId fallback inside the repository, same
+    // shape); authorisation/lock/strip/transform below shared.
+    const drizzleDetail = this.drizzleRead();
+    let order: any = drizzleDetail
+      ? await drizzleDetail.repository.findOneDetail(drizzleDetail.tenantId, id)
+      : await this.prisma.order.findUnique({
+          where: { id },
+          include,
+        });
+    if (!order && !drizzleDetail) {
       // Display-id deep-link (admin detail opened by order number, e.g.
       // /admin/op/orders/ORD-261112-0002): when no row has this UUID,
       // fall back to an exact displayId lookup. displayId is @unique, so
@@ -1875,16 +1881,21 @@ export class OrdersService {
           ),
         ];
         const userDelegate = (this.prisma as any)?.userProfile;
+        const drizzleRecorders = this.drizzleRead();
         if (
           staffIds.length > 0 &&
-          typeof userDelegate?.findMany === 'function'
+          (drizzleRecorders || typeof userDelegate?.findMany === 'function')
         ) {
-          const recorders = await userDelegate
-            .findMany({
-              where: { id: { in: staffIds } },
-              select: { id: true, firstName: true, lastName: true },
-            })
-            .catch(() => [] as any[]);
+          const recorders = drizzleRecorders
+            ? await drizzleRecorders.repository
+                .userNamesByIds(drizzleRecorders.tenantId, staffIds)
+                .catch(() => [] as any[])
+            : await userDelegate
+                .findMany({
+                  where: { id: { in: staffIds } },
+                  select: { id: true, firstName: true, lastName: true },
+                })
+                .catch(() => [] as any[]);
           const byId = new Map(recorders.map((u: any) => [u.id, u]));
           (transformed as any).payments = payments.map((p) => ({
             ...p,
@@ -1930,14 +1941,19 @@ export class OrdersService {
       }
     }
     if (ids.size === 0) return timeline;
+    const drizzle = this.drizzleRead();
     const delegate = (this.prisma as any)?.userProfile;
-    if (typeof delegate?.findMany !== 'function') return timeline;
-    const users = await delegate
-      .findMany({
-        where: { id: { in: [...ids] } },
-        select: { id: true, email: true },
-      })
-      .catch(() => [] as { id: string; email: string }[]);
+    if (!drizzle && typeof delegate?.findMany !== 'function') return timeline;
+    const users = drizzle
+      ? await drizzle.repository
+          .userEmailsByIds(drizzle.tenantId, [...ids])
+          .catch(() => [] as { id: string; email: string }[])
+      : await delegate
+          .findMany({
+            where: { id: { in: [...ids] } },
+            select: { id: true, email: true },
+          })
+          .catch(() => [] as { id: string; email: string }[]);
     if (users.length === 0) return timeline;
     const emailById = new Map(users.map((u) => [u.id, u.email]));
     return timeline.map((e) => {

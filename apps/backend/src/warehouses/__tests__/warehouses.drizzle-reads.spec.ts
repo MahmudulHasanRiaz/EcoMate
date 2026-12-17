@@ -29,8 +29,8 @@ import {
  * the matrix below is the production selection logic, not a stub of
  * it.
  *
- * READS ONLY, stock-adjacent caution: only findAll/findOne can flip;
- * the writes-stay-on-Prisma test also pins findAllBins/listZones.
+ * READS ONLY, stock-adjacent caution: packet14-E also flips
+ * findAllBins/listZones etc.; writes-stay-on-Prisma test pins that.
  *
  * 'warehouses.reads' is registered in the shipped registry;
  * enabled-path tests pass an injected registry containing the key,
@@ -672,10 +672,12 @@ describe('WarehousesService closure-flag read selection', () => {
     expect(prisma.warehouse.findMany).not.toHaveBeenCalled();
   });
 
-  it('enabled: writes and other reads stay on Prisma; remove inherits only the flipped existence check', async () => {
+  it('enabled: writes stay on Prisma, expanded reads flip; remove inherits flipped existence check', async () => {
     const prisma = makePrisma();
     prisma.warehouse.findFirst.mockResolvedValue(null);
-    const { database, withTenant } = makeDatabase([[rawWarehouse], [rawBin]]);
+    const { database, withTenant } = makeDatabase([
+      [rawBin], [], [rawWarehouse], [rawBin],
+    ]);
     const service = new WarehousesService(
       prisma as never,
       database as never,
@@ -688,16 +690,17 @@ describe('WarehousesService closure-flag read selection', () => {
     expect(prisma.warehouse.create).toHaveBeenCalledTimes(1);
     expect(withTenant).not.toHaveBeenCalled();
 
+    // Packet14-E expansion: bin/hierarchy reads flip to Drizzle.
     await inTenant(() => service.findAllBins('wh-1'));
-    expect(prisma.binLocation.findMany).toHaveBeenCalledTimes(1);
+    expect(prisma.binLocation.findMany).not.toHaveBeenCalled();
     await inTenant(() => service.listZones('wh-1'));
-    expect(prisma.zone.findMany).toHaveBeenCalledTimes(1);
-    expect(withTenant).not.toHaveBeenCalled();
+    expect(prisma.zone.findMany).not.toHaveBeenCalled();
+    expect(withTenant).toHaveBeenCalledTimes(2);
 
     await expect(inTenant(() => service.remove('wh-1'))).resolves.toEqual({
       id: 'prisma-row',
     });
-    expect(withTenant).toHaveBeenCalledTimes(1);
+    expect(withTenant).toHaveBeenCalledTimes(3);
     expect(prisma.warehouse.delete).toHaveBeenCalledWith({
       where: { id: 'wh-1' },
     });

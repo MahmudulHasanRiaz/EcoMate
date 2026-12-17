@@ -19,9 +19,10 @@ import {
  * fallback, reactions/sender names, staffName, tags/saved
  * replies/auto-reply lists, staffCandidates/Performance,
  * listEntities, messagePage, messagesAfter (delta cursor),
- * stampAttachmentStatus media lookup. Writes/sends and
- * listChannels stay on Prisma even with the closure enabled
- * (asserted via listTags-adjacent write + listChannels).
+ * stampAttachmentStatus media lookup. Packet14 adds
+ * customerSummary + guard/display reads (30 sites). Writes/
+ * sends themselves and listChannels stay on Prisma even with
+ * the closure enabled (asserted via tag write + listChannels).
  *
  * 'inbox.reads' is NOT in the shipped registry yet — its
  * registry entry and env pass-throughs land in the packet10
@@ -120,8 +121,28 @@ function makePrisma() {
       upsert: jest.fn().mockResolvedValue({ id: 'tag-1' }),
     },
     inboxConversationTag: { upsert: jest.fn().mockResolvedValue({}) },
-    inboxSavedReply: { findMany: jest.fn().mockResolvedValue([]) },
-    inboxAutoReplyRule: { findMany: jest.fn().mockResolvedValue([]) },
+    inboxSavedReply: {
+      findMany: jest.fn().mockResolvedValue([]),
+      findFirst: jest.fn().mockResolvedValue(null),
+    },
+    inboxAutoReplyRule: {
+      findMany: jest.fn().mockResolvedValue([]),
+      findFirst: jest.fn().mockResolvedValue(null),
+      update: jest.fn().mockResolvedValue({ id: 'rule-1' }),
+    },
+    customerProfile: { findFirst: jest.fn().mockResolvedValue(null) },
+    customerPhone: { findFirst: jest.fn().mockResolvedValue(null) },
+    customerAddress: { findFirst: jest.fn().mockResolvedValue(null) },
+    order: {
+      groupBy: jest.fn().mockResolvedValue([]),
+      findMany: jest.fn().mockResolvedValue([]),
+      aggregate: jest.fn().mockResolvedValue({
+        _sum: { total: null },
+        _min: { createdAt: null },
+        _max: { createdAt: null },
+      }),
+    },
+    orderStatus: { findMany: jest.fn().mockResolvedValue([]) },
     inboxMessageReaction: { findMany: jest.fn().mockResolvedValue([]) },
     userProfile: { findMany: jest.fn().mockResolvedValue([]), findFirst: jest.fn().mockResolvedValue(null) },
     media: { findMany: jest.fn().mockResolvedValue([]) },
@@ -196,6 +217,7 @@ function makeChannels(
   prisma: ReturnType<typeof makePrisma>,
   database?: unknown,
   flags?: ClosureFlagsService,
+  entitlements?: unknown,
 ): InboxChannelsService {
   return new InboxChannelsService(
     prisma as never,
@@ -209,7 +231,7 @@ function makeChannels(
     } as never,
     {} as never,
     { publish: jest.fn() } as never,
-    undefined,
+    entitlements as never,
     undefined,
     undefined,
     undefined,
@@ -450,14 +472,21 @@ describe('Staff + config lists (Drizzle)', () => {
     expect(prisma.$queryRawUnsafe).not.toHaveBeenCalled();
   });
 
-  it('write path stays Prisma with flag on (addConversationTag)', async () => {
+  it('packet14: tag guard read flips, tag writes stay Prisma', async () => {
     const prisma = makePrisma();
-    prisma.inboxConversation.findFirst.mockResolvedValue({ id: 'conv-1' });
-    const { database, withTenant } = makeDatabase([]);
+    const { database, withTenant, calls } = makeDatabase([
+      ['FROM "InboxConversation" c', [{
+        id: 'conv-1', channel: 'MESSENGER',
+        lastMessagePreview: 'hi', customerReadThroughAt: null,
+      }]],
+    ]);
     const svc = makeService(prisma, database, enabledFlags());
     await inTenant(() => svc.addConversationTag('conv-1', { name: 'VIP' } as never));
     expect(prisma.inboxTag.upsert).toHaveBeenCalled();
-    expect(withTenant).not.toHaveBeenCalled();
+    expect(prisma.inboxConversationTag.upsert).toHaveBeenCalled();
+    expect(prisma.inboxConversation.findFirst).not.toHaveBeenCalled();
+    expect(withTenant).toHaveBeenCalled();
+    expectNoSecrets(calls);
   });
 });
 
@@ -540,5 +569,174 @@ describe('Channels reads (Drizzle)', () => {
     await inTenant(() => svc.listChannels());
     expect(prisma.inboxChannelConnection.findMany).toHaveBeenCalled();
     expect(withTenant).not.toHaveBeenCalled();
+  });
+});
+
+describe('Packet14 expansion (Drizzle)', () => {
+  it('customerSummary: profile + orders Decimal + address + range', async () => {
+    const prisma = makePrisma();
+    const { database, calls } = makeDatabase([
+      ['FROM "CustomerProfile" cp', [{
+        id: 'cust-1', name: 'রহিম', phone: '+8801711111111',
+        email: 'r@x.test', dateOfBirth: CREATED, company: null,
+      }]],
+      ['GROUP BY o."statusId"', [
+        { statusId: 'st-delivered', total: '2' },
+        { statusId: 'st-returned', total: '1' },
+      ]],
+      ['LEFT JOIN "OrderStatus"', [{
+        id: 'ord-1', displayId: '1001', total: '1500.50',
+        paymentStatus: 'PAID', createdAt: UPDATED,
+        shippingAddress: { address: 'House 1', area: 'Mirpur' },
+        statusName: 'Delivered',
+      }]],
+      ['FROM "CustomerAddress"', [{
+        addressLine: 'House 9', area: 'Uttara', thana: null, district: 'Dhaka',
+      }]],
+      ['FROM "InboxConversation" c', [{
+        minCreatedAt: CREATED, maxCreatedAt: UPDATED, total: '3',
+      }]],
+      ['FROM "OrderStatus" st', [
+        { id: 'st-delivered', name: 'Delivered' },
+        { id: 'st-returned', name: 'Returned' },
+      ]],
+      ['sum(o.total)::text', [{
+        sumTotal: '4500.50', minCreatedAt: CREATED, maxCreatedAt: UPDATED,
+      }]],
+    ]);
+    const svc = makeService(prisma, database, enabledFlags());
+    const result: any = await inTenant(() =>
+      (svc as any).customerSummary({
+        customerId: 'cust-1',
+        customerPhone: '+8801711111111',
+      }),
+    );
+    expect(result.matched).toBe(true);
+    expect(result.totalOrders).toBe(3);
+    expect(result.byStatus).toEqual({ Delivered: 2, Returned: 1 });
+    expect(result.delivered).toBe(2);
+    expect(result.recentOrders[0].total.toString()).toBe('1500.5');
+    expect(result.recentOrders[0].status).toBe('Delivered');
+    expect(result.address).toBe('House 9, Uttara, Dhaka');
+    expect(result.totalSpent).toBe(4500.5);
+    expect(result.totalConversations).toBe(3);
+    expect(prisma.order.groupBy).not.toHaveBeenCalled();
+    expect(prisma.customerProfile.findFirst).not.toHaveBeenCalled();
+    const recentSql = calls.find((c) => c.sql.includes('LEFT JOIN "OrderStatus"'))!;
+    expect(recentSql.sql).toContain('o.total::text');
+    expectNoSecrets(calls);
+  });
+
+  it('customerSummary empty branch + flag-off stays Prisma', async () => {
+    const prisma = makePrisma();
+    const { database, calls } = makeDatabase([]);
+    const svc = makeService(prisma, database, enabledFlags());
+    const empty: any = await inTenant(() =>
+      (svc as any).customerSummary({ customerId: null, customerPhone: null }),
+    );
+    expect(empty.matched).toBe(false);
+    expect(empty.totalOrders).toBe(0);
+    expect(calls).toHaveLength(0);
+
+    const prisma2 = makePrisma();
+    prisma2.customerProfile.findFirst.mockResolvedValue({
+      id: 'cust-1', name: 'Rahim', phone: '+8801711111111',
+      email: null, dateOfBirth: null, company: null,
+    });
+    prisma2.inboxConversation.aggregate.mockResolvedValue({
+      _min: { createdAt: CREATED },
+      _max: { createdAt: UPDATED },
+      _count: { _all: 1 },
+    });
+    const off = makeDatabase([]);
+    const svc2 = makeService(prisma2, off.database, disabledFlags());
+    const result: any = await inTenant(() =>
+      (svc2 as any).customerSummary({
+        customerId: 'cust-1',
+        customerPhone: null,
+      }),
+    );
+    expect(result.matched).toBe(true);
+    expect(prisma2.order.groupBy).toHaveBeenCalled();
+    expect(off.withTenant).not.toHaveBeenCalled();
+  });
+
+  it('guard reads flip; writes stay Prisma (assert/bulk/auto-reply)', async () => {
+    const prisma = makePrisma();
+    (prisma.inboxConversation as any).updateMany = jest
+      .fn()
+      .mockResolvedValue({ count: 1 });
+    const { database, calls } = makeDatabase([
+      ['FROM "InboxConversation" c', [{
+        id: 'conv-1', channel: 'WEBSITE',
+        lastMessagePreview: 'hi', customerReadThroughAt: UPDATED,
+      }]],
+      ['FROM "User" u', [{ id: 'user-1' }]],
+      ['FROM "InboxAutoReplyRule" a', [{
+        tenantId: TENANT_ID, id: 'rule-1', name: 'Price',
+        triggerKeywords: ['দাম'], replyBody: 'x', channel: null,
+        isEnabled: true, createdAt: CREATED, updatedAt: UPDATED,
+      }]],
+    ]);
+    const svc = makeService(prisma, database, enabledFlags());
+    await expect(inTenant(() => svc.assertConversation('conv-1'))).resolves.toEqual({
+      id: 'conv-1', channel: 'WEBSITE',
+    });
+    const bulk: any = await inTenant(() =>
+      svc.bulkConversations({
+        ids: ['conv-1'], action: 'assign', assignedToUserId: 'user-1',
+      } as never),
+    );
+    expect(bulk.updated).toBe(1);
+    expect((prisma.inboxConversation as any).updateMany).toHaveBeenCalled();
+    await inTenant(() =>
+      svc.updateAutoReplyRule('rule-1', { isEnabled: false } as never),
+    );
+    expect(prisma.inboxAutoReplyRule.update).toHaveBeenCalled();
+    expect(prisma.userProfile.findFirst).not.toHaveBeenCalled();
+    expect(prisma.inboxAutoReplyRule.findFirst).not.toHaveBeenCalled();
+    expectNoSecrets(calls);
+  });
+
+  it('channels: website status-only, entity, reactions, known visitor', async () => {
+    const prisma = makePrisma();
+    const { database, calls } = makeDatabase([
+      ['FROM "InboxChannelConnection" conn', [{ status: 'DISCONNECTED' }]],
+      ['FROM "SalesChannelEntity" e', [{
+        tenantId: TENANT_ID, id: 'ent-1', channel: 'MESSAGING',
+        platform: 'facebook', name: 'Page', username: null, link: null,
+        phone: null, address: null, note: null, logoUrl: null, icon: null,
+        isActive: true, sortOrder: 0, createdAt: CREATED, updatedAt: CREATED,
+      }]],
+      ['FROM "InboxMessageReaction" r', [{
+        messageId: 'msg-1', emoji: '👍', actorType: 'STAFF',
+        actorKey: 'user-1', actorUserId: 'user-1',
+      }]],
+      ['FROM "CustomerPhone" ph', [{ id: 'cust-9', name: 'Linked Name' }]],
+      ['FROM "CustomerProfile" cp', []],
+      ['FROM "InboxConversation" c', []],
+      ['FROM "Order" o', []],
+    ]);
+    const svc = makeChannels(prisma, database, enabledFlags(), {
+      canUse: () => true,
+    });
+    await expect(svc.websiteChatEnabled(TENANT_ID)).resolves.toBe(false);
+    const entity: any = await svc.assertEntityForChannel(
+      TENANT_ID, 'MESSENGER' as never, 'ent-1',
+    );
+    expect(entity.name).toBe('Page');
+    const reactions = await (svc as any).messageReactions(TENANT_ID, 'msg-1');
+    expect(reactions).toHaveLength(1);
+    const known = await (svc as any).lookupKnownVisitor(
+      TENANT_ID, '+8801711111111',
+    );
+    expect(known).toEqual({ name: 'Linked Name', customerId: 'cust-9' });
+    expect(prisma.inboxChannelConnection.findFirst).not.toHaveBeenCalled();
+    expect(prisma.salesChannelEntity.findFirst).not.toHaveBeenCalled();
+    const websiteSql = calls.find((c) =>
+      c.sql.includes('InboxChannelConnection'),
+    )!;
+    expect(websiteSql.sql).toContain('SELECT conn.status');
+    expectNoSecrets(calls);
   });
 });

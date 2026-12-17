@@ -188,6 +188,12 @@ function makeDatabase(
   total = '1',
 ) {
   const query = jest.fn(async (text: string, _params?: unknown[]) => {
+    if (text.includes('FROM "user_permission_overrides"')) return [];
+    if (text.includes('FROM "User"'))
+      return [
+        { betterAuthUserId: 'ba-user-1', firstName: 'John', lastName: 'Doe', email: 'john@example.com' },
+        { betterAuthUserId: 'ba-user-9', firstName: 'Jane', lastName: 'Doe', email: 'jane@example.com' },
+      ];
     if (text.includes('FROM "EmployeeBankAccount"')) return [rawBankRow];
     if (text.includes('FROM "SalaryStructure"')) return [rawSalaryRow];
     if (text.includes('count(*)')) return [{ total }];
@@ -653,7 +659,7 @@ describe('EmployeesService closure-flag read selection', () => {
 
     const result = await inTenant(() => service.findOne('emp-1'));
 
-    expect(query).toHaveBeenCalledTimes(3);
+    expect(query).toHaveBeenCalledTimes(5); // +identityParts (packet14)
     expect(query.mock.calls[0][0]).toContain(
       'WHERE e.tenant_id = $1 AND e.id = $2 LIMIT 1',
     );
@@ -850,7 +856,7 @@ describe('EmployeesService closure-flag read selection', () => {
         await expect(
           inTenant(() => service.findOne('emp-1')),
         ).resolves.toMatchObject({ id: 'emp-1' });
-        expect(withTenant).toHaveBeenCalledTimes(1);
+        expect(withTenant).toHaveBeenCalledTimes(2); // +identityParts packet14
         expect(prisma.employee.findFirst).not.toHaveBeenCalled();
       } finally {
         await moduleRef.close();

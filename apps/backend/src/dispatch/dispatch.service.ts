@@ -1,4 +1,5 @@
 import {
+  Inject,
   Injectable,
   NotFoundException,
   BadRequestException,
@@ -38,6 +39,13 @@ import {
   isPanelCancelPending,
 } from '../dispatch-cancel/dispatch-cancel-eligibility';
 import { DispatchCancelService } from '../dispatch-cancel/dispatch-cancel.service';
+import { DATABASE_SERVICE } from '../database/database.module';
+import type { DatabaseService } from '../database/database.service';
+import { CLOSURE_FLAGS, type ClosureFlagsService } from '../database/flags';
+import {
+  DispatchDrizzleRepository,
+  selectDispatchReads,
+} from './dispatch-drizzle.repository';
 
 // Actors that represent automated processes rather than a logged-in staff
 // member. They must never move an order that is already 'Partial'.
@@ -164,6 +172,7 @@ export interface DispatchSyncSummary {
 @Injectable()
 export class DispatchService {
   private readonly logger = new Logger(DispatchService.name);
+  private readonly drizzleReads?: DispatchDrizzleRepository;
 
   constructor(
     private readonly prisma: PrismaService,
@@ -185,7 +194,22 @@ export class DispatchService {
     // existing unit tests that build DispatchService without it keep
     // working; production always wires it via DispatchCancelModule.
     @Optional() private readonly dispatchCancel?: DispatchCancelService,
-  ) {}
+    // Packet14-E dual-path reads ('dispatch.reads', coordinator
+    // registers the closure; unknown key fails to Prisma until
+    // then). Optional + last so existing positional test
+    // construction keeps working; construction never connects.
+    @Optional() @Inject(DATABASE_SERVICE) database?: DatabaseService,
+    @Optional() @Inject(CLOSURE_FLAGS)
+    private readonly flags?: ClosureFlagsService,
+  ) {
+    this.drizzleReads = database
+      ? new DispatchDrizzleRepository(database)
+      : undefined;
+  }
+
+  private drizzleRead() {
+    return selectDispatchReads(this.flags, this.drizzleReads);
+  }
 
   /**
    * Dispatch-time collectable for a manual dispatch row. Uses the single
@@ -267,6 +291,20 @@ export class DispatchService {
       Math.max(1, Math.floor(Number((query as any).perPage)) || 10),
     );
 
+    const drizzle = this.drizzleRead();
+    if (drizzle) {
+      const result = await drizzle.repository.findAll(
+        drizzle.tenantId, query, page, perPage);
+      return {
+        data: result.rows.map((row) => ({
+          ...row,
+          panelCancelPending: isPanelCancelPending(row),
+        })),
+        total: result.total,
+        facets: result.facets,
+      };
+    }
+
     const total = await this.prisma.dispatch.count({ where });
     const rows = await this.prisma.dispatch.findMany({
       where,
@@ -326,21 +364,24 @@ export class DispatchService {
   }
 
   async findOne(id: string) {
-    const dispatch = await this.prisma.dispatch.findFirst({
-      where: { id },
-      include: {
-        order: {
-          select: {
-            id: true,
-            displayId: true,
-            total: true,
-            guestName: true,
-            guestPhone: true,
-            courierStatus: true,
+    const drizzle = this.drizzleRead();
+    const dispatch = drizzle
+      ? await drizzle.repository.findOne(drizzle.tenantId, id)
+      : await this.prisma.dispatch.findFirst({
+          where: { id },
+          include: {
+            order: {
+              select: {
+                id: true,
+                displayId: true,
+                total: true,
+                guestName: true,
+                guestPhone: true,
+                courierStatus: true,
+              },
+            },
           },
-        },
-      },
-    });
+        });
     if (!dispatch) throw new NotFoundException('Dispatch not found');
     return {
       ...dispatch,
@@ -1772,6 +1813,8 @@ export class DispatchService {
   }
 
   async findFlagged() {
+    const drizzle = this.drizzleRead();
+    if (drizzle) return drizzle.repository.findFlagged(drizzle.tenantId);
     return this.prisma.dispatch.findMany({
       where: { flaggedAt: { not: null } },
       orderBy: { flaggedAt: 'desc' },
@@ -1900,6 +1943,8 @@ export class DispatchService {
     // Filter-aware (owner requirement, 2026-11-02): the overview follows
     // the SAME filters as the list — selecting a courier/status/search
     // re-scopes every figure, never a global all-time summary.
+    const drizzle = this.drizzleRead();
+    if (drizzle) return drizzle.repository.getMetrics(drizzle.tenantId, query);
     const where = this.buildWhere(query);
     const [byCourier, byStatus, total] = await Promise.all([
       this.prisma.dispatch.groupBy({

@@ -19,11 +19,11 @@ import { MarketingEntitiesService } from '../../marketing/marketing-entities.ser
  * equivalence of representative reads on both paths + SQL /
  * parameter shape + tenant isolation + secret exclusion.
  *
- * Fakes only — NOT real-DB golden proof (DEC-22): no embedded
- * Postgres is available in this environment (no pg binaries /
- * testcontainers precedent in the repo), so zero-diff against
- * a real DB with RLS must still pass on staging before either
- * closure is enabled anywhere. Flag-off is containment.
+ * Fakes only — NOT real-DB golden proof (DEC-22). The owed
+ * real-DB proof landed in packet14:
+ * test/golden/packet14-13ef-stores-marketing.golden.spec.ts
+ * (embedded PG, zero-diff + isolation + secret exclusion).
+ * Flag-on still needs shadow/soak; flag-off is containment.
  */
 
 const TENANT_ID = '11111111-2222-4333-8444-555555555555';

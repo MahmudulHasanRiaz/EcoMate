@@ -449,15 +449,15 @@ describe('Flag selection (fail-to-Prisma matrix)', () => {
     expect(withTenant).not.toHaveBeenCalled();
   });
 
-  it('findOne exclusion: detail stays Prisma flag-on', async () => {
+  it('findOne detail flips flag-on (packet14): missing -> 404, Prisma untouched', async () => {
     const prisma = makePrisma();
-    const { database, withTenant } = makeDatabase(listResponses());
+    const { database, withTenant } = makeDatabase([[]]);
     const svc = makeService(prisma, database, enabledFlags());
     await expect(
       inTenant(() => svc.findOne('order-1', { role: 'admin' })),
     ).rejects.toBeInstanceOf(NotFoundException);
-    expect(prisma.order.findUnique).toHaveBeenCalledTimes(1);
-    expect(withTenant).not.toHaveBeenCalled();
+    expect(prisma.order.findUnique).not.toHaveBeenCalled();
+    expect(withTenant).toHaveBeenCalled();
   });
 });
 
