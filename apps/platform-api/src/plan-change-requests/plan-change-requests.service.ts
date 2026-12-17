@@ -23,7 +23,9 @@ import { TRIAL_PLAN_SLUG } from "../provisioning/provisioning.service";
 import { TenantsService } from "../tenants/tenants.service";
 import { randomUUID } from "node:crypto";
 import {
+  approvePlanChangePaymentRow,
   consolePlanChangeRequest,
+  createPlanChangeRequestRow,
   insertPlanChangeRequest,
   listConsolePlanChangeRequests,
   listPlanChangeRequestsForTenant,
@@ -68,6 +70,44 @@ const READ_PURPOSE = "plan-change-requests.read" as PlatformPurpose;
 const WRITES_CLOSURE =
   "plan-change-requests.writes" as PlatformClosureKey;
 const WRITE_PURPOSE = "plan-change-requests.write" as PlatformPurpose;
+
+/**
+ * Coordinator registration pending (shared files, P8-D integration):
+ * closure 'plan-change-requests.money' in closure-flags.registry,
+ * purpose 'plan-change-requests.money' in PLATFORM_PURPOSES +
+ * PLATFORM_PURPOSE_ROLES (['SUPERADMIN','BILLING'] — the
+ * apply/approve-payment controller roles; create mints a system
+ * context, which the roles table does not gate) +
+ * PLATFORM_PURPOSE_DEFAULT_OPERATION_CLASS ('money') + context.ts
+ * assertOperationClass (['money']), and env
+ * PLATFORM_DRIZZLE_CLOSURE_PLAN_CHANGE_REQUESTS_MONEY pass-throughs
+ * (compose/.env.example/platform .env.example/portainer), default
+ * OFF. Separate from .writes so flipping the safe writes never
+ * enables the money legs unsoaked. Until registration moneyEnabled
+ * snapshot-guards to Prisma (billing.money pattern) — fail closed,
+ * never throws. Casts keep this batch compilable in parallel.
+ *
+ * COORDINATOR WIRING (controller, outside this batch's files):
+ * approve-payment must pass the full operator like reject does —
+ * `approvePayment(id, user?.id, user)` with user {id, role} —
+ * before the money flag flips; until then a flag-ON approve throws
+ * operator-identity-required (fail-closed, no partial write).
+ *
+ * PINNED apply() (dependency note): apply delegates to
+ * TenantsService.changePlan, which owns a Prisma $transaction
+ * (proration credit, plan invoice, coupon redemption, trial
+ * add-on selection) and exports no PlatformTx form in this tree.
+ * Splitting apply's claim/finalize (Drizzle) around a Prisma
+ * changePlan would put one money operation on two pools with no
+ * atomicity — refused. apply + its resolveRequestedAddOns stay
+ * Prisma until tenants exports changePlanRow(tx, ...); then apply
+ * converts whole-op in the reject shape. approvePayment's
+ * approval leg converts now because its commit boundary already
+ * precedes apply on the Prisma path (paymentStatus + audit commit,
+ * then apply claims) — no tx is split.
+ */
+const MONEY_CLOSURE = "plan-change-requests.money" as PlatformClosureKey;
+const MONEY_PURPOSE = "plan-change-requests.money" as PlatformPurpose;
 
 /** Authenticated operator identity for dual-path context minting. */
 export interface PlanChangeRequestsActor {
@@ -295,6 +335,38 @@ export class PlanChangeRequestsService {
     );
   }
 
+  /** Money legs fail to Prisma while the closure is unregistered. */
+  private moneyEnabled(): boolean {
+    if (!this.platformDb || !this.closureFlags) return false;
+    const known = this.closureFlags
+      .snapshot()
+      .some((state) => state.key === (MONEY_CLOSURE as string));
+    return known && this.closureFlags.isEnabled(MONEY_CLOSURE);
+  }
+
+  private operatorMoneyCtx(actor: PlanChangeRequestsActor | undefined) {
+    if (!actor?.id || !actor?.role) {
+      throw new BadRequestException(
+        "Operator identity is required for this write",
+      );
+    }
+    return mintOperatorContext({
+      operatorId: actor.id,
+      role: actor.role as PlatformRole,
+      purpose: MONEY_PURPOSE,
+      operationClass: "money",
+    });
+  }
+
+  private internalMoneyCtx(tenantId: string) {
+    return mintSystemContext({
+      job: "internal-plan-change-requests",
+      purpose: MONEY_PURPOSE,
+      operationClass: "money",
+      tenantIds: [tenantId],
+    });
+  }
+
   private operatorWriteCtx(actor: PlanChangeRequestsActor | undefined) {
     if (!actor?.id || !actor?.role) {
       throw new BadRequestException(
@@ -351,6 +423,53 @@ export class PlanChangeRequestsService {
     tenantId: string,
     input: CreatePlanChangeRequestInput,
   ): Promise<PlanChangeRequestView> {
+    // plan-change-requests.money: WHOLE create on one tx — the six
+    // shared pre-reads, coupon validation (billing's
+    // couponValidationRows on this tx), exact amount-due/discount,
+    // pending + trial add-on checks and the INSERT; D1 audit in-tx
+    // (SYSTEM actor, as the writes insert). Flag OFF falls through
+    // to the writes/Prisma paths below byte-identical.
+    if (this.moneyEnabled()) {
+      const result = await this.platformDb!.withPlatform(
+        this.internalMoneyCtx(tenantId),
+        (tx) =>
+          createPlanChangeRequestRow(tx, {
+            id: randomUUID(),
+            tenantId,
+            targetPlanId: input.targetPlanId,
+            note: input.note ?? null,
+            requestedBy: input.requestedBy ?? null,
+            addOnIds: input.addOnIds,
+            payment: input.payment,
+            couponCode: input.couponCode,
+            couponsAvailable: !!this.offers,
+          }),
+        {
+          audit: (created) => ({
+            action: "plan-change-request.created",
+            entity: "PlanChangeRequest",
+            entityId: created.row.id,
+            tenantId,
+            after: {
+              status: "PENDING",
+              targetPlanId: created.row.targetPlanId,
+              targetPlanVersionId: created.row.targetPlanVersionId,
+              paymentStatus: created.paymentStatus,
+              couponCode: created.couponCode,
+              requestedBy: input.requestedBy ?? null,
+            },
+          }),
+        },
+      );
+      return {
+        ...this.toView(result.row as unknown as RequestRow),
+        couponDiscount:
+          result.couponDiscountText === null
+            ? null
+            : Number(result.couponDiscountText),
+      };
+    }
+
     const tenant = await this.prisma.tenant.findUnique({
       where: { id: tenantId },
       select: {
@@ -488,10 +607,9 @@ export class PlanChangeRequestsService {
       requestedAddOnIds = [...new Set(input.addOnIds)];
     }
 
-    // plan-change-requests.writes: ONLY the INSERT converts. Every
-    // decision read above (amount due, proof, coupon, pending,
-    // trial add-ons) stays pinned on Prisma — money derivation is
-    // not part of this closure. D1: the write carries an audit row
+    // plan-change-requests.writes (money OFF): ONLY the INSERT
+    // converts; the decision reads above stay Prisma on this path
+    // (the .money closure converts them in-tx). D1: audit row
     // in-tx fail-closed (the Prisma path records none today; the
     // SYSTEM audit row is the deliberate D1 divergence at flag-on).
     if (this.writesEnabled()) {
@@ -861,7 +979,34 @@ export class PlanChangeRequestsService {
   async approvePayment(
     id: string,
     actorId?: string,
+    actor?: PlanChangeRequestsActor,
   ): Promise<ConsolePlanChangeRequestView> {
+    // plan-change-requests.money: approval leg whole-op on one tx
+    // (guard FOR UPDATE + amountDueFor + proof/PAID verification +
+    // conditional claim, D1 audit in-tx with the operator actor).
+    // It commits at the same boundary as Prisma (approval first),
+    // then pinned apply() runs — see header dependency note.
+    if (this.moneyEnabled()) {
+      await this.platformDb!.withPlatform(
+        this.operatorMoneyCtx(actor),
+        (tx) => approvePlanChangePaymentRow(tx, id, !!this.offers),
+        {
+          audit: (approved) => ({
+            action: "plan-change-request.payment-approved",
+            entity: "PlanChangeRequest",
+            entityId: id,
+            tenantId: approved.tenantId,
+            before: { paymentStatus: "PENDING_APPROVAL" },
+            after: {
+              paymentStatus: "APPROVED",
+              amountDue: Number(approved.amountDueText),
+            },
+          }),
+        },
+      );
+      return this.apply(id, { effectiveAt: "immediate" }, actorId);
+    }
+
     const existing = await this.prisma.planChangeRequest.findUnique({
       where: { id },
     });

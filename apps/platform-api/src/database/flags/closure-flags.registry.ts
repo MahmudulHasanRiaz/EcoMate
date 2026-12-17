@@ -371,6 +371,12 @@ export const PLATFORM_CLOSURE_REGISTRY = {
       'sms-balance money-posting (grant/consume/refund/create+credit top-up/adjust/expire/reconcile/availability) dual-path, audit in-tx (platform P7; flag OFF, relay external/secrets pinned).',
     expiry: 'Remove with the sms-balance.money Prisma path at L3.',
   },
+  'plan-change-requests.money': {
+    owner: 'drizzle-migration',
+    description:
+      'plan-change-requests money legs (create/approvePayment/amountDue, exact bignumber) dual-path, audit in-tx (platform P8; flag OFF, apply pinned on tenants changePlan tx form).',
+    expiry: 'Remove with the plan-change-requests.money Prisma path at L3.',
+  },
   'tenants.provisioning': {
     owner: 'drizzle-migration',
     description:

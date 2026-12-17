@@ -2854,6 +2854,11 @@
       "name": "PLATFORM_DRIZZLE_CLOSURE_SMS_BALANCE_MONEY"
     },
     {
+      "default": "",
+      "label": "Platform plan-change-requests.money closure override (true/false, empty = unset)",
+      "name": "PLATFORM_DRIZZLE_CLOSURE_PLAN_CHANGE_REQUESTS_MONEY"
+    },
+    {
       "default": "5",
       "label": "Platform Drizzle pool max (coexistence 5, D7)",
       "name": "PLATFORM_DRIZZLE_POOL_MAX"

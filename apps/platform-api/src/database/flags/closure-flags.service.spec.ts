@@ -23,7 +23,7 @@ function makeFlags(
 }
 
 describe('ClosureFlagsService (platform)', () => {
-  it('registry holds leads.reads (P1) + 10 P2 + 15 P3 reads + 12 P4 + 11 P5 + 5 P6 closures', () => {
+  it('registry holds leads.reads (P1) + 10 P2 + 15 P3 reads + 12 P4 + 11 P5 + 5 P6 + 2 P7 + 1 P8 closures', () => {
     expect(Object.keys(PLATFORM_CLOSURE_REGISTRY)).toEqual([
       'leads.reads',
       'tenants.reads',
@@ -80,6 +80,7 @@ describe('ClosureFlagsService (platform)', () => {
       'usage.balances',
       'email-balance.money',
       'sms-balance.money',
+      'plan-change-requests.money',
       'tenants.provisioning',
     ]);
     expect(closureOverrideEnvName('leads.reads')).toBe(

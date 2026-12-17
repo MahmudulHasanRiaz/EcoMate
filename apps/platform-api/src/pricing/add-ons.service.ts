@@ -33,10 +33,13 @@ import {
 import {
   PRICING_MONEY_CLOSURE,
   PRICING_MONEY_PURPOSE,
+  addOnAttachFullGuard,
   addOnAttachGuard,
   attachTenantGuard,
   claimSubscriptionAddOn,
   confirmSubscriptionAddOn,
+  mintInvoiceRow,
+  proratedFeeText,
   detachSubscriptionAddOn,
   pricingMoneyEnabled,
   runPricingMoney,
@@ -455,9 +458,156 @@ export class AddOnsService {
     actorId?: string,
     actor?: PricingActor,
   ) {
-    // pricing.money: NEXT_PERIOD branch only (scheduled claim
-    // row, no invoice). Immediate attach stays Prisma-pinned
-    // (claim + prorated invoice via InvoiceService).
+    // pricing.money P8-C: IMMEDIATE branch whole-op — claim +
+    // exact prorated invoice mint (open-credit/settle) in ONE
+    // tx; a mint failure rolls the claim back with it (the
+    // Prisma claim/rollback-claim pair collapses into tx
+    // rollback). Refresh push stays post-commit.
+    if (this.moneyEnabled() && dto.effectiveAt !== 'next_period') {
+      const result = await runPricingMoney(
+        { platformDb: this.platformDb, closureFlags: this.closureFlags },
+        PRICING_MONEY_PURPOSE,
+        actor,
+        ({ row, invoice }) => ({
+          tenantId,
+          action: 'tenant.addon.attach',
+          entity: 'SubscriptionAddOn',
+          entityId: row.id,
+          after: { addOnId, invoiceId: invoice?.id ?? null },
+        }),
+        async (tx) => {
+          const tenant = await attachTenantGuard(tx, tenantId);
+          if (!tenant) throw new NotFoundException('Tenant not found');
+          const addOn = await addOnAttachFullGuard(tx, addOnId);
+          if (!addOn) throw new NotFoundException('Add-on not found');
+          if (!addOn.isActive) {
+            throw new BadRequestException('This add-on is archived');
+          }
+          const subscription = await subscriptionGuard(tx, tenantId);
+          if (!subscription) {
+            throw new BadRequestException(
+              'This tenant has no subscription',
+            );
+          }
+          const existing = await subscriptionAddOnByKey(
+            tx,
+            subscription.id,
+            addOnId,
+          );
+          const now = new Date();
+          const isLiveCommitment =
+            existing &&
+            (existing.endedAt === null ||
+              (existing.endedAt > now &&
+                existing.startedAt < existing.endedAt));
+          if (isLiveCommitment) {
+            throw new ConflictException('This add-on is already attached');
+          }
+          const heldFeatures: string[] = [
+            ...tenant.planFeatures,
+            ...unlockFeaturesOf(tenant.unlockPurchases),
+          ];
+          for (const row of subscription.addOns) {
+            if (row.addOnId === addOnId) continue;
+            const live =
+              row.startedAt <= now &&
+              (row.endedAt === null || row.endedAt > now);
+            if (live) heldFeatures.push(...row.features);
+          }
+          assertAttachDependencies(addOn.features, heldFeatures);
+          const row = await claimSubscriptionAddOn(
+            tx,
+            existing,
+            subscription.id,
+            addOnId,
+            now,
+            now,
+          );
+          if (!row) {
+            throw new ConflictException('This add-on is already attached');
+          }
+          let invoice: { id: string; number: string } | null = null;
+          let noInvoiceReason:
+            | 'trial'
+            | 'zero_price'
+            | 'no_remaining_period'
+            | undefined;
+          const pricePositive = Number(addOn.priceText) > 0;
+          const oneTime = addOn.interval === 'ONE_TIME';
+          if (
+            pricePositive &&
+            subscription.status !== 'TRIAL' &&
+            (oneTime || subscription.currentPeriodEnd > now)
+          ) {
+            const totalDays = Math.max(
+              1,
+              wholeDaysBetween(
+                subscription.currentPeriodStart,
+                subscription.currentPeriodEnd,
+              ),
+            );
+            const remainingDays = wholeDaysBetween(
+              now,
+              subscription.currentPeriodEnd,
+            );
+            const ownPeriodDays =
+              addOn.interval === 'YEARLY'
+                ? 365
+                : addOn.interval === 'CUSTOM'
+                  ? Math.max(1, addOn.intervalDays ?? 30)
+                  : totalDays;
+            const proratedText = oneTime
+              ? proratedFeeText(addOn.priceText, 1, 1)
+              : proratedFeeText(
+                  addOn.priceText,
+                  remainingDays,
+                  ownPeriodDays,
+                );
+            if (Number(proratedText) > 0) {
+              const minted = await mintInvoiceRow(tx, {
+                tenantId,
+                lines: [
+                  {
+                    description: oneTime
+                      ? `${addOn.name} add-on — one-time`
+                      : `${addOn.name} add-on — prorated (${remainingDays} of ${totalDays} days remaining)`,
+                    quantity: 1,
+                    unitPriceText: proratedText,
+                  },
+                ],
+                kind: oneTime ? 'ONE_TIME' : 'MANUAL',
+                metadata: { addOnId, attachProration: !oneTime, oneTime },
+                notes: `Add-on ${addOn.name} attached mid-period`,
+                now,
+              });
+              invoice = { id: minted.id, number: minted.number };
+            }
+          } else if (!pricePositive) {
+            noInvoiceReason = 'zero_price';
+          } else if (subscription.status === 'TRIAL') {
+            noInvoiceReason = 'trial';
+          } else {
+            noInvoiceReason = 'no_remaining_period';
+          }
+          return { row, invoice, noInvoiceReason, slug: tenant.slug };
+        },
+      );
+      const pushed = await this.refresh.pushRefresh(result.slug);
+      if (!pushed.ok) {
+        this.logger.warn(
+          `Entitlement refresh push failed for ${result.slug}: ${pushed.error}`,
+        );
+      }
+      return {
+        ...result.row,
+        invoice: result.invoice,
+        effectiveFrom: result.row.startedAt.toISOString(),
+        effectiveAt: 'immediate' as const,
+        ...(result.invoice ? {} : { noInvoiceReason: result.noInvoiceReason }),
+      };
+    }
+    // pricing.money: NEXT_PERIOD branch (scheduled claim row,
+    // no invoice).
     if (this.moneyEnabled() && dto.effectiveAt === 'next_period') {
       return runPricingMoney(
         { platformDb: this.platformDb, closureFlags: this.closureFlags },

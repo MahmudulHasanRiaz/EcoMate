@@ -76,29 +76,29 @@ export class CommercialConfigController {
   approve(
     @Param('id', ParseUUIDPipe) id: string,
     @Body() dto: ApproveCommercialConfigDto,
-    @CurrentPlatformUser() user: { id: string },
+    @CurrentPlatformUser() user: { id: string; role: string },
   ) {
     return this.configs.approve(id, user.id, {
       confirmFailureCount: dto.confirmFailureCount,
-    });
+    }, user);
   }
 
   @Post(':id/activate')
   @Roles('SUPERADMIN')
   activate(
     @Param('id', ParseUUIDPipe) id: string,
-    @CurrentPlatformUser() user: { id: string },
+    @CurrentPlatformUser() user: { id: string; role: string },
   ) {
-    return this.configs.activate(id, user.id);
+    return this.configs.activate(id, user.id, user);
   }
 
   @Post(':id/preview')
   @Roles('SUPERADMIN')
   preview(
     @Param('id', ParseUUIDPipe) id: string,
-    @CurrentPlatformUser() user: { id: string },
+    @CurrentPlatformUser() user: { id: string; role: string },
   ) {
-    return this.configs.previewCascade(id, user.id);
+    return this.configs.previewCascade(id, user.id, user);
   }
 
   @Post(':id/cancel')

@@ -58,9 +58,14 @@ import {
   updatePaymentMethod,
 } from './billing.writes.drizzle';
 import {
+  approveProofRow,
   billingMoneyEnabled,
+  createAppliedCreditNoteRow,
+  createInvoiceRow,
   createOpenCreditNoteRow,
   runBillingMoney,
+  type MissingGrantApply,
+  type PaidEffectsSettings,
 } from './billing.money.drizzle';
 import { BillingModeService } from './billing-mode.service';
 import { InvoicePdfService } from './invoice-pdf.service';
@@ -128,6 +133,35 @@ export class BillingService {
 
   private readDeps(): BillingReadDeps {
     return { platformDb: this.platformDb, closureFlags: this.closureFlags };
+  }
+
+  /** Settings snapshots for the SQL paid-effects top-up credit. */
+  private paidEffectsSettings(): PaidEffectsSettings {
+    return {
+      email: this.settings.getSaasSmtp(),
+      sms: this.settings.getSaasSms(),
+    };
+  }
+
+  /** Post-commit log parity for SQL paid-effects side notes. */
+  private logPaidEffectsNotes(notes: {
+    missingGrantApplies: MissingGrantApply[];
+    skippedUnlimitedLimits: Array<{
+      purchaseId: string;
+      key: string;
+      delta: number;
+    }>;
+  }): void {
+    for (const item of notes.missingGrantApplies) {
+      this.logger.error(
+        `Trusted deposit ${Number(item.amountText)} on invoice ${item.invoiceId} has no '*' grant for tenant ${item.tenantId} — flagged applied without a held increment`,
+      );
+    }
+    for (const item of notes.skippedUnlimitedLimits) {
+      this.logger.warn(
+        `Purchase ${item.purchaseId}: limit "${item.key}" is unlimited on the plan; skipping the +${item.delta} increase`,
+      );
+    }
   }
 
   async proofQueue(
@@ -244,7 +278,69 @@ export class BillingService {
    * A partial payment settles nothing: the invoice stays OPEN and the
    * subscription is untouched.
    */
-  async approveProof(id: string, actorId?: string) {
+  async approveProof(id: string, actorId?: string, actor?: BillingActor) {
+    // billing.money whole-op (P8-A): claim + payment + settle +
+    // paid effects + overpayment credit in one tx, D1 audit
+    // in-tx. Mail/refresh stay post-commit below the branch.
+    // Flag OFF = Prisma path byte-identical.
+    if (billingMoneyEnabled(this.readDeps())) {
+      const result = await runBillingMoney(
+        this.readDeps(),
+        { actor },
+        (r) => ({
+          tenantId: r.tenantId,
+          action: 'billing.proof.approve',
+          entity: 'PaymentProof',
+          entityId: r.proofId,
+          after: {
+            invoiceId: r.invoiceId,
+            paymentId: r.paymentId,
+            amount: r.proofAmountText,
+            invoiceStatus: r.invoiceStatus,
+            overpaymentCredit: r.overpaymentCredit,
+            reactivated: r.reactivated,
+            purchaseApplied: r.purchaseApplied,
+          },
+        }),
+        (tx) =>
+          approveProofRow(tx, id, actorId, this.paidEffectsSettings()),
+      );
+      this.logPaidEffectsNotes(result);
+      if (result.invoiceStatus === 'PAID') {
+        try {
+          await this.mail.sendPaymentApproved({
+            to: result.ownerEmail,
+            tenantName: result.tenantName,
+            invoiceNumber: result.invoiceNumber,
+            amount: Number(result.proofAmountText),
+            currency: result.invoiceCurrency,
+          });
+        } catch (error) {
+          this.logger.warn(
+            `Payment-approved email failed for ${result.invoiceNumber}: ${error instanceof Error ? error.message : String(error)}`,
+          );
+        }
+        const pushed = await this.refresh.pushRefresh(result.tenantSlug);
+        if (!pushed.ok) {
+          this.logger.warn(
+            `Entitlement refresh push failed for ${result.tenantSlug}: ${pushed.error}`,
+          );
+        }
+      }
+      return {
+        proofId: result.proofId,
+        invoiceId: result.invoiceId,
+        paymentId: result.paymentId,
+        paidAmount: result.paidAmount,
+        appliedAmount: result.appliedAmount,
+        invoiceTotal: result.invoiceTotal,
+        invoiceStatus: result.invoiceStatus,
+        overpaymentCredit: result.overpaymentCredit,
+        reactivated: result.reactivated,
+        currentPeriodEnd: result.currentPeriodEnd,
+        purchaseApplied: result.purchaseApplied,
+      };
+    }
     const proof = await this.prisma.paymentProof.findUnique({
       where: { id },
       include: {
@@ -1057,7 +1153,59 @@ export class BillingService {
     };
   }
 
-  async createInvoice(dto: CreateInvoiceDto, actorId?: string) {
+  async createInvoice(
+    dto: CreateInvoiceDto,
+    actorId?: string,
+    actor?: BillingActor,
+  ) {
+    // billing.money whole-op (P8-A): numbering + lines + open
+    // credit + settle + paid effects in one tx, D1 audit in-tx.
+    if (billingMoneyEnabled(this.readDeps())) {
+      const { invoice, effects, tenantSlug } = await runBillingMoney(
+        this.readDeps(),
+        { actor },
+        (r) => ({
+          tenantId: dto.tenantId,
+          action: 'billing.invoice.create',
+          entity: 'Invoice',
+          entityId: r.invoice.id,
+          after: {
+            number: r.invoice.number,
+            total: r.invoice.total,
+            status: r.invoice.status,
+            kind: r.invoice.kind,
+            zeroTotalActivated: !!r.effects?.extended,
+            reactivated: r.effects?.reactivated ?? false,
+          },
+        }),
+        (tx) =>
+          createInvoiceRow(tx, {
+            tenantId: dto.tenantId,
+            subscriptionId: dto.subscriptionId,
+            lines: dto.lines,
+            discount: dto.discount,
+            taxRatePercent: dto.taxRatePercent,
+            dueAt: dto.dueAt ? new Date(dto.dueAt) : undefined,
+            periodStart: dto.periodStart
+              ? new Date(dto.periodStart)
+              : undefined,
+            periodEnd: dto.periodEnd ? new Date(dto.periodEnd) : undefined,
+            notes: dto.notes,
+            tax: this.settings.getTax(),
+            settings: this.paidEffectsSettings(),
+          }),
+      );
+      if (effects) this.logPaidEffectsNotes(effects);
+      if (invoice.status === 'PAID') {
+        const pushed = await this.refresh.pushRefresh(tenantSlug);
+        if (!pushed.ok) {
+          this.logger.warn(
+            `Entitlement refresh push failed for ${tenantSlug}: ${pushed.error}`,
+          );
+        }
+      }
+      return invoice;
+    }
     // One transaction: invoice creation (open credit auto-applies and
     // a zero-total / fully credit-covered invoice settles PAID at
     // creation) plus the paid-invoice effects, so such an invoice
@@ -1629,30 +1777,63 @@ export class BillingService {
     actorId?: string,
     actor?: BillingActor,
   ) {
-    // OPEN credit mint (no applied invoice) — billing.money
-    // dual-path (P6-A). The APPLIED branch settles + runs paid
-    // effects (email/SMS top-up logic outside billing) and stays
-    // pinned Prisma even when the flag is on; see
-    // billing.money.drizzle.ts census.
-    if (!dto.appliedInvoiceId && billingMoneyEnabled(this.readDeps())) {
-      return runBillingMoney(
+    // billing.money dual-path: OPEN mint (P6-A) and APPLIED
+    // branch (P8-A: mint + settle + paid effects whole-op).
+    if (billingMoneyEnabled(this.readDeps())) {
+      if (!dto.appliedInvoiceId) {
+        return runBillingMoney(
+          this.readDeps(),
+          { actor },
+          (note) => ({
+            tenantId: dto.tenantId,
+            action: 'billing.credit_note.create',
+            entity: 'CreditNote',
+            entityId: note.id,
+            after: {
+              amount: String(dto.amount),
+              appliedInvoiceId: null,
+              purchaseApplied: null,
+              zeroTotalActivated: false,
+              reactivated: false,
+            },
+          }),
+          (tx) => createOpenCreditNoteRow(tx, dto),
+        );
+      }
+      const appliedInvoiceId = dto.appliedInvoiceId;
+      const result = await runBillingMoney(
         this.readDeps(),
         { actor },
-        (note) => ({
+        (r) => ({
           tenantId: dto.tenantId,
           action: 'billing.credit_note.create',
           entity: 'CreditNote',
-          entityId: note.id,
+          entityId: r.note.id,
           after: {
             amount: String(dto.amount),
-            appliedInvoiceId: null,
-            purchaseApplied: null,
-            zeroTotalActivated: false,
-            reactivated: false,
+            appliedInvoiceId,
+            purchaseApplied: r.purchaseApplied,
+            zeroTotalActivated: r.extended,
+            reactivated: r.reactivated,
           },
         }),
-        (tx) => createOpenCreditNoteRow(tx, dto),
+        (tx) =>
+          createAppliedCreditNoteRow(
+            tx,
+            { ...dto, appliedInvoiceId },
+            this.paidEffectsSettings(),
+          ),
       );
+      this.logPaidEffectsNotes(result);
+      if (result.purchaseApplied || result.extended) {
+        const pushed = await this.refresh.pushRefresh(result.tenantSlug);
+        if (!pushed.ok) {
+          this.logger.warn(
+            `Entitlement refresh push failed for ${result.tenantSlug}: ${pushed.error}`,
+          );
+        }
+      }
+      return result.note;
     }
     const tenant = await this.prisma.tenant.findUnique({
       where: { id: dto.tenantId },

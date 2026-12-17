@@ -95,9 +95,9 @@ export class BillingController {
   @Roles('SUPERADMIN', 'BILLING', 'SUPPORT')
   approve(
     @Param('id', ParseUUIDPipe) id: string,
-    @CurrentPlatformUser() user?: { id: string },
+    @CurrentPlatformUser() user?: { id: string; role: string },
   ) {
-    return this.billing.approveProof(id, user?.id);
+    return this.billing.approveProof(id, user?.id, user);
   }
 
   @Post('proofs/:id/reject')
@@ -131,9 +131,9 @@ export class BillingController {
   @Roles('SUPERADMIN', 'BILLING')
   createInvoice(
     @Body() dto: CreateInvoiceDto,
-    @CurrentPlatformUser() user?: { id: string },
+    @CurrentPlatformUser() user?: { id: string; role: string },
   ) {
-    return this.billing.createInvoice(dto, user?.id);
+    return this.billing.createInvoice(dto, user?.id, user);
   }
 
   @Get('invoices/:id')

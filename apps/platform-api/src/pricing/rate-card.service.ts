@@ -31,11 +31,15 @@ import {
 } from './pricing.writes.drizzle';
 import {
   PRICING_CONFIG_MONEY_CLOSURE,
-  PRICING_CONFIG_MONEY_PURPOSE,
   activateRateCard,
   pricingMoneyEnabled,
-  runPricingMoney,
 } from './pricing.money.drizzle';
+import {
+  CascadeNoOp,
+  dueRateCardsSql,
+  runPricingConfigMoney,
+  type PricingConfigMoneyIdentity,
+} from './commercial-config.cascade';
 
 /**
  * Rate card — versioned, append-only cost record (design add.2 §4.3, V2-T3).
@@ -342,19 +346,14 @@ export class RateCardService {
    * SCHEDULED cards) does not go through here.
    */
   async publish(id: string, actorId: string, actor?: PricingActor) {
-    // Branch peek (guard read pinned): publish-to-ACTIVE stays
-    // Prisma (global rate activation); only the future/SCHEDULED
-    // branch converts, re-validated inside its tx.
-    const peek = await this.prisma.rateCard.findUnique({
-      where: { id },
-      select: { effectiveFrom: true },
-    });
-    if (
-      this.writesEnabled() &&
-      peek &&
-      new Date(peek.effectiveFrom as any) > new Date()
-    ) {
-      return runPricingWrite(
+    // P8-B: no Prisma branch peek. Each branch runs whole-op in
+    // its own tx and re-validates inside; a branch mismatch
+    // throws the CascadeNoOp sentinel (rollback, no audit) and
+    // falls through to the next branch / Prisma. Validation
+    // errors (not found / not DRAFT / maker rule) surface with
+    // the Prisma messages from whichever branch runs first.
+    if (this.writesEnabled() && actor?.id && actor?.role) {
+      const scheduled = await runPricingWrite(
         this.writeDeps(),
         PRICING_CONFIG_WRITE_PURPOSE,
         actor,
@@ -383,9 +382,8 @@ export class RateCardService {
             );
           }
           if (new Date(card.effectiveFrom as any) <= new Date()) {
-            throw new BadRequestException(
-              'rate card became due concurrently; retry publish',
-            );
+            // Due card: not this branch — fall through, no audit.
+            throw new CascadeNoOp(null);
           }
           const scheduled = await scheduleRateCard(tx, id);
           if (!scheduled) {
@@ -395,16 +393,18 @@ export class RateCardService {
           }
           return { card, scheduled };
         },
-      ).then(({ scheduled }) => scheduled);
+      ).catch((err) => {
+        if (err instanceof CascadeNoOp) return null;
+        throw err;
+      });
+      if (scheduled) return scheduled.scheduled;
     }
     // pricing-config.money: publish-to-ACTIVE branch (conditional
-    // supersede + activate, audit in-tx). Branch peek above is a
-    // guard read only; every validation re-runs inside the tx.
-    if (this.moneyEnabled() && peek) {
-      return runPricingMoney(
+    // supersede + activate, audit in-tx).
+    if (this.moneyEnabled() && actor?.id && actor?.role) {
+      const activated = await runPricingConfigMoney(
         this.writeDeps(),
-        PRICING_CONFIG_MONEY_PURPOSE,
-        actor,
+        { actor },
         ({ card }) => ({
           action: 'pricing.rate_card_published',
           entity: 'RateCard',
@@ -431,9 +431,8 @@ export class RateCardService {
           }
           const now = new Date();
           if (new Date(card.effectiveFrom as any) > now) {
-            throw new BadRequestException(
-              'rate card became future-dated concurrently; retry publish',
-            );
+            // Future card: not this branch — fall through.
+            throw new CascadeNoOp(null);
           }
           const activated = await activateRateCard(
             tx,
@@ -455,7 +454,8 @@ export class RateCardService {
             },
           };
         },
-      ).then(({ activated }) => activated);
+      );
+      if (activated) return activated.activated;
     }
     const card = await this.prisma.rateCard.findUnique({
       where: { id },
@@ -498,19 +498,34 @@ export class RateCardService {
   /** Activate every due SCHEDULED card. Per-card failures are reported, never thrown. */
   async activateDue(actorId?: string | null, actor?: PricingActor) {
     if (this.moneyEnabled()) {
-      // Due-id peek is a guard read; each card activates in its
-      // own conditional tx (re-validated SCHEDULED + due inside).
-      const duePeek = await this.prisma.rateCard.findMany({
-        where: { status: 'SCHEDULED', effectiveFrom: { lte: new Date() } },
-        select: { id: true, version: true },
-      });
+      // P8-B: due list is a guard read on a sentinel money tx
+      // (no Prisma peek, no audit for a pure read); each card
+      // activates in its own conditional tx, re-validated
+      // SCHEDULED + due inside. System identity when no
+      // operator actor is threaded (scheduler path) — audit
+      // actor SYSTEM instead of failing closed per card.
+      const identity: PricingConfigMoneyIdentity =
+        actor?.id && actor?.role
+          ? { actor }
+          : { systemJob: 'rate-card-activate-due' };
+      const due = await runPricingConfigMoney(
+        this.writeDeps(),
+        identity,
+        {
+          action: 'pricing.rate_card_activate_due_scan',
+          entity: 'RateCard',
+          entityId: null,
+        },
+        async (tx): Promise<Array<{ id: string; version: number }>> => {
+          throw new CascadeNoOp(await dueRateCardsSql(tx, new Date()));
+        },
+      );
       const results: { id: string; version: number; activated: boolean; error?: string }[] = [];
-      for (const peek of duePeek as any[]) {
+      for (const peek of due) {
         try {
-          await runPricingMoney(
+          await runPricingConfigMoney(
             this.writeDeps(),
-            PRICING_CONFIG_MONEY_PURPOSE,
-            actor,
+            identity,
             ({ card }) => ({
               action: 'pricing.rate_card_activated',
               entity: 'RateCard',

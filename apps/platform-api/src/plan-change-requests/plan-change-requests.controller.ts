@@ -63,7 +63,7 @@ export class PlanChangeRequestsController {
   apply(
     @Param("id", ParseUUIDPipe) id: string,
     @Body() dto: ApplyPlanChangeRequestDto,
-    @CurrentPlatformUser() user?: { id: string },
+    @CurrentPlatformUser() user?: { id: string; role: string },
   ): Promise<ConsolePlanChangeRequestView> {
     return this.requests.apply(id, dto, user?.id);
   }
@@ -78,9 +78,9 @@ export class PlanChangeRequestsController {
   @Roles("SUPERADMIN", "BILLING")
   approvePayment(
     @Param("id", ParseUUIDPipe) id: string,
-    @CurrentPlatformUser() user?: { id: string },
+    @CurrentPlatformUser() user?: { id: string; role: string },
   ): Promise<ConsolePlanChangeRequestView> {
-    return this.requests.approvePayment(id, user?.id);
+    return this.requests.approvePayment(id, user?.id, user);
   }
 
   @Post(":id/reject")

@@ -84,6 +84,7 @@ export const PLATFORM_PURPOSES = [
   'email-balance.money',
   'sms-balance.money',
   'tenants.provisioning.write',
+  'plan-change-requests.money',
   'signup.write',
   'provisioning.write',
 ] as const;
@@ -168,13 +169,14 @@ export const PLATFORM_PURPOSE_ROLES: Readonly<
   'jobs.write': [],
   'internal.write': [],
   'ad-dispatch.write': ['SUPERADMIN', 'BILLING', 'SUPPORT'],
-  'billing.money': ['SUPERADMIN', 'BILLING'],
+  'billing.money': ['SUPERADMIN', 'BILLING', 'SUPPORT'],
   'pricing.money': ['SUPERADMIN', 'BILLING'],
   'pricing-config.money': ['SUPERADMIN'],
   'usage.balances': ['SUPERADMIN', 'BILLING'],
   'email-balance.money': ['SUPERADMIN', 'BILLING'],
   'sms-balance.money': ['SUPERADMIN', 'BILLING'],
   'tenants.provisioning.write': ['SUPERADMIN', 'SUPPORT'],
+  'plan-change-requests.money': ['SUPERADMIN', 'BILLING'],
   'signup.write': [],
   'provisioning.write': [],
 };
@@ -246,6 +248,7 @@ export const PLATFORM_PURPOSE_DEFAULT_OPERATION_CLASS: Readonly<
   'email-balance.money': 'money',
   'sms-balance.money': 'money',
   'tenants.provisioning.write': 'write',
+  'plan-change-requests.money': 'money',
   'signup.write': 'write',
   'provisioning.write': 'write',
 };

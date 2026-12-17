@@ -23,6 +23,19 @@
  * no rate-card entry for its meter) is SKIPPED with a reason — never
  * silently passed, never failed on unknown data.
  */
+import { randomUUID } from 'node:crypto';
+import { BadRequestException } from '@nestjs/common';
+import BigNumber from 'bignumber.js';
+import {
+  mintOperatorContext,
+  mintSystemContext,
+  type PlatformAuditDescriptor,
+  type PlatformPurpose,
+  type PlatformRole,
+  type PlatformTx,
+} from '../database';
+import { Prisma } from '../generated/prisma/client';
+import type { CommercialConfigRow } from './commercial-config.drizzle';
 import {
   effectiveFloor,
   isThinHeadroom,
@@ -32,6 +45,8 @@ import {
   type FloorProof,
 } from './floor-engine';
 import { parsePricingDocument } from './pricing-document';
+import type { PricingActor } from './pricing-reads';
+import type { PricingWriteDeps } from './pricing.writes.drizzle';
 
 export type CascadeItemType =
   | 'PLAN_BASE_FEE'
@@ -488,4 +503,566 @@ export function runCascade(input: RunCascadeInput): CascadeReport {
       nextSteps,
     },
   };
+}
+
+// ── P8-B SQL legs (pricing-config.money dual-path) ─────────────
+//
+// Pure parameterized SQL on a PlatformTx for the commercial-
+// config cascade operations (approve / activate / activateDue /
+// preview) and the rate-card due-list peek. The cascade maths
+// above stay pure; these helpers only move rows. Whole logical
+// operation per tx in the services: guard reads (config row
+// FOR UPDATE, superadmin count, collectCascadeDataSql) +
+// runCascade + run-row insert + conditional flip + D1 audit
+// descriptor in-tx fail-closed. No external calls inside a tx
+// (this surface has none; operator mail in ceiling/basket stays
+// pinned outside this batch's file scope).
+//
+// Money/decimals (DEC-13): DB decimals travel as ::text into
+// bignumber.js; the floor engine's numeric boundary is crossed
+// once via BigNumber(text).toNumber() — identical to Prisma's
+// Number(Decimal) for every column scale here (pct 2dp, price
+// 2dp, override 4dp, unitCost/mcSat 6dp), never float arithmetic
+// on the text. Exact-vs-float divergence: none introduced; the
+// engine itself remains float (pre-existing, not this batch).
+//
+// Ordering divergences (Prisma left them unspecified): latest
+// rate card effectiveFrom DESC, version DESC; card entries
+// createdAt/id; overrides createdAt/id; latest preview
+// createdAt/id DESC; due configs effectiveFrom/version ASC.
+
+export type PricingConfigMoneyIdentity =
+  | { actor: PricingActor }
+  | { systemJob: string };
+
+/**
+ * No-op sentinel: thrown inside the closure so the facade rolls
+ * back (no audit row) carrying a guard-read result out — the
+ * due-list / branch-peek reads ride a money tx without writing
+ * an audit row for a pure read (email-balance precedent). Each
+ * listed row is re-validated inside its own activation tx.
+ */
+export class CascadeNoOp<T> extends Error {
+  constructor(public readonly result: T) {
+    super('cascade no-op');
+    this.name = 'CascadeNoOp';
+  }
+}
+
+/**
+ * Run one pricing-config.money closure with its D1 audit
+ * descriptor. Operator identity for console ops (SUPERADMIN
+ * purpose); system identity only for activateDue sweeps.
+ */
+export async function runPricingConfigMoney<T>(
+  deps: PricingWriteDeps,
+  identity: PricingConfigMoneyIdentity,
+  audit:
+    | PlatformAuditDescriptor
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    | ((result: any) => PlatformAuditDescriptor),
+  fn: (tx: PlatformTx) => Promise<T>,
+): Promise<T> {
+  const ctx =
+    'systemJob' in identity
+      ? mintSystemContext({
+          job: identity.systemJob,
+          purpose: 'pricing-config.money' as PlatformPurpose,
+          operationClass: 'money',
+        })
+      : mintOperatorContext({
+          operatorId: identity.actor.id,
+          role: identity.actor.role as PlatformRole,
+          purpose: 'pricing-config.money' as PlatformPurpose,
+          operationClass: 'money',
+        });
+  try {
+    return await deps.platformDb!.withPlatform(ctx, fn, {
+      audit: audit as
+        | PlatformAuditDescriptor
+        | ((result: T) => PlatformAuditDescriptor),
+    });
+  } catch (err) {
+    if (err instanceof CascadeNoOp) return err.result as T;
+    throw err;
+  }
+}
+
+function wallTime(value: Date): string {
+  return value.toISOString().replace('Z', '');
+}
+
+function toDate(value: unknown): Date {
+  if (value instanceof Date) return value;
+  const text = String(value);
+  const naive = /^\d{4}-\d{2}-\d{2}[T ]\d{2}:\d{2}(:\d{2}(\.\d+)?)?$/.test(
+    text,
+  );
+  return new Date(naive ? `${text.replace(' ', 'T')}Z` : text);
+}
+
+function toDateOrNull(value: unknown): Date | null {
+  return value === null || value === undefined ? null : toDate(value);
+}
+
+/** Exact decimal text -> engine number, once, via bignumber. */
+function decNumber(text: unknown): number {
+  return new BigNumber(text as string).toNumber();
+}
+
+function decNumberOrNull(text: unknown): number | null {
+  return text === null || text === undefined ? null : decNumber(text);
+}
+
+async function query<T extends Record<string, unknown>>(
+  tx: PlatformTx,
+  text: string,
+  params: readonly unknown[] = [],
+): Promise<T[]> {
+  try {
+    return await tx.query<T>(text, params);
+  } catch (err) {
+    if (err && typeof err === 'object') {
+      const code = (err as { code?: unknown }).code;
+      if (code === '23505' || code === '23503') {
+        const constraint = (err as { constraint?: unknown }).constraint;
+        const shaped = new Error(
+          code === '23505'
+            ? 'Unique constraint failed'
+            : 'Foreign key constraint failed',
+        ) as Error & { code: string; meta: { target?: string } };
+        shaped.code = code === '23505' ? 'P2002' : 'P2003';
+        shaped.meta =
+          typeof constraint === 'string' ? { target: constraint } : {};
+        throw shaped;
+      }
+    }
+    throw err;
+  }
+}
+
+const CONFIG_COLUMNS =
+  'id, version, status, ' +
+  '("effectiveFrom" AT TIME ZONE \'UTC\') AS "effectiveFrom", ' +
+  '("effectiveTo" AT TIME ZONE \'UTC\') AS "effectiveTo", ' +
+  '"changeReason", immediate, "emergencyReason", "selfApproved", ' +
+  '"supersedesVersion", "createdById", "approvedById", ' +
+  '"minimumMarginPct"::text AS "minimumMarginPct", ' +
+  '"safetyBufferPct"::text AS "safetyBufferPct", ' +
+  '"tierMarginPct"::text AS "tierMarginPct", ' +
+  '"absoluteMarginFloorPct"::text AS "absoluteMarginFloorPct", ' +
+  '"defaultOverageMode", ' +
+  '"defaultSoftCeilingMultiple"::text AS "defaultSoftCeilingMultiple", ' +
+  '"defaultHardCeilingMultiple"::text AS "defaultHardCeilingMultiple", ' +
+  '"consistencyDivergencePct"::text AS "consistencyDivergencePct", ' +
+  '"overrideDefaultExpiryDays", ' +
+  '"paygIdleRatioAssumptionPct"::text AS "paygIdleRatioAssumptionPct", ' +
+  '"paygDormancyDays", "configChangeGraceDays", "vatMode", ' +
+  '"vatRatePct"::text AS "vatRatePct", ' +
+  '"overheadBudgetBdt"::text AS "overheadBudgetBdt", ' +
+  '("createdAt" AT TIME ZONE \'UTC\') AS "createdAt", ' +
+  '("updatedAt" AT TIME ZONE \'UTC\') AS "updatedAt"';
+
+function mapConfigRow(row: Record<string, unknown>): CommercialConfigRow {
+  const dec = (name: string) => new Prisma.Decimal(row[name] as string);
+  const decOrNull = (name: string) =>
+    row[name] === null || row[name] === undefined
+      ? null
+      : new Prisma.Decimal(row[name] as string);
+  return {
+    id: row.id as string,
+    version: row.version as number,
+    status: row.status as string,
+    effectiveFrom: toDate(row.effectiveFrom),
+    effectiveTo: toDateOrNull(row.effectiveTo),
+    changeReason: row.changeReason as string | null,
+    immediate: row.immediate as boolean,
+    emergencyReason: row.emergencyReason as string | null,
+    selfApproved: row.selfApproved as boolean,
+    supersedesVersion: row.supersedesVersion as number | null,
+    createdById: row.createdById as string | null,
+    approvedById: row.approvedById as string | null,
+    minimumMarginPct: dec('minimumMarginPct'),
+    safetyBufferPct: dec('safetyBufferPct'),
+    tierMarginPct: dec('tierMarginPct'),
+    absoluteMarginFloorPct: dec('absoluteMarginFloorPct'),
+    defaultOverageMode: row.defaultOverageMode as string,
+    defaultSoftCeilingMultiple: dec('defaultSoftCeilingMultiple'),
+    defaultHardCeilingMultiple: dec('defaultHardCeilingMultiple'),
+    consistencyDivergencePct: dec('consistencyDivergencePct'),
+    overrideDefaultExpiryDays: row.overrideDefaultExpiryDays as number,
+    paygIdleRatioAssumptionPct: dec('paygIdleRatioAssumptionPct'),
+    paygDormancyDays: row.paygDormancyDays as number,
+    configChangeGraceDays: row.configChangeGraceDays as number,
+    vatMode: row.vatMode as string,
+    vatRatePct: decOrNull('vatRatePct'),
+    overheadBudgetBdt: decOrNull('overheadBudgetBdt'),
+    createdAt: toDate(row.createdAt),
+    updatedAt: toDate(row.updatedAt),
+  };
+}
+
+/** Cascade input from a config row; decimals exact via bignumber. */
+export function cascadeConfigInputFromRow(
+  row: CommercialConfigRow,
+): CascadeConfigInput {
+  return {
+    version: row.version,
+    minimumMarginPct: decNumber(row.minimumMarginPct.toString()),
+    safetyBufferPct: decNumber(row.safetyBufferPct.toString()),
+    vatMode: row.vatMode as 'INCLUSIVE' | 'EXCLUSIVE',
+    vatRatePct:
+      row.vatRatePct === null
+        ? null
+        : decNumber(row.vatRatePct.toString()),
+    configChangeGraceDays: row.configChangeGraceDays,
+  };
+}
+
+/** ACTIVE SUPERADMIN count (two-person / single-admin guard). */
+export async function countActiveSuperadminsSql(
+  tx: PlatformTx,
+): Promise<number> {
+  const rows = await query(
+    tx,
+    'SELECT count(*)::int AS c FROM "PlatformUser" ' +
+      'WHERE role = $1::"PlatformUserRole" ' +
+      'AND status = $2::"PlatformUserStatus"',
+    ['SUPERADMIN', 'ACTIVE'],
+  );
+  return rows[0].c as number;
+}
+
+/**
+ * Config row locked FOR UPDATE: approve/activate/preview
+ * serialize on the row, so a concurrent flip cannot interleave
+ * between the guard read and the conditional update.
+ */
+export async function commercialConfigByIdForUpdate(
+  tx: PlatformTx,
+  id: string,
+): Promise<CommercialConfigRow | null> {
+  const rows = await query(
+    tx,
+    `SELECT ${CONFIG_COLUMNS} FROM "CommercialConfig" ` +
+      'WHERE id = $1 LIMIT 1 FOR UPDATE',
+    [id],
+  );
+  return rows.length > 0 ? mapConfigRow(rows[0]) : null;
+}
+
+/** Serialize activations (collect + supersede + flip) per tx. */
+export async function lockCommercialActivation(
+  tx: PlatformTx,
+): Promise<void> {
+  await query(
+    tx,
+    "SELECT pg_advisory_xact_lock(hashtext('ecomate:commercial-config-activate'))",
+  );
+}
+
+export interface CascadeCollectedData {
+  oldConfig: CascadeConfigInput | null;
+  newConfig: CascadeConfigInput;
+  rateCard: {
+    version: number;
+    source: string;
+    entries: CascadeRateEntry[];
+  };
+  planVersions: CascadePlanVersion[];
+  overrides: CascadeOverride[];
+}
+
+const LIVE_SUBSCRIPTION_STATUSES = ['TRIAL', 'ACTIVE', 'PAST_DUE'];
+
+/**
+ * collectCascadeData SQL leg: latest ACTIVE/SCHEDULED rate card
+ * + entries, non-archived plan versions, live subscriber
+ * counts, per_order_rate overrides, current ACTIVE config —
+ * one tx snapshot (Prisma read them in parallel outside any
+ * tx). Fail-closed when no rate card exists, same message.
+ */
+export async function collectCascadeDataSql(
+  tx: PlatformTx,
+  newConfig: CascadeConfigInput,
+): Promise<CascadeCollectedData> {
+  const cards = await query(
+    tx,
+    'SELECT id, version, source FROM "RateCard" ' +
+      'WHERE status IN ($1::"RateCardStatus", $2::"RateCardStatus") ' +
+      'ORDER BY "effectiveFrom" DESC, version DESC LIMIT 1',
+    ['ACTIVE', 'SCHEDULED'],
+  );
+  if (cards.length === 0) {
+    throw new BadRequestException(
+      'No ACTIVE or SCHEDULED rate card exists — create a rate card before previewing or activating a config',
+    );
+  }
+  const card = cards[0];
+  const entryRows = await query(
+    tx,
+    'SELECT "meterKey", "unitCost"::text AS "unitCost", ' +
+      '"mcSat"::text AS "mcSat", "bindingPool", "utilisationBand" ' +
+      'FROM "RateCardEntry" WHERE "rateCardId" = $1 ' +
+      'ORDER BY "createdAt" ASC, id ASC',
+    [card.id],
+  );
+  const planRows = await query(
+    tx,
+    'SELECT pv.id, p.slug AS "planSlug", pv.version, ' +
+      'pv.price::text AS price, pv.pricing ' +
+      'FROM "PlanVersion" pv JOIN "Plan" p ON p.id = pv."planId" ' +
+      'WHERE pv."archivedAt" IS NULL ' +
+      'ORDER BY pv."planId" ASC, pv.version ASC',
+  );
+  const countRows = await query(
+    tx,
+    'SELECT "planVersionId", count(*)::int AS c FROM "Subscription" ' +
+      'WHERE status IN ($1::"SubscriptionStatus", ' +
+      '$2::"SubscriptionStatus", $3::"SubscriptionStatus") ' +
+      'GROUP BY "planVersionId"',
+    LIVE_SUBSCRIPTION_STATUSES,
+  );
+  const overrideRows = await query(
+    tx,
+    'SELECT o.id, o."tenantId", o.value::text AS value, o.note, ' +
+      'pv.id AS "planVersionId", pv.pricing AS "planPricing", ' +
+      'p.slug AS "planSlug" ' +
+      'FROM "TenantPricingOverride" o ' +
+      'JOIN "Tenant" t ON t.id = o."tenantId" ' +
+      'LEFT JOIN "Subscription" s ON s."tenantId" = t.id ' +
+      'LEFT JOIN "PlanVersion" pv ON pv.id = s."planVersionId" ' +
+      'LEFT JOIN "Plan" p ON p.id = pv."planId" ' +
+      'WHERE o.key = $1 ORDER BY o."createdAt" ASC, o.id ASC',
+    ['per_order_rate'],
+  );
+  const activeRows = await query(
+    tx,
+    'SELECT version, "minimumMarginPct"::text AS "minimumMarginPct", ' +
+      '"safetyBufferPct"::text AS "safetyBufferPct", "vatMode", ' +
+      '"vatRatePct"::text AS "vatRatePct", "configChangeGraceDays" ' +
+      'FROM "CommercialConfig" ' +
+      'WHERE status = $1::"CommercialConfigStatus" ' +
+      'ORDER BY version DESC LIMIT 1',
+    ['ACTIVE'],
+  );
+
+  const counts = new Map(
+    countRows.map((r) => [r.planVersionId as string, r.c as number]),
+  );
+  const overrides: CascadeOverride[] = [];
+  for (const row of overrideRows) {
+    if (!row.planVersionId) continue;
+    let meterKey: string | null = null;
+    try {
+      meterKey =
+        parsePricingDocument(row.planPricing).metering?.metric ?? null;
+    } catch {
+      meterKey = null;
+    }
+    if (!meterKey) continue;
+    overrides.push({
+      id: row.id as string,
+      tenantId: row.tenantId as string,
+      key: 'per_order_rate',
+      valueBdt: decNumber(row.value),
+      note: row.note as string | null,
+      meterKey,
+      planVersionId: row.planVersionId as string,
+      planSlug: row.planSlug as string,
+    });
+  }
+
+  const active = activeRows[0];
+  return {
+    oldConfig: active
+      ? {
+          version: active.version as number,
+          minimumMarginPct: decNumber(active.minimumMarginPct),
+          safetyBufferPct: decNumber(active.safetyBufferPct),
+          vatMode: active.vatMode as 'INCLUSIVE' | 'EXCLUSIVE',
+          vatRatePct: decNumberOrNull(active.vatRatePct),
+          configChangeGraceDays: active.configChangeGraceDays as number,
+        }
+      : null,
+    newConfig,
+    rateCard: {
+      version: card.version as number,
+      source: card.source as string,
+      entries: entryRows.map((e) => ({
+        meterKey: e.meterKey as string,
+        unitCostBdt: decNumber(e.unitCost),
+        mcSatBdt: decNumberOrNull(e.mcSat),
+        bindingPool: e.bindingPool as string | null,
+        utilisationBand: e.utilisationBand as string | null,
+        utilisationPct: null,
+      })),
+    },
+    planVersions: planRows.map((pv) => ({
+      id: pv.id as string,
+      planSlug: pv.planSlug as string,
+      version: pv.version as number,
+      priceBdt: decNumber(pv.price),
+      pricing: pv.pricing,
+      subscriberCount: counts.get(pv.id as string) ?? 0,
+    })),
+    overrides,
+  };
+}
+
+/** Latest PREVIEW report for a config (activation delta base). */
+export async function latestPreviewReportSql(
+  tx: PlatformTx,
+  commercialConfigId: string,
+): Promise<CascadeReport | null> {
+  const rows = await query(
+    tx,
+    'SELECT report FROM "CommercialConfigCascadeRun" ' +
+      'WHERE "commercialConfigId" = $1 ' +
+      'AND "runType" = $2::"CascadeRunType" ' +
+      'ORDER BY "createdAt" DESC, id DESC LIMIT 1',
+    [commercialConfigId, 'PREVIEW'],
+  );
+  return rows.length > 0
+    ? (rows[0].report as unknown as CascadeReport)
+    : null;
+}
+
+/** Insert one cascade run row (PREVIEW or ACTIVATION). */
+export async function insertCascadeRunSql(
+  tx: PlatformTx,
+  input: {
+    commercialConfigId: string;
+    commercialConfigVersion: number;
+    runType: 'PREVIEW' | 'ACTIVATION';
+    report: CascadeReport;
+    triggeredById: string | null;
+  },
+): Promise<string> {
+  const id = randomUUID();
+  await query(
+    tx,
+    'INSERT INTO "CommercialConfigCascadeRun" (id, ' +
+      '"commercialConfigId", "commercialConfigVersion", "runType", ' +
+      'status, report, "frozenPlanVersionIds", "triggeredById", ' +
+      '"createdAt") VALUES ($1, $2, $3, $4::"CascadeRunType", ' +
+      '$5::"CascadeRunStatus", $6::jsonb, $7::text[], $8, ' +
+      '$9::timestamp)',
+    [
+      id,
+      input.commercialConfigId,
+      input.commercialConfigVersion,
+      input.runType,
+      'COMPLETED',
+      JSON.stringify(input.report),
+      input.report.header.frozenPlanVersionIds,
+      input.triggeredById,
+      wallTime(new Date()),
+    ],
+  );
+  return id;
+}
+
+/**
+ * Conditional DRAFT -> SCHEDULED approve flip. Null = the row
+ * left DRAFT concurrently (caller throws the same Conflict).
+ */
+export async function approveCommercialConfigSql(
+  tx: PlatformTx,
+  id: string,
+  approverId: string,
+  selfApproved: boolean,
+  now: Date,
+): Promise<CommercialConfigRow | null> {
+  const rows = await query(
+    tx,
+    'UPDATE "CommercialConfig" SET ' +
+      'status = $1::"CommercialConfigStatus", "approvedById" = $2, ' +
+      '"selfApproved" = $3, "updatedAt" = $4::timestamp ' +
+      'WHERE id = $5 AND status = $6::"CommercialConfigStatus" ' +
+      `RETURNING ${CONFIG_COLUMNS}`,
+    ['SCHEDULED', approverId, selfApproved, wallTime(now), id, 'DRAFT'],
+  );
+  return rows.length > 0 ? mapConfigRow(rows[0]) : null;
+}
+
+/**
+ * Supersede every other ACTIVE config (effectiveTo = this
+ * config's effectiveFrom, Prisma parity) and conditionally
+ * activate this one from SCHEDULED, stamping supersedesVersion.
+ * Null = no longer SCHEDULED; the caller throws Conflict and
+ * the whole tx (supersede included) rolls back — never zero
+ * ACTIVE configs. Call under lockCommercialActivation.
+ */
+export async function activateCommercialConfigSql(
+  tx: PlatformTx,
+  id: string,
+  effectiveFrom: Date,
+  now: Date,
+): Promise<CommercialConfigRow | null> {
+  const oldRows = await query(
+    tx,
+    'SELECT version FROM "CommercialConfig" ' +
+      'WHERE status = $1::"CommercialConfigStatus" AND id <> $2 ' +
+      'ORDER BY version DESC LIMIT 1',
+    ['ACTIVE', id],
+  );
+  const supersedesVersion =
+    oldRows.length > 0 ? (oldRows[0].version as number) : null;
+  await query(
+    tx,
+    'UPDATE "CommercialConfig" SET ' +
+      'status = $1::"CommercialConfigStatus", ' +
+      '"effectiveTo" = $2::timestamp, "updatedAt" = $3::timestamp ' +
+      'WHERE status = $4::"CommercialConfigStatus" AND id <> $5',
+    ['SUPERSEDED', wallTime(effectiveFrom), wallTime(now), 'ACTIVE', id],
+  );
+  const rows = await query(
+    tx,
+    'UPDATE "CommercialConfig" SET ' +
+      'status = $1::"CommercialConfigStatus", ' +
+      '"supersedesVersion" = $2, "updatedAt" = $3::timestamp ' +
+      'WHERE id = $4 AND status = $5::"CommercialConfigStatus" ' +
+      `RETURNING ${CONFIG_COLUMNS}`,
+    ['ACTIVE', supersedesVersion, wallTime(now), id, 'SCHEDULED'],
+  );
+  return rows.length > 0 ? mapConfigRow(rows[0]) : null;
+}
+
+/** Due SCHEDULED configs (activateDue guard list). */
+export async function dueCommercialConfigsSql(
+  tx: PlatformTx,
+  now: Date,
+): Promise<Array<{ id: string; version: number }>> {
+  const rows = await query(
+    tx,
+    'SELECT id, version FROM "CommercialConfig" ' +
+      'WHERE status = $1::"CommercialConfigStatus" ' +
+      'AND "effectiveFrom" <= $2::timestamp ' +
+      'ORDER BY "effectiveFrom" ASC, version ASC',
+    ['SCHEDULED', wallTime(now)],
+  );
+  return rows.map((r) => ({
+    id: r.id as string,
+    version: r.version as number,
+  }));
+}
+
+/** Due SCHEDULED rate cards (activateDue guard list). */
+export async function dueRateCardsSql(
+  tx: PlatformTx,
+  now: Date,
+): Promise<Array<{ id: string; version: number }>> {
+  const rows = await query(
+    tx,
+    'SELECT id, version FROM "RateCard" ' +
+      'WHERE status = $1::"RateCardStatus" ' +
+      'AND "effectiveFrom" <= $2::timestamp ' +
+      'ORDER BY "effectiveFrom" ASC, version ASC',
+    ['SCHEDULED', wallTime(now)],
+  );
+  return rows.map((r) => ({
+    id: r.id as string,
+    version: r.version as number,
+  }));
 }

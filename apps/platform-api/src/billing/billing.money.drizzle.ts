@@ -27,6 +27,11 @@ import {
   type BillingRow,
 } from './billing.drizzle';
 import { moneyText } from './billing.writes.drizzle';
+import { addInterval, type BillingIntervalValue } from './billing-dates';
+import { creditTopUpRow as creditEmailTopUpRow } from '../email-balance/email-balance.money.drizzle';
+import type { SaasSmtpSettings } from '../email-balance/email-balance.utils';
+import { creditTopUpRow as creditSmsTopUpRow } from '../sms-balance/sms-balance.money.drizzle';
+import type { SaasSmsSettings } from '../sms-balance/sms-balance.utils';
 
 /**
  * Drizzle/SQL-first SAFE money-posting path for platform billing
@@ -42,18 +47,16 @@ import { moneyText } from './billing.writes.drizzle';
  * byte-identical; the SQL path never calls it.
  *
  * COORDINATOR INTEGRATION (shared files, not edited here):
- * register closure 'billing.money' + env pass-throughs OFF
- * (PLATFORM_DRIZZLE_CLOSURE_BILLING_MONEY + key in
- * PLATFORM_DRIZZLE_CLOSURES in compose/.env.example/platform
- * .env.example/portainer), and purpose 'billing.money' in
- * database.types.ts (PLATFORM_PURPOSES, roles SUPERADMIN/BILLING
- * — the union of the converted console guards; approveProof's
- * SUPPORT is NOT included, it stays pinned) + context.ts
- * allowlist operationClass 'money' ONLY + default 'money'. The
- * casts below compile pre-registration; pre-registration the flag
- * check fails to Prisma (snapshot guard) and the purpose mint
- * throws. Golden spec lives in this folder for the disjoint
- * batch; coordinator moves it to test/golden at registration.
+ * closure/purpose 'billing.money' already registered (P6,
+ * SUPERADMIN/BILLING, money-only). P8-A flip gates: add SUPPORT
+ * to the purpose roles (approveProof guard is SUPERADMIN/
+ * BILLING/SUPPORT) and thread the guard actor ({id, role})
+ * through billing.controller approve + createInvoice (today
+ * they pass only user?.id; the service methods accept the actor
+ * as a new trailing param). Until then flag-ON approve/create
+ * fails closed on identity (no silent Prisma fallback, no
+ * SYSTEM attribution on operator money). No new closure, no
+ * env/compose/portainer change: same billing.money flag OFF.
  *
  * CONVERTED (whole-op, no external-service logic inside the tx):
  * - DepositService.review APPROVED: PENDING claim + open-credit
@@ -63,61 +66,42 @@ import { moneyText } from './billing.writes.drizzle';
  *   mint (same DB-text copy).
  * - BillingService.createCreditNote OPEN branch (no
  *   appliedInvoiceId): tenant check + open-credit mint.
- * - BillingModeService.enableTrusted WHOLE op in one tx:
- *   self-heal sweep of PAID-unapplied deposit invoices, '*'
- *   grant create/reactivate + peak seed, unpaid-deposit-due,
- *   deposit invoice create (numbering + line + open-credit
- *   spend/split + settle, the InvoiceService.createInvoice
- *   shape for its one untaxed MANUAL line), PAID-deposit apply
- *   into held. Prisma ran this as 4+ transactions (sweep per
- *   invoice, grant, invoice, apply) — atomicity GAIN: an invoice
- *   failure now rolls the grant back instead of leaving trusted
- *   enabled with no deposit invoice (Boss call at flip).
- * - BillingModeService.monthEndTopUp WHOLE op in one tx: sweep,
- *   exact calc, conditional peak persist. No active grant ->
- *   sentinel throw -> tx rollback -> service returns null with
- *   NO audit row (Prisma null parity). When it does run, D1
- *   forces an audit row Prisma never wrote (audit-count gain,
- *   SYSTEM actor — Boss call at flip).
+ * - BillingModeService.enableTrusted / monthEndTopUp whole-ops
+ *   (P6; atomicity/audit gains noted at flip, see git history).
+ * - P8-A paid-effects (33 of the census 40 billing sites):
+ *   BillingService.approveProof (6), createInvoice operator
+ *   whole-op (1 + numbering 2 + open-credit 4 + settle 2),
+ *   createCreditNote APPLIED branch (4), and inside all three
+ *   applyPaidInvoiceEffects (3) = applyOneTimePurchaseEffect
+ *   (8: claim, LIMIT_INCREASE/RATE_TIER/FEATURE_UNLOCK),
+ *   email+SMS creditTopUpRow (P7 PlatformTx forms, settings
+ *   snapshots passed in — expiry fields only, no secrets),
+ *   applyPaidDeposit (3, exactly-once metadata flag),
+ *   subscription extension (METERED anchor) + tenant
+ *   reactivation. Validation pre-reads moved in-tx (same
+ *   messages/order); mail/refresh/log legs post-commit in the
+ *   service. Tenant status re-read in-tx for reactivation
+ *   (Prisma used caller pre-read — stronger, divergence).
  *
- * PINNED PRISMA (census, not provably safe inside billing/**):
- * - approveProof, BillingService.createInvoice, createCreditNote
- *   APPLIED branch, OffersService.applyToInvoice: every one can
- *   settle an invoice PAID and then must run
- *   applyPaidInvoiceEffects in the SAME tx, which calls
- *   EmailBalanceService.creditTopUp + SmsBalanceService
- *   .creditTopUp (lot/ledger/cache/expiry logic owned by those
- *   modules, Prisma-tx shaped). Replicating that logic here
- *   would fork money-adjacent truth; converting without it
- *   would split the tx across pools. Blocked on those modules
- *   exposing PlatformTx closures (their batches), then these
- *   four convert as one whole-op each. applyOneTimePurchase
- *   Effect + subscription extension + reactivation are inside
- *   billing and convert with them.
- * - InvoiceService.createInvoice standalone: the op itself is
- *   whole (numbering/credit/settle — primitives below prove it
- *   via enableTrusted), but its standalone callers (jobs
- *   renewal, email/SMS top-up create, pricing add-ons/purchases,
- *   provisioning/tenants/ceiling in caller txs) thread no
- *   operator role / system identity; wiring it now would make
- *   the flag unflippable until six external modules thread
- *   identity, or force SYSTEM attribution losing the operator
- *   on money audit. Blocked on identity threading (coordinator
- *   list in the P6-A report); tx-form stays pinned by caller tx.
- * - settleInvoice/applyOpenCredit/applyDiscount/nextInvoice
- *   Number/recordRedemption/applyPaidDeposit as standalone
- *   entry points: Prisma-tx primitives called inside other
- *   modules' transactions (jobs, provisioning, tenants,
- *   offers) — SQL versions exist below only as in-closure
- *   steps of converted whole-ops, never as split-tx branches.
- * - QuotesService.accept: pricing.setOverride (own closure/
- *   audit per override) + tenants.changePlan (tenants module)
- *   + quote mark, deliberately non-atomic today; whole-op
- *   conversion needs pricing+tenants PlatformTx closures.
- * - BillingModeService.applyUnappliedPaidDeposits standalone:
- *   only internal callers (enableTrusted/monthEndTopUp), both
- *   converted with the sweep inlined; the Prisma method stays
- *   for the flag-off path.
+ * PINNED PRISMA (7 census sites, files outside this batch):
+ * - OffersService.applyToInvoice (1) + recordRedemption (2):
+ *   offers.service.ts not in batch scope; needs its own
+ *   whole-op wiring (discount recompute + redemption claim +
+ *   settle + paid effects above) + actor threading (tenant
+ *   self-service path has no operator — identity design).
+ * - QuotesService.accept (1): pricing.setOverride (own
+ *   closure/audit) + tenants.changePlan (tenants module,
+ *   pinned lifecycle) + quote mark, deliberately non-atomic;
+ *   needs pricing+tenants PlatformTx closures first.
+ * - BillingModeService trustedGrant/unpaidDepositDue/
+ *   applyUnappliedPaidDeposits singles (3): status-read /
+ *   standalone sweep entry points in billing-mode.service.ts;
+ *   SQL forms already run inside enableTrusted/monthEndTopUp.
+ * - Standalone InvoiceService.createInvoice/settleInvoice/
+ *   applyOpenCredit/applyDiscount/nextInvoiceNumber/
+ *   recordRedemption/applyPaidDeposit as caller-tx primitives
+ *   (jobs/pricing/provisioning/tenants/offers txs): SQL forms
+ *   exist here only as in-closure steps, never split-tx.
  *
  * Money (DEC-13): exact bignumber.js end-to-end. DTO numbers
  * enter via shortest round-trip decimal text, rounded ONCE
@@ -978,5 +962,794 @@ export async function monthEndTopUpRow(
     depositHeld: Number(heldText),
     unpaidDepositDue: Number(unpaidText),
     missingGrantApplies: missing,
+  };
+}
+
+// ── paid-invoice effects (P8-A: whole-op entry points below) ────────
+
+/**
+ * Settings the email/SMS creditTopUpRow helpers need (expiry
+ * computation only — no secret fields exist on either shape).
+ * The service passes SettingsService.getSaasSmtp()/getSaasSms()
+ * snapshots, exactly what the Prisma creditTopUp reads in-tx.
+ */
+export interface PaidEffectsSettings {
+  email: SaasSmtpSettings;
+  sms: SaasSmsSettings;
+}
+
+export interface PaidInvoiceEffectsResult {
+  purchaseApplied: { id: string; type: string } | null;
+  extended: { currentPeriodStart: Date; currentPeriodEnd: Date } | null;
+  reactivated: boolean;
+  /** applyPaidDeposit no-grant rows; service logs post-commit. */
+  missingGrantApplies: MissingGrantApply[];
+  /** LIMIT_INCREASE keys skipped as plan-unlimited; service logs. */
+  skippedUnlimitedLimits: Array<{ purchaseId: string; key: string; delta: number }>;
+}
+
+interface InvoiceEffectRow {
+  id: string;
+  tenantId: string;
+  number: string;
+  status: string;
+  kind: string;
+  subscriptionId: string | null;
+  periodStart: Date | null;
+  periodEnd: Date | null;
+}
+
+async function invoiceEffectRow(
+  tx: PlatformTx,
+  invoiceId: string,
+  forUpdate = false,
+): Promise<InvoiceEffectRow | null> {
+  const rows = await query<Record<string, unknown>>(
+    tx,
+    'SELECT id, "tenantId", number, status::text AS status, ' +
+      'kind::text AS kind, "subscriptionId", ' +
+      '("periodStart" AT TIME ZONE \'UTC\') AS "periodStart", ' +
+      '("periodEnd" AT TIME ZONE \'UTC\') AS "periodEnd" ' +
+      `FROM "Invoice" WHERE id = $1 LIMIT 1${forUpdate ? ' FOR UPDATE' : ''}`,
+    [invoiceId],
+  );
+  const row = rows[0];
+  if (!row) return null;
+  const toDateOrNull = (value: unknown): Date | null =>
+    value === null || value === undefined
+      ? null
+      : value instanceof Date
+        ? value
+        : new Date(`${String(value).replace(' ', 'T')}Z`);
+  return {
+    id: String(row.id),
+    tenantId: String(row.tenantId),
+    number: String(row.number),
+    status: String(row.status),
+    kind: String(row.kind),
+    subscriptionId: (row.subscriptionId as string | null) ?? null,
+    periodStart: toDateOrNull(row.periodStart),
+    periodEnd: toDateOrNull(row.periodEnd),
+  };
+}
+
+/**
+ * BillingService.applyOneTimePurchaseEffect shape: conditional
+ * PENDING/PAID claim, then LIMIT_INCREASE (additive override,
+ * plan-unlimited keys skipped), RATE_TIER (per_order_rate
+ * override, Decimal(12,4) exact text), FEATURE_UNLOCK (snapshot
+ * union). Upserts use the (tenantId,key) unique conflict target.
+ */
+async function applyOneTimePurchaseEffectSql(
+  tx: PlatformTx,
+  invoiceId: string,
+  now: Date,
+  skipped: PaidInvoiceEffectsResult['skippedUnlimitedLimits'],
+): Promise<{ id: string; type: string } | null> {
+  const purchases = await query<{
+    id: string;
+    tenantId: string;
+    subscriptionId: string | null;
+    type: string;
+    feeKey: string;
+    effect: Record<string, unknown> | null;
+    status: string;
+  }>(
+    tx,
+    'SELECT id, "tenantId", "subscriptionId", type::text AS type, ' +
+      '"feeKey", effect, status::text AS status FROM "TenantPurchase" ' +
+      'WHERE "invoiceId" = $1 LIMIT 1',
+    [invoiceId],
+  );
+  const purchase = purchases[0];
+  if (!purchase) return null;
+  if (purchase.status !== 'PENDING' && purchase.status !== 'PAID') {
+    return null;
+  }
+  const claimed = await query(
+    tx,
+    'UPDATE "TenantPurchase" SET status = $1::"PurchaseStatus", ' +
+      '"appliedAt" = $2::timestamp, "updatedAt" = $2::timestamp ' +
+      'WHERE id = $3 AND status IN ($4::"PurchaseStatus", $5::"PurchaseStatus") ' +
+      'RETURNING id',
+    ['APPLIED', wallTime(now), purchase.id, 'PENDING', 'PAID'],
+  );
+  if (claimed.length === 0) return null;
+
+  const effect = (purchase.effect ?? {}) as {
+    limits?: Record<string, unknown>;
+    perOrderRate?: unknown;
+    features?: unknown;
+  };
+  const note = `one-time purchase ${purchase.feeKey}`;
+
+  if (purchase.type === 'LIMIT_INCREASE' && purchase.subscriptionId) {
+    const subs = await query<{ limits: Record<string, unknown> | null }>(
+      tx,
+      'SELECT pv.limits FROM "Subscription" s ' +
+        'JOIN "PlanVersion" pv ON pv.id = s."planVersionId" ' +
+        'WHERE s.id = $1 LIMIT 1',
+      [purchase.subscriptionId],
+    );
+    const planLimits = subs[0]?.limits ?? {};
+    for (const [key, deltaRaw] of Object.entries(effect.limits ?? {})) {
+      const delta =
+        typeof deltaRaw === 'number' && Number.isInteger(deltaRaw)
+          ? deltaRaw
+          : 0;
+      if (delta <= 0) continue;
+      const existing = await query<{ value: number }>(
+        tx,
+        'SELECT value FROM "TenantLimitOverride" ' +
+          'WHERE "tenantId" = $1 AND key = $2 LIMIT 1',
+        [purchase.tenantId, key],
+      );
+      const planValue = planLimits[key];
+      const effective =
+        existing.length > 0
+          ? existing[0].value
+          : typeof planValue === 'number' && Number.isFinite(planValue)
+            ? Math.floor(planValue)
+            : null;
+      if (effective === null) {
+        skipped.push({ purchaseId: purchase.id, key, delta });
+        continue;
+      }
+      const nowText = wallTime(new Date());
+      await query(
+        tx,
+        'INSERT INTO "TenantLimitOverride" ("id", "tenantId", "key", ' +
+          '"value", "note", "createdAt", "updatedAt") VALUES ' +
+          '($1, $2, $3, $4, $5, $6::timestamp, $6::timestamp) ' +
+          'ON CONFLICT ("tenantId", "key") DO UPDATE SET ' +
+          'value = EXCLUDED.value, note = EXCLUDED.note, ' +
+          '"updatedAt" = EXCLUDED."updatedAt" RETURNING id',
+        [randomUUID(), purchase.tenantId, key, effective + delta, note, nowText],
+      );
+    }
+  }
+
+  if (purchase.type === 'RATE_TIER') {
+    const rate =
+      typeof effect.perOrderRate === 'number' ? effect.perOrderRate : null;
+    if (rate !== null && Number.isFinite(rate) && rate >= 0) {
+      // Decimal(12,4): exact text, rounded once HALF_UP at 4dp.
+      const rateText = bn(String(rate))
+        .decimalPlaces(4, BigNumber.ROUND_HALF_UP)
+        .toFixed(4);
+      const nowText = wallTime(new Date());
+      await query(
+        tx,
+        'INSERT INTO "TenantPricingOverride" ("id", "tenantId", "key", ' +
+          '"value", "note", "createdAt", "updatedAt") VALUES ' +
+          '($1, $2, $3, $4::numeric, $5, $6::timestamp, $6::timestamp) ' +
+          'ON CONFLICT ("tenantId", "key") DO UPDATE SET ' +
+          'value = EXCLUDED.value, note = EXCLUDED.note, ' +
+          '"updatedAt" = EXCLUDED."updatedAt" RETURNING id',
+        [randomUUID(), purchase.tenantId, 'per_order_rate', rateText, note, nowText],
+      );
+    }
+  }
+
+  if (purchase.type === 'FEATURE_UNLOCK' && purchase.subscriptionId) {
+    const features = Array.isArray(effect.features)
+      ? effect.features.filter(
+          (feature): feature is string => typeof feature === 'string',
+        )
+      : [];
+    if (features.length > 0) {
+      const subs = await query<{
+        entitlementsSnapshot: Record<string, unknown> | null;
+      }>(
+        tx,
+        'SELECT "entitlementsSnapshot" FROM "Subscription" ' +
+          'WHERE id = $1 LIMIT 1 FOR UPDATE',
+        [purchase.subscriptionId],
+      );
+      if (subs.length > 0) {
+        const snapshot = subs[0].entitlementsSnapshot ?? {};
+        const current = Array.isArray(snapshot.features)
+          ? snapshot.features.filter(
+              (feature): feature is string => typeof feature === 'string',
+            )
+          : [];
+        const merged = [...new Set([...current, ...features])];
+        await query(
+          tx,
+          'UPDATE "Subscription" SET "entitlementsSnapshot" = $1::jsonb, ' +
+            '"updatedAt" = $2::timestamp WHERE id = $3 RETURNING id',
+          [
+            JSON.stringify({
+              ...snapshot,
+              features: merged,
+              changedAt: now.toISOString(),
+            }),
+            wallTime(new Date()),
+            purchase.subscriptionId,
+          ],
+        );
+      }
+    }
+  }
+
+  return { id: purchase.id, type: purchase.type };
+}
+
+/**
+ * BillingService.applyPaidInvoiceEffects shape, in this tx:
+ * purchase effect, email/SMS top-up credit (PlatformTx forms from
+ * P7), trusted-deposit apply on transition, subscription
+ * extension (METERED anchor rule), tenant reactivation mirror.
+ * Tenant status is re-read in-tx (Prisma used the caller's
+ * pre-read; in-tx is the same-or-fresher value under READ
+ * COMMITTED and cannot reactivate a tenant suspended after the
+ * pre-read — stronger guard, noted as divergence).
+ */
+export async function applyPaidInvoiceEffectsRow(
+  tx: PlatformTx,
+  invoice: InvoiceEffectRow,
+  now: Date,
+  transitioned: boolean,
+  settings: PaidEffectsSettings,
+): Promise<PaidInvoiceEffectsResult> {
+  const skipped: PaidInvoiceEffectsResult['skippedUnlimitedLimits'] = [];
+  const purchaseApplied = await applyOneTimePurchaseEffectSql(
+    tx,
+    invoice.id,
+    now,
+    skipped,
+  );
+  await creditEmailTopUpRow(tx, {
+    invoice: { id: invoice.id, status: 'PAID', number: invoice.number },
+    settings: settings.email,
+    now,
+  });
+  await creditSmsTopUpRow(
+    tx,
+    { id: invoice.id, status: 'PAID', number: invoice.number },
+    settings.sms,
+  );
+  const missing: MissingGrantApply[] = [];
+  if (transitioned) {
+    await applyPaidDepositSql(tx, invoice.id, missing);
+  }
+
+  let extended: PaidInvoiceEffectsResult['extended'] = null;
+  if (
+    transitioned &&
+    invoice.subscriptionId &&
+    invoice.kind !== 'ONE_TIME' &&
+    invoice.kind !== 'TOPUP'
+  ) {
+    const subs = await query<Record<string, unknown>>(
+      tx,
+      'SELECT s.id, ("currentPeriodEnd" AT TIME ZONE \'UTC\') AS "currentPeriodEnd", ' +
+        'pv.interval::text AS interval, pv."intervalDays", pv.features, pv.limits ' +
+        'FROM "Subscription" s ' +
+        'JOIN "PlanVersion" pv ON pv.id = s."planVersionId" ' +
+        'WHERE s.id = $1 LIMIT 1 FOR UPDATE OF s',
+      [invoice.subscriptionId],
+    );
+    const subscription = subs[0];
+    if (subscription) {
+      const currentPeriodEnd =
+        subscription.currentPeriodEnd instanceof Date
+          ? subscription.currentPeriodEnd
+          : new Date(
+              `${String(subscription.currentPeriodEnd).replace(' ', 'T')}Z`,
+            );
+      let periodStart: Date;
+      let periodEnd: Date;
+      if (invoice.kind === 'METERED') {
+        const anchor = invoice.periodEnd ?? currentPeriodEnd;
+        periodStart = anchor > currentPeriodEnd ? anchor : currentPeriodEnd;
+        periodEnd = addInterval(
+          periodStart,
+          subscription.interval as BillingIntervalValue,
+          (subscription.intervalDays as number | null) ?? null,
+        );
+      } else {
+        periodStart =
+          invoice.periodStart ??
+          (currentPeriodEnd > now ? currentPeriodEnd : now);
+        periodEnd =
+          invoice.periodEnd ??
+          addInterval(
+            periodStart,
+            subscription.interval as BillingIntervalValue,
+            (subscription.intervalDays as number | null) ?? null,
+          );
+      }
+      await query(
+        tx,
+        'UPDATE "Subscription" SET status = $1::"SubscriptionStatus", ' +
+          '"currentPeriodStart" = $2::timestamp, ' +
+          '"currentPeriodEnd" = $3::timestamp, "trialEndsAt" = NULL, ' +
+          '"cancelAtPeriodEnd" = false, "canceledAt" = NULL, ' +
+          '"endedAt" = NULL, "entitlementsSnapshot" = $4::jsonb, ' +
+          '"updatedAt" = $5::timestamp WHERE id = $6 RETURNING id',
+        [
+          'ACTIVE',
+          wallTime(periodStart),
+          wallTime(periodEnd),
+          JSON.stringify({
+            features: subscription.features,
+            limits: subscription.limits,
+            changedAt: now.toISOString(),
+          }),
+          wallTime(new Date()),
+          invoice.subscriptionId,
+        ],
+      );
+      extended = { currentPeriodStart: periodStart, currentPeriodEnd: periodEnd };
+    }
+  }
+
+  let reactivated = false;
+  if (extended) {
+    const tenants = await query<{ status: string }>(
+      tx,
+      'SELECT status::text AS status FROM "Tenant" WHERE id = $1 LIMIT 1',
+      [invoice.tenantId],
+    );
+    const status = tenants[0]?.status;
+    if (
+      status === 'PAST_DUE' ||
+      status === 'PAYMENT_PENDING' ||
+      status === 'SUSPENDED' ||
+      status === 'TRIAL'
+    ) {
+      await query(
+        tx,
+        'UPDATE "Tenant" SET status = $1::"TenantStatus", ' +
+          '"graceEndsAt" = NULL, "suspendedAt" = NULL, ' +
+          '"trialEndsAt" = NULL, "currentPeriodStart" = $2::timestamp, ' +
+          '"currentPeriodEnd" = $3::timestamp, ' +
+          '"updatedAt" = $4::timestamp WHERE id = $5 RETURNING id',
+        [
+          'ACTIVE',
+          wallTime(extended.currentPeriodStart),
+          wallTime(extended.currentPeriodEnd),
+          wallTime(new Date()),
+          invoice.tenantId,
+        ],
+      );
+      reactivated = true;
+    }
+  }
+  return {
+    purchaseApplied,
+    extended,
+    reactivated,
+    missingGrantApplies: missing,
+    skippedUnlimitedLimits: skipped,
+  };
+}
+
+// ── approveProof whole-op ───────────────────────────────────────────
+
+export interface ApproveProofResult {
+  proofId: string;
+  invoiceId: string;
+  tenantId: string;
+  tenantSlug: string;
+  ownerEmail: string;
+  tenantName: string;
+  invoiceNumber: string;
+  invoiceCurrency: string;
+  proofAmountText: string;
+  paymentId: string;
+  paidAmount: number;
+  appliedAmount: number;
+  invoiceTotal: number;
+  invoiceStatus: string;
+  overpaymentCredit: number;
+  reactivated: boolean;
+  currentPeriodEnd: Date | null;
+  purchaseApplied: { id: string; type: string } | null;
+  missingGrantApplies: MissingGrantApply[];
+  skippedUnlimitedLimits: PaidInvoiceEffectsResult['skippedUnlimitedLimits'];
+}
+
+/**
+ * BillingService.approveProof whole-op: proof/tenant/invoice
+ * validation + duplicate-transaction probe (Prisma pre-reads,
+ * moved in-tx), PENDING claim, invoice row lock, exact
+ * due/applied/excess in bignumber (Prisma: integer poisha via
+ * float Math.round(Number*100) — identical for Decimal(12,2)
+ * values, exact here), payment insert, settle, paid effects on
+ * PAID, overpayment open credit. Mail/refresh stay post-commit
+ * in the service (external).
+ */
+export async function approveProofRow(
+  tx: PlatformTx,
+  id: string,
+  actorId: string | undefined,
+  settings: PaidEffectsSettings,
+): Promise<ApproveProofResult> {
+  const proofs = await query<Record<string, unknown>>(
+    tx,
+    'SELECT p.id, p."invoiceId", p."tenantId", p."methodId", ' +
+      'p.amount::text AS amount, p."transactionId", p.status::text AS status, ' +
+      't.name AS "tenantName", t.slug AS "tenantSlug", ' +
+      't."ownerEmail" AS "ownerEmail" ' +
+      'FROM "PaymentProof" p JOIN "Tenant" t ON t.id = p."tenantId" ' +
+      'WHERE p.id = $1 LIMIT 1',
+    [id],
+  );
+  const proof = proofs[0];
+  if (!proof) throw new NotFoundException('Payment proof not found');
+  if (proof.status !== 'PENDING') {
+    throw new ConflictException('This payment proof was already reviewed');
+  }
+  const duplicates = await query(
+    tx,
+    'SELECT id FROM "PaymentProof" WHERE id <> $1 AND "methodId" = $2 ' +
+      'AND "transactionId" = $3 AND status = $4::"PaymentProofStatus" LIMIT 1',
+    [id, proof.methodId, proof.transactionId, 'APPROVED'],
+  );
+  if (duplicates.length > 0) {
+    throw new ConflictException(
+      'This transaction id was already used for another approved payment',
+    );
+  }
+
+  const now = new Date();
+  const claimed = await query(
+    tx,
+    'UPDATE "PaymentProof" SET status = $1::"PaymentProofStatus", ' +
+      '"reviewedBy" = $2, "reviewedAt" = $3::timestamp, ' +
+      '"rejectionReason" = NULL, "updatedAt" = $3::timestamp ' +
+      'WHERE id = $4 AND status = $5::"PaymentProofStatus" RETURNING id',
+    ['APPROVED', actorId ?? null, wallTime(now), id, 'PENDING'],
+  );
+  if (claimed.length === 0) {
+    throw new ConflictException('This payment proof was already reviewed');
+  }
+
+  const invoiceId = String(proof.invoiceId);
+  const invoice = await invoiceEffectRow(tx, invoiceId, true);
+  if (!invoice) throw new NotFoundException('Invoice not found');
+  const invoiceWasPaid = invoice.status === 'PAID';
+  const balance = await invoiceBalanceSql(tx, invoiceId);
+  const proofText = text2(bn(String(proof.amount)));
+  const dueText = balance.remainingText;
+  const appliedText = text2(BigNumber.minimum(bn(proofText), bn(dueText)));
+  const excessText = text2(bn(proofText).minus(appliedText));
+
+  const currencies = await query<{ currency: string }>(
+    tx,
+    'SELECT currency FROM "Invoice" WHERE id = $1 LIMIT 1',
+    [invoiceId],
+  );
+  const currency = currencies[0]?.currency ?? 'BDT';
+  const paymentId = randomUUID();
+  const nowText = wallTime(now);
+  await query(
+    tx,
+    'INSERT INTO "Payment" ("id", "invoiceId", "tenantId", "methodId", ' +
+      '"proofId", "amount", "currency", "reference", "receivedAt", ' +
+      '"recordedBy", "createdAt") VALUES ($1, $2, $3, $4, $5, ' +
+      '$6::numeric, $7, $8, $9::timestamp, $10, $9::timestamp) RETURNING id',
+    [
+      paymentId,
+      invoiceId,
+      proof.tenantId,
+      proof.methodId,
+      id,
+      appliedText,
+      currency,
+      proof.transactionId,
+      nowText,
+      actorId ?? null,
+    ],
+  );
+
+  const settled = await settleInvoiceSql(tx, invoiceId, now);
+  const effects =
+    settled.status === 'PAID'
+      ? await applyPaidInvoiceEffectsRow(
+          tx,
+          invoice,
+          now,
+          !invoiceWasPaid,
+          settings,
+        )
+      : null;
+
+  if (bn(excessText).isGreaterThan(0)) {
+    await insertCreditNote(tx, {
+      tenantId: String(proof.tenantId),
+      amountText: excessText,
+      currency,
+      reason: `Overpayment on invoice ${invoice.number}`,
+      appliedInvoiceId: null,
+    });
+  }
+
+  return {
+    proofId: id,
+    invoiceId,
+    tenantId: String(proof.tenantId),
+    tenantSlug: String(proof.tenantSlug),
+    ownerEmail: String(proof.ownerEmail),
+    tenantName: String(proof.tenantName),
+    invoiceNumber: invoice.number,
+    invoiceCurrency: currency,
+    proofAmountText: String(proof.amount),
+    paymentId,
+    paidAmount: Number(settled.paidText),
+    appliedAmount: Number(appliedText),
+    invoiceTotal: Number(settled.totalText),
+    invoiceStatus: settled.status,
+    overpaymentCredit: Number(excessText),
+    reactivated: effects?.reactivated ?? false,
+    currentPeriodEnd: effects?.extended?.currentPeriodEnd ?? null,
+    purchaseApplied: effects?.purchaseApplied ?? null,
+    missingGrantApplies: effects?.missingGrantApplies ?? [],
+    skippedUnlimitedLimits: effects?.skippedUnlimitedLimits ?? [],
+  };
+}
+
+// ── operator createInvoice whole-op (general InvoiceService shape) ──
+
+export interface CreateInvoiceRowInput {
+  tenantId: string;
+  subscriptionId?: string;
+  lines: Array<{ description: string; quantity?: number; unitPrice: number }>;
+  discount?: number;
+  taxRatePercent?: number;
+  dueAt?: Date;
+  periodStart?: Date;
+  periodEnd?: Date;
+  notes?: string;
+  /** SettingsService.getTax() snapshot (Prisma read it in-op). */
+  tax: { ratePercent: number; inclusive: boolean };
+  settings: PaidEffectsSettings;
+}
+
+export interface CreateInvoiceRowResult {
+  invoice: BillingRow;
+  effects: PaidInvoiceEffectsResult | null;
+  tenantSlug: string;
+}
+
+/**
+ * BillingService.createInvoice whole-op: tenant check (in-tx),
+ * exact line/subtotal/discount/tax/total (rounding once per
+ * named boundary, HALF_UP — Prisma float round2 chain; exact
+ * here, >2dp-input-only divergence), numbering, invoice+lines,
+ * open-credit spend/split, settle, paid effects when PAID at
+ * creation. Kind MANUAL / currency BDT / metadata {} — the
+ * operator DTO shape. Standalone InvoiceService.createInvoice
+ * (jobs/pricing/provisioning callers, own kinds/metadata/
+ * nonTaxable) stays pinned: caller-tx + identity threading.
+ */
+export async function createInvoiceRow(
+  tx: PlatformTx,
+  input: CreateInvoiceRowInput,
+): Promise<CreateInvoiceRowResult> {
+  if (!input.lines?.length) {
+    throw new BadRequestException('An invoice needs at least one line');
+  }
+  const tenants = await query<{ id: string; slug: string; status: string }>(
+    tx,
+    'SELECT id, slug, status::text AS status FROM "Tenant" WHERE id = $1 LIMIT 1',
+    [input.tenantId],
+  );
+  const tenant = tenants[0];
+  if (!tenant) throw new NotFoundException('Tenant not found');
+
+  const lines = input.lines.map((line) => {
+    const quantity = Math.max(1, Math.floor(line.quantity ?? 1));
+    const unitPriceText = moneyText(line.unitPrice);
+    if (bn(unitPriceText).isLessThan(0)) {
+      throw new BadRequestException('Line prices cannot be negative');
+    }
+    return {
+      description: line.description.trim(),
+      quantity,
+      unitPriceText,
+      amountText: text2(bn(unitPriceText).times(quantity)),
+    };
+  });
+  const subtotalText = text2(
+    lines.reduce((sum, line) => sum.plus(line.amountText), bn('0')),
+  );
+  const discountText = max0Text(bn(moneyText(input.discount ?? 0)));
+  if (bn(discountText).isGreaterThan(subtotalText)) {
+    throw new BadRequestException('Discount cannot exceed the subtotal');
+  }
+  const taxableText = max0Text(bn(subtotalText).minus(discountText));
+  const rate = input.taxRatePercent ?? input.tax.ratePercent;
+  if (typeof rate !== 'number' || !Number.isFinite(rate)) {
+    throw new BadRequestException('Tax rate must be a finite number');
+  }
+  const taxText = input.tax.inclusive
+    ? '0.00'
+    : text2(bn(taxableText).times(bn(String(rate))).dividedBy(100));
+  const totalText = text2(bn(subtotalText).minus(discountText).plus(taxText));
+  if (bn(totalText).isLessThan(0)) {
+    throw new BadRequestException('Invoice total cannot be negative');
+  }
+
+  const now = new Date();
+  const dueAt = input.dueAt ?? new Date(now.getTime() + 7 * 86_400_000);
+  const number = await nextInvoiceNumberSql(tx, now);
+  const invoiceId = randomUUID();
+  const rows = await query(
+    tx,
+    'INSERT INTO "Invoice" ("id", "tenantId", "subscriptionId", "number", ' +
+      '"status", "subtotal", "discount", "tax", "total", "currency", ' +
+      '"dueAt", "paidAt", "periodStart", "periodEnd", "notes", "kind", ' +
+      '"metadata", "createdAt", "updatedAt") VALUES ($1, $2, $3, $4, ' +
+      '$5::"InvoiceStatus", $6::numeric, $7::numeric, $8::numeric, ' +
+      '$9::numeric, $10, $11::timestamp, NULL, $12::timestamp, ' +
+      '$13::timestamp, $14, $15::"InvoiceKind", $16::jsonb, ' +
+      `$17::timestamp, $17::timestamp) RETURNING ${returning(INVOICE_COLS)}`,
+    [
+      invoiceId,
+      input.tenantId,
+      input.subscriptionId ?? null,
+      number,
+      'OPEN',
+      subtotalText,
+      discountText,
+      taxText,
+      totalText,
+      'BDT',
+      wallTime(dueAt),
+      input.periodStart ? wallTime(input.periodStart) : null,
+      input.periodEnd ? wallTime(input.periodEnd) : null,
+      input.notes ?? null,
+      'MANUAL',
+      JSON.stringify({}),
+      wallTime(now),
+    ],
+  );
+  const invoice = mapRow(INVOICE_COLS, rows[0]);
+  const lineRows: BillingRow[] = [];
+  for (const line of lines) {
+    const inserted = await query(
+      tx,
+      'INSERT INTO "InvoiceLine" ("id", "invoiceId", "description", ' +
+        '"quantity", "unitPrice", "amount") VALUES ' +
+        `($1, $2, $3, $4, $5::numeric, $6::numeric) ` +
+        `RETURNING ${returning(INVOICE_LINE_COLS)}`,
+      [
+        randomUUID(),
+        invoiceId,
+        line.description,
+        line.quantity,
+        line.unitPriceText,
+        line.amountText,
+      ],
+    );
+    lineRows.push(mapRow(INVOICE_LINE_COLS, inserted[0]));
+  }
+  invoice.lines = lineRows;
+  if (bn(totalText).isGreaterThan(0)) {
+    await applyOpenCreditSql(tx, input.tenantId, invoiceId);
+  }
+  const settled = await settleInvoiceSql(tx, invoiceId, now);
+  // Prisma createInvoice merge: {...created, ...settled}.
+  const merged: BillingRow = {
+    ...invoice,
+    paidAmount: Number(settled.paidText),
+    creditAmount: Number(settled.creditText),
+    remaining: Number(settled.remainingText),
+    status: settled.status,
+    total: Number(settled.totalText),
+  };
+  let effects: PaidInvoiceEffectsResult | null = null;
+  if (settled.status === 'PAID') {
+    const effectInvoice = await invoiceEffectRow(tx, invoiceId);
+    if (effectInvoice) {
+      effects = await applyPaidInvoiceEffectsRow(
+        tx,
+        effectInvoice,
+        now,
+        true,
+        input.settings,
+      );
+    }
+  }
+  return { invoice: merged, effects, tenantSlug: tenant.slug };
+}
+
+// ── createCreditNote APPLIED branch whole-op ────────────────────────
+
+export interface AppliedCreditNoteResult {
+  note: BillingRow;
+  purchaseApplied: { id: string; type: string } | null;
+  extended: boolean;
+  reactivated: boolean;
+  tenantSlug: string;
+  missingGrantApplies: MissingGrantApply[];
+  skippedUnlimitedLimits: PaidInvoiceEffectsResult['skippedUnlimitedLimits'];
+}
+
+/**
+ * BillingService.createCreditNote applied branch whole-op:
+ * tenant + invoice validation (in-tx, Prisma order/messages),
+ * note mint applied to the invoice, settle, paid effects when
+ * PAID (transitioned only when the invoice was OPEN before).
+ */
+export async function createAppliedCreditNoteRow(
+  tx: PlatformTx,
+  dto: {
+    tenantId: string;
+    amount: number;
+    currency?: string;
+    reason: string;
+    appliedInvoiceId: string;
+  },
+  settings: PaidEffectsSettings,
+): Promise<AppliedCreditNoteResult> {
+  const tenants = await query<{
+    id: string;
+    name: string;
+    slug: string;
+    status: string;
+  }>(
+    tx,
+    'SELECT id, name, slug, status::text AS status FROM "Tenant" ' +
+      'WHERE id = $1 LIMIT 1',
+    [dto.tenantId],
+  );
+  const tenant = tenants[0];
+  if (!tenant) throw new NotFoundException('Tenant not found');
+  const invoice = await invoiceEffectRow(tx, dto.appliedInvoiceId);
+  if (!invoice) throw new NotFoundException('Invoice not found');
+  if (invoice.tenantId !== dto.tenantId) {
+    throw new BadRequestException(
+      'The invoice does not belong to this tenant',
+    );
+  }
+  const wasOpen = invoice.status === 'OPEN';
+  const note = await insertCreditNote(tx, {
+    tenantId: dto.tenantId,
+    amountText: moneyText(dto.amount),
+    currency: (dto.currency || 'BDT').toUpperCase(),
+    reason: dto.reason.trim(),
+    appliedInvoiceId: dto.appliedInvoiceId,
+  });
+  note.tenant = { id: tenant.id, name: tenant.name, slug: tenant.slug };
+  note.appliedInvoice = { id: invoice.id, number: invoice.number };
+
+  const now = new Date();
+  const settled = await settleInvoiceSql(tx, dto.appliedInvoiceId, now);
+  const effects =
+    settled.status === 'PAID'
+      ? await applyPaidInvoiceEffectsRow(tx, invoice, now, wasOpen, settings)
+      : null;
+  return {
+    note,
+    purchaseApplied: effects?.purchaseApplied ?? null,
+    extended: !!effects?.extended,
+    reactivated: effects?.reactivated ?? false,
+    tenantSlug: tenant.slug,
+    missingGrantApplies: effects?.missingGrantApplies ?? [],
+    skippedUnlimitedLimits: effects?.skippedUnlimitedLimits ?? [],
   };
 }

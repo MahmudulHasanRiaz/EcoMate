@@ -29,8 +29,14 @@ import { CreatePurchaseDto } from './dto/create-purchase.dto';
 import {
   PRICING_MONEY_CLOSURE,
   PRICING_MONEY_PURPOSE,
+  applyOneTimePurchaseEffectRow,
   cancelPurchaseRows,
+  insertPurchaseRow,
+  linkPurchaseInvoiceRow,
+  mintInvoiceRow,
   pricingMoneyEnabled,
+  pricingMoneyTextFromNumber,
+  purchaseTenantGuard,
   purchaseWithInvoice,
   runPricingMoney,
 } from './pricing.money.drizzle';
@@ -142,7 +148,176 @@ export class PurchasesService {
     tenantId: string,
     dto: CreatePurchaseDto,
     actorId?: string,
+    actor?: PricingActor,
   ) {
+    // pricing.money P8-C: whole-op one tx — purchase + ONE_TIME
+    // invoice mint (open-credit/settle) + link + effect claim/
+    // apply. Prisma ran three steps and left a visible
+    // PENDING-no-invoice purchase on mint failure; here the
+    // whole op rolls back (atomicity gain, Boss call at flip).
+    // One D1 audit row (tenant.purchase.create, Prisma after
+    // shape); the separate billing.invoice.create audit row is
+    // not duplicated. COORDINATOR: pricing.controller must
+    // thread the operator (user with role) as `actor`.
+    if (this.moneyEnabled()) {
+      const result = await runPricingMoney(
+        { platformDb: this.platformDb, closureFlags: this.closureFlags },
+        PRICING_MONEY_PURPOSE,
+        actor,
+        ({ purchase, invoice, purchaseApplied, feeKey, label, amount, type }) => ({
+          tenantId,
+          action: 'tenant.purchase.create',
+          entity: 'TenantPurchase',
+          entityId: purchase.id,
+          after: {
+            feeKey,
+            label,
+            amount,
+            type,
+            invoiceId: invoice.id,
+            purchaseApplied: purchaseApplied
+              ? { id: purchaseApplied.id, type: purchaseApplied.type }
+              : null,
+          },
+        }),
+        async (tx) => {
+          const tenant = await purchaseTenantGuard(tx, tenantId);
+          if (!tenant) throw new NotFoundException('Tenant not found');
+          const hasFeeKey = !!dto.feeKey;
+          const hasCustom = !!dto.custom;
+          if (hasFeeKey === hasCustom) {
+            throw new BadRequestException(
+              'Provide exactly one of feeKey or custom',
+            );
+          }
+          let feeKey: string;
+          let label: string;
+          let amount: number;
+          let effect: OneTimeFeeEffect;
+          if (hasFeeKey) {
+            const pricing = parsePricingDocument(
+              tenant.planVersionPricing,
+            );
+            const fee = pricing.oneTimeFees?.find(
+              (item) => item.key === dto.feeKey,
+            );
+            if (!fee) {
+              throw new BadRequestException(
+                `No one-time fee "${dto.feeKey}" on the tenant's plan version`,
+              );
+            }
+            feeKey = fee.key;
+            label = fee.label;
+            amount = fee.amount;
+            effect = fee.effect;
+          } else {
+            const custom = dto.custom!;
+            const errors = validateOneTimeFeeEffect(custom.effect);
+            if (errors.length > 0) {
+              throw new BadRequestException(errors.join('; '));
+            }
+            feeKey = `custom-${Date.now().toString(36)}`;
+            label = custom.label.trim();
+            amount = custom.amount;
+            effect = custom.effect as OneTimeFeeEffect;
+          }
+          const type = EFFECT_TO_PURCHASE_TYPE[effect.type];
+          if (!type) {
+            throw new BadRequestException(
+              `Unknown fee effect "${effect.type}"`,
+            );
+          }
+          const now = new Date();
+          const amountText = pricingMoneyTextFromNumber(amount);
+          const purchase = await insertPurchaseRow(tx, {
+            tenantId,
+            subscriptionId: tenant.subscriptionId,
+            type,
+            feeKey,
+            label,
+            amountText,
+            effect,
+            createdBy: actorId ?? null,
+            now,
+          });
+          const invoice = await mintInvoiceRow(tx, {
+            tenantId,
+            subscriptionId: tenant.subscriptionId,
+            lines: [
+              {
+                description: `One-time purchase — ${label}`,
+                quantity: 1,
+                unitPriceText: amountText,
+              },
+            ],
+            kind: 'ONE_TIME',
+            metadata: {
+              purchaseId: purchase.id,
+              feeKey,
+              effectType: effect.type,
+            },
+            notes: `One-time purchase ${label} (${feeKey})`,
+            now,
+          });
+          const linkedRow = await linkPurchaseInvoiceRow(
+            tx,
+            purchase.id,
+            invoice.id,
+            now,
+          );
+          let purchaseApplied: {
+            id: string;
+            type: string;
+            skippedLimits: string[];
+          } | null = null;
+          if (invoice.status === 'PAID') {
+            purchaseApplied = await applyOneTimePurchaseEffectRow(
+              tx,
+              invoice.id,
+              new Date(),
+            );
+            if (purchaseApplied) {
+              linkedRow.status = 'APPLIED';
+            }
+          }
+          const linked = {
+            ...linkedRow,
+            invoice: {
+              id: invoice.id,
+              number: invoice.number,
+              status: invoice.status,
+              total: invoice.total,
+              currency: invoice.currency,
+            },
+          };
+          return {
+            purchase,
+            invoice,
+            linked,
+            purchaseApplied,
+            feeKey,
+            label,
+            amount,
+            type,
+            slug: tenant.slug,
+          };
+        },
+      );
+      for (const key of result.purchaseApplied?.skippedLimits ?? []) {
+        this.logger.warn(
+          `Purchase ${result.purchase.id}: limit "${key}" is unlimited on the plan; skipping the increase`,
+        );
+      }
+      if (result.purchaseApplied && result.slug) {
+        const pushed = await this.refresh.pushRefresh(result.slug);
+        if (!pushed.ok) {
+          this.logger.warn(
+            `Entitlement refresh push failed for ${result.slug}: ${pushed.error}`,
+          );
+        }
+      }
+      return result.linked;
+    }
     const tenant = await this.prisma.tenant.findUnique({
       where: { id: tenantId },
       select: {
@@ -319,8 +494,7 @@ export class PurchasesService {
     actor?: PricingActor,
   ) {
     // pricing.money: conditional invoice-void + purchase-cancel
-    // in one tx, audit in-tx. Create stays Prisma-pinned
-    // (invoice + credit settle + effect claim across services).
+    // in one tx, audit in-tx.
     if (this.moneyEnabled()) {
       return runPricingMoney(
         { platformDb: this.platformDb, closureFlags: this.closureFlags },

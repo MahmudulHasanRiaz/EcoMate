@@ -97,9 +97,9 @@ export class PricingController {
   createPurchase(
     @Param('id', ParseUUIDPipe) id: string,
     @Body() dto: CreatePurchaseDto,
-    @CurrentPlatformUser() user?: { id: string },
+    @CurrentPlatformUser() user?: { id: string; role: string },
   ) {
-    return this.purchases.createPurchase(id, dto, user?.id);
+    return this.purchases.createPurchase(id, dto, user?.id, user);
   }
 
   @Post('tenants/:id/purchases/:purchaseId/cancel')

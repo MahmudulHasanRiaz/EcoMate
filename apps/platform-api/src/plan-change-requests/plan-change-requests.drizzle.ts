@@ -1,3 +1,10 @@
+import {
+  BadRequestException,
+  ConflictException,
+  NotFoundException,
+} from "@nestjs/common";
+import BigNumber from "bignumber.js";
+import { couponValidationRows } from "../billing/billing.drizzle";
 import type { PlatformTx } from "../database";
 import { Prisma } from "../generated/prisma/client";
 
@@ -305,7 +312,12 @@ export async function listConsolePlanChangeRequests(
           `ORDER BY r."createdAt" DESC, r.id DESC`,
       );
   const mapped = rows.map(mapConsoleRow);
-  return { rows: mapped, addOnRows: await resolveAddOnRows(tx, mapped) };
+  return { rows: mapped, addOnRows: await resolveRequestedAddOnRows(
+      tx,
+      mapped.flatMap((row) =>
+        row.addOnChoiceMade ? row.requestedAddOnIds : [],
+      ),
+    ) };
 }
 
 /**
@@ -504,19 +516,20 @@ export async function rejectPlanChangeRequest(
   return rows.length > 0;
 }
 
-/** Add-on resolution shared by the console list and single-row read. */
-async function resolveAddOnRows(
+/**
+ * Add-on resolution shared by the console list and single-row read.
+ * Exported (P8-D) as the tx form of the service's pinned Prisma
+ * resolveRequestedAddOns: apply() still calls the Prisma form
+ * because apply itself is pinned (see service header dependency
+ * note); every converted caller resolves on its own tx here.
+ */
+export async function resolveRequestedAddOnRows(
   tx: PlatformTx,
-  rows: ConsolePlanChangeRequestRow[],
+  ids: string[],
 ): Promise<RequestedAddOnRow[]> {
-  const ids = [
-    ...new Set(
-      rows.flatMap((row) =>
-        row.addOnChoiceMade ? row.requestedAddOnIds : [],
-      ),
-    ),
-  ];
-  if (ids.length === 0) return [];
+  const unique = [...new Set(ids)];
+  if (unique.length === 0) return [];
+  ids = unique;
   const placeholders = ids.map((_, i) => `$${i + 1}`).join(", ");
   const addOnRows = await tx.query(
     `SELECT id, name, price::text AS price, currency FROM "AddOn" ` +
@@ -549,5 +562,428 @@ export async function consolePlanChangeRequest(
   );
   if (rows.length === 0) return null;
   const row = mapConsoleRow(rows[0]);
-  return { row, addOnRows: await resolveAddOnRows(tx, [row]) };
+  return { row, addOnRows: await resolveRequestedAddOnRows(
+      tx,
+      row.addOnChoiceMade ? row.requestedAddOnIds : [],
+    ) };
+}
+
+/**
+ * plan-change-requests.money (platform P8-D): whole-op money legs
+ * on ONE PlatformTx — create (all six shared pre-reads + coupon
+ * validation via billing's exported couponValidationRows(tx) +
+ * INSERT) and approvePayment's payment-approval leg (guard read
+ * FOR UPDATE + amountDueFor's four reads + proof/PAID-invoice
+ * verification + conditional paymentStatus claim). Caller runs
+ * these inside withPlatform operationClass 'money' with a D1 audit
+ * descriptor (fail-closed); a thrown guard rolls the tx back, so
+ * no audit row lands on a refused create/approval.
+ *
+ * PINNED on Prisma (dependency, not choice): apply() — it delegates
+ * to TenantsService.changePlan, which owns its own Prisma
+ * $transaction (proration/invoice/coupon redemption/add-on
+ * selection) and exports no PlatformTx form in this tree.
+ * Converting apply's claim/finalize around a Prisma changePlan
+ * would split one money operation across two pools; refused.
+ * approvePayment therefore commits its approval leg (exactly the
+ * commit boundary the Prisma path already has: paymentStatus +
+ * audit commit BEFORE apply runs) and then calls the pinned
+ * apply(). When tenants exports a changePlanRow(tx, ...) helper,
+ * apply + its resolveRequestedAddOns convert in the same tx shape
+ * as reject. See service header for the coordinator registration
+ * (.money closure/purpose) and controller actor wiring.
+ *
+ * Money (DEC-13): exact bignumber.js end-to-end. Prices/proof/
+ * invoice totals travel ::text; amount-due and coupon discount
+ * are computed exact and rounded ONCE HALF_UP to 2dp. The Prisma
+ * path floats (Math.round(x*100)/100, offers.discountFor); the
+ * only divergence is a >2dp intermediate (PERCENT coupon on a
+ * 2dp price), pinned in the golden. Error messages/order mirror
+ * the Prisma service exactly, including approvePayment's
+ * amountDue=0 quirk (no proof + zero due is still unverified).
+ */
+
+const bn = (text: string): BigNumber => new BigNumber(text);
+const text2 = (value: BigNumber): string =>
+  value.decimalPlaces(2, BigNumber.ROUND_HALF_UP).toFixed(2);
+
+/** Exact coupon discount on a subtotal (offers.discountFor parity,
+ * never above the subtotal; PERCENT rounds once HALF_UP). */
+export function couponDiscountText(
+  coupon: { type: string; value: unknown },
+  subtotalText: string,
+): string {
+  const subtotal = bn(subtotalText);
+  const raw =
+    coupon.type === "PERCENT"
+      ? subtotal.multipliedBy(bn(String(coupon.value))).dividedBy(100)
+      : bn(String(coupon.value));
+  return text2(BigNumber.minimum(raw, subtotal));
+}
+
+export interface CreatePlanChangeRequestMoneyInput {
+  id: string;
+  tenantId: string;
+  targetPlanId: string;
+  note: string | null;
+  requestedBy: string | null;
+  addOnIds?: string[];
+  payment?: { method: "manual" | "verified"; proofId?: string };
+  couponCode?: string;
+  /** OffersService wired (service @Optional): a couponCode without
+   * it fails closed, exactly as the Prisma path. */
+  couponsAvailable: boolean;
+}
+
+export interface CreatePlanChangeRequestMoneyResult {
+  row: PlanChangeRequestRow;
+  couponDiscountText: string | null;
+  amountDueText: string;
+  paymentStatus: string;
+  couponCode: string | null;
+}
+
+/**
+ * Create whole-op: advisory xact lock per tenant serialises the
+ * pending-check + INSERT (Prisma raced two creates into two
+ * PENDING rows — no unique constraint backs the check; divergence
+ * pinned in the golden), then every decision read and the INSERT
+ * run on this tx. Validation order/errors = Prisma create().
+ */
+export async function createPlanChangeRequestRow(
+  tx: PlatformTx,
+  input: CreatePlanChangeRequestMoneyInput,
+): Promise<CreatePlanChangeRequestMoneyResult> {
+  await tx.query(
+    "SELECT pg_advisory_xact_lock(hashtextextended($1, 0))",
+    [`plan-change-requests.create:${input.tenantId}`],
+  );
+  const tenantRows = await tx.query(
+    'SELECT t.id, t."planVersionId", pv.price::text AS "currentPrice" ' +
+      'FROM "Tenant" t ' +
+      'LEFT JOIN "PlanVersion" pv ON pv.id = t."planVersionId" ' +
+      "WHERE t.id = $1 LIMIT 1",
+    [input.tenantId],
+  );
+  if (tenantRows.length === 0) {
+    throw new NotFoundException("Tenant not found");
+  }
+  const tenant = tenantRows[0];
+
+  const planRows = await tx.query(
+    'SELECT id, name, "isActive", "isPublic" FROM "Plan" WHERE id = $1 LIMIT 1',
+    [input.targetPlanId],
+  );
+  if (planRows.length === 0) {
+    throw new BadRequestException("Plan not found");
+  }
+  const plan = planRows[0];
+  if (!plan.isActive || !plan.isPublic) {
+    throw new BadRequestException(
+      "This plan is not available for plan change requests",
+    );
+  }
+
+  const versionRows = await tx.query(
+    'SELECT id, price::text AS price FROM "PlanVersion" ' +
+      'WHERE "planId" = $1 AND "archivedAt" IS NULL ' +
+      "ORDER BY version DESC LIMIT 1",
+    [plan.id],
+  );
+  if (versionRows.length === 0) {
+    throw new BadRequestException("This plan has no active version");
+  }
+  const version = versionRows[0];
+
+  if (tenant.planVersionId && tenant.planVersionId === version.id) {
+    throw new BadRequestException("This tenant is already on this plan");
+  }
+
+  const amountDue = bn(String(version.price)).minus(
+    bn(tenant.currentPrice === null ? "0" : String(tenant.currentPrice)),
+  );
+  const amountDueText = text2(amountDue);
+  let paymentStatus = "NOT_REQUIRED";
+  let paymentProofId: string | null = null;
+  if (amountDue.isGreaterThan(0)) {
+    if (input.payment?.method === "verified") {
+      throw new BadRequestException(
+        "Automatic payment verification is not available yet — submit a manual payment proof instead",
+      );
+    }
+    paymentStatus = "PENDING_APPROVAL";
+    if (input.payment?.proofId) {
+      const proofRows = await tx.query(
+        'SELECT id, "tenantId", status FROM "PaymentProof" WHERE id = $1 LIMIT 1',
+        [input.payment.proofId],
+      );
+      const proof = proofRows[0];
+      if (!proof || proof.tenantId !== input.tenantId) {
+        throw new BadRequestException(
+          "Payment proof not found for this tenant",
+        );
+      }
+      paymentProofId = proof.id as string;
+      if (proof.status === "APPROVED") paymentStatus = "APPROVED";
+    }
+  }
+
+  let couponCode: string | null = null;
+  let discountText: string | null = null;
+  if (input.couponCode?.trim()) {
+    if (!input.couponsAvailable) {
+      throw new BadRequestException("Coupons are not available right now");
+    }
+    const normalized = input.couponCode.trim().toUpperCase();
+    const { coupon, alreadyRedeemed } = await couponValidationRows(
+      tx,
+      normalized,
+      input.tenantId,
+    );
+    // offers.validateCoupon parity: same order, same errors.
+    if (!coupon) throw new NotFoundException("Coupon code not found");
+    if (!coupon.isActive) {
+      throw new BadRequestException("This coupon is not active");
+    }
+    if (
+      coupon.expiresAt &&
+      new Date(coupon.expiresAt as string).getTime() <= Date.now()
+    ) {
+      throw new BadRequestException("This coupon has expired");
+    }
+    if (
+      coupon.maxRedemptions !== null &&
+      (coupon.redeemedCount as number) >= (coupon.maxRedemptions as number)
+    ) {
+      throw new BadRequestException(
+        "This coupon has reached its redemption limit",
+      );
+    }
+    const planIds = (coupon.planIds as string[] | null) ?? [];
+    if (planIds.length > 0 && !planIds.includes(plan.id as string)) {
+      throw new BadRequestException("This coupon does not apply to this plan");
+    }
+    if (alreadyRedeemed) {
+      throw new ConflictException(
+        "This tenant has already redeemed this coupon",
+      );
+    }
+    couponCode = coupon.code as string;
+    discountText = couponDiscountText(
+      { type: coupon.type as string, value: coupon.value },
+      String(version.price),
+    );
+    if (
+      amountDue.isGreaterThan(0) &&
+      bn(discountText).isGreaterThanOrEqualTo(bn(amountDueText))
+    ) {
+      paymentStatus = "APPROVED";
+    }
+  }
+
+  const pending = await tx.query(
+    'SELECT id FROM "PlanChangeRequest" ' +
+      `WHERE "tenantId" = $1 AND status = 'PENDING'::"PlanChangeRequestStatus" ` +
+      "LIMIT 1",
+    [input.tenantId],
+  );
+  if (pending.length > 0) {
+    throw new ConflictException(
+      "This tenant already has a pending plan change request",
+    );
+  }
+
+  let requestedAddOnIds: string[] | null = null;
+  if (input.addOnIds !== undefined) {
+    const addOnRows = await tx.query(
+      'SELECT sa."addOnId" FROM "Subscription" s ' +
+        'JOIN "SubscriptionAddOn" sa ON sa."subscriptionId" = s.id ' +
+        'WHERE s."tenantId" = $1 AND sa."trialGranted" = true ' +
+        'AND sa."endedAt" IS NULL',
+      [input.tenantId],
+    );
+    const attachable = new Set(addOnRows.map((row) => row.addOnId as string));
+    const unknown = input.addOnIds.filter((id) => !attachable.has(id));
+    if (unknown.length > 0) {
+      throw new BadRequestException(
+        "One or more selected add-ons are not part of this trial",
+      );
+    }
+    requestedAddOnIds = [...new Set(input.addOnIds)];
+  }
+
+  const row = await insertPlanChangeRequest(tx, {
+    id: input.id,
+    tenantId: input.tenantId,
+    targetPlanId: plan.id as string,
+    targetPlanVersionId: version.id as string,
+    note: input.note,
+    paymentStatus,
+    paymentProofId,
+    couponCode,
+    requestedAddOnIds: requestedAddOnIds ?? [],
+    addOnChoiceMade: requestedAddOnIds !== null,
+    requestedBy: input.requestedBy,
+  });
+  return {
+    row,
+    couponDiscountText: discountText,
+    amountDueText,
+    paymentStatus,
+    couponCode,
+  };
+}
+
+/**
+ * amountDueFor on a tx: target price minus the tenant's CURRENT
+ * version price (never below 0), minus the filed coupon's exact
+ * discount on the target price (capped at the step-up; an expired
+ * coupon still discounts here — Prisma parity, re-validation
+ * happens at redemption). No discount when offers is unwired.
+ */
+export async function amountDueForRow(
+  tx: PlatformTx,
+  tenantId: string,
+  targetPlanVersionId: string,
+  couponsAvailable: boolean,
+): Promise<string> {
+  const tenantRows = await tx.query(
+    'SELECT pv.price::text AS "currentPrice" FROM "Tenant" t ' +
+      'LEFT JOIN "PlanVersion" pv ON pv.id = t."planVersionId" ' +
+      "WHERE t.id = $1 LIMIT 1",
+    [tenantId],
+  );
+  const targetRows = await tx.query(
+    'SELECT price::text AS price FROM "PlanVersion" WHERE id = $1 LIMIT 1',
+    [targetPlanVersionId],
+  );
+  if (targetRows.length === 0) {
+    throw new NotFoundException("Target plan version not found");
+  }
+  const targetPrice = String(targetRows[0].price);
+  const currentPrice =
+    tenantRows.length === 0 || tenantRows[0].currentPrice === null
+      ? "0"
+      : String(tenantRows[0].currentPrice);
+  const stepUp = BigNumber.maximum(0, bn(targetPrice).minus(bn(currentPrice)));
+  const stepUpText = text2(stepUp);
+
+  const requestRows = await tx.query(
+    'SELECT "couponCode" FROM "PlanChangeRequest" ' +
+      'WHERE "tenantId" = $1 AND "targetPlanVersionId" = $2 ' +
+      `AND status = 'PENDING'::"PlanChangeRequestStatus" ` +
+      'ORDER BY "createdAt" DESC, id DESC LIMIT 1',
+    [tenantId, targetPlanVersionId],
+  );
+  const filedCoupon = requestRows[0]?.couponCode as string | null;
+  if (filedCoupon && couponsAvailable) {
+    const couponRows = await tx.query(
+      'SELECT type, value::text AS value FROM "Coupon" WHERE code = $1 LIMIT 1',
+      [filedCoupon],
+    );
+    if (couponRows.length > 0) {
+      const discount = couponDiscountText(
+        {
+          type: couponRows[0].type as string,
+          value: couponRows[0].value,
+        },
+        targetPrice,
+      );
+      return text2(
+        BigNumber.maximum(0, bn(stepUpText).minus(bn(discount))),
+      );
+    }
+  }
+  return stepUpText;
+}
+
+export interface ApprovePlanChangePaymentResult {
+  tenantId: string;
+  amountDueText: string;
+}
+
+/**
+ * approvePayment leg: guard read FOR UPDATE (concurrent approves
+ * serialise; the loser re-reads APPROVED and 409s — Prisma let
+ * both update+audit and left the loser to apply's claim),
+ * amountDueFor + proof/PAID-invoice verification exact, then the
+ * conditional paymentStatus claim. Throws leave the tx (and its
+ * audit) uncommitted. Caller then runs pinned apply().
+ */
+export async function approvePlanChangePaymentRow(
+  tx: PlatformTx,
+  id: string,
+  couponsAvailable: boolean,
+): Promise<ApprovePlanChangePaymentResult> {
+  const rows = await tx.query(
+    'SELECT id, "tenantId", "targetPlanVersionId", status, ' +
+      '"paymentStatus", "paymentProofId" FROM "PlanChangeRequest" ' +
+      "WHERE id = $1 FOR UPDATE",
+    [id],
+  );
+  if (rows.length === 0) {
+    throw new NotFoundException("Plan change request not found");
+  }
+  const existing = rows[0];
+  if (existing.status !== "PENDING") {
+    throw new ConflictException(
+      "This plan change request has already been decided",
+    );
+  }
+  if (existing.paymentStatus === "NOT_REQUIRED") {
+    throw new BadRequestException(
+      "No payment is required for this plan change",
+    );
+  }
+  if (
+    existing.paymentStatus === "APPROVED" ||
+    existing.paymentStatus === "VERIFIED"
+  ) {
+    throw new ConflictException("This payment has already been approved");
+  }
+
+  const amountDueText = await amountDueForRow(
+    tx,
+    existing.tenantId as string,
+    existing.targetPlanVersionId as string,
+    couponsAvailable,
+  );
+  let verified = false;
+  if (existing.paymentProofId) {
+    const proofRows = await tx.query(
+      'SELECT status, amount::text AS amount FROM "PaymentProof" WHERE id = $1 LIMIT 1',
+      [existing.paymentProofId],
+    );
+    const proof = proofRows[0];
+    verified =
+      !!proof &&
+      proof.status === "APPROVED" &&
+      bn(String(proof.amount)).isGreaterThanOrEqualTo(bn(amountDueText));
+  }
+  if (!verified && bn(amountDueText).isGreaterThan(0)) {
+    const paid = await tx.query(
+      'SELECT id FROM "Invoice" WHERE "tenantId" = $1 ' +
+        `AND status = 'PAID'::"InvoiceStatus" AND total >= $2::numeric ` +
+        "LIMIT 1",
+      [existing.tenantId, amountDueText],
+    );
+    verified = paid.length > 0;
+  }
+  if (!verified) {
+    throw new ConflictException(
+      "No approved payment found for this plan change — approve the payment proof or wait for the invoice to be paid",
+    );
+  }
+
+  const claimed = await tx.query(
+    `UPDATE "PlanChangeRequest" SET "paymentStatus" = 'APPROVED', ` +
+      `"updatedAt" = (now() AT TIME ZONE 'UTC') ` +
+      `WHERE id = $1 AND status = 'PENDING'::"PlanChangeRequestStatus" ` +
+      `AND "paymentStatus" = 'PENDING_APPROVAL' RETURNING id`,
+    [id],
+  );
+  if (claimed.length === 0) {
+    throw new ConflictException("This payment has already been approved");
+  }
+  return { tenantId: existing.tenantId as string, amountDueText };
 }

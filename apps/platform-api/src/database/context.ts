@@ -309,6 +309,7 @@ function assertOperationClass(
     'email-balance.money': ['money'],
     'sms-balance.money': ['money', 'read'],
     'tenants.provisioning.write': ['read', 'write'],
+    'plan-change-requests.money': ['money'],
     'signup.write': ['read', 'write'],
     'provisioning.write': ['read', 'write'],
   };
