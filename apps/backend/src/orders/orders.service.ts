@@ -3289,8 +3289,12 @@ export class OrdersService {
 
       if (dto.couponCode) {
         // Fetch full coupon server-side and compute validated discount
+        // Tenant predicate explicit (2026-12-17, Boss staging-first):
+        // code is only unique per tenant ((tenantId, code)), so the
+        // lock must not rely on RLS alone to pick this tenant's row.
         [couponRow] = await tx.$queryRawUnsafe(
-          'SELECT id, "isActive", type, value, "minOrderValue", "percentageCap", "maxUses", "usedCount", "maxUsesPerCustomer", "expiresAt", "startsAt" FROM "Coupon" WHERE code = $1 FOR UPDATE',
+          'SELECT id, "isActive", type, value, "minOrderValue", "percentageCap", "maxUses", "usedCount", "maxUsesPerCustomer", "expiresAt", "startsAt" FROM "Coupon" WHERE tenant_id = $1 AND code = $2 FOR UPDATE',
+          tenantCompound({}).tenantId,
           dto.couponCode,
         );
         if (!couponRow) {

@@ -16,7 +16,11 @@ import {
   type ClosureFlagsService,
   type ClosureKey,
 } from '../database/flags';
-import { getTenantContext, requireTenantId } from '../tenancy/tenant-context';
+import {
+  getTenantContext,
+  requireTenantId,
+  tenantCompound,
+} from '../tenancy/tenant-context';
 import { CouponsDrizzleRepository } from './coupons-drizzle.repository';
 import { CreateCouponDto } from './dto/create-coupon.dto';
 import { UpdateCouponDto } from './dto/update-coupon.dto';
@@ -226,8 +230,12 @@ export class CouponsService {
     phone?: string,
   ) {
     return this.prisma.$transaction(async (tx) => {
+      // Tenant predicate explicit (2026-12-17, Boss staging-first):
+      // code is only unique per tenant ((tenantId, code)), so the lock
+      // must not rely on RLS alone to pick this tenant's row.
       const [coupon]: any[] = await tx.$queryRawUnsafe(
-        'SELECT id, "isActive", "maxUses", "usedCount", "maxUsesPerCustomer", "expiresAt", "startsAt", "minOrderValue", type, value, "percentageCap" FROM "Coupon" WHERE code = $1 FOR UPDATE',
+        'SELECT id, "isActive", "maxUses", "usedCount", "maxUsesPerCustomer", "expiresAt", "startsAt", "minOrderValue", type, value, "percentageCap" FROM "Coupon" WHERE tenant_id = $1 AND code = $2 FOR UPDATE',
+        tenantCompound({}).tenantId,
         code,
       );
       if (!coupon) throw new BadRequestException('Coupon not found');
