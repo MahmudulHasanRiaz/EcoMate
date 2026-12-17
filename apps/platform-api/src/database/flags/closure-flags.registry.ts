@@ -359,6 +359,18 @@ export const PLATFORM_CLOSURE_REGISTRY = {
       'usage balances snapshot writes (daily/held, exact 4dp) dual-path, audit in-tx (platform P6; flag OFF, paid-effects/secrets/exactly-once pinned).',
     expiry: 'Remove with the usage.balances Prisma path at L3.',
   },
+  'email-balance.money': {
+    owner: 'drizzle-migration',
+    description:
+      'email-balance money-posting (grant/consume/create+credit top-up/adjust/expire/reconcile/ensure) dual-path, audit in-tx (platform P7; flag OFF, relay external/secrets pinned).',
+    expiry: 'Remove with the email-balance.money Prisma path at L3.',
+  },
+  'sms-balance.money': {
+    owner: 'drizzle-migration',
+    description:
+      'sms-balance money-posting (grant/consume/refund/create+credit top-up/adjust/expire/reconcile/availability) dual-path, audit in-tx (platform P7; flag OFF, relay external/secrets pinned).',
+    expiry: 'Remove with the sms-balance.money Prisma path at L3.',
+  },
   'tenants.provisioning': {
     owner: 'drizzle-migration',
     description:

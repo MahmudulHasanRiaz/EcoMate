@@ -42,9 +42,9 @@ export class EmailBalanceController {
   createTopUp(
     @Param("tenantId", ParseUUIDPipe) tenantId: string,
     @Body() dto: CreateTopUpDto,
-    @CurrentPlatformUser() user?: { id: string },
+    @CurrentPlatformUser() user?: { id: string; role: string },
   ) {
-    return this.emailBalance.createTopUp(tenantId, dto.amountBDT, user?.id);
+    return this.emailBalance.createTopUp(tenantId, dto.amountBDT, user?.id, user);
   }
 
   @Get("email-topups")
@@ -62,13 +62,14 @@ export class EmailBalanceController {
   adjustBalance(
     @Param("tenantId", ParseUUIDPipe) tenantId: string,
     @Body() dto: AdjustBalanceDto,
-    @CurrentPlatformUser() user?: { id: string },
+    @CurrentPlatformUser() user?: { id: string; role: string },
   ) {
     return this.emailBalance.adjustBalance(
       tenantId,
       dto.delta,
       dto.reason,
       user?.id,
+      user,
     );
   }
 }

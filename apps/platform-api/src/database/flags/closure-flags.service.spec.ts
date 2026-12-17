@@ -78,6 +78,8 @@ describe('ClosureFlagsService (platform)', () => {
       'pricing.money',
       'pricing-config.money',
       'usage.balances',
+      'email-balance.money',
+      'sms-balance.money',
       'tenants.provisioning',
     ]);
     expect(closureOverrideEnvName('leads.reads')).toBe(

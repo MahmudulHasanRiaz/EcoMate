@@ -42,9 +42,9 @@ export class SmsBalanceController {
   createTopUp(
     @Param("tenantId", ParseUUIDPipe) tenantId: string,
     @Body() dto: CreateTopUpDto,
-    @CurrentPlatformUser() user?: { id: string },
+    @CurrentPlatformUser() user?: { id: string; role: string },
   ) {
-    return this.smsBalance.createTopUp(tenantId, dto.amountBDT, user?.id);
+    return this.smsBalance.createTopUp(tenantId, dto.amountBDT, user?.id, user);
   }
 
   @Get("sms-topups")
@@ -62,13 +62,14 @@ export class SmsBalanceController {
   adjustBalance(
     @Param("tenantId", ParseUUIDPipe) tenantId: string,
     @Body() dto: AdjustBalanceDto,
-    @CurrentPlatformUser() user?: { id: string },
+    @CurrentPlatformUser() user?: { id: string; role: string },
   ) {
     return this.smsBalance.adjustBalance(
       tenantId,
       dto.delta,
       dto.reason,
       user?.id,
+      user,
     );
   }
 }

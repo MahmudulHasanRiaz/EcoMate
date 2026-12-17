@@ -306,6 +306,8 @@ function assertOperationClass(
     'pricing.money': ['money'],
     'pricing-config.money': ['money'],
     'usage.balances': ['money'],
+    'email-balance.money': ['money'],
+    'sms-balance.money': ['money', 'read'],
     'tenants.provisioning.write': ['read', 'write'],
     'signup.write': ['read', 'write'],
     'provisioning.write': ['read', 'write'],

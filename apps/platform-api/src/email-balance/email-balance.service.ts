@@ -25,6 +25,18 @@ import {
   emailTenantHeader,
   emailTopUpHistory,
 } from "./email-balance.drizzle";
+import {
+  adjustBalanceRow,
+  consumeEmailRow,
+  createTopUpRow,
+  emailMoneyEnabled,
+  ensureEmailAccountForViewRow,
+  expireLotsRow,
+  grantFreeAllowanceRow,
+  reconcileRow,
+  runEmailMoney,
+  type EmailMoneyDeps,
+} from "./email-balance.money.drizzle";
 import { Prisma } from "../generated/prisma/client";
 import { AuditService } from "../common/audit.service";
 import { PlatformMailService } from "../common/platform-mail.service";
@@ -57,16 +69,18 @@ export interface EmailBalanceActor {
 // Prisma (flag OFF = byte-identical). Display reads only — every
 // money/balance mutation pre-read and decision read stays Prisma
 // (see email-balance.drizzle.ts header).
-// Platform P5-C census: NO safe write subset in email-balance —
-// every mutation is credit/debit/posting or exactly-once and
-// stays Prisma-pinned (grantFreeAllowance, consume + relay,
-// createTopUp invoice posting, creditTopUp, adjustBalance,
-// expireLots, reconcile ledger adjustment, UsageDaily meter
-// upsert inside relay, lazy ensure-account upsert inside read
-// endpoints — a write-in-read whose D1 audit row would spam
-// every balance view). No email-balance.writes closure is
-// registered by this batch; conversion waits for the money/
-// exactly-once packet with idempotency + recipient-side proof.
+// Platform P7-A: email-balance.money dual-path (flag OFF =
+// Prisma byte-identical; snapshot guard in emailMoneyEnabled
+// until the coordinator registers the closure + purpose +
+// env companions). Converted whole-ops: grantFreeAllowance,
+// consume/drainLots, createTopUp (+ immediate credit),
+// creditTopUpRow PlatformTx form for billing paid-effects,
+// adjustBalance, expireLots, reconcile, getBalance
+// ensure-account leg (audit only on actual creation).
+// PINNED: relaySend external leg + UsageDaily meter upsert,
+// warnExpiringLots mail, standalone spendable/countSends reads
+// (in-tx copies convert) — census in email-balance.money
+// .drizzle.ts header.
 const EMAIL_BALANCE_READS_CLOSURE = "email-balance.reads" as PlatformClosureKey;
 const EMAIL_BALANCE_READ_PURPOSE = "email-balance.read" as PlatformPurpose;
 
@@ -123,6 +137,14 @@ export class EmailBalanceService {
     @InjectClosureFlags()
     private readonly closureFlags?: ClosureFlagsService,
   ) {}
+
+  private moneyDeps(): EmailMoneyDeps {
+    return { platformDb: this.platformDb, closureFlags: this.closureFlags };
+  }
+
+  private moneyEnabled(): boolean {
+    return emailMoneyEnabled(this.moneyDeps());
+  }
 
   private readsEnabled(): boolean {
     return !!(
@@ -232,15 +254,34 @@ export class EmailBalanceService {
       now.getTime() + settings.expiry.warnDays * DAY_MS,
     );
 
-    // The account upsert is a write (ensure-account) — pinned Prisma
-    // on both paths; only the display reads beside it convert.
-    const [account, balance, lots, ledger, ledgerTotal, topUps] = sqlReads
-      ? await Promise.all([
-          this.prisma.tenantEmailAccount.upsert({
+    // The account upsert is a write (ensure-account): money closure
+    // when enabled (audit only on actual creation, no-op sentinel
+    // otherwise), Prisma upsert flag OFF.
+    const ensuredAccount = this.moneyEnabled()
+      ? await runEmailMoney(
+          this.moneyDeps(),
+          { systemJob: "email-balance-ensure-account" },
+          {
+            tenantId,
+            action: "email.account.ensure",
+            entity: "TenantEmailAccount",
+            entityId: tenantId,
+            after: {},
+          },
+          (tx) => ensureEmailAccountForViewRow(tx, tenantId, now),
+        )
+      : undefined;
+    const ensureAccountPrisma = () =>
+      ensuredAccount
+        ? Promise.resolve(ensuredAccount)
+        : this.prisma.tenantEmailAccount.upsert({
             where: { tenantId },
             create: { tenantId },
             update: {},
-          }),
+          });
+    const [account, balance, lots, ledger, ledgerTotal, topUps] = sqlReads
+      ? await Promise.all([
+          ensureAccountPrisma(),
           this.platformDb!.withPlatform(this.operatorCtx(sqlReads), (tx) =>
             emailBalanceView(tx, tenantId, { page, limit, now }),
           ),
@@ -256,11 +297,7 @@ export class EmailBalanceService {
             ] as const,
         )
       : await Promise.all([
-          this.prisma.tenantEmailAccount.upsert({
-            where: { tenantId },
-            create: { tenantId },
-            update: {},
-          }),
+          ensureAccountPrisma(),
           this.spendableBalance(tenantId),
           this.prisma.emailBalanceLot.findMany({
             where: { tenantId },
@@ -566,6 +603,21 @@ export class EmailBalanceService {
   ): Promise<{ granted: boolean; emails: number }> {
     const settings = this.settings.getSaasSmtp();
     const emails = settings.freeAllowance;
+    if (this.moneyEnabled()) {
+      return runEmailMoney(
+        this.moneyDeps(),
+        { systemJob: "email-balance-free-grant" },
+        (result) => ({
+          tenantId,
+          action: "email.balance.free_grant",
+          entity: "TenantEmailAccount",
+          entityId: tenantId,
+          after: { emails: result.emails },
+        }),
+        (tx) =>
+          grantFreeAllowanceRow(tx, { tenantId, settings, now: new Date() }),
+      );
+    }
     return this.prisma.$transaction(async (tx) => {
       const account = await this.ensureAccount(tx, tenantId);
       if (account.freeGrantClaimed) return { granted: false, emails: 0 };
@@ -666,6 +718,35 @@ export class EmailBalanceService {
     reference: string,
   ): Promise<{ allowed: boolean; remaining: number; duplicate?: boolean }> {
     const settings = this.settings.getSaasSmtp();
+    if (this.moneyEnabled()) {
+      const sqlResult = await runEmailMoney(
+        this.moneyDeps(),
+        { systemJob: "email-balance-consume" },
+        (result) => ({
+          tenantId,
+          action: "email.balance.consume",
+          entity: "TenantEmailAccount",
+          entityId: tenantId,
+          after: { count, remaining: result.remaining, reference },
+        }),
+        (tx) =>
+          consumeEmailRow(tx, {
+            tenantId,
+            count,
+            reference,
+            settings,
+            now: new Date(),
+          }),
+      );
+      if (sqlResult.crossedLowBalance && sqlResult.allowed) {
+        await this.sendLowBalanceWarning(tenantId, sqlResult.remaining, settings);
+      }
+      return {
+        allowed: sqlResult.allowed,
+        remaining: sqlResult.remaining,
+        ...(sqlResult.duplicate ? { duplicate: true } : {}),
+      };
+    }
     let crossedLowBalance = false;
     const result = await this.prisma.$transaction(async (tx) => {
       await this.ensureAccount(tx, tenantId);
@@ -715,30 +796,38 @@ export class EmailBalanceService {
     });
 
     if (crossedLowBalance && result.allowed) {
-      // Best-effort, after commit: a mail failure must never fail the
-      // send that already consumed. The flag is set, so a failed mail
-      // is not retried — the tenant still sees the in-app banner, and
-      // the failure is logged loudly.
-      try {
-        const tenant = await this.prisma.tenant.findUnique({
-          where: { id: tenantId },
-          select: { name: true, ownerEmail: true },
-        });
-        if (tenant) {
-          await this.mail.sendLowBalance({
-            to: tenant.ownerEmail,
-            tenantName: tenant.name,
-            remaining: result.remaining,
-            threshold: settings.lowBalanceThreshold,
-          });
-        }
-      } catch (error) {
-        this.logger.error(
-          `Low-balance email failed for tenant ${tenantId}: ${error instanceof Error ? error.message : String(error)}`,
-        );
-      }
+      await this.sendLowBalanceWarning(tenantId, result.remaining, settings);
     }
     return result;
+  }
+
+  // Best-effort, after commit: a mail failure must never fail the
+  // send that already consumed. The flag is set, so a failed mail
+  // is not retried — the tenant still sees the in-app banner, and
+  // the failure is logged loudly.
+  private async sendLowBalanceWarning(
+    tenantId: string,
+    remaining: number,
+    settings: SaasSmtpSettings,
+  ): Promise<void> {
+    try {
+      const tenant = await this.prisma.tenant.findUnique({
+        where: { id: tenantId },
+        select: { name: true, ownerEmail: true },
+      });
+      if (tenant) {
+        await this.mail.sendLowBalance({
+          to: tenant.ownerEmail,
+          tenantName: tenant.name,
+          remaining,
+          threshold: settings.lowBalanceThreshold,
+        });
+      }
+    } catch (error) {
+      this.logger.error(
+        `Low-balance email failed for tenant ${tenantId}: ${error instanceof Error ? error.message : String(error)}`,
+      );
+    }
   }
 
   /**
@@ -841,6 +930,7 @@ export class EmailBalanceService {
     tenantId: string,
     amountBDT: number,
     actorId?: string,
+    actor?: EmailBalanceActor,
   ): Promise<{
     topUpId: string;
     invoiceId: string;
@@ -848,6 +938,45 @@ export class EmailBalanceService {
     emailsGranted: number;
     expiresAt: Date | null;
   }> {
+    if (this.moneyEnabled()) {
+      const settings = this.settings.getSaasSmtp();
+      const result = await runEmailMoney(
+        this.moneyDeps(),
+        actor?.role
+          ? { actor }
+          : actorId
+            ? { actor: undefined }
+            : { systemJob: "internal-email-topup" },
+        (r) => ({
+          tenantId,
+          action: "email.topup.create",
+          entity: "EmailTopUp",
+          entityId: r.topUpId,
+          after: {
+            invoiceId: r.invoiceId,
+            invoiceNumber: r.invoiceNumber,
+            emailsGranted: r.emailsGranted,
+            amountBDT: Number(r.amountText),
+          },
+        }),
+        (tx) =>
+          createTopUpRow(tx, {
+            tenantId,
+            amountBDT,
+            settings,
+            actorId,
+            actorType: actor?.role ? "PLATFORM" : "SYSTEM",
+            now: new Date(),
+          }),
+      );
+      return {
+        topUpId: result.topUpId,
+        invoiceId: result.invoiceId,
+        invoiceNumber: result.invoiceNumber,
+        emailsGranted: result.emailsGranted,
+        expiresAt: result.expiresAt,
+      };
+    }
     const tenant = await this.prisma.tenant.findUnique({
       where: { id: tenantId },
       select: { id: true, status: true, currentPeriodEnd: true },
@@ -1040,6 +1169,7 @@ export class EmailBalanceService {
     delta: number,
     reason: string,
     actorId?: string,
+    actor?: EmailBalanceActor,
   ): Promise<{ balance: number; delta: number; lotId: string | null }> {
     if (!Number.isInteger(delta) || delta === 0) {
       throw new BadRequestException("delta must be a non-zero integer");
@@ -1049,13 +1179,36 @@ export class EmailBalanceService {
         "reason is required (at most 500 characters)",
       );
     }
+    const settings = this.settings.getSaasSmtp();
+    const note = reason.trim();
+    if (this.moneyEnabled()) {
+      const sqlResult = await runEmailMoney(
+        this.moneyDeps(),
+        { actor: actor?.role ? actor : undefined },
+        (r) => ({
+          tenantId,
+          action: "email.balance.adjust",
+          entity: "TenantEmailAccount",
+          entityId: tenantId,
+          before: { balance: r.before },
+          after: { balance: r.balance, delta, reason: note },
+        }),
+        (tx) =>
+          adjustBalanceRow(tx, {
+            tenantId,
+            delta,
+            note,
+            settings,
+            now: new Date(),
+          }),
+      );
+      return { balance: sqlResult.balance, delta, lotId: sqlResult.lotId };
+    }
     const tenant = await this.prisma.tenant.findUnique({
       where: { id: tenantId },
       select: { id: true },
     });
     if (!tenant) throw new NotFoundException("Tenant not found");
-    const settings = this.settings.getSaasSmtp();
-    const note = reason.trim();
 
     const result = await this.prisma.$transaction(async (tx) => {
       const account = await this.ensureAccount(tx, tenantId);
@@ -1269,6 +1422,31 @@ export class EmailBalanceService {
     emailsExpired: number;
     tenantsAffected: number;
   }> {
+    if (this.moneyEnabled()) {
+      const result = await runEmailMoney(
+        this.moneyDeps(),
+        { systemJob: "email-balance-expire" },
+        (r) => {
+          const last = r.perTenant[r.perTenant.length - 1];
+          return {
+            tenantId: last.tenantId,
+            action: "email.balance.expire",
+            entity: "TenantEmailAccount",
+            entityId: last.tenantId,
+            after: {
+              lotsExpired: last.lotsExpired,
+              emailsExpired: last.emailsExpired,
+            },
+          };
+        },
+        (tx) => expireLotsRow(tx, { now, batchSize }),
+      );
+      return {
+        lotsExpired: result.lotsExpired,
+        emailsExpired: result.emailsExpired,
+        tenantsAffected: result.tenantsAffected,
+      };
+    }
     const lots = await this.prisma.emailBalanceLot.findMany({
       where: { expiresAt: { lte: now }, emailsRemaining: { gt: 0 } },
       orderBy: { expiresAt: "asc" },
@@ -1434,6 +1612,25 @@ export class EmailBalanceService {
   async reconcile(
     batchSize = 500,
   ): Promise<{ checked: number; drifted: number }> {
+    if (this.moneyEnabled()) {
+      const result = await runEmailMoney(
+        this.moneyDeps(),
+        { systemJob: "email-balance-reconcile" },
+        (r) => ({
+          action: "email.balance.reconcile",
+          entity: "TenantEmailAccount",
+          entityId: null,
+          after: { checked: r.checked, drifted: r.drifted, drifts: r.drifts },
+        }),
+        (tx) => reconcileRow(tx, { batchSize, now: new Date() }),
+      );
+      for (const drift of result.drifts) {
+        this.logger.error(
+          `Email balance drift for tenant ${drift.tenantId}: cached ${drift.cached}, actual ${drift.actual} (delta ${drift.delta}); fixing the cache`,
+        );
+      }
+      return { checked: result.checked, drifted: result.drifted };
+    }
     const accounts = await this.prisma.tenantEmailAccount.findMany({
       take: batchSize,
       orderBy: { tenantId: "asc" },

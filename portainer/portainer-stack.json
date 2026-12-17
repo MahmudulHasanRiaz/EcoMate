@@ -2844,6 +2844,16 @@
       "name": "PLATFORM_DRIZZLE_CLOSURE_TENANTS_PROVISIONING"
     },
     {
+      "default": "",
+      "label": "Platform email-balance.money closure override (true/false, empty = unset)",
+      "name": "PLATFORM_DRIZZLE_CLOSURE_EMAIL_BALANCE_MONEY"
+    },
+    {
+      "default": "",
+      "label": "Platform sms-balance.money closure override (true/false, empty = unset)",
+      "name": "PLATFORM_DRIZZLE_CLOSURE_SMS_BALANCE_MONEY"
+    },
+    {
       "default": "5",
       "label": "Platform Drizzle pool max (coexistence 5, D7)",
       "name": "PLATFORM_DRIZZLE_POOL_MAX"
