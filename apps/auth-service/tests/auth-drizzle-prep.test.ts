@@ -12,6 +12,7 @@ import {
   AuthDrizzleDisabledError,
   RawNowWriteBannedError,
   parseAuthTimestampUtc,
+  prepareAuthRawParams,
 } from '../src/database/auth-db.js';
 import { selectAuthDatabaseAdapter } from '../src/database/adapter-seam.js';
 import * as schema from '../src/database/schema.js';
@@ -153,6 +154,22 @@ test('OID 1114 parser: wall time read as UTC in any process TZ', () => {
   assert.equal(
     parseAuthTimestampUtc('2026-01-01 00:00:00').toISOString(),
     '2026-01-01T00:00:00.000Z',
+  );
+});
+
+test('raw Date params bind as ISO-UTC under any process TZ (41 F)', () => {
+  // node-pg would format this Date as local wall + offset, which
+  // PostgreSQL stores verbatim into TIMESTAMP columns (offset
+  // ignored) — a +6h shift under TZ=Asia/Dhaka. ISO-UTC string
+  // stores the UTC wall time; other params untouched.
+  assert.deepEqual(
+    prepareAuthRawParams([
+      new Date('2026-12-17T19:58:41.123Z'),
+      'token',
+      42,
+      null,
+    ]),
+    ['2026-12-17T19:58:41.123Z', 'token', 42, null],
   );
 });
 

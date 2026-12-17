@@ -103,6 +103,77 @@ type SendStamp struct {
 	Reason         string           `json:"reason,omitempty"`
 	NextAttemptAt  *time.Time       `json:"nextAttemptAt,omitempty"`
 	UpdatedAt      *time.Time       `json:"updatedAt,omitempty"`
+	// Extra carries stamp keys this build does not know,
+	// verbatim. Node's claim/ledger writes merge into the
+	// existing stamp ({...send, ...patch}); a Go rewrite that
+	// dropped unknown keys would silently delete a newer
+	// Node field on every claim/progress/terminal write
+	// (packet41-D cross-engine parity). Known keys never
+	// land here, so clearing one (claimOwner etc.) still
+	// clears it — no resurrection via Extra.
+	Extra map[string]json.RawMessage `json:"-"`
+}
+
+var sendStampKnownKeys = map[string]bool{
+	"v": true, "idempotencyKey": true, "actor": true,
+	"approvalState": true, "claimOwner": true, "claimUntil": true,
+	"parts": true, "outcome": true, "reason": true,
+	"nextAttemptAt": true, "updatedAt": true,
+}
+
+// UnmarshalJSON decodes known fields and retains unknown
+// keys in Extra. Node writes explicit nulls for cleared
+// fields (claimOwner/claimUntil/reason/nextAttemptAt);
+// null decodes to the zero value here, identical meaning.
+func (s *SendStamp) UnmarshalJSON(raw []byte) error {
+	type stamp SendStamp
+	var decoded stamp
+	if err := json.Unmarshal(raw, &decoded); err != nil {
+		return err
+	}
+	*s = SendStamp(decoded)
+	s.Extra = nil
+	var all map[string]json.RawMessage
+	if err := json.Unmarshal(raw, &all); err != nil {
+		return err
+	}
+	for key, value := range all {
+		if sendStampKnownKeys[key] {
+			continue
+		}
+		if s.Extra == nil {
+			s.Extra = make(map[string]json.RawMessage)
+		}
+		s.Extra[key] = value
+	}
+	return nil
+}
+
+// MarshalJSON emits known fields merged over Extra, so an
+// unknown Node key survives a Go rewrite byte-for-byte.
+func (s SendStamp) MarshalJSON() ([]byte, error) {
+	type stamp SendStamp
+	known, err := json.Marshal(stamp(s))
+	if err != nil {
+		return nil, err
+	}
+	if len(s.Extra) == 0 {
+		return known, nil
+	}
+	merged := make(map[string]json.RawMessage, len(s.Extra))
+	for key, value := range s.Extra {
+		if !sendStampKnownKeys[key] {
+			merged[key] = value
+		}
+	}
+	var knownMap map[string]json.RawMessage
+	if err := json.Unmarshal(known, &knownMap); err != nil {
+		return nil, err
+	}
+	for key, value := range knownMap {
+		merged[key] = value
+	}
+	return json.Marshal(merged)
 }
 
 // IdempotencyKeyFor is the send job id, identical to the BullMQ

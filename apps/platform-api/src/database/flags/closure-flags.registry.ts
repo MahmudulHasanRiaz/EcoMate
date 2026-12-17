@@ -339,7 +339,7 @@ export const PLATFORM_CLOSURE_REGISTRY = {
     owner: 'drizzle-migration',
     packetId: 'packet40',
     description:
-      'leads audited write closures (force-open/status/assign/follow-up/notes/convert, claim-guarded, audit in-tx) served by Drizzle instead of Prisma (packet40-E; flag OFF claim-soak gate, audit-null claim/heartbeat/release/request legs pinned pending facade audit-null decision).',
+      'leads write closures (force-open/status/assign/follow-up/notes/convert claim-guarded audit in-tx; claim/heartbeat/release/request audit-null parity via PLATFORM_AUDIT_NULL_PURPOSES, holder change audits) served by Drizzle instead of Prisma (packet40-E/41-E; flag OFF claim-soak gate, flip Boss/coordinator-gated).',
     expiry: 'Remove with the leads Prisma write path at L3.',
   },
   'billing.money': {

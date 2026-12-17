@@ -8,8 +8,9 @@ import { GatewayConfigController } from '../gateway-config.controller';
  * Dual-path write tests (packet20b, 'gateways.writes'). Real
  * ClosureFlagsService + injected registry; fakes only.
  * PIN: no SQL on the Drizzle path may reference the
- * credentials column; createGateway/upsertGateway (credential
- * merge) stay Prisma even when enabled. Real-DB equivalence
+ * credentials column; createGateway/upsertGateway stay Prisma
+ * under THIS flag (packet41-C converts them under the separate
+ * 'gateways.credential-merge' flag). Real-DB equivalence
  * is the packet20b golden spec (DEC-22).
  */
 const TENANT_ID = '11111111-2222-4333-8444-555555555555';
@@ -21,6 +22,12 @@ const REGISTRY = {
     expiry: 't',
   },
   'gateways.writes': {
+    owner: 'drizzle-migration',
+    description: 't',
+    expiry: 't',
+  },
+  // Packet41-C: controller now also checks this key; not enabled here.
+  'gateways.credential-merge': {
     owner: 'drizzle-migration',
     description: 't',
     expiry: 't',

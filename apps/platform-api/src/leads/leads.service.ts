@@ -32,8 +32,12 @@ import {
 } from '../database';
 import {
   assignLeadRow,
+  claimLeadRow,
   convertLeadRow,
   forceOpenLeadRow,
+  heartbeatLeadRow,
+  releaseLeadRow,
+  requestClaimRow,
   insertPublicLead,
   updateLeadFollowUpRow,
   updateLeadNotesRow,
@@ -199,10 +203,13 @@ export class LeadsService {
    * Packet40-E leads.writes (flag OFF, claim-soak gate — no flip
    * before soak/D6): audited legs (force-open, status, assign,
    * follow-up, notes, convert) dual-path under 'leads.write' with
-   * in-tx audit; audit-null claim legs (claim/heartbeat/release/
-   * request) stay Prisma until the facade audit-null decision
-   * (leads.writes.drizzle header). Flag ON without a threaded
-   * {id, role} actor fails closed, never SYSTEM attribution.
+   * in-tx audit. Packet41-E: audit-null claim legs (claim/
+   * heartbeat/release/request) dual-path too via the narrow
+   * PLATFORM_AUDIT_NULL_PURPOSES facade form (explicit null,
+   * operator+write only; holder change still audits in-tx).
+   * Flag ON without a threaded {id, role} actor fails closed,
+   * never SYSTEM attribution. Flip remains Boss/coordinator +
+   * claim-soak gated; flag OFF = Prisma byte-identical.
    */
   private publicCaptureEnabled(): boolean {
     return !!(
@@ -220,7 +227,11 @@ export class LeadsService {
     );
   }
 
-  /** Run one audited leads.writes leaf; audit inserted in-tx (D1). */
+  /**
+   * Run one leads.writes leaf; descriptor inserted in-tx (D1),
+   * explicit null only from the Prisma-unaudited claim legs
+   * (Packet41-E audit-null allowlist, 'leads.write').
+   */
   private async runLeadWrite<T>(
     actor: LeadActor | undefined,
     leaf: (
@@ -230,16 +241,7 @@ export class LeadsService {
     const outcome = await this.platformDb!.withPlatform(
       this.operatorCtx(actor, 'leads.write', 'write'),
       (tx) => leaf(tx),
-      {
-        audit: (o: LeadWriteOutcome<T>) => {
-          if (!o.audit) {
-            throw new Error(
-              'leads.writes audited leg returned no audit descriptor',
-            );
-          }
-          return o.audit;
-        },
-      },
+      { audit: (o: LeadWriteOutcome<T>) => o.audit },
     );
     return outcome.result;
   }
@@ -746,8 +748,11 @@ export class LeadsService {
    * WHERE clause is the authoritative guard. Claim is audited when
    * the holder actually changes; heartbeat/re-claim never audits.
    */
-  async claim(id: string, actorId?: string) {
+  async claim(id: string, actorId?: string, actor?: LeadActor) {
     const me = this.requireActor(actorId);
+    if (this.leadsWritesEnabled()) {
+      return this.runLeadWrite(actor, (tx) => claimLeadRow(tx, id, me));
+    }
     const rows = await this.prisma.$queryRaw<
       Array<{
         claimedById: string;
@@ -809,8 +814,11 @@ export class LeadsService {
    * The response carries pending Notify requests so the holder sees
    * them while working. Never audited.
    */
-  async claimHeartbeat(id: string, actorId?: string) {
+  async claimHeartbeat(id: string, actorId?: string, actor?: LeadActor) {
     const me = this.requireActor(actorId);
+    if (this.leadsWritesEnabled()) {
+      return this.runLeadWrite(actor, (tx) => heartbeatLeadRow(tx, id, me));
+    }
     const rows = await this.prisma.$queryRaw<
       Array<{ claimedAt: Date; claimExpiresAt: Date }>
     >`
@@ -843,8 +851,11 @@ export class LeadsService {
    * way out. Pending Notify requests are acknowledged: the lead is
    * free for the requester to claim.
    */
-  async releaseClaim(id: string, actorId?: string) {
+  async releaseClaim(id: string, actorId?: string, actor?: LeadActor) {
     const me = this.requireActor(actorId);
+    if (this.leadsWritesEnabled()) {
+      return this.runLeadWrite(actor, (tx) => releaseLeadRow(tx, id, me));
+    }
     const result = await this.prisma.lead.updateMany({
       where: { id, claimedById: me },
       data: { claimedById: null, claimedAt: null, claimExpiresAt: null },
@@ -960,8 +971,11 @@ export class LeadsService {
    * in-console only, no email/SMS. Deduped per requester+holder while
    * pending, so repeated taps do not spam the holder.
    */
-  async requestClaim(id: string, actorId?: string) {
+  async requestClaim(id: string, actorId?: string, actor?: LeadActor) {
     const me = this.requireActor(actorId);
+    if (this.leadsWritesEnabled()) {
+      return this.runLeadWrite(actor, (tx) => requestClaimRow(tx, id, me));
+    }
     const { exists, claim } = await this.liveClaim(id);
     if (!exists) throw new NotFoundException('Lead not found');
     if (!claim) {

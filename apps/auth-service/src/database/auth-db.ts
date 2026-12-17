@@ -76,6 +76,23 @@ export function parseAuthTimestampUtc(value: string): Date {
   return new Date(`${value.replace(' ', 'T')}Z`);
 }
 
+/**
+ * Normalize rawQuery params for the TIMESTAMP(3)-wall-UTC contract.
+ * Packet 41 F golden find: node-pg formats a bound JS Date in
+ * process-local wall time with an offset suffix
+ * ('2026-12-18T01:58:41.123+06:00' under TZ=Asia/Dhaka), and
+ * PostgreSQL IGNORES the offset when the target type is
+ * timestamp-without-tz — the Dhaka wall time is stored verbatim
+ * and later read as UTC, shifting the instant +6h (an expired
+ * session read back as live and got sliding-refreshed). Binding
+ * the ISO-UTC string instead stores the UTC wall time under any
+ * process TZ, and stays correct for timestamptz targets too.
+ * Non-Date params pass through untouched.
+ */
+export function prepareAuthRawParams(params: unknown[]): unknown[] {
+  return params.map((p) => (p instanceof Date ? p.toISOString() : p));
+}
+
 export interface AuthDrizzleDbOptions {
   /** ecomate_auth connection string (config.authDbUrl at wiring). */
   connectionString: string;
@@ -202,7 +219,9 @@ export class AuthDrizzleDb {
   /**
    * Parameterized raw SQL on the scoped pool ($1 placeholders only).
    * Raw now()-family writes are rejected before checkout. Reads of
-   * TIMESTAMP(3) columns come back as UTC Dates via the 1114 parser.
+   * TIMESTAMP(3) columns come back as UTC Dates via the 1114 parser;
+   * Date params are bound as ISO-UTC strings (prepareAuthRawParams)
+   * so writes store UTC wall time under any process TZ.
    */
   async rawQuery<R extends Record<string, unknown> = Record<string, unknown>>(
     text: string,
@@ -211,7 +230,10 @@ export class AuthDrizzleDb {
     if (RAW_NOW_RE.test(text)) throw new RawNowWriteBannedError();
     const db = this.#getDb();
     void db; // ensures flag/config gate + pool creation, in that order
-    const res = await (this.#pool as Pool).query(text, params as never[]);
+    const res = await (this.#pool as Pool).query(
+      text,
+      prepareAuthRawParams(params) as never[],
+    );
     return { rows: res.rows as R[], rowCount: res.rowCount ?? 0 };
   }
 

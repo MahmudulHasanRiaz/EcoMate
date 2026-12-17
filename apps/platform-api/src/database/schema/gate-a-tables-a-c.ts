@@ -524,7 +524,7 @@ export const clientReview = pgTable(
   },
   (table) => [
     index('ClientReview_caseStudyId_idx').on(table.caseStudyId),
-    index('ClientReview_createdAt_idx').on(table.createdAt.op('DESC')),
+    index('ClientReview_createdAt_idx').on(table.createdAt.desc().nullsFirst()),
     index('ClientReview_published_sort_idx')
       .on(table.sortOrder, table.isFeatured)
       .where(sql`(status = 'published'::text)`),

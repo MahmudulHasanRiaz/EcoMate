@@ -990,6 +990,21 @@
     },
     {
       "default": "",
+      "label": "Shadow override for pos.customer-lookup-create (pos-write write, readback-only, never dual-execute; true/false, empty = DRIZZLE_SHADOW_CLOSURES list decides, packet38)",
+      "name": "DRIZZLE_SHADOW_CLOSURE_POS_CUSTOMER_LOOKUP_CREATE"
+    },
+    {
+      "default": "",
+      "label": "Shadow tenant-cohort allowlist for pos.customer-lookup-create (comma-separated tenant UUIDs; empty/* = all tenants, packet38)",
+      "name": "DRIZZLE_SHADOW_CLOSURE_POS_CUSTOMER_LOOKUP_CREATE_TENANTS"
+    },
+    {
+      "default": "",
+      "label": "Shadow sample rate 0..1 for pos.customer-lookup-create (empty = global DRIZZLE_SHADOW_SAMPLE_RATE, packet38)",
+      "name": "DRIZZLE_SHADOW_CLOSURE_POS_CUSTOMER_LOOKUP_CREATE_SAMPLE_RATE"
+    },
+    {
+      "default": "",
       "label": "Per-closure override for departments.reads (true/false; empty = DRIZZLE_CLOSURES list decides)",
       "name": "DRIZZLE_CLOSURE_DEPARTMENTS_READS"
     },
@@ -4585,6 +4600,22 @@
     },
     {
       "name": "DRIZZLE_CLOSURE_POS_CUSTOMER_LOOKUP_CREATE_TENANTS",
+      "value": ""
+    },
+    {
+      "name": "DRIZZLE_CLOSURE_BUSINESS_ANALYTICS_ROLLUP_COVERAGE",
+      "value": ""
+    },
+    {
+      "name": "DRIZZLE_CLOSURE_BUSINESS_ANALYTICS_ROLLUP_COVERAGE_TENANTS",
+      "value": ""
+    },
+    {
+      "name": "DRIZZLE_CLOSURE_GATEWAYS_CREDENTIAL_MERGE",
+      "value": ""
+    },
+    {
+      "name": "DRIZZLE_CLOSURE_GATEWAYS_CREDENTIAL_MERGE_TENANTS",
       "value": ""
     }
   ]

@@ -1845,6 +1845,20 @@ export const CLOSURE_REGISTRY = {
       'pos.customer-lookup-create dual-path (packet40, pure parameterized SQL withTenant explicit tenant_id, flag OFF fail-to-Prisma) served by Drizzle instead of Prisma.',
     expiry: 'Remove with the pos.customer-lookup-create Prisma path at L3.',
   },
+  'business-analytics.rollup-coverage': {
+    owner: 'drizzle-migration',
+    packetId: 'packet41',
+    description:
+      'business-analytics.rollup-coverage dual-path (packet41, pure parameterized SQL withTenant explicit tenant_id, flag OFF fail-to-Prisma) served by Drizzle instead of Prisma.',
+    expiry:
+      'Remove with the business-analytics.rollup-coverage Prisma path at L3.',
+  'gateways.credential-merge': {
+    owner: 'drizzle-migration',
+    packetId: 'packet41',
+    description:
+      'gateways.credential-merge dual-path (packet41, pure parameterized SQL withTenant explicit tenant_id, blank=keep merge in SQL so stored secret values never leave PG, flag OFF fail-to-Prisma) served by Drizzle instead of Prisma.',
+    expiry: 'Remove with the gateways.credential-merge Prisma path at L3.',
+  },
 } as const satisfies Record<string, ClosureDefinition>;
 
 export type ClosureKey = keyof typeof CLOSURE_REGISTRY;

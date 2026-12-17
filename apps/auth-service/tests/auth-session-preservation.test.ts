@@ -1,9 +1,16 @@
-// Packet 33 batch D session-preservation proof, hardened 39 E:
-// prod session config mirrored (cookieCache compact 300s, updateAge
-// 1d, freshAge 1d), every preservation read forces
-// disableCookieCache (cache cookie present yet bypassed), tampered
-// cookie rejected, flip-flop idempotent, rollback expiry + reverse
-// credential sign-in, revocation cross-path, expired handoff.
+// Packet 33 batch D session-preservation proof, hardened 39 E,
+// extended 41 F: prod session config mirrored (cookieCache compact
+// 300s, updateAge 1d, freshAge 1d) plus the organization/admin
+// plugins that own the session plugin fields
+// (activeOrganizationId / impersonatedBy), every preservation read
+// forces disableCookieCache (cache cookie present yet bypassed),
+// tampered cookie rejected, flip-flop idempotent, rollback expiry
+// + reverse credential sign-in, plugin fields preserved across
+// flips AND across a Drizzle sliding-refresh write (updateAge
+// elapsed), impersonation-handoff + login-lockout cross-path
+// (social was the only service table proven cross-path before),
+// expired session rejected by both adapters, revocation
+// cross-path, expired handoff.
 //
 // The DEC-4/DEC-18 flip gate: a session minted under one adapter
 // must survive flag flip + restart under the other, both ways,
@@ -24,6 +31,7 @@ import { readFileSync, readdirSync } from 'node:fs';
 import { join } from 'node:path';
 import { test } from 'node:test';
 import { betterAuth } from 'better-auth';
+import { admin, organization } from 'better-auth/plugins';
 import { PrismaPg } from '@prisma/adapter-pg';
 import { Client, Pool } from 'pg';
 import { bootGoldenDb } from '../../backend/test/golden/embedded-pg.js';
@@ -31,8 +39,13 @@ import { PrismaClient } from '../src/generated/prisma/index.js';
 import { AuthDrizzleDb } from '../src/database/auth-db.js';
 import { selectAuthDatabaseAdapter } from '../src/database/adapter-seam.js';
 import {
+  claimImpersonationHandoff,
   claimSocialHandoff,
+  createImpersonationHandoff,
   createSocialHandoff,
+  deleteLoginLockout,
+  findLoginLockout,
+  upsertLoginLockout,
   type ServiceTableDeps,
   type ServiceTablesPrisma,
 } from '../src/database/service-tables.js';
@@ -108,6 +121,14 @@ test(
             freshAge: 60 * 60 * 24,
             cookieCache: { enabled: true, maxAge: 300, strategy: 'compact' },
           },
+          // Prod registers both (auth-options plugins); they own the
+          // session plugin fields proven in 3b. Without them the
+          // adapter could drop activeOrganizationId/impersonatedBy
+          // on read or refresh-write and this golden would not see it.
+          plugins: [
+            organization({ allowUserToCreateOrganization: true }),
+            admin(),
+          ],
         });
 
       // DB-forced read: disableCookieCache, as the staging harness
@@ -191,8 +212,9 @@ test(
         body: { email, password },
         returnHeaders: true,
       });
+      const cookie3 = signInP.headers.get('set-cookie') ?? '';
       check(
-        (signInP.headers.get('set-cookie') ?? '').includes('session_token'),
+        cookie3.includes('session_token'),
         'prisma sign-in after rollback mints session',
       );
       const flip2 = build(ENV_ON);
@@ -207,13 +229,100 @@ test(
         'cookie2 survives second flip ON',
       );
 
+      // 3b. Plugin fields + sliding refresh (41 F). Set
+      //     activeOrganizationId through the real org plugin under
+      //     Prisma, impersonatedBy as the admin plugin would store
+      //     it, then flip ON: Drizzle must surface both fields, and
+      //     its updateAge refresh WRITE must not null them.
+      const org = await rollbackAuth.api.createOrganization({
+        body: { name: 'Preserve Org', slug: 'preserve-org' },
+        headers: new Headers({ cookie: cookie1 }),
+      });
+      check(org?.id, 'organization created under prisma');
+      await rollbackAuth.api.setActiveOrganization({
+        body: { organizationId: org!.id },
+        headers: new Headers({ cookie: cookie1 }),
+      } as never);
+      await authDb.rawQuery(
+        'UPDATE "session" SET "impersonatedBy" = $1 WHERE token = $2',
+        ['operator-1', token1],
+      );
+      const sPlugin = await getDbSession(flip2, cookie1);
+      eq(
+        (sPlugin?.session as { activeOrganizationId?: string | null })
+          ?.activeOrganizationId,
+        org!.id,
+        'activeOrganizationId preserved prisma -> drizzle',
+      );
+      eq(
+        (sPlugin?.session as { impersonatedBy?: string | null })
+          ?.impersonatedBy,
+        'operator-1',
+        'impersonatedBy preserved prisma -> drizzle',
+      );
+      // Simulate 2d elapsed: BA refresh condition is
+      // expiresAt - expiresIn + updateAge <= now (session.mjs), so
+      // both timestamps move — updatedAt alone never triggers it.
+      // Explicit JS Date binds, never raw now() (diff-1 ban).
+      const agedUpdatedAt = new Date(Date.now() - 2 * 24 * 3600_000);
+      const agedExpiry = new Date(Date.now() + 5 * 24 * 3600_000);
+      await authDb.rawQuery(
+        'UPDATE "session" SET "updatedAt" = $1, "expiresAt" = $2 WHERE token = $3',
+        [agedUpdatedAt, agedExpiry, token1],
+      );
+      const sRefresh = await getDbSession(flip2, cookie1);
+      const refreshedExpiry = new Date(
+        sRefresh!.session.expiresAt,
+      ).toISOString();
+      check(
+        refreshedExpiry > agedExpiry.toISOString(),
+        'drizzle sliding refresh extends expiry',
+      );
+      check(
+        Math.abs(
+          new Date(refreshedExpiry).getTime() -
+            (Date.now() + 7 * 24 * 3600_000),
+        ) < 120_000,
+        'refreshed expiry = now+7d (TZ-safe)',
+      );
+      eq(
+        (sRefresh?.session as { activeOrganizationId?: string | null })
+          ?.activeOrganizationId,
+        org!.id,
+        'refresh write keeps activeOrganizationId',
+      );
+      eq(
+        (sRefresh?.session as { impersonatedBy?: string | null })
+          ?.impersonatedBy,
+        'operator-1',
+        'refresh write keeps impersonatedBy',
+      );
+      // Roll back OFF again: Prisma reads the Drizzle-refreshed row
+      // with the same expiry and plugin fields.
+      const sRefreshP = await getDbSession(rollbackAuth, cookie1);
+      eq(
+        new Date(sRefreshP!.session.expiresAt).toISOString(),
+        refreshedExpiry,
+        'prisma reads drizzle-refreshed expiry (no TZ shift)',
+      );
+      eq(
+        (sRefreshP?.session as { activeOrganizationId?: string | null })
+          ?.activeOrganizationId,
+        org!.id,
+        'activeOrganizationId preserved drizzle -> prisma',
+      );
+
       // 4. Row-level truth: exactly the minted rows, expiry wall-UTC.
       const rows = await authDb.rawQuery<{ token: string; expiresAt: Date }>(
         'SELECT token, "expiresAt" FROM "session" ORDER BY "createdAt"',
       );
       eq(rows.rows.length, 3, 'three session rows, none duplicated by flips');
       eq(rows.rows[0].token, token1, 'stored token unchanged');
-      eq(rows.rows[0].expiresAt.toISOString(), expiry1, 'stored expiry = UTC wall');
+      eq(
+        rows.rows[0].expiresAt.toISOString(),
+        refreshedExpiry,
+        'stored refreshed expiry = UTC wall',
+      );
 
       // 5. Service-table cross-path: mint Prisma, claim Drizzle;
       //    mint Drizzle, claim Prisma. Replay rejected both ways.
@@ -290,6 +399,147 @@ test(
         (await getDbSession(drizzleAuth, cookie1))?.session.token,
         token1,
         'revocation is per-session, cookie1 untouched',
+      );
+
+      // 7. Remaining service tables cross-path (41 F): social was
+      //    proven in 5, impersonation + lockout only same-path in
+      //    auth-drizzle-golden. Mint one way, claim/read the other.
+      const impBase = {
+        organizationId: org!.id,
+        targetUserId: signUp.response.user.id,
+        adminUserId: 'operator-1',
+        adminSessionTokenEnc: 'enc-sentinel',
+        expiresAt: new Date(Date.now() + 300_000),
+      };
+      await createImpersonationHandoff(prismaDeps, {
+        ...impBase,
+        tokenHash: '1'.repeat(64),
+      });
+      const impClaimD = await claimImpersonationHandoff(drizzleDeps, {
+        tokenHash: '1'.repeat(64),
+        now: new Date(),
+        consumedIp: '127.0.0.1',
+        consumedUserAgent: 'harness',
+      });
+      eq(impClaimD.count, 1, 'drizzle claims prisma-minted impersonation handoff');
+      eq(
+        impClaimD.row?.targetUserId,
+        signUp.response.user.id,
+        'impersonation row shape cross-path',
+      );
+      await createImpersonationHandoff(drizzleDeps, {
+        ...impBase,
+        tokenHash: '2'.repeat(64),
+      });
+      eq(
+        (await claimImpersonationHandoff(prismaDeps, {
+          tokenHash: '2'.repeat(64),
+          now: new Date(),
+          consumedIp: null,
+          consumedUserAgent: null,
+        })).count,
+        1,
+        'prisma claims drizzle-minted impersonation handoff',
+      );
+      eq(
+        (await claimImpersonationHandoff(drizzleDeps, {
+          tokenHash: '2'.repeat(64),
+          now: new Date(),
+          consumedIp: null,
+          consumedUserAgent: null,
+        })).count,
+        0,
+        'impersonation cross-path replay rejected',
+      );
+      await createImpersonationHandoff(prismaDeps, {
+        ...impBase,
+        tokenHash: '3'.repeat(64),
+        expiresAt: new Date(Date.now() - 60_000),
+      });
+      eq(
+        (await claimImpersonationHandoff(drizzleDeps, {
+          tokenHash: '3'.repeat(64),
+          now: new Date(),
+          consumedIp: null,
+          consumedUserAgent: null,
+        })).count,
+        0,
+        'expired impersonation handoff claim rejected (drizzle)',
+      );
+
+      const lockUntil = new Date(Date.now() + 900_000);
+      await upsertLoginLockout(prismaDeps, {
+        email,
+        failedAttempts: 3,
+        lockoutUntil: lockUntil,
+      });
+      const lockReadD = await findLoginLockout(drizzleDeps, email);
+      eq(lockReadD?.failedAttempts, 3, 'drizzle reads prisma lockout attempts');
+      eq(
+        lockReadD?.lockoutUntil?.toISOString(),
+        lockUntil.toISOString(),
+        'lockoutUntil exact cross-path (no TZ shift)',
+      );
+      const lockUntil2 = new Date(Date.now() + 1_800_000);
+      await upsertLoginLockout(drizzleDeps, {
+        email,
+        failedAttempts: 5,
+        lockoutUntil: lockUntil2,
+      });
+      const lockReadP = await findLoginLockout(prismaDeps, email);
+      eq(lockReadP?.failedAttempts, 5, 'prisma reads drizzle lockout attempts');
+      eq(
+        lockReadP?.lockoutUntil?.toISOString(),
+        lockUntil2.toISOString(),
+        'lockoutUntil exact reverse cross-path',
+      );
+      eq(
+        await deleteLoginLockout(drizzleDeps, email),
+        1,
+        'drizzle deletes prisma-visible lockout',
+      );
+      eq(
+        await findLoginLockout(prismaDeps, email),
+        null,
+        'lockout gone for prisma after drizzle delete',
+      );
+
+      // 8. Expired session rejected by BOTH adapters (41 F): the
+      //    third minted session is backdated past expiry with ms
+      //    precision; DB-forced reads resolve nothing either way,
+      //    and the live cookie1 is unaffected.
+      const expiredAt = new Date(Date.now() - 60_000);
+      expiredAt.setUTCMilliseconds(123);
+      await authDb.rawQuery(
+        'UPDATE "session" SET "expiresAt" = $1 WHERE token = $2',
+        [expiredAt, signInP.response.token],
+      );
+      // Stored wall must be the exact UTC instant in both TZ: a raw
+      // JS-Date bind through node-pg stored Dhaka wall verbatim
+      // (+6h) before prepareAuthRawParams (41 F find).
+      const storedExpired = await authDb.rawQuery<{ expiresAt: Date }>(
+        'SELECT "expiresAt" FROM "session" WHERE token = $1',
+        [signInP.response.token],
+      );
+      eq(
+        storedExpired.rows[0].expiresAt.toISOString(),
+        expiredAt.toISOString(),
+        'backdated expiry stored exact UTC wall',
+      );
+      eq(
+        await getDbSession(drizzleAuth, cookie3),
+        null,
+        'expired session rejected under drizzle',
+      );
+      eq(
+        await getDbSession(rollbackAuth, cookie3),
+        null,
+        'expired session rejected under prisma',
+      );
+      eq(
+        (await getDbSession(drizzleAuth, cookie1))?.session.token,
+        token1,
+        'expiry rejection is per-session, cookie1 untouched',
       );
 
       console.log(

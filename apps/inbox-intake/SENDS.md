@@ -246,6 +246,25 @@ Metrics: `inbox_send_total{channel,outcome}`,
 `inbox_send_window_blocked_total{channel}`,
 `inbox_send_ambiguous_total{channel}` (internal `/metrics`).
 
+## Cross-engine stamp parity (Packet41-D prep)
+
+Standalone service only (own binary/container/pool; never a
+library in Node), still dark, Go gets 0 live traffic. The
+Node claim closure and this store share one `metadata.send`
+contract; `internal/store/send_parity_golden_test.go` pins it
+on real Postgres: Node-shaped stamps (explicit nulls, keyed
++ legacy string parts, unknown future keys) survive Go
+claim/progress/terminal rewrites verbatim (unknown keys via
+`SendStamp.Extra`, Node's `{...send, ...patch}` merge
+parity), actor/approval default like Node (staff sender /
+approved, never `{"kind":""}`), 16 parallel claims → 1,
+expired-lease reclaim fences the stale owner out of every
+ledger write, cross-tenant = `not_found`, status stays
+QUEUED while claimed (no SENDING). Remaining before any
+flip: GO-MESSAGING-TAKEOVER-PLAN §3 checklist (window/
+attempts counting, token/media parity, pool budget,
+standalone + resource-savings gates, DEC-27 soak/WAL).
+
 ## Unverified
 
 Real provider APIs are **untested** — all provider tests run

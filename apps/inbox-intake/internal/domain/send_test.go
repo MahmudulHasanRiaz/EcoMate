@@ -38,6 +38,42 @@ func TestSendStampLegacyAndKeyedParts(t *testing.T) {
 	}
 }
 
+// Packet41-D: Node explicit-null clears decode to zero, and
+// unknown stamp keys survive a Go decode/rewrite verbatim
+// (Node merges {...send, ...patch}; Go must not drop keys a
+// newer Node build added). Clearing a known key still clears.
+func TestSendStampNullsAndUnknownKeys(t *testing.T) {
+	raw := []byte(`{"v":1,"idempotencyKey":"inbox-send-m1","actor":{"kind":"staff"},` +
+		`"approvalState":"approved","claimOwner":null,"claimUntil":null,` +
+		`"outcome":"sent","reason":null,"nextAttemptAt":null,` +
+		`"futureField":{"x":1},"futureFlag":true}`)
+	var stamp SendStamp
+	if err := json.Unmarshal(raw, &stamp); err != nil {
+		t.Fatal(err)
+	}
+	if stamp.ClaimOwner != "" || stamp.ClaimUntil != nil || stamp.Reason != "" {
+		t.Fatalf("nulls not zero: %+v", stamp)
+	}
+	stamp.ClaimOwner = "go:w1"
+	out, err := json.Marshal(stamp)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{`"futureField":{"x":1}`, `"futureFlag":true`, `"claimOwner":"go:w1"`} {
+		if !strings.Contains(string(out), want) {
+			t.Fatalf("round-trip lost %s: %s", want, out)
+		}
+	}
+	stamp.ClaimOwner = ""
+	out, err = json.Marshal(stamp)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(out), `"claimOwner"`) {
+		t.Fatalf("cleared claimOwner resurrected: %s", out)
+	}
+}
+
 func TestPartsDoneNonPrefixAndLegacyOnly(t *testing.T) {
 	stamp := &SendStamp{Parts: []SendPartRecord{
 		{Index: -1, Key: "text:0"},

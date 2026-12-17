@@ -13,10 +13,16 @@
  *     --catalog=/tmp/<app>-catalog.json
  * (--app defaults to backend; platform-api = schema/ dir, auth-service
  * = hand-written src/database/schema.ts, Packet 40 batch C.)
- * Compared exactly: table set, column name/order/type/nullability/PK,
- * defaults (semantic canonicalisation), indexes (name/unique/method/
- * columns/opclass/partial WHERE), FKs (name/columns/target/actions),
- * CHECKs, policy names, RLS enabled, enum names/values/order.
+ * Compared exactly: table set, column name/order/type/nullability/PK
+ * (name + column order), defaults (semantic canonicalisation), indexes
+ * (name/unique/method/columns/opclass/order/nulls/partial WHERE/valid/
+ * ready), FKs (name/columns/target/actions), CHECKs, UNIQUE constraints,
+ * constraint validated/deferrable/deferred flags, column identity/
+ * generated, policies (name/cmd/permissive/roles/qual/withCheck), RLS
+ * enabled, enum names/values/order. (Packet 41 batch H expanded the
+ * index/policy/constraint surface; DESC was previously misread as an
+ * opClass, policies compared by name only, and constraint flags were
+ * stripped before comparison -- all three were false-pass paths.)
  * Enumerated SQL-owned residuals (not diffs, never hidden): FORCE RLS,
  * triggers, index INCLUDE columns (no drizzle-orm 0.45 builder), views,
  * non-public schemas, functions/ACLs. Exit 0 = no diffs, 1 = diffs,
@@ -94,6 +100,14 @@ function sqlToString(sqlObj) {
   }).join('');
 }
 
+/** Policy qual/check canonical form: deparse casts/parens removed. */
+export function canonicalPolicyExpr(expr) {
+  if (expr === null || expr === undefined || expr === '') return null;
+  return stripOuterParens(
+    normWs(expr).replace(/::text\b/g, '').replace(/\s*::/g, '::'),
+  );
+}
+
 /** Extract plain description from loaded Drizzle schema exports. */
 export function describeSchema(exportsList, getTableConfig) {
   const tables = {};
@@ -108,10 +122,14 @@ export function describeSchema(exportsList, getTableConfig) {
     try { config = getTableConfig(value); } catch { continue; }
     if (!config?.name || !Array.isArray(config.columns)) continue;
     const pkCols = [];
+    let pkName = null;
     for (const col of config.columns) if (col.primary) pkCols.push(col.name);
     for (const pk of config.primaryKeys ?? []) {
+      if (pk.name) pkName = pk.name;
       for (const col of pk.columns) pkCols.push(col.name);
     }
+    // Column-level .primaryKey() has no explicit name: PG/kit default.
+    if (!pkName && pkCols.length) pkName = `${config.name}_pkey`;
     tables[config.name] = {
       rls: Boolean(config.enableRLS),
       columns: config.columns.map((col) => ({
@@ -127,6 +145,19 @@ export function describeSchema(exportsList, getTableConfig) {
         ),
       })),
       pk: pkCols,
+      pkName,
+      uniques: [
+        ...(config.uniqueConstraints ?? []).map((uq) => ({
+          name: uq.name,
+          columns: uq.columns.map((c) => c.name),
+          nullsNotDistinct: Boolean(uq.nullsNotDistinct),
+        })),
+        ...config.columns.filter((c) => c.isUnique).map((c) => ({
+          name: c.uniqueName,
+          columns: [c.name],
+          nullsNotDistinct: c.uniqueType === 'not distinct',
+        })),
+      ],
       indexes: (config.indexes ?? []).map((idx) => ({
         name: idx.config.name,
         unique: Boolean(idx.config.unique),
@@ -134,6 +165,12 @@ export function describeSchema(exportsList, getTableConfig) {
         entries: idx.config.columns.map((c) => ({
           column: c.name,
           opClass: c.indexConfig?.opClass ?? null,
+          // Effective order/nulls, canonicalised like parseCatalog:
+          // no indexConfig = PG default ASC NULLS LAST. Note .desc()
+          // alone leaves nulls='last' in drizzle config, which diffs
+          // against a catalog DESC (NULLS FIRST) -- pin .nullsFirst().
+          order: c.indexConfig?.order ?? 'asc',
+          nulls: c.indexConfig?.nulls ?? 'last',
         })),
         where: idx.config.where ? stripOuterParens(sqlToString(idx.config.where)) : null,
       })),
@@ -152,7 +189,19 @@ export function describeSchema(exportsList, getTableConfig) {
         name: chk.name,
         expr: stripOuterParens(sqlToString(chk.value)),
       })),
-      policies: (config.policies ?? []).map((p) => p.name).sort(),
+      policies: (config.policies ?? []).map((p) => ({
+        name: p.name,
+        // pgPolicy defaults: permissive / ALL / PUBLIC.
+        cmd: { all: '*', select: 'r', insert: 'a', update: 'w', delete: 'd' }[
+          p.for ?? 'all'
+        ] ?? p.for,
+        permissive: (p.as ?? 'permissive') === 'permissive',
+        roles: p.to === undefined
+          ? ['public']
+          : (Array.isArray(p.to) ? p.to : [p.to]).map(String),
+        qual: p.using ? canonicalPolicyExpr(sqlToString(p.using)) : null,
+        check: p.withCheck ? canonicalPolicyExpr(sqlToString(p.withCheck)) : null,
+      })).sort((a, b) => a.name.localeCompare(b.name)),
     };
   }
   return { tables, enums };
@@ -209,6 +258,8 @@ export function diffSchemaCatalog(desc, catalogRows, app = 'backend') {
     catalogIndexes: 0, schemaIndexes: 0,
     catalogFks: 0, schemaFks: 0,
     catalogChecks: 0, schemaChecks: 0,
+    catalogPolicies: 0, schemaPolicies: 0,
+    catalogUniques: 0, schemaUniques: 0,
     catalogEnums: catalog.enums.size,
     schemaEnums: Object.keys(desc.enums).length,
   };
@@ -224,6 +275,8 @@ export function diffSchemaCatalog(desc, catalogRows, app = 'backend') {
     counts.catalogIndexes += cat.indexes.filter((i) => i.name !== cat.pkName).length;
     counts.catalogFks += cat.fks.length;
     counts.catalogChecks += cat.checks.length;
+    counts.catalogPolicies += cat.policyDetails.length;
+    counts.catalogUniques += cat.uniques.length;
     for (const idx of cat.indexes) {
       if (idx.include.length) residuals.includeIndexes.push(idx.name);
     }
@@ -232,6 +285,8 @@ export function diffSchemaCatalog(desc, catalogRows, app = 'backend') {
     counts.schemaIndexes += sch.indexes.length;
     counts.schemaFks += sch.fks.length;
     counts.schemaChecks += sch.checks.length;
+    counts.schemaPolicies += sch.policies.length;
+    counts.schemaUniques += sch.uniques.length;
     if (sch.rls !== cat.rls) diffs.push(`${name}: rls schema=${sch.rls} catalog=${cat.rls}`);
     const catOrder = cat.columns.map((c) => c.name);
     const schOrder = sch.columns.map((c) => c.name);
@@ -248,6 +303,12 @@ export function diffSchemaCatalog(desc, catalogRows, app = 'backend') {
       if (hit.notNull !== col.notNull) {
         diffs.push(`${name}.${col.name}: notNull schema=${hit.notNull} catalog=${col.notNull}`);
       }
+      if (col.identity || col.generated) {
+        diffs.push(
+          `${name}.${col.name}: identity/generated catalog=${col.identity}/${col.generated} ` +
+          'not expressible in Gate A schema description',
+        );
+      }
       const catDefault = canonicalDefault(col.default);
       // numeric columns: Drizzle string-mode default '0' == catalog 0.
       const numericEq = hit.type.startsWith('numeric') &&
@@ -257,8 +318,36 @@ export function diffSchemaCatalog(desc, catalogRows, app = 'backend') {
         diffs.push(`${name}.${col.name}: default schema=${hit.default} catalog=${catDefault} (${col.default})`);
       }
     }
-    if (JSON.stringify([...sch.pk].sort()) !== JSON.stringify([...(cat.pk ?? [])].sort())) {
-      diffs.push(`${name}: pk schema=[${sch.pk}] catalog=[${cat.pk}]`);
+    if (JSON.stringify(sch.pk) !== JSON.stringify(cat.pk ?? [])) {
+      diffs.push(`${name}: pk columns/order schema=[${sch.pk}] catalog=[${cat.pk}]`);
+    }
+    if ((sch.pkName ?? null) !== (cat.pkName ?? null)) {
+      diffs.push(`${name}: pk name schema=${sch.pkName} catalog=${cat.pkName}`);
+    }
+    // Constraint flags: drizzle 0.45 schema cannot express deferrable/
+    // not-validated, so any non-default flag is a named diff, never
+    // stripped (41H). Adoption must adjudicate it as SQL-owned first.
+    for (const flag of cat.constraintFlags) {
+      if (!flag.validated || flag.deferrable || flag.deferred) {
+        diffs.push(
+          `${name}: constraint ${flag.name} validated=${flag.validated} ` +
+          `deferrable=${flag.deferrable} deferred=${flag.deferred} not in schema description`,
+        );
+      }
+    }
+    const schUq = new Map(sch.uniques.map((u) => [u.name, u]));
+    for (const uq of cat.uniques) {
+      const hit = schUq.get(uq.name);
+      if (!hit) { diffs.push(`${name}: UNIQUE constraint missing in schema: ${uq.name}`); continue; }
+      if (JSON.stringify(hit.columns) !== JSON.stringify(uq.columns) ||
+          hit.nullsNotDistinct !== uq.nullsNotDistinct) {
+        diffs.push(`${uq.name}: unique schema=${JSON.stringify(hit)} catalog=${JSON.stringify(uq)}`);
+      }
+    }
+    for (const uq of sch.uniques) {
+      if (!cat.uniques.some((u) => u.name === uq.name)) {
+        diffs.push(`${name}: UNIQUE constraint extra in schema: ${uq.name}`);
+      }
     }
     const schIdx = new Map(sch.indexes.map((i) => [i.name, i]));
     for (const idx of cat.indexes) {
@@ -269,6 +358,9 @@ export function diffSchemaCatalog(desc, catalogRows, app = 'backend') {
       if (hit.method !== idx.method) diffs.push(`${idx.name}: method schema=${hit.method} catalog=${idx.method}`);
       if (JSON.stringify(hit.entries) !== JSON.stringify(idx.entries)) {
         diffs.push(`${idx.name}: entries schema=${JSON.stringify(hit.entries)} catalog=${JSON.stringify(idx.entries)}`);
+      }
+      if (idx.valid === false || idx.ready === false) {
+        diffs.push(`${idx.name}: index valid=${idx.valid} ready=${idx.ready} in catalog`);
       }
       const catWhere = idx.where ? stripOuterParens(idx.where) : null;
       if (hit.where !== catWhere) diffs.push(`${idx.name}: where schema=${hit.where} catalog=${catWhere}`);
@@ -301,8 +393,16 @@ export function diffSchemaCatalog(desc, catalogRows, app = 'backend') {
         diffs.push(`${chk.name}: expr schema=${hit.expr} catalog=${stripOuterParens(chk.expr)}`);
       }
     }
-    if (JSON.stringify(sch.policies) !== JSON.stringify([...cat.policies].sort())) {
-      diffs.push(`${name}: policies schema=[${sch.policies}] catalog=[${cat.policies}]`);
+    const catPolicies = cat.policyDetails.map((pol) => ({
+      ...pol,
+      qual: canonicalPolicyExpr(pol.qual),
+      check: canonicalPolicyExpr(pol.check),
+    })).sort((a, b) => a.name.localeCompare(b.name));
+    if (JSON.stringify(sch.policies) !== JSON.stringify(catPolicies)) {
+      diffs.push(
+        `${name}: policies schema=${JSON.stringify(sch.policies)} ` +
+        `catalog=${JSON.stringify(catPolicies)}`,
+      );
     }
   }
   for (const [name, values] of catalog.enums) {
@@ -398,6 +498,8 @@ export function main(argv = process.argv.slice(2)) {
     `indexes ${counts.schemaIndexes}/${counts.catalogIndexes} ` +
     `fks ${counts.schemaFks}/${counts.catalogFks} ` +
     `checks ${counts.schemaChecks}/${counts.catalogChecks} ` +
+    `policies ${counts.schemaPolicies}/${counts.catalogPolicies} ` +
+    `uniques ${counts.schemaUniques}/${counts.catalogUniques} ` +
     `enums ${counts.schemaEnums}/${counts.catalogEnums}`,
   );
   console.log(

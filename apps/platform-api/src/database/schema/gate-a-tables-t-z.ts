@@ -229,7 +229,7 @@ export const usageDaily = pgTable(
     index('UsageDaily_tenantId_metric_date_idx').on(
       table.tenantId,
       table.metric,
-      table.date.op('DESC'),
+      table.date.desc().nullsFirst(),
     ),
     foreignKey({
       name: 'UsageDaily_tenantId_fkey',

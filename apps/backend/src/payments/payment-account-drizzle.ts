@@ -346,11 +346,28 @@ export async function ensureGatewaySettlementAccountSql(
   tenantId: string,
   gateway: { id: string; code: string; name: string; accountId?: string | null },
 ): Promise<{ accountId: string | null; created: boolean; mapped: boolean }> {
-  const current = gateway.accountId ?? null;
-  const spec = gatewaySettlementAccountSpec(gateway);
   return database.withTenant(
     tenantId,
-    async (tx) => {
+    (tx) => ensureGatewaySettlementAccountInTx(tx, tenantId, gateway),
+    { accessMode: 'read-write', operationClass: 'write' } as const,
+  );
+}
+
+/**
+ * Packet41-C: InTx form of the settlement ensure, joining the
+ * caller's tx so 'gateways.credential-merge' folds gateway
+ * create/upsert + namesake-account mapping into ONE tx instead
+ * of splitting across pools. Semantics identical to the
+ * standalone form above (which now delegates here).
+ */
+export async function ensureGatewaySettlementAccountInTx(
+  tx: PaymentAccountTx,
+  tenantId: string,
+  gateway: { id: string; code: string; name: string; accountId?: string | null },
+): Promise<{ accountId: string | null; created: boolean; mapped: boolean }> {
+  const current = gateway.accountId ?? null;
+  const spec = gatewaySettlementAccountSpec(gateway);
+  {
       const cols =
         'id, code, name, type::text AS type, "isActive", "isGroup", "isSystem"';
       let rows = await tx.query(
@@ -361,10 +378,16 @@ export async function ensureGatewaySettlementAccountSql(
       let created = false;
       if (!rows[0]) {
         rows = await tx.query(
+          // Packet41-C golden catch: "updatedAt" is NOT NULL with
+          // no DB default (Prisma @updatedAt is client-side), so
+          // both stamps must be written explicitly or this insert
+          // fails flag-ON.
           `INSERT INTO "Account" AS a (tenant_id, id, code, name, type, ` +
-            `"isGroup", "isActive", "isSystem", description) ` +
+            `"isGroup", "isActive", "isSystem", description, ` +
+            `"createdAt", "updatedAt") ` +
             `VALUES ($1, gen_random_uuid()::text, $2, $3, ` +
-            `'asset'::"AccountType", false, true, true, $4) ` +
+            `'asset'::"AccountType", false, true, true, $4, ` +
+            `(now() AT TIME ZONE 'UTC'), (now() AT TIME ZONE 'UTC')) ` +
             `ON CONFLICT (tenant_id, code) DO NOTHING ` +
             `RETURNING a.id, a.code, a.name, a.type::text AS type, ` +
             `a."isActive", a."isGroup", a."isSystem"`,
@@ -411,7 +434,5 @@ export async function ensureGatewaySettlementAccountSql(
         created,
         mapped,
       };
-    },
-    { accessMode: 'read-write', operationClass: 'write' } as const,
-  );
+  }
 }

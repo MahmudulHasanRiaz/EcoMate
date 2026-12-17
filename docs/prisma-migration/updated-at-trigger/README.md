@@ -133,3 +133,18 @@ longer raises 55P04 from empty), so the golden's continue-mode
 blockers now run on **all three DBs** (was backend only) —
 **50/50 pass**. `generate.py --check` clean (153/44/6). Scratch proof
 is not staging proof; per-DB sign-off above still owed, no live DDL.
+
+## Proof update (packet 41H, scratch only)
+
+`verify-<app>.sql` is now shape-exact (expected function, BEFORE
+UPDATE FOR EACH ROW, enabled) — name-only verify previously passed a
+disabled or wrong-function `*_touch` trigger. Golden expanded
+50 → **62/62 pass**: planted disabled trigger fails verify on all
+three DBs (+ re-enable clean), planted wrong-function trigger fails
+backend verify (+ restore clean), backend UPSERT DO UPDATE stamps,
+no-op UPDATE stamps (pinned delta-sync semantics), and app-role
+(`ecomate_app`, FORCE RLS) own-tenant UPDATE stamps while
+cross-tenant GUC updates 0 rows with stamp untouched.
+`generate.py --check` clean (153/44/6); only `verify-*.sql` changed.
+Scratch proof is not staging proof; per-DB sign-off still owed,
+no live DDL, no push in this batch.

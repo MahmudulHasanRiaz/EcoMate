@@ -15,6 +15,11 @@
 // lastSeenAt / nullable / same-tx clock_timestamp) -> rollback ->
 // verify missing=N extra=0 -> planted rogue trigger/function must make
 // preflight block -> re-apply after rollback -> final rollback.
+// Packet 41H: verify-*.sql is shape-exact (function/BEFORE UPDATE/
+// enabled), planted disabled-trigger per DB must fail verify; backend
+// behaviour adds UPSERT DO UPDATE stamp, no-op UPDATE stamp, and
+// app-role (ecomate_app, FORCE RLS) own-tenant stamp + cross-tenant
+// 0-row update. Wrong-function trigger planted on backend post-reapply.
 // Packet 38H: platform history now applies 55/55 in stop mode — the
 // packet-37E enum-only migration (20261214115900) landed after the
 // 37H golden was written, so 20261214120000 no longer raises 55P04
@@ -88,7 +93,7 @@ async function scratch(app, continueOnError) {
 const sql = (name) => readFileSync(join(HERE, name), 'utf8');
 const one = async (db, query, params) => (await db.query(query, params)).rows[0];
 
-async function generic(app, { continueOnError, expectApplied, expectFailures, triggers, functions, behaviour }) {
+async function generic(app, { continueOnError, expectApplied, expectFailures, triggers, functions, behaviour, sample }) {
   const { db, applied, failures } = await scratch(app, continueOnError);
   ok(`${app} migrations applied=${expectApplied}`, applied === expectApplied, { applied, failures });
   ok(`${app} migration failures exact`, JSON.stringify(failures) === JSON.stringify(expectFailures), failures);
@@ -110,6 +115,19 @@ async function generic(app, { continueOnError, expectApplied, expectFailures, tr
   const verify2 = await one(db, sql(`verify-${app}.sql`));
   ok(`${app} idempotent re-apply verify 0/0`,
     Number(verify2.missing) === 0 && Number(verify2.extra) === 0, verify2);
+
+  // 41H planted: a DISABLED expected trigger must fail shape-exact
+  // verify (name-only verify passed it before), then re-enable clean.
+  if (sample) {
+    await db.exec(`ALTER TABLE public.${sample.table} DISABLE TRIGGER ${sample.trigger}`);
+    const disabled = await one(db, sql(`verify-${app}.sql`));
+    ok(`${app} verify planted disabled trigger fails (missing>=1 extra>=1)`,
+      Number(disabled.missing) >= 1 && Number(disabled.extra) >= 1, disabled);
+    await db.exec(`ALTER TABLE public.${sample.table} ENABLE TRIGGER ${sample.trigger}`);
+    const reenabled = await one(db, sql(`verify-${app}.sql`));
+    ok(`${app} verify clean after re-enable`,
+      Number(reenabled.missing) === 0 && Number(reenabled.extra) === 0, reenabled);
+  }
 
   if (behaviour) await behaviour(db);
 
@@ -153,6 +171,7 @@ async function plantedBlockers(db, app, table) {
   const db = await generic('backend', {
     continueOnError: false, expectApplied: 66, expectFailures: [],
     triggers: 153, functions: 3,
+    sample: { table: '"Department"', trigger: 'updated_at_touch' },
     behaviour: async (db) => {
       await db.query(`SELECT set_config('app.tenant_id', $1, false)`, [T]);
       await db.query(
@@ -223,6 +242,48 @@ async function plantedBlockers(db, app, table) {
         `SELECT "lastSeenAt"::text AS l, "updatedAt"::text AS u FROM "TrackingContext" WHERE id='tc1'`);
       ok('backend explicit lastSeenAt preserved while updatedAt stamps',
         tc2.l.startsWith('2021-01-01') && !tc2.u.startsWith('2021'), tc2);
+
+      // 41H: UPSERT DO UPDATE is a raw-writer path (future Rust/SQLx):
+      // conflict-update without explicit updatedAt must stamp.
+      await db.query(
+        `INSERT INTO "Department"(tenant_id,id,name,slug,"updatedAt")
+         VALUES ($1,'d1','A2','a','2020-01-01 00:00:00')
+         ON CONFLICT (id) DO UPDATE SET name=EXCLUDED.name`, [T]);
+      const upserted = await one(db, `SELECT "updatedAt"::text AS u FROM "Department" WHERE id='d1'`);
+      ok('backend UPSERT DO UPDATE stamps updatedAt',
+        !upserted.u.startsWith('2020'), upserted);
+
+      // 41H: no-op UPDATE (same value) still stamps -- pinned semantics
+      // for delta-sync consumers (row was written, cursor must see it).
+      await db.query(`UPDATE "Department" SET "updatedAt"='2020-06-01 00:00:00' WHERE id='d2'`);
+      await db.query(`UPDATE "Department" SET name=name WHERE id='d2'`);
+      const noop = await one(db, `SELECT "updatedAt"::text AS u FROM "Department" WHERE id='d2'`);
+      ok('backend no-op UPDATE stamps updatedAt', !noop.u.startsWith('2020'), noop);
+
+      // 41H: app-role path under FORCE RLS (not owner/superuser):
+      // own-tenant update stamps; cross-tenant GUC updates 0 rows and
+      // leaves the stamp untouched.
+      await db.query(`UPDATE "Department" SET "updatedAt"='2020-06-01 00:00:00' WHERE id='d1'`);
+      await db.exec('BEGIN');
+      await db.exec('SET LOCAL ROLE ecomate_app');
+      await db.query(`SELECT set_config('app.tenant_id', $1, true)`, [T]);
+      const own = await db.query(`UPDATE "Department" SET name='app-role' WHERE id='d1'`);
+      await db.exec('COMMIT');
+      const ownRow = await one(db, `SELECT "updatedAt"::text AS u FROM "Department" WHERE id='d1'`);
+      ok('backend app-role own-tenant UPDATE stamps under FORCE RLS',
+        own.affectedRows === 1 && !ownRow.u.startsWith('2020'), { own: own.affectedRows, ownRow });
+      await db.query(`UPDATE "Department" SET "updatedAt"='2020-06-01 00:00:00' WHERE id='d1'`);
+      await db.exec('BEGIN');
+      await db.exec('SET LOCAL ROLE ecomate_app');
+      await db.query(
+        `SELECT set_config('app.tenant_id', '22222222-3333-4444-8555-666666666666', true)`);
+      const cross = await db.query(`UPDATE "Department" SET name='cross' WHERE id='d1'`);
+      await db.exec('COMMIT');
+      const crossRow = await one(db,
+        `SELECT name, "updatedAt"::text AS u FROM "Department" WHERE id='d1'`);
+      ok('backend app-role cross-tenant UPDATE affects 0 rows, stamp untouched',
+        cross.affectedRows === 0 && crossRow.name === 'app-role' &&
+          crossRow.u.startsWith('2020-06-01'), { cross: cross.affectedRows, crossRow });
     },
   });
 
@@ -233,6 +294,22 @@ async function plantedBlockers(db, app, table) {
   const reapplied = await one(db, sql('verify-backend.sql'));
   ok('backend re-apply after rollback verify 0/0',
     Number(reapplied.missing) === 0 && Number(reapplied.extra) === 0, reapplied);
+  // 41H planted: expected trigger name wired to the WRONG function
+  // must fail shape-exact verify; restore via re-apply (idempotent).
+  await db.exec(`CREATE FUNCTION public.wrong_touch() RETURNS trigger
+                   LANGUAGE plpgsql AS $$ BEGIN RETURN NEW; END; $$;
+                 DROP TRIGGER updated_at_touch ON public."Department";
+                 CREATE TRIGGER updated_at_touch BEFORE UPDATE ON public."Department"
+                   FOR EACH ROW EXECUTE FUNCTION public.wrong_touch();`);
+  const wrongFn = await one(db, sql('verify-backend.sql'));
+  ok('backend verify planted wrong-function trigger fails',
+    Number(wrongFn.missing) >= 1 && Number(wrongFn.extra) >= 1, wrongFn);
+  await db.exec(sql('backend.sql'));
+  await db.exec('DROP FUNCTION public.wrong_touch()');
+  const restored = await one(db, sql('verify-backend.sql'));
+  ok('backend verify clean after wrong-function restore',
+    Number(restored.missing) === 0 && Number(restored.extra) === 0, restored);
+
   await db.exec(sql('99-rollback-backend.sql'));
   const left = await one(db,
     `SELECT count(*)::int AS n FROM pg_trigger WHERE tgname LIKE '%\\_touch' AND NOT tgisinternal`);
@@ -245,6 +322,7 @@ async function plantedBlockers(db, app, table) {
   const db = await generic('platform-api', {
     continueOnError: false, expectApplied: 55, expectFailures: [],
     triggers: 44, functions: 1,
+    sample: { table: '"PlatformSetting"', trigger: 'updated_at_touch' },
     behaviour: async (db) => {
       await db.query(
         `INSERT INTO "PlatformSetting"(key,value,"updatedAt")
@@ -269,6 +347,7 @@ async function plantedBlockers(db, app, table) {
   const db = await generic('auth-service', {
     continueOnError: false, expectApplied: 5, expectFailures: [],
     triggers: 6, functions: 1,
+    sample: { table: 'login_lockout', trigger: 'updated_at_touch' },
     behaviour: async (db) => {
       await db.query(
         `INSERT INTO login_lockout(email,"failedAttempts","updatedAt")

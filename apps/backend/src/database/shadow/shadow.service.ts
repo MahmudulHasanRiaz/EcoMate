@@ -7,6 +7,7 @@ import {
   hashIdentifier,
   type Canonical,
   type CompareOptions,
+  type CompareResult,
   type ShadowDiffEntry,
 } from './shadow-compare';
 import {
@@ -507,7 +508,7 @@ export class ShadowCompareService {
 
   #emitDiff<T>(
     options: ShadowRunOptions<T>,
-    comparison: ReturnType<typeof compareResults>,
+    comparison: CompareResult, // packet41-G: was unimported compareResults (pre-existing p40 type error)
     prismaMs: number,
     shadowMs: number,
     sampleRate: number,

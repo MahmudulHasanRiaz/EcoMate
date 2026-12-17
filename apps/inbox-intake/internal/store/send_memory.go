@@ -2,6 +2,7 @@ package store
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"time"
 
@@ -42,6 +43,12 @@ func cloneSendStamp(st *domain.SendStamp) *domain.SendStamp {
 	}
 	cp := *st
 	cp.Parts = append([]domain.SendPartRecord(nil), st.Parts...)
+	if st.Extra != nil {
+		cp.Extra = make(map[string]json.RawMessage, len(st.Extra))
+		for k, v := range st.Extra {
+			cp.Extra[k] = v
+		}
+	}
 	return &cp
 }
 
@@ -80,12 +87,20 @@ func (s *MemoryStore) ClaimSend(_ context.Context, tenantID, messageID string, s
 	}
 	if prev != nil {
 		next.Parts = prev.Parts
+		next.Extra = prev.Extra
 		if next.Actor.Kind == "" {
 			next.Actor = prev.Actor
 		}
 		if next.ApprovalState == "" {
 			next.ApprovalState = prev.ApprovalState
 		}
+	}
+	// Node claim parity (see PostgresStore.ClaimSend).
+	if next.Actor.Kind == "" {
+		next.Actor = domain.SendActor{Kind: domain.ActorStaff, UserID: m.SenderUserID}
+	}
+	if next.ApprovalState == "" {
+		next.ApprovalState = domain.ApprovalApproved
 	}
 	m.Send = next
 	m.UpdatedAt = &now

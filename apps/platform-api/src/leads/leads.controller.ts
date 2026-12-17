@@ -138,7 +138,7 @@ export class LeadsController {
     @Param('id', ParseUUIDPipe) id: string,
     @CurrentPlatformUser() user?: PlatformRequestUser,
   ) {
-    return this.leads.claim(id, user?.id);
+    return this.leads.claim(id, user?.id, user ? { id: user.id, role: user.role } : undefined);
   }
 
   @Post(':id/claim/heartbeat')
@@ -148,7 +148,7 @@ export class LeadsController {
     @Param('id', ParseUUIDPipe) id: string,
     @CurrentPlatformUser() user?: PlatformRequestUser,
   ) {
-    return this.leads.claimHeartbeat(id, user?.id);
+    return this.leads.claimHeartbeat(id, user?.id, user ? { id: user.id, role: user.role } : undefined);
   }
 
   @Post(':id/claim/release')
@@ -158,7 +158,7 @@ export class LeadsController {
     @Param('id', ParseUUIDPipe) id: string,
     @CurrentPlatformUser() user?: PlatformRequestUser,
   ) {
-    return this.leads.releaseClaim(id, user?.id);
+    return this.leads.releaseClaim(id, user?.id, user ? { id: user.id, role: user.role } : undefined);
   }
 
   @Post(':id/claim/force-open')
@@ -179,7 +179,7 @@ export class LeadsController {
     @Param('id', ParseUUIDPipe) id: string,
     @CurrentPlatformUser() user?: PlatformRequestUser,
   ) {
-    return this.leads.requestClaim(id, user?.id);
+    return this.leads.requestClaim(id, user?.id, user ? { id: user.id, role: user.role } : undefined);
   }
 
   @Patch(':id/status')

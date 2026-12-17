@@ -17,6 +17,10 @@ import { getTenantContext, requireTenantId } from '../tenancy/tenant-context';
  * rollup whole-day replace (deleteMany + createMany, 2 sites) —
  * derived cache rows, idempotent re-derive, no source money
  * moved; money measures bind as exact Decimal strings.
+ * Packet41-B 'business-analytics.rollup-coverage' (flag OFF):
+ * earliestOrderDay order aggregate + coverageReport rollup
+ * groupBy/aggregate (3 sites, read-only operator report;
+ * earliest also feeds backfillTenant's default fromDay).
  * EXCLUSIONS — stay on Prisma: rollup candidate/settlement
  * reads feeding derivation (10 sites; read closure, own
  * packet) and every source-money write. No money/stock
@@ -533,6 +537,30 @@ export function selectBusinessAnalyticsReads(
     );
   }
   return { repository, tenantId: requireTenantId() };
+}
+
+// Packet41-B 'business-analytics.rollup-coverage' selection;
+// context-less callers stay Prisma (packet32-E pattern).
+export function selectBusinessAnalyticsRollupCoverage(
+  flags: ClosureFlagsService | undefined,
+  repository: BusinessAnalyticsDrizzleRepository | undefined,
+): {
+  repository: BusinessAnalyticsDrizzleRepository;
+  tenantId: string;
+} | null {
+  if (!flags) return null;
+  const tenantId = getTenantContext()?.tenantId;
+  if (!tenantId) return null;
+  if (!flags.isClosureEnabled('business-analytics.rollup-coverage', tenantId))
+    return null;
+  if (!repository) {
+    throw new Error(
+      'Closure "business-analytics.rollup-coverage" is enabled but ' +
+        'DatabaseService is not wired into BusinessAnalyticsModule; ' +
+        'refusing to silently fall back to Prisma',
+    );
+  }
+  return { repository, tenantId };
 }
 
 export class BusinessAnalyticsDrizzleRepository {
@@ -1929,6 +1957,86 @@ export class BusinessAnalyticsDrizzleRepository {
       return rows.map((r) => ({
         date: r.date instanceof Date ? r.date : new Date(r.date as string),
       }));
+    });
+  }
+
+  /**
+   * Packet41-B 'business-analytics.rollup-coverage' (flag OFF,
+   * fail-to-Prisma): earliestOrderDay's order aggregate —
+   * min(revenueDate)/min(createdAt) over non-trashed SALE
+   * orders. Naive TIMESTAMP(3) pinned AT TIME ZONE 'UTC'
+   * (Prisma wall-time-as-UTC); explicit tenant_id = $1
+   * (Prisma relied on RLS alone). Read-only.
+   */
+  async earliestOrderAggregate(tenantId: string): Promise<{
+    _min: { revenueDate: Date | null; createdAt: Date | null };
+  }> {
+    return this.run(tenantId, async (tx) => {
+      const rows = await tx.query(
+        `SELECT (MIN(o."revenueDate") AT TIME ZONE 'UTC') AS "revenueDate", ` +
+          `(MIN(o."createdAt") AT TIME ZONE 'UTC') AS "createdAt" ` +
+          `FROM "Order" o WHERE o.tenant_id = $1 ` +
+          `AND o."trashedAt" IS NULL AND o.kind = 'SALE'::"OrderKind"`,
+        [tenantId],
+      );
+      const r = rows[0] ?? {};
+      const asDate = (v: unknown): Date | null =>
+        v == null ? null : v instanceof Date ? v : new Date(v as string);
+      return {
+        _min: {
+          revenueDate: asDate(r.revenueDate),
+          createdAt: asDate(r.createdAt),
+        },
+      };
+    });
+  }
+
+  /**
+   * Packet41-B coverageReport legs in ONE read tx (Prisma ran
+   * the groupBy + aggregate as two parallel queries; one
+   * snapshot is a deliberate stabilisation): distinct rollup
+   * dates in [fromDay, toDay] (@db.Date bound as day-key
+   * ::date, exactly the UTC-midnight Date Prisma bound) plus
+   * overall min/max date + row count. The Prisma aggregate
+   * had NO where (RLS only) — explicit tenant_id = $1 here.
+   * Dates return as UTC-midnight Dates, Prisma @db.Date shape.
+   */
+  async rollupCoverage(
+    tenantId: string,
+    fromDay: string,
+    toDay: string,
+  ): Promise<{
+    grouped: Array<{ date: Date }>;
+    agg: {
+      _min: { date: Date | null };
+      _max: { date: Date | null };
+      _count: { _all: number };
+    };
+  }> {
+    return this.run(tenantId, async (tx) => {
+      const dayRows = await tx.query(
+        `SELECT adr.date::text AS date FROM "AnalyticsDailyRollup" adr ` +
+          `WHERE adr.tenant_id = $1 AND adr.date >= $2::date ` +
+          `AND adr.date <= $3::date GROUP BY adr.date ORDER BY adr.date`,
+        [tenantId, fromDay, toDay],
+      );
+      const aggRows = await tx.query(
+        `SELECT MIN(adr.date)::text AS "minDate", ` +
+          `MAX(adr.date)::text AS "maxDate", COUNT(*)::int AS total ` +
+          `FROM "AnalyticsDailyRollup" adr WHERE adr.tenant_id = $1`,
+        [tenantId],
+      );
+      const asDay = (v: unknown): Date | null =>
+        v == null ? null : new Date(`${String(v).slice(0, 10)}T00:00:00.000Z`);
+      const a = aggRows[0] ?? {};
+      return {
+        grouped: dayRows.map((r) => ({ date: asDay(r.date) as Date })),
+        agg: {
+          _min: { date: asDay(a.minDate) },
+          _max: { date: asDay(a.maxDate) },
+          _count: { _all: Number(a.total ?? 0) },
+        },
+      };
     });
   }
 

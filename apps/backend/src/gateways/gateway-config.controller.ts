@@ -24,6 +24,7 @@ import {
 } from '../database/flags';
 import { getTenantContext, requireTenantId } from '../tenancy/tenant-context';
 import { GatewaysDrizzleRepository } from './gateways-drizzle.repository';
+import { selectGatewayCredentialMerge } from './gateway-credential-merge-drizzle.repository';
 import { Prisma } from '@prisma/client';
 import { PaymentOptionType } from '@prisma/client';
 import { PrismaService } from '../prisma/prisma.service';
@@ -120,8 +121,9 @@ export class GatewayConfigController implements OnApplicationBootstrap {
    * bank-account create/update/delete — none reads or writes
    * credential values, moves money, or is exactly-once.
    * PINNED on Prisma even when enabled: createGateway/
-   * upsertGateway (credentials merge reads+writes secrets,
-   * settlement ensure cross-module), ensureStandardGateways
+   * upsertGateway (converted packet41-C under the separate
+   * 'gateways.credential-merge' flag, merge in SQL so stored
+   * secret values never leave PG), ensureStandardGateways
    * seed, BkashPgw/PipraPay payment writes. Registry entry +
    * env companions land in the parent integration packet
    * (not touched here; the ClosureKey cast goes away then).
@@ -137,6 +139,21 @@ export class GatewayConfigController implements OnApplicationBootstrap {
         'Closure "gateways.writes" is enabled but DatabaseService is not wired into GatewayModule; refusing to silently fall back to Prisma',
       );
     return { repository: this.drizzleReads, tenantId: requireTenantId() };
+  }
+
+  /**
+   * Packet41-C 'gateways.credential-merge' (flag OFF,
+   * fail-to-Prisma): createGateway/upsertGateway whole-op —
+   * account eligibility + PaymentOption ensure + blank=keep
+   * credentials merge computed in SQL (stored values never
+   * selected) + settlement ensure, ONE withTenant tx.
+   * Context-less / flags-unwired stays Prisma; enabled-but-
+   * unwired throws (selector). Public/payment-form lists,
+   * provider credential reads and the bootstrap seed stay
+   * PINNED on Prisma.
+   */
+  private drizzleCredentialMerge() {
+    return selectGatewayCredentialMerge(this.flags, this.drizzleDatabase);
   }
 
   /**
@@ -710,6 +727,14 @@ export class GatewayConfigController implements OnApplicationBootstrap {
     const phoneNumber = dto.phoneNumber
       ? normalizePhone(dto.phoneNumber)
       : null;
+    const credentialMerge = this.drizzleCredentialMerge();
+    if (credentialMerge) {
+      return credentialMerge.repository.createGateway(
+        credentialMerge.tenantId,
+        dto.code,
+        { ...dto, phoneNumber },
+      );
+    }
     const accountId = await normalizeAccountId(
       this.prisma,
       dto.accountId,
@@ -767,6 +792,14 @@ export class GatewayConfigController implements OnApplicationBootstrap {
     const phoneNumber = dto.phoneNumber
       ? normalizePhone(dto.phoneNumber)
       : null;
+    const credentialMerge = this.drizzleCredentialMerge();
+    if (credentialMerge) {
+      return credentialMerge.repository.upsertGateway(
+        credentialMerge.tenantId,
+        code,
+        { ...dto, phoneNumber },
+      );
+    }
     // Part 1: settlement account is optional. Present-and-null clears it;
     // absent leaves the existing mapping untouched. A supplied id must be an
     // active, non-group asset leaf.

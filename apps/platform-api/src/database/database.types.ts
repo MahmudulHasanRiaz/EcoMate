@@ -301,6 +301,24 @@ export const PLATFORM_AUDIT_ACTOR_OVERRIDE_PURPOSES: ReadonlySet<PlatformPurpose
   new Set<PlatformPurpose>(['audit.write']);
 
 /**
+ * Packet41-E: purposes allowed an explicit audit-null write
+ * (`audit: null`, or a resolver returning null). D1 stays the
+ * default — every write/money tx requires a descriptor — and
+ * this set is the ONLY exception, deliberately narrow: operator
+ * identity + operationClass 'write' only (never 'money', never
+ * system/public-capture), purpose enumerated here. Only
+ * 'leads.write': the Prisma claim legs (re-claim/heartbeat/
+ * release/claim-request) write no AuditLog row by design
+ * (heartbeat ~30s must never spam AuditLog), so audit parity
+ * is no row; an actual holder change still returns a real
+ * descriptor. Adding a purpose here is a Boss/coordinator D1
+ * decision, not a caller choice. Flag OFF (leads.writes) means
+ * no live behaviour change until flip + claim soak (D5/D6).
+ */
+export const PLATFORM_AUDIT_NULL_PURPOSES: ReadonlySet<PlatformPurpose> =
+  new Set<PlatformPurpose>(['leads.write']);
+
+/**
  * Purpose -> exact system job names allowed to mint it (P12-D,
  * fail-closed). Before this table any system job could mint any
  * non-public-capture purpose; now a system mint whose job is not
@@ -710,13 +728,15 @@ export interface WithPlatformOptions<T = unknown> {
    * Audit descriptor, or a resolver receiving the closure result (for
    * insert closures whose entityId comes from RETURNING). Required
    * for operationClass 'write'/'money' — fail-closed (D1): a write
-   * that cannot be audited does not run. Forbidden for 'read' (the tx
+   * that cannot be audited does not run; explicit `null` only for
+   * PLATFORM_AUDIT_NULL_PURPOSES (Packet41-E). Forbidden for 'read' (the tx
    * is READ ONLY; audited reads like export use operationClass
    * 'write' with a read closure, design §4).
    */
   audit?:
     | PlatformAuditDescriptor
-    | ((result: T) => PlatformAuditDescriptor);
+    | null
+    | ((result: T) => PlatformAuditDescriptor | null);
   /** Tx-local overrides; lock must stay below statement. Export gets
    *  a bounded purpose-level statement override here (design §5). */
   statementTimeoutMs?: number;

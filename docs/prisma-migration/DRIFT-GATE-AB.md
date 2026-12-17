@@ -172,3 +172,41 @@ Planted proof: gate-ab + verify tests 31/31 (config OFF/wrong-app
 throws, opt-in shape/no-credentials, real prep config + fake kit
 writing a migration = DRIFT, generator planted catalog gap,
 auth allowlist stale/mutation failure).
+
+## Packet 41 batch H — Gate A expand (still NOT-READY, no push)
+
+Expanded the verifier/generator/catalog surface; three false-pass paths
+found and closed, measured on fresh scratch catalogs (PGlite PG17.5):
+
+1. **Index order/nulls vs opClass.** `parseCatalog` read `DESC` as an
+   opClass and the generator emitted `.op('DESC')` for 5 platform
+   indexes — verifier compared opClass-to-opClass and passed. Entries
+   now parse/canonicalise `{column, opClass, order, nulls}` (PG
+   defaults: ASC NULLS LAST, DESC NULLS FIRST); generator emits
+   `.desc().nullsFirst()` (drizzle `.desc()` alone leaves nulls=last,
+   which is not the PG DESC default). Expanded verifier first failed
+   platform with exactly those 5 diffs; after regeneration (5 lines,
+   3 files) platform verifies OK. Backend regeneration byte-identical.
+2. **Policies full-shape.** Was name-only; now cmd/permissive/roles/
+   qual/withCheck diffed exactly (backend 240/240). Catalog query
+   renders PUBLIC correctly (was `unknown (OID=0)`). Generator reports
+   any non-canonical policy shape as a discrepancy instead of silently
+   emitting the canonical tenant_isolation.
+3. **Constraint/column flags no longer stripped.** validated/
+   deferrable/deferred (catalog query gained `condeferred`), UNIQUE
+   constraints (parse + compare + generate; 0 in all three DBs today —
+   Prisma uniques are unique indexes), PK name + column order,
+   index valid/ready, column identity/generated: any non-default is a
+   named diff, since drizzle 0.45 schema cannot express it.
+4. **Catalog pollution removed.** constraints/indexes queries lacked a
+   schema filter and dumped pg_catalog/pg_toast system objects.
+   Catalog rows now backend 5,543 (was 6,060), platform 1,276 (was
+   1,615), auth 190 (was 476) — historical counts above were measured
+   with the polluted queries and are superseded for future diffs.
+
+Proof: planted tests 31 → 33 (DESC-as-opClass, nulls flip, policy
+weakening ×4, deferrable/not-validated, UNIQUE, identity, invalid
+index, PK name, generator DESC emit, catalog-sql needles). Verify OK
+all three DBs (backend policies 240/240, uniques 0/0; auth 9 exact
+intentional diffs unchanged). `generate-diff` still exit 3 NOT-READY
+(journal + drizzle-kit Boss-gated) — expansion is not adoption.

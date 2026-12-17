@@ -49,11 +49,10 @@ import type { DatabaseService } from '../database/database.service';
  * - BkashPgw/PipraPay services+controllers: credential reads
  *   for provider API calls and payment write transactions
  *   (money movement, exactly-once claim/updateMany).
- * - createGateway/upsertGateway: the credentials merge
- *   reads AND writes credential values (blank=keep) and the
- *   settlement-account ensure writes cross-module — the
- *   closure cannot split, so even a non-credential toggle
- *   save stays Prisma until a secrets-safe design exists.
+ * - createGateway/upsertGateway: converted packet41-C as
+ *   'gateways.credential-merge' (gateway-credential-merge-
+ *   drizzle.repository.ts, merge computed in SQL so stored
+ *   values never leave PG); still Prisma under THIS flag.
  * - ensureStandardGateways bootstrap seed (writes the
  *   credentials column, settlement ensures, no request
  *   tenant closure) and the findAllOptions ensure self-heal
@@ -158,17 +157,25 @@ function toNullableDecimal(v: unknown): Prisma.Decimal | null {
   return new Prisma.Decimal(v);
 }
 
-/** Key names only; values are evaluated inside PG and never selected. */
-const CREDENTIAL_KEYS = (alias: string) =>
+/**
+ * Key names only; values are evaluated inside PG and never
+ * selected. filtered=false returns every key (createGateway's
+ * maskCreated Object.keys parity, packet41-C); the default keeps
+ * only non-blank keys (maskSaved / admin-list parity).
+ */
+export const CREDENTIAL_KEYS = (alias: string, filtered = true) =>
   `CASE WHEN jsonb_typeof(COALESCE(${alias}.credentials, '{}'::jsonb)) = 'object' THEN ` +
   `COALESCE((SELECT array_agg(k ORDER BY ord) FROM (` +
   `SELECT key AS k, row_number() OVER () AS ord ` +
   `FROM jsonb_each(${alias}.credentials) AS e(key, value) ` +
-  `WHERE (jsonb_typeof(value) = 'string' AND btrim(value #>> '{}') <> '') ` +
-  `OR jsonb_typeof(value) NOT IN ('string', 'null')) s), ARRAY[]::text[]) ` +
+  (filtered
+    ? `WHERE (jsonb_typeof(value) = 'string' AND btrim(value #>> '{}') <> '') ` +
+      `OR jsonb_typeof(value) NOT IN ('string', 'null') `
+    : ``) +
+  `) s), ARRAY[]::text[]) ` +
   `ELSE ARRAY[]::text[] END AS "credentialKeys"`;
 
-const GATEWAY_COLS = (a: string) =>
+export const GATEWAY_COLS = (a: string, filteredKeys = true) =>
   [
     `${a}.tenant_id AS "tenantId"`,
     `${a}.id`,
@@ -189,7 +196,7 @@ const GATEWAY_COLS = (a: string) =>
     `${a}."logoUrl"`,
     `(${a}."createdAt" AT TIME ZONE 'UTC') AS "createdAt"`,
     `(${a}."updatedAt" AT TIME ZONE 'UTC') AS "updatedAt"`,
-    CREDENTIAL_KEYS(a),
+    CREDENTIAL_KEYS(a, filteredKeys),
   ].join(', ');
 
 const OPTION_COLS = (a: string, prefix = '') =>

@@ -169,12 +169,21 @@ func (s *PostgresStore) ClaimSend(ctx context.Context, tenantID, messageID strin
 	}
 	if msg.Send != nil {
 		next.Parts = msg.Send.Parts
+		next.Extra = msg.Send.Extra
 		if next.Actor.Kind == "" {
 			next.Actor = msg.Send.Actor
 		}
 		if next.ApprovalState == "" {
 			next.ApprovalState = msg.Send.ApprovalState
 		}
+	}
+	// Node claim parity: actor falls back to the staff sender,
+	// approval to approved — never stamp {"kind":""}/"".
+	if next.Actor.Kind == "" {
+		next.Actor = domain.SendActor{Kind: domain.ActorStaff, UserID: msg.SenderUserID}
+	}
+	if next.ApprovalState == "" {
+		next.ApprovalState = domain.ApprovalApproved
 	}
 	applied, err := writeSendStamp(ctx, tx, tenantID, messageID, next,
 		` AND m.status = 'QUEUED' AND m.direction = 'OUTBOUND'

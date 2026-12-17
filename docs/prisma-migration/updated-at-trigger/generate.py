@@ -104,31 +104,42 @@ def render_rollback(app, rows):
 
 
 def render_verify(app, rows):
+    # Packet 41H: verify checks trigger SHAPE (function, BEFORE UPDATE
+    # FOR EACH ROW, enabled), not just name presence -- a disabled or
+    # wrong-function *_touch trigger previously passed verify 0/0.
     expected = ", ".join(
-        f"('{t}', '{snake(c)}_touch')" for t, c, _ in rows
+        f"('{t}', '{snake(c)}_touch', '{fn_name(c, tz)}')" for t, c, tz in rows
     )
     return (
         HEADER.format(app=app, n=len(rows)).replace(
             "updatedAt trigger prep", "updatedAt trigger VERIFY (read-only)")
         + f"""
 -- Expected {len(rows)} triggers for {app}; missing/extra must both be 0.
-WITH expected(relname, tgname) AS (VALUES {expected}),
+-- Shape-exact (41H): BEFORE UPDATE FOR EACH ROW, enabled, expected
+-- function. A disabled/wrong-function/AFTER trigger counts as both
+-- missing (expected shape absent) and extra (unexpected shape present).
+WITH expected(relname, tgname, fnname) AS (VALUES {expected}),
 actual AS (
-  SELECT c.relname, t.tgname
+  SELECT c.relname, t.tgname, p.proname,
+         (t.tgenabled = 'O' AND (t.tgtype & 19) = 19
+          AND (t.tgtype & 108) = 0) AS shape_ok
   FROM pg_trigger t
   JOIN pg_class c ON c.oid = t.tgrelid
   JOIN pg_namespace n ON n.oid = c.relnamespace
+  JOIN pg_proc p ON p.oid = t.tgfoid
   WHERE n.nspname = 'public' AND NOT t.tgisinternal
     AND t.tgname LIKE '%\\_touch'
 )
 SELECT
   (SELECT count(*) FROM expected e
     WHERE NOT EXISTS (SELECT 1 FROM actual a
-                      WHERE a.relname = e.relname AND a.tgname = e.tgname)
+                      WHERE a.relname = e.relname AND a.tgname = e.tgname
+                        AND a.proname = e.fnname AND a.shape_ok)
   ) AS missing,
   (SELECT count(*) FROM actual a
     WHERE NOT EXISTS (SELECT 1 FROM expected e
-                      WHERE e.relname = a.relname AND e.tgname = a.tgname)
+                      WHERE e.relname = a.relname AND e.tgname = a.tgname
+                        AND e.fnname = a.proname AND a.shape_ok)
   ) AS extra;
 """
     )

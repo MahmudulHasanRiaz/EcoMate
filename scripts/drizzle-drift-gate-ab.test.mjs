@@ -188,6 +188,10 @@ test('catalog-sql covers FORCE, policies, ACLs, triggers, enums', () => {
     'rolbypassrls',
     'pg_get_indexdef',
     'pg_get_constraintdef',
+    // 41H: no system-catalog pollution, PUBLIC role, deferred flag.
+    "'pg_toast'",
+    "CASE WHEN r = 0 THEN 'public'",
+    'condeferred',
   ]) {
     assert.ok(sql.includes(needle), `catalog SQL missing ${needle}`);
   }

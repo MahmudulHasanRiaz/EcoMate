@@ -257,8 +257,8 @@ describe('per-closure soak checklist generation', () => {
     expect(buildAllSoakChecklists()).toEqual(all);
     const byMode = (mode: string) => all.filter((c) => c.mode === mode);
     expect(byMode('dual-read')).toHaveLength(11);
-    expect(byMode('readback-only')).toHaveLength(20);
-    expect(byMode('cohort-flip-sampled').length).toBe(all.length - 31);
+    expect(byMode('readback-only')).toHaveLength(21); // +pos-write packet41-G
+    expect(byMode('cohort-flip-sampled').length).toBe(all.length - 32);
   });
 
   it('departments.reads: wired dual-read, exact env names, golden render', () => {
@@ -289,13 +289,13 @@ describe('per-closure soak checklist generation', () => {
     })).toBe(md);
   });
 
-  it('unwired dual-read and money write carry explicit blockers', () => {
+  it('wired dual-read (packet40-B/41-G) and money write blockers', () => {
     const products = buildSoakChecklist('products.reads');
-    expect(products.shadowWired).toBe(false);
+    expect(products.shadowWired).toBe(true);
     expect(
       products.preconditions.some((g) => g.id === 'C-P8-wiring'),
-    ).toBe(true);
-    expect(products.blockers.join(' ')).toMatch(/not wired/);
+    ).toBe(false);
+    expect(products.blockers.join(' ')).not.toMatch(/not wired/);
 
     const orders = buildSoakChecklist('orders.create');
     expect(orders.mode).toBe('readback-only');
@@ -319,27 +319,30 @@ describe('per-closure soak checklist generation', () => {
     ).toBe(250);
   });
 
-  it('WIRED_DUAL_READ_KEYS matches runRead call sites in source', () => {
+  it('WIRED_DUAL_READ_KEYS matches shadow call-site keys in source', () => {
+    // packet41-G: packet40-B wired via shadowReadOrNull(), which the
+    // old /.runRead\(|shadowRead\(/ census missed (stale pin).
     const src = path.join(ROOT, 'apps/backend/src');
-    const wired: string[] = [];
+    const wired = new Set<string>();
     const walk = (dir: string): void => {
       for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
         const full = path.join(dir, entry.name);
         if (entry.isDirectory()) {
-          if (entry.name !== '__tests__' && entry.name !== 'shadow') {
-            walk(full);
-          }
+          if (entry.name !== '__tests__' && entry.name !== 'shadow') walk(full);
         } else if (entry.name.endsWith('.service.ts')) {
           const text = fs.readFileSync(full, 'utf8');
-          if (/\.runRead\(|shadowRead\(/.test(text)) {
-            wired.push(path.relative(src, full));
+          for (const m of text.matchAll(
+            /(?:shadowReadOrNull|shadowRead)\([\s\S]{0,200}?['"]([a-z][a-z0-9.-]+)['"]|key:\s*['"]([a-z][a-z0-9.-]+)['"]/g,
+          )) {
+            const k = m[1] ?? m[2];
+            if (k && WIRED_DUAL_READ_KEYS.includes(k as ClosureKey)) wired.add(k);
           }
         }
       }
     };
     walk(src);
-    expect(wired).toEqual(['departments/departments.service.ts']);
-    expect(WIRED_DUAL_READ_KEYS).toEqual(['departments.reads']);
+    expect([...wired].sort()).toEqual([...WIRED_DUAL_READ_KEYS].sort());
+    expect(WIRED_DUAL_READ_KEYS).toHaveLength(11);
   });
 });
 

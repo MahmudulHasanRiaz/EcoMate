@@ -22,6 +22,7 @@ import {
 } from './database.errors';
 import {
   PLATFORM_AUDIT_ACTOR_OVERRIDE_PURPOSES,
+  PLATFORM_AUDIT_NULL_PURPOSES,
   PLATFORM_SECRET_PURPOSES,
 } from './database.types';
 import type {
@@ -58,7 +59,12 @@ import type {
  * AuditLog row is inserted in the same tx after the mutation. Audit
  * failure rolls back the mutation (fail-closed). Reads carry no audit
  * row; audited export uses operationClass 'write' + audit + a read
- * closure, so no audit = no export.
+ * closure, so no audit = no export. Packet41-E exception: explicit
+ * `audit: null` (or resolver returning null) only for
+ * PLATFORM_AUDIT_NULL_PURPOSES under operator identity +
+ * operationClass 'write' — Prisma-unaudited claim legs; every
+ * other null/omitted audit still throws, and a resolver-null
+ * outside the allowlist rolls the mutation back.
  *
  * Known coexistence gaps (do not paper over): runtime still connects
  * on PLATFORM_DATABASE_URL (superuser posture) until the §7 role-split
@@ -311,7 +317,14 @@ export class PlatformDatabaseService {
           typeof options.audit === 'function'
             ? options.audit(result)
             : options.audit;
-        await this.#insertAudit(client, ctx, descriptor);
+        if (descriptor === null) {
+          // Packet41-E audit-null: re-check at insert time so a
+          // resolver cannot smuggle null past the pre-tx shape
+          // check; throwing here rolls the mutation back.
+          assertAuditNullAllowed(ctx);
+        } else {
+          await this.#insertAudit(client, ctx, descriptor);
+        }
       }
       committing = true;
       await client.query('COMMIT');
@@ -463,9 +476,34 @@ function assertAuditShape<T>(
         'descriptor (D1 fail-closed: no audit, no mutation)',
     );
   }
+  if (audit === null) {
+    assertAuditNullAllowed(ctx);
+    return;
+  }
   if (typeof audit !== 'function') {
     assertAuditDescriptor(audit);
     assertAuditActorOverride(ctx, audit);
+  }
+}
+
+/**
+ * Packet41-E: explicit audit-null is allowed ONLY for an
+ * enumerated PLATFORM_AUDIT_NULL_PURPOSES purpose, operator
+ * identity, operationClass 'write'. Money, system and
+ * public-capture writes can never be audit-null.
+ */
+function assertAuditNullAllowed(ctx: PlatformContext): void {
+  if (
+    ctx.operationClass !== 'write' ||
+    ctx.identity.kind !== 'operator' ||
+    !PLATFORM_AUDIT_NULL_PURPOSES.has(ctx.purpose)
+  ) {
+    throw new InvalidPlatformContextError(
+      'audit: null is allowed only for PLATFORM_AUDIT_NULL_PURPOSES ' +
+        'under operator identity with operationClass "write" ' +
+        `(got purpose "${ctx.purpose}", identity "${ctx.identity.kind}", ` +
+        `operationClass "${ctx.operationClass}"; D1 fail-closed)`,
+    );
   }
 }
 

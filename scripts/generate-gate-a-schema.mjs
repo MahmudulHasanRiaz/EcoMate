@@ -28,6 +28,12 @@
  * in the report): FORCE ROW LEVEL SECURITY, tenant_id_guard triggers,
  * index INCLUDE columns (no IndexBuilder.include in 0.45.4), the
  * rls_coverage view, ecomate_control schema, ACLs/grants/functions.
+ * Packet 41 batch H: index entry order/nulls are parsed distinctly from
+ * opClass (DESC was previously misread as an opClass and emitted as
+ * .op('DESC') -- a false pass), policies carry cmd/permissive/roles/
+ * qual/check, constraints carry validated/deferrable/deferred, UNIQUE
+ * constraints parse instead of throwing, columns carry identity/
+ * generated. The verifier diffs all of these; none is stripped silently.
  * Regenerate after any Prisma schema or migration-history change, then
  * prove with scripts/drizzle-gate-a-verify.mjs against a fresh catalog.
  */
@@ -43,7 +49,7 @@ const RESERVED = new Set([
   // builder/helper names imported into generated files
   'sql', 'text', 'uuid', 'index', 'check', 'date', 'boolean', 'integer',
   'bigint', 'numeric', 'jsonb', 'timestamp', 'pgTable', 'pgEnum',
-  'primaryKey', 'foreignKey', 'uniqueIndex', 'pgPolicy',
+  'primaryKey', 'foreignKey', 'uniqueIndex', 'pgPolicy', 'unique',
 ]);
 const camel = (name) => {
   const v = name.charAt(0).toLowerCase() + name.slice(1);
@@ -93,6 +99,7 @@ export function parseCatalog(rows) {
       tables.set(name, {
         name, relkind: null, rls: false, force: false, columns: [],
         pk: null, pkName: null, indexes: [], fks: [], checks: [], policies: [],
+        policyDetails: [], uniques: [], constraintFlags: [],
       });
     }
     return tables.get(name);
@@ -114,7 +121,7 @@ export function parseCatalog(rows) {
       const idx = rest.lastIndexOf('.');
       const t = get(rest.slice(0, idx));
       const m = row.definition.match(
-        /^(\d+) (.+?) notnull=(true|false) default=(.*?) identity=/,
+        /^(\d+) (.+?) notnull=(true|false) default=(.*?) identity=(\S*) generated=(\S*)/,
       );
       if (!m) throw new Error(`unparsed catalog column ${row.key}: ${row.definition}`);
       t.columns.push({
@@ -123,12 +130,24 @@ export function parseCatalog(rows) {
         type: m[2],
         notNull: m[3] === 'true',
         default: m[4] === '' ? null : m[4],
+        identity: m[5] || null,
+        generated: m[6] || null,
       });
     } else if (row.section === 'constraints') {
       const idx = rest.lastIndexOf('.');
       const t = get(rest.slice(0, idx));
       const name = rest.slice(idx + 1);
-      const def = row.definition.replace(/ validated=(?:true|false) deferrable=(?:true|false)$/, '');
+      const flagMatch = row.definition.match(
+        / validated=(true|false) deferrable=(true|false)(?: deferred=(true|false))?$/,
+      );
+      if (!flagMatch) throw new Error(`constraint without flags ${row.key}: ${row.definition}`);
+      t.constraintFlags.push({
+        name,
+        validated: flagMatch[1] === 'true',
+        deferrable: flagMatch[2] === 'true',
+        deferred: flagMatch[3] === 'true',
+      });
+      const def = row.definition.slice(0, flagMatch.index);
       if (def.startsWith('PRIMARY KEY')) {
         t.pkName = name;
         t.pk = def.match(/\((.+)\)$/)[1].split(',').map((c) => c.trim().replace(/^"|"$/g, ''));
@@ -148,6 +167,17 @@ export function parseCatalog(rows) {
         });
       } else if (def.startsWith('CHECK')) {
         t.checks.push({ name, expr: def.slice('CHECK '.length) });
+      } else if (def.startsWith('UNIQUE')) {
+        // UNIQUE [NULLS [NOT] DISTINCT] (cols) -- distinct from a unique
+        // INDEX (Prisma @unique emits the latter; a hand-written UNIQUE
+        // constraint must not crash the generator or hide from Gate A).
+        const um = def.match(/^UNIQUE( NULLS NOT DISTINCT| NULLS DISTINCT)? \((.+)\)$/);
+        if (!um) throw new Error(`unparsed UNIQUE constraint ${row.key}: ${def}`);
+        t.uniques.push({
+          name,
+          columns: um[2].split(',').map((c) => c.trim().replace(/^"|"$/g, '')),
+          nullsNotDistinct: um[1] === ' NULLS NOT DISTINCT',
+        });
       } else {
         throw new Error(`unparsed constraint ${row.key}: ${def}`);
       }
@@ -158,10 +188,25 @@ export function parseCatalog(rows) {
       if (!m) throw new Error(`unparsed index ${row.key}: ${row.definition}`);
       const t = get(m[4] ?? m[5]);
       const entries = m[7].split(',').map((e) => {
-        const em = e.trim().match(/^(?:"([^"]+)"|(\w+))(?: (\w+))?$/);
-        if (!em) throw new Error(`unparsed index entry "${e}" in ${row.key}`);
-        return { column: em[1] ?? em[2], opClass: em[3] ?? null };
+        // column [opclass] [ASC|DESC] [NULLS FIRST|LAST] -- pg_get_indexdef
+        // omits the PG defaults (ASC, NULLS LAST for ASC / FIRST for DESC),
+        // so canonicalise to the effective order/nulls. Packet 41H: DESC
+        // must never be read as an opClass again.
+        const em = e.trim().match(
+          /^(?:"([^"]+)"|(\w+))(?: ([a-z_]\w*))?(?: (ASC|DESC))?(?: NULLS (FIRST|LAST))?$/,
+        );
+        if (!em || em[3] === 'ASC' || em[3] === 'DESC') {
+          throw new Error(`unparsed index entry "${e}" in ${row.key}`);
+        }
+        const order = (em[4] ?? 'ASC').toLowerCase();
+        return {
+          column: em[1] ?? em[2],
+          opClass: em[3] ?? null,
+          order,
+          nulls: em[5] ? em[5].toLowerCase() : order === 'desc' ? 'first' : 'last',
+        };
       });
+      const validMatch = row.definition.match(/ valid=(true|false) ready=(true|false)$/);
       t.indexes.push({
         name: m[2] ?? m[3],
         unique: Boolean(m[1]),
@@ -171,10 +216,26 @@ export function parseCatalog(rows) {
           ? m[9].split(',').map((c) => c.trim().replace(/^"|"$/g, ''))
           : [],
         where: m[11] ?? null,
+        valid: validMatch ? validMatch[1] === 'true' : null,
+        ready: validMatch ? validMatch[2] === 'true' : null,
       });
     } else if (row.section === 'policies') {
       const idx = rest.lastIndexOf('.');
-      get(rest.slice(0, idx)).policies.push(rest.slice(idx + 1));
+      const t = get(rest.slice(0, idx));
+      const name = rest.slice(idx + 1);
+      t.policies.push(name);
+      const pm = row.definition.match(
+        /^(\S+) permissive=(true|false) roles=(.*?) qual=(.*?) check=(.*)$/,
+      );
+      if (!pm) throw new Error(`unparsed policy ${row.key}: ${row.definition}`);
+      t.policyDetails.push({
+        name,
+        cmd: pm[1],
+        permissive: pm[2] === 'true',
+        roles: pm[3] ? pm[3].split(',') : [],
+        qual: pm[4] || null,
+        check: pm[5] || null,
+      });
     }
   }
   for (const t of tables.values()) t.columns.sort((a, b) => a.attnum - b.attnum);
@@ -281,6 +342,7 @@ export function generate(root, catalogRows, app = 'backend') {
     fksDeclared: 0,
     checksDeclared: 0,
     policiesDeclared: 0,
+    uniquesDeclared: 0,
     includeIndexesSqlOwned: [],
     discrepancies: [],
   };
@@ -434,8 +496,19 @@ export function generate(root, catalogRows, app = 'backend') {
       }
       for (const idx of cat.indexes) {
         if (idx.name === cat.pkName) continue; // PK index, declared via primaryKey
-        const cols = idx.entries.map((e) =>
-          `table.${fieldOf(e.column)}${e.opClass ? `.op(${quote(e.opClass)})` : ''}`);
+        const cols = idx.entries.map((e) => {
+          // Effective order/nulls (41H): .desc() alone leaves drizzle's
+          // nulls='last' default, which is NOT the PG DESC default
+          // (NULLS FIRST) -- always pin nulls explicitly with order.
+          let c = `table.${fieldOf(e.column)}`;
+          if (e.opClass) c += `.op(${quote(e.opClass)})`;
+          if (e.order === 'desc') c += '.desc()';
+          else if (e.nulls === 'first') c += '.asc()';
+          if (e.order === 'desc' || e.nulls === 'first') {
+            c += e.nulls === 'first' ? '.nullsFirst()' : '.nullsLast()';
+          }
+          return c;
+        });
         const fn = idx.unique ? 'uniqueIndex' : 'index';
         used.add(fn);
         let expr = idx.method === 'btree'
@@ -448,6 +521,14 @@ export function generate(root, catalogRows, app = 'backend') {
         }
         config.push(expr);
         report.indexesDeclared += 1;
+      }
+      for (const uq of cat.uniques) {
+        used.add('unique');
+        config.push(
+          `unique(${quote(uq.name)}).on(${uq.columns.map((c) => `table.${fieldOf(c)}`).join(', ')})` +
+          (uq.nullsNotDistinct ? '.nullsNotDistinct()' : ''),
+        );
+        report.uniquesDeclared += 1;
       }
       for (const fk of cat.fks) {
         used.add('foreignKey');
@@ -476,6 +557,21 @@ export function generate(root, catalogRows, app = 'backend') {
         needsSql = true;
         if (!cat.policies.includes('tenant_isolation')) {
           report.discrepancies.push(`${model.table} RLS on but no tenant_isolation policy`);
+        }
+        // Generator emits the canonical tenant_isolation shape only; any
+        // other catalog policy shape is a discrepancy, never silently
+        // normalised into the canonical one (41H full-policy diff).
+        for (const pol of cat.policyDetails) {
+          const canonical = pol.name === 'tenant_isolation' && pol.cmd === '*' &&
+            pol.permissive && JSON.stringify(pol.roles) === '["public"]' &&
+            pol.qual === pol.check &&
+            (pol.qual ?? '').includes("current_setting('app.tenant_id'");
+          if (!canonical) {
+            report.discrepancies.push(
+              `${model.table} policy ${pol.name} non-canonical shape: cmd=${pol.cmd} ` +
+              `permissive=${pol.permissive} roles=[${pol.roles}] qual=${pol.qual} check=${pol.check}`,
+            );
+          }
         }
         config.push(
           `pgPolicy('tenant_isolation', { using: sql\`tenant_id = (NULLIF(current_setting('app.tenant_id', true), ''))::uuid\`, withCheck: sql\`tenant_id = (NULLIF(current_setting('app.tenant_id', true), ''))::uuid\` })`,

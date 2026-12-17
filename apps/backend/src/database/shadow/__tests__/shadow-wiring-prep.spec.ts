@@ -16,8 +16,8 @@ import { ShadowCompareService } from '../shadow.service';
  * dual-read closures wired): (a) only the 11 dual-read closures'
  * services/modules import the harness, (b) the
  * 9 global DRIZZLE_SHADOW_* companions exist empty/OFF in all four
- * env surfaces, (c) the 93 per-closure companions
- * (31 closures x override/cohort/sample-rate) exist empty/OFF in
+ * env surfaces, (c) the 96 per-closure companions
+ * (32 closures x override/cohort/sample-rate) exist empty/OFF in
  * all four surfaces — tenant-cohort shadow is now expressible via
  * compose/portainer, defaults still OFF — and (d) the OFF path is
  * zero-overhead: identity result/error, no clock, no rng, no
@@ -136,7 +136,7 @@ describe('shadow env companions (OFF everywhere)', () => {
     }
   });
 
-  it('93 per-closure companions present OFF in every env surface (packet39-C)', () => {
+  it('96 per-closure companions present OFF in every env surface (packet39-C)', () => {
     // Cohort-scoped shadow (CUTOVER-GATES C-G1: one test tenant) is
     // now expressible: DRIZZLE_SHADOW_CLOSURE_<KEY>(+_TENANTS
     // +_SAMPLE_RATE) for the 31 manifest closures, empty = OFF.
@@ -149,7 +149,7 @@ describe('shadow env companions (OFF everywhere)', () => {
       const distinct = new Set(
         read(rel).match(/DRIZZLE_SHADOW_CLOSURE_[A-Z0-9_]+/g) ?? [],
       );
-      expect(distinct.size).toBe(93);
+      expect(distinct.size).toBe(96);
     }
     expect(read('docker-compose.yml')).toContain(
       'DRIZZLE_SHADOW_CLOSURE_DEPARTMENTS_READS_TENANTS: ' +

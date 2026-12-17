@@ -32,14 +32,25 @@ import {
 export type SoakMode = 'dual-read' | 'readback-only' | 'cohort-flip-sampled';
 
 /**
- * Dual-read call sites actually wired today (packet39-C). The other
- * 10 manifest dual-read closures have companions but no runRead()
- * call site yet; their checklist carries that as an explicit
- * pre-soak wiring gate instead of implying automated shadow exists.
- * Pinned by test against the source tree.
+ * Dual-read call sites actually wired today: departments.reads
+ * (packet39-C) + the other 10 manifest dual-read closures wired
+ * packet40-B at 18 safe public read sites via shadowReadOrNull().
+ * Packet41-G fixes the stale packet40-G pin (only departments,
+ * false C-P8/blockers for the other 10). Pinned by census test
+ * against shadowReadOrNull/runRead keys in the source tree.
  */
 export const WIRED_DUAL_READ_KEYS: readonly ClosureKey[] = [
   'departments.reads',
+  'products.reads',
+  'orders.reads',
+  'orders.others-read',
+  'inbox.reads',
+  'checkout-leads.reads',
+  'stock.reads',
+  'inventory.reads',
+  'payments.reads',
+  'pos.reads',
+  'warehouses.reads',
 ];
 
 export interface PublicRouteClosure {
@@ -172,7 +183,7 @@ export function buildSoakChecklist(
   const mode: SoakMode = companion ? companion.mode : 'cohort-flip-sampled';
   const shadowWired = WIRED_DUAL_READ_KEYS.includes(key);
   const moneyOrStock =
-    companion !== undefined && companion.class !== 'high-traffic-read';
+    companion?.class === 'money' || companion?.class === 'stock';
 
   const preconditions: SoakChecklistGate[] = [
     {
@@ -277,8 +288,9 @@ export function buildSoakChecklist(
               id: 'C-G2',
               text:
                 'Sampled read-back zero-diff incl. money strings / ' +
-                'stock legs; exactly-once evidence (no duplicate ' +
-                'journal/stock/order rows) in the packet.',
+                'stock legs where applicable; exactly-once evidence ' +
+                '(no duplicate journal/stock/order/customer rows) ' +
+                'in the packet.',
             },
           ]
         : [

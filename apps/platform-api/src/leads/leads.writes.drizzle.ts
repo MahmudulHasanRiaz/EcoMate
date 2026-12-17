@@ -155,15 +155,15 @@ export async function insertPublicLead(
  *
  * AUDIT-NULL LEGS (claim re-claim, heartbeat, release, claim
  * request): Prisma writes NO audit row for these (heartbeat every
- * ~30s must never spam AuditLog). The facade today requires an
- * audit descriptor for every write tx, so these leaves return
- * `audit: null` and LeadsService keeps those four legs on Prisma
- * even when leads.writes is ON, until the facade gains an
- * audit-null form (coordinator/Boss decision — D1 weakening, not
- * taken silently here) or Boss accepts the audit gain. The leaves
- * are golden-proven now so that decision is the only flip blocker
- * for the claim surface; claim-soak gate (D5/D6) respected: flag
- * OFF everywhere, no live behaviour change.
+ * ~30s must never spam AuditLog). Packet41-E: these leaves return
+ * `audit: null` and LeadsService dual-paths them through the
+ * narrow PLATFORM_AUDIT_NULL_PURPOSES facade form (explicit null,
+ * operator identity + operationClass 'write' + enumerated purpose
+ * only; money/system/public-capture can never be audit-null, and
+ * a resolver-null outside the allowlist rolls back). An actual
+ * holder change still returns a real descriptor, audited in-tx.
+ * Claim-soak gate (D5/D6) respected: flag OFF everywhere, flip is
+ * Boss/coordinator-gated, no live behaviour change.
  *
  * Dates: claim timestamps RETURNING via AT TIME ZONE 'UTC' so the
  * instant is correct on any session TZ (leads.drizzle convention);

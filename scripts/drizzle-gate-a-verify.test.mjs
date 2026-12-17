@@ -28,8 +28,9 @@ const CATALOG = [
   { section: 'indexes', key: 'public.Brand_pkey', definition: 'CREATE UNIQUE INDEX "Brand_pkey" ON public."Brand" USING btree (id) valid=true ready=true' },
   { section: 'indexes', key: 'public.Brand_tenant_id_name_key', definition: 'CREATE UNIQUE INDEX "Brand_tenant_id_name_key" ON public."Brand" USING btree (tenant_id, name) valid=true ready=true' },
   { section: 'indexes', key: 'public.Product_name_trgm_idx', definition: 'CREATE INDEX "Product_name_trgm_idx" ON public."Product" USING gin ("brandId" gin_trgm_ops) valid=true ready=true' },
-  { section: 'policies', key: 'public.Brand.tenant_isolation', definition: 'ALL' },
-  { section: 'policies', key: 'public.Product.tenant_isolation', definition: 'ALL' },
+  { section: 'indexes', key: 'public.Product_status_desc_idx', definition: 'CREATE INDEX "Product_status_desc_idx" ON public."Product" USING btree (status DESC NULLS LAST) valid=true ready=true' },
+  { section: 'policies', key: 'public.Brand.tenant_isolation', definition: "* permissive=true roles=public qual=(tenant_id = (NULLIF(current_setting('app.tenant_id'::text, true), ''::text))::uuid) check=(tenant_id = (NULLIF(current_setting('app.tenant_id'::text, true), ''::text))::uuid)" },
+  { section: 'policies', key: 'public.Product.tenant_isolation', definition: "* permissive=true roles=public qual=(tenant_id = (NULLIF(current_setting('app.tenant_id'::text, true), ''::text))::uuid) check=(tenant_id = (NULLIF(current_setting('app.tenant_id'::text, true), ''::text))::uuid)" },
   { section: 'triggers', key: 'public.Brand.tenant_id_guard', definition: 'CREATE TRIGGER' },
   { section: 'enums', key: 'Status', definition: 'draft,active' },
 ];
@@ -48,10 +49,18 @@ function fixtureDesc() {
         pk: ['id'],
         indexes: [{
           name: 'Brand_tenant_id_name_key', unique: true, method: 'btree',
-          entries: [{ column: 'tenant_id', opClass: null }, { column: 'name', opClass: null }],
+          entries: [
+            { column: 'tenant_id', opClass: null, order: 'asc', nulls: 'last' },
+            { column: 'name', opClass: null, order: 'asc', nulls: 'last' },
+          ],
           where: null,
         }],
-        fks: [], checks: [], policies: ['tenant_isolation'],
+        fks: [], checks: [], uniques: [], pkName: 'Brand_pkey',
+        policies: [{
+          name: 'tenant_isolation', cmd: '*', permissive: true, roles: ['public'],
+          qual: "tenant_id = (NULLIF(current_setting('app.tenant_id', true), ''))::uuid",
+          check: "tenant_id = (NULLIF(current_setting('app.tenant_id', true), ''))::uuid",
+        }],
       },
       Product: {
         rls: true,
@@ -63,7 +72,11 @@ function fixtureDesc() {
         pk: ['id'],
         indexes: [{
           name: 'Product_name_trgm_idx', unique: false, method: 'gin',
-          entries: [{ column: 'brandId', opClass: 'gin_trgm_ops' }],
+          entries: [{ column: 'brandId', opClass: 'gin_trgm_ops', order: 'asc', nulls: 'last' }],
+          where: null,
+        }, {
+          name: 'Product_status_desc_idx', unique: false, method: 'btree',
+          entries: [{ column: 'status', opClass: null, order: 'desc', nulls: 'last' }],
           where: null,
         }],
         fks: [{
@@ -72,7 +85,12 @@ function fixtureDesc() {
           onDelete: 'set null', onUpdate: 'cascade',
         }],
         checks: [{ name: 'Product_status_check', expr: "status <> 'x'::text" }],
-        policies: ['tenant_isolation'],
+        uniques: [], pkName: 'Product_pkey',
+        policies: [{
+          name: 'tenant_isolation', cmd: '*', permissive: true, roles: ['public'],
+          qual: "tenant_id = (NULLIF(current_setting('app.tenant_id', true), ''))::uuid",
+          check: "tenant_id = (NULLIF(current_setting('app.tenant_id', true), ''))::uuid",
+        }],
       },
     },
     enums: { Status: ['draft', 'active'] },
@@ -148,7 +166,7 @@ test('planted: enum value/order, extra table, missing table fail', () => {
   assert.ok(diffSchemaCatalog(enumOrder, CATALOG).diffs.some((d) => d.includes('enum Status')));
 
   const extra = fixtureDesc();
-  extra.tables.Sneaky = { rls: false, columns: [], pk: [], indexes: [], fks: [], checks: [], policies: [] };
+  extra.tables.Sneaky = { rls: false, columns: [], pk: [], pkName: null, indexes: [], fks: [], checks: [], uniques: [], policies: [] };
   assert.ok(diffSchemaCatalog(extra, CATALOG).diffs.some((d) => d.includes('extra in schema: Sneaky')));
 
   const missing = fixtureDesc();
@@ -210,4 +228,81 @@ test('40C generator platform: fixture generates, planted catalog gap reported', 
   assert.ok(planted.report.discrepancies.some((d) => d.includes('Tenant.tags')));
   // Auth is verify-only for the generator.
   assert.throws(() => generate(root, rows, 'auth-service'), /unsupported --app/);
+});
+
+// --- Packet 41 batch H: expanded Gate A surface ---------------------------
+test('41H planted: DESC-as-opClass, policy weakening, flags, unique, pk fail', () => {
+  // The exact pre-41H false pass: .op('DESC') vs catalog DESC.
+  const descAsOp = fixtureDesc();
+  descAsOp.tables.Product.indexes[1].entries =
+    [{ column: 'status', opClass: 'DESC', order: 'asc', nulls: 'last' }];
+  assert.ok(diffSchemaCatalog(descAsOp, CATALOG).diffs
+    .some((d) => d.includes('Product_status_desc_idx: entries')));
+  // .desc() without .nullsFirst() (drizzle nulls=last) vs catalog
+  // DESC NULLS LAST here passes; flipping nulls must fail.
+  const nullsFlip = fixtureDesc();
+  nullsFlip.tables.Product.indexes[1].entries[0].nulls = 'first';
+  assert.ok(diffSchemaCatalog(nullsFlip, CATALOG).diffs
+    .some((d) => d.includes('Product_status_desc_idx: entries')));
+  // Policy weakened in schema (qual dropped / restrictive / role).
+  for (const mutate of [
+    (d) => { d.tables.Brand.policies[0].qual = null; },
+    (d) => { d.tables.Brand.policies[0].permissive = false; },
+    (d) => { d.tables.Brand.policies[0].roles = ['ecomate_app']; },
+    (d) => { d.tables.Brand.policies[0].cmd = 'r'; },
+  ]) {
+    const d = fixtureDesc(); mutate(d);
+    assert.ok(diffSchemaCatalog(d, CATALOG).diffs
+      .some((x) => x.includes('Brand: policies')), 'policy mutation seen');
+  }
+  // Catalog-side: deferrable / not-validated constraint is a named diff.
+  const deferrable = CATALOG.map((r) => r.key.endsWith('Product_brandId_fkey')
+    ? { ...r, definition: r.definition.replace('deferrable=false', 'deferrable=true deferred=true') }
+    : r);
+  assert.ok(diffSchemaCatalog(fixtureDesc(), deferrable).diffs
+    .some((d) => d.includes('deferrable=true')));
+  const notValid = CATALOG.map((r) => r.key.endsWith('Product_status_check')
+    ? { ...r, definition: r.definition.replace('validated=true', 'validated=false') }
+    : r);
+  assert.ok(diffSchemaCatalog(fixtureDesc(), notValid).diffs
+    .some((d) => d.includes('validated=false')));
+  // Catalog-side UNIQUE constraint missing in schema; identity column.
+  const withUnique = [...CATALOG, {
+    section: 'constraints', key: 'public.Brand.Brand_name_uq',
+    definition: 'UNIQUE NULLS NOT DISTINCT (name) validated=true deferrable=false deferred=false',
+  }];
+  assert.ok(diffSchemaCatalog(fixtureDesc(), withUnique).diffs
+    .some((d) => d.includes('UNIQUE constraint missing')));
+  const withIdentity = CATALOG.map((r) => r.key === 'public.Brand.id'
+    ? { ...r, definition: r.definition.replace('identity=', 'identity=a') } : r);
+  assert.ok(diffSchemaCatalog(fixtureDesc(), withIdentity).diffs
+    .some((d) => d.includes('identity/generated')));
+  // Invalid index in catalog; PK name/order.
+  const invalidIdx = CATALOG.map((r) => r.key === 'public.Brand_tenant_id_name_key'
+    ? { ...r, definition: r.definition.replace('valid=true', 'valid=false') } : r);
+  assert.ok(diffSchemaCatalog(fixtureDesc(), invalidIdx).diffs
+    .some((d) => d.includes('valid=false')));
+  const pkName = fixtureDesc();
+  pkName.tables.Brand.pkName = 'brand_pk';
+  assert.ok(diffSchemaCatalog(pkName, CATALOG).diffs
+    .some((d) => d.includes('pk name')));
+});
+
+test('41H generator: DESC index emits .desc().nullsFirst(), never .op', () => {
+  const root = mkTmp(joinPath(osTmp(), 'gate41h-gen-'));
+  mkDir(joinPath(root, 'apps/platform-api/prisma'), { recursive: true });
+  writeF(joinPath(root, 'apps/platform-api/prisma/schema.prisma'),
+    'model Tenant {\n  id String @id\n  createdAt DateTime\n}\n');
+  const rows = [
+    { section: 'tables', key: 'public.Tenant', definition: 'r owner=x rls=false force=false acl=' },
+    { section: 'columns', key: 'public.Tenant.id', definition: '1 text notnull=true default= identity= generated= acl=' },
+    { section: 'columns', key: 'public.Tenant.createdAt', definition: '2 timestamp(3) without time zone notnull=true default= identity= generated= acl=' },
+    { section: 'constraints', key: 'public.Tenant.Tenant_pkey', definition: 'PRIMARY KEY (id) validated=true deferrable=false deferred=false' },
+    { section: 'indexes', key: 'public.Tenant_createdAt_idx', definition: 'CREATE INDEX "Tenant_createdAt_idx" ON public."Tenant" USING btree ("createdAt" DESC) valid=true ready=true' },
+  ];
+  const { files, report } = generate(root, rows, 'platform-api');
+  assert.deepEqual(report.discrepancies, []);
+  const body = files.get('gate-a-tables-t-z.ts');
+  assert.ok(body.includes('table.createdAt.desc().nullsFirst()'), body);
+  assert.ok(!body.includes(".op('DESC')"));
 });

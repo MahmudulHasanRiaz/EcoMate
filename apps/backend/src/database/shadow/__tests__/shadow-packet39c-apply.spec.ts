@@ -13,8 +13,8 @@ import {
 import { ShadowCompareService } from '../shadow.service';
 
 /**
- * Packet39-C shadow apply proof (DEC-27): the 93 companions
- * (31 closures x override/cohort/sample-rate) are applied empty/OFF
+ * Packet39-C shadow apply proof (DEC-27): the 96 companions
+ * (32 closures x override/cohort/sample-rate) are applied empty/OFF
  * to all four env surfaces exactly as rendered; runRead() can never
  * dual-execute a money/stock write key; runReadback() compares
  * read-backs only and returns the committed result by identity;
@@ -50,7 +50,7 @@ describe('companions applied to env surfaces (all OFF)', () => {
     }
     // Contiguous block right after the 9 globals.
     const start = names.indexOf('DRIZZLE_SHADOW_DIFF_LOG_LIMIT') + 1;
-    expect(names.slice(start, start + 93)).toEqual(
+    expect(names.slice(start, start + 96)).toEqual(
       allShadowCompanionEnvNames(),
     );
   });

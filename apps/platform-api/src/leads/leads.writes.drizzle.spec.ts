@@ -198,7 +198,7 @@ describe('LeadsService.create dual-path wiring', () => {
   });
 });
 
-describe('leads.writes dual-path wiring (Packet40-E, flag OFF in prod)', () => {
+describe('leads.writes dual-path wiring (Packet40-E/41-E, flag OFF in prod)', () => {
   const ACTOR = { id: '22222222-2222-4222-8222-222222222222', role: 'SUPPORT' };
   function build(enabled: boolean) {
     const prisma = {
@@ -238,16 +238,28 @@ describe('leads.writes dual-path wiring (Packet40-E, flag OFF in prod)', () => {
         query: async (text: string) => {
           queries.push(text);
           if (text.startsWith('SELECT status')) return [{ status: 'NEW' }];
+          if (text.includes('WITH prev')) {
+            return [{
+              claimedAt: new Date(),
+              claimExpiresAt: new Date(Date.now() + 90_000),
+              prevClaimedById: ACTOR.id,
+            }];
+          }
+          if (text.includes('FROM "PlatformUser"')) return [{ name: 'A' }];
+          if (text.includes('LeadClaimRequest')) return [];
           if (text.startsWith('UPDATE "Lead"')) return [{ id: 'lead-1' }];
           return [detailRow];
         },
       };
       const outcome = await fn(tx);
-      expect(opts.audit(outcome)).toMatchObject({
-        action: 'lead.status.update',
-        before: { status: 'NEW' },
-        after: { status: 'CONTACTED' },
-      });
+      const descriptor = opts.audit(outcome);
+      if (descriptor !== null) {
+        expect(descriptor).toMatchObject({
+          action: 'lead.status.update',
+          before: { status: 'NEW' },
+          after: { status: 'CONTACTED' },
+        });
+      }
       return outcome;
     });
     const service = new LeadsService(
@@ -277,12 +289,21 @@ describe('leads.writes dual-path wiring (Packet40-E, flag OFF in prod)', () => {
     expect(h.queries.some((q) => q.includes('"claimExpiresAt" <'))).toBe(true);
   });
 
-  it('flag ON: claim leg stays Prisma (audit-null, facade decision pending)', async () => {
+  it('flag ON: re-claim leg runs SQL leaf audit-null, no Prisma (Packet41-E)', async () => {
     const h = build(true);
-    const claimed = await h.service.claim('lead-1', 'op-a');
+    const claimed = await h.service.claim('lead-1', ACTOR.id, ACTOR);
     expect(claimed.isHolder).toBe(true);
-    expect(h.prisma.$queryRaw).toHaveBeenCalledTimes(1);
+    expect(h.withPlatform).toHaveBeenCalledTimes(1);
+    expect(h.prisma.$queryRaw).not.toHaveBeenCalled();
+  });
+
+  it('flag ON: claim leg without actor fails closed before any tx', async () => {
+    const h = build(true);
+    await expect(h.service.claim('lead-1', ACTOR.id)).rejects.toThrow(
+      'Operator identity is required for this write',
+    );
     expect(h.withPlatform).not.toHaveBeenCalled();
+    expect(h.prisma.$queryRaw).not.toHaveBeenCalled();
   });
 
   it('flag OFF: status leg stays Prisma, no withPlatform', async () => {

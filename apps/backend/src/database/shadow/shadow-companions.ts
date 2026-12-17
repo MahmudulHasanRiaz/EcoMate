@@ -35,6 +35,9 @@ import {
  *   golden + staging test-tenant cohort flip (SOAK-RUNBOOK §2) with
  *   sampled read-back comparison through a dual-read companion.
  *
+ * Packet41-G added pos.customer-lookup-create (packet40-D closure)
+ * as the 32nd companion / 96 env names, readback-only, OFF.
+ *
  * OFF state is unchanged and zero-overhead (static data, no env
  * read, no allocation at request time). No flag is turned ON.
  */
@@ -43,7 +46,11 @@ export type ShadowCompanionMode = 'dual-read' | 'readback-only';
 export type ShadowCompanionClass =
   | 'high-traffic-read'
   | 'money'
-  | 'stock';
+  | 'stock'
+  // packet41-G: POS lookup+create write — neither money nor stock,
+  // but dual-executing it would create duplicate customers, so it
+  // is readback-only like money/stock (no DEC-29 gate).
+  | 'pos-write';
 
 export interface ShadowCompanion {
   key: ClosureKey;
@@ -65,7 +72,7 @@ const dual = (
 
 const write = (
   key: ClosureKey,
-  cls: 'money' | 'stock',
+  cls: 'money' | 'stock' | 'pos-write',
   rationale: string,
 ): ShadowCompanion => ({ key, mode: 'readback-only', class: cls, rationale });
 
@@ -104,6 +111,9 @@ export const SHADOW_COMPANIONS: readonly ShadowCompanion[] = [
   write('orders.cancel-return-stock', 'stock', 'cancel return-stock restore'),
   write('purchases.grn', 'stock', 'GRN stock-in, exactly-once'),
   write('dispatch.create', 'stock', 'dispatch create + stock leaves'),
+  // POS write added packet40-D, companion prep packet41-G (at end
+  // so rendered env blocks stay contiguous appends on surfaces).
+  write('pos.customer-lookup-create', 'pos-write', 'POS customer lookup+create, duplicate-create risk'),
 ];
 
 const BY_KEY: ReadonlyMap<string, ShadowCompanion> = new Map(

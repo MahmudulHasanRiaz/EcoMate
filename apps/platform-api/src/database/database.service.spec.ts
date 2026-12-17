@@ -450,6 +450,68 @@ describe('PlatformDatabaseService.withPlatform', () => {
     expect(pool.clients).toHaveLength(0);
   });
 
+  it('Packet41-E audit-null: leads.write operator write commits, no AuditLog insert', async () => {
+    const { service, pool } = makeService();
+    await service.withPlatform(
+      writeCtx(),
+      async (tx) => {
+        await tx.query('UPDATE "Lead" SET "claimExpiresAt" = now()');
+      },
+      { audit: null },
+    );
+    await service.withPlatform(writeCtx(), async () => 'reclaim', {
+      audit: () => null,
+    });
+    const texts = pool.clients.flatMap((c) => c.queries.map((q) => q.text));
+    expect(texts.some((t) => t.startsWith('INSERT INTO "AuditLog"'))).toBe(false);
+    expect(texts.filter((t) => t === 'COMMIT')).toHaveLength(2);
+  });
+
+  it('Packet41-E audit-null rejected outside allowlist pre-checkout', async () => {
+    const { service, pool } = makeService();
+    const otherWrite = mintOperatorContext({
+      operatorId: OPERATOR, role: 'SUPERADMIN', purpose: 'tenants.write',
+    });
+    const money = mintOperatorContext({
+      operatorId: OPERATOR, role: 'SUPERADMIN', purpose: 'billing.money',
+      operationClass: 'money',
+    });
+    await expect(
+      service.withPlatform(otherWrite, async () => undefined, { audit: null }),
+    ).rejects.toThrow(InvalidPlatformContextError);
+    await expect(
+      service.withPlatform(money, async () => undefined, { audit: null }),
+    ).rejects.toThrow(InvalidPlatformContextError);
+    await expect(
+      service.withPlatform(readCtx(), async () => undefined, { audit: null }),
+    ).rejects.toThrow(InvalidPlatformContextError);
+    await expect(
+      service.withPlatform(
+        mintPublicCaptureContext({ ip: '203.0.113.9' }),
+        async () => undefined,
+        { audit: null },
+      ),
+    ).rejects.toThrow(InvalidPlatformContextError);
+    expect(pool.clients).toHaveLength(0);
+  });
+
+  it('Packet41-E resolver-null outside allowlist rolls mutation back', async () => {
+    const { service, pool } = makeService();
+    const otherWrite = mintOperatorContext({
+      operatorId: OPERATOR, role: 'SUPERADMIN', purpose: 'tenants.write',
+    });
+    await expect(
+      service.withPlatform(
+        otherWrite,
+        async (tx) => { await tx.query('UPDATE "Tenant" SET "name" = $1', ['x']); },
+        { audit: () => null },
+      ),
+    ).rejects.toThrow(InvalidPlatformContextError);
+    const texts = pool.client.queries.map((q) => q.text);
+    expect(texts).not.toContain('COMMIT');
+    expect(texts[texts.length - 1]).toBe('ROLLBACK');
+  });
+
   it('disabled flag throws DatabaseDisabledError before pool creation', async () => {
     const pool = new FakePool();
     const service = new PlatformDatabaseService({

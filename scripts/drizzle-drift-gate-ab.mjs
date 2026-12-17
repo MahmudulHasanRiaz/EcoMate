@@ -65,6 +65,13 @@
  * ECOMATE_DRIZZLE_KIT_ADOPTION=<app>), carry no dbCredentials, and
  * are wired into no CI/staging/main job. Adoption still NOT-READY
  * exit 3 everywhere: journal + drizzle-kit@0.31.11 remain Boss-gated.
+ * Packet 41 batch H: catalog queries exclude pg_catalog/pg_toast
+ * (constraints/indexes previously dumped system objects, inflating
+ * counts and making cross-version catalog-diff noisy), policy roles
+ * render PUBLIC correctly (was 'unknown (OID=0)'), constraints carry
+ * deferred=. Verifier/generator expand to index order/nulls, full
+ * policies, UNIQUE constraints and constraint flags -- see
+ * drizzle-gate-a-verify.mjs header. Adoption still NOT-READY exit 3.
  * Exit codes: 0 pass, 1 diff/failure, 2 usage, 3 not-ready.
  */
 import { execFileSync } from 'node:child_process';
@@ -280,10 +287,12 @@ export const CATALOG_QUERIES = {
   constraints: `SELECT 'constraints' AS section,
     n.nspname || '.' || t.relname || '.' || con.conname AS key,
     pg_get_constraintdef(con.oid) || ' validated=' || con.convalidated::text
-      || ' deferrable=' || con.condeferrable::text AS definition
+      || ' deferrable=' || con.condeferrable::text
+      || ' deferred=' || con.condeferred::text AS definition
     FROM pg_constraint con
     JOIN pg_class t ON t.oid = con.conrelid
     JOIN pg_namespace n ON n.oid = t.relnamespace
+    WHERE n.nspname NOT IN ('pg_catalog', 'information_schema', 'pg_toast')
     ORDER BY 2`,
   indexes: `SELECT 'indexes' AS section,
     n.nspname || '.' || ic.relname AS key,
@@ -292,6 +301,7 @@ export const CATALOG_QUERIES = {
     FROM pg_index i
     JOIN pg_class ic ON ic.oid = i.indexrelid
     JOIN pg_namespace n ON n.oid = ic.relnamespace
+    WHERE n.nspname NOT IN ('pg_catalog', 'information_schema', 'pg_toast')
     ORDER BY 2`,
   enums: `SELECT 'enums' AS section, t.typname AS key,
     string_agg(e.enumlabel, ',' ORDER BY e.enumsortorder) AS definition
@@ -301,7 +311,9 @@ export const CATALOG_QUERIES = {
     n.nspname || '.' || c.relname || '.' || p.polname AS key,
     p.polcmd::text || ' permissive=' || p.polpermissive::text
       || ' roles=' || coalesce(
-           (SELECT string_agg(pg_get_userbyid(r), ',' ORDER BY r)
+           (SELECT string_agg(
+              CASE WHEN r = 0 THEN 'public' ELSE pg_get_userbyid(r) END,
+              ',' ORDER BY r)
             FROM unnest(p.polroles) AS r), 'public')
       || ' qual=' || coalesce(pg_get_expr(p.polqual, p.polrelid), '')
       || ' check=' || coalesce(pg_get_expr(p.polwithcheck, p.polrelid), '')

@@ -90,8 +90,9 @@ owner per DB until that DB's PONR.
 4. **Baseline proof on scratch, before any staging touch**:
    generate from the full schema → apply generated + custom SQL to
    empty scratch PG → Gate B catalog-diff vs the Prisma-history
-   scratch catalog (backend 6,060 rows / auth 476 rows on PGlite
-   PG17.5; platform blocked on the 55P04 adjudication) → triage to
+   scratch catalog (backend 5,543 / platform 1,276 / auth 190 rows
+   on PGlite PG17.5 after packet-41H catalog de-pollution; platform
+   55P04 history now applies 55/55 from empty) → triage to
    empty-or-allowlisted (§4.4.1). The generated baseline is a
    snapshot of an existing DB: it must be **marked applied, never
    executed** against a populated DB; the marking procedure is

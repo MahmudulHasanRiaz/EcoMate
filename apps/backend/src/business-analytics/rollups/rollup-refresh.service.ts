@@ -72,7 +72,10 @@ import {
   type ClosureFlagsService,
   type ClosureKey,
 } from '../../database/flags';
-import { BusinessAnalyticsDrizzleRepository } from '../business-analytics-drizzle.repository';
+import {
+  BusinessAnalyticsDrizzleRepository,
+  selectBusinessAnalyticsRollupCoverage,
+} from '../business-analytics-drizzle.repository';
 import { schedulersEnabled } from '../../common/worker-mode';
 import { LEGACY_CHANNEL_TO_V2 } from '../../sales-channel/legacy-channel-map';
 import { UnavailableSettlementSource } from '../settlement-source';
@@ -299,6 +302,14 @@ export class AnalyticsDailyRollupRefreshService
       );
     }
     return this.drizzleWrites;
+  }
+
+  /** Packet41-B dual-path read selection (flag OFF default). */
+  private drizzleCoverage() {
+    return selectBusinessAnalyticsRollupCoverage(
+      this.flags,
+      this.drizzleWrites,
+    );
   }
 
   // -- derivation input mapping (mirrors buildReport's mapping) --------
@@ -591,10 +602,14 @@ export class AnalyticsDailyRollupRefreshService
    * orders. Caller must already be inside the tenant context.
    */
   private async earliestOrderDay(): Promise<string | null> {
-    const agg = await this.prisma.order.aggregate({
-      where: { trashedAt: null, kind: 'SALE' },
-      _min: { revenueDate: true, createdAt: true },
-    });
+    // Packet41-B 'business-analytics.rollup-coverage' (flag OFF).
+    const drizzle = this.drizzleCoverage();
+    const agg = drizzle
+      ? await drizzle.repository.earliestOrderAggregate(drizzle.tenantId)
+      : await this.prisma.order.aggregate({
+          where: { trashedAt: null, kind: 'SALE' },
+          _min: { revenueDate: true, createdAt: true },
+        });
     const candidates = [agg._min.revenueDate, agg._min.createdAt].filter(
       Boolean,
     ) as Date[];
@@ -652,22 +667,32 @@ export class AnalyticsDailyRollupRefreshService
       const fromDay = opts.fromDay ?? (await this.earliestOrderDay()) ?? toDay;
       const days = enumerateDays(fromDay, toDay);
 
-      const [grouped, agg] = await Promise.all([
-        this.prisma.analyticsDailyRollup.groupBy({
-          by: ['date'],
-          where: {
-            date: {
-              gte: dhakaDayDateFromKey(fromDay),
-              lte: dhakaDayDateFromKey(toDay),
-            },
-          },
-        }),
-        this.prisma.analyticsDailyRollup.aggregate({
-          _min: { date: true },
-          _max: { date: true },
-          _count: { _all: true },
-        }),
-      ]);
+      // Packet41-B 'business-analytics.rollup-coverage' (flag OFF):
+      // one read tx vs Prisma's two parallel queries (snapshot
+      // stabilisation, noted in the repository).
+      const drizzle = this.drizzleCoverage();
+      const { grouped, agg } = drizzle
+        ? await drizzle.repository.rollupCoverage(
+            drizzle.tenantId,
+            fromDay,
+            toDay,
+          )
+        : await Promise.all([
+            this.prisma.analyticsDailyRollup.groupBy({
+              by: ['date'],
+              where: {
+                date: {
+                  gte: dhakaDayDateFromKey(fromDay),
+                  lte: dhakaDayDateFromKey(toDay),
+                },
+              },
+            }),
+            this.prisma.analyticsDailyRollup.aggregate({
+              _min: { date: true },
+              _max: { date: true },
+              _count: { _all: true },
+            }),
+          ]).then(([grouped, agg]) => ({ grouped, agg }));
 
       // date is stored as UTC midnight of the Dhaka day; the ISO date
       // part IS the Dhaka day key by construction (see dhakaDayDate).

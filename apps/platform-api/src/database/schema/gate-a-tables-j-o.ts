@@ -269,14 +269,14 @@ export const mediaAsset = pgTable(
     updatedAt: timestamp('updatedAt', { precision: 3 }).notNull(),
   },
   (table) => [
-    index('MediaAsset_createdAt_idx').on(table.createdAt.op('DESC')),
+    index('MediaAsset_createdAt_idx').on(table.createdAt.desc().nullsFirst()),
     index('MediaAsset_folder_createdAt_idx').on(
       table.folder,
-      table.createdAt.op('DESC'),
+      table.createdAt.desc().nullsFirst(),
     ),
     index('MediaAsset_mimeType_createdAt_idx').on(
       table.mimeType,
-      table.createdAt.op('DESC'),
+      table.createdAt.desc().nullsFirst(),
     ),
     uniqueIndex('MediaAsset_objectKey_key').on(table.objectKey),
     index('MediaAsset_uploadedByUserId_idx').on(table.uploadedByUserId),
