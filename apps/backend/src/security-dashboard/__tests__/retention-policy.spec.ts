@@ -1,5 +1,12 @@
 import { BadRequestException } from '@nestjs/common';
 import { DashboardQueryService } from '../services/dashboard-query.service';
+import { getTenantContext } from '../../tenancy/tenant-context';
+
+jest.mock('../../tenancy/tenant-context', () => ({
+  getTenantContext: jest.fn(),
+}));
+
+const TENANT_ID = '11111111-1111-4111-8111-111111111111';
 
 /**
  * Retention policy lower bound: a configured 0 makes the purge cutoff "now"
@@ -11,7 +18,10 @@ describe('DashboardQueryService — retention policy bounds', () => {
   };
   const service = new DashboardQueryService(prisma);
 
-  beforeEach(() => jest.clearAllMocks());
+  beforeEach(() => {
+    jest.clearAllMocks();
+    (getTenantContext as jest.Mock).mockReturnValue({ tenantId: TENANT_ID });
+  });
 
   it('rejects retentionDays = 0 (would wipe the category on the next sweep)', async () => {
     await expect(
@@ -54,9 +64,30 @@ describe('DashboardQueryService — retention policy bounds', () => {
     expect(res.retentionDays).toBe(30);
     expect(prisma.securityRetentionPolicy.upsert).toHaveBeenCalledWith(
       expect.objectContaining({
-        create: expect.objectContaining({ retentionDays: 30 }),
+        where: {
+          tenantId_category_severity: {
+            tenantId: TENANT_ID,
+            category: 'AUTH',
+            severity: 'LOW',
+          },
+        },
+        create: expect.objectContaining({
+          tenantId: TENANT_ID,
+          tenant: TENANT_ID,
+          retentionDays: 30,
+        }),
         update: expect.objectContaining({ retentionDays: 30 }),
       }),
     );
+  });
+
+  it('fails loud without tenant context (no default fallback)', async () => {
+    (getTenantContext as jest.Mock).mockReturnValue(undefined);
+    await expect(
+      service.updateRetentionPolicy('AUTH' as any, 'LOW' as any, {
+        retentionDays: 30,
+      }),
+    ).rejects.toThrow(BadRequestException);
+    expect(prisma.securityRetentionPolicy.upsert).not.toHaveBeenCalled();
   });
 });

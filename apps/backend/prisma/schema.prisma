@@ -2951,7 +2951,7 @@ model SecurityRetentionPolicy {
   /// Override for critical events (retentionOverride=true)
   criticalRetentionDays Int?
 
-  @@unique([tenant, category, severity])
+  @@unique([tenantId, category, severity])
   @@index([tenantId])
 }
 
