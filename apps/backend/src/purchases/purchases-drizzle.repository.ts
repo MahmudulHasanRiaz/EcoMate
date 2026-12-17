@@ -58,15 +58,29 @@ import { mapSupplierRow } from '../suppliers/suppliers-drizzle.repository';
  * as Prisma generateNumber; atomic ON CONFLICT increment;
  * [tenant_id, referenceNo] unique is the exactly-once backstop,
  * 23505 -> P2002) and recomputeStatusInTx (disposition gate).
- * REFUSED/PINNED on Prisma even with the flag on:
- * createGrn/createGrnTx — stock legs call StockService.operate/
- * addPhysical with the Prisma tx and StockRouter reads settings
- * outside it; converting GRN alone would split the Serializable
- * stock/FIFO/supplier-balance closure across pools (exactly-once
- * unsafe). Its Serializable isolation + P2034 retry + clientKey
- * replay stay untouched. shortClose/cancel likewise pinned
- * (their recomputeStatus leg must not split their Prisma tx);
- * findOneTx, buildSummary Number() display math unchanged.
+ * packet23 batch E ('purchases.short-close' + 'purchases.cancel',
+ * granular keys, flag OFF): shortClose/cancel WHOLE closures
+ * converted — they carry NO stock/money legs (quantity
+ * short-close increments + status recompute + event + findOne
+ * shape), default read-committed tx, so one withTenant tx is
+ * atomicity-identical. Guards move inside the tx (Prisma
+ * pre-read status/items outside; hardening, messages/order
+ * identical). Duplicate short-close lines keep Prisma's stale-
+ * snapshot remaining check + unconditional increments.
+ * REFUSED/PINNED on Prisma even with flags on:
+ * createGrn/createGrnTx — whole Serializable closure assessed
+ * packet23: stock legs are StockService.operate('add')/
+ * addPhysical private logic bound to Prisma.TransactionClient
+ * (resolveTargets/lockRows/applyStockChange/logInventory/
+ * logManagedStockLedger/applyPhysicalChange/physical ledger)
+ * with NO tx-scoped SQL leaf in stock-drizzle.repository
+ * (reads only), plus cache-invalidate + stock-status notify
+ * side effects inside the tx with no public post-commit seam.
+ * Converting GRN here would fork private stock truth into
+ * purchases and drop those side effects — unsafe. Serializable
+ * + P2034 retry + clientKey replay stay untouched until a
+ * stock-owned SQL add-leg leaf exists. buildSummary Number()
+ * display math unchanged on both paths.
  *
  * SQL-first parameterized pure SQL, tenant_id = $1 on every table,
  * read-only withTenant tx. Decimals ::text -> Prisma.Decimal exact
@@ -505,7 +519,18 @@ export class PurchasesDrizzleRepository {
   async findOne(tenantId: string, id: string): Promise<Row | null> {
     return this.database.withTenant(
       tenantId,
-      async (tx) => {
+      async (tx) => this.findOneInTx(tx, tenantId, id),
+      READ_OPTIONS,
+    );
+  }
+
+  /** findOne body on a caller-owned tx (packet23 shortClose/cancel
+   *  return shape inside their write tx; Prisma findOneTx parity). */
+  private async findOneInTx(
+    tx: Tx,
+    tenantId: string,
+    id: string,
+  ): Promise<Row | null> {
         const rows = await tx.query(
           `SELECT ${PURCHASE_COLS('pu')} FROM "Purchase" pu ` +
             `WHERE pu.tenant_id = $1 AND pu.id = $2 LIMIT 1`,
@@ -584,9 +609,6 @@ export class PurchasesDrizzleRepository {
             performedBy: e.performedBy, createdAt: toDate(e.createdAt),
           })),
         };
-      },
-      READ_OPTIONS,
-    );
   }
 
   /** Null = purchase missing (service throws identical 404). */
@@ -875,9 +897,9 @@ export class PurchasesDrizzleRepository {
   /**
    * Disposition-gate leaf: identical done/partial logic to Prisma
    * recomputeStatus, one aggregate query, explicit tenant_id on
-   * both tables. Callers (GRN/shortClose/cancel) stay Prisma-
-   * pinned until their whole tx closure converts; this leaf must
-   * only run inside a converted caller's withTenant tx.
+   * both tables. Converted callers: shortClose/cancel
+   * (packet23). GRN stays Prisma-pinned (see header); this leaf
+   * must only run inside a converted caller's withTenant tx.
    */
   async recomputeStatusInTx(
     tx: Tx,
@@ -968,14 +990,18 @@ export class PurchasesDrizzleRepository {
     type: string,
     message: string,
     data: Record<string, unknown>,
+    performedBy?: string,
   ): Promise<void> {
     await tx.query(
       `INSERT INTO "PurchaseEvent" AS e ` +
         `(tenant_id, id, "purchaseId", type, message, data, ` +
         `"performedBy", "createdAt") ` +
-        `VALUES ($1, $2, $3, $4, $5, $6::jsonb, NULL, ${NOW_UTC}) ` +
+        `VALUES ($1, $2, $3, $4, $5, $6::jsonb, $7, ${NOW_UTC}) ` +
         `RETURNING e.id AS "id"`,
-      [tenantId, randomUUID(), purchaseId, type, message, JSON.stringify(data)],
+      [
+        tenantId, randomUUID(), purchaseId, type, message,
+        JSON.stringify(data), performedBy ?? null,
+      ],
     );
   }
 
@@ -1192,6 +1218,205 @@ export class PurchasesDrizzleRepository {
           items: items!,
           grns: grnList.map(mapGrn),
         };
+      },
+      WRITE_OPTIONS,
+    );
+  }
+
+  // ---- packet23 batch E shortClose/cancel ('purchases.short-close'
+  //      + 'purchases.cancel', granular, flag OFF) ----
+
+  private async purchaseGuardInTx(
+    tx: Tx,
+    tenantId: string,
+    id: string,
+  ): Promise<string> {
+    const rows = await tx.query(
+      `SELECT pu.id, pu.status::text AS status FROM "Purchase" pu ` +
+        `WHERE pu.tenant_id = $1 AND pu.id = $2 LIMIT 1`,
+      [tenantId, id],
+    );
+    if (rows.length === 0)
+      throw new NotFoundException(`Purchase with ID ${id} not found`);
+    return rows[0].status as string;
+  }
+
+  /** Prior GRN received qty per purchase item (Prisma parity). */
+  private async receivedByItemInTx(
+    tx: Tx,
+    tenantId: string,
+    itemIds: string[],
+  ): Promise<Map<string, number>> {
+    const map = new Map<string, number>();
+    if (itemIds.length === 0) return map;
+    const rows = await tx.query(
+      `SELECT "purchaseItemId", "receivedQty" FROM "GoodsReceiptNoteItem" ` +
+        `WHERE tenant_id = $1 AND "purchaseItemId" = ANY($2)`,
+      [tenantId, itemIds],
+    );
+    for (const r of rows) {
+      if (!r.purchaseItemId) continue;
+      const k = r.purchaseItemId as string;
+      map.set(k, (map.get(k) || 0) + Number(r.receivedQty));
+    }
+    return map;
+  }
+
+  private async setPurchaseStatusInTx(
+    tx: Tx,
+    tenantId: string,
+    id: string,
+    status: string,
+  ): Promise<void> {
+    await tx.query(
+      `UPDATE "Purchase" AS pu SET status = $3, "updatedAt" = ${NOW_UTC} ` +
+        `WHERE pu.tenant_id = $1 AND pu.id = $2 RETURNING pu.id AS "id"`,
+      [tenantId, id, status],
+    );
+  }
+
+  /**
+   * packet23 shortClose whole closure: guards -> per-line
+   * remaining check + shortClosedQty increment -> recomputeStatus
+   * -> status update -> 'short_closed' event -> findOne shape,
+   * ONE read-committed withTenant tx (Prisma default isolation;
+   * no stock/money leg). Exact guard order/messages.
+   */
+  async shortClosePurchase(
+    tenantId: string,
+    id: string,
+    items: { purchaseItemId: string; qty: number; reason: string }[],
+    userId?: string,
+  ): Promise<Row> {
+    return this.database.withTenant(
+      tenantId,
+      async (tx) => {
+        const status = await this.purchaseGuardInTx(tx, tenantId, id);
+        if (status === 'cancelled')
+          throw new ConflictException('Purchase is cancelled');
+        if (status === 'received')
+          throw new ConflictException('Purchase is already fully received');
+        const itemIds = items.map((i) => i.purchaseItemId);
+        const itemRows = await tx.query(
+          `SELECT ${ITEM_COLS('i')} FROM "PurchaseItem" i ` +
+            `WHERE i.tenant_id = $1 AND i.id = ANY($2) AND i."purchaseId" = $3`,
+          [tenantId, itemIds, id],
+        );
+        const piMap = new Map(itemRows.map((r) => [r.id as string, r]));
+        const receivedByItem = await this.receivedByItemInTx(
+          tx, tenantId, itemIds,
+        );
+        for (const d of items) {
+          const pi = piMap.get(d.purchaseItemId);
+          if (!pi)
+            throw new NotFoundException(
+              `Purchase item ${d.purchaseItemId} not found in purchase`,
+            );
+          if (!d.reason || !d.reason.trim())
+            throw new BadRequestException(
+              `A reason is required to short-close item ${d.purchaseItemId}`,
+            );
+          const remaining =
+            Number(pi.quantity) -
+            (receivedByItem.get(d.purchaseItemId) || 0) -
+            Number(pi.shortClosedQty || 0);
+          if (d.qty > remaining)
+            throw new ConflictException(
+              `Short-close qty (${d.qty}) exceeds remaining qty (${remaining}) for item ${d.purchaseItemId}`,
+            );
+          await tx.query(
+            `UPDATE "PurchaseItem" AS i ` +
+              `SET "shortClosedQty" = i."shortClosedQty" + $3, ` +
+              `"shortCloseReason" = $4 ` +
+              `WHERE i.tenant_id = $1 AND i.id = $2 RETURNING i.id AS "id"`,
+            [tenantId, d.purchaseItemId, d.qty, d.reason.trim()],
+          );
+        }
+        const newStatus = await this.recomputeStatusInTx(
+          tx, tenantId, id, status,
+        );
+        await this.setPurchaseStatusInTx(tx, tenantId, id, newStatus);
+        await this.insertEventInTx(
+          tx, tenantId, id, 'short_closed',
+          `Short-closed ${items.reduce((s, i) => s + i.qty, 0)} unit(s) across ${items.length} line(s)`,
+          { lines: items, status: newStatus },
+          userId,
+        );
+        const out = await this.findOneInTx(tx, tenantId, id);
+        if (!out)
+          throw new NotFoundException(`Purchase with ID ${id} not found`);
+        return out;
+      },
+      WRITE_OPTIONS,
+    );
+  }
+
+  /**
+   * packet23 cancel whole closure: guards -> short-close every
+   * outstanding remainder -> status='cancelled' -> 'cancelled'
+   * event -> findOne shape, ONE read-committed withTenant tx.
+   * Already-received stock untouched (Prisma parity); no stock
+   * leg exists in this closure.
+   */
+  async cancelPurchase(
+    tenantId: string,
+    id: string,
+    reason: string,
+    userId?: string,
+  ): Promise<Row> {
+    return this.database.withTenant(
+      tenantId,
+      async (tx) => {
+        const status = await this.purchaseGuardInTx(tx, tenantId, id);
+        if (status === 'cancelled')
+          throw new ConflictException('Purchase is already cancelled');
+        if (status === 'received')
+          throw new ConflictException(
+            'Purchase is fully received — cancel is no longer possible',
+          );
+        if (!reason || !reason.trim())
+          throw new BadRequestException(
+            'A reason is required to cancel a purchase',
+          );
+        const itemRows = await tx.query(
+          `SELECT ${ITEM_COLS('i')} FROM "PurchaseItem" i ` +
+            `WHERE i.tenant_id = $1 AND i."purchaseId" = $2 ORDER BY i.id ASC`,
+          [tenantId, id],
+        );
+        const receivedByItem = await this.receivedByItemInTx(
+          tx, tenantId, itemRows.map((r) => r.id as string),
+        );
+        let closedQty = 0;
+        for (const pi of itemRows) {
+          const remaining =
+            Number(pi.quantity) -
+            (receivedByItem.get(pi.id as string) || 0) -
+            Number(pi.shortClosedQty || 0);
+          if (remaining > 0) {
+            await tx.query(
+              `UPDATE "PurchaseItem" AS i ` +
+                `SET "shortClosedQty" = i."shortClosedQty" + $3, ` +
+                `"shortCloseReason" = $4 ` +
+                `WHERE i.tenant_id = $1 AND i.id = $2 RETURNING i.id AS "id"`,
+              [
+                tenantId, pi.id, remaining,
+                `PO cancelled: ${reason.trim()}`,
+              ],
+            );
+            closedQty += remaining;
+          }
+        }
+        await this.setPurchaseStatusInTx(tx, tenantId, id, 'cancelled');
+        await this.insertEventInTx(
+          tx, tenantId, id, 'cancelled',
+          `Purchase cancelled (${closedQty} outstanding unit(s) short-closed): ${reason.trim()}`,
+          { closedQty, reason: reason.trim() },
+          userId,
+        );
+        const out = await this.findOneInTx(tx, tenantId, id);
+        if (!out)
+          throw new NotFoundException(`Purchase with ID ${id} not found`);
+        return out;
       },
       WRITE_OPTIONS,
     );

@@ -5,6 +5,15 @@ import type { ClosureFlagsService, ClosureKey } from '../database/flags';
 import { getTenantContext, requireTenantId } from '../tenancy/tenant-context';
 import type { TenantTx } from '../database/database.types';
 import { normalizePhone } from '../common/utils/phone-utils';
+import {
+  addMoney,
+  divMoney,
+  money,
+  mulMoney,
+  roundMoney,
+  subMoney,
+  type MoneyValue,
+} from '../common/finance/money';
 import { extractScanIdentifier } from '../scanner/scanner-resolver';
 import { phoneSpellings } from './order-search';
 
@@ -289,6 +298,32 @@ export function selectOrdersWrites(
   if (!repository) {
     throw new Error(
       'Closure "orders.writes" is enabled but DatabaseService is not wired ' +
+        'into OrdersModule; refusing to silently fall back to Prisma',
+    );
+  }
+  return { repository, tenantId: requireTenantId() };
+}
+
+/**
+ * Packet23-B harder-write selection (granular keys, flag OFF;
+ * registry/env companions land in coordinator integration,
+ * cast until then): 'orders.update' (non-item/customer/
+ * payment updateOrder slice + manual add/remove item) and
+ * 'orders.status-transition' (non-stock status targets +
+ * submitPaymentProof). Never the coarse 'orders.writes'
+ * cohort. Enabled-but-unwired throws, never silent Prisma.
+ */
+export function selectOrdersHarder(
+  flags: ClosureFlagsService | undefined,
+  repository: OrdersDrizzleRepository | undefined,
+  key: 'orders.update' | 'orders.status-transition',
+): { repository: OrdersDrizzleRepository; tenantId: string } | null {
+  if (!flags) return null;
+  const tenantId = getTenantContext()?.tenantId;
+  if (!flags.isClosureEnabled(key as ClosureKey, tenantId)) return null;
+  if (!repository) {
+    throw new Error(
+      `Closure "${key}" is enabled but DatabaseService is not wired ` +
         'into OrdersModule; refusing to silently fall back to Prisma',
     );
   }
@@ -664,37 +699,51 @@ export interface OrderListPlan {
   dateTo?: Date;
 }
 
-
 /** findOne item product select (+ category name). */
 const DETAIL_PRODUCT_SPEC: ColSpec[] = [
-  ['id', 'id', 'v'], ['name', 'name', 'v'], ['sku', 'sku', 'v'],
-  ['images', 'images', 'j'], ['slug', 'slug', 'v'],
+  ['id', 'id', 'v'],
+  ['name', 'name', 'v'],
+  ['sku', 'sku', 'v'],
+  ['images', 'images', 'j'],
+  ['slug', 'slug', 'v'],
   ['customizations', 'customizations', 'j'],
 ];
 const COMBO_SELECT_SPEC: ColSpec[] = [
-  ['id', 'id', 'v'], ['name', 'name', 'v'],
+  ['id', 'id', 'v'],
+  ['name', 'name', 'v'],
 ];
 /** exchangeOfOrder select (Decimal exact). */
 const EXCHANGE_ORDER_SPEC: ColSpec[] = [
-  ['id', 'id', 'v'], ['displayId', 'displayId', 'v'],
-  ['kind', 'kind', 'e'], ['subtotal', 'subtotal', 'd'],
+  ['id', 'id', 'v'],
+  ['displayId', 'displayId', 'v'],
+  ['kind', 'kind', 'e'],
+  ['subtotal', 'subtotal', 'd'],
   ['shippingCharge', 'shippingCharge', 'd'],
-  ['discount', 'discount', 'd'], ['discountType', 'discountType', 'v'],
+  ['discount', 'discount', 'd'],
+  ['discountType', 'discountType', 'v'],
   ['total', 'total', 'd'],
 ];
 const STATUS_SELECT_SPEC: ColSpec[] = [
-  ['id', 'id', 'v'], ['name', 'name', 'v'], ['color', 'color', 'v'],
+  ['id', 'id', 'v'],
+  ['name', 'name', 'v'],
+  ['color', 'color', 'v'],
 ];
 const EXCHANGE_ITEM_SPEC: ColSpec[] = [
-  ['productId', 'productId', 'v'], ['variantId', 'variantId', 'v'],
-  ['quantity', 'quantity', 'v'], ['price', 'price', 'd'],
+  ['productId', 'productId', 'v'],
+  ['variantId', 'variantId', 'v'],
+  ['quantity', 'quantity', 'v'],
+  ['price', 'price', 'd'],
 ];
 const EXCHANGE_PRODUCT_SPEC: ColSpec[] = [
-  ['id', 'id', 'v'], ['name', 'name', 'v'], ['sku', 'sku', 'v'],
+  ['id', 'id', 'v'],
+  ['name', 'name', 'v'],
+  ['sku', 'sku', 'v'],
   ['images', 'images', 'j'],
 ];
 const EXCHANGE_VARIANT_SPEC: ColSpec[] = [
-  ['id', 'id', 'v'], ['sku', 'sku', 'v'], ['image', 'image', 'v'],
+  ['id', 'id', 'v'],
+  ['sku', 'sku', 'v'],
+  ['image', 'image', 'v'],
   ['images', 'images', 'j'],
 ];
 const RECEIVED_RETURN_STATUSES = ['RECEIVED', 'RESTOCKED', 'CLOSED'];
@@ -1956,9 +2005,7 @@ export class OrdersDrizzleRepository {
       const variants = await this.variantsTx(tx, tenantId, variantIds);
       // variant.product { id, variants: active select + attr chain }
       const variantProductIds = [
-        ...new Set(
-          [...variants.values()].map((v) => v.productId as string),
-        ),
+        ...new Set([...variants.values()].map((v) => v.productId as string)),
       ];
       const activeByProduct = new Map<string, Row[]>();
       if (variantProductIds.length > 0) {
@@ -2165,7 +2212,10 @@ export class OrdersDrizzleRepository {
         'SELECT id, email FROM "User" WHERE tenant_id = $1 AND id = ANY($2::text[])',
         [tenantId, ids],
       );
-      return rows.map((r) => ({ id: r.id as string, email: r.email as string }));
+      return rows.map((r) => ({
+        id: r.id as string,
+        email: r.email as string,
+      }));
     });
   }
 
@@ -2393,7 +2443,9 @@ export class OrdersDrizzleRepository {
           )}::timestamp`,
         );
       if ('revenueDateSource' in patch)
-        sets.push(`"revenueDateSource" = ${bind(patch.revenueDateSource ?? null)}`);
+        sets.push(
+          `"revenueDateSource" = ${bind(patch.revenueDateSource ?? null)}`,
+        );
       const rows = await tx.query(
         `UPDATE "Order" AS o SET ${sets.join(', ')} ` +
           `WHERE o.tenant_id = $1 AND o.id = $2 RETURNING o.id`,
@@ -2435,9 +2487,7 @@ export class OrdersDrizzleRepository {
       sortOrder?: number;
     },
   ): Promise<
-    | { kind: 'ok'; row: Row }
-    | { kind: 'missing' }
-    | { kind: 'invalid-next' }
+    { kind: 'ok'; row: Row } | { kind: 'missing' } | { kind: 'invalid-next' }
   > {
     return this.write(tenantId, async (tx) => {
       const found = await tx.query(
@@ -2684,8 +2734,7 @@ export class OrdersDrizzleRepository {
           'WHERE u.tenant_id = $1 AND u.id = $2',
         [tenantId, userId],
       );
-      const baId =
-        (profile[0]?.betterAuthUserId as string | null) ?? userId;
+      const baId = (profile[0]?.betterAuthUserId as string | null) ?? userId;
       const emp = await tx.query(
         'SELECT e.id FROM "Employee" AS e ' +
           'WHERE e.tenant_id = $1 AND e."betterAuthUserId" = $2',
@@ -2886,16 +2935,11 @@ export class OrdersDrizzleRepository {
           [tenantId, actorList],
         );
         const employeeIdByCentralId = new Map(
-          byProfile.map((e) => [
-            e.betterAuthUserId as string,
-            e.id as string,
-          ]),
+          byProfile.map((e) => [e.betterAuthUserId as string, e.id as string]),
         );
         for (const p of profilesByEmail) {
           if (!p.betterAuthUserId) continue;
-          const empId = employeeIdByCentralId.get(
-            p.betterAuthUserId as string,
-          );
+          const empId = employeeIdByCentralId.get(p.betterAuthUserId as string);
           if (empId) employeesByActor.set(p.email as string, empId);
         }
         for (const emp of byProfile) {
@@ -2909,6 +2953,682 @@ export class OrdersDrizzleRepository {
         }
       }
       return { orders, existing, employeesByActor };
+    });
+  }
+
+  // ── Packet23-B harder writes (granular keys, flag OFF) ────
+  // 'orders.update': updateOrder slice with items/customerInfo/
+  // paymentOptionType absent (single order-row write; the
+  // items-bearing branch re-reserves stock and the customer/
+  // payment branches write profile/payment rows — all pinned
+  // Prisma) + manual addItem/removeItem (manual lines skip
+  // every stock path by construction: resolveAndApplyStock
+  // early-returns on productId null). 'orders.status-
+  // transition': updateStatus/transitionOrderStatus targets
+  // with NO stock side effect + submitPaymentProof. Stock
+  // targets (Confirmed/Cancelled/Delivered/Returned/Return
+  // Pending/Hold-from-Cancelled-or-Confirmed), caller-tx
+  // calls, bulkStatusChange, verifyPayment (Confirmed leg),
+  // cancelByCustomer, partial returns and create() (stock
+  // reserve + coupon/counter exactly-once + payment +
+  // tracking in one 2.2k-line closure) stay Prisma-pinned.
+  // Money: exact bignumber, rounding-once HALF_UP 2dp at the
+  // persist boundary (Boss DEC-13/#32); totals recomputed
+  // in-tx from stored exact item strings, never service
+  // floats. Every query tenant_id = $1 + withTenant RLS.
+
+  /** Exact totals from stored lines (price*qty + addon). */
+  private async exactTotalsTx(
+    tx: Tx,
+    tenantId: string,
+    orderId: string,
+    shippingCharge: string,
+    discount: string,
+    discountType: string,
+  ): Promise<{ subtotal: string; total: string }> {
+    const rows = await tx.query(
+      'SELECT i.price::text AS price, i.quantity, ' +
+        'i."addonAmount"::text AS "addonAmount" FROM "OrderItem" AS i ' +
+        'WHERE i.tenant_id = $1 AND i."orderId" = $2',
+      [tenantId, orderId],
+    );
+    let subtotal: MoneyValue = money('0');
+    for (const r of rows) {
+      subtotal = addMoney(
+        subtotal,
+        addMoney(
+          mulMoney(r.price as string, String(r.quantity)),
+          (r.addonAmount as string | null) ?? '0',
+        ),
+      );
+    }
+    const effective =
+      discountType === 'percentage'
+        ? divMoney(mulMoney(subtotal, discount), '100')
+        : money(discount);
+    let total = subMoney(addMoney(subtotal, shippingCharge), effective);
+    if (total.isNegative()) total = money('0');
+    return {
+      subtotal: roundMoney(subtotal).toFixed(2),
+      total: roundMoney(total).toFixed(2),
+    };
+  }
+
+  private async statusRowTx(
+    tx: Tx,
+    tenantId: string,
+    statusId: string | null,
+  ): Promise<Row | null> {
+    if (!statusId) return null;
+    const rows = await tx.query(
+      `SELECT ${colsSql('s', ORDER_STATUS_SPEC)} ` +
+        'FROM "OrderStatus" AS s WHERE s.tenant_id = $1 AND s.id = $2',
+      [tenantId, statusId],
+    );
+    return rows.length ? mapSpecRow(rows[0], ORDER_STATUS_SPEC) : null;
+  }
+
+  private async customerSelectTx(
+    tx: Tx,
+    tenantId: string,
+    customerId: string | null,
+    spec: ColSpec[],
+  ): Promise<Row | null> {
+    if (!customerId) return null;
+    const rows = await tx.query(
+      `SELECT ${colsSql('c', spec)} FROM "CustomerProfile" AS c ` +
+        'WHERE c.tenant_id = $1 AND c.id = $2',
+      [tenantId, customerId],
+    );
+    return rows.length ? mapSpecRow(rows[0], spec) : null;
+  }
+
+  /** updateOrder return include (customer/status/shipment/
+   * assignee/items+product/payments/dispatches desc). */
+  private async updateIncludeTx(
+    tx: Tx,
+    tenantId: string,
+    order: Row,
+  ): Promise<Row> {
+    const orderId = order.id as string;
+    const items = await this.itemsTx(tx, tenantId, [orderId], 'my');
+    const payments = await this.paymentsTx(tx, tenantId, [orderId]);
+    const dispatches = await this.dispatchesTx(tx, tenantId, [orderId]);
+    const shipments = await this.shipmentsTx(tx, tenantId, [orderId]);
+    let assignee: Row | null = null;
+    if (order.assignedToId) {
+      const rows = await tx.query(
+        `SELECT ${colsSql('u', USER_SELECT_SPEC)} FROM "User" AS u ` +
+          'WHERE u.tenant_id = $1 AND u.id = $2',
+        [tenantId, order.assignedToId],
+      );
+      assignee = rows.length ? mapSpecRow(rows[0], USER_SELECT_SPEC) : null;
+    }
+    return {
+      ...order,
+      customer: await this.customerSelectTx(
+        tx,
+        tenantId,
+        order.customerId as string | null,
+        CUSTOMER_SELECT_SPEC,
+      ),
+      status: await this.statusRowTx(
+        tx,
+        tenantId,
+        order.statusId as string | null,
+      ),
+      shipment: shipments.get(orderId) ?? null,
+      assignee,
+      items: items.get(orderId) ?? [],
+      payments: payments.get(orderId) ?? [],
+      dispatches: dispatches.get(orderId) ?? [],
+    };
+  }
+
+  /**
+   * orders.update — updateOrder non-item/customer/payment
+   * slice. Patch money arrives as exact decimal strings
+   * (service String(dtoNumber)); absent fields keep stored
+   * values, read in-tx for the totals recompute.
+   */
+  async updateOrderHarder(
+    tenantId: string,
+    orderId: string,
+    patch: {
+      timeline: unknown[];
+      shippingCharge?: string;
+      shippingChargeOverridden?: boolean;
+      selectedShippingOptionId?: string | null;
+      discount?: string;
+      discountType?: string;
+      customerNotes?: string;
+      officeNotes?: string;
+      shippingAddress?: unknown;
+      billingAddress?: unknown;
+      shippingCost?: string | null;
+      shippingCostSource?: string | null;
+      assignedToId?: string;
+      assignedAt?: Date;
+    },
+  ): Promise<Row> {
+    return this.write(tenantId, async (tx) => {
+      const found = await tx.query(
+        'SELECT o."shippingCharge"::text AS "shippingCharge", ' +
+          'o.discount::text AS discount, o."discountType" ' +
+          'FROM "Order" AS o WHERE o.tenant_id = $1 AND o.id = $2',
+        [tenantId, orderId],
+      );
+      if (found.length === 0)
+        throw codedError('P2025', 'Record to update not found (Order)');
+      const shipping =
+        patch.shippingCharge ?? (found[0].shippingCharge as string);
+      const discount = patch.discount ?? (found[0].discount as string);
+      const discountType =
+        patch.discountType ??
+        (found[0].discountType as string | null) ??
+        'flat';
+      const totals = await this.exactTotalsTx(
+        tx,
+        tenantId,
+        orderId,
+        shipping,
+        discount,
+        discountType,
+      );
+      const params: unknown[] = [tenantId, orderId];
+      const bind = (v: unknown) => {
+        params.push(v);
+        return `$${params.length}`;
+      };
+      const sets = [
+        `subtotal = ${bind(totals.subtotal)}::numeric`,
+        `total = ${bind(totals.total)}::numeric`,
+        `timeline = ${bind(JSON.stringify(patch.timeline))}::jsonb`,
+        `"updatedAt" = ${NOW_UTC}`,
+      ];
+      if (patch.shippingCharge !== undefined)
+        sets.push(
+          `"shippingCharge" = ${bind(roundMoney(patch.shippingCharge).toFixed(2))}::numeric`,
+        );
+      if (patch.shippingChargeOverridden !== undefined)
+        sets.push(
+          `"shippingChargeOverridden" = ${bind(patch.shippingChargeOverridden)}`,
+        );
+      if (patch.selectedShippingOptionId !== undefined)
+        sets.push(
+          `"selectedShippingOptionId" = ${bind(patch.selectedShippingOptionId)}`,
+        );
+      if (patch.discount !== undefined)
+        sets.push(
+          `discount = ${bind(roundMoney(patch.discount).toFixed(2))}::numeric`,
+        );
+      if (patch.discountType !== undefined)
+        sets.push(`"discountType" = ${bind(patch.discountType)}`);
+      if (patch.customerNotes !== undefined)
+        sets.push(`"customerNotes" = ${bind(patch.customerNotes)}`);
+      if (patch.officeNotes !== undefined)
+        sets.push(`"officeNotes" = ${bind(patch.officeNotes)}`);
+      if (patch.shippingAddress !== undefined)
+        sets.push(
+          `"shippingAddress" = ${bind(JSON.stringify(patch.shippingAddress))}::jsonb`,
+        );
+      if (patch.billingAddress !== undefined)
+        sets.push(
+          `"billingAddress" = ${bind(JSON.stringify(patch.billingAddress))}::jsonb`,
+        );
+      if (patch.shippingCost !== undefined)
+        sets.push(
+          `"shippingCost" = ${bind(
+            patch.shippingCost === null
+              ? null
+              : roundMoney(patch.shippingCost).toFixed(2),
+          )}::numeric`,
+        );
+      if (patch.shippingCostSource !== undefined)
+        sets.push(`"shippingCostSource" = ${bind(patch.shippingCostSource)}`);
+      if (patch.assignedToId !== undefined) {
+        sets.push(`"assignedToId" = ${bind(patch.assignedToId)}`);
+        sets.push(
+          `"assignedAt" = ${bind(
+            patch.assignedAt ? wallTime(patch.assignedAt) : null,
+          )}::timestamp`,
+        );
+      }
+      let rows: Row[];
+      try {
+        rows = await tx.query(
+          `UPDATE "Order" AS o SET ${sets.join(', ')} ` +
+            'WHERE o.tenant_id = $1 AND o.id = $2 ' +
+            `RETURNING ${colsSql('o', ORDER_SPEC)}`,
+          params,
+        );
+      } catch (err) {
+        rethrowMapped(err);
+      }
+      if (rows.length === 0)
+        throw codedError('P2025', 'Record to update not found (Order)');
+      return this.updateIncludeTx(tx, tenantId, mapOrderRow(rows[0]));
+    });
+  }
+
+  /** Shared manual-item order rewrite + items include. */
+  private async manualItemOrderTx(
+    tx: Tx,
+    tenantId: string,
+    orderId: string,
+    timeline: unknown[],
+    assign: { assignedToId: string; assignedAt: Date } | null,
+  ): Promise<Row> {
+    const found = await tx.query(
+      'SELECT o."shippingCharge"::text AS "shippingCharge", ' +
+        'o.discount::text AS discount, o."discountType" ' +
+        'FROM "Order" AS o WHERE o.tenant_id = $1 AND o.id = $2',
+      [tenantId, orderId],
+    );
+    if (found.length === 0)
+      throw codedError('P2025', 'Record to update not found (Order)');
+    const totals = await this.exactTotalsTx(
+      tx,
+      tenantId,
+      orderId,
+      found[0].shippingCharge as string,
+      found[0].discount as string,
+      (found[0].discountType as string | null) ?? 'flat',
+    );
+    const params: unknown[] = [
+      tenantId,
+      orderId,
+      totals.subtotal,
+      totals.total,
+      JSON.stringify(timeline),
+    ];
+    const sets = [
+      'subtotal = $3::numeric',
+      'total = $4::numeric',
+      'timeline = $5::jsonb',
+      `"updatedAt" = ${NOW_UTC}`,
+    ];
+    if (assign) {
+      params.push(assign.assignedToId, wallTime(assign.assignedAt));
+      sets.push('"assignedToId" = $6', '"assignedAt" = $7::timestamp');
+    }
+    const rows = await tx.query(
+      `UPDATE "Order" AS o SET ${sets.join(', ')} ` +
+        'WHERE o.tenant_id = $1 AND o.id = $2 ' +
+        `RETURNING ${colsSql('o', ORDER_SPEC)}`,
+      params,
+    );
+    if (rows.length === 0)
+      throw codedError('P2025', 'Record to update not found (Order)');
+    const items = await this.itemsTx(tx, tenantId, [orderId], 'my');
+    return { ...mapOrderRow(rows[0]), items: items.get(orderId) ?? [] };
+  }
+
+  /** orders.update — addItem manual branch (no stock leg). */
+  async addManualItem(
+    tenantId: string,
+    orderId: string,
+    item: {
+      manualName: string;
+      quantity: number;
+      price: string;
+      costSnapshot: string;
+      costType: string;
+    },
+    timeline: unknown[],
+    assign: { assignedToId: string; assignedAt: Date } | null,
+  ): Promise<Row> {
+    return this.write(tenantId, async (tx) => {
+      try {
+        await tx.query(
+          'INSERT INTO "OrderItem" AS i (tenant_id, id, "orderId", ' +
+            '"productId", "variantId", quantity, price, "isManual", ' +
+            '"manualName", "costSnapshot", "costType", "createdAt") ' +
+            'VALUES ($1, $2, $3, NULL, NULL, $4, $5::numeric, true, ' +
+            `$6, $7::numeric, $8, ${NOW_UTC}) RETURNING i.id`,
+          [
+            tenantId,
+            randomUUID(),
+            orderId,
+            item.quantity,
+            roundMoney(item.price).toFixed(2),
+            item.manualName,
+            roundMoney(item.costSnapshot).toFixed(2),
+            item.costType,
+          ],
+        );
+      } catch (err) {
+        rethrowMapped(err);
+      }
+      return this.manualItemOrderTx(tx, tenantId, orderId, timeline, assign);
+    });
+  }
+
+  /**
+   * orders.update — removeItem manual branch. Conditional
+   * delete (manual + product-less) is the stock-free proof;
+   * 0 rows = null (service 404s; Prisma deleted by id only
+   * after its pre-read — pinned hardening).
+   */
+  async removeManualItem(
+    tenantId: string,
+    orderId: string,
+    itemId: string,
+    timeline: unknown[],
+    assign: { assignedToId: string; assignedAt: Date } | null,
+  ): Promise<Row | null> {
+    return this.write(tenantId, async (tx) => {
+      const deleted = await tx.query(
+        'DELETE FROM "OrderItem" AS i WHERE i.tenant_id = $1 ' +
+          'AND i."orderId" = $2 AND i.id = $3 AND i."isManual" = true ' +
+          'AND i."productId" IS NULL RETURNING i.id',
+        [tenantId, orderId, itemId],
+      );
+      if (deleted.length === 0) return null;
+      return this.manualItemOrderTx(tx, tenantId, orderId, timeline, assign);
+    });
+  }
+
+  /** Employee resolution inside the transition tx (same
+   * three-shape lookup as OrderStaffPerformanceService). */
+  private async resolveEmployeeTx(
+    tx: Tx,
+    tenantId: string,
+    userId: string,
+  ): Promise<string | null> {
+    const direct = await tx.query(
+      'SELECT e.id FROM "Employee" AS e ' +
+        'WHERE e.tenant_id = $1 AND e.id = $2',
+      [tenantId, userId],
+    );
+    if (direct.length) return direct[0].id as string;
+    const profile = await tx.query(
+      'SELECT u."betterAuthUserId" FROM "User" AS u ' +
+        'WHERE u.tenant_id = $1 AND u.id = $2',
+      [tenantId, userId],
+    );
+    const baId = (profile[0]?.betterAuthUserId as string | null) ?? userId;
+    const emp = await tx.query(
+      'SELECT e.id FROM "Employee" AS e ' +
+        'WHERE e.tenant_id = $1 AND e."betterAuthUserId" = $2',
+      [tenantId, baId],
+    );
+    if (emp.length) return emp[0].id as string;
+    const byEmail = await tx.query(
+      'SELECT u."betterAuthUserId" FROM "User" AS u ' +
+        'WHERE u.tenant_id = $1 AND u.email = $2',
+      [tenantId, userId],
+    );
+    if (!byEmail[0]?.betterAuthUserId) return null;
+    const empByEmail = await tx.query(
+      'SELECT e.id FROM "Employee" AS e ' +
+        'WHERE e.tenant_id = $1 AND e."betterAuthUserId" = $2',
+      [tenantId, byEmail[0].betterAuthUserId],
+    );
+    return empByEmail.length ? (empByEmail[0].id as string) : null;
+  }
+
+  /**
+   * orders.status-transition — one conditional status write
+   * in one withTenant tx: transition-actor GUCs (tx-local,
+   * trigger attribution identical), order update guarded on
+   * the expected from-status (Prisma updated unconditionally
+   * after a pre-read — concurrent-transition last-wins is
+   * refused here, pinned hardening; 0 rows = null), trigger
+   * transition-id readback, staff event. Tracking capture
+   * is NOT in this tx (service fires post-commit; lifecycle
+   * events are unmapped for every target admitted here, so
+   * only a tenant-configured validated-Purchase status can
+   * capture — atomicity window pinned). withItems is the
+   * in-tx snapshot that capture consumes.
+   */
+  async statusTransition(
+    tenantId: string,
+    input: {
+      orderId: string;
+      fromStatusId: string;
+      toStatusId: string;
+      toStatusName: string;
+      timeline?: unknown[];
+      recognition?: {
+        firstDeliveredAt?: Date | null;
+        revenueDate?: Date | null;
+        revenueDateSource?: string | null;
+      };
+      assign?: { assignedToId: string; assignedAt: Date } | null;
+      paymentStatus?: string;
+      paymentProof?: unknown;
+      actor: {
+        userId: string | null;
+        actorType: string;
+        note: string | null;
+        source: string;
+      };
+      staffEvent?: {
+        userId: string;
+        action: string;
+        fromStatus: string;
+        toStatus: string;
+        note: string;
+      } | null;
+      include: 'status' | 'proof' | 'none';
+    },
+  ): Promise<{
+    order: Row;
+    transitionId: string | null;
+    withItems: Row;
+  } | null> {
+    return this.write(tenantId, async (tx) => {
+      await tx.query(
+        "SELECT set_config('app.tenant_id', $1, true), " +
+          "set_config('app.transition_actor_user_id', $2, true), " +
+          "set_config('app.transition_actor_type', $3, true), " +
+          "set_config('app.transition_note', $4, true), " +
+          "set_config('app.transition_source', $5, true), " +
+          "set_config('app.transition_idempotency_key', '', true)",
+        [
+          tenantId,
+          input.actor.userId ?? '',
+          input.actor.actorType,
+          input.actor.note ?? '',
+          input.actor.source,
+        ],
+      );
+      const params: unknown[] = [tenantId, input.orderId, input.fromStatusId];
+      const bind = (v: unknown) => {
+        params.push(v);
+        return `$${params.length}`;
+      };
+      const sets = [
+        `"statusId" = ${bind(input.toStatusId)}`,
+        `"updatedAt" = ${NOW_UTC}`,
+      ];
+      if (input.timeline !== undefined)
+        sets.push(`timeline = ${bind(JSON.stringify(input.timeline))}::jsonb`);
+      const rec = input.recognition ?? {};
+      if ('firstDeliveredAt' in rec)
+        sets.push(
+          `"firstDeliveredAt" = ${bind(rec.firstDeliveredAt ? wallTime(rec.firstDeliveredAt) : null)}::timestamp`,
+        );
+      if ('revenueDate' in rec)
+        sets.push(
+          `"revenueDate" = ${bind(rec.revenueDate ? wallTime(rec.revenueDate) : null)}::timestamp`,
+        );
+      if ('revenueDateSource' in rec)
+        sets.push(
+          `"revenueDateSource" = ${bind(rec.revenueDateSource ?? null)}`,
+        );
+      if (input.assign) {
+        sets.push(`"assignedToId" = ${bind(input.assign.assignedToId)}`);
+        sets.push(
+          `"assignedAt" = ${bind(wallTime(input.assign.assignedAt))}::timestamp`,
+        );
+      }
+      if (input.paymentStatus !== undefined)
+        sets.push(
+          `"paymentStatus" = ${bind(input.paymentStatus)}::"PaymentStatus"`,
+        );
+      if (input.paymentProof !== undefined)
+        sets.push(
+          `"paymentProof" = ${bind(JSON.stringify(input.paymentProof))}::jsonb`,
+        );
+      let rows: Row[];
+      try {
+        rows = await tx.query(
+          `UPDATE "Order" AS o SET ${sets.join(', ')} ` +
+            'WHERE o.tenant_id = $1 AND o.id = $2 AND o."statusId" = $3 ' +
+            `RETURNING ${colsSql('o', ORDER_SPEC)}`,
+          params,
+        );
+      } catch (err) {
+        rethrowMapped(err);
+      }
+      if (rows.length === 0) return null;
+      const order = mapOrderRow(rows[0]);
+
+      let transitionId: string | null = null;
+      const reg = await tx.query(
+        'SELECT ($1::text IS NOT NULL) AND ' +
+          `to_regclass('"OrderStatusTransition"') IS NOT NULL AS ok`,
+        [tenantId],
+      );
+      if (reg[0]?.ok) {
+        const tRows = await tx.query(
+          'SELECT t.id FROM "OrderStatusTransition" AS t ' +
+            'WHERE t.tenant_id = $1 AND t."orderId" = $2 ' +
+            'AND t."toStatus" = $3 ' +
+            'ORDER BY t."occurredAt" DESC, t."createdAt" DESC, t.id DESC ' +
+            'LIMIT 1',
+          [tenantId, input.orderId, input.toStatusName],
+        );
+        transitionId = tRows.length ? (tRows[0].id as string) : null;
+      }
+
+      if (input.staffEvent) {
+        // Prisma recordStaffEvent swallows ledger failures so
+        // they never fail the transition; SAVEPOINT keeps that
+        // semantics without poisoning the transition tx.
+        await tx.query('SAVEPOINT packet23_staff_event', []);
+        try {
+          const employeeId = await this.resolveEmployeeTx(
+            tx,
+            tenantId,
+            input.staffEvent.userId,
+          );
+          try {
+            await tx.query(
+              'INSERT INTO "OrderStaffEvent" AS e (tenant_id, id, ' +
+                '"orderId", "employeeId", "userId", action, "fromStatus", ' +
+                '"toStatus", note, metadata, "createdAt") VALUES ' +
+                `($1, $2, $3, $4, $5, $6, $7, $8, $9, '{}'::jsonb, ${NOW_UTC}) ` +
+                'RETURNING e.id',
+              [
+                tenantId,
+                randomUUID(),
+                input.orderId,
+                employeeId,
+                input.staffEvent.userId,
+                input.staffEvent.action,
+                input.staffEvent.fromStatus,
+                input.staffEvent.toStatus,
+                input.staffEvent.note,
+              ],
+            );
+          } catch (err) {
+            rethrowMapped(err);
+          }
+          await tx.query('RELEASE SAVEPOINT packet23_staff_event', []);
+        } catch {
+          await tx.query('ROLLBACK TO SAVEPOINT packet23_staff_event', []);
+          await tx.query('RELEASE SAVEPOINT packet23_staff_event', []);
+        }
+      }
+
+      // Tracking snapshot shape (items+product/combo/variant,
+      // customer full, payments) read in-tx.
+      const itemRows = await tx.query(
+        `SELECT ${colsSql('i', ORDER_ITEM_SPEC)}, ` +
+          'p.id AS "prod__id", p.name AS "prod__name", ' +
+          'p.sku AS "prod__sku", cat.name AS "cat__name", ' +
+          'cb.id AS "combo__id", cb.name AS "combo__name", ' +
+          'v.id AS "var__id", v.sku AS "var__sku" ' +
+          'FROM "OrderItem" AS i ' +
+          'LEFT JOIN "Product" AS p ON p.tenant_id = $1 AND p.id = i."productId" ' +
+          'LEFT JOIN "Category" AS cat ON cat.tenant_id = $1 AND cat.id = p."categoryId" ' +
+          'LEFT JOIN "Combo" AS cb ON cb.tenant_id = $1 AND cb.id = i."comboId" ' +
+          'LEFT JOIN "ProductVariant" AS v ON v.tenant_id = $1 AND v.id = i."variantId" ' +
+          'WHERE i.tenant_id = $1 AND i."orderId" = $2 ' +
+          'ORDER BY i."createdAt" ASC, i.id ASC',
+        [tenantId, input.orderId],
+      );
+      const items = itemRows.map((r) => ({
+        ...mapSpecRow(r, ORDER_ITEM_SPEC),
+        product:
+          r.prod__id == null
+            ? null
+            : {
+                id: r.prod__id,
+                name: r.prod__name,
+                sku: r.prod__sku ?? null,
+                category: r.cat__name == null ? null : { name: r.cat__name },
+              },
+        combo:
+          r.combo__id == null ? null : { id: r.combo__id, name: r.combo__name },
+        variant:
+          r.var__id == null ? null : { id: r.var__id, sku: r.var__sku ?? null },
+      }));
+      const payments = await this.paymentsTx(tx, tenantId, [input.orderId]);
+      const customer = await this.customerSelectTx(
+        tx,
+        tenantId,
+        order.customerId as string | null,
+        [
+          ['tenantId', 'tenant_id', 'v'],
+          ['id', 'id', 'v'],
+          ['betterAuthUserId', 'betterAuthUserId', 'v'],
+          ['externalId', 'externalId', 'v'],
+          ['phone', 'phone', 'v'],
+          ['email', 'email', 'v'],
+          ['name', 'name', 'v'],
+          ['dateOfBirth', 'dateOfBirth', 'T'],
+          ['company', 'company', 'v'],
+          ['createdAt', 'createdAt', 't'],
+          ['updatedAt', 'updatedAt', 't'],
+          ['lastOrderIp', 'lastOrderIp', 'v'],
+          ['lastOrderAt', 'lastOrderAt', 'T'],
+        ],
+      );
+      const withItems: Row = {
+        ...order,
+        items,
+        customer,
+        payments: payments.get(input.orderId) ?? [],
+      };
+
+      let shaped: Row = order;
+      if (input.include === 'status') {
+        shaped = {
+          ...order,
+          status: await this.statusRowTx(tx, tenantId, input.toStatusId),
+          customer: await this.customerSelectTx(
+            tx,
+            tenantId,
+            order.customerId as string | null,
+            [
+              ['id', 'id', 'v'],
+              ['name', 'name', 'v'],
+            ],
+          ),
+          payments: payments.get(input.orderId) ?? [],
+        };
+      } else if (input.include === 'proof') {
+        shaped = {
+          ...order,
+          status: await this.statusRowTx(tx, tenantId, input.toStatusId),
+          payments: payments.get(input.orderId) ?? [],
+        };
+      }
+      return { order: shaped, transitionId, withItems };
     });
   }
 }

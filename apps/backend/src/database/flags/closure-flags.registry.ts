@@ -1087,6 +1087,156 @@ export const CLOSURE_REGISTRY = {
       'purchases money closure (packet22, create + items-bearing update totals, counter mint; GRN stock legs pinned) served by Drizzle instead of Prisma.',
     expiry: 'Remove with the purchases Prisma create path at L3.',
   },
+  'stock.managed-operate': {
+    owner: 'drizzle-migration',
+    packetId: 'packet23',
+    description:
+      'stock.managed-operate harder stock/orders closure (packet23, exact-money where money) served by Drizzle instead of Prisma.',
+    expiry: 'Remove with the stock.managed-operate Prisma path at L3.',
+  },
+  'stock.physical-operate': {
+    owner: 'drizzle-migration',
+    packetId: 'packet23',
+    description:
+      'stock.physical-operate harder stock/orders closure (packet23, exact-money where money) served by Drizzle instead of Prisma.',
+    expiry: 'Remove with the stock.physical-operate Prisma path at L3.',
+  },
+  'stock.physical-bulk-adjust': {
+    owner: 'drizzle-migration',
+    packetId: 'packet23',
+    description:
+      'stock.physical-bulk-adjust harder stock/orders closure (packet23, exact-money where money) served by Drizzle instead of Prisma.',
+    expiry: 'Remove with the stock.physical-bulk-adjust Prisma path at L3.',
+  },
+  'stock.physical-reservation': {
+    owner: 'drizzle-migration',
+    packetId: 'packet23',
+    description:
+      'stock.physical-reservation harder stock/orders closure (packet23, exact-money where money) served by Drizzle instead of Prisma.',
+    expiry: 'Remove with the stock.physical-reservation Prisma path at L3.',
+  },
+  'stock.costing-fifo': {
+    owner: 'drizzle-migration',
+    packetId: 'packet23',
+    description:
+      'stock.costing-fifo harder stock/orders closure (packet23, exact-money where money) served by Drizzle instead of Prisma.',
+    expiry: 'Remove with the stock.costing-fifo Prisma path at L3.',
+  },
+  'inventory.adjust': {
+    owner: 'drizzle-migration',
+    packetId: 'packet23',
+    description:
+      'inventory.adjust harder stock/orders closure (packet23, exact-money where money) served by Drizzle instead of Prisma.',
+    expiry: 'Remove with the inventory.adjust Prisma path at L3.',
+  },
+  'inventory.transfer': {
+    owner: 'drizzle-migration',
+    packetId: 'packet23',
+    description:
+      'inventory.transfer harder stock/orders closure (packet23, exact-money where money) served by Drizzle instead of Prisma.',
+    expiry: 'Remove with the inventory.transfer Prisma path at L3.',
+  },
+  'inventory.physical-adjust': {
+    owner: 'drizzle-migration',
+    packetId: 'packet23',
+    description:
+      'inventory.physical-adjust harder stock/orders closure (packet23, exact-money where money) served by Drizzle instead of Prisma.',
+    expiry: 'Remove with the inventory.physical-adjust Prisma path at L3.',
+  },
+  'orders.update': {
+    owner: 'drizzle-migration',
+    packetId: 'packet23',
+    description:
+      'orders.update harder stock/orders closure (packet23, exact-money where money) served by Drizzle instead of Prisma.',
+    expiry: 'Remove with the orders.update Prisma path at L3.',
+  },
+  'orders.status-transition': {
+    owner: 'drizzle-migration',
+    packetId: 'packet23',
+    description:
+      'orders.status-transition harder stock/orders closure (packet23, exact-money where money) served by Drizzle instead of Prisma.',
+    expiry: 'Remove with the orders.status-transition Prisma path at L3.',
+  },
+  'pos.session-open': {
+    owner: 'drizzle-migration',
+    packetId: 'packet23',
+    description:
+      'pos.session-open harder stock/orders closure (packet23, exact-money where money) served by Drizzle instead of Prisma.',
+    expiry: 'Remove with the pos.session-open Prisma path at L3.',
+  },
+  'pos.session-close': {
+    owner: 'drizzle-migration',
+    packetId: 'packet23',
+    description:
+      'pos.session-close harder stock/orders closure (packet23, exact-money where money) served by Drizzle instead of Prisma.',
+    expiry: 'Remove with the pos.session-close Prisma path at L3.',
+  },
+  'courier-settlement.adjustments': {
+    owner: 'drizzle-migration',
+    packetId: 'packet23',
+    description:
+      'courier-settlement.adjustments harder stock/orders closure (packet23, exact-money where money) served by Drizzle instead of Prisma.',
+    requires: ['accounting.journal-posting'],
+    expiry: 'Remove with the courier-settlement.adjustments Prisma path at L3.',
+  },
+  'courier-settlement.finalize': {
+    owner: 'drizzle-migration',
+    packetId: 'packet23',
+    description:
+      'courier-settlement.finalize harder stock/orders closure (packet23, exact-money where money) served by Drizzle instead of Prisma.',
+    requires: ['accounting.journal-posting'],
+    expiry: 'Remove with the courier-settlement.finalize Prisma path at L3.',
+  },
+  'courier-settlement.accounting-posting': {
+    owner: 'drizzle-migration',
+    packetId: 'packet23',
+    description:
+      'courier-settlement.accounting-posting harder stock/orders closure (packet23, exact-money where money) served by Drizzle instead of Prisma.',
+    requires: ['accounting.journal-posting'],
+    expiry: 'Remove with the courier-settlement.accounting-posting Prisma path at L3.',
+  },
+  'returns.create-adjust': {
+    owner: 'drizzle-migration',
+    packetId: 'packet23',
+    description:
+      'returns.create-adjust harder stock/orders closure (packet23, exact-money where money) served by Drizzle instead of Prisma.',
+    expiry: 'Remove with the returns.create-adjust Prisma path at L3.',
+  },
+  'returns.courier-upsert': {
+    owner: 'drizzle-migration',
+    packetId: 'packet23',
+    description:
+      'returns.courier-upsert harder stock/orders closure (packet23, exact-money where money) served by Drizzle instead of Prisma.',
+    expiry: 'Remove with the returns.courier-upsert Prisma path at L3.',
+  },
+  'exchange.display-id': {
+    owner: 'drizzle-migration',
+    packetId: 'packet23',
+    description:
+      'exchange.display-id harder stock/orders closure (packet23, exact-money where money) served by Drizzle instead of Prisma.',
+    expiry: 'Remove with the exchange.display-id Prisma path at L3.',
+  },
+  'reconciliation.run-claim': {
+    owner: 'drizzle-migration',
+    packetId: 'packet23',
+    description:
+      'reconciliation.run-claim harder stock/orders closure (packet23, exact-money where money) served by Drizzle instead of Prisma.',
+    expiry: 'Remove with the reconciliation.run-claim Prisma path at L3.',
+  },
+  'purchases.short-close': {
+    owner: 'drizzle-migration',
+    packetId: 'packet23',
+    description:
+      'purchases.short-close harder stock/orders closure (packet23, exact-money where money) served by Drizzle instead of Prisma.',
+    expiry: 'Remove with the purchases.short-close Prisma path at L3.',
+  },
+  'purchases.cancel': {
+    owner: 'drizzle-migration',
+    packetId: 'packet23',
+    description:
+      'purchases.cancel harder stock/orders closure (packet23, exact-money where money) served by Drizzle instead of Prisma.',
+    expiry: 'Remove with the purchases.cancel Prisma path at L3.',
+  },
 } as const satisfies Record<string, ClosureDefinition>;
 
 export type ClosureKey = keyof typeof CLOSURE_REGISTRY;

@@ -12,12 +12,18 @@ import { getTenantContext, requireTenantId } from '../tenancy/tenant-context';
  * with items/product/variant/attribute values (1), EXCHANGE
  * returns (1), dispatches for the children (1).
  *
+ * Packet23-D ('exchange.display-id', flag-off): ONLY the
+ * deriveExchangeDisplayId OrderCounter('Ex') mint — it already
+ * runs in its own transaction before the settlement tx on the
+ * Prisma path, so converting it splits no closure.
  * EXCLUSIONS — stay on Prisma pinned: createFromOrder() in full,
  * including every pre-read that gates the money/stock write
  * (original load, product/variant availability, recorded-paid
  * aggregate), the in-transaction FOR UPDATE settlement reads,
- * settle(), linkUnmatchedDispatches(), deriveExchangeDisplayId()
- * (counter upsert — exactly-once), and findById() (full-row Order
+ * settle() (money settlement inseparable from the stock
+ * reserve/verify legs in the same tx — stock pinned, so the
+ * whole closure stays Prisma), linkUnmatchedDispatches(), and
+ * findById() (full-row Order
  * include with payments/refunds, and it is also the post-write
  * read inside createFromOrder's return — converting it would
  * split that write closure). availableCredit() stays as the
@@ -67,6 +73,33 @@ export function selectExchangeReads(
       'Closure "exchange.reads" is enabled but DatabaseService is not ' +
         'wired into ExchangeModule; refusing to silently fall back ' +
         'to Prisma',
+    );
+  }
+  return { repository, tenantId: requireTenantId() };
+}
+
+const WRITE_OPTIONS = {
+  accessMode: 'read-write',
+  operationClass: 'write',
+} as const;
+
+// Coordinator registers 'exchange.display-id' + env companions
+// in the packet23 integration (not touched here). Granular key:
+// no coarse 'exchange.writes' exists or is created.
+const EXCHANGE_DISPLAY_ID_KEY = 'exchange.display-id' as ClosureKey;
+
+export function selectExchangeDisplayId(
+  flags: ClosureFlagsService | undefined,
+  repository: ExchangeDrizzleRepository | undefined,
+): { repository: ExchangeDrizzleRepository; tenantId: string } | null {
+  const tenantId = getTenantContext()?.tenantId;
+  if (!flags?.isClosureEnabled(EXCHANGE_DISPLAY_ID_KEY, tenantId))
+    return null;
+  if (!repository) {
+    throw new Error(
+      'Closure "exchange.display-id" is enabled but DatabaseService ' +
+        'is not wired into ExchangeModule; refusing to silently fall ' +
+        'back to Prisma',
     );
   }
   return { repository, tenantId: requireTenantId() };
@@ -308,6 +341,27 @@ export class ExchangeDrizzleRepository {
         };
       },
       READ_OPTIONS,
+    );
+  }
+
+  /** OrderCounter('Ex') exactly-once mint ('exchange.display-id'). */
+  async mintExchangeDisplayId(
+    tenantId: string,
+    dateStr: string,
+  ): Promise<string> {
+    return this.database.withTenant(
+      tenantId,
+      async (tx) => {
+        const rows = await tx.query(
+          `INSERT INTO "OrderCounter" AS c (tenant_id, date, family, seq) ` +
+            `VALUES ($1, $2, 'Ex', 1) ` +
+            `ON CONFLICT (tenant_id, date, family) ` +
+            `DO UPDATE SET seq = c.seq + 1 RETURNING c.seq`,
+          [tenantId, dateStr],
+        );
+        return `Ex-${dateStr}-${String(rows[0].seq).padStart(4, '0')}`;
+      },
+      WRITE_OPTIONS,
     );
   }
 }

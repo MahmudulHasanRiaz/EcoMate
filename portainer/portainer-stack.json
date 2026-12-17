@@ -1265,6 +1265,16 @@
     },
     {
       "default": "",
+      "label": "Closure flag customers.reads (empty/off = Prisma; on/true/1 = Drizzle)",
+      "name": "DRIZZLE_CLOSURE_CUSTOMERS_READS"
+    },
+    {
+      "default": "",
+      "label": "Tenant-cohort allowlist for customers.reads (comma-separated tenant UUIDs; empty/* = all tenants)",
+      "name": "DRIZZLE_CLOSURE_CUSTOMERS_READS_TENANTS"
+    },
+    {
+      "default": "",
       "label": "Closure flag media.reads (empty/off = Prisma; on/true/1 = Drizzle)",
       "name": "DRIZZLE_CLOSURE_MEDIA_READS"
     },
@@ -1402,6 +1412,26 @@
       "default": "",
       "label": "Tenant-cohort allowlist for pos.reads (comma-separated tenant UUIDs; empty/* = all tenants)",
       "name": "DRIZZLE_CLOSURE_POS_READS_TENANTS"
+    },
+    {
+      "default": "",
+      "label": "Closure flag override for accounting.reads (empty = off, fail-to-Prisma)",
+      "name": "DRIZZLE_CLOSURE_ACCOUNTING_READS"
+    },
+    {
+      "default": "",
+      "label": "Tenant-cohort allowlist for accounting.reads (comma-separated tenant UUIDs; empty/* = all tenants)",
+      "name": "DRIZZLE_CLOSURE_ACCOUNTING_READS_TENANTS"
+    },
+    {
+      "default": "",
+      "label": "Closure flag override for payroll.reads (empty = off, fail-to-Prisma)",
+      "name": "DRIZZLE_CLOSURE_PAYROLL_READS"
+    },
+    {
+      "default": "",
+      "label": "Tenant-cohort allowlist for payroll.reads (comma-separated tenant UUIDs; empty/* = all tenants)",
+      "name": "DRIZZLE_CLOSURE_PAYROLL_READS_TENANTS"
     },
     {
       "default": "",
@@ -1685,6 +1715,16 @@
     },
     {
       "default": "",
+      "label": "Closure flag override for purchases.reads (empty = off, fail-to-Prisma)",
+      "name": "DRIZZLE_CLOSURE_PURCHASES_READS"
+    },
+    {
+      "default": "",
+      "label": "Tenant-cohort allowlist for purchases.reads (comma-separated tenant UUIDs; empty/* = all tenants)",
+      "name": "DRIZZLE_CLOSURE_PURCHASES_READS_TENANTS"
+    },
+    {
+      "default": "",
       "label": "Closure flag override for returns.reads (empty = off, fail-to-Prisma)",
       "name": "DRIZZLE_CLOSURE_RETURNS_READS"
     },
@@ -1702,6 +1742,16 @@
       "default": "",
       "label": "Tenant-cohort allowlist for courier-settlement.reads (comma-separated tenant UUIDs; empty/* = all tenants)",
       "name": "DRIZZLE_CLOSURE_COURIER_SETTLEMENT_READS_TENANTS"
+    },
+    {
+      "default": "",
+      "label": "Closure flag override for commissions.reads (empty = off, fail-to-Prisma)",
+      "name": "DRIZZLE_CLOSURE_COMMISSIONS_READS"
+    },
+    {
+      "default": "",
+      "label": "Tenant-cohort allowlist for commissions.reads (comma-separated tenant UUIDs; empty/* = all tenants)",
+      "name": "DRIZZLE_CLOSURE_COMMISSIONS_READS_TENANTS"
     },
     {
       "default": "",
@@ -1755,6 +1805,36 @@
     },
     {
       "default": "",
+      "label": "Closure flag override for opening-balances.reads (empty = off, fail-to-Prisma)",
+      "name": "DRIZZLE_CLOSURE_OPENING_BALANCES_READS"
+    },
+    {
+      "default": "",
+      "label": "Tenant-cohort allowlist for opening-balances.reads (comma-separated tenant UUIDs; empty/* = all tenants)",
+      "name": "DRIZZLE_CLOSURE_OPENING_BALANCES_READS_TENANTS"
+    },
+    {
+      "default": "",
+      "label": "Closure flag override for payments.reads (empty = off, fail-to-Prisma)",
+      "name": "DRIZZLE_CLOSURE_PAYMENTS_READS"
+    },
+    {
+      "default": "",
+      "label": "Tenant-cohort allowlist for payments.reads (comma-separated tenant UUIDs; empty/* = all tenants)",
+      "name": "DRIZZLE_CLOSURE_PAYMENTS_READS_TENANTS"
+    },
+    {
+      "default": "",
+      "label": "Closure flag override for customer-credit.reads (empty = off, fail-to-Prisma)",
+      "name": "DRIZZLE_CLOSURE_CUSTOMER_CREDIT_READS"
+    },
+    {
+      "default": "",
+      "label": "Tenant-cohort allowlist for customer-credit.reads (comma-separated tenant UUIDs; empty/* = all tenants)",
+      "name": "DRIZZLE_CLOSURE_CUSTOMER_CREDIT_READS_TENANTS"
+    },
+    {
+      "default": "",
       "label": "Closure flag override for financial-periods.reads (empty = off, fail-to-Prisma)",
       "name": "DRIZZLE_CLOSURE_FINANCIAL_PERIODS_READS"
     },
@@ -1772,6 +1852,16 @@
       "default": "",
       "label": "Tenant-cohort allowlist for reconciliation.reads (comma-separated tenant UUIDs; empty/* = all tenants)",
       "name": "DRIZZLE_CLOSURE_RECONCILIATION_READS_TENANTS"
+    },
+    {
+      "default": "",
+      "label": "Closure flag override for refunds.reads (empty = off, fail-to-Prisma)",
+      "name": "DRIZZLE_CLOSURE_REFUNDS_READS"
+    },
+    {
+      "default": "",
+      "label": "Tenant-cohort allowlist for refunds.reads (comma-separated tenant UUIDs; empty/* = all tenants)",
+      "name": "DRIZZLE_CLOSURE_REFUNDS_READS_TENANTS"
     },
     {
       "default": "",
@@ -2106,6 +2196,16 @@
     {
       "default": "",
       "label": "Tenant-cohort allowlist for combos.writes (comma-separated tenant UUIDs; empty/* = all tenants)",
+      "name": "DRIZZLE_CLOSURE_CUSTOMERS_WRITES"
+    },
+    {
+      "default": "",
+      "label": "Tenant-cohort allowlist for combos.writes (comma-separated tenant UUIDs; empty/* = all tenants)",
+      "name": "DRIZZLE_CLOSURE_CUSTOMERS_WRITES_TENANTS"
+    },
+    {
+      "default": "",
+      "label": "Tenant-cohort allowlist for combos.writes (comma-separated tenant UUIDs; empty/* = all tenants)",
       "name": "DRIZZLE_CLOSURE_CHECKOUT_LEADS_WRITES"
     },
     {
@@ -2365,6 +2465,26 @@
     },
     {
       "default": "",
+      "label": "Closure flag override for payroll.writes (empty = off, fail-to-Prisma)",
+      "name": "DRIZZLE_CLOSURE_PAYROLL_WRITES"
+    },
+    {
+      "default": "",
+      "label": "Tenant-cohort allowlist for payroll.writes (comma-separated tenant UUIDs; empty/* = all tenants)",
+      "name": "DRIZZLE_CLOSURE_PAYROLL_WRITES_TENANTS"
+    },
+    {
+      "default": "",
+      "label": "Closure flag override for commissions.writes (empty = off, fail-to-Prisma)",
+      "name": "DRIZZLE_CLOSURE_COMMISSIONS_WRITES"
+    },
+    {
+      "default": "",
+      "label": "Tenant-cohort allowlist for commissions.writes (comma-separated tenant UUIDs; empty/* = all tenants)",
+      "name": "DRIZZLE_CLOSURE_COMMISSIONS_WRITES_TENANTS"
+    },
+    {
+      "default": "",
       "label": "Closure flag override for returns.writes (empty = off, fail-to-Prisma)",
       "name": "DRIZZLE_CLOSURE_RETURNS_WRITES"
     },
@@ -2375,6 +2495,16 @@
     },
     {
       "default": "",
+      "label": "Closure flag override for refunds.writes (empty = off, fail-to-Prisma)",
+      "name": "DRIZZLE_CLOSURE_REFUNDS_WRITES"
+    },
+    {
+      "default": "",
+      "label": "Tenant-cohort allowlist for refunds.writes (comma-separated tenant UUIDs; empty/* = all tenants)",
+      "name": "DRIZZLE_CLOSURE_REFUNDS_WRITES_TENANTS"
+    },
+    {
+      "default": "",
       "label": "Closure flag override for reconciliation.writes (empty = off, fail-to-Prisma)",
       "name": "DRIZZLE_CLOSURE_RECONCILIATION_WRITES"
     },
@@ -2382,6 +2512,16 @@
       "default": "",
       "label": "Tenant-cohort allowlist for reconciliation.writes (comma-separated tenant UUIDs; empty/* = all tenants)",
       "name": "DRIZZLE_CLOSURE_RECONCILIATION_WRITES_TENANTS"
+    },
+    {
+      "default": "",
+      "label": "Closure flag override for purchases.writes (empty = off, fail-to-Prisma)",
+      "name": "DRIZZLE_CLOSURE_PURCHASES_WRITES"
+    },
+    {
+      "default": "",
+      "label": "Tenant-cohort allowlist for purchases.writes (comma-separated tenant UUIDs; empty/* = all tenants)",
+      "name": "DRIZZLE_CLOSURE_PURCHASES_WRITES_TENANTS"
     },
     {
       "default": "",
@@ -2717,6 +2857,216 @@
       "default": "",
       "label": "Reserved platform_app DSN for role split after leads soak (D6, empty = PLATFORM_DATABASE_URL)",
       "name": "PLATFORM_APP_DATABASE_URL"
+    },
+    {
+      "default": "",
+      "label": "Closure flag stock.managed-operate (packet23, empty = off/fail-to-Prisma)",
+      "name": "DRIZZLE_CLOSURE_STOCK_MANAGED_OPERATE"
+    },
+    {
+      "default": "",
+      "label": "Tenant-cohort allowlist for stock.managed-operate (comma-separated tenant UUIDs; empty/* = all tenants)",
+      "name": "DRIZZLE_CLOSURE_STOCK_MANAGED_OPERATE_TENANTS"
+    },
+    {
+      "default": "",
+      "label": "Closure flag stock.physical-operate (packet23, empty = off/fail-to-Prisma)",
+      "name": "DRIZZLE_CLOSURE_STOCK_PHYSICAL_OPERATE"
+    },
+    {
+      "default": "",
+      "label": "Tenant-cohort allowlist for stock.physical-operate (comma-separated tenant UUIDs; empty/* = all tenants)",
+      "name": "DRIZZLE_CLOSURE_STOCK_PHYSICAL_OPERATE_TENANTS"
+    },
+    {
+      "default": "",
+      "label": "Closure flag stock.physical-bulk-adjust (packet23, empty = off/fail-to-Prisma)",
+      "name": "DRIZZLE_CLOSURE_STOCK_PHYSICAL_BULK_ADJUST"
+    },
+    {
+      "default": "",
+      "label": "Tenant-cohort allowlist for stock.physical-bulk-adjust (comma-separated tenant UUIDs; empty/* = all tenants)",
+      "name": "DRIZZLE_CLOSURE_STOCK_PHYSICAL_BULK_ADJUST_TENANTS"
+    },
+    {
+      "default": "",
+      "label": "Closure flag stock.physical-reservation (packet23, empty = off/fail-to-Prisma)",
+      "name": "DRIZZLE_CLOSURE_STOCK_PHYSICAL_RESERVATION"
+    },
+    {
+      "default": "",
+      "label": "Tenant-cohort allowlist for stock.physical-reservation (comma-separated tenant UUIDs; empty/* = all tenants)",
+      "name": "DRIZZLE_CLOSURE_STOCK_PHYSICAL_RESERVATION_TENANTS"
+    },
+    {
+      "default": "",
+      "label": "Closure flag stock.costing-fifo (packet23, empty = off/fail-to-Prisma)",
+      "name": "DRIZZLE_CLOSURE_STOCK_COSTING_FIFO"
+    },
+    {
+      "default": "",
+      "label": "Tenant-cohort allowlist for stock.costing-fifo (comma-separated tenant UUIDs; empty/* = all tenants)",
+      "name": "DRIZZLE_CLOSURE_STOCK_COSTING_FIFO_TENANTS"
+    },
+    {
+      "default": "",
+      "label": "Closure flag inventory.adjust (packet23, empty = off/fail-to-Prisma)",
+      "name": "DRIZZLE_CLOSURE_INVENTORY_ADJUST"
+    },
+    {
+      "default": "",
+      "label": "Tenant-cohort allowlist for inventory.adjust (comma-separated tenant UUIDs; empty/* = all tenants)",
+      "name": "DRIZZLE_CLOSURE_INVENTORY_ADJUST_TENANTS"
+    },
+    {
+      "default": "",
+      "label": "Closure flag inventory.transfer (packet23, empty = off/fail-to-Prisma)",
+      "name": "DRIZZLE_CLOSURE_INVENTORY_TRANSFER"
+    },
+    {
+      "default": "",
+      "label": "Tenant-cohort allowlist for inventory.transfer (comma-separated tenant UUIDs; empty/* = all tenants)",
+      "name": "DRIZZLE_CLOSURE_INVENTORY_TRANSFER_TENANTS"
+    },
+    {
+      "default": "",
+      "label": "Closure flag inventory.physical-adjust (packet23, empty = off/fail-to-Prisma)",
+      "name": "DRIZZLE_CLOSURE_INVENTORY_PHYSICAL_ADJUST"
+    },
+    {
+      "default": "",
+      "label": "Tenant-cohort allowlist for inventory.physical-adjust (comma-separated tenant UUIDs; empty/* = all tenants)",
+      "name": "DRIZZLE_CLOSURE_INVENTORY_PHYSICAL_ADJUST_TENANTS"
+    },
+    {
+      "default": "",
+      "label": "Closure flag orders.update (packet23, empty = off/fail-to-Prisma)",
+      "name": "DRIZZLE_CLOSURE_ORDERS_UPDATE"
+    },
+    {
+      "default": "",
+      "label": "Tenant-cohort allowlist for orders.update (comma-separated tenant UUIDs; empty/* = all tenants)",
+      "name": "DRIZZLE_CLOSURE_ORDERS_UPDATE_TENANTS"
+    },
+    {
+      "default": "",
+      "label": "Closure flag orders.status-transition (packet23, empty = off/fail-to-Prisma)",
+      "name": "DRIZZLE_CLOSURE_ORDERS_STATUS_TRANSITION"
+    },
+    {
+      "default": "",
+      "label": "Tenant-cohort allowlist for orders.status-transition (comma-separated tenant UUIDs; empty/* = all tenants)",
+      "name": "DRIZZLE_CLOSURE_ORDERS_STATUS_TRANSITION_TENANTS"
+    },
+    {
+      "default": "",
+      "label": "Closure flag pos.session-open (packet23, empty = off/fail-to-Prisma)",
+      "name": "DRIZZLE_CLOSURE_POS_SESSION_OPEN"
+    },
+    {
+      "default": "",
+      "label": "Tenant-cohort allowlist for pos.session-open (comma-separated tenant UUIDs; empty/* = all tenants)",
+      "name": "DRIZZLE_CLOSURE_POS_SESSION_OPEN_TENANTS"
+    },
+    {
+      "default": "",
+      "label": "Closure flag pos.session-close (packet23, empty = off/fail-to-Prisma)",
+      "name": "DRIZZLE_CLOSURE_POS_SESSION_CLOSE"
+    },
+    {
+      "default": "",
+      "label": "Tenant-cohort allowlist for pos.session-close (comma-separated tenant UUIDs; empty/* = all tenants)",
+      "name": "DRIZZLE_CLOSURE_POS_SESSION_CLOSE_TENANTS"
+    },
+    {
+      "default": "",
+      "label": "Closure flag courier-settlement.adjustments (packet23, empty = off/fail-to-Prisma)",
+      "name": "DRIZZLE_CLOSURE_COURIER_SETTLEMENT_ADJUSTMENTS"
+    },
+    {
+      "default": "",
+      "label": "Tenant-cohort allowlist for courier-settlement.adjustments (comma-separated tenant UUIDs; empty/* = all tenants)",
+      "name": "DRIZZLE_CLOSURE_COURIER_SETTLEMENT_ADJUSTMENTS_TENANTS"
+    },
+    {
+      "default": "",
+      "label": "Closure flag courier-settlement.finalize (packet23, empty = off/fail-to-Prisma)",
+      "name": "DRIZZLE_CLOSURE_COURIER_SETTLEMENT_FINALIZE"
+    },
+    {
+      "default": "",
+      "label": "Tenant-cohort allowlist for courier-settlement.finalize (comma-separated tenant UUIDs; empty/* = all tenants)",
+      "name": "DRIZZLE_CLOSURE_COURIER_SETTLEMENT_FINALIZE_TENANTS"
+    },
+    {
+      "default": "",
+      "label": "Closure flag courier-settlement.accounting-posting (packet23, empty = off/fail-to-Prisma)",
+      "name": "DRIZZLE_CLOSURE_COURIER_SETTLEMENT_ACCOUNTING_POSTING"
+    },
+    {
+      "default": "",
+      "label": "Tenant-cohort allowlist for courier-settlement.accounting-posting (comma-separated tenant UUIDs; empty/* = all tenants)",
+      "name": "DRIZZLE_CLOSURE_COURIER_SETTLEMENT_ACCOUNTING_POSTING_TENANTS"
+    },
+    {
+      "default": "",
+      "label": "Closure flag returns.create-adjust (packet23, empty = off/fail-to-Prisma)",
+      "name": "DRIZZLE_CLOSURE_RETURNS_CREATE_ADJUST"
+    },
+    {
+      "default": "",
+      "label": "Tenant-cohort allowlist for returns.create-adjust (comma-separated tenant UUIDs; empty/* = all tenants)",
+      "name": "DRIZZLE_CLOSURE_RETURNS_CREATE_ADJUST_TENANTS"
+    },
+    {
+      "default": "",
+      "label": "Closure flag returns.courier-upsert (packet23, empty = off/fail-to-Prisma)",
+      "name": "DRIZZLE_CLOSURE_RETURNS_COURIER_UPSERT"
+    },
+    {
+      "default": "",
+      "label": "Tenant-cohort allowlist for returns.courier-upsert (comma-separated tenant UUIDs; empty/* = all tenants)",
+      "name": "DRIZZLE_CLOSURE_RETURNS_COURIER_UPSERT_TENANTS"
+    },
+    {
+      "default": "",
+      "label": "Closure flag exchange.display-id (packet23, empty = off/fail-to-Prisma)",
+      "name": "DRIZZLE_CLOSURE_EXCHANGE_DISPLAY_ID"
+    },
+    {
+      "default": "",
+      "label": "Tenant-cohort allowlist for exchange.display-id (comma-separated tenant UUIDs; empty/* = all tenants)",
+      "name": "DRIZZLE_CLOSURE_EXCHANGE_DISPLAY_ID_TENANTS"
+    },
+    {
+      "default": "",
+      "label": "Closure flag reconciliation.run-claim (packet23, empty = off/fail-to-Prisma)",
+      "name": "DRIZZLE_CLOSURE_RECONCILIATION_RUN_CLAIM"
+    },
+    {
+      "default": "",
+      "label": "Tenant-cohort allowlist for reconciliation.run-claim (comma-separated tenant UUIDs; empty/* = all tenants)",
+      "name": "DRIZZLE_CLOSURE_RECONCILIATION_RUN_CLAIM_TENANTS"
+    },
+    {
+      "default": "",
+      "label": "Closure flag purchases.short-close (packet23, empty = off/fail-to-Prisma)",
+      "name": "DRIZZLE_CLOSURE_PURCHASES_SHORT_CLOSE"
+    },
+    {
+      "default": "",
+      "label": "Tenant-cohort allowlist for purchases.short-close (comma-separated tenant UUIDs; empty/* = all tenants)",
+      "name": "DRIZZLE_CLOSURE_PURCHASES_SHORT_CLOSE_TENANTS"
+    },
+    {
+      "default": "",
+      "label": "Closure flag purchases.cancel (packet23, empty = off/fail-to-Prisma)",
+      "name": "DRIZZLE_CLOSURE_PURCHASES_CANCEL"
+    },
+    {
+      "default": "",
+      "label": "Tenant-cohort allowlist for purchases.cancel (comma-separated tenant UUIDs; empty/* = all tenants)",
+      "name": "DRIZZLE_CLOSURE_PURCHASES_CANCEL_TENANTS"
     }
   ]
 }

@@ -1,7 +1,14 @@
+import { BadRequestException, NotFoundException } from '@nestjs/common';
 import { Prisma } from '@prisma/client';
 import type { DatabaseService } from '../database/database.service';
-import type { ClosureFlagsService } from '../database/flags';
+import type { ClosureFlagsService, ClosureKey } from '../database/flags';
 import { getTenantContext, requireTenantId } from '../tenancy/tenant-context';
+import {
+  addMoney,
+  money,
+  moneyToString,
+  roundMoney,
+} from '../common/finance/money';
 
 /**
  * Drizzle read path for POS (packet11-E, dual-path flag-off,
@@ -14,15 +21,21 @@ import { getTenantContext, requireTenantId } from '../tenancy/tenant-context';
  * product mode + network records (2).
  *
  * Packet20d write census: NO safe POS write exists, so no
- * 'pos.writes' closure is minted. Every write site is PINNED:
+ * 'pos.writes' closure is minted.
+ *
+ * Packet23-C money closures (flag OFF, granular keys, never a
+ * coarse 'pos.writes'): 'pos.session-open' + 'pos.session-close'
+ * (cash-drawer balances, exact bignumber rounding-once HALF_UP
+ * 2dp, one withTenant money tx each; see money section below).
+ * PINNED Prisma (exactly-once/stock/identity unsafe to split):
  * create() sale tx (orderCounter upsert, order/orderItem/
  * orderStockCycle/reservation/combo snapshot/customerProfile
- * updateMany/payment creates — money/stock/sale completion),
+ * updateMany/payment creates + StockService reserve/deduct/
+ * addPhysical legs on a Prisma tx — money+stock exactly-once;
+ * idempotency check-then-create runs outside the tx), 
  * initiateTransfer stockTransfer+items create (stock),
- * quickCreateCustomer userProfile create (identity),
- * SessionsService.open/close posSession create/update
- * (opening/closing/expected cash-drawer balances — money).
- * They stay Prisma until their own money/stock/identity gates.
+ * quickCreateCustomer userProfile create (identity). They stay
+ * Prisma until the stock/orders closures convert their legs.
  *
  * EXCLUSIONS — stay on Prisma: every POS write and every read
  * inside a write closure (create/order/stock-deduction tx sites,
@@ -327,4 +340,180 @@ export class PosDrizzleRepository {
       READ_OPTIONS,
     );
   }
+
+  // ── Packet23-C money closures (flag OFF) ─────────────────────
+  // 'pos.session-open' / 'pos.session-close': guard reads + the
+  // balance write in ONE withTenant money tx (Prisma ran the
+  // guards and the write as separate autocommitted statements).
+  // Exact money (DEC-13/#32): DTO numbers enter via String(n) ->
+  // money(), roundMoney HALF_UP once at the persist boundary;
+  // expectedBalance = opening + SUM(PAID order totals) computed
+  // exact from ::text aggregates, never Number() float sums.
+  // Pinned hardening divergences: open takes a tx advisory lock
+  // on (tenant, cashier, showroom) so concurrent opens cannot
+  // both pass the active-session check (Prisma check-then-create
+  // raced, no unique constraint); close locks the session row
+  // FOR UPDATE with explicit tenant_id and updates conditionally
+  // on status='open', so a double-close 404s instead of both
+  // succeeding; cross-tenant session id locks nothing and 404s;
+  // closedAt/updatedAt use the DB tx clock. PAID-total population
+  // mirrors Prisma exactly (posSessionId + paymentStatus='PAID',
+  // trashed orders included — preserved, not "fixed").
+
+  async openSession(
+    tenantId: string,
+    dto: { showroomId: string; openingBalance: number },
+    cashierId: string,
+  ) {
+    const opening = moneyToString(roundMoney(String(dto.openingBalance)));
+    return this.database.withTenant(
+      tenantId,
+      async (tx) => {
+        await tx.query(
+          `SELECT pg_advisory_xact_lock(hashtextextended($1, 0))`,
+          [`pos-session-open:${tenantId}:${cashierId}:${dto.showroomId}`],
+        );
+        const active = await tx.query(
+          `SELECT s.id FROM "PosSession" s WHERE s.tenant_id = $1 ` +
+            `AND s."cashierId" = $2 AND s."showroomId" = $3 ` +
+            `AND s.status::text = 'open' ORDER BY s.id ASC LIMIT 1`,
+          [tenantId, cashierId, dto.showroomId],
+        );
+        if (active[0]) {
+          throw new BadRequestException(
+            'Active session already exists for this showroom',
+          );
+        }
+        const showrooms = await tx.query(
+          `SELECT ${cols('w', WAREHOUSE)} FROM "Warehouse" w ` +
+            `WHERE w.tenant_id = $1 AND w.id = $2 LIMIT 1`,
+          [tenantId, dto.showroomId],
+        );
+        const showroom = showrooms[0]
+          ? mapRow(showrooms[0], WAREHOUSE)
+          : null;
+        if (!showroom || showroom.type !== 'showroom') {
+          throw new BadRequestException('Invalid showroom');
+        }
+        const rows = await tx.query(
+          `INSERT INTO "PosSession" AS s (tenant_id, id, "showroomId", ` +
+            `"cashierId", "openingBalance", status, "openedAt", ` +
+            `"createdAt", "updatedAt") VALUES ($1, gen_random_uuid(), ` +
+            `$2, $3, $4::numeric, 'open'::"PosSessionStatus", ` +
+            `${NOW_UTC}, ${NOW_UTC}, ${NOW_UTC}) ` +
+            `RETURNING ${cols('s', SESSION)}`,
+          [tenantId, dto.showroomId, cashierId, opening],
+        );
+        return { ...mapRow(rows[0], SESSION), showroom };
+      },
+      MONEY_OPTIONS,
+    );
+  }
+
+  async closeSession(
+    tenantId: string,
+    id: string,
+    dto: { closingBalance: number; notes?: string },
+    cashierId: string,
+  ) {
+    const closing = moneyToString(roundMoney(String(dto.closingBalance)));
+    return this.database.withTenant(
+      tenantId,
+      async (tx) => {
+        const found = await tx.query(
+          `SELECT ${cols('s', SESSION)} FROM "PosSession" s ` +
+            `WHERE s.tenant_id = $1 AND s.id = $2 ` +
+            `AND s."cashierId" = $3 AND s.status::text = 'open' ` +
+            `LIMIT 1 FOR UPDATE OF s`,
+          [tenantId, id, cashierId],
+        );
+        if (!found[0]) {
+          throw new NotFoundException('Active session not found');
+        }
+        const session = mapRow(found[0], SESSION);
+        const sums = await tx.query(
+          `SELECT COALESCE(SUM(o.total), 0)::text AS total ` +
+            `FROM "Order" o WHERE o.tenant_id = $1 ` +
+            `AND o."posSessionId" = $2 ` +
+            `AND o."paymentStatus"::text = 'PAID'`,
+          [tenantId, id],
+        );
+        const expected = moneyToString(
+          roundMoney(
+            addMoney(
+              money(String(session.openingBalance)),
+              money(sums[0].total as string),
+            ),
+          ),
+        );
+        const rows = await tx.query(
+          `UPDATE "PosSession" AS s SET ` +
+            `status = 'closed'::"PosSessionStatus", ` +
+            `"closingBalance" = $3::numeric, ` +
+            `"expectedBalance" = $4::numeric, ` +
+            `notes = CASE WHEN $5 THEN $6 ELSE s.notes END, ` +
+            `"closedAt" = ${NOW_UTC}, "updatedAt" = ${NOW_UTC} ` +
+            `WHERE s.tenant_id = $1 AND s.id = $2 ` +
+            `AND s.status::text = 'open' ` +
+            `RETURNING ${cols('s', SESSION)}`,
+          [
+            tenantId,
+            id,
+            closing,
+            expected,
+            dto.notes !== undefined,
+            dto.notes ?? null,
+          ],
+        );
+        if (!rows[0]) {
+          throw new NotFoundException('Active session not found');
+        }
+        return mapRow(rows[0], SESSION);
+      },
+      MONEY_OPTIONS,
+    );
+  }
+}
+
+const MONEY_OPTIONS = {
+  accessMode: 'read-write',
+  operationClass: 'money',
+} as const;
+
+const NOW_UTC = `(now() AT TIME ZONE 'UTC')`;
+
+// Packet23-C proposed granular keys (flag OFF until coordinator
+// registers them + env companions; ClosureKey cast goes away
+// then). No shared registry/env edit in this batch (P6 concurrent).
+const POS_SESSION_OPEN_KEY = 'pos.session-open' as ClosureKey;
+const POS_SESSION_CLOSE_KEY = 'pos.session-close' as ClosureKey;
+
+function selectPosMoney(
+  key: ClosureKey,
+  flags: ClosureFlagsService | undefined,
+  repository: PosDrizzleRepository | undefined,
+): { repository: PosDrizzleRepository; tenantId: string } | null {
+  const tenantId = getTenantContext()?.tenantId;
+  if (!flags?.isClosureEnabled(key, tenantId)) return null;
+  if (!repository) {
+    throw new Error(
+      `Closure "${key}" is enabled but DatabaseService is not wired ` +
+        'into PosModule; refusing to silently fall back to Prisma',
+    );
+  }
+  return { repository, tenantId: requireTenantId() };
+}
+
+export function selectPosSessionOpen(
+  flags: ClosureFlagsService | undefined,
+  repository: PosDrizzleRepository | undefined,
+) {
+  return selectPosMoney(POS_SESSION_OPEN_KEY, flags, repository);
+}
+
+export function selectPosSessionClose(
+  flags: ClosureFlagsService | undefined,
+  repository: PosDrizzleRepository | undefined,
+) {
+  return selectPosMoney(POS_SESSION_CLOSE_KEY, flags, repository);
 }

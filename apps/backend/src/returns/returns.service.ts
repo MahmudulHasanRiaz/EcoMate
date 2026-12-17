@@ -29,6 +29,8 @@ import { CLOSURE_FLAGS, type ClosureFlagsService } from '../database/flags';
 import { getTenantContext, requireTenantId } from '../tenancy/tenant-context';
 import {
   ReturnsDrizzleRepository,
+  selectReturnsCourierUpsert,
+  selectReturnsCreateAdjust,
   selectReturnsWrites,
 } from './returns-drizzle.repository';
 
@@ -173,13 +175,24 @@ export class ReturnsService {
       // Caller owns the transaction — no post-commit hook can run here.
       // The exchange caller creates PARTIAL returns for orders moving to
       // Return Pending, not Delivered, so no delivery hook is lost.
+      // PINNED Prisma even with 'returns.create-adjust' on: the
+      // caller's closure (exchange settlement + stock reserve)
+      // must never split across pools.
       return this.createInner(dto, performedBy, tx, shippingAdjustment, discountAdjustment, hasAdjustments);
     }
-    const ret = !needsBusinessTx
-      ? await this.createInner(dto, performedBy, undefined, 0, 0, false)
-      : await this.prisma.$transaction((client) =>
-          this.createInner(dto, performedBy, client, shippingAdjustment, discountAdjustment, hasAdjustments),
-        );
+    // Packet23-D money closure ('returns.create-adjust', flag-off):
+    // standalone create in one withTenant tx, exact bignumber.
+    const drizzleCreate = selectReturnsCreateAdjust(
+      this.flags,
+      this.drizzleReads,
+    );
+    const ret = drizzleCreate
+      ? await this.createViaDrizzle(drizzleCreate, dto, performedBy)
+      : !needsBusinessTx
+        ? await this.createInner(dto, performedBy, undefined, 0, 0, false)
+        : await this.prisma.$transaction((client) =>
+            this.createInner(dto, performedBy, client, shippingAdjustment, discountAdjustment, hasAdjustments),
+          );
     // Referral reward: a partial return can mark the original order
     // Delivered by direct write (bypassing OrdersService.updateStatus).
     // Post-commit, resilient, idempotent — re-reading the status also
@@ -214,6 +227,26 @@ export class ReturnsService {
       }
     }
     return ret;
+  }
+
+  private async createViaDrizzle(
+    drizzle: { repository: ReturnsDrizzleRepository; tenantId: string },
+    dto: CreateReturnInput,
+    performedBy?: string,
+  ) {
+    const outcome = await drizzle.repository.createReturn(drizzle.tenantId, {
+      ...dto,
+      items: dto.items as unknown[] | undefined,
+      performedBy,
+    });
+    const source = dto.source ?? 'STAFF';
+    this.logger.log(
+      `Return ${outcome.displayId} created for order ${outcome.orderDisplayId ?? dto.orderId} ` +
+        `(type=${dto.type} source=${source}${performedBy ? ` by=${performedBy}` : ''}` +
+        `${outcome.hasAdjustments ? ` shippingAdj=${signed(outcome.shippingAdjustment)} discountAdj=${signed(outcome.discountAdjustment)}` : ''}` +
+        `${outcome.markedDelivered !== null ? ` markDelivered=${outcome.markedDelivered}` : ''})`,
+    );
+    return outcome.ret;
   }
 
   private async createInner(
@@ -1085,6 +1118,47 @@ export class ReturnsService {
    */
   async upsertCourierReturn(input: UpsertCourierReturnInput): Promise<any | null> {
     void COURIER_GUARD_SKIP_REASON;
+    // Packet23-D ('returns.courier-upsert', flag-off): one
+    // withTenant tx; warn/create logging mirrors the Prisma path.
+    const drizzleUpsert = selectReturnsCourierUpsert(
+      this.flags,
+      this.drizzleReads,
+    );
+    if (drizzleUpsert) {
+      const outcome = await drizzleUpsert.repository.upsertCourierReturn(
+        drizzleUpsert.tenantId,
+        input,
+      );
+      if (outcome.warn === 'orphan') {
+        this.logger.warn(
+          `Courier return signal for exchange order ${input.orderId} ` +
+            `(${outcome.orderDisplayId ?? 'n/a'}, ${input.courier}:${input.courierStatus ?? input.courierReturnId ?? 'n/a'}) — ` +
+            `no usable source order (orphan / broken chain / cycle / too deep). NO Return created. ` +
+            `HOLD the parcel + staff alert; staff creates the Return manually with the actual items.`,
+        );
+      } else if (outcome.warn === 'exchange-no-leg') {
+        this.logger.warn(
+          `Courier return signal for exchange order ${input.orderId} ` +
+            `(${outcome.orderDisplayId ?? 'n/a'}, ${input.courier}:${input.courierStatus ?? input.courierReturnId ?? 'n/a'}) — ` +
+            `NO Return(EXCHANGE) leg under source order ${outcome.effectiveOrderId}; NO Return auto-created ` +
+            `(owner decision 2026-11-12: a courier event never creates an exchange return). ` +
+            `HOLD the parcel + staff alert; staff creates the Return manually with the actual items.`,
+        );
+      } else if (outcome.warn === 'partial') {
+        this.logger.warn(
+          `Courier PARTIAL return signal for order ${input.orderId} ` +
+            `(${input.courier}:${input.courierStatus ?? input.courierReturnId ?? 'n/a'}) — ` +
+            `NO Return auto-created (sheet Rule 27b: the courier never reports the split). ` +
+            `HOLD the parcel + staff alert; staff creates the Return with the actual items.`,
+        );
+      } else if (outcome.created) {
+        this.logger.log(
+          `Courier Return ${outcome.displayId} created for order ${outcome.orderDisplayId ?? input.orderId} ` +
+            `(type=${outcome.type} courier=${input.courier} status=${input.courierStatus ?? 'n/a'} — stock held until staff receive)`,
+        );
+      }
+      return outcome.ret;
+    }
     const order = await this.prisma.order.findFirst({ where: { id: input.orderId } });
     if (!order || (order as any).trashedAt) {
       throw new NotFoundException(`Order not found: ${input.orderId}`);

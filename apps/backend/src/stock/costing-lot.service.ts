@@ -11,6 +11,12 @@ import {
   StockDrizzleRepository,
   selectStockReads,
 } from './stock-drizzle.repository';
+import {
+  StockCostingShortfallError,
+  StockWriteDrizzleRepository,
+  selectStockWrite,
+} from './stock-write-drizzle.repository';
+import { getTenantContext, requireTenantId } from '../tenancy/tenant-context';
 
 /**
  * The costing lots at a location do not cover the requested movement.
@@ -65,6 +71,7 @@ export class CostingLotShortfallError extends BadRequestException {
 export class CostingLotService {
   private readonly logger = new Logger(CostingLotService.name);
   private readonly drizzleReads?: StockDrizzleRepository;
+  private readonly drizzleWrites?: StockWriteDrizzleRepository;
 
   constructor(
     private readonly prisma: PrismaService,
@@ -80,10 +87,42 @@ export class CostingLotService {
     this.drizzleReads = database
       ? new StockDrizzleRepository(database)
       : undefined;
+    this.drizzleWrites = database
+      ? new StockWriteDrizzleRepository(database)
+      : undefined;
   }
 
   private drizzleRead() {
     return selectStockReads(this.flags, this.drizzleReads);
+  }
+
+  /** Packet23 'stock.costing-fifo', standalone forms only;
+   *  caller-tx FIFO/restore stays Prisma (owning closure). */
+  private drizzleWrite() {
+    return selectStockWrite(
+      this.flags,
+      this.drizzleWrites,
+      'stock.costing-fifo',
+      getTenantContext()?.tenantId,
+      requireTenantId,
+    );
+  }
+
+  private rethrowShortfall(err: unknown, type: CostingLotConsumptionType): never {
+    if (err instanceof StockCostingShortfallError) {
+      throw new CostingLotShortfallError({
+        productId: err.productId,
+        variantId: err.variantId,
+        warehouseId: err.warehouseId,
+        requested: err.requested,
+        consumed: err.consumed,
+        shortfall: err.shortfall,
+        referenceType: err.referenceType,
+        referenceId: err.referenceId,
+        type,
+      });
+    }
+    throw err;
   }
 
   /**
@@ -109,6 +148,16 @@ export class CostingLotService {
     tx?: Prisma.TransactionClient;
     allowShortfall?: boolean;
   }): Promise<{ lotId: string; quantity: number; unitCost: Prisma.Decimal }[]> {
+    if (!params.tx) {
+      const drizzle = this.drizzleWrite();
+      if (drizzle) {
+        try {
+          return await drizzle.repository.consumeFifo(drizzle.tenantId, params);
+        } catch (err) {
+          this.rethrowShortfall(err, params.type);
+        }
+      }
+    }
     const { consumed, remaining } = await this.claimFIFO(params, false);
     if (remaining > 0) {
       this.logShortfall(params, remaining, 0);
@@ -144,6 +193,12 @@ export class CostingLotService {
     referenceId: string;
     tx?: Prisma.TransactionClient;
   }): Promise<{ lotId: string; quantity: number; unitCost: Prisma.Decimal }[]> {
+    if (!params.tx) {
+      const drizzle = this.drizzleWrite();
+      if (drizzle) {
+        return drizzle.repository.consumeFifoAggregated(drizzle.tenantId, params);
+      }
+    }
     const { consumed, remaining } = await this.claimFIFO(params, true);
     if (remaining > 0) {
       this.logShortfall(params, remaining, 0);
@@ -396,6 +451,12 @@ export class CostingLotService {
     cycleId?: string;
     tx?: Prisma.TransactionClient;
   }): Promise<void> {
+    if (!params.tx) {
+      const drizzle = this.drizzleWrite();
+      if (drizzle) {
+        return drizzle.repository.restoreForReturn(drizzle.tenantId, params);
+      }
+    }
     const client = params.tx ?? this.prisma;
     const lotScope = {
       productId: params.productId,

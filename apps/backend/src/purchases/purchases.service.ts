@@ -63,8 +63,9 @@ export class PurchasesService {
    * (registry/env companions land in parent integration; cast
    * until then, default OFF = Prisma). Covers ONLY update with
    * items absent (supplier/dates/notes config) + remove.
-   * GRN, shortClose and cancel are PINNED on Prisma even with
-   * the flag on (stock tx closure; see drizzleCreate).
+   * GRN is PINNED on Prisma even with the flag on (stock tx
+   * closure; see drizzleCreate). shortClose/cancel have their
+   * own granular keys (packet23, see drizzleShortCloseCancel).
    */
   private drizzleWrite(): {
     repository: PurchasesDrizzleRepository;
@@ -88,11 +89,13 @@ export class PurchasesService {
    * integration; cast until then, default OFF = Prisma
    * identical). Covers create() + items-bearing update() totals
    * only — never the coarse 'purchases.writes' cohort. GRN
-   * stock/FIFO legs REFUSED: StockService.operate/addPhysical
-   * join the Prisma tx and StockRouter reads outside it, so a
-   * Drizzle GRN would split the Serializable exactly-once
-   * closure across pools; createGrn/shortClose/cancel stay
-   * Prisma-pinned with Serializable + P2034 retry untouched.
+   * stock/FIFO legs REFUSED (packet23 assessment): whole
+   * Serializable closure cannot dual-path safely yet — stock
+   * legs are StockService private logic on Prisma.TransactionClient
+   * with no tx-scoped SQL leaf, plus in-tx cache-invalidate +
+   * stock-notify side effects with no post-commit seam; forking
+   * them here would split stock truth. createGrn stays
+   * Prisma-pinned, Serializable + P2034 retry untouched.
    */
   private drizzleCreate(): {
     repository: PurchasesDrizzleRepository;
@@ -106,6 +109,30 @@ export class PurchasesService {
       throw new Error(
         'Closure "purchases.create" is enabled but DatabaseService ' +
           'is not wired; refusing to silently fall back to Prisma',
+      );
+    return { repository: this.drizzleReads, tenantId: requireTenantId() };
+  }
+
+  /**
+   * packet23 batch E: granular 'purchases.short-close' /
+   * 'purchases.cancel' (registry/env companions land in parent
+   * integration; cast until then, default OFF = Prisma
+   * identical). Whole closures converted: neither carries a
+   * stock/money leg, so one withTenant tx is atomicity-
+   * identical. Never extends coarse 'purchases.writes'.
+   */
+  private drizzleShortCloseCancel(key: 'purchases.short-close' | 'purchases.cancel'): {
+    repository: PurchasesDrizzleRepository;
+    tenantId: string;
+  } | null {
+    if (!this.flags) return null;
+    const tenantId = getTenantContext()?.tenantId;
+    if (!this.flags.isClosureEnabled(key as ClosureKey, tenantId))
+      return null;
+    if (!this.drizzleReads)
+      throw new Error(
+        `Closure "${key}" is enabled but DatabaseService is not ` +
+          'wired; refusing to silently fall back to Prisma',
       );
     return { repository: this.drizzleReads, tenantId: requireTenantId() };
   }
@@ -949,6 +976,13 @@ export class PurchasesService {
   }
 
   async shortClose(purchaseId: string, dto: ShortClosePurchaseDto, userId?: string) {
+    const drizzle = this.drizzleShortCloseCancel('purchases.short-close');
+    if (drizzle) {
+      const purchase = await drizzle.repository.shortClosePurchase(
+        drizzle.tenantId, purchaseId, dto.items, userId,
+      );
+      return { ...purchase, summary: this.buildSummary(purchase as any) };
+    }
     const purchase = await this.prisma.purchase.findFirst({
       where: { id: purchaseId },
       select: { id: true, status: true, referenceNo: true },
@@ -1031,6 +1065,13 @@ export class PurchasesService {
   }
 
   async cancel(purchaseId: string, dto: CancelPurchaseDto, userId?: string) {
+    const drizzle = this.drizzleShortCloseCancel('purchases.cancel');
+    if (drizzle) {
+      const purchase = await drizzle.repository.cancelPurchase(
+        drizzle.tenantId, purchaseId, dto.reason, userId,
+      );
+      return { ...purchase, summary: this.buildSummary(purchase as any) };
+    }
     const purchase = await this.prisma.purchase.findFirst({
       where: { id: purchaseId },
       include: { items: true },

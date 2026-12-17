@@ -30,6 +30,7 @@ import { DATABASE_SERVICE } from '../database/database.module';
 import type { DatabaseService } from '../database/database.service';
 import { CLOSURE_FLAGS, type ClosureFlagsService } from '../database/flags';
 import { courierSettlementDrizzleRead } from './courier-settlement-drizzle.repository';
+import { courierSettlementAdjustmentsDrizzle } from './courier-settlement-money-drizzle.repository';
 
 
 export type AdjustmentClass = 'source' | 'cost' | 'settlement';
@@ -76,6 +77,23 @@ export class CourierSettlementAdjustmentsService {
   ) {}
 
   async create(input: CreateAdjustmentInput) {
+    // Packet23-C 'courier-settlement.adjustments' money closure
+    // (flag OFF): cost/settlement classes only. Source class is
+    // non-money and pinned to Prisma (rematchRow closure).
+    if (input.adjustmentClass !== 'source') {
+      const money = courierSettlementAdjustmentsDrizzle(
+        this.database,
+        this.flags,
+      );
+      if (money) {
+        const record = await money.repository.createAdjustment(
+          money.tenantId,
+          { ...input, adjustmentClass: input.adjustmentClass },
+        );
+        await this.invalidateFinancialCaches();
+        return record;
+      }
+    }
     const invoice = await this.prisma.courierSettlementInvoice.findFirst({
       where: { id: input.invoiceId },
     });
@@ -304,6 +322,21 @@ export class CourierSettlementAdjustmentsService {
 
   /** Reverse a prior correction: full compensating reversal, original preserved. */
   async reverse(adjustmentId: string, reason: string, actor?: string | null) {
+    // Packet23-C money closure (flag OFF), all classes.
+    const money = courierSettlementAdjustmentsDrizzle(
+      this.database,
+      this.flags,
+    );
+    if (money) {
+      const reversal = await money.repository.reverseAdjustment(
+        money.tenantId,
+        adjustmentId,
+        reason,
+        actor,
+      );
+      await this.invalidateFinancialCaches();
+      return reversal;
+    }
     const original = await this.prisma.courierSettlementAdjustment.findFirst({
       where: { id: adjustmentId },
     });
@@ -386,6 +419,17 @@ export class CourierSettlementAdjustmentsService {
       where: { invoiceId },
       orderBy: { createdAt: 'asc' },
     });
+  }
+
+  /** Post-commit cache invalidation for the Drizzle money path
+   *  (afterCascade does the same inline on the Prisma path). */
+  private async invalidateFinancialCaches(): Promise<void> {
+    try {
+      await this.cache?.invalidateByPrefix('analytics:');
+      await this.cache?.invalidateByPrefix('courier-settlement:');
+    } catch {
+      /* cache failure must not fail the adjustment */
+    }
   }
 
   /** Recompute invoice counters + invalidate derived caches (§8.3). */

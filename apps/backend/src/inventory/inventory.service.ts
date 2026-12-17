@@ -33,6 +33,8 @@ import {
 } from '../database/flags';
 import { getTenantContext, requireTenantId } from '../tenancy/tenant-context';
 import { InventoryDrizzleRepository } from './inventory-drizzle.repository';
+import { InventoryWriteDrizzleRepository } from './inventory-write-drizzle.repository';
+import { StockCostingShortfallError } from '../stock/stock-write-drizzle.repository';
 
 /**
  * Shape the product lookup needs: identity + the two stock figures it can fall
@@ -91,9 +93,13 @@ export class InventoryService {
     this.drizzleReads = database
       ? new InventoryDrizzleRepository(database)
       : undefined;
+    this.drizzleWrites = database
+      ? new InventoryWriteDrizzleRepository(database)
+      : undefined;
   }
 
   private readonly drizzleReads?: InventoryDrizzleRepository;
+  private readonly drizzleWrites?: InventoryWriteDrizzleRepository;
 
   private drizzleRead(): { repository: InventoryDrizzleRepository; tenantId: string } | null {
     const tenantId = getTenantContext()?.tenantId;
@@ -129,6 +135,41 @@ export class InventoryService {
           'is not wired; refusing to silently fall back to Prisma',
       );
     return { repository: this.drizzleReads, tenantId: requireTenantId() };
+  }
+
+  /**
+   * Packet23 harder writes, granular keys, flag OFF = Prisma:
+   * 'inventory.adjust' / 'inventory.transfer'. Caller-tx transfer
+   * stays Prisma (owning closure).
+   */
+  private drizzleHarderWrite(key: string) {
+    if (!this.flags) return null;
+    const tenantId = getTenantContext()?.tenantId;
+    if (!this.flags.isClosureEnabled(key as ClosureKey, tenantId))
+      return null;
+    if (!this.drizzleWrites)
+      throw new Error(
+        `Closure "${key}" is enabled but DatabaseService is ` +
+          'not wired; refusing to silently fall back to Prisma',
+      );
+    return { repository: this.drizzleWrites, tenantId: requireTenantId() };
+  }
+
+  private rethrowTransferShortfall(err: unknown): never {
+    if (err instanceof StockCostingShortfallError) {
+      throw new CostingLotShortfallError({
+        productId: err.productId,
+        variantId: err.variantId,
+        warehouseId: err.warehouseId,
+        requested: err.requested,
+        consumed: err.consumed,
+        shortfall: err.shortfall,
+        referenceType: err.referenceType,
+        referenceId: err.referenceId,
+        type: 'TRANSFER_OUT',
+      });
+    }
+    throw err;
   }
 
   /**
@@ -774,6 +815,25 @@ export class InventoryService {
     comboId?: string,
     confirmDestructive?: boolean,
   ) {
+    const drizzleAdjust = this.drizzleHarderWrite('inventory.adjust');
+    if (drizzleAdjust) {
+      const outcome = await drizzleAdjust.repository.adjust(
+        drizzleAdjust.tenantId,
+        {
+          productId,
+          quantity,
+          reason,
+          performedBy,
+          variantId,
+          comboId,
+          confirmDestructive,
+        },
+      );
+      await this.cache.invalidateByPrefix('product:');
+      for (const n of outcome.notify)
+        this.notifyStockChanged(n.productId, n.variantId, n.reason);
+      return outcome.result;
+    }
     {
       const guardProduct: any = productId
         ? await this.prisma.product.findFirst({ where: { id: productId } })
@@ -2105,6 +2165,20 @@ export class InventoryService {
     performedBy?: string,
     tx?: Prisma.TransactionClient,
   ) {
+    if (!tx) {
+      const drizzleTransfer = this.drizzleHarderWrite('inventory.transfer');
+      if (drizzleTransfer) {
+        try {
+          return await drizzleTransfer.repository.transfer(
+            drizzleTransfer.tenantId,
+            dto,
+            performedBy,
+          );
+        } catch (err) {
+          this.rethrowTransferShortfall(err);
+        }
+      }
+    }
     const prisma = tx ?? this.prisma;
 
     const [product, sourceWarehouse, destWarehouse] = await Promise.all([
@@ -2476,6 +2550,18 @@ export class InventoryService {
    * leave items 1..N-1 already moved.
    */
   async approveTransferRequest(id: string, performedBy: string) {
+    const drizzleApprove = this.drizzleHarderWrite('inventory.transfer');
+    if (drizzleApprove) {
+      try {
+        return await drizzleApprove.repository.approveTransferRequest(
+          drizzleApprove.tenantId,
+          id,
+          performedBy,
+        );
+      } catch (err) {
+        this.rethrowTransferShortfall(err);
+      }
+    }
     // Claim → move every item → confirm, all inside ONE transaction.
     //
     // Previously each item ran its own transaction, so an N-item request that
@@ -2526,7 +2612,7 @@ export class InventoryService {
             performedBy,
             tx,
           );
-          executed.push(movement.id);
+          executed.push(movement.id as string);
         }
 
         await tx.stockTransfer.update({

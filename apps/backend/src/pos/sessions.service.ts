@@ -8,7 +8,12 @@ import {
 import { DATABASE_SERVICE } from '../database/database.module';
 import type { DatabaseService } from '../database/database.service';
 import { CLOSURE_FLAGS, type ClosureFlagsService } from '../database/flags';
-import { PosDrizzleRepository, selectPosReads } from './pos-drizzle.repository';
+import {
+  PosDrizzleRepository,
+  selectPosReads,
+  selectPosSessionClose,
+  selectPosSessionOpen,
+} from './pos-drizzle.repository';
 import { PrismaService } from '../prisma/prisma.service';
 import { OpenSessionDto } from './dto/open-session.dto';
 import { CloseSessionDto } from './dto/close-session.dto';
@@ -31,6 +36,11 @@ export class SessionsService {
   }
 
   async open(dto: OpenSessionDto, cashierId: string) {
+    // Packet23-C 'pos.session-open' money closure (flag OFF).
+    const money = selectPosSessionOpen(this.flags, this.drizzleReads);
+    if (money) {
+      return money.repository.openSession(money.tenantId, dto, cashierId);
+    }
     const active = await this.prisma.posSession.findFirst({
       where: { cashierId, showroomId: dto.showroomId, status: 'open' },
     });
@@ -68,6 +78,16 @@ export class SessionsService {
   }
 
   async close(id: string, dto: CloseSessionDto, cashierId: string) {
+    // Packet23-C 'pos.session-close' money closure (flag OFF).
+    const money = selectPosSessionClose(this.flags, this.drizzleReads);
+    if (money) {
+      return money.repository.closeSession(
+        money.tenantId,
+        id,
+        dto,
+        cashierId,
+      );
+    }
     const session = await this.prisma.posSession.findFirst({
       where: { id, cashierId, status: 'open' },
       include: { orders: { where: { paymentStatus: 'PAID' } } },

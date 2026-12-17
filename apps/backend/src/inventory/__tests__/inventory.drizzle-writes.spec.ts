@@ -5,14 +5,17 @@ import { InventoryService } from '../inventory.service';
 
 /**
  * Dual-path write tests (packet20h, 'inventory.writes'). ONLY
- * rejectTransferRequest (status/notes CAS); adjust/transfer/
- * approve PINNED on Prisma (asserted flag ON).
+ * rejectTransferRequest (status/notes CAS) under the coarse key;
+ * adjust/transfer/approve convert only under packet23 granular
+ * keys ('inventory.adjust'/'inventory.transfer', OFF here).
  * Golden embedded PG proof: golden20h (DEC-22).
  */
 const TENANT_ID = '11111111-2222-4333-8444-555555555555';
 const REGISTRY = {
   'inventory.reads': { owner: 'd', description: 't', expiry: 't' },
   'inventory.writes': { owner: 'd', description: 't', expiry: 't' },
+  'inventory.adjust': { owner: 'd', description: 't', expiry: 't' },
+  'inventory.transfer': { owner: 'd', description: 't', expiry: 't' },
 };
 const transferRow = {
   tenantId: TENANT_ID, id: 'tr-1', idempotencyKey: 'k1',
@@ -117,7 +120,7 @@ describe('InventoryService writes closure (packet20h)', () => {
       .rejects.toThrow(new ConflictException('Transfer request is already requested'));
   });
 
-  it('PIN flag ON: approve stays Prisma (stock movement)', async () => {
+  it('PIN coarse flag ON, granular OFF: approve stays Prisma', async () => {
     const prisma = makePrisma();
     prisma.$transaction = jest.fn(async () => {
       throw new Error('tx-entered');

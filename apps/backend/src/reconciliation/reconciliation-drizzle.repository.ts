@@ -1,3 +1,4 @@
+import { ConflictException } from '@nestjs/common';
 import type { DatabaseService } from '../database/database.service';
 import type { ClosureFlagsService, ClosureKey } from '../database/flags';
 import { getTenantContext, requireTenantId } from '../tenancy/tenant-context';
@@ -22,9 +23,12 @@ import { getTenantContext, requireTenantId } from '../tenancy/tenant-context';
  * Packet20g writes ('reconciliation.writes', flag-off): SAFE
  * run-lifecycle finish legs only — ReconciliationRun COMPLETED
  * and FAILED status/counts/result/finishedAt updates in apply().
- * PINNED to Prisma: the advisory-lock stale-sweep + RUNNING
- * check + run create tx (exactly-once concurrency gate), every
- * per-row apply/fix-all/q8-settle stock write, counter upserts.
+ * Packet23-D ('reconciliation.run-claim', flag-off): the
+ * advisory-lock stale-sweep + RUNNING check + run create tx
+ * (exactly-once concurrency gate, no stock/money leg inside).
+ * PINNED to Prisma: every per-row apply/fix-all/q8-settle stock
+ * write (R1/R2/R6/R8/Q8 incl. costing-lot money values riding
+ * the stock legs), counter upserts inside those rows.
  * EXCLUSIONS — stay on Prisma pinned: the rest of the apply/
  * fix-all/q8-settle write side. buildReport() is ALSO the decision
  * pre-read (and post-run idempotency read) of apply() and
@@ -100,6 +104,35 @@ export function selectReconciliationWrites(
     );
   }
   return { repository, tenantId: requireTenantId() };
+}
+
+// Coordinator registers 'reconciliation.run-claim' + env
+// companions in the packet23 integration (not touched here).
+// Granular key: never extend coarse 'reconciliation.writes'.
+const RECONCILIATION_RUN_CLAIM_KEY =
+  'reconciliation.run-claim' as ClosureKey;
+
+export function selectReconciliationRunClaim(
+  flags: ClosureFlagsService | undefined,
+  repository: ReconciliationDrizzleRepository | undefined,
+): { repository: ReconciliationDrizzleRepository; tenantId: string } | null {
+  const tenantId = getTenantContext()?.tenantId;
+  if (!flags?.isClosureEnabled(RECONCILIATION_RUN_CLAIM_KEY, tenantId))
+    return null;
+  if (!repository) {
+    throw new Error(
+      'Closure "reconciliation.run-claim" is enabled but ' +
+        'DatabaseService is not wired into InventoryModule; ' +
+        'refusing to silently fall back to Prisma',
+    );
+  }
+  return { repository, tenantId: requireTenantId() };
+}
+
+export interface ClaimRunInput {
+  performedBy: string;
+  backupId: string | null;
+  staleBefore: Date;
 }
 
 function codedErrorRec(code: string, message: string, cause?: unknown): Error {
@@ -923,6 +956,72 @@ export class ReconciliationDrizzleRepository {
               'P2025',
               'Record to update not found (ReconciliationRun)',
             );
+          const r = rows[0];
+          return {
+            tenantId: r.tenantId as string,
+            id: r.id as string,
+            performedBy: r.performedBy as string,
+            backupId: r.backupId as string | null,
+            appliedCount: r.appliedCount as number,
+            skippedCount: r.skippedCount as number,
+            result: r.result,
+            status: r.status as string,
+            createdAt: toDate(r.createdAt) as Date,
+            finishedAt: toDate(r.finishedAt),
+          };
+        } catch (err) {
+          rethrowMappedRec(err);
+        }
+      },
+      WRITE_OPTIONS,
+    );
+  }
+
+  /**
+   * Run-claim exactly-once gate ('reconciliation.run-claim'):
+   * advisory xact lock (7272,6301) + stale RUNNING sweep +
+   * RUNNING check + RUNNING create, one withTenant tx. Full
+   * scalar row, Prisma create shape.
+   */
+  async claimRun(tenantId: string, input: ClaimRunInput) {
+    return this.database.withTenant(
+      tenantId,
+      async (tx) => {
+        try {
+          await tx.query(
+            `SELECT pg_advisory_xact_lock($1, $2)`,
+            [7272, 6301],
+          );
+          await tx.query(
+            `UPDATE "ReconciliationRun" AS rr ` +
+              `SET status = 'FAILED', "finishedAt" = ${NOW_UTC} ` +
+              `WHERE rr.tenant_id = $1 AND rr.status = 'RUNNING' ` +
+              `AND rr."createdAt" < ($2::timestamptz AT TIME ZONE 'UTC') ` +
+              `RETURNING rr.id`,
+            [tenantId, input.staleBefore.toISOString()],
+          );
+          const running = await tx.query(
+            `SELECT id FROM "ReconciliationRun" ` +
+              `WHERE tenant_id = $1 AND status = 'RUNNING' ` +
+              `ORDER BY id ASC LIMIT 1`,
+            [tenantId],
+          );
+          if (running.length) {
+            throw new ConflictException(
+              'Another reconciliation Apply is already RUNNING — wait for it to finish.',
+            );
+          }
+          const rows = await tx.query(
+            `INSERT INTO "ReconciliationRun" AS rr (tenant_id, id, ` +
+              `"performedBy", "backupId", status, "createdAt") VALUES ` +
+              `($1, gen_random_uuid()::text, $2, $3, 'RUNNING', ${NOW_UTC}) ` +
+              `RETURNING rr.tenant_id AS "tenantId", rr.id, ` +
+              `rr."performedBy", rr."backupId", rr."appliedCount", ` +
+              `rr."skippedCount", rr.result, rr.status, ` +
+              `(rr."createdAt" AT TIME ZONE 'UTC') AS "createdAt", ` +
+              `(rr."finishedAt" AT TIME ZONE 'UTC') AS "finishedAt"`,
+            [tenantId, input.performedBy, input.backupId],
+          );
           const r = rows[0];
           return {
             tenantId: r.tenantId as string,

@@ -7,6 +7,9 @@
 
 export const MONEY_EPSILON = 0.01;
 
+/** Raised when accounting cannot post (no open period, unbalanced, etc.). */
+export class AccountingPostError extends Error {}
+
 export type AccountKey = 'cash' | 'expense' | 'clearing' | 'variance';
 export type Counterpart = 'net' | 'gross' | 'variance';
 

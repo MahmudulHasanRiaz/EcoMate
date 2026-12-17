@@ -133,6 +133,7 @@ import {
 } from '../database/flags';
 import {
   OrdersDrizzleRepository,
+  selectOrdersHarder,
   selectOrdersWrites,
   type OrderListPlan,
 } from './orders-drizzle.repository';
@@ -577,6 +578,16 @@ export class OrdersService {
    */
   private drizzleWrite() {
     return selectOrdersWrites(this.flags, this.drizzleReads);
+  }
+
+  /**
+   * Packet23-B harder writes (granular keys, flag OFF;
+   * registry/env proposed at integration): 'orders.update'
+   * + 'orders.status-transition'. Stock/exactly-once legs
+   * stay Prisma-pinned per-slice (repository census).
+   */
+  private drizzleHarder(key: 'orders.update' | 'orders.status-transition') {
+    return selectOrdersHarder(this.flags, this.drizzleReads, key);
   }
 
   /**
@@ -4742,6 +4753,69 @@ export class OrdersService {
       data.assignedAt = new Date();
     }
 
+    // Packet23-B 'orders.update': only the slice whose Prisma
+    // tx is the single order-row write (items absent = no
+    // stock re-reserve; customerInfo absent = no profile/
+    // phone legs; paymentOptionType absent = no payment-row
+    // legs; gateway/account/partial without it are ignored
+    // on both paths). Totals recomputed exact in-tx.
+    const drizzleUpdate =
+      dto.items === undefined &&
+      dto.customerInfo === undefined &&
+      dto.paymentOptionType === undefined
+        ? this.drizzleHarder('orders.update')
+        : null;
+    if (drizzleUpdate) {
+      const updated = await drizzleUpdate.repository.updateOrderHarder(
+        drizzleUpdate.tenantId,
+        id,
+        {
+          timeline,
+          ...(dto.shippingCharge !== undefined
+            ? { shippingCharge: String(dto.shippingCharge) }
+            : {}),
+          ...(data.shippingChargeOverridden !== undefined
+            ? { shippingChargeOverridden: data.shippingChargeOverridden }
+            : {}),
+          ...(dto.selectedShippingOptionId !== undefined
+            ? { selectedShippingOptionId: dto.selectedShippingOptionId || null }
+            : {}),
+          ...(dto.discount !== undefined
+            ? { discount: String(dto.discount) }
+            : {}),
+          ...(dto.discountType !== undefined
+            ? { discountType: dto.discountType }
+            : {}),
+          ...(dto.customerNotes !== undefined
+            ? { customerNotes: dto.customerNotes }
+            : {}),
+          ...(dto.officeNotes !== undefined
+            ? { officeNotes: dto.officeNotes }
+            : {}),
+          ...(dto.shippingAddress !== undefined
+            ? { shippingAddress: dto.shippingAddress }
+            : {}),
+          ...(dto.billingAddress !== undefined
+            ? { billingAddress: dto.billingAddress }
+            : {}),
+          ...(dto.shippingCost !== undefined
+            ? {
+                shippingCost:
+                  data.shippingCost === null ? null : String(data.shippingCost),
+                shippingCostSource: data.shippingCostSource,
+              }
+            : {}),
+          ...(data.assignedToId !== undefined
+            ? { assignedToId: data.assignedToId, assignedAt: data.assignedAt }
+            : {}),
+        },
+      );
+      await this.invalidateAnalytics();
+      await this.refreshCodAlert(id);
+      await this.postJournalForOrderPayments(id);
+      return updated;
+    }
+
     const updated = await this.prisma.$transaction(async (tx) => {
       if (dto.items !== undefined) {
         // Release old items via router
@@ -5997,9 +6071,89 @@ export class OrdersService {
       return u;
     };
 
-    const updated = tx
-      ? await statusChange(tx)
-      : await this.prisma.$transaction(statusChange);
+    // Packet23-B 'orders.status-transition': targets with no
+    // stock side effect only, never a caller Prisma tx.
+    // Confirmed/Cancelled/Delivered/Returned/Return Pending
+    // and Hold-from-Cancelled/Confirmed carry stock legs
+    // (verify/release/deduct/hold) and stay Prisma-pinned.
+    const stockTarget =
+      [
+        'Confirmed',
+        'Cancelled',
+        'Delivered',
+        'Returned',
+        'Return Pending',
+      ].includes(newStatus.name) ||
+      (newStatus.name === 'Hold' &&
+        ['Cancelled', 'Confirmed'].includes(order.status.name));
+    const drizzleStatus =
+      !tx && !stockTarget
+        ? this.drizzleHarder('orders.status-transition')
+        : null;
+    let updated: any;
+    if (drizzleStatus) {
+      const actor = performedBy || userId;
+      const result = await drizzleStatus.repository.statusTransition(
+        drizzleStatus.tenantId,
+        {
+          orderId: id,
+          fromStatusId: order.statusId,
+          toStatusId: dto.statusId,
+          toStatusName: newStatus.name,
+          timeline,
+          recognition: recognitionPatchFromTimeline(timeline),
+          assign: shouldAutoAssign(userId, order.assignedToId)
+            ? { assignedToId: userId, assignedAt: new Date() }
+            : null,
+          actor: {
+            userId: userId ?? null,
+            actorType: transitionActorTypeFor(userId, internalOpts?.courier),
+            note: dto.note || null,
+            source: 'orders.updateStatus',
+          },
+          staffEvent:
+            this.staffPerformance && actor
+              ? {
+                  userId: actor,
+                  action: 'status_change',
+                  fromStatus: order.status.name,
+                  toStatus: newStatus.name,
+                  note: dto.note || '',
+                }
+              : null,
+          include: 'status',
+        },
+      );
+      if (!result)
+        throw new ConflictException(
+          'Order status changed concurrently — reload and retry',
+        );
+      updated = result.order;
+      capturedTransitionId = result.transitionId;
+      // Tracking capture post-commit (pinned atomicity
+      // window; lifecycle unmapped for admitted targets,
+      // validated-Purchase self-gates on tenant config).
+      try {
+        await this.firePurchaseValidated(
+          newStatus.name,
+          result.withItems as any,
+        );
+        await this.fireOrderStatusLifecycleEvent(
+          result.withItems as any,
+          order.status.name,
+          newStatus.name,
+        );
+      } catch (err) {
+        this.logger.error(
+          `Failed to capture tracking snapshot for order ${id}:`,
+          err,
+        );
+      }
+    } else {
+      updated = tx
+        ? await statusChange(tx)
+        : await this.prisma.$transaction(statusChange);
+    }
 
     this.events.emit({
       type: 'order.status_changed',
@@ -6493,6 +6647,38 @@ export class OrdersService {
       where: { name: 'Payment Verifying' },
     });
 
+    // Packet23-B 'orders.status-transition' (no stock leg).
+    const drizzleProof = paymentVerifyingStatus
+      ? this.drizzleHarder('orders.status-transition')
+      : null;
+    if (drizzleProof && paymentVerifyingStatus) {
+      const result = await drizzleProof.repository.statusTransition(
+        drizzleProof.tenantId,
+        {
+          orderId,
+          fromStatusId: order.statusId,
+          toStatusId: paymentVerifyingStatus.id,
+          toStatusName: 'Payment Verifying',
+          paymentStatus: 'PAYMENT_VERIFYING',
+          paymentProof: proofData,
+          actor: {
+            userId: opts?.userId ?? null,
+            actorType: 'customer',
+            note: null,
+            source: 'orders.submitPaymentProof',
+          },
+          staffEvent: null,
+          include: 'proof',
+        },
+      );
+      if (!result)
+        throw new ConflictException(
+          'Order status changed concurrently — reload and retry',
+        );
+      await this.invalidateAnalytics();
+      return result.order;
+    }
+
     const updated = await this.prisma.$transaction(async (tx) => {
       await setTransitionActorContext(tx, {
         actorUserId: opts?.userId ?? null,
@@ -6741,6 +6927,38 @@ export class OrdersService {
     if (dto.isManual) {
       const manualName = this.assertValidManualItem(dto);
       const cost = this.manualCostFields(dto);
+      // Packet23-B 'orders.update': manual line, no stock leg.
+      const drizzleManual = this.drizzleHarder('orders.update');
+      if (drizzleManual) {
+        const timeline = [
+          ...this.parseTimeline(order.timeline),
+          {
+            type: 'item_added',
+            visibility: 'public',
+            timestamp: new Date().toISOString(),
+            ...(performedBy ? { performedBy } : {}),
+            note: `Manual item added: ${manualName} (${dto.quantity}x @ ৳${dto.price})`,
+          },
+        ];
+        const addedManual = await drizzleManual.repository.addManualItem(
+          drizzleManual.tenantId,
+          orderId,
+          {
+            manualName,
+            quantity: dto.quantity,
+            price: String(dto.price),
+            costSnapshot: String(cost.costSnapshot),
+            costType: cost.costType,
+          },
+          timeline,
+          shouldAutoAssign(userId, order.assignedToId)
+            ? { assignedToId: userId!, assignedAt: new Date() }
+            : null,
+        );
+        await this.invalidateAnalytics();
+        await this.refreshCodAlert(orderId);
+        return addedManual;
+      }
       const addedManual = await this.prisma.$transaction(async (tx) => {
         await tx.orderItem.create({
           data: {
@@ -6986,6 +7204,38 @@ export class OrdersService {
 
     const removedItem = order.items.find((i) => i.id === itemId);
     if (!removedItem) throw new NotFoundException('Order item not found');
+
+    // Packet23-B 'orders.update': manual line removal — the
+    // stock release is a proven no-op (productId null early-
+    // return in resolveAndApplyStock); product lines pinned.
+    if ((removedItem as any).isManual && !removedItem.productId) {
+      const drizzleManual = this.drizzleHarder('orders.update');
+      if (drizzleManual) {
+        const timeline = [
+          ...this.parseTimeline(order.timeline),
+          {
+            type: 'item_removed',
+            visibility: 'public',
+            timestamp: new Date().toISOString(),
+            ...(performedBy ? { performedBy } : {}),
+            note: `Item removed: ${(removedItem as any).manualName} (${removedItem.quantity}x @ ৳${Number(removedItem.price)})`,
+          },
+        ];
+        const removed = await drizzleManual.repository.removeManualItem(
+          drizzleManual.tenantId,
+          orderId,
+          itemId,
+          timeline,
+          shouldAutoAssign(userId, order.assignedToId)
+            ? { assignedToId: userId!, assignedAt: new Date() }
+            : null,
+        );
+        if (!removed) throw new NotFoundException('Order item not found');
+        await this.invalidateAnalytics();
+        await this.refreshCodAlert(orderId);
+        return removed;
+      }
+    }
 
     const removed = await this.prisma.$transaction(async (tx) => {
       const itemAny = removedItem as any;
@@ -8024,23 +8274,24 @@ export class OrdersService {
         timeline,
         recognitionPatchFromTimeline(timeline),
       );
-    } else await this.prisma.$transaction(async (tx) => {
-      await tx.order.update({
-        where: { id: orderId },
-        data: {
-          trashedAt: new Date(),
-          timeline: timeline as any,
-          // Chunk 1, Piece A: the trash entry carries status=current status
-          // — on a Delivered order that entry IS a Delivered transition
-          // under the contract (latest wins), so re-derive in the same tx.
-          ...recognitionPatchFromTimeline(timeline),
-        },
-      });
+    } else
+      await this.prisma.$transaction(async (tx) => {
+        await tx.order.update({
+          where: { id: orderId },
+          data: {
+            trashedAt: new Date(),
+            timeline: timeline as any,
+            // Chunk 1, Piece A: the trash entry carries status=current status
+            // — on a Delivered order that entry IS a Delivered transition
+            // under the contract (latest wins), so re-derive in the same tx.
+            ...recognitionPatchFromTimeline(timeline),
+          },
+        });
 
-      if (!goodsAlreadyLeft) {
-        await this.handleCancelledSideEffects(tx, orderId, performedBy);
-      }
-    });
+        if (!goodsAlreadyLeft) {
+          await this.handleCancelledSideEffects(tx, orderId, performedBy);
+        }
+      });
 
     this.events.emit({
       type: 'order.trashed',
@@ -8092,19 +8343,20 @@ export class OrdersService {
         orderId,
         timeline,
       );
-    } else await this.prisma.$transaction(async (tx) => {
-      await tx.order.update({
-        where: { id: orderId },
-        data: {
-          trashedAt: null,
-          timeline: timeline as any,
-        },
-      });
+    } else
+      await this.prisma.$transaction(async (tx) => {
+        await tx.order.update({
+          where: { id: orderId },
+          data: {
+            trashedAt: null,
+            timeline: timeline as any,
+          },
+        });
 
-      if (mustReReserve) {
-        await this.verifyStockForOrder(orderId, tx);
-      }
-    });
+        if (mustReReserve) {
+          await this.verifyStockForOrder(orderId, tx);
+        }
+      });
 
     this.events.emit({
       type: 'order.restored',
@@ -8171,6 +8423,70 @@ export class OrdersService {
     newStatus: string,
     performedBy?: string,
   ) {
+    // Packet23-B 'orders.status-transition': non-stock
+    // targets only (lifecycle event unmapped for them, no
+    // timeline write on this path). Stock targets and
+    // Hold-from-Cancelled stay on the Prisma tx below.
+    const drizzleTransition = [
+      'Confirmed',
+      'Cancelled',
+      'Delivered',
+      'Returned',
+    ].includes(newStatus)
+      ? null
+      : this.drizzleHarder('orders.status-transition');
+    if (drizzleTransition) {
+      const order = await this.prisma.order.findFirst({
+        where: { id: orderId },
+        include: { status: true },
+      });
+      if (!order || order.trashedAt)
+        throw new NotFoundException(`Order ${orderId} not found`);
+      if (order.status.name === 'Partial' && isAutomatedActor(performedBy)) {
+        throw new BadRequestException(
+          'Order is Partial: automated processes cannot change its status. It must be changed manually.',
+        );
+      }
+      const currentStatus = order.status.name;
+      const allowed = ORDER_TRANSITIONS[currentStatus];
+      if (!allowed || !allowed.includes(newStatus)) {
+        throw new BadRequestException(
+          `Cannot transition from "${currentStatus}" to "${newStatus}". Allowed: ${allowed?.join(', ') || 'none'}`,
+        );
+      }
+      if (!(newStatus === 'Hold' && currentStatus === 'Cancelled')) {
+        const targetStatus = await this.prisma.orderStatus.findFirst({
+          where: { name: newStatus },
+        });
+        if (!targetStatus)
+          throw new NotFoundException(`Status "${newStatus}" not found`);
+        const transitioned =
+          await drizzleTransition.repository.statusTransition(
+            drizzleTransition.tenantId,
+            {
+              orderId,
+              fromStatusId: order.statusId,
+              toStatusId: targetStatus.id,
+              toStatusName: newStatus,
+              actor: {
+                userId: performedBy ?? null,
+                actorType: transitionActorTypeFor(performedBy),
+                note: null,
+                source: 'orders.transitionOrderStatus',
+              },
+              staffEvent: null,
+              include: 'none',
+            },
+          );
+        if (!transitioned)
+          throw new ConflictException(
+            'Order status changed concurrently — reload and retry',
+          );
+        await this.invalidateAnalytics();
+        return { success: true, from: currentStatus, to: newStatus };
+      }
+      // Hold-from-Cancelled: stock re-hold, Prisma-pinned below.
+    }
     const result = await this.prisma.$transaction(async (tx) => {
       const order = await tx.order.findFirst({
         where: { id: orderId },

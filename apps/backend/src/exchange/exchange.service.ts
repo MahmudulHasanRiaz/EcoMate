@@ -24,6 +24,7 @@ import type { DatabaseService } from '../database/database.service';
 import { CLOSURE_FLAGS, type ClosureFlagsService } from '../database/flags';
 import {
   ExchangeDrizzleRepository,
+  selectExchangeDisplayId,
   selectExchangeReads,
 } from './exchange-drizzle.repository';
 
@@ -1156,6 +1157,15 @@ export class ExchangeService {
     const dateStr = `${yy}${mm}${dd}`;
     const prefix = `Ex-${dateStr}`;
 
+    // Packet23-D ('exchange.display-id', flag-off): counter mint
+    // only; settlement + stock legs stay Prisma pinned.
+    const drizzle = selectExchangeDisplayId(this.flags, this.drizzleReads);
+    if (drizzle) {
+      return drizzle.repository.mintExchangeDisplayId(
+        drizzle.tenantId,
+        dateStr,
+      );
+    }
     return this.prisma.$transaction(async (tx) => {
       const counter = await tx.orderCounter.upsert({
         where: {

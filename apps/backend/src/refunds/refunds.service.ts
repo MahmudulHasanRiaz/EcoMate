@@ -180,6 +180,22 @@ export class RefundsService {
     // legs + external courier prepare) and targetStatusId
     // (post-commit status leg, Cancelled runs stock release) are
     // REFUSED legs — pinned to Prisma even with the flag on.
+    // Packet23 stock-leg assessment (exact pin reason): whole
+    // cancelToo closure = refund+ledger+order-cancel +
+    // CancelReturnStockService.releaseForCancellation (2,606-line
+    // private Prisma-tx closure: orderStockCycle, settled returns,
+    // combo/standalone restore, router reads outside tx, in-tx
+    // cache invalidate) + DispatchCancelService.apply, preceded
+    // by prepare() external courier push. No tx-scoped SQL
+    // release leaf exists (stock-drizzle.repository is reads
+    // only); converting here would fork stock truth and split
+    // exactly-once release from the refund tx. targetStatusId=
+    // Cancelled shares the same release leg post-commit, so it
+    // pins with it; non-Cancelled targetStatusId also stays
+    // pinned because it is one post-commit leg of this create
+    // (splitting it from the refund closure changes failure
+    // atomicity). Unblocks when stock owns a SQL release leaf +
+    // post-commit cache/notify seam.
     if (!dto.cancelToo && !dto.targetStatusId) {
       const drizzle = selectRefundsCreateApprove(this.flags, this.drizzleReads);
       if (drizzle) {

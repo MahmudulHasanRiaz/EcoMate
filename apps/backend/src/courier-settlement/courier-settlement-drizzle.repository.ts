@@ -54,8 +54,11 @@ import {
  *
  * Packet19-D adds 'courier-settlement.writes' (flag OFF, proposed
  * closure — coordinator registers + env): safe non-money writes
- * only, see the writes section in the class. Money posting /
- * import / finalize / adjustments / accounting stay pinned above.
+ * only, see the writes section in the class. Packet23-C money
+ * closures live in courier-settlement-money-drizzle.repository.ts
+ * ('courier-settlement.adjustments' / '.finalize' /
+ * '.accounting-posting', flag OFF); import + source-class
+ * adjustment create stay pinned above.
  */
 
 type Kind = 'date' | 'dec';

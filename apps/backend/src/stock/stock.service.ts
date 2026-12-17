@@ -24,6 +24,11 @@ import {
   StockDrizzleRepository,
   selectStockReads,
 } from './stock-drizzle.repository';
+import {
+  StockWriteDrizzleRepository,
+  selectStockWrite,
+} from './stock-write-drizzle.repository';
+import { getTenantContext, requireTenantId } from '../tenancy/tenant-context';
 
 export interface StockOperationParams {
   productId?: string;
@@ -99,6 +104,7 @@ type StockOp = 'increment' | 'decrement';
 export class StockService {
   private readonly logger = new Logger(StockService.name);
   private readonly drizzleReads?: StockDrizzleRepository;
+  private readonly drizzleWrites?: StockWriteDrizzleRepository;
 
   constructor(
     private readonly prisma: PrismaService,
@@ -120,6 +126,9 @@ export class StockService {
     this.drizzleReads = database
       ? new StockDrizzleRepository(database)
       : undefined;
+    this.drizzleWrites = database
+      ? new StockWriteDrizzleRepository(database)
+      : undefined;
   }
 
   /**
@@ -130,6 +139,21 @@ export class StockService {
    */
   private drizzleRead() {
     return selectStockReads(this.flags, this.drizzleReads);
+  }
+
+  /**
+   * Packet23 harder writes, granular keys, flag OFF = Prisma.
+   * STANDALONE closures only: any caller-tx form stays Prisma
+   * (owning closure converts it later; never split pools).
+   */
+  private drizzleWrite(key: string) {
+    return selectStockWrite(
+      this.flags,
+      this.drizzleWrites,
+      key,
+      getTenantContext()?.tenantId,
+      requireTenantId,
+    );
   }
 
   /**
@@ -1007,6 +1031,17 @@ export class StockService {
       for (const t of res) this.notifyStockChanged(t.productId, t.variantId, `managed:${operation}`);
       return res;
     }
+    const drizzlePhys = this.drizzleWrite('stock.physical-operate');
+    if (drizzlePhys) {
+      const res = await drizzlePhys.repository.operatePhysical(
+        drizzlePhys.tenantId,
+        operation,
+        params,
+      );
+      await this.cache.invalidateByPrefix('product:');
+      for (const t of res) this.notifyStockChanged(t.productId, t.variantId, `managed:${operation}`);
+      return res;
+    }
     const MAX_RETRIES = 3;
     for (let attempt = 1; attempt <= MAX_RETRIES; attempt++) {
       try {
@@ -1286,7 +1321,14 @@ export class StockService {
       for (const t of res) this.notifyStockChanged(t.productId, t.variantId, `managed:${operation}`);
       return res;
     }
-    const res = await this.prisma.$transaction(exec);
+    const drizzleManaged = this.drizzleWrite('stock.managed-operate');
+    const res = drizzleManaged
+      ? await drizzleManaged.repository.operateManaged(
+          drizzleManaged.tenantId,
+          operation,
+          params,
+        )
+      : await this.prisma.$transaction(exec);
     await this.cache.invalidateByPrefix('product:');
     for (const t of res) this.notifyStockChanged(t.productId, t.variantId, `managed:${operation}`);
     return res;
@@ -1606,6 +1648,10 @@ export class StockService {
     if (params.tx) {
       return exec(params.tx);
     }
+    const drizzleRes = this.drizzleWrite('stock.physical-reservation');
+    if (drizzleRes) {
+      return drizzleRes.repository.reserveAllocated(drizzleRes.tenantId, params);
+    }
 
     const MAX_RETRIES = 3;
     for (let attempt = 1; attempt <= MAX_RETRIES; attempt++) {
@@ -1636,6 +1682,12 @@ export class StockService {
     comboComponentId?: string;
     tx?: Prisma.TransactionClient;
   }) {
+    if (!params.tx) {
+      const drizzleRel = this.drizzleWrite('stock.physical-reservation');
+      if (drizzleRel) {
+        return drizzleRel.repository.releaseAllocated(drizzleRel.tenantId, params);
+      }
+    }
     const client = params.tx || this.prisma;
 
     let parent: any;
@@ -1697,6 +1749,14 @@ export class StockService {
     performedBy?: string;
     tx?: Prisma.TransactionClient;
   }) {
+    if (!params.tx) {
+      const drizzleFul = this.drizzleWrite('stock.physical-reservation');
+      if (drizzleFul) {
+        await drizzleFul.repository.fulfillAllocated(drizzleFul.tenantId, params);
+        await this.cache.invalidateByPrefix('product:');
+        return;
+      }
+    }
     const client = params.tx || this.prisma;
 
     let parent: any;
@@ -1872,6 +1932,12 @@ export class StockService {
     /** Caller's transaction — costing writes must join it (see below). */
     tx?: Prisma.TransactionClient;
   }) {
+    if (!params.tx) {
+      const drizzleLot = this.drizzleWrite('stock.costing-fifo');
+      if (drizzleLot) {
+        return drizzleLot.repository.createAdjustmentLot(drizzleLot.tenantId, params);
+      }
+    }
     const lotNumber = `ADJ-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
     await (params.tx ?? this.prisma).costingLot.create({
       data: {
@@ -1896,6 +1962,12 @@ export class StockService {
     /** Caller's transaction — costing writes must join it (see below). */
     tx?: Prisma.TransactionClient;
   }) {
+    if (!params.tx) {
+      const drizzleDed = this.drizzleWrite('stock.costing-fifo');
+      if (drizzleDed) {
+        return drizzleDed.repository.deductAdjustmentLots(drizzleDed.tenantId, params);
+      }
+    }
     await this.costingLotService.consumeFIFO({
       productId: params.productId,
       variantId: params.variantId ?? null,
@@ -2041,6 +2113,15 @@ export class StockService {
       }
     };
 
+    const drizzleBulk = this.drizzleWrite('stock.physical-bulk-adjust');
+    if (drizzleBulk) {
+      await drizzleBulk.repository.bulkAdjustPhysical(drizzleBulk.tenantId, params);
+      await this.cache.invalidateByPrefix('product:');
+      for (const item of params.items) {
+        this.notifyStockChanged(item.productId, item.variantId ?? null, 'physical:bulk-adjust');
+      }
+      return;
+    }
     const MAX_RETRIES = 3;
     for (let attempt = 1; attempt <= MAX_RETRIES; attempt++) {
       try {

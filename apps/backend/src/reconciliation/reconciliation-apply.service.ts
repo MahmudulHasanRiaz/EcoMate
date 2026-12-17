@@ -12,6 +12,7 @@ import type { DatabaseService } from '../database/database.service';
 import { CLOSURE_FLAGS, type ClosureFlagsService } from '../database/flags';
 import {
   ReconciliationDrizzleRepository,
+  selectReconciliationRunClaim,
   selectReconciliationWrites,
 } from './reconciliation-drizzle.repository';
 import { Prisma } from '@prisma/client';
@@ -208,30 +209,42 @@ export class ReconciliationApplyService {
     // ONE transaction holding a transaction-scoped advisory lock, so two
     // simultaneous applies cannot both pass the check (the old
     // check-then-create outside a lock let both through).
-    const run = await this.prisma.$transaction(async (tx) => {
-      await tx.$executeRaw`SELECT pg_advisory_xact_lock(7272, 6301)`;
-      const staleBefore = new Date(Date.now() - RUNNING_STALE_MS);
-      await tx.reconciliationRun.updateMany({
-        where: { status: 'RUNNING', createdAt: { lt: staleBefore } },
-        data: { status: 'FAILED', finishedAt: new Date() },
-      });
-      const running = await tx.reconciliationRun.findFirst({
-        where: { status: 'RUNNING' },
-        select: { id: true },
-      });
-      if (running) {
-        throw new ConflictException(
-          'Another reconciliation Apply is already RUNNING — wait for it to finish.',
-        );
-      }
-      return tx.reconciliationRun.create({
-        data: {
+    // Packet23-D ('reconciliation.run-claim', flag-off): claim tx
+    // only; per-row stock apply stays Prisma pinned.
+    const drizzleClaim = selectReconciliationRunClaim(
+      this.flags,
+      this.drizzleReads,
+    );
+    const run = drizzleClaim
+      ? await drizzleClaim.repository.claimRun(drizzleClaim.tenantId, {
           performedBy: input.performedBy,
           backupId: input.backupId ?? null,
-          status: 'RUNNING',
-        },
-      });
-    });
+          staleBefore: new Date(Date.now() - RUNNING_STALE_MS),
+        })
+      : await this.prisma.$transaction(async (tx) => {
+          await tx.$executeRaw`SELECT pg_advisory_xact_lock(7272, 6301)`;
+          const staleBefore = new Date(Date.now() - RUNNING_STALE_MS);
+          await tx.reconciliationRun.updateMany({
+            where: { status: 'RUNNING', createdAt: { lt: staleBefore } },
+            data: { status: 'FAILED', finishedAt: new Date() },
+          });
+          const running = await tx.reconciliationRun.findFirst({
+            where: { status: 'RUNNING' },
+            select: { id: true },
+          });
+          if (running) {
+            throw new ConflictException(
+              'Another reconciliation Apply is already RUNNING — wait for it to finish.',
+            );
+          }
+          return tx.reconciliationRun.create({
+            data: {
+              performedBy: input.performedBy,
+              backupId: input.backupId ?? null,
+              status: 'RUNNING',
+            },
+          });
+        });
 
     const applied: string[] = [];
     const skipped: { id: string; reason: string }[] = [];
