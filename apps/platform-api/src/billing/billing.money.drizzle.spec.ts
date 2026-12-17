@@ -1,6 +1,8 @@
 import type { PlatformTx } from '../database';
 import {
+  NoPaidInvoiceEffectsError,
   TrustedNotEnabledError,
+  applyPaidInvoiceEffectsWholeOpRow,
   approveDepositRow,
   approveRefundRow,
   billingMoneyEnabled,
@@ -259,5 +261,98 @@ describe('enableTrustedRow', () => {
       enableTrustedRow(tx, { tenantId: 't-x', initialDeposit: 900 }),
     ).rejects.toThrow('Tenant not found');
     expect(calls).toHaveLength(1);
+  });
+});
+
+describe('applyPaidInvoiceEffectsWholeOpRow (Packet47-E)', () => {
+  const SETTINGS = {
+    email: {
+      unit: 'PER_EMAIL',
+      pricePerUnit: 0.5,
+      freeAllowance: 10,
+      lowBalanceThreshold: 3,
+      expiry: { mode: 'NONE', days: 90, warnDays: 7 },
+    },
+    sms: {
+      unit: 'PER_SMS',
+      pricePerUnit: 0.5,
+      freeAllowance: 10,
+      lowBalanceThreshold: 3,
+      expiry: { mode: 'NONE', days: 90, warnDays: 7 },
+    },
+  } as never;
+  const invoiceRow = (status: string, kind = 'ONE_TIME') => [
+    {
+      id: 'inv-1',
+      tenantId: 't1',
+      number: 'INV-1',
+      status,
+      kind,
+      subscriptionId: null,
+      periodStart: null,
+      periodEnd: null,
+    },
+  ];
+  const NOW_DATE = new Date('2026-12-18T00:00:00.000Z');
+
+  it('missing / not-PAID invoice: sentinel, no leg queries', async () => {
+    const missing = fakeTx([[]]);
+    await expect(
+      applyPaidInvoiceEffectsWholeOpRow(
+        missing.tx, 'inv-x', NOW_DATE, true, SETTINGS,
+      ),
+    ).rejects.toBeInstanceOf(NoPaidInvoiceEffectsError);
+    expect(missing.calls).toHaveLength(1);
+    expect(missing.calls[0].text).toContain('FOR UPDATE');
+    const open = fakeTx([invoiceRow('OPEN')]);
+    await expect(
+      applyPaidInvoiceEffectsWholeOpRow(
+        open.tx, 'inv-1', NOW_DATE, true, SETTINGS,
+      ),
+    ).rejects.toBeInstanceOf(NoPaidInvoiceEffectsError);
+    expect(open.calls).toHaveLength(1);
+  });
+
+  it('PAID but every claim already won (transitioned=false): sentinel', async () => {
+    // invoice, purchase probe, email top-up probe, sms top-up probe.
+    const { tx, calls } = fakeTx([invoiceRow('PAID'), [], [], []]);
+    await expect(
+      applyPaidInvoiceEffectsWholeOpRow(tx, 'inv-1', NOW_DATE, false, SETTINGS),
+    ).rejects.toBeInstanceOf(NoPaidInvoiceEffectsError);
+    expect(calls).toHaveLength(4);
+  });
+
+  it('deposit-only mutation: exact bignumber HALF_UP 2dp once', async () => {
+    const { tx, calls } = fakeTx([
+      invoiceRow('PAID'),
+      [], // purchase probe
+      [], // email top-up probe
+      [], // sms top-up probe
+      [
+        {
+          tenantId: 't1',
+          status: 'PAID',
+          metadata: { trustedDepositAmount: 100.005 },
+        },
+      ],
+      [{ id: 'inv-1' }], // metadata applied-flag update
+      [{ id: 'grant-1' }], // held increment
+    ]);
+    const result = await applyPaidInvoiceEffectsWholeOpRow(
+      tx, 'inv-1', NOW_DATE, true, SETTINGS,
+    );
+    expect(result).toMatchObject({
+      purchaseApplied: null,
+      extended: null,
+      reactivated: false,
+      emailTopUp: null,
+      smsTopUp: null,
+      depositApplied: 100.01,
+      invoiceId: 'inv-1',
+      tenantId: 't1',
+      transitioned: true,
+    });
+    const held = calls.find((c) => c.text.includes('"PostpaidGrant"'));
+    expect(held?.params[0]).toBe('100.01');
   });
 });

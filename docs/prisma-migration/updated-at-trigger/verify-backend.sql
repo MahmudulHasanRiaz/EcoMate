@@ -61,6 +61,8 @@ actual AS (
           AND EXISTS (SELECT 1 FROM pg_language l
                       WHERE l.oid = p.prolang AND l.lanname = 'plpgsql')
           AND NOT p.prosecdef AND p.provolatile = 'v'
+          AND p.proparallel = 'u' AND NOT p.proleakproof
+          AND NOT p.proisstrict
           AND p.prorettype = 'pg_catalog.trigger'::regtype
           AND p.proargtypes::text = '' AND p.prokind = 'f'
           AND p.proconfig IS NULL
@@ -74,6 +76,8 @@ actual AS (
           AND EXISTS (SELECT 1 FROM pg_language l
                       WHERE l.oid = p.prolang AND l.lanname = 'plpgsql')
           AND NOT p.prosecdef AND p.provolatile = 'v'
+          AND p.proparallel = 'u' AND NOT p.proleakproof
+          AND NOT p.proisstrict
           AND p.prorettype = 'pg_catalog.trigger'::regtype
           AND p.proargtypes::text = '' AND p.prokind = 'f'
           AND p.proconfig IS NULL
@@ -87,6 +91,8 @@ actual AS (
           AND EXISTS (SELECT 1 FROM pg_language l
                       WHERE l.oid = p.prolang AND l.lanname = 'plpgsql')
           AND NOT p.prosecdef AND p.provolatile = 'v'
+          AND p.proparallel = 'u' AND NOT p.proleakproof
+          AND NOT p.proisstrict
           AND p.prorettype = 'pg_catalog.trigger'::regtype
           AND p.proargtypes::text = '' AND p.prokind = 'f'
           AND p.proconfig IS NULL
@@ -124,7 +130,7 @@ SELECT
         AND c.relname IN (SELECT relname FROM expected)) + (SELECT count(*) FROM pg_event_trigger) + (SELECT count(*) FROM expected e
       WHERE NOT EXISTS (
         SELECT 1 FROM pg_attribute a
-        JOIN pg_class c ON c.oid = a.attrelid
+        JOIN pg_class c ON c.oid = a.attrelid AND c.relkind IN ('r', 'p')
         JOIN pg_namespace n ON n.oid = c.relnamespace
           AND n.nspname = 'public'
         LEFT JOIN pg_attrdef d ON d.adrelid = a.attrelid

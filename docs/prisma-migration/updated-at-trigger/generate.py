@@ -36,15 +36,29 @@ HEADER = """-- EcoMate DEC-5/6/7 updatedAt trigger prep (packet 35 batch E).
 
 def parse(app):
     schema = (ROOT / "apps" / app / "prisma" / "schema.prisma").read_text()
+    # 47H: comment lines must not declare @updatedAt/@@map (a
+    # commented field generated a trigger for a column that does
+    # not exist; a commented @@map renamed the table).
+    schema = re.sub(r"/\*[\s\S]*?\*/", "", schema)
+    schema = "\n".join(
+        "" if line.strip().startswith("//") else line
+        for line in schema.split("\n"))
     rows = []
     for m in re.finditer(r"^model\s+(\w+)\s*\{([\s\S]*?)^\}", schema, re.M):
         model, body = m.groups()
+        if re.search(r"@@ignore\b", body):
+            continue
         table_m = re.search(r'@@map\("([^"]+)"\)', body)
         table = table_m.group(1) if table_m else model
         for line in body.split("\n"):
             if "@updatedAt" not in line or not line.strip():
                 continue
-            field = re.match(r"\s*(\w+)\s+(\S+)", line).group(1)
+            if re.search(r"\s@ignore\b", line):
+                continue
+            fm = re.match(r"\s*(\w+)\s+(DateTime)(\?)?\b", line)
+            if not fm:
+                raise ValueError(f"{app}.{model}: @updatedAt on non-DateTime line: {line.strip()}")
+            field = fm.group(1)
             col_m = re.search(r'@map\("([^"]+)"\)', line)
             column = col_m.group(1) if col_m else field
             tz = "Timestamptz" in line
@@ -59,6 +73,11 @@ def parse(app):
             # while changing INSERT/UPDATE semantics.
             notnull = not re.match(r"\s*\w+\s+DateTime\?", line)
             rows.append((table, column, tz, has_default, notnull))
+    seen = set()
+    for row in rows:
+        if row[:2] in seen:
+            raise ValueError(f"{app}: duplicate @updatedAt column {row[0]}.{row[1]}")
+        seen.add(row[:2])
     return rows
 
 
@@ -195,6 +214,8 @@ SHAPE_OK = """t.tgenabled = 'O' AND (t.tgtype & 19) = 19
 GUARD_FN_OK = """EXISTS (SELECT 1 FROM pg_language l
                       WHERE l.oid = p.prolang AND l.lanname = 'plpgsql')
           AND NOT p.prosecdef AND p.provolatile = 'v'
+          AND p.proparallel = 'u' AND NOT p.proleakproof
+          AND NOT p.proisstrict
           AND p.prorettype = 'pg_catalog.trigger'::regtype
           AND p.proargtypes::text = '' AND p.prokind = 'f'
           AND p.proconfig IS NULL"""
@@ -230,7 +251,7 @@ ACTUAL_WHERE = """n.nspname = 'public' AND NOT t.tgisinternal
          OR c.relname IN (SELECT relname FROM expected))"""
 EVENT_TRIGGER_COUNT = "(SELECT count(*) FROM pg_event_trigger)"
 GENERATED_COUNT = """(SELECT count(*) FROM expected e
-      JOIN pg_class c ON c.relname = e.relname
+      JOIN pg_class c ON c.relname = e.relname AND c.relkind IN ('r', 'p')
       JOIN pg_namespace n ON n.oid = c.relnamespace AND n.nspname = 'public'
       JOIN pg_attribute a ON a.attrelid = c.oid AND a.attname = e.attname
       WHERE a.attgenerated <> '' OR a.attidentity <> '')"""
@@ -248,7 +269,7 @@ DEFAULT_OK = """CASE WHEN e.expected_default = ''
 COLUMN_SHAPE_COUNT = f"""(SELECT count(*) FROM expected e
       WHERE NOT EXISTS (
         SELECT 1 FROM pg_attribute a
-        JOIN pg_class c ON c.oid = a.attrelid
+        JOIN pg_class c ON c.oid = a.attrelid AND c.relkind IN ('r', 'p')
         JOIN pg_namespace n ON n.oid = c.relnamespace
           AND n.nspname = 'public'
         LEFT JOIN pg_attrdef d ON d.adrelid = a.attrelid
@@ -382,13 +403,13 @@ counts AS (
     (SELECT count(*) FROM expected e
       WHERE NOT EXISTS (
         SELECT 1 FROM pg_attribute a
-        JOIN pg_class c ON c.oid = a.attrelid
+        JOIN pg_class c ON c.oid = a.attrelid AND c.relkind IN ('r', 'p')
         JOIN pg_namespace n ON n.oid = c.relnamespace
         WHERE n.nspname = 'public' AND c.relname = e.relname
           AND a.attname = e.attname AND a.attnum > 0 AND NOT a.attisdropped)
     ) AS missing_columns,
     (SELECT count(*) FROM expected e
-      JOIN pg_class c ON c.relname = e.relname
+      JOIN pg_class c ON c.relname = e.relname AND c.relkind IN ('r', 'p')
       JOIN pg_namespace n ON n.oid = c.relnamespace AND n.nspname = 'public'
       JOIN pg_attribute a ON a.attrelid = c.oid AND a.attname = e.attname
       WHERE format_type(a.atttypid, a.atttypmod) <> e.expected_type
@@ -408,14 +429,14 @@ counts AS (
         WHERE e.relname = a.relname AND e.tgname = a.tgname)
     ) AS unexpected_touch_triggers,
     (SELECT count(*) FROM expected e
-      JOIN pg_class c ON c.relname = e.relname
+      JOIN pg_class c ON c.relname = e.relname AND c.relkind IN ('r', 'p')
       JOIN pg_namespace n ON n.oid = c.relnamespace AND n.nspname = 'public'
       JOIN pg_attribute a ON a.attrelid = c.oid AND a.attname = e.attname
       LEFT JOIN pg_attrdef d ON d.adrelid = a.attrelid AND d.adnum = a.attnum
       WHERE NOT ({DEFAULT_OK})
     ) AS default_mismatches,
     (SELECT count(*) FROM expected e
-      JOIN pg_class c ON c.relname = e.relname
+      JOIN pg_class c ON c.relname = e.relname AND c.relkind IN ('r', 'p')
       JOIN pg_namespace n ON n.oid = c.relnamespace AND n.nspname = 'public'
       JOIN pg_attribute a ON a.attrelid = c.oid AND a.attname = e.attname
       WHERE a.attnotnull <> e.expected_notnull

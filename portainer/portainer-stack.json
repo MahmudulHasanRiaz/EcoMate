@@ -5144,6 +5144,94 @@
     {
       "name": "DRIZZLE_CLOSURE_COURIER_MANAGER_LEGACY_CREDENTIAL_SECRET_TENANTS",
       "value": ""
+    },
+    {
+      "name": "DRIZZLE_CLOSURE_HR_ATTENDANCE_REPORT",
+      "value": ""
+    },
+    {
+      "name": "DRIZZLE_CLOSURE_HR_ATTENDANCE_REPORT_TENANTS",
+      "value": ""
+    },
+    {
+      "name": "DRIZZLE_CLOSURE_STORAGE_CONFIG_PRESENCE",
+      "value": ""
+    },
+    {
+      "name": "DRIZZLE_CLOSURE_STORAGE_CONFIG_PRESENCE_TENANTS",
+      "value": ""
+    },
+    {
+      "name": "DRIZZLE_SHADOW_CLOSURE_BLOCK_SETTINGS_READS",
+      "value": ""
+    },
+    {
+      "name": "DRIZZLE_SHADOW_CLOSURE_BLOCK_SETTINGS_READS_TENANTS",
+      "value": ""
+    },
+    {
+      "name": "DRIZZLE_SHADOW_CLOSURE_BLOCK_SETTINGS_READS_SAMPLE_RATE",
+      "value": ""
+    },
+    {
+      "name": "DRIZZLE_SHADOW_CLOSURE_HR_SCHEDULE_READS",
+      "value": ""
+    },
+    {
+      "name": "DRIZZLE_SHADOW_CLOSURE_HR_SCHEDULE_READS_TENANTS",
+      "value": ""
+    },
+    {
+      "name": "DRIZZLE_SHADOW_CLOSURE_HR_SCHEDULE_READS_SAMPLE_RATE",
+      "value": ""
+    },
+    {
+      "name": "DRIZZLE_SHADOW_CLOSURE_SHIPMENT_READS",
+      "value": ""
+    },
+    {
+      "name": "DRIZZLE_SHADOW_CLOSURE_SHIPMENT_READS_TENANTS",
+      "value": ""
+    },
+    {
+      "name": "DRIZZLE_SHADOW_CLOSURE_SHIPMENT_READS_SAMPLE_RATE",
+      "value": ""
+    },
+    {
+      "name": "DRIZZLE_SHADOW_CLOSURE_MEDIA_READS",
+      "value": ""
+    },
+    {
+      "name": "DRIZZLE_SHADOW_CLOSURE_MEDIA_READS_TENANTS",
+      "value": ""
+    },
+    {
+      "name": "DRIZZLE_SHADOW_CLOSURE_MEDIA_READS_SAMPLE_RATE",
+      "value": ""
+    },
+    {
+      "name": "DRIZZLE_SHADOW_CLOSURE_SEARCH_READS",
+      "value": ""
+    },
+    {
+      "name": "DRIZZLE_SHADOW_CLOSURE_SEARCH_READS_TENANTS",
+      "value": ""
+    },
+    {
+      "name": "DRIZZLE_SHADOW_CLOSURE_SEARCH_READS_SAMPLE_RATE",
+      "value": ""
+    },
+    {
+      "name": "DRIZZLE_SHADOW_CLOSURE_EXPENSES_READS",
+      "value": ""
+    },
+    {
+      "name": "DRIZZLE_SHADOW_CLOSURE_EXPENSES_READS_TENANTS",
+      "value": ""
+    },
+    {
+      "name": "DRIZZLE_SHADOW_CLOSURE_EXPENSES_READS_SAMPLE_RATE",
+      "value": ""
     }
   ]
 }

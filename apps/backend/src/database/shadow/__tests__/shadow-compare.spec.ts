@@ -13,9 +13,14 @@ describe('compareResults canonical equality', () => {
   });
 
   it('array order is significant', () => {
-    const result = compareResults([{ id: 1 }, { id: 2 }], [{ id: 2 }, { id: 1 }]);
+    const result = compareResults(
+      [{ id: 1 }, { id: 2 }],
+      [{ id: 2 }, { id: 1 }],
+    );
     expect(result.equal).toBe(false);
-    expect(result.diffs.map((d) => d.path)).toContain('$.[0].id'.replace('.[', '['));
+    expect(result.diffs.map((d) => d.path)).toContain(
+      '$.[0].id'.replace('.[', '['),
+    );
   });
 
   it('null vs undefined vs missing are distinct', () => {
@@ -36,16 +41,26 @@ describe('compareResults canonical equality', () => {
 
   it('Date equals Date, differs from ISO string unless opted in', () => {
     const date = new Date('2026-12-17T10:00:00.000Z');
-    expect(compareResults({ at: date }, { at: new Date(date) }).equal).toBe(true);
-    expect(compareResults({ at: date }, { at: date.toISOString() }).equal).toBe(false);
+    expect(compareResults({ at: date }, { at: new Date(date) }).equal).toBe(
+      true,
+    );
+    expect(compareResults({ at: date }, { at: date.toISOString() }).equal).toBe(
+      false,
+    );
     expect(
-      compareResults({ at: date }, { at: date.toISOString() }, { dateAsIsoString: true }).equal,
+      compareResults(
+        { at: date },
+        { at: date.toISOString() },
+        { dateAsIsoString: true },
+      ).equal,
     ).toBe(true);
   });
 
   it('bigint differs from string unless opted in', () => {
     expect(compareResults({ n: 5n }, { n: '5' }).equal).toBe(false);
-    expect(compareResults({ n: 5n }, { n: '5' }, { bigintAsString: true }).equal).toBe(true);
+    expect(
+      compareResults({ n: 5n }, { n: '5' }, { bigintAsString: true }).equal,
+    ).toBe(true);
     expect(compareResults({ n: 5n }, { n: 5n }).equal).toBe(true);
   });
 
@@ -55,12 +70,20 @@ describe('compareResults canonical equality', () => {
       _isBigNumber: true,
       toString: () => s,
     });
-    expect(compareResults({ p: dec('1.50') }, { p: dec('1.5') }).equal).toBe(true);
+    expect(compareResults({ p: dec('1.50') }, { p: dec('1.5') }).equal).toBe(
+      true,
+    );
     expect(compareResults({ p: dec('1.50') }, { p: '1.50' }).equal).toBe(false);
     expect(
-      compareResults({ p: dec('1.50') }, { p: '1.5' }, { decimalAsString: true }).equal,
+      compareResults(
+        { p: dec('1.50') },
+        { p: '1.5' },
+        { decimalAsString: true },
+      ).equal,
     ).toBe(true);
-    expect(compareResults({ p: dec('-0.00') }, { p: dec('0') }).equal).toBe(true);
+    expect(compareResults({ p: dec('-0.00') }, { p: dec('0') }).equal).toBe(
+      true,
+    );
   });
 
   it('NaN/Infinity/-0 canonicalise like JSON-plus', () => {
@@ -95,10 +118,7 @@ describe('compareResults never leaks raw values', () => {
   });
 
   it('non-identifier map keys are hashed in paths', () => {
-    const result = compareResults(
-      { [SENTINEL]: 1 },
-      { [SENTINEL]: 2 },
-    );
+    const result = compareResults({ [SENTINEL]: 1 }, { [SENTINEL]: 2 });
     expect(JSON.stringify(result)).not.toContain(SENTINEL);
     expect(result.diffs[0].path).toMatch(/^\$\[#[0-9a-f]{16}\]$/);
   });

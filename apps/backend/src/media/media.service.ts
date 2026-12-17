@@ -34,6 +34,11 @@ import {
   type ClosureFlagsService,
   type ClosureKey,
 } from '../database/flags';
+import {
+  SHADOW_COMPARE,
+  shadowReadOrNull,
+  type ShadowCompareService,
+} from '../database/shadow';
 import { MediaDrizzleRepository } from './media-drizzle.repository';
 import { MediaIngestSyncDrizzleRepository } from './media-ingest-sync-drizzle.repository';
 import { defaultDns } from '../images/ip-classifier';
@@ -75,6 +80,9 @@ export class MediaService {
     @Optional()
     @Inject(CLOSURE_FLAGS)
     private flags?: ClosureFlagsService,
+    @Optional()
+    @Inject(SHADOW_COMPARE)
+    private shadow?: ShadowCompareService,
   ) {
     this.drizzleReads = database
       ? new MediaDrizzleRepository(database)
@@ -216,107 +224,154 @@ export class MediaService {
         meta: result.meta,
       };
     }
-    const where: any = { tenantId };
-    if (query.search)
-      where.filename = { contains: query.search, mode: 'insensitive' };
-    if (query.type === 'image') where.mimeType = { startsWith: 'image/' };
-    if (query.type === 'video') where.mimeType = { startsWith: 'video/' };
-    if (query.type === 'audio') where.mimeType = { startsWith: 'audio/' };
-    if (query.type === 'other') {
-      where.NOT = [
-        { mimeType: { startsWith: 'image/' } },
-        { mimeType: { startsWith: 'video/' } },
-        { mimeType: { startsWith: 'audio/' } },
-      ];
+    // Packet47-G shadow dual-read (media.reads), OFF default;
+    // media writes/ingest/remove are never shadowed. Category
+    // validation stays ahead of the shadow call (error semantics).
+    if (
+      query.category !== undefined &&
+      query.category !== '' &&
+      query.category !== 'products' &&
+      query.category !== 'branding' &&
+      query.category !== 'inbox' &&
+      query.category !== 'general'
+    ) {
+      throw new BadRequestException(
+        'category must be products, branding, inbox or general',
+      );
     }
-    if (query.attached === 'yes') where.attachments = { some: {} };
-    if (query.attached === 'no') where.attachments = { none: {} };
-    if (query.folder !== undefined) {
-      const folder = normalizeFolder(query.folder);
-      if (query.search && folder !== '') {
-        // Search scopes to the folder subtree (the folder itself plus
-        // everything under it); browsing without a search shows the
-        // folder's direct contents only.
-        where.AND = [
-          {
-            OR: [{ folder }, { folder: { startsWith: `${folder}/` } }],
-          },
+    const prismaRead = async () => {
+      const where: any = { tenantId };
+      if (query.search)
+        where.filename = { contains: query.search, mode: 'insensitive' };
+      if (query.type === 'image') where.mimeType = { startsWith: 'image/' };
+      if (query.type === 'video') where.mimeType = { startsWith: 'video/' };
+      if (query.type === 'audio') where.mimeType = { startsWith: 'audio/' };
+      if (query.type === 'other') {
+        where.NOT = [
+          { mimeType: { startsWith: 'image/' } },
+          { mimeType: { startsWith: 'video/' } },
+          { mimeType: { startsWith: 'audio/' } },
         ];
-      } else if (!query.search) {
-        where.folder = folder;
       }
-      // Root + search needs no folder constraint (root subtree is all).
-    }
-    if (query.category !== undefined && query.category !== '') {
-      const category = query.category as MediaCategoryId;
-      if (
-        category !== 'products' &&
-        category !== 'branding' &&
-        category !== 'inbox' &&
-        category !== 'general'
-      ) {
-        throw new BadRequestException(
-          'category must be products, branding, inbox or general',
-        );
-      }
-      if (category === 'general') {
-        const builtin = [...BUILTIN_CATEGORY_IDS];
-        where.AND = [
-          ...(where.AND ?? []),
-          {
-            NOT: {
-              OR: [
-                ...builtin.map((c) => ({ folder: c })),
-                ...builtin.map((c) => ({
-                  folder: { startsWith: `${c}/` },
-                })),
-              ],
+      if (query.attached === 'yes') where.attachments = { some: {} };
+      if (query.attached === 'no') where.attachments = { none: {} };
+      if (query.folder !== undefined) {
+        const folder = normalizeFolder(query.folder);
+        if (query.search && folder !== '') {
+          // Search scopes to the folder subtree (the folder itself plus
+          // everything under it); browsing without a search shows the
+          // folder's direct contents only.
+          where.AND = [
+            {
+              OR: [{ folder }, { folder: { startsWith: `${folder}/` } }],
             },
-          },
-        ];
-      } else {
-        where.OR = [
-          { folder: category },
-          { folder: { startsWith: `${category}/` } },
-        ];
+          ];
+        } else if (!query.search) {
+          where.folder = folder;
+        }
+        // Root + search needs no folder constraint (root subtree is all).
       }
-    }
+      if (query.category !== undefined && query.category !== '') {
+        const category = query.category as MediaCategoryId;
+        if (
+          category !== 'products' &&
+          category !== 'branding' &&
+          category !== 'inbox' &&
+          category !== 'general'
+        ) {
+          throw new BadRequestException(
+            'category must be products, branding, inbox or general',
+          );
+        }
+        if (category === 'general') {
+          const builtin = [...BUILTIN_CATEGORY_IDS];
+          where.AND = [
+            ...(where.AND ?? []),
+            {
+              NOT: {
+                OR: [
+                  ...builtin.map((c) => ({ folder: c })),
+                  ...builtin.map((c) => ({
+                    folder: { startsWith: `${c}/` },
+                  })),
+                ],
+              },
+            },
+          ];
+        } else {
+          where.OR = [
+            { folder: category },
+            { folder: { startsWith: `${category}/` } },
+          ];
+        }
+      }
 
-    const [rows, total] = await Promise.all([
-      this.prisma.media.findMany({
-        where,
-        skip: (page - 1) * perPage,
-        take: perPage,
-        orderBy: { createdAt: 'desc' },
-        include: {
-          attachments: { select: { entityType: true, entityId: true } },
-          _count: { select: { attachments: true } },
-        },
-      }),
-      this.prisma.media.count({ where }),
-    ]);
-    const data = rows.map((row: any) => ({
-      ...row,
-      category: categoryOfMedia(row.folder, row.attachments),
-    }));
-    return {
-      data,
-      meta: { total, page, perPage, totalPages: Math.ceil(total / perPage) },
+      const [rows, total] = await Promise.all([
+        this.prisma.media.findMany({
+          where,
+          skip: (page - 1) * perPage,
+          take: perPage,
+          orderBy: { createdAt: 'desc' },
+          include: {
+            attachments: { select: { entityType: true, entityId: true } },
+            _count: { select: { attachments: true } },
+          },
+        }),
+        this.prisma.media.count({ where }),
+      ]);
+      const data = rows.map((row: any) => ({
+        ...row,
+        category: categoryOfMedia(row.folder, row.attachments),
+      }));
+      return {
+        data,
+        meta: { total, page, perPage, totalPages: Math.ceil(total / perPage) },
+      };
     };
+    const repo = this.drizzleReads;
+    return (
+      shadowReadOrNull(
+        this.shadow,
+        'media.reads',
+        tenantId,
+        prismaRead,
+        repo
+          ? async () => {
+              const result = await repo.findAll(tenantId, page, perPage, query);
+              return {
+                data: result.data.map((row) => ({
+                  ...row,
+                  category: categoryOfMedia(row.folder, row.attachments),
+                })),
+                meta: result.meta,
+              };
+            }
+          : null,
+      ) ?? prismaRead()
+    );
   }
 
   async findOne(id: string) {
     const tenantId = requireTenantId();
     const drizzle = this.drizzleRead(tenantId);
+    const prismaRead = () =>
+      this.prisma.media.findFirst({
+        where: { id, tenantId },
+        include: {
+          attachments: true,
+          _count: { select: { attachments: true } },
+        },
+      });
+    const repo = this.drizzleReads;
     const media = drizzle
       ? await drizzle.findOne(tenantId, id)
-      : await this.prisma.media.findFirst({
-          where: { id, tenantId },
-          include: {
-            attachments: true,
-            _count: { select: { attachments: true } },
-          },
-        });
+      : await (shadowReadOrNull(
+          this.shadow,
+          'media.reads',
+          tenantId,
+          prismaRead,
+          repo ? () => repo.findOne(tenantId, id) : null,
+        ) ?? prismaRead());
     if (!media) throw new NotFoundException('Media not found');
     return {
       ...media,

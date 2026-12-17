@@ -446,3 +446,74 @@ Generator output identical on packet-45 vs packet-46 catalogs
 `generate-diff` and `adoption-report` still exit **3 NOT-READY**
 (journal + drizzle-kit Boss-gated) — hardening is not adoption, no
 push in this batch.
+
+## Packet 47 batch H — identifier/vacuous/invisible-surface closure (still NOT-READY)
+
+More false-pass paths found and closed, measured on fresh scratch
+catalogs (PGlite PG17.5; backend rows 5,548 → 5,561 from the new
+operators/opclasses/types surface, platform 1,280 / auth 194
+unchanged — no extension objects there):
+
+1. **Index-drift replay ignored PostgreSQL identifier semantics.**
+   Schema qualification was dropped (`CREATE INDEX other.m_id_idx`,
+   `DROP TABLE other.m` and a bare `ADD CONSTRAINT` inside
+   `ALTER TABLE other.m …` all acted on the public object),
+   unquoted case-folding was ignored (`DROP INDEX M_ID_IDX` left
+   `m_id_idx` live — false pass), and >63-byte names were not
+   plain-truncated (a long DROP name never matched the truncated
+   live name). Replay now folds/truncates like PG, tracks
+   schema-qualified owners, and bare ADD/DROP CONSTRAINT inherits
+   the enclosing ALTER TABLE's schema. Real-repo scan unchanged:
+   backend 765 declared/775 live, platform 147/155, auth 24/23,
+   missing = the same 3 allowlisted names, remaining 0.
+2. **Vacuous passes.** `scanRoot` skipped a missing/moved Prisma
+   schema silently; `scratch-pg` passed an unknown app / zero
+   migrations (0/0 applied, bootstrap catalog, RLS clean) and
+   silently skipped a migration folder without `migration.sql`.
+   All fail closed now (NOT-READY / fail with the hole named).
+   Allowlist entries for an unknown app (typo) and duplicate
+   entries (index + catalog) also sat silent forever.
+3. **RLS assertion scope.** Only `public` tenant tables were
+   inspected (a tenant table in another schema with no RLS
+   passed), duplicate policy rows hid behind Map last-wins, and
+   `rls=`/`force=` were substring-matched anywhere in the
+   definition (acl text could satisfy them). All fail closed;
+   violation names are now schema-qualified.
+4. **Prototype keys + comment fakes.** `hashTree`/`diffTrees` lost
+   files named `__proto__`/`constructor` (generate-diff blind
+   spot); a schema table named `constructor` resolved through
+   `Object.prototype` in the verifier. Adoption parsers counted
+   block-commented/string `pgTable('Fake')`, commented `@@map`,
+   and inline/block-comment SQL text as coverage/surface
+   (`customSqlInventory` strips comments only — dynamic EXECUTE
+   DDL in DO blocks is real surface, measured grants 38; stripping
+   literals dropped it to 0). Generator: commented hand-written
+   exports counted as existing coverage (table never generated),
+   duplicate exports overwrote, a policy qual merely mentioning
+   `current_setting` (`… OR true`) was normalised into the
+   canonical policy with no discrepancy, and policies on an
+   RLS-off table were dropped silently.
+5. **Invisible catalog surface.** Operators, casts (non-system
+   types only) and operator classes/families had no section;
+   aggregate transition/final/combine shape (`pg_aggregate`),
+   standalone composite/base types (+ I/O functions, composite
+   attributes; table rowtypes/array types excluded), index
+   primary/exclusion/immediate/replica-identity flags, and typed
+   tables (`reloftype`) all diffed equal. Operators/casts/
+   opclasses are verifier residuals; deferred-unique/exclusion/
+   typed-table are named diffs; replica-identity index choice is
+   a residual detail. JSON defaults canonicalise with sorted keys
+   and `character varying`/`time` aliases no longer false-diff.
+
+Proof: planted tests 48 → 51. Verify OK all three DBs (backend
+242/242 tables, 3093/3093 cols, indexes 775/775, FKs 298/298,
+CHECKs 6/6, policies 240/240, enums 88/88, operators 10 /
+opclasses 2 residuals; platform 65/65, 771/771, 155/155, 89/89,
+3/3, 41/41; auth 12/12, 101/101, 9 exact intentional diffs).
+Generator regeneration byte-stable (backend+platform,
+discrepancies []). Drift check OK (293 backend + 78 platform
+closures), index-drift strict OK, adoption-report coverage
+unchanged (242/242 + 65/65 + 12/12, SQL-owned counts unchanged).
+`generate-diff` and `adoption-report` still exit **3 NOT-READY**
+(journal + drizzle-kit Boss-gated) — hardening is not adoption, no
+push in this batch.

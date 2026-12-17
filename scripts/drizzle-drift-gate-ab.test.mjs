@@ -287,7 +287,7 @@ test('rlsViolations planted: unforced tenant table fails, forced passes', () => 
     { section: 'policies', key: 'public.Brand.tenant_isolation', definition: CANONICAL_POLICY },
     { section: 'columns', key: 'public.MarketingPlatform.id', definition: '1 text' },
   ];
-  assert.deepEqual(rlsViolations(rows), ['Order: RLS not FORCED']);
+  assert.deepEqual(rlsViolations(rows), ['public.Order: RLS not FORCED']);
 });
 
 test('listMigrations: name order, only dirs with migration.sql', () => {
@@ -541,7 +541,7 @@ test('42H planted: duplicate catalog rows throw; queries schema-scoped', () => {
   assert.ok(sql.includes('GROUP BY n.nspname, t.typname'));
   assert.equal(
     (sql.match(/NOT IN \('pg_catalog', 'information_schema', 'pg_toast'\)/g) ?? []).length,
-    9); // 43H: + schemas; 44H: + types; 46H: + rules/collations
+    11); // 43H: + schemas; 44H: + types; 46H: + rules/collations; 47H: + operators/opclasses
   // default_acl key carries the schema (role+objtype alone collided).
   assert.ok(sql.includes('defaclnamespace'));
 });
@@ -808,6 +808,192 @@ test('46H planted: DROP INDEX list, unnamed CREATE, kit outside-write fail', () 
     'encode(t.tgargs', 'prosqlbody', 'proretset', 'typacl',
     'pg_publication_namespace', 'pg_rewrite', 'pg_collation',
     'relispopulated',
+  ]) {
+    assert.ok(sql.includes(needle), `catalog SQL missing ${needle}`);
+  }
+});
+
+// --- Packet 47 batch H: PG identifier semantics, vacuous-pass closure ---
+import { scanRoot, scratchPg } from './drizzle-drift-gate-ab.mjs';
+import { existingExports, generate } from './generate-gate-a-schema.mjs';
+
+test('47H planted: schema/case/truncation identifier semantics; allowlist app/dup', () => {
+  const schema = 'model M {\n  id String @id\n  @@index([id])\n  @@map("m")\n}';
+  const missing = (sql) => indexDrift(schema, sql).missing.map((x) => x.name);
+  // Non-public create/drop acted on the public index before.
+  assert.deepEqual(missing(['CREATE INDEX other."m_id_idx" ON other.m(id);']), ['m_id_idx']);
+  assert.deepEqual(missing(['CREATE INDEX "m_id_idx" ON other.m(id);']), ['m_id_idx']);
+  assert.deepEqual(missing([
+    'CREATE INDEX "m_id_idx" ON public.m(id); DROP INDEX other."m_id_idx";',
+  ]), []);
+  assert.deepEqual(missing([
+    'CREATE INDEX "m_id_idx" ON public.m(id); DROP TABLE other.m;',
+  ]), []);
+  // Unquoted identifiers fold to lower case in PG: this DROP removes
+  // m_id_idx (it stayed live before -- false pass).
+  assert.deepEqual(missing([
+    'CREATE INDEX "m_id_idx" ON m(id); DROP INDEX M_ID_IDX;',
+  ]), ['m_id_idx']);
+  assert.deepEqual(missing([
+    'CREATE INDEX "m_id_idx" ON m(id); ALTER INDEX M_ID_IDX RENAME TO other_idx;',
+  ]), ['m_id_idx']);
+  // >63-byte names plain-truncate in PG (create and drop alike).
+  const longName = 'a'.repeat(65);
+  const longSchema = `model M {\n  id String @id\n  @@index([id], map: "${longName}")\n  @@map("m")\n}`;
+  assert.deepEqual(indexDrift(longSchema, [
+    `CREATE INDEX "${longName}" ON m(id);`,
+  ]).missing, []);
+  assert.deepEqual(indexDrift(longSchema, [
+    `CREATE INDEX "${longName}" ON m(id); DROP INDEX "${longName}";`,
+  ]).missing.map((x) => x.name), ['a'.repeat(63)]);
+  // Bare ADD/DROP CONSTRAINT inherits the ALTER TABLE schema.
+  assert.deepEqual(missing([
+    'ALTER TABLE other.m ADD CONSTRAINT x UNIQUE(id), ADD CONSTRAINT "m_id_idx" UNIQUE(id);',
+  ]), ['m_id_idx']);
+  assert.deepEqual(missing([
+    'ALTER TABLE public.m ADD CONSTRAINT x UNIQUE(id), ADD CONSTRAINT "m_id_idx" UNIQUE(id);',
+  ]), []);
+  assert.deepEqual(missing([
+    'ALTER TABLE public.m ADD CONSTRAINT "m_id_idx" UNIQUE(id);',
+    'ALTER TABLE other.m DROP CONSTRAINT "m_id_idx";',
+  ]), []);
+  // Unknown-app and duplicate allowlist entries sat silent before.
+  const typo = applyAllowlist([], [{
+    app: 'backnd', name: 'gone_idx', reason: 'r', owner: 'o',
+    expires: '2999-01-01',
+  }], 'backend');
+  assert.ok(typo.failures.some((f) => f.includes('unknown app')));
+  const entry = {
+    app: 'backend', name: 'x_idx', reason: 'r', owner: 'o', expires: '2999-01-01',
+  };
+  const dup = applyAllowlist([{ name: 'x_idx' }], [entry, { ...entry }], 'backend');
+  assert.ok(dup.failures.some((f) => f.includes('duplicate')));
+  const catEntry = {
+    section: 'tables', key: 'public.Brand', reason: 'r', owner: 'o',
+    expires: '2999-01-01',
+  };
+  const catDup = diffCatalog(
+    [{ section: 'tables', key: 'public.Brand', definition: 'r' }],
+    [{ section: 'tables', key: 'public.Brand', definition: 'p' }],
+    [catEntry, { ...catEntry }]);
+  assert.ok(catDup.failures.some((f) => f.includes('duplicate')));
+  // Missing Prisma schema: scanRoot passed vacuously before.
+  const emptyRoot = mkdtempSync(join(tmpdir(), 'drift47h-empty-'));
+  assert.equal(scanRoot(emptyRoot, []).failures.length, 3);
+});
+
+test('47H planted: vacuous scratch-pg, RLS scope, prototype keys, comment fakes', async () => {
+  const emptyRoot = mkdtempSync(join(tmpdir(), 'drift47h-scratch-'));
+  assert.equal((await scratchPg(emptyRoot, 'backnd')).status, 'not-ready');
+  assert.equal((await scratchPg(emptyRoot, 'backend')).status, 'not-ready');
+  // Migration folder without migration.sql: history hole, not a skip.
+  const mig = join(emptyRoot, 'apps', 'backend', 'prisma', 'migrations');
+  mkdirSync(join(mig, '0001_a'), { recursive: true });
+  mkdirSync(join(mig, '0002_hole'), { recursive: true });
+  writeFileSync(join(mig, '0001_a', 'migration.sql'), 'SELECT 1;');
+  const hole = await scratchPg(emptyRoot, 'backend');
+  assert.equal(hole.status, 'fail');
+  assert.equal(hole.failures[0].name, '0002_hole');
+  // Non-public tenant table without RLS passed before.
+  const otherSchema = rlsViolations([
+    { section: 'columns', key: 'other.Order.tenant_id', definition: '1 uuid' },
+    { section: 'tables', key: 'other.Order',
+      definition: 'r owner=x rls=false force=false acl=' },
+  ]);
+  assert.ok(otherSchema.some((v) => v.includes('other.Order: RLS not ENABLED')));
+  assert.ok(otherSchema.some((v) => v.includes('other.Order: no tenant_isolation')));
+  // Duplicate policy row hid the weakened one (Map last-wins).
+  const dupPolicy = rlsViolations([
+    { section: 'columns', key: 'public.Order.tenant_id', definition: '1 uuid' },
+    { section: 'tables', key: 'public.Order',
+      definition: 'r owner=x rls=true force=true acl=' },
+    { section: 'policies', key: 'public.Order.tenant_isolation',
+      definition: CANONICAL_POLICY.replace(/qual=\(tenant_id[^)]*\)/, 'qual=true') },
+    { section: 'policies', key: 'public.Order.tenant_isolation',
+      definition: CANONICAL_POLICY },
+  ]);
+  assert.ok(dupPolicy.some((v) => v.includes('duplicate catalog row')));
+  // acl text cannot satisfy rls=/force=.
+  const aclFake = rlsViolations([
+    { section: 'columns', key: 'public.Order.tenant_id', definition: '1 uuid' },
+    { section: 'tables', key: 'public.Order',
+      definition: 'r owner=x rls=false force=false acl={rls=true force=true}' },
+    { section: 'policies', key: 'public.Order.tenant_isolation',
+      definition: CANONICAL_POLICY },
+  ]);
+  assert.equal(aclFake.length, 2);
+  // Prototype-named files were invisible to hashTree/diffTrees.
+  const root = fixtureApp();
+  const migDir = join(root, 'apps', 'backend', 'drizzle');
+  writeFileSync(join(migDir, '__proto__'), 'x');
+  writeFileSync(join(migDir, 'constructor'), 'y');
+  const tree = hashTree(migDir);
+  assert.deepEqual(diffTrees({}, tree).added.filter(
+    (k) => k === '__proto__' || k === 'constructor'),
+  ['__proto__', 'constructor']);
+  // Block-comment / string pgTable fakes counted as coverage before.
+  const drizzle = parseDrizzleSchema([
+    "/* export const fake = pgTable('Fake', {}); */\n" +
+    "const s = \"pgTable('AlsoFake')\";\n" +
+    "export const real = pgTable('Real', {});",
+  ]);
+  assert.deepEqual(drizzle.tables, ['Real']);
+  // Commented @@map renamed the table in adoption coverage before.
+  const prisma = parsePrismaModels(
+    'model Brand {\n  id String @id\n  // @@map("fake")\n  @@map("brand")\n}');
+  assert.deepEqual(prisma.models, [{ model: 'Brand', table: 'brand' }]);
+  // Comment text faked SQL-owned surface; dynamic EXECUTE is real.
+  const inv = customSqlInventory([
+    '-- CREATE POLICY a\n/* CREATE POLICY b */ SELECT 1; ' +
+    "DO $$ BEGIN EXECUTE 'CREATE POLICY c'; END $$;",
+  ]);
+  assert.equal(inv.createPolicy, 1);
+  // Commented hand-written export counted as existing coverage.
+  const schemaDir = mkdtempSync(join(tmpdir(), 'drift47h-schema-'));
+  writeFileSync(join(schemaDir, 'a.ts'),
+    "// export const fake = pgTable('Fake', {});\n" +
+    "export const real = pgTable('Real', {});");
+  writeFileSync(join(schemaDir, 'b.ts'),
+    "export const real2 = pgTable('Real', {});");
+  const existing = existingExports(schemaDir);
+  assert.deepEqual([...existing.tables.keys()], ['Real']);
+  assert.equal(existing.duplicates.length, 1);
+  // Generator: policy qual `... OR true` normalised silently before;
+  // policies on an RLS-off table were dropped silently.
+  const genRoot = mkdtempSync(join(tmpdir(), 'drift47h-gen-'));
+  mkdirSync(join(genRoot, 'apps', 'backend', 'prisma'), { recursive: true });
+  writeFileSync(join(genRoot, 'apps', 'backend', 'prisma', 'schema.prisma'),
+    'model Brand {\n  id String @id\n  tenant_id String\n}\n');
+  const catalogFor = (rls, qual) => [
+    { section: 'tables', key: 'public.Brand',
+      definition: `r owner=x rls=${rls} force=${rls} acl=` },
+    { section: 'columns', key: 'public.Brand.id',
+      definition: '1 text notnull=true default= identity= generated=' },
+    { section: 'columns', key: 'public.Brand.tenant_id',
+      definition: '2 uuid notnull=true default= identity= generated=' },
+    { section: 'constraints', key: 'public.Brand.Brand_pkey',
+      definition: 'PRIMARY KEY (id) validated=true deferrable=false' },
+    { section: 'indexes', key: 'public.Brand_pkey',
+      definition: 'CREATE UNIQUE INDEX "Brand_pkey" ON public."Brand" USING btree (id) valid=true ready=true' },
+    { section: 'policies', key: 'public.Brand.tenant_isolation',
+      definition: `* permissive=true roles=["public"] qual=${qual} check=${qual}` },
+  ];
+  const weakened = generate(genRoot, catalogFor('true',
+    "(tenant_id = (NULLIF(current_setting('app.tenant_id'::text, true), ''::text))::uuid OR true)"),
+  'backend');
+  assert.ok(weakened.report.discrepancies
+    .some((d) => d.includes('non-canonical')), weakened.report.discrepancies);
+  const rlsOff = generate(genRoot, catalogFor('false',
+    "(tenant_id = (NULLIF(current_setting('app.tenant_id'::text, true), ''::text))::uuid)"),
+  'backend');
+  assert.ok(rlsOff.report.discrepancies
+    .some((d) => d.includes('RLS is off')), rlsOff.report.discrepancies);
+  // Catalog surface needles: operators/casts/opclasses/aggregates/types.
+  const sql = catalogSql();
+  for (const needle of [
+    'pg_operator', 'pg_cast', 'pg_opclass', 'pg_aggregate',
+    'indisreplident', 'indimmediate', 'reloftype', 'typinput',
+    "rc.relkind = 'c'", 'aggtransfn',
   ]) {
     assert.ok(sql.includes(needle), `catalog SQL missing ${needle}`);
   }

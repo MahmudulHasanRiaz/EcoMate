@@ -63,7 +63,16 @@ import {
  * apply/update/CV) are NOT shadowed. The +18 env names are
  * reported to the packet46 coordinator for the shared surfaces
  * (compose/.env.example/portainer append, empty/OFF); until that
- * append lands the surfaces carry the first 168 names. Remaining read
+ * append landed at packet46 integration (surfaces carry 186).
+ * Packet47-G adds the ops/admin tranche (block-settings/
+ * hr-schedule/shipment/media/search/expenses pure reads), same
+ * wiring — 68 companions / 204 env names, OFF. Their write/money
+ * legs (settings update/create-if-missing, schedule set, shipment
+ * createOrUpdate, media writes/ingest/remove, expense journal/
+ * summary) are NOT shadowed; search is read-only. The +18 env
+ * names are reported to the packet47 coordinator for the shared
+ * surfaces (append empty/OFF); until then surfaces carry 186.
+ * Remaining read
  * closures stay sampled cohort-flip until their tranche;
  * money/stock writes stay readback-only, never dual-executed.
  *
@@ -218,6 +227,20 @@ export const SHADOW_COMPANIONS: readonly ShadowCompanion[] = [
   dual(
     'job-applications.reads',
     'application admin list/detail (apply/update/CV excluded)',
+  ),
+  // Packet47-G tranche: ops/admin pure reads (assembled shapes
+  // compared; write/money legs excluded, see header).
+  dual(
+    'block-settings.reads',
+    'block settings singleton (update/create-if-missing excluded)',
+  ),
+  dual('hr-schedule.reads', 'weekly-off schedule/history (set excluded)'),
+  dual('shipment.reads', 'shipment list/by-order (createOrUpdate excluded)'),
+  dual('media.reads', 'media list/detail (writes/ingest/remove excluded)'),
+  dual('search.reads', 'global search orders/products/customers'),
+  dual(
+    'expenses.reads',
+    'expense list/detail (journal/summary/writes excluded)',
   ),
 ];
 

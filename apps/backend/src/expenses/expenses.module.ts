@@ -5,6 +5,7 @@ import { ExpensesController } from './expenses.controller';
 import { PrismaModule } from '../prisma/prisma.module';
 import { DatabaseModule } from '../database/database.module';
 import { ClosureFlagsModule } from '../database/flags';
+import { ShadowModule } from '../database/shadow';
 
 /**
  * DatabaseModule + ClosureFlagsModule for the flag-gated Drizzle
@@ -12,7 +13,7 @@ import { ClosureFlagsModule } from '../database/flags';
  * Construction never connects (lazy pool).
  */
 @Module({
-  imports: [PrismaModule, DatabaseModule, ClosureFlagsModule],
+  imports: [PrismaModule, DatabaseModule, ClosureFlagsModule, ShadowModule],
   controllers: [ExpensesController],
   providers: [ExpensesService, CompensationExpenseService],
   exports: [ExpensesService, CompensationExpenseService],

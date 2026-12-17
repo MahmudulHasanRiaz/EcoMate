@@ -1848,15 +1848,13 @@ export class SystemSettingsController {
   @Permissions('view_system_settings')
   @RequiresFeature('s3_storage', 'admin_settings')
   async getStorageConfig() {
-    const cfg = await this.storage.getConfig();
     // SECURITY (2026-12-09 audit): getConfig() carries the live R2/S3
     // secret key for internal callers; this HTTP response must only
-    // report whether one is set.
-    return {
-      ...cfg,
-      r2SecretKey: undefined,
-      r2SecretKeySet: Boolean(cfg.r2SecretKey),
-    };
+    // report whether one is set. Packet47-C
+    // 'storage.config-presence' (flag OFF): flag ON reads
+    // presence-only SQL so the secret is never selected;
+    // flag OFF is the exact getConfig()-masked leg.
+    return this.storage.getConfigPresence();
   }
 
   @Post(':key')

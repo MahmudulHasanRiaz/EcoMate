@@ -269,4 +269,83 @@ func TestPostgresSendSweepParity(t *testing.T) {
 	if n, err := s.StuckHeldApprovalCount(ctx, c.TenantA, 0); err != nil || n != 0 {
 		t.Fatalf("held A = %d %v, want 0 (tenant isolation)", n, err)
 	}
+
+	// Packet47-D malformed stamp times (tenant B): a
+	// garbage/non-string claimUntil is not a live lease —
+	// sweepable, claimable, markFailed-able — and must not
+	// cast-poison the tenant legs; a valid future lease
+	// still fences. Tenant B stuck before: deferralPast
+	// (800s), deferralBad (700s), stuckTenantB (600s).
+	badClaim := seedQueuedExtra(t, s, c.TenantB, convB, "client-bad-claim")
+	badClaimNum := seedQueuedExtra(t, s, c.TenantB, convB, "client-bad-claim-num")
+	liveValid := seedQueuedExtra(t, s, c.TenantB, convB, "client-live-valid")
+	exhaustedBad := seedQueuedExtra(t, s, c.TenantB, convB, "client-exhausted-bad")
+	adminAge(t, c, c.TenantB, badClaim, 900, 1, "QUEUED", "OUTBOUND")
+	adminAge(t, c, c.TenantB, badClaimNum, 850, 1, "QUEUED", "OUTBOUND")
+	adminAge(t, c, c.TenantB, liveValid, 3600, 1, "QUEUED", "OUTBOUND")
+	adminAge(t, c, c.TenantB, exhaustedBad, 500, SendMaxAttempts, "QUEUED", "OUTBOUND")
+	adminSetSendStamp(t, c, c.TenantB, badClaim,
+		`{"approvalState":"approved","claimOwner":"node:dead","claimUntil":"not-a-date","nextAttemptAt":"garbage","updatedAt":""}`)
+	adminSetSendStamp(t, c, c.TenantB, badClaimNum,
+		`{"approvalState":"approved","claimOwner":"node:dead","claimUntil":12345}`)
+	adminSetSendStamp(t, c, c.TenantB, liveValid,
+		`{"approvalState":"approved","claimOwner":"node:live","claimUntil":"2999-01-01T00:00:00.000Z"}`)
+	adminSetSendStamp(t, c, c.TenantB, exhaustedBad,
+		`{"approvalState":"approved","claimOwner":"node:dead","claimUntil":""}`)
+
+	rowsB, err = s.StuckQueued(ctx, c.TenantB, 0, 0)
+	if err != nil || len(rowsB) != 5 ||
+		rowsB[0].ID != badClaim || rowsB[1].ID != badClaimNum ||
+		rowsB[2].ID != deferralPast || rowsB[3].ID != deferralBad ||
+		rowsB[4].ID != stuckTenantB {
+		t.Fatalf("malformed-time stuck = %+v %v, want [badClaim badClaimNum past bad stuck] (live/exhausted excluded)", rowsB, err)
+	}
+	if n, err := s.StuckExhaustedCount(ctx, c.TenantB, 0); err != nil || n != 1 {
+		t.Fatalf("exhausted B = %d %v, want 1 (malformed claimUntil counts, no cast poison)", n, err)
+	}
+	if n, err := s.StuckHeldApprovalCount(ctx, c.TenantB, 0); err != nil || n != 2 {
+		t.Fatalf("held B after = %d %v, want 2", n, err)
+	}
+
+	// 16 parallel claims on the malformed-stamp row -> 1
+	// winner (decode + SQL fence both tolerate), stamp healed.
+	outcomes = make([]ClaimOutcome, 16)
+	for i := range outcomes {
+		wg.Add(1)
+		go func(i int) {
+			defer wg.Done()
+			_, outcome, err := s.ClaimSend(ctx, c.TenantB, badClaim,
+				claimStamp(fmt.Sprintf("go:p47-%d", i)))
+			if err != nil {
+				t.Errorf("p47 claim %d: %v", i, err)
+			}
+			outcomes[i] = outcome
+		}(i)
+	}
+	wg.Wait()
+	wins = 0
+	for _, o := range outcomes {
+		if o == ClaimWon {
+			wins++
+		} else if o != ClaimAlreadyClaimed {
+			t.Errorf("p47 loser outcome = %s", o)
+		}
+	}
+	if wins != 1 {
+		t.Fatalf("p47 claim wins = %d, want exactly 1", wins)
+	}
+	// Malformed nextAttemptAt row (Packet46 sweepable) is
+	// claimable in Go too — no decode wedge.
+	if _, outcome, err := s.ClaimSend(ctx, c.TenantB, deferralBad,
+		claimStamp("go:p47-bad-deferral")); err != nil || outcome != ClaimWon {
+		t.Fatalf("claim deferralBad = %s %v, want claimed", outcome, err)
+	}
+	// markFailed (owner=null leg) flips a malformed-lease
+	// row, still fences the valid live lease.
+	if applied, err := s.MarkSendFailed(ctx, c.TenantB, badClaimNum, "dead stamp", false); err != nil || !applied {
+		t.Fatalf("markFailed badClaimNum applied=%v err=%v", applied, err)
+	}
+	if applied, err := s.MarkSendFailed(ctx, c.TenantB, liveValid, "stale", false); err != nil || applied {
+		t.Fatalf("markFailed liveValid applied=%v err=%v, want fenced", applied, err)
+	}
 }

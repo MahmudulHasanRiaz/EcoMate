@@ -6,6 +6,7 @@ import { MediaResolverService } from './media-resolver.service';
 import { StorageService } from '../storage/storage.service';
 import { DatabaseModule } from '../database/database.module';
 import { ClosureFlagsModule } from '../database/flags';
+import { ShadowModule } from '../database/shadow';
 
 /**
  * DatabaseModule + ClosureFlagsModule are imported for the
@@ -22,7 +23,7 @@ import { ClosureFlagsModule } from '../database/flags';
  * (change-completeness rule); defaults are off (fail-to-Prisma).
  */
 @Module({
-  imports: [DatabaseModule, ClosureFlagsModule],
+  imports: [DatabaseModule, ClosureFlagsModule, ShadowModule],
   controllers: [MediaController, MediaFileController],
   providers: [MediaService, MediaResolverService, StorageService],
   exports: [MediaService, MediaResolverService],

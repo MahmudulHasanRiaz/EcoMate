@@ -3,6 +3,7 @@ import { ShipmentController } from './shipment.controller';
 import { ShipmentService } from './shipment.service';
 import { DatabaseModule } from '../database/database.module';
 import { ClosureFlagsModule } from '../database/flags';
+import { ShadowModule } from '../database/shadow';
 
 /**
  * DatabaseModule + ClosureFlagsModule imported for the
@@ -11,7 +12,7 @@ import { ClosureFlagsModule } from '../database/flags';
  * off: lazy pool, fail-to-Prisma.
  */
 @Module({
-  imports: [DatabaseModule, ClosureFlagsModule],
+  imports: [DatabaseModule, ClosureFlagsModule, ShadowModule],
   controllers: [ShipmentController],
   providers: [ShipmentService],
 })

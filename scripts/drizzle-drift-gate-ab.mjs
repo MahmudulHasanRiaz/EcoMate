@@ -65,6 +65,21 @@
  * ECOMATE_DRIZZLE_KIT_ADOPTION=<app>), carry no dbCredentials, and
  * are wired into no CI/staging/main job. Adoption still NOT-READY
  * exit 3 everywhere: journal + drizzle-kit@0.31.11 remain Boss-gated.
+ * Packet 47 batch H: index-drift replay uses PostgreSQL identifier
+ * semantics (schema-qualified create/drop in another schema counted
+ * as public, unquoted DROP INDEX case-folding was ignored so the
+ * index stayed live, >63-byte names were not plain-truncated);
+ * allowlist entries for an unknown app or duplicated entries sat
+ * silent forever; scanRoot skipped a missing Prisma schema (vacuous
+ * pass) and scratch-pg passed an unknown app / zero migrations;
+ * rlsViolations only inspected public tenant tables and let a
+ * duplicate policy row hide a weakened one; hashTree/diffTrees lost
+ * files named __proto__/constructor to prototype keys; adoption
+ * parsers counted commented pgTable/@@map and comment/string text
+ * as SQL-owned surface; catalog queries dump operators, casts,
+ * aggregate transition shape, standalone composite/base types and
+ * index primary/exclusion/replica-identity flags (invisible before).
+ * Adoption NOT-READY.
  * Packet 46 batch H: scratch-pg RLS assertion is policy-shape-exact
  * (a tenant_isolation policy with USING(true)/restrictive/select-only
  * passed by name), index-drift DROP INDEX lists drop every name (only
@@ -155,20 +170,30 @@ function balancedArgs(text, openIdx) {
   return text.slice(openIdx + 1);
 }
 
-/** Parse Prisma schema declared indexes/uniques with DB names. */
-export function parsePrismaIndexes(schemaText) {
-  // Strip // comments first: schema comments mention @@unique etc.
-  schemaText = schemaText
+// 47H: shared Prisma comment stripping. parsePrismaModels/Columns
+// did not strip at all, so a `// @@map("Fake")` comment above the
+// real @@map renamed the table in adoption coverage.
+function stripPrismaComments(schemaText) {
+  return schemaText
+    .replace(/\/\*[\s\S]*?\*\//g, '')
     .split('\n')
     .map((line) => {
+      if (line.trimStart().startsWith('//')) return '';
       const idx = line.indexOf('//');
       return idx >= 0 && line[idx - 1] !== ':' ? line.slice(0, idx) : line;
     })
     .join('\n');
+}
+
+/** Parse Prisma schema declared indexes/uniques with DB names. */
+export function parsePrismaIndexes(schemaText) {
+  // Strip // comments first: schema comments mention @@unique etc.
+  schemaText = stripPrismaComments(schemaText);
   const declared = [];
   const modelRe = /^model\s+(\w+)\s*\{([\s\S]*?)^\}/gm;
   for (const m of schemaText.matchAll(modelRe)) {
     const [, model, body] = m;
+    if (/@@ignore\b/.test(body)) continue; // 47H: no DB table
     const table = body.match(/@@map\("([^"]+)"\)/)?.[1] ?? model;
     const fieldMap = {};
     for (const line of body.split('\n')) {
@@ -192,7 +217,7 @@ export function parsePrismaIndexes(schemaText) {
     for (const line of body.split('\n')) {
       if (line.includes('@@')) continue;
       const um = line.match(/^\s*(\w+)\s+\S+.*@unique\b/);
-      if (!um) continue;
+      if (!um || /@ignore\b/.test(line)) continue;
       const mapName = line.match(/@unique\(\s*map:\s*"([^"]+)"/)?.[1];
       const column = fieldMap[um[1]] ?? um[1];
       declared.push({
@@ -216,7 +241,7 @@ export function parsePrismaIndexes(schemaText) {
  * ended the literal early). Quoted identifiers are kept (index/table
  * names live there); "" inside them is an escaped quote.
  */
-function stripSqlNoise(sql) {
+function stripSqlNoise(sql, { keepLiterals = false } = {}) {
   let out = '';
   let i = 0;
   while (i < sql.length) {
@@ -248,6 +273,7 @@ function stripSqlNoise(sql) {
         i += 1;
       }
     } else if (ch === "'" || ((ch === 'E' || ch === 'e') && next === "'")) {
+      const start = i;
       const escape = ch !== "'";
       if (escape) i += 1; // consume E, loop below consumes the quote
       i += 1;
@@ -260,13 +286,14 @@ function stripSqlNoise(sql) {
         }
         i += 1;
       }
-      out += "''";
+      out += keepLiterals ? sql.slice(start, i) : "''";
     } else if (ch === '$') {
       const tag = sql.slice(i).match(/^\$[A-Za-z_][A-Za-z0-9_]*\$|^\$\$/)?.[0];
       if (tag) {
+        const start = i;
         const end = sql.indexOf(tag, i + tag.length);
         i = end === -1 ? sql.length : end + tag.length;
-        out += "''";
+        out += keepLiterals ? sql.slice(start, i) : "''";
       } else {
         out += ch;
         i += 1;
@@ -281,7 +308,27 @@ function stripSqlNoise(sql) {
 
 const IDENT = String.raw`(?:"([^"]+)"|([A-Za-z_]\w*))`;
 const QUAL_IDENT = String.raw`(?:${IDENT}\s*\.\s*)?${IDENT}`;
-const identName = (m, off) => m[off] ?? m[off + 1];
+// 47H PostgreSQL identifier semantics: unquoted identifiers fold to
+// lower case, quoted preserve case, and every identifier plain-
+// truncates at 63 BYTES (Prisma's suffix-preserving truncation is a
+// declared-name convention, not PG behaviour). Before this, an
+// unquoted `DROP INDEX M_ID_IDX` left the live `m_id_idx` in the set
+// (false pass), a >63-byte DROP name never matched the truncated
+// live name, and `CREATE INDEX other.m_id_idx` / `DROP TABLE other.m`
+// acted on the public object of the same name.
+const pgIdent = (quoted, unquoted) => {
+  const raw = quoted ?? unquoted;
+  if (raw == null) return null;
+  const folded = quoted != null ? raw : raw.toLowerCase();
+  const buf = Buffer.from(folded, 'utf8');
+  return buf.length <= 63 ? folded : buf.subarray(0, 63).toString('utf8');
+};
+// QUAL_IDENT capture groups at `off`: schemaQ, schemaU, nameQ, nameU.
+const qualParts = (m, off) => ({
+  schema: pgIdent(m[off], m[off + 1]),
+  name: pgIdent(m[off + 2], m[off + 3]),
+});
+const identAt = (m, off) => pgIdent(m[off], m[off + 1]);
 
 /**
  * LIVE index/unique-constraint names after replaying migration history
@@ -292,6 +339,11 @@ const identName = (m, off) => m[off] ?? m[off + 1];
  * DROP CONSTRAINT removes a unique; unquoted/schema-qualified names
  * parse (previously invisible, false-missing). Comment/string text
  * mentioning CREATE INDEX no longer counts as creation.
+ * 47H: only public-schema objects enter/leave the live set (declared
+ * Prisma indexes are public); an index/constraint created on a
+ * non-public table lives in that schema even when its own name is
+ * unqualified, and bare ADD/DROP CONSTRAINT in a multi-action
+ * ALTER TABLE inherits that statement's table schema.
  */
 export function parseMigrationIndexes(sqlTexts) {
   const live = new Set();
@@ -299,8 +351,8 @@ export function parseMigrationIndexes(sqlTexts) {
   // 45H: owner table per live index/constraint, so DROP TABLE removes
   // its indexes from the live set (previously a dropped table's
   // indexes counted as present forever -- declared index on a table
-  // dropped and recreated without it false-passed). Name-only live
-  // set is unchanged; owner is best-effort from ON / ALTER TABLE.
+  // dropped and recreated without it false-passed). 47H: owner is
+  // schema-qualified (`public.<table>`).
   const owner = new Map();
   const events = [];
   for (const sql of sqlTexts) {
@@ -346,68 +398,90 @@ export function parseMigrationIndexes(sqlTexts) {
       String.raw`DROP TABLE\s+(?:IF EXISTS\s+)?${QUAL_IDENT}(?:\s*,\s*${QUAL_IDENT})*`, 'gi'),
     'drop-table');
     events.sort((a, b) => a.at - b.at);
-    for (const { kind, m } of events.splice(0)) {
+    // 47H statement context for bare ADD/DROP CONSTRAINT: the table
+    // of the enclosing ALTER TABLE (no ';' between), schema included.
+    const alterContext = (at) => {
+      const head = clean.slice(0, at);
+      const m = [...head.matchAll(new RegExp(
+        String.raw`ALTER TABLE\s+(?:IF EXISTS\s+)?(?:ONLY\s+)?${QUAL_IDENT}`, 'gi'))].pop();
+      if (!m || head.slice(m.index).includes(';')) return null;
+      const { schema, name } = qualParts(m, 1);
+      return { schema: schema ?? 'public', table: name };
+    };
+    for (const { at, kind, m } of events.splice(0)) {
       if (kind === 'create') {
-        // groups: [nameSchemaQ/U, nameQ, nameU, tblSchemaQ/U, tblQ, tblU]
-        const name = identName(m, 3);
-        const table = identName(m, 7);
-        if (name) {
-          live.add(name); dropped.delete(name);
-          if (table) owner.set(name, table);
+        const idx = qualParts(m, 1);
+        const tbl = qualParts(m, 5);
+        const tblSchema = tbl.schema ?? 'public';
+        // Index lives in its table's schema unless explicitly qualified.
+        if (idx.name && (idx.schema ?? tblSchema) === 'public') {
+          live.add(idx.name); dropped.delete(idx.name);
+          if (tbl.name) owner.set(idx.name, `${tblSchema}.${tbl.name}`);
         }
       } else if (kind === 'drop-index') {
         const list = m[0].replace(
           /^DROP INDEX\s+(?:CONCURRENTLY\s+)?(?:IF EXISTS\s+)?/i, '');
-        const names = [...list.matchAll(new RegExp(QUAL_IDENT, 'g'))]
-          .map((mm) => identName(mm, 3))
-          .filter(Boolean);
-        for (const name of names) {
+        for (const mm of list.matchAll(new RegExp(QUAL_IDENT, 'g'))) {
+          const { schema, name } = qualParts(mm, 1);
+          if (!name || (schema ?? 'public') !== 'public') continue;
+          if (name === 'cascade' || name === 'restrict') continue;
           live.delete(name);
           owner.delete(name);
           dropped.add(name);
         }
-      } else if (kind === 'add-constraint') {
-        // groups: [tblSchemaQ, tblSchemaU, tblQ, tblU, nameQ, nameU]
-        const name = identName(m, 5);
+      } else if (kind === 'add-constraint' || kind === 'create-table-constraint') {
+        const tbl = qualParts(m, 1);
+        const name = identAt(m, 5);
+        if ((tbl.schema ?? 'public') !== 'public') continue;
         live.add(name); dropped.delete(name);
-        owner.set(name, identName(m, 3));
+        owner.set(name, `public.${tbl.name}`);
       } else if (kind === 'add-constraint-bare') {
-        const name = identName(m, 1);
+        const ctx = alterContext(at);
+        if (ctx && ctx.schema !== 'public') continue;
+        const name = identAt(m, 1);
         live.add(name); dropped.delete(name);
-      } else if (kind === 'create-table-constraint') {
-        const name = identName(m, 5);
-        live.add(name); dropped.delete(name);
-        owner.set(name, identName(m, 3));
+        if (ctx) owner.set(name, `public.${ctx.table}`);
       } else if (kind === 'drop') {
-        const name = identName(m, m.length > 4 ? 3 : 1);
+        const ctx = alterContext(at);
+        if (ctx && ctx.schema !== 'public') continue;
+        const name = identAt(m, 1);
         live.delete(name);
         owner.delete(name);
         dropped.add(name);
       } else if (kind === 'rename-index') {
-        const from = identName(m, 3); const to = identName(m, 5);
-        if (live.delete(from)) {
+        const from = qualParts(m, 1);
+        if ((from.schema ?? 'public') !== 'public') continue;
+        const to = identAt(m, 5);
+        if (live.delete(from.name)) {
           live.add(to);
-          if (owner.has(from)) { owner.set(to, owner.get(from)); owner.delete(from); }
+          if (owner.has(from.name)) {
+            owner.set(to, owner.get(from.name)); owner.delete(from.name);
+          }
         }
         dropped.delete(to);
       } else if (kind === 'rename-constraint') {
-        const from = identName(m, 5); const to = identName(m, 7);
+        const tbl = qualParts(m, 1);
+        if ((tbl.schema ?? 'public') !== 'public') continue;
+        const from = identAt(m, 5); const to = identAt(m, 7);
         if (live.delete(from)) {
           live.add(to);
           if (owner.has(from)) { owner.set(to, owner.get(from)); owner.delete(from); }
         }
         dropped.delete(to);
       } else if (kind === 'rename-table') {
-        const from = identName(m, 3); const to = identName(m, 5);
+        const tbl = qualParts(m, 1);
+        const schema = tbl.schema ?? 'public';
+        const to = identAt(m, 5);
         for (const [idx, table] of owner) {
-          if (table === from) owner.set(idx, to);
+          if (table === `${schema}.${tbl.name}`) owner.set(idx, `${schema}.${to}`);
         }
       } else if (kind === 'drop-table') {
-        // Every QUAL_IDENT in the matched list is a dropped table;
-        // re-parse names from the match text (group count varies).
-        const tables = [...m[0].matchAll(new RegExp(QUAL_IDENT, 'g'))]
-          .map((mm) => identName(mm, 3))
-          .filter((t) => t && !/^(drop|table|if|exists)$/i.test(t));
+        const list = m[0].replace(
+          /^DROP TABLE\s+(?:IF EXISTS\s+)?/i, '');
+        const tables = [...list.matchAll(new RegExp(QUAL_IDENT, 'g'))]
+          .map((mm) => qualParts(mm, 1))
+          .filter(({ name }) => name && name !== 'cascade' && name !== 'restrict')
+          .map(({ schema, name }) => `${schema ?? 'public'}.${name}`);
         for (const [idx, table] of [...owner]) {
           if (tables.includes(table)) {
             live.delete(idx);
@@ -444,7 +518,19 @@ export function applyAllowlist(missing, allowlist, app, now = new Date()) {
   const failures = [];
   const suppressed = [];
   const remaining = [];
+  const seenEntries = new Set();
   for (const entry of allowlist) {
+    // 47H: an entry for an unknown app (typo) was skipped by every
+    // app's stale check and never suppressed anything -- silent
+    // forever; a duplicate entry hid behind the first one's use.
+    const entryId = `${entry.app ?? '*'} ${entry.name}`;
+    if (seenEntries.has(entryId)) {
+      failures.push(`allowlist duplicate entry: ${entryId}`);
+    }
+    seenEntries.add(entryId);
+    if (entry.app && !APPS.includes(entry.app)) {
+      failures.push(`allowlist entry for unknown app: ${entry.app} ${entry.name}`);
+    }
     if (!entry.name || !entry.reason || !entry.owner || !entry.expires) {
       failures.push(`allowlist entry missing name/reason/owner/expires: ${JSON.stringify(entry)}`);
     } else if (!parseExpiry(entry.expires)) {
@@ -457,7 +543,8 @@ export function applyAllowlist(missing, allowlist, app, now = new Date()) {
     }
   }
   const valid = allowlist.filter(
-    (e) => e.name && e.reason && e.owner && parseExpiry(e.expires) && parseExpiry(e.expires) >= now,
+    (e) => e.name && e.reason && e.owner && (!e.app || APPS.includes(e.app))
+      && parseExpiry(e.expires) && parseExpiry(e.expires) >= now,
   );
   for (const item of missing) {
     const hit = valid.find(
@@ -484,7 +571,13 @@ export function scanRoot(root, allowlist = [], now = new Date()) {
   const report = { apps: {}, failures: [] };
   for (const app of APPS) {
     const schemaPath = join(root, 'apps', app, 'prisma', 'schema.prisma');
-    if (!existsSync(schemaPath)) continue;
+    if (!existsSync(schemaPath)) {
+      // 47H: a missing/moved Prisma schema was skipped silently --
+      // index-drift passed vacuously for that app.
+      report.failures.push(
+        `index-drift ${app}: prisma schema missing at apps/${app}/prisma/schema.prisma`);
+      continue;
+    }
     const migDir = join(root, 'apps', app, 'prisma', 'migrations');
     const sqlTexts = existsSync(migDir)
       ? readdirSync(migDir)
@@ -565,6 +658,11 @@ export const CATALOG_QUERIES = {
       -- 46H: an unpopulated materialized view diffed equal to a
       -- populated one (reads error on the former).
       || ' ispopulated=' || c.relispopulated::text
+      -- 47H: a typed table (CREATE TABLE OF type) diffed equal to a
+      -- plain table of the same columns.
+      || ' oftype=' || coalesce((SELECT tn.nspname || '.' || tt.typname
+           FROM pg_type tt JOIN pg_namespace tn ON tn.oid = tt.typnamespace
+           WHERE tt.oid = c.reloftype), '')
       || ' acl=' || coalesce(c.relacl::text, '') AS definition
     FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace
     WHERE n.nspname NOT IN ('pg_catalog', 'information_schema')
@@ -621,7 +719,14 @@ export const CATALOG_QUERIES = {
            (SELECT spcname FROM pg_tablespace WHERE oid = ic.reltablespace),
            'pg_default')
       || ' persistence=' || ic.relpersistence::text
-      || ' reloptions=' || coalesce(ic.reloptions::text, '') AS definition
+      || ' reloptions=' || coalesce(ic.reloptions::text, '')
+      -- 47H: primary/exclusion/deferred-unique/replica-identity index
+      -- flags were invisible (switching REPLICA IDENTITY USING INDEX
+      -- to another index, or deferring a unique, diffed equal).
+      || ' primary=' || i.indisprimary::text
+      || ' exclusion=' || i.indisexclusion::text
+      || ' immediate=' || i.indimmediate::text
+      || ' replident=' || i.indisreplident::text AS definition
     FROM pg_index i
     JOIN pg_class ic ON ic.oid = i.indexrelid
     JOIN pg_namespace n ON n.oid = ic.relnamespace
@@ -701,6 +806,25 @@ export const CATALOG_QUERIES = {
       || ' bin=' || coalesce(p.probin, '')
       || ' config=' || coalesce(p.proconfig::text, '')
       || ' acl=' || coalesce(p.proacl::text, '')
+      -- 47H: aggregate transition/final/combine functions + state
+      -- types live in pg_aggregate, not pg_proc -- changing an
+      -- aggregate's sfunc diffed equal (prosrc is empty for aggregates).
+      || ' agg=' || coalesce((SELECT a.aggkind::text
+           || ',' || a.aggtransfn::regproc::text
+           || ',' || coalesce(a.aggfinalfn::regproc::text, '')
+           || ',' || coalesce(a.aggcombinefn::regproc::text, '')
+           || ',' || coalesce(a.aggserialfn::regproc::text, '')
+           || ',' || coalesce(a.aggdeserialfn::regproc::text, '')
+           || ',' || coalesce(a.aggmtransfn::regproc::text, '')
+           || ',' || coalesce(a.aggminvtransfn::regproc::text, '')
+           || ',' || coalesce(a.aggmfinalfn::regproc::text, '')
+           || ',' || format_type(a.aggtranstype, NULL)
+           || ',' || format_type(a.aggmtranstype, NULL)
+           || ',' || coalesce(a.agginitval, '')
+           || ',' || coalesce(a.aggminitval, '')
+           || ',' || coalesce(a.aggsortop::regoper::text, '')
+           || ',' || a.aggnumdirectargs::text
+           FROM pg_aggregate a WHERE a.aggfnoid = p.oid), '')
       || ' src_md5=' || md5(p.prosrc) AS definition
     FROM pg_proc p JOIN pg_namespace n ON n.oid = p.pronamespace
     WHERE n.nspname NOT IN ('pg_catalog', 'information_schema')
@@ -745,6 +869,20 @@ export const CATALOG_QUERIES = {
       || ' constraints=' || coalesce((SELECT string_agg(
            pg_get_constraintdef(con.oid), ';' ORDER BY con.conname)
            FROM pg_constraint con WHERE con.contypid = t.oid), '')
+      -- 47H: base-type I/O functions and composite attributes were
+      -- invisible (only d/r/m types had a section at all).
+      || ' io=' || t.typinput::regproc::text || ',' || t.typoutput::regproc::text
+      || ',' || t.typreceive::regproc::text || ',' || t.typsend::regproc::text
+      || ',' || t.typmodin::regproc::text || ',' || t.typmodout::regproc::text
+      || ',' || t.typanalyze::regproc::text
+      || ' len=' || t.typlen::text || ' byval=' || t.typbyval::text
+      || ' align=' || t.typalign::text || ' category=' || t.typcategory::text
+      || ' attrs=' || coalesce((SELECT string_agg(
+           a.attname || ' ' || format_type(a.atttypid, a.atttypmod)
+           || ' notnull=' || a.attnotnull::text, ',' ORDER BY a.attnum)
+           FROM pg_attribute a
+           WHERE a.attrelid = t.typrelid AND a.attnum > 0
+             AND NOT a.attisdropped), '')
       -- 45H: domain/range owner, ACL, collation, storage.
       || ' owner=' || pg_get_userbyid(t.typowner)
       || ' collation=' || coalesce(
@@ -755,7 +893,13 @@ export const CATALOG_QUERIES = {
       AS definition
     FROM pg_type t JOIN pg_namespace n ON n.oid = t.typnamespace
     WHERE n.nspname NOT IN ('pg_catalog', 'information_schema', 'pg_toast')
-      AND t.typtype IN ('d', 'r', 'm')
+      -- 47H: standalone composite ('c', relkind c -- table rowtypes
+      -- mirror their table and stay excluded) and base ('b', array
+      -- types excluded via typelem) types had no section.
+      AND (t.typtype IN ('d', 'r', 'm')
+        OR (t.typtype = 'b' AND t.typelem = 0)
+        OR (t.typtype = 'c' AND EXISTS (SELECT 1 FROM pg_class rc
+              WHERE rc.oid = t.typrelid AND rc.relkind = 'c')))
     ORDER BY 2`,
   event_triggers: `SELECT 'event_triggers' AS section, evtname AS key,
     evtevent || ' enabled=' || evtenabled::text
@@ -834,6 +978,68 @@ export const CATALOG_QUERIES = {
     JOIN pg_namespace n ON n.oid = col.collnamespace
     WHERE n.nspname NOT IN ('pg_catalog', 'information_schema', 'pg_toast')
     ORDER BY 2`,
+  // 47H: operators, casts and operator classes/families had no
+  // section at all -- creating or redefining one (e.g. a rogue
+  // operator used by a CHECK/index expression) was invisible to
+  // catalog-diff and the verifier. Casts are limited to those
+  // touching a non-system type (the pg_catalog cast set is version
+  // noise, like system schemas elsewhere).
+  operators: `SELECT 'operators' AS section,
+    n.nspname || '.' || o.oprname || '('
+      || CASE WHEN o.oprleft = 0 THEN '-' ELSE format_type(o.oprleft, NULL) END
+      || ',' || CASE WHEN o.oprright = 0 THEN '-' ELSE format_type(o.oprright, NULL) END
+      || ')' AS key,
+    'owner=' || pg_get_userbyid(o.oprowner)
+      || ' kind=' || o.oprkind::text
+      || ' result=' || format_type(o.oprresult, NULL)
+      || ' code=' || o.oprcode::regproc::text
+      || ' rest=' || o.oprrest::regproc::text
+      || ' join=' || o.oprjoin::regproc::text
+      || ' com=' || o.oprcom::regoper::text
+      || ' negate=' || o.oprnegate::regoper::text
+      || ' canmerge=' || o.oprcanmerge::text
+      || ' canhash=' || o.oprcanhash::text AS definition
+    FROM pg_operator o JOIN pg_namespace n ON n.oid = o.oprnamespace
+    WHERE n.nspname NOT IN ('pg_catalog', 'information_schema', 'pg_toast')
+    ORDER BY 2`,
+  casts: `SELECT 'casts' AS section,
+    format_type(c.castsource, NULL) || '->' || format_type(c.casttarget, NULL) AS key,
+    'func=' || c.castfunc::regproc::text
+      || ' context=' || c.castcontext::text
+      || ' method=' || c.castmethod::text AS definition
+    FROM pg_cast c
+    WHERE EXISTS (SELECT 1 FROM pg_type t
+                  JOIN pg_namespace n ON n.oid = t.typnamespace
+                  WHERE t.oid IN (c.castsource, c.casttarget)
+                    AND n.nspname NOT IN ('pg_catalog', 'information_schema'))
+    ORDER BY 2`,
+  opclasses: `SELECT 'opclasses' AS section,
+    n.nspname || '.' || oc.opcname || '(' || am.amname || ','
+      || format_type(oc.opcintype, NULL) || ')' AS key,
+    'owner=' || pg_get_userbyid(oc.opcowner)
+      || ' default=' || oc.opcdefault::text
+      || ' family=' || fn.nspname || '.' || f.opfname
+      || ' members=' || coalesce((SELECT string_agg(member, ',' ORDER BY member)
+           FROM (SELECT 'op' || ao.amopstrategy::text || ':'
+                   || ao.amoppurpose::text || ':'
+                   || ao.amopopr::regoper::text || ':'
+                   || format_type(ao.amoplefttype, NULL) || ','
+                   || format_type(ao.amoprighttype, NULL) AS member
+                 FROM pg_amop ao WHERE ao.amopfamily = oc.opcfamily
+                 UNION ALL
+                 SELECT 'proc' || ap.amprocnum::text || ':'
+                   || ap.amproc::regproc::text || ':'
+                   || format_type(ap.amproclefttype, NULL) || ','
+                   || format_type(ap.amprocrighttype, NULL)
+                 FROM pg_amproc ap WHERE ap.amprocfamily = oc.opcfamily) m), '')
+      AS definition
+    FROM pg_opclass oc
+    JOIN pg_namespace n ON n.oid = oc.opcnamespace
+    JOIN pg_am am ON am.oid = oc.opcmethod
+    JOIN pg_opfamily f ON f.oid = oc.opcfamily
+    JOIN pg_namespace fn ON fn.oid = f.opfnamespace
+    WHERE n.nspname NOT IN ('pg_catalog', 'information_schema', 'pg_toast')
+    ORDER BY 2`,
 };
 
 export function catalogSql() {
@@ -902,7 +1108,16 @@ export function diffCatalog(rowsA, rowsB, allowlist = [], now = new Date()) {
   }
   const failures = [];
   const valid = [];
+  const seenEntries = new Set();
   for (const entry of allowlist) {
+    // 47H: duplicate entries hid behind the first one's suppression
+    // (stale check matches by shape, so both looked used).
+    const entryId = JSON.stringify(
+      [entry.section, entry.key, entry.kind, entry.from, entry.to]);
+    if (seenEntries.has(entryId)) {
+      failures.push(`allowlist duplicate entry: ${entry.section} ${entry.key}`);
+    }
+    seenEntries.add(entryId);
     if (!entry.section || !entry.key || !entry.reason || !entry.owner || !entry.expires) {
       failures.push(`allowlist entry incomplete: ${JSON.stringify(entry)}`);
     } else if (!parseExpiry(entry.expires)) {
@@ -951,8 +1166,10 @@ export const SCHEMA_PATHS = {
 
 /** Prisma models with DB table names (@@map-aware) + enum names. */
 export function parsePrismaModels(schemaText) {
+  schemaText = stripPrismaComments(schemaText);
   const models = [];
   for (const m of schemaText.matchAll(/^model\s+(\w+)\s*\{([\s\S]*?)^\}/gm)) {
+    if (/@@ignore\b/.test(m[2])) continue; // 47H: no DB table
     const table = m[2].match(/@@map\("([^"]+)"\)/)?.[1] ?? m[1];
     models.push({ model: m[1], table });
   }
@@ -965,14 +1182,15 @@ export function parseDrizzleSchema(texts) {
   const tables = [];
   const enums = [];
   for (const text of texts) {
-    // Strip // line comments so commented examples cannot fake coverage.
-    const clean = text
-      .split('\n')
-      .map((line) => {
-        const idx = line.indexOf('//');
-        return idx >= 0 && line[idx - 1] !== ':' ? line.slice(0, idx) : line;
-      })
-      .join('\n');
+    // 47H: strip // AND /* */ comments (a block-commented pgTable
+    // example counted as coverage before), then mask string literals
+    // that are not the pgTable/pgEnum name argument itself (a string
+    // mentioning pgTable('Fake') counted too).
+    const clean = stripTsComments(text).replace(
+      /(['"`])(?:\\.|(?!\1)[\s\S])*\1/g,
+      (match, _q, offset, whole) =>
+        /(?:pgTable|pgEnum)\(\s*$/.test(whole.slice(0, offset)) ? match : "''",
+    );
     for (const m of clean.matchAll(/pgTable\(\s*['"]([^'"]+)['"]/g)) tables.push(m[1]);
     for (const m of clean.matchAll(/pgEnum\(\s*['"]([^'"]+)['"]/g)) enums.push(m[1]);
   }
@@ -981,16 +1199,19 @@ export function parseDrizzleSchema(texts) {
 
 /** Prisma scalar columns per DB table (relations excluded, enums kept). */
 export function parsePrismaColumns(schemaText) {
+  schemaText = stripPrismaComments(schemaText);
   const { models, enums } = parsePrismaModels(schemaText);
   const modelNames = new Set(models.map((m) => m.model));
   const enumNames = new Set(enums);
   const byTable = {};
   for (const m of schemaText.matchAll(/^model\s+(\w+)\s*\{([\s\S]*?)^\}/gm)) {
+    if (/@@ignore\b/.test(m[2])) continue;
     const table = m[2].match(/@@map\("([^"]+)"\)/)?.[1] ?? m[1];
     const cols = [];
     for (const rawLine of m[2].split('\n')) {
       const line = rawLine.trim();
       if (!line || line.startsWith('//') || line.startsWith('@@')) continue;
+      if (/\s@ignore\b/.test(line)) continue; // 47H: no DB column
       const fm = line.match(/^(\w+)\s+(\w+)(\[\])?(\?)?\s*(.*)$/);
       if (!fm) continue;
       const [, field, type, list, optional, rest] = fm;
@@ -1015,7 +1236,7 @@ export function parsePrismaColumns(schemaText) {
   return byTable;
 }
 
-function stripTsComments(text) {
+export function stripTsComments(text) {
   // Scanner, not regex: a line comment mentioning `migrations/*` must
   // not open a block comment, and `//` inside strings/templates is data.
   let out = '';
@@ -1224,13 +1445,13 @@ export function columnCoverage(prismaByTable, drizzleByTable) {
  * not generate, so adoption needs custom-SQL migrations for them.
  */
 export function customSqlInventory(sqlTexts) {
-  // Drop full-line -- comments: comment text (e.g. query-shape notes
-  // with WHERE) must not fake partial-index/check counts.
-  const all = sqlTexts
-    .join('\n')
-    .split('\n')
-    .filter((line) => !line.trimStart().startsWith('--'))
-    .join('\n');
+  // 47H: scanner-strip comments only (full-line -- was the only
+  // stripping before, so inline/block-comment text mentioning
+  // CREATE POLICY / WHERE faked SQL-owned surface). String and
+  // dollar-body content is KEPT: dynamic EXECUTE DDL in DO blocks
+  // is real history surface (measured: stripping it dropped backend
+  // grants 38 -> 0 and FORCE/policy/trigger counts by 4 each).
+  const all = stripSqlNoise(sqlTexts.join('\n'), { keepLiterals: true });
   const count = (re) => [...all.matchAll(re)].length;
   const distinct = (re) => new Set([...all.matchAll(re)].map((m) => m[1])).size;
   const statements = all.split(';');
@@ -1330,7 +1551,9 @@ export function adoptionReport(root) {
 export const EXPECTED_KIT_VERSION = '0.31.11'; // DEC-23 exact pin
 
 /** Map of relpath -> sha256 for every file under dir (sorted keys). */
-export function hashTree(dir, base = dir, out = {}) {
+export function hashTree(dir, base = dir, out = Object.create(null)) {
+  // 47H: null-prototype map -- a file named __proto__ assigned into a
+  // plain object sets the prototype and vanishes from the tree.
   if (!existsSync(dir)) return out;
   for (const entry of readdirSync(dir, { withFileTypes: true }).sort((a, b) =>
     a.name.localeCompare(b.name),
@@ -1353,10 +1576,12 @@ export function hashTree(dir, base = dir, out = {}) {
 }
 
 export function diffTrees(before, after) {
-  const added = Object.keys(after).filter((k) => !(k in before)).sort();
-  const removed = Object.keys(before).filter((k) => !(k in after)).sort();
+  // 47H: `k in obj` sees prototype keys -- an added file named
+  // constructor/toString was invisible.
+  const added = Object.keys(after).filter((k) => !Object.hasOwn(before, k)).sort();
+  const removed = Object.keys(before).filter((k) => !Object.hasOwn(after, k)).sort();
   const changed = Object.keys(before)
-    .filter((k) => k in after && before[k] !== after[k])
+    .filter((k) => Object.hasOwn(after, k) && before[k] !== after[k])
     .sort();
   return { added, removed, changed };
 }
@@ -1375,6 +1600,7 @@ const CONFIG_NAMES = [
 export function generateDiffPrereqs(root, app, { kit = null, outDir = 'drizzle' } = {}) {
   const appDir = join(root, 'apps', app);
   const missing = [];
+  if (!APPS.includes(app)) missing.push(`unknown app ${app} (want ${APPS.join('|')})`);
   const config = CONFIG_NAMES.find((name) => existsSync(join(appDir, name)));
   if (!config) missing.push(`apps/${app}/drizzle.config.* (none committed)`);
   const journal = join(appDir, outDir, 'meta', '_journal.json');
@@ -1501,11 +1727,26 @@ const TENANT_POLICY_RE = new RegExp(
 );
 
 export function rlsViolations(rows) {
+  // 47H: duplicate section+key rows hid behind Map last-wins (a
+  // weakened policy row followed by a canonical duplicate passed),
+  // only public tenant tables were inspected (a tenant table in
+  // another schema with no RLS passed), and rls=/force= were
+  // substring-matched anywhere in the definition (acl text could
+  // satisfy them). All three now fail closed.
+  const violations = [];
+  const seen = new Set();
+  for (const row of rows) {
+    const id = `${row.section}\u0000${row.key}`;
+    if (seen.has(id)) violations.push(`duplicate catalog row ${row.section} ${row.key}`);
+    seen.add(id);
+  }
   const tenantTables = new Set();
   for (const row of rows) {
     if (row.section !== 'columns') continue;
-    const m = row.key.match(/^public\.(.+)\.tenant_id$/);
-    if (m) tenantTables.add(m[1]);
+    const m = row.key.match(/^([^.]+)\.(.+)\.tenant_id$/);
+    if (m && !['pg_catalog', 'information_schema', 'pg_toast'].includes(m[1])) {
+      tenantTables.add(`${m[1]}.${m[2]}`);
+    }
   }
   const tables = new Map(
     rows.filter((r) => r.section === 'tables').map((r) => [r.key, r.definition]),
@@ -1513,27 +1754,56 @@ export function rlsViolations(rows) {
   const policies = new Map(
     rows.filter((r) => r.section === 'policies').map((r) => [r.key, r.definition]),
   );
-  const violations = [];
-  for (const table of [...tenantTables].sort()) {
-    const def = tables.get(`public.${table}`) ?? '';
+  for (const qualified of [...tenantTables].sort()) {
+    const def = tables.get(qualified) ?? '';
     // 46H: views/matviews carrying a tenant_id column are not tenant
     // tables (RLS lives on the base table) -- they false-failed here.
     const relkind = def.split(' ')[0];
     if (relkind === 'v' || relkind === 'm') continue;
-    if (!/rls=true/.test(def)) violations.push(`${table}: RLS not ENABLED`);
-    if (!/force=true/.test(def)) violations.push(`${table}: RLS not FORCED`);
-    const policy = policies.get(`public.${table}.tenant_isolation`);
+    const head = def.split(' acl=')[0];
+    if (!/(?:^| )rls=true(?: |$)/.test(head)) {
+      violations.push(`${qualified}: RLS not ENABLED`);
+    }
+    if (!/(?:^| )force=true(?: |$)/.test(head)) {
+      violations.push(`${qualified}: RLS not FORCED`);
+    }
+    const policy = policies.get(`${qualified}.tenant_isolation`);
     if (policy === undefined) {
-      violations.push(`${table}: no tenant_isolation policy`);
+      violations.push(`${qualified}: no tenant_isolation policy`);
     } else if (!TENANT_POLICY_RE.test(policy)) {
       violations.push(
-        `${table}: tenant_isolation policy shape weakened: ${policy}`);
+        `${qualified}: tenant_isolation policy shape weakened: ${policy}`);
     }
   }
   return violations;
 }
 
 export async function scratchPg(root, app, opts = {}) {
+  // 47H: an unknown app / missing migrations dir applied 0/0
+  // migrations, dumped the bootstrap catalog and PASSED vacuously.
+  if (!APPS.includes(app)) {
+    return { status: 'not-ready', app, missing: [`unknown app ${app} (want ${APPS.join('|')})`] };
+  }
+  const migDir = join(root, 'apps', app, 'prisma', 'migrations');
+  const incomplete = existsSync(migDir)
+    ? readdirSync(migDir, { withFileTypes: true })
+        .filter((d) => d.isDirectory() && !existsSync(join(migDir, d.name, 'migration.sql')))
+        .map((d) => d.name)
+    : [];
+  if (!existsSync(migDir) || listMigrations(root, app).length === 0) {
+    return { status: 'not-ready', app, missing: [`apps/${app}/prisma/migrations (no migrations found)`] };
+  }
+  if (incomplete.length) {
+    // A migration folder without migration.sql was silently skipped
+    // by listMigrations -- history with a hole must not pass.
+    return {
+      status: 'fail', app, migrations: listMigrations(root, app).length, applied: 0,
+      failures: incomplete.map((name) => ({
+        name, code: null, message: 'migration folder without migration.sql',
+      })),
+      rows: [], rlsViolations: [],
+    };
+  }
   let PGlite;
   let pgTrgm;
   try {

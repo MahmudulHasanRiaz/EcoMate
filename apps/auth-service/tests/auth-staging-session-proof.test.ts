@@ -15,6 +15,7 @@ import {
   readFileSync,
   statSync,
   symlinkSync,
+  writeFileSync,
 } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -154,7 +155,7 @@ function mockFetch(
     if (path === '/api/better-auth/sign-in/email') {
       signIns += 1;
       const token = `token-${signIns}`;
-      sessions.set(`better-auth.session_token=${token}.sig`, {
+      sessions.set(`__Secure-better-auth.session_token=${token}.sig`, {
         token,
         expiresAt:
           opts.mintExpiresAt ??
@@ -164,9 +165,10 @@ function mockFetch(
       // so self-revocation of an oddly-named mint is testable.
       for (const sc of Array.isArray(opts.mintAttrs) ? opts.mintAttrs : [opts.mintAttrs ?? '']) {
         const pair = sc.split(';')[0].trim();
-        if (/session_token=/.test(pair)) {
+        // 47 F: an empty/clearing pair is not a live session.
+        if (/session_token=./.test(pair)) {
           const entry = [...sessions.values()][sessions.size - 1];
-          sessions.delete(`better-auth.session_token=${token}.sig`);
+          sessions.delete(`__Secure-better-auth.session_token=${token}.sig`);
           sessions.set(pair, entry);
         }
       }
@@ -175,7 +177,7 @@ function mockFetch(
         ? opts.mintAttrs
         : [
             opts.mintAttrs ??
-              `better-auth.session_token=${token}.sig; Max-Age=604800; Path=/; HttpOnly${opts.dropSecureAfterFirst && signIns > 1 ? '' : '; Secure'}; SameSite=Lax`,
+              `__Secure-better-auth.session_token=${token}.sig; Max-Age=604800; Path=/; HttpOnly${opts.dropSecureAfterFirst && signIns > 1 ? '' : '; Secure'}; SameSite=Lax`,
           ]) {
         headers.append('set-cookie', sc);
       }
@@ -462,7 +464,7 @@ test('42F state cookie strictness, ISO boot ts, minted-in-future', async () => {
   assert.throws(() => parseState({ ...st, cookie: `${st.cookie}; better-auth.session_token=other.sig` }), /exactly one session_token/);
   assert.throws(() => parseState({ ...st, cookie: `${st.cookie}; other=1` }), /exactly one session_token/);
   // 43 F: cookieAttrs must describe the cookie, data entry included.
-  assert.equal(parseState({ ...st, cookie: `${st.cookie}; better-auth.session_data=cache`, cookieAttrs: `${st.cookieAttrs} better-auth.session_data[httponly;path=/;samesite=lax;secure]` }).phase, 'baseline-prisma');
+  assert.equal(parseState({ ...st, cookie: `${st.cookie}; __Secure-better-auth.session_data=cache`, cookieAttrs: `${st.cookieAttrs} __Secure-better-auth.session_data[httponly;path=/;samesite=lax;secure]` }).phase, 'baseline-prisma');
   // Non-ISO boot ts is never a real logger line.
   const line = JSON.parse(baseEnv('prisma').AUTH_STAGING_ADAPTER_LOG_LINE);
   assert.throws(
@@ -688,7 +690,8 @@ test('45F cookie attrs pinned to config at mint, session_data too', async () => 
     ['better-auth.session_token=token-1.sig; Max-Age=604800; Path=/; HttpOnly; Secure; SameSite=None', /SameSite is not Lax/],
     ['better-auth.session_token=token-1.sig; Max-Age=604800; Path=/; HttpOnly; Secure; SameSite=Lax; Domain=example.test', /Domain scope/],
     // session_data without Secure used to pass (only token checked).
-    [['better-auth.session_token=token-1.sig; Max-Age=604800; Path=/; HttpOnly; Secure; SameSite=Lax', 'better-auth.session_data=cache; Max-Age=300; Path=/; HttpOnly; SameSite=Lax'], /session_data cookie missing Secure/],
+    // 47 F: prefixed names so the case still isolates Secure.
+    [['__Secure-better-auth.session_token=token-1.sig; Max-Age=604800; Path=/; HttpOnly; Secure; SameSite=Lax', '__Secure-better-auth.session_data=cache; Max-Age=300; Path=/; HttpOnly; SameSite=Lax'], /session_data cookie missing Secure/],
   ];
   for (const [mintAttrs, want] of cases) {
     const bad = mockFetch({ mintAttrs });
@@ -874,4 +877,172 @@ test('46F tamper flips token part too; prod<N>/prd hosts; field types', async ()
     /field types malformed/,
   );
   assert.equal(m3.get(), null);
+});
+
+test('47F clearing duplicates, value shape, __Secure- prefix pinned', async () => {
+  const good =
+    '__Secure-better-auth.session_token=token-1.sig; Max-Age=604800; Path=/; HttpOnly; Secure; SameSite=Lax';
+  const cases: [string | string[], RegExp][] = [
+    // Live-then-clearing: a browser honours the clearing entry;
+    // the empty cookie used to be skipped before the duplicate
+    // check and the harness replayed the live copy.
+    [[good, '__Secure-better-auth.session_token=; Max-Age=0; Path=/; HttpOnly; Secure; SameSite=Lax'], /empty\/clearing/],
+    [[good, '__Secure-better-auth.session_data=; Max-Age=0; Path=/; HttpOnly; Secure; SameSite=Lax'], /empty\/clearing/],
+    // Value shapes a browser jar parses differently than the
+    // replay header (space / quoted / comma-folded).
+    ['__Secure-better-auth.session_token=token 1.sig; Max-Age=604800; Path=/; HttpOnly; Secure; SameSite=Lax', /not the BA signed\/cache shape/],
+    ['__Secure-better-auth.session_token="token-1.sig"; Max-Age=604800; Path=/; HttpOnly; Secure; SameSite=Lax', /not the BA signed\/cache shape/],
+    ['__Secure-better-auth.session_token=token-1.sig,other=1; Max-Age=604800; Path=/; HttpOnly; Secure; SameSite=Lax', /not the BA signed\/cache shape/],
+    // useSecureCookies=true: unprefixed https mint is not the
+    // configured BA cookie; mixed prefix likewise.
+    ['better-auth.session_token=token-1.sig; Max-Age=604800; Path=/; HttpOnly; Secure; SameSite=Lax', /missing __Secure- prefix on https/],
+    [[good, 'better-auth.session_data=cache; Max-Age=300; Path=/; HttpOnly; Secure; SameSite=Lax'], /missing __Secure- prefix on https/],
+  ];
+  for (const [mintAttrs, want] of cases) {
+    const bad = mockFetch({ mintAttrs });
+    const m = memIo();
+    await assert.rejects(
+      runPhase('baseline-prisma', baseEnv('prisma', -60_000), bad.fetchFn, m.io, { nowMs: NOW }),
+      want,
+    );
+    assert.equal(m.get(), null);
+    assert.equal(bad.sessions.size, 0, 'bad-shape mint revoked');
+  }
+});
+
+test('47F counted responses: health JSON, get-session clearing, sign-out success', async () => {
+  // Proxy text /health embedding the ok JSON: not the auth service.
+  const h = mockFetch();
+  const hSeen: string[] = [];
+  const textHealth = (async (input: string, init?: RequestInit) => {
+    hSeen.push(new URL(String(input)).pathname);
+    if (String(input).includes('/health')) {
+      return new Response('{"status":"ok","db":"ok"}', {
+        status: 200,
+        headers: { 'content-type': 'text/plain' },
+      });
+    }
+    return h.fetchFn(input, init);
+  }) as typeof fetch;
+  const mh = memIo();
+  await assert.rejects(
+    runPhase('baseline-prisma', baseEnv('prisma', -60_000), textHealth, mh.io, { nowMs: NOW }),
+    /\/health 200 with non-JSON/,
+  );
+  assert.deepEqual(hSeen, ['/health'], 'no sign-in behind a fake health');
+
+  // get-session resolves in body while clearing the cookie:
+  // cleanup must keep state, session not declared handled.
+  const { fetchFn, sessions } = mockFetch();
+  const m = memIo();
+  await runPhase('baseline-prisma', baseEnv('prisma', -60_000), fetchFn, m.io, { nowMs: NOW });
+  const clearing = (async (input: string, init?: RequestInit) => {
+    const res = await fetchFn(input, init);
+    if (String(input).includes('/get-session') && res.status === 200) {
+      const headers = new Headers(res.headers);
+      headers.append(
+        'set-cookie',
+        '__Secure-better-auth.session_token=; Max-Age=0; Path=/; HttpOnly; Secure; SameSite=Lax',
+      );
+      return new Response(await res.text(), { status: 200, headers });
+    }
+    return res;
+  }) as typeof fetch;
+  await assert.rejects(
+    runPhase('cleanup', baseEnv('prisma'), clearing, m.io, { nowMs: NOW }),
+    /resolved while clearing the session cookie; state kept/,
+  );
+  assert.ok(m.get(), 'state kept');
+  assert.equal(sessions.size, 1, 'session still live server-side');
+
+  // Sign-out 200 HTML / success=false never reached BA: state
+  // kept, retry with the real endpoint completes cleanup.
+  for (const fake of [
+    () => new Response('<html>ok</html>', { status: 200 }),
+    () => Response.json({ success: false }, { status: 200 }),
+  ]) {
+    const wrapped = (async (input: string, init?: RequestInit) => {
+      if (String(input).includes('/sign-out')) return fake();
+      return fetchFn(input, init);
+    }) as typeof fetch;
+    await assert.rejects(
+      runPhase('cleanup', baseEnv('prisma'), wrapped, m.io, { nowMs: NOW }),
+      /sign-out status 200.*expected 200 JSON success=true; state kept/,
+    );
+    assert.ok(m.get(), 'state kept after fake sign-out');
+  }
+  const out = await runPhase('cleanup', baseEnv('prisma'), fetchFn, m.io, { nowMs: NOW });
+  assert.match(out, /PASS cleanup.*revocation verified/);
+  assert.equal(sessions.size, 0);
+});
+
+test('47F state exact attrs/windows, evidence shape, prd<N>/offset bounds', async () => {
+  const { fetchFn } = mockFetch();
+  const m = memIo();
+  await runPhase('baseline-prisma', baseEnv('prisma', -120_000), fetchFn, m.io, { nowMs: NOW });
+  const st = m.get()!;
+  // cookieAttrs must be the exact configured set: loose shapes
+  // used to fail only after verify-drizzle revoked the baseline.
+  for (const cookieAttrs of [
+    '__Secure-better-auth.session_token[httponly]',
+    '__Secure-better-auth.session_token[secure;httponly;path=/;samesite=lax]',
+    '__Secure-better-auth.session_token[httponly;path=/;samesite=lax;secure;evil=1]',
+  ]) {
+    assert.throws(() => parseState({ ...st, cookieAttrs }), /cookieAttrs malformed/);
+  }
+  assert.throws(() => parseState({ ...st, phase: 'cleanup' }), /phase invalid/);
+  assert.throws(
+    () => parseState({ ...st, bootTs: new Date(NOW + 3600_000).toISOString() }),
+    /bootTs after mintedAt/,
+  );
+  assert.throws(
+    () => parseState({ ...st, expiresAt: new Date(NOW + 30 * 24 * 3600_000).toISOString() }),
+    /not the 7d session window/,
+  );
+  // Mixed prefix + space value in the saved cookie.
+  assert.throws(
+    () => parseState({
+      ...st,
+      cookie: `${st.cookie}; better-auth.session_data=cache`,
+      cookieAttrs: `${st.cookieAttrs} better-auth.session_data[httponly;path=/;samesite=lax;secure]`,
+    }),
+    /exactly one session_token/,
+  );
+  assert.throws(
+    () => parseState({ ...st, cookie: st.cookie.replace('token-1', 'token 1') }),
+    /exactly one session_token/,
+  );
+  // prd<N> prod-shaped; impossible UTC offsets are not logger ts.
+  assert.throws(
+    () => validateEnv(
+      { ...baseEnv('prisma'), AUTH_STAGING_BASE_URL: 'https://auth-prd2.example.test', AUTH_STAGING_ALLOWED_HOST: 'auth-prd2.example.test' },
+      'baseline-prisma', NOW),
+    /looks like production/,
+  );
+  const line = JSON.parse(baseEnv('prisma').AUTH_STAGING_ADAPTER_LOG_LINE);
+  assert.throws(
+    () => validateEnv(
+      { ...baseEnv('prisma'), AUTH_STAGING_ADAPTER_LOG_LINE: JSON.stringify({ ...line, ts: '2026-12-17T14:59:00+14:59' }) },
+      'baseline-prisma', NOW),
+    /ts missing\/unparseable/,
+  );
+  // A real offset form still attests (Dhaka +06:00 = boot -60s).
+  validateEnv(
+    { ...baseEnv('prisma'), AUTH_STAGING_ADAPTER_LOG_LINE: JSON.stringify({ ...line, ts: '2026-12-18T05:59:00+06:00' }) },
+    'baseline-prisma', NOW);
+  // Evidence must be newline-terminated JSONL before any mint;
+  // directory paths refused with a clear message.
+  const dir = mkdtempSync(join(tmpdir(), 'p47f-evidence-'));
+  chmodSync(dir, 0o700);
+  const evPath = join(dir, 'evidence.jsonl');
+  writeFileSync(evPath, '{"result":"PASS"}', { mode: 0o600 });
+  assert.throws(() => checkEvidencePath(evPath), /does not end with a newline/);
+  writeFileSync(evPath, 'not json\n', { mode: 0o600 });
+  assert.throws(() => checkEvidencePath(evPath), /non-JSON line/);
+  writeFileSync(evPath, '{"result":"PASS"}\n', { mode: 0o600 });
+  checkEvidencePath(evPath);
+  const sub = join(dir, 'subdir');
+  mkdirSync(sub);
+  assert.throws(() => checkEvidencePath(sub), /not a regular file/);
+  assert.throws(() => checkStatePath(sub), /not a regular file/);
 });

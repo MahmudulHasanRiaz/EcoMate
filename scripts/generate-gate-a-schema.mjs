@@ -34,6 +34,15 @@
  * qual/check, constraints carry validated/deferrable/deferred, UNIQUE
  * constraints parse instead of throwing, columns carry identity/
  * generated. The verifier diffs all of these; none is stripped silently.
+ * Packet 47 batch H: tables carry oftype (typed table), indexes
+ * carry primary/exclusion/immediate/replident flags -- parsed for
+ * the verifier, never stripped; existingExports strips comments
+ * (a commented pgTable counted as hand-written coverage and the
+ * table was never generated) and reports duplicate exports;
+ * generator policy canonical check is exact-shape (qual merely
+ * mentioning current_setting, e.g. `... OR true`, was normalised
+ * into the canonical policy with no discrepancy) and policies on
+ * an RLS-off table are a discrepancy (silently dropped before).
  * Packet 46 batch H: enum owner/ACL parsed (labels-only before --
  * an enum GRANT/owner change was invisible), tables carry
  * ispopulated (unpopulated matview diffed equal to populated).
@@ -55,6 +64,7 @@ import { existsSync, mkdirSync, readFileSync, readdirSync, writeFileSync } from 
 import { createRequire } from 'node:module';
 import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
+import { stripTsComments } from './drizzle-drift-gate-ab.mjs';
 
 const RESERVED = new Set([
   'return', 'new', 'delete', 'class', 'function', 'var', 'let', 'const',
@@ -77,19 +87,24 @@ const sqlTpl = (s) => {
 
 /** Prisma models: table name, scalar fields (field -> column), FK relations. */
 export function parsePrisma(schemaText) {
-  const clean = schemaText.replace(/\/\*[\s\S]*?\*\//g, '');
+  // 47H: strip /* */ blocks (measured in backend schema) and //
+  // comment lines (a commented @@map renamed the table).
+  const clean = schemaText.replace(/\/\*[\s\S]*?\*\//g, '').split('\n')
+    .map((line) => (line.trimStart().startsWith('//') ? '' : line)).join('\n');
   const models = [];
   const modelNames = new Set(
     [...clean.matchAll(/^model\s+(\w+)\s*\{/gm)].map((m) => m[1]),
   );
   for (const m of clean.matchAll(/^model\s+(\w+)\s*\{([\s\S]*?)^\}/gm)) {
     const [, model, body] = m;
+    if (/@@ignore\b/.test(body)) continue;
     const table = body.match(/@@map\("([^"]+)"\)/)?.[1] ?? model;
     const fields = []; // scalar/enum fields in Prisma order
     const byColumn = new Map();
     for (const raw of body.split('\n')) {
       const line = raw.trim();
       if (!line || line.startsWith('//') || line.startsWith('@@')) continue;
+      if (/\s@ignore\b/.test(line)) continue;
       const fm = line.match(/^(\w+)\s+(\w+)(\[\])?(\?)?\s*(.*)$/);
       if (!fm) throw new Error(`unparsed Prisma line in ${model}: ${line}`);
       const [, field, type, list, , rest] = fm;
@@ -173,6 +188,7 @@ export function parseCatalog(rows) {
       t.partbound = row.definition.match(/ partbound=(.*?) seq_ownedby=/)?.[1] ?? null;
       t.seqOwnedBy = row.definition.match(/ seq_ownedby=(\S*)/)?.[1] ?? null;
       t.isPopulated = row.definition.match(/ ispopulated=(true|false)/)?.[1] ?? null;
+      t.ofType = row.definition.match(/ oftype=(\S*)/)?.[1] || null;
       t.acl = row.definition.match(/ acl=(.*)$/)?.[1] ?? null;
     } else if (row.section === 'columns') {
       const idx = rest.lastIndexOf('.');
@@ -275,7 +291,7 @@ export function parseCatalog(rows) {
         };
       });
       const validMatch = row.definition.match(
-        / valid=(true|false) ready=(true|false)(?: clustered=(true|false) tablespace=(\S+) persistence=(\S+) reloptions=(\S*))?$/,
+        / valid=(true|false) ready=(true|false)(?: clustered=(true|false) tablespace=(\S+) persistence=(\S+) reloptions=(\S*)(?: primary=(true|false) exclusion=(true|false) immediate=(true|false) replident=(true|false))?)?$/,
       );
       t.indexes.push({
         name: m[2] ?? m[3],
@@ -293,6 +309,11 @@ export function parseCatalog(rows) {
         tablespace: validMatch?.[4] ?? null,
         persistence: validMatch?.[5] ?? null,
         reloptions: validMatch?.[6] ?? null,
+        // 47H fields (absent in pre-47H fixtures -> null).
+        primary: validMatch?.[7] === undefined ? null : validMatch[7] === 'true',
+        exclusion: validMatch?.[8] === undefined ? null : validMatch[8] === 'true',
+        immediate: validMatch?.[9] === undefined ? null : validMatch[9] === 'true',
+        replident: validMatch?.[10] === undefined ? null : validMatch[10] === 'true',
       });
     } else if (row.section === 'policies') {
       const idx = rest.lastIndexOf('.');
@@ -344,19 +365,24 @@ export function parseCatalog(rows) {
 export function existingExports(schemaDir) {
   const tables = new Map();
   const enums = new Map();
-  if (!existsSync(schemaDir)) return { tables, enums }; // platform pre-40C
+  const duplicates = [];
+  if (!existsSync(schemaDir)) return { tables, enums, duplicates }; // platform pre-40C
   for (const file of readdirSync(schemaDir).filter((f) => f.endsWith('.ts')).sort()) {
     // Generated output is regenerated; gate-a-pilot.ts is hand-written.
     if (/^gate-a-(enums|tables-)/.test(file)) continue;
-    const text = readFileSync(join(schemaDir, file), 'utf8');
+    // 47H: commented-out exports counted as hand-written coverage
+    // (table never generated, report clean); duplicates overwrote.
+    const text = stripTsComments(readFileSync(join(schemaDir, file), 'utf8'));
     for (const m of text.matchAll(/export const (\w+) = pgTable\(\s*['"]([^'"]+)['"]/g)) {
-      tables.set(m[2], { varName: m[1], file: file.replace(/\.ts$/, '') });
+      if (tables.has(m[2])) duplicates.push(`table ${m[2]} in ${tables.get(m[2]).file} and ${file}`);
+      else tables.set(m[2], { varName: m[1], file: file.replace(/\.ts$/, '') });
     }
     for (const m of text.matchAll(/export const (\w+) = pgEnum\(\s*['"]([^'"]+)['"]/g)) {
-      enums.set(m[2], { varName: m[1], file: file.replace(/\.ts$/, '') });
+      if (enums.has(m[2])) duplicates.push(`enum ${m[2]} in ${enums.get(m[2]).file} and ${file}`);
+      else enums.set(m[2], { varName: m[1], file: file.replace(/\.ts$/, '') });
     }
   }
-  return { tables, enums };
+  return { tables, enums, duplicates };
 }
 
 const CHUNKS = [
@@ -442,7 +468,8 @@ export function generate(root, catalogRows, app = 'backend') {
     policiesDeclared: 0,
     uniquesDeclared: 0,
     includeIndexesSqlOwned: [],
-    discrepancies: [],
+    discrepancies: [...(existing.duplicates ?? []).map(
+      (d) => `duplicate hand-written export: ${d}`)],
   };
 
   // Enum vars: existing hand-written first, generated for the rest.
@@ -650,6 +677,14 @@ export function generate(root, catalogRows, app = 'backend') {
         config.push(`check(${quote(chk.name)}, ${sqlTpl(chk.expr)})`);
         report.checksDeclared += 1;
       }
+      if (!cat.rls && cat.policyDetails.length) {
+        // 47H: policies on an RLS-off table were dropped silently.
+        report.discrepancies.push(
+          `${model.table} has ${cat.policyDetails.length} polic(ies) but RLS is off`);
+      }
+      if (cat.force && !cat.rls) {
+        report.discrepancies.push(`${model.table} FORCE RLS but RLS is off`);
+      }
       if (cat.rls) {
         used.add('pgPolicy');
         needsSql = true;
@@ -660,10 +695,12 @@ export function generate(root, catalogRows, app = 'backend') {
         // other catalog policy shape is a discrepancy, never silently
         // normalised into the canonical one (41H full-policy diff).
         for (const pol of cat.policyDetails) {
+          // 47H exact shape: `tenant_id = (...) OR true` merely
+          // mentions current_setting and was normalised silently.
+          const canonicalExpr = /^\(?tenant_id = \(NULLIF\(current_setting\('app\.tenant_id'(?:::text)?, true\), ''(?:::text)?\)\)::uuid\)?$/;
           const canonical = pol.name === 'tenant_isolation' && pol.cmd === '*' &&
             pol.permissive && JSON.stringify(pol.roles) === '["public"]' &&
-            pol.qual === pol.check &&
-            (pol.qual ?? '').includes("current_setting('app.tenant_id'");
+            pol.qual === pol.check && canonicalExpr.test(pol.qual ?? '');
           if (!canonical) {
             report.discrepancies.push(
               `${model.table} policy ${pol.name} non-canonical shape: cmd=${pol.cmd} ` +

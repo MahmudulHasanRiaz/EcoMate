@@ -13,6 +13,11 @@ import {
   type ClosureFlagsService,
   type ClosureKey,
 } from '../database/flags';
+import {
+  SHADOW_COMPARE,
+  shadowReadOrNull,
+  type ShadowCompareService,
+} from '../database/shadow';
 import { getTenantContext, requireTenantId } from '../tenancy/tenant-context';
 import { ExpensesDrizzleRepository } from './expenses-drizzle.repository';
 import { PrismaService } from '../prisma/prisma.service';
@@ -32,6 +37,9 @@ export class ExpensesService {
     @Optional()
     @Inject(CLOSURE_FLAGS)
     private flags?: ClosureFlagsService,
+    @Optional()
+    @Inject(SHADOW_COMPARE)
+    private shadow?: ShadowCompareService,
   ) {
     this.drizzleReads = database
       ? new ExpensesDrizzleRepository(database)
@@ -278,31 +286,65 @@ export class ExpensesService {
       );
     }
 
-    const [data, total] = await Promise.all([
-      this.prisma.expense.findMany({
-        where,
-        skip: (page - 1) * perPage,
-        take: perPage,
-        orderBy: { expenseDate: 'desc' },
-        include: this.expenseInclude,
-      }),
-      this.prisma.expense.count({ where }),
-    ]);
-
-    return {
-      data,
-      meta: { total, page, perPage, totalPages: Math.ceil(total / perPage) },
+    // Packet47-G shadow dual-read (expenses.reads), OFF default;
+    // expense journal/summary/writes never shadowed/dual-executed.
+    const prismaRead = async () => {
+      const [data, total] = await Promise.all([
+        this.prisma.expense.findMany({
+          where,
+          skip: (page - 1) * perPage,
+          take: perPage,
+          orderBy: { expenseDate: 'desc' },
+          include: this.expenseInclude,
+        }),
+        this.prisma.expense.count({ where }),
+      ]);
+      return {
+        data,
+        meta: { total, page, perPage, totalPages: Math.ceil(total / perPage) },
+      };
     };
+    const repo = this.drizzleReads;
+    const tenantId = getTenantContext()?.tenantId;
+    return (
+      shadowReadOrNull(
+        this.shadow,
+        'expenses.reads',
+        tenantId,
+        prismaRead,
+        repo && tenantId
+          ? () =>
+              repo.findAll(
+                tenantId,
+                page,
+                perPage,
+                categoryId,
+                where.expenseDate?.gte,
+                where.expenseDate?.lte,
+              )
+          : null,
+      ) ?? prismaRead()
+    );
   }
 
   async findOne(id: string) {
     const drizzle = this.drizzleRead();
+    const prismaRead = () =>
+      this.prisma.expense.findFirst({
+        where: { id },
+        include: this.expenseInclude,
+      });
+    const repo = this.drizzleReads;
+    const tenantId = getTenantContext()?.tenantId;
     const expense = drizzle
       ? await drizzle.repository.findOne(drizzle.tenantId, id)
-      : await this.prisma.expense.findFirst({
-          where: { id },
-          include: this.expenseInclude,
-        });
+      : await (shadowReadOrNull(
+          this.shadow,
+          'expenses.reads',
+          tenantId,
+          prismaRead,
+          repo && tenantId ? () => repo.findOne(tenantId, id) : null,
+        ) ?? prismaRead());
     if (!expense)
       throw new NotFoundException(`Expense with ID ${id} not found`);
     return expense;

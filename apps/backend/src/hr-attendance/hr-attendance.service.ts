@@ -33,6 +33,11 @@ import {
   selectHrAttendanceDailyOverview,
 } from './hr-attendance-daily-overview-drizzle.repository';
 import {
+  HrAttendanceReportDrizzleRepository,
+  selectHrAttendanceReport,
+  type ReportDayData,
+} from './hr-attendance-report-drizzle.repository';
+import {
   SHADOW_COMPARE,
   shadowReadOrNull,
   type ShadowCompareService,
@@ -74,6 +79,7 @@ const EMPLOYEE_SELECT = {
 export class HrAttendanceService {
   private readonly drizzleReads?: HrAttendanceDrizzleRepository;
   private readonly dailyOverviewRepo?: HrAttendanceDailyOverviewDrizzleRepository;
+  private readonly reportRepo?: HrAttendanceReportDrizzleRepository;
 
   /**
    * DatabaseService and ClosureFlagsService are optional (appended
@@ -100,6 +106,9 @@ export class HrAttendanceService {
     this.dailyOverviewRepo = database
       ? new HrAttendanceDailyOverviewDrizzleRepository(database)
       : undefined;
+    this.reportRepo = database
+      ? new HrAttendanceReportDrizzleRepository(database)
+      : undefined;
   }
 
   /**
@@ -115,10 +124,11 @@ export class HrAttendanceService {
    * Scope is the two bounded paginated list reads ONLY (findAll/
    * listAdjustments). All writes + internal checks,
    * getSettings/effectiveMethod/getDayState (write gates + shift
-   * metrics), history (unbounded) and report
-   * (overtime/payroll-adjacent rollup) stay on Prisma;
+   * metrics) and history (unbounded) stay on Prisma;
    * dailyOverview converted packet46-B under its own closure
-   * ('hr-attendance.daily-overview', flag OFF).
+   * ('hr-attendance.daily-overview', flag OFF), report converted
+   * packet47-B under its own closure ('hr-attendance.report',
+   * flag OFF).
    * See hr-attendance-drizzle.repository.ts header.
    *
    * The cohort check uses the tenant from request context when
@@ -1324,7 +1334,6 @@ export class HrAttendanceService {
    * absent = daysInRange − present − leaveDays − weeklyOffDays (>=0).
    */
   async report(employeeId: string, from?: string, to?: string, now?: Date) {
-    await this.loadEmployee(employeeId);
     const today = dhakaDateParts(now ?? new Date());
     const y = today.year;
     const m = String(today.month).padStart(2, '0');
@@ -1332,10 +1341,45 @@ export class HrAttendanceService {
     const toStr =
       to ??
       `${y}-${m}-${String(new Date(Date.UTC(y, today.month, 0)).getUTCDate()).padStart(2, '0')}`;
+
+    // Packet47-B 'hr-attendance.report' (flag OFF, whole-op):
+    // existence + days/leaves/weekly-offs fold into one read-only
+    // tx; the range resolves inside it after the existence leg,
+    // so missing-employee + invalid-date still 404s before the
+    // BadRequest, exactly as the Prisma order below.
+    // Context-less callers stay Prisma (selector-pinned).
+    const drizzle = selectHrAttendanceReport(this.flags, this.reportRepo);
+    if (drizzle) {
+      let range: { fromDate: Date; toDate: Date } | undefined;
+      const data = await drizzle.repository.reportData(
+        drizzle.tenantId,
+        employeeId,
+        () => {
+          range = {
+            fromDate: this.resolveDate(fromStr),
+            toDate: this.resolveDate(toStr),
+          };
+          return range;
+        },
+      );
+      if (!data || !range) throw new NotFoundException('Employee not found');
+      return this.buildReport(
+        employeeId,
+        fromStr,
+        toStr,
+        range.fromDate,
+        range.toDate,
+        data.days,
+        data.leaves,
+        data.weeklyOffs,
+      );
+    }
+
+    await this.loadEmployee(employeeId);
     const fromDate = this.resolveDate(fromStr);
     const toDate = this.resolveDate(toStr);
 
-    const [days, leaves, weeklyOffs] = await Promise.all([
+    const [prismaDays, leaves, weeklyOffs] = await Promise.all([
       this.prisma.attendanceDay.findMany({
         where: { employeeId, date: { gte: fromDate, lte: toDate } },
         include: DAY_INCLUDE,
@@ -1360,7 +1404,50 @@ export class HrAttendanceService {
       }),
     ]);
 
-    const dayByKey = new Map<string, DayWithSessions>();
+    // Normalize to the packet47-B leg shape: the rollup reads
+    // only sessions.length > 0 and any-open-session from the
+    // include (breaks were never read by report).
+    const days: ReportDayData[] = prismaDays.map((day) => ({
+      date: day.date,
+      status: day.status,
+      workedMinutes: day.workedMinutes,
+      breakMinutes: day.breakMinutes,
+      scheduledMinutes: day.scheduledMinutes,
+      overtimeMinutes: day.overtimeMinutes,
+      lateMinutes: day.lateMinutes,
+      earlyLeaveMinutes: day.earlyLeaveMinutes,
+      outsideShift: day.outsideShift,
+      hasSessions: (day.sessions?.length ?? 0) > 0,
+      hasOpenSession: this.missingCheckoutOf(day.sessions),
+    }));
+    return this.buildReport(
+      employeeId,
+      fromStr,
+      toStr,
+      fromDate,
+      toDate,
+      days,
+      leaves,
+      weeklyOffs,
+    );
+  }
+
+  /** Single-sourced report rollup for both paths (packet47-B). */
+  private buildReport(
+    employeeId: string,
+    fromStr: string,
+    toStr: string,
+    fromDate: Date,
+    toDate: Date,
+    days: ReportDayData[],
+    leaves: { startDate: Date; endDate: Date }[],
+    weeklyOffs: {
+      dayOfWeek: number;
+      effectiveFrom: Date;
+      effectiveTo: Date | null;
+    }[],
+  ) {
+    const dayByKey = new Map<string, ReportDayData>();
     for (const day of days)
       dayByKey.set(day.date.toISOString().slice(0, 10), day);
 
@@ -1418,12 +1505,12 @@ export class HrAttendanceService {
     for (let t = first; t <= last; t += 86400000) {
       const key = new Date(t).toISOString().slice(0, 10);
       const raw = dayByKey.get(key);
-      const hasSessions = (raw?.sessions?.length ?? 0) > 0;
-      const isPresent = !!raw && (hasSessions || raw.status === 'PRESENT');
+      const isPresent =
+        !!raw && (raw.hasSessions || raw.status === 'PRESENT');
       const isLeave = leaveSet.has(key);
       const isWeeklyOff =
         weeklyOffSet.has(key) || (!!raw && raw.status === 'WEEKLY_OFF');
-      const isMissing = !!raw && this.missingCheckoutOf(raw.sessions);
+      const isMissing = !!raw && raw.hasOpenSession;
       if (isPresent) present += 1;
       if (isMissing) missingCheckout += 1;
       workedMinutes += raw?.workedMinutes ?? 0;

@@ -189,6 +189,8 @@ func (s *PostgresStore) ClaimSend(ctx context.Context, tenantID, messageID strin
 		` AND m.status = 'QUEUED' AND m.direction = 'OUTBOUND'
 		 AND NOT (COALESCE(m.metadata -> 'send' ->> 'claimOwner', '') <> ''
 		   AND (m.metadata -> 'send' ->> 'claimUntil') IS NOT NULL
+		   AND pg_input_is_valid(
+		     m.metadata -> 'send' ->> 'claimUntil', 'timestamptz')
 		   AND (m.metadata -> 'send' ->> 'claimUntil')::timestamptz > now()
 		   AND m.metadata -> 'send' ->> 'claimOwner' <> $4)`,
 		stamp.Owner)

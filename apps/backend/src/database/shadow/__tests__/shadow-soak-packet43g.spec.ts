@@ -98,8 +98,8 @@ describe('packet43-G companions + surfaces', () => {
         'Flag state today: OFF',
       );
     }
-    expect(SHADOW_COMPANIONS).toHaveLength(62); // +6 packet46-G
-    expect(allShadowCompanionEnvNames()).toHaveLength(186); // packet46-G, +18 pending coordinator surfaces
+    expect(SHADOW_COMPANIONS).toHaveLength(68); // +6 packet47-G
+    expect(allShadowCompanionEnvNames()).toHaveLength(204); // packet47-G, +18 pending coordinator surfaces
     for (const c of SHADOW_COMPANIONS.filter(
       (x) => x.mode === 'readback-only',
     )) {
@@ -109,17 +109,17 @@ describe('packet43-G companions + surfaces', () => {
 
   it('168 companions OFF verbatim on all four surfaces', () => {
     expect(read('docker-compose.yml')).toContain(
-      renderComposeCompanions().split('\n').slice(0, 168).join('\n'),
+      renderComposeCompanions().split('\n').slice(0, 186).join('\n'),
     ); // packet46-G +18 pending coordinator surface append
     for (const rel of ['.env.example', 'apps/backend/.env.example']) {
       expect(read(rel)).toContain(
-        renderEnvExampleCompanions().split('\n').slice(0, 168).join('\n'),
+        renderEnvExampleCompanions().split('\n').slice(0, 186).join('\n'),
       );
     }
     const stack = JSON.parse(read('portainer/portainer-stack.json')) as {
       env: Array<{ name: string; default?: string; label?: string }>;
     };
-    for (const entry of renderPortainerCompanions().slice(0, 168)) {
+    for (const entry of renderPortainerCompanions().slice(0, 186)) {
       expect(stack.env.find((e) => e.name === entry.name)).toEqual(entry);
       expect(entry.default).toBe('');
     }

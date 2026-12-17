@@ -7,6 +7,11 @@ import {
   type ClosureFlagsService,
   type ClosureKey,
 } from '../database/flags';
+import {
+  SHADOW_COMPARE,
+  shadowReadOrNull,
+  type ShadowCompareService,
+} from '../database/shadow';
 import { BlockSettingsDto } from './dto/block-settings.dto';
 import {
   getTenantContext,
@@ -91,6 +96,9 @@ export class BlockSettingsService {
     @Optional()
     @Inject(CLOSURE_FLAGS)
     private flags?: ClosureFlagsService,
+    @Optional()
+    @Inject(SHADOW_COMPARE)
+    private shadow?: ShadowCompareService,
   ) {
     this.drizzleReads = database
       ? new BlockSettingsDrizzleRepository(database)
@@ -219,20 +227,40 @@ export class BlockSettingsService {
         row.data,
       ) as typeof DEFAULT_SETTINGS;
     }
-    let settings = await this.prisma.blockSettings.findFirst({
-      where: { id: 'singleton' },
-    });
-    if (!settings) {
-      settings = await this.prisma.blockSettings.create({
-        data: { id: 'singleton', data: DEFAULT_SETTINGS },
+    // Packet47-G shadow dual-read (block-settings.reads), OFF
+    // default: existing-row read only. Create-if-missing below is
+    // a write leg — never shadowed/dual-executed; it runs exactly
+    // once on Prisma when both legs see no row (null == null).
+    const merge = (data: unknown) =>
+      this.deepMerge(
+        JSON.parse(JSON.stringify(DEFAULT_SETTINGS)),
+        data,
+      ) as typeof DEFAULT_SETTINGS;
+    const prismaRead = async () => {
+      const row = await this.prisma.blockSettings.findFirst({
+        where: { id: 'singleton' },
       });
-    }
-    // Merge defaults under stored data so settings added after a tenant's
-    // row was created (e.g. wordpressCompanion) appear without a migration.
-    return this.deepMerge(
-      JSON.parse(JSON.stringify(DEFAULT_SETTINGS)),
-      settings.data,
-    ) as typeof DEFAULT_SETTINGS;
+      return row ? merge(row.data) : null;
+    };
+    const repo = this.drizzleReads;
+    const tenantId = getTenantContext()?.tenantId;
+    const existing = await (shadowReadOrNull(
+      this.shadow,
+      'block-settings.reads',
+      tenantId,
+      prismaRead,
+      repo && tenantId
+        ? async () => {
+            const row = await repo.findSingleton(tenantId);
+            return row ? merge(row.data) : null;
+          }
+        : null,
+    ) ?? prismaRead());
+    if (existing) return existing;
+    const settings = await this.prisma.blockSettings.create({
+      data: { id: 'singleton', data: DEFAULT_SETTINGS },
+    });
+    return merge(settings.data);
   }
 
   async updateSettings(data: BlockSettingsDto) {

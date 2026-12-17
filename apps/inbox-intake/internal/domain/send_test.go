@@ -87,3 +87,48 @@ func TestPartsDoneNonPrefixAndLegacyOnly(t *testing.T) {
 		t.Fatalf("nil PartsDone = %d", got)
 	}
 }
+
+// Packet47-D: malformed stamp times decode as absent
+// (Node Date.parse-NaN parity), never wedge the claim;
+// parseable PG-spelling times are preserved so a live
+// lease still fences; garbage never resurrects on rewrite.
+func TestSendStampMalformedTimes(t *testing.T) {
+	raw := []byte(`{"v":1,"actor":{"kind":"ai"},"approvalState":"approved",` +
+		`"claimOwner":"node:dead","claimUntil":"not-a-date",` +
+		`"nextAttemptAt":12345,"updatedAt":"",` +
+		`"parts":[{"index":0,"externalId":"e0"}],"futureField":{"x":1}}`)
+	var stamp SendStamp
+	if err := json.Unmarshal(raw, &stamp); err != nil {
+		t.Fatalf("malformed stamp times must decode: %v", err)
+	}
+	if stamp.ClaimUntil != nil || stamp.NextAttemptAt != nil || stamp.UpdatedAt != nil {
+		t.Fatalf("malformed times not dropped: %+v", stamp)
+	}
+	if stamp.ClaimOwner != "node:dead" || len(stamp.Parts) != 1 {
+		t.Fatalf("rest of stamp lost: %+v", stamp)
+	}
+	out, err := json.Marshal(stamp)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, bad := range []string{`not-a-date`, `"nextAttemptAt"`, `"claimUntil"`} {
+		if strings.Contains(string(out), bad) {
+			t.Fatalf("garbage %s resurrected: %s", bad, out)
+		}
+	}
+	if !strings.Contains(string(out), `"futureField":{"x":1}`) {
+		t.Fatalf("unknown key lost: %s", out)
+	}
+
+	// PG text spelling of a future lease: preserved.
+	raw = []byte(`{"claimOwner":"node:live",` +
+		`"claimUntil":"2999-01-01 00:00:00+00",` +
+		`"nextAttemptAt":"2999-01-01T00:00:00.000Z"}`)
+	if err := json.Unmarshal(raw, &stamp); err != nil {
+		t.Fatal(err)
+	}
+	if stamp.ClaimUntil == nil || stamp.ClaimUntil.Year() != 2999 ||
+		stamp.NextAttemptAt == nil || stamp.NextAttemptAt.Year() != 2999 {
+		t.Fatalf("parseable times dropped: %+v", stamp)
+	}
+}

@@ -121,22 +121,82 @@ var sendStampKnownKeys = map[string]bool{
 	"nextAttemptAt": true, "updatedAt": true,
 }
 
+// stampTimeLayouts are the timestamp spellings a stamp
+// time may legitimately carry beyond RFC3339Nano (what
+// Node toISOString / Go marshal / PG to_jsonb(now()) all
+// write): Postgres text output uses a space separator and
+// may drop the tz colon. A value matching none of these
+// (or not a string at all) is corruption, not a lease.
+var stampTimeLayouts = []string{
+	time.RFC3339Nano,
+	"2006-01-02 15:04:05.999999999Z07:00",
+	"2006-01-02T15:04:05.999999999Z0700",
+	"2006-01-02 15:04:05.999999999Z0700",
+	"2006-01-02T15:04:05.999999999Z07",
+	"2006-01-02 15:04:05.999999999Z07",
+}
+
+// parseStampTime parses one stamp time field. ok=false
+// means absent/null/unparseable — the field is dropped
+// (Packet47-D, Node parity: Date.parse NaN = not a live
+// lease / not deferred; the next claim stamp heals it).
+func parseStampTime(raw json.RawMessage) (t *time.Time, ok bool) {
+	var text string
+	if err := json.Unmarshal(raw, &text); err != nil || text == "" {
+		return nil, false
+	}
+	for _, layout := range stampTimeLayouts {
+		if parsed, err := time.Parse(layout, text); err == nil {
+			utc := parsed.UTC()
+			return &utc, true
+		}
+	}
+	return nil, false
+}
+
 // UnmarshalJSON decodes known fields and retains unknown
 // keys in Extra. Node writes explicit nulls for cleared
 // fields (claimOwner/claimUntil/reason/nextAttemptAt);
 // null decodes to the zero value here, identical meaning.
+//
+// Packet47-D: malformed claimUntil/nextAttemptAt/updatedAt
+// (garbage, empty, non-string) decode as absent instead of
+// erroring — strict time.Time JSON wedged ClaimSend
+// forever on a corrupt stamp, including the malformed
+// nextAttemptAt row Packet46-D had just made sweepable
+// (Node claim deletes it and proceeds). A parseable time
+// in any stampTimeLayouts spelling is preserved, so a
+// genuinely live lease still fences.
 func (s *SendStamp) UnmarshalJSON(raw []byte) error {
-	type stamp SendStamp
-	var decoded stamp
-	if err := json.Unmarshal(raw, &decoded); err != nil {
-		return err
-	}
-	*s = SendStamp(decoded)
-	s.Extra = nil
 	var all map[string]json.RawMessage
 	if err := json.Unmarshal(raw, &all); err != nil {
 		return err
 	}
+	times := map[string]*time.Time{}
+	for _, key := range []string{"claimUntil", "nextAttemptAt", "updatedAt"} {
+		if value, present := all[key]; present {
+			if parsed, ok := parseStampTime(value); ok {
+				times[key] = parsed
+			}
+			// Rewritten below from times (or dropped);
+			// never let the strict decoder see it raw.
+			delete(all, key)
+		}
+	}
+	sanitized, err := json.Marshal(all)
+	if err != nil {
+		return err
+	}
+	type stamp SendStamp
+	var decoded stamp
+	if err := json.Unmarshal(sanitized, &decoded); err != nil {
+		return err
+	}
+	*s = SendStamp(decoded)
+	s.ClaimUntil = times["claimUntil"]
+	s.NextAttemptAt = times["nextAttemptAt"]
+	s.UpdatedAt = times["updatedAt"]
+	s.Extra = nil
 	for key, value := range all {
 		if sendStampKnownKeys[key] {
 			continue

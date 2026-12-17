@@ -44,7 +44,9 @@ export type SoakMode = 'dual-read' | 'readback-only' | 'cohort-flip-sampled';
  * packet45-G the admin/ops tranche (designations/
  * expense-categories/access-presets/campaigns/sales-channel/tasks),
  * packet46-G the HR/admin tranche (employees/activity-logs/
- * hr-leave/hr-shifts/hr-attendance/job-applications).
+ * hr-leave/hr-shifts/hr-attendance/job-applications), packet47-G
+ * the ops/admin tranche (block-settings/hr-schedule/shipment/
+ * media/search/expenses).
  * Pinned by census test
  * against shadowReadOrNull/runRead keys in the source tree.
  */
@@ -90,6 +92,12 @@ export const WIRED_DUAL_READ_KEYS: readonly ClosureKey[] = [
   'hr-shifts.reads',
   'hr-attendance.reads',
   'job-applications.reads',
+  'block-settings.reads',
+  'hr-schedule.reads',
+  'shipment.reads',
+  'media.reads',
+  'search.reads',
+  'expenses.reads',
 ];
 
 export interface PublicRouteClosure {

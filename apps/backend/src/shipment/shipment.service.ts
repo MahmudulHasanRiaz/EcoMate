@@ -19,6 +19,11 @@ import {
   type ClosureFlagsService,
   type ClosureKey,
 } from '../database/flags';
+import {
+  SHADOW_COMPARE,
+  shadowReadOrNull,
+  type ShadowCompareService,
+} from '../database/shadow';
 import { getTenantContext, requireTenantId } from '../tenancy/tenant-context';
 import { ShipmentDrizzleRepository } from './shipment-drizzle.repository';
 
@@ -57,6 +62,9 @@ export class ShipmentService {
     @Optional()
     @Inject(CLOSURE_FLAGS)
     private flags?: ClosureFlagsService,
+    @Optional()
+    @Inject(SHADOW_COMPARE)
+    private shadow?: ShadowCompareService,
   ) {
     this.drizzleReads = database
       ? new ShipmentDrizzleRepository(database)
@@ -81,10 +89,7 @@ export class ShipmentService {
   } | null {
     const tenantId = getTenantContext()?.tenantId;
     if (
-      !this.flags?.isClosureEnabled(
-        'shipment.reads' as ClosureKey,
-        tenantId,
-      )
+      !this.flags?.isClosureEnabled('shipment.reads' as ClosureKey, tenantId)
     ) {
       return null;
     }
@@ -114,10 +119,7 @@ export class ShipmentService {
   } | null {
     const tenantId = getTenantContext()?.tenantId;
     if (
-      !this.flags?.isClosureEnabled(
-        'shipment.writes' as ClosureKey,
-        tenantId,
-      )
+      !this.flags?.isClosureEnabled('shipment.writes' as ClosureKey, tenantId)
     ) {
       return null;
     }
@@ -133,7 +135,10 @@ export class ShipmentService {
 
   async findAll(query: ShipmentQuery) {
     const page = query.page || 1;
-    const perPage = Math.min(100, Math.max(1, Math.floor(query.perPage ?? 10) || 10));
+    const perPage = Math.min(
+      100,
+      Math.max(1, Math.floor(query.perPage ?? 10) || 10),
+    );
     const where: Prisma.ShipmentWhereInput = {};
 
     if (query.search) {
@@ -158,9 +163,7 @@ export class ShipmentService {
       return {
         data: read.data.map((shipment) => ({
           ...shipment,
-          allowedTransitions: getAllowedTransitions(
-            shipment.status as string,
-          ),
+          allowedTransitions: getAllowedTransitions(shipment.status as string),
         })),
         meta: {
           total: read.total,
@@ -171,24 +174,62 @@ export class ShipmentService {
       };
     }
 
-    const [data, total] = await Promise.all([
-      this.prisma.shipment.findMany({
-        where,
-        skip: (page - 1) * perPage,
-        take: perPage,
-        orderBy: { createdAt: 'desc' },
-        include: { order: { include: orderInclude } },
-      }),
-      this.prisma.shipment.count({ where }),
-    ]);
-
-    return {
-      data: data.map((shipment) => ({
-        ...shipment,
-        allowedTransitions: getAllowedTransitions(shipment.status),
-      })),
-      meta: { total, page, perPage, totalPages: Math.ceil(total / perPage) },
+    // Packet47-G shadow dual-read (shipment.reads), OFF default;
+    // createOrUpdate is never shadowed/dual-executed.
+    const prismaRead = async () => {
+      const [data, total] = await Promise.all([
+        this.prisma.shipment.findMany({
+          where,
+          skip: (page - 1) * perPage,
+          take: perPage,
+          orderBy: { createdAt: 'desc' },
+          include: { order: { include: orderInclude } },
+        }),
+        this.prisma.shipment.count({ where }),
+      ]);
+      return {
+        data: data.map((shipment) => ({
+          ...shipment,
+          allowedTransitions: getAllowedTransitions(shipment.status),
+        })),
+        meta: { total, page, perPage, totalPages: Math.ceil(total / perPage) },
+      };
     };
+    const repo = this.drizzleReads;
+    const tenantId = getTenantContext()?.tenantId;
+    return (
+      shadowReadOrNull(
+        this.shadow,
+        'shipment.reads',
+        tenantId,
+        prismaRead,
+        repo && tenantId
+          ? async () => {
+              const read = await repo.findAllPage(tenantId, {
+                page,
+                perPage,
+                search: query.search,
+                courier: query.courier,
+                status: query.status,
+              });
+              return {
+                data: read.data.map((shipment) => ({
+                  ...shipment,
+                  allowedTransitions: getAllowedTransitions(
+                    shipment.status as string,
+                  ),
+                })),
+                meta: {
+                  total: read.total,
+                  page,
+                  perPage,
+                  totalPages: Math.ceil(read.total / perPage),
+                },
+              };
+            }
+          : null,
+      ) ?? prismaRead()
+    );
   }
 
   async findByOrderId(orderId: string) {
@@ -202,18 +243,45 @@ export class ShipmentService {
         throw new NotFoundException('Shipment not found for this order');
       return {
         ...shipment,
-        allowedTransitions: getAllowedTransitions(
-          shipment.status as string,
-        ),
+        allowedTransitions: getAllowedTransitions(shipment.status as string),
       };
     }
-    const shipment = await this.prisma.shipment.findFirst({
-      where: { orderId },
-      include: { order: { include: orderInclude } },
-    });
+    const prismaRead = async () => {
+      const shipment = await this.prisma.shipment.findFirst({
+        where: { orderId },
+        include: { order: { include: orderInclude } },
+      });
+      return shipment
+        ? {
+            ...shipment,
+            allowedTransitions: getAllowedTransitions(shipment.status),
+          }
+        : null;
+    };
+    const repo = this.drizzleReads;
+    const tenantId = getTenantContext()?.tenantId;
+    const shipment = await (shadowReadOrNull(
+      this.shadow,
+      'shipment.reads',
+      tenantId,
+      prismaRead,
+      repo && tenantId
+        ? async () => {
+            const row = await repo.findByOrderId(tenantId, orderId);
+            return row
+              ? {
+                  ...row,
+                  allowedTransitions: getAllowedTransitions(
+                    row.status as string,
+                  ),
+                }
+              : null;
+          }
+        : null,
+    ) ?? prismaRead());
     if (!shipment)
       throw new NotFoundException('Shipment not found for this order');
-    return { ...shipment, allowedTransitions: getAllowedTransitions(shipment.status) };
+    return shipment;
   }
 
   async createOrUpdate(orderId: string, dto: CreateOrUpdateShipmentDto) {
@@ -259,6 +327,9 @@ export class ShipmentService {
       create: { orderId, ...cleanDto },
       include: { order: { include: orderInclude } },
     });
-    return { ...saved, allowedTransitions: getAllowedTransitions(saved.status) };
+    return {
+      ...saved,
+      allowedTransitions: getAllowedTransitions(saved.status),
+    };
   }
 }

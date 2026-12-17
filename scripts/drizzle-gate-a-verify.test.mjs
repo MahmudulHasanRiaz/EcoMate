@@ -579,3 +579,53 @@ test('46H planted: PK index invalid/DESC/opclass/include/missing fail', () => {
   assert.deepEqual(enumRes.residuals.enumDetails,
     ['Status owner=postgres acl={postgres=U/postgres}']);
 });
+
+// --- Packet 47 batch H: operators/casts/opclasses, index flags, typed table
+test('47H planted: operator/cast/opclass residuals, immediate/typed diffs', () => {
+  const withResiduals = [...CATALOG,
+    { section: 'operators', key: 'public.%(text,text)',
+      definition: 'owner=postgres kind=b result=boolean code=like' },
+    { section: 'casts', key: 'public."Status"->text',
+      definition: 'func=- context=i method=b' },
+    { section: 'opclasses', key: 'public.gin_trgm_ops(gin,text)',
+      definition: 'owner=postgres default=false family=public.gin_trgm_ops' },
+  ];
+  const res = diffSchemaCatalog(fixtureDesc(), withResiduals);
+  assert.deepEqual(res.diffs, []);
+  assert.equal(res.residuals.operators.length, 1);
+  assert.equal(res.residuals.casts.length, 1);
+  assert.equal(res.residuals.opclasses.length, 1);
+  // Deferred-unique (immediate=false) was parsed-then-dropped.
+  const tail = ' clustered=false tablespace=pg_default persistence=p reloptions=';
+  const deferred = CATALOG.map((r) => r.key === 'public.Brand_tenant_id_name_key'
+    ? { ...r, definition: `${r.definition}${tail} primary=false exclusion=false immediate=false replident=false` }
+    : r);
+  assert.ok(diffSchemaCatalog(fixtureDesc(), deferred).diffs
+    .some((d) => d.includes('immediate=false')));
+  // Replica-identity index choice is a residual detail, not hidden.
+  const replident = CATALOG.map((r) => r.key === 'public.Brand_tenant_id_name_key'
+    ? { ...r, definition: `${r.definition}${tail} primary=false exclusion=false immediate=true replident=true` }
+    : r);
+  const replRes = diffSchemaCatalog(fixtureDesc(), replident);
+  assert.deepEqual(replRes.diffs, []);
+  assert.ok(replRes.residuals.indexShapeDetails
+    .some((d) => d.includes('replident=true')));
+  // Typed table OF type was invisible.
+  const typed = CATALOG.map((r) => r.key === 'public.Brand'
+    ? { ...r, definition: r.definition.replace(' acl=', ' oftype=public.brand_type acl=') }
+    : r);
+  assert.ok(diffSchemaCatalog(fixtureDesc(), typed).diffs
+    .some((d) => d.includes('typed table OF')));
+  // JSON default key order + type aliases are not diffs.
+  assert.equal(canonicalDefault({ b: 1, a: { d: 2, c: 3 } }),
+    canonicalDefault('\'{"a":{"c":3,"d":2},"b":1}\'::jsonb'));
+  assert.equal(canonicalType('character varying(10)'), 'varchar(10)');
+  assert.equal(canonicalType('time without time zone'), 'time');
+  // A catalog table named constructor must not resolve through
+  // Object.prototype in the schema description lookup.
+  const ctor = diffSchemaCatalog(fixtureDesc(), [...CATALOG,
+    { section: 'tables', key: 'public.constructor',
+      definition: 'r owner=postgres rls=false force=false acl=' },
+  ]);
+  assert.ok(ctor.diffs.some((d) => d.includes('table missing in schema: constructor')));
+});

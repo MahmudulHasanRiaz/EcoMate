@@ -48,6 +48,8 @@ actual AS (
           AND EXISTS (SELECT 1 FROM pg_language l
                       WHERE l.oid = p.prolang AND l.lanname = 'plpgsql')
           AND NOT p.prosecdef AND p.provolatile = 'v'
+          AND p.proparallel = 'u' AND NOT p.proleakproof
+          AND NOT p.proisstrict
           AND p.prorettype = 'pg_catalog.trigger'::regtype
           AND p.proargtypes::text = '' AND p.prokind = 'f'
           AND p.proconfig IS NULL
@@ -61,6 +63,8 @@ actual AS (
           AND EXISTS (SELECT 1 FROM pg_language l
                       WHERE l.oid = p.prolang AND l.lanname = 'plpgsql')
           AND NOT p.prosecdef AND p.provolatile = 'v'
+          AND p.proparallel = 'u' AND NOT p.proleakproof
+          AND NOT p.proisstrict
           AND p.prorettype = 'pg_catalog.trigger'::regtype
           AND p.proargtypes::text = '' AND p.prokind = 'f'
           AND p.proconfig IS NULL
@@ -74,6 +78,8 @@ actual AS (
           AND EXISTS (SELECT 1 FROM pg_language l
                       WHERE l.oid = p.prolang AND l.lanname = 'plpgsql')
           AND NOT p.prosecdef AND p.provolatile = 'v'
+          AND p.proparallel = 'u' AND NOT p.proleakproof
+          AND NOT p.proisstrict
           AND p.prorettype = 'pg_catalog.trigger'::regtype
           AND p.proargtypes::text = '' AND p.prokind = 'f'
           AND p.proconfig IS NULL
@@ -98,13 +104,13 @@ counts AS (
     (SELECT count(*) FROM expected e
       WHERE NOT EXISTS (
         SELECT 1 FROM pg_attribute a
-        JOIN pg_class c ON c.oid = a.attrelid
+        JOIN pg_class c ON c.oid = a.attrelid AND c.relkind IN ('r', 'p')
         JOIN pg_namespace n ON n.oid = c.relnamespace
         WHERE n.nspname = 'public' AND c.relname = e.relname
           AND a.attname = e.attname AND a.attnum > 0 AND NOT a.attisdropped)
     ) AS missing_columns,
     (SELECT count(*) FROM expected e
-      JOIN pg_class c ON c.relname = e.relname
+      JOIN pg_class c ON c.relname = e.relname AND c.relkind IN ('r', 'p')
       JOIN pg_namespace n ON n.oid = c.relnamespace AND n.nspname = 'public'
       JOIN pg_attribute a ON a.attrelid = c.oid AND a.attname = e.attname
       WHERE format_type(a.atttypid, a.atttypmod) <> e.expected_type
@@ -124,7 +130,7 @@ counts AS (
         WHERE e.relname = a.relname AND e.tgname = a.tgname)
     ) AS unexpected_touch_triggers,
     (SELECT count(*) FROM expected e
-      JOIN pg_class c ON c.relname = e.relname
+      JOIN pg_class c ON c.relname = e.relname AND c.relkind IN ('r', 'p')
       JOIN pg_namespace n ON n.oid = c.relnamespace AND n.nspname = 'public'
       JOIN pg_attribute a ON a.attrelid = c.oid AND a.attname = e.attname
       LEFT JOIN pg_attrdef d ON d.adrelid = a.attrelid AND d.adnum = a.attnum
@@ -134,7 +140,7 @@ counts AS (
              IN ('CURRENT_TIMESTAMP', 'now()') END)
     ) AS default_mismatches,
     (SELECT count(*) FROM expected e
-      JOIN pg_class c ON c.relname = e.relname
+      JOIN pg_class c ON c.relname = e.relname AND c.relkind IN ('r', 'p')
       JOIN pg_namespace n ON n.oid = c.relnamespace AND n.nspname = 'public'
       JOIN pg_attribute a ON a.attrelid = c.oid AND a.attname = e.attname
       WHERE a.attnotnull <> e.expected_notnull
@@ -146,7 +152,7 @@ counts AS (
         AND c.relname IN (SELECT relname FROM expected)) AS unexpected_rules,
     (SELECT count(*) FROM pg_event_trigger) AS unexpected_event_triggers,
     (SELECT count(*) FROM expected e
-      JOIN pg_class c ON c.relname = e.relname
+      JOIN pg_class c ON c.relname = e.relname AND c.relkind IN ('r', 'p')
       JOIN pg_namespace n ON n.oid = c.relnamespace AND n.nspname = 'public'
       JOIN pg_attribute a ON a.attrelid = c.oid AND a.attname = e.attname
       WHERE a.attgenerated <> '' OR a.attidentity <> '') AS generated_columns,

@@ -14,6 +14,11 @@ import {
   type ClosureFlagsService,
   type ClosureKey,
 } from '../database/flags';
+import {
+  SHADOW_COMPARE,
+  shadowReadOrNull,
+  type ShadowCompareService,
+} from '../database/shadow';
 import { getTenantContext, requireTenantId } from '../tenancy/tenant-context';
 import { HrScheduleDrizzleRepository } from './hr-schedule-drizzle.repository';
 
@@ -30,6 +35,9 @@ export class HrScheduleService {
     @Optional()
     @Inject(CLOSURE_FLAGS)
     private flags?: ClosureFlagsService,
+    @Optional()
+    @Inject(SHADOW_COMPARE)
+    private shadow?: ShadowCompareService,
   ) {
     this.drizzleReads = database
       ? new HrScheduleDrizzleRepository(database)
@@ -102,29 +110,48 @@ export class HrScheduleService {
   }
 
   async getSchedule(employeeId: string) {
+    const assemble = (rows: { dayOfWeek: number; note: string | null }[]) => {
+      const days = [...new Set(rows.map((r) => r.dayOfWeek))].sort(
+        (a, b) => a - b,
+      );
+      // The note is returned so the editor can load it back. Previously it was
+      // accepted on write but never selected, making it write-only.
+      const note = rows.find((r) => r.note)?.note ?? null;
+      return { days, note };
+    };
     const drizzle = this.drizzleRead();
-    let rows: { dayOfWeek: number; note: string | null }[];
     if (drizzle) {
       const read = await drizzle.repository.getScheduleRows(
         drizzle.tenantId,
         employeeId,
       );
       if (!read) throw new NotFoundException('Employee not found');
-      rows = read;
-    } else {
-      await this.ensureEmployee(employeeId);
-      rows = await this.prisma.weeklyOff.findMany({
-        where: { employeeId, effectiveTo: null },
-        select: { dayOfWeek: true, note: true },
-      });
+      return assemble(read);
     }
-    const days = [...new Set(rows.map((r) => r.dayOfWeek))].sort(
-      (a, b) => a - b,
+    await this.ensureEmployee(employeeId);
+    // Packet47-G shadow dual-read (hr-schedule.reads), OFF default;
+    // setSchedule is never shadowed/dual-executed.
+    const prismaRead = async () =>
+      assemble(
+        await this.prisma.weeklyOff.findMany({
+          where: { employeeId, effectiveTo: null },
+          select: { dayOfWeek: true, note: true },
+        }),
+      );
+    const repo = this.drizzleReads;
+    const tenantId = getTenantContext()?.tenantId;
+    return (
+      shadowReadOrNull(
+        this.shadow,
+        'hr-schedule.reads',
+        tenantId,
+        prismaRead,
+        repo && tenantId
+          ? async () =>
+              assemble((await repo.getScheduleRows(tenantId, employeeId)) ?? [])
+          : null,
+      ) ?? prismaRead()
     );
-    // The note is returned so the editor can load it back. Previously it was
-    // accepted on write but never selected, making it write-only.
-    const note = rows.find((r) => r.note)?.note ?? null;
-    return { days, note };
   }
 
   async setSchedule(
@@ -219,24 +246,7 @@ export class HrScheduleService {
       };
     }
     await this.ensureEmployee(employeeId);
-    const [data, total] = await Promise.all([
-      this.prisma.employmentHistory.findMany({
-        where: { employeeId },
-        orderBy: { effectiveFrom: 'desc' },
-        skip: (page - 1) * perPage,
-        take: perPage,
-        select: {
-          id: true,
-          field: true,
-          oldValue: true,
-          newValue: true,
-          effectiveFrom: true,
-          changedBy: { select: { firstName: true, lastName: true } },
-        },
-      }),
-      this.prisma.employmentHistory.count({ where: { employeeId } }),
-    ]);
-    return {
+    const assemble = (data: unknown, total: number) => ({
       data,
       meta: {
         total,
@@ -244,7 +254,48 @@ export class HrScheduleService {
         perPage,
         totalPages: Math.ceil(total / perPage),
       },
+    });
+    const prismaRead = async () => {
+      const [data, total] = await Promise.all([
+        this.prisma.employmentHistory.findMany({
+          where: { employeeId },
+          orderBy: { effectiveFrom: 'desc' },
+          skip: (page - 1) * perPage,
+          take: perPage,
+          select: {
+            id: true,
+            field: true,
+            oldValue: true,
+            newValue: true,
+            effectiveFrom: true,
+            changedBy: { select: { firstName: true, lastName: true } },
+          },
+        }),
+        this.prisma.employmentHistory.count({ where: { employeeId } }),
+      ]);
+      return assemble(data, total);
     };
+    const repo = this.drizzleReads;
+    const tenantId = getTenantContext()?.tenantId;
+    return (
+      shadowReadOrNull(
+        this.shadow,
+        'hr-schedule.reads',
+        tenantId,
+        prismaRead,
+        repo && tenantId
+          ? async () => {
+              const read = await repo.getHistoryPage(
+                tenantId,
+                employeeId,
+                page,
+                perPage,
+              );
+              return assemble(read?.data ?? [], read?.total ?? 0);
+            }
+          : null,
+      ) ?? prismaRead()
+    );
   }
 
   private validateDays(days: number[]) {

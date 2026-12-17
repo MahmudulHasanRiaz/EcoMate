@@ -21,6 +21,7 @@ const describeGolden =
 const TENANT_A = '11111111-1111-4111-8111-111111111111';
 const TENANT_B = '22222222-2222-4222-8222-222222222222';
 const TENANT_C = '33333333-3333-4333-8333-333333333333';
+const TENANT_D = '44444444-4444-4444-8444-444444444444';
 const TENANT_COL = `"tenant_id" UUID NOT NULL DEFAULT (NULLIF(current_setting('app.tenant_id'::text, true), ''))::uuid`;
 
 const SCHEMA_SQL = `
@@ -386,6 +387,93 @@ describeGolden('packet37-B inbox sweep+parts golden', () => {
       'deferral-bad',
     ]);
     expect(await repo.stuckHeldApprovalCount(TENANT_C)).toBe(2);
+  });
+
+  it('packet47-D malformed stamp times: not a live lease, no cast-poison; 16 claims -> 1', async () => {
+    // Garbage/empty/non-string claimUntil: JS claim check
+    // already said not-live, but LIVE_CLAIM cast threw and
+    // poisoned claim + every sweep leg for the tenant.
+    await seed(TENANT_D, 'bad-claim', {
+      ageSeconds: 900,
+      attempts: 1,
+      metadata: {
+        send: {
+          approvalState: 'approved',
+          claimOwner: 'node:dead',
+          claimUntil: 'not-a-date',
+          nextAttemptAt: 'garbage',
+          updatedAt: '',
+        },
+      },
+    });
+    await seed(TENANT_D, 'bad-claim-num', {
+      ageSeconds: 850,
+      attempts: 1,
+      metadata: {
+        send: {
+          approvalState: 'approved',
+          claimOwner: 'node:dead',
+          claimUntil: 12345,
+        },
+      },
+    });
+    await seed(TENANT_D, 'live-valid', {
+      ageSeconds: 3600,
+      attempts: 1,
+      metadata: {
+        send: {
+          approvalState: 'approved',
+          claimOwner: 'node:live',
+          claimUntil: '2999-01-01T00:00:00.000Z',
+        },
+      },
+    });
+    await seed(TENANT_D, 'exhausted-bad', {
+      ageSeconds: 500,
+      attempts: 5,
+      metadata: {
+        send: {
+          approvalState: 'approved',
+          claimOwner: 'node:dead',
+          claimUntil: '',
+        },
+      },
+    });
+
+    expect((await repo.stuckQueued(TENANT_D)).map((r) => r.id)).toEqual([
+      'bad-claim',
+      'bad-claim-num',
+    ]);
+    expect(await repo.stuckExhaustedCount(TENANT_D)).toBe(1);
+    expect(await repo.stuckHeldApprovalCount(TENANT_D)).toBe(0);
+
+    // failSend(owner=null) flips a malformed-lease row,
+    // still fences the valid live lease.
+    expect(
+      await repo.failSend(TENANT_D, 'bad-claim-num', null, 'dead stamp', false),
+    ).toBe(true);
+    expect(
+      await repo.failSend(TENANT_D, 'live-valid', null, 'stale', false),
+    ).toBe(false);
+
+    // 16 claims on the malformed-stamp row -> exactly 1,
+    // stamp healed to a parseable DB-clock lease.
+    const outcomes = await Promise.all(
+      Array.from({ length: 16 }, (_, i) =>
+        repo.claimSend(TENANT_D, 'bad-claim', `node:p47-${i}`),
+      ),
+    );
+    expect(outcomes.filter((o) => o.outcome === 'claimed')).toHaveLength(1);
+    expect(
+      outcomes.filter((o) => o.outcome === 'already_claimed'),
+    ).toHaveLength(15);
+    const stored = await row(TENANT_D, 'bad-claim');
+    expect(
+      Number.isFinite(Date.parse(stampOf(stored).claimUntil as string)),
+    ).toBe(true);
+    expect(stampOf(stored).nextAttemptAt).toBeUndefined();
+    // Live claim leaves the sweep.
+    expect((await repo.stuckQueued(TENANT_D)).map((r) => r.id)).toEqual([]);
   });
 
   it('isolation: no-GUC sees 0 rows', async () => {

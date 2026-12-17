@@ -33,7 +33,19 @@
 // refused instead of silently dropped; JSON content-type required
 // so a proxy text `null`/HTML page cannot fake unresolved; tamper
 // control flips token part AND signature part; get-session field
-// types pinned; prod-shaped host widened to prod<N>/prd). Runbook:
+// types pinned; prod-shaped host widened to prod<N>/prd) + packet
+// 47 batch F (empty/clearing duplicate session cookies refused —
+// live-then-clearing is what a browser honours, the harness used
+// to replay the live copy; __Secure- prefix pinned on https +
+// prefix consistency, useSecureCookies=true; cookie value charset
+// pinned to BA's encodeURIComponent-signed / base64url-cache
+// shape; get-session resolving while clearing the cookie, text
+// /health, and non-JSON/non-success sign-out all fail closed;
+// state cookieAttrs pinned to the exact configured attr set +
+// phase/boot/mint-window shape so a corrupted state fails at read,
+// before verify-drizzle revokes the baseline; evidence JSONL shape
+// + regular-file paths pre-checked; prd<N> hosts, real UTC-offset
+// bounds). Runbook:
 // docs/STAGING-SESSION-PRESERVATION-RUNBOOK.md.
 //
 // PREP ONLY. This file changes no flags, restarts nothing and touches
@@ -183,8 +195,15 @@ export function parseIsoStrict(value: unknown): number {
     return NaN;
   }
   if (m[8] !== 'Z') {
-    const off = /[+-](\d{2}):?(\d{2})/.exec(m[8])!;
-    if (Number(off[1]) > 14 || Number(off[2]) > 59) return NaN;
+    const off = /([+-])(\d{2}):?(\d{2})/.exec(m[8])!;
+    // 47 F: real UTC offsets run -12:00..+14:00; +14:59/-13:00 is
+    // not a logger timestamp however parseable Date.parse finds it.
+    const oh = Number(off[2]);
+    const om = Number(off[3]);
+    if (om > 59 || oh > 14 || (oh === 14 && om > 0) ||
+        (off[1] === '-' && (oh > 12 || (oh === 12 && om > 0)))) {
+      return NaN;
+    }
   }
   return Date.parse(value);
 }
@@ -249,7 +268,7 @@ export function validateEnvDetailed(
   if (url.host !== allowed) {
     throw new Error(`host ${url.host} != AUTH_STAGING_ALLOWED_HOST ${allowed}`);
   }
-  if (!isLocal && /(^|[.-])(prod(uction)?\d*|prd)([.-]|$)/i.test(url.hostname)) {
+  if (!isLocal && /(^|[.-])(prod(uction)?\d*|prd\d*)([.-]|$)/i.test(url.hostname)) {
     throw new Error(`host ${url.hostname} looks like production; staging proof only`);
   }
   const adapter = expectedAdapter(phase, env);
@@ -350,7 +369,11 @@ export function parseState(raw: unknown): ProofState {
   }
   if (s.version !== 2) throw new Error('state version != 2; re-run baseline');
   if (!s.host || typeof s.host !== 'string') throw new Error('state host missing');
-  if (!s.phase || s.phase === 'preflight' || !PHASES.includes(s.phase)) {
+  // 47 F: cleanup is never a harness-written state phase either.
+  if (
+    !s.phase || s.phase === 'preflight' || s.phase === 'cleanup' ||
+    !PHASES.includes(s.phase)
+  ) {
     throw new Error('state phase invalid');
   }
   if (!s.cookieAttrs || typeof s.cookieAttrs !== 'string') {
@@ -369,6 +392,16 @@ export function parseState(raw: unknown): ProofState {
   const names = pairs.map((pair) => pair.slice(0, pair.indexOf('=')));
   if (
     pairs.some((pair) => pair.indexOf('=') <= 0 || pair.indexOf('=') === pair.length - 1) ||
+    // 47 F: value charset is BA's shape only (signed token =
+    // encodeURIComponent(token.signature), session_data = compact
+    // base64url). A space/quote/comma value parses differently in
+    // a browser jar than in this replay header.
+    pairs.some(
+      (pair) => !/^[A-Za-z0-9._%-]+$/.test(pair.slice(pair.indexOf('=') + 1)),
+    ) ||
+    // 47 F: BA prefixes token+data identically (useSecureCookies);
+    // a mixed-prefix state was never harness-written.
+    new Set(names.map((n) => n.startsWith('__Secure-'))).size !== 1 ||
     // 46 F: exact BA names only (default prefix better-auth,
     // __Secure- when useSecureCookies) — an arbitrary
     // *session_token cookie is not the configured session cookie.
@@ -387,8 +420,16 @@ export function parseState(raw: unknown): ProofState {
   const attrEntries = s.cookieAttrs.split(' ');
   const attrNames = attrEntries.map((e) => e.slice(0, e.indexOf('[')));
   if (
+    // 47 F: exact configured attr set (sorted, as cookiePair
+    // writes it; secure absent only on the http-localhost
+    // rehearsal shape). `[httponly]` / unsorted / smuggled attrs
+    // used to pass read and only fail the flip comparison in
+    // verify-drizzle AFTER the baseline session was revoked —
+    // a corrupted state destroyed the sequence instead of
+    // failing closed at read.
     attrEntries.some(
-      (e) => !/^(?:__Secure-)?better-auth\.session_(token|data)\[[a-z0-9.;=\/_-]*\]$/.test(e),
+      (e) =>
+        !/^(?:__Secure-)?better-auth\.session_(token|data)\[httponly;path=\/;samesite=lax(;secure)?\]$/.test(e),
     ) ||
     JSON.stringify([...attrNames].sort()) !==
       JSON.stringify([...names].sort())
@@ -408,6 +449,21 @@ export function parseState(raw: unknown): ProofState {
   if (Date.parse(s.mintedAt!) >= Date.parse(s.expiresAt!)) {
     throw new Error('state mintedAt >= expiresAt; re-run baseline');
   }
+  // 47 F: harness-written shape — the mint happens after the boot
+  // it attests, and expiresAt-mintedAt is the 7d config window
+  // validateMint pinned. Anything else is hand-edited/corrupted
+  // and must fail at read, not mid-sequence.
+  if (Date.parse(s.bootTs!) - Date.parse(s.mintedAt!) > MAX_CLOCK_SKEW_MS) {
+    throw new Error('state bootTs after mintedAt; re-run baseline');
+  }
+  if (
+    Math.abs(
+      Date.parse(s.expiresAt!) - Date.parse(s.mintedAt!) -
+        SESSION_EXPIRES_IN_MS,
+    ) > MINT_EXPIRY_MARGIN_MS
+  ) {
+    throw new Error('state expiresAt-mintedAt is not the 7d session window; re-run baseline');
+  }
   return s as ProofState;
 }
 
@@ -418,6 +474,8 @@ interface SessionBody {
   user?: { id?: string; email?: string };
   status?: string;
   db?: string;
+  /** BA sign-out body ({success:true}). */
+  success?: boolean;
 }
 
 type FetchFn = typeof fetch;
@@ -505,11 +563,21 @@ function cookiePair(
     if (/session_(token|data)\.\d+$/.test(name)) {
       throw new Error(`sign-in returned chunked ${name} cookie; refusing proof`);
     }
-    if (eq === pair.length - 1) continue;
     if (!/session_(token|data)$/.test(name)) continue;
     // 46 F: exact BA names only (see parseState).
     if (!/^(?:__Secure-)?better-auth\.session_(token|data)$/.test(name)) {
       throw new Error(`sign-in returned unexpected session cookie name ${name}; refusing proof`);
+    }
+    // 47 F: an empty session cookie is BA's CLEARING shape
+    // (expireCookie). It used to be skipped before the duplicate
+    // check, so live-then-clearing passed and the harness
+    // replayed a cookie a real browser had just deleted.
+    if (value === '') {
+      throw new Error(`sign-in returned an empty/clearing ${name} cookie; refusing proof`);
+    }
+    // 47 F: value charset = BA's shape only (see parseState).
+    if (!/^[A-Za-z0-9._%-]+$/.test(value)) {
+      throw new Error(`${name} cookie value is not the BA signed/cache shape; refusing proof`);
     }
     // Attributes only, never values; max-age excluded from the
     // fingerprint but value-pinned below (46 F). Duplicates are
@@ -584,6 +652,17 @@ function cookiePair(
     if (!k.attrs.includes('samesite=lax')) {
       throw new Error(`${k.name} cookie SameSite is not Lax; refusing proof`);
     }
+    // 47 F: auth-options useSecureCookies=true, so BA 1.7.30
+    // always mints the __Secure- prefixed name (cookies/index.mjs
+    // secureCookiePrefix). An unprefixed https mint is a different
+    // app/proxy shape, however good its attrs; token+data prefix
+    // must also agree (checked below for the http rehearsal).
+    if (url.protocol === 'https:' && !k.name.startsWith('__Secure-')) {
+      throw new Error(`${k.name} cookie missing __Secure- prefix on https; refusing proof`);
+    }
+  }
+  if (new Set(kept.map((k) => k.name.startsWith('__Secure-'))).size !== 1) {
+    throw new Error('sign-in session cookies disagree on __Secure- prefix; refusing proof');
   }
   const cookieAttrs = kept
     .map((k) => `${k.name}[${k.attrs.join(';')}]`)
@@ -594,6 +673,11 @@ function cookiePair(
 
 async function health(fetchFn: FetchFn, url: URL): Promise<void> {
   const r = await call(fetchFn, url, '/health');
+  // 47 F: 46 F's JSON pin extended to /health — a proxy text page
+  // embedding {"status":"ok","db":"ok"} is not the auth service.
+  if (r.status === 200 && !r.isJson) {
+    throw new Error('/health 200 with non-JSON content-type; wrong service/proxy');
+  }
   if (r.status !== 200 || r.json?.status !== 'ok' || r.json?.db !== 'ok') {
     throw new Error(`/health status ${r.status} db=${String(r.json?.db)}, expected 200 ok/ok`);
   }
@@ -631,6 +715,37 @@ async function getSessionRaw(
   // JSON-shaped text) is not BA resolving a session.
   if (r.status === 200 && !r.isJson) {
     throw new Error('get-session 200 with non-JSON content-type; state kept');
+  }
+  // 47 F: BA clears the session cookies (deleteSessionCookie:
+  // empty value, Max-Age=0) only together with bare-null/401. A
+  // 200 that resolves in the body while clearing the cookie is a
+  // shape no browser keeps — the replay would prove a session
+  // the browser dropped on this very response. (A session_data
+  // refresh Set-Cookie is normal and allowed.)
+  if (
+    r.status === 200 &&
+    r.setCookie.some((sc) => {
+      const parts = sc.split(';').map((x) => x.trim());
+      const eq = parts[0].indexOf('=');
+      if (eq <= 0) return false;
+      const name = parts[0].slice(0, eq);
+      if (!/^(?:__Secure-)?better-auth\.session_(token|data)$/.test(name)) {
+        return false;
+      }
+      const maxAge = parts
+        .slice(1)
+        .map((a) => a.toLowerCase())
+        .find((a) => a.startsWith('max-age='))
+        ?.slice(8);
+      return (
+        parts[0].slice(eq + 1) === '' ||
+        (maxAge !== undefined && /^-?\d+$/.test(maxAge) && Number(maxAge) <= 0)
+      );
+    })
+  ) {
+    throw new Error(
+      'get-session resolved while clearing the session cookie; state kept',
+    );
   }
   const token = r.json?.session?.token;
   const expiresAt = r.json?.session?.expiresAt;
@@ -729,8 +844,14 @@ async function signOutAndProveRevoked(
     body: {},
     cookie,
   });
-  if (r.status !== 200) {
-    throw new Error(`${label} sign-out status ${r.status}, expected 200; state kept for retry`);
+  // 47 F: BA sign-out is 200 JSON {success:true}; a proxy 200
+  // HTML/{success:false} must not ride on the bare-null check
+  // alone (that check can pass for an already-dead session while
+  // this sign-out never reached BA).
+  if (r.status !== 200 || !r.isJson || r.json?.success !== true) {
+    throw new Error(
+      `${label} sign-out status ${r.status}${r.isJson ? '' : ' non-JSON'} success=${String(r.json?.success)}, expected 200 JSON success=true; state kept for retry`,
+    );
   }
   if (await getSessionRaw(fetchFn, url, cookie)) {
     throw new Error(`${label} session still resolves after sign-out — revocation FAILED, state kept`);
@@ -1131,7 +1252,11 @@ function assertNotSymlink(filePath: string, label: string): boolean {
 /** Pre-mint check: state path usable (private dir, no symlink). */
 export function checkStatePath(statePath: string): void {
   assertPrivateParent(statePath, 'state');
-  assertNotSymlink(statePath, 'state');
+  // 47 F: a directory/FIFO at the path used to surface as a raw
+  // EISDIR at read/write, possibly after a mint.
+  if (assertNotSymlink(statePath, 'state') && !statSync(statePath).isFile()) {
+    throw new Error('state path is not a regular file; refusing to use it');
+  }
 }
 
 /** Any state entry at all, including a dangling symlink. */
@@ -1179,11 +1304,35 @@ export function writeStateFile(statePath: string, s: ProofState): void {
 export function checkEvidencePath(evidencePath: string): void {
   assertPrivateParent(evidencePath, 'evidence');
   if (assertNotSymlink(evidencePath, 'evidence')) {
+    if (!statSync(evidencePath).isFile()) {
+      throw new Error('evidence path is not a regular file; refusing to use it');
+    }
     const mode = statSync(evidencePath).mode & 0o777;
     if ((mode & 0o077) !== 0) {
       throw new Error(
         `evidence file mode ${mode.toString(8)} is group/world-accessible; chmod 600 it or start a fresh evidence file`,
       );
+    }
+    // 47 F: appending to a file that is not newline-terminated
+    // JSONL merges the PASS record into the last line and
+    // corrupts the evidence packet — discoverable pre-mint, so
+    // refuse here instead of after the phase has advanced.
+    const existing = readFileSync(evidencePath, 'utf8');
+    if (existing !== '') {
+      if (!existing.endsWith('\n')) {
+        throw new Error(
+          'evidence file does not end with a newline (not harness JSONL); start a fresh evidence file',
+        );
+      }
+      for (const line of existing.slice(0, -1).split('\n')) {
+        try {
+          JSON.parse(line);
+        } catch {
+          throw new Error(
+            'evidence file contains a non-JSON line (not harness JSONL); start a fresh evidence file',
+          );
+        }
+      }
     }
   }
   closeSync(openSync(evidencePath, 'a', 0o600));

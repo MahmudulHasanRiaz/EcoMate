@@ -1,0 +1,9 @@
+# Cautions append prep — Packet 46 note (packet 47 batch H, NOT appended)
+
+Prep only: the line below is ready to append verbatim to
+`~/workspace/ecomate-review/prisma-migration/CAUTIONS-TRACKER.md`
+(coordinator appends at integration; tracker currently ends at the
+Packet45 note). Source: `PACKET-46-REPORT.md` in the same review
+folder. Tracker not edited in this batch; no push.
+
+- Packet46 note: 293 backend + 78 platform + auth 7 closures, push fd2617e1 base 3c45411a (74 files, feat/drizzle-migration only); hr-attendance.daily-overview golden 3/3 unit 6/6 targeted 159 passed, courier-manager.legacy-credential-secret sentinel golden 4/4 unit 16/16 (reveal/webhook-secret pinned Prisma), standalone Go+Node sweep eligibility parity (held-approval starvation + backoff bypass fixed both engines) Node golden 5/5 incl 16 claim->1 winner (go test 22 pkg PASS, Go still 0 live), billing applyOneTimePurchaseEffect whole-op golden 6/6 leads 4/4 exact perOrderRate HALF_UP 4dp once, auth harness hardening unit 53/53 both TZ golden 47+309+24+19 both TZ, shadow companions 56->62 (186 env names, HR/admin dual-reads) shadow suite 143/143 (money/stock never dual-execute), drift false-pass closed planted 48/48 + Gate A full 242/242+65/65+12/12 + trigger golden 157/157 + cautions packet45 appended; sync no-op heads verified (staging aae05615 unchanged, main 41a03f93 untouched); recount backend 3,936/platform 872/auth 68 LB 333; integration drift OK 293+78, targeted jest 55/55 (flags+shadow companions+46g+46b+46c), portainer JSON valid, registry +2 keys packet46 + env/shadow companions appended all 4 surfaces OFF; CI dispatch 403 exact, green not claimed (Boss PAT item); flags OFF — no flag ON (Packet46 approval, DEC-27 soak, WAL/PITR, leads claim soak, DEC29 scan, drift adoption Boss-gated).

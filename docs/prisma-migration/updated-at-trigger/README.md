@@ -266,3 +266,26 @@ UPDATE..FROM, auth equal-old re-stamp + CTE UPDATE.
 `generate.py --check` clean (153/44/6). Scratch proof is not staging
 proof; per-DB sign-off still owed, no live DDL, no push in this
 batch.
+
+## Proof update (packet 47H, scratch only)
+
+Verify/preflight hardened again in `generate.py` (only `verify-*.sql`
++ `preflight-*.sql` regenerated; apply/rollback SQL byte-identical):
+allowlisted guard/writer functions now pin parallel/leakproof/strict
+like the touch shape did, and expected-table column-shape joins pin
+`relkind IN ('r','p')` (a view carrying the expected name/column
+passed column-shape before). The generator parser strips `/* */`
+and `//` comments and honours `@ignore`/`@@ignore` (a commented
+`@updatedAt` field generated a trigger for a nonexistent column, a
+commented `@@map` renamed the table), rejects `@updatedAt` on a
+non-DateTime line, and rejects duplicate table.column rows. Golden
+expanded 157 → **174/174 pass**: planted ENABLE REPLICA TRIGGER
+(normal updates silently stop stamping) and expected-column type
+widening `timestamp(3)`→`(6)` each fail verify + block preflight
+(+ restore clean), backend updatable-view / FK ON UPDATE CASCADE /
+tenant-guard-rewrite / savepoint-rollback stamp pins, platform
+multi-row / DO NOTHING / INSERT..SELECT, auth replica-mode /
+DO NOTHING / UPDATE..RETURNING / explicit DEFAULT-null.
+`generate.py --check` clean (153/44/6). Scratch proof is not staging
+proof; per-DB sign-off still owed, no live DDL, no push in this
+batch.

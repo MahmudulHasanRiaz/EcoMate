@@ -1,10 +1,7 @@
 import { ClosureFlagsService } from '../../flags/closure-flags.service';
 import { parseShadowConfig } from '../shadow-config';
 import { soakVerdict, ShadowMetrics } from '../shadow-metrics';
-import {
-  ShadowCompareService,
-  type ShadowDiffEvent,
-} from '../shadow.service';
+import { ShadowCompareService, type ShadowDiffEvent } from '../shadow.service';
 
 const TENANT = '11111111-2222-4333-8444-555555555555';
 const OTHER = '99999999-8888-4777-a666-555555555555';
@@ -64,7 +61,10 @@ describe('OFF path (shipped state)', () => {
 
   it('garbled master/override/sample-rate all fail OFF', async () => {
     for (const env of [
-      { DRIZZLE_SHADOW_ENABLED: 'yes', DRIZZLE_SHADOW_CLOSURES: 'departments.reads' },
+      {
+        DRIZZLE_SHADOW_ENABLED: 'yes',
+        DRIZZLE_SHADOW_CLOSURES: 'departments.reads',
+      },
       { ...ENABLED, DRIZZLE_SHADOW_CLOSURE_DEPARTMENTS_READS: 'yes' },
       { ...ENABLED, DRIZZLE_SHADOW_SAMPLE_RATE: '2' },
       { ...ENABLED, DRIZZLE_SHADOW_SAMPLE_RATE: 'abc' },
@@ -451,32 +451,49 @@ describe('metrics + DEC-27 soak verdict', () => {
     expect(snap.prismaLatency.maxMs).toBe(100);
   });
 
-  function verdictFor(overrides: Partial<ReturnType<ShadowMetrics['snapshot']>>) {
+  function verdictFor(
+    overrides: Partial<ReturnType<ShadowMetrics['snapshot']>>,
+  ) {
     const metrics = new ShadowMetrics();
     const snap = { ...metrics.snapshot('departments.reads'), ...overrides };
     return soakVerdict(snap, { minShadowRuns: 100 });
   }
   const latency = (p95Ms: number) => ({
-    count: 100, meanMs: p95Ms, p50Ms: p95Ms, p95Ms, p99Ms: p95Ms, maxMs: p95Ms,
+    count: 100,
+    meanMs: p95Ms,
+    p50Ms: p95Ms,
+    p95Ms,
+    p99Ms: p95Ms,
+    maxMs: p95Ms,
   });
 
   it('pass: zero diff, no error increase, p95 not worse', () => {
     const verdict = verdictFor({
-      runs: 100, shadowRuns: 100, diffRuns: 0,
-      prismaErrors: 1, shadowErrors: 1,
-      prismaLatency: latency(10), shadowLatency: latency(10),
+      runs: 100,
+      shadowRuns: 100,
+      diffRuns: 0,
+      prismaErrors: 1,
+      shadowErrors: 1,
+      prismaLatency: latency(10),
+      shadowLatency: latency(10),
     });
     expect(verdict.verdict).toBe('pass');
   });
 
   it('fail on any single DEC-27 leg', () => {
     const base = {
-      runs: 100, shadowRuns: 100, diffRuns: 0,
-      prismaErrors: 0, shadowErrors: 0,
-      prismaLatency: latency(10), shadowLatency: latency(10),
+      runs: 100,
+      shadowRuns: 100,
+      diffRuns: 0,
+      prismaErrors: 0,
+      shadowErrors: 0,
+      prismaLatency: latency(10),
+      shadowLatency: latency(10),
     };
     expect(verdictFor({ ...base, diffRuns: 1 }).verdict).toBe('fail');
-    expect(verdictFor({ ...base, shadowErrors: 1 }).noErrorIncrease).toBe(false);
+    expect(verdictFor({ ...base, shadowErrors: 1 }).noErrorIncrease).toBe(
+      false,
+    );
     expect(
       verdictFor({ ...base, shadowLatency: latency(11) }).p95NotWorse,
     ).toBe(false);
@@ -484,8 +501,11 @@ describe('metrics + DEC-27 soak verdict', () => {
 
   it('insufficient-data below min shadow runs, even when clean', () => {
     const verdict = verdictFor({
-      runs: 50, shadowRuns: 50, diffRuns: 0,
-      prismaLatency: latency(10), shadowLatency: latency(5),
+      runs: 50,
+      shadowRuns: 50,
+      diffRuns: 0,
+      prismaLatency: latency(10),
+      shadowLatency: latency(5),
     });
     expect(verdict.verdict).toBe('insufficient-data');
   });

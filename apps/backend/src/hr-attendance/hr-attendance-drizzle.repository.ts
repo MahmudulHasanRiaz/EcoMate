@@ -34,8 +34,10 @@ import type { DatabaseService } from '../database/database.service';
  *   ('hr-attendance.daily-overview', see
  *   hr-attendance-daily-overview-drizzle.repository.ts).
  *   report (overtime/late rollup over days + leave +
- *   weekly-offs, payroll-adjacent) stays Prisma until its own
- *   closure. No money column is read here at all: worked/
+ *   weekly-offs, payroll-adjacent): converted packet47-B as
+ *   its own closure ('hr-attendance.report', see
+ *   hr-attendance-report-drizzle.repository.ts). No money
+ *   column is read here at all: worked/
  *   overtime/late minutes are INTEGERs, copied verbatim, never
  *   recomputed on this path.
  * - The `employee.betterAuthUser.name` compatibility shape and

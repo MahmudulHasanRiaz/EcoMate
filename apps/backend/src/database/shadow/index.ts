@@ -1,7 +1,7 @@
 /**
  * DEC-27 shadow/soak harness (packet33-A), flag OFF. Packet39-C
- * applied the companions (62 closures / 186 env names after
- * packet46-G HR/admin tranche; first 168 on surfaces, +18 pending
+ * applied the companions (68 closures / 204 env names after
+ * packet47-G ops/admin tranche; first 186 on surfaces, +18 pending
  * coordinator append, empty/OFF) to
  * compose/.env.example/portainer and wired the first soak candidate
  * (departments.reads, dual-read) through runRead(); money/stock

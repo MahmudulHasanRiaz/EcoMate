@@ -124,11 +124,11 @@ import type { SaasSmsSettings } from '../sms-balance/sms-balance.utils';
  *   applyOpenCredit (Packet43-E whole-op below),
  *   BillingModeService.applyPaidDeposit (Packet44-E whole-op
  *   below), OffersService.recordRedemption (Packet45-E
- *   whole-op below) and BillingService.applyOneTimePurchaseEffect
- *   (Packet46-E whole-op below) dual-path when identity threaded.
- *   Remaining caller-tx primitive applyPaidInvoiceEffects
- *   (settings snapshots + transitioned semantics; SQL form runs
- *   inside converted whole-ops).
+ *   whole-op below), BillingService.applyOneTimePurchaseEffect
+ *   (Packet46-E whole-op below) and
+ *   BillingService.applyPaidInvoiceEffects (Packet47-E whole-op
+ *   below; settings snapshots + transitioned semantics kept)
+ *   dual-path when identity threaded.
  *   Remaining caller-tx primitive nextInvoiceNumber
  *   (pricing/provisioning/tenants/offers txs): SQL form
  *   exists here only as an in-closure step, never split-tx.
@@ -1039,6 +1039,16 @@ export interface PaidInvoiceEffectsResult {
   purchaseApplied: { id: string; type: string } | null;
   extended: { currentPeriodStart: Date; currentPeriodEnd: Date } | null;
   reactivated: boolean;
+  /**
+   * Packet47-E additive mutation legs (whole-op audit gating):
+   * top-up claims won by this tx, else null. In-closure callers
+   * ignore them; the service return shape stays the 3-field
+   * Prisma shape.
+   */
+  emailTopUp: { topUpId: string; emailsGranted: number } | null;
+  smsTopUp: { topUpId: string; smsGranted: number } | null;
+  /** Exact trusted-deposit text applied by this tx ('0.00' = none). */
+  depositAppliedText: string;
   /** applyPaidDeposit no-grant rows; service logs post-commit. */
   missingGrantApplies: MissingGrantApply[];
   /** LIMIT_INCREASE keys skipped as plan-unlimited; service logs. */
@@ -1286,19 +1296,20 @@ export async function applyPaidInvoiceEffectsRow(
     now,
     skipped,
   );
-  await creditEmailTopUpRow(tx, {
+  const emailTopUp = await creditEmailTopUpRow(tx, {
     invoice: { id: invoice.id, status: 'PAID', number: invoice.number },
     settings: settings.email,
     now,
   });
-  await creditSmsTopUpRow(
+  const smsTopUp = await creditSmsTopUpRow(
     tx,
     { id: invoice.id, status: 'PAID', number: invoice.number },
     settings.sms,
   );
   const missing: MissingGrantApply[] = [];
+  let depositAppliedText = '0.00';
   if (transitioned) {
-    await applyPaidDepositSql(tx, invoice.id, missing);
+    depositAppliedText = await applyPaidDepositSql(tx, invoice.id, missing);
   }
 
   let extended: PaidInvoiceEffectsResult['extended'] = null;
@@ -1408,6 +1419,9 @@ export async function applyPaidInvoiceEffectsRow(
     purchaseApplied,
     extended,
     reactivated,
+    emailTopUp,
+    smsTopUp,
+    depositAppliedText,
     missingGrantApplies: missing,
     skippedUnlimitedLimits: skipped,
   };
@@ -2889,6 +2903,100 @@ export async function applyOneTimePurchaseEffectWholeOpRow(
     invoiceId,
     perOrderRate: rateText === null ? null : Number(rateText),
     skippedUnlimitedLimits: skipped,
+  };
+}
+
+export interface ApplyPaidInvoiceEffectsWholeOpResult {
+  purchaseApplied: { id: string; type: string } | null;
+  extended: { currentPeriodStart: Date; currentPeriodEnd: Date } | null;
+  reactivated: boolean;
+  emailTopUp: { topUpId: string; emailsGranted: number } | null;
+  smsTopUp: { topUpId: string; smsGranted: number } | null;
+  /** Exact deposit applied (bignumber HALF_UP 2dp once), 0 = none. */
+  depositApplied: number;
+  invoiceId: string;
+  invoiceNumber: string;
+  kind: string;
+  tenantId: string;
+  transitioned: boolean;
+  missingGrantApplies: MissingGrantApply[];
+  skippedUnlimitedLimits: PaidInvoiceEffectsResult['skippedUnlimitedLimits'];
+}
+
+/** Sentinel: no paid-effect leg mutated in this tx — roll back, no audit. */
+export class NoPaidInvoiceEffectsError extends Error {
+  constructor() {
+    super('applyPaidInvoiceEffects applied nothing (rollback, no audit)');
+  }
+}
+
+/**
+ * Packet47-E: BillingService.applyPaidInvoiceEffects standalone
+ * whole-op (caller-tx leaf promoted, applyOneTimePurchaseEffect
+ * Packet46-E pattern). Invoice row re-read FOR UPDATE in-tx and
+ * must be PAID (caller snapshots ignored except the id; missing /
+ * not-PAID = no-op sentinel, never extend on unpaid money — the
+ * caller-tx primitive keeps Prisma's snapshot semantics
+ * byte-identical). Legs are the in-closure
+ * applyPaidInvoiceEffectsRow unchanged: purchase claim,
+ * email/SMS top-up claims, trusted-deposit apply on transition
+ * (exact metadataMoneyText bignumber HALF_UP 2dp once; RATE_TIER
+ * perOrderRateText 4dp once inside the purchase leg), METERED /
+ * fixed subscription extension, tenant reactivation mirror
+ * (tenant status re-read in-tx, P8-A divergence kept).
+ * Gated audit: only a leg actually mutated by THIS tx commits
+ * with the caller's D1 descriptor (billing.invoice.paid_effects,
+ * in-tx fail-closed); a replay with transitioned=false whose
+ * claims are all already won rolls back via sentinel — no
+ * AuditLog spam, no double credit/hold. `transitioned` keeps
+ * caller-tx semantics: true only when the caller performed the
+ * PAID transition (extension/deposit legs are not replay-safe
+ * under transitioned=true, same as Prisma). Existing
+ * billing.money closure/purpose only (flag OFF, money class,
+ * operator or registered system job identity by the caller); no
+ * secret columns selected. Converted SQL callers keep composing
+ * applyPaidInvoiceEffectsRow in their own tx.
+ */
+export async function applyPaidInvoiceEffectsWholeOpRow(
+  tx: PlatformTx,
+  invoiceId: string,
+  now: Date,
+  transitioned: boolean,
+  settings: PaidEffectsSettings,
+): Promise<ApplyPaidInvoiceEffectsWholeOpResult> {
+  const invoice = await invoiceEffectRow(tx, invoiceId, true);
+  if (!invoice || invoice.status !== 'PAID') {
+    throw new NoPaidInvoiceEffectsError();
+  }
+  const effects = await applyPaidInvoiceEffectsRow(
+    tx,
+    invoice,
+    now,
+    transitioned,
+    settings,
+  );
+  const mutated =
+    effects.purchaseApplied !== null ||
+    effects.extended !== null ||
+    effects.reactivated ||
+    effects.emailTopUp !== null ||
+    effects.smsTopUp !== null ||
+    bn(effects.depositAppliedText).isGreaterThan(0);
+  if (!mutated) throw new NoPaidInvoiceEffectsError();
+  return {
+    purchaseApplied: effects.purchaseApplied,
+    extended: effects.extended,
+    reactivated: effects.reactivated,
+    emailTopUp: effects.emailTopUp,
+    smsTopUp: effects.smsTopUp,
+    depositApplied: Number(effects.depositAppliedText),
+    invoiceId: invoice.id,
+    invoiceNumber: invoice.number,
+    kind: invoice.kind,
+    tenantId: invoice.tenantId,
+    transitioned,
+    missingGrantApplies: effects.missingGrantApplies,
+    skippedUnlimitedLimits: effects.skippedUnlimitedLimits,
   };
 }
 

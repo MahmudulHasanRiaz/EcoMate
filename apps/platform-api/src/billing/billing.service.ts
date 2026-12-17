@@ -59,8 +59,10 @@ import {
   updatePaymentMethod,
 } from './billing.writes.drizzle';
 import {
+  NoPaidInvoiceEffectsError,
   NoPurchaseEffectError,
   applyOneTimePurchaseEffectWholeOpRow,
+  applyPaidInvoiceEffectsWholeOpRow,
   approveProofRow,
   billingMoneyEnabled,
   createAppliedCreditNoteRow,
@@ -69,6 +71,7 @@ import {
   perOrderRateText,
   runBillingMoney,
   type ApplyOneTimePurchaseEffectWholeOpResult,
+  type ApplyPaidInvoiceEffectsWholeOpResult,
   type BillingMoneyIdentity,
   type MissingGrantApply,
   type PaidEffectsSettings,
@@ -609,8 +612,184 @@ export class BillingService {
    * invoice never extends twice. The purchase/top-up hooks carry
    * their own status claims and stay idempotent either way.
    * ONE_TIME and TOPUP invoices never extend the subscription.
+   *
+   * Packet47-E standalone whole-op (tx=null): billing.money
+   * dual-path when identity threaded + flag ON (invoice re-read
+   * FOR UPDATE in-tx, must be PAID, gated audit
+   * billing.invoice.paid_effects, no-mutation sentinel = no
+   * audit row); flag OFF / no identity = Prisma $transaction
+   * over DB-refreshed snapshots with the same PAID guard, audit
+   * post-commit only when a leg actually mutated. No standalone
+   * caller existed before this packet, so the audit row is new
+   * on BOTH paths alike (exact same shape; deposit exact
+   * bignumber HALF_UP 2dp once on SQL, Prisma float round2
+   * pinned — invalid-metadata-only divergence). Caller-tx legs
+   * (tx non-null) keep the Prisma primitive byte-identical —
+   * never split across pools; converted SQL callers compose
+   * applyPaidInvoiceEffectsRow. Standalone `transitioned=true`
+   * asserts the caller performed the PAID transition (extension
+   * leg is not replay-safe under it, same as caller-tx).
    */
   async applyPaidInvoiceEffects(
+    tx: any | null,
+    invoice: {
+      id: string;
+      number: string;
+      kind: string;
+      subscriptionId: string | null;
+      periodStart: Date | null;
+      periodEnd: Date | null;
+    },
+    tenant: { id: string; slug: string; status: string },
+    now: Date,
+    transitioned: boolean,
+    identity?: BillingMoneyIdentity,
+  ): Promise<{
+    purchaseApplied: { id: string; type: string } | null;
+    extended: { currentPeriodStart: Date; currentPeriodEnd: Date } | null;
+    reactivated: boolean;
+  }> {
+    if (!tx) {
+      const none = {
+        purchaseApplied: null,
+        extended: null,
+        reactivated: false,
+      };
+      const money = this.moneyIdentity(identity);
+      if (money) {
+        try {
+          const result = await runBillingMoney(
+            this.readDeps(),
+            money,
+            (r: ApplyPaidInvoiceEffectsWholeOpResult) => ({
+              action: 'billing.invoice.paid_effects',
+              entity: 'Invoice',
+              entityId: r.invoiceId,
+              tenantId: r.tenantId,
+              after: {
+                invoiceNumber: r.invoiceNumber,
+                kind: r.kind,
+                transitioned: r.transitioned,
+                purchaseApplied: r.purchaseApplied,
+                extended: r.extended
+                  ? {
+                      currentPeriodStart:
+                        r.extended.currentPeriodStart.toISOString(),
+                      currentPeriodEnd:
+                        r.extended.currentPeriodEnd.toISOString(),
+                    }
+                  : null,
+                reactivated: r.reactivated,
+                emailTopUp: r.emailTopUp,
+                smsTopUp: r.smsTopUp,
+                depositApplied: r.depositApplied,
+              },
+            }),
+            (sqlTx) =>
+              applyPaidInvoiceEffectsWholeOpRow(
+                sqlTx,
+                invoice.id,
+                now,
+                transitioned,
+                this.paidEffectsSettings(),
+              ),
+          );
+          this.logPaidEffectsNotes(result);
+          return {
+            purchaseApplied: result.purchaseApplied,
+            extended: result.extended,
+            reactivated: result.reactivated,
+          };
+        } catch (err) {
+          if (err instanceof NoPaidInvoiceEffectsError) return none;
+          throw err;
+        }
+      }
+      const fresh = await this.prisma.invoice.findUnique({
+        where: { id: invoice.id },
+        select: {
+          id: true,
+          tenantId: true,
+          number: true,
+          status: true,
+          kind: true,
+          subscriptionId: true,
+          periodStart: true,
+          periodEnd: true,
+        },
+      });
+      if (!fresh || fresh.status !== 'PAID') return none;
+      const freshTenant = await this.prisma.tenant.findUnique({
+        where: { id: fresh.tenantId },
+        select: { id: true, slug: true, status: true },
+      });
+      if (!freshTenant) return none;
+      const applied = await this.prisma.$transaction((ptx) =>
+        this.applyPaidInvoiceEffectsTx(
+          ptx,
+          fresh,
+          freshTenant,
+          now,
+          transitioned,
+        ),
+      );
+      const mutated =
+        applied.purchaseApplied !== null ||
+        applied.extended !== null ||
+        applied.reactivated ||
+        applied.emailTopUp !== null ||
+        applied.smsTopUp !== null ||
+        applied.depositApplied > 0;
+      if (mutated) {
+        await this.audit.record({
+          actorId:
+            identity && 'actor' in identity ? identity.actor?.id : undefined,
+          tenantId: fresh.tenantId,
+          action: 'billing.invoice.paid_effects',
+          entity: 'Invoice',
+          entityId: fresh.id,
+          after: {
+            invoiceNumber: fresh.number,
+            kind: fresh.kind,
+            transitioned,
+            purchaseApplied: applied.purchaseApplied,
+            extended: applied.extended
+              ? {
+                  currentPeriodStart:
+                    applied.extended.currentPeriodStart.toISOString(),
+                  currentPeriodEnd:
+                    applied.extended.currentPeriodEnd.toISOString(),
+                }
+              : null,
+            reactivated: applied.reactivated,
+            emailTopUp: applied.emailTopUp,
+            smsTopUp: applied.smsTopUp,
+            depositApplied: applied.depositApplied,
+          },
+        });
+      }
+      return {
+        purchaseApplied: applied.purchaseApplied,
+        extended: applied.extended,
+        reactivated: applied.reactivated,
+      };
+    }
+    const applied = await this.applyPaidInvoiceEffectsTx(
+      tx,
+      invoice,
+      tenant,
+      now,
+      transitioned,
+    );
+    return {
+      purchaseApplied: applied.purchaseApplied,
+      extended: applied.extended,
+      reactivated: applied.reactivated,
+    };
+  }
+
+  /** Caller-tx Prisma primitive; leg returns captured for audit gating. */
+  private async applyPaidInvoiceEffectsTx(
     tx: any,
     invoice: {
       id: string;
@@ -627,6 +806,9 @@ export class BillingService {
     purchaseApplied: { id: string; type: string } | null;
     extended: { currentPeriodStart: Date; currentPeriodEnd: Date } | null;
     reactivated: boolean;
+    emailTopUp: { topUpId: string; emailsGranted: number } | null;
+    smsTopUp: { topUpId: string; smsGranted: number } | null;
+    depositApplied: number;
   }> {
     const purchaseApplied = await this.applyOneTimePurchaseEffect(
       tx,
@@ -636,12 +818,12 @@ export class BillingService {
     // Top-up hooks: credit a paid email/SMS top-up (no-op unless the
     // invoice backs a PENDING top-up). Same transaction, same
     // atomicity as the purchase effect above.
-    await this.emailBalance.creditTopUp(tx, {
+    const emailTopUp = await this.emailBalance.creditTopUp(tx, {
       id: invoice.id,
       status: 'PAID',
       number: invoice.number,
     });
-    await this.smsBalance.creditTopUp(tx, {
+    const smsTopUp = await this.smsBalance.creditTopUp(tx, {
       id: invoice.id,
       status: 'PAID',
       number: invoice.number,
@@ -650,9 +832,14 @@ export class BillingService {
     // top-up invoice moves its deposit amount into the held balance,
     // in this same transaction. Only on the PAID transition;
     // applyPaidDeposit is itself idempotent (metadata flag), so a
-    // replay can never double-hold.
+    // replay can never double-hold. (billingMode absent in
+    // direct-construction specs only; BillingModule always
+    // provides it — SQL path always runs the leg, pinned.)
+    let depositApplied = 0;
     if (transitioned && this.billingMode) {
-      await this.billingMode.applyPaidDeposit(tx, invoice.id);
+      depositApplied = (
+        await this.billingMode.applyPaidDeposit(tx, invoice.id)
+      ).applied;
     }
 
     let extended: {
@@ -748,7 +935,14 @@ export class BillingService {
       });
       reactivated = true;
     }
-    return { purchaseApplied, extended, reactivated };
+    return {
+      purchaseApplied,
+      extended,
+      reactivated,
+      emailTopUp,
+      smsTopUp,
+      depositApplied,
+    };
   }
 
   /**

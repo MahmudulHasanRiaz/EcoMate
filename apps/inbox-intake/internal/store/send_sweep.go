@@ -34,6 +34,16 @@ import (
 // not a deferral (pg_input_is_valid guard, PG16+): the row
 // stays sweepable instead of cast-poisoning the tenant
 // query. Summary semantics preserved: stuck counts held.
+//
+// Packet47-D malformed-stamp-time parity (Node identical,
+// flag OFF, Go 0 live): the same guard now covers
+// claimUntil in liveClaimSQL and the ClaimSend conditional
+// fence — a garbage/empty/non-string claimUntil is not a
+// live lease (Node JS claim check parity), so the row is
+// reclaimable/sweepable instead of cast-poisoning every
+// sweep leg for the tenant. Domain stamp decode likewise
+// drops unparseable claimUntil/nextAttemptAt/updatedAt
+// instead of wedging the claim forever.
 
 // StuckQueuedSeconds is D4=A: QUEUED older than this with no
 // live claim is stuck (Node INBOX_STUCK_QUEUED_SECONDS).
@@ -124,9 +134,14 @@ const notDeferredSQL = `NOT (
 )`
 
 // liveClaimSQL is Node LIVE_CLAIM verbatim (alias m).
+// Packet47-D: pg_input_is_valid guard — a malformed
+// claimUntil is not a live lease, never a cast error
+// poisoning the tenant sweep / markFailed legs.
 const liveClaimSQL = `(
 	COALESCE(m.metadata -> 'send' ->> 'claimOwner', '') <> ''
 	AND (m.metadata -> 'send' ->> 'claimUntil') IS NOT NULL
+	AND pg_input_is_valid(
+		m.metadata -> 'send' ->> 'claimUntil', 'timestamptz')
 	AND (m.metadata -> 'send' ->> 'claimUntil')::timestamptz > now()
 )`
 

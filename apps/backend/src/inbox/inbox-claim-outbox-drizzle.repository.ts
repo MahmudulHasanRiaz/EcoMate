@@ -111,6 +111,20 @@ import {
  * with a cast error. Summary semantics preserved: stuck
  * still counts held rows (caller adds the count leg).
  *
+ * Packet47-D malformed-stamp-time parity (Node + standalone
+ * Go, flag OFF): a claimUntil that is not a parseable
+ * timestamp (garbage/empty/non-string stamp corruption) is
+ * NOT a live lease — claimSend's JS check already treated it
+ * so, but LIVE_CLAIM cast it to timestamptz and threw,
+ * poisoning the claim conditional, every sweep leg for the
+ * tenant, and failSend(owner=null). LIVE_CLAIM now carries
+ * the same pg_input_is_valid guard as NOT_DEFERRED, so the
+ * row is reclaimable/sweepable and the next claim stamp
+ * heals it. Go additionally tolerates malformed
+ * claimUntil/nextAttemptAt/updatedAt at stamp decode (its
+ * strict time.Time JSON wedged the claim forever on a row
+ * Packet46-D had just made sweepable).
+ *
  * Tenant isolation: withTenant GUC + FORCE RLS AND explicit
  * tenant_id = $1 on every statement; cross-tenant id claims
  * as not_found. SQL-first parameterized pure SQL on tx.query;
@@ -309,9 +323,16 @@ function stampPatch(patch: Stamp): string {
 }
 
 const OWNER_FENCE = `m.metadata -> 'send' ->> 'claimOwner' = $3`;
+/**
+ * Packet47-D: pg_input_is_valid guard — a malformed
+ * claimUntil is not a live lease (claimSend JS parity),
+ * never a cast error poisoning claim/sweep/fail legs.
+ */
 const LIVE_CLAIM = `(
   COALESCE(m.metadata -> 'send' ->> 'claimOwner', '') <> ''
   AND (m.metadata -> 'send' ->> 'claimUntil') IS NOT NULL
+  AND pg_input_is_valid(
+    m.metadata -> 'send' ->> 'claimUntil', 'timestamptz')
   AND (m.metadata -> 'send' ->> 'claimUntil')::timestamptz > now()
 )`;
 /**

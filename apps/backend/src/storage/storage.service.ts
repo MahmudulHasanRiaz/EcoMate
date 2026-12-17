@@ -19,6 +19,10 @@ import {
   storageExternalConfig,
 } from './storage-drizzle.repository';
 import {
+  StorageConfigPresenceDrizzleRepository,
+  selectStorageConfigPresence,
+} from './storage-config-presence-drizzle.repository';
+import {
   S3Client,
   PutObjectCommand,
   GetObjectCommand,
@@ -150,6 +154,16 @@ export interface StorageConfig {
 }
 
 /**
+ * HTTP-safe config view (packet47-C): secret replaced by
+ * presence. Exactly the shape GET /system-settings/storage
+ * returns today.
+ */
+export type StorageConfigPresence = Omit<StorageConfig, 'r2SecretKey'> & {
+  r2SecretKey: undefined;
+  r2SecretKeySet: boolean;
+};
+
+/**
  * Options for placing a new upload / caller-supplied key in the
  * categorized hierarchy (`tenants/<tenantId>/<category>/…`,
  * `platform/<category>/…`). `category` defaults to the key's first
@@ -220,9 +234,13 @@ export class StorageService {
     this.drizzle = database
       ? new StorageDrizzleRepository(database)
       : undefined;
+    this.drizzlePresence = database
+      ? new StorageConfigPresenceDrizzleRepository(database)
+      : undefined;
   }
 
   private readonly drizzle?: StorageDrizzleRepository;
+  private readonly drizzlePresence?: StorageConfigPresenceDrizzleRepository;
 
   private drizzleExternal(explicitTenantId?: string) {
     return storageExternalConfig(this.flags, this.drizzle, explicitTenantId);
@@ -272,6 +290,56 @@ export class StorageService {
     // but it is never required and never used to mint a URL again.
 
     return cfg;
+  }
+
+  /**
+   * Packet47-C 'storage.config-presence' (flag OFF): the
+   * HTTP-safe config view. Flag OFF / context-less is
+   * exactly today's leg — getConfig() masked in JS. Flag
+   * ON reads presence-only SQL (secret never selected);
+   * entitlement + incomplete-S3 throw mirror getConfig().
+   */
+  async getConfigPresence(): Promise<StorageConfigPresence> {
+    const selected = selectStorageConfigPresence(
+      this.flags,
+      this.drizzlePresence,
+    );
+    if (!selected) {
+      const cfg = await this.getConfig();
+      return {
+        ...cfg,
+        r2SecretKey: undefined,
+        r2SecretKeySet: Boolean(cfg.r2SecretKey),
+      };
+    }
+    const row = await selected.repository.configPresence(selected.tenantId);
+    const ownStorageEntitled =
+      !this.featureFlags || this.featureFlags.canUse('s3_storage');
+    const provider =
+      ownStorageEntitled &&
+      (row.providerRaw === 'r2' || row.providerRaw === 's3')
+        ? row.providerRaw
+        : 'local';
+    if (
+      provider !== 'local' &&
+      (!row.r2Endpoint ||
+        !row.r2AccessKey ||
+        !row.r2SecretKeySet ||
+        !row.r2Bucket)
+    ) {
+      throw new InternalServerErrorException(
+        'S3-compatible storage provider selected but endpoint, credentials, or bucket is missing',
+      );
+    }
+    return {
+      provider,
+      r2Endpoint: row.r2Endpoint,
+      r2AccessKey: row.r2AccessKey,
+      r2SecretKey: undefined,
+      r2Bucket: row.r2Bucket,
+      r2PublicUrl: row.r2PublicUrl,
+      r2SecretKeySet: row.r2SecretKeySet,
+    };
   }
 
   private getS3Client(config: StorageConfig): S3Client {

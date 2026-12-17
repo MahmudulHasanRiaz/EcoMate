@@ -27,6 +27,13 @@
  * triggers, index INCLUDE columns (no drizzle-orm 0.45 builder), views,
  * sequences, non-public schemas/tables/enums, functions, extensions,
  * schemas, roles/role memberships, default ACLs, table/column ACLs.
+ * Packet 47 batch H: operators/casts/opclasses sections residual-
+ * enumerated (creating one was invisible); index primary/exclusion/
+ * immediate/replident flags and typed-table oftype diff/residual
+ * (parsed-then-dropped); JSON defaults canonicalise with sorted
+ * keys (jsonb key order false-diffed); character varying/time
+ * type aliases canonicalise; a table named __proto__/constructor
+ * vanished into / resolved through Object.prototype.
  * Packet 46 batch H: the PK backing index was skipped entirely in
  * the index loop -- an invalid/not-ready, DESC, opclass, INCLUDE,
  * partial or wrong-column PK index (or no PK index row at all)
@@ -101,7 +108,10 @@ export function canonicalType(type) {
     .replace(/ without time zone$/, '')
     .replace(/\s*,\s*/g, ',')
     .replace(/\s+\(/g, '(')
-    .replace(/^"([^"]+)"$/, '$1');
+    .replace(/^"([^"]+)"$/, '$1')
+    // 47H: catalog format_type spellings vs drizzle builder types.
+    .replace(/^character varying/, 'varchar')
+    .replace(/^character\(/, 'char(');
 }
 
 /** Semantic default token: catalog expression, SQL text, or JS literal. */
@@ -122,14 +132,23 @@ export function canonicalNumeric(raw) {
     : `${sign}0.${'0'.repeat(-point)}${digits}`;
 }
 
+// 47H: jsonb stores keys sorted (length-then-byte); a schema object
+// literal in another key order is the same default, not a diff.
+const stableStringify = (v) => Array.isArray(v)
+  ? `[${v.map(stableStringify).join(',')}]`
+  : v && typeof v === 'object'
+    ? `{${Object.keys(v).sort().map(
+        (k) => `${JSON.stringify(k)}:${stableStringify(v[k])}`).join(',')}}`
+    : JSON.stringify(v);
+
 export function canonicalDefault(value) {
   if (value === undefined || value === null) return 'none';
   if (typeof value === 'boolean') return `bool:${value}`;
   if (typeof value === 'number') {
     return `num:${Object.is(value, -0) ? '-0' : canonicalNumeric(String(value))}`;
   }
-  if (Array.isArray(value)) return value.length ? `array:${JSON.stringify(value)}` : 'empty-array';
-  if (typeof value === 'object') return `json:${JSON.stringify(value)}`;
+  if (Array.isArray(value)) return value.length ? `array:${stableStringify(value)}` : 'empty-array';
+  if (typeof value === 'object') return `json:${stableStringify(value)}`;
   // JS literal defaults are tagged by describeSchema so a plain string
   // literal is not mistaken for a SQL expression.
   if (typeof value === 'string' && value.startsWith('\u0000lit:')) {
@@ -152,7 +171,7 @@ export function canonicalDefault(value) {
   if (lit) {
     const v = lit[1].replace(/''/g, "'");
     if (s.endsWith('::jsonb')) {
-      try { return `json:${JSON.stringify(JSON.parse(v))}`; } catch { /* fall through */ }
+      try { return `json:${stableStringify(JSON.parse(v))}`; } catch { /* fall through */ }
     }
     return `str:${v}`;
   }
@@ -174,7 +193,10 @@ function sqlToString(sqlObj) {
     }
     if (typeof chunk === 'string') return `'${chunk.replace(/'/g, "''")}'`;
     if (chunk === null) return 'NULL';
-    return '?';
+    // 47H: distinct bound values must not collapse to one '?'.
+    if (chunk instanceof Date) return `'${chunk.toISOString()}'`;
+    if (typeof chunk === 'bigint') return chunk.toString();
+    return `?${chunk?.constructor?.name ?? typeof chunk}`;
   }).join('');
 }
 
@@ -188,8 +210,10 @@ export function canonicalPolicyExpr(expr) {
 
 /** Extract plain description from loaded Drizzle schema exports. */
 export function describeSchema(exportsList, getTableConfig) {
-  const tables = {};
-  const enums = {};
+  // Maps internally, plain objects out: Object.fromEntries creates
+  // __proto__ as an own property instead of setting the prototype.
+  const tables = new Map();
+  const enums = new Map();
   // 42H fail-closed: two DIFFERENT objects claiming one table/enum
   // name previously overwrote silently (last file won), so the losing
   // definition was never diffed. Same object re-exported is deduped.
@@ -205,7 +229,7 @@ export function describeSchema(exportsList, getTableConfig) {
         throw new Error(`duplicate enum definition in schema: ${qualified}`);
       }
       seenObjects.set(`enum:${qualified}`, value);
-      enums[qualified] = [...value.enumValues];
+      enums.set(qualified, [...value.enumValues]);
       continue;
     }
     let config;
@@ -228,7 +252,7 @@ export function describeSchema(exportsList, getTableConfig) {
     }
     // Column-level .primaryKey() has no explicit name: PG/kit default.
     if (!pkName && pkCols.length) pkName = `${config.name}_pkey`;
-    tables[qualified] = {
+    tables.set(qualified, {
       rls: Boolean(config.enableRLS),
       columns: config.columns.map((col) => ({
         name: col.name,
@@ -308,9 +332,9 @@ export function describeSchema(exportsList, getTableConfig) {
         qual: p.using ? canonicalPolicyExpr(sqlToString(p.using)) : null,
         check: p.withCheck ? canonicalPolicyExpr(sqlToString(p.withCheck)) : null,
       })).sort((a, b) => a.name.localeCompare(b.name)),
-    };
+    });
   }
-  return { tables, enums };
+  return { tables: Object.fromEntries(tables), enums: Object.fromEntries(enums) };
 }
 
 /**
@@ -351,6 +375,7 @@ export function diffSchemaCatalog(desc, catalogRows, app = 'backend') {
     tableShapeDetails: [], columnShapeDetails: [],
     indexShapeDetails: [], constraintShapeDetails: [],
     rules: [], collations: [], enumDetails: catalog.enumDetails ?? [],
+    operators: [], casts: [], opclasses: [],
   };
   // 43H: every catalog section is diffed, residual-enumerated, or a
   // named diff -- an unknown/ignored section previously false-passed.
@@ -359,6 +384,7 @@ export function diffSchemaCatalog(desc, catalogRows, app = 'backend') {
     'triggers', 'functions', 'extensions', 'schemas', 'roles',
     'role_members', 'default_acl', 'types', 'event_triggers',
     'publications', 'statistics', 'rules', 'collations',
+    'operators', 'casts', 'opclasses',
   ]);
   for (const row of catalogRows) {
     if (!KNOWN_SECTIONS.has(row.section)) {
@@ -409,6 +435,15 @@ export function diffSchemaCatalog(desc, catalogRows, app = 'backend') {
     if (row.section === 'collations') {
       residuals.collations.push(`${row.key} = ${row.definition}`);
     }
+    if (row.section === 'operators') {
+      residuals.operators.push(`${row.key} = ${row.definition}`);
+    }
+    if (row.section === 'casts') {
+      residuals.casts.push(`${row.key} = ${row.definition}`);
+    }
+    if (row.section === 'opclasses') {
+      residuals.opclasses.push(`${row.key} = ${row.definition}`);
+    }
     // 45H: parseCatalog skips non-public rows; columns/constraints/
     // indexes/policies in another schema were invisible here (only
     // the table/enum was residual-enumerated).
@@ -455,6 +490,9 @@ export function diffSchemaCatalog(desc, catalogRows, app = 'backend') {
       if (t.isPartition) {
         diffs.push(`${name}: attached partition (partbound=${t.partbound ?? ''}) not expressible in Gate A schema description`);
       }
+      if (t.ofType) {
+        diffs.push(`${name}: typed table OF ${t.ofType} not expressible in Gate A schema description`);
+      }
       if (t.owner || (t.tablespace && t.tablespace !== 'pg_default')) {
         residuals.tableShapeDetails.push(
           `${name} owner=${t.owner ?? ''} tablespace=${t.tablespace ?? ''}`);
@@ -478,13 +516,13 @@ export function diffSchemaCatalog(desc, catalogRows, app = 'backend') {
     schemaEnums: Object.keys(desc.enums).length,
   };
   for (const name of catTables.keys()) {
-    if (!desc.tables[name]) diffs.push(`table missing in schema: ${name}`);
+    if (!Object.hasOwn(desc.tables, name)) diffs.push(`table missing in schema: ${name}`);
   }
   for (const name of Object.keys(desc.tables)) {
     if (!catTables.has(name)) diffs.push(`table extra in schema: ${name}`);
   }
   for (const [name, cat] of catTables) {
-    const sch = desc.tables[name];
+    const sch = Object.hasOwn(desc.tables, name) ? desc.tables[name] : undefined;
     counts.catalogColumns += cat.columns.length;
     counts.catalogIndexes += cat.indexes.filter((i) => i.name !== cat.pkName).length;
     counts.catalogFks += cat.fks.length;
@@ -632,15 +670,17 @@ export function diffSchemaCatalog(desc, catalogRows, app = 'backend') {
         }));
         if (!idx.unique || idx.method !== 'btree' || idx.where
             || idx.include.length || idx.valid === false || idx.ready === false
+            || idx.exclusion || idx.immediate === false
             || JSON.stringify(idx.entries) !== JSON.stringify(canonicalEntries)) {
           diffs.push(
             `${idx.name}: PK index shape catalog=${JSON.stringify(idx)} ` +
             'not expressible in Gate A schema description');
         }
-        if (idx.clustered || (idx.tablespace && idx.tablespace !== 'pg_default')
+        if (idx.clustered || idx.replident
+            || (idx.tablespace && idx.tablespace !== 'pg_default')
             || (idx.persistence && idx.persistence !== 'p') || idx.reloptions) {
           residuals.indexShapeDetails.push(
-            `${idx.name} clustered=${idx.clustered} ` +
+            `${idx.name} clustered=${idx.clustered} replident=${idx.replident} ` +
             `tablespace=${idx.tablespace ?? ''} ` +
             `persistence=${idx.persistence ?? ''} reloptions=${idx.reloptions ?? ''}`);
         }
@@ -656,13 +696,21 @@ export function diffSchemaCatalog(desc, catalogRows, app = 'backend') {
       if (idx.valid === false || idx.ready === false) {
         diffs.push(`${idx.name}: index valid=${idx.valid} ready=${idx.ready} in catalog`);
       }
+      // 47H: deferred-unique / exclusion / stray primary flags are
+      // not expressible in the schema description.
+      if (idx.immediate === false || idx.exclusion || idx.primary) {
+        diffs.push(
+          `${idx.name}: index primary=${idx.primary} exclusion=${idx.exclusion} ` +
+          `immediate=${idx.immediate} not in schema description`);
+      }
       const catWhere = idx.where ? stripOuterParens(idx.where) : null;
       if (hit.where !== catWhere) diffs.push(`${idx.name}: where schema=${hit.where} catalog=${catWhere}`);
       // 45H: clustered/tablespace/persistence/reloptions residual.
-      if (idx.clustered || (idx.tablespace && idx.tablespace !== 'pg_default')
+      if (idx.clustered || idx.replident
+          || (idx.tablespace && idx.tablespace !== 'pg_default')
           || (idx.persistence && idx.persistence !== 'p') || idx.reloptions) {
         residuals.indexShapeDetails.push(
-          `${idx.name} clustered=${idx.clustered} ` +
+          `${idx.name} clustered=${idx.clustered} replident=${idx.replident} ` +
           `tablespace=${idx.tablespace ?? ''} ` +
           `persistence=${idx.persistence ?? ''} reloptions=${idx.reloptions ?? ''}`);
       }
@@ -720,7 +768,7 @@ export function diffSchemaCatalog(desc, catalogRows, app = 'backend') {
     }
   }
   for (const [name, values] of catalog.enums) {
-    if (!desc.enums[name]) diffs.push(`enum missing in schema: ${name}`);
+    if (!Object.hasOwn(desc.enums, name)) diffs.push(`enum missing in schema: ${name}`);
     else if (JSON.stringify(desc.enums[name]) !== JSON.stringify(values)) {
       diffs.push(`enum ${name}: values schema=[${desc.enums[name]}] catalog=[${values}]`);
     }
@@ -753,6 +801,9 @@ export function diffSchemaCatalog(desc, catalogRows, app = 'backend') {
   residuals.constraintShapeDetails.sort();
   residuals.rules.sort();
   residuals.collations.sort();
+  residuals.operators.sort();
+  residuals.casts.sort();
+  residuals.opclasses.sort();
   const intentional = new Set(INTENTIONAL_DIFFS[app] ?? []);
   residuals.intentionalDiffs = diffs.filter((d) => intentional.has(d)).sort();
   // Stale allowlist entries are themselves a failure: if history/schema
@@ -855,6 +906,8 @@ export function main(argv = process.argv.slice(2)) {
     `index-shape=${residuals.indexShapeDetails.length} ` +
     `constraint-shape=${residuals.constraintShapeDetails.length} ` +
     `rules=${residuals.rules.length} collations=${residuals.collations.length} ` +
+    `operators=${residuals.operators.length} casts=${residuals.casts.length} ` +
+    `opclasses=${residuals.opclasses.length} ` +
     `enum-owner-acl=${residuals.enumDetails.length}`,
   );
   for (const d of residuals.intentionalDiffs ?? []) console.log(` - intentional (allowlisted exact): ${d}`);

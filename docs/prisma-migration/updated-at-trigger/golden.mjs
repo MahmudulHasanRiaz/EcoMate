@@ -25,6 +25,15 @@
 // wrong-body-function triggers must fail both (all passed before);
 // behaviour adds MERGE + UPSERT-explicit (backend), TZ/UPSERT/no-op
 // (platform), explicit/UPSERT (auth).
+// Packet 47H: guard-function parallel/leakproof/strict shape pinned
+// (touch shape had it, guard allowlist did not), expected-table
+// relkind pinned (a view carrying the expected name/column passed
+// column-shape), generator ignores comment/@ignore declarations;
+// planted ENABLE REPLICA TRIGGER (normal updates stop stamping) and
+// expected-column type widening; behaviour adds updatable-view,
+// FK-cascade, guard-rewrite and savepoint-rollback stamps
+// (backend), multi-row/DO NOTHING/INSERT..SELECT (platform),
+// replica/DO NOTHING/RETURNING/DEFAULT-null (auth).
 // Packet 46H: planted NOT NULL drop on expected column (nullability
 // was unpinned) and touch-function overload (signature unpinned --
 // verify inspected only the trigger's function); behaviour adds
@@ -383,6 +392,62 @@ async function plantedBlockers(db, app, table) {
         `SELECT "updatedAt"::text AS u FROM "Department" WHERE id='d3'`);
       ok('backend INSERT..SELECT untouched (explicit value kept)',
         insSel.u.startsWith('2020-01-01'), insSel);
+
+      // 47H: UPDATE through an updatable view stamps the base row.
+      await db.query(`UPDATE "Department" SET "updatedAt"='2019-06-01 00:00:00' WHERE id='d1'`);
+      await db.exec(`CREATE VIEW public.p47_dept_v AS SELECT * FROM public."Department"`);
+      await db.query(`UPDATE public.p47_dept_v SET name='via-view' WHERE id='d1'`);
+      await db.exec('DROP VIEW public.p47_dept_v');
+      const viaView = await one(db,
+        `SELECT name, "updatedAt"::text AS u FROM "Department" WHERE id='d1'`);
+      ok('backend UPDATE via updatable view stamps base row',
+        viaView.name === 'via-view' && !viaView.u.startsWith('2019'), viaView);
+
+      // 47H: FK ON UPDATE CASCADE writes the child row -- its touch
+      // trigger must stamp (RI cascade is a raw-writer path).
+      await db.exec(`CREATE TABLE public.p47_parent (id text PRIMARY KEY);
+                     CREATE TABLE public.p47_child (
+                       id text PRIMARY KEY,
+                       parent_id text REFERENCES public.p47_parent(id)
+                         ON UPDATE CASCADE,
+                       "updatedAt" timestamp(3) NOT NULL);
+                     CREATE TRIGGER updated_at_touch BEFORE UPDATE
+                       ON public.p47_child FOR EACH ROW
+                       EXECUTE FUNCTION public.touch_updated_at();
+                     INSERT INTO public.p47_parent VALUES ('p1');
+                     INSERT INTO public.p47_child
+                       VALUES ('c1', 'p1', '2020-01-01 00:00:00');`);
+      await db.query(`UPDATE public.p47_parent SET id='p2' WHERE id='p1'`);
+      const cascaded = await one(db,
+        `SELECT parent_id, "updatedAt"::text AS u FROM public.p47_child WHERE id='c1'`);
+      await db.exec('DROP TABLE public.p47_child; DROP TABLE public.p47_parent');
+      ok('backend FK ON UPDATE CASCADE stamps child updatedAt',
+        cascaded.parent_id === 'p2' && !cascaded.u.startsWith('2020'), cascaded);
+
+      // 47H: tenant guard rewrites a forged tenant_id back to the
+      // session tenant (guard fires before touch, name order) and
+      // the stamp still advances.
+      await db.query(`UPDATE "Department" SET "updatedAt"='2019-06-01 00:00:00' WHERE id='d1'`);
+      await db.query(
+        `UPDATE "Department"
+         SET tenant_id='22222222-3333-4444-8555-666666666666' WHERE id='d1'`);
+      const guarded = await one(db,
+        `SELECT tenant_id::text AS t, "updatedAt"::text AS u
+         FROM "Department" WHERE id='d1'`);
+      ok('backend tenant guard rewrites forged tenant_id, stamp advances',
+        guarded.t === T && !guarded.u.startsWith('2019'), guarded);
+
+      // 47H: savepoint rollback reverts the stamp with the write.
+      await db.query(`UPDATE "Department" SET "updatedAt"='2019-06-01 00:00:00' WHERE id='d1'`);
+      await db.exec('BEGIN');
+      await db.exec('SAVEPOINT p47');
+      await db.query(`UPDATE "Department" SET name='rolled-back' WHERE id='d1'`);
+      await db.exec('ROLLBACK TO SAVEPOINT p47');
+      await db.exec('COMMIT');
+      const rolled = await one(db,
+        `SELECT name, "updatedAt"::text AS u FROM "Department" WHERE id='d1'`);
+      ok('backend savepoint rollback reverts stamp and write',
+        rolled.name !== 'rolled-back' && rolled.u.startsWith('2019-06-01'), rolled);
     },
   });
 
@@ -529,6 +594,11 @@ async function plantedBlockers(db, app, table) {
          FOR EACH ROW EXECUTE FUNCTION public.zzz_constraint();`,
      `DROP TRIGGER zzz_constraint ON public."Department";
       DROP FUNCTION public.zzz_constraint();`, false],
+    // 47H: ENABLE REPLICA TRIGGER -- fires only in replica mode, so
+    // normal updates silently stop stamping (tgenabled='R').
+    ['replica-only trigger', `
+       ALTER TABLE public."Department"
+         ENABLE REPLICA TRIGGER updated_at_touch;`, null, true],
     ['event trigger', `
        CREATE FUNCTION public.zzz_evt() RETURNS event_trigger
          LANGUAGE plpgsql AS $$ BEGIN END; $$;
@@ -658,6 +728,22 @@ async function plantedBlockers(db, app, table) {
   ok('backend verify clean after notnull/overload restore',
     Number(nnClean.missing) === 0 && Number(nnClean.extra) === 0, nnClean);
 
+  // 47H planted: expected column type widened timestamp(3)->(6) --
+  // type_mismatches existed in preflight but was never planted.
+  await db.exec(`ALTER TABLE public."Department"
+                   ALTER COLUMN "updatedAt" TYPE timestamp(6);`);
+  const typeVerify = await one(db, sql('verify-backend.sql'));
+  ok('backend verify planted updatedAt type widening fails',
+    Number(typeVerify.extra) >= 1 && Number(typeVerify.missing) === 0, typeVerify);
+  const typePre = await one(db, sql('preflight-backend.sql'));
+  ok('backend preflight planted updatedAt type widening blocks',
+    Number(typePre.type_mismatches) === 1 && Number(typePre.blockers) >= 1, typePre);
+  await db.exec(`ALTER TABLE public."Department"
+                   ALTER COLUMN "updatedAt" TYPE timestamp(3);`);
+  const typeClean = await one(db, sql('verify-backend.sql'));
+  ok('backend verify clean after type widening restore',
+    Number(typeClean.missing) === 0 && Number(typeClean.extra) === 0, typeClean);
+
   await db.exec(sql('99-rollback-backend.sql'));
   const left = await one(db,
     `SELECT count(*)::int AS n FROM pg_trigger WHERE tgname LIKE '%\\_touch' AND NOT tgisinternal`);
@@ -778,6 +864,43 @@ async function plantedBlockers(db, app, table) {
         `SELECT "updatedAt"::text AS u FROM "PlatformSetting" WHERE key='p37h'`)).u;
       ok('platform UPDATE..FROM stamps updatedAt',
         !pFrom.startsWith('2019'), pFrom);
+
+      // 47H: multi-row stamp, DO NOTHING preserve, INSERT..SELECT
+      // explicit kept (backend/auth pins before).
+      await db.query(
+        `INSERT INTO "PlatformSetting"(key,value,"updatedAt")
+         VALUES ('p47h','{"a":1}','2020-01-01 00:00:00')`);
+      await db.query(
+        `UPDATE "PlatformSetting" SET "updatedAt"='2020-06-01 00:00:00'
+         WHERE key IN ('p37h','p47h')`);
+      await db.query(
+        `UPDATE "PlatformSetting" SET value='{"b":1}'
+         WHERE key IN ('p37h','p47h')`);
+      const pMulti = (await db.query(
+        `SELECT "updatedAt"::text AS u FROM "PlatformSetting"
+         WHERE key IN ('p37h','p47h') ORDER BY key`)).rows;
+      ok('platform multi-row update stamps every row',
+        pMulti.every((r) => !r.u.startsWith('2020')), pMulti);
+      await db.query(
+        `UPDATE "PlatformSetting" SET "updatedAt"='2019-06-01 00:00:00'
+         WHERE key='p37h'`);
+      await db.query(
+        `INSERT INTO "PlatformSetting"(key,value,"updatedAt")
+         VALUES ('p37h','{"a":99}','2020-01-01 00:00:00')
+         ON CONFLICT (key) DO NOTHING`);
+      const pDoNothing = (await one(db,
+        `SELECT "updatedAt"::text AS u FROM "PlatformSetting" WHERE key='p37h'`)).u;
+      ok('platform ON CONFLICT DO NOTHING preserves stamp',
+        pDoNothing.startsWith('2019-06-01'), pDoNothing);
+      await db.query(
+        `INSERT INTO "PlatformSetting"(key,value,"updatedAt")
+         SELECT 'p47h-copy', value, '2020-01-01 00:00:00'
+         FROM "PlatformSetting" WHERE key='p37h'`);
+      const pInsSel = (await one(db,
+        `SELECT "updatedAt"::text AS u FROM "PlatformSetting"
+         WHERE key='p47h-copy'`)).u;
+      ok('platform INSERT..SELECT untouched (explicit value kept)',
+        pInsSel.startsWith('2020-01-01'), pInsSel);
     },
   });
   await plantedBlockers(db, 'platform-api', '"PlatformSetting"');
@@ -944,6 +1067,47 @@ async function plantedBlockers(db, app, table) {
         `SELECT "updatedAt"::text AS u FROM login_lockout
          WHERE email='p37h@example.com'`)).u;
       ok('auth CTE UPDATE stamps updatedAt', !aCte.startsWith('2019'), aCte);
+
+      // 47H: replica-mode preserve, DO NOTHING preserve, RETURNING
+      // stamped value, explicit DEFAULT on the nullable column.
+      await db.query(
+        `UPDATE login_lockout SET "updatedAt"='2019-06-01 00:00:00'
+         WHERE email='p37h@example.com'`);
+      await db.exec('BEGIN');
+      await db.exec(`SET LOCAL session_replication_role = replica`);
+      await db.query(
+        `UPDATE login_lockout SET "failedAttempts"=8
+         WHERE email='p37h@example.com'`);
+      await db.exec('COMMIT');
+      const aReplica = (await one(db,
+        `SELECT "updatedAt"::text AS u FROM login_lockout
+         WHERE email='p37h@example.com'`)).u;
+      ok('auth replica-mode UPDATE preserves source updatedAt (pinned)',
+        aReplica.startsWith('2019-06-01'), aReplica);
+      await db.query(
+        `INSERT INTO login_lockout(email,"failedAttempts","updatedAt")
+         VALUES ('p37h@example.com',9,'2020-01-01 00:00:00')
+         ON CONFLICT (email) DO NOTHING`);
+      const aDoNothing = (await one(db,
+        `SELECT "updatedAt"::text AS u FROM login_lockout
+         WHERE email='p37h@example.com'`)).u;
+      ok('auth ON CONFLICT DO NOTHING preserves stamp',
+        aDoNothing.startsWith('2019-06-01'), aDoNothing);
+      const aReturning = await one(db,
+        `UPDATE login_lockout SET "failedAttempts"=10
+         WHERE email='p37h@example.com'
+         RETURNING "updatedAt"::text AS u`);
+      ok('auth UPDATE..RETURNING returns stamped updatedAt',
+        !aReturning.u.startsWith('2019'), aReturning);
+      await db.query(
+        `UPDATE "organizationRole" SET permission='{"b":1}' WHERE id='or37h'`);
+      await db.query(
+        `UPDATE "organizationRole" SET "updatedAt"=DEFAULT WHERE id='or37h'`);
+      const aDefault = await one(db,
+        `SELECT "updatedAt" IS NULL AS is_null FROM "organizationRole"
+         WHERE id='or37h'`);
+      ok('auth explicit DEFAULT on nullable updatedAt preserved as NULL',
+        aDefault.is_null === true, aDefault);
     },
   });
   await plantedBlockers(db, 'auth-service', 'login_lockout');

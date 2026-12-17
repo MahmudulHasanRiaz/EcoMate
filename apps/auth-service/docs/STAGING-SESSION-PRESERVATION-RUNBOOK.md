@@ -1,7 +1,7 @@
 # Staging session-preservation / rollback proof — operator runbook
 
 Packet 40 batch F executable prep. Harness:
-`proof/staging-session-preservation.ts` (37 F, hardened 39 E + 40 F + 42 F + 43 F + 44 F + 45 F + 46 F).
+`proof/staging-session-preservation.ts` (37 F, hardened 39 E + 40 F + 42 F + 43 F + 44 F + 45 F + 46 F + 47 F).
 **This runbook flips nothing itself.** The operator flips staging env +
 restarts auth BETWEEN phases; the harness only attests + asserts.
 Production is never a target (prod-shaped host refused even if
@@ -119,7 +119,16 @@ attribute set only, duplicate/conflicting attrs, a live
 dont_remember, or chunked session_data all refuse the mint, and
 every counted response must be JSON content-type so a proxy text
 `null`/HTML page cannot fake unresolved or a mint; the tamper
-control flips the token part and the signature part separately).
+control flips the token part and the signature part separately;
+47 F: an empty/clearing duplicate session cookie, a non-BA cookie
+value shape, or an unprefixed/mixed-prefix mint on https refuses
+the mint — `useSecureCookies=true` always mints `__Secure-` names;
+a get-session that resolves while clearing the cookie, a text
+`/health`, and a non-JSON/non-`success:true` sign-out fail closed
+with state kept; state `cookieAttrs`/phase/boot/mint-window shape
+is pinned at read so a corrupted state fails before verify-drizzle
+revokes the baseline; the evidence file must already be
+newline-terminated JSONL).
 State and evidence paths must be
 different files. If an evidence-append failure
 ever prints `do NOT re-run this phase`, the phase work already
@@ -144,6 +153,7 @@ PASS line manually; re-running is out-of-order by design.
 | any FAIL (`WARNING minted session could NOT be proven revoked`) | a failed mint may still be live and untracked | revoke the proof account's sessions via internal ops before re-running anything |
 | baseline/verify FAIL (cookie attrs / short-of-7d / body-token / mixed identity) | mint does not match the configured session policy, or the response mixed two sessions | mint self-revoked (sign-out attempted even when unprovable); fix staging cookie/session config, re-run from baseline |
 | baseline/verify FAIL (Max-Age / dont_remember / chunked / duplicate or unexpected cookie attr / non-JSON) | cookie lifetime or shape is not the configured BA cookie (browser would drop or mis-send it), or a proxy answered instead of BA | mint self-revoked; fix staging cookie/session config or routing, re-run from baseline |
+| any FAIL (clearing cookie / value shape / __Secure- prefix / get-session clearing / sign-out success / evidence JSONL) | mint or counted response is not the configured BA shape, or the evidence file is not harness JSONL | mint self-revoked / state kept as the message says; fix staging cookie/session config, routing, or start a fresh evidence file, re-run the same phase |
 | any FAIL (not private / group-world-accessible) | state/evidence dir not 0700 or file not 0600 | `chmod 700` dir / `chmod 600` file, re-run the same phase (nothing was minted) |
 
 Any FAIL: never weaken an assertion to pass, never edit the state file,

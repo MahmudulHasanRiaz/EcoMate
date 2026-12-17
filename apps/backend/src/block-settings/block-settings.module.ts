@@ -3,6 +3,7 @@ import { BlockSettingsController } from './block-settings.controller';
 import { BlockSettingsService } from './block-settings.service';
 import { DatabaseModule } from '../database/database.module';
 import { ClosureFlagsModule } from '../database/flags';
+import { ShadowModule } from '../database/shadow';
 
 /**
  * DatabaseModule + ClosureFlagsModule are imported for the
@@ -23,7 +24,7 @@ import { ClosureFlagsModule } from '../database/flags';
  * in tests.
  */
 @Module({
-  imports: [DatabaseModule, ClosureFlagsModule],
+  imports: [DatabaseModule, ClosureFlagsModule, ShadowModule],
   controllers: [BlockSettingsController],
   providers: [BlockSettingsService],
   exports: [BlockSettingsService],
