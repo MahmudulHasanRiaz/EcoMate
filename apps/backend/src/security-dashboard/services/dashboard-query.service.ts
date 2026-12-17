@@ -426,20 +426,27 @@ export class DashboardQueryService {
       );
     }
 
-    const retentionTenant =
-      getTenantContext()?.tenantId ||
-      process.env.DEFAULT_TENANT_ID ||
-      'default';
+    // Tenant-leading unique (legacy-tenant audit 2026-12-17): no
+    // DEFAULT_TENANT_ID/'default' fallback — a context-less write
+    // would key the row to a shared legacy value and block other
+    // tenants. Fail loud instead.
+    const tenantId = getTenantContext()?.tenantId;
+    if (!tenantId) {
+      throw new BadRequestException(
+        'tenant context required to update retention policy',
+      );
+    }
     const policy = await this.prisma.securityRetentionPolicy.upsert({
       where: {
-        tenant_category_severity: {
-          tenant: retentionTenant,
+        tenantId_category_severity: {
+          tenantId,
           category,
           severity,
         },
       },
       create: {
-        tenant: retentionTenant,
+        tenantId,
+        tenant: tenantId,
         category,
         severity,
         retentionDays,
