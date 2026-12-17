@@ -6,7 +6,7 @@ import { ClosureFlagsModule } from '../database/flags';
 
 /**
  * DatabaseModule + ClosureFlagsModule are imported for the
- * closure-flag-gated Drizzle read path ('tags.reads' via
+ * closure-flag-gated Drizzle paths ('tags.reads'/'tags.writes' via
  * DRIZZLE_CLOSURES / DRIZZLE_CLOSURE_TAGS_READS, gated by the
  * DRIZZLE_DATABASE_ENABLED master switch). Safe while flags are off:
  * DatabaseService construction never connects — the pg pool is

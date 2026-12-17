@@ -4,9 +4,20 @@ import { PaymentsService } from './payments.service';
 import { CodMismatchModule } from '../cod-mismatch/cod-mismatch.module';
 import { CustomerCreditModule } from '../customer-credit/customer-credit.module';
 import { AccountingModule } from '../accounting/accounting.module';
+import { DatabaseModule } from '../database/database.module';
+import { ClosureFlagsModule } from '../database/flags';
 
 @Module({
-  imports: [CodMismatchModule, CustomerCreditModule, AccountingModule],
+  // DatabaseModule + ClosureFlagsModule for the flag-gated
+  // Drizzle read path ('payments.reads', packet16-G). Safe
+  // while off: lazy pool, fail-to-Prisma.
+  imports: [
+    CodMismatchModule,
+    CustomerCreditModule,
+    AccountingModule,
+    DatabaseModule,
+    ClosureFlagsModule,
+  ],
   controllers: [PaymentsController],
   providers: [PaymentsService],
 })

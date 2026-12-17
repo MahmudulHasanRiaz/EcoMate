@@ -78,6 +78,12 @@ const REGISTERED = {
       'Designations module read closures served by Drizzle instead of Prisma.',
     expiry: 'Remove with the designations Prisma read path at L3.',
   },
+  // packet16-J: known but never enabled here — writes stay Prisma.
+  'designations.writes': {
+    owner: 'drizzle-migration',
+    description: 'test registry entry (writes closure, off)',
+    expiry: 'test',
+  },
 };
 
 function makeFlags(env: Record<string, string>): ClosureFlagsService {
@@ -177,9 +183,9 @@ describe('DesignationsService closure-flag read selection', () => {
     await expect(inTenant(() => service.findAll())).resolves.toEqual([
       { id: 'prisma-row' },
     ]);
-    await expect(inTenant(() => service.findOne('desig-1'))).resolves.toEqual(
-      { id: 'prisma-row' },
-    );
+    await expect(inTenant(() => service.findOne('desig-1'))).resolves.toEqual({
+      id: 'prisma-row',
+    });
     expect(withTenant).not.toHaveBeenCalled();
   });
 
@@ -200,9 +206,9 @@ describe('DesignationsService closure-flag read selection', () => {
       database as never,
       flags,
     );
-    await expect(inTenant(() => service.findOne('desig-1'))).resolves.toEqual(
-      { id: 'prisma-row' },
-    );
+    await expect(inTenant(() => service.findOne('desig-1'))).resolves.toEqual({
+      id: 'prisma-row',
+    });
     expect(warnings.some((w) => w.includes('designations.reads'))).toBe(false);
     expect(withTenant).not.toHaveBeenCalled();
   });
@@ -229,10 +235,7 @@ describe('DesignationsService closure-flag read selection', () => {
   it('flags unwired: Prisma path (fail-to-Prisma), database untouched', async () => {
     const prisma = makePrisma();
     const { database, withTenant } = makeDatabase();
-    const service = new DesignationsService(
-      prisma as never,
-      database as never,
-    );
+    const service = new DesignationsService(prisma as never, database as never);
     await expect(service.findOne('desig-1')).resolves.toEqual({
       id: 'prisma-row',
     });
@@ -255,9 +258,9 @@ describe('DesignationsService closure-flag read selection', () => {
       database as never,
       makeFlags({ DRIZZLE_CLOSURES: 'designations.reads' }),
     );
-    await expect(inTenant(() => service.findOne('desig-1'))).resolves.toEqual(
-      { id: 'prisma-row' },
-    );
+    await expect(inTenant(() => service.findOne('desig-1'))).resolves.toEqual({
+      id: 'prisma-row',
+    });
     expect(withTenant).not.toHaveBeenCalled();
   });
 
@@ -269,9 +272,9 @@ describe('DesignationsService closure-flag read selection', () => {
       database as never,
       makeFlags({ DRIZZLE_CLOSURE_DESIGNATIONS_READS: 'true' }),
     );
-    await expect(inTenant(() => service.findOne('desig-1'))).resolves.toEqual(
-      { id: 'prisma-row' },
-    );
+    await expect(inTenant(() => service.findOne('desig-1'))).resolves.toEqual({
+      id: 'prisma-row',
+    });
     expect(withTenant).not.toHaveBeenCalled();
   });
 
@@ -292,11 +295,11 @@ describe('DesignationsService closure-flag read selection', () => {
     });
     expect(query).toHaveBeenCalledTimes(1);
     const [sql, params] = query.mock.calls[0];
-    expect(sql).toContain('FROM "Designation"');
-    expect(sql).toContain('tenant_id AS "tenantId"');
-    expect(sql).toContain(`("createdAt" AT TIME ZONE 'UTC')`);
-    expect(sql).toContain('WHERE tenant_id = $1');
-    expect(sql).toContain('ORDER BY level ASC, id ASC');
+    expect(sql).toContain('FROM "Designation" d');
+    expect(sql).toContain('d.tenant_id AS "tenantId"');
+    expect(sql).toContain(`(d."createdAt" AT TIME ZONE 'UTC')`);
+    expect(sql).toContain('WHERE d.tenant_id = $1');
+    expect(sql).toContain('ORDER BY d.level ASC, d.id ASC');
     expect(sql).not.toContain('LIMIT');
     expect(params).toEqual([TENANT_ID]);
 
@@ -321,7 +324,7 @@ describe('DesignationsService closure-flag read selection', () => {
     const result = await inTenant(() => service.findOne('desig-1'));
 
     const [sql, params] = query.mock.calls[0];
-    expect(sql).toContain('WHERE tenant_id = $1 AND id = $2 LIMIT 1');
+    expect(sql).toContain('WHERE d.tenant_id = $1 AND d.id = $2 LIMIT 1');
     expect(params).toEqual([TENANT_ID, 'desig-1']);
     expect(result).toEqual(rawRow);
     expect(prisma.designation.findFirst).not.toHaveBeenCalled();
@@ -339,9 +342,9 @@ describe('DesignationsService closure-flag read selection', () => {
         DRIZZLE_CLOSURE_DESIGNATIONS_READS: 'false',
       }),
     );
-    await expect(inTenant(() => service.findOne('desig-1'))).resolves.toEqual(
-      { id: 'prisma-row' },
-    );
+    await expect(inTenant(() => service.findOne('desig-1'))).resolves.toEqual({
+      id: 'prisma-row',
+    });
     expect(withTenant).not.toHaveBeenCalled();
   });
 
@@ -376,9 +379,9 @@ describe('DesignationsService closure-flag read selection', () => {
         DRIZZLE_CLOSURE_DESIGNATIONS_READS_TENANTS: OTHER_TENANT_ID,
       }),
     );
-    await expect(inTenant(() => service.findOne('desig-1'))).resolves.toEqual(
-      { id: 'prisma-row' },
-    );
+    await expect(inTenant(() => service.findOne('desig-1'))).resolves.toEqual({
+      id: 'prisma-row',
+    });
     expect(withTenant).not.toHaveBeenCalled();
   });
 

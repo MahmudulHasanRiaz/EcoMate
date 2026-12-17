@@ -43,7 +43,10 @@ const rawRow = {
   name: 'Panjabi Guide',
   description: null,
   image: 'https://example.test/chart.png',
-  tableData: [['Size', 'Chest'], ['M', '40']],
+  tableData: [
+    ['Size', 'Chest'],
+    ['M', '40'],
+  ],
   isActive: true,
   createdAt: new Date('2026-12-01T10:00:00.000Z'),
   updatedAt: new Date('2026-12-02T11:30:00.000Z'),
@@ -87,6 +90,12 @@ const REGISTERED = {
     description:
       'Size-charts module read closures served by Drizzle instead of Prisma.',
     expiry: 'Remove with the size-charts Prisma read path at L3.',
+  },
+  // packet16-J: known but never enabled here — writes stay Prisma.
+  'size-charts.writes': {
+    owner: 'drizzle-migration',
+    description: 'test registry entry (writes closure, off)',
+    expiry: 'test',
   },
 };
 
@@ -145,7 +154,9 @@ describe('mapSizeChartRow', () => {
     expect(mapped.createdAt).toEqual(new Date('2026-12-01T10:00:00.000Z'));
     expect(mapped.updatedAt).toEqual(new Date('2026-12-02T11:30:00.000Z'));
     // DbNull and JsonNull both arrive as null and stay null.
-    expect(mapSizeChartRow({ ...rawRow, tableData: null }).tableData).toBeNull();
+    expect(
+      mapSizeChartRow({ ...rawRow, tableData: null }).tableData,
+    ).toBeNull();
     // Non-array JSON (legacy/imported) passes through as Prisma would.
     expect(
       mapSizeChartRow({ ...rawRow, tableData: { rows: [] } }).tableData,

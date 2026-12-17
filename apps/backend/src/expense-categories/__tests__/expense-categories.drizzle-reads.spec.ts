@@ -146,6 +146,12 @@ const REGISTERED = {
       'Expense categories module read closures served by Drizzle instead of Prisma.',
     expiry: 'Remove with the expense-categories Prisma read path at L3.',
   },
+  // packet16-J: known but never enabled here — writes stay Prisma.
+  'expense-categories.writes': {
+    owner: 'drizzle-migration',
+    description: 'test registry entry (writes closure, off)',
+    expiry: 'test',
+  },
 };
 
 function makeFlags(env: Record<string, string>): ClosureFlagsService {
@@ -511,9 +517,7 @@ describe('ExpenseCategoriesService closure-flag read selection', () => {
     const { database, withTenant } = makeDatabase([rawRow]);
     const service = makeService(prisma, database, listEnabledFlags());
 
-    await inTenant(() =>
-      service.create({ name: 'New', slug: 'new' } as never),
-    );
+    await inTenant(() => service.create({ name: 'New', slug: 'new' } as never));
     expect(prisma.expenseCategory.create).toHaveBeenCalledTimes(1);
     expect(withTenant).not.toHaveBeenCalled();
   });

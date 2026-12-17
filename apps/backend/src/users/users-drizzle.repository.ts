@@ -31,8 +31,8 @@ import type { DatabaseService } from '../database/database.service';
  * the same direction; role membership filter binds id arrays
  * (= ANY) — `in: []` matches nothing naturally; customer
  * notIn mirrors Prisma semantics (NULL betterAuthUserId rows
- * excluded, business-analytics precedent — golden must prove
- * this against real Prisma before flag-on); TIMESTAMP(3)
+ * excluded when ids non-empty; notIn:[] = no filter — both
+ * proven vs real Prisma in packet16c golden); TIMESTAMP(3)
  * AT TIME ZONE 'UTC'.
  *
  * Failure contract: errors surface; no silent Prisma
@@ -208,13 +208,22 @@ export class UsersDrizzleRepository {
           where.push(`status::text = ${bind(filters.status)}`);
         }
         if (filters.memberIds) {
-          const ids = bind(filters.memberIds.ids);
-          where.push(
-            filters.memberIds.mode === 'in'
-              ? `"betterAuthUserId" = ANY(${ids}::text[])`
-              : `("betterAuthUserId" IS NOT NULL AND ` +
-                  `NOT ("betterAuthUserId" = ANY(${ids}::text[])))`,
-          );
+          // Prisma notIn:[] is NO filter (all rows incl. NULL
+          // betterAuthUserId — packet16c golden vs real Prisma;
+          // reachable: customer filter with zero members).
+          // notIn non-empty excludes NULL rows (SQL NOT IN).
+          if (
+            filters.memberIds.mode === 'in' ||
+            filters.memberIds.ids.length > 0
+          ) {
+            const ids = bind(filters.memberIds.ids);
+            where.push(
+              filters.memberIds.mode === 'in'
+                ? `"betterAuthUserId" = ANY(${ids}::text[])`
+                : `("betterAuthUserId" IS NOT NULL AND ` +
+                    `NOT ("betterAuthUserId" = ANY(${ids}::text[])))`,
+            );
+          }
         }
         const whereSql = where.join(' AND ');
         const sortColumn = SORT_COLUMNS[filters.sortField] ?? '"createdAt"';

@@ -1,8 +1,15 @@
-import { Injectable, Logger } from '@nestjs/common';
+import { Inject, Injectable, Logger, Optional } from '@nestjs/common';
 import { PrismaService } from '../prisma/prisma.service';
 import { StockRouterService } from '../stock/stock-router.service';
 import { StockReconciliationService } from '../stock/stock-reconciliation.service';
 import { Q8_SETTLEMENT_NOTE_PREFIX } from './q8-settle.service';
+import { DATABASE_SERVICE } from '../database/database.module';
+import type { DatabaseService } from '../database/database.service';
+import { CLOSURE_FLAGS, type ClosureFlagsService } from '../database/flags';
+import {
+  ReconciliationDrizzleRepository,
+  selectReconciliationReads,
+} from './reconciliation-drizzle.repository';
 
 /**
  * Stock-reconciliation FINDER (2026-10-30 directive §3/§4).
@@ -162,7 +169,11 @@ export interface ReconReport {
   checks: ReconCheck[];
 }
 
-export const RECEIVED_RETURN_STATUSES = ['RECEIVED', 'RESTOCKED', 'CLOSED'] as const;
+export const RECEIVED_RETURN_STATUSES = [
+  'RECEIVED',
+  'RESTOCKED',
+  'CLOSED',
+] as const;
 
 /**
  * Server-side bound on the Q4 detail string. The client collapses the
@@ -176,9 +187,17 @@ const Q4_TRUNCATED_MARKER = '… (truncated)';
 
 export function capQ4Detail(detail: string): string {
   if (detail.length <= Q4_DETAIL_MAX_CHARS) return detail;
-  return detail.slice(0, Q4_DETAIL_MAX_CHARS - Q4_TRUNCATED_MARKER.length) + Q4_TRUNCATED_MARKER;
+  return (
+    detail.slice(0, Q4_DETAIL_MAX_CHARS - Q4_TRUNCATED_MARKER.length) +
+    Q4_TRUNCATED_MARKER
+  );
 }
-const TERMINAL_ORDER_STATUSES = ['Delivered', 'Partial', 'Cancelled', 'Returned'];
+const TERMINAL_ORDER_STATUSES = [
+  'Delivered',
+  'Partial',
+  'Cancelled',
+  'Returned',
+];
 
 /**
  * The mode-change ledger evidence key (R6 branch (b)): products.service
@@ -228,10 +247,13 @@ export function computeManagedModeResidue(
     const note = sorted[i].note ?? '';
     if (note.startsWith(MODE_CHANGE_TO_IC_NOTE_PREFIX)) lastIdx = i;
   }
-  if (lastIdx < 0) return { residue: false, lastModeChangeAt: null, laterEntries: 0 };
+  if (lastIdx < 0)
+    return { residue: false, lastModeChangeAt: null, laterEntries: 0 };
   const laterEntries = sorted
     .slice(lastIdx + 1)
-    .filter((e) => !(e.note ?? '').startsWith(Q8_SETTLEMENT_NOTE_PREFIX)).length;
+    .filter(
+      (e) => !(e.note ?? '').startsWith(Q8_SETTLEMENT_NOTE_PREFIX),
+    ).length;
   return {
     residue: laterEntries > 0,
     lastModeChangeAt: sorted[lastIdx].performedAt
@@ -263,12 +285,42 @@ export function parseVerificationUnitKey(key: string): {
 @Injectable()
 export class ReconciliationFinderService {
   private readonly logger = new Logger(ReconciliationFinderService.name);
+  private readonly drizzleReads?: ReconciliationDrizzleRepository;
 
   constructor(
     private readonly prisma: PrismaService,
     private readonly stockRouter: StockRouterService,
     private readonly reconciliation: StockReconciliationService,
-  ) {}
+    // Optional (appended last) so existing tests/boot without the
+    // database modules keep working on Prisma (fail-to-Prisma);
+    // construction never connects (lazy pool). InventoryModule
+    // already imports DatabaseModule + ClosureFlagsModule.
+    @Optional() @Inject(DATABASE_SERVICE) database?: DatabaseService,
+    @Optional()
+    @Inject(CLOSURE_FLAGS)
+    private flags?: ClosureFlagsService,
+  ) {
+    this.drizzleReads = database
+      ? new ReconciliationDrizzleRepository(database)
+      : undefined;
+  }
+
+  /**
+   * Dual-path read selection (packet16-F, hr-schedule pattern):
+   * 'reconciliation.reads' via DRIZZLE_CLOSURES /
+   * DRIZZLE_CLOSURE_RECONCILIATION_READS (+ cohort), gated by
+   * DRIZZLE_DATABASE_ENABLED. Anything else is Prisma; rollback
+   * is flipping the flag off. ONLY the standalone report read
+   * is dual-pathed: apply()/fixAll() call buildReport() as the
+   * decision pre-read and post-run idempotency read of a write
+   * closure, so they pass { prismaPinned: true } and stay on
+   * Prisma even when the flag is on. Enabled but unwired throws
+   * rather than silently serving Prisma.
+   */
+  private drizzleRead(prismaPinned: boolean) {
+    if (prismaPinned) return null;
+    return selectReconciliationReads(this.flags, this.drizzleReads);
+  }
 
   private rowId(
     category: ReconCategory,
@@ -278,7 +330,13 @@ export class ReconciliationFinderService {
     variantId: string | null,
     layer: ReconLayer,
   ): string {
-    return [category, returnId ?? orderId, productId, variantId ?? '', layer].join('|');
+    return [
+      category,
+      returnId ?? orderId,
+      productId,
+      variantId ?? '',
+      layer,
+    ].join('|');
   }
 
   /** Σ managed RETURN adds for one return, keyed product|variant. */
@@ -295,7 +353,12 @@ export class ReconciliationFinderService {
         referenceId: { in: returnIds.map((id) => `return-${id}`) },
         direction: 'IN',
       },
-      select: { referenceId: true, productId: true, variantId: true, quantity: true },
+      select: {
+        referenceId: true,
+        productId: true,
+        variantId: true,
+        quantity: true,
+      },
     });
     for (const r of rows) {
       const key = `${r.referenceId}|${r.productId}|${r.variantId ?? ''}`;
@@ -317,7 +380,12 @@ export class ReconciliationFinderService {
         reason: { in: returnIds.map((id) => `return-${id}`) },
         direction: 'IN',
       },
-      select: { reason: true, productId: true, variantId: true, quantity: true },
+      select: {
+        reason: true,
+        productId: true,
+        variantId: true,
+        quantity: true,
+      },
     });
     for (const r of rows) {
       const key = `${r.reason}|${r.productId}|${r.variantId ?? ''}`;
@@ -345,7 +413,12 @@ export class ReconciliationFinderService {
         referenceId: { in: orderIds.map((id) => `return-${id}`) },
         direction: 'IN',
       },
-      select: { referenceId: true, productId: true, variantId: true, quantity: true },
+      select: {
+        referenceId: true,
+        productId: true,
+        variantId: true,
+        quantity: true,
+      },
     });
     for (const r of rows) {
       const key = `${r.referenceId}|${r.productId}|${r.variantId ?? ''}`;
@@ -371,7 +444,12 @@ export class ReconciliationFinderService {
         reason: { in: orderIds.map((id) => `return-${id}`) },
         direction: 'IN',
       },
-      select: { reason: true, productId: true, variantId: true, quantity: true },
+      select: {
+        reason: true,
+        productId: true,
+        variantId: true,
+        quantity: true,
+      },
     });
     for (const r of rows) {
       const key = `${r.reason}|${r.productId}|${r.variantId ?? ''}`;
@@ -431,7 +509,9 @@ export class ReconciliationFinderService {
       return Number.isNaN(d.getTime()) ? null : d;
     };
     const actorOf = (e: any | null): string | null =>
-      typeof e?.performedBy === 'string' && e.performedBy ? e.performedBy : null;
+      typeof e?.performedBy === 'string' && e.performedBy
+        ? e.performedBy
+        : null;
     const pendingEntry = lastOf('Return Pending');
     const returnedEntry = lastOf('Returned');
     const pendingAt = parseTs(pendingEntry);
@@ -439,7 +519,12 @@ export class ReconciliationFinderService {
     const partialNote = [pendingEntry?.note, returnedEntry?.note].some(
       (n) => typeof n === 'string' && /partial/i.test(n),
     );
-    const base = { pendingAt, returnedAt, actor: null as string | null, reason: '' };
+    const base = {
+      pendingAt,
+      returnedAt,
+      actor: null as string | null,
+      reason: '',
+    };
 
     if (order.statusName === 'Returned') {
       if (!returnedEntry) {
@@ -515,46 +600,67 @@ export class ReconciliationFinderService {
     };
   }
 
-  async buildReport(): Promise<ReconReport> {
+  async buildReport(
+    opts: { prismaPinned?: boolean } = {},
+  ): Promise<ReconReport> {
+    const drizzle = this.drizzleRead(opts.prismaPinned === true);
+    const repo = drizzle?.repository;
+    const tid = drizzle?.tenantId as string;
     const imEnabled = await this.stockRouter.isInventoryManagementEnabled();
     const rows: ReconRow[] = [];
 
     // ── Received returns → R1 / R2 / R4(qty unknowable) ─────────────────
-    const returns = await this.prisma.return.findMany({
-      where: { status: { in: [...RECEIVED_RETURN_STATUSES] } },
-      select: {
-        id: true,
-        displayId: true,
-        orderId: true,
-        type: true,
-        status: true,
-        items: true,
-        stockReconciled: true,
-      },
-    });
+    const returns = repo
+      ? await repo.receivedReturns(tid, RECEIVED_RETURN_STATUSES)
+      : await this.prisma.return.findMany({
+          where: { status: { in: [...RECEIVED_RETURN_STATUSES] } },
+          select: {
+            id: true,
+            displayId: true,
+            orderId: true,
+            type: true,
+            status: true,
+            items: true,
+            stockReconciled: true,
+          },
+        });
     const returnIds = returns.map((r) => r.id);
     const orderIds = [...new Set(returns.map((r) => r.orderId))];
-    const [
+    const {
       managedRestored,
       physicalRestored,
       managedBlanket,
       physicalBlanket,
-    ] = await Promise.all([
-      this.managedRestoredByReturn(returnIds),
-      this.physicalRestoredByReturn(returnIds),
-      this.managedRestoredByOrder(orderIds),
-      this.physicalRestoredByOrder(orderIds),
-    ]);
+    } = repo
+      ? await repo.restoredMaps(tid, returnIds, orderIds)
+      : await (async () => {
+          const [a, b, c, d] = await Promise.all([
+            this.managedRestoredByReturn(returnIds),
+            this.physicalRestoredByReturn(returnIds),
+            this.managedRestoredByOrder(orderIds),
+            this.physicalRestoredByOrder(orderIds),
+          ]);
+          return {
+            managedRestored: a,
+            physicalRestored: b,
+            managedBlanket: c,
+            physicalBlanket: d,
+          };
+        })();
 
     const orders = orderIds.length
-      ? await this.prisma.order.findMany({
-          where: { id: { in: orderIds } },
-          select: {
-            id: true,
-            displayId: true,
-            items: { select: { productId: true, variantId: true, quantity: true } },
-          },
-        })
+      ? repo
+        ? await repo.ordersWithItems(tid, orderIds)
+        : await this.prisma.order.findMany({
+            where: { id: { in: orderIds } },
+            select: {
+              id: true,
+              displayId: true,
+              items: {
+                select: { productId: true, variantId: true, quantity: true },
+              },
+            },
+          })
       : [];
     const orderById = new Map(orders.map((o) => [o.id, o]));
 
@@ -565,10 +671,17 @@ export class ReconciliationFinderService {
       }
     }
     const products = productIds.size
-      ? await this.prisma.product.findMany({
-          where: { id: { in: [...productIds] } },
-          select: { id: true, name: true, availabilityMode: true, manageStock: true },
-        })
+      ? repo
+        ? await repo.productsByIds(tid, [...productIds])
+        : await this.prisma.product.findMany({
+            where: { id: { in: [...productIds] } },
+            select: {
+              id: true,
+              name: true,
+              availabilityMode: true,
+              manageStock: true,
+            },
+          })
       : [];
     const productById = new Map(products.map((p) => [p.id, p]));
 
@@ -581,30 +694,37 @@ export class ReconciliationFinderService {
     // physical shortage is report-only (R3), never an applicable R1/R2.
     const physicalEvidence = new Set<string>();
     if (orderIds.length) {
-      const [resv, comboResv] = await Promise.all([
-        this.prisma.physicalReservation.findMany({
-          where: { orderId: { in: orderIds } },
-          select: { orderId: true, productId: true, variantId: true },
-        }),
-        this.prisma.comboComponentPhysicalReservation.findMany({
-          where: { orderId: { in: orderIds } },
-          select: { orderId: true, productId: true, variantId: true },
-        }),
-      ]);
+      const { resv, comboResv } = repo
+        ? await repo.physicalReservations(tid, orderIds)
+        : await (async () => {
+            const [a, b] = await Promise.all([
+              this.prisma.physicalReservation.findMany({
+                where: { orderId: { in: orderIds } },
+                select: { orderId: true, productId: true, variantId: true },
+              }),
+              this.prisma.comboComponentPhysicalReservation.findMany({
+                where: { orderId: { in: orderIds } },
+                select: { orderId: true, productId: true, variantId: true },
+              }),
+            ]);
+            return { resv: a, comboResv: b };
+          })();
       for (const r of [...resv, ...comboResv]) {
         physicalEvidence.add(
           `${r.orderId}|${r.productId}|${r.variantId ?? ''}`,
         );
       }
       if (productIds.size) {
-        const deductions = await this.prisma.physicalInventoryLedger.findMany({
-          where: {
-            type: 'DEDUCTION',
-            direction: 'OUT',
-            productId: { in: [...productIds] },
-          },
-          select: { productId: true, variantId: true, reason: true },
-        });
+        const deductions = repo
+          ? await repo.physicalDeductions(tid, [...productIds])
+          : await this.prisma.physicalInventoryLedger.findMany({
+              where: {
+                type: 'DEDUCTION',
+                direction: 'OUT',
+                productId: { in: [...productIds] },
+              },
+              select: { productId: true, variantId: true, reason: true },
+            });
         for (const o of orders) {
           for (const d of deductions) {
             if (
@@ -633,22 +753,37 @@ export class ReconciliationFinderService {
         const good = qtyKnown ? Math.max(0, it.quantity - damaged) : 0;
         const orderedQty =
           order?.items.find(
-            (li) => li.productId === it.productId && (li.variantId ?? null) === variantId,
+            (li) =>
+              li.productId === it.productId &&
+              (li.variantId ?? null) === variantId,
           )?.quantity ?? (qtyKnown ? it.quantity : 0);
         const blanketManaged =
-          managedBlanket.get(`return-${r.orderId}|${it.productId}|${variantId ?? ''}`) ?? 0;
+          managedBlanket.get(
+            `return-${r.orderId}|${it.productId}|${variantId ?? ''}`,
+          ) ?? 0;
         const blanketPhysical =
-          physicalBlanket.get(`return-${r.orderId}|${it.productId}|${variantId ?? ''}`) ?? 0;
+          physicalBlanket.get(
+            `return-${r.orderId}|${it.productId}|${variantId ?? ''}`,
+          ) ?? 0;
         const restoredManaged =
-          (managedRestored.get(`return-${r.id}|${it.productId}|${variantId ?? ''}`) ?? 0) +
-          blanketManaged;
+          (managedRestored.get(
+            `return-${r.id}|${it.productId}|${variantId ?? ''}`,
+          ) ?? 0) + blanketManaged;
         const restoredPhysical =
-          (physicalRestored.get(`return-${r.id}|${it.productId}|${variantId ?? ''}`) ?? 0) +
-          blanketPhysical;
+          (physicalRestored.get(
+            `return-${r.id}|${it.productId}|${variantId ?? ''}`,
+          ) ?? 0) + blanketPhysical;
 
         if (!qtyKnown) {
           rows.push({
-            id: this.rowId('R4', r.id, r.orderId, it.productId, variantId, 'managed'),
+            id: this.rowId(
+              'R4',
+              r.id,
+              r.orderId,
+              it.productId,
+              variantId,
+              'managed',
+            ),
             category: 'R4',
             orderId: r.orderId,
             orderDisplayId: order?.displayId ?? '',
@@ -679,7 +814,8 @@ export class ReconciliationFinderService {
         const managedExpected =
           mode === 'MANAGED_STOCK' && product?.manageStock !== false;
         const physicalExpected =
-          imEnabled && (mode === 'MANAGED_STOCK' || mode === 'INVENTORY_CONTROLLED');
+          imEnabled &&
+          (mode === 'MANAGED_STOCK' || mode === 'INVENTORY_CONTROLLED');
         const missingManaged = managedExpected
           ? Math.min(Math.max(0, good - restoredManaged), orderedQty || good)
           : 0;
@@ -700,7 +836,14 @@ export class ReconciliationFinderService {
           missingPhysical > 0 && !physicalApplicable ? 0 : missingPhysical;
         if (missingPhysicalApplied < missingPhysical && missingManaged <= 0) {
           rows.push({
-            id: this.rowId('R3', r.id, r.orderId, it.productId, variantId, 'physical'),
+            id: this.rowId(
+              'R3',
+              r.id,
+              r.orderId,
+              it.productId,
+              variantId,
+              'physical',
+            ),
             category: 'R3',
             orderId: r.orderId,
             orderDisplayId: order?.displayId ?? '',
@@ -737,7 +880,14 @@ export class ReconciliationFinderService {
               ? 'managed'
               : 'physical';
         rows.push({
-          id: this.rowId(category, r.id, r.orderId, it.productId, variantId, layer),
+          id: this.rowId(
+            category,
+            r.id,
+            r.orderId,
+            it.productId,
+            variantId,
+            layer,
+          ),
           category,
           orderId: r.orderId,
           orderDisplayId: order?.displayId ?? '',
@@ -767,28 +917,40 @@ export class ReconciliationFinderService {
     }
 
     // ── R3: lingering managed flags on Cancelled/Returned orders ────────
-    const r3Orders = await this.prisma.order.findMany({
-      where: {
-        trashedAt: null,
-        status: { name: { in: ['Cancelled', 'Returned'] } },
-      },
-      select: {
-        id: true,
-        displayId: true,
-        status: { select: { name: true } },
-        items: {
+    const r3Orders = repo
+      ? await repo.r3Orders(tid)
+      : await this.prisma.order.findMany({
           where: {
-            OR: [{ managedStockReserved: true }, { managedStockDeducted: true }],
+            trashedAt: null,
+            status: { name: { in: ['Cancelled', 'Returned'] } },
           },
-          select: { productId: true, variantId: true, quantity: true },
-        },
-      },
-    });
+          select: {
+            id: true,
+            displayId: true,
+            status: { select: { name: true } },
+            items: {
+              where: {
+                OR: [
+                  { managedStockReserved: true },
+                  { managedStockDeducted: true },
+                ],
+              },
+              select: { productId: true, variantId: true, quantity: true },
+            },
+          },
+        });
     for (const o of r3Orders) {
       for (const li of o.items) {
         if (!li.productId) continue; // combo parent line — components handled below
         rows.push({
-          id: this.rowId('R3', null, o.id, li.productId, li.variantId ?? null, 'managed'),
+          id: this.rowId(
+            'R3',
+            null,
+            o.id,
+            li.productId,
+            li.variantId ?? null,
+            'managed',
+          ),
           category: 'R3',
           orderId: o.id,
           orderDisplayId: o.displayId,
@@ -811,32 +973,49 @@ export class ReconciliationFinderService {
         });
       }
     }
-    const r3Components = await this.prisma.orderItemComboComponent.findMany({
-      where: {
-        OR: [{ managedStockReserved: true }, { managedStockDeducted: true }],
-        orderItem: {
-          order: {
-            trashedAt: null,
-            status: { name: { in: ['Cancelled', 'Returned'] } },
+    const r3Components = repo
+      ? await repo.r3Components(tid)
+      : await this.prisma.orderItemComboComponent.findMany({
+          where: {
+            OR: [
+              { managedStockReserved: true },
+              { managedStockDeducted: true },
+            ],
+            orderItem: {
+              order: {
+                trashedAt: null,
+                status: { name: { in: ['Cancelled', 'Returned'] } },
+              },
+            },
           },
-        },
-      },
-      select: {
-        productId: true,
-        variantId: true,
-        totalQuantity: true,
-        orderItem: {
           select: {
-            orderId: true,
-            order: { select: { displayId: true, status: { select: { name: true } } } },
+            productId: true,
+            variantId: true,
+            totalQuantity: true,
+            orderItem: {
+              select: {
+                orderId: true,
+                order: {
+                  select: {
+                    displayId: true,
+                    status: { select: { name: true } },
+                  },
+                },
+              },
+            },
           },
-        },
-      },
-    });
+        });
     for (const c of r3Components) {
       if (!c.productId) continue;
       rows.push({
-        id: this.rowId('R3', null, c.orderItem.orderId, c.productId, c.variantId ?? null, 'managed'),
+        id: this.rowId(
+          'R3',
+          null,
+          c.orderItem.orderId,
+          c.productId,
+          c.variantId ?? null,
+          'managed',
+        ),
         category: 'R3',
         orderId: c.orderItem.orderId,
         orderDisplayId: c.orderItem.order.displayId,
@@ -860,10 +1039,12 @@ export class ReconciliationFinderService {
     }
 
     // ── R4: courier-reported return with NO Return record at all ────────
-    const returnedDispatches = await this.prisma.dispatch.findMany({
-      where: { status: 'RETURNED' },
-      select: { orderId: true },
-    });
+    const returnedDispatches = repo
+      ? await repo.returnedDispatchOrderIds(tid)
+      : await this.prisma.dispatch.findMany({
+          where: { status: 'RETURNED' },
+          select: { orderId: true },
+        });
     const dispatchOrderIds = [
       ...new Set(
         returnedDispatches
@@ -872,17 +1053,21 @@ export class ReconciliationFinderService {
       ),
     ];
     if (dispatchOrderIds.length) {
-      const withReturns = await this.prisma.return.findMany({
-        where: { orderId: { in: dispatchOrderIds } },
-        select: { orderId: true },
-      });
+      const withReturns = repo
+        ? await repo.returnOrderIds(tid, dispatchOrderIds)
+        : await this.prisma.return.findMany({
+            where: { orderId: { in: dispatchOrderIds } },
+            select: { orderId: true },
+          });
       const covered = new Set(withReturns.map((r) => r.orderId));
       const orphans = dispatchOrderIds.filter((id) => !covered.has(id));
       if (orphans.length) {
-        const orphanOrders = await this.prisma.order.findMany({
-          where: { id: { in: orphans } },
-          select: { id: true, displayId: true },
-        });
+        const orphanOrders = repo
+          ? await repo.orphanOrders(tid, orphans)
+          : await this.prisma.order.findMany({
+              where: { id: { in: orphans } },
+              select: { id: true, displayId: true },
+            });
         for (const o of orphanOrders) {
           rows.push({
             id: this.rowId('R4', null, o.id, '', null, 'managed'),
@@ -912,22 +1097,37 @@ export class ReconciliationFinderService {
     }
 
     // ── R6: stranded managed qty / mode-switch residue on IC products ──
-    const icStrandedProducts = await this.prisma.product.findMany({
-      where: { availabilityMode: 'INVENTORY_CONTROLLED' },
-      select: {
-        id: true,
-        name: true,
-        type: true,
-        managedStockQuantity: true,
-        variants: { select: { id: true, managedStockQuantity: true } },
-      },
-    });
+    const icStrandedProducts = repo
+      ? await repo.icProducts(tid)
+      : await this.prisma.product.findMany({
+          where: { availabilityMode: 'INVENTORY_CONTROLLED' },
+          select: {
+            id: true,
+            name: true,
+            type: true,
+            managedStockQuantity: true,
+            variants: { select: { id: true, managedStockQuantity: true } },
+          },
+        });
     if (icStrandedProducts.length) {
-      const icLedger = await this.prisma.managedStockLedger.findMany({
-        where: { productId: { in: icStrandedProducts.map((p) => p.id) } },
-        select: { productId: true, variantId: true, note: true, performedAt: true },
-      });
-      const ledgerByUnit = new Map<string, { note?: string | null; performedAt?: any }[]>();
+      const icLedger = repo
+        ? await repo.icLedger(
+            tid,
+            icStrandedProducts.map((p) => p.id),
+          )
+        : await this.prisma.managedStockLedger.findMany({
+            where: { productId: { in: icStrandedProducts.map((p) => p.id) } },
+            select: {
+              productId: true,
+              variantId: true,
+              note: true,
+              performedAt: true,
+            },
+          });
+      const ledgerByUnit = new Map<
+        string,
+        { note?: string | null; performedAt?: any }[]
+      >();
       for (const e of icLedger) {
         const key = `${e.productId}|${e.variantId ?? ''}`;
         const arr = ledgerByUnit.get(key) ?? [];
@@ -998,42 +1198,62 @@ export class ReconciliationFinderService {
     }
 
     // ── R7 (REPORT-ONLY): suspected legacy mirror copies in physical ──
-    const mirrorCandidates = await this.prisma.physicalInventory.findMany({
-      where: { quantity: { gt: 0 } },
-      select: {
-        id: true,
-        productId: true,
-        variantId: true,
-        warehouseId: true,
-        quantity: true,
-      },
-    });
+    const mirrorCandidates = repo
+      ? await repo.mirrorCandidates(tid)
+      : await this.prisma.physicalInventory.findMany({
+          where: { quantity: { gt: 0 } },
+          select: {
+            id: true,
+            productId: true,
+            variantId: true,
+            warehouseId: true,
+            quantity: true,
+          },
+        });
     if (mirrorCandidates.length) {
-      const [lots, physLedgerKeys] = await Promise.all([
-        this.prisma.costingLot.findMany({
-          select: { productId: true, variantId: true, warehouseId: true },
-        }),
-        this.prisma.physicalInventoryLedger.findMany({
-          select: { productId: true, variantId: true, warehouseId: true },
-        }),
-      ]);
-      const keyOf = (r: { productId: string; variantId: string | null; warehouseId: string }) =>
-        `${r.productId}|${r.variantId ?? ''}|${r.warehouseId}`;
+      const { lots, physLedgerKeys } = repo
+        ? await repo.originKeys(tid)
+        : await (async () => {
+            const [a, b] = await Promise.all([
+              this.prisma.costingLot.findMany({
+                select: { productId: true, variantId: true, warehouseId: true },
+              }),
+              this.prisma.physicalInventoryLedger.findMany({
+                select: { productId: true, variantId: true, warehouseId: true },
+              }),
+            ]);
+            return { lots: a, physLedgerKeys: b };
+          })();
+      const keyOf = (r: {
+        productId: string;
+        variantId: string | null;
+        warehouseId: string;
+      }) => `${r.productId}|${r.variantId ?? ''}|${r.warehouseId}`;
       const lotKeys = new Set(lots.map(keyOf));
       const ledgerKeys = new Set(physLedgerKeys.map(keyOf));
       const candidateProductIds = [
         ...new Set(mirrorCandidates.map((r) => r.productId)),
       ];
-      const candidateProducts = await this.prisma.product.findMany({
-        where: { id: { in: candidateProductIds } },
-        select: { id: true, name: true },
-      });
-      const candidateNameById = new Map(candidateProducts.map((p) => [p.id, p.name]));
+      const candidateProducts = repo
+        ? await repo.productNames(tid, candidateProductIds)
+        : await this.prisma.product.findMany({
+            where: { id: { in: candidateProductIds } },
+            select: { id: true, name: true },
+          });
+      const candidateNameById = new Map(
+        candidateProducts.map((p) => [p.id, p.name]),
+      );
       for (const r of mirrorCandidates) {
         const key = keyOf(r);
         if (lotKeys.has(key) || ledgerKeys.has(key)) continue;
         rows.push({
-          id: ['R7', r.productId, r.variantId ?? '', 'physical', r.warehouseId].join('|'),
+          id: [
+            'R7',
+            r.productId,
+            r.variantId ?? '',
+            'physical',
+            r.warehouseId,
+          ].join('|'),
           category: 'R7',
           orderId: '',
           orderDisplayId: '',
@@ -1063,42 +1283,56 @@ export class ReconciliationFinderService {
     }
 
     // ── R8: legacy orders with NO Return record (pre-Return-system) ────
-    const legacyOrders = await this.prisma.order.findMany({
-      where: {
-        trashedAt: null,
-        status: { name: { in: ['Return Pending', 'Returned', 'Damaged'] } },
-      },
-      select: {
-        id: true,
-        displayId: true,
-        timeline: true,
-        status: { select: { name: true } },
-        items: { select: { productId: true, quantity: true } },
-      },
-    });
+    const legacyOrders = repo
+      ? await repo.legacyOrders(tid)
+      : await this.prisma.order.findMany({
+          where: {
+            trashedAt: null,
+            status: { name: { in: ['Return Pending', 'Returned', 'Damaged'] } },
+          },
+          select: {
+            id: true,
+            displayId: true,
+            timeline: true,
+            status: { select: { name: true } },
+            items: { select: { productId: true, quantity: true } },
+          },
+        });
     if (legacyOrders.length) {
       const legacyIds = legacyOrders.map((o) => o.id);
-      const [existingReturns, partialDispatches] = await Promise.all([
-        this.prisma.return.findMany({
-          where: { orderId: { in: legacyIds } },
-          select: { orderId: true },
-        }),
-        this.prisma.dispatch.findMany({
-          where: { orderId: { in: legacyIds }, status: 'PARTIAL' },
-          select: { orderId: true },
-        }),
-      ]);
+      const { existingReturns, partialDispatches } = repo
+        ? await repo.legacyCoverage(tid, legacyIds)
+        : await (async () => {
+            const [a, b] = await Promise.all([
+              this.prisma.return.findMany({
+                where: { orderId: { in: legacyIds } },
+                select: { orderId: true },
+              }),
+              this.prisma.dispatch.findMany({
+                where: { orderId: { in: legacyIds }, status: 'PARTIAL' },
+                select: { orderId: true },
+              }),
+            ]);
+            return { existingReturns: a, partialDispatches: b };
+          })();
       const returnCovered = new Set(existingReturns.map((r) => r.orderId));
-      const partialDispatchOrders = new Set(partialDispatches.map((d) => d.orderId));
+      const partialDispatchOrders = new Set(
+        partialDispatches.map((d) => d.orderId),
+      );
       for (const o of legacyOrders) {
         if (returnCovered.has(o.id)) continue; // idempotency key: a Return row exists
         const statusName = (o.status as any)?.name ?? '';
-        const entries: any[] = Array.isArray(o.timeline) ? (o.timeline as any[]) : [];
+        const entries: any[] = Array.isArray(o.timeline)
+          ? (o.timeline as any[])
+          : [];
         const hasReturnedEntry = entries.some((e) => e?.status === 'Returned');
         // A Damaged order that never passed through Returned is not a
         // legacy-return candidate (damage-only flow, no return happened).
         if (statusName === 'Damaged' && !hasReturnedEntry) continue;
-        let cls = this.classifyLegacyReturn({ statusName, timeline: o.timeline });
+        let cls = this.classifyLegacyReturn({
+          statusName,
+          timeline: o.timeline,
+        });
         if (cls.kind !== 'human' && partialDispatchOrders.has(o.id)) {
           cls = {
             ...cls,
@@ -1112,11 +1346,16 @@ export class ReconciliationFinderService {
           cls = {
             ...cls,
             kind: 'human',
-            reason: 'the order has no lines — returned quantities are unknowable',
+            reason:
+              'the order has no lines — returned quantities are unknowable',
           };
         }
         const decisiveAt =
-          cls.kind === 'terminal' ? cls.returnedAt : cls.kind === 'pending' ? cls.pendingAt : null;
+          cls.kind === 'terminal'
+            ? cls.returnedAt
+            : cls.kind === 'pending'
+              ? cls.pendingAt
+              : null;
         const evidence =
           cls.kind === 'human'
             ? `R8-H (report-only): order status=${statusName}, NO Return record. ${cls.reason}. Never auto-backfilled.`
@@ -1146,7 +1385,10 @@ export class ReconciliationFinderService {
           productName: '(legacy return — no Return record)',
           variantId: null,
           layer: 'managed',
-          orderedQty: (o.items ?? []).reduce((s, li) => s + (li.quantity ?? 0), 0),
+          orderedQty: (o.items ?? []).reduce(
+            (s, li) => s + (li.quantity ?? 0),
+            0,
+          ),
           receivedGoodQty: 0,
           damagedQty: 0,
           alreadyRestoredManaged: 0,
@@ -1159,35 +1401,50 @@ export class ReconciliationFinderService {
     }
 
     // ── R5: out-of-scope counts (no rows, no action) ────────────────────
-    const [
+    const {
       pendingReturns,
       damagedOrders,
       partialWithoutRecord,
       alwaysModeProducts,
       icProducts,
-    ] = await Promise.all([
-      this.prisma.return.count({
-        where: { status: { in: ['REQUESTED', 'IN_TRANSIT', 'DELIVERED'] } },
-      }),
-      this.prisma.order.count({
-        where: { trashedAt: null, status: { name: 'Damaged' } },
-      }),
-      this.prisma.return.count({
-        where: {
-          type: 'PARTIAL',
-          status: { in: [...RECEIVED_RETURN_STATUSES] },
-          items: { equals: [] },
-        },
-      }),
-      this.prisma.product.count({
-        where: {
-          availabilityMode: { in: ['ALWAYS_IN_STOCK', 'ALWAYS_OUT_OF_STOCK'] },
-        },
-      }),
-      this.prisma.product.count({
-        where: { availabilityMode: 'INVENTORY_CONTROLLED' },
-      }),
-    ]);
+    } = repo
+      ? await repo.r5Counts(tid, RECEIVED_RETURN_STATUSES)
+      : await (async () => {
+          const [a, b, c, d, e] = await Promise.all([
+            this.prisma.return.count({
+              where: {
+                status: { in: ['REQUESTED', 'IN_TRANSIT', 'DELIVERED'] },
+              },
+            }),
+            this.prisma.order.count({
+              where: { trashedAt: null, status: { name: 'Damaged' } },
+            }),
+            this.prisma.return.count({
+              where: {
+                type: 'PARTIAL',
+                status: { in: [...RECEIVED_RETURN_STATUSES] },
+                items: { equals: [] },
+              },
+            }),
+            this.prisma.product.count({
+              where: {
+                availabilityMode: {
+                  in: ['ALWAYS_IN_STOCK', 'ALWAYS_OUT_OF_STOCK'],
+                },
+              },
+            }),
+            this.prisma.product.count({
+              where: { availabilityMode: 'INVENTORY_CONTROLLED' },
+            }),
+          ]);
+          return {
+            pendingReturns: a,
+            damagedOrders: b,
+            partialWithoutRecord: c,
+            alwaysModeProducts: d,
+            icProducts: e,
+          };
+        })();
     const r5: Record<string, number> = {
       returnPending: pendingReturns,
       damaged: damagedOrders,
@@ -1210,7 +1467,8 @@ export class ReconciliationFinderService {
     });
     checks.push({
       key: 'Q2',
-      label: 'Received returns without a matching physical RESTORATION (IM on, MANAGED_STOCK / INVENTORY_CONTROLLED)',
+      label:
+        'Received returns without a matching physical RESTORATION (IM on, MANAGED_STOCK / INVENTORY_CONTROLLED)',
       value: missingPhysicalRows.length,
       pass: missingPhysicalRows.length === 0,
       detail: imEnabled
@@ -1219,20 +1477,27 @@ export class ReconciliationFinderService {
     });
 
     // Q3 — negative available (all products + variants, physical rows)
-    const [negProducts, negVariants, negPhysical] = await Promise.all([
-      this.prisma.product.findMany({
-        select: { managedStockQuantity: true, reservedStock: true },
-      }),
-      this.prisma.productVariant.findMany({
-        select: { managedStockQuantity: true, reservedStock: true },
-      }),
-      this.prisma.physicalInventory.findMany({
-        select: { quantity: true, reservedQuantity: true },
-      }),
-    ]);
+    const { negProducts, negVariants, negPhysical } = repo
+      ? await repo.q3Inputs(tid)
+      : await (async () => {
+          const [a, b, c] = await Promise.all([
+            this.prisma.product.findMany({
+              select: { managedStockQuantity: true, reservedStock: true },
+            }),
+            this.prisma.productVariant.findMany({
+              select: { managedStockQuantity: true, reservedStock: true },
+            }),
+            this.prisma.physicalInventory.findMany({
+              select: { quantity: true, reservedQuantity: true },
+            }),
+          ]);
+          return { negProducts: a, negVariants: b, negPhysical: c };
+        })();
     const negCount =
-      negProducts.filter((p) => p.managedStockQuantity - p.reservedStock < 0).length +
-      negVariants.filter((v) => v.managedStockQuantity - v.reservedStock < 0).length +
+      negProducts.filter((p) => p.managedStockQuantity - p.reservedStock < 0)
+        .length +
+      negVariants.filter((v) => v.managedStockQuantity - v.reservedStock < 0)
+        .length +
       negPhysical.filter((p) => p.quantity - p.reservedQuantity < 0).length;
     checks.push({
       key: 'Q3',
@@ -1243,24 +1508,32 @@ export class ReconciliationFinderService {
     });
 
     // Q4 — managed/physical divergence (list only, never auto-fixed)
-    let q4Detail = 'IM is OFF — managed-only scope, no physical layer to diverge from.';
+    let q4Detail =
+      'IM is OFF — managed-only scope, no physical layer to diverge from.';
     let q4Value = 0;
     if (imEnabled) {
-      const managedProducts = await this.prisma.product.findMany({
-        where: { availabilityMode: 'MANAGED_STOCK' },
-        select: {
-          id: true,
-          name: true,
-          managedStockQuantity: true,
-          variants: { select: { managedStockQuantity: true } },
-        },
-      });
-      const phys = await this.prisma.physicalInventory.findMany({
-        select: { productId: true, quantity: true },
-      });
+      const { managedProducts, phys } = repo
+        ? await repo.q4Inputs(tid)
+        : {
+            managedProducts: await this.prisma.product.findMany({
+              where: { availabilityMode: 'MANAGED_STOCK' },
+              select: {
+                id: true,
+                name: true,
+                managedStockQuantity: true,
+                variants: { select: { managedStockQuantity: true } },
+              },
+            }),
+            phys: await this.prisma.physicalInventory.findMany({
+              select: { productId: true, quantity: true },
+            }),
+          };
       const physByProduct = new Map<string, number>();
       for (const p of phys) {
-        physByProduct.set(p.productId, (physByProduct.get(p.productId) ?? 0) + p.quantity);
+        physByProduct.set(
+          p.productId,
+          (physByProduct.get(p.productId) ?? 0) + p.quantity,
+        );
       }
       const divergent: string[] = [];
       for (const p of managedProducts) {
@@ -1272,7 +1545,9 @@ export class ReconciliationFinderService {
         if (managed !== physical) {
           q4Value++;
           if (divergent.length < 50) {
-            divergent.push(`${p.name}: managed=${managed} physical=${physical}`);
+            divergent.push(
+              `${p.name}: managed=${managed} physical=${physical}`,
+            );
           }
         }
       }
@@ -1283,7 +1558,8 @@ export class ReconciliationFinderService {
     }
     checks.push({
       key: 'Q4',
-      label: 'Managed/physical divergence for MANAGED_STOCK + IM ON products (list only)',
+      label:
+        'Managed/physical divergence for MANAGED_STOCK + IM ON products (list only)',
       value: q4Value,
       pass: null,
       detail: capQ4Detail(q4Detail),
@@ -1309,7 +1585,8 @@ export class ReconciliationFinderService {
     };
     checks.push({
       key: 'Q5',
-      label: 'Terminal/partial orders with lingering stock flags (S1 drift scan)',
+      label:
+        'Terminal/partial orders with lingering stock flags (S1 drift scan)',
       value: drifted.length,
       pass: drifted.length === 0,
       detail:
@@ -1327,16 +1604,21 @@ export class ReconciliationFinderService {
     });
 
     // Q6 — ACTIVE physical reservations on terminal orders
-    const [activeRes, activeComboRes] = await Promise.all([
-      this.prisma.physicalReservation.findMany({
-        where: { status: 'ACTIVE' },
-        select: { orderId: true },
-      }),
-      this.prisma.comboComponentPhysicalReservation.findMany({
-        where: { status: 'ACTIVE' },
-        select: { orderId: true },
-      }),
-    ]);
+    const { activeRes, activeComboRes } = repo
+      ? await repo.q6ActiveReservations(tid)
+      : await (async () => {
+          const [a, b] = await Promise.all([
+            this.prisma.physicalReservation.findMany({
+              where: { status: 'ACTIVE' },
+              select: { orderId: true },
+            }),
+            this.prisma.comboComponentPhysicalReservation.findMany({
+              where: { status: 'ACTIVE' },
+              select: { orderId: true },
+            }),
+          ]);
+          return { activeRes: a, activeComboRes: b };
+        })();
     const activeOrderIds = [
       ...new Set([
         ...activeRes.map((r) => r.orderId),
@@ -1345,13 +1627,19 @@ export class ReconciliationFinderService {
     ];
     let q6Value = 0;
     if (activeOrderIds.length) {
-      const terminal = await this.prisma.order.findMany({
-        where: {
-          id: { in: activeOrderIds },
-          status: { name: { in: TERMINAL_ORDER_STATUSES } },
-        },
-        select: { id: true },
-      });
+      const terminal = repo
+        ? await repo.q6TerminalOrders(
+            tid,
+            activeOrderIds,
+            TERMINAL_ORDER_STATUSES,
+          )
+        : await this.prisma.order.findMany({
+            where: {
+              id: { in: activeOrderIds },
+              status: { name: { in: TERMINAL_ORDER_STATUSES } },
+            },
+            select: { id: true },
+          });
       const terminalIds = new Set(terminal.map((o) => o.id));
       q6Value =
         activeRes.filter((r) => terminalIds.has(r.orderId)).length +
@@ -1362,29 +1650,37 @@ export class ReconciliationFinderService {
       label: 'ACTIVE physical reservations on terminal orders',
       value: q6Value,
       pass: q6Value === 0,
-      detail: 'Reservations still ACTIVE although their order reached a terminal status.',
+      detail:
+        'Reservations still ACTIVE although their order reached a terminal status.',
     });
 
     // Q7 — delivered lines still on estimated cost WITH a FULFILLMENT consumption
-    const estimatedLines = await this.prisma.orderItem.findMany({
-      where: {
-        costType: 'estimated',
-        order: { status: { name: 'Delivered' } },
-      },
-      select: { id: true, order: { select: { displayId: true } } },
-      take: 500,
-    });
+    const estimatedLines = repo
+      ? await repo.q7EstimatedLines(tid)
+      : await this.prisma.orderItem.findMany({
+          where: {
+            costType: 'estimated',
+            order: { status: { name: 'Delivered' } },
+          },
+          select: { id: true, order: { select: { displayId: true } } },
+          take: 500,
+        });
     let q7Value = 0;
     const q7List: string[] = [];
     if (estimatedLines.length) {
-      const consumptions = await this.prisma.costingLotConsumption.findMany({
-        where: {
-          type: 'FULFILLMENT',
-          referenceType: 'ORDER_ITEM',
-          referenceId: { in: estimatedLines.map((l) => l.id) },
-        },
-        select: { referenceId: true },
-      });
+      const consumptions = repo
+        ? await repo.q7Consumptions(
+            tid,
+            estimatedLines.map((l) => l.id),
+          )
+        : await this.prisma.costingLotConsumption.findMany({
+            where: {
+              type: 'FULFILLMENT',
+              referenceType: 'ORDER_ITEM',
+              referenceId: { in: estimatedLines.map((l) => l.id) },
+            },
+            select: { referenceId: true },
+          });
       const consumedIds = new Set(consumptions.map((c) => c.referenceId));
       for (const l of estimatedLines) {
         if (consumedIds.has(l.id)) {
@@ -1395,7 +1691,8 @@ export class ReconciliationFinderService {
     }
     checks.push({
       key: 'Q7',
-      label: "Delivered lines with costType='estimated' where a FULFILLMENT consumption exists",
+      label:
+        "Delivered lines with costType='estimated' where a FULFILLMENT consumption exists",
       value: q7Value,
       pass: null,
       detail:
@@ -1405,23 +1702,30 @@ export class ReconciliationFinderService {
     });
 
     // Q8 — ledger-vs-state verification re-run (S1 verifier, read-only)
-    const [ledgerUnits, physUnits] = await Promise.all([
-      this.prisma.managedStockLedger.findMany({
-        select: { productId: true, variantId: true },
-        distinct: ['productId', 'variantId'],
-        take: 1000,
-      }),
-      this.prisma.physicalInventory.findMany({
-        select: { productId: true, variantId: true },
-        distinct: ['productId', 'variantId'],
-        take: 1000,
-      }),
-    ]);
+    const { ledgerUnits, physUnits } = repo
+      ? await repo.q8Units(tid)
+      : await (async () => {
+          const [a, b] = await Promise.all([
+            this.prisma.managedStockLedger.findMany({
+              select: { productId: true, variantId: true },
+              distinct: ['productId', 'variantId'],
+              take: 1000,
+            }),
+            this.prisma.physicalInventory.findMany({
+              select: { productId: true, variantId: true },
+              distinct: ['productId', 'variantId'],
+              take: 1000,
+            }),
+          ]);
+          return { ledgerUnits: a, physUnits: b };
+        })();
     const keySet = new Set<string>();
     for (const u of [...ledgerUnits, ...physUnits]) {
       if (u.productId) keySet.add(`p:${u.productId}|${u.variantId ?? ''}`);
     }
-    const verification = await this.reconciliation.verifyStockIntegrity([...keySet]);
+    const verification = await this.reconciliation.verifyStockIntegrity([
+      ...keySet,
+    ]);
     // Name the failing units: a bare fail count cannot be acted on — the
     // next verification round (or a human with DB access) needs the unit
     // key plus what the ledger says vs what the state says. Capped like Q7.
@@ -1448,25 +1752,33 @@ export class ReconciliationFinderService {
           .filter((id): id is string => Boolean(id)),
       ),
     ];
-    const failingProducts = failingProductIds.length
-      ? await this.prisma.product.findMany({
-          where: { id: { in: failingProductIds } },
-          select: { id: true, name: true, sku: true },
-        })
-      : [];
-    const failingVariants = failingVariantIds.length
-      ? await this.prisma.productVariant.findMany({
-          where: { id: { in: failingVariantIds } },
-          select: { id: true, sku: true },
-        })
-      : [];
+    const { failingProducts, failingVariants } = repo
+      ? await repo.q8FailingNames(tid, failingProductIds, failingVariantIds)
+      : {
+          failingProducts: failingProductIds.length
+            ? await this.prisma.product.findMany({
+                where: { id: { in: failingProductIds } },
+                select: { id: true, name: true, sku: true },
+              })
+            : [],
+          failingVariants: failingVariantIds.length
+            ? await this.prisma.productVariant.findMany({
+                where: { id: { in: failingVariantIds } },
+                select: { id: true, sku: true },
+              })
+            : [],
+        };
     const failingProductById = new Map(failingProducts.map((p) => [p.id, p]));
     const failingVariantById = new Map(failingVariants.map((v) => [v.id, v]));
     const failingList = failingSlice
       .map((p) => {
         const { productId, variantId } = parseVerificationUnitKey(p.key);
-        const product = productId ? failingProductById.get(productId) : undefined;
-        const variant = variantId ? failingVariantById.get(variantId) : undefined;
+        const product = productId
+          ? failingProductById.get(productId)
+          : undefined;
+        const variant = variantId
+          ? failingVariantById.get(variantId)
+          : undefined;
         const sku = variant?.sku ?? product?.sku ?? null;
         const label = product
           ? `"${product.name}"${sku ? ` (SKU ${sku})` : ''}`
@@ -1491,7 +1803,8 @@ export class ReconciliationFinderService {
         'correctness — Q1/Q2 are the semantic proofs.',
     });
 
-    const count = (c: ReconCategory) => rows.filter((r) => r.category === c).length;
+    const count = (c: ReconCategory) =>
+      rows.filter((r) => r.category === c).length;
     return {
       generatedAt: new Date().toISOString(),
       imEnabled,
@@ -1504,8 +1817,10 @@ export class ReconciliationFinderService {
         R5: r5,
         R6: count('R6'),
         R7: count('R7'),
-        R8: rows.filter((r) => r.category === 'R8' && r.r8Kind !== 'human').length,
-        R8H: rows.filter((r) => r.category === 'R8' && r.r8Kind === 'human').length,
+        R8: rows.filter((r) => r.category === 'R8' && r.r8Kind !== 'human')
+          .length,
+        R8H: rows.filter((r) => r.category === 'R8' && r.r8Kind === 'human')
+          .length,
       },
       checks,
     };

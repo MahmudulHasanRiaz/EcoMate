@@ -1,8 +1,13 @@
+import { randomUUID } from 'node:crypto';
 import type { DatabaseService } from '../database/database.service';
 
 /**
- * Drizzle read path for tags (packet3, dual-path flag-off,
- * brands/categories pattern).
+ * Drizzle path for tags (packet3 reads; packet16-I writes,
+ * dual-path flag-off, brands/categories + blocked-entries pattern).
+ * 'tags.writes' covers create/update/remove/bulkDelete/merge,
+ * each in one read-write tenant tx (merge's ProductTag copy +
+ * productCount increment + delete were one Prisma $transaction
+ * and stay one tx here; no external calls).
  *
  * Why parameterized pure SQL on tx.query instead of the Drizzle query
  * builder: Boss's SQL-first principle (DECISIONS.md, PLAN-v3 §1.5) —
@@ -39,7 +44,7 @@ import type { DatabaseService } from '../database/database.service';
  * only narrow to the same rows.
  *
  * Failure contract: errors surface to the caller. There is no silent
- * fallback to Prisma on a Drizzle error — flipping the 'tags.reads'
+ * fallback to Prisma on a Drizzle error — flipping the 'tags.reads'/'tags.writes'
  * closure flag off is the rollback. Selection lives in TagsService
  * via ClosureFlagsService; this repository is flag-agnostic.
  */
@@ -134,6 +139,30 @@ const READ_OPTIONS = {
   operationClass: 'read',
 } as const;
 
+const WRITE_OPTIONS = {
+  accessMode: 'read-write',
+  operationClass: 'write',
+} as const;
+
+function p2025(what: string): Error & { code: string } {
+  const err = new Error(`Record to update not found (${what})`) as
+    Error & { code: string };
+  err.code = 'P2025';
+  return err;
+}
+
+function rethrowUniqueAsP2002(err: unknown): never {
+  if ((err as { code?: string })?.code === '23505') {
+    const mapped = new Error(
+      'Unique constraint failed (Tag tenant_id/name or tenant_id/slug)',
+    ) as Error & { code: string; cause?: unknown };
+    mapped.code = 'P2002';
+    mapped.cause = err;
+    throw mapped;
+  }
+  throw err;
+}
+
 export class TagsDrizzleRepository {
   constructor(private readonly database: Pick<DatabaseService, 'withTenant'>) {}
 
@@ -221,5 +250,125 @@ export class TagsDrizzleRepository {
       },
       READ_OPTIONS,
     );
+  }
+
+  // ── writes ('tags.writes', packet16-I) ──────────────────────────
+  // Explicit tenant_id=$1 everywhere; AS alias on INSERTs;
+  // @updatedAt bumped explicitly; id app-generated. Returning shape
+  // is the bare Prisma Tag row (create/update had no _count include).
+
+  /** create; null = slug already exists (service throws Conflict). */
+  async createTag(
+    tenantId: string, dto: { name: string; slug: string },
+  ): Promise<TagRow | null> {
+    try {
+      return await this.database.withTenant(tenantId, async (tx) => {
+        const existing = await tx.query(
+          `SELECT t.id FROM "Tag" t WHERE t.tenant_id = $1 AND t.slug = $2 LIMIT 1`,
+          [tenantId, dto.slug]);
+        if (existing.length > 0) return null;
+        const rows = await tx.query(
+          `INSERT INTO "Tag" AS t (tenant_id, id, name, slug, ` +
+            `"productCount", "createdAt", "updatedAt") VALUES ` +
+            `($1, $2, $3, $4, 0, (now() AT TIME ZONE 'UTC'), ` +
+            `(now() AT TIME ZONE 'UTC')) RETURNING ${TAG_COLUMNS}`,
+          [tenantId, randomUUID(), dto.name, dto.slug]);
+        return mapTagRow(rows[0]);
+      }, WRITE_OPTIONS);
+    } catch (err) { rethrowUniqueAsP2002(err); }
+  }
+
+  /**
+   * update; null = slug held by another tag (Conflict), missing id
+   * throws P2025 (service maps to NotFound). Only defined dto
+   * fields are set, as Prisma strips undefined.
+   */
+  async updateTag(
+    tenantId: string, id: string, dto: { name?: string; slug?: string },
+  ): Promise<TagRow | null> {
+    try {
+      return await this.database.withTenant(tenantId, async (tx) => {
+        const tag = await tx.query(
+          `SELECT t.id FROM "Tag" t WHERE t.tenant_id = $1 AND t.id = $2 LIMIT 1`,
+          [tenantId, id]);
+        if (tag.length === 0) throw p2025('Tag update');
+        if (dto.slug) {
+          const existing = await tx.query(
+            `SELECT t.id FROM "Tag" t WHERE t.tenant_id = $1 AND t.slug = $2 LIMIT 1`,
+            [tenantId, dto.slug]);
+          if (existing.length > 0 && existing[0].id !== id) return null;
+        }
+        const sets: string[] = [];
+        const params: unknown[] = [tenantId, id];
+        if (dto.name !== undefined) { params.push(dto.name); sets.push(`name = $${params.length}`); }
+        if (dto.slug !== undefined) { params.push(dto.slug); sets.push(`slug = $${params.length}`); }
+        sets.push(`"updatedAt" = (now() AT TIME ZONE 'UTC')`);
+        const rows = await tx.query(
+          `UPDATE "Tag" AS t SET ${sets.join(', ')} ` +
+            `WHERE t.tenant_id = $1 AND t.id = $2 RETURNING ${TAG_COLUMNS}`,
+          params);
+        if (rows.length === 0) throw p2025('Tag update');
+        return mapTagRow(rows[0]);
+      }, WRITE_OPTIONS);
+    } catch (err) { rethrowUniqueAsP2002(err); }
+  }
+
+  /** remove; 0 rows -> P2025. ProductTag rows cascade via FK. */
+  async deleteTag(tenantId: string, id: string): Promise<void> {
+    await this.database.withTenant(tenantId, async (tx) => {
+      const rows = await tx.query(
+        `DELETE FROM "Tag" WHERE tenant_id = $1 AND id = $2 RETURNING id`,
+        [tenantId, id]);
+      if (rows.length === 0) throw p2025('Tag delete');
+    }, WRITE_OPTIONS);
+  }
+
+  /** bulkDelete: deleteMany id IN ids -> affected count. */
+  async bulkDeleteTags(tenantId: string, ids: string[]): Promise<number> {
+    return this.database.withTenant(tenantId, async (tx) => {
+      const rows = await tx.query(
+        `DELETE FROM "Tag" WHERE tenant_id = $1 AND id = ANY($2::text[]) ` +
+          `RETURNING id`, [tenantId, ids]);
+      return rows.length;
+    }, WRITE_OPTIONS);
+  }
+
+  /**
+   * merge in one tx: copy ProductTag links not already on keep
+   * (INSERT..SELECT NOT EXISTS = Prisma's prefilter + createMany),
+   * productCount += moved (only when moved > 0, as Prisma), then
+   * delete remove (its links cascade). Any failure rolls the whole
+   * merge back. Returns which side was missing, if any.
+   */
+  async mergeTags(
+    tenantId: string, keepId: string, removeId: string,
+  ): Promise<'ok' | 'keep-not-found' | 'remove-not-found'> {
+    return this.database.withTenant(tenantId, async (tx) => {
+      const found = await tx.query(
+        `SELECT t.id FROM "Tag" t WHERE t.tenant_id = $1 AND t.id = ANY($2::text[])`,
+        [tenantId, [keepId, removeId]]);
+      const ids = new Set(found.map((r) => r.id as string));
+      if (!ids.has(keepId)) return 'keep-not-found';
+      if (!ids.has(removeId)) return 'remove-not-found';
+      const moved = await tx.query(
+        `INSERT INTO "ProductTag" AS pt (tenant_id, "productId", "tagId") ` +
+          `SELECT $1, src."productId", $2 FROM "ProductTag" src ` +
+          `WHERE src.tenant_id = $1 AND src."tagId" = $3 AND NOT EXISTS (` +
+          `SELECT 1 FROM "ProductTag" k WHERE k.tenant_id = $1 ` +
+          `AND k."tagId" = $2 AND k."productId" = src."productId") ` +
+          `RETURNING pt."productId"`,
+        [tenantId, keepId, removeId]);
+      if (moved.length > 0) {
+        await tx.query(
+          `UPDATE "Tag" SET "productCount" = "productCount" + $3, ` +
+            `"updatedAt" = (now() AT TIME ZONE 'UTC') ` +
+            `WHERE tenant_id = $1 AND id = $2`,
+          [tenantId, keepId, moved.length]);
+      }
+      await tx.query(
+        `DELETE FROM "Tag" WHERE tenant_id = $1 AND id = $2`,
+        [tenantId, removeId]);
+      return 'ok';
+    }, WRITE_OPTIONS);
   }
 }

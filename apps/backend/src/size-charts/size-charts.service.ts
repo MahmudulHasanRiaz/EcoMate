@@ -10,6 +10,7 @@ import type { DatabaseService } from '../database/database.service';
 import {
   CLOSURE_FLAGS,
   type ClosureFlagsService,
+  type ClosureKey,
 } from '../database/flags';
 import { getTenantContext, requireTenantId } from '../tenancy/tenant-context';
 import { CreateSizeChartDto, UpdateSizeChartDto } from './dto/size-chart.dto';
@@ -17,7 +18,7 @@ import { SizeChartsDrizzleRepository } from './size-charts-drizzle.repository';
 
 @Injectable()
 export class SizeChartsService {
-  private readonly drizzleReads?: SizeChartsDrizzleRepository;
+  private readonly drizzleRepo?: SizeChartsDrizzleRepository;
 
   /**
    * DatabaseService and ClosureFlagsService are optional so existing
@@ -33,7 +34,7 @@ export class SizeChartsService {
     @Inject(CLOSURE_FLAGS)
     private flags?: ClosureFlagsService,
   ) {
-    this.drizzleReads = database
+    this.drizzleRepo = database
       ? new SizeChartsDrizzleRepository(database)
       : undefined;
   }
@@ -54,7 +55,8 @@ export class SizeChartsService {
    * context requirement it did not have. Enabled but no
    * DatabaseService wired is a misconfiguration and throws — silently
    * serving Prisma would mask it, and a Drizzle error likewise
-   * surfaces instead of falling back. Writes stay on Prisma.
+   * surfaces instead of falling back. Writes have their own
+   * closure ('size-charts.writes', drizzleWrite below).
    *
    * 'size-charts.reads' is registered in closure-flags.registry.ts
    * with env companions (packet 4 integration); defaults off.
@@ -67,14 +69,47 @@ export class SizeChartsService {
     if (!this.flags?.isClosureEnabled('size-charts.reads', tenantId)) {
       return null;
     }
-    if (!this.drizzleReads) {
+    if (!this.drizzleRepo) {
       throw new Error(
         'Closure "size-charts.reads" is enabled but DatabaseService ' +
           'is not wired into SizeChartsModule; refusing to silently ' +
           'fall back to Prisma',
       );
     }
-    return { repository: this.drizzleReads, tenantId: requireTenantId() };
+    return { repository: this.drizzleRepo, tenantId: requireTenantId() };
+  }
+
+  /**
+   * Dual-path write selection (packet16-J, blocked-entries pattern):
+   * 'size-charts.writes' via DRIZZLE_CLOSURES /
+   * DRIZZLE_CLOSURE_SIZE_CHARTS_WRITES (+ optional
+   * DRIZZLE_CLOSURE_SIZE_CHARTS_WRITES_TENANTS cohort), gated by
+   * DRIZZLE_DATABASE_ENABLED. Default off = Prisma; rollback is
+   * flipping the flag off. The registry entry + env companions land
+   * in the packet16 integration packet (not touched here; the
+   * ClosureKey cast goes away then) — until registered, production
+   * warns + fails to Prisma and dev/test throw on the unknown key.
+   * Flags-unwired short-circuits before tenant context is touched.
+   */
+  private drizzleWrite(): {
+    repository: SizeChartsDrizzleRepository;
+    tenantId: string;
+  } | null {
+    if (!this.flags) return null;
+    const tenantId = getTenantContext()?.tenantId;
+    if (
+      !this.flags.isClosureEnabled('size-charts.writes' as ClosureKey, tenantId)
+    ) {
+      return null;
+    }
+    if (!this.drizzleRepo) {
+      throw new Error(
+        'Closure "size-charts.writes" is enabled but DatabaseService ' +
+          'is not wired into SizeChartsModule; refusing to silently ' +
+          'fall back to Prisma',
+      );
+    }
+    return { repository: this.drizzleRepo, tenantId: requireTenantId() };
   }
 
   async findAll() {
@@ -96,16 +131,31 @@ export class SizeChartsService {
     return chart;
   }
 
-  // Writes stay on Prisma and do NOT inherit the flipped findOne:
-  // update/remove probe with their own prisma.sizeChart.findFirst,
-  // so a flag flip changes no write-path read.
+  // Writes flip only under 'size-charts.writes' and never inherit
+  // the reads flag: with reads on / writes off, update/remove still
+  // probe with their own prisma.sizeChart.findFirst.
   async create(dto: CreateSizeChartDto) {
+    const drizzle = this.drizzleWrite();
+    if (drizzle) {
+      return drizzle.repository.create(drizzle.tenantId, dto);
+    }
     return this.prisma.sizeChart.create({
       data: dto as any,
     });
   }
 
   async update(id: string, dto: UpdateSizeChartDto) {
+    const drizzle = this.drizzleWrite();
+    if (drizzle) {
+      try {
+        return await drizzle.repository.update(drizzle.tenantId, id, dto);
+      } catch (err) {
+        if ((err as { code?: string } | null)?.code === 'P2025') {
+          throw new NotFoundException('Size chart not found');
+        }
+        throw err;
+      }
+    }
     const chart = await this.prisma.sizeChart.findFirst({ where: { id } });
     if (!chart) throw new NotFoundException('Size chart not found');
     return this.prisma.sizeChart.update({
@@ -115,6 +165,18 @@ export class SizeChartsService {
   }
 
   async remove(id: string) {
+    const drizzle = this.drizzleWrite();
+    if (drizzle) {
+      try {
+        await drizzle.repository.remove(drizzle.tenantId, id);
+      } catch (err) {
+        if ((err as { code?: string } | null)?.code === 'P2025') {
+          throw new NotFoundException('Size chart not found');
+        }
+        throw err;
+      }
+      return { message: 'Size chart deleted' };
+    }
     const chart = await this.prisma.sizeChart.findFirst({ where: { id } });
     if (!chart) throw new NotFoundException('Size chart not found');
     await this.prisma.sizeChart.delete({ where: { id } });

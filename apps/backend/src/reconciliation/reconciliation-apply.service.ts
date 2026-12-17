@@ -187,7 +187,7 @@ export class ReconciliationApplyService {
     const applied: string[] = [];
     const skipped: { id: string; reason: string }[] = [];
     try {
-      const report = await this.finder.buildReport();
+      const report = await this.finder.buildReport({ prismaPinned: true });
       const byId = new Map(report.rows.map((r) => [r.id, r]));
       for (const rowId of input.rowIds) {
         const row = byId.get(rowId);
@@ -248,7 +248,7 @@ export class ReconciliationApplyService {
         }
       }
 
-      const post = await this.finder.buildReport();
+      const post = await this.finder.buildReport({ prismaPinned: true });
       const remainingR1R2 = post.counts.R1 + post.counts.R2;
       const remainingR6 = post.counts.R6 ?? 0;
       const remainingR8 = post.counts.R8 ?? 0;
@@ -288,7 +288,13 @@ export class ReconciliationApplyService {
         },
       });
 
-      return { runId: run.id, applied, skipped, checks: post.checks, idempotency };
+      return {
+        runId: run.id,
+        applied,
+        skipped,
+        checks: post.checks,
+        idempotency,
+      };
     } catch (err) {
       await this.prisma.reconciliationRun.update({
         where: { id: run.id },
@@ -319,7 +325,10 @@ export class ReconciliationApplyService {
     performedBy: string,
   ): Promise<{ applied: true } | { applied: false; reason: string }> {
     if (!row.returnId) {
-      return { applied: false, reason: 'Row has no Return record to restore against.' };
+      return {
+        applied: false,
+        reason: 'Row has no Return record to restore against.',
+      };
     }
     const returnId = row.returnId;
     return this.prisma.$transaction(async (tx) => {
@@ -327,7 +336,8 @@ export class ReconciliationApplyService {
         where: { id: returnId },
         select: { id: true, orderId: true, items: true, status: true },
       });
-      if (!ret) return { applied: false, reason: 'Return record no longer exists.' };
+      if (!ret)
+        return { applied: false, reason: 'Return record no longer exists.' };
       // Re-validate the return is STILL in a received state at apply time —
       // the report may be stale (return re-opened / deleted since preview).
       if (
@@ -339,19 +349,30 @@ export class ReconciliationApplyService {
         };
       }
       const item = ((ret.items as any[]) ?? []).find(
-        (i) => i?.productId === row.productId && (i?.variantId ?? null) === row.variantId,
+        (i) =>
+          i?.productId === row.productId &&
+          (i?.variantId ?? null) === row.variantId,
       );
       if (!item || typeof item.quantity !== 'number') {
-        return { applied: false, reason: 'Return item quantity is no longer recorded.' };
+        return {
+          applied: false,
+          reason: 'Return item quantity is no longer recorded.',
+        };
       }
       const good = Math.max(0, item.quantity - (item.damagedQuantity ?? 0));
-      if (good <= 0) return { applied: false, reason: 'No good quantity to restore.' };
+      if (good <= 0)
+        return { applied: false, reason: 'No good quantity to restore.' };
 
       const product = await tx.product.findFirst({
         where: { id: row.productId },
-        select: { availabilityMode: true, warehouseId: true, manageStock: true },
+        select: {
+          availabilityMode: true,
+          warehouseId: true,
+          manageStock: true,
+        },
       });
-      if (!product) return { applied: false, reason: 'Product no longer exists.' };
+      if (!product)
+        return { applied: false, reason: 'Product no longer exists.' };
       const mode = product.availabilityMode as string;
 
       // Ordered quantity caps every restore (a return can never restore
@@ -359,12 +380,16 @@ export class ReconciliationApplyService {
       const order = await tx.order.findFirst({
         where: { id: ret.orderId },
         select: {
-          items: { select: { productId: true, variantId: true, quantity: true } },
+          items: {
+            select: { productId: true, variantId: true, quantity: true },
+          },
         },
       });
       const orderedQty =
         order?.items.find(
-          (li) => li.productId === row.productId && (li.variantId ?? null) === row.variantId,
+          (li) =>
+            li.productId === row.productId &&
+            (li.variantId ?? null) === row.variantId,
         )?.quantity ?? good;
 
       // Evidence includes BOTH key shapes: the per-return adds AND the
@@ -500,7 +525,8 @@ export class ReconciliationApplyService {
       if (existing) {
         return {
           applied: false,
-          reason: 'A Return record now exists for this order — already normalized.',
+          reason:
+            'A Return record now exists for this order — already normalized.',
         };
       }
       const order = await tx.order.findFirst({
@@ -527,7 +553,8 @@ export class ReconciliationApplyService {
       if (items.length === 0) {
         return {
           applied: false,
-          reason: 'Order has no lines — returned quantities are unknowable (R8-H).',
+          reason:
+            'Order has no lines — returned quantities are unknowable (R8-H).',
         };
       }
       const backfillActor = `reconcile-backfill:${performedBy}`;
@@ -538,7 +565,10 @@ export class ReconciliationApplyService {
       const createdBy = actorEmail ?? backfillActor;
 
       if (cls.kind === 'pending') {
-        const displayId = await this.generateBackfillDisplayId(tx, cls.pendingAt!);
+        const displayId = await this.generateBackfillDisplayId(
+          tx,
+          cls.pendingAt!,
+        );
         await tx.return.create({
           data: {
             orderId: row.orderId,
@@ -662,7 +692,8 @@ export class ReconciliationApplyService {
           });
         }
         const physicalExpected =
-          imEnabled && (mode === 'MANAGED_STOCK' || mode === 'INVENTORY_CONTROLLED');
+          imEnabled &&
+          (mode === 'MANAGED_STOCK' || mode === 'INVENTORY_CONTROLLED');
         const warehouseId = (it as any).warehouseId as string | undefined;
         if (physicalExpected && warehouseId) {
           const pi = await tx.physicalInventory.findFirst({
@@ -716,9 +747,14 @@ export class ReconciliationApplyService {
     return this.prisma.$transaction(async (tx) => {
       const product = await tx.product.findFirst({
         where: { id: row.productId },
-        select: { availabilityMode: true, type: true, managedStockQuantity: true },
+        select: {
+          availabilityMode: true,
+          type: true,
+          managedStockQuantity: true,
+        },
       });
-      if (!product) return { applied: false, reason: 'Product no longer exists.' };
+      if (!product)
+        return { applied: false, reason: 'Product no longer exists.' };
       if (product.availabilityMode !== 'INVENTORY_CONTROLLED') {
         return {
           applied: false,
@@ -734,7 +770,8 @@ export class ReconciliationApplyService {
           where: { id: row.variantId },
           select: { managedStockQuantity: true },
         });
-        if (!variant) return { applied: false, reason: 'Variant no longer exists.' };
+        if (!variant)
+          return { applied: false, reason: 'Variant no longer exists.' };
         qty = variant.managedStockQuantity;
       } else {
         qty = product.managedStockQuantity;
@@ -824,7 +861,9 @@ export class ReconciliationApplyService {
           status: { in: ['CONSUMED', 'RESTORED'] },
         },
         select: {
-          allocations: { select: { physicalInventoryId: true, quantity: true } },
+          allocations: {
+            select: { physicalInventoryId: true, quantity: true },
+          },
         },
       }),
       tx.comboComponentPhysicalReservation.findMany({
@@ -835,7 +874,9 @@ export class ReconciliationApplyService {
           status: { in: ['CONSUMED', 'RESTORED'] },
         },
         select: {
-          allocations: { select: { physicalInventoryId: true, quantity: true } },
+          allocations: {
+            select: { physicalInventoryId: true, quantity: true },
+          },
         },
       }),
     ]);
@@ -857,10 +898,12 @@ export class ReconciliationApplyService {
       );
       remaining -= n;
     }
-    const plan = [...planByRow.entries()].map(([physicalInventoryId, quantity]) => ({
-      physicalInventoryId,
-      quantity,
-    }));
+    const plan = [...planByRow.entries()].map(
+      ([physicalInventoryId, quantity]) => ({
+        physicalInventoryId,
+        quantity,
+      }),
+    );
     if (plan.length === 0) return { restored: 0 };
 
     // Costing lots first, grouped per warehouse: if a warehouse's lots

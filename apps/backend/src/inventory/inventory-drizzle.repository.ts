@@ -74,17 +74,22 @@ export function escapeLike(value: string): string {
 
 type Row = Record<string, unknown>;
 
-/** variantId -> [{ attributeValue: {id,value,attribute:{name}} }] */
+/**
+ * variantId -> full ProductVariantAttributeValue rows with nested
+ * attributeValue select (exact Prisma include shape in logs()).
+ */
 async function loadVariantLabels(
   tx: { query: (sql: string, params?: unknown[]) => Promise<Row[]> },
   tenantId: string,
   variantIds: string[],
-): Promise<Map<string, Array<{ attributeValue: Row }>>> {
-  const map = new Map<string, Array<{ attributeValue: Row }>>();
+): Promise<Map<string, Row[]>> {
+  const map = new Map<string, Row[]>();
   const ids = [...new Set(variantIds.filter(Boolean))];
   if (ids.length === 0) return map;
   const rows = await tx.query(
-    `SELECT pv."variantId" AS "variantId", av.id AS "avId", av.value AS value, ` +
+    `SELECT pv.tenant_id AS "tenantId", pv.id AS id, pv."variantId" AS "variantId", ` +
+      `pv."attributeValueId" AS "attributeValueId", ` +
+      `av.id AS "avId", av.value AS value, ` +
       `a.name AS "attributeName" ` +
       `FROM "ProductVariantAttributeValue" pv ` +
       `JOIN "AttributeValue" av ON av.id = pv."attributeValueId" AND av.tenant_id = $1 ` +
@@ -93,7 +98,11 @@ async function loadVariantLabels(
     [tenantId, ids],
   );
   for (const r of rows) {
-    const entry = {
+    const entry: Row = {
+      tenantId: r.tenantId,
+      id: r.id,
+      variantId: r.variantId,
+      attributeValueId: r.attributeValueId,
       attributeValue: {
         id: r.avId as string,
         value: r.value as string,
@@ -164,7 +173,7 @@ export class InventoryDrizzleRepository {
           `LEFT JOIN "Warehouse" w ON w.id = l."warehouseId" AND w.tenant_id = $1`;
 
         const rows = await tx.query(
-          `SELECT l.id, l."productId", l."variantId", l."warehouseId", l.quantity, ` +
+          `SELECT l.tenant_id AS "tenantId", l.id, l."productId", l."variantId", l."warehouseId", l.quantity, ` +
             `l.direction::text AS direction, l."stockBefore", l."stockAfter", ` +
             `l."reservedBefore", l."reservedAfter", l.type, l.reason, l."performedBy", ` +
             `l."unitCost"::text AS "unitCost", (l."createdAt" AT TIME ZONE 'UTC') AS "createdAt", ` +
@@ -185,6 +194,7 @@ export class InventoryDrizzleRepository {
           rows.map((r) => r.variantId as string),
         );
         const data = rows.map((r) => ({
+          tenantId: r.tenantId,
           id: r.id,
           productId: r.productId,
           variantId: r.variantId,

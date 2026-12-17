@@ -1,8 +1,10 @@
 import {
+  Inject,
   Injectable,
   Logger,
   OnModuleInit,
   OnModuleDestroy,
+  Optional,
 } from '@nestjs/common';
 import { PrismaService } from '../prisma/prisma.service';
 import { BlockedEntriesService } from '../blocked-entries/blocked-entries.service';
@@ -11,6 +13,15 @@ import { SecurityEventEmitterService } from '../security-dashboard/services/secu
 import { SecurityEventType } from '../security-dashboard/registries/event-type.registry';
 import { SecurityEventSource } from '../security-dashboard/registries/source.registry';
 import Redis from 'ioredis';
+import { DATABASE_SERVICE } from '../database/database.module';
+import type { DatabaseService } from '../database/database.service';
+import {
+  CLOSURE_FLAGS,
+  type ClosureFlagsService,
+  type ClosureKey,
+} from '../database/flags';
+import { getTenantContext, requireTenantId } from '../tenancy/tenant-context';
+import { SecurityDrizzleRepository } from './security-drizzle.repository';
 
 @Injectable()
 export class SecurityService implements OnModuleInit, OnModuleDestroy {
@@ -28,12 +39,24 @@ export class SecurityService implements OnModuleInit, OnModuleDestroy {
   >();
   private cleanupInterval: ReturnType<typeof setInterval>;
 
+  private readonly drizzleReads?: SecurityDrizzleRepository;
+
   constructor(
     private readonly prisma: PrismaService,
     private readonly blockedEntries: BlockedEntriesService,
     private readonly blockSettings: BlockSettingsService,
     private readonly eventEmitter: SecurityEventEmitterService,
+    // Optional (appended last) so existing tests/boot without the
+    // database modules keep working on Prisma (fail-to-Prisma);
+    // construction never connects (lazy pool).
+    @Optional() @Inject(DATABASE_SERVICE) database?: DatabaseService,
+    @Optional()
+    @Inject(CLOSURE_FLAGS)
+    private flags?: ClosureFlagsService,
   ) {
+    this.drizzleReads = database
+      ? new SecurityDrizzleRepository(database)
+      : undefined;
     this.cleanupInterval = setInterval(() => {
       this.cleanup().catch(() => {});
     }, 60_000);
@@ -314,8 +337,51 @@ export class SecurityService implements OnModuleInit, OnModuleDestroy {
     return result;
   }
 
+  /**
+   * Dual-path read selection (packet16-E substitute slice,
+   * hr-schedule pattern): 'security.reads' via DRIZZLE_CLOSURES
+   * / DRIZZLE_CLOSURE_SECURITY_READS (+ cohort), gated by
+   * DRIZZLE_DATABASE_ENABLED. Anything else is Prisma; rollback
+   * is flipping the flag off. Pure read only
+   * (getAutoBlockStats counts); rate-limit/block writes and
+   * the cleanup gate stay pinned. Enabled but unwired throws
+   * rather than silently serving Prisma — raised before
+   * getAutoBlockStats' zero-on-error catch so it can never
+   * degrade silently. The ClosureKey cast is pending the
+   * registry entry (parent packet integrates registry + env
+   * pass-throughs; do not enable before then).
+   */
+  private drizzleRead(): {
+    repository: SecurityDrizzleRepository;
+    tenantId: string;
+  } | null {
+    const tenantId = getTenantContext()?.tenantId;
+    if (
+      !this.flags?.isClosureEnabled(
+        'security.reads' as ClosureKey,
+        tenantId,
+      )
+    ) {
+      return null;
+    }
+    if (!this.drizzleReads) {
+      throw new Error(
+        'Closure "security.reads" is enabled but ' +
+          'DatabaseService is not wired into SecurityModule; ' +
+          'refusing to silently fall back to Prisma',
+      );
+    }
+    return { repository: this.drizzleReads, tenantId: requireTenantId() };
+  }
+
   async getAutoBlockStats() {
+    const drizzle = this.drizzleRead();
     try {
+      if (drizzle) {
+        return await drizzle.repository.getAutoBlockStats(
+          drizzle.tenantId,
+        );
+      }
       const [ipActive, ipAuto, phoneActive, phoneAuto] = await Promise.all([
         this.prisma.blockedIp.count({ where: { isActive: true } }),
         this.prisma.blockedIp.count({

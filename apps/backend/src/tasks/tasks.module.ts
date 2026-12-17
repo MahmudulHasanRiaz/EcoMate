@@ -6,7 +6,7 @@ import { TasksService } from './tasks.service';
 
 /**
  * DatabaseModule + ClosureFlagsModule are imported for the
- * closure-flag-gated Drizzle read path ('tasks.reads' via
+ * closure-flag-gated Drizzle paths ('tasks.reads'/'tasks.writes' via
  * DRIZZLE_CLOSURES / DRIZZLE_CLOSURE_TASKS_READS, gated by the
  * DRIZZLE_DATABASE_ENABLED master switch). Safe while flags are
  * off: DatabaseService construction never connects — the pg pool

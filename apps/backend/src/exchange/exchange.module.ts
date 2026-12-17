@@ -3,6 +3,8 @@ import { ExchangeController } from './exchange.controller';
 import { ExchangeService } from './exchange.service';
 import { OrdersModule } from '../orders/orders.module';
 import { ReturnsModule } from '../returns/returns.module';
+import { DatabaseModule } from '../database/database.module';
+import { ClosureFlagsModule } from '../database/flags';
 
 /**
  * Exchange Orders — replacement sales raised against an existing order.
@@ -17,6 +19,8 @@ import { ReturnsModule } from '../returns/returns.module';
   controllers: [ExchangeController],
   providers: [ExchangeService],
   exports: [ExchangeService],
-  imports: [OrdersModule, ReturnsModule],
+  // DatabaseModule + ClosureFlagsModule: 'exchange.reads'
+  // dual-path (default OFF, lazy pool — flag-off boot unchanged).
+  imports: [OrdersModule, ReturnsModule, DatabaseModule, ClosureFlagsModule],
 })
 export class ExchangeModule {}

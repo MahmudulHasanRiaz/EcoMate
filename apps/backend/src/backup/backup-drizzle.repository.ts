@@ -228,7 +228,11 @@ export class BackupDrizzleRepository {
         const rows = await tx.query(
           `SELECT ${COLUMNS} FROM "BackupJob" ` +
             `WHERE tenant_id = $1 ` +
+            // Prisma Json {not:null} excludes BOTH SQL NULL and
+            // JSON-null ('null'::jsonb) — packet16c golden vs
+            // real Prisma; plain IS NOT NULL would leak JSON-null.
             `AND type = ANY($2::text[]) AND manifest IS NOT NULL ` +
+            `AND manifest <> 'null'::jsonb ` +
             `ORDER BY "createdAt" DESC, id DESC LIMIT 100`,
           [tenantId, ['manual', 'tenant_snapshot']],
         );

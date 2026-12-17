@@ -1,15 +1,44 @@
+import { randomUUID } from 'node:crypto';
+import {
+  BadRequestException,
+  ConflictException,
+  NotFoundException,
+} from '@nestjs/common';
 import type { DatabaseService } from '../database/database.service';
+import type { TenantTx } from '../database/database.types';
 
 /**
- * Drizzle read path for expense categories (packet4, dual-path
- * flag-off, tags/suppliers pattern). Covers findAll + findOne reads
- * only; create/update/remove stay on Prisma (update/remove only
- * inherit the flipped findOne existence check — they were never
- * atomic with it on the Prisma path either, suppliers precedent).
+ * Drizzle path for expense categories (packet4 reads; packet16-J
+ * writes, dual-path flag-off, blocked-entries pattern). Reads:
+ * 'expense-categories.reads' (findAll + findOne). Writes:
+ * 'expense-categories.writes' (create/update/remove), each ONE
+ * read-write withTenant tx folding the Prisma path's slug/account/
+ * expense-count pre-checks into the same transaction as the write
+ * (Prisma legs were separate statements; folding only removes the
+ * check/write race window, outcomes/messages/order unchanged).
  * Expense money writes/reads are NOT touched here: the only
- * "Expense" access is the _count.expenses row count, no amount
- * column is ever selected, so there is no Decimal surface in this
- * closure at all.
+ * "Expense" access is the _count.expenses row count and the delete
+ * guard count, no amount column is ever selected, so there is no
+ * Decimal/money surface in this closure at all. accountId is a
+ * plain FK + type validation, never a journal/money posting.
+ *
+ * Write semantics matched to Prisma:
+ * - id app-generated (Prisma @default(uuid()) client-side);
+ *   createdAt = updatedAt = (now() AT TIME ZONE 'UTC') on insert,
+ *   updatedAt bumped explicitly on update (incl. all-undefined
+ *   data). Absent optional fields take the Prisma/DB defaults
+ *   (nullables NULL, isActive true, sortOrder 0, expenseKind
+ *   'unclassified'); explicit null binds NULL — accepted for
+ *   nullable columns, NOT NULL violation surfaces for the rest, as
+ *   Prisma validation rejected it. Undefined update fields strip.
+ * - create/update return the include shape (_count + account),
+ *   read back in the same tx after the write; remove returns the
+ *   plain deleted row (no include), as Prisma delete did.
+ * - Unique race (tenant_id,slug): 23505 -> code 'P2002'; FK race
+ *   (account deleted / expense inserted concurrently): 23503 ->
+ *   code 'P2003'; missing/other-tenant id: code 'P2025'. The
+ *   service maps these to the same HTTP outcomes the Prisma path
+ *   produced (409 slug / 400 referenced-record / 404 category).
  *
  * Why parameterized pure SQL on tx.query instead of the Drizzle query
  * builder: Boss's SQL-first principle (DECISIONS.md, PLAN-v3 §1.5) —
@@ -57,10 +86,10 @@ import type { DatabaseService } from '../database/database.service';
  * predicates here only narrow to the same rows.
  *
  * Failure contract: errors surface to the caller. There is no silent
- * fallback to Prisma on a Drizzle error — flipping the
- * 'expense-categories.reads' closure flag off is the rollback.
- * Selection lives in ExpenseCategoriesService via
- * ClosureFlagsService; this repository is flag-agnostic.
+ * fallback to Prisma on a Drizzle error — flipping the closure flag
+ * off is the rollback. Selection lives in
+ * ExpenseCategoriesService via ClosureFlagsService; this
+ * repository is flag-agnostic.
  */
 
 /**
@@ -132,8 +161,7 @@ const ACCOUNT_COLUMNS = [
   'a.name AS "account__name"',
 ].join(', ');
 
-const ACCOUNT_JOIN =
-  `LEFT JOIN "Account" a ON a.id = ec."accountId" AND a.tenant_id = $1`;
+const ACCOUNT_JOIN = `LEFT JOIN "Account" a ON a.id = ec."accountId" AND a.tenant_id = $1`;
 
 function toDate(value: unknown): Date {
   // pg returns a Date for timestamptz; a string can only arrive from
@@ -197,6 +225,65 @@ const READ_OPTIONS = {
   operationClass: 'read',
 } as const;
 
+const WRITE_OPTIONS = {
+  accessMode: 'read-write',
+  operationClass: 'write',
+} as const;
+
+const NOW_UTC = `(now() AT TIME ZONE 'UTC')`;
+
+/** Prisma-shaped coded error (P2002/P2003/P2025 parity, see header). */
+function codedError(code: string, message: string, cause?: unknown): Error {
+  const err = new Error(message) as Error & {
+    code: string;
+    cause?: unknown;
+  };
+  err.code = code;
+  if (cause !== undefined) err.cause = cause;
+  return err;
+}
+
+/** pg 23505/23503 -> Prisma P2002/P2003; anything else rethrows raw. */
+function rethrowPgAsPrisma(err: unknown): never {
+  const code = (err as { code?: string })?.code;
+  if (code === '23505') {
+    throw codedError(
+      'P2002',
+      'Unique constraint failed (expense_categories tenant/slug)',
+      err,
+    );
+  }
+  if (code === '23503') {
+    throw codedError('P2003', 'Foreign key constraint failed', err);
+  }
+  throw err;
+}
+
+export interface ExpenseCategoryWriteInput {
+  name?: string;
+  slug?: string;
+  description?: string | null;
+  icon?: string | null;
+  color?: string | null;
+  isActive?: boolean;
+  sortOrder?: number;
+  accountId?: string | null;
+  expenseKind?: string;
+}
+
+/** Writable columns (whitelist; identifiers never come from input). */
+const WRITE_FIELDS: Array<[keyof ExpenseCategoryWriteInput, string]> = [
+  ['name', 'name'],
+  ['slug', 'slug'],
+  ['description', 'description'],
+  ['icon', 'icon'],
+  ['color', 'color'],
+  ['expenseKind', '"expenseKind"'],
+  ['isActive', '"isActive"'],
+  ['sortOrder', '"sortOrder"'],
+  ['accountId', '"accountId"'],
+];
+
 export class ExpenseCategoriesDrizzleRepository {
   constructor(private readonly database: Pick<DatabaseService, 'withTenant'>) {}
 
@@ -253,6 +340,232 @@ export class ExpenseCategoriesDrizzleRepository {
           : null;
       },
       READ_OPTIONS,
+    );
+  }
+
+  /** Slug pre-check (create/update), Prisma check order preserved. */
+  private async assertSlugFree(
+    tx: TenantTx,
+    tenantId: string,
+    slug: string,
+    excludeId?: string,
+  ): Promise<void> {
+    const rows = await tx.query(
+      `SELECT ec.id FROM "expense_categories" ec ` +
+        `WHERE ec.tenant_id = $1 AND ec.slug = $2 LIMIT 1`,
+      [tenantId, slug],
+    );
+    if (rows.length > 0 && rows[0].id !== excludeId) {
+      throw new ConflictException(
+        `Category with slug "${slug}" already exists`,
+      );
+    }
+  }
+
+  /** accountId validation leg: exists in tenant + type 'expense'. */
+  private async assertExpenseAccount(
+    tx: TenantTx,
+    tenantId: string,
+    accountId: string,
+  ): Promise<void> {
+    const rows = await tx.query(
+      `SELECT a.id, a.code, a.type::text AS type FROM "Account" a ` +
+        `WHERE a.tenant_id = $1 AND a.id = $2 LIMIT 1`,
+      [tenantId, accountId],
+    );
+    if (rows.length === 0) {
+      throw new NotFoundException(`Account ${accountId} not found`);
+    }
+    if (rows[0].type !== 'expense') {
+      throw new BadRequestException(
+        `Account "${rows[0].code}" is of type ${rows[0].type}, not expense`,
+      );
+    }
+  }
+
+  /** Include-shape read-back inside the write tx (create/update). */
+  private async selectWithInclude(
+    tx: TenantTx,
+    tenantId: string,
+    id: string,
+  ): Promise<ExpenseCategoryWithIncludeRow> {
+    const rows = await tx.query(
+      `SELECT ${EXPENSE_CATEGORY_COLUMNS}, ${EXPENSES_COUNT}, ` +
+        `${ACCOUNT_COLUMNS} ` +
+        `FROM "expense_categories" ec ${ACCOUNT_JOIN} ` +
+        `WHERE ec.tenant_id = $1 AND ec.id = $2 LIMIT 1`,
+      [tenantId, id],
+    );
+    if (rows.length === 0) {
+      throw codedError('P2025', 'Record not found (ExpenseCategory)');
+    }
+    return mapExpenseCategoryWithIncludeRow(rows[0]);
+  }
+
+  /**
+   * create leg: slug check -> account check -> INSERT -> include
+   * read-back, one tx. Defaults applied only for undefined (see
+   * header); name/slug are required by the DTO.
+   */
+  async create(
+    tenantId: string,
+    input: ExpenseCategoryWriteInput,
+  ): Promise<ExpenseCategoryWithIncludeRow> {
+    return this.database.withTenant(
+      tenantId,
+      async (tx) => {
+        await this.assertSlugFree(tx, tenantId, input.slug as string);
+        if (input.accountId) {
+          await this.assertExpenseAccount(tx, tenantId, input.accountId);
+        }
+        const id = randomUUID();
+        try {
+          await tx.query(
+            `INSERT INTO "expense_categories" AS ec ` +
+              `(tenant_id, id, name, slug, description, icon, color, ` +
+              `"expenseKind", "isActive", "sortOrder", "createdAt", ` +
+              `"updatedAt", "accountId") ` +
+              `VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, ` +
+              `${NOW_UTC}, ${NOW_UTC}, $11) RETURNING ec.id`,
+            [
+              tenantId,
+              id,
+              input.name,
+              input.slug,
+              input.description ?? null,
+              input.icon ?? null,
+              input.color ?? null,
+              input.expenseKind === undefined
+                ? 'unclassified'
+                : input.expenseKind,
+              input.isActive === undefined ? true : input.isActive,
+              input.sortOrder === undefined ? 0 : input.sortOrder,
+              input.accountId ?? null,
+            ],
+          );
+        } catch (err) {
+          rethrowPgAsPrisma(err);
+        }
+        return this.selectWithInclude(tx, tenantId, id);
+      },
+      WRITE_OPTIONS,
+    );
+  }
+
+  /**
+   * update leg: existence (P2025) -> slug check -> account check ->
+   * UPDATE ... RETURNING id (0 rows -> P2025) -> include read-back,
+   * one tx, Prisma check order. accountId null clears the link
+   * (validation skipped, as `if (dto.accountId)` did on Prisma).
+   */
+  async update(
+    tenantId: string,
+    id: string,
+    input: ExpenseCategoryWriteInput,
+  ): Promise<ExpenseCategoryWithIncludeRow> {
+    return this.database.withTenant(
+      tenantId,
+      async (tx) => {
+        const current = await tx.query(
+          `SELECT ec.id FROM "expense_categories" ec ` +
+            `WHERE ec.tenant_id = $1 AND ec.id = $2 LIMIT 1`,
+          [tenantId, id],
+        );
+        if (current.length === 0) {
+          throw codedError(
+            'P2025',
+            'Record to update not found (ExpenseCategory)',
+          );
+        }
+        if (input.slug) {
+          await this.assertSlugFree(tx, tenantId, input.slug, id);
+        }
+        if (input.accountId) {
+          await this.assertExpenseAccount(tx, tenantId, input.accountId);
+        }
+        const sets: string[] = [];
+        const params: unknown[] = [tenantId, id];
+        for (const [key, column] of WRITE_FIELDS) {
+          if (input[key] !== undefined) {
+            params.push(input[key]);
+            sets.push(`${column} = $${params.length}`);
+          }
+        }
+        sets.push(`"updatedAt" = ${NOW_UTC}`);
+        try {
+          const rows = await tx.query(
+            `UPDATE "expense_categories" AS ec SET ${sets.join(', ')} ` +
+              `WHERE ec.tenant_id = $1 AND ec.id = $2 RETURNING ec.id`,
+            params,
+          );
+          if (rows.length === 0) {
+            throw codedError(
+              'P2025',
+              'Record to update not found (ExpenseCategory)',
+            );
+          }
+        } catch (err) {
+          if ((err as { code?: string })?.code === 'P2025') throw err;
+          rethrowPgAsPrisma(err);
+        }
+        return this.selectWithInclude(tx, tenantId, id);
+      },
+      WRITE_OPTIONS,
+    );
+  }
+
+  /**
+   * remove leg: existence (P2025) -> expense count (tenant-scoped,
+   * as RLS scoped the Prisma count) -> DELETE ... RETURNING plain
+   * row (0 rows -> P2025), one tx. A cross-tenant Expense pointing
+   * here is invisible to the count but still FK-RESTRICTs the
+   * delete -> P2003, exactly as on the Prisma path.
+   */
+  async remove(tenantId: string, id: string): Promise<ExpenseCategoryRow> {
+    return this.database.withTenant(
+      tenantId,
+      async (tx) => {
+        const current = await tx.query(
+          `SELECT ec.id FROM "expense_categories" ec ` +
+            `WHERE ec.tenant_id = $1 AND ec.id = $2 LIMIT 1`,
+          [tenantId, id],
+        );
+        if (current.length === 0) {
+          throw codedError(
+            'P2025',
+            'Record to delete not found (ExpenseCategory)',
+          );
+        }
+        const counts = await tx.query<{ count: number }>(
+          `SELECT count(*)::int AS count FROM "Expense" e ` +
+            `WHERE e.tenant_id = $1 AND e."categoryId" = $2`,
+          [tenantId, id],
+        );
+        if (counts[0].count > 0) {
+          throw new ConflictException(
+            `Cannot delete: ${counts[0].count} expense(s) use this category`,
+          );
+        }
+        try {
+          const rows = await tx.query(
+            `DELETE FROM "expense_categories" AS ec ` +
+              `WHERE ec.tenant_id = $1 AND ec.id = $2 ` +
+              `RETURNING ${EXPENSE_CATEGORY_COLUMNS}`,
+            [tenantId, id],
+          );
+          if (rows.length === 0) {
+            throw codedError(
+              'P2025',
+              'Record to delete not found (ExpenseCategory)',
+            );
+          }
+          return mapExpenseCategoryRow(rows[0]);
+        } catch (err) {
+          if ((err as { code?: string })?.code === 'P2025') throw err;
+          rethrowPgAsPrisma(err);
+        }
+      },
+      WRITE_OPTIONS,
     );
   }
 }

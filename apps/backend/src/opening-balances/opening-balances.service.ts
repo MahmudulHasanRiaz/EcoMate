@@ -1,14 +1,67 @@
 import {
+  Inject,
   Injectable,
   NotFoundException,
   BadRequestException,
+  Optional,
 } from '@nestjs/common';
 import { PrismaService } from '../prisma/prisma.service';
 import { SetOpeningBalanceDto } from './dto/set-opening-balance.dto';
+import { DATABASE_SERVICE } from '../database/database.module';
+import type { DatabaseService } from '../database/database.service';
+import {
+  CLOSURE_FLAGS,
+  type ClosureFlagsService,
+} from '../database/flags';
+import { getTenantContext, requireTenantId } from '../tenancy/tenant-context';
+import { OpeningBalancesDrizzleRepository } from './opening-balances-drizzle.repository';
 
 @Injectable()
 export class OpeningBalancesService {
-  constructor(private prisma: PrismaService) {}
+  private readonly drizzleReads?: OpeningBalancesDrizzleRepository;
+
+  constructor(
+    private prisma: PrismaService,
+    // Optional (appended last) so existing tests/boot without the
+    // database modules keep working on Prisma (fail-to-Prisma);
+    // construction never connects (lazy pool).
+    @Optional() @Inject(DATABASE_SERVICE) database?: DatabaseService,
+    @Optional()
+    @Inject(CLOSURE_FLAGS)
+    private flags?: ClosureFlagsService,
+  ) {
+    this.drizzleReads = database
+      ? new OpeningBalancesDrizzleRepository(database)
+      : undefined;
+  }
+
+  /**
+   * Dual-path read selection (packet16-H, hr-schedule pattern):
+   * 'opening-balances.reads' via DRIZZLE_CLOSURES /
+   * DRIZZLE_CLOSURE_OPENING_BALANCES_READS (+ cohort), gated by
+   * DRIZZLE_DATABASE_ENABLED. Anything else is Prisma; rollback
+   * is flipping the flag off. Pure read only (getBalances);
+   * setBalance stays Prisma pinned incl. its account/period
+   * pre-reads. Enabled but unwired throws rather than silently
+   * serving Prisma.
+   */
+  private drizzleRead(): {
+    repository: OpeningBalancesDrizzleRepository;
+    tenantId: string;
+  } | null {
+    const tenantId = getTenantContext()?.tenantId;
+    if (!this.flags?.isClosureEnabled('opening-balances.reads', tenantId)) {
+      return null;
+    }
+    if (!this.drizzleReads) {
+      throw new Error(
+        'Closure "opening-balances.reads" is enabled but ' +
+          'DatabaseService is not wired into OpeningBalancesModule; ' +
+          'refusing to silently fall back to Prisma',
+      );
+    }
+    return { repository: this.drizzleReads, tenantId: requireTenantId() };
+  }
 
   async setBalance(dto: SetOpeningBalanceDto) {
     if (dto.debit > 0 && dto.credit > 0) {
@@ -65,6 +118,10 @@ export class OpeningBalancesService {
   }
 
   async getBalances(periodId: string) {
+    const drizzle = this.drizzleRead();
+    if (drizzle) {
+      return drizzle.repository.getBalances(drizzle.tenantId, periodId);
+    }
     return this.prisma.openingBalance.findMany({
       where: { periodId },
       include: { account: { select: { id: true, name: true, code: true } } },

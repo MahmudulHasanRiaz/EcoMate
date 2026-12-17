@@ -88,6 +88,11 @@ function makeDatabase(rows: Record<string, unknown>[] = [rawRow]) {
 
 /** Injected registry containing the key (not yet in the shipped one). */
 const REGISTERED = {
+  'tags.writes': {
+    owner: 'drizzle-migration',
+    description: 'Packet16-I write closure (default off in read tests).',
+    expiry: 'Remove with the tags Prisma write path at L3.',
+  },
   'tags.reads': {
     owner: 'drizzle-migration',
     description:

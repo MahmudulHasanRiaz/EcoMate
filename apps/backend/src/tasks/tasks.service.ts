@@ -12,7 +12,11 @@ import type { DatabaseService } from '../database/database.service';
 import {
   CLOSURE_FLAGS,
   type ClosureFlagsService,
+  type ClosureKey,
 } from '../database/flags';
+
+/** Packet16-I; registry/env entry lands at integration (cast goes then). */
+const TASKS_WRITES = 'tasks.writes' as ClosureKey;
 import { TasksDrizzleRepository } from './tasks-drizzle.repository';
 import { CreateTaskDto } from './dto/create-task.dto';
 import { UpdateTaskDto } from './dto/update-task.dto';
@@ -43,7 +47,7 @@ const TASK_INCLUDE = {
 
 @Injectable()
 export class TasksService {
-  private readonly drizzleReads?: TasksDrizzleRepository;
+  private readonly drizzleRepo?: TasksDrizzleRepository;
 
   /**
    * DatabaseService and ClosureFlagsService are optional (appended
@@ -59,7 +63,7 @@ export class TasksService {
     @Inject(CLOSURE_FLAGS)
     private flags?: ClosureFlagsService,
   ) {
-    this.drizzleReads = database
+    this.drizzleRepo = database
       ? new TasksDrizzleRepository(database)
       : undefined;
   }
@@ -73,8 +77,8 @@ export class TasksService {
    * off, cohort mismatch — is the Prisma path. Rollback is
    * flipping the closure flag off.
    *
-   * Scope is findAll/findOne ONLY. Every write and timer/time-entry
-   * mutation (including their internal existence checks) and the
+   * Scope is findAll/findOne ONLY (writes: 'tasks.writes' below).
+   * Every timer/time-entry mutation and the
    * getTimeEntries / getEmployeeTaskList / getProductivityReport
    * reads stay on Prisma. attachTaskIdentities (UserProfile via
    * Prisma) runs on both paths unchanged. See
@@ -101,14 +105,45 @@ export class TasksService {
     if (!this.flags?.isClosureEnabled('tasks.reads', tenantId)) {
       return null;
     }
-    if (!this.drizzleReads) {
+    if (!this.drizzleRepo) {
       throw new Error(
         'Closure "tasks.reads" is enabled but DatabaseService ' +
           'is not wired into TasksModule; refusing to silently ' +
           'fall back to Prisma',
       );
     }
-    return { repository: this.drizzleReads, tenantId: requireTenantId() };
+    return { repository: this.drizzleRepo, tenantId: requireTenantId() };
+  }
+
+  /**
+   * Dual-path write selection (packet16-I): 'tasks.writes' via
+   * DRIZZLE_CLOSURES / DRIZZLE_CLOSURE_TASKS_WRITES (+ cohort),
+   * master-gated, same fail-to-Prisma semantics as drizzleRead.
+   * Covers create/update/remove/bulkDelete/bulkUpdate only; the
+   * timer/time-entry state machine stays on Prisma.
+   */
+  private drizzleWrite(): {
+    repository: TasksDrizzleRepository;
+    tenantId: string;
+  } | null {
+    const tenantId = getTenantContext()?.tenantId;
+    if (!this.flags?.isClosureEnabled(TASKS_WRITES, tenantId)) return null;
+    if (!this.drizzleRepo) {
+      throw new Error(
+        'Closure "tasks.writes" is enabled but DatabaseService ' +
+          'is not wired into TasksModule; refusing to silently ' +
+          'fall back to Prisma',
+      );
+    }
+    return { repository: this.drizzleRepo, tenantId: requireTenantId() };
+  }
+
+  /** P2025 from the write repo = the Prisma-path NotFound. */
+  private async mapWriteNotFound<T>(fn: () => Promise<T>): Promise<T> {
+    try { return await fn(); } catch (err: any) {
+      if (err?.code === 'P2025') throw new NotFoundException('Task not found');
+      throw err;
+    }
   }
 
   /**
@@ -298,6 +333,24 @@ export class TasksService {
   }
 
   async create(dto: CreateTaskDto, userId: string) {
+    const drizzle = this.drizzleWrite();
+    if (drizzle) {
+      const today = new Date();
+      const prefix = `TASK-${String(today.getFullYear()).slice(2)}` +
+        `${String(today.getMonth() + 1).padStart(2, '0')}` +
+        `${String(today.getDate()).padStart(2, '0')}`;
+      const task = await drizzle.repository.createTask(
+        drizzle.tenantId, prefix, {
+          title: dto.title, status: dto.status, label: dto.label,
+          priority: dto.priority, assignee: dto.assignee,
+          assignedEmployeeId: dto.assignedEmployeeId ?? null,
+          estimatedMinutes: dto.estimatedMinutes ?? null,
+          description: dto.description,
+          dueDate: dto.dueDate ? new Date(dto.dueDate) : null,
+          createdById: userId,
+        });
+      return this.attachTaskIdentity(task);
+    }
     const displayId = await this.generateDisplayId();
     const task = await this.prisma.task.create({
       data: {
@@ -319,8 +372,11 @@ export class TasksService {
   }
 
   async update(id: string, dto: UpdateTaskDto) {
-    const task = await this.prisma.task.findFirst({ where: { id } });
-    if (!task) throw new NotFoundException('Task not found');
+    const drizzle = this.drizzleWrite();
+    if (!drizzle) {
+      const task = await this.prisma.task.findFirst({ where: { id } });
+      if (!task) throw new NotFoundException('Task not found');
+    }
 
     const data: any = {};
     if (dto.title !== undefined) data.title = dto.title;
@@ -333,11 +389,22 @@ export class TasksService {
     if (dto.description !== undefined) data.description = dto.description;
     if (dto.dueDate !== undefined) data.dueDate = new Date(dto.dueDate);
 
+    if (drizzle) {
+      const updated = await this.mapWriteNotFound(() =>
+        drizzle.repository.updateTask(drizzle.tenantId, id, data));
+      return this.attachTaskIdentity(updated);
+    }
     const updated = await this.prisma.task.update({ where: { id }, data, include: TASK_INCLUDE });
     return this.attachTaskIdentity(updated);
   }
 
   async remove(id: string) {
+    const drizzle = this.drizzleWrite();
+    if (drizzle) {
+      await this.mapWriteNotFound(() =>
+        drizzle.repository.deleteTask(drizzle.tenantId, id));
+      return { message: 'Task deleted successfully' };
+    }
     const task = await this.prisma.task.findFirst({ where: { id } });
     if (!task) throw new NotFoundException('Task not found');
     await this.prisma.task.delete({ where: { id } });
@@ -345,6 +412,11 @@ export class TasksService {
   }
 
   async bulkDelete(ids: string[]) {
+    const drizzle = this.drizzleWrite();
+    if (drizzle) {
+      const count = await drizzle.repository.bulkDeleteTasks(drizzle.tenantId, ids);
+      return { message: `${count} tasks deleted successfully` };
+    }
     const result = await this.prisma.task.deleteMany({ where: { id: { in: ids } } });
     return { message: `${result.count} tasks deleted successfully` };
   }
@@ -353,6 +425,11 @@ export class TasksService {
     const data: any = {};
     if (update.status) data.status = update.status;
     if (update.priority) data.priority = update.priority;
+    const drizzle = this.drizzleWrite();
+    if (drizzle) {
+      const count = await drizzle.repository.bulkUpdateTasks(drizzle.tenantId, ids, data);
+      return { message: `${count} tasks updated successfully` };
+    }
     const result = await this.prisma.task.updateMany({ where: { id: { in: ids } }, data });
     return { message: `${result.count} tasks updated successfully` };
   }

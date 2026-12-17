@@ -13,6 +13,7 @@ import type { DatabaseService } from '../database/database.service';
 import {
   CLOSURE_FLAGS,
   type ClosureFlagsService,
+  type ClosureKey,
 } from '../database/flags';
 import { getTenantContext, requireTenantId } from '../tenancy/tenant-context';
 import { ExpenseCategoriesDrizzleRepository } from './expense-categories-drizzle.repository';
@@ -23,7 +24,7 @@ import {
 
 @Injectable()
 export class ExpenseCategoriesService {
-  private readonly drizzleReads?: ExpenseCategoriesDrizzleRepository;
+  private readonly drizzleRepo?: ExpenseCategoriesDrizzleRepository;
 
   /**
    * DatabaseService and ClosureFlagsService are optional so existing
@@ -41,7 +42,7 @@ export class ExpenseCategoriesService {
     @Inject(CLOSURE_FLAGS)
     private flags?: ClosureFlagsService,
   ) {
-    this.drizzleReads = database
+    this.drizzleRepo = database
       ? new ExpenseCategoriesDrizzleRepository(database)
       : undefined;
   }
@@ -63,10 +64,11 @@ export class ExpenseCategoriesService {
    * never gains a tenant-context requirement it did not have.
    * Enabled but no DatabaseService wired is a misconfiguration and
    * throws — silently serving Prisma would mask it, and a Drizzle
-   * error likewise surfaces instead of falling back. Writes stay on
-   * Prisma; update/remove only inherit the flipped findOne existence
-   * check (they were never atomic with it on the Prisma path
-   * either). Expense money paths are not in this closure.
+   * error likewise surfaces instead of falling back. Writes have
+   * their own closure ('expense-categories.writes', drizzleWrite
+   * below); with reads on and writes off, update/remove only
+   * inherit the flipped findOne existence check. Expense money
+   * paths are not in either closure.
    *
    * 'expense-categories.reads' is registered in
    * closure-flags.registry.ts with env companions in the integration
@@ -80,14 +82,75 @@ export class ExpenseCategoriesService {
     if (!this.flags?.isClosureEnabled('expense-categories.reads', tenantId)) {
       return null;
     }
-    if (!this.drizzleReads) {
+    if (!this.drizzleRepo) {
       throw new Error(
         'Closure "expense-categories.reads" is enabled but ' +
           'DatabaseService is not wired into ExpenseCategoriesModule; ' +
           'refusing to silently fall back to Prisma',
       );
     }
-    return { repository: this.drizzleReads, tenantId: requireTenantId() };
+    return { repository: this.drizzleRepo, tenantId: requireTenantId() };
+  }
+
+  /**
+   * Dual-path write selection (packet16-J, blocked-entries pattern):
+   * 'expense-categories.writes' via DRIZZLE_CLOSURES /
+   * DRIZZLE_CLOSURE_EXPENSE_CATEGORIES_WRITES (+ optional
+   * DRIZZLE_CLOSURE_EXPENSE_CATEGORIES_WRITES_TENANTS cohort),
+   * gated by DRIZZLE_DATABASE_ENABLED. Default off = Prisma;
+   * rollback is flipping the flag off. The registry entry + env
+   * companions land in the packet16 integration packet (not touched
+   * here; the ClosureKey cast goes away then) — until registered,
+   * production warns + fails to Prisma and dev/test throw on the
+   * unknown key. Flags-unwired short-circuits before tenant context.
+   * Cache invalidation stays in the service, after the write tx
+   * commits — never inside it.
+   */
+  private drizzleWrite(): {
+    repository: ExpenseCategoriesDrizzleRepository;
+    tenantId: string;
+  } | null {
+    if (!this.flags) return null;
+    const tenantId = getTenantContext()?.tenantId;
+    if (
+      !this.flags.isClosureEnabled(
+        'expense-categories.writes' as ClosureKey,
+        tenantId,
+      )
+    ) {
+      return null;
+    }
+    if (!this.drizzleRepo) {
+      throw new Error(
+        'Closure "expense-categories.writes" is enabled but ' +
+          'DatabaseService is not wired into ExpenseCategoriesModule; ' +
+          'refusing to silently fall back to Prisma',
+      );
+    }
+    return { repository: this.drizzleRepo, tenantId: requireTenantId() };
+  }
+
+  /**
+   * Map the repository's Prisma-shaped coded errors to the HTTP
+   * outcomes the Prisma path produced: P2002 slug race -> 409 (the
+   * pre-check message), P2025 -> 404 category, P2003 FK race -> 400
+   * 'Referenced record not found.' (GlobalExceptionFilter's P2003
+   * mapping). Anything else rethrows untouched.
+   */
+  private mapWriteError(err: unknown, id?: string, slug?: string): never {
+    const code = (err as { code?: string } | null)?.code;
+    if (code === 'P2002' && slug) {
+      throw new ConflictException(
+        `Category with slug "${slug}" already exists`,
+      );
+    }
+    if (code === 'P2025' && id) {
+      throw new NotFoundException(`Expense category ${id} not found`);
+    }
+    if (code === 'P2003') {
+      throw new BadRequestException('Referenced record not found.');
+    }
+    throw err;
   }
 
   /**
@@ -108,6 +171,17 @@ export class ExpenseCategoriesService {
   };
 
   async create(dto: CreateExpenseCategoryDto) {
+    const drizzle = this.drizzleWrite();
+    if (drizzle) {
+      let created;
+      try {
+        created = await drizzle.repository.create(drizzle.tenantId, dto);
+      } catch (err) {
+        this.mapWriteError(err, undefined, dto.slug);
+      }
+      await this.invalidateAnalytics();
+      return created;
+    }
     const existing = await this.prisma.expenseCategory.findFirst({
       where: { slug: dto.slug },
     });
@@ -164,6 +238,17 @@ export class ExpenseCategoriesService {
     if (Object.keys(dto).length === 0) {
       throw new BadRequestException('No fields provided for update');
     }
+    const drizzle = this.drizzleWrite();
+    if (drizzle) {
+      let updated;
+      try {
+        updated = await drizzle.repository.update(drizzle.tenantId, id, dto);
+      } catch (err) {
+        this.mapWriteError(err, id, dto.slug);
+      }
+      await this.invalidateAnalytics();
+      return updated;
+    }
     await this.findOne(id);
     if (dto.slug) {
       const existing = await this.prisma.expenseCategory.findFirst({
@@ -197,6 +282,17 @@ export class ExpenseCategoriesService {
   }
 
   async remove(id: string) {
+    const drizzle = this.drizzleWrite();
+    if (drizzle) {
+      let deleted;
+      try {
+        deleted = await drizzle.repository.remove(drizzle.tenantId, id);
+      } catch (err) {
+        this.mapWriteError(err, id);
+      }
+      await this.invalidateAnalytics();
+      return deleted;
+    }
     await this.findOne(id);
     const count = await this.prisma.expense.count({
       where: { categoryId: id },

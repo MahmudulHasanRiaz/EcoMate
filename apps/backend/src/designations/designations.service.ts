@@ -8,18 +8,19 @@ import {
 import { PrismaService } from '../prisma/prisma.service';
 import { DATABASE_SERVICE } from '../database/database.module';
 import type { DatabaseService } from '../database/database.service';
-import { CLOSURE_FLAGS, type ClosureFlagsService } from '../database/flags';
 import {
-  getTenantContext,
-  requireTenantId,
-} from '../tenancy/tenant-context';
+  CLOSURE_FLAGS,
+  type ClosureFlagsService,
+  type ClosureKey,
+} from '../database/flags';
+import { getTenantContext, requireTenantId } from '../tenancy/tenant-context';
 import { DesignationsDrizzleRepository } from './designations-drizzle.repository';
 import { CreateDesignationDto } from './dto/create-designation.dto';
 import { UpdateDesignationDto } from './dto/update-designation.dto';
 
 @Injectable()
 export class DesignationsService {
-  private readonly drizzleReads?: DesignationsDrizzleRepository;
+  private readonly drizzleRepo?: DesignationsDrizzleRepository;
 
   /**
    * DatabaseService and ClosureFlagsService are optional so existing
@@ -31,10 +32,11 @@ export class DesignationsService {
   constructor(
     private prisma: PrismaService,
     @Optional() @Inject(DATABASE_SERVICE) database?: DatabaseService,
-    @Optional() @Inject(CLOSURE_FLAGS)
+    @Optional()
+    @Inject(CLOSURE_FLAGS)
     private flags?: ClosureFlagsService,
   ) {
-    this.drizzleReads = database
+    this.drizzleRepo = database
       ? new DesignationsDrizzleRepository(database)
       : undefined;
   }
@@ -55,10 +57,11 @@ export class DesignationsService {
    * context requirement it did not have. Enabled but no
    * DatabaseService wired is a misconfiguration and throws — silently
    * serving Prisma would mask it, and a Drizzle error likewise
-   * surfaces instead of falling back. Writes stay on Prisma;
-   * update/remove only inherit the flipped existence check via
-   * findOne (they were never atomic with it on the Prisma path
-   * either).
+   * surfaces instead of falling back. Writes have their own closure
+   * ('designations.writes', drizzleWrite below); with reads on and
+   * writes off, update/remove only inherit the flipped existence
+   * check via findOne (they were never atomic with it on the Prisma
+   * path either).
    */
   private drizzleRead(): {
     repository: DesignationsDrizzleRepository;
@@ -68,14 +71,50 @@ export class DesignationsService {
     if (!this.flags?.isClosureEnabled('designations.reads', tenantId)) {
       return null;
     }
-    if (!this.drizzleReads) {
+    if (!this.drizzleRepo) {
       throw new Error(
         'Closure "designations.reads" is enabled but DatabaseService ' +
           'is not wired into DesignationsModule; refusing to silently ' +
           'fall back to Prisma',
       );
     }
-    return { repository: this.drizzleReads, tenantId: requireTenantId() };
+    return { repository: this.drizzleRepo, tenantId: requireTenantId() };
+  }
+
+  /**
+   * Dual-path write selection (packet16-J, blocked-entries pattern):
+   * 'designations.writes' via DRIZZLE_CLOSURES /
+   * DRIZZLE_CLOSURE_DESIGNATIONS_WRITES (+ optional
+   * DRIZZLE_CLOSURE_DESIGNATIONS_WRITES_TENANTS cohort), gated by
+   * DRIZZLE_DATABASE_ENABLED. Default off = Prisma; rollback is
+   * flipping the flag off. The registry entry + env companions land
+   * in the packet16 integration packet (not touched here; the
+   * ClosureKey cast goes away then) — until registered, production
+   * warns + fails to Prisma and dev/test throw on the unknown key.
+   * Flags-unwired short-circuits before tenant context is touched.
+   */
+  private drizzleWrite(): {
+    repository: DesignationsDrizzleRepository;
+    tenantId: string;
+  } | null {
+    if (!this.flags) return null;
+    const tenantId = getTenantContext()?.tenantId;
+    if (
+      !this.flags.isClosureEnabled(
+        'designations.writes' as ClosureKey,
+        tenantId,
+      )
+    ) {
+      return null;
+    }
+    if (!this.drizzleRepo) {
+      throw new Error(
+        'Closure "designations.writes" is enabled but DatabaseService ' +
+          'is not wired into DesignationsModule; refusing to silently ' +
+          'fall back to Prisma',
+      );
+    }
+    return { repository: this.drizzleRepo, tenantId: requireTenantId() };
   }
 
   async findAll() {
@@ -101,14 +140,21 @@ export class DesignationsService {
 
   async create(dto: CreateDesignationDto) {
     const slug = dto.name.toLowerCase().replace(/\s+/g, '-');
-
-    const existing = await this.prisma.designation.findFirst({
-      where: { name: dto.name },
-    });
-    if (existing)
-      throw new ConflictException('Designation name already exists');
+    const drizzle = this.drizzleWrite();
 
     try {
+      if (drizzle) {
+        return await drizzle.repository.create(drizzle.tenantId, {
+          name: dto.name,
+          slug,
+          level: dto.level ?? 0,
+        });
+      }
+      const existing = await this.prisma.designation.findFirst({
+        where: { name: dto.name },
+      });
+      if (existing)
+        throw new ConflictException('Designation name already exists');
       return await this.prisma.designation.create({
         data: {
           name: dto.name,
@@ -128,6 +174,27 @@ export class DesignationsService {
   }
 
   async update(id: string, dto: UpdateDesignationDto) {
+    const data: any = { ...dto };
+    if (dto.name) {
+      data.slug = dto.name.toLowerCase().replace(/\s+/g, '-');
+    }
+
+    const drizzle = this.drizzleWrite();
+    if (drizzle) {
+      try {
+        return await drizzle.repository.update(drizzle.tenantId, id, data);
+      } catch (err) {
+        const code = (err as { code?: string } | null)?.code;
+        if (code === 'P2002') {
+          throw new ConflictException('Designation name already exists');
+        }
+        if (code === 'P2025') {
+          throw new NotFoundException('Designation not found');
+        }
+        throw err;
+      }
+    }
+
     await this.findOne(id);
 
     if (dto.name) {
@@ -136,11 +203,6 @@ export class DesignationsService {
       });
       if (existing && existing.id !== id)
         throw new ConflictException('Designation name already exists');
-    }
-
-    const data: any = { ...dto };
-    if (dto.name) {
-      data.slug = dto.name.toLowerCase().replace(/\s+/g, '-');
     }
 
     try {
@@ -157,6 +219,19 @@ export class DesignationsService {
   }
 
   async remove(id: string) {
+    const drizzle = this.drizzleWrite();
+    if (drizzle) {
+      try {
+        await drizzle.repository.remove(drizzle.tenantId, id);
+      } catch (err) {
+        if ((err as { code?: string } | null)?.code === 'P2025') {
+          throw new NotFoundException('Designation not found');
+        }
+        throw err;
+      }
+      return { message: 'Deleted' };
+    }
+
     await this.findOne(id);
 
     const employeeCount = await this.prisma.employee.count({

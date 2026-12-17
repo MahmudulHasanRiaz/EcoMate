@@ -1,8 +1,28 @@
+import { randomUUID } from 'node:crypto';
 import type { DatabaseService } from '../database/database.service';
 
 /**
- * Drizzle read path for size-charts (packet4, dual-path flag-off,
- * tags/cms-pages pattern).
+ * Drizzle path for size-charts (packet4 reads; packet16-J writes,
+ * dual-path flag-off, blocked-entries pattern). Reads:
+ * 'size-charts.reads'. Writes: 'size-charts.writes' —
+ * create/update/remove, each ONE read-write withTenant tx. The
+ * Prisma update/remove findFirst existence probe folds into the
+ * write itself: UPDATE/DELETE ... RETURNING with 0 rows throws
+ * code 'P2025' (Prisma update/delete shape), which the service
+ * maps to its 'Size chart not found' 404 — same outcome, no
+ * probe/write race window. No money/stock/exactly-once/
+ * external-in-tx surface; Category/Product sizeChartId SET NULLs
+ * via FK on delete, as on the Prisma path.
+ *
+ * Write semantics matched to Prisma: id app-generated (@default
+ * (uuid()) client-side); createdAt = updatedAt = (now() AT TIME
+ * ZONE 'UTC') on insert, updatedAt bumped explicitly on update
+ * (incl. empty data). Absent fields take defaults (description/
+ * image NULL, tableData DB default '[]', isActive true); explicit
+ * tableData null binds SQL NULL (Prisma Json null = DbNull);
+ * undefined update fields strip. tableData binds as JSON text
+ * cast ::jsonb — node-pg would otherwise send a JS array as a PG
+ * array literal, never JSON.
  *
  * Why parameterized pure SQL on tx.query instead of the Drizzle query
  * builder: Boss's SQL-first principle (DECISIONS.md, PLAN-v3 §1.5) —
@@ -41,10 +61,10 @@ import type { DatabaseService } from '../database/database.service';
  * narrows to the same rows.
  *
  * Failure contract: errors surface to the caller. There is no silent
- * fallback to Prisma on a Drizzle error — flipping the
- * 'size-charts.reads' closure flag off is the rollback. Selection
- * lives in SizeChartsService via ClosureFlagsService; this
- * repository is flag-agnostic. One inherited exception:
+ * fallback to Prisma on a Drizzle error — flipping the closure flag
+ * off is the rollback. Selection lives in SizeChartsService via
+ * ClosureFlagsService; this repository is flag-agnostic. One
+ * inherited exception:
  * findByProductSlug's pre-existing catch(() => null) around findOne
  * swallows Drizzle errors there too (documented in the service).
  */
@@ -92,9 +112,7 @@ function toDate(value: unknown): Date {
 }
 
 /** Map one raw tx.query row to the exact Prisma SizeChart row shape. */
-export function mapSizeChartRow(
-  row: Record<string, unknown>,
-): SizeChartRow {
+export function mapSizeChartRow(row: Record<string, unknown>): SizeChartRow {
   return {
     tenantId: row.tenantId as string,
     id: row.id as string,
@@ -113,6 +131,29 @@ const READ_OPTIONS = {
   accessMode: 'read-only',
   operationClass: 'read',
 } as const;
+
+const WRITE_OPTIONS = {
+  accessMode: 'read-write',
+  operationClass: 'write',
+} as const;
+
+const NOW_UTC = `(now() AT TIME ZONE 'UTC')`;
+
+function p2025(what: string): Error {
+  const err = new Error(`Record to ${what} not found (SizeChart)`) as Error & {
+    code: string;
+  };
+  err.code = 'P2025';
+  return err;
+}
+
+export interface SizeChartWriteInput {
+  name?: string;
+  description?: string | null;
+  image?: string | null;
+  tableData?: unknown;
+  isActive?: boolean;
+}
 
 export class SizeChartsDrizzleRepository {
   constructor(private readonly database: Pick<DatabaseService, 'withTenant'>) {}
@@ -162,6 +203,124 @@ export class SizeChartsDrizzleRepository {
         return rows.length > 0 ? mapSizeChartRow(rows[0]) : null;
       },
       READ_OPTIONS,
+    );
+  }
+
+  /** create leg: single INSERT ... RETURNING, Prisma defaults. */
+  async create(
+    tenantId: string,
+    input: SizeChartWriteInput,
+  ): Promise<SizeChartRow> {
+    return this.database.withTenant(
+      tenantId,
+      async (tx) => {
+        const rows =
+          input.tableData === undefined
+            ? await tx.query(
+                `INSERT INTO "SizeChart" AS s ` +
+                  `(tenant_id, id, name, description, image, ` +
+                  `"isActive", "createdAt", "updatedAt") ` +
+                  `VALUES ($1, $2, $3, $4, $5, $6, ${NOW_UTC}, ` +
+                  `${NOW_UTC}) RETURNING ${SIZE_CHART_COLUMNS}`,
+                [
+                  tenantId,
+                  randomUUID(),
+                  input.name,
+                  input.description ?? null,
+                  input.image ?? null,
+                  input.isActive === undefined ? true : input.isActive,
+                ],
+              )
+            : await tx.query(
+                `INSERT INTO "SizeChart" AS s ` +
+                  `(tenant_id, id, name, description, image, ` +
+                  `"tableData", "isActive", "createdAt", "updatedAt") ` +
+                  `VALUES ($1, $2, $3, $4, $5, $6::jsonb, $7, ` +
+                  `${NOW_UTC}, ${NOW_UTC}) ` +
+                  `RETURNING ${SIZE_CHART_COLUMNS}`,
+                [
+                  tenantId,
+                  randomUUID(),
+                  input.name,
+                  input.description ?? null,
+                  input.image ?? null,
+                  input.tableData === null
+                    ? null
+                    : JSON.stringify(input.tableData),
+                  input.isActive === undefined ? true : input.isActive,
+                ],
+              );
+        return mapSizeChartRow(rows[0]);
+      },
+      WRITE_OPTIONS,
+    );
+  }
+
+  /**
+   * update leg: UPDATE ... RETURNING; 0 rows (missing/other
+   * tenant) -> P2025. Only non-undefined fields SET; tableData
+   * binds JSON text ::jsonb (null -> SQL NULL).
+   */
+  async update(
+    tenantId: string,
+    id: string,
+    input: SizeChartWriteInput,
+  ): Promise<SizeChartRow> {
+    return this.database.withTenant(
+      tenantId,
+      async (tx) => {
+        const sets: string[] = [];
+        const params: unknown[] = [tenantId, id];
+        const fields: Array<
+          [keyof SizeChartWriteInput, string, (v: unknown) => unknown]
+        > = [
+          ['name', 'name', (v) => v],
+          ['description', 'description', (v) => v],
+          ['image', 'image', (v) => v],
+          [
+            'tableData',
+            '"tableData"',
+            (v) => (v === null ? null : JSON.stringify(v)),
+          ],
+          ['isActive', '"isActive"', (v) => v],
+        ];
+        for (const [key, column, bind] of fields) {
+          if (input[key] !== undefined) {
+            params.push(bind(input[key]));
+            sets.push(
+              key === 'tableData'
+                ? `${column} = $${params.length}::jsonb`
+                : `${column} = $${params.length}`,
+            );
+          }
+        }
+        sets.push(`"updatedAt" = ${NOW_UTC}`);
+        const rows = await tx.query(
+          `UPDATE "SizeChart" AS s SET ${sets.join(', ')} ` +
+            `WHERE s.tenant_id = $1 AND s.id = $2 ` +
+            `RETURNING ${SIZE_CHART_COLUMNS}`,
+          params,
+        );
+        if (rows.length === 0) throw p2025('update');
+        return mapSizeChartRow(rows[0]);
+      },
+      WRITE_OPTIONS,
+    );
+  }
+
+  /** remove leg: DELETE ... RETURNING id; 0 rows -> P2025. */
+  async remove(tenantId: string, id: string): Promise<void> {
+    return this.database.withTenant(
+      tenantId,
+      async (tx) => {
+        const rows = await tx.query(
+          `DELETE FROM "SizeChart" AS s ` +
+            `WHERE s.tenant_id = $1 AND s.id = $2 RETURNING s.id`,
+          [tenantId, id],
+        );
+        if (rows.length === 0) throw p2025('delete');
+      },
+      WRITE_OPTIONS,
     );
   }
 }

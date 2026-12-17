@@ -1,16 +1,19 @@
+import { randomUUID } from 'node:crypto';
 import type { DatabaseService } from '../database/database.service';
 
 /**
- * Drizzle read path for tasks (packet7, dual-path flag-off,
- * notifications pattern). Covers ONLY findAll (list + count) and
- * findOne (detail incl. its latest-20 timeEntries include).
+ * Drizzle path for tasks (packet7 reads; packet16-I writes,
+ * dual-path flag-off, notifications/blocked-entries pattern).
+ * 'tasks.reads' covers findAll/findOne; 'tasks.writes' covers
+ * create (incl. its generateDisplayId read, same tx), update,
+ * remove, bulkDelete and bulkUpdate.
  *
  * EXCLUSIONS — deliberately NOT converted, stay on Prisma:
- * - create/update/remove/bulkDelete/bulkUpdate and every timer /
- *   time-entry mutation (start/pause/resume/stop/logTime), including
- *   their internal existence checks and recalcActualMinutes /
- *   generateDisplayId reads. A write closure must never split
- *   across pools, and no write inherits the flipped findOne.
+ * - every timer / time-entry mutation (start/pause/resume/stop/
+ *   logTime) and recalcActualMinutes: a one-active-timer
+ *   exactly-once state machine (partial unique index + elapsed
+ *   computation), not plain CRUD; it gets its own closure/gate.
+ *   A write closure must never split across pools.
  * - getTimeEntries, getEmployeeTaskList and getProductivityReport:
  *   separate read closures (aggregate/report semantics), not part
  *   of 'tasks.reads' in this batch.
@@ -94,7 +97,7 @@ import type { DatabaseService } from '../database/database.service';
  *
  * Failure contract: errors surface to the caller. There is no
  * silent fallback to Prisma on a Drizzle error — flipping the
- * 'tasks.reads' closure flag off is the rollback. Selection lives
+ * 'tasks.reads'/'tasks.writes' closure flag off is the rollback. Selection lives
  * in TasksService via ClosureFlagsService; this repository is
  * flag-agnostic.
  */
@@ -395,6 +398,30 @@ const READ_OPTIONS = {
   operationClass: 'read',
 } as const;
 
+const WRITE_OPTIONS = {
+  accessMode: 'read-write',
+  operationClass: 'write',
+} as const;
+
+function p2025(what: string): Error & { code: string } {
+  const err = new Error(`Record to update not found (${what})`) as
+    Error & { code: string };
+  err.code = 'P2025';
+  return err;
+}
+
+function rethrowUniqueAsP2002(err: unknown): never {
+  if ((err as { code?: string })?.code === '23505') {
+    const mapped = new Error(
+      'Unique constraint failed (Task tenant_id/displayId)',
+    ) as Error & { code: string; cause?: unknown };
+    mapped.code = 'P2002';
+    mapped.cause = err;
+    throw mapped;
+  }
+  throw err;
+}
+
 export class TasksDrizzleRepository {
   constructor(private readonly database: Pick<DatabaseService, 'withTenant'>) {}
 
@@ -545,5 +572,161 @@ export class TasksDrizzleRepository {
       },
       READ_OPTIONS,
     );
+  }
+
+  // ── writes ('tasks.writes', packet16-I) ─────────────────────────
+  // One read-write tenant tx per operation; explicit tenant_id=$1;
+  // AS alias on INSERT; @updatedAt bumped explicitly (client-side in
+  // Prisma, no trigger yet); id app-generated (Prisma uuid() default
+  // is client-side). 0-row update/delete synthesises P2025 (the
+  // service maps it to its NotFoundException); a displayId race
+  // surfaces 23505 rethrown as P2002, as Prisma create would.
+
+  /**
+   * create + generateDisplayId in ONE tx (Prisma ran them as two
+   * pooled statements; same max+1 rule, same unique(tenant_id,
+   * displayId) race outcome). Prefix (TASK-YYMMDD, local date) is
+   * computed by the service exactly as generateDisplayId does.
+   * Undefined enum fields fall back to the schema defaults, as
+   * Prisma strips undefined keys before insert.
+   */
+  async createTask(
+    tenantId: string,
+    displayPrefix: string,
+    input: {
+      title: string;
+      status?: string;
+      label?: string;
+      priority?: string;
+      assignee?: string | null;
+      assignedEmployeeId: string | null;
+      estimatedMinutes: number | null;
+      description?: string | null;
+      dueDate: Date | null;
+      createdById: string;
+    },
+  ): Promise<TaskRow> {
+    const status = input.status
+      ? enumDbLabel(STATUS_DB_LABEL, 'status', input.status) : null;
+    const label = input.label
+      ? enumDbLabel(LABEL_DB_LABEL, 'label', input.label) : null;
+    const priority = input.priority
+      ? enumDbLabel(PRIORITY_DB_LABEL, 'priority', input.priority) : null;
+    try {
+      return await this.database.withTenant(tenantId, async (tx) => {
+        const last = await tx.query(
+          `SELECT t."displayId" FROM "Task" t WHERE t.tenant_id = $1 ` +
+            `AND t."displayId" LIKE $2 ESCAPE '\\' ` +
+            `ORDER BY t."displayId" DESC LIMIT 1`,
+          [tenantId, `${escapeLike(displayPrefix)}%`],
+        );
+        const nextNo = last.length
+          ? parseInt(String(last[0].displayId).split('-').pop() || '0') + 1
+          : 1;
+        const displayId =
+          `${displayPrefix}-${String(nextNo).padStart(4, '0')}`;
+        const id = randomUUID();
+        await tx.query(
+          `INSERT INTO "Task" AS t (tenant_id, id, "displayId", title, ` +
+            `status, label, priority, assignee, "assignedEmployeeId", ` +
+            `description, "dueDate", "estimatedMinutes", ` +
+            `"actualMinutes", "createdById", "createdAt", "updatedAt") ` +
+            `VALUES ($1, $2, $3, $4, COALESCE($5::"TaskStatus", 'todo'), ` +
+            `COALESCE($6::"TaskLabel", 'feature'), ` +
+            `COALESCE($7::"TaskPriority", 'medium'), $8, $9, $10, ` +
+            `($11::timestamptz AT TIME ZONE 'UTC'), $12, 0, $13, ` +
+            `(now() AT TIME ZONE 'UTC'), (now() AT TIME ZONE 'UTC'))`,
+          [tenantId, id, displayId, input.title, status, label, priority,
+           input.assignee ?? null, input.assignedEmployeeId,
+           input.description ?? null,
+           input.dueDate ? input.dueDate.toISOString() : null,
+           input.estimatedMinutes, input.createdById],
+        );
+        const rows = await tx.query(
+          `SELECT ${TASK_COLUMNS}, ${INCLUDE_COLUMNS} FROM "Task" t ` +
+            `${INCLUDE_JOINS} WHERE t.tenant_id = $1 AND t.id = $2 LIMIT 1`,
+          [tenantId, id],
+        );
+        return mapTaskRow(rows[0]);
+      }, WRITE_OPTIONS);
+    } catch (err) { rethrowUniqueAsP2002(err); }
+  }
+
+  /** update; only defined fields set (service strips undefined). */
+  async updateTask(
+    tenantId: string, id: string,
+    data: Record<string, unknown>,
+  ): Promise<TaskRow> {
+    const sets: string[] = [];
+    const params: unknown[] = [tenantId, id];
+    const bind = (v: unknown) => { params.push(v); return `$${params.length}`; };
+    const plain: Record<string, string> = {
+      title: 'title', assignee: 'assignee',
+      assignedEmployeeId: '"assignedEmployeeId"',
+      estimatedMinutes: '"estimatedMinutes"', description: 'description',
+    };
+    for (const [field, col] of Object.entries(plain)) {
+      if (data[field] !== undefined) sets.push(`${col} = ${bind(data[field])}`);
+    }
+    if (data.status !== undefined) sets.push(
+      `status = ${bind(enumDbLabel(STATUS_DB_LABEL, 'status', data.status as string))}::"TaskStatus"`);
+    if (data.label !== undefined) sets.push(
+      `label = ${bind(enumDbLabel(LABEL_DB_LABEL, 'label', data.label as string))}::"TaskLabel"`);
+    if (data.priority !== undefined) sets.push(
+      `priority = ${bind(enumDbLabel(PRIORITY_DB_LABEL, 'priority', data.priority as string))}::"TaskPriority"`);
+    if (data.dueDate !== undefined) sets.push(
+      `"dueDate" = (${bind((data.dueDate as Date).toISOString())}::timestamptz AT TIME ZONE 'UTC')`);
+    sets.push(`"updatedAt" = (now() AT TIME ZONE 'UTC')`);
+    return this.database.withTenant(tenantId, async (tx) => {
+      const rows = await tx.query(
+        `UPDATE "Task" SET ${sets.join(', ')} ` +
+          `WHERE tenant_id = $1 AND id = $2 RETURNING id`, params);
+      if (rows.length === 0) throw p2025('Task update');
+      const full = await tx.query(
+        `SELECT ${TASK_COLUMNS}, ${INCLUDE_COLUMNS} FROM "Task" t ` +
+          `${INCLUDE_JOINS} WHERE t.tenant_id = $1 AND t.id = $2 LIMIT 1`,
+        [tenantId, id]);
+      return mapTaskRow(full[0]);
+    }, WRITE_OPTIONS);
+  }
+
+  /** remove; 0 rows -> P2025. Time entries cascade via FK, as Prisma. */
+  async deleteTask(tenantId: string, id: string): Promise<void> {
+    await this.database.withTenant(tenantId, async (tx) => {
+      const rows = await tx.query(
+        `DELETE FROM "Task" WHERE tenant_id = $1 AND id = $2 RETURNING id`,
+        [tenantId, id]);
+      if (rows.length === 0) throw p2025('Task delete');
+    }, WRITE_OPTIONS);
+  }
+
+  /** bulkDelete: deleteMany id IN ids -> affected count. */
+  async bulkDeleteTasks(tenantId: string, ids: string[]): Promise<number> {
+    return this.database.withTenant(tenantId, async (tx) => {
+      const rows = await tx.query(
+        `DELETE FROM "Task" WHERE tenant_id = $1 AND id = ANY($2::text[]) ` +
+          `RETURNING id`, [tenantId, ids]);
+      return rows.length;
+    }, WRITE_OPTIONS);
+  }
+
+  /** bulkUpdate: updateMany status/priority -> affected count. */
+  async bulkUpdateTasks(
+    tenantId: string, ids: string[],
+    data: { status?: string; priority?: string },
+  ): Promise<number> {
+    const sets: string[] = [];
+    const params: unknown[] = [tenantId, ids];
+    if (data.status) { params.push(enumDbLabel(STATUS_DB_LABEL, 'status', data.status));
+      sets.push(`status = $${params.length}::"TaskStatus"`); }
+    if (data.priority) { params.push(enumDbLabel(PRIORITY_DB_LABEL, 'priority', data.priority));
+      sets.push(`priority = $${params.length}::"TaskPriority"`); }
+    sets.push(`"updatedAt" = (now() AT TIME ZONE 'UTC')`);
+    return this.database.withTenant(tenantId, async (tx) => {
+      const rows = await tx.query(
+        `UPDATE "Task" SET ${sets.join(', ')} WHERE tenant_id = $1 ` +
+          `AND id = ANY($2::text[]) RETURNING id`, params);
+      return rows.length;
+    }, WRITE_OPTIONS);
   }
 }

@@ -1,4 +1,5 @@
 import {
+  Inject,
   Injectable,
   NotFoundException,
   BadRequestException,
@@ -9,6 +10,14 @@ import { PaymentStatus } from '@prisma/client';
 import { CacheService } from '../cache/cache.service';
 import { CodMismatchService } from '../cod-mismatch/cod-mismatch.service';
 import { deriveOrderDue } from '../common/finance/order-due';
+import { DATABASE_SERVICE } from '../database/database.module';
+import type { DatabaseService } from '../database/database.service';
+import {
+  CLOSURE_FLAGS,
+  type ClosureFlagsService,
+} from '../database/flags';
+import { getTenantContext, requireTenantId } from '../tenancy/tenant-context';
+import { CustomerCreditDrizzleRepository } from './customer-credit-drizzle.repository';
 
 const round2 = (n: number) => Math.round(n * 100) / 100;
 
@@ -46,13 +55,54 @@ export interface GrantOverpaymentArgs {
  */
 @Injectable()
 export class CustomerCreditService {
+  private readonly drizzleReads?: CustomerCreditDrizzleRepository;
+
   constructor(
     private readonly prisma: PrismaService,
     @Optional() private readonly cache?: CacheService,
     // Shared COD alert recompute (Feature A) + analytics cache. Optional so
     // unit tests that build the service without them keep working.
     @Optional() private readonly codMismatch?: CodMismatchService,
-  ) {}
+    // Optional (appended last) so existing tests/boot without the
+    // database modules keep working on Prisma (fail-to-Prisma);
+    // construction never connects (lazy pool).
+    @Optional() @Inject(DATABASE_SERVICE) database?: DatabaseService,
+    @Optional()
+    @Inject(CLOSURE_FLAGS)
+    private flags?: ClosureFlagsService,
+  ) {
+    this.drizzleReads = database
+      ? new CustomerCreditDrizzleRepository(database)
+      : undefined;
+  }
+
+  /**
+   * Dual-path read selection (packet16-G, hr-schedule pattern):
+   * 'customer-credit.reads' via DRIZZLE_CLOSURES /
+   * DRIZZLE_CLOSURE_CUSTOMER_CREDIT_READS (+ cohort), gated by
+   * DRIZZLE_DATABASE_ENABLED. Anything else is Prisma; rollback
+   * is flipping the flag off. Pure reads only (balance,
+   * getProfile); grant/apply stay Prisma pinned incl. locks and
+   * balance re-reads. Enabled but unwired throws rather than
+   * silently serving Prisma.
+   */
+  private drizzleRead(): {
+    repository: CustomerCreditDrizzleRepository;
+    tenantId: string;
+  } | null {
+    const tenantId = getTenantContext()?.tenantId;
+    if (!this.flags?.isClosureEnabled('customer-credit.reads', tenantId)) {
+      return null;
+    }
+    if (!this.drizzleReads) {
+      throw new Error(
+        'Closure "customer-credit.reads" is enabled but ' +
+          'DatabaseService is not wired into CustomerCreditModule; ' +
+          'refusing to silently fall back to Prisma',
+      );
+    }
+    return { repository: this.drizzleReads, tenantId: requireTenantId() };
+  }
 
   /**
    * Post-dispatch COD alert refresh. Resilient — mirrors invalidateAnalytics:
@@ -75,6 +125,14 @@ export class CustomerCreditService {
   }
 
   async balance(customerId: string): Promise<number> {
+    const drizzle = this.drizzleRead();
+    if (drizzle) {
+      const sumText = await drizzle.repository.balanceSumText(
+        drizzle.tenantId,
+        customerId,
+      );
+      return round2(Number(sumText));
+    }
     const agg = await this.prisma.customerCreditEntry.aggregate({
       where: { customerId },
       _sum: { amount: true },
@@ -218,6 +276,14 @@ export class CustomerCreditService {
 
   /** Profile ledger: live balance + entries newest-first (Task 11 UI). */
   async getProfile(customerId: string) {
+    const drizzle = this.drizzleRead();
+    if (drizzle) {
+      const read = await drizzle.repository.profile(
+        drizzle.tenantId,
+        customerId,
+      );
+      return { balance: round2(Number(read.sumText)), entries: read.entries };
+    }
     const [agg, entries] = await Promise.all([
       this.prisma.customerCreditEntry.aggregate({
         where: { customerId },

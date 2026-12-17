@@ -510,6 +510,108 @@ export const CLOSURE_REGISTRY = {
       'commissions module read closures (packet15-F, reads only; engine crediting/reversals excluded) served by Drizzle instead of Prisma.',
     expiry: 'Remove with the commissions Prisma read path at L3.',
   },
+  'pos-analytics.reads': {
+    owner: 'drizzle-migration',
+    description:
+      'pos-analytics module reads closures (packet16, reads only) served by Drizzle instead of Prisma.',
+    expiry: 'Remove with the pos-analytics Prisma read path at L3.',
+  },
+  'shipment.reads': {
+    owner: 'drizzle-migration',
+    description:
+      'shipment module reads closures (packet16, reads only) served by Drizzle instead of Prisma.',
+    expiry: 'Remove with the shipment Prisma read path at L3.',
+  },
+  'accounts.reads': {
+    owner: 'drizzle-migration',
+    description:
+      'accounts module reads closures (packet16, reads only) served by Drizzle instead of Prisma.',
+    expiry: 'Remove with the accounts Prisma read path at L3.',
+  },
+  'security.reads': {
+    owner: 'drizzle-migration',
+    description:
+      'security module reads closures (packet16, reads only) served by Drizzle instead of Prisma.',
+    expiry: 'Remove with the security Prisma read path at L3.',
+  },
+  'cod-mismatch.reads': {
+    owner: 'drizzle-migration',
+    description:
+      'cod-mismatch module reads closures (packet16, reads only) served by Drizzle instead of Prisma.',
+    expiry: 'Remove with the cod-mismatch Prisma read path at L3.',
+  },
+  'opening-balances.reads': {
+    owner: 'drizzle-migration',
+    description:
+      'opening-balances module reads closures (packet16, reads only) served by Drizzle instead of Prisma.',
+    expiry: 'Remove with the opening-balances Prisma read path at L3.',
+  },
+  'payments.reads': {
+    owner: 'drizzle-migration',
+    description:
+      'payments module reads closures (packet16, reads only) served by Drizzle instead of Prisma.',
+    expiry: 'Remove with the payments Prisma read path at L3.',
+  },
+  'customer-credit.reads': {
+    owner: 'drizzle-migration',
+    description:
+      'customer-credit module reads closures (packet16, reads only) served by Drizzle instead of Prisma.',
+    expiry: 'Remove with the customer-credit Prisma read path at L3.',
+  },
+  'financial-periods.reads': {
+    owner: 'drizzle-migration',
+    description:
+      'financial-periods module reads closures (packet16, reads only) served by Drizzle instead of Prisma.',
+    expiry: 'Remove with the financial-periods Prisma read path at L3.',
+  },
+  'reconciliation.reads': {
+    owner: 'drizzle-migration',
+    description:
+      'reconciliation module reads closures (packet16, reads only) served by Drizzle instead of Prisma.',
+    expiry: 'Remove with the reconciliation Prisma read path at L3.',
+  },
+  'refunds.reads': {
+    owner: 'drizzle-migration',
+    description:
+      'refunds module reads closures (packet16, reads only) served by Drizzle instead of Prisma.',
+    expiry: 'Remove with the refunds Prisma read path at L3.',
+  },
+  'exchange.reads': {
+    owner: 'drizzle-migration',
+    description:
+      'exchange module reads closures (packet16, reads only) served by Drizzle instead of Prisma.',
+    expiry: 'Remove with the exchange Prisma read path at L3.',
+  },
+  'tasks.writes': {
+    owner: 'drizzle-migration',
+    description:
+      'tasks module writes closures (packet16, writes only) served by Drizzle instead of Prisma.',
+    expiry: 'Remove with the tasks Prisma write path at L3.',
+  },
+  'tags.writes': {
+    owner: 'drizzle-migration',
+    description:
+      'tags module writes closures (packet16, writes only) served by Drizzle instead of Prisma.',
+    expiry: 'Remove with the tags Prisma write path at L3.',
+  },
+  'designations.writes': {
+    owner: 'drizzle-migration',
+    description:
+      'designations module writes closures (packet16, writes only) served by Drizzle instead of Prisma.',
+    expiry: 'Remove with the designations Prisma write path at L3.',
+  },
+  'expense-categories.writes': {
+    owner: 'drizzle-migration',
+    description:
+      'expense-categories module writes closures (packet16, writes only) served by Drizzle instead of Prisma.',
+    expiry: 'Remove with the expense-categories Prisma write path at L3.',
+  },
+  'size-charts.writes': {
+    owner: 'drizzle-migration',
+    description:
+      'size-charts module writes closures (packet16, writes only) served by Drizzle instead of Prisma.',
+    expiry: 'Remove with the size-charts Prisma write path at L3.',
+  },
 } as const satisfies Record<string, ClosureDefinition>;
 
 export type ClosureKey = keyof typeof CLOSURE_REGISTRY;

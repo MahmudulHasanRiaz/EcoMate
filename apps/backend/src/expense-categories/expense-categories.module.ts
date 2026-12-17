@@ -7,17 +7,17 @@ import { ClosureFlagsModule } from '../database/flags';
 
 /**
  * DatabaseModule + ClosureFlagsModule are imported for the
- * closure-flag-gated Drizzle read path ('expense-categories.reads'
- * via DRIZZLE_CLOSURES / DRIZZLE_CLOSURE_EXPENSE_CATEGORIES_READS,
+ * closure-flag-gated Drizzle paths ('expense-categories.reads' +
+ * packet16-J 'expense-categories.writes' via DRIZZLE_CLOSURES /
+ * DRIZZLE_CLOSURE_EXPENSE_CATEGORIES_READS / _WRITES,
  * gated by the DRIZZLE_DATABASE_ENABLED master switch). Safe while
  * flags are off: DatabaseService construction never connects — the
  * pg pool is created lazily on the first withTenant call, which only
  * happens when the closure is enabled.
- * The 'expense-categories.reads' registry entry +
- * DRIZZLE_CLOSURE_EXPENSE_CATEGORIES_READS (+_TENANTS) companions in
- * docker-compose.yml, .env.example, apps/backend/.env.example and
- * portainer/portainer-stack.json land in the integration packet
- * (change-completeness rule); defaults are off (fail-to-Prisma).
+ * The 'expense-categories.writes' registry entry +
+ * DRIZZLE_CLOSURE_EXPENSE_CATEGORIES_WRITES (+_TENANTS) companions
+ * land in the packet16 integration packet (change-completeness
+ * rule); defaults are off (fail-to-Prisma).
  * PrismaModule is @Global but was already imported here before this
  * conversion; it is kept as-is rather than churned in a read-path
  * batch (suppliers precedent). CacheService comes from the @Global

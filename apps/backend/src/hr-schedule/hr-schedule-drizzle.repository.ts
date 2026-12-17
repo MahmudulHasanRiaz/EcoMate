@@ -119,7 +119,8 @@ export class HrScheduleDrizzleRepository {
             `u."firstName" AS "changedBy__firstName", ` +
             `u."lastName" AS "changedBy__lastName" ` +
             `FROM "EmploymentHistory" h ` +
-            `LEFT JOIN "UserProfile" u ON u.id = h."changedById" ` +
+            // UserProfile model is @@map("User"): physical table name.
+            `LEFT JOIN "User" u ON u.id = h."changedById" ` +
             `AND u.tenant_id = $1 ` +
             `WHERE h.tenant_id = $1 AND h."employeeId" = $2 ` +
             `ORDER BY h."effectiveFrom" DESC, h.id ASC ` +

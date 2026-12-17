@@ -176,6 +176,11 @@ function makeDatabase(responses: Record<string, unknown>[][] = [[rawTaskRow]]) {
 }
 
 const REGISTERED = {
+  'tasks.writes': {
+    owner: 'drizzle-migration',
+    description: 'Packet16-I write closure (default off in read tests).',
+    expiry: 'Remove with the tasks Prisma write path at L3.',
+  },
   'tasks.reads': {
     owner: 'drizzle-migration',
     description: 'Tasks module read closures served by Drizzle instead of Prisma.',

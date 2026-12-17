@@ -1,4 +1,5 @@
 import {
+  Inject,
   Injectable,
   NotFoundException,
   BadRequestException,
@@ -12,11 +13,20 @@ import { CacheService } from '../cache/cache.service';
 import { CodMismatchService } from '../cod-mismatch/cod-mismatch.service';
 import { CustomerCreditService } from '../customer-credit/customer-credit.service';
 import {
+  PAYMENT_SETTING_KEYS,
   PaymentSettings,
   parsePaymentSettings,
   readPaymentSettings,
   resolveEffectivePaymentSettings,
 } from './payment-settings';
+import { DATABASE_SERVICE } from '../database/database.module';
+import type { DatabaseService } from '../database/database.service';
+import {
+  CLOSURE_FLAGS,
+  type ClosureFlagsService,
+} from '../database/flags';
+import { getTenantContext, requireTenantId } from '../tenancy/tenant-context';
+import { PaymentsDrizzleRepository } from './payments-drizzle.repository';
 import {
   findConfiguredGateway,
   requireConfiguredGateway,
@@ -30,6 +40,8 @@ import { notifyBridgePaymentVerdict } from '../stores/bridge-notify';
 
 @Injectable()
 export class PaymentsService {
+  private readonly drizzleReads?: PaymentsDrizzleRepository;
+
   constructor(
     private readonly prisma: PrismaService,
     @Optional() private readonly cache?: CacheService,
@@ -46,7 +58,47 @@ export class PaymentsService {
     // Global in production; optional for unit constructions.
     @Optional() private readonly featureFlags?: FeatureFlagsService,
     @Optional() private readonly moduleRef?: ModuleRef,
-  ) {}
+    // Optional (appended last) so existing tests/boot without the
+    // database modules keep working on Prisma (fail-to-Prisma);
+    // construction never connects (lazy pool).
+    @Optional() @Inject(DATABASE_SERVICE) database?: DatabaseService,
+    @Optional()
+    @Inject(CLOSURE_FLAGS)
+    private flags?: ClosureFlagsService,
+  ) {
+    this.drizzleReads = database
+      ? new PaymentsDrizzleRepository(database)
+      : undefined;
+  }
+
+  /**
+   * Dual-path read selection (packet16-G, hr-schedule pattern):
+   * 'payments.reads' via DRIZZLE_CLOSURES /
+   * DRIZZLE_CLOSURE_PAYMENTS_READS (+ cohort), gated by
+   * DRIZZLE_DATABASE_ENABLED. Anything else is Prisma; rollback
+   * is flipping the flag off. Pure reads only (findAll,
+   * getPaymentSettings, getEffectivePaymentSettings);
+   * create/verify stay Prisma pinned incl. every tx pre-read.
+   * Enabled but unwired throws rather than silently serving
+   * Prisma.
+   */
+  private drizzleRead(): {
+    repository: PaymentsDrizzleRepository;
+    tenantId: string;
+  } | null {
+    const tenantId = getTenantContext()?.tenantId;
+    if (!this.flags?.isClosureEnabled('payments.reads', tenantId)) {
+      return null;
+    }
+    if (!this.drizzleReads) {
+      throw new Error(
+        'Closure "payments.reads" is enabled but ' +
+          'DatabaseService is not wired into PaymentsModule; ' +
+          'refusing to silently fall back to Prisma',
+      );
+    }
+    return { repository: this.drizzleReads, tenantId: requireTenantId() };
+  }
 
   /**
    * Post-dispatch COD alert refresh. Resilient — mirrors invalidateAnalytics:
@@ -88,6 +140,30 @@ export class PaymentsService {
   }) {
     const page = query.page || 1;
     const perPage = Math.min(100, Math.max(1, Math.floor(query.perPage ?? 10) || 10));
+    const drizzle = this.drizzleRead();
+    if (drizzle) {
+      const read = await drizzle.repository.listPayments(drizzle.tenantId, {
+        page,
+        perPage,
+        gatewayCode: query.gatewayCode,
+        status: query.status,
+        orderId: query.orderId,
+        orderNumber: query.orderNumber,
+      });
+      if (!read)
+        throw new NotFoundException(
+          `Order ${query.orderNumber} not found`,
+        );
+      return {
+        data: read.data,
+        meta: {
+          total: read.total,
+          page,
+          perPage,
+          totalPages: Math.ceil(read.total / perPage),
+        },
+      };
+    }
     const where: any = {};
     if (query.gatewayCode) where.gatewayCode = query.gatewayCode;
     // D-C actuals-only ledger: legacy cash/UNPAID placeholders are
@@ -156,9 +232,13 @@ export class PaymentsService {
   }
 
   async getPaymentSettings(): Promise<PaymentSettings> {
-    const rows = await this.prisma.systemSetting.findMany({
-      where: { key: { in: ['payments.staffAutoVerified', 'payments.editAllowed'] } },
-    });
+    const keys = ['payments.staffAutoVerified', 'payments.editAllowed'];
+    const drizzle = this.drizzleRead();
+    const rows = drizzle
+      ? await drizzle.repository.paymentSettingRows(drizzle.tenantId, keys)
+      : await this.prisma.systemSetting.findMany({
+          where: { key: { in: keys } },
+        });
     return parsePaymentSettings(rows ?? []);
   }
 
@@ -169,17 +249,35 @@ export class PaymentsService {
    * forms) computes the same answer without duplicating the resolution.
    */
   async getEffectivePaymentSettings() {
-    const global = await readPaymentSettings(this.prisma);
-    const gateways = await this.prisma.paymentGateway.findMany({
-      select: {
-        code: true,
-        name: true,
-        type: true,
-        staffAutoVerifiedOverride: true,
-        editAllowedOverride: true,
-      },
-      orderBy: { sortOrder: 'asc' },
-    });
+    const drizzle = this.drizzleRead();
+    let global: PaymentSettings;
+    let gateways: Array<{
+      code: string;
+      name: string;
+      type: string;
+      staffAutoVerifiedOverride: boolean | null;
+      editAllowedOverride: boolean | null;
+    }>;
+    if (drizzle) {
+      const inputs = await drizzle.repository.effectiveSettingsInputs(
+        drizzle.tenantId,
+        PAYMENT_SETTING_KEYS,
+      );
+      global = parsePaymentSettings(inputs.settingRows);
+      gateways = inputs.gateways;
+    } else {
+      global = await readPaymentSettings(this.prisma);
+      gateways = await this.prisma.paymentGateway.findMany({
+        select: {
+          code: true,
+          name: true,
+          type: true,
+          staffAutoVerifiedOverride: true,
+          editAllowedOverride: true,
+        },
+        orderBy: { sortOrder: 'asc' },
+      });
+    }
     return {
       global,
       gateways: gateways.map((g) => ({
