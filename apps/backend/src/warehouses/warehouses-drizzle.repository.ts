@@ -1,3 +1,5 @@
+import { randomUUID } from 'node:crypto';
+import { ConflictException, NotFoundException } from '@nestjs/common';
 import type { DatabaseService } from '../database/database.service';
 import type {
   BinLocationRow,
@@ -47,6 +49,26 @@ import type {
  * sort key ties. (Bin code is unique per warehouse, so the bin
  * tiebreaker is unreachable in practice; it keeps the ordering
  * total regardless.)
+ *
+ * Writes (packet18a, 'warehouses.writes', categories pattern):
+ * warehouse create/update/remove, bin create, zone/rack/shelf
+ * create/update/delete — each ONE read-write withTenant tx folding
+ * the Prisma path's slug/code/name duplicate, existence and
+ * delete-guard pre-checks into the same transaction as the write.
+ * 23505 -> coded P2002 raw, 23503 -> coded P2003 (service maps
+ * warehouse-delete P2003 to its BadRequest, as on the Prisma path),
+ * missing/other-tenant update/delete -> P2025 (service maps to
+ * NotFound). FK parents are existence-checked inside the tenant
+ * (missing/other-tenant -> P2003, the Prisma FK error shape) so a
+ * write can never reference another tenant's warehouse/zone/rack/
+ * shelf. id app-generated; createdAt=updatedAt=(now() AT TIME ZONE
+ * 'UTC') on insert (BinLocation has no updatedAt); updatedAt bumped
+ * on update incl. empty-data; undefined stripped, explicit null
+ * binds NULL. PINNED on Prisma (stock-adjacent, test-pinned):
+ * updateBinLocation (warehouse move of a bin that stock rows may
+ * reference) and deleteBinLocation (physical-inventory /
+ * reservation-allocation guards) — no stock quantity is written by
+ * any converted method.
  *
  * Packet14-E expansion (same 'warehouses.reads' closure): findAllBins,
  * listBinLocations, listZones/listRacks/listShelves (parent-first IN
@@ -250,6 +272,92 @@ async function binsFor(tx: Tx, tenantId: string, column: string, ids: string[]) 
     by.set(key, list);
   }
   return by;
+}
+
+
+const WRITE_OPTIONS = {
+  accessMode: 'read-write',
+  operationClass: 'write',
+} as const;
+const NOW_UTC = `(now() AT TIME ZONE 'UTC')`;
+
+function codedError(code: string, message: string, cause?: unknown): Error {
+  const err = new Error(message) as Error & { code: string; cause?: unknown };
+  err.code = code;
+  if (cause !== undefined) err.cause = cause;
+  return err;
+}
+
+/** 23505 -> P2002, 23503 -> P2003 (Prisma shapes); else raw. */
+function rethrowMapped(err: unknown): never {
+  const code = (err as { code?: string })?.code;
+  if (code === 'P2025') throw err;
+  if (code === '23505') {
+    throw codedError('P2002', 'Unique constraint failed (Warehouses)', err);
+  }
+  if (code === '23503') {
+    throw codedError('P2003', 'Foreign key constraint failed (Warehouses)', err);
+  }
+  throw err;
+}
+
+const ZONE_COLUMNS_Z = [
+  'z.tenant_id AS "tenantId"', 'z.id', 'z."warehouseId"', 'z.name',
+  'z."isActive"', `(z."createdAt" AT TIME ZONE 'UTC') AS "createdAt"`,
+  `(z."updatedAt" AT TIME ZONE 'UTC') AS "updatedAt"`,
+].join(', ');
+const RACK_COLUMNS_R = [
+  'r.tenant_id AS "tenantId"', 'r.id', 'r."zoneId"', 'r.name',
+  'r."isActive"', `(r."createdAt" AT TIME ZONE 'UTC') AS "createdAt"`,
+  `(r."updatedAt" AT TIME ZONE 'UTC') AS "updatedAt"`,
+].join(', ');
+const SHELF_COLUMNS_SH = [
+  'sh.tenant_id AS "tenantId"', 'sh.id', 'sh."rackId"', 'sh.name',
+  'sh."isActive"', `(sh."createdAt" AT TIME ZONE 'UTC') AS "createdAt"`,
+  `(sh."updatedAt" AT TIME ZONE 'UTC') AS "updatedAt"`,
+].join(', ');
+
+/** FK parent must exist inside this tenant, else Prisma-shaped P2003. */
+async function assertParentInTenant(
+  tx: Tx,
+  table: 'Warehouse' | 'Zone' | 'Rack' | 'Shelf',
+  tenantId: string,
+  id: string,
+): Promise<void> {
+  const rows = await tx.query(
+    `SELECT id FROM "${table}" WHERE tenant_id = $1 AND id = $2 LIMIT 1`,
+    [tenantId, id],
+  );
+  if (rows.length === 0) {
+    throw codedError(
+      'P2003',
+      `Foreign key constraint failed (${table} not found in tenant)`,
+    );
+  }
+}
+
+export interface WarehouseWriteInput {
+  name?: string;
+  slug?: string;
+  type?: string;
+  address?: string | null;
+  city?: string | null;
+  country?: string;
+  phone?: string | null;
+  email?: string | null;
+  isActive?: boolean;
+}
+export interface BinCreateInput {
+  code: string;
+  zoneId?: string;
+  rackId?: string;
+  shelfId?: string;
+}
+export interface HierarchyWriteInput {
+  name?: string;
+  isActive?: boolean;
+  zoneId?: string;
+  rackId?: string;
 }
 
 const READ_OPTIONS = {
@@ -599,5 +707,590 @@ export class WarehousesDrizzleRepository {
       return { ...mapShelfRow(rows[0]),
         bins: bins.map((r) => ({ id: r.id as string })) };
     }, READ_OPTIONS);
+  }
+
+  /* ── Writes (packet18a, 'warehouses.writes') ── */
+
+  /** create leg: slug pre-check + INSERT, one tx. */
+  async createWarehouse(
+    tenantId: string,
+    input: WarehouseWriteInput & { name: string; slug: string },
+  ): Promise<WarehouseRow> {
+    return this.database.withTenant(tenantId, async (tx) => {
+      const existing = await tx.query(
+        `SELECT w.id FROM "Warehouse" w ` +
+          `WHERE w.tenant_id = $1 AND w.slug = $2 LIMIT 1`,
+        [tenantId, input.slug],
+      );
+      if (existing.length > 0) {
+        throw new ConflictException('Warehouse slug already exists');
+      }
+      try {
+        const rows = await tx.query(
+          `INSERT INTO "Warehouse" AS w ` +
+            `(tenant_id, id, name, slug, "type", address, city, country, ` +
+            `phone, email, "logoUrl", hours, "isActive", ` +
+            `"createdAt", "updatedAt") ` +
+            `VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, NULL, NULL, ` +
+            `$11, ${NOW_UTC}, ${NOW_UTC}) RETURNING ${WAREHOUSE_COLUMNS}`,
+          [
+            tenantId, randomUUID(), input.name, input.slug,
+            input.type ?? 'main', input.address ?? null,
+            input.city ?? null, input.country ?? 'Bangladesh',
+            input.phone ?? null, input.email ?? null,
+            input.isActive ?? true,
+          ],
+        );
+        return mapWarehouseRow(rows[0]);
+      } catch (err) {
+        rethrowMapped(err);
+      }
+    }, WRITE_OPTIONS);
+  }
+
+  /** update leg: existence (P2025) -> slug dup -> UPDATE, one tx. */
+  async updateWarehouse(
+    tenantId: string,
+    id: string,
+    input: WarehouseWriteInput,
+  ): Promise<WarehouseRow> {
+    return this.database.withTenant(tenantId, async (tx) => {
+      const current = await tx.query(
+        `SELECT w.id FROM "Warehouse" w ` +
+          `WHERE w.tenant_id = $1 AND w.id = $2 LIMIT 1`,
+        [tenantId, id],
+      );
+      if (current.length === 0) {
+        throw codedError('P2025', 'Record to update not found (Warehouse)');
+      }
+      if (input.slug) {
+        const existing = await tx.query(
+          `SELECT w.id FROM "Warehouse" w ` +
+            `WHERE w.tenant_id = $1 AND w.slug = $2 LIMIT 1`,
+          [tenantId, input.slug],
+        );
+        if (existing.length > 0 && existing[0].id !== id) {
+          throw new ConflictException('Warehouse slug already exists');
+        }
+      }
+      const sets: string[] = [];
+      const params: unknown[] = [tenantId, id];
+      const fields: Array<[keyof WarehouseWriteInput, string]> = [
+        ['name', 'name'], ['slug', 'slug'], ['type', '"type"'],
+        ['address', 'address'], ['city', 'city'], ['country', 'country'],
+        ['phone', 'phone'], ['email', 'email'], ['isActive', '"isActive"'],
+      ];
+      for (const [key, column] of fields) {
+        if (input[key] !== undefined) {
+          params.push(input[key]);
+          sets.push(`${column} = $${params.length}`);
+        }
+      }
+      sets.push(`"updatedAt" = ${NOW_UTC}`);
+      try {
+        const rows = await tx.query(
+          `UPDATE "Warehouse" AS w SET ${sets.join(', ')} ` +
+            `WHERE w.tenant_id = $1 AND w.id = $2 ` +
+            `RETURNING ${WAREHOUSE_COLUMNS}`,
+          params,
+        );
+        if (rows.length === 0) {
+          throw codedError('P2025', 'Record to update not found (Warehouse)');
+        }
+        return mapWarehouseRow(rows[0]);
+      } catch (err) {
+        rethrowMapped(err);
+      }
+    }, WRITE_OPTIONS);
+  }
+
+  /**
+   * remove leg: existence (P2025) -> DELETE ... RETURNING, one tx.
+   * Referenced warehouse (stock/bins/history FK) -> P2003, service
+   * maps to its BadRequest exactly as on the Prisma path.
+   */
+  async removeWarehouse(
+    tenantId: string,
+    id: string,
+  ): Promise<WarehouseRow> {
+    return this.database.withTenant(tenantId, async (tx) => {
+      const current = await tx.query(
+        `SELECT w.id FROM "Warehouse" w ` +
+          `WHERE w.tenant_id = $1 AND w.id = $2 LIMIT 1`,
+        [tenantId, id],
+      );
+      if (current.length === 0) {
+        throw codedError('P2025', 'Record to delete not found (Warehouse)');
+      }
+      try {
+        const rows = await tx.query(
+          `DELETE FROM "Warehouse" AS w ` +
+            `WHERE w.tenant_id = $1 AND w.id = $2 ` +
+            `RETURNING ${WAREHOUSE_COLUMNS}`,
+          [tenantId, id],
+        );
+        if (rows.length === 0) {
+          throw codedError('P2025', 'Record to delete not found (Warehouse)');
+        }
+        return mapWarehouseRow(rows[0]);
+      } catch (err) {
+        rethrowMapped(err);
+      }
+    }, WRITE_OPTIONS);
+  }
+
+  /**
+   * Bin create leg: code dup (Prisma order) -> hierarchy-requires
+   * checks -> FK parents in-tenant (P2003) -> INSERT, one tx.
+   * '' hierarchy ids mean "none" (service form-select parity).
+   */
+  async createBinLocation(
+    tenantId: string,
+    warehouseId: string,
+    input: BinCreateInput,
+  ): Promise<BinLocationRow> {
+    return this.database.withTenant(tenantId, async (tx) => {
+      const existing = await tx.query(
+        `SELECT b.id FROM "BinLocation" b ` +
+          `WHERE b.tenant_id = $1 AND b."warehouseId" = $2 ` +
+          `AND b.code = $3 LIMIT 1`,
+        [tenantId, warehouseId, input.code],
+      );
+      if (existing.length > 0) {
+        throw new ConflictException('Bin code already exists in this warehouse');
+      }
+      if (input.shelfId && !input.rackId) {
+        throw new ConflictException('shelfId requires rackId');
+      }
+      if (input.rackId && !input.zoneId) {
+        throw new ConflictException('rackId requires zoneId');
+      }
+      await assertParentInTenant(tx, 'Warehouse', tenantId, warehouseId);
+      if (input.zoneId) await assertParentInTenant(tx, 'Zone', tenantId, input.zoneId);
+      if (input.rackId) await assertParentInTenant(tx, 'Rack', tenantId, input.rackId);
+      if (input.shelfId) await assertParentInTenant(tx, 'Shelf', tenantId, input.shelfId);
+      try {
+        const rows = await tx.query(
+          `INSERT INTO "BinLocation" AS b ` +
+            `(tenant_id, id, "warehouseId", code, "zoneId", "rackId", ` +
+            `"shelfId", "isActive", "createdAt") ` +
+            `VALUES ($1, $2, $3, $4, $5, $6, $7, $8, ${NOW_UTC}) ` +
+            `RETURNING ${BIN_LOCATION_COLUMNS}`,
+          [
+            tenantId, randomUUID(), warehouseId, input.code,
+            input.zoneId || null, input.rackId || null,
+            input.shelfId || null, true,
+          ],
+        );
+        return mapBinLocationRow(rows[0]);
+      } catch (err) {
+        rethrowMapped(err);
+      }
+    }, WRITE_OPTIONS);
+  }
+
+  /** Zone create: name dup -> warehouse in-tenant -> INSERT, one tx. */
+  async createZone(
+    tenantId: string,
+    warehouseId: string,
+    input: HierarchyWriteInput & { name: string },
+  ): Promise<ZoneRow> {
+    return this.database.withTenant(tenantId, async (tx) => {
+      const existing = await tx.query(
+        `SELECT z.id FROM "Zone" z WHERE z.tenant_id = $1 ` +
+          `AND z."warehouseId" = $2 AND z.name = $3 LIMIT 1`,
+        [tenantId, warehouseId, input.name],
+      );
+      if (existing.length > 0) {
+        throw new ConflictException('Zone name already exists in this warehouse');
+      }
+      await assertParentInTenant(tx, 'Warehouse', tenantId, warehouseId);
+      try {
+        const rows = await tx.query(
+          `INSERT INTO "Zone" AS z ` +
+            `(tenant_id, id, "warehouseId", name, "isActive", ` +
+            `"createdAt", "updatedAt") ` +
+            `VALUES ($1, $2, $3, $4, $5, ${NOW_UTC}, ${NOW_UTC}) ` +
+            `RETURNING ${ZONE_COLUMNS_Z}`,
+          [tenantId, randomUUID(), warehouseId, input.name, input.isActive ?? true],
+        );
+        return mapZoneRow(rows[0]);
+      } catch (err) {
+        rethrowMapped(err);
+      }
+    }, WRITE_OPTIONS);
+  }
+
+  /** Zone update: existence (P2025) -> name dup -> UPDATE, one tx. */
+  async updateZone(
+    tenantId: string,
+    zoneId: string,
+    input: HierarchyWriteInput,
+  ): Promise<ZoneRow> {
+    return this.database.withTenant(tenantId, async (tx) => {
+      const current = await tx.query(
+        `SELECT z.id, z."warehouseId", z.name FROM "Zone" z ` +
+          `WHERE z.tenant_id = $1 AND z.id = $2 LIMIT 1`,
+        [tenantId, zoneId],
+      );
+      if (current.length === 0) {
+        throw codedError('P2025', 'Record to update not found (Zone)');
+      }
+      if (input.name && input.name !== current[0].name) {
+        const dup = await tx.query(
+          `SELECT z.id FROM "Zone" z WHERE z.tenant_id = $1 ` +
+            `AND z."warehouseId" = $2 AND z.name = $3 LIMIT 1`,
+          [tenantId, current[0].warehouseId, input.name],
+        );
+        if (dup.length > 0) {
+          throw new ConflictException('Zone name already in use');
+        }
+      }
+      const sets: string[] = [];
+      const params: unknown[] = [tenantId, zoneId];
+      if (input.name !== undefined) {
+        params.push(input.name);
+        sets.push(`name = $${params.length}`);
+      }
+      if (input.isActive !== undefined) {
+        params.push(input.isActive);
+        sets.push(`"isActive" = $${params.length}`);
+      }
+      sets.push(`"updatedAt" = ${NOW_UTC}`);
+      try {
+        const rows = await tx.query(
+          `UPDATE "Zone" AS z SET ${sets.join(', ')} ` +
+            `WHERE z.tenant_id = $1 AND z.id = $2 ` +
+            `RETURNING ${ZONE_COLUMNS_Z}`,
+          params,
+        );
+        if (rows.length === 0) {
+          throw codedError('P2025', 'Record to update not found (Zone)');
+        }
+        return mapZoneRow(rows[0]);
+      } catch (err) {
+        rethrowMapped(err);
+      }
+    }, WRITE_OPTIONS);
+  }
+
+  /** Zone delete: existence -> racks/bins guards -> DELETE, one tx. */
+  async deleteZone(tenantId: string, zoneId: string): Promise<ZoneRow> {
+    return this.database.withTenant(tenantId, async (tx) => {
+      const current = await tx.query(
+        `SELECT z.id FROM "Zone" z ` +
+          `WHERE z.tenant_id = $1 AND z.id = $2 LIMIT 1`,
+        [tenantId, zoneId],
+      );
+      if (current.length === 0) {
+        throw codedError('P2025', 'Record to delete not found (Zone)');
+      }
+      const racks = await tx.query(
+        `SELECT count(*)::text AS total FROM "Rack" r ` +
+          `WHERE r.tenant_id = $1 AND r."zoneId" = $2`,
+        [tenantId, zoneId],
+      );
+      if (Number(racks[0]?.total ?? 0) > 0) {
+        throw new ConflictException('Cannot delete zone with existing racks');
+      }
+      const bins = await tx.query(
+        `SELECT count(*)::text AS total FROM "BinLocation" b ` +
+          `WHERE b.tenant_id = $1 AND b."zoneId" = $2`,
+        [tenantId, zoneId],
+      );
+      if (Number(bins[0]?.total ?? 0) > 0) {
+        throw new ConflictException('Cannot delete zone with assigned bins');
+      }
+      try {
+        const rows = await tx.query(
+          `DELETE FROM "Zone" AS z ` +
+            `WHERE z.tenant_id = $1 AND z.id = $2 ` +
+            `RETURNING ${ZONE_COLUMNS_Z}`,
+          [tenantId, zoneId],
+        );
+        if (rows.length === 0) {
+          throw codedError('P2025', 'Record to delete not found (Zone)');
+        }
+        return mapZoneRow(rows[0]);
+      } catch (err) {
+        rethrowMapped(err);
+      }
+    }, WRITE_OPTIONS);
+  }
+
+  /** Rack create: zone exists (404) -> name dup -> INSERT, one tx. */
+  async createRack(
+    tenantId: string,
+    input: HierarchyWriteInput & { name: string; zoneId: string },
+  ): Promise<RackRow> {
+    return this.database.withTenant(tenantId, async (tx) => {
+      const zone = await tx.query(
+        `SELECT z.id FROM "Zone" z ` +
+          `WHERE z.tenant_id = $1 AND z.id = $2 LIMIT 1`,
+        [tenantId, input.zoneId],
+      );
+      if (zone.length === 0) throw new NotFoundException('Zone not found');
+      const existing = await tx.query(
+        `SELECT r.id FROM "Rack" r WHERE r.tenant_id = $1 ` +
+          `AND r."zoneId" = $2 AND r.name = $3 LIMIT 1`,
+        [tenantId, input.zoneId, input.name],
+      );
+      if (existing.length > 0) {
+        throw new ConflictException('Rack name already exists in this zone');
+      }
+      try {
+        const rows = await tx.query(
+          `INSERT INTO "Rack" AS r ` +
+            `(tenant_id, id, "zoneId", name, "isActive", ` +
+            `"createdAt", "updatedAt") ` +
+            `VALUES ($1, $2, $3, $4, $5, ${NOW_UTC}, ${NOW_UTC}) ` +
+            `RETURNING ${RACK_COLUMNS_R}`,
+          [tenantId, randomUUID(), input.zoneId, input.name, input.isActive ?? true],
+        );
+        return mapRackRow(rows[0]);
+      } catch (err) {
+        rethrowMapped(err);
+      }
+    }, WRITE_OPTIONS);
+  }
+
+  /**
+   * Rack update: existence (P2025) -> name dup in CURRENT zone
+   * (Prisma order, even when zoneId also moves) -> UPDATE, one tx.
+   * A moved-to zone must exist in-tenant (P2003).
+   */
+  async updateRack(
+    tenantId: string,
+    rackId: string,
+    input: HierarchyWriteInput,
+  ): Promise<RackRow> {
+    return this.database.withTenant(tenantId, async (tx) => {
+      const current = await tx.query(
+        `SELECT r.id, r."zoneId", r.name FROM "Rack" r ` +
+          `WHERE r.tenant_id = $1 AND r.id = $2 LIMIT 1`,
+        [tenantId, rackId],
+      );
+      if (current.length === 0) {
+        throw codedError('P2025', 'Record to update not found (Rack)');
+      }
+      if (input.name && input.name !== current[0].name) {
+        const dup = await tx.query(
+          `SELECT r.id FROM "Rack" r WHERE r.tenant_id = $1 ` +
+            `AND r."zoneId" = $2 AND r.name = $3 LIMIT 1`,
+          [tenantId, current[0].zoneId, input.name],
+        );
+        if (dup.length > 0) {
+          throw new ConflictException('Rack name already in use');
+        }
+      }
+      if (input.zoneId !== undefined) {
+        await assertParentInTenant(tx, 'Zone', tenantId, input.zoneId);
+      }
+      const sets: string[] = [];
+      const params: unknown[] = [tenantId, rackId];
+      if (input.name !== undefined) {
+        params.push(input.name);
+        sets.push(`name = $${params.length}`);
+      }
+      if (input.isActive !== undefined) {
+        params.push(input.isActive);
+        sets.push(`"isActive" = $${params.length}`);
+      }
+      if (input.zoneId !== undefined) {
+        params.push(input.zoneId);
+        sets.push(`"zoneId" = $${params.length}`);
+      }
+      sets.push(`"updatedAt" = ${NOW_UTC}`);
+      try {
+        const rows = await tx.query(
+          `UPDATE "Rack" AS r SET ${sets.join(', ')} ` +
+            `WHERE r.tenant_id = $1 AND r.id = $2 ` +
+            `RETURNING ${RACK_COLUMNS_R}`,
+          params,
+        );
+        if (rows.length === 0) {
+          throw codedError('P2025', 'Record to update not found (Rack)');
+        }
+        return mapRackRow(rows[0]);
+      } catch (err) {
+        rethrowMapped(err);
+      }
+    }, WRITE_OPTIONS);
+  }
+
+  /** Rack delete: existence -> shelves/bins guards -> DELETE, one tx. */
+  async deleteRack(tenantId: string, rackId: string): Promise<RackRow> {
+    return this.database.withTenant(tenantId, async (tx) => {
+      const current = await tx.query(
+        `SELECT r.id FROM "Rack" r ` +
+          `WHERE r.tenant_id = $1 AND r.id = $2 LIMIT 1`,
+        [tenantId, rackId],
+      );
+      if (current.length === 0) {
+        throw codedError('P2025', 'Record to delete not found (Rack)');
+      }
+      const shelves = await tx.query(
+        `SELECT count(*)::text AS total FROM "Shelf" sh ` +
+          `WHERE sh.tenant_id = $1 AND sh."rackId" = $2`,
+        [tenantId, rackId],
+      );
+      if (Number(shelves[0]?.total ?? 0) > 0) {
+        throw new ConflictException('Cannot delete rack with existing shelves');
+      }
+      const bins = await tx.query(
+        `SELECT count(*)::text AS total FROM "BinLocation" b ` +
+          `WHERE b.tenant_id = $1 AND b."rackId" = $2`,
+        [tenantId, rackId],
+      );
+      if (Number(bins[0]?.total ?? 0) > 0) {
+        throw new ConflictException('Cannot delete rack with assigned bins');
+      }
+      try {
+        const rows = await tx.query(
+          `DELETE FROM "Rack" AS r ` +
+            `WHERE r.tenant_id = $1 AND r.id = $2 ` +
+            `RETURNING ${RACK_COLUMNS_R}`,
+          [tenantId, rackId],
+        );
+        if (rows.length === 0) {
+          throw codedError('P2025', 'Record to delete not found (Rack)');
+        }
+        return mapRackRow(rows[0]);
+      } catch (err) {
+        rethrowMapped(err);
+      }
+    }, WRITE_OPTIONS);
+  }
+
+  /** Shelf create: rack exists (404) -> name dup -> INSERT, one tx. */
+  async createShelf(
+    tenantId: string,
+    input: HierarchyWriteInput & { name: string; rackId: string },
+  ): Promise<ShelfRow> {
+    return this.database.withTenant(tenantId, async (tx) => {
+      const rack = await tx.query(
+        `SELECT r.id FROM "Rack" r ` +
+          `WHERE r.tenant_id = $1 AND r.id = $2 LIMIT 1`,
+        [tenantId, input.rackId],
+      );
+      if (rack.length === 0) throw new NotFoundException('Rack not found');
+      const existing = await tx.query(
+        `SELECT sh.id FROM "Shelf" sh WHERE sh.tenant_id = $1 ` +
+          `AND sh."rackId" = $2 AND sh.name = $3 LIMIT 1`,
+        [tenantId, input.rackId, input.name],
+      );
+      if (existing.length > 0) {
+        throw new ConflictException('Shelf name already exists in this rack');
+      }
+      try {
+        const rows = await tx.query(
+          `INSERT INTO "Shelf" AS sh ` +
+            `(tenant_id, id, "rackId", name, "isActive", ` +
+            `"createdAt", "updatedAt") ` +
+            `VALUES ($1, $2, $3, $4, $5, ${NOW_UTC}, ${NOW_UTC}) ` +
+            `RETURNING ${SHELF_COLUMNS_SH}`,
+          [tenantId, randomUUID(), input.rackId, input.name, input.isActive ?? true],
+        );
+        return mapShelfRow(rows[0]);
+      } catch (err) {
+        rethrowMapped(err);
+      }
+    }, WRITE_OPTIONS);
+  }
+
+  /** Shelf update: existence -> name dup in current rack -> UPDATE. */
+  async updateShelf(
+    tenantId: string,
+    shelfId: string,
+    input: HierarchyWriteInput,
+  ): Promise<ShelfRow> {
+    return this.database.withTenant(tenantId, async (tx) => {
+      const current = await tx.query(
+        `SELECT sh.id, sh."rackId", sh.name FROM "Shelf" sh ` +
+          `WHERE sh.tenant_id = $1 AND sh.id = $2 LIMIT 1`,
+        [tenantId, shelfId],
+      );
+      if (current.length === 0) {
+        throw codedError('P2025', 'Record to update not found (Shelf)');
+      }
+      if (input.name && input.name !== current[0].name) {
+        const dup = await tx.query(
+          `SELECT sh.id FROM "Shelf" sh WHERE sh.tenant_id = $1 ` +
+            `AND sh."rackId" = $2 AND sh.name = $3 LIMIT 1`,
+          [tenantId, current[0].rackId, input.name],
+        );
+        if (dup.length > 0) {
+          throw new ConflictException('Shelf name already in use');
+        }
+      }
+      if (input.rackId !== undefined) {
+        await assertParentInTenant(tx, 'Rack', tenantId, input.rackId);
+      }
+      const sets: string[] = [];
+      const params: unknown[] = [tenantId, shelfId];
+      if (input.name !== undefined) {
+        params.push(input.name);
+        sets.push(`name = $${params.length}`);
+      }
+      if (input.isActive !== undefined) {
+        params.push(input.isActive);
+        sets.push(`"isActive" = $${params.length}`);
+      }
+      if (input.rackId !== undefined) {
+        params.push(input.rackId);
+        sets.push(`"rackId" = $${params.length}`);
+      }
+      sets.push(`"updatedAt" = ${NOW_UTC}`);
+      try {
+        const rows = await tx.query(
+          `UPDATE "Shelf" AS sh SET ${sets.join(', ')} ` +
+            `WHERE sh.tenant_id = $1 AND sh.id = $2 ` +
+            `RETURNING ${SHELF_COLUMNS_SH}`,
+          params,
+        );
+        if (rows.length === 0) {
+          throw codedError('P2025', 'Record to update not found (Shelf)');
+        }
+        return mapShelfRow(rows[0]);
+      } catch (err) {
+        rethrowMapped(err);
+      }
+    }, WRITE_OPTIONS);
+  }
+
+  /** Shelf delete: existence -> bins guard -> DELETE, one tx. */
+  async deleteShelf(tenantId: string, shelfId: string): Promise<ShelfRow> {
+    return this.database.withTenant(tenantId, async (tx) => {
+      const current = await tx.query(
+        `SELECT sh.id FROM "Shelf" sh ` +
+          `WHERE sh.tenant_id = $1 AND sh.id = $2 LIMIT 1`,
+        [tenantId, shelfId],
+      );
+      if (current.length === 0) {
+        throw codedError('P2025', 'Record to delete not found (Shelf)');
+      }
+      const bins = await tx.query(
+        `SELECT count(*)::text AS total FROM "BinLocation" b ` +
+          `WHERE b.tenant_id = $1 AND b."shelfId" = $2`,
+        [tenantId, shelfId],
+      );
+      if (Number(bins[0]?.total ?? 0) > 0) {
+        throw new ConflictException('Cannot delete shelf with assigned bins');
+      }
+      try {
+        const rows = await tx.query(
+          `DELETE FROM "Shelf" AS sh ` +
+            `WHERE sh.tenant_id = $1 AND sh.id = $2 ` +
+            `RETURNING ${SHELF_COLUMNS_SH}`,
+          [tenantId, shelfId],
+        );
+        if (rows.length === 0) {
+          throw codedError('P2025', 'Record to delete not found (Shelf)');
+        }
+        return mapShelfRow(rows[0]);
+      } catch (err) {
+        rethrowMapped(err);
+      }
+    }, WRITE_OPTIONS);
   }
 }

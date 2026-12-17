@@ -20,7 +20,11 @@ import {
 } from './customer-address.util';
 import { DATABASE_SERVICE } from '../database/database.module';
 import type { DatabaseService } from '../database/database.service';
-import { CLOSURE_FLAGS, type ClosureFlagsService } from '../database/flags';
+import {
+  CLOSURE_FLAGS,
+  type ClosureFlagsService,
+  type ClosureKey,
+} from '../database/flags';
 import { getTenantContext, requireTenantId } from '../tenancy/tenant-context';
 import { CustomersDrizzleRepository } from './customers-drizzle.repository';
 
@@ -45,6 +49,30 @@ export class CustomerAddressService {
     this.drizzleReads = database
       ? new CustomersDrizzleRepository(database)
       : undefined;
+  }
+
+  /** Dual-path write selection (packet18c, 'customers.writes';
+   *  see CustomersService.drizzleWrite). syncFromOrder below is
+   *  PINNED: it runs inside the caller's Prisma order tx. */
+  private drizzleWrite(): {
+    repository: CustomersDrizzleRepository;
+    tenantId: string;
+  } | null {
+    if (!this.flags) return null;
+    const tenantId = getTenantContext()?.tenantId;
+    if (
+      !this.flags.isClosureEnabled('customers.writes' as ClosureKey, tenantId)
+    ) {
+      return null;
+    }
+    if (!this.drizzleReads) {
+      throw new Error(
+        'Closure "customers.writes" is enabled but DatabaseService ' +
+          'is not wired into CustomersModule; refusing to silently ' +
+          'fall back to Prisma',
+      );
+    }
+    return { repository: this.drizzleReads, tenantId: requireTenantId() };
   }
 
   /**
@@ -137,6 +165,10 @@ export class CustomerAddressService {
 
   /** Single default per (customer, role), enforced transactionally. */
   async setDefault(id: string) {
+    const drizzle = this.drizzleWrite();
+    if (drizzle) {
+      return drizzle.repository.setDefaultAddress(drizzle.tenantId, id);
+    }
     return this.prisma.$transaction(async (tx) => {
       const row = await tx.customerAddress.findFirst({
         where: { id },
@@ -160,6 +192,10 @@ export class CustomerAddressService {
    * edited address is correctly recognised as new.
    */
   async update(id: string, patch: Partial<AddressInput> & { label?: string | null }) {
+    const drizzle = this.drizzleWrite();
+    if (drizzle) {
+      return drizzle.repository.updateAddress(drizzle.tenantId, id, patch);
+    }
     const current = await this.prisma.customerAddress.findFirst({ where: { id } });
     if (!current) return null;
 
@@ -194,6 +230,10 @@ export class CustomerAddressService {
   }
 
   async remove(id: string) {
+    const drizzle = this.drizzleWrite();
+    if (drizzle) {
+      return drizzle.repository.removeAddress(drizzle.tenantId, id);
+    }
     return this.prisma.customerAddress.delete({ where: { id } });
   }
 }

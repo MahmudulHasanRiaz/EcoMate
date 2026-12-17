@@ -14,6 +14,7 @@ import { CLOSURE_FLAGS, type ClosureFlagsService } from '../database/flags';
 import {
   PackingDrizzleRepository,
   selectPackingReads,
+  selectPackingWrites,
 } from './packing-drizzle.repository';
 import type { Prisma } from '@prisma/client';
 import { PrismaService } from '../prisma/prisma.service';
@@ -146,6 +147,10 @@ export class PackingService {
   private drizzleRead() {
     return selectPackingReads(this.flags, this.drizzleReads);
   }
+  /** Packet18-E 'packing.writes' (flag OFF; markDone/markHold pinned Prisma). */
+  private drizzleWrite() {
+    return selectPackingWrites(this.flags, this.drizzleReads);
+  }
 
   /**
    * Deletes locks whose lease has elapsed. Only `openOrder` ever overwrote a
@@ -155,6 +160,8 @@ export class PackingService {
    */
   private async pruneExpiredLocks() {
     try {
+      const dw = this.drizzleWrite();
+      if (dw) { await dw.repository.pruneExpiredLocks(dw.tenantId, new Date()); return; }
       await this.prisma.packingLock.deleteMany({
         where: { expiresAt: { not: null, lt: new Date() } },
       });
@@ -408,6 +415,15 @@ export class PackingService {
   }
 
   async openOrder(orderId: string, packerId: string) {
+    const dw = this.drizzleWrite();
+    if (dw) {
+      const lock = await dw.repository.openOrder(
+        dw.tenantId, orderId, packerId,
+        new Date(Date.now() + this.LOCK_DURATION_MS),
+      );
+      await this.recordEventBestEffort({ orderId, packerId, type: 'OPENED' });
+      return lock;
+    }
     const order = await this.prisma.order.findFirst({
       where: { id: orderId, trashedAt: null },
       include: { packingLock: true, status: { select: { name: true } } },
@@ -459,6 +475,8 @@ export class PackingService {
     type: 'OPENED' | 'LOCK_RELEASED';
   }) {
     try {
+      const dw = this.drizzleWrite();
+      if (dw) { await dw.repository.recordEvent(dw.tenantId, data); return; }
       await this.prisma.packingEvent.create({ data });
     } catch (err) {
       this.logger.warn(
@@ -515,6 +533,12 @@ export class PackingService {
    * events (mismatches are not recorded).
    */
   async scanOrder(orderId: string, packerId: string, code: string) {
+    const dw = this.drizzleWrite();
+    if (dw) {
+      // Lock/order/status checks + leak guard run inside the repo
+      // tx in Prisma error order.
+      return dw.repository.scanOrder(dw.tenantId, orderId, packerId, code ?? '');
+    }
     const lock = await this.prisma.packingLock.findFirst({
       where: { orderId },
     });
@@ -814,6 +838,14 @@ export class PackingService {
   }
 
   async releaseLock(orderId: string, packerId: string) {
+    const dw = this.drizzleWrite();
+    if (dw) {
+      const released = await dw.repository.releaseLock(dw.tenantId, orderId, packerId);
+      if (released) {
+        await this.recordEventBestEffort({ orderId, packerId, type: 'LOCK_RELEASED' });
+      }
+      return { success: true };
+    }
     const lock = await this.prisma.packingLock.findFirst({
       where: { orderId },
     });

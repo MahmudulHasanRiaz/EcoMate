@@ -10,6 +10,7 @@ import type { DatabaseService } from '../database/database.service';
 import {
   CLOSURE_FLAGS,
   type ClosureFlagsService,
+  type ClosureKey,
 } from '../database/flags';
 import { getTenantContext, requireTenantId } from '../tenancy/tenant-context';
 import { CodMismatchDrizzleRepository } from './cod-mismatch-drizzle.repository';
@@ -48,9 +49,11 @@ export class CodMismatchService {
    * DRIZZLE_CLOSURE_COD_MISMATCH_READS (+ cohort), gated by
    * DRIZZLE_DATABASE_ENABLED. Anything else is Prisma; rollback
    * is flipping the flag off. Pure read only (listForOrder);
-   * recompute/resolve/writeTimeline stay Prisma pinned incl.
-   * their pre-reads. Enabled but unwired throws rather than
-   * silently serving Prisma.
+   * resolve has its own writes closure ('cod-mismatch.writes',
+   * drizzleWrite below). recompute (deriveOrderDue money
+   * computation + computed-amount alert writes + its timeline
+   * leg) stays Prisma pinned incl. its pre-reads. Enabled but
+   * unwired throws rather than silently serving Prisma.
    */
   private drizzleRead(): {
     repository: CodMismatchDrizzleRepository;
@@ -63,6 +66,42 @@ export class CodMismatchService {
     if (!this.drizzleReads) {
       throw new Error(
         'Closure "cod-mismatch.reads" is enabled but ' +
+          'DatabaseService is not wired into CodMismatchModule; ' +
+          'refusing to silently fall back to Prisma',
+      );
+    }
+    return { repository: this.drizzleReads, tenantId: requireTenantId() };
+  }
+
+  /**
+   * Dual-path write selection (packet18-B, categories pattern):
+   * 'cod-mismatch.writes' via DRIZZLE_CLOSURES /
+   * DRIZZLE_CLOSURE_COD_MISMATCH_WRITES (+ optional _TENANTS
+   * cohort), gated by DRIZZLE_DATABASE_ENABLED. Default off =
+   * Prisma; rollback is flipping the flag off. Registry entry
+   * + env companions land in the packet18 integration packet
+   * (not touched here; the ClosureKey cast goes away then) —
+   * until registered, production warns + fails to Prisma and
+   * dev/test throw on the unknown key. Flags-unwired
+   * short-circuits first.
+   */
+  private drizzleWrite(): {
+    repository: CodMismatchDrizzleRepository;
+    tenantId: string;
+  } | null {
+    if (!this.flags) return null;
+    const tenantId = getTenantContext()?.tenantId;
+    if (
+      !this.flags.isClosureEnabled(
+        'cod-mismatch.writes' as ClosureKey,
+        tenantId,
+      )
+    ) {
+      return null;
+    }
+    if (!this.drizzleReads) {
+      throw new Error(
+        'Closure "cod-mismatch.writes" is enabled but ' +
           'DatabaseService is not wired into CodMismatchModule; ' +
           'refusing to silently fall back to Prisma',
       );
@@ -115,7 +154,8 @@ export class CodMismatchService {
     // rows (anything ending `_approval_pending` + `exceptional`) are the
     // rider's word, not ours: skip them here AND in the stale-clear pass.
     const live = (order as any).dispatches.filter(
-      (d: any) => d.status !== 'CANCELLED' && !isUnsettledCourierStatus(d.courierStatus),
+      (d: any) =>
+        d.status !== 'CANCELLED' && !isUnsettledCourierStatus(d.courierStatus),
     );
     const out: any[] = [];
     for (const d of live) {
@@ -193,6 +233,15 @@ export class CodMismatchService {
   }
 
   async resolve(alertId: string, userId: string, orderId?: string) {
+    const drizzle = this.drizzleWrite();
+    if (drizzle) {
+      return drizzle.repository.resolve(
+        drizzle.tenantId,
+        alertId,
+        userId,
+        orderId,
+      );
+    }
     if (orderId) {
       const existing = await this.prisma.codMismatchAlert.findFirst({
         where: { id: alertId, orderId },
@@ -214,6 +263,8 @@ export class CodMismatchService {
     return row;
   }
 
+  // Prisma-pinned timeline leg for recompute (money closure);
+  // resolve's copy is converted in the repository (packet18-B).
   private async writeTimeline(orderId: string, text: string) {
     // Timeline is Order.timeline Json (schema.prisma) — append, never a separate model.
     const order = await this.prisma.order.findFirst({
@@ -224,7 +275,10 @@ export class CodMismatchService {
       ? [...((order as any).timeline as any[])]
       : [];
     arr.push({ event: text, at: new Date().toISOString() });
-    await this.prisma.order.update({ where: { id: orderId }, data: { timeline: arr as any } });
+    await this.prisma.order.update({
+      where: { id: orderId },
+      data: { timeline: arr as any },
+    });
   }
 }
 
@@ -234,7 +288,9 @@ export class CodMismatchService {
  * `courier-manager/courier-settle-guard.ts isUnsettledCourierStatus`).
  */
 function isUnsettledCourierStatus(status: string | null | undefined): boolean {
-  const s = String(status ?? '').trim().toLowerCase();
+  const s = String(status ?? '')
+    .trim()
+    .toLowerCase();
   if (!s) return false;
   if (s === 'exceptional') return true;
   return s.endsWith('_approval_pending');

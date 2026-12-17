@@ -46,6 +46,13 @@ const REGISTERED = {
     description: 'Job-applications read closures served by Drizzle.',
     expiry: 'Remove with the Prisma read path at L3.',
   },
+  // packet18c: writes closure exists; stays disabled in these
+  // reads tests, so write methods remain on Prisma here.
+  'job-applications.writes': {
+    owner: 'drizzle-migration',
+    description: 'job-applications module writes closures served by Drizzle.',
+    expiry: 'Remove with the Prisma write path at L3.',
+  },
 };
 
 function makeFlags(env: Record<string, string>) {

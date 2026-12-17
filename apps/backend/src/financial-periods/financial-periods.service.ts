@@ -14,6 +14,7 @@ import type { DatabaseService } from '../database/database.service';
 import {
   CLOSURE_FLAGS,
   type ClosureFlagsService,
+  type ClosureKey,
 } from '../database/flags';
 import { getTenantContext, requireTenantId } from '../tenancy/tenant-context';
 import { FinancialPeriodsDrizzleRepository } from './financial-periods-drizzle.repository';
@@ -58,9 +59,11 @@ export class FinancialPeriodsService {
    * DRIZZLE_CLOSURE_FINANCIAL_PERIODS_READS (+ cohort), gated by
    * DRIZZLE_DATABASE_ENABLED. Anything else is Prisma; rollback
    * is flipping the flag off. Pure reads only (findAll,
-   * findOne); create/close/open/ensure* stay Prisma pinned incl.
-   * findCoveringPeriod. Enabled but unwired throws rather than
-   * silently serving Prisma.
+   * findOne); writes have their own closure
+   * ('financial-periods.writes', drizzleWrite below) including
+   * create/close/open pre-reads and findCoveringPeriod.
+   * Enabled but unwired throws rather than silently serving
+   * Prisma.
    */
   private drizzleRead(): {
     repository: FinancialPeriodsDrizzleRepository;
@@ -80,9 +83,52 @@ export class FinancialPeriodsService {
     return { repository: this.drizzleReads, tenantId: requireTenantId() };
   }
 
+  /**
+   * Dual-path write selection (packet18-B, categories pattern):
+   * 'financial-periods.writes' via DRIZZLE_CLOSURES /
+   * DRIZZLE_CLOSURE_FINANCIAL_PERIODS_WRITES (+ optional
+   * _TENANTS cohort), gated by DRIZZLE_DATABASE_ENABLED.
+   * Default off = Prisma; rollback is flipping the flag off.
+   * Registry entry + env companions land in the packet18
+   * integration packet (not touched here; the ClosureKey cast
+   * goes away then) — until registered, production warns +
+   * fails to Prisma and dev/test throw on the unknown key.
+   * Flags-unwired short-circuits first. ensure* orchestration
+   * delegates to create/findCoveringPeriod, so it inherits
+   * whichever path is selected per leg.
+   */
+  private drizzleWrite(): {
+    repository: FinancialPeriodsDrizzleRepository;
+    tenantId: string;
+  } | null {
+    if (!this.flags) return null;
+    const tenantId = getTenantContext()?.tenantId;
+    if (
+      !this.flags.isClosureEnabled(
+        'financial-periods.writes' as ClosureKey,
+        tenantId,
+      )
+    ) {
+      return null;
+    }
+    if (!this.drizzleReads) {
+      throw new Error(
+        'Closure "financial-periods.writes" is enabled but ' +
+          'DatabaseService is not wired into FinancialPeriodsModule; ' +
+          'refusing to silently fall back to Prisma',
+      );
+    }
+    return { repository: this.drizzleReads, tenantId: requireTenantId() };
+  }
+
   async create(dto: CreateFinancialPeriodDto) {
     if (dto.startDate > dto.endDate) {
       throw new BadRequestException('Start date must be before end date');
+    }
+
+    const drizzle = this.drizzleWrite();
+    if (drizzle) {
+      return drizzle.repository.createPeriod(drizzle.tenantId, dto);
     }
 
     return this.prisma.$transaction(async (tx) => {
@@ -129,6 +175,10 @@ export class FinancialPeriodsService {
   }
 
   async closePeriod(id: string) {
+    const drizzle = this.drizzleWrite();
+    if (drizzle) {
+      return drizzle.repository.closePeriod(drizzle.tenantId, id);
+    }
     return this.prisma.$transaction(async (tx) => {
       const period = await tx.financialPeriod.findFirst({
         where: { id },
@@ -160,6 +210,10 @@ export class FinancialPeriodsService {
   }
 
   async openPeriod(id: string) {
+    const drizzle = this.drizzleWrite();
+    if (drizzle) {
+      return drizzle.repository.openPeriod(drizzle.tenantId, id);
+    }
     return this.prisma.$transaction(async (tx) => {
       const period = await tx.financialPeriod.findFirst({
         where: { id },
@@ -249,6 +303,10 @@ export class FinancialPeriodsService {
   }
 
   private findCoveringPeriod(date: Date): Promise<FinancialPeriod | null> {
+    const drizzle = this.drizzleWrite();
+    if (drizzle) {
+      return drizzle.repository.findCoveringPeriod(drizzle.tenantId, date);
+    }
     return this.prisma.financialPeriod.findFirst({
       where: { startDate: { lte: date }, endDate: { gte: date } },
       orderBy: { startDate: 'desc' },

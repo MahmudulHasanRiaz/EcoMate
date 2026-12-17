@@ -6,7 +6,7 @@ import {
   ConflictException,
   Optional,
 } from '@nestjs/common';
-import { Prisma, AttendanceStatus } from '@prisma/client';
+import { Prisma, AttendanceStatus, AttendanceMethod } from '@prisma/client';
 import { PrismaService } from '../prisma/prisma.service';
 import { ShiftService } from '../hr-shifts/hr-shifts.service';
 import { deriveDayMetrics } from './attendance-derivation';
@@ -28,6 +28,7 @@ import type { DatabaseService } from '../database/database.service';
 import {
   CLOSURE_FLAGS,
   type ClosureFlagsService,
+  type ClosureKey,
 } from '../database/flags';
 import { HrAttendanceDrizzleRepository } from './hr-attendance-drizzle.repository';
 
@@ -130,6 +131,64 @@ export class HrAttendanceService {
       );
     }
     return { repository: this.drizzleReads, tenantId: requireTenantId() };
+  }
+
+  /**
+   * Dual-path write selection (packet18c, categories pattern):
+   * 'hr-attendance.writes' via DRIZZLE_CLOSURES /
+   * DRIZZLE_CLOSURE_HR_ATTENDANCE_WRITES (+ optional _TENANTS
+   * cohort), gated by DRIZZLE_DATABASE_ENABLED. Default off =
+   * Prisma; rollback is flipping the flag off. Registry entry +
+   * env companions land in the packet18 integration packet (not
+   * touched here; the ClosureKey cast goes away then).
+   * Flags-unwired short-circuits first. Scope: createDay,
+   * closeSession, adjust. PINNED: runDayTx state machine
+   * (checkIn/breaks/checkOut/machine ingest — day lock,
+   * exactly-once punches, overtime materialize).
+   */
+  private drizzleWrite(): {
+    repository: HrAttendanceDrizzleRepository;
+    tenantId: string;
+  } | null {
+    if (!this.flags) return null;
+    const tenantId = getTenantContext()?.tenantId;
+    if (
+      !this.flags.isClosureEnabled(
+        'hr-attendance.writes' as ClosureKey,
+        tenantId,
+      )
+    ) {
+      return null;
+    }
+    if (!this.drizzleReads) {
+      throw new Error(
+        'Closure "hr-attendance.writes" is enabled but ' +
+          'DatabaseService is not wired into HrAttendanceModule; ' +
+          'refusing to silently fall back to Prisma',
+      );
+    }
+    return { repository: this.drizzleReads, tenantId: requireTenantId() };
+  }
+
+  /** loadEmployee on the selected write path (same 404). */
+  private async loadEmployeeForWrite(
+    drizzle: ReturnType<HrAttendanceService['drizzleWrite']>,
+    employeeId: string,
+  ): Promise<{ id: string; status: string; attendanceMethod: string }> {
+    if (drizzle) {
+      const employee = await drizzle.repository.employeeForWrite(
+        drizzle.tenantId,
+        employeeId,
+      );
+      if (!employee) throw new NotFoundException('Employee not found');
+      return employee;
+    }
+    const employee = await this.loadEmployee(employeeId);
+    return {
+      id: employee.id,
+      status: employee.status,
+      attendanceMethod: employee.attendanceMethod ?? 'APP',
+    };
   }
 
   /**
@@ -582,7 +641,11 @@ export class HrAttendanceService {
     actorId?: string,
   ) {
     const date = parseLocalDate(dto.date);
-    const employee = await this.loadEmployee(dto.employeeId);
+    const drizzle = this.drizzleWrite();
+    const employee = await this.loadEmployeeForWrite(
+      drizzle,
+      dto.employeeId,
+    );
     if (employee.status === 'terminated' || employee.status === 'inactive') {
       throw new BadRequestException(
         'Cannot record attendance for a terminated/inactive employee',
@@ -596,6 +659,17 @@ export class HrAttendanceService {
       throw new BadRequestException(
         `Invalid status '${status}'. Allowed: ABSENT, ON_LEAVE, WEEKLY_OFF`,
       );
+    }
+    if (drizzle) {
+      return drizzle.repository.createDay(drizzle.tenantId, {
+        employeeId: employee.id,
+        date,
+        status,
+        attendanceMethod: employee.attendanceMethod ?? 'APP',
+        note: dto.note ?? null,
+        reason: dto.reason,
+        actorId,
+      });
     }
     const existing = await this.prisma.attendanceDay.findFirst({
       where: { employeeId: employee.id, date },
@@ -612,7 +686,7 @@ export class HrAttendanceService {
           employeeId: employee.id,
           date,
           status,
-          attendanceMethod: employee.attendanceMethod ?? 'APP',
+          attendanceMethod: (employee.attendanceMethod ?? 'APP') as AttendanceMethod,
           note: dto.note ?? null,
         },
       });
@@ -637,6 +711,20 @@ export class HrAttendanceService {
   ) {
     if (!dto.reason) {
       throw new BadRequestException('Adjustment reason is required');
+    }
+    const drizzle = this.drizzleWrite();
+    if (drizzle) {
+      return drizzle.repository.closeSession(
+        drizzle.tenantId,
+        dto.dayId,
+        dto.reason,
+        actorId,
+        (sessions, at) =>
+          this.computeMinutes(
+            sessions as DayWithSessions['sessions'],
+            at,
+          ),
+      );
     }
     return this.prisma.$transaction(async (tx) => {
       const day = await tx.attendanceDay.findFirst({
@@ -800,7 +888,8 @@ export class HrAttendanceService {
     },
     actorId?: string,
   ) {
-    await this.loadEmployee(employeeId);
+    const drizzle = this.drizzleWrite();
+    await this.loadEmployeeForWrite(drizzle, employeeId);
 
     const FIELD_DAY = ['status', 'workedMinutes', 'breakMinutes'];
     const FIELD_SESSION = ['checkInAt', 'checkOutAt'];
@@ -820,6 +909,21 @@ export class HrAttendanceService {
     }
     const reason = dto.reason;
     const correctedValue = dto.correctedValue;
+
+    if (drizzle) {
+      return drizzle.repository.adjust(drizzle.tenantId, {
+        employeeId,
+        field: dto.field,
+        originalValue: dto.originalValue,
+        correctedValue,
+        reason,
+        dayId: dto.dayId,
+        sessionId: dto.sessionId,
+        breakId: dto.breakId,
+        actorId,
+        statusValues: STATUS_VALUES,
+      });
+    }
 
     let originalValue: string | null;
     let apply: (tx: TransactionClient) => Promise<unknown>;

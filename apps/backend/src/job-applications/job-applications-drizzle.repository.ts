@@ -1,11 +1,15 @@
+import { randomUUID } from 'node:crypto';
+import { BadRequestException, NotFoundException } from '@nestjs/common';
 import type { DatabaseService } from '../database/database.service';
+import type { TenantTx } from '../database/database.types';
 
 /**
- * Drizzle read path for job-applications (packet13-D, dual-path
- * flag-off, tags pattern). Pure reads only: listAdmin, findAdmin
- * and the downloadCv metadata select. apply/update/deleteCv stay
- * on Prisma pinned, including their internal application/posting
- * loads — a write closure must never split across pools.
+ * Drizzle path for job-applications (packet13-D reads +
+ * packet18c writes, dual-path flag-off, tags pattern). Reads:
+ * listAdmin, findAdmin, downloadCv metadata. Writes
+ * ('job-applications.writes'): apply posting+insert legs,
+ * update, deleteCv clear leg — storage upload/delete stay in
+ * the service outside the tx, in Prisma-path order.
  *
  * PII shape pinned, no widening: the column list is exactly the
  * Prisma JobApplication scalar set the admin reads already return
@@ -121,6 +125,36 @@ const READ_OPTIONS = {
   accessMode: 'read-only',
   operationClass: 'read',
 } as const;
+
+const WRITE_OPTIONS = {
+  accessMode: 'read-write',
+  operationClass: 'write',
+} as const;
+
+const NOW_UTC = `(now() AT TIME ZONE 'UTC')`;
+
+function codedError(code: string, message: string, cause?: unknown): Error {
+  const err = new Error(message) as Error & { code: string; cause?: unknown };
+  err.code = code;
+  if (cause !== undefined) err.cause = cause;
+  return err;
+}
+
+/** 23505 -> P2002, 23503 -> P2003 (Prisma shapes); else raw. */
+function rethrowMapped(err: unknown): never {
+  const code = (err as { code?: string })?.code;
+  if (code === '23505') {
+    throw codedError('P2002', 'Unique constraint failed (JobApplication)', err);
+  }
+  if (code === '23503') {
+    throw codedError(
+      'P2003',
+      'Foreign key constraint failed (JobApplication)',
+      err,
+    );
+  }
+  throw err;
+}
 
 export class JobApplicationsDrizzleRepository {
   constructor(private readonly database: Pick<DatabaseService, 'withTenant'>) {}
@@ -246,5 +280,230 @@ export class JobApplicationsDrizzleRepository {
       },
       READ_OPTIONS,
     );
+  }
+
+  // ── Writes (packet18c, 'job-applications.writes') ──────────────
+  // PII (name/email/phone/cover letter/CV key) bound-params only,
+  // never logged. Storage upload/delete stay in the service,
+  // outside the write tx, in Prisma-path order (posting leg ->
+  // upload -> insert; CV-state leg -> delete -> clear).
+
+  /** apply posting leg (exact Prisma select). */
+  async postingForApply(
+    tenantId: string,
+    slug: string,
+  ): Promise<{ id: string; status: string; deadline: Date | null } | null> {
+    return this.database.withTenant(
+      tenantId,
+      async (tx) => {
+        const rows = await tx.query(
+          `SELECT p.id, p.status, ` +
+            `(p.deadline AT TIME ZONE 'UTC') AS deadline ` +
+            `FROM "JobPosting" AS p ` +
+            `WHERE p.tenant_id = $1 AND p.slug = $2 LIMIT 1`,
+          [tenantId, slug],
+        );
+        if (rows.length === 0) return null;
+        return {
+          id: rows[0].id as string,
+          status: rows[0].status as string,
+          deadline: toDateOrNull(rows[0].deadline),
+        };
+      },
+      READ_OPTIONS,
+    );
+  }
+
+  /** apply insert leg; returns { id } only (Prisma select parity). */
+  async createApplication(
+    tenantId: string,
+    input: {
+      jobPostingId: string;
+      fullName: string;
+      email: string;
+      phone: string;
+      coverLetter: string | null;
+      cvUrl: string;
+      cvOriginalName: string;
+      portfolioUrl: string | null;
+    },
+  ): Promise<{ id: string }> {
+    return this.database.withTenant(
+      tenantId,
+      async (tx) => {
+        try {
+          const rows = await tx.query(
+            `INSERT INTO "JobApplication" AS a ` +
+              `(tenant_id, id, "jobPostingId", "fullName", email, ` +
+              `phone, "coverLetter", "cvUrl", "cvOriginalName", ` +
+              `"portfolioUrl", status, "createdAt", "updatedAt") ` +
+              `VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, ` +
+              `$11, ${NOW_UTC}, ${NOW_UTC}) RETURNING a.id`,
+            [
+              tenantId,
+              randomUUID(),
+              input.jobPostingId,
+              input.fullName,
+              input.email,
+              input.phone,
+              input.coverLetter,
+              input.cvUrl,
+              input.cvOriginalName,
+              input.portfolioUrl,
+              'NEW',
+            ],
+          );
+          return { id: rows[0].id as string };
+        } catch (err) {
+          rethrowMapped(err);
+        }
+      },
+      WRITE_OPTIONS,
+    );
+  }
+
+  /**
+   * update: existence (404) -> transition guard (exact message)
+   * -> UPDATE + posting include load, one tx.
+   */
+  async updateApplication(
+    tenantId: string,
+    id: string,
+    input: { status?: string; internalNote?: string | null },
+    reviewerId: string | undefined,
+    allowedTransitions: Record<string, string[]>,
+  ): Promise<JobApplicationListRow> {
+    return this.database.withTenant(
+      tenantId,
+      async (tx) => {
+        const current = await tx.query(
+          `SELECT a.status, a."reviewedById" FROM "JobApplication" AS a ` +
+            `WHERE a.tenant_id = $1 AND a.id = $2 LIMIT 1`,
+          [tenantId, id],
+        );
+        if (current.length === 0) {
+          throw new NotFoundException('Application not found');
+        }
+        const existingStatus = current[0].status as string;
+        if (
+          input.status !== undefined &&
+          input.status !== existingStatus
+        ) {
+          const allowed = allowedTransitions[existingStatus] ?? [];
+          if (!allowed.includes(input.status)) {
+            throw new BadRequestException(
+              `Cannot move an application from ${existingStatus} to ${input.status}`,
+            );
+          }
+        }
+        const sets: string[] = [];
+        const params: unknown[] = [tenantId, id];
+        const bind = (value: unknown) => {
+          params.push(value);
+          return `$${params.length}`;
+        };
+        sets.push(
+          `"reviewedById" = ${bind(
+            reviewerId ?? (current[0].reviewedById as string | null),
+          )}`,
+        );
+        sets.push(`"reviewedAt" = ${NOW_UTC}`);
+        if (input.status !== undefined) {
+          sets.push(`status = ${bind(input.status)}`);
+        }
+        if (input.internalNote !== undefined) {
+          sets.push(`"internalNote" = ${bind(input.internalNote)}`);
+        }
+        sets.push(`"updatedAt" = ${NOW_UTC}`);
+        const rows = await tx.query(
+          `UPDATE "JobApplication" AS a SET ${sets.join(', ')} ` +
+            `WHERE a.tenant_id = $1 AND a.id = $2 ` +
+            `RETURNING ${APPLICATION_COLUMNS}`,
+          params,
+        );
+        if (rows.length === 0) {
+          throw codedError(
+            'P2025',
+            'Record to update not found (JobApplication)',
+          );
+        }
+        return this.withPosting(tx, tenantId, rows[0]);
+      },
+      WRITE_OPTIONS,
+    );
+  }
+
+  /** deleteCv state leg (cvUrl only, no widening). */
+  async applicationCvState(
+    tenantId: string,
+    id: string,
+  ): Promise<{ cvUrl: string | null } | null> {
+    return this.database.withTenant(
+      tenantId,
+      async (tx) => {
+        const rows = await tx.query(
+          `SELECT a."cvUrl" FROM "JobApplication" AS a ` +
+            `WHERE a.tenant_id = $1 AND a.id = $2 LIMIT 1`,
+          [tenantId, id],
+        );
+        if (rows.length === 0) return null;
+        return { cvUrl: rows[0].cvUrl as string | null };
+      },
+      READ_OPTIONS,
+    );
+  }
+
+  /** deleteCv clear leg (storage delete already done in service). */
+  async clearCv(
+    tenantId: string,
+    id: string,
+    deletedById?: string,
+  ): Promise<JobApplicationListRow> {
+    return this.database.withTenant(
+      tenantId,
+      async (tx) => {
+        const rows = await tx.query(
+          `UPDATE "JobApplication" AS a SET "cvUrl" = NULL, ` +
+            `"cvDeletedAt" = ${NOW_UTC}, "cvDeletedById" = $3, ` +
+            `"updatedAt" = ${NOW_UTC} ` +
+            `WHERE a.tenant_id = $1 AND a.id = $2 ` +
+            `RETURNING ${APPLICATION_COLUMNS}`,
+          [tenantId, id, deletedById ?? null],
+        );
+        if (rows.length === 0) {
+          throw codedError(
+            'P2025',
+            'Record to update not found (JobApplication)',
+          );
+        }
+        return this.withPosting(tx, tenantId, rows[0]);
+      },
+      WRITE_OPTIONS,
+    );
+  }
+
+  /** jobPosting {id,title,slug} include attach (same tx). */
+  private async withPosting(
+    tx: TenantTx,
+    tenantId: string,
+    row: Record<string, unknown>,
+  ): Promise<JobApplicationListRow> {
+    const application = mapJobApplicationRow(row);
+    const postingRows = await tx.query(
+      `SELECT p.id, p.title, p.slug FROM "JobPosting" AS p ` +
+        `WHERE p.tenant_id = $1 AND p.id = $2 LIMIT 1`,
+      [tenantId, application.jobPostingId],
+    );
+    return {
+      ...application,
+      jobPosting:
+        postingRows.length === 0
+          ? null
+          : {
+              id: postingRows[0].id as string,
+              title: postingRows[0].title as string,
+              slug: postingRows[0].slug as string,
+            },
+    };
   }
 }

@@ -1,4 +1,6 @@
+import { randomUUID } from 'node:crypto';
 import type { Prisma } from '@prisma/client';
+import { mergeContext, type ContextInput, type StoredIdentifiers } from './context-merge';
 import type { DatabaseService } from '../database/database.service';
 import type { MonitoringDateRange } from './dto/monitoring.dto';
 
@@ -230,6 +232,22 @@ const READ_OPTIONS = {
   accessMode: 'read-only',
   operationClass: 'read',
 } as const;
+const WRITE_OPTIONS = {
+  accessMode: 'read-write',
+  operationClass: 'write',
+} as const;
+const NOW_UTC = `(now() AT TIME ZONE 'UTC')`;
+function codedError(code: string, message: string): Error {
+  const e = new Error(message) as Error & { code: string }; e.code = code; return e;
+}
+function rethrowMapped(err: unknown): never {
+  const code = (err as { code?: string })?.code;
+  if (code === '23505') throw codedError('P2002', 'Unique constraint failed (Tracking)');
+  if (code === '23503') throw codedError('P2003', 'Foreign key constraint failed (Tracking)');
+  throw err;
+}
+export interface BatchResult { count: number; nextCursor?: string; done: boolean }
+
 
 /**
  * UTC wall-time text for a TIMESTAMP(3) bound: Prisma writes/reads
@@ -1205,5 +1223,281 @@ export class TrackingDrizzleRepository {
       );
       return toCount(rows[0]?.count);
     }, READ_OPTIONS);
+  }
+
+  // ---- Packet18-E writes ('tracking.writes', flag OFF) ----
+  // Safe cluster only: page-view insert, context upsert,
+  // deletion (context delete + snapshot anonymize), retention
+  // batches. PINNED Prisma test-pinned: capture/dispatcher/
+  // outbox-relay/reconciler/replay (exactly-once claim/send,
+  // provider external calls, secrets in settings/config),
+  // order-source-policy + settings writes (secret-bearing).
+  // Each retention/deletion batch is one tx (Prisma batch
+  // boundaries preserved; purgeTerminalOutboxes folds its two
+  // deletes into the batch tx). Predicate re-checks preserved.
+
+  async insertPageViews(tenantId: string, entries: Array<{url:string;referrer:string|null;source:string|null;userAgent:string;ip:string;sessionId:string|null;timestamp:Date}>): Promise<void> {
+    if (!entries.length) return;
+    return this.database.withTenant(tenantId, async (tx) => {
+      const params: unknown[] = [tenantId];
+      const tuples = entries.map((e) => {
+        const base = params.length;
+        params.push(randomUUID(), e.url, e.referrer, e.source, e.userAgent, e.ip, e.sessionId, wallTime(e.timestamp));
+        return `($1, $${base+1}, $${base+2}, $${base+3}, $${base+4}, $${base+5}, $${base+6}, $${base+7}, $${base+8}::timestamp)`;
+      });
+      try {
+        await tx.query(
+          `INSERT INTO "PageView" AS pv (tenant_id, id, url, referrer, source, "userAgent", ip, "sessionId", "timestamp") VALUES ${tuples.join(', ')} RETURNING pv.id`,
+          params,
+        );
+      } catch (err) { rethrowMapped(err); }
+    }, WRITE_OPTIONS);
+  }
+
+  async upsertContext(tenantId: string, ctxId: string, input: ContextInput, ip: string, userAgent: string): Promise<void> {
+    return this.database.withTenant(tenantId, async (tx) => {
+      const rows = await tx.query(
+        `SELECT tc.identifiers, tc.url, tc.referrer FROM "TrackingContext" tc ` +
+          `WHERE tc.tenant_id = $1 AND tc."ctxId" = $2 FOR UPDATE`,
+        [tenantId, ctxId],
+      );
+      const row = rows[0] ?? null;
+      const existing = row ? {
+        identifiers: (row.identifiers ?? {}) as StoredIdentifiers,
+        url: (row.url as string | null) || undefined,
+        referrer: (row.referrer as string | null) || undefined,
+      } : null;
+      const merged = mergeContext(existing, input);
+      const freshIp = ip?.trim() ? ip : undefined;
+      const freshUa = userAgent?.trim() ? userAgent : undefined;
+      const sets = [`identifiers = EXCLUDED.identifiers`, `"lastSeenAt" = ${NOW_UTC}`, `"updatedAt" = ${NOW_UTC}`];
+      if (merged.url !== undefined) sets.push(`url = EXCLUDED.url`);
+      if (merged.referrer !== undefined) sets.push(`referrer = EXCLUDED.referrer`);
+      if (freshIp !== undefined) sets.push(`ip = EXCLUDED.ip`);
+      if (freshUa !== undefined) sets.push(`"userAgent" = EXCLUDED."userAgent"`);
+      try {
+        const out = await tx.query(
+          `INSERT INTO "TrackingContext" AS tc (tenant_id, id, "ctxId", "externalId", ip, "userAgent", url, referrer, identifiers, "firstSeenAt", "lastSeenAt", "createdAt", "updatedAt") ` +
+            `VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9::jsonb, ${NOW_UTC}, ${NOW_UTC}, ${NOW_UTC}, ${NOW_UTC}) ` +
+            `ON CONFLICT ("ctxId") DO UPDATE SET ${sets.join(', ')} WHERE tc.tenant_id = $1 RETURNING tc.id`,
+          [tenantId, randomUUID(), ctxId, randomUUID(), ip, userAgent,
+           merged.url ?? null, merged.referrer ?? null, JSON.stringify(merged.identifiers)],
+        );
+        // Cross-tenant ctxId collision: tenant guard yields 0 rows;
+        // Prisma surfaced P2002 (swallowed+warned by service).
+        if (!out.length) throw codedError('P2002', 'Unique constraint failed (TrackingContext ctxId)');
+      } catch (err) {
+        if ((err as { code?: string })?.code === 'P2002') throw err;
+        rethrowMapped(err);
+      }
+    }, WRITE_OPTIONS);
+  }
+
+  async deleteContextsByExternalIds(tenantId: string, externalIds: string[]): Promise<{ contextsDeleted: number; ctxIds: string[] }> {
+    if (!externalIds.length) return { contextsDeleted: 0, ctxIds: [] };
+    return this.database.withTenant(tenantId, async (tx) => {
+      const contexts = await tx.query(
+        `SELECT tc.id, tc."ctxId" FROM "TrackingContext" tc WHERE tc.tenant_id = $1 AND tc."externalId" = ANY($2::text[])`,
+        [tenantId, externalIds],
+      );
+      if (!contexts.length) return { contextsDeleted: 0, ctxIds: [] };
+      const ctxIds = [...new Set(contexts.map((c) => c.ctxId as string))];
+      let contextsDeleted = 0;
+      for (let i = 0; i < contexts.length; i += 1000) {
+        const ids = contexts.slice(i, i + 1000).map((c) => c.id as string);
+        const del = await tx.query(
+          `DELETE FROM "TrackingContext" AS tc WHERE tc.tenant_id = $1 AND tc.id = ANY($2::text[]) RETURNING tc.id`,
+          [tenantId, ids],
+        );
+        contextsDeleted += del.length;
+      }
+      return { contextsDeleted, ctxIds };
+    }, WRITE_OPTIONS);
+  }
+
+  async resolveCustomerDeletion(tenantId: string, customerId: string): Promise<{ orderIds: string[]; orderCtxIds: string[]; externalIds: string[] } | null> {
+    return this.database.withTenant(tenantId, async (tx) => {
+      const customers = await tx.query(
+        `SELECT cp.phone FROM "CustomerProfile" cp WHERE cp.tenant_id = $1 AND cp.id = $2 LIMIT 1`,
+        [tenantId, customerId],
+      );
+      const phone = customers[0]?.phone as string | undefined;
+      const orders = phone
+        ? await tx.query(
+            `SELECT o.id, o."trackingSessionId" FROM "Order" o WHERE o.tenant_id = $1 AND (o."customerId" = $2 OR o."guestPhone" = $3)`,
+            [tenantId, customerId, phone])
+        : await tx.query(
+            `SELECT o.id, o."trackingSessionId" FROM "Order" o WHERE o.tenant_id = $1 AND o."customerId" = $2`,
+            [tenantId, customerId]);
+      if (!orders.length) return null;
+      const orderIds = orders.map((o) => o.id as string);
+      const orderCtxIds = [...new Set(orders.map((o) => o.trackingSessionId as string | null).filter((v): v is string => Boolean(v)))];
+      const linked = orderCtxIds.length ? await tx.query(
+        `SELECT tc."externalId" FROM "TrackingContext" tc WHERE tc.tenant_id = $1 AND tc."ctxId" = ANY($2::text[])`,
+        [tenantId, orderCtxIds]) : [];
+      return { orderIds, orderCtxIds, externalIds: [...new Set(linked.map((c) => c.externalId as string))] };
+    }, WRITE_OPTIONS);
+  }
+
+  async anonymizeSnapshotsBatch(tenantId: string, orderIds: string[], ctxIds: string[], cursor: string | undefined, limit: number, strip: (payload: unknown) => Record<string, unknown>): Promise<BatchResult> {
+    return this.database.withTenant(tenantId, async (tx) => {
+      const params: unknown[] = [tenantId];
+      const conds: string[] = [];
+      if (orderIds.length) { params.push(orderIds); conds.push(`ts."orderId" = ANY($${params.length}::text[])`); }
+      if (ctxIds.length) { params.push(ctxIds); conds.push(`ts."ctxId" = ANY($${params.length}::text[])`); }
+      if (!conds.length) return { count: 0, done: true };
+      let cursorCond = '';
+      if (cursor) { params.push(cursor); cursorCond = ` AND ts.id > $${params.length}`; }
+      params.push(limit);
+      const rows = await tx.query(
+        `SELECT ts.id, ts.payload FROM "TrackingSnapshot" ts WHERE ts.tenant_id = $1 AND (${conds.join(' OR ')})${cursorCond} ORDER BY ts.id ASC LIMIT $${params.length}`,
+        params,
+      );
+      if (!rows.length) return { count: 0, done: true };
+      let count = 0;
+      for (const row of rows) {
+        if (row.payload == null) continue;
+        const upd = await tx.query(
+          `UPDATE "TrackingSnapshot" AS ts SET payload = $3::jsonb WHERE ts.tenant_id = $1 AND ts.id = $2 RETURNING ts.id`,
+          [tenantId, row.id, JSON.stringify(strip(row.payload))],
+        );
+        count += upd.length;
+      }
+      return { count, nextCursor: rows[rows.length - 1].id as string, done: rows.length < limit };
+    }, WRITE_OPTIONS);
+  }
+
+  private async idBatch(tenantId: string, selectSql: string, selectParams: unknown[], write: (tx: { query: (sql: string, params?: unknown[]) => Promise<Record<string, unknown>[]> }, ids: string[], rows: Record<string, unknown>[]) => Promise<number>, limit: number): Promise<BatchResult> {
+    return this.database.withTenant(tenantId, async (tx) => {
+      const rows = await tx.query(selectSql, selectParams);
+      if (!rows.length) return { count: 0, done: true };
+      const ids = rows.map((r) => r.id as string);
+      const count = await write(tx, ids, rows);
+      return { count, nextCursor: ids[ids.length - 1], done: rows.length < limit };
+    }, WRITE_OPTIONS);
+  }
+
+  async anonymizeContextsBatch(tenantId: string, cutoff: Date, cursor: string | undefined, limit: number): Promise<BatchResult> {
+    const params: unknown[] = [tenantId, wallTime(cutoff)];
+    let c = ''; if (cursor) { params.push(cursor); c = ` AND tc.id > $${params.length}`; }
+    params.push(limit);
+    return this.idBatch(tenantId,
+      `SELECT tc.id FROM "TrackingContext" tc WHERE tc.tenant_id = $1 AND tc."lastSeenAt" < $2::timestamp AND tc.identifiers <> '{}'::jsonb${c} ORDER BY tc.id ASC LIMIT $${params.length}`,
+      params,
+      async (tx, ids) => (await tx.query(
+        `UPDATE "TrackingContext" AS tc SET identifiers = '{}'::jsonb, ip = NULL, "userAgent" = NULL, url = NULL, referrer = NULL, "lastSeenAt" = ${NOW_UTC}, "updatedAt" = ${NOW_UTC} ` +
+        `WHERE tc.tenant_id = $1 AND tc.id = ANY($2::text[]) AND tc."lastSeenAt" < $3::timestamp AND tc.identifiers <> '{}'::jsonb RETURNING tc.id`,
+        [tenantId, ids, wallTime(cutoff)])).length,
+      limit);
+  }
+
+  async nullSnapshotPayloadsBatch(tenantId: string, cutoff: Date, cursor: string | undefined, limit: number): Promise<BatchResult> {
+    const params: unknown[] = [tenantId, wallTime(cutoff)];
+    let c = ''; if (cursor) { params.push(cursor); c = ` AND ts.id > $${params.length}`; }
+    params.push(limit);
+    return this.idBatch(tenantId,
+      `SELECT ts.id FROM "TrackingSnapshot" ts WHERE ts.tenant_id = $1 AND ts."createdAt" < $2::timestamp AND ts.payload <> 'null'::jsonb${c} ORDER BY ts.id ASC LIMIT $${params.length}`,
+      params,
+      async (tx, ids) => (await tx.query(
+        `UPDATE "TrackingSnapshot" AS ts SET payload = 'null'::jsonb WHERE ts.tenant_id = $1 AND ts.id = ANY($2::text[]) AND ts."createdAt" < $3::timestamp AND ts.payload <> 'null'::jsonb RETURNING ts.id`,
+        [tenantId, ids, wallTime(cutoff)])).length,
+      limit);
+  }
+
+  async purgeTerminalOutboxesBatch(tenantId: string, cutoff: Date, cursor: string | undefined, limit: number): Promise<BatchResult> {
+    const params: unknown[] = [tenantId, wallTime(cutoff)];
+    let c = ''; if (cursor) { params.push(cursor); c = ` AND tob.id > $${params.length}`; }
+    params.push(limit);
+    return this.idBatch(tenantId,
+      `SELECT tob.id, tob."snapshotId" FROM "TrackingOutbox" tob WHERE tob.tenant_id = $1 AND tob.status IN ('SENT','DEAD') AND tob."dispatchedAt" < $2::timestamp${c} ORDER BY tob.id ASC LIMIT $${params.length}`,
+      params,
+      async (tx, ids, rows) => {
+        const del = await tx.query(
+          `DELETE FROM "TrackingOutbox" AS tob WHERE tob.tenant_id = $1 AND tob.id = ANY($2::text[]) AND tob.status IN ('SENT','DEAD') AND tob."dispatchedAt" < $3::timestamp RETURNING tob.id`,
+          [tenantId, ids, wallTime(cutoff)]);
+        const snapshotIds = [...new Set(rows.map((r) => r.snapshotId as string))];
+        await tx.query(
+          `DELETE FROM "TrackingDispatchEvent" AS tde WHERE tde.tenant_id = $1 AND tde."snapshotId" = ANY($2::text[]) RETURNING tde.id`,
+          [tenantId, snapshotIds]);
+        return del.length;
+      },
+      limit);
+  }
+
+  /** Whitelisted 1y/opt-in purges: table+date column fixed by key. */
+  async purgeByAgeBatch(tenantId: string, kind: 'dispatch' | 'dispatchEvent' | 'pageView', cutoff: Date, cursor: string | undefined, limit: number): Promise<BatchResult> {
+    const table = { dispatch: '"TrackingDispatch"', dispatchEvent: '"TrackingDispatchEvent"', pageView: '"PageView"' }[kind];
+    const alias = { dispatch: 'td', dispatchEvent: 'tde', pageView: 'pv' }[kind];
+    const col = kind === 'pageView' ? '"timestamp"' : '"createdAt"';
+    const params: unknown[] = [tenantId, wallTime(cutoff)];
+    let c = ''; if (cursor) { params.push(cursor); c = ` AND ${alias}.id > $${params.length}`; }
+    params.push(limit);
+    return this.idBatch(tenantId,
+      `SELECT ${alias}.id FROM ${table} ${alias} WHERE ${alias}.tenant_id = $1 AND ${alias}.${col} < $2::timestamp${c} ORDER BY ${alias}.id ASC LIMIT $${params.length}`,
+      params,
+      async (tx, ids) => (await tx.query(
+        `DELETE FROM ${table} AS ${alias} WHERE ${alias}.tenant_id = $1 AND ${alias}.id = ANY($2::text[]) AND ${alias}.${col} < $3::timestamp RETURNING ${alias}.id`,
+        [tenantId, ids, wallTime(cutoff)])).length,
+      limit);
+  }
+
+  async archiveSnapshotsBatch(tenantId: string, cutoff: Date, cursor: string | undefined, limit: number,
+    build: (snap: Record<string, unknown>, outbox: Record<string, unknown> | undefined, dispatches: Array<Record<string, unknown>>) => Record<string, unknown> | null,
+  ): Promise<{ archived: number; purged: number; nextCursor?: string; done: boolean }> {
+    return this.database.withTenant(tenantId, async (tx) => {
+      const params: unknown[] = [tenantId, wallTime(cutoff)];
+      let c = ''; if (cursor) { params.push(cursor); c = ` AND ts.id > $${params.length}`; }
+      params.push(limit);
+      const idRows = await tx.query(
+        `SELECT ts.id FROM "TrackingSnapshot" ts WHERE ts.tenant_id = $1 AND ts."createdAt" < $2::timestamp${c} ORDER BY ts.id ASC LIMIT $${params.length}`,
+        params);
+      if (!idRows.length) return { archived: 0, purged: 0, done: true };
+      const batchIds = idRows.map((r) => r.id as string);
+      const existing = await tx.query(
+        `SELECT tra."snapshotId" FROM "TrackingReplayArchive" tra WHERE tra.tenant_id = $1 AND tra."snapshotId" = ANY($2::text[])`,
+        [tenantId, batchIds]);
+      const existingSet = new Set(existing.map((a) => a.snapshotId as string));
+      const unarchivedIds = batchIds.filter((id) => !existingSet.has(id));
+      let archived = 0;
+      if (unarchivedIds.length) {
+        const snapshots = await tx.query(
+          `SELECT ts.id, ts."eventId", ts."eventType", ts."eventTime"::text AS "eventTime", ts.payload FROM "TrackingSnapshot" ts WHERE ts.tenant_id = $1 AND ts.id = ANY($2::text[])`,
+          [tenantId, unarchivedIds]);
+        const outboxes = await tx.query(
+          `SELECT tob."snapshotId", tob.status, tob."configSnapshot" FROM "TrackingOutbox" tob WHERE tob.tenant_id = $1 AND tob."snapshotId" = ANY($2::text[])`,
+          [tenantId, unarchivedIds]);
+        const dispatches = await tx.query(
+          `SELECT td."snapshotId", td.provider, td."adapterVersion", td."providerApiVersion" FROM "TrackingDispatch" td WHERE td.tenant_id = $1 AND td."snapshotId" = ANY($2::text[])`,
+          [tenantId, unarchivedIds]);
+        const outboxBy = new Map(outboxes.map((o) => [o.snapshotId as string, o]));
+        const dispBy = new Map<string, Array<Record<string, unknown>>>();
+        for (const d of dispatches) { const l = dispBy.get(d.snapshotId as string) ?? []; l.push(d); dispBy.set(d.snapshotId as string, l); }
+        const archiveRows: Array<Record<string, unknown>> = [];
+        for (const snap of snapshots) {
+          const row = build(snap, outboxBy.get(snap.id as string), dispBy.get(snap.id as string) ?? []);
+          if (row) archiveRows.push(row);
+        }
+        archived = archiveRows.length;
+        if (archiveRows.length) {
+          const aparams: unknown[] = [tenantId];
+          const tuples = archiveRows.map((r) => {
+            const b = aparams.length;
+            aparams.push(randomUUID(), r.snapshotId, r.eventId, r.eventType, String(r.eventTime),
+              r.archivedPayload === null ? 'null' : JSON.stringify(r.archivedPayload),
+              JSON.stringify(r.configSnapshot ?? {}), JSON.stringify(r.versions ?? {}));
+            return `($1, $${b+1}, $${b+2}, $${b+3}, $${b+4}, $${b+5}::bigint, $${b+6}::jsonb, $${b+7}::jsonb, $${b+8}::jsonb, ${NOW_UTC})`;
+          });
+          await tx.query(
+            `INSERT INTO "TrackingReplayArchive" AS tra (tenant_id, id, "snapshotId", "eventId", "eventType", "eventTime", "archivedPayload", "configSnapshot", versions, "archivedAt") VALUES ${tuples.join(', ')} ON CONFLICT ("snapshotId") DO NOTHING RETURNING tra.id`,
+            aparams);
+        }
+        for (const [table, alias, col] of [['"TrackingOutbox"','tob','"snapshotId"'],['"TrackingDispatch"','td','"snapshotId"'],['"TrackingDispatchEvent"','tde','"snapshotId"'],['"TrackingSnapshot"','ts','id']] as const) {
+          await tx.query(
+            `DELETE FROM ${table} AS ${alias} WHERE ${alias}.tenant_id = $1 AND ${alias}.${col} = ANY($2::text[]) RETURNING ${alias}.id`,
+            [tenantId, unarchivedIds]);
+        }
+      }
+      return { archived, purged: unarchivedIds.length, nextCursor: batchIds[batchIds.length - 1], done: idRows.length < limit };
+    }, WRITE_OPTIONS);
   }
 }

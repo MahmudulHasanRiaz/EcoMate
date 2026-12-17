@@ -126,8 +126,13 @@ export class ExchangeService {
    * is flipping the flag off. Pure reads only
    * (getSettlementPreview/getExchangeReadiness);
    * createFromOrder and findById stay Prisma pinned incl. every
-   * money/stock pre-read. Enabled but unwired throws rather
-   * than silently serving Prisma.
+   * money/stock pre-read. Packet18-B census: exchange has ZERO
+   * safe write sites — createFromOrder is one settlement +
+   * stock-reserve/verify + refund/payment-transfer + return-leg
+   * transaction and deriveExchangeDisplayId is an exactly-once
+   * counter upsert, so no 'exchange.writes' closure exists.
+   * Enabled but unwired throws rather than silently serving
+   * Prisma.
    */
   private drizzleRead() {
     return selectExchangeReads(this.flags, this.drizzleReads);

@@ -45,6 +45,7 @@ import { CLOSURE_FLAGS, type ClosureFlagsService } from '../database/flags';
 import {
   DispatchDrizzleRepository,
   selectDispatchReads,
+  selectDispatchWrites,
 } from './dispatch-drizzle.repository';
 
 // Actors that represent automated processes rather than a logged-in staff
@@ -209,6 +210,10 @@ export class DispatchService {
 
   private drizzleRead() {
     return selectDispatchReads(this.flags, this.drizzleReads);
+  }
+  /** Packet18-E 'dispatch.writes' (flag OFF; courier/stock paths pinned). */
+  private drizzleWrite() {
+    return selectDispatchWrites(this.flags, this.drizzleReads);
   }
 
   /**
@@ -1835,6 +1840,8 @@ export class DispatchService {
     id: string,
     action: 'accept' | 'accessories' | 'cancel',
   ) {
+    const dw = this.drizzleWrite();
+    if (dw) return dw.repository.resolveFlagged(dw.tenantId, id, action);
     const dispatch = await this.findOne(id);
     if (!dispatch.flaggedAt)
       throw new BadRequestException('Dispatch is not flagged');

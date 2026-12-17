@@ -8,7 +8,11 @@ import {
 import { PrismaService } from '../prisma/prisma.service';
 import { DATABASE_SERVICE } from '../database/database.module';
 import type { DatabaseService } from '../database/database.service';
-import { CLOSURE_FLAGS, type ClosureFlagsService } from '../database/flags';
+import {
+  CLOSURE_FLAGS,
+  type ClosureFlagsService,
+  type ClosureKey,
+} from '../database/flags';
 import {
   getTenantContext,
   requireTenantId,
@@ -54,10 +58,10 @@ export class DepartmentsService {
    * context requirement it did not have. Enabled but no
    * DatabaseService wired is a misconfiguration and throws — silently
    * serving Prisma would mask it, and a Drizzle error likewise
-   * surfaces instead of falling back. Writes stay on Prisma;
-   * update/remove only inherit the flipped existence check via
-   * findOne (they were never atomic with it on the Prisma path
-   * either).
+   * surfaces instead of falling back. Writes have their own
+   * closure ('departments.writes', drizzleWrite below), including
+   * their name/existence/employee-count pre-check reads (§3.6
+   * conversion unit = tx/call closure).
    */
   private drizzleRead(): {
     repository: DepartmentsDrizzleRepository;
@@ -70,6 +74,38 @@ export class DepartmentsService {
     if (!this.drizzleReads) {
       throw new Error(
         'Closure "departments.reads" is enabled but DatabaseService ' +
+          'is not wired into DepartmentsModule; refusing to silently ' +
+          'fall back to Prisma',
+      );
+    }
+    return { repository: this.drizzleReads, tenantId: requireTenantId() };
+  }
+
+  /**
+   * Dual-path write selection (packet18a, categories pattern):
+   * 'departments.writes' via DRIZZLE_CLOSURES /
+   * DRIZZLE_CLOSURE_DEPARTMENTS_WRITES (+ optional _TENANTS cohort),
+   * gated by DRIZZLE_DATABASE_ENABLED. Default off = Prisma;
+   * rollback is flipping the flag off. Registry entry + env
+   * companions land in the packet18 integration packet (not touched
+   * here; the ClosureKey cast goes away then) — until registered,
+   * production warns + fails to Prisma and dev/test throw on the
+   * unknown key. Flags-unwired short-circuits first.
+   */
+  private drizzleWrite(): {
+    repository: DepartmentsDrizzleRepository;
+    tenantId: string;
+  } | null {
+    if (!this.flags) return null;
+    const tenantId = getTenantContext()?.tenantId;
+    if (
+      !this.flags.isClosureEnabled('departments.writes' as ClosureKey, tenantId)
+    ) {
+      return null;
+    }
+    if (!this.drizzleReads) {
+      throw new Error(
+        'Closure "departments.writes" is enabled but DatabaseService ' +
           'is not wired into DepartmentsModule; refusing to silently ' +
           'fall back to Prisma',
       );
@@ -127,6 +163,22 @@ export class DepartmentsService {
   }
 
   async create(dto: CreateDepartmentDto) {
+    const drizzle = this.drizzleWrite();
+    if (drizzle) {
+      try {
+        return await drizzle.repository.create(drizzle.tenantId, {
+          name: dto.name,
+          slug: this.slugify(dto.name),
+          description: dto.description,
+          isActive: dto.isActive ?? true,
+        });
+      } catch (err) {
+        if ((err as { code?: string } | null)?.code === 'P2002') {
+          throw new ConflictException('Department name already exists');
+        }
+        throw err;
+      }
+    }
     const existing = await this.prisma.department.findFirst({
       where: { name: dto.name },
     });
@@ -154,6 +206,28 @@ export class DepartmentsService {
   }
 
   async update(id: string, dto: UpdateDepartmentDto) {
+    const drizzle = this.drizzleWrite();
+    if (drizzle) {
+      try {
+        return await drizzle.repository.update(drizzle.tenantId, id, {
+          ...(dto.name !== undefined ? { name: dto.name } : {}),
+          ...(dto.name ? { slug: this.slugify(dto.name) } : {}),
+          ...(dto.description !== undefined
+            ? { description: dto.description }
+            : {}),
+          ...(dto.isActive !== undefined ? { isActive: dto.isActive } : {}),
+        });
+      } catch (err) {
+        const code = (err as { code?: string } | null)?.code;
+        if (code === 'P2025') {
+          throw new NotFoundException('Department not found');
+        }
+        if (code === 'P2002') {
+          throw new ConflictException('Department name already exists');
+        }
+        throw err;
+      }
+    }
     await this.findOne(id);
 
     if (dto.name) {
@@ -183,6 +257,18 @@ export class DepartmentsService {
   }
 
   async remove(id: string) {
+    const drizzle = this.drizzleWrite();
+    if (drizzle) {
+      try {
+        await drizzle.repository.remove(drizzle.tenantId, id);
+      } catch (err) {
+        if ((err as { code?: string } | null)?.code === 'P2025') {
+          throw new NotFoundException('Department not found');
+        }
+        throw err;
+      }
+      return { message: 'Deleted' };
+    }
     await this.findOne(id);
 
     const employeeCount = await this.prisma.employee.count({

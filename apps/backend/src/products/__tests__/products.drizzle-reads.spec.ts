@@ -192,6 +192,11 @@ const REGISTERED = {
       'Products module read closures served by Drizzle instead of Prisma.',
     expiry: 'Remove with the products Prisma read path at L3.',
   },
+  'products.writes': {
+    owner: 'drizzle-migration',
+    description: 't',
+    expiry: 't',
+  },
 };
 
 function makeFlags(env: Record<string, string>): ClosureFlagsService {

@@ -1,3 +1,4 @@
+import { BadRequestException, NotFoundException } from '@nestjs/common';
 import type { DatabaseService } from '../database/database.service';
 import { LEAD_STATUS } from './checkout-lead.constants';
 
@@ -15,13 +16,14 @@ import { LEAD_STATUS } from './checkout-lead.constants';
  * nested combo-item/product joins, so checkout-leads is the
  * lower-risk closure; combos stays for its own batch.
  *
+ * Writes (packet18c, 'checkout-leads.writes'): fingerprint
+ * dedup update, updateStatus, assign, bulkAssign, bulkStatus —
+ * each one read-write withTenant tx folding its 404/guard legs.
  * EXCLUSIONS — deliberately NOT converted, stay on Prisma pinned:
- * - upsert (public capture), updateStatus, assign, bulkAssign,
- *   bulkStatus and convertToOrder: writes. Their internal lead
- *   load goes through the service's private Prisma findOne, never
- *   this repository — a write closure must never split across
- *   pools, and conversion (order/stock/payment/journal/tracking)
- *   is untouched by this batch.
+ * - Lead create + displayId counter (exactly-once sequence),
+ *   generateOrderDisplayId, and convertToOrder (order/stock/
+ *   payment/journal/tracking money closure) — a write closure
+ *   must never split across pools.
  * - The tracking Lead/Purchase capture reads inside upsert/
  *   convertToOrder stay Prisma with their write closures.
  *
@@ -328,6 +330,36 @@ export interface FindAllParams {
   order: string;
 }
 
+const WRITE_OPTIONS = {
+  accessMode: 'read-write',
+  operationClass: 'write',
+} as const;
+
+const NOW_UTC = `(now() AT TIME ZONE 'UTC')`;
+
+function codedError(code: string, message: string, cause?: unknown): Error {
+  const err = new Error(message) as Error & { code: string; cause?: unknown };
+  err.code = code;
+  if (cause !== undefined) err.cause = cause;
+  return err;
+}
+
+/** 23505 -> P2002, 23503 -> P2003 (Prisma shapes); else raw. */
+function rethrowMapped(err: unknown): never {
+  const code = (err as { code?: string })?.code;
+  if (code === '23505') {
+    throw codedError('P2002', 'Unique constraint failed (CheckoutLead)', err);
+  }
+  if (code === '23503') {
+    throw codedError(
+      'P2003',
+      'Foreign key constraint failed (CheckoutLead)',
+      err,
+    );
+  }
+  throw err;
+}
+
 export class CheckoutLeadsDrizzleRepository {
   constructor(private readonly database: Pick<DatabaseService, 'withTenant'>) {}
 
@@ -541,6 +573,247 @@ export class CheckoutLeadsDrizzleRepository {
         };
       },
       READ_OPTIONS,
+    );
+  }
+
+  // ── Writes (packet18c, 'checkout-leads.writes') ────────────────
+  // PII (phone/email/address/items/payload) bound-params only,
+  // never logged. PINNED on Prisma: convertToOrder (order +
+  // payment + stock + journal money closure), lead create +
+  // displayId counter (exactly-once sequence) and
+  // generateOrderDisplayId. The fingerprint-update leg below is
+  // sequential check-then-update exactly as Prisma ran it; a miss
+  // returns null and the service falls through to the pinned
+  // Prisma create (no atomicity existed to split).
+
+  /**
+   * Fingerprint dedup update: PENDING lead with this fingerprint
+   * -> merge payload (service callback, pure) + UPDATE with
+   * occurrences increment, one tx. Undefined fields stripped
+   * (Prisma semantics), explicit null binds NULL, Json bound as
+   * ::jsonb. No match -> null.
+   */
+  async updateByFingerprint(
+    tenantId: string,
+    fingerprint: string,
+    input: {
+      name?: string;
+      email?: string;
+      address?: unknown;
+      items?: unknown;
+      paymentMethod?: string;
+      ctxId?: string;
+      mergePayload: (existing: unknown) => unknown;
+    },
+  ): Promise<CheckoutLeadRow | null> {
+    return this.database.withTenant(
+      tenantId,
+      async (tx) => {
+        const existing = await tx.query(
+          `SELECT l.id, l.payload FROM "CheckoutLead" AS l ` +
+            `WHERE l.tenant_id = $1 AND l.fingerprint = $2 ` +
+            `AND l.status = $3 ORDER BY l.id ASC LIMIT 1`,
+          [tenantId, fingerprint, 'PENDING'],
+        );
+        if (existing.length === 0) return null;
+        const sets: string[] = [];
+        const params: unknown[] = [tenantId, existing[0].id];
+        const bind = (value: unknown) => {
+          params.push(value);
+          return `$${params.length}`;
+        };
+        if (input.name !== undefined) sets.push(`name = ${bind(input.name)}`);
+        if (input.email !== undefined)
+          sets.push(`email = ${bind(input.email)}`);
+        if (input.address !== undefined) {
+          sets.push(
+            `address = ${bind(
+              input.address === null
+                ? null
+                : JSON.stringify(input.address),
+            )}::jsonb`,
+          );
+        }
+        if (input.items !== undefined) {
+          sets.push(
+            `items = ${bind(
+              input.items === null ? null : JSON.stringify(input.items),
+            )}::jsonb`,
+          );
+        }
+        const payload = input.mergePayload(existing[0].payload);
+        if (payload !== undefined) {
+          sets.push(
+            `payload = ${bind(
+              payload === null ? null : JSON.stringify(payload),
+            )}::jsonb`,
+          );
+        }
+        if (input.paymentMethod !== undefined) {
+          sets.push(`"paymentMethod" = ${bind(input.paymentMethod)}`);
+        }
+        if (input.ctxId !== undefined)
+          sets.push(`"ctxId" = ${bind(input.ctxId)}`);
+        sets.push(`"lastSeenAt" = ${NOW_UTC}`);
+        sets.push(`occurrences = occurrences + 1`);
+        sets.push(`"updatedAt" = ${NOW_UTC}`);
+        const rows = await tx.query(
+          `UPDATE "CheckoutLead" AS l SET ${sets.join(', ')} ` +
+            `WHERE l.tenant_id = $1 AND l.id = $2 ` +
+            `RETURNING ${LEAD_COLUMNS}`,
+          params,
+        );
+        if (rows.length === 0) return null;
+        return mapLead(rows[0]);
+      },
+      WRITE_OPTIONS,
+    );
+  }
+
+  /** updateStatus: 404 -> CONVERTED guard -> UPDATE, one tx. */
+  async updateStatus(
+    tenantId: string,
+    id: string,
+    status: string,
+    userId?: string,
+  ): Promise<CheckoutLeadRow> {
+    return this.database.withTenant(
+      tenantId,
+      async (tx) => {
+        const current = await tx.query(
+          `SELECT l.status FROM "CheckoutLead" AS l ` +
+            `WHERE l.tenant_id = $1 AND l.id = $2 LIMIT 1`,
+          [tenantId, id],
+        );
+        if (current.length === 0) {
+          throw new NotFoundException('Checkout lead not found');
+        }
+        if (current[0].status === 'CONVERTED') {
+          throw new BadRequestException(
+            'Cannot change status of a converted lead',
+          );
+        }
+        const sets = [`status = $3`];
+        const params: unknown[] = [tenantId, id, status];
+        if (status === 'CONVERTED' && userId) {
+          params.push(userId);
+          sets.push(`"convertedById" = $${params.length}`);
+          sets.push(`"convertedAt" = ${NOW_UTC}`);
+        }
+        sets.push(`"updatedAt" = ${NOW_UTC}`);
+        try {
+          const rows = await tx.query(
+            `UPDATE "CheckoutLead" AS l SET ${sets.join(', ')} ` +
+              `WHERE l.tenant_id = $1 AND l.id = $2 ` +
+              `RETURNING ${LEAD_COLUMNS}`,
+            params,
+          );
+          if (rows.length === 0) {
+            throw codedError(
+              'P2025',
+              'Record to update not found (CheckoutLead)',
+            );
+          }
+          return mapLead(rows[0]);
+        } catch (err) {
+          if ((err as { code?: string })?.code === 'P2025') throw err;
+          rethrowMapped(err);
+        }
+      },
+      WRITE_OPTIONS,
+    );
+  }
+
+  /** assign: 404 leg + UPDATE, one tx; assignee FK -> P2003. */
+  async assign(
+    tenantId: string,
+    id: string,
+    assignedToId: string | null,
+    userId: string,
+  ): Promise<CheckoutLeadRow> {
+    return this.database.withTenant(
+      tenantId,
+      async (tx) => {
+        const current = await tx.query(
+          `SELECT l.id FROM "CheckoutLead" AS l ` +
+            `WHERE l.tenant_id = $1 AND l.id = $2 LIMIT 1`,
+          [tenantId, id],
+        );
+        if (current.length === 0) {
+          throw new NotFoundException('Checkout lead not found');
+        }
+        try {
+          const rows = await tx.query(
+            `UPDATE "CheckoutLead" AS l SET "assignedToId" = $3, ` +
+              `"assignedById" = $4, "assignedAt" = ${NOW_UTC}, ` +
+              `"updatedAt" = ${NOW_UTC} ` +
+              `WHERE l.tenant_id = $1 AND l.id = $2 ` +
+              `RETURNING ${LEAD_COLUMNS}`,
+            [tenantId, id, assignedToId, userId],
+          );
+          if (rows.length === 0) {
+            throw codedError(
+              'P2025',
+              'Record to update not found (CheckoutLead)',
+            );
+          }
+          return mapLead(rows[0]);
+        } catch (err) {
+          if ((err as { code?: string })?.code === 'P2025') throw err;
+          rethrowMapped(err);
+        }
+      },
+      WRITE_OPTIONS,
+    );
+  }
+
+  /** bulkAssign: updateMany count via RETURNING (empty ids = 0). */
+  async bulkAssign(
+    tenantId: string,
+    ids: string[],
+    assignedToId: string | null,
+    userId: string,
+  ): Promise<number> {
+    return this.database.withTenant(
+      tenantId,
+      async (tx) => {
+        try {
+          const rows = await tx.query(
+            `UPDATE "CheckoutLead" AS l SET "assignedToId" = $3, ` +
+              `"assignedById" = $4, "assignedAt" = ${NOW_UTC}, ` +
+              `"updatedAt" = ${NOW_UTC} ` +
+              `WHERE l.tenant_id = $1 AND l.id = ANY($2::text[]) ` +
+              `RETURNING l.id`,
+            [tenantId, ids, assignedToId, userId],
+          );
+          return rows.length;
+        } catch (err) {
+          rethrowMapped(err);
+        }
+      },
+      WRITE_OPTIONS,
+    );
+  }
+
+  /** bulkStatus: CONVERTED leads excluded, as Prisma `not`. */
+  async bulkStatus(
+    tenantId: string,
+    ids: string[],
+    status: string,
+  ): Promise<number> {
+    return this.database.withTenant(
+      tenantId,
+      async (tx) => {
+        const rows = await tx.query(
+          `UPDATE "CheckoutLead" AS l SET status = $3, ` +
+            `"updatedAt" = ${NOW_UTC} ` +
+            `WHERE l.tenant_id = $1 AND l.id = ANY($2::text[]) ` +
+            `AND l.status <> $4 RETURNING l.id`,
+          [tenantId, ids, status, 'CONVERTED'],
+        );
+        return rows.length;
+      },
+      WRITE_OPTIONS,
     );
   }
 }

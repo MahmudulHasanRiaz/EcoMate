@@ -107,6 +107,41 @@ export class CustomersService {
    * paths so they can never disagree: exact phone (all stored
    * forms) or partial phone fragment, never both.
    */
+  /**
+   * Dual-path write selection (packet18c, categories pattern):
+   * 'customers.writes' via DRIZZLE_CLOSURES /
+   * DRIZZLE_CLOSURE_CUSTOMERS_WRITES (+ optional _TENANTS cohort),
+   * gated by DRIZZLE_DATABASE_ENABLED. Default off = Prisma;
+   * rollback is flipping the flag off. Registry entry + env
+   * companions land in the packet18 integration packet (not
+   * touched here; the ClosureKey cast goes away then) — until
+   * registered, production warns + fails to Prisma and dev/test
+   * throw on the unknown key. Flags-unwired short-circuits first.
+   * Scope: block/unblock + linkPhones without a caller tx.
+   * findOrCreateCustomer (identity/exactly-once + central check)
+   * and money aggregates stay PINNED on Prisma.
+   */
+  private drizzleWrite(): {
+    repository: CustomersDrizzleRepository;
+    tenantId: string;
+  } | null {
+    if (!this.flags) return null;
+    const tenantId = getTenantContext()?.tenantId;
+    if (
+      !this.flags.isClosureEnabled('customers.writes' as ClosureKey, tenantId)
+    ) {
+      return null;
+    }
+    if (!this.drizzleReads) {
+      throw new Error(
+        'Closure "customers.writes" is enabled but DatabaseService ' +
+          'is not wired into CustomersModule; refusing to silently ' +
+          'fall back to Prisma',
+      );
+    }
+    return { repository: this.drizzleReads, tenantId: requireTenantId() };
+  }
+
   private customerSearchPlan(search: string): CustomerSearchPlan {
     const normalizedPhone = normalizePhone(search);
     if (normalizedPhone) {
@@ -598,8 +633,22 @@ export class CustomersService {
     source: 'primary' | 'secondary' = 'secondary',
     tx?: any,
   ): Promise<string[]> {
-    const client = tx ?? this.prisma;
     const normalized = [...new Set(phones.map((p) => (p ? normalizePhone(p) : null)).filter(Boolean))] as string[];
+    // A caller Prisma tx pins this call to Prisma (never split a
+    // write closure across pools); without one, the writes
+    // closure folds check+inserts into one withTenant tx.
+    if (!tx) {
+      const drizzle = this.drizzleWrite();
+      if (drizzle) {
+        return drizzle.repository.linkPhones(
+          drizzle.tenantId,
+          customerProfileId,
+          normalized,
+          source,
+        );
+      }
+    }
+    const client = tx ?? this.prisma;
     const linked: string[] = [];
     for (const phone of normalized) {
       const existing = await client.customerPhone.findFirst({
@@ -664,13 +713,24 @@ export class CustomersService {
   }
 
   async blockPhone(id: string): Promise<void> {
-    const user = await this.prisma.userProfile.findFirst({
-      where: { id },
-      select: { id: true, betterAuthUserId: true },
-    });
+    const drizzle = this.drizzleWrite();
+    const user = drizzle
+      ? await drizzle.repository.userForBlock(drizzle.tenantId, id)
+      : await this.prisma.userProfile.findFirst({
+          where: { id },
+          select: { id: true, betterAuthUserId: true },
+        });
     if (!user || (await this.isOrgMember(user.betterAuthUserId)))
       throw new NotFoundException('Customer not found');
 
+    if (drizzle) {
+      await drizzle.repository.setUserStatus(
+        drizzle.tenantId,
+        id,
+        'suspended',
+      );
+      return;
+    }
     await this.prisma.userProfile.update({
       where: { id },
       data: { status: 'suspended' },
@@ -678,13 +738,24 @@ export class CustomersService {
   }
 
   async unblockPhone(id: string): Promise<void> {
-    const user = await this.prisma.userProfile.findFirst({
-      where: { id },
-      select: { id: true, betterAuthUserId: true },
-    });
+    const drizzle = this.drizzleWrite();
+    const user = drizzle
+      ? await drizzle.repository.userForBlock(drizzle.tenantId, id)
+      : await this.prisma.userProfile.findFirst({
+          where: { id },
+          select: { id: true, betterAuthUserId: true },
+        });
     if (!user || (await this.isOrgMember(user.betterAuthUserId)))
       throw new NotFoundException('Customer not found');
 
+    if (drizzle) {
+      await drizzle.repository.setUserStatus(
+        drizzle.tenantId,
+        id,
+        'active',
+      );
+      return;
+    }
     await this.prisma.userProfile.update({
       where: { id },
       data: { status: 'active' },

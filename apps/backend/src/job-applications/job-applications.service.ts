@@ -23,6 +23,7 @@ import type { DatabaseService } from '../database/database.service';
 import {
   CLOSURE_FLAGS,
   type ClosureFlagsService,
+  type ClosureKey,
 } from '../database/flags';
 import { getTenantContext, requireTenantId } from '../tenancy/tenant-context';
 import { JobApplicationsDrizzleRepository } from './job-applications-drizzle.repository';
@@ -108,6 +109,41 @@ export class JobApplicationsService {
     return { repository: this.drizzleReads, tenantId: requireTenantId() };
   }
 
+  /**
+   * Dual-path write selection (packet18c, categories pattern):
+   * 'job-applications.writes' via DRIZZLE_CLOSURES /
+   * DRIZZLE_CLOSURE_JOB_APPLICATIONS_WRITES (+ optional _TENANTS
+   * cohort), gated by DRIZZLE_DATABASE_ENABLED. Default off =
+   * Prisma; rollback is flipping the flag off. Registry entry +
+   * env companions land in the packet18 integration packet (not
+   * touched here; the ClosureKey cast goes away then).
+   * Flags-unwired short-circuits first. Storage upload/delete
+   * stay outside the write tx, in Prisma-path order.
+   */
+  private drizzleWrite(): {
+    repository: JobApplicationsDrizzleRepository;
+    tenantId: string;
+  } | null {
+    if (!this.flags) return null;
+    const tenantId = getTenantContext()?.tenantId;
+    if (
+      !this.flags.isClosureEnabled(
+        'job-applications.writes' as ClosureKey,
+        tenantId,
+      )
+    ) {
+      return null;
+    }
+    if (!this.drizzleReads) {
+      throw new Error(
+        'Closure "job-applications.writes" is enabled but ' +
+          'DatabaseService is not wired into JobApplicationsModule; ' +
+          'refusing to silently fall back to Prisma',
+      );
+    }
+    return { repository: this.drizzleReads, tenantId: requireTenantId() };
+  }
+
   // ── Public apply ────────────────────────────────────────────────────────
   // The feature gate is enforced HERE, server-side: the storefront's flag
   // check is cosmetic and a direct POST must not bypass it.
@@ -125,10 +161,13 @@ export class JobApplicationsService {
       return { message: 'Application received. Thank you!' };
     }
 
-    const posting = await this.prisma.jobPosting.findFirst({
-      where: { slug },
-      select: { id: true, status: true, deadline: true },
-    });
+    const drizzle = this.drizzleWrite();
+    const posting = drizzle
+      ? await drizzle.repository.postingForApply(drizzle.tenantId, slug)
+      : await this.prisma.jobPosting.findFirst({
+          where: { slug },
+          select: { id: true, status: true, deadline: true },
+        });
     if (!posting) throw new NotFoundException('Job posting not found');
     if (posting.status !== 'PUBLISHED') {
       throw new NotFoundException('Job posting not found');
@@ -154,20 +193,31 @@ export class JobApplicationsService {
     }
 
     try {
-      const created = await this.prisma.jobApplication.create({
-        data: {
-          jobPostingId: posting.id,
-          fullName: dto.fullName.trim(),
-          email: dto.email.trim().toLowerCase(),
-          phone: dto.phone.trim(),
-          coverLetter: dto.coverLetter?.trim() || null,
-          cvUrl: key,
-          cvOriginalName: sanitizeCvOriginalName(cv.originalname),
-          portfolioUrl: dto.portfolioUrl?.trim() || null,
-          status: 'NEW',
-        },
-        select: { id: true },
-      });
+      const created = drizzle
+        ? await drizzle.repository.createApplication(drizzle.tenantId, {
+            jobPostingId: posting.id,
+            fullName: dto.fullName.trim(),
+            email: dto.email.trim().toLowerCase(),
+            phone: dto.phone.trim(),
+            coverLetter: dto.coverLetter?.trim() || null,
+            cvUrl: key,
+            cvOriginalName: sanitizeCvOriginalName(cv.originalname),
+            portfolioUrl: dto.portfolioUrl?.trim() || null,
+          })
+        : await this.prisma.jobApplication.create({
+            data: {
+              jobPostingId: posting.id,
+              fullName: dto.fullName.trim(),
+              email: dto.email.trim().toLowerCase(),
+              phone: dto.phone.trim(),
+              coverLetter: dto.coverLetter?.trim() || null,
+              cvUrl: key,
+              cvOriginalName: sanitizeCvOriginalName(cv.originalname),
+              portfolioUrl: dto.portfolioUrl?.trim() || null,
+              status: 'NEW',
+            },
+            select: { id: true },
+          });
       return {
         id: created.id,
         message: 'Application received. Thank you!',
@@ -252,6 +302,16 @@ export class JobApplicationsService {
 
   async update(id: string, dto: UpdateJobApplicationDto, reviewerId?: string) {
     assertCareersFeature(this.featureFlags);
+    const drizzle = this.drizzleWrite();
+    if (drizzle) {
+      return drizzle.repository.updateApplication(
+        drizzle.tenantId,
+        id,
+        { status: dto.status, internalNote: dto.internalNote },
+        reviewerId,
+        ALLOWED_TRANSITIONS,
+      );
+    }
     const existing = await this.prisma.jobApplication.findFirst({
       where: { id },
     });
@@ -289,9 +349,12 @@ export class JobApplicationsService {
    */
   async deleteCv(id: string, deletedById?: string) {
     assertCareersFeature(this.featureFlags);
-    const existing = await this.prisma.jobApplication.findFirst({
-      where: { id },
-    });
+    const drizzle = this.drizzleWrite();
+    const existing = drizzle
+      ? await drizzle.repository.applicationCvState(drizzle.tenantId, id)
+      : await this.prisma.jobApplication.findFirst({
+          where: { id },
+        });
     if (!existing) throw new NotFoundException('Application not found');
     if (!existing.cvUrl) {
       throw new BadRequestException('This application has no CV to delete');
@@ -303,6 +366,9 @@ export class JobApplicationsService {
       // reference must still be cleared so staff are never stuck.
     });
 
+    if (drizzle) {
+      return drizzle.repository.clearCv(drizzle.tenantId, id, deletedById);
+    }
     return this.prisma.jobApplication.update({
       where: { id },
       data: {

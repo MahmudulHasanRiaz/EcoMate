@@ -1,4 +1,12 @@
+import { randomUUID } from 'node:crypto';
+import {
+  BadRequestException,
+  ConflictException,
+  NotFoundException,
+} from '@nestjs/common';
 import type { DatabaseService } from '../database/database.service';
+import type { ClosureKey } from '../database/flags';
+import { isOrderReference } from './packing-scan';
 import type { ClosureFlagsService } from '../database/flags';
 import { getTenantContext, requireTenantId } from '../tenancy/tenant-context';
 
@@ -39,6 +47,59 @@ const READ_OPTIONS = {
   accessMode: 'read-only',
   operationClass: 'read',
 } as const;
+
+const WRITE_OPTIONS = {
+  accessMode: 'read-write',
+  operationClass: 'write',
+} as const;
+
+const NOW_UTC = `(now() AT TIME ZONE 'UTC')`;
+function wallTime(d: Date): string { return d.toISOString().replace('Z',''); }
+function codedError(code: string, message: string): Error {
+  const e = new Error(message) as Error & { code: string }; e.code = code; return e;
+}
+
+/**
+ * Packet18-E writes ('packing.writes', flag OFF, coordinator
+ * registers + env): pruneExpiredLocks, openOrder (order/status/lock
+ * pre-checks + lock upsert, one tx), recordEventBestEffort,
+ * scanOrder (lock/order/items/verified-count + SCAN_VERIFIED
+ * insert, one tx), releaseLock (lock check + delete, one tx) —
+ * 5 Prisma write sites. PINNED Prisma: markDone/markHold
+ * (OrdersService.updateStatus tx span: status/stock/timeline),
+ * getScanVerification reads inside markDone. Best-effort event
+ * after open/release stays a separate service call in Prisma
+ * order. Errors/exact messages mirror Prisma path; 23505/23503
+ * -> P2002/P2003. Lock upsert conflict target is the global
+ * orderId unique; DO UPDATE is tenant-guarded so another
+ * tenant's lock can never be stolen (0 rows -> P2002).
+ */
+export function selectPackingWrites(
+  flags: ClosureFlagsService | undefined,
+  repository: PackingDrizzleRepository | undefined,
+): { repository: PackingDrizzleRepository; tenantId: string } | null {
+  if (!flags) return null;
+  const tenantId = getTenantContext()?.tenantId;
+  if (!flags.isClosureEnabled('packing.writes' as ClosureKey, tenantId)) return null;
+  if (!repository) throw new Error('Closure "packing.writes" is enabled but DatabaseService is not wired into PackingModule; refusing to silently fall back to Prisma');
+  return { repository, tenantId: requireTenantId() };
+}
+
+const LOCK_COLUMNS = [
+  'pl.tenant_id AS "tenantId"', 'pl.id', 'pl."orderId"', 'pl."packerId"',
+  `(pl."startedAt" AT TIME ZONE 'UTC') AS "startedAt"`,
+  `(pl."expiresAt" AT TIME ZONE 'UTC') AS "expiresAt"`,
+].join(', ');
+function mapLock(r: Row): Row {
+  return { tenantId: r.tenantId, id: r.id, orderId: r.orderId, packerId: r.packerId,
+    startedAt: dateOrNull(r.startedAt), expiresAt: dateOrNull(r.expiresAt) };
+}
+function rethrowMapped(err: unknown): never {
+  const code = (err as { code?: string })?.code;
+  if (code === '23505') throw codedError('P2002', 'Unique constraint failed (Packing)');
+  if (code === '23503') throw codedError('P2003', 'Foreign key constraint failed (Packing)');
+  throw err;
+}
 
 /** Escape LIKE/ILIKE wildcards so a search term matches literally. */
 export function escapeLikePattern(value: string): string {
@@ -505,5 +566,150 @@ export class PackingDrizzleRepository {
       },
       READ_OPTIONS,
     );
+  }
+
+  async pruneExpiredLocks(tenantId: string, now: Date): Promise<void> {
+    return this.database.withTenant(tenantId, async (tx) => {
+      await tx.query(
+        `DELETE FROM "PackingLock" AS pl WHERE pl.tenant_id = $1 ` +
+          `AND pl."expiresAt" IS NOT NULL AND pl."expiresAt" < $2::timestamp RETURNING pl.id`,
+        [tenantId, wallTime(now)],
+      );
+    }, WRITE_OPTIONS);
+  }
+
+  async openOrder(tenantId: string, orderId: string, packerId: string, expiresAt: Date): Promise<Row> {
+    return this.database.withTenant(tenantId, async (tx) => {
+      const rows = await tx.query(
+        `SELECT o.id, os.name AS "statusName", pl."packerId" AS "lockPackerId", ` +
+          `(pl."expiresAt" AT TIME ZONE 'UTC') AS "lockExpiresAt" FROM "Order" o ` +
+          `JOIN "OrderStatus" os ON os.id = o."statusId" AND os.tenant_id = $1 ` +
+          `LEFT JOIN "PackingLock" pl ON pl."orderId" = o.id AND pl.tenant_id = $1 ` +
+          `WHERE o.tenant_id = $1 AND o.id = $2 AND o."trashedAt" IS NULL LIMIT 1`,
+        [tenantId, orderId],
+      );
+      if (!rows.length) throw new NotFoundException('Order not found');
+      const statusName = rows[0].statusName as string;
+      if (statusName !== 'Confirmed' && statusName !== 'Packing Hold') {
+        throw new BadRequestException('Order is not in Confirmed or Packing Hold status');
+      }
+      const lockPacker = rows[0].lockPackerId as string | null;
+      if (lockPacker && lockPacker !== packerId) {
+        const exp = dateOrNull(rows[0].lockExpiresAt);
+        if (!(exp && new Date() > exp)) {
+          throw new ConflictException('Order is being packed by another user');
+        }
+      }
+      try {
+        const out = await tx.query(
+          `INSERT INTO "PackingLock" AS pl (tenant_id, id, "orderId", "packerId", "startedAt", "expiresAt") ` +
+            `VALUES ($1, $2, $3, $4, ${NOW_UTC}, $5::timestamp) ` +
+            `ON CONFLICT ("orderId") DO UPDATE SET "packerId" = EXCLUDED."packerId", ` +
+            `"startedAt" = ${NOW_UTC}, "expiresAt" = EXCLUDED."expiresAt" ` +
+            `WHERE pl.tenant_id = $1 RETURNING ${LOCK_COLUMNS}`,
+          [tenantId, randomUUID(), orderId, packerId, wallTime(expiresAt)],
+        );
+        if (!out.length) throw codedError('P2002', 'Unique constraint failed (PackingLock orderId)');
+        return mapLock(out[0]);
+      } catch (err) {
+        if ((err as { code?: string })?.code === 'P2002') throw err;
+        rethrowMapped(err);
+      }
+    }, WRITE_OPTIONS);
+  }
+
+  async recordEvent(tenantId: string, data: { orderId: string; packerId: string; type: string }): Promise<void> {
+    return this.database.withTenant(tenantId, async (tx) => {
+      try {
+        await tx.query(
+          `INSERT INTO "PackingEvent" AS pe (tenant_id, id, "orderId", "packerId", type, "createdAt") ` +
+            `VALUES ($1, $2, $3, $4, $5::"PackingEventType", ${NOW_UTC}) RETURNING pe.id`,
+          [tenantId, randomUUID(), data.orderId, data.packerId, data.type],
+        );
+      } catch (err) { rethrowMapped(err); }
+    }, WRITE_OPTIONS);
+  }
+
+  /** scanOrder closure; leak/empty-code guard stays in service (pure). */
+  async scanOrder(tenantId: string, orderId: string, packerId: string, code: string): Promise<Row> {
+    return this.database.withTenant(tenantId, async (tx) => {
+      const locks = await tx.query(
+        `SELECT pl."packerId" FROM "PackingLock" pl WHERE pl.tenant_id = $1 AND pl."orderId" = $2 LIMIT 1`,
+        [tenantId, orderId],
+      );
+      if (!locks.length) throw new BadRequestException('Order is not opened for packing');
+      if (locks[0].packerId !== packerId) throw new ConflictException('Order is locked by another packer');
+      const orders = await tx.query(
+        `SELECT o.id, os.name AS "statusName" FROM "Order" o ` +
+          `JOIN "OrderStatus" os ON os.id = o."statusId" AND os.tenant_id = $1 ` +
+          `WHERE o.tenant_id = $1 AND o.id = $2 AND o."trashedAt" IS NULL LIMIT 1`,
+        [tenantId, orderId],
+      );
+      if (!orders.length) throw new NotFoundException('Order not found');
+      const statusName = orders[0].statusName as string;
+      if (statusName !== 'Confirmed' && statusName !== 'Packing Hold') {
+        throw new BadRequestException('Order is not in Confirmed or Packing Hold status');
+      }
+      const trimmed = code.trim();
+      if (!trimmed || isOrderReference(trimmed)) return { matched: false, code };
+      const items = await tx.query(
+        `SELECT oi.id, oi.quantity, oi."isManual", oi."manualName", ` +
+          `p.name AS "productName", v.sku AS "variantSku", vp.name AS "variantProductName" ` +
+          `FROM "OrderItem" oi ` +
+          `LEFT JOIN "Product" p ON p.id = oi."productId" AND p.tenant_id = $1 ` +
+          `LEFT JOIN "ProductVariant" v ON v.id = oi."variantId" AND v.tenant_id = $1 ` +
+          `LEFT JOIN "Product" vp ON vp.id = v."productId" AND vp.tenant_id = $1 ` +
+          `WHERE oi.tenant_id = $1 AND oi."orderId" = $2 ORDER BY oi.id ASC`,
+        [tenantId, orderId],
+      );
+      const normalized = code.trim().toLowerCase();
+      const item = items.find((i) => (i.variantSku as string | null)?.toLowerCase() === normalized);
+      if (!item) return { matched: false, code };
+      const counts = await tx.query(
+        `SELECT pe."itemId", count(*)::text AS n FROM "PackingEvent" pe ` +
+          `WHERE pe.tenant_id = $1 AND pe."orderId" = $2 AND pe.type = 'SCAN_VERIFIED'::"PackingEventType" ` +
+          `GROUP BY pe."itemId"`,
+        [tenantId, orderId],
+      );
+      const verifiedByItem = new Map<string, number>();
+      for (const c of counts) if (c.itemId) verifiedByItem.set(c.itemId as string, Number(c.n));
+      const requiredQty = item.quantity as number;
+      const verifiedQty = verifiedByItem.get(item.id as string) ?? 0;
+      if (verifiedQty >= requiredQty) {
+        return { matched: true, alreadyComplete: true, itemId: item.id, verifiedQty, requiredQty };
+      }
+      try {
+        await tx.query(
+          `INSERT INTO "PackingEvent" AS pe (tenant_id, id, "orderId", "packerId", type, "itemId", sku, "createdAt") ` +
+            `VALUES ($1, $2, $3, $4, 'SCAN_VERIFIED'::"PackingEventType", $5, $6, ${NOW_UTC}) RETURNING pe.id`,
+          [tenantId, randomUUID(), orderId, packerId, item.id, code],
+        );
+      } catch (err) { rethrowMapped(err); }
+      const nextVerified = verifiedQty + 1;
+      verifiedByItem.set(item.id as string, nextVerified);
+      const allVerified = items.every((i) => (verifiedByItem.get(i.id as string) ?? 0) >= (i.quantity as number));
+      const productName = (item.productName as string | null) ?? (item.variantProductName as string | null) ??
+        (item.isManual ? (item.manualName as string | null) : null) ?? 'Unknown';
+      return { matched: true, itemId: item.id, productName, verifiedQty: nextVerified, requiredQty, allVerified };
+    }, WRITE_OPTIONS);
+  }
+
+  /** Returns true when a lock was deleted (event leg stays in service). */
+  async releaseLock(tenantId: string, orderId: string, packerId: string): Promise<boolean> {
+    return this.database.withTenant(tenantId, async (tx) => {
+      const locks = await tx.query(
+        `SELECT pl."packerId" FROM "PackingLock" pl WHERE pl.tenant_id = $1 AND pl."orderId" = $2 LIMIT 1`,
+        [tenantId, orderId],
+      );
+      if (!locks.length) return false;
+      if (locks[0].packerId !== packerId) {
+        throw new ConflictException('Cannot release lock held by another packer');
+      }
+      await tx.query(
+        `DELETE FROM "PackingLock" AS pl WHERE pl.tenant_id = $1 AND pl."orderId" = $2 RETURNING pl.id`,
+        [tenantId, orderId],
+      );
+      return true;
+    }, WRITE_OPTIONS);
   }
 }

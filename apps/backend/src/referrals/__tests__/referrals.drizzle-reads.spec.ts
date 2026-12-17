@@ -29,6 +29,11 @@ const REGISTERED = {
     description: 'Referral reads served by Drizzle.',
     expiry: 'Remove with the Prisma read path at L3.',
   },
+  'referrals.writes': {
+    owner: 'drizzle-migration',
+    description: 't',
+    expiry: 't',
+  },
 };
 function makeFlags(env: Record<string, string>) {
   return new ClosureFlagsService({

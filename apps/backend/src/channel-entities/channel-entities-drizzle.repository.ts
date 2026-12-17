@@ -1,11 +1,14 @@
+import { randomUUID } from 'node:crypto';
+import { BadRequestException, NotFoundException } from '@nestjs/common';
 import { Prisma } from '@prisma/client';
 import type { DatabaseService } from '../database/database.service';
 import type { ClosureFlagsService, ClosureKey } from '../database/flags';
 import { getTenantContext, requireTenantId } from '../tenancy/tenant-context';
 
 /**
- * Drizzle read path for channel entities (packet12-B, dual-path
- * flag-off, pos pattern). READ-ONLY cluster ONLY — 24 Prisma sites:
+ * Drizzle path for channel entities (packet12-B reads, packet18-D
+ * writes 'channel-entities.writes', dual-path flag-off, pos
+ * pattern). Reads — 24 Prisma sites:
  * listEntities (1); listShowrooms warehouse include + per-showroom
  * today aggregate (2); listWarehouses (1); staffCandidates (1);
  * showroomReport guard + totals/bySession/byDay-raw/refund/orders/
@@ -13,16 +16,21 @@ import { getTenantContext, requireTenantId } from '../tenancy/tenant-context';
  * refund (4); overview stores/showrooms/messaging/phone/
  * ordersToday/terminals/openIssues/latestRuns (8).
  *
- * EXCLUSIONS — stay on Prisma: every write and every read inside a
- * write closure (ensureDefaultPhoneEntity incl. its store_phone
- * SystemSetting read, mustEntity/mustShowroom on create/update/
- * remove/assign/terminal/dayClose paths, createShowroom slug +
- * warehouse guard reads, assignStaff user guard, removeShowroom
- * counts, terminal guards, dayClose per-session aggregate). The
- * report guard below is a separate read-only entry point so write
- * closures never split across pools. No secret/credential column
- * is selected (Store credentials/settings/capabilities excluded —
- * only the overview select shape).
+ * Writes (packet18-D): ensureDefaultPhoneEntity, entity
+ * create/update/remove, showroom create(convert-or-create)/
+ * update/remove, assignStaff upsert, removeStaff, terminal
+ * create/update/remove/heartbeat — each ONE read-write withTenant
+ * tx folding its guard reads in. PINNED Prisma: dayClose (money
+ * arithmetic: expectedBalance = opening + paid order totals,
+ * closingBalance) incl. its per-session aggregate; memberRoles
+ * central-auth HTTP and profile-picture backfill stay in the
+ * service outside any tx. The report guard below is a separate
+ * read-only entry point. No secret/credential column is selected
+ * or written (Store credentials/settings/capabilities excluded —
+ * only the overview select shape). 23505 -> P2002, 23503 -> P2003
+ * raw as Prisma surfaced them; missing/other-tenant update/delete
+ * -> P2025; id app-generated; createdAt = updatedAt = now-UTC on
+ * insert, updatedAt bumped on update incl. empty data.
  *
  * SQL-first: parameterized pure SQL on tx.query, tenant_id = $1
  * explicit on every query/join/EXISTS plus withTenant RLS GUC.
@@ -175,6 +183,219 @@ export function selectChannelEntitiesReads(
     );
   }
   return { repository, tenantId: requireTenantId() };
+}
+
+const WRITE_OPTIONS = {
+  accessMode: 'read-write',
+  operationClass: 'write',
+} as const;
+
+const NOW_UTC = `(now() AT TIME ZONE 'UTC')`;
+
+// Coordinator registers 'channel-entities.writes' + env companions
+// in the packet18 integration packet (not touched here; cast goes
+// away then) — until registered, production warns + fails to
+// Prisma and dev/test throw on the unknown key.
+const WRITES_CLOSURE_KEY = 'channel-entities.writes' as ClosureKey;
+
+export function selectChannelEntitiesWrites(
+  flags: ClosureFlagsService | undefined,
+  repository: ChannelEntitiesDrizzleRepository | undefined,
+): { repository: ChannelEntitiesDrizzleRepository; tenantId: string } | null {
+  if (!flags) return null;
+  const tenantId = getTenantContext()?.tenantId;
+  if (!flags.isClosureEnabled(WRITES_CLOSURE_KEY, tenantId)) return null;
+  if (!repository) {
+    throw new Error(
+      'Closure "channel-entities.writes" is enabled but DatabaseService ' +
+        'is not wired into ChannelEntitiesModule; refusing to silently ' +
+        'fall back to Prisma',
+    );
+  }
+  return { repository, tenantId: requireTenantId() };
+}
+
+type Tx = {
+  query: (
+    text: string,
+    params?: unknown[],
+  ) => Promise<Record<string, unknown>[]>;
+};
+
+function codedError(code: string, message: string, cause?: unknown): Error {
+  const err = new Error(message) as Error & { code: string; cause?: unknown };
+  err.code = code;
+  if (cause !== undefined) err.cause = cause;
+  return err;
+}
+
+/** 23505 -> P2002, 23503 -> P2003 (Prisma shapes); else raw. */
+function rethrowMapped(err: unknown): never {
+  const code = (err as { code?: string })?.code;
+  if (code === '23505') {
+    throw codedError(
+      'P2002',
+      'Unique constraint failed (channel-entities)',
+      err,
+    );
+  }
+  if (code === '23503') {
+    throw codedError(
+      'P2003',
+      'Foreign key constraint failed (channel-entities)',
+      err,
+    );
+  }
+  throw err;
+}
+
+/** Bind expression for one field (enum cast for Warehouse.type). */
+function bindExpr(field: string, placeholder: string): string {
+  return field === 'type' ? `${placeholder}::"WarehouseType"` : placeholder;
+}
+
+/**
+ * INSERT one row from a whitelisted spec: tenant_id = $1, app-
+ * generated id, createdAt = updatedAt = now-UTC, every other spec
+ * field bound from `data` (callers supply defaults; a missing key
+ * binds NULL, explicit null binds NULL — Prisma create parity for
+ * the cleaned DTO shapes the service passes).
+ */
+async function insertRow(
+  tx: Tx,
+  table: string,
+  alias: string,
+  spec: Col[],
+  tenantId: string,
+  data: Row,
+) {
+  const fields = spec
+    .map(([f]) => f)
+    .filter((f) => !['tenantId', 'id', 'createdAt', 'updatedAt'].includes(f));
+  const params: unknown[] = [tenantId, randomUUID()];
+  const values = fields.map((f) => {
+    params.push(data[f] ?? null);
+    return bindExpr(f, `$${params.length}`);
+  });
+  try {
+    const rows = await tx.query(
+      `INSERT INTO "${table}" AS ${alias} ` +
+        `(tenant_id, id, ${fields.map((f) => `"${f}"`).join(', ')}, ` +
+        `"createdAt", "updatedAt") ` +
+        `VALUES ($1, $2, ${values.join(', ')}, ${NOW_UTC}, ${NOW_UTC}) ` +
+        `RETURNING ${cols(alias, spec)}`,
+      params,
+    );
+    return mapRow(rows[0], spec);
+  } catch (err) {
+    rethrowMapped(err);
+  }
+}
+
+/**
+ * UPDATE whitelisted present fields (undefined stripped, explicit
+ * null binds NULL) + updatedAt bump incl. empty data (Prisma
+ * @updatedAt parity). Missing/other-tenant row -> coded P2025.
+ */
+async function updateRow(
+  tx: Tx,
+  table: string,
+  alias: string,
+  spec: Col[],
+  tenantId: string,
+  id: string,
+  data: Row,
+) {
+  const allowed = new Set(
+    spec
+      .map(([f]) => f)
+      .filter((f) => !['tenantId', 'id', 'createdAt', 'updatedAt'].includes(f)),
+  );
+  const params: unknown[] = [tenantId, id];
+  const sets: string[] = [];
+  for (const [field, value] of Object.entries(data)) {
+    if (!allowed.has(field) || value === undefined) continue;
+    params.push(value);
+    sets.push(`"${field}" = ${bindExpr(field, `$${params.length}`)}`);
+  }
+  sets.push(`"updatedAt" = ${NOW_UTC}`);
+  try {
+    const rows = await tx.query(
+      `UPDATE "${table}" AS ${alias} SET ${sets.join(', ')} ` +
+        `WHERE ${alias}.tenant_id = $1 AND ${alias}.id = $2 ` +
+        `RETURNING ${cols(alias, spec)}`,
+      params,
+    );
+    if (rows.length === 0) {
+      throw codedError('P2025', `Record to update not found (${table})`);
+    }
+    return mapRow(rows[0], spec);
+  } catch (err) {
+    if ((err as { code?: string })?.code === 'P2025') throw err;
+    rethrowMapped(err);
+  }
+}
+
+async function deleteRow(
+  tx: Tx,
+  table: string,
+  alias: string,
+  tenantId: string,
+  id: string,
+): Promise<void> {
+  try {
+    const rows = await tx.query(
+      `DELETE FROM "${table}" AS ${alias} ` +
+        `WHERE ${alias}.tenant_id = $1 AND ${alias}.id = $2 ` +
+        `RETURNING ${alias}.id`,
+      [tenantId, id],
+    );
+    if (rows.length === 0) {
+      throw codedError('P2025', `Record to delete not found (${table})`);
+    }
+  } catch (err) {
+    if ((err as { code?: string })?.code === 'P2025') throw err;
+    rethrowMapped(err);
+  }
+}
+
+async function mustEntityTx(tx: Tx, tenantId: string, id: string) {
+  const rows = await tx.query(
+    `SELECT ${cols('e', ENTITY)} FROM "SalesChannelEntity" e ` +
+      `WHERE e.tenant_id = $1 AND e.id = $2 LIMIT 1`,
+    [tenantId, id],
+  );
+  if (rows.length === 0) {
+    throw new NotFoundException('Channel entity not found');
+  }
+  return mapRow(rows[0], ENTITY);
+}
+
+async function mustShowroomTx(tx: Tx, tenantId: string, id: string) {
+  const rows = await tx.query(
+    `SELECT ${cols('w', WAREHOUSE)} FROM "Warehouse" w ` +
+      `WHERE w.tenant_id = $1 AND w.id = $2 ` +
+      `AND w.type::text = 'showroom' LIMIT 1`,
+    [tenantId, id],
+  );
+  if (rows.length === 0) throw new NotFoundException('Showroom not found');
+  return mapRow(rows[0], WAREHOUSE);
+}
+
+async function mustTerminalTx(
+  tx: Tx,
+  tenantId: string,
+  showroomId: string,
+  id: string,
+) {
+  const rows = await tx.query(
+    `SELECT ${cols('t', TERMINAL)} FROM "PosTerminal" t ` +
+      `WHERE t.tenant_id = $1 AND t.id = $2 AND t."showroomId" = $3 ` +
+      `LIMIT 1`,
+    [tenantId, id, showroomId],
+  );
+  if (rows.length === 0) throw new NotFoundException('Terminal not found');
+  return mapRow(rows[0], TERMINAL);
 }
 
 export class ChannelEntitiesDrizzleRepository {
@@ -731,6 +952,382 @@ export class ChannelEntitiesDrizzleRepository {
         };
       },
       READ_OPTIONS,
+    );
+  }
+
+  // ── Writes (packet18-D, 'channel-entities.writes', flag-off) ──
+  // Each method is ONE read-write withTenant tx folding the Prisma
+  // path's guard reads into the same transaction as the write.
+  // dayClose stays Prisma-pinned (expectedBalance money arithmetic
+  // over order totals + closingBalance); memberRoles (central-auth
+  // HTTP) and profile-picture backfill stay in the service, outside
+  // any tx. No secret/token column is selected or written.
+
+  /** Fail-soft default Phone Call entity (service catches). */
+  async ensureDefaultPhoneEntity(tenantId: string): Promise<void> {
+    return this.database.withTenant(
+      tenantId,
+      async (tx) => {
+        const existing = await tx.query(
+          `SELECT e.id FROM "SalesChannelEntity" e ` +
+            `WHERE e.tenant_id = $1 AND e.channel = $2 LIMIT 1`,
+          [tenantId, 'PHONE_CALL'],
+        );
+        if (existing.length > 0) return;
+        const setting = await tx.query(
+          `SELECT s.value FROM "SystemSetting" s ` +
+            `WHERE s.tenant_id = $1 AND s.key = $2 LIMIT 1`,
+          [tenantId, 'store_phone'],
+        );
+        const phone =
+          typeof setting[0]?.value === 'string'
+            ? (setting[0].value as string).trim()
+            : '';
+        if (!phone) return;
+        await insertRow(tx, 'SalesChannelEntity', 'e', ENTITY, tenantId, {
+          channel: 'PHONE_CALL',
+          platform: null,
+          name: 'Phone Call',
+          username: null,
+          link: null,
+          phone,
+          address: null,
+          note: null,
+          logoUrl: null,
+          icon: null,
+          isActive: true,
+          sortOrder: 0,
+        });
+      },
+      WRITE_OPTIONS,
+    );
+  }
+
+  async createEntity(tenantId: string, data: Row) {
+    return this.database.withTenant(
+      tenantId,
+      async (tx) =>
+        insertRow(tx, 'SalesChannelEntity', 'e', ENTITY, tenantId, {
+          platform: null,
+          username: null,
+          link: null,
+          phone: null,
+          address: null,
+          note: null,
+          logoUrl: null,
+          icon: null,
+          isActive: true,
+          sortOrder: 0,
+          ...data,
+        }),
+      WRITE_OPTIONS,
+    );
+  }
+
+  /**
+   * Guard + merged-validation callback (pure, service-owned rules)
+   * + UPDATE, one tx. Callback receives the current row and
+   * returns the cleaned data to write.
+   */
+  async updateEntity(
+    tenantId: string,
+    id: string,
+    buildData: (current: Row) => Row,
+  ) {
+    return this.database.withTenant(
+      tenantId,
+      async (tx) => {
+        const current = await mustEntityTx(tx, tenantId, id);
+        return updateRow(
+          tx,
+          'SalesChannelEntity',
+          'e',
+          ENTITY,
+          tenantId,
+          id,
+          buildData(current),
+        );
+      },
+      WRITE_OPTIONS,
+    );
+  }
+
+  async removeEntity(tenantId: string, id: string): Promise<void> {
+    return this.database.withTenant(
+      tenantId,
+      async (tx) => {
+        await mustEntityTx(tx, tenantId, id);
+        await deleteRow(tx, 'SalesChannelEntity', 'e', tenantId, id);
+      },
+      WRITE_OPTIONS,
+    );
+  }
+
+  /**
+   * Convert an existing warehouse OR create with the Prisma slug
+   * loop (base, base-2, base-3, …) folded into the tx. Slug race
+   * surfaces as coded P2002, raw as Prisma did.
+   */
+  async createShowroom(
+    tenantId: string,
+    data: Row,
+    warehouseId: string | undefined,
+    baseSlug: string,
+  ) {
+    return this.database.withTenant(
+      tenantId,
+      async (tx) => {
+        if (warehouseId) {
+          const wh = await tx.query(
+            `SELECT w.id FROM "Warehouse" w ` +
+              `WHERE w.tenant_id = $1 AND w.id = $2 LIMIT 1`,
+            [tenantId, warehouseId],
+          );
+          if (wh.length === 0) {
+            throw new NotFoundException('Warehouse not found');
+          }
+          return updateRow(
+            tx,
+            'Warehouse',
+            'w',
+            WAREHOUSE,
+            tenantId,
+            warehouseId,
+            {
+              ...data,
+              type: 'showroom',
+              isActive: true,
+            },
+          );
+        }
+        let slug = baseSlug;
+        let n = 2;
+        for (;;) {
+          const clash = await tx.query(
+            `SELECT w.id FROM "Warehouse" w ` +
+              `WHERE w.tenant_id = $1 AND w.slug = $2 LIMIT 1`,
+            [tenantId, slug],
+          );
+          if (clash.length === 0) break;
+          slug = `${baseSlug}-${n++}`;
+        }
+        return insertRow(tx, 'Warehouse', 'w', WAREHOUSE, tenantId, {
+          address: null,
+          city: null,
+          country: 'Bangladesh',
+          phone: null,
+          email: null,
+          logoUrl: null,
+          hours: null,
+          isActive: true,
+          ...data,
+          slug,
+          type: 'showroom',
+        });
+      },
+      WRITE_OPTIONS,
+    );
+  }
+
+  async updateShowroom(tenantId: string, id: string, data: Row) {
+    return this.database.withTenant(
+      tenantId,
+      async (tx) => {
+        await mustShowroomTx(tx, tenantId, id);
+        return updateRow(tx, 'Warehouse', 'w', WAREHOUSE, tenantId, id, data);
+      },
+      WRITE_OPTIONS,
+    );
+  }
+
+  /** Guard + staff/terminal/open-session counts + close, one tx. */
+  async removeShowroom(tenantId: string, id: string) {
+    return this.database.withTenant(
+      tenantId,
+      async (tx) => {
+        const w = await mustShowroomTx(tx, tenantId, id);
+        const counts = await tx.query(
+          `SELECT ` +
+            `(SELECT COUNT(*)::int FROM "PosShowroomStaff" s ` +
+            `WHERE s.tenant_id = $1 AND s."showroomId" = $2) AS staff, ` +
+            `(SELECT COUNT(*)::int FROM "PosTerminal" t ` +
+            `WHERE t.tenant_id = $1 AND t."showroomId" = $2) AS terminals, ` +
+            `(SELECT COUNT(*)::int FROM "PosSession" p ` +
+            `WHERE p.tenant_id = $1 AND p."showroomId" = $2 ` +
+            `AND p.status::text = 'open') AS sessions`,
+          [tenantId, id],
+        );
+        const { staff, terminals, sessions } = counts[0] as {
+          staff: number;
+          terminals: number;
+          sessions: number;
+        };
+        if (sessions > 0) {
+          throw new BadRequestException(
+            'Close open POS sessions before deleting this showroom',
+          );
+        }
+        if (staff || terminals) {
+          await updateRow(tx, 'Warehouse', 'w', WAREHOUSE, tenantId, id, {
+            isActive: false,
+          });
+          return { message: 'Showroom closed', closed: true, name: w.name };
+        }
+        await updateRow(tx, 'Warehouse', 'w', WAREHOUSE, tenantId, id, {
+          type: 'storage',
+          isActive: false,
+        });
+        return { message: 'Showroom deleted', closed: false, name: w.name };
+      },
+      WRITE_OPTIONS,
+    );
+  }
+
+  /**
+   * Guard showroom + user, then upsert on the (showroomId, userId)
+   * unique. memberRoles enrichment stays in the service.
+   */
+  async assignStaff(
+    tenantId: string,
+    showroomId: string,
+    userId: string,
+    roles: string[],
+  ) {
+    return this.database.withTenant(
+      tenantId,
+      async (tx) => {
+        await mustShowroomTx(tx, tenantId, showroomId);
+        const users = await tx.query(
+          `SELECT ${cols('u', USER_SELECT)} FROM "User" u ` +
+            `WHERE u.tenant_id = $1 AND u.id = $2 LIMIT 1`,
+          [tenantId, userId],
+        );
+        if (users.length === 0) {
+          throw new NotFoundException('User not found');
+        }
+        let rows: Row[];
+        try {
+          rows = await tx.query(
+            `INSERT INTO "PosShowroomStaff" AS s ` +
+              `(tenant_id, id, "showroomId", "userId", roles, ` +
+              `"createdAt", "updatedAt") ` +
+              `VALUES ($1, $2, $3, $4, $5::text[], ${NOW_UTC}, ${NOW_UTC}) ` +
+              `ON CONFLICT ("showroomId", "userId") DO UPDATE ` +
+              `SET roles = EXCLUDED.roles, "updatedAt" = ${NOW_UTC} ` +
+              `RETURNING ${cols('s', STAFF)}`,
+            [tenantId, randomUUID(), showroomId, userId, roles],
+          );
+        } catch (err) {
+          rethrowMapped(err);
+        }
+        return {
+          ...mapRow(rows![0], STAFF),
+          user: mapRow(users[0], USER_SELECT),
+        };
+      },
+      WRITE_OPTIONS,
+    );
+  }
+
+  async removeStaff(
+    tenantId: string,
+    showroomId: string,
+    userId: string,
+  ): Promise<void> {
+    return this.database.withTenant(
+      tenantId,
+      async (tx) => {
+        await mustShowroomTx(tx, tenantId, showroomId);
+        await tx.query(
+          `DELETE FROM "PosShowroomStaff" AS s ` +
+            `WHERE s.tenant_id = $1 AND s."showroomId" = $2 ` +
+            `AND s."userId" = $3 RETURNING s.id`,
+          [tenantId, showroomId, userId],
+        );
+      },
+      WRITE_OPTIONS,
+    );
+  }
+
+  async createTerminal(tenantId: string, showroomId: string, data: Row) {
+    return this.database.withTenant(
+      tenantId,
+      async (tx) => {
+        await mustShowroomTx(tx, tenantId, showroomId);
+        return insertRow(tx, 'PosTerminal', 't', TERMINAL, tenantId, {
+          device: null,
+          printer: null,
+          cashDrawer: null,
+          barcodeScanner: null,
+          cardMachine: null,
+          offlineSelling: true,
+          shift: null,
+          isActive: true,
+          lastSeenAt: null,
+          offlineQueueCount: 0,
+          ...data,
+          showroomId,
+        });
+      },
+      WRITE_OPTIONS,
+    );
+  }
+
+  async updateTerminal(
+    tenantId: string,
+    showroomId: string,
+    id: string,
+    data: Row,
+  ) {
+    return this.database.withTenant(
+      tenantId,
+      async (tx) => {
+        await mustTerminalTx(tx, tenantId, showroomId, id);
+        return updateRow(tx, 'PosTerminal', 't', TERMINAL, tenantId, id, data);
+      },
+      WRITE_OPTIONS,
+    );
+  }
+
+  async removeTerminal(
+    tenantId: string,
+    showroomId: string,
+    id: string,
+  ): Promise<void> {
+    return this.database.withTenant(
+      tenantId,
+      async (tx) => {
+        await mustTerminalTx(tx, tenantId, showroomId, id);
+        await deleteRow(tx, 'PosTerminal', 't', tenantId, id);
+      },
+      WRITE_OPTIONS,
+    );
+  }
+
+  /** Heartbeat: lastSeenAt = now, queue count pass-through. */
+  async terminalHeartbeat(
+    tenantId: string,
+    showroomId: string,
+    id: string,
+    offlineQueueCount: number | undefined,
+  ) {
+    return this.database.withTenant(
+      tenantId,
+      async (tx) => {
+        const t = await mustTerminalTx(tx, tenantId, showroomId, id);
+        const rows = await tx.query(
+          `UPDATE "PosTerminal" AS t SET "lastSeenAt" = ${NOW_UTC}, ` +
+            `"offlineQueueCount" = $3, "updatedAt" = ${NOW_UTC} ` +
+            `WHERE t.tenant_id = $1 AND t.id = $2 ` +
+            `RETURNING ${cols('t', TERMINAL)}`,
+          [tenantId, id, offlineQueueCount ?? (t.offlineQueueCount as number)],
+        );
+        if (rows.length === 0) {
+          throw codedError('P2025', 'Record to update not found (PosTerminal)');
+        }
+        return mapRow(rows[0], TERMINAL);
+      },
+      WRITE_OPTIONS,
     );
   }
 }

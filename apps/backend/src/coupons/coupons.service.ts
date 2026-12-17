@@ -14,6 +14,7 @@ import type { DatabaseService } from '../database/database.service';
 import {
   CLOSURE_FLAGS,
   type ClosureFlagsService,
+  type ClosureKey,
 } from '../database/flags';
 import { getTenantContext, requireTenantId } from '../tenancy/tenant-context';
 import { CouponsDrizzleRepository } from './coupons-drizzle.repository';
@@ -54,14 +55,15 @@ export class CouponsService {
    * off, cohort mismatch — is the Prisma path. Rollback is flipping
    * the closure flag off.
    *
-   * Scope is the pure admin reads ONLY (findAll/findOne/getUsage).
-   * validate() is the public pre-checkout money path (it returns the
-   * value/minOrderValue/percentageCap feeding the checkout discount
-   * and counts per-customer usage) and apply() is the redemption
-   * write transaction — both stay on Prisma, as do create/update/
-   * remove writes (update/remove only inherit the flipped findOne
-   * existence/effective-value read; never atomic with it before
-   * either). See coupons-drizzle.repository.ts header.
+   * Read scope is the pure admin reads ONLY (findAll/findOne/
+   * getUsage). validate() is the public pre-checkout money path
+   * and apply() is the redemption write transaction — both PINNED
+   * on Prisma even when 'coupons.writes' is enabled (test-pinned).
+   * Admin CRUD writes have their own closure ('coupons.writes',
+   * drizzleWrite below, packet18a) including their code-duplicate/
+   * existence pre-checks (§3.6 conversion unit = tx/call closure);
+   * notifyBridgeConfigChanged stays here, after the write, outside
+   * the tx, in Prisma-path order. See repository header.
    *
    * The cohort check uses the tenant from request context when one
    * is present (cohort configured + no tenant = off, per closure-flag
@@ -86,6 +88,38 @@ export class CouponsService {
     if (!this.drizzleReads) {
       throw new Error(
         'Closure "coupons.reads" is enabled but DatabaseService ' +
+          'is not wired into CouponsModule; refusing to silently ' +
+          'fall back to Prisma',
+      );
+    }
+    return { repository: this.drizzleReads, tenantId: requireTenantId() };
+  }
+
+  /**
+   * Dual-path write selection (packet18a, categories pattern):
+   * 'coupons.writes' via DRIZZLE_CLOSURES /
+   * DRIZZLE_CLOSURE_COUPONS_WRITES (+ optional _TENANTS cohort),
+   * gated by DRIZZLE_DATABASE_ENABLED. Default off = Prisma;
+   * rollback is flipping the flag off. Registry entry + env
+   * companions land in the packet18 integration packet (not touched
+   * here; the ClosureKey cast goes away then) — until registered,
+   * production warns + fails to Prisma and dev/test throw on the
+   * unknown key. Flags-unwired short-circuits first.
+   */
+  private drizzleWrite(): {
+    repository: CouponsDrizzleRepository;
+    tenantId: string;
+  } | null {
+    if (!this.flags) return null;
+    const tenantId = getTenantContext()?.tenantId;
+    if (
+      !this.flags.isClosureEnabled('coupons.writes' as ClosureKey, tenantId)
+    ) {
+      return null;
+    }
+    if (!this.drizzleReads) {
+      throw new Error(
+        'Closure "coupons.writes" is enabled but DatabaseService ' +
           'is not wired into CouponsModule; refusing to silently ' +
           'fall back to Prisma',
       );
@@ -135,7 +169,8 @@ export class CouponsService {
   }
 
   /**
-   * STAYS ON PRISMA (packet4 exclusion): public pre-checkout
+   * PINNED ON PRISMA (packet4 exclusion, packet18a test-pinned):
+   * public pre-checkout
    * validation money path — returns the value/minOrderValue/
    * percentageCap feeding the checkout discount and counts
    * per-customer usage against the cap. Not a pure admin read; it
@@ -178,7 +213,8 @@ export class CouponsService {
   }
 
   /**
-   * STAYS ON PRISMA (packet4 exclusion): redemption write
+   * PINNED ON PRISMA (packet4 exclusion, packet18a test-pinned):
+   * redemption write
    * transaction (FOR UPDATE + usedCount increment + usage insert).
    * A write closure, never split across pools.
    */
@@ -251,6 +287,22 @@ export class CouponsService {
 
   async create(dto: CreateCouponDto) {
     this.assertValidValue(dto.type || 'flat', dto.value);
+    const drizzle = this.drizzleWrite();
+    if (drizzle) {
+      const created = await drizzle.repository.create(drizzle.tenantId, {
+        code: dto.code,
+        type: dto.type || 'flat',
+        value: dto.value,
+        minOrderValue: dto.minOrderValue,
+        maxUses: dto.maxUses,
+        maxUsesPerCustomer: dto.maxUsesPerCustomer,
+        percentageCap: dto.percentageCap,
+        startsAt: dto.startsAt ?? null,
+        expiresAt: dto.expiresAt ?? null,
+      });
+      notifyBridgeConfigChanged(this.moduleRef);
+      return created;
+    }
     const existing = await this.prisma.coupon.findFirst({
       where: { code: dto.code },
     });
@@ -274,6 +326,24 @@ export class CouponsService {
   }
 
   async update(id: string, dto: UpdateCouponDto) {
+    const drizzle = this.drizzleWrite();
+    if (drizzle) {
+      try {
+        const updated = await drizzle.repository.update(
+          drizzle.tenantId,
+          id,
+          dto,
+          (type, value) => this.assertValidValue(type, value),
+        );
+        notifyBridgeConfigChanged(this.moduleRef);
+        return updated;
+      } catch (err) {
+        if ((err as { code?: string } | null)?.code === 'P2025') {
+          throw new NotFoundException('Coupon not found');
+        }
+        throw err;
+      }
+    }
     const current = await this.findOne(id);
     // Validate the EFFECTIVE type+value pair: switching a flat 500 coupon
     // to percentage (or raising a percentage past 100) must not slip past
@@ -298,6 +368,19 @@ export class CouponsService {
   }
 
   async remove(id: string) {
+    const drizzle = this.drizzleWrite();
+    if (drizzle) {
+      try {
+        await drizzle.repository.remove(drizzle.tenantId, id);
+      } catch (err) {
+        if ((err as { code?: string } | null)?.code === 'P2025') {
+          throw new NotFoundException('Coupon not found');
+        }
+        throw err;
+      }
+      notifyBridgeConfigChanged(this.moduleRef);
+      return { message: 'Deleted' };
+    }
     await this.findOne(id);
     await this.prisma.coupon.delete({ where: { id } });
     notifyBridgeConfigChanged(this.moduleRef);

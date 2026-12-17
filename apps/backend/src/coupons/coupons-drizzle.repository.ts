@@ -1,3 +1,5 @@
+import { randomUUID } from 'node:crypto';
+import { ConflictException } from '@nestjs/common';
 import { Prisma } from '@prisma/client';
 import type { DatabaseService } from '../database/database.service';
 
@@ -15,11 +17,22 @@ import type { DatabaseService } from '../database/database.service';
  * - apply(): redemption. A write transaction (SELECT ... FOR UPDATE,
  *   usedCount increment, CouponUsage insert) — never split across
  *   pools, never a read closure.
- * - create/update/remove: writes. update/remove only inherit the
- *   flipped findOne existence/effective-value read (suppliers
- *   precedent); they were never atomic with it on the Prisma path
- *   either, and the Decimal read is exact (below), so the
- *   assertValidValue check sees the identical value.
+ * - create/update/remove: CONVERTED packet18a ('coupons.writes',
+ *   categories pattern) — admin CRUD only, each ONE read-write
+ *   withTenant tx folding code-duplicate / existence pre-checks
+ *   into the write tx. The effective type+value validation stays
+ *   single-sourced in the service and runs via callback inside
+ *   the update tx, after the current-row read (Prisma order:
+ *   404 -> assertValidValue -> code dup -> update). Decimal
+ *   inputs bind as exact decimal text ::numeric (DTO number ->
+ *   String(value), the same text Prisma.Decimal(number) uses;
+ *   never a float arithmetic path), dates bind ISO text through
+ *   ($n::timestamptz AT TIME ZONE 'UTC'). 23505 -> P2002 raw,
+ *   23503 (usage FK on delete) -> P2003 raw, missing/other-tenant
+ *   update/remove -> P2025 (service maps to NotFound).
+ *   notifyBridgeConfigChanged stays in the service, after the
+ *   write, outside the tx (external side effect, Prisma order).
+ *   validate()/apply() above remain PINNED on Prisma.
  * - Checkout itself (orders.service) fetches the coupon row inside
  *   its own order transaction and does not call this service's reads;
  *   untouched by this batch.
@@ -246,6 +259,59 @@ export function mapCouponUsageRow(
   };
 }
 
+
+const WRITE_OPTIONS = {
+  accessMode: 'read-write',
+  operationClass: 'write',
+} as const;
+const NOW_UTC = `(now() AT TIME ZONE 'UTC')`;
+
+function codedError(code: string, message: string, cause?: unknown): Error {
+  const err = new Error(message) as Error & { code: string; cause?: unknown };
+  err.code = code;
+  if (cause !== undefined) err.cause = cause;
+  return err;
+}
+
+/** 23505 -> P2002, 23503 -> P2003 (Prisma shapes); else raw. */
+function rethrowMapped(err: unknown): never {
+  const code = (err as { code?: string })?.code;
+  if (code === 'P2025') throw err;
+  if (code === '23505') {
+    throw codedError('P2002', 'Unique constraint failed (Coupon)', err);
+  }
+  if (code === '23503') {
+    throw codedError('P2003', 'Foreign key constraint failed (Coupon)', err);
+  }
+  throw err;
+}
+
+/**
+ * Decimal input -> exact decimal text. DTO numbers go through
+ * String(value) (identical text to Prisma.Decimal(number)); a
+ * Prisma.Decimal/string passes its exact text. Anything else is a
+ * contract breach — never bind money through a float operation.
+ */
+function decParam(value: number | string | Prisma.Decimal): string {
+  if (typeof value === 'number' && !Number.isFinite(value)) {
+    throw new Error('Coupon decimal input must be finite');
+  }
+  return String(value);
+}
+
+export interface CouponWriteInput {
+  code?: string;
+  type?: string;
+  value?: number;
+  minOrderValue?: number | null;
+  maxUses?: number | null;
+  maxUsesPerCustomer?: number | null;
+  percentageCap?: number | null;
+  startsAt?: string | null;
+  expiresAt?: string | null;
+  isActive?: boolean;
+}
+
 const READ_OPTIONS = {
   accessMode: 'read-only',
   operationClass: 'read',
@@ -366,5 +432,189 @@ export class CouponsDrizzleRepository {
       },
       READ_OPTIONS,
     );
+  }
+
+  /* ── Writes (packet18a, 'coupons.writes'; validate/apply pinned) ── */
+
+  /** create leg: code pre-check + INSERT, one tx. Plain row (no _count). */
+  async create(
+    tenantId: string,
+    input: CouponWriteInput & { code: string; type: string; value: number },
+  ): Promise<CouponRow> {
+    return this.database.withTenant(tenantId, async (tx) => {
+      const existing = await tx.query(
+        `SELECT c.id FROM "Coupon" c ` +
+          `WHERE c.tenant_id = $1 AND c.code = $2 LIMIT 1`,
+        [tenantId, input.code],
+      );
+      if (existing.length > 0) {
+        throw new ConflictException('Coupon code already exists');
+      }
+      const params: unknown[] = [
+        tenantId, randomUUID(), input.code, input.type,
+        decParam(input.value),
+        input.minOrderValue == null ? null : decParam(input.minOrderValue),
+        input.maxUses ?? null, 0, input.maxUsesPerCustomer ?? null,
+        input.percentageCap == null ? null : decParam(input.percentageCap),
+        input.startsAt ? new Date(input.startsAt).toISOString() : null,
+        input.expiresAt ? new Date(input.expiresAt).toISOString() : null,
+        true,
+      ];
+      try {
+        const rows = await tx.query(
+          `INSERT INTO "Coupon" AS c ` +
+            `(tenant_id, id, code, type, value, "minOrderValue", ` +
+            `"maxUses", "usedCount", "maxUsesPerCustomer", ` +
+            `"percentageCap", "startsAt", "expiresAt", "isActive", ` +
+            `"createdAt", "updatedAt") ` +
+            `VALUES ($1, $2, $3, $4, $5::numeric, $6::numeric, $7, $8, ` +
+            `$9, $10::numeric, ` +
+            `($11::timestamptz AT TIME ZONE 'UTC'), ` +
+            `($12::timestamptz AT TIME ZONE 'UTC'), $13, ` +
+            `${NOW_UTC}, ${NOW_UTC}) RETURNING ${COUPON_COLUMNS}`,
+          params,
+        );
+        return mapCouponRow(rows[0]);
+      } catch (err) {
+        rethrowMapped(err);
+      }
+    }, WRITE_OPTIONS);
+  }
+
+  /**
+   * update leg: existence (P2025) -> service assertValidValue on
+   * the EFFECTIVE type+value (callback, single-sourced) -> code
+   * dup -> UPDATE ... RETURNING, one tx, Prisma order. Undefined
+   * stripped, explicit null binds NULL (startsAt/expiresAt/
+   * minOrderValue/maxUses/maxUsesPerCustomer/percentageCap are
+   * clearable, exactly as Prisma data:dto allowed).
+   */
+  async update(
+    tenantId: string,
+    id: string,
+    input: CouponWriteInput,
+    assertValidValue: (type: string, value: number) => void,
+  ): Promise<CouponRow> {
+    return this.database.withTenant(tenantId, async (tx) => {
+      const current = await tx.query(
+        `SELECT c.id, c.type, c.value::text AS value FROM "Coupon" c ` +
+          `WHERE c.tenant_id = $1 AND c.id = $2 LIMIT 1`,
+        [tenantId, id],
+      );
+      if (current.length === 0) {
+        throw codedError('P2025', 'Record to update not found (Coupon)');
+      }
+      assertValidValue(
+        input.type ?? (current[0].type as string),
+        input.value ?? Number(current[0].value),
+      );
+      if (input.code) {
+        const existing = await tx.query(
+          `SELECT c.id FROM "Coupon" c ` +
+            `WHERE c.tenant_id = $1 AND c.code = $2 LIMIT 1`,
+          [tenantId, input.code],
+        );
+        if (existing.length > 0 && existing[0].id !== id) {
+          throw new ConflictException('Coupon code already exists');
+        }
+      }
+      const sets: string[] = [];
+      const params: unknown[] = [tenantId, id];
+      const bind = (value: unknown, cast = '') => {
+        params.push(value);
+        return `$${params.length}${cast}`;
+      };
+      if (input.code !== undefined) sets.push(`code = ${bind(input.code)}`);
+      if (input.type !== undefined) sets.push(`type = ${bind(input.type)}`);
+      if (input.value !== undefined) {
+        sets.push(`value = ${bind(decParam(input.value), '::numeric')}`);
+      }
+      if (input.minOrderValue !== undefined) {
+        sets.push(
+          `"minOrderValue" = ${bind(
+            input.minOrderValue === null ? null : decParam(input.minOrderValue),
+            '::numeric',
+          )}`,
+        );
+      }
+      if (input.maxUses !== undefined) {
+        sets.push(`"maxUses" = ${bind(input.maxUses)}`);
+      }
+      if (input.maxUsesPerCustomer !== undefined) {
+        sets.push(`"maxUsesPerCustomer" = ${bind(input.maxUsesPerCustomer)}`);
+      }
+      if (input.percentageCap !== undefined) {
+        sets.push(
+          `"percentageCap" = ${bind(
+            input.percentageCap === null ? null : decParam(input.percentageCap),
+            '::numeric',
+          )}`,
+        );
+      }
+      if (input.startsAt !== undefined) {
+        const v = input.startsAt
+          ? new Date(input.startsAt).toISOString()
+          : null;
+        sets.push(
+          `"startsAt" = (${bind(v)}::timestamptz AT TIME ZONE 'UTC')`,
+        );
+      }
+      if (input.expiresAt !== undefined) {
+        const v = input.expiresAt
+          ? new Date(input.expiresAt).toISOString()
+          : null;
+        sets.push(
+          `"expiresAt" = (${bind(v)}::timestamptz AT TIME ZONE 'UTC')`,
+        );
+      }
+      if (input.isActive !== undefined) {
+        sets.push(`"isActive" = ${bind(input.isActive)}`);
+      }
+      sets.push(`"updatedAt" = ${NOW_UTC}`);
+      try {
+        const rows = await tx.query(
+          `UPDATE "Coupon" AS c SET ${sets.join(', ')} ` +
+            `WHERE c.tenant_id = $1 AND c.id = $2 ` +
+            `RETURNING ${COUPON_COLUMNS}`,
+          params,
+        );
+        if (rows.length === 0) {
+          throw codedError('P2025', 'Record to update not found (Coupon)');
+        }
+        return mapCouponRow(rows[0]);
+      } catch (err) {
+        rethrowMapped(err);
+      }
+    }, WRITE_OPTIONS);
+  }
+
+  /**
+   * remove leg: existence (P2025) -> DELETE, one tx. A coupon with
+   * usages hits the CouponUsage FK -> P2003 raw, exactly as the
+   * Prisma delete surfaced it.
+   */
+  async remove(tenantId: string, id: string): Promise<void> {
+    return this.database.withTenant(tenantId, async (tx) => {
+      const current = await tx.query(
+        `SELECT c.id FROM "Coupon" c ` +
+          `WHERE c.tenant_id = $1 AND c.id = $2 LIMIT 1`,
+        [tenantId, id],
+      );
+      if (current.length === 0) {
+        throw codedError('P2025', 'Record to delete not found (Coupon)');
+      }
+      try {
+        const rows = await tx.query(
+          `DELETE FROM "Coupon" AS c ` +
+            `WHERE c.tenant_id = $1 AND c.id = $2 RETURNING c.id`,
+          [tenantId, id],
+        );
+        if (rows.length === 0) {
+          throw codedError('P2025', 'Record to delete not found (Coupon)');
+        }
+      } catch (err) {
+        rethrowMapped(err);
+      }
+    }, WRITE_OPTIONS);
   }
 }

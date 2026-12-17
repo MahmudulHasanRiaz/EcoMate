@@ -1,3 +1,9 @@
+import { randomUUID } from 'node:crypto';
+import {
+  BadRequestException,
+  ConflictException,
+  NotFoundException,
+} from '@nestjs/common';
 import type { DatabaseService } from '../database/database.service';
 
 /**
@@ -7,13 +13,16 @@ import type { DatabaseService } from '../database/database.service';
  * employee select and sessions/breaks) and listAdjustments
  * (AttendanceAdjustment page + count, with employee select).
  *
+ * Writes (packet18c, 'hr-attendance.writes'): createDay,
+ * closeSession, adjust — one read-write withTenant tx each,
+ * folding existence/validation legs + audit adjustment insert.
  * EXCLUSIONS — deliberately NOT converted, stay on Prisma:
- * - All writes and their internal checks: checkIn/breakStart/
- *   breakEnd/checkOut, createDay, closeSession, adjust,
- *   ingestMachineEvent (day lock, loadEmployee, mode enforcement,
- *   materializeDay). A write closure must never split across
- *   pools, and this batch adds no single-row read for them to
- *   inherit.
+ * - The runDayTx state machine: checkIn/breakStart/breakEnd/
+ *   checkOut/ingestMachineEvent (FOR UPDATE day lock,
+ *   exactly-once punch semantics, materializeDay overtime
+ *   derivation with ShiftService resolution inside the tx,
+ *   payroll-adjacent). A write closure must never split across
+ *   pools.
  * - getSettings/effectiveMethod/getDayState: reads, but they gate
  *   the write paths (APP/MACHINE mode) and getDayState derives
  *   live shift metrics via ShiftService (Prisma) — pinned with
@@ -383,6 +392,118 @@ const READ_OPTIONS = {
   operationClass: 'read',
 } as const;
 
+/** AttendanceDay scalars only (createDay/closeSession shape). */
+export type AttendanceDayScalarRow = Omit<
+  AttendanceDayRow,
+  'employee' | 'sessions' | '_count'
+>;
+
+/** AttendanceAdjustment scalars only (adjust create shape). */
+export type AttendanceAdjustmentScalarRow = Omit<
+  AttendanceAdjustmentRow,
+  'employee'
+>;
+
+const DAY_SCALAR_COLUMNS = [
+  'd.tenant_id AS "tenantId"',
+  'd.id',
+  'd."employeeId"',
+  'd.date::text AS date',
+  'd.status',
+  'd."attendanceMethod"',
+  'd."workedMinutes"',
+  'd."breakMinutes"',
+  'd."scheduledMinutes"',
+  'd."overtimeMinutes"',
+  'd."lateMinutes"',
+  'd."earlyLeaveMinutes"',
+  'd."outsideShift"',
+  'd.note',
+  `(d."createdAt" AT TIME ZONE 'UTC') AS "createdAt"`,
+  `(d."updatedAt" AT TIME ZONE 'UTC') AS "updatedAt"`,
+].join(', ');
+
+const ADJUSTMENT_SCALAR_COLUMNS = [
+  'a.tenant_id AS "tenantId"',
+  'a.id',
+  'a."employeeId"',
+  'a."dayId"',
+  'a.field',
+  'a."originalValue"',
+  'a."correctedValue"',
+  'a.reason',
+  'a."adjustedById"',
+  `(a."adjustedAt" AT TIME ZONE 'UTC') AS "adjustedAt"`,
+  `(a."createdAt" AT TIME ZONE 'UTC') AS "createdAt"`,
+].join(', ');
+
+export function mapAttendanceDayScalarRow(
+  row: Record<string, unknown>,
+): AttendanceDayScalarRow {
+  const { employee: _e, sessions: _s, _count: _c, ...rest } =
+    mapAttendanceDayRow(row);
+  return rest;
+}
+
+export function mapAttendanceAdjustmentScalarRow(
+  row: Record<string, unknown>,
+): AttendanceAdjustmentScalarRow {
+  const { employee: _e, ...rest } = mapAttendanceAdjustmentRow(row);
+  return rest;
+}
+
+/** adjust column whitelists: field -> fixed SQL identifier. */
+const DAY_ADJUST_COLUMNS: Record<string, string> = {
+  status: 'status',
+  workedMinutes: '"workedMinutes"',
+  breakMinutes: '"breakMinutes"',
+};
+const SESSION_ADJUST_COLUMNS: Record<string, string> = {
+  checkInAt: '"checkInAt"',
+  checkOutAt: '"checkOutAt"',
+};
+const BREAK_ADJUST_COLUMNS: Record<string, string> = {
+  startedAt: '"startedAt"',
+  endedAt: '"endedAt"',
+};
+
+/** Service serializeValue parity for audit originalValue. */
+function serializeAdjustValue(value: unknown): string | null {
+  if (value === null || value === undefined) return null;
+  if (value instanceof Date) return value.toISOString();
+  return String(value);
+}
+
+const WRITE_OPTIONS = {
+  accessMode: 'read-write',
+  operationClass: 'write',
+} as const;
+
+const NOW_UTC = `(now() AT TIME ZONE 'UTC')`;
+
+function codedError(code: string, message: string, cause?: unknown): Error {
+  const err = new Error(message) as Error & { code: string; cause?: unknown };
+  err.code = code;
+  if (cause !== undefined) err.cause = cause;
+  return err;
+}
+
+/** 23505 -> P2002, 23503 -> P2003 (Prisma shapes); else raw. */
+function rethrowMapped(err: unknown): never {
+  const code = (err as { code?: string })?.code;
+  if (code === '23505') {
+    throw codedError('P2002', 'Unique constraint failed (attendance)', err);
+  }
+  if (code === '23503') {
+    throw codedError(
+      'P2003',
+      'Foreign key constraint failed (attendance)',
+      err,
+    );
+  }
+  throw err;
+}
+
 export class HrAttendanceDrizzleRepository {
   constructor(private readonly database: Pick<DatabaseService, 'withTenant'>) {}
 
@@ -593,6 +714,436 @@ export class HrAttendanceDrizzleRepository {
         };
       },
       READ_OPTIONS,
+    );
+  }
+
+  // ── Writes (packet18c, 'hr-attendance.writes') ─────────────────
+  // Scope: createDay, closeSession, adjust — each one read-write
+  // withTenant tx folding its existence/validation legs + audit
+  // adjustment insert. PINNED on Prisma: the runDayTx state
+  // machine (checkIn/breakStart/breakEnd/checkOut/
+  // ingestMachineEvent) — FOR UPDATE day lock, exactly-once
+  // punch semantics, materializeDay overtime derivation with
+  // ShiftService resolution inside the tx (payroll-adjacent).
+
+  /** Employee leg for write gates (no salary/PII columns). */
+  async employeeForWrite(
+    tenantId: string,
+    id: string,
+  ): Promise<{
+    id: string;
+    status: string;
+    attendanceMethod: string;
+  } | null> {
+    return this.database.withTenant(
+      tenantId,
+      async (tx) => {
+        const rows = await tx.query(
+          `SELECT e.id, e.status::text AS status, ` +
+            `e."attendanceMethod"::text AS "attendanceMethod" ` +
+            `FROM "Employee" AS e ` +
+            `WHERE e.tenant_id = $1 AND e.id = $2 LIMIT 1`,
+          [tenantId, id],
+        );
+        if (rows.length === 0) return null;
+        return {
+          id: rows[0].id as string,
+          status: rows[0].status as string,
+          attendanceMethod: rows[0].attendanceMethod as string,
+        };
+      },
+      READ_OPTIONS,
+    );
+  }
+
+  /**
+   * createDay: existing-day conflict leg + day insert + audit
+   * adjustment insert, one tx (Prisma: check, then tx). Race on
+   * the (employeeId,date) unique -> P2002 raw, as Prisma.
+   */
+  async createDay(
+    tenantId: string,
+    input: {
+      employeeId: string;
+      date: Date;
+      status: string;
+      attendanceMethod: string;
+      note: string | null;
+      reason: string;
+      actorId?: string;
+    },
+  ): Promise<AttendanceDayScalarRow> {
+    return this.database.withTenant(
+      tenantId,
+      async (tx) => {
+        const existing = await tx.query(
+          `SELECT d.id FROM "AttendanceDay" AS d ` +
+            `WHERE d.tenant_id = $1 AND d."employeeId" = $2 ` +
+            `AND d.date = $3::date LIMIT 1`,
+          [tenantId, input.employeeId, dayParam(input.date)],
+        );
+        if (existing.length > 0) {
+          throw new ConflictException(
+            'An attendance day already exists for this date',
+          );
+        }
+        try {
+          const dayRows = await tx.query(
+            `INSERT INTO "AttendanceDay" AS d ` +
+              `(tenant_id, id, "employeeId", date, status, ` +
+              `"attendanceMethod", "outsideShift", note, ` +
+              `"createdAt", "updatedAt") ` +
+              `VALUES ($1, $2, $3, $4::date, $5, $6, $7, $8, ` +
+              `${NOW_UTC}, ${NOW_UTC}) RETURNING ${DAY_SCALAR_COLUMNS}`,
+            [
+              tenantId,
+              randomUUID(),
+              input.employeeId,
+              dayParam(input.date),
+              input.status,
+              input.attendanceMethod,
+              false,
+              input.note,
+            ],
+          );
+          const day = mapAttendanceDayScalarRow(dayRows[0]);
+          await tx.query(
+            `INSERT INTO "AttendanceAdjustment" AS a ` +
+              `(tenant_id, id, "employeeId", "dayId", field, ` +
+              `"originalValue", "correctedValue", reason, ` +
+              `"adjustedById", "adjustedAt", "createdAt") ` +
+              `VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, ` +
+              `${NOW_UTC}, ${NOW_UTC}) RETURNING a.id`,
+            [
+              tenantId,
+              randomUUID(),
+              input.employeeId,
+              day.id,
+              'status',
+              null,
+              input.status,
+              input.reason,
+              input.actorId ?? null,
+            ],
+          );
+          return day;
+        } catch (err) {
+          rethrowMapped(err);
+        }
+      },
+      WRITE_OPTIONS,
+    );
+  }
+
+  /**
+   * closeSession: day+sessions+breaks load, open-session guard,
+   * per-session checkout + audit row, worked/break recompute via
+   * the service's pure computeMinutes callback, day update —
+   * one tx (Prisma tx parity).
+   */
+  async closeSession(
+    tenantId: string,
+    dayId: string,
+    reason: string,
+    actorId: string | undefined,
+    compute: (
+      sessions: AttendanceSessionRow[],
+      at: Date,
+    ) => { workedMinutes: number; breakMinutes: number },
+  ): Promise<{ dayId: string; sessionCount: number; checkOutAt: Date }> {
+    return this.database.withTenant(
+      tenantId,
+      async (tx) => {
+        const dayRows = await tx.query(
+          `SELECT ${DAY_SCALAR_COLUMNS} FROM "AttendanceDay" AS d ` +
+            `WHERE d.tenant_id = $1 AND d.id = $2 LIMIT 1`,
+          [tenantId, dayId],
+        );
+        if (dayRows.length === 0) {
+          throw new NotFoundException('Attendance day not found');
+        }
+        const day = mapAttendanceDayScalarRow(dayRows[0]);
+        const sessionRows = await tx.query(
+          `SELECT ${SESSION_COLUMNS} FROM "AttendanceSession" AS s ` +
+            `WHERE s.tenant_id = $1 AND s."dayId" = $2 ` +
+            `ORDER BY s."checkInAt" ASC, s.id ASC`,
+          [tenantId, dayId],
+        );
+        const sessions = sessionRows.map(mapAttendanceSessionRow);
+        if (sessions.length > 0) {
+          const breakRows = await tx.query(
+            `SELECT ${BREAK_COLUMNS} FROM "AttendanceBreak" AS b ` +
+              `WHERE b.tenant_id = $1 AND b."sessionId" = ANY($2::text[]) ` +
+              `ORDER BY b."startedAt" ASC, b.id ASC`,
+            [tenantId, sessions.map((s) => s.id)],
+          );
+          const bySession = new Map<string, AttendanceBreakRow[]>();
+          for (const breakRow of breakRows) {
+            const brk = mapAttendanceBreakRow(breakRow);
+            const list = bySession.get(brk.sessionId);
+            if (list) list.push(brk);
+            else bySession.set(brk.sessionId, [brk]);
+          }
+          for (const session of sessions) {
+            session.breaks = bySession.get(session.id) ?? [];
+          }
+        }
+        const open = sessions.filter((s) => !s.checkOutAt);
+        if (open.length === 0) {
+          throw new BadRequestException('No open session');
+        }
+        const at = new Date();
+        for (const session of open) {
+          await tx.query(
+            `UPDATE "AttendanceSession" AS s SET ` +
+              `"checkOutAt" = ($3::timestamptz AT TIME ZONE 'UTC'), ` +
+              `"updatedAt" = ${NOW_UTC} ` +
+              `WHERE s.tenant_id = $1 AND s.id = $2 RETURNING s.id`,
+            [tenantId, session.id, at.toISOString()],
+          );
+          await tx.query(
+            `INSERT INTO "AttendanceAdjustment" AS a ` +
+              `(tenant_id, id, "employeeId", "dayId", field, ` +
+              `"originalValue", "correctedValue", reason, ` +
+              `"adjustedById", "adjustedAt", "createdAt") ` +
+              `VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, ` +
+              `${NOW_UTC}, ${NOW_UTC}) RETURNING a.id`,
+            [
+              tenantId,
+              randomUUID(),
+              day.employeeId,
+              day.id,
+              'checkOutAt',
+              null,
+              at.toISOString(),
+              reason,
+              actorId ?? null,
+            ],
+          );
+        }
+        const closedSessions = sessions.map((s) =>
+          s.checkOutAt ? s : { ...s, checkOutAt: at },
+        );
+        const { workedMinutes, breakMinutes } = compute(
+          closedSessions,
+          at,
+        );
+        await tx.query(
+          `UPDATE "AttendanceDay" AS d SET ` +
+            `"workedMinutes" = $3, "breakMinutes" = $4, ` +
+            `"updatedAt" = ${NOW_UTC} ` +
+            `WHERE d.tenant_id = $1 AND d.id = $2 RETURNING d.id`,
+          [tenantId, day.id, workedMinutes, breakMinutes],
+        );
+        return { dayId: day.id, sessionCount: open.length, checkOutAt: at };
+      },
+      WRITE_OPTIONS,
+    );
+  }
+
+  /**
+   * adjust: target load + field validations (exact messages) +
+   * whitelisted-column UPDATE + audit adjustment insert, one tx
+   * (Prisma: load/validate, then tx apply+create). Returns the
+   * adjustment scalar row (Prisma create shape).
+   */
+  async adjust(
+    tenantId: string,
+    input: {
+      employeeId: string;
+      field: string;
+      originalValue?: string;
+      correctedValue: string;
+      reason: string;
+      dayId?: string;
+      sessionId?: string;
+      breakId?: string;
+      actorId?: string;
+      statusValues: string[];
+    },
+  ): Promise<AttendanceAdjustmentScalarRow> {
+    const FIELD_DAY = ['status', 'workedMinutes', 'breakMinutes'];
+    const FIELD_SESSION = ['checkInAt', 'checkOutAt'];
+    return this.database.withTenant(
+      tenantId,
+      async (tx) => {
+        let originalValue: string | null;
+        let applySql: string;
+        let applyParams: unknown[];
+        if (FIELD_DAY.includes(input.field)) {
+          if (!input.dayId) {
+            throw new BadRequestException(
+              `dayId is required to adjust field '${input.field}'`,
+            );
+          }
+          if (
+            input.field === 'status' &&
+            !input.statusValues.includes(input.correctedValue)
+          ) {
+            throw new BadRequestException(
+              `Invalid status value '${input.correctedValue}'`,
+            );
+          }
+          if (
+            input.field === 'workedMinutes' ||
+            input.field === 'breakMinutes'
+          ) {
+            const n = Number(input.correctedValue);
+            if (!Number.isInteger(n) || n < 0) {
+              throw new BadRequestException(
+                `${input.field} must be a non-negative integer`,
+              );
+            }
+          }
+          const rows = await tx.query(
+            `SELECT d.status::text AS status, d."workedMinutes", ` +
+              `d."breakMinutes" FROM "AttendanceDay" AS d ` +
+              `WHERE d.tenant_id = $1 AND d.id = $2 LIMIT 1`,
+            [tenantId, input.dayId],
+          );
+          if (rows.length === 0) {
+            throw new NotFoundException('Attendance day not found');
+          }
+          originalValue =
+            input.originalValue ??
+            serializeAdjustValue(rows[0][input.field]);
+          const column = DAY_ADJUST_COLUMNS[input.field];
+          applySql =
+            `UPDATE "AttendanceDay" AS d SET ${column} = $3, ` +
+            `"updatedAt" = ${NOW_UTC} ` +
+            `WHERE d.tenant_id = $1 AND d.id = $2 RETURNING d.id`;
+          applyParams = [
+            tenantId,
+            input.dayId,
+            input.field === 'status'
+              ? input.correctedValue
+              : Number(input.correctedValue),
+          ];
+        } else if (FIELD_SESSION.includes(input.field)) {
+          if (!input.sessionId) {
+            throw new BadRequestException(
+              `sessionId is required to adjust field '${input.field}'`,
+            );
+          }
+          const corrected = new Date(input.correctedValue);
+          if (Number.isNaN(corrected.getTime())) {
+            throw new BadRequestException(
+              'correctedValue must be a valid date',
+            );
+          }
+          const rows = await tx.query(
+            `SELECT (s."checkInAt" AT TIME ZONE 'UTC') AS "checkInAt", ` +
+              `(s."checkOutAt" AT TIME ZONE 'UTC') AS "checkOutAt" ` +
+              `FROM "AttendanceSession" AS s ` +
+              `WHERE s.tenant_id = $1 AND s.id = $2 LIMIT 1`,
+            [tenantId, input.sessionId],
+          );
+          if (rows.length === 0) {
+            throw new NotFoundException('Attendance session not found');
+          }
+          if (
+            input.field === 'checkOutAt' &&
+            corrected < toDate(rows[0].checkInAt)
+          ) {
+            throw new BadRequestException(
+              'checkOutAt must be on or after the session check-in',
+            );
+          }
+          originalValue =
+            input.originalValue ??
+            serializeAdjustValue(
+              rows[0][input.field] === null ||
+                rows[0][input.field] === undefined
+                ? null
+                : toDate(rows[0][input.field]),
+            );
+          const column = SESSION_ADJUST_COLUMNS[input.field];
+          applySql =
+            `UPDATE "AttendanceSession" AS s SET ` +
+            `${column} = ($3::timestamptz AT TIME ZONE 'UTC'), ` +
+            `"updatedAt" = ${NOW_UTC} ` +
+            `WHERE s.tenant_id = $1 AND s.id = $2 RETURNING s.id`;
+          applyParams = [tenantId, input.sessionId, corrected.toISOString()];
+        } else {
+          if (!input.breakId) {
+            throw new BadRequestException(
+              `breakId is required to adjust field '${input.field}'`,
+            );
+          }
+          const corrected = new Date(input.correctedValue);
+          if (Number.isNaN(corrected.getTime())) {
+            throw new BadRequestException(
+              'correctedValue must be a valid date',
+            );
+          }
+          const rows = await tx.query(
+            `SELECT (b."startedAt" AT TIME ZONE 'UTC') AS "startedAt", ` +
+              `(b."endedAt" AT TIME ZONE 'UTC') AS "endedAt" ` +
+              `FROM "AttendanceBreak" AS b ` +
+              `WHERE b.tenant_id = $1 AND b.id = $2 LIMIT 1`,
+            [tenantId, input.breakId],
+          );
+          if (rows.length === 0) {
+            throw new NotFoundException('Attendance break not found');
+          }
+          if (
+            input.field === 'endedAt' &&
+            toDate(rows[0].startedAt) > corrected
+          ) {
+            throw new BadRequestException(
+              'endedAt must be on or after the break start',
+            );
+          }
+          originalValue =
+            input.originalValue ??
+            serializeAdjustValue(
+              rows[0][input.field] === null ||
+                rows[0][input.field] === undefined
+                ? null
+                : toDate(rows[0][input.field]),
+            );
+          const column = BREAK_ADJUST_COLUMNS[input.field];
+          applySql =
+            `UPDATE "AttendanceBreak" AS b SET ` +
+            `${column} = ($3::timestamptz AT TIME ZONE 'UTC'), ` +
+            `"updatedAt" = ${NOW_UTC} ` +
+            `WHERE b.tenant_id = $1 AND b.id = $2 RETURNING b.id`;
+          applyParams = [tenantId, input.breakId, corrected.toISOString()];
+        }
+        const applied = await tx.query(applySql, applyParams);
+        if (applied.length === 0) {
+          throw codedError(
+            'P2025',
+            'Record to update not found (attendance adjust)',
+          );
+        }
+        try {
+          const rows = await tx.query(
+            `INSERT INTO "AttendanceAdjustment" AS a ` +
+              `(tenant_id, id, "employeeId", "dayId", field, ` +
+              `"originalValue", "correctedValue", reason, ` +
+              `"adjustedById", "adjustedAt", "createdAt") ` +
+              `VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, ` +
+              `${NOW_UTC}, ${NOW_UTC}) ` +
+              `RETURNING ${ADJUSTMENT_SCALAR_COLUMNS}`,
+            [
+              tenantId,
+              randomUUID(),
+              input.employeeId,
+              input.dayId ?? null,
+              input.field,
+              originalValue,
+              input.correctedValue,
+              input.reason,
+              input.actorId ?? null,
+            ],
+          );
+          return mapAttendanceAdjustmentScalarRow(rows[0]);
+        } catch (err) {
+          rethrowMapped(err);
+        }
+      },
+      WRITE_OPTIONS,
     );
   }
 }

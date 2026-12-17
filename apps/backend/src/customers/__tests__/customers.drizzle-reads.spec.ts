@@ -188,6 +188,13 @@ const REGISTERED = {
       'Customers module read closures served by Drizzle instead of Prisma.',
     expiry: 'Remove with the customers Prisma read path at L3.',
   },
+  // packet18c: writes closure exists; stays disabled in these
+  // reads tests, so write methods remain on Prisma here.
+  'customers.writes': {
+    owner: 'drizzle-migration',
+    description: 'customers module writes closures served by Drizzle.',
+    expiry: 'Remove with the Prisma write path at L3.',
+  },
 };
 
 function makeFlags(env: Record<string, string>): ClosureFlagsService {

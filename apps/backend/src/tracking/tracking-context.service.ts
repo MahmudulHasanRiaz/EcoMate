@@ -7,7 +7,7 @@ import { DATABASE_SERVICE } from '../database/database.module';
 import type { DatabaseService } from '../database/database.service';
 import { CLOSURE_FLAGS, type ClosureFlagsService } from '../database/flags';
 import { TrackingDrizzleRepository } from './tracking-drizzle.repository';
-import { selectTrackingReads } from './tracking-drizzle-selection';
+import { selectTrackingReads, selectTrackingWrites } from './tracking-drizzle-selection';
 
 @Injectable()
 export class TrackingContextService {
@@ -32,6 +32,16 @@ export class TrackingContextService {
     userAgent: string,
   ): Promise<void> {
     try {
+      const dw = selectTrackingWrites(this.flags, this.drizzleReads);
+      if (dw) {
+        const sanitizedInput: ContextInput = {
+          ...input,
+          url: sanitizeTrackingUrl(input.url),
+          referrer: sanitizeTrackingUrl(input.referrer),
+        };
+        await dw.repository.upsertContext(dw.tenantId, ctxId, sanitizedInput, ip, userAgent);
+        return;
+      }
       await this.prisma.$transaction(async (tx) => {
         // Serialize per ctxId: row-lock the current row (FOR UPDATE) so a second
         // concurrent same-ctxId write blocks until the first commits, then merge

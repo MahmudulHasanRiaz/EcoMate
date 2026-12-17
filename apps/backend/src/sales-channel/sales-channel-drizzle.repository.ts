@@ -2,16 +2,21 @@ import type { DatabaseService } from '../database/database.service';
 import type { SourceCapability } from './sales-channel.constants';
 
 /**
- * Drizzle read path for sales-channel (packet6, dual-path flag-off,
- * tags pattern). Covers ONLY the pure reads: SourcePlatformsService
+ * Drizzle path for sales-channel (packet6 reads, packet18-D
+ * writes 'sales-channel.writes', dual-path flag-off, tags
+ * pattern). Reads: SourcePlatformsService
  * listAll / listByCapability / slugSet / capabilitiesFor and the
  * SystemSetting lookup inside SalesChannelService
  * resolveWebsiteEntity.
  *
- * Writes stay on Prisma: ensureDefaults() (createMany skipDuplicates)
- * still runs on Prisma before listAll/listByCapability exactly as
- * before, whichever path serves the read — the seed write is never
- * split across pools and never skipped because the read flipped.
+ * Write (packet18-D): ensureDefaults() seed — INSERT … ON
+ * CONFLICT (slug) DO NOTHING, the exact skipDuplicates semantics
+ * (insert-only, operator customisations never clobbered). It
+ * runs before listAll/listByCapability on whichever path its own
+ * closure selects, never skipped because a read flipped. Global
+ * table: no tenant_id predicate exists to add; the write runs in
+ * a read-write withTenant tx like the reads (any tenant may seed
+ * the global registry, exactly as on Prisma).
  *
  * Why parameterized pure SQL on tx.query instead of the Drizzle query
  * builder: Boss's SQL-first principle (DECISIONS.md, PLAN-v3 §1.5) —
@@ -124,6 +129,13 @@ const READ_OPTIONS = {
   operationClass: 'read',
 } as const;
 
+const WRITE_OPTIONS = {
+  accessMode: 'read-write',
+  operationClass: 'write',
+} as const;
+
+const NOW_UTC = `(now() AT TIME ZONE 'UTC')`;
+
 export class SalesChannelDrizzleRepository {
   constructor(private readonly database: Pick<DatabaseService, 'withTenant'>) {}
 
@@ -131,7 +143,7 @@ export class SalesChannelDrizzleRepository {
    * All enabled platforms in display order. Global table: no
    * tenant_id predicate (see header); tenantId only opens the
    * read-only tenant transaction. ensureDefaults() has already run
-   * on Prisma in the service before this read.
+   * in the service before this read (its own closure).
    */
   async listAll(tenantId: string): Promise<SourcePlatformViewRow[]> {
     return this.database.withTenant(
@@ -220,6 +232,54 @@ export class SalesChannelDrizzleRepository {
         return toCapabilities(rows[0].capabilities);
       },
       READ_OPTIONS,
+    );
+  }
+
+  /**
+   * Insert-only default seed (packet18-D): one multi-row INSERT,
+   * ON CONFLICT (slug) DO NOTHING — existing rows (renamed,
+   * disabled, reordered by an operator) are never touched.
+   * createdAt = updatedAt = now-UTC on inserted rows (Prisma
+   * createMany @updatedAt parity). Global table, no tenant_id.
+   */
+  async ensureDefaults(
+    tenantId: string,
+    seeds: Array<{
+      slug: string;
+      displayName: string;
+      capabilities: string[];
+      sortOrder: number;
+    }>,
+  ): Promise<void> {
+    if (seeds.length === 0) return;
+    return this.database.withTenant(
+      tenantId,
+      async (tx) => {
+        const params: unknown[] = [];
+        const tuples = seeds.map((seed) => {
+          params.push(
+            seed.slug,
+            seed.displayName,
+            true,
+            seed.capabilities,
+            seed.sortOrder,
+          );
+          const n = params.length;
+          return (
+            `($${n - 4}, $${n - 3}, $${n - 2}, $${n - 1}::text[], ` +
+            `$${n}, ${NOW_UTC}, ${NOW_UTC})`
+          );
+        });
+        await tx.query(
+          `INSERT INTO "SourcePlatform" ` +
+            `(slug, "displayName", enabled, capabilities, ` +
+            `"sortOrder", "createdAt", "updatedAt") ` +
+            `VALUES ${tuples.join(', ')} ` +
+            `ON CONFLICT (slug) DO NOTHING RETURNING slug`,
+          params,
+        );
+      },
+      WRITE_OPTIONS,
     );
   }
 

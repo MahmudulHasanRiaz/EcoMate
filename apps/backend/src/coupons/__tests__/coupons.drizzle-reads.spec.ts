@@ -161,6 +161,11 @@ const REGISTERED = {
       'Coupons module read closures served by Drizzle instead of Prisma.',
     expiry: 'Remove with the coupons Prisma read path at L3.',
   },
+  'coupons.writes': {
+    owner: 'drizzle-migration',
+    description: 'packet18a writes closure (registered here so write-path selection does not throw; not enabled in read tests).',
+    expiry: 'Remove with the coupons Prisma write path at L3.',
+  },
 };
 
 function makeFlags(env: Record<string, string>): ClosureFlagsService {

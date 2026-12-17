@@ -14,6 +14,7 @@ import type { DatabaseService } from '../database/database.service';
 import {
   CLOSURE_FLAGS,
   type ClosureFlagsService,
+  type ClosureKey,
 } from '../database/flags';
 import { getTenantContext, requireTenantId } from '../tenancy/tenant-context';
 import {
@@ -68,8 +69,9 @@ export class SourcePlatformsService {
    * context requirement it did not have. Enabled but no
    * DatabaseService wired is a misconfiguration and throws — silently
    * serving Prisma would mask it, and a Drizzle error likewise
-   * surfaces instead of falling back. ensureDefaults() and every
-   * write stay on Prisma whichever path serves the read.
+   * surfaces instead of falling back. ensureDefaults() has its
+   * own write closure (drizzleWrite below) and runs whichever
+   * path serves the read.
    *
    * 'sales-channel.reads' is registered in
    * closure-flags.registry.ts with env companions (packet6
@@ -94,9 +96,54 @@ export class SourcePlatformsService {
   }
 
   /**
+   * Dual-path write selection (packet18-D): 'sales-channel.writes'
+   * via DRIZZLE_CLOSURES / DRIZZLE_CLOSURE_SALES_CHANNEL_WRITES
+   * (+ optional _TENANTS cohort), gated by DRIZZLE_DATABASE_ENABLED.
+   * Default off = Prisma; rollback is flipping the flag off.
+   * Registry entry + env companions land in the packet18
+   * integration packet (cast below goes away then).
+   */
+  private drizzleWrite(): {
+    repository: SalesChannelDrizzleRepository;
+    tenantId: string;
+  } | null {
+    if (!this.flags) return null;
+    const tenantId = getTenantContext()?.tenantId;
+    if (
+      !this.flags.isClosureEnabled(
+        'sales-channel.writes' as ClosureKey,
+        tenantId,
+      )
+    ) {
+      return null;
+    }
+    if (!this.drizzleReads) {
+      throw new Error(
+        'Closure "sales-channel.writes" is enabled but DatabaseService ' +
+          'is not wired into SalesChannelModule; refusing to silently ' +
+          'fall back to Prisma',
+      );
+    }
+    return { repository: this.drizzleReads, tenantId: requireTenantId() };
+  }
+
+  /**
    * Insert any missing default rows. Never updates an existing row.
    */
   async ensureDefaults(): Promise<void> {
+    const drizzle = this.drizzleWrite();
+    if (drizzle) {
+      await drizzle.repository.ensureDefaults(
+        drizzle.tenantId,
+        SOURCE_PLATFORM_SEEDS.map((seed) => ({
+          slug: seed.slug,
+          displayName: seed.displayName,
+          capabilities: seed.capabilities as string[],
+          sortOrder: seed.sortOrder,
+        })),
+      );
+      return;
+    }
     await this.prisma.sourcePlatform.createMany({
       data: SOURCE_PLATFORM_SEEDS.map((s) => ({
         slug: s.slug,
@@ -133,7 +180,9 @@ export class SourcePlatformsService {
    * offer sources where capabilities contains MESSAGING. Backed by the GIN
    * index on the capabilities array.
    */
-  async listByCapability(capability: SourceCapability): Promise<SourcePlatformView[]> {
+  async listByCapability(
+    capability: SourceCapability,
+  ): Promise<SourcePlatformView[]> {
     await this.ensureDefaults();
     const drizzle = this.drizzleRead();
     if (drizzle) {

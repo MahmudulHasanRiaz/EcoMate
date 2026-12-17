@@ -1,7 +1,12 @@
-import { Injectable, Logger } from '@nestjs/common';
+import { Inject, Injectable, Logger, Optional } from '@nestjs/common';
 import { Prisma } from '@prisma/client';
 import { PrismaService } from '../prisma/prisma.service';
 import { TrackingSnapshotPayload } from './tracking-snapshot.types';
+import { DATABASE_SERVICE } from '../database/database.module';
+import type { DatabaseService } from '../database/database.service';
+import { CLOSURE_FLAGS, type ClosureFlagsService } from '../database/flags';
+import { TrackingDrizzleRepository } from './tracking-drizzle.repository';
+import { selectTrackingWrites } from './tracking-drizzle-selection';
 
 /** Rows touched per loop iteration — keeps each write short and lock-scalable. */
 const BATCH_SIZE = 1000;
@@ -42,7 +47,15 @@ export interface DeletionResult {
 export class DeletionService {
   private readonly logger = new Logger(DeletionService.name);
 
-  constructor(private readonly prisma: PrismaService) {}
+  private readonly drizzleWrites?: TrackingDrizzleRepository;
+  constructor(
+    private readonly prisma: PrismaService,
+    @Optional() @Inject(DATABASE_SERVICE) database?: DatabaseService,
+    @Optional() @Inject(CLOSURE_FLAGS) private flags?: ClosureFlagsService,
+  ) {
+    this.drizzleWrites = database ? new TrackingDrizzleRepository(database) : undefined;
+  }
+  private drizzleWrite() { return selectTrackingWrites(this.flags, this.drizzleWrites); }
 
   /** Delete contexts by externalId, then anonymize snapshots linked to them. */
   async deleteByExternalId(externalId: string): Promise<DeletionResult> {
@@ -70,6 +83,24 @@ export class DeletionService {
    * those orders and sessions.
    */
   async deleteByCustomerId(customerId: string): Promise<DeletionResult> {
+    const dw = this.drizzleWrite();
+    if (dw) {
+      const resolved = await dw.repository.resolveCustomerDeletion(dw.tenantId, customerId);
+      if (!resolved) return { contextsDeleted: 0, snapshotsAnonymized: 0 };
+      const { contextsDeleted, ctxIds } = await dw.repository.deleteContextsByExternalIds(dw.tenantId, resolved.externalIds);
+      const allCtx = [...new Set([...resolved.orderCtxIds, ...ctxIds])];
+      let snapshotsAnonymized = 0; let cursor: string | undefined;
+      while (true) {
+        const batch = await dw.repository.anonymizeSnapshotsBatch(
+          dw.tenantId, resolved.orderIds, allCtx, cursor, BATCH_SIZE,
+          (payload) => this.stripPayloadPii(payload as TrackingSnapshotPayload));
+        snapshotsAnonymized += batch.count;
+        if (batch.done) break;
+        cursor = batch.nextCursor;
+      }
+      this.logger.log(`Deletion by customerId=${customerId}: ${contextsDeleted} contexts deleted, ${snapshotsAnonymized} snapshots anonymized`);
+      return { contextsDeleted, snapshotsAnonymized };
+    }
     // Guest orders carry customerId=null and are matched by the customer's
     // phone (CustomerProfile.phone is unique); resolve it up front.
     const customer = await this.prisma.customerProfile.findFirst({
@@ -131,6 +162,8 @@ export class DeletionService {
   private async deleteContextsByExternalIds(
     externalIds: string[],
   ): Promise<{ contextsDeleted: number; ctxIds: string[] }> {
+    const dw = this.drizzleWrite();
+    if (dw) return dw.repository.deleteContextsByExternalIds(dw.tenantId, externalIds);
     if (externalIds.length === 0) {
       return { contextsDeleted: 0, ctxIds: [] };
     }
@@ -182,6 +215,22 @@ export class DeletionService {
   private async anonymizeSnapshots(
     where: Prisma.TrackingSnapshotWhereInput,
   ): Promise<number> {
+    const dw = this.drizzleWrite();
+    if (dw) {
+      const w = where as { ctxId?: { in?: string[] }; orderId?: { in?: string[] }; OR?: Array<{ ctxId?: { in?: string[] }; orderId?: { in?: string[] } }> };
+      const orderIds = w.orderId?.in ?? w.OR?.find((c) => c.orderId)?.orderId?.in ?? [];
+      const ctxIds = w.ctxId?.in ?? w.OR?.find((c) => c.ctxId)?.ctxId?.in ?? [];
+      let total = 0; let cursor: string | undefined;
+      while (true) {
+        const batch = await dw.repository.anonymizeSnapshotsBatch(
+          dw.tenantId, orderIds, ctxIds, cursor, BATCH_SIZE,
+          (payload) => this.stripPayloadPii(payload as TrackingSnapshotPayload));
+        total += batch.count;
+        if (batch.done) break;
+        cursor = batch.nextCursor;
+      }
+      return total;
+    }
     let total = 0;
     let cursor: string | undefined;
     while (true) {

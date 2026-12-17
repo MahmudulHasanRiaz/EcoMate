@@ -137,16 +137,45 @@ export class ProductsService {
   } | null {
     const tenantId = getTenantContext()?.tenantId;
     if (
-      !this.flags?.isClosureEnabled(
-        'products.reads' as ClosureKey,
-        tenantId,
-      )
+      !this.flags?.isClosureEnabled('products.reads' as ClosureKey, tenantId)
     ) {
       return null;
     }
     if (!this.drizzleReads) {
       throw new Error(
         'Closure "products.reads" is enabled but DatabaseService ' +
+          'is not wired into ProductsModule; refusing to silently ' +
+          'fall back to Prisma',
+      );
+    }
+    return { repository: this.drizzleReads, tenantId: requireTenantId() };
+  }
+
+  /**
+   * Dual-path write selection (packet18-D): 'products.writes' via
+   * DRIZZLE_CLOSURES / DRIZZLE_CLOSURE_PRODUCTS_WRITES (+ optional
+   * _TENANTS cohort), gated by DRIZZLE_DATABASE_ENABLED. Default
+   * off = Prisma; rollback is flipping the flag off. Registry
+   * entry + env companions land in the packet18 integration
+   * packet (cast below goes away then). Scope is reorderVariants
+   * ONLY (sortOrder); every stock-quantity, price-arithmetic,
+   * media-sync and store-sync-enqueue closure stays Prisma-pinned
+   * (see repository header for the census).
+   */
+  private drizzleWrite(): {
+    repository: ProductsDrizzleRepository;
+    tenantId: string;
+  } | null {
+    if (!this.flags) return null;
+    const tenantId = getTenantContext()?.tenantId;
+    if (
+      !this.flags.isClosureEnabled('products.writes' as ClosureKey, tenantId)
+    ) {
+      return null;
+    }
+    if (!this.drizzleReads) {
+      throw new Error(
+        'Closure "products.writes" is enabled but DatabaseService ' +
           'is not wired into ProductsModule; refusing to silently ' +
           'fall back to Prisma',
       );
@@ -189,9 +218,15 @@ export class ProductsService {
    * P5 §8.4 change notification — post-commit, never propagates, never
    * blocks. No provider call happens here (R-2): only a debounced enqueue.
    */
-  private notifyStockChanged(productId: string, variantId?: string | null, reason?: string): void {
+  private notifyStockChanged(
+    productId: string,
+    variantId?: string | null,
+    reason?: string,
+  ): void {
     try {
-      void this.stockStatus?.notifyStockChanged(productId, variantId ?? null, reason).catch(() => undefined);
+      void this.stockStatus
+        ?.notifyStockChanged(productId, variantId ?? null, reason)
+        .catch(() => undefined);
     } catch {
       // never propagate into the mutation path
     }
@@ -251,9 +286,7 @@ export class ProductsService {
     const clash = await this.prisma.productVariant.findFirst({
       where: {
         sku: { in: skus },
-        ...(excludeProductId
-          ? { productId: { not: excludeProductId } }
-          : {}),
+        ...(excludeProductId ? { productId: { not: excludeProductId } } : {}),
       },
       select: { sku: true },
     });
@@ -625,9 +658,7 @@ export class ProductsService {
     // Clear every flag FIRST (see docblock: a retry can then never
     // double-release a line whose counter move already landed).
     if (lines.length > 0) {
-      const itemIds = lines
-        .filter((l) => l.kind === 'item')
-        .map((l) => l.id);
+      const itemIds = lines.filter((l) => l.kind === 'item').map((l) => l.id);
       const compIds = lines
         .filter((l) => l.kind === 'component')
         .map((l) => l.id);
@@ -771,7 +802,9 @@ export class ProductsService {
     const where: any = {};
     const rawSearch = query.search?.trim();
     if (rawSearch) {
-      const cleanSearch = rawSearch.startsWith('#') ? rawSearch.slice(1).trim() : rawSearch;
+      const cleanSearch = rawSearch.startsWith('#')
+        ? rawSearch.slice(1).trim()
+        : rawSearch;
       // Variant display names are derived from attribute values (e.g.
       // "Black", "L") — there is no stored variant-name column — so a
       // search for a variant name must match the attribute value, not
@@ -1010,8 +1043,12 @@ export class ProductsService {
   private static readonly LIST_MAX_PER_PAGE = 100;
 
   private clampListPerPage(perPage?: number, fallback = 24): number {
-    if (!Number.isFinite(perPage as number) || (perPage as number) <= 0) return fallback;
-    return Math.min(Math.floor(perPage as number), ProductsService.LIST_MAX_PER_PAGE);
+    if (!Number.isFinite(perPage as number) || (perPage as number) <= 0)
+      return fallback;
+    return Math.min(
+      Math.floor(perPage as number),
+      ProductsService.LIST_MAX_PER_PAGE,
+    );
   }
 
   // SECURITY (2026-10-25, F16): the public payload strips internal
@@ -1080,7 +1117,9 @@ export class ProductsService {
       images: primary ? [primary] : [],
       categoryId: p.categoryId,
       category: p.category,
-      brand: p.brand ? { id: p.brand.id, name: p.brand.name, slug: p.brand.slug } : p.brand,
+      brand: p.brand
+        ? { id: p.brand.id, name: p.brand.name, slug: p.brand.slug }
+        : p.brand,
       isFeatured: p.isFeatured,
       isActive: p.isActive,
       sku: p.sku,
@@ -1113,41 +1152,52 @@ export class ProductsService {
     };
   }
 
-  async findAll(query: {
-    page?: number;
-    perPage?: number;
-    search?: string;
-    type?: string;
-    categoryId?: string;
-    tagSlug?: string;
-    brandSlug?: string;
-    minPrice?: number;
-    maxPrice?: number;
-    isActive?: boolean;
-    isFeatured?: boolean;
-    ids?: string[];
-    sort?: string;
-    order?: string;
-    cursor?: string;
-    hasStock?: boolean;
-    status?: 'active' | 'draft';
-    fields?: string;
-  }, opts?: { isStaff?: boolean }) {
+  async findAll(
+    query: {
+      page?: number;
+      perPage?: number;
+      search?: string;
+      type?: string;
+      categoryId?: string;
+      tagSlug?: string;
+      brandSlug?: string;
+      minPrice?: number;
+      maxPrice?: number;
+      isActive?: boolean;
+      isFeatured?: boolean;
+      ids?: string[];
+      sort?: string;
+      order?: string;
+      cursor?: string;
+      hasStock?: boolean;
+      status?: 'active' | 'draft';
+      fields?: string;
+    },
+    opts?: { isStaff?: boolean },
+  ) {
     const rawPage = query.page || 1;
-    const page = Number.isFinite(rawPage) && rawPage > 0 ? Math.floor(rawPage) : 1;
+    const page =
+      Number.isFinite(rawPage) && rawPage > 0 ? Math.floor(rawPage) : 1;
     const perPage = this.clampListPerPage(query.perPage);
     // SECURITY (2026-10-25, F16): sort/order are allowlisted — the old
     // code used the raw query value as an orderBy key. Normalised
     // once, ahead of path selection, so both paths see the same
     // query (the ids cap likewise).
-    const ALLOWED_SORTS = ['createdAt', 'basePrice', 'price', 'popularity', 'name'];
+    const ALLOWED_SORTS = [
+      'createdAt',
+      'basePrice',
+      'price',
+      'popularity',
+      'name',
+    ];
     if (query.sort && !ALLOWED_SORTS.includes(query.sort)) {
       query.sort = undefined;
     }
     if (query.order && query.order !== 'asc' && query.order !== 'desc') {
       query.order = undefined;
     }
-    if (query.ids && query.ids.length > 200) query.ids = query.ids.slice(0, 200);
+    if (query.ids && query.ids.length > 200)
+      query.ids = query.ids.slice(0, 200);
 
     const drizzle = this.drizzleRead();
     let data: any[];
@@ -1223,10 +1273,7 @@ export class ProductsService {
         // OR clauses matched GROSS quantity, so a fully-reserved product
         // still counted as "in stock" even though it could not be sold.
         const inStockIds = await this.findInStockProductIds();
-        where.AND = [
-          ...(where.AND || []),
-          { id: { in: inStockIds } },
-        ];
+        where.AND = [...(where.AND || []), { id: { in: inStockIds } }];
       }
       let orderBy: any;
       if (query.sort === 'basePrice' || query.sort === 'price') {
@@ -1280,7 +1327,8 @@ export class ProductsService {
         ? this.encodeCursor(last.createdAt, last.id)
         : null;
     return {
-      data: query.fields === 'card' ? data.map((p) => this.toCardProduct(p)) : data,
+      data:
+        query.fields === 'card' ? data.map((p) => this.toCardProduct(p)) : data,
       meta: {
         total,
         page,
@@ -1292,28 +1340,32 @@ export class ProductsService {
     };
   }
 
-  async findAllCursor(query: {
-    cursor?: string;
-    perPage?: number;
-    search?: string;
-    type?: string;
-    categoryId?: string;
-    category?: string;
-    tagSlug?: string;
-    brandSlug?: string;
-    minPrice?: number;
-    maxPrice?: number;
-    isActive?: boolean;
-    isFeatured?: boolean;
-    ids?: string[];
-    hasStock?: boolean;
-    status?: 'active' | 'draft';
-    fields?: string;
-    sort?: string;
-    order?: string;
-  }, opts?: { isStaff?: boolean }) {
+  async findAllCursor(
+    query: {
+      cursor?: string;
+      perPage?: number;
+      search?: string;
+      type?: string;
+      categoryId?: string;
+      category?: string;
+      tagSlug?: string;
+      brandSlug?: string;
+      minPrice?: number;
+      maxPrice?: number;
+      isActive?: boolean;
+      isFeatured?: boolean;
+      ids?: string[];
+      hasStock?: boolean;
+      status?: 'active' | 'draft';
+      fields?: string;
+      sort?: string;
+      order?: string;
+    },
+    opts?: { isStaff?: boolean },
+  ) {
     const perPage = this.clampListPerPage(query.perPage);
-    if (query.ids && query.ids.length > 200) query.ids = query.ids.slice(0, 200);
+    if (query.ids && query.ids.length > 200)
+      query.ids = query.ids.slice(0, 200);
     // PLP scale round: price sorts join the keyset path on the
     // persisted (effectivePrice, id) key; every other call keeps the
     // (createdAt, id) newest-first keyset exactly as before. The id
@@ -1367,7 +1419,8 @@ export class ProductsService {
 
       let categoryIds: string[] | undefined = undefined;
       if (effectiveCategoryId) {
-        categoryIds = await this.getCategoryWithDescendants(effectiveCategoryId);
+        categoryIds =
+          await this.getCategoryWithDescendants(effectiveCategoryId);
       }
 
       const filters = this.buildWhere({
@@ -1427,10 +1480,7 @@ export class ProductsService {
       if (query.hasStock === true) {
         // Same AVAILABLE-stock (quantity − reserved) rule as findAll.
         const inStockIds = await this.findInStockProductIds();
-        filters.AND = [
-          ...(filters.AND || []),
-          { id: { in: inStockIds } },
-        ];
+        filters.AND = [...(filters.AND || []), { id: { in: inStockIds } }];
       }
       const cursorWhere: any = { ...filters };
       const existingAnd = cursorWhere.AND?.length
@@ -1498,7 +1548,8 @@ export class ProductsService {
           : this.encodeCursor(last.createdAt, last.id)
         : null;
     return {
-      data: query.fields === 'card' ? data.map((p) => this.toCardProduct(p)) : data,
+      data:
+        query.fields === 'card' ? data.map((p) => this.toCardProduct(p)) : data,
       meta: {
         total,
         perPage,
@@ -1520,27 +1571,29 @@ export class ProductsService {
     const product: any = drizzle
       ? await drizzle.repository.findBySlug(drizzle.tenantId, slug)
       : await this.prisma.product.findFirst({
-        where: { slug, isActive: true, status: { not: 'draft' } },
-        include: {
-          brand: true,
-          category: true,
-          variants: {
-            include: {
-              attributeValues: {
-                include: {
-                  attributeValue: {
-                    include: { attribute: true },
+          where: { slug, isActive: true, status: { not: 'draft' } },
+          include: {
+            brand: true,
+            category: true,
+            variants: {
+              include: {
+                attributeValues: {
+                  include: {
+                    attributeValue: {
+                      include: { attribute: true },
+                    },
                   },
                 },
               },
             },
+            productCategories: { include: { category: true } },
+            _count: { select: { orderItems: true } },
           },
-          productCategories: { include: { category: true } },
-          _count: { select: { orderItems: true } },
-        },
-      });
+        });
     if (!product) throw new NotFoundException('Product not found');
-    const enriched = (await this.enrichProductsWithAvailableStock([product], drizzle))[0];
+    const enriched = (
+      await this.enrichProductsWithAvailableStock([product], drizzle)
+    )[0];
     await this.enrichWithDerivatives([enriched]);
     await this.rewriteDescriptionImages(enriched);
     if (!opts?.isStaff) this.stripPublicProduct(enriched);
@@ -1557,34 +1610,38 @@ export class ProductsService {
     const p: any = drizzle
       ? await drizzle.repository.findOne(drizzle.tenantId, id)
       : await this.prisma.product.findFirst({
-        where: { id },
-        include: {
-          brand: { select: { id: true, name: true, slug: true } },
-          category: true,
-          productCategories: {
-            include: {
-              category: { select: { id: true, name: true, slug: true } },
-            },
-          },
-          variants: {
-            include: {
-              attributeValues: {
-                include: { attributeValue: { include: { attribute: true } } },
+          where: { id },
+          include: {
+            brand: { select: { id: true, name: true, slug: true } },
+            category: true,
+            productCategories: {
+              include: {
+                category: { select: { id: true, name: true, slug: true } },
               },
             },
-            orderBy: { sortOrder: 'asc' },
-          },
-          // Combos this product is a component of — the detail page's combo
-          // card (bundle membership for simple/variable/combo products alike).
-          comboItems: {
-            include: {
-              combo: { select: { id: true, name: true, slug: true, isActive: true } },
+            variants: {
+              include: {
+                attributeValues: {
+                  include: { attributeValue: { include: { attribute: true } } },
+                },
+              },
+              orderBy: { sortOrder: 'asc' },
+            },
+            // Combos this product is a component of — the detail page's combo
+            // card (bundle membership for simple/variable/combo products alike).
+            comboItems: {
+              include: {
+                combo: {
+                  select: { id: true, name: true, slug: true, isActive: true },
+                },
+              },
             },
           },
-        },
-      });
+        });
     if (!p) throw new NotFoundException('Product not found');
-    const enriched = (await this.enrichProductsWithAvailableStock([p], drizzle))[0];
+    const enriched = (
+      await this.enrichProductsWithAvailableStock([p], drizzle)
+    )[0];
     await this.enrichWithDerivatives([enriched]);
     return enriched;
   }
@@ -1735,9 +1792,7 @@ export class ProductsService {
               categoryIds.length > 0
                 ? { create: categoryIds.map((cid) => ({ categoryId: cid })) }
                 : undefined,
-            variants: dto.variants
-              ? { create: variantsCreate }
-              : undefined,
+            variants: dto.variants ? { create: variantsCreate } : undefined,
           },
           include,
         });
@@ -1834,7 +1889,11 @@ export class ProductsService {
           variantImages.unshift(variant.image);
         }
         if (variantImages.length > 0) {
-          await this.media.syncEntityImages('variant', variant.id, variantImages);
+          await this.media.syncEntityImages(
+            'variant',
+            variant.id,
+            variantImages,
+          );
         }
       }
     }
@@ -1882,7 +1941,10 @@ export class ProductsService {
       delete data.managedStockQuantity;
       delete data.manageStock;
     } else {
-      if (dto.managedStockQuantity !== undefined && dto.managedStockQuantity !== p.managedStockQuantity) {
+      if (
+        dto.managedStockQuantity !== undefined &&
+        dto.managedStockQuantity !== p.managedStockQuantity
+      ) {
         throw new BadRequestException(
           'Product stock cannot be edited directly. Use Inventory > Adjust Stock to change stock levels.',
         );
@@ -1995,7 +2057,7 @@ export class ProductsService {
       (dto.manageStock !== undefined
         ? dto.manageStock
           ? 'MANAGED_STOCK'
-          : await this.stockRouter.isInventoryManagementEnabled()
+          : (await this.stockRouter.isInventoryManagementEnabled())
             ? 'INVENTORY_CONTROLLED'
             : 'MANAGED_STOCK'
         : undefined);
@@ -2064,12 +2126,14 @@ export class ProductsService {
         select: { storeId: true },
       });
       for (const m of mappings) {
-        await this.syncQueues?.enqueue(
-          'store-product-sync',
-          'product-delete',
-          { storeId: m.storeId, productId: id },
-          `delete-${m.storeId}-${id}`,
-        ).catch(() => undefined);
+        await this.syncQueues
+          ?.enqueue(
+            'store-product-sync',
+            'product-delete',
+            { storeId: m.storeId, productId: id },
+            `delete-${m.storeId}-${id}`,
+          )
+          .catch(() => undefined);
       }
     } catch {
       // Propagation must never fail the already-committed local delete.
@@ -2192,9 +2256,9 @@ export class ProductsService {
     ).then((pre) =>
       pre
         ? pre
-        : this.stockRouter.isInventoryManagementEnabled().then((im) =>
-            im ? 'INVENTORY_CONTROLLED' : 'MANAGED_STOCK',
-          ),
+        : this.stockRouter
+            .isInventoryManagementEnabled()
+            .then((im) => (im ? 'INVENTORY_CONTROLLED' : 'MANAGED_STOCK')),
     );
   }
 
@@ -2218,93 +2282,94 @@ export class ProductsService {
 
     let product: any;
     try {
-    product = await this.prisma.product.create({
-      data: {
-        name: dto.name?.trim() || 'Untitled Draft',
-        slug,
-        type: dto.type || 'simple',
-        description: dto.description,
-        shortDesc: dto.shortDesc,
-        basePrice: dto.basePrice ?? 0,
-        salePrice: dto.salePrice,
-        // PLP scale round: folded into the create write, same rule as
-        // create() (drafts stay invisible to the PLP, but the column is
-        // never left stale for the publish that follows).
-        effectivePrice: computeEffectivePrice(
-          {
-            type: dto.type || 'simple',
-            basePrice: dto.basePrice ?? 0,
-            salePrice: dto.salePrice,
-          },
-          dto.variants,
-        ),
-        sku: dto.sku,
-        brandId: dto.brandId || undefined,
-        standardCost: dto.standardCost,
-        managedStockQuantity:
-          dto.type === 'variable' ? 0 : dto.managedStockQuantity || 0,
-        lowStockQty: dto.lowStockQty,
-        // The draft flow is how the admin form first persists a product —
-        // weight (Q12) and the customization definition (Q15) must survive
-        // it, not just the direct create path.
-        weightGram: dto.weightGram ?? null,
-        customizations:
-          dto.customizations === undefined
-            ? undefined
-            : this.normalizeCustomizations(dto.customizations),
-        categoryId: categoryId || undefined,
-        productCategories:
-          categoryIds.length > 0
-            ? { create: categoryIds.map((cid) => ({ categoryId: cid })) }
+      product = await this.prisma.product.create({
+        data: {
+          name: dto.name?.trim() || 'Untitled Draft',
+          slug,
+          type: dto.type || 'simple',
+          description: dto.description,
+          shortDesc: dto.shortDesc,
+          basePrice: dto.basePrice ?? 0,
+          salePrice: dto.salePrice,
+          // PLP scale round: folded into the create write, same rule as
+          // create() (drafts stay invisible to the PLP, but the column is
+          // never left stale for the publish that follows).
+          effectivePrice: computeEffectivePrice(
+            {
+              type: dto.type || 'simple',
+              basePrice: dto.basePrice ?? 0,
+              salePrice: dto.salePrice,
+            },
+            dto.variants,
+          ),
+          sku: dto.sku,
+          brandId: dto.brandId || undefined,
+          standardCost: dto.standardCost,
+          managedStockQuantity:
+            dto.type === 'variable' ? 0 : dto.managedStockQuantity || 0,
+          lowStockQty: dto.lowStockQty,
+          // The draft flow is how the admin form first persists a product —
+          // weight (Q12) and the customization definition (Q15) must survive
+          // it, not just the direct create path.
+          weightGram: dto.weightGram ?? null,
+          customizations:
+            dto.customizations === undefined
+              ? undefined
+              : this.normalizeCustomizations(dto.customizations),
+          categoryId: categoryId || undefined,
+          productCategories:
+            categoryIds.length > 0
+              ? { create: categoryIds.map((cid) => ({ categoryId: cid })) }
+              : undefined,
+          sizeChartId: dto.sizeChartId,
+          tags: dto.tags as any,
+          images: (dto.images || []) as any,
+          seoMeta: dto.seoMeta,
+          videoUrl: this.normalizeVideoUrl(dto.videoUrl),
+          detailRows: dto.detailRows as any,
+          descriptionSections: dto.descriptionSections as any,
+          isFeatured: dto.isFeatured || false,
+          isActive: false,
+          status: 'draft',
+          availabilityMode: avMode as any,
+          manageStock: avMode === 'MANAGED_STOCK',
+          syncManagedStock: dto.syncManagedStock,
+          warehouseId: dto.warehouseId,
+          variants: dto.variants
+            ? {
+                create: dto.variants.map((v, i) => ({
+                  sku: v.sku,
+                  sortOrder: v.sortOrder ?? i,
+                  price: v.price,
+                  salePrice: v.salePrice,
+                  standardCost: v.standardCost,
+                  managedStockQuantity: v.managedStockQuantity || 0,
+                  image: v.image,
+                  images: (v.images || []) as any,
+                  attributeValues: this.variantAttributeLinks(
+                    v.attributeValues,
+                  ),
+                })),
+              }
             : undefined,
-        sizeChartId: dto.sizeChartId,
-        tags: dto.tags as any,
-        images: (dto.images || []) as any,
-        seoMeta: dto.seoMeta,
-        videoUrl: this.normalizeVideoUrl(dto.videoUrl),
-        detailRows: dto.detailRows as any,
-        descriptionSections: dto.descriptionSections as any,
-        isFeatured: dto.isFeatured || false,
-        isActive: false,
-        status: 'draft',
-        availabilityMode: avMode as any,
-        manageStock: avMode === 'MANAGED_STOCK',
-        syncManagedStock: dto.syncManagedStock,
-        warehouseId: dto.warehouseId,
-        variants: dto.variants
-          ? {
-              create: dto.variants.map((v, i) => ({
-                sku: v.sku,
-                sortOrder: v.sortOrder ?? i,
-                price: v.price,
-                salePrice: v.salePrice,
-                standardCost: v.standardCost,
-                managedStockQuantity: v.managedStockQuantity || 0,
-                image: v.image,
-                images: (v.images || []) as any,
-                attributeValues:
-                  this.variantAttributeLinks(v.attributeValues),
-              })),
-            }
-          : undefined,
-      },
-      include: {
-        category: true,
-        productCategories: {
-          include: {
-            category: { select: { id: true, name: true, slug: true } },
-          },
         },
-        variants: {
-          include: {
-            attributeValues: {
-              include: { attributeValue: { include: { attribute: true } } },
+        include: {
+          category: true,
+          productCategories: {
+            include: {
+              category: { select: { id: true, name: true, slug: true } },
             },
           },
-          orderBy: { sortOrder: 'asc' },
+          variants: {
+            include: {
+              attributeValues: {
+                include: { attributeValue: { include: { attribute: true } } },
+              },
+            },
+            orderBy: { sortOrder: 'asc' },
+          },
         },
-      },
-    });
+      });
     } catch (e) {
       this.mapProductWriteError(e);
     }
@@ -2413,7 +2478,7 @@ export class ProductsService {
       : dto.manageStock !== undefined
         ? dto.manageStock
           ? 'MANAGED_STOCK'
-          : await this.stockRouter.isInventoryManagementEnabled()
+          : (await this.stockRouter.isInventoryManagementEnabled())
             ? 'INVENTORY_CONTROLLED'
             : 'MANAGED_STOCK'
         : undefined;
@@ -2452,26 +2517,26 @@ export class ProductsService {
     let product: any;
     try {
       product = await this.prisma.product.update({
-      where: { id },
-      data,
-      include: {
-        brand: { select: { id: true, name: true, slug: true } },
-        category: true,
-        productCategories: {
-          include: {
-            category: { select: { id: true, name: true, slug: true } },
-          },
-        },
-        variants: {
-          include: {
-            attributeValues: {
-              include: { attributeValue: { include: { attribute: true } } },
+        where: { id },
+        data,
+        include: {
+          brand: { select: { id: true, name: true, slug: true } },
+          category: true,
+          productCategories: {
+            include: {
+              category: { select: { id: true, name: true, slug: true } },
             },
           },
-          orderBy: { sortOrder: 'asc' },
+          variants: {
+            include: {
+              attributeValues: {
+                include: { attributeValue: { include: { attribute: true } } },
+              },
+            },
+            orderBy: { sortOrder: 'asc' },
+          },
         },
-      },
-    });
+      });
     } catch (e) {
       this.mapProductWriteError(e);
     }
@@ -2576,7 +2641,10 @@ export class ProductsService {
           ? dto.variants.length
           : await this.prisma.productVariant.count({ where: { productId: id } })
         : 0;
-    if (finalTypeForValidation === 'variable' && variantCountForValidation === 0) {
+    if (
+      finalTypeForValidation === 'variable' &&
+      variantCountForValidation === 0
+    ) {
       throw new BadRequestException(
         'A variable product needs at least one variant before publishing',
       );
@@ -2701,26 +2769,26 @@ export class ProductsService {
     let product: any;
     try {
       product = await this.prisma.product.update({
-      where: { id },
-      data,
-      include: {
-        brand: { select: { id: true, name: true, slug: true } },
-        category: true,
-        productCategories: {
-          include: {
-            category: { select: { id: true, name: true, slug: true } },
-          },
-        },
-        variants: {
-          include: {
-            attributeValues: {
-              include: { attributeValue: { include: { attribute: true } } },
+        where: { id },
+        data,
+        include: {
+          brand: { select: { id: true, name: true, slug: true } },
+          category: true,
+          productCategories: {
+            include: {
+              category: { select: { id: true, name: true, slug: true } },
             },
           },
-          orderBy: { sortOrder: 'asc' },
+          variants: {
+            include: {
+              attributeValues: {
+                include: { attributeValue: { include: { attribute: true } } },
+              },
+            },
+            orderBy: { sortOrder: 'asc' },
+          },
         },
-      },
-    });
+      });
     } catch (e) {
       this.mapProductWriteError(e);
     }
@@ -2764,7 +2832,10 @@ export class ProductsService {
       // Mode-switch cleanup on the publish path (2026-11-11): a draft
       // stored as MANAGED_STOCK that publishes into another mode gets
       // the same clear + ledger treatment as update()/updateDraft().
-      if (p.availabilityMode === 'MANAGED_STOCK' && newMode !== 'MANAGED_STOCK') {
+      if (
+        p.availabilityMode === 'MANAGED_STOCK' &&
+        newMode !== 'MANAGED_STOCK'
+      ) {
         await this.clearManagedStockForModeChange({
           productId: id,
           fromMode: p.availabilityMode,
@@ -2772,9 +2843,12 @@ export class ProductsService {
         });
       }
 
-
       // Creation-equivalent ledger entry (create() writes one; publish did not).
-      if (newMode === 'MANAGED_STOCK' && finalType !== 'variable' && initialStock > 0) {
+      if (
+        newMode === 'MANAGED_STOCK' &&
+        finalType !== 'variable' &&
+        initialStock > 0
+      ) {
         await this.prisma.managedStockLedger.create({
           data: {
             productId: id,
@@ -2952,7 +3026,9 @@ export class ProductsService {
       where: { id: variantId },
       data,
     });
-    const syncImages = dto.images || (dto.image !== undefined ? (dto.image ? [dto.image] : []) : undefined);
+    const syncImages =
+      dto.images ||
+      (dto.image !== undefined ? (dto.image ? [dto.image] : []) : undefined);
     if (syncImages !== undefined) {
       await this.media.syncEntityImages('variant', variantId, syncImages);
     }
@@ -2964,6 +3040,11 @@ export class ProductsService {
   }
 
   async reorderVariants(productId: string, orderedIds: string[]) {
+    const drizzle = this.drizzleWrite();
+    if (drizzle) {
+      await drizzle.repository.reorderVariants(drizzle.tenantId, orderedIds);
+      return this.findOne(productId);
+    }
     await this.prisma.$transaction(
       orderedIds.map((id, index) =>
         this.prisma.productVariant.update({
@@ -3046,7 +3127,10 @@ export class ProductsService {
         variantReservedMap.set(vId, reserved);
       } else {
         simpleSumMap.set(pId, (simpleSumMap.get(pId) ?? 0) + qty);
-        simpleReservedMap.set(pId, (simpleReservedMap.get(pId) ?? 0) + reserved);
+        simpleReservedMap.set(
+          pId,
+          (simpleReservedMap.get(pId) ?? 0) + reserved,
+        );
       }
     }
 
@@ -3127,11 +3211,12 @@ export class ProductsService {
     for (const p of products) {
       const urls = new Set<string>();
       if (p.image) urls.add(p.image);
-      if (Array.isArray(p.images)) p.images.forEach(u => u && urls.add(u));
+      if (Array.isArray(p.images)) p.images.forEach((u) => u && urls.add(u));
       if (Array.isArray(p.variants)) {
         for (const v of p.variants) {
           if (v.image) urls.add(v.image);
-          if (Array.isArray(v.images)) v.images.forEach(u => u && urls.add(u));
+          if (Array.isArray(v.images))
+            v.images.forEach((u) => u && urls.add(u));
         }
       }
       const meta: Record<string, any> = {};
@@ -3186,7 +3271,10 @@ export class ProductsService {
         ),
       };
     }
-    const existing = await this.prisma.product.findFirst({ where: { slug }, select: { id: true } });
+    const existing = await this.prisma.product.findFirst({
+      where: { slug },
+      select: { id: true },
+    });
     return { available: !existing };
   }
 

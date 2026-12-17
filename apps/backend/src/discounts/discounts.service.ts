@@ -7,7 +7,11 @@ import {
 } from '@nestjs/common';
 import { DATABASE_SERVICE } from '../database/database.module';
 import type { DatabaseService } from '../database/database.service';
-import { CLOSURE_FLAGS, type ClosureFlagsService } from '../database/flags';
+import {
+  CLOSURE_FLAGS,
+  type ClosureFlagsService,
+  type ClosureKey,
+} from '../database/flags';
 import { getTenantContext, requireTenantId } from '../tenancy/tenant-context';
 import { DiscountsDrizzleRepository } from './discounts-drizzle.repository';
 import { PrismaService } from '../prisma/prisma.service';
@@ -65,8 +69,14 @@ export class DiscountsService {
   /**
    * Dual-path read selection (packet15-I): 'discounts.reads'
    * only, default off. Scope: admin findAll/findOne/
-   * findApplications. findActiveRules/evaluateForCart (cart +
-   * order-tx money path) and writes stay on Prisma.
+   * findApplications. findActiveRules/findActiveSummaries/
+   * evaluateForCart (cart + order-tx money path) are PINNED on
+   * Prisma even when 'discounts.writes' is enabled (test-pinned).
+   * Admin CRUD writes have their own closure ('discounts.writes',
+   * drizzleWrite below, packet18a) including scope-target
+   * existence reads (§3.6 conversion unit = tx/call closure);
+   * pure scope/value validation below stays single-sourced and
+   * runs via callback inside the write tx.
    */
   private drizzleRead() {
     const tenantId = getTenantContext()?.tenantId;
@@ -75,6 +85,33 @@ export class DiscountsService {
       throw new Error(
         'Closure "discounts.reads" is enabled but DatabaseService is not wired into DiscountsModule; refusing to silently fall back to Prisma',
       );
+    return { repository: this.drizzleReads, tenantId: requireTenantId() };
+  }
+
+  /**
+   * Dual-path write selection (packet18a, categories pattern):
+   * 'discounts.writes' via DRIZZLE_CLOSURES /
+   * DRIZZLE_CLOSURE_DISCOUNTS_WRITES (+ optional _TENANTS cohort),
+   * gated by DRIZZLE_DATABASE_ENABLED. Default off = Prisma;
+   * rollback is flipping the flag off. Registry entry + env
+   * companions land in the packet18 integration packet (not touched
+   * here; the ClosureKey cast goes away then) — until registered,
+   * production warns + fails to Prisma and dev/test throw on the
+   * unknown key. Flags-unwired short-circuits first.
+   */
+  private drizzleWrite() {
+    if (!this.flags) return null;
+    const tenantId = getTenantContext()?.tenantId;
+    if (
+      !this.flags.isClosureEnabled('discounts.writes' as ClosureKey, tenantId)
+    ) {
+      return null;
+    }
+    if (!this.drizzleReads) {
+      throw new Error(
+        'Closure "discounts.writes" is enabled but DatabaseService is not wired into DiscountsModule; refusing to silently fall back to Prisma',
+      );
+    }
     return { repository: this.drizzleReads, tenantId: requireTenantId() };
   }
 
@@ -206,6 +243,12 @@ export class DiscountsService {
   }
 
   async create(dto: CreateDiscountDto) {
+    const drizzle = this.drizzleWrite();
+    if (drizzle) {
+      return drizzle.repository.create(drizzle.tenantId, dto, (check) =>
+        this.assertScopeTargetsPure(check),
+      );
+    }
     const data = await this.validateScopeTargets(dto);
     // title is required on create (the DTO guarantees it); the shared
     // validator's return type leaves it optional for the update path.
@@ -215,6 +258,22 @@ export class DiscountsService {
   }
 
   async update(id: string, dto: UpdateDiscountDto) {
+    const drizzle = this.drizzleWrite();
+    if (drizzle) {
+      try {
+        return await drizzle.repository.update(
+          drizzle.tenantId,
+          id,
+          dto,
+          (check) => this.assertScopeTargetsPure(check),
+        );
+      } catch (err) {
+        if ((err as { code?: string } | null)?.code === 'P2025') {
+          throw new NotFoundException('Discount not found');
+        }
+        throw err;
+      }
+    }
     // One read: findOne already returns every field the merge below
     // needs (the previous code re-fetched the same row immediately).
     const current = await this.findOne(id);
@@ -288,6 +347,18 @@ export class DiscountsService {
   }
 
   async remove(id: string) {
+    const drizzle = this.drizzleWrite();
+    if (drizzle) {
+      try {
+        await drizzle.repository.remove(drizzle.tenantId, id);
+      } catch (err) {
+        if ((err as { code?: string } | null)?.code === 'P2025') {
+          throw new NotFoundException('Discount not found');
+        }
+        throw err;
+      }
+      return { message: 'Deleted' };
+    }
     const discount = await this.findOne(id);
     if ((discount as any)._count.applications > 0) {
       throw new BadRequestException(
@@ -303,26 +374,18 @@ export class DiscountsService {
    * with no categories, PRODUCT with no products) would silently never
    * apply — fail at creation instead. Referenced ids must exist.
    */
-  private async validateScopeTargets(input: {
+  /**
+   * Pure (no-DB) scope/value checks, single-sourced for both
+   * paths: Prisma validateScopeTargets below, and the Drizzle
+   * write tx via callback (packet18a).
+   */
+  private assertScopeTargetsPure(input: {
     scope: string;
     categoryIds?: string[];
     productIds?: string[];
     variantIds?: string[];
     type: string;
     value: number;
-    title?: string;
-    minOrderAmount?: number | null;
-    minQuantity?: number | null;
-    excludeSaleItems?: boolean;
-    maxDiscountAmount?: number | null;
-    combineWithCoupon?: boolean;
-    maxUses?: number | null;
-    maxUsesPerCustomer?: number | null;
-    firstOrderOnly?: boolean;
-    priority?: number;
-    startsAt?: string | null;
-    endsAt?: string | null;
-    isActive?: boolean;
   }) {
     const categoryIds = input.categoryIds ?? [];
     const productIds = input.productIds ?? [];
@@ -350,6 +413,33 @@ export class DiscountsService {
     if (input.type === 'flat' && input.value < 0) {
       throw new BadRequestException('A flat discount cannot be negative');
     }
+  }
+
+  private async validateScopeTargets(input: {
+    scope: string;
+    categoryIds?: string[];
+    productIds?: string[];
+    variantIds?: string[];
+    type: string;
+    value: number;
+    title?: string;
+    minOrderAmount?: number | null;
+    minQuantity?: number | null;
+    excludeSaleItems?: boolean;
+    maxDiscountAmount?: number | null;
+    combineWithCoupon?: boolean;
+    maxUses?: number | null;
+    maxUsesPerCustomer?: number | null;
+    firstOrderOnly?: boolean;
+    priority?: number;
+    startsAt?: string | null;
+    endsAt?: string | null;
+    isActive?: boolean;
+  }) {
+    const categoryIds = input.categoryIds ?? [];
+    const productIds = input.productIds ?? [];
+    const variantIds = input.variantIds ?? [];
+    this.assertScopeTargetsPure(input);
     // Existence checks are independent — run them concurrently instead
     // of three sequential round trips.
     const [foundCategories, foundProducts, foundVariants] = await Promise.all([

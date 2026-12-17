@@ -59,3 +59,27 @@ export function selectTrackingReads(
   }
   return { repository, tenantId: requireTenantId() };
 }
+
+/**
+ * Packet18-E 'tracking.writes' selection (flag OFF; coordinator
+ * registers + env). tenantOverride for per-tenant jobs
+ * (page-view groups, retention runPerTenant already sets
+ * context so override optional there).
+ */
+export function selectTrackingWrites(
+  flags: ClosureFlagsService | undefined,
+  repository: TrackingDrizzleRepository | undefined,
+  tenantOverride?: string,
+): { repository: TrackingDrizzleRepository; tenantId: string } | null {
+  if (!flags) return null;
+  const tenantId = tenantOverride ?? getTenantContext()?.tenantId;
+  if (!flags.isClosureEnabled('tracking.writes' as ClosureKey, tenantId)) {
+    return null;
+  }
+  if (!repository) {
+    throw new Error(
+      'Closure "tracking.writes" is enabled but DatabaseService is not wired into TrackingModule; refusing to silently fall back to Prisma',
+    );
+  }
+  return { repository, tenantId: tenantOverride ?? requireTenantId() };
+}

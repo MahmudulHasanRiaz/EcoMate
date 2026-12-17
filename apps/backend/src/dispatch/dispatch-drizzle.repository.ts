@@ -1,3 +1,4 @@
+import { BadRequestException, NotFoundException } from '@nestjs/common';
 import { Prisma } from '@prisma/client';
 import type { DatabaseService } from '../database/database.service';
 import type {
@@ -56,6 +57,35 @@ const READ_OPTIONS = {
   accessMode: 'read-only',
   operationClass: 'read',
 } as const;
+const WRITE_OPTIONS = {
+  accessMode: 'read-write',
+  operationClass: 'write',
+} as const;
+const NOW_UTC = `(now() AT TIME ZONE 'UTC')`;
+function codedError(code: string, message: string): Error {
+  const e = new Error(message) as Error & { code: string }; e.code = code; return e;
+}
+/**
+ * Packet18-E writes ('dispatch.writes', flag OFF, coordinator
+ * registers + env): resolveFlagged only (2 sites: delete /
+ * update flaggedAt+notes, pre-check folded in, one tx).
+ * PINNED Prisma test-pinned: create (courierAmount collectable
+ * money helper + duplicate-flag unique), updateStatus /
+ * syncStatusFromCourier (stock decrement, courier external
+ * calls, exactly-once claim), assignToOrder/remove (timeline +
+ * recognition-date derivation tx helpers), cancel paths
+ * (courier external). No secret column selected/written.
+ */
+export function selectDispatchWrites(
+  flags: ClosureFlagsService | undefined,
+  repository: DispatchDrizzleRepository | undefined,
+): { repository: DispatchDrizzleRepository; tenantId: string } | null {
+  if (!flags) return null;
+  const tenantId = getTenantContext()?.tenantId;
+  if (!flags.isClosureEnabled('dispatch.writes' as ClosureKey, tenantId)) return null;
+  if (!repository) throw new Error('Closure "dispatch.writes" is enabled but DatabaseService is not wired into DispatchModule; refusing to silently fall back to Prisma');
+  return { repository, tenantId: requireTenantId() };
+}
 
 /** Escape LIKE/ILIKE wildcards so a search term matches literally. */
 export function escapeDispatchLike(value: string): string {
@@ -426,5 +456,34 @@ export class DispatchDrizzleRepository {
       },
       READ_OPTIONS,
     );
+  }
+
+  async resolveFlagged(tenantId: string, id: string, action: 'accept' | 'accessories' | 'cancel'): Promise<Row | { message: string }> {
+    return this.database.withTenant(tenantId, async (tx) => {
+      const rows = await tx.query(
+        `SELECT d.notes, (d."flaggedAt" AT TIME ZONE 'UTC') AS "flaggedAt" FROM "Dispatch" d ` +
+          `WHERE d.tenant_id = $1 AND d.id = $2 LIMIT 1`,
+        [tenantId, id],
+      );
+      if (!rows.length) throw new NotFoundException('Dispatch not found');
+      if (!rows[0].flaggedAt) throw new BadRequestException('Dispatch is not flagged');
+      if (action === 'cancel') {
+        const del = await tx.query(
+          `DELETE FROM "Dispatch" AS d WHERE d.tenant_id = $1 AND d.id = $2 RETURNING d.id`,
+          [tenantId, id],
+        );
+        if (!del.length) throw codedError('P2025', 'Record to delete not found (Dispatch)');
+        return { message: 'Duplicate dispatch cancelled' };
+      }
+      const notes = rows[0].notes as string | null;
+      const tag = `[${action === 'accessories' ? 'Accessories' : 'Accepted'}]`;
+      const out = await tx.query(
+        `UPDATE "Dispatch" AS d SET "flaggedAt" = NULL, notes = $3, "updatedAt" = ${NOW_UTC} ` +
+          `WHERE d.tenant_id = $1 AND d.id = $2 RETURNING ${DISPATCH_COLUMNS}`,
+        [tenantId, id, notes ? `${notes}\n${tag}` : tag],
+      );
+      if (!out.length) throw codedError('P2025', 'Record to update not found (Dispatch)');
+      return mapDispatchRow(out[0]) as unknown as Row;
+    }, WRITE_OPTIONS);
   }
 }

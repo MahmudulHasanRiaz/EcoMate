@@ -1,4 +1,10 @@
+import { randomUUID } from 'node:crypto';
+import { ConflictException } from '@nestjs/common';
 import type { DatabaseService } from '../database/database.service';
+import {
+  addressFingerprint,
+  type AddressInput,
+} from './customer-address.util';
 
 /**
  * Drizzle read path for customers (packet8 batch A, dual-path
@@ -15,13 +21,17 @@ import type { DatabaseService } from '../database/database.service';
  *   findOne Prisma-free; it moves the header read only, so no
  *   money/credit surface is touched.
  *
+ * Writes (packet18c, 'customers.writes'): block/unblock status,
+ * linkPhones (no caller tx), address setDefault/update/remove,
+ * linkByEmail/linkByPhone profile stamps — each one read-write
+ * withTenant tx folding its pre-checks; PII bound-params only.
  * EXCLUSIONS — deliberately NOT converted, stay on Prisma:
- * - All writes: blockPhone/unblockPhone (status update),
- *   findOrCreateCustomer (profile/settings/customerProfile
- *   creates + synthetic-email update), linkPhones (CustomerPhone
- *   create + conflict check). Their internal existence/identity
- *   checks stay Prisma too — a write closure must never split
- *   across pools.
+ * - findOrCreateCustomer (identity creation: profile/settings/
+ *   customerProfile creates + synthetic-email update + central
+ *   org-member check mid-closure; exactly-once identity surface),
+ *   linkPhones WITH a caller Prisma tx, and
+ *   CustomerAddressService.syncFromOrder (caller order tx) — a
+ *   write closure must never split across pools.
  * - Money/credit-adjacent reads: findOne's order aggregate +
  *   stats and getOrderSummary (aggregate _sum.total, recent
  *   orders) stay Prisma until their own money closure with
@@ -224,6 +234,41 @@ const READ_OPTIONS = {
   accessMode: 'read-only',
   operationClass: 'read',
 } as const;
+
+const ADDRESS_COLUMNS_A =
+  'a.tenant_id AS "tenantId", a.id, a."customerProfileId", ' +
+  'a.type::text AS type, a.label, a."isDefault", a."fullName", ' +
+  'a.phone, a."addressLine", a.area, a.thana, a.district, ' +
+  'a.division, a."postalCode", a.country, a."normalizedHash", ' +
+  'a."sourceOrderId", ' +
+  `(a."createdAt" AT TIME ZONE 'UTC') AS "createdAt", ` +
+  `(a."updatedAt" AT TIME ZONE 'UTC') AS "updatedAt"`;
+
+const WRITE_OPTIONS = {
+  accessMode: 'read-write',
+  operationClass: 'write',
+} as const;
+
+const NOW_UTC = `(now() AT TIME ZONE 'UTC')`;
+
+function codedError(code: string, message: string, cause?: unknown): Error {
+  const err = new Error(message) as Error & { code: string; cause?: unknown };
+  err.code = code;
+  if (cause !== undefined) err.cause = cause;
+  return err;
+}
+
+/** 23505 -> P2002, 23503 -> P2003 (Prisma shapes); else raw. */
+function rethrowMapped(err: unknown): never {
+  const code = (err as { code?: string })?.code;
+  if (code === '23505') {
+    throw codedError('P2002', 'Unique constraint failed (customers)', err);
+  }
+  if (code === '23503') {
+    throw codedError('P2003', 'Foreign key constraint failed (customers)', err);
+  }
+  throw err;
+}
 
 export class CustomersDrizzleRepository {
   constructor(private readonly database: Pick<DatabaseService, 'withTenant'>) {}
@@ -608,5 +653,312 @@ export class CustomersDrizzleRepository {
         ? { customerProfileId: rows[0].customerProfileId as string }
         : null;
     }, READ_OPTIONS);
+  }
+
+  // ── Writes (packet18c, 'customers.writes') ─────────────────────
+  // PII (phone/email/address) is bound-parameter only, never
+  // logged/interpolated. findOrCreateCustomer (identity creation,
+  // exactly-once-ish multi-table + central-auth check mid-closure)
+  // and CustomerAddressService.syncFromOrder (runs inside the
+  // caller's Prisma order tx) stay PINNED on Prisma.
+
+  /** block/unblock existence leg (exact Prisma select). */
+  async userForBlock(
+    tenantId: string,
+    id: string,
+  ): Promise<{ id: string; betterAuthUserId: string | null } | null> {
+    return this.database.withTenant(
+      tenantId,
+      async (tx) => {
+        const rows = await tx.query(
+          `SELECT u.id, u."betterAuthUserId" FROM "User" AS u ` +
+            `WHERE u.tenant_id = $1 AND u.id = $2 LIMIT 1`,
+          [tenantId, id],
+        );
+        if (rows.length === 0) return null;
+        return {
+          id: rows[0].id as string,
+          betterAuthUserId: rows[0].betterAuthUserId as string | null,
+        };
+      },
+      READ_OPTIONS,
+    );
+  }
+
+  /** block/unblock status leg; org-member check stays in service. */
+  async setUserStatus(
+    tenantId: string,
+    id: string,
+    status: 'suspended' | 'active',
+  ): Promise<void> {
+    return this.database.withTenant(
+      tenantId,
+      async (tx) => {
+        const rows = await tx.query(
+          `UPDATE "User" AS u SET status = $3, ` +
+            `"updatedAt" = ${NOW_UTC} ` +
+            `WHERE u.tenant_id = $1 AND u.id = $2 RETURNING u.id`,
+          [tenantId, id, status],
+        );
+        if (rows.length === 0) {
+          throw codedError('P2025', 'Record to update not found (User)');
+        }
+      },
+      WRITE_OPTIONS,
+    );
+  }
+
+  /**
+   * linkPhones closure (no caller tx): conflict check + inserts in
+   * ONE tx. Prisma ran them as separate pooled queries, so a
+   * mid-loop conflict there kept earlier inserts; here the whole
+   * call rolls back (documented atomicity tightening, categories
+   * remove precedent). Conflict message identical; insert races
+   * surface P2002/P2003 raw as Prisma did.
+   */
+  async linkPhones(
+    tenantId: string,
+    customerProfileId: string,
+    phones: string[],
+    source: 'primary' | 'secondary',
+  ): Promise<string[]> {
+    return this.database.withTenant(
+      tenantId,
+      async (tx) => {
+        const linked: string[] = [];
+        for (const phone of phones) {
+          const existing = await tx.query(
+            `SELECT cp."customerProfileId" FROM "CustomerPhone" AS cp ` +
+              `WHERE cp.tenant_id = $1 AND cp.phone = $2 LIMIT 1`,
+            [tenantId, phone],
+          );
+          if (existing.length > 0) {
+            if (existing[0].customerProfileId !== customerProfileId) {
+              throw new ConflictException(
+                'This phone number is already linked to another customer.',
+              );
+            }
+            linked.push(phone);
+            continue;
+          }
+          try {
+            await tx.query(
+              `INSERT INTO "CustomerPhone" AS cp ` +
+                `(tenant_id, id, "customerProfileId", phone, source, ` +
+                `"createdAt") VALUES ($1, $2, $3, $4, $5, ${NOW_UTC}) ` +
+                `RETURNING cp.id`,
+              [tenantId, randomUUID(), customerProfileId, phone, source],
+            );
+          } catch (err) {
+            rethrowMapped(err);
+          }
+          linked.push(phone);
+        }
+        return linked;
+      },
+      WRITE_OPTIONS,
+    );
+  }
+
+  /** setDefault: clear siblings + set one, one tx (Prisma tx parity). */
+  async setDefaultAddress(
+    tenantId: string,
+    id: string,
+  ): Promise<CustomerAddressRow | null> {
+    return this.database.withTenant(
+      tenantId,
+      async (tx) => {
+        const current = await tx.query(
+          `SELECT a."customerProfileId", a.type::text AS type ` +
+            `FROM "CustomerAddress" AS a ` +
+            `WHERE a.tenant_id = $1 AND a.id = $2 LIMIT 1`,
+          [tenantId, id],
+        );
+        if (current.length === 0) return null;
+        await tx.query(
+          `UPDATE "CustomerAddress" AS a SET "isDefault" = $4, ` +
+            `"updatedAt" = ${NOW_UTC} ` +
+            `WHERE a.tenant_id = $1 AND a."customerProfileId" = $2 ` +
+            `AND a.type = $3 RETURNING a.id`,
+          [tenantId, current[0].customerProfileId, current[0].type, false],
+        );
+        const rows = await tx.query(
+          `UPDATE "CustomerAddress" AS a SET "isDefault" = $3, ` +
+            `"updatedAt" = ${NOW_UTC} ` +
+            `WHERE a.tenant_id = $1 AND a.id = $2 ` +
+            `RETURNING ${ADDRESS_COLUMNS_A}`,
+          [tenantId, id, true],
+        );
+        if (rows.length === 0) {
+          throw codedError(
+            'P2025',
+            'Record to update not found (CustomerAddress)',
+          );
+        }
+        return mapCustomerAddressRow(rows[0]);
+      },
+      WRITE_OPTIONS,
+    );
+  }
+
+  /**
+   * Address edit: current load + merged-field/fingerprint
+   * derivation (service logic, verbatim) + UPDATE, one tx.
+   * Missing/other-tenant -> null (service returns null, parity).
+   */
+  async updateAddress(
+    tenantId: string,
+    id: string,
+    patch: Partial<AddressInput> & { label?: string | null },
+  ): Promise<CustomerAddressRow | null> {
+    return this.database.withTenant(
+      tenantId,
+      async (tx) => {
+        const currentRows = await tx.query(
+          `SELECT ${ADDRESS_COLUMNS_A} FROM "CustomerAddress" AS a ` +
+            `WHERE a.tenant_id = $1 AND a.id = $2 LIMIT 1`,
+          [tenantId, id],
+        );
+        if (currentRows.length === 0) return null;
+        const current = mapCustomerAddressRow(currentRows[0]);
+        const merged: AddressInput = {
+          fullName: patch.fullName ?? current.fullName,
+          phone: patch.phone ?? current.phone,
+          addressLine: patch.addressLine ?? current.addressLine,
+          area: patch.area ?? current.area,
+          thana: patch.thana ?? current.thana,
+          district: patch.district ?? current.district,
+          division: patch.division ?? current.division,
+          postalCode: patch.postalCode ?? current.postalCode,
+          country: patch.country ?? current.country,
+        };
+        const sets: string[] = [];
+        const params: unknown[] = [tenantId, id];
+        const bind = (value: unknown) => {
+          params.push(value);
+          return `$${params.length}`;
+        };
+        if (patch.label !== undefined) {
+          sets.push(`label = ${bind(patch.label)}`);
+        }
+        sets.push(`"fullName" = ${bind(merged.fullName ?? '')}`);
+        sets.push(`phone = ${bind(merged.phone ?? '')}`);
+        sets.push(`"addressLine" = ${bind(merged.addressLine ?? '')}`);
+        sets.push(`area = ${bind(merged.area || null)}`);
+        sets.push(`thana = ${bind(merged.thana || null)}`);
+        sets.push(`district = ${bind(merged.district || null)}`);
+        sets.push(`division = ${bind(merged.division || null)}`);
+        sets.push(`"postalCode" = ${bind(merged.postalCode || null)}`);
+        sets.push(`country = ${bind(merged.country || 'Bangladesh')}`);
+        sets.push(
+          `"normalizedHash" = ${bind(addressFingerprint(merged))}`,
+        );
+        sets.push(`"updatedAt" = ${NOW_UTC}`);
+        try {
+          const rows = await tx.query(
+            `UPDATE "CustomerAddress" AS a SET ${sets.join(', ')} ` +
+              `WHERE a.tenant_id = $1 AND a.id = $2 ` +
+              `RETURNING ${ADDRESS_COLUMNS_A}`,
+            params,
+          );
+          if (rows.length === 0) return null;
+          return mapCustomerAddressRow(rows[0]);
+        } catch (err) {
+          rethrowMapped(err);
+        }
+      },
+      WRITE_OPTIONS,
+    );
+  }
+
+  /** Address delete; missing -> P2025 raw (Prisma delete parity). */
+  async removeAddress(
+    tenantId: string,
+    id: string,
+  ): Promise<CustomerAddressRow> {
+    return this.database.withTenant(
+      tenantId,
+      async (tx) => {
+        const rows = await tx.query(
+          `DELETE FROM "CustomerAddress" AS a ` +
+            `WHERE a.tenant_id = $1 AND a.id = $2 ` +
+            `RETURNING ${ADDRESS_COLUMNS_A}`,
+          [tenantId, id],
+        );
+        if (rows.length === 0) {
+          throw codedError(
+            'P2025',
+            'Record to delete not found (CustomerAddress)',
+          );
+        }
+        return mapCustomerAddressRow(rows[0]);
+      },
+      WRITE_OPTIONS,
+    );
+  }
+
+  /**
+   * linkByEmail write leg (central lookup stays in the service,
+   * before this tx): no-op when profile missing/already linked,
+   * exactly as Prisma; unique race -> P2002 raw.
+   */
+  async linkProfileByEmail(
+    tenantId: string,
+    customerProfileId: string,
+    baUserId: string,
+  ): Promise<void> {
+    return this.database.withTenant(
+      tenantId,
+      async (tx) => {
+        const rows = await tx.query(
+          `SELECT cp."betterAuthUserId" FROM "CustomerProfile" AS cp ` +
+            `WHERE cp.tenant_id = $1 AND cp.id = $2 LIMIT 1`,
+          [tenantId, customerProfileId],
+        );
+        if (rows.length === 0 || rows[0].betterAuthUserId) return;
+        try {
+          await tx.query(
+            `UPDATE "CustomerProfile" AS cp ` +
+              `SET "betterAuthUserId" = $3, "updatedAt" = ${NOW_UTC} ` +
+              `WHERE cp.tenant_id = $1 AND cp.id = $2 RETURNING cp.id`,
+            [tenantId, customerProfileId, baUserId],
+          );
+        } catch (err) {
+          rethrowMapped(err);
+        }
+      },
+      WRITE_OPTIONS,
+    );
+  }
+
+  /** linkByPhone: unlinked profile by phone -> stamp central id. */
+  async linkProfileByPhone(
+    tenantId: string,
+    betterAuthUserId: string,
+    phone: string,
+  ): Promise<void> {
+    return this.database.withTenant(
+      tenantId,
+      async (tx) => {
+        const rows = await tx.query(
+          `SELECT cp.id FROM "CustomerProfile" AS cp ` +
+            `WHERE cp.tenant_id = $1 AND cp.phone = $2 ` +
+            `AND cp."betterAuthUserId" IS NULL LIMIT 1`,
+          [tenantId, phone],
+        );
+        if (rows.length === 0) return;
+        try {
+          await tx.query(
+            `UPDATE "CustomerProfile" AS cp ` +
+              `SET "betterAuthUserId" = $3, "updatedAt" = ${NOW_UTC} ` +
+              `WHERE cp.tenant_id = $1 AND cp.id = $2 RETURNING cp.id`,
+            [tenantId, rows[0].id, betterAuthUserId],
+          );
+        } catch (err) {
+          rethrowMapped(err);
+        }
+      },
+      WRITE_OPTIONS,
+    );
   }
 }

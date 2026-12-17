@@ -8,6 +8,7 @@ import type { DatabaseService } from '../database/database.service';
 import {
   CLOSURE_FLAGS,
   type ClosureFlagsService,
+  type ClosureKey,
 } from '../database/flags';
 import { CheckoutLeadsDrizzleRepository } from './checkout-leads-drizzle.repository';
 import {
@@ -116,6 +117,43 @@ export class CheckoutLeadsService {
     if (!this.drizzleReads) {
       throw new Error(
         'Closure "checkout-leads.reads" is enabled but ' +
+          'DatabaseService is not wired into CheckoutLeadsModule; ' +
+          'refusing to silently fall back to Prisma',
+      );
+    }
+    return { repository: this.drizzleReads, tenantId: requireTenantId() };
+  }
+
+  /**
+   * Dual-path write selection (packet18c, categories pattern):
+   * 'checkout-leads.writes' via DRIZZLE_CLOSURES /
+   * DRIZZLE_CLOSURE_CHECKOUT_LEADS_WRITES (+ optional _TENANTS
+   * cohort), gated by DRIZZLE_DATABASE_ENABLED. Default off =
+   * Prisma; rollback is flipping the flag off. Registry entry +
+   * env companions land in the packet18 integration packet (not
+   * touched here; the ClosureKey cast goes away then).
+   * Flags-unwired short-circuits first. Scope: fingerprint dedup
+   * update, updateStatus, assign, bulkAssign, bulkStatus.
+   * PINNED: lead create + displayId counter (exactly-once),
+   * convertToOrder (money/stock/payment/journal closure).
+   */
+  private drizzleWrite(): {
+    repository: CheckoutLeadsDrizzleRepository;
+    tenantId: string;
+  } | null {
+    if (!this.flags) return null;
+    const tenantId = getTenantContext()?.tenantId;
+    if (
+      !this.flags.isClosureEnabled(
+        'checkout-leads.writes' as ClosureKey,
+        tenantId,
+      )
+    ) {
+      return null;
+    }
+    if (!this.drizzleReads) {
+      throw new Error(
+        'Closure "checkout-leads.writes" is enabled but ' +
           'DatabaseService is not wired into CheckoutLeadsModule; ' +
           'refusing to silently fall back to Prisma',
       );
@@ -276,6 +314,26 @@ export class CheckoutLeadsService {
     }
 
     if (dto.fingerprint) {
+      const drizzle = this.drizzleWrite();
+      if (drizzle) {
+        const updated = await drizzle.repository.updateByFingerprint(
+          drizzle.tenantId,
+          dto.fingerprint,
+          {
+            name: dto.name,
+            email: dto.email,
+            address: dto.address,
+            items: dto.items,
+            paymentMethod: dto.paymentMethod,
+            ctxId: dto.ctxId,
+            mergePayload: (existing) =>
+              this.mergeLeadPayload(dto, existing),
+          },
+        );
+        if (updated) return updated;
+        // Miss: fall through to the PINNED Prisma create below
+        // (displayId counter is an exactly-once sequence).
+      } else {
       const existing = await this.prisma.checkoutLead.findFirst({
         where: { fingerprint: dto.fingerprint, status: 'PENDING' },
       });
@@ -294,6 +352,7 @@ export class CheckoutLeadsService {
             occurrences: { increment: 1 },
           },
         });
+      }
       }
     }
 
@@ -473,6 +532,15 @@ export class CheckoutLeadsService {
   }
 
   async updateStatus(id: string, status: string, userId?: string) {
+    const drizzle = this.drizzleWrite();
+    if (drizzle) {
+      return drizzle.repository.updateStatus(
+        drizzle.tenantId,
+        id,
+        status,
+        userId,
+      );
+    }
     const lead = await this.findOnePrisma(id);
     if (lead.status === 'CONVERTED') {
       throw new BadRequestException('Cannot change status of a converted lead');
@@ -1089,6 +1157,15 @@ private async resolveCanonicalLead(
   }
 
   async assign(id: string, assignedToId: string | null, userId: string) {
+    const drizzle = this.drizzleWrite();
+    if (drizzle) {
+      return drizzle.repository.assign(
+        drizzle.tenantId,
+        id,
+        assignedToId,
+        userId,
+      );
+    }
     const lead = await this.findOnePrisma(id);
     return this.prisma.checkoutLead.update({
       where: { id },
@@ -1101,6 +1178,16 @@ private async resolveCanonicalLead(
   }
 
   async bulkAssign(ids: string[], assignedToId: string | null, userId: string) {
+    const drizzle = this.drizzleWrite();
+    if (drizzle) {
+      const count = await drizzle.repository.bulkAssign(
+        drizzle.tenantId,
+        ids,
+        assignedToId,
+        userId,
+      );
+      return { message: `${count} leads assigned` };
+    }
     const { count } = await this.prisma.checkoutLead.updateMany({
       where: { id: { in: ids } },
       data: {
@@ -1113,6 +1200,15 @@ private async resolveCanonicalLead(
   }
 
   async bulkStatus(ids: string[], status: string) {
+    const drizzle = this.drizzleWrite();
+    if (drizzle) {
+      const count = await drizzle.repository.bulkStatus(
+        drizzle.tenantId,
+        ids,
+        status,
+      );
+      return { message: `${count} leads updated to ${status}` };
+    }
     const { count } = await this.prisma.checkoutLead.updateMany({
       where: { id: { in: ids }, status: { not: 'CONVERTED' } },
       data: { status },

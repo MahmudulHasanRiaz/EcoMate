@@ -35,14 +35,21 @@ import type { TenantTx } from '../database/database.types';
  *   availableStock arithmetic itself stays in the service,
  *   shared by both paths).
  *
- * EXCLUSIONS — deliberately NOT converted, stay on Prisma:
- * - Every write and every read inside a write closure:
- *   create/update/remove, drafts (create/update/publish),
- *   bulkRemove/bulkUpdate, generateVariants, updateVariant,
- *   reorderVariants, removeVariant(s), syncEffectivePrice,
- *   stock adjustments and their internal existence/SKU/tag
- *   checks. A write closure must never split across pools; no
- *   stock or money write is touched by this batch. The one
+ * Write (packet18-D, 'products.writes'): reorderVariants ONLY —
+ * sortOrder + updatedAt, never a stock/price column.
+ * EXCLUSIONS — deliberately PINNED Prisma:
+ * - Every other write and every read inside its closure:
+ *   create/update/remove (stock quantities + ManagedStockLedger,
+ *   price arithmetic, media sync, store-delete sync enqueue
+ *   exactly-once), drafts (create/update/publish),
+ *   bulkRemove/bulkUpdate, generateVariants (price + stock
+ *   creation), updateVariant (price pass-through but its closure
+ *   ends in syncEffectivePrice arithmetic), removeVariant(s)
+ *   (stock rows + effective-price recompute), syncTags (inside
+ *   pinned create/update closures), syncEffectivePrice (price
+ *   arithmetic), stock adjustments and their internal
+ *   existence/SKU/tag checks. A write closure must never split
+ *   across pools. The one
  *   inherited read is findOne as the post-write read-back of
  *   generateVariants/reorderVariants (suppliers precedent: it
  *   was never atomic with the write on the Prisma path either).
@@ -631,6 +638,11 @@ export function mapVariantRow(
 const READ_OPTIONS = {
   accessMode: 'read-only',
   operationClass: 'read',
+} as const;
+
+const WRITE_OPTIONS = {
+  accessMode: 'read-write',
+  operationClass: 'write',
 } as const;
 
 type Tx = Pick<TenantTx, 'query'>;
@@ -1433,6 +1445,41 @@ export class ProductsDrizzleRepository {
         }));
       },
       READ_OPTIONS,
+    );
+  }
+
+  /**
+   * Variant reorder (packet18-D, 'products.writes'): sortOrder =
+   * index + updatedAt bump per id, ONE read-write tx (Prisma
+   * $transaction array parity — a missing/other-tenant id throws
+   * coded P2025 and rolls every earlier update back). No stock
+   * ("stock"/reservedStock) or price column is touched. Prisma
+   * updated by id alone (no productId predicate — a variant of
+   * another product in the same tenant reorders too); that
+   * behaviour is preserved, tenant_id = $1 + RLS still scope it.
+   * Duplicate ids: last index wins, as sequential Prisma updates.
+   */
+  async reorderVariants(tenantId: string, orderedIds: string[]): Promise<void> {
+    return this.database.withTenant(
+      tenantId,
+      async (tx) => {
+        for (let index = 0; index < orderedIds.length; index++) {
+          const rows = await tx.query(
+            `UPDATE "ProductVariant" AS v SET "sortOrder" = $3, ` +
+              `"updatedAt" = (now() AT TIME ZONE 'UTC') ` +
+              `WHERE v.tenant_id = $1 AND v.id = $2 RETURNING v.id`,
+            [tenantId, orderedIds[index], index],
+          );
+          if (rows.length === 0) {
+            const err = new Error(
+              'Record to update not found (ProductVariant)',
+            ) as Error & { code: string };
+            err.code = 'P2025';
+            throw err;
+          }
+        }
+      },
+      WRITE_OPTIONS,
     );
   }
 }

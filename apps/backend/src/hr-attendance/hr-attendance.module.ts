@@ -8,7 +8,8 @@ import { ClosureFlagsModule } from '../database/flags';
 
 /**
  * DatabaseModule + ClosureFlagsModule are imported for the
- * closure-flag-gated Drizzle read path ('hr-attendance.reads'
+ * closure-flag-gated Drizzle paths ('hr-attendance.reads' +
+ * packet18c 'hr-attendance.writes'
  * via DRIZZLE_CLOSURES / DRIZZLE_CLOSURE_HR_ATTENDANCE_READS,
  * gated by the DRIZZLE_DATABASE_ENABLED master switch). Safe
  * while flags are off: DatabaseService construction never

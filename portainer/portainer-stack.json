@@ -1992,6 +1992,186 @@
       "default": "",
       "label": "Tenant-cohort allowlist for combos.writes (comma-separated tenant UUIDs; empty/* = all tenants)",
       "name": "DRIZZLE_CLOSURE_COMBOS_WRITES_TENANTS"
+    },
+    {
+      "default": "",
+      "label": "Tenant-cohort allowlist for combos.writes (comma-separated tenant UUIDs; empty/* = all tenants)",
+      "name": "DRIZZLE_CLOSURE_DEPARTMENTS_WRITES"
+    },
+    {
+      "default": "",
+      "label": "Tenant-cohort allowlist for combos.writes (comma-separated tenant UUIDs; empty/* = all tenants)",
+      "name": "DRIZZLE_CLOSURE_DEPARTMENTS_WRITES_TENANTS"
+    },
+    {
+      "default": "",
+      "label": "Tenant-cohort allowlist for combos.writes (comma-separated tenant UUIDs; empty/* = all tenants)",
+      "name": "DRIZZLE_CLOSURE_WAREHOUSES_WRITES"
+    },
+    {
+      "default": "",
+      "label": "Tenant-cohort allowlist for combos.writes (comma-separated tenant UUIDs; empty/* = all tenants)",
+      "name": "DRIZZLE_CLOSURE_WAREHOUSES_WRITES_TENANTS"
+    },
+    {
+      "default": "",
+      "label": "Tenant-cohort allowlist for combos.writes (comma-separated tenant UUIDs; empty/* = all tenants)",
+      "name": "DRIZZLE_CLOSURE_COUPONS_WRITES"
+    },
+    {
+      "default": "",
+      "label": "Tenant-cohort allowlist for combos.writes (comma-separated tenant UUIDs; empty/* = all tenants)",
+      "name": "DRIZZLE_CLOSURE_COUPONS_WRITES_TENANTS"
+    },
+    {
+      "default": "",
+      "label": "Tenant-cohort allowlist for combos.writes (comma-separated tenant UUIDs; empty/* = all tenants)",
+      "name": "DRIZZLE_CLOSURE_DISCOUNTS_WRITES"
+    },
+    {
+      "default": "",
+      "label": "Tenant-cohort allowlist for combos.writes (comma-separated tenant UUIDs; empty/* = all tenants)",
+      "name": "DRIZZLE_CLOSURE_DISCOUNTS_WRITES_TENANTS"
+    },
+    {
+      "default": "",
+      "label": "Tenant-cohort allowlist for combos.writes (comma-separated tenant UUIDs; empty/* = all tenants)",
+      "name": "DRIZZLE_CLOSURE_EXPENSES_WRITES"
+    },
+    {
+      "default": "",
+      "label": "Tenant-cohort allowlist for combos.writes (comma-separated tenant UUIDs; empty/* = all tenants)",
+      "name": "DRIZZLE_CLOSURE_EXPENSES_WRITES_TENANTS"
+    },
+    {
+      "default": "",
+      "label": "Tenant-cohort allowlist for combos.writes (comma-separated tenant UUIDs; empty/* = all tenants)",
+      "name": "DRIZZLE_CLOSURE_FINANCIAL_PERIODS_WRITES"
+    },
+    {
+      "default": "",
+      "label": "Tenant-cohort allowlist for combos.writes (comma-separated tenant UUIDs; empty/* = all tenants)",
+      "name": "DRIZZLE_CLOSURE_FINANCIAL_PERIODS_WRITES_TENANTS"
+    },
+    {
+      "default": "",
+      "label": "Tenant-cohort allowlist for combos.writes (comma-separated tenant UUIDs; empty/* = all tenants)",
+      "name": "DRIZZLE_CLOSURE_COD_MISMATCH_WRITES"
+    },
+    {
+      "default": "",
+      "label": "Tenant-cohort allowlist for combos.writes (comma-separated tenant UUIDs; empty/* = all tenants)",
+      "name": "DRIZZLE_CLOSURE_COD_MISMATCH_WRITES_TENANTS"
+    },
+    {
+      "default": "",
+      "label": "Tenant-cohort allowlist for combos.writes (comma-separated tenant UUIDs; empty/* = all tenants)",
+      "name": "DRIZZLE_CLOSURE_CUSTOMERS_WRITES"
+    },
+    {
+      "default": "",
+      "label": "Tenant-cohort allowlist for combos.writes (comma-separated tenant UUIDs; empty/* = all tenants)",
+      "name": "DRIZZLE_CLOSURE_CUSTOMERS_WRITES_TENANTS"
+    },
+    {
+      "default": "",
+      "label": "Tenant-cohort allowlist for combos.writes (comma-separated tenant UUIDs; empty/* = all tenants)",
+      "name": "DRIZZLE_CLOSURE_CHECKOUT_LEADS_WRITES"
+    },
+    {
+      "default": "",
+      "label": "Tenant-cohort allowlist for combos.writes (comma-separated tenant UUIDs; empty/* = all tenants)",
+      "name": "DRIZZLE_CLOSURE_CHECKOUT_LEADS_WRITES_TENANTS"
+    },
+    {
+      "default": "",
+      "label": "Tenant-cohort allowlist for combos.writes (comma-separated tenant UUIDs; empty/* = all tenants)",
+      "name": "DRIZZLE_CLOSURE_JOB_APPLICATIONS_WRITES"
+    },
+    {
+      "default": "",
+      "label": "Tenant-cohort allowlist for combos.writes (comma-separated tenant UUIDs; empty/* = all tenants)",
+      "name": "DRIZZLE_CLOSURE_JOB_APPLICATIONS_WRITES_TENANTS"
+    },
+    {
+      "default": "",
+      "label": "Tenant-cohort allowlist for combos.writes (comma-separated tenant UUIDs; empty/* = all tenants)",
+      "name": "DRIZZLE_CLOSURE_HR_ATTENDANCE_WRITES"
+    },
+    {
+      "default": "",
+      "label": "Tenant-cohort allowlist for combos.writes (comma-separated tenant UUIDs; empty/* = all tenants)",
+      "name": "DRIZZLE_CLOSURE_HR_ATTENDANCE_WRITES_TENANTS"
+    },
+    {
+      "default": "",
+      "label": "Tenant-cohort allowlist for combos.writes (comma-separated tenant UUIDs; empty/* = all tenants)",
+      "name": "DRIZZLE_CLOSURE_PRODUCTS_WRITES"
+    },
+    {
+      "default": "",
+      "label": "Tenant-cohort allowlist for combos.writes (comma-separated tenant UUIDs; empty/* = all tenants)",
+      "name": "DRIZZLE_CLOSURE_PRODUCTS_WRITES_TENANTS"
+    },
+    {
+      "default": "",
+      "label": "Tenant-cohort allowlist for combos.writes (comma-separated tenant UUIDs; empty/* = all tenants)",
+      "name": "DRIZZLE_CLOSURE_REFERRALS_WRITES"
+    },
+    {
+      "default": "",
+      "label": "Tenant-cohort allowlist for combos.writes (comma-separated tenant UUIDs; empty/* = all tenants)",
+      "name": "DRIZZLE_CLOSURE_REFERRALS_WRITES_TENANTS"
+    },
+    {
+      "default": "",
+      "label": "Tenant-cohort allowlist for combos.writes (comma-separated tenant UUIDs; empty/* = all tenants)",
+      "name": "DRIZZLE_CLOSURE_CHANNEL_ENTITIES_WRITES"
+    },
+    {
+      "default": "",
+      "label": "Tenant-cohort allowlist for combos.writes (comma-separated tenant UUIDs; empty/* = all tenants)",
+      "name": "DRIZZLE_CLOSURE_CHANNEL_ENTITIES_WRITES_TENANTS"
+    },
+    {
+      "default": "",
+      "label": "Tenant-cohort allowlist for combos.writes (comma-separated tenant UUIDs; empty/* = all tenants)",
+      "name": "DRIZZLE_CLOSURE_SALES_CHANNEL_WRITES"
+    },
+    {
+      "default": "",
+      "label": "Tenant-cohort allowlist for combos.writes (comma-separated tenant UUIDs; empty/* = all tenants)",
+      "name": "DRIZZLE_CLOSURE_SALES_CHANNEL_WRITES_TENANTS"
+    },
+    {
+      "default": "",
+      "label": "Tenant-cohort allowlist for combos.writes (comma-separated tenant UUIDs; empty/* = all tenants)",
+      "name": "DRIZZLE_CLOSURE_PACKING_WRITES"
+    },
+    {
+      "default": "",
+      "label": "Tenant-cohort allowlist for combos.writes (comma-separated tenant UUIDs; empty/* = all tenants)",
+      "name": "DRIZZLE_CLOSURE_PACKING_WRITES_TENANTS"
+    },
+    {
+      "default": "",
+      "label": "Tenant-cohort allowlist for combos.writes (comma-separated tenant UUIDs; empty/* = all tenants)",
+      "name": "DRIZZLE_CLOSURE_DISPATCH_WRITES"
+    },
+    {
+      "default": "",
+      "label": "Tenant-cohort allowlist for combos.writes (comma-separated tenant UUIDs; empty/* = all tenants)",
+      "name": "DRIZZLE_CLOSURE_DISPATCH_WRITES_TENANTS"
+    },
+    {
+      "default": "",
+      "label": "Tenant-cohort allowlist for combos.writes (comma-separated tenant UUIDs; empty/* = all tenants)",
+      "name": "DRIZZLE_CLOSURE_TRACKING_WRITES"
+    },
+    {
+      "default": "",
+      "label": "Tenant-cohort allowlist for combos.writes (comma-separated tenant UUIDs; empty/* = all tenants)",
+      "name": "DRIZZLE_CLOSURE_TRACKING_WRITES_TENANTS"
     }
   ]
 }

@@ -11,7 +11,9 @@ import { CLOSURE_FLAGS, type ClosureFlagsService } from '../database/flags';
 import {
   ChannelEntitiesDrizzleRepository,
   selectChannelEntitiesReads,
+  selectChannelEntitiesWrites,
 } from './channel-entities-drizzle.repository';
+import { UnknownClosureError } from '../database/flags';
 import { Prisma } from '@prisma/client';
 import {
   CentralAuthClient,
@@ -149,6 +151,18 @@ export class ChannelEntitiesService {
   private drizzleRead() {
     return selectChannelEntitiesReads(this.flags, this.drizzleReads);
   }
+  /**
+   * Dual-path write selection (packet18-D): 'channel-entities.writes'
+   * via DRIZZLE_CLOSURES / DRIZZLE_CLOSURE_CHANNEL_ENTITIES_WRITES
+   * (+ optional _TENANTS cohort), gated by DRIZZLE_DATABASE_ENABLED.
+   * Default off = Prisma; rollback is flipping the flag off.
+   * Registry entry + env companions land in the packet18
+   * integration packet. dayClose stays Prisma-pinned (money
+   * arithmetic) whichever path serves the other writes.
+   */
+  private drizzleWrite() {
+    return selectChannelEntitiesWrites(this.flags, this.drizzleReads);
+  }
 
   /**
    * Central-id → display role for the current org, from one bulk
@@ -173,6 +187,23 @@ export class ChannelEntitiesService {
    *  from the store phone so the menu/page is never empty for a tenant
    *  that has a number on file (ZAMMAM 2026-12-14). Idempotent. */
   async ensureDefaultPhoneEntity() {
+    // Fail-soft on both paths (Prisma legs each .catch(() => null)):
+    // a writes-path failure must never break listing/overview. An
+    // unregistered closure key still throws (dev/test) so the
+    // missing registry entry cannot hide behind the fail-soft.
+    let drizzle: ReturnType<typeof this.drizzleWrite> = null;
+    try {
+      drizzle = this.drizzleWrite();
+    } catch (err) {
+      if (err instanceof UnknownClosureError) throw err;
+      return;
+    }
+    if (drizzle) {
+      await drizzle.repository
+        .ensureDefaultPhoneEntity(drizzle.tenantId)
+        .catch(() => null);
+      return;
+    }
     const existing = await this.prisma.salesChannelEntity
       .findFirst?.({
         where: { channel: 'PHONE_CALL' },
@@ -242,40 +273,40 @@ export class ChannelEntitiesService {
     }
     if (dto.channel === 'PHONE_CALL' && !dto.phone?.trim())
       throw new BadRequestException('Phone number is required');
-    return this.prisma.salesChannelEntity.create({
-      data: {
-        ...clean(dto, [
-          'channel',
-          'platform',
-          'name',
-          'username',
-          'link',
-          'phone',
-          'address',
-          'note',
-          'logoUrl',
-          'icon',
-          'isActive',
-        ]),
-        ...(dto.channel === 'PHONE_CALL' ? { platform: null } : {}),
-      },
-    });
+    const data = {
+      ...clean(dto, [
+        'channel',
+        'platform',
+        'name',
+        'username',
+        'link',
+        'phone',
+        'address',
+        'note',
+        'logoUrl',
+        'icon',
+        'isActive',
+      ]),
+      ...(dto.channel === 'PHONE_CALL' ? { platform: null } : {}),
+    };
+    const drizzle = this.drizzleWrite();
+    if (drizzle) return drizzle.repository.createEntity(drizzle.tenantId, data);
+    return this.prisma.salesChannelEntity.create({ data });
   }
   async updateEntity(id: string, dto: UpdateEntityDto) {
-    const current = await this.mustEntity(id);
-    const merged = { ...current, ...dto };
-    if (!merged.name?.trim()) throw new BadRequestException('Name is required');
-    if (merged.channel === 'PHONE_CALL' && !merged.phone?.trim())
-      throw new BadRequestException('Phone number is required');
-    if (
-      merged.channel === 'MESSAGING' &&
-      merged.platform === 'whatsapp' &&
-      !merged.phone?.trim()
-    )
-      throw new BadRequestException('WhatsApp number is required');
-    return this.prisma.salesChannelEntity.update({
-      where: { id },
-      data: {
+    const buildData = (current: any) => {
+      const merged = { ...current, ...dto };
+      if (!merged.name?.trim())
+        throw new BadRequestException('Name is required');
+      if (merged.channel === 'PHONE_CALL' && !merged.phone?.trim())
+        throw new BadRequestException('Phone number is required');
+      if (
+        merged.channel === 'MESSAGING' &&
+        merged.platform === 'whatsapp' &&
+        !merged.phone?.trim()
+      )
+        throw new BadRequestException('WhatsApp number is required');
+      return {
         ...clean(dto, [
           'platform',
           'name',
@@ -289,10 +320,24 @@ export class ChannelEntitiesService {
           'isActive',
         ]),
         ...(merged.channel === 'PHONE_CALL' ? { platform: null } : {}),
-      },
+      };
+    };
+    const drizzle = this.drizzleWrite();
+    if (drizzle) {
+      return drizzle.repository.updateEntity(drizzle.tenantId, id, buildData);
+    }
+    const current = await this.mustEntity(id);
+    return this.prisma.salesChannelEntity.update({
+      where: { id },
+      data: buildData(current),
     });
   }
   async removeEntity(id: string) {
+    const drizzle = this.drizzleWrite();
+    if (drizzle) {
+      await drizzle.repository.removeEntity(drizzle.tenantId, id);
+      return { message: 'Entity deleted' };
+    }
     await this.mustEntity(id);
     await this.prisma.salesChannelEntity.delete({ where: { id } });
     return { message: 'Entity deleted' };
@@ -399,6 +444,15 @@ export class ChannelEntitiesService {
       'hours',
       'logoUrl',
     ]);
+    const drizzle = this.drizzleWrite();
+    if (drizzle) {
+      return drizzle.repository.createShowroom(
+        drizzle.tenantId,
+        data,
+        dto.warehouseId,
+        slugify(dto.name),
+      );
+    }
     if (dto.warehouseId) {
       const wh = await this.prisma.warehouse.findFirst({
         where: { id: dto.warehouseId },
@@ -418,21 +472,27 @@ export class ChannelEntitiesService {
     });
   }
   async updateShowroom(id: string, dto: UpdateShowroomDto) {
+    const data = clean(dto, [
+      'name',
+      'address',
+      'city',
+      'phone',
+      'hours',
+      'logoUrl',
+      'isActive',
+    ]);
+    const drizzle = this.drizzleWrite();
+    if (drizzle) {
+      return drizzle.repository.updateShowroom(drizzle.tenantId, id, data);
+    }
     await this.mustShowroom(id);
-    return this.prisma.warehouse.update({
-      where: { id },
-      data: clean(dto, [
-        'name',
-        'address',
-        'city',
-        'phone',
-        'hours',
-        'logoUrl',
-        'isActive',
-      ]),
-    });
+    return this.prisma.warehouse.update({ where: { id }, data });
   }
   async removeShowroom(id: string) {
+    const drizzle = this.drizzleWrite();
+    if (drizzle) {
+      return drizzle.repository.removeShowroom(drizzle.tenantId, id);
+    }
     const w = await this.mustShowroom(id);
     const [staff, terminals, sessions] = await Promise.all([
       this.prisma.posShowroomStaff.count({ where: { showroomId: id } }),
@@ -493,13 +553,40 @@ export class ChannelEntitiesService {
     }));
   }
   async assignStaff(showroomId: string, dto: AssignStaffDto) {
+    const roles = [...new Set(dto.roles)];
+    const drizzle = this.drizzleWrite();
+    const assigned = drizzle
+      ? await drizzle.repository.assignStaff(
+          drizzle.tenantId,
+          showroomId,
+          dto.userId,
+          roles,
+        )
+      : await this.assignStaffPrisma(showroomId, dto, roles);
+    const memberRoles = await this.memberRoles();
+    return {
+      ...assigned,
+      user: assigned.user
+        ? {
+            ...assigned.user,
+            role: assigned.user.betterAuthUserId
+              ? (memberRoles.get(assigned.user.betterAuthUserId) ?? 'employee')
+              : 'employee',
+          }
+        : assigned.user,
+    };
+  }
+  private async assignStaffPrisma(
+    showroomId: string,
+    dto: AssignStaffDto,
+    roles: string[],
+  ) {
     await this.mustShowroom(showroomId);
     const user = await this.prisma.userProfile.findFirst({
       where: { id: dto.userId },
     });
     if (!user) throw new NotFoundException('User not found');
-    const roles = [...new Set(dto.roles)];
-    const assigned = await this.prisma.posShowroomStaff.upsert({
+    return this.prisma.posShowroomStaff.upsert({
       where: { showroomId_userId: { showroomId, userId: dto.userId } },
       create: { showroomId, userId: dto.userId, roles },
       update: { roles },
@@ -515,20 +602,17 @@ export class ChannelEntitiesService {
         },
       },
     });
-    const memberRoles = await this.memberRoles();
-    return {
-      ...assigned,
-      user: assigned.user
-        ? {
-            ...assigned.user,
-            role: assigned.user.betterAuthUserId
-              ? (memberRoles.get(assigned.user.betterAuthUserId) ?? 'employee')
-              : 'employee',
-          }
-        : assigned.user,
-    };
   }
   async removeStaff(showroomId: string, userId: string) {
+    const drizzle = this.drizzleWrite();
+    if (drizzle) {
+      await drizzle.repository.removeStaff(
+        drizzle.tenantId,
+        showroomId,
+        userId,
+      );
+      return { message: 'Staff removed' };
+    }
     await this.mustShowroom(showroomId);
     await this.prisma.posShowroomStaff.deleteMany({
       where: { showroomId, userId },
@@ -538,45 +622,61 @@ export class ChannelEntitiesService {
 
   // ── Terminals ──
   async createTerminal(showroomId: string, dto: TerminalDto) {
-    await this.mustShowroom(showroomId);
-    return this.prisma.posTerminal.create({
-      data: {
+    const data = clean(dto, [
+      'name',
+      'device',
+      'printer',
+      'cashDrawer',
+      'barcodeScanner',
+      'cardMachine',
+      'offlineSelling',
+      'shift',
+      'isActive',
+    ]);
+    const drizzle = this.drizzleWrite();
+    if (drizzle) {
+      return drizzle.repository.createTerminal(
+        drizzle.tenantId,
         showroomId,
-        ...clean(dto, [
-          'name',
-          'device',
-          'printer',
-          'cashDrawer',
-          'barcodeScanner',
-          'cardMachine',
-          'offlineSelling',
-          'shift',
-          'isActive',
-        ]),
-      },
-    });
+        data,
+      );
+    }
+    await this.mustShowroom(showroomId);
+    return this.prisma.posTerminal.create({ data: { showroomId, ...data } });
   }
   async updateTerminal(showroomId: string, id: string, dto: UpdateTerminalDto) {
+    const data = clean(dto, [
+      'name',
+      'device',
+      'printer',
+      'cashDrawer',
+      'barcodeScanner',
+      'cardMachine',
+      'offlineSelling',
+      'shift',
+      'isActive',
+    ]);
+    const drizzle = this.drizzleWrite();
+    if (drizzle) {
+      return drizzle.repository.updateTerminal(
+        drizzle.tenantId,
+        showroomId,
+        id,
+        data,
+      );
+    }
     const t = await this.prisma.posTerminal.findFirst({
       where: { id, showroomId },
     });
     if (!t) throw new NotFoundException('Terminal not found');
-    return this.prisma.posTerminal.update({
-      where: { id },
-      data: clean(dto, [
-        'name',
-        'device',
-        'printer',
-        'cashDrawer',
-        'barcodeScanner',
-        'cardMachine',
-        'offlineSelling',
-        'shift',
-        'isActive',
-      ]),
-    });
+    return this.prisma.posTerminal.update({ where: { id }, data });
   }
   async removeTerminal(showroomId: string, id: string) {
+    const drizzle = this.drizzleWrite();
+    if (drizzle) {
+      await drizzle.repository.removeTerminal(drizzle.tenantId, showroomId, id);
+      return { message: 'Terminal deleted' };
+    }
     const t = await this.prisma.posTerminal.findFirst({
       where: { id, showroomId },
     });
@@ -751,6 +851,15 @@ export class ChannelEntitiesService {
     id: string,
     dto: TerminalHeartbeatDto,
   ) {
+    const drizzle = this.drizzleWrite();
+    if (drizzle) {
+      return drizzle.repository.terminalHeartbeat(
+        drizzle.tenantId,
+        showroomId,
+        id,
+        dto.offlineQueueCount,
+      );
+    }
     const t = await this.prisma.posTerminal.findFirst({
       where: { id, showroomId },
     });
@@ -854,7 +963,11 @@ export class ChannelEntitiesService {
       })),
     };
   }
-  /** Close every still-open session opened that day; returns the Z report. */
+  /**
+   * Close every still-open session opened that day; returns the Z
+   * report. PINNED Prisma (packet18-D): expectedBalance money
+   * arithmetic over paid order totals — never split across pools.
+   */
   async dayClose(showroomId: string, dto: DayCloseDto) {
     const z = await this.dayCloseReport(showroomId, dto.date);
     const open = z.sessions.filter((s) => s.status === 'open');

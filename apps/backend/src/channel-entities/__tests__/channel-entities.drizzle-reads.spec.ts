@@ -29,6 +29,11 @@ const REGISTERED = {
     description: 'Channel entity reads served by Drizzle.',
     expiry: 'Remove with the Prisma read path at L3.',
   },
+  'channel-entities.writes': {
+    owner: 'drizzle-migration',
+    description: 't',
+    expiry: 't',
+  },
 };
 function makeFlags(env: Record<string, string>) {
   return new ClosureFlagsService({
