@@ -51,6 +51,11 @@ import {
   CancelReturnStockDrizzleRepository,
   selectCancelReturnStock,
 } from '../stock/cancel-return-stock-drizzle.repository';
+import {
+  DispatchOwningDrizzleRepository,
+  selectDispatchCreate,
+  selectDispatchUpdateStatus,
+} from './dispatch-owning-drizzle.repository';
 
 // Actors that represent automated processes rather than a logged-in staff
 // member. They must never move an order that is already 'Partial'.
@@ -179,6 +184,7 @@ export class DispatchService {
   private readonly logger = new Logger(DispatchService.name);
   private readonly drizzleReads?: DispatchDrizzleRepository;
   private readonly drizzleCancelReturn?: CancelReturnStockDrizzleRepository;
+  private readonly drizzleOwning?: DispatchOwningDrizzleRepository;
 
   constructor(
     private readonly prisma: PrismaService,
@@ -213,6 +219,9 @@ export class DispatchService {
       : undefined;
     this.drizzleCancelReturn = database
       ? new CancelReturnStockDrizzleRepository(database)
+      : undefined;
+    this.drizzleOwning = database
+      ? new DispatchOwningDrizzleRepository(database)
       : undefined;
   }
 
@@ -448,6 +457,19 @@ export class DispatchService {
       consignmentId: dto.consignmentId?.trim() || undefined,
       trackingCode: dto.trackingCode?.trim() || undefined,
     };
+    // Packet30-B 'dispatch.create' whole-tx twin (flag OFF =
+    // Prisma sequence below, byte-identical). Analytics
+    // invalidation stays post-commit on both paths.
+    const dwCreate = selectDispatchCreate(this.flags, this.drizzleOwning);
+    if (dwCreate) {
+      const created = await dwCreate.repository.createDispatch(
+        dwCreate.tenantId,
+        dto,
+        Boolean(this.courierManager),
+      );
+      await this.invalidateAnalytics();
+      return created;
+    }
     // Identifier-less manual rows (order + courier only) skip the duplicate
     // check: there is no consignment to dedupe on, and the unique lookup
     // would throw on undefined. The courier webhook backfills identifiers.
@@ -589,6 +611,79 @@ export class DispatchService {
   }
 
   async updateStatus(id: string, status: string, performedBy?: string) {
+    // Packet30-B 'dispatch.update-status' whole-tx twin (flag
+    // OFF = Prisma sequence below, byte-identical). Lifecycle
+    // event + referral + analytics/cache invalidation are
+    // post-commit intents on both paths.
+    const dwUpdate = selectDispatchUpdateStatus(
+      this.flags,
+      this.drizzleOwning,
+    );
+    if (dwUpdate) {
+      const result = await dwUpdate.repository.updateDispatchStatus(
+        dwUpdate.tenantId,
+        id,
+        status,
+        performedBy,
+        DISPATCH_TRANSITIONS,
+      );
+      if (!result.claimed) {
+        return result.dispatch
+          ? {
+              ...result.dispatch,
+              panelCancelPending: isPanelCancelPending(result.dispatch),
+            }
+          : result.dispatch;
+      }
+      if (result.sync) {
+        const { orderId, fromStatus, targetName } = result.sync;
+        try {
+          const withItems = await this.prisma.order.findFirst({
+            where: { id: orderId },
+            include: {
+              items: {
+                include: {
+                  product: {
+                    select: {
+                      id: true,
+                      name: true,
+                      sku: true,
+                      category: { select: { name: true } },
+                    },
+                  },
+                  combo: { select: { id: true, name: true } },
+                  variant: { select: { id: true, sku: true } },
+                },
+              },
+              customer: true,
+            },
+          });
+          if (withItems) {
+            await this.ordersService.fireOrderStatusLifecycleEvent(
+              withItems as any,
+              fromStatus,
+              targetName,
+            );
+          }
+        } catch (err) {
+          this.logger.error(
+            `Failed to capture order lifecycle event for order ${orderId}:`,
+            err,
+          );
+        }
+        if (targetName === 'Delivered') {
+          await this.ordersService.maybeConvertReferralForOrder(
+            orderId,
+            'delivered',
+          );
+        }
+        if (targetName === 'Cancelled') {
+          await this.cache?.invalidateByPrefix('product:');
+        }
+      }
+      await this.invalidateAnalytics();
+      return result.dispatch;
+    }
     // Validate transition BEFORE transaction
     const current = await this.prisma.dispatch.findFirst({
       where: { id },

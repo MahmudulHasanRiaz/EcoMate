@@ -34,6 +34,10 @@ import {
   marketingDrizzleRead,
   marketingDrizzleWrite,
 } from './marketing-drizzle.repository';
+import {
+  MarketingSendDrizzleRepository,
+  marketingDrizzleSend,
+} from './marketing-send-drizzle.repository';
 
 export type { MarketingEntityLevel };
 
@@ -73,9 +77,13 @@ export class MarketingEntitiesService {
     this.drizzleReads = database
       ? new MarketingDrizzleRepository(database)
       : undefined;
+    this.drizzleSend = database
+      ? new MarketingSendDrizzleRepository(database)
+      : undefined;
   }
 
   private readonly drizzleReads?: MarketingDrizzleRepository;
+  private readonly drizzleSend?: MarketingSendDrizzleRepository;
 
   /** Dual-path selection; see marketing-drizzle.repository.ts. */
   private drizzleRead() {
@@ -84,11 +92,16 @@ export class MarketingEntitiesService {
 
   /**
    * Packet19-B safe writes ('marketing.writes', flag OFF):
-   * product-assignment closures only. Entity on/off stays
-   * Prisma pinned (provider send + token-bearing connection).
+   * product-assignment closures only. Entity on/off has its
+   * own send-claim closure below, never this selection.
    */
   private drizzleWrite() {
     return marketingDrizzleWrite(this.flags, this.drizzleReads);
+  }
+
+  /** Packet30-D 'marketing.send-claim' selector (flag OFF). */
+  private drizzleSendClaim() {
+    return marketingDrizzleSend(this.flags, this.drizzleSend);
   }
 
   // ── Entity loading ──────────────────────────────────────────────────
@@ -189,6 +202,101 @@ export class MarketingEntitiesService {
     status: 'ACTIVE' | 'PAUSED',
     userId?: string,
   ) {
+    const send = this.drizzleSendClaim();
+    if (send) {
+      // Claim tx: row lock + identical validation + conditional
+      // status flip (exactly one sender). Provider send and the
+      // Prisma secret leg (token load/decrypt/refresh — tokens
+      // never selected by Drizzle) stay outside the tx.
+      let adapter: ReturnType<ProviderAdapterFactory['getAdapter']>;
+      const claim = await send.repository.claimEntityStatus(
+        send.tenantId,
+        level,
+        id,
+        status,
+        { clearArchived: true },
+        (c) => {
+          if (c.deletedFromProvider || c.priorStatus === 'DELETED') {
+            throw new BadRequestException(
+              `This ${level} was deleted at the provider and cannot be re-enabled. Duplicate it in the provider ads manager instead.`,
+            );
+          }
+          if (c.connectionStatus !== 'connected') {
+            throw new BadRequestException(
+              'The ad account connection is not active. Reconnect it first.',
+            );
+          }
+          adapter = this.providerFactory.getAdapter(c.platformSlug);
+          if (!adapter.setEntityStatus) {
+            throw new BadRequestException(
+              `On/off control is not available for ${c.platformSlug} yet.`,
+            );
+          }
+        },
+      );
+      if (!claim) {
+        throw new NotFoundException(
+          level === 'campaign'
+            ? 'Campaign not found'
+            : level === 'adset'
+              ? 'Ad set not found'
+              : 'Ad not found',
+        );
+      }
+      if (!claim.claimed) {
+        // Duplicate of an applied/in-flight claim: no second
+        // provider send, no second audit (pinned divergence).
+        return { ok: true, level, id, status };
+      }
+      try {
+        const connection =
+          await this.prisma.marketingConnection.findFirst({
+            where: { id: claim.connectionId as string },
+          });
+        if (!connection) {
+          throw new Error('connection not found');
+        }
+        await adapter!.withTokenRefresh(
+          connection,
+          (c) => this.connections.getDecryptedToken(c),
+          (connId) => this.connections.refreshLongLivedToken(connId),
+          (token) =>
+            adapter!.setEntityStatus!(
+              token,
+              level,
+              claim.providerEntityId,
+              status,
+              {
+                providerAccountId: claim.providerAccountId,
+                providerParentId: claim.providerParentId,
+              },
+            ),
+        );
+      } catch (err) {
+        await send.repository
+          .revertEntityStatus(send.tenantId, claim, status)
+          .catch(() => undefined);
+        throw new BadRequestException(
+          `Failed to ${status === 'ACTIVE' ? 'enable' : 'pause'} ${level}: ${err instanceof Error ? err.message : 'unknown error'}`,
+        );
+      }
+      await send.repository.finalizeEntityStatus(
+        send.tenantId,
+        level,
+        id,
+        status,
+        {
+          clearArchived: true,
+          audit: {
+            action: `${level}.${status === 'ACTIVE' ? 'enable' : 'pause'}`,
+            entityType: level,
+            actorId: userId,
+            metadata: { provider: claim.platformSlug },
+          },
+        },
+      );
+      return { ok: true, level, id, status };
+    }
     const entity = await this.loadEntity(level, id);
     if (entity.deletedFromProvider || entity.status === 'DELETED') {
       throw new BadRequestException(

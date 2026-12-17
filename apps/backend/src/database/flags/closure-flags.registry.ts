@@ -1437,6 +1437,69 @@ export const CLOSURE_REGISTRY = {
       'order-sms exactly-once closure (packet29, dedupe ON CONFLICT + conditional settle, exact money format) served by Drizzle instead of Prisma.',
     expiry: 'Remove with the order-sms.exactly-once Prisma path at L3.',
   },
+  'rtn.finalize-partial-damage': {
+    owner: 'drizzle-migration',
+    packetId: 'packet30',
+    description:
+      'rtn partial/damage finalize exactly-once owning closure (packet30, stock leaf + conditional dispatch claim whole tx) served by Drizzle instead of Prisma.',
+    expiry: 'Remove with the rtn.finalize-partial-damage Prisma path at L3.',
+  },
+  'dispatch.create': {
+    owner: 'drizzle-migration',
+    packetId: 'packet30',
+    description:
+      'dispatch create exactly-once owning closure (packet30, advisory lock + duplicate check whole tx, exact money) served by Drizzle instead of Prisma.',
+    expiry: 'Remove with the dispatch.create Prisma path at L3.',
+  },
+  'dispatch.update-status': {
+    owner: 'drizzle-migration',
+    packetId: 'packet30',
+    description:
+      'dispatch updateStatus exactly-once owning closure (packet30, conditional claim + stock leaves whole tx) served by Drizzle instead of Prisma.',
+    expiry: 'Remove with the dispatch.update-status Prisma path at L3.',
+  },
+  'stores.category-sync': {
+    owner: 'drizzle-migration',
+    packetId: 'packet30',
+    description:
+      'stores category-sync closure (packet30, recursive CTE chain + mapping ON CONFLICT, provider outside tx) served by Drizzle instead of Prisma.',
+    expiry: 'Remove with the stores.category-sync Prisma path at L3.',
+  },
+  'stores.webhook-ingest': {
+    owner: 'drizzle-migration',
+    packetId: 'packet30',
+    description:
+      'stores webhook-ingest closure (packet30, delivery dedupe claim ON CONFLICT, secrets never selected) served by Drizzle instead of Prisma.',
+    expiry: 'Remove with the stores.webhook-ingest Prisma path at L3.',
+  },
+  'stores.sync-maintenance': {
+    owner: 'drizzle-migration',
+    packetId: 'packet30',
+    description:
+      'stores sync-maintenance closure (packet30, retention purge batches + notify/queue reads) served by Drizzle instead of Prisma.',
+    expiry: 'Remove with the stores.sync-maintenance Prisma path at L3.',
+  },
+  'marketing.send-claim': {
+    owner: 'drizzle-migration',
+    packetId: 'packet30',
+    description:
+      'marketing send-claim exactly-once closure (packet30, conditional status claim, provider send outside tx, tokens never selected) served by Drizzle instead of Prisma.',
+    expiry: 'Remove with the marketing.send-claim Prisma path at L3.',
+  },
+  'coupons.validate-apply': {
+    owner: 'drizzle-migration',
+    packetId: 'packet30',
+    description:
+      'coupons validate/apply exactly-once closure (packet30, FOR UPDATE lock + usage insert whole tx, exact money) served by Drizzle instead of Prisma.',
+    expiry: 'Remove with the coupons.validate-apply Prisma path at L3.',
+  },
+  'checkout-leads.lead-create': {
+    owner: 'drizzle-migration',
+    packetId: 'packet30',
+    description:
+      'checkout-leads lead-create exactly-once closure (packet30, advisory fingerprint dedup + counter whole tx) served by Drizzle instead of Prisma.',
+    expiry: 'Remove with the checkout-leads.lead-create Prisma path at L3.',
+  },
 } as const satisfies Record<string, ClosureDefinition>;
 
 export type ClosureKey = keyof typeof CLOSURE_REGISTRY;

@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto';
-import { ConflictException } from '@nestjs/common';
+import { BadRequestException, ConflictException } from '@nestjs/common';
 import { Prisma } from '@prisma/client';
 import type { DatabaseService } from '../database/database.service';
 
@@ -8,15 +8,15 @@ import type { DatabaseService } from '../database/database.service';
  * tags/suppliers pattern). Covers ONLY the pure admin reads:
  * findAll, findOne, getUsage.
  *
- * MONEY-PATH EXCLUSIONS — deliberately NOT converted, stay on Prisma:
- * - validate(): public storefront pre-checkout check. It returns
- *   value/minOrderValue/percentageCap that feed the checkout discount
- *   the customer is shown/charged, and counts per-customer usage
- *   against the cap. That is the validation money path; it flips only
- *   with the checkout closure, under its own golden proof.
- * - apply(): redemption. A write transaction (SELECT ... FOR UPDATE,
- *   usedCount increment, CouponUsage insert) — never split across
- *   pools, never a read closure.
+ * Packet30-E ('coupons.validate-apply' PROPOSED, flag OFF, not yet
+ * registered): validate() whole read tx (coupon by tenant+code +
+ * per-customer usage count, exact Decimal ::text) and apply()
+ * whole redemption tx (SELECT ... FOR UPDATE tenant+code ->
+ * guards -> usedCount increment -> CouponUsage insert, discount
+ * bound as exact decimal text ::numeric, never float arithmetic;
+ * parallel applies serialise on the coupon row so maxUses /
+ * per-customer caps are exactly-once). Guard messages/order
+ * mirror the Prisma service verbatim.
  * - create/update/remove: CONVERTED packet18a ('coupons.writes',
  *   categories pattern) — admin CRUD only, each ONE read-write
  *   withTenant tx folding code-duplicate / existence pre-checks
@@ -32,7 +32,6 @@ import type { DatabaseService } from '../database/database.service';
  *   update/remove -> P2025 (service maps to NotFound).
  *   notifyBridgeConfigChanged stays in the service, after the
  *   write, outside the tx (external side effect, Prisma order).
- *   validate()/apply() above remain PINNED on Prisma.
  * - Checkout itself (orders.service) fetches the coupon row inside
  *   its own order transaction and does not call this service's reads;
  *   untouched by this batch.
@@ -434,7 +433,7 @@ export class CouponsDrizzleRepository {
     );
   }
 
-  /* ── Writes (packet18a, 'coupons.writes'; validate/apply pinned) ── */
+  /* ── Writes (packet18a, 'coupons.writes') ── */
 
   /** create leg: code pre-check + INSERT, one tx. Plain row (no _count). */
   async create(
@@ -616,5 +615,155 @@ export class CouponsDrizzleRepository {
         rethrowMapped(err);
       }
     }, WRITE_OPTIONS);
+  }
+
+  /* ── Packet30-E validate/apply ('coupons.validate-apply' proposed) ── */
+
+  /** validate leg: coupon + per-customer count, ONE read-only tx. */
+  async validateCoupon(
+    tenantId: string,
+    code: string,
+    customerKey: string | null,
+  ): Promise<
+    | { valid: false; message: string }
+    | {
+        valid: true;
+        coupon: {
+          code: string;
+          type: string;
+          value: Prisma.Decimal;
+          minOrderValue: Prisma.Decimal | null;
+          percentageCap: Prisma.Decimal | null;
+        };
+      }
+  > {
+    return this.database.withTenant(
+      tenantId,
+      async (tx) => {
+        const rows = await tx.query(
+          `SELECT ${COUPON_COLUMNS} FROM "Coupon" c ` +
+            `WHERE c.tenant_id = $1 AND c.code = $2 LIMIT 1`,
+          [tenantId, code],
+        );
+        if (rows.length === 0)
+          return { valid: false as const, message: 'Coupon not found' };
+        const coupon = mapCouponRow(rows[0]);
+        if (!coupon.isActive)
+          return {
+            valid: false as const,
+            message: 'Coupon is no longer active',
+          };
+        if (coupon.maxUses && coupon.usedCount >= coupon.maxUses)
+          return {
+            valid: false as const,
+            message: 'Coupon usage limit reached',
+          };
+        if (coupon.expiresAt && new Date() > coupon.expiresAt)
+          return { valid: false as const, message: 'Coupon has expired' };
+        if (coupon.startsAt && new Date() < coupon.startsAt)
+          return {
+            valid: false as const,
+            message: 'Coupon is not yet active',
+          };
+        if (customerKey && coupon.maxUsesPerCustomer) {
+          const counted = await tx.query(
+            `SELECT count(*)::text AS total FROM "CouponUsage" ` +
+              `WHERE tenant_id = $1 AND "couponId" = $2 AND "userId" = $3`,
+            [tenantId, coupon.id, customerKey],
+          );
+          if (Number(counted[0]?.total ?? 0) >= coupon.maxUsesPerCustomer)
+            return {
+              valid: false as const,
+              message: 'You have reached the usage limit for this coupon',
+            };
+        }
+        return {
+          valid: true as const,
+          coupon: {
+            code: coupon.code,
+            type: coupon.type,
+            value: coupon.value,
+            minOrderValue: coupon.minOrderValue,
+            percentageCap: coupon.percentageCap,
+          },
+        };
+      },
+      READ_OPTIONS,
+    );
+  }
+
+  /**
+   * apply leg: redemption in ONE read-write tx. Row lock first
+   * (tenant+code), guards in Prisma order, conditional-free
+   * increment is safe under the lock, usage insert with exact
+   * discount text. Returns the input discount number unchanged
+   * (API parity); the persisted Decimal(10,2) is String(n)::numeric.
+   */
+  async applyCoupon(
+    tenantId: string,
+    code: string,
+    orderId: string,
+    customerKey: string | null,
+    discountAmount?: number,
+  ): Promise<{ success: true; discount: number }> {
+    const actualDiscount = discountAmount ?? 0;
+    const discountText = decParam(actualDiscount);
+    return this.database.withTenant(
+      tenantId,
+      async (tx) => {
+        const rows = await tx.query(
+          `SELECT ${COUPON_COLUMNS} FROM "Coupon" c ` +
+            `WHERE c.tenant_id = $1 AND c.code = $2 LIMIT 1 FOR UPDATE`,
+          [tenantId, code],
+        );
+        if (rows.length === 0)
+          throw new BadRequestException('Coupon not found');
+        const coupon = mapCouponRow(rows[0]);
+        if (!coupon.isActive)
+          throw new BadRequestException('Coupon is no longer active');
+        if (coupon.maxUses && coupon.usedCount >= coupon.maxUses)
+          throw new BadRequestException('Coupon usage limit reached');
+        if (coupon.expiresAt && new Date() > coupon.expiresAt)
+          throw new BadRequestException('Coupon has expired');
+        if (coupon.startsAt && new Date() < coupon.startsAt)
+          throw new BadRequestException('Coupon is not yet active');
+        if (customerKey && coupon.maxUsesPerCustomer) {
+          const counted = await tx.query(
+            `SELECT count(*)::text AS total FROM "CouponUsage" ` +
+              `WHERE tenant_id = $1 AND "couponId" = $2 AND "userId" = $3`,
+            [tenantId, coupon.id, customerKey],
+          );
+          if (Number(counted[0]?.total ?? 0) >= coupon.maxUsesPerCustomer)
+            throw new BadRequestException(
+              'Per-customer usage limit reached',
+            );
+        }
+        try {
+          await tx.query(
+            `UPDATE "Coupon" SET "usedCount" = "usedCount" + 1, ` +
+              `"updatedAt" = ${NOW_UTC} ` +
+              `WHERE tenant_id = $1 AND id = $2 RETURNING id`,
+            [tenantId, coupon.id],
+          );
+          await tx.query(
+            `INSERT INTO "CouponUsage" ` +
+              `(tenant_id, id, "couponId", "orderId", "userId", discount, "usedAt") ` +
+              `VALUES ($1, $2, $3, $4, $5, $6::numeric, ${NOW_UTC})`,
+            [
+              tenantId,
+              randomUUID(),
+              coupon.id,
+              orderId,
+              customerKey,
+              discountText,
+            ],
+          );
+        } catch (err) {
+          rethrowMapped(err);
+        }
+        return { success: true as const, discount: actualDiscount };
+      },
+      WRITE_OPTIONS,
+    );
   }
 }

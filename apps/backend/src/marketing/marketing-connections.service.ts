@@ -16,6 +16,10 @@ import {
   marketingDrizzleRead,
   marketingDrizzleWrite,
 } from './marketing-drizzle.repository';
+import {
+  MarketingSendDrizzleRepository,
+  marketingDrizzleSend,
+} from './marketing-send-drizzle.repository';
 import { EncryptionService } from '../common/utils/encryption';
 import { MarketingPlatformsService } from './marketing-platforms.service';
 import { ProviderAdapterFactory } from './provider-factory';
@@ -67,9 +71,13 @@ export class MarketingConnectionsService {
     this.drizzleReads = database
       ? new MarketingDrizzleRepository(database)
       : undefined;
+    this.drizzleSend = database
+      ? new MarketingSendDrizzleRepository(database)
+      : undefined;
   }
 
   private readonly drizzleReads?: MarketingDrizzleRepository;
+  private readonly drizzleSend?: MarketingSendDrizzleRepository;
 
   private drizzleRead() {
     return marketingDrizzleRead(this.flags, this.drizzleReads);
@@ -79,11 +87,17 @@ export class MarketingConnectionsService {
    * Packet19-B safe writes ('marketing.writes', flag OFF):
    * ad-account add/update/remove/disconnect + campaign
    * name/archive only. Connection create/update/disconnect/
-   * remove, discover, token refresh and campaign pause/resume
-   * stay Prisma pinned (secrets/tokens/provider sends).
+   * remove and token refresh stay Prisma pinned
+   * (secrets/tokens); discover + campaign pause/resume have
+   * their own send-claim closure below.
    */
   private drizzleWrite() {
     return marketingDrizzleWrite(this.flags, this.drizzleReads);
+  }
+
+  /** Packet30-D 'marketing.send-claim' selector (flag OFF). */
+  private drizzleSendClaim() {
+    return marketingDrizzleSend(this.flags, this.drizzleSend);
   }
 
   async create(dto: CreateConnectionDto, userId?: string) {
@@ -411,6 +425,54 @@ export class MarketingConnectionsService {
   }
 
   async discoverAdAccounts(dto: { connectionId: string }, userId?: string) {
+    const send = this.drizzleSendClaim();
+    if (send) {
+      // Secret-free connection read; token load/decrypt stays
+      // on the Prisma secret leg, provider list outside any
+      // tx, then one locked apply tx (exactly-once creates).
+      const conn = await send.repository.discoverConnection(
+        send.tenantId,
+        dto.connectionId,
+      );
+      if (!conn) throw new NotFoundException('Connection not found');
+      assertAttributionFeature(this.entitlements, conn.platformSlug);
+      const secret = await this.prisma.marketingConnection.findFirst({
+        where: { id: dto.connectionId },
+      });
+      if (!secret) throw new NotFoundException('Connection not found');
+      const token = this.encryption.decrypt(secret.accessTokenEnc);
+      const adapter = this.providerFactory.getAdapter(
+        conn.platformSlug ?? 'facebook',
+      );
+      let accounts;
+      try {
+        accounts = await adapter.listAdAccounts(token);
+      } catch (err) {
+        throw new BadRequestException(
+          `Failed to list ad accounts: ${err instanceof Error ? err.message : 'unknown error'}`,
+        );
+      }
+      const applied = await send.repository.applyDiscoveredAccounts(
+        send.tenantId,
+        dto.connectionId,
+        accounts,
+        userId,
+      );
+      for (const skip of applied.skippedOtherConnection) {
+        this.logger.warn(
+          `Skipping ad account ${skip.providerAccountId}: already connected under connection ${skip.existingConnectionId}`,
+        );
+      }
+      for (const providerAccountId of applied.skippedNoCurrency) {
+        this.logger.warn(
+          `Skipping ad account ${providerAccountId} (${accounts.find((a) => a.id === providerAccountId)?.name}): provider returned no currency`,
+        );
+      }
+      return {
+        discovered: applied.results.length,
+        adAccounts: applied.results,
+      };
+    }
     const connection = await this.prisma.marketingConnection.findFirst({
       where: { id: dto.connectionId },
       include: { platform: true },
@@ -1230,6 +1292,71 @@ export class MarketingConnectionsService {
     status: 'PAUSED' | 'ACTIVE',
     userId?: string,
   ) {
+    const send = this.drizzleSendClaim();
+    if (send) {
+      // Claim tx (conditional flip, exactly one sender);
+      // provider send + Prisma secret leg outside the tx.
+      const verb = status === 'PAUSED' ? 'pause' : 'resume';
+      const claim = await send.repository.claimEntityStatus(
+        send.tenantId,
+        'campaign',
+        campaignId,
+        status,
+        { clearArchived: false },
+        (c) => {
+          if (!c.connectionId) {
+            throw new BadRequestException('Campaign not found');
+          }
+        },
+      );
+      if (!claim) throw new BadRequestException('Campaign not found');
+      if (!claim.claimed) return { ok: true, status };
+      try {
+        const secret = await this.prisma.marketingConnection.findFirst({
+          where: { id: claim.connectionId as string },
+        });
+        if (!secret) throw new Error('connection not found');
+        const { token } = this.getDecryptedToken(secret);
+        const adapter = this.providerFactory.getAdapter(
+          claim.platformSlug ?? 'facebook',
+        );
+        if (adapter.setEntityStatus) {
+          await adapter.setEntityStatus(
+            token,
+            'campaign',
+            claim.providerEntityId,
+            status,
+            { providerAccountId: claim.providerAccountId },
+          );
+        } else if (status === 'PAUSED') {
+          await adapter.pauseCampaign(token, claim.providerEntityId);
+        } else {
+          await adapter.resumeCampaign(token, claim.providerEntityId);
+        }
+      } catch (err) {
+        await send.repository
+          .revertEntityStatus(send.tenantId, claim, status)
+          .catch(() => undefined);
+        throw new BadRequestException(
+          `Failed to ${verb} campaign: ${err instanceof Error ? err.message : 'unknown error'}`,
+        );
+      }
+      await send.repository.finalizeEntityStatus(
+        send.tenantId,
+        'campaign',
+        campaignId,
+        status,
+        {
+          clearArchived: false,
+          audit: {
+            action: `campaign.${verb}`,
+            entityType: 'campaign',
+            actorId: userId,
+          },
+        },
+      );
+      return { ok: true, status };
+    }
     const campaign = await this.prisma.marketingCampaign.findFirst({
       where: { id: campaignId },
       include: { adAccount: { include: { connection: { include: { platform: true } } } } },

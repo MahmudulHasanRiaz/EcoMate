@@ -46,14 +46,10 @@ import { getTenantContext, requireTenantId } from '../tenancy/tenant-context';
  * only at the $transaction boundary, flag OFF = Prisma path
  * byte-identical. No leg splits pools.
  *
- * REFUSED (stay Prisma even flag-ON, selection never picks
- * them): partial finalize (restoreForReturnOrder has no SQL
- * leaf — claim-aware managed/physical/costing restore,
- * ~500 transitive lines) and any damage finalize
- * (persistDispatchDamage + restoreForReturnItems cumulative
- * settlement, no SQL leaf). Converting those stock legs
- * alone would split exactly-once from the owning tx; they
- * need their own leaf packet first.
+ * Partial finalize and any damage finalize were REFUSED
+ * here (no SQL leaf); packet30-A built that leaf +
+ * whole-tx closure 'rtn.finalize-partial-damage' in
+ * rtn-finalize-partial-drizzle.repository.ts.
  *
  * Exactly-once: create locks the ORIGINAL order FOR UPDATE
  * (tenant-predicated) — parallel creators serialise, loser

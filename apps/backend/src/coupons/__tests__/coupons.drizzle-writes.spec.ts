@@ -14,6 +14,7 @@ const TENANT_ID = '11111111-2222-4333-8444-555555555555';
 const REGISTRY = {
   'coupons.reads': { owner: 'drizzle-migration', description: 't', expiry: 't' },
   'coupons.writes': { owner: 'drizzle-migration', description: 't', expiry: 't' },
+  'coupons.validate-apply': { owner: 'drizzle-migration', description: 'packet30e proposed (not enabled here)', expiry: 't' },
 };
 const rawRow = {
   tenantId: TENANT_ID, id: 'cpn-1', code: 'EID10', type: 'percentage',

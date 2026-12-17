@@ -17,6 +17,7 @@
  */
 import {
   BadRequestException,
+  Inject,
   Injectable,
   Logger,
   Optional,
@@ -48,6 +49,13 @@ import { WebhookHealService } from './webhook-heal.service';
 import { CheckoutLeadsService } from '../../checkout-leads/checkout-leads.service';
 import { normalizePhone } from '../../common/utils/phone-utils';
 import { extractExternalAttribution } from '../orders/external-attribution';
+import { DATABASE_SERVICE } from '../../database/database.module';
+import type { DatabaseService } from '../../database/database.service';
+import { CLOSURE_FLAGS, type ClosureFlagsService } from '../../database/flags';
+import {
+  StoresSyncIngestDrizzleRepository,
+  storesWebhookIngest,
+} from '../stores-sync-ingest-drizzle.repository';
 
 /**
  * Order topics across providers (`orders/create` Shopify, `order.created`
@@ -170,7 +178,25 @@ export class StoreWebhookService {
     // strict:false lookup resolves with NO StoresModule change.
     @Optional() private readonly checkoutLeads?: CheckoutLeadsService,
     @Optional() private readonly moduleRef?: ModuleRef,
-  ) {}
+    // Packet30-C ('stores.webhook-ingest', flag OFF): gate/
+    // dedupe/mapping legs dual-path; credential read, HMAC
+    // verify and enqueue stay outside any tx. Trailing
+    // @Optional so positional spec constructions keep working.
+    @Optional() @Inject(DATABASE_SERVICE) database?: DatabaseService,
+    @Optional()
+    @Inject(CLOSURE_FLAGS)
+    private flags?: ClosureFlagsService,
+  ) {
+    this.drizzleRepo = database
+      ? new StoresSyncIngestDrizzleRepository(database)
+      : undefined;
+  }
+
+  private readonly drizzleRepo?: StoresSyncIngestDrizzleRepository;
+
+  private drizzle() {
+    return storesWebhookIngest(this.flags, this.drizzleRepo);
+  }
 
   /** Lazy CheckoutLeadsService (direct in tests, ModuleRef in prod). */
   private checkoutLeadsSvc(): CheckoutLeadsService | null {
@@ -241,7 +267,10 @@ export class StoreWebhookService {
     skipReason?: string;
     ecomate_order_number?: string;
   }> {
-    const store = await this.prisma.store.findUnique({ where: { id: storeKey } });
+    const dzStore = this.drizzle();
+    const store: any = dzStore
+      ? await dzStore.repository.webhookStore(dzStore.tenantId, storeKey)
+      : await this.prisma.store.findUnique({ where: { id: storeKey } });
     // Unknown store, NATIVE kind, or disconnected → identical generic 401
     // (no oracle for probing store ids or connection state).
     if (!store || (store as any).kind === 'NATIVE' || (store as any).status === 'DISCONNECTED') {
@@ -322,20 +351,43 @@ export class StoreWebhookService {
     // unique (the row's sole unique besides its PK), i.e. a duplicate:
     // bump the counter, do NOT re-enqueue (BR-12). Any other error
     // still propagates — a DB failure must never ack as a duplicate.
-    try {
-      await this.prisma.storeWebhookDelivery.create({
-        data: {
+    // Packet30-C flag-ON: one atomic claim (see repository);
+    // inserted=false is the duplicate branch below.
+    const dzClaim = this.drizzle();
+    let duplicateDelivery = false;
+    if (dzClaim) {
+      const claim = await dzClaim.repository.claimWebhookDelivery(
+        dzClaim.tenantId,
+        {
           storeId: store.id,
           deliveryKey,
           topic: verification.topic ?? null,
         },
-      });
+      );
+      duplicateDelivery = !claim.inserted;
+    }
+    try {
+      if (!dzClaim) {
+        await this.prisma.storeWebhookDelivery.create({
+          data: {
+            storeId: store.id,
+            deliveryKey,
+            topic: verification.topic ?? null,
+          },
+        });
+      } else if (duplicateDelivery) {
+        throw Object.assign(new Error('duplicate delivery'), {
+          code: 'P2002',
+        });
+      }
     } catch (err) {
       if ((err as any)?.code !== 'P2002') throw err;
-      await this.prisma.storeWebhookDelivery.update({
-        where: { deliveryKey },
-        data: { occurrences: { increment: 1 } },
-      });
+      if (!dzClaim) {
+        await this.prisma.storeWebhookDelivery.update({
+          where: { deliveryKey },
+          data: { occurrences: { increment: 1 } },
+        });
+      }
       // Dual-number tracking (Boss 2026-12-15): a duplicate/replayed
       // custom delivery acks with the EcoMate order number when the
       // order is already ingested — the starter captures it from the
@@ -440,13 +492,18 @@ export class StoreWebhookService {
         provider: 'woocommerce',
       });
       if (decision.action === 'skip') {
-        const mapping = await this.prisma.storeOrderMapping.findUnique({
-          where: {
-            storeId_externalOrderId: { storeId: store.id, externalOrderId: normalized.externalId },
-          },
-          select: { orderId: true },
-        });
-        if (!mapping) {
+        const dzMap = this.drizzle();
+        const mappingExists = dzMap
+          ? await dzMap.repository.orderMappingExists(
+              dzMap.tenantId, store.id, normalized.externalId,
+            )
+          : !!(await this.prisma.storeOrderMapping.findUnique({
+              where: {
+                storeId_externalOrderId: { storeId: store.id, externalOrderId: normalized.externalId },
+              },
+              select: { orderId: true },
+            }));
+        if (!mappingExists) {
           this.logger.log(
             `webhook ${slug}: skipped ${topic || '(unknown)'} for unseen order ${normalized.externalId} (${decision.reason})`,
           );
@@ -536,15 +593,18 @@ export class StoreWebhookService {
         payload as Record<string, unknown>,
       ).externalId;
       if (!externalId || externalId === 'unknown') return undefined;
-      const mapping = await this.prisma.storeOrderMapping.findUnique({
-        where: {
-          storeId_externalOrderId: { storeId, externalOrderId: externalId },
-        },
-        include: { order: { select: { displayId: true } } },
-      });
-      const number = String(
-        (mapping as any)?.order?.displayId ?? '',
-      ).trim();
+      const dzAck = this.drizzle();
+      const displayId = dzAck
+        ? await dzAck.repository.orderMappingDisplayId(
+            dzAck.tenantId, storeId, externalId,
+          )
+        : ((await this.prisma.storeOrderMapping.findUnique({
+            where: {
+              storeId_externalOrderId: { storeId, externalOrderId: externalId },
+            },
+            include: { order: { select: { displayId: true } } },
+          })) as any)?.order?.displayId;
+      const number = String(displayId ?? '').trim();
       return number || undefined;
     } catch {
       return undefined;
@@ -592,6 +652,12 @@ export class StoreWebhookService {
     sku: string,
   ): Promise<{ productId?: string; variantId?: string }> {
     if (!sku) return {};
+    const dzSku = this.drizzle();
+    if (dzSku) {
+      return dzSku.repository
+        .resolveBridgeSku(dzSku.tenantId, storeId, sku)
+        .catch(() => ({}));
+    }
     const mapped = await (this.prisma as any).storeSkuMapping
       ?.findUnique({ where: { storeId_sku: { storeId, sku } } })
       .catch(() => null);
@@ -873,12 +939,18 @@ export class StoreWebhookService {
     // Defensive delegate access (same pattern as the failure recorder):
     // a generated client without the mapping delegate degrades to
     // "unlinked" instead of throwing the intake.
-    const mapping = await (this.prisma as any).storeProductMapping
-      ?.findUnique({
-        where: { storeId_externalId: { storeId: store.id, externalId: remoteId } },
-        select: { productId: true },
-      })
-      .catch(() => null);
+    const dzProd = this.drizzle();
+    const mapping = dzProd
+      ? await dzProd.repository
+          .productMappingProductId(dzProd.tenantId, store.id, remoteId)
+          .then((productId) => (productId ? { productId } : null))
+          .catch(() => null)
+      : await (this.prisma as any).storeProductMapping
+          ?.findUnique({
+            where: { storeId_externalId: { storeId: store.id, externalId: remoteId } },
+            select: { productId: true },
+          })
+          .catch(() => null);
     if (!mapping?.productId) {
       this.logger.log(
         `webhook ${slug}: product topic ${topic} for store ${store.id} — remote product ${remoteId} is not linked to EcoMate, no sync job (picked up by the next sync's drift check if linked later)`,

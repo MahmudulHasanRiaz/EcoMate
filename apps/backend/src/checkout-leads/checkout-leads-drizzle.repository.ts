@@ -1,3 +1,4 @@
+import { randomUUID } from 'node:crypto';
 import { BadRequestException, NotFoundException } from '@nestjs/common';
 import type { DatabaseService } from '../database/database.service';
 import { LEAD_STATUS } from './checkout-lead.constants';
@@ -19,13 +20,16 @@ import { LEAD_STATUS } from './checkout-lead.constants';
  * Writes (packet18c, 'checkout-leads.writes'): fingerprint
  * dedup update, updateStatus, assign, bulkAssign, bulkStatus —
  * each one read-write withTenant tx folding its 404/guard legs.
- * EXCLUSIONS — deliberately NOT converted, stay on Prisma pinned:
- * - Lead create + displayId counter (exactly-once sequence),
- *   generateOrderDisplayId, and convertToOrder (order/stock/
- *   payment/journal/tracking money closure) — a write closure
- *   must never split across pools.
- * - The tracking Lead/Purchase capture reads inside upsert/
- *   convertToOrder stay Prisma with their write closures.
+ * Packet30-E ('checkout-leads.lead-create' PROPOSED, flag OFF):
+ * lead create whole tx — advisory-locked fingerprint dedup
+ * (select FOR UPDATE + update) OR displayId counter upsert +
+ * insert, ONE tx (Prisma minted the counter in its own tx then
+ * created; parallel same-fingerprint creates could duplicate).
+ * fireLeadEvent cooldown + SKU reads join as one read tx;
+ * tracking capture itself stays its own closure (async,
+ * post-create, both paths). convertToOrder pre/post legs join
+ * the existing 'checkout-leads.convert' closure (packet30-E,
+ * convert repository).
  *
  * PII pinning: name/phone/email/address/items/payload are returned
  * byte-for-byte as the Prisma path returns them — no masking, no
@@ -360,6 +364,16 @@ function rethrowMapped(err: unknown): never {
   throw err;
 }
 
+export interface FingerprintUpdateInput {
+  name?: string;
+  email?: string;
+  address?: unknown;
+  items?: unknown;
+  paymentMethod?: string;
+  ctxId?: string;
+  mergePayload: (existing: unknown) => unknown;
+}
+
 export class CheckoutLeadsDrizzleRepository {
   constructor(private readonly database: Pick<DatabaseService, 'withTenant'>) {}
 
@@ -578,13 +592,11 @@ export class CheckoutLeadsDrizzleRepository {
 
   // ── Writes (packet18c, 'checkout-leads.writes') ────────────────
   // PII (phone/email/address/items/payload) bound-params only,
-  // never logged. PINNED on Prisma: convertToOrder (order +
-  // payment + stock + journal money closure), lead create +
-  // displayId counter (exactly-once sequence) and
-  // generateOrderDisplayId. The fingerprint-update leg below is
-  // sequential check-then-update exactly as Prisma ran it; a miss
-  // returns null and the service falls through to the pinned
-  // Prisma create (no atomicity existed to split).
+  // never logged. The fingerprint-update leg below is sequential
+  // check-then-update exactly as Prisma ran it; a miss returns
+  // null and the service falls through to create (Prisma pinned
+  // create, or packet30-E createLeadAtomic when its proposed
+  // flag is on — that path never reaches this leg).
 
   /**
    * Fingerprint dedup update: PENDING lead with this fingerprint
@@ -596,23 +608,27 @@ export class CheckoutLeadsDrizzleRepository {
   async updateByFingerprint(
     tenantId: string,
     fingerprint: string,
-    input: {
-      name?: string;
-      email?: string;
-      address?: unknown;
-      items?: unknown;
-      paymentMethod?: string;
-      ctxId?: string;
-      mergePayload: (existing: unknown) => unknown;
-    },
+    input: FingerprintUpdateInput,
   ): Promise<CheckoutLeadRow | null> {
     return this.database.withTenant(
       tenantId,
-      async (tx) => {
+      (tx) => this.updateFingerprintInTx(tx, tenantId, fingerprint, input, false),
+      WRITE_OPTIONS,
+    );
+  }
+
+  private async updateFingerprintInTx(
+    tx: { query: (sql: string, params?: unknown[]) => Promise<Record<string, unknown>[]> },
+    tenantId: string,
+    fingerprint: string,
+    input: FingerprintUpdateInput,
+    lock: boolean,
+  ): Promise<CheckoutLeadRow | null> {
         const existing = await tx.query(
           `SELECT l.id, l.payload FROM "CheckoutLead" AS l ` +
             `WHERE l.tenant_id = $1 AND l.fingerprint = $2 ` +
-            `AND l.status = $3 ORDER BY l.id ASC LIMIT 1`,
+            `AND l.status = $3 ORDER BY l.id ASC LIMIT 1` +
+            (lock ? ` FOR UPDATE` : ``),
           [tenantId, fingerprint, 'PENDING'],
         );
         if (existing.length === 0) return null;
@@ -665,9 +681,6 @@ export class CheckoutLeadsDrizzleRepository {
         );
         if (rows.length === 0) return null;
         return mapLead(rows[0]);
-      },
-      WRITE_OPTIONS,
-    );
   }
 
   /** updateStatus: 404 -> CONVERTED guard -> UPDATE, one tx. */
@@ -814,6 +827,144 @@ export class CheckoutLeadsDrizzleRepository {
         return rows.length;
       },
       WRITE_OPTIONS,
+    );
+  }
+
+  /* ── Packet30-E lead-create ('checkout-leads.lead-create' proposed) ── */
+
+  /**
+   * Whole upsert-create in ONE read-write tx: fingerprint
+   * advisory lock (exactly-once dedup even when no row exists
+   * yet to FOR UPDATE) -> dedup update, else OrderCounter
+   * upsert (LEAD-YYMMDD/ORD) + lead insert with the minted
+   * displayId. Counter + insert commit/roll back together —
+   * no burned seq, no duplicate displayId. PII bound only.
+   */
+  async createLeadAtomic(
+    tenantId: string,
+    input: {
+      phone?: string;
+      name?: string;
+      email?: string;
+      address?: unknown;
+      items?: unknown;
+      paymentMethod?: string;
+      fingerprint?: string;
+      ctxId?: string;
+      /** 'LEAD-YYMMDD' counter date key + 'LEAD-YYMMDD' prefix. */
+      counterDateKey: string;
+      mergePayload: (existing: unknown) => unknown;
+    },
+  ): Promise<{ lead: CheckoutLeadRow; created: boolean }> {
+    return this.database.withTenant(
+      tenantId,
+      async (tx) => {
+        if (input.fingerprint) {
+          await tx.query(
+            `SELECT pg_advisory_xact_lock(hashtext($1))`,
+            [`checkout-lead:${tenantId}:${input.fingerprint}`],
+          );
+          const updated = await this.updateFingerprintInTx(
+            tx,
+            tenantId,
+            input.fingerprint,
+            input,
+            true,
+          );
+          if (updated) return { lead: updated, created: false };
+        }
+        const counter = await tx.query(
+          `INSERT INTO "OrderCounter" (tenant_id, date, family, seq) ` +
+            `VALUES ($1, $2, 'ORD', 1) ` +
+            `ON CONFLICT (tenant_id, date, family) ` +
+            `DO UPDATE SET seq = "OrderCounter".seq + 1 RETURNING seq`,
+          [tenantId, input.counterDateKey],
+        );
+        const seq = Number(counter[0].seq);
+        const displayId =
+          `${input.counterDateKey}-${String(seq).padStart(4, '0')}`;
+        const payload = input.mergePayload(null);
+        const json = (v: unknown) =>
+          v === undefined || v === null ? null : JSON.stringify(v);
+        try {
+          const rows = await tx.query(
+            `INSERT INTO "CheckoutLead" AS l ` +
+              `(tenant_id, id, "displayId", phone, name, email, address, ` +
+              `items, payload, "paymentMethod", status, fingerprint, ` +
+              `"ctxId", occurrences, "firstSeenAt", "lastSeenAt", ` +
+              `"createdAt", "updatedAt") ` +
+              `VALUES ($1, $2, $3, $4, $5, $6, $7::jsonb, $8::jsonb, ` +
+              `$9::jsonb, $10, 'PENDING', $11, $12, 1, ${NOW_UTC}, ` +
+              `${NOW_UTC}, ${NOW_UTC}, ${NOW_UTC}) ` +
+              `RETURNING ${LEAD_COLUMNS}`,
+            [
+              tenantId,
+              randomUUID(),
+              displayId,
+              input.phone ?? null,
+              input.name ?? null,
+              input.email ?? null,
+              json(input.address),
+              json(input.items),
+              json(payload),
+              input.paymentMethod ?? null,
+              input.fingerprint ?? null,
+              input.ctxId ?? null,
+            ],
+          );
+          return { lead: mapLead(rows[0]), created: true };
+        } catch (err) {
+          rethrowMapped(err);
+        }
+      },
+      WRITE_OPTIONS,
+    );
+  }
+
+  /**
+   * fireLeadEvent reads in ONE read-only tx: 1h Lead cooldown
+   * (TrackingSnapshot payload customer.phone, bound param) then,
+   * only if not cooling down, product SKU lookup for content_ids.
+   * Capture write stays TrackingCaptureService (own closure).
+   */
+  async leadEventReads(
+    tenantId: string,
+    phone: string,
+    since: Date,
+    itemIds: string[],
+  ): Promise<{
+    recent: boolean;
+    products: { id: string; sku: string | null }[];
+  }> {
+    return this.database.withTenant(
+      tenantId,
+      async (tx) => {
+        const recent = await tx.query(
+          `SELECT id FROM "TrackingSnapshot" ` +
+            `WHERE tenant_id = $1 AND "eventType" = 'Lead' ` +
+            `AND payload #>> '{customer,phone}' = $2 ` +
+            `AND "createdAt" >= ($3::timestamptz AT TIME ZONE 'UTC') ` +
+            `LIMIT 1`,
+          [tenantId, phone, since.toISOString()],
+        );
+        if (recent.length > 0) return { recent: true, products: [] };
+        const products =
+          itemIds.length > 0
+            ? await tx.query(
+                `SELECT id, sku FROM "Product" ` +
+                  `WHERE tenant_id = $1 AND id = ANY($2::text[])`,
+                [tenantId, itemIds],
+              )
+            : [];
+        return {
+          recent: false,
+          products: products.map((r) => ({
+            id: r.id as string,
+            sku: (r.sku as string | null) ?? null,
+          })),
+        };
+      },
+      READ_OPTIONS,
     );
   }
 }

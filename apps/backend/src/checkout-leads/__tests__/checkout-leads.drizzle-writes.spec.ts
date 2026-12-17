@@ -12,6 +12,8 @@ const TENANT_ID = '11111111-2222-4333-8444-555555555555';
 const REGISTRY = {
   'checkout-leads.reads': { owner: 'drizzle-migration', description: 't', expiry: 't' },
   'checkout-leads.writes': { owner: 'drizzle-migration', description: 't', expiry: 't' },
+  'checkout-leads.lead-create': { owner: 'drizzle-migration', description: 'packet30e proposed (not enabled here)', expiry: 't' },
+  'checkout-leads.convert': { owner: 'drizzle-migration', description: 't', expiry: 't' },
 };
 const leadRow = {
   tenantId: TENANT_ID, id: 'lead-1', displayId: 'LEAD-1',

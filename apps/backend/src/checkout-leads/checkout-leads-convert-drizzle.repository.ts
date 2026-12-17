@@ -33,11 +33,16 @@ import {
  * Packet28-B — checkout-leads.convertToOrder OWNING closure,
  * dual-path flag OFF ('checkout-leads.convert', granular key;
  * requires 'tracking.capture'). The whole conversion tx runs in
- * ONE withTenant money tx; CheckoutLeadsService keeps ALL pre-tx
- * logic shared (lead load + PENDING gate, phone normalise,
- * initial status, displayId counter mint in its own tx, user
- * name, findOrCreateCustomer autocommit, address/division
- * resolution, attribution snapshot) plus, on the Drizzle path
+ * ONE withTenant money tx. Packet30-E: the pre-tx DB legs join
+ * this closure — lead load, initial status, user name and
+ * marketing-session fallback in ONE read-only tx
+ * (convertPreReads), the ORD displayId counter minted INSIDE
+ * the convert tx after the claim (loser burns no seq; rollback
+ * reuses it), and the post-commit journal payment read
+ * (paymentsForJournal). Service keeps phone normalise,
+ * findOrCreateCustomer autocommit (customers module, both
+ * paths), address/division resolution, attribution snapshot,
+ * plus, on the Drizzle path
  * only, precomputed canonical-channel + tracking config snapshot
  * (read-only legs the Prisma path runs inside its tx —
  * packet26-B precompute pattern; flag OFF byte-identical) and
@@ -109,7 +114,9 @@ export interface LeadConvertContext {
   leadCtxId: string | null;
   userId: string;
   userName: string;
-  displayId: string;
+  /** Null when counterDateKey mints it inside the tx (packet30-E). */
+  displayId: string | null;
+  counterDateKey?: string;
   initialStatus: { id: string; name: string };
   items: {
     productId?: string | null;
@@ -233,6 +240,25 @@ export class CheckoutLeadsConvertDrizzleRepository {
       throw new ConflictException('Only PENDING leads can be converted');
     }
 
+    // Packet30-E: mint ORD displayId inside this tx (after the
+    // claim, so a parallel loser burns no sequence).
+    let displayId = ctx.displayId;
+    if (ctx.counterDateKey) {
+      const counter = await tx.query(
+        `INSERT INTO "OrderCounter" (tenant_id, date, family, seq) ` +
+          `VALUES ($1, $2, 'ORD', 1) ` +
+          `ON CONFLICT (tenant_id, date, family) ` +
+          `DO UPDATE SET seq = "OrderCounter".seq + 1 RETURNING seq`,
+        [tenantId, ctx.counterDateKey],
+      );
+      displayId =
+        `ORD-${ctx.counterDateKey}-` +
+        String(Number(counter[0].seq)).padStart(4, '0');
+    }
+    if (!displayId) {
+      throw new BadRequestException('Missing order displayId');
+    }
+
     // Exact money (service float reduce stays the Prisma path).
     let subtotal = ZERO;
     for (const i of ctx.items) {
@@ -294,7 +320,7 @@ export class CheckoutLeadsConvertDrizzleRepository {
       [
         tenantId,
         orderId,
-        ctx.displayId,
+        displayId,
         ctx.resolvedCustomerId,
         ctx.initialStatus.id,
         persist(subtotal),
@@ -394,7 +420,7 @@ export class CheckoutLeadsConvertDrizzleRepository {
         productId: item.productId,
         variantId: item.variantId,
         quantity: item.quantity,
-        reference: ctx.displayId,
+        reference: displayId,
         orderId,
         orderItemId: item.id,
       });
@@ -516,7 +542,7 @@ export class CheckoutLeadsConvertDrizzleRepository {
         guestPhone: ctx.guestPhone,
         customerEmail: ctx.leadEmail,
         id: orderId,
-        displayId: ctx.displayId,
+        displayId,
         total: Number(total.toString()),
         trackingSessionId: ctx.leadCtxId,
         createdAt,
@@ -584,5 +610,100 @@ export class CheckoutLeadsConvertDrizzleRepository {
         `Only ${available} unit(s) of "${product.name as string}" are in stock (requested ${item.quantity})`,
       );
     }
+  }
+
+  /**
+   * Packet30-E pre-reads in ONE read-only tx: lead (convert
+   * fields), initial order status, staff name, marketing
+   * session by lead ctxId. Null lead/status keep the service's
+   * exact NotFound/BadRequest. Tenant predicate everywhere
+   * (Prisma relied on RLS; narrowing only).
+   */
+  async convertPreReads(
+    tenantId: string,
+    leadId: string,
+    userId: string,
+  ): Promise<{
+    lead: Record<string, unknown> | null;
+    initialStatus: { id: string; name: string } | null;
+    userData: { firstName: string; lastName: string } | null;
+    sessionFallback: Record<string, unknown> | null;
+  }> {
+    return this.database.withTenant(
+      tenantId,
+      async (tx) => {
+        const leads = await tx.query(
+          `SELECT id, "displayId", phone, name, email, address, items, ` +
+            `payload, "paymentMethod", status, fingerprint, "ctxId", ` +
+            `occurrences, "convertedOrderId" FROM "CheckoutLead" ` +
+            `WHERE tenant_id = $1 AND id = $2 LIMIT 1`,
+          [tenantId, leadId],
+        );
+        const lead = leads[0] ?? null;
+        const statuses = await tx.query(
+          `SELECT id, name FROM "OrderStatus" ` +
+            `WHERE tenant_id = $1 AND "isInitial" = true ` +
+            `ORDER BY "sortOrder" ASC, id ASC LIMIT 1`,
+          [tenantId],
+        );
+        const users = await tx.query(
+          `SELECT "firstName", "lastName" FROM "User" ` +
+            `WHERE tenant_id = $1 AND id = $2 LIMIT 1`,
+          [tenantId, userId],
+        );
+        let sessionFallback: Record<string, unknown> | null = null;
+        if (lead?.ctxId) {
+          const sessions = await tx.query(
+            `SELECT "utmSource", "utmMedium", "utmCampaign", ` +
+              `"utmContent", "utmTerm", referrer, "landingUrl", ` +
+              `"clickId", fbclid, ip, "userAgent", ` +
+              `("startedAt" AT TIME ZONE 'UTC') AS "startedAt" ` +
+              `FROM "MarketingSession" ` +
+              `WHERE tenant_id = $1 AND "sessionToken" = $2 LIMIT 1`,
+            [tenantId, lead.ctxId],
+          );
+          sessionFallback = sessions[0] ?? null;
+        }
+        return {
+          lead,
+          initialStatus: statuses[0]
+            ? {
+                id: statuses[0].id as string,
+                name: statuses[0].name as string,
+              }
+            : null,
+          userData: users[0]
+            ? {
+                firstName: users[0].firstName as string,
+                lastName: users[0].lastName as string,
+              }
+            : null,
+          sessionFallback,
+        };
+      },
+      { accessMode: 'read-only', operationClass: 'read' } as const,
+    );
+  }
+
+  /** Packet30-E post-commit journal payment read (id/status). */
+  async paymentsForJournal(
+    tenantId: string,
+    orderId: string,
+  ): Promise<{ id: string; status: string }[]> {
+    return this.database.withTenant(
+      tenantId,
+      async (tx) => {
+        const rows = await tx.query(
+          `SELECT id, status::text AS status FROM "Payment" ` +
+            `WHERE tenant_id = $1 AND "orderId" = $2 ORDER BY id ASC`,
+          [tenantId, orderId],
+        );
+        return rows.map((r) => ({
+          id: r.id as string,
+          status: r.status as string,
+        }));
+      },
+      { accessMode: 'read-only', operationClass: 'read' } as const,
+    );
   }
 }

@@ -125,7 +125,7 @@ function decimalOrNull(v: unknown): Prisma.Decimal | null {
 }
 
 /** Dispatch scalars in Prisma model order. */
-const DISPATCH_COLUMNS = [
+export const DISPATCH_COLUMNS = [
   'd.tenant_id AS "tenantId"',
   'd.id',
   'd."orderId"',

@@ -60,9 +60,9 @@ export class CouponsService {
    * the closure flag off.
    *
    * Read scope is the pure admin reads ONLY (findAll/findOne/
-   * getUsage). validate() is the public pre-checkout money path
-   * and apply() is the redemption write transaction — both PINNED
-   * on Prisma even when 'coupons.writes' is enabled (test-pinned).
+   * getUsage). validate()/apply() have their own packet30-E
+   * closure ('coupons.validate-apply' PROPOSED, flag OFF) below;
+   * they stay Prisma when only reads/writes are enabled.
    * Admin CRUD writes have their own closure ('coupons.writes',
    * drizzleWrite below, packet18a) including their code-duplicate/
    * existence pre-checks (§3.6 conversion unit = tx/call closure);
@@ -131,6 +131,38 @@ export class CouponsService {
     return { repository: this.drizzleReads, tenantId: requireTenantId() };
   }
 
+
+  /**
+   * Packet30-E selection: 'coupons.validate-apply' PROPOSED key
+   * (registry/env companions are the coordinator's integration
+   * step; until registered, production warns + fails to Prisma
+   * and dev/test throw on the unknown key — flags-unwired
+   * short-circuits first, exactly as drizzleWrite).
+   */
+  private drizzleValidateApply(): {
+    repository: CouponsDrizzleRepository;
+    tenantId: string;
+  } | null {
+    if (!this.flags) return null;
+    const tenantId = getTenantContext()?.tenantId;
+    if (
+      !this.flags.isClosureEnabled(
+        'coupons.validate-apply' as ClosureKey,
+        tenantId,
+      )
+    ) {
+      return null;
+    }
+    if (!this.drizzleReads) {
+      throw new Error(
+        'Closure "coupons.validate-apply" is enabled but ' +
+          'DatabaseService is not wired into CouponsModule; ' +
+          'refusing to silently fall back to Prisma',
+      );
+    }
+    return { repository: this.drizzleReads, tenantId: requireTenantId() };
+  }
+
   /**
    * SECURITY (2026-10-25, F27): the per-customer coupon key. Logged-in
    * customers key on their id; guests key on their NORMALIZED phone
@@ -173,14 +205,19 @@ export class CouponsService {
   }
 
   /**
-   * PINNED ON PRISMA (packet4 exclusion, packet18a test-pinned):
-   * public pre-checkout
-   * validation money path — returns the value/minOrderValue/
-   * percentageCap feeding the checkout discount and counts
-   * per-customer usage against the cap. Not a pure admin read; it
-   * flips only with the checkout closure under its own golden proof.
+   * Packet30-E: whole validate read tx under
+   * 'coupons.validate-apply' (proposed, flag OFF); Prisma below
+   * is the fallback. Exact Decimal shape preserved.
    */
   async validate(code: string, userId?: string, phone?: string) {
+    const drizzle = this.drizzleValidateApply();
+    if (drizzle) {
+      return drizzle.repository.validateCoupon(
+        drizzle.tenantId,
+        code,
+        this.couponCustomerKey(userId, phone),
+      );
+    }
     const coupon = await this.prisma.coupon.findFirst({ where: { code } });
     if (!coupon) return { valid: false, message: 'Coupon not found' };
     if (!coupon.isActive)
@@ -217,10 +254,9 @@ export class CouponsService {
   }
 
   /**
-   * PINNED ON PRISMA (packet4 exclusion, packet18a test-pinned):
-   * redemption write
-   * transaction (FOR UPDATE + usedCount increment + usage insert).
-   * A write closure, never split across pools.
+   * Packet30-E: whole redemption tx under
+   * 'coupons.validate-apply' (proposed, flag OFF); Prisma
+   * transaction below is the fallback.
    */
   async apply(
     code: string,
@@ -229,6 +265,16 @@ export class CouponsService {
     discountAmount?: number,
     phone?: string,
   ) {
+    const drizzle = this.drizzleValidateApply();
+    if (drizzle) {
+      return drizzle.repository.applyCoupon(
+        drizzle.tenantId,
+        code,
+        orderId,
+        this.couponCustomerKey(userId, phone),
+        discountAmount,
+      );
+    }
     return this.prisma.$transaction(async (tx) => {
       // Tenant predicate explicit (2026-12-17, Boss staging-first):
       // code is only unique per tenant ((tenantId, code)), so the lock
