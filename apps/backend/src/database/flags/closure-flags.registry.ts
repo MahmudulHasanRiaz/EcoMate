@@ -168,6 +168,30 @@ export const CLOSURE_REGISTRY = {
       'Notifications module read closures served by Drizzle instead of Prisma.',
     expiry: 'Remove with the notifications Prisma read path at L3.',
   },
+  'activity-logs.reads': {
+    owner: 'drizzle-migration',
+    description:
+      'Activity-logs module read closures served by Drizzle instead of Prisma.',
+    expiry: 'Remove with the activity-logs Prisma read path at L3.',
+  },
+  'block-settings.reads': {
+    owner: 'drizzle-migration',
+    description:
+      'Block-settings module read closures served by Drizzle instead of Prisma.',
+    expiry: 'Remove with the block-settings Prisma read path at L3.',
+  },
+  'landing-pages.reads': {
+    owner: 'drizzle-migration',
+    description:
+      'Landing-pages module read closures served by Drizzle instead of Prisma.',
+    expiry: 'Remove with the landing-pages Prisma read path at L3.',
+  },
+  'sales-channel.reads': {
+    owner: 'drizzle-migration',
+    description:
+      'Sales-channel module read closures served by Drizzle instead of Prisma.',
+    expiry: 'Remove with the sales-channel Prisma read path at L3.',
+  },
 } as const satisfies Record<string, ClosureDefinition>;
 
 export type ClosureKey = keyof typeof CLOSURE_REGISTRY;

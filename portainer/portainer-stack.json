@@ -1052,6 +1052,46 @@
       "default": "",
       "label": "Tenant-cohort allowlist for notifications.reads (comma-separated tenant UUIDs; empty/* = all tenants)",
       "name": "DRIZZLE_CLOSURE_NOTIFICATIONS_READS_TENANTS"
+    },
+    {
+      "default": "",
+      "label": "Per-closure override for activity-logs.reads (true/false; empty = DRIZZLE_CLOSURES list decides)",
+      "name": "DRIZZLE_CLOSURE_ACTIVITY_LOGS_READS"
+    },
+    {
+      "default": "",
+      "label": "Tenant-cohort allowlist for activity-logs.reads (comma-separated tenant UUIDs; empty/* = all tenants)",
+      "name": "DRIZZLE_CLOSURE_ACTIVITY_LOGS_READS_TENANTS"
+    },
+    {
+      "default": "",
+      "label": "Per-closure override for block-settings.reads (true/false; empty = DRIZZLE_CLOSURES list decides)",
+      "name": "DRIZZLE_CLOSURE_BLOCK_SETTINGS_READS"
+    },
+    {
+      "default": "",
+      "label": "Tenant-cohort allowlist for block-settings.reads (comma-separated tenant UUIDs; empty/* = all tenants)",
+      "name": "DRIZZLE_CLOSURE_BLOCK_SETTINGS_READS_TENANTS"
+    },
+    {
+      "default": "",
+      "label": "Per-closure override for landing-pages.reads (true/false; empty = DRIZZLE_CLOSURES list decides)",
+      "name": "DRIZZLE_CLOSURE_LANDING_PAGES_READS"
+    },
+    {
+      "default": "",
+      "label": "Tenant-cohort allowlist for landing-pages.reads (comma-separated tenant UUIDs; empty/* = all tenants)",
+      "name": "DRIZZLE_CLOSURE_LANDING_PAGES_READS_TENANTS"
+    },
+    {
+      "default": "",
+      "label": "Per-closure override for sales-channel.reads (true/false; empty = DRIZZLE_CLOSURES list decides)",
+      "name": "DRIZZLE_CLOSURE_SALES_CHANNEL_READS"
+    },
+    {
+      "default": "",
+      "label": "Tenant-cohort allowlist for sales-channel.reads (comma-separated tenant UUIDs; empty/* = all tenants)",
+      "name": "DRIZZLE_CLOSURE_SALES_CHANNEL_READS_TENANTS"
     }
   ]
 }
