@@ -3380,6 +3380,86 @@
     },
     {
       "default": "",
+      "label": "Closure flag refunds.cancel-too (packet29, empty = off/fail-to-Prisma)",
+      "name": "DRIZZLE_CLOSURE_REFUNDS_CANCEL_TOO"
+    },
+    {
+      "default": "",
+      "label": "Tenant-cohort allowlist for refunds.cancel-too (comma-separated tenant UUIDs; empty/* = all tenants)",
+      "name": "DRIZZLE_CLOSURE_REFUNDS_CANCEL_TOO_TENANTS"
+    },
+    {
+      "default": "",
+      "label": "Closure flag import.product-group (packet29, empty = off/fail-to-Prisma)",
+      "name": "DRIZZLE_CLOSURE_IMPORT_PRODUCT_GROUP"
+    },
+    {
+      "default": "",
+      "label": "Tenant-cohort allowlist for import.product-group (comma-separated tenant UUIDs; empty/* = all tenants)",
+      "name": "DRIZZLE_CLOSURE_IMPORT_PRODUCT_GROUP_TENANTS"
+    },
+    {
+      "default": "",
+      "label": "Closure flag import.order-create (packet29, empty = off/fail-to-Prisma)",
+      "name": "DRIZZLE_CLOSURE_IMPORT_ORDER_CREATE"
+    },
+    {
+      "default": "",
+      "label": "Tenant-cohort allowlist for import.order-create (comma-separated tenant UUIDs; empty/* = all tenants)",
+      "name": "DRIZZLE_CLOSURE_IMPORT_ORDER_CREATE_TENANTS"
+    },
+    {
+      "default": "",
+      "label": "Closure flag rtn.create (packet29, empty = off/fail-to-Prisma)",
+      "name": "DRIZZLE_CLOSURE_RTN_CREATE"
+    },
+    {
+      "default": "",
+      "label": "Tenant-cohort allowlist for rtn.create (comma-separated tenant UUIDs; empty/* = all tenants)",
+      "name": "DRIZZLE_CLOSURE_RTN_CREATE_TENANTS"
+    },
+    {
+      "default": "",
+      "label": "Closure flag rtn.finalize-full-return (packet29, empty = off/fail-to-Prisma)",
+      "name": "DRIZZLE_CLOSURE_RTN_FINALIZE_FULL_RETURN"
+    },
+    {
+      "default": "",
+      "label": "Tenant-cohort allowlist for rtn.finalize-full-return (comma-separated tenant UUIDs; empty/* = all tenants)",
+      "name": "DRIZZLE_CLOSURE_RTN_FINALIZE_FULL_RETURN_TENANTS"
+    },
+    {
+      "default": "",
+      "label": "Closure flag media.ingest-sync (packet29, empty = off/fail-to-Prisma)",
+      "name": "DRIZZLE_CLOSURE_MEDIA_INGEST_SYNC"
+    },
+    {
+      "default": "",
+      "label": "Tenant-cohort allowlist for media.ingest-sync (comma-separated tenant UUIDs; empty/* = all tenants)",
+      "name": "DRIZZLE_CLOSURE_MEDIA_INGEST_SYNC_TENANTS"
+    },
+    {
+      "default": "",
+      "label": "Closure flag campaigns.send-claim (packet29, empty = off/fail-to-Prisma)",
+      "name": "DRIZZLE_CLOSURE_CAMPAIGNS_SEND_CLAIM"
+    },
+    {
+      "default": "",
+      "label": "Tenant-cohort allowlist for campaigns.send-claim (comma-separated tenant UUIDs; empty/* = all tenants)",
+      "name": "DRIZZLE_CLOSURE_CAMPAIGNS_SEND_CLAIM_TENANTS"
+    },
+    {
+      "default": "",
+      "label": "Closure flag order-sms.exactly-once (packet29, empty = off/fail-to-Prisma)",
+      "name": "DRIZZLE_CLOSURE_ORDER_SMS_EXACTLY_ONCE"
+    },
+    {
+      "default": "",
+      "label": "Tenant-cohort allowlist for order-sms.exactly-once (comma-separated tenant UUIDs; empty/* = all tenants)",
+      "name": "DRIZZLE_CLOSURE_ORDER_SMS_EXACTLY_ONCE_TENANTS"
+    },
+    {
+      "default": "",
       "label": "Closure flag exchange.create (packet28, empty = off/fail-to-Prisma)",
       "name": "DRIZZLE_CLOSURE_EXCHANGE_CREATE"
     },

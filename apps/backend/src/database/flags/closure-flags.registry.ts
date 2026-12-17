@@ -1381,6 +1381,62 @@ export const CLOSURE_REGISTRY = {
     requires: ['tracking.capture'],
     expiry: 'Remove with the checkout-leads.convert Prisma path at L3.',
   },
+  'refunds.cancel-too': {
+    owner: 'drizzle-migration',
+    packetId: 'packet29',
+    description:
+      'refunds cancelToo exactly-once owning closure (packet29, dispatch apply twin + restore leaf whole tx, exact bignumber) served by Drizzle instead of Prisma.',
+    expiry: 'Remove with the refunds.cancel-too Prisma path at L3.',
+  },
+  'import.product-group': {
+    owner: 'drizzle-migration',
+    packetId: 'packet29',
+    description:
+      'import product-group exactly-once owning closure (packet29, advisory lock + ON CONFLICT claims whole tx, exact bignumber) served by Drizzle instead of Prisma.',
+    expiry: 'Remove with the import.product-group Prisma path at L3.',
+  },
+  'import.order-create': {
+    owner: 'drizzle-migration',
+    packetId: 'packet29',
+    description:
+      'import order-create exactly-once owning closure (packet29, order+items ON CONFLICT displayId whole tx, exact bignumber) served by Drizzle instead of Prisma.',
+    expiry: 'Remove with the import.order-create Prisma path at L3.',
+  },
+  'rtn.create': {
+    owner: 'drizzle-migration',
+    packetId: 'packet29',
+    description:
+      'rtn createFromPartialOrder exactly-once owning closure (packet29, order FOR UPDATE whole tx, exact bignumber) served by Drizzle instead of Prisma.',
+    expiry: 'Remove with the rtn.create Prisma path at L3.',
+  },
+  'rtn.finalize-full-return': {
+    owner: 'drizzle-migration',
+    packetId: 'packet29',
+    description:
+      'rtn finalize full-return exactly-once owning closure (packet29, conditional dispatch claim + restore leaf whole tx) served by Drizzle instead of Prisma.',
+    expiry: 'Remove with the rtn.finalize-full-return Prisma path at L3.',
+  },
+  'media.ingest-sync': {
+    owner: 'drizzle-migration',
+    packetId: 'packet29',
+    description:
+      'media ingest-sync exactly-once closure (packet29, advisory-locked hash/sourceUrl dedupe + attachment set tx) served by Drizzle instead of Prisma.',
+    expiry: 'Remove with the media.ingest-sync Prisma path at L3.',
+  },
+  'campaigns.send-claim': {
+    owner: 'drizzle-migration',
+    packetId: 'packet29',
+    description:
+      'campaigns send-claim exactly-once closure (packet29, conditional draft/scheduled to sending claim, finalize conditional) served by Drizzle instead of Prisma.',
+    expiry: 'Remove with the campaigns.send-claim Prisma path at L3.',
+  },
+  'order-sms.exactly-once': {
+    owner: 'drizzle-migration',
+    packetId: 'packet29',
+    description:
+      'order-sms exactly-once closure (packet29, dedupe ON CONFLICT + conditional settle, exact money format) served by Drizzle instead of Prisma.',
+    expiry: 'Remove with the order-sms.exactly-once Prisma path at L3.',
+  },
 } as const satisfies Record<string, ClosureDefinition>;
 
 export type ClosureKey = keyof typeof CLOSURE_REGISTRY;

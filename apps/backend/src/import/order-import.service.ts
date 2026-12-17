@@ -14,6 +14,11 @@ import {
   selectImportEnsureStatuses,
   type ImportDrizzleRead,
 } from './import-drizzle.repository';
+import {
+  ImportOwningDrizzleRepository,
+  selectImportOrderCreate,
+  type ImportOwningSelection,
+} from './import-owning-drizzle.repository';
 import { CentralAuthClient } from '../auth/central-auth.client';
 import { PrismaService } from '../prisma/prisma.service';
 import { CustomersService } from '../customers/customers.service';
@@ -52,6 +57,7 @@ interface RawOrderRow {
 export class OrderImportService {
   private readonly logger = new Logger(OrderImportService.name);
   private readonly drizzleReads?: ImportDrizzleRepository;
+  private readonly drizzleOwning?: ImportOwningDrizzleRepository;
 
   constructor(
     private readonly prisma: PrismaService,
@@ -72,6 +78,9 @@ export class OrderImportService {
   ) {
     this.drizzleReads = database
       ? new ImportDrizzleRepository(database)
+      : undefined;
+    this.drizzleOwning = database
+      ? new ImportOwningDrizzleRepository(database)
       : undefined;
   }
 
@@ -150,6 +159,8 @@ export class OrderImportService {
     // one operation, one path. ensureStatuses, idempotency checks,
     // customer creation and order writes stay Prisma.
     let drizzle: ImportDrizzleRead | null | undefined;
+    // Packet29-B 'import.order-create' (flag OFF), once per operation.
+    const owning = selectImportOrderCreate(this.flags, this.drizzleOwning);
     // Process orders sequentially in batches to preserve order sequence and prevent race conditions
     for (let i = 0; i < rows.length; i += BATCH_SIZE) {
       const batch = rows.slice(i, i + BATCH_SIZE);
@@ -169,6 +180,7 @@ export class OrderImportService {
         customerPhoneMap,
         summary,
         allErrors,
+        owning,
       );
 
       processedCount += batch.length;
@@ -330,6 +342,7 @@ export class OrderImportService {
     customerPhoneMap: Map<string, string>,
     summary: OrderImportSummary,
     errors: OrderImportError[],
+    owning: ImportOwningSelection | null = null,
   ): Promise<void> {
     for (const row of rows) {
       try {
@@ -341,6 +354,7 @@ export class OrderImportService {
           productNameMap,
           customerPhoneMap,
           summary,
+          owning,
         );
       } catch (err) {
         errors.push({
@@ -362,13 +376,18 @@ export class OrderImportService {
     productNameMap: Map<string, string>,
     customerPhoneMap: Map<string, string>,
     summary: OrderImportSummary,
+    owning: ImportOwningSelection | null = null,
   ): Promise<void> {
     // 1. Idempotency Check & Deterministic Display ID
     const displayId = `WC-${row.orderNumber || row.orderId}`;
-    const existingOrder = await this.prisma.order.findFirst({
-      where: { displayId },
-      select: { id: true },
-    });
+    const existingOrder = owning
+      ? (await owning.repository.orderExists(owning.tenantId, displayId))
+        ? { id: 'existing' }
+        : null
+      : await this.prisma.order.findFirst({
+          where: { displayId },
+          select: { id: true },
+        });
 
     if (existingOrder) {
       summary.ordersSkipped++;
@@ -496,83 +515,148 @@ export class OrderImportService {
       discountTotal += Math.abs(row.feeTotal);
     }
 
-    await this.prisma.$transaction(async (tx) => {
-      const order = await tx.order.create({
-        data: {
-          displayId,
-          customerId,
-          statusId,
-          subtotal: row.orderSubtotal,
-          shippingCharge: row.shippingTotal,
-          discount: discountTotal,
-          discountType: 'flat',
-          total: row.orderTotal,
-          shippingAddress: {
-            shipping: shippingAddress,
-            billing: billingAddress,
-          } as any,
-          customerNotes: row.customerNote || null,
-          guestName: customerId ? null : customerName,
-          guestPhone: customerId ? null : row.billingPhone || null,
-          // Order-time customer snapshot for imported orders
-          customerEmail: row.billingEmail || null,
-          customerPhone: row.billingPhone || null,
-          customerFirstName:
-            row.shippingFirstName || customerName?.split(' ')[0] || null,
-          customerLastName:
-            row.shippingLastName ||
-            customerName?.split(' ').slice(1).join(' ') ||
-            null,
-          customerCity: row.shippingCity || null,
-          customerState: row.shippingState || null,
-          customerZip: row.shippingPostcode || null,
-          customerCountry: row.shippingCountry || 'BD',
-          paymentOptionType: paymentOptionType as any,
-          paymentStatus: paymentStatus as any,
-          viewToken: randomUUID(),
-          timeline: timeline as any,
-          // Chunk 1, Piece A: stamp from the imported timeline. NOTE the
-          // imported first entry carries status=row.status.toUpperCase()
-          // ('COMPLETED', not 'Delivered') and notes carry status 'Note',
-          // so an imported Delivered order normally yields {} here — it
-          // stays unrecognised unless a dispatch delivers, exactly as the
-          // JS contract reads it. The patch is applied anyway so any
-          // 'Delivered' entry in the timeline is never missed.
-          ...recognitionPatchFromTimeline(timeline),
-          createdAt: orderDate,
+    if (owning) {
+      const result = await owning.repository.createOrder(owning.tenantId, {
+        displayId,
+        customerId,
+        statusId,
+        subtotal: row.orderSubtotal,
+        shippingCharge: row.shippingTotal,
+        discount: discountTotal,
+        total: row.orderTotal,
+        shippingAddress: {
+          shipping: shippingAddress,
+          billing: billingAddress,
         },
+        customerNotes: row.customerNote || null,
+        guestName: customerId ? null : customerName,
+        guestPhone: customerId ? null : row.billingPhone || null,
+        customerEmail: row.billingEmail || null,
+        customerPhone: row.billingPhone || null,
+        customerFirstName:
+          row.shippingFirstName || customerName?.split(' ')[0] || null,
+        customerLastName:
+          row.shippingLastName ||
+          customerName?.split(' ').slice(1).join(' ') ||
+          null,
+        customerCity: row.shippingCity || null,
+        customerState: row.shippingState || null,
+        customerZip: row.shippingPostcode || null,
+        customerCountry: row.shippingCountry || 'BD',
+        paymentOptionType,
+        paymentStatus,
+        viewToken: randomUUID(),
+        timeline,
+        recognition: recognitionPatchFromTimeline(timeline) as Record<
+          string,
+          unknown
+        >,
+        createdAtIso: orderDate.toISOString(),
+        items: row.items.map((item) => {
+          const skuLower = item.sku?.trim().toLowerCase();
+          const nameLower = item.name?.trim().toLowerCase();
+          let productId: string | null = null;
+          let variantId: string | null = null;
+          if (skuLower && variantSkuMap.has(skuLower)) {
+            const match = variantSkuMap.get(skuLower)!;
+            productId = match.productId;
+            variantId = match.id;
+          } else if (skuLower && productSkuMap.has(skuLower)) {
+            productId = productSkuMap.get(skuLower)!;
+          } else if (nameLower && productNameMap.has(nameLower)) {
+            productId = productNameMap.get(nameLower)!;
+          }
+          return {
+            productId,
+            variantId,
+            quantity: item.quantity,
+            price: item.price,
+          };
+        }),
       });
-
-      if (row.items.length > 0) {
-        await tx.orderItem.createMany({
-          data: row.items.map((item) => {
-            const skuLower = item.sku?.trim().toLowerCase();
-            const nameLower = item.name?.trim().toLowerCase();
-
-            let productId: string | null = null;
-            let variantId: string | null = null;
-
-            if (skuLower && variantSkuMap.has(skuLower)) {
-              const match = variantSkuMap.get(skuLower)!;
-              productId = match.productId;
-              variantId = match.id;
-            } else if (skuLower && productSkuMap.has(skuLower)) {
-              productId = productSkuMap.get(skuLower)!;
-            } else if (nameLower && productNameMap.has(nameLower)) {
-              productId = productNameMap.get(nameLower)!;
-            }
-
-            return {
-              orderId: order.id,
-              productId,
-              variantId,
-              quantity: item.quantity,
-              price: item.price,
-            };
-          }),
-        });
+      if (!result.created) {
+        summary.ordersSkipped++;
+        return;
       }
-    });
+    } else {
+      await this.prisma.$transaction(async (tx) => {
+        const order = await tx.order.create({
+          data: {
+            displayId,
+            customerId,
+            statusId,
+            subtotal: row.orderSubtotal,
+            shippingCharge: row.shippingTotal,
+            discount: discountTotal,
+            discountType: 'flat',
+            total: row.orderTotal,
+            shippingAddress: {
+              shipping: shippingAddress,
+              billing: billingAddress,
+            } as any,
+            customerNotes: row.customerNote || null,
+            guestName: customerId ? null : customerName,
+            guestPhone: customerId ? null : row.billingPhone || null,
+            // Order-time customer snapshot for imported orders
+            customerEmail: row.billingEmail || null,
+            customerPhone: row.billingPhone || null,
+            customerFirstName:
+              row.shippingFirstName || customerName?.split(' ')[0] || null,
+            customerLastName:
+              row.shippingLastName ||
+              customerName?.split(' ').slice(1).join(' ') ||
+              null,
+            customerCity: row.shippingCity || null,
+            customerState: row.shippingState || null,
+            customerZip: row.shippingPostcode || null,
+            customerCountry: row.shippingCountry || 'BD',
+            paymentOptionType: paymentOptionType as any,
+            paymentStatus: paymentStatus as any,
+            viewToken: randomUUID(),
+            timeline: timeline as any,
+            // Chunk 1, Piece A: stamp from the imported timeline. NOTE the
+            // imported first entry carries status=row.status.toUpperCase()
+            // ('COMPLETED', not 'Delivered') and notes carry status 'Note',
+            // so an imported Delivered order normally yields {} here — it
+            // stays unrecognised unless a dispatch delivers, exactly as the
+            // JS contract reads it. The patch is applied anyway so any
+            // 'Delivered' entry in the timeline is never missed.
+            ...recognitionPatchFromTimeline(timeline),
+            createdAt: orderDate,
+          },
+        });
+
+        if (row.items.length > 0) {
+          await tx.orderItem.createMany({
+            data: row.items.map((item) => {
+              const skuLower = item.sku?.trim().toLowerCase();
+              const nameLower = item.name?.trim().toLowerCase();
+
+              let productId: string | null = null;
+              let variantId: string | null = null;
+
+              if (skuLower && variantSkuMap.has(skuLower)) {
+                const match = variantSkuMap.get(skuLower)!;
+                productId = match.productId;
+                variantId = match.id;
+              } else if (skuLower && productSkuMap.has(skuLower)) {
+                productId = productSkuMap.get(skuLower)!;
+              } else if (nameLower && productNameMap.has(nameLower)) {
+                productId = productNameMap.get(nameLower)!;
+              }
+
+              return {
+                orderId: order.id,
+                productId,
+                variantId,
+                quantity: item.quantity,
+                price: item.price,
+              };
+            }),
+          });
+        }
+      });
+    }
 
     summary.ordersImported++;
   }

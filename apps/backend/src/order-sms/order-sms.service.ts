@@ -24,6 +24,10 @@ import {
   type ClosureKey,
 } from '../database/flags';
 import { OrderSmsDrizzleRepository } from './order-sms-drizzle.repository';
+import {
+  OrderSmsExactlyOnceDrizzleRepository,
+  formatDecimal2,
+} from './order-sms-exactly-once-drizzle.repository';
 import { tenantJobPayload, TenantJobData } from '../tenancy/tenant-job';
 import { correlationHeaders } from '../common/middleware/correlation-id.middleware';
 import {
@@ -140,6 +144,7 @@ interface ResolvedStatusSetting {
 export class OrderSmsService {
   private readonly logger = new Logger(OrderSmsService.name);
   private readonly drizzleReads?: OrderSmsDrizzleRepository;
+  private readonly drizzleExactlyOnce?: OrderSmsExactlyOnceDrizzleRepository;
 
   constructor(
     private readonly prisma: PrismaService,
@@ -154,6 +159,9 @@ export class OrderSmsService {
   ) {
     this.drizzleReads = database
       ? new OrderSmsDrizzleRepository(database)
+      : undefined;
+    this.drizzleExactlyOnce = database
+      ? new OrderSmsExactlyOnceDrizzleRepository(database)
       : undefined;
   }
 
@@ -212,6 +220,35 @@ export class OrderSmsService {
       );
     }
     return { repository: this.drizzleReads, tenantId: requireTenantId() };
+  }
+
+  /**
+   * Packet29-E 'order-sms.exactly-once' selector (flag OFF
+   * default). Context-less enqueue stays Prisma (no tenant to
+   * scope withTenant to; stores.sync precedent).
+   */
+  private drizzleExactlyOnceSel(): {
+    repository: OrderSmsExactlyOnceDrizzleRepository;
+    tenantId: string;
+  } | null {
+    const tenantId = getTenantContext()?.tenantId;
+    if (!tenantId) return null;
+    if (
+      !this.flags?.isClosureEnabled(
+        'order-sms.exactly-once' as ClosureKey,
+        tenantId,
+      )
+    ) {
+      return null;
+    }
+    if (!this.drizzleExactlyOnce) {
+      throw new Error(
+        'Closure "order-sms.exactly-once" is enabled but DatabaseService ' +
+          'is not wired into OrderSmsModule; refusing to silently ' +
+          'fall back to Prisma',
+      );
+    }
+    return { repository: this.drizzleExactlyOnce, tenantId };
   }
 
   // ── Settings (tenant-configurable templates) ─────────────────────────
@@ -621,35 +658,48 @@ export class OrderSmsService {
 
     if (!this.featureFlags.canUse(ORDER_SMS_FEATURE)) return;
 
-    const settingRows = await this.prisma.notificationSetting.findMany({
-      where: { channel: ORDER_SMS_CHANNEL },
-    });
+    const exactlyOnce = this.drizzleExactlyOnceSel();
+    const pre = exactlyOnce
+      ? await exactlyOnce.repository.enqueuePrecompute(
+          exactlyOnce.tenantId,
+          ORDER_SMS_CHANNEL,
+          input.orderId,
+          input.toStatus,
+        )
+      : null;
+    const settingRows = pre
+      ? pre.settingRows
+      : await this.prisma.notificationSetting.findMany({
+          where: { channel: ORDER_SMS_CHANNEL },
+        });
     // Opt-in: no rows / status switched off = no SMS. Per-status
     // settings win; legacy rows resolve exactly as before.
     const setting = this.resolveStatusSetting(input.toStatus, settingRows);
     if (!setting.enabled) return;
 
-    const order = await this.prisma.order.findFirst({
-      where: { id: input.orderId },
-      select: {
-        id: true,
-        displayId: true,
-        total: true,
-        guestName: true,
-        guestPhone: true,
-        customerPhone: true,
-        customerFirstName: true,
-        customerLastName: true,
-        courierTrackingCode: true,
-        trashedAt: true,
-      },
-    });
+    const order = pre
+      ? pre.order
+      : await this.prisma.order.findFirst({
+          where: { id: input.orderId },
+          select: {
+            id: true,
+            displayId: true,
+            total: true,
+            guestName: true,
+            guestPhone: true,
+            customerPhone: true,
+            customerFirstName: true,
+            customerLastName: true,
+            courierTrackingCode: true,
+            trashedAt: true,
+          },
+        });
     if (!order || order.trashedAt) return;
 
     const recipient = normalizeBdMobile(
       order.customerPhone || order.guestPhone,
     );
-    const storeName = await this.storeName();
+    const storeName = pre ? pre.storeName : await this.storeName();
     const customerName =
       [order.customerFirstName, order.customerLastName]
         .filter(Boolean)
@@ -660,7 +710,11 @@ export class OrderSmsService {
       order_id: order.displayId,
       customer_name: customerName,
       status: input.toStatus,
-      total: Number(order.total).toFixed(2),
+      // Drizzle leg: exact decimal text, string formatting (no
+      // float). Prisma leg unchanged (pinned divergence).
+      total: pre
+        ? formatDecimal2(pre.order!.totalText)
+        : Number((order as { total: unknown }).total).toFixed(2),
       store_name: storeName,
       tracking_code: order.courierTrackingCode ?? '',
     });
@@ -673,7 +727,9 @@ export class OrderSmsService {
     // transition row for this order/status, read post-commit.
     const transitionId =
       input.transitionId ??
-      (await this.latestTransitionId(input.orderId, input.toStatus));
+      (pre
+        ? pre.latestTransitionId
+        : await this.latestTransitionId(input.orderId, input.toStatus));
     const dedupeKey = transitionId
       ? `transition:${transitionId}:${eventType}`
       : `order:${input.orderId}:${eventType}:${input.toStatus}:${recipient ?? 'no-phone'}`;
@@ -690,8 +746,31 @@ export class OrderSmsService {
             ? `too_many_segments: ${segments} segments exceeds cap ${ORDER_SMS_MAX_SEGMENTS}`
             : null;
 
-    let log;
-    try {
+    let log: { id: string };
+    if (exactlyOnce) {
+      const logId = await exactlyOnce.repository.createLog(
+        exactlyOnce.tenantId,
+        {
+          orderId: order.id,
+          displayId: order.displayId,
+          eventType,
+          fromStatus: input.fromStatus,
+          toStatus: input.toStatus,
+          transitionId,
+          recipient:
+            recipient ?? (order.customerPhone || order.guestPhone || ''),
+          message,
+          status: preflightError ? 'failed' : 'queued',
+          segments,
+          costUnits: preflightError ? 0 : segments,
+          dedupeKey,
+          error: preflightError,
+          failed: !!preflightError,
+        },
+      );
+      if (!logId) return; // dedupe: transition already queued/sent
+      log = { id: logId };
+    } else try {
       log = await this.prisma.orderSmsLog.create({
         data: {
           orderId: order.id,
@@ -741,14 +820,22 @@ export class OrderSmsService {
     } catch (err) {
       // Row exists but no job: mark failed honestly rather than leaving
       // a 'queued' row that will never move.
-      await this.prisma.orderSmsLog.update({
-        where: { id: log.id },
-        data: {
-          status: 'failed',
-          error: `enqueue_failed: ${err instanceof Error ? err.message : String(err)}`,
-          failedAt: new Date(),
-        },
-      });
+      if (exactlyOnce) {
+        await exactlyOnce.repository.markEnqueueFailed(
+          exactlyOnce.tenantId,
+          log.id,
+          `enqueue_failed: ${err instanceof Error ? err.message : String(err)}`,
+        );
+      } else {
+        await this.prisma.orderSmsLog.update({
+          where: { id: log.id },
+          data: {
+            status: 'failed',
+            error: `enqueue_failed: ${err instanceof Error ? err.message : String(err)}`,
+            failedAt: new Date(),
+          },
+        });
+      }
       throw err;
     }
   }

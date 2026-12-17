@@ -54,6 +54,13 @@ const REGISTERED = {
     description: 'test',
     expiry: 'test',
   },
+  // Packet29-B owning keys (shipped registry = coordinator).
+  'import.product-group': {
+    owner: 'test',
+    description: 'test',
+    expiry: 'test',
+  },
+  'import.order-create': { owner: 'test', description: 'test', expiry: 'test' },
 };
 
 function makeFlags(env: Record<string, string>): ClosureFlagsService {
@@ -638,8 +645,9 @@ describe('OrderImportService batch-preload selection', () => {
     const result = await inTenant(() => service.importFromCsv(ordersCsv(51)));
 
     expect(result.summary.ordersSkipped).toBe(51);
-    // packet28: ensure-statuses evaluated once + preload reads once.
-    expect(spy).toHaveBeenCalledTimes(2);
+    // packet28 ensure-statuses + packet29 order-create + preload reads,
+    // each evaluated once per operation.
+    expect(spy).toHaveBeenCalledTimes(3);
     expect(withTenant).toHaveBeenCalledTimes(2);
   });
 });

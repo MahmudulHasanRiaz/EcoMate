@@ -8,14 +8,36 @@ import {
 } from '@nestjs/common';
 import { DATABASE_SERVICE } from '../database/database.module';
 import type { DatabaseService } from '../database/database.service';
-import {
-  CLOSURE_FLAGS,
-  type ClosureFlagsService,
-} from '../database/flags';
+import { CLOSURE_FLAGS, type ClosureFlagsService } from '../database/flags';
 import {
   ImportDrizzleRepository,
   selectImportDrizzleRead,
 } from './import-drizzle.repository';
+import {
+  ImportOwningDrizzleRepository,
+  selectImportProductGroup,
+  type ImportGroupTx,
+  type ImportOwningSelection,
+} from './import-owning-drizzle.repository';
+
+/** Post-commit intents collected inside the product-group tx. */
+interface ImportGroupIntents {
+  productImages: { productId: string; urls: string[]; rowNumber: number }[];
+  variantImages: { variantId: string; url: string; rowNumber: number }[];
+  physical: {
+    productId: string;
+    variantId?: string;
+    warehouseId: string;
+    quantity: number;
+  }[];
+  notify: { productId: string; variantId?: string | null; reason: string }[];
+}
+const emptyIntents = (): ImportGroupIntents => ({
+  productImages: [],
+  variantImages: [],
+  physical: [],
+  notify: [],
+});
 import { PrismaService } from '../prisma/prisma.service';
 import { MediaService } from '../media/media.service';
 import { CacheService } from '../cache/cache.service';
@@ -54,6 +76,7 @@ interface CachedAttribute {
 export class ImportService {
   private readonly logger = new Logger(ImportService.name);
   private readonly drizzleReads?: ImportDrizzleRepository;
+  private readonly drizzleOwning?: ImportOwningDrizzleRepository;
 
   constructor(
     private readonly prisma: PrismaService,
@@ -93,15 +116,24 @@ export class ImportService {
     this.drizzleReads = database
       ? new ImportDrizzleRepository(database)
       : undefined;
+    this.drizzleOwning = database
+      ? new ImportOwningDrizzleRepository(database)
+      : undefined;
   }
 
   /**
    * P5 §8.4 change notification — post-commit, never propagates, never
    * blocks. No provider call happens here (R-2): only a debounced enqueue.
    */
-  private notifyStockChanged(productId: string, variantId?: string | null, reason?: string): void {
+  private notifyStockChanged(
+    productId: string,
+    variantId?: string | null,
+    reason?: string,
+  ): void {
     try {
-      void this.stockStatus?.notifyStockChanged(productId, variantId ?? null, reason).catch(() => undefined);
+      void this.stockStatus
+        ?.notifyStockChanged(productId, variantId ?? null, reason)
+        .catch(() => undefined);
     } catch {
       // never propagate into the import path
     }
@@ -253,6 +285,9 @@ export class ImportService {
     // one read-only Drizzle transaction; anything else is the exact
     // Prisma sequence. Job execution, stock and writes stay Prisma.
     const drizzle = selectImportDrizzleRead(this.flags, this.drizzleReads);
+    // Packet29-B 'import.product-group' (flag OFF): evaluated once
+    // per import operation; each group then runs whole-tx.
+    const owning = selectImportProductGroup(this.flags, this.drizzleOwning);
     const preload = drizzle
       ? await drizzle.repository.preloadProductImport(drizzle.tenantId)
       : null;
@@ -371,6 +406,7 @@ export class ImportService {
     const icWarehouseId = await this.resolveImportWarehouse(
       groups,
       productModeBySku,
+      owning,
     );
 
     let processedCount = 0;
@@ -418,6 +454,7 @@ export class ImportService {
           slugSet,
           sortOrderObj,
           icWarehouseId,
+          owning,
         );
       } catch (err) {
         const error = err as Error;
@@ -506,6 +543,7 @@ export class ImportService {
   private async resolveImportWarehouse(
     groups: Record<string, CsvRowWithMeta[]>,
     productModeBySku: Map<string, string>,
+    owning: ImportOwningSelection | null = null,
   ): Promise<string | null> {
     const hasIcUnits = Object.entries(groups).some(
       ([parentSku, groupRows]) =>
@@ -513,6 +551,18 @@ export class ImportService {
         groupRows.some((row) => (this.parseInt(row.data.Stock) ?? 0) > 0),
     );
     if (!hasIcUnits) return null;
+
+    if (owning) {
+      const resolved = await owning.repository.resolveWarehouse(
+        owning.tenantId,
+      );
+      if (resolved === 'disabled') return null;
+      if (resolved) return resolved;
+      throw new BadRequestException(
+        'Inventory Management is enabled and this import updates INVENTORY_CONTROLLED stock, but no active warehouse exists. ' +
+          'Activate a warehouse before importing — the CSV stock for an INVENTORY_CONTROLLED product is physical stock and has nowhere to go.',
+      );
+    }
 
     const setting = await this.prisma.systemSetting.findFirst({
       where: { key: 'inventory_enabled' },
@@ -554,7 +604,140 @@ export class ImportService {
     slugSet: Set<string>,
     sortOrderObj: { value: number },
     icWarehouseId: string | null = null,
+    owning: ImportOwningSelection | null = null,
+    tx?: ImportGroupTx,
+    intents?: ImportGroupIntents,
   ): Promise<void> {
+    // Packet29-B whole-tx wrapper: snapshot in-memory caches so a
+    // rolled-back group never leaves ids of rows that do not exist.
+    if (owning && !tx) {
+      const parentSku0 = (
+        rows.find(
+          (r) => !(r.data.Type || 'simple').toLowerCase().includes('variation'),
+        ) || rows[0]
+      ).data.SKU!.trim();
+      if (!productCache.has(parentSku0) && this.limits) {
+        try {
+          await this.limits.assertWithinLimit('products', 1);
+        } catch (err) {
+          summary.productsSkipped++;
+          errors.push({
+            rowNumber: rows[0].rowNumber,
+            sku: parentSku0,
+            errorType: 'plan_limit',
+            message: (err as Error).message,
+          });
+          return;
+        }
+      }
+      const snap = {
+        summary: { ...summary },
+        errors: errors.length,
+        sort: sortOrderObj.value,
+        slug: new Set(slugSet),
+        maps: [
+          categoryCacheByPath,
+          tagCache,
+          brandCache,
+          mediaCache,
+          productCache,
+          variantCache,
+        ].map((m) => new Map(m)),
+        attrs: new Map(
+          [...attributeCache].map(([k, v]) => [
+            k,
+            { id: v.id, values: new Map(v.values) },
+          ]),
+        ),
+      };
+      const groupIntents = emptyIntents();
+      let productIdForPrice: string | undefined;
+      try {
+        await owning.repository.runProductGroup(
+          owning.tenantId,
+          parentSku0,
+          async (groupTx) => {
+            await this.processProductGroupCached(
+              groupKey,
+              rows,
+              mode,
+              summary,
+              errors,
+              categoryCacheByPath,
+              tagCache,
+              brandCache,
+              attributeCache,
+              mediaCache,
+              productCache,
+              variantCache,
+              slugSet,
+              sortOrderObj,
+              icWarehouseId,
+              owning,
+              groupTx,
+              groupIntents,
+            );
+            productIdForPrice = productCache.get(parentSku0);
+          },
+        );
+      } catch (err) {
+        Object.assign(summary, snap.summary);
+        errors.length = snap.errors;
+        sortOrderObj.value = snap.sort;
+        slugSet.clear();
+        snap.slug.forEach((v) => slugSet.add(v));
+        [
+          categoryCacheByPath,
+          tagCache,
+          brandCache,
+          mediaCache,
+          productCache,
+          variantCache,
+        ].forEach((m, i) => {
+          m.clear();
+          snap.maps[i].forEach((v, k) => m.set(k, v));
+        });
+        attributeCache.clear();
+        snap.attrs.forEach((v, k) => attributeCache.set(k, v));
+        throw err;
+      }
+      // Post-commit intents: external/stock/media legs never run in tx.
+      for (const img of groupIntents.productImages) {
+        await this.processProductImagesCached(
+          img.productId,
+          img.urls,
+          summary,
+          errors,
+          mediaCache,
+          img.rowNumber,
+          owning,
+        );
+      }
+      for (const img of groupIntents.variantImages) {
+        const ingested = await this.ingestImageCached(
+          img.url,
+          summary,
+          errors,
+          mediaCache,
+          img.rowNumber,
+        );
+        if (ingested) {
+          await this.media.syncEntityImages('variant', img.variantId, [
+            ingested,
+          ]);
+        }
+      }
+      for (const phys of groupIntents.physical) {
+        await this.setPhysicalStockLevel(phys);
+      }
+      for (const n of groupIntents.notify) {
+        this.notifyStockChanged(n.productId, n.variantId, n.reason);
+      }
+      if (productIdForPrice) {
+        await this.products?.syncEffectivePrice(productIdForPrice);
+      }
+      return;
+    }
     const hasParentRow = rows.some(
       (r) => !(r.data.Type || 'simple').toLowerCase().includes('variation'),
     );
@@ -569,7 +752,18 @@ export class ImportService {
     );
 
     const parentSku = parentRow.data.SKU!.trim();
-    const existingProductId = productCache.get(parentSku);
+    let existingProductId = productCache.get(parentSku);
+    if (tx) {
+      // In-tx claim: concurrent import winner's row wins over cache.
+      const claim = await tx.productBySku(parentSku);
+      if (claim) {
+        existingProductId = claim.id;
+        productCache.set(parentSku, claim.id);
+      } else if (existingProductId) {
+        existingProductId = undefined;
+        productCache.delete(parentSku);
+      }
+    }
 
     if (existingProductId && mode === 'create') {
       this.logger.log(`Skipping existing SKU: ${parentSku} (create mode)`);
@@ -597,6 +791,8 @@ export class ImportService {
           productCache,
           slugSet,
           sortOrderObj,
+          tx,
+          intents,
         );
       } else {
         this.logger.log(
@@ -608,7 +804,7 @@ export class ImportService {
       // Plan products limit: refuse NEW products past the cap (existing
       // SKUs updating above never consume a slot). The row is reported
       // as skipped with the limit reason; the rest of the import runs.
-      if (this.limits) {
+      if (this.limits && !tx) {
         try {
           await this.limits.assertWithinLimit('products', 1);
         } catch (err) {
@@ -635,6 +831,8 @@ export class ImportService {
         productCache,
         slugSet,
         sortOrderObj,
+        tx,
+        intents,
       );
       // A newly created product is always MANAGED_STOCK: its CSV stock
       // already landed in the managed counter inside createProductCached.
@@ -648,12 +846,14 @@ export class ImportService {
     // Variation-only groups never ran updateProductCached, so resolve the
     // stored mode directly — variant updates need it for the same IC rule.
     if (existingProductId && existingMode === undefined) {
-      const modeRow = await this.prisma.product.findFirst({
-        where: { id: existingProductId },
-        select: { availabilityMode: true },
-      });
-      existingMode =
-        (modeRow as any)?.availabilityMode ?? 'MANAGED_STOCK';
+      existingMode = tx
+        ? await tx.productMode(existingProductId)
+        : ((
+            (await this.prisma.product.findFirst({
+              where: { id: existingProductId },
+              select: { availabilityMode: true },
+            })) as any
+          )?.availabilityMode ?? 'MANAGED_STOCK');
     }
 
     for (const vRow of variationRows) {
@@ -672,6 +872,8 @@ export class ImportService {
           productMode: existingMode ?? 'MANAGED_STOCK',
           warehouseId: icWarehouseId,
         },
+        tx,
+        intents,
       );
     }
 
@@ -692,11 +894,19 @@ export class ImportService {
         parentType === 'variable' || parentType === 'variable-subscription';
       const parentStock = this.parseInt(parentRow.data.Stock);
       if (!parentIsVariable && parentStock !== undefined) {
-        await this.setPhysicalStockLevel({
-          productId,
-          warehouseId: icWarehouseId,
-          quantity: parentStock,
-        });
+        if (tx && intents) {
+          intents.physical.push({
+            productId,
+            warehouseId: icWarehouseId,
+            quantity: parentStock,
+          });
+        } else {
+          await this.setPhysicalStockLevel({
+            productId,
+            warehouseId: icWarehouseId,
+            quantity: parentStock,
+          });
+        }
       }
     }
 
@@ -715,15 +925,23 @@ export class ImportService {
       if (isVariableParent && explicitParentPrice === undefined) {
         const lowestVariantPrice = this.lowestVariationPrice(variationRows);
         if (lowestVariantPrice !== undefined) {
-          const current = await this.prisma.product.findFirst({
-            where: { id: productId },
-            select: { basePrice: true },
-          });
-          if (!current || Number(current.basePrice) === 0) {
-            await this.prisma.product.update({
-              where: { id: productId },
-              data: { basePrice: lowestVariantPrice },
-            });
+          const filled = tx
+            ? await tx.fillParentPriceIfZero(productId, lowestVariantPrice)
+            : await (async () => {
+                const current = await this.prisma.product.findFirst({
+                  where: { id: productId },
+                  select: { basePrice: true },
+                });
+                if (!current || Number(current.basePrice) === 0) {
+                  await this.prisma.product.update({
+                    where: { id: productId },
+                    data: { basePrice: lowestVariantPrice },
+                  });
+                  return true;
+                }
+                return false;
+              })();
+          if (filled) {
             this.logger.log(
               `Product ${parentSku}: parent price filled from lowest variant price (${lowestVariantPrice}).`,
             );
@@ -737,7 +955,7 @@ export class ImportService {
     // basePrice fill above all land here — so one refresh per group,
     // after every price it wrote is final, keeps the persisted sort
     // price exact without touching the per-row write sites.
-    await this.products?.syncEffectivePrice(productId);
+    if (!tx) await this.products?.syncEffectivePrice(productId);
   }
 
   /**
@@ -752,7 +970,10 @@ export class ImportService {
         this.parsePrice(row.data['Price']);
       const salePrice = this.parsePrice(row.data['Sale price']);
       const effective = salePrice ?? regPrice;
-      if (effective !== undefined && (lowest === undefined || effective < lowest)) {
+      if (
+        effective !== undefined &&
+        (lowest === undefined || effective < lowest)
+      ) {
         lowest = effective;
       }
     }
@@ -772,6 +993,8 @@ export class ImportService {
     productCache: Map<string, string>,
     slugSet: Set<string>,
     sortOrderObj: { value: number },
+    tx?: ImportGroupTx,
+    intents?: ImportGroupIntents,
   ): Promise<string> {
     const data = row.data;
     const sku = data.SKU!.trim();
@@ -782,14 +1005,14 @@ export class ImportService {
     const tags = this.parseTags(data.Tags);
     const tagIds =
       tags.length > 0
-        ? await this.resolveTagsCached(tags, summary, tagCache)
+        ? await this.resolveTagsCached(tags, summary, tagCache, tx)
         : [];
     const images = this.parseImages(data.Images);
 
     const brandName = this.parseBrand(data.Brands);
     let brandId: string | undefined = undefined;
     if (brandName) {
-      brandId = await this.resolveBrandCached(brandName, brandCache);
+      brandId = await this.resolveBrandCached(brandName, brandCache, tx);
     }
 
     const categoryIds = await this.resolveCategoriesCached(
@@ -797,6 +1020,7 @@ export class ImportService {
       summary,
       categoryCacheByPath,
       sortOrderObj,
+      tx,
     );
     const categoryId = categoryIds[0] || null;
 
@@ -818,7 +1042,8 @@ export class ImportService {
     // derivation (false for every variable product and every 0-stock
     // product) stranded exactly those rows. Imported products therefore
     // always track stock; the quantity still comes from the CSV.
-    const hasStock = !isVariable && parsedStock !== undefined && parsedStock > 0;
+    const hasStock =
+      !isVariable && parsedStock !== undefined && parsedStock > 0;
     const stock = hasStock ? parsedStock : 0;
     const seoMeta = this.buildSeoMeta(data);
 
@@ -837,7 +1062,7 @@ export class ImportService {
     const attrs = this.extractAttributes(data);
     const resolvedAttrs =
       attrs.length > 0
-        ? await this.resolveAttributesCached(attrs, summary, attributeCache)
+        ? await this.resolveAttributesCached(attrs, summary, attributeCache, tx)
         : [];
 
     if (!isVariable && resolvedAttrs.length > 0) {
@@ -847,55 +1072,90 @@ export class ImportService {
       }));
     }
 
-    const product = await this.prisma.product.create({
-      data: {
-        name,
-        slug,
-        sku,
-        type: isVariable ? 'variable' : 'simple',
-        description: data.Description?.trim() || null,
-        shortDesc: data['Short description']?.trim() || null,
-        basePrice,
-        salePrice: salePrice ?? undefined,
-        managedStockQuantity: stock,
-        categoryId: categoryId || undefined,
-        productCategories:
-          categoryIds.length > 0
-            ? { create: categoryIds.map((id) => ({ categoryId: id })) }
-            : undefined,
-        brandId: brandId ?? undefined,
-        tags: tags as any,
-        productTags:
-          tagIds.length > 0
-            ? { create: tagIds.map((id) => ({ tagId: id })) }
-            : undefined,
-        images: [] as any,
-        seoMeta: seoMeta as any,
-        isFeatured,
-        isActive,
-        // Mode defaults to MANAGED_STOCK, so the invariant requires true.
-        manageStock: true,
-      },
-    });
+    const product = tx
+      ? await tx.createProduct({
+          name,
+          slug,
+          sku,
+          type: isVariable ? 'variable' : 'simple',
+          description: data.Description?.trim() || null,
+          shortDesc: data['Short description']?.trim() || null,
+          basePrice,
+          salePrice: salePrice ?? undefined,
+          managedStockQuantity: stock,
+          categoryId: categoryId || undefined,
+          categoryIds,
+          brandId: brandId ?? undefined,
+          tagIds,
+          tags,
+          seoMeta,
+          isFeatured,
+          isActive,
+        })
+      : await this.prisma.product.create({
+          data: {
+            name,
+            slug,
+            sku,
+            type: isVariable ? 'variable' : 'simple',
+            description: data.Description?.trim() || null,
+            shortDesc: data['Short description']?.trim() || null,
+            basePrice,
+            salePrice: salePrice ?? undefined,
+            managedStockQuantity: stock,
+            categoryId: categoryId || undefined,
+            productCategories:
+              categoryIds.length > 0
+                ? { create: categoryIds.map((id) => ({ categoryId: id })) }
+                : undefined,
+            brandId: brandId ?? undefined,
+            tags: tags as any,
+            productTags:
+              tagIds.length > 0
+                ? { create: tagIds.map((id) => ({ tagId: id })) }
+                : undefined,
+            images: [] as any,
+            seoMeta: seoMeta as any,
+            isFeatured,
+            isActive,
+            manageStock: true,
+          },
+        });
 
     productCache.set(sku, product.id);
     slugSet.add(product.slug);
 
     if (images.length > 0) {
-      await this.processProductImagesCached(
-        product.id,
-        images,
-        summary,
-        errors,
-        mediaCache,
-        row.rowNumber,
-      );
+      if (tx && intents) {
+        intents.productImages.push({
+          productId: product.id,
+          urls: images,
+          rowNumber: row.rowNumber,
+        });
+      } else {
+        await this.processProductImagesCached(
+          product.id,
+          images,
+          summary,
+          errors,
+          mediaCache,
+          row.rowNumber,
+        );
+      }
     }
 
     summary.productsCreated++;
 
     // P5 §8.4: imported product row (with stock) committed above.
-    this.notifyStockChanged(product.id, null, 'import-product-create');
+    if (tx && intents) {
+      intents.notify.push({
+        productId: product.id,
+        variantId: null,
+        reason: 'import-product-create',
+      });
+    } else {
+      this.notifyStockChanged(product.id, null, 'import-product-create');
+    }
 
     if (
       isVariable &&
@@ -907,6 +1167,7 @@ export class ImportService {
         resolvedAttrs,
         product.sku || 'PRD',
         product.basePrice,
+        tx,
       );
     }
 
@@ -974,20 +1235,22 @@ export class ImportService {
     productCache: Map<string, string>,
     slugSet: Set<string>,
     sortOrderObj: { value: number },
+    tx?: ImportGroupTx,
+    intents?: ImportGroupIntents,
   ): Promise<string> {
     const data = row.data;
     const categories = this.parseCategories(data.Categories);
     const tags = this.parseTags(data.Tags);
     const tagIds =
       tags.length > 0
-        ? await this.resolveTagsCached(tags, summary, tagCache)
+        ? await this.resolveTagsCached(tags, summary, tagCache, tx)
         : [];
     const images = this.parseImages(data.Images);
 
     const brandName = this.parseBrand(data.Brands);
     let brandId: string | null = null;
     if (brandName) {
-      brandId = await this.resolveBrandCached(brandName, brandCache);
+      brandId = await this.resolveBrandCached(brandName, brandCache, tx);
     }
 
     const categoryIds = await this.resolveCategoriesCached(
@@ -995,6 +1258,7 @@ export class ImportService {
       summary,
       categoryCacheByPath,
       sortOrderObj,
+      tx,
     );
     const categoryId = categoryIds[0] || null;
 
@@ -1006,19 +1270,22 @@ export class ImportService {
     // MANAGED_STOCK row, and must NOT flip an INVENTORY_CONTROLLED row's
     // flag (combo availability checks read manageStock independently of
     // mode). Unknown rows default to MANAGED_STOCK, matching the schema.
-    const existingModeRow = await this.prisma.product.findFirst({
-      where: { id: productId },
-      select: { availabilityMode: true },
-    });
-    const existingMode =
-      (existingModeRow as any)?.availabilityMode ?? 'MANAGED_STOCK';
+    const existingMode = tx
+      ? await tx.productMode(productId)
+      : ((
+          (await this.prisma.product.findFirst({
+            where: { id: productId },
+            select: { availabilityMode: true },
+          })) as any
+        )?.availabilityMode ?? 'MANAGED_STOCK');
     const parsedPrice =
       this.parsePrice(data['Regular price']) ?? this.parsePrice(data['Price']);
     const basePrice = parsedPrice ?? 0;
     const salePrice = this.parsePrice(data['Sale price']);
     const parsedStock = this.parseInt(data.Stock);
     const slug = data.Slug?.trim();
-    const hasStock = !isVariable && parsedStock !== undefined && parsedStock > 0;
+    const hasStock =
+      !isVariable && parsedStock !== undefined && parsedStock > 0;
     const stock = hasStock ? parsedStock : 0;
     const seoMeta = this.buildSeoMeta(data);
 
@@ -1044,7 +1311,8 @@ export class ImportService {
     // Empty price cell must not wipe the stored parent price (variable
     // products commonly leave the parent price empty; a min-variant fallback
     // fills it after variations are processed).
-    if (parsedPrice !== undefined || !isVariable) updateData.basePrice = basePrice;
+    if (parsedPrice !== undefined || !isVariable)
+      updateData.basePrice = basePrice;
     updateData.salePrice = salePrice ?? null;
     // Mode rule (owner): an INVENTORY_CONTROLLED product's stock lives in
     // the physical layer — a re-import must NEVER write the managed
@@ -1083,7 +1351,7 @@ export class ImportService {
       updateData.manageStock = existingMode === 'MANAGED_STOCK';
     }
 
-    if (await this.isProductUnchanged(productId, updateData)) {
+    if (await this.isProductUnchanged(productId, updateData, tx)) {
       this.logger.log(
         `Product ${productId}: no changes detected, skipping update.`,
       );
@@ -1091,25 +1359,45 @@ export class ImportService {
       return existingMode;
     }
 
-    await this.prisma.product.update({
-      where: { id: productId },
-      data: updateData,
-    });
+    if (tx) {
+      await tx.updateProduct(productId, updateData);
+    } else {
+      await this.prisma.product.update({
+        where: { id: productId },
+        data: updateData,
+      });
+    }
 
     if (images.length > 0) {
-      await this.processProductImagesCached(
-        productId,
-        images,
-        summary,
-        errors,
-        mediaCache,
-        row.rowNumber,
-      );
+      if (tx && intents) {
+        intents.productImages.push({
+          productId,
+          urls: images,
+          rowNumber: row.rowNumber,
+        });
+      } else {
+        await this.processProductImagesCached(
+          productId,
+          images,
+          summary,
+          errors,
+          mediaCache,
+          row.rowNumber,
+        );
+      }
     }
 
     this.logger.log(`Product ${productId}: updated (type=${type})`);
     // P5 §8.4: imported stock value committed above.
-    this.notifyStockChanged(productId, null, 'import-product-update');
+    if (tx && intents) {
+      intents.notify.push({
+        productId,
+        variantId: null,
+        reason: 'import-product-update',
+      });
+    } else {
+      this.notifyStockChanged(productId, null, 'import-product-update');
+    }
     summary.productsUpdated++;
     return existingMode;
   }
@@ -1131,6 +1419,8 @@ export class ImportService {
     // For MANAGED_STOCK parents the warehouse is never used: variant
     // stock stays in the managed counter, no physical row is fabricated.
     stockCtx?: { productMode: string; warehouseId: string | null },
+    tx?: ImportGroupTx,
+    intents?: ImportGroupIntents,
   ): Promise<void> {
     const data = row.data;
     const varSku = data.SKU?.trim();
@@ -1140,27 +1430,54 @@ export class ImportService {
     }
 
     // Check if this SKU exists as a standalone Product in the DB (incorrect simple product import)
-    const existingStandalone = await this.prisma.product.findFirst({
-      where: { sku: varSku },
-      include: { orderItems: { take: 1 } },
-    });
-    if (existingStandalone) {
-      if (existingStandalone.orderItems.length > 0) {
-        this.logger.warn(
-          `Cannot delete standalone product for variation SKU ${varSku}: it has ${existingStandalone.orderItems.length} existing order(s). Leaving it in place.`,
-        );
-      } else {
-        this.logger.log(
-          `Found incorrect standalone product for variation SKU ${varSku}. Deleting it to fix variation structure.`,
-        );
-        await this.prisma.product.delete({
-          where: { id: existingStandalone.id },
-        });
-        productCache.delete(varSku);
+    if (tx) {
+      const standalone = await tx.standaloneBySku(varSku);
+      // Never delete the parent product itself (same SKU guard).
+      if (standalone && standalone.id !== productId) {
+        if (standalone.hasOrderItems) {
+          this.logger.warn(
+            `Cannot delete standalone product for variation SKU ${varSku}: it has existing order(s). Leaving it in place.`,
+          );
+        } else if (await tx.deleteStandalone(standalone.id)) {
+          this.logger.log(
+            `Found incorrect standalone product for variation SKU ${varSku}. Deleting it to fix variation structure.`,
+          );
+          productCache.delete(varSku);
+        }
+      }
+    } else {
+      const existingStandalone = await this.prisma.product.findFirst({
+        where: { sku: varSku },
+        include: { orderItems: { take: 1 } },
+      });
+      if (existingStandalone) {
+        if (existingStandalone.orderItems.length > 0) {
+          this.logger.warn(
+            `Cannot delete standalone product for variation SKU ${varSku}: it has ${existingStandalone.orderItems.length} existing order(s). Leaving it in place.`,
+          );
+        } else {
+          this.logger.log(
+            `Found incorrect standalone product for variation SKU ${varSku}. Deleting it to fix variation structure.`,
+          );
+          await this.prisma.product.delete({
+            where: { id: existingStandalone.id },
+          });
+          productCache.delete(varSku);
+        }
       }
     }
 
-    const existingId = variantCache.get(varSku);
+    let existingId = variantCache.get(varSku);
+    if (tx) {
+      const claim = await tx.variantBySku(varSku);
+      if (claim) {
+        existingId = claim.id;
+        variantCache.set(varSku, claim.id);
+      } else if (existingId) {
+        existingId = undefined;
+        variantCache.delete(varSku);
+      }
+    }
 
     if (existingId && mode === 'create') {
       summary.productsSkipped++;
@@ -1178,7 +1495,12 @@ export class ImportService {
     const varAttrs = this.extractVariationAttributes(data);
     const resolvedVarAttrs =
       varAttrs.length > 0
-        ? await this.resolveAttributesCached(varAttrs, summary, attributeCache)
+        ? await this.resolveAttributesCached(
+            varAttrs,
+            summary,
+            attributeCache,
+            tx,
+          )
         : [];
 
     if (existingId) {
@@ -1197,16 +1519,27 @@ export class ImportService {
       const applyIcPhysical = async () => {
         const csvStock = this.parseInt(data.Stock);
         if (isIcParent && stockCtx?.warehouseId && csvStock !== undefined) {
-          await this.setPhysicalStockLevel({
-            productId,
-            variantId: existingId,
-            warehouseId: stockCtx.warehouseId,
-            quantity: csvStock,
-          });
+          if (tx && intents) {
+            intents.physical.push({
+              productId,
+              variantId: existingId,
+              warehouseId: stockCtx.warehouseId,
+              quantity: csvStock,
+            });
+          } else {
+            await this.setPhysicalStockLevel({
+              productId,
+              variantId: existingId,
+              warehouseId: stockCtx.warehouseId,
+              quantity: csvStock,
+            });
+          }
         }
       };
 
-      if (await this.isVariantUnchanged(existingId, updateData, productId)) {
+      if (
+        await this.isVariantUnchanged(existingId, updateData, productId, tx)
+      ) {
         this.logger.log(
           `Variant ${varSku}: no changes detected, skipping update.`,
         );
@@ -1217,74 +1550,112 @@ export class ImportService {
         return;
       }
 
-      await this.prisma.productVariant.update({
-        where: { id: existingId },
-        data: {
-          ...updateData,
-          productId,
-        },
-      });
+      if (tx) {
+        await tx.updateVariant(existingId, productId, updateData);
+      } else {
+        await this.prisma.productVariant.update({
+          where: { id: existingId },
+          data: {
+            ...updateData,
+            productId,
+          },
+        });
+      }
 
       if (mainImage) {
-        const ingested = await this.ingestImageCached(
-          mainImage,
-          summary,
-          errors,
-          mediaCache,
-          row.rowNumber,
-        );
-        if (ingested) {
-          await this.media.syncEntityImages('variant', existingId, [ingested]);
+        if (tx && intents) {
+          intents.variantImages.push({
+            variantId: existingId,
+            url: mainImage,
+            rowNumber: row.rowNumber,
+          });
+        } else {
+          const ingested = await this.ingestImageCached(
+            mainImage,
+            summary,
+            errors,
+            mediaCache,
+            row.rowNumber,
+          );
+          if (ingested) {
+            await this.media.syncEntityImages('variant', existingId, [
+              ingested,
+            ]);
+          }
         }
       }
 
       if (resolvedVarAttrs.length > 0) {
-        await this.prisma.productVariantAttributeValue.deleteMany({
-          where: { variantId: existingId },
-        });
-        await this.prisma.productVariantAttributeValue.createMany({
-          data: resolvedVarAttrs.flatMap((attr) =>
-            attr.values.map((av) => ({
-              variantId: existingId,
-              attributeValueId: av.id,
-            })),
-          ),
-        });
+        if (tx) {
+          await tx.replaceVariantAttributes(
+            existingId,
+            resolvedVarAttrs.flatMap((attr) => attr.values.map((av) => av.id)),
+          );
+        } else {
+          await this.prisma.productVariantAttributeValue.deleteMany({
+            where: { variantId: existingId },
+          });
+          await this.prisma.productVariantAttributeValue.createMany({
+            data: resolvedVarAttrs.flatMap((attr) =>
+              attr.values.map((av) => ({
+                variantId: existingId,
+                attributeValueId: av.id,
+              })),
+            ),
+          });
+        }
       }
 
       await applyIcPhysical();
 
       // P5 §8.4: imported variant stock committed above.
-      this.notifyStockChanged(productId, existingId, 'import-variant-update');
+      if (tx && intents) {
+        intents.notify.push({
+          productId,
+          variantId: existingId,
+          reason: 'import-variant-update',
+        });
+      } else {
+        this.notifyStockChanged(productId, existingId, 'import-variant-update');
+      }
       summary.productsUpdated++;
       return;
     }
 
-    const variant = await this.prisma.productVariant.create({
-      data: {
-        productId,
-        sku: varSku,
-        price: regPrice ?? undefined,
-        salePrice: salePrice ?? undefined,
-        // A variant newly added to an INVENTORY_CONTROLLED product gets no
-        // managed counter either — its units land in the physical layer
-        // via setPhysicalStockLevel below (a legitimate IC entry: for an
-        // IC product the CSV stock IS physical stock).
-        managedStockQuantity:
-          stockCtx?.productMode === 'INVENTORY_CONTROLLED' ? 0 : stock,
-        image: mainImage || undefined,
-        attributeValues:
-          resolvedVarAttrs.length > 0
-            ? {
-                create: resolvedVarAttrs.flatMap((attr) =>
-                  attr.values.map((av) => ({
-                    attributeValueId: av.id,
-                  })),
-                ),
-              }
-            : undefined,
-      },
-    });
+    const variant = tx
+      ? await tx.createVariant({
+          productId,
+          sku: varSku,
+          price: regPrice ?? undefined,
+          salePrice: salePrice ?? undefined,
+          managedStockQuantity:
+            stockCtx?.productMode === 'INVENTORY_CONTROLLED' ? 0 : stock,
+          image: mainImage || undefined,
+          attributeValueIds: resolvedVarAttrs.flatMap((attr) =>
+            attr.values.map((av) => av.id),
+          ),
+        })
+      : await this.prisma.productVariant.create({
+          data: {
+            productId,
+            sku: varSku,
+            price: regPrice ?? undefined,
+            salePrice: salePrice ?? undefined,
+            managedStockQuantity:
+              stockCtx?.productMode === 'INVENTORY_CONTROLLED' ? 0 : stock,
+            image: mainImage || undefined,
+            attributeValues:
+              resolvedVarAttrs.length > 0
+                ? {
+                    create: resolvedVarAttrs.flatMap((attr) =>
+                      attr.values.map((av) => ({
+                        attributeValueId: av.id,
+                      })),
+                    ),
+                  }
+                : undefined,
+          },
+        });
 
     variantCache.set(varSku, variant.id);
 
@@ -1298,27 +1669,52 @@ export class ImportService {
       stockCtx?.productMode === 'INVENTORY_CONTROLLED' &&
       stockCtx.warehouseId
     ) {
-      await this.setPhysicalStockLevel({
-        productId,
-        variantId: variant.id,
-        warehouseId: stockCtx.warehouseId,
-        quantity: stock,
-      });
+      if (tx && intents) {
+        intents.physical.push({
+          productId,
+          variantId: variant.id,
+          warehouseId: stockCtx.warehouseId,
+          quantity: stock,
+        });
+      } else {
+        await this.setPhysicalStockLevel({
+          productId,
+          variantId: variant.id,
+          warehouseId: stockCtx.warehouseId,
+          quantity: stock,
+        });
+      }
     }
 
     // P5 §8.4: imported variant row (with stock) committed above.
-    this.notifyStockChanged(productId, variant.id, 'import-variant-create');
+    if (tx && intents) {
+      intents.notify.push({
+        productId,
+        variantId: variant.id,
+        reason: 'import-variant-create',
+      });
+    } else {
+      this.notifyStockChanged(productId, variant.id, 'import-variant-create');
+    }
 
     if (mainImage) {
-      const ingested = await this.ingestImageCached(
-        mainImage,
-        summary,
-        errors,
-        mediaCache,
-        row.rowNumber,
-      );
-      if (ingested) {
-        await this.media.syncEntityImages('variant', variant.id, [ingested]);
+      if (tx && intents) {
+        intents.variantImages.push({
+          variantId: variant.id,
+          url: mainImage,
+          rowNumber: row.rowNumber,
+        });
+      } else {
+        const ingested = await this.ingestImageCached(
+          mainImage,
+          summary,
+          errors,
+          mediaCache,
+          row.rowNumber,
+        );
+        if (ingested) {
+          await this.media.syncEntityImages('variant', variant.id, [ingested]);
+        }
       }
     }
 
@@ -1332,6 +1728,7 @@ export class ImportService {
     errors: ImportError[],
     mediaCache: Map<string, string>,
     rowNumber: number,
+    owning: ImportOwningSelection | null = null,
   ): Promise<void> {
     const resolved: string[] = [];
 
@@ -1354,10 +1751,18 @@ export class ImportService {
         productId,
         resolved,
       );
-      await this.prisma.product.update({
-        where: { id: productId },
-        data: { images: synced as any },
-      });
+      if (owning) {
+        await owning.repository.updateProductImages(
+          owning.tenantId,
+          productId,
+          synced,
+        );
+      } else {
+        await this.prisma.product.update({
+          where: { id: productId },
+          data: { images: synced as any },
+        });
+      }
     }
   }
 
@@ -1399,29 +1804,32 @@ export class ImportService {
   private async isProductUnchanged(
     productId: string,
     intended: Record<string, unknown>,
+    tx?: ImportGroupTx,
   ): Promise<boolean> {
-    const current = await this.prisma.product.findFirst({
-      where: { id: productId },
-      select: {
-        name: true,
-        slug: true,
-        description: true,
-        shortDesc: true,
-        basePrice: true,
-        salePrice: true,
-        managedStockQuantity: true,
-        type: true,
-        isFeatured: true,
-        isActive: true,
-        manageStock: true,
-        categoryId: true,
-        brandId: true,
-        tags: true,
-        seoMeta: true,
-        productCategories: { select: { categoryId: true } },
-        productTags: { select: { tagId: true } },
-      },
-    });
+    const current = tx
+      ? ((await tx.productUnchangedRow(productId)) as any)
+      : await this.prisma.product.findFirst({
+          where: { id: productId },
+          select: {
+            name: true,
+            slug: true,
+            description: true,
+            shortDesc: true,
+            basePrice: true,
+            salePrice: true,
+            managedStockQuantity: true,
+            type: true,
+            isFeatured: true,
+            isActive: true,
+            manageStock: true,
+            categoryId: true,
+            brandId: true,
+            tags: true,
+            seoMeta: true,
+            productCategories: { select: { categoryId: true } },
+            productTags: { select: { tagId: true } },
+          },
+        });
     if (!current) return false;
 
     const eq = (a: unknown, b: unknown): boolean => {
@@ -1509,17 +1917,20 @@ export class ImportService {
     variantId: string,
     intended: Record<string, unknown>,
     productId: string,
+    tx?: ImportGroupTx,
   ): Promise<boolean> {
-    const current = await this.prisma.productVariant.findFirst({
-      where: { id: variantId },
-      select: {
-        price: true,
-        salePrice: true,
-        managedStockQuantity: true,
-        image: true,
-        productId: true,
-      },
-    });
+    const current = tx
+      ? ((await tx.variantUnchangedRow(variantId)) as any)
+      : await this.prisma.productVariant.findFirst({
+          where: { id: variantId },
+          select: {
+            price: true,
+            salePrice: true,
+            managedStockQuantity: true,
+            image: true,
+            productId: true,
+          },
+        });
     if (!current) return false;
 
     const eq = (a: unknown, b: unknown): boolean => {
@@ -1572,6 +1983,7 @@ export class ImportService {
     summary: ImportSummary,
     categoryCacheByPath: Map<string, string>,
     sortOrderObj: { value: number },
+    tx?: ImportGroupTx,
   ): Promise<string[]> {
     const ids: string[] = [];
     const seen = new Set<string>();
@@ -1596,26 +2008,39 @@ export class ImportService {
         } else {
           const slug = slugify(seg);
           // Fallback: check if category with same slug already exists (handles path-format mismatches)
-          const slugMatch = await this.prisma.category.findFirst({
-            where: { slug, parentId: parentId ?? undefined },
-            select: { id: true },
-          });
+          const slugMatch = tx
+            ? await tx.categoryBySlug(slug, parentId)
+            : await this.prisma.category.findFirst({
+                where: { slug, parentId: parentId ?? undefined },
+                select: { id: true },
+              });
           if (slugMatch) {
             summary.categoriesReused++;
             categoryCacheByPath.set(currentPath, slugMatch.id);
             levelId = slugMatch.id;
             parentId = slugMatch.id;
           } else {
-            const created = await this.prisma.category.create({
-              data: {
-                name: seg,
-                slug,
-                parentId,
-                sortOrder: sortOrderObj.value++,
-                isActive: true,
-              },
-            });
-            summary.categoriesCreated++;
+            const created = tx
+              ? await tx.createCategory({
+                  name: seg,
+                  slug,
+                  parentId,
+                  sortOrder: sortOrderObj.value++,
+                })
+              : await this.prisma.category.create({
+                  data: {
+                    name: seg,
+                    slug,
+                    parentId,
+                    sortOrder: sortOrderObj.value++,
+                    isActive: true,
+                  },
+                });
+            if (!tx || (created as { created?: boolean }).created) {
+              summary.categoriesCreated++;
+            } else {
+              summary.categoriesReused++;
+            }
             categoryCacheByPath.set(currentPath, created.id);
             levelId = created.id;
             parentId = created.id;
@@ -1634,6 +2059,7 @@ export class ImportService {
     tagNames: string[],
     summary: ImportSummary,
     tagCache: Map<string, string>,
+    tx?: ImportGroupTx,
   ): Promise<string[]> {
     const ids: string[] = [];
     for (const name of tagNames) {
@@ -1643,10 +2069,16 @@ export class ImportService {
         summary.tagsReused++;
         ids.push(cachedId);
       } else {
-        const created = await this.prisma.tag.create({
-          data: { name, slug, productCount: 1 },
-        });
-        summary.tagsCreated++;
+        const created = tx
+          ? await tx.createTag({ name, slug })
+          : await this.prisma.tag.create({
+              data: { name, slug, productCount: 1 },
+            });
+        if (!tx || (created as { created?: boolean }).created) {
+          summary.tagsCreated++;
+        } else {
+          summary.tagsReused++;
+        }
         tagCache.set(slug, created.id);
         ids.push(created.id);
       }
@@ -1657,20 +2089,23 @@ export class ImportService {
   private async resolveBrandCached(
     brandName: string,
     brandCache: Map<string, string>,
+    tx?: ImportGroupTx,
   ): Promise<string> {
     const slug = slugify(brandName.trim());
     const cachedId = brandCache.get(slug);
     if (cachedId) return cachedId;
 
-    const upserted = await this.prisma.brand.upsert({
-      where: { tenantId_slug: tenantCompound({  slug  }) },
-      create: {
-        name: brandName.trim(),
-        slug,
-        isActive: true,
-      },
-      update: {}, // already exists — keep as-is
-    });
+    const upserted = tx
+      ? await tx.upsertBrand({ name: brandName.trim(), slug })
+      : await this.prisma.brand.upsert({
+          where: { tenantId_slug: tenantCompound({ slug }) },
+          create: {
+            name: brandName.trim(),
+            slug,
+            isActive: true,
+          },
+          update: {}, // already exists — keep as-is
+        });
     brandCache.set(slug, upserted.id);
     return upserted.id;
   }
@@ -1788,6 +2223,7 @@ export class ImportService {
     }>,
     summary: ImportSummary,
     attributeCache: Map<string, CachedAttribute>,
+    tx?: ImportGroupTx,
   ): Promise<ResolvedAttrs[]> {
     const result: ResolvedAttrs[] = [];
 
@@ -1805,21 +2241,26 @@ export class ImportService {
 
       if (!cachedAttr) {
         let attribute;
-        try {
-          attribute = await this.prisma.attribute.create({
-            data: { name: normalizedName },
-            include: { values: true },
-          });
-          summary.attributesImported++;
-        } catch (err) {
-          // Concurrent import created it first ((tenantId, name) unique).
-          if ((err as { code?: string })?.code !== 'P2002') throw err;
-          attribute = await this.prisma.attribute.findFirst({
-            where: { name: normalizedName },
-            include: { values: true },
-          });
-          if (!attribute) throw err;
-        }
+        if (tx) {
+          const createdAttr = await tx.createAttribute(normalizedName);
+          if (createdAttr.created) summary.attributesImported++;
+          attribute = createdAttr;
+        } else
+          try {
+            attribute = await this.prisma.attribute.create({
+              data: { name: normalizedName },
+              include: { values: true },
+            });
+            summary.attributesImported++;
+          } catch (err) {
+            // Concurrent import created it first ((tenantId, name) unique).
+            if ((err as { code?: string })?.code !== 'P2002') throw err;
+            attribute = await this.prisma.attribute.findFirst({
+              where: { name: normalizedName },
+              include: { values: true },
+            });
+            if (!attribute) throw err;
+          }
 
         cachedAttr = {
           id: attribute.id,
@@ -1840,26 +2281,34 @@ export class ImportService {
         let valId = cachedAttr.values.get(valueKey);
 
         if (!valId) {
-          try {
-            const av = await this.prisma.attributeValue.create({
-              data: {
-                value: v,
-                sortOrder: cachedAttr.values.size,
-                attributeId: cachedAttr.id,
-              },
+          if (tx) {
+            const av = await tx.createAttributeValue({
+              value: v,
+              sortOrder: cachedAttr.values.size,
+              attributeId: cachedAttr.id,
             });
             valId = av.id;
-          } catch (err) {
-            // Concurrent import won the (tenantId, attributeId, value)
-            // unique — adopt the winner's row, never fail the import.
-            if ((err as { code?: string })?.code !== 'P2002') throw err;
-            const winner = await this.prisma.attributeValue.findFirst({
-              where: { attributeId: cachedAttr.id, value: v },
-              select: { id: true },
-            });
-            if (!winner) throw err;
-            valId = winner.id;
-          }
+          } else
+            try {
+              const av = await this.prisma.attributeValue.create({
+                data: {
+                  value: v,
+                  sortOrder: cachedAttr.values.size,
+                  attributeId: cachedAttr.id,
+                },
+              });
+              valId = av.id;
+            } catch (err) {
+              // Concurrent import won the (tenantId, attributeId, value)
+              // unique — adopt the winner's row, never fail the import.
+              if ((err as { code?: string })?.code !== 'P2002') throw err;
+              const winner = await this.prisma.attributeValue.findFirst({
+                where: { attributeId: cachedAttr.id, value: v },
+                select: { id: true },
+              });
+              if (!winner) throw err;
+              valId = winner.id;
+            }
           cachedAttr.values.set(valueKey, valId);
         }
 
@@ -1883,6 +2332,7 @@ export class ImportService {
     resolvedAttrs: ResolvedAttrs[],
     productSku: string,
     productBasePrice: any,
+    tx?: ImportGroupTx,
   ): Promise<void> {
     const valuesArrays = resolvedAttrs.map((a) => a.values);
     const combinations = this.cartesian(valuesArrays);
@@ -1894,26 +2344,43 @@ export class ImportService {
         .replace(/\//g, '_')
         .toUpperCase()}`;
 
-      await this.prisma.productVariant.create({
-        data: {
+      if (tx) {
+        await tx.createVariant({
           productId,
           sku: varSku,
-          price: productBasePrice ?? undefined,
+          price:
+            productBasePrice === null || productBasePrice === undefined
+              ? undefined
+              : Number(productBasePrice),
           managedStockQuantity: 0,
-          attributeValues: {
-            create: combo.map((v) => ({
-              attributeValueId: v.id,
-            })),
+          attributeValueIds: combo.map((v) => v.id),
+        });
+      } else {
+        await this.prisma.productVariant.create({
+          data: {
+            productId,
+            sku: varSku,
+            price: productBasePrice ?? undefined,
+            managedStockQuantity: 0,
+            attributeValues: {
+              create: combo.map((v) => ({
+                attributeValueId: v.id,
+              })),
+            },
           },
-        },
-      });
+        });
+      }
     }
 
     if (combinations.length > 0) {
-      await this.prisma.product.update({
-        where: { id: productId },
-        data: { type: 'variable' },
-      });
+      if (tx) {
+        await tx.setProductVariable(productId);
+      } else {
+        await this.prisma.product.update({
+          where: { id: productId },
+          data: { type: 'variable' },
+        });
+      }
     }
   }
 

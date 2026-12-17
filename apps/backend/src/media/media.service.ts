@@ -35,6 +35,7 @@ import {
   type ClosureKey,
 } from '../database/flags';
 import { MediaDrizzleRepository } from './media-drizzle.repository';
+import { MediaIngestSyncDrizzleRepository } from './media-ingest-sync-drizzle.repository';
 import { defaultDns } from '../images/ip-classifier';
 
 const REMOTE_INGEST_MAX_BYTES = 25 * 1024 * 1024;
@@ -54,6 +55,7 @@ export class MediaService {
   private readonly logger = new Logger(MediaService.name);
   private readonly secureFetcher: SecureFetcher;
   private readonly drizzleReads?: MediaDrizzleRepository;
+  private readonly drizzleIngestSync?: MediaIngestSyncDrizzleRepository;
 
   /**
    * DatabaseService and ClosureFlagsService are optional (appended
@@ -76,6 +78,9 @@ export class MediaService {
   ) {
     this.drizzleReads = database
       ? new MediaDrizzleRepository(database)
+      : undefined;
+    this.drizzleIngestSync = database
+      ? new MediaIngestSyncDrizzleRepository(database)
       : undefined;
     // Default: the shared DNS-pinned fetcher. Tests inject a mock; the
     // module does not register SecureFetcher as a provider, so @Optional
@@ -148,6 +153,25 @@ export class MediaService {
       );
     }
     return this.drizzleReads;
+  }
+
+  /** Packet29-E 'media.ingest-sync' selector (flag OFF default). */
+  private drizzleIngest(
+    tenantId: string,
+  ): MediaIngestSyncDrizzleRepository | null {
+    if (
+      !this.flags?.isClosureEnabled('media.ingest-sync' as ClosureKey, tenantId)
+    ) {
+      return null;
+    }
+    if (!this.drizzleIngestSync) {
+      throw new Error(
+        'Closure "media.ingest-sync" is enabled but DatabaseService ' +
+          'is not wired into MediaModule; refusing to silently ' +
+          'fall back to Prisma',
+      );
+    }
+    return this.drizzleIngestSync;
   }
 
   /**
@@ -789,16 +813,19 @@ export class MediaService {
   }> {
     const tenantId = requireTenantId();
     const folder = normalizeFolder(opts.folder);
-    const known = await this.prisma.media.findFirst({
-      where: { sourceUrl: rawUrl, tenantId },
-      select: {
-        id: true,
-        url: true,
-        filename: true,
-        size: true,
-        mimeType: true,
-      },
-    });
+    const ingest = this.drizzleIngest(tenantId);
+    const known = ingest
+      ? await ingest.findBySourceUrl(tenantId, rawUrl)
+      : await this.prisma.media.findFirst({
+          where: { sourceUrl: rawUrl, tenantId },
+          select: {
+            id: true,
+            url: true,
+            filename: true,
+            size: true,
+            mimeType: true,
+          },
+        });
     if (known) return known;
 
     let fetched: {
@@ -836,9 +863,15 @@ export class MediaService {
     // JS otherwise — identical verdict, hash and throw either way).
     const { sha256: hash } = await fingerprintIngest(buffer, contentType);
 
-    const existing = await this.prisma.media.findFirst({
-      where: { hash, tenantId },
-    });
+    if (ingest) {
+      const reused = await ingest.reuseOrCloneByHash(tenantId, hash, rawUrl);
+      if (reused) return reused;
+    }
+    const existing = ingest
+      ? null
+      : await this.prisma.media.findFirst({
+          where: { hash, tenantId },
+        });
     if (existing) {
       if (existing.sourceUrl !== rawUrl) {
         const created = await this.prisma.media.create({
@@ -911,20 +944,34 @@ export class MediaService {
       `Creating media from URL: filename="${result.filename}" url="${result.url}" mimeType="${contentType}" size=${result.size} hash=${hash}`,
     );
 
-    const created = await this.prisma.media.create({
-      data: {
-        filename: result.filename,
-        url: result.url,
-        mimeType: contentType,
-        size: result.size,
-        hash,
-        alt: opts.alt,
-        sourceUrl: rawUrl,
-        uploadedBy: opts.uploadedBy,
-        folder,
-        processingStatus: 'UPLOADED',
-      },
-    });
+    const created = ingest
+      ? (
+          await ingest.createIngested(tenantId, {
+            filename: result.filename,
+            url: result.url,
+            mimeType: contentType,
+            size: result.size,
+            hash,
+            alt: opts.alt,
+            sourceUrl: rawUrl,
+            uploadedBy: opts.uploadedBy,
+            folder,
+          })
+        ).media
+      : await this.prisma.media.create({
+          data: {
+            filename: result.filename,
+            url: result.url,
+            mimeType: contentType,
+            size: result.size,
+            hash,
+            alt: opts.alt,
+            sourceUrl: rawUrl,
+            uploadedBy: opts.uploadedBy,
+            folder,
+            processingStatus: 'UPLOADED',
+          },
+        });
     this.mediaQueue
       .schedule(created.id)
       .catch((err) =>
@@ -980,9 +1027,12 @@ export class MediaService {
       file.buffer,
       file.mimetype,
     );
-    const existing = await this.prisma.media.findFirst({
-      where: { hash, tenantId },
-    });
+    const ingest = this.drizzleIngest(tenantId);
+    const existing = ingest
+      ? await ingest.findByHash(tenantId, hash)
+      : await this.prisma.media.findFirst({
+          where: { hash, tenantId },
+        });
     if (existing) {
       if (file.path) await unlink(file.path).catch(() => {});
       return {
@@ -1014,19 +1064,32 @@ export class MediaService {
       `Creating media: filename="${result.filename}" url="${result.url}" mimeType="${file.mimetype}" size=${file.size} hash=${hash}`,
     );
 
-    const created = await this.prisma.media.create({
-      data: {
-        filename: result.filename,
-        url: result.url,
-        mimeType: file.mimetype,
-        size: file.size,
-        hash,
-        alt: opts.alt,
-        uploadedBy: opts.uploadedBy,
-        folder,
-        processingStatus: 'UPLOADED',
-      },
-    });
+    const created = ingest
+      ? (
+          await ingest.createIngested(tenantId, {
+            filename: result.filename,
+            url: result.url,
+            mimeType: file.mimetype,
+            size: file.size,
+            hash,
+            alt: opts.alt,
+            uploadedBy: opts.uploadedBy,
+            folder,
+          })
+        ).media
+      : await this.prisma.media.create({
+          data: {
+            filename: result.filename,
+            url: result.url,
+            mimeType: file.mimetype,
+            size: file.size,
+            hash,
+            alt: opts.alt,
+            uploadedBy: opts.uploadedBy,
+            folder,
+            processingStatus: 'UPLOADED',
+          },
+        });
     this.mediaQueue
       .schedule(created.id)
       .catch((err) =>
@@ -1061,18 +1124,21 @@ export class MediaService {
   ): Promise<{ url: string; mediaId: string | null }> {
     const tenantId = requireTenantId();
     const fname = trimmed.split('/').pop()?.split('?')[0] || '';
-    const known = await this.prisma.media.findFirst({
-      where: {
-        tenantId,
-        OR: [
-          { url: trimmed },
-          { sourceUrl: trimmed },
-          ...(fname ? [{ filename: fname }] : []),
-        ],
-      },
-      orderBy: { createdAt: 'desc' },
-      select: { id: true, url: true },
-    });
+    const ingest = this.drizzleIngest(tenantId);
+    const known = ingest
+      ? await ingest.resolveKnown(tenantId, trimmed, fname)
+      : await this.prisma.media.findFirst({
+          where: {
+            tenantId,
+            OR: [
+              { url: trimmed },
+              { sourceUrl: trimmed },
+              ...(fname ? [{ filename: fname }] : []),
+            ],
+          },
+          orderBy: { createdAt: 'desc' },
+          select: { id: true, url: true },
+        });
 
     if (known) {
       return { url: known.url, mediaId: known.id };
@@ -1145,6 +1211,12 @@ export class MediaService {
     mediaIds: string[],
   ) {
     const unique = Array.from(new Set(mediaIds.filter(Boolean)));
+    const tenantId = getTenantContext()?.tenantId;
+    const ingest = tenantId ? this.drizzleIngest(tenantId) : null;
+    if (ingest && tenantId) {
+      await ingest.syncAttachments(tenantId, entityType, entityId, unique);
+      return;
+    }
     await this.prisma.mediaAttachment.deleteMany({
       where: {
         entityType,

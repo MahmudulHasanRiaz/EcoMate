@@ -11,14 +11,12 @@ import type { DatabaseService } from '../database/database.service';
  * - findById: full RTN order + status + returnOfOrder
  *   (+ its status) + items (+ product/variant/combo selects).
  *
- * Packet20c census: NO safe rtn.writes leg exists — every write
- * sits inside createFromPartialOrder (order/item/combo create
- * with money totals, stock-hold release) or
- * finalizeDispatchReturn/persistDispatchDamage (dispatch
- * exactly-once claim, stock restoration, Return stockReconciled)
- * tx closures. All PINNED Prisma; no 'rtn.writes' closure is
- * created/registered until a standalone non-money/stock write
- * appears. Do not split these closures across pools.
+ * Packet20c census pinned every write; packet29-C converts
+ * the owning closures whole-tx under granular keys
+ * 'rtn.create' + 'rtn.finalize-full-return' (see
+ * rtn-owning-drizzle.repository.ts). Partial/damage finalize
+ * remain PINNED Prisma (no SQL stock leaf yet). No coarse
+ * 'rtn.writes' closure exists. Do not split across pools.
  *
  * EXCLUSIONS — deliberately NOT converted, stay on Prisma:
  * - Every write and every read inside a write transaction:

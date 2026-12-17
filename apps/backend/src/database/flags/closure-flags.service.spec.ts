@@ -254,6 +254,14 @@ describe('ClosureFlagsService (PLAN-v3 §9.8, fail-to-Prisma)', () => {
         'inbox.claim-outbox',
         'exchange.create',
         'checkout-leads.convert',
+        'refunds.cancel-too',
+        'import.product-group',
+        'import.order-create',
+        'rtn.create',
+        'rtn.finalize-full-return',
+        'media.ingest-sync',
+        'campaigns.send-claim',
+        'order-sms.exactly-once',
       ].map((key) => ({
         key,
         configuredEnabled: false,
@@ -416,7 +424,7 @@ describe('ClosureFlagsService (PLAN-v3 §9.8, fail-to-Prisma)', () => {
       DRIZZLE_CLOSURES: 'departments.reads',
       DRIZZLE_CLOSURE_DEPARTMENTS_READS_TENANTS: TENANT_A,
     });
-    expect(audit).toHaveLength(215);
+    expect(audit).toHaveLength(223);
     expect(JSON.parse(audit[0])).toEqual({
       event: 'drizzle.closure_flag',
       key: 'departments.reads',
@@ -642,6 +650,14 @@ describe('ClosureFlagsService (PLAN-v3 §9.8, fail-to-Prisma)', () => {
         'inbox.claim-outbox',
         'exchange.create',
         'checkout-leads.convert',
+        'refunds.cancel-too',
+        'import.product-group',
+        'import.order-create',
+        'rtn.create',
+        'rtn.finalize-full-return',
+        'media.ingest-sync',
+        'campaigns.send-claim',
+        'order-sms.exactly-once',
       ].map((key) => ({
         event: 'drizzle.closure_flag',
         key,

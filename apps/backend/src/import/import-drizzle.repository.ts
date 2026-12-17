@@ -29,8 +29,10 @@ import { getTenantContext, requireTenantId } from '../tenancy/tenant-context';
  *    'import.ensure-statuses' (flag OFF) converts ONLY
  *    ensureStatuses (config/status leg, whole closure one tx,
  *    ON CONFLICT (tenant_id,name) race hardening vs Prisma
- *    P2002); the other 18 write sites stay pinned import
- *    execution/stock/money/exactly-once, no 'import.writes'.
+ *    P2002). Packet29-B converts the other 18 write sites in
+ *    import-owning-drizzle.repository.ts ('import.product-group'
+ *    + 'import.order-create', flag OFF); this repository stays
+ *    preload reads + ensureStatuses only.
  * What converts is exactly the read-only preload that runs BEFORE
  * any row is written: product-import cache preload (8 Prisma sites:
  * category/tag/brand/attribute+values/media/product/variant

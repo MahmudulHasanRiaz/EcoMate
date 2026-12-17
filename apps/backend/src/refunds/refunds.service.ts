@@ -27,6 +27,7 @@ import { CLOSURE_FLAGS, type ClosureFlagsService } from '../database/flags';
 import {
   RefundsDrizzleRepository,
   RefundsTargetCancelledPinnedError,
+  selectRefundsCancelToo,
   selectRefundsCreateApprove,
   selectRefundsCreateTargetStatus,
   selectRefundsReads,
@@ -180,40 +181,52 @@ export class RefundsService {
     // Packet22-B money closure ('refunds.create-approve', flag-off):
     // plain create only. Packet24-E ('refunds.create-target-
     // status', flag-off): targetStatusId naming a NON-Cancelled
-    // status converts whole-tx (refund+ledger+timeline+status/
-    // paymentStatus in one withTenant tx; Prisma's post-commit
-    // status leg becomes atomic — pinned hardening divergence).
-    // REFUSED, pinned to Prisma even with flags on: cancelToo and
-    // targetStatusId=Cancelled. Exact pin reason (packet24 census):
-    // whole cancelToo closure = refund+ledger+order-cancel +
-    // CancelReturnStockService.releaseForCancellation ->
-    // restoreForOrder (2,606-line file, ~118 Prisma/stock/cache
-    // call sites transitive: orderStockCycle, settled-returns
-    // replay, combo/standalone managed+physical+costing restore,
-    // stockRouter read outside tx, stockService.operate* legs
-    // opening their OWN txs, in-tx cache invalidate) +
-    // DispatchCancelService.apply(tx), preceded by prepare()
-    // external courier push. No tx-scoped SQL release leaf exists
-    // (packet23-A stock leaf covers operate/reserve/deduct/FIFO
-    // primitives, not the cycle/settled-claim restore closure);
-    // converting here would fork stock truth and split
-    // exactly-once release from the refund tx. Packet28-B census
-    // REFUSED again: a restoreForOrder SQL leaf is landing in a
-    // parallel packet28 batch (orders.cancel-return-stock) but is
-    // not integrated/approved in this batch, dispatch-cancel
-    // apply() has no SQL twin yet (1 updateMany/outcome + timeline
-    // append — small, but its plan/outcomes are produced by
-    // prepare()'s external courier push, which must stay pre-tx),
-    // and createRefundTx hard-refuses active dispatches +
-    // Cancelled targets by design. Converting cancelToo here
-    // would couple this closure to an unintegrated leaf and fork
-    // the dispatch guard. Unblocks when: (1) restoreForOrderInTx
-    // is integrated + golden-proven, (2) dispatch-cancel apply
-    // gains an InTx twin joining the refund tx, (3) createRefundTx
-    // gains a cancel mode (full-coverage cap re-check under the
-    // order lock, Cancelled status + REFUNDED + timeline entries,
-    // release + dispatch apply in that order). targetStatusId=
-    // Cancelled unblocks with (1)+(3) only (no dispatch leg).
+    // status converts whole-tx. Packet29-A ('refunds.cancel-too',
+    // flag-off): cancelToo converts whole-tx now that
+    // restoreForOrderInTx is integrated + golden-proven
+    // (packet28-A) and dispatch-cancel apply has an InTx twin:
+    // refund+ledger+Cancelled/REFUNDED+timeline+stock release+
+    // dispatch flip in ONE withTenant tx, Prisma leg order.
+    // prepare() (external courier push) stays pre-tx, preceded
+    // by the read-only guard precheck twin so a rejected refund
+    // never pushes a courier cancel; the write tx re-checks
+    // every guard under the order lock (full-coverage cap,
+    // stray-dispatch refusal). No dispatchCancel wired -> no
+    // plan, in-tx active-dispatch guard applies (Prisma parity).
+    // REFUSED, pinned to Prisma even with flags on:
+    // targetStatusId=Cancelled without cancelToo (separate
+    // two-tx closure: refund tx, then status+release tx, no
+    // full-coverage rule, PARTIAL_REFUNDED possible) — its own
+    // packet; converting it here would widen this key.
+    if (dto.cancelToo) {
+      const drizzle = selectRefundsCancelToo(this.flags, this.drizzleReads);
+      if (drizzle) {
+        await drizzle.repository.assertCancelTooPrechecks(
+          drizzle.tenantId,
+          dto,
+        );
+        const dispatchPlan = this.dispatchCancel
+          ? await this.dispatchCancel.prepare(dto.orderId, recordedBy)
+          : undefined;
+        const { refund, mirrors } = await drizzle.repository.createRefund(
+          drizzle.tenantId,
+          dto,
+          recordedBy,
+          actorEmail,
+          dispatchPlan,
+        );
+        // Post-commit product-cache invalidation (Prisma's
+        // release invalidated inside the tx; packet28-A
+        // precedent moves it after commit, resilient).
+        try {
+          await this.cache?.invalidateByPrefix('product:');
+        } catch {
+          /* cache failure must not fail refunds */
+        }
+        await this.afterRefundCreate(dto.orderId, mirrors);
+        return refund;
+      }
+    }
     if (!dto.cancelToo && dto.targetStatusId) {
       const drizzle = selectRefundsCreateTargetStatus(
         this.flags,

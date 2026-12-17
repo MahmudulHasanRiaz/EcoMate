@@ -37,11 +37,22 @@ import {
  * Lease expiry + fencing make a crashed/slow owner safe.
  *
  * NOT here (stay Prisma even flag-ON): connection/token read
- * (secret columns are never selected here), messaging-window
- * reads, buildSendParts, provider calls, enqueue, postMessage
- * create, ingest tx, echo-claim, webhook status updates.
- * Every converted leg is autocommit today; no caller tx is
- * split and no external call enters a tx.
+ * (secret columns are never selected here), provider calls,
+ * enqueue, postMessage create, ingest tx, echo-claim, webhook
+ * status updates. Every converted leg is autocommit today; no
+ * caller tx is split and no external call enters a tx.
+ *
+ * Packet29-D safe expansion (Boss inbox D1-D8 still pending;
+ * none of these legs depends on them, no send behaviour
+ * change, no claim-shape fork, no DDL): the two
+ * messaging-window reads, the quoted-message lookup in
+ * buildSendParts, and the quoteDelivered=false mark. The
+ * last one matters flag-ON: the Prisma leg overwrites whole
+ * metadata from the pre-claim snapshot, which would wipe the
+ * claim stamp mid-send and fence the owner out of its own
+ * ledger writes; the SQL leg jsonb-merges one key and
+ * preserves metadata.send verbatim. Golden:
+ * __tests__/packet29d-inbox-claim-outbox.golden.spec.ts.
  *
  * Tenant isolation: withTenant GUC + FORCE RLS AND explicit
  * tenant_id = $1 on every statement; cross-tenant id claims
@@ -50,6 +61,10 @@ import {
  * Golden: __tests__/packet28d-inbox-claim-outbox.golden.spec.ts.
  */
 
+const READ_OPTIONS = {
+  accessMode: 'read-only',
+  operationClass: 'read',
+} as const;
 const WRITE_OPTIONS = {
   accessMode: 'read-write',
   operationClass: 'write',
@@ -375,6 +390,117 @@ export class InboxClaimOutboxDrizzleRepository {
             `WHERE m.tenant_id = $1 AND m.id = $2 ` +
             `AND m.status = 'QUEUED' AND ${OWNER_FENCE} RETURNING m.id`,
           [tenantId, messageId, owner, reason, patch],
+        );
+        return rows.length > 0;
+      },
+      WRITE_OPTIONS,
+    );
+  }
+
+  // ── Packet29-D safe send-path legs (see header) ──────────
+
+  /**
+   * Messaging-window leg 1: latest inbound createdAt for the
+   * conversation (Prisma orderBy createdAt desc, id desc).
+   * TIMESTAMP(3) wall-as-UTC, returned as a Date instant.
+   */
+  async lastInboundAt(
+    tenantId: string,
+    conversationId: string,
+  ): Promise<Date | null> {
+    return this.database.withTenant(
+      tenantId,
+      async (tx) => {
+        const rows = await tx.query(
+          `SELECT (m."createdAt" AT TIME ZONE 'UTC') AS "createdAt" ` +
+            `FROM "InboxMessage" m ` +
+            `WHERE m.tenant_id = $1 AND m."conversationId" = $2 ` +
+            `AND m.direction = 'INBOUND' ` +
+            `ORDER BY m."createdAt" DESC, m.id DESC LIMIT 1`,
+          [tenantId, conversationId],
+        );
+        if (!rows.length) return null;
+        const value = (rows[0] as { createdAt: unknown }).createdAt;
+        return value instanceof Date ? value : new Date(value as string);
+      },
+      READ_OPTIONS,
+    );
+  }
+
+  /**
+   * Messaging-window leg 2 (TikTok 10-replies cap): outbound
+   * SENT/DELIVERED/READ count strictly after the last inbound.
+   * The bound is an instant; compare against the wall-as-UTC
+   * column via AT TIME ZONE 'UTC' (exact Prisma gt parity).
+   */
+  async outboundRepliesSince(
+    tenantId: string,
+    conversationId: string,
+    since: Date,
+  ): Promise<number> {
+    return this.database.withTenant(
+      tenantId,
+      async (tx) => {
+        const rows = await tx.query(
+          `SELECT count(*)::int AS n FROM "InboxMessage" m ` +
+            `WHERE m.tenant_id = $1 AND m."conversationId" = $2 ` +
+            `AND m.direction = 'OUTBOUND' ` +
+            `AND m.status IN ('SENT', 'DELIVERED', 'READ') ` +
+            `AND m."createdAt" > ($3::timestamptz AT TIME ZONE 'UTC')`,
+          [tenantId, conversationId, since.toISOString()],
+        );
+        return Number((rows[0] as { n: unknown }).n);
+      },
+      READ_OPTIONS,
+    );
+  }
+
+  /** Quoted-message lookup (buildSendParts): provider id + body. */
+  async quotedMessageRef(
+    tenantId: string,
+    messageId: string,
+  ): Promise<{ externalMessageId: string | null; body: string } | null> {
+    return this.database.withTenant(
+      tenantId,
+      async (tx) => {
+        const rows = await tx.query(
+          `SELECT m."externalMessageId", m.body FROM "InboxMessage" m ` +
+            `WHERE m.tenant_id = $1 AND m.id = $2`,
+          [tenantId, messageId],
+        );
+        if (!rows.length) return null;
+        const row = rows[0] as {
+          externalMessageId: string | null;
+          body: string;
+        };
+        return { externalMessageId: row.externalMessageId, body: row.body };
+      },
+      READ_OPTIONS,
+    );
+  }
+
+  /**
+   * quoteDelivered=false after the plain-retry fallback.
+   * Jsonb merge of the single key: every other metadata key,
+   * including the live metadata.send claim stamp, survives
+   * (the Prisma leg's stale whole-metadata overwrite would
+   * wipe it flag-ON). No status/owner fence, exactly like
+   * the Prisma updateMany it replaces.
+   */
+  async markQuoteUndelivered(
+    tenantId: string,
+    messageId: string,
+  ): Promise<boolean> {
+    return this.database.withTenant(
+      tenantId,
+      async (tx) => {
+        const rows = await tx.query(
+          `UPDATE "InboxMessage" m SET ` +
+            `metadata = COALESCE(m.metadata, '{}'::jsonb) || ` +
+            `jsonb_build_object('quoteDelivered', false), ` +
+            `"updatedAt" = ${NOW_UTC} ` +
+            `WHERE m.tenant_id = $1 AND m.id = $2 RETURNING m.id`,
+          [tenantId, messageId],
         );
         return rows.length > 0;
       },

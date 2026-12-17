@@ -5,8 +5,8 @@ import { RefundsService } from '../refunds.service';
 /**
  * Packet22-B money closure ('refunds.create-approve', flag-off).
  * Plain create + pending->approved / approved->completed via
- * exact bignumber SQL; cancelToo / targetStatusId /
- * approved->rejected are refused legs pinned to Prisma.
+ * exact bignumber SQL; cancelToo (packet29-A key, off here) /
+ * targetStatusId / approved->rejected stay Prisma.
  */
 const TENANT_ID = '11111111-2222-4333-8444-555555555555';
 const REGISTRY = {
@@ -28,6 +28,13 @@ const REGISTRY = {
   // packet24-E: registered so the targetStatusId branch can
   // resolve (env here never enables it; its own spec covers on).
   'refunds.create-target-status': {
+    owner: 'drizzle-migration',
+    description: 't',
+    expiry: 't',
+  },
+  // packet29-A: registered so the cancelToo branch can resolve
+  // (env here never enables it; its own spec covers on).
+  'refunds.cancel-too': {
     owner: 'drizzle-migration',
     description: 't',
     expiry: 't',
@@ -190,7 +197,7 @@ describe('refunds.create-approve dual-path (packet22-B)', () => {
     expect(calls.some((c) => c.text.startsWith('INSERT'))).toBe(false);
   });
 
-  it('flag on: cancelToo refused leg stays Prisma', async () => {
+  it('create-approve on, cancel-too off: cancelToo stays Prisma', async () => {
     const { svc, prisma, calls } = makeHarness(true);
     await expect(
       inTenant(() =>

@@ -42,7 +42,7 @@ const campaign = {
   updatedAt: new Date('2026-12-02T11:30:00.000Z'),
 };
 const REGISTRY = Object.fromEntries(
-  ['campaigns.reads', 'campaigns.writes'].map((k) => [
+  ['campaigns.reads', 'campaigns.writes', 'campaigns.send-claim'].map((k) => [
     k,
     { owner: 'drizzle-migration', description: 'test', expiry: 'test' },
   ]),

@@ -25,8 +25,9 @@ import type { DatabaseService } from '../database/database.service';
  * getStatusSettingsInternal(true) stays forced-Prisma exactly as
  * before (post-commit read, no tx spans it).
  *
- * EXCLUSIONS — stay on Prisma pinned (SMS send exactly-once /
- * balance ledger, never split across pools): enqueueInner reads
+ * EXCLUSIONS — enqueue/processor DB legs: packet29-E
+ * 'order-sms.exactly-once' (order-sms-exactly-once-drizzle.
+ * repository.ts); relay/queue external. Formerly pinned: enqueueInner reads
  * (setting rows, order incl. money total, latest transition,
  * store_name) + OrderSmsLog create (dedupeKey unique = one SMS
  * per transition) + enqueue-failed update, processor log/

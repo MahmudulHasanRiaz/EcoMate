@@ -13,7 +13,9 @@ import type { DatabaseService } from '../database/database.service';
  * service maps to 'Campaign not found'; non-draft remove ->
  * BadRequest, same messages/order as Prisma).
  *
- * EXCLUSION — pinned Prisma: sendCampaign/sendTest: the send path. It reads the campaign +
+ * EXCLUSION — sendCampaign/sendTest DB legs: packet29-E
+ *   'campaigns.send-claim' (campaigns-send-drizzle.repository.ts);
+ *   email-queue enqueue stays external. Formerly pinned: the send path. It reads the campaign +
  *   template, flips status, enqueues per-recipient mail and writes
  *   sent/failed totals — a write/send flow, never a read closure.
  *   Unlike coupons update/remove (which inherit the flipped findOne

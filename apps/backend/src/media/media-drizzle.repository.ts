@@ -30,9 +30,9 @@ import {
  * stays exactly where it was.
  *
  * EXCLUSIONS — deliberately NOT converted, stay on Prisma pinned:
- * - Uploads/ingest (ingestFromUrl/ingestFromMulter/resolveUrlsToMedia/
- *   syncAttachments/syncEntityImages and their dedupe/existence
- *   checks), renameMedia/remove/bulkRemove (storage/queue),
+ * - Uploads/ingest DB legs + syncAttachments: packet29-E
+ *   'media.ingest-sync' (media-ingest-sync-drizzle.repository.ts).
+ *   renameMedia/remove/bulkRemove (storage/queue),
  *   reprocess/backfill/recoverStuck/migrateOrphans: storage/
  *   queue work, PINNED to Prisma. Metadata CRUD writes
  *   (updateMeta/attach/detach/detachAll/folder writes/moveMedia)

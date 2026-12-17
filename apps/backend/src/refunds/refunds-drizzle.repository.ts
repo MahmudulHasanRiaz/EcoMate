@@ -11,6 +11,9 @@ import {
 import type { DatabaseService } from '../database/database.service';
 import type { ClosureFlagsService, ClosureKey } from '../database/flags';
 import { getTenantContext, requireTenantId } from '../tenancy/tenant-context';
+import { applyDispatchCancelInTx } from '../dispatch-cancel/dispatch-cancel-drizzle.repository';
+import type { DispatchCancelPlan } from '../dispatch-cancel/dispatch-cancel.service';
+import { restoreForOrderInTx } from '../stock/cancel-return-stock-drizzle.repository';
 
 /**
  * Drizzle read path for refunds (packet16-F, dual-path flag-off,
@@ -26,12 +29,10 @@ import { getTenantContext, requireTenantId } from '../tenancy/tenant-context';
  * create() WITHOUT cancelToo/targetStatusId + updateStatus
  * pending->approved / approved->completed, exact bignumber
  * rounding-once (see createRefund). PINNED to Prisma (refused
- * legs, stay Prisma even with the flag on): create() with
- * cancelToo (stock release + dispatch-cancel apply are Prisma-tx
- * cross-module legs, courier prepare is external) or
- * targetStatusId=Cancelled (stock release leg), approved ->
- * rejected (reverses a counted
- * legacy sum; outside the approve-complete scope), and
+ * legs, stay Prisma even with the flag on):
+ * targetStatusId=Cancelled without cancelToo (separate two-tx
+ * closure), approved -> rejected (reverses a counted legacy
+ * sum; outside the approve-complete scope), and
  * RefundPermissionGuard's settings read (authorization gate).
  * Packet24-E ('refunds.create-target-status', flag-off):
  * create() with targetStatusId naming a NON-Cancelled status —
@@ -41,11 +42,17 @@ import { getTenantContext, requireTenantId } from '../tenancy/tenant-context';
  * before-any-write are pinned divergences). A Cancelled target
  * throws RefundsTargetCancelledPinnedError before any write and
  * the service falls through to the Prisma pinned path (stock
- * release leg). cancelToo stays pinned (release + dispatch-
- * cancel apply + external courier prepare). Packet28-B census:
- * refused again — restore leaf landing in a parallel batch,
- * dispatch apply twin + createRefundTx cancel mode still
- * missing; see refunds.service.ts create() census.
+ * release leg). Packet28-B census refused cancelToo again
+ * (restore leaf unintegrated, dispatch twin + cancel mode
+ * missing). Packet29-A ('refunds.cancel-too', flag-off):
+ * cancelToo converts whole-tx now that restoreForOrderInTx
+ * is integrated + golden-proven (packet28-A): refund slices +
+ * ledger mirrors + Cancelled/REFUNDED + timeline + stock
+ * release leaf + dispatch-cancel apply twin in ONE
+ * withTenant tx, Prisma leg order. prepare() (courier push)
+ * stays pre-tx external, preceded by a read-only precheck
+ * twin of Prisma's pre-prepare guards so a courier cancel is
+ * never pushed for a refund the guards reject.
  * Post-commit legs stay where they are on both paths:
  * analytics/COD invalidation and the payment-journal mirror
  * (own 'accounting.journal-posting' closure, after commit).
@@ -122,6 +129,26 @@ export function selectRefundsCreateTargetStatus(
   if (!repository) {
     throw new Error(
       'Closure "refunds.create-target-status" is enabled but ' +
+        'DatabaseService is not wired into RefundsModule; refusing ' +
+        'to silently fall back to Prisma',
+    );
+  }
+  return { repository, tenantId: requireTenantId() };
+}
+
+// Coordinator registers 'refunds.cancel-too' + env companions
+// in the packet29 integration (not touched here).
+const REFUNDS_CANCEL_TOO_KEY = 'refunds.cancel-too' as ClosureKey;
+
+export function selectRefundsCancelToo(
+  flags: ClosureFlagsService | undefined,
+  repository: RefundsDrizzleRepository | undefined,
+): { repository: RefundsDrizzleRepository; tenantId: string } | null {
+  const tenantId = getTenantContext()?.tenantId;
+  if (!flags?.isClosureEnabled(REFUNDS_CANCEL_TOO_KEY, tenantId)) return null;
+  if (!repository) {
+    throw new Error(
+      'Closure "refunds.cancel-too" is enabled but ' +
         'DatabaseService is not wired into RefundsModule; refusing ' +
         'to silently fall back to Prisma',
     );
@@ -400,6 +427,28 @@ export class RefundsDrizzleRepository {
   // (NOW_UTC) instead of Prisma's app clock. Cross-tenant ids
   // lock/match nothing: every statement carries tenant_id = $1.
 
+  /**
+   * Packet29-A: read-only twin of Prisma's pre-prepare guards
+   * (order/kind/method/reason/gateway/account/paid/outstanding/
+   * full-coverage, same order + messages). The service runs
+   * this BEFORE DispatchCancelService.prepare() pushes the
+   * courier cancel, so a guard-rejected refund never cancels a
+   * booking. Writes nothing; createRefundTx re-checks every
+   * guard in the write tx (and under the order lock).
+   */
+  async assertCancelTooPrechecks(
+    tenantId: string,
+    dto: Parameters<RefundsDrizzleRepository['createRefund']>[1],
+  ): Promise<void> {
+    await this.database.withTenant(
+      tenantId,
+      async (tx) => {
+        await this.resolveCreateGuards(tx, tenantId, dto);
+      },
+      READ_OPTIONS,
+    );
+  }
+
   async createRefund(
     tenantId: string,
     dto: {
@@ -414,9 +463,15 @@ export class RefundsDrizzleRepository {
       sourcePaymentId?: string;
       sourcePaymentIds?: string[];
       targetStatusId?: string;
+      cancelToo?: boolean;
     },
     recordedBy?: string,
     actorEmail?: string,
+    // Packet29-A cancel mode: the prepare() plan (courier push
+    // already done pre-tx). Undefined = no DispatchCancelService
+    // wired, so the in-tx active-dispatch guard applies instead
+    // (Prisma parity). Ignored unless dto.cancelToo.
+    dispatchPlan?: DispatchCancelPlan,
   ): Promise<{
     refund: unknown;
     mirrors: { paymentId: string; sourcePaymentId: string | null }[];
@@ -431,6 +486,7 @@ export class RefundsDrizzleRepository {
             dto,
             recordedBy,
             actorEmail,
+            dispatchPlan,
           );
         } catch (err) {
           rethrowMappedRef(err);
@@ -440,12 +496,17 @@ export class RefundsDrizzleRepository {
     );
   }
 
-  private async createRefundTx(
+  /**
+   * Shared create guards (packet29-A extraction, behaviour
+   * identical for create-approve/create-target-status): order,
+   * kind, method/reason, target status, gateway/account, paid,
+   * outstanding cap, cancelToo full-coverage. Runs on the
+   * caller's tx — the read-only precheck tx or the write tx.
+   */
+  private async resolveCreateGuards(
     tx: { query: (sql: string, params?: unknown[]) => Promise<Row[]> },
     tenantId: string,
     dto: Parameters<RefundsDrizzleRepository['createRefund']>[1],
-    recordedBy?: string,
-    actorEmail?: string,
   ) {
     const amountExact = money(String(dto.amount));
     const orderRows = await tx.query(
@@ -473,11 +534,13 @@ export class RefundsDrizzleRepository {
       );
     }
     // Packet24-E target-status leg: resolved in-tx before any
+    // (cancelToo takes precedence over targetStatusId, Prisma
+    // parity: the target leg never runs on a cancel).
     // write. Unknown id -> same 400 message as Prisma's
     // post-commit leg, but nothing is committed (pinned
     // atomicity hardening). 'Cancelled' -> pinned sentinel.
     let targetStatusId: string | null = null;
-    if (dto.targetStatusId) {
+    if (dto.targetStatusId && !dto.cancelToo) {
       const st = await tx.query(
         `SELECT id, name FROM "OrderStatus" ` +
           `WHERE tenant_id = $1 AND id = $2 LIMIT 1`,
@@ -557,16 +620,54 @@ export class RefundsDrizzleRepository {
         `Refund amount (${dto.amount}) exceeds the amount actually paid less prior refunds (outstanding refundable: ${moneyToString(outstanding)})`,
       );
     }
-
-    const dispatchRows = await tx.query(
-      `SELECT status::text AS status FROM "Dispatch" ` +
-        `WHERE tenant_id = $1 AND "orderId" = $2 AND status <> 'CANCELLED' LIMIT 1`,
-      [tenantId, dto.orderId],
-    );
-    if (dispatchRows[0]) {
+    if (dto.cancelToo && amountExact.isLessThan(outstanding)) {
       throw new BadRequestException(
-        `Cannot process refund while order has active dispatch (${dispatchRows[0].status as string}). Please cancel the dispatch first.`,
+        `Refund with cancel requires a FULL refund: ${moneyToString(subMoney(outstanding, amountExact))} would still be outstanding after this partial refund of ${dto.amount}. Refund the full outstanding balance to cancel atomically.`,
       );
+    }
+    return {
+      amountExact,
+      order,
+      targetStatusId,
+      refundGatewayCode,
+      refundAccountId,
+      outstandingOf,
+    };
+  }
+
+  private async createRefundTx(
+    tx: { query: (sql: string, params?: unknown[]) => Promise<Row[]> },
+    tenantId: string,
+    dto: Parameters<RefundsDrizzleRepository['createRefund']>[1],
+    recordedBy?: string,
+    actorEmail?: string,
+    dispatchPlan?: DispatchCancelPlan,
+  ) {
+    const {
+      amountExact,
+      order,
+      targetStatusId,
+      refundGatewayCode,
+      refundAccountId,
+      outstandingOf,
+    } = await this.resolveCreateGuards(tx, tenantId, dto);
+
+    // Plain/target refunds and cancelToo without a prepared
+    // plan keep the active-dispatch guard. A prepared plan
+    // means prepare() already pushed those cancels; the
+    // under-lock re-check below refuses any dispatch that
+    // appeared after prepare (pinned hardening).
+    if (!dto.cancelToo || !dispatchPlan) {
+      const dispatchRows = await tx.query(
+        `SELECT status::text AS status FROM "Dispatch" ` +
+          `WHERE tenant_id = $1 AND "orderId" = $2 AND status <> 'CANCELLED' LIMIT 1`,
+        [tenantId, dto.orderId],
+      );
+      if (dispatchRows[0]) {
+        throw new BadRequestException(
+          `Cannot process refund while order has active dispatch (${dispatchRows[0].status as string}). Please cancel the dispatch first.`,
+        );
+      }
     }
 
     type Alloc = {
@@ -703,6 +804,28 @@ export class RefundsDrizzleRepository {
         `Refund amount (${dto.amount}) exceeds the amount actually paid less prior refunds (outstanding refundable: ${moneyToString(outstandingNow)})`,
       );
     }
+    if (dto.cancelToo && amountExact.isLessThan(outstandingNow)) {
+      throw new BadRequestException(
+        `Refund with cancel requires a FULL refund: ${moneyToString(subMoney(outstandingNow, amountExact))} would still be outstanding after this partial refund of ${dto.amount}. Refund the full outstanding balance to cancel atomically.`,
+      );
+    }
+    if (dto.cancelToo && dispatchPlan) {
+      const stray = await tx.query(
+        `SELECT status::text AS status FROM "Dispatch" ` +
+          `WHERE tenant_id = $1 AND "orderId" = $2 ` +
+          `AND status <> 'CANCELLED' AND id <> ALL($3) LIMIT 1`,
+        [
+          tenantId,
+          dto.orderId,
+          dispatchPlan.outcomes.map((o) => o.dispatchId),
+        ],
+      );
+      if (stray[0]) {
+        throw new BadRequestException(
+          `Cannot process refund while order has active dispatch (${stray[0].status as string}). Please cancel the dispatch first.`,
+        );
+      }
+    }
     if (explicitIds) allocations = await resolveAllocations();
 
     const isBulk = !!allocations && allocations.length > 1;
@@ -790,8 +913,50 @@ export class RefundsDrizzleRepository {
     const current = Array.isArray(locked[0].timeline)
       ? [...(locked[0].timeline as unknown[])]
       : [];
-    current.push(...refundEntries);
-    if (targetStatusId) {
+    if (dto.cancelToo) {
+      // Packet29-A atomic cancel, Prisma leg order: Cancelled
+      // status lookup, timeline (refund + cancel entries),
+      // order write, stock release leaf, dispatch apply twin —
+      // all in this tx. The release leaf re-locks the order row
+      // (same tx, re-entrant) and claims stock exactly once;
+      // dispatch apply appends its audit entries last because
+      // the order write replaces the timeline column.
+      const cancelledRows = await tx.query(
+        `SELECT id, name FROM "OrderStatus" ` +
+          `WHERE tenant_id = $1 AND name = 'Cancelled' ` +
+          `ORDER BY "createdAt" ASC, id ASC LIMIT 1`,
+        [tenantId],
+      );
+      if (!cancelledRows[0]) {
+        throw new BadRequestException('Cancelled status not configured');
+      }
+      current.push(...refundEntries, {
+        status: 'Cancelled',
+        timestamp: at,
+        note: `Cancelled atomically with refund (${dto.reason})`,
+        performedBy: actor,
+      });
+      await tx.query(
+        `UPDATE "Order" SET timeline = $3::jsonb, "statusId" = $4, ` +
+          `"paymentStatus" = 'REFUNDED', "updatedAt" = ${NOW_UTC} ` +
+          `WHERE tenant_id = $1 AND id = $2`,
+        [
+          tenantId,
+          dto.orderId,
+          JSON.stringify(current),
+          cancelledRows[0].id as string,
+        ],
+      );
+      await restoreForOrderInTx(tx, tenantId, {
+        orderId: dto.orderId,
+        referencePrefix: 'cancel',
+        performedBy: recordedBy,
+      });
+      if (dispatchPlan) {
+        await applyDispatchCancelInTx(tx, tenantId, dispatchPlan, recordedBy);
+      }
+    } else if (targetStatusId) {
+      current.push(...refundEntries);
       // Exact twin of Prisma's post-commit leg: Σ approved/
       // completed refunds (the just-created pending slices are
       // excluded, exactly as on the Prisma path) vs order total,
@@ -818,6 +983,7 @@ export class RefundsDrizzleRepository {
         ],
       );
     } else {
+      current.push(...refundEntries);
       await tx.query(
         `UPDATE "Order" SET timeline = $3::jsonb, "updatedAt" = ${NOW_UTC} ` +
           `WHERE tenant_id = $1 AND id = $2`,

@@ -320,11 +320,13 @@ export class InboxChannelsService {
   }
 
   /**
-   * Dual-path claim selection (packet28-D): 'inbox.claim-outbox'
-   * only — atomic QUEUED claim + owner-fenced send ledger legs.
-   * Flag OFF is today's Prisma attemptSend/markFailed exactly;
-   * connection/token/window/provider legs stay Prisma either
-   * way. See inbox-claim-outbox-drizzle.repository.ts header.
+   * Dual-path claim selection (packet28-D + packet29-D safe
+   * expansion): 'inbox.claim-outbox' only — atomic QUEUED
+   * claim + owner-fenced send ledger legs, messaging-window
+   * reads, quoted lookup, quoteDelivered merge. Flag OFF is
+   * today's Prisma attemptSend/markFailed exactly;
+   * connection/token/provider legs stay Prisma either way.
+   * See inbox-claim-outbox-drizzle.repository.ts header.
    */
   private drizzleClaim() {
     return inboxClaimOutbox(this.drizzleClaimRepo, this.flags);
@@ -1761,11 +1763,19 @@ window.fbAsyncInit=function(){
     metadata?: Record<string, unknown>,
   ): Promise<{ error: string | null; humanAgent: boolean }> {
     const hours = channel === 'TIKTOK' ? 48 : 24;
-    const lastInbound = await this.prisma.inboxMessage.findFirst({
-      where: { tenantId, conversationId, direction: 'INBOUND' },
-      orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
-      select: { createdAt: true },
-    });
+    // Packet29-D: window reads ride the claim closure when ON
+    // (same predicates/order; flag OFF is the Prisma leg).
+    const claim = this.drizzleClaim();
+    const lastInboundAt = claim
+      ? await claim.repository.lastInboundAt(claim.tenantId, conversationId)
+      : (
+          await this.prisma.inboxMessage.findFirst({
+            where: { tenantId, conversationId, direction: 'INBOUND' },
+            orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
+            select: { createdAt: true },
+          })
+        )?.createdAt ?? null;
+    const lastInbound = lastInboundAt ? { createdAt: lastInboundAt } : null;
     const label =
       channel === 'WHATSAPP'
         ? 'WhatsApp'
@@ -1794,15 +1804,21 @@ window.fbAsyncInit=function(){
       };
     }
     if (channel === 'TIKTOK' && lastInbound) {
-      const replies = await this.prisma.inboxMessage.count({
-        where: {
-          tenantId,
-          conversationId,
-          direction: 'OUTBOUND',
-          status: { in: ['SENT', 'DELIVERED', 'READ'] },
-          createdAt: { gt: lastInbound.createdAt },
-        },
-      });
+      const replies = claim
+        ? await claim.repository.outboundRepliesSince(
+            claim.tenantId,
+            conversationId,
+            lastInbound.createdAt,
+          )
+        : await this.prisma.inboxMessage.count({
+            where: {
+              tenantId,
+              conversationId,
+              direction: 'OUTBOUND',
+              status: { in: ['SENT', 'DELIVERED', 'READ'] },
+              createdAt: { gt: lastInbound.createdAt },
+            },
+          });
       if (replies >= 10) {
         return { error: 'TikTok allows at most 10 replies per customer message; ask the customer to message again first.', humanAgent: false };
       }
@@ -1932,10 +1948,17 @@ window.fbAsyncInit=function(){
     const template = asRecord(metadata.template ?? metadata.whatsappTemplate);
     let quoteExternalId: string | null = null;
     if (message.replyToMessageId) {
-      const quoted = await this.prisma.inboxMessage.findFirst({
-        where: { tenantId, id: message.replyToMessageId },
-        select: { externalMessageId: true, body: true },
-      });
+      // Packet29-D: quoted lookup rides the claim closure when ON.
+      const claim = this.drizzleClaim();
+      const quoted = claim
+        ? await claim.repository.quotedMessageRef(
+            claim.tenantId,
+            message.replyToMessageId,
+          )
+        : await this.prisma.inboxMessage.findFirst({
+            where: { tenantId, id: message.replyToMessageId },
+            select: { externalMessageId: true, body: true },
+          });
       quoteExternalId = quoted?.externalMessageId ?? null;
     }
     // Messenger/Instagram quote send with invalid-reply_to
@@ -1986,10 +2009,17 @@ window.fbAsyncInit=function(){
         // Clean plain retry — never prepend a copy of the quoted
         // message (Boss 2026-12-15). Mark quoteDelivered=false so
         // admin does not show a quote header the customer never saw.
-        await this.prisma.inboxMessage.updateMany({
-          where: { tenantId, id: message.id },
-          data: { metadata: { ...metadata, quoteDelivered: false } as never },
-        }).catch(() => undefined);
+        // Packet29-D: flag-ON jsonb merge preserves the live
+        // claim stamp; the Prisma overwrite from the pre-claim
+        // snapshot would wipe metadata.send mid-send.
+        const claim = this.drizzleClaim();
+        await (claim
+          ? claim.repository.markQuoteUndelivered(claim.tenantId, message.id)
+          : this.prisma.inboxMessage.updateMany({
+              where: { tenantId, id: message.id },
+              data: { metadata: { ...metadata, quoteDelivered: false } as never },
+            })
+        ).catch(() => undefined);
         return metaSendMessage(apps, accountId(conn), token, conv.externalThreadId, msg, null, { humanAgent });
       }
     };

@@ -187,6 +187,11 @@ const REGISTERED = {
       'campaigns module write closures (packet17-G) served by Drizzle instead of Prisma.',
     expiry: 'Remove with the campaigns Prisma write path at L3.',
   },
+  'campaigns.send-claim': {
+    owner: 'drizzle-migration',
+    description: 'campaigns send claim (packet29-E, off in these tests).',
+    expiry: 'Remove with the campaigns Prisma send path at L3.',
+  },
 };
 
 function makeFlags(env: Record<string, string>): ClosureFlagsService {

@@ -23,7 +23,8 @@ import { isInventoryManagementEnabledInTx } from './stock-read-drizzle';
  *    branch (pending-work probe + restoreForOrder).
  * Every other restoreForOrder caller stays Prisma-pinned until
  * its own owning closure converts (orders updateStatus/
- * cancelByCustomer/bulk, refunds cancelToo, rtn finalize,
+ * cancelByCustomer/bulk, rtn finalize (refunds cancelToo
+ * converted packet29-A onto this leaf, 'refunds.cancel-too'),
  * returns restoreForReturnItems, damageWriteOff,
  * holdReservationForReturnPending): their txs carry
  * lifecycle/tracking/refund legs with no SQL twin yet, and

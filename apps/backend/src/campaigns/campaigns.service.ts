@@ -15,6 +15,7 @@ import {
 } from '../database/flags';
 import { getTenantContext, requireTenantId } from '../tenancy/tenant-context';
 import { CampaignsDrizzleRepository } from './campaigns-drizzle.repository';
+import { CampaignsSendDrizzleRepository } from './campaigns-send-drizzle.repository';
 import { EmailQueueService } from '../queue/email-queue/email-queue.service';
 import { CreateTemplateDto } from './dto/create-template.dto';
 import { UpdateTemplateDto } from './dto/update-template.dto';
@@ -24,6 +25,7 @@ import { UpdateCampaignDto } from './dto/update-campaign.dto';
 @Injectable()
 export class CampaignsService {
   private readonly drizzleReads?: CampaignsDrizzleRepository;
+  private readonly drizzleSend?: CampaignsSendDrizzleRepository;
 
   /**
    * DatabaseService and ClosureFlagsService are optional so existing
@@ -42,6 +44,9 @@ export class CampaignsService {
   ) {
     this.drizzleReads = database
       ? new CampaignsDrizzleRepository(database)
+      : undefined;
+    this.drizzleSend = database
+      ? new CampaignsSendDrizzleRepository(database)
       : undefined;
   }
 
@@ -119,6 +124,30 @@ export class CampaignsService {
       );
     }
     return { repository: this.drizzleReads, tenantId: requireTenantId() };
+  }
+
+  /** Packet29-E 'campaigns.send-claim' selector (flag OFF default). */
+  private drizzleSendClaim(): {
+    repository: CampaignsSendDrizzleRepository;
+    tenantId: string;
+  } | null {
+    const tenantId = getTenantContext()?.tenantId;
+    if (
+      !this.flags?.isClosureEnabled(
+        'campaigns.send-claim' as ClosureKey,
+        tenantId,
+      )
+    ) {
+      return null;
+    }
+    if (!this.drizzleSend) {
+      throw new Error(
+        'Closure "campaigns.send-claim" is enabled but DatabaseService ' +
+          'is not wired into CampaignsModule; refusing to silently ' +
+          'fall back to Prisma',
+      );
+    }
+    return { repository: this.drizzleSend, tenantId: requireTenantId() };
   }
 
   private async writeOr404<T>(fn: () => Promise<T>, what: string): Promise<T> {
@@ -327,37 +356,69 @@ export class CampaignsService {
   }
 
   async sendCampaign(id: string) {
-    const campaign = await this.prismaFindOne(id);
-    if (campaign.status !== 'draft' && campaign.status !== 'scheduled') {
-      throw new BadRequestException(
-        'Campaign must be draft or scheduled to send',
-      );
+    const send = this.drizzleSendClaim();
+    let recipients: { email: string; name?: string }[];
+    let subject: string;
+    let htmlBody: string;
+    if (send) {
+      // Claim tx: row lock + identical validation + conditional
+      // draft/scheduled -> sending flip (exactly one sender).
+      ({ recipients, subject, htmlBody } = await send.repository.claimForSend(
+        send.tenantId,
+        id,
+        (campaign, template) => {
+          if (campaign.status !== 'draft' && campaign.status !== 'scheduled') {
+            throw new BadRequestException(
+              'Campaign must be draft or scheduled to send',
+            );
+          }
+          const rcpts = campaign.recipients as
+            | { email: string; name?: string }[]
+            | null;
+          if (!rcpts || rcpts.length === 0) {
+            throw new BadRequestException('No recipients defined');
+          }
+          let subj = campaign.subject;
+          let body = campaign.content || '';
+          if (campaign.templateId && template) {
+            subj = campaign.subject || template.subject;
+            body = template.body;
+          }
+          if (!body) {
+            throw new BadRequestException('No email content available');
+          }
+          return { recipients: rcpts, subject: subj, htmlBody: body };
+        },
+      ));
+    } else {
+      const campaign = await this.prismaFindOne(id);
+      if (campaign.status !== 'draft' && campaign.status !== 'scheduled') {
+        throw new BadRequestException(
+          'Campaign must be draft or scheduled to send',
+        );
+      }
+      const rcpts = campaign.recipients as
+        | { email: string; name?: string }[]
+        | null;
+      if (!rcpts || rcpts.length === 0) {
+        throw new BadRequestException('No recipients defined');
+      }
+      recipients = rcpts;
+      subject = campaign.subject;
+      htmlBody = campaign.content || '';
+      if (campaign.templateId) {
+        const template = await this.prismaFindTemplate(campaign.templateId);
+        subject = campaign.subject || template.subject;
+        htmlBody = template.body;
+      }
+      if (!htmlBody) {
+        throw new BadRequestException('No email content available');
+      }
+      await this.prisma.emailCampaign.update({
+        where: { id },
+        data: { status: 'sending' },
+      });
     }
-
-    const recipients = campaign.recipients as
-      | { email: string; name?: string }[]
-      | null;
-    if (!recipients || recipients.length === 0) {
-      throw new BadRequestException('No recipients defined');
-    }
-
-    let subject = campaign.subject;
-    let htmlBody = campaign.content || '';
-
-    if (campaign.templateId) {
-      const template = await this.prismaFindTemplate(campaign.templateId);
-      subject = campaign.subject || template.subject;
-      htmlBody = template.body;
-    }
-
-    if (!htmlBody) {
-      throw new BadRequestException('No email content available');
-    }
-
-    await this.prisma.emailCampaign.update({
-      where: { id },
-      data: { status: 'sending' },
-    });
 
     let sent = 0;
     let failed = 0;
@@ -391,16 +452,33 @@ export class CampaignsService {
       }
     } catch {
       try {
-        await this.prisma.emailCampaign.update({
-          where: { id },
-          data: { status: 'draft', totalSent: sent, totalFailed: failed },
-        });
+        if (send) {
+          await send.repository.finalizeSend(send.tenantId, id, {
+            status: 'draft',
+            totalSent: sent,
+            totalFailed: failed,
+          });
+        } else {
+          await this.prisma.emailCampaign.update({
+            where: { id },
+            data: { status: 'draft', totalSent: sent, totalFailed: failed },
+          });
+        }
       } catch {
         // suppress secondary error
       }
       throw new Error('Campaign send failed');
     }
 
+    if (send) {
+      const done = await send.repository.finalizeSend(send.tenantId, id, {
+        status: 'sent',
+        totalSent: sent,
+        totalFailed: failed,
+      });
+      if (!done) throw new Error('Campaign send failed');
+      return done;
+    }
     return this.prisma.emailCampaign.update({
       where: { id },
       data: {
@@ -413,15 +491,29 @@ export class CampaignsService {
   }
 
   async sendTest(id: string, email: string) {
-    const campaign = await this.prismaFindOne(id);
-
-    let subject = campaign.subject;
-    let htmlBody = campaign.content || '';
-
-    if (campaign.templateId) {
-      const template = await this.prismaFindTemplate(campaign.templateId);
-      subject = campaign.subject || template.subject;
-      htmlBody = template.body;
+    const send = this.drizzleSendClaim();
+    let subject: string;
+    let htmlBody: string;
+    if (send) {
+      const { campaign, template } = await send.repository.sendTestContent(
+        send.tenantId,
+        id,
+      );
+      subject = campaign.subject;
+      htmlBody = campaign.content || '';
+      if (campaign.templateId && template) {
+        subject = campaign.subject || template.subject;
+        htmlBody = template.body;
+      }
+    } else {
+      const campaign = await this.prismaFindOne(id);
+      subject = campaign.subject;
+      htmlBody = campaign.content || '';
+      if (campaign.templateId) {
+        const template = await this.prismaFindTemplate(campaign.templateId);
+        subject = campaign.subject || template.subject;
+        htmlBody = template.body;
+      }
     }
 
     if (!htmlBody) {

@@ -26,6 +26,11 @@ import type { DatabaseService } from '../database/database.service';
 import { CLOSURE_FLAGS, type ClosureFlagsService } from '../database/flags';
 import { getTenantContext, requireTenantId } from '../tenancy/tenant-context';
 import { RtnDrizzleRepository } from './rtn-drizzle.repository';
+import {
+  RtnOwningDrizzleRepository,
+  selectRtnCreate,
+  selectRtnFinalizeFull,
+} from './rtn-owning-drizzle.repository';
 
 export interface RtnActor {
   userId: string;
@@ -85,6 +90,7 @@ export interface FinalizeReturnResult {
 export class RtnService {
   private readonly logger = new Logger(RtnService.name);
   private readonly drizzleReads?: RtnDrizzleRepository;
+  private readonly drizzleOwning?: RtnOwningDrizzleRepository;
 
   /**
    * DatabaseService and ClosureFlagsService are optional so
@@ -108,6 +114,9 @@ export class RtnService {
   ) {
     this.drizzleReads = database
       ? new RtnDrizzleRepository(database)
+      : undefined;
+    this.drizzleOwning = database
+      ? new RtnOwningDrizzleRepository(database)
       : undefined;
   }
 
@@ -371,278 +380,303 @@ export class RtnService {
     const deliverImmediately = dto.deliverRemainingImmediately !== false;
 
     try {
-      const rtn = await this.prisma.$transaction(async (tx) => {
-        // Re-read inside the transaction: a concurrent creator must not slip
-        // through the pre-check above.
-        const fresh = await tx.order.findFirst({
-          where: { id: originalOrderId },
-          include: { status: true },
-        });
-        if (!fresh || fresh.trashedAt)
-          throw new NotFoundException('Order not found');
-        if (fresh.status.name !== 'Partial') {
-          throw new ConflictException(
-            'This order is no longer Partial — it may already have been resolved.',
-          );
-        }
-        const race = await tx.order.findFirst({
-          where: { returnOfOrderId: originalOrderId, returnedAt: null },
-          select: { id: true, displayId: true },
-        });
-        if (race) {
-          throw new ConflictException(
-            `An open Return Order already exists for this order (${race.displayId}).`,
-          );
-        }
-
-        const [returnPending, delivered] = await Promise.all([
-          tx.orderStatus.findFirst({ where: { name: 'Return Pending' } }),
-          tx.orderStatus.findFirst({ where: { name: 'Delivered' } }),
-        ]);
-        if (!returnPending || !delivered) {
-          throw new Error('Order status configuration is incomplete');
-        }
-
-        // ---- Create the RTN order (new id, RTN- display id, kind=RETURN) ----
-        const rtnSubtotal = lines.reduce(
-          (sum, { line, item }) => sum + Number(item.price) * line.quantity,
-          0,
-        );
-        const now = new Date().toISOString();
-
-        const created = await tx.order.create({
-          data: {
-            displayId: rtnDisplayId,
-            kind: 'RETURN',
-            returnOfOrderId: original.id,
-            statusId: returnPending.id,
-            source: 'MANUAL',
-            subtotal: rtnSubtotal,
-            shippingCharge: 0,
-            discount: 0,
-            discountType: 'flat',
-            total: rtnSubtotal,
-            // Customer snapshot copied from the original (who is returning).
-            customerEmail: original.customerEmail,
-            customerPhone: original.customerPhone,
-            customerFirstName: original.customerFirstName,
-            customerLastName: original.customerLastName,
-            customerCity: original.customerCity,
-            customerState: original.customerState,
-            customerZip: original.customerZip,
-            customerCountry: original.customerCountry,
-            guestName: original.guestName,
-            guestPhone: original.guestPhone,
-            shippingAddress: original.shippingAddress as any,
-            // §2: ONE overall reason for the whole return, stored as the RTN's
-            // office note. No per-item reasons exist by design.
-            ...(dto.reason ? { officeNotes: dto.reason } : {}),
-            timeline: [
-              {
-                status: 'Return Pending',
-                oldStatus: null,
-                timestamp: now,
-                note: `Return Order created from ${original.displayId} (partial return).`,
-                performedBy: actor.email,
-                ...(dto.reason ? { reason: dto.reason } : {}),
-              },
-            ] as any,
-          },
-        });
-
-        // ---- RTN items (exact returned quantities) + combo snapshots --------
-        for (const { line, item } of lines) {
-          const rtnItem = await tx.orderItem.create({
-            data: {
-              orderId: created.id,
-              productId: item.productId,
-              variantId: item.variantId,
-              comboId: item.comboId,
-              comboSelection: item.comboSelection as any,
-              quantity: line.quantity,
-              price: item.price,
-              sourceWarehouseId: item.sourceWarehouseId,
-              sourceOrderItemId: item.id,
-              managedStockReserved: false,
-              managedStockDeducted: false,
+      // Packet29-C 'rtn.create' (flag OFF): whole-tx SQL twin;
+      // selection only at the tx boundary, pre/post shared.
+      const drizzleCreate = selectRtnCreate(this.flags, this.drizzleOwning);
+      const rtn = drizzleCreate
+        ? await drizzleCreate.repository.createFromPartial(
+            drizzleCreate.tenantId,
+            {
+              originalOrderId,
+              rtnDisplayId,
+              lines: lines.map(({ line }) => ({
+                orderItemId: line.orderItemId,
+                quantity: line.quantity,
+              })),
+              adjustShipping: dto.adjustOriginalShippingCharge ?? null,
+              adjustDiscount: dto.adjustOriginalDiscount ?? null,
+              adjustDiscountType: dto.adjustOriginalDiscountType ?? null,
+              deliverImmediately,
+              reason: dto.reason,
+              actorEmail: actor.email,
+              nowIso: new Date().toISOString(),
             },
-          });
-
-          if (item.comboId) {
-            const snapshots = await tx.orderItemComboComponent.findMany({
-              where: { orderItemId: item.id },
-              include: { product: true },
+          )
+        : await this.prisma.$transaction(async (tx) => {
+            // Re-read inside the transaction: a concurrent creator must not slip
+            // through the pre-check above.
+            const fresh = await tx.order.findFirst({
+              where: { id: originalOrderId },
+              include: { status: true },
             });
-            for (const snap of snapshots) {
-              await tx.orderItemComboComponent.create({
+            if (!fresh || fresh.trashedAt)
+              throw new NotFoundException('Order not found');
+            if (fresh.status.name !== 'Partial') {
+              throw new ConflictException(
+                'This order is no longer Partial — it may already have been resolved.',
+              );
+            }
+            const race = await tx.order.findFirst({
+              where: { returnOfOrderId: originalOrderId, returnedAt: null },
+              select: { id: true, displayId: true },
+            });
+            if (race) {
+              throw new ConflictException(
+                `An open Return Order already exists for this order (${race.displayId}).`,
+              );
+            }
+
+            const [returnPending, delivered] = await Promise.all([
+              tx.orderStatus.findFirst({ where: { name: 'Return Pending' } }),
+              tx.orderStatus.findFirst({ where: { name: 'Delivered' } }),
+            ]);
+            if (!returnPending || !delivered) {
+              throw new Error('Order status configuration is incomplete');
+            }
+
+            // ---- Create the RTN order (new id, RTN- display id, kind=RETURN) ----
+            const rtnSubtotal = lines.reduce(
+              (sum, { line, item }) => sum + Number(item.price) * line.quantity,
+              0,
+            );
+            const now = new Date().toISOString();
+
+            const created = await tx.order.create({
+              data: {
+                displayId: rtnDisplayId,
+                kind: 'RETURN',
+                returnOfOrderId: original.id,
+                statusId: returnPending.id,
+                source: 'MANUAL',
+                subtotal: rtnSubtotal,
+                shippingCharge: 0,
+                discount: 0,
+                discountType: 'flat',
+                total: rtnSubtotal,
+                // Customer snapshot copied from the original (who is returning).
+                customerEmail: original.customerEmail,
+                customerPhone: original.customerPhone,
+                customerFirstName: original.customerFirstName,
+                customerLastName: original.customerLastName,
+                customerCity: original.customerCity,
+                customerState: original.customerState,
+                customerZip: original.customerZip,
+                customerCountry: original.customerCountry,
+                guestName: original.guestName,
+                guestPhone: original.guestPhone,
+                shippingAddress: original.shippingAddress as any,
+                // §2: ONE overall reason for the whole return, stored as the RTN's
+                // office note. No per-item reasons exist by design.
+                ...(dto.reason ? { officeNotes: dto.reason } : {}),
+                timeline: [
+                  {
+                    status: 'Return Pending',
+                    oldStatus: null,
+                    timestamp: now,
+                    note: `Return Order created from ${original.displayId} (partial return).`,
+                    performedBy: actor.email,
+                    ...(dto.reason ? { reason: dto.reason } : {}),
+                  },
+                ] as any,
+              },
+            });
+
+            // ---- RTN items (exact returned quantities) + combo snapshots --------
+            for (const { line, item } of lines) {
+              const rtnItem = await tx.orderItem.create({
                 data: {
-                  orderItemId: rtnItem.id,
-                  comboItemId: snap.comboItemId,
-                  productId: snap.productId,
-                  variantId: snap.variantId,
-                  unitQuantity: snap.unitQuantity,
-                  totalQuantity: snap.unitQuantity * line.quantity,
+                  orderId: created.id,
+                  productId: item.productId,
+                  variantId: item.variantId,
+                  comboId: item.comboId,
+                  comboSelection: item.comboSelection as any,
+                  quantity: line.quantity,
+                  price: item.price,
+                  sourceWarehouseId: item.sourceWarehouseId,
+                  sourceOrderItemId: item.id,
                   managedStockReserved: false,
                   managedStockDeducted: false,
                 },
               });
-            }
-          }
-        }
 
-        // ---- Reduce the original order lines (never leave quantity 0) ------
-        // The line's stock holds must be released BEFORE the line disappears:
-        // the release paths resolve holds per order item, so a deleted item
-        // can never be visited again (orphaned reservation = availability
-        // understated forever).
-        const activeCycle = await tx.orderStockCycle.findFirst({
-          where: { orderId: original.id, status: 'ACTIVE' },
-          select: { id: true },
-        });
-        const remainingItems: { price: number; quantity: number }[] = [];
-        for (const item of original.items) {
-          const found = lines.find((l) => l.line.orderItemId === item.id);
-          if (!found) {
-            remainingItems.push({
-              price: Number(item.price),
-              quantity: item.quantity,
+              if (item.comboId) {
+                const snapshots = await tx.orderItemComboComponent.findMany({
+                  where: { orderItemId: item.id },
+                  include: { product: true },
+                });
+                for (const snap of snapshots) {
+                  await tx.orderItemComboComponent.create({
+                    data: {
+                      orderItemId: rtnItem.id,
+                      comboItemId: snap.comboItemId,
+                      productId: snap.productId,
+                      variantId: snap.variantId,
+                      unitQuantity: snap.unitQuantity,
+                      totalQuantity: snap.unitQuantity * line.quantity,
+                      managedStockReserved: false,
+                      managedStockDeducted: false,
+                    },
+                  });
+                }
+              }
+            }
+
+            // ---- Reduce the original order lines (never leave quantity 0) ------
+            // The line's stock holds must be released BEFORE the line disappears:
+            // the release paths resolve holds per order item, so a deleted item
+            // can never be visited again (orphaned reservation = availability
+            // understated forever).
+            const activeCycle = await tx.orderStockCycle.findFirst({
+              where: { orderId: original.id, status: 'ACTIVE' },
+              select: { id: true },
             });
-            continue;
-          }
-          const { line } = found;
-          const newQty = item.quantity - line.quantity;
-          if (newQty <= 0) {
-            // Full-line return: release the holds, then remove the line
-            // (cascades combo snapshots).
-            await this.releaseHoldsForRemovedLine(
-              tx,
-              original.id,
-              activeCycle?.id ?? null,
-              item,
-              rtnDisplayId,
+            const remainingItems: { price: number; quantity: number }[] = [];
+            for (const item of original.items) {
+              const found = lines.find((l) => l.line.orderItemId === item.id);
+              if (!found) {
+                remainingItems.push({
+                  price: Number(item.price),
+                  quantity: item.quantity,
+                });
+                continue;
+              }
+              const { line } = found;
+              const newQty = item.quantity - line.quantity;
+              if (newQty <= 0) {
+                // Full-line return: release the holds, then remove the line
+                // (cascades combo snapshots).
+                await this.releaseHoldsForRemovedLine(
+                  tx,
+                  original.id,
+                  activeCycle?.id ?? null,
+                  item,
+                  rtnDisplayId,
+                );
+                await tx.orderItem.delete({ where: { id: item.id } });
+                continue;
+              }
+              await tx.orderItem.update({
+                where: { id: item.id },
+                data: { quantity: newQty },
+              });
+              remainingItems.push({
+                price: Number(item.price),
+                quantity: newQty,
+              });
+              if (item.comboId) {
+                // Keep the frozen component snapshot consistent with the new qty.
+                const snapshots = await tx.orderItemComboComponent.findMany({
+                  where: { orderItemId: item.id },
+                });
+                for (const snap of snapshots) {
+                  await tx.orderItemComboComponent.update({
+                    where: { id: snap.id },
+                    data: { totalQuantity: snap.unitQuantity * newQty },
+                  });
+                }
+              }
+            }
+
+            // ---- Original order: totals, optional status change, timeline ----------
+            // No stock side effects run here — the accepted portion's stock was
+            // already handled by the original order's own lifecycle (dispatch
+            // deduction). The returned portion is restored only when the RTN is
+            // physically received (§5).
+            const totals = this.ordersService.recalculate(
+              remainingItems,
+              adjShipping,
+              adjDiscount,
+              adjDiscountType,
             );
-            await tx.orderItem.delete({ where: { id: item.id } });
-            continue;
-          }
-          await tx.orderItem.update({
-            where: { id: item.id },
-            data: { quantity: newQty },
-          });
-          remainingItems.push({ price: Number(item.price), quantity: newQty });
-          if (item.comboId) {
-            // Keep the frozen component snapshot consistent with the new qty.
-            const snapshots = await tx.orderItemComboComponent.findMany({
-              where: { orderItemId: item.id },
-            });
-            for (const snap of snapshots) {
-              await tx.orderItemComboComponent.update({
-                where: { id: snap.id },
-                data: { totalQuantity: snap.unitQuantity * newQty },
+
+            // Only write the financial columns when they actually differ, so an
+            // untouched split leaves the original's discount/shipping untouched.
+            const financialUpdate: Record<string, unknown> = {};
+            if (adjShipping !== Number(original.shippingCharge)) {
+              financialUpdate.shippingCharge = adjShipping;
+            }
+            if (adjDiscount !== Number(original.discount)) {
+              financialUpdate.discount = adjDiscount;
+            }
+            if (adjDiscountType !== (original.discountType || 'flat')) {
+              financialUpdate.discountType = adjDiscountType;
+            }
+
+            const timelineEntries: any[] = [];
+            if (adjShipping !== Number(original.shippingCharge)) {
+              timelineEntries.push({
+                type: 'shipping',
+                visibility: 'public',
+                timestamp: now,
+                oldValue: Number(original.shippingCharge),
+                newValue: adjShipping,
+                note: `Shipping adjusted on split: ৳${Number(original.shippingCharge)} → ৳${adjShipping}`,
+                performedBy: actor.email,
               });
             }
-          }
-        }
+            if (
+              adjDiscount !== Number(original.discount) ||
+              adjDiscountType !== (original.discountType || 'flat')
+            ) {
+              timelineEntries.push({
+                type: 'discount',
+                visibility: 'public',
+                timestamp: now,
+                oldValue: Number(original.discount),
+                newValue: adjDiscount,
+                discountType: adjDiscountType,
+                note: `Discount adjusted on split: ৳${Number(original.discount)} (${original.discountType || 'flat'}) → ৳${adjDiscount} (${adjDiscountType})`,
+                performedBy: actor.email,
+              });
+            }
 
-        // ---- Original order: totals, optional status change, timeline ----------
-        // No stock side effects run here — the accepted portion's stock was
-        // already handled by the original order's own lifecycle (dispatch
-        // deduction). The returned portion is restored only when the RTN is
-        // physically received (§5).
-        const totals = this.ordersService.recalculate(
-          remainingItems,
-          adjShipping,
-          adjDiscount,
-          adjDiscountType,
-        );
+            if (deliverImmediately) {
+              // This is the ONLY legitimate Partial → Delivered path: the generic
+              // status machine no longer exposes it (see migration
+              // 20260930010000_rtn_return_orders).
+              financialUpdate.statusId = delivered.id;
+              timelineEntries.push({
+                status: 'Delivered',
+                oldStatus: 'Partial',
+                timestamp: now,
+                note: `Return Order ${rtnDisplayId} created — returned quantities removed and the remaining items marked delivered.`,
+                performedBy: actor.email,
+              });
+            } else {
+              // §5: the remaining quantity continues its courier lifecycle; the
+              // webhook will drive the final status.
+              timelineEntries.push({
+                status: 'Partial',
+                oldStatus: 'Partial',
+                timestamp: now,
+                note: `Return Order ${rtnDisplayId} created — returned quantities removed. Remaining items stay Partial and will be resolved by the courier.`,
+                performedBy: actor.email,
+              });
+            }
+            if (dto.reason) {
+              timelineEntries.push({
+                type: 'return-reason',
+                visibility: 'private',
+                timestamp: now,
+                note: `Return reason: ${dto.reason}`,
+                performedBy: actor.email,
+              });
+            }
 
-        // Only write the financial columns when they actually differ, so an
-        // untouched split leaves the original's discount/shipping untouched.
-        const financialUpdate: Record<string, unknown> = {};
-        if (adjShipping !== Number(original.shippingCharge)) {
-          financialUpdate.shippingCharge = adjShipping;
-        }
-        if (adjDiscount !== Number(original.discount)) {
-          financialUpdate.discount = adjDiscount;
-        }
-        if (adjDiscountType !== (original.discountType || 'flat')) {
-          financialUpdate.discountType = adjDiscountType;
-        }
+            await tx.order.update({
+              where: { id: original.id },
+              data: {
+                subtotal: totals.subtotal,
+                total: totals.total,
+                ...financialUpdate,
+              },
+            });
+            // Atomic append: a timeline read outside this transaction must never
+            // overwrite entries written concurrently (notes, status changes).
+            await appendOrderTimeline(tx, original.id, timelineEntries);
 
-        const timelineEntries: any[] = [];
-        if (adjShipping !== Number(original.shippingCharge)) {
-          timelineEntries.push({
-            type: 'shipping',
-            visibility: 'public',
-            timestamp: now,
-            oldValue: Number(original.shippingCharge),
-            newValue: adjShipping,
-            note: `Shipping adjusted on split: ৳${Number(original.shippingCharge)} → ৳${adjShipping}`,
-            performedBy: actor.email,
+            return created;
           });
-        }
-        if (
-          adjDiscount !== Number(original.discount) ||
-          adjDiscountType !== (original.discountType || 'flat')
-        ) {
-          timelineEntries.push({
-            type: 'discount',
-            visibility: 'public',
-            timestamp: now,
-            oldValue: Number(original.discount),
-            newValue: adjDiscount,
-            discountType: adjDiscountType,
-            note: `Discount adjusted on split: ৳${Number(original.discount)} (${original.discountType || 'flat'}) → ৳${adjDiscount} (${adjDiscountType})`,
-            performedBy: actor.email,
-          });
-        }
-
-        if (deliverImmediately) {
-          // This is the ONLY legitimate Partial → Delivered path: the generic
-          // status machine no longer exposes it (see migration
-          // 20260930010000_rtn_return_orders).
-          financialUpdate.statusId = delivered.id;
-          timelineEntries.push({
-            status: 'Delivered',
-            oldStatus: 'Partial',
-            timestamp: now,
-            note: `Return Order ${rtnDisplayId} created — returned quantities removed and the remaining items marked delivered.`,
-            performedBy: actor.email,
-          });
-        } else {
-          // §5: the remaining quantity continues its courier lifecycle; the
-          // webhook will drive the final status.
-          timelineEntries.push({
-            status: 'Partial',
-            oldStatus: 'Partial',
-            timestamp: now,
-            note: `Return Order ${rtnDisplayId} created — returned quantities removed. Remaining items stay Partial and will be resolved by the courier.`,
-            performedBy: actor.email,
-          });
-        }
-        if (dto.reason) {
-          timelineEntries.push({
-            type: 'return-reason',
-            visibility: 'private',
-            timestamp: now,
-            note: `Return reason: ${dto.reason}`,
-            performedBy: actor.email,
-          });
-        }
-
-        await tx.order.update({
-          where: { id: original.id },
-          data: {
-            subtotal: totals.subtotal,
-            total: totals.total,
-            ...financialUpdate,
-          },
-        });
-        // Atomic append: a timeline read outside this transaction must never
-        // overwrite entries written concurrently (notes, status changes).
-        await appendOrderTimeline(tx, original.id, timelineEntries);
-
-        return created;
-      });
 
       this.emitStatusChanged(rtn.id, rtn.displayId, 'Return Pending');
       this.emitStatusChanged(
@@ -657,8 +691,9 @@ export class RtnService {
       // Database-level enforcement of the one-OPEN-RTN-per-original rule: the
       // partial unique index rejects the second concurrent creator.
       if (
-        err instanceof Prisma.PrismaClientKnownRequestError &&
-        err.code === 'P2002'
+        (err instanceof Prisma.PrismaClientKnownRequestError &&
+          err.code === 'P2002') ||
+        (err as { code?: string })?.code === 'P2002'
       ) {
         throw new ConflictException(
           'An open Return Order already exists for this order.',
@@ -785,271 +820,297 @@ export class RtnService {
 
     // ---- Atomic execution ----------------------------------------------------
     const restoredItems: FinalizeReturnResult['restoredItems'] = [];
-    const result = await this.prisma.$transaction(async (tx) => {
-      // Atomic claim: only one scanner/webhook race wins the transition.
-      const claim = await tx.dispatch.updateMany({
-        where: { id: dispatch.id, status: dispatch.status as any },
-        data: { status: 'RETURNED', deliveredAt: null },
-      });
-      if (claim.count === 0) {
-        // Lost the race — another actor finalized concurrently. Reload and
-        // report the settled state without mutating anything.
-        const current = await tx.dispatch.findFirst({
-          where: { id: dispatch.id },
-        });
-        const freshOrder = await tx.order.findFirst({
-          where: { id: dispatchOrderId },
-          include: { status: true },
-        });
-        return {
-          raced: true,
-          dispatchStatus: current?.status ?? 'RETURNED',
-          orderStatus: freshOrder?.status.name ?? 'Unknown',
-        };
-      }
-
-      const now = new Date().toISOString();
-
-      if (partialResolved && rtn) {
-        // ---- Partial return: RTN Return Pending → Returned + exact stock ----
-        const returned = await tx.orderStatus.findFirst({
-          where: { name: 'Returned' },
-        });
-        if (!returned)
-          throw new Error('Order status configuration is incomplete');
-
-        const rtnFull = await tx.order.findFirst({
-          where: { id: rtn.id },
-          include: {
-            status: true,
-            items: { include: { product: true, combo: true } },
-          },
-        });
-        if (!rtnFull || rtnFull.status.name !== 'Return Pending') {
-          throw new BadRequestException(
-            'The Return Order is not in a returnable state.',
-          );
-        }
-
-        const damageByKey = this.buildDamageMap(items, rtnFull.items);
-        if (damageByKey.size > 0) {
-          await this.persistDispatchDamage(tx, {
+    // Packet29-C 'rtn.finalize-full-return' (flag OFF): whole-tx
+    // SQL twin for FULL no-damage only. Partial (restoreFor-
+    // ReturnOrder) and damage (persistDispatchDamage +
+    // restoreForReturnItems) have no SQL leaf — refused, stay
+    // Prisma even flag-ON; never split the tx.
+    const hasDamage = (items ?? []).some(
+      (i) => Math.floor(Number(i.damagedQuantity ?? 0) || 0) > 0,
+    );
+    const drizzleFinalize =
+      !partialResolved && !hasDamage
+        ? selectRtnFinalizeFull(this.flags, this.drizzleOwning)
+        : null;
+    const result = drizzleFinalize
+      ? await drizzleFinalize.repository.finalizeFullReturn(
+          drizzleFinalize.tenantId,
+          {
+            dispatchId: dispatch.id,
+            expectedDispatchStatus: dispatch.status,
             orderId: order.id,
-            dispatch,
-            type: 'PARTIAL',
-            settlementItems: rtnFull.items,
-            damageByKey,
-            actor,
-            now,
+            orderStatusName: order.status.name,
+            consignmentId: dispatch.consignmentId,
+            actorEmail: actor.email,
+          },
+        )
+      : await this.prisma.$transaction(async (tx) => {
+          // Atomic claim: only one scanner/webhook race wins the transition.
+          const claim = await tx.dispatch.updateMany({
+            where: { id: dispatch.id, status: dispatch.status as any },
+            data: { status: 'RETURNED', deliveredAt: null },
           });
-        }
+          if (claim.count === 0) {
+            // Lost the race — another actor finalized concurrently. Reload and
+            // report the settled state without mutating anything.
+            const current = await tx.dispatch.findFirst({
+              where: { id: dispatch.id },
+            });
+            const freshOrder = await tx.order.findFirst({
+              where: { id: dispatchOrderId },
+              include: { status: true },
+            });
+            return {
+              raced: true,
+              dispatchStatus: current?.status ?? 'RETURNED',
+              orderStatus: freshOrder?.status.name ?? 'Unknown',
+            };
+          }
 
-        const restoreResult =
-          await this.cancelReturnStock.restoreForReturnOrder({
-            rtnOrderId: rtn.id,
-            performedBy: actor.email,
-            tx,
-            damageByKey,
-          });
-        if (
-          !restoreResult?.restored &&
-          !(restoreResult as any)?.alreadyRestored
-        ) {
-          // HONEST SETTLEMENT (audit item 7): a required stock leg could
-          // not run (no warehouse resolvable, reservation missing,
-          // allocations short). Fail the finalize — the transaction rolls
-          // back, the dispatch stays RETURN_PENDING and the RTN stays
-          // 'Return Pending', so staff can fix the stock data and retry.
-          // Reporting the request quantities as "restored" here would
-          // settle a return whose goods never came back into stock.
-          throw new BadRequestException(
-            `Returned quantities could not be fully restored to stock: ` +
-              `${restoreResult?.reason ?? 'unknown stock restore failure'}. ` +
-              `Nothing was settled — fix the stock data and retry.`,
-          );
-        }
+          const now = new Date().toISOString();
 
-        const rtnTimelineEntry = {
-          status: 'Returned',
-          oldStatus: 'Return Pending',
-          timestamp: now,
-          note: `Return confirmed via dispatch ${dispatch.consignmentId}; returned quantities restored to stock.`,
-          performedBy: actor.email,
-        };
-        const updatedRtn = await tx.order.update({
-          where: { id: rtn.id },
-          data: { statusId: returned.id, returnedAt: new Date(now) },
-        });
-        // Atomic append — never rewrite the RTN's timeline wholesale.
-        await appendOrderTimeline(tx, rtn.id, [rtnTimelineEntry]);
+          if (partialResolved && rtn) {
+            // ---- Partial return: RTN Return Pending → Returned + exact stock ----
+            const returned = await tx.orderStatus.findFirst({
+              where: { name: 'Returned' },
+            });
+            if (!returned)
+              throw new Error('Order status configuration is incomplete');
 
-        // Audit entry on the ORIGINAL order — it stays Delivered.
-        const original = await tx.order.findFirst({
-          where: { id: order.id },
-          include: { status: true },
-        });
-        if (original) {
-          await appendOrderTimeline(tx, order.id, [
-            {
-              status: original.status.name,
-              oldStatus: original.status.name,
+            const rtnFull = await tx.order.findFirst({
+              where: { id: rtn.id },
+              include: {
+                status: true,
+                items: { include: { product: true, combo: true } },
+              },
+            });
+            if (!rtnFull || rtnFull.status.name !== 'Return Pending') {
+              throw new BadRequestException(
+                'The Return Order is not in a returnable state.',
+              );
+            }
+
+            const damageByKey = this.buildDamageMap(items, rtnFull.items);
+            if (damageByKey.size > 0) {
+              await this.persistDispatchDamage(tx, {
+                orderId: order.id,
+                dispatch,
+                type: 'PARTIAL',
+                settlementItems: rtnFull.items,
+                damageByKey,
+                actor,
+                now,
+              });
+            }
+
+            const restoreResult =
+              await this.cancelReturnStock.restoreForReturnOrder({
+                rtnOrderId: rtn.id,
+                performedBy: actor.email,
+                tx,
+                damageByKey,
+              });
+            if (
+              !restoreResult?.restored &&
+              !(restoreResult as any)?.alreadyRestored
+            ) {
+              // HONEST SETTLEMENT (audit item 7): a required stock leg could
+              // not run (no warehouse resolvable, reservation missing,
+              // allocations short). Fail the finalize — the transaction rolls
+              // back, the dispatch stays RETURN_PENDING and the RTN stays
+              // 'Return Pending', so staff can fix the stock data and retry.
+              // Reporting the request quantities as "restored" here would
+              // settle a return whose goods never came back into stock.
+              throw new BadRequestException(
+                `Returned quantities could not be fully restored to stock: ` +
+                  `${restoreResult?.reason ?? 'unknown stock restore failure'}. ` +
+                  `Nothing was settled — fix the stock data and retry.`,
+              );
+            }
+
+            const rtnTimelineEntry = {
+              status: 'Returned',
+              oldStatus: 'Return Pending',
               timestamp: now,
-              note: `Return Order ${rtn.displayId} marked Returned — returned quantities restored to stock.`,
+              note: `Return confirmed via dispatch ${dispatch.consignmentId}; returned quantities restored to stock.`,
+              performedBy: actor.email,
+            };
+            const updatedRtn = await tx.order.update({
+              where: { id: rtn.id },
+              data: { statusId: returned.id, returnedAt: new Date(now) },
+            });
+            // Atomic append — never rewrite the RTN's timeline wholesale.
+            await appendOrderTimeline(tx, rtn.id, [rtnTimelineEntry]);
+
+            // Audit entry on the ORIGINAL order — it stays Delivered.
+            const original = await tx.order.findFirst({
+              where: { id: order.id },
+              include: { status: true },
+            });
+            if (original) {
+              await appendOrderTimeline(tx, order.id, [
+                {
+                  status: original.status.name,
+                  oldStatus: original.status.name,
+                  timestamp: now,
+                  note: `Return Order ${rtn.displayId} marked Returned — returned quantities restored to stock.`,
+                  performedBy: actor.email,
+                },
+              ]);
+            }
+
+            for (const item of rtnFull.items) {
+              const damaged = Math.min(
+                item.quantity,
+                damageByKey.get(
+                  `${item.productId ?? ''}::${item.variantId ?? ''}`,
+                ) ?? 0,
+              );
+              restoredItems.push({
+                productId: item.productId ?? '',
+                variantId: item.variantId,
+                quantity: item.quantity - damaged,
+                ...(damaged > 0 ? { damagedQuantity: damaged } : {}),
+              });
+            }
+
+            return {
+              raced: false,
+              rtnDisplayId: updatedRtn.displayId,
+              rtnStatus: 'Returned',
+              orderStatus: 'Delivered',
+              restoredItems,
+            };
+          }
+
+          // ---- Full return: original → Returned + restoreForOrder ---------------
+          const returned = await tx.orderStatus.findFirst({
+            where: { name: 'Returned' },
+          });
+          if (!returned)
+            throw new Error('Order status configuration is incomplete');
+
+          // Heal path: order never reached Return Pending (dispatch advanced
+          // without the order). Step it through first so the audit trail shows
+          // the real path.
+          let fromStatus = order.status.name;
+          if (order.status.name !== 'Return Pending') {
+            const returnPending = await tx.orderStatus.findFirst({
+              where: { name: 'Return Pending' },
+            });
+            if (!returnPending)
+              throw new Error('Order status configuration is incomplete');
+            await tx.order.update({
+              where: { id: order.id },
+              data: { statusId: returnPending.id },
+            });
+            await appendOrderTimeline(tx, order.id, [
+              {
+                status: 'Return Pending',
+                oldStatus: order.status.name,
+                timestamp: now,
+                note: `Return initiated via dispatch ${dispatch.consignmentId}.`,
+                performedBy: actor.email,
+              },
+            ]);
+            fromStatus = 'Return Pending';
+          }
+
+          // Exact inverse of the forward flow — same primitive the manual
+          // order-detail 'Returned' path uses. Damaged lines restore GOOD units
+          // only through the item-level claim authority.
+          const fullItems = await tx.orderItem.findMany({
+            where: { orderId: order.id },
+            select: {
+              productId: true,
+              variantId: true,
+              quantity: true,
+              sourceWarehouseId: true,
+            },
+          });
+          const damageByKey = this.buildDamageMap(items, fullItems);
+          let fullReturnId: string | null = null;
+          if (damageByKey.size > 0) {
+            const damageReturn = await this.persistDispatchDamage(tx, {
+              orderId: order.id,
+              dispatch,
+              type: 'FULL',
+              settlementItems: fullItems,
+              damageByKey,
+              actor,
+              now,
+            });
+            fullReturnId = damageReturn.id;
+            await this.cancelReturnStock.restoreForReturnItems({
+              orderId: order.id,
+              items: fullItems.map((it) => {
+                const damaged =
+                  damageByKey.get(
+                    `${it.productId ?? ''}::${it.variantId ?? ''}`,
+                  ) ?? 0;
+                return {
+                  productId: it.productId ?? '',
+                  variantId: it.variantId,
+                  quantity: it.quantity,
+                  damagedQuantity: damaged,
+                };
+              }),
+              returnId: fullReturnId!,
+              performedBy: actor.email,
+              tx,
+            });
+          } else {
+            await this.cancelReturnStock.restoreForOrder({
+              orderId: order.id,
+              referencePrefix: 'return',
+              performedBy: actor.email,
+              tx,
+            });
+          }
+
+          const finalTimelineEntries = [
+            {
+              status: 'Return Pending',
+              oldStatus: order.status.name,
+              timestamp: now,
+              note: `Return initiated via dispatch ${dispatch.consignmentId}.`,
               performedBy: actor.email,
             },
-          ]);
-        }
-
-        for (const item of rtnFull.items) {
-          const damaged = Math.min(
-            item.quantity,
-            damageByKey.get(
-              `${item.productId ?? ''}::${item.variantId ?? ''}`,
-            ) ?? 0,
-          );
-          restoredItems.push({
-            productId: item.productId ?? '',
-            variantId: item.variantId,
-            quantity: item.quantity - damaged,
-            ...(damaged > 0 ? { damagedQuantity: damaged } : {}),
+            {
+              status: 'Returned',
+              oldStatus: fromStatus,
+              timestamp: now,
+              note: `Return confirmed via dispatch ${dispatch.consignmentId}; stock restored.`,
+              performedBy: actor.email,
+            },
+          ];
+          await tx.order.update({
+            where: { id: order.id },
+            data: { statusId: returned.id },
           });
-        }
+          await appendOrderTimeline(tx, order.id, finalTimelineEntries);
 
-        return {
-          raced: false,
-          rtnDisplayId: updatedRtn.displayId,
-          rtnStatus: 'Returned',
-          orderStatus: 'Delivered',
-          restoredItems,
-        };
-      }
-
-      // ---- Full return: original → Returned + restoreForOrder ---------------
-      const returned = await tx.orderStatus.findFirst({
-        where: { name: 'Returned' },
-      });
-      if (!returned)
-        throw new Error('Order status configuration is incomplete');
-
-      // Heal path: order never reached Return Pending (dispatch advanced
-      // without the order). Step it through first so the audit trail shows
-      // the real path.
-      let fromStatus = order.status.name;
-      if (order.status.name !== 'Return Pending') {
-        const returnPending = await tx.orderStatus.findFirst({
-          where: { name: 'Return Pending' },
-        });
-        if (!returnPending)
-          throw new Error('Order status configuration is incomplete');
-        await tx.order.update({
-          where: { id: order.id },
-          data: { statusId: returnPending.id },
-        });
-        await appendOrderTimeline(tx, order.id, [
-          {
-            status: 'Return Pending',
-            oldStatus: order.status.name,
-            timestamp: now,
-            note: `Return initiated via dispatch ${dispatch.consignmentId}.`,
-            performedBy: actor.email,
-          },
-        ]);
-        fromStatus = 'Return Pending';
-      }
-
-      // Exact inverse of the forward flow — same primitive the manual
-      // order-detail 'Returned' path uses. Damaged lines restore GOOD units
-      // only through the item-level claim authority.
-      const fullItems = await tx.orderItem.findMany({
-        where: { orderId: order.id },
-        select: {
-          productId: true,
-          variantId: true,
-          quantity: true,
-          sourceWarehouseId: true,
-        },
-      });
-      const damageByKey = this.buildDamageMap(items, fullItems);
-      let fullReturnId: string | null = null;
-      if (damageByKey.size > 0) {
-        const damageReturn = await this.persistDispatchDamage(tx, {
-          orderId: order.id,
-          dispatch,
-          type: 'FULL',
-          settlementItems: fullItems,
-          damageByKey,
-          actor,
-          now,
-        });
-        fullReturnId = damageReturn.id;
-        await this.cancelReturnStock.restoreForReturnItems({
-          orderId: order.id,
-          items: fullItems.map((it) => {
+          for (const item of fullItems) {
             const damaged =
-              damageByKey.get(`${it.productId ?? ''}::${it.variantId ?? ''}`) ??
-              0;
-            return {
-              productId: it.productId ?? '',
-              variantId: it.variantId,
-              quantity: it.quantity,
-              damagedQuantity: damaged,
-            };
-          }),
-          returnId: fullReturnId!,
-          performedBy: actor.email,
-          tx,
-        });
-      } else {
-        await this.cancelReturnStock.restoreForOrder({
-          orderId: order.id,
-          referencePrefix: 'return',
-          performedBy: actor.email,
-          tx,
-        });
-      }
+              damageByKey.get(
+                `${item.productId ?? ''}::${item.variantId ?? ''}`,
+              ) ?? 0;
+            restoredItems.push({
+              productId: item.productId ?? '',
+              variantId: item.variantId,
+              quantity: item.quantity - damaged,
+              ...(damaged > 0 ? { damagedQuantity: damaged } : {}),
+            });
+          }
 
-      const finalTimelineEntries = [
-        {
-          status: 'Return Pending',
-          oldStatus: order.status.name,
-          timestamp: now,
-          note: `Return initiated via dispatch ${dispatch.consignmentId}.`,
-          performedBy: actor.email,
-        },
-        {
-          status: 'Returned',
-          oldStatus: fromStatus,
-          timestamp: now,
-          note: `Return confirmed via dispatch ${dispatch.consignmentId}; stock restored.`,
-          performedBy: actor.email,
-        },
-      ];
-      await tx.order.update({
-        where: { id: order.id },
-        data: { statusId: returned.id },
-      });
-      await appendOrderTimeline(tx, order.id, finalTimelineEntries);
-
-      for (const item of fullItems) {
-        const damaged =
-          damageByKey.get(`${item.productId ?? ''}::${item.variantId ?? ''}`) ??
-          0;
-        restoredItems.push({
-          productId: item.productId ?? '',
-          variantId: item.variantId,
-          quantity: item.quantity - damaged,
-          ...(damaged > 0 ? { damagedQuantity: damaged } : {}),
+          return {
+            raced: false,
+            rtnDisplayId: null,
+            rtnStatus: null,
+            orderStatus: 'Returned',
+            restoredItems,
+          };
         });
-      }
-
-      return {
-        raced: false,
-        rtnDisplayId: null,
-        rtnStatus: null,
-        orderStatus: 'Returned',
-        restoredItems,
-      };
-    });
 
     // Lost the race — report the settled state idempotently.
     if ((result as any).raced) {
@@ -1089,6 +1150,15 @@ export class RtnService {
         }
       : null;
 
+    if (drizzleFinalize && !(result as any).raced) {
+      restoredItems.push(...((result as any).restoredItems ?? []));
+      // restoreForOrder cache leg moves post-commit (pinned).
+      try {
+        void this.cache?.invalidateByPrefix('product:');
+      } catch {
+        /* cache failure must never break the return workflow */
+      }
+    }
     this.emitStatusChanged(
       order.id,
       order.displayId,

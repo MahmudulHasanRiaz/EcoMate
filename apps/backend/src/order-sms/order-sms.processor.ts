@@ -1,4 +1,4 @@
-import { Logger, Optional } from '@nestjs/common';
+import { Inject, Logger, Optional } from '@nestjs/common';
 import { Processor } from '@nestjs/bullmq';
 import { Job, UnrecoverableError } from 'bullmq';
 import { PrismaService } from '../prisma/prisma.service';
@@ -11,6 +11,14 @@ import {
   ORDER_SMS_QUEUE,
   type OrderSmsJob,
 } from './order-sms.service';
+import { DATABASE_SERVICE } from '../database/database.module';
+import type { DatabaseService } from '../database/database.service';
+import {
+  CLOSURE_FLAGS,
+  type ClosureFlagsService,
+  type ClosureKey,
+} from '../database/flags';
+import { OrderSmsExactlyOnceDrizzleRepository } from './order-sms-exactly-once-drizzle.repository';
 
 interface RelayResult {
   sent: boolean;
@@ -70,19 +78,56 @@ interface RelayResult {
 export class OrderSmsProcessor extends TenantWorkerHost<OrderSmsJob> {
   private readonly logger = new Logger(OrderSmsProcessor.name);
 
+  private readonly drizzleExactlyOnce?: OrderSmsExactlyOnceDrizzleRepository;
+
   constructor(
     private readonly prisma: PrismaService,
     private readonly featureFlags: TenantFeatureFlagsService,
     @Optional() tenantRegistry?: TenantRegistryService,
+    @Optional() @Inject(DATABASE_SERVICE) database?: DatabaseService,
+    @Optional()
+    @Inject(CLOSURE_FLAGS)
+    private flags?: ClosureFlagsService,
   ) {
     super(tenantRegistry);
+    this.drizzleExactlyOnce = database
+      ? new OrderSmsExactlyOnceDrizzleRepository(database)
+      : undefined;
+  }
+
+  /** Packet29-E 'order-sms.exactly-once' (flag OFF default). */
+  private exactlyOnce(
+    tenantId: string,
+  ): OrderSmsExactlyOnceDrizzleRepository | null {
+    if (
+      !this.flags?.isClosureEnabled(
+        'order-sms.exactly-once' as ClosureKey,
+        tenantId,
+      )
+    ) {
+      return null;
+    }
+    if (!this.drizzleExactlyOnce) {
+      throw new Error(
+        'Closure "order-sms.exactly-once" is enabled but DatabaseService ' +
+          'is not wired into OrderSmsModule; refusing to silently ' +
+          'fall back to Prisma',
+      );
+    }
+    return this.drizzleExactlyOnce;
   }
 
   protected async handle(job: Job<OrderSmsJob>): Promise<void> {
     const tenantId = job.data.tenantId;
-    const log = await this.prisma.orderSmsLog.findFirst({
-      where: { id: job.data.logId },
-    });
+    const exactlyOnce = this.exactlyOnce(tenantId);
+    const loaded = exactlyOnce
+      ? await exactlyOnce.loadForSend(tenantId, job.data.logId)
+      : null;
+    const log = loaded
+      ? loaded.log
+      : await this.prisma.orderSmsLog.findFirst({
+          where: { id: job.data.logId },
+        });
     if (!log) {
       throw new UnrecoverableError(
         `order_sms_log_missing: ${job.data.logId}`,
@@ -96,20 +141,24 @@ export class OrderSmsProcessor extends TenantWorkerHost<OrderSmsJob> {
 
     // Feature revoked between enqueue and send: do not spend balance.
     if (!this.featureFlags.canUse(ORDER_SMS_FEATURE)) {
-      await this.settleFailed(log.id, attempts, 'feature_disabled: order SMS entitlement no longer active');
+      await this.settleFailed(tenantId, exactlyOnce, log.id, attempts, 'feature_disabled: order SMS entitlement no longer active');
       throw new UnrecoverableError('feature_disabled');
     }
 
     // Transition-row proof: when the hook fired inside a caller
     // transaction, the row only exists if that transaction committed.
     if (log.transitionId) {
-      const transition = await this.prisma.orderStatusTransition.findFirst({
-        where: { id: log.transitionId },
-        select: { id: true },
-      });
+      const transition = loaded
+        ? loaded.transitionExists
+          ? { id: log.transitionId }
+          : null
+        : await this.prisma.orderStatusTransition.findFirst({
+            where: { id: log.transitionId },
+            select: { id: true },
+          });
       if (!transition) {
         await this.settleFailed(
-          log.id,
+          tenantId, exactlyOnce, log.id,
           attempts,
           'transition_not_committed: order status change did not commit',
         );
@@ -133,15 +182,23 @@ export class OrderSmsProcessor extends TenantWorkerHost<OrderSmsJob> {
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error);
       if (lastAttempt) {
-        await this.settleFailed(log.id, attempts, `platform_unavailable: ${message} (ref=${reference})`);
+        await this.settleFailed(tenantId, exactlyOnce, log.id, attempts, `platform_unavailable: ${message} (ref=${reference})`);
       } else {
-        await this.recordAttempt(log.id, attempts, `platform_unavailable: ${message} (ref=${reference})`);
+        await this.recordAttempt(tenantId, exactlyOnce, log.id, attempts, `platform_unavailable: ${message} (ref=${reference})`);
       }
       throw new Error(`platform_unavailable: ${message}`);
     }
 
     if (result.sent || result.reason === 'duplicate_reference') {
-      await this.prisma.orderSmsLog.update({
+      if (exactlyOnce) {
+        await exactlyOnce.settleSent(tenantId, log.id, {
+          attempts,
+          segments: result.segments,
+          providerMessageId: result.messageId ?? null,
+          providerResponse: result,
+          remainingBalanceAfter: result.remaining,
+        });
+      } else await this.prisma.orderSmsLog.update({
         where: { id: log.id },
         data: {
           status: 'sent',
@@ -167,7 +224,7 @@ export class OrderSmsProcessor extends TenantWorkerHost<OrderSmsJob> {
         // Consume kept, no refund: a fresh-reference retry would charge
         // twice. Settle failed; operator adjustment covers the charge.
         await this.settleFailed(
-          log.id,
+          tenantId, exactlyOnce, log.id,
           attempts,
           `send_failed: platform gateway failed and refund did not complete (ref=${reference})`,
           result,
@@ -178,28 +235,38 @@ export class OrderSmsProcessor extends TenantWorkerHost<OrderSmsJob> {
       // from the send_failed marker + ref recorded here).
       if (lastAttempt) {
         await this.settleFailed(
-          log.id,
+          tenantId, exactlyOnce, log.id,
           attempts,
           `send_failed: platform gateway failed after balance consume; segments refunded (ref=${reference})`,
           result,
         );
       } else {
-        await this.recordAttempt(log.id, attempts, `send_failed: retrying (ref=${reference})`, result);
+        await this.recordAttempt(tenantId, exactlyOnce, log.id, attempts, `send_failed: retrying (ref=${reference})`, result);
       }
       throw new Error('tenant_sms_send_failed: retrying');
     }
 
     // Non-retryable refusals: settle failed with the exact reason.
-    await this.settleFailed(log.id, attempts, reason, result);
+    await this.settleFailed(tenantId, exactlyOnce, log.id, attempts, reason, result);
     throw new UnrecoverableError(reason);
   }
 
   private async recordAttempt(
+    tenantId: string,
+    exactlyOnce: OrderSmsExactlyOnceDrizzleRepository | null,
     logId: string,
     attempts: number,
     error: string,
     providerResponse?: RelayResult,
   ): Promise<void> {
+    if (exactlyOnce) {
+      await exactlyOnce.recordAttempt(tenantId, logId, {
+        attempts,
+        error,
+        ...(providerResponse ? { providerResponse } : {}),
+      });
+      return;
+    }
     await this.prisma.orderSmsLog.update({
       where: { id: logId },
       data: {
@@ -213,11 +280,23 @@ export class OrderSmsProcessor extends TenantWorkerHost<OrderSmsJob> {
   }
 
   private async settleFailed(
+    tenantId: string,
+    exactlyOnce: OrderSmsExactlyOnceDrizzleRepository | null,
     logId: string,
     attempts: number,
     error: string,
     providerResponse?: RelayResult,
   ): Promise<void> {
+    if (exactlyOnce) {
+      await exactlyOnce.settleFailed(tenantId, logId, {
+        attempts,
+        error,
+        ...(providerResponse
+          ? { providerResponse: providerResponse as never }
+          : {}),
+      });
+      return;
+    }
     await this.prisma.orderSmsLog.update({
       where: { id: logId },
       data: {

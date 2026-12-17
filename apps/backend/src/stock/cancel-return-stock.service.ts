@@ -55,7 +55,8 @@ function stockKeyOf(productId: string, variantId?: string | null): string {
  * sync-Cancelled, reconciliation heal Cancelled/Returned).
  * This Prisma service remains the flag-OFF path and the pinned
  * path for every other caller (orders updateStatus/
- * cancelByCustomer/bulk, refunds, rtn, returns item-level,
+ * cancelByCustomer/bulk, refunds target-Cancelled, rtn,
+ * returns item-level (refunds cancelToo converted packet29-A),
  * damageWriteOff, holdReservationForReturnPending) until their
  * owning closures convert onto the leaf.
  */
