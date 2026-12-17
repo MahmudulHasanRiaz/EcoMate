@@ -107,9 +107,9 @@ export class PricingController {
   cancelPurchase(
     @Param('id', ParseUUIDPipe) id: string,
     @Param('purchaseId', ParseUUIDPipe) purchaseId: string,
-    @CurrentPlatformUser() user?: { id: string },
+    @CurrentPlatformUser() user?: { id: string; role: string },
   ) {
-    return this.purchases.cancelPurchase(id, purchaseId, user?.id);
+    return this.purchases.cancelPurchase(id, purchaseId, user?.id, user);
   }
 
   @Get('tenants/:id/blocking-override')

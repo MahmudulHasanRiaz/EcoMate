@@ -100,7 +100,7 @@ export class UsersController {
     @Param('id') id: string,
     @CurrentPlatformUser() user: PlatformRequestUser,
   ) {
-    return this.users.remove(id, user.id);
+    return this.users.remove(id, user.id, { id: user.id, role: user.role });
   }
 
   @Post(':id/reset-password')

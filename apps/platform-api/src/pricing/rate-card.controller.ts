@@ -74,7 +74,9 @@ export class RateCardController {
 
   @Post('activate-due')
   @Roles('SUPERADMIN')
-  activateDue(@CurrentPlatformUser() user: { id: string }) {
-    return this.cards.activateDue(user.id);
+  activateDue(
+    @CurrentPlatformUser() user: { id: string; role: string },
+  ) {
+    return this.cards.activateDue(user.id, user);
   }
 }

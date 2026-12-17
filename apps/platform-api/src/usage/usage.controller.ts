@@ -39,8 +39,10 @@ export class UsageController {
   /** Collects every non-deleted tenant sequentially; failures are itemised. */
   @Post('refresh')
   @Roles(...WRITE_ROLES)
-  refreshAll() {
-    return this.usage.refreshAll();
+  refreshAll(
+    @CurrentPlatformUser() user?: { id: string; role: string },
+  ) {
+    return this.usage.refreshAll(user);
   }
 
   @Get('tenants/:id')
@@ -59,8 +61,11 @@ export class UsageController {
 
   @Post('tenants/:id/refresh')
   @Roles(...WRITE_ROLES)
-  refreshTenant(@Param('id', ParseUUIDPipe) id: string) {
-    return this.usage.refreshTenant(id);
+  refreshTenant(
+    @Param('id', ParseUUIDPipe) id: string,
+    @CurrentPlatformUser() user?: { id: string; role: string },
+  ) {
+    return this.usage.refreshTenant(id, user);
   }
 
   @Put('tenants/:id/overrides/:key')

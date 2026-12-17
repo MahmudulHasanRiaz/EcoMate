@@ -28,6 +28,11 @@ import {
   requestRefundRow,
   runBillingWrite,
 } from './billing.writes.drizzle';
+import {
+  approveRefundRow,
+  billingMoneyEnabled,
+  runBillingMoney,
+} from './billing.money.drizzle';
 
 /**
  * Refund requests (G7/G8): early termination of a multi-year prepaid
@@ -190,8 +195,26 @@ export class RefundService {
     rejectionReason?: string,
     actor?: BillingActor,
   ) {
-    // APPROVED mints open credit (money posting) — pinned Prisma.
-    // REJECTED is a conditional claim only — dual-path.
+    // APPROVED mints open credit — billing.money dual-path (P6-A).
+    // REJECTED is a conditional claim only — billing.writes.
+    if (decision === 'APPROVED' && billingMoneyEnabled(this.readDeps())) {
+      const { request, creditNote } = await runBillingMoney(
+        this.readDeps(),
+        { actor },
+        (result) => ({
+          tenantId: result.request.tenantId,
+          action: 'billing.refund.approved',
+          entity: 'RefundRequest',
+          entityId: id,
+          after: {
+            amount: Number(result.request.amount),
+            creditNoteId: result.creditNote.id,
+          },
+        }),
+        (tx) => approveRefundRow(tx, id, reviewerId),
+      );
+      return { request, creditNote };
+    }
     if (decision === 'REJECTED' && billingWritesEnabled(this.readDeps())) {
       const decided = await runBillingWrite(
         this.readDeps(),

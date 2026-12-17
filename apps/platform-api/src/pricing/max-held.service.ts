@@ -1,5 +1,16 @@
-import { Injectable } from '@nestjs/common';
+import { Injectable, Optional } from '@nestjs/common';
+import {
+  ClosureFlagsService,
+  InjectClosureFlags,
+  InjectPlatformDatabase,
+  PlatformDatabaseService,
+} from '../database';
 import { PlatformPrismaService } from '../prisma/prisma.service';
+import {
+  runUsageBalance,
+  upsertHeldLimitSnapshot,
+  usageBalancesEnabled,
+} from '../usage/usage.balances.drizzle';
 
 /**
  * Max-held computation for priced limits (R-5, 2C).
@@ -17,7 +28,16 @@ import { PlatformPrismaService } from '../prisma/prisma.service';
  */
 @Injectable()
 export class MaxHeldService {
-  constructor(private readonly prisma: PlatformPrismaService) {}
+  constructor(
+    private readonly prisma: PlatformPrismaService,
+    // usage.balances dual-path (flag OFF = Prisma byte-identical).
+    @Optional()
+    @InjectPlatformDatabase()
+    private readonly platformDb?: PlatformDatabaseService,
+    @Optional()
+    @InjectClosureFlags()
+    private readonly closureFlags?: ClosureFlagsService,
+  ) {}
 
   /** The Dhaka calendar day of a timestamp, as a UTC-midnight Date (matches @db.Date). */
   static dhakaDay(at: Date): Date {
@@ -43,6 +63,33 @@ export class MaxHeldService {
       throw new Error('held must be a non-negative integer');
     }
     const date = MaxHeldService.dhakaDay(at);
+    // usage.balances: system-job upsert + audit in-tx (audit-count
+    // gain vs Prisma leg — Boss call at flip). The live-count
+    // fetch stays outside this write leg in snapshotPricedLimits.
+    if (
+      usageBalancesEnabled({
+        platformDb: this.platformDb,
+        closureFlags: this.closureFlags,
+      })
+    ) {
+      return runUsageBalance(
+        { platformDb: this.platformDb, closureFlags: this.closureFlags },
+        { job: 'max-held-snapshot' },
+        {
+          tenantId,
+          action: 'usage.max_held.snapshot',
+          entity: 'HeldLimitSnapshot',
+          entityId: tenantId,
+          after: {
+            date: date.toISOString().slice(0, 10),
+            limitKey,
+            held,
+          },
+        },
+        (tx) =>
+          upsertHeldLimitSnapshot(tx, tenantId, date, limitKey, held, new Date()),
+      );
+    }
     return this.prisma.heldLimitSnapshot.upsert({
       where: { tenantId_date_limitKey: { tenantId, date, limitKey } },
       create: { tenantId, date, limitKey, held },

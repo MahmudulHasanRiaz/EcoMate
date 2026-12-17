@@ -77,6 +77,13 @@ export const PLATFORM_PURPOSES = [
   'jobs.write',
   'internal.write',
   'ad-dispatch.write',
+  'billing.money',
+  'pricing.money',
+  'pricing-config.money',
+  'usage.balances',
+  'tenants.provisioning.write',
+  'signup.write',
+  'provisioning.write',
 ] as const;
 
 export type PlatformPurpose = (typeof PLATFORM_PURPOSES)[number];
@@ -159,6 +166,13 @@ export const PLATFORM_PURPOSE_ROLES: Readonly<
   'jobs.write': [],
   'internal.write': [],
   'ad-dispatch.write': ['SUPERADMIN', 'BILLING', 'SUPPORT'],
+  'billing.money': ['SUPERADMIN', 'BILLING'],
+  'pricing.money': ['SUPERADMIN', 'BILLING'],
+  'pricing-config.money': ['SUPERADMIN'],
+  'usage.balances': ['SUPERADMIN', 'BILLING'],
+  'tenants.provisioning.write': ['SUPERADMIN', 'SUPPORT'],
+  'signup.write': [],
+  'provisioning.write': [],
 };
 
 export type OperationClass = 'read' | 'write' | 'money';
@@ -221,6 +235,13 @@ export const PLATFORM_PURPOSE_DEFAULT_OPERATION_CLASS: Readonly<
   'jobs.write': 'write',
   'internal.write': 'write',
   'ad-dispatch.write': 'write',
+  'billing.money': 'money',
+  'pricing.money': 'money',
+  'pricing-config.money': 'money',
+  'usage.balances': 'money',
+  'tenants.provisioning.write': 'write',
+  'signup.write': 'write',
+  'provisioning.write': 'write',
 };
 
 export type PlatformIdentity =

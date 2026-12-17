@@ -1,3 +1,6 @@
+import { randomUUID } from "node:crypto";
+import { BadRequestException } from "@nestjs/common";
+import BigNumber from "bignumber.js";
 import type { PlatformTx } from "../database";
 
 /**
@@ -425,9 +428,9 @@ export async function affectedSubscriptions(
  * plan metadata update/archive (name/description/isActive/isPublic/
  * isFree/sortOrder/badge; NO price/pricing/credit column is ever in
  * the SET list) and the signup-default flip (isDefault only).
- * PINNED on Prisma: create + addVersion (price/pricing document =
- * money), applyVersion (subscription/tenant planVersionId =
- * billing/entitlements). Caller runs these inside withPlatform
+ * create + addVersion converted in P6-D (see below).
+ * PINNED on Prisma: applyVersion (subscription/tenant
+ * planVersionId = billing/entitlements). Caller runs these inside withPlatform
  * operationClass 'write' with an audit descriptor (D1 fail-closed:
  * audit failure rolls the mutation back).
  *
@@ -530,4 +533,147 @@ export async function setDefaultPlanVersion(
     [versionId],
   );
   return rows.length > 0;
+}
+
+/**
+ * plans.writes harder subset (platform P6-D): plan create (Plan +
+ * version 1 in ONE tx) and addVersion (append-only version insert).
+ * Money-config, not money-posting: price binds as exact decimal text
+ * (bignumber from the number's shortest decimal text, rounded once
+ * HALF_UP at the Decimal(12,2) column scale — DEC-13, billing.writes
+ * moneyText precedent); pricing/limits bind ::jsonb; features ::text[].
+ * PINNED on Prisma: applyVersion (subscription/tenant entitlement +
+ * billing cascade). Caller runs inside withPlatform 'write' + audit
+ * descriptor (D1 fail-closed). Slug/version unique races surface
+ * SQLSTATE 23505 (Prisma: P2002) — the service pre-checks slug and
+ * computes version from the latest row exactly as on the Prisma
+ * path, so the race window is unchanged.
+ */
+export interface CreatePlanInput {
+  slug: string;
+  name: string;
+  description?: string;
+  isPublic: boolean;
+  isFree: boolean;
+  sortOrder: number;
+  badge?: string;
+  version: PlanVersionInput;
+}
+
+export interface PlanVersionInput {
+  version: number;
+  price: number;
+  currency: string;
+  interval: string;
+  intervalDays?: number | null;
+  trialDays: number;
+  features: string[];
+  limits: unknown;
+  pricing: unknown;
+  graceDays: number;
+  effectiveFrom?: Date;
+}
+
+const PLAN_VERSION_RETURNING_COLUMNS = columns(
+  "",
+  [
+    "id",
+    "planId",
+    "version",
+    "price",
+    "currency",
+    "interval",
+    "intervalDays",
+    "trialDays",
+    "features",
+    "limits",
+    "pricing",
+    "graceDays",
+    "isDefault",
+  ],
+  ["effectiveFrom", "archivedAt", "createdAt", "updatedAt"],
+);
+
+function wallTime(value: Date): string {
+  return value.toISOString().replace(/Z$/, "");
+}
+
+/** Exact Decimal(12,2) bind text (DEC-13; billing moneyText shape). */
+function moneyText(value: number): string {
+  if (typeof value !== "number" || !Number.isFinite(value)) {
+    throw new BadRequestException("Amount must be a finite number");
+  }
+  return new BigNumber(String(value))
+    .decimalPlaces(2, BigNumber.ROUND_HALF_UP)
+    .toFixed(2);
+}
+
+async function insertPlanVersion(
+  tx: PlatformTx,
+  planId: string,
+  input: PlanVersionInput,
+  now: Date,
+): Promise<Record<string, unknown>> {
+  const rows = await tx.query(
+    'INSERT INTO "PlanVersion" (id, "planId", version, price, currency, ' +
+      'interval, "intervalDays", "trialDays", features, limits, pricing, ' +
+      '"graceDays", "effectiveFrom", "isDefault", "createdAt", "updatedAt") ' +
+      "VALUES ($1, $2, $3, $4::numeric, $5, $6::\"BillingInterval\", $7, $8, " +
+      "$9::text[], $10::jsonb, $11::jsonb, $12, $13, false, $14, $14) " +
+      `RETURNING ${PLAN_VERSION_RETURNING_COLUMNS}`,
+    [
+      randomUUID(),
+      planId,
+      input.version,
+      moneyText(input.price),
+      input.currency,
+      input.interval,
+      input.intervalDays ?? null,
+      input.trialDays,
+      input.features,
+      JSON.stringify(input.limits ?? {}),
+      JSON.stringify(input.pricing ?? {}),
+      input.graceDays,
+      wallTime(input.effectiveFrom ?? now),
+      wallTime(now),
+    ],
+  );
+  return mapPlanVersion(rows[0]);
+}
+
+/** Plan + version 1, one tx; returns the Prisma create shape. */
+export async function createPlanWithVersion(
+  tx: PlatformTx,
+  input: CreatePlanInput,
+): Promise<Record<string, unknown>> {
+  const now = new Date();
+  const rows = await tx.query(
+    'INSERT INTO "Plan" (id, slug, name, description, "isActive", ' +
+      '"isPublic", "isFree", "sortOrder", badge, "createdAt", "updatedAt") ' +
+      "VALUES ($1, $2, $3, $4, true, $5, $6, $7, $8, $9, $9) " +
+      `RETURNING ${PLAN_RETURNING_COLUMNS}`,
+    [
+      randomUUID(),
+      input.slug,
+      input.name,
+      input.description ?? null,
+      input.isPublic,
+      input.isFree,
+      input.sortOrder,
+      input.badge ?? null,
+      wallTime(now),
+    ],
+  );
+  const plan = mapPlan(rows[0]);
+  const version = await insertPlanVersion(tx, plan.id, input.version, now);
+  return { ...plan, versions: [version] };
+}
+
+/** Append one version; returns the Prisma create shape. */
+export async function createPlanVersion(
+  tx: PlatformTx,
+  planId: string,
+  input: PlanVersionInput,
+): Promise<Record<string, unknown>> {
+  return insertPlanVersion(tx, planId, input, new Date());
 }

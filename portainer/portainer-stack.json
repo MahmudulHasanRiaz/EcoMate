@@ -2679,6 +2679,31 @@
       "name": "PLATFORM_DRIZZLE_CLOSURE_BILLING_WRITES"
     },
     {
+      "default": "",
+      "label": "Platform billing.money closure override (true/false, empty = unset)",
+      "name": "PLATFORM_DRIZZLE_CLOSURE_BILLING_MONEY"
+    },
+    {
+      "default": "",
+      "label": "Platform pricing.money closure override (true/false, empty = unset)",
+      "name": "PLATFORM_DRIZZLE_CLOSURE_PRICING_MONEY"
+    },
+    {
+      "default": "",
+      "label": "Platform pricing-config.money closure override (true/false, empty = unset)",
+      "name": "PLATFORM_DRIZZLE_CLOSURE_PRICING_CONFIG_MONEY"
+    },
+    {
+      "default": "",
+      "label": "Platform usage.balances closure override (true/false, empty = unset)",
+      "name": "PLATFORM_DRIZZLE_CLOSURE_USAGE_BALANCES"
+    },
+    {
+      "default": "",
+      "label": "Platform tenants.provisioning closure override (true/false, empty = unset)",
+      "name": "PLATFORM_DRIZZLE_CLOSURE_TENANTS_PROVISIONING"
+    },
+    {
       "default": "5",
       "label": "Platform Drizzle pool max (coexistence 5, D7)",
       "name": "PLATFORM_DRIZZLE_POOL_MAX"

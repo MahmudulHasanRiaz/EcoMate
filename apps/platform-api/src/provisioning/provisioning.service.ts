@@ -17,6 +17,32 @@ import { PlatformPrismaService } from '../prisma/prisma.service';
 import { parsePricingDocument } from '../pricing/pricing-document';
 import { SettingsService } from '../settings/settings.service';
 import { CentralAuthClient } from '../auth/central-auth.client';
+import {
+  ClosureFlagsService,
+  InjectClosureFlags,
+  InjectPlatformDatabase,
+  PLATFORM_CLOSURE_REGISTRY,
+  PlatformDatabaseService,
+  mintSystemContext,
+  type PlatformClosureKey,
+  type PlatformPurpose,
+} from '../database';
+import {
+  claimProvisioningJob,
+  failProvisioningJob,
+  hasStaleProvisioningJob,
+  resetProvisioningJobForRetry,
+  sweepStaleProvisioningJobs,
+  type ProvisioningJobRow,
+} from '../tenants/tenants.provisioning.drizzle';
+
+/** Sentinel: SQL closure made no write, so no D1 audit row may land. */
+class NoWrite extends Error {
+  constructor(readonly row?: ProvisioningJobRow) {
+    super('no write');
+    this.name = 'NoWrite';
+  }
+}
 import { correlationHeaders } from '../observability/request-context';
 import {
   buildPurchaseInvoice,
@@ -61,8 +87,9 @@ function apiBase(): string {
  * resumable: a failed run leaves the tenant in PROVISIONING and the job FAILED
  * with the error, ready for a retry.
  *
- * Platform P5-B census: NO provisioning.writes closure — every write
- * here stays PINNED on Prisma. startForSignup/run/retry/fail are
+ * Platform P6-D: sweep/retry-reset/run-claim/fail dual-path under
+ * tenants.provisioning (see provisioningEnabled). Remaining writes
+ * stay PINNED on Prisma. startForSignup/run step stamps are
  * exactly-once claim/state transitions interleaved with external
  * calls (central auth, tenant bootstrap fetch with
  * INTERNAL_SERVICE_SECRET + passwordHash, registry refresh, ready
@@ -72,10 +99,8 @@ function apiBase(): string {
  * add-ons (entitlements); ensurePurchaseInvoice is money (invoice +
  * coupon redemption + zero-total activation in one Prisma tx);
  * finalTenantStatus drives TRIAL/ACTIVE/PAYMENT_PENDING;
- * repairOwner is external/secret. sweepStaleJobs is a 60s sweep —
- * D1 in-tx audit per tick (normal case 0 stale) would spam AuditLog
- * (external-stores expirePendingBindings precedent); converting it
- * needs a coordinator/Boss audit-policy call first.
+ * repairOwner is external/secret. sweepStaleJobs uses the gated-
+ * audit policy (read gate; audit only on a non-empty sweep).
  */
 @Injectable()
 export class ProvisioningService implements OnModuleInit, OnModuleDestroy {
@@ -103,7 +128,44 @@ export class ProvisioningService implements OnModuleInit, OnModuleDestroy {
     // Central identity (owner user + org id === tenant id). @Optional
     // for unit specs; AuthModule is @Global in production.
     @Optional() private readonly centralAuth?: CentralAuthClient,
+    // Platform P6-D dual-path (tenants.provisioning closure, P6-B
+    // prepared functions; flag OFF/unregistered = Prisma below).
+    @Optional()
+    @InjectPlatformDatabase()
+    private readonly platformDb?: PlatformDatabaseService,
+    @Optional()
+    @InjectClosureFlags()
+    private readonly closureFlags?: ClosureFlagsService,
   ) {}
+
+  /**
+   * P6-D wiring of the P6-B prepared provisioning steps under the
+   * 'tenants.provisioning' closure / 'provisioning.write' purpose
+   * (system-only, allowlist ['read','write'] for the sweep gate;
+   * coordinator registers closure+purpose+env OFF — registry guard
+   * keeps Prisma until then). Converted: sweepStaleJobs (gated
+   * audit), retry reset (one tx), run() claim (conditional,
+   * exactly-once), fail() stamp. Everything interleaved with
+   * external calls/secrets/money stays Prisma (header census).
+   */
+  private provisioningEnabled(): boolean {
+    return !!(
+      this.platformDb &&
+      this.closureFlags &&
+      'tenants.provisioning' in PLATFORM_CLOSURE_REGISTRY &&
+      this.closureFlags.isEnabled(
+        'tenants.provisioning' as PlatformClosureKey,
+      )
+    );
+  }
+
+  private provisioningCtx(operationClass: 'read' | 'write') {
+    return mintSystemContext({
+      job: 'provisioning',
+      purpose: 'provisioning.write' as PlatformPurpose,
+      operationClass,
+    });
+  }
 
   onModuleInit() {
     void this.sweepStaleJobs().catch(() => undefined);
@@ -123,6 +185,26 @@ export class ProvisioningService implements OnModuleInit, OnModuleDestroy {
    */
   async sweepStaleJobs(now = Date.now()): Promise<number> {
     const cutoff = new Date(now - staleAfterMs());
+    if (this.provisioningEnabled()) {
+      const stale = await this.platformDb!.withPlatform(
+        this.provisioningCtx('read'),
+        (tx) => hasStaleProvisioningJob(tx, cutoff),
+      );
+      if (!stale) return 0;
+      const result = await this.platformDb!.withPlatform(
+        this.provisioningCtx('write'),
+        (tx) => sweepStaleProvisioningJobs(tx, cutoff, new Date(now)),
+        {
+          audit: (r) => ({
+            action: 'provisioning.sweep_stale',
+            entity: 'ProvisioningJob',
+            entityId: null,
+            after: { failed: r.failed },
+          }),
+        },
+      );
+      return result.failed;
+    }
     const result = await this.prisma.provisioningJob.updateMany({
       where: { status: 'RUNNING', updatedAt: { lt: cutoff } },
       data: {
@@ -172,6 +254,43 @@ export class ProvisioningService implements OnModuleInit, OnModuleDestroy {
     });
     if (!job) throw new ConflictException('Provisioning job not found');
     if (job.status === 'SUCCEEDED') return job;
+    if (this.provisioningEnabled()) {
+      try {
+        await this.platformDb!.withPlatform(
+          this.provisioningCtx('write'),
+          async (tx) => {
+            const reset = await resetProvisioningJobForRetry(
+              tx,
+              jobId,
+              job.tenantId,
+              new Date(),
+            );
+            if (!reset) throw new NoWrite();
+            return reset;
+          },
+          {
+            audit: (r) => ({
+              action: 'provisioning.retry_reset',
+              entity: 'ProvisioningJob',
+              entityId: jobId,
+              tenantId: job.tenantId,
+              after: { domainsReset: r.domainsReset },
+            }),
+          },
+        );
+      } catch (err) {
+        if (err instanceof NoWrite) {
+          // RUNNING (or raced terminal): Prisma reset it anyway;
+          // SQL refuses and the current job is returned (P6-B
+          // divergence, Boss call at flip).
+          return this.prisma.provisioningJob.findUnique({
+            where: { id: jobId },
+          });
+        }
+        throw err;
+      }
+      return this.run(jobId);
+    }
     await this.prisma.tenantDomain.updateMany({
       where: { tenantId: job.tenantId, isPrimary: true },
       data: { status: 'PENDING' },
@@ -184,6 +303,34 @@ export class ProvisioningService implements OnModuleInit, OnModuleDestroy {
   }
 
   private async run(jobId: string, ownerPassword?: string) {
+    if (this.provisioningEnabled()) {
+      try {
+        await this.platformDb!.withPlatform(
+          this.provisioningCtx('write'),
+          async (tx) => {
+            const claim = await claimProvisioningJob(tx, jobId, new Date());
+            if (!claim.claimed) throw new NoWrite();
+            return claim;
+          },
+          {
+            audit: (r) => ({
+              action: 'provisioning.claim',
+              entity: 'ProvisioningJob',
+              entityId: jobId,
+              tenantId: r.job?.tenantId ?? null,
+              after: { attempts: r.job?.attempts },
+            }),
+          },
+        );
+      } catch (err) {
+        if (err instanceof NoWrite) {
+          return this.prisma.provisioningJob.findUnique({
+            where: { id: jobId },
+          });
+        }
+        throw err;
+      }
+    } else {
     const claimed = await this.prisma.provisioningJob.updateMany({
       where: { id: jobId, status: { in: ['PENDING', 'FAILED'] } },
       data: {
@@ -195,6 +342,7 @@ export class ProvisioningService implements OnModuleInit, OnModuleDestroy {
     });
     if (claimed.count === 0) {
       return this.prisma.provisioningJob.findUnique({ where: { id: jobId } });
+    }
     }
 
     const job = await this.prisma.provisioningJob.findUnique({
@@ -579,6 +727,37 @@ export class ProvisioningService implements OnModuleInit, OnModuleDestroy {
   }
 
   private async fail(jobId: string, message: string) {
+    if (this.provisioningEnabled()) {
+      try {
+        return await this.platformDb!.withPlatform(
+          this.provisioningCtx('write'),
+          async (tx) => {
+            const row = await failProvisioningJob(
+              tx,
+              jobId,
+              message,
+              new Date(),
+            );
+            // SUCCEEDED is returned unchanged (P6-B divergence):
+            // no write happened, so no audit row may land.
+            if (row.status === 'SUCCEEDED') throw new NoWrite(row);
+            return row;
+          },
+          {
+            audit: (r) => ({
+              action: 'provisioning.fail',
+              entity: 'ProvisioningJob',
+              entityId: jobId,
+              tenantId: r.tenantId,
+              after: { step: r.step },
+            }),
+          },
+        );
+      } catch (err) {
+        if (err instanceof NoWrite && err.row) return err.row;
+        throw err;
+      }
+    }
     return this.prisma.provisioningJob.update({
       where: { id: jobId },
       data: { status: 'FAILED', step: 'failed', error: message.slice(0, 2_000) },

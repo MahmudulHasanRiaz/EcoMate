@@ -30,6 +30,8 @@ import { correlationHeaders } from "../observability/request-context";
 import {
   bindingByStoreId,
   deletePendingBinding,
+  ExpireGateEmpty,
+  expirePendingBindings as expirePendingBindingsSql,
   insertBindingOnConflictDoNothing,
   resolveBindingByProviderDomain,
   resolveBindingByStoreId,
@@ -433,9 +435,8 @@ export class ExternalStoresService implements OnModuleInit, OnModuleDestroy {
   }
 
   /**
-   * PINNED on Prisma (P4-C): 60s sweep; D1 audit per tick (normal
-   * case 0 expired) would spam AuditLog — same policy call as
-   * syncReport.
+   * P6-D: dual-path gated sweep (see branch below); syncReport
+   * stays pinned (audit per report).
    *
    * Delete PENDING bindings older than the 10-minute TTL. Returns the
    * number expired (0 is the normal case). Called by the sweep timer;
@@ -443,6 +444,34 @@ export class ExternalStoresService implements OnModuleInit, OnModuleDestroy {
    */
   async expirePendingBindings(): Promise<{ expired: number }> {
     const cutoff = new Date(Date.now() - PENDING_BINDING_TTL_MS);
+    // external-stores.writes harder subset (P6-D): gated sweep —
+    // gate-empty rolls back with no audit row; a non-empty sweep
+    // deletes + audits in one tx (D1, SYSTEM actor).
+    if (this.writesEnabled()) {
+      try {
+        const result = await this.platformDb!.withPlatform(
+          this.internalWriteCtx(),
+          (tx) => expirePendingBindingsSql(tx, cutoff),
+          {
+            audit: (r) => ({
+              action: "external_store.pending_expire",
+              entity: "TenantExternalStoreBinding",
+              entityId: null,
+              after: { expired: r.expired },
+            }),
+          },
+        );
+        if (result.expired > 0) {
+          this.logger.log(
+            `Expired ${result.expired} pending external-store binding(s) older than 10 minutes`,
+          );
+        }
+        return result;
+      } catch (err) {
+        if (err instanceof ExpireGateEmpty) return { expired: 0 };
+        throw err;
+      }
+    }
     const deleted = await this.prisma.tenantExternalStoreBinding.deleteMany({
       where: { status: "PENDING", createdAt: { lt: cutoff } },
     });

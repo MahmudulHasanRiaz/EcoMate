@@ -43,6 +43,11 @@ import {
   usageTenantSlugById,
   usageWritesEnabled,
 } from './usage.writes.drizzle';
+import {
+  runUsageBalance,
+  upsertUsageSnapshot,
+  usageBalancesEnabled,
+} from './usage.balances.drizzle';
 
 /** Authenticated operator identity for dual-path context minting. */
 export interface UsageActor {
@@ -321,7 +326,10 @@ export class UsageService implements OnModuleInit, OnModuleDestroy {
     }
   }
 
-  async refreshTenant(id: string): Promise<TenantUsageResponse> {
+  async refreshTenant(
+    id: string,
+    actor?: UsageActor,
+  ): Promise<TenantUsageResponse> {
     const tenant = await this.loadTenant(id);
     const secret = process.env.INTERNAL_SERVICE_SECRET;
     if (!secret) {
@@ -440,10 +448,12 @@ export class UsageService implements OnModuleInit, OnModuleDestroy {
     }
 
     const date = dhakaDateOnly(new Date());
-    await this.writeUsageSnapshot(id, date, [
-      ...captured.entries(),
-      ...extra.entries(),
-    ]);
+    await this.writeUsageSnapshot(
+      id,
+      date,
+      [...captured.entries(), ...extra.entries()],
+      actor,
+    );
 
     return this.getTenantUsage(id);
   }
@@ -460,8 +470,37 @@ export class UsageService implements OnModuleInit, OnModuleDestroy {
     tenantId: string,
     date: Date,
     entries: Array<[string, number]>,
+    actor?: UsageActor,
   ): Promise<void> {
     if (entries.length === 0) return;
+    // usage.balances: same one-statement upsert on a PlatformTx,
+    // exact Decimal(18,4) text binds, audit in-tx (audit-count
+    // gain vs Prisma leg — Boss call at flip). The external
+    // fetch already happened before this write leg.
+    if (
+      usageBalancesEnabled({
+        platformDb: this.platformDb,
+        closureFlags: this.closureFlags,
+      })
+    ) {
+      const now = new Date();
+      await runUsageBalance(
+        { platformDb: this.platformDb, closureFlags: this.closureFlags },
+        { actor, job: 'usage-refresh' },
+        {
+          tenantId,
+          action: 'usage.metering.snapshot',
+          entity: 'Tenant',
+          entityId: tenantId,
+          after: {
+            date: date.toISOString().slice(0, 10),
+            metrics: [...new Map(entries).keys()],
+          },
+        },
+        (tx) => upsertUsageSnapshot(tx, tenantId, date, entries, now),
+      );
+      return;
+    }
     const rows = entries.map(
       ([metric, value]) =>
         Prisma.sql`(gen_random_uuid()::text, ${tenantId}, ${date}::date, ${metric}, ${value}, NOW())`,
@@ -777,7 +816,7 @@ export class UsageService implements OnModuleInit, OnModuleDestroy {
     };
   }
 
-  async refreshAll() {
+  async refreshAll(actor?: UsageActor) {
     const tenants = await this.prisma.tenant.findMany({
       // System tenant (console inbox) is not metered/listed.
       where: { status: { not: 'DELETED' }, isSystem: false },
@@ -795,7 +834,7 @@ export class UsageService implements OnModuleInit, OnModuleDestroy {
         const index = next;
         next += 1;
         try {
-          await this.refreshTenant(tenants[index].id);
+          await this.refreshTenant(tenants[index].id, actor);
           outcomes[index] = { ok: true };
         } catch (error) {
           outcomes[index] = { ok: false, error: errorText(error) };

@@ -35,6 +35,20 @@ import { SignupRateLimitService } from './signup-rate-limit.service';
 import { isDisposableEmail } from './signup-disposable';
 import { normalizePhone, phoneVariants } from './signup-phone';
 import { normaliseSlug, validateSlug } from './signup-slug';
+import {
+  ClosureFlagsService,
+  InjectClosureFlags,
+  InjectPlatformDatabase,
+  PLATFORM_CLOSURE_REGISTRY,
+  PlatformDatabaseService,
+  mintSystemContext,
+  type PlatformClosureKey,
+  type PlatformPurpose,
+} from '../database';
+import {
+  expireStaleSignups,
+  hasStaleSignup,
+} from '../tenants/tenants.provisioning.drizzle';
 
 const IP_WINDOW_MS = 10 * 60_000;
 const EMAIL_WINDOW_MS = 60 * 60_000;
@@ -86,12 +100,14 @@ export interface SignupRequestMeta {
  * compensating delete on mail failure; verify flips
  * PENDING_EMAIL -> VERIFIED/EXPIRED and triggers provisioning;
  * resend rotates the verification token hash (secret) around the
- * mail send with a compensating restore; expireStale is a bulk
- * status sweep called per create/resend — D1 in-tx audit per call
- * (normal case 0 expired) would spam AuditLog (external-stores
- * sweep precedent) and needs a coordinator/Boss audit-policy call
- * first. No non-secret, non-external, operator-audited write exists
- * in this module to convert.
+ * mail send with a compensating restore.
+ * Platform P6-B: expireStale converted under the
+ * tenants.provisioning closure with the gated-audit policy (read
+ * EXISTS gate; write tx + one audit row only when >=1 row is
+ * stale — see tenants/tenants.provisioning.drizzle.ts header).
+ * Flag OFF / unregistered = Prisma byte-identical. Coordinator
+ * registers closure + 'signup.write' purpose (system-only,
+ * allowlist ['read','write']) + env OFF; casts compile until then.
  */
 @Injectable()
 export class SignupService {
@@ -106,7 +122,27 @@ export class SignupService {
     private readonly domainConfig: DomainConfigService,
     private readonly settings: SettingsService,
     @Optional() private readonly centralAuth?: CentralAuthClient,
+    // P6-B dual-path (tenants.provisioning). Optional for
+    // direct-construction specs; SignupModule imports the database
+    // + flags modules (lazy pool, fail-to-Prisma).
+    @Optional()
+    @InjectPlatformDatabase()
+    private readonly platformDb?: PlatformDatabaseService,
+    @Optional()
+    @InjectClosureFlags()
+    private readonly closureFlags?: ClosureFlagsService,
   ) {}
+
+  private provisioningEnabled(): boolean {
+    return !!(
+      this.platformDb &&
+      this.closureFlags &&
+      'tenants.provisioning' in PLATFORM_CLOSURE_REGISTRY &&
+      this.closureFlags.isEnabled(
+        'tenants.provisioning' as PlatformClosureKey,
+      )
+    );
+  }
 
   async create(dto: CreateSignupDto, meta: SignupRequestMeta = {}) {
     const ipKey = meta.ip || 'unknown';
@@ -701,6 +737,36 @@ export class SignupService {
   }
 
   private async expireStale() {
+    if (this.provisioningEnabled()) {
+      const now = new Date();
+      const ctx = (operationClass: 'read' | 'write') =>
+        mintSystemContext({
+          job: 'signup-expire-stale',
+          purpose: 'signup.write' as PlatformPurpose,
+          operationClass,
+        });
+      // Gated-audit sweep policy: 0 stale = read gate only, no
+      // write tx, no audit row. >=1 stale = one conditional bulk
+      // flip + one D1 audit row in the same tx (SYSTEM actor, count
+      // only — no slug/email/token material in the audit payload).
+      const stale = await this.platformDb!.withPlatform(ctx('read'), (tx) =>
+        hasStaleSignup(tx, now),
+      );
+      if (!stale) return;
+      await this.platformDb!.withPlatform(
+        ctx('write'),
+        (tx) => expireStaleSignups(tx, now),
+        {
+          audit: (r) => ({
+            action: 'signup.expire_stale',
+            entity: 'SignupRequest',
+            entityId: null,
+            after: { expired: r.expired },
+          }),
+        },
+      );
+      return;
+    }
     await this.prisma.signupRequest.updateMany({
       where: {
         status: 'PENDING_EMAIL',

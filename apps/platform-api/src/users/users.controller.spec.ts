@@ -51,7 +51,10 @@ describe('UsersController', () => {
     });
 
     await controller.remove('u1', ACTOR);
-    expect(users.remove).toHaveBeenCalledWith('u1', 'admin-1');
+    expect(users.remove).toHaveBeenCalledWith('u1', 'admin-1', {
+      id: 'admin-1',
+      role: 'SUPERADMIN',
+    });
 
     const reset = await controller.resetPassword('u1', ACTOR);
     expect(users.resetPassword).toHaveBeenCalledWith('u1', 'admin-1');

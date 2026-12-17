@@ -35,6 +35,7 @@ import {
   platformUserExists,
 } from './users.drizzle';
 import {
+  deletePlatformUser,
   revokePlatformUserInvite,
   updatePlatformUser,
 } from './users.writes.drizzle';
@@ -479,7 +480,7 @@ export class UsersService {
     return user;
   }
 
-  async remove(id: string, actorId: string) {
+  async remove(id: string, actorId: string, actor?: UsersActor) {
     const current = await this.prisma.platformUser.findUnique({
       where: { id },
     });
@@ -506,6 +507,24 @@ export class UsersService {
       }
     }
 
+    // users.writes harder subset (P6-D): conditional DELETE + audit
+    // in one tx (D1). Guard pre-read + central delete above are
+    // shared by both paths, in the same order as Prisma.
+    if (this.writesEnabled()) {
+      await this.platformDb!.withPlatform(
+        this.writeCtx(actor),
+        (tx) => deletePlatformUser(tx, { id, actorId }),
+        {
+          audit: (r) => ({
+            action: 'users.delete',
+            entity: 'PlatformUser',
+            entityId: id,
+            before: r.before,
+          }),
+        },
+      );
+      return { success: true };
+    }
     await this.prisma.platformUser.delete({ where: { id } });
     await this.audit.record({
       actorId,

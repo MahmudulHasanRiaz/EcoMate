@@ -88,13 +88,14 @@ export class BillingEnforcementController {
   @Roles('SUPERADMIN', 'BILLING')
   enableTrusted(
     @Body() dto: EnableTrustedPostpaidDto,
-    @CurrentPlatformUser() user?: { id: string },
+    @CurrentPlatformUser() user?: { id: string; role: string },
   ) {
     return this.billingMode.enableTrusted(
       dto.tenantId,
       dto.initialDeposit,
       user?.id,
       dto.reason,
+      user,
     );
   }
 

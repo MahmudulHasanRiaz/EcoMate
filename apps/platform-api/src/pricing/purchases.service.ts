@@ -26,6 +26,14 @@ import {
   validateOneTimeFeeEffect,
 } from './pricing-document';
 import { CreatePurchaseDto } from './dto/create-purchase.dto';
+import {
+  PRICING_MONEY_CLOSURE,
+  PRICING_MONEY_PURPOSE,
+  cancelPurchaseRows,
+  pricingMoneyEnabled,
+  purchaseWithInvoice,
+  runPricingMoney,
+} from './pricing.money.drizzle';
 
 const EFFECT_TO_PURCHASE_TYPE: Record<string, PurchaseType> = {
   setup: 'SETUP_FEE',
@@ -60,12 +68,19 @@ export class PurchasesService {
     // (leads stance). Purchase money writes stay Prisma-pinned.
     @Optional()
     @InjectPlatformDatabase()
-    platformDb?: PlatformDatabaseService,
+    private readonly platformDb?: PlatformDatabaseService,
     @Optional()
     @InjectClosureFlags()
-    closureFlags?: ClosureFlagsService,
+    private readonly closureFlags?: ClosureFlagsService,
   ) {
     this.reads = new PricingReads(platformDb, closureFlags);
+  }
+
+  private moneyEnabled(): boolean {
+    return pricingMoneyEnabled(
+      { platformDb: this.platformDb, closureFlags: this.closureFlags },
+      PRICING_MONEY_CLOSURE,
+    );
   }
 
   private readonly reads: PricingReads;
@@ -301,7 +316,55 @@ export class PurchasesService {
     tenantId: string,
     purchaseId: string,
     actorId?: string,
+    actor?: PricingActor,
   ) {
+    // pricing.money: conditional invoice-void + purchase-cancel
+    // in one tx, audit in-tx. Create stays Prisma-pinned
+    // (invoice + credit settle + effect claim across services).
+    if (this.moneyEnabled()) {
+      return runPricingMoney(
+        { platformDb: this.platformDb, closureFlags: this.closureFlags },
+        PRICING_MONEY_PURPOSE,
+        actor,
+        ({ before }) => ({
+          tenantId,
+          action: 'tenant.purchase.cancel',
+          entity: 'TenantPurchase',
+          entityId: purchaseId,
+          before: { status: before.status, invoiceId: before.invoiceId },
+          after: { status: 'CANCELLED' },
+        }),
+        async (tx) => {
+          const found = await purchaseWithInvoice(tx, purchaseId);
+          if (!found || found.purchase.tenantId !== tenantId) {
+            throw new NotFoundException('Purchase not found');
+          }
+          const { purchase, invoice } = found;
+          if (purchase.status !== 'PENDING') {
+            throw new ConflictException(
+              `Only a PENDING purchase can be cancelled (this one is ${purchase.status})`,
+            );
+          }
+          if (invoice && invoice.status !== 'OPEN') {
+            throw new ConflictException(
+              `The purchase invoice is ${invoice.status} and cannot be voided`,
+            );
+          }
+          const cancelled = await cancelPurchaseRows(
+            tx,
+            purchaseId,
+            purchase.invoiceId,
+            new Date(),
+          );
+          if (!cancelled) {
+            throw new ConflictException(
+              'Only a PENDING purchase with an OPEN invoice can be cancelled',
+            );
+          }
+          return { before: purchase, cancelled };
+        },
+      ).then(({ cancelled }) => cancelled);
+    }
     const purchase = await this.prisma.tenantPurchase.findUnique({
       where: { id: purchaseId },
       include: {

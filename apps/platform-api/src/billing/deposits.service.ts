@@ -28,6 +28,11 @@ import {
   requestDepositRow,
   runBillingWrite,
 } from './billing.writes.drizzle';
+import {
+  approveDepositRow,
+  billingMoneyEnabled,
+  runBillingMoney,
+} from './billing.money.drizzle';
 
 /**
  * Flexible deposits (G12): NO fixed mandatory ৳2,000 PAYG deposit —
@@ -160,8 +165,26 @@ export class DepositService {
     rejectionReason?: string,
     actor?: BillingActor,
   ) {
-    // APPROVED mints open credit (money posting) — pinned Prisma.
-    // REJECTED is a conditional claim only — dual-path.
+    // APPROVED mints open credit — billing.money dual-path (P6-A).
+    // REJECTED is a conditional claim only — billing.writes.
+    if (decision === 'APPROVED' && billingMoneyEnabled(this.readDeps())) {
+      const { deposit, creditNote } = await runBillingMoney(
+        this.readDeps(),
+        { actor },
+        (result) => ({
+          tenantId: result.deposit.tenantId,
+          action: 'billing.deposit.approved',
+          entity: 'PrepaidDeposit',
+          entityId: id,
+          after: {
+            amount: Number(result.deposit.amount),
+            creditNoteId: result.creditNote.id,
+          },
+        }),
+        (tx) => approveDepositRow(tx, id, reviewerId),
+      );
+      return { deposit, creditNote };
+    }
     if (decision === 'REJECTED' && billingWritesEnabled(this.readDeps())) {
       const decided = await runBillingWrite(
         this.readDeps(),

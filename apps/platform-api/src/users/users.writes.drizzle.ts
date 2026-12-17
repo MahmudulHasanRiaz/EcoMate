@@ -20,7 +20,7 @@ import {
  * SAFE subset only. PINNED on Prisma (secret/password/MFA/session/
  * external-central ordering — never split, never select secrets):
  * create + acceptInvite (passwordHash write, central create first),
- * remove (account delete, central delete first), resetPassword,
+ * resetPassword,
  * resetMfa (via MfaService.clearMfa), revokeSession (refresh-token
  * family), invite (tokenHash write + mail send). This file never
  * selects passwordHash / mfaSecret / mfaPendingSecret /
@@ -28,7 +28,8 @@ import {
  * safe columns the guards/audit consume (the Prisma pre-reads were
  * full-row; the wire/audit shapes are unchanged).
  *
- * Converted: update (name/role/status only; self + last-superadmin
+ * Converted: remove (P6-D, see deletePlatformUser), update
+ * (name/role/status only; self + last-superadmin
  * guards re-checked inside the tx on a FOR UPDATE row; the central
  * role-sync/session-revoke stays post-commit in UsersService,
  * exactly as on the Prisma path) and revokeInvite (delete; audit
@@ -175,6 +176,54 @@ export async function revokePlatformUserInvite(
   return {
     before: {
       email: rows[0].email as string,
+      role: rows[0].role as string,
+    },
+  };
+}
+
+export interface DeletePlatformUserResult {
+  before: { email: string; name: string; role: string };
+}
+
+/**
+ * Delete one DISABLED platform user (P6-D harder subset; was pinned
+ * in P5-D for the central-delete-first ordering). The central delete
+ * stays OUTSIDE/before this tx in UsersService, exactly as on the
+ * Prisma path; the shared Prisma guard pre-read (404/self/DISABLED)
+ * also stays before it. This closure re-checks atomically:
+ * conditional DELETE on status='DISABLED' AND id <> actor, so a
+ * concurrent reactivation wins and surfaces the same 409 (Prisma
+ * would have deleted unconditionally — safer divergence, Boss call
+ * at flip). Secrets never selected; FK cascades are the DB's, same
+ * as Prisma. Audit descriptor is the caller's (D1 in-tx).
+ */
+export async function deletePlatformUser(
+  tx: PlatformTx,
+  input: { id: string; actorId: string },
+): Promise<DeletePlatformUserResult> {
+  const rows = await tx.query(
+    'DELETE FROM "PlatformUser" WHERE id = $1 ' +
+      "AND status = 'DISABLED' AND id <> $2 " +
+      'RETURNING email, name, role::text AS role',
+    [input.id, input.actorId],
+  );
+  if (rows.length === 0) {
+    const existing = await tx.query(
+      'SELECT status::text AS status FROM "PlatformUser" WHERE id = $1',
+      [input.id],
+    );
+    if (existing.length === 0) {
+      throw new NotFoundException('Platform user not found');
+    }
+    if (input.id === input.actorId) {
+      throw new BadRequestException('You cannot delete your own account');
+    }
+    throw new ConflictException('Disable the account first, then delete it');
+  }
+  return {
+    before: {
+      email: rows[0].email as string,
+      name: rows[0].name as string,
       role: rows[0].role as string,
     },
   };

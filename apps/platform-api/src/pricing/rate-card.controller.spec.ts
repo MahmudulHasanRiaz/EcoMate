@@ -1,7 +1,7 @@
 import { RateCardController } from './rate-card.controller';
 import type { CreateRateCardDto } from './dto/rate-card.dto';
 
-const USER = { id: '22222222-2222-4222-8222-222222222222' };
+const USER = { id: '22222222-2222-4222-8222-222222222222', role: 'SUPERADMIN' };
 const CARD_ID = '33333333-3333-4333-8333-333333333333';
 
 function makeController() {
@@ -46,6 +46,6 @@ describe('RateCardController', () => {
   it('activates due scheduled cards as the acting operator', async () => {
     const { controller, cards } = makeController();
     await controller.activateDue(USER);
-    expect(cards.activateDue).toHaveBeenCalledWith(USER.id);
+    expect(cards.activateDue).toHaveBeenCalledWith(USER.id, USER);
   });
 });

@@ -302,6 +302,13 @@ function assertOperationClass(
     'jobs.write': ['write'],
     'internal.write': ['write'],
     'ad-dispatch.write': ['write'],
+    'billing.money': ['money'],
+    'pricing.money': ['money'],
+    'pricing-config.money': ['money'],
+    'usage.balances': ['money'],
+    'tenants.provisioning.write': ['read', 'write'],
+    'signup.write': ['read', 'write'],
+    'provisioning.write': ['read', 'write'],
   };
   if (!allowed[purpose].includes(operationClass)) {
     throw new PlatformPurposeMismatchError(

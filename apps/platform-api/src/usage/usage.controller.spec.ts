@@ -29,9 +29,15 @@ describe('UsageController', () => {
   it('refreshes one tenant by id', async () => {
     const { controller, usage } = makeController();
 
-    await controller.refreshTenant(TENANT_ID);
+    await controller.refreshTenant(TENANT_ID, {
+      id: 'admin-1',
+      role: 'SUPERADMIN',
+    });
 
-    expect(usage.refreshTenant).toHaveBeenCalledWith(TENANT_ID);
+    expect(usage.refreshTenant).toHaveBeenCalledWith(TENANT_ID, {
+      id: 'admin-1',
+      role: 'SUPERADMIN',
+    });
   });
 
   it('passes the acting operator when saving an override', async () => {

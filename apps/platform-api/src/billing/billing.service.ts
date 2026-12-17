@@ -57,6 +57,11 @@ import {
   updateCouponRow,
   updatePaymentMethod,
 } from './billing.writes.drizzle';
+import {
+  billingMoneyEnabled,
+  createOpenCreditNoteRow,
+  runBillingMoney,
+} from './billing.money.drizzle';
 import { BillingModeService } from './billing-mode.service';
 import { InvoicePdfService } from './invoice-pdf.service';
 import { InvoiceService } from './invoice.service';
@@ -1619,7 +1624,36 @@ export class BillingService {
     };
   }
 
-  async createCreditNote(dto: CreateCreditNoteDto, actorId?: string) {
+  async createCreditNote(
+    dto: CreateCreditNoteDto,
+    actorId?: string,
+    actor?: BillingActor,
+  ) {
+    // OPEN credit mint (no applied invoice) — billing.money
+    // dual-path (P6-A). The APPLIED branch settles + runs paid
+    // effects (email/SMS top-up logic outside billing) and stays
+    // pinned Prisma even when the flag is on; see
+    // billing.money.drizzle.ts census.
+    if (!dto.appliedInvoiceId && billingMoneyEnabled(this.readDeps())) {
+      return runBillingMoney(
+        this.readDeps(),
+        { actor },
+        (note) => ({
+          tenantId: dto.tenantId,
+          action: 'billing.credit_note.create',
+          entity: 'CreditNote',
+          entityId: note.id,
+          after: {
+            amount: String(dto.amount),
+            appliedInvoiceId: null,
+            purchaseApplied: null,
+            zeroTotalActivated: false,
+            reactivated: false,
+          },
+        }),
+        (tx) => createOpenCreditNoteRow(tx, dto),
+      );
+    }
     const tenant = await this.prisma.tenant.findUnique({
       where: { id: dto.tenantId },
       select: { id: true, name: true, slug: true, status: true },

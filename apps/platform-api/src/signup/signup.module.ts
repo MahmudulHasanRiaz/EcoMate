@@ -5,9 +5,20 @@ import { CaptchaService } from './captcha.service';
 import { SignupController } from './signup.controller';
 import { SignupRateLimitService } from './signup-rate-limit.service';
 import { SignupService } from './signup.service';
+import {
+  ClosureFlagsModule,
+  PlatformDatabaseModule,
+} from '../database';
 
 @Module({
-  imports: [ProvisioningModule, DomainConfigModule],
+  imports: [
+    ProvisioningModule,
+    DomainConfigModule,
+    // tenants.provisioning dual-path expireStale sweep (P6-B; flag
+    // OFF = Prisma; construction never connects — lazy pool).
+    PlatformDatabaseModule,
+    ClosureFlagsModule,
+  ],
   controllers: [SignupController],
   providers: [
     SignupService,

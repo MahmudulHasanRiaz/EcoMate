@@ -335,6 +335,36 @@ export const PLATFORM_CLOSURE_REGISTRY = {
       'leads.public-capture harder-write safe subset dual-path, audit in-tx (platform P5; flag OFF, money-posting/secrets/exactly-once pinned).',
     expiry: 'Remove with the leads.public-capture Prisma write path at L3.',
   },
+  'billing.money': {
+    owner: 'drizzle-migration',
+    description:
+      'billing money safe subset (deposit/refund approve mint, open credit, trusted enable/month-end) dual-path, audit in-tx (platform P6; flag OFF, paid-effects/secrets/exactly-once pinned).',
+    expiry: 'Remove with the billing.money Prisma path at L3.',
+  },
+  'pricing.money': {
+    owner: 'drizzle-migration',
+    description:
+      'pricing money safe subset (add-on next-period/confirm/detach, purchase cancel) dual-path, audit in-tx (platform P6; flag OFF, paid-effects/secrets/exactly-once pinned).',
+    expiry: 'Remove with the pricing.money Prisma path at L3.',
+  },
+  'pricing-config.money': {
+    owner: 'drizzle-migration',
+    description:
+      'pricing-config money (rate-card publish/activateDue) dual-path, audit in-tx (platform P6; flag OFF, paid-effects/secrets/exactly-once pinned).',
+    expiry: 'Remove with the pricing-config.money Prisma path at L3.',
+  },
+  'usage.balances': {
+    owner: 'drizzle-migration',
+    description:
+      'usage balances snapshot writes (daily/held, exact 4dp) dual-path, audit in-tx (platform P6; flag OFF, paid-effects/secrets/exactly-once pinned).',
+    expiry: 'Remove with the usage.balances Prisma path at L3.',
+  },
+  'tenants.provisioning': {
+    owner: 'drizzle-migration',
+    description:
+      'tenants provisioning/lifecycle safe subset (softDelete/restore, signup+provisioning sweeps/claim/fail/retry) dual-path, audit in-tx (platform P6; flag OFF, paid-effects/secrets/exactly-once pinned).',
+    expiry: 'Remove with the tenants.provisioning Prisma path at L3.',
+  },
 } as const satisfies Record<string, ClosureDefinition>;
 
 /** Backend-shape alias for mechanical parity with the backend facade. */

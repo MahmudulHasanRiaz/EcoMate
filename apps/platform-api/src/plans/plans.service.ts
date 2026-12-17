@@ -49,6 +49,8 @@ import {
 import {
   activePlanRates,
   affectedSubscriptions,
+  createPlanVersion,
+  createPlanWithVersion,
   currentDefaultVersion,
   detailPlan,
   latestPlanVersion,
@@ -507,6 +509,48 @@ export class PlansService {
       resolved.pricing.metering?.ratePerUnit ?? null,
       actor,
     );
+    // plans.writes harder subset (P6-D): Plan + version 1 + audit in
+    // one tx (D1). Validation/PAYG above are shared; slug race
+    // surfaces 23505 (Prisma P2002), window unchanged.
+    if (this.plansWritesEnabled()) {
+      const plan: any = await this.platformDb!.withPlatform(
+        this.operatorWriteCtx(actor),
+        (tx) =>
+          createPlanWithVersion(tx, {
+            slug: dto.slug,
+            name: dto.name,
+            description: dto.description,
+            isPublic: dto.isPublic ?? true,
+            isFree: dto.isFree ?? false,
+            sortOrder: dto.sortOrder ?? 0,
+            badge: dto.badge,
+            version: {
+              version: 1,
+              price: resolved.price,
+              currency: resolved.currency,
+              interval: resolved.interval,
+              intervalDays: resolved.intervalDays,
+              trialDays: dto.trialDays ?? defaults.trialDays,
+              features: dto.features ?? [],
+              limits: dto.limits ?? {},
+              pricing: resolved.pricing,
+              graceDays: dto.graceDays ?? defaults.graceDays,
+              ...(dto.effectiveFrom
+                ? { effectiveFrom: new Date(dto.effectiveFrom) }
+                : {}),
+            },
+          }),
+        {
+          audit: (plan: any) => ({
+            action: "plan.create",
+            entity: "Plan",
+            entityId: plan.id,
+            after: { slug: plan.slug, name: plan.name, version: 1 },
+          }),
+        },
+      );
+      return normalizePlanPrices(plan);
+    }
     const plan = await this.prisma.plan.create({
       data: {
         slug: dto.slug,
@@ -608,6 +652,42 @@ export class PlansService {
       actor,
     );
 
+    // plans.writes harder subset (P6-D): version insert + audit in
+    // one tx (D1); inheritance/notice/PAYG above are shared.
+    if (this.plansWritesEnabled()) {
+      const created: any = await this.platformDb!.withPlatform(
+        this.operatorWriteCtx(actor),
+        (tx) =>
+          createPlanVersion(tx, planId, {
+            version,
+            price: resolved.price,
+            currency: resolved.currency,
+            interval: resolved.interval,
+            intervalDays: resolved.intervalDays,
+            trialDays: dto.trialDays ?? latest?.trialDays ?? defaults.trialDays,
+            features: dto.features ?? latest?.features ?? [],
+            limits: dto.limits ?? latest?.limits ?? {},
+            pricing: resolved.pricing,
+            graceDays: dto.graceDays ?? latest?.graceDays ?? defaults.graceDays,
+            ...(effectiveFrom ? { effectiveFrom } : {}),
+          }),
+        {
+          audit: (created: any) => ({
+            action: "plan.version.create",
+            entity: "PlanVersion",
+            entityId: created.id,
+            after: {
+              planId,
+              version,
+              ...(effectiveFrom
+                ? { effectiveFrom: effectiveFrom.toISOString() }
+                : {}),
+            },
+          }),
+        },
+      );
+      return normalizeVersionPrice(created);
+    }
     const created = await this.prisma.planVersion.create({
       data: {
         planId,

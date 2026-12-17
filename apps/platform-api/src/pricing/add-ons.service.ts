@@ -30,6 +30,20 @@ import {
   runPricingWrite,
   updateAddOn,
 } from './pricing.writes.drizzle';
+import {
+  PRICING_MONEY_CLOSURE,
+  PRICING_MONEY_PURPOSE,
+  addOnAttachGuard,
+  attachTenantGuard,
+  claimSubscriptionAddOn,
+  confirmSubscriptionAddOn,
+  detachSubscriptionAddOn,
+  pricingMoneyEnabled,
+  runPricingMoney,
+  subscriptionAddOnByKey,
+  subscriptionGuard,
+  tenantSlugGuard,
+} from './pricing.money.drizzle';
 import { AuditService } from '../common/audit.service';
 import { TenantRefreshService } from '../common/tenant-refresh.service';
 import { wholeDaysBetween } from '../billing/billing-dates';
@@ -89,6 +103,13 @@ export class AddOnsService {
     return pricingWritesEnabled(
       { platformDb: this.platformDb, closureFlags: this.closureFlags },
       PRICING_WRITES_CLOSURE,
+    );
+  }
+
+  private moneyEnabled(): boolean {
+    return pricingMoneyEnabled(
+      { platformDb: this.platformDb, closureFlags: this.closureFlags },
+      PRICING_MONEY_CLOSURE,
     );
   }
 
@@ -432,7 +453,85 @@ export class AddOnsService {
     addOnId: string,
     dto: AttachAddOnDto,
     actorId?: string,
+    actor?: PricingActor,
   ) {
+    // pricing.money: NEXT_PERIOD branch only (scheduled claim
+    // row, no invoice). Immediate attach stays Prisma-pinned
+    // (claim + prorated invoice via InvoiceService).
+    if (this.moneyEnabled() && dto.effectiveAt === 'next_period') {
+      return runPricingMoney(
+        { platformDb: this.platformDb, closureFlags: this.closureFlags },
+        PRICING_MONEY_PURPOSE,
+        actor,
+        ({ row, startedAt }) => ({
+          tenantId,
+          action: 'tenant.addon.attach.scheduled',
+          entity: 'SubscriptionAddOn',
+          entityId: row.id,
+          after: { addOnId, effectiveAt: startedAt.toISOString() },
+        }),
+        async (tx) => {
+          const tenant = await attachTenantGuard(tx, tenantId);
+          if (!tenant) throw new NotFoundException('Tenant not found');
+          const addOn = await addOnAttachGuard(tx, addOnId);
+          if (!addOn) throw new NotFoundException('Add-on not found');
+          if (!addOn.isActive) {
+            throw new BadRequestException('This add-on is archived');
+          }
+          const subscription = await subscriptionGuard(tx, tenantId);
+          if (!subscription) {
+            throw new BadRequestException(
+              'This tenant has no subscription',
+            );
+          }
+          const existing = await subscriptionAddOnByKey(
+            tx,
+            subscription.id,
+            addOnId,
+          );
+          const now = new Date();
+          const isLiveCommitment =
+            existing &&
+            (existing.endedAt === null ||
+              (existing.endedAt > now &&
+                existing.startedAt < existing.endedAt));
+          if (isLiveCommitment) {
+            throw new ConflictException('This add-on is already attached');
+          }
+          const startedAt = subscription.currentPeriodEnd;
+          const heldFeatures: string[] = [
+            ...tenant.planFeatures,
+            ...unlockFeaturesOf(tenant.unlockPurchases),
+          ];
+          for (const row of subscription.addOns) {
+            if (row.addOnId === addOnId) continue;
+            const live =
+              row.startedAt <= startedAt &&
+              (row.endedAt === null || row.endedAt > startedAt);
+            if (live) heldFeatures.push(...row.features);
+          }
+          assertAttachDependencies(addOn.features, heldFeatures);
+          const row = await claimSubscriptionAddOn(
+            tx,
+            existing,
+            subscription.id,
+            addOnId,
+            startedAt,
+            now,
+          );
+          if (!row) {
+            throw new ConflictException('This add-on is already attached');
+          }
+          return { row, startedAt };
+        },
+      ).then(({ row, startedAt }) => ({
+        ...row,
+        invoice: null,
+        effectiveFrom: startedAt.toISOString(),
+        effectiveAt: 'next_period' as const,
+        noInvoiceReason: 'next_period' as const,
+      }));
+    }
     const tenant = await this.prisma.tenant.findUnique({
       where: { id: tenantId },
       select: {
@@ -752,7 +851,66 @@ export class AddOnsService {
    * Idempotent-ish: confirming an already-confirmed row is a 400, not
    * a silent no-op — the console only offers the button when it applies.
    */
-  async confirm(tenantId: string, addOnId: string, actorId?: string) {
+  async confirm(
+    tenantId: string,
+    addOnId: string,
+    actorId?: string,
+    actor?: PricingActor,
+  ) {
+    if (this.moneyEnabled()) {
+      return runPricingMoney(
+        { platformDb: this.platformDb, closureFlags: this.closureFlags },
+        PRICING_MONEY_PURPOSE,
+        actor,
+        ({ row, now }) => ({
+          tenantId,
+          action: 'tenant.addon.confirm',
+          entity: 'SubscriptionAddOn',
+          entityId: row.id,
+          after: { addOnId, confirmedAt: now.toISOString() },
+        }),
+        async (tx) => {
+          const tenant = await tenantSlugGuard(tx, tenantId);
+          if (!tenant) throw new NotFoundException('Tenant not found');
+          const subscription = await subscriptionGuard(tx, tenantId);
+          if (!subscription) {
+            throw new BadRequestException(
+              'This tenant has no subscription',
+            );
+          }
+          const existing = await subscriptionAddOnByKey(
+            tx,
+            subscription.id,
+            addOnId,
+          );
+          const now = new Date();
+          const isActive =
+            existing &&
+            existing.startedAt <= now &&
+            (existing.endedAt === null || existing.endedAt > now);
+          if (!isActive || !existing) {
+            throw new NotFoundException('This add-on is not attached');
+          }
+          if (!existing.trialGranted) {
+            throw new BadRequestException(
+              'This add-on was not granted by a trial and needs no confirmation',
+            );
+          }
+          if (existing.confirmedAt) {
+            throw new BadRequestException(
+              'This add-on is already confirmed',
+            );
+          }
+          const row = await confirmSubscriptionAddOn(tx, existing.id, now);
+          if (!row) {
+            throw new BadRequestException(
+              'This add-on is already confirmed',
+            );
+          }
+          return { row, now };
+        },
+      ).then(({ row }) => row);
+    }
     const tenant = await this.prisma.tenant.findUnique({
       where: { id: tenantId },
       select: { id: true, slug: true },
@@ -821,7 +979,94 @@ export class AddOnsService {
     addOnId: string,
     dto: DetachAddOnDto,
     actorId?: string,
+    actor?: PricingActor,
   ) {
+    if (this.moneyEnabled()) {
+      const result = await runPricingMoney(
+        { platformDb: this.platformDb, closureFlags: this.closureFlags },
+        PRICING_MONEY_PURPOSE,
+        actor,
+        ({ row, auditAfter, auditAction }) => ({
+          tenantId,
+          action: auditAction,
+          entity: 'SubscriptionAddOn',
+          entityId: row.id,
+          after: auditAfter,
+        }),
+        async (tx) => {
+          const tenant = await tenantSlugGuard(tx, tenantId);
+          if (!tenant) throw new NotFoundException('Tenant not found');
+          const subscription = await subscriptionGuard(tx, tenantId);
+          if (!subscription) {
+            throw new BadRequestException(
+              'This tenant has no subscription',
+            );
+          }
+          const existing = await subscriptionAddOnByKey(
+            tx,
+            subscription.id,
+            addOnId,
+          );
+          const now = new Date();
+          const alreadyEnded =
+            !existing ||
+            (existing.endedAt !== null && existing.endedAt <= now);
+          if (alreadyEnded || !existing) {
+            throw new NotFoundException('This add-on is not attached');
+          }
+          if (existing.startedAt > now) {
+            const row = await detachSubscriptionAddOn(
+              tx,
+              existing,
+              existing.startedAt,
+            );
+            if (!row) {
+              throw new NotFoundException('This add-on is not attached');
+            }
+            return {
+              row,
+              slug: tenant.slug,
+              cancelledScheduled: true as const,
+              auditAction: 'tenant.addon.detach.scheduled',
+              auditAfter: {
+                addOnId,
+                scheduledStart: existing.startedAt.toISOString(),
+                cancelledAt: now.toISOString(),
+              },
+            };
+          }
+          const effectiveAt = dto.effectiveAt ?? 'immediate';
+          const endedAt =
+            effectiveAt === 'next_period'
+              ? subscription.currentPeriodEnd
+              : now;
+          const row = await detachSubscriptionAddOn(tx, existing, endedAt);
+          if (!row) {
+            throw new NotFoundException('This add-on is not attached');
+          }
+          return {
+            row,
+            slug: tenant.slug,
+            cancelledScheduled: false as const,
+            auditAction: 'tenant.addon.detach',
+            auditAfter: {
+              addOnId,
+              endedAt: endedAt.toISOString(),
+              effectiveAt,
+            },
+          };
+        },
+      );
+      const pushed = await this.refresh.pushRefresh(result.slug);
+      if (!pushed.ok) {
+        this.logger.warn(
+          `Entitlement refresh push failed for ${result.slug}: ${pushed.error}`,
+        );
+      }
+      return result.cancelledScheduled
+        ? { ...result.row, cancelledScheduled: true as const }
+        : result.row;
+    }
     const tenant = await this.prisma.tenant.findUnique({
       where: { id: tenantId },
       select: { id: true, slug: true },

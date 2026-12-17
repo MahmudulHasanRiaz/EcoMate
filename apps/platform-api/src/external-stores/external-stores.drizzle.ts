@@ -228,3 +228,40 @@ export async function updateBindingStatus(
   );
   return rows.length === 0 ? null : mapBinding(rows[0]);
 }
+
+/**
+ * external-stores.writes harder subset (P6-D): PENDING expiry sweep.
+ * Was pinned in P4-C because D1 audit-per-tick would spam AuditLog
+ * (normal case 0 expired). Resolved without a shared allowlist
+ * change: the existence gate runs INSIDE the write tx; when nothing
+ * is stale the closure throws ExpireGateEmpty, the tx rolls back
+ * (nothing was written) and the facade never inserts the audit
+ * descriptor — no audit row on the normal tick, exactly one SYSTEM
+ * audit row (after={expired:count}) on a non-empty sweep. The
+ * conditional DELETE is the truth; rows expiring after the gate
+ * wait for the next tick, same race class as Prisma.
+ */
+export class ExpireGateEmpty extends Error {
+  constructor() {
+    super("no pending binding past TTL");
+    this.name = "ExpireGateEmpty";
+  }
+}
+
+export async function expirePendingBindings(
+  tx: PlatformTx,
+  cutoff: Date,
+): Promise<{ expired: number }> {
+  const gate = await tx.query(
+    'SELECT 1 AS one FROM "TenantExternalStoreBinding" ' +
+      "WHERE status = 'PENDING' AND \"createdAt\" < $1 LIMIT 1",
+    [cutoff.toISOString().replace(/Z$/, "")],
+  );
+  if (gate.length === 0) throw new ExpireGateEmpty();
+  const rows = await tx.query(
+    'DELETE FROM "TenantExternalStoreBinding" ' +
+      "WHERE status = 'PENDING' AND \"createdAt\" < $1 RETURNING \"storeId\"",
+    [cutoff.toISOString().replace(/Z$/, "")],
+  );
+  return { expired: rows.length };
+}

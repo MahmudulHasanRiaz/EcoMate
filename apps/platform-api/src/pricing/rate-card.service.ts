@@ -25,9 +25,17 @@ import {
   insertRateCard,
   pricingWritesEnabled,
   rateCardById,
+  rateCardEntries,
   runPricingWrite,
   scheduleRateCard,
 } from './pricing.writes.drizzle';
+import {
+  PRICING_CONFIG_MONEY_CLOSURE,
+  PRICING_CONFIG_MONEY_PURPOSE,
+  activateRateCard,
+  pricingMoneyEnabled,
+  runPricingMoney,
+} from './pricing.money.drizzle';
 
 /**
  * Rate card — versioned, append-only cost record (design add.2 §4.3, V2-T3).
@@ -142,6 +150,13 @@ export class RateCardService {
 
   private writeDeps() {
     return { platformDb: this.platformDb, closureFlags: this.closureFlags };
+  }
+
+  private moneyEnabled(): boolean {
+    return pricingMoneyEnabled(
+      this.writeDeps(),
+      PRICING_CONFIG_MONEY_CLOSURE,
+    );
   }
 
   private readonly reads: PricingReads;
@@ -382,6 +397,66 @@ export class RateCardService {
         },
       ).then(({ scheduled }) => scheduled);
     }
+    // pricing-config.money: publish-to-ACTIVE branch (conditional
+    // supersede + activate, audit in-tx). Branch peek above is a
+    // guard read only; every validation re-runs inside the tx.
+    if (this.moneyEnabled() && peek) {
+      return runPricingMoney(
+        this.writeDeps(),
+        PRICING_CONFIG_MONEY_PURPOSE,
+        actor,
+        ({ card }) => ({
+          action: 'pricing.rate_card_published',
+          entity: 'RateCard',
+          entityId: id,
+          after: { version: card.version, status: 'ACTIVE' },
+        }),
+        async (tx) => {
+          const card = await rateCardById(tx, id);
+          if (!card) throw new NotFoundException('rate card not found');
+          if (card.status !== 'DRAFT') {
+            throw new BadRequestException(
+              `only a DRAFT rate card can be published (is ${card.status})`,
+            );
+          }
+          if (!card.createdById) {
+            throw new ForbiddenException(
+              'rate card has no recorded maker — the two-person publish rule cannot be verified',
+            );
+          }
+          if (card.createdById === actorId) {
+            throw new ForbiddenException(
+              'the maker cannot publish their own rate card — a different superadmin must approve it',
+            );
+          }
+          const now = new Date();
+          if (new Date(card.effectiveFrom as any) > now) {
+            throw new BadRequestException(
+              'rate card became future-dated concurrently; retry publish',
+            );
+          }
+          const activated = await activateRateCard(
+            tx,
+            id,
+            'DRAFT',
+            new Date(card.effectiveFrom as any),
+            now,
+          );
+          if (!activated) {
+            throw new BadRequestException(
+              `only a DRAFT rate card can be published (is ${card.status})`,
+            );
+          }
+          return {
+            card,
+            activated: {
+              ...activated,
+              entries: await rateCardEntries(tx, id),
+            },
+          };
+        },
+      ).then(({ activated }) => activated);
+    }
     const card = await this.prisma.rateCard.findUnique({
       where: { id },
       include: { entries: true },
@@ -421,7 +496,66 @@ export class RateCardService {
   }
 
   /** Activate every due SCHEDULED card. Per-card failures are reported, never thrown. */
-  async activateDue(actorId?: string | null) {
+  async activateDue(actorId?: string | null, actor?: PricingActor) {
+    if (this.moneyEnabled()) {
+      // Due-id peek is a guard read; each card activates in its
+      // own conditional tx (re-validated SCHEDULED + due inside).
+      const duePeek = await this.prisma.rateCard.findMany({
+        where: { status: 'SCHEDULED', effectiveFrom: { lte: new Date() } },
+        select: { id: true, version: true },
+      });
+      const results: { id: string; version: number; activated: boolean; error?: string }[] = [];
+      for (const peek of duePeek as any[]) {
+        try {
+          await runPricingMoney(
+            this.writeDeps(),
+            PRICING_CONFIG_MONEY_PURPOSE,
+            actor,
+            ({ card }) => ({
+              action: 'pricing.rate_card_activated',
+              entity: 'RateCard',
+              entityId: peek.id,
+              after: { version: card.version, status: 'ACTIVE' },
+            }),
+            async (tx) => {
+              const card = await rateCardById(tx, peek.id);
+              if (!card) throw new NotFoundException('rate card not found');
+              const now = new Date();
+              if (
+                card.status !== 'SCHEDULED' ||
+                new Date(card.effectiveFrom as any) > now
+              ) {
+                throw new BadRequestException(
+                  `rate card is no longer due (is ${card.status})`,
+                );
+              }
+              const activated = await activateRateCard(
+                tx,
+                peek.id,
+                'SCHEDULED',
+                new Date(card.effectiveFrom as any),
+                now,
+              );
+              if (!activated) {
+                throw new BadRequestException(
+                  `rate card is no longer due (is ${card.status})`,
+                );
+              }
+              return { card };
+            },
+          );
+          results.push({ id: peek.id, version: peek.version, activated: true });
+        } catch (err) {
+          results.push({
+            id: peek.id,
+            version: peek.version,
+            activated: false,
+            error: err instanceof Error ? err.message : 'activation failed',
+          });
+        }
+      }
+      return results;
+    }
     const due = await this.prisma.rateCard.findMany({
       where: { status: 'SCHEDULED', effectiveFrom: { lte: new Date() } },
       include: { entries: true },

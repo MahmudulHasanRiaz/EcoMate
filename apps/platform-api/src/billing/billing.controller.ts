@@ -205,9 +205,9 @@ export class BillingController {
   @Roles('SUPERADMIN', 'BILLING')
   createCreditNote(
     @Body() dto: CreateCreditNoteDto,
-    @CurrentPlatformUser() user?: { id: string },
+    @CurrentPlatformUser() user?: { id: string; role: string },
   ) {
-    return this.billing.createCreditNote(dto, user?.id);
+    return this.billing.createCreditNote(dto, user?.id, user);
   }
 
   @Get('coupons')

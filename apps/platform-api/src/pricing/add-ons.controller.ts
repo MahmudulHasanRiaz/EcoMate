@@ -99,9 +99,9 @@ export class AddOnsController {
     @Param('id', ParseUUIDPipe) id: string,
     @Param('addOnId', ParseUUIDPipe) addOnId: string,
     @Body() dto: AttachAddOnDto,
-    @CurrentPlatformUser() user?: { id: string },
+    @CurrentPlatformUser() user?: { id: string; role: string },
   ) {
-    return this.addOns.attach(id, addOnId, dto, user?.id);
+    return this.addOns.attach(id, addOnId, dto, user?.id, user);
   }
 
   @Post('tenants/:id/add-ons/:addOnId/confirm')
@@ -109,9 +109,9 @@ export class AddOnsController {
   confirm(
     @Param('id', ParseUUIDPipe) id: string,
     @Param('addOnId', ParseUUIDPipe) addOnId: string,
-    @CurrentPlatformUser() user?: { id: string },
+    @CurrentPlatformUser() user?: { id: string; role: string },
   ) {
-    return this.addOns.confirm(id, addOnId, user?.id);
+    return this.addOns.confirm(id, addOnId, user?.id, user);
   }
 
   @Delete('tenants/:id/add-ons/:addOnId')
@@ -120,8 +120,8 @@ export class AddOnsController {
     @Param('id', ParseUUIDPipe) id: string,
     @Param('addOnId', ParseUUIDPipe) addOnId: string,
     @Body() dto: DetachAddOnDto,
-    @CurrentPlatformUser() user?: { id: string },
+    @CurrentPlatformUser() user?: { id: string; role: string },
   ) {
-    return this.addOns.detach(id, addOnId, dto ?? {}, user?.id);
+    return this.addOns.detach(id, addOnId, dto ?? {}, user?.id, user);
   }
 }

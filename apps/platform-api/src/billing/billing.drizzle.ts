@@ -203,14 +203,14 @@ export const PAYMENT_PROOF_COLS: readonly ColSpec[] = [
   d('createdAt'), d('updatedAt'),
 ];
 
-const INVOICE_COLS: readonly ColSpec[] = [
+export const INVOICE_COLS: readonly ColSpec[] = [
   v('id'), v('tenantId'), v('subscriptionId'), v('number'), v('status'),
   m('subtotal'), m('discount'), m('tax'), m('total'), v('currency'),
   d('dueAt'), d('paidAt'), d('periodStart'), d('periodEnd'), v('notes'),
   v('kind'), v('metadata'), d('createdAt'), d('updatedAt'),
 ];
 
-const INVOICE_LINE_COLS: readonly ColSpec[] = [
+export const INVOICE_LINE_COLS: readonly ColSpec[] = [
   v('id'), v('invoiceId'), v('description'), v('quantity'),
   m('unitPrice'), m('amount'),
 ];
@@ -227,7 +227,7 @@ const PAYMENT_COLS: readonly ColSpec[] = [
   v('recordedBy'), d('createdAt'),
 ];
 
-const CREDIT_NOTE_COLS: readonly ColSpec[] = [
+export const CREDIT_NOTE_COLS: readonly ColSpec[] = [
   v('id'), v('tenantId'), m('amount'), v('currency'), v('reason'),
   v('appliedInvoiceId'), d('createdAt'),
 ];

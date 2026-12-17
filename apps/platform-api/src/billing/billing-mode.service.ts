@@ -31,6 +31,15 @@ import {
   revokePostpaidRow,
   runBillingWrite,
 } from './billing.writes.drizzle';
+import {
+  TrustedNotEnabledError,
+  billingMoneyEnabled,
+  enableTrustedRow,
+  monthEndTopUpRow,
+  runBillingMoney,
+  type MissingGrantApply,
+} from './billing.money.drizzle';
+import { moneyText } from './billing.writes.drizzle';
 import { InvoiceService } from './invoice.service';
 import { computeTrustedMonthEnd, round2 } from './trusted-postpaid';
 
@@ -353,11 +362,39 @@ export class BillingModeService {
     initialDeposit: number,
     actorId?: string,
     reason?: string,
+    actor?: BillingActor,
   ) {
     if (!Number.isFinite(initialDeposit) || initialDeposit < 0) {
       throw new BadRequestException(
         'Initial deposit must be a number of 0 or more',
       );
+    }
+    // Whole op in one tx — billing.money dual-path (P6-A).
+    if (billingMoneyEnabled(this.readDeps())) {
+      const result = await runBillingMoney(
+        this.readDeps(),
+        { actor },
+        (result) => ({
+          tenantId,
+          action: 'billing.trusted_postpaid.enabled',
+          entity: 'PostpaidGrant',
+          entityId: result.grantId,
+          after: {
+            initialDeposit: Number(moneyText(initialDeposit)),
+            depositDue: result.depositDue,
+            invoiceId: result.invoice?.id ?? null,
+            reason: reason ?? null,
+          },
+        }),
+        (tx) =>
+          enableTrustedRow(tx, { tenantId, initialDeposit, actorId, reason }),
+      );
+      this.logMissingGrantApplies(result.missingGrantApplies);
+      return {
+        status: result.status,
+        depositDue: result.depositDue,
+        invoice: result.invoice,
+      };
     }
     const estimate = round2(initialDeposit);
     const tenant = await this.prisma.tenant.findUnique({
@@ -521,6 +558,15 @@ export class BillingModeService {
     return this.getTrustedStatus(tenantId);
   }
 
+  /** SQL-path parity for applyPaidDeposit's no-grant error log. */
+  private logMissingGrantApplies(missing: MissingGrantApply[]): void {
+    for (const item of missing) {
+      this.logger.error(
+        `Trusted deposit ${Number(item.amountText)} on invoice ${item.invoiceId} has no '*' grant for tenant ${item.tenantId} — flagged applied without a held increment`,
+      );
+    }
+  }
+
   /**
    * Move a PAID invoice's deposit amount into `depositHeldAmount`,
    * exactly once. Idempotent via the invoice metadata flag
@@ -610,6 +656,39 @@ export class BillingModeService {
    * never raise the peak without an invoice behind it.
    */
   async monthEndTopUp(tenantId: string, monthBill: number) {
+    // Whole op in one tx — billing.money dual-path (P6-A), system
+    // identity (billing-jobs caller). No active grant rolls back
+    // via sentinel and returns null with no audit row, as Prisma.
+    if (billingMoneyEnabled(this.readDeps())) {
+      try {
+        const result = await runBillingMoney(
+          this.readDeps(),
+          { systemJob: 'billing-trusted-month-end' },
+          (result) => ({
+            tenantId,
+            action: 'billing.trusted_postpaid.month_end',
+            entity: 'PostpaidGrant',
+            entityId: result.grantId,
+            after: {
+              monthBill,
+              requiredDeposit: result.requiredDeposit,
+              depositTopUpDue: result.depositTopUpDue,
+              newPeak: result.newPeak,
+              depositHeld: result.depositHeld,
+              unpaidDepositDue: result.unpaidDepositDue,
+            },
+          }),
+          (tx) => monthEndTopUpRow(tx, tenantId, monthBill),
+        );
+        this.logMissingGrantApplies(result.missingGrantApplies);
+        const { grantId: _grantId, missingGrantApplies: _missing, ...calc } =
+          result;
+        return calc;
+      } catch (err) {
+        if (err instanceof TrustedNotEnabledError) return null;
+        throw err;
+      }
+    }
     const grant = await this.trustedGrant(tenantId);
     if (!grant || grant.revokedAt) return null;
     await this.applyUnappliedPaidDeposits(tenantId);
