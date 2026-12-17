@@ -5,6 +5,7 @@ import {
   InternalServerErrorException,
   Logger,
   NotFoundException,
+  Optional,
   ServiceUnavailableException,
 } from '@nestjs/common';
 import * as bcrypt from 'bcryptjs';
@@ -15,7 +16,24 @@ import { CentralAuthClient, CentralAuthError } from '../auth/central-auth.client
 import { isCentralAuthMode } from '../auth/console-auth-mode';
 import { MfaService } from '../auth/mfa.service';
 import { DomainConfigService } from '../config/domain-config.service';
+import {
+  ClosureFlagsService,
+  InjectClosureFlags,
+  InjectPlatformDatabase,
+  PlatformDatabaseService,
+  mintOperatorContext,
+  type PlatformClosureKey,
+  type PlatformPurpose,
+  type PlatformRole,
+} from '../database';
 import { PlatformPrismaService } from '../prisma/prisma.service';
+import {
+  listPendingInvites,
+  listPlatformUsers,
+  listRefreshTokenRows,
+  platformUserById,
+  platformUserExists,
+} from './users.drizzle';
 import { AcceptInviteDto } from './dto/accept-invite.dto';
 import { CreateUserDto } from './dto/create-user.dto';
 import { InviteUserDto } from './dto/invite-user.dto';
@@ -39,6 +57,24 @@ const userSelect = {
   updatedAt: true,
 } as const;
 
+/** Authenticated operator identity for dual-path context minting. */
+export interface UsersActor {
+  id: string;
+  role: string;
+}
+
+// Coordinator integration (P3): register 'users.reads' in
+// closure-flags.registry.ts and 'users.read' in PLATFORM_PURPOSES /
+// PLATFORM_PURPOSE_ROLES (SUPERADMIN only — every users route is
+// SUPERADMIN-guarded) / PLATFORM_PURPOSE_DEFAULT_OPERATION_CLASS,
+// plus PLATFORM_DRIZZLE_CLOSURE_USERS_READS env pass-throughs.
+// Casts drop once registered; until then the flag cannot enable.
+const USERS_READS = 'users.reads' as PlatformClosureKey;
+const USERS_READ_PURPOSE = 'users.read' as PlatformPurpose;
+
+const USER_ROLES = ['SUPERADMIN', 'BILLING', 'SUPPORT', 'READONLY'];
+const USER_STATUSES = ['ACTIVE', 'DISABLED'];
+
 function hashToken(token: string): string {
   return createHash('sha256').update(token).digest('hex');
 }
@@ -54,7 +90,36 @@ export class UsersService {
     private readonly mfa: MfaService,
     private readonly domainConfig: DomainConfigService,
     private readonly centralAuth?: CentralAuthClient,
+    // Platform P3-A dual-path (flag OFF = Prisma byte-identical).
+    // Optional for direct-construction specs; Nest injects via
+    // UsersModule's PlatformDatabaseModule + ClosureFlagsModule.
+    @Optional()
+    @InjectPlatformDatabase()
+    private readonly platformDb?: PlatformDatabaseService,
+    @Optional()
+    @InjectClosureFlags()
+    private readonly closureFlags?: ClosureFlagsService,
   ) {}
+
+  private readsEnabled(): boolean {
+    return !!(
+      this.platformDb && this.closureFlags?.isEnabled(USERS_READS)
+    );
+  }
+
+  private operatorCtx(actor: UsersActor | undefined) {
+    if (!actor?.id || !actor?.role) {
+      throw new BadRequestException(
+        'Operator identity is required for this read',
+      );
+    }
+    return mintOperatorContext({
+      operatorId: actor.id,
+      role: actor.role as PlatformRole,
+      purpose: USERS_READ_PURPOSE,
+      operationClass: 'read',
+    });
+  }
 
   /**
    * The central client is optional in the constructor so unit specs can
@@ -93,16 +158,43 @@ export class UsersService {
     return { roles: ROLE_MATRIX };
   }
 
-  async list(query: {
-    page?: string;
-    limit?: string;
-    role?: string;
-    status?: string;
-    search?: string;
-  }) {
+  async list(
+    query: {
+      page?: string;
+      limit?: string;
+      role?: string;
+      status?: string;
+      search?: string;
+    },
+    actor?: UsersActor,
+  ) {
     const page = Math.max(1, Number(query.page) || 1);
     const limit = Math.min(100, Math.max(1, Number(query.limit) || 20));
     const search = query.search?.trim();
+
+    // Invalid enum filters stay on Prisma so its validation error
+    // is preserved exactly; the SQL path only sees valid values.
+    if (
+      this.readsEnabled() &&
+      (!query.role || USER_ROLES.includes(query.role)) &&
+      (!query.status || USER_STATUSES.includes(query.status))
+    ) {
+      const { data, total } = await this.platformDb!.withPlatform(
+        this.operatorCtx(actor),
+        (tx) =>
+          listPlatformUsers(tx, {
+            page,
+            limit,
+            role: query.role,
+            status: query.status,
+            search,
+          }),
+      );
+      return {
+        data,
+        meta: { page, limit, total, totalPages: Math.ceil(total / limit) },
+      };
+    }
 
     const where: any = {};
     if (query.role) where.role = query.role;
@@ -136,7 +228,15 @@ export class UsersService {
     };
   }
 
-  async detail(id: string) {
+  async detail(id: string, actor?: UsersActor) {
+    if (this.readsEnabled()) {
+      const user = await this.platformDb!.withPlatform(
+        this.operatorCtx(actor),
+        (tx) => platformUserById(tx, id),
+      );
+      if (!user) throw new NotFoundException('Platform user not found');
+      return user;
+    }
     const user = await this.prisma.platformUser.findUnique({
       where: { id },
       select: userSelect,
@@ -449,11 +549,34 @@ export class UsersService {
    * only (controller) — sessions reveal device/IP, so they stay with
    * the role that already manages users.
    */
-  async listSessions(id: string) {
-    const user = await this.prisma.platformUser.findUnique({
-      where: { id },
-    });
-    if (!user) throw new NotFoundException('Platform user not found');
+  async listSessions(id: string, actor?: UsersActor) {
+    // SQL path: existence (id only — the Prisma full-row read only
+    // ever fed this 404; password/MFA columns are never selected)
+    // plus the legacy token rows in one read-only tx. Central-ba
+    // mode still lists sessions from the central service, outside
+    // any tx; only its existence gate moves to SQL.
+    let sqlTokenRows: Awaited<ReturnType<typeof listRefreshTokenRows>> | null =
+      null;
+    if (this.readsEnabled()) {
+      const central = isCentralAuthMode();
+      const result = await this.platformDb!.withPlatform(
+        this.operatorCtx(actor),
+        async (tx) => {
+          const exists = await platformUserExists(tx, id);
+          if (!exists || central) return { exists, rows: null };
+          return { exists, rows: await listRefreshTokenRows(tx, id) };
+        },
+      );
+      if (!result.exists) {
+        throw new NotFoundException('Platform user not found');
+      }
+      sqlTokenRows = result.rows;
+    } else {
+      const user = await this.prisma.platformUser.findUnique({
+        where: { id },
+      });
+      if (!user) throw new NotFoundException('Platform user not found');
+    }
 
     if (isCentralAuthMode()) {
       let rows: Awaited<
@@ -481,19 +604,21 @@ export class UsersService {
       return { data: sessions };
     }
 
-    const rows = await this.prisma.platformRefreshToken.findMany({
-      where: { userId: id },
-      orderBy: { createdAt: 'desc' },
-      select: {
-        familyId: true,
-        userAgent: true,
-        ipAddress: true,
-        lastUsedAt: true,
-        expiresAt: true,
-        revokedAt: true,
-        createdAt: true,
-      },
-    });
+    const rows =
+      sqlTokenRows ??
+      (await this.prisma.platformRefreshToken.findMany({
+        where: { userId: id },
+        orderBy: { createdAt: 'desc' },
+        select: {
+          familyId: true,
+          userAgent: true,
+          ipAddress: true,
+          lastUsedAt: true,
+          expiresAt: true,
+          revokedAt: true,
+          createdAt: true,
+        },
+      }));
 
     const byFamily = new Map<string, typeof rows>();
     for (const row of rows) {
@@ -668,7 +793,14 @@ export class UsersService {
     };
   }
 
-  async listInvites() {
+  async listInvites(actor?: UsersActor) {
+    if (this.readsEnabled()) {
+      const invites = await this.platformDb!.withPlatform(
+        this.operatorCtx(actor),
+        (tx) => listPendingInvites(tx, new Date()),
+      );
+      return { data: invites };
+    }
     const invites = await this.prisma.platformUserInvite.findMany({
       where: { usedAt: null, expiresAt: { gt: new Date() } },
       orderBy: { createdAt: 'desc' },

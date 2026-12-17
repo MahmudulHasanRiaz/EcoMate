@@ -6,6 +6,7 @@ import {
   NotFoundException,
   OnModuleDestroy,
   OnModuleInit,
+  Optional,
 } from '@nestjs/common';
 import {
   LIMIT_KEYS,
@@ -16,7 +17,38 @@ import {
 import { AuditService } from '../common/audit.service';
 import { Prisma } from '../generated/prisma';
 import { EmailBalanceService } from '../email-balance/email-balance.service';
+import {
+  ClosureFlagsService,
+  InjectClosureFlags,
+  InjectPlatformDatabase,
+  PLATFORM_CLOSURE_REGISTRY,
+  PlatformDatabaseService,
+  mintOperatorContext,
+  type PlatformClosureKey,
+  type PlatformPurpose,
+  type PlatformRole,
+} from '../database';
 import { PlatformPrismaService } from '../prisma/prisma.service';
+import {
+  usageDailyWindow,
+  usageLatestSnapshots,
+  usageOverviewTenants,
+  usageTenantById,
+} from './usage.drizzle';
+
+/** Authenticated operator identity for dual-path context minting. */
+export interface UsageActor {
+  id: string;
+  role: string;
+}
+
+// Coordinator integration (P3): register 'usage.reads' in
+// closure-flags.registry.ts + 'usage.read' in database.types.ts
+// (PLATFORM_READ_ROLES, default 'read') + PLATFORM_DRIZZLE_
+// CLOSURE_USAGE_READS env companions, together. Until then the
+// registry guard keeps every read on Prisma.
+const USAGE_READS_CLOSURE = 'usage.reads' as PlatformClosureKey;
+const USAGE_READ_PURPOSE = 'usage.read' as PlatformPurpose;
 import {
   EffectiveLimitRow,
   LimitOverrideLike,
@@ -182,7 +214,32 @@ export class UsageService implements OnModuleInit, OnModuleDestroy {
     private readonly prisma: PlatformPrismaService,
     private readonly audit: AuditService,
     private readonly emailBalance: EmailBalanceService,
+    // usage.reads dual-path (flag OFF = Prisma byte-identical).
+    @Optional()
+    @InjectPlatformDatabase()
+    private readonly platformDb?: PlatformDatabaseService,
+    @Optional()
+    @InjectClosureFlags()
+    private readonly closureFlags?: ClosureFlagsService,
   ) {}
+
+  private readsEnabled(): boolean {
+    return !!(
+      this.platformDb &&
+      this.closureFlags &&
+      USAGE_READS_CLOSURE in PLATFORM_CLOSURE_REGISTRY &&
+      this.closureFlags.isEnabled(USAGE_READS_CLOSURE)
+    );
+  }
+
+  private operatorCtx(actor: UsageActor) {
+    return mintOperatorContext({
+      operatorId: actor.id,
+      role: actor.role as PlatformRole,
+      purpose: USAGE_READ_PURPOSE,
+      operationClass: 'read',
+    });
+  }
 
   /**
    * Scheduled daily usage refresh: without it UsageDaily only moves when
@@ -405,16 +462,40 @@ export class UsageService implements OnModuleInit, OnModuleDestroy {
   async getTenantUsage(
     id: string,
     days?: number,
+    actor?: UsageActor,
   ): Promise<TenantUsageResponse> {
-    const tenant = await this.loadTenant(id);
     const window = windowDays(days);
     const start = new Date(Date.now() - window * 86_400_000);
 
-    const rows = await this.prisma.usageDaily.findMany({
-      where: { tenantId: id, date: { gte: start } },
-      orderBy: { date: 'asc' },
-      select: { metric: true, value: true, date: true, updatedAt: true },
-    });
+    // Operator console read dual-paths under usage.reads; the
+    // post-refresh re-read in refreshTenant passes no actor and
+    // stays Prisma-pinned (write closure never splits).
+    const { tenant, rows } =
+      actor && this.readsEnabled()
+        ? await this.platformDb!.withPlatform(
+            this.operatorCtx(actor),
+            async (tx) => {
+              const found = await usageTenantById(tx, id);
+              if (!found) throw new NotFoundException('Tenant not found');
+              return {
+                tenant: found,
+                rows: await usageDailyWindow(tx, id, start),
+              };
+            },
+          )
+        : {
+            tenant: await this.loadTenant(id),
+            rows: await this.prisma.usageDaily.findMany({
+              where: { tenantId: id, date: { gte: start } },
+              orderBy: { date: 'asc' },
+              select: {
+                metric: true,
+                value: true,
+                date: true,
+                updatedAt: true,
+              },
+            }),
+          };
 
     const history: Record<string, Array<{ date: string; value: number }>> = {};
     const latest = new Map<string, { value: number; date: string }>();
@@ -472,9 +553,28 @@ export class UsageService implements OnModuleInit, OnModuleDestroy {
     };
   }
 
-  async overview(days?: number) {
+  async overview(days?: number, actor?: UsageActor) {
     const window = windowDays(days);
     const start = new Date(Date.now() - window * 86_400_000);
+
+    if (actor && this.readsEnabled()) {
+      const { tenants, rows } = await this.platformDb!.withPlatform(
+        this.operatorCtx(actor),
+        async (tx) => {
+          const found = await usageOverviewTenants(tx);
+          return {
+            tenants: found,
+            rows: await usageLatestSnapshots(
+              tx,
+              found.map((tenant) => tenant.id),
+              KNOWN_USAGE_METRICS,
+              start,
+            ),
+          };
+        },
+      );
+      return this.overviewOf(window, tenants, rows);
+    }
 
     const tenants = await this.prisma.tenant.findMany({
       // System tenant (console inbox) is not metered/listed.
@@ -536,6 +636,41 @@ export class UsageService implements OnModuleInit, OnModuleDestroy {
             ORDER BY u."tenantId", u.metric, u.date DESC
           `);
 
+    return this.overviewOf(window, tenants, rows);
+  }
+
+  private overviewOf(
+    window: number,
+    tenants: Array<{
+      id: string;
+      slug: string;
+      name: string;
+      status: string;
+      planVersion: {
+        limits: unknown;
+        plan: { name: string } | null;
+      } | null;
+      subscription: {
+        planVersion: {
+          limits: unknown;
+          plan: { name: string } | null;
+        } | null;
+      } | null;
+      limitOverrides: Array<{
+        key: string;
+        value: number;
+        note: string | null;
+        updatedAt: Date;
+      }>;
+    }>,
+    rows: Array<{
+      tenantId: string;
+      metric: string;
+      value: unknown;
+      date: Date;
+      lastCollectedAt: Date;
+    }>,
+  ) {
     const latest = new Map<string, Map<string, { value: number; date: string }>>();
     const collected = new Map<string, string>();
     for (const row of rows) {

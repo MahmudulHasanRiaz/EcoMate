@@ -2509,6 +2509,81 @@
       "name": "PLATFORM_DRIZZLE_CLOSURE_PRICING_READS"
     },
     {
+      "default": "",
+      "label": "Platform users.reads closure override (true/false, empty = unset)",
+      "name": "PLATFORM_DRIZZLE_CLOSURE_USERS_READS"
+    },
+    {
+      "default": "",
+      "label": "Platform audit.reads closure override (true/false, empty = unset)",
+      "name": "PLATFORM_DRIZZLE_CLOSURE_AUDIT_READS"
+    },
+    {
+      "default": "",
+      "label": "Platform search.reads closure override (true/false, empty = unset)",
+      "name": "PLATFORM_DRIZZLE_CLOSURE_SEARCH_READS"
+    },
+    {
+      "default": "",
+      "label": "Platform media.reads closure override (true/false, empty = unset)",
+      "name": "PLATFORM_DRIZZLE_CLOSURE_MEDIA_READS"
+    },
+    {
+      "default": "",
+      "label": "Platform usage.reads closure override (true/false, empty = unset)",
+      "name": "PLATFORM_DRIZZLE_CLOSURE_USAGE_READS"
+    },
+    {
+      "default": "",
+      "label": "Platform metrics.reads closure override (true/false, empty = unset)",
+      "name": "PLATFORM_DRIZZLE_CLOSURE_METRICS_READS"
+    },
+    {
+      "default": "",
+      "label": "Platform retention.reads closure override (true/false, empty = unset)",
+      "name": "PLATFORM_DRIZZLE_CLOSURE_RETENTION_READS"
+    },
+    {
+      "default": "",
+      "label": "Platform plan-change-requests.reads closure override (true/false, empty = unset)",
+      "name": "PLATFORM_DRIZZLE_CLOSURE_PLAN_CHANGE_REQUESTS_READS"
+    },
+    {
+      "default": "",
+      "label": "Platform external-stores.reads closure override (true/false, empty = unset)",
+      "name": "PLATFORM_DRIZZLE_CLOSURE_EXTERNAL_STORES_READS"
+    },
+    {
+      "default": "",
+      "label": "Platform internal.reads closure override (true/false, empty = unset)",
+      "name": "PLATFORM_DRIZZLE_CLOSURE_INTERNAL_READS"
+    },
+    {
+      "default": "",
+      "label": "Platform ad-dispatch.reads closure override (true/false, empty = unset)",
+      "name": "PLATFORM_DRIZZLE_CLOSURE_AD_DISPATCH_READS"
+    },
+    {
+      "default": "",
+      "label": "Platform settings.reads closure override (true/false, empty = unset)",
+      "name": "PLATFORM_DRIZZLE_CLOSURE_SETTINGS_READS"
+    },
+    {
+      "default": "",
+      "label": "Platform config.reads closure override (true/false, empty = unset)",
+      "name": "PLATFORM_DRIZZLE_CLOSURE_CONFIG_READS"
+    },
+    {
+      "default": "",
+      "label": "Platform email-balance.reads closure override (true/false, empty = unset)",
+      "name": "PLATFORM_DRIZZLE_CLOSURE_EMAIL_BALANCE_READS"
+    },
+    {
+      "default": "",
+      "label": "Platform sms-balance.reads closure override (true/false, empty = unset)",
+      "name": "PLATFORM_DRIZZLE_CLOSURE_SMS_BALANCE_READS"
+    },
+    {
       "default": "5",
       "label": "Platform Drizzle pool max (coexistence 5, D7)",
       "name": "PLATFORM_DRIZZLE_POOL_MAX"

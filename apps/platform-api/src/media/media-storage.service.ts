@@ -1,5 +1,23 @@
-import { Injectable, Logger } from '@nestjs/common';
+import { Injectable, Logger, Optional } from '@nestjs/common';
+import {
+  ClosureFlagsService,
+  InjectClosureFlags,
+  InjectPlatformDatabase,
+  PLATFORM_CLOSURE_REGISTRY,
+  PlatformDatabaseService,
+  mintOperatorContext,
+  type PlatformClosureKey,
+  type PlatformPurpose,
+  type PlatformRole,
+} from '../database';
 import { PlatformPrismaService } from '../prisma/prisma.service';
+import { storedMediaSettings } from './media.drizzle';
+import type { MediaActor } from './media.service';
+
+// See media.service.ts: coordinator registers 'media.reads' /
+// 'media.read' + env companions together; until then Prisma.
+const MEDIA_READS_CLOSURE = 'media.reads' as PlatformClosureKey;
+const MEDIA_READ_PURPOSE = 'media.read' as PlatformPurpose;
 import { MAX_MEDIA_BYTES } from './media-validation';
 import { LocalStorageDriver } from './storage/local-storage.driver';
 import { R2StorageDriver } from './storage/r2-storage.driver';
@@ -76,7 +94,24 @@ export function normalizePublicBaseUrl(baseUrl: string): string {
 export class MediaStorageService {
   private readonly logger = new Logger(MediaStorageService.name);
 
-  constructor(private readonly prisma: PlatformPrismaService) {}
+  constructor(
+    private readonly prisma: PlatformPrismaService,
+    @Optional()
+    @InjectPlatformDatabase()
+    private readonly platformDb?: PlatformDatabaseService,
+    @Optional()
+    @InjectClosureFlags()
+    private readonly closureFlags?: ClosureFlagsService,
+  ) {}
+
+  private readsEnabled(): boolean {
+    return !!(
+      this.platformDb &&
+      this.closureFlags &&
+      MEDIA_READS_CLOSURE in PLATFORM_CLOSURE_REGISTRY &&
+      this.closureFlags.isEnabled(MEDIA_READS_CLOSURE)
+    );
+  }
 
   private async loadStored(): Promise<StoredMediaSettings> {
     try {
@@ -84,6 +119,27 @@ export class MediaStorageService {
         where: { key: MEDIA_SETTING_KEY },
       });
       return isRecord(row?.value) ? (row.value as StoredMediaSettings) : {};
+    } catch (err) {
+      this.logger.warn(
+        `PlatformSetting.${MEDIA_SETTING_KEY} unavailable; using defaults: ${(err as Error).message}`,
+      );
+      return {};
+    }
+  }
+
+  private async loadStoredDrizzle(
+    actor: MediaActor,
+  ): Promise<StoredMediaSettings> {
+    try {
+      return await this.platformDb!.withPlatform(
+        mintOperatorContext({
+          operatorId: actor.id,
+          role: actor.role as PlatformRole,
+          purpose: MEDIA_READ_PURPOSE,
+          operationClass: 'read',
+        }),
+        (tx) => storedMediaSettings(tx, MEDIA_SETTING_KEY),
+      );
     } catch (err) {
       this.logger.warn(
         `PlatformSetting.${MEDIA_SETTING_KEY} unavailable; using defaults: ${(err as Error).message}`,
@@ -111,9 +167,19 @@ export class MediaStorageService {
     return '';
   }
 
-  /** Effective storage settings (env overrides + stored setting + defaults). */
-  async getSettings(): Promise<MediaStorageSettings> {
-    const stored = await this.loadStored();
+  /**
+   * Effective storage settings (env overrides + stored setting +
+   * defaults). Only the operator read (actor present) dual-paths
+   * under media.reads; updateSettings/resolveDriver callers pass
+   * no actor, so write-adjacent settings reads stay Prisma-pinned.
+   * The fail-soft loadStored contract (unavailable -> defaults)
+   * is preserved on both paths.
+   */
+  async getSettings(actor?: MediaActor): Promise<MediaStorageSettings> {
+    const stored =
+      actor && this.readsEnabled()
+        ? await this.loadStoredDrizzle(actor)
+        : await this.loadStored();
     const envDriver = process.env.MEDIA_STORAGE_DRIVER?.trim().toLowerCase();
     const driver: StorageDriverName =
       isStorageDriverName(envDriver)

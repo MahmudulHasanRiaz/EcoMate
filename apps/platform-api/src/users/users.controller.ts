@@ -47,22 +47,26 @@ export class UsersController {
       status?: string;
       search?: string;
     },
+    @CurrentPlatformUser() user: PlatformRequestUser,
   ) {
-    return this.users.list(query);
+    return this.users.list(query, { id: user.id, role: user.role });
   }
 
   @Get('invites')
   @UseGuards(ConsoleAuthModeGuard, RolesGuard)
   @Roles('SUPERADMIN')
-  invites() {
-    return this.users.listInvites();
+  invites(@CurrentPlatformUser() user: PlatformRequestUser) {
+    return this.users.listInvites({ id: user.id, role: user.role });
   }
 
   @Get(':id')
   @UseGuards(ConsoleAuthModeGuard, RolesGuard)
   @Roles('SUPERADMIN')
-  detail(@Param('id') id: string) {
-    return this.users.detail(id);
+  detail(
+    @Param('id') id: string,
+    @CurrentPlatformUser() user: PlatformRequestUser,
+  ) {
+    return this.users.detail(id, { id: user.id, role: user.role });
   }
 
   @Post()
@@ -122,8 +126,11 @@ export class UsersController {
   @Get(':id/sessions')
   @UseGuards(ConsoleAuthModeGuard, RolesGuard)
   @Roles('SUPERADMIN')
-  listSessions(@Param('id') id: string) {
-    return this.users.listSessions(id);
+  listSessions(
+    @Param('id') id: string,
+    @CurrentPlatformUser() user: PlatformRequestUser,
+  ) {
+    return this.users.listSessions(id, { id: user.id, role: user.role });
   }
 
   @Delete(':id/sessions/:sessionId')

@@ -107,6 +107,96 @@ export const PLATFORM_CLOSURE_REGISTRY = {
       'Pricing module read closures (add-ons/rate-card/commercial-config/pricing/purchases reads) served by Drizzle instead of Prisma (platform P2).',
     expiry: 'Remove with the pricing Prisma read path at L3.',
   },
+  'users.reads': {
+    owner: 'drizzle-migration',
+    description:
+      'users module read closures served by Drizzle instead of Prisma (platform P3; writes/money/secrets pinned).',
+    expiry: 'Remove with the users Prisma read path at L3.',
+  },
+  'audit.reads': {
+    owner: 'drizzle-migration',
+    description:
+      'audit module read closures served by Drizzle instead of Prisma (platform P3; writes/money/secrets pinned).',
+    expiry: 'Remove with the audit Prisma read path at L3.',
+  },
+  'search.reads': {
+    owner: 'drizzle-migration',
+    description:
+      'search module read closures served by Drizzle instead of Prisma (platform P3; writes/money/secrets pinned).',
+    expiry: 'Remove with the search Prisma read path at L3.',
+  },
+  'media.reads': {
+    owner: 'drizzle-migration',
+    description:
+      'media module read closures served by Drizzle instead of Prisma (platform P3; writes/money/secrets pinned).',
+    expiry: 'Remove with the media Prisma read path at L3.',
+  },
+  'usage.reads': {
+    owner: 'drizzle-migration',
+    description:
+      'usage module read closures served by Drizzle instead of Prisma (platform P3; writes/money/secrets pinned).',
+    expiry: 'Remove with the usage Prisma read path at L3.',
+  },
+  'metrics.reads': {
+    owner: 'drizzle-migration',
+    description:
+      'metrics module read closures served by Drizzle instead of Prisma (platform P3; writes/money/secrets pinned).',
+    expiry: 'Remove with the metrics Prisma read path at L3.',
+  },
+  'retention.reads': {
+    owner: 'drizzle-migration',
+    description:
+      'retention module read closures served by Drizzle instead of Prisma (platform P3; writes/money/secrets pinned).',
+    expiry: 'Remove with the retention Prisma read path at L3.',
+  },
+  'plan-change-requests.reads': {
+    owner: 'drizzle-migration',
+    description:
+      'plan-change-requests module read closures served by Drizzle instead of Prisma (platform P3; writes/money/secrets pinned).',
+    expiry: 'Remove with the plan-change-requests Prisma read path at L3.',
+  },
+  'external-stores.reads': {
+    owner: 'drizzle-migration',
+    description:
+      'external-stores module read closures served by Drizzle instead of Prisma (platform P3; writes/money/secrets pinned).',
+    expiry: 'Remove with the external-stores Prisma read path at L3.',
+  },
+  'internal.reads': {
+    owner: 'drizzle-migration',
+    description:
+      'internal module read closures served by Drizzle instead of Prisma (platform P3; writes/money/secrets pinned).',
+    expiry: 'Remove with the internal Prisma read path at L3.',
+  },
+  'ad-dispatch.reads': {
+    owner: 'drizzle-migration',
+    description:
+      'ad-dispatch module read closures served by Drizzle instead of Prisma (platform P3; writes/money/secrets pinned).',
+    expiry: 'Remove with the ad-dispatch Prisma read path at L3.',
+  },
+  'settings.reads': {
+    owner: 'drizzle-migration',
+    description:
+      'settings module read closures served by Drizzle instead of Prisma (platform P3; writes/money/secrets pinned).',
+    expiry: 'Remove with the settings Prisma read path at L3.',
+  },
+  'config.reads': {
+    owner: 'drizzle-migration',
+    description:
+      'config module read closures served by Drizzle instead of Prisma (platform P3; writes/money/secrets pinned).',
+    expiry: 'Remove with the config Prisma read path at L3.',
+  },
+  'email-balance.reads': {
+    owner: 'drizzle-migration',
+    description:
+      'email-balance module read closures served by Drizzle instead of Prisma (platform P3; writes/money/secrets pinned).',
+    expiry: 'Remove with the email-balance Prisma read path at L3.',
+  },
+  'sms-balance.reads': {
+    owner: 'drizzle-migration',
+    description:
+      'sms-balance module read closures served by Drizzle instead of Prisma (platform P3; writes/money/secrets pinned).',
+    expiry: 'Remove with the sms-balance Prisma read path at L3.',
+  },
 } as const satisfies Record<string, ClosureDefinition>;
 
 /** Backend-shape alias for mechanical parity with the backend facade. */

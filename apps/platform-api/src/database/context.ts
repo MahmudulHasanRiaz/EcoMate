@@ -265,6 +265,21 @@ function assertOperationClass(
     'domains.read': ['read'],
     'features.read': ['read'],
     'pricing.read': ['read'],
+    'users.read': ['read'],
+    'audit.read': ['read'],
+    'search.read': ['read'],
+    'media.read': ['read'],
+    'usage.read': ['read'],
+    'metrics.read': ['read'],
+    'retention.read': ['read'],
+    'plan-change-requests.read': ['read'],
+    'external-stores.read': ['read'],
+    'internal.read': ['read'],
+    'ad-dispatch.read': ['read'],
+    'settings.read': ['read'],
+    'config.read': ['read'],
+    'email-balance.read': ['read'],
+    'sms-balance.read': ['read'],
   };
   if (!allowed[purpose].includes(operationClass)) {
     throw new PlatformPurposeMismatchError(

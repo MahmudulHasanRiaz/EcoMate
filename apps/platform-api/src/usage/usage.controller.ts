@@ -26,8 +26,14 @@ export class UsageController {
 
   @Get('overview')
   @Roles(...READ_ROLES)
-  overview(@Query('days') days?: string) {
-    return this.usage.overview(days === undefined ? undefined : Number(days));
+  overview(
+    @Query('days') days?: string,
+    @CurrentPlatformUser() user?: { id: string; role: string },
+  ) {
+    return this.usage.overview(
+      days === undefined ? undefined : Number(days),
+      user,
+    );
   }
 
   /** Collects every non-deleted tenant sequentially; failures are itemised. */
@@ -42,10 +48,12 @@ export class UsageController {
   tenantUsage(
     @Param('id', ParseUUIDPipe) id: string,
     @Query('days') days?: string,
+    @CurrentPlatformUser() user?: { id: string; role: string },
   ) {
     return this.usage.getTenantUsage(
       id,
       days === undefined ? undefined : Number(days),
+      user,
     );
   }
 

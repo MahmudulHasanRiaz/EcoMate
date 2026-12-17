@@ -31,8 +31,11 @@ export class AdDispatchController {
   /** Per-platform sync status for a lead (lead drawer). */
   @Get('leads/:leadId')
   @Roles(...READ_ROLES)
-  listForLead(@Param('leadId', ParseUUIDPipe) leadId: string) {
-    return this.dispatches.listForLead(leadId);
+  listForLead(
+    @Param('leadId', ParseUUIDPipe) leadId: string,
+    @CurrentPlatformUser() user?: { id: string; role: string },
+  ) {
+    return this.dispatches.listForLead(leadId, user);
   }
 
   /** Requeue a terminal `failed` dispatch (lead drawer Retry button). */

@@ -5,8 +5,8 @@
  * owns the stored `saas_smtp` setting) and EmailBalanceService.
  */
 
-export type SaasSmtpUnit = 'PER_EMAIL' | 'PER_1000';
-export type SaasSmtpExpiryMode = 'NONE' | 'FIXED_DAYS' | 'END_OF_PERIOD';
+export type SaasSmtpUnit = "PER_EMAIL" | "PER_1000";
+export type SaasSmtpExpiryMode = "NONE" | "FIXED_DAYS" | "END_OF_PERIOD";
 
 export interface SaasSmtpExpirySettings {
   mode: SaasSmtpExpiryMode;
@@ -31,16 +31,16 @@ export interface SaasSmtpSettings {
 export const SAAS_SMTP_FREE_ALLOWANCE_MAX = 20;
 
 export const DEFAULT_SAAS_SMTP: SaasSmtpSettings = {
-  unit: 'PER_EMAIL',
+  unit: "PER_EMAIL",
   pricePerUnit: null,
   freeAllowance: 10,
   lowBalanceThreshold: 10,
-  expiry: { mode: 'NONE', days: 90, warnDays: 7 },
+  expiry: { mode: "NONE", days: 90, warnDays: 7 },
 };
 
 /** Unit size in emails: 1 for PER_EMAIL, 1000 for PER_1000. */
 export function unitSize(unit: SaasSmtpUnit): number {
-  return unit === 'PER_1000' ? 1000 : 1;
+  return unit === "PER_1000" ? 1000 : 1;
 }
 
 /**
@@ -51,7 +51,7 @@ export function unitSize(unit: SaasSmtpUnit): number {
  */
 export function isRateConfigured(settings: SaasSmtpSettings): boolean {
   return (
-    typeof settings.pricePerUnit === 'number' &&
+    typeof settings.pricePerUnit === "number" &&
     Number.isFinite(settings.pricePerUnit) &&
     settings.pricePerUnit > 0
   );
@@ -113,8 +113,8 @@ export function computeExpiresAt(
   currentPeriodEnd?: Date | null,
 ): Date | null {
   const mode = settings.expiry.mode;
-  if (mode === 'NONE') return null;
-  if (mode === 'FIXED_DAYS') {
+  if (mode === "NONE") return null;
+  if (mode === "FIXED_DAYS") {
     const days = Math.max(1, Math.floor(settings.expiry.days) || 1);
     return new Date(grantedAt.getTime() + days * DAY_MS);
   }

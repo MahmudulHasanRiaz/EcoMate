@@ -75,7 +75,18 @@ import {
   parsePlatformMediaRetentionMonths,
   RETENTION_SETTING_KEY,
 } from '../retention/retention';
+import {
+  ClosureFlagsService,
+  InjectClosureFlags,
+  InjectPlatformDatabase,
+  PlatformDatabaseService,
+  mintSystemContext,
+} from '../database';
 import { PlatformPrismaService } from '../prisma/prisma.service';
+import {
+  NON_SECRET_SETTING_KEYS,
+  nonSecretSettingValue,
+} from './settings.drizzle';
 import {
   BRANDING_IMAGE_MAX_LENGTH,
   isBrandingImageUrl,
@@ -561,7 +572,26 @@ export class SettingsService implements OnModuleInit {
     // DomainConfigModule). Without it the OAuth redirect URIs are empty
     // (unit tests only — production always derives the central host).
     @Optional() private readonly domainConfig?: DomainConfigService,
+    // Platform P3-D dual-path (flag OFF = Prisma byte-identical).
+    // Optional for direct-construction specs; Nest injects once the
+    // coordinator registers the 'settings.reads' closure /
+    // 'settings.read' purpose (registry + purpose tables + env).
+    // SQL path serves ONLY allowlisted non-secret keys — see
+    // settings.drizzle.ts; secret-bearing keys stay Prisma-pinned.
+    @Optional()
+    @InjectPlatformDatabase()
+    private readonly platformDb?: PlatformDatabaseService,
+    @Optional()
+    @InjectClosureFlags()
+    private readonly closureFlags?: ClosureFlagsService,
   ) {}
+
+  private readsEnabled(): boolean {
+    return !!(
+      this.platformDb &&
+      this.closureFlags?.isEnabled('settings.reads' as never)
+    );
+  }
 
   async onModuleInit() {
     await this.loadAll();
@@ -2369,6 +2399,21 @@ export class SettingsService implements OnModuleInit {
 
   private async readStored(key: string): Promise<unknown> {
     try {
+      if (this.readsEnabled() && NON_SECRET_SETTING_KEYS.has(key)) {
+        // Boot/reload load path: no operator — system identity (D2).
+        return await this.platformDb!.withPlatform(
+          mintSystemContext({
+            job: 'settings-load',
+            purpose: 'settings.read' as never,
+            operationClass: 'read',
+          }),
+          (tx) => nonSecretSettingValue(tx, key),
+        );
+      }
+      // PINNED Prisma for secret-bearing keys (smtp/sms_gateway/
+      // oauth/shopify_oauth/inbox_channel_apps/
+      // marketing_attribution_apps/ad_tracking): the SQL path must
+      // never select a secret value. See settings.drizzle.ts.
       const row = await this.prisma.platformSetting.findUnique({
         where: { key },
       });

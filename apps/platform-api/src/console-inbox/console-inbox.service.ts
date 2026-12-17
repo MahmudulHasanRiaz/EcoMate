@@ -150,6 +150,11 @@ export class ConsoleInboxService {
     id: string;
     slug: string;
   }> {
+    // PINNED Prisma (P3-D, no console-inbox.reads closure): the only
+    // DB read in this module is the ensure-system-tenant existence/
+    // status check guarding create/reactivate writes — a write
+    // closure, never split. Conversations live in the tenant
+    // backend and are proxied, not read here.
     const existing = await this.prisma.tenant.findUnique({
       where: { slug: SYSTEM_TENANT_SLUG },
       select: { id: true, slug: true, isSystem: true, status: true },

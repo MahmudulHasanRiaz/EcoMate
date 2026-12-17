@@ -3,12 +3,49 @@ import {
   Injectable,
   Logger,
   NotFoundException,
+  Optional,
   UnprocessableEntityException,
 } from '@nestjs/common';
 import { createHash } from 'crypto';
 import { AuditService } from '../common/audit.service';
 import { Prisma } from '../generated/prisma/client';
+import {
+  ClosureFlagsService,
+  InjectClosureFlags,
+  InjectPlatformDatabase,
+  PLATFORM_CLOSURE_REGISTRY,
+  PlatformDatabaseService,
+  mintOperatorContext,
+  mintSystemContext,
+  type PlatformClosureKey,
+  type PlatformPurpose,
+  type PlatformRole,
+} from '../database';
 import { PlatformPrismaService } from '../prisma/prisma.service';
+import {
+  avatarKeyForUser,
+  listMediaAssets,
+  listMediaFolders,
+  mediaAssetById,
+  mediaAssetByObjectKey,
+  mediaStats,
+  mediaUsageData,
+} from './media.drizzle';
+
+/** Authenticated operator identity for dual-path context minting. */
+export interface MediaActor {
+  id: string;
+  role: string;
+}
+
+// Coordinator integration (P3): register 'media.reads' in
+// closure-flags.registry.ts + 'media.read' in database.types.ts
+// (PLATFORM_READ_ROLES, default 'read') + PLATFORM_DRIZZLE_CLOSURE_
+// MEDIA_READS env companions, together. Until then the registry
+// guard in readsEnabled() keeps every read on Prisma (unknown keys
+// throw in dev/test), and the casts only satisfy the closed types.
+const MEDIA_READS_CLOSURE = 'media.reads' as PlatformClosureKey;
+const MEDIA_READ_PURPOSE = 'media.read' as PlatformPurpose;
 import { MediaStorageService } from './media-storage.service';
 import { fetchMediaUrl } from './media-url-import';
 import {
@@ -138,7 +175,43 @@ export class MediaService {
     private readonly prisma: PlatformPrismaService,
     private readonly storage: MediaStorageService,
     private readonly audit: AuditService,
+    // media.reads dual-path (flag OFF = Prisma byte-identical).
+    // Optional for direct-construction specs; Nest injects via
+    // MediaModule's PlatformDatabaseModule + ClosureFlagsModule.
+    @Optional()
+    @InjectPlatformDatabase()
+    private readonly platformDb?: PlatformDatabaseService,
+    @Optional()
+    @InjectClosureFlags()
+    private readonly closureFlags?: ClosureFlagsService,
   ) {}
+
+  private readsEnabled(): boolean {
+    return !!(
+      this.platformDb &&
+      this.closureFlags &&
+      MEDIA_READS_CLOSURE in PLATFORM_CLOSURE_REGISTRY &&
+      this.closureFlags.isEnabled(MEDIA_READS_CLOSURE)
+    );
+  }
+
+  private operatorCtx(actor: MediaActor) {
+    return mintOperatorContext({
+      operatorId: actor.id,
+      role: actor.role as PlatformRole,
+      purpose: MEDIA_READ_PURPOSE,
+      operationClass: 'read',
+    });
+  }
+
+  /** Public bytes reads: no operator — system identity, same purpose. */
+  private publicCtx() {
+    return mintSystemContext({
+      job: 'public-media',
+      purpose: MEDIA_READ_PURPOSE,
+      operationClass: 'read',
+    });
+  }
 
   mediaViewOf(row: MediaAssetRow, publicBaseUrl: string): MediaAssetView {
     const path = `/api/public/media/${row.id}`;
@@ -215,7 +288,10 @@ export class MediaService {
    * Prisma cannot ILIKE inside a String[] column, so the list is one
    * parameterized raw query (Prisma.sql — never string interpolation).
    */
-  async list(params: MediaListParams): Promise<MediaListResponse> {
+  async list(
+    params: MediaListParams,
+    actor?: MediaActor,
+  ): Promise<MediaListResponse> {
     const { q, kind, folder, mimes, limit, offset } =
       this.clampListParams(params);
     const conditions: Prisma.Sql[] = [];
@@ -227,6 +303,20 @@ export class MediaService {
       )`);
     }
     const mimeFilter = mimes ?? (kind ? [...KIND_MIMES[kind]] : undefined);
+    if (actor && this.readsEnabled()) {
+      const { rows, total } = await this.platformDb!.withPlatform(
+        this.operatorCtx(actor),
+        (tx) =>
+          listMediaAssets(tx, { q, mimeFilter, folder, limit, offset }),
+      );
+      const base = this.storage.publicBaseUrl();
+      return {
+        items: rows.map((row) => this.mediaViewOf(row, base)),
+        total,
+        limit,
+        offset,
+      };
+    }
     if (mimeFilter !== undefined) {
       conditions.push(
         Prisma.sql`"mimeType" = ANY(${mimeFilter}::text[])`,
@@ -259,12 +349,30 @@ export class MediaService {
     };
   }
 
-  async detail(id: string): Promise<MediaAssetView> {
+  async detail(id: string, actor?: MediaActor): Promise<MediaAssetView> {
+    if (actor && this.readsEnabled()) {
+      if (!/^[0-9a-f-]{36}$/i.test(id)) {
+        throw new BadRequestException('Invalid media id.');
+      }
+      const row = await this.platformDb!.withPlatform(
+        this.operatorCtx(actor),
+        (tx) => mediaAssetById(tx, id),
+      );
+      if (!row) throw new NotFoundException('Media asset not found.');
+      return this.mediaViewOf(row, this.storage.publicBaseUrl());
+    }
     const row = await this.requireRow(id);
     return this.mediaViewOf(row, this.storage.publicBaseUrl());
   }
 
-  async stats(): Promise<MediaStats> {
+  async stats(actor?: MediaActor): Promise<MediaStats> {
+    if (actor && this.readsEnabled()) {
+      const { groups, folderCount } = await this.platformDb!.withPlatform(
+        this.operatorCtx(actor),
+        (tx) => mediaStats(tx),
+      );
+      return this.statsOf(groups, folderCount);
+    }
     const [groups, folders] = await Promise.all([
       this.prisma.mediaAsset.groupBy({
         by: ['mimeType'],
@@ -276,6 +384,17 @@ export class MediaService {
         distinct: ['folder'],
       }),
     ]);
+    return this.statsOf(groups, folders.length);
+  }
+
+  private statsOf(
+    groups: Array<{
+      mimeType: string;
+      _count: { _all: number };
+      _sum: { byteSize: bigint | null };
+    }>,
+    folderCount: number,
+  ): MediaStats {
     const byKind: MediaStats['byKind'] = {
       image: { files: 0, bytes: 0 },
       video: { files: 0, bytes: 0 },
@@ -295,7 +414,7 @@ export class MediaService {
       totalFiles += files;
       totalBytes += bytes;
     }
-    return { totalFiles, totalBytes, byKind, folderCount: folders.length };
+    return { totalFiles, totalBytes, byKind, folderCount };
   }
 
   async upload(
@@ -487,7 +606,9 @@ export class MediaService {
     bytes: Buffer;
     mimeType: string;
   }> {
-    const row = await this.requireRow(id);
+    const row = this.readsEnabled()
+      ? await this.publicRow(id)
+      : await this.requireRow(id);
     const driver = await this.storage.resolveDriver(
       row.driver === 'r2' ? 'r2' : 'local',
     );
@@ -496,6 +617,19 @@ export class MediaService {
       throw new NotFoundException('Media file not found in storage.');
     }
     return { row, bytes: obj.bytes, mimeType: row.mimeType };
+  }
+
+  /** Public content row via media.reads (system identity). */
+  private async publicRow(id: string): Promise<MediaAssetRow> {
+    if (!/^[0-9a-f-]{36}$/i.test(id)) {
+      throw new BadRequestException('Invalid media id.');
+    }
+    const row = await this.platformDb!.withPlatform(
+      this.publicCtx(),
+      (tx) => mediaAssetById(tx, id),
+    );
+    if (!row) throw new NotFoundException('Media asset not found.');
+    return row;
   }
 
   /**
@@ -511,6 +645,26 @@ export class MediaService {
     userId: string,
     key: string | undefined,
   ): Promise<{ bytes: Buffer; mimeType: string }> {
+    if (this.readsEnabled()) {
+      const found = /^[0-9a-f-]{36}$/i.test(userId)
+        ? await this.platformDb!.withPlatform(this.publicCtx(), async (tx) => {
+            const user = await avatarKeyForUser(tx, userId);
+            if (!user?.avatarKey || !key || key !== user.avatarKey) {
+              return null;
+            }
+            return mediaAssetByObjectKey(tx, user.avatarKey);
+          })
+        : null;
+      if (!found) throw new NotFoundException('Avatar not found.');
+      const driver = await this.storage.resolveDriver(
+        found.driver === 'r2' ? 'r2' : 'local',
+      );
+      const obj = await driver.get(found.objectKey);
+      if (!obj) {
+        throw new NotFoundException('Avatar not found.');
+      }
+      return { bytes: obj.bytes, mimeType: found.mimeType };
+    }
     const user = /^[0-9a-f-]{36}$/i.test(userId)
       ? await this.prisma.platformUser.findUnique({
           where: { id: userId },
@@ -535,7 +689,14 @@ export class MediaService {
   }
 
   /** Distinct folders present in the library, sorted ("" = root first when present). */
-  async listFolders(): Promise<string[]> {
+  async listFolders(actor?: MediaActor): Promise<string[]> {
+    if (actor && this.readsEnabled()) {
+      const folders = await this.platformDb!.withPlatform(
+        this.operatorCtx(actor),
+        (tx) => listMediaFolders(tx),
+      );
+      return [...new Set(['', ...folders])];
+    }
     const rows = await this.prisma.mediaAsset.findMany({
       select: { folder: true },
       distinct: ['folder'],
@@ -553,18 +714,45 @@ export class MediaService {
    * cheap; references are URL strings, so a substring match is exact
    * enough (the URL carries the asset id, which is unique).
    */
-  async usage(id: string): Promise<MediaUsageRef[]> {
+  async usage(id: string, actor?: MediaActor): Promise<MediaUsageRef[]> {
+    if (actor && this.readsEnabled()) {
+      if (!/^[0-9a-f-]{36}$/i.test(id)) {
+        throw new BadRequestException('Invalid media id.');
+      }
+      const data = await this.platformDb!.withPlatform(
+        this.operatorCtx(actor),
+        (tx) => mediaUsageData(tx, id),
+      );
+      if (!data) throw new NotFoundException('Media asset not found.');
+      return this.usageRefsOf(data.row, data.brandingValue, data.contentRows);
+    }
     const row = await this.requireRow(id);
+    const branding = await this.prisma.platformSetting.findUnique({
+      where: { key: 'branding' },
+    });
+    const contentRows = await this.prisma.landingContent.findMany({
+      select: { section: true, key: true, locale: true, value: true },
+    });
+    return this.usageRefsOf(row, branding?.value, contentRows);
+  }
+
+  private usageRefsOf(
+    row: MediaAssetRow,
+    brandingRaw: unknown,
+    contentRows: Array<{
+      section: string;
+      key: string;
+      locale: string;
+      value: unknown;
+    }>,
+  ): MediaUsageRef[] {
     const view = this.mediaViewOf(row, this.storage.publicBaseUrl());
     const refs: MediaUsageRef[] = [];
     const matches = (value: unknown): boolean => {
       if (typeof value !== 'string') return false;
       return value.includes(view.contentUrl) || value.includes(row.id);
     };
-    const branding = await this.prisma.platformSetting.findUnique({
-      where: { key: 'branding' },
-    });
-    const brandingValue = branding?.value as
+    const brandingValue = brandingRaw as
       | { logoUrl?: unknown; faviconUrl?: unknown }
       | null
       | undefined;
@@ -576,9 +764,6 @@ export class MediaService {
         refs.push({ type: 'branding', label: 'Branding favicon' });
       }
     }
-    const contentRows = await this.prisma.landingContent.findMany({
-      select: { section: true, key: true, locale: true, value: true },
-    });
     for (const content of contentRows) {
       const haystack = JSON.stringify(content.value ?? '');
       if (haystack.includes(view.contentUrl) || haystack.includes(row.id)) {

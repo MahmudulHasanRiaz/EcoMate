@@ -18,11 +18,18 @@ describe('AuditController', () => {
   it('delegates list and detail', async () => {
     const { controller, audit } = makeController();
 
-    await controller.list({ action: 'users' } as any);
-    expect(audit.list).toHaveBeenCalledWith({ action: 'users' });
+    const actor = { id: 'admin-1', email: 'a@test.com', name: 'A', role: 'SUPERADMIN' };
+    await controller.list({ action: 'users' } as any, actor);
+    expect(audit.list).toHaveBeenCalledWith(
+      { action: 'users' },
+      { id: 'admin-1', role: 'SUPERADMIN' },
+    );
 
-    await controller.detail('log-1');
-    expect(audit.detail).toHaveBeenCalledWith('log-1');
+    await controller.detail('log-1', actor);
+    expect(audit.detail).toHaveBeenCalledWith('log-1', {
+      id: 'admin-1',
+      role: 'SUPERADMIN',
+    });
   });
 
   it('exports CSV as a downloadable file', async () => {

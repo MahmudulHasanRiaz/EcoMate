@@ -26,11 +26,17 @@ describe('UsersController', () => {
   it('delegates reads and passes the actor id on writes', async () => {
     const { controller, users } = makeController();
 
-    await controller.list({ page: '1' });
-    expect(users.list).toHaveBeenCalledWith({ page: '1' });
+    await controller.list({ page: '1' }, ACTOR);
+    expect(users.list).toHaveBeenCalledWith(
+      { page: '1' },
+      { id: 'admin-1', role: 'SUPERADMIN' },
+    );
 
-    await controller.detail('u1');
-    expect(users.detail).toHaveBeenCalledWith('u1');
+    await controller.detail('u1', ACTOR);
+    expect(users.detail).toHaveBeenCalledWith('u1', {
+      id: 'admin-1',
+      role: 'SUPERADMIN',
+    });
 
     await controller.create({ email: 'n@test.com' } as any, ACTOR);
     expect(users.create).toHaveBeenCalledWith(
@@ -64,8 +70,11 @@ describe('UsersController', () => {
       'admin-1',
     );
 
-    await controller.invites();
-    expect(users.listInvites).toHaveBeenCalled();
+    await controller.invites(ACTOR);
+    expect(users.listInvites).toHaveBeenCalledWith({
+      id: 'admin-1',
+      role: 'SUPERADMIN',
+    });
 
     await controller.revokeInvite('i1', ACTOR);
     expect(users.revokeInvite).toHaveBeenCalledWith('i1', 'admin-1');

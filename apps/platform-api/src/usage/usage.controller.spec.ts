@@ -23,7 +23,7 @@ describe('UsageController', () => {
 
     await controller.overview('14');
 
-    expect(usage.overview).toHaveBeenCalledWith(14);
+    expect(usage.overview).toHaveBeenCalledWith(14, undefined);
   });
 
   it('refreshes one tenant by id', async () => {

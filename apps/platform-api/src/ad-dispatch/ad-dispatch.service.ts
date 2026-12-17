@@ -1,12 +1,23 @@
 import {
+  BadRequestException,
   ConflictException,
   Injectable,
   Logger,
   NotFoundException,
   OnModuleDestroy,
   OnModuleInit,
+  Optional,
 } from '@nestjs/common';
 import { AuditService } from '../common/audit.service';
+import {
+  ClosureFlagsService,
+  InjectClosureFlags,
+  InjectPlatformDatabase,
+  PlatformDatabaseService,
+  mintOperatorContext,
+  type PlatformRole,
+} from '../database';
+import { listDispatchesForLead } from './ad-dispatch.drizzle';
 import { PlatformPrismaService } from '../prisma/prisma.service';
 import { SettingsService } from '../settings/settings.service';
 import { AD_PLATFORMS } from './ad-platforms';
@@ -115,7 +126,24 @@ export class AdDispatchService implements OnModuleInit, OnModuleDestroy {
     private readonly settings: SettingsService,
     private readonly audit: AuditService,
     private readonly senders: AdSenderRegistry,
+    // Platform P3-D dual-path (flag OFF = Prisma byte-identical).
+    // Optional for direct-construction specs; Nest injects once the
+    // coordinator registers the 'ad-dispatch.reads' closure /
+    // 'ad-dispatch.read' purpose (registry + purpose tables + env).
+    @Optional()
+    @InjectPlatformDatabase()
+    private readonly platformDb?: PlatformDatabaseService,
+    @Optional()
+    @InjectClosureFlags()
+    private readonly closureFlags?: ClosureFlagsService,
   ) {}
+
+  private readsEnabled(): boolean {
+    return !!(
+      this.platformDb &&
+      this.closureFlags?.isEnabled('ad-dispatch.reads' as never)
+    );
+  }
 
   onModuleInit() {
     if (process.env.AD_DISPATCH_ENABLED === 'false') {
@@ -194,6 +222,7 @@ export class AdDispatchService implements OnModuleInit, OnModuleDestroy {
    * re-enqueued by a trigger).
    */
   async enqueue(leadId: string, platform: string, eventName: string) {
+    // PINNED Prisma (ad-dispatch.reads): exactly-once enqueue closure.
     const existing = await this.prisma.adDispatch.findUnique({
       where: {
         leadId_platform_eventName: { leadId, platform, eventName },
@@ -224,7 +253,28 @@ export class AdDispatchService implements OnModuleInit, OnModuleDestroy {
   }
 
   /** Dispatch rows for a lead (drawer), oldest first. 404s on a missing lead. */
-  async listForLead(leadId: string) {
+  async listForLead(
+    leadId: string,
+    actor?: { id: string; role: string },
+  ) {
+    if (this.readsEnabled()) {
+      if (!actor?.id || !actor?.role) {
+        throw new BadRequestException(
+          'Operator identity is required for this read',
+        );
+      }
+      const rows = await this.platformDb!.withPlatform(
+        mintOperatorContext({
+          operatorId: actor.id,
+          role: actor.role as PlatformRole,
+          purpose: 'ad-dispatch.read' as never,
+          operationClass: 'read',
+        }),
+        (tx) => listDispatchesForLead(tx, leadId),
+      );
+      if (!rows) throw new NotFoundException('Lead not found');
+      return rows;
+    }
     const lead = await this.prisma.lead.findUnique({
       where: { id: leadId },
       select: { id: true },
@@ -242,6 +292,7 @@ export class AdDispatchService implements OnModuleInit, OnModuleDestroy {
    * already queued; a sent row is done). Audited.
    */
   async retry(id: string, actorId?: string) {
+    // PINNED Prisma (ad-dispatch.reads): pre-read guards the write.
     const row = await this.prisma.adDispatch.findUnique({ where: { id } });
     if (!row) throw new NotFoundException('Dispatch not found');
     if (row.status !== 'failed') {
@@ -298,6 +349,7 @@ export class AdDispatchService implements OnModuleInit, OnModuleDestroy {
       gaveUp: 0,
       skipped: 0,
     };
+    // PINNED Prisma (ad-dispatch.reads): due selection feeds sends.
     const due = await this.prisma.adDispatch.findMany({
       where: {
         status: 'pending',

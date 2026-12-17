@@ -176,6 +176,11 @@ export class OwnTrackingService implements OnModuleInit {
   }
 
   private async load(): Promise<void> {
+    // PINNED Prisma (P3-D, no own-tracking.reads closure): the
+    // own_tracking value carries the encrypted GA4 apiSecret and
+    // the shape needs it (decrypt-at-load for server dispatch) —
+    // the SQL path must never select a secret value, and a
+    // secret-stripped shape would silently disable GA4 dispatch.
     let stored: unknown = null;
     try {
       const row = await this.prisma.platformSetting.findUnique({

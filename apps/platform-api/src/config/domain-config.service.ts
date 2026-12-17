@@ -3,9 +3,18 @@ import {
   Injectable,
   Logger,
   OnModuleInit,
+  Optional,
 } from '@nestjs/common';
 import { isIP } from 'net';
+import {
+  ClosureFlagsService,
+  InjectClosureFlags,
+  InjectPlatformDatabase,
+  PlatformDatabaseService,
+  mintSystemContext,
+} from '../database';
 import { PlatformPrismaService } from '../prisma/prisma.service';
+import { domainConfigSettingValue } from './domain-config.drizzle';
 
 export interface PlatformHosts {
   landing: string;
@@ -211,7 +220,26 @@ export class DomainConfigService implements OnModuleInit {
    */
   private probeHealthy: boolean | null = null;
 
-  constructor(private readonly prisma: PlatformPrismaService) {}
+  constructor(
+    private readonly prisma: PlatformPrismaService,
+    // Platform P3-D dual-path (flag OFF = Prisma byte-identical).
+    // Optional for direct-construction specs; Nest injects once the
+    // coordinator registers the 'config.reads' closure /
+    // 'config.read' purpose (registry + purpose tables + env).
+    @Optional()
+    @InjectPlatformDatabase()
+    private readonly platformDb?: PlatformDatabaseService,
+    @Optional()
+    @InjectClosureFlags()
+    private readonly closureFlags?: ClosureFlagsService,
+  ) {}
+
+  private readsEnabled(): boolean {
+    return !!(
+      this.platformDb &&
+      this.closureFlags?.isEnabled('config.reads' as never)
+    );
+  }
 
   async onModuleInit() {
     this.config = await this.load();
@@ -429,11 +457,23 @@ export class DomainConfigService implements OnModuleInit {
   private async load(): Promise<DomainConfig> {
     const envConfig = this.fromEnv();
     try {
-      const row = await this.prisma.platformSetting.findUnique({
-        where: { key: 'domains' },
-      });
-      if (row?.value && typeof row.value === 'object') {
-        const stored = row.value as Partial<DomainConfig>;
+      // Boot load: no operator — system identity (D2) on SQL path.
+      const storedValue = this.readsEnabled()
+        ? await this.platformDb!.withPlatform(
+            mintSystemContext({
+              job: 'domain-config-load',
+              purpose: 'config.read' as never,
+              operationClass: 'read',
+            }),
+            (tx) => domainConfigSettingValue(tx),
+          )
+        : (
+            await this.prisma.platformSetting.findUnique({
+              where: { key: 'domains' },
+            })
+          )?.value;
+      if (storedValue && typeof storedValue === 'object') {
+        const stored = storedValue as Partial<DomainConfig>;
         // A stored row predating landingUrl/adminUrl must not inherit the
         // ENV-derived URLs: those were derived from the env primary, not
         // the stored one. Omit them here so normalise() re-derives from

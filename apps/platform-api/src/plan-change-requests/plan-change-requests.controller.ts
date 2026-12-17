@@ -8,23 +8,23 @@ import {
   Post,
   Query,
   UseGuards,
-} from '@nestjs/common';
-import { CurrentPlatformUser } from '../auth/current-platform-user.decorator';
-import { ConsoleAuthModeGuard } from '../auth/console-auth-mode.guard';
-import { READ_ROLES, Roles } from '../auth/roles.decorator';
-import { RolesGuard } from '../auth/roles.guard';
-import { ApplyPlanChangeRequestDto } from './dto/apply-plan-change-request.dto';
-import { RejectPlanChangeRequestDto } from './dto/reject-plan-change-request.dto';
+} from "@nestjs/common";
+import { CurrentPlatformUser } from "../auth/current-platform-user.decorator";
+import { ConsoleAuthModeGuard } from "../auth/console-auth-mode.guard";
+import { READ_ROLES, Roles } from "../auth/roles.decorator";
+import { RolesGuard } from "../auth/roles.guard";
+import { ApplyPlanChangeRequestDto } from "./dto/apply-plan-change-request.dto";
+import { RejectPlanChangeRequestDto } from "./dto/reject-plan-change-request.dto";
 import {
   ConsolePlanChangeRequestView,
   PlanChangeRequestStatus,
   PlanChangeRequestsService,
-} from './plan-change-requests.service';
+} from "./plan-change-requests.service";
 
 const REQUEST_STATUSES: PlanChangeRequestStatus[] = [
-  'PENDING',
-  'APPLIED',
-  'REJECTED',
+  "PENDING",
+  "APPLIED",
+  "REJECTED",
 ];
 
 /**
@@ -33,7 +33,7 @@ const REQUEST_STATUSES: PlanChangeRequestStatus[] = [
  * SUPERADMIN + BILLING — the same roles as the operator change-plan
  * route, since apply() performs exactly that change.
  */
-@Controller('plan-change-requests')
+@Controller("plan-change-requests")
 @UseGuards(ConsoleAuthModeGuard, RolesGuard)
 export class PlanChangeRequestsController {
   constructor(private readonly requests: PlanChangeRequestsService) {}
@@ -41,25 +41,27 @@ export class PlanChangeRequestsController {
   @Get()
   @Roles(...READ_ROLES)
   list(
-    @Query('status') status?: string,
+    @Query("status") status?: string,
+    @CurrentPlatformUser() user?: { id: string; role: string },
   ): Promise<ConsolePlanChangeRequestView[]> {
     if (
       status !== undefined &&
       !(REQUEST_STATUSES as string[]).includes(status)
     ) {
       throw new BadRequestException(
-        'status must be PENDING, APPLIED or REJECTED',
+        "status must be PENDING, APPLIED or REJECTED",
       );
     }
-    return this.requests.listForConsole({
-      status: status as PlanChangeRequestStatus | undefined,
-    });
+    return this.requests.listForConsole(
+      { status: status as PlanChangeRequestStatus | undefined },
+      user,
+    );
   }
 
-  @Post(':id/apply')
-  @Roles('SUPERADMIN', 'BILLING')
+  @Post(":id/apply")
+  @Roles("SUPERADMIN", "BILLING")
   apply(
-    @Param('id', ParseUUIDPipe) id: string,
+    @Param("id", ParseUUIDPipe) id: string,
     @Body() dto: ApplyPlanChangeRequestDto,
     @CurrentPlatformUser() user?: { id: string },
   ): Promise<ConsolePlanChangeRequestView> {
@@ -72,19 +74,19 @@ export class PlanChangeRequestsController {
    * proof or a PAID invoice covering the amount due; refuses without
    * either.
    */
-  @Post(':id/approve-payment')
-  @Roles('SUPERADMIN', 'BILLING')
+  @Post(":id/approve-payment")
+  @Roles("SUPERADMIN", "BILLING")
   approvePayment(
-    @Param('id', ParseUUIDPipe) id: string,
+    @Param("id", ParseUUIDPipe) id: string,
     @CurrentPlatformUser() user?: { id: string },
   ): Promise<ConsolePlanChangeRequestView> {
     return this.requests.approvePayment(id, user?.id);
   }
 
-  @Post(':id/reject')
-  @Roles('SUPERADMIN', 'BILLING')
+  @Post(":id/reject")
+  @Roles("SUPERADMIN", "BILLING")
   reject(
-    @Param('id', ParseUUIDPipe) id: string,
+    @Param("id", ParseUUIDPipe) id: string,
     @Body() dto: RejectPlanChangeRequestDto,
     @CurrentPlatformUser() user?: { id: string },
   ): Promise<ConsolePlanChangeRequestView> {

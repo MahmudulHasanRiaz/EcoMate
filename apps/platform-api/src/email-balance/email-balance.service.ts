@@ -3,14 +3,35 @@ import {
   Injectable,
   Logger,
   NotFoundException,
-} from '@nestjs/common';
-import { Prisma } from '../generated/prisma/client';
-import { AuditService } from '../common/audit.service';
-import { PlatformMailService } from '../common/platform-mail.service';
-import { InvoiceService } from '../billing/invoice.service';
-import { PlatformPrismaService } from '../prisma/prisma.service';
-import { SettingsService } from '../settings/settings.service';
-import { dhakaDateOnly } from '../usage/usage.limits';
+  Optional,
+} from "@nestjs/common";
+import {
+  ClosureFlagsService,
+  InjectClosureFlags,
+  InjectPlatformDatabase,
+  PLATFORM_CLOSURE_REGISTRY,
+  PlatformDatabaseService,
+  mintOperatorContext,
+  mintSystemContext,
+  type PlatformClosureKey,
+  type PlatformPurpose,
+  type PlatformRole,
+} from "../database";
+import {
+  emailBalanceView,
+  emailInternalBalanceData,
+  emailInternalTenant,
+  emailOverviewData,
+  emailTenantHeader,
+  emailTopUpHistory,
+} from "./email-balance.drizzle";
+import { Prisma } from "../generated/prisma/client";
+import { AuditService } from "../common/audit.service";
+import { PlatformMailService } from "../common/platform-mail.service";
+import { InvoiceService } from "../billing/invoice.service";
+import { PlatformPrismaService } from "../prisma/prisma.service";
+import { SettingsService } from "../settings/settings.service";
+import { dhakaDateOnly } from "../usage/usage.limits";
 import {
   computeExpiresAt,
   emailsForAmount,
@@ -18,15 +39,32 @@ import {
   isValidTopUpAmount,
   minimumTopUpBDT,
   type SaasSmtpSettings,
-} from './email-balance.utils';
+} from "./email-balance.utils";
 
 type Tx = Prisma.TransactionClient;
 
+/** Authenticated operator identity for dual-path context minting. */
+export interface EmailBalanceActor {
+  id: string;
+  role: string;
+}
+
+// Coordinator integration (P3-E): register 'email-balance.reads' in
+// closure-flags.registry.ts + 'email-balance.read' in
+// database.types.ts (PLATFORM_READ_ROLES, default 'read') +
+// PLATFORM_DRIZZLE_CLOSURE_EMAIL_BALANCE_READS env companions,
+// together. Until then the registry guard keeps every read on
+// Prisma (flag OFF = byte-identical). Display reads only — every
+// money/balance mutation pre-read and decision read stays Prisma
+// (see email-balance.drizzle.ts header).
+const EMAIL_BALANCE_READS_CLOSURE = "email-balance.reads" as PlatformClosureKey;
+const EMAIL_BALANCE_READ_PURPOSE = "email-balance.read" as PlatformPurpose;
+
 const DAY_MS = 86_400_000;
 /** UsageDaily metric for SaaS sends (§10.1). Read by the SMTP balance API, not the usage page. */
-export const EMAILS_SENT_SAAS_METRIC = 'emails_sent_saas';
+export const EMAILS_SENT_SAAS_METRIC = "emails_sent_saas";
 /** InvoiceReminder kind for the once-per-lot expiry warning (§5.2). */
-export const EMAIL_EXPIRY_WARNING_KIND = 'EMAIL_EXPIRY_WARNING';
+export const EMAIL_EXPIRY_WARNING_KIND = "EMAIL_EXPIRY_WARNING";
 
 function round2(value: number): number {
   return Math.round((value + Number.EPSILON) * 100) / 100;
@@ -67,7 +105,41 @@ export class EmailBalanceService {
     private readonly mail: PlatformMailService,
     private readonly audit: AuditService,
     private readonly invoices: InvoiceService,
+    // email-balance.reads dual-path (flag OFF = Prisma).
+    @Optional()
+    @InjectPlatformDatabase()
+    private readonly platformDb?: PlatformDatabaseService,
+    @Optional()
+    @InjectClosureFlags()
+    private readonly closureFlags?: ClosureFlagsService,
   ) {}
+
+  private readsEnabled(): boolean {
+    return !!(
+      this.platformDb &&
+      this.closureFlags &&
+      EMAIL_BALANCE_READS_CLOSURE in PLATFORM_CLOSURE_REGISTRY &&
+      this.closureFlags.isEnabled(EMAIL_BALANCE_READS_CLOSURE)
+    );
+  }
+
+  private operatorCtx(actor: EmailBalanceActor) {
+    return mintOperatorContext({
+      operatorId: actor.id,
+      role: actor.role as PlatformRole,
+      purpose: EMAIL_BALANCE_READ_PURPOSE,
+      operationClass: "read",
+    });
+  }
+
+  /** Internal tenant-admin summary: no operator — system identity. */
+  private systemCtx() {
+    return mintSystemContext({
+      job: "internal-email-balance",
+      purpose: EMAIL_BALANCE_READ_PURPOSE,
+      operationClass: "read",
+    });
+  }
 
   // ── Settings ────────────────────────────────────────────────────────
 
@@ -107,7 +179,7 @@ export class EmailBalanceService {
     return this.prisma.emailBalanceLedger.count({
       where: {
         tenantId,
-        kind: 'SEND',
+        kind: "SEND",
         createdAt: { gte: from, lt: to },
       },
     });
@@ -130,12 +202,18 @@ export class EmailBalanceService {
   async getBalance(
     tenantId: string,
     query?: { ledgerPage?: string; ledgerLimit?: string },
+    actor?: EmailBalanceActor,
   ) {
-    const tenant = await this.prisma.tenant.findUnique({
-      where: { id: tenantId },
-      select: { id: true, name: true, slug: true, status: true },
-    });
-    if (!tenant) throw new NotFoundException('Tenant not found');
+    const sqlReads = actor && this.readsEnabled() ? actor : undefined;
+    const tenant = sqlReads
+      ? await this.platformDb!.withPlatform(this.operatorCtx(sqlReads), (tx) =>
+          emailTenantHeader(tx, tenantId),
+        )
+      : await this.prisma.tenant.findUnique({
+          where: { id: tenantId },
+          select: { id: true, name: true, slug: true, status: true },
+        });
+    if (!tenant) throw new NotFoundException("Tenant not found");
     const settings = this.settings.getSaasSmtp();
     const page = Math.max(1, Number(query?.ledgerPage) || 1);
     const limit = Math.min(100, Math.max(1, Number(query?.ledgerLimit) || 20));
@@ -144,57 +222,79 @@ export class EmailBalanceService {
       now.getTime() + settings.expiry.warnDays * DAY_MS,
     );
 
-    const [account, balance, lots, ledger, ledgerTotal, topUps] =
-      await Promise.all([
-        this.prisma.tenantEmailAccount.upsert({
-          where: { tenantId },
-          create: { tenantId },
-          update: {},
-        }),
-        this.spendableBalance(tenantId),
-        this.prisma.emailBalanceLot.findMany({
-          where: { tenantId },
-          orderBy: [{ expiresAt: 'asc' }, { createdAt: 'asc' }],
-          take: 50,
-          select: {
-            id: true,
-            source: true,
-            emailsTotal: true,
-            emailsRemaining: true,
-            expiresAt: true,
-            createdAt: true,
-          },
-        }),
-        this.prisma.emailBalanceLedger.findMany({
-          where: { tenantId },
-          orderBy: { createdAt: 'desc' },
-          skip: (page - 1) * limit,
-          take: limit,
-          select: {
-            id: true,
-            kind: true,
-            delta: true,
-            balanceAfter: true,
-            reference: true,
-            note: true,
-            createdAt: true,
-          },
-        }),
-        this.prisma.emailBalanceLedger.count({ where: { tenantId } }),
-        this.prisma.emailTopUp.findMany({
-          where: { tenantId },
-          orderBy: { createdAt: 'desc' },
-          take: 5,
-          select: {
-            id: true,
-            invoiceId: true,
-            emailsGranted: true,
-            status: true,
-            createdAt: true,
-            paidAt: true,
-          },
-        }),
-      ]);
+    // The account upsert is a write (ensure-account) — pinned Prisma
+    // on both paths; only the display reads beside it convert.
+    const [account, balance, lots, ledger, ledgerTotal, topUps] = sqlReads
+      ? await Promise.all([
+          this.prisma.tenantEmailAccount.upsert({
+            where: { tenantId },
+            create: { tenantId },
+            update: {},
+          }),
+          this.platformDb!.withPlatform(this.operatorCtx(sqlReads), (tx) =>
+            emailBalanceView(tx, tenantId, { page, limit, now }),
+          ),
+        ]).then(
+          ([account, view]) =>
+            [
+              account,
+              view.balance,
+              view.lots,
+              view.ledger,
+              view.ledgerTotal,
+              view.topUps,
+            ] as const,
+        )
+      : await Promise.all([
+          this.prisma.tenantEmailAccount.upsert({
+            where: { tenantId },
+            create: { tenantId },
+            update: {},
+          }),
+          this.spendableBalance(tenantId),
+          this.prisma.emailBalanceLot.findMany({
+            where: { tenantId },
+            orderBy: [{ expiresAt: "asc" }, { createdAt: "asc" }],
+            take: 50,
+            select: {
+              id: true,
+              source: true,
+              emailsTotal: true,
+              emailsRemaining: true,
+              expiresAt: true,
+              createdAt: true,
+            },
+          }),
+          this.prisma.emailBalanceLedger.findMany({
+            where: { tenantId },
+            orderBy: { createdAt: "desc" },
+            skip: (page - 1) * limit,
+            take: limit,
+            select: {
+              id: true,
+              kind: true,
+              delta: true,
+              balanceAfter: true,
+              reference: true,
+              note: true,
+              createdAt: true,
+            },
+          }),
+          this.prisma.emailBalanceLedger.count({ where: { tenantId } }),
+          this.prisma.emailTopUp.findMany({
+            where: { tenantId },
+            orderBy: { createdAt: "desc" },
+            take: 5,
+            select: {
+              id: true,
+              invoiceId: true,
+              emailsGranted: true,
+              status: true,
+              createdAt: true,
+              paidAt: true,
+            },
+          }),
+        ]);
 
     // Prisma sorts NULL expiresAt first on ASC; FEFO order is
     // earliest-expiring first with never-expiring last.
@@ -249,16 +349,28 @@ export class EmailBalanceService {
    * (a price list, not a balance — money never appears as a balance).
    */
   async getInternalBalance(tenantId: string) {
-    const tenant = await this.prisma.tenant.findUnique({
-      where: { id: tenantId },
-      select: { id: true, currentPeriodEnd: true },
-    });
-    if (!tenant) throw new NotFoundException('Tenant not found');
     const settings = this.settings.getSaasSmtp();
     const now = new Date();
     const warnHorizon = new Date(
       now.getTime() + settings.expiry.warnDays * DAY_MS,
     );
+    if (this.readsEnabled()) {
+      const data = await this.platformDb!.withPlatform(
+        this.systemCtx(),
+        async (tx) => {
+          const tenant = await emailInternalTenant(tx, tenantId);
+          if (!tenant) return null;
+          return emailInternalBalanceData(tx, tenantId, now, warnHorizon);
+        },
+      );
+      if (!data) throw new NotFoundException("Tenant not found");
+      return this.internalBalanceWire(settings, data.balance, data.expiring);
+    }
+    const tenant = await this.prisma.tenant.findUnique({
+      where: { id: tenantId },
+      select: { id: true, currentPeriodEnd: true },
+    });
+    if (!tenant) throw new NotFoundException("Tenant not found");
     const [balance, expiring] = await Promise.all([
       this.spendableBalance(tenantId),
       this.prisma.emailBalanceLot.findMany({
@@ -267,10 +379,22 @@ export class EmailBalanceService {
           emailsRemaining: { gt: 0 },
           expiresAt: { gt: now, lte: warnHorizon },
         },
-        orderBy: { expiresAt: 'asc' },
+        orderBy: { expiresAt: "asc" },
         select: { id: true, emailsRemaining: true, expiresAt: true },
       }),
     ]);
+    return this.internalBalanceWire(settings, balance, expiring);
+  }
+
+  private internalBalanceWire(
+    settings: SaasSmtpSettings,
+    balance: number,
+    expiring: Array<{
+      id: string;
+      emailsRemaining: number;
+      expiresAt: Date | null;
+    }>,
+  ) {
     const rateConfigured = isRateConfigured(settings);
     return {
       balance,
@@ -288,7 +412,7 @@ export class EmailBalanceService {
         minimumBDT: rateConfigured ? minimumTopUpBDT(settings) : null,
         expiryMode: settings.expiry.mode,
         expiryDays:
-          settings.expiry.mode === 'FIXED_DAYS' ? settings.expiry.days : null,
+          settings.expiry.mode === "FIXED_DAYS" ? settings.expiry.days : null,
       },
     };
   }
@@ -297,32 +421,48 @@ export class EmailBalanceService {
   async topUpHistory(
     tenantId: string,
     query?: { status?: string; page?: string; limit?: string },
+    actor?: EmailBalanceActor,
   ) {
-    const tenant = await this.prisma.tenant.findUnique({
-      where: { id: tenantId },
-      select: { id: true },
-    });
-    if (!tenant) throw new NotFoundException('Tenant not found');
-    const status = (query?.status ?? '').toUpperCase();
-    if (status && !['PENDING', 'PAID', 'VOID'].includes(status)) {
-      throw new BadRequestException('Unknown top-up status');
+    const sqlReads = actor && this.readsEnabled() ? actor : undefined;
+    const tenant = sqlReads
+      ? await this.platformDb!.withPlatform(this.operatorCtx(sqlReads), (tx) =>
+          emailTenantHeader(tx, tenantId),
+        )
+      : await this.prisma.tenant.findUnique({
+          where: { id: tenantId },
+          select: { id: true },
+        });
+    if (!tenant) throw new NotFoundException("Tenant not found");
+    const status = (query?.status ?? "").toUpperCase();
+    if (status && !["PENDING", "PAID", "VOID"].includes(status)) {
+      throw new BadRequestException("Unknown top-up status");
     }
     const page = Math.max(1, Number(query?.page) || 1);
     const limit = Math.min(100, Math.max(1, Number(query?.limit) || 20));
-    const where: { tenantId: string; status?: 'PENDING' | 'PAID' | 'VOID' } = {
+    const where: { tenantId: string; status?: "PENDING" | "PAID" | "VOID" } = {
       tenantId,
     };
-    if (status) where.status = status as 'PENDING' | 'PAID' | 'VOID';
-    const [data, total] = await this.prisma.$transaction([
-      this.prisma.emailTopUp.findMany({
-        where,
-        orderBy: { createdAt: 'desc' },
-        skip: (page - 1) * limit,
-        take: limit,
-        include: { invoice: { select: { id: true, number: true, status: true } } },
-      }),
-      this.prisma.emailTopUp.count({ where }),
-    ]);
+    if (status) where.status = status as "PENDING" | "PAID" | "VOID";
+    const [data, total] = sqlReads
+      ? await this.platformDb!.withPlatform(this.operatorCtx(sqlReads), (tx) =>
+          emailTopUpHistory(tx, tenantId, {
+            status: status || undefined,
+            page,
+            limit,
+          }),
+        ).then((r) => [r.data, r.total] as const)
+      : await this.prisma.$transaction([
+          this.prisma.emailTopUp.findMany({
+            where,
+            orderBy: { createdAt: "desc" },
+            skip: (page - 1) * limit,
+            take: limit,
+            include: {
+              invoice: { select: { id: true, number: true, status: true } },
+            },
+          }),
+          this.prisma.emailTopUp.count({ where }),
+        ]);
     return {
       data,
       meta: {
@@ -335,41 +475,48 @@ export class EmailBalanceService {
   }
 
   /** Console overview widget data: tenants at/near zero, lots expiring in 7 days, top-up volume. */
-  async overview() {
+  async overview(actor?: EmailBalanceActor) {
     const settings = this.settings.getSaasSmtp();
     const threshold = settings.lowBalanceThreshold;
     const now = new Date();
     const weekOut = new Date(now.getTime() + 7 * DAY_MS);
-    const [lowAccounts, expiring, volume] = await Promise.all([
-      this.prisma.tenantEmailAccount.findMany({
-        where: { balanceCached: { lte: threshold } },
-        orderBy: { balanceCached: 'asc' },
-        take: 50,
-        include: {
-          tenant: { select: { id: true, slug: true, name: true, status: true } },
-        },
-      }),
-      this.prisma.emailBalanceLot.findMany({
-        where: {
-          emailsRemaining: { gt: 0 },
-          expiresAt: { gt: now, lte: weekOut },
-        },
-        orderBy: { expiresAt: 'asc' },
-        take: 50,
-        include: {
-          tenant: { select: { id: true, slug: true, name: true } },
-        },
-      }),
-      this.prisma.emailTopUp.aggregate({
-        _count: { id: true },
-        _sum: { emailsGranted: true, amountBDT: true },
-        where: { status: 'PAID' },
-      }),
-    ]);
+    const sqlReads = actor && this.readsEnabled() ? actor : undefined;
+    const [lowAccounts, expiring, volume] = sqlReads
+      ? await this.platformDb!.withPlatform(this.operatorCtx(sqlReads), (tx) =>
+          emailOverviewData(tx, { threshold, now, weekOut }),
+        ).then((r) => [r.lowAccounts, r.expiring, r.volume] as const)
+      : await Promise.all([
+          this.prisma.tenantEmailAccount.findMany({
+            where: { balanceCached: { lte: threshold } },
+            orderBy: { balanceCached: "asc" },
+            take: 50,
+            include: {
+              tenant: {
+                select: { id: true, slug: true, name: true, status: true },
+              },
+            },
+          }),
+          this.prisma.emailBalanceLot.findMany({
+            where: {
+              emailsRemaining: { gt: 0 },
+              expiresAt: { gt: now, lte: weekOut },
+            },
+            orderBy: { expiresAt: "asc" },
+            take: 50,
+            include: {
+              tenant: { select: { id: true, slug: true, name: true } },
+            },
+          }),
+          this.prisma.emailTopUp.aggregate({
+            _count: { id: true },
+            _sum: { emailsGranted: true, amountBDT: true },
+            where: { status: "PAID" },
+          }),
+        ]);
     return {
       threshold,
       lowBalanceTenants: lowAccounts
-        .filter((a) => a.tenant.status !== 'DELETED')
+        .filter((a) => a.tenant.status !== "DELETED")
         .map((a) => ({
           tenantId: a.tenant.id,
           slug: a.tenant.slug,
@@ -432,7 +579,7 @@ export class EmailBalanceService {
       const lot = await tx.emailBalanceLot.create({
         data: {
           tenantId,
-          source: 'FREE_GRANT',
+          source: "FREE_GRANT",
           emailsTotal: emails,
           emailsRemaining: emails,
           expiresAt,
@@ -443,10 +590,10 @@ export class EmailBalanceService {
         data: {
           tenantId,
           lotId: lot.id,
-          kind: 'GRANT',
+          kind: "GRANT",
           delta: emails,
           balanceAfter,
-          reference: 'free-grant',
+          reference: "free-grant",
         },
       });
       await tx.tenantEmailAccount.update({
@@ -479,19 +626,18 @@ export class EmailBalanceService {
     duplicate?: boolean;
   }> {
     if (!Number.isInteger(count) || count <= 0) {
-      throw new BadRequestException('count must be a positive integer');
+      throw new BadRequestException("count must be a positive integer");
     }
     try {
       return await this.consumeOnce(tenantId, count, reference);
     } catch (error: any) {
       // A concurrent retry slipped past the idempotency check and hit
       // the partial unique index — resolve it as the duplicate it is.
-      if (error?.code === 'P2002') {
-        const existing =
-          await this.prisma.emailBalanceLedger.findFirst({
-            where: { tenantId, kind: 'SEND', reference },
-            select: { id: true },
-          });
+      if (error?.code === "P2002") {
+        const existing = await this.prisma.emailBalanceLedger.findFirst({
+          where: { tenantId, kind: "SEND", reference },
+          select: { id: true },
+        });
         if (existing) {
           return {
             allowed: true,
@@ -514,7 +660,7 @@ export class EmailBalanceService {
     const result = await this.prisma.$transaction(async (tx) => {
       await this.ensureAccount(tx, tenantId);
       const existing = await tx.emailBalanceLedger.findFirst({
-        where: { tenantId, kind: 'SEND', reference },
+        where: { tenantId, kind: "SEND", reference },
         select: { id: true },
       });
       if (existing) {
@@ -534,7 +680,7 @@ export class EmailBalanceService {
       }
 
       const drained = await this.drainLots(tx, tenantId, count, {
-        kind: 'SEND',
+        kind: "SEND",
         reference,
       });
       if (!drained.allowed) {
@@ -599,7 +745,7 @@ export class EmailBalanceService {
     tx: Tx,
     tenantId: string,
     count: number,
-    opts: { kind: 'SEND' | 'ADJUSTMENT'; reference?: string; note?: string },
+    opts: { kind: "SEND" | "ADJUSTMENT"; reference?: string; note?: string },
   ): Promise<{
     allowed: boolean;
     remaining: number;
@@ -696,21 +842,21 @@ export class EmailBalanceService {
       where: { id: tenantId },
       select: { id: true, status: true, currentPeriodEnd: true },
     });
-    if (!tenant) throw new NotFoundException('Tenant not found');
-    if (tenant.status === 'DELETED' || tenant.status === 'CANCELLED') {
+    if (!tenant) throw new NotFoundException("Tenant not found");
+    if (tenant.status === "DELETED" || tenant.status === "CANCELLED") {
       throw new BadRequestException(
-        'Cannot create a top-up for a deleted or cancelled tenant',
+        "Cannot create a top-up for a deleted or cancelled tenant",
       );
     }
     const settings = this.settings.getSaasSmtp();
     if (!isRateConfigured(settings)) {
       throw new BadRequestException(
-        'SaaS SMTP rate is not configured — set the rate before creating a top-up',
+        "SaaS SMTP rate is not configured — set the rate before creating a top-up",
       );
     }
     const amount = round2(amountBDT);
     if (!Number.isFinite(amount) || amount <= 0) {
-      throw new BadRequestException('amountBDT must be a positive number');
+      throw new BadRequestException("amountBDT must be a positive number");
     }
     if (!isValidTopUpAmount(amount, settings)) {
       const minimum = minimumTopUpBDT(settings);
@@ -731,13 +877,13 @@ export class EmailBalanceService {
         tenantId,
         lines: [
           {
-            description: `Email top-up — ${emailsGranted.toLocaleString('en-US')} emails`,
+            description: `Email top-up — ${emailsGranted.toLocaleString("en-US")} emails`,
             quantity: 1,
             unitPrice: amount,
           },
         ],
         taxRatePercent: 0,
-        notes: 'Non-refundable — unused emails are not refunded.',
+        notes: "Non-refundable — unused emails are not refunded.",
       },
       actorId,
     );
@@ -757,12 +903,12 @@ export class EmailBalanceService {
       });
       await tx.invoice.update({
         where: { id: invoice.id },
-        data: { kind: 'TOPUP' },
+        data: { kind: "TOPUP" },
       });
-      if (invoice.status === 'PAID') {
+      if (invoice.status === "PAID") {
         await this.creditTopUp(tx, {
           id: invoice.id,
-          status: 'PAID',
+          status: "PAID",
           number: invoice.number,
         });
       }
@@ -772,8 +918,8 @@ export class EmailBalanceService {
     await this.audit.record({
       actorId,
       tenantId,
-      action: 'email.topup.create',
-      entity: 'EmailTopUp',
+      action: "email.topup.create",
+      entity: "EmailTopUp",
       entityId: topUp.id,
       after: {
         invoiceId: invoice.id,
@@ -813,14 +959,14 @@ export class EmailBalanceService {
     tx: Tx,
     invoice: { id: string; status: string; number?: string },
   ): Promise<{ topUpId: string; emailsGranted: number } | null> {
-    if (invoice.status !== 'PAID') return null;
+    if (invoice.status !== "PAID") return null;
     const topUp = await tx.emailTopUp.findUnique({
       where: { invoiceId: invoice.id },
     });
-    if (!topUp || topUp.status !== 'PENDING') return null;
+    if (!topUp || topUp.status !== "PENDING") return null;
     const claimed = await tx.emailTopUp.updateMany({
-      where: { id: topUp.id, status: 'PENDING' },
-      data: { status: 'PAID', paidAt: new Date() },
+      where: { id: topUp.id, status: "PENDING" },
+      data: { status: "PAID", paidAt: new Date() },
     });
     if (claimed.count === 0) return null;
 
@@ -839,7 +985,7 @@ export class EmailBalanceService {
     const lot = await tx.emailBalanceLot.create({
       data: {
         tenantId: topUp.tenantId,
-        source: 'TOPUP',
+        source: "TOPUP",
         emailsTotal: topUp.emailsGranted,
         emailsRemaining: topUp.emailsGranted,
         expiresAt,
@@ -851,7 +997,7 @@ export class EmailBalanceService {
       data: {
         tenantId: topUp.tenantId,
         lotId: lot.id,
-        kind: 'GRANT',
+        kind: "GRANT",
         delta: topUp.emailsGranted,
         balanceAfter,
         reference: invoice.number ?? invoice.id,
@@ -886,18 +1032,18 @@ export class EmailBalanceService {
     actorId?: string,
   ): Promise<{ balance: number; delta: number; lotId: string | null }> {
     if (!Number.isInteger(delta) || delta === 0) {
-      throw new BadRequestException('delta must be a non-zero integer');
+      throw new BadRequestException("delta must be a non-zero integer");
     }
     if (!reason?.trim() || reason.trim().length > 500) {
       throw new BadRequestException(
-        'reason is required (at most 500 characters)',
+        "reason is required (at most 500 characters)",
       );
     }
     const tenant = await this.prisma.tenant.findUnique({
       where: { id: tenantId },
       select: { id: true },
     });
-    if (!tenant) throw new NotFoundException('Tenant not found');
+    if (!tenant) throw new NotFoundException("Tenant not found");
     const settings = this.settings.getSaasSmtp();
     const note = reason.trim();
 
@@ -907,7 +1053,7 @@ export class EmailBalanceService {
         const lot = await tx.emailBalanceLot.create({
           data: {
             tenantId,
-            source: 'ADJUSTMENT',
+            source: "ADJUSTMENT",
             emailsTotal: delta,
             emailsRemaining: delta,
             expiresAt: null,
@@ -918,7 +1064,7 @@ export class EmailBalanceService {
           data: {
             tenantId,
             lotId: lot.id,
-            kind: 'ADJUSTMENT',
+            kind: "ADJUSTMENT",
             delta,
             balanceAfter,
             note,
@@ -940,7 +1086,7 @@ export class EmailBalanceService {
         };
       }
       const drained = await this.drainLots(tx, tenantId, -delta, {
-        kind: 'ADJUSTMENT',
+        kind: "ADJUSTMENT",
         note,
       });
       if (!drained.allowed) {
@@ -958,8 +1104,8 @@ export class EmailBalanceService {
     await this.audit.record({
       actorId,
       tenantId,
-      action: 'email.balance.adjust',
-      entity: 'TenantEmailAccount',
+      action: "email.balance.adjust",
+      entity: "TenantEmailAccount",
       entityId: tenantId,
       before: { balance: result.before },
       after: { balance: result.balance, delta, reason: note },
@@ -991,26 +1137,26 @@ export class EmailBalanceService {
   }): Promise<{
     sent: boolean;
     reason?:
-      | 'email_balance_exhausted'
-      | 'saas_smtp_disabled'
-      | 'tenant_suspended'
-      | 'platform_smtp_unconfigured'
-      | 'send_failed';
+      | "email_balance_exhausted"
+      | "saas_smtp_disabled"
+      | "tenant_suspended"
+      | "platform_smtp_unconfigured"
+      | "send_failed";
     remaining: number;
   }> {
     const tenant = await this.prisma.tenant.findUnique({
       where: { id: input.tenantId },
       select: { id: true, name: true, status: true },
     });
-    if (!tenant) throw new NotFoundException('Tenant not found');
+    if (!tenant) throw new NotFoundException("Tenant not found");
     if (
-      tenant.status === 'SUSPENDED' ||
-      tenant.status === 'CANCELLED' ||
-      tenant.status === 'DELETED'
+      tenant.status === "SUSPENDED" ||
+      tenant.status === "CANCELLED" ||
+      tenant.status === "DELETED"
     ) {
       return {
         sent: false,
-        reason: 'tenant_suspended',
+        reason: "tenant_suspended",
         remaining: await this.spendableBalance(input.tenantId),
       };
     }
@@ -1018,32 +1164,28 @@ export class EmailBalanceService {
     // settings cache falls back to defaults when the row is missing, so
     // the row itself is checked here, not the cached value.)
     const settingRow = await this.prisma.platformSetting.findUnique({
-      where: { key: 'saas_smtp' },
+      where: { key: "saas_smtp" },
     });
     if (!settingRow) {
       return {
         sent: false,
-        reason: 'saas_smtp_disabled',
+        reason: "saas_smtp_disabled",
         remaining: await this.spendableBalance(input.tenantId),
       };
     }
     if (!this.mail.isConfigured()) {
       return {
         sent: false,
-        reason: 'platform_smtp_unconfigured',
+        reason: "platform_smtp_unconfigured",
         remaining: await this.spendableBalance(input.tenantId),
       };
     }
 
-    const consumed = await this.consume(
-      input.tenantId,
-      1,
-      input.reference,
-    );
+    const consumed = await this.consume(input.tenantId, 1, input.reference);
     if (!consumed.allowed) {
       return {
         sent: false,
-        reason: 'email_balance_exhausted',
+        reason: "email_balance_exhausted",
         remaining: consumed.remaining,
       };
     }
@@ -1061,7 +1203,11 @@ export class EmailBalanceService {
       this.logger.error(
         `SaaS relay send failed after consume for tenant ${input.tenantId} (ref ${input.reference}): ${error instanceof Error ? error.message : String(error)}`,
       );
-      return { sent: false, reason: 'send_failed', remaining: consumed.remaining };
+      return {
+        sent: false,
+        reason: "send_failed",
+        remaining: consumed.remaining,
+      };
     }
 
     // Metering is best-effort: a metering failure must never fail a
@@ -1115,7 +1261,7 @@ export class EmailBalanceService {
   }> {
     const lots = await this.prisma.emailBalanceLot.findMany({
       where: { expiresAt: { lte: now }, emailsRemaining: { gt: 0 } },
-      orderBy: { expiresAt: 'asc' },
+      orderBy: { expiresAt: "asc" },
       take: batchSize,
       select: { id: true, tenantId: true, emailsRemaining: true },
     });
@@ -1161,7 +1307,7 @@ export class EmailBalanceService {
             data: {
               tenantId,
               lotId: lot.id,
-              kind: 'EXPIRE',
+              kind: "EXPIRE",
               delta: -fresh.emailsRemaining,
               balanceAfter: running,
               reference: lot.id,
@@ -1184,8 +1330,8 @@ export class EmailBalanceService {
         tenantsAffected += 1;
         await this.audit.record({
           tenantId,
-          action: 'email.balance.expire',
-          entity: 'TenantEmailAccount',
+          action: "email.balance.expire",
+          entity: "TenantEmailAccount",
           entityId: tenantId,
           after: {
             lotsExpired: expired.lotsCount,
@@ -1216,7 +1362,7 @@ export class EmailBalanceService {
         expiresAt: { gt: now, lte: horizon },
         emailsRemaining: { gt: 0 },
       },
-      orderBy: { expiresAt: 'asc' },
+      orderBy: { expiresAt: "asc" },
       take: batchSize,
       include: {
         tenant: {
@@ -1226,7 +1372,7 @@ export class EmailBalanceService {
     });
     let warningsSent = 0;
     for (const lot of lots) {
-      if (lot.tenant.status === 'DELETED' || !lot.expiresAt) continue;
+      if (lot.tenant.status === "DELETED" || !lot.expiresAt) continue;
       const sent = await this.prisma.invoiceReminder.findUnique({
         where: {
           tenantId_kind_referenceId: {
@@ -1261,7 +1407,7 @@ export class EmailBalanceService {
       } catch (error: any) {
         // A concurrent tick warned first — the mail went out once
         // (or twice in the race window); the row now dedupes the rest.
-        if (error?.code !== 'P2002') throw error;
+        if (error?.code !== "P2002") throw error;
         continue;
       }
       warningsSent += 1;
@@ -1280,7 +1426,7 @@ export class EmailBalanceService {
   ): Promise<{ checked: number; drifted: number }> {
     const accounts = await this.prisma.tenantEmailAccount.findMany({
       take: batchSize,
-      orderBy: { tenantId: 'asc' },
+      orderBy: { tenantId: "asc" },
     });
     let drifted = 0;
     for (const account of accounts) {
@@ -1303,10 +1449,10 @@ export class EmailBalanceService {
         await tx.emailBalanceLedger.create({
           data: {
             tenantId: account.tenantId,
-            kind: 'ADJUSTMENT',
+            kind: "ADJUSTMENT",
             delta,
             balanceAfter: actual,
-            note: 'reconcile: cache drift correction',
+            note: "reconcile: cache drift correction",
           },
         });
       });

@@ -50,6 +50,7 @@ export class MediaController {
   @Get()
   @Roles(...READ_ROLES)
   list(
+    @CurrentPlatformUser() user: { id: string; role: string } | undefined,
     @Query('q') q?: string,
     @Query('kind') kind?: string,
     @Query('folder') folder?: string,
@@ -57,34 +58,41 @@ export class MediaController {
     @Query('limit') limit?: string,
     @Query('offset') offset?: string,
   ) {
-    return this.media.list({
-      q,
-      kind,
-      folder,
-      mimes: mime ? mime.split(',') : undefined,
-      limit: limit === undefined ? undefined : Number(limit),
-      offset: offset === undefined ? undefined : Number(offset),
-    });
+    return this.media.list(
+      {
+        q,
+        kind,
+        folder,
+        mimes: mime ? mime.split(',') : undefined,
+        limit: limit === undefined ? undefined : Number(limit),
+        offset: offset === undefined ? undefined : Number(offset),
+      },
+      user,
+    );
   }
 
   // NOTE: 'folders', 'stats' and 'storage' must be declared BEFORE
   // ':id' or they match the :id route and fail the UUID pipe.
   @Get('folders')
   @Roles(...READ_ROLES)
-  folders() {
-    return this.media.listFolders();
+  folders(
+    @CurrentPlatformUser() user?: { id: string; role: string },
+  ) {
+    return this.media.listFolders(user);
   }
 
   @Get('stats')
   @Roles(...READ_ROLES)
-  stats() {
-    return this.media.stats();
+  stats(@CurrentPlatformUser() user?: { id: string; role: string }) {
+    return this.media.stats(user);
   }
 
   @Get('storage')
   @Roles(...READ_ROLES)
-  storageSettings() {
-    return this.storage.getSettings();
+  storageSettings(
+    @CurrentPlatformUser() user?: { id: string; role: string },
+  ) {
+    return this.storage.getSettings(user);
   }
 
   @Put('storage')
@@ -108,14 +116,20 @@ export class MediaController {
 
   @Get(':id')
   @Roles(...READ_ROLES)
-  detail(@Param('id', ParseUUIDPipe) id: string) {
-    return this.media.detail(id);
+  detail(
+    @Param('id', ParseUUIDPipe) id: string,
+    @CurrentPlatformUser() user?: { id: string; role: string },
+  ) {
+    return this.media.detail(id, user);
   }
 
   @Get(':id/usage')
   @Roles(...READ_ROLES)
-  usage(@Param('id', ParseUUIDPipe) id: string) {
-    return this.media.usage(id);
+  usage(
+    @Param('id', ParseUUIDPipe) id: string,
+    @CurrentPlatformUser() user?: { id: string; role: string },
+  ) {
+    return this.media.usage(id, user);
   }
 
   @Post()

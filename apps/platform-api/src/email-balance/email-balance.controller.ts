@@ -7,14 +7,14 @@ import {
   Post,
   Query,
   UseGuards,
-} from '@nestjs/common';
-import { CurrentPlatformUser } from '../auth/current-platform-user.decorator';
-import { ConsoleAuthModeGuard } from '../auth/console-auth-mode.guard';
-import { READ_ROLES, Roles } from '../auth/roles.decorator';
-import { RolesGuard } from '../auth/roles.guard';
-import { AdjustBalanceDto } from './dto/adjust-balance.dto';
-import { CreateTopUpDto } from './dto/create-top-up.dto';
-import { EmailBalanceService } from './email-balance.service';
+} from "@nestjs/common";
+import { CurrentPlatformUser } from "../auth/current-platform-user.decorator";
+import { ConsoleAuthModeGuard } from "../auth/console-auth-mode.guard";
+import { READ_ROLES, Roles } from "../auth/roles.decorator";
+import { RolesGuard } from "../auth/roles.guard";
+import { AdjustBalanceDto } from "./dto/adjust-balance.dto";
+import { CreateTopUpDto } from "./dto/create-top-up.dto";
+import { EmailBalanceService } from "./email-balance.service";
 
 /**
  * Console email-balance endpoints (smtp-balance-design.md §12.1).
@@ -22,43 +22,45 @@ import { EmailBalanceService } from './email-balance.service';
  * money-visibility test). The top-up history endpoint is operator-only
  * and carries the payment amounts.
  */
-@Controller('tenants/:tenantId')
+@Controller("tenants/:tenantId")
 @UseGuards(ConsoleAuthModeGuard, RolesGuard)
 export class EmailBalanceController {
   constructor(private readonly emailBalance: EmailBalanceService) {}
 
-  @Get('email-balance')
+  @Get("email-balance")
   @Roles(...READ_ROLES)
   getBalance(
-    @Param('tenantId', ParseUUIDPipe) tenantId: string,
+    @Param("tenantId", ParseUUIDPipe) tenantId: string,
     @Query() query: { ledgerPage?: string; ledgerLimit?: string },
+    @CurrentPlatformUser() user?: { id: string; role: string },
   ) {
-    return this.emailBalance.getBalance(tenantId, query);
+    return this.emailBalance.getBalance(tenantId, query, user);
   }
 
-  @Post('email-topups')
-  @Roles('SUPERADMIN', 'BILLING')
+  @Post("email-topups")
+  @Roles("SUPERADMIN", "BILLING")
   createTopUp(
-    @Param('tenantId', ParseUUIDPipe) tenantId: string,
+    @Param("tenantId", ParseUUIDPipe) tenantId: string,
     @Body() dto: CreateTopUpDto,
     @CurrentPlatformUser() user?: { id: string },
   ) {
     return this.emailBalance.createTopUp(tenantId, dto.amountBDT, user?.id);
   }
 
-  @Get('email-topups')
+  @Get("email-topups")
   @Roles(...READ_ROLES)
   topUpHistory(
-    @Param('tenantId', ParseUUIDPipe) tenantId: string,
+    @Param("tenantId", ParseUUIDPipe) tenantId: string,
     @Query() query: { status?: string; page?: string; limit?: string },
+    @CurrentPlatformUser() user?: { id: string; role: string },
   ) {
-    return this.emailBalance.topUpHistory(tenantId, query);
+    return this.emailBalance.topUpHistory(tenantId, query, user);
   }
 
-  @Post('email-balance/adjust')
-  @Roles('SUPERADMIN')
+  @Post("email-balance/adjust")
+  @Roles("SUPERADMIN")
   adjustBalance(
-    @Param('tenantId', ParseUUIDPipe) tenantId: string,
+    @Param("tenantId", ParseUUIDPipe) tenantId: string,
     @Body() dto: AdjustBalanceDto,
     @CurrentPlatformUser() user?: { id: string },
   ) {
@@ -72,14 +74,14 @@ export class EmailBalanceController {
 }
 
 /** Console overview widget data (GET /email-balance/overview). */
-@Controller('email-balance')
+@Controller("email-balance")
 @UseGuards(ConsoleAuthModeGuard, RolesGuard)
 export class EmailBalanceOverviewController {
   constructor(private readonly emailBalance: EmailBalanceService) {}
 
-  @Get('overview')
+  @Get("overview")
   @Roles(...READ_ROLES)
-  overview() {
-    return this.emailBalance.overview();
+  overview(@CurrentPlatformUser() user?: { id: string; role: string }) {
+    return this.emailBalance.overview(user);
   }
 }

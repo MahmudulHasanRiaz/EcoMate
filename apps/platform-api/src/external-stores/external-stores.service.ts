@@ -6,16 +6,49 @@ import {
   NotFoundException,
   OnModuleDestroy,
   OnModuleInit,
-} from '@nestjs/common';
-import { AuditService } from '../common/audit.service';
-import { PlatformPrismaService } from '../prisma/prisma.service';
+  Optional,
+} from "@nestjs/common";
+import { AuditService } from "../common/audit.service";
+import {
+  ClosureFlagsService,
+  InjectClosureFlags,
+  InjectPlatformDatabase,
+  PlatformDatabaseService,
+  mintSystemContext,
+  type PlatformClosureKey,
+  type PlatformPurpose,
+} from "../database";
+import { PlatformPrismaService } from "../prisma/prisma.service";
 import {
   ClaimBindingDto,
   type StoreProviderSlug,
-} from './dto/claim-binding.dto';
-import type { SyncReportDto } from './dto/sync-report.dto';
-import type { SettableBindingStatus } from './dto/update-binding-status.dto';
-import { correlationHeaders } from '../observability/request-context';
+} from "./dto/claim-binding.dto";
+import type { SyncReportDto } from "./dto/sync-report.dto";
+import type { SettableBindingStatus } from "./dto/update-binding-status.dto";
+import { correlationHeaders } from "../observability/request-context";
+import {
+  resolveBindingByProviderDomain,
+  resolveBindingByStoreId,
+} from "./external-stores.drizzle";
+
+/**
+ * Coordinator registration pending (shared files, P3 integration):
+ * closure 'external-stores.reads' in closure-flags.registry,
+ * purpose 'external-stores.read' in PLATFORM_PURPOSES +
+ * PLATFORM_PURPOSE_ROLES (PLATFORM_READ_ROLES) +
+ * PLATFORM_PURPOSE_DEFAULT_OPERATION_CLASS ('read') +
+ * context.ts assertOperationClass (['read']), and env
+ * PLATFORM_DRIZZLE_CLOSURE_EXTERNAL_STORES_READS pass-throughs
+ * (compose/.env.example/platform .env.example/portainer), default
+ * OFF. Registration must land in the same integration commit:
+ * until then isEnabled throws on the unknown key in dev/test
+ * (warn + Prisma in production) and mint throws on the unknown
+ * purpose — both fail closed, never silently enable. The casts
+ * below only keep this batch compilable in parallel; remove them
+ * at registration.
+ */
+const READS_CLOSURE = "external-stores.reads" as PlatformClosureKey;
+const READ_PURPOSE = "external-stores.read" as PlatformPurpose;
 
 /** A PENDING binding that never completes expires after 10 minutes (§3.4). */
 export const PENDING_BINDING_TTL_MS = 10 * 60_000;
@@ -23,9 +56,9 @@ export const PENDING_BINDING_TTL_MS = 10 * 60_000;
 const PENDING_SWEEP_INTERVAL_MS = 60_000;
 
 /** Generic 409 for any claim collision — no identifying data (§3.12.5). */
-export const STORE_ALREADY_BOUND = 'STORE_ALREADY_BOUND';
+export const STORE_ALREADY_BOUND = "STORE_ALREADY_BOUND";
 /** Generic 404 for any unknown binding — no oracle for store ids (§3.3). */
-const BINDING_NOT_FOUND = 'External store not found';
+const BINDING_NOT_FOUND = "External store not found";
 
 /** Backend call timeout — same value as the tenant-lifecycle purge hook. */
 const FETCH_TIMEOUT_MS = 30_000;
@@ -33,9 +66,9 @@ const FETCH_TIMEOUT_MS = 30_000;
 /** Tenant-backend base URL — same shape as tenant-lifecycle.service.ts. */
 function apiBase(): string {
   const configured = (
-    process.env.TENANT_BACKEND_URL || 'http://tenant-api:4000/api'
-  ).replace(/\/+$/, '');
-  return configured.endsWith('/api') ? configured : `${configured}/api`;
+    process.env.TENANT_BACKEND_URL || "http://tenant-api:4000/api"
+  ).replace(/\/+$/, "");
+  return configured.endsWith("/api") ? configured : `${configured}/api`;
 }
 
 /**
@@ -63,7 +96,34 @@ export class ExternalStoresService implements OnModuleInit, OnModuleDestroy {
   constructor(
     private readonly prisma: PlatformPrismaService,
     private readonly audit: AuditService,
+    // Platform P3-C dual-path (flag OFF = Prisma byte-identical).
+    // Optional for direct-construction specs; Nest injects once the
+    // coordinator imports PlatformDatabaseModule + ClosureFlagsModule
+    // and registers the closure/purpose (see READS_CLOSURE note).
+    @Optional()
+    @InjectPlatformDatabase()
+    private readonly platformDb?: PlatformDatabaseService,
+    @Optional()
+    @InjectClosureFlags()
+    private readonly closureFlags?: ClosureFlagsService,
   ) {}
+
+  private readsEnabled(): boolean {
+    return !!(this.platformDb && this.closureFlags?.isEnabled(READS_CLOSURE));
+  }
+
+  /**
+   * Internal tenant-backend resolve: service-token caller, no
+   * operator — system identity, never a fake operator (D2). The
+   * tenant is unknown until the lookup returns, so no tenantIds.
+   */
+  private internalCtx() {
+    return mintSystemContext({
+      job: "internal-external-stores",
+      purpose: READ_PURPOSE,
+      operationClass: "read",
+    });
+  }
 
   onModuleInit(): void {
     // PENDING sweep: a platform-api interval (build decision — the
@@ -109,6 +169,14 @@ export class ExternalStoresService implements OnModuleInit, OnModuleDestroy {
     tenantId: string;
     status: string;
   }> {
+    if (this.readsEnabled()) {
+      const binding = await this.platformDb!.withPlatform(
+        this.internalCtx(),
+        (tx) => resolveBindingByStoreId(tx, storeId),
+      );
+      if (!binding) throw new NotFoundException(BINDING_NOT_FOUND);
+      return { tenantId: binding.tenantId, status: binding.status };
+    }
     const binding = await this.prisma.tenantExternalStoreBinding.findUnique({
       where: { storeId },
       select: { tenantId: true, status: true },
@@ -128,6 +196,14 @@ export class ExternalStoresService implements OnModuleInit, OnModuleDestroy {
   ): Promise<{ tenantId: string; status: string }> {
     const domainNormalised = this.normaliseDomain(domain);
     if (!domainNormalised) throw new NotFoundException(BINDING_NOT_FOUND);
+    if (this.readsEnabled()) {
+      const binding = await this.platformDb!.withPlatform(
+        this.internalCtx(),
+        (tx) => resolveBindingByProviderDomain(tx, provider, domainNormalised),
+      );
+      if (!binding) throw new NotFoundException(BINDING_NOT_FOUND);
+      return { tenantId: binding.tenantId, status: binding.status };
+    }
     const binding = await this.prisma.tenantExternalStoreBinding.findFirst({
       where: { provider, domainNormalised },
       select: { tenantId: true, status: true },
@@ -154,7 +230,7 @@ export class ExternalStoresService implements OnModuleInit, OnModuleDestroy {
       where: { id: dto.tenantId },
       select: { id: true },
     });
-    if (!tenant) throw new NotFoundException('Tenant not found');
+    if (!tenant) throw new NotFoundException("Tenant not found");
 
     const data = {
       storeId: dto.storeId,
@@ -167,17 +243,16 @@ export class ExternalStoresService implements OnModuleInit, OnModuleDestroy {
     try {
       return await this.prisma.tenantExternalStoreBinding.create({ data });
     } catch (err: any) {
-      if (err?.code !== 'P2002') throw err;
+      if (err?.code !== "P2002") throw err;
       // Idempotent retry (same tenant + storeId + fingerprint, PENDING).
-      const existing =
-        await this.prisma.tenantExternalStoreBinding.findUnique({
-          where: { storeId: dto.storeId },
-        });
+      const existing = await this.prisma.tenantExternalStoreBinding.findUnique({
+        where: { storeId: dto.storeId },
+      });
       if (
         existing &&
         existing.tenantId === dto.tenantId &&
         existing.identityFingerprint === data.identityFingerprint &&
-        existing.status === 'PENDING'
+        existing.status === "PENDING"
       ) {
         return existing;
       }
@@ -192,9 +267,11 @@ export class ExternalStoresService implements OnModuleInit, OnModuleDestroy {
    * way; disconnect (status update) or operator force-unbind covers
    * those paths.
    */
-  async release(storeId: string): Promise<{ released: boolean; storeId: string }> {
+  async release(
+    storeId: string,
+  ): Promise<{ released: boolean; storeId: string }> {
     const deleted = await this.prisma.tenantExternalStoreBinding.deleteMany({
-      where: { storeId, status: 'PENDING' },
+      where: { storeId, status: "PENDING" },
     });
     if (deleted.count === 0) throw new NotFoundException(BINDING_NOT_FOUND);
     return { released: true, storeId };
@@ -218,9 +295,7 @@ export class ExternalStoresService implements OnModuleInit, OnModuleDestroy {
       where: { storeId },
       data: {
         lastSyncAt: dto.lastSyncAt ? new Date(dto.lastSyncAt) : new Date(),
-        ...(dto.lastError !== undefined
-          ? { lastError: dto.lastError }
-          : {}),
+        ...(dto.lastError !== undefined ? { lastError: dto.lastError } : {}),
       },
     });
     if (updated.count === 0) throw new NotFoundException(BINDING_NOT_FOUND);
@@ -238,7 +313,7 @@ export class ExternalStoresService implements OnModuleInit, OnModuleDestroy {
   async expirePendingBindings(): Promise<{ expired: number }> {
     const cutoff = new Date(Date.now() - PENDING_BINDING_TTL_MS);
     const deleted = await this.prisma.tenantExternalStoreBinding.deleteMany({
-      where: { status: 'PENDING', createdAt: { lt: cutoff } },
+      where: { status: "PENDING", createdAt: { lt: cutoff } },
     });
     if (deleted.count > 0) {
       this.logger.log(
@@ -276,8 +351,8 @@ export class ExternalStoresService implements OnModuleInit, OnModuleDestroy {
     await this.audit.record({
       actorId,
       tenantId,
-      action: 'tenant.external_store.unbind',
-      entity: 'TenantExternalStoreBinding',
+      action: "tenant.external_store.unbind",
+      entity: "TenantExternalStoreBinding",
       entityId: storeId,
       before: {
         provider: binding.provider,
@@ -307,22 +382,22 @@ export class ExternalStoresService implements OnModuleInit, OnModuleDestroy {
       where: { id: tenantId },
       select: { slug: true },
     });
-    if (!tenant) throw new NotFoundException('Tenant not found');
+    if (!tenant) throw new NotFoundException("Tenant not found");
 
     const secret = process.env.INTERNAL_SERVICE_SECRET;
     if (!secret) {
       throw new BadGatewayException(
-        'INTERNAL_SERVICE_SECRET is not configured; external-store force-unbind is unavailable',
+        "INTERNAL_SERVICE_SECRET is not configured; external-store force-unbind is unavailable",
       );
     }
     try {
       const response = await fetch(
         `${apiBase()}/internal/stores/${storeId}/release-identity`,
         {
-          method: 'POST',
+          method: "POST",
           headers: {
-            'content-type': 'application/json',
-            'x-platform-service-token': secret,
+            "content-type": "application/json",
+            "x-platform-service-token": secret,
             ...correlationHeaders(),
           },
           body: JSON.stringify({ tenantId, slug: tenant.slug }),

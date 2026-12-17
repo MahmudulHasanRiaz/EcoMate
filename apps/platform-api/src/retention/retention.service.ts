@@ -1,5 +1,29 @@
-import { Injectable, Logger, NotFoundException } from '@nestjs/common';
+import {
+  Injectable,
+  Logger,
+  NotFoundException,
+  Optional,
+} from '@nestjs/common';
+import {
+  ClosureFlagsService,
+  InjectClosureFlags,
+  InjectPlatformDatabase,
+  PLATFORM_CLOSURE_REGISTRY,
+  PlatformDatabaseService,
+  mintSystemContext,
+  type PlatformClosureKey,
+  type PlatformPurpose,
+} from '../database';
 import { MediaService } from '../media/media.service';
+import { tenantRetentionData } from './retention.drizzle';
+
+// Coordinator integration (P3): register 'retention.reads' in
+// closure-flags.registry.ts + 'retention.read' in database.types.ts
+// (PLATFORM_READ_ROLES, default 'read') + PLATFORM_DRIZZLE_
+// CLOSURE_RETENTION_READS env companions, together. Until then
+// the registry guard keeps every read on Prisma.
+const RETENTION_READS_CLOSURE = 'retention.reads' as PlatformClosureKey;
+const RETENTION_READ_PURPOSE = 'retention.read' as PlatformPurpose;
 import { PlatformPrismaService } from '../prisma/prisma.service';
 import { SettingsService } from '../settings/settings.service';
 import {
@@ -38,12 +62,46 @@ export class RetentionService {
     private readonly prisma: PlatformPrismaService,
     private readonly settings: SettingsService,
     private readonly media: MediaService,
+    // retention.reads dual-path (flag OFF = Prisma byte-identical).
+    @Optional()
+    @InjectPlatformDatabase()
+    private readonly platformDb?: PlatformDatabaseService,
+    @Optional()
+    @InjectClosureFlags()
+    private readonly closureFlags?: ClosureFlagsService,
   ) {}
+
+  private readsEnabled(): boolean {
+    return !!(
+      this.platformDb &&
+      this.closureFlags &&
+      RETENTION_READS_CLOSURE in PLATFORM_CLOSURE_REGISTRY &&
+      this.closureFlags.isEnabled(RETENTION_READS_CLOSURE)
+    );
+  }
 
   /** Effective retention for one tenant (override > plan > 30d default). */
   async resolveTenantRetention(
     tenantId: string,
   ): Promise<MediaRetentionResolution & { tenantId: string }> {
+    if (this.readsEnabled()) {
+      // Internal service-token surface: system identity, never a
+      // fake operator (D2).
+      const found = await this.platformDb!.withPlatform(
+        mintSystemContext({
+          job: 'internal-retention',
+          purpose: RETENTION_READ_PURPOSE,
+          operationClass: 'read',
+        }),
+        (tx) => tenantRetentionData(tx, tenantId),
+      );
+      if (!found) throw new NotFoundException('Tenant not found');
+      const resolved = resolveMediaRetentionDays({
+        tenantOverrideDays: found.mediaRetentionDays ?? null,
+        planLimits: found.planLimits ?? null,
+      });
+      return { tenantId: found.id, ...resolved };
+    }
     const tenant = await this.prisma.tenant.findUnique({
       where: { id: tenantId },
       include: {
