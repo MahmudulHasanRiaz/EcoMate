@@ -1,8 +1,10 @@
 import {
+  Inject,
   Injectable,
   NotFoundException,
   BadRequestException,
   ConflictException,
+  Optional,
 } from '@nestjs/common';
 import { Prisma } from '@prisma/client';
 import { PrismaService } from '../prisma/prisma.service';
@@ -11,10 +13,86 @@ import { UpdateLeaveTypeDto } from './dto/update-leave-type.dto';
 import { CreateLeaveRequestDto } from './dto/create-leave-request.dto';
 import { DecideLeaveRequestDto } from './dto/decide-leave-request.dto';
 import { loadProfileDisplays } from '../common/identity/profile-display';
+import {
+  getTenantContext,
+  requireTenantId,
+} from '../tenancy/tenant-context';
+import { DATABASE_SERVICE } from '../database/database.module';
+import type { DatabaseService } from '../database/database.service';
+import {
+  CLOSURE_FLAGS,
+  type ClosureFlagsService,
+} from '../database/flags';
+import { HrLeaveDrizzleRepository } from './hr-leave-drizzle.repository';
 
 @Injectable()
 export class HrLeaveService {
-  constructor(private prisma: PrismaService) {}
+  private readonly drizzleReads?: HrLeaveDrizzleRepository;
+
+  /**
+   * DatabaseService and ClosureFlagsService are optional (appended
+   * after the existing param) so existing tests and any boot
+   * without those modules keep working on the Prisma path
+   * (fail-to-Prisma). HrLeaveModule imports both; construction
+   * never connects (lazy pool), so flag-off boot is unchanged.
+   */
+  constructor(
+    private prisma: PrismaService,
+    @Optional() @Inject(DATABASE_SERVICE) database?: DatabaseService,
+    @Optional()
+    @Inject(CLOSURE_FLAGS)
+    private flags?: ClosureFlagsService,
+  ) {
+    this.drizzleReads = database
+      ? new HrLeaveDrizzleRepository(database)
+      : undefined;
+  }
+
+  /**
+   * Dual-path read selection (packet7, notifications pattern): the
+   * closure-flag system is the only enable path — 'hr-leave.reads'
+   * via DRIZZLE_CLOSURES / DRIZZLE_CLOSURE_HR_LEAVE_READS (+
+   * optional tenant cohort), gated by the DRIZZLE_DATABASE_ENABLED
+   * master switch. Anything else — flags unwired, default off,
+   * master off, cohort mismatch — is the Prisma path. Rollback is
+   * flipping the closure flag off.
+   *
+   * Scope is the pure list reads ONLY (listTypes/listRequests;
+   * no detail read exists). Type/request writes and their
+   * internal checks (name/code conflicts, overlap guard,
+   * loadPending), leaveBalances and leaveCalendar stay on Prisma.
+   * See hr-leave-drizzle.repository.ts header.
+   *
+   * The cohort check uses the tenant from request context when one
+   * is present (cohort configured + no tenant = off, per
+   * closure-flag semantics); requireTenantId() runs only once
+   * Drizzle is selected, for the query itself, so the Prisma path
+   * never gains a tenant-context requirement it did not have.
+   * Enabled but no DatabaseService wired is a misconfiguration and
+   * throws — silently serving Prisma would mask it, and a Drizzle
+   * error likewise surfaces instead of falling back.
+   *
+   * The 'hr-leave.reads' registry entry + env companions land in
+   * the packet7 integration packet (not touched here); defaults
+   * off (fail-to-Prisma) until then.
+   */
+  private drizzleRead(): {
+    repository: HrLeaveDrizzleRepository;
+    tenantId: string;
+  } | null {
+    const tenantId = getTenantContext()?.tenantId;
+    if (!this.flags?.isClosureEnabled('hr-leave.reads', tenantId)) {
+      return null;
+    }
+    if (!this.drizzleReads) {
+      throw new Error(
+        'Closure "hr-leave.reads" is enabled but DatabaseService ' +
+          'is not wired into HrLeaveModule; refusing to silently ' +
+          'fall back to Prisma',
+      );
+    }
+    return { repository: this.drizzleReads, tenantId: requireTenantId() };
+  }
 
   async createType(dto: CreateLeaveTypeDto) {
     const byName = await this.prisma.leaveType.findFirst({
@@ -51,6 +129,10 @@ export class HrLeaveService {
   }
 
   async listTypes(filter: { isActive?: boolean } = {}) {
+    const drizzle = this.drizzleRead();
+    if (drizzle) {
+      return drizzle.repository.listTypes(drizzle.tenantId, filter.isActive);
+    }
     const where: Prisma.LeaveTypeWhereInput = {};
     if (filter.isActive !== undefined) where.isActive = filter.isActive;
     return this.prisma.leaveType.findMany({
@@ -206,6 +288,17 @@ export class HrLeaveService {
   ) {
     page = Math.max(1, page);
     perPage = Math.max(1, Math.min(100, perPage));
+    const drizzle = this.drizzleRead();
+    if (drizzle) {
+      const { data, meta } = await drizzle.repository.listRequests(
+        drizzle.tenantId,
+        page,
+        perPage,
+        filter.employeeId,
+        filter.status,
+      );
+      return this.attachEmployeeNames(data, meta);
+    }
     const where: Prisma.LeaveRequestWhereInput = {};
     if (filter.employeeId) where.employeeId = filter.employeeId;
     if (filter.status) where.status = filter.status as any;
@@ -228,9 +321,24 @@ export class HrLeaveService {
       }),
       this.prisma.leaveRequest.count({ where }),
     ]);
-    // Names live on UserProfile now — re-attach the
-    // `employee.betterAuthUser.name` shape the admin leave list reads
-    // (tenant BA row deleted).
+    return this.attachEmployeeNames(data, {
+      total,
+      page,
+      perPage,
+      totalPages: Math.ceil(total / perPage),
+    });
+  }
+
+  /**
+   * Names live on UserProfile now — re-attach the
+   * `employee.betterAuthUser.name` shape the admin leave list reads
+   * (tenant BA row deleted). Runs via Prisma on BOTH read paths,
+   * unchanged (employees precedent).
+   */
+  private async attachEmployeeNames(
+    data: any[],
+    meta: { total: number; page: number; perPage: number; totalPages: number },
+  ) {
     const displays = await loadProfileDisplays(
       this.prisma,
       data.map((r: any) => r.employee?.betterAuthUserId).filter(Boolean) as string[],
@@ -247,7 +355,7 @@ export class HrLeaveService {
             }
           : r.employee,
       })),
-      meta: { total, page, perPage, totalPages: Math.ceil(total / perPage) },
+      meta,
     };
   }
 

@@ -1,5 +1,19 @@
-import { Injectable, NotFoundException, BadRequestException } from '@nestjs/common';
+import {
+  Inject,
+  Injectable,
+  NotFoundException,
+  BadRequestException,
+  Optional,
+} from '@nestjs/common';
 import { PrismaService } from '../prisma/prisma.service';
+import { getTenantContext, requireTenantId } from '../tenancy/tenant-context';
+import { DATABASE_SERVICE } from '../database/database.module';
+import type { DatabaseService } from '../database/database.service';
+import {
+  CLOSURE_FLAGS,
+  type ClosureFlagsService,
+} from '../database/flags';
+import { TasksDrizzleRepository } from './tasks-drizzle.repository';
 import { CreateTaskDto } from './dto/create-task.dto';
 import { UpdateTaskDto } from './dto/update-task.dto';
 import {
@@ -29,7 +43,73 @@ const TASK_INCLUDE = {
 
 @Injectable()
 export class TasksService {
-  constructor(private readonly prisma: PrismaService) {}
+  private readonly drizzleReads?: TasksDrizzleRepository;
+
+  /**
+   * DatabaseService and ClosureFlagsService are optional (appended
+   * after the existing param) so existing tests and any boot
+   * without those modules keep working on the Prisma path
+   * (fail-to-Prisma). TasksModule imports both; construction never
+   * connects (lazy pool), so flag-off boot is unchanged.
+   */
+  constructor(
+    private readonly prisma: PrismaService,
+    @Optional() @Inject(DATABASE_SERVICE) database?: DatabaseService,
+    @Optional()
+    @Inject(CLOSURE_FLAGS)
+    private flags?: ClosureFlagsService,
+  ) {
+    this.drizzleReads = database
+      ? new TasksDrizzleRepository(database)
+      : undefined;
+  }
+
+  /**
+   * Dual-path read selection (packet7, notifications pattern): the
+   * closure-flag system is the only enable path — 'tasks.reads'
+   * via DRIZZLE_CLOSURES / DRIZZLE_CLOSURE_TASKS_READS (+ optional
+   * tenant cohort), gated by the DRIZZLE_DATABASE_ENABLED master
+   * switch. Anything else — flags unwired, default off, master
+   * off, cohort mismatch — is the Prisma path. Rollback is
+   * flipping the closure flag off.
+   *
+   * Scope is findAll/findOne ONLY. Every write and timer/time-entry
+   * mutation (including their internal existence checks) and the
+   * getTimeEntries / getEmployeeTaskList / getProductivityReport
+   * reads stay on Prisma. attachTaskIdentities (UserProfile via
+   * Prisma) runs on both paths unchanged. See
+   * tasks-drizzle.repository.ts header.
+   *
+   * The cohort check uses the tenant from request context when one
+   * is present (cohort configured + no tenant = off, per
+   * closure-flag semantics); requireTenantId() runs only once
+   * Drizzle is selected, for the query itself, so the Prisma path
+   * never gains a tenant-context requirement it did not have.
+   * Enabled but no DatabaseService wired is a misconfiguration and
+   * throws — silently serving Prisma would mask it, and a Drizzle
+   * error likewise surfaces instead of falling back.
+   *
+   * The 'tasks.reads' registry entry + env companions land in the
+   * packet7 integration packet (not touched here); defaults off
+   * (fail-to-Prisma) until then.
+   */
+  private drizzleRead(): {
+    repository: TasksDrizzleRepository;
+    tenantId: string;
+  } | null {
+    const tenantId = getTenantContext()?.tenantId;
+    if (!this.flags?.isClosureEnabled('tasks.reads', tenantId)) {
+      return null;
+    }
+    if (!this.drizzleReads) {
+      throw new Error(
+        'Closure "tasks.reads" is enabled but DatabaseService ' +
+          'is not wired into TasksModule; refusing to silently ' +
+          'fall back to Prisma',
+      );
+    }
+    return { repository: this.drizzleReads, tenantId: requireTenantId() };
+  }
 
   /**
    * The admin tasks UI reads
@@ -149,6 +229,25 @@ export class TasksService {
     const sortOrder = query.order || 'desc';
     orderBy[sortField] = sortOrder;
 
+    const drizzle = this.drizzleRead();
+    if (drizzle) {
+      const result = await drizzle.repository.findAll(drizzle.tenantId, {
+        page,
+        perPage,
+        search: query.search,
+        status: query.status,
+        label: query.label,
+        priority: query.priority,
+        assignedEmployeeId: query.assignedEmployeeId,
+        sort: sortField,
+        order: sortOrder,
+      });
+      return {
+        data: await this.attachTaskIdentities(result.data),
+        meta: result.meta,
+      };
+    }
+
     const [tasks, total] = await Promise.all([
       this.prisma.task.findMany({
         where,
@@ -167,6 +266,13 @@ export class TasksService {
   }
 
   async findOne(id: string) {
+    const drizzle = this.drizzleRead();
+    if (drizzle) {
+      const task = await drizzle.repository.findOne(drizzle.tenantId, id);
+      if (!task) throw new NotFoundException('Task not found');
+      return this.attachTaskIdentity(task);
+    }
+
     const task = await this.prisma.task.findFirst({
       where: { id },
       include: {

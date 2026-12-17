@@ -1092,6 +1092,46 @@
       "default": "",
       "label": "Tenant-cohort allowlist for sales-channel.reads (comma-separated tenant UUIDs; empty/* = all tenants)",
       "name": "DRIZZLE_CLOSURE_SALES_CHANNEL_READS_TENANTS"
+    },
+    {
+      "default": "",
+      "label": "Closure flag tasks.reads (empty/off = Prisma; on/true/1 = Drizzle)",
+      "name": "DRIZZLE_CLOSURE_TASKS_READS"
+    },
+    {
+      "default": "",
+      "label": "Tenant-cohort allowlist for tasks.reads (comma-separated tenant UUIDs; empty/* = all tenants)",
+      "name": "DRIZZLE_CLOSURE_TASKS_READS_TENANTS"
+    },
+    {
+      "default": "",
+      "label": "Closure flag hr-leave.reads (empty/off = Prisma; on/true/1 = Drizzle)",
+      "name": "DRIZZLE_CLOSURE_HR_LEAVE_READS"
+    },
+    {
+      "default": "",
+      "label": "Tenant-cohort allowlist for hr-leave.reads (comma-separated tenant UUIDs; empty/* = all tenants)",
+      "name": "DRIZZLE_CLOSURE_HR_LEAVE_READS_TENANTS"
+    },
+    {
+      "default": "",
+      "label": "Closure flag addresses.reads (empty/off = Prisma; on/true/1 = Drizzle)",
+      "name": "DRIZZLE_CLOSURE_ADDRESSES_READS"
+    },
+    {
+      "default": "",
+      "label": "Tenant-cohort allowlist for addresses.reads (comma-separated tenant UUIDs; empty/* = all tenants)",
+      "name": "DRIZZLE_CLOSURE_ADDRESSES_READS_TENANTS"
+    },
+    {
+      "default": "",
+      "label": "Closure flag hr-shifts.reads (empty/off = Prisma; on/true/1 = Drizzle)",
+      "name": "DRIZZLE_CLOSURE_HR_SHIFTS_READS"
+    },
+    {
+      "default": "",
+      "label": "Tenant-cohort allowlist for hr-shifts.reads (comma-separated tenant UUIDs; empty/* = all tenants)",
+      "name": "DRIZZLE_CLOSURE_HR_SHIFTS_READS_TENANTS"
     }
   ]
 }

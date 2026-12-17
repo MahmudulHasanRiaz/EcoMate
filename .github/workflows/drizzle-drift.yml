@@ -1,0 +1,20 @@
+name: Drizzle Drift Check (prep)
+
+# PREP ONLY — packet 7, branch feat/drizzle-migration.
+# workflow_dispatch ONLY: no push/PR trigger, so this is NOT enabled on
+# staging/main. Enabling as a required gate is a separate Boss-approved
+# step after Gate A generate-and-diff + Gate B catalog diff exist
+# (schema-draft/DRIFT-CHECK-DESIGN.md adoption sequence).
+on:
+  workflow_dispatch:
+
+jobs:
+  drift-check:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - name: Drift gate (pins, SQL-first bans, registry/env completeness)
+        run: node scripts/drizzle-drift-check.mjs
