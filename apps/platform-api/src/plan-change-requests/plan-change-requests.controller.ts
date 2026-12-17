@@ -88,8 +88,8 @@ export class PlanChangeRequestsController {
   reject(
     @Param("id", ParseUUIDPipe) id: string,
     @Body() dto: RejectPlanChangeRequestDto,
-    @CurrentPlatformUser() user?: { id: string },
+    @CurrentPlatformUser() user?: { id: string; role: string },
   ): Promise<ConsolePlanChangeRequestView> {
-    return this.requests.reject(id, dto, user?.id);
+    return this.requests.reject(id, dto, user?.id, user);
   }
 }

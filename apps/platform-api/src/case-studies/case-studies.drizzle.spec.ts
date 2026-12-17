@@ -2,8 +2,12 @@ import type { PlatformTx } from '../database';
 import {
   caseStudyById,
   caseStudyBySlug,
+  caseStudyForUpdate,
+  deleteCaseStudy,
+  insertCaseStudy,
   listCaseStudies,
   listPublishedCaseStudies,
+  updateCaseStudy,
 } from './case-studies.drizzle';
 
 /**
@@ -127,5 +131,59 @@ describe('listCaseStudies', () => {
     await listCaseStudies(tx, { q: '   ' });
     expect(calls[0].text).not.toContain('ILIKE');
     expect(calls[0].params).toEqual([50, 0]);
+  });
+});
+
+describe('case-studies.writes (P4-B, flag OFF)', () => {
+  it('insert: app uuid, json ::jsonb, AS-alias RETURNING, now() timestamps', async () => {
+    const { tx, calls } = fakeTx([[RAW]]);
+    const row = await insertCaseStudy(tx, {
+      title: 'Dhaka Fashion',
+      slug: 'dhaka-fashion',
+      metrics: [{ stat: '2x', label: 'orders' }],
+      websiteUrl: null,
+    });
+    expect(calls[0].text).toContain('INSERT INTO "CaseStudy" AS cs');
+    expect(calls[0].text).toContain('cs."slug" AS "slug"');
+    expect(calls[0].text).toContain(
+      `(cs."updatedAt" AT TIME ZONE 'UTC') AS "updatedAt"`,
+    );
+    expect(calls[0].text).toContain(`(now() AT TIME ZONE 'UTC')`);
+    expect(calls[0].params[0]).toMatch(
+      /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/,
+    );
+    // metrics binds as JSON text; explicit null binds NULL.
+    expect(calls[0].params).toContain('[{"stat":"2x","label":"orders"}]');
+    expect(calls[0].params).toContain(null);
+    expect(row.slug).toBe('dhaka-fashion');
+  });
+
+  it('update: provided fields only + updatedAt bump; forUpdate locks', async () => {
+    const { tx, calls } = fakeTx([[RAW], [RAW], []]);
+    await caseStudyForUpdate(tx, 'study-1');
+    expect(calls[0].text).toContain('FOR UPDATE');
+    await updateCaseStudy(tx, 'study-1', { title: 'New' });
+    expect(calls[1].text).toContain('UPDATE "CaseStudy" AS cs SET');
+    expect(calls[1].text).toContain('"title" = $2');
+    expect(calls[1].text).toContain(`"updatedAt" = (now() AT TIME ZONE 'UTC')`);
+    expect(calls[1].text).not.toContain('"slug" =');
+    await expect(updateCaseStudy(tx, 'gone', { title: 'x' })).resolves.toBeNull();
+  });
+
+  it('delete + unknown field + 23505 maps to P2002', async () => {
+    const { tx, calls } = fakeTx([[{ id: 'study-1' }]]);
+    await expect(deleteCaseStudy(tx, 'study-1')).resolves.toBe(true);
+    expect(calls[0].text).toContain('DELETE FROM "CaseStudy" AS cs');
+    await expect(
+      insertCaseStudy(tx, { nope: 1 }),
+    ).rejects.toThrow('Unknown CaseStudy write field "nope"');
+    const dupTx = {
+      query: async () => {
+        throw Object.assign(new Error('dup'), { code: '23505' });
+      },
+    } as unknown as PlatformTx;
+    await expect(insertCaseStudy(dupTx, { slug: 'x' })).rejects.toMatchObject({
+      code: 'P2002',
+    });
   });
 });

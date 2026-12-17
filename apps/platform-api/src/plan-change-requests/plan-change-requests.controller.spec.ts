@@ -85,6 +85,7 @@ describe("PlanChangeRequestsController", () => {
       REQUEST_ID,
       { reason: "Too soon" },
       ACTOR_ID,
+      { id: ACTOR_ID },
     );
   });
 

@@ -197,6 +197,78 @@ export const PLATFORM_CLOSURE_REGISTRY = {
       'sms-balance module read closures served by Drizzle instead of Prisma (platform P3; writes/money/secrets pinned).',
     expiry: 'Remove with the sms-balance Prisma read path at L3.',
   },
+  'blog.writes': {
+    owner: 'drizzle-migration',
+    description:
+      'Blog write closures (post/category/tag create/update/delete, audit in-tx) served by Drizzle instead of Prisma (platform P4; flag OFF, money/secrets pinned).',
+    expiry: 'Remove with the blog Prisma write path at L3.',
+  },
+  'case-studies.writes': {
+    owner: 'drizzle-migration',
+    description:
+      'Case-studies write closures (create/update/delete, audit in-tx) served by Drizzle instead of Prisma (platform P4; flag OFF, money/secrets pinned).',
+    expiry: 'Remove with the case-studies Prisma write path at L3.',
+  },
+  'client-reviews.writes': {
+    owner: 'drizzle-migration',
+    description:
+      'Client-reviews write closures (create/update/delete, audit in-tx) served by Drizzle instead of Prisma (platform P4; flag OFF, money/secrets pinned).',
+    expiry: 'Remove with the client-reviews Prisma write path at L3.',
+  },
+  'landing.writes': {
+    owner: 'drizzle-migration',
+    description:
+      'Landing-content write closures (draft/publish/revision, audit in-tx) served by Drizzle instead of Prisma (platform P4; flag OFF, money/secrets pinned).',
+    expiry: 'Remove with the landing Prisma write path at L3.',
+  },
+  'media.writes': {
+    owner: 'drizzle-migration',
+    description:
+      'Media safe DB write closures (storage settings/folders/assets metadata; external storage pinned, audit in-tx) served by Drizzle instead of Prisma (platform P4; flag OFF, money/secrets pinned).',
+    expiry: 'Remove with the media Prisma write path at L3.',
+  },
+  'external-stores.writes': {
+    owner: 'drizzle-migration',
+    description:
+      'External-stores claim/release/status writes (system identity, audit in-tx; sync/forceUnbind pinned) served by Drizzle instead of Prisma (platform P4; flag OFF, money/secrets pinned).',
+    expiry: 'Remove with the external-stores Prisma write path at L3.',
+  },
+  'domains.writes': {
+    owner: 'drizzle-migration',
+    description:
+      'Domains write closures (console/internal domain mutations; verificationToken never selected, audit in-tx) served by Drizzle instead of Prisma (platform P4; flag OFF, money/secrets pinned).',
+    expiry: 'Remove with the domains Prisma write path at L3.',
+  },
+  'features.writes': {
+    owner: 'drizzle-migration',
+    description:
+      'Features write closures (catalog mutations, audit in-tx) served by Drizzle instead of Prisma (platform P4; flag OFF, money/secrets pinned).',
+    expiry: 'Remove with the features Prisma write path at L3.',
+  },
+  'settings.writes': {
+    owner: 'drizzle-migration',
+    description:
+      'Settings write closure (allowlisted non-secret keys only, audit in-tx; secret keys pinned) served by Drizzle instead of Prisma (platform P4; flag OFF, money/secrets pinned).',
+    expiry: 'Remove with the settings Prisma write path at L3.',
+  },
+  'config.writes': {
+    owner: 'drizzle-migration',
+    description:
+      'Domain-config write closure (PlatformSetting.domains upsert, audit in-tx) served by Drizzle instead of Prisma (platform P4; flag OFF, money/secrets pinned).',
+    expiry: 'Remove with the config Prisma write path at L3.',
+  },
+  'plans.writes': {
+    owner: 'drizzle-migration',
+    description:
+      'Plans non-money write closures (metadata/set-default; price/money writes pinned, audit in-tx) served by Drizzle instead of Prisma (platform P4; flag OFF, money/secrets pinned).',
+    expiry: 'Remove with the plans Prisma write path at L3.',
+  },
+  'plan-change-requests.writes': {
+    owner: 'drizzle-migration',
+    description:
+      'Plan-change-requests safe writes (create insert + reject claim; approval/money pinned, audit in-tx) served by Drizzle instead of Prisma (platform P4; flag OFF, money/secrets pinned).',
+    expiry: 'Remove with the plan-change-requests Prisma write path at L3.',
+  },
 } as const satisfies Record<string, ClosureDefinition>;
 
 /** Backend-shape alias for mechanical parity with the backend facade. */

@@ -270,7 +270,7 @@ export class TenantsController {
     @Param("domainId", ParseUUIDPipe) domainId: string,
     @CurrentPlatformUser() user?: { id: string; role: string },
   ) {
-    return this.domains.verify(id, domainId, user?.id);
+    return this.domains.verify(id, domainId, user);
   }
 
   @Post(":id/domains/:domainId/main")
@@ -280,7 +280,7 @@ export class TenantsController {
     @Param("domainId", ParseUUIDPipe) domainId: string,
     @CurrentPlatformUser() user?: { id: string; role: string },
   ) {
-    return this.domains.setMain(id, domainId, user?.id);
+    return this.domains.setMain(id, domainId, user);
   }
 
   @Patch(":id/domains/:domainId/redirect")
@@ -291,7 +291,7 @@ export class TenantsController {
     @Body() dto: SetRedirectDto,
     @CurrentPlatformUser() user?: { id: string; role: string },
   ) {
-    return this.domains.setRedirect(id, domainId, dto.enabled, user?.id);
+    return this.domains.setRedirect(id, domainId, dto.enabled, user);
   }
 
   @Delete(":id/domains/:domainId")
@@ -301,7 +301,7 @@ export class TenantsController {
     @Param("domainId", ParseUUIDPipe) domainId: string,
     @CurrentPlatformUser() user?: { id: string; role: string },
   ) {
-    return this.domains.remove(id, domainId, user?.id);
+    return this.domains.remove(id, domainId, user);
   }
 
   /**

@@ -20,7 +20,9 @@ import type { PlatformTx } from '../database';
  * Coordinator/Boss call at flip time (serve DNS instructions from a
  * dedicated audited read, or keep those two reads pinned).
  * Write-path guard reads (verify/setMain/setRedirect/remove/recheck,
- * enrichOne, tenantForFeatureGate) also stay Prisma-pinned.
+ * enrichOne, tenantForFeatureGate) stay Prisma-pinned pre-reads;
+ * the writes themselves are domains.writes at the bottom (P4-D),
+ * except addDomain's token-writing create, which stays pinned.
  *
  * Dates: timestamp(3) wall time = UTC (Prisma's reading);
  * `(col AT TIME ZONE 'UTC')` + mapper normalisation (leads
@@ -168,4 +170,209 @@ export async function pendingVerificationDomains(
     id: row.id as string,
     tenantId: row.tenantId as string,
   }));
+}
+
+/**
+ * Write path (domains.writes, P4-D). Same rules: parameterized pure
+ * SQL on a PlatformTx, exact Prisma row shape MINUS the secret —
+ * "verificationToken" is never selected, returned, or written here.
+ * The service merges the token it already holds from the pinned
+ * Prisma guard read into the returned shape, so the API shape is
+ * byte-identical while the secret never crosses the SQL path.
+ * addDomain stays Prisma-pinned (its create writes a fresh token).
+ * Guard reads (domain row, feature gate, redirect count) stay
+ * Prisma-pinned pre-reads, exactly as the Prisma path reads them
+ * outside its write tx; DNS/probe externals stay outside any tx.
+ * `updatedAt` is bound explicitly (Prisma @updatedAt is client-side;
+ * the column has no DB default/trigger to lean on). A single-row
+ * update/delete matching 0 rows synthesises Prisma's P2025.
+ */
+export interface DomainWriteRow {
+  id: string;
+  tenantId: string;
+  host: string;
+  type: string;
+  baseDomain: string | null;
+  isPrimary: boolean;
+  role: string;
+  isApex: boolean;
+  makePrimaryOnVerify: boolean;
+  status: string;
+  tlsStatus: string | null;
+  verifiedAt: Date | null;
+  lastCheckedAt: Date | null;
+  createdAt: Date;
+  updatedAt: Date;
+}
+
+const DOMAIN_RETURNING =
+  'id, "tenantId", host, type, "baseDomain", "isPrimary", role, ' +
+  '"isApex", "makePrimaryOnVerify", status, "tlsStatus", ' +
+  '("verifiedAt" AT TIME ZONE \'UTC\') AS "verifiedAt", ' +
+  '("lastCheckedAt" AT TIME ZONE \'UTC\') AS "lastCheckedAt", ' +
+  '("createdAt" AT TIME ZONE \'UTC\') AS "createdAt", ' +
+  '("updatedAt" AT TIME ZONE \'UTC\') AS "updatedAt"';
+
+function toDomainDate(value: unknown): Date | null {
+  if (value === null || value === undefined) return null;
+  if (value instanceof Date) return value;
+  const text = String(value);
+  const naive = /^\d{4}-\d{2}-\d{2}[T ]\d{2}:\d{2}(:\d{2}(\.\d+)?)?$/.test(text);
+  return new Date(naive ? `${text.replace(' ', 'T')}Z` : text);
+}
+
+function mapDomainRow(row: Record<string, unknown>): DomainWriteRow {
+  return {
+    id: row.id as string,
+    tenantId: row.tenantId as string,
+    host: row.host as string,
+    type: row.type as string,
+    baseDomain: row.baseDomain as string | null,
+    isPrimary: row.isPrimary as boolean,
+    role: row.role as string,
+    isApex: row.isApex as boolean,
+    makePrimaryOnVerify: row.makePrimaryOnVerify as boolean,
+    status: row.status as string,
+    tlsStatus: row.tlsStatus as string | null,
+    verifiedAt: toDomainDate(row.verifiedAt),
+    lastCheckedAt: toDomainDate(row.lastCheckedAt),
+    createdAt: toDomainDate(row.createdAt) as Date,
+    updatedAt: toDomainDate(row.updatedAt) as Date,
+  };
+}
+
+function domainNotFound(): Error & { code: string } {
+  return Object.assign(
+    new Error('An operation failed because it depends on one or more ' +
+      'records that were required but not found.'),
+    { code: 'P2025' },
+  );
+}
+
+/** verify (not verified): stamp lastCheckedAt + isApex. */
+export async function markDomainChecked(
+  tx: PlatformTx,
+  id: string,
+  now: Date,
+  isApex: boolean,
+): Promise<DomainWriteRow> {
+  const rows = await tx.query(
+    'UPDATE "TenantDomain" SET "lastCheckedAt" = $2, "isApex" = $3, ' +
+      `"updatedAt" = $2 WHERE id = $1 RETURNING ${DOMAIN_RETURNING}`,
+    [id, wallTime(now), isApex],
+  );
+  if (rows.length === 0) throw domainNotFound();
+  return mapDomainRow(rows[0]);
+}
+
+/**
+ * verify (verified): optional demote-siblings + promote/verify the
+ * domain, one tx (the Prisma $transaction pair). Demoted siblings
+ * get the same updatedAt Prisma's updateMany would stamp.
+ */
+export async function verifyDomainRow(
+  tx: PlatformTx,
+  input: {
+    tenantId: string;
+    id: string;
+    now: Date;
+    isApex: boolean;
+    promote: boolean;
+  },
+): Promise<DomainWriteRow> {
+  if (input.promote) {
+    await tx.query(
+      'UPDATE "TenantDomain" SET "isPrimary" = false, "updatedAt" = $3 ' +
+        'WHERE "tenantId" = $1 AND id <> $2',
+      [input.tenantId, input.id, wallTime(input.now)],
+    );
+  }
+  const rows = await tx.query(
+    'UPDATE "TenantDomain" SET status = $2::"TenantDomainStatus", ' +
+      '"verifiedAt" = $3, "lastCheckedAt" = $3, "tlsStatus" = $4, ' +
+      '"isPrimary" = $5, "isApex" = $6, "makePrimaryOnVerify" = false, ' +
+      `"updatedAt" = $3 WHERE id = $1 RETURNING ${DOMAIN_RETURNING}`,
+    [
+      input.id,
+      'VERIFIED',
+      wallTime(input.now),
+      'PENDING',
+      input.promote,
+      input.isApex,
+    ],
+  );
+  if (rows.length === 0) throw domainNotFound();
+  return mapDomainRow(rows[0]);
+}
+
+/** setMain: demote siblings + make this row the STANDARD main host. */
+export async function setMainDomainRow(
+  tx: PlatformTx,
+  tenantId: string,
+  id: string,
+  now: Date,
+): Promise<DomainWriteRow> {
+  await tx.query(
+    'UPDATE "TenantDomain" SET "isPrimary" = false, "updatedAt" = $3 ' +
+      'WHERE "tenantId" = $1 AND id <> $2',
+    [tenantId, id, wallTime(now)],
+  );
+  const rows = await tx.query(
+    'UPDATE "TenantDomain" SET "isPrimary" = true, ' +
+      'role = $2::"TenantDomainRole", "makePrimaryOnVerify" = false, ' +
+      `"updatedAt" = $3 WHERE id = $1 RETURNING ${DOMAIN_RETURNING}`,
+    [id, 'STANDARD', wallTime(now)],
+  );
+  if (rows.length === 0) throw domainNotFound();
+  return mapDomainRow(rows[0]);
+}
+
+/** setRedirect: flip role REDIRECT/STANDARD. */
+export async function setDomainRedirectRow(
+  tx: PlatformTx,
+  id: string,
+  enabled: boolean,
+  now: Date,
+): Promise<DomainWriteRow> {
+  const rows = await tx.query(
+    'UPDATE "TenantDomain" SET role = $2::"TenantDomainRole", ' +
+      `"updatedAt" = $3 WHERE id = $1 RETURNING ${DOMAIN_RETURNING}`,
+    [id, enabled ? 'REDIRECT' : 'STANDARD', wallTime(now)],
+  );
+  if (rows.length === 0) throw domainNotFound();
+  return mapDomainRow(rows[0]);
+}
+
+/**
+ * remove: delete + (was primary) promote the platform subdomain, one
+ * tx — the Prisma path ran these as separate calls; atomicity only
+ * removes the no-primary window, shape/result unchanged. Subdomain
+ * pick orders createdAt/id (Prisma findFirst left it unspecified;
+ * at most one SUBDOMAIN row by invariant).
+ */
+export async function removeDomainRow(
+  tx: PlatformTx,
+  input: { tenantId: string; id: string; wasPrimary: boolean; now: Date },
+): Promise<{ deleted: true; domainId: string }> {
+  const rows = await tx.query(
+    'DELETE FROM "TenantDomain" WHERE id = $1 RETURNING id',
+    [input.id],
+  );
+  if (rows.length === 0) throw domainNotFound();
+  if (input.wasPrimary) {
+    const subs = await tx.query(
+      'SELECT id FROM "TenantDomain" WHERE "tenantId" = $1 ' +
+        'AND type = $2::"TenantDomainType" ' +
+        'ORDER BY "createdAt" ASC, id ASC LIMIT 1',
+      [input.tenantId, 'SUBDOMAIN'],
+    );
+    if (subs.length > 0) {
+      await tx.query(
+        'UPDATE "TenantDomain" SET "isPrimary" = true, ' +
+          '"updatedAt" = $2 WHERE id = $1',
+        [subs[0].id as string, wallTime(input.now)],
+      );
+    }
+  }
+  return { deleted: true, domainId: input.id };
 }

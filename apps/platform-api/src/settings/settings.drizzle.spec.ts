@@ -2,6 +2,7 @@ import type { PlatformTx } from '../database';
 import {
   NON_SECRET_SETTING_KEYS,
   nonSecretSettingValue,
+  upsertNonSecretSetting,
 } from './settings.drizzle';
 
 function fakeTx(responses: Array<Array<Record<string, unknown>>>) {
@@ -55,5 +56,31 @@ describe('settings.drizzle secret rule', () => {
     await expect(nonSecretSettingValue(c.tx, 'tax')).resolves.toEqual({
       ratePercent: 5,
     });
+  });
+});
+
+describe('settings.drizzle writes secret rule (P4-D)', () => {
+  it('upserts an allowlisted key with JSON + updatedAt bound', async () => {
+    const { tx, calls } = fakeTx([[]]);
+    await upsertNonSecretSetting(
+      tx, 'maintenance', { enabled: true, message: 'hi' },
+      new Date('2026-12-17T10:00:00.000Z'),
+    );
+    expect(calls[0].text).toContain('ON CONFLICT (key) DO UPDATE');
+    expect(calls[0].params).toEqual([
+      'maintenance',
+      '{"enabled":true,"message":"hi"}',
+      '2026-12-17T10:00:00.000',
+    ]);
+  });
+
+  it('refuses secret keys before any query runs', async () => {
+    const { tx, calls } = fakeTx([]);
+    for (const key of ['smtp', 'sms_gateway', 'oauth', 'ad_tracking', 'domains']) {
+      await expect(
+        upsertNonSecretSetting(tx, key, { secret: 'x' }, new Date()),
+      ).rejects.toThrow('not allowlisted');
+    }
+    expect(calls).toHaveLength(0);
   });
 });

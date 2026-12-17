@@ -241,3 +241,103 @@ describe("trialReviewRows", () => {
     expect(hasPendingRequest).toBe(false);
   });
 });
+
+describe("plan-change-requests.writes (P4-E safe)", () => {
+  it("insertPlanChangeRequest: bound INSERT, PENDING cast, VIEW shape", async () => {
+    const { insertPlanChangeRequest } = await import(
+      "./plan-change-requests.drizzle"
+    );
+    const { tx, calls } = fakeTx([[RAW_REQUEST]]);
+    const row = await insertPlanChangeRequest(tx, {
+      id: "req-1",
+      tenantId: "tenant-1",
+      targetPlanId: "plan-1",
+      targetPlanVersionId: "version-1",
+      note: null,
+      paymentStatus: "PENDING_APPROVAL",
+      paymentProofId: "proof-1",
+      couponCode: "SAVE10",
+      requestedAddOnIds: ["addon-1"],
+      addOnChoiceMade: true,
+      requestedBy: "user-1",
+    });
+    expect(calls[0].text).toContain('INSERT INTO "PlanChangeRequest"');
+    expect(calls[0].text).toContain(`'PENDING'::"PlanChangeRequestStatus"`);
+    expect(calls[0].text).toContain(`JOIN "Plan" tp`);
+    expect(calls[0].params).toEqual([
+      "req-1",
+      "tenant-1",
+      "plan-1",
+      "version-1",
+      null,
+      ["addon-1"],
+      true,
+      "user-1",
+      "PENDING_APPROVAL",
+      "proof-1",
+      "SAVE10",
+    ]);
+    expect(row.targetPlan).toEqual({ name: "Growth" });
+    expect(row.status).toBe("PENDING");
+  });
+
+  it("rejectPlanChangeRequest: conditional claim, decided/updated share instant", async () => {
+    const { rejectPlanChangeRequest } = await import(
+      "./plan-change-requests.drizzle"
+    );
+    const decidedAt = new Date("2026-12-17T12:00:00.000Z");
+    const { tx, calls } = fakeTx([[{ id: "req-1" }]]);
+    expect(
+      await rejectPlanChangeRequest(tx, {
+        id: "req-1",
+        reason: "No",
+        decidedBy: "op-1",
+        decidedAt,
+      }),
+    ).toBe(true);
+    expect(calls[0].text).toContain(
+      `status = 'REJECTED'::"PlanChangeRequestStatus"`,
+    );
+    expect(calls[0].text).toContain(
+      `WHERE id = $1 AND status = 'PENDING'::"PlanChangeRequestStatus" AND "decidedAt" IS NULL`,
+    );
+    expect(calls[0].params).toEqual([
+      "req-1",
+      "No",
+      "op-1",
+      "2026-12-17T12:00:00.000Z",
+    ]);
+    const lost = fakeTx([[]]);
+    expect(
+      await rejectPlanChangeRequest(lost.tx, {
+        id: "req-1",
+        reason: "No",
+        decidedBy: null,
+        decidedAt,
+      }),
+    ).toBe(false);
+  });
+
+  it("consolePlanChangeRequest: console shape + add-on resolution, null miss", async () => {
+    const { consolePlanChangeRequest } = await import(
+      "./plan-change-requests.drizzle"
+    );
+    const { tx, calls } = fakeTx([
+      [RAW_CONSOLE],
+      [
+        {
+          id: "addon-1",
+          name: "Inbox",
+          price: "499.00",
+          currency: "BDT",
+        },
+      ],
+    ]);
+    const found = await consolePlanChangeRequest(tx, "req-1");
+    expect(calls[0].text).toContain("WHERE r.id = $1 LIMIT 1");
+    expect(found?.row.tenant.name).toBe("ZAMMAM");
+    expect(found?.addOnRows[0].price.toString()).toBe("499");
+    const miss = fakeTx([[]]);
+    expect(await consolePlanChangeRequest(miss.tx, "gone")).toBeNull();
+  });
+});

@@ -55,6 +55,18 @@ export const PLATFORM_PURPOSES = [
   'config.read',
   'email-balance.read',
   'sms-balance.read',
+  'blog.write',
+  'case-studies.write',
+  'client-reviews.write',
+  'landing.write',
+  'media.write',
+  'external-stores.write',
+  'domains.write',
+  'features.write',
+  'settings.write',
+  'config.write',
+  'plans.write',
+  'plan-change-requests.write',
 ] as const;
 
 export type PlatformPurpose = (typeof PLATFORM_PURPOSES)[number];
@@ -115,6 +127,18 @@ export const PLATFORM_PURPOSE_ROLES: Readonly<
   'config.read': PLATFORM_READ_ROLES,
   'email-balance.read': PLATFORM_READ_ROLES,
   'sms-balance.read': PLATFORM_READ_ROLES,
+  'blog.write': ['SUPERADMIN', 'BILLING'],
+  'case-studies.write': ['SUPERADMIN', 'BILLING'],
+  'client-reviews.write': ['SUPERADMIN', 'BILLING'],
+  'landing.write': ['SUPERADMIN', 'BILLING'],
+  'media.write': ['SUPERADMIN', 'BILLING'],
+  'external-stores.write': [],
+  'domains.write': ['SUPERADMIN', 'BILLING', 'SUPPORT'],
+  'features.write': ['SUPERADMIN', 'BILLING'],
+  'settings.write': ['SUPERADMIN'],
+  'config.write': ['SUPERADMIN'],
+  'plans.write': ['SUPERADMIN', 'BILLING'],
+  'plan-change-requests.write': ['SUPERADMIN', 'BILLING'],
 };
 
 export type OperationClass = 'read' | 'write' | 'money';
@@ -155,6 +179,18 @@ export const PLATFORM_PURPOSE_DEFAULT_OPERATION_CLASS: Readonly<
   'config.read': 'read',
   'email-balance.read': 'read',
   'sms-balance.read': 'read',
+  'blog.write': 'write',
+  'case-studies.write': 'write',
+  'client-reviews.write': 'write',
+  'landing.write': 'write',
+  'media.write': 'write',
+  'external-stores.write': 'write',
+  'domains.write': 'write',
+  'features.write': 'write',
+  'settings.write': 'write',
+  'config.write': 'write',
+  'plans.write': 'write',
+  'plan-change-requests.write': 'write',
 };
 
 export type PlatformIdentity =

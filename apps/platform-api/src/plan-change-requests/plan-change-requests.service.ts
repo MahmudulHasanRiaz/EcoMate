@@ -21,10 +21,14 @@ import {
 import { PlatformPrismaService } from "../prisma/prisma.service";
 import { TRIAL_PLAN_SLUG } from "../provisioning/provisioning.service";
 import { TenantsService } from "../tenants/tenants.service";
+import { randomUUID } from "node:crypto";
 import {
+  consolePlanChangeRequest,
+  insertPlanChangeRequest,
   listConsolePlanChangeRequests,
   listPlanChangeRequestsForTenant,
   planChangeRequestForTenant,
+  rejectPlanChangeRequest,
   trialReviewRows,
 } from "./plan-change-requests.drizzle";
 
@@ -46,6 +50,24 @@ import {
  */
 const READS_CLOSURE = "plan-change-requests.reads" as PlatformClosureKey;
 const READ_PURPOSE = "plan-change-requests.read" as PlatformPurpose;
+
+/**
+ * Coordinator registration pending (shared files, P4 integration):
+ * closure 'plan-change-requests.writes' in closure-flags.registry,
+ * purpose 'plan-change-requests.write' in PLATFORM_PURPOSES +
+ * PLATFORM_PURPOSE_ROLES (['SUPERADMIN','BILLING'] — the reject
+ * controller roles; create mints a system context, which the roles
+ * table does not gate) + PLATFORM_PURPOSE_DEFAULT_OPERATION_CLASS
+ * ('write') + context.ts assertOperationClass (['write']), and env
+ * PLATFORM_DRIZZLE_CLOSURE_PLAN_CHANGE_REQUESTS_WRITES pass-throughs
+ * (compose/.env.example/platform .env.example/portainer), default
+ * OFF. Until registration: isEnabled throws unknown-key in dev/test
+ * (warn + Prisma in production), mint throws unknown purpose — both
+ * fail closed. Casts keep this batch compilable in parallel.
+ */
+const WRITES_CLOSURE =
+  "plan-change-requests.writes" as PlatformClosureKey;
+const WRITE_PURPOSE = "plan-change-requests.write" as PlatformPurpose;
 
 /** Authenticated operator identity for dual-path context minting. */
 export interface PlanChangeRequestsActor {
@@ -267,6 +289,37 @@ export class PlanChangeRequestsService {
     return !!(this.platformDb && this.closureFlags?.isEnabled(READS_CLOSURE));
   }
 
+  private writesEnabled(): boolean {
+    return !!(
+      this.platformDb && this.closureFlags?.isEnabled(WRITES_CLOSURE)
+    );
+  }
+
+  private operatorWriteCtx(actor: PlanChangeRequestsActor | undefined) {
+    if (!actor?.id || !actor?.role) {
+      throw new BadRequestException(
+        "Operator identity is required for this write",
+      );
+    }
+    return mintOperatorContext({
+      operatorId: actor.id,
+      role: actor.role as PlatformRole,
+      purpose: WRITE_PURPOSE,
+      operationClass: "write",
+    });
+  }
+
+  /** Internal tenant-backend create: system identity, never a fake
+   * operator (D2); the audit row lands SYSTEM/null-actor in-tx. */
+  private internalWriteCtx(tenantId: string) {
+    return mintSystemContext({
+      job: "internal-plan-change-requests",
+      purpose: WRITE_PURPOSE,
+      operationClass: "write",
+      tenantIds: [tenantId],
+    });
+  }
+
   private operatorCtx(actor: PlanChangeRequestsActor | undefined) {
     if (!actor?.id || !actor?.role) {
       throw new BadRequestException(
@@ -433,6 +486,52 @@ export class PlanChangeRequestsService {
         );
       }
       requestedAddOnIds = [...new Set(input.addOnIds)];
+    }
+
+    // plan-change-requests.writes: ONLY the INSERT converts. Every
+    // decision read above (amount due, proof, coupon, pending,
+    // trial add-ons) stays pinned on Prisma — money derivation is
+    // not part of this closure. D1: the write carries an audit row
+    // in-tx fail-closed (the Prisma path records none today; the
+    // SYSTEM audit row is the deliberate D1 divergence at flag-on).
+    if (this.writesEnabled()) {
+      const created = await this.platformDb!.withPlatform(
+        this.internalWriteCtx(tenantId),
+        (tx) =>
+          insertPlanChangeRequest(tx, {
+            id: randomUUID(),
+            tenantId,
+            targetPlanId: plan.id,
+            targetPlanVersionId: version.id,
+            note: input.note ?? null,
+            paymentStatus,
+            paymentProofId,
+            couponCode,
+            requestedAddOnIds: requestedAddOnIds ?? [],
+            addOnChoiceMade: requestedAddOnIds !== null,
+            requestedBy: input.requestedBy ?? null,
+          }),
+        {
+          audit: (row) => ({
+            action: "plan-change-request.created",
+            entity: "PlanChangeRequest",
+            entityId: row.id,
+            tenantId,
+            after: {
+              status: "PENDING",
+              targetPlanId: plan.id,
+              targetPlanVersionId: version.id,
+              paymentStatus,
+              couponCode,
+              requestedBy: input.requestedBy ?? null,
+            },
+          }),
+        },
+      );
+      return {
+        ...this.toView(created as unknown as RequestRow),
+        couponDiscount,
+      };
     }
 
     const created = await this.prisma.planChangeRequest.create({
@@ -883,11 +982,64 @@ export class PlanChangeRequestsService {
     id: string,
     dto: { reason: string },
     actorId?: string,
+    actor?: PlanChangeRequestsActor,
   ): Promise<ConsolePlanChangeRequestView> {
     const reason = dto.reason?.trim();
     if (!reason) {
       throw new BadRequestException("A rejection reason is required");
     }
+
+    // plan-change-requests.writes: guard read + conditional claim +
+    // console re-read + audit in ONE tx (D1 fail-closed). Same
+    // 404/409 errors and console shape as the Prisma path below;
+    // a lost claim throws inside the tx so no audit row lands.
+    if (this.writesEnabled()) {
+      const { row, addOnRows } = await this.platformDb!.withPlatform(
+        this.operatorWriteCtx(actor),
+        async (tx) => {
+          const existing = await consolePlanChangeRequest(tx, id);
+          if (!existing) {
+            throw new NotFoundException("Plan change request not found");
+          }
+          if (existing.row.status !== "PENDING") {
+            throw new ConflictException(
+              "This plan change request has already been decided",
+            );
+          }
+          const claimed = await rejectPlanChangeRequest(tx, {
+            id,
+            reason,
+            decidedBy: actorId ?? null,
+            decidedAt: new Date(),
+          });
+          if (!claimed) {
+            throw new ConflictException(
+              "This plan change request has already been decided",
+            );
+          }
+          const decided = await consolePlanChangeRequest(tx, id);
+          if (!decided) {
+            throw new NotFoundException("Plan change request not found");
+          }
+          return { ...decided, tenantId: existing.row.tenantId };
+        },
+        {
+          audit: (result) => ({
+            action: "plan-change-request.rejected",
+            entity: "PlanChangeRequest",
+            entityId: id,
+            tenantId: result.tenantId,
+            before: { status: "PENDING" },
+            after: { status: "REJECTED", rejectionReason: reason },
+          }),
+        },
+      );
+      return this.toConsoleView(
+        row as unknown as RequestRow,
+        this.addOnViewMap(addOnRows),
+      );
+    }
+
     const existing = await this.prisma.planChangeRequest.findUnique({
       where: { id },
     });

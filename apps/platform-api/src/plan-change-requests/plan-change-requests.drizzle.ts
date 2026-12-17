@@ -305,29 +305,7 @@ export async function listConsolePlanChangeRequests(
           `ORDER BY r."createdAt" DESC, r.id DESC`,
       );
   const mapped = rows.map(mapConsoleRow);
-  const ids = [
-    ...new Set(
-      mapped.flatMap((row) =>
-        row.addOnChoiceMade ? row.requestedAddOnIds : [],
-      ),
-    ),
-  ];
-  if (ids.length === 0) return { rows: mapped, addOnRows: [] };
-  const placeholders = ids.map((_, i) => `$${i + 1}`).join(", ");
-  const addOnRows = await tx.query(
-    `SELECT id, name, price::text AS price, currency FROM "AddOn" ` +
-      `WHERE id IN (${placeholders}) ORDER BY id ASC`,
-    ids,
-  );
-  return {
-    rows: mapped,
-    addOnRows: addOnRows.map((row) => ({
-      id: row.id as string,
-      name: row.name as string,
-      price: new Prisma.Decimal(String(row.price)),
-      currency: row.currency as string,
-    })),
-  };
+  return { rows: mapped, addOnRows: await resolveAddOnRows(tx, mapped) };
 }
 
 /**
@@ -428,4 +406,148 @@ export async function trialReviewRows(
     },
     hasPendingRequest: pending.length > 0,
   };
+}
+
+/**
+ * plan-change-requests.writes (platform P4-E): SAFE writes only —
+ * create (the INSERT alone; every money decision read that derives
+ * paymentStatus/coupon/proof stays pinned on Prisma in the service)
+ * and reject (the cancel-type claim). PINNED on Prisma: apply
+ * (claim/rollback/finalize + changePlan billing), approvePayment
+ * (payment verification + apply), amountDueFor. Caller runs these
+ * inside withPlatform operationClass 'write' with an audit
+ * descriptor (D1 fail-closed).
+ */
+
+export interface InsertPlanChangeRequestInput {
+  /** Client-generated UUID (Prisma @default(uuid()) is client-side). */
+  id: string;
+  tenantId: string;
+  targetPlanId: string;
+  targetPlanVersionId: string;
+  note: string | null;
+  paymentStatus: string;
+  paymentProofId: string | null;
+  couponCode: string | null;
+  requestedAddOnIds: string[];
+  addOnChoiceMade: boolean;
+  requestedBy: string | null;
+}
+
+/**
+ * INSERT one PENDING request, RETURNING the exact Prisma
+ * VIEW_INCLUDE shape (scalars + targetPlan {name}) via a CTE join.
+ * createdAt/updatedAt stamped (now() AT TIME ZONE 'UTC') — the
+ * naive timestamp(3) UTC wall time Prisma writes (@updatedAt has
+ * no DB default, so it must be supplied).
+ */
+export async function insertPlanChangeRequest(
+  tx: PlatformTx,
+  input: InsertPlanChangeRequestInput,
+): Promise<PlanChangeRequestRow> {
+  const rows = await tx.query(
+    `WITH r AS (` +
+      `INSERT INTO "PlanChangeRequest" (` +
+      `id, "tenantId", "targetPlanId", "targetPlanVersionId", status, ` +
+      `note, "rejectionReason", "requestedAddOnIds", "addOnChoiceMade", ` +
+      `"requestedBy", "decidedBy", "decidedAt", "paymentStatus", ` +
+      `"paymentProofId", "couponCode", "createdAt", "updatedAt") ` +
+      `VALUES ($1, $2, $3, $4, 'PENDING'::"PlanChangeRequestStatus", ` +
+      `$5, NULL, $6, $7, $8, NULL, NULL, $9, $10, $11, ` +
+      `(now() AT TIME ZONE 'UTC'), (now() AT TIME ZONE 'UTC')) ` +
+      `RETURNING *) ` +
+      `SELECT ${REQUEST_COLUMNS} FROM r ` +
+      `JOIN "Plan" tp ON tp.id = r."targetPlanId"`,
+    [
+      input.id,
+      input.tenantId,
+      input.targetPlanId,
+      input.targetPlanVersionId,
+      input.note,
+      input.requestedAddOnIds,
+      input.addOnChoiceMade,
+      input.requestedBy,
+      input.paymentStatus,
+      input.paymentProofId,
+      input.couponCode,
+    ],
+  );
+  return mapRequestRow(rows[0]);
+}
+
+/**
+ * Reject claim+finalize in one conditional UPDATE (the Prisma
+ * updateMany): only a still-PENDING, unclaimed row transitions, so
+ * a concurrent apply/reject loses. Returns false on a lost claim
+ * (caller 409s inside the tx; no audit row lands). decidedAt and
+ * the @updatedAt bump share the caller's instant.
+ */
+export async function rejectPlanChangeRequest(
+  tx: PlatformTx,
+  input: {
+    id: string;
+    reason: string;
+    decidedBy: string | null;
+    decidedAt: Date;
+  },
+): Promise<boolean> {
+  const rows = await tx.query(
+    `UPDATE "PlanChangeRequest" SET ` +
+      `status = 'REJECTED'::"PlanChangeRequestStatus", ` +
+      `"rejectionReason" = $2, "decidedBy" = $3, ` +
+      `"decidedAt" = ($4::timestamptz AT TIME ZONE 'UTC'), ` +
+      `"updatedAt" = ($4::timestamptz AT TIME ZONE 'UTC') ` +
+      `WHERE id = $1 AND status = 'PENDING'::"PlanChangeRequestStatus" ` +
+      `AND "decidedAt" IS NULL RETURNING id`,
+    [input.id, input.reason, input.decidedBy, input.decidedAt.toISOString()],
+  );
+  return rows.length > 0;
+}
+
+/** Add-on resolution shared by the console list and single-row read. */
+async function resolveAddOnRows(
+  tx: PlatformTx,
+  rows: ConsolePlanChangeRequestRow[],
+): Promise<RequestedAddOnRow[]> {
+  const ids = [
+    ...new Set(
+      rows.flatMap((row) =>
+        row.addOnChoiceMade ? row.requestedAddOnIds : [],
+      ),
+    ),
+  ];
+  if (ids.length === 0) return [];
+  const placeholders = ids.map((_, i) => `$${i + 1}`).join(", ");
+  const addOnRows = await tx.query(
+    `SELECT id, name, price::text AS price, currency FROM "AddOn" ` +
+      `WHERE id IN (${placeholders}) ORDER BY id ASC`,
+    ids,
+  );
+  return addOnRows.map((row) => ({
+    id: row.id as string,
+    name: row.name as string,
+    price: new Prisma.Decimal(String(row.price)),
+    currency: row.currency as string,
+  }));
+}
+
+/**
+ * Single console row (CONSOLE_INCLUDE shape) + add-on resolution on
+ * the same tx, or null. Used by the reject write closure for its
+ * guard read and post-claim re-read.
+ */
+export async function consolePlanChangeRequest(
+  tx: PlatformTx,
+  id: string,
+): Promise<{
+  row: ConsolePlanChangeRequestRow;
+  addOnRows: RequestedAddOnRow[];
+} | null> {
+  const rows = await tx.query(
+    `SELECT ${CONSOLE_COLUMNS} ${CONSOLE_FROM} WHERE r.id = $1 LIMIT 1`,
+    [id],
+  );
+  if (rows.length === 0) return null;
+  const row = mapConsoleRow(rows[0]);
+  return { row, addOnRows: await resolveAddOnRows(tx, [row]) };
 }

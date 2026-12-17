@@ -1,3 +1,4 @@
+import { randomUUID } from 'node:crypto';
 import type { PlatformTx } from '../database';
 import { CLIENT_REVIEW_STATUSES } from './client-reviews.constants';
 
@@ -16,9 +17,11 @@ import { CLIENT_REVIEW_STATUSES } from './client-reviews.constants';
  * @map/@@map, so table/column names are the Prisma names verbatim:
  * "ClientReview"). The caseStudy relation is never included by the
  * reads replaced (publicList, list findMany + count, getById), so
- * no join is needed. Writes, the write-adjacent existence reads in
- * update/delete, and the case-study existence check on
- * create/update stay on Prisma (pinned).
+ * no join is needed. Writes live at the bottom of this file (P4-B
+ * 'client-reviews.writes', flag OFF), including the write-adjacent
+ * existence reads and the case-study existence check, as whole
+ * closures. PINNED: testimonial-migration.ts (seed-side one-time
+ * migration, no operator/audit context) stays Prisma.
  *
  * Dates: DateTime columns are timestamp(3) without time zone, wall
  * time = UTC (Prisma's reading). `(col AT TIME ZONE 'UTC')`
@@ -253,4 +256,200 @@ export async function clientReviewById(
     [id],
   );
   return rows.length > 0 ? mapClientReviewRow(rows[0]) : null;
+}
+
+// ---------------------------------------------------------------------------
+// Writes (P4-B, 'client-reviews.writes' closure, flag OFF = Prisma byte-identical).
+//
+// Pure parameterized SQL on the caller's ONE read-write tx (minted by
+// the service via withPlatform, purpose 'client-reviews.write', operationClass
+// 'write'); the facade inserts the AuditLog row in the SAME tx from
+// the service's audit descriptor (D1 fail-closed) — these functions
+// never write audit rows themselves and the service must not call
+// AuditService.record on this path (no double audit).
+//
+// Shape/error contract mirrors the Prisma path exactly: RETURNING
+// with table-alias AS-quoted columns in Prisma model order, dates
+// `(alias."col" AT TIME ZONE 'UTC') AS "col"`, id app-generated
+// (Prisma @default(uuid()) is client-side, no DB default),
+// createdAt = updatedAt = tx now() UTC wall time on insert,
+// "updatedAt" bumps to now() UTC on every update (Prisma @updatedAt;
+// now() is tx-start time, so a long tx stamps its start — Prisma
+// stamps app-clock at query time; both are ms-truncated instants and
+// no ordering contract depends on the difference). JSON binds text
+// ::jsonb (node-pg would send JS arrays as PG arrays). Provided
+// fields only: undefined keys are omitted (DB defaults / untouched
+// columns, exactly as Prisma), explicit null binds NULL. Unknown
+// data keys throw — identifier drift must fail loud, never silently
+// drop a field. pg 23505/23503 map to Prisma-shaped coded errors
+// (P2002/P2003) so the service's existing conflict mapping applies
+// unchanged on both paths.
+const NOW_UTC = `(now() AT TIME ZONE 'UTC')`;
+
+function codedError(code: string, message: string, cause?: unknown): Error {
+  const err = new Error(message) as Error & { code: string; cause?: unknown };
+  err.code = code;
+  if (cause !== undefined) err.cause = cause;
+  return err;
+}
+
+function rethrowPgAsPrisma(err: unknown): never {
+  const code =
+    (err as { code?: string })?.code ??
+    (err as { cause?: { code?: string } })?.cause?.code;
+  if (code === '23505')
+    throw codedError('P2002', 'Unique constraint failed', err);
+  if (code === '23503')
+    throw codedError('P2003', 'Foreign key constraint failed', err);
+  throw err;
+}
+
+type WriteField = readonly [key: string, kind?: 'json'];
+
+function bindWriteValue(
+  params: unknown[],
+  value: unknown,
+  kind?: 'json',
+): string {
+  if (kind === 'json') {
+    params.push(JSON.stringify(value));
+    return `$${params.length}::jsonb`;
+  }
+  params.push(value);
+  return `$${params.length}`;
+}
+
+function assertKnownWriteFields(
+  data: Record<string, unknown>,
+  fields: readonly WriteField[],
+): void {
+  const known = new Set(fields.map(([key]) => key));
+  for (const key of Object.keys(data)) {
+    if (!known.has(key)) {
+      throw new Error(`Unknown ClientReview write field "${key}"`);
+    }
+  }
+}
+
+// sourceKey is deliberately NOT a write field: it is the one-time
+// testimonial-migration idempotency key, written only by that pinned
+// seed-side migration (testimonial-migration.ts), never by the API.
+const CLIENT_REVIEW_WRITE_FIELDS: readonly WriteField[] = [
+  ['reviewerName'], ['role'], ['companyName'], ['category'], ['location'],
+  ['quoteEn'], ['quoteBn'], ['websiteUrl'], ['logoUrl'], ['rating'],
+  ['metrics', 'json'], ['format'], ['videoProvider'], ['videoDuration'],
+  ['caseStudyId'], ['sortOrder'], ['isFeatured'], ['status'],
+  ['thumbnailType'], ['thumbnailUrl'], ['thumbnailVideoUrl'],
+  ['thumbnailAutoplay'], ['videos', 'json'], ['galleryImages', 'json'],
+];
+
+/** RETURNING list: table alias + AS-quoted Prisma field names. */
+const CLIENT_REVIEW_RETURNING = [
+  'id', 'reviewerName', 'role', 'companyName', 'category', 'location',
+  'quoteEn', 'quoteBn', 'websiteUrl', 'logoUrl', 'rating', 'metrics',
+  'format', 'videoProvider', 'videoDuration', 'caseStudyId', 'sortOrder',
+  'isFeatured', 'status', 'sourceKey', 'thumbnailType', 'thumbnailUrl',
+  'thumbnailVideoUrl', 'thumbnailAutoplay', 'videos', 'galleryImages',
+]
+  .map((name) => `cr."${name}" AS "${name}"`)
+  .concat([
+    `(cr."createdAt" AT TIME ZONE 'UTC') AS "createdAt"`,
+    `(cr."updatedAt" AT TIME ZONE 'UTC') AS "updatedAt"`,
+  ])
+  .join(', ');
+
+/** Pre-write read inside the write tx, row-locked (before/audit + media normalization input). */
+export async function clientReviewForUpdate(
+  tx: PlatformTx,
+  id: string,
+): Promise<ClientReviewRow | null> {
+  const rows = await tx.query(
+    `SELECT ${CLIENT_REVIEW_RETURNING} FROM "ClientReview" AS cr ` +
+      `WHERE cr.id = $1 FOR UPDATE`,
+    [id],
+  );
+  return rows.length > 0 ? mapClientReviewRow(rows[0]) : null;
+}
+
+/**
+ * Case-study existence probe inside the write tx (the Prisma path's
+ * assertCaseStudyExists). No lock: the FK is the race guard, and a
+ * concurrent delete surfaces as P2003, which the service maps to the
+ * same 400 the pre-check throws.
+ */
+export async function caseStudyExists(
+  tx: PlatformTx,
+  id: string,
+): Promise<boolean> {
+  const rows = await tx.query(
+    `SELECT cs.id AS "id" FROM "CaseStudy" AS cs WHERE cs.id = $1 LIMIT 1`,
+    [id],
+  );
+  return rows.length > 0;
+}
+
+export async function insertClientReview(
+  tx: PlatformTx,
+  data: Record<string, unknown>,
+): Promise<ClientReviewRow> {
+  assertKnownWriteFields(data, CLIENT_REVIEW_WRITE_FIELDS);
+  const params: unknown[] = [randomUUID()];
+  const cols = ['id'];
+  const vals = ['$1'];
+  for (const [key, kind] of CLIENT_REVIEW_WRITE_FIELDS) {
+    if (data[key] !== undefined) {
+      cols.push(`"${key}"`);
+      vals.push(bindWriteValue(params, data[key], kind));
+    }
+  }
+  cols.push('"createdAt"', '"updatedAt"');
+  vals.push(NOW_UTC, NOW_UTC);
+  try {
+    const rows = await tx.query(
+      `INSERT INTO "ClientReview" AS cr (${cols.join(', ')}) ` +
+        `VALUES (${vals.join(', ')}) RETURNING ${CLIENT_REVIEW_RETURNING}`,
+      params,
+    );
+    return mapClientReviewRow(rows[0]);
+  } catch (err) {
+    rethrowPgAsPrisma(err);
+  }
+}
+
+export async function updateClientReview(
+  tx: PlatformTx,
+  id: string,
+  data: Record<string, unknown>,
+): Promise<ClientReviewRow | null> {
+  assertKnownWriteFields(data, CLIENT_REVIEW_WRITE_FIELDS);
+  const params: unknown[] = [id];
+  const sets: string[] = [];
+  for (const [key, kind] of CLIENT_REVIEW_WRITE_FIELDS) {
+    if (data[key] !== undefined) {
+      sets.push(`"${key}" = ${bindWriteValue(params, data[key], kind)}`);
+    }
+  }
+  sets.push(`"updatedAt" = ${NOW_UTC}`);
+  try {
+    const rows = await tx.query(
+      `UPDATE "ClientReview" AS cr SET ${sets.join(', ')} ` +
+        `WHERE cr.id = $1 RETURNING ${CLIENT_REVIEW_RETURNING}`,
+      params,
+    );
+    return rows.length > 0 ? mapClientReviewRow(rows[0]) : null;
+  } catch (err) {
+    rethrowPgAsPrisma(err);
+  }
+}
+
+export async function deleteClientReview(
+  tx: PlatformTx,
+  id: string,
+): Promise<boolean> {
+  const rows = await tx.query(
+    `DELETE FROM "ClientReview" AS cr WHERE cr.id = $1 ` +
+      `RETURNING cr.id AS "id"`,
+    [id],
+  );
+  return rows.length > 0;
 }

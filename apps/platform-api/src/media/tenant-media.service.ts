@@ -114,6 +114,14 @@ function errorText(error: unknown): string {
  * is no tenant user to attribute it to, and storage limits are
  * enforced in the tenant's own admin.
  */
+/**
+ * PINNED on Prisma (P4-C): rename/move/delete are external HTTP
+ * proxy calls carrying INTERNAL_SERVICE_SECRET; the only platform
+ * DB writes are the post-call audit rows and the loadTenant gate
+ * read. Converting the audit alone would make it fail-closed
+ * AFTER the external mutation already happened (worse), and no
+ * external call may run inside a tx — so no media.writes path here.
+ */
 @Injectable()
 export class TenantMediaService {
   private readonly logger = new Logger(TenantMediaService.name);

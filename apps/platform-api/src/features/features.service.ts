@@ -12,12 +12,16 @@ import {
   PlatformDatabaseService,
 } from '../database';
 import {
+  bulkUpdateFeatureKind,
   featureByKey,
   listFeatures,
   planVersionNumbers,
   planVersionsWithFeature,
+  updateFeatureRow,
 } from './features.drizzle';
 import { FeaturesReads, type FeatureActor } from './features-reads';
+import { FeaturesWrites, type FeatureWriteActor } from './features-writes';
+import { randomUUID } from 'node:crypto';
 import { FEATURES } from '@ecomate/shared-types';
 import { AuditService } from '../common/audit.service';
 import { AddOnsService } from '../pricing/add-ons.service';
@@ -86,9 +90,18 @@ export class FeaturesService {
     closureFlags?: ClosureFlagsService,
   ) {
     this.reads = new FeaturesReads(platformDb, closureFlags);
+    this.writes = new FeaturesWrites(platformDb, closureFlags);
   }
 
   private readonly reads: FeaturesReads;
+  // P4-D dual-path writes (features.writes; flag OFF = Prisma
+  // byte-identical). convertToAddOn stays Prisma-pinned (pricing
+  // money delegate). Guard reads stay pinned pre-reads.
+  private readonly writes: FeaturesWrites;
+
+  private actorIdOf(actor: FeatureWriteActor): string | undefined {
+    return typeof actor === 'string' ? actor : actor?.id;
+  }
 
   private present(row: FeatureRow) {
     const catalogue = FEATURES[row.key];
@@ -273,7 +286,7 @@ export class FeaturesService {
    * convertToAddOn). Kind changes are audited; text edits are audited
    * too, under their own action.
    */
-  async update(key: string, dto: UpdateFeatureDto, actorId?: string) {
+  async update(key: string, dto: UpdateFeatureDto, actor?: FeatureWriteActor) {
     const before = await this.prisma.feature.findUnique({ where: { key } });
     if (!before) throw new NotFoundException(`Feature "${key}" not found`);
     if (
@@ -289,6 +302,26 @@ export class FeaturesService {
     if (dto.scope !== undefined) data.scope = dto.scope;
     if (dto.withoutAccess !== undefined) {
       data.withoutAccess = dto.withoutAccess;
+    }
+    const kindChanged =
+      dto.kind !== undefined && toKindLabel(before.kind) !== dto.kind;
+    if (this.writes.enabled()) {
+      const updated = await this.writes.write(
+        actor,
+        (tx) => updateFeatureRow(tx, key, data as never, new Date()),
+        {
+          action: kindChanged ? 'feature.kind.change' : 'feature.update',
+          entity: 'Feature',
+          entityId: key,
+          before: {
+            kind: toKindLabel(before.kind),
+            scope: before.scope,
+            withoutAccess: before.withoutAccess,
+          },
+          after: data,
+        },
+      );
+      return this.present(updated as FeatureRow);
     }
     const updated = await this.prisma.feature.update({
       where: { key },
@@ -307,10 +340,8 @@ export class FeaturesService {
       },
     });
 
-    const kindChanged =
-      dto.kind !== undefined && toKindLabel(before.kind) !== dto.kind;
     await this.audit.record({
-      actorId,
+      actorId: this.actorIdOf(actor),
       action: kindChanged ? 'feature.kind.change' : 'feature.update',
       entity: 'Feature',
       entityId: key,
@@ -325,7 +356,7 @@ export class FeaturesService {
   }
 
   /** Bulk classification (Boss §0 decision 1: individual + bulk marking). */
-  async bulkKind(dto: BulkKindDto, actorId?: string) {
+  async bulkKind(dto: BulkKindDto, actor?: FeatureWriteActor) {
     const keys = [...new Set(dto.keys)];
     const rows = await this.prisma.feature.findMany({
       where: { key: { in: keys } },
@@ -340,14 +371,39 @@ export class FeaturesService {
     }
     const target = fromKindLabel(dto.kind);
     const changed = rows.filter((row) => row.kind !== target);
-    if (changed.length > 0) {
+    if (changed.length > 0 && this.writes.enabled()) {
+      const actorId = this.actorIdOf(actor) as string;
+      const last = changed[changed.length - 1];
+      await this.writes.write(
+        actor,
+        (tx) => bulkUpdateFeatureKind(tx, {
+          keys: changed.map((row) => row.key),
+          kind: target,
+          now: new Date(),
+          auditRows: changed.slice(0, -1).map((row) => ({
+            id: randomUUID(),
+            actorId,
+            entityId: row.key,
+            before: { kind: toKindLabel(row.kind) },
+            after: { kind: dto.kind, bulk: true },
+          })),
+        }),
+        {
+          action: 'feature.kind.change',
+          entity: 'Feature',
+          entityId: last.key,
+          before: { kind: toKindLabel(last.kind) },
+          after: { kind: dto.kind, bulk: true },
+        },
+      );
+    } else if (changed.length > 0) {
       await this.prisma.feature.updateMany({
         where: { key: { in: changed.map((row) => row.key) } },
         data: { kind: target },
       });
       for (const row of changed) {
         await this.audit.record({
-          actorId,
+          actorId: this.actorIdOf(actor),
           action: 'feature.kind.change',
           entity: 'Feature',
           entityId: row.key,
@@ -375,7 +431,7 @@ export class FeaturesService {
   async convertToAddOn(
     key: string,
     dto: ConvertToAddOnDto,
-    actorId?: string,
+    actor?: FeatureWriteActor,
   ) {
     const feature = await this.prisma.feature.findUnique({
       where: { key },
@@ -389,7 +445,7 @@ export class FeaturesService {
     }
     return this.addOns.convertFromFeature(
       { ...dto, featureKey: key },
-      actorId,
+      this.actorIdOf(actor),
     );
   }
 }

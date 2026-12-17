@@ -197,3 +197,53 @@ describe("plans.drizzle scalar reads", () => {
     });
   });
 });
+
+describe("plans.writes (P4-E safe non-money)", () => {
+  it("updatePlanMetadata: whitelist SET only, bound params, RETURNING shape", async () => {
+    const { updatePlanMetadata } = await import("./plans.drizzle");
+    const { tx, calls } = fakeTx([[{ ...RAW_PLAN, name: "Growth X" }]]);
+    const row = await updatePlanMetadata(tx, "plan-1", {
+      name: "Growth X",
+      badge: null,
+      sortOrder: 5,
+    });
+    expect(calls[0].text).toContain(
+      'UPDATE "Plan" SET "name" = $1, "sortOrder" = $2, "badge" = $3',
+    );
+    expect(calls[0].text).toContain(
+      `"updatedAt" = (now() AT TIME ZONE 'UTC') WHERE id = $4 RETURNING`,
+    );
+    expect(calls[0].text).not.toMatch(/price|pricing/);
+    expect(calls[0].params).toEqual(["Growth X", 5, null, "plan-1"]);
+    expect(row?.name).toBe("Growth X");
+    expect(row?.createdAt).toEqual(new Date("2026-12-17T10:30:00.000Z"));
+  });
+
+  it("updatePlanMetadata: empty patch bumps updatedAt only; missing row null", async () => {
+    const { updatePlanMetadata } = await import("./plans.drizzle");
+    const { tx, calls } = fakeTx([[]]);
+    expect(await updatePlanMetadata(tx, "gone", {})).toBeNull();
+    expect(calls[0].text).toContain(
+      `SET "updatedAt" = (now() AT TIME ZONE 'UTC') WHERE id = $1`,
+    );
+    expect(calls[0].params).toEqual(["gone"]);
+  });
+
+  it("setDefaultPlanVersion: lock, clear without bump, set with bump", async () => {
+    const { setDefaultPlanVersion } = await import("./plans.drizzle");
+    const { tx, calls } = fakeTx([[], [], [{ id: "pv-2" }]]);
+    expect(await setDefaultPlanVersion(tx, "pv-2")).toBe(true);
+    expect(calls[0].text).toContain(
+      "pg_advisory_xact_lock(hashtext('ecomate:plan-version-default'))",
+    );
+    expect(calls[1].text).toBe(
+      `UPDATE "PlanVersion" SET "isDefault" = false WHERE "isDefault" = true`,
+    );
+    expect(calls[2].text).toContain(
+      `SET "isDefault" = true, "updatedAt" = (now() AT TIME ZONE 'UTC') WHERE id = $1`,
+    );
+    expect(calls[2].params).toEqual(["pv-2"]);
+    const missing = fakeTx([[], [], []]);
+    expect(await setDefaultPlanVersion(missing.tx, "gone")).toBe(false);
+  });
+});

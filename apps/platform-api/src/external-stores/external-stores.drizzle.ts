@@ -73,3 +73,158 @@ export async function resolveBindingByProviderDomain(
   );
   return rows.length === 0 ? null : mapRow(rows[0]);
 }
+
+/**
+ * external-stores.writes (P4-C): claim/release/updateStatus only.
+ * PINNED on Prisma: syncReport (frequent sync-health write; D1
+ * in-tx audit per report = audit spam, needs Boss/coordinator
+ * call), expirePendingBindings (60s sweep; same audit-spam
+ * problem on the normal 0-expired tick), forceUnbind (external
+ * tenant-backend fetch + INTERNAL_SERVICE_SECRET before the
+ * delete; converting the delete alone would split the closure
+ * from the reads that gate the external call). No external call
+ * ever runs inside these transactions.
+ */
+
+export interface ExternalStoreBindingSqlRow {
+  storeId: string;
+  tenantId: string;
+  provider: string;
+  providerStoreId: string | null;
+  domainNormalised: string | null;
+  identityFingerprint: string;
+  status: string;
+  lastSyncAt: Date | null;
+  lastError: string | null;
+  createdAt: Date;
+  updatedAt: Date;
+}
+
+const BINDING_COLUMNS =
+  '"storeId", "tenantId", provider, "providerStoreId", ' +
+  '"domainNormalised", "identityFingerprint", status, ' +
+  '("lastSyncAt" AT TIME ZONE \'UTC\') AS "lastSyncAt", "lastError", ' +
+  '("createdAt" AT TIME ZONE \'UTC\') AS "createdAt", ' +
+  '("updatedAt" AT TIME ZONE \'UTC\') AS "updatedAt"';
+
+function toBindingDate(value: unknown): Date {
+  if (value instanceof Date) return value;
+  const text = String(value);
+  const naive = /^\d{4}-\d{2}-\d{2}[T ]\d{2}:\d{2}(:\d{2}(\.\d+)?)?$/.test(text);
+  return new Date(naive ? `${text.replace(' ', 'T')}Z` : text);
+}
+
+function mapBinding(row: Record<string, unknown>): ExternalStoreBindingSqlRow {
+  return {
+    storeId: row.storeId as string,
+    tenantId: row.tenantId as string,
+    provider: row.provider as string,
+    providerStoreId: row.providerStoreId as string | null,
+    domainNormalised: row.domainNormalised as string | null,
+    identityFingerprint: row.identityFingerprint as string,
+    status: row.status as string,
+    lastSyncAt:
+      row.lastSyncAt === null || row.lastSyncAt === undefined
+        ? null
+        : toBindingDate(row.lastSyncAt),
+    lastError: row.lastError as string | null,
+    createdAt: toBindingDate(row.createdAt),
+    updatedAt: toBindingDate(row.updatedAt),
+  };
+}
+
+/** Claim pre-read: tenant must exist (generic NotFound in service). */
+export async function tenantExistsForBinding(
+  tx: PlatformTx,
+  tenantId: string,
+): Promise<boolean> {
+  const rows = await tx.query('SELECT id FROM "Tenant" WHERE id = $1 LIMIT 1', [
+    tenantId,
+  ]);
+  return rows.length > 0;
+}
+
+export interface InsertBindingSql {
+  storeId: string;
+  tenantId: string;
+  provider: string;
+  providerStoreId: string | null;
+  domainNormalised: string | null;
+  identityFingerprint: string;
+}
+
+/**
+ * Claim insert. ON CONFLICT DO NOTHING (all uniques: storeId PK,
+ * fingerprint, provider+domain) instead of catching 23505, which
+ * would abort the tx and make the idempotent-retry read
+ * impossible in the same transaction. Null = collision; the
+ * service then reads the existing row in the same tx and applies
+ * the exact Prisma-path idempotent/generic-409 logic.
+ */
+export async function insertBindingOnConflictDoNothing(
+  tx: PlatformTx,
+  data: InsertBindingSql,
+): Promise<ExternalStoreBindingSqlRow | null> {
+  const rows = await tx.query(
+    'INSERT INTO "TenantExternalStoreBinding" ("storeId", "tenantId", ' +
+      'provider, "providerStoreId", "domainNormalised", ' +
+      '"identityFingerprint", status, "createdAt", "updatedAt") ' +
+      "VALUES ($1, $2, $3::\"StoreProvider\", $4, $5, $6, 'PENDING', now(), now()) " +
+      `ON CONFLICT DO NOTHING RETURNING ${BINDING_COLUMNS}`,
+    [
+      data.storeId,
+      data.tenantId,
+      data.provider,
+      data.providerStoreId,
+      data.domainNormalised,
+      data.identityFingerprint,
+    ],
+  );
+  return rows.length === 0 ? null : mapBinding(rows[0]);
+}
+
+/** Full binding row by storeId (idempotent-retry read), or null. */
+export async function bindingByStoreId(
+  tx: PlatformTx,
+  storeId: string,
+): Promise<ExternalStoreBindingSqlRow | null> {
+  const rows = await tx.query(
+    `SELECT ${BINDING_COLUMNS} FROM "TenantExternalStoreBinding" ` +
+      'WHERE "storeId" = $1 LIMIT 1',
+    [storeId],
+  );
+  return rows.length === 0 ? null : mapBinding(rows[0]);
+}
+
+/** Release a PENDING binding; null when absent/not PENDING. */
+export async function deletePendingBinding(
+  tx: PlatformTx,
+  storeId: string,
+): Promise<{ storeId: string; tenantId: string } | null> {
+  const rows = await tx.query(
+    'DELETE FROM "TenantExternalStoreBinding" ' +
+      "WHERE \"storeId\" = $1 AND status = 'PENDING' " +
+      'RETURNING "storeId", "tenantId"',
+    [storeId],
+  );
+  if (rows.length === 0) return null;
+  return {
+    storeId: rows[0].storeId as string,
+    tenantId: rows[0].tenantId as string,
+  };
+}
+
+/** Status update + full row in one statement; null when absent. */
+export async function updateBindingStatus(
+  tx: PlatformTx,
+  storeId: string,
+  status: string,
+): Promise<ExternalStoreBindingSqlRow | null> {
+  const rows = await tx.query(
+    'UPDATE "TenantExternalStoreBinding" ' +
+      'SET status = $2::"BindingStatus", "updatedAt" = now() ' +
+      `WHERE "storeId" = $1 RETURNING ${BINDING_COLUMNS}`,
+    [storeId, status],
+  );
+  return rows.length === 0 ? null : mapBinding(rows[0]);
+}

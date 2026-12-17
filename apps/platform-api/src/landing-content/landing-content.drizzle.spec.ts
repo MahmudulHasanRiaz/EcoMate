@@ -1,10 +1,17 @@
 import type { PlatformTx } from '../database';
 import {
+  deleteLandingContent,
+  insertLandingContent,
+  insertLandingRevision,
+  landingContentForUpdate,
   landingHealthRows,
+  landingRevisionById,
   landingRevisions,
+  landingRevisionValueAtVersion,
   listLandingContent,
   publicLandingRows,
   publicLegalRows,
+  updateLandingContent,
 } from './landing-content.drizzle';
 
 /**
@@ -173,6 +180,77 @@ describe('landingRevisions', () => {
     expect(result.exists).toBe(true);
     expect(result.revisions[0].createdAt.toISOString()).toBe(
       '2026-12-17T08:00:00.000Z',
+    );
+  });
+});
+
+describe('landing.writes (P4-B, flag OFF)', () => {
+  const REV = {
+    id: 'rev-1',
+    landingContentId: 'row-1',
+    version: 3,
+    value: { text: 'Live' },
+    actorId: null,
+    note: null,
+    createdAt: '2026-12-17 10:30:00.000',
+  };
+
+  it('insert: app uuid, value ::jsonb (string value stays a JSON string)', async () => {
+    const { tx, calls } = fakeTx([[RAW]]);
+    await insertLandingContent(tx, {
+      section: 'hero',
+      key: 'headlinePart1',
+      locale: 'en',
+      value: 'Welcome',
+      status: 'draft',
+      version: 1,
+    });
+    expect(calls[0].text).toContain('INSERT INTO "LandingContent" AS lc');
+    expect(calls[0].text).toContain('lc."key" AS "key"');
+    expect(calls[0].params).toContain('"Welcome"');
+  });
+
+  it('forUpdate locks; update bumps updatedAt; delete; revision probe/insert/byId', async () => {
+    const { tx, calls } = fakeTx([
+      [RAW],
+      [RAW],
+      [{ value: '{"text":"Live"}' }],
+      [REV],
+      [REV],
+      [{ id: 'row-1' }],
+    ]);
+    await landingContentForUpdate(tx, 'row-1');
+    expect(calls[0].text).toContain('FOR UPDATE');
+    await updateLandingContent(tx, 'row-1', { status: 'published' });
+    expect(calls[1].text).toContain(`"updatedAt" = (now() AT TIME ZONE 'UTC')`);
+    await expect(
+      landingRevisionValueAtVersion(tx, 'row-1', 3),
+    ).resolves.toEqual({ value: { text: 'Live' } });
+    expect(calls[2].text).toContain('ORDER BY lr."createdAt" DESC, lr.id DESC');
+    const rev = await insertLandingRevision(tx, {
+      landingContentId: 'row-1',
+      version: 3,
+      value: { text: 'Live' },
+      actorId: 'actor-1',
+    });
+    expect(calls[3].text).toContain('INSERT INTO "LandingContentRevision" AS lr');
+    expect(rev.createdAt.toISOString()).toBe('2026-12-17T10:30:00.000Z');
+    await landingRevisionById(tx, 'rev-1');
+    await expect(deleteLandingContent(tx, 'row-1')).resolves.toBe(true);
+  });
+
+  it('23505 maps to P2002; unknown field throws', async () => {
+    const dupTx = {
+      query: async () => {
+        throw Object.assign(new Error('dup'), { code: '23505' });
+      },
+    } as unknown as PlatformTx;
+    await expect(
+      insertLandingContent(dupTx, { section: 'hero' }),
+    ).rejects.toMatchObject({ code: 'P2002' });
+    const { tx } = fakeTx([]);
+    await expect(insertLandingContent(tx, { nope: 1 })).rejects.toThrow(
+      'Unknown LandingContent write field "nope"',
     );
   });
 });

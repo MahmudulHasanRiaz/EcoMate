@@ -41,6 +41,8 @@ import {
   InjectPlatformDatabase,
   PlatformDatabaseService,
   mintOperatorContext,
+  type PlatformClosureKey,
+  type PlatformPurpose,
   type PlatformRole,
   type PlatformTx,
 } from "../database";
@@ -55,7 +57,28 @@ import {
   planBySlug,
   planVersionForApply,
   planVersionForSetDefault,
+  setDefaultPlanVersion,
+  updatePlanMetadata,
+  type PlanMetadataPatch,
 } from "./plans.drizzle";
+
+/**
+ * Coordinator registration pending (shared files, P4 integration):
+ * closure 'plans.writes' in closure-flags.registry, purpose
+ * 'plans.write' in PLATFORM_PURPOSES + PLATFORM_PURPOSE_ROLES
+ * (['SUPERADMIN','BILLING'] — the controller write roles, never
+ * SUPPORT/READONLY) + PLATFORM_PURPOSE_DEFAULT_OPERATION_CLASS
+ * ('write') + context.ts assertOperationClass (['write']), and env
+ * PLATFORM_DRIZZLE_CLOSURE_PLANS_WRITES pass-throughs
+ * (compose/.env.example/platform .env.example/portainer), default
+ * OFF. Until registration lands isEnabled throws on the unknown key
+ * in dev/test (warn + Prisma in production) and mint throws on the
+ * unknown purpose — both fail closed, never silently enable. The
+ * casts below only keep this batch compilable in parallel; remove
+ * them at registration.
+ */
+const WRITES_CLOSURE = "plans.writes" as PlatformClosureKey;
+const WRITE_PURPOSE = "plans.write" as PlatformPurpose;
 
 /** Authenticated operator identity for dual-path context minting. */
 export interface PlanActor {
@@ -134,6 +157,27 @@ export class PlansService {
       role: actor.role as PlatformRole,
       purpose: "plans.read",
       operationClass: "read",
+    });
+  }
+
+  private plansWritesEnabled(): boolean {
+    return !!(
+      this.platformDb &&
+      this.closureFlags?.isEnabled(WRITES_CLOSURE)
+    );
+  }
+
+  private operatorWriteCtx(actor: PlanActor | undefined) {
+    if (!actor?.id || !actor?.role) {
+      throw new BadRequestException(
+        "Operator identity is required for this write",
+      );
+    }
+    return mintOperatorContext({
+      operatorId: actor.id,
+      role: actor.role as PlatformRole,
+      purpose: WRITE_PURPOSE,
+      operationClass: "write",
     });
   }
 
@@ -604,11 +648,6 @@ export class PlansService {
     actorId?: string,
     actor?: PlanActor,
   ) {
-    const plan: any = this.useSql(actor)
-      ? await this.sqlRead(actor, (tx) => planById(tx, planId))
-      : await this.prisma.plan.findUnique({ where: { id: planId } });
-    if (!plan) throw new NotFoundException("Plan not found");
-
     const data: Record<string, unknown> = {};
     if (dto.name !== undefined) data.name = dto.name;
     if (dto.description !== undefined) data.description = dto.description;
@@ -617,6 +656,47 @@ export class PlansService {
     if (dto.isFree !== undefined) data.isFree = dto.isFree;
     if (dto.sortOrder !== undefined) data.sortOrder = dto.sortOrder;
     if (dto.badge !== undefined) data.badge = dto.badge;
+
+    // plans.writes: metadata-only UPDATE + audit in one tx (D1
+    // fail-closed). Guard read inside the write tx so before/audit
+    // and the mutation are one atomic closure.
+    if (this.plansWritesEnabled()) {
+      const { updated } = await this.platformDb!.withPlatform(
+        this.operatorWriteCtx(actor),
+        async (tx) => {
+          const plan = await planById(tx, planId);
+          if (!plan) throw new NotFoundException("Plan not found");
+          const updated = await updatePlanMetadata(
+            tx,
+            planId,
+            data as PlanMetadataPatch,
+          );
+          if (!updated) throw new NotFoundException("Plan not found");
+          return { plan, updated };
+        },
+        {
+          audit: ({ plan, updated }) => ({
+            action: "plan.update",
+            entity: "Plan",
+            entityId: updated.id,
+            before: {
+              name: plan.name,
+              isActive: plan.isActive,
+              isPublic: plan.isPublic,
+              isFree: plan.isFree,
+              sortOrder: plan.sortOrder,
+            },
+            after: data,
+          }),
+        },
+      );
+      return updated;
+    }
+
+    const plan: any = this.useSql(actor)
+      ? await this.sqlRead(actor, (tx) => planById(tx, planId))
+      : await this.prisma.plan.findUnique({ where: { id: planId } });
+    if (!plan) throw new NotFoundException("Plan not found");
 
     const updated = await this.prisma.plan.update({
       where: { id: planId },
@@ -654,6 +734,69 @@ export class PlansService {
     actorId?: string,
     actor?: PlanActor,
   ) {
+    // plans.writes: guard reads + advisory-lock flip + audit in one
+    // tx (D1). Same guards/errors/conflict mapping as Prisma below.
+    if (this.plansWritesEnabled()) {
+      try {
+        return await this.platformDb!.withPlatform(
+          this.operatorWriteCtx(actor),
+          async (tx) => {
+            const version: any = await planVersionForSetDefault(
+              tx,
+              versionId,
+            );
+            if (!version || version.planId !== planId) {
+              throw new NotFoundException("Plan version not found");
+            }
+            if (version.archivedAt) {
+              throw new BadRequestException(
+                "This plan version is archived",
+              );
+            }
+            if (!version.plan.isActive) {
+              throw new BadRequestException(
+                "This plan is inactive; its versions cannot be the signup default",
+              );
+            }
+            const previous = await currentDefaultVersion(tx);
+            const flipped = await setDefaultPlanVersion(tx, versionId);
+            if (!flipped) {
+              // Throwing rolls the clear-all back with the tx.
+              throw new NotFoundException("Plan version not found");
+            }
+            return {
+              id: version.id,
+              planId,
+              version: version.version,
+              previousDefaultId: previous?.id ?? null,
+            };
+          },
+          {
+            audit: (result) => ({
+              action: "plan.version.setDefault",
+              entity: "PlanVersion",
+              entityId: versionId,
+              before: { previousDefaultId: result.previousDefaultId },
+              after: { planId, version: result.version, isDefault: true },
+            }),
+          },
+        ).then(({ previousDefaultId: _previous, ...result }) => ({
+          ...result,
+          isDefault: true,
+        }));
+      } catch (err) {
+        if (
+          err instanceof Error &&
+          err.message.includes("PlanVersion_single_default_idx")
+        ) {
+          throw new ConflictException(
+            "The signup default changed concurrently; please retry",
+          );
+        }
+        throw err;
+      }
+    }
+
     const version: any = this.useSql(actor)
       ? await this.sqlRead(actor, (tx) =>
           planVersionForSetDefault(tx, versionId),
@@ -833,6 +976,33 @@ export class PlansService {
   }
 
   async archive(planId: string, actorId?: string, actor?: PlanActor) {
+    // plans.writes: metadata UPDATE + audit in one tx (D1).
+    if (this.plansWritesEnabled()) {
+      const { updated } = await this.platformDb!.withPlatform(
+        this.operatorWriteCtx(actor),
+        async (tx) => {
+          const plan = await planById(tx, planId);
+          if (!plan) throw new NotFoundException("Plan not found");
+          const updated = await updatePlanMetadata(tx, planId, {
+            isActive: false,
+            isPublic: false,
+          });
+          if (!updated) throw new NotFoundException("Plan not found");
+          return { plan, updated };
+        },
+        {
+          audit: ({ plan, updated }) => ({
+            action: "plan.archive",
+            entity: "Plan",
+            entityId: updated.id,
+            before: { isActive: plan.isActive, isPublic: plan.isPublic },
+            after: { isActive: false, isPublic: false },
+          }),
+        },
+      );
+      return updated;
+    }
+
     const plan: any = this.useSql(actor)
       ? await this.sqlRead(actor, (tx) => planById(tx, planId))
       : await this.prisma.plan.findUnique({ where: { id: planId } });

@@ -26,11 +26,18 @@ import {
 import { DnsLookupService } from './dns-lookup.service';
 import {
   mainHostForTenant,
+  markDomainChecked,
   redirectDomainByHost,
+  removeDomainRow,
+  setDomainRedirectRow,
+  setMainDomainRow,
   tenantStatusBySlug,
   tlsDomainByHost,
+  verifyDomainRow,
+  type DomainWriteRow,
 } from './domains.drizzle';
 import { DomainsReads } from './domains-reads';
+import { DomainsWrites, type DomainWriteActor } from './domains-writes';
 import { DomainProbeService } from './domain-probe.service';
 import { PlatformPrismaService } from '../prisma/prisma.service';
 import { AddDomainDto } from '../tenants/dto/add-domain.dto';
@@ -153,9 +160,41 @@ export class DomainsService {
     closureFlags?: ClosureFlagsService,
   ) {
     this.reads = new DomainsReads(platformDb, closureFlags);
+    this.writes = new DomainsWrites(platformDb, closureFlags);
   }
 
   private readonly reads: DomainsReads;
+  // P4-D dual-path writes (domains.writes; flag OFF = Prisma
+  // byte-identical). addDomain stays Prisma-pinned (writes a fresh
+  // verificationToken); guard reads + DNS externals stay outside
+  // the write tx on both paths. See domains.drizzle.ts write header.
+  private readonly writes: DomainsWrites;
+
+  private actorIdOf(actor: DomainWriteActor): string | undefined {
+    return typeof actor === 'string' ? actor : actor?.id;
+  }
+
+  /**
+   * SQL-path row -> exact Prisma shape: merge the token held from
+   * the pinned guard read (never selected by SQL) in schema order,
+   * plus redirectToHost resolved inside the write tx.
+   */
+  private withToken(
+    row: DomainWriteRow,
+    verificationToken: string | null,
+    redirectToHost: string | null,
+  ) {
+    const {
+      status, tlsStatus, verifiedAt, lastCheckedAt, createdAt, updatedAt,
+      ...head
+    } = row;
+    return {
+      ...head,
+      verificationToken,
+      status, tlsStatus, verifiedAt, lastCheckedAt, createdAt, updatedAt,
+      redirectToHost,
+    };
+  }
 
   async list(tenantId: string) {
     await this.requireTenant(tenantId);
@@ -228,16 +267,16 @@ export class DomainsService {
     };
   }
 
-  async recheck(domainId: string, actorId?: string) {
+  async recheck(domainId: string, actor?: DomainWriteActor) {
     const domain = await this.prisma.tenantDomain.findUnique({
       where: { id: domainId },
       select: { id: true, tenantId: true },
     });
     if (!domain) throw new NotFoundException('Domain not found');
 
-    const result = await this.verify(domain.tenantId, domain.id, actorId);
+    const result = await this.verify(domain.tenantId, domain.id, actor);
     await this.audit.record({
-      actorId,
+      actorId: this.actorIdOf(actor),
       tenantId: domain.tenantId,
       action: 'tenant.domain.recheck',
       entity: 'TenantDomain',
@@ -247,7 +286,7 @@ export class DomainsService {
     return result;
   }
 
-  async addDomain(tenantId: string, dto: AddDomainDto, actorId?: string) {
+  async addDomain(tenantId: string, dto: AddDomainDto, actor?: DomainWriteActor) {
     const tenant = await this.tenantForFeatureGate(tenantId);
     if (!tenant) throw new NotFoundException('Tenant not found');
 
@@ -303,7 +342,7 @@ export class DomainsService {
       });
 
       await this.audit.record({
-        actorId,
+        actorId: this.actorIdOf(actor),
         tenantId,
         action: 'tenant.domain.add',
         entity: 'TenantDomain',
@@ -328,7 +367,7 @@ export class DomainsService {
   async verify(
     tenantId: string,
     domainId: string,
-    actorId?: string,
+    actor?: DomainWriteActor,
   ): Promise<DomainVerificationResult> {
     const domain = await this.prisma.tenantDomain.findFirst({
       where: { id: domainId, tenantId },
@@ -474,6 +513,29 @@ export class DomainsService {
     const verified = txtOk && trafficOk;
 
     if (!verified) {
+      if (this.writes.enabled()) {
+        // D1: facade requires an audit descriptor; the Prisma path
+        // wrote none for a failed check, so this adds one
+        // tenant.domain.verify.failed row on the SQL path only.
+        const pending = await this.writes.write(
+          actor, tenantId, 'domain-verification',
+          async (tx) => {
+            const row = await markDomainChecked(tx, domain.id, new Date(), isApex);
+            const main = row.role === 'REDIRECT'
+              ? await mainHostForTenant(tx, tenantId) : null;
+            return this.withToken(row, domain.verificationToken, main?.host ?? null);
+          },
+          {
+            action: 'tenant.domain.verify.failed',
+            entity: 'TenantDomain',
+            entityId: domain.id,
+            tenantId,
+            before: { status: domain.status },
+            after: { verified: false, host: domain.host },
+          },
+        );
+        return { verified: false, domain: pending, checks, dns: instructions };
+      }
       const pending = await this.prisma.tenantDomain.update({
         where: { id: domain.id },
         data: { lastCheckedAt: new Date(), isApex },
@@ -508,6 +570,32 @@ export class DomainsService {
         !hasVerifiedCustomMain);
 
     const now = new Date();
+    if (this.writes.enabled()) {
+      const updated = await this.writes.write(
+        actor, tenantId, 'domain-verification',
+        async (tx) => {
+          const row = await verifyDomainRow(tx, {
+            tenantId, id: domain.id, now, isApex, promote,
+          });
+          const main = row.role === 'REDIRECT'
+            ? await mainHostForTenant(tx, tenantId) : null;
+          return this.withToken(row, domain.verificationToken, main?.host ?? null);
+        },
+        {
+          action: 'tenant.domain.verify',
+          entity: 'TenantDomain',
+          entityId: domain.id,
+          tenantId,
+          before: { status: domain.status },
+          after: {
+            status: 'VERIFIED', host: domain.host, role: domain.role,
+            isPrimary: promote, via,
+          },
+        },
+      );
+      this.redirectCache.clear();
+      return { verified: true, domain: updated, checks, dns: instructions };
+    }
     const ops: any[] = [];
     if (promote) {
       ops.push(
@@ -536,7 +624,7 @@ export class DomainsService {
     this.redirectCache.clear();
 
     await this.audit.record({
-      actorId,
+      actorId: this.actorIdOf(actor),
       tenantId,
       action: 'tenant.domain.verify',
       entity: 'TenantDomain',
@@ -560,7 +648,7 @@ export class DomainsService {
   }
 
   /** Make a verified custom host (or the platform subdomain) the main host. */
-  async setMain(tenantId: string, domainId: string, actorId?: string) {
+  async setMain(tenantId: string, domainId: string, actor?: DomainWriteActor) {
     const domain = await this.prisma.tenantDomain.findFirst({
       where: { id: domainId, tenantId },
     });
@@ -575,6 +663,24 @@ export class DomainsService {
       if (!tenant) throw new NotFoundException('Tenant not found');
       this.assertCustomDomainFeature(tenant);
     }
+    if (this.writes.enabled()) {
+      const updated = await this.writes.write(
+        actor, tenantId, 'internal-domains',
+        async (tx) => this.withToken(
+          await setMainDomainRow(tx, tenantId, domain.id, new Date()),
+          domain.verificationToken, null,
+        ),
+        {
+          action: 'tenant.domain.set-main',
+          entity: 'TenantDomain',
+          entityId: domain.id,
+          tenantId,
+          after: { host: domain.host },
+        },
+      );
+      this.redirectCache.clear();
+      return updated;
+    }
     const [, updated] = await this.prisma.$transaction([
       this.prisma.tenantDomain.updateMany({
         where: { tenantId, id: { not: domain.id } },
@@ -587,7 +693,7 @@ export class DomainsService {
     ]);
     this.redirectCache.clear();
     await this.audit.record({
-      actorId,
+      actorId: this.actorIdOf(actor),
       tenantId,
       action: 'tenant.domain.set-main',
       entity: 'TenantDomain',
@@ -602,7 +708,7 @@ export class DomainsService {
     tenantId: string,
     domainId: string,
     enabled: boolean,
-    actorId?: string,
+    actor?: DomainWriteActor,
   ) {
     const domain = await this.prisma.tenantDomain.findFirst({
       where: { id: domainId, tenantId },
@@ -628,13 +734,35 @@ export class DomainsService {
       if (!tenant) throw new NotFoundException('Tenant not found');
       this.assertCustomDomainFeature(tenant);
     }
+    if (this.writes.enabled()) {
+      const updated = await this.writes.write(
+        actor, tenantId, 'internal-domains',
+        async (tx) => {
+          const row = await setDomainRedirectRow(tx, domain.id, enabled, new Date());
+          const main = row.role === 'REDIRECT'
+            ? await mainHostForTenant(tx, tenantId) : null;
+          return this.withToken(row, domain.verificationToken, main?.host ?? null);
+        },
+        {
+          action: enabled
+            ? 'tenant.domain.redirect.enable'
+            : 'tenant.domain.redirect.disable',
+          entity: 'TenantDomain',
+          entityId: domain.id,
+          tenantId,
+          after: { host: domain.host, enabled },
+        },
+      );
+      this.redirectCache.clear();
+      return updated;
+    }
     const updated = await this.prisma.tenantDomain.update({
       where: { id: domain.id },
       data: { role: enabled ? 'REDIRECT' : 'STANDARD' },
     });
     this.redirectCache.clear();
     await this.audit.record({
-      actorId,
+      actorId: this.actorIdOf(actor),
       tenantId,
       action: enabled
         ? 'tenant.domain.redirect.enable'
@@ -646,7 +774,7 @@ export class DomainsService {
     return this.enrichOne(updated);
   }
 
-  async remove(tenantId: string, domainId: string, actorId?: string) {
+  async remove(tenantId: string, domainId: string, actor?: DomainWriteActor) {
     const domain = await this.prisma.tenantDomain.findFirst({
       where: { id: domainId, tenantId },
     });
@@ -665,6 +793,24 @@ export class DomainsService {
       }
     }
 
+    if (this.writes.enabled()) {
+      const result = await this.writes.write(
+        actor, tenantId, 'internal-domains',
+        (tx) => removeDomainRow(tx, {
+          tenantId, id: domain.id,
+          wasPrimary: domain.isPrimary, now: new Date(),
+        }),
+        {
+          action: 'tenant.domain.remove',
+          entity: 'TenantDomain',
+          entityId: domain.id,
+          tenantId,
+          before: { host: domain.host, type: domain.type },
+        },
+      );
+      this.redirectCache.clear();
+      return result;
+    }
     await this.prisma.tenantDomain.delete({ where: { id: domain.id } });
     this.redirectCache.clear();
 
@@ -681,7 +827,7 @@ export class DomainsService {
     }
 
     await this.audit.record({
-      actorId,
+      actorId: this.actorIdOf(actor),
       tenantId,
       action: 'tenant.domain.remove',
       entity: 'TenantDomain',

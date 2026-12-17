@@ -6,8 +6,8 @@ import type { PlatformTx } from '../database';
  *
  * Converted: the boot-time `domains` PlatformSetting load — hosts,
  * base domains, edge IPs, health flags; the stored shape carries
- * no credential material. The update() upsert stays Prisma-pinned
- * (write closure).
+ * no credential material. The update() upsert is the config.writes
+ * closure at the bottom of this file (P4-D).
  *
  * Identity: boot load, no operator — the service mints a SYSTEM
  * context (job 'domain-config-load'), never a fake operator.
@@ -33,4 +33,26 @@ export async function domainConfigSettingValue(
     }
   }
   return value ?? null;
+}
+
+/**
+ * Write path (config.writes, P4-D): the PlatformSetting.domains
+ * upsert behind DomainConfigService.update(). The stored shape is
+ * hosts/base domains/edge IPs/health flags — no credential
+ * material (same proof as the read path). Key is fixed in SQL so
+ * this surface can never write another setting. `updatedAt` bound
+ * explicitly (Prisma @updatedAt is client-side).
+ */
+export async function upsertDomainConfigSetting(
+  tx: PlatformTx,
+  value: unknown,
+  now: Date,
+): Promise<void> {
+  await tx.query(
+    'INSERT INTO "PlatformSetting" (key, value, "updatedAt") ' +
+      "VALUES ('domains', $1::jsonb, $2) " +
+      'ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value, ' +
+      '"updatedAt" = EXCLUDED."updatedAt"',
+    [JSON.stringify(value ?? null), now.toISOString().replace('Z', '')],
+  );
 }

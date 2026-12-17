@@ -172,7 +172,7 @@ const POST_DATE_COLUMNS = new Set([
   'updatedAt',
 ]);
 
-const CATEGORY_SCALARS = [
+export const CATEGORY_SCALARS = [
   'id',
   'nameEn',
   'nameBn',
@@ -185,7 +185,7 @@ const CATEGORY_SCALARS = [
   'updatedAt',
 ] as const;
 
-const TAG_SCALARS = [
+export const TAG_SCALARS = [
   'id',
   'nameEn',
   'nameBn',
@@ -258,6 +258,29 @@ function mapCategory(
     sortOrder: row[`${prefix}sortOrder`] as number,
     createdAt: toDate(row[`${prefix}createdAt`]),
     updatedAt: toDate(row[`${prefix}updatedAt`]),
+  };
+}
+
+/**
+ * Map a RETURNING / plain-select category row (unprefixed keys) to
+ * the Prisma shape. Exported for blog.writes.drizzle.ts; null only
+ * when the row carries no id (join miss).
+ */
+export function mapBlogCategoryRow(
+  row: Record<string, unknown>,
+): BlogCategoryRow | null {
+  return mapCategory(row, '');
+}
+
+/** Map a RETURNING / plain-select tag row to the Prisma shape. */
+export function mapBlogTagRow(row: Record<string, unknown>): BlogTagRow {
+  return {
+    id: row.id as string,
+    nameEn: row.nameEn as string,
+    nameBn: row.nameBn as string,
+    slug: row.slug as string,
+    createdAt: toDate(row.createdAt),
+    updatedAt: toDate(row.updatedAt),
   };
 }
 

@@ -13,6 +13,7 @@ import {
   ClosureFlagsService,
   InjectClosureFlags,
   InjectPlatformDatabase,
+  PLATFORM_CLOSURE_REGISTRY,
   PlatformDatabaseService,
   mintSystemContext,
   type PlatformClosureKey,
@@ -27,8 +28,13 @@ import type { SyncReportDto } from "./dto/sync-report.dto";
 import type { SettableBindingStatus } from "./dto/update-binding-status.dto";
 import { correlationHeaders } from "../observability/request-context";
 import {
+  bindingByStoreId,
+  deletePendingBinding,
+  insertBindingOnConflictDoNothing,
   resolveBindingByProviderDomain,
   resolveBindingByStoreId,
+  tenantExistsForBinding,
+  updateBindingStatus,
 } from "./external-stores.drizzle";
 
 /**
@@ -49,6 +55,18 @@ import {
  */
 const READS_CLOSURE = "external-stores.reads" as PlatformClosureKey;
 const READ_PURPOSE = "external-stores.read" as PlatformPurpose;
+// Coordinator integration (P4-C): register 'external-stores.writes'
+// + 'external-stores.write' purpose (NO operator roles — system
+// identity only; forceUnbind stays Prisma-pinned, see below;
+// default 'write', assertOperationClass ['write']) +
+// PLATFORM_DRIZZLE_CLOSURE_EXTERNAL_STORES_WRITES env companions,
+// together. Until then the registry guard keeps writes on Prisma.
+// D1 divergence, stated: Prisma claim/release/updateStatus wrote
+// NO audit row; the SQL path MUST audit in-tx fail-closed, so
+// flag-ON adds one SYSTEM AuditLog row per operation (fingerprint
+// never included). No double audit: Prisma path unchanged.
+const WRITES_CLOSURE = "external-stores.writes" as PlatformClosureKey;
+const WRITE_PURPOSE = "external-stores.write" as PlatformPurpose;
 
 /** A PENDING binding that never completes expires after 10 minutes (§3.4). */
 export const PENDING_BINDING_TTL_MS = 10 * 60_000;
@@ -110,6 +128,25 @@ export class ExternalStoresService implements OnModuleInit, OnModuleDestroy {
 
   private readsEnabled(): boolean {
     return !!(this.platformDb && this.closureFlags?.isEnabled(READS_CLOSURE));
+  }
+
+  private writesEnabled(): boolean {
+    return !!(
+      this.platformDb &&
+      this.closureFlags &&
+      WRITES_CLOSURE in PLATFORM_CLOSURE_REGISTRY &&
+      this.closureFlags.isEnabled(WRITES_CLOSURE)
+    );
+  }
+
+  private internalWriteCtx() {
+    // Tenant id comes from the DTO, so it is NOT put in the
+    // context; the audit descriptor carries it from the row.
+    return mintSystemContext({
+      job: "internal-external-stores",
+      purpose: WRITE_PURPOSE,
+      operationClass: "write",
+    });
   }
 
   /**
@@ -226,6 +263,53 @@ export class ExternalStoresService implements OnModuleInit, OnModuleDestroy {
    * values, so this leaks nothing.
    */
   async claim(dto: ClaimBindingDto) {
+    if (this.writesEnabled()) {
+      const data = {
+        storeId: dto.storeId,
+        tenantId: dto.tenantId,
+        provider: dto.provider,
+        providerStoreId: this.normaliseOptional(dto.providerStoreId),
+        domainNormalised: this.normaliseDomain(dto.domainNormalised),
+        identityFingerprint: dto.identityFingerprint.toLowerCase(),
+      };
+      const result = await this.platformDb!.withPlatform(
+        this.internalWriteCtx(),
+        async (tx) => {
+          if (!(await tenantExistsForBinding(tx, dto.tenantId))) {
+            throw new NotFoundException("Tenant not found");
+          }
+          const inserted = await insertBindingOnConflictDoNothing(tx, data);
+          if (inserted) return { binding: inserted, idempotent: false };
+          // Collision (no tx abort — ON CONFLICT DO NOTHING):
+          // exact Prisma-path idempotent-retry / generic-409 logic.
+          const existing = await bindingByStoreId(tx, dto.storeId);
+          if (
+            existing &&
+            existing.tenantId === dto.tenantId &&
+            existing.identityFingerprint === data.identityFingerprint &&
+            existing.status === "PENDING"
+          ) {
+            return { binding: existing, idempotent: true };
+          }
+          throw new ConflictException(STORE_ALREADY_BOUND);
+        },
+        {
+          audit: (r) => ({
+            action: "external_store.claim",
+            entity: "TenantExternalStoreBinding",
+            entityId: r.binding.storeId,
+            tenantId: r.binding.tenantId,
+            after: {
+              provider: r.binding.provider,
+              domainNormalised: r.binding.domainNormalised,
+              status: r.binding.status,
+              idempotent: r.idempotent,
+            },
+          }),
+        },
+      );
+      return result.binding;
+    }
     const tenant = await this.prisma.tenant.findUnique({
       where: { id: dto.tenantId },
       select: { id: true },
@@ -270,6 +354,25 @@ export class ExternalStoresService implements OnModuleInit, OnModuleDestroy {
   async release(
     storeId: string,
   ): Promise<{ released: boolean; storeId: string }> {
+    if (this.writesEnabled()) {
+      await this.platformDb!.withPlatform(
+        this.internalWriteCtx(),
+        async (tx) => {
+          const deleted = await deletePendingBinding(tx, storeId);
+          if (!deleted) throw new NotFoundException(BINDING_NOT_FOUND);
+          return deleted;
+        },
+        {
+          audit: (r) => ({
+            action: "external_store.release",
+            entity: "TenantExternalStoreBinding",
+            entityId: r.storeId,
+            tenantId: r.tenantId,
+          }),
+        },
+      );
+      return { released: true, storeId };
+    }
     const deleted = await this.prisma.tenantExternalStoreBinding.deleteMany({
       where: { storeId, status: "PENDING" },
     });
@@ -279,6 +382,25 @@ export class ExternalStoresService implements OnModuleInit, OnModuleDestroy {
 
   /** Status update from the tenant backend (connect success, disconnect). */
   async updateStatus(storeId: string, status: SettableBindingStatus) {
+    if (this.writesEnabled()) {
+      return this.platformDb!.withPlatform(
+        this.internalWriteCtx(),
+        async (tx) => {
+          const updated = await updateBindingStatus(tx, storeId, status);
+          if (!updated) throw new NotFoundException(BINDING_NOT_FOUND);
+          return updated;
+        },
+        {
+          audit: (r) => ({
+            action: "external_store.status",
+            entity: "TenantExternalStoreBinding",
+            entityId: r.storeId,
+            tenantId: r.tenantId,
+            after: { status: r.status },
+          }),
+        },
+      );
+    }
     const updated = await this.prisma.tenantExternalStoreBinding.updateMany({
       where: { storeId },
       data: { status },
@@ -289,7 +411,12 @@ export class ExternalStoresService implements OnModuleInit, OnModuleDestroy {
     });
   }
 
-  /** Sync-health report from the tenant backend (console panel data). */
+  /**
+   * Sync-health report from the tenant backend (console panel data).
+   * PINNED on Prisma (P4-C sync site): frequent report write; D1
+   * in-tx audit per report would spam AuditLog — needs a
+   * coordinator/Boss audit-policy call before conversion.
+   */
   async syncReport(storeId: string, dto: SyncReportDto) {
     const updated = await this.prisma.tenantExternalStoreBinding.updateMany({
       where: { storeId },
@@ -306,6 +433,10 @@ export class ExternalStoresService implements OnModuleInit, OnModuleDestroy {
   }
 
   /**
+   * PINNED on Prisma (P4-C): 60s sweep; D1 audit per tick (normal
+   * case 0 expired) would spam AuditLog — same policy call as
+   * syncReport.
+   *
    * Delete PENDING bindings older than the 10-minute TTL. Returns the
    * number expired (0 is the normal case). Called by the sweep timer;
    * public so the console jobs / tests can trigger it directly.
@@ -324,6 +455,11 @@ export class ExternalStoresService implements OnModuleInit, OnModuleDestroy {
   }
 
   /**
+   * PINNED on Prisma (P4-C): external tenant-backend fetch +
+   * INTERNAL_SERVICE_SECRET runs before the delete and must never
+   * run inside a tx; converting the delete+audit alone would split
+   * the closure from the binding/tenant reads gating that call.
+   *
    * Operator force-unbind (console): releases the store's identity on
    * BOTH sides, freeing the fingerprint for another tenant (§8.2.2).
    * The tenant-DB Store row keeps its history (mappings, sync runs,

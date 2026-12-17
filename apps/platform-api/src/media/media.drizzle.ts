@@ -308,3 +308,183 @@ export async function storedMediaSettings(
   }
   return stored;
 }
+
+/**
+ * media.writes (P4-C): safe DB writes only. Storage driver
+ * put/delete and URL fetch stay OUTSIDE the tx in the service
+ * (external calls never run inside a transaction); the row
+ * insert/update/delete + avatar clear + facade audit are atomic.
+ * Tenant-media proxy writes are PINNED on Prisma (external HTTP
+ * + INTERNAL_SERVICE_SECRET; only DB write is a post-call audit,
+ * which must not become fail-closed after the external mutation).
+ */
+
+export interface InsertMediaAssetSql {
+  id: string;
+  objectKey: string;
+  driver: string;
+  originalFilename: string;
+  mimeType: string;
+  byteSize: number;
+  checksumSha256: string;
+  width: number | null;
+  height: number | null;
+  folder: string;
+  tags: string[];
+  uploadedByUserId: string | null;
+}
+
+export async function insertMediaAsset(
+  tx: PlatformTx,
+  data: InsertMediaAssetSql,
+): Promise<MediaAssetSqlRow> {
+  const rows = await tx.query(
+    'INSERT INTO "MediaAsset" (id, "objectKey", driver, ' +
+      '"originalFilename", "mimeType", "byteSize", "checksumSha256", ' +
+      'width, height, folder, tags, "uploadedByUserId", ' +
+      '"createdAt", "updatedAt") VALUES ($1, $2, $3, $4, $5, $6, $7, ' +
+      '$8, $9, $10, $11::text[], $12, now(), now()) ' +
+      `RETURNING ${ASSET_COLUMNS}`,
+    [
+      data.id,
+      data.objectKey,
+      data.driver,
+      data.originalFilename,
+      data.mimeType,
+      data.byteSize,
+      data.checksumSha256,
+      data.width,
+      data.height,
+      data.folder,
+      data.tags,
+      data.uploadedByUserId,
+    ],
+  );
+  return mapAsset(rows[0]);
+}
+
+export interface MediaAssetPatchSql {
+  originalFilename?: string;
+  folder?: string;
+  tags?: string[];
+}
+
+/** Single-field update; null when the row vanished concurrently. */
+export async function updateMediaAsset(
+  tx: PlatformTx,
+  id: string,
+  patch: MediaAssetPatchSql,
+): Promise<MediaAssetSqlRow | null> {
+  const sets: string[] = [];
+  const params: unknown[] = [id];
+  const bind = (value: unknown): string => {
+    params.push(value);
+    return `$${params.length}`;
+  };
+  if (patch.originalFilename !== undefined) {
+    sets.push(`"originalFilename" = ${bind(patch.originalFilename)}`);
+  }
+  if (patch.folder !== undefined) {
+    sets.push(`folder = ${bind(patch.folder)}`);
+  }
+  if (patch.tags !== undefined) {
+    sets.push(`tags = ${bind(patch.tags)}::text[]`);
+  }
+  const rows = await tx.query(
+    `UPDATE "MediaAsset" SET ${sets.join(', ')}, "updatedAt" = now() ` +
+      `WHERE id = $1 RETURNING ${ASSET_COLUMNS}`,
+    params,
+  );
+  return rows.length === 0 ? null : mapAsset(rows[0]);
+}
+
+/**
+ * Delete the asset row and clear any avatar pointing at its
+ * object, atomically (Prisma ran these as two statements).
+ * Returns false when the row was already gone.
+ */
+export async function deleteMediaAssetAndClearAvatar(
+  tx: PlatformTx,
+  id: string,
+  objectKey: string,
+): Promise<boolean> {
+  const rows = await tx.query(
+    'DELETE FROM "MediaAsset" WHERE id = $1 RETURNING id',
+    [id],
+  );
+  if (rows.length === 0) return false;
+  await tx.query(
+    'UPDATE "PlatformUser" SET "avatarKey" = NULL, "updatedAt" = now() ' +
+      'WHERE "avatarKey" = $1',
+    [objectKey],
+  );
+  return true;
+}
+
+export interface MediaSettingsPatchSql {
+  driver?: string;
+  /** undefined = keep, null = clear stored path, string = set. */
+  localPath?: string | null;
+}
+
+export interface MediaSettingsUpsertSql {
+  before: { driver?: unknown; localPath?: unknown };
+  after: { driver?: unknown; localPath?: unknown };
+}
+
+function settingsScalars(
+  driver: unknown,
+  localPath: unknown,
+): { driver?: unknown; localPath?: unknown } {
+  const out: { driver?: unknown; localPath?: unknown } = {};
+  if (driver !== null && driver !== undefined) out.driver = driver;
+  if (localPath !== null && localPath !== undefined) out.localPath = localPath;
+  return out;
+}
+
+/**
+ * Storage-settings upsert as a jsonb merge: unknown keys already
+ * in the stored JSON (credential-adjacent strays) are preserved
+ * in the DB and never selected into the process — only the
+ * driver/localPath string scalars leave, before and after.
+ * Non-object stored JSON resets to the patch (loadStored parity).
+ */
+export async function upsertMediaSettings(
+  tx: PlatformTx,
+  settingKey: string,
+  patch: MediaSettingsPatchSql,
+): Promise<MediaSettingsUpsertSql> {
+  const patchJson: Record<string, string> = {};
+  if (patch.driver !== undefined) patchJson.driver = patch.driver;
+  if (typeof patch.localPath === 'string') {
+    patchJson.localPath = patch.localPath;
+  }
+  const scalar = (expr: string, key: string): string =>
+    `CASE WHEN jsonb_typeof(${expr}->'${key}') = 'string' ` +
+    `THEN ${expr}->>'${key}' END`;
+  const rows = await tx.query(
+    'WITH before AS (' +
+      `SELECT ${scalar('value', 'driver')} AS driver, ` +
+      `${scalar('value', 'localPath')} AS "localPath" ` +
+      'FROM "PlatformSetting" WHERE key = $1' +
+      '), upserted AS (' +
+      'INSERT INTO "PlatformSetting" (key, value, "updatedAt") ' +
+      'VALUES ($1, $2::jsonb, now()) ' +
+      'ON CONFLICT (key) DO UPDATE SET value = ' +
+      "(CASE WHEN $3 THEN (CASE WHEN jsonb_typeof(\"PlatformSetting\".value) = 'object' " +
+      "THEN \"PlatformSetting\".value ELSE '{}'::jsonb END) - 'localPath' " +
+      "ELSE (CASE WHEN jsonb_typeof(\"PlatformSetting\".value) = 'object' " +
+      "THEN \"PlatformSetting\".value ELSE '{}'::jsonb END) END) || $2::jsonb, " +
+      '"updatedAt" = now() RETURNING value' +
+      ') SELECT (SELECT driver FROM before) AS "beforeDriver", ' +
+      '(SELECT "localPath" FROM before) AS "beforeLocalPath", ' +
+      `${scalar('(SELECT value FROM upserted)', 'driver')} AS "afterDriver", ` +
+      `${scalar('(SELECT value FROM upserted)', 'localPath')} AS "afterLocalPath"`,
+    [settingKey, JSON.stringify(patchJson), patch.localPath === null],
+  );
+  const row = rows[0] ?? {};
+  return {
+    before: settingsScalars(row.beforeDriver, row.beforeLocalPath),
+    after: settingsScalars(row.afterDriver, row.afterLocalPath),
+  };
+}

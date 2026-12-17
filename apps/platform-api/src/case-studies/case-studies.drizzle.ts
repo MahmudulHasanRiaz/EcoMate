@@ -1,3 +1,4 @@
+import { randomUUID } from 'node:crypto';
 import type { PlatformTx } from '../database';
 
 /**
@@ -16,9 +17,10 @@ import type { PlatformTx } from '../database';
  * Reads replaced: publicList (isPublished only), publicBySlug
  * (findUnique by slug — the service still 404s unpublished/missing,
  * indistinguishable), list (findMany + count, title/slug/client
- * insensitive contains), getById (findUnique by id). Writes and the
- * write-adjacent existence reads in update/delete stay on Prisma
- * (pinned).
+ * insensitive contains), getById (findUnique by id). Writes live at
+ * the bottom of this file (P4-B 'case-studies.writes', flag OFF);
+ * nothing in this module is pinned — create/update/delete and their
+ * pre-reads all convert as whole closures.
  *
  * Dates: DateTime columns are timestamp(3) without time zone, wall
  * time = UTC (Prisma's reading). `(col AT TIME ZONE 'UTC')`
@@ -230,4 +232,180 @@ export async function caseStudyById(
     [id],
   );
   return rows.length > 0 ? mapCaseStudyRow(rows[0]) : null;
+}
+
+// ---------------------------------------------------------------------------
+// Writes (P4-B, 'case-studies.writes' closure, flag OFF = Prisma byte-identical).
+//
+// Pure parameterized SQL on the caller's ONE read-write tx (minted by
+// the service via withPlatform, purpose 'case-studies.write', operationClass
+// 'write'); the facade inserts the AuditLog row in the SAME tx from
+// the service's audit descriptor (D1 fail-closed) — these functions
+// never write audit rows themselves and the service must not call
+// AuditService.record on this path (no double audit).
+//
+// Shape/error contract mirrors the Prisma path exactly: RETURNING
+// with table-alias AS-quoted columns in Prisma model order, dates
+// `(alias."col" AT TIME ZONE 'UTC') AS "col"`, id app-generated
+// (Prisma @default(uuid()) is client-side, no DB default),
+// createdAt = updatedAt = tx now() UTC wall time on insert,
+// "updatedAt" bumps to now() UTC on every update (Prisma @updatedAt;
+// now() is tx-start time, so a long tx stamps its start — Prisma
+// stamps app-clock at query time; both are ms-truncated instants and
+// no ordering contract depends on the difference). JSON binds text
+// ::jsonb (node-pg would send JS arrays as PG arrays). Provided
+// fields only: undefined keys are omitted (DB defaults / untouched
+// columns, exactly as Prisma), explicit null binds NULL. Unknown
+// data keys throw — identifier drift must fail loud, never silently
+// drop a field. pg 23505/23503 map to Prisma-shaped coded errors
+// (P2002/P2003) so the service's existing conflict mapping applies
+// unchanged on both paths.
+const NOW_UTC = `(now() AT TIME ZONE 'UTC')`;
+
+function codedError(code: string, message: string, cause?: unknown): Error {
+  const err = new Error(message) as Error & { code: string; cause?: unknown };
+  err.code = code;
+  if (cause !== undefined) err.cause = cause;
+  return err;
+}
+
+function rethrowPgAsPrisma(err: unknown): never {
+  const code =
+    (err as { code?: string })?.code ??
+    (err as { cause?: { code?: string } })?.cause?.code;
+  if (code === '23505')
+    throw codedError('P2002', 'Unique constraint failed', err);
+  if (code === '23503')
+    throw codedError('P2003', 'Foreign key constraint failed', err);
+  throw err;
+}
+
+type WriteField = readonly [key: string, kind?: 'json'];
+
+function bindWriteValue(
+  params: unknown[],
+  value: unknown,
+  kind?: 'json',
+): string {
+  if (kind === 'json') {
+    params.push(JSON.stringify(value));
+    return `$${params.length}::jsonb`;
+  }
+  params.push(value);
+  return `$${params.length}`;
+}
+
+function assertKnownWriteFields(
+  data: Record<string, unknown>,
+  fields: readonly WriteField[],
+): void {
+  const known = new Set(fields.map(([key]) => key));
+  for (const key of Object.keys(data)) {
+    if (!known.has(key)) {
+      throw new Error(`Unknown CaseStudy write field "${key}"`);
+    }
+  }
+}
+
+const CASE_STUDY_WRITE_FIELDS: readonly WriteField[] = [
+  ['title'], ['slug'], ['client'], ['businessType'], ['problem'],
+  ['solution'], ['outcome'], ['metrics', 'json'], ['featuredImageUrl'],
+  ['videoUrl'], ['websiteUrl'], ['seoTitle'], ['seoDescription'],
+  ['isPublished'], ['thumbnailType'], ['thumbnailUrl'],
+  ['thumbnailVideoUrl'], ['thumbnailAutoplay'], ['videos', 'json'],
+  ['galleryImages', 'json'],
+];
+
+/** RETURNING list: table alias + AS-quoted Prisma field names. */
+const CASE_STUDY_RETURNING = [
+  'id', 'title', 'slug', 'client', 'businessType', 'problem', 'solution',
+  'outcome', 'metrics', 'featuredImageUrl', 'videoUrl', 'websiteUrl',
+  'seoTitle', 'seoDescription', 'isPublished', 'thumbnailType',
+  'thumbnailUrl', 'thumbnailVideoUrl', 'thumbnailAutoplay', 'videos',
+  'galleryImages',
+]
+  .map((name) => `cs."${name}" AS "${name}"`)
+  .concat([
+    `(cs."createdAt" AT TIME ZONE 'UTC') AS "createdAt"`,
+    `(cs."updatedAt" AT TIME ZONE 'UTC') AS "updatedAt"`,
+  ])
+  .join(', ');
+
+/** Pre-write read inside the write tx, row-locked (before/audit + media normalization input). */
+export async function caseStudyForUpdate(
+  tx: PlatformTx,
+  id: string,
+): Promise<CaseStudyRow | null> {
+  const rows = await tx.query(
+    `SELECT ${CASE_STUDY_RETURNING} FROM "CaseStudy" AS cs ` +
+      `WHERE cs.id = $1 FOR UPDATE`,
+    [id],
+  );
+  return rows.length > 0 ? mapCaseStudyRow(rows[0]) : null;
+}
+
+export async function insertCaseStudy(
+  tx: PlatformTx,
+  data: Record<string, unknown>,
+): Promise<CaseStudyRow> {
+  assertKnownWriteFields(data, CASE_STUDY_WRITE_FIELDS);
+  const params: unknown[] = [randomUUID()];
+  const cols = ['id'];
+  const vals = ['$1'];
+  for (const [key, kind] of CASE_STUDY_WRITE_FIELDS) {
+    if (data[key] !== undefined) {
+      cols.push(`"${key}"`);
+      vals.push(bindWriteValue(params, data[key], kind));
+    }
+  }
+  cols.push('"createdAt"', '"updatedAt"');
+  vals.push(NOW_UTC, NOW_UTC);
+  try {
+    const rows = await tx.query(
+      `INSERT INTO "CaseStudy" AS cs (${cols.join(', ')}) ` +
+        `VALUES (${vals.join(', ')}) RETURNING ${CASE_STUDY_RETURNING}`,
+      params,
+    );
+    return mapCaseStudyRow(rows[0]);
+  } catch (err) {
+    rethrowPgAsPrisma(err);
+  }
+}
+
+export async function updateCaseStudy(
+  tx: PlatformTx,
+  id: string,
+  data: Record<string, unknown>,
+): Promise<CaseStudyRow | null> {
+  assertKnownWriteFields(data, CASE_STUDY_WRITE_FIELDS);
+  const params: unknown[] = [id];
+  const sets: string[] = [];
+  for (const [key, kind] of CASE_STUDY_WRITE_FIELDS) {
+    if (data[key] !== undefined) {
+      sets.push(`"${key}" = ${bindWriteValue(params, data[key], kind)}`);
+    }
+  }
+  sets.push(`"updatedAt" = ${NOW_UTC}`);
+  try {
+    const rows = await tx.query(
+      `UPDATE "CaseStudy" AS cs SET ${sets.join(', ')} ` +
+        `WHERE cs.id = $1 RETURNING ${CASE_STUDY_RETURNING}`,
+      params,
+    );
+    return rows.length > 0 ? mapCaseStudyRow(rows[0]) : null;
+  } catch (err) {
+    rethrowPgAsPrisma(err);
+  }
+}
+
+export async function deleteCaseStudy(
+  tx: PlatformTx,
+  id: string,
+): Promise<boolean> {
+  const rows = await tx.query(
+    `DELETE FROM "CaseStudy" AS cs WHERE cs.id = $1 ` +
+      `RETURNING cs.id AS "id"`,
+    [id],
+  );
+  return rows.length > 0;
 }

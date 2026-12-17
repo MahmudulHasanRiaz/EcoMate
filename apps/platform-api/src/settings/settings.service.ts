@@ -80,13 +80,33 @@ import {
   InjectClosureFlags,
   InjectPlatformDatabase,
   PlatformDatabaseService,
+  mintOperatorContext,
   mintSystemContext,
+  type PlatformRole,
 } from '../database';
 import { PlatformPrismaService } from '../prisma/prisma.service';
 import {
   NON_SECRET_SETTING_KEYS,
   nonSecretSettingValue,
+  upsertNonSecretSetting,
 } from './settings.drizzle';
+
+/**
+ * P4-D settings.writes audit context, threaded from the controller
+ * (which owns the before-view + action name). When present and the
+ * closure is on, store() writes + audits in one tx (D1) and the
+ * controller skips its AuditService.record — exactly one row.
+ * `after` overrides the stored value when the public view differs
+ * (organization-limit source); landing's after is the stored shape
+ * (no seoIndexingSource) — pinned audit-content divergence.
+ */
+export interface SettingsWriteContext {
+  actor?: { id: string; role: string };
+  action: string;
+  entityId: string;
+  before?: unknown;
+  after?: unknown;
+}
 import {
   BRANDING_IMAGE_MAX_LENGTH,
   isBrandingImageUrl,
@@ -593,6 +613,20 @@ export class SettingsService implements OnModuleInit {
     );
   }
 
+  /**
+   * P4-D settings.writes: true only for allowlisted non-secret keys
+   * with the closure on (coordinator registers 'settings.writes' +
+   * 'settings.write' purpose, SUPERADMIN-only per controller guard).
+   * Secret-bearing keys always stay Prisma-pinned.
+   */
+  writesEnabledFor(key: string): boolean {
+    return !!(
+      NON_SECRET_SETTING_KEYS.has(key) &&
+      this.platformDb &&
+      this.closureFlags?.isEnabled('settings.writes' as never)
+    );
+  }
+
   async onModuleInit() {
     await this.loadAll();
   }
@@ -661,7 +695,7 @@ export class SettingsService implements OnModuleInit {
     minDepositBdt?: number;
     refundPolicy?: { enabled?: boolean; periodDays?: number | null };
     posGraceOrders?: number;
-  }): Promise<BillingSettings> {
+  }, writeCtx?: SettingsWriteContext): Promise<BillingSettings> {
     const next: BillingSettings = {
       minDepositBdt: input.minDepositBdt ?? this.billing.minDepositBdt,
       refundPolicy: {
@@ -702,7 +736,7 @@ export class SettingsService implements OnModuleInit {
         'posGraceOrders must be an integer between 0 and 10000',
       );
     }
-    await this.store('billing_settings', next);
+    await this.store('billing_settings', next, writeCtx);
     this.billing = next;
     return this.getBillingSettings();
   }
@@ -714,7 +748,7 @@ export class SettingsService implements OnModuleInit {
   /** Update platform media retention (months, 1–120). Validated + persisted. */
   async updateRetentionSettings(input: {
     platformMediaRetentionMonths?: number;
-  }): Promise<RetentionSettings> {
+  }, writeCtx?: SettingsWriteContext): Promise<RetentionSettings> {
     const next: RetentionSettings = {
       platformMediaRetentionMonths:
         input.platformMediaRetentionMonths ??
@@ -728,7 +762,7 @@ export class SettingsService implements OnModuleInit {
         'platformMediaRetentionMonths must be an integer between 1 and 120',
       );
     }
-    await this.store(RETENTION_SETTING_KEY, next);
+    await this.store(RETENTION_SETTING_KEY, next, writeCtx);
     this.retention = next;
     return this.getRetentionSettings();
   }
@@ -1012,13 +1046,14 @@ export class SettingsService implements OnModuleInit {
    */
   async updateOrganizationLimit(
     limit: number,
+    writeCtx?: SettingsWriteContext,
   ): Promise<{ limit: number; source: 'setting' | 'default' }> {
     if (!Number.isInteger(limit) || limit < 1 || limit > 100) {
       throw new BadRequestException(
         'limit must be an integer between 1 and 100',
       );
     }
-    await this.store(ORGANIZATION_LIMIT_SETTING_KEY, { limit });
+    await this.store(ORGANIZATION_LIMIT_SETTING_KEY, { limit }, writeCtx && { ...writeCtx, after: parseOrganizationLimitSetting({ limit }) });
     this.organizationLimit = parseOrganizationLimitSetting({ limit });
     return this.getOrganizationLimit();
   }
@@ -1079,7 +1114,7 @@ export class SettingsService implements OnModuleInit {
     trialEndPolicy?: TrialEndPolicy;
     requireEmailVerification?: boolean;
     requirePhoneVerification?: boolean;
-  }): Promise<TrialSettings> {
+  }, writeCtx?: SettingsWriteContext): Promise<TrialSettings> {
     const next: TrialSettings = {
       trialDays: input.trialDays ?? this.trial.trialDays,
       graceDays: input.graceDays ?? this.trial.graceDays,
@@ -1141,7 +1176,7 @@ export class SettingsService implements OnModuleInit {
         ...new Set(next.trialAddOnSlugs.map((slug) => slug.trim())),
       ].filter(Boolean);
     }
-    await this.store('trial_defaults', next);
+    await this.store('trial_defaults', next, writeCtx);
     this.trial = next;
     return this.getTrialDefaults();
   }
@@ -1150,7 +1185,7 @@ export class SettingsService implements OnModuleInit {
     ratePercent?: number;
     label?: string;
     inclusive?: boolean;
-  }): Promise<TaxSettings> {
+  }, writeCtx?: SettingsWriteContext): Promise<TaxSettings> {
     const next: TaxSettings = {
       ratePercent: input.ratePercent ?? this.tax.ratePercent,
       label: (input.label ?? this.tax.label).trim(),
@@ -1169,7 +1204,7 @@ export class SettingsService implements OnModuleInit {
     if (next.label.length > 100) {
       throw new BadRequestException('label must be at most 100 characters');
     }
-    await this.store('tax', next);
+    await this.store('tax', next, writeCtx);
     this.tax = next;
     return { ...next };
   }
@@ -1179,7 +1214,7 @@ export class SettingsService implements OnModuleInit {
     supportEmail?: string;
     logoUrl?: string;
     faviconUrl?: string;
-  }): Promise<BrandingSettings> {
+  }, writeCtx?: SettingsWriteContext): Promise<BrandingSettings> {
     const next: BrandingSettings = {
       platformName: (input.platformName ?? this.branding.platformName).trim(),
       supportEmail: (input.supportEmail ?? this.branding.supportEmail).trim(),
@@ -1199,7 +1234,7 @@ export class SettingsService implements OnModuleInit {
     }
     assertImageUrl(next.logoUrl, 'logoUrl');
     assertImageUrl(next.faviconUrl, 'faviconUrl');
-    await this.store('branding', next);
+    await this.store('branding', next, writeCtx);
     this.branding = next;
     return { ...next };
   }
@@ -1207,7 +1242,7 @@ export class SettingsService implements OnModuleInit {
   async updateMaintenance(input: {
     enabled?: boolean;
     message?: string;
-  }): Promise<MaintenanceSettings> {
+  }, writeCtx?: SettingsWriteContext): Promise<MaintenanceSettings> {
     const next: MaintenanceSettings = {
       enabled: input.enabled ?? this.maintenance.enabled,
       message: (input.message ?? this.maintenance.message).trim(),
@@ -1215,7 +1250,7 @@ export class SettingsService implements OnModuleInit {
     if (next.message.length > 500) {
       throw new BadRequestException('message must be at most 500 characters');
     }
-    await this.store('maintenance', next);
+    await this.store('maintenance', next, writeCtx);
     this.maintenance = next;
     this.logger.log(
       `Maintenance mode ${next.enabled ? 'ENABLED' : 'disabled'}`,
@@ -1226,7 +1261,7 @@ export class SettingsService implements OnModuleInit {
   async updateLanding(input: {
     defaultLocale?: string;
     seoIndexingEnabled?: boolean;
-  }): Promise<LandingSettings> {
+  }, writeCtx?: SettingsWriteContext): Promise<LandingSettings> {
     const defaultLocale =
       input.defaultLocale ?? this.landing.defaultLocale;
     if (defaultLocale !== 'en' && defaultLocale !== 'bn') {
@@ -1237,7 +1272,7 @@ export class SettingsService implements OnModuleInit {
     await this.store('landing', {
       defaultLocale,
       seoIndexingEnabled: storedIndexing,
-    });
+    }, writeCtx);
     // Reload so the env override (if set) recomputes the effective value.
     await this.loadLanding();
     return { ...this.landing };
@@ -1256,7 +1291,7 @@ export class SettingsService implements OnModuleInit {
     freeAllowance?: number;
     lowBalanceThreshold?: number;
     expiry?: { mode?: string; days?: number; warnDays?: number };
-  }): Promise<SaasSmtpSettings> {
+  }, writeCtx?: SettingsWriteContext): Promise<SaasSmtpSettings> {
     const current = this.saasSmtp;
     const unit = input.unit ?? current.unit;
     if (unit !== 'PER_EMAIL' && unit !== 'PER_1000') {
@@ -1318,7 +1353,7 @@ export class SettingsService implements OnModuleInit {
       lowBalanceThreshold,
       expiry: { mode: expiryMode, days: expiryDays, warnDays },
     };
-    await this.store('saas_smtp', next);
+    await this.store('saas_smtp', next, writeCtx);
     this.saasSmtp = next;
     return this.getSaasSmtp();
   }
@@ -1724,7 +1759,7 @@ export class SettingsService implements OnModuleInit {
     freeAllowance?: number;
     lowBalanceThreshold?: number;
     expiry?: { mode?: string; days?: number; warnDays?: number };
-  }): Promise<SaasSmsSettings> {
+  }, writeCtx?: SettingsWriteContext): Promise<SaasSmsSettings> {
     const current = this.saasSms;
     const unit = input.unit ?? current.unit;
     if (unit !== 'PER_SMS' && unit !== 'PER_1000') {
@@ -1786,7 +1821,7 @@ export class SettingsService implements OnModuleInit {
       lowBalanceThreshold,
       expiry: { mode: expiryMode, days: expiryDays, warnDays },
     };
-    await this.store('saas_sms', next);
+    await this.store('saas_sms', next, writeCtx);
     this.saasSms = next;
     return this.getSaasSms();
   }
@@ -2717,7 +2752,7 @@ export class SettingsService implements OnModuleInit {
     return next;
   }
 
-  private async store(key: string, value: unknown): Promise<void> {
+  private async store(key: string, value: unknown, writeCtx?: SettingsWriteContext): Promise<void> {
     // The SMTP password is encrypted at rest (AES-256-GCM); every other
     // setting is stored as-is. An already-encrypted value is left alone.
     if (key === 'sms_gateway' && isRecord(value)) {
@@ -2809,6 +2844,36 @@ export class SettingsService implements OnModuleInit {
         }
       }
       value = next;
+    }
+    if (this.writesEnabledFor(key)) {
+      // Fail closed: a non-secret write with the closure on must
+      // carry operator identity + audit context (D1). Secret keys
+      // never reach here — writesEnabledFor is allowlist-gated and
+      // their encryption transforms above stay Prisma-pinned.
+      if (!writeCtx?.actor?.id || !writeCtx.actor.role) {
+        throw new BadRequestException(
+          'Operator identity with role is required for this write',
+        );
+      }
+      await this.platformDb!.withPlatform(
+        mintOperatorContext({
+          operatorId: writeCtx.actor.id,
+          role: writeCtx.actor.role as PlatformRole,
+          purpose: 'settings.write' as never,
+          operationClass: 'write',
+        }),
+        (tx) => upsertNonSecretSetting(tx, key, value, new Date()),
+        {
+          audit: {
+            action: writeCtx.action,
+            entity: 'PlatformSetting',
+            entityId: writeCtx.entityId,
+            before: writeCtx.before,
+            after: writeCtx.after ?? value,
+          },
+        },
+      );
+      return;
     }
     await this.prisma.platformSetting.upsert({
       where: { key },

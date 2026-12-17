@@ -1,12 +1,17 @@
 import type { PlatformTx } from '../database';
 import {
   mainHostForTenant,
+  markDomainChecked,
   ownedDomainId,
   pendingVerificationDomains,
   probeDomainByHost,
   redirectDomainByHost,
+  removeDomainRow,
+  setDomainRedirectRow,
+  setMainDomainRow,
   tenantStatusBySlug,
   tlsDomainByHost,
+  verifyDomainRow,
 } from './domains.drizzle';
 
 /**
@@ -111,6 +116,55 @@ describe('domains drizzle reads', () => {
       '2026-12-17T10:00:00.000',
       25,
     ]);
+    expectNoSecrets(calls);
+  });
+});
+
+describe('domains drizzle writes (P4-D)', () => {
+  const NOW = new Date('2026-12-17T10:00:00.000Z');
+  const row = {
+    id: 'd1', tenantId: 't1', host: 'shop.example.com', type: 'CUSTOM',
+    baseDomain: null, isPrimary: true, role: 'STANDARD', isApex: false,
+    makePrimaryOnVerify: false, status: 'VERIFIED', tlsStatus: 'PENDING',
+    verifiedAt: NOW, lastCheckedAt: NOW, createdAt: NOW, updatedAt: NOW,
+  };
+
+  it('verifyDomainRow demotes siblings then verifies, no secret in SQL', async () => {
+    const { tx, calls } = fakeTx([[], [row]]);
+    await expect(verifyDomainRow(tx, {
+      tenantId: 't1', id: 'd1', now: NOW, isApex: false, promote: true,
+    })).resolves.toEqual(row);
+    expect(calls).toHaveLength(2);
+    expect(calls[0].text).toContain('"isPrimary" = false');
+    expect(calls[1].params).toContain('VERIFIED');
+    expectNoSecrets(calls);
+  });
+
+  it('mark/setMain/setRedirect map rows; 0-row update is P2025', async () => {
+    const a = fakeTx([[row]]);
+    await expect(markDomainChecked(a.tx, 'd1', NOW, true)).resolves.toEqual(row);
+    const b = fakeTx([[], [row]]);
+    await expect(setMainDomainRow(b.tx, 't1', 'd1', NOW)).resolves.toEqual(row);
+    const c = fakeTx([[row]]);
+    await expect(setDomainRedirectRow(c.tx, 'd1', true, NOW)).resolves.toEqual(row);
+    expect(c.calls[0].params).toContain('REDIRECT');
+    const d = fakeTx([[]]);
+    await expect(setDomainRedirectRow(d.tx, 'gone', true, NOW))
+      .rejects.toMatchObject({ code: 'P2025' });
+    expectNoSecrets([...a.calls, ...b.calls, ...c.calls, ...d.calls]);
+  });
+
+  it('removeDomainRow deletes + promotes subdomain; missing is P2025', async () => {
+    const { tx, calls } = fakeTx([[{ id: 'd1' }], [{ id: 'sub1' }], []]);
+    await expect(removeDomainRow(tx, {
+      tenantId: 't1', id: 'd1', wasPrimary: true, now: NOW,
+    })).resolves.toEqual({ deleted: true, domainId: 'd1' });
+    expect(calls[0].text).toContain('DELETE FROM "TenantDomain"');
+    expect(calls[2].params[0]).toBe('sub1');
+    const gone = fakeTx([[]]);
+    await expect(removeDomainRow(gone.tx, {
+      tenantId: 't1', id: 'x', wasPrimary: false, now: NOW,
+    })).rejects.toMatchObject({ code: 'P2025' });
     expectNoSecrets(calls);
   });
 });

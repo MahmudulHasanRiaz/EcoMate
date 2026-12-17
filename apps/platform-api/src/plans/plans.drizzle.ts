@@ -419,3 +419,115 @@ export async function affectedSubscriptions(
     tenant: { id: row.tenant_id, name: row.tenant_name, slug: row.tenant_slug },
   }));
 }
+
+/**
+ * plans.writes (platform P4-E): SAFE NON-MONEY writes only —
+ * plan metadata update/archive (name/description/isActive/isPublic/
+ * isFree/sortOrder/badge; NO price/pricing/credit column is ever in
+ * the SET list) and the signup-default flip (isDefault only).
+ * PINNED on Prisma: create + addVersion (price/pricing document =
+ * money), applyVersion (subscription/tenant planVersionId =
+ * billing/entitlements). Caller runs these inside withPlatform
+ * operationClass 'write' with an audit descriptor (D1 fail-closed:
+ * audit failure rolls the mutation back).
+ *
+ * updatedAt: Prisma @updatedAt is client-side; SQL stamps
+ * (now() AT TIME ZONE 'UTC') into the naive timestamp(3) column,
+ * the same UTC wall time Prisma writes. setDefault preserves the
+ * Prisma path exactly: advisory xact lock, clear-all WITHOUT an
+ * updatedAt bump (the $executeRaw clear), then set WITH the bump
+ * (the planVersion.update) — clear-then-set in separate statements
+ * because Postgres checks the partial unique index per row.
+ */
+
+/** Metadata patch: whitelist columns only, undefined = untouched. */
+export interface PlanMetadataPatch {
+  name?: string;
+  description?: string | null;
+  isActive?: boolean;
+  isPublic?: boolean;
+  isFree?: boolean;
+  sortOrder?: number;
+  badge?: string | null;
+}
+
+const PLAN_METADATA_COLUMNS = [
+  "name",
+  "description",
+  "isActive",
+  "isPublic",
+  "isFree",
+  "sortOrder",
+  "badge",
+] as const;
+
+const PLAN_RETURNING_COLUMNS = columns(
+  "",
+  [
+    "id",
+    "slug",
+    "name",
+    "description",
+    "isActive",
+    "isPublic",
+    "isFree",
+    "sortOrder",
+    "badge",
+  ],
+  ["createdAt", "updatedAt"],
+);
+
+/**
+ * Metadata UPDATE ... RETURNING the exact Prisma plan scalar shape,
+ * or null when the row is gone (caller 404s inside the tx so the
+ * audit descriptor never lands for a no-op). An empty patch still
+ * bumps updatedAt, mirroring Prisma update({data:{}}).
+ */
+export async function updatePlanMetadata(
+  tx: PlatformTx,
+  planId: string,
+  patch: PlanMetadataPatch,
+): Promise<PlanRow | null> {
+  const sets: string[] = [];
+  const params: unknown[] = [];
+  for (const column of PLAN_METADATA_COLUMNS) {
+    const value = patch[column];
+    if (value === undefined) continue;
+    params.push(value);
+    sets.push(`"${column}" = $${params.length}`);
+  }
+  sets.push(`"updatedAt" = (now() AT TIME ZONE 'UTC')`);
+  params.push(planId);
+  const rows = await tx.query(
+    `UPDATE "Plan" SET ${sets.join(", ")} WHERE id = $${params.length} ` +
+      `RETURNING ${PLAN_RETURNING_COLUMNS}`,
+    params,
+  );
+  return rows.length > 0 ? mapPlan(rows[0]) : null;
+}
+
+/**
+ * Signup-default flip: advisory lock + clear + set, one tx.
+ * Returns false when the version row is gone — the caller MUST
+ * throw inside the tx so the clear rolls back with it (a committed
+ * clear with no set would leave no signup default). A concurrent
+ * flip surfaces the partial-unique-index 23505 naming
+ * PlanVersion_single_default_idx, as on the Prisma path.
+ */
+export async function setDefaultPlanVersion(
+  tx: PlatformTx,
+  versionId: string,
+): Promise<boolean> {
+  await tx.query(
+    `SELECT pg_advisory_xact_lock(hashtext('ecomate:plan-version-default'))`,
+  );
+  await tx.query(
+    `UPDATE "PlanVersion" SET "isDefault" = false WHERE "isDefault" = true`,
+  );
+  const rows = await tx.query(
+    `UPDATE "PlanVersion" SET "isDefault" = true, ` +
+      `"updatedAt" = (now() AT TIME ZONE 'UTC') WHERE id = $1 RETURNING id`,
+    [versionId],
+  );
+  return rows.length > 0;
+}

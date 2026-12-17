@@ -1,3 +1,4 @@
+import { randomUUID } from 'node:crypto';
 import type { PlatformTx } from '../database';
 import { LANDING_LOCALES, LANDING_SECTIONS } from './landing-content.constants';
 
@@ -17,10 +18,14 @@ import { LANDING_LOCALES, LANDING_SECTIONS } from './landing-content.constants';
  * same revision probe), health (section/key/locale/isActive/
  * status subset), list (findMany + count), revisions (existence
  * probe + revision rows). Grouping/health aggregation stays in the
- * service, byte-identical; only the row fetches move. Writes and
- * every write-adjacent read (update/publish/restore/delete
- * existence, snapshot checks, conflict snapshot) stay on Prisma
- * (pinned).
+ * service, byte-identical; only the row fetches move. Writes live
+ * at the bottom of this file (P4-B 'landing.writes', flag OFF),
+ * including every write-adjacent read (update/publish/restore/
+ * delete existence, snapshot checks, conflict snapshot), as whole
+ * closures. PINNED: landing-content-seed.ts (seed client, no
+ * operator/audit context) and the landing-cache purge (external
+ * HTTP + post-hoc audit, no DB write closure) stay as they are;
+ * publish's cache purge stays outside/after the write tx.
  *
  * Draft/publish parity: the revision probe runs only when draft
  * rows exist (same short-circuit as the service), one DISTINCT ON
@@ -350,4 +355,246 @@ export async function landingRevisions(
     [id],
   );
   return { exists: true, revisions: rows.map(mapRevisionRow) };
+}
+
+// ---------------------------------------------------------------------------
+// Writes (P4-B, 'landing.writes' closure, flag OFF = Prisma byte-identical).
+//
+// Pure parameterized SQL on the caller's ONE read-write tx (minted by
+// the service via withPlatform, purpose 'landing.write', operationClass
+// 'write'); the facade inserts the AuditLog row in the SAME tx from
+// the service's audit descriptor (D1 fail-closed) — these functions
+// never write audit rows themselves and the service must not call
+// AuditService.record on this path (no double audit).
+//
+// Shape/error contract mirrors the Prisma path exactly: RETURNING
+// with table-alias AS-quoted columns in Prisma model order, dates
+// `(alias."col" AT TIME ZONE 'UTC') AS "col"`, id app-generated
+// (Prisma @default(uuid()) is client-side, no DB default),
+// createdAt = updatedAt = tx now() UTC wall time on insert,
+// "updatedAt" bumps to now() UTC on every update (Prisma @updatedAt;
+// now() is tx-start time, so a long tx stamps its start — Prisma
+// stamps app-clock at query time; both are ms-truncated instants and
+// no ordering contract depends on the difference). JSON binds text
+// ::jsonb (node-pg would send JS arrays as PG arrays). Provided
+// fields only: undefined keys are omitted (DB defaults / untouched
+// columns, exactly as Prisma), explicit null binds NULL. Unknown
+// data keys throw — identifier drift must fail loud, never silently
+// drop a field. pg 23505/23503 map to Prisma-shaped coded errors
+// (P2002/P2003) so the service's existing conflict mapping applies
+// unchanged on both paths.
+const NOW_UTC = `(now() AT TIME ZONE 'UTC')`;
+
+function codedError(code: string, message: string, cause?: unknown): Error {
+  const err = new Error(message) as Error & { code: string; cause?: unknown };
+  err.code = code;
+  if (cause !== undefined) err.cause = cause;
+  return err;
+}
+
+function rethrowPgAsPrisma(err: unknown): never {
+  const code =
+    (err as { code?: string })?.code ??
+    (err as { cause?: { code?: string } })?.cause?.code;
+  if (code === '23505')
+    throw codedError('P2002', 'Unique constraint failed', err);
+  if (code === '23503')
+    throw codedError('P2003', 'Foreign key constraint failed', err);
+  throw err;
+}
+
+type WriteField = readonly [key: string, kind?: 'json'];
+
+function bindWriteValue(
+  params: unknown[],
+  value: unknown,
+  kind?: 'json',
+): string {
+  if (kind === 'json') {
+    params.push(JSON.stringify(value));
+    return `$${params.length}::jsonb`;
+  }
+  params.push(value);
+  return `$${params.length}`;
+}
+
+function assertKnownWriteFields(
+  data: Record<string, unknown>,
+  fields: readonly WriteField[],
+): void {
+  const known = new Set(fields.map(([key]) => key));
+  for (const key of Object.keys(data)) {
+    if (!known.has(key)) {
+      throw new Error(`Unknown LandingContent write field "${key}"`);
+    }
+  }
+}
+
+const LANDING_CONTENT_WRITE_FIELDS: readonly WriteField[] = [
+  ['section'], ['key'], ['locale'], ['value', 'json'], ['sortOrder'],
+  ['isActive'], ['status'], ['version'],
+];
+
+/** RETURNING list: table alias + AS-quoted Prisma field names. */
+const LANDING_CONTENT_RETURNING = [
+  'id', 'section', 'key', 'locale', 'value', 'sortOrder', 'isActive',
+  'status', 'version',
+]
+  .map((name) => `lc."${name}" AS "${name}"`)
+  .concat([
+    `(lc."createdAt" AT TIME ZONE 'UTC') AS "createdAt"`,
+    `(lc."updatedAt" AT TIME ZONE 'UTC') AS "updatedAt"`,
+  ])
+  .join(', ');
+
+const LANDING_REVISION_RETURNING = [
+  'id', 'landingContentId', 'version', 'value', 'actorId', 'note',
+]
+  .map((name) => `lr."${name}" AS "${name}"`)
+  .concat([`(lr."createdAt" AT TIME ZONE 'UTC') AS "createdAt"`])
+  .join(', ');
+
+/** Pre-write read inside the write tx, row-locked (version check, before/audit, snapshot input). */
+export async function landingContentForUpdate(
+  tx: PlatformTx,
+  id: string,
+): Promise<LandingContentRow | null> {
+  const rows = await tx.query(
+    `SELECT ${LANDING_CONTENT_RETURNING} FROM "LandingContent" AS lc ` +
+      `WHERE lc.id = $1 FOR UPDATE`,
+    [id],
+  );
+  return rows.length > 0 ? mapLandingContentRow(rows[0]) : null;
+}
+
+export async function insertLandingContent(
+  tx: PlatformTx,
+  data: Record<string, unknown>,
+): Promise<LandingContentRow> {
+  assertKnownWriteFields(data, LANDING_CONTENT_WRITE_FIELDS);
+  const params: unknown[] = [randomUUID()];
+  const cols = ['id'];
+  const vals = ['$1'];
+  for (const [key, kind] of LANDING_CONTENT_WRITE_FIELDS) {
+    if (data[key] !== undefined) {
+      cols.push(`"${key}"`);
+      vals.push(bindWriteValue(params, data[key], kind));
+    }
+  }
+  cols.push('"createdAt"', '"updatedAt"');
+  vals.push(NOW_UTC, NOW_UTC);
+  try {
+    const rows = await tx.query(
+      `INSERT INTO "LandingContent" AS lc (${cols.join(', ')}) ` +
+        `VALUES (${vals.join(', ')}) RETURNING ${LANDING_CONTENT_RETURNING}`,
+      params,
+    );
+    return mapLandingContentRow(rows[0]);
+  } catch (err) {
+    rethrowPgAsPrisma(err);
+  }
+}
+
+export async function updateLandingContent(
+  tx: PlatformTx,
+  id: string,
+  data: Record<string, unknown>,
+): Promise<LandingContentRow | null> {
+  assertKnownWriteFields(data, LANDING_CONTENT_WRITE_FIELDS);
+  const params: unknown[] = [id];
+  const sets: string[] = [];
+  for (const [key, kind] of LANDING_CONTENT_WRITE_FIELDS) {
+    if (data[key] !== undefined) {
+      sets.push(`"${key}" = ${bindWriteValue(params, data[key], kind)}`);
+    }
+  }
+  sets.push(`"updatedAt" = ${NOW_UTC}`);
+  try {
+    const rows = await tx.query(
+      `UPDATE "LandingContent" AS lc SET ${sets.join(', ')} ` +
+        `WHERE lc.id = $1 RETURNING ${LANDING_CONTENT_RETURNING}`,
+      params,
+    );
+    return rows.length > 0 ? mapLandingContentRow(rows[0]) : null;
+  } catch (err) {
+    rethrowPgAsPrisma(err);
+  }
+}
+
+export async function deleteLandingContent(
+  tx: PlatformTx,
+  id: string,
+): Promise<boolean> {
+  const rows = await tx.query(
+    `DELETE FROM "LandingContent" AS lc WHERE lc.id = $1 ` +
+      `RETURNING lc.id AS "id"`,
+    [id],
+  );
+  return rows.length > 0;
+}
+
+/** One revision by id (restore input), or null. Caller owns the row-ownership 404 rule. */
+export async function landingRevisionById(
+  tx: PlatformTx,
+  revisionId: string,
+): Promise<LandingContentRevisionRow | null> {
+  const rows = await tx.query(
+    `SELECT ${LANDING_REVISION_RETURNING} ` +
+      `FROM "LandingContentRevision" AS lr WHERE lr.id = $1 LIMIT 1`,
+    [revisionId],
+  );
+  return rows.length > 0 ? mapRevisionRow(rows[0]) : null;
+}
+
+/**
+ * Snapshot probe at one version: the newest revision value for
+ * (row, version), or null when none exists. Serves both the 409
+ * changedKeys base and ensurePublishedSnapshot's existence check.
+ * Prisma's findFirst had no orderBy (unspecified among duplicates);
+ * newest-first is the deterministic reading of "the snapshot".
+ */
+export async function landingRevisionValueAtVersion(
+  tx: PlatformTx,
+  landingContentId: string,
+  version: number,
+): Promise<{ value: unknown } | null> {
+  const rows = await tx.query(
+    `SELECT lr.value AS "value" FROM "LandingContentRevision" AS lr ` +
+      `WHERE lr."landingContentId" = $1 AND lr.version = $2 ` +
+      `ORDER BY lr."createdAt" DESC, lr.id DESC LIMIT 1`,
+    [landingContentId, version],
+  );
+  return rows.length > 0 ? { value: toJson(rows[0].value) } : null;
+}
+
+export async function insertLandingRevision(
+  tx: PlatformTx,
+  data: {
+    landingContentId: string;
+    version: number;
+    value: unknown;
+    actorId?: string | null;
+    note?: string | null;
+  },
+): Promise<LandingContentRevisionRow> {
+  const params: unknown[] = [
+    randomUUID(),
+    data.landingContentId,
+    data.version,
+    JSON.stringify(data.value),
+    data.actorId ?? null,
+    data.note ?? null,
+  ];
+  try {
+    const rows = await tx.query(
+      `INSERT INTO "LandingContentRevision" AS lr ` +
+        `(id, "landingContentId", version, value, "actorId", note, "createdAt") ` +
+        `VALUES ($1, $2, $3, $4::jsonb, $5, $6, ${NOW_UTC}) ` +
+        `RETURNING ${LANDING_REVISION_RETURNING}`,
+      params,
+    );
+    return mapRevisionRow(rows[0]);
+  } catch (err) {
+    rethrowPgAsPrisma(err);
+  }
 }

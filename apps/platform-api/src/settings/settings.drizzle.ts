@@ -72,3 +72,32 @@ export async function nonSecretSettingValue(
   }
   return value ?? null;
 }
+
+/**
+ * Write path (settings.writes, P4-D): the single PlatformSetting
+ * upsert behind SettingsService.store(), for allowlisted non-secret
+ * keys ONLY. Secret-bearing keys (smtp/sms_gateway/oauth/…) stay
+ * Prisma-pinned — store() encrypts their secrets and the SQL path
+ * must never write credential material. The allowlist check here is
+ * defence in depth, mirroring the read path. `updatedAt` bound
+ * explicitly (Prisma @updatedAt is client-side).
+ */
+export async function upsertNonSecretSetting(
+  tx: PlatformTx,
+  key: string,
+  value: unknown,
+  now: Date,
+): Promise<void> {
+  if (!NON_SECRET_SETTING_KEYS.has(key)) {
+    throw new Error(
+      `Setting "${key}" is not allowlisted for the SQL write path`,
+    );
+  }
+  await tx.query(
+    'INSERT INTO "PlatformSetting" (key, value, "updatedAt") ' +
+      'VALUES ($1, $2::jsonb, $3) ' +
+      'ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value, ' +
+      '"updatedAt" = EXCLUDED."updatedAt"',
+    [key, JSON.stringify(value ?? null), now.toISOString().replace('Z', '')],
+  );
+}

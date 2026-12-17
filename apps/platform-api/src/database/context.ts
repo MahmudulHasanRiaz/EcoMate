@@ -280,6 +280,18 @@ function assertOperationClass(
     'config.read': ['read'],
     'email-balance.read': ['read'],
     'sms-balance.read': ['read'],
+    'blog.write': ['write'],
+    'case-studies.write': ['write'],
+    'client-reviews.write': ['write'],
+    'landing.write': ['write'],
+    'media.write': ['write'],
+    'external-stores.write': ['write'],
+    'domains.write': ['write'],
+    'features.write': ['write'],
+    'settings.write': ['write'],
+    'config.write': ['write'],
+    'plans.write': ['write'],
+    'plan-change-requests.write': ['write'],
   };
   if (!allowed[purpose].includes(operationClass)) {
     throw new PlatformPurposeMismatchError(

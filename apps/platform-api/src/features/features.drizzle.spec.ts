@@ -1,9 +1,11 @@
 import type { PlatformTx } from '../database';
 import {
+  bulkUpdateFeatureKind,
   featureByKey,
   listFeatures,
   planVersionNumbers,
   planVersionsWithFeature,
+  updateFeatureRow,
 } from './features.drizzle';
 
 /**
@@ -134,5 +136,43 @@ describe('features drizzle reads', () => {
     expect(calls[0].params).toEqual([['p1', 'p2']]);
     await expect(planVersionNumbers(tx, [])).resolves.toEqual([]);
     expect(calls).toHaveLength(1);
+  });
+});
+
+describe('features drizzle writes (P4-D)', () => {
+  const NOW = new Date('2026-12-17T10:00:00.000Z');
+
+  it('updateFeatureRow whitelists SET, returns exact row, P2025 on miss', async () => {
+    const featureRow = {
+      key: 'inbox', name: 'Inbox', description: null, category: 'channels',
+      dependencies: [], unit: null, isActive: true, sortOrder: 2,
+      kind: 'ADD_ON', scope: 's', withoutAccess: null, addOnId: null,
+      createdAt: NOW, updatedAt: NOW,
+      addOn_id: null, addOn_slug: null, addOn_name: null,
+      addOn_price: null, addOn_currency: null, addOn_isActive: null,
+    };
+    const { tx, calls } = fakeTx([[{ key: 'inbox' }], [featureRow]]);
+    const updated = await updateFeatureRow(tx, 'inbox', { kind: 'ADD_ON', scope: 's' }, NOW);
+    expect(updated.kind).toBe('ADD_ON');
+    expect(updated.addOn).toBeNull();
+    expect(calls[0].text).toContain('kind = $2::"FeatureKind"');
+    expect(calls[0].text).not.toContain('withoutAccess" =');
+    const gone = fakeTx([[]]);
+    await expect(updateFeatureRow(gone.tx, 'nope', { scope: null }, NOW))
+      .rejects.toMatchObject({ code: 'P2025' });
+  });
+
+  it('bulkUpdateFeatureKind updates ANY keys + extra audit rows', async () => {
+    const { tx, calls } = fakeTx([[], []]);
+    await bulkUpdateFeatureKind(tx, {
+      keys: ['a', 'b'], kind: 'ADD_ON', now: NOW,
+      auditRows: [{
+        id: 'audit-1', actorId: 'op-1', entityId: 'a',
+        before: { kind: 'initial' }, after: { kind: 'add-on', bulk: true },
+      }],
+    });
+    expect(calls[0].params[0]).toEqual(['a', 'b']);
+    expect(calls[1].text).toContain('INSERT INTO "AuditLog"');
+    expect(calls[1].params).toContain('feature.kind.change');
   });
 });

@@ -530,6 +530,16 @@
     },
     {
       "default": "",
+      "label": "Closure flag override for cache-purge.writes (empty = off, fail-to-Prisma)",
+      "name": "DRIZZLE_CLOSURE_CACHE_PURGE_WRITES"
+    },
+    {
+      "default": "",
+      "label": "Tenant-cohort allowlist for cache-purge.writes (comma-separated tenant UUIDs; empty/* = all tenants)",
+      "name": "DRIZZLE_CLOSURE_CACHE_PURGE_WRITES_TENANTS"
+    },
+    {
+      "default": "",
       "label": "Per-closure override for attributes.reads (true/false; empty = DRIZZLE_CLOSURES list decides)",
       "name": "DRIZZLE_CLOSURE_ATTRIBUTES_READS"
     },
@@ -2434,16 +2444,6 @@
       "name": "DRIZZLE_CLOSURE_BUSINESS_ANALYTICS_WRITES_TENANTS"
     },
     {
-      "default": "",
-      "label": "Closure flag override for cache-purge.writes (empty = off, fail-to-Prisma)",
-      "name": "DRIZZLE_CLOSURE_CACHE_PURGE_WRITES"
-    },
-    {
-      "default": "",
-      "label": "Tenant-cohort allowlist for cache-purge.writes (comma-separated tenant UUIDs; empty/* = all tenants)",
-      "name": "DRIZZLE_CLOSURE_CACHE_PURGE_WRITES_TENANTS"
-    },
-    {
       "default": "false",
       "label": "Platform Prisma -> Drizzle master gate (default false = Prisma path)",
       "name": "PLATFORM_DRIZZLE_DATABASE_ENABLED"
@@ -2582,6 +2582,66 @@
       "default": "",
       "label": "Platform sms-balance.reads closure override (true/false, empty = unset)",
       "name": "PLATFORM_DRIZZLE_CLOSURE_SMS_BALANCE_READS"
+    },
+    {
+      "default": "",
+      "label": "Platform blog.writes closure override (true/false, empty = unset)",
+      "name": "PLATFORM_DRIZZLE_CLOSURE_BLOG_WRITES"
+    },
+    {
+      "default": "",
+      "label": "Platform case-studies.writes closure override (true/false, empty = unset)",
+      "name": "PLATFORM_DRIZZLE_CLOSURE_CASE_STUDIES_WRITES"
+    },
+    {
+      "default": "",
+      "label": "Platform client-reviews.writes closure override (true/false, empty = unset)",
+      "name": "PLATFORM_DRIZZLE_CLOSURE_CLIENT_REVIEWS_WRITES"
+    },
+    {
+      "default": "",
+      "label": "Platform landing.writes closure override (true/false, empty = unset)",
+      "name": "PLATFORM_DRIZZLE_CLOSURE_LANDING_WRITES"
+    },
+    {
+      "default": "",
+      "label": "Platform media.writes closure override (true/false, empty = unset)",
+      "name": "PLATFORM_DRIZZLE_CLOSURE_MEDIA_WRITES"
+    },
+    {
+      "default": "",
+      "label": "Platform external-stores.writes closure override (true/false, empty = unset)",
+      "name": "PLATFORM_DRIZZLE_CLOSURE_EXTERNAL_STORES_WRITES"
+    },
+    {
+      "default": "",
+      "label": "Platform domains.writes closure override (true/false, empty = unset)",
+      "name": "PLATFORM_DRIZZLE_CLOSURE_DOMAINS_WRITES"
+    },
+    {
+      "default": "",
+      "label": "Platform features.writes closure override (true/false, empty = unset)",
+      "name": "PLATFORM_DRIZZLE_CLOSURE_FEATURES_WRITES"
+    },
+    {
+      "default": "",
+      "label": "Platform settings.writes closure override (true/false, empty = unset)",
+      "name": "PLATFORM_DRIZZLE_CLOSURE_SETTINGS_WRITES"
+    },
+    {
+      "default": "",
+      "label": "Platform config.writes closure override (true/false, empty = unset)",
+      "name": "PLATFORM_DRIZZLE_CLOSURE_CONFIG_WRITES"
+    },
+    {
+      "default": "",
+      "label": "Platform plans.writes closure override (true/false, empty = unset)",
+      "name": "PLATFORM_DRIZZLE_CLOSURE_PLANS_WRITES"
+    },
+    {
+      "default": "",
+      "label": "Platform plan-change-requests.writes closure override (true/false, empty = unset)",
+      "name": "PLATFORM_DRIZZLE_CLOSURE_PLAN_CHANGE_REQUESTS_WRITES"
     },
     {
       "default": "5",

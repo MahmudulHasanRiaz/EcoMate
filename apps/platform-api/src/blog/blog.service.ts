@@ -20,6 +20,8 @@ import {
   PlatformDatabaseService,
   mintOperatorContext,
   mintSystemContext,
+  type PlatformClosureKey,
+  type PlatformPurpose,
   type PlatformRole,
 } from '../database';
 import { PlatformPrismaService } from '../prisma/prisma.service';
@@ -32,6 +34,17 @@ import {
   listPublicBlogPosts,
   publicBlogPostBySlug,
 } from './blog.drizzle';
+import {
+  createBlogCategory,
+  createBlogPost,
+  createBlogTag,
+  deleteBlogCategory,
+  deleteBlogTag,
+  removeBlogPost,
+  updateBlogCategory,
+  updateBlogPost,
+  updateBlogTag,
+} from './blog.writes.drizzle';
 
 /** Authenticated operator identity for dual-path context minting. */
 export interface BlogActor {
@@ -86,6 +99,37 @@ export class BlogService {
       this.platformDb &&
       this.closureFlags?.isEnabled('blog.reads')
     );
+  }
+
+  /**
+   * Platform P4-A dual-path writes (flag OFF = Prisma byte-identical
+   * below). COORDINATOR INTEGRATION (shared files, not edited here):
+   * register closure 'blog.writes' + env pass-throughs OFF, purpose
+   * 'blog.write' (roles SUPERADMIN/BILLING — the controller write
+   * roles; default operationClass 'write'; context.ts allowlist).
+   * The casts below compile pre-registration and are removable once
+   * registered; pre-registration the flag check fails to Prisma in
+   * production (unknown-key warn) and the purpose mint throws.
+   */
+  private writesEnabled(): boolean {
+    return !!(
+      this.platformDb &&
+      this.closureFlags?.isEnabled('blog.writes' as PlatformClosureKey)
+    );
+  }
+
+  private writeCtx(actor: BlogActor | undefined) {
+    if (!actor?.id || !actor?.role) {
+      throw new BadRequestException(
+        'Operator identity is required for this write',
+      );
+    }
+    return mintOperatorContext({
+      operatorId: actor.id,
+      role: actor.role as PlatformRole,
+      purpose: 'blog.write' as PlatformPurpose,
+      operationClass: 'write',
+    });
   }
 
   private operatorCtx(actor: BlogActor | undefined) {
@@ -477,10 +521,9 @@ export class BlogService {
   }
 
   /**
-   * Prisma single-post read, pinned for the create/update re-reads:
-   * writes stay on Prisma, so their response re-read must not depend
-   * on the reads flag or an operator context the write path does
-   * not carry (actorId only, no role).
+   * Prisma single-post read, pinned for the Prisma create/update
+   * re-reads: their response re-read must not depend on the reads
+   * flag. (The blog.writes path re-reads inside its own tx.)
    */
   private async getOnePrisma(id: string) {
     const post = await this.prisma.blogPost.findUnique({
@@ -491,7 +534,76 @@ export class BlogService {
     return this.toPostWire(post);
   }
 
-  async create(dto: CreateBlogPostDto, actorId?: string) {
+  async create(dto: CreateBlogPostDto, actorId?: string, actor?: BlogActor) {
+    if (this.writesEnabled()) {
+      const status = dto.status ?? 'draft';
+      if (status === 'scheduled' && !dto.publishedAt) {
+        throw new BadRequestException(
+          'A scheduled post needs a publish date (publishedAt)',
+        );
+      }
+      const publishedAt =
+        status === 'published' && !dto.publishedAt
+          ? new Date()
+          : (dto.publishedAt ?? null);
+      const media = resolveMediaWrite(dto);
+      const legacy = deriveLegacyMedia(media);
+      try {
+        const post = await this.platformDb!.withPlatform(
+          this.writeCtx(actor),
+          (tx) =>
+            createBlogPost(tx, {
+              slug: dto.slug,
+              titleEn: dto.titleEn,
+              categoryId: dto.categoryId,
+              tagIds: dto.tagIds,
+              data: {
+                titleEn: dto.titleEn,
+                titleBn: dto.titleBn,
+                excerptEn: dto.excerptEn ?? null,
+                excerptBn: dto.excerptBn ?? null,
+                contentEn: dto.contentEn,
+                contentBn: dto.contentBn ?? '',
+                author: dto.author ?? '',
+                categoryId: dto.categoryId ?? null,
+                ...media,
+                featuredImageUrl: legacy.featuredImageUrl,
+                videoUrl: legacy.videoUrl,
+                galleryUrls: legacy.galleryUrls,
+                readTime: dto.readTime ?? readTimeFromContent(dto.contentEn),
+                status,
+                publishedAt,
+                seoTitleEn: dto.seoTitleEn ?? null,
+                seoTitleBn: dto.seoTitleBn ?? null,
+                seoDescEn: dto.seoDescEn ?? null,
+                seoDescBn: dto.seoDescBn ?? null,
+                canonicalUrl: dto.canonicalUrl ?? null,
+              },
+            }),
+          {
+            // D1: facade inserts this in-tx; no audit.record here.
+            audit: (created) => ({
+              action: 'blog.post.create',
+              entity: 'BlogPost',
+              entityId: created.id,
+              after: {
+                slug: created.slug,
+                status: created.status,
+                titleEn: created.titleEn,
+              },
+            }),
+          },
+        );
+        return this.toPostWire(post);
+      } catch (err: any) {
+        if (this.isUniqueViolation(err)) {
+          throw new ConflictException(
+            'A live blog post already uses this slug',
+          );
+        }
+        throw err;
+      }
+    }
     const status = dto.status ?? 'draft';
     if (status === 'scheduled' && !dto.publishedAt) {
       throw new BadRequestException(
@@ -573,7 +685,41 @@ export class BlogService {
     }
   }
 
-  async update(id: string, dto: UpdateBlogPostDto, actorId?: string) {
+  async update(
+    id: string,
+    dto: UpdateBlogPostDto,
+    actorId?: string,
+    actor?: BlogActor,
+  ) {
+    if (this.writesEnabled()) {
+      try {
+        const { post } = await this.platformDb!.withPlatform(
+          this.writeCtx(actor),
+          (tx) => updateBlogPost(tx, id, dto),
+          {
+            audit: (result) => ({
+              action: 'blog.post.update',
+              entity: 'BlogPost',
+              entityId: id,
+              before: result.before,
+              after: {
+                slug: result.post.slug,
+                status: result.post.status,
+                titleEn: result.post.titleEn,
+              },
+            }),
+          },
+        );
+        return this.toPostWire(post);
+      } catch (err: any) {
+        if (this.isUniqueViolation(err)) {
+          throw new ConflictException(
+            'A live blog post already uses this slug',
+          );
+        }
+        throw err;
+      }
+    }
     const existing = await this.prisma.blogPost.findUnique({
       where: { id },
       include: this.postInclude(),
@@ -688,7 +834,22 @@ export class BlogService {
   }
 
   /** Soft delete — the slug is freed for reuse (see the header comment). */
-  async remove(id: string, actorId?: string) {
+  async remove(id: string, actorId?: string, actor?: BlogActor) {
+    if (this.writesEnabled()) {
+      await this.platformDb!.withPlatform(
+        this.writeCtx(actor),
+        (tx) => removeBlogPost(tx, id),
+        {
+          audit: (result) => ({
+            action: 'blog.post.delete',
+            entity: 'BlogPost',
+            entityId: id,
+            before: result.before,
+          }),
+        },
+      );
+      return { deleted: true };
+    }
     const existing = await this.prisma.blogPost.findUnique({
       where: { id },
     });
@@ -757,7 +918,34 @@ export class BlogService {
     return roots;
   }
 
-  async createCategory(dto: CreateBlogCategoryDto, actorId?: string) {
+  async createCategory(
+    dto: CreateBlogCategoryDto,
+    actorId?: string,
+    actor?: BlogActor,
+  ) {
+    if (this.writesEnabled()) {
+      try {
+        return await this.platformDb!.withPlatform(
+          this.writeCtx(actor),
+          (tx) => createBlogCategory(tx, dto),
+          {
+            audit: (row) => ({
+              action: 'blog.category.create',
+              entity: 'BlogCategory',
+              entityId: row.id,
+              after: { slug: row.slug, nameEn: row.nameEn },
+            }),
+          },
+        );
+      } catch (err: any) {
+        if (this.isUniqueViolation(err)) {
+          throw new ConflictException(
+            'A blog category already uses this slug',
+          );
+        }
+        throw err;
+      }
+    }
     if (dto.parentId) await this.assertCategoryExists(dto.parentId);
     const slug = dto.slug
       ? dto.slug
@@ -806,7 +994,33 @@ export class BlogService {
     id: string,
     dto: UpdateBlogCategoryDto,
     actorId?: string,
+    actor?: BlogActor,
   ) {
+    if (this.writesEnabled()) {
+      try {
+        const { row } = await this.platformDb!.withPlatform(
+          this.writeCtx(actor),
+          (tx) => updateBlogCategory(tx, id, dto),
+          {
+            audit: (result) => ({
+              action: 'blog.category.update',
+              entity: 'BlogCategory',
+              entityId: id,
+              before: result.before,
+              after: { slug: result.row.slug, nameEn: result.row.nameEn },
+            }),
+          },
+        );
+        return row;
+      } catch (err: any) {
+        if (this.isUniqueViolation(err)) {
+          throw new ConflictException(
+            'A blog category already uses this slug',
+          );
+        }
+        throw err;
+      }
+    }
     const existing = await this.prisma.blogCategory.findUnique({
       where: { id },
     });
@@ -883,7 +1097,22 @@ export class BlogService {
    * Hard delete. Children become roots and posts lose the category
    * (both SetNull at the FK) — nothing else is deleted.
    */
-  async deleteCategory(id: string, actorId?: string) {
+  async deleteCategory(id: string, actorId?: string, actor?: BlogActor) {
+    if (this.writesEnabled()) {
+      await this.platformDb!.withPlatform(
+        this.writeCtx(actor),
+        (tx) => deleteBlogCategory(tx, id),
+        {
+          audit: (result) => ({
+            action: 'blog.category.delete',
+            entity: 'BlogCategory',
+            entityId: id,
+            before: result.before,
+          }),
+        },
+      );
+      return { deleted: true };
+    }
     const existing = await this.prisma.blogCategory.findUnique({
       where: { id },
     });
@@ -926,7 +1155,28 @@ export class BlogService {
     }));
   }
 
-  async createTag(dto: CreateBlogTagDto, actorId?: string) {
+  async createTag(dto: CreateBlogTagDto, actorId?: string, actor?: BlogActor) {
+    if (this.writesEnabled()) {
+      try {
+        return await this.platformDb!.withPlatform(
+          this.writeCtx(actor),
+          (tx) => createBlogTag(tx, dto),
+          {
+            audit: (row) => ({
+              action: 'blog.tag.create',
+              entity: 'BlogTag',
+              entityId: row.id,
+              after: { slug: row.slug, nameEn: row.nameEn },
+            }),
+          },
+        );
+      } catch (err: any) {
+        if (this.isUniqueViolation(err)) {
+          throw new ConflictException('A blog tag already uses this slug');
+        }
+        throw err;
+      }
+    }
     const slug = dto.slug
       ? dto.slug
       : await this.uniqueTagSlug(dto.nameEn);
@@ -958,7 +1208,35 @@ export class BlogService {
     }
   }
 
-  async updateTag(id: string, dto: UpdateBlogTagDto, actorId?: string) {
+  async updateTag(
+    id: string,
+    dto: UpdateBlogTagDto,
+    actorId?: string,
+    actor?: BlogActor,
+  ) {
+    if (this.writesEnabled()) {
+      try {
+        const { row } = await this.platformDb!.withPlatform(
+          this.writeCtx(actor),
+          (tx) => updateBlogTag(tx, id, dto),
+          {
+            audit: (result) => ({
+              action: 'blog.tag.update',
+              entity: 'BlogTag',
+              entityId: id,
+              before: result.before,
+              after: { slug: result.row.slug, nameEn: result.row.nameEn },
+            }),
+          },
+        );
+        return row;
+      } catch (err: any) {
+        if (this.isUniqueViolation(err)) {
+          throw new ConflictException('A blog tag already uses this slug');
+        }
+        throw err;
+      }
+    }
     const existing = await this.prisma.blogTag.findUnique({
       where: { id },
     });
@@ -998,7 +1276,22 @@ export class BlogService {
   }
 
   /** Hard delete — post links cascade (BlogPostTag onDelete Cascade). */
-  async deleteTag(id: string, actorId?: string) {
+  async deleteTag(id: string, actorId?: string, actor?: BlogActor) {
+    if (this.writesEnabled()) {
+      await this.platformDb!.withPlatform(
+        this.writeCtx(actor),
+        (tx) => deleteBlogTag(tx, id),
+        {
+          audit: (result) => ({
+            action: 'blog.tag.delete',
+            entity: 'BlogTag',
+            entityId: id,
+            before: result.before,
+          }),
+        },
+      );
+      return { deleted: true };
+    }
     const existing = await this.prisma.blogTag.findUnique({
       where: { id },
     });

@@ -220,3 +220,106 @@ export async function planVersionNumbers(
     version: row.version as number,
   }));
 }
+
+/**
+ * Write path (features.writes, P4-D). Parameterized pure SQL on a
+ * PlatformTx; no secret columns exist on Feature/AddOn. Guard reads
+ * (before-row, bulk key census) stay Prisma-pinned pre-reads as in
+ * the Prisma path. `updatedAt` bound explicitly (Prisma @updatedAt
+ * is client-side). 0-row single update synthesises Prisma P2025.
+ * convertToAddOn stays Prisma-pinned: it delegates to pricing's
+ * AddOnsService (money/plan re-versioning, another closure).
+ */
+function featureNotFound(): Error & { code: string } {
+  return Object.assign(
+    new Error('An operation failed because it depends on one or more ' +
+      'records that were required but not found.'),
+    { code: 'P2025' },
+  );
+}
+
+/** update: whitelist SET (kind/scope/withoutAccess) + exact row back. */
+export async function updateFeatureRow(
+  tx: PlatformTx,
+  key: string,
+  data: { kind?: string; scope?: string | null; withoutAccess?: string | null },
+  now: Date,
+): Promise<FeatureRow> {
+  const params: unknown[] = [key];
+  const sets: string[] = [];
+  const bind = (value: unknown): string => {
+    params.push(value);
+    return `$${params.length}`;
+  };
+  if (data.kind !== undefined) {
+    sets.push(`kind = ${bind(data.kind)}::"FeatureKind"`);
+  }
+  if (data.scope !== undefined) sets.push(`scope = ${bind(data.scope)}`);
+  if (data.withoutAccess !== undefined) {
+    sets.push(`"withoutAccess" = ${bind(data.withoutAccess)}`);
+  }
+  sets.push(
+    `"updatedAt" = ${bind(now.toISOString().replace('Z', ''))}`,
+  );
+  const rows = await tx.query(
+    `UPDATE "Feature" SET ${sets.join(', ')} WHERE key = $1 RETURNING key`,
+    params,
+  );
+  if (rows.length === 0) throw featureNotFound();
+  const updated = await featureByKey(tx, key);
+  if (!updated) throw featureNotFound();
+  return updated;
+}
+
+export interface FeatureAuditRow {
+  id: string;
+  actorId: string;
+  entityId: string;
+  before: unknown;
+  after: unknown;
+}
+
+/**
+ * bulkKind: one updateMany-equivalent + the per-key audit rows the
+ * Prisma path wrote via AuditService, minus the LAST changed key —
+ * that row is the facade's in-tx descriptor (inserted after this
+ * closure), which preserves audit count, content, and order while
+ * keeping the whole operation fail-closed (D1).
+ */
+export async function bulkUpdateFeatureKind(
+  tx: PlatformTx,
+  input: {
+    keys: string[];
+    kind: string;
+    now: Date;
+    auditRows: FeatureAuditRow[];
+  },
+): Promise<void> {
+  await tx.query(
+    'UPDATE "Feature" SET kind = $2::"FeatureKind", "updatedAt" = $3 ' +
+      'WHERE key = ANY($1)',
+    [input.keys, input.kind, input.now.toISOString().replace('Z', '')],
+  );
+  for (const row of input.auditRows) {
+    await tx.query(
+      'INSERT INTO "AuditLog" ("id", "actorType", "actorId", ' +
+        '"tenantId", "action", "entity", "entityId", "before", ' +
+        '"after", "ip", "userAgent") VALUES ($1, ' +
+        '$2::"AuditActorType", $3, $4, $5, $6, $7, $8::jsonb, ' +
+        '$9::jsonb, $10, $11)',
+      [
+        row.id,
+        'PLATFORM',
+        row.actorId,
+        null,
+        'feature.kind.change',
+        'Feature',
+        row.entityId,
+        JSON.stringify(row.before),
+        JSON.stringify(row.after),
+        null,
+        null,
+      ],
+    );
+  }
+}

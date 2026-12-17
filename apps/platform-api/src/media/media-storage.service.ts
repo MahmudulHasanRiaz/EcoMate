@@ -11,13 +11,18 @@ import {
   type PlatformRole,
 } from '../database';
 import { PlatformPrismaService } from '../prisma/prisma.service';
-import { storedMediaSettings } from './media.drizzle';
+import { storedMediaSettings, upsertMediaSettings } from './media.drizzle';
 import type { MediaActor } from './media.service';
 
 // See media.service.ts: coordinator registers 'media.reads' /
 // 'media.read' + env companions together; until then Prisma.
 const MEDIA_READS_CLOSURE = 'media.reads' as PlatformClosureKey;
 const MEDIA_READ_PURPOSE = 'media.read' as PlatformPurpose;
+// P4-C media.writes: see media.service.ts coordinator note.
+// Storage-settings upsert is a jsonb merge — unknown stored keys
+// (credential-adjacent strays) stay in the DB, never selected.
+const MEDIA_WRITES_CLOSURE = 'media.writes' as PlatformClosureKey;
+const MEDIA_WRITE_PURPOSE = 'media.write' as PlatformPurpose;
 import { MAX_MEDIA_BYTES } from './media-validation';
 import { LocalStorageDriver } from './storage/local-storage.driver';
 import { R2StorageDriver } from './storage/r2-storage.driver';
@@ -113,6 +118,15 @@ export class MediaStorageService {
     );
   }
 
+  private writesEnabled(): boolean {
+    return !!(
+      this.platformDb &&
+      this.closureFlags &&
+      MEDIA_WRITES_CLOSURE in PLATFORM_CLOSURE_REGISTRY &&
+      this.closureFlags.isEnabled(MEDIA_WRITES_CLOSURE)
+    );
+  }
+
   private async loadStored(): Promise<StoredMediaSettings> {
     try {
       const row = await this.prisma.platformSetting.findUnique({
@@ -180,6 +194,12 @@ export class MediaStorageService {
       actor && this.readsEnabled()
         ? await this.loadStoredDrizzle(actor)
         : await this.loadStored();
+    return this.effectiveSettings(stored);
+  }
+
+  private effectiveSettings(
+    stored: StoredMediaSettings,
+  ): MediaStorageSettings {
     const envDriver = process.env.MEDIA_STORAGE_DRIVER?.trim().toLowerCase();
     const driver: StorageDriverName =
       isStorageDriverName(envDriver)
@@ -209,10 +229,50 @@ export class MediaStorageService {
     };
   }
 
-  async updateSettings(input: {
-    driver?: StorageDriverName;
-    localPath?: string | null;
-  }): Promise<MediaStorageSettings> {
+  /**
+   * SQL path (media.writes, actor present): jsonb-merge upsert +
+   * in-tx audit (D1); returns audited:true so the controller does
+   * not double-audit. Prisma path unchanged (controller audits).
+   */
+  async updateSettings(
+    input: {
+      driver?: StorageDriverName;
+      localPath?: string | null;
+    },
+    actor?: MediaActor,
+  ): Promise<MediaStorageSettings & { audited?: boolean }> {
+    if (actor && this.writesEnabled()) {
+      const result = await this.platformDb!.withPlatform(
+        mintOperatorContext({
+          operatorId: actor.id,
+          role: actor.role as PlatformRole,
+          purpose: MEDIA_WRITE_PURPOSE,
+          operationClass: 'write',
+        }),
+        (tx) =>
+          upsertMediaSettings(tx, MEDIA_SETTING_KEY, {
+            driver: input.driver,
+            localPath:
+              input.localPath === undefined || input.localPath === null
+                ? input.localPath
+                : input.localPath.trim(),
+          }),
+        {
+          audit: (r) => {
+            const before = this.effectiveSettings(r.before);
+            const after = this.effectiveSettings(r.after);
+            return {
+              action: 'media.storage.updated',
+              entity: 'MediaStorageSettings',
+              entityId: 'media',
+              before: { driver: before.driver, localPath: before.localPath },
+              after: { driver: after.driver, localPath: after.localPath },
+            };
+          },
+        },
+      );
+      return { ...this.effectiveSettings(result.after), audited: true };
+    }
     const stored = await this.loadStored();
     const next: StoredMediaSettings = { ...stored };
     if (input.driver !== undefined) next.driver = input.driver;
