@@ -28,6 +28,13 @@ const REGISTERED = {
       'System-settings safe read closures served by Drizzle instead of Prisma.',
     expiry: 'Remove with the system-settings Prisma read path at L3.',
   },
+  // Packet43-C: getAll/getSmtpSettings check this separate
+  // presence-only closure; reads-flag-on alone keeps them Prisma.
+  'system-settings.secret-presence': {
+    owner: 'drizzle-migration',
+    description: 't',
+    expiry: 't',
+  },
 };
 
 function makeFlags(env: Record<string, string>): ClosureFlagsService {

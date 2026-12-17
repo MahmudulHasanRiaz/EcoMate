@@ -371,3 +371,77 @@ test('42H planted: duplicate table/enum definitions throw, re-export dedupes', (
   assert.deepEqual(describeSchema([enumA, enumA], fakeConfig).enums,
     { Status: ['a'] });
 });
+
+// --- Packet 43 batch H: exact defaults, schema qualification, ignored surface
+test('43H planted: exact numeric defaults, schema-qualified names fail', () => {
+  // Number() collapsed these pairs (money-scale false pass).
+  assert.notEqual(canonicalDefault('9007199254740993'),
+    canonicalDefault('9007199254740992'));
+  assert.notEqual(canonicalDefault('-0'), canonicalDefault('0'));
+  assert.notEqual(canonicalDefault(-0), canonicalDefault(0));
+  assert.equal(canonicalDefault('1.2300'), canonicalDefault('1.23'));
+  assert.equal(canonicalDefault('1e3'), canonicalDefault('1000.00'));
+  assert.equal(canonicalDefault('0.00'), canonicalDefault('0'));
+  // pgSchema table/enum diff as schema-qualified, never as public.
+  const fakeConfig = (v) => v.__config;
+  const otherTable = { __config: { name: 'Brand', schema: 'other', columns: [] } };
+  assert.deepEqual(Object.keys(describeSchema([otherTable], fakeConfig).tables),
+    ['other.Brand']);
+  const publicTable = { __config: { name: 'Brand', columns: [] } };
+  assert.deepEqual(
+    Object.keys(describeSchema([otherTable, publicTable], fakeConfig).tables).sort(),
+    ['Brand', 'other.Brand']);
+  const otherEnum = { enumName: 'Status', enumValues: ['a'], schema: 'other' };
+  assert.deepEqual(describeSchema([otherEnum], fakeConfig).enums,
+    { 'other.Status': ['a'] });
+});
+
+test('43H planted: partitioned/unknown-section/collation fail, sequence residual', () => {
+  const partitioned = [...CATALOG, {
+    section: 'tables', key: 'public.Partitioned',
+    definition: 'p owner=postgres rls=false force=false acl=',
+  }];
+  assert.ok(diffSchemaCatalog(fixtureDesc(), partitioned).diffs
+    .some((d) => d.includes('relkind=p')));
+  const foreign = [...CATALOG, {
+    section: 'tables', key: 'public.Foreign',
+    definition: 'f owner=postgres rls=false force=false acl=',
+  }];
+  assert.ok(diffSchemaCatalog(fixtureDesc(), foreign).diffs
+    .some((d) => d.includes('relkind=f')));
+  const unknown = [...CATALOG, {
+    section: 'domains', key: 'public.money', definition: 'numeric',
+  }];
+  assert.ok(diffSchemaCatalog(fixtureDesc(), unknown).diffs
+    .some((d) => d.includes('unknown catalog section: domains')));
+  const collated = CATALOG.map((r) => r.key === 'public.Brand.name'
+    ? { ...r, definition: r.definition.replace(' acl=', ' collation=C acl=') } : r);
+  assert.ok(diffSchemaCatalog(fixtureDesc(), collated).diffs
+    .some((d) => d.includes('collation catalog=C')));
+  // Sequence + extension/schema/role rows are residuals, not diffs/hidden.
+  const withResiduals = [...CATALOG,
+    { section: 'tables', key: 'public.Brand_id_seq',
+      definition: 'S owner=postgres rls=false force=false acl=' },
+    { section: 'extensions', key: 'pg_trgm',
+      definition: '1.6 schema=public relocatable=true' },
+    { section: 'schemas', key: 'public', definition: 'owner=postgres acl=' },
+    { section: 'roles', key: 'ecomate_app', definition: 'super=false' },
+    { section: 'role_members', key: 'pg_monitor->ecomate_app',
+      definition: 'grantor=postgres admin=false inherit=true set=true' },
+  ];
+  const res = diffSchemaCatalog(fixtureDesc(), withResiduals);
+  assert.deepEqual(res.diffs, []);
+  assert.equal(res.residuals.sequences.length, 1);
+  assert.equal(res.residuals.extensions.length, 1);
+  assert.equal(res.residuals.roleMembers.length, 1);
+  // Enum labels containing commas: JSON definition parses distinctly.
+  const commaEnum = CATALOG.map((r) => r.section === 'enums'
+    ? { ...r, key: 'public.Status', definition: '["a,b","c"]' } : r);
+  const commaDesc = fixtureDesc();
+  commaDesc.enums.Status = ['a,b', 'c'];
+  assert.deepEqual(diffSchemaCatalog(commaDesc, commaEnum).diffs, []);
+  const mergedDesc = fixtureDesc();
+  mergedDesc.enums.Status = ['a', 'b,c'];
+  assert.ok(diffSchemaCatalog(mergedDesc, commaEnum).diffs
+    .some((d) => d.includes('enum Status')));
+});

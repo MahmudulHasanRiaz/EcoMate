@@ -128,21 +128,53 @@ def fn_expected_cte(rows):
     return f"fn_expected(fnname, expected_src) AS (VALUES {values})"
 
 
-# Shape-exact predicate (42H): BEFORE UPDATE FOR EACH ROW + enabled was
-# not enough -- an UPDATE OF <col> trigger (tgattr), a WHEN-conditional
-# trigger (tgqual), a same-named function in another schema, or a
-# same-named public function with a different body all passed verify/
-# preflight while not stamping every update. All four now fail.
+# Shape-exact predicate (42H, hardened 43H): BEFORE UPDATE FOR EACH ROW
+# + enabled was not enough -- an UPDATE OF <col> trigger (tgattr), a
+# WHEN-conditional trigger (tgqual), a same-named function in another
+# schema, or a same-named public function with a different body all
+# passed verify/preflight while not stamping every update (42H). 43H:
+# trigger arguments (tgnargs), constraint triggers, a proconfig that
+# merely CONTAINS the pinned search_path (extra schema appended, extra
+# SET clauses -- LIKE passed both), and non-default function volatility/
+# parallel/leakproof/strict also passed; proconfig is now exact array
+# equality. Owner/ACL are deliberately not pinned (staging migration
+# owner is Boss-side truth, not generator truth).
 SHAPE_OK = """t.tgenabled = 'O' AND (t.tgtype & 19) = 19
           AND (t.tgtype & 108) = 0 AND t.tgattr::text = ''
-          AND t.tgqual IS NULL AND fn.nspname = 'public'
+          AND t.tgqual IS NULL AND t.tgnargs = 0 AND t.tgconstraint = 0
+          AND fn.nspname = 'public'
           AND EXISTS (SELECT 1 FROM fn_expected f
                       JOIN pg_language l ON l.oid = p.prolang
                       WHERE f.fnname = p.proname
                         AND p.prosrc = f.expected_src
                         AND l.lanname = 'plpgsql' AND NOT p.prosecdef
-                        AND coalesce(p.proconfig::text, '')
-                            LIKE '%search_path=pg_catalog, public%')"""
+                        AND p.provolatile = 'v' AND p.proparallel = 'u'
+                        AND NOT p.proleakproof AND NOT p.proisstrict
+                        AND p.proconfig
+                            = ARRAY['search_path=pg_catalog, public'])"""
+
+# 43H: verify/preflight previously inspected only *_touch triggers, so
+# any other BEFORE UPDATE row trigger on an expected table (e.g.
+# zzz_reset restoring OLD.updatedAt after the touch trigger fires --
+# BEFORE triggers fire in name order) or a rewrite rule passed while
+# defeating the stamp. Actual now covers every BEFORE UPDATE row
+# trigger on expected tables; the one known legitimate shape
+# (tenant_id_guard BEFORE INSERT OR UPDATE -> public.enforce_tenant_id,
+# enabled, no attr/qual/args) is allowlisted exactly, nothing else is.
+GUARD_OK = """t.tgname = 'tenant_id_guard'
+          AND p.proname = 'enforce_tenant_id' AND fn.nspname = 'public'
+          AND t.tgenabled = 'O' AND (t.tgtype & 23) = 23
+          AND (t.tgtype & 104) = 0 AND t.tgattr::text = ''
+          AND t.tgqual IS NULL AND t.tgnargs = 0 AND t.tgconstraint = 0"""
+ACTUAL_WHERE = """n.nspname = 'public' AND NOT t.tgisinternal
+    AND (t.tgname LIKE '%\\_touch'
+         OR ((t.tgtype & 19) = 19
+             AND c.relname IN (SELECT relname FROM expected)))"""
+RULE_COUNT = """(SELECT count(*) FROM pg_rewrite rw
+      JOIN pg_class c ON c.oid = rw.ev_class
+      JOIN pg_namespace n ON n.oid = c.relnamespace
+      WHERE n.nspname = 'public' AND rw.rulename <> '_RETURN'
+        AND c.relname IN (SELECT relname FROM expected))"""
 
 
 def render_verify(app, rows):
@@ -157,23 +189,25 @@ def render_verify(app, rows):
             "updatedAt trigger prep", "updatedAt trigger VERIFY (read-only)")
         + f"""
 -- Expected {len(rows)} triggers for {app}; missing/extra must both be 0.
--- Shape-exact (41H, hardened 42H): BEFORE UPDATE FOR EACH ROW, enabled,
--- expected public function with exact generated body, no UPDATE OF
--- column list (tgattr), no WHEN condition (tgqual). A disabled/
--- wrong-function/AFTER/conditional trigger counts as both missing
--- (expected shape absent) and extra (unexpected shape present).
+-- Shape-exact (41H, hardened 42H/43H): BEFORE UPDATE FOR EACH ROW,
+-- enabled, expected public function with exact generated body/config,
+-- no UPDATE OF column list (tgattr), no WHEN condition (tgqual), no
+-- trigger args. Extra also counts any other BEFORE UPDATE row trigger
+-- on an expected table (tenant_id_guard exact shape allowlisted) and
+-- any rewrite rule on an expected table. A disabled/wrong-function/
+-- AFTER/conditional touch trigger counts as both missing and extra.
 WITH expected(relname, tgname, fnname) AS (VALUES {expected}),
 {fn_expected_cte(rows)},
 actual AS (
   SELECT c.relname, t.tgname, p.proname,
-         ({SHAPE_OK}) AS shape_ok
+         ({SHAPE_OK}) AS shape_ok,
+         ({GUARD_OK}) AS guard_ok
   FROM pg_trigger t
   JOIN pg_class c ON c.oid = t.tgrelid
   JOIN pg_namespace n ON n.oid = c.relnamespace
   JOIN pg_proc p ON p.oid = t.tgfoid
   JOIN pg_namespace fn ON fn.oid = p.pronamespace
-  WHERE n.nspname = 'public' AND NOT t.tgisinternal
-    AND t.tgname LIKE '%\\_touch'
+  WHERE {ACTUAL_WHERE}
 )
 SELECT
   (SELECT count(*) FROM expected e
@@ -182,10 +216,11 @@ SELECT
                         AND a.proname = e.fnname AND a.shape_ok)
   ) AS missing,
   (SELECT count(*) FROM actual a
-    WHERE NOT EXISTS (SELECT 1 FROM expected e
+    WHERE NOT a.guard_ok
+      AND NOT EXISTS (SELECT 1 FROM expected e
                       WHERE e.relname = a.relname AND e.tgname = a.tgname
                         AND e.fnname = a.proname AND a.shape_ok)
-  ) AS extra;
+  ) + {RULE_COUNT} AS extra;
 """
     )
 
@@ -217,14 +252,14 @@ WITH expected(relname, attname, expected_type, tgname, fnname) AS (
 {fn_expected_cte(rows)},
 actual AS (
   SELECT c.relname, t.tgname, p.proname,
-         ({SHAPE_OK}) AS shape_ok
+         ({SHAPE_OK}) AS shape_ok,
+         ({GUARD_OK}) AS guard_ok
   FROM pg_trigger t
   JOIN pg_class c ON c.oid = t.tgrelid
   JOIN pg_namespace n ON n.oid = c.relnamespace
   JOIN pg_proc p ON p.oid = t.tgfoid
   JOIN pg_namespace fn ON fn.oid = p.pronamespace
-  WHERE n.nspname = 'public' AND NOT t.tgisinternal
-    AND t.tgname LIKE '%\\_touch'
+  WHERE {ACTUAL_WHERE}
 ),
 counts AS (
   SELECT
@@ -251,10 +286,12 @@ counts AS (
       WHERE NOT (a.proname = e.fnname AND a.shape_ok)
     ) AS conflicting_triggers,
     (SELECT count(*) FROM actual a
-      WHERE NOT EXISTS (
+      WHERE NOT a.guard_ok
+        AND NOT EXISTS (
         SELECT 1 FROM expected e
         WHERE e.relname = a.relname AND e.tgname = a.tgname)
     ) AS unexpected_touch_triggers,
+    {RULE_COUNT} AS unexpected_rules,
     (SELECT count(*) FROM fn_expected f
       JOIN pg_proc p ON p.proname = f.fnname
       JOIN pg_namespace n ON n.oid = p.pronamespace AND n.nspname = 'public'
@@ -266,16 +303,19 @@ counts AS (
       WHERE p.prosecdef
         OR p.prosrc <> f.expected_src
         OR l.lanname <> 'plpgsql'
-        OR coalesce(p.proconfig::text, '') NOT LIKE '%search_path=pg_catalog, public%'
+        OR p.provolatile <> 'v' OR p.proparallel <> 'u'
+        OR p.proleakproof OR p.proisstrict
+        OR p.proconfig IS DISTINCT FROM ARRAY['search_path=pg_catalog, public']
     ) AS conflicting_functions
 )
 SELECT current_user AS run_as,
   current_setting('server_version') AS server_version,
   missing_columns, type_mismatches, existing_expected_triggers,
-  conflicting_triggers, unexpected_touch_triggers,
+  conflicting_triggers, unexpected_touch_triggers, unexpected_rules,
   functions_present, conflicting_functions,
   (missing_columns + type_mismatches + conflicting_triggers
-    + unexpected_touch_triggers + conflicting_functions) AS blockers
+    + unexpected_touch_triggers + unexpected_rules
+    + conflicting_functions) AS blockers
 FROM counts;
 """
     )

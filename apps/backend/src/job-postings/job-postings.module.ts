@@ -4,6 +4,7 @@ import { JobPostingsService } from './job-postings.service';
 import { JobApplicationsModule } from '../job-applications/job-applications.module';
 import { DatabaseModule } from '../database/database.module';
 import { ClosureFlagsModule } from '../database/flags';
+import { ShadowModule } from '../database/shadow';
 
 /**
  * DatabaseModule + ClosureFlagsModule are imported for the
@@ -29,9 +30,10 @@ import { ClosureFlagsModule } from '../database/flags';
  * TENANT_CONTEXT_REQUIRED instead of serving rows — do not enable
  * until public /jobs traffic is proven to always carry tenant
  * context. See job-postings.service.ts / the repository header.
+ * Packet43-G imports ShadowModule: dual-read shadow companions OFF.
  */
 @Module({
-  imports: [JobApplicationsModule, DatabaseModule, ClosureFlagsModule],
+  imports: [JobApplicationsModule, DatabaseModule, ClosureFlagsModule, ShadowModule],
   controllers: [JobPostingsController, HrJobPostingsController],
   providers: [JobPostingsService],
   exports: [JobPostingsService],

@@ -13,12 +13,22 @@ import {
   type ClosureKey,
 } from '../database/flags';
 import { getTenantContext, requireTenantId } from '../tenancy/tenant-context';
+import {
+  SHADOW_COMPARE,
+  shadowReadOrNull,
+  type ShadowCompareService,
+} from '../database/shadow';
 import { CreateSizeChartDto, UpdateSizeChartDto } from './dto/size-chart.dto';
 import { SizeChartsDrizzleRepository } from './size-charts-drizzle.repository';
+import {
+  selectSizeChartsProductResolution,
+  SizeChartsProductResolutionDrizzleRepository,
+} from './size-charts-product-resolution-drizzle.repository';
 
 @Injectable()
 export class SizeChartsService {
   private readonly drizzleRepo?: SizeChartsDrizzleRepository;
+  private readonly productResolutionRepo?: SizeChartsProductResolutionDrizzleRepository;
 
   /**
    * DatabaseService and ClosureFlagsService are optional so existing
@@ -33,9 +43,15 @@ export class SizeChartsService {
     @Optional()
     @Inject(CLOSURE_FLAGS)
     private flags?: ClosureFlagsService,
+    @Optional()
+    @Inject(SHADOW_COMPARE)
+    private shadow?: ShadowCompareService,
   ) {
     this.drizzleRepo = database
       ? new SizeChartsDrizzleRepository(database)
+      : undefined;
+    this.productResolutionRepo = database
+      ? new SizeChartsProductResolutionDrizzleRepository(database)
       : undefined;
   }
 
@@ -117,16 +133,36 @@ export class SizeChartsService {
     if (drizzle) {
       return drizzle.repository.findAll(drizzle.tenantId);
     }
-    return this.prisma.sizeChart.findMany({
-      orderBy: { createdAt: 'desc' },
-    });
+    // Packet43-G shadow dual-read (size-charts.reads), OFF default.
+    const prismaRead = () =>
+      this.prisma.sizeChart.findMany({ orderBy: { createdAt: 'desc' } });
+    const repo = this.drizzleRepo;
+    const tenantId = getTenantContext()?.tenantId;
+    return (
+      shadowReadOrNull(
+        this.shadow,
+        'size-charts.reads',
+        tenantId,
+        prismaRead,
+        repo && tenantId ? () => repo.findAll(tenantId) : null,
+      ) ?? prismaRead()
+    );
   }
 
   async findOne(id: string) {
     const drizzle = this.drizzleRead();
+    const prismaRead = () => this.prisma.sizeChart.findFirst({ where: { id } });
+    const repo = this.drizzleRepo;
+    const tenantId = getTenantContext()?.tenantId;
     const chart = drizzle
       ? await drizzle.repository.findOne(drizzle.tenantId, id)
-      : await this.prisma.sizeChart.findFirst({ where: { id } });
+      : await (shadowReadOrNull(
+          this.shadow,
+          'size-charts.reads',
+          tenantId,
+          prismaRead,
+          repo && tenantId ? () => repo.findOne(tenantId, id) : null,
+        ) ?? prismaRead());
     if (!chart) throw new NotFoundException('Size chart not found');
     return chart;
   }
@@ -187,18 +223,26 @@ export class SizeChartsService {
   // Inactive charts behave as unassigned (admin "Hidden" toggle) — findOne
   // stays unfiltered so the admin panel can still manage inactive charts.
   //
-  // Dual-path note: the product/category resolution stays on Prisma
-  // (cross-module read, not this closure); only the per-id chart
-  // fetch inherits the flipped findOne, so flag-on this becomes
-  // Prisma resolution + one read-only withTenant tx per candidate id
-  // tried (duplicate ids are not deduped — pre-existing loop shape).
-  // The pre-existing catch(() => null) also swallows Drizzle errors
-  // and the no-tenant-context ForbiddenException when the flag is on
-  // (chart silently absent on the storefront instead of surfacing);
-  // narrowing that catch to NotFoundException changes Prisma-path
-  // behaviour too, so it is left for a deliberate decision before
-  // flag-on, not smuggled into this batch.
+  // Packet43-B dual-path ('size-charts.product-resolution', flag OFF):
+  // the whole op (resolution + candidate chart fetch) in ONE read-only
+  // withTenant tx when enabled with a tenant context; context-less /
+  // flag-off callers keep the Prisma path below unchanged, including
+  // its catch(() => null) around findOne.
   async findByProductSlug(slug: string) {
+    const drizzle = selectSizeChartsProductResolution(
+      this.flags,
+      this.productResolutionRepo,
+    );
+    if (drizzle) {
+      const result = await drizzle.repository.resolveByProductSlug(
+        drizzle.tenantId,
+        slug,
+      );
+      if (!result.productFound) {
+        throw new NotFoundException('Product not found');
+      }
+      return result.chart;
+    }
     const product = await this.prisma.product.findFirst({
       where: { slug },
       select: {

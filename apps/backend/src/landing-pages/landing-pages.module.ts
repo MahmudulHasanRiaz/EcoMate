@@ -3,6 +3,7 @@ import { LandingPagesController } from './landing-pages.controller';
 import { LandingPagesService } from './landing-pages.service';
 import { DatabaseModule } from '../database/database.module';
 import { ClosureFlagsModule } from '../database/flags';
+import { ShadowModule } from '../database/shadow';
 
 /**
  * DatabaseModule + ClosureFlagsModule are imported for the
@@ -22,9 +23,10 @@ import { ClosureFlagsModule } from '../database/flags';
  * so they are not re-imported here — same as the other converted
  * modules; re-importing PrismaModule would force tenant DB config at
  * module-boot time in tests.
+ * Packet43-G imports ShadowModule: dual-read shadow companions OFF.
  */
 @Module({
-  imports: [DatabaseModule, ClosureFlagsModule],
+  imports: [DatabaseModule, ClosureFlagsModule, ShadowModule],
   controllers: [LandingPagesController],
   providers: [LandingPagesService],
   exports: [LandingPagesService],

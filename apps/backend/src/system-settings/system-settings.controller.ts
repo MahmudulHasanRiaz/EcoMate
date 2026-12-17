@@ -71,6 +71,10 @@ import {
   type ClosureKey,
 } from '../database/flags';
 import { SystemSettingsDrizzleRepository } from './system-settings-drizzle.repository';
+import {
+  SystemSettingsSecretPresenceDrizzleRepository,
+  systemSettingsDrizzleSecretPresence,
+} from './system-settings-secret-presence-drizzle.repository';
 
 interface HeroSlide {
   image: string;
@@ -399,9 +403,26 @@ export class SystemSettingsController {
     this.drizzleReads = database
       ? new SystemSettingsDrizzleRepository(database)
       : undefined;
+    this.drizzleSecretPresenceRepo = database
+      ? new SystemSettingsSecretPresenceDrizzleRepository(database)
+      : undefined;
   }
 
   private readonly drizzleReads?: SystemSettingsDrizzleRepository;
+  private readonly drizzleSecretPresenceRepo?: SystemSettingsSecretPresenceDrizzleRepository;
+
+  /**
+   * Packet43-C 'system-settings.secret-presence' selector (flag
+   * OFF): getAll + getSmtpSettings presence-only reads; secret
+   * values never leave PostgreSQL on this path (see repository
+   * header). Context-less / flag-off = Prisma redaction path.
+   */
+  private drizzleSecretPresence() {
+    return systemSettingsDrizzleSecretPresence(
+      this.flags,
+      this.drizzleSecretPresenceRepo,
+    );
+  }
 
   /**
    * Dual-path SAFE-read selection (packet13-B, tags pattern):
@@ -510,10 +531,8 @@ export class SystemSettingsController {
       : true;
   }
 
-  @Get()
-  @Roles('superadmin', 'admin', 'employee')
-  @RequiresFeature('admin_settings')
-  async getAll() {
+  /** Prisma form of getAll: loads secret values, redacts in JS. */
+  private async getAllPrismaRedacted(): Promise<Record<string, string>> {
     const settings = await this.prisma.systemSetting.findMany();
     const map: Record<string, string> = {};
     for (const s of settings) map[s.key] = s.value;
@@ -562,6 +581,18 @@ export class SystemSettingsController {
         // back to the legacy single-pixel settings at delivery time.
       }
     }
+
+    return map;
+  }
+
+  @Get()
+  @Roles('superadmin', 'admin', 'employee')
+  @RequiresFeature('admin_settings')
+  async getAll() {
+    const drizzle = this.drizzleSecretPresence();
+    const map: Record<string, string> = drizzle
+      ? await drizzle.repository.allSettingsPresence(drizzle.tenantId)
+      : await this.getAllPrismaRedacted();
 
     // Feature-gated setting families: without the add-on entitlement
     // the generic dump must not expose SMTP / own-storage config (the
@@ -2152,6 +2183,10 @@ export class SystemSettingsController {
       'smtp_from_email',
       'smtp_from_name',
     ];
+    const drizzle = this.drizzleSecretPresence();
+    if (drizzle) {
+      return drizzle.repository.smtpSettingsPresence(drizzle.tenantId, keys);
+    }
     const settings = await this.prisma.systemSetting.findMany({
       where: { key: { in: keys } },
     });

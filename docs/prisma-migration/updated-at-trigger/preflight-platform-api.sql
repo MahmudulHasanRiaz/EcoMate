@@ -67,21 +67,31 @@ actual AS (
   SELECT c.relname, t.tgname, p.proname,
          (t.tgenabled = 'O' AND (t.tgtype & 19) = 19
           AND (t.tgtype & 108) = 0 AND t.tgattr::text = ''
-          AND t.tgqual IS NULL AND fn.nspname = 'public'
+          AND t.tgqual IS NULL AND t.tgnargs = 0 AND t.tgconstraint = 0
+          AND fn.nspname = 'public'
           AND EXISTS (SELECT 1 FROM fn_expected f
                       JOIN pg_language l ON l.oid = p.prolang
                       WHERE f.fnname = p.proname
                         AND p.prosrc = f.expected_src
                         AND l.lanname = 'plpgsql' AND NOT p.prosecdef
-                        AND coalesce(p.proconfig::text, '')
-                            LIKE '%search_path=pg_catalog, public%')) AS shape_ok
+                        AND p.provolatile = 'v' AND p.proparallel = 'u'
+                        AND NOT p.proleakproof AND NOT p.proisstrict
+                        AND p.proconfig
+                            = ARRAY['search_path=pg_catalog, public'])) AS shape_ok,
+         (t.tgname = 'tenant_id_guard'
+          AND p.proname = 'enforce_tenant_id' AND fn.nspname = 'public'
+          AND t.tgenabled = 'O' AND (t.tgtype & 23) = 23
+          AND (t.tgtype & 104) = 0 AND t.tgattr::text = ''
+          AND t.tgqual IS NULL AND t.tgnargs = 0 AND t.tgconstraint = 0) AS guard_ok
   FROM pg_trigger t
   JOIN pg_class c ON c.oid = t.tgrelid
   JOIN pg_namespace n ON n.oid = c.relnamespace
   JOIN pg_proc p ON p.oid = t.tgfoid
   JOIN pg_namespace fn ON fn.oid = p.pronamespace
   WHERE n.nspname = 'public' AND NOT t.tgisinternal
-    AND t.tgname LIKE '%\_touch'
+    AND (t.tgname LIKE '%\_touch'
+         OR ((t.tgtype & 19) = 19
+             AND c.relname IN (SELECT relname FROM expected)))
 ),
 counts AS (
   SELECT
@@ -108,10 +118,16 @@ counts AS (
       WHERE NOT (a.proname = e.fnname AND a.shape_ok)
     ) AS conflicting_triggers,
     (SELECT count(*) FROM actual a
-      WHERE NOT EXISTS (
+      WHERE NOT a.guard_ok
+        AND NOT EXISTS (
         SELECT 1 FROM expected e
         WHERE e.relname = a.relname AND e.tgname = a.tgname)
     ) AS unexpected_touch_triggers,
+    (SELECT count(*) FROM pg_rewrite rw
+      JOIN pg_class c ON c.oid = rw.ev_class
+      JOIN pg_namespace n ON n.oid = c.relnamespace
+      WHERE n.nspname = 'public' AND rw.rulename <> '_RETURN'
+        AND c.relname IN (SELECT relname FROM expected)) AS unexpected_rules,
     (SELECT count(*) FROM fn_expected f
       JOIN pg_proc p ON p.proname = f.fnname
       JOIN pg_namespace n ON n.oid = p.pronamespace AND n.nspname = 'public'
@@ -123,14 +139,17 @@ counts AS (
       WHERE p.prosecdef
         OR p.prosrc <> f.expected_src
         OR l.lanname <> 'plpgsql'
-        OR coalesce(p.proconfig::text, '') NOT LIKE '%search_path=pg_catalog, public%'
+        OR p.provolatile <> 'v' OR p.proparallel <> 'u'
+        OR p.proleakproof OR p.proisstrict
+        OR p.proconfig IS DISTINCT FROM ARRAY['search_path=pg_catalog, public']
     ) AS conflicting_functions
 )
 SELECT current_user AS run_as,
   current_setting('server_version') AS server_version,
   missing_columns, type_mismatches, existing_expected_triggers,
-  conflicting_triggers, unexpected_touch_triggers,
+  conflicting_triggers, unexpected_touch_triggers, unexpected_rules,
   functions_present, conflicting_functions,
   (missing_columns + type_mismatches + conflicting_triggers
-    + unexpected_touch_triggers + conflicting_functions) AS blockers
+    + unexpected_touch_triggers + unexpected_rules
+    + conflicting_functions) AS blockers
 FROM counts;

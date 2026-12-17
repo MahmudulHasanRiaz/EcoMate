@@ -113,6 +113,19 @@ Closed (code + golden/unit, flag OFF):
    without Node; enqueue/alert caller still Node-only, dark.
    Golden: 16 parallel claims on sweep row → 1, 16 parallel
    markFailed → 1, live-claim fence, expired-lease re-entry.
+   Packet43-D: Go sweep CALLER built (`sender.Sweeper`,
+   60s tick, batch 100, exhausted alert-only, per-row error
+   isolation, overlap skip) + sweep-only force re-enqueue
+   (`sendqueue.ForceEnqueue`, Node `GO_SEND_REENQUEUE_LUA`
+   verbatim — plain dedupe cannot heal a lost job), wired
+   dark inside `INBOX_SENDER_ENABLED` for explicit
+   `INBOX_GO_SEND_TENANT_IDS` tenants only (compose go-api
+   companion added, default empty). `*` sweep still gated:
+   Go has no tenant registry sync to enumerate ACTIVE
+   tenants — logged loudly at boot, sends unaffected;
+   Node sweep remains the live recovery until canary.
+   Golden: dedupe-marker trap healed by force, exhausted
+   never enqueued, 16 parallel claims on swept row → 1.
 3. **Concurrency golden**: Node 16-claim/8-complete on a
    p38-D-created QUEUED row + p37-A/B suites; Go store tests
    exist. **Mixed Node+Go workers on one row still unproven**

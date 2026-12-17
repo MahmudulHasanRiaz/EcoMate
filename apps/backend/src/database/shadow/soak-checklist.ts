@@ -59,6 +59,12 @@ export const WIRED_DUAL_READ_KEYS: readonly ClosureKey[] = [
   'tags.reads',
   'reviews.reads',
   'shipping.reads',
+  'cms-pages.reads',
+  'store-locations.reads',
+  'job-postings.reads',
+  'landing-pages.reads',
+  'size-charts.reads',
+  'suppliers.reads',
 ];
 
 export interface PublicRouteClosure {
@@ -105,8 +111,7 @@ export const PUBLIC_ROUTE_CLOSURES: readonly PublicRouteClosure[] = [
     key: 'store-locations.reads',
     module: 'store-locations',
     publicRoutes: ['GET /store-locations', 'GET /store-locations/:id'],
-    serviceFile:
-      'apps/backend/src/store-locations/store-locations.service.ts',
+    serviceFile: 'apps/backend/src/store-locations/store-locations.service.ts',
     controllerFile:
       'apps/backend/src/store-locations/store-locations.controller.ts',
   },

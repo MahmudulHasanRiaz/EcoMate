@@ -16,6 +16,11 @@ import {
   type ClosureKey,
 } from '../database/flags';
 import { getTenantContext, requireTenantId } from '../tenancy/tenant-context';
+import {
+  SHADOW_COMPARE,
+  shadowReadOrNull,
+  type ShadowCompareService,
+} from '../database/shadow';
 import { JobPostingsDrizzleRepository } from './job-postings-drizzle.repository';
 import { assertCareersFeature } from './careers-feature';
 import { CreateJobPostingDto } from './dto/create-job-posting.dto';
@@ -78,6 +83,9 @@ export class JobPostingsService {
     @Optional()
     @Inject(CLOSURE_FLAGS)
     private flags?: ClosureFlagsService,
+    @Optional()
+    @Inject(SHADOW_COMPARE)
+    private shadow?: ShadowCompareService,
   ) {
     this.drizzleReads = database
       ? new JobPostingsDrizzleRepository(database)
@@ -189,6 +197,7 @@ export class JobPostingsService {
   }) {
     const page = toPage(query.page);
     const perPage = toPerPage(query.perPage);
+    const now = new Date();
     const drizzle = this.drizzleRead();
     if (drizzle) {
       return drizzle.repository.listPublic(drizzle.tenantId, {
@@ -197,55 +206,88 @@ export class JobPostingsService {
         location: query.location,
         page,
         perPage,
-        now: new Date(),
+        now,
       });
     }
-    const where: Record<string, unknown> = publicWhere(new Date());
-
-    if (query.type) where.employmentType = query.type;
-    if (query.location) {
-      where.location = { contains: query.location, mode: 'insensitive' };
-    }
-    if (query.department) {
-      const dept = await this.prisma.department.findFirst({
-        where: {
-          OR: [{ id: query.department }, { slug: query.department }],
-        },
-        select: { id: true },
-      });
-      if (!dept) {
-        return {
-          data: [],
-          meta: { total: 0, page, perPage, totalPages: 0 },
-        };
+    // Packet43-G shadow dual-read (job-postings.reads), OFF default;
+    // shared `now` so deadline boundary cannot invent a diff.
+    const prismaRead = async () => {
+      const where: Record<string, unknown> = publicWhere(now);
+      if (query.type) where.employmentType = query.type;
+      if (query.location) {
+        where.location = { contains: query.location, mode: 'insensitive' };
       }
-      where.departmentId = dept.id;
-    }
-
-    const [data, total] = await Promise.all([
-      this.prisma.jobPosting.findMany({
-        where,
-        include: POSTING_INCLUDE,
-        skip: (page - 1) * perPage,
-        take: perPage,
-        orderBy: [{ sortOrder: 'asc' }, { createdAt: 'desc' }],
-      }),
-      this.prisma.jobPosting.count({ where }),
-    ]);
-    return {
-      data,
-      meta: { total, page, perPage, totalPages: Math.ceil(total / perPage) },
+      if (query.department) {
+        const dept = await this.prisma.department.findFirst({
+          where: {
+            OR: [{ id: query.department }, { slug: query.department }],
+          },
+          select: { id: true },
+        });
+        if (!dept) {
+          return {
+            data: [],
+            meta: { total: 0, page, perPage, totalPages: 0 },
+          };
+        }
+        where.departmentId = dept.id;
+      }
+      const [data, total] = await Promise.all([
+        this.prisma.jobPosting.findMany({
+          where,
+          include: POSTING_INCLUDE,
+          skip: (page - 1) * perPage,
+          take: perPage,
+          orderBy: [{ sortOrder: 'asc' }, { createdAt: 'desc' }],
+        }),
+        this.prisma.jobPosting.count({ where }),
+      ]);
+      return {
+        data,
+        meta: { total, page, perPage, totalPages: Math.ceil(total / perPage) },
+      };
     };
+    const repo = this.drizzleReads;
+    const tenantId = getTenantContext()?.tenantId;
+    return (
+      shadowReadOrNull(
+        this.shadow,
+        'job-postings.reads',
+        tenantId,
+        prismaRead,
+        repo && tenantId
+          ? () =>
+              repo.listPublic(tenantId, {
+                department: query.department,
+                type: query.type,
+                location: query.location,
+                page,
+                perPage,
+                now,
+              })
+          : null,
+      ) ?? prismaRead()
+    );
   }
 
   async findPublicBySlug(slug: string) {
     const drizzle = this.drizzleRead();
+    const prismaRead = () =>
+      this.prisma.jobPosting.findFirst({
+        where: { slug },
+        include: POSTING_INCLUDE,
+      });
+    const repo = this.drizzleReads;
+    const tenantId = getTenantContext()?.tenantId;
     const posting = drizzle
       ? await drizzle.repository.findPublicBySlug(drizzle.tenantId, slug)
-      : await this.prisma.jobPosting.findFirst({
-          where: { slug },
-          include: POSTING_INCLUDE,
-        });
+      : await (shadowReadOrNull(
+          this.shadow,
+          'job-postings.reads',
+          tenantId,
+          prismaRead,
+          repo && tenantId ? () => repo.findPublicBySlug(tenantId, slug) : null,
+        ) ?? prismaRead());
     if (!posting) throw new NotFoundException('Job posting not found');
     if (posting.status !== 'PUBLISHED') {
       throw new NotFoundException('Job posting not found');
@@ -270,40 +312,65 @@ export class JobPostingsService {
         perPage,
       });
     }
-    const where: Record<string, unknown> = {};
-    if (query.status) where.status = query.status;
-
-    const [data, total] = await Promise.all([
-      this.prisma.jobPosting.findMany({
-        where,
-        include: {
-          ...POSTING_INCLUDE,
-          _count: { select: { applications: true } },
-        },
-        skip: (page - 1) * perPage,
-        take: perPage,
-        orderBy: [{ sortOrder: 'asc' }, { createdAt: 'desc' }],
-      }),
-      this.prisma.jobPosting.count({ where }),
-    ]);
-    return {
-      data,
-      meta: { total, page, perPage, totalPages: Math.ceil(total / perPage) },
+    const prismaRead = async () => {
+      const where: Record<string, unknown> = {};
+      if (query.status) where.status = query.status;
+      const [data, total] = await Promise.all([
+        this.prisma.jobPosting.findMany({
+          where,
+          include: {
+            ...POSTING_INCLUDE,
+            _count: { select: { applications: true } },
+          },
+          skip: (page - 1) * perPage,
+          take: perPage,
+          orderBy: [{ sortOrder: 'asc' }, { createdAt: 'desc' }],
+        }),
+        this.prisma.jobPosting.count({ where }),
+      ]);
+      return {
+        data,
+        meta: { total, page, perPage, totalPages: Math.ceil(total / perPage) },
+      };
     };
+    const repo = this.drizzleReads;
+    const tenantId = getTenantContext()?.tenantId;
+    return (
+      shadowReadOrNull(
+        this.shadow,
+        'job-postings.reads',
+        tenantId,
+        prismaRead,
+        repo && tenantId
+          ? () =>
+              repo.listAdmin(tenantId, { status: query.status, page, perPage })
+          : null,
+      ) ?? prismaRead()
+    );
   }
 
   async findAdmin(id: string) {
     assertCareersFeature(this.featureFlags);
     const drizzle = this.drizzleRead();
+    const prismaRead = () =>
+      this.prisma.jobPosting.findFirst({
+        where: { id },
+        include: {
+          ...POSTING_INCLUDE,
+          _count: { select: { applications: true } },
+        },
+      });
+    const repo = this.drizzleReads;
+    const tenantId = getTenantContext()?.tenantId;
     const posting = drizzle
       ? await drizzle.repository.findAdmin(drizzle.tenantId, id)
-      : await this.prisma.jobPosting.findFirst({
-          where: { id },
-          include: {
-            ...POSTING_INCLUDE,
-            _count: { select: { applications: true } },
-          },
-        });
+      : await (shadowReadOrNull(
+          this.shadow,
+          'job-postings.reads',
+          tenantId,
+          prismaRead,
+          repo && tenantId ? () => repo.findAdmin(tenantId, id) : null,
+        ) ?? prismaRead());
     if (!posting) throw new NotFoundException('Job posting not found');
     return posting;
   }

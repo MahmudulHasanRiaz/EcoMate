@@ -4,7 +4,13 @@
 // private state-dir guard) + packet 42 batch F (no silent baseline
 // overwrite, cleanup identity pin, 0700/0600 enforced on read and
 // evidence append too, state/evidence paths pre-checked before any
-// session is minted so a bad path cannot orphan a mint). Runbook:
+// session is minted so a bad path cannot orphan a mint) + packet
+// 43 batch F (unresolved = 200 bare JSON null ONLY — 401/200-HTML/
+// 200-{} no longer fake tamper-rejection, already-dead cleanup or
+// revocation; already-expired mint refused before state write;
+// strict calendar-valid timestamps in boot line + state; duplicate
+// session_data / cookieAttrs shape pinned; failed state write
+// leaves no live-cookie tmp residue). Runbook:
 // docs/STAGING-SESSION-PRESERVATION-RUNBOOK.md.
 //
 // PREP ONLY. This file changes no flags, restarts nothing and touches
@@ -130,6 +136,44 @@ const FETCH_TIMEOUT_MS = 15_000;
 const sha256 = (v: string): string =>
   createHash('sha256').update(v).digest('hex');
 
+/**
+ * Strict ISO-8601 instant parse (43 F). Date.parse alone accepts
+ * "Dec 18 2026" and silently normalizes 2026-02-30 to Mar 2 —
+ * neither is ever a real logger/state timestamp. Components are
+ * calendar-validated; offset form allowed for the boot line.
+ */
+export function parseIsoStrict(value: unknown): number {
+  if (typeof value !== 'string') return NaN;
+  const m =
+    /^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2}):(\d{2})(\.\d+)?(Z|[+-]\d{2}:?\d{2})$/.exec(
+      value,
+    );
+  if (!m) return NaN;
+  const [y, mo, d, h, mi, s] = m.slice(1, 7).map(Number);
+  const daysInMonth = new Date(Date.UTC(y, mo, 0)).getUTCDate();
+  if (
+    mo < 1 || mo > 12 || d < 1 || d > daysInMonth ||
+    h > 23 || mi > 59 || s > 59
+  ) {
+    return NaN;
+  }
+  if (m[8] !== 'Z') {
+    const off = /[+-](\d{2}):?(\d{2})/.exec(m[8])!;
+    if (Number(off[1]) > 14 || Number(off[2]) > 59) return NaN;
+  }
+  return Date.parse(value);
+}
+
+/** State timestamps are harness-written toISOString() — canonical only. */
+function isCanonicalIso(value: unknown): boolean {
+  return (
+    typeof value === 'string' &&
+    /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$/.test(value) &&
+    Number.isFinite(parseIsoStrict(value)) &&
+    new Date(parseIsoStrict(value)).toISOString() === value
+  );
+}
+
 export function expectedAdapter(
   phase: Phase,
   env: HarnessEnv = {},
@@ -204,12 +248,9 @@ export function validateEnvDetailed(
     throw new Error('boot log line must be the full logger line (service=auth-service, level=info)');
   }
   // Logger emits ISO-8601; Date.parse alone also accepts e.g.
-  // "Dec 18 2026", which is never a real boot line (42 F).
-  const ts =
-    typeof parsed.ts === 'string' &&
-    /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(\.\d+)?(Z|[+-]\d{2}:?\d{2})$/.test(parsed.ts)
-      ? Date.parse(parsed.ts)
-      : NaN;
+  // "Dec 18 2026" (42 F) and normalizes 2026-02-30 (43 F) —
+  // neither is ever a real boot line.
+  const ts = parseIsoStrict(parsed.ts);
   if (!Number.isFinite(ts)) {
     throw new Error('boot log line ts missing/unparseable; paste the full logger line');
   }
@@ -266,7 +307,7 @@ export function parseState(raw: unknown): ProofState {
   if (!s.phase || s.phase === 'preflight' || !PHASES.includes(s.phase)) {
     throw new Error('state phase invalid');
   }
-  if (!s.cookieAttrs || !/session_token\[/.test(s.cookieAttrs)) {
+  if (!s.cookieAttrs || typeof s.cookieAttrs !== 'string') {
     throw new Error('state cookieAttrs missing; re-run baseline');
   }
   if (!s.cookie || typeof s.cookie !== 'string') {
@@ -283,15 +324,35 @@ export function parseState(raw: unknown): ProofState {
   if (
     pairs.some((pair) => pair.indexOf('=') <= 0 || pair.indexOf('=') === pair.length - 1) ||
     names.some((n) => !/session_(token|data)$/.test(n)) ||
-    names.filter((n) => /session_token$/.test(n)).length !== 1
+    names.filter((n) => /session_token$/.test(n)).length !== 1 ||
+    // 43 F: duplicate session_data replay is ambiguous (server may
+    // read either copy); cookiePair() never keeps two.
+    new Set(names).size !== names.length
   ) {
     throw new Error('state cookie must hold exactly one session_token (plus optional session_data); re-run baseline');
+  }
+  // 43 F: cookieAttrs is printed on flip mismatch — pin its exact
+  // harness shape (one entry per cookie name, attributes only) so
+  // a hand-edited state cannot smuggle control/log-injection text
+  // or an attrs set that does not describe the saved cookie.
+  const attrEntries = s.cookieAttrs.split(' ');
+  const attrNames = attrEntries.map((e) => e.slice(0, e.indexOf('[')));
+  if (
+    attrEntries.some(
+      (e) => !/^[\w.\-]*session_(token|data)\[[a-z0-9.;=\/_-]*\]$/.test(e),
+    ) ||
+    JSON.stringify([...attrNames].sort()) !==
+      JSON.stringify([...names].sort())
+  ) {
+    throw new Error('state cookieAttrs malformed or does not match state cookie; re-run baseline');
   }
   for (const k of ['tokenSha256', 'userIdSha256'] as const) {
     if (!/^[0-9a-f]{64}$/.test(s[k] ?? '')) throw new Error(`state ${k} malformed`);
   }
   for (const k of ['expiresAt', 'mintedAt', 'bootTs'] as const) {
-    if (!s[k] || !Number.isFinite(Date.parse(s[k]))) {
+    // 43 F: harness writes canonical toISOString() only; slack
+    // forms ("Dec 18 2026", Feb-30-normalized) fail closed.
+    if (!isCanonicalIso(s[k])) {
       throw new Error(`state ${k} missing/unparseable; re-run baseline`);
     }
   }
@@ -315,7 +376,13 @@ async function call(
   url: URL,
   path: string,
   init: { method?: string; body?: unknown; cookie?: string } = {},
-): Promise<{ status: number; json: SessionBody | null; setCookie: string[] }> {
+): Promise<{
+  status: number;
+  json: SessionBody | null;
+  setCookie: string[];
+  /** Body was exactly bare JSON `null` (BA session-less shape). */
+  bareNull: boolean;
+}> {
   const headers: Record<string, string> = {
     origin: url.origin,
     'content-type': 'application/json',
@@ -343,7 +410,12 @@ async function call(
   } catch {
     json = null;
   }
-  return { status: res.status, json, setCookie: res.headers.getSetCookie?.() ?? [] };
+  return {
+    status: res.status,
+    json,
+    setCookie: res.headers.getSetCookie?.() ?? [],
+    bareNull: text.trim() === 'null',
+  };
 }
 
 /** Keep only BA session cookies; exactly one session_token required. */
@@ -379,6 +451,11 @@ function cookiePair(
       `sign-in returned ${tokens.length} session_token cookies, want exactly 1`,
     );
   }
+  // 43 F: duplicate session_data (or duplicate names generally)
+  // makes the replayed Cookie header ambiguous.
+  if (new Set(kept.map((k) => k.name)).size !== kept.length) {
+    throw new Error('sign-in returned duplicate session cookies; refusing proof');
+  }
   const tokenAttrs = tokens[0].attrs;
   if (!tokenAttrs.includes('httponly')) {
     throw new Error('session_token cookie missing HttpOnly; refusing proof');
@@ -407,7 +484,15 @@ interface ResolvedSession {
   email: string | null;
 }
 
-/** DB-forced session read; null when unresolved (200-null or 401). */
+/**
+ * DB-forced session read; null ONLY when unresolved in BA's exact
+ * session-less shape: 200 + bare JSON `null` (43 F). A 401 (proxy/
+ * WAF/auth wall), a 200 HTML maintenance/SPA page, or a 200 `{}`
+ * used to count as unresolved too — each could fake tamper
+ * rejection, already-dead cleanup (state deleted, session possibly
+ * still live) and post-sign-out revocation. Those now throw and
+ * state is kept.
+ */
 async function getSessionRaw(
   fetchFn: FetchFn,
   url: URL,
@@ -419,15 +504,16 @@ async function getSessionRaw(
     '/api/better-auth/get-session?disableCookieCache=true',
     { cookie },
   );
-  if (r.status === 401) return null;
+  if (r.status === 200 && r.bareNull) return null;
   const token = r.json?.session?.token;
-  if (r.status === 200 && !token) return null;
   const expiresAt = r.json?.session?.expiresAt;
   const userId = r.json?.user?.id ?? r.json?.session?.userId;
   if (r.status !== 200 || !token || !expiresAt || !userId) {
-    throw new Error(`get-session (disableCookieCache) status ${r.status}, session unresolved`);
+    throw new Error(
+      `get-session (disableCookieCache) status ${r.status}, session unresolved (only 200 bare-null counts as unresolved; state kept)`,
+    );
   }
-  const expMs = Date.parse(expiresAt);
+  const expMs = parseIsoStrict(expiresAt);
   if (!Number.isFinite(expMs)) throw new Error('get-session expiresAt unparseable');
   return {
     token,
@@ -470,6 +556,7 @@ async function signIn(
   url: URL,
   env: HarnessEnv,
   bootTs: string,
+  nowMs: number,
 ): Promise<ProofState> {
   const email = env.AUTH_STAGING_PROOF_EMAIL?.trim();
   const password = env.AUTH_STAGING_PROOF_PASSWORD;
@@ -485,6 +572,14 @@ async function signIn(
   if (!s.email || s.email.toLowerCase() !== email.toLowerCase()) {
     throw new Error('sign-in session email does not match AUTH_STAGING_PROOF_EMAIL');
   }
+  // 43 F: an already-expired mint (clock/config broken) used to
+  // PASS baseline and write state its own parseState then refused
+  // (mintedAt >= expiresAt) — sequence dead, session unrecorded.
+  if (Date.parse(s.expiresAt) <= nowMs) {
+    throw new Error(
+      `sign-in minted an already-expired session (expiresAt ${s.expiresAt}); refusing proof, no state written`,
+    );
+  }
   return {
     version: 2,
     host: url.host,
@@ -493,7 +588,7 @@ async function signIn(
     tokenSha256: sha256(s.token),
     userIdSha256: sha256(s.userId),
     expiresAt: s.expiresAt,
-    mintedAt: new Date().toISOString(),
+    mintedAt: new Date(nowMs).toISOString(),
     bootTs,
     cookieAttrs,
   };
@@ -594,7 +689,7 @@ export async function runPhase(
     return `PASS preflight host=${url.host} adapter=${adapter}(attested,boot=${bootTs}) health=ok closures=adapter-only state=untouched`;
   }
   if (phase === 'baseline-prisma') {
-    const state = await signIn(fetchFn, url, env, bootTs!);
+    const state = await signIn(fetchFn, url, env, bootTs!, nowMs);
     io.writeState(state);
     evidence(state, adapter);
     return `PASS baseline-prisma host=${url.host} adapter=prisma(attested,boot=${bootTs}) tokenSha256=${state.tokenSha256.slice(0, 12)} expiresAt=${state.expiresAt}`;
@@ -659,7 +754,7 @@ export async function runPhase(
     return `PASS verify-rollback host=${url.host} adapter=prisma(attested,boot=${bootTs}) tokenSha256=${state.tokenSha256.slice(0, 12)} expiresAt=${state.expiresAt} tampered=rejected (Drizzle-minted session survived rollback)`;
   }
   // verify-drizzle: mint the Drizzle-side session rollback must keep.
-  const fresh = await signIn(fetchFn, url, env, bootTs!);
+  const fresh = await signIn(fetchFn, url, env, bootTs!, nowMs);
   if (fresh.tokenSha256 === state.tokenSha256) {
     throw new Error('fresh sign-in reused the baseline token — cannot prove rollback direction');
   }
@@ -723,10 +818,17 @@ export function writeStateFile(statePath: string, s: ProofState): void {
     dirname(statePath),
     `.p39e-state-${randomBytes(6).toString('hex')}.tmp`,
   );
-  writeFileSync(tmp, JSON.stringify(s), { mode: 0o600, flag: 'wx' });
-  chmodSync(tmp, 0o600);
-  renameSync(tmp, statePath);
-  chmodSync(statePath, 0o600);
+  try {
+    writeFileSync(tmp, JSON.stringify(s), { mode: 0o600, flag: 'wx' });
+    chmodSync(tmp, 0o600);
+    renameSync(tmp, statePath);
+    chmodSync(statePath, 0o600);
+  } catch (err) {
+    // 43 F: a failed write must not leave the live cookie behind
+    // in a tmp residue file nothing tracks or cleans up.
+    rmSync(tmp, { force: true });
+    throw err;
+  }
 }
 
 /**

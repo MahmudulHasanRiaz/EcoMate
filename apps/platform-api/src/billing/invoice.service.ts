@@ -23,12 +23,15 @@ import {
   type BillingReadDeps,
 } from './billing.drizzle';
 import {
+  NoCreditAppliedError,
   NoSettleTransitionError,
   applyDiscountRow,
+  applyOpenCreditWholeOpRow,
   billingMoneyEnabled,
   createInvoiceGeneralRow,
   runBillingMoney,
   settleInvoiceWholeOpRow,
+  type ApplyOpenCreditWholeOpResult,
   type BillingMoneyIdentity,
   type SettleInvoiceWholeOpResult,
 } from './billing.money.drizzle';
@@ -293,10 +296,61 @@ export class InvoiceService {
    * over-application. Returns the credit applied.
    */
   async applyOpenCredit(
-    tx: Tx,
+    tx: Tx | null,
     tenantId: string,
     invoiceId: string,
+    identity?: BillingMoneyIdentity,
   ): Promise<{ applied: number }> {
+    // Packet43-E standalone whole-op (tx=null): billing.money
+    // dual-path when identity threaded + flag ON (gated audit,
+    // no-credit sentinel = no audit row); flag OFF / no identity
+    // = Prisma $transaction, audit post-commit only when credit
+    // was actually applied. No standalone caller existed before
+    // this packet, so the audit row is new on BOTH paths alike.
+    // Caller-tx legs (tx non-null, e.g. createInvoice) keep the
+    // Prisma primitive byte-identical — never split across
+    // pools; converted SQL callers compose applyOpenCreditRow.
+    if (!tx) {
+      const money = this.moneyIdentity(identity);
+      if (money) {
+        try {
+          const result = await runBillingMoney(
+            this.readDeps(),
+            money,
+            (r: ApplyOpenCreditWholeOpResult) => ({
+              action: 'billing.invoice.credit-applied',
+              entity: 'Invoice',
+              entityId: invoiceId,
+              tenantId: r.tenantId,
+              // Exact Prisma standalone audit shape (after.applied).
+              after: { applied: r.applied },
+            }),
+            (sqlTx) => applyOpenCreditWholeOpRow(sqlTx, tenantId, invoiceId),
+          );
+          return { applied: result.applied };
+        } catch (err) {
+          if (err instanceof NoCreditAppliedError) {
+            return { applied: err.result.applied };
+          }
+          throw err;
+        }
+      }
+      const applied = await this.prisma.$transaction(async (ptx) =>
+        this.applyOpenCredit(ptx as Tx, tenantId, invoiceId),
+      );
+      if (applied.applied > 0) {
+        await this.audit.record({
+          actorId:
+            identity && 'actor' in identity ? identity.actor?.id : undefined,
+          tenantId,
+          action: 'billing.invoice.credit-applied',
+          entity: 'Invoice',
+          entityId: invoiceId,
+          after: { applied: applied.applied },
+        });
+      }
+      return applied;
+    }
     const invoice = await tx.invoice.findUnique({
       where: { id: invoiceId },
       include: {

@@ -63,7 +63,7 @@ const databaseWith = (
   return { database: { withTenant } as never, withTenant };
 };
 
-describe('wiring census: all 17 dual-read closures, no money/stock site', () => {
+describe('wiring census: all 23 dual-read closures, no money/stock site', () => {
   const sites: Record<string, string[]> = {
     'departments.reads': ['departments/departments.service.ts'],
     'products.reads': ['products/products.service.ts'],
@@ -82,6 +82,12 @@ describe('wiring census: all 17 dual-read closures, no money/stock site', () => 
     'tags.reads': ['tags/tags.service.ts'],
     'reviews.reads': ['reviews/reviews.service.ts'],
     'shipping.reads': ['shipping/shipping.service.ts'],
+    'cms-pages.reads': ['cms-pages/cms-pages.service.ts'],
+    'store-locations.reads': ['store-locations/store-locations.service.ts'],
+    'job-postings.reads': ['job-postings/job-postings.service.ts'],
+    'landing-pages.reads': ['landing-pages/landing-pages.service.ts'],
+    'size-charts.reads': ['size-charts/size-charts.service.ts'],
+    'suppliers.reads': ['suppliers/suppliers.service.ts'],
   };
 
   it('every dual-read companion key is wired at a call site', () => {
@@ -132,6 +138,12 @@ describe('wiring census: all 17 dual-read closures, no money/stock site', () => 
       'tags/tags.module.ts',
       'reviews/reviews.module.ts',
       'shipping/shipping.module.ts',
+      'cms-pages/cms-pages.module.ts',
+      'store-locations/store-locations.module.ts',
+      'job-postings/job-postings.module.ts',
+      'landing-pages/landing-pages.module.ts',
+      'size-charts/size-charts.module.ts',
+      'suppliers/suppliers.module.ts',
     ]) {
       expect(read(mod)).toContain('ShadowModule');
     }

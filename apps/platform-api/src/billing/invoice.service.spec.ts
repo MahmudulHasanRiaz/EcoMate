@@ -341,6 +341,42 @@ describe('InvoiceService', () => {
       expect(prisma.creditNote.create).not.toHaveBeenCalled();
     });
 
+    it('Packet43-E standalone (tx=null, flag OFF): Prisma tx + audit only when applied', async () => {
+      const { service, prisma, audit } = makeService();
+      prisma.invoice.findUnique.mockResolvedValue({
+        id: 'inv-1', number: 'INV-2611-0001', status: 'OPEN',
+        total: 1000, payments: [], creditNotes: [],
+      });
+      prisma.creditNote.findMany.mockResolvedValue([
+        { id: 'note-1', amount: 400, currency: 'BDT' },
+      ]);
+      const result = await service.applyOpenCredit(null, TENANT_ID, 'inv-1', {
+        actor: { id: 'op-1', role: 'BILLING' },
+      });
+      expect(result).toEqual({ applied: 400 });
+      expect(prisma.$transaction).toHaveBeenCalledTimes(1);
+      expect(audit.record).toHaveBeenCalledTimes(1);
+      expect(audit.record).toHaveBeenCalledWith(
+        expect.objectContaining({
+          actorId: 'op-1', tenantId: TENANT_ID,
+          action: 'billing.invoice.credit-applied',
+          entity: 'Invoice', entityId: 'inv-1',
+          after: { applied: 400 },
+        }),
+      );
+    });
+
+    it('Packet43-E standalone applied=0: no audit row', async () => {
+      const { service, prisma, audit } = makeService();
+      prisma.invoice.findUnique.mockResolvedValue({
+        id: 'inv-1', number: 'INV-2611-0001', status: 'OPEN',
+        total: 100, payments: [{ amount: 100 }], creditNotes: [],
+      });
+      const result = await service.applyOpenCredit(null, TENANT_ID, 'inv-1');
+      expect(result).toEqual({ applied: 0 });
+      expect(audit.record).not.toHaveBeenCalled();
+    });
+
     it('applies nothing when the invoice is already covered', async () => {
       const { service, prisma } = makeService();
       prisma.invoice.findUnique.mockResolvedValue({

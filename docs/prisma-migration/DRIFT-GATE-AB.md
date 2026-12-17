@@ -245,3 +245,42 @@ Generator regeneration byte-stable (backend+platform). `generate-diff`
 and `adoption-report` still exit **3 NOT-READY** (journal +
 drizzle-kit Boss-gated) — hardening is not adoption, no push in this
 batch.
+
+## Packet 43 batch H — exact defaults / ignored-surface closure (still NOT-READY)
+
+More false-pass paths found and closed, measured on fresh scratch
+catalogs (PGlite PG17.5; rows backend 5,543 → 5,548, platform 1,276 →
+1,280, auth 190 → 194 from the new schemas/role_members sections):
+
+1. **Numeric defaults were float-canonicalised.** `canonicalDefault`
+   used `Number()`, collapsing `9007199254740993` onto `...992` and
+   `-0` onto `0` (money-scale boundary). Exact BigInt decimal
+   canonicalisation now; the numeric string-default equivalence uses
+   it too. `1.2300`/`1e3`/`0.00` still equal `1.23`/`1000`/`0`.
+2. **Schema qualification was dropped.** A `pgSchema('other')` table/
+   enum/FK target diffed as the public object of the same name.
+   `describeSchema` now keys non-public objects `other.<name>`, which
+   diffs as extra/missing against the public catalog.
+3. **Ignored catalog surface.** Partitioned/foreign/other relkinds
+   were silently skipped (columns never diffed) — now named diffs;
+   sequences/views/extensions/schemas/roles/role memberships/default
+   ACLs/table+column ACLs are enumerated residuals with details;
+   an unknown catalog section is a named diff. Catalog queries gained
+   schemas + role_members sections, trigger `enabled=`/`args=`
+   (`pg_get_triggerdef` omits both — a disabled trigger catalog-diffed
+   equal), function lang/kind/rettype, extension schema/relocatable,
+   column collation (non-default = named diff; schema cannot express
+   it), and foreign tables.
+4. **Comma-joined ambiguity.** Enum labels and policy roles were
+   comma-joined (`['a,b','c']` == `['a','b,c']`); both are JSON arrays
+   now, legacy comma form still parses for old fixtures. SQL template
+   column/parameter chunks render literally instead of `?`.
+
+Proof: planted tests 36 → 39. Verify OK all three DBs (backend
+242/242 tables, 3093/3093 cols, indexes 775/775, FKs 298/298, CHECKs
+6/6, policies 240/240, enums 88/88; platform 65/65, 771/771, 155/155,
+89/89, 3/3, 41/41; auth 12/12, 101/101, 9 exact intentional diffs).
+Generator regeneration byte-stable (backend+platform, discrepancies
+[]). `generate-diff` and `adoption-report` still exit **3 NOT-READY**
+(journal + drizzle-kit Boss-gated) — hardening is not adoption, no
+push in this batch.

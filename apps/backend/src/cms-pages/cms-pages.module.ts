@@ -4,6 +4,7 @@ import { CmsPagesService } from './cms-pages.service';
 import { MediaModule } from '../media/media.module';
 import { DatabaseModule } from '../database/database.module';
 import { ClosureFlagsModule } from '../database/flags';
+import { ShadowModule } from '../database/shadow';
 
 /**
  * DatabaseModule + ClosureFlagsModule are imported for the
@@ -22,9 +23,10 @@ import { ClosureFlagsModule } from '../database/flags';
  * (imported by AppModule), so it is not re-imported here — same as
  * the other converted modules; re-importing it would force tenant DB
  * config at module-boot time in tests.
+ * Packet43-G imports ShadowModule: dual-read shadow companions OFF.
  */
 @Module({
-  imports: [MediaModule, DatabaseModule, ClosureFlagsModule],
+  imports: [MediaModule, DatabaseModule, ClosureFlagsModule, ShadowModule],
   controllers: [CmsPagesController],
   providers: [CmsPagesService],
   exports: [CmsPagesService],

@@ -9,7 +9,9 @@
 import assert from 'node:assert/strict';
 import {
   chmodSync,
+  mkdirSync,
   mkdtempSync,
+  readdirSync,
   readFileSync,
   statSync,
   symlinkSync,
@@ -130,7 +132,11 @@ test('39E guards: stale/trimmed boot line, other closure ON, prod host', () => {
 });
 
 function mockFetch(
-  opts: { signOutRevokes?: boolean; dropSecureAfterFirst?: boolean } = {},
+  opts: {
+    signOutRevokes?: boolean;
+    dropSecureAfterFirst?: boolean;
+    mintExpiresAt?: string;
+  } = {},
 ) {
   let signIns = 0;
   const sessions = new Map<string, { token: string; expiresAt: string }>();
@@ -145,7 +151,9 @@ function mockFetch(
       const token = `token-${signIns}`;
       sessions.set(`better-auth.session_token=${token}.sig`, {
         token,
-        expiresAt: new Date(NOW + 7 * 24 * 3600_000).toISOString(),
+        expiresAt:
+          opts.mintExpiresAt ??
+          new Date(NOW + 7 * 24 * 3600_000).toISOString(),
       });
       return new Response(JSON.stringify({ token }), {
         status: 200,
@@ -419,7 +427,8 @@ test('42F state cookie strictness, ISO boot ts, minted-in-future', async () => {
   assert.throws(() => parseState({ ...st, cookie: `${st.cookie}\r\nX-Injected: 1` }), /control characters/);
   assert.throws(() => parseState({ ...st, cookie: `${st.cookie}; better-auth.session_token=other.sig` }), /exactly one session_token/);
   assert.throws(() => parseState({ ...st, cookie: `${st.cookie}; other=1` }), /exactly one session_token/);
-  assert.equal(parseState({ ...st, cookie: `${st.cookie}; better-auth.session_data=cache` }).phase, 'baseline-prisma');
+  // 43 F: cookieAttrs must describe the cookie, data entry included.
+  assert.equal(parseState({ ...st, cookie: `${st.cookie}; better-auth.session_data=cache`, cookieAttrs: `${st.cookieAttrs} better-auth.session_data[httponly;path=/;samesite=lax;secure]` }).phase, 'baseline-prisma');
   // Non-ISO boot ts is never a real logger line.
   const line = JSON.parse(baseEnv('prisma').AUTH_STAGING_ADAPTER_LOG_LINE);
   assert.throws(
@@ -450,4 +459,86 @@ test('42F evidence failure after mint says do-not-rerun, state advanced', async 
     runPhase('baseline-prisma', baseEnv('prisma', -30_000), fetchFn, io, { nowMs: NOW }),
     /refusing to overwrite/,
   );
+});
+
+test('43F unresolved shape strict: 401/HTML/{} never fake dead/revoked', async () => {
+  // BA session-less get-session is 200 + bare JSON null ONLY. Each
+  // shape below used to count as unresolved: cleanup deleted state
+  // and printed PASS while the session could still be live.
+  for (const forced of [
+    () => Response.json({ message: 'unauthorized' }, { status: 401 }),
+    () => new Response('<html>maintenance</html>', { status: 200 }),
+    () => Response.json({}, { status: 200 }),
+    () => Response.json({ session: null, user: null }, { status: 200 }),
+  ]) {
+    const { fetchFn } = mockFetch();
+    const m = memIo();
+    await runPhase('baseline-prisma', baseEnv('prisma', -60_000), fetchFn, m.io, { nowMs: NOW });
+    const wrapped = (async (input: string, init?: RequestInit) => {
+      if (String(input).includes('/get-session')) return forced();
+      return fetchFn(input, init);
+    }) as typeof fetch;
+    await assert.rejects(
+      runPhase('cleanup', baseEnv('prisma'), wrapped, m.io, { nowMs: NOW }),
+      /only 200 bare-null counts as unresolved; state kept/,
+    );
+    assert.ok(m.get(), 'state kept: dead/revoked not proven');
+  }
+});
+
+test('43F expired mint refused, strict timestamps, dup data, attrs pin', async () => {
+  const expired = mockFetch({
+    mintExpiresAt: new Date(NOW - 1000).toISOString(),
+  });
+  const m1 = memIo();
+  await assert.rejects(
+    runPhase('baseline-prisma', baseEnv('prisma', -60_000), expired.fetchFn, m1.io, { nowMs: NOW }),
+    /already-expired session.*no state written/,
+  );
+  assert.equal(m1.get(), null);
+
+  const { fetchFn } = mockFetch();
+  const m = memIo();
+  await runPhase('baseline-prisma', baseEnv('prisma', -120_000), fetchFn, m.io, { nowMs: NOW });
+  const st = m.get()!;
+  // Slack / calendar-invalid timestamps fail closed (state + boot).
+  assert.throws(() => parseState({ ...st, mintedAt: 'Dec 18 2026' }), /mintedAt/);
+  assert.throws(
+    () => parseState({ ...st, expiresAt: '2026-02-30T00:00:00.000Z' }),
+    /expiresAt/,
+  );
+  const line = JSON.parse(baseEnv('prisma').AUTH_STAGING_ADAPTER_LOG_LINE);
+  assert.throws(
+    () => validateEnv({ ...baseEnv('prisma'), AUTH_STAGING_ADAPTER_LOG_LINE: JSON.stringify({ ...line, ts: '2026-02-30T00:00:00.000Z' }) }, 'baseline-prisma', NOW),
+    /ts missing\/unparseable/,
+  );
+  // Duplicate session_data replay + attrs not describing the cookie.
+  assert.throws(
+    () => parseState({
+      ...st,
+      cookie: `${st.cookie}; better-auth.session_data=a; better-auth.session_data=b`,
+      cookieAttrs: `${st.cookieAttrs} better-auth.session_data[httponly]`,
+    }),
+    /exactly one session_token/,
+  );
+  assert.throws(
+    () => parseState({ ...st, cookieAttrs: `${st.cookieAttrs}\nPASS forged` }),
+    /cookieAttrs malformed/,
+  );
+  assert.throws(
+    () => parseState({ ...st, cookieAttrs: 'better-auth.session_data[httponly]' }),
+    /cookieAttrs malformed/,
+  );
+});
+
+test('43F failed state write leaves no live-cookie tmp residue', async () => {
+  const { fetchFn } = mockFetch();
+  const m = memIo();
+  await runPhase('baseline-prisma', baseEnv('prisma', -60_000), fetchFn, m.io, { nowMs: NOW });
+  const dir = mkdtempSync(join(tmpdir(), 'p43f-tmp-'));
+  chmodSync(dir, 0o700);
+  const blocked = join(dir, 'state.json');
+  mkdirSync(blocked); // rename tmp -> existing dir fails
+  assert.throws(() => writeStateFile(blocked, m.get()!));
+  assert.deepEqual(readdirSync(dir), ['state.json'], 'no .tmp residue');
 });

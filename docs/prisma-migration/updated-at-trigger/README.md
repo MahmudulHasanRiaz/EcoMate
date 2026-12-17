@@ -167,3 +167,26 @@ platform TZ Asia/Dhaka UTC stamp + UPSERT + no-op stamps, auth
 explicit preserved + UPSERT stamp. `generate.py --check` clean
 (153/44/6). Scratch proof is not staging proof; per-DB sign-off still
 owed, no live DDL, no push in this batch.
+
+## Proof update (packet 43H, scratch only)
+
+Verify/preflight hardened again in `generate.py` (only `verify-*.sql`
++ `preflight-*.sql` regenerated; apply/rollback SQL unchanged):
+trigger arguments (`tgnargs`), constraint triggers, a `proconfig`
+that merely contains the pinned search_path (extra schema appended /
+extra SET clause — the old `LIKE` passed both), and non-default
+function volatility/parallel/leakproof/strict all passed before;
+`proconfig` is now exact array equality (owner/ACL deliberately not
+pinned — staging migration owner is Boss-side truth). Verify/
+preflight also inspected only `*_touch` triggers before: any other
+BEFORE UPDATE row trigger on an expected table (e.g. `zzz_reset`
+restoring `OLD.updatedAt` after the touch fires) and any rewrite
+rule on an expected table now fail/block, with the one known
+legitimate shape (`tenant_id_guard` → `public.enforce_tenant_id`)
+allowlisted exactly. Golden expanded 81 → **104/104 pass**: six new
+planted shapes each fail verify + block preflight (+ restore clean),
+backend replica-mode UPDATE preserves the source stamp (pinned
+logical-replication edge), platform MERGE + UPSERT-explicit, auth
+MERGE + no-op. `generate.py --check` clean (153/44/6). Scratch proof
+is not staging proof; per-DB sign-off still owed, no live DDL, no
+push in this batch.

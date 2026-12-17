@@ -118,12 +118,12 @@ import type { SaasSmsSettings } from '../sms-balance/sms-balance.utils';
  *   singles (2): fallback + applyPaidDeposit caller-tx legs; SQL
  *   forms run inside enableTrusted/monthEndTopUp/getTrustedStatus.
  * - Standalone InvoiceService.createInvoice/applyDiscount
- *   (Packet32-D) and settleInvoice (Packet42-E whole-op below)
- *   dual-path when identity threaded. Remaining caller-tx
- *   primitives applyOpenCredit/nextInvoiceNumber/
- *   recordRedemption/applyPaidDeposit (jobs/pricing/
- *   provisioning/tenants/offers txs): SQL forms exist here
- *   only as in-closure steps, never split-tx.
+ *   (Packet32-D), settleInvoice (Packet42-E whole-op below) and
+ *   applyOpenCredit (Packet43-E whole-op below) dual-path when
+ *   identity threaded. Remaining caller-tx primitives
+ *   nextInvoiceNumber/recordRedemption/applyPaidDeposit
+ *   (jobs/pricing/provisioning/tenants/offers txs): SQL forms
+ *   exist here only as in-closure steps, never split-tx.
  *
  * Money (DEC-13): exact bignumber.js end-to-end. DTO numbers
  * enter via shortest round-trip decimal text, rounded ONCE
@@ -513,10 +513,22 @@ async function applyOpenCreditSql(
   tx: PlatformTx,
   tenantId: string,
   invoiceId: string,
-): Promise<{ appliedText: string }> {
+): Promise<{
+  appliedText: string;
+  tenantId: string;
+  number: string;
+  remainingBeforeText: string;
+}> {
   const balance = await invoiceBalanceSql(tx, invoiceId);
   let remaining = bn(balance.remainingText);
-  if (remaining.isLessThanOrEqualTo(0)) return { appliedText: '0.00' };
+  const head = {
+    tenantId: balance.tenantId,
+    number: balance.number,
+    remainingBeforeText: balance.remainingText,
+  };
+  if (remaining.isLessThanOrEqualTo(0)) {
+    return { appliedText: '0.00', ...head };
+  }
   const openNotes = await query<{
     id: string;
     amount: string;
@@ -555,7 +567,7 @@ async function applyOpenCreditSql(
       remaining = bn('0');
     }
   }
-  return { appliedText: text2(applied) };
+  return { appliedText: text2(applied), ...head };
 }
 
 /** InvoiceService.settleInvoice shape: OPEN + remaining 0 -> PAID. */
@@ -2598,6 +2610,54 @@ export async function settleInvoiceWholeOpRow(
   };
   if (!settled.transitioned) {
     throw new NoSettleTransitionError(result);
+  }
+  return result;
+}
+
+export interface ApplyOpenCreditWholeOpResult {
+  applied: number;
+  tenantId: string;
+  invoiceNumber: string;
+  remainingBefore: number;
+}
+
+/** Sentinel: no credit applied by this tx — roll back, no audit. */
+export class NoCreditAppliedError extends Error {
+  constructor(readonly result: ApplyOpenCreditWholeOpResult) {
+    super('applyOpenCredit applied nothing (rollback, no audit)');
+  }
+}
+
+/**
+ * Packet43-E: InvoiceService.applyOpenCredit standalone whole-op
+ * (caller-tx leaf promoted, settleInvoice Packet42-E pattern).
+ * Same oldest-first conditional claim + split-excess as the
+ * in-closure step; gated audit: only credit actually applied by
+ * THIS tx commits with the caller's D1 descriptor
+ * (billing.invoice.credit-applied). Already-covered / no open
+ * notes / every claim lost to a concurrent spender rolls back
+ * via sentinel carrying the exact Prisma { applied: 0 } shape —
+ * no AuditLog spam, no mutation by this tx. Existing
+ * billing.money closure/purpose only (flag OFF, money class,
+ * operator or registered system job identity by the caller);
+ * no secret columns selected (invoice tenantId/number + credit
+ * note id/amount/currency only). Caller-tx legs keep the Prisma
+ * primitive; converted SQL callers compose applyOpenCreditRow.
+ */
+export async function applyOpenCreditWholeOpRow(
+  tx: PlatformTx,
+  tenantId: string,
+  invoiceId: string,
+): Promise<ApplyOpenCreditWholeOpResult> {
+  const applied = await applyOpenCreditSql(tx, tenantId, invoiceId);
+  const result: ApplyOpenCreditWholeOpResult = {
+    applied: Number(applied.appliedText),
+    tenantId: applied.tenantId,
+    invoiceNumber: applied.number,
+    remainingBefore: Number(applied.remainingBeforeText),
+  };
+  if (bn(applied.appliedText).isLessThanOrEqualTo(0)) {
+    throw new NoCreditAppliedError(result);
   }
   return result;
 }

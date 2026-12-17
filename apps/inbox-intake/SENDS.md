@@ -239,7 +239,7 @@ registered in `InboxModule`; disable with
 | `INBOX_SEND_PER_TENANT_CONCURRENCY` | `2` | Fairness cap; `<=0` disables |
 | `APP_ENCRYPTION_KEY` / `LICENSE_ENCRYPTION_KEY` | — | Token decrypt key (Node chain); required when sender enabled |
 | `PUBLIC_API_BASE_URL` | — | Absolutizes same-origin media/product URLs for provider fetches |
-| `INBOX_GO_SEND_TENANT_IDS` | empty | Node side: tenant UUIDs (or `*`) whose staff sends enqueue to the Go queue instead of BullMQ |
+| `INBOX_GO_SEND_TENANT_IDS` | empty | Node side: tenant UUIDs (or `*`) whose staff sends enqueue to the Go queue instead of BullMQ. Go side (Packet43-D): explicit UUIDs are also the D4 stuck-QUEUED sweep tenant list (dark with `INBOX_SENDER_ENABLED`); `*` cannot be enumerated without tenant registry sync — sweep gap logged loudly, sends unaffected |
 | `INBOX_EVENTS_CONSUMER_ENABLED` | `true` | Node side: `inbox.events.v1` consumer kill switch |
 
 Metrics: `inbox_send_total{channel,outcome}`,

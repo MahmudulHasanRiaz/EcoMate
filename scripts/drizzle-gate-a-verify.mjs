@@ -25,7 +25,16 @@
  * stripped before comparison -- all three were false-pass paths.)
  * Enumerated SQL-owned residuals (not diffs, never hidden): FORCE RLS,
  * triggers, index INCLUDE columns (no drizzle-orm 0.45 builder), views,
- * non-public schemas, functions/ACLs. Exit 0 = no diffs, 1 = diffs,
+ * sequences, non-public schemas/tables/enums, functions, extensions,
+ * schemas, roles/role memberships, default ACLs, table/column ACLs.
+ * Packet 43 batch H: exact-decimal default canonicalisation (Number()
+ * collapsed 9007199254740993 onto ...992 and -0 onto 0 -- money-scale
+ * false pass), schema-qualified table/enum/FK-target names (a pgSchema
+ * table previously diffed as public), partitioned/foreign/other
+ * relkinds and unknown catalog sections are named diffs (previously
+ * silently ignored), non-default column collation is a named diff,
+ * sql template column/parameter chunks render literally (was '?').
+ * Exit 0 = no diffs, 1 = diffs,
  * 2 = usage. This is migration-history equivalence, NOT live-DB proof
  * and NOT Gate A adoption (config/journal/kit still missing, Boss-gated).
  */
@@ -63,10 +72,29 @@ export function canonicalType(type) {
 }
 
 /** Semantic default token: catalog expression, SQL text, or JS literal. */
+/** Exact decimal token: no float rounding, -0 kept distinct from 0. */
+export function canonicalNumeric(raw) {
+  const m = String(raw).trim().match(/^([+-]?)(\d*)(?:\.(\d*))?(?:[eE]([+-]?\d+))?$/);
+  if (!m || (!m[2] && !m[3])) return null;
+  const sign = m[1] === '-' ? '-' : '';
+  let coeff = BigInt((m[2] + (m[3] ?? '')) || '0');
+  if (coeff === 0n) return `${sign}0`;
+  let exp = Number(m[4] ?? 0) - (m[3] ?? '').length;
+  while (coeff % 10n === 0n) { coeff /= 10n; exp += 1; }
+  const digits = coeff.toString();
+  if (exp >= 0) return `${sign}${digits}${'0'.repeat(exp)}`;
+  const point = digits.length + exp;
+  return point > 0
+    ? `${sign}${digits.slice(0, point)}.${digits.slice(point)}`
+    : `${sign}0.${'0'.repeat(-point)}${digits}`;
+}
+
 export function canonicalDefault(value) {
   if (value === undefined || value === null) return 'none';
   if (typeof value === 'boolean') return `bool:${value}`;
-  if (typeof value === 'number') return `num:${Number(value)}`;
+  if (typeof value === 'number') {
+    return `num:${Object.is(value, -0) ? '-0' : canonicalNumeric(String(value))}`;
+  }
   if (Array.isArray(value)) return value.length ? `array:${JSON.stringify(value)}` : 'empty-array';
   if (typeof value === 'object') return `json:${JSON.stringify(value)}`;
   // JS literal defaults are tagged by describeSchema so a plain string
@@ -78,7 +106,9 @@ export function canonicalDefault(value) {
   if (/^(CURRENT_TIMESTAMP|now\(\))$/i.test(s)) return 'now';
   if (s.includes("current_setting('app.tenant_id'")) return 'tenant-uuid';
   if (/^(true|false)$/.test(s)) return `bool:${s}`;
-  if (/^-?\d+(\.\d+)?$/.test(s)) return `num:${Number(s)}`;
+  if (/^[+-]?(\d+(\.\d*)?|\.\d+)([eE][+-]?\d+)?$/.test(s)) {
+    return `num:${canonicalNumeric(s)}`;
+  }
   if (s === 'ARRAY[]::text[]' || s === "'{}'::text[]") return 'empty-array';
   const lit = s.match(/^'((?:[^']|'')*)'(?:::[\w"]+(?:\[\])?)?$/);
   if (lit) {
@@ -96,6 +126,16 @@ function sqlToString(sqlObj) {
   return sqlObj.queryChunks.map((chunk) => {
     if (chunk && Array.isArray(chunk.value)) return chunk.value.join('');
     if (chunk && Array.isArray(chunk.queryChunks)) return sqlToString(chunk);
+    // 43H: column refs and bound parameters render literally -- the
+    // old '?' made different columns/values indistinguishable.
+    if (chunk && typeof chunk.name === 'string' && chunk.table) {
+      return `"${chunk.name}"`;
+    }
+    if (typeof chunk === 'number' || typeof chunk === 'boolean') {
+      return String(chunk);
+    }
+    if (typeof chunk === 'string') return `'${chunk.replace(/'/g, "''")}'`;
+    if (chunk === null) return 'NULL';
     return '?';
   }).join('');
 }
@@ -119,22 +159,28 @@ export function describeSchema(exportsList, getTableConfig) {
   for (const value of exportsList) {
     if (!value || (typeof value !== 'object' && typeof value !== 'function')) continue;
     if (typeof value.enumName === 'string' && Array.isArray(value.enumValues)) {
-      const prev = seenObjects.get(`enum:${value.enumName}`);
+      // 43H: pgSchema enum is not the public enum of the same name.
+      const qualified = value.schema && value.schema !== 'public'
+        ? `${value.schema}.${value.enumName}` : value.enumName;
+      const prev = seenObjects.get(`enum:${qualified}`);
       if (prev && prev !== value) {
-        throw new Error(`duplicate enum definition in schema: ${value.enumName}`);
+        throw new Error(`duplicate enum definition in schema: ${qualified}`);
       }
-      seenObjects.set(`enum:${value.enumName}`, value);
-      enums[value.enumName] = [...value.enumValues];
+      seenObjects.set(`enum:${qualified}`, value);
+      enums[qualified] = [...value.enumValues];
       continue;
     }
     let config;
     try { config = getTableConfig(value); } catch { continue; }
     if (!config?.name || !Array.isArray(config.columns)) continue;
-    const prevTable = seenObjects.get(`table:${config.name}`);
+    // 43H: pgSchema table is not the public table of the same name.
+    const qualified = config.schema && config.schema !== 'public'
+      ? `${config.schema}.${config.name}` : config.name;
+    const prevTable = seenObjects.get(`table:${qualified}`);
     if (prevTable && prevTable !== value) {
-      throw new Error(`duplicate table definition in schema: ${config.name}`);
+      throw new Error(`duplicate table definition in schema: ${qualified}`);
     }
-    seenObjects.set(`table:${config.name}`, value);
+    seenObjects.set(`table:${qualified}`, value);
     const pkCols = [];
     let pkName = null;
     for (const col of config.columns) if (col.primary) pkCols.push(col.name);
@@ -144,7 +190,7 @@ export function describeSchema(exportsList, getTableConfig) {
     }
     // Column-level .primaryKey() has no explicit name: PG/kit default.
     if (!pkName && pkCols.length) pkName = `${config.name}_pkey`;
-    tables[config.name] = {
+    tables[qualified] = {
       rls: Boolean(config.enableRLS),
       columns: config.columns.map((col) => ({
         name: col.name,
@@ -193,7 +239,11 @@ export function describeSchema(exportsList, getTableConfig) {
         return {
           name: fk.getName(),
           columns: ref.columns.map((c) => c.name),
-          foreignTable: getTableConfig(ref.foreignTable).name,
+          foreignTable: (() => {
+            const fc = getTableConfig(ref.foreignTable);
+            return fc.schema && fc.schema !== 'public'
+              ? `${fc.schema}.${fc.name}` : fc.name;
+          })(),
           foreignColumns: ref.foreignColumns.map((c) => c.name),
           onDelete: fk.onDelete ?? 'no action',
           onUpdate: fk.onUpdate ?? 'no action',
@@ -249,11 +299,25 @@ export function diffSchemaCatalog(desc, catalogRows, app = 'backend') {
   const diffs = [];
   const residuals = {
     forceRlsTables: 0, triggers: 0, includeIndexes: [], views: [],
-    nonPublicTables: [], functions: 0, triggerDetails: [],
-    functionDetails: [], nonPublicEnums: catalog.nonPublicEnums ?? [],
+    viewDetails: [], sequences: [], nonPublicTables: [], functions: 0,
+    triggerDetails: [], functionDetails: [],
+    nonPublicEnums: catalog.nonPublicEnums ?? [],
+    extensions: [], schemas: [], roles: [], roleMembers: [],
+    defaultAcls: [], tableAclDetails: [], columnAclDetails: [],
   };
+  // 43H: every catalog section is diffed, residual-enumerated, or a
+  // named diff -- an unknown/ignored section previously false-passed.
+  const KNOWN_SECTIONS = new Set([
+    'tables', 'columns', 'constraints', 'indexes', 'enums', 'policies',
+    'triggers', 'functions', 'extensions', 'schemas', 'roles',
+    'role_members', 'default_acl',
+  ]);
   for (const row of catalogRows) {
-    if (row.section === 'triggers' && row.key.startsWith('public.')) {
+    if (!KNOWN_SECTIONS.has(row.section)) {
+      diffs.push(`unknown catalog section: ${row.section} ${row.key}`);
+      continue;
+    }
+    if (row.section === 'triggers') {
       residuals.triggers += 1;
       residuals.triggerDetails.push(`${row.key} = ${row.definition}`);
     }
@@ -264,13 +328,42 @@ export function diffSchemaCatalog(desc, catalogRows, app = 'backend') {
     if (row.section === 'tables' && !row.key.startsWith('public.')) {
       residuals.nonPublicTables.push(row.key);
     }
+    if (row.section === 'extensions') {
+      residuals.extensions.push(`${row.key} = ${row.definition}`);
+    }
+    if (row.section === 'schemas') {
+      residuals.schemas.push(`${row.key} = ${row.definition}`);
+    }
+    if (row.section === 'roles') {
+      residuals.roles.push(`${row.key} = ${row.definition}`);
+    }
+    if (row.section === 'role_members') {
+      residuals.roleMembers.push(`${row.key} = ${row.definition}`);
+    }
+    if (row.section === 'default_acl') {
+      residuals.defaultAcls.push(`${row.key} = ${row.definition}`);
+    }
   }
   const catTables = new Map(
     [...catalog.tables].filter(([, t]) => t.relkind === 'r'),
   );
   for (const [name, t] of catalog.tables) {
-    if (t.relkind === 'v' || t.relkind === 'm') residuals.views.push(name);
+    if (t.relkind === 'v' || t.relkind === 'm') {
+      residuals.views.push(name);
+      residuals.viewDetails.push(`${name} owner=${t.owner} acl=${t.acl}`);
+    } else if (t.relkind === 'S') {
+      residuals.sequences.push(`${name} owner=${t.owner} acl=${t.acl}`);
+    } else if (t.relkind !== 'r') {
+      // 43H: partitioned/foreign/other relkinds were silently ignored
+      // (columns never diffed) -- Gate A schema cannot express them.
+      diffs.push(
+        `table ${name}: relkind=${t.relkind} not expressible in Gate A schema description`);
+    }
     if (t.force) residuals.forceRlsTables += 1;
+    if (t.acl) residuals.tableAclDetails.push(`${name} acl=${t.acl}`);
+    for (const col of t.columns) {
+      if (col.acl) residuals.columnAclDetails.push(`${name}.${col.name} acl=${col.acl}`);
+    }
   }
   const counts = {
     catalogTables: catTables.size,
@@ -339,6 +432,11 @@ export function diffSchemaCatalog(desc, catalogRows, app = 'backend') {
       if (hit.notNull !== col.notNull) {
         diffs.push(`${name}.${col.name}: notNull schema=${hit.notNull} catalog=${col.notNull}`);
       }
+      if (col.collation && col.collation !== 'default') {
+        diffs.push(
+          `${name}.${col.name}: collation catalog=${col.collation} ` +
+          'not expressible in Gate A schema description');
+      }
       if (col.identity || col.generated) {
         diffs.push(
           `${name}.${col.name}: identity/generated catalog=${col.identity}/${col.generated} ` +
@@ -349,7 +447,7 @@ export function diffSchemaCatalog(desc, catalogRows, app = 'backend') {
       // numeric columns: Drizzle string-mode default '0' == catalog 0.
       const numericEq = hit.type.startsWith('numeric') &&
         hit.default.startsWith('str:') && catDefault.startsWith('num:') &&
-        Number(hit.default.slice(4)) === Number(catDefault.slice(4));
+        canonicalNumeric(hit.default.slice(4)) === catDefault.slice(4);
       if (hit.default !== catDefault && !numericEq) {
         diffs.push(`${name}.${col.name}: default schema=${hit.default} catalog=${catDefault} (${col.default})`);
       }
@@ -459,9 +557,18 @@ export function diffSchemaCatalog(desc, catalogRows, app = 'backend') {
   }
   residuals.includeIndexes.sort();
   residuals.views.sort();
+  residuals.viewDetails.sort();
+  residuals.sequences.sort();
   residuals.nonPublicTables.sort();
   residuals.triggerDetails.sort();
   residuals.functionDetails.sort();
+  residuals.extensions.sort();
+  residuals.schemas.sort();
+  residuals.roles.sort();
+  residuals.roleMembers.sort();
+  residuals.defaultAcls.sort();
+  residuals.tableAclDetails.sort();
+  residuals.columnAclDetails.sort();
   const intentional = new Set(INTENTIONAL_DIFFS[app] ?? []);
   residuals.intentionalDiffs = diffs.filter((d) => intentional.has(d)).sort();
   // Stale allowlist entries are themselves a failure: if history/schema
@@ -550,9 +657,13 @@ export function main(argv = process.argv.slice(2)) {
   console.log(
     `sql-owned residuals: force-rls-tables=${residuals.forceRlsTables} ` +
     `triggers=${residuals.triggers} include-indexes=[${residuals.includeIndexes.join(', ')}] ` +
-    `views=[${residuals.views.join(', ')}] non-public=[${residuals.nonPublicTables.join(', ')}] ` +
+    `views=[${residuals.views.join(', ')}] sequences=[${residuals.sequences.join(', ')}] ` +
+    `non-public=[${residuals.nonPublicTables.join(', ')}] ` +
     `non-public-enums=[${(residuals.nonPublicEnums ?? []).join(', ')}] ` +
-    `functions=${residuals.functions}`,
+    `functions=${residuals.functions} extensions=[${residuals.extensions.join(', ')}] ` +
+    `schemas=[${residuals.schemas.join(', ')}] roles=${residuals.roles.length} ` +
+    `role-members=${residuals.roleMembers.length} default-acls=${residuals.defaultAcls.length} ` +
+    `table-acls=${residuals.tableAclDetails.length} column-acls=${residuals.columnAclDetails.length}`,
   );
   for (const d of residuals.intentionalDiffs ?? []) console.log(` - intentional (allowlisted exact): ${d}`);
   for (const d of diffs.slice(0, 100)) console.error(` - DIFF ${d}`);

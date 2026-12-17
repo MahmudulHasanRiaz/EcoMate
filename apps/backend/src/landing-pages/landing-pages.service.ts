@@ -23,6 +23,11 @@ import {
   type ClosureKey,
 } from '../database/flags';
 import { getTenantContext, requireTenantId } from '../tenancy/tenant-context';
+import {
+  SHADOW_COMPARE,
+  shadowReadOrNull,
+  type ShadowCompareService,
+} from '../database/shadow';
 import { LandingPagesDrizzleRepository } from './landing-pages-drizzle.repository';
 
 /**
@@ -83,6 +88,9 @@ export class LandingPagesService {
     @Optional()
     @Inject(CLOSURE_FLAGS)
     private flags?: ClosureFlagsService,
+    @Optional()
+    @Inject(SHADOW_COMPARE)
+    private shadow?: ShadowCompareService,
   ) {
     this.drizzleReads = database
       ? new LandingPagesDrizzleRepository(database)
@@ -219,9 +227,12 @@ export class LandingPagesService {
     }
   }
 
-  async list(query: { page?: number; perPage?: number; search?: string; status?: string }) {
-    // Clamp: an unbounded perPage (or NaN from a non-numeric query)
-    // must not turn into an unbounded findMany / Prisma error.
+  async list(query: {
+    page?: number;
+    perPage?: number;
+    search?: string;
+    status?: string;
+  }) {
     const page =
       Number.isFinite(query.page) && (query.page as number) > 0
         ? Math.floor(query.page as number)
@@ -229,7 +240,7 @@ export class LandingPagesService {
     const perPage = Number.isFinite(query.perPage)
       ? Math.min(100, Math.max(1, Math.floor(query.perPage as number)))
       : 20;
-    const search = query.search?.trim()
+    const search = query.search?.trim();
     const drizzle = this.drizzleRead();
     if (drizzle) {
       return drizzle.repository.list(
@@ -240,38 +251,69 @@ export class LandingPagesService {
         query.status,
       );
     }
-    const where: any = {
-      ...(search
-        ? { OR: [{ title: { contains: search, mode: 'insensitive' } }, { slug: { contains: search, mode: 'insensitive' } }] }
-        : {}),
-      ...(query.status === 'published'
-        ? { isActive: true, isDraft: false }
-        : query.status === 'draft'
-          ? { isDraft: true }
-          : query.status === 'unpublished'
-            ? { isActive: false, isDraft: false }
-            : {}),
-    }
-    const [data, total] = await Promise.all([
-      this.prisma.landingPage.findMany({
-        where,
-        skip: (page - 1) * perPage,
-        take: perPage,
-        orderBy: { updatedAt: 'desc' },
-      }),
-      this.prisma.landingPage.count({ where }),
-    ]);
-    return {
-      data,
-      meta: { total, page, perPage, totalPages: Math.ceil(total / perPage) },
+    // Packet43-G shadow dual-read (landing-pages.reads), OFF default.
+    const prismaRead = async () => {
+      const where: any = {
+        ...(search
+          ? {
+              OR: [
+                { title: { contains: search, mode: 'insensitive' } },
+                { slug: { contains: search, mode: 'insensitive' } },
+              ],
+            }
+          : {}),
+        ...(query.status === 'published'
+          ? { isActive: true, isDraft: false }
+          : query.status === 'draft'
+            ? { isDraft: true }
+            : query.status === 'unpublished'
+              ? { isActive: false, isDraft: false }
+              : {}),
+      };
+      const [data, total] = await Promise.all([
+        this.prisma.landingPage.findMany({
+          where,
+          skip: (page - 1) * perPage,
+          take: perPage,
+          orderBy: { updatedAt: 'desc' },
+        }),
+        this.prisma.landingPage.count({ where }),
+      ]);
+      return {
+        data,
+        meta: { total, page, perPage, totalPages: Math.ceil(total / perPage) },
+      };
     };
+    const repo = this.drizzleReads;
+    const tenantId = getTenantContext()?.tenantId;
+    return (
+      shadowReadOrNull(
+        this.shadow,
+        'landing-pages.reads',
+        tenantId,
+        prismaRead,
+        repo && tenantId
+          ? () => repo.list(tenantId, page, perPage, search, query.status)
+          : null,
+      ) ?? prismaRead()
+    );
   }
 
   async findById(id: string) {
     const drizzle = this.drizzleRead();
+    const prismaRead = () =>
+      this.prisma.landingPage.findFirst({ where: { id } });
+    const repo = this.drizzleReads;
+    const tenantId = getTenantContext()?.tenantId;
     const page = drizzle
       ? await drizzle.repository.findById(drizzle.tenantId, id)
-      : await this.prisma.landingPage.findFirst({ where: { id } });
+      : await (shadowReadOrNull(
+          this.shadow,
+          'landing-pages.reads',
+          tenantId,
+          prismaRead,
+          repo && tenantId ? () => repo.findById(tenantId, id) : null,
+        ) ?? prismaRead());
     if (!page) throw new NotFoundException('Landing page not found');
     return page;
   }
@@ -290,12 +332,22 @@ export class LandingPagesService {
 
   async findBySlug(slug: string) {
     const drizzle = this.drizzleRead();
+    const prismaRead = () =>
+      this.prisma.landingPage.findFirst({
+        where: { slug },
+        select: PUBLIC_PAGE_SELECT,
+      });
+    const repo = this.drizzleReads;
+    const tenantId = getTenantContext()?.tenantId;
     const page = drizzle
       ? await drizzle.repository.findBySlug(drizzle.tenantId, slug)
-      : await this.prisma.landingPage.findFirst({
-          where: { slug },
-          select: PUBLIC_PAGE_SELECT,
-        });
+      : await (shadowReadOrNull(
+          this.shadow,
+          'landing-pages.reads',
+          tenantId,
+          prismaRead,
+          repo && tenantId ? () => repo.findBySlug(tenantId, slug) : null,
+        ) ?? prismaRead());
     if (!page) throw new NotFoundException('Landing page not found');
     this.assertCustomServingAllowed(page.pageType);
     return page;
@@ -310,12 +362,24 @@ export class LandingPagesService {
 
   async findPublishedBySlug(slug: string) {
     const drizzle = this.drizzleRead();
+    const prismaRead = () =>
+      this.prisma.landingPage.findFirst({
+        where: { slug, isActive: true, isDraft: false },
+        select: PUBLIC_PAGE_SELECT,
+      });
+    const repo = this.drizzleReads;
+    const tenantId = getTenantContext()?.tenantId;
     const page = drizzle
       ? await drizzle.repository.findPublishedBySlug(drizzle.tenantId, slug)
-      : await this.prisma.landingPage.findFirst({
-          where: { slug, isActive: true, isDraft: false },
-          select: PUBLIC_PAGE_SELECT,
-        });
+      : await (shadowReadOrNull(
+          this.shadow,
+          'landing-pages.reads',
+          tenantId,
+          prismaRead,
+          repo && tenantId
+            ? () => repo.findPublishedBySlug(tenantId, slug)
+            : null,
+        ) ?? prismaRead());
     if (!page) throw new NotFoundException('Landing page not found');
     this.assertCustomServingAllowed(page.pageType);
     return page;

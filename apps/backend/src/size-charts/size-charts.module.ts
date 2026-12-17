@@ -3,6 +3,7 @@ import { SizeChartsController } from './size-charts.controller';
 import { SizeChartsService } from './size-charts.service';
 import { DatabaseModule } from '../database/database.module';
 import { ClosureFlagsModule } from '../database/flags';
+import { ShadowModule } from '../database/shadow';
 
 /**
  * DatabaseModule + ClosureFlagsModule are imported for the
@@ -21,9 +22,10 @@ import { ClosureFlagsModule } from '../database/flags';
  * AppModule), so it is not re-imported here — same as the other
  * converted modules; re-importing it would force tenant DB config at
  * module-boot time in tests.
+ * Packet43-G imports ShadowModule: dual-read shadow companions OFF.
  */
 @Module({
-  imports: [DatabaseModule, ClosureFlagsModule],
+  imports: [DatabaseModule, ClosureFlagsModule, ShadowModule],
   controllers: [SizeChartsController],
   providers: [SizeChartsService],
   exports: [SizeChartsService],

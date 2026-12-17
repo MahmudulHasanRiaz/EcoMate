@@ -91,6 +91,16 @@ type Config struct {
 	// SenderPerTenantCap is the fairness cap (default 2, Node
 	// tenant-fairness parity; <=0 disables).
 	SenderPerTenantCap int
+	// GoSendTenantIDs is Node's INBOX_GO_SEND_TENANT_IDS read
+	// Go-side (Packet43-D): the explicit tenants whose single
+	// send target is the Go queue, i.e. the D4 stuck-QUEUED
+	// sweeper's tenant list. Empty = no Go tenants (default,
+	// BullMQ for all). GoSendAllTenants is the "*" form —
+	// the sweeper cannot enumerate it without a tenant
+	// registry sync (main logs the gap; sends still work,
+	// only sweep recovery is missing for "*").
+	GoSendTenantIDs  []string
+	GoSendAllTenants bool
 	// EncryptionKey decrypts provider tokens: APP_ENCRYPTION_KEY,
 	// else LICENSE_ENCRYPTION_KEY (Node EncryptionService chain —
 	// deliberately NOT OAUTH_STATE_SECRET). Required only when the
@@ -170,6 +180,11 @@ func Load() (Config, error) {
 		CourierRateLimitRefillPerMinute: envPositiveInt("COURIER_WEBHOOK_RATE_LIMIT_PER_MIN", 60),
 		RedxWebhookSecret:               strings.TrimSpace(os.Getenv("REDX_WEBHOOK_SECRET")),
 	}
+	goSendIDs, goSendAll, goSendErr := parseTenantIDs("INBOX_GO_SEND_TENANT_IDS", os.Getenv("INBOX_GO_SEND_TENANT_IDS"))
+	if goSendErr == nil {
+		cfg.GoSendTenantIDs = goSendIDs
+		cfg.GoSendAllTenants = goSendAll
+	}
 	tenantIDs, allTenants, tenantIDsErr := parseCourierTenantIDs(os.Getenv("COURIER_WEBHOOK_GO_TENANT_IDS"))
 	if tenantIDsErr == nil {
 		cfg.CourierWebhookGoTenantIDs = tenantIDs
@@ -211,6 +226,9 @@ func Load() (Config, error) {
 		if cfg.SenderConcurrency <= 0 {
 			return cfg, errors.New("INBOX_SEND_CONCURRENCY must be positive")
 		}
+		if goSendErr != nil {
+			return cfg, goSendErr
+		}
 	}
 	if cfg.CourierWebhookGoEnabled {
 		if tenantIDsErr != nil {
@@ -244,11 +262,16 @@ func Load() (Config, error) {
 	return cfg, nil
 }
 
-// parseCourierTenantIDs parses COURIER_WEBHOOK_GO_TENANT_IDS:
-// comma-separated tenant UUIDs, or "*" for every tenant. An
-// invalid entry is a boot error — a typo'd allowlist must never
-// silently forward (or worse, silently intake) the wrong tenants.
 func parseCourierTenantIDs(raw string) (ids []string, all bool, err error) {
+	return parseTenantIDs("COURIER_WEBHOOK_GO_TENANT_IDS", raw)
+}
+
+// parseTenantIDs parses a tenant allowlist env (courier
+// intake, Go-send sweep): comma-separated tenant UUIDs, or
+// "*" for every tenant. An invalid entry is a boot error
+// when the owning feature is enabled — a typo'd allowlist
+// must never silently route the wrong tenants.
+func parseTenantIDs(envName, raw string) (ids []string, all bool, err error) {
 	for _, part := range strings.Split(raw, ",") {
 		part = strings.TrimSpace(part)
 		if part == "" {
@@ -259,7 +282,7 @@ func parseCourierTenantIDs(raw string) (ids []string, all bool, err error) {
 			continue
 		}
 		if !isUUID(part) {
-			return nil, false, fmt.Errorf("COURIER_WEBHOOK_GO_TENANT_IDS entry %q is not a tenant UUID or *", part)
+			return nil, false, fmt.Errorf("%s entry %q is not a tenant UUID or *", envName, part)
 		}
 		ids = append(ids, strings.ToLower(part))
 	}

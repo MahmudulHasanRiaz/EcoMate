@@ -13,6 +13,11 @@ import {
   type ClosureKey,
 } from '../database/flags';
 import { getTenantContext, requireTenantId } from '../tenancy/tenant-context';
+import {
+  SHADOW_COMPARE,
+  shadowReadOrNull,
+  type ShadowCompareService,
+} from '../database/shadow';
 import { StoreLocationsDrizzleRepository } from './store-locations-drizzle.repository';
 import {
   CreateStoreLocationDto,
@@ -30,6 +35,9 @@ export class StoreLocationsService {
     @Optional()
     @Inject(CLOSURE_FLAGS)
     private flags?: ClosureFlagsService,
+    @Optional()
+    @Inject(SHADOW_COMPARE)
+    private shadow?: ShadowCompareService,
   ) {
     this.drizzleReads = database
       ? new StoreLocationsDrizzleRepository(database)
@@ -105,20 +113,41 @@ export class StoreLocationsService {
   async findAllPublic() {
     const drizzle = this.drizzleRead();
     if (drizzle) return drizzle.repository.findAllPublic(drizzle.tenantId);
-    return this.prisma.storeLocation.findMany({
-      where: { isActive: true },
-      orderBy: [{ sortOrder: 'asc' }, { createdAt: 'asc' }],
-    });
+    // Packet43-G shadow dual-read (store-locations.reads), OFF default.
+    const prismaRead = () =>
+      this.prisma.storeLocation.findMany({
+        where: { isActive: true },
+        orderBy: [{ sortOrder: 'asc' }, { createdAt: 'asc' }],
+      });
+    const repo = this.drizzleReads;
+    const tenantId = getTenantContext()?.tenantId;
+    return (
+      shadowReadOrNull(
+        this.shadow,
+        'store-locations.reads',
+        tenantId,
+        prismaRead,
+        repo && tenantId ? () => repo.findAllPublic(tenantId) : null,
+      ) ?? prismaRead()
+    );
   }
 
   /** Public single location: inactive locations behave as not found. */
   async findOnePublic(id: string) {
     const drizzle = this.drizzleRead();
+    const prismaRead = () =>
+      this.prisma.storeLocation.findFirst({ where: { id, isActive: true } });
+    const repo = this.drizzleReads;
+    const tenantId = getTenantContext()?.tenantId;
     const location = drizzle
       ? await drizzle.repository.findOnePublic(drizzle.tenantId, id)
-      : await this.prisma.storeLocation.findFirst({
-          where: { id, isActive: true },
-        });
+      : await (shadowReadOrNull(
+          this.shadow,
+          'store-locations.reads',
+          tenantId,
+          prismaRead,
+          repo && tenantId ? () => repo.findOnePublic(tenantId, id) : null,
+        ) ?? prismaRead());
     if (!location) throw new NotFoundException('Store location not found');
     return location;
   }
@@ -127,19 +156,40 @@ export class StoreLocationsService {
   async findAllAdmin() {
     const drizzle = this.drizzleRead();
     if (drizzle) return drizzle.repository.findAllAdmin(drizzle.tenantId);
-    return this.prisma.storeLocation.findMany({
-      orderBy: [{ sortOrder: 'asc' }, { createdAt: 'desc' }],
-    });
+    // Packet43-G shadow dual-read (store-locations.reads), OFF default.
+    const prismaRead = () =>
+      this.prisma.storeLocation.findMany({
+        orderBy: [{ sortOrder: 'asc' }, { createdAt: 'desc' }],
+      });
+    const repo = this.drizzleReads;
+    const tenantId = getTenantContext()?.tenantId;
+    return (
+      shadowReadOrNull(
+        this.shadow,
+        'store-locations.reads',
+        tenantId,
+        prismaRead,
+        repo && tenantId ? () => repo.findAllAdmin(tenantId) : null,
+      ) ?? prismaRead()
+    );
   }
 
   /** Admin single location, regardless of isActive. */
   async findOneAdmin(id: string) {
     const drizzle = this.drizzleRead();
+    const prismaRead = () =>
+      this.prisma.storeLocation.findFirst({ where: { id } });
+    const repo = this.drizzleReads;
+    const tenantId = getTenantContext()?.tenantId;
     const location = drizzle
       ? await drizzle.repository.findOneAdmin(drizzle.tenantId, id)
-      : await this.prisma.storeLocation.findFirst({
-          where: { id },
-        });
+      : await (shadowReadOrNull(
+          this.shadow,
+          'store-locations.reads',
+          tenantId,
+          prismaRead,
+          repo && tenantId ? () => repo.findOneAdmin(tenantId, id) : null,
+        ) ?? prismaRead());
     if (!location) throw new NotFoundException('Store location not found');
     return location;
   }

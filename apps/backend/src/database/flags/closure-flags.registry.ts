@@ -1874,6 +1874,21 @@ export const CLOSURE_REGISTRY = {
       'marketing.connection-secret dual-path (packet42, pure parameterized SQL withTenant explicit tenant_id, token columns write-only never selected, flag OFF fail-to-Prisma) served by Drizzle instead of Prisma.',
     expiry: 'Remove with the marketing.connection-secret Prisma path at L3.',
   },
+  'size-charts.product-resolution': {
+    owner: 'drizzle-migration',
+    packetId: 'packet43',
+    description:
+      'size-charts.product-resolution dual-path (packet43, pure parameterized SQL withTenant explicit tenant_id, whole findByProductSlug op in one read-only tx, flag OFF fail-to-Prisma) served by Drizzle instead of Prisma.',
+    expiry:
+      'Remove with the size-charts.product-resolution Prisma path at L3.',
+  },
+  'system-settings.secret-presence': {
+    owner: 'drizzle-migration',
+    packetId: 'packet43',
+    description:
+      'system-settings.secret-presence dual-path (packet43, pure parameterized SQL withTenant explicit tenant_id, presence-only secret settings never selected, flag OFF fail-to-Prisma) served by Drizzle instead of Prisma.',
+    expiry: 'Remove with the system-settings.secret-presence Prisma path at L3.',
+  },
 } as const satisfies Record<string, ClosureDefinition>;
 
 export type ClosureKey = keyof typeof CLOSURE_REGISTRY;

@@ -536,7 +536,39 @@ test('42H planted: duplicate catalog rows throw; queries schema-scoped', () => {
   assert.ok(sql.includes('GROUP BY n.nspname, t.typname'));
   assert.equal(
     (sql.match(/NOT IN \('pg_catalog', 'information_schema', 'pg_toast'\)/g) ?? []).length,
-    5);
+    6); // 43H: + schemas section
   // default_acl key carries the schema (role+objtype alone collided).
   assert.ok(sql.includes('defaclnamespace'));
+});
+
+// --- Packet 43 batch H: catalog surface that diffed equal before ----------
+test('43H planted: catalog queries dump enabled/memberships/collation/JSON', () => {
+  const sql = catalogSql();
+  for (const needle of [
+    // Disabled trigger: pg_get_triggerdef alone omits tgenabled/args.
+    'tgenabled', 'tgnargs',
+    // Role memberships + schemas were absent entirely.
+    'pg_auth_members', 'inherit_option', 'pg_namespace',
+    // Column collation, function lang/kind/rettype, extension schema.
+    'attcollation', 'prokind', 'prorettype', 'extnamespace',
+    // Enum labels / policy roles as JSON (comma ambiguity closed).
+    'jsonb_agg(e.enumlabel', 'jsonb_agg(',
+    // Foreign tables included so the verifier can fail on them.
+    "'r', 'p', 'v', 'm', 'S', 'f'",
+  ]) {
+    assert.ok(sql.includes(needle), `catalog SQL missing ${needle}`);
+  }
+  // Catalog-diff sees a disabled trigger / membership change as a diff.
+  const base = [
+    { section: 'triggers', key: 'public.Brand.updated_at_touch',
+      definition: 'CREATE TRIGGER ... enabled=O args=0' },
+    { section: 'role_members', key: 'pg_monitor->ecomate_app',
+      definition: 'grantor=postgres admin=false inherit=true set=true' },
+  ];
+  const disabled = base.map((r) => r.section === 'triggers'
+    ? { ...r, definition: r.definition.replace('enabled=O', 'enabled=D') } : r);
+  assert.equal(diffCatalog(base, disabled).remaining.length, 1);
+  const granted = base.map((r) => r.section === 'role_members'
+    ? { ...r, definition: r.definition.replace('admin=false', 'admin=true') } : r);
+  assert.equal(diffCatalog(base, granted).remaining.length, 1);
 });

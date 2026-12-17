@@ -5,6 +5,7 @@ import { PrismaModule } from '../prisma/prisma.module';
 import { AccountingModule } from '../accounting/accounting.module';
 import { DatabaseModule } from '../database/database.module';
 import { ClosureFlagsModule } from '../database/flags';
+import { ShadowModule } from '../database/shadow';
 
 /**
  * DatabaseModule + ClosureFlagsModule are imported for the
@@ -25,9 +26,10 @@ import { ClosureFlagsModule } from '../database/flags';
  * (fail-to-Prisma). PrismaModule is @Global but was already imported
  * here before this conversion (AccountingModule chain); it is kept
  * as-is rather than churned in a read-path batch.
+ * Packet43-G imports ShadowModule: dual-read shadow companions OFF.
  */
 @Module({
-  imports: [PrismaModule, AccountingModule, DatabaseModule, ClosureFlagsModule],
+  imports: [PrismaModule, AccountingModule, DatabaseModule, ClosureFlagsModule, ShadowModule],
   controllers: [SuppliersController],
   providers: [SuppliersService],
   exports: [SuppliersService],

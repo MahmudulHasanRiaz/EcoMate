@@ -34,6 +34,10 @@
  * qual/check, constraints carry validated/deferrable/deferred, UNIQUE
  * constraints parse instead of throwing, columns carry identity/
  * generated. The verifier diffs all of these; none is stripped silently.
+ * Packet 43 batch H: enum labels/policy roles parse as JSON arrays
+ * (comma-joined form collided on labels containing commas; legacy
+ * comma form still accepted for old fixtures), columns carry
+ * collation/acl, tables carry owner/acl -- none silently stripped.
  * Regenerate after any Prisma schema or migration-history change, then
  * prove with scripts/drizzle-gate-a-verify.mjs against a fresh catalog.
  */
@@ -126,7 +130,10 @@ export function parseCatalog(rows) {
         continue;
       }
       const name = dot > 0 ? row.key.slice(dot + 1) : row.key;
-      enums.set(name, row.definition ? row.definition.split(',') : []);
+      // 43H: JSON array definition; legacy comma-joined still parses.
+      enums.set(name, !row.definition ? []
+        : row.definition.startsWith('[') ? JSON.parse(row.definition)
+        : row.definition.split(','));
       continue;
     }
     if (!row.key.startsWith('public.')) continue;
@@ -136,11 +143,13 @@ export function parseCatalog(rows) {
       t.relkind = row.definition.split(' ')[0];
       t.rls = /rls=true/.test(row.definition);
       t.force = /force=true/.test(row.definition);
+      t.owner = row.definition.match(/ owner=(\S+)/)?.[1] ?? null;
+      t.acl = row.definition.match(/ acl=(.*)$/)?.[1] ?? null;
     } else if (row.section === 'columns') {
       const idx = rest.lastIndexOf('.');
       const t = get(rest.slice(0, idx));
       const m = row.definition.match(
-        /^(\d+) (.+?) notnull=(true|false) default=(.*?) identity=(\S*) generated=(\S*)/,
+        /^(\d+) (.+?) notnull=(true|false) default=(.*?) identity=(\S*) generated=(\S*)(?: collation=(\S+))?(?: acl=(.*))?$/,
       );
       if (!m) throw new Error(`unparsed catalog column ${row.key}: ${row.definition}`);
       t.columns.push({
@@ -151,6 +160,8 @@ export function parseCatalog(rows) {
         default: m[4] === '' ? null : m[4],
         identity: m[5] || null,
         generated: m[6] || null,
+        collation: m[7] ?? 'default',
+        acl: m[8] ?? null,
       });
     } else if (row.section === 'constraints') {
       const idx = rest.lastIndexOf('.');
@@ -244,14 +255,15 @@ export function parseCatalog(rows) {
       const name = rest.slice(idx + 1);
       t.policies.push(name);
       const pm = row.definition.match(
-        /^(\S+) permissive=(true|false) roles=(.*?) qual=(.*?) check=(.*)$/,
+        /^(\S+) permissive=(true|false) roles=(\[.*?\]|.*?) qual=(.*?) check=(.*)$/,
       );
       if (!pm) throw new Error(`unparsed policy ${row.key}: ${row.definition}`);
       t.policyDetails.push({
         name,
         cmd: pm[1],
         permissive: pm[2] === 'true',
-        roles: pm[3] ? pm[3].split(',') : [],
+        roles: !pm[3] ? []
+          : pm[3].startsWith('[') ? JSON.parse(pm[3]) : pm[3].split(','),
         qual: pm[4] || null,
         check: pm[5] || null,
       });

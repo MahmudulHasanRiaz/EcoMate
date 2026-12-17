@@ -1094,6 +1094,96 @@
       "name": "DRIZZLE_SHADOW_CLOSURE_SHIPPING_READS_SAMPLE_RATE"
     },
     {
+          "default": "",
+          "label": "Shadow override for cms-pages.reads (dual-read shadow; true/false, empty = DRIZZLE_SHADOW_CLOSURES list decides, packet38)",
+          "name": "DRIZZLE_SHADOW_CLOSURE_CMS_PAGES_READS"
+    },
+    {
+          "default": "",
+          "label": "Shadow tenant-cohort allowlist for cms-pages.reads (comma-separated tenant UUIDs; empty/* = all tenants, packet38)",
+          "name": "DRIZZLE_SHADOW_CLOSURE_CMS_PAGES_READS_TENANTS"
+    },
+    {
+          "default": "",
+          "label": "Shadow sample rate 0..1 for cms-pages.reads (empty = global DRIZZLE_SHADOW_SAMPLE_RATE, packet38)",
+          "name": "DRIZZLE_SHADOW_CLOSURE_CMS_PAGES_READS_SAMPLE_RATE"
+    },
+    {
+          "default": "",
+          "label": "Shadow override for store-locations.reads (dual-read shadow; true/false, empty = DRIZZLE_SHADOW_CLOSURES list decides, packet38)",
+          "name": "DRIZZLE_SHADOW_CLOSURE_STORE_LOCATIONS_READS"
+    },
+    {
+          "default": "",
+          "label": "Shadow tenant-cohort allowlist for store-locations.reads (comma-separated tenant UUIDs; empty/* = all tenants, packet38)",
+          "name": "DRIZZLE_SHADOW_CLOSURE_STORE_LOCATIONS_READS_TENANTS"
+    },
+    {
+          "default": "",
+          "label": "Shadow sample rate 0..1 for store-locations.reads (empty = global DRIZZLE_SHADOW_SAMPLE_RATE, packet38)",
+          "name": "DRIZZLE_SHADOW_CLOSURE_STORE_LOCATIONS_READS_SAMPLE_RATE"
+    },
+    {
+          "default": "",
+          "label": "Shadow override for job-postings.reads (dual-read shadow; true/false, empty = DRIZZLE_SHADOW_CLOSURES list decides, packet38)",
+          "name": "DRIZZLE_SHADOW_CLOSURE_JOB_POSTINGS_READS"
+    },
+    {
+          "default": "",
+          "label": "Shadow tenant-cohort allowlist for job-postings.reads (comma-separated tenant UUIDs; empty/* = all tenants, packet38)",
+          "name": "DRIZZLE_SHADOW_CLOSURE_JOB_POSTINGS_READS_TENANTS"
+    },
+    {
+          "default": "",
+          "label": "Shadow sample rate 0..1 for job-postings.reads (empty = global DRIZZLE_SHADOW_SAMPLE_RATE, packet38)",
+          "name": "DRIZZLE_SHADOW_CLOSURE_JOB_POSTINGS_READS_SAMPLE_RATE"
+    },
+    {
+          "default": "",
+          "label": "Shadow override for landing-pages.reads (dual-read shadow; true/false, empty = DRIZZLE_SHADOW_CLOSURES list decides, packet38)",
+          "name": "DRIZZLE_SHADOW_CLOSURE_LANDING_PAGES_READS"
+    },
+    {
+          "default": "",
+          "label": "Shadow tenant-cohort allowlist for landing-pages.reads (comma-separated tenant UUIDs; empty/* = all tenants, packet38)",
+          "name": "DRIZZLE_SHADOW_CLOSURE_LANDING_PAGES_READS_TENANTS"
+    },
+    {
+          "default": "",
+          "label": "Shadow sample rate 0..1 for landing-pages.reads (empty = global DRIZZLE_SHADOW_SAMPLE_RATE, packet38)",
+          "name": "DRIZZLE_SHADOW_CLOSURE_LANDING_PAGES_READS_SAMPLE_RATE"
+    },
+    {
+          "default": "",
+          "label": "Shadow override for size-charts.reads (dual-read shadow; true/false, empty = DRIZZLE_SHADOW_CLOSURES list decides, packet38)",
+          "name": "DRIZZLE_SHADOW_CLOSURE_SIZE_CHARTS_READS"
+    },
+    {
+          "default": "",
+          "label": "Shadow tenant-cohort allowlist for size-charts.reads (comma-separated tenant UUIDs; empty/* = all tenants, packet38)",
+          "name": "DRIZZLE_SHADOW_CLOSURE_SIZE_CHARTS_READS_TENANTS"
+    },
+    {
+          "default": "",
+          "label": "Shadow sample rate 0..1 for size-charts.reads (empty = global DRIZZLE_SHADOW_SAMPLE_RATE, packet38)",
+          "name": "DRIZZLE_SHADOW_CLOSURE_SIZE_CHARTS_READS_SAMPLE_RATE"
+    },
+    {
+          "default": "",
+          "label": "Shadow override for suppliers.reads (dual-read shadow; true/false, empty = DRIZZLE_SHADOW_CLOSURES list decides, packet38)",
+          "name": "DRIZZLE_SHADOW_CLOSURE_SUPPLIERS_READS"
+    },
+    {
+          "default": "",
+          "label": "Shadow tenant-cohort allowlist for suppliers.reads (comma-separated tenant UUIDs; empty/* = all tenants, packet38)",
+          "name": "DRIZZLE_SHADOW_CLOSURE_SUPPLIERS_READS_TENANTS"
+    },
+    {
+          "default": "",
+          "label": "Shadow sample rate 0..1 for suppliers.reads (empty = global DRIZZLE_SHADOW_SAMPLE_RATE, packet38)",
+          "name": "DRIZZLE_SHADOW_CLOSURE_SUPPLIERS_READS_SAMPLE_RATE"
+    },
+    {
       "default": "",
       "label": "Per-closure override for departments.reads (true/false; empty = DRIZZLE_CLOSURES list decides)",
       "name": "DRIZZLE_CLOSURE_DEPARTMENTS_READS"
@@ -4722,6 +4812,19 @@
     },
     {
       "name": "DRIZZLE_CLOSURE_MARKETING_CONNECTION_SECRET_TENANTS",
+      "value": ""
+    },
+    {
+      "name": "DRIZZLE_CLOSURE_SIZE_CHARTS_PRODUCT_RESOLUTION",
+      "value": ""
+    },
+    {
+      "name": "DRIZZLE_CLOSURE_SIZE_CHARTS_PRODUCT_RESOLUTION_TENANTS",
+      "name": "DRIZZLE_CLOSURE_SYSTEM_SETTINGS_SECRET_PRESENCE",
+      "value": ""
+    },
+    {
+      "name": "DRIZZLE_CLOSURE_SYSTEM_SETTINGS_SECRET_PRESENCE_TENANTS",
       "value": ""
     }
   ]

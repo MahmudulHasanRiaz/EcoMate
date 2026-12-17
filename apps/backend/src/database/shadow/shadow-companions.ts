@@ -40,8 +40,12 @@ import {
  * Packet42-G adds the next dual-read tranche — 6 storefront
  * catalogue reads (categories/brands/attributes/tags/reviews/
  * shipping) wired via shadowReadOrNull — 38 companions / 114 env
- * names, OFF. Remaining read closures stay sampled cohort-flip
- * until their tranche; money/stock writes stay readback-only.
+ * names, OFF. Packet43-G adds the remaining public-route class
+ * (cms-pages/store-locations/job-postings/landing-pages, C-P2)
+ * plus size-charts/suppliers adjunct reads, same wiring —
+ * 44 companions / 132 env names, OFF. Remaining read closures
+ * stay sampled cohort-flip until their tranche; money/stock
+ * writes stay readback-only, never dual-executed.
  *
  * OFF state is unchanged and zero-overhead (static data, no env
  * read, no allocation at request time). No flag is turned ON.
@@ -128,6 +132,13 @@ export const SHADOW_COMPANIONS: readonly ShadowCompanion[] = [
   dual('tags.reads', 'tag list/facets/detail (PLP facets)'),
   dual('reviews.reads', 'public product reviews + latest + admin list'),
   dual('shipping.reads', 'shipping options + zone groups (checkout)'),
+  // Packet43-G tranche: remaining public-route reads + adjuncts.
+  dual('cms-pages.reads', 'public CMS pages/footer/sitemap reads'),
+  dual('store-locations.reads', 'public store location list/detail'),
+  dual('job-postings.reads', 'public jobs list/detail + admin list'),
+  dual('landing-pages.reads', 'landing list + published/preview slug reads'),
+  dual('size-charts.reads', 'size chart list/detail (PDP adjunct)'),
+  dual('suppliers.reads', 'supplier list/detail (purchases adjunct)'),
 ];
 
 const BY_KEY: ReadonlyMap<string, ShadowCompanion> = new Map(

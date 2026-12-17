@@ -22,8 +22,11 @@ import type { DatabaseService } from '../database/database.service';
  * EXCLUSIONS — deliberately NOT converted, stay on Prisma
  * with their existing redaction untouched:
  * - getAll (GET /system-settings): reads EVERY setting incl.
- *   secrets, redacts in the controller. Excluded — a read
- *   that returns secret values is never converted.
+ *   secrets, redacts in the controller. Excluded HERE — packet43-C
+ *   converts it presence-only in
+ *   system-settings-secret-presence-drizzle.repository.ts
+ *   ('system-settings.secret-presence'), where secret values are
+ *   never selected. This repository still refuses secret keys.
  * - getStorefrontConfig's settings dump: same all-rows read,
  *   uses tracking_meta_access_token internally. Excluded.
  *   Only its non-secret sub-reads convert (shipping options/

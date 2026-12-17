@@ -97,6 +97,13 @@ const REGISTERED = {
     description: 'test registry entry (writes closure, off)',
     expiry: 'test',
   },
+  // packet43-B: known but never enabled here — product resolution
+  // stays Prisma in these reads tests.
+  'size-charts.product-resolution': {
+    owner: 'drizzle-migration',
+    description: 'test registry entry (product-resolution closure, off)',
+    expiry: 'test',
+  },
 };
 
 function makeFlags(env: Record<string, string>): ClosureFlagsService {

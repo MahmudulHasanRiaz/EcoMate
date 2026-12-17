@@ -65,6 +65,12 @@
  * ECOMATE_DRIZZLE_KIT_ADOPTION=<app>), carry no dbCredentials, and
  * are wired into no CI/staging/main job. Adoption still NOT-READY
  * exit 3 everywhere: journal + drizzle-kit@0.31.11 remain Boss-gated.
+ * Packet 43 batch H: catalog queries also dump schemas + role
+ * memberships, trigger enabled/args (pg_get_triggerdef omits both --
+ * a disabled trigger catalog-diffed equal), function lang/kind/rettype,
+ * extension schema/relocatable, column collation, foreign tables;
+ * enum labels + policy roles are JSON arrays (comma-joined labels
+ * collided: ['a,b','c'] == ['a','b,c']). Adoption still NOT-READY.
  * Packet 41 batch H: catalog queries exclude pg_catalog/pg_toast
  * (constraints/indexes previously dumped system objects, inflating
  * counts and making cross-version catalog-diff noisy), policy roles
@@ -260,14 +266,23 @@ export function scanRoot(root, allowlist = [], now = new Date()) {
 
 export const CATALOG_QUERIES = {
   extensions: `SELECT 'extensions' AS section, extname AS key,
-    extversion AS definition FROM pg_extension ORDER BY extname`,
+    extversion || ' schema=' || (SELECT nspname FROM pg_namespace
+                                  WHERE oid = extnamespace)
+      || ' relocatable=' || extrelocatable::text AS definition
+    FROM pg_extension ORDER BY extname`,
+  schemas: `SELECT 'schemas' AS section, nspname AS key,
+    'owner=' || pg_get_userbyid(nspowner)
+      || ' acl=' || coalesce(nspacl::text, '') AS definition
+    FROM pg_namespace
+    WHERE nspname NOT IN ('pg_catalog', 'information_schema', 'pg_toast')
+    ORDER BY 2`,
   tables: `SELECT 'tables' AS section, n.nspname || '.' || c.relname AS key,
     c.relkind::text || ' owner=' || pg_get_userbyid(c.relowner)
       || ' rls=' || c.relrowsecurity::text || ' force=' || c.relforcerowsecurity::text
       || ' acl=' || coalesce(c.relacl::text, '') AS definition
     FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace
     WHERE n.nspname NOT IN ('pg_catalog', 'information_schema')
-      AND c.relkind IN ('r', 'p', 'v', 'm', 'S')
+      AND c.relkind IN ('r', 'p', 'v', 'm', 'S', 'f')
     ORDER BY 2`,
   columns: `SELECT 'columns' AS section,
     n.nspname || '.' || c.relname || '.' || a.attname AS key,
@@ -275,13 +290,16 @@ export const CATALOG_QUERIES = {
       || ' notnull=' || a.attnotnull::text
       || ' default=' || coalesce(pg_get_expr(d.adbin, d.adrelid), '')
       || ' identity=' || a.attidentity::text || ' generated=' || a.attgenerated::text
+      || ' collation=' || coalesce(
+           (SELECT collname FROM pg_collation WHERE oid = a.attcollation
+              AND oid <> 100), 'default')
       || ' acl=' || coalesce(a.attacl::text, '') AS definition
     FROM pg_attribute a
     JOIN pg_class c ON c.oid = a.attrelid
     JOIN pg_namespace n ON n.oid = c.relnamespace
     LEFT JOIN pg_attrdef d ON d.adrelid = a.attrelid AND d.adnum = a.attnum
     WHERE a.attnum > 0 AND NOT a.attisdropped
-      AND c.relkind IN ('r', 'p', 'v', 'm')
+      AND c.relkind IN ('r', 'p', 'v', 'm', 'f')
       AND n.nspname NOT IN ('pg_catalog', 'information_schema')
     ORDER BY 2`,
   constraints: `SELECT 'constraints' AS section,
@@ -304,7 +322,7 @@ export const CATALOG_QUERIES = {
     WHERE n.nspname NOT IN ('pg_catalog', 'information_schema', 'pg_toast')
     ORDER BY 2`,
   enums: `SELECT 'enums' AS section, n.nspname || '.' || t.typname AS key,
-    string_agg(e.enumlabel, ',' ORDER BY e.enumsortorder) AS definition
+    jsonb_agg(e.enumlabel ORDER BY e.enumsortorder)::text AS definition
     FROM pg_type t JOIN pg_enum e ON e.enumtypid = t.oid
     JOIN pg_namespace n ON n.oid = t.typnamespace
     WHERE n.nspname NOT IN ('pg_catalog', 'information_schema', 'pg_toast')
@@ -313,10 +331,10 @@ export const CATALOG_QUERIES = {
     n.nspname || '.' || c.relname || '.' || p.polname AS key,
     p.polcmd::text || ' permissive=' || p.polpermissive::text
       || ' roles=' || coalesce(
-           (SELECT string_agg(
-              CASE WHEN r = 0 THEN 'public' ELSE pg_get_userbyid(r) END,
-              ',' ORDER BY r)
-            FROM unnest(p.polroles) AS r), 'public')
+           (SELECT jsonb_agg(
+              CASE WHEN r = 0 THEN 'public' ELSE pg_get_userbyid(r) END
+              ORDER BY r)::text
+            FROM unnest(p.polroles) AS r), '["public"]')
       || ' qual=' || coalesce(pg_get_expr(p.polqual, p.polrelid), '')
       || ' check=' || coalesce(pg_get_expr(p.polwithcheck, p.polrelid), '')
       AS definition
@@ -327,7 +345,9 @@ export const CATALOG_QUERIES = {
     ORDER BY 2`,
   triggers: `SELECT 'triggers' AS section,
     n.nspname || '.' || c.relname || '.' || t.tgname AS key,
-    pg_get_triggerdef(t.oid) AS definition
+    pg_get_triggerdef(t.oid)
+      || ' enabled=' || t.tgenabled::text
+      || ' args=' || t.tgnargs::text AS definition
     FROM pg_trigger t
     JOIN pg_class c ON c.oid = t.tgrelid
     JOIN pg_namespace n ON n.oid = c.relnamespace
@@ -338,6 +358,9 @@ export const CATALOG_QUERIES = {
     n.nspname || '.' || p.proname || '(' ||
       pg_get_function_identity_arguments(p.oid) || ')' AS key,
     'owner=' || pg_get_userbyid(p.proowner)
+      || ' lang=' || (SELECT lanname FROM pg_language WHERE oid = p.prolang)
+      || ' kind=' || p.prokind::text
+      || ' rettype=' || format_type(p.prorettype, NULL)
       || ' volatile=' || p.provolatile::text || ' secdef=' || p.prosecdef::text
       || ' config=' || coalesce(p.proconfig::text, '')
       || ' acl=' || coalesce(p.proacl::text, '')
@@ -350,6 +373,13 @@ export const CATALOG_QUERIES = {
       || ' login=' || rolcanlogin::text || ' createrole=' || rolcreaterole::text
       AS definition
     FROM pg_roles ORDER BY rolname`,
+  role_members: `SELECT 'role_members' AS section,
+    pg_get_userbyid(m.roleid) || '->' || pg_get_userbyid(m.member) AS key,
+    'grantor=' || pg_get_userbyid(m.grantor)
+      || ' admin=' || m.admin_option::text
+      || ' inherit=' || m.inherit_option::text
+      || ' set=' || m.set_option::text AS definition
+    FROM pg_auth_members m ORDER BY 2`,
   default_acl: `SELECT 'default_acl' AS section,
     pg_get_userbyid(d.defaclrole) || '.' || d.defaclobjtype::text
       || '.' || coalesce((SELECT nspname FROM pg_namespace

@@ -1,7 +1,7 @@
 # Staging session-preservation / rollback proof — operator runbook
 
 Packet 40 batch F executable prep. Harness:
-`proof/staging-session-preservation.ts` (37 F, hardened 39 E + 40 F + 42 F).
+`proof/staging-session-preservation.ts` (37 F, hardened 39 E + 40 F + 42 F + 43 F).
 **This runbook flips nothing itself.** The operator flips staging env +
 restarts auth BETWEEN phases; the harness only attests + asserts.
 Production is never a target (prod-shaped host refused even if
@@ -97,7 +97,11 @@ verify-rollback + cleanup) and 7 redacted evidence JSONL records
 Cleanup deletes the state file after proving revocation (or labels an
 already-dead session). 42 F: cleanup first pins that the resolving
 session is the recorded token/user — a swapped/corrupted state is
-refused without sign-out, state kept. If an evidence-append failure
+refused without sign-out, state kept. 43 F: "unresolved" means
+exactly BA's session-less shape (200 + bare JSON `null`) — a 401, a
+200 HTML maintenance page, or a 200 `{}` fails the phase with state
+kept, never counts as tamper-rejection / already-dead / revoked; an
+already-expired sign-in mint is refused before any state is written. If an evidence-append failure
 ever prints `do NOT re-run this phase`, the phase work already
 succeeded and state advanced: fix the evidence path and file the
 PASS line manually; re-running is out-of-order by design.
@@ -113,6 +117,8 @@ PASS line manually; re-running is out-of-order by design.
 | cleanup FAIL (revocation) | session still resolves after sign-out | state kept for retry; revoke via internal ops; do not delete state manually until session is dead |
 | baseline FAIL (state exists) | leftover state from an earlier sequence | finish that sequence or run cleanup against it; never overwrite/delete manually |
 | cleanup FAIL (identity) | resolving session != recorded token/user; state corrupted/swapped | state kept, nothing signed out; investigate before any re-run |
+| any FAIL (only 200 bare-null counts as unresolved) | 401/HTML/`{}` from get-session: proxy, WAF, maintenance page or wrong host — dead/revoked NOT proven | state kept; fix routing/host, re-run the same phase; never delete state on this |
+| baseline/verify FAIL (already-expired session) | sign-in minted a session already past expiry: clock/config broken | no state written for that mint; fix staging clock/session config, re-run from baseline |
 | any FAIL (not private / group-world-accessible) | state/evidence dir not 0700 or file not 0600 | `chmod 700` dir / `chmod 600` file, re-run the same phase (nothing was minted) |
 
 Any FAIL: never weaken an assertion to pass, never edit the state file,
