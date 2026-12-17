@@ -1,6 +1,17 @@
-import { tenantCompound } from '../tenancy/tenant-context';
-import { Injectable, NotFoundException } from '@nestjs/common';
+import {
+  tenantCompound,
+  getTenantContext,
+  requireTenantId,
+} from '../tenancy/tenant-context';
+import { Inject, Injectable, NotFoundException, Optional } from '@nestjs/common';
 import { PrismaService } from '../prisma/prisma.service';
+import { DATABASE_SERVICE } from '../database/database.module';
+import type { DatabaseService } from '../database/database.service';
+import {
+  CLOSURE_FLAGS,
+  type ClosureFlagsService,
+} from '../database/flags';
+import { NotificationsDrizzleRepository } from './notifications-drizzle.repository';
 import { EmailQueueService } from '../queue/email-queue/email-queue.service';
 import { CreateNotificationSettingDto } from './dto/create-notification-setting.dto';
 import { UpdateNotificationSettingDto } from './dto/update-notification-setting.dto';
@@ -8,10 +19,72 @@ import { SendNotificationDto } from './dto/send-notification.dto';
 
 @Injectable()
 export class NotificationsService {
+  private readonly drizzleReads?: NotificationsDrizzleRepository;
+
+  /**
+   * DatabaseService and ClosureFlagsService are optional (appended
+   * after the existing params) so existing tests and any boot
+   * without those modules keep working on the Prisma path
+   * (fail-to-Prisma). NotificationsModule imports both; construction
+   * never connects (lazy pool), so flag-off boot is unchanged.
+   */
   constructor(
     private readonly prisma: PrismaService,
     private readonly emailQueueService: EmailQueueService,
-  ) {}
+    @Optional() @Inject(DATABASE_SERVICE) database?: DatabaseService,
+    @Optional()
+    @Inject(CLOSURE_FLAGS)
+    private flags?: ClosureFlagsService,
+  ) {
+    this.drizzleReads = database
+      ? new NotificationsDrizzleRepository(database)
+      : undefined;
+  }
+
+  /**
+   * Dual-path read selection (packet5, coupons pattern): the
+   * closure-flag system is the only enable path —
+   * 'notifications.reads' via DRIZZLE_CLOSURES /
+   * DRIZZLE_CLOSURE_NOTIFICATIONS_READS (+ optional tenant cohort),
+   * gated by the DRIZZLE_DATABASE_ENABLED master switch. Anything
+   * else — flags unwired, default off, master off, cohort mismatch
+   * — is the Prisma path. Rollback is flipping the closure flag off.
+   *
+   * Scope is the pure admin reads ONLY (findAllSettings/
+   * findAllLogs). createSetting (upsert), updateSetting,
+   * removeSetting and sendNotification (dispatch + log create) stay
+   * on Prisma. See notifications-drizzle.repository.ts header.
+   *
+   * The cohort check uses the tenant from request context when one
+   * is present (cohort configured + no tenant = off, per
+   * closure-flag semantics); requireTenantId() runs only once
+   * Drizzle is selected, for the query itself, so the Prisma path
+   * never gains a tenant-context requirement it did not have.
+   * Enabled but no DatabaseService wired is a misconfiguration and
+   * throws — silently serving Prisma would mask it, and a Drizzle
+   * error likewise surfaces instead of falling back.
+   *
+   * The 'notifications.reads' registry entry + env companions land
+   * in the packet5 integration packet (not touched here); defaults
+   * off (fail-to-Prisma) until then.
+   */
+  private drizzleRead(): {
+    repository: NotificationsDrizzleRepository;
+    tenantId: string;
+  } | null {
+    const tenantId = getTenantContext()?.tenantId;
+    if (!this.flags?.isClosureEnabled('notifications.reads', tenantId)) {
+      return null;
+    }
+    if (!this.drizzleReads) {
+      throw new Error(
+        'Closure "notifications.reads" is enabled but DatabaseService ' +
+          'is not wired into NotificationsModule; refusing to silently ' +
+          'fall back to Prisma',
+      );
+    }
+    return { repository: this.drizzleReads, tenantId: requireTenantId() };
+  }
 
   async createSetting(dto: CreateNotificationSettingDto) {
     return this.prisma.notificationSetting.upsert({
@@ -24,6 +97,10 @@ export class NotificationsService {
   }
 
   async findAllSettings() {
+    const drizzle = this.drizzleRead();
+    if (drizzle) {
+      return drizzle.repository.findAllSettings(drizzle.tenantId);
+    }
     return this.prisma.notificationSetting.findMany();
   }
 
@@ -147,6 +224,17 @@ export class NotificationsService {
 
     const safePage = Math.max(1, page);
     const safePerPage = Math.min(100, Math.max(1, perPage));
+
+    const drizzle = this.drizzleRead();
+    if (drizzle) {
+      return drizzle.repository.findAllLogs(
+        drizzle.tenantId,
+        safePage,
+        safePerPage,
+        channel,
+        status,
+      );
+    }
 
     const [data, total] = await Promise.all([
       this.prisma.notificationLog.findMany({

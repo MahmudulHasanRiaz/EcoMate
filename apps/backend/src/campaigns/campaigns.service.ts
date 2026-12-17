@@ -1,9 +1,19 @@
 import {
+  Inject,
   Injectable,
   NotFoundException,
   BadRequestException,
+  Optional,
 } from '@nestjs/common';
 import { PrismaService } from '../prisma/prisma.service';
+import { DATABASE_SERVICE } from '../database/database.module';
+import type { DatabaseService } from '../database/database.service';
+import {
+  CLOSURE_FLAGS,
+  type ClosureFlagsService,
+} from '../database/flags';
+import { getTenantContext, requireTenantId } from '../tenancy/tenant-context';
+import { CampaignsDrizzleRepository } from './campaigns-drizzle.repository';
 import { EmailQueueService } from '../queue/email-queue/email-queue.service';
 import { CreateTemplateDto } from './dto/create-template.dto';
 import { UpdateTemplateDto } from './dto/update-template.dto';
@@ -12,10 +22,98 @@ import { UpdateCampaignDto } from './dto/update-campaign.dto';
 
 @Injectable()
 export class CampaignsService {
+  private readonly drizzleReads?: CampaignsDrizzleRepository;
+
+  /**
+   * DatabaseService and ClosureFlagsService are optional so existing
+   * tests and any boot without those modules keep working on the
+   * Prisma path (fail-to-Prisma). CampaignsModule imports both;
+   * construction never connects (lazy pool), so flag-off boot is
+   * unchanged.
+   */
   constructor(
     private prisma: PrismaService,
     private emailQueue: EmailQueueService,
-  ) {}
+    @Optional() @Inject(DATABASE_SERVICE) database?: DatabaseService,
+    @Optional()
+    @Inject(CLOSURE_FLAGS)
+    private flags?: ClosureFlagsService,
+  ) {
+    this.drizzleReads = database
+      ? new CampaignsDrizzleRepository(database)
+      : undefined;
+  }
+
+  /**
+   * Dual-path read selection (packet5, coupons pattern): the
+   * closure-flag system is the only enable path — 'campaigns.reads'
+   * via DRIZZLE_CLOSURES / DRIZZLE_CLOSURE_CAMPAIGNS_READS
+   * (+ optional tenant cohort), gated by the DRIZZLE_DATABASE_ENABLED
+   * master switch. Anything else — flags unwired, default off, master
+   * off, cohort mismatch — is the Prisma path. Rollback is flipping
+   * the closure flag off.
+   *
+   * Scope is the pure admin reads ONLY (findAllTemplates/
+   * findTemplate/findAll/findOne). create/update/remove for both
+   * templates and campaigns and sendCampaign/sendTest stay on
+   * Prisma — including their internal existence/content reads
+   * (prismaFindTemplate/prismaFindOne below), so a send never reads
+   * through the closure and writes through Prisma. See
+   * campaigns-drizzle.repository.ts header.
+   *
+   * The cohort check uses the tenant from request context when one
+   * is present (cohort configured + no tenant = off, per closure-flag
+   * semantics); requireTenantId() runs only once Drizzle is selected,
+   * for the query itself, so the Prisma path never gains a tenant-
+   * context requirement it did not have. Enabled but no
+   * DatabaseService wired is a misconfiguration and throws — silently
+   * serving Prisma would mask it, and a Drizzle error likewise
+   * surfaces instead of falling back.
+   *
+   * 'campaigns.reads' is registered in closure-flags.registry.ts with
+   * env companions (packet5 integration); defaults off.
+   */
+  private drizzleRead(): {
+    repository: CampaignsDrizzleRepository;
+    tenantId: string;
+  } | null {
+    const tenantId = getTenantContext()?.tenantId;
+    if (!this.flags?.isClosureEnabled('campaigns.reads', tenantId)) {
+      return null;
+    }
+    if (!this.drizzleReads) {
+      throw new Error(
+        'Closure "campaigns.reads" is enabled but DatabaseService ' +
+          'is not wired into CampaignsModule; refusing to silently ' +
+          'fall back to Prisma',
+      );
+    }
+    return { repository: this.drizzleReads, tenantId: requireTenantId() };
+  }
+
+  /**
+   * Prisma existence/content read for the write/send paths ONLY.
+   * Deliberately not the dual-path findTemplate: update/remove/
+   * create/send must stay wholly on Prisma even when
+   * 'campaigns.reads' is enabled (pinned by test).
+   */
+  private async prismaFindTemplate(id: string) {
+    const template = await this.prisma.emailTemplate.findFirst({
+      where: { id },
+    });
+    if (!template) throw new NotFoundException('Template not found');
+    return template;
+  }
+
+  /** Prisma existence/content read for write/send paths ONLY. */
+  private async prismaFindOne(id: string) {
+    const campaign = await this.prisma.emailCampaign.findFirst({
+      where: { id },
+      include: { template: true },
+    });
+    if (!campaign) throw new NotFoundException('Campaign not found');
+    return campaign;
+  }
 
   async createTemplate(dto: CreateTemplateDto) {
     return this.prisma.emailTemplate.create({
@@ -30,21 +128,28 @@ export class CampaignsService {
   }
 
   async findAllTemplates() {
+    const drizzle = this.drizzleRead();
+    if (drizzle) {
+      return drizzle.repository.findAllTemplates(drizzle.tenantId);
+    }
     return this.prisma.emailTemplate.findMany({
       orderBy: { createdAt: 'desc' },
     });
   }
 
   async findTemplate(id: string) {
-    const template = await this.prisma.emailTemplate.findFirst({
-      where: { id },
-    });
+    const drizzle = this.drizzleRead();
+    const template = drizzle
+      ? await drizzle.repository.findTemplate(drizzle.tenantId, id)
+      : await this.prisma.emailTemplate.findFirst({
+          where: { id },
+        });
     if (!template) throw new NotFoundException('Template not found');
     return template;
   }
 
   async updateTemplate(id: string, dto: UpdateTemplateDto) {
-    await this.findTemplate(id);
+    await this.prismaFindTemplate(id);
     const { variables, ...rest } = dto;
     return this.prisma.emailTemplate.update({
       where: { id },
@@ -56,13 +161,13 @@ export class CampaignsService {
   }
 
   async removeTemplate(id: string) {
-    await this.findTemplate(id);
+    await this.prismaFindTemplate(id);
     await this.prisma.emailTemplate.delete({ where: { id } });
   }
 
   async create(dto: CreateCampaignDto) {
     if (dto.templateId) {
-      await this.findTemplate(dto.templateId);
+      await this.prismaFindTemplate(dto.templateId);
     }
     return this.prisma.emailCampaign.create({
       data: {
@@ -79,6 +184,15 @@ export class CampaignsService {
 
   async findAll(page = 1, perPage = 20, status?: string) {
     perPage = Math.min(100, Math.max(1, Math.floor(perPage) || 20));
+    const drizzle = this.drizzleRead();
+    if (drizzle) {
+      return drizzle.repository.findAll(
+        drizzle.tenantId,
+        page,
+        perPage,
+        status,
+      );
+    }
     const where: any = {};
     if (status) where.status = status;
 
@@ -99,18 +213,21 @@ export class CampaignsService {
   }
 
   async findOne(id: string) {
-    const campaign = await this.prisma.emailCampaign.findFirst({
-      where: { id },
-      include: { template: true },
-    });
+    const drizzle = this.drizzleRead();
+    const campaign = drizzle
+      ? await drizzle.repository.findOne(drizzle.tenantId, id)
+      : await this.prisma.emailCampaign.findFirst({
+          where: { id },
+          include: { template: true },
+        });
     if (!campaign) throw new NotFoundException('Campaign not found');
     return campaign;
   }
 
   async update(id: string, dto: UpdateCampaignDto) {
-    await this.findOne(id);
+    await this.prismaFindOne(id);
     if (dto.templateId) {
-      await this.findTemplate(dto.templateId);
+      await this.prismaFindTemplate(dto.templateId);
     }
     return this.prisma.emailCampaign.update({
       where: { id },
@@ -125,7 +242,7 @@ export class CampaignsService {
   }
 
   async remove(id: string) {
-    const campaign = await this.findOne(id);
+    const campaign = await this.prismaFindOne(id);
     if (campaign.status !== 'draft') {
       throw new BadRequestException('Only draft campaigns can be deleted');
     }
@@ -133,7 +250,7 @@ export class CampaignsService {
   }
 
   async sendCampaign(id: string) {
-    const campaign = await this.findOne(id);
+    const campaign = await this.prismaFindOne(id);
     if (campaign.status !== 'draft' && campaign.status !== 'scheduled') {
       throw new BadRequestException(
         'Campaign must be draft or scheduled to send',
@@ -151,7 +268,7 @@ export class CampaignsService {
     let htmlBody = campaign.content || '';
 
     if (campaign.templateId) {
-      const template = await this.findTemplate(campaign.templateId);
+      const template = await this.prismaFindTemplate(campaign.templateId);
       subject = campaign.subject || template.subject;
       htmlBody = template.body;
     }
@@ -219,13 +336,13 @@ export class CampaignsService {
   }
 
   async sendTest(id: string, email: string) {
-    const campaign = await this.findOne(id);
+    const campaign = await this.prismaFindOne(id);
 
     let subject = campaign.subject;
     let htmlBody = campaign.content || '';
 
     if (campaign.templateId) {
-      const template = await this.findTemplate(campaign.templateId);
+      const template = await this.prismaFindTemplate(campaign.templateId);
       subject = campaign.subject || template.subject;
       htmlBody = template.body;
     }

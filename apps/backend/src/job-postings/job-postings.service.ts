@@ -1,7 +1,21 @@
-import { BadRequestException, Injectable, NotFoundException } from '@nestjs/common';
+import {
+  BadRequestException,
+  Inject,
+  Injectable,
+  NotFoundException,
+  Optional,
+} from '@nestjs/common';
 import { Prisma } from '@prisma/client';
 import { FeatureFlagsService } from '@ecomate/feature-flags';
 import { PrismaService } from '../prisma/prisma.service';
+import { DATABASE_SERVICE } from '../database/database.module';
+import type { DatabaseService } from '../database/database.service';
+import {
+  CLOSURE_FLAGS,
+  type ClosureFlagsService,
+} from '../database/flags';
+import { getTenantContext, requireTenantId } from '../tenancy/tenant-context';
+import { JobPostingsDrizzleRepository } from './job-postings-drizzle.repository';
 import { assertCareersFeature } from './careers-feature';
 import { CreateJobPostingDto } from './dto/create-job-posting.dto';
 import { UpdateJobPostingDto } from './dto/update-job-posting.dto';
@@ -47,10 +61,85 @@ function publicWhere(now: Date): Record<string, unknown> {
 
 @Injectable()
 export class JobPostingsService {
+  private readonly drizzleReads?: JobPostingsDrizzleRepository;
+
+  /**
+   * DatabaseService and ClosureFlagsService are optional so existing
+   * tests and any boot without those modules keep working on the
+   * Prisma path (fail-to-Prisma). JobPostingsModule imports both;
+   * construction never connects (lazy pool), so flag-off boot is
+   * unchanged.
+   */
   constructor(
     private readonly prisma: PrismaService,
     private readonly featureFlags: FeatureFlagsService,
-  ) {}
+    @Optional() @Inject(DATABASE_SERVICE) database?: DatabaseService,
+    @Optional()
+    @Inject(CLOSURE_FLAGS)
+    private flags?: ClosureFlagsService,
+  ) {
+    this.drizzleReads = database
+      ? new JobPostingsDrizzleRepository(database)
+      : undefined;
+  }
+
+  /**
+   * Dual-path read selection (packet5, coupons pattern): the
+   * closure-flag system is the only enable path —
+   * 'job-postings.reads' via DRIZZLE_CLOSURES /
+   * DRIZZLE_CLOSURE_JOB_POSTINGS_READS (+ optional tenant cohort),
+   * gated by the DRIZZLE_DATABASE_ENABLED master switch. Anything
+   * else — flags unwired, default off, master off, cohort mismatch —
+   * is the Prisma path. Rollback is flipping the closure flag off.
+   *
+   * Scope is the pure reads ONLY (listPublic/findPublicBySlug/
+   * listAdmin/findAdmin). create/update writes stay on Prisma (incl.
+   * their department/designation existence checks and unique-slug
+   * probe); job applications live in their own module, untouched.
+   * See job-postings-drizzle.repository.ts header.
+   *
+   * PUBLIC-ROUTE CAVEAT (brands precedent): listPublic/
+   * findPublicBySlug serve the @Public() /jobs routes, which on the
+   * Prisma path carry no tenant filter in the query (RLS under the
+   * resolved tenant context does the scoping). The Drizzle path
+   * needs an explicit tenant id, so with the closure enabled a
+   * public request WITHOUT tenant context throws
+   * TENANT_CONTEXT_REQUIRED here instead of serving rows —
+   * fail-closed, identical to brands' public reads. Do not enable
+   * 'job-postings.reads' until public /jobs traffic is proven to
+   * always carry tenant context (golden/staging proof, DEC-22).
+   * With a tenant cohort configured, a no-context request stays on
+   * Prisma (cohort membership unproven).
+   *
+   * The cohort check uses the tenant from request context when one
+   * is present; requireTenantId() runs only once Drizzle is
+   * selected, for the query itself, so the Prisma path never gains a
+   * tenant-context requirement it did not have. Enabled but no
+   * DatabaseService wired is a misconfiguration and throws —
+   * silently serving Prisma would mask it, and a Drizzle error
+   * likewise surfaces instead of falling back.
+   *
+   * 'job-postings.reads' is registered in
+   * closure-flags.registry.ts with env companions (packet5
+   * integration); defaults off.
+   */
+  private drizzleRead(): {
+    repository: JobPostingsDrizzleRepository;
+    tenantId: string;
+  } | null {
+    const tenantId = getTenantContext()?.tenantId;
+    if (!this.flags?.isClosureEnabled('job-postings.reads', tenantId)) {
+      return null;
+    }
+    if (!this.drizzleReads) {
+      throw new Error(
+        'Closure "job-postings.reads" is enabled but DatabaseService ' +
+          'is not wired into JobPostingsModule; refusing to silently ' +
+          'fall back to Prisma',
+      );
+    }
+    return { repository: this.drizzleReads, tenantId: requireTenantId() };
+  }
 
   // ── Public ──────────────────────────────────────────────────────────────
   // NOTE: public reads are intentionally NOT feature-gated. Option B keeps
@@ -67,6 +156,17 @@ export class JobPostingsService {
   }) {
     const page = toPage(query.page);
     const perPage = toPerPage(query.perPage);
+    const drizzle = this.drizzleRead();
+    if (drizzle) {
+      return drizzle.repository.listPublic(drizzle.tenantId, {
+        department: query.department,
+        type: query.type,
+        location: query.location,
+        page,
+        perPage,
+        now: new Date(),
+      });
+    }
     const where: Record<string, unknown> = publicWhere(new Date());
 
     if (query.type) where.employmentType = query.type;
@@ -106,10 +206,13 @@ export class JobPostingsService {
   }
 
   async findPublicBySlug(slug: string) {
-    const posting = await this.prisma.jobPosting.findFirst({
-      where: { slug },
-      include: POSTING_INCLUDE,
-    });
+    const drizzle = this.drizzleRead();
+    const posting = drizzle
+      ? await drizzle.repository.findPublicBySlug(drizzle.tenantId, slug)
+      : await this.prisma.jobPosting.findFirst({
+          where: { slug },
+          include: POSTING_INCLUDE,
+        });
     if (!posting) throw new NotFoundException('Job posting not found');
     if (posting.status !== 'PUBLISHED') {
       throw new NotFoundException('Job posting not found');
@@ -126,6 +229,14 @@ export class JobPostingsService {
     assertCareersFeature(this.featureFlags);
     const page = toPage(query.page);
     const perPage = toPerPage(query.perPage);
+    const drizzle = this.drizzleRead();
+    if (drizzle) {
+      return drizzle.repository.listAdmin(drizzle.tenantId, {
+        status: query.status,
+        page,
+        perPage,
+      });
+    }
     const where: Record<string, unknown> = {};
     if (query.status) where.status = query.status;
 
@@ -150,13 +261,16 @@ export class JobPostingsService {
 
   async findAdmin(id: string) {
     assertCareersFeature(this.featureFlags);
-    const posting = await this.prisma.jobPosting.findFirst({
-      where: { id },
-      include: {
-        ...POSTING_INCLUDE,
-        _count: { select: { applications: true } },
-      },
-    });
+    const drizzle = this.drizzleRead();
+    const posting = drizzle
+      ? await drizzle.repository.findAdmin(drizzle.tenantId, id)
+      : await this.prisma.jobPosting.findFirst({
+          where: { id },
+          include: {
+            ...POSTING_INCLUDE,
+            _count: { select: { applications: true } },
+          },
+        });
     if (!posting) throw new NotFoundException('Job posting not found');
     return posting;
   }
