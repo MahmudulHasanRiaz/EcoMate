@@ -972,6 +972,46 @@
       "default": "",
       "label": "Tenant-cohort allowlist for tags.reads (comma-separated tenant UUIDs; empty/* = all tenants)",
       "name": "DRIZZLE_CLOSURE_TAGS_READS_TENANTS"
+    },
+    {
+      "default": "",
+      "label": "Per-closure override for size-charts.reads (true/false; empty = DRIZZLE_CLOSURES list decides)",
+      "name": "DRIZZLE_CLOSURE_SIZE_CHARTS_READS"
+    },
+    {
+      "default": "",
+      "label": "Tenant-cohort allowlist for size-charts.reads (comma-separated tenant UUIDs; empty/* = all tenants)",
+      "name": "DRIZZLE_CLOSURE_SIZE_CHARTS_READS_TENANTS"
+    },
+    {
+      "default": "",
+      "label": "Per-closure override for store-locations.reads (true/false; empty = DRIZZLE_CLOSURES list decides)",
+      "name": "DRIZZLE_CLOSURE_STORE_LOCATIONS_READS"
+    },
+    {
+      "default": "",
+      "label": "Tenant-cohort allowlist for store-locations.reads (comma-separated tenant UUIDs; empty/* = all tenants)",
+      "name": "DRIZZLE_CLOSURE_STORE_LOCATIONS_READS_TENANTS"
+    },
+    {
+      "default": "",
+      "label": "Per-closure override for expense-categories.reads (true/false; empty = DRIZZLE_CLOSURES list decides)",
+      "name": "DRIZZLE_CLOSURE_EXPENSE_CATEGORIES_READS"
+    },
+    {
+      "default": "",
+      "label": "Tenant-cohort allowlist for expense-categories.reads (comma-separated tenant UUIDs; empty/* = all tenants)",
+      "name": "DRIZZLE_CLOSURE_EXPENSE_CATEGORIES_READS_TENANTS"
+    },
+    {
+      "default": "",
+      "label": "Per-closure override for coupons.reads (true/false; empty = DRIZZLE_CLOSURES list decides)",
+      "name": "DRIZZLE_CLOSURE_COUPONS_READS"
+    },
+    {
+      "default": "",
+      "label": "Tenant-cohort allowlist for coupons.reads (comma-separated tenant UUIDs; empty/* = all tenants)",
+      "name": "DRIZZLE_CLOSURE_COUPONS_READS_TENANTS"
     }
   ]
 }

@@ -1,4 +1,5 @@
 import {
+  Inject,
   Injectable,
   NotFoundException,
   BadRequestException,
@@ -8,16 +9,89 @@ import {
 import { ModuleRef } from '@nestjs/core';
 import { notifyBridgeConfigChanged } from '../stores/bridge-notify';
 import { PrismaService } from '../prisma/prisma.service';
+import { DATABASE_SERVICE } from '../database/database.module';
+import type { DatabaseService } from '../database/database.service';
+import {
+  CLOSURE_FLAGS,
+  type ClosureFlagsService,
+} from '../database/flags';
+import { getTenantContext, requireTenantId } from '../tenancy/tenant-context';
+import { CouponsDrizzleRepository } from './coupons-drizzle.repository';
 import { CreateCouponDto } from './dto/create-coupon.dto';
 import { UpdateCouponDto } from './dto/update-coupon.dto';
 import { normalizePhone } from '../common/utils/phone-utils';
 
 @Injectable()
 export class CouponsService {
+  private readonly drizzleReads?: CouponsDrizzleRepository;
+
+  /**
+   * DatabaseService and ClosureFlagsService are optional so existing
+   * tests and any boot without those modules keep working on the
+   * Prisma path (fail-to-Prisma). CouponsModule imports both;
+   * construction never connects (lazy pool), so flag-off boot is
+   * unchanged.
+   */
   constructor(
     private prisma: PrismaService,
     @Optional() private readonly moduleRef?: ModuleRef,
-  ) {}
+    @Optional() @Inject(DATABASE_SERVICE) database?: DatabaseService,
+    @Optional()
+    @Inject(CLOSURE_FLAGS)
+    private flags?: ClosureFlagsService,
+  ) {
+    this.drizzleReads = database
+      ? new CouponsDrizzleRepository(database)
+      : undefined;
+  }
+
+  /**
+   * Dual-path read selection (packet4, tags pattern): the
+   * closure-flag system is the only enable path — 'coupons.reads'
+   * via DRIZZLE_CLOSURES / DRIZZLE_CLOSURE_COUPONS_READS
+   * (+ optional tenant cohort), gated by the DRIZZLE_DATABASE_ENABLED
+   * master switch. Anything else — flags unwired, default off, master
+   * off, cohort mismatch — is the Prisma path. Rollback is flipping
+   * the closure flag off.
+   *
+   * Scope is the pure admin reads ONLY (findAll/findOne/getUsage).
+   * validate() is the public pre-checkout money path (it returns the
+   * value/minOrderValue/percentageCap feeding the checkout discount
+   * and counts per-customer usage) and apply() is the redemption
+   * write transaction — both stay on Prisma, as do create/update/
+   * remove writes (update/remove only inherit the flipped findOne
+   * existence/effective-value read; never atomic with it before
+   * either). See coupons-drizzle.repository.ts header.
+   *
+   * The cohort check uses the tenant from request context when one
+   * is present (cohort configured + no tenant = off, per closure-flag
+   * semantics); requireTenantId() runs only once Drizzle is selected,
+   * for the query itself, so the Prisma path never gains a tenant-
+   * context requirement it did not have. Enabled but no
+   * DatabaseService wired is a misconfiguration and throws — silently
+   * serving Prisma would mask it, and a Drizzle error likewise
+   * surfaces instead of falling back.
+   *
+   * 'coupons.reads' is registered in closure-flags.registry.ts with
+   * env companions (packet4 integration); defaults off.
+   */
+  private drizzleRead(): {
+    repository: CouponsDrizzleRepository;
+    tenantId: string;
+  } | null {
+    const tenantId = getTenantContext()?.tenantId;
+    if (!this.flags?.isClosureEnabled('coupons.reads', tenantId)) {
+      return null;
+    }
+    if (!this.drizzleReads) {
+      throw new Error(
+        'Closure "coupons.reads" is enabled but DatabaseService ' +
+          'is not wired into CouponsModule; refusing to silently ' +
+          'fall back to Prisma',
+      );
+    }
+    return { repository: this.drizzleReads, tenantId: requireTenantId() };
+  }
 
   /**
    * SECURITY (2026-10-25, F27): the per-customer coupon key. Logged-in
@@ -38,6 +112,10 @@ export class CouponsService {
   }
 
   async findAll() {
+    const drizzle = this.drizzleRead();
+    if (drizzle) {
+      return drizzle.repository.findAll(drizzle.tenantId);
+    }
     return this.prisma.coupon.findMany({
       orderBy: { createdAt: 'desc' },
       include: { _count: { select: { usages: true } } },
@@ -45,14 +123,24 @@ export class CouponsService {
   }
 
   async findOne(id: string) {
-    const coupon = await this.prisma.coupon.findFirst({
-      where: { id },
-      include: { _count: { select: { usages: true } } },
-    });
+    const drizzle = this.drizzleRead();
+    const coupon = drizzle
+      ? await drizzle.repository.findOne(drizzle.tenantId, id)
+      : await this.prisma.coupon.findFirst({
+          where: { id },
+          include: { _count: { select: { usages: true } } },
+        });
     if (!coupon) throw new NotFoundException('Coupon not found');
     return coupon;
   }
 
+  /**
+   * STAYS ON PRISMA (packet4 exclusion): public pre-checkout
+   * validation money path — returns the value/minOrderValue/
+   * percentageCap feeding the checkout discount and counts
+   * per-customer usage against the cap. Not a pure admin read; it
+   * flips only with the checkout closure under its own golden proof.
+   */
   async validate(code: string, userId?: string, phone?: string) {
     const coupon = await this.prisma.coupon.findFirst({ where: { code } });
     if (!coupon) return { valid: false, message: 'Coupon not found' };
@@ -89,6 +177,11 @@ export class CouponsService {
     };
   }
 
+  /**
+   * STAYS ON PRISMA (packet4 exclusion): redemption write
+   * transaction (FOR UPDATE + usedCount increment + usage insert).
+   * A write closure, never split across pools.
+   */
   async apply(
     code: string,
     orderId: string,
@@ -213,6 +306,10 @@ export class CouponsService {
 
   async getUsage(id: string, page = 1, perPage = 20) {
     perPage = Math.min(100, Math.max(1, Math.floor(perPage) || 20));
+    const drizzle = this.drizzleRead();
+    if (drizzle) {
+      return drizzle.repository.getUsage(drizzle.tenantId, id, page, perPage);
+    }
     const where = { couponId: id };
     const [data, total] = await Promise.all([
       this.prisma.couponUsage.findMany({
